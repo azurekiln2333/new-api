@@ -982,6 +982,10 @@ func AddChannel(c *gin.Context) {
 		return
 	}
 
+	// Only stable-allocation management assigns a protocol to an existing Key.
+	if addChannelRequest.Channel != nil {
+		addChannelRequest.Channel.ChannelInfo.MultiKeyUpstreamProtocols = nil
+	}
 	baseURLFromPluginDefault := addChannelRequest.Channel != nil &&
 		addChannelRequest.Channel.Type == constant.ChannelTypeTaskPlugin &&
 		(addChannelRequest.Channel.BaseURL == nil || strings.TrimSpace(*addChannelRequest.Channel.BaseURL) == "")
@@ -1407,9 +1411,8 @@ func UpdateChannel(c *gin.Context) {
 	channelToValidate := &channel.Channel
 	if channel.Type == 0 && channel.Setting != nil {
 		var setting dto.ChannelSettings
-		if common.UnmarshalJsonStr(*channel.Setting, &setting) == nil && len(setting.SupportedEndpoints) > 0 {
-			// Partial updates retain the stored provider. Resolve its endpoint
-			// capabilities without turning the omitted type into a type update.
+		if common.UnmarshalJsonStr(*channel.Setting, &setting) == nil &&
+			(len(setting.SupportedEndpoints) > 0 || len(setting.BaseURLs) > 0 || setting.HomepageURL != "") {
 			checked := channel.Channel
 			checked.Type = originChannel.Type
 			channelToValidate = &checked
@@ -1419,6 +1422,8 @@ func UpdateChannel(c *gin.Context) {
 		common.ApiError(c, err)
 		return
 	}
+	// Do not merge inherited additive fields until the freshly locked edit.
+	channel.Setting = channelToValidate.Setting
 	originProxy := originChannel.GetSetting().Proxy
 	proxyChanged := false
 	_, settingProvided := requestData["setting"]
@@ -1768,6 +1773,9 @@ func updateAuditParams(stored, baseline *model.Channel) map[string]any {
 	}
 	if stored.Key != baseline.Key {
 		changedFields = append(changedFields, "key")
+	}
+	if !equalStringPtr(stored.Setting, baseline.Setting) {
+		changedFields = append(changedFields, "setting")
 	}
 	return map[string]any{
 		"id":             stored.Id,
@@ -2220,6 +2228,7 @@ func CopyChannel(c *gin.Context) {
 	clone.ChannelInfo.MultiKeyModels = maps.Clone(origin.ChannelInfo.MultiKeyModels)
 	clone.ChannelInfo.MultiKeyUsers = maps.Clone(origin.ChannelInfo.MultiKeyUsers)
 	clone.ChannelInfo.MultiKeyScopeModes = maps.Clone(origin.ChannelInfo.MultiKeyScopeModes)
+	clone.ChannelInfo.MultiKeyUpstreamProtocols = maps.Clone(origin.ChannelInfo.MultiKeyUpstreamProtocols)
 	service.DropPluginCredentials(&clone)
 
 	if err := clone.ValidateSettings(); err != nil {
@@ -2260,6 +2269,7 @@ type MultiKeyManageRequest struct {
 	ExpectedRevision      *int64   `json:"expected_revision,omitempty"`
 	KeyEntryIDs           []string `json:"key_entry_ids,omitempty"`
 	ScopeMode             *string  `json:"scope_mode,omitempty"`
+	UpstreamProtocol      *string  `json:"upstream_protocol,omitempty"`
 	ExpectedConfigVersion *int64   `json:"expected_config_version,omitempty"`
 	Enabled               *bool    `json:"enabled,omitempty"`
 	LimitQuota            *int64   `json:"limit_quota,omitempty"`
@@ -2317,6 +2327,7 @@ type KeyStatus struct {
 	Id           string                   `json:"id"`
 	Rev          int64                    `json:"rev"`
 	ScopeMode    string                   `json:"scope_mode"`
+	UpstreamProtocol string              `json:"upstream_protocol"`
 	Quota        *model.ChannelBudgetView `json:"quota,omitempty"`
 	Index        int                      `json:"index"`
 	Status       int                      `json:"status"` // 1: enabled, 2: disabled
@@ -2329,11 +2340,11 @@ type KeyStatus struct {
 }
 
 // maskKeyPreview renders just enough of a key to tell it apart from the other
-// keys of the same channel. A plain key keeps its first three and last four
-// characters, or only its last two when it is shorter than twelve, and never
-// shows more than eight characters in total. A JSON key such as a Vertex AI
-// service account shows no key characters at all: only one of its non-secret
-// identifiers, falling back to the plain rule when it carries none. The result
+// keys of the same channel. Long sk- keys keep that prefix plus four identifying
+// characters and their last four; other long keys keep four at each end. Both
+// leave at least eight characters hidden. Short keys keep at most their last
+// two, and keys of two characters or fewer are fully masked. Structured keys
+// show only approved identifiers and never fall back to raw fragments. The result
 // is only returned to the caller as key_preview, never logged or audited.
 func maskKeyPreview(key string) string {
 	if preview, ok := service.PluginCredentialPreview(key); ok {
@@ -2349,12 +2360,23 @@ func maskKeyPreview(key string) string {
 				}
 			}
 		}
+		return "…"
+	}
+	if strings.HasPrefix(trimmed, "[") || strings.HasPrefix(trimmed, `"`) {
+		return "…"
 	}
 	runes := []rune(trimmed)
-	if len(runes) < 12 {
-		return "…" + string(runes[max(0, len(runes)-2):])
+	if strings.HasPrefix(trimmed, "sk-") {
+		if len(runes) >= 19 {
+			return string(runes[:7]) + "…" + string(runes[len(runes)-4:])
+		}
+	} else if len(runes) >= 16 {
+		return string(runes[:4]) + "…" + string(runes[len(runes)-4:])
 	}
-	return string(runes[:3]) + "…" + string(runes[len(runes)-4:])
+	if len(runes) <= 2 {
+		return "…"
+	}
+	return "…" + string(runes[len(runes)-2:])
 }
 
 func truncateRunes(value string, limit int) string {
@@ -2394,7 +2416,8 @@ func ManageMultiKeys(c *gin.Context) {
 		return
 	}
 
-	if !channel.ChannelInfo.IsMultiKey {
+	if !channel.ChannelInfo.IsMultiKey && request.Action != "set_key_protocol" &&
+		!(request.Action == "get_key_status" && (channel.Type == constant.ChannelTypeOpenAI || channel.Type == constant.ChannelTypeAnthropic)) {
 		common.ApiErrorT(c, "This channel is not in multi-key mode")
 		return
 	}
@@ -2402,8 +2425,14 @@ func ManageMultiKeys(c *gin.Context) {
 		channelKeyManageError(c, err)
 		return
 	}
-	if handleChannelKeyAllocationAction(c, channel, request) {
-		return
+	if isChannelKeyAllocationAction(request.Action) {
+		// Authoritative admin mutations take publication before polling locks,
+		// matching configuration edits and covering commit through publication.
+		lock.Unlock()
+		locked = false
+		if handleChannelKeyAllocationAction(c, channel, request) {
+			return
+		}
 	}
 	// get_key_status 为只读查询，不记录审计；其余为修改操作，记录审计并跳过中间件兜底。
 	if request.Action == "get_key_status" {
@@ -2418,6 +2447,12 @@ func ManageMultiKeys(c *gin.Context) {
 	switch request.Action {
 	case "get_key_status":
 		keys := channel.GetKeys()
+		if !channel.ChannelInfo.IsMultiKey {
+			keys = nil
+			if channel.Key != "" {
+				keys = []string{channel.Key}
+			}
+		}
 		quotaViews, err := model.ReadChannelBudgetViews(c.Request.Context(), model.BudgetScopeKey, channel.KeyEntryIDs)
 		if err != nil {
 			channelKeyManageError(c, err)
@@ -2477,6 +2512,7 @@ func ManageMultiKeys(c *gin.Context) {
 				Id:           strconv.FormatInt(channel.ChannelKeyEntryID(i), 10),
 				Rev:          channel.KeyEntryRevisions[i],
 				ScopeMode:    scopeMode,
+				UpstreamProtocol: channel.KeyUpstreamProtocol(i),
 				Quota:        quotaViews[channel.ChannelKeyEntryID(i)],
 				Index:        i,
 				Status:       status,
@@ -3101,7 +3137,7 @@ func multiKeyActionRequiresSensitiveWrite(action string) bool {
 	// the channel, so they need the same permission as deleting a key. Applying
 	// an upstream model sync changes the channel model list the same way.
 	switch action {
-	case "delete_key", "delete_disabled_keys", "set_key_models", "set_key_user", "sync_key_models", "set_key_quota", "reset_key_quota", "deduplicate_keys", "reorder_keys":
+	case "delete_key", "delete_disabled_keys", "set_key_models", "set_key_protocol", "set_key_user", "sync_key_models", "set_key_quota", "reset_key_quota", "deduplicate_keys", "reorder_keys":
 		return true
 	default:
 		return false

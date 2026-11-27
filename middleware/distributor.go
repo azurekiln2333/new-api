@@ -17,6 +17,7 @@ import (
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/pkg/jsplugin"
 	relayconstant "github.com/QuantumNous/new-api/relay/constant"
+	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/service/authz"
@@ -732,8 +733,7 @@ func SetupChannelTestContext(c *gin.Context, channel *model.Channel, modelName s
 	if newAPIError := applySelectedChannelContext(c, channel, modelName); newAPIError != nil {
 		return newAPIError
 	}
-	setSelectedChannelKey(c, channel, key, keyIndex)
-	return nil
+	return setSelectedChannelKey(c, channel, key, keyIndex)
 }
 
 // SetupContextForSelectedChannel prepares the relay context for a channel chosen
@@ -752,25 +752,40 @@ func SetupContextForSelectedChannelExcluding(c *gin.Context, channel *model.Chan
 	if newAPIError != nil {
 		return newAPIError
 	}
-	setSelectedChannelKey(c, channel, key, index)
-	return nil
+	return setSelectedChannelKey(c, channel, key, index)
 }
 
-// setSelectedChannelKey records the key that serves this request.
-func setSelectedChannelKey(c *gin.Context, channel *model.Channel, key string, index int) {
-	common.SetContextKey(c, constant.ContextKeyChannelIsMultiKey, channel.ChannelInfo.IsMultiKey)
-	if channel.ChannelInfo.IsMultiKey {
-		common.SetContextKey(c, constant.ContextKeyChannelMultiKeyIndex, index)
-	}
+// setSelectedChannelKey freezes the selected credential, allocation policy and
+// independently chosen address for one attempt. No transport redraws the pool.
+func setSelectedChannelKey(c *gin.Context, channel *model.Channel, key string, index int) *types.NewAPIError {
+	// Clear request-scoped selection first, so a failure on this attempt cannot
+	// inherit credentials, address or allocation identity from a prior retry.
 	service.ClearSelectedChannelAllocation(c)
+	common.SetContextKey(c, constant.ContextKeyChannelAllocation, model.ChannelAllocation{})
+	common.SetContextKey(c, constant.ContextKeyChannelKey, "")
+	common.SetContextKey(c, constant.ContextKeyChannelKeyProtocol, dto.ChannelUpstreamProtocolInherit)
+	common.SetContextKey(c, constant.ContextKeyChannelIsMultiKey, false)
+	common.SetContextKey(c, constant.ContextKeyChannelMultiKeyIndex, 0)
+	common.SetContextKey(c, constant.ContextKeyChannelBaseUrl, "")
+	baseURL, err := channel.SelectUpstreamBaseURL()
+	if err != nil {
+		return types.NewErrorWithStatusCode(errors.New(i18n.T(c, i18n.MsgRelayChannelEndpointInvalid)), types.ErrorCodeInvalidRequest, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
+	}
+	common.SetContextKey(c, constant.ContextKeyChannelIsMultiKey, channel.ChannelInfo.IsMultiKey)
+	common.SetContextKey(c, constant.ContextKeyChannelMultiKeyIndex, index)
+
+	protocol := channel.KeyUpstreamProtocol(index)
 	if allocation, ok := channel.ChannelAllocationByPosition(index); ok && allocation.Key == key {
 		service.SetSelectedChannelAllocation(c, allocation.EntryID, allocation.Revision)
 		common.SetContextKey(c, constant.ContextKeyChannelAllocation, allocation)
+		protocol = allocation.UpstreamProtocol
 	} else {
 		common.SetContextKey(c, constant.ContextKeyChannelAllocation, model.ChannelAllocation{})
 	}
 	common.SetContextKey(c, constant.ContextKeyChannelKey, key)
-	common.SetContextKey(c, constant.ContextKeyChannelBaseUrl, channel.GetBaseURL())
+	common.SetContextKey(c, constant.ContextKeyChannelKeyProtocol, protocol)
+	common.SetContextKey(c, constant.ContextKeyChannelBaseUrl, baseURL)
+	return nil
 }
 
 // applySelectedChannelContext copies the selected channel's configuration into the
