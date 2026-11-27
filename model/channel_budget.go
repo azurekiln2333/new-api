@@ -382,7 +382,7 @@ func MigrateChannelBudgets(db *gorm.DB) error {
 
 // budgetLookupAllocation reads the allocation identity from the shared table
 // and validates that the attempt may use it.
-func budgetLookupAllocation(tx *gorm.DB, selection BudgetSelection) (*budgetKeyAllocation, error) {
+func budgetLookupAllocation(tx *gorm.DB, selection BudgetSelection, diagnosticScope bool) (*budgetKeyAllocation, error) {
 	if selection.ChannelID <= 0 || selection.AllocationID <= 0 || selection.AllocationRevision <= 0 || selection.UserID <= 0 {
 		return nil, fmt.Errorf("%w: channel and allocation are required", ErrBudgetAllocationInvalid)
 	}
@@ -427,7 +427,7 @@ func budgetLookupAllocation(tx *gorm.DB, selection BudgetSelection) (*budgetKeyA
 	case "all", "":
 	case "allowlist":
 		var models []string
-		if common.UnmarshalJsonStr(allocation.Models, &models) != nil || !budgetScopeServesModel(models, selection.ModelName) {
+		if common.UnmarshalJsonStr(allocation.Models, &models) != nil || (!diagnosticScope && !budgetScopeServesModel(models, selection.ModelName)) {
 			return nil, ErrBudgetAllocationInvalid
 		}
 	default:
