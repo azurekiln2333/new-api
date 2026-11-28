@@ -1,8 +1,11 @@
-import { Alert, AlertDescription } from '@/components/ui/alert'
 import { useTranslation } from 'react-i18next'
 
-import type { StatisticsCoverage } from './statistics-coverage-types'
-import { UNKNOWN_STATISTICS_COVERAGE } from './statistics-coverage-types'
+import { Alert, AlertDescription } from '@/components/ui/alert'
+
+import {
+  UNKNOWN_STATISTICS_COVERAGE,
+  type StatisticsCoverage,
+} from './statistics-coverage-types'
 
 export function StatisticsCoverageNotice(props: {
   coverage?: StatisticsCoverage

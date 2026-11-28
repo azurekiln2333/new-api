@@ -685,6 +685,7 @@ jobs:
           }
           run_stats_tests sources ./service -run '^(TestFixedPriceBillingDatabaseMatrix|TestRelayUsageReportsDatabaseMatrix|TestTaskUsageReportsDatabaseMatrix)$'
           run_stats_tests readers ./model -run '^TestUsageStatisticsReadersDatabaseMatrix$'
+          run_stats_tests rates ./model -run '^TestUsageEventRateSeriesDatabaseMatrix$'
           run_stats_tests transition ./model -run '^(TestUsageStatisticsTransition(DatabaseMatrix|RejectsAmbiguousHistoryAndBuffers)|TestInstallUsageReadLineageRequiresRetainedSetProof)$'
           run_stats_tests transition-race -race ./model -run '^TestUsageStatisticsTransitionDatabaseMatrix$'
           run_stats_tests backfill ./model -run '^(TestSumUsedQuotaCountsCacheTokensByUsageSemantics|TestUsageLegacyQuotaDataBaselineIsBoundedAndStable|TestDeleteOldLogBatchRequiresExactLinkedEventPayload|TestDeleteOldLogBatchRejectsLegacyNodeMutation|TestDeleteOldLogBatchRejectsLinkedNodeMutation|TestUsageEventBackfillBatchResumesAfterTransactionalFailure)$'
@@ -702,6 +703,9 @@ jobs:
               "readers": ("github.com/QuantumNous/new-api/model", {
                   "TestUsageStatisticsReadersDatabaseMatrix", "TestUsageStatisticsReadersDatabaseMatrix/sqlite", "TestUsageStatisticsReadersDatabaseMatrix/mysql", "TestUsageStatisticsReadersDatabaseMatrix/postgres",
               }),
+              "rates": ("github.com/QuantumNous/new-api/model", {
+                  "TestUsageEventRateSeriesDatabaseMatrix", "TestUsageEventRateSeriesDatabaseMatrix/sqlite", "TestUsageEventRateSeriesDatabaseMatrix/mysql", "TestUsageEventRateSeriesDatabaseMatrix/postgres",
+              }),
               "backfill": ("github.com/QuantumNous/new-api/model", {"TestSumUsedQuotaCountsCacheTokensByUsageSemantics", "TestUsageLegacyQuotaDataBaselineIsBoundedAndStable", "TestDeleteOldLogBatchRequiresExactLinkedEventPayload", "TestDeleteOldLogBatchRejectsLegacyNodeMutation", "TestDeleteOldLogBatchRejectsLinkedNodeMutation", "TestUsageEventBackfillBatchResumesAfterTransactionalFailure", "TestUsageEventBackfillBatchResumesAfterTransactionalFailure/sqlite", "TestUsageEventBackfillBatchResumesAfterTransactionalFailure/mysql", "TestUsageEventBackfillBatchResumesAfterTransactionalFailure/postgres"}),
               "retention-service": ("github.com/QuantumNous/new-api/service", {"TestSystemTaskLogRetentionStopsWhenUsageStatisticsAreNotReady", "TestSystemTaskLogRetentionDeletesOnlyAfterLegacyImportAndPreservesUsageTotals"}),
               "retention-model": ("github.com/QuantumNous/new-api/model", {"TestLogRequestDetailRetentionDatabaseMatrix"}),
@@ -718,12 +722,13 @@ jobs:
               readers = f"{prefix}/legacy_read_activation_cleanup_barriers"
               transition_names.add(readers)
               transition_names.update(f"{readers}/{case}" for case in (
-                  "channel_summary", "channel_detail_before_usage", "channel_detail_after_usage",
-                  "quota_before_usage", "quota_after_quota", "quota_after_rates",
                   "dashboard_all", "dashboard_username", "dashboard_self", "dashboard_users",
                   "rankings", "model_totals", "flow",
               ))
-              transition_names.add(f"{prefix}/empty_model_detail_equal_before_cutover_and_after_cleanup")
+              independent = f"{prefix}/statistics_never_read_log_database"
+              transition_names.add(independent)
+              transition_names.update(f"{independent}/{case}" for case in ("channel_summary", "channel_detail", "quota"))
+              transition_names.add(f"{prefix}/empty_model_detail_equal_after_activation_and_cleanup")
           expected["transition"] = ("github.com/QuantumNous/new-api/model", transition_names | {"TestUsageStatisticsTransitionRejectsAmbiguousHistoryAndBuffers", "TestInstallUsageReadLineageRequiresRetainedSetProof"})
           expected["transition-race"] = ("github.com/QuantumNous/new-api/model", transition_names)
           report = {"source_sha": source_sha, "scope": "saved source/read/backfill/retention statistics suites", "fixed_primary_and_log_dsn_matrix": ["sqlite-separate-log", "mysql-separate-log", "postgres-separate-log"], "passed": {}}

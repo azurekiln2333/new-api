@@ -24,7 +24,6 @@ import { useTranslation } from 'react-i18next'
 
 import { StaggerContainer, StaggerItem } from '@/components/page-transition'
 import { Button } from '@/components/ui/button'
-import { StatisticsCoverageNotice } from '@/lib/statistics-coverage'
 import { getUserQuotaDates } from '@/features/dashboard/api'
 import { useSummaryCardsConfig } from '@/features/dashboard/hooks/use-dashboard-config'
 import type { QuotaDataItem } from '@/features/dashboard/types'
@@ -33,6 +32,7 @@ import { toIntlLocale } from '@/i18n/languages'
 import { getCurrencyLabel, isCurrencyDisplayEnabled } from '@/lib/currency'
 import { formatCompactNumber, formatNumber, formatQuota } from '@/lib/format'
 import { requireServerSuccess } from '@/lib/server-error-message'
+import { StatisticsCoverageNotice } from '@/lib/statistics-coverage'
 import { computeTimeRange } from '@/lib/time'
 import { cn } from '@/lib/utils'
 import { useAuthStore } from '@/stores/auth-store'
@@ -297,11 +297,11 @@ export function SummaryCards() {
               </p>
             </div>
           </div>
-            {!usageTrendQuery.isPending && (
-              <StatisticsCoverageNotice
-                coverage={usageTrendQuery.data?.coverage}
-              />
-            )}
+          {!usageTrendQuery.isPending && (
+            <StatisticsCoverageNotice
+              coverage={usageTrendQuery.data?.coverage}
+            />
+          )}
           <StaggerContainer className='grid grid-cols-2 gap-1.5 sm:gap-3 lg:grid-cols-4'>
             {items.map((it) => (
               <StaggerItem

@@ -10,6 +10,8 @@ function stableStringify(obj) {
 
 const newKeys = {
   en: {
+    'Per-minute averages in buckets of up to {{seconds}} seconds':
+      'Per-minute averages in buckets of up to {{seconds}} seconds',
     'Coverage is unknown; totals may be incomplete.':
       'Coverage is unknown; totals may be incomplete.',
     'Totals include verified retained history; some older usage may be missing.':
@@ -105,6 +107,8 @@ const newKeys = {
       'fingerprint request no longer matches the previewed prompt',
   },
   zh: {
+    'Per-minute averages in buckets of up to {{seconds}} seconds':
+      '按最长 {{seconds}} 秒分段计算每分钟平均值',
     'Coverage is unknown; totals may be incomplete.':
       '统计覆盖范围未知，总计可能不完整。',
     'Totals include verified retained history; some older usage may be missing.':
@@ -190,6 +194,8 @@ const newKeys = {
       '指纹检测请求与预览的提示词不再匹配。',
   },
   'zh-TW': {
+    'Per-minute averages in buckets of up to {{seconds}} seconds':
+      '按最長 {{seconds}} 秒分段計算每分鐘平均值',
     'Coverage is unknown; totals may be incomplete.':
       '統計涵蓋範圍未知，總計可能不完整。',
     'Totals include verified retained history; some older usage may be missing.':
@@ -276,6 +282,8 @@ const newKeys = {
       '指紋偵測請求與預覽的提示詞不再相符。',
   },
   fr: {
+    'Per-minute averages in buckets of up to {{seconds}} seconds':
+      'Moyennes par minute sur des intervalles de {{seconds}} secondes maximum',
     'Coverage is unknown; totals may be incomplete.':
       'La couverture est inconnue ; les totaux peuvent être incomplets.',
     'Totals include verified retained history; some older usage may be missing.':
@@ -376,6 +384,8 @@ const newKeys = {
       'La requête de détection d’empreinte ne correspond plus à l’instruction prévisualisée.',
   },
   ja: {
+    'Per-minute averages in buckets of up to {{seconds}} seconds':
+      '最大 {{seconds}} 秒の区間ごとに算出した1分あたりの平均値',
     'Coverage is unknown; totals may be incomplete.':
       '集計対象の範囲が不明なため、合計が不完全な可能性があります。',
     'Totals include verified retained history; some older usage may be missing.':
@@ -475,6 +485,8 @@ const newKeys = {
       'フィンガープリント検出のリクエストがプレビューしたプロンプトと一致しなくなりました。',
   },
   ru: {
+    'Per-minute averages in buckets of up to {{seconds}} seconds':
+      'Средние значения в минуту за интервалы до {{seconds}} секунд',
     'Coverage is unknown; totals may be incomplete.':
       'Охват данных неизвестен; итоговые значения могут быть неполными.',
     'Totals include verified retained history; some older usage may be missing.':
@@ -574,6 +586,8 @@ const newKeys = {
       'Запрос проверки отпечатка больше не соответствует промпту из предпросмотра.',
   },
   vi: {
+    'Per-minute averages in buckets of up to {{seconds}} seconds':
+      'Giá trị trung bình mỗi phút theo các khoảng tối đa {{seconds}} giây',
     'Coverage is unknown; totals may be incomplete.':
       'Chưa rõ phạm vi dữ liệu; tổng số có thể chưa đầy đủ.',
     'Totals include verified retained history; some older usage may be missing.':

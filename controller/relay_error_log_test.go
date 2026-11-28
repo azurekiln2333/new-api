@@ -196,9 +196,12 @@ func TestResponsesWSRequestRunnerRequestContentDiagnostics(t *testing.T) {
 	user, token := setupResponsesWSRequestTest(t)
 	require.NoError(t, model.DB.AutoMigrate(&model.Log{}))
 	require.NoError(t, model.MigrateLogRequestDetails())
-	previousConsume, previousError := common.LogConsumeEnabled, constant.ErrorLogEnabled
-	common.LogConsumeEnabled, constant.ErrorLogEnabled = true, true
-	t.Cleanup(func() { common.LogConsumeEnabled, constant.ErrorLogEnabled = previousConsume, previousError })
+	previousConsume, previousError, previousExport := common.LogConsumeEnabled, constant.ErrorLogEnabled, common.DataExportEnabled
+	// This log-only fixture has no tracked usage report or dashboard assertion.
+	common.LogConsumeEnabled, constant.ErrorLogEnabled, common.DataExportEnabled = true, true, false
+	t.Cleanup(func() {
+		common.LogConsumeEnabled, constant.ErrorLogEnabled, common.DataExportEnabled = previousConsume, previousError, previousExport
+	})
 	t.Setenv("REQUEST_CONTENT_LOG_ENABLED", "true")
 	runner, _ := newResponsesWSTestRunner(t, token)
 	var refs []string

@@ -45,10 +45,7 @@ export async function getUserQuotaDates(
   isAdmin = false
 ) {
   const endpoint = isAdmin ? '/api/data' : '/api/data/self'
-  const res = await api.get<QuotaDataResponse>(
-    endpoint,
-    { params }
-  )
+  const res = await api.get<QuotaDataResponse>(endpoint, { params })
   return res.data
 }
 
@@ -63,10 +60,10 @@ export async function getUserQuotaDataByUsers(
   },
   signal?: AbortSignal
 ) {
-  const res = await api.get<QuotaDataResponse>(
-    '/api/data/users',
-    { params, signal }
-  )
+  const res = await api.get<QuotaDataResponse>('/api/data/users', {
+    params,
+    signal,
+  })
   return res.data
 }
 

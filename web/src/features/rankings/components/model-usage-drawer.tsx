@@ -16,12 +16,11 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { useTranslation } from 'react-i18next'
 import type { ReactNode } from 'react'
+import { useTranslation } from 'react-i18next'
 
 import { sideDrawerContentClassName } from '@/components/drawer-layout'
 import { ErrorState } from '@/components/error-state'
-import { StatisticsCoverageNotice } from '@/lib/statistics-coverage'
 import {
   Sheet,
   SheetContent,
@@ -33,6 +32,7 @@ import { Skeleton } from '@/components/ui/skeleton'
 import { toIntlLocale } from '@/i18n/languages'
 import { formatQuotaWithCurrency } from '@/lib/currency'
 import { getLobeIcon } from '@/lib/lobe-icon'
+import { StatisticsCoverageNotice } from '@/lib/statistics-coverage'
 import { cn } from '@/lib/utils'
 
 import { useRankingModelUsage } from '../hooks/use-rankings'
@@ -66,11 +66,11 @@ export function ModelUsageDrawer(props: ModelUsageDrawerProps) {
   const coverage = query.data?.coverage
   const hasUnverifiedEmptyUsage = Boolean(
     coverage?.complete !== true &&
-      (!usage ||
-        (usage.users.length === 0 &&
-          usage.totals.requests === 0 &&
-          usage.totals.tokens === 0 &&
-          usage.totals.quota === 0))
+    (!usage ||
+      (usage.users.length === 0 &&
+        usage.totals.requests === 0 &&
+        usage.totals.tokens === 0 &&
+        usage.totals.quota === 0))
   )
   const requestsValue = hasUnverifiedEmptyUsage
     ? '—'
@@ -151,14 +151,8 @@ export function ModelUsageDrawer(props: ModelUsageDrawerProps) {
             <div className='flex flex-col gap-6'>
               <StatisticsCoverageNotice coverage={coverage} />
               <section className='grid grid-cols-3 gap-2'>
-                <SummaryStat
-                  label={t('Requests')}
-                  value={requestsValue}
-                />
-                <SummaryStat
-                  label={t('Tokens')}
-                  value={tokensValue}
-                />
+                <SummaryStat label={t('Requests')} value={requestsValue} />
+                <SummaryStat label={t('Tokens')} value={tokensValue} />
                 <SummaryStat
                   label={t('Quota')}
                   // Quota is a token amount, not a token count: render it with

@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/internal/testutil"
 	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/service"
@@ -108,6 +109,7 @@ func TestLogExportDatabaseMatrix(t *testing.T) {
 				mainType = common.DatabaseTypeSQLite
 			}
 			useLogExportDatabases(t, mainDB, db, mainType, tc.typ)
+			testutil.MigrateUsageStatisticsForTestDatabase(t, mainDB)
 			require.NoError(t, mainDB.AutoMigrate(&model.Channel{}))
 			if tc.kind == "clickhouse" {
 				t.Setenv("LOG_SQL_DSN", isolatedDSN)
@@ -254,6 +256,7 @@ func TestLogExportRules(t *testing.T) {
 	db, _ := newAuditTestDatabase(t, "sqlite", "")
 	useLogExportDatabases(t, db, db, common.DatabaseTypeSQLite, common.DatabaseTypeSQLite)
 	require.NoError(t, db.AutoMigrate(&model.Channel{}, &model.Log{}, &model.QuotaData{}))
+	testutil.MigrateUsageStatisticsForTestDatabase(t, db)
 	now := time.Now().Unix()
 	seedExportLogs(t, db, db, now)
 	logSetting := operation_setting.GetLogSetting()
@@ -318,9 +321,9 @@ func TestLogStatisticsReturnsCoverageAndHonorsAdminUserScope(t *testing.T) {
 	db, _ := newAuditTestDatabase(t, "sqlite", "")
 	useLogExportDatabases(t, db, db, common.DatabaseTypeSQLite, common.DatabaseTypeSQLite)
 	require.NoError(t, db.AutoMigrate(&model.Log{}, &model.QuotaData{}))
-	require.NoError(t, model.MigrateUsageStatistics(db))
-	require.NoError(t, model.MigrateUsageEventBackfill(db))
+	testutil.MigrateUsageStatisticsForTestDatabase(t, db)
 	now := time.Now().Unix()
+	activateUsageStatisticsForEmptyRetainedSource(t, db, now-60, now)
 	seedUsageStatControllerFact(t, now-30, 1, 11)
 	seedUsageStatControllerFact(t, now-30, 2, 13)
 	query := fmt.Sprintf("start_timestamp=%d&end_timestamp=%d", now-60, now)

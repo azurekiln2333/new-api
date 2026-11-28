@@ -149,13 +149,14 @@ describe('ModelUsageDrawer', () => {
 
     renderDrawer()
 
-    expect(await screen.findByText('No usage data for this period')).toBeVisible()
+    expect(
+      await screen.findByText('No usage data for this period')
+    ).toBeVisible()
     expect(
       screen.queryByText('No verified usage data available')
     ).not.toBeInTheDocument()
     expect(screen.queryByRole('status')).not.toBeInTheDocument()
   })
-
 
   it('keeps observed subtotals visible and labels partial history', async () => {
     vi.spyOn(api, 'get').mockResolvedValue({

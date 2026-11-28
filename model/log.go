@@ -897,9 +897,9 @@ func streamLogs(tx *gorm.DB, order string, fn func(*Log) error) error {
 	return rows.Err()
 }
 
-// Stat is the usage-log summary behind the log header cards. CacheReadTokens
-// and InputTokens feed the cache hit rate card; InputTokens is the total input
-// under settlement semantics (see logCacheTokenSelect).
+// Stat is the durable usage summary behind the log header cards. CacheReadTokens
+// and InputTokens feed the cache hit rate card; InputTokens includes Anthropic
+// cache reads and writes, which its prompt token count excludes.
 type Stat struct {
 	Quota           int   `json:"quota"`
 	Rpm             int   `json:"rpm"`
@@ -916,99 +916,9 @@ func SumUsedQuota(filter LogFilter) (Stat, error) {
 		return Stat{}, err
 	}
 	if !installed {
-		legacy, legacyErr := sumUsedQuotaFromLogs(filter)
-		// The three legacy queries must finish before checking the monotonic
-		// marker again. Activation followed by cleanup may invalidate any of
-		// their snapshots; retry the entire summary from durable facts then.
-		installed, err = UsageReadLineageInstalled(context.Background())
-		if err != nil {
-			return Stat{}, err
-		}
-		if !installed {
-			return legacy, legacyErr
-		}
+		return Stat{}, ErrUsageStatisticsNotReady
 	}
 	return SumUsageEventQuota(context.Background(), filter)
-}
-
-func sumUsedQuotaFromLogs(filter LogFilter) (stat Stat, err error) {
-	filter.Type = LogTypeUnknown
-	tx, err := filter.apply(LOG_DB.Table("logs").Select("COALESCE(sum(quota), 0) quota"))
-	if err != nil {
-		return stat, err
-	}
-	rpmTpmQuery, err := filter.apply(LOG_DB.Table("logs").Select("count(*) rpm, COALESCE(sum(prompt_tokens), 0) + COALESCE(sum(completion_tokens), 0) tpm"))
-	if err != nil {
-		return stat, err
-	}
-	tx = tx.Where("logs.type = ?", LogTypeConsume)
-	rpmTpmQuery = rpmTpmQuery.Where("logs.type = ?", LogTypeConsume)
-	recent := common.GetTimestamp() - 60
-	rpmTpmQuery = rpmTpmQuery.Where("logs.created_at >= ?", recent)
-	if err := tx.Scan(&stat).Error; err != nil {
-		return stat, common.NewMessage("Failed to query statistics")
-	}
-	var rateStat struct {
-		Rpm int
-		Tpm int
-	}
-	if err := rpmTpmQuery.Scan(&rateStat).Error; err != nil {
-		return stat, common.NewMessage("Failed to query statistics")
-	}
-	stat.Rpm = rateStat.Rpm
-	stat.Tpm = rateStat.Tpm
-	cacheQuery, err := filter.apply(LOG_DB.Table("logs").Select(logCacheTokenSelect()))
-	if err != nil {
-		return stat, err
-	}
-	var cacheStat struct {
-		CacheReadTokens int64
-		InputTokens     int64
-	}
-	if err := cacheQuery.Where("logs.type = ?", LogTypeConsume).Scan(&cacheStat).Error; err == nil {
-		stat.CacheReadTokens = cacheStat.CacheReadTokens
-		stat.InputTokens = cacheStat.InputTokens
-	}
-	return stat, nil
-}
-
-// logCacheTokenSelect returns the aggregate behind the cache hit rate: the
-// cache-read token total and the total input tokens under settlement
-// semantics. Anthropic prompt tokens exclude both cache categories, so reads
-// and writes are added back; OpenAI prompt tokens already include them,
-// including converted responses. The rule matches the token accounting in
-// RecordConsumeLog and never looks at the model name or the request endpoint.
-//
-// SQLite, MySQL and ClickHouse parse the other column with native JSON
-// functions guarded so a non-JSON row counts as zero. PostgreSQL extracts the
-// fields with a regular expression instead: casting legacy malformed text to
-// json would fail the whole aggregate.
-func logCacheTokenSelect() string {
-	var (
-		cacheRead  string
-		cacheWrite string
-		semantic   string
-	)
-	switch common.LogDatabaseType() {
-	case common.DatabaseTypeMySQL:
-		cacheRead = "CASE WHEN JSON_VALID(other) THEN GREATEST(0, COALESCE(CAST(JSON_UNQUOTE(JSON_EXTRACT(other, '$.cache_tokens')) AS SIGNED), 0)) ELSE 0 END"
-		cacheWrite = "CASE WHEN JSON_VALID(other) THEN GREATEST(0, COALESCE(CAST(JSON_UNQUOTE(JSON_EXTRACT(other, '$.cache_write_tokens')) AS SIGNED), 0)) ELSE 0 END"
-		semantic = "CASE WHEN JSON_VALID(other) THEN JSON_UNQUOTE(JSON_EXTRACT(other, '$.usage_semantic')) END"
-	case common.DatabaseTypePostgreSQL:
-		cacheRead = `GREATEST(0, COALESCE(substring(other from '"cache_tokens"[[:space:]]*:[[:space:]]*(-?[0-9]+)')::bigint, 0))`
-		cacheWrite = `GREATEST(0, COALESCE(substring(other from '"cache_write_tokens"[[:space:]]*:[[:space:]]*(-?[0-9]+)')::bigint, 0))`
-		semantic = `substring(other from '"usage_semantic"[[:space:]]*:[[:space:]]*"([a-z]+)"')`
-	case common.DatabaseTypeClickHouse:
-		cacheRead = "greatest(0, JSONExtractInt(other, 'cache_tokens'))"
-		cacheWrite = "greatest(0, JSONExtractInt(other, 'cache_write_tokens'))"
-		semantic = "JSONExtractString(other, 'usage_semantic')"
-	default:
-		cacheRead = "CASE WHEN json_valid(other) THEN MAX(0, COALESCE(CAST(json_extract(other, '$.cache_tokens') AS INTEGER), 0)) ELSE 0 END"
-		cacheWrite = "CASE WHEN json_valid(other) THEN MAX(0, COALESCE(CAST(json_extract(other, '$.cache_write_tokens') AS INTEGER), 0)) ELSE 0 END"
-		semantic = "CASE WHEN json_valid(other) THEN json_extract(other, '$.usage_semantic') END"
-	}
-	return "COALESCE(SUM(" + cacheRead + "), 0) AS cache_read_tokens, " +
-		"COALESCE(SUM(prompt_tokens + CASE WHEN " + semantic + " = 'anthropic' THEN " + cacheRead + " + " + cacheWrite + " ELSE 0 END), 0) AS input_tokens"
 }
 
 func CountOldLog(ctx context.Context, targetTimestamp int64) (int64, error) {
@@ -1056,7 +966,7 @@ func DeleteOldLogBatch(ctx context.Context, targetTimestamp int64, limit int) (i
 		}
 		var candidates []Log
 		// Read numeric dimensions and transient metadata only; never Content.
-		if err := lockForUpdateLogDB(sourceTx).Select("id", "user_id", "created_at", "type", "username", "token_name", "model_name", "quota", "prompt_tokens", "completion_tokens", "channel_id", "token_id", logGroupCol, "request_id", "upstream_request_id", "other").
+		if err := lockForUpdateLogDB(sourceTx).Select("id", "user_id", "created_at", "type", "username", "token_name", "model_name", "quota", "prompt_tokens", "completion_tokens", "channel_id", "token_id", "group", "request_id", "upstream_request_id", "other").
 			Where("created_at < ?", targetTimestamp).Order("created_at, id").Limit(min(limit, 100)).Find(&candidates).Error; err != nil {
 			return err
 		}

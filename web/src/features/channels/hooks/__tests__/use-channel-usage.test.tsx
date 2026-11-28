@@ -31,18 +31,16 @@ import { I18nextProvider } from 'react-i18next'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 
 import { api } from '@/lib/api'
+import type { StatisticsCoverage } from '@/lib/statistics-coverage-types'
 
 import {
   ChannelRowActionsLayoutContext,
   type ChannelRowActionsLayout,
 } from '../../components/channel-row-actions-context'
-import {
-  ChannelUsageContext,
-} from '../../components/channel-usage-context-value'
 import { ChannelUsedTokens } from '../../components/channel-usage-context'
+import { ChannelUsageContext } from '../../components/channel-usage-context-value'
 import { channelsQueryKeys } from '../../lib/channel-actions'
 import type { ChannelUsageSummary } from '../../types'
-import type { StatisticsCoverage } from '@/lib/statistics-coverage-types'
 import { useChannelUsageSummaries } from '../use-channel-usage'
 
 const i18n = createInstance()
@@ -250,11 +248,7 @@ test('used tokens keeps the exact total and abbreviation visible in table layout
 })
 
 test('used tokens updates the card abbreviation when the interface language changes', async () => {
-  renderUsedTokens(
-    { 1: usage({ total_tokens: 318_574_217 }) },
-    false,
-    'card'
-  )
+  renderUsedTokens({ 1: usage({ total_tokens: 318_574_217 }) }, false, 'card')
   expect(screen.getByText('318.6M')).toBeVisible()
 
   await act(async () => {

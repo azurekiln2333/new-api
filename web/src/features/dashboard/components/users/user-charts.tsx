@@ -33,7 +33,6 @@ import { toast } from 'sonner'
 import { IconBadge } from '@/components/ui/icon-badge'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
-import { StatisticsCoverageNotice } from '@/lib/statistics-coverage'
 import { useTheme } from '@/context/theme-provider'
 import { getUserQuotaDataByUsers } from '@/features/dashboard/api'
 import { ChartMetricToggle } from '@/features/dashboard/components/ui/chart-metric-toggle'
@@ -56,6 +55,7 @@ import type {
 import { toIntlLocale } from '@/i18n/languages'
 import { ROLE } from '@/lib/roles'
 import { requireServerSuccess } from '@/lib/server-error-message'
+import { StatisticsCoverageNotice } from '@/lib/statistics-coverage'
 import { getRollingDateRange, type TimeGranularity } from '@/lib/time'
 import { VCHART_OPTION } from '@/lib/vchart'
 import { useAuthStore } from '@/stores/auth-store'
@@ -338,9 +338,7 @@ export function UserCharts(props: UserChartsProps) {
                 <div className='text-sm font-semibold'>{t(chart.labelKey)}</div>
               </div>
 
-              <div className='h-[300px] p-1.5 sm:h-96 sm:p-2'>
-                {content}
-              </div>
+              <div className='h-[300px] p-1.5 sm:h-96 sm:p-2'>{content}</div>
             </div>
           )
         })}

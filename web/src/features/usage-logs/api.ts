@@ -87,7 +87,7 @@ async function fetchLogStats<T>(
   const path = buildApiPath(endpoint, isAdmin)
   const res = await api.get<GetLogStatsResponse>(
     `${path}/stat?${queryParams}`,
-    signal ? { signal } : undefined
+    { signal, disableDuplicate: true }
   )
   return res.data
 }
@@ -96,11 +96,8 @@ async function fetchLogStats<T>(
 // Common Log APIs
 // ============================================================================
 
-export const getAllLogs = (
-  params: GetLogsParams = {},
-  signal?: AbortSignal
-) => fetchLogs('/api/log', params, true, signal)
-
+export const getAllLogs = (params: GetLogsParams = {}, signal?: AbortSignal) =>
+  fetchLogs('/api/log', params, true, signal)
 
 export const getUserLogs = (
   params: Omit<GetLogsParams, 'username' | 'channel' | 'user_scope'> = {},
@@ -113,13 +110,9 @@ export const getLogStats = (
 ) => fetchLogStats('/api/log', params, true, signal)
 
 export const getUserLogStats = (
-  params: Omit<
-    GetLogStatsParams,
-    'username' | 'channel' | 'user_scope'
-  > = {},
+  params: Omit<GetLogStatsParams, 'username' | 'channel' | 'user_scope'> = {},
   signal?: AbortSignal
 ) => fetchLogStats('/api/log', selfLogParams(params), false, signal)
-
 
 /**
  * Stream the logs matching params, newest first. The server sends one JSON

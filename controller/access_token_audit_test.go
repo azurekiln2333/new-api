@@ -1487,7 +1487,14 @@ func TestIndependentAuditLogStores(t *testing.T) {
 				assert.Equal(t, "192.0.2.8", status.LastUsedIp)
 				model.RecordLog(1, model.LogTypeTopup, common.NewMessage("independent business"))
 				_, err = model.DeleteOldLogBatch(context.Background(), time.Now().Unix()+1, 100)
-				require.NoError(t, err)
+				if tc.kind == "clickhouse" {
+					require.ErrorIs(t, err, model.ErrUsageStatisticsNotReady)
+					var retained int64
+					require.NoError(t, model.LOG_DB.Model(&model.Log{}).Where("type = ?", model.LogTypeTopup).Count(&retained).Error)
+					assert.EqualValues(t, 1, retained)
+				} else {
+					require.NoError(t, err)
+				}
 				_, total, err = model.GetAuditLogs(model.AuditLogFilter{UserId: 1}, 0, 20, 1)
 				require.NoError(t, err)
 				assert.EqualValues(t, 1, total)

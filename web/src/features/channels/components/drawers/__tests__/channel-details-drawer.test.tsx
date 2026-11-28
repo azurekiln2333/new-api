@@ -126,12 +126,13 @@ function mockDetailApi(
   payload: ChannelUsageDetail,
   currentChannel: () => Channel = () => channel
 ) {
+  const { coverage, ...data } = payload
   return vi.spyOn(api, 'get').mockImplementation(async (url) => {
     if (url === '/api/channel/7') {
       return { data: { success: true, data: currentChannel() } }
     }
     if (url === '/api/channel/7/usage') {
-      return { data: { success: true, data: payload } }
+      return { data: { success: true, data, coverage } }
     }
     throw new Error(`unexpected request: ${url}`)
   })

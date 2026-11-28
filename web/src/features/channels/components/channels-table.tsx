@@ -54,8 +54,8 @@ import {
 import { useMediaQuery } from '@/hooks'
 import { useTableUrlState } from '@/hooks/use-table-url-state'
 import { hasPermission } from '@/lib/admin-permissions'
-import { StatisticsCoverageNotice } from '@/lib/statistics-coverage'
 import { requireServerSuccess } from '@/lib/server-error-message'
+import { StatisticsCoverageNotice } from '@/lib/statistics-coverage'
 import { cn } from '@/lib/utils'
 import { useAuthStore } from '@/stores/auth-store'
 
@@ -374,8 +374,7 @@ export function ChannelsTable() {
     coverage: usageCoverage,
     refetch: refetchUsage,
     isLoading: isUsageLoading,
-  } =
-    useChannelUsageSummaries(pageChannelIds)
+  } = useChannelUsageSummaries(pageChannelIds)
   const usageContext = useMemo(
     () => ({ usageByChannel, coverage: usageCoverage }),
     [usageByChannel, usageCoverage]

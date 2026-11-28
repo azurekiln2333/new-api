@@ -312,7 +312,7 @@ it('keeps the exact consumed token count and abbreviation visible in table view'
 })
 
 it('shows an em dash instead of tokens when channel usage is not verified', async () => {
-  const card = await renderCardView(null)
+  await renderCardView(null)
 
   expect(screen.getByText('—')).toBeVisible()
   expect(

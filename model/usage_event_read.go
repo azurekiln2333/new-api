@@ -178,6 +178,87 @@ func SumUsageEventTokens(ctx context.Context, filter LogFilter) (int, error) {
 	return int(total), nil
 }
 
+// UsageRatePoint is an observed consume-event rate per minute. Timestamp is
+// the inclusive start of a bucket anchored at the requested start second.
+type UsageRatePoint struct {
+	Timestamp int64   `json:"timestamp"`
+	RPM       float64 `json:"rpm"`
+	TPM       float64 `json:"tpm"`
+}
+
+// UsageRateSeries contains at most 1,440 buckets. Coverage must accompany this
+// subtotal: an empty bucket does not certify that historical capture was complete.
+type UsageRateSeries struct {
+	Rates         []UsageRatePoint `json:"rates"`
+	BucketSeconds int64            `json:"bucket_seconds"`
+}
+
+// ReadUsageEventRates groups source-ready consume facts in the primary store,
+// independent of logs and projection state. Callers must retain coverage and
+// serving readiness checks. Prompt and completion remain raw tokens.
+func ReadUsageEventRates(ctx context.Context, filter LogFilter) (UsageRateSeries, error) {
+	start, end := filter.StartTimestamp, filter.EndTimestamp
+	if start <= 0 || end < start {
+		return UsageRateSeries{}, ErrUsageEventInvalid
+	}
+	// Positive inclusive bounds keep duration within int64 even at MaxInt64.
+	// Ceil before multiplication avoids overflowing duration + divisor - 1.
+	const maxBuckets, minute = int64(1440), int64(60)
+	duration := end - start + 1
+	bucketSeconds := ((duration-1)/(maxBuckets*minute) + 1) * minute
+	bucketCount := (duration-1)/bucketSeconds + 1
+	query, required, err := usageFactQuery(ctx, filter)
+	if err != nil {
+		return UsageRateSeries{}, err
+	}
+	if _, err := GetUsageStatisticsCoverage(ctx, UsageStatisticsFacts, start, end); err != nil {
+		return UsageRateSeries{}, err
+	}
+	required |= UsageEventKnownPromptTokens | UsageEventKnownCompletionTokens
+	var rows []struct {
+		BucketOffset     int64
+		Count            int64
+		PromptTokens     int64
+		CompletionTokens int64
+		UnknownCount     int64
+	}
+	// Modulo computes integral bucket offsets on every primary dialect; SQL
+	// division would round differently on SQLite, MySQL and PostgreSQL. Group
+	// individual measures before checked addition, never SUM(prompt+completion).
+	err = query.Select(`occurred_at - ? - ((occurred_at - ?) % ?) AS bucket_offset,
+		COUNT(*) AS count, COALESCE(SUM(prompt_tokens), 0) AS prompt_tokens,
+		COALESCE(SUM(completion_tokens), 0) AS completion_tokens,
+		COALESCE(SUM(CASE WHEN (known_mask & ?) <> ? THEN 1 ELSE 0 END), 0) AS unknown_count`,
+		start, start, bucketSeconds, required, required).
+		Group("bucket_offset").Order("bucket_offset").Scan(&rows).Error
+	if err != nil {
+		return UsageRateSeries{}, err
+	}
+	points := make([]UsageRatePoint, bucketCount)
+	for i := range points {
+		points[i].Timestamp = start + int64(i)*bucketSeconds
+	}
+	for _, row := range rows {
+		if row.UnknownCount != 0 {
+			return UsageRateSeries{}, ErrUsageStatisticsNotReady
+		}
+		if row.BucketOffset < 0 || row.BucketOffset >= duration || row.BucketOffset%bucketSeconds != 0 {
+			return UsageRateSeries{}, ErrUsageEventInvalid
+		}
+		tokens, err := checkedUsageAdd(row.PromptTokens, row.CompletionTokens)
+		if err != nil || row.Count < 0 {
+			return UsageRateSeries{}, ErrUsageEventOverflow
+		}
+		seconds := min(bucketSeconds, duration-row.BucketOffset)
+		point := &points[row.BucketOffset/bucketSeconds]
+		// Convert only after checked integer aggregation. These rates are
+		// display quantities, not quota conversions or billable multipliers.
+		point.RPM = float64(row.Count) * float64(minute) / float64(seconds)
+		point.TPM = float64(tokens) * float64(minute) / float64(seconds)
+	}
+	return UsageRateSeries{Rates: points, BucketSeconds: bucketSeconds}, nil
+}
+
 // usageChannelReadRow is one projection or one ready, unapplied tail event.
 // Both halves are read in ONE SQL statement, so Apply cannot move an event
 // between two independently observed snapshots and lose or double-count it.
@@ -198,7 +279,7 @@ func readUsageChannels(ctx context.Context, ids []int, models bool) ([]usageChan
 		return nil, err
 	}
 	base := DB.WithContext(ctx).Model(&UsageChannel{}).
-		Select("channel_id, '' AS model_name, " + commonTrueVal + " AS model_known, consume_count, gross_quota, prompt_tokens, completion_tokens, last_used_at, 0 AS pending").
+		Select("channel_id, '' AS model_name, (1 = 1) AS model_known, consume_count, gross_quota, prompt_tokens, completion_tokens, last_used_at, 0 AS pending").
 		Where("projection_version = ? AND channel_id IN ?", UsageEventProjectionVersion, ids)
 	if models {
 		base = DB.WithContext(ctx).Model(&UsageChannelModel{}).

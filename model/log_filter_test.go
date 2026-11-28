@@ -2,6 +2,7 @@ package model
 
 import (
 	"context"
+	"math"
 	"os"
 	"slices"
 	"strings"
@@ -215,6 +216,28 @@ func TestLogUserScopesShareListStatAndStream(t *testing.T) {
 			}
 		})
 		require.NoError(t, db.Create(&rows).Error)
+		// This scope-only fixture uses synthetic reader membership, not
+		// production activation or coverage proof. No source buffers are cleared.
+		require.NoError(t, installUsageReadLineageTestOnly(t.Context(), UsageReadLineage{
+			IncludeLegacyQuotaData: true,
+			LegacyBaselineDigest: strings.Repeat("c", 64), FenceDigest: strings.Repeat("d", 64),
+			LegacySourceNamespace: strings.Repeat("1", 32), LegacyCollectionEpoch: strings.Repeat("2", 32),
+			LiveSourceNamespace: strings.Repeat("a", 32), LiveCollectionEpoch: strings.Repeat("b", 32),
+			DashboardEligibility: UsageEventProjectHours,
+		}))
+		// Numeric summaries read independent ready facts; the retained rows
+		// above remain the list/export scope fixture only.
+		for i, row := range rows {
+			input := usageEventTestInput(int64(i + 1))
+			input.OccurredAt, input.UserID = row.CreatedAt, int64(row.UserId)
+			input.Username, input.TokenName, input.ModelName = row.Username, row.TokenName, row.ModelName
+			input.GroupName, input.RequestID, input.UpstreamRequestID = row.Group, row.RequestId, row.UpstreamRequestId
+			input.ChannelID, input.TokenID, input.Eligibility = int64(row.ChannelId), int64(row.TokenId), 0
+			input.QuotaMagnitude, input.PromptTokens, input.CompletionTokens = int64(row.Quota), int64(row.PromptTokens), int64(row.CompletionTokens)
+			input.CacheReadTokens, input.CacheWriteTokens = []int64{20, 30, 40}[i], 0
+			_, err := PrepareUsageEvent(t.Context(), input, UsageEventSourceReady)
+			require.NoError(t, err)
+		}
 		for _, tc := range []struct {
 			scope LogUserScope
 			ids   []string
@@ -333,6 +356,219 @@ func TestSumUsedQuotaCountsCacheTokensByUsageSemantics(t *testing.T) {
 			assert.ErrorIs(t, err, ErrUsageStatisticsNotReady)
 		})
 	})
+}
+
+func TestUsageEventRateSeriesDatabaseMatrix(t *testing.T) {
+	for _, dialect := range []string{"sqlite", "mysql", "postgres"} {
+		t.Run(dialect, func(t *testing.T) {
+			db := openUsageEventTestDatabase(t, dialect)
+			prepareUsageBackfillFixture(t, db)
+			previousLogs := LOG_DB
+			LOG_DB = nil
+			t.Cleanup(func() { LOG_DB = previousLogs })
+			const start int64 = 1700000003
+			const owner = 91230
+			ctx := t.Context()
+			t.Run("inclusive_rates_keep_raw_tokens_scope_and_projection_independence", func(t *testing.T) {
+				clearUsageEventTestRows(t, db)
+				var ready []UsageEventReceipt
+				for i, item := range []struct {
+					offset     int64
+					user       int64
+					prompt     int64
+					completion int64
+					state      UsageEventSourceState
+					refund     bool
+				}{
+					{-1, owner, 1000, 0, UsageEventSourceReady, false},
+					{0, owner, 100, 20, UsageEventSourceReady, false},
+					{59, owner, 30, 10, UsageEventSourceReady, false},
+					{60, owner + 1, 200, 20, UsageEventSourceReady, false},
+					{119, owner, 50, 10, UsageEventSourceReady, false},
+					{149, owner, 15, 5, UsageEventSourceReady, false},
+					{150, owner, 2000, 0, UsageEventSourceReady, false},
+					{1, owner, 9000, 0, UsageEventSourcePending, false},
+					{2, owner, 9000, 0, UsageEventSourceUnknown, false},
+					{3, owner, 0, 0, UsageEventSourceReady, true},
+				} {
+					input := usageEventTestInput(int64(i + 1))
+					input.OccurredAt, input.UserID = start+item.offset, item.user
+					input.ModelName, input.TokenName, input.GroupName = "rate-model", "rate-token", "rate-group"
+					input.RequestID, input.UpstreamRequestID = "rate-50%_request", "rate-upstream"
+					input.PromptTokens, input.CompletionTokens = item.prompt, item.completion
+					if item.user != owner {
+						input.Username, input.RequestID = "other-owner", "rate-other"
+					}
+					if item.refund {
+						input.Kind, input.Eligibility = UsageEventKindRefund, 0
+					}
+					state := item.state
+					if state == UsageEventSourceUnknown {
+						state = UsageEventSourcePending
+					}
+					receipt, err := PrepareUsageEvent(ctx, input, state)
+					require.NoError(t, err)
+					if item.state == UsageEventSourceUnknown {
+						require.NoError(t, ConfirmUsageEvent(ctx, receipt, UsageEventOutcome{State: UsageEventSourceUnknown, EvidenceRef: "rate-outcome-unknown"}))
+					}
+					if item.state == UsageEventSourceReady {
+						ready = append(ready, receipt)
+						if item.offset == 0 {
+							require.NoError(t, ApplyUsageEvent(ctx, receipt))
+						}
+					}
+				}
+				filter := LogFilter{StartTimestamp: start, EndTimestamp: start + 149}
+				want := UsageRateSeries{BucketSeconds: 60, Rates: []UsageRatePoint{
+					{Timestamp: start, RPM: 2, TPM: 160},
+					{Timestamp: start + 60, RPM: 2, TPM: 280},
+					{Timestamp: start + 120, RPM: 2, TPM: 40},
+				}}
+				series, err := ReadUsageEventRates(ctx, filter)
+				require.NoError(t, err)
+				assert.Equal(t, want, series)
+				installed, err := UsageReadLineageInstalled(ctx)
+				require.NoError(t, err)
+				assert.False(t, installed, "activation never enables a serving log fallback")
+				coverage, err := GetUsageStatisticsCoverage(ctx, UsageStatisticsFacts, start, start+149)
+				require.NoError(t, err)
+				assert.False(t, coverage.Complete, "dense empty bins remain observed subtotals, not verified historical zero")
+				assert.Equal(t, UsageCoveragePartial, coverage.Coverage)
+
+				for _, tc := range []struct {
+					name   string
+					filter LogFilter
+					rates  []UsageRatePoint
+				}{
+					{"all", LogFilter{UserScope: LogUserScopeAll, ScopeUserId: owner}, want.Rates},
+					{"self", LogFilter{UserScope: LogUserScopeSelf, ScopeUserId: owner}, []UsageRatePoint{{start, 2, 160}, {start + 60, 1, 60}, {start + 120, 2, 40}}},
+					{"others", LogFilter{UserScope: LogUserScopeOthers, ScopeUserId: owner}, []UsageRatePoint{{start, 0, 0}, {start + 60, 1, 220}, {start + 120, 0, 0}}},
+					{"self_id", LogFilter{UserId: owner}, []UsageRatePoint{{start, 2, 160}, {start + 60, 1, 60}, {start + 120, 2, 40}}},
+					{"literal_fuzzy_filters", LogFilter{Username: "usage-own", ModelName: "rate-mod", TokenName: "rate-tok", Group: "rate-gro", RequestId: "50%_", UpstreamRequestId: "rate-up", Channel: 91232}, []UsageRatePoint{{start, 2, 160}, {start + 60, 1, 60}, {start + 120, 2, 40}}},
+					{"exact_filters", LogFilter{Username: "usage-owner", ModelName: "rate-model", TokenName: "rate-token", Group: "rate-group", RequestId: "rate-50%_request", UpstreamRequestId: "rate-upstream", Channel: 91232, MatchMode: LogMatchExact}, []UsageRatePoint{{start, 2, 160}, {start + 60, 1, 60}, {start + 120, 2, 40}}},
+					{"legacy_model_pattern", LogFilter{ModelName: "rate-%", MatchMode: LogMatchExact}, want.Rates},
+					{"type_does_not_change_consume_rates", LogFilter{Type: LogTypeRefund}, want.Rates},
+					{"empty_match_is_partial_subtotal", LogFilter{TokenName: "missing-token", MatchMode: LogMatchExact}, []UsageRatePoint{{start, 0, 0}, {start + 60, 0, 0}, {start + 120, 0, 0}}},
+				} {
+					t.Run(tc.name, func(t *testing.T) {
+						tc.filter.StartTimestamp, tc.filter.EndTimestamp = start, start+149
+						got, err := ReadUsageEventRates(ctx, tc.filter)
+						require.NoError(t, err)
+						assert.Equal(t, UsageRateSeries{Rates: tc.rates, BucketSeconds: 60}, got)
+					})
+				}
+				// Real retained-row deletion and projection replay cannot change
+				// this fact-only curve, including its ready unapplied contribution.
+				require.NoError(t, db.AutoMigrate(&Log{}))
+				log := Log{UserId: owner, CreatedAt: start, Type: LogTypeConsume, RequestId: "rate-source-row", PromptTokens: 9999}
+				require.NoError(t, db.Create(&log).Error)
+				t.Cleanup(func() { require.NoError(t, db.Where("id = ?", log.Id).Delete(&Log{}).Error) })
+				require.NoError(t, db.Where("id = ?", log.Id).Delete(&Log{}).Error)
+				for _, receipt := range ready {
+					require.NoError(t, ApplyUsageEvent(ctx, receipt))
+					require.NoError(t, ApplyUsageEvent(ctx, receipt))
+				}
+				after, err := ReadUsageEventRates(ctx, filter)
+				require.NoError(t, err)
+				assert.Equal(t, want, after)
+			})
+
+			t.Run("minute_buckets_are_bounded_and_coarser_final_bins_use_actual_seconds", func(t *testing.T) {
+				clearUsageEventTestRows(t, db)
+				for i, offset := range []int64{119, 120, 86400} {
+					input := usageEventTestInput(int64(i + 1))
+					input.OccurredAt = start + offset
+					_, err := PrepareUsageEvent(ctx, input, UsageEventSourceReady)
+					require.NoError(t, err)
+				}
+				series, err := ReadUsageEventRates(ctx, LogFilter{StartTimestamp: start, EndTimestamp: start + 86399})
+				require.NoError(t, err)
+				assert.EqualValues(t, 60, series.BucketSeconds)
+				require.Len(t, series.Rates, 1440)
+				assert.Equal(t, UsageRatePoint{start + 60, 1, 120}, series.Rates[1])
+				assert.Equal(t, UsageRatePoint{start + 120, 1, 120}, series.Rates[2])
+				series, err = ReadUsageEventRates(ctx, LogFilter{StartTimestamp: start, EndTimestamp: start + 86400})
+				require.NoError(t, err)
+				assert.EqualValues(t, 120, series.BucketSeconds)
+				require.Len(t, series.Rates, 721)
+				assert.Equal(t, UsageRatePoint{start, 0.5, 60}, series.Rates[0])
+				assert.Equal(t, UsageRatePoint{start + 120, 0.5, 60}, series.Rates[1])
+				assert.Equal(t, UsageRatePoint{start + 240, 0, 0}, series.Rates[2])
+				assert.Equal(t, UsageRatePoint{start + 86400, 60, 7200}, series.Rates[720])
+			})
+
+			t.Run("unknown_required_facts_fail_closed_but_cache_metadata_is_not_required", func(t *testing.T) {
+				clearUsageEventTestRows(t, db)
+				input := usageEventTestInput(1)
+				input.OccurredAt, input.Eligibility = start, 0
+				input.KnownMask &^= UsageEventKnownCacheReadTokens | UsageEventKnownCacheWriteTokens | UsageEventKnownUsageSemantic
+				input.CacheReadTokens, input.CacheWriteTokens, input.UsageSemantic = 0, 0, UsageSemanticUnknown
+				_, err := PrepareUsageEvent(ctx, input, UsageEventSourceReady)
+				require.NoError(t, err)
+				filter := LogFilter{StartTimestamp: start, EndTimestamp: start}
+				series, err := ReadUsageEventRates(ctx, filter)
+				require.NoError(t, err)
+				assert.Equal(t, UsageRateSeries{BucketSeconds: 60, Rates: []UsageRatePoint{{start, 60, 7200}}}, series)
+				clearUsageEventTestRows(t, db)
+				input.KnownMask &^= UsageEventKnownModelName
+				input.ModelName = ""
+				_, err = PrepareUsageEvent(ctx, input, UsageEventSourceReady)
+				require.NoError(t, err)
+				filter.ModelName = "selected-model"
+				_, err = ReadUsageEventRates(ctx, filter)
+				assert.ErrorIs(t, err, ErrUsageStatisticsNotReady, "unknown attribution cannot be silently filtered out")
+				filter.UserId = owner + 1
+				series, err = ReadUsageEventRates(ctx, filter)
+				require.NoError(t, err, "a different known owner excludes the unknown model")
+				assert.Equal(t, UsageRateSeries{BucketSeconds: 60, Rates: []UsageRatePoint{{start, 0, 0}}}, series)
+				clearUsageEventTestRows(t, db)
+				input.KnownMask &^= UsageEventKnownPromptTokens
+				input.PromptTokens = 0
+				_, err = PrepareUsageEvent(ctx, input, UsageEventSourceReady)
+				require.NoError(t, err)
+				_, err = ReadUsageEventRates(ctx, LogFilter{StartTimestamp: start, EndTimestamp: start})
+				assert.ErrorIs(t, err, ErrUsageStatisticsNotReady, "unknown prompt tokens are not zero TPM")
+			})
+
+			t.Run("invalid_intervals_scopes_and_overflow_return_no_partial_series", func(t *testing.T) {
+				clearUsageEventTestRows(t, db)
+				for _, filter := range []LogFilter{
+					{}, {StartTimestamp: start}, {EndTimestamp: start},
+					{StartTimestamp: -1, EndTimestamp: start}, {StartTimestamp: start, EndTimestamp: start - 1},
+				} {
+					series, err := ReadUsageEventRates(ctx, filter)
+					require.ErrorIs(t, err, ErrUsageEventInvalid)
+					assert.Equal(t, UsageRateSeries{}, series)
+				}
+				_, err := ReadUsageEventRates(ctx, LogFilter{StartTimestamp: start, EndTimestamp: start, UserScope: LogUserScopeSelf})
+				assert.ErrorIs(t, err, errInvalidLogUserScope)
+				input := usageEventTestInput(1)
+				input.OccurredAt, input.Eligibility = start, 0
+				input.PromptTokens, input.CompletionTokens = math.MaxInt64, 1
+				_, err = PrepareUsageEvent(ctx, input, UsageEventSourceReady)
+				require.NoError(t, err)
+				series, err := ReadUsageEventRates(ctx, LogFilter{StartTimestamp: start, EndTimestamp: start})
+				require.ErrorIs(t, err, ErrUsageEventOverflow)
+				assert.Equal(t, UsageRateSeries{}, series)
+				input.Identity = usageEventTestInput(2).Identity
+				input.PromptTokens, input.CompletionTokens = 1, 0
+				_, err = PrepareUsageEvent(ctx, input, UsageEventSourceReady)
+				require.NoError(t, err)
+				series, err = ReadUsageEventRates(ctx, LogFilter{StartTimestamp: start, EndTimestamp: start})
+				require.Error(t, err, "SQL SUM overflow or an out-of-range aggregate scan must fail")
+				assert.Equal(t, UsageRateSeries{}, series)
+				clearUsageEventTestRows(t, db)
+				series, err = ReadUsageEventRates(ctx, LogFilter{StartTimestamp: math.MaxInt64 - 149, EndTimestamp: math.MaxInt64})
+				require.NoError(t, err)
+				assert.Equal(t, UsageRateSeries{BucketSeconds: 60, Rates: []UsageRatePoint{{math.MaxInt64 - 149, 0, 0}, {math.MaxInt64 - 89, 0, 0}, {math.MaxInt64 - 29, 0, 0}}}, series)
+				series, err = ReadUsageEventRates(ctx, LogFilter{StartTimestamp: 1, EndTimestamp: math.MaxInt64})
+				require.NoError(t, err)
+				require.NotEmpty(t, series.Rates)
+				assert.LessOrEqual(t, len(series.Rates), 1440, "a huge explicit interval never allocates lifetime minute bins")
+				assert.Zero(t, series.BucketSeconds%60)
+			})
+		})
+	}
 }
 
 func TestUsageLegacyQuotaDataBaselineIsBoundedAndStable(t *testing.T) {

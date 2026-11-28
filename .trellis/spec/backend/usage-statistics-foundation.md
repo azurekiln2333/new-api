@@ -104,7 +104,9 @@ after finalized Prepare commits; missing pre-Prepare evidence remains unknown.
 
 Use this contract when exporting live reports into legacy `quota_data`, switching
 business readers, importing retained logs or deleting covered numeric logs.
-Existing log and dashboard readers remain active until verified activation.
+Business statistics never aggregate diagnostic logs. Before verified activation,
+fact/channel statistics return `ErrUsageStatisticsNotReady`; the independent
+legacy dashboard `quota_data` reader remains available.
 
 ### Signatures and schema
 
@@ -153,10 +155,11 @@ the exact acknowledgement-owned hours, and the snapshot-consistent ready tail.
 Historical log imports do not double-add overlapping dashboard totals. Coverage
 remains partial/unknown where historical evidence is unavailable.
 
-A reader choosing the legacy path materializes every component, rereads the
-monotonic lineage marker and retries through the durable reader if activation
-occurred. This protects in-flight legacy reads against subsequent covered-row
-cleanup. Channel detail excludes empty-model entries on both paths.
+A dashboard reader choosing the legacy `quota_data` path materializes every
+component, rereads the monotonic lineage marker and retries through the durable
+reader if activation occurred. Log-summary and channel readers have no legacy
+log-query branch. Channel detail excludes empty-model entries. A missing or
+unavailable LOG_DB must not affect an activated business statistics read.
 
 `cmd/usage-statistics` exposes bounded inspect/import/resume and explicit activate
 operations. The operator supplies stable source identity, manifest and baseline
@@ -179,7 +182,8 @@ deletion remain separate operational controls.
 | Failure during mirror/ack/hour transaction | All related primary writes roll back |
 | Public Install called after installation | Reject public replay |
 | Same complete lineage replayed through Activate | Idempotent after source cleanup |
-| Marker changes while legacy result is materialized | Discard legacy result and retry durable |
+| Marker changes while legacy dashboard result is materialized | Discard baseline result and retry durable |
+| Fact/channel statistics requested before activation | Not ready, with no log query and no automatic activation |
 | Linked log has conflicting present display metadata | Retain row |
 | Optional display metadata absent but typed fact exactly matches | Absence alone does not block proof |
 
@@ -187,7 +191,8 @@ deletion remain separate operational controls.
 
 Good: freeze the sources operationally, inspect and import the complete retained
 set, verify the baseline and activate under the same fence. Base: before activation
-continue legacy reads and retain unproved numeric rows. Bad: use a bounded empty
+serve independent dashboard data, report fact/channel statistics as unready, and
+retain unproved numeric rows. Bad: use a bounded empty
 checkpoint as whole-store proof, install a marker directly, or infer exact history
 from aggregate subtraction without event ownership.
 
@@ -196,8 +201,9 @@ from aggregate subtraction without event ownership.
 `TestUsageStatisticsTransitionDatabaseMatrix` exercises the actual emitter,
 mirror ownership, same-hour/off-switch/tail behavior and before/after deletion
 equality across SQLite/MySQL/PostgreSQL. Its retained-extent and reader-barrier
-subtests cover time bounds, ID watermark, payload mutation, all legacy read
-wrappers and empty-model parity. Require the same matrix under the race detector.
+subtests cover time bounds, ID watermark, payload mutation, dashboard wrappers,
+unavailable/nil log connections without attempted serving queries, and empty-model
+parity. Require the same matrix under the race detector.
 `TestUsageStatisticsTransitionRejectsAmbiguousHistoryAndBuffers` protects unsafe
 activation states. `TestInstallUsageReadLineageRequiresRetainedSetProof` protects
 the exported entry point against missing and incomplete retained-set evidence.
@@ -211,3 +217,96 @@ Wrong: treat an installed marker, successful migration or source-only review as
 cleanup readiness. Correct: independently verify the exact integrated SHA on real
 engines, retain unresolved rows, and require the operator-held source/TTL fence
 and operational rollout prerequisites before production activation or cleanup.
+
+## 9. Historical RPM and TPM
+
+### 1. Scope / Trigger
+
+Selected-range rate charts use durable source-ready consume events in the primary
+database. Diagnostic logs never supply chart values. The existing RPM/TPM cards
+continue to describe the recent 60 seconds; historical points are bucket averages.
+
+### 2. Signatures
+
+```go
+type UsageRatePoint struct {
+    Timestamp int64   `json:"timestamp"`
+    RPM       float64 `json:"rpm"`
+    TPM       float64 `json:"tpm"`
+}
+type UsageRateSeries struct {
+    Rates         []UsageRatePoint `json:"rates"`
+    BucketSeconds int64            `json:"bucket_seconds"`
+}
+ReadUsageEventRates(ctx context.Context, filter LogFilter) (UsageRateSeries, error)
+```
+
+`GET /api/log/stat` and `GET /api/log/self/stat` accept optional
+`include_rates=true`. Successful opt-in responses add `data.rates` and
+`data.bucket_seconds`; the existing top-level `coverage` and recent `data.rpm`
+and `data.tpm` retain their meanings. No new environment variable is required.
+
+### 3. Contracts
+
+Opt-in requires explicit positive Unix-second `start_timestamp` and
+`end_timestamp`, inclusive, with end at least start. For duration `end-start+1`,
+the nominal bucket width is `60 * max(1, ceil(duration / (1440 * 60)))` seconds.
+Buckets start at the requested start, not a rounded wall-clock minute. Return at
+most 1,440 ordered dense points. Normalize the last point by its actual selected
+duration, which may be shorter than the nominal width.
+
+RPM is consume count times 60 divided by bucket duration. TPM uses raw prompt
+plus completion tokens, checked before conversion to a display float. One grouped
+primary query includes each ready fact once regardless of whether its projection
+was applied. Pending, unknown-outcome and refund events do not count as consumes.
+SQL modulo computes start-relative offsets consistently across the three engines.
+Use the same authenticated scope, filters and known-mask requirements as the other
+fact readers. The HTTP handlers run the lineage-gated `SumUsedQuota` before the
+low-level rate subtotal reader, so preactivation endpoints remain unavailable.
+Coverage alone is not an activation gate. Dense zero points are subtotals under
+the accompanying coverage, never proof that historical capture was complete.
+
+The frontend requests rates for its selected range, carries scope through query
+identity and cancellation, and renders server-provided values. It must not derive
+historical curves from log rows or repeat the recent card value in every bucket.
+
+### 4. Validation & Error Matrix
+
+| Condition | Result |
+| --- | --- |
+| `include_rates` omitted or exactly `false` | Existing stat response, no historical fields |
+| Repeated or non-boolean `include_rates` | Existing `Invalid parameters` error |
+| True with missing/repeated/non-positive/malformed bounds or reversed interval | `Invalid parameters` before statistics reads |
+| Ordinary self request exceeds its allowed time range | Existing self-range policy still applies |
+| Unknown required attribution or token facts | Not ready; do not invent zero |
+| Primary query failure or checked aggregate overflow | Error; no successful partial response |
+| No observed consumes in a valid ready interval | Dense zero subtotal with coverage |
+
+### 5. Good / Base / Bad Cases
+
+Good: `[1001,1061]` yields a 60-second bucket at 1001 and a one-second bucket at
+1061; one consume in the latter has RPM 60. Base: a complete selected minute with
+two consumes and 300 raw tokens has RPM 2 and TPM 300. Bad: divide the final
+one-second bucket by 60, add applied projections to their source facts, or label
+zero bins as complete history.
+
+### 6. Tests Required
+
+`TestUsageEventRateSeriesDatabaseMatrix` must pass on real SQLite, MySQL and
+PostgreSQL. Assert exact start anchoring, inclusive ends, shortened final bins,
+the 24-hour width threshold, all/self/others and dimension filters, ready versus
+pending/refund facts, unknown dimensions/tokens, aggregate overflow and MaxInt64
+bounds. Applying events repeatedly and deleting diagnostic rows must leave points
+unchanged. Keep `TestLogUserScopesShareListStatAndStream` expectations backed by
+independent facts. Existing controller API tests must verify opt-in shape, strict
+invalid options, authenticated self binding and error envelopes. The existing
+usage-log statistics UI suite covers scope/range replacement, cancellation,
+failure/retry, coverage and server-provided points. Hosted evidence is required;
+authored tests alone do not establish a pass.
+
+### 7. Wrong vs Correct
+
+Wrong: aggregate retained logs or hourly projections to guess minute curves, then
+fill unknown historical periods as verified zero. Correct: aggregate durable
+ready event seconds once, normalize each selected bucket's actual duration and
+retain coverage and readiness throughout the API and chart.

@@ -55,6 +55,28 @@ Wrong: `wallet == original` proves the refund and all cache tasks finished.
 Correct: trace every nested task, avoid scheduling disabled cache work, and wait
 for the exact wallet/token outcome under the explicit fixture conditions.
 
+## Usage-report fixtures and activation isolation
+
+Fixtures that execute actual settlement must initialize every enabled reporting
+store before issuing requests. `testutil.MigrateUsageStatisticsForTestDatabase`
+creates the event/projection and coverage/ownership tables; it does not create
+`QuotaData`. When legacy export is enabled, migrate `QuotaData` in the fixture as
+well. A failed legacy mirror retains occurrence-keyed retry evidence, so replacing
+the global database without completing the owning report can make later lineage
+activation correctly fail as not ready. Never clear pending evidence or weaken
+activation to make an unrelated test pass.
+
+Use a real empty retained-source Inspect -> Run -> Activate sequence for reader
+cutover fixtures. Assert the source is actually empty and preserve exact baseline
+proof. Synthetic marker seeding belongs only to the existing private model-test
+helper. SQL callbacks that observe task insertion must match the Task schema;
+usage-event or ownership inserts are not task insertions. Fixed-name usage tables
+need explicit isolation/cleanup even when other fixture tables use a prefix.
+
+Hosted full-package tests must cover fixture order alongside real-dialect focused
+tests. A focused pass alone does not prove global database and pending-buffer
+isolation.
+
 > Code quality standards for backend development.
 
 ---

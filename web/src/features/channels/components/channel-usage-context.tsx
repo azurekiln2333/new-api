@@ -26,16 +26,11 @@ import {
   TooltipTrigger,
 } from '@/components/ui/tooltip'
 import { toIntlLocale } from '@/i18n/languages'
-import {
-  formatCompactNumber,
-  formatNumber,
-  formatTokens,
-} from '@/lib/format'
+import { formatCompactNumber, formatNumber, formatTokens } from '@/lib/format'
 import { cn } from '@/lib/utils'
 
-import type { ChannelUsageSummary } from '../types'
-import { ChannelUsageContext } from './channel-usage-context-value'
 import { ChannelRowActionsLayoutContext } from './channel-row-actions-context'
+import { ChannelUsageContext } from './channel-usage-context-value'
 type ChannelUsedTokensProps = {
   channelId: number
   /**
@@ -61,8 +56,7 @@ export function ChannelUsedTokens(props: ChannelUsedTokensProps) {
   const layout = useContext(ChannelRowActionsLayoutContext)
   const isCompact = props.compact ?? layout === 'card'
   if (!usage) {
-    const missingValue =
-      usageContext.coverage?.complete === true ? '-' : '—'
+    const missingValue = usageContext.coverage?.complete === true ? '-' : '—'
     return <span className='text-muted-foreground'>{missingValue}</span>
   }
 

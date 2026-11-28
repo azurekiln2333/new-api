@@ -5,8 +5,6 @@ import (
 	"context"
 	"slices"
 	"strings"
-
-	"github.com/QuantumNous/new-api/common"
 )
 
 // ChannelUsage is the durable gross consume usage of one channel.
@@ -49,16 +47,7 @@ func GetChannelUsages(channelIds []int) ([]ChannelUsage, error) {
 		return nil, err
 	}
 	if !installed {
-		legacy, legacyErr := getLegacyChannelUsages(channelIds)
-		// Cleanup can commit after the first marker read but before the log
-		// aggregate. Only a second committed marker read can validate fallback.
-		installed, err = UsageReadLineageInstalled(context.Background())
-		if err != nil {
-			return nil, err
-		}
-		if !installed {
-			return legacy, legacyErr
-		}
+		return nil, ErrUsageStatisticsNotReady
 	}
 	rows, err := readUsageChannels(context.Background(), channelIds, false)
 	if err != nil {
@@ -90,16 +79,7 @@ func GetChannelUsageDetail(channelId int, configuredModels []string) (*ChannelUs
 		return nil, err
 	}
 	if !installed {
-		legacy, legacyErr := getLegacyChannelUsageDetail(channelId, configuredModels)
-		// Materialize both log usage and current ability metadata before this
-		// recheck so one response cannot mix pre/post-cleanup numeric branches.
-		installed, err = UsageReadLineageInstalled(context.Background())
-		if err != nil {
-			return nil, err
-		}
-		if !installed {
-			return legacy, legacyErr
-		}
+		return nil, ErrUsageStatisticsNotReady
 	}
 	rows, err := readUsageChannels(context.Background(), []int{channelId}, true)
 	if err != nil {
@@ -154,75 +134,6 @@ func GetChannelUsageDetail(channelId int, configuredModels []string) (*ChannelUs
 		}
 		detail.Models = append(detail.Models, *usage)
 	}
-	slices.SortFunc(detail.Models, func(a, b ChannelModelUsage) int {
-		if a.TotalTokens != b.TotalTokens {
-			if a.TotalTokens > b.TotalTokens {
-				return -1
-			}
-			return 1
-		}
-		return strings.Compare(a.ModelName, b.ModelName)
-	})
-	return detail, nil
-}
-
-func getLegacyChannelUsages(channelIds []int) ([]ChannelUsage, error) {
-	var usages []ChannelUsage
-	if err := LOG_DB.Table("logs").
-		Select("channel_id, COUNT(*) AS request_count, COALESCE(SUM(prompt_tokens), 0) AS prompt_tokens, COALESCE(SUM(completion_tokens), 0) AS completion_tokens, COALESCE(SUM(quota), 0) AS quota").
-		Where("logs.type = ? AND logs.channel_id IN ?", LogTypeConsume, channelIds).
-		Group("channel_id").
-		Order("channel_id").
-		Scan(&usages).Error; err != nil {
-		common.SysError(common.LogText("failed to query channel usage: %s", err.Error()))
-		return nil, common.NewMessage("Failed to query statistics")
-	}
-	for i := range usages {
-		usages[i].TotalTokens = usages[i].PromptTokens + usages[i].CompletionTokens
-	}
-	return usages, nil
-}
-
-func getLegacyChannelUsageDetail(channelId int, configuredModels []string) (*ChannelUsageDetail, error) {
-	var rows []ChannelModelUsage
-	if err := LOG_DB.Table("logs").
-		Select("model_name, COUNT(*) AS request_count, COALESCE(SUM(prompt_tokens), 0) AS prompt_tokens, COALESCE(SUM(completion_tokens), 0) AS completion_tokens, COALESCE(SUM(quota), 0) AS quota, COALESCE(MAX(created_at), 0) AS last_used_at").
-		Where("logs.type = ? AND logs.channel_id = ?", LogTypeConsume, channelId).
-		Group("model_name").
-		Scan(&rows).Error; err != nil {
-		common.SysError(common.LogText("failed to query channel model usage: %s", err.Error()))
-		return nil, common.NewMessage("Failed to query statistics")
-	}
-	var enabledModels []string
-	if err := DB.Table("abilities").Where("channel_id = ? AND enabled = ?", channelId, true).Distinct("model").Pluck("model", &enabledModels).Error; err != nil {
-		common.SysError(common.LogText("failed to query channel abilities: %s", err.Error()))
-		return nil, common.NewMessage("Failed to query statistics")
-	}
-	byModel := make(map[string]*ChannelModelUsage, len(rows)+len(configuredModels))
-	for i := range rows {
-		if rows[i].ModelName == "" {
-			continue
-		}
-		rows[i].TotalTokens = rows[i].PromptTokens + rows[i].CompletionTokens
-		byModel[rows[i].ModelName] = &rows[i]
-	}
-	for _, name := range configuredModels {
-		name = strings.TrimSpace(name)
-		if name == "" || byModel[name] != nil {
-			continue
-		}
-		byModel[name] = &ChannelModelUsage{ModelName: name}
-	}
-	detail := &ChannelUsageDetail{ChannelUsage: ChannelUsage{ChannelId: channelId}, Models: make([]ChannelModelUsage, 0, len(byModel))}
-	for _, usage := range byModel {
-		usage.Enabled = slices.Contains(enabledModels, usage.ModelName)
-		detail.RequestCount += usage.RequestCount
-		detail.PromptTokens += usage.PromptTokens
-		detail.CompletionTokens += usage.CompletionTokens
-		detail.Quota += usage.Quota
-		detail.Models = append(detail.Models, *usage)
-	}
-	detail.TotalTokens = detail.PromptTokens + detail.CompletionTokens
 	slices.SortFunc(detail.Models, func(a, b ChannelModelUsage) int {
 		if a.TotalTokens != b.TotalTokens {
 			if a.TotalTokens > b.TotalTokens {

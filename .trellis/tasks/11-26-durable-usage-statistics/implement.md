@@ -127,3 +127,25 @@ Remaining operational limits include missing pre-Prepare evidence, externally
 managed source/TTL fencing and the bounded oldest-page cleanup scan, which can
 retain later proven rows behind an unproved prefix. None permits dropping rows
 or claiming complete history. Production cleanup remains paused.
+
+## Final user correction — 2026-11-29
+
+No business statistics endpoint may aggregate diagnostic logs, even before
+activation. Remove the three legacy serving branches in `SumUsedQuota`,
+`GetChannelUsages` and `GetChannelUsageDetail`; preserve readiness errors, retained
+source proof and cleanup gates. Independent `quota_data` baseline readers remain
+valid sources. Existing transition tests must verify no log access before/after
+activation and keep the separate dashboard baseline race contract.
+
+The user also requested historical RPM/TPM curves. Extend the existing stat/self
+stat endpoints with optional `include_rates=true`, using ready numeric facts and
+bounded grouped reads. Start-anchored buckets return observed per-minute rates;
+current summary values remain recent-60-second values. p2 owns the reader/API and
+existing log-filter regression; p5 owns existing stats UI/API/tests. Root owns
+specification, hosted selectors, locale generation and final integration. No
+production activation or cleanup is authorized by this UI/read requirement.
+
+### 2026-11-29 explicit worker session rollover rule
+- User instruction: reopen each Pi conversation at 100 model turns; do not keep sending to a capped session or rely on compact as the rollover policy.
+- Before rollover, preserve exact worktree, owned paths, saved/frozen changes, remaining work, integration contracts and validation blockers. Stop the old writer; start a new conversation in the same existing Pi pane, restore gpt-6.1-sol, verify the new session, and dispatch only that bounded ownership.
+- Root observed session_turn_limit_exceeded in w5D:p4, p6 and pK and initiated /new. Other ongoing writers keep their exclusive paths until frozen or explicitly stopped. Source review is not executable validation; all executable checks remain GitHub Actions only.

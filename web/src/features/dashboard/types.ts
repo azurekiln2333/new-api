@@ -16,8 +16,8 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import type { TimeGranularity } from '@/lib/time'
 import type { StatisticsCoverage } from '@/lib/statistics-coverage-types'
+import type { TimeGranularity } from '@/lib/time'
 
 export type { StatisticsCoverage }
 

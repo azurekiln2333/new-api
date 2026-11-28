@@ -1,17 +1,18 @@
 package controller
 
 import (
-	"context"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/internal/testutil"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
 )
 
 type flowQuotaResponse struct {
@@ -25,8 +26,7 @@ func setupFlowControllerTestDB(t *testing.T) {
 	t.Helper()
 	db := setupModelListControllerTestDB(t)
 	require.NoError(t, db.AutoMigrate(&model.Token{}, &model.QuotaData{}, &model.Log{}))
-	require.NoError(t, model.MigrateUsageStatistics(db))
-	require.NoError(t, model.MigrateUsageEventBackfill(db))
+	testutil.MigrateUsageStatisticsForTestDatabase(t, db)
 	require.NoError(t, model.DB.Create(&model.Channel{Id: 1, Name: "east"}).Error)
 	require.NoError(t, model.DB.Create(&model.Token{Id: 11, UserId: 1, Key: "sk-primary", Name: "primary"}).Error)
 	require.NoError(t, model.DB.Create(&model.Token{Id: 22, UserId: 2, Key: "sk-backup", Name: "backup"}).Error)
@@ -56,7 +56,15 @@ func setupFlowControllerTestDB(t *testing.T) {
 		Quota:     70,
 		TokenUsed: 30,
 	}).Error)
-	baseline, err := model.InspectUsageLegacyQuotaData(context.Background())
+	activateUsageStatisticsForEmptyRetainedSource(t, db, 1000, 2000)
+}
+
+// activateUsageStatisticsForEmptyRetainedSource cuts over an isolated fixture
+// through the retained-set proof. It never discards another fixture's pending
+// legacy reports or bypasses the production activation checks.
+func activateUsageStatisticsForEmptyRetainedSource(t *testing.T, db *gorm.DB, start, end int64) {
+	t.Helper()
+	baseline, err := model.InspectUsageLegacyQuotaData(t.Context())
 	require.NoError(t, err)
 	lineage := model.UsageReadLineage{
 		IncludeLegacyQuotaData: true, LegacyQuotaDataMaxID: baseline.MaxID, LegacyBaselineDigest: baseline.Digest,
@@ -68,16 +76,18 @@ func setupFlowControllerTestDB(t *testing.T) {
 	// production manifest/import path rather than fabricating a checkpoint.
 	plan := model.UsageEventBackfillPlan{
 		SourceNamespace: lineage.LegacySourceNamespace, CollectionEpoch: lineage.LegacyCollectionEpoch,
-		SourceKind: model.UsageEventSourceLegacyRelational, StartAt: 1000, EndAt: 2000, FenceDigest: lineage.FenceDigest,
+		SourceKind: model.UsageEventSourceLegacyRelational, StartAt: start, EndAt: end, FenceDigest: lineage.FenceDigest,
 	}
 	page, err := model.InspectUsageEventBackfillBatch(t.Context(), db, plan, model.UsageEventBackfillCursor{}, 100)
 	require.NoError(t, err)
 	require.True(t, page.Exhausted)
+	require.Zero(t, page.Next.Rows, "the fixture must own an empty retained numeric source")
 	plan.ExpectedRows, plan.ManifestDigest = page.Next.Rows, page.Next.Digest
 	progress, err := model.RunUsageEventBackfillBatch(t.Context(), db, plan, 100)
 	require.NoError(t, err)
 	require.True(t, progress.RetainedVerified)
-	require.NoError(t, model.ActivateUsageStatisticsLineage(context.Background(), lineage, baseline))
+	require.NoError(t, model.ActivateUsageStatisticsLineage(t.Context(), lineage, baseline),
+		"fixture activation requires drained legacy buffers; repair the owning writer fixture instead of clearing pending evidence")
 }
 
 func decodeFlowQuotaResponse(t *testing.T, recorder *httptest.ResponseRecorder) flowQuotaResponse {
