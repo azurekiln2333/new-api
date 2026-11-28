@@ -185,7 +185,7 @@ export function MultiKeyModelsEditor(props: MultiKeyModelsEditorProps) {
             type='button'
             variant='outline'
             size='sm'
-            disabled={props.isSaving || isFetching}
+            disabled={props.isSaving}
             onClick={props.onCancel}
           >
             {t('Cancel')}

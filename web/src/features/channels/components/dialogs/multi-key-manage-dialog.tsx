@@ -299,7 +299,7 @@ export function MultiKeyManageDialog({
     isSavingProtocol
   const parsedUserId = Number(userEditor?.userId ?? '')
   const remarkValid = remarkEditor !== null &&
-    Array.from(remarkEditor.value).length <= 255 &&
+    [...remarkEditor.value].length <= 255 &&
     !remarkEditor.value.includes('\0')
   const userIdValid =
     /^\d+$/.test(userEditor?.userId ?? '') &&
@@ -1503,7 +1503,7 @@ export function MultiKeyManageDialog({
                 expectedRev={modelsEditor.keyStatus.rev}
                 initialScopeMode={modelsEditor.keyStatus.scope_mode}
                 channelModels={channelModels}
-                channelModelMapping={currentRow.model_mapping}
+                channelModelMapping={currentRow.model_mapping ?? undefined}
                 keyModelMapping={modelsEditor.keyStatus.model_mapping}
                 initialModels={modelsEditor.models}
                 isSaving={isSavingAssignment || isSavingMapping}
@@ -1604,7 +1604,7 @@ export function MultiKeyManageDialog({
                   onChange={(event) => setRemarkEditor((current) => current ? { ...current, value: event.target.value } : current)}
                 />
                 <p id='allocation-remark-length' className='text-muted-foreground text-xs'>
-                  {Array.from(remarkEditor.value).length} / 255
+                  {[...remarkEditor.value].length} / 255
                 </p>
                 {!remarkValid && <p role='alert' className='text-destructive text-sm'>{t('Invalid parameters')}</p>}
               </div>

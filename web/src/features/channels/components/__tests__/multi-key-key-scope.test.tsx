@@ -840,67 +840,94 @@ test.each(['all', 'allowlist'] as const)(
   }
 )
 
-test('model chip copy preserves selection and its mapping hint opens the exact Key override', async () => {
-  const user = userEvent.setup()
-  const copy = vi.spyOn(navigator.clipboard, 'writeText').mockResolvedValue()
-  vi.spyOn(api, 'get').mockResolvedValue({
-    data: { success: true, data: [{ id: 'model-a' }] },
-  })
+test.each([
+  { name: 'inherited channel target', keyMapping: '', target: 'Channel-Upstream' },
+  {
+    name: 'Key override target',
+    keyMapping: '{"model-a":"Key-Upstream"}',
+    target: 'Key-Upstream',
+  },
+])(
+  'model chip copy preserves selection and its hint opens the exact $name',
+  async ({ keyMapping, target }) => {
+    const user = userEvent.setup()
+    const copy = vi.spyOn(navigator.clipboard, 'writeText').mockResolvedValue()
+    vi.spyOn(api, 'get').mockResolvedValue({
+      data: { success: true, data: [{ id: 'model-a' }] },
+    })
+    const post = await renderDialog(
+      [
+        keyStatus({
+          id: '1001',
+          rev: 3,
+          scope_mode: 'allowlist',
+          models: ['model-a'],
+          model_mapping: keyMapping,
+        }),
+      ],
+      { ...channel, model_mapping: '{"model-a":"Channel-Upstream"}' },
+      10
+    )
+    await user.click(screen.getByRole('button', { name: 'Set Models' }))
+    const editor = screen.getByRole('dialog', { name: 'Allowed Models' })
+    const input = within(editor).getByRole('combobox', { name: 'Select models' })
+    const chip = within(editor)
+      .getByRole('button', { name: 'model-a' })
+      .closest<HTMLElement>('[data-slot="combobox-chip"]')
+    if (!chip) throw new Error('selected model chip missing')
+
+    await user.click(within(chip).getByRole('button', { name: 'model-a' }))
+
+    await waitFor(() => expect(copy).toHaveBeenCalledExactlyOnceWith('model-a'))
+    expect(editor.querySelectorAll('[data-slot="combobox-chip"]')).toHaveLength(1)
+    expect(input).toHaveAttribute('aria-expanded', 'false')
+    expect(
+      within(editor).getByRole('switch', { name: 'All models' })
+    ).not.toBeChecked()
+    expect(
+      screen.queryByRole('dialog', { name: 'Model Mapping' })
+    ).not.toBeInTheDocument()
+    const hint = within(chip).getByRole('button', { name: 'Edit mapping' })
+    hint.focus()
+    expect(hint).toHaveFocus()
+    await user.keyboard('{Enter}')
+
+    const mappingEditor = await screen.findByRole('dialog', { name: 'Model Mapping' })
+    await waitFor(() => {
+      expect(
+        within(mappingEditor).getByRole('combobox', { name: 'Request Model Name' })
+      ).toHaveValue('model-a')
+      expect(
+        within(mappingEditor).getByRole('combobox', { name: 'Upstream Model Name' })
+      ).toHaveValue(target)
+    })
+    expect(copy).toHaveBeenCalledTimes(1)
+    expect(post).toHaveBeenCalledTimes(1)
+    await user.click(within(mappingEditor).getByRole('button', { name: 'Cancel' }))
+    await waitFor(() =>
+      expect(
+        screen.queryByRole('dialog', { name: 'Model Mapping' })
+      ).not.toBeInTheDocument()
+    )
+    const preserved = screen.getByRole('dialog', { name: 'Allowed Models' })
+    expect(within(preserved).getByRole('button', { name: 'model-a' })).toBeVisible()
+    expect(
+      within(preserved).getByRole('switch', { name: 'All models' })
+    ).not.toBeChecked()
+    expect(post).toHaveBeenCalledTimes(1)
+  }
+)
+
+test('model scope content has a bounded scroll area while its action group can wrap outside it', async () => {
   const post = await renderDialog(
     [
       keyStatus({
         id: '1001',
         rev: 3,
         scope_mode: 'allowlist',
-        models: ['model-a'],
-        model_mapping: '{"model-a":"Key-Upstream"}',
+        models: ['model-a', 'model-b'],
       }),
     ],
-    { ...channel, model_mapping: '{"model-a":"Channel-Upstream"}' },
-    10
-  )
-  await user.click(screen.getByRole('button', { name: 'Set Models' }))
-  const editor = screen.getByRole('dialog', { name: 'Allowed Models' })
-  const input = within(editor).getByRole('combobox', { name: 'Select models' })
-  const chip = within(editor)
-    .getByRole('button', { name: 'model-a' })
-    .closest('[data-slot="combobox-chip"]')
-  if (!chip) throw new Error('selected model chip missing')
-
-  await user.click(within(chip as HTMLElement).getByRole('button', { name: 'model-a' }))
-
-  await waitFor(() => expect(copy).toHaveBeenCalledExactlyOnceWith('model-a'))
-  expect(editor.querySelectorAll('[data-slot="combobox-chip"]')).toHaveLength(1)
-  expect(input).toHaveAttribute('aria-expanded', 'false')
-  expect(within(editor).getByRole('switch', { name: 'All models' })).not.toBeChecked()
-  expect(screen.queryByRole('dialog', { name: 'Model Mapping' })).not.toBeInTheDocument()
-  const hint = within(chip as HTMLElement).getByRole('button', { name: 'Edit mapping' })
-  hint.focus()
-  expect(hint).toHaveFocus()
-  await user.keyboard('{Enter}')
-
-  const mappingEditor = await screen.findByRole('dialog', { name: 'Model Mapping' })
-  expect(
-    within(mappingEditor).getByRole('combobox', { name: 'Request Model Name' })
-  ).toHaveValue('model-a')
-  expect(
-    within(mappingEditor).getByRole('combobox', { name: 'Upstream Model Name' })
-  ).toHaveValue('Key-Upstream')
-  expect(copy).toHaveBeenCalledTimes(1)
-  expect(post).toHaveBeenCalledTimes(1)
-  await user.click(within(mappingEditor).getByRole('button', { name: 'Cancel' }))
-  await waitFor(() =>
-    expect(screen.queryByRole('dialog', { name: 'Model Mapping' })).not.toBeInTheDocument()
-  )
-  const preserved = screen.getByRole('dialog', { name: 'Allowed Models' })
-  expect(within(preserved).getByRole('button', { name: 'model-a' })).toBeVisible()
-  expect(within(preserved).getByRole('switch', { name: 'All models' })).not.toBeChecked()
-  expect(post).toHaveBeenCalledTimes(1)
-})
-
-test('model scope content has a bounded scroll area while its action group can wrap outside it', async () => {
-  const post = await renderDialog(
-    [keyStatus({ id: '1001', rev: 3, scope_mode: 'allowlist', models: ['model-a', 'model-b'] })],
     channel,
     10
   )
@@ -912,9 +939,15 @@ test('model scope content has a bounded scroll area while its action group can w
   const scrollArea = viewport?.closest('[data-slot="scroll-area"]')
   const save = within(editor).getByRole('button', { name: 'Save' })
   const actions = save.parentElement
-  expect(editor).toHaveClass('h-[min(80dvh,var(--dialog-available-height))]', 'min-h-0', 'overflow-hidden')
+  expect(editor).toHaveClass(
+    'h-[min(80dvh,var(--dialog-available-height))]',
+    'min-h-0',
+    'overflow-hidden'
+  )
   expect(viewport).not.toBeNull()
-  expect(viewport).toContainElement(within(editor).getByRole('switch', { name: 'All models' }))
+  expect(viewport).toContainElement(
+    within(editor).getByRole('switch', { name: 'All models' })
+  )
   expect(scrollArea).toHaveClass('min-h-0', 'flex-1')
   expect(scrollArea?.parentElement).toHaveClass('h-full', 'min-h-0', 'flex-col')
   expect(actions).toHaveClass('flex', 'min-w-0', 'flex-wrap')
@@ -968,9 +1001,7 @@ test('setting models sorts dropdown choices but preserves allowlist and catalog 
   const user = userEvent.setup()
 
   await user.click(screen.getByRole('button', { name: 'Set Models' }))
-  const manager = screen.getByRole('dialog', {
-    name: /Multi-Key Management.*multi/,
-  })
+  const manager = screen.getByRole('dialog', { name: 'Allowed Models' })
   expect(
     [...manager.querySelectorAll('[data-slot="combobox-chip"]')].map(
       (chip) => chip.textContent

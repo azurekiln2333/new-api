@@ -5,8 +5,7 @@ import { Button } from '@/components/ui/button'
 import { ScrollArea } from '@/components/ui/scroll-area'
 
 import { validateModelMappingJson } from '../../lib/model-mapping-validation'
-import { ModelMappingEditor } from '../model-mapping-editor'
-import type { ModelMappingDraftRequest } from '../model-mapping-editor'
+import { ModelMappingEditor, type ModelMappingDraftRequest } from '../model-mapping-editor'
 
 type MultiKeyModelMappingEditorProps = {
   value: string

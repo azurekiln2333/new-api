@@ -67,7 +67,7 @@ import { ChannelMutateDrawer } from '../drawers/channel-mutate-drawer'
 const originalAuth = useAuthStore.getState().auth
 
 test.each([1, 14])(
-  'type %s round-trips the address pool and homepage without dropping unrelated settings',
+  'type %s round-trips address fields while replacing unsupported raw settings',
   (type) => {
     const channel = {
       ...editingChannel,
@@ -95,8 +95,8 @@ test.each([1, 14])(
       expect(saved).toMatchObject({
         base_urls: ['https://one.example/prefix/', 'https://two.example/api'],
         homepage_url: 'https://portal.example/account?tab=usage#today',
-        custom_transport: { keep: true },
       })
+      expect(saved).not.toHaveProperty('custom_transport')
       expect(saved).not.toHaveProperty('http_protocol')
       const reloaded = transformChannelToFormDefaults({
         ...channel,
@@ -105,15 +105,12 @@ test.each([1, 14])(
       expect(reloaded.base_urls).toBe(values.base_urls)
       expect(reloaded.homepage_url).toBe(values.homepage_url)
     }
-    expect(
-      JSON.parse(
-        buildSettingJSON({ ...values, base_urls: '', homepage_url: '' })
-      )
-    ).toMatchObject({
+    const cleared = JSON.parse(buildSettingJSON({ ...values, base_urls: '', homepage_url: '' }))
+    expect(cleared).toMatchObject({
       base_urls: [],
       homepage_url: '',
-      custom_transport: { keep: true },
     })
+    expect(cleared).not.toHaveProperty('custom_transport')
   }
 )
 
@@ -197,13 +194,12 @@ test.each([1, 14])(
     await user.type(homepage, 'https://portal.example/?tab=usage#today')
     await user.click(screen.getByRole('button', { name: 'Update Channel' }))
     await waitFor(() => expect(put).toHaveBeenCalledTimes(1))
-    expect(
-      JSON.parse((put.mock.calls[0][1] as { setting: string }).setting)
-    ).toMatchObject({
+    const saved = JSON.parse((put.mock.calls[0][1] as { setting: string }).setting)
+    expect(saved).toMatchObject({
       base_urls: ['https://one.example/path/', 'https://two.example'],
       homepage_url: 'https://portal.example/?tab=usage#today',
-      custom_transport: { keep: true },
     })
+    expect(saved).not.toHaveProperty('custom_transport')
   }
 )
 
@@ -3109,14 +3105,17 @@ test('the model list summarizes redirects, counts them on the routing tab, and j
   const user = userEvent.setup()
   render(<ConfigurationHarness currentRow={editingChannel} />)
   await screen.findByDisplayValue('Existing channel')
-  expect(screen.getByText('1 model(s) redirected')).toBeVisible()
+  const mappingSummary = screen.getByText('1 model(s) redirected')
+  expect(mappingSummary).toBeVisible()
   const tab = screen.getByRole('tab', { name: /Routing & Mapping/ })
   expect(tab).toHaveAccessibleName(/^Routing & Mapping\s?1 model mapping\(s\)$/)
   expect(
     within(tab).queryByRole('img', { name: 'Configured' })
   ).not.toBeInTheDocument()
 
-  await user.click(screen.getByRole('button', { name: 'Edit mapping' }))
+  const summaryActions = mappingSummary.parentElement
+  if (!summaryActions) throw new Error('mapping summary actions missing')
+  await user.click(within(summaryActions).getByRole('button', { name: 'Edit mapping' }))
   expect(tab).toHaveAttribute('aria-selected', 'true')
   expect(
     screen.getByRole('combobox', { name: 'Request Model Name' })
@@ -3167,7 +3166,7 @@ test.each([false, true])(
     const models = within(screen.getByRole('group', { name: 'Models' }))
     const chip = models
       .getByRole('button', { name: 'custom-model' })
-      .closest('[data-slot="combobox-chip"]')
+      .closest<HTMLElement>('[data-slot="combobox-chip"]')
     if (!chip) throw new Error('mapped model chip missing')
     await user.click(
       within(chip).getByRole('button', { name: 'Edit mapping' })
