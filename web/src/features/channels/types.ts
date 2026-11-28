@@ -369,6 +369,8 @@ export interface KeyStatus {
   scope_mode?: 'all' | 'allowlist'
   /** Only this allocation's overrides; empty inherits the channel mapping. */
   model_mapping?: string
+  /** Stable operator note for this allocation; an empty string clears it. */
+  remark?: string
   upstream_protocol?: ChannelUpstreamProtocol
   // Absent when the budget ledger is not available; never faked as unlimited.
   quota?: KeyQuotaView
@@ -540,6 +542,7 @@ export type MultiKeyManageAction =
   | 'delete_disabled_keys'
   | 'set_key_models'
   | 'set_key_model_mapping'
+  | 'set_key_remark'
   | 'set_key_protocol'
   | 'set_key_user'
   | 'set_key_quota'
@@ -570,6 +573,7 @@ export interface MultiKeyManageParams {
   apply?: boolean // sync_key_models / deduplicate_keys: write the previewed result
   // set_key_quota / reset_key_quota
   expected_rev?: number
+  remark?: string // set_key_remark: empty clears the note
   expected_config_version?: number
   enabled?: boolean
   limit_quota?: number

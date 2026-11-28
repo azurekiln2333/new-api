@@ -521,8 +521,9 @@ function ChannelTestDialogContent({
 
   const addKeyModel = useMutation({
     mutationFn: async (selection: { key: KeyStatus; model: string }) => {
-      if (!canAddKeyModels || !selection.key.id || !selection.key.rev)
+      if (!canAddKeyModels || !selection.key.id || !selection.key.rev) {
         throw new Error(KEY_CONFIGURATION_CHANGED)
+      }
       return requireServerSuccess(
         await setMultiKeyModels(
           currentChannelId,
@@ -813,8 +814,9 @@ function ChannelTestDialogContent({
         !currentRow ||
         singleKeyUnavailable ||
         endpointSelectItems.length === 0
-      )
+      ) {
         return
+      }
       if (
         selectedTestKey !== null &&
         (!selectedKey ||

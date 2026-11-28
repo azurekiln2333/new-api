@@ -2876,8 +2876,9 @@ it.each([
     getChannelFingerprint.mockReturnValue(new Promise(() => {}))
     const error = new Error(message)
     if (phase === 'preview') previewChannelFingerprint.mockRejectedValue(error)
-    if (phase === 'start')
+    if (phase === 'start') {
       vi.mocked(startChannelFingerprint).mockRejectedValue(error)
+    }
     if (phase === 'retry') retryChannelFingerprintProbe.mockRejectedValue(error)
     if (phase === 'poll') getChannelFingerprint.mockRejectedValue(error)
     if (phase === 'cancel') cancelChannelFingerprint.mockRejectedValue(error)

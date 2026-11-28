@@ -1469,6 +1469,10 @@ export function ChannelMutateDrawer({
   })
   const upstreamModelList =
     discovery.status === 'success' ? discovery.models : NO_UPSTREAM_MODELS
+  const upstreamMappingModelOptions = useMemo(
+    () => [...new Set([...currentModelsArray, ...upstreamModelList])],
+    [currentModelsArray, upstreamModelList]
+  )
   const batchMappingSource: ModelMappingBatchSource =
     upstreamModelList.length > 0 ? 'upstream' : 'channel'
   const canBatchMap =
@@ -1735,6 +1739,29 @@ export function ChannelMutateDrawer({
   const closeRedirectPanel = useCallback(() => {
     setRedirectPanelOpen(false)
   }, [])
+
+  const handleModelMappingHintClick = useCallback(
+    (model: string) => {
+      const mapping = modelMappingGuardrail.entries.find(
+        (entry) => entry.source === model
+      )
+      if (!mapping) return
+
+      if (window.innerWidth < REDIRECT_PANEL_MIN_VIEWPORT) {
+        requestMappingDraft(mapping.source, mapping.target)
+        return
+      }
+
+      openRedirectPanel()
+      raiseMappingDraft(mapping.source, mapping.target, 'to')
+    },
+    [
+      modelMappingGuardrail.entries,
+      openRedirectPanel,
+      raiseMappingDraft,
+      requestMappingDraft,
+    ]
+  )
 
   // Open a draft without guessing or publishing a request name.
   const handleFetchedRedirect = useCallback(
@@ -2918,8 +2945,8 @@ export function ChannelMutateDrawer({
                 value={field.value || ''}
                 onChange={field.onChange}
                 disabled={isSubmitting}
-                sourceModelOptions={currentModelsArray}
-                targetModelOptions={modelOptions.map((option) => option.value)}
+                sourceModelOptions={allModelsList}
+                targetModelOptions={upstreamMappingModelOptions}
                 onBatchAdd={
                   canBatchMap
                     ? () =>
@@ -3685,6 +3712,7 @@ export function ChannelMutateDrawer({
                       createLabel='Add custom model "{{value}}"'
                       maxVisibleChips={8}
                       copyChipOnClick
+                      onHintClick={handleModelMappingHintClick}
                     />
                   </FormControl>
                   <div className='text-muted-foreground flex flex-wrap items-center gap-x-2 gap-y-1 text-xs'>
@@ -5819,13 +5847,8 @@ export function ChannelMutateDrawer({
               }
               syncModels={redirectSyncModels}
               onSyncModelsChange={setRedirectSyncModels}
-              sourceModelOptions={modelOptions.map((option) => option.value)}
-              targetModelOptions={[
-                ...new Set([
-                  ...upstreamModelList,
-                  ...modelOptions.map((option) => option.value),
-                ]),
-              ]}
+              sourceModelOptions={allModelsList}
+              targetModelOptions={upstreamMappingModelOptions}
               draftRequest={mappingDraftRequest}
               onDraftRequestHandled={() => setMappingDraftRequest(null)}
               disabled={isSubmitting}

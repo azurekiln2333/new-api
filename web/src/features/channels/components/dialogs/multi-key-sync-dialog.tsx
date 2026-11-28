@@ -200,8 +200,9 @@ export function MultiKeySyncDialog(props: MultiKeySyncDialogProps) {
                         props.preview?.applied ||
                         !result.key_entry_id ||
                         !result.rev
-                      )
+                      ) {
                         return
+                      }
                       setSelectionState((previous) => ({
                         preview: props.preview,
                         models: {

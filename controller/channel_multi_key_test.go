@@ -703,11 +703,11 @@ func TestMultiKeyRemarkFollowsStableAllocation(t *testing.T) {
 	response := postMultiKeyManage(t, rootID, MultiKeyManageRequest{ChannelId: channel.Id, Action: "set_key_remark", KeyEntryID: entryID, ExpectedRev: &revision, Remark: common.GetPointer(remark)})
 	var result struct {
 		Success bool `json:"success"`
-		Data struct {
-			ID string `json:"key_entry_id"`
-			Rev int64 `json:"rev"`
-			Revision int64 `json:"revision"`
-			Remark string `json:"remark"`
+		Data    struct {
+			ID       string `json:"key_entry_id"`
+			Rev      int64  `json:"rev"`
+			Revision int64  `json:"revision"`
+			Remark   string `json:"remark"`
 		} `json:"data"`
 	}
 	require.NoError(t, common.Unmarshal(response.Body.Bytes(), &result))
@@ -751,8 +751,8 @@ func TestMultiKeyRemarkFollowsStableAllocation(t *testing.T) {
 	assert.Equal(t, remark, cached.KeyEntryRemarks[target], "unrelated save and cache refresh preserve the stable remark")
 	list := postMultiKeyManage(t, rootID, MultiKeyManageRequest{ChannelId: channel.Id, Action: "get_key_status"})
 	var status struct {
-		Success bool `json:"success"`
-		Data MultiKeyStatusResponse `json:"data"`
+		Success bool                   `json:"success"`
+		Data    MultiKeyStatusResponse `json:"data"`
 	}
 	require.NoError(t, common.Unmarshal(list.Body.Bytes(), &status))
 	require.True(t, status.Success, list.Body.String())
@@ -817,18 +817,18 @@ func TestMultiKeyRemarkRejectsInvalidAndRollsBack(t *testing.T) {
 		assert.Equal(t, "unchanged", entry.Remark)
 	}
 	for _, tc := range []struct {
-		name string
-		id string
-		rev *int64
-		remark *string
-		index *int
+		name         string
+		id           string
+		rev          *int64
+		remark       *string
+		index        *int
 		failureTable string
 	}{
 		{name: "index only", rev: &rev, index: common.GetPointer(0), remark: common.GetPointer("note")},
 		{name: "missing revision", id: entryID, remark: common.GetPointer("note")},
 		{name: "zero revision", id: entryID, rev: common.GetPointer(int64(0)), remark: common.GetPointer("note")},
-		{name: "stale revision", id: entryID, rev: common.GetPointer(rev+1), remark: common.GetPointer("note")},
-		{name: "noncanonical ID", id: "0"+entryID, rev: &rev, remark: common.GetPointer("note")},
+		{name: "stale revision", id: entryID, rev: common.GetPointer(rev + 1), remark: common.GetPointer("note")},
+		{name: "noncanonical ID", id: "0" + entryID, rev: &rev, remark: common.GetPointer("note")},
 		{name: "missing remark", id: entryID, rev: &rev},
 		{name: "too long", id: entryID, rev: &rev, remark: common.GetPointer(strings.Repeat("界", 256))},
 		{name: "NUL", id: entryID, rev: &rev, remark: common.GetPointer("nul\x00remark")},
@@ -854,7 +854,9 @@ func TestMultiKeyRemarkRejectsInvalidAndRollsBack(t *testing.T) {
 				})
 			}
 			response := postMultiKeyManage(t, rootID, MultiKeyManageRequest{ChannelId: channel.Id, Action: "set_key_remark", KeyEntryID: tc.id, ExpectedRev: tc.rev, KeyIndex: tc.index, Remark: tc.remark})
-			var result struct { Success bool `json:"success"` }
+			var result struct {
+				Success bool `json:"success"`
+			}
 			require.NoError(t, common.Unmarshal(response.Body.Bytes(), &result))
 			assert.False(t, result.Success, response.Body.String())
 			assert.Equal(t, tc.failureTable != "", injected)
@@ -874,7 +876,11 @@ func TestMultiKeyRemarkRejectsInvalidAndRollsBack(t *testing.T) {
 	ordinary := &model.User{Username: "remark-denied", Role: common.RoleCommonUser, Status: common.UserStatusEnabled, AffCode: "remark-denied"}
 	require.NoError(t, model.DB.Create(ordinary).Error)
 	t.Cleanup(func() { require.NoError(t, model.DB.Unscoped().Delete(ordinary).Error) })
-	for _, tc := range []struct { name string; role int; scoped bool }{
+	for _, tc := range []struct {
+		name   string
+		role   int
+		scoped bool
+	}{
 		{name: "ordinary user", role: common.RoleCommonUser},
 		{name: "root PAT without sensitive scope", role: common.RoleRootUser, scoped: true},
 	} {
@@ -896,10 +902,14 @@ func TestMultiKeyRemarkRejectsInvalidAndRollsBack(t *testing.T) {
 			c.Request = httptest.NewRequest(http.MethodPost, "/api/channel/multi_key/manage", bytes.NewReader(payload))
 			c.Request.Header.Set("Content-Type", "application/json")
 			ManageMultiKeys(c)
-			var result struct { Success bool `json:"success"` }
+			var result struct {
+				Success bool `json:"success"`
+			}
 			require.NoError(t, common.Unmarshal(response.Body.Bytes(), &result))
 			assert.False(t, result.Success)
-			if tc.scoped { assert.Equal(t, http.StatusForbidden, response.Code) }
+			if tc.scoped {
+				assert.Equal(t, http.StatusForbidden, response.Code)
+			}
 			entry, err := model.ChannelKeyEntryByID(channel.Id, channel.KeyEntryIDs[0])
 			require.NoError(t, err)
 			assert.Empty(t, entry.Remark)

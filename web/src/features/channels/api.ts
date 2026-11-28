@@ -951,6 +951,40 @@ export async function setMultiKeyModelMapping(params: {
   }>
 }
 
+/** Save or clear the stable remark for one allocation. */
+export async function setMultiKeyRemark(params: {
+  channelId: number
+  keyEntryId: string
+  expectedRev: number
+  remark: string
+}): Promise<{
+  success: boolean
+  message?: string
+  data?: {
+    revision: number
+    key_entry_id: string
+    rev: number
+    remark: string
+  }
+}> {
+  return manageMultiKeys({
+    channel_id: params.channelId,
+    action: 'set_key_remark',
+    key_entry_id: params.keyEntryId,
+    expected_rev: params.expectedRev,
+    remark: params.remark,
+  }) as Promise<{
+    success: boolean
+    message?: string
+    data?: {
+      revision: number
+      key_entry_id: string
+      rev: number
+      remark: string
+    }
+  }>
+}
+
 /**
  * Fetch the upstream model list with one key only. Read-only.
  */

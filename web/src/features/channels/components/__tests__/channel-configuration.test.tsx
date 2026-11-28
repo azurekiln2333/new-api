@@ -3155,6 +3155,116 @@ test('mapping guardrail alerts link to the tab that holds the fix', async () => 
   expect(connectionTab).toHaveAttribute('aria-selected', 'true')
 })
 
+test.each([false, true])(
+  'mapping chip hint opens the existing editor on wide screen=%s',
+  async (wideScreen) => {
+    if (wideScreen) useWideScreen()
+    editingChannel.model_mapping = '{"custom-model":"upstream-model"}'
+    const user = userEvent.setup()
+    render(<ConfigurationHarness currentRow={editingChannel} />)
+    await screen.findByDisplayValue('Existing channel')
+
+    const models = within(screen.getByRole('group', { name: 'Models' }))
+    const chip = models
+      .getByRole('button', { name: 'custom-model' })
+      .closest('[data-slot="combobox-chip"]')
+    if (!chip) throw new Error('mapped model chip missing')
+    await user.click(
+      within(chip).getByRole('button', { name: 'Edit mapping' })
+    )
+
+    const editor = wideScreen
+      ? within(
+          await screen.findByRole('complementary', { name: 'Model redirects' })
+        )
+      : within(screen.getByRole('group', { name: 'Model Mapping' }))
+    expect(
+      editor.getByRole('combobox', { name: 'Request Model Name' })
+    ).toHaveValue('custom-model')
+    expect(
+      editor.getByRole('combobox', { name: 'Upstream Model Name' })
+    ).toHaveValue('upstream-model')
+  }
+)
+
+test('normal and floating channel mapping use site request models and channel plus discovered upstream models', async () => {
+  useWideScreen()
+  editingChannel.models = 'channel-model'
+  editingChannel.model_mapping = '{"saved-request":"saved-upstream"}'
+  const baseGet = vi.mocked(api.get).getMockImplementation()
+  vi.spyOn(api, 'get').mockImplementation(async (url, ...rest) => {
+    if (url === '/api/channel/fetch_models/42') {
+      return { data: { success: true, data: ['upstream-model'] } }
+    }
+    if (url === '/api/channel/models') {
+      return { data: { success: true, data: [{ id: 'catalog-request-only' }] } }
+    }
+    return baseGet?.(url, ...rest)
+  })
+  const user = userEvent.setup()
+  render(<ConfigurationHarness currentRow={editingChannel} />)
+  await screen.findByDisplayValue('Existing channel')
+  await user.click(screen.getByRole('button', { name: 'Fetch from Upstream' }))
+  await screen.findByRole('checkbox', { name: 'upstream-model' })
+  await user.click(screen.getByRole('tab', { name: /Routing & Mapping/ }))
+
+  const requestModel = screen.getByRole('combobox', {
+    name: 'Request Model Name',
+  })
+  const upstreamModel = screen.getByRole('combobox', {
+    name: 'Upstream Model Name',
+  })
+  expect(requestModel).toHaveValue('saved-request')
+  expect(upstreamModel).toHaveValue('saved-upstream')
+
+  await user.click(requestModel)
+  expect(
+    await screen.findByRole('option', { name: 'catalog-request-only' })
+  ).toBeVisible()
+  await user.keyboard('{Escape}')
+
+  await user.click(upstreamModel)
+  expect(
+    await screen.findByRole('option', { name: 'channel-model' })
+  ).toBeVisible()
+  expect(
+    await screen.findByRole('option', { name: 'upstream-model' })
+  ).toBeVisible()
+  expect(
+    screen.queryByRole('option', { name: 'catalog-request-only' })
+  ).not.toBeInTheDocument()
+
+  await user.keyboard('{Escape}')
+  await user.click(screen.getByRole('tab', { name: /Connection & Models/ }))
+  await user.click(screen.getByRole('button', { name: 'Redirect panel' }))
+  const panel = within(
+    await screen.findByRole('complementary', { name: 'Model redirects' })
+  )
+  await user.click(
+    panel.getAllByRole('combobox', { name: 'Request Model Name' })[0]
+  )
+  expect(
+    await screen.findByRole('option', { name: 'catalog-request-only' })
+  ).toBeVisible()
+  expect(
+    screen.queryByRole('option', { name: 'channel-model' })
+  ).not.toBeInTheDocument()
+
+  await user.keyboard('{Escape}')
+  await user.click(
+    panel.getAllByRole('combobox', { name: 'Upstream Model Name' })[0]
+  )
+  expect(
+    await screen.findByRole('option', { name: 'channel-model' })
+  ).toBeVisible()
+  expect(
+    await screen.findByRole('option', { name: 'upstream-model' })
+  ).toBeVisible()
+  expect(
+    screen.queryByRole('option', { name: 'catalog-request-only' })
+  ).not.toBeInTheDocument()
+})
+
 test('redirecting a model from the model picker publishes it, adds a mapping row, and focuses its upstream field', async () => {
   const user = userEvent.setup()
   render(<ConfigurationHarness currentRow={editingChannel} />)

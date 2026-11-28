@@ -2,13 +2,17 @@ import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { Button } from '@/components/ui/button'
+import { ScrollArea } from '@/components/ui/scroll-area'
 
 import { validateModelMappingJson } from '../../lib/model-mapping-validation'
 import { ModelMappingEditor } from '../model-mapping-editor'
+import type { ModelMappingDraftRequest } from '../model-mapping-editor'
 
 type MultiKeyModelMappingEditorProps = {
   value: string
-  channelModels: string[]
+  sourceModelOptions: string[]
+  targetModelOptions: string[]
+  draftRequest?: ModelMappingDraftRequest
   isSaving: boolean
   onSave: (value: string) => void
   onCancel: () => void
@@ -23,7 +27,9 @@ export function MultiKeyModelMappingEditor(
   const validation = validateModelMappingJson(value)
 
   return (
-    <div className='space-y-4'>
+    <div className='flex min-h-0 flex-1 flex-col gap-4'>
+      <ScrollArea className='min-h-0 flex-1'>
+      <div className='space-y-4 pr-3'>
       <p className='text-muted-foreground text-sm'>
         {t(
           'Key mapping overrides the same source rule on the channel. Other rules inherit from the channel. Clear this list to restore inheritance.'
@@ -32,15 +38,19 @@ export function MultiKeyModelMappingEditor(
       <ModelMappingEditor
         value={value}
         onChange={setValue}
-        sourceModelOptions={props.channelModels}
+        sourceModelOptions={props.sourceModelOptions}
+        targetModelOptions={props.targetModelOptions}
         disabled={props.isSaving}
+        draftRequest={props.draftRequest}
       />
       {!validation.valid && validation.error && (
         <p role='alert' className='text-destructive text-sm'>
           {t(validation.error)}
         </p>
       )}
-      <div className='flex flex-wrap justify-end gap-2'>
+      </div>
+      </ScrollArea>
+      <div className='flex shrink-0 flex-wrap justify-end gap-2'>
         <Button
           type='button'
           variant='outline'

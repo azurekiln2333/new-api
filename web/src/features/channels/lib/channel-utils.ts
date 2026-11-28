@@ -214,16 +214,18 @@ export function supportsChannelDiagnosticEndpoint(
       ) ||
       (type !== 1 && declared.includes('messages')) ||
       settings.pass_through_body_enabled
-    )
+    ) {
       return false
+    }
   }
   if (protocol === 'inherit') {
     if (!declared?.length) return true
     if (endpoint === 'openai-response') {
       return declared.includes('responses') || declared.includes('messages')
     }
-    if (endpoint === 'openai-response-compact')
+    if (endpoint === 'openai-response-compact') {
       return declared.includes('responses')
+    }
     if (endpoint === 'gemini') return declared.includes('chat')
     return true
   }

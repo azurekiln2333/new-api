@@ -323,12 +323,13 @@ test.each([
       .getAllByRole('option')
       .map((option) => option.textContent)
     const expected = [label]
-    if (protocol === 'responses')
+    if (protocol === 'responses') {
       expected.splice(
         1,
         0,
         'OpenAI Response Compaction (/v1/responses/compact)'
       )
+    }
     expect(labels).toEqual(expected)
     expect(
       get.mock.calls.filter(([url]) => url === '/api/channel/test/7')

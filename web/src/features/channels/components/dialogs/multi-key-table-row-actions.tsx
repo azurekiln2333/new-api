@@ -37,6 +37,7 @@ type MultiKeyTableRowActionsProps = {
   onAction: (action: MultiKeyConfirmAction) => void
   onEditModels: (keyStatus: KeyStatus) => void
   onEditMapping?: (keyStatus: KeyStatus) => void
+  onEditRemark?: (keyStatus: KeyStatus) => void
   onEditUser: (keyStatus: KeyStatus) => void
   onUnbind: (keyStatus: KeyStatus) => void
   onEditQuota: (keyStatus: KeyStatus) => void
@@ -128,6 +129,17 @@ export function MultiKeyTableRowActions(props: MultiKeyTableRowActionsProps) {
           }}
         >
           {t('Model Mapping')}
+        </Button>
+      )}
+      {props.onEditRemark && (
+        <Button
+          variant='outline'
+          size='sm'
+          disabled={!props.canManage || !keyStatus.id || !keyStatus.rev}
+          title={noPermissionTitle}
+          onClick={() => props.onEditRemark?.(keyStatus)}
+        >
+          {t('Remark')}
         </Button>
       )}
       <Button

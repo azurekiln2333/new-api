@@ -16,7 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { useQueryClient } from '@tanstack/react-query'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   Loader2,
   RefreshCw,
@@ -40,6 +40,7 @@ import { StatusBadge } from '@/components/status-badge'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
+import { Textarea } from '@/components/ui/textarea'
 import {
   Select,
   SelectContent,
@@ -66,6 +67,7 @@ import { useAuthStore } from '@/stores/auth-store'
 
 import {
   getChannel,
+  getAllModels,
   getMultiKeyStatus,
   enableMultiKey,
   disableMultiKey,
@@ -77,6 +79,7 @@ import {
   resetMultiKeyQuota,
   setMultiKeyModels,
   setMultiKeyModelMapping,
+  setMultiKeyRemark,
   setMultiKeyProtocol,
   setMultiKeyQuota,
   setMultiKeyUser,
@@ -109,6 +112,7 @@ import type {
 } from '../../types'
 import { ChannelBalanceDetails } from '../channel-balance-details'
 import { useChannels } from '../channels-provider'
+import type { ModelMappingDraftRequest } from '../model-mapping-editor'
 import { MultiKeyDedupDialog } from './multi-key-dedup-dialog'
 import { MultiKeyModelMappingEditor } from './multi-key-model-mapping-editor'
 import { MultiKeyModelsEditor } from './multi-key-models-editor'
@@ -216,7 +220,16 @@ export function MultiKeyManageDialog({
   const [mappingEditor, setMappingEditor] = useState<{
     channelId: number
     keyStatus: KeyStatus
+    draftRequest?: ModelMappingDraftRequest
   } | null>(null)
+  const [discoveredModels, setDiscoveredModels] = useState<string[]>([])
+  const [remarkEditor, setRemarkEditor] = useState<{
+    channelId: number
+    keyStatus: KeyStatus
+    value: string
+  } | null>(null)
+  const [isSavingRemark, setIsSavingRemark] = useState(false)
+  const remarkWrite = useRef(false)
   const [isSavingMapping, setIsSavingMapping] = useState(false)
   const mappingRequest = useRef(0)
   const [userEditor, setUserEditor] = useState<{
@@ -254,6 +267,16 @@ export function MultiKeyManageDialog({
   const [syncError, setSyncError] = useState<string | null>(null)
 
   const channelModels = parseModelsList(currentRow?.models ?? '')
+  const modelCatalogQuery = useQuery({
+    queryKey: ['channel-model-catalog', currentUser?.id, currentUser?.role, canEditSensitive],
+    queryFn: async () => {
+      const response = requireServerSuccess(await getAllModels())
+      return (response.data ?? []).map((model) => model.id).filter(Boolean)
+    },
+    enabled: open && canEditSensitive && mappingEditor !== null,
+    staleTime: 5 * 60 * 1000,
+    meta: { errorToast: false },
+  })
   const [appendOpen, setAppendOpen] = useState(false)
   const [appendKey, setAppendKey] = useState('')
   const [isAppending, setIsAppending] = useState(false)
@@ -266,6 +289,7 @@ export function MultiKeyManageDialog({
   const mutationInProgress =
     isPerformingAction ||
     isSavingMapping ||
+    isSavingRemark ||
     isSavingAssignment ||
     isSavingQuota ||
     isResettingQuota ||
@@ -274,6 +298,9 @@ export function MultiKeyManageDialog({
     isAppending ||
     isSavingProtocol
   const parsedUserId = Number(userEditor?.userId ?? '')
+  const remarkValid = remarkEditor !== null &&
+    Array.from(remarkEditor.value).length <= 255 &&
+    !remarkEditor.value.includes('\0')
   const userIdValid =
     /^\d+$/.test(userEditor?.userId ?? '') &&
     Number.isSafeInteger(parsedUserId) &&
@@ -283,6 +310,10 @@ export function MultiKeyManageDialog({
   useEffect(() => {
     setAppendKey('')
     setMappingEditor(null)
+    setRemarkEditor(null)
+    setIsSavingRemark(false)
+    remarkWrite.current = false
+    setDiscoveredModels([])
     setIsSavingMapping(false)
     setUserEditor(null)
     setQuotaEditor(null)
@@ -378,6 +409,7 @@ export function MultiKeyManageDialog({
 
   const reloadAfterConflict = async () => {
     setMappingEditor(null)
+    setRemarkEditor(null)
     setModelsEditor(null)
     setUserEditor(null)
     setQuotaEditor(null)
@@ -578,8 +610,9 @@ export function MultiKeyManageDialog({
         )
       ) {
         await loadKeyStatus()
-        if (session === editorSession.current)
+        if (session === editorSession.current) {
           toast.error(t('Operation failed'))
+        }
         return
       }
       setRevision(data.revision)
@@ -653,6 +686,13 @@ export function MultiKeyManageDialog({
       if (response.data?.key_entry_id !== target.keyStatus.id) {
         throw new Error('Channel key configuration changed, reload and retry')
       }
+      const savedMapping = response.data
+      if (!Number.isSafeInteger(savedMapping.rev) || savedMapping.rev <= target.keyStatus.rev) {
+        throw new Error('Channel key configuration changed, reload and retry')
+      }
+      setModelsEditor((current) => current?.keyStatus.id === savedMapping.key_entry_id
+        ? { ...current, keyStatus: { ...current.keyStatus, rev: savedMapping.rev, model_mapping: savedMapping.model_mapping } }
+        : current)
       setMappingEditor(null)
       toast.success(getServerMessage(response) || t('Operation successful'))
       void queryClient.invalidateQueries({
@@ -674,6 +714,46 @@ export function MultiKeyManageDialog({
         session === editorSession.current
       ) {
         setIsSavingMapping(false)
+      }
+    }
+  }
+
+  const saveRemark = async () => {
+    if (!remarkEditor || !canEditSensitive || !remarkValid || remarkWrite.current) return
+    const target = remarkEditor
+    if (!target.keyStatus.id || !target.keyStatus.rev) return
+    const session = editorSession.current
+    remarkWrite.current = true
+    setIsSavingRemark(true)
+    try {
+      const response = requireServerSuccess(await setMultiKeyRemark({
+        channelId: target.channelId,
+        keyEntryId: target.keyStatus.id,
+        expectedRev: target.keyStatus.rev,
+        remark: target.value,
+      }))
+      if (session !== editorSession.current) return
+      const saved = response.data
+      if (!saved || saved.key_entry_id !== target.keyStatus.id || !Number.isSafeInteger(saved.rev) || saved.rev <= target.keyStatus.rev) {
+        throw new Error('Channel key configuration changed, reload and retry')
+      }
+      setKeys((current) => current.map((key) => key.id === saved.key_entry_id
+        ? { ...key, rev: saved.rev, remark: saved.remark }
+        : key))
+      setRevision(saved.revision)
+      setRemarkEditor(null)
+      toast.success(getServerMessage(response) || t('Operation successful'))
+      void queryClient.invalidateQueries({ queryKey: channelsQueryKeys.lists() })
+      void queryClient.invalidateQueries({ queryKey: channelsQueryKeys.multiKeyStatus(target.channelId) })
+      void loadKeyStatus()
+    } catch (error: unknown) {
+      if (session !== editorSession.current) return
+      if (isQuotaConflict(error)) await reloadAfterConflict()
+      else handleServerError(error, t('Operation failed'))
+    } finally {
+      if (session === editorSession.current) {
+        remarkWrite.current = false
+        setIsSavingRemark(false)
       }
     }
   }
@@ -726,8 +806,9 @@ export function MultiKeyManageDialog({
       }
       setSyncPreview(response.data)
     } catch (error: unknown) {
-      if (session === editorSession.current)
+      if (session === editorSession.current) {
         setSyncError(getServerErrorMessage(error, t('Failed to fetch models')))
+      }
     } finally {
       if (session === editorSession.current) setIsSyncing(false)
     }
@@ -1195,7 +1276,7 @@ export function MultiKeyManageDialog({
         description={t(
           'Manage multi-key status and configuration for this channel'
         )}
-        contentClassName='flex max-h-[min(90dvh,var(--dialog-available-height))] max-w-[calc(100%-2rem)] flex-col sm:max-w-[min(90vw,72rem)]'
+        contentClassName='h-[min(90dvh,var(--dialog-available-height))] min-h-0 max-w-[calc(100%-2rem)] overflow-hidden sm:max-w-[min(90vw,72rem)] [&>div.overscroll-contain]:flex-1 [&>div.overscroll-contain]:overflow-hidden'
         titleClassName='flex items-center gap-2'
         contentHeight='min(78dvh, 760px)'
         bodyClassName='flex h-full min-h-0 flex-col overflow-hidden'
@@ -1401,9 +1482,19 @@ export function MultiKeyManageDialog({
               </p>
             )}
 
-          {/* Per-key model scope, edited in place to keep the key list visible */}
-          {modelsEditor && currentRow && (
-            <div className='shrink-0'>
+          <Dialog
+            open={open && canEditSensitive && modelsEditor !== null}
+            onOpenChange={(next) => {
+              if (!next && !isSavingAssignment) setModelsEditor(null)
+            }}
+            onOpenChangeComplete={(next) => {
+              if (!next && open) bodyRef.current?.focus()
+            }}
+            title={t('Allowed Models')}
+            contentClassName='h-[min(80dvh,var(--dialog-available-height))] min-h-0 overflow-hidden [&>div.overscroll-contain]:flex-1 [&>div.overscroll-contain]:overflow-hidden'
+            bodyClassName='flex h-full min-h-0 flex-col'
+          >
+            {modelsEditor && currentRow && (
               <MultiKeyModelsEditor
                 key={`${modelsEditor.keyStatus.id ?? modelsEditor.keyStatus.index}:${modelsEditor.models.join(',')}`}
                 channelId={currentRow.id}
@@ -1412,14 +1503,25 @@ export function MultiKeyManageDialog({
                 expectedRev={modelsEditor.keyStatus.rev}
                 initialScopeMode={modelsEditor.keyStatus.scope_mode}
                 channelModels={channelModels}
+                channelModelMapping={currentRow.model_mapping}
+                keyModelMapping={modelsEditor.keyStatus.model_mapping}
                 initialModels={modelsEditor.models}
-                isSaving={isSavingAssignment}
+                isSaving={isSavingAssignment || isSavingMapping}
+                onUpstreamModelsChange={setDiscoveredModels}
+                onHintClick={(from, to) => {
+                  mappingRequest.current += 1
+                  setMappingEditor({
+                    channelId: currentRow.id,
+                    keyStatus: modelsEditor.keyStatus,
+                    draftRequest: { from, to, focus: 'to', token: mappingRequest.current },
+                  })
+                }}
                 onCancel={() => setModelsEditor(null)}
                 onConflict={() => void reloadAfterConflict()}
                 onSave={saveModels}
               />
-            </div>
-          )}
+            )}
+          </Dialog>
 
           <Dialog
             open={
@@ -1435,15 +1537,27 @@ export function MultiKeyManageDialog({
               }
             }}
             onOpenChangeComplete={(next) => {
-              if (!next && open) bodyRef.current?.focus()
+              if (!next && open && !modelsEditor) bodyRef.current?.focus()
             }}
             title={t('Model Mapping')}
+            contentClassName='h-[min(80dvh,var(--dialog-available-height))] min-h-0 overflow-hidden [&>div.overscroll-contain]:flex-1 [&>div.overscroll-contain]:overflow-hidden'
+            bodyClassName='flex h-full min-h-0 flex-col gap-2'
           >
+            {modelCatalogQuery.isPending && <LoadingState size='sm' className='min-h-0 shrink-0 py-2' />}
+            {modelCatalogQuery.isError && (
+              <ErrorState
+                className='min-h-0 py-2'
+                title={t('Failed to fetch models')}
+                onRetry={() => void modelCatalogQuery.refetch()}
+              />
+            )}
             {mappingEditor && mappingEditor.channelId === currentRow.id && (
               <MultiKeyModelMappingEditor
                 key={`${mappingEditor.channelId}:${mappingEditor.keyStatus.id}:${mappingEditor.keyStatus.rev}`}
                 value={mappingEditor.keyStatus.model_mapping ?? ''}
-                channelModels={channelModels}
+                sourceModelOptions={modelCatalogQuery.isError ? [] : (modelCatalogQuery.data ?? [])}
+                targetModelOptions={[...new Set([...channelModels, ...discoveredModels])]}
+                draftRequest={mappingEditor.draftRequest}
                 isSaving={isSavingMapping}
                 onCancel={() => {
                   mappingRequest.current += 1
@@ -1451,6 +1565,49 @@ export function MultiKeyManageDialog({
                 }}
                 onSave={(value) => void saveMapping(value)}
               />
+            )}
+          </Dialog>
+
+          <Dialog
+            open={open && canEditSensitive && remarkEditor !== null && remarkEditor.channelId === currentRow.id}
+            onOpenChange={(next) => {
+              if (!next && !isSavingRemark) setRemarkEditor(null)
+            }}
+            onOpenChangeComplete={(next) => {
+              if (!next && open) bodyRef.current?.focus()
+            }}
+            title={t('Remark')}
+            footer={
+              <>
+                <Button type='button' variant='outline' disabled={isSavingRemark} onClick={() => setRemarkEditor((current) => current ? { ...current, value: '' } : current)}>
+                  {t('Clear')}
+                </Button>
+                <Button type='button' variant='outline' disabled={isSavingRemark} onClick={() => setRemarkEditor(null)}>
+                  {t('Cancel')}
+                </Button>
+                <Button type='button' disabled={isSavingRemark || !remarkValid} onClick={() => void saveRemark()}>
+                  {isSavingRemark && <Loader2 className='mr-2 h-4 w-4 animate-spin' aria-hidden />}
+                  {t('Save')}
+                </Button>
+              </>
+            }
+          >
+            {remarkEditor && (
+              <div className='space-y-2'>
+                <Label htmlFor='allocation-remark'>{t('Remark')}</Label>
+                <Textarea
+                  id='allocation-remark'
+                  value={remarkEditor.value}
+                  disabled={isSavingRemark}
+                  aria-invalid={!remarkValid}
+                  aria-describedby='allocation-remark-length'
+                  onChange={(event) => setRemarkEditor((current) => current ? { ...current, value: event.target.value } : current)}
+                />
+                <p id='allocation-remark-length' className='text-muted-foreground text-xs'>
+                  {Array.from(remarkEditor.value).length} / 255
+                </p>
+                {!remarkValid && <p role='alert' className='text-destructive text-sm'>{t('Invalid parameters')}</p>}
+              </div>
             )}
           </Dialog>
 
@@ -1594,6 +1751,16 @@ export function MultiKeyManageDialog({
                     ),
                   },
                   {
+                    id: 'remark',
+                    header: t('Remark'),
+                    className: `${stickyHeadClassName} min-w-[180px]`,
+                    cell: (key) => (
+                      <span className='block max-w-56 truncate text-sm' title={key.remark ?? ''}>
+                        {key.remark || '-'}
+                      </span>
+                    ),
+                  },
+                  {
                     id: 'status',
                     header: t('Status'),
                     className: `${stickyHeadClassName} w-32`,
@@ -1713,6 +1880,8 @@ export function MultiKeyManageDialog({
                         onAction={openConfirm}
                         onEditMapping={(keyStatus) => {
                           mappingRequest.current += 1
+                          setDiscoveredModels([])
+                          setRemarkEditor(null)
                           setModelsEditor(null)
                           setUserEditor(null)
                           setQuotaEditor(null)
@@ -1722,6 +1891,8 @@ export function MultiKeyManageDialog({
                           })
                         }}
                         onEditModels={(keyStatus) => {
+                          setDiscoveredModels([])
+                          setRemarkEditor(null)
                           setMappingEditor(null)
                           setUserEditor(null)
                           setQuotaEditor(null)
@@ -1730,7 +1901,15 @@ export function MultiKeyManageDialog({
                             models: keyStatus.models ?? [],
                           })
                         }}
+                        onEditRemark={(keyStatus) => {
+                          setMappingEditor(null)
+                          setModelsEditor(null)
+                          setUserEditor(null)
+                          setQuotaEditor(null)
+                          setRemarkEditor({ channelId: currentRow.id, keyStatus, value: keyStatus.remark ?? '' })
+                        }}
                         onEditUser={(keyStatus) => {
+                          setRemarkEditor(null)
                           setModelsEditor(null)
                           setQuotaEditor(null)
                           setUserEditor({
@@ -1740,6 +1919,7 @@ export function MultiKeyManageDialog({
                         }}
                         onUnbind={setUnbindTarget}
                         onEditQuota={(keyStatus) => {
+                          setRemarkEditor(null)
                           setModelsEditor(null)
                           setUserEditor(null)
                           setQuotaEditor(keyStatus)

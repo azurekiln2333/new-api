@@ -23,6 +23,7 @@ import { useTranslation } from 'react-i18next'
 import { MultiSelect } from '@/components/multi-select'
 import { Button } from '@/components/ui/button'
 import { Label } from '@/components/ui/label'
+import { ScrollArea } from '@/components/ui/scroll-area'
 import { Switch } from '@/components/ui/switch'
 import { handleServerError } from '@/lib/handle-server-error'
 import { compareModelOptions } from '@/lib/model-options'
@@ -39,9 +40,13 @@ type MultiKeyModelsEditorProps = {
   channelModels: string[]
   /** The initial allowlist, if any; scope mode is tracked independently. */
   initialModels: string[]
+  channelModelMapping?: string
+  keyModelMapping?: string
   isSaving: boolean
   onCancel: () => void
   onConflict: () => void
+  onUpstreamModelsChange?: (models: string[]) => void
+  onHintClick?: (value: string, target: string) => void
   onSave: (models: string[], scopeMode: 'all' | 'allowlist') => void
 }
 
@@ -96,13 +101,15 @@ export function MultiKeyModelsEditor(props: MultiKeyModelsEditorProps) {
         props.onConflict()
         return
       }
-      setUpstreamModels([
+      const normalizedModels = [
         ...new Set(
           (response.data?.models ?? [])
             .map((model) => model.trim())
             .filter(Boolean)
         ),
-      ])
+      ]
+      setUpstreamModels(normalizedModels)
+      props.onUpstreamModelsChange?.(normalizedModels)
     } catch (error: unknown) {
       if (requestId !== discoveryRequest.current) return
       if (isQuotaConflict(error)) props.onConflict()
@@ -112,20 +119,42 @@ export function MultiKeyModelsEditor(props: MultiKeyModelsEditorProps) {
     }
   }
 
+  const mappingHints = new Map<string, string>()
+  for (const mappingText of [
+    props.channelModelMapping,
+    props.keyModelMapping,
+  ]) {
+    if (!mappingText?.trim()) continue
+    try {
+      const mapping: unknown = JSON.parse(mappingText)
+      if (!mapping || typeof mapping !== 'object' || Array.isArray(mapping)) {
+        continue
+      }
+      for (const [source, target] of Object.entries(mapping)) {
+        if (typeof target === 'string' && source.trim() && target.trim()) {
+          mappingHints.set(source, target)
+        }
+      }
+    } catch {
+      // The mapping editor owns validation; an invalid saved value has no hint.
+    }
+  }
+
   const options = [
     ...new Set([...props.channelModels, ...models, ...(upstreamModels ?? [])]),
   ].map((model) => ({
     value: model,
     label: model,
+    hint: mappingHints.get(model),
   }))
 
   return (
-    <div className='flex min-h-0 flex-col gap-2 rounded-md border p-3'>
-      <div className='flex items-center justify-between gap-2'>
+    <div className='flex h-full min-h-0 flex-col gap-2 rounded-md border p-3'>
+      <div className='flex shrink-0 flex-wrap items-center justify-between gap-2'>
         <p className='text-sm font-medium'>
           {t('Allowed Models')} #{props.keyEntryId ?? props.keyIndex + 1}
         </p>
-        <div className='flex items-center gap-2'>
+        <div className='flex min-w-0 flex-wrap items-center gap-2'>
           <Button
             type='button'
             variant='outline'
@@ -144,7 +173,19 @@ export function MultiKeyModelsEditor(props: MultiKeyModelsEditorProps) {
             type='button'
             variant='outline'
             size='sm'
-            disabled={props.isSaving}
+            disabled={props.isSaving || isFetching}
+            onClick={() => {
+              setAllModels(false)
+              setModels([])
+            }}
+          >
+            {t('Clear all')}
+          </Button>
+          <Button
+            type='button'
+            variant='outline'
+            size='sm'
+            disabled={props.isSaving || isFetching}
             onClick={props.onCancel}
           >
             {t('Cancel')}
@@ -168,6 +209,8 @@ export function MultiKeyModelsEditor(props: MultiKeyModelsEditorProps) {
         </div>
       </div>
 
+      <ScrollArea className='min-h-0 flex-1'>
+      <div className='space-y-3 pr-3'>
       <div className='flex items-center gap-2'>
         <Switch
           id='allocation-all-models'
@@ -185,6 +228,11 @@ export function MultiKeyModelsEditor(props: MultiKeyModelsEditorProps) {
           setAllModels(false)
           setModels(next)
         }}
+        onHintClick={props.onHintClick ? (value) => {
+          const target = mappingHints.get(value)
+          if (target) props.onHintClick?.(value, target)
+        } : undefined}
+        copyChipOnClick
         placeholder={allModels ? t('All models') : t('Select models')}
         emptyText={t('No channel models yet')}
         disabled={props.isSaving}
@@ -244,6 +292,8 @@ export function MultiKeyModelsEditor(props: MultiKeyModelsEditorProps) {
               'Only selected models are allowed. An empty selection blocks all models.'
             )}
       </p>
+      </div>
+      </ScrollArea>
     </div>
   )
 }
