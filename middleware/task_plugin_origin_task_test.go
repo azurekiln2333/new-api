@@ -29,7 +29,7 @@ func setupOriginTaskDB(t *testing.T) {
 	previousType := common.MainDatabaseType()
 	database, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
 	require.NoError(t, err)
-	require.NoError(t, database.AutoMigrate(&model.Task{}, &model.Channel{}, &model.ChannelKeyEntry{}, &model.Option{}))
+	require.NoError(t, database.AutoMigrate(&model.Task{}, &model.Channel{}, &model.ChannelKeyEntry{}, &model.Ability{}, &model.Option{}))
 	pool, err := database.DB()
 	require.NoError(t, err)
 	pool.SetMaxOpenConns(1)
@@ -50,6 +50,8 @@ func insertOriginTaskChannel(t *testing.T, status int) *model.Channel {
 		Key:    "sk-origin",
 		Status: status,
 		Type:   constant.ChannelTypeDoubaoVideo,
+		Group:  "default",
+		Models: "resolved-model",
 	}
 	require.NoError(t, channel.Insert())
 	return channel
@@ -80,6 +82,7 @@ func originTaskTestContext(userID int) *gin.Context {
 	c, _ := gin.CreateTestContext(recorder)
 	c.Request = httptest.NewRequest(http.MethodPost, "/vendor/jobs", nil)
 	common.SetContextKey(c, constant.ContextKeyUserId, userID)
+	common.SetContextKey(c, constant.ContextKeyUsingGroup, "default")
 	return c
 }
 
@@ -370,6 +373,7 @@ func TestDistributeHonorsOriginTaskChannelPin(t *testing.T) {
 	c.Request = httptest.NewRequest(http.MethodPost, "/vendor/jobs", strings.NewReader(`{}`))
 	c.Request.Header.Set("Content-Type", "application/json")
 	c.Set("resolved_task_model", "resolved-model")
+	common.SetContextKey(c, constant.ContextKeyUsingGroup, "default")
 	service.GetChannelConstraints(c).AddPin(dto.ChannelPin{
 		ChannelId: channel.Id,
 		Source:    dto.PinSourceOriginTask,
@@ -403,6 +407,7 @@ func TestDistributeTokenPinBeatsOriginPin(t *testing.T) {
 	c.Request = httptest.NewRequest(http.MethodPost, "/vendor/jobs", strings.NewReader(`{}`))
 	c.Request.Header.Set("Content-Type", "application/json")
 	c.Set("resolved_task_model", "resolved-model")
+	common.SetContextKey(c, constant.ContextKeyUsingGroup, "default")
 	constraints := service.GetChannelConstraints(c)
 	constraints.AddPin(dto.ChannelPin{
 		ChannelId: tokenChannel.Id,
@@ -440,6 +445,7 @@ func TestDistributePinViolatingIdentityFilterErrors(t *testing.T) {
 	c.Request = httptest.NewRequest(http.MethodPost, "/vendor/jobs", strings.NewReader(`{}`))
 	c.Request.Header.Set("Content-Type", "application/json")
 	c.Set("resolved_task_model", "resolved-model")
+	common.SetContextKey(c, constant.ContextKeyUsingGroup, "default")
 	c.Set("expected_task_plugin_key", "alpha")
 	service.GetChannelConstraints(c).AddPin(dto.ChannelPin{
 		ChannelId: channel.Id,

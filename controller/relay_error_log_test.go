@@ -146,7 +146,7 @@ func TestRequestContentRelayLogLifecycle(t *testing.T) {
 func TestRejectedRelayLogRetainsParsedModel(t *testing.T) {
 	db, _ := newAuditTestDatabase(t, "sqlite", "")
 	useLogExportDatabases(t, db, db, common.DatabaseTypeSQLite, common.DatabaseTypeSQLite)
-	require.NoError(t, db.AutoMigrate(&model.User{}, &model.Log{}))
+	require.NoError(t, db.AutoMigrate(&model.User{}, &model.Log{}, &model.Channel{}))
 	require.NoError(t, model.MigrateLogRequestDetails())
 	user := &model.User{Username: "rejected-model-log", AffCode: "rejected-model-log"}
 	require.NoError(t, db.Create(user).Error)
