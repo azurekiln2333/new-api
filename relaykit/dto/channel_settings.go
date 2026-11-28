@@ -19,6 +19,8 @@ type ChannelSettings struct {
 	BaseURLs []string `json:"base_urls,omitempty"`
 	// HomepageURL is navigation metadata only; empty uses the first effective URL.
 	HomepageURL string `json:"homepage_url,omitempty"`
+	// Nil inherits the site policy; false is an explicit case-sensitive override.
+	ModelIDCaseInsensitive *bool `json:"model_id_case_insensitive,omitempty"`
 	// SupportedEndpoints declares upstream text API capabilities. Empty preserves
 	// legacy routing; it does not restrict the protocols accepted from clients.
 	SupportedEndpoints []string `json:"supported_endpoints,omitempty"`
