@@ -5253,6 +5253,7 @@
     "Per-feature metered windows split by model or capability.": "Fenêtres mesurées par fonction, réparties par modèle ou capacité.",
     "Per-group performance": "Performance par groupe",
     "Per-key budget is not available yet": "Le budget par clé n’est pas encore disponible",
+    "Per-minute averages in buckets of up to {{seconds}} seconds": "Moyennes par minute sur des intervalles de {{seconds}} secondes maximum",
     "Per-request": "Par requête",
     "Per-request (deprecated)": "Par requête (obsolète)",
     "Per-request (fixed price)": "Par requête (prix fixe)",

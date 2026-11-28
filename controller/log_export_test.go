@@ -110,7 +110,7 @@ func TestLogExportDatabaseMatrix(t *testing.T) {
 			}
 			useLogExportDatabases(t, mainDB, db, mainType, tc.typ)
 			testutil.MigrateUsageStatisticsForTestDatabase(t, mainDB)
-			require.NoError(t, mainDB.AutoMigrate(&model.Channel{}))
+			require.NoError(t, mainDB.AutoMigrate(&model.Channel{}, &model.QuotaData{}))
 			if tc.kind == "clickhouse" {
 				t.Setenv("LOG_SQL_DSN", isolatedDSN)
 				require.NoError(t, model.InitLogDB())
@@ -125,6 +125,9 @@ func TestLogExportDatabaseMatrix(t *testing.T) {
 			require.NoError(t, model.LOG_DB.Raw(versionSQL).Scan(&version).Error)
 			t.Logf("log database: %s %s", tc.kind, version)
 			now := time.Now().Unix()
+			activateUsageStatisticsForEmptyRetainedSource(t, model.LOG_DB, now-2*24*3600, now+3600)
+			seedUsageStatControllerFact(t, now-3600, 1, 10)
+			seedUsageStatControllerFact(t, now-1800, 2, 20)
 			seedExportLogs(t, mainDB, model.LOG_DB, now)
 			query := fmt.Sprintf("start_timestamp=%d&end_timestamp=%d", now-2*24*3600, now+3600)
 
@@ -345,6 +348,156 @@ func TestLogStatisticsReturnsCoverageAndHonorsAdminUserScope(t *testing.T) {
 	require.Equal(t, true, own["success"])
 	assert.EqualValues(t, 11, own["data"].(map[string]any)["quota"])
 	assertUsageFactCoverageMap(t, own["coverage"].(map[string]any), now-60, now)
+}
+
+func TestLogStatisticsHistoricalRatesAPI(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	db, _ := newAuditTestDatabase(t, "sqlite", "")
+	useLogExportDatabases(t, db, db, common.DatabaseTypeSQLite, common.DatabaseTypeSQLite)
+	require.NoError(t, db.AutoMigrate(&model.Log{}, &model.QuotaData{}))
+	testutil.MigrateUsageStatisticsForTestDatabase(t, db)
+	activateUsageStatisticsForEmptyRetainedSource(t, db, 1001, 1061)
+	seedUsageStatControllerFact(t, 1001, 1, 11)
+	seedUsageStatControllerFact(t, 1061, 2, 13)
+
+	query := "start_timestamp=1001&end_timestamp=1061"
+	withoutRates := callLogHandler(t, GetLogsStat, 1, common.RoleAdminUser, query)[0]
+	withFalse := callLogHandler(t, GetLogsStat, 1, common.RoleAdminUser, query+"&include_rates=false")[0]
+	for _, response := range []map[string]any{withoutRates, withFalse} {
+		require.Equal(t, true, response["success"])
+		data := response["data"].(map[string]any)
+		for _, key := range []string{"quota", "rpm", "tpm", "cache_read_tokens", "input_tokens"} {
+			assert.Contains(t, data, key)
+		}
+		assert.NotContains(t, data, "rates")
+		assert.NotContains(t, data, "bucket_seconds")
+		assert.EqualValues(t, 0, data["rpm"], "historical facts must not change the recent-60-second card")
+		assert.EqualValues(t, 0, data["tpm"], "historical facts must not change the recent-60-second card")
+		assertUsageFactCoverageMap(t, response["coverage"].(map[string]any), 1001, 1061)
+	}
+	withoutData := withoutRates["data"].(map[string]any)
+	falseData := withFalse["data"].(map[string]any)
+	assert.Equal(t, withoutData["rpm"], falseData["rpm"])
+	assert.Equal(t, withoutData["tpm"], falseData["tpm"])
+
+	allRates := []any{
+		map[string]any{"timestamp": float64(1001), "rpm": float64(1), "tpm": float64(5)},
+		map[string]any{"timestamp": float64(1061), "rpm": float64(60), "tpm": float64(300)},
+	}
+	userOneRates := []any{
+		map[string]any{"timestamp": float64(1001), "rpm": float64(1), "tpm": float64(5)},
+		map[string]any{"timestamp": float64(1061), "rpm": float64(0), "tpm": float64(0)},
+	}
+	userTwoRates := []any{
+		map[string]any{"timestamp": float64(1001), "rpm": float64(0), "tpm": float64(0)},
+		map[string]any{"timestamp": float64(1061), "rpm": float64(60), "tpm": float64(300)},
+	}
+	for _, tc := range []struct {
+		name     string
+		handler  gin.HandlerFunc
+		userID   int
+		role     int
+		query    string
+		expected []any
+	}{
+		{"admin all", GetLogsStat, 1, common.RoleAdminUser, query + "&include_rates=true&user_scope=all", allRates},
+		{"admin self", GetLogsStat, 1, common.RoleAdminUser, query + "&include_rates=true&user_scope=self", userOneRates},
+		{"admin others", GetLogsStat, 1, common.RoleAdminUser, query + "&include_rates=true&user_scope=others", userTwoRates},
+		{"self binds to authenticated user", GetLogsSelfStat, 1, common.RoleCommonUser, query + "&include_rates=true&user_id=2&scope_user_id=2", userOneRates},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			response := callLogHandler(t, tc.handler, tc.userID, tc.role, tc.query)[0]
+			require.Equal(t, true, response["success"])
+			data := response["data"].(map[string]any)
+			assert.Equal(t, float64(60), data["bucket_seconds"])
+			assert.Equal(t, tc.expected, data["rates"])
+			assert.EqualValues(t, 0, data["rpm"], "historical facts must not change the recent-60-second card")
+			assert.EqualValues(t, 0, data["tpm"], "historical facts must not change the recent-60-second card")
+			assertUsageFactCoverageMap(t, response["coverage"].(map[string]any), 1001, 1061)
+		})
+	}
+
+	maxRange := operation_setting.GetLogSetting().MaxRangeSeconds()
+	longQuery := fmt.Sprintf("start_timestamp=1001&end_timestamp=%d&include_rates=true", 1001+maxRange+1)
+	ordinarySelf := callLogHandler(t, GetLogsSelfStat, 1, common.RoleCommonUser, longQuery)[0]
+	require.Equal(t, false, ordinarySelf["success"])
+	assert.Equal(t, "The time range cannot exceed {{days}} days", ordinarySelf["message_key"])
+	adminSelf := callLogHandler(t, GetLogsSelfStat, 1, common.RoleAdminUser, longQuery)[0]
+	require.Equal(t, true, adminSelf["success"], "administrators retain the unrestricted self-stat range")
+	assert.Contains(t, adminSelf["data"].(map[string]any), "rates")
+
+	invalidQueries := []string{
+		"include_rates=TRUE&start_timestamp=1001&end_timestamp=1061",
+		"include_rates=1&start_timestamp=1001&end_timestamp=1061",
+		"include_rates=true&include_rates=false&start_timestamp=1001&end_timestamp=1061",
+		"include_rates=true&start_timestamp=1001",
+		"include_rates=true&end_timestamp=1061",
+		"include_rates=true&start_timestamp=1001&start_timestamp=1002&end_timestamp=1061",
+		"include_rates=true&start_timestamp=1001&end_timestamp=1061&end_timestamp=1062",
+		"include_rates=true&start_timestamp=0&end_timestamp=1061",
+		"include_rates=true&start_timestamp=-1&end_timestamp=1061",
+		"include_rates=true&start_timestamp=bad&end_timestamp=1061",
+		"include_rates=true&start_timestamp=1062&end_timestamp=1061",
+	}
+	for _, route := range []struct {
+		name    string
+		path    string
+		handler gin.HandlerFunc
+		role    int
+	}{
+		{"admin", "/api/log/stat", GetLogsStat, common.RoleAdminUser},
+		{"self", "/api/log/self/stat", GetLogsSelfStat, common.RoleCommonUser},
+	} {
+		for _, invalidQuery := range invalidQueries {
+			t.Run(route.name+"/"+invalidQuery, func(t *testing.T) {
+				recorder := httptest.NewRecorder()
+				ctx, _ := gin.CreateTestContext(recorder)
+				ctx.Request = httptest.NewRequest(http.MethodGet, route.path+"?"+invalidQuery, nil)
+				ctx.Set("id", 1)
+				ctx.Set("role", route.role)
+				route.handler(ctx)
+				require.Equal(t, http.StatusBadRequest, recorder.Code)
+				var response map[string]any
+				require.NoError(t, common.UnmarshalJsonStr(recorder.Body.String(), &response))
+				assert.Equal(t, false, response["success"])
+				assert.Equal(t, "Invalid parameters", response["message_key"])
+				assert.NotContains(t, response, "data")
+			})
+		}
+	}
+}
+
+func TestLogStatisticsHistoricalRatesRequiresReadyFacts(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	db, _ := newAuditTestDatabase(t, "sqlite", "")
+	useLogExportDatabases(t, db, db, common.DatabaseTypeSQLite, common.DatabaseTypeSQLite)
+	require.NoError(t, db.AutoMigrate(&model.Log{}, &model.QuotaData{}))
+	testutil.MigrateUsageStatisticsForTestDatabase(t, db)
+	query := "start_timestamp=1001&end_timestamp=1061&include_rates=true"
+	for _, route := range []struct {
+		name    string
+		path    string
+		handler gin.HandlerFunc
+		role    int
+	}{
+		{"admin", "/api/log/stat", GetLogsStat, common.RoleAdminUser},
+		{"self", "/api/log/self/stat", GetLogsSelfStat, common.RoleCommonUser},
+	} {
+		t.Run(route.name, func(t *testing.T) {
+			recorder := httptest.NewRecorder()
+			ctx, _ := gin.CreateTestContext(recorder)
+			ctx.Request = httptest.NewRequest(http.MethodGet, route.path+"?"+query, nil)
+			ctx.Set("id", 1)
+			ctx.Set("role", route.role)
+			route.handler(ctx)
+			require.Equal(t, http.StatusOK, recorder.Code)
+			var response map[string]any
+			require.NoError(t, common.UnmarshalJsonStr(recorder.Body.String(), &response))
+			assert.Equal(t, false, response["success"])
+			assert.Equal(t, model.ErrUsageStatisticsNotReady.Error(), response["message"])
+			assert.NotContains(t, response, "data")
+		})
+	}
 }
 
 func seedUsageStatControllerFact(t *testing.T, occurredAt int64, userID, quota int64) {

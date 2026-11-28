@@ -220,7 +220,7 @@ func TestLogUserScopesShareListStatAndStream(t *testing.T) {
 		// production activation or coverage proof. No source buffers are cleared.
 		require.NoError(t, installUsageReadLineageTestOnly(t.Context(), UsageReadLineage{
 			IncludeLegacyQuotaData: true,
-			LegacyBaselineDigest: strings.Repeat("c", 64), FenceDigest: strings.Repeat("d", 64),
+			LegacyBaselineDigest:   strings.Repeat("c", 64), FenceDigest: strings.Repeat("d", 64),
 			LegacySourceNamespace: strings.Repeat("1", 32), LegacyCollectionEpoch: strings.Repeat("2", 32),
 			LiveSourceNamespace: strings.Repeat("a", 32), LiveCollectionEpoch: strings.Repeat("b", 32),
 			DashboardEligibility: UsageEventProjectHours,

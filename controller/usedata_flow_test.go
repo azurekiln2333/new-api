@@ -74,9 +74,13 @@ func activateUsageStatisticsForEmptyRetainedSource(t *testing.T, db *gorm.DB, st
 	}
 	// The fixture owns a genuinely empty retained numeric source. Use the
 	// production manifest/import path rather than fabricating a checkpoint.
+	sourceKind := model.UsageEventSourceLegacyRelational
+	if db.Dialector.Name() == "clickhouse" {
+		sourceKind = model.UsageEventSourceLegacyClickHouse
+	}
 	plan := model.UsageEventBackfillPlan{
 		SourceNamespace: lineage.LegacySourceNamespace, CollectionEpoch: lineage.LegacyCollectionEpoch,
-		SourceKind: model.UsageEventSourceLegacyRelational, StartAt: start, EndAt: end, FenceDigest: lineage.FenceDigest,
+		SourceKind: sourceKind, StartAt: start, EndAt: end, FenceDigest: lineage.FenceDigest,
 	}
 	page, err := model.InspectUsageEventBackfillBatch(t.Context(), db, plan, model.UsageEventBackfillCursor{}, 100)
 	require.NoError(t, err)

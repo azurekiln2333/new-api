@@ -5253,6 +5253,7 @@
     "Per-feature metered windows split by model or capability.": "Окна с поминутной тарификацией по фиче, в разбивке по модели или возможностям.",
     "Per-group performance": "Производительность по группам",
     "Per-key budget is not available yet": "Бюджет отдельного ключа пока недоступен",
+    "Per-minute averages in buckets of up to {{seconds}} seconds": "Средние значения в минуту за интервалы до {{seconds}} секунд",
     "Per-request": "За запрос",
     "Per-request (deprecated)": "За запрос (устарело)",
     "Per-request (fixed price)": "За запрос (фиксированная цена)",

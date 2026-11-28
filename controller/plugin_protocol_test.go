@@ -244,7 +244,13 @@ func TestServeTaskPluginProtocolDisconnectDuringTerminalSettlementStopsOnlyObser
 	previousMemoryCache := common.MemoryCacheEnabled
 	database, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
 	require.NoError(t, err)
+	pool, err := database.DB()
+	require.NoError(t, err)
+	pool.SetMaxOpenConns(1)
+	t.Cleanup(func() { require.NoError(t, pool.Close()) })
 	require.NoError(t, database.AutoMigrate(&model.Channel{}, &model.Task{}))
+	// Terminal status CAS reserves the usage-event writer even when quota is unchanged.
+	require.NoError(t, model.MigrateUsageStatistics(database))
 	model.DB = database
 	common.MemoryCacheEnabled = false
 	t.Cleanup(func() {

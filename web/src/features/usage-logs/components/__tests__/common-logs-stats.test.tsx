@@ -80,13 +80,15 @@ async function renderStats(
     }))
   }
   const getBoundingClientRect = HTMLElement.prototype.getBoundingClientRect
-  vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
-    // jsdom has no layout; supply only the chart's browser measurement.
-    if (this.classList.contains('recharts-responsive-container')) {
-      return new DOMRect(0, 0, 640, 320)
+  vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(
+    function (this: HTMLElement) {
+      // jsdom has no layout; supply only the chart's browser measurement.
+      if (this.classList.contains('recharts-responsive-container')) {
+        return new DOMRect(0, 0, 640, 320)
+      }
+      return getBoundingClientRect.call(this)
     }
-    return getBoundingClientRect.call(this)
-  })
+  )
   let attempts = 0
   const get = vi.spyOn(api, 'get').mockImplementation(async (url) => {
     const requestUrl = new URL(String(url), 'http://localhost')
@@ -309,8 +311,12 @@ it('does not present an empty incomplete log summary as verified zero', async ()
     .setup()
     .click(screen.getByRole('button', { name: 'Cache Hit Rate —' }))
   const details = await screen.findByRole('dialog', { name: 'Cache Hit Rate' })
+  expect(
+    within(details).getByText('Cache Hit Rate', { selector: 'dt' })
+  ).toBeVisible()
   expect(within(details).getByText('Cache Read')).toBeVisible()
-  expect(within(details).getAllByText('—')).toHaveLength(2)
+  expect(within(details).getByText('Input Tokens')).toBeVisible()
+  expect(within(details).getAllByText('—')).toHaveLength(3)
 })
 
 it.each(['all', 'self', 'others'] as const)(
@@ -429,15 +435,32 @@ it.each(['all', 'self', 'others'] as const)(
     expect(within(cards).getByText('7,000')).toBeVisible()
     expect(get).toHaveBeenCalledTimes(1)
 
-    await userEvent.setup().click(screen.getByRole('button', { name: 'RPM / TPM · Trend' }))
+    await userEvent
+      .setup()
+      .click(screen.getByRole('button', { name: 'RPM / TPM · Trend' }))
 
-    const history = await screen.findByRole('dialog', { name: 'RPM / TPM · Trend' })
-    expect(await within(history).findByRole('figure', { name: 'Requests per minute / Tokens per minute' })).toBeVisible()
-    await waitFor(() => expect(history.querySelectorAll('.recharts-line-curve')).toHaveLength(2))
-    expect(within(history).getByText('Per-minute averages in buckets of up to 60 seconds')).toBeVisible()
+    const history = await screen.findByRole('dialog', {
+      name: 'RPM / TPM · Trend',
+    })
+    expect(
+      await within(history).findByRole('figure', {
+        name: 'Requests per minute / Tokens per minute',
+      })
+    ).toBeVisible()
+    await waitFor(() =>
+      expect(history.querySelectorAll('.recharts-line-curve')).toHaveLength(2)
+    )
+    expect(
+      within(history).getByText(
+        'Per-minute averages in buckets of up to 60 seconds'
+      )
+    ).toBeVisible()
     expect(within(history).getByText('RPM · Requests per minute')).toBeVisible()
     expect(within(history).getByText('TPM · Tokens per minute')).toBeVisible()
-    const request = new URL(String(get.mock.calls.at(-1)?.[0]), 'http://localhost')
+    const request = new URL(
+      String(get.mock.calls.at(-1)?.[0]),
+      'http://localhost'
+    )
     expect(request.pathname).toBe('/api/log/stat')
     expect(Object.fromEntries(request.searchParams)).toMatchObject({
       include_rates: 'true',
@@ -465,12 +488,27 @@ it.each(['all', 'self', 'others'] as const)(
 it('keeps historical ordinary-user requests self-scoped despite forged administrator filters', async () => {
   const { get } = await renderStats(
     { quota: 10, rpm: 1, tpm: 10 },
-    { scope: 'others', rates: [{ timestamp: 1_700_000_000, rpm: 1, tpm: 10 }], bucketSeconds: 60 }
+    {
+      scope: 'others',
+      rates: [{ timestamp: 1_700_000_000, rpm: 1, tpm: 10 }],
+      bucketSeconds: 60,
+    }
   )
-  await userEvent.setup().click(screen.getByRole('button', { name: 'RPM / TPM · Trend' }))
-  const history = await screen.findByRole('dialog', { name: 'RPM / TPM · Trend' })
-  expect(await within(history).findByRole('figure', { name: 'Requests per minute / Tokens per minute' })).toBeVisible()
-  const request = new URL(String(get.mock.calls.at(-1)?.[0]), 'http://localhost')
+  await userEvent
+    .setup()
+    .click(screen.getByRole('button', { name: 'RPM / TPM · Trend' }))
+  const history = await screen.findByRole('dialog', {
+    name: 'RPM / TPM · Trend',
+  })
+  expect(
+    await within(history).findByRole('figure', {
+      name: 'Requests per minute / Tokens per minute',
+    })
+  ).toBeVisible()
+  const request = new URL(
+    String(get.mock.calls.at(-1)?.[0]),
+    'http://localhost'
+  )
   expect(request.pathname).toBe('/api/log/self/stat')
   expect(request.searchParams.get('include_rates')).toBe('true')
   for (const field of ['user_scope', 'username', 'channel']) {
@@ -484,49 +522,87 @@ it.each([
 ])(
   'shows zero history buckets as partial subtotals without claiming complete coverage on $viewport',
   async ({ mobile }) => {
-  await renderStats(
-    { quota: 0, rpm: 0, tpm: 0 },
-    {
-      mobile,
-      rates: [{ timestamp: 1_700_000_000, rpm: 0, tpm: 0 }],
-      bucketSeconds: 600,
-      coverage: {
-        complete: false,
-        coverage: 'partial',
-        historical_coverage: 'unknown',
-        live_coverage: 'partial',
-        legacy_baseline_included: false,
-        start_timestamp: 1_700_000_000,
-        end_timestamp: 1_700_000_599,
-      },
-    }
-  )
-  await userEvent.setup().click(screen.getByRole('button', { name: 'RPM / TPM · Trend' }))
-  const history = await screen.findByRole('dialog', { name: 'RPM / TPM · Trend' })
-  expect(await within(history).findByRole('figure', { name: 'Requests per minute / Tokens per minute' })).toBeVisible()
-  expect(within(history).getByText('Per-minute averages in buckets of up to 600 seconds')).toBeVisible()
-  expect(within(history).getByText('Totals are partial and may not include all usage.')).toBeVisible()
+    await renderStats(
+      { quota: 0, rpm: 0, tpm: 0 },
+      {
+        mobile,
+        rates: [{ timestamp: 1_700_000_000, rpm: 0, tpm: 0 }],
+        bucketSeconds: 600,
+        coverage: {
+          complete: false,
+          coverage: 'partial',
+          historical_coverage: 'unknown',
+          live_coverage: 'partial',
+          legacy_baseline_included: false,
+          start_timestamp: 1_700_000_000,
+          end_timestamp: 1_700_000_599,
+        },
+      }
+    )
+    await userEvent
+      .setup()
+      .click(screen.getByRole('button', { name: 'RPM / TPM · Trend' }))
+    const history = await screen.findByRole('dialog', {
+      name: 'RPM / TPM · Trend',
+    })
+    expect(
+      await within(history).findByRole('figure', {
+        name: 'Requests per minute / Tokens per minute',
+      })
+    ).toBeVisible()
+    expect(
+      within(history).getByText(
+        'Per-minute averages in buckets of up to 600 seconds'
+      )
+    ).toBeVisible()
+    expect(
+      within(history).getByText(
+        'Totals are partial and may not include all usage.'
+      )
+    ).toBeVisible()
   }
 )
 
 it.each(['missing', 'empty'] as const)(
   'does not fabricate a zero history series when the optional series is %s',
   async (series) => {
-    await renderStats({ quota: 10, rpm: 1, tpm: 10 }, { rates: series === 'empty' ? [] : undefined, bucketSeconds: 60 })
-    await userEvent.setup().click(screen.getByRole('button', { name: 'RPM / TPM · Trend' }))
-    const history = await screen.findByRole('dialog', { name: 'RPM / TPM · Trend' })
-    expect(await within(history).findByText('No history data available')).toBeVisible()
-    expect(within(history).queryByRole('figure', { name: 'Requests per minute / Tokens per minute' })).not.toBeInTheDocument()
+    await renderStats(
+      { quota: 10, rpm: 1, tpm: 10 },
+      { rates: series === 'empty' ? [] : undefined, bucketSeconds: 60 }
+    )
+    await userEvent
+      .setup()
+      .click(screen.getByRole('button', { name: 'RPM / TPM · Trend' }))
+    const history = await screen.findByRole('dialog', {
+      name: 'RPM / TPM · Trend',
+    })
+    expect(
+      await within(history).findByText('No history data available')
+    ).toBeVisible()
+    expect(
+      within(history).queryByRole('figure', {
+        name: 'Requests per minute / Tokens per minute',
+      })
+    ).not.toBeInTheDocument()
   }
 )
 
 it('does not send historical rates for an unbounded selected time range', async () => {
-  const { get } = await renderStats({ quota: 10, rpm: 1, tpm: 10 }, {
-    initialEntry: '/usage-logs/common?startTime=1700000000000',
+  const { get } = await renderStats(
+    { quota: 10, rpm: 1, tpm: 10 },
+    {
+      initialEntry: '/usage-logs/common?startTime=1700000000000',
+    }
+  )
+  await userEvent
+    .setup()
+    .click(screen.getByRole('button', { name: 'RPM / TPM · Trend' }))
+  const history = await screen.findByRole('dialog', {
+    name: 'RPM / TPM · Trend',
   })
-  await userEvent.setup().click(screen.getByRole('button', { name: 'RPM / TPM · Trend' }))
-  const history = await screen.findByRole('dialog', { name: 'RPM / TPM · Trend' })
-  expect(await within(history).findByText('Select start time / Select end time')).toBeVisible()
+  expect(
+    await within(history).findByText('Select start time / Select end time')
+  ).toBeVisible()
   expect(get).toHaveBeenCalledTimes(1)
 })
 
@@ -557,21 +633,46 @@ it('cancels history on close and supports a retry without changing the current c
   get.mockImplementationOnce(async () => new Promise<never>(() => {}))
   const user = userEvent.setup()
   await user.click(screen.getByRole('button', { name: 'RPM / TPM · Trend' }))
-  const history = await screen.findByRole('dialog', { name: 'RPM / TPM · Trend' })
-  expect(await within(history).findByRole('status', { name: 'Loading' })).toBeVisible()
+  const history = await screen.findByRole('dialog', {
+    name: 'RPM / TPM · Trend',
+  })
+  expect(
+    await within(history).findByRole('status', { name: 'Loading' })
+  ).toBeVisible()
   const signal = get.mock.calls.at(-1)?.[1]?.signal
   expect(signal).toBeInstanceOf(AbortSignal)
   await user.keyboard('{Escape}')
   await waitFor(() => expect(signal?.aborted).toBe(true))
-  await waitFor(() => expect(screen.queryByRole('dialog', { name: 'RPM / TPM · Trend' })).not.toBeInTheDocument())
+  await waitFor(() =>
+    expect(
+      screen.queryByRole('dialog', { name: 'RPM / TPM · Trend' })
+    ).not.toBeInTheDocument()
+  )
 
   get.mockRejectedValueOnce(new Error('history unavailable'))
   await user.click(screen.getByRole('button', { name: 'RPM / TPM · Trend' }))
-  const reopened = await screen.findByRole('dialog', { name: 'RPM / TPM · Trend' })
+  const reopened = await screen.findByRole('dialog', {
+    name: 'RPM / TPM · Trend',
+  })
   expect(await within(reopened).findByText('Failed to load logs')).toBeVisible()
-  get.mockResolvedValueOnce({ data: { success: true, data: { quota: 10, rpm: 9, tpm: 90, rates: [{ timestamp: 1_700_000_000, rpm: 2, tpm: 20 }], bucket_seconds: 60 } } })
+  get.mockResolvedValueOnce({
+    data: {
+      success: true,
+      data: {
+        quota: 10,
+        rpm: 9,
+        tpm: 90,
+        rates: [{ timestamp: 1_700_000_000, rpm: 2, tpm: 20 }],
+        bucket_seconds: 60,
+      },
+    },
+  })
   await user.click(within(reopened).getByRole('button', { name: 'Retry' }))
-  expect(await within(reopened).findByRole('figure', { name: 'Requests per minute / Tokens per minute' })).toBeVisible()
+  expect(
+    await within(reopened).findByRole('figure', {
+      name: 'Requests per minute / Tokens per minute',
+    })
+  ).toBeVisible()
 })
 
 it.each(['filter', 'scope', 'account', 'role'] as const)(
@@ -581,25 +682,47 @@ it.each(['filter', 'scope', 'account', 'role'] as const)(
       { quota: 10, rpm: 1, tpm: 10 },
       {
         role: ROLE.ADMIN,
-        initialEntry: '/usage-logs/common?startTime=1700000000000&endTime=1700000120000&model=old-model',
+        initialEntry:
+          '/usage-logs/common?startTime=1700000000000&endTime=1700000120000&model=old-model',
         rates: [{ timestamp: 1_700_000_000, rpm: 2, tpm: 20 }],
         bucketSeconds: 60,
       }
     )
-    await userEvent.setup().click(screen.getByRole('button', { name: 'RPM / TPM · Trend' }))
-    const history = await screen.findByRole('dialog', { name: 'RPM / TPM · Trend' })
-    expect(await within(history).findByRole('figure', { name: 'Requests per minute / Tokens per minute' })).toBeVisible()
+    await userEvent
+      .setup()
+      .click(screen.getByRole('button', { name: 'RPM / TPM · Trend' }))
+    const history = await screen.findByRole('dialog', {
+      name: 'RPM / TPM · Trend',
+    })
+    expect(
+      await within(history).findByRole('figure', {
+        name: 'Requests per minute / Tokens per minute',
+      })
+    ).toBeVisible()
 
     let finishOld: ((value: { data: GetLogStatsResponse }) => void) | undefined
-    const pendingOld = new Promise<{ data: GetLogStatsResponse }>((resolve) => { finishOld = resolve })
+    const pendingOld = new Promise<{ data: GetLogStatsResponse }>((resolve) => {
+      finishOld = resolve
+    })
     get.mockImplementation(async (url) => {
       const request = new URL(String(url), 'http://localhost')
-      if (request.searchParams.get('include_rates') === 'true') return pendingOld
+      if (request.searchParams.get('include_rates') === 'true')
+        return pendingOld
       return { data: { success: true, data: { quota: 10, rpm: 1, tpm: 10 } } }
     })
     let refresh: Promise<void> | undefined
-    await act(async () => { refresh = queryClient.invalidateQueries({ queryKey: ['usage-logs-rates'] }) })
-    await waitFor(() => expect(get.mock.calls.filter(([url]) => String(url).includes('include_rates=true'))).toHaveLength(2))
+    await act(async () => {
+      refresh = queryClient.invalidateQueries({
+        queryKey: ['usage-logs-rates'],
+      })
+    })
+    await waitFor(() =>
+      expect(
+        get.mock.calls.filter(([url]) =>
+          String(url).includes('include_rates=true')
+        )
+      ).toHaveLength(2)
+    )
     const oldSignal = get.mock.calls.at(-1)?.[1]?.signal
     get.mockImplementation(async (url) => ({
       data: {
@@ -622,18 +745,45 @@ it.each(['filter', 'scope', 'account', 'role'] as const)(
           },
         })
       } else {
-        useAuthStore.getState().auth.setUser({ id: change === 'account' ? 18 : 17, username: 'current', role: change === 'role' ? ROLE.USER : ROLE.ADMIN })
+        useAuthStore
+          .getState()
+          .auth.setUser({
+            id: change === 'account' ? 18 : 17,
+            username: 'current',
+            role: change === 'role' ? ROLE.USER : ROLE.ADMIN,
+          })
       }
     })
     await waitFor(() => expect(oldSignal?.aborted).toBe(true))
-    const currentHistory = await screen.findByRole('dialog', { name: 'RPM / TPM · Trend' })
-    expect(await within(currentHistory).findByText('No history data available')).toBeVisible()
-    expect(within(currentHistory).queryByRole('figure', { name: 'Requests per minute / Tokens per minute' })).not.toBeInTheDocument()
+    const currentHistory = await screen.findByRole('dialog', {
+      name: 'RPM / TPM · Trend',
+    })
+    expect(
+      await within(currentHistory).findByText('No history data available')
+    ).toBeVisible()
+    expect(
+      within(currentHistory).queryByRole('figure', {
+        name: 'Requests per minute / Tokens per minute',
+      })
+    ).not.toBeInTheDocument()
     await act(async () => {
-      finishOld?.({ data: { success: true, data: { quota: 10, rpm: 1, tpm: 10, rates: [{ timestamp: 1_700_000_000, rpm: 999, tpm: 999 }], bucket_seconds: 60 } } })
+      finishOld?.({
+        data: {
+          success: true,
+          data: {
+            quota: 10,
+            rpm: 1,
+            tpm: 10,
+            rates: [{ timestamp: 1_700_000_000, rpm: 999, tpm: 999 }],
+            bucket_seconds: 60,
+          },
+        },
+      })
       await refresh
     })
-    expect(within(currentHistory).getByText('No history data available')).toBeVisible()
+    expect(
+      within(currentHistory).getByText('No history data available')
+    ).toBeVisible()
   }
 )
 

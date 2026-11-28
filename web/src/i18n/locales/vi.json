@@ -5253,6 +5253,7 @@
     "Per-feature metered windows split by model or capability.": "Cửa sổ tính phí theo từng tính năng, tách theo mô hình hoặc năng lực.",
     "Per-group performance": "Hiệu năng theo nhóm",
     "Per-key budget is not available yet": "Ngân sách từng khóa chưa khả dụng",
+    "Per-minute averages in buckets of up to {{seconds}} seconds": "Giá trị trung bình mỗi phút theo các khoảng tối đa {{seconds}} giây",
     "Per-request": "Theo yêu cầu",
     "Per-request (deprecated)": "Theo yêu cầu (không còn khuyến nghị)",
     "Per-request (fixed price)": "Theo yêu cầu (giá cố định)",

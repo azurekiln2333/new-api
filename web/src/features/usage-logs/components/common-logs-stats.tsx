@@ -170,7 +170,8 @@ function CommonLogRateHistory(props: {
   return (
     <div className='space-y-3'>
       <p className='text-muted-foreground text-xs'>
-        {t('Time range')}: {tooltipTime.format(new Date(start * 1000))} – {tooltipTime.format(new Date(end * 1000))}
+        {t('Time range')}: {tooltipTime.format(new Date(start * 1000))} –{' '}
+        {tooltipTime.format(new Date(end * 1000))}
       </p>
       <StatisticsCoverageNotice coverage={data.coverage} />
       {!hasSeries ? (
@@ -184,18 +185,24 @@ function CommonLogRateHistory(props: {
           </p>
           <div className='flex flex-wrap items-center justify-between gap-2 text-xs'>
             <span className='text-rose-600 dark:text-rose-400'>
-              <span aria-hidden='true' className='mr-1 inline-block w-4 border-t-2 border-rose-500' />
+              <span
+                aria-hidden='true'
+                className='mr-1 inline-block w-4 border-t-2 border-rose-500'
+              />
               {rpmLabel}
             </span>
             <span className='text-sky-600 dark:text-sky-400'>
-              <span aria-hidden='true' className='mr-1 inline-block w-4 border-t-2 border-dashed border-sky-500' />
+              <span
+                aria-hidden='true'
+                className='mr-1 inline-block w-4 border-t-2 border-dashed border-sky-500'
+              />
               {tpmLabel}
             </span>
           </div>
           <ChartContainer
             role='figure'
             aria-label={`${t('Requests per minute')} / ${t('Tokens per minute')}`}
-            className='h-64 w-full min-w-0 aspect-auto sm:h-80'
+            className='aspect-auto h-64 w-full min-w-0 sm:h-80'
             config={{
               rpm: { label: rpmLabel, color: 'var(--color-rose-500)' },
               tpm: { label: tpmLabel, color: 'var(--color-sky-500)' },
@@ -211,14 +218,18 @@ function CommonLogRateHistory(props: {
                 dataKey='timestamp'
                 type='number'
                 domain={['dataMin', 'dataMax']}
-                tickFormatter={(value: number) => axisTime.format(new Date(value * 1000))}
+                tickFormatter={(value: number) =>
+                  axisTime.format(new Date(value * 1000))
+                }
                 minTickGap={36}
               />
               <YAxis
                 yAxisId='rpm'
                 width={56}
                 domain={[0, 'auto']}
-                tickFormatter={(value: number) => formatCompactNumber(value, locale)}
+                tickFormatter={(value: number) =>
+                  formatCompactNumber(value, locale)
+                }
                 stroke='var(--color-rpm)'
               />
               <YAxis
@@ -226,14 +237,18 @@ function CommonLogRateHistory(props: {
                 orient='right'
                 width={72}
                 domain={[0, 'auto']}
-                tickFormatter={(value: number) => formatCompactNumber(value, locale)}
+                tickFormatter={(value: number) =>
+                  formatCompactNumber(value, locale)
+                }
                 stroke='var(--color-tpm)'
               />
               <ChartTooltip
                 content={
                   <ChartTooltipContent
                     labelFormatter={(_label, payload) =>
-                      tooltipTime.format(new Date(Number(payload[0]?.payload?.timestamp) * 1000))
+                      tooltipTime.format(
+                        new Date(Number(payload[0]?.payload?.timestamp) * 1000)
+                      )
                     }
                     formatter={(value, name) => (
                       <div className='flex flex-1 justify-between gap-4'>

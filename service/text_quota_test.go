@@ -2097,7 +2097,7 @@ func TestTaskUsageReportsDatabaseMatrix(t *testing.T) {
 			c.Set(common.RequestIdKey, "same-task-request")
 			info := &relaycommon.RelayInfo{UserId: user.Id, TokenId: token.Id, TokenKey: token.Key, OriginModelName: "task-model", UsingGroup: "default",
 				TaskRelayInfo: &relaycommon.TaskRelayInfo{Action: constant.TaskActionTextToVideo},
-				ChannelMeta: &relaycommon.ChannelMeta{ChannelId: channel.Id}, PriceData: hosttypes.PriceData{Quota: 300}}
+				ChannelMeta:   &relaycommon.ChannelMeta{ChannelId: channel.Id}, PriceData: hosttypes.PriceData{Quota: 300}}
 			task := &model.Task{TaskID: "stats-" + token.Key, UserId: user.Id, ChannelId: channel.Id, Quota: 300,
 				Action: constant.TaskActionTextToVideo, Status: model.TaskStatusInProgress, Group: "default", Properties: model.Properties{OriginModelName: "task-model"},
 				PrivateData: model.TaskPrivateData{TokenId: token.Id, BillingSource: BillingSourceWallet}}

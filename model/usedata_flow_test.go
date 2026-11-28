@@ -365,7 +365,7 @@ func TestUsageStatisticsReadersDatabaseMatrix(t *testing.T) {
 			assert.Zero(t, past.Tpm)
 			clearUsageEventTestRows(t, db)
 			unattributed := usageEventTestInput(6)
-			unattributed.OccurredAt = hour+100
+			unattributed.OccurredAt = hour + 100
 			unattributed.UserID, unattributed.Username, unattributed.ModelName = 0, "", ""
 			unattributed.KnownMask &^= UsageEventKnownUserID | UsageEventKnownUsername | UsageEventKnownModelName
 			unattributedReceipt, err := PrepareUsageEvent(ctx, unattributed, UsageEventSourceReady)
@@ -383,9 +383,9 @@ func TestUsageStatisticsReadersDatabaseMatrix(t *testing.T) {
 			}
 			clearUsageEventTestRows(t, db)
 			require.NoError(t, db.Transaction(func(tx *gorm.DB) error {
-				for i := range usageReadPendingLimit+1 {
-					input := usageEventTestInput(int64(i+1))
-					input.OccurredAt = hour+100
+				for i := range usageReadPendingLimit + 1 {
+					input := usageEventTestInput(int64(i + 1))
+					input.OccurredAt = hour + 100
 					if _, err := PrepareUsageEventTx(tx, input, UsageEventSourceReady); err != nil {
 						return err
 					}
@@ -520,7 +520,7 @@ func TestUsageStatisticsTransitionDatabaseMatrix(t *testing.T) {
 			require.NoError(t, err)
 			require.Len(t, flow, 1)
 			assert.Equal(t, 820, flow[0].TokenUsed)
-			stat, err := SumUsedQuota(LogFilter{Channel: 9420, StartTimestamp: hour, EndTimestamp: hour+3599})
+			stat, err := SumUsedQuota(LogFilter{Channel: 9420, StartTimestamp: hour, EndTimestamp: hour + 3599})
 			require.NoError(t, err)
 			assert.Equal(t, 42, stat.Quota)
 			channels, err := GetChannelUsages([]int{9420})
@@ -541,7 +541,7 @@ func TestUsageStatisticsTransitionDatabaseMatrix(t *testing.T) {
 			afterChannels, err := GetChannelUsages([]int{9420})
 			require.NoError(t, err)
 			assert.Equal(t, channels, afterChannels)
-			afterStat, err := SumUsedQuota(LogFilter{Channel: 9420, StartTimestamp: hour, EndTimestamp: hour+3599})
+			afterStat, err := SumUsedQuota(LogFilter{Channel: 9420, StartTimestamp: hour, EndTimestamp: hour + 3599})
 			require.NoError(t, err)
 			assert.Equal(t, stat, afterStat)
 			afterRankings, err := GetRankingQuotaTotals(hour, hour+3599)
@@ -690,7 +690,7 @@ func TestUsageStatisticsTransitionDatabaseMatrix(t *testing.T) {
 					t.Run(tc.name, func(t *testing.T) {
 						clearTransitionTestHistory(t, db, logs)
 						common.LogConsumeEnabled, common.DataExportEnabled = true, true
-						at := hour+100
+						at := hour + 100
 						report := newTransitionUsageReport(t, at)
 						writeTransitionConsumeLog(t, report)
 						baseline, err := InspectUsageLegacyQuotaData(ctx)
