@@ -54,6 +54,9 @@ func Distribute() func(c *gin.Context) {
 			abortWithOpenAiMessage(c, invalidRequestStatus(err), i18n.T(c, i18n.MsgDistributorInvalidRequest, map[string]any{"Error": err.Error()}))
 			return
 		}
+		// Keep the parsed client identity available to rejection logs even when
+		// later catalog resolution or authorization fails before channel selection.
+		common.SetContextKey(c, constant.ContextKeyOriginalModel, modelRequest.Model)
 		if modelRequest.Group != "" && c.Request.URL.Path == "/pg/chat/completions" {
 			if !service.GroupInUserUsableGroups(c.GetString("group"), modelRequest.Group) {
 				abortWithOpenAiMessage(c, http.StatusForbidden, i18n.T(c, i18n.MsgDistributorGroupAccessDenied))

@@ -194,11 +194,16 @@ export function GlobalSettingsCard({ defaultValues }: GlobalSettingsCardProps) {
                 <SettingsSwitchContent>
                   <FormLabel>{t('Case-insensitive model IDs')}</FormLabel>
                   <FormDescription>
-                    {t('Disabled by default. Exact model IDs take priority; only an unambiguous ASCII case variant may resolve. Channels can override this policy.')}
+                    {t(
+                      'Disabled by default. Exact model IDs take priority; only an unambiguous ASCII case variant may resolve. Channels can override this policy.'
+                    )}
                   </FormDescription>
                 </SettingsSwitchContent>
                 <FormControl>
-                  <Switch checked={field.value} onCheckedChange={field.onChange} />
+                  <Switch
+                    checked={field.value}
+                    onCheckedChange={field.onChange}
+                  />
                 </FormControl>
               </SettingsSwitchItem>
             )}

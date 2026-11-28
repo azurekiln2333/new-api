@@ -2354,16 +2354,22 @@ export function ChannelMutateDrawer({
             ]}
           >
             <FormControl>
-              <SelectTrigger><SelectValue /></SelectTrigger>
+              <SelectTrigger>
+                <SelectValue />
+              </SelectTrigger>
             </FormControl>
             <SelectContent alignItemWithTrigger={false}>
-              <SelectItem value='inherit'>{t('Inherit site policy')}</SelectItem>
+              <SelectItem value='inherit'>
+                {t('Inherit site policy')}
+              </SelectItem>
               <SelectItem value='enabled'>{t('Enabled')}</SelectItem>
               <SelectItem value='disabled'>{t('Disabled')}</SelectItem>
             </SelectContent>
           </Select>
           <FormDescription>
-            {t('Exact model IDs take priority. Case variants must resolve to one authorized catalog spelling; mapping and upstream spelling stay unchanged.')}
+            {t(
+              'Exact model IDs take priority. Case variants must resolve to one authorized catalog spelling; mapping and upstream spelling stay unchanged.'
+            )}
           </FormDescription>
           <FormMessage />
         </FormItem>

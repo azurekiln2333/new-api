@@ -146,6 +146,17 @@ func ReserveAttemptChannelBudget(c *gin.Context, info *relaycommon.RelayInfo) *t
 	if c == nil || info == nil || info.IsChannelTest {
 		return nil
 	}
+	// Resolve activation before candidate filtering: channel filters expose
+	// budget state as a boolean and cannot preserve an activation-store error.
+	// A failed storage read is conservatively treated as enabled by
+	// ChannelBudgetsEnabled, so its prerequisite check reports the service error.
+	// The ledger-off path still performs the model identity recheck below.
+	budgetEnabled := model.ChannelBudgetsEnabled()
+	if budgetEnabled {
+		if err := model.EnsureChannelBudgetRuntimePrerequisite(); err != nil {
+			return budgetAPIError(c, err)
+		}
+	}
 	// Recheck the frozen catalog fence and live channel policy after queue
 	// admission, including with the ledger off. Passthrough canonicalizes only
 	// the model field at preparation; it is not a reason to reject admission.
@@ -163,6 +174,8 @@ func ReserveAttemptChannelBudget(c *gin.Context, info *relaycommon.RelayInfo) *t
 	if !model.ChannelBudgetsEnabled() {
 		return nil
 	}
+	// Recheck prerequisites at admission time as well as before identity
+	// filtering. The activation marker may change while a request is queued.
 	if err := model.EnsureChannelBudgetRuntimePrerequisite(); err != nil {
 		return budgetAPIError(c, err)
 	}

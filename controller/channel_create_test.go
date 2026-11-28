@@ -97,9 +97,9 @@ func TestChannelModelIDCasePolicy(t *testing.T) {
 	settings.ModelIDCaseInsensitive = false
 	for _, tc := range []struct {
 		name, models, request, override, other, want, catalog, wantError string
-		global, priced                                               bool
-		userID                                                       int
-		info                                                         model.ChannelInfo
+		global, priced                                                   bool
+		userID                                                           int
+		info                                                             model.ChannelInfo
 	}{
 		{name: "default off retains exact", models: "Case-Policy-Model", request: "Case-Policy-Model", want: "Case-Policy-Model", catalog: "Case-Policy-Model"},
 		{name: "default off rejects variant", models: "Case-Policy-Model", request: "case-policy-model", wantError: "disabled"},
@@ -266,7 +266,7 @@ func TestChannelUpdateCasePolicyPersistsAndKeepsReplacementSemantics(t *testing.
 	model.InitChannelCache()
 	for _, tc := range []struct {
 		name, setting, expected string
-		omit, wantEnabled      bool
+		omit, wantEnabled       bool
 	}{
 		{name: "omitted setting", omit: true, expected: `{"model_id_case_insensitive":false,"old_marker":true}`},
 		{name: "enabled", setting: `{"model_id_case_insensitive":true,"marker":true}`, expected: `{"model_id_case_insensitive":true,"marker":true}`, wantEnabled: true},

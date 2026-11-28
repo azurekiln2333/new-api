@@ -68,7 +68,10 @@ func ResolveTaskModelAliasIdentity(g *jsplugin.RoutingGeneration, name string) (
 }
 
 // ResolveTaskModelAlias resolves an exact configured alias first, then an
-// unambiguous ASCII-folded alias for display and pricing projections.
+// unambiguous ASCII-folded alias for display and pricing projections. An
+// empty Declared value may identify a uniquely owned alias with conflicting
+// mapping tails for metadata fallback only; execution must use
+// ResolveTaskModelAliasIdentity and require a non-empty declared model.
 func ResolveTaskModelAlias(g *jsplugin.RoutingGeneration, name string) (TaskAliasTarget, bool) {
 	target, found := ResolveTaskModelAliasIdentity(g, name)
 	if !found {
@@ -81,7 +84,7 @@ func ResolveTaskModelAlias(g *jsplugin.RoutingGeneration, name string) (TaskAlia
 		}
 		target, found = view.byFold[jsplugin.ASCIIFold(name)]
 	}
-	if !found || target.Declared == "" || target.PluginKey == "" {
+	if !found || target.PluginKey == "" {
 		return TaskAliasTarget{}, false
 	}
 	return target, true
@@ -270,9 +273,6 @@ func buildTaskAliasView(generation *jsplugin.RoutingGeneration) *taskAliasView {
 						}
 					}
 				}
-			}
-			if target.Declared == "" {
-				target.PluginKey = ""
 			}
 			view.byExact[alias] = target
 		}

@@ -112,10 +112,7 @@ describe('plugin channel settings', () => {
       'arbitrary_legacy_member'
     )
     expect(() =>
-      transformFormDataToUpdatePayload(
-        pluginForm({ setting: '{broken' }),
-        7
-      )
+      transformFormDataToUpdatePayload(pluginForm({ setting: '{broken' }), 7)
     ).not.toThrow()
   })
 

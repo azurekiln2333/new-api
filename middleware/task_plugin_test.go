@@ -62,6 +62,7 @@ func TestPrepareTaskPluginSubmitRejectsMissingModel(t *testing.T) {
 }
 
 func TestPrepareTaskPluginRouteUsesCanonicalContextAndResolvedSubmit(t *testing.T) {
+	setupTaskPluginRouteDB(t)
 	plugin := compileTaskRoutePlugin(t, `
 export const meta = {
   apiVersion: 1, key: "route-submit-test", name: "Submit", version: "1.0.0",
@@ -118,6 +119,7 @@ export function parseTaskResult() { return {status: "SUCCESS"}; }
 // json-order@1 the client's member order and keep its decoded requestBody as
 // ordered JSON text beside the Go value; other plugins see sorted members.
 func TestTaskPluginEntriesKeepJSONOrderForDeclaringPlugins(t *testing.T) {
+	setupTaskPluginRouteDB(t)
 	source := `
 export const meta = {
   apiVersion: 1, key: "route-order-test", name: "Order", version: "1.0.0", author: {name: "Test"},
@@ -194,6 +196,7 @@ export function parseTaskResult() { return {status: "SUCCESS"}; }
 }
 
 func TestPrepareTaskPluginNativeRoutePassesMultipartToDecoder(t *testing.T) {
+	setupTaskPluginRouteDB(t)
 	plugin := compileTaskRoutePlugin(t, `
 export const meta = {
   apiVersion: 1, key: "route-multipart-test", name: "Multipart", version: "1.0.0",
@@ -268,6 +271,7 @@ export function parseTaskResult() { return {status: "SUCCESS"}; }
 }
 
 func TestPrepareTaskPluginRouteModelScope(t *testing.T) {
+	setupTaskPluginRouteDB(t)
 	pluginSource := `
 export const meta = {
   apiVersion: 1, key: "route-model-scope-test", name: "Scoped", version: "1.0.0",
@@ -358,6 +362,7 @@ export function parseTaskResult() { return {status: "SUCCESS"}; }
 }
 
 func TestPrepareTaskPluginRouteWithoutModelScopeIsUnrestricted(t *testing.T) {
+	setupTaskPluginRouteDB(t)
 	plugin := compileTaskRoutePlugin(t, `
 export const meta = {
   apiVersion: 1, key: "route-unscoped-test", name: "Unscoped", version: "1.0.0",
@@ -678,6 +683,7 @@ func TestBuildTaskPluginRouteRequestRejectsUnsafeBodies(t *testing.T) {
 }
 
 func TestPrepareTaskPluginEndpointPinsGenerationBeforeParseAndDistribution(t *testing.T) {
+	setupTaskPluginRouteDB(t)
 	const key = "endpoint-pin-test"
 	firstSource := taskProtocolPluginSource(
 		key,
@@ -747,6 +753,7 @@ func TestPrepareTaskPluginEndpointPinsGenerationBeforeParseAndDistribution(t *te
 }
 
 func TestPrepareTaskPluginEndpointClientDisconnectDoesNotCancelParseHook(t *testing.T) {
+	setupTaskPluginRouteDB(t)
 	const key = "endpoint-detached-parse-test"
 	_, err := jsplugin.DefaultRegistry.Register(taskProtocolPluginSource(
 		key,
@@ -791,6 +798,7 @@ func TestPrepareTaskPluginEndpointClientDisconnectDoesNotCancelParseHook(t *test
 }
 
 func TestPrepareTaskPluginEndpointUsesStrictOriginalStreamFlag(t *testing.T) {
+	setupTaskPluginRouteDB(t)
 	const key = "endpoint-stream-test"
 	_, err := jsplugin.DefaultRegistry.Register(taskProtocolPluginSource(
 		key,
@@ -845,6 +853,7 @@ func TestPrepareTaskPluginEndpointUsesStrictOriginalStreamFlag(t *testing.T) {
 }
 
 func TestTaskPluginEndpointMissPreservesOrdinaryRequestBody(t *testing.T) {
+	setupTaskPluginRouteDB(t)
 	const key = "endpoint-miss-test"
 	_, err := jsplugin.DefaultRegistry.Register(taskProtocolPluginSource(
 		key,
@@ -1098,6 +1107,7 @@ func TestTaskPluginEndpointOnlyPreservesConditionalMiddlewareSemantics(t *testin
 }
 
 func TestPrepareTaskPluginEndpointRejectsModelDriftBeforeDistribution(t *testing.T) {
+	setupTaskPluginRouteDB(t)
 	const key = "endpoint-drift-test"
 	_, err := jsplugin.DefaultRegistry.Register(taskProtocolPluginSource(
 		key,
@@ -1140,6 +1150,7 @@ func TestPrepareTaskPluginEndpointRejectsModelDriftBeforeDistribution(t *testing
 }
 
 func TestPrepareTaskPluginEndpointAcceptsRegisteredVideoMultipartBody(t *testing.T) {
+	setupTaskPluginRouteDB(t)
 	const key = "endpoint-multipart-test"
 	_, err := jsplugin.DefaultRegistry.Register(taskProtocolPluginSource(
 		key,
@@ -1188,6 +1199,7 @@ func TestPrepareTaskPluginEndpointAcceptsRegisteredVideoMultipartBody(t *testing
 // repeated image[] field is exposed to the decoder with its own ref, and an
 // unclaimed model on the shared endpoint still reaches the ordinary relay.
 func TestPrepareTaskPluginEndpointExposesIndexedRefsForRepeatedImageFiles(t *testing.T) {
+	setupTaskPluginRouteDB(t)
 	const key = "endpoint-image-edits-test"
 	_, err := jsplugin.DefaultRegistry.Register(taskProtocolPluginSource(
 		key,
@@ -1249,6 +1261,7 @@ func TestPrepareTaskPluginEndpointExposesIndexedRefsForRepeatedImageFiles(t *tes
 }
 
 func TestVideoGenerationsIsNotClaimedByOpenAIVideoProtocol(t *testing.T) {
+	setupTaskPluginRouteDB(t)
 	const key = "endpoint-video-gen-test"
 	_, err := jsplugin.DefaultRegistry.Register(taskProtocolPluginSource(
 		key,
@@ -1785,6 +1798,7 @@ func TestTaskPluginErrorFallbackMessageIncludesRequestID(t *testing.T) {
 }
 
 func TestPrepareTaskPluginEndpointSurfacesDecodeHookMessage(t *testing.T) {
+	setupTaskPluginRouteDB(t)
 	const key = "endpoint-decode-detail-test"
 	_, err := jsplugin.DefaultRegistry.Register(taskProtocolPluginSource(
 		key,
@@ -1893,6 +1907,7 @@ func TestPinTaskPluginEndpointRejectsUnsupportedRequestForms(t *testing.T) {
 }
 
 func TestPinTaskPluginEndpointMalformedStreamStillFailsInPrepare(t *testing.T) {
+	setupTaskPluginRouteDB(t)
 	const key = "form-gate-malformed-stream"
 	_, err := jsplugin.DefaultRegistry.Register(taskResponsesPluginSource(
 		key, 0, `["form-gate-bool-model"]`, `["sync", "background"]`,
@@ -1919,6 +1934,7 @@ func TestPinTaskPluginEndpointMalformedStreamStillFailsInPrepare(t *testing.T) {
 }
 
 func TestPinTaskPluginEndpointMovesParserToSurvivingSharedCandidate(t *testing.T) {
+	setupTaskPluginRouteDB(t)
 	streamOnly, err := jsplugin.DefaultRegistry.Register(taskResponsesPluginSource(
 		"alpha-stream", constant.ChannelTypeReplicate, `["shared-form-model"]`, `["stream"]`,
 		`renderEvents: function() { return {events: [], done: false}; }`,
@@ -2108,6 +2124,7 @@ func insertTaskPluginRouteTask(t *testing.T, task *model.Task) {
 }
 
 func TestPrepareTaskPluginEndpointFiltersEachSharedCandidate(t *testing.T) {
+	setupTaskPluginRouteDB(t)
 	for _, tc := range []struct {
 		name, alpha, beta string
 		wantKeys          []string
@@ -2481,10 +2498,10 @@ return {model: ctx.model, requestBody: request};`
 						require.NoError(t, err)
 						t.Cleanup(func() { require.NoError(t, jsplugin.DefaultRegistry.Unregister(key)) })
 						for _, tc := range []struct {
-							name, requested, mapping      string
+							name, requested, mapping     string
 							secondCatalog, secondMapping string
-							tokenModel, groupModel        string
-							keyModel, wantModel           string
+							tokenModel, groupModel       string
+							keyModel, wantModel          string
 							wantUpstream                 string
 							fold, pin, alternate         bool
 							unmapped                     bool
@@ -2501,7 +2518,8 @@ return {model: ctx.model, requestBody: request};`
 							{name: "mapping target is never case folded", mapping: `{"deepseek-r1":"DEEPSEEK-R1"}`, wantStatus: http.StatusForbidden},
 							{name: "upstream token grant does not authorize the alias", tokenModel: upstreamModel, pin: true, wantStatus: http.StatusForbidden},
 							{name: "pin cannot borrow a differently cased group grant", groupModel: upstreamModel, pin: true, wantStatus: http.StatusBadRequest},
-							{name: "pin cannot borrow a differently cased Key grant", keyModel: upstreamModel, pin: true, wantStatus: http.StatusServiceUnavailable},
+											{name: "pin retains an exact mapped upstream Key grant", keyModel: upstreamModel, pin: true},
+							{name: "pin rejects a differently cased nonmatching Key grant", keyModel: "DEEPSEEK-R1", pin: true, wantStatus: http.StatusServiceUnavailable},
 						} {
 							t.Run(tc.name, func(t *testing.T) {
 								for _, table := range []any{&model.ChannelKeyEntry{}, &model.Ability{}, &model.Channel{}, &model.Task{}} {
