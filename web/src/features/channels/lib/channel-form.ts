@@ -880,7 +880,8 @@ export function buildSettingJSON(formData: ChannelFormValues): string {
     try {
       const parsed: unknown = JSON.parse(formData.setting)
       if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-        hadUpstreamAddressSettings = 'base_urls' in parsed || 'homepage_url' in parsed
+        hadUpstreamAddressSettings =
+          'base_urls' in parsed || 'homepage_url' in parsed
         const value = (parsed as Record<string, unknown>)
           .model_id_case_insensitive
         if (value === null || typeof value === 'boolean') {

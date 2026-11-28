@@ -105,7 +105,9 @@ test.each([1, 14])(
       expect(reloaded.base_urls).toBe(values.base_urls)
       expect(reloaded.homepage_url).toBe(values.homepage_url)
     }
-    const cleared = JSON.parse(buildSettingJSON({ ...values, base_urls: '', homepage_url: '' }))
+    const cleared = JSON.parse(
+      buildSettingJSON({ ...values, base_urls: '', homepage_url: '' })
+    )
     expect(cleared).toMatchObject({
       base_urls: [],
       homepage_url: '',
@@ -194,7 +196,9 @@ test.each([1, 14])(
     await user.type(homepage, 'https://portal.example/?tab=usage#today')
     await user.click(screen.getByRole('button', { name: 'Update Channel' }))
     await waitFor(() => expect(put).toHaveBeenCalledTimes(1))
-    const saved = JSON.parse((put.mock.calls[0][1] as { setting: string }).setting)
+    const saved = JSON.parse(
+      (put.mock.calls[0][1] as { setting: string }).setting
+    )
     expect(saved).toMatchObject({
       base_urls: ['https://one.example/path/', 'https://two.example'],
       homepage_url: 'https://portal.example/?tab=usage#today',
@@ -3115,7 +3119,9 @@ test('the model list summarizes redirects, counts them on the routing tab, and j
 
   const summaryActions = mappingSummary.parentElement
   if (!summaryActions) throw new Error('mapping summary actions missing')
-  await user.click(within(summaryActions).getByRole('button', { name: 'Edit mapping' }))
+  await user.click(
+    within(summaryActions).getByRole('button', { name: 'Edit mapping' })
+  )
   expect(tab).toHaveAttribute('aria-selected', 'true')
   expect(
     screen.getByRole('combobox', { name: 'Request Model Name' })
@@ -3168,9 +3174,7 @@ test.each([false, true])(
       .getByRole('button', { name: 'custom-model' })
       .closest<HTMLElement>('[data-slot="combobox-chip"]')
     if (!chip) throw new Error('mapped model chip missing')
-    await user.click(
-      within(chip).getByRole('button', { name: 'Edit mapping' })
-    )
+    await user.click(within(chip).getByRole('button', { name: 'Edit mapping' }))
 
     const editor = wideScreen
       ? within(

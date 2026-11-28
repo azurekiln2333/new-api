@@ -784,7 +784,9 @@ test.each([false, true])(
     useAuthStore
       .getState()
       .auth.setUser({ id: 1, username: 'root', role: ROLE.SUPER_ADMIN })
-    vi.spyOn(api, 'get').mockResolvedValue({ data: { success: true, data: [] } })
+    vi.spyOn(api, 'get').mockResolvedValue({
+      data: { success: true, data: [] },
+    })
     const keys: KeyStatus[] = [
       {
         ...editableAllocation,
@@ -967,8 +969,12 @@ test('switching channels discards a mapping draft and ignores its late conflict'
 })
 
 test('editing an inherited mapping hint preserves the unsaved Key scope and uses the new revision', async () => {
-  useAuthStore.getState().auth.setUser({ id: 1, username: 'root', role: ROLE.SUPER_ADMIN })
-  vi.spyOn(api, 'get').mockResolvedValue({ data: { success: true, data: [{ id: 'alias' }] } })
+  useAuthStore
+    .getState()
+    .auth.setUser({ id: 1, username: 'root', role: ROLE.SUPER_ADMIN })
+  vi.spyOn(api, 'get').mockResolvedValue({
+    data: { success: true, data: [{ id: 'alias' }] },
+  })
   let allocation: KeyStatus = {
     ...editableAllocation,
     scope_mode: 'allowlist',
@@ -977,124 +983,251 @@ test('editing an inherited mapping hint preserves the unsaved Key scope and uses
   }
   const post = vi.spyOn(api, 'post').mockImplementation(async (_url, body) => {
     const request = body as { action: string; model_mapping?: string }
-    if (request.action === 'get_key_status') return keyStatusResponse([allocation])
+    if (request.action === 'get_key_status')
+      return keyStatusResponse([allocation])
     if (request.action === 'set_key_model_mapping') {
-      allocation = { ...allocation, rev: 5, model_mapping: request.model_mapping }
-      return { data: { success: true, data: { revision: 11, key_entry_id: allocation.id, rev: 5, model_mapping: request.model_mapping } } }
+      allocation = {
+        ...allocation,
+        rev: 5,
+        model_mapping: request.model_mapping,
+      }
+      return {
+        data: {
+          success: true,
+          data: {
+            revision: 11,
+            key_entry_id: allocation.id,
+            rev: 5,
+            model_mapping: request.model_mapping,
+          },
+        },
+      }
     }
-    return { data: { success: true, data: { channel_models: ['alias', 'shared'], revision: 12 } } }
+    return {
+      data: {
+        success: true,
+        data: { channel_models: ['alias', 'shared'], revision: 12 },
+      },
+    }
   })
   const user = userEvent.setup()
   render(
     <QueryClientProvider client={new QueryClient()}>
       <ChannelsProvider>
-        <OpenDialog channel={channelSchema.parse({ ...multiKeyChannel, type: 1, models: 'alias,shared', model_mapping: '{"alias":"Inherited-Upstream"}' })} />
+        <OpenDialog
+          channel={channelSchema.parse({
+            ...multiKeyChannel,
+            type: 1,
+            models: 'alias,shared',
+            model_mapping: '{"alias":"Inherited-Upstream"}',
+          })}
+        />
       </ChannelsProvider>
     </QueryClientProvider>
   )
   await user.click(await screen.findByRole('button', { name: 'Set Models' }))
-  const scopeEditor = await screen.findByRole('dialog', { name: 'Allowed Models' })
-  const sharedChip = within(scopeEditor).getByRole('button', { name: 'shared' }).closest('[data-slot="combobox-chip"]')
-  const remove = sharedChip?.querySelector<HTMLButtonElement>('[data-slot="combobox-chip-remove"]')
+  const scopeEditor = await screen.findByRole('dialog', {
+    name: 'Allowed Models',
+  })
+  const sharedChip = within(scopeEditor)
+    .getByRole('button', { name: 'shared' })
+    .closest('[data-slot="combobox-chip"]')
+  const remove = sharedChip?.querySelector<HTMLButtonElement>(
+    '[data-slot="combobox-chip-remove"]'
+  )
   if (!remove) throw new Error('shared model chip remove action missing')
   await user.click(remove)
-  await user.click(within(scopeEditor).getByRole('button', { name: 'Edit mapping' }))
-  const mappingEditor = await screen.findByRole('dialog', { name: 'Model Mapping' })
-  const target = await within(mappingEditor).findByRole('combobox', { name: 'Upstream Model Name' })
+  await user.click(
+    within(scopeEditor).getByRole('button', { name: 'Edit mapping' })
+  )
+  const mappingEditor = await screen.findByRole('dialog', {
+    name: 'Model Mapping',
+  })
+  const target = await within(mappingEditor).findByRole('combobox', {
+    name: 'Upstream Model Name',
+  })
   expect(target).toHaveValue('Inherited-Upstream')
   await user.clear(target)
   await user.type(target, 'Key-Upstream')
   await user.tab()
   await user.click(within(mappingEditor).getByRole('button', { name: 'Save' }))
-  await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Model Mapping' })).not.toBeInTheDocument())
+  await waitFor(() =>
+    expect(
+      screen.queryByRole('dialog', { name: 'Model Mapping' })
+    ).not.toBeInTheDocument()
+  )
   const preservedScope = screen.getByRole('dialog', { name: 'Allowed Models' })
-  expect(within(preservedScope).getByRole('button', { name: 'alias' })).toBeVisible()
-  expect(within(preservedScope).queryByRole('button', { name: 'shared' })).not.toBeInTheDocument()
+  expect(
+    within(preservedScope).getByRole('button', { name: 'alias' })
+  ).toBeVisible()
+  expect(
+    within(preservedScope).queryByRole('button', { name: 'shared' })
+  ).not.toBeInTheDocument()
   expect(post).toHaveBeenCalledWith(
     '/api/channel/multi_key/manage',
-    expect.objectContaining({ action: 'set_key_model_mapping', key_entry_id: editableAllocation.id, expected_rev: 4, model_mapping: '{\n  "alias": "Key-Upstream"\n}' }),
+    expect.objectContaining({
+      action: 'set_key_model_mapping',
+      key_entry_id: editableAllocation.id,
+      expected_rev: 4,
+      model_mapping: '{\n  "alias": "Key-Upstream"\n}',
+    }),
     expect.objectContaining({ singleUseAuthorization: true })
   )
   await user.click(within(preservedScope).getByRole('button', { name: 'Save' }))
-  await waitFor(() => expect(post).toHaveBeenCalledWith(
-    '/api/channel/multi_key/manage',
-    expect.objectContaining({ action: 'set_key_models', key_entry_id: editableAllocation.id, expected_rev: 5, models: ['alias'], scope_mode: 'allowlist' }),
-    expect.objectContaining({ singleUseAuthorization: true })
-  ))
+  await waitFor(() =>
+    expect(post).toHaveBeenCalledWith(
+      '/api/channel/multi_key/manage',
+      expect.objectContaining({
+        action: 'set_key_models',
+        key_entry_id: editableAllocation.id,
+        expected_rev: 5,
+        models: ['alias'],
+        scope_mode: 'allowlist',
+      }),
+      expect.objectContaining({ singleUseAuthorization: true })
+    )
+  )
 })
 
 test('mapping candidates separate the request catalog from channel upstream models and keep actions outside the scroll area', async () => {
-  useAuthStore.getState().auth.setUser({ id: 1, username: 'root', role: ROLE.SUPER_ADMIN })
+  useAuthStore
+    .getState()
+    .auth.setUser({ id: 1, username: 'root', role: ROLE.SUPER_ADMIN })
   const get = vi.spyOn(api, 'get').mockResolvedValue({
     data: { success: true, data: [{ id: 'public-catalog-model' }] },
   })
-  vi.spyOn(api, 'post').mockResolvedValue(keyStatusResponse([{
-    ...editableAllocation,
-    scope_mode: 'allowlist',
-    models: ['key-scope-only'],
-    model_mapping: '{"saved-custom-alias":"saved-custom-target"}',
-  }]))
+  vi.spyOn(api, 'post').mockResolvedValue(
+    keyStatusResponse([
+      {
+        ...editableAllocation,
+        scope_mode: 'allowlist',
+        models: ['key-scope-only'],
+        model_mapping: '{"saved-custom-alias":"saved-custom-target"}',
+      },
+    ])
+  )
   const user = userEvent.setup()
   render(
     <QueryClientProvider client={new QueryClient()}>
       <ChannelsProvider>
-        <OpenDialog channel={channelSchema.parse({ ...multiKeyChannel, type: 1, models: 'channel-upstream-model' })} />
+        <OpenDialog
+          channel={channelSchema.parse({
+            ...multiKeyChannel,
+            type: 1,
+            models: 'channel-upstream-model',
+          })}
+        />
       </ChannelsProvider>
     </QueryClientProvider>
   )
   await user.click(await screen.findByRole('button', { name: 'Model Mapping' }))
   const editor = await screen.findByRole('dialog', { name: 'Model Mapping' })
   await waitFor(() => expect(get).toHaveBeenCalledWith('/api/channel/models'))
-  const source = within(editor).getByRole('combobox', { name: 'Request Model Name' })
-  const target = within(editor).getByRole('combobox', { name: 'Upstream Model Name' })
+  const source = within(editor).getByRole('combobox', {
+    name: 'Request Model Name',
+  })
+  const target = within(editor).getByRole('combobox', {
+    name: 'Upstream Model Name',
+  })
   expect(source).toHaveValue('saved-custom-alias')
   expect(target).toHaveValue('saved-custom-target')
   const viewport = source.closest('[data-slot="scroll-area-viewport"]')
   expect(viewport).not.toBeNull()
   expect(viewport).toContainElement(target)
-  expect(viewport).not.toContainElement(within(editor).getByRole('button', { name: 'Save' }))
-  expect(viewport).not.toContainElement(within(editor).getByRole('button', { name: 'Cancel' }))
+  expect(viewport).not.toContainElement(
+    within(editor).getByRole('button', { name: 'Save' })
+  )
+  expect(viewport).not.toContainElement(
+    within(editor).getByRole('button', { name: 'Cancel' })
+  )
   await user.click(source)
-  expect(await screen.findByRole('option', { name: 'public-catalog-model' })).toBeVisible()
-  expect(screen.queryByRole('option', { name: 'channel-upstream-model' })).not.toBeInTheDocument()
+  expect(
+    await screen.findByRole('option', { name: 'public-catalog-model' })
+  ).toBeVisible()
+  expect(
+    screen.queryByRole('option', { name: 'channel-upstream-model' })
+  ).not.toBeInTheDocument()
   await user.click(screen.getByRole('option', { name: 'public-catalog-model' }))
   await user.click(target)
-  expect(await screen.findByRole('option', { name: 'channel-upstream-model' })).toBeVisible()
-  expect(screen.queryByRole('option', { name: 'public-catalog-model' })).not.toBeInTheDocument()
-  expect(screen.queryByRole('option', { name: 'key-scope-only' })).not.toBeInTheDocument()
+  expect(
+    await screen.findByRole('option', { name: 'channel-upstream-model' })
+  ).toBeVisible()
+  expect(
+    screen.queryByRole('option', { name: 'public-catalog-model' })
+  ).not.toBeInTheDocument()
+  expect(
+    screen.queryByRole('option', { name: 'key-scope-only' })
+  ).not.toBeInTheDocument()
 })
 
 test('large Key model selections scroll separately from Save and preserve every selected model', async () => {
-  useAuthStore.getState().auth.setUser({ id: 1, username: 'root', role: ROLE.SUPER_ADMIN })
-  const models = ['gpt-4o', 'gpt-4o-mini', 'gpt-4.1', 'gpt-4.1-mini', 'o3', 'o4-mini', 'claude-sonnet-4', 'gemini-2.5-pro']
+  useAuthStore
+    .getState()
+    .auth.setUser({ id: 1, username: 'root', role: ROLE.SUPER_ADMIN })
+  const models = [
+    'gpt-4o',
+    'gpt-4o-mini',
+    'gpt-4.1',
+    'gpt-4.1-mini',
+    'o3',
+    'o4-mini',
+    'claude-sonnet-4',
+    'gemini-2.5-pro',
+  ]
   const post = vi.spyOn(api, 'post').mockImplementation(async (_url, body) => {
     if ((body as { action: string }).action === 'get_key_status') {
-      return keyStatusResponse([{ ...editableAllocation, models, scope_mode: 'allowlist' }])
+      return keyStatusResponse([
+        { ...editableAllocation, models, scope_mode: 'allowlist' },
+      ])
     }
-    return { data: { success: true, data: { channel_models: models, revision: 11 } } }
+    return {
+      data: { success: true, data: { channel_models: models, revision: 11 } },
+    }
   })
   const user = userEvent.setup()
   render(
     <QueryClientProvider client={new QueryClient()}>
       <ChannelsProvider>
-        <OpenDialog channel={channelSchema.parse({ ...multiKeyChannel, type: 1, models: models.join(',') })} />
+        <OpenDialog
+          channel={channelSchema.parse({
+            ...multiKeyChannel,
+            type: 1,
+            models: models.join(','),
+          })}
+        />
       </ChannelsProvider>
     </QueryClientProvider>
   )
   await user.click(await screen.findByRole('button', { name: 'Set Models' }))
   const editor = await screen.findByRole('dialog', { name: 'Allowed Models' })
-  const viewport = within(editor).getByRole('combobox', { name: 'Select models' }).closest('[data-slot="scroll-area-viewport"]')
+  const viewport = within(editor)
+    .getByRole('combobox', { name: 'Select models' })
+    .closest('[data-slot="scroll-area-viewport"]')
   expect(viewport).not.toBeNull()
   const save = within(editor).getByRole('button', { name: 'Save' })
   expect(viewport).not.toContainElement(save)
-  expect(viewport).not.toContainElement(within(editor).getByRole('button', { name: 'Cancel' }))
+  expect(viewport).not.toContainElement(
+    within(editor).getByRole('button', { name: 'Cancel' })
+  )
   await user.click(save)
-  await waitFor(() => expect(post).toHaveBeenCalledWith(
-    '/api/channel/multi_key/manage',
-    expect.objectContaining({ action: 'set_key_models', key_entry_id: editableAllocation.id, expected_rev: 4, models, scope_mode: 'allowlist' }),
-    expect.objectContaining({ singleUseAuthorization: true })
-  ))
-  await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Allowed Models' })).not.toBeInTheDocument())
+  await waitFor(() =>
+    expect(post).toHaveBeenCalledWith(
+      '/api/channel/multi_key/manage',
+      expect.objectContaining({
+        action: 'set_key_models',
+        key_entry_id: editableAllocation.id,
+        expected_rev: 4,
+        models,
+        scope_mode: 'allowlist',
+      }),
+      expect.objectContaining({ singleUseAuthorization: true })
+    )
+  )
+  await waitFor(() =>
+    expect(
+      screen.queryByRole('dialog', { name: 'Allowed Models' })
+    ).not.toBeInTheDocument()
+  )
 })
 
 test('changing channels discards an open binding draft and ignores its late save result', async () => {
@@ -1332,7 +1465,9 @@ test('an active budget with no current-period usage explains why reset is unavai
 })
 
 test('remark save, clear, and cancel use the stable allocation identity and revision', async () => {
-  useAuthStore.getState().auth.setUser({ id: 1, username: 'root', role: ROLE.SUPER_ADMIN })
+  useAuthStore
+    .getState()
+    .auth.setUser({ id: 1, username: 'root', role: ROLE.SUPER_ADMIN })
   const key: KeyStatus = {
     ...editableAllocation,
     id: '1001',
@@ -1381,20 +1516,35 @@ test('remark save, clear, and cancel use the stable allocation identity and revi
   const row = (await screen.findByText('1001')).closest('tr')
   expect(row).not.toBeNull()
 
-  await user.click(within(row as HTMLElement).getByRole('button', { name: 'Remark' }))
+  await user.click(
+    within(row as HTMLElement).getByRole('button', { name: 'Remark' })
+  )
   let editor = await screen.findByRole('dialog', { name: 'Remark' })
   const remarkInput = within(editor).getByRole('textbox', { name: 'Remark' })
   expect(remarkInput).toHaveValue('Initial note')
   await user.clear(remarkInput)
   await user.type(remarkInput, 'Discarded note')
   await user.click(within(editor).getByRole('button', { name: 'Cancel' }))
-  await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Remark' })).not.toBeInTheDocument())
-  expect(post.mock.calls.some(([, body]) => (body as { action: string }).action === 'set_key_remark')).toBe(false)
+  await waitFor(() =>
+    expect(
+      screen.queryByRole('dialog', { name: 'Remark' })
+    ).not.toBeInTheDocument()
+  )
+  expect(
+    post.mock.calls.some(
+      ([, body]) => (body as { action: string }).action === 'set_key_remark'
+    )
+  ).toBe(false)
 
-  await user.click(within(row as HTMLElement).getByRole('button', { name: 'Remark' }))
+  await user.click(
+    within(row as HTMLElement).getByRole('button', { name: 'Remark' })
+  )
   editor = await screen.findByRole('dialog', { name: 'Remark' })
   await user.clear(within(editor).getByRole('textbox', { name: 'Remark' }))
-  await user.type(within(editor).getByRole('textbox', { name: 'Remark' }), 'Saved note')
+  await user.type(
+    within(editor).getByRole('textbox', { name: 'Remark' }),
+    'Saved note'
+  )
   await user.click(within(editor).getByRole('button', { name: 'Save' }))
   await waitFor(() =>
     expect(post).toHaveBeenCalledWith(
@@ -1411,11 +1561,15 @@ test('remark save, clear, and cancel use the stable allocation identity and revi
   )
   await waitFor(() => expect(screen.getByText('Saved note')).toBeVisible())
 
-  const updatedRow = (screen.getByText('1001')).closest('tr')
-  await user.click(within(updatedRow as HTMLElement).getByRole('button', { name: 'Remark' }))
+  const updatedRow = screen.getByText('1001').closest('tr')
+  await user.click(
+    within(updatedRow as HTMLElement).getByRole('button', { name: 'Remark' })
+  )
   editor = await screen.findByRole('dialog', { name: 'Remark' })
   await user.click(within(editor).getByRole('button', { name: 'Clear' }))
-  expect(within(editor).getByRole('textbox', { name: 'Remark' })).toHaveValue('')
+  expect(within(editor).getByRole('textbox', { name: 'Remark' })).toHaveValue(
+    ''
+  )
   await user.click(within(editor).getByRole('button', { name: 'Save' }))
   await waitFor(() =>
     expect(post).toHaveBeenCalledWith(
@@ -1438,17 +1592,29 @@ test('remark save, clear, and cancel use the stable allocation identity and revi
 })
 
 test('a late remark result from a previous channel does not update the new channel', async () => {
-  useAuthStore.getState().auth.setUser({ id: 1, username: 'root', role: ROLE.SUPER_ADMIN })
+  useAuthStore
+    .getState()
+    .auth.setUser({ id: 1, username: 'root', role: ROLE.SUPER_ADMIN })
   let resolveSave!: (value: {
     data: {
       success: boolean
-      data: { revision: number; key_entry_id: string; rev: number; remark: string }
+      data: {
+        revision: number
+        key_entry_id: string
+        rev: number
+        remark: string
+      }
     }
   }) => void
   const save = new Promise<{
     data: {
       success: boolean
-      data: { revision: number; key_entry_id: string; rev: number; remark: string }
+      data: {
+        revision: number
+        key_entry_id: string
+        rev: number
+        remark: string
+      }
     }
   }>((resolve) => {
     resolveSave = resolve
@@ -1492,7 +1658,10 @@ test('a late remark result from a previous channel does not update the new chann
   )
   const editor = await screen.findByRole('dialog', { name: 'Remark' })
   await user.clear(within(editor).getByRole('textbox', { name: 'Remark' }))
-  await user.type(within(editor).getByRole('textbox', { name: 'Remark' }), 'Stale note')
+  await user.type(
+    within(editor).getByRole('textbox', { name: 'Remark' }),
+    'Stale note'
+  )
   await user.click(within(editor).getByRole('button', { name: 'Save' }))
   await waitFor(() =>
     expect(post).toHaveBeenCalledWith(
@@ -1509,7 +1678,9 @@ test('a late remark result from a previous channel does not update the new chann
   )
 
   rerender(view(nextChannel))
-  expect(await screen.findByRole('dialog', { name: /Next Channel/ })).toBeVisible()
+  expect(
+    await screen.findByRole('dialog', { name: /Next Channel/ })
+  ).toBeVisible()
   expect(await screen.findByText('Next note')).toBeVisible()
   await act(async () => {
     resolveSave({

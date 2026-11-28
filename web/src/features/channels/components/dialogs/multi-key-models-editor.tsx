@@ -210,89 +210,93 @@ export function MultiKeyModelsEditor(props: MultiKeyModelsEditorProps) {
       </div>
 
       <ScrollArea className='min-h-0 flex-1'>
-      <div className='space-y-3 pr-3'>
-      <div className='flex items-center gap-2'>
-        <Switch
-          id='allocation-all-models'
-          checked={allModels}
-          onCheckedChange={setAllModels}
-          disabled={props.isSaving}
-        />
-        <Label htmlFor='allocation-all-models'>{t('All models')}</Label>
-      </div>
-      <MultiSelect
-        options={options}
-        compareOptions={compareModelOptions}
-        selected={models}
-        onChange={(next) => {
-          setAllModels(false)
-          setModels(next)
-        }}
-        onHintClick={props.onHintClick ? (value) => {
-          const target = mappingHints.get(value)
-          if (target) props.onHintClick?.(value, target)
-        } : undefined}
-        copyChipOnClick
-        placeholder={allModels ? t('All models') : t('Select models')}
-        emptyText={t('No channel models yet')}
-        disabled={props.isSaving}
-      />
+        <div className='space-y-3 pr-3'>
+          <div className='flex items-center gap-2'>
+            <Switch
+              id='allocation-all-models'
+              checked={allModels}
+              onCheckedChange={setAllModels}
+              disabled={props.isSaving}
+            />
+            <Label htmlFor='allocation-all-models'>{t('All models')}</Label>
+          </div>
+          <MultiSelect
+            options={options}
+            compareOptions={compareModelOptions}
+            selected={models}
+            onChange={(next) => {
+              setAllModels(false)
+              setModels(next)
+            }}
+            onHintClick={
+              props.onHintClick
+                ? (value) => {
+                    const target = mappingHints.get(value)
+                    if (target) props.onHintClick?.(value, target)
+                  }
+                : undefined
+            }
+            copyChipOnClick
+            placeholder={allModels ? t('All models') : t('Select models')}
+            emptyText={t('No channel models yet')}
+            disabled={props.isSaving}
+          />
 
-      {upstreamModels && (
-        <div className='space-y-1 text-xs'>
-          {upstreamModels.length > 0 && (
-            <div>
-              <p className='text-muted-foreground'>
-                {t('Models this key serves upstream:')}
-              </p>
-              <div className='flex flex-wrap gap-1'>
-                {upstreamModels.map((model) => (
-                  <Button
-                    key={model}
-                    type='button'
-                    variant={
-                      !allModels && models.includes(model)
-                        ? 'secondary'
-                        : 'outline'
-                    }
-                    size='sm'
-                    className='h-6'
-                    aria-pressed={!allModels && models.includes(model)}
-                    disabled={props.isSaving}
-                    onClick={() => {
-                      setAllModels(false)
-                      setModels((current) => {
-                        if (!allModels && current.includes(model)) {
-                          return current.filter((name) => name !== model)
+          {upstreamModels && (
+            <div className='space-y-1 text-xs'>
+              {upstreamModels.length > 0 && (
+                <div>
+                  <p className='text-muted-foreground'>
+                    {t('Models this key serves upstream:')}
+                  </p>
+                  <div className='flex flex-wrap gap-1'>
+                    {upstreamModels.map((model) => (
+                      <Button
+                        key={model}
+                        type='button'
+                        variant={
+                          !allModels && models.includes(model)
+                            ? 'secondary'
+                            : 'outline'
                         }
-                        return current.includes(model)
-                          ? current
-                          : [...current, model]
-                      })
-                    }}
-                  >
-                    {model}
-                  </Button>
-                ))}
-              </div>
+                        size='sm'
+                        className='h-6'
+                        aria-pressed={!allModels && models.includes(model)}
+                        disabled={props.isSaving}
+                        onClick={() => {
+                          setAllModels(false)
+                          setModels((current) => {
+                            if (!allModels && current.includes(model)) {
+                              return current.filter((name) => name !== model)
+                            }
+                            return current.includes(model)
+                              ? current
+                              : [...current, model]
+                          })
+                        }}
+                      >
+                        {model}
+                      </Button>
+                    ))}
+                  </div>
+                </div>
+              )}
+              {upstreamModels.length === 0 && (
+                <p className='text-muted-foreground'>
+                  {t('No models returned by the upstream')}
+                </p>
+              )}
             </div>
           )}
-          {upstreamModels.length === 0 && (
-            <p className='text-muted-foreground'>
-              {t('No models returned by the upstream')}
-            </p>
-          )}
-        </div>
-      )}
 
-      <p className='text-muted-foreground text-xs'>
-        {allModels
-          ? t('This allocation can use every channel model.')
-          : t(
-              'Only selected models are allowed. An empty selection blocks all models.'
-            )}
-      </p>
-      </div>
+          <p className='text-muted-foreground text-xs'>
+            {allModels
+              ? t('This allocation can use every channel model.')
+              : t(
+                  'Only selected models are allowed. An empty selection blocks all models.'
+                )}
+          </p>
+        </div>
       </ScrollArea>
     </div>
   )

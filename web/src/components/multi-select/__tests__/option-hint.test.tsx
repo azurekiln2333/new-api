@@ -91,7 +91,9 @@ test('mapping hint is keyboard accessible without replacing chip copy or removal
     />
   )
 
-  const chip = screen.getByText('alias').closest('[data-slot="combobox-chip"]')
+  const chip = screen
+    .getByText('alias')
+    .closest<HTMLElement>('[data-slot="combobox-chip"]')
   if (!chip) throw new Error('alias chip missing')
   const mappingButton = within(chip).getByRole('button', {
     name: 'Edit mapping',

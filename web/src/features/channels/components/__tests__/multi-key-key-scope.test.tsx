@@ -808,12 +808,17 @@ test.each(['all', 'allowlist'] as const)(
     await user.click(screen.getByRole('button', { name: 'Set Models' }))
     const editor = screen.getByRole('dialog', { name: 'Allowed Models' })
     const allModels = within(editor).getByRole('switch', { name: 'All models' })
-    expect(allModels).toHaveAttribute('aria-checked', String(scopeMode === 'all'))
+    expect(allModels).toHaveAttribute(
+      'aria-checked',
+      String(scopeMode === 'all')
+    )
 
     await user.click(within(editor).getByRole('button', { name: 'Clear all' }))
 
     expect(allModels).not.toBeChecked()
-    expect(editor.querySelectorAll('[data-slot="combobox-chip"]')).toHaveLength(0)
+    expect(editor.querySelectorAll('[data-slot="combobox-chip"]')).toHaveLength(
+      0
+    )
     expect(
       within(editor).getByText(
         'Only selected models are allowed. An empty selection blocks all models.'
@@ -841,7 +846,11 @@ test.each(['all', 'allowlist'] as const)(
 )
 
 test.each([
-  { name: 'inherited channel target', keyMapping: '', target: 'Channel-Upstream' },
+  {
+    name: 'inherited channel target',
+    keyMapping: '',
+    target: 'Channel-Upstream',
+  },
   {
     name: 'Key override target',
     keyMapping: '{"model-a":"Key-Upstream"}',
@@ -878,8 +887,12 @@ test.each([
 
     await user.click(within(chip).getByRole('button', { name: 'model-a' }))
 
-    await waitFor(() => expect(copy).toHaveBeenCalledExactlyOnceWith('model-a'))
-    expect(editor.querySelectorAll('[data-slot="combobox-chip"]')).toHaveLength(1)
+    await waitFor(() =>
+      expect(copy).toHaveBeenCalledExactlyOnceWith('model-a')
+    )
+    expect(
+      editor.querySelectorAll('[data-slot="combobox-chip"]')
+    ).toHaveLength(1)
     expect(input).toHaveAttribute('aria-expanded', 'false')
     expect(
       within(editor).getByRole('switch', { name: 'All models' })
@@ -892,25 +905,35 @@ test.each([
     expect(hint).toHaveFocus()
     await user.keyboard('{Enter}')
 
-    const mappingEditor = await screen.findByRole('dialog', { name: 'Model Mapping' })
+    const mappingEditor = await screen.findByRole('dialog', {
+      name: 'Model Mapping',
+    })
     await waitFor(() => {
       expect(
-        within(mappingEditor).getByRole('combobox', { name: 'Request Model Name' })
+        within(mappingEditor).getByRole('combobox', {
+          name: 'Request Model Name',
+        })
       ).toHaveValue('model-a')
       expect(
-        within(mappingEditor).getByRole('combobox', { name: 'Upstream Model Name' })
+        within(mappingEditor).getByRole('combobox', {
+          name: 'Upstream Model Name',
+        })
       ).toHaveValue(target)
     })
     expect(copy).toHaveBeenCalledTimes(1)
     expect(post).toHaveBeenCalledTimes(1)
-    await user.click(within(mappingEditor).getByRole('button', { name: 'Cancel' }))
+    await user.click(
+      within(mappingEditor).getByRole('button', { name: 'Cancel' })
+    )
     await waitFor(() =>
       expect(
         screen.queryByRole('dialog', { name: 'Model Mapping' })
       ).not.toBeInTheDocument()
     )
     const preserved = screen.getByRole('dialog', { name: 'Allowed Models' })
-    expect(within(preserved).getByRole('button', { name: 'model-a' })).toBeVisible()
+    expect(
+      within(preserved).getByRole('button', { name: 'model-a' })
+    ).toBeVisible()
     expect(
       within(preserved).getByRole('switch', { name: 'All models' })
     ).not.toBeChecked()
@@ -1426,9 +1449,11 @@ test.each(['response', 'rejection'])(
     )
     expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled()
     await user.click(screen.getByRole('button', { name: 'Cancel' }))
-    expect(
-      screen.queryByRole('button', { name: 'Save' })
-    ).not.toBeInTheDocument()
+    await waitFor(() =>
+      expect(
+        screen.queryByRole('dialog', { name: 'Allowed Models' })
+      ).not.toBeInTheDocument()
+    )
 
     rerender(view({ ...channel, id: 8, name: 'next channel' }))
     await screen.findByText('2001')

@@ -370,6 +370,11 @@ export function MultiSelect(props: MultiSelectProps) {
                           onClick={(event) =>
                             handleCopyChip(event, value, label)
                           }
+                          onKeyDown={(event) => {
+                            if (event.key !== 'Escape') {
+                              event.stopPropagation()
+                            }
+                          }}
                           onPointerDown={(event) => event.stopPropagation()}
                           title={t('Click to copy')}
                           className='max-w-[16rem] cursor-pointer truncate rounded-sm hover:underline'
@@ -391,6 +396,11 @@ export function MultiSelect(props: MultiSelectProps) {
                               event.stopPropagation()
                               if (props.disabled) return
                               props.onHintClick?.(value)
+                            }}
+                            onKeyDown={(event) => {
+                              if (event.key !== 'Escape') {
+                                event.stopPropagation()
+                              }
                             }}
                             onPointerDown={(event) => event.stopPropagation()}
                             className='text-muted-foreground hover:text-foreground inline-flex shrink-0 cursor-pointer items-center rounded-sm focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none'
