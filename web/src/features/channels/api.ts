@@ -997,7 +997,9 @@ export async function syncMultiKeyModels(
     action: 'sync_key_models',
     apply,
     expected_revision: expectedRevision,
-    ...(apply ? { preview_token: previewToken, model_selections: modelSelections } : {}),
+    ...(apply
+      ? { preview_token: previewToken, model_selections: modelSelections }
+      : {}),
   }) as Promise<{
     success: boolean
     message?: string

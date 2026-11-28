@@ -86,8 +86,12 @@ import {
 } from '@/components/ui/tooltip'
 import { useCopyToClipboard } from '@/hooks/use-copy-to-clipboard'
 import { useIsMobile } from '@/hooks/use-mobile'
+import {
+  ADMIN_PERMISSION_ACTIONS,
+  ADMIN_PERMISSION_RESOURCES,
+  hasPermission,
+} from '@/lib/admin-permissions'
 import { handleServerError } from '@/lib/handle-server-error'
-import { ADMIN_PERMISSION_ACTIONS, ADMIN_PERMISSION_RESOURCES, hasPermission } from '@/lib/admin-permissions'
 import { requireServerSuccess } from '@/lib/server-error-message'
 import { useAuthStore } from '@/stores/auth-store'
 
@@ -407,8 +411,17 @@ function ChannelTestDialogContent({
   const [selectedTestKey, setSelectedTestKey] = useState<KeyStatus | null>(null)
   const [testAllChannelModels, setTestAllChannelModels] = useState(false)
   const currentUser = useAuthStore((state) => state.auth.user)
-  const canAddKeyModels = hasPermission(currentUser, ADMIN_PERMISSION_RESOURCES.CHANNEL, ADMIN_PERMISSION_ACTIONS.OPERATE) &&
-    hasPermission(currentUser, ADMIN_PERMISSION_RESOURCES.CHANNEL, ADMIN_PERMISSION_ACTIONS.SENSITIVE_WRITE)
+  const canAddKeyModels =
+    hasPermission(
+      currentUser,
+      ADMIN_PERMISSION_RESOURCES.CHANNEL,
+      ADMIN_PERMISSION_ACTIONS.OPERATE
+    ) &&
+    hasPermission(
+      currentUser,
+      ADMIN_PERMISSION_RESOURCES.CHANNEL,
+      ADMIN_PERMISSION_ACTIONS.SENSITIVE_WRITE
+    )
   const [searchTerm, setSearchTerm] = useState('')
   const [testResults, setTestResults] = useState<Record<string, TestResult>>({})
   const [rowSelection, setRowSelection] = useState<RowSelectionState>({})
@@ -508,20 +521,34 @@ function ChannelTestDialogContent({
 
   const addKeyModel = useMutation({
     mutationFn: async (selection: { key: KeyStatus; model: string }) => {
-      if (!canAddKeyModels || !selection.key.id || !selection.key.rev) throw new Error(KEY_CONFIGURATION_CHANGED)
-      return requireServerSuccess(await setMultiKeyModels(
-        currentChannelId, selection.key.index, [selection.model], selection.key.id, selection.key.rev,
-        undefined, { addModels: true }
-      ))
+      if (!canAddKeyModels || !selection.key.id || !selection.key.rev)
+        throw new Error(KEY_CONFIGURATION_CHANGED)
+      return requireServerSuccess(
+        await setMultiKeyModels(
+          currentChannelId,
+          selection.key.index,
+          [selection.model],
+          selection.key.id,
+          selection.key.rev,
+          undefined,
+          { addModels: true }
+        )
+      )
     },
     onSuccess: () => {
       toast.success(t('Key models saved'))
-      void queryClient.invalidateQueries({ queryKey: channelsQueryKeys.multiKeyStatus(currentChannelId) })
-      void queryClient.invalidateQueries({ queryKey: channelsQueryKeys.lists() })
+      void queryClient.invalidateQueries({
+        queryKey: channelsQueryKeys.multiKeyStatus(currentChannelId),
+      })
+      void queryClient.invalidateQueries({
+        queryKey: channelsQueryKeys.lists(),
+      })
     },
     onError: (error) => {
       handleServerError(error, t('Operation failed'))
-      void queryClient.invalidateQueries({ queryKey: channelsQueryKeys.multiKeyStatus(currentChannelId) })
+      void queryClient.invalidateQueries({
+        queryKey: channelsQueryKeys.multiKeyStatus(currentChannelId),
+      })
     },
   })
   const diagnosticKey = isMultiKeyChannel ? selectedKey : channelKeys[0]
@@ -547,7 +574,7 @@ function ChannelTestDialogContent({
     (option) => option.value === endpointType
   )
     ? endpointType
-    : endpointSelectItems[0]?.value ?? 'auto'
+    : (endpointSelectItems[0]?.value ?? 'auto')
 
   const dismissBatchProgressToast = useCallback(() => {
     if (batchProgressToastIdRef.current === null) return
@@ -786,10 +813,12 @@ function ChannelTestDialogContent({
         !currentRow ||
         singleKeyUnavailable ||
         endpointSelectItems.length === 0
-      ) return
+      )
+        return
       if (
         selectedTestKey !== null &&
-        (!selectedKey || (!testAllChannelModels && !keyServesModel(selectedKey, model)))
+        (!selectedKey ||
+          (!testAllChannelModels && !keyServesModel(selectedKey, model)))
       ) {
         return
       }
@@ -812,7 +841,8 @@ function ChannelTestDialogContent({
             keyIndex: selectedTestKey?.index,
             keyEntryId: selectedTestKey?.id,
             expectedRev: selectedTestKey?.rev,
-            modelScope: selectedTestKey && testAllChannelModels ? 'all' : undefined,
+            modelScope:
+              selectedTestKey && testAllChannelModels ? 'all' : undefined,
             silent,
           },
           (success, responseTime, error, errorCode) => {
@@ -825,7 +855,10 @@ function ChannelTestDialogContent({
               errorCode,
               keyEntryId: selectedTestKey?.id,
               keyRevision: selectedTestKey?.rev,
-              outOfScope: !!selectedKey && testAllChannelModels && !keyServesModel(selectedKey, model),
+              outOfScope:
+                !!selectedKey &&
+                testAllChannelModels &&
+                !keyServesModel(selectedKey, model),
             }
             updateTestResult(model, finalResult)
           }
@@ -1088,7 +1121,8 @@ function ChannelTestDialogContent({
     [handleClose]
   )
 
-  const isAnyTesting = testingModels.size > 0 || isBatchTesting || addKeyModel.isPending
+  const isAnyTesting =
+    testingModels.size > 0 || isBatchTesting || addKeyModel.isPending
   const isFilteringModels = searchTerm.trim().length > 0
   const testAllButtonLabel = isFilteringModels
     ? t('Test {{count}} matching models', { count: filteredModels.length })
@@ -1182,36 +1216,48 @@ function ChannelTestDialogContent({
 
           return (
             <div className='flex items-center gap-1'>
-            {canAddKeyModels && selectedKey && testResults[model]?.status === 'success' && testResults[model]?.outOfScope && testResults[model]?.keyEntryId === selectedKey.id && testResults[model]?.keyRevision === selectedKey.rev && !keyServesModel(selectedKey, model) && (
-              <Button
-                variant='outline'
-                size='sm'
-                disabled={isAnyTesting}
-                onClick={() => addKeyModel.mutate({ key: { ...selectedKey }, model })}
-              >
-                {t('Add to key')}
-              </Button>
-            )}
-            <Tooltip>
-              <TooltipTrigger
-                render={
+              {canAddKeyModels &&
+                selectedKey &&
+                testResults[model]?.status === 'success' &&
+                testResults[model]?.outOfScope &&
+                testResults[model]?.keyEntryId === selectedKey.id &&
+                testResults[model]?.keyRevision === selectedKey.rev &&
+                !keyServesModel(selectedKey, model) && (
                   <Button
-                    variant='ghost'
-                    size='icon-sm'
-                    onClick={() => testSingleModel(model)}
-                    disabled={isTestingModel || isBatchTesting || addKeyModel.isPending}
-                    aria-label={t('Test Connection')}
-                  />
-                }
-              >
-                {isTestingModel ? (
-                  <Loader2 className='size-4 animate-spin' />
-                ) : (
-                  <Gauge className='size-4' />
+                    variant='outline'
+                    size='sm'
+                    disabled={isAnyTesting}
+                    onClick={() =>
+                      addKeyModel.mutate({ key: { ...selectedKey }, model })
+                    }
+                  >
+                    {t('Add to key')}
+                  </Button>
                 )}
-              </TooltipTrigger>
-              <TooltipContent>{t('Test Connection')}</TooltipContent>
-            </Tooltip>
+              <Tooltip>
+                <TooltipTrigger
+                  render={
+                    <Button
+                      variant='ghost'
+                      size='icon-sm'
+                      onClick={() => testSingleModel(model)}
+                      disabled={
+                        isTestingModel ||
+                        isBatchTesting ||
+                        addKeyModel.isPending
+                      }
+                      aria-label={t('Test Connection')}
+                    />
+                  }
+                >
+                  {isTestingModel ? (
+                    <Loader2 className='size-4 animate-spin' />
+                  ) : (
+                    <Gauge className='size-4' />
+                  )}
+                </TooltipTrigger>
+                <TooltipContent>{t('Test Connection')}</TooltipContent>
+              </Tooltip>
             </div>
           )
         },
@@ -1282,7 +1328,9 @@ function ChannelTestDialogContent({
                   setPagination((previous) => ({ ...previous, pageIndex: 0 }))
                 }}
               />
-              <Label htmlFor='test-all-channel-models'>{t('All channel models')}</Label>
+              <Label htmlFor='test-all-channel-models'>
+                {t('All channel models')}
+              </Label>
             </div>
           )}
           {requiresSingleKeyStatus && keyStatusQuery.isPending && (

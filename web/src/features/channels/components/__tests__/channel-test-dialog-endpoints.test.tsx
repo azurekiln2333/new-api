@@ -83,7 +83,15 @@ beforeEach(() => {
     data: {
       success: true,
       data: {
-        keys: [{ id: '101', rev: 1, index: 0, status: 1, upstream_protocol: 'inherit' }],
+        keys: [
+          {
+            id: '101',
+            rev: 1,
+            index: 0,
+            status: 1,
+            upstream_protocol: 'inherit',
+          },
+        ],
         total: 1,
       },
     },

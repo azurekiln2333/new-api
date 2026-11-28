@@ -578,7 +578,8 @@ export function MultiKeyManageDialog({
         )
       ) {
         await loadKeyStatus()
-        if (session === editorSession.current) toast.error(t('Operation failed'))
+        if (session === editorSession.current)
+          toast.error(t('Operation failed'))
         return
       }
       setRevision(data.revision)
@@ -725,7 +726,8 @@ export function MultiKeyManageDialog({
       }
       setSyncPreview(response.data)
     } catch (error: unknown) {
-      if (session === editorSession.current) setSyncError(getServerErrorMessage(error, t('Failed to fetch models')))
+      if (session === editorSession.current)
+        setSyncError(getServerErrorMessage(error, t('Failed to fetch models')))
     } finally {
       if (session === editorSession.current) setIsSyncing(false)
     }
@@ -747,7 +749,13 @@ export function MultiKeyManageDialog({
     setIsApplyingSync(true)
     try {
       const response = requireServerSuccess(
-        await syncMultiKeyModels(currentRow.id, true, syncPreview.revision, syncPreview.preview_token, selections)
+        await syncMultiKeyModels(
+          currentRow.id,
+          true,
+          syncPreview.revision,
+          syncPreview.preview_token,
+          selections
+        )
       )
       if (session !== editorSession.current) return
       if (!response.data?.applied) {
@@ -1086,7 +1094,9 @@ export function MultiKeyManageDialog({
       }}
     >
       <SelectTrigger
-        aria-label={t('Upstream protocol for Key {{id}}', { id: key.id ?? '-' })}
+        aria-label={t('Upstream protocol for Key {{id}}', {
+          id: key.id ?? '-',
+        })}
       >
         <SelectValue />
       </SelectTrigger>
@@ -1113,7 +1123,9 @@ export function MultiKeyManageDialog({
         />
       )
     } else if (isLoading) {
-      protocolControl = <LoadingState inline size='sm' message={t('Loading...')} />
+      protocolControl = (
+        <LoadingState inline size='sm' message={t('Loading...')} />
+      )
     } else if (keys[0]) {
       protocolControl = renderProtocolSelect(keys[0])
     }

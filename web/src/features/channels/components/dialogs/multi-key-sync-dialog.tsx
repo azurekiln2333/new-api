@@ -25,7 +25,10 @@ import { EmptyState } from '@/components/empty-state'
 import { LoadingState } from '@/components/loading-state'
 import { Button } from '@/components/ui/button'
 
-import type { MultiKeyModelSelection, MultiKeyModelSyncResult } from '../../types'
+import type {
+  MultiKeyModelSelection,
+  MultiKeyModelSyncResult,
+} from '../../types'
 import { UpstreamModelSelection } from '../upstream-model-selection'
 
 type MultiKeySyncDialogProps = {
@@ -54,9 +57,10 @@ export function MultiKeySyncDialog(props: MultiKeySyncDialogProps) {
     setSelectionState({ preview: props.preview, models: {} })
   }
   const selections = fetched.flatMap((result): MultiKeyModelSelection[] => {
-    const models = selectionState.preview === props.preview
-      ? selectionState.models[result.key_entry_id ?? ''] ?? []
-      : []
+    const models =
+      selectionState.preview === props.preview
+        ? (selectionState.models[result.key_entry_id ?? ''] ?? [])
+        : []
     if (!result.key_entry_id || !result.rev || !models.length) return []
     return [{ key_entry_id: result.key_entry_id, rev: result.rev, models }]
   })
@@ -177,19 +181,33 @@ export function MultiKeySyncDialog(props: MultiKeySyncDialogProps) {
               if (result.error || result.skipped) {
                 content = (
                   <p className='text-muted-foreground text-xs'>
-                    {result.error ? t(result.error) : t('Disabled keys are skipped')}
+                    {result.error
+                      ? t(result.error)
+                      : t('Disabled keys are skipped')}
                   </p>
                 )
               } else if (result.models?.length) {
                 content = (
                   <UpstreamModelSelection
                     models={result.models}
-                    selected={selectionState.models[result.key_entry_id ?? ''] ?? []}
+                    selected={
+                      selectionState.models[result.key_entry_id ?? ''] ?? []
+                    }
                     onChange={(models) => {
-                      if (props.isApplying || props.isFetching || props.preview?.applied || !result.key_entry_id || !result.rev) return
+                      if (
+                        props.isApplying ||
+                        props.isFetching ||
+                        props.preview?.applied ||
+                        !result.key_entry_id ||
+                        !result.rev
+                      )
+                        return
                       setSelectionState((previous) => ({
                         preview: props.preview,
-                        models: { ...previous.models, [result.key_entry_id ?? '']: models },
+                        models: {
+                          ...previous.models,
+                          [result.key_entry_id ?? '']: models,
+                        },
                       }))
                     }}
                     existingModels={[]}
@@ -198,18 +216,34 @@ export function MultiKeySyncDialog(props: MultiKeySyncDialogProps) {
                 )
               }
               return (
-              <fieldset
-                key={result.key_entry_id ?? result.key_index}
-                aria-label={t('Models for Key {{key}}', { key: result.key_entry_id ?? result.key_index + 1 })}
-                className='min-w-0 rounded-md border p-3'
-                disabled={props.isApplying || props.isFetching || props.preview?.applied || !!result.error || result.skipped || !result.key_entry_id || !result.rev}
-              >
-                <legend className='px-1 text-sm font-medium'>
-                  {t('Models for Key {{key}}', { key: result.key_entry_id ?? result.key_index + 1 })}
-                  {result.key_preview && <span className='ml-2 font-mono text-xs'>{result.key_preview}</span>}
-                </legend>
-                {content}
-              </fieldset>
+                <fieldset
+                  key={result.key_entry_id ?? result.key_index}
+                  aria-label={t('Models for Key {{key}}', {
+                    key: result.key_entry_id ?? result.key_index + 1,
+                  })}
+                  className='min-w-0 rounded-md border p-3'
+                  disabled={
+                    props.isApplying ||
+                    props.isFetching ||
+                    props.preview?.applied ||
+                    !!result.error ||
+                    result.skipped ||
+                    !result.key_entry_id ||
+                    !result.rev
+                  }
+                >
+                  <legend className='px-1 text-sm font-medium'>
+                    {t('Models for Key {{key}}', {
+                      key: result.key_entry_id ?? result.key_index + 1,
+                    })}
+                    {result.key_preview && (
+                      <span className='ml-2 font-mono text-xs'>
+                        {result.key_preview}
+                      </span>
+                    )}
+                  </legend>
+                  {content}
+                </fieldset>
               )
             })}
             {results.length === 0 && (

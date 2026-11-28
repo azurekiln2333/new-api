@@ -74,7 +74,11 @@ export function useChannelModelDiscovery(props: ChannelModelDiscoveryProps) {
       }
       setState({
         status: 'success',
-        models: [...new Set((response.data ?? []).map((model) => model.trim()).filter(Boolean))],
+        models: [
+          ...new Set(
+            (response.data ?? []).map((model) => model.trim()).filter(Boolean)
+          ),
+        ],
         partial: response.partial,
         results: response.results,
       })

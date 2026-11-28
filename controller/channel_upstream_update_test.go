@@ -317,7 +317,8 @@ func TestFetchModelsAdvancedCustomCreatePreview(t *testing.T) {
 
 func TestFetchModelsAdvancedCustomEditPreviewUsesSavedKeyAndExplicitClears(t *testing.T) {
 	db := setupModelListControllerTestDB(t)
-	receivedHeaders := make(chan http.Header, 1)
+	require.NoError(t, db.AutoMigrate(&model.ChannelKeyEntry{}))
+	receivedHeaders := make(chan http.Header, 2)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		receivedHeaders <- r.Header.Clone()
 		_, _ = w.Write([]byte(`{"data":[{"id":"edited-preview-model"}]}`))
@@ -337,7 +338,7 @@ func TestFetchModelsAdvancedCustomEditPreviewUsesSavedKeyAndExplicitClears(t *te
 	savedHeaderOverride := `{"X-Saved":"must-not-be-sent"}`
 	savedChannel.HeaderOverride = &savedHeaderOverride
 	savedChannel.SetSetting(dto.ChannelSettings{Proxy: "http://127.0.0.1:1"})
-	require.NoError(t, db.Create(savedChannel).Error)
+	require.NoError(t, savedChannel.Insert())
 
 	preserved, err := buildAdvancedCustomModelPreviewChannel(fetchModelsRequest{ChannelID: savedChannel.Id})
 	require.NoError(t, err)
@@ -398,9 +399,14 @@ func TestFetchModelsAdvancedCustomEditPreviewUsesSavedKeyAndExplicitClears(t *te
 	require.NotContains(t, recorder.Body.String(), "enabled-saved-key")
 	require.NotContains(t, recorder.Body.String(), "request-key-must-be-ignored")
 
-	headers := <-receivedHeaders
-	require.Equal(t, "Bearer enabled-saved-key", headers.Get("Authorization"))
-	require.Empty(t, headers.Get("X-Saved"))
+	require.Len(t, receivedHeaders, 2)
+	authorizations := make([]string, 0, 2)
+	for range 2 {
+		headers := <-receivedHeaders
+		authorizations = append(authorizations, headers.Get("Authorization"))
+		require.Empty(t, headers.Get("X-Saved"))
+	}
+	require.ElementsMatch(t, []string{"Bearer disabled-saved-key", "Bearer enabled-saved-key"}, authorizations)
 }
 
 func TestFailedAdvancedCustomDetectionDoesNotStageFullRemoval(t *testing.T) {

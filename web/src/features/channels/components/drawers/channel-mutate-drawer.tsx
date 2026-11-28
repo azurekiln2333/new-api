@@ -1046,9 +1046,18 @@ export function ChannelMutateDrawer({
           shouldValidate: true,
         })
       }
-      if (target.kind === 'plugin' || !supportsChannelUpstreamPool(target.type)) {
-        form.setValue('base_urls', '', { shouldDirty: true, shouldValidate: true })
-        form.setValue('homepage_url', '', { shouldDirty: true, shouldValidate: true })
+      if (
+        target.kind === 'plugin' ||
+        !supportsChannelUpstreamPool(target.type)
+      ) {
+        form.setValue('base_urls', '', {
+          shouldDirty: true,
+          shouldValidate: true,
+        })
+        form.setValue('homepage_url', '', {
+          shouldDirty: true,
+          shouldValidate: true,
+        })
       }
       setProviderTarget(target)
       setChoosingProvider(false)
@@ -3816,11 +3825,13 @@ export function ChannelMutateDrawer({
                   <Alert>
                     <AlertDescription>
                       <p>{t('Some keys could not fetch models')}</p>
-                      {discovery.results?.filter((result) => result.error).map((result) => (
-                        <p key={result.key_entry_id ?? result.key_index}>
-                          #{result.key_index + 1}: {result.error}
-                        </p>
-                      ))}
+                      {discovery.results
+                        ?.filter((result) => result.error)
+                        .map((result) => (
+                          <p key={result.key_entry_id ?? result.key_index}>
+                            #{result.key_index + 1}: {result.error}
+                          </p>
+                        ))}
                     </AlertDescription>
                   </Alert>
                 )}
@@ -3858,7 +3869,12 @@ export function ChannelMutateDrawer({
                         onChange={(selected) =>
                           handleModelsChange(
                             discovery.partial
-                              ? [...new Set([...currentModelsArray, ...selected])]
+                              ? [
+                                  ...new Set([
+                                    ...currentModelsArray,
+                                    ...selected,
+                                  ]),
+                                ]
                               : selected
                           )
                         }
@@ -4862,10 +4878,16 @@ export function ChannelMutateDrawer({
                     <FormItem>
                       <FormLabel>{t('Base URL pool')}</FormLabel>
                       <FormControl>
-                        <Textarea {...field} value={field.value ?? ''} rows={3} />
+                        <Textarea
+                          {...field}
+                          value={field.value ?? ''}
+                          rows={3}
+                        />
                       </FormControl>
                       <FormDescription>
-                        {t('One HTTP(S) URL per line, up to 16 unique addresses. Paths are preserved; credentials, query and fragment are not allowed. Empty uses Base URL or the provider default.')}
+                        {t(
+                          'One HTTP(S) URL per line, up to 16 unique addresses. Paths are preserved; credentials, query and fragment are not allowed. Empty uses Base URL or the provider default.'
+                        )}
                       </FormDescription>
                       <FormMessage />
                     </FormItem>
@@ -4881,7 +4903,9 @@ export function ChannelMutateDrawer({
                         <Input {...field} value={field.value ?? ''} />
                       </FormControl>
                       <FormDescription>
-                        {t('Optional HTTP(S) navigation address. Query and fragment are allowed. Empty opens the first effective Base URL.')}
+                        {t(
+                          'Optional HTTP(S) navigation address. Query and fragment are allowed. Empty opens the first effective Base URL.'
+                        )}
                       </FormDescription>
                       <FormMessage />
                     </FormItem>

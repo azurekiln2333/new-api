@@ -173,17 +173,15 @@ export async function getFingerprintKeys(
     page: data.page,
     total_pages: data.total_pages,
     revision: data.revision,
-    keys: (data.keys ?? []).map(
-      (key): KeyStatus => ({
-        id: key.id,
-        rev: key.rev,
-        index: key.index,
-        status: key.status,
-        key_preview: key.key_preview,
-        scope_mode: key.scope_mode,
-        models: key.models,
-      })
-    ),
+    keys: (data.keys ?? []).map((key): KeyStatus => ({
+      id: key.id,
+      rev: key.rev,
+      index: key.index,
+      status: key.status,
+      key_preview: key.key_preview,
+      scope_mode: key.scope_mode,
+      models: key.models,
+    })),
   }
 }
 
@@ -224,7 +222,9 @@ export async function retryChannelFingerprintProbe(
     success: boolean
     message?: string
     data: FingerprintJob
-  }>(`/api/channel/${channelId}/fingerprint/${jobId}/retry`, payload, { signal })
+  }>(`/api/channel/${channelId}/fingerprint/${jobId}/retry`, payload, {
+    signal,
+  })
   return requireServerSuccess(response.data).data
 }
 

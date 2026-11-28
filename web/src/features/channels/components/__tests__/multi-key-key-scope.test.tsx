@@ -624,7 +624,9 @@ test('appending the original key to a single static channel preserves both alloc
     data: {
       success: true,
       data: {
-        keys: [keyStatus({ id: '9007199254740993', rev: 1, key_preview: 'tes…key' })],
+        keys: [
+          keyStatus({ id: '9007199254740993', rev: 1, key_preview: 'tes…key' }),
+        ],
         revision: 6,
         total: 1,
         page: 1,
@@ -705,7 +707,13 @@ test('a single static channel converts to multiple allocations without requestin
     data: {
       success: true,
       data: {
-        keys: [keyStatus({ id: '1001', rev: 1, quota: { ledger_enabled: false } as ChannelBudgetView })],
+        keys: [
+          keyStatus({
+            id: '1001',
+            rev: 1,
+            quota: { ledger_enabled: false } as ChannelBudgetView,
+          }),
+        ],
         revision: 6,
         quota_supported: false,
         total: 1,
@@ -751,7 +759,9 @@ test('a single static channel converts to multiple allocations without requestin
     expect.objectContaining({ singleUseAuthorization: true })
   )
   expect(post).toHaveBeenCalledTimes(2)
-  expect(post.mock.calls.every(([, payload]) => payload.action === 'get_key_status')).toBe(true)
+  for (const [, payload] of post.mock.calls) {
+    expect(payload).toEqual(expect.objectContaining({ action: 'get_key_status' }))
+  }
   expect(get).not.toHaveBeenCalled()
 })
 
@@ -1076,18 +1086,41 @@ test('one-key discovery requires selection and Save before adding models to the 
 })
 
 test('saving a Key scope does not substitute the channel-wide mapping for independent Key mapping', async () => {
-  const post = await renderDialog([
-    keyStatus({ id: '1001', rev: 3, index: 0, scope_mode: 'allowlist', models: ['model-a'] }),
-  ], { ...channel, model_mapping: '{"model-a":"upstream-old"}' }, 10)
+  const post = await renderDialog(
+    [
+      keyStatus({
+        id: '1001',
+        rev: 3,
+        index: 0,
+        scope_mode: 'allowlist',
+        models: ['model-a'],
+      }),
+    ],
+    { ...channel, model_mapping: '{"model-a":"upstream-old"}' },
+    10
+  )
   const user = userEvent.setup()
   const row = screen.getByText('1001').closest('tr')
   expect(row).not.toBeNull()
-  await user.click(within(row as HTMLElement).getByRole('button', { name: 'Set Models' }))
+  await user.click(
+    within(row as HTMLElement).getByRole('button', { name: 'Set Models' })
+  )
   await user.click(screen.getByRole('button', { name: 'Save' }))
-  await waitFor(() => expect(post).toHaveBeenCalledWith('/api/channel/multi_key/manage', {
-    channel_id: 7, action: 'set_key_models', key_index: undefined, key_entry_id: '1001', expected_rev: 3,
-    scope_mode: 'allowlist', models: ['model-a'],
-  }, expect.objectContaining({ singleUseAuthorization: true })))
+  await waitFor(() =>
+    expect(post).toHaveBeenCalledWith(
+      '/api/channel/multi_key/manage',
+      {
+        channel_id: 7,
+        action: 'set_key_models',
+        key_index: undefined,
+        key_entry_id: '1001',
+        expected_rev: 3,
+        scope_mode: 'allowlist',
+        models: ['model-a'],
+      },
+      expect.objectContaining({ singleUseAuthorization: true })
+    )
+  )
 })
 
 test.each([
@@ -1107,48 +1140,53 @@ test.each([
     identity: { key_entry_id: '1001', rev: 4 },
     accepted: false,
   },
-])('discovery accepts only the active Key or a $name', async ({ identity, accepted }) => {
-  const post = await renderDialog(
-    [keyStatus({ id: '1001', rev: 3, scope_mode: 'allowlist', models: [] })],
-    channel,
-    10
-  )
-  post.mockResolvedValueOnce({
-    data: {
-      success: true,
-      data: { models: ['discovered-only'], ...identity },
-    },
-  })
-  const user = userEvent.setup()
-  await user.click(screen.getByRole('button', { name: 'Set Models' }))
-  await user.click(screen.getByRole('button', { name: 'Fetch from upstream' }))
+])(
+  'discovery accepts only the active Key or a $name',
+  async ({ identity, accepted }) => {
+    const post = await renderDialog(
+      [keyStatus({ id: '1001', rev: 3, scope_mode: 'allowlist', models: [] })],
+      channel,
+      10
+    )
+    post.mockResolvedValueOnce({
+      data: {
+        success: true,
+        data: { models: ['discovered-only'], ...identity },
+      },
+    })
+    const user = userEvent.setup()
+    await user.click(screen.getByRole('button', { name: 'Set Models' }))
+    await user.click(
+      screen.getByRole('button', { name: 'Fetch from upstream' })
+    )
 
-  if (accepted) {
-    expect(
-      await screen.findByRole('button', { name: 'discovered-only' })
-    ).toBeVisible()
-    expect(screen.getByRole('button', { name: 'Save' })).toBeEnabled()
-  } else {
-    await waitFor(() =>
+    if (accepted) {
       expect(
-        screen.queryByRole('button', { name: 'Save' })
-      ).not.toBeInTheDocument()
-    )
-    expect(
-      screen.queryByRole('button', { name: 'discovered-only' })
-    ).not.toBeInTheDocument()
-    expect(
-      post.mock.calls.filter(
-        ([, body]) => (body as { action: string }).action === 'get_key_status'
+        await screen.findByRole('button', { name: 'discovered-only' })
+      ).toBeVisible()
+      expect(screen.getByRole('button', { name: 'Save' })).toBeEnabled()
+    } else {
+      await waitFor(() =>
+        expect(
+          screen.queryByRole('button', { name: 'Save' })
+        ).not.toBeInTheDocument()
       )
-    ).toHaveLength(2)
+      expect(
+        screen.queryByRole('button', { name: 'discovered-only' })
+      ).not.toBeInTheDocument()
+      expect(
+        post.mock.calls.filter(
+          ([, body]) => (body as { action: string }).action === 'get_key_status'
+        )
+      ).toHaveLength(2)
+    }
+    expect(
+      post.mock.calls.some(
+        ([, body]) => (body as { action: string }).action === 'set_key_models'
+      )
+    ).toBe(false)
   }
-  expect(
-    post.mock.calls.some(
-      ([, body]) => (body as { action: string }).action === 'set_key_models'
-    )
-  ).toBe(false)
-})
+)
 
 test.each(['response', 'rejection'])(
   'a late %s conflict from cancelled discovery cannot replace the new channel editor',
@@ -1269,8 +1307,18 @@ test('upstream preview offers separate empty Key selectors and confirms only cho
           success: true,
           data: {
             results: [
-              { key_index: 0, key_entry_id: '101', rev: 4, models: ['model-a', 'model-b'] },
-              { key_index: 1, key_entry_id: '102', rev: 7, models: ['model-b', 'model-c'] },
+              {
+                key_index: 0,
+                key_entry_id: '101',
+                rev: 4,
+                models: ['model-a', 'model-b'],
+              },
+              {
+                key_index: 1,
+                key_entry_id: '102',
+                rev: 7,
+                models: ['model-b', 'model-c'],
+              },
             ],
             channel_models: ['model-a', 'model-b', 'model-c'],
             added_models: ['model-c'],
@@ -1285,9 +1333,27 @@ test('upstream preview offers separate empty Key selectors and confirms only cho
           success: true,
           data: {
             results: [
-              { key_index: 0, key_entry_id: '101', rev: 3, key_preview: 'sk-abcd…wxyz', models: ['model-a', 'model-b'] },
-              { key_index: 1, key_entry_id: '102', rev: 7, key_preview: 'sk-efgh…abcd', models: ['model-b', 'model-c'] },
-              { key_index: 2, key_entry_id: '103', rev: 1, models: [], error: 'Bad key' },
+              {
+                key_index: 0,
+                key_entry_id: '101',
+                rev: 3,
+                key_preview: 'sk-abcd…wxyz',
+                models: ['model-a', 'model-b'],
+              },
+              {
+                key_index: 1,
+                key_entry_id: '102',
+                rev: 7,
+                key_preview: 'sk-efgh…abcd',
+                models: ['model-b', 'model-c'],
+              },
+              {
+                key_index: 2,
+                key_entry_id: '103',
+                rev: 1,
+                models: [],
+                error: 'Bad key',
+              },
               { key_index: 3, key_entry_id: '104', rev: 2, skipped: true },
             ],
             revision: 10,
@@ -1330,20 +1396,32 @@ test('upstream preview offers separate empty Key selectors and confirms only cho
   expect(await screen.findByText('Models added to the channel')).toBeVisible()
   const first = screen.getByRole('group', { name: 'Models for Key 101' })
   const second = screen.getByRole('group', { name: 'Models for Key 102' })
-  expect(within(first).getByRole('checkbox', { name: 'model-b' })).not.toBeChecked()
-  expect(within(second).getByRole('checkbox', { name: 'model-b' })).not.toBeChecked()
+  expect(
+    within(first).getByRole('checkbox', { name: 'model-b' })
+  ).not.toBeChecked()
+  expect(
+    within(second).getByRole('checkbox', { name: 'model-b' })
+  ).not.toBeChecked()
   expect(screen.getByRole('button', { name: 'Apply' })).toBeDisabled()
   expect(screen.getByText('#3: Bad key')).toBeVisible()
-  expect(within(screen.getByRole('group', { name: 'Models for Key 104' })).getByText('Disabled keys are skipped')).toBeVisible()
+  expect(
+    within(screen.getByRole('group', { name: 'Models for Key 104' })).getByText(
+      'Disabled keys are skipped'
+    )
+  ).toBeVisible()
   expect(post).toHaveBeenCalledWith(
     '/api/channel/multi_key/manage',
     expect.objectContaining({ channel_id: 7, action: 'sync_key_models' }),
     expect.anything()
   )
 
-  expect(post.mock.calls.filter(([, body]) => (body as { apply?: boolean }).apply)).toHaveLength(0)
+  expect(
+    post.mock.calls.filter(([, body]) => (body as { apply?: boolean }).apply)
+  ).toHaveLength(0)
   await user.click(within(first).getByRole('checkbox', { name: 'model-b' }))
-  expect(within(second).getByRole('checkbox', { name: 'model-b' })).not.toBeChecked()
+  expect(
+    within(second).getByRole('checkbox', { name: 'model-b' })
+  ).not.toBeChecked()
   await user.click(within(second).getByRole('checkbox', { name: 'model-c' }))
   await user.click(screen.getByRole('button', { name: 'Apply' }))
 

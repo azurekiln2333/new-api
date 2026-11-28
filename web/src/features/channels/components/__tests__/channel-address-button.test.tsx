@@ -111,7 +111,11 @@ async function renderChannelsPage(params: {
       return {
         data: {
           success: true,
-          data: { items: [{ ...channel(params.baseUrl), setting: params.setting }], total: 1, type_counts: {} },
+          data: {
+            items: [{ ...channel(params.baseUrl), setting: params.setting }],
+            total: 1,
+            type_counts: {},
+          },
         },
       }
     }
@@ -216,15 +220,24 @@ test.each(VIEW_MODES)(
 
 test.each([
   {
-    setting: { homepage_url: 'https://portal.example/account?tab=usage#today', base_urls: ['https://pool.example/prefix/'] },
+    setting: {
+      homepage_url: 'https://portal.example/account?tab=usage#today',
+      base_urls: ['https://pool.example/prefix/'],
+    },
     expected: 'https://portal.example/account?tab=usage#today',
   },
   {
-    setting: { homepage_url: '', base_urls: ['https://pool.example/prefix/', 'https://other.example'] },
+    setting: {
+      homepage_url: '',
+      base_urls: ['https://pool.example/prefix/', 'https://other.example'],
+    },
     expected: 'https://pool.example/prefix/',
   },
   {
-    setting: { homepage_url: 'javascript:alert(1)', base_urls: ['https://pool.example/prefix/'] },
+    setting: {
+      homepage_url: 'javascript:alert(1)',
+      base_urls: ['https://pool.example/prefix/'],
+    },
     expected: 'https://pool.example/prefix/',
   },
   { setting: { base_urls: [] }, expected: 'https://legacy.example' },
@@ -239,7 +252,9 @@ test.each([
     })
     await userEvent
       .setup()
-      .click(await screen.findByRole('button', { name: 'Open Channel Address' }))
+      .click(
+        await screen.findByRole('button', { name: 'Open Channel Address' })
+      )
     expect(open).toHaveBeenCalledWith(expected, '_blank', 'noopener,noreferrer')
   }
 )

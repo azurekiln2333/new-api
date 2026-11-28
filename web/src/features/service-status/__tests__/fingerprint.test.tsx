@@ -104,7 +104,11 @@ const preview: FingerprintPreview = {
   probes: [
     { id: 'preview-probe-1', prompt: 'actual prompt one', expected_count: 293 },
     { id: 'preview-probe-2', prompt: 'actual prompt two', expected_count: 294 },
-    { id: 'preview-probe-3', prompt: 'actual prompt three', expected_count: 295 },
+    {
+      id: 'preview-probe-3',
+      prompt: 'actual prompt three',
+      expected_count: 295,
+    },
   ],
 }
 
@@ -145,7 +149,10 @@ afterEach(() => {
   vi.useRealTimers()
 })
 
-function renderPage(onCommit?: () => void, translation: I18nInstance = i18next) {
+function renderPage(
+  onCommit?: () => void,
+  translation: I18nInstance = i18next
+) {
   client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   render(
     <QueryClientProvider client={client}>
@@ -263,7 +270,9 @@ it('shows elapsed request time and timeout while queued samples wait without cla
   const user = userEvent.setup()
   renderPage()
   await user.click(screen.getByRole('combobox', { name: /^channel$/i }))
-  await user.click(await screen.findByRole('option', { name: '#7 channel-seven' }))
+  await user.click(
+    await screen.findByRole('option', { name: '#7 channel-seven' })
+  )
   await waitFor(() =>
     expect(screen.getByRole('button', { name: /start check/i })).toBeEnabled()
   )
@@ -370,8 +379,12 @@ it('retries only the failed sample with its saved preview after response loss an
   const user = userEvent.setup()
   renderPage()
   await user.click(screen.getByRole('combobox', { name: /^channel$/i }))
-  await user.click(await screen.findByRole('option', { name: '#7 channel-seven' }))
-  const keyControl = await screen.findByRole('combobox', { name: /^tested key$/i })
+  await user.click(
+    await screen.findByRole('option', { name: '#7 channel-seven' })
+  )
+  const keyControl = await screen.findByRole('combobox', {
+    name: /^tested key$/i,
+  })
   await waitFor(() => expect(keyControl).toBeEnabled())
   await user.click(keyControl)
   await user.click(await screen.findByRole('option', { name: /1 · sk-…retry/ }))
@@ -382,15 +395,21 @@ it('retries only the failed sample with its saved preview after response loss an
   await user.click(screen.getByRole('button', { name: /start check/i }))
   await screen.findByText('preserved answer 1')
   const failed = screen.getByRole('region', { name: /^challenge 2$/i })
-  const retry = await within(failed).findByRole('button', { name: /retry sample/i })
+  const retry = await within(failed).findByRole('button', {
+    name: /retry sample/i,
+  })
   const previewCalls = previewChannelFingerprint.mock.calls.length
-  expect(screen.getAllByRole('button', { name: /retry sample/i })).toHaveLength(1)
+  expect(screen.getAllByRole('button', { name: /retry sample/i })).toHaveLength(
+    1
+  )
   expect(within(failed).getByText(/one additional paid request/)).toBeVisible()
   await user.click(retry)
   expect(await screen.findByText('retry response unavailable')).toBeVisible()
   expect(screen.getByText('preserved answer 1')).toBeVisible()
   expect(screen.getByText('preserved answer 3')).toBeVisible()
-  await user.click(within(failed).getByRole('button', { name: /retry sample/i }))
+  await user.click(
+    within(failed).getByRole('button', { name: /retry sample/i })
+  )
   await waitFor(() =>
     expect(retryChannelFingerprintProbe).toHaveBeenCalledTimes(2)
   )
@@ -464,7 +483,9 @@ it('ignores an older job revision polled after retry and cancels only the visibl
   const user = userEvent.setup()
   renderPage()
   await user.click(screen.getByRole('combobox', { name: /^channel$/i }))
-  await user.click(await screen.findByRole('option', { name: '#7 channel-seven' }))
+  await user.click(
+    await screen.findByRole('option', { name: '#7 channel-seven' })
+  )
   await waitFor(() =>
     expect(screen.getByRole('button', { name: /start check/i })).toBeEnabled()
   )
@@ -560,14 +581,18 @@ it('states that a match is not proof of identity', async () => {
 
 it('submits three server-derived challenges with only channel and model controls', async () => {
   getChannelOptions.mockResolvedValue(channels)
-  vi.mocked(startChannelFingerprint).mockResolvedValue(runningJob({ state: 'completed' }))
+  vi.mocked(startChannelFingerprint).mockResolvedValue(
+    runningJob({ state: 'completed' })
+  )
   renderPage()
   const user = userEvent.setup()
   expect(screen.queryByRole('spinbutton')).not.toBeInTheDocument()
   expect(screen.queryByLabelText(/^endpoint$/i)).not.toBeInTheDocument()
   expect(screen.queryByLabelText(/budget/i)).not.toBeInTheDocument()
   await user.click(screen.getByRole('combobox', { name: /^channel$/i }))
-  await user.click(await screen.findByRole('option', { name: '#7 channel-seven' }))
+  await user.click(
+    await screen.findByRole('option', { name: '#7 channel-seven' })
+  )
   await waitFor(() =>
     expect(screen.getByRole('button', { name: /start check/i })).toBeEnabled()
   )
@@ -619,9 +644,15 @@ it('shows a failed poll and replays only the same accepted preview instead of st
     timeout: 4000,
   })
   expect(await screen.findByText(/check expired/)).toBeTruthy()
-  const unavailableSample = screen.getByRole('region', { name: /^challenge 2$/i })
-  expect(within(unavailableSample).getByText('Status unavailable')).toBeVisible()
-  expect(within(unavailableSample).queryByText('Queued')).not.toBeInTheDocument()
+  const unavailableSample = screen.getByRole('region', {
+    name: /^challenge 2$/i,
+  })
+  expect(
+    within(unavailableSample).getByText('Status unavailable')
+  ).toBeVisible()
+  expect(
+    within(unavailableSample).queryByText('Queued')
+  ).not.toBeInTheDocument()
   expect(screen.getByRole('button', { name: /retry/i })).toBeTruthy()
   // A stopped run must not keep the form disabled: otherwise the operator could
   // not pick another channel or model after the run expired elsewhere.
@@ -742,7 +773,9 @@ it.each(['cancelled', 'running'] as const)(
     expect(
       screen.queryByRole('button', { name: /^cancel$/i })
     ).not.toBeInTheDocument()
-    expect(screen.getByRole('button', { name: /change prompts/i })).toBeEnabled()
+    expect(
+      screen.getByRole('button', { name: /change prompts/i })
+    ).toBeEnabled()
 
     // The old transport deliberately ignores abort and returns the same job.
     vi.useFakeTimers()
@@ -756,7 +789,9 @@ it.each(['cancelled', 'running'] as const)(
       screen.queryByRole('button', { name: /^cancel$/i })
     ).not.toBeInTheDocument()
     expect(screen.getByRole('button', { name: /start check/i })).toBeDisabled()
-    expect(screen.getByRole('button', { name: /change prompts/i })).toBeEnabled()
+    expect(
+      screen.getByRole('button', { name: /change prompts/i })
+    ).toBeEnabled()
     expect(getChannelFingerprint).toHaveBeenCalledTimes(expectedReads)
     expect(startChannelFingerprint).toHaveBeenCalledTimes(1)
   }
@@ -791,7 +826,9 @@ it.each(['cancelled', 'running'] as const)(
       expect(screen.getByRole('button', { name: /start check/i })).toBeEnabled()
     )
     await user.click(screen.getByRole('button', { name: /start check/i }))
-    expect(await screen.findByText('fingerprint status read failed')).toBeVisible()
+    expect(
+      await screen.findByText('fingerprint status read failed')
+    ).toBeVisible()
     const sample = screen.getByRole('region', { name: /^challenge 2$/i })
     expect(within(sample).getByText('Status unavailable')).toBeVisible()
     await user.click(screen.getByRole('button', { name: /^cancel$/i }))
@@ -903,7 +940,8 @@ it('shows three initial sample cards and bottom actions without a token-budget c
   const change = screen.getByRole('button', { name: /change prompts/i })
   const start = screen.getByRole('button', { name: /start check/i })
   expect(
-    samples[2].compareDocumentPosition(change) & Node.DOCUMENT_POSITION_FOLLOWING
+    samples[2].compareDocumentPosition(change) &
+      Node.DOCUMENT_POSITION_FOLLOWING
   ).toBeTruthy()
   expect(
     samples[2].compareDocumentPosition(start) & Node.DOCUMENT_POSITION_FOLLOWING
@@ -1044,7 +1082,9 @@ it('appends bounded channel pages inside the selector and retains the selected I
   const user = userEvent.setup()
   renderPage()
   await user.click(screen.getByRole('combobox', { name: /^channel$/i }))
-  await user.click(await screen.findByRole('option', { name: '#7 channel-seven' }))
+  await user.click(
+    await screen.findByRole('option', { name: '#7 channel-seven' })
+  )
   await waitFor(() =>
     expect(screen.getByRole('button', { name: /start check/i })).toBeEnabled()
   )
@@ -1076,13 +1116,23 @@ it('appends bounded channel pages inside the selector and retains the selected I
       },
     })
   })
-  expect(await screen.findByRole('option', { name: '#8 channel-eight' })).toBeVisible()
+  expect(
+    await screen.findByRole('option', { name: '#8 channel-eight' })
+  ).toBeVisible()
   expect(screen.getByRole('option', { name: '#7 channel-seven' })).toBeVisible()
-  expect(screen.queryByRole('button', { name: /^load more$/i })).not.toBeInTheDocument()
+  expect(
+    screen.queryByRole('button', { name: /^load more$/i })
+  ).not.toBeInTheDocument()
   await user.keyboard('{Escape}')
-  expect(screen.getByRole('combobox', { name: /^channel$/i })).toHaveValue('#7 channel-seven')
-  expect(screen.getByRole('combobox', { name: /^model$/i })).toHaveTextContent('gpt-4.1')
-  expect(screen.queryByRole('button', { name: /previous|next/i })).not.toBeInTheDocument()
+  expect(screen.getByRole('combobox', { name: /^channel$/i })).toHaveValue(
+    '#7 channel-seven'
+  )
+  expect(screen.getByRole('combobox', { name: /^model$/i })).toHaveTextContent(
+    'gpt-4.1'
+  )
+  expect(
+    screen.queryByRole('button', { name: /previous|next/i })
+  ).not.toBeInTheDocument()
 })
 
 it('keeps the selected models during refetch and fails closed when channel hydration removes its ID', async () => {
@@ -1090,7 +1140,9 @@ it('keeps the selected models during refetch and fails closed when channel hydra
   const user = userEvent.setup()
   renderPage()
   await user.click(screen.getByRole('combobox', { name: /^channel$/i }))
-  await user.click(await screen.findByRole('option', { name: '#7 channel-seven' }))
+  await user.click(
+    await screen.findByRole('option', { name: '#7 channel-seven' })
+  )
   await waitFor(() =>
     expect(screen.getByRole('button', { name: /start check/i })).toBeEnabled()
   )
@@ -1104,12 +1156,16 @@ it('keeps the selected models during refetch and fails closed when channel hydra
     void client.invalidateQueries({ queryKey: ['fingerprint-channels'] })
   })
   await waitFor(() => expect(completeOptions).toBeTypeOf('function'))
-  expect(screen.getByRole('combobox', { name: /^model$/i })).toHaveTextContent('gpt-4.1')
+  expect(screen.getByRole('combobox', { name: /^model$/i })).toHaveTextContent(
+    'gpt-4.1'
+  )
   await act(async () => {
     completeOptions({ ...channels, data: { ...channels.data, items: [] } })
   })
   expect(await screen.findByText('Unavailable')).toBeVisible()
-  expect(screen.getByRole('combobox', { name: /^channel$/i })).toHaveValue('#7 Unavailable')
+  expect(screen.getByRole('combobox', { name: /^channel$/i })).toHaveValue(
+    '#7 Unavailable'
+  )
   expect(screen.getByRole('combobox', { name: /^model$/i })).toBeDisabled()
   const start = screen.getByRole('button', { name: /start check/i })
   expect(start).toBeDisabled()
@@ -1301,9 +1357,12 @@ it.each(['account', 'session'] as const)(
       expect(screen.getByRole('button', { name: /start check/i })).toBeEnabled()
     )
     await user.click(screen.getByRole('button', { name: /start check/i }))
-    await waitFor(() => expect(startChannelFingerprint).toHaveBeenCalledTimes(1))
+    await waitFor(() =>
+      expect(startChannelFingerprint).toHaveBeenCalledTimes(1)
+    )
 
-    const startSignal = vi.mocked(startChannelFingerprint).mock.calls[0][2] as AbortSignal
+    const startSignal = vi.mocked(startChannelFingerprint).mock
+      .calls[0][2] as AbortSignal
     expect(startSignal).toBeInstanceOf(AbortSignal)
     expect(startSignal.aborted).toBe(false)
 
@@ -1537,7 +1596,9 @@ it('updates live probe states and preserves terminal scoring, failure evidence a
   const user = userEvent.setup()
   renderPage()
   await user.click(screen.getByRole('combobox', { name: /^channel$/i }))
-  await user.click(await screen.findByRole('option', { name: '#7 channel-seven' }))
+  await user.click(
+    await screen.findByRole('option', { name: '#7 channel-seven' })
+  )
   await waitFor(() =>
     expect(screen.getByRole('button', { name: /start check/i })).toBeEnabled()
   )
@@ -1596,7 +1657,9 @@ it('updates live probe states and preserves terminal scoring, failure evidence a
   expect(screen.getByText('Reference candidate')).toBeVisible()
   expect(screen.getByText('score 0.750 (uncalibrated)')).toBeVisible()
   expect(
-    screen.getByText('Received 1/3 valid samples. Three valid samples are required.')
+    screen.getByText(
+      'Received 1/3 valid samples. Three valid samples are required.'
+    )
   ).toBeVisible()
   expect(
     screen.queryByRole('button', { name: /^cancel$/i })
@@ -1672,7 +1735,9 @@ it('copies the actual preview prompt and keeps disclosure collapsed to four line
   const copy = vi.spyOn(navigator.clipboard, 'writeText').mockResolvedValue()
   renderPage()
   await user.click(screen.getByRole('combobox', { name: /^channel$/i }))
-  await user.click(await screen.findByRole('option', { name: '#7 channel-seven' }))
+  await user.click(
+    await screen.findByRole('option', { name: '#7 channel-seven' })
+  )
   const prompt = await screen.findByText('actual prompt one')
   const sample = screen.getByRole('region', { name: /^challenge 1$/i })
   expect(within(sample).getByText('Ready')).toBeVisible()
@@ -1732,17 +1797,21 @@ it('reuses the immutable submitted preview and full Key context after an ambiguo
   }
   startChannelFingerprint
     .mockRejectedValueOnce(new Error('response unavailable'))
-    .mockResolvedValueOnce(
-      runningJob({ state: 'completed' })
-    )
+    .mockResolvedValueOnce(runningJob({ state: 'completed' }))
   const user = userEvent.setup()
   renderPage()
   await user.click(screen.getByRole('combobox', { name: /^channel$/i }))
-  await user.click(await screen.findByRole('option', { name: '#7 channel-seven' }))
-  const keyControl = await screen.findByRole('combobox', { name: /^tested key$/i })
+  await user.click(
+    await screen.findByRole('option', { name: '#7 channel-seven' })
+  )
+  const keyControl = await screen.findByRole('combobox', {
+    name: /^tested key$/i,
+  })
   await waitFor(() => expect(keyControl).toBeEnabled())
   await user.click(keyControl)
-  await user.click(await screen.findByRole('option', { name: /1 · sk-…masked/ }))
+  await user.click(
+    await screen.findByRole('option', { name: /1 · sk-…masked/ })
+  )
   await waitFor(() =>
     expect(screen.getByRole('button', { name: /start check/i })).toBeEnabled()
   )
@@ -1841,7 +1910,9 @@ it('rejects an expired unstarted preview without regenerating it or dispatching 
   const user = userEvent.setup()
   renderPage()
   await user.click(screen.getByRole('combobox', { name: /^channel$/i }))
-  await user.click(await screen.findByRole('option', { name: '#7 channel-seven' }))
+  await user.click(
+    await screen.findByRole('option', { name: '#7 channel-seven' })
+  )
   await screen.findByText('actual prompt one')
   const previewCalls = previewChannelFingerprint.mock.calls.length
   await user.click(screen.getByRole('button', { name: /start check/i }))
@@ -1879,7 +1950,9 @@ it.each([
   const user = userEvent.setup()
   renderPage()
   await user.click(screen.getByRole('combobox', { name: /^channel$/i }))
-  await user.click(await screen.findByRole('option', { name: '#7 channel-seven' }))
+  await user.click(
+    await screen.findByRole('option', { name: '#7 channel-seven' })
+  )
   expect(
     await screen.findByText(
       'Fingerprint preview is unavailable. Change prompts and try again.'
@@ -1904,11 +1977,15 @@ it('discards a late preview when the model changes and starts only the current c
       completePreview = resolve
     })
   )
-  vi.mocked(startChannelFingerprint).mockResolvedValue(runningJob({ state: 'completed' }))
+  vi.mocked(startChannelFingerprint).mockResolvedValue(
+    runningJob({ state: 'completed' })
+  )
   const user = userEvent.setup()
   renderPage()
   await user.click(screen.getByRole('combobox', { name: /^channel$/i }))
-  await user.click(await screen.findByRole('option', { name: '#7 channel-seven' }))
+  await user.click(
+    await screen.findByRole('option', { name: '#7 channel-seven' })
+  )
   await waitFor(() => expect(completePreview).toBeTypeOf('function'))
   const signal = previewChannelFingerprint.mock.calls[0][2] as AbortSignal
   await user.click(screen.getByRole('combobox', { name: /^model$/i }))
@@ -1949,8 +2026,12 @@ it('shows a preview failure without paid work and retries only the preview', asy
   const user = userEvent.setup()
   renderPage()
   await user.click(screen.getByRole('combobox', { name: /^channel$/i }))
-  await user.click(await screen.findByRole('option', { name: '#7 channel-seven' }))
-  expect(await screen.findByText('preview temporarily unavailable')).toBeVisible()
+  await user.click(
+    await screen.findByRole('option', { name: '#7 channel-seven' })
+  )
+  expect(
+    await screen.findByText('preview temporarily unavailable')
+  ).toBeVisible()
   expect(screen.getByRole('button', { name: /start check/i })).toBeDisabled()
   expect(startChannelFingerprint).not.toHaveBeenCalled()
   await user.click(screen.getByRole('button', { name: /^retry$/i }))
@@ -2001,12 +2082,18 @@ it('pins an explicit masked Key by string ID, row revision and index while filte
       },
     ],
   })
-  vi.mocked(startChannelFingerprint).mockResolvedValue(runningJob({ state: 'completed' }))
+  vi.mocked(startChannelFingerprint).mockResolvedValue(
+    runningJob({ state: 'completed' })
+  )
   const user = userEvent.setup()
   renderPage()
   await user.click(screen.getByRole('combobox', { name: /^channel$/i }))
-  await user.click(await screen.findByRole('option', { name: '#7 channel-seven' }))
-  const keyControl = await screen.findByRole('combobox', { name: /^tested key$/i })
+  await user.click(
+    await screen.findByRole('option', { name: '#7 channel-seven' })
+  )
+  const keyControl = await screen.findByRole('combobox', {
+    name: /^tested key$/i,
+  })
   await waitFor(() => expect(keyControl).toBeEnabled())
   expect(keyControl).toHaveValue('Auto (by tested model)')
   expect(getFingerprintKeys).toHaveBeenCalledWith(7, 1, expect.any(AbortSignal))
@@ -2016,11 +2103,13 @@ it('pins an explicit masked Key by string ID, row revision and index while filte
   ).toEqual(['gpt-4.1-mini'])
   await user.click(screen.getByRole('option', { name: 'gpt-4.1-mini' }))
   await user.click(keyControl)
-  await user.click(await screen.findByRole('option', { name: /1 · sk-…masked/ }))
+  await user.click(
+    await screen.findByRole('option', { name: /1 · sk-…masked/ })
+  )
   await waitFor(() =>
-    expect(screen.getByRole('combobox', { name: /^model$/i })).toHaveTextContent(
-      'gpt-4.1-mini'
-    )
+    expect(
+      screen.getByRole('combobox', { name: /^model$/i })
+    ).toHaveTextContent('gpt-4.1-mini')
   )
   await user.click(screen.getByRole('combobox', { name: /^model$/i }))
   expect(
@@ -2059,7 +2148,9 @@ it('pins an explicit masked Key by string ID, row revision and index while filte
   await screen.findByText('detector-digest')
   await user.click(keyControl)
   await user.click(await screen.findByRole('option', { name: /2 · sk-…empty/ }))
-  expect(await screen.findByText('This channel declares no models')).toBeVisible()
+  expect(
+    await screen.findByText('This channel declares no models')
+  ).toBeVisible()
   expect(screen.getByRole('button', { name: /start check/i })).toBeDisabled()
   expect(screen.queryByText('detector-digest')).not.toBeInTheDocument()
   await user.click(keyControl)
@@ -2090,75 +2181,88 @@ it.each([
   { label: 'revision', replacement: { id: '41', rev: 5, index: 0 } },
   { label: 'position', replacement: { id: '41', rev: 4, index: 1 } },
   { label: 'allocation', replacement: { id: '42', rev: 4, index: 0 } },
-])('does not silently fall back when the selected Key changes $label', async ({ replacement }) => {
-  getChannelOptions.mockResolvedValue(channels)
-  getFingerprintChannel.mockResolvedValue({
-    ...fingerprintChannel,
-    is_multi_key: true,
-    auto_models: fingerprintChannel.models,
-  })
-  const key = {
-    id: '41',
-    rev: 4,
-    index: 0,
-    status: 1,
-    key_preview: 'sk-…masked',
-    scope_mode: 'all' as const,
-  }
-  getFingerprintKeys.mockResolvedValue({
-    page: 1,
-    total_pages: 1,
-    revision: 9,
-    keys: [key],
-  })
-  const user = userEvent.setup()
-  renderPage()
-  await user.click(screen.getByRole('combobox', { name: /^channel$/i }))
-  await user.click(await screen.findByRole('option', { name: '#7 channel-seven' }))
-  const keyControl = await screen.findByRole('combobox', { name: /^tested key$/i })
-  await waitFor(() => expect(keyControl).toBeEnabled())
-  await user.click(keyControl)
-  await user.click(await screen.findByRole('option', { name: /1 · sk-…masked/ }))
-  await waitFor(() =>
-    expect(screen.getByRole('button', { name: /start check/i })).toBeEnabled()
-  )
-  const previewCalls = previewChannelFingerprint.mock.calls.length
-  vi.mocked(startChannelFingerprint).mockResolvedValue(runningJob())
-  let completePoll!: (job: FingerprintJob) => void
-  getChannelFingerprint.mockReturnValueOnce(
-    new Promise<FingerprintJob>((resolve) => {
-      completePoll = resolve
+])(
+  'does not silently fall back when the selected Key changes $label',
+  async ({ replacement }) => {
+    getChannelOptions.mockResolvedValue(channels)
+    getFingerprintChannel.mockResolvedValue({
+      ...fingerprintChannel,
+      is_multi_key: true,
+      auto_models: fingerprintChannel.models,
     })
-  )
-  await user.click(screen.getByRole('button', { name: /start check/i }))
-  await screen.findByText('detector-digest')
-  await waitFor(() => expect(completePoll).toBeTypeOf('function'))
-  const signal = getChannelFingerprint.mock.calls[0][2] as AbortSignal
-  getFingerprintKeys.mockResolvedValue({
-    page: 1,
-    total_pages: 1,
-    revision: 10,
-    keys: [{ ...key, ...replacement }],
-  })
-  await act(async () => {
-    await client.invalidateQueries({ queryKey: ['fingerprint-keys'] })
-  })
-  expect(await screen.findByText('Channel key configuration changed, reload and retry')).toBeVisible()
-  expect(keyControl).toHaveValue('Unavailable')
-  expect(screen.getByRole('button', { name: /start check/i })).toBeDisabled()
-  expect(previewChannelFingerprint).toHaveBeenCalledTimes(previewCalls)
-  expect(startChannelFingerprint).toHaveBeenCalledTimes(1)
-  expect(signal.aborted).toBe(true)
-  expect(screen.queryByText('detector-digest')).not.toBeInTheDocument()
-  await act(async () => {
-    completePoll(
-      runningJob({ state: 'completed', detector_sha256: 'old-key-result' })
+    const key = {
+      id: '41',
+      rev: 4,
+      index: 0,
+      status: 1,
+      key_preview: 'sk-…masked',
+      scope_mode: 'all' as const,
+    }
+    getFingerprintKeys.mockResolvedValue({
+      page: 1,
+      total_pages: 1,
+      revision: 9,
+      keys: [key],
+    })
+    const user = userEvent.setup()
+    renderPage()
+    await user.click(screen.getByRole('combobox', { name: /^channel$/i }))
+    await user.click(
+      await screen.findByRole('option', { name: '#7 channel-seven' })
     )
-  })
-  expect(screen.queryByText('old-key-result')).not.toBeInTheDocument()
-  await user.click(screen.getByRole('button', { name: /start check/i }))
-  expect(startChannelFingerprint).toHaveBeenCalledTimes(1)
-})
+    const keyControl = await screen.findByRole('combobox', {
+      name: /^tested key$/i,
+    })
+    await waitFor(() => expect(keyControl).toBeEnabled())
+    await user.click(keyControl)
+    await user.click(
+      await screen.findByRole('option', { name: /1 · sk-…masked/ })
+    )
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: /start check/i })).toBeEnabled()
+    )
+    const previewCalls = previewChannelFingerprint.mock.calls.length
+    vi.mocked(startChannelFingerprint).mockResolvedValue(runningJob())
+    let completePoll!: (job: FingerprintJob) => void
+    getChannelFingerprint.mockReturnValueOnce(
+      new Promise<FingerprintJob>((resolve) => {
+        completePoll = resolve
+      })
+    )
+    await user.click(screen.getByRole('button', { name: /start check/i }))
+    await screen.findByText('detector-digest')
+    await waitFor(() => expect(completePoll).toBeTypeOf('function'))
+    const signal = getChannelFingerprint.mock.calls[0][2] as AbortSignal
+    getFingerprintKeys.mockResolvedValue({
+      page: 1,
+      total_pages: 1,
+      revision: 10,
+      keys: [{ ...key, ...replacement }],
+    })
+    await act(async () => {
+      await client.invalidateQueries({ queryKey: ['fingerprint-keys'] })
+    })
+    expect(
+      await screen.findByText(
+        'Channel key configuration changed, reload and retry'
+      )
+    ).toBeVisible()
+    expect(keyControl).toHaveValue('Unavailable')
+    expect(screen.getByRole('button', { name: /start check/i })).toBeDisabled()
+    expect(previewChannelFingerprint).toHaveBeenCalledTimes(previewCalls)
+    expect(startChannelFingerprint).toHaveBeenCalledTimes(1)
+    expect(signal.aborted).toBe(true)
+    expect(screen.queryByText('detector-digest')).not.toBeInTheDocument()
+    await act(async () => {
+      completePoll(
+        runningJob({ state: 'completed', detector_sha256: 'old-key-result' })
+      )
+    })
+    expect(screen.queryByText('old-key-result')).not.toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: /start check/i }))
+    expect(startChannelFingerprint).toHaveBeenCalledTimes(1)
+  }
+)
 
 it.each([
   { label: 'missing identity', identity: {} },
@@ -2180,7 +2284,9 @@ it.each([
   const user = userEvent.setup()
   renderPage()
   await user.click(screen.getByRole('combobox', { name: /^channel$/i }))
-  await user.click(await screen.findByRole('option', { name: '#7 channel-seven' }))
+  await user.click(
+    await screen.findByRole('option', { name: '#7 channel-seven' })
+  )
   const key = await screen.findByRole('combobox', { name: /^tested key$/i })
   await waitFor(() => expect(key).toBeEnabled())
   await user.click(key)
@@ -2206,29 +2312,45 @@ it('rejects mixed-revision Key pages and reloads a coherent masked snapshot', as
   const user = userEvent.setup()
   renderPage()
   await user.click(screen.getByRole('combobox', { name: /^channel$/i }))
-  await user.click(await screen.findByRole('option', { name: '#7 channel-seven' }))
+  await user.click(
+    await screen.findByRole('option', { name: '#7 channel-seven' })
+  )
   const loadMore = await screen.findByRole('button', { name: /^load more$/i })
   await waitFor(() => expect(loadMore).toBeEnabled())
   await user.click(loadMore)
-  expect(await screen.findByText('Channel key configuration changed, reload and retry')).toBeVisible()
-  expect(getFingerprintKeys).toHaveBeenLastCalledWith(7, 2, expect.any(AbortSignal))
+  expect(
+    await screen.findByText(
+      'Channel key configuration changed, reload and retry'
+    )
+  ).toBeVisible()
+  expect(getFingerprintKeys).toHaveBeenLastCalledWith(
+    7,
+    2,
+    expect.any(AbortSignal)
+  )
   expect(screen.getByRole('button', { name: /start check/i })).toBeDisabled()
   await user.click(screen.getByRole('button', { name: /^retry$/i }))
   await waitFor(() =>
     expect(screen.getByRole('button', { name: /start check/i })).toBeEnabled()
   )
-  expect(screen.queryByText('Channel key configuration changed, reload and retry')).not.toBeInTheDocument()
+  expect(
+    screen.queryByText('Channel key configuration changed, reload and retry')
+  ).not.toBeInTheDocument()
   expect(startChannelFingerprint).not.toHaveBeenCalled()
 })
 
 it('uses server-selected protocols without an endpoint chooser or endpoint override payload', async () => {
   getChannelOptions.mockResolvedValue(channels)
   getFingerprintChannel.mockResolvedValue({ ...fingerprintChannel, type: 14 })
-  vi.mocked(startChannelFingerprint).mockResolvedValue(runningJob({ state: 'completed' }))
+  vi.mocked(startChannelFingerprint).mockResolvedValue(
+    runningJob({ state: 'completed' })
+  )
   const user = userEvent.setup()
   renderPage()
   await user.click(screen.getByRole('combobox', { name: /^channel$/i }))
-  await user.click(await screen.findByRole('option', { name: '#7 channel-seven' }))
+  await user.click(
+    await screen.findByRole('option', { name: '#7 channel-seven' })
+  )
   await waitFor(() =>
     expect(screen.getByRole('button', { name: /start check/i })).toBeEnabled()
   )
@@ -2264,8 +2386,12 @@ it('fails closed when a multi-Key channel omits its authoritative automatic mode
   const user = userEvent.setup()
   renderPage()
   await user.click(screen.getByRole('combobox', { name: /^channel$/i }))
-  await user.click(await screen.findByRole('option', { name: '#7 channel-seven' }))
-  expect(await screen.findByText('This channel declares no models')).toBeVisible()
+  await user.click(
+    await screen.findByRole('option', { name: '#7 channel-seven' })
+  )
+  expect(
+    await screen.findByText('This channel declares no models')
+  ).toBeVisible()
   expect(screen.getByRole('button', { name: /start check/i })).toBeDisabled()
   expect(previewChannelFingerprint).not.toHaveBeenCalled()
 })
@@ -2341,7 +2467,9 @@ it('keeps long channel names readable and prevents obsolete search pages appendi
   ).not.toBeInTheDocument()
   await user.keyboard('{Escape}')
   expect(channel).toHaveValue(`#7 ${longName}`)
-  expect(screen.getByRole('combobox', { name: /^model$/i })).toHaveTextContent('gpt-4.1')
+  expect(screen.getByRole('combobox', { name: /^model$/i })).toHaveTextContent(
+    'gpt-4.1'
+  )
 })
 
 it.each(['metadata', 'keys'] as const)(
@@ -2365,7 +2493,9 @@ it.each(['metadata', 'keys'] as const)(
     const user = userEvent.setup()
     renderPage()
     await user.click(screen.getByRole('combobox', { name: /^channel$/i }))
-    await user.click(await screen.findByRole('option', { name: '#7 channel-seven' }))
+    await user.click(
+      await screen.findByRole('option', { name: '#7 channel-seven' })
+    )
     expect(
       await screen.findByText(
         failure === 'metadata'
@@ -2395,7 +2525,9 @@ it('aborts an old administrator preview and never shows it under the next identi
   const user = userEvent.setup()
   renderPage()
   await user.click(screen.getByRole('combobox', { name: /^channel$/i }))
-  await user.click(await screen.findByRole('option', { name: '#7 channel-seven' }))
+  await user.click(
+    await screen.findByRole('option', { name: '#7 channel-seven' })
+  )
   await waitFor(() => expect(completePreview).toBeTypeOf('function'))
   const signal = previewChannelFingerprint.mock.calls[0][2] as AbortSignal
   act(() => {
@@ -2413,9 +2545,10 @@ it('aborts an old administrator preview and never shows it under the next identi
 })
 
 it('projects sanitized metadata and masked Key pages without requesting credentials', async () => {
-  const actual = await vi.importActual<typeof import('../fingerprint-api')>(
-    '../fingerprint-api'
-  )
+  const actual =
+    await vi.importActual<typeof import('../fingerprint-api')>(
+      '../fingerprint-api'
+    )
   const { api } = await import('@/lib/api')
   const controller = new AbortController()
   const get = vi.spyOn(api, 'get').mockResolvedValueOnce({
@@ -2489,10 +2622,10 @@ it('projects sanitized metadata and masked Key pages without requesting credenti
       ],
     })
     expect(get).toHaveBeenCalledTimes(2)
-    expect(get).toHaveBeenLastCalledWith(
-      '/api/channel/7/fingerprint/options',
-      { params: { p: 1, page_size: 50 }, signal: controller.signal }
-    )
+    expect(get).toHaveBeenLastCalledWith('/api/channel/7/fingerprint/options', {
+      params: { p: 1, page_size: 50 },
+      signal: controller.signal,
+    })
     get.mockResolvedValueOnce({
       data: {
         success: true,
@@ -2511,9 +2644,10 @@ it('projects sanitized metadata and masked Key pages without requesting credenti
 })
 
 it('uses the opaque preview envelope for Start without client prompts or a scheduling-budget field', async () => {
-  const actual = await vi.importActual<typeof import('../fingerprint-api')>(
-    '../fingerprint-api'
-  )
+  const actual =
+    await vi.importActual<typeof import('../fingerprint-api')>(
+      '../fingerprint-api'
+    )
   const { api } = await import('@/lib/api')
   const controller = new AbortController()
   const selection: FingerprintContext = {
@@ -2603,7 +2737,9 @@ it('hides a running result and aborts its read when channel metadata removes the
   const user = userEvent.setup()
   renderPage()
   await user.click(screen.getByRole('combobox', { name: /^channel$/i }))
-  await user.click(await screen.findByRole('option', { name: '#7 channel-seven' }))
+  await user.click(
+    await screen.findByRole('option', { name: '#7 channel-seven' })
+  )
   await waitFor(() =>
     expect(screen.getByRole('button', { name: /start check/i })).toBeEnabled()
   )
@@ -2615,12 +2751,16 @@ it('hides a running result and aborts its read when channel metadata removes the
   await act(async () => {
     await client.invalidateQueries({ queryKey: ['fingerprint-channel'] })
   })
-  expect(await screen.findByText('This channel declares no models')).toBeVisible()
+  expect(
+    await screen.findByText('This channel declares no models')
+  ).toBeVisible()
   expect(signal.aborted).toBe(true)
   expect(screen.queryByText('detector-digest')).not.toBeInTheDocument()
   expect(screen.getByRole('button', { name: /start check/i })).toBeDisabled()
   await act(async () => {
-    completePoll(runningJob({ state: 'completed', detector_sha256: 'stale-poll' }))
+    completePoll(
+      runningJob({ state: 'completed', detector_sha256: 'stale-poll' })
+    )
   })
   expect(screen.queryByText('stale-poll')).not.toBeInTheDocument()
   expect(startChannelFingerprint).toHaveBeenCalledTimes(1)
@@ -2664,7 +2804,8 @@ it.each([
     expected: 'Localized timeout',
   },
   {
-    message: 'fingerprint request failed (HTTP 503) provider {{detail}} $t(secret)',
+    message:
+      'fingerprint request failed (HTTP 503) provider {{detail}} $t(secret)',
     key: 'fingerprint request failed (HTTP 503) provider {{detail}} $t(secret)',
     translation: 'Unknown provider text must not be translated',
     expected:
@@ -2710,12 +2851,17 @@ it.each([
     expect(getChannelFingerprint).not.toHaveBeenCalled()
     expect(retryChannelFingerprintProbe).not.toHaveBeenCalled()
     expect(screen.getByRole('button', { name: /start check/i })).toBeDisabled()
-    expect(screen.getByRole('button', { name: /change prompts/i })).toBeEnabled()
+    expect(
+      screen.getByRole('button', { name: /change prompts/i })
+    ).toBeEnabled()
   }
 )
 
 it.each([
-  { phase: 'preview', message: 'fingerprint preview is unavailable or expired' },
+  {
+    phase: 'preview',
+    message: 'fingerprint preview is unavailable or expired',
+  },
   { phase: 'start', message: 'fingerprint reference data is not available' },
   { phase: 'retry', message: 'fingerprint sample cannot be retried' },
   { phase: 'poll', message: 'fingerprint check was not found or has expired' },
@@ -2730,11 +2876,14 @@ it.each([
     getChannelFingerprint.mockReturnValue(new Promise(() => {}))
     const error = new Error(message)
     if (phase === 'preview') previewChannelFingerprint.mockRejectedValue(error)
-    if (phase === 'start') vi.mocked(startChannelFingerprint).mockRejectedValue(error)
+    if (phase === 'start')
+      vi.mocked(startChannelFingerprint).mockRejectedValue(error)
     if (phase === 'retry') retryChannelFingerprintProbe.mockRejectedValue(error)
     if (phase === 'poll') getChannelFingerprint.mockRejectedValue(error)
     if (phase === 'cancel') cancelChannelFingerprint.mockRejectedValue(error)
-    const toastError = vi.spyOn(toast, 'error').mockReturnValue('fingerprint-error')
+    const toastError = vi
+      .spyOn(toast, 'error')
+      .mockReturnValue('fingerprint-error')
     const instance = i18next.createInstance()
     await instance.init({
       lng: 'en',
@@ -2752,7 +2901,9 @@ it.each([
     )
     if (phase !== 'preview') {
       await waitFor(() =>
-        expect(screen.getByRole('button', { name: /start check/i })).toBeEnabled()
+        expect(
+          screen.getByRole('button', { name: /start check/i })
+        ).toBeEnabled()
       )
       await user.click(screen.getByRole('button', { name: /start check/i }))
     }

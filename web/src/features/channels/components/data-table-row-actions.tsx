@@ -420,7 +420,8 @@ export function DataTableRowActions({ row }: DataTableRowActionsProps) {
 
           {/* Managed plugin accounts keep their login workflow. Static single
               channels may create another independent allocation. */}
-          {((canOperate && (isMultiKey || supportsChannelUpstreamPool(channel.type))) ||
+          {((canOperate &&
+            (isMultiKey || supportsChannelUpstreamPool(channel.type))) ||
             (!isMultiKey && canAddAllocation)) && (
             <DropdownMenuItem onClick={handleManageKeys}>
               {isMultiKey || supportsChannelUpstreamPool(channel.type)

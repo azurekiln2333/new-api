@@ -2263,28 +2263,28 @@ func CopyChannel(c *gin.Context) {
 
 // MultiKeyManageRequest represents the request for multi-key management operations
 type MultiKeyManageRequest struct {
-	ChannelId             int      `json:"channel_id"`
-	Action                string   `json:"action"`              // "disable_key", "enable_key", "delete_key", "delete_disabled_keys", "get_key_status", "set_key_models", "set_key_user", "fetch_key_models", "sync_key_models"
-	KeyIndex              *int     `json:"key_index,omitempty"` // for disable_key, enable_key, delete_key, fetch_key_models, set_key_models and set_key_user actions
-	Models                []string `json:"models,omitempty"`    // for set_key_models: the models this key may serve, empty clears the limit
-	ModelMapping          *string  `json:"model_mapping,omitempty"`
-	UserId                *int     `json:"user_id,omitempty"`   // for set_key_user: the user this key is bound to, 0 unbinds
-	Apply                 bool     `json:"apply,omitempty"`     // for sync_key_models: persist the discovered models and key scopes instead of previewing them
-	Page                  int      `json:"page,omitempty"`      // for get_key_status pagination
-	PageSize              int      `json:"page_size,omitempty"` // for get_key_status pagination
-	Status                *int     `json:"status,omitempty"`    // for get_key_status filtering: 1=enabled, 2=manual_disabled, 3=auto_disabled, nil=all
-	KeyEntryID            string   `json:"key_entry_id,omitempty"`
-	ExpectedRev           *int64   `json:"expected_rev,omitempty"`
-	ExpectedRevision      *int64   `json:"expected_revision,omitempty"`
-	KeyEntryIDs           []string `json:"key_entry_ids,omitempty"`
-	ScopeMode             *string  `json:"scope_mode,omitempty"`
-	UpstreamProtocol      *string  `json:"upstream_protocol,omitempty"`
-	ExpectedConfigVersion *int64   `json:"expected_config_version,omitempty"`
-	Enabled               *bool    `json:"enabled,omitempty"`
-	LimitQuota            *int64   `json:"limit_quota,omitempty"`
-	OperationID           string   `json:"operation_id,omitempty"`
-	PreviewToken          string   `json:"preview_token,omitempty"`
-	AddModels             bool     `json:"add_models,omitempty"`
+	ChannelId             int                      `json:"channel_id"`
+	Action                string                   `json:"action"`              // "disable_key", "enable_key", "delete_key", "delete_disabled_keys", "get_key_status", "set_key_models", "set_key_user", "fetch_key_models", "sync_key_models"
+	KeyIndex              *int                     `json:"key_index,omitempty"` // for disable_key, enable_key, delete_key, fetch_key_models, set_key_models and set_key_user actions
+	Models                []string                 `json:"models,omitempty"`    // for set_key_models: the models this key may serve, empty clears the limit
+	ModelMapping          *string                  `json:"model_mapping,omitempty"`
+	UserId                *int                     `json:"user_id,omitempty"`   // for set_key_user: the user this key is bound to, 0 unbinds
+	Apply                 bool                     `json:"apply,omitempty"`     // for sync_key_models: persist the discovered models and key scopes instead of previewing them
+	Page                  int                      `json:"page,omitempty"`      // for get_key_status pagination
+	PageSize              int                      `json:"page_size,omitempty"` // for get_key_status pagination
+	Status                *int                     `json:"status,omitempty"`    // for get_key_status filtering: 1=enabled, 2=manual_disabled, 3=auto_disabled, nil=all
+	KeyEntryID            string                   `json:"key_entry_id,omitempty"`
+	ExpectedRev           *int64                   `json:"expected_rev,omitempty"`
+	ExpectedRevision      *int64                   `json:"expected_revision,omitempty"`
+	KeyEntryIDs           []string                 `json:"key_entry_ids,omitempty"`
+	ScopeMode             *string                  `json:"scope_mode,omitempty"`
+	UpstreamProtocol      *string                  `json:"upstream_protocol,omitempty"`
+	ExpectedConfigVersion *int64                   `json:"expected_config_version,omitempty"`
+	Enabled               *bool                    `json:"enabled,omitempty"`
+	LimitQuota            *int64                   `json:"limit_quota,omitempty"`
+	OperationID           string                   `json:"operation_id,omitempty"`
+	PreviewToken          string                   `json:"preview_token,omitempty"`
+	AddModels             bool                     `json:"add_models,omitempty"`
 	ModelSelections       []MultiKeyModelSelection `json:"model_selections,omitempty"`
 }
 
@@ -2370,20 +2370,20 @@ type MultiKeyStatusResponse struct {
 }
 
 type KeyStatus struct {
-	Id           string                   `json:"id"`
-	Rev          int64                    `json:"rev"`
-	ScopeMode    string                   `json:"scope_mode"`
+	Id               string                   `json:"id"`
+	Rev              int64                    `json:"rev"`
+	ScopeMode        string                   `json:"scope_mode"`
 	UpstreamProtocol string                   `json:"upstream_protocol"`
 	ModelMapping     string                   `json:"model_mapping"`
-	Quota        *model.ChannelBudgetView `json:"quota,omitempty"`
-	Index        int                      `json:"index"`
-	Status       int                      `json:"status"` // 1: enabled, 2: disabled
-	DisabledTime int64                    `json:"disabled_time,omitempty"`
-	Reason       string                   `json:"reason,omitempty"`
-	KeyPreview   string                   `json:"key_preview"`        // masked key for identification; never the full key
-	Models       []string                 `json:"models,omitempty"`   // models this key may serve; empty means every channel model
-	UserId       int                      `json:"user_id,omitempty"`  // user this key is bound to; 0 means a public key
-	Username     string                   `json:"username,omitempty"` // display name of the bound user
+	Quota            *model.ChannelBudgetView `json:"quota,omitempty"`
+	Index            int                      `json:"index"`
+	Status           int                      `json:"status"` // 1: enabled, 2: disabled
+	DisabledTime     int64                    `json:"disabled_time,omitempty"`
+	Reason           string                   `json:"reason,omitempty"`
+	KeyPreview       string                   `json:"key_preview"`        // masked key for identification; never the full key
+	Models           []string                 `json:"models,omitempty"`   // models this key may serve; empty means every channel model
+	UserId           int                      `json:"user_id,omitempty"`  // user this key is bound to; 0 means a public key
+	Username         string                   `json:"username,omitempty"` // display name of the bound user
 }
 
 // maskKeyPreview renders just enough of a key to tell it apart from the other
@@ -2573,17 +2573,17 @@ func ManageMultiKeys(c *gin.Context) {
 				scopeMode = "allowlist"
 			}
 			allKeyStatusList = append(allKeyStatusList, KeyStatus{
-				Id:           strconv.FormatInt(channel.ChannelKeyEntryID(i), 10),
-				Rev:          channel.KeyEntryRevisions[i],
-				ScopeMode:    scopeMode,
+				Id:               strconv.FormatInt(channel.ChannelKeyEntryID(i), 10),
+				Rev:              channel.KeyEntryRevisions[i],
+				ScopeMode:        scopeMode,
 				UpstreamProtocol: channel.KeyUpstreamProtocol(i),
 				ModelMapping:     channel.ChannelInfo.MultiKeyModelMappings[i],
-				Index:        i,
-				Status:       status,
-				DisabledTime: disabledTime,
-				Reason:       reason,
-				Models:       channel.ChannelInfo.MultiKeyModels[i],
-				UserId:       channel.ChannelInfo.MultiKeyUsers[i],
+				Index:            i,
+				Status:           status,
+				DisabledTime:     disabledTime,
+				Reason:           reason,
+				Models:           channel.ChannelInfo.MultiKeyModels[i],
+				UserId:           channel.ChannelInfo.MultiKeyUsers[i],
 			})
 		}
 

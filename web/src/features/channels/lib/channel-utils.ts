@@ -209,17 +209,21 @@ export function supportsChannelDiagnosticEndpoint(
     if (
       ![1, 3, 6, 20, 47].includes(type) ||
       new Set(declared).size !== declared.length ||
-      declared.some((value) => !['chat', 'messages', 'responses'].includes(value)) ||
+      declared.some(
+        (value) => !['chat', 'messages', 'responses'].includes(value)
+      ) ||
       (type !== 1 && declared.includes('messages')) ||
       settings.pass_through_body_enabled
-    ) return false
+    )
+      return false
   }
   if (protocol === 'inherit') {
     if (!declared?.length) return true
     if (endpoint === 'openai-response') {
       return declared.includes('responses') || declared.includes('messages')
     }
-    if (endpoint === 'openai-response-compact') return declared.includes('responses')
+    if (endpoint === 'openai-response-compact')
+      return declared.includes('responses')
     if (endpoint === 'gemini') return declared.includes('chat')
     return true
   }
@@ -258,7 +262,9 @@ export function isValidChannelHttpUrl(
     }
     const url = new URL(trimmed)
     // URL normalizes an empty userinfo delimiter away, so inspect authority too.
-    const authority = trimmed.slice(trimmed.indexOf('://') + 3).split(/[/?#]/)[0]
+    const authority = trimmed
+      .slice(trimmed.indexOf('://') + 3)
+      .split(/[/?#]/)[0]
     return (
       Boolean(authority) &&
       Boolean(url.hostname) &&
@@ -274,11 +280,17 @@ export function isValidChannelHttpUrl(
 
 /** Homepage -> first pool URL -> legacy URL -> provider default, HTTP(S) only. */
 export function resolveChannelAddressUrl(
-  channelOrUrl: Pick<Channel, 'type' | 'setting' | 'base_url'> | string | null | undefined,
+  channelOrUrl:
+    | Pick<Channel, 'type' | 'setting' | 'base_url'>
+    | string
+    | null
+    | undefined,
   providerDefault?: string
 ): string | null {
   if (typeof channelOrUrl === 'string') {
-    return isValidChannelHttpUrl(channelOrUrl, true) ? channelOrUrl.trim() : null
+    return isValidChannelHttpUrl(channelOrUrl, true)
+      ? channelOrUrl.trim()
+      : null
   }
   if (!channelOrUrl) return null
   const settings = parseChannelSettings(channelOrUrl.setting)
@@ -292,7 +304,10 @@ export function resolveChannelAddressUrl(
     providerDefault,
   ]
   for (const candidate of candidates) {
-    if (typeof candidate === 'string' && isValidChannelHttpUrl(candidate, true)) {
+    if (
+      typeof candidate === 'string' &&
+      isValidChannelHttpUrl(candidate, true)
+    ) {
       return candidate.trim()
     }
   }
@@ -421,7 +436,9 @@ export function parseChannelSettings(
   }
   try {
     const parsed: unknown = JSON.parse(settingStr)
-    return typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed)
+    return typeof parsed === 'object' &&
+      parsed !== null &&
+      !Array.isArray(parsed)
       ? (parsed as ChannelSettings)
       : {}
   } catch {

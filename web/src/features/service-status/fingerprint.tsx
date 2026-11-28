@@ -34,8 +34,6 @@ import { StatusBadge, type StatusVariant } from '@/components/status-badge'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
-import { Label } from '@/components/ui/label'
-import { Progress } from '@/components/ui/progress'
 import {
   Combobox,
   ComboboxCollection,
@@ -47,6 +45,8 @@ import {
   ComboboxList,
   useComboboxAnchor,
 } from '@/components/ui/combobox'
+import { Label } from '@/components/ui/label'
+import { Progress } from '@/components/ui/progress'
 import { getChannelOptions } from '@/features/channels/api'
 import type { ChannelOption, KeyStatus } from '@/features/channels/types'
 import { useDebounce } from '@/hooks/use-debounce'
@@ -235,7 +235,9 @@ function FingerprintSampleCard(props: {
     const timer = window.setInterval(() => setNow(Date.now()), 1000)
     return () => window.clearInterval(timer)
   }, [isRunning, startedAt])
-  const elapsed = startedAt ? Math.max(0, Math.floor((now - startedAt) / 1000)) : 0
+  const elapsed = startedAt
+    ? Math.max(0, Math.floor((now - startedAt) / 1000))
+    : 0
   const prompt = probe?.prompt ?? props.previewProbe?.prompt
   let stateLabel = t('Not run')
   if (props.previewProbe) stateLabel = t('Ready')
@@ -260,7 +262,9 @@ function FingerprintSampleCard(props: {
           </CardTitle>
           <StatusBadge
             label={stateLabel}
-            variant={probe ? (STATE_TONES[probe.state] ?? 'neutral') : 'neutral'}
+            variant={
+              probe ? (STATE_TONES[probe.state] ?? 'neutral') : 'neutral'
+            }
             copyable={false}
           />
         </div>
@@ -326,7 +330,7 @@ function FingerprintSampleCard(props: {
               )}
             </p>
           )}
-          <p className='bg-muted/30 min-h-40 max-h-80 overflow-y-auto rounded-lg p-3 text-sm leading-6 [overflow-wrap:anywhere] whitespace-pre-wrap'>
+          <p className='bg-muted/30 max-h-80 min-h-40 overflow-y-auto rounded-lg p-3 text-sm leading-6 [overflow-wrap:anywhere] whitespace-pre-wrap'>
             {probe?.output || '-'}
           </p>
           {probe?.output_truncated && (
@@ -339,7 +343,9 @@ function FingerprintSampleCard(props: {
             aria-live='polite'
           >
             {t('Parsed numbers: {{count}}', {
-              replace: { count: formatNumber(probe?.parsed_count ?? 0, locale) },
+              replace: {
+                count: formatNumber(probe?.parsed_count ?? 0, locale),
+              },
             })}
           </span>
           {probe?.error && (
@@ -543,7 +549,8 @@ function FingerprintConsole({ identity }: { identity: string }) {
           key.index === selectedTestKey.index
       )
     : undefined
-  const keyUnavailable = selectedTestKey !== null && (!isMultiKey || !selectedKey)
+  const keyUnavailable =
+    selectedTestKey !== null && (!isMultiKey || !selectedKey)
   const selectedKeyValue = selectedTestKey
     ? `${selectedTestKey.id}:${selectedTestKey.rev}:${selectedTestKey.index}`
     : 'auto'
