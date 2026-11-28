@@ -983,8 +983,9 @@ test('editing an inherited mapping hint preserves the unsaved Key scope and uses
   }
   const post = vi.spyOn(api, 'post').mockImplementation(async (_url, body) => {
     const request = body as { action: string; model_mapping?: string }
-    if (request.action === 'get_key_status')
+    if (request.action === 'get_key_status') {
       return keyStatusResponse([allocation])
+    }
     if (request.action === 'set_key_model_mapping') {
       allocation = {
         ...allocation,

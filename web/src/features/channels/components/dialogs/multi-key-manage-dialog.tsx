@@ -742,8 +742,9 @@ export function MultiKeyManageDialog({
       !canEditSensitive ||
       !remarkValid ||
       remarkWrite.current
-    )
+    ) {
       return
+    }
     const target = remarkEditor
     if (!target.keyStatus.id || !target.keyStatus.rev) return
     const session = editorSession.current

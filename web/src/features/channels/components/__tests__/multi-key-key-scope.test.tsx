@@ -879,7 +879,9 @@ test.each([
     )
     await user.click(screen.getByRole('button', { name: 'Set Models' }))
     const editor = screen.getByRole('dialog', { name: 'Allowed Models' })
-    const input = within(editor).getByRole('combobox', { name: 'Select models' })
+    const input = within(editor).getByRole('combobox', {
+      name: 'Select models',
+    })
     const chip = within(editor)
       .getByRole('button', { name: 'model-a' })
       .closest<HTMLElement>('[data-slot="combobox-chip"]')
@@ -887,12 +889,10 @@ test.each([
 
     await user.click(within(chip).getByRole('button', { name: 'model-a' }))
 
-    await waitFor(() =>
-      expect(copy).toHaveBeenCalledExactlyOnceWith('model-a')
+    await waitFor(() => expect(copy).toHaveBeenCalledExactlyOnceWith('model-a'))
+    expect(editor.querySelectorAll('[data-slot="combobox-chip"]')).toHaveLength(
+      1
     )
-    expect(
-      editor.querySelectorAll('[data-slot="combobox-chip"]')
-    ).toHaveLength(1)
     expect(input).toHaveAttribute('aria-expanded', 'false')
     expect(
       within(editor).getByRole('switch', { name: 'All models' })
