@@ -2268,6 +2268,7 @@ type MultiKeyManageRequest struct {
 	KeyIndex              *int                     `json:"key_index,omitempty"` // for disable_key, enable_key, delete_key, fetch_key_models, set_key_models and set_key_user actions
 	Models                []string                 `json:"models,omitempty"`    // for set_key_models: the models this key may serve, empty clears the limit
 	ModelMapping          *string                  `json:"model_mapping,omitempty"`
+	Remark                *string                  `json:"remark,omitempty"`
 	UserId                *int                     `json:"user_id,omitempty"`   // for set_key_user: the user this key is bound to, 0 unbinds
 	Apply                 bool                     `json:"apply,omitempty"`     // for sync_key_models: persist the discovered models and key scopes instead of previewing them
 	Page                  int                      `json:"page,omitempty"`      // for get_key_status pagination
@@ -2320,6 +2321,7 @@ func newSingleKeyChannel(channel *model.Channel, key string, sourceIndex ...int)
 	singleKeyChannel.ChannelInfo.MultiKeyModels = nil
 	singleKeyChannel.ChannelInfo.MultiKeyUsers = nil
 	singleKeyChannel.ChannelInfo.MultiKeyScopeModes = nil
+	singleKeyChannel.KeyEntryRemarks = nil
 	if len(sourceIndex) > 0 {
 		index := sourceIndex[0]
 		keys := channel.GetKeys()
@@ -2327,6 +2329,8 @@ func newSingleKeyChannel(channel *model.Channel, key string, sourceIndex ...int)
 			singleKeyChannel.KeyEntryIDs = []int64{channel.KeyEntryIDs[index]}
 			singleKeyChannel.KeyEntryRevisions = []int64{channel.KeyEntryRevisions[index]}
 			singleKeyChannel.KeyEntryIDStrings = singleKeyChannel.ChannelKeyEntryIDsAsStrings()
+			entryID := channel.KeyEntryIDs[index]
+			singleKeyChannel.KeyEntryRemarks = map[int64]string{entryID: channel.KeyEntryRemarks[entryID]}
 			if mapping := channel.ChannelInfo.MultiKeyModelMappings[index]; mapping != "" {
 				singleKeyChannel.ChannelInfo.MultiKeyModelMappings = map[int]string{0: mapping}
 			} else {
@@ -2375,6 +2379,7 @@ type KeyStatus struct {
 	ScopeMode        string                   `json:"scope_mode"`
 	UpstreamProtocol string                   `json:"upstream_protocol"`
 	ModelMapping     string                   `json:"model_mapping"`
+	Remark           string                   `json:"remark"`
 	Quota            *model.ChannelBudgetView `json:"quota,omitempty"`
 	Index            int                      `json:"index"`
 	Status           int                      `json:"status"` // 1: enabled, 2: disabled
@@ -2578,6 +2583,7 @@ func ManageMultiKeys(c *gin.Context) {
 				ScopeMode:        scopeMode,
 				UpstreamProtocol: channel.KeyUpstreamProtocol(i),
 				ModelMapping:     channel.ChannelInfo.MultiKeyModelMappings[i],
+				Remark:           channel.KeyEntryRemarks[channel.ChannelKeyEntryID(i)],
 				Index:            i,
 				Status:           status,
 				DisabledTime:     disabledTime,
@@ -3099,7 +3105,7 @@ func multiKeyActionRequiresSensitiveWrite(action string) bool {
 	// the channel, so they need the same permission as deleting a key. Applying
 	// an upstream model sync changes the channel model list the same way.
 	switch action {
-	case "delete_key", "delete_disabled_keys", "set_key_models", "set_key_model_mapping", "set_key_protocol", "set_key_user", "sync_key_models", "set_key_quota", "reset_key_quota", "deduplicate_keys", "reorder_keys":
+	case "delete_key", "delete_disabled_keys", "set_key_models", "set_key_model_mapping", "set_key_remark", "set_key_protocol", "set_key_user", "sync_key_models", "set_key_quota", "reset_key_quota", "deduplicate_keys", "reorder_keys":
 		return true
 	default:
 		return false

@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
@@ -91,6 +92,7 @@ type ChannelKeyEntry struct {
 	UpstreamProtocol string `json:"upstream_protocol" gorm:"type:varchar(16);not null;default:'inherit'"`
 	Models           string `json:"-" gorm:"type:text;not null"`
 	ModelMapping     string `json:"-" gorm:"type:text"`
+	Remark           string `json:"remark" gorm:"type:text"`
 	Status           int    `json:"status" gorm:"not null;default:1"`
 	DisabledReason   string `json:"disabled_reason,omitempty" gorm:"type:text"`
 	DisabledTime     int64  `json:"disabled_time,omitempty" gorm:"not null;default:0"`
@@ -111,6 +113,16 @@ var (
 	ErrChannelKeyEntryRevisionStale = errors.New("channel key allocation revision is stale")
 	ErrChannelAllocationsInactive   = errors.New("channel allocation budgets are not activated")
 )
+
+// SetRemark uses the channel memo's 255-character limit without trimming away
+// intentional whitespace. NUL is not portable to PostgreSQL text columns.
+func (entry *ChannelKeyEntry) SetRemark(remark string) error {
+	if !utf8.ValidString(remark) || utf8.RuneCountInString(remark) > 255 || strings.ContainsRune(remark, '\x00') {
+		return common.NewMessage("Invalid parameters")
+	}
+	entry.Remark = remark
+	return nil
+}
 
 func (entry *ChannelKeyEntry) KeyModels() []string {
 	var result []string
@@ -276,6 +288,7 @@ func ChannelKeyEntryByID(channelID int, id int64) (*ChannelKeyEntry, error) {
 // applyKeyEntryProjection never changes a revision or writes the database.
 func (channel *Channel) applyKeyEntryProjection(entries []ChannelKeyEntry) error {
 	keys := make([]string, 0, len(entries))
+	channel.KeyEntryRemarks = make(map[int64]string, len(entries))
 	info := &channel.ChannelInfo
 	info.MultiKeyModels = nil
 	info.MultiKeyModelMappings = nil
@@ -287,6 +300,9 @@ func (channel *Channel) applyKeyEntryProjection(entries []ChannelKeyEntry) error
 	info.MultiKeyDisabledTime = nil
 	for i := range entries {
 		entry := &entries[i]
+		if entry.Id > 0 {
+			channel.KeyEntryRemarks[entry.Id] = entry.Remark
+		}
 		protocol, err := dto.NormalizeChannelUpstreamProtocol(entry.UpstreamProtocol)
 		if err != nil {
 			return err
@@ -454,6 +470,9 @@ func persistKeyEntries(tx *gorm.DB, channel *Channel, entries, retired []Channel
 			return err
 		}
 		entry.ModelMapping = normalizedMapping
+		if err := entry.SetRemark(entry.Remark); err != nil {
+			return err
+		}
 		entry.CredentialRef = credentialRefFor(entry.Key)
 		if entry.CredentialRef != "" {
 			if managed[entry.CredentialRef] {
@@ -471,7 +490,7 @@ func persistKeyEntries(tx *gorm.DB, channel *Channel, entries, retired []Channel
 				return err
 			}
 		} else {
-			if err := tx.Model(&ChannelKeyEntry{}).Where("id = ? AND channel_id = ? AND retired_at = 0", entry.Id, channel.Id).Select("position", "key", "credential_ref", "bound_user_id", "scope_mode", "upstream_protocol", "models", "model_mapping", "status", "disabled_reason", "disabled_time", "config_revision", "updated_time").Updates(entry).Error; err != nil {
+			if err := tx.Model(&ChannelKeyEntry{}).Where("id = ? AND channel_id = ? AND retired_at = 0", entry.Id, channel.Id).Select("position", "key", "credential_ref", "bound_user_id", "scope_mode", "upstream_protocol", "models", "model_mapping", "remark", "status", "disabled_reason", "disabled_time", "config_revision", "updated_time").Updates(entry).Error; err != nil {
 				return err
 			}
 		}

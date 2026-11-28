@@ -80,6 +80,9 @@ type Channel struct {
 	KeyEntryIDs       []int64  `json:"-" gorm:"-"`
 	KeyEntryRevisions []int64  `json:"-" gorm:"-"`
 	KeyEntryIDStrings []string `json:"key_entry_ids,omitempty" gorm:"-"`
+	// KeyEntryRemarks is a read-only, ID-keyed management snapshot, never a
+	// positional configuration input or part of the public channel response.
+	KeyEntryRemarks map[int64]string `json:"-" gorm:"-"`
 	// BalanceDetail is the last balance query in channel responses; see
 	// GetBalanceDetail.
 	BalanceDetail *ChannelBalanceDetail `json:"balance_detail,omitempty" gorm:"-"`

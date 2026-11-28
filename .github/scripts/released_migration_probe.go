@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
@@ -363,6 +364,22 @@ func seedReleasedAllocations() {
 					fail("seed allocation inheritance: %v", err)
 				}
 			}
+		case "remark":
+			// A current/future released schema can already store remarks. Keep
+			// SQL NULL, explicit empty and a 255-rune Unicode value distinct.
+			for i, entry := range entries {
+				var value any = ""
+				if i == 0 {
+					value = nil
+				} else if i == 1 {
+					value = allocationUnicodeRemark()
+				}
+				result := model.DB.Table("channel_key_entries").Where("id = ? AND channel_id = ?", entry.Id, channel.Id).
+					Updates(map[string]any{"remark": value})
+				if result.Error != nil {
+					fail("seed allocation remark: %v", result.Error)
+				}
+			}
 		case "upstream_protocol":
 			assertSeededUpstreamProtocolValues(channel.Id)
 		}
@@ -667,6 +684,133 @@ func allocationLongMapping() string {
 	return `{"alias":"Key-Upstream","` + strings.Repeat("s", 200) + `":"` + strings.Repeat("T", 200) + `"}`
 }
 
+func allocationUnicodeRemark() string {
+	// Exactly 255 Unicode characters, including a supplementary-plane rune
+	// and intentional surrounding spaces. The UTF-8 payload exceeds 255 bytes.
+	return " 备注: " + strings.Repeat("密钥🌟", 83) + " "
+}
+
+func assertAndExerciseAllocationRemarks(manifest allocationMigrationManifest) {
+	var released migrationTableSnapshot
+	for _, table := range manifest.Released {
+		if table.Table == "channel_key_entries" {
+			released = table
+			break
+		}
+	}
+	if released.Table == "" {
+		fail("released migration manifest has no channel_key_entries snapshot for remarks")
+	}
+	unicodeRemark := allocationUnicodeRemark()
+	if utf8.RuneCountInString(unicodeRemark) != 255 || len(unicodeRemark) <= 255 {
+		fail("allocation remark fixture must exercise 255 Unicode characters beyond 255 bytes")
+	}
+	before := readMigrationTable("channel_key_entries")
+	if !slices.Contains(before.Columns, "remark") {
+		fail("current startup did not add channel_key_entries.remark")
+	}
+	// Copy every cell, then change only the two deliberately seeded remark
+	// cells. Unlike a generic column exception, this still checks all other
+	// remarks and every ID, revision, mapping, protocol and history column.
+	expected := before
+	expected.Rows = make([]map[string]*string, len(before.Rows))
+	seedNewColumn := manifest.Stage == "seeded" && !slices.Contains(released.Columns, "remark")
+	updates := 0
+	for i, row := range before.Rows {
+		expected.Rows[i] = maps.Clone(row)
+		if row["channel_id"] == nil || *row["channel_id"] != strconv.Itoa(manifest.ChannelID) {
+			continue
+		}
+		if !seedNewColumn {
+			continue
+		}
+		if row["remark"] != nil {
+			fail("new remark column must preserve legacy allocation %v as SQL NULL", row["id"])
+		}
+		if row["retired_at"] == nil || *row["retired_at"] != "0" || row["position"] == nil {
+			continue
+		}
+		var value string
+		switch *row["position"] {
+		case "1":
+			value = unicodeRemark
+		case "2":
+			value = ""
+		default:
+			continue // The first allocation retains its actual legacy SQL NULL.
+		}
+		if row["id"] == nil {
+			fail("allocation remark fixture has no stable ID")
+		}
+		result := model.DB.Table("channel_key_entries").Where("id = ? AND channel_id = ?", *row["id"], manifest.ChannelID).
+			Updates(map[string]any{"remark": value})
+		if result.Error != nil || result.RowsAffected != 1 {
+			fail("write representative allocation remark: rows=%d error=%v", result.RowsAffected, result.Error)
+		}
+		expected.Rows[i]["remark"] = &value
+		updates++
+	}
+	if seedNewColumn && updates != 2 {
+		fail("expected exactly two representative remark writes, got %d", updates)
+	}
+	current := readMigrationTable("channel_key_entries")
+	assertMigrationTable(expected, current, 0)
+	byID := make(map[string]*string)
+	var nulls, empty, unicode int
+	for _, row := range current.Rows {
+		if row["channel_id"] == nil || *row["channel_id"] != strconv.Itoa(manifest.ChannelID) {
+			continue
+		}
+		if row["id"] == nil {
+			fail("allocation remark fixture lost its stable ID")
+		}
+		remark := row["remark"]
+		byID[*row["id"]] = remark
+		switch {
+		case remark == nil:
+			nulls++
+		case *remark == "":
+			empty++
+		case *remark == unicodeRemark:
+			unicode++
+		default:
+			fail("allocation %s remark changed", *row["id"])
+		}
+	}
+	if len(byID) != 4 || nulls == 0 || empty == 0 || unicode != 1 {
+		fail("remark fixture lost NULL/empty/Unicode coverage: rows=%d null=%d empty=%d unicode=%d", len(byID), nulls, empty, unicode)
+	}
+	// Current JSON must expose legacy SQL NULL as the empty public string.
+	// These symbols already exist in the released source; never name .Remark.
+	var entries []model.ChannelKeyEntry
+	if err := model.DB.Where("channel_id = ?", manifest.ChannelID).Find(&entries).Error; err != nil || len(entries) != len(byID) {
+		fail("read allocation remark projection: count=%d error=%v", len(entries), err)
+	}
+	for _, entry := range entries {
+		raw, found := byID[strconv.FormatInt(entry.Id, 10)]
+		if !found {
+			fail("allocation remark projection changed stable ID %d", entry.Id)
+		}
+		want := ""
+		if raw != nil {
+			want = *raw
+		}
+		encoded, err := common.Marshal(entry)
+		if err != nil {
+			fail("encode allocation remark projection: %v", err)
+		}
+		var projection map[string]any
+		if err := common.Unmarshal(encoded, &projection); err != nil {
+			fail("decode allocation remark projection: %v", err)
+		}
+		got, present := projection["remark"].(string)
+		if !present || got != want {
+			fail("allocation %d remark JSON must retain the exact public string", entry.Id)
+		}
+	}
+	fmt.Printf("verified allocation remarks: nullable_TEXT=true unicode_characters=%d unicode_bytes=%d representative_updates=%d\n", utf8.RuneCountInString(unicodeRemark), len(unicodeRemark), updates)
+}
+
 func assertSeededUpstreamProtocolValues(channelID int) {
 	columns, err := model.DB.Migrator().ColumnTypes("channel_key_entries")
 	if err != nil {
@@ -881,19 +1025,22 @@ func verifyAllocationMigration() {
 	if err != nil {
 		fail("inspect current allocation mapping: %v", err)
 	}
-	found := false
+	found := make(map[string]bool, 2)
 	for _, column := range columns {
-		if column.Name() != "model_mapping" {
+		name := column.Name()
+		if name != "model_mapping" && name != "remark" {
 			continue
 		}
-		found = true
+		found[name] = true
 		nullable, known := column.Nullable()
 		if !known || !nullable || !strings.EqualFold(column.DatabaseTypeName(), "text") {
-			fail("allocation model_mapping must be nullable TEXT; type=%s nullable=%t known=%t", column.DatabaseTypeName(), nullable, known)
+			fail("allocation %s must be nullable TEXT; type=%s nullable=%t known=%t", name, column.DatabaseTypeName(), nullable, known)
 		}
 	}
-	if !found {
-		fail("current startup did not add allocation model_mapping")
+	for _, name := range []string{"model_mapping", "remark"} {
+		if !found[name] {
+			fail("current startup did not add allocation %s", name)
+		}
 	}
 	assertAllocationMappings(manifest, mappingID != 0)
 	if manifest.Stage == "seeded" {
@@ -901,6 +1048,7 @@ func verifyAllocationMigration() {
 		// protocol values. The next startup must verify the saved first-current
 		// snapshot without modifying those values.
 		assertAndExerciseUpstreamProtocols(manifest)
+		assertAndExerciseAllocationRemarks(manifest)
 		beforeMapping := readMigrationTable("channel_key_entries")
 		// Table maps update exactly one column and cannot accidentally rewrite
 		// a current struct's default fields, protocol, revision or timestamps.
@@ -920,6 +1068,7 @@ func verifyAllocationMigration() {
 		}
 		manifest.Stage = "first_verified"
 	} else {
+		assertAndExerciseAllocationRemarks(manifest) // No writes after first-current verification.
 		for _, first := range manifest.AfterFirst {
 			current := readMigrationTable(first.Table)
 			if first.Table == "channel_key_entries" {

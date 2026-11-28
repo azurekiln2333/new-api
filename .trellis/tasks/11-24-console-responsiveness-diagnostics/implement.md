@@ -308,3 +308,8 @@ formatters, installs, database probes, Git/index/commit/push or locale writes ra
 No exact database version/result, deployed feature or runtime compatibility is
 claimed. Root owns independent review, integration, hosted validation and release.
 
+
+### 2026-11-29 explicit worker session rollover rule
+- User instruction: reopen each Pi conversation at 100 model turns; do not keep sending to a capped session or rely on compact as the rollover policy.
+- Before rollover, preserve exact worktree, owned paths, saved/frozen changes, remaining work, integration contracts and validation blockers. Stop the old writer; start a new conversation in the same existing Pi pane, restore gpt-6.1-sol, verify the new session, and dispatch only that bounded ownership.
+- Root observed session_turn_limit_exceeded in w5D:p4, p6 and pK and initiated /new. Other ongoing writers keep their exclusive paths until frozen or explicitly stopped. Source review is not executable validation; all executable checks remain GitHub Actions only.
