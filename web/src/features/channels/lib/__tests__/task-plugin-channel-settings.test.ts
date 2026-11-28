@@ -22,6 +22,7 @@ import { CHANNEL_TYPE_TASK_PLUGIN } from '../../constants'
 import { channelSchema } from '../../types'
 import {
   CHANNEL_FORM_DEFAULT_VALUES,
+  buildSettingJSON,
   channelFormSchema,
   transformChannelToFormDefaults,
   transformFormDataToCreatePayload,
@@ -96,7 +97,7 @@ describe('plugin channel settings', () => {
     }
   )
 
-  test('an older form preserves only the saved case override and malformed raw settings remain editable', () => {
+  test('an older form preserves only the saved case override and malformed legacy settings use the defensive serializer', () => {
     const saved = transformFormDataToUpdatePayload(
       pluginForm({
         model_id_case_insensitive: undefined,
@@ -111,9 +112,15 @@ describe('plugin channel settings', () => {
     expect(JSON.parse(saved.setting ?? '{}')).not.toHaveProperty(
       'arbitrary_legacy_member'
     )
-    expect(() =>
-      transformFormDataToUpdatePayload(pluginForm({ setting: '{broken' }), 7)
-    ).not.toThrow()
+
+    const validForm = pluginForm({ model_id_case_insensitive: 'enabled' })
+    const rebuilt = JSON.parse(
+      buildSettingJSON({ ...validForm, setting: '{broken' })
+    ) as Record<string, unknown>
+    expect(rebuilt.model_id_case_insensitive).toBe(true)
+    expect(rebuilt).not.toHaveProperty('arbitrary_legacy_member')
+
+    expect(() => pluginForm({ setting: '{broken' })).toThrow()
   })
 
   test('saves the plugin settings the administrator set next to other settings', () => {

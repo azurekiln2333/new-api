@@ -2125,6 +2125,13 @@ func insertTaskPluginRouteTask(t *testing.T, task *model.Task) {
 
 func TestPrepareTaskPluginEndpointFiltersEachSharedCandidate(t *testing.T) {
 	setupTaskPluginRouteDB(t)
+	previousCache := common.MemoryCacheEnabled
+	common.MemoryCacheEnabled = false
+	t.Cleanup(func() { common.MemoryCacheEnabled = previousCache })
+	require.NoError(t, model.DB.Create(&model.Channel{
+		Type: constant.ChannelTypeOpenAI, Status: common.ChannelStatusEnabled,
+		Key: "route-catalog-key", Group: "default", Models: "decode-shared-model",
+	}).Error)
 	for _, tc := range []struct {
 		name, alpha, beta string
 		wantKeys          []string
@@ -2146,7 +2153,11 @@ func TestPrepareTaskPluginEndpointFiltersEachSharedCandidate(t *testing.T) {
 			}
 			var gotKeys []string
 			router := gin.New()
-			router.POST("/v1/responses", PinTaskPluginEndpoint(), PrepareTaskPluginEndpoint(), func(c *gin.Context) {
+			router.POST("/v1/responses", func(c *gin.Context) {
+				c.Set("id", 7)
+				c.Set("group", "default")
+				c.Next()
+			}, PinTaskPluginEndpoint(), PrepareTaskPluginEndpoint(), func(c *gin.Context) {
 				pinned := c.MustGet(jsplugin.ContextKeyPinnedEndpoint).(jsplugin.PinnedEndpoint)
 				for _, candidate := range pinned.Candidates {
 					gotKeys = append(gotKeys, candidate.Plugin.Meta.Key)
@@ -2154,7 +2165,16 @@ func TestPrepareTaskPluginEndpointFiltersEachSharedCandidate(t *testing.T) {
 				assert.Equal(t, tc.wantKeys[0], pinned.Plugin.Meta.Key)
 				assert.Equal(t, tc.wantKeys[0], c.GetString("task_plugin_key"))
 				assert.Same(t, pinned.Plugin, c.MustGet(jsplugin.ContextKeyPinnedPlugin).(jsplugin.PinnedPlugin).Plugin)
-				assert.Equal(t, tc.wantKeys, service.GetChannelConstraints(c).Filters[0].TaskPluginKeys)
+				constraints := service.GetChannelConstraints(c)
+				var identityFilter *dto.ChannelFilter
+				for i := range constraints.Filters {
+					if constraints.Filters[i].Kind == dto.FilterTaskPluginIdentity {
+						identityFilter = &constraints.Filters[i]
+						break
+					}
+				}
+				require.NotNil(t, identityFilter)
+				assert.Equal(t, tc.wantKeys, identityFilter.TaskPluginKeys)
 				c.Status(http.StatusNoContent)
 			})
 			request := httptest.NewRequest(http.MethodPost, "/v1/responses", strings.NewReader(`{"model":"decode-shared-model","resolution":"1080p"}`))
@@ -2518,8 +2538,8 @@ return {model: ctx.model, requestBody: request};`
 							{name: "mapping target is never case folded", mapping: `{"deepseek-r1":"DEEPSEEK-R1"}`, wantStatus: http.StatusForbidden},
 							{name: "upstream token grant does not authorize the alias", tokenModel: upstreamModel, pin: true, wantStatus: http.StatusForbidden},
 							{name: "pin cannot borrow a differently cased group grant", groupModel: upstreamModel, pin: true, wantStatus: http.StatusBadRequest},
-											{name: "pin retains an exact mapped upstream Key grant", keyModel: upstreamModel, pin: true},
-							{name: "pin rejects a differently cased nonmatching Key grant", keyModel: "DEEPSEEK-R1", pin: true, wantStatus: http.StatusServiceUnavailable},
+							{name: "pin retains an exact mapped upstream Key grant", keyModel: upstreamModel, pin: true},
+							{name: "pin rejects a differently cased nonmatching Key grant", keyModel: "DEEPSEEK-R1", pin: true, wantStatus: http.StatusBadRequest},
 						} {
 							t.Run(tc.name, func(t *testing.T) {
 								for _, table := range []any{&model.ChannelKeyEntry{}, &model.Ability{}, &model.Channel{}, &model.Task{}} {
@@ -2642,6 +2662,7 @@ func sharedTaskPluginRouteRouter(t *testing.T, plugins ...*jsplugin.LoadedPlugin
 		router.Handle(group.Method, group.GinPath, func(c *gin.Context) {
 			c.Set(jsplugin.ContextKeyPinnedRoute, jsplugin.PinnedRoute{Generation: generation, Plugin: group.Bindings[0].Plugin, Route: group.Bindings[0].Route, Candidates: group.Bindings})
 			c.Set("id", 7)
+			common.SetContextKey(c, constant.ContextKeyUsingGroup, "default")
 			c.Next()
 		}, PrepareTaskPluginRoute(), func(c *gin.Context) {
 			pinned := c.MustGet(jsplugin.ContextKeyPinnedRoute).(jsplugin.PinnedRoute)
@@ -2669,6 +2690,14 @@ func performSharedRouteRequest(router http.Handler, method, path, body string) *
 // the first acceptor's model stay candidates for distribution, and /{key}
 // keeps one plugin.
 func TestPrepareTaskPluginRouteDecodesEverySharedSubmitCandidate(t *testing.T) {
+	setupTaskPluginRouteDB(t)
+	previousCache := common.MemoryCacheEnabled
+	common.MemoryCacheEnabled = false
+	t.Cleanup(func() { common.MemoryCacheEnabled = previousCache })
+	require.NoError(t, model.DB.Create(&model.Channel{
+		Type: constant.ChannelTypeOpenAI, Status: common.ChannelStatusEnabled,
+		Key: "route-catalog-key", Group: "default", Models: "probe-model,alpha-only",
+	}).Error)
 	alpha := compileTaskRoutePlugin(t, sharedRouteTestPluginSource("share-alpha", `["probe-model", "alpha-only"]`,
 		`[{method: "POST", path: "/probe/v1/jobs/:kind", type: "submit", decode: "createJob", render: "jobStatus"}]`, ""))
 	beta := compileTaskRoutePlugin(t, sharedRouteTestPluginSource("share-beta", `["probe-model"]`,
