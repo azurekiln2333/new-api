@@ -706,8 +706,9 @@ it.each(['filter', 'scope', 'account', 'role'] as const)(
     })
     get.mockImplementation(async (url) => {
       const request = new URL(String(url), 'http://localhost')
-      if (request.searchParams.get('include_rates') === 'true')
+      if (request.searchParams.get('include_rates') === 'true') {
         return pendingOld
+      }
       return { data: { success: true, data: { quota: 10, rpm: 1, tpm: 10 } } }
     })
     let refresh: Promise<void> | undefined
@@ -745,13 +746,11 @@ it.each(['filter', 'scope', 'account', 'role'] as const)(
           },
         })
       } else {
-        useAuthStore
-          .getState()
-          .auth.setUser({
-            id: change === 'account' ? 18 : 17,
-            username: 'current',
-            role: change === 'role' ? ROLE.USER : ROLE.ADMIN,
-          })
+        useAuthStore.getState().auth.setUser({
+          id: change === 'account' ? 18 : 17,
+          username: 'current',
+          role: change === 'role' ? ROLE.USER : ROLE.ADMIN,
+        })
       }
     })
     await waitFor(() => expect(oldSignal?.aborted).toBe(true))
