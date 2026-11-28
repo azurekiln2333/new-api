@@ -57,7 +57,9 @@ test('a disabled mapping hint cannot be triggered by pointer or keyboard', async
   const onHintClick = vi.fn()
   render(
     <MultiSelect
-      options={[{ value: 'alias', label: 'alias', hint: 'Redirects to upstream' }]}
+      options={[
+        { value: 'alias', label: 'alias', hint: 'Redirects to upstream' },
+      ]}
       selected={['alias']}
       onChange={() => undefined}
       onHintClick={onHintClick}
@@ -116,4 +118,3 @@ test('mapping hint is keyboard accessible without replacing chip copy or removal
   await user.click(removeButton)
   expect(onChange).toHaveBeenCalledWith([])
 })
-

@@ -403,7 +403,7 @@ export function MultiSelect(props: MultiSelectProps) {
                               }
                             }}
                             onPointerDown={(event) => event.stopPropagation()}
-                            className='text-muted-foreground hover:text-foreground inline-flex shrink-0 cursor-pointer items-center rounded-sm focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none'
+                            className='text-muted-foreground hover:text-foreground focus-visible:ring-ring inline-flex shrink-0 cursor-pointer items-center rounded-sm focus-visible:ring-2 focus-visible:outline-none'
                           >
                             <ArrowRightLeft
                               className='size-3'
