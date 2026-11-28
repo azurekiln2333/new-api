@@ -31,15 +31,14 @@ import { I18nextProvider } from 'react-i18next'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 
 import { api } from '@/lib/api'
+import type { StatisticsCoverage } from '@/lib/statistics-coverage-types'
 
 import {
   ChannelRowActionsLayoutContext,
   type ChannelRowActionsLayout,
 } from '../../components/channel-row-actions-context'
-import {
-  ChannelUsageContext,
-  ChannelUsedTokens,
-} from '../../components/channel-usage-context'
+import { ChannelUsedTokens } from '../../components/channel-usage-context'
+import { ChannelUsageContext } from '../../components/channel-usage-context-value'
 import { channelsQueryKeys } from '../../lib/channel-actions'
 import type { ChannelUsageSummary } from '../../types'
 import { useChannelUsageSummaries } from '../use-channel-usage'
@@ -83,9 +82,19 @@ afterEach(() => {
 })
 
 test('summaries hook keys usage by channel id and requests duplicate ids once', async () => {
+  const coverage = {
+    complete: false,
+    coverage: 'partial' as const,
+    historical_coverage: 'partial' as const,
+    live_coverage: 'complete' as const,
+    legacy_baseline_included: false,
+    start_timestamp: 0,
+    end_timestamp: 0,
+  }
   const get = vi.spyOn(api, 'get').mockResolvedValue({
     data: {
       success: true,
+      coverage,
       data: {
         items: [
           usage({ channel_id: 3, total_tokens: 30 }),
@@ -102,6 +111,7 @@ test('summaries hook keys usage by channel id and requests duplicate ids once', 
   await waitFor(() => expect(result.current.usageByChannel[3]).toBeDefined())
   expect(result.current.usageByChannel[3].total_tokens).toBe(30)
   expect(result.current.usageByChannel[5].total_tokens).toBe(50)
+  expect(result.current.coverage).toEqual(coverage)
   expect(get).toHaveBeenCalledOnce()
   expect(get).toHaveBeenCalledWith(
     '/api/channel/usage',
@@ -166,11 +176,12 @@ test('summaries hook requests the new id set when the page changes', async () =>
 function renderUsedTokens(
   map: Record<number, ChannelUsageSummary>,
   tooltipOpen = false,
-  layout: ChannelRowActionsLayout = 'table'
+  layout: ChannelRowActionsLayout = 'table',
+  coverage?: StatisticsCoverage
 ) {
   render(
     <I18nextProvider i18n={i18n}>
-      <ChannelUsageContext.Provider value={map}>
+      <ChannelUsageContext.Provider value={{ usageByChannel: map, coverage }}>
         <ChannelRowActionsLayoutContext.Provider value={layout}>
           <ChannelUsedTokens channelId={1} tooltipOpen={tooltipOpen} />
         </ChannelRowActionsLayoutContext.Provider>
@@ -237,11 +248,7 @@ test('used tokens keeps the exact total and abbreviation visible in table layout
 })
 
 test('used tokens updates the card abbreviation when the interface language changes', async () => {
-  renderUsedTokens(
-    { 1: usage({ total_tokens: 318_574_217 }) },
-    false,
-    'card'
-  )
+  renderUsedTokens({ 1: usage({ total_tokens: 318_574_217 }) }, false, 'card')
   expect(screen.getByText('318.6M')).toBeVisible()
 
   await act(async () => {
@@ -257,6 +264,20 @@ test('used tokens updates the card abbreviation when the interface language chan
 
 test('used tokens shows a dash when the channel has no usage entry', () => {
   renderUsedTokens({})
+
+  expect(screen.getByText('—')).toBeVisible()
+})
+
+test('used tokens shows a dash when missing usage is verified complete', () => {
+  renderUsedTokens({}, false, 'table', {
+    complete: true,
+    coverage: 'complete',
+    historical_coverage: 'complete',
+    live_coverage: 'complete',
+    legacy_baseline_included: true,
+    start_timestamp: 1,
+    end_timestamp: 2,
+  })
 
   expect(screen.getByText('-')).toBeVisible()
 })

@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"reflect"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -17,6 +18,7 @@ import (
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/dto"
 	"github.com/QuantumNous/new-api/i18n"
+	"github.com/QuantumNous/new-api/internal/testutil"
 	"github.com/QuantumNous/new-api/model"
 	pluginruntime "github.com/QuantumNous/new-api/pkg/jsplugin"
 	"github.com/QuantumNous/new-api/relay"
@@ -290,6 +292,7 @@ func TestExecuteTaskSubmissionHonorsRouteRetainResult(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			events := make([]string, 0, 3)
 			database, _ := openTaskDialectDatabase(t, &model.Task{}, &model.User{}, &model.Channel{})
+			testutil.MigrateUsageStatisticsForTestDatabase(t, database)
 			previousDB := model.DB
 			model.DB = database
 			t.Cleanup(func() { model.DB = previousDB })
@@ -487,8 +490,11 @@ func setupTaskSubmissionDatabase(t *testing.T, migrate bool, events *[]string) *
 		models = append(models, &model.Task{})
 	}
 	database, _ := openTaskDialectDatabase(t, models...)
-	require.NoError(t, database.Callback().Create().Before("gorm:create").Register("test:task-submit-order", func(*gorm.DB) {
-		*events = append(*events, "insert")
+	testutil.MigrateUsageStatisticsForTestDatabase(t, database)
+	require.NoError(t, database.Callback().Create().Before("gorm:create").Register("test:task-submit-order", func(tx *gorm.DB) {
+		if tx.Statement.Schema != nil && tx.Statement.Schema.ModelType == reflect.TypeFor[model.Task]() && tx.Statement.Table == tx.Statement.Schema.Table {
+			*events = append(*events, "insert")
+		}
 	}))
 	model.DB = database
 	t.Cleanup(func() { model.DB = previousDB })
@@ -519,7 +525,8 @@ func taskSubmissionRelayInfo(billing relaycommon.BillingSettler) *relaycommon.Re
 // Uses the real submit adaptor, expression evaluator, BillingSession, task row
 // and consume log. Set TEST_TASK_DB_DIALECT plus TEST_MYSQL_DSN or
 // TEST_POSTGRES_DSN to exercise the same contract on an external test database.
-// Unique table prefixes keep the fixture isolated from all existing tables.
+// Business tables use unique prefixes; fixed-name usage tables are reset in
+// the disposable test database before use and at cleanup.
 // openTaskDialectDatabase opens the engine selected by TEST_TASK_DB_DIALECT
 // (default SQLite in memory; MySQL and PostgreSQL through TEST_MYSQL_DSN and
 // TEST_POSTGRES_DSN) with a unique table prefix, migrates the given models and
@@ -548,6 +555,13 @@ func openTaskDialectDatabase(t *testing.T, models ...any) (*gorm.DB, common.Data
 	require.NoError(t, err)
 	sqlDB.SetMaxOpenConns(1)
 	t.Cleanup(func() { _ = sqlDB.Close() })
+	// Usage models have explicit TableName values, so a prefix cannot isolate
+	// rows or lineage markers left by an earlier fixture on a shared test DSN.
+	usageModels := []any{&model.UsageEvent{}, &model.UsageHour{}, &model.UsageChannel{}, &model.UsageChannelModel{},
+		&model.UsageStatisticsLineage{}, &model.UsageStatisticsCoverage{}, &model.UsageEventBackfill{},
+		&model.UsageEventBackfillTuple{}, &model.UsageStatisticsTransition{}, &model.UsageLegacyAcknowledgement{}, &model.UsageLegacyHour{}}
+	t.Cleanup(func() { require.NoError(t, db.Migrator().DropTable(usageModels...)) })
+	require.NoError(t, db.Migrator().DropTable(usageModels...))
 	// The runtime checks durable budget activation even when local budgets are
 	// off. Give every isolated fixture its own empty options table; keep the
 	// deliberately missing task table in insertion-failure tests unchanged.
@@ -567,6 +581,7 @@ func openTaskDialectDatabase(t *testing.T, models ...any) (*gorm.DB, common.Data
 
 func TestImmediateTaskSettlementDatabase(t *testing.T) {
 	db, dialect := openTaskDialectDatabase(t, &model.User{}, &model.Channel{}, &model.Task{}, &model.Log{})
+	testutil.MigrateUsageStatisticsForTestDatabase(t, db)
 	oldDB, oldLogDB := model.DB, model.LOG_DB
 	oldMain, oldLog := common.MainDatabaseType(), common.LogDatabaseType()
 	oldRedis, oldMemory, oldBatch, oldConsume, oldExport := common.RedisEnabled, common.MemoryCacheEnabled, common.BatchUpdateEnabled, common.LogConsumeEnabled, common.DataExportEnabled
@@ -813,9 +828,12 @@ type ledgerSubmissionFixture struct {
 
 func newLedgerSubmissionFixture(t *testing.T, withReservation bool, extraModels ...any) *ledgerSubmissionFixture {
 	t.Helper()
-	tables := []any{&model.User{}, &model.Token{}, &model.Channel{}, &model.Task{}, &model.Log{},
+	tables := []any{&model.User{}, &model.Token{}, &model.Channel{}, &model.Task{}, &model.Log{}, &model.QuotaData{},
 		&model.ChannelKeyEntry{}, &model.ChannelBudgetAccount{}, &model.ChannelBudgetReservation{},
-		&model.ChannelBudgetReservationItem{}, &model.ChannelBudgetOperation{}}
+		&model.ChannelBudgetReservationItem{}, &model.ChannelBudgetOperation{},
+		&model.UsageEvent{}, &model.UsageHour{}, &model.UsageChannel{}, &model.UsageChannelModel{},
+		&model.UsageStatisticsLineage{}, &model.UsageStatisticsCoverage{}, &model.UsageEventBackfill{},
+		&model.UsageEventBackfillTuple{}, &model.UsageStatisticsTransition{}, &model.UsageLegacyAcknowledgement{}, &model.UsageLegacyHour{}}
 	db, dialect := openTaskDialectDatabase(t, append(tables, extraModels...)...)
 	oldDB, oldLogDB := model.DB, model.LOG_DB
 	oldMain, oldLog := common.MainDatabaseType(), common.LogDatabaseType()

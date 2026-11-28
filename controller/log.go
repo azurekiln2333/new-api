@@ -270,8 +270,48 @@ func GetLogByKey(c *gin.Context) {
 	})
 }
 
+// logRateSeriesRequested requires an explicit finite interval only when the
+// caller opts into historical rates. Do not let permissive legacy timestamp
+// parsing or the self-range default turn an invalid interval into lifetime bins.
+func logRateSeriesRequested(c *gin.Context) (bool, error) {
+	query, err := url.ParseQuery(c.Request.URL.RawQuery)
+	if err != nil {
+		return false, common.NewMessage("Invalid parameters")
+	}
+	values, present := query["include_rates"]
+	if !present {
+		return false, nil
+	}
+	if len(values) != 1 || (values[0] != "true" && values[0] != "false") {
+		return false, common.NewMessage("Invalid parameters")
+	}
+	if values[0] == "false" {
+		return false, nil
+	}
+	var bounds [2]int64
+	for i, name := range []string{"start_timestamp", "end_timestamp"} {
+		values := query[name]
+		if len(values) != 1 {
+			return false, common.NewMessage("Invalid parameters")
+		}
+		bounds[i], err = strconv.ParseInt(values[0], 10, 64)
+		if err != nil || bounds[i] <= 0 {
+			return false, common.NewMessage("Invalid parameters")
+		}
+	}
+	if bounds[1] < bounds[0] {
+		return false, common.NewMessage("Invalid parameters")
+	}
+	return true, nil
+}
+
 func GetLogsStat(c *gin.Context) {
 	filter, err := logFilterFromQuery(c, true)
+	if err != nil {
+		common.ApiErrorStatus(c, http.StatusBadRequest, err)
+		return
+	}
+	includeRates, err := logRateSeriesRequested(c)
 	if err != nil {
 		common.ApiErrorStatus(c, http.StatusBadRequest, err)
 		return
@@ -281,10 +321,24 @@ func GetLogsStat(c *gin.Context) {
 		common.ApiError(c, err)
 		return
 	}
+	data := logStatResponse(stat)
+	if includeRates {
+		series, err := model.ReadUsageEventRates(c.Request.Context(), filter)
+		if err != nil {
+			common.ApiError(c, err)
+			return
+		}
+		data["rates"], data["bucket_seconds"] = series.Rates, series.BucketSeconds
+	}
+	coverage, ok := usageStatisticsCoverage(c, model.UsageStatisticsFacts, filter.StartTimestamp, filter.EndTimestamp)
+	if !ok {
+		return
+	}
 	c.JSON(http.StatusOK, gin.H{
-		"success": true,
-		"message": "",
-		"data":    logStatResponse(stat),
+		"success":  true,
+		"message":  "",
+		"data":     data,
+		"coverage": coverage,
 	})
 	return
 }
@@ -293,6 +347,11 @@ func GetLogsSelfStat(c *gin.Context) {
 	filter, err := logFilterFromQuery(c, false)
 	if err != nil {
 		common.ApiError(c, err)
+		return
+	}
+	includeRates, err := logRateSeriesRequested(c)
+	if err != nil {
+		common.ApiErrorStatus(c, http.StatusBadRequest, err)
 		return
 	}
 	filter.UserId = c.GetInt("id")
@@ -308,10 +367,24 @@ func GetLogsSelfStat(c *gin.Context) {
 		common.ApiError(c, err)
 		return
 	}
+	data := logStatResponse(stat)
+	if includeRates {
+		series, err := model.ReadUsageEventRates(c.Request.Context(), filter)
+		if err != nil {
+			common.ApiError(c, err)
+			return
+		}
+		data["rates"], data["bucket_seconds"] = series.Rates, series.BucketSeconds
+	}
+	coverage, ok := usageStatisticsCoverage(c, model.UsageStatisticsFacts, filter.StartTimestamp, filter.EndTimestamp)
+	if !ok {
+		return
+	}
 	c.JSON(200, gin.H{
-		"success": true,
-		"message": "",
-		"data":    logStatResponse(stat),
+		"success":  true,
+		"message":  "",
+		"data":     data,
+		"coverage": coverage,
 	})
 	return
 }

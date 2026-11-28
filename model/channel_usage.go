@@ -1,13 +1,13 @@
 package model
 
 import (
+	"cmp"
+	"context"
 	"slices"
 	"strings"
-
-	"github.com/QuantumNous/new-api/common"
 )
 
-// ChannelUsage is the consume-log usage of one channel.
+// ChannelUsage is the durable gross consume usage of one channel.
 type ChannelUsage struct {
 	ChannelId        int   `json:"channel_id"`
 	RequestCount     int64 `json:"request_count"`
@@ -36,42 +36,54 @@ type ChannelUsageDetail struct {
 	Models []ChannelModelUsage `json:"models"`
 }
 
-// GetChannelUsages sums the consume logs of the given channels with one
-// grouped query. Channels without consume logs are absent from the result.
+// GetChannelUsages combines lifetime projections with their ready pending tail.
 func GetChannelUsages(channelIds []int) ([]ChannelUsage, error) {
 	usages := make([]ChannelUsage, 0, len(channelIds))
 	if len(channelIds) == 0 {
 		return usages, nil
 	}
-	err := LOG_DB.Table("logs").
-		Select("channel_id, COUNT(*) AS request_count, COALESCE(SUM(prompt_tokens), 0) AS prompt_tokens, COALESCE(SUM(completion_tokens), 0) AS completion_tokens, COALESCE(SUM(quota), 0) AS quota").
-		Where("logs.type = ? AND logs.channel_id IN ?", LogTypeConsume, channelIds).
-		Group("channel_id").
-		Order("channel_id").
-		Scan(&usages).Error
+	installed, err := UsageReadLineageInstalled(context.Background())
 	if err != nil {
-		common.SysError(common.LogText("failed to query channel usage: %s", err.Error()))
-		return nil, common.NewMessage("Failed to query statistics")
+		return nil, err
 	}
-	for i := range usages {
-		usages[i].TotalTokens = usages[i].PromptTokens + usages[i].CompletionTokens
+	if !installed {
+		return nil, ErrUsageStatisticsNotReady
 	}
+	rows, err := readUsageChannels(context.Background(), channelIds, false)
+	if err != nil {
+		return nil, err
+	}
+	byChannel := make(map[int]*ChannelUsage, len(channelIds))
+	for _, row := range rows {
+		usage := byChannel[row.ChannelID]
+		if usage == nil {
+			usage = &ChannelUsage{ChannelId: row.ChannelID}
+			byChannel[row.ChannelID] = usage
+		}
+		if err := addUsageChannelRow(usage, row); err != nil {
+			return nil, err
+		}
+	}
+	for _, usage := range byChannel {
+		usages = append(usages, *usage)
+	}
+	slices.SortFunc(usages, func(a, b ChannelUsage) int { return cmp.Compare(a.ChannelId, b.ChannelId) })
 	return usages, nil
 }
 
 // GetChannelUsageDetail returns the usage of one channel by model. The models
-// are the configured models plus every model seen in the channel's consume
-// logs, busiest first.
+// are the configured models plus historical durable models, busiest first.
 func GetChannelUsageDetail(channelId int, configuredModels []string) (*ChannelUsageDetail, error) {
-	var rows []ChannelModelUsage
-	err := LOG_DB.Table("logs").
-		Select("model_name, COUNT(*) AS request_count, COALESCE(SUM(prompt_tokens), 0) AS prompt_tokens, COALESCE(SUM(completion_tokens), 0) AS completion_tokens, COALESCE(SUM(quota), 0) AS quota, COALESCE(MAX(created_at), 0) AS last_used_at").
-		Where("logs.type = ? AND logs.channel_id = ?", LogTypeConsume, channelId).
-		Group("model_name").
-		Scan(&rows).Error
+	installed, err := UsageReadLineageInstalled(context.Background())
 	if err != nil {
-		common.SysError(common.LogText("failed to query channel model usage: %s", err.Error()))
-		return nil, common.NewMessage("Failed to query statistics")
+		return nil, err
+	}
+	if !installed {
+		return nil, ErrUsageStatisticsNotReady
+	}
+	rows, err := readUsageChannels(context.Background(), []int{channelId}, true)
+	if err != nil {
+		return nil, err
 	}
 
 	var enabledModels []string
@@ -80,16 +92,26 @@ func GetChannelUsageDetail(channelId int, configuredModels []string) (*ChannelUs
 		Distinct("model").
 		Pluck("model", &enabledModels).Error
 	if err != nil {
-		common.SysError(common.LogText("failed to query channel abilities: %s", err.Error()))
-		return nil, common.NewMessage("Failed to query statistics")
+		return nil, err
 	}
 
 	byModel := make(map[string]*ChannelModelUsage, len(rows)+len(configuredModels))
-	for i := range rows {
-		if rows[i].ModelName == "" {
+	for _, row := range rows {
+		if row.ModelName == "" {
 			continue
 		}
-		byModel[rows[i].ModelName] = &rows[i]
+		usage := byModel[row.ModelName]
+		if usage == nil {
+			usage = &ChannelModelUsage{ModelName: row.ModelName}
+			byModel[row.ModelName] = usage
+		}
+		total := ChannelUsage{RequestCount: usage.RequestCount, PromptTokens: usage.PromptTokens, CompletionTokens: usage.CompletionTokens, Quota: usage.Quota}
+		if err := addUsageChannelRow(&total, row); err != nil {
+			return nil, err
+		}
+		usage.RequestCount, usage.PromptTokens, usage.CompletionTokens = total.RequestCount, total.PromptTokens, total.CompletionTokens
+		usage.Quota, usage.TotalTokens = total.Quota, total.TotalTokens
+		usage.LastUsedAt = max(usage.LastUsedAt, row.LastUsedAt)
 	}
 	for _, name := range configuredModels {
 		name = strings.TrimSpace(name)
@@ -104,15 +126,14 @@ func GetChannelUsageDetail(channelId int, configuredModels []string) (*ChannelUs
 		Models:       make([]ChannelModelUsage, 0, len(byModel)),
 	}
 	for _, usage := range byModel {
-		usage.TotalTokens = usage.PromptTokens + usage.CompletionTokens
 		usage.Enabled = slices.Contains(enabledModels, usage.ModelName)
-		detail.RequestCount += usage.RequestCount
-		detail.PromptTokens += usage.PromptTokens
-		detail.CompletionTokens += usage.CompletionTokens
-		detail.Quota += usage.Quota
+		if err := addUsageChannelRow(&detail.ChannelUsage, usageChannelReadRow{
+			ConsumeCount: usage.RequestCount, PromptTokens: usage.PromptTokens, CompletionTokens: usage.CompletionTokens, GrossQuota: usage.Quota,
+		}); err != nil {
+			return nil, err
+		}
 		detail.Models = append(detail.Models, *usage)
 	}
-	detail.TotalTokens = detail.PromptTokens + detail.CompletionTokens
 	slices.SortFunc(detail.Models, func(a, b ChannelModelUsage) int {
 		if a.TotalTokens != b.TotalTokens {
 			if a.TotalTokens > b.TotalTokens {

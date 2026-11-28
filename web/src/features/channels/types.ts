@@ -18,6 +18,10 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { z } from 'zod'
 
+import type { StatisticsCoverage } from '@/lib/statistics-coverage-types'
+
+export type { StatisticsCoverage }
+
 // ============================================================================
 // Channel Schema & Types
 // ============================================================================
@@ -636,7 +640,7 @@ export interface AddChannelRequest {
 }
 
 // ============================================================================
-// Channel usage (consume-log aggregates)
+// Channel usage statistics
 // ============================================================================
 
 export interface ChannelUsageSummary {
@@ -646,6 +650,7 @@ export interface ChannelUsageSummary {
   completion_tokens: number
   total_tokens: number
   quota: number
+  coverage?: StatisticsCoverage
 }
 
 export interface ChannelModelUsage {
