@@ -45,6 +45,7 @@ func TestDocumentPluginRunsGenericBatchArtifactChain(t *testing.T) {
 	database, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
 	require.NoError(t, err)
 	require.NoError(t, database.AutoMigrate(&model.Option{}, &model.TaskPlugin{}, &model.Channel{}, &model.Task{}))
+	require.NoError(t, model.MigrateUsageStatistics(database))
 	model.DB = database
 	t.Cleanup(func() { model.DB = originalDB; jsplugin.DefaultRegistry.Unregister("doc-parse") })
 

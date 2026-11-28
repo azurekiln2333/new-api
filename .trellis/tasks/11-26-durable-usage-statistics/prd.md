@@ -18,7 +18,7 @@ The user explicitly requested all statistics, a Trellis plan before implementati
 
 | ID | Observable contract |
 | --- | --- |
-| S1 | Inventory every statistics/ranking/model-token surface and its actual source. Business usage totals must read durable primary-database statistics. Independently stored wallet, subscription, budget, check-in and performance domains retain their existing authority. |
+| S1 | Inventory every statistics/ranking/model-token surface and its actual source. Every business statistic must read an independent durable source, with no serving fallback to diagnostic log rows, including before lineage activation. Unready statistics return an explicit unavailable result rather than log-backed totals or invented zero. Independently stored wallet, subscription, budget, check-in and performance domains retain their existing authority. |
 | S2 | Channel totals, channel/model breakdowns and last-used timestamps remain unchanged when their logs are removed. Dashboard charts, flows, public totals and model/user rankings have the same independence. |
 | S3 | Log-page numeric summary cards also survive log removal. Preserve current user scoping, time boundaries, text/request filters, gross consume quota, cache/input semantics and recent 60-second rates. Actual log rows, pagination counts and export counts describe retained logs and may decrease. |
 | S4 | New statistics are collected with consume logging, data export and request-content capture individually or jointly disabled. A crash, retry or multi-node concurrency cannot silently lose or double-apply a committed statistics event. Failed persistence must remain recoverable and visible. |
@@ -29,6 +29,7 @@ The user explicitly requested all statistics, a Trellis plan before implementati
 | S9 | Application cleanup cannot erase source records before their statistics are covered. Separately configured relational/ClickHouse logs, native ClickHouse TTL, rolling old writers and old in-memory buffers have an explicit cutover procedure. Do not claim an application gate prevents external SQL deletion or native TTL. |
 | S10 | Primary SQLite, MySQL >= 5.7.8 and PostgreSQL >= 9.6 remain supported. Migration/startup is idempotent on fresh and representative latest-release databases; cover separate relational and ClickHouse source stores. |
 | S11 | Existing server access boundaries, ADMIN/ROOT and self visibility, ordinary-user partial masks, cache identity and no-secret projections remain intact. Statistical persistence grants no new access to surviving request content. |
+| S12 | Show historical RPM and TPM as two time series over the selected interval using independently persisted numeric facts. Current cards retain their recent-60-second semantics. History uses minute buckets up to 24 hours and bounded coarser per-minute averages for longer windows, with explicit coverage and unchanged results after source logs are deleted. |
 
 ## Acceptance criteria
 

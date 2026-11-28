@@ -67,7 +67,7 @@ func TestChannelWaitRouting(t *testing.T) {
 			require.NoError(t, i18n.Init())
 			user, token := setupResponsesWSRequestTest(t)
 			db, logDB := model.DB, model.LOG_DB
-			require.NoError(t, db.AutoMigrate(&model.Channel{}, &model.Ability{}, &model.ChannelKeyEntry{}))
+			require.NoError(t, db.AutoMigrate(&model.Channel{}, &model.Ability{}, &model.ChannelKeyEntry{}, &model.QuotaData{}))
 			require.NoError(t, logDB.AutoMigrate(&model.Log{}))
 			// These routing cases do not exercise asynchronous quota notifications.
 			require.NoError(t, db.Model(user).Update("setting", `{"billing_preference":"wallet_only","quota_warning_enabled":false}`).Error)
@@ -331,7 +331,7 @@ func TestChannelWaitRouting(t *testing.T) {
 func TestRequestPolicyUpstreamHTTPFailover(t *testing.T) {
 	require.NoError(t, i18n.Init())
 	user, token := setupResponsesWSRequestTest(t)
-	require.NoError(t, model.DB.AutoMigrate(&model.Channel{}, &model.Ability{}))
+	require.NoError(t, model.DB.AutoMigrate(&model.Channel{}, &model.Ability{}, &model.QuotaData{}))
 	previousRetries, previousLogs, previousErrors := common.RetryTimes, common.LogConsumeEnabled, constant.ErrorLogEnabled
 	previousCount, previousBatch := constant.CountToken, common.BatchUpdateEnabled
 	previousStreamingTimeout := constant.StreamingTimeout

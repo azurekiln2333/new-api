@@ -22,6 +22,7 @@ For commercial licensing, please contact support@quantumnous.com
 import type { RequestRuleTrace } from '@/features/pricing/lib/billing-expr'
 import type { PolicyEvent } from '@/features/system-settings/request-policies/api'
 import type { LocalizedTextValue } from '@/lib/localized-text'
+import type { StatisticsCoverage } from '@/lib/statistics-coverage-types'
 
 import type { UsageLog } from './data/schema'
 // ============================================================================
@@ -418,13 +419,25 @@ export interface LogOtherData {
   subscription_total?: number
 }
 
+/** Durable consume-event rates, already normalized per minute by the server. */
+export interface LogRatePoint {
+  timestamp: number
+  rpm: number
+  tpm: number
+}
+
 /**
  * Log statistics data
  */
 export interface LogStatistics {
   quota: number
+  // These cards retain their existing last-60-second window.
   rpm: number
   tpm: number
+  // Present only when include_rates=true; timestamps and bucket size use seconds.
+  rates?: LogRatePoint[]
+  // Start-anchored buckets; the final bucket can cover fewer seconds.
+  bucket_seconds?: number
   // Cache-read tokens and the total input tokens under settlement semantics.
   // The header card derives the cache hit rate from these two totals.
   cache_read_tokens?: number
@@ -599,6 +612,7 @@ export interface GetLogsResponse {
 }
 
 export interface GetLogStatsParams {
+  include_rates?: boolean
   user_scope?: AdminLogUserScope
   type?: number
   username?: string
@@ -617,6 +631,7 @@ export interface GetLogStatsResponse {
   success: boolean
   message?: string
   data?: LogStatistics
+  coverage?: StatisticsCoverage
 }
 
 // ============================================================================

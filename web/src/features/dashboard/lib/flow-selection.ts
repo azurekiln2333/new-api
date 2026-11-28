@@ -21,12 +21,14 @@ import type {
   FlowUserFilterOption,
 } from '@/features/dashboard/types'
 import { createServerError } from '@/lib/server-error-message'
+import type { StatisticsCoverage } from '@/lib/statistics-coverage-types'
 
 export type FlowDisplayState = 'loading' | 'error' | 'empty' | 'chart'
 
 export interface FlowResponse {
   success: boolean
   data?: FlowQuotaDataItem[]
+  coverage?: StatisticsCoverage
   message?: string
 }
 
