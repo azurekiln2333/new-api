@@ -710,13 +710,16 @@ export function MultiKeyManageDialog({
         savedMapping.revision <= 0 ||
         !Array.isArray(savedMapping.models) ||
         !savedMapping.models.every((model) => typeof model === 'string') ||
-        (savedMapping.scope_mode !== 'all' && savedMapping.scope_mode !== 'allowlist') ||
+        (savedMapping.scope_mode !== 'all' &&
+          savedMapping.scope_mode !== 'allowlist') ||
         !Array.isArray(savedMapping.channel_models) ||
         !savedMapping.channel_models.every((model) => typeof model === 'string')
       ) {
         throw new Error('Channel key configuration changed, reload and retry')
       }
-      const mappingModels = extractMappingSourceModels(savedMapping.model_mapping)
+      const mappingModels = extractMappingSourceModels(
+        savedMapping.model_mapping
+      )
       setKeys((current) =>
         current.map((key) =>
           key.id === savedMapping.key_entry_id
@@ -731,7 +734,10 @@ export function MultiKeyManageDialog({
         )
       )
       setRevision(savedMapping.revision)
-      setCurrentRow({ ...currentRow, models: savedMapping.channel_models.join(',') })
+      setCurrentRow({
+        ...currentRow,
+        models: savedMapping.channel_models.join(','),
+      })
       setModelsEditor((current) =>
         current?.keyStatus.id === savedMapping.key_entry_id
           ? {
@@ -743,7 +749,10 @@ export function MultiKeyManageDialog({
                 models: savedMapping.models,
                 scope_mode: savedMapping.scope_mode,
               },
-              mappingModelAdditions: { revision: savedMapping.rev, models: mappingModels },
+              mappingModelAdditions: {
+                revision: savedMapping.rev,
+                models: mappingModels,
+              },
             }
           : current
       )

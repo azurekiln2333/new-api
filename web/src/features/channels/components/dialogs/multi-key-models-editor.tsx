@@ -198,10 +198,17 @@ export function MultiKeyModelsEditor(props: MultiKeyModelsEditorProps) {
             type='button'
             variant='outline'
             size='sm'
-            disabled={allModels || props.isSaving || isFetching || removableTargets.length === 0}
+            disabled={
+              allModels ||
+              props.isSaving ||
+              isFetching ||
+              removableTargets.length === 0
+            }
             onClick={() => {
               const targets = new Set(removableTargets)
-              setModels((current) => current.filter((model) => !targets.has(model)))
+              setModels((current) =>
+                current.filter((model) => !targets.has(model))
+              )
             }}
           >
             {t('Remove mapped targets')}

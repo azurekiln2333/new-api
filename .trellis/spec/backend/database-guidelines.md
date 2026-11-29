@@ -517,7 +517,9 @@ Do not infer identity from credential text or preview.
 Saving a mapping unions its normalized exact source IDs into the selected Key's
 stored model list and shared channel catalog in the same locked transaction as
 the mapping, revision and audit. Preserve existing list order and scope mode;
-clearing an override does not remove existing models. Do not add target IDs.
+project explicit `all` when a stored list is nonempty so legacy inference cannot
+narrow the allocation to an allowlist after reload or cache reconstruction.
+Clearing an override does not remove existing models. Do not add target IDs.
 The UI merges only saved mapping sources into an open model draft so unrelated
 unsaved additions/removals survive. Its explicit Remove mapped targets action
 removes target-only IDs from an allowlist draft, retaining IDs that are also

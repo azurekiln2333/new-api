@@ -3229,7 +3229,8 @@ func TestMultiKeyModelSyncPreviewAndApply(t *testing.T) {
 		2: {"model-b"},
 		3: {"model-shared"},
 	}, loaded.ChannelInfo.MultiKeyModels, "only the selected Key receives additions; unselected, failed and skipped Keys retain scope")
-	assert.Empty(t, loaded.ChannelInfo.MultiKeyScopeModes[2], "adding candidates preserves an existing all scope")
+	assert.Equal(t, "all", loaded.ChannelInfo.MultiKeyScopeModes[2], "adding candidates preserves an existing all scope")
+	assert.True(t, loaded.KeyServesModel(2, "model-a"), "the selected Key still serves channel models outside its added candidate list")
 
 	// The extended model list really reaches the routing table, and the skipped
 	// key keeps its own scope.
