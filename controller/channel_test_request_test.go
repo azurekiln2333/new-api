@@ -731,14 +731,14 @@ func setupChannelDiagnosticRequests(t *testing.T) int {
 func TestRecordChannelTestUsagePersistsCanonicalCacheUsage(t *testing.T) {
 	userID := setupChannelDiagnosticRequests(t)
 	for _, tc := range []struct {
-		name           string
-		usage          dto.Usage
-		finalFormat    types.RelayFormat
-		wantSemantic   model.UsageSemantic
+		name            string
+		usage           dto.Usage
+		finalFormat     types.RelayFormat
+		wantSemantic    model.UsageSemantic
 		wantLogSemantic string
-		wantCacheRead  int64
-		wantCacheWrite int64
-		logs           bool
+		wantCacheRead   int64
+		wantCacheWrite  int64
+		logs            bool
 	}{
 		{
 			name: "explicit anthropic usage wins over final format",
@@ -759,14 +759,14 @@ func TestRecordChannelTestUsagePersistsCanonicalCacheUsage(t *testing.T) {
 			wantLogSemantic: "openai", wantCacheRead: 3, wantCacheWrite: 13, logs: true,
 		},
 		{
-			name: "legacy claude format fallback",
-			usage: dto.Usage{PromptTokens: 8, CompletionTokens: 2},
+			name:        "legacy claude format fallback",
+			usage:       dto.Usage{PromptTokens: 8, CompletionTokens: 2},
 			finalFormat: types.RelayFormatClaude, wantSemantic: model.UsageSemanticAnthropic,
 			wantLogSemantic: "anthropic", logs: true,
 		},
 		{
-			name: "legacy zero cache usage keeps openai default",
-			usage: dto.Usage{PromptTokens: 9, CompletionTokens: 2},
+			name:        "legacy zero cache usage keeps openai default",
+			usage:       dto.Usage{PromptTokens: 9, CompletionTokens: 2},
 			finalFormat: types.RelayFormatOpenAI, wantSemantic: model.UsageSemanticOpenAI,
 			wantLogSemantic: "openai", logs: false,
 		},
