@@ -31,6 +31,7 @@ import (
 	"github.com/QuantumNous/new-api/setting/model_setting"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
 	"github.com/QuantumNous/new-api/setting/request_plugin_setting"
+	hosttypes "github.com/QuantumNous/new-api/types"
 	"github.com/gin-gonic/gin"
 	"github.com/samber/lo"
 	"github.com/stretchr/testify/assert"
@@ -725,6 +726,103 @@ func setupChannelDiagnosticRequests(t *testing.T) int {
 	require.NoError(t, ratio_setting.UpdateModelRatioByJSONString(modelRatios))
 	require.NoError(t, ratio_setting.UpdateGroupRatioByJSONString(`{"default":1}`))
 	return userID
+}
+
+func TestRecordChannelTestUsagePersistsCanonicalCacheUsage(t *testing.T) {
+	userID := setupChannelDiagnosticRequests(t)
+	for _, tc := range []struct {
+		name           string
+		usage          dto.Usage
+		finalFormat    types.RelayFormat
+		wantSemantic   model.UsageSemantic
+		wantLogSemantic string
+		wantCacheRead  int64
+		wantCacheWrite int64
+		logs           bool
+	}{
+		{
+			name: "explicit anthropic usage wins over final format",
+			usage: dto.Usage{
+				PromptTokens: 13, CompletionTokens: 5, UsageSemantic: "anthropic",
+				PromptTokensDetails: dto.InputTokenDetails{CachedTokens: 7, CachedCreationTokens: 11},
+			},
+			finalFormat: types.RelayFormatOpenAI, wantSemantic: model.UsageSemanticAnthropic,
+			wantLogSemantic: "anthropic", wantCacheRead: 7, wantCacheWrite: 11, logs: true,
+		},
+		{
+			name: "explicit openai cache write wins over final format",
+			usage: dto.Usage{
+				PromptTokens: 17, CompletionTokens: 4, UsageSemantic: "openai",
+				PromptTokensDetails: dto.InputTokenDetails{CachedTokens: 3, CacheWriteTokens: 13},
+			},
+			finalFormat: types.RelayFormatClaude, wantSemantic: model.UsageSemanticOpenAI,
+			wantLogSemantic: "openai", wantCacheRead: 3, wantCacheWrite: 13, logs: true,
+		},
+		{
+			name: "legacy claude format fallback",
+			usage: dto.Usage{PromptTokens: 8, CompletionTokens: 2},
+			finalFormat: types.RelayFormatClaude, wantSemantic: model.UsageSemanticAnthropic,
+			wantLogSemantic: "anthropic", logs: true,
+		},
+		{
+			name: "legacy zero cache usage keeps openai default",
+			usage: dto.Usage{PromptTokens: 9, CompletionTokens: 2},
+			finalFormat: types.RelayFormatOpenAI, wantSemantic: model.UsageSemanticOpenAI,
+			wantLogSemantic: "openai", logs: false,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			channel := &model.Channel{
+				Name: "diagnostic-usage-" + strings.ReplaceAll(tc.name, " ", "-"), Type: constant.ChannelTypeOpenAI,
+				Status: common.ChannelStatusEnabled, Models: "gpt-4.1", Group: "default", Key: "diagnostic-key",
+			}
+			require.NoError(t, model.DB.Create(channel).Error)
+			t.Cleanup(func() { require.NoError(t, model.DB.Delete(channel).Error) })
+
+			previousLogs := common.LogConsumeEnabled
+			common.LogConsumeEnabled = tc.logs
+			t.Cleanup(func() { common.LogConsumeEnabled = previousLogs })
+
+			c, _ := gin.CreateTestContext(httptest.NewRecorder())
+			c.Request = httptest.NewRequest(http.MethodPost, "/api/channel/test", nil)
+			c.Set("id", userID)
+			c.Set("username", "diagnostic-usage-user")
+			c.Set("token_name", "diagnostic-token")
+			c.Set(common.RequestIdKey, fmt.Sprintf("diagnostic-usage-%d", channel.Id))
+			info := &relaycommon.RelayInfo{
+				UserId: userID, UsingGroup: "default", OriginModelName: "gpt-4.1",
+				FinalRequestRelayFormat: tc.finalFormat,
+				ChannelMeta:             &relaycommon.ChannelMeta{ChannelId: channel.Id},
+			}
+			priceData := hosttypes.PriceData{ModelRatio: 1, CompletionRatio: 1,
+				GroupRatioInfo: hosttypes.GroupRatioInfo{GroupRatio: 1}}
+			recordChannelTestUsage(c, channel.Id, userID, info, priceData, &tc.usage, time.Unix(1000, 0))
+
+			var events []model.UsageEvent
+			require.NoError(t, model.DB.Where("channel_id = ? AND source_kind = ?", channel.Id, model.UsageEventSourceDiagnostic).Find(&events).Error)
+			require.Len(t, events, 1)
+			event := events[0]
+			assert.Equal(t, model.UsageEventSourceReady, event.SourceState)
+			assert.Equal(t, model.UsageEventProjectionVersion, event.AppliedVersion)
+			assert.Equal(t, tc.wantSemantic, event.UsageSemantic)
+			assert.Equal(t, tc.wantCacheRead, event.CacheReadTokens)
+			assert.Equal(t, tc.wantCacheWrite, event.CacheWriteTokens)
+			assert.NotZero(t, event.KnownMask&model.UsageEventKnownUsageSemantic)
+			assert.NotZero(t, event.KnownMask&model.UsageEventKnownCacheWriteTokens)
+
+			var logs []model.Log
+			require.NoError(t, model.LOG_DB.Where("channel_id = ?", channel.Id).Find(&logs).Error)
+			if !tc.logs {
+				assert.Empty(t, logs)
+				return
+			}
+			require.Len(t, logs, 1)
+			var other map[string]any
+			require.NoError(t, common.UnmarshalJsonStr(logs[0].Other, &other))
+			assert.Equal(t, tc.wantLogSemantic, other["usage_semantic"])
+			assert.Equal(t, float64(tc.wantCacheWrite), other["cache_write_tokens"])
+		})
+	}
 }
 
 const channelDiagnosticChatReply = `{"id":"chatcmpl-test","object":"chat.completion","model":"gpt-4.1","choices":[{"index":0,"message":{"role":"assistant","content":"12 34 56"},"finish_reason":"stop"}],"usage":{"prompt_tokens":10,"completion_tokens":5,"total_tokens":15}}`

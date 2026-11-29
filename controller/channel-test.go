@@ -825,8 +825,19 @@ func recordChannelTestUsage(c *gin.Context, channelID, userID int, info *relayco
 	info.SetEstimatePromptTokens(usage.PromptTokens)
 	quota, tieredResult := settleTestQuota(info, priceData, usage)
 	other := buildTestLogOther(c, info, priceData, usage, tieredResult)
-	// Match this branch's existing raw prompt/completion and cache log fields;
-	// diagnostics do not charge funding or alter selection/admission behavior.
+	// Explicit usage semantics survive protocol conversion. Only legacy usage
+	// without that evidence falls back to the final request format.
+	semantic := usage.UsageSemantic
+	if semantic == "" {
+		semantic = "openai"
+		if info.GetFinalRequestRelayFormat() == types.RelayFormatClaude {
+			semantic = "anthropic"
+		}
+	}
+	cacheWrite := usage.PromptTokensDetails.CacheCreationTokensTotal()
+	other.SetPublic("usage_semantic", semantic)
+	other.SetPublic("cache_write_tokens", cacheWrite)
+	// Diagnostics do not charge funding or alter selection/admission behavior.
 	usageInfo := &relaycommon.RelayInfo{
 		UserId:      userID,
 		UsingGroup:  info.UsingGroup,
@@ -834,7 +845,7 @@ func recordChannelTestUsage(c *gin.Context, channelID, userID int, info *relayco
 	}
 	usageReport := service.PrepareRelayUsageReport(c, usageInfo, model.UsageEventSourceDiagnostic,
 		info.OriginModelName, "Model test", usage.PromptTokens, usage.CompletionTokens,
-		usage.PromptTokensDetails.CachedTokens, 0, "openai", -1, quota)
+		usage.PromptTokensDetails.CachedTokens, cacheWrite, semantic, -1, quota)
 	service.ConfirmRelayUsageReport(c, usageReport, model.UsageEventSourceReady, "channel_diagnostic_report")
 	model.RecordConsumeLog(c, userID, model.RecordConsumeLogParams{
 		UsageReport:      usageReport,

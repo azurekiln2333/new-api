@@ -515,7 +515,7 @@ jobs:
         run: |
           go test -p 1 -count=1 -v ./service -run '^TestDropPluginCredentials$'
           for CHANNEL_TEST_DSN in "" "$TEST_MYSQL_DSN" "$TEST_POSTGRES_DSN"; do
-            TEST_CHANNEL_SQL_DSN="$CHANNEL_TEST_DSN" go test -p 1 -count=1 -v ./controller -run '^(TestMultiKeyModelMappingFollowsStableKeyAndInheritsChannelRules|TestPinnedChannelTestKeyUsesKeyMappingForUnavailableEvidence|TestSingleKeyDiscoveryKeepsSelectedMappingAndChannelInheritance|TestDuplicateKeyModelUnavailabilityUsesSelectedAllocation|TestSingleKeyDiagnosticBusyRetryPreservesMappingAndAllocation|TestMultiKeyRemarkFollowsStableAllocation|TestMultiKeyRemarkRejectsInvalidAndRollsBack)$'
+            TEST_CHANNEL_SQL_DSN="$CHANNEL_TEST_DSN" go test -p 1 -count=1 -v ./controller -run '^(TestMultiKeyModelMappingFollowsStableKeyAndInheritsChannelRules|TestPinnedChannelTestKeyUsesKeyMappingForUnavailableEvidence|TestSingleKeyDiscoveryKeepsSelectedMappingAndChannelInheritance|TestDuplicateKeyModelUnavailabilityUsesSelectedAllocation|TestSingleKeyDiagnosticBusyRetryPreservesMappingAndAllocation|TestRecordChannelTestUsagePersistsCanonicalCacheUsage|TestMultiKeyRemarkFollowsStableAllocation|TestMultiKeyRemarkRejectsInvalidAndRollsBack)$'
           done
 
       - name: Verify model identity policy and passthrough on SQLite, MySQL and PostgreSQL
