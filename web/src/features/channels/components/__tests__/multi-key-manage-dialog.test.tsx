@@ -1129,8 +1129,9 @@ test('editing an inherited mapping hint merges new aliases once without restorin
   })
   await user.click(scopeInput)
   await user.click(await screen.findByRole('option', { name: 'draft-only' }))
-  if (scopeInput.getAttribute('aria-expanded') === 'true')
+  if (scopeInput.getAttribute('aria-expanded') === 'true') {
     await user.keyboard('{Escape}')
+  }
   await user.click(
     within(scopeEditor).getByRole('button', { name: 'Edit mapping' })
   )
@@ -1234,8 +1235,9 @@ test.each(['all', 'allowlist'] as const)(
     const post = vi
       .spyOn(api, 'post')
       .mockImplementation(async (_url, body) => {
-        if ((body as { action: string }).action === 'get_key_status')
+        if ((body as { action: string }).action === 'get_key_status') {
           return keyStatusResponse([allocation])
+        }
         allocation = { ...allocation, rev: 5, models: ['new-alias'] }
         return {
           data: {
@@ -1310,8 +1312,9 @@ test.each(['all', 'allowlist'] as const)(
     expect(
       await screen.findByRole('option', { name: 'unrelated' })
     ).toBeVisible()
-    if (input.getAttribute('aria-expanded') === 'true')
+    if (input.getAttribute('aria-expanded') === 'true') {
       await user.keyboard('{Escape}')
+    }
   }
 )
 
@@ -1342,8 +1345,9 @@ test.each(['all', 'allowlist'] as const)(
       .spyOn(api, 'post')
       .mockImplementation(async (_url, body) => {
         const request = body as { action: string; models?: string[] }
-        if (request.action === 'get_key_status')
+        if (request.action === 'get_key_status') {
           return keyStatusResponse([allocation])
+        }
         allocation = {
           ...allocation,
           rev: 5,
@@ -1440,8 +1444,9 @@ test('removing the only mapped target saves an explicit empty allowlist without 
     model_mapping: '{"alias":"Vendor-ID"}',
   }
   const post = vi.spyOn(api, 'post').mockImplementation(async (_url, body) => {
-    if ((body as { action: string }).action === 'get_key_status')
+    if ((body as { action: string }).action === 'get_key_status') {
       return keyStatusResponse([allocation])
+    }
     return {
       data: {
         success: true,
