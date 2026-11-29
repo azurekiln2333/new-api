@@ -320,13 +320,14 @@ func (channel *Channel) applyKeyEntryProjection(entries []ChannelKeyEntry) error
 			}
 			info.MultiKeyModelMappings[i] = entry.ModelMapping
 		}
-		if entry.ScopeMode == "allowlist" {
+		models := entry.KeyModels()
+		if entry.ScopeMode == "allowlist" || (entry.ScopeMode == "all" && len(models) > 0) {
 			if info.MultiKeyScopeModes == nil {
 				info.MultiKeyScopeModes = map[int]string{}
 			}
-			info.MultiKeyScopeModes[i] = "allowlist"
+			info.MultiKeyScopeModes[i] = entry.ScopeMode
 		}
-		if models := entry.KeyModels(); len(models) > 0 {
+		if len(models) > 0 {
 			if info.MultiKeyModels == nil {
 				info.MultiKeyModels = map[int][]string{}
 			}

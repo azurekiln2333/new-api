@@ -940,6 +940,9 @@ export async function setMultiKeyModelMapping(params: {
     key_entry_id: string
     rev: number
     model_mapping: string
+    models: string[]
+    scope_mode: 'all' | 'allowlist'
+    channel_models: string[]
   }
 }> {
   return manageMultiKeys({
@@ -956,6 +959,9 @@ export async function setMultiKeyModelMapping(params: {
       key_entry_id: string
       rev: number
       model_mapping: string
+      models: string[]
+      scope_mode: 'all' | 'allowlist'
+      channel_models: string[]
     }
   }>
 }

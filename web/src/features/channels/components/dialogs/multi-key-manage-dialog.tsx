@@ -101,6 +101,7 @@ import {
   supportsChannelUpstreamPool,
 } from '../../lib'
 import { formatChannelBalanceSummary } from '../../lib/channel-balance'
+import { extractMappingSourceModels } from '../../lib/model-mapping-validation'
 import { isQuotaConflict, newQuotaOperationId } from '../../lib/quota-operation'
 import type {
   ChannelUpstreamProtocol,
@@ -216,6 +217,7 @@ export function MultiKeyManageDialog({
   const [modelsEditor, setModelsEditor] = useState<{
     keyStatus: KeyStatus
     models: string[]
+    mappingModelAdditions?: { revision: number; models: string[] }
   } | null>(null)
   const [mappingEditor, setMappingEditor] = useState<{
     channelId: number
@@ -668,7 +670,15 @@ export function MultiKeyManageDialog({
   }
 
   const saveMapping = async (value: string) => {
-    if (!mappingEditor || !canEditSensitive || isSavingMapping) return
+    if (
+      !mappingEditor ||
+      !currentRow ||
+      mappingEditor.channelId !== currentRow.id ||
+      !canEditSensitive ||
+      isSavingMapping
+    ) {
+      return
+    }
     const target = mappingEditor
     if (!target.keyStatus.id || !target.keyStatus.rev) return
     const generation = ++mappingRequest.current
@@ -695,10 +705,33 @@ export function MultiKeyManageDialog({
       const savedMapping = response.data
       if (
         !Number.isSafeInteger(savedMapping.rev) ||
-        savedMapping.rev <= target.keyStatus.rev
+        savedMapping.rev <= target.keyStatus.rev ||
+        !Number.isSafeInteger(savedMapping.revision) ||
+        savedMapping.revision <= 0 ||
+        !Array.isArray(savedMapping.models) ||
+        !savedMapping.models.every((model) => typeof model === 'string') ||
+        (savedMapping.scope_mode !== 'all' && savedMapping.scope_mode !== 'allowlist') ||
+        !Array.isArray(savedMapping.channel_models) ||
+        !savedMapping.channel_models.every((model) => typeof model === 'string')
       ) {
         throw new Error('Channel key configuration changed, reload and retry')
       }
+      const mappingModels = extractMappingSourceModels(savedMapping.model_mapping)
+      setKeys((current) =>
+        current.map((key) =>
+          key.id === savedMapping.key_entry_id
+            ? {
+                ...key,
+                rev: savedMapping.rev,
+                model_mapping: savedMapping.model_mapping,
+                models: savedMapping.models,
+                scope_mode: savedMapping.scope_mode,
+              }
+            : key
+        )
+      )
+      setRevision(savedMapping.revision)
+      setCurrentRow({ ...currentRow, models: savedMapping.channel_models.join(',') })
       setModelsEditor((current) =>
         current?.keyStatus.id === savedMapping.key_entry_id
           ? {
@@ -707,7 +740,10 @@ export function MultiKeyManageDialog({
                 ...current.keyStatus,
                 rev: savedMapping.rev,
                 model_mapping: savedMapping.model_mapping,
+                models: savedMapping.models,
+                scope_mode: savedMapping.scope_mode,
               },
+              mappingModelAdditions: { revision: savedMapping.rev, models: mappingModels },
             }
           : current
       )
@@ -1546,6 +1582,7 @@ export function MultiKeyManageDialog({
                 channelModelMapping={currentRow.model_mapping ?? undefined}
                 keyModelMapping={modelsEditor.keyStatus.model_mapping}
                 initialModels={modelsEditor.models}
+                mappingModelAdditions={modelsEditor.mappingModelAdditions}
                 isSaving={isSavingAssignment || isSavingMapping}
                 onUpstreamModelsChange={setDiscoveredModels}
                 onHintClick={(from, to) => {

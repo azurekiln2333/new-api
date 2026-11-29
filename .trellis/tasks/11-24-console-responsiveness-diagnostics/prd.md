@@ -153,3 +153,14 @@ Add configurable case-insensitive model-ID matching. The user confirmed both a s
 The user confirmed one OpenAI or Anthropic channel can contain multiple upstream Base URLs with random request selection. The URL pool is independent of the existing multi-Key pool. Add an optional homepage URL; when empty, the first configured Base URL is the homepage destination.
 
 Each Key can restrict its upstream protocol to Messages, Chat Completions or Responses. This is an upstream dispatch restriction: a Messages-only Key can serve client Chat/Responses through supported conversions. Unsupported combinations fail clearly. Keep Key identity/revision, model scope, capacity, retry, accounting and authentication authoritative; pin the chosen URL/Key/protocol to each actual attempt. Channel tests and fingerprint controls must consume the same effective capabilities.
+
+## R37 follow-up — Mapping aliases and upstream-name removal (2026-11-29)
+
+The user explicitly confirmed that saving a Key mapping must automatically add
+its request model IDs to that Key's model list. Persist the mapping, alias additions
+and channel catalog together under the existing allocation revision and audit
+transaction; preserve existing models, scope mode and sibling allocations.
+Provide the existing Remove mapped targets action in the Key model editor: it
+removes upstream target IDs from that Key's draft list and uses the normal Save.
+Retain target IDs that are also effective request aliases. Preserve unsaved model
+choices when a mapping save returns, and never apply a late result to another Key.

@@ -439,6 +439,25 @@ func handleChannelKeyAllocationAction(c *gin.Context, channel *model.Channel, re
 			if err := entry.SetModelMapping(*request.ModelMapping, current); err != nil {
 				return nil, nil, err
 			}
+			if entry.ModelMapping != "" {
+				var mapping map[string]string
+				if err := common.UnmarshalJsonStr(entry.ModelMapping, &mapping); err != nil {
+					return nil, nil, err
+				}
+				sources := make([]string, 0, len(mapping))
+				for source := range mapping {
+					sources = append(sources, source)
+				}
+				slices.Sort(sources)
+				models, err := common.Marshal(mergeModelNames(entry.KeyModels(), sources))
+				if err != nil {
+					return nil, nil, err
+				}
+				// Keep existing order and scope: SetKeyModels sorts the whole list
+				// and infers a scope, while a mapping Save only adds source IDs.
+				entry.Models = string(models)
+				current.Models = strings.Join(mergeModelNames(current.GetModels(), sources), ",")
+			}
 		case "set_key_remark":
 			if err := entry.SetRemark(*request.Remark); err != nil {
 				return nil, nil, err
@@ -535,8 +554,14 @@ func handleChannelKeyAllocationAction(c *gin.Context, channel *model.Channel, re
 	} else if request.Action == "set_key_model_mapping" {
 		for i, id := range updated.KeyEntryIDs {
 			if strconv.FormatInt(id, 10) == request.KeyEntryID {
+				scopeMode := updated.ChannelInfo.MultiKeyScopeModes[i]
+				if scopeMode == "" {
+					scopeMode = "all"
+				}
 				common.ApiSuccess(c, gin.H{"revision": updated.ChannelInfo.KeyEntryRevision, "key_entry_id": request.KeyEntryID,
-					"rev": updated.KeyEntryRevisions[i], "model_mapping": updated.ChannelInfo.MultiKeyModelMappings[i]})
+					"rev": updated.KeyEntryRevisions[i], "model_mapping": updated.ChannelInfo.MultiKeyModelMappings[i],
+					"models": append([]string{}, updated.ChannelInfo.MultiKeyModels[i]...), "scope_mode": scopeMode,
+					"channel_models": append([]string{}, normalizeModelNames(updated.GetModels())...)})
 				return true
 			}
 		}

@@ -1001,7 +1001,11 @@ func TestMultiKeyModelMappingFollowsStableKeyAndInheritsChannelRules(t *testing.
 
 	entryID := strconv.FormatInt(loaded.KeyEntryIDs[1], 10)
 	revision := loaded.KeyEntryRevisions[1]
-	for _, invalid := range []string{`[]`, `{"alias":1}`, `{" alias":"target"}`, `{"channel-upstream":"alias"}`} {
+	originalModels := slices.Clone(loaded.ChannelInfo.MultiKeyModels[1])
+	originalCatalog := loaded.Models
+	var originalEntries []model.ChannelKeyEntry
+	require.NoError(t, model.DB.Where("channel_id = ?", channel.Id).Order("id").Find(&originalEntries).Error)
+	for _, invalid := range []string{`[]`, `{"alias":1}`, `{"new-invalid":"target","alias":1}`, `{" alias":"target"}`, `{"channel-upstream":"alias"}`} {
 		rejected := postMultiKeyManage(t, rootID, MultiKeyManageRequest{
 			ChannelId: channel.Id, Action: "set_key_model_mapping", KeyEntryID: entryID,
 			ExpectedRev: &revision, ModelMapping: &invalid,
@@ -1015,22 +1019,131 @@ func TestMultiKeyModelMappingFollowsStableKeyAndInheritsChannelRules(t *testing.
 		require.NoError(t, err)
 		assert.Equal(t, revision, unchanged.KeyEntryRevisions[1])
 		assert.Equal(t, keyMapping, unchanged.ChannelInfo.MultiKeyModelMappings[1])
+		assert.Equal(t, originalModels, unchanged.ChannelInfo.MultiKeyModels[1])
+		assert.Equal(t, originalCatalog, unchanged.Models)
+		assert.Equal(t, loaded.ChannelInfo, unchanged.ChannelInfo)
 	}
-	updatedMapping := `{"alias":"key-updated"}`
+	for _, failureTable := range []string{"audit_event_outbox", "channel_key_entries", "channels"} {
+		t.Run("mapping and aliases roll back on "+failureTable, func(t *testing.T) {
+			const callback = "test:mapping-alias-save-failure"
+			injected := false
+			fail := func(tx *gorm.DB) {
+				if tx.Statement.Table != failureTable {
+					return
+				}
+				if failureTable == "channels" {
+					values, ok := tx.Statement.Dest.(map[string]any)
+					if !ok {
+						return
+					}
+					if _, updatingCatalog := values["models"]; !updatingCatalog {
+						return // Preserve SQLite's initial no-row writer reservation.
+					}
+				}
+				injected = true
+				_ = tx.AddError(gorm.ErrInvalidDB)
+			}
+			require.NoError(t, model.DB.Callback().Create().Before("gorm:create").Register(callback, fail))
+			require.NoError(t, model.DB.Callback().Update().Before("gorm:update").Register(callback, fail))
+			t.Cleanup(func() {
+				require.NoError(t, model.DB.Callback().Create().Remove(callback))
+				require.NoError(t, model.DB.Callback().Update().Remove(callback))
+			})
+			mapping := `{"rollback-only":"rollback-target"}`
+			response := postMultiKeyManage(t, rootID, MultiKeyManageRequest{
+				ChannelId: channel.Id, Action: "set_key_model_mapping", KeyEntryID: entryID,
+				ExpectedRev: &revision, ModelMapping: &mapping,
+			})
+			var result struct {
+				Success bool `json:"success"`
+			}
+			require.NoError(t, common.Unmarshal(response.Body.Bytes(), &result))
+			assert.False(t, result.Success, response.Body.String())
+			assert.True(t, injected)
+			unchanged, err := model.GetChannelById(channel.Id, true)
+			require.NoError(t, err)
+			assert.Equal(t, loaded.ChannelInfo, unchanged.ChannelInfo)
+			assert.Equal(t, originalCatalog, unchanged.Models)
+			var entries []model.ChannelKeyEntry
+			require.NoError(t, model.DB.Where("channel_id = ?", channel.Id).Order("id").Find(&entries).Error)
+			assert.Equal(t, originalEntries, entries)
+			cached, err := model.CacheGetChannel(channel.Id)
+			require.NoError(t, err)
+			assert.Equal(t, loaded.ChannelInfo, cached.ChannelInfo)
+			assert.Equal(t, originalCatalog, cached.Models)
+			var audits int64
+			require.NoError(t, model.DB.Model(&model.AuditEventOutbox{}).Count(&audits).Error)
+			assert.Zero(t, audits, "failed mapping persistence must not leave a success audit")
+		})
+	}
+	updatedMapping := `{"New-Alias":"Case-Upstream","alias":"key-updated","z-new":"z-upstream"}`
+	submittedMapping := " \n" + updatedMapping + " \n "
 	saved := postMultiKeyManage(t, rootID, MultiKeyManageRequest{
 		ChannelId: channel.Id, Action: "set_key_model_mapping", KeyEntryID: entryID,
-		ExpectedRev: &revision, ModelMapping: &updatedMapping,
+		ExpectedRev: &revision, ModelMapping: &submittedMapping,
 	})
 	require.Equal(t, http.StatusOK, saved.Code, saved.Body.String())
+	var savedResult struct {
+		Success bool `json:"success"`
+		Data    struct {
+			Revision      int64    `json:"revision"`
+			KeyEntryID    string   `json:"key_entry_id"`
+			Rev           int64    `json:"rev"`
+			ModelMapping  string   `json:"model_mapping"`
+			Models        []string `json:"models"`
+			ScopeMode     string   `json:"scope_mode"`
+			ChannelModels []string `json:"channel_models"`
+		} `json:"data"`
+	}
+	require.NoError(t, common.Unmarshal(saved.Body.Bytes(), &savedResult))
+	require.True(t, savedResult.Success, saved.Body.String())
 	loaded, err = model.GetChannelById(channel.Id, true)
 	require.NoError(t, err)
+	wantModels := append(slices.Clone(originalModels), "New-Alias", "alias", "z-new")
+	wantCatalog := []string{"alias", "shared", "New-Alias", "z-new"}
 	assert.Equal(t, map[int]string{1: updatedMapping}, loaded.ChannelInfo.MultiKeyModelMappings)
-	assert.Equal(t, updatedMapping, loaded.ChannelInfo.MultiKeyModelMappings[1])
+	assert.Equal(t, wantModels, loaded.ChannelInfo.MultiKeyModels[1], "mapping Save adds only exact source IDs after existing models")
+	assert.Equal(t, wantCatalog, loaded.GetModels())
+	assert.Equal(t, loaded.ChannelInfo.KeyEntryRevision, savedResult.Data.Revision)
+	assert.Equal(t, entryID, savedResult.Data.KeyEntryID)
+	assert.Equal(t, revision+1, savedResult.Data.Rev)
+	assert.Equal(t, updatedMapping, savedResult.Data.ModelMapping)
+	assert.Equal(t, wantModels, savedResult.Data.Models)
+	assert.Equal(t, "allowlist", savedResult.Data.ScopeMode)
+	assert.Equal(t, wantCatalog, savedResult.Data.ChannelModels)
+	var savedEntries []model.ChannelKeyEntry
+	require.NoError(t, model.DB.Where("channel_id = ?", channel.Id).Order("id").Find(&savedEntries).Error)
+	require.Len(t, savedEntries, len(originalEntries))
+	for _, index := range []int{0, 2} {
+		expected := originalEntries[index]
+		expected.UpdatedTime = savedEntries[index].UpdatedTime // Existing persistence refreshes every row's write timestamp.
+		assert.Equal(t, expected, savedEntries[index], "mapping Save preserves sibling allocation data")
+	}
+	assert.Equal(t, "allowlist", savedEntries[1].ScopeMode)
+	assert.Equal(t, wantModels, savedEntries[1].KeyModels())
+	var audits []model.AuditEventOutbox
+	require.NoError(t, model.DB.Where("action = ?", "channel.multi_key_manage").Find(&audits).Error)
+	require.Len(t, audits, 1, "one mapping Save commits one audit with its aliases and catalog")
+	var auditParams map[string]any
+	require.NoError(t, common.UnmarshalJsonStr(audits[0].ParamsJson, &auditParams))
+	assert.Equal(t, "set_key_model_mapping", auditParams["action"])
+	assert.Equal(t, entryID, auditParams["entry_id"])
+	assert.NotContains(t, audits[0].ParamsJson, "mapping-two")
+	assert.NotContains(t, audits[0].ParamsJson, "Case-Upstream")
+	savedCache, err := model.CacheGetChannel(channel.Id)
+	require.NoError(t, err)
+	assert.Equal(t, loaded.ChannelInfo, savedCache.ChannelInfo)
+	assert.Equal(t, loaded.Models, savedCache.Models)
+	staleMapping := `{"stale-only":"stale-target"}`
 	stale := postMultiKeyManage(t, rootID, MultiKeyManageRequest{
 		ChannelId: channel.Id, Action: "set_key_model_mapping", KeyEntryID: entryID,
-		ExpectedRev: &revision, ModelMapping: &keyMapping,
+		ExpectedRev: &revision, ModelMapping: &staleMapping,
 	})
 	assert.Equal(t, http.StatusConflict, stale.Code, stale.Body.String())
+	afterStale, err := model.GetChannelById(channel.Id, true)
+	require.NoError(t, err)
+	assert.Equal(t, loaded.ChannelInfo, afterStale.ChannelInfo)
+	assert.Equal(t, loaded.Models, afterStale.Models)
 
 	listRevision := loaded.ChannelInfo.KeyEntryRevision
 	reordered := postMultiKeyManage(t, rootID, MultiKeyManageRequest{
@@ -1073,9 +1186,12 @@ func TestMultiKeyModelMappingFollowsStableKeyAndInheritsChannelRules(t *testing.
 			var result struct {
 				Success bool `json:"success"`
 				Data    struct {
-					KeyEntryID   string `json:"key_entry_id"`
-					Rev          int64  `json:"rev"`
-					ModelMapping string `json:"model_mapping"`
+					KeyEntryID    string   `json:"key_entry_id"`
+					Rev           int64    `json:"rev"`
+					ModelMapping  string   `json:"model_mapping"`
+					Models        []string `json:"models"`
+					ScopeMode     string   `json:"scope_mode"`
+					ChannelModels []string `json:"channel_models"`
 				} `json:"data"`
 			}
 			require.NoError(t, common.Unmarshal(response.Body.Bytes(), &result))
@@ -1085,6 +1201,11 @@ func TestMultiKeyModelMappingFollowsStableKeyAndInheritsChannelRules(t *testing.
 			require.NoError(t, err)
 			assert.Equal(t, loaded.KeyEntryRevisions[0], result.Data.Rev)
 			assert.Equal(t, loaded.ChannelInfo.MultiKeyModelMappings[0], result.Data.ModelMapping)
+			assert.Equal(t, wantModels, loaded.ChannelInfo.MultiKeyModels[0], "clearing mapping must not delete previously added source IDs")
+			assert.Equal(t, wantModels, result.Data.Models)
+			assert.Equal(t, "allowlist", result.Data.ScopeMode)
+			assert.Equal(t, wantCatalog, loaded.GetModels())
+			assert.Equal(t, wantCatalog, result.Data.ChannelModels)
 		}
 		assert.Empty(t, loaded.ChannelInfo.MultiKeyModelMappings, "clearing the list restores channel inheritance")
 		entry, err := model.ChannelKeyEntryByID(channel.Id, loaded.KeyEntryIDs[0])
@@ -1098,6 +1219,70 @@ func TestMultiKeyModelMappingFollowsStableKeyAndInheritsChannelRules(t *testing.
 		assert.Equal(t, channelMapping, cached.GetModelMapping())
 		assert.Equal(t, rootID, loaded.ChannelInfo.MultiKeyUsers[1], "the neighboring allocation keeps its owner")
 	}
+
+	t.Run("all scope remains routable after mapping Save and cache reconstruction", func(t *testing.T) {
+		id := loaded.KeyEntryIDStrings[1]
+		rev := loaded.KeyEntryRevisions[1]
+		mapping := `{"All-Alias":"All-Upstream"}`
+		response := postMultiKeyManage(t, rootID, MultiKeyManageRequest{
+			ChannelId: channel.Id, Action: "set_key_model_mapping", KeyEntryID: id,
+			ExpectedRev: &rev, ModelMapping: &mapping,
+		})
+		require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+		require.NoError(t, common.Unmarshal(response.Body.Bytes(), &savedResult))
+		require.True(t, savedResult.Success, response.Body.String())
+		assert.Equal(t, "all", savedResult.Data.ScopeMode)
+		assert.Equal(t, []string{"All-Alias"}, savedResult.Data.Models)
+		assert.Equal(t, append(slices.Clone(wantCatalog), "All-Alias"), savedResult.Data.ChannelModels)
+		entry, err := model.ChannelKeyEntryByID(channel.Id, loaded.KeyEntryIDs[1])
+		require.NoError(t, err)
+		assert.Equal(t, "all", entry.ScopeMode)
+		assert.Equal(t, []string{"All-Alias"}, entry.KeyModels())
+		assert.Equal(t, rootID, entry.BoundUserId)
+		persisted, err := model.GetChannelById(channel.Id, true)
+		require.NoError(t, err)
+		cached, err := model.CacheGetChannel(channel.Id)
+		require.NoError(t, err)
+		model.InitChannelCache()
+		reconstructed, err := model.CacheGetChannel(channel.Id)
+		require.NoError(t, err)
+		for _, snapshot := range []*model.Channel{persisted, cached, reconstructed} {
+			assert.Equal(t, "all", snapshot.ChannelInfo.MultiKeyScopeModes[1])
+			assert.True(t, snapshot.KeyServesModel(1, "shared"), "adding aliases must not narrow an all-scope Key to its stored names")
+			key, index, apiErr := snapshot.GetNextEnabledKeyFor("shared", rootID)
+			require.Nil(t, apiErr)
+			assert.Equal(t, "mapping-three", key)
+			assert.Equal(t, 1, index, "the unrelated model remains routable through its bound all-scope Key")
+			assert.Equal(t, wantModels, snapshot.ChannelInfo.MultiKeyModels[0])
+			assert.NotContains(t, snapshot.GetModels(), "All-Upstream")
+		}
+	})
+
+	t.Run("empty inheritance response uses arrays", func(t *testing.T) {
+		empty := &model.Channel{Name: "empty-mapping-models", Type: constant.ChannelTypeOpenAI, Key: "empty-mapping-key", Group: "default", Status: common.ChannelStatusEnabled,
+			ChannelInfo: model.ChannelInfo{IsMultiKey: true, MultiKeySize: 1}}
+		require.NoError(t, empty.Insert())
+		t.Cleanup(func() { require.NoError(t, empty.Delete()) })
+		mapping := "{}"
+		response := postMultiKeyManage(t, rootID, MultiKeyManageRequest{
+			ChannelId: empty.Id, Action: "set_key_model_mapping", KeyEntryID: empty.KeyEntryIDStrings[0],
+			ExpectedRev: &empty.KeyEntryRevisions[0], ModelMapping: &mapping,
+		})
+		require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+		var result struct {
+			Success bool `json:"success"`
+			Data    struct {
+				Models        []string `json:"models"`
+				ScopeMode     string   `json:"scope_mode"`
+				ChannelModels []string `json:"channel_models"`
+			} `json:"data"`
+		}
+		require.NoError(t, common.Unmarshal(response.Body.Bytes(), &result))
+		require.True(t, result.Success, response.Body.String())
+		assert.Equal(t, []string{}, result.Data.Models)
+		assert.Equal(t, []string{}, result.Data.ChannelModels)
+		assert.Equal(t, "all", result.Data.ScopeMode)
+	})
 }
 
 func TestAppendDuplicateStaticCredentialWithoutLedgerKeepsAllocationIdentity(t *testing.T) {

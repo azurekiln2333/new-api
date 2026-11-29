@@ -500,7 +500,9 @@ channels, routing capability checks and diagnostic or reusable-socket attempts.
 - `POST /api/channel/multi_key/manage`, action `set_key_model_mapping`, requires
   `channel_id`, canonical string `key_entry_id`, positive current `expected_rev`
   and present string `model_mapping`. Response data is
-  `{revision, key_entry_id, rev, model_mapping}`. `get_key_status` returns each
+  `{revision, key_entry_id, rev, model_mapping, models, scope_mode, channel_models}`.
+  `models` and `channel_models` are arrays, including empty arrays; `scope_mode`
+  is `all` or `allowlist`. `get_key_status` returns each
   row's override only, not the merged channel map.
 
 ### 3. Contracts
@@ -511,6 +513,15 @@ that allocation's override. Exact Key source rules replace the corresponding
 channel rules; every other channel rule inherits. Preserve source/target case,
 public authorization/billing identity, scope mode, owner and stable ID/revision.
 Do not infer identity from credential text or preview.
+
+Saving a mapping unions its normalized exact source IDs into the selected Key's
+stored model list and shared channel catalog in the same locked transaction as
+the mapping, revision and audit. Preserve existing list order and scope mode;
+clearing an override does not remove existing models. Do not add target IDs.
+The UI merges only saved mapping sources into an open model draft so unrelated
+unsaved additions/removals survive. Its explicit Remove mapped targets action
+removes target-only IDs from an allowlist draft, retaining IDs that are also
+effective mapping sources. The normal scope Save persists that deliberate edit.
 
 Normalize before writing: the persistence boundary must assign the normalized
 return value, not only check its error. Nonempty overrides are bounded to 64 KiB,
@@ -537,6 +548,8 @@ protocol inheritance and frozen attempt URL independent of mapping semantics.
 | Override missing, cleared or legacy NULL | Inherit current channel rules |
 | Exact source override | Only that source rule changes; target spelling survives |
 | Invalid mapping / inherited cycle | Reject without revision or partial write |
+| Valid mapping Save | Mapping, source aliases, catalog and audit commit together |
+| Mapping cleared | Restore inheritance and preserve the existing model list |
 | Stale allocation revision | Conflict; do not save to its new neighbor |
 | Reorder/delete/plugin-credential filtering | Mapping stays with its stable allocation |
 | Late mapping Save/conflict after editor channel changes | Ignore it; never reload or overwrite the new editor |
@@ -555,8 +568,12 @@ Extend existing `TestDropPluginCredentials`,
 `TestSingleKeyDiscoveryKeepsSelectedMappingAndChannelInheritance`. Cover exact
 request DTO target + unchanged public identity, canonical SQL value, stale
 revision, invalid/cyclic rules, reorder/delete/clear and cache publication.
+Assert automatic alias additions preserve existing/sibling models and scope mode,
+and stale/invalid/audit failures preserve both mapping and model lists.
 The existing multi-key dialog suite covers stable-ID Save, explicit Restore
 inheritance and ignored obsolete conflict results using the shared editor.
+It also covers alias insertion into an unsaved draft, explicit target removal,
+chain-source preservation and cancellation without a scope write.
 
 `TestMigrationSchemaStability/{sqlite,mysql,postgres}/channel_key_model_mapping`
 checks fresh and reconstructed pre-column schemas twice, retained rows/indexes,

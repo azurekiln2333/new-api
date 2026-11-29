@@ -29,6 +29,7 @@ import { handleServerError } from '@/lib/handle-server-error'
 import { compareModelOptions } from '@/lib/model-options'
 
 import { fetchMultiKeyModels } from '../../api'
+import { findExposedTargetModels } from '../../lib/model-mapping-validation'
 import { isQuotaConflict } from '../../lib/quota-operation'
 
 type MultiKeyModelsEditorProps = {
@@ -40,6 +41,8 @@ type MultiKeyModelsEditorProps = {
   channelModels: string[]
   /** The initial allowlist, if any; scope mode is tracked independently. */
   initialModels: string[]
+  /** Sources committed by a mapping save; merge without resetting the draft. */
+  mappingModelAdditions?: { revision: number; models: string[] }
   channelModelMapping?: string
   keyModelMapping?: string
   isSaving: boolean
@@ -62,6 +65,12 @@ export function MultiKeyModelsEditor(props: MultiKeyModelsEditorProps) {
   const [upstreamModels, setUpstreamModels] = useState<string[] | null>(null)
   const [isFetching, setIsFetching] = useState(false)
   const discoveryRequest = useRef(0)
+
+  useLayoutEffect(() => {
+    const additions = props.mappingModelAdditions
+    if (!additions) return
+    setModels((current) => [...new Set([...current, ...additions.models])])
+  }, [props.mappingModelAdditions])
 
   useLayoutEffect(() => {
     setUpstreamModels(null)
@@ -140,6 +149,10 @@ export function MultiKeyModelsEditor(props: MultiKeyModelsEditorProps) {
     }
   }
 
+  const removableTargets = findExposedTargetModels(
+    JSON.stringify(Object.fromEntries(mappingHints)),
+    models
+  ).filter((model) => !mappingHints.has(model))
   const options = [
     ...new Set([...props.channelModels, ...models, ...(upstreamModels ?? [])]),
   ].map((model) => ({
@@ -180,6 +193,18 @@ export function MultiKeyModelsEditor(props: MultiKeyModelsEditorProps) {
             }}
           >
             {t('Clear all')}
+          </Button>
+          <Button
+            type='button'
+            variant='outline'
+            size='sm'
+            disabled={allModels || props.isSaving || isFetching || removableTargets.length === 0}
+            onClick={() => {
+              const targets = new Set(removableTargets)
+              setModels((current) => current.filter((model) => !targets.has(model)))
+            }}
+          >
+            {t('Remove mapped targets')}
           </Button>
           <Button
             type='button'
