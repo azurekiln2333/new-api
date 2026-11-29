@@ -178,6 +178,7 @@ import {
   getAdvancedCustomStats,
   transformChannelToFormDefaults,
   supportsChannelEndpointSelection,
+  supportsChannelUpstreamPool,
   supportsMultipleChannelKeys,
   type ChannelFormValues,
   deduplicateKeys,
@@ -376,6 +377,8 @@ const CAPABILITY_OPTIONS: Array<{
 const SENSITIVE_FORM_FIELDS = [
   'type',
   'base_url',
+  'base_urls',
+  'homepage_url',
   'key',
   'openai_organization',
   'other',
@@ -1044,6 +1047,19 @@ export function ChannelMutateDrawer({
           shouldValidate: true,
         })
       }
+      if (
+        target.kind === 'plugin' ||
+        !supportsChannelUpstreamPool(target.type)
+      ) {
+        form.setValue('base_urls', '', {
+          shouldDirty: true,
+          shouldValidate: true,
+        })
+        form.setValue('homepage_url', '', {
+          shouldDirty: true,
+          shouldValidate: true,
+        })
+      }
       setProviderTarget(target)
       setChoosingProvider(false)
     },
@@ -1399,7 +1415,7 @@ export function ChannelMutateDrawer({
   // key: the preview request carries the saved channel id and the draft key.
   // Advanced Custom keeps reusing the saved credential on the server.
   const editedKey =
-    isEditing && !isAdvancedCustom && currentKey?.trim()
+    isEditing && !isMultiKeyChannel && !isAdvancedCustom && currentKey?.trim()
       ? currentKey
       : undefined
   const editPreviewsDraftKey = Boolean(editedKey)
@@ -1454,6 +1470,10 @@ export function ChannelMutateDrawer({
   })
   const upstreamModelList =
     discovery.status === 'success' ? discovery.models : NO_UPSTREAM_MODELS
+  const upstreamMappingModelOptions = useMemo(
+    () => [...new Set([...currentModelsArray, ...upstreamModelList])],
+    [currentModelsArray, upstreamModelList]
+  )
   const batchMappingSource: ModelMappingBatchSource =
     upstreamModelList.length > 0 ? 'upstream' : 'channel'
   const canBatchMap =
@@ -1720,6 +1740,29 @@ export function ChannelMutateDrawer({
   const closeRedirectPanel = useCallback(() => {
     setRedirectPanelOpen(false)
   }, [])
+
+  const handleModelMappingHintClick = useCallback(
+    (model: string) => {
+      const mapping = modelMappingGuardrail.entries.find(
+        (entry) => entry.source === model
+      )
+      if (!mapping) return
+
+      if (window.innerWidth < REDIRECT_PANEL_MIN_VIEWPORT) {
+        requestMappingDraft(mapping.source, mapping.target)
+        return
+      }
+
+      openRedirectPanel()
+      raiseMappingDraft(mapping.source, mapping.target, 'to')
+    },
+    [
+      modelMappingGuardrail.entries,
+      openRedirectPanel,
+      raiseMappingDraft,
+      requestMappingDraft,
+    ]
+  )
 
   // Open a draft without guessing or publishing a request name.
   const handleFetchedRedirect = useCallback(
@@ -2944,8 +2987,8 @@ export function ChannelMutateDrawer({
                 value={field.value || ''}
                 onChange={field.onChange}
                 disabled={isSubmitting}
-                sourceModelOptions={currentModelsArray}
-                targetModelOptions={modelOptions.map((option) => option.value)}
+                sourceModelOptions={allModelsList}
+                targetModelOptions={upstreamMappingModelOptions}
                 onBatchAdd={
                   canBatchMap
                     ? () =>
@@ -3711,6 +3754,7 @@ export function ChannelMutateDrawer({
                       createLabel='Add custom model "{{value}}"'
                       maxVisibleChips={8}
                       copyChipOnClick
+                      onHintClick={handleModelMappingHintClick}
                     />
                   </FormControl>
                   <div className='text-muted-foreground flex flex-wrap items-center gap-x-2 gap-y-1 text-xs'>
@@ -3847,6 +3891,20 @@ export function ChannelMutateDrawer({
                     </AlertDescription>
                   </Alert>
                 )}
+                {discovery.status === 'success' && discovery.partial && (
+                  <Alert>
+                    <AlertDescription>
+                      <p>{t('Some keys could not fetch models')}</p>
+                      {discovery.results
+                        ?.filter((result) => result.error)
+                        .map((result) => (
+                          <p key={result.key_entry_id ?? result.key_index}>
+                            #{result.key_index + 1}: {result.error}
+                          </p>
+                        ))}
+                    </AlertDescription>
+                  </Alert>
+                )}
                 {discovery.status === 'success' &&
                   discovery.models.length === 0 && (
                     <EmptyState
@@ -3878,8 +3936,19 @@ export function ChannelMutateDrawer({
                             ? initialModelsRef.current
                             : currentModelsArray
                         }
-                        onChange={handleModelsChange}
-                        showChanges={isEditing}
+                        onChange={(selected) =>
+                          handleModelsChange(
+                            discovery.partial
+                              ? [
+                                  ...new Set([
+                                    ...currentModelsArray,
+                                    ...selected,
+                                  ]),
+                                ]
+                              : selected
+                          )
+                        }
+                        showChanges={isEditing && !discovery.partial}
                         redirectModels={redirectModelList}
                         redirectSourceModels={redirectModelKeyList}
                         onRedirectModel={handleFetchedRedirect}
@@ -4870,6 +4939,51 @@ export function ChannelMutateDrawer({
               />
             )}
 
+            {supportsChannelUpstreamPool(currentType) && (
+              <>
+                <FormField
+                  control={form.control}
+                  name='base_urls'
+                  render={({ field }) => (
+                    <FormItem>
+                      <FormLabel>{t('Base URL pool')}</FormLabel>
+                      <FormControl>
+                        <Textarea
+                          {...field}
+                          value={field.value ?? ''}
+                          rows={3}
+                        />
+                      </FormControl>
+                      <FormDescription>
+                        {t(
+                          'One HTTP(S) URL per line, up to 16 unique addresses. Paths are preserved; credentials, query and fragment are not allowed. Empty uses Base URL or the provider default.'
+                        )}
+                      </FormDescription>
+                      <FormMessage />
+                    </FormItem>
+                  )}
+                />
+                <FormField
+                  control={form.control}
+                  name='homepage_url'
+                  render={({ field }) => (
+                    <FormItem>
+                      <FormLabel>{t('Homepage URL')}</FormLabel>
+                      <FormControl>
+                        <Input {...field} value={field.value ?? ''} />
+                      </FormControl>
+                      <FormDescription>
+                        {t(
+                          'Optional HTTP(S) navigation address. Query and fragment are allowed. Empty opens the first effective Base URL.'
+                        )}
+                      </FormDescription>
+                      <FormMessage />
+                    </FormItem>
+                  )}
+                />
+              </>
+            )}
+
             {currentType === CHANNEL_TYPE_ADVANCED_CUSTOM && (
               <FormField
                 control={form.control}
@@ -5776,13 +5890,8 @@ export function ChannelMutateDrawer({
               }
               syncModels={redirectSyncModels}
               onSyncModelsChange={setRedirectSyncModels}
-              sourceModelOptions={modelOptions.map((option) => option.value)}
-              targetModelOptions={[
-                ...new Set([
-                  ...upstreamModelList,
-                  ...modelOptions.map((option) => option.value),
-                ]),
-              ]}
+              sourceModelOptions={allModelsList}
+              targetModelOptions={upstreamMappingModelOptions}
               draftRequest={mappingDraftRequest}
               onDraftRequestHandled={() => setMappingDraftRequest(null)}
               disabled={isSubmitting}

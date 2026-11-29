@@ -308,3 +308,37 @@ formatters, installs, database probes, Git/index/commit/push or locale writes ra
 No exact database version/result, deployed feature or runtime compatibility is
 claimed. Root owns independent review, integration, hosted validation and release.
 
+
+### 2026-11-29 explicit worker session rollover rule
+- User instruction: reopen each Pi conversation at 100 model turns; do not keep sending to a capped session or rely on compact as the rollover policy.
+- Before rollover, preserve exact worktree, owned paths, saved/frozen changes, remaining work, integration contracts and validation blockers. Stop the old writer; start a new conversation in the same existing Pi pane, restore gpt-6.1-sol, verify the new session, and dispatch only that bounded ownership.
+- Root observed session_turn_limit_exceeded in w5D:p4, p6 and pK and initiated /new. Other ongoing writers keep their exclusive paths until frozen or explicitly stopped. Source review is not executable validation; all executable checks remain GitHub Actions only.
+
+### 2026-11-29 mapping list follow-up and release gate
+- User confirmed mapping Save auto-adds request IDs to the selected Key's models
+  and requested an explicit Remove mapped targets button. Backend exact3:
+  controller/channel_key_allocations.go, model/channel_key_entry.go projection,
+  and existing controller/channel_multi_key_test.go mapping regression. Frontend
+  exact4: channels/api.ts, dialogs/multi-key-manage-dialog.tsx,
+  dialogs/multi-key-models-editor.tsx and existing multi-key-manage-dialog suite.
+- p2 and p5 froze source; pM independently accepted the final backend/frontend
+  source. Atomic source-only union, explicit all-scope projection, response arrays,
+  draft preservation, target-only removal and stale response guards are retained.
+  Mapping removal is a draft action followed by normal scope Save; it does not
+  delete the mapping or mutate sibling allocations. Existing UI key is reused.
+- Diagnostic source facts now preserve explicit usage semantic and normalized
+  cache writes with matching optional-log metadata. pH accepted the correction;
+  legacy fallback matches existing service semantics. The actual persistence
+  regression is included in the real-three-database controller gate.
+- CI 46243218790 for head 386ec3c76 passed 3,957 frontend tests and its build.
+  Root applied its complete hosted formatter artifact. Backend exposed one old
+  empty-scope assertion in TestMultiKeyModelSyncPreviewAndApply; p2 corrected it
+  to explicit all and checked actual routing outside the added candidate list.
+  pM independently accepted that bounded correction. Final hosted rerun required.
+  Locale 46243218703 has no missing keys and an empty patch; the fresh/released
+  migration report completed 35 phases across seven topologies. PR16 is unmerged.
+- p5 and p2 were frozen and reopened before 100 assistant turns, with model
+  gpt-6.1-sol verified and bounded ownership restored. Other lanes remain frozen.
+- No production activation/import/log cleanup/TTL/settings operations. All checks,
+  formatting, builds and probes remain GitHub Actions only. Root retains final
+  commit, exact-head merge and GHCR/release verification ownership.

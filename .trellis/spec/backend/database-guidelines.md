@@ -500,7 +500,9 @@ channels, routing capability checks and diagnostic or reusable-socket attempts.
 - `POST /api/channel/multi_key/manage`, action `set_key_model_mapping`, requires
   `channel_id`, canonical string `key_entry_id`, positive current `expected_rev`
   and present string `model_mapping`. Response data is
-  `{revision, key_entry_id, rev, model_mapping}`. `get_key_status` returns each
+  `{revision, key_entry_id, rev, model_mapping, models, scope_mode, channel_models}`.
+  `models` and `channel_models` are arrays, including empty arrays; `scope_mode`
+  is `all` or `allowlist`. `get_key_status` returns each
   row's override only, not the merged channel map.
 
 ### 3. Contracts
@@ -511,6 +513,17 @@ that allocation's override. Exact Key source rules replace the corresponding
 channel rules; every other channel rule inherits. Preserve source/target case,
 public authorization/billing identity, scope mode, owner and stable ID/revision.
 Do not infer identity from credential text or preview.
+
+Saving a mapping unions its normalized exact source IDs into the selected Key's
+stored model list and shared channel catalog in the same locked transaction as
+the mapping, revision and audit. Preserve existing list order and scope mode;
+project explicit `all` when a stored list is nonempty so legacy inference cannot
+narrow the allocation to an allowlist after reload or cache reconstruction.
+Clearing an override does not remove existing models. Do not add target IDs.
+The UI merges only saved mapping sources into an open model draft so unrelated
+unsaved additions/removals survive. Its explicit Remove mapped targets action
+removes target-only IDs from an allowlist draft, retaining IDs that are also
+effective mapping sources. The normal scope Save persists that deliberate edit.
 
 Normalize before writing: the persistence boundary must assign the normalized
 return value, not only check its error. Nonempty overrides are bounded to 64 KiB,
@@ -537,6 +550,8 @@ protocol inheritance and frozen attempt URL independent of mapping semantics.
 | Override missing, cleared or legacy NULL | Inherit current channel rules |
 | Exact source override | Only that source rule changes; target spelling survives |
 | Invalid mapping / inherited cycle | Reject without revision or partial write |
+| Valid mapping Save | Mapping, source aliases, catalog and audit commit together |
+| Mapping cleared | Restore inheritance and preserve the existing model list |
 | Stale allocation revision | Conflict; do not save to its new neighbor |
 | Reorder/delete/plugin-credential filtering | Mapping stays with its stable allocation |
 | Late mapping Save/conflict after editor channel changes | Ignore it; never reload or overwrite the new editor |
@@ -555,8 +570,12 @@ Extend existing `TestDropPluginCredentials`,
 `TestSingleKeyDiscoveryKeepsSelectedMappingAndChannelInheritance`. Cover exact
 request DTO target + unchanged public identity, canonical SQL value, stale
 revision, invalid/cyclic rules, reorder/delete/clear and cache publication.
+Assert automatic alias additions preserve existing/sibling models and scope mode,
+and stale/invalid/audit failures preserve both mapping and model lists.
 The existing multi-key dialog suite covers stable-ID Save, explicit Restore
 inheritance and ignored obsolete conflict results using the shared editor.
+It also covers alias insertion into an unsaved draft, explicit target removal,
+chain-source preservation and cancellation without a scope write.
 
 `TestMigrationSchemaStability/{sqlite,mysql,postgres}/channel_key_model_mapping`
 checks fresh and reconstructed pre-column schemas twice, retained rows/indexes,
@@ -574,6 +593,81 @@ original string; or compact Keys without compacting their mapping projection.
 
 Correct: assign the normalized value before SQL, and move each surviving Key's
 mapping into a new index-keyed map alongside its other allocation attributes.
+
+---
+
+## Stable allocation remarks
+
+### 1. Scope / Trigger
+
+Apply to multi-Key remarks, allocation reconciliation, management snapshots and
+fresh/released-version migrations. A remark belongs to an allocation identity.
+
+### 2. Signatures
+
+`ChannelKeyEntry.Remark string` maps to nullable `channel_key_entries.remark TEXT`
+without a database default. Legacy SQL NULL is exposed as an empty JSON string.
+`Channel.KeyEntryRemarks map[int64]string` is a read-only projection excluded from
+SQL and channel JSON. `SetRemark(string) error` validates persisted values.
+
+`POST /api/channel/multi_key/manage`, action `set_key_remark`, requires canonical
+string `key_entry_id`, positive `expected_rev` and a present string `remark`.
+Success data is `{revision,key_entry_id,rev,remark}`; `get_key_status` includes
+each allocation's remark.
+
+### 3. Contracts
+
+An empty string clears the remark. Preserve whitespace and allow at most 255
+Unicode code points; reject invalid UTF-8 and NUL for PostgreSQL compatibility.
+Use the existing sensitive-write authorization, locked allocation mutation,
+revision checks, transactional audit and publication. Audit records changed
+field names and stable identity, never the remark text or credential.
+
+Rebuild the ID-keyed projection from authoritative allocation rows. Reorder and
+equal static credentials must retain their independent remarks. Single-Key
+discovery copies project the selected stable ID; ad-hoc typed credentials clear
+the projection. Deduplication compares remarks as part of allocation policy.
+
+### 4. Validation & Error Matrix
+
+| Input / transition | Required result |
+| --- | --- |
+| Missing remark, ID or positive revision | Reject without mutation |
+| Empty remark | Clear only the selected allocation |
+| 255 Unicode code points, including astral characters | Preserve exact text |
+| 256 code points, invalid UTF-8 or NUL | Reject without a partial write |
+| Reordered allocation with a valid stable identity | Update that allocation |
+| Stale revision, mismatched supplied index or audit failure | Preserve remark and revisions |
+| Legacy SQL NULL | Return an empty string |
+
+### 5. Good / Base / Bad Cases
+
+Good: duplicate credentials retain distinct remarks after reorder and unrelated
+saves. Base: legacy rows read with an empty remark. Bad: indexing remarks by
+credential text silently assigns one allocation's note to its sibling.
+
+### 6. Tests Required
+
+Run `TestMultiKeyRemarkFollowsStableAllocation` and
+`TestMultiKeyRemarkRejectsInvalidAndRollsBack` with each real
+`TEST_CHANNEL_SQL_DSN` engine. Keep Unicode, clear, revision, permission,
+duplicate/reorder/cache and transaction rollback assertions.
+
+`TestMigrationSchemaStability` and the actual latest-release startup probe cover
+nullable TEXT, NULL/empty/255-rune multi-byte values and startup twice. The probe
+must compile against released source without referring to the new Go field.
+When the released column is absent, verify all migrated cells are NULL before
+seeding only designated current rows; compare a concrete complete expected
+snapshot. The second startup writes no remarks and must match all saved rows,
+schema and indexes. Do not add a generic remark exception to row comparison.
+Source review does not establish database compatibility; hosted results must
+record the exact engine versions and integrated SHA.
+
+### 7. Wrong vs Correct
+
+Wrong: persist a position-keyed remark map or allow arbitrary remark differences
+in the released migration comparison. Correct: mutate the locked stable row and
+compare every remark cell against an explicit expected snapshot.
 
 ---
 

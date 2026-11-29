@@ -146,9 +146,9 @@ func TestMigrationSchemaStability(t *testing.T) {
 						require.NoError(t, db.Migrator().DropTable(&ChannelKeyEntry{}))
 						t.Cleanup(func() { require.NoError(t, db.Migrator().DropTable(&ChannelKeyEntry{})) })
 						rows := []ChannelKeyEntry{
-							{ChannelId: 17, Position: 0, Key: "same-key", ScopeMode: "all", Models: "[]", Status: common.ChannelStatusEnabled, ConfigRevision: 3, CreatedTime: 11, UpdatedTime: 12},
-							{ChannelId: 17, Position: 1, Key: "same-key", BoundUserId: 41, ScopeMode: "allowlist", Models: "[]", Status: common.ChannelStatusManuallyDisabled, DisabledReason: "manual", DisabledTime: 13, ConfigRevision: 7, CreatedTime: 10, UpdatedTime: 14},
-							{ChannelId: 17, Position: 2, Key: "retired-key", CredentialRef: "vendor:account", ScopeMode: "allowlist", Models: `["DeepSeek-R1"]`, Status: common.ChannelStatusAutoDisabled, ConfigRevision: 9, RetiredAt: 15, CreatedTime: 9, UpdatedTime: 15},
+							{ChannelId: 17, Position: 0, Key: "same-key", ScopeMode: "all", Models: "[]", Status: common.ChannelStatusEnabled, UpstreamProtocol: "inherit", ConfigRevision: 3, CreatedTime: 11, UpdatedTime: 12},
+							{ChannelId: 17, Position: 1, Key: "same-key", BoundUserId: 41, ScopeMode: "allowlist", Models: "[]", Status: common.ChannelStatusManuallyDisabled, DisabledReason: "manual", DisabledTime: 13, UpstreamProtocol: "inherit", ConfigRevision: 7, CreatedTime: 10, UpdatedTime: 14},
+							{ChannelId: 17, Position: 2, Key: "retired-key", CredentialRef: "vendor:account", ScopeMode: "allowlist", Models: `["DeepSeek-R1"]`, Status: common.ChannelStatusAutoDisabled, UpstreamProtocol: "inherit", ConfigRevision: 9, RetiredAt: 15, CreatedTime: 9, UpdatedTime: 15},
 						}
 						var legacyIndexes map[string]codeOperationIndex
 						if mode == "legacy_upgrade" {
@@ -157,7 +157,7 @@ func TestMigrationSchemaStability(t *testing.T) {
 							// separate requirement for full startup compatibility.
 							require.NoError(t, db.AutoMigrate(&migrationChannelKeyEntryV1{}))
 							require.False(t, db.Migrator().HasColumn(&ChannelKeyEntry{}, "model_mapping"))
-							require.NoError(t, db.Omit("ModelMapping").Create(&rows).Error)
+							require.NoError(t, db.Omit("ModelMapping", "UpstreamProtocol", "Remark").Create(&rows).Error)
 							legacyIndexes = codeOperationIndexSnapshot(t, db, &migrationChannelKeyEntryV1{})
 						}
 						for pass := range 2 {
@@ -167,6 +167,7 @@ func TestMigrationSchemaStability(t *testing.T) {
 								assert.Empty(t, recorder.schemaMutations(), "the second migration must not repeat DDL")
 							}
 							require.True(t, db.Migrator().HasColumn(&ChannelKeyEntry{}, "model_mapping"))
+							require.True(t, db.Migrator().HasColumn(&ChannelKeyEntry{}, "remark"))
 							if pass == 0 {
 								if mode == "fresh" {
 									require.NoError(t, db.Create(&rows).Error)
@@ -177,7 +178,10 @@ func TestMigrationSchemaStability(t *testing.T) {
 								// A payload wider than VARCHAR(255) proves the new column
 								// stores the complete mapping and retains target casing.
 								rows[1].ModelMapping = `{"` + strings.Repeat("s", 200) + `":"` + strings.Repeat("T", 200) + `"}`
-								require.NoError(t, db.Model(&ChannelKeyEntry{}).Where("id = ?", rows[1].Id).Update("model_mapping", rows[1].ModelMapping).Error)
+								rows[1].Remark = strings.Repeat("备注", 127) + "终"
+								require.NoError(t, db.Model(&ChannelKeyEntry{}).Where("id = ?", rows[1].Id).Updates(map[string]any{
+									"model_mapping": rows[1].ModelMapping, "remark": rows[1].Remark,
+								}).Error)
 							}
 							var saved []ChannelKeyEntry
 							require.NoError(t, db.Order("position, id").Find(&saved).Error)
@@ -186,6 +190,15 @@ func TestMigrationSchemaStability(t *testing.T) {
 								assert.Equal(t, legacyIndexes, codeOperationIndexSnapshot(t, db, &ChannelKeyEntry{}), "allocation indexes must survive the additive migration")
 							}
 						}
+						// Explicit empty updates persist a clear, including a legacy NULL.
+						require.NoError(t, db.Model(&ChannelKeyEntry{}).Where("id = ?", rows[0].Id).Update("remark", nil).Error)
+						var empty ChannelKeyEntry
+						require.NoError(t, db.First(&empty, rows[0].Id).Error)
+						assert.Empty(t, empty.Remark)
+						require.NoError(t, db.Model(&ChannelKeyEntry{}).Where("id = ?", rows[1].Id).Update("remark", "").Error)
+						empty = ChannelKeyEntry{}
+						require.NoError(t, db.First(&empty, rows[1].Id).Error)
+						assert.Empty(t, empty.Remark)
 						err := db.Transaction(func(tx *gorm.DB) error { return tx.Create(&rows[0]).Error })
 						assert.Error(t, err, "migration must retain primary-key uniqueness")
 					})

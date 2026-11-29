@@ -66,6 +66,147 @@ import { ChannelMutateDrawer } from '../drawers/channel-mutate-drawer'
 
 const originalAuth = useAuthStore.getState().auth
 
+test.each([1, 14])(
+  'type %s round-trips address fields while replacing unsupported raw settings',
+  (type) => {
+    const channel = {
+      ...editingChannel,
+      type,
+      setting: JSON.stringify({
+        base_urls: ['https://one.example/prefix/', 'https://two.example/api'],
+        homepage_url: 'https://portal.example/account?tab=usage#today',
+        custom_transport: { keep: true },
+        http_protocol: 'http1',
+      }),
+    }
+    const values = transformChannelToFormDefaults(channel)
+    expect(values.base_urls).toBe(
+      'https://one.example/prefix/\nhttps://two.example/api'
+    )
+    expect(values.homepage_url).toBe(
+      'https://portal.example/account?tab=usage#today'
+    )
+    const parsed = channelFormSchema.parse({ ...values, http_protocol: 'auto' })
+    for (const payload of [
+      transformFormDataToCreatePayload(parsed).channel,
+      transformFormDataToUpdatePayload(parsed, channel.id),
+    ]) {
+      const saved = JSON.parse(payload.setting ?? '{}')
+      expect(saved).toMatchObject({
+        base_urls: ['https://one.example/prefix/', 'https://two.example/api'],
+        homepage_url: 'https://portal.example/account?tab=usage#today',
+      })
+      expect(saved).not.toHaveProperty('custom_transport')
+      expect(saved).not.toHaveProperty('http_protocol')
+      const reloaded = transformChannelToFormDefaults({
+        ...channel,
+        setting: payload.setting,
+      })
+      expect(reloaded.base_urls).toBe(values.base_urls)
+      expect(reloaded.homepage_url).toBe(values.homepage_url)
+    }
+    const cleared = JSON.parse(
+      buildSettingJSON({ ...values, base_urls: '', homepage_url: '' })
+    )
+    expect(cleared).toMatchObject({
+      base_urls: [],
+      homepage_url: '',
+    })
+    expect(cleared).not.toHaveProperty('custom_transport')
+  }
+)
+
+test.each([
+  {
+    base_urls: 'https://one.example/api\n https://one.example/api ',
+    field: 'base_urls',
+  },
+  {
+    base_urls: Array.from(
+      { length: 17 },
+      (_, i) => `https://node${i}.example`
+    ).join('\n'),
+    field: 'base_urls',
+  },
+  { base_urls: 'https://user:secret@one.example', field: 'base_urls' },
+  { base_urls: 'https://@one.example', field: 'base_urls' },
+  { base_urls: 'https://one.example?key=value', field: 'base_urls' },
+  { base_urls: 'https://one.example/#fragment', field: 'base_urls' },
+  { base_urls: 'https://one.example/path%0a', field: 'base_urls' },
+  { base_urls: 'https://one.example/path%5c', field: 'base_urls' },
+  { base_urls: 'ftp://one.example', field: 'base_urls' },
+  { base_urls: `https://one.example/${'界'.repeat(700)}`, field: 'base_urls' },
+  { homepage_url: 'javascript:alert(1)', field: 'homepage_url' },
+  { homepage_url: 'https://user:secret@portal.example', field: 'homepage_url' },
+  { homepage_url: 'https://portal.example/%0d', field: 'homepage_url' },
+])(
+  'rejects unsafe or duplicate address configuration $field: $base_urls $homepage_url',
+  (input) => {
+    const result = channelFormSchema.safeParse({
+      ...transformChannelToFormDefaults(editingChannel),
+      ...input,
+    })
+    expect(result.success).toBe(false)
+    if (!result.success) {
+      expect(result.error.issues).toContainEqual(
+        expect.objectContaining({ path: [input.field] })
+      )
+    }
+  }
+)
+
+test('pool normalization trims addresses but preserves path prefixes and legacy fallback', () => {
+  const values = channelFormSchema.parse({
+    ...transformChannelToFormDefaults(editingChannel),
+    base_urls: ' https://one.example/path/ \n\n https://two.example/path ',
+    homepage_url: ' https://portal.example/?tab=billing#today ',
+  })
+  expect(JSON.parse(buildSettingJSON(values))).toMatchObject({
+    base_urls: ['https://one.example/path/', 'https://two.example/path'],
+    homepage_url: 'https://portal.example/?tab=billing#today',
+  })
+  expect(channelFormSchema.safeParse({ ...values, type: 43 }).success).toBe(
+    false
+  )
+  const legacy = transformChannelToFormDefaults({
+    ...editingChannel,
+    setting: '{}',
+  })
+  expect(legacy.base_urls).toBe('')
+  expect(legacy.homepage_url).toBe('')
+  expect(
+    transformFormDataToUpdatePayload(legacy, editingChannel.id).base_url
+  ).toBe(editingChannel.base_url)
+})
+
+test.each([1, 14])(
+  'the type %s editor saves and clears the pool and homepage using existing fields',
+  async (type) => {
+    editingChannel.type = type
+    editingChannel.setting = '{"custom_transport":{"keep":true}}'
+    const put = vi
+      .spyOn(api, 'put')
+      .mockResolvedValue({ data: { success: true } })
+    const user = userEvent.setup()
+    render(<ConfigurationHarness currentRow={editingChannel} />)
+    await screen.findByDisplayValue('Existing channel')
+    const pool = screen.getByRole('textbox', { name: 'Base URL pool' })
+    const homepage = screen.getByRole('textbox', { name: 'Homepage URL' })
+    await user.type(pool, 'https://one.example/path/\nhttps://two.example')
+    await user.type(homepage, 'https://portal.example/?tab=usage#today')
+    await user.click(screen.getByRole('button', { name: 'Update Channel' }))
+    await waitFor(() => expect(put).toHaveBeenCalledTimes(1))
+    const saved = JSON.parse(
+      (put.mock.calls[0][1] as { setting: string }).setting
+    )
+    expect(saved).toMatchObject({
+      base_urls: ['https://one.example/path/', 'https://two.example'],
+      homepage_url: 'https://portal.example/?tab=usage#today',
+    })
+    expect(saved).not.toHaveProperty('custom_transport')
+  }
+)
+
 test.each([undefined, false, true])(
   'goal restriction %s survives channel create, update, reload and toggle',
   (denyGoal) => {
@@ -1134,7 +1275,7 @@ test.each(['create', 'edit'])(
       fireEvent.change(screen.getByLabelText('API Key *'), {
         target: { value: 'channel-key' },
       })
-      fireEvent.change(screen.getByLabelText(/Base URL/), {
+      fireEvent.change(screen.getByLabelText(/^Base URL$/), {
         target: { value: 'https://channel.example' },
       })
     } else {
@@ -1335,7 +1476,9 @@ test('retrying extension metadata preserves the editable built-in draft and sele
     await screen.findByRole('group', { name: 'Plugin extensions' })
   ).toBeVisible()
   expect(screen.getByLabelText('Name *')).toHaveValue('Keep this draft')
-  expect(screen.getByLabelText(/Base URL/)).toHaveValue('https://saved.example')
+  expect(screen.getByLabelText(/^Base URL$/)).toHaveValue(
+    'https://saved.example'
+  )
   expect(screen.getByRole('button', { name: 'custom-model' })).toBeVisible()
   expect(
     screen.queryByRole('button', { name: 'sora-2' })
@@ -1363,7 +1506,7 @@ test('loading a replacement plugin preserves an already selected legacy creation
   fireEvent.change(screen.getByLabelText('API Key *'), {
     target: { value: 'draft-key' },
   })
-  fireEvent.change(screen.getByLabelText(/Base URL/), {
+  fireEvent.change(screen.getByLabelText(/^Base URL$/), {
     target: { value: 'https://draft.example' },
   })
   await user.type(
@@ -1384,7 +1527,9 @@ test('loading a replacement plugin preserves an already selected legacy creation
   await user.click(legacy)
   expect(screen.getByLabelText('Name *')).toHaveValue('Legacy draft')
   expect(screen.getByLabelText('API Key *')).toHaveValue('draft-key')
-  expect(screen.getByLabelText(/Base URL/)).toHaveValue('https://draft.example')
+  expect(screen.getByLabelText(/^Base URL$/)).toHaveValue(
+    'https://draft.example'
+  )
   expect(screen.getByRole('button', { name: 'draft-model' })).toBeVisible()
   await user.click(screen.getByRole('button', { name: 'Create Channel' }))
   await waitFor(() =>
@@ -1525,6 +1670,47 @@ test('model discovery discards a response for old credentials and retains manual
     screen.getByRole('button', { name: 'current-upstream-model' })
   ).toBeVisible()
   expect(screen.getByText('custom-model')).toBeVisible()
+})
+
+test('partial all-Key discovery shows failed Keys and preserves selected models when accepting additions', async () => {
+  vi.spyOn(api, 'post').mockResolvedValue({
+    data: {
+      success: true,
+      data: ['new-upstream-model'],
+      partial: true,
+      results: [
+        { key_index: 0, key_entry_id: '101', models: ['new-upstream-model'] },
+        {
+          key_index: 1,
+          key_entry_id: '102',
+          error: 'Upstream rejected the key',
+        },
+      ],
+    },
+  })
+  const user = userEvent.setup()
+  render(<ConfigurationHarness />)
+  await user.click(screen.getByRole('option', { name: /^OpenAI / }))
+  fireEvent.change(screen.getByLabelText('API Key *'), {
+    target: { value: 'test-key' },
+  })
+  await user.type(
+    screen.getByRole('combobox', { name: 'Select models or add custom ones' }),
+    'manual-model,'
+  )
+  await user.keyboard('{Escape}')
+  await user.click(screen.getByRole('button', { name: 'Fetch from Upstream' }))
+  expect(
+    await screen.findByText('Some keys could not fetch models')
+  ).toBeVisible()
+  expect(screen.getByText('#2: Upstream rejected the key')).toBeVisible()
+  await user.click(
+    await screen.findByRole('checkbox', { name: 'new-upstream-model' })
+  )
+  expect(screen.getByRole('button', { name: 'manual-model' })).toBeVisible()
+  expect(
+    screen.getByRole('button', { name: 'new-upstream-model' })
+  ).toBeVisible()
 })
 
 test('model discovery reports failures inline and allows an empty result to fall back to manual models', async () => {
@@ -2923,14 +3109,19 @@ test('the model list summarizes redirects, counts them on the routing tab, and j
   const user = userEvent.setup()
   render(<ConfigurationHarness currentRow={editingChannel} />)
   await screen.findByDisplayValue('Existing channel')
-  expect(screen.getByText('1 model(s) redirected')).toBeVisible()
+  const mappingSummary = screen.getByText('1 model(s) redirected')
+  expect(mappingSummary).toBeVisible()
   const tab = screen.getByRole('tab', { name: /Routing & Mapping/ })
   expect(tab).toHaveAccessibleName(/^Routing & Mapping\s?1 model mapping\(s\)$/)
   expect(
     within(tab).queryByRole('img', { name: 'Configured' })
   ).not.toBeInTheDocument()
 
-  await user.click(screen.getByRole('button', { name: 'Edit mapping' }))
+  const summaryActions = mappingSummary.parentElement
+  if (!summaryActions) throw new Error('mapping summary actions missing')
+  await user.click(
+    within(summaryActions).getByRole('button', { name: 'Edit mapping' })
+  )
   expect(tab).toHaveAttribute('aria-selected', 'true')
   expect(
     screen.getByRole('combobox', { name: 'Request Model Name' })
@@ -2967,6 +3158,114 @@ test('mapping guardrail alerts link to the tab that holds the fix', async () => 
   expect(routingTab).toHaveAttribute('aria-selected', 'true')
   await user.click(screen.getByRole('button', { name: 'View models' }))
   expect(connectionTab).toHaveAttribute('aria-selected', 'true')
+})
+
+test.each([false, true])(
+  'mapping chip hint opens the existing editor on wide screen=%s',
+  async (wideScreen) => {
+    if (wideScreen) useWideScreen()
+    editingChannel.model_mapping = '{"custom-model":"upstream-model"}'
+    const user = userEvent.setup()
+    render(<ConfigurationHarness currentRow={editingChannel} />)
+    await screen.findByDisplayValue('Existing channel')
+
+    const models = within(screen.getByRole('group', { name: 'Models' }))
+    const chip = models
+      .getByRole('button', { name: 'custom-model' })
+      .closest<HTMLElement>('[data-slot="combobox-chip"]')
+    if (!chip) throw new Error('mapped model chip missing')
+    await user.click(within(chip).getByRole('button', { name: 'Edit mapping' }))
+
+    const editor = wideScreen
+      ? within(
+          await screen.findByRole('complementary', { name: 'Model redirects' })
+        )
+      : within(screen.getByRole('group', { name: 'Model Mapping' }))
+    expect(
+      editor.getByRole('combobox', { name: 'Request Model Name' })
+    ).toHaveValue('custom-model')
+    expect(
+      editor.getByRole('combobox', { name: 'Upstream Model Name' })
+    ).toHaveValue('upstream-model')
+  }
+)
+
+test('normal and floating channel mapping use site request models and channel plus discovered upstream models', async () => {
+  useWideScreen()
+  editingChannel.models = 'channel-model'
+  editingChannel.model_mapping = '{"saved-request":"saved-upstream"}'
+  const baseGet = vi.mocked(api.get).getMockImplementation()
+  vi.spyOn(api, 'get').mockImplementation(async (url, ...rest) => {
+    if (url === '/api/channel/fetch_models/42') {
+      return { data: { success: true, data: ['upstream-model'] } }
+    }
+    if (url === '/api/channel/models') {
+      return { data: { success: true, data: [{ id: 'catalog-request-only' }] } }
+    }
+    return baseGet?.(url, ...rest)
+  })
+  const user = userEvent.setup()
+  render(<ConfigurationHarness currentRow={editingChannel} />)
+  await screen.findByDisplayValue('Existing channel')
+  await user.click(screen.getByRole('button', { name: 'Fetch from Upstream' }))
+  await screen.findByRole('checkbox', { name: 'upstream-model' })
+  await user.click(screen.getByRole('tab', { name: /Routing & Mapping/ }))
+
+  const requestModel = screen.getByRole('combobox', {
+    name: 'Request Model Name',
+  })
+  const upstreamModel = screen.getByRole('combobox', {
+    name: 'Upstream Model Name',
+  })
+  expect(requestModel).toHaveValue('saved-request')
+  expect(upstreamModel).toHaveValue('saved-upstream')
+
+  await user.click(requestModel)
+  expect(
+    await screen.findByRole('option', { name: 'catalog-request-only' })
+  ).toBeVisible()
+  await user.keyboard('{Escape}')
+
+  await user.click(upstreamModel)
+  expect(
+    await screen.findByRole('option', { name: 'channel-model' })
+  ).toBeVisible()
+  expect(
+    await screen.findByRole('option', { name: 'upstream-model' })
+  ).toBeVisible()
+  expect(
+    screen.queryByRole('option', { name: 'catalog-request-only' })
+  ).not.toBeInTheDocument()
+
+  await user.keyboard('{Escape}')
+  await user.click(screen.getByRole('tab', { name: /Connection & Models/ }))
+  await user.click(screen.getByRole('button', { name: 'Redirect panel' }))
+  const panel = within(
+    await screen.findByRole('complementary', { name: 'Model redirects' })
+  )
+  await user.click(
+    panel.getAllByRole('combobox', { name: 'Request Model Name' })[0]
+  )
+  expect(
+    await screen.findByRole('option', { name: 'catalog-request-only' })
+  ).toBeVisible()
+  expect(
+    screen.queryByRole('option', { name: 'channel-model' })
+  ).not.toBeInTheDocument()
+
+  await user.keyboard('{Escape}')
+  await user.click(
+    panel.getAllByRole('combobox', { name: 'Upstream Model Name' })[0]
+  )
+  expect(
+    await screen.findByRole('option', { name: 'channel-model' })
+  ).toBeVisible()
+  expect(
+    await screen.findByRole('option', { name: 'upstream-model' })
+  ).toBeVisible()
+  expect(
+    screen.queryByRole('option', { name: 'catalog-request-only' })
+  ).not.toBeInTheDocument()
 })
 
 test('redirecting a model from the model picker publishes it, adds a mapping row, and focuses its upstream field', async () => {

@@ -385,7 +385,7 @@ func MigrateChannelBudgets(db *gorm.DB) error {
 
 // budgetLookupAllocation reads the allocation identity from the shared table
 // and validates that the attempt may use it.
-func budgetLookupAllocation(tx *gorm.DB, selection BudgetSelection) (*budgetKeyAllocation, error) {
+func budgetLookupAllocation(tx *gorm.DB, selection BudgetSelection, diagnosticScope bool) (*budgetKeyAllocation, error) {
 	if selection.ChannelID <= 0 || selection.AllocationID <= 0 || selection.AllocationRevision <= 0 || selection.UserID <= 0 {
 		return nil, fmt.Errorf("%w: channel and allocation are required", ErrBudgetAllocationInvalid)
 	}
@@ -438,8 +438,8 @@ func budgetLookupAllocation(tx *gorm.DB, selection BudgetSelection) (*budgetKeyA
 		}
 		// Catalog identity remains exact after request/canonical admission above.
 		// A stable Key may additionally authorize its effective upstream mapping;
-		// that capability does not widen channel, token or group identity.
-		if !budgetScopeServesModel(models, selection.ModelName, selection.CatalogModelName) &&
+		// only an explicit stable-Key diagnostic can bypass its Key allowlist.
+		if !diagnosticScope && !budgetScopeServesModel(models, selection.ModelName, selection.CatalogModelName) &&
 			!channel.keyScopeServesModel(allocation.Position, models, selection.ModelName) {
 			return nil, ErrBudgetAllocationInvalid
 		}

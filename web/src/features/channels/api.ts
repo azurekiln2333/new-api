@@ -55,8 +55,11 @@ import type {
   GetChannelsResponse,
   MultiKeyDedupResult,
   MultiKeyManageParams,
+  MultiKeyModelSelection,
   MultiKeyModelSyncResult,
+  MultiKeyProtocolResponse,
   MultiKeyStatusResponse,
+  ChannelUpstreamProtocol,
   ResetChannelBudgetParams,
   SearchChannelsParams,
   SearchChannelsResponse,
@@ -425,6 +428,7 @@ export async function testChannel(
     key_index?: number
     key_entry_id?: string
     expected_rev?: number
+    model_scope?: 'all'
   }
 ): Promise<ChannelTestResponse> {
   const res = await api.get(
@@ -660,6 +664,29 @@ export async function manageMultiKeys(
   return res.data
 }
 
+/** Pin one stable allocation's upstream protocol; never mutate by index. */
+export async function setMultiKeyProtocol(params: {
+  channelId: number
+  keyEntryId: string
+  expectedRev: number
+  upstreamProtocol: ChannelUpstreamProtocol
+}): Promise<MultiKeyProtocolResponse> {
+  if (
+    !/^[1-9]\d*$/.test(params.keyEntryId) ||
+    !Number.isSafeInteger(params.expectedRev) ||
+    params.expectedRev < 1
+  ) {
+    throw new Error('Channel key configuration changed, reload and retry')
+  }
+  return manageMultiKeys({
+    channel_id: params.channelId,
+    action: 'set_key_protocol',
+    key_entry_id: params.keyEntryId,
+    expected_rev: params.expectedRev,
+    upstream_protocol: params.upstreamProtocol,
+  }) as Promise<MultiKeyProtocolResponse>
+}
+
 /**
  * Set or clear the budget of one stable key allocation. Both the allocation
  * revision and the budget account version are sent: the first guards the entry,
@@ -870,7 +897,11 @@ export async function setMultiKeyModels(
   models: string[],
   keyEntryId?: string,
   expectedRev?: number,
-  scopeMode?: 'all' | 'allowlist'
+  scopeMode?: 'all' | 'allowlist',
+  options?: {
+    addModels?: boolean
+    expectedRevision?: number
+  }
 ): Promise<{
   success: boolean
   message?: string
@@ -884,6 +915,10 @@ export async function setMultiKeyModels(
     expected_rev: expectedRev,
     scope_mode: scopeMode,
     models,
+    ...(options?.addModels ? { add_models: true } : {}),
+    ...(options?.expectedRevision !== undefined
+      ? { expected_revision: options.expectedRevision }
+      : {}),
   }) as Promise<{
     success: boolean
     message?: string
@@ -905,6 +940,9 @@ export async function setMultiKeyModelMapping(params: {
     key_entry_id: string
     rev: number
     model_mapping: string
+    models: string[]
+    scope_mode: 'all' | 'allowlist'
+    channel_models: string[]
   }
 }> {
   return manageMultiKeys({
@@ -921,6 +959,43 @@ export async function setMultiKeyModelMapping(params: {
       key_entry_id: string
       rev: number
       model_mapping: string
+      models: string[]
+      scope_mode: 'all' | 'allowlist'
+      channel_models: string[]
+    }
+  }>
+}
+
+/** Save or clear the stable remark for one allocation. */
+export async function setMultiKeyRemark(params: {
+  channelId: number
+  keyEntryId: string
+  expectedRev: number
+  remark: string
+}): Promise<{
+  success: boolean
+  message?: string
+  data?: {
+    revision: number
+    key_entry_id: string
+    rev: number
+    remark: string
+  }
+}> {
+  return manageMultiKeys({
+    channel_id: params.channelId,
+    action: 'set_key_remark',
+    key_entry_id: params.keyEntryId,
+    expected_rev: params.expectedRev,
+    remark: params.remark,
+  }) as Promise<{
+    success: boolean
+    message?: string
+    data?: {
+      revision: number
+      key_entry_id: string
+      rev: number
+      remark: string
     }
   }>
 }
@@ -936,7 +1011,7 @@ export async function fetchMultiKeyModels(
 ): Promise<{
   success: boolean
   message?: string
-  data?: { models: string[] }
+  data?: { models: string[]; key_entry_id?: string; rev?: number }
 }> {
   return manageMultiKeys({
     channel_id: channelId,
@@ -947,18 +1022,20 @@ export async function fetchMultiKeyModels(
   }) as Promise<{
     success: boolean
     message?: string
-    data?: { models: string[] }
+    data?: { models: string[]; key_entry_id?: string; rev?: number }
   }>
 }
 
 /**
- * Fetch the upstream models of every enabled key. Preview by default; `apply`
- * writes the channel models and each successful key's model scope.
+ * Preview every enabled Key. Confirm only the explicitly selected additions
+ * from that owner-bound preview; never refetch or replace existing scopes.
  */
 export async function syncMultiKeyModels(
   channelId: number,
   apply: boolean,
-  expectedRevision?: number
+  expectedRevision?: number,
+  previewToken?: string,
+  modelSelections?: MultiKeyModelSelection[]
 ): Promise<{
   success: boolean
   message?: string
@@ -969,6 +1046,9 @@ export async function syncMultiKeyModels(
     action: 'sync_key_models',
     apply,
     expected_revision: expectedRevision,
+    ...(apply
+      ? { preview_token: previewToken, model_selections: modelSelections }
+      : {}),
   }) as Promise<{
     success: boolean
     message?: string

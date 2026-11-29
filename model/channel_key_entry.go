@@ -8,9 +8,12 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/pkg/jsplugin"
+	"github.com/QuantumNous/new-api/relaykit/dto"
 	"gorm.io/gorm"
 	"gorm.io/gorm/logger"
 )
@@ -79,23 +82,25 @@ func ProjectChannelKeyEntries(tx *gorm.DB, ctx context.Context, channels []*Chan
 // A credential is not an allocation identity; duplicate static credentials have
 // distinct rows, permissions, revisions and retained budget history.
 type ChannelKeyEntry struct {
-	Id             int64  `json:"id,string" gorm:"primaryKey;autoIncrement"`
-	ChannelId      int    `json:"channel_id" gorm:"not null;index:idx_channel_key_entries_order,priority:1"`
-	Position       int    `json:"position" gorm:"not null;index:idx_channel_key_entries_order,priority:2"`
-	Key            string `json:"-" gorm:"type:text;not null"`
-	CredentialRef  string `json:"-" gorm:"type:varchar(255);not null;default:''"`
-	BoundUserId    int    `json:"bound_user_id" gorm:"not null;default:0"`
-	ScopeMode      string `json:"scope_mode" gorm:"type:varchar(16);not null;default:'all'"`
-	Models         string `json:"-" gorm:"type:text;not null"`
-	ModelMapping   string `json:"-" gorm:"type:text"`
-	Status         int    `json:"status" gorm:"not null;default:1"`
-	DisabledReason string `json:"disabled_reason,omitempty" gorm:"type:text"`
-	DisabledTime   int64  `json:"disabled_time,omitempty" gorm:"not null;default:0"`
-	ConfigRevision int64  `json:"config_revision" gorm:"not null;default:1"`
-	RetiredAt      int64  `json:"retired_at" gorm:"not null;default:0"`
-	MergedIntoId   int64  `json:"merged_into_id,string" gorm:"not null;default:0"`
-	CreatedTime    int64  `json:"created_time" gorm:"not null;default:0"`
-	UpdatedTime    int64  `json:"updated_time" gorm:"not null;default:0"`
+	Id               int64  `json:"id,string" gorm:"primaryKey;autoIncrement"`
+	ChannelId        int    `json:"channel_id" gorm:"not null;index:idx_channel_key_entries_order,priority:1"`
+	Position         int    `json:"position" gorm:"not null;index:idx_channel_key_entries_order,priority:2"`
+	Key              string `json:"-" gorm:"type:text;not null"`
+	CredentialRef    string `json:"-" gorm:"type:varchar(255);not null;default:''"`
+	BoundUserId      int    `json:"bound_user_id" gorm:"not null;default:0"`
+	ScopeMode        string `json:"scope_mode" gorm:"type:varchar(16);not null;default:'all'"`
+	UpstreamProtocol string `json:"upstream_protocol" gorm:"type:varchar(16);not null;default:'inherit'"`
+	Models           string `json:"-" gorm:"type:text;not null"`
+	ModelMapping     string `json:"-" gorm:"type:text"`
+	Remark           string `json:"remark" gorm:"type:text"`
+	Status           int    `json:"status" gorm:"not null;default:1"`
+	DisabledReason   string `json:"disabled_reason,omitempty" gorm:"type:text"`
+	DisabledTime     int64  `json:"disabled_time,omitempty" gorm:"not null;default:0"`
+	ConfigRevision   int64  `json:"config_revision" gorm:"not null;default:1"`
+	RetiredAt        int64  `json:"retired_at" gorm:"not null;default:0"`
+	MergedIntoId     int64  `json:"merged_into_id,string" gorm:"not null;default:0"`
+	CreatedTime      int64  `json:"created_time" gorm:"not null;default:0"`
+	UpdatedTime      int64  `json:"updated_time" gorm:"not null;default:0"`
 }
 
 func (ChannelKeyEntry) TableName() string { return "channel_key_entries" }
@@ -108,6 +113,16 @@ var (
 	ErrChannelKeyEntryRevisionStale = errors.New("channel key allocation revision is stale")
 	ErrChannelAllocationsInactive   = errors.New("channel allocation budgets are not activated")
 )
+
+// SetRemark uses the channel memo's 255-character limit without trimming away
+// intentional whitespace. NUL is not portable to PostgreSQL text columns.
+func (entry *ChannelKeyEntry) SetRemark(remark string) error {
+	if !utf8.ValidString(remark) || utf8.RuneCountInString(remark) > 255 || strings.ContainsRune(remark, '\x00') {
+		return common.NewMessage("Invalid parameters")
+	}
+	entry.Remark = remark
+	return nil
+}
 
 func (entry *ChannelKeyEntry) KeyModels() []string {
 	var result []string
@@ -273,16 +288,31 @@ func ChannelKeyEntryByID(channelID int, id int64) (*ChannelKeyEntry, error) {
 // applyKeyEntryProjection never changes a revision or writes the database.
 func (channel *Channel) applyKeyEntryProjection(entries []ChannelKeyEntry) error {
 	keys := make([]string, 0, len(entries))
+	channel.KeyEntryRemarks = make(map[int64]string, len(entries))
 	info := &channel.ChannelInfo
 	info.MultiKeyModels = nil
 	info.MultiKeyModelMappings = nil
 	info.MultiKeyScopeModes = nil
+	info.MultiKeyUpstreamProtocols = nil
 	info.MultiKeyUsers = nil
 	info.MultiKeyStatusList = nil
 	info.MultiKeyDisabledReason = nil
 	info.MultiKeyDisabledTime = nil
 	for i := range entries {
 		entry := &entries[i]
+		if entry.Id > 0 {
+			channel.KeyEntryRemarks[entry.Id] = entry.Remark
+		}
+		protocol, err := dto.NormalizeChannelUpstreamProtocol(entry.UpstreamProtocol)
+		if err != nil {
+			return err
+		}
+		if protocol != dto.ChannelUpstreamProtocolInherit {
+			if info.MultiKeyUpstreamProtocols == nil {
+				info.MultiKeyUpstreamProtocols = make(map[int]string)
+			}
+			info.MultiKeyUpstreamProtocols[i] = protocol
+		}
 		keys = append(keys, entry.Key)
 		if entry.ModelMapping != "" {
 			if info.MultiKeyModelMappings == nil {
@@ -290,13 +320,14 @@ func (channel *Channel) applyKeyEntryProjection(entries []ChannelKeyEntry) error
 			}
 			info.MultiKeyModelMappings[i] = entry.ModelMapping
 		}
-		if entry.ScopeMode == "allowlist" {
+		models := entry.KeyModels()
+		if entry.ScopeMode == "allowlist" || (entry.ScopeMode == "all" && len(models) > 0) {
 			if info.MultiKeyScopeModes == nil {
 				info.MultiKeyScopeModes = map[int]string{}
 			}
-			info.MultiKeyScopeModes[i] = "allowlist"
+			info.MultiKeyScopeModes[i] = entry.ScopeMode
 		}
-		if models := entry.KeyModels(); len(models) > 0 {
+		if len(models) > 0 {
 			if info.MultiKeyModels == nil {
 				info.MultiKeyModels = map[int][]string{}
 			}
@@ -410,6 +441,14 @@ func persistKeyEntries(tx *gorm.DB, channel *Channel, entries, retired []Channel
 	managed := map[string]bool{}
 	for i := range entries {
 		entry := &entries[i]
+		protocol, err := dto.NormalizeChannelUpstreamProtocol(entry.UpstreamProtocol)
+		if err != nil {
+			return err
+		}
+		if protocol != dto.ChannelUpstreamProtocolInherit && channel.Type != constant.ChannelTypeOpenAI && channel.Type != constant.ChannelTypeAnthropic {
+			return errors.New("upstream_protocol is only supported for OpenAI and Anthropic channels")
+		}
+		entry.UpstreamProtocol = protocol
 		entry.ChannelId = channel.Id
 		entry.Position = i
 		entry.UpdatedTime = now
@@ -432,6 +471,9 @@ func persistKeyEntries(tx *gorm.DB, channel *Channel, entries, retired []Channel
 			return err
 		}
 		entry.ModelMapping = normalizedMapping
+		if err := entry.SetRemark(entry.Remark); err != nil {
+			return err
+		}
 		entry.CredentialRef = credentialRefFor(entry.Key)
 		if entry.CredentialRef != "" {
 			if managed[entry.CredentialRef] {
@@ -449,7 +491,7 @@ func persistKeyEntries(tx *gorm.DB, channel *Channel, entries, retired []Channel
 				return err
 			}
 		} else {
-			if err := tx.Model(&ChannelKeyEntry{}).Where("id = ? AND channel_id = ? AND retired_at = 0", entry.Id, channel.Id).Select("position", "key", "credential_ref", "bound_user_id", "scope_mode", "models", "model_mapping", "status", "disabled_reason", "disabled_time", "config_revision", "updated_time").Updates(entry).Error; err != nil {
+			if err := tx.Model(&ChannelKeyEntry{}).Where("id = ? AND channel_id = ? AND retired_at = 0", entry.Id, channel.Id).Select("position", "key", "credential_ref", "bound_user_id", "scope_mode", "upstream_protocol", "models", "model_mapping", "remark", "status", "disabled_reason", "disabled_time", "config_revision", "updated_time").Updates(entry).Error; err != nil {
 				return err
 			}
 		}
@@ -573,7 +615,7 @@ func CreateChannelKeyEntries(tx *gorm.DB, channel *Channel) error {
 		if value, ok := channel.ChannelInfo.MultiKeyStatusList[i]; ok {
 			status = value
 		}
-		entry := ChannelKeyEntry{Key: key, BoundUserId: channel.ChannelInfo.MultiKeyUsers[i], ModelMapping: channel.ChannelInfo.MultiKeyModelMappings[i], Status: status, DisabledReason: channel.ChannelInfo.MultiKeyDisabledReason[i], DisabledTime: channel.ChannelInfo.MultiKeyDisabledTime[i]}
+		entry := ChannelKeyEntry{Key: key, BoundUserId: channel.ChannelInfo.MultiKeyUsers[i], ModelMapping: channel.ChannelInfo.MultiKeyModelMappings[i], Status: status, DisabledReason: channel.ChannelInfo.MultiKeyDisabledReason[i], DisabledTime: channel.ChannelInfo.MultiKeyDisabledTime[i], UpstreamProtocol: channel.KeyUpstreamProtocol(i)}
 		if err := entry.SetKeyModels(channel.ChannelInfo.MultiKeyModels[i]); err != nil {
 			return err
 		}
@@ -603,7 +645,7 @@ func ReadChannelKeyEntriesSnapshot(ctx context.Context, channelID int) (*Channel
 		if err := lockForUpdate(scope).Where("id = ?", channelID).First(&channel).Error; err != nil {
 			return err
 		}
-		if !channel.ChannelInfo.IsMultiKey || channel.ChannelInfo.KeyEntryRevision == 0 {
+		if channel.ChannelInfo.KeyEntryRevision == 0 {
 			return nil
 		}
 		return ProjectChannelKeyEntries(scope, projectionContext, []*Channel{&channel}, false)
@@ -676,13 +718,23 @@ func (channel *Channel) ChannelKeyEntryIDsByPosition() []int64 {
 }
 
 type ChannelAllocation struct {
-	ChannelID     int
-	EntryID       int64
-	Position      int
-	Key           string
-	CredentialRef string
-	UserID        int
-	Revision      int64
+	ChannelID        int
+	EntryID          int64
+	Position         int
+	Key              string
+	CredentialRef    string
+	UserID           int
+	Revision         int64
+	UpstreamProtocol string
+}
+
+// KeyUpstreamProtocol reads the authoritative allocation projection. It is a
+// dispatch policy, never a restriction on the client's incoming wire format.
+func (channel *Channel) KeyUpstreamProtocol(position int) string {
+	if protocol := channel.ChannelInfo.MultiKeyUpstreamProtocols[position]; protocol != "" {
+		return protocol
+	}
+	return dto.ChannelUpstreamProtocolInherit
 }
 
 func (channel *Channel) ChannelAllocationByPosition(position int) (ChannelAllocation, bool) {
@@ -690,7 +742,7 @@ func (channel *Channel) ChannelAllocationByPosition(position int) (ChannelAlloca
 	if position < 0 || position >= len(keys) || position >= len(channel.KeyEntryRevisions) {
 		return ChannelAllocation{}, false
 	}
-	return ChannelAllocation{ChannelID: channel.Id, EntryID: channel.KeyEntryIDs[position], Position: position, Key: keys[position], CredentialRef: credentialRefFor(keys[position]), UserID: channel.ChannelInfo.MultiKeyUsers[position], Revision: channel.KeyEntryRevisions[position]}, true
+	return ChannelAllocation{ChannelID: channel.Id, EntryID: channel.KeyEntryIDs[position], Position: position, Key: keys[position], CredentialRef: credentialRefFor(keys[position]), UserID: channel.ChannelInfo.MultiKeyUsers[position], Revision: channel.KeyEntryRevisions[position], UpstreamProtocol: channel.KeyUpstreamProtocol(position)}, true
 }
 
 // UpdateChannelAllocationStatus attributes delayed health evidence only to the
@@ -832,9 +884,15 @@ func ModelsAvailableToUserGroups(ctx context.Context, groups []string, userID in
 	return available, nil
 }
 
-// MutateChannelKeyEntries serializes entry and budget mutations in one channel
-// transaction. Account Tx calls may follow the sorted entry locks, never before.
+// MutateChannelKeyEntries serializes administrative commits and publications in
+// the same order as configuration edits. Callers must not hold the polling lock.
+// Account Tx calls may follow the sorted entry locks, never before.
 func MutateChannelKeyEntries(ctx context.Context, channelID int, revision int64, mutate func(*gorm.DB, *Channel, []ChannelKeyEntry) ([]ChannelKeyEntry, []ChannelKeyEntry, error)) (*Channel, error) {
+	channelPublicationLock.Lock()
+	defer channelPublicationLock.Unlock()
+	pollingLock := GetChannelPollingLock(channelID)
+	pollingLock.Lock()
+	defer pollingLock.Unlock()
 	updated, written, err := mutateChannelKeyEntries(ctx, channelID, revision, mutate)
 	if err != nil {
 		return nil, err

@@ -107,6 +107,29 @@ identity/revision or discovery preview/apply guards. Existing channel
 configuration, per-Key scope and mapping suites assert display order alongside
 unchanged payload order and frozen input arrays.
 
+Both ordinary and floating channel mapping editors offer the site model catalog
+for the requested ID and the channel catalog plus fetched upstream IDs for the
+upstream ID. Per-Key mapping uses the same source distinction. Suggestions never
+remove saved custom IDs or reorder mapping rules. Model chips copy through the
+shared MultiSelect clipboard behavior; the separate mapping hint opens the
+matching rule and honors the parent's disabled state.
+
+The Multi-Key manager bounds its height and gives the Key table its own scrolling
+region, with actions and pagination reachable. Model scope and mapping editors
+likewise scroll their content while keeping Save/Cancel available. Clear all in
+the model editor creates an explicit empty allowlist, not All models. Opening a
+mapping hint preserves unsaved scope; after saving the mapping, the scope editor
+uses the returned allocation revision without remounting or discarding its draft.
+
+Allocation remarks use the stable Key ID and expected revision. A successful
+response must match that ID and advance the revision before updating the table.
+The field preserves whitespace, accepts at most 255 Unicode code points, rejects
+NUL, and supports explicit empty-string clearing. Cancel leaves the saved remark
+unchanged. Channel/identity changes invalidate pending writes so late responses
+cannot replace another editor's state. Render remarks as escaped text, never as
+HTML. Tests belong in the existing Multi-Key manager and scope suites, alongside
+shared MultiSelect hint and channel configuration tests.
+
 ## Playground channel visibility
 
 ### 1. Scope / Trigger
@@ -267,6 +290,20 @@ Key ID/index or revision changes. Guard success, rejection, conflict callbacks a
 loading cleanup; an obsolete conflict must never reload the previous channel into
 the current manager.
 
+Multi-Key scope editing opens a bounded child business `Dialog`. Reuse
+`ScrollArea` for the selected/discovered model content while keeping Save/Cancel
+outside its viewport. The manager and mapping dialog use a definite viewport
+height with a shrinkable body; an unbounded `shrink-0` editor must not consume the
+key table and pagination space. Mapping rows scroll independently of their
+Save/Cancel/Restore actions.
+
+The shared `ModelMappingEditor` receives separate candidate sources: request
+model IDs come from `getAllModels` (`/api/channel/models`), and upstream model IDs
+come from the current channel catalog. A Key allowlist is a routing constraint,
+not the upstream candidate catalog. Keep saved/custom IDs unchanged and editable.
+Catalog loading/failure uses the shared pending/error/retry UI, with query identity
+scoped to the current account, role and sensitive permission.
+
 ### 4. Validation & Error Matrix
 
 | Transition | Required behavior |
@@ -289,6 +326,11 @@ Extend the existing fingerprint, Playground options/state, channel-configuration
 and channel-test-dialog suites for source changes, invalid selections, demotion,
 cached data masking and capability combinations. Real router tests must exercise
 sessions, scoped PATs and model tokens; injected role context is only handler evidence.
+The existing Multi-Key manager suite covers separate request/upstream options,
+preserved custom mappings, scroll ownership outside action buttons, and exact
+stable-ID/revision saves of large model selections. Hosted visual/layout checking
+is still needed to establish actual viewport fit; DOM ownership alone is not a
+pixel-layout result.
 
 ### 7. Wrong vs Correct
 

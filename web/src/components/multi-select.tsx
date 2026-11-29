@@ -43,8 +43,8 @@ export type Option = {
   label: string
   value: string
   /**
-   * Secondary text shown beside the option in the dropdown. Chips for hinted
-   * values also carry a marker icon whose tooltip repeats the hint.
+   * Secondary text shown beside the option in the dropdown. A hinted chip
+   * shows a marker, which can optionally activate a caller-provided action.
    */
   hint?: string
   /**
@@ -93,6 +93,8 @@ interface MultiSelectProps {
    * instead of being inert. The remove (×) button keeps its own behaviour.
    */
   copyChipOnClick?: boolean
+  /** Opens the mapping editor for a hinted value without changing selection. */
+  onHintClick?: (value: string) => void
 }
 
 const COMMA_REGEX = /[,，\n]/
@@ -368,6 +370,11 @@ export function MultiSelect(props: MultiSelectProps) {
                           onClick={(event) =>
                             handleCopyChip(event, value, label)
                           }
+                          onKeyDown={(event) => {
+                            if (event.key !== 'Escape') {
+                              event.stopPropagation()
+                            }
+                          }}
                           onPointerDown={(event) => event.stopPropagation()}
                           title={t('Click to copy')}
                           className='max-w-[16rem] cursor-pointer truncate rounded-sm hover:underline'
@@ -377,15 +384,41 @@ export function MultiSelect(props: MultiSelectProps) {
                       ) : (
                         <span className='max-w-[16rem] truncate'>{label}</span>
                       )}
-                      {hint && (
-                        <span
-                          title={hint}
-                          aria-hidden='true'
-                          className='text-muted-foreground inline-flex shrink-0'
-                        >
-                          <ArrowRightLeft className='size-3' />
-                        </span>
-                      )}
+                      {hint &&
+                        (props.onHintClick ? (
+                          <button
+                            type='button'
+                            aria-label={t('Edit mapping')}
+                            title={t('Edit mapping')}
+                            disabled={props.disabled}
+                            onClick={(event) => {
+                              event.preventDefault()
+                              event.stopPropagation()
+                              if (props.disabled) return
+                              props.onHintClick?.(value)
+                            }}
+                            onKeyDown={(event) => {
+                              if (event.key !== 'Escape') {
+                                event.stopPropagation()
+                              }
+                            }}
+                            onPointerDown={(event) => event.stopPropagation()}
+                            className='text-muted-foreground hover:text-foreground focus-visible:ring-ring inline-flex shrink-0 cursor-pointer items-center rounded-sm focus-visible:ring-2 focus-visible:outline-none'
+                          >
+                            <ArrowRightLeft
+                              className='size-3'
+                              aria-hidden='true'
+                            />
+                          </button>
+                        ) : (
+                          <span
+                            title={hint}
+                            aria-hidden='true'
+                            className='text-muted-foreground inline-flex shrink-0'
+                          >
+                            <ArrowRightLeft className='size-3' />
+                          </span>
+                        ))}
                     </ComboboxChip>
                   )
                 })}
