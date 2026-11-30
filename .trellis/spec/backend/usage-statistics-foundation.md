@@ -116,6 +116,12 @@ if a matching ready fact lacks cache-read/write or semantic evidence, return
 known `quota`, `rpm`, `tpm` and optional historical rates. Never compute a cache
 ratio from an incomplete subset or replace unknown cache fields with zero.
 
+The console does not render recurring current/previous-period coverage banners.
+Coverage remains in API responses and controls unknown-value/empty-state handling;
+removing those notices never marks a range complete or authorizes log cleanup.
+Known values, cache dashes, historical curves and actual load-error/retry UI remain
+available across log summaries, dashboards, rankings and channel usage.
+
 ### Signatures and schema
 
 ```go
@@ -202,7 +208,7 @@ deletion remain separate operational controls.
 Good: freeze the sources operationally, inspect and import the complete retained
 set, verify the baseline and activate under the same fence. Base: before activation
 serve independent dashboard data and observed durable fact/channel subtotals,
-label incomplete history, and retain unproved numeric rows. Bad: use a bounded empty
+return incomplete-history metadata, and retain unproved numeric rows. Bad: use a bounded empty
 checkpoint as whole-store proof, install a marker directly, or infer exact history
 from aggregate subtraction without event ownership.
 
@@ -233,7 +239,7 @@ tables' rows, columns, indexes and primary keys alongside existing history.
 
 Wrong: require historical activation merely to display observed durable usage,
 or treat an installed marker, successful migration or source-only review as
-cleanup readiness. Correct: serve coverage-labelled durable subtotals and
+cleanup readiness. Correct: serve durable subtotals with API coverage metadata and
 independently verify the exact integrated SHA on real
 engines, retain unresolved rows, and require the operator-held source/TTL fence
 and operational rollout prerequisites before production activation or cleanup.
@@ -329,4 +335,4 @@ authored tests alone do not establish a pass.
 Wrong: aggregate retained logs or hourly projections to guess minute curves, then
 fill unknown historical periods as verified zero. Correct: aggregate durable
 ready event seconds once, normalize each selected bucket's actual duration and
-retain coverage and readiness throughout the API and chart.
+retain API coverage and the chart's unknown-value and readiness handling.

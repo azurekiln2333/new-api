@@ -158,7 +158,7 @@ describe('ModelUsageDrawer', () => {
     expect(screen.queryByRole('status')).not.toBeInTheDocument()
   })
 
-  it('keeps observed subtotals visible and labels partial history', async () => {
+  it('keeps observed subtotals visible without a recurring partial-history notice', async () => {
     vi.spyOn(api, 'get').mockResolvedValue({
       data: {
         ...usagePayload,
@@ -177,9 +177,12 @@ describe('ModelUsageDrawer', () => {
     renderDrawer()
 
     expect(await screen.findByText('8.0K')).toBeVisible()
-    expect(screen.getByRole('status')).toHaveTextContent(
-      'Totals are partial and may not include all usage.'
-    )
+    expect(screen.getByText('alice')).toBeVisible()
+    expect(screen.getByText('s***n')).toBeVisible()
+    expect(screen.queryByRole('status')).not.toBeInTheDocument()
+    expect(
+      screen.queryByText('Totals are partial and may not include all usage.')
+    ).not.toBeInTheDocument()
   })
 
   it('partitions by viewer identity and role and renders the server mask unchanged', async () => {

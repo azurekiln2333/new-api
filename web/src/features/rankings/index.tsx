@@ -23,7 +23,6 @@ import { useTranslation } from 'react-i18next'
 import { PublicLayout } from '@/components/layout'
 import { PageTransition } from '@/components/page-transition'
 import { Skeleton } from '@/components/ui/skeleton'
-import { StatisticsCoverageNotice } from '@/lib/statistics-coverage'
 
 import {
   MarketShareSection,
@@ -94,38 +93,29 @@ export function Rankings() {
       snapshot.totals.total_tokens === 0 &&
       snapshot.totals.cache_read_tokens === 0 &&
       snapshot.totals.cache_creation_tokens === 0
-    content = (
+    content = hasUnverifiedEmptySnapshot ? (
+      <p role='status' className='text-muted-foreground py-12 text-center'>
+        {t('No verified usage data available')}
+      </p>
+    ) : (
       <>
-        <StatisticsCoverageNotice
-          coverage={rankingsQuery.data?.coverage}
-          previousCoverage={rankingsQuery.data?.previous_coverage}
-          previousCoverageRequired
+        <ModelsSection
+          totals={snapshot.totals}
+          history={snapshot.models_history}
+          rows={snapshot.models}
+          period={period}
+          onOpenModel={handleOpenModel}
         />
-        {hasUnverifiedEmptySnapshot ? (
-          <p role='status' className='text-muted-foreground py-12 text-center'>
-            {t('No verified usage data available')}
-          </p>
-        ) : (
-          <>
-            <ModelsSection
-              totals={snapshot.totals}
-              history={snapshot.models_history}
-              rows={snapshot.models}
-              period={period}
-              onOpenModel={handleOpenModel}
-            />
-            <MarketShareSection
-              history={snapshot.vendor_share_history}
-              rows={snapshot.vendors}
-              period={period}
-            />
-            <PulseSection
-              movers={snapshot.top_movers}
-              droppers={snapshot.top_droppers}
-              onOpenModel={handleOpenModel}
-            />
-          </>
-        )}
+        <MarketShareSection
+          history={snapshot.vendor_share_history}
+          rows={snapshot.vendors}
+          period={period}
+        />
+        <PulseSection
+          movers={snapshot.top_movers}
+          droppers={snapshot.top_droppers}
+          onOpenModel={handleOpenModel}
+        />
       </>
     )
   }

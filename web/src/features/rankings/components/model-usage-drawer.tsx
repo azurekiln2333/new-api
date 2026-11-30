@@ -32,7 +32,6 @@ import { Skeleton } from '@/components/ui/skeleton'
 import { toIntlLocale } from '@/i18n/languages'
 import { formatQuotaWithCurrency } from '@/lib/currency'
 import { getLobeIcon } from '@/lib/lobe-icon'
-import { StatisticsCoverageNotice } from '@/lib/statistics-coverage'
 import { cn } from '@/lib/utils'
 
 import { useRankingModelUsage } from '../hooks/use-rankings'
@@ -149,7 +148,6 @@ export function ModelUsageDrawer(props: ModelUsageDrawerProps) {
           )}
           {!query.isLoading && !query.isError && (
             <div className='flex flex-col gap-6'>
-              <StatisticsCoverageNotice coverage={coverage} />
               <section className='grid grid-cols-3 gap-2'>
                 <SummaryStat label={t('Requests')} value={requestsValue} />
                 <SummaryStat label={t('Tokens')} value={tokensValue} />

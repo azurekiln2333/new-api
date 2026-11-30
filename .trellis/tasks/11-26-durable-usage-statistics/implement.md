@@ -167,3 +167,13 @@ metadata rejected the entire summary. Cache-only uncertainty must instead return
 null cache/input fields while known quota and raw RPM/TPM remain available. The
 UI renders the cache field as unavailable without hiding the known cards. Required
 attribution/numeric errors and all storage errors still fail explicitly.
+
+## Coverage notice removal — 2026-11-30
+
+The user explicitly requests removing recurring partial/unknown/retained-history
+and previous-period coverage banners from every statistics page. p5 owns the shared
+notice removal, its nine consumers and the two existing affected regression suites.
+Retain API coverage, unknown-as-dash handling, observed metrics, rate curves and
+actual error/retry states. No backend, migration, activation or cleanup change is
+part of this UI correction. Root owns independent review, hosted validation and
+release; production migration/cleanup readiness remains unverified.
