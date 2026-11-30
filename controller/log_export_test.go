@@ -551,7 +551,7 @@ func TestLogStatisticsObservedDurableFactsDatabaseMatrix(t *testing.T) {
 					}
 
 					cacheUnknown, err := model.NewUsageSourceReport(t.Context(), model.UsageEventSourceRelay, model.UsageEventKindConsume, model.UsageEventInput{
-						KnownMask: known &^ (model.UsageEventKnownCacheReadTokens | model.UsageEventKnownCacheWriteTokens | model.UsageEventKnownUsageSemantic),
+						KnownMask:  known &^ (model.UsageEventKnownCacheReadTokens | model.UsageEventKnownCacheWriteTokens | model.UsageEventKnownUsageSemantic),
 						OccurredAt: now - 30, UserID: 1, Username: "user-1", ModelName: "observed-model", RequestID: "observed",
 						PromptTokens: 10, CompletionTokens: 5, QuotaMagnitude: 17,
 					})
@@ -602,7 +602,7 @@ func TestLogStatisticsObservedDurableFactsDatabaseMatrix(t *testing.T) {
 						t.Run("unknown_"+missing.name, func(t *testing.T) {
 							input := cacheUnknown.Input
 							input.EventKey, input.Identity.OccurrenceUID = "", common.GetUUID()
-							input.Eligibility, input.KnownMask = 0, input.KnownMask &^ missing.bit
+							input.Eligibility, input.KnownMask = 0, input.KnownMask&^missing.bit
 							switch missing.bit {
 							case model.UsageEventKnownQuota:
 								input.QuotaMagnitude = 0

@@ -371,9 +371,7 @@ it.each([
     ).toBeVisible()
     const user = userEvent.setup()
     if (testCase.mobile) {
-      await user.click(
-        screen.getByRole('button', { name: 'Cache Hit Rate —' })
-      )
+      await user.click(screen.getByRole('button', { name: 'Cache Hit Rate —' }))
       const details = await screen.findByRole('dialog', {
         name: 'Cache Hit Rate',
       })
@@ -389,9 +387,7 @@ it.each([
         ).not.toBeInTheDocument()
       )
     }
-    await user.click(
-      screen.getByRole('button', { name: 'RPM / TPM · Trend' })
-    )
+    await user.click(screen.getByRole('button', { name: 'RPM / TPM · Trend' }))
     const history = await screen.findByRole('dialog', {
       name: 'RPM / TPM · Trend',
     })

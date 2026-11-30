@@ -214,8 +214,9 @@ equality across SQLite/MySQL/PostgreSQL. Its retained-extent and reader-barrier
 subtests cover time bounds, ID watermark, payload mutation, dashboard wrappers,
 unavailable/nil log connections without attempted serving queries, positive
 preactivation statistics, continued cleanup rejection, and empty-model parity.
-Require the same matrix under the race detector. The controller log-statistics
-suite must exercise admin/self summaries and historical rates without seeding a
+Require the same matrix under the race detector.
+`TestLogStatisticsObservedDurableFactsDatabaseMatrix` must exercise admin/self
+summaries and historical rates on SQLite/MySQL/PostgreSQL without seeding a
 lineage marker, including ready applied/unapplied facts and cache-input measures.
 The existing cache-semantics regression must preserve exact known totals and
 verify cache-only unknownness does not reject known quota/raw-token summaries.
