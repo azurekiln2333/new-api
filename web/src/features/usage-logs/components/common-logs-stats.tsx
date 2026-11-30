@@ -380,9 +380,12 @@ export function CommonLogsStats() {
     )
   }
 
-  const cacheHitRate = hasNoVerifiedUsage
-    ? '—'
-    : formatCacheHitRate(stats?.cache_read_tokens, stats?.input_tokens)
+  const cacheReadTokens = stats?.cache_read_tokens
+  const inputTokens = stats?.input_tokens
+  const cacheHitRate =
+    hasNoVerifiedUsage || cacheReadTokens == null || inputTokens == null
+      ? '—'
+      : formatCacheHitRate(cacheReadTokens, inputTokens)
   let usageValue = '••••'
   if (hasNoVerifiedUsage) {
     usageValue = '—'
@@ -414,15 +417,17 @@ export function CommonLogsStats() {
               { label: t('Cache Hit Rate'), value: cacheHitRate },
               {
                 label: t('Cache Read'),
-                value: hasNoVerifiedUsage
-                  ? '—'
-                  : formatNumber(stats?.cache_read_tokens ?? 0, locale),
+                value:
+                  hasNoVerifiedUsage || cacheReadTokens == null
+                    ? '—'
+                    : formatNumber(cacheReadTokens, locale),
               },
               {
                 label: t('Input Tokens'),
-                value: hasNoVerifiedUsage
-                  ? '—'
-                  : formatNumber(stats?.input_tokens ?? 0, locale),
+                value:
+                  hasNoVerifiedUsage || inputTokens == null
+                    ? '—'
+                    : formatNumber(inputTokens, locale),
               },
             ]}
           >

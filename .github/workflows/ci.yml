@@ -684,11 +684,15 @@ jobs:
         if: ${{ !cancelled() && steps.integration_checkout.outcome == 'success' && steps.integration_setup_go.outcome == 'success' }}
         env:
           CGO_ENABLED: '1'
+          AUDIT_MYSQL_DSN: ${{ env.TEST_MYSQL_DSN }}
+          AUDIT_POSTGRES_DSN: ${{ env.TEST_POSTGRES_DSN }}
         run: |
           : "${TEST_FIXED_MYSQL_DSN:?Required fixed-price MySQL fixture DSN is missing}"
           : "${TEST_FIXED_MYSQL_LOG_DSN:?Required separate MySQL log fixture DSN is missing}"
           : "${TEST_FIXED_POSTGRES_DSN:?Required fixed-price PostgreSQL fixture DSN is missing}"
           : "${TEST_FIXED_POSTGRES_LOG_DSN:?Required separate PostgreSQL log fixture DSN is missing}"
+          : "${AUDIT_MYSQL_DSN:?Required statistics API MySQL fixture DSN is missing}"
+          : "${AUDIT_POSTGRES_DSN:?Required statistics API PostgreSQL fixture DSN is missing}"
           OUTPUT_DIR="${RUNNER_TEMP}/usage-statistics-tests"
           mkdir -p "${OUTPUT_DIR}"
           run_stats_tests() {
@@ -704,6 +708,7 @@ jobs:
           run_stats_tests sources ./service -run '^(TestFixedPriceBillingDatabaseMatrix|TestRelayUsageReportsDatabaseMatrix|TestTaskUsageReportsDatabaseMatrix)$'
           run_stats_tests readers ./model -run '^TestUsageStatisticsReadersDatabaseMatrix$'
           run_stats_tests rates ./model -run '^TestUsageEventRateSeriesDatabaseMatrix$'
+          run_stats_tests log-stat-api ./controller -run '^TestLogStatisticsObservedDurableFactsDatabaseMatrix$'
           run_stats_tests transition ./model -run '^(TestUsageStatisticsTransition(DatabaseMatrix|RejectsAmbiguousHistoryAndBuffers)|TestInstallUsageReadLineageRequiresRetainedSetProof)$'
           run_stats_tests transition-race -race ./model -run '^TestUsageStatisticsTransitionDatabaseMatrix$'
           run_stats_tests backfill ./model -run '^(TestSumUsedQuotaCountsCacheTokensByUsageSemantics|TestUsageLegacyQuotaDataBaselineIsBoundedAndStable|TestDeleteOldLogBatchRequiresExactLinkedEventPayload|TestDeleteOldLogBatchRejectsLegacyNodeMutation|TestDeleteOldLogBatchRejectsLinkedNodeMutation|TestUsageEventBackfillBatchResumesAfterTransactionalFailure)$'
@@ -723,6 +728,9 @@ jobs:
               }),
               "rates": ("github.com/QuantumNous/new-api/model", {
                   "TestUsageEventRateSeriesDatabaseMatrix", "TestUsageEventRateSeriesDatabaseMatrix/sqlite", "TestUsageEventRateSeriesDatabaseMatrix/mysql", "TestUsageEventRateSeriesDatabaseMatrix/postgres",
+              }),
+              "log-stat-api": ("github.com/QuantumNous/new-api/controller", {
+                  "TestLogStatisticsObservedDurableFactsDatabaseMatrix", "TestLogStatisticsObservedDurableFactsDatabaseMatrix/sqlite", "TestLogStatisticsObservedDurableFactsDatabaseMatrix/mysql", "TestLogStatisticsObservedDurableFactsDatabaseMatrix/postgres",
               }),
               "backfill": ("github.com/QuantumNous/new-api/model", {"TestSumUsedQuotaCountsCacheTokensByUsageSemantics", "TestUsageLegacyQuotaDataBaselineIsBoundedAndStable", "TestDeleteOldLogBatchRequiresExactLinkedEventPayload", "TestDeleteOldLogBatchRejectsLegacyNodeMutation", "TestDeleteOldLogBatchRejectsLinkedNodeMutation", "TestUsageEventBackfillBatchResumesAfterTransactionalFailure", "TestUsageEventBackfillBatchResumesAfterTransactionalFailure/sqlite", "TestUsageEventBackfillBatchResumesAfterTransactionalFailure/mysql", "TestUsageEventBackfillBatchResumesAfterTransactionalFailure/postgres"}),
               "retention-service": ("github.com/QuantumNous/new-api/service", {"TestSystemTaskLogRetentionStopsWhenUsageStatisticsAreNotReady", "TestSystemTaskLogRetentionDeletesOnlyAfterLegacyImportAndPreservesUsageTotals"}),

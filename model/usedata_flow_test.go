@@ -335,8 +335,10 @@ func TestUsageStatisticsReadersDatabaseMatrix(t *testing.T) {
 				assert.ErrorIs(t, err, ErrUsageStatisticsNotReady, "unknown token semantics are not reported as zero")
 			}
 			unknownFilter := LogFilter{StartTimestamp: hour + 102, EndTimestamp: hour + 102}
-			_, err = SumUsageEventQuota(ctx, unknownFilter)
-			assert.ErrorIs(t, err, ErrUsageStatisticsNotReady)
+			unknownCache, err := SumUsageEventQuota(ctx, unknownFilter)
+			require.NoError(t, err, "unknown cache metadata does not hide known gross usage")
+			assert.Equal(t, 7, unknownCache.Quota)
+			assert.True(t, unknownCache.CacheUsageUnknown)
 			raw, err := SumUsageEventTokens(ctx, unknownFilter)
 			require.NoError(t, err, "raw prompt/completion remain independently known")
 			assert.Equal(t, 120, raw)
@@ -438,8 +440,8 @@ func TestUsageStatisticsTransitionDatabaseMatrix(t *testing.T) {
 			assert.Equal(t, 220, legacy[0].TokenUsed)
 			assert.Equal(t, 3, legacy[0].Count)
 			beforeChannels, err := GetChannelUsages([]int{9420})
-			require.ErrorIs(t, err, ErrUsageStatisticsNotReady)
-			assert.Nil(t, beforeChannels, "unactivated statistics never fall back to retained logs")
+			require.NoError(t, err)
+			assert.Equal(t, []ChannelUsage{{ChannelId: 9420, RequestCount: 1, PromptTokens: 100, CompletionTokens: 20, TotalTokens: 120, Quota: 7}}, beforeChannels)
 			_, err = DeleteOldLogBatch(ctx, hour+3599, 100)
 			require.ErrorIs(t, err, ErrUsageStatisticsNotReady, "unactivated lineage fences cleanup even for exact applied rows")
 
@@ -479,16 +481,24 @@ func TestUsageStatisticsTransitionDatabaseMatrix(t *testing.T) {
 			require.NoError(t, err)
 			lineage = transitionTestLineage(baseline)
 			require.ErrorIs(t, ActivateUsageStatisticsLineage(ctx, lineage, baseline), ErrUsageStatisticsNotReady, "unimported retained history cannot be hidden by cutover")
-			importTransitionTestLogs(t, logs, lineage, hour, hour+3599)
-			beforeChannels, err = GetChannelUsages([]int{9420})
-			require.ErrorIs(t, err, ErrUsageStatisticsNotReady, "import alone does not activate serving readers")
-			assert.Nil(t, beforeChannels)
-			require.NoError(t, ActivateUsageStatisticsLineage(ctx, lineage, baseline))
-			require.NoError(t, ActivateUsageStatisticsLineage(ctx, lineage, baseline), "activation replay is idempotent")
 			beforeChannels, err = GetChannelUsages([]int{9420})
 			require.NoError(t, err)
 			require.Len(t, beforeChannels, 1)
-			assert.EqualValues(t, 4, beforeChannels[0].RequestCount, "durable projections and their ready tail include off-switch facts")
+			assert.EqualValues(t, 4, beforeChannels[0].RequestCount, "observed durable usage includes applied and ready-unapplied off-switch facts")
+			importTransitionTestLogs(t, logs, lineage, hour, hour+3599)
+			importedChannels, err := GetChannelUsages([]int{9420})
+			require.NoError(t, err)
+			assert.Equal(t, beforeChannels, importedChannels, "verifying linked logs does not add a second occurrence")
+			installed, err := UsageReadLineageInstalled(ctx)
+			require.NoError(t, err)
+			assert.False(t, installed, "observed reads never install historical lineage")
+			_, err = DeleteOldLogBatch(ctx, hour+3599, 100)
+			require.ErrorIs(t, err, ErrUsageStatisticsNotReady, "available statistics do not authorize cleanup before activation")
+			require.NoError(t, ActivateUsageStatisticsLineage(ctx, lineage, baseline))
+			require.NoError(t, ActivateUsageStatisticsLineage(ctx, lineage, baseline), "activation replay is idempotent")
+			activatedChannels, err := GetChannelUsages([]int{9420})
+			require.NoError(t, err)
+			assert.Equal(t, beforeChannels, activatedChannels, "real activation preserves observed durable channel totals")
 			current, err := GetAllQuotaDates(hour, hour+3599, "")
 			require.NoError(t, err)
 			require.Len(t, current, 1)
@@ -588,6 +598,13 @@ func TestUsageStatisticsTransitionDatabaseMatrix(t *testing.T) {
 						installed, err := UsageReadLineageInstalled(ctx)
 						require.NoError(t, err)
 						assert.False(t, installed, "a bounded import cannot silently replace lifetime history")
+						channels, err := GetChannelUsages([]int{9420})
+						require.NoError(t, err)
+						require.Len(t, channels, 1)
+						assert.EqualValues(t, 7, channels[0].Quota, "failed historical proof does not hide or rewrite the observed fact")
+						stat, err := SumUsedQuota(LogFilter{Channel: 9420})
+						require.NoError(t, err)
+						assert.Equal(t, 7, stat.Quota, "retained payload mutations are not a serving fallback")
 						_, err = DeleteOldLogBatch(ctx, 3000, 100)
 						require.ErrorIs(t, err, ErrUsageStatisticsNotReady)
 						var retained int64
@@ -614,10 +631,25 @@ func TestUsageStatisticsTransitionDatabaseMatrix(t *testing.T) {
 						common.LogConsumeEnabled, common.DataExportEnabled = true, true
 						report := newTransitionUsageReport(t, hour+100)
 						writeTransitionConsumeLog(t, report)
+						pending := newTransitionUsageReport(t, hour+101)
+						require.NoError(t, ConfirmUsageEvent(ctx, pending.Receipt, UsageEventOutcome{State: UsageEventSourceReady, EvidenceRef: "transition-report"}))
 						baseline, err := InspectUsageLegacyQuotaData(ctx)
 						require.NoError(t, err)
 						lineage := transitionTestLineage(baseline)
-						importTransitionTestLogs(t, logs, lineage, hour, hour+3599)
+						want, err := tc.read()
+						require.NoError(t, err)
+						switch value := want.(type) {
+						case []ChannelUsage:
+							require.Len(t, value, 1)
+							assert.EqualValues(t, 2, value[0].RequestCount)
+							assert.EqualValues(t, 240, value[0].TotalTokens)
+						case *ChannelUsageDetail:
+							require.NotNil(t, value)
+							assert.EqualValues(t, 2, value.RequestCount)
+							assert.EqualValues(t, 240, value.TotalTokens)
+						case Stat:
+							assert.Equal(t, Stat{Quota: 14, CacheReadTokens: 60, InputTokens: 200}, value)
+						}
 						var unavailable atomic.Bool
 						var logReads atomic.Int64
 						rejectLogRead := func(tx *gorm.DB) {
@@ -633,41 +665,30 @@ func TestUsageStatisticsTransitionDatabaseMatrix(t *testing.T) {
 						t.Cleanup(func() { _ = logs.Callback().Row().Remove(callback) })
 						t.Cleanup(func() { LOG_DB = logs })
 						for _, activated := range []bool{false, true} {
-							var want any
 							if activated {
 								unavailable.Store(false)
+								importTransitionTestLogs(t, logs, lineage, hour, hour+3599)
 								require.NoError(t, ActivateUsageStatisticsLineage(ctx, lineage, baseline))
-								want, err = tc.read()
-								require.NoError(t, err)
-								switch value := want.(type) {
-								case []ChannelUsage:
-									require.Len(t, value, 1)
-									assert.EqualValues(t, 1, value[0].RequestCount)
-									assert.EqualValues(t, 120, value[0].TotalTokens)
-								case *ChannelUsageDetail:
-									require.NotNil(t, value)
-									assert.EqualValues(t, 1, value.RequestCount)
-									assert.EqualValues(t, 120, value.TotalTokens)
-								case Stat:
-									assert.Equal(t, Stat{Quota: 7, CacheReadTokens: 30, InputTokens: 100}, value)
-								}
 							}
 							unavailable.Store(true)
 							for _, source := range []*gorm.DB{logs, nil} {
 								LOG_DB = source
 								got, err := tc.read()
-								if activated {
-									require.NoError(t, err, "ready statistics do not require a log connection")
-									assert.Equal(t, want, got)
-								} else {
-									require.ErrorIs(t, err, ErrUsageStatisticsNotReady, "unactivated readers never return log totals or a successful zero")
-								}
+								require.NoError(t, err, "observed ready statistics do not require a log connection or historical activation")
+								assert.Equal(t, want, got)
 							}
 							LOG_DB = logs
 							assert.Zero(t, logReads.Load(), "serving readers must not attempt a log query")
 							installed, err := UsageReadLineageInstalled(ctx)
 							require.NoError(t, err)
 							assert.Equal(t, activated, installed, "serving reads never activate a lineage")
+							for _, family := range []UsageStatisticsFamily{UsageStatisticsFacts, UsageStatisticsChannels} {
+								coverage, err := GetUsageStatisticsCoverage(ctx, family, hour, hour+3599)
+								require.NoError(t, err)
+								assert.False(t, coverage.Complete)
+								assert.Equal(t, UsageCoveragePartial, coverage.Coverage)
+								assert.Equal(t, UsageCoverageUnknown, coverage.HistoricalCoverage)
+							}
 						}
 					})
 				}
@@ -787,26 +808,20 @@ func TestUsageStatisticsTransitionDatabaseMatrix(t *testing.T) {
 				require.NoError(t, PrepareUsageSourceReport(ctx, blank))
 				writeTransitionConsumeLog(t, blank)
 				before, err := GetChannelUsages([]int{9420})
-				require.ErrorIs(t, err, ErrUsageStatisticsNotReady)
-				assert.Nil(t, before)
+				require.NoError(t, err)
+				require.Len(t, before, 1)
+				assert.EqualValues(t, 2, before[0].RequestCount)
+				assert.EqualValues(t, 240, before[0].TotalTokens)
 				detail, err := GetChannelUsageDetail(9420, []string{"configured", ""})
-				require.ErrorIs(t, err, ErrUsageStatisticsNotReady)
-				assert.Nil(t, detail)
+				require.NoError(t, err)
+				assert.EqualValues(t, 1, detail.RequestCount)
+				assert.EqualValues(t, 120, detail.TotalTokens)
+				require.Len(t, detail.Models, 2)
 				baseline, err := InspectUsageLegacyQuotaData(ctx)
 				require.NoError(t, err)
 				lineage := transitionTestLineage(baseline)
 				importTransitionTestLogs(t, logs, lineage, hour, hour+3599)
 				require.NoError(t, ActivateUsageStatisticsLineage(ctx, lineage, baseline))
-				before, err = GetChannelUsages([]int{9420})
-				require.NoError(t, err)
-				require.Len(t, before, 1)
-				assert.EqualValues(t, 2, before[0].RequestCount)
-				assert.EqualValues(t, 240, before[0].TotalTokens)
-				detail, err = GetChannelUsageDetail(9420, []string{"configured", ""})
-				require.NoError(t, err)
-				assert.EqualValues(t, 1, detail.RequestCount)
-				assert.EqualValues(t, 120, detail.TotalTokens)
-				require.Len(t, detail.Models, 2)
 				for _, cleanup := range []bool{false, true} {
 					if cleanup {
 						deleted, err := DeleteOldLogBatch(ctx, hour+3599, 100)

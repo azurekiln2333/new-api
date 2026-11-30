@@ -899,25 +899,21 @@ func streamLogs(tx *gorm.DB, order string, fn func(*Log) error) error {
 
 // Stat is the durable usage summary behind the log header cards. CacheReadTokens
 // and InputTokens feed the cache hit rate card; InputTokens includes Anthropic
-// cache reads and writes, which its prompt token count excludes.
+// cache reads and writes, which its prompt token count excludes. When
+// CacheUsageUnknown is true, API responses must expose both cache fields as null.
 type Stat struct {
-	Quota           int   `json:"quota"`
-	Rpm             int   `json:"rpm"`
-	Tpm             int   `json:"tpm"`
-	CacheReadTokens int64 `json:"cache_read_tokens"`
-	InputTokens     int64 `json:"input_tokens"`
+	Quota             int   `json:"quota"`
+	Rpm               int   `json:"rpm"`
+	Tpm               int   `json:"tpm"`
+	CacheReadTokens   int64 `json:"cache_read_tokens"`
+	InputTokens       int64 `json:"input_tokens"`
+	CacheUsageUnknown bool  `json:"-"`
 }
 
-// SumUsedQuota delegates business totals to durable primary statistics. Actual
-// retained-row lists, counts and exports continue using LOG_DB and LogFilter.
+// SumUsedQuota delegates observed business totals to durable primary statistics,
+// even before historical activation. Callers must retain coverage metadata.
+// Retained-row lists, counts and exports continue using LOG_DB and LogFilter.
 func SumUsedQuota(filter LogFilter) (Stat, error) {
-	installed, err := UsageReadLineageInstalled(context.Background())
-	if err != nil {
-		return Stat{}, err
-	}
-	if !installed {
-		return Stat{}, ErrUsageStatisticsNotReady
-	}
 	return SumUsageEventQuota(context.Background(), filter)
 }
 

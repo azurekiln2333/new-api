@@ -132,10 +132,10 @@ or claiming complete history. Production cleanup remains paused.
 
 No business statistics endpoint may aggregate diagnostic logs, even before
 activation. Remove the three legacy serving branches in `SumUsedQuota`,
-`GetChannelUsages` and `GetChannelUsageDetail`; preserve readiness errors, retained
-source proof and cleanup gates. Independent `quota_data` baseline readers remain
-valid sources. Existing transition tests must verify no log access before/after
-activation and keep the separate dashboard baseline race contract.
+`GetChannelUsages` and `GetChannelUsageDetail`; preserve errors for unknown required
+facts, retained-source proof and cleanup gates. Independent `quota_data` baseline
+readers remain valid sources. Existing transition tests must verify no log access
+before/after activation and keep the separate dashboard baseline race contract.
 
 The user also requested historical RPM/TPM curves. Extend the existing stat/self
 stat endpoints with optional `include_rates=true`, using ready numeric facts and
@@ -149,3 +149,21 @@ production activation or cleanup is authorized by this UI/read requirement.
 - User instruction: reopen each Pi conversation at 100 model turns; do not keep sending to a capped session or rely on compact as the rollover policy.
 - Before rollover, preserve exact worktree, owned paths, saved/frozen changes, remaining work, integration contracts and validation blockers. Stop the old writer; start a new conversation in the same existing Pi pane, restore gpt-6.1-sol, verify the new session, and dispatch only that bounded ownership.
 - Root observed session_turn_limit_exceeded in w5D:p4, p6 and pK and initiated /new. Other ongoing writers keep their exclusive paths until frozen or explicitly stopped. Source review is not executable validation; all executable checks remain GitHub Actions only.
+
+## Released statistics availability correction — 2026-11-30
+
+The released `SumUsedQuota` and channel entry points rejected every request until
+historical lineage installation, even when ready primary facts already existed.
+The reported `usage statistics coverage is not verified` therefore replaced all
+usage/RPM/TPM/cache cards with a generic log-load error. Correct the read contract
+to serve observed durable subtotals with partial/unknown coverage before historical
+activation. Keep activation, retained-set proof, baseline ownership and cleanup
+guards separate and unchanged. No serving fallback to logs or automatic production
+activation is permitted. Add positive unactivated API/reader regressions, retain
+unknown-fact/error cases, and run the exact change in hosted validation only.
+
+Independent review also found that one ready occurrence with unknown cache
+metadata rejected the entire summary. Cache-only uncertainty must instead return
+null cache/input fields while known quota and raw RPM/TPM remain available. The
+UI renders the cache field as unavailable without hiding the known cards. Required
+attribution/numeric errors and all storage errors still fail explicitly.

@@ -104,9 +104,17 @@ after finalized Prepare commits; missing pre-Prepare evidence remains unknown.
 
 Use this contract when exporting live reports into legacy `quota_data`, switching
 business readers, importing retained logs or deleting covered numeric logs.
-Business statistics never aggregate diagnostic logs. Before verified activation,
-fact/channel statistics return `ErrUsageStatisticsNotReady`; the independent
-legacy dashboard `quota_data` reader remains available.
+Business statistics never aggregate diagnostic logs. Fact/channel statistics
+serve observed source-ready durable contributions before historical activation,
+with explicit partial/unknown coverage. The independent legacy dashboard
+`quota_data` reader remains available until its disjoint baseline is installed.
+Historical activation controls baseline composition and cleanup proof; absence
+of its marker must not make already-persisted numeric facts unavailable.
+Log summaries isolate cache availability from known quota and raw token counts:
+if a matching ready fact lacks cache-read/write or semantic evidence, return
+`data.cache_read_tokens = null` and `data.input_tokens = null` while preserving
+known `quota`, `rpm`, `tpm` and optional historical rates. Never compute a cache
+ratio from an incomplete subset or replace unknown cache fields with zero.
 
 ### Signatures and schema
 
@@ -183,7 +191,9 @@ deletion remain separate operational controls.
 | Public Install called after installation | Reject public replay |
 | Same complete lineage replayed through Activate | Idempotent after source cleanup |
 | Marker changes while legacy dashboard result is materialized | Discard baseline result and retry durable |
-| Fact/channel statistics requested before activation | Not ready, with no log query and no automatic activation |
+| Fact/channel statistics requested before activation | Observed durable subtotal with partial/unknown coverage, no log query or automatic activation |
+| Only cache quantities/semantics are unknown in a log summary | Known quota/RPM/TPM and rates remain available; both cache fields are null |
+| Required fact measure/attribution unknown, pending tail truncated, or primary read fails | Error; do not manufacture a successful numeric result |
 | Linked log has conflicting present display metadata | Retain row |
 | Optional display metadata absent but typed fact exactly matches | Absence alone does not block proof |
 
@@ -191,8 +201,8 @@ deletion remain separate operational controls.
 
 Good: freeze the sources operationally, inspect and import the complete retained
 set, verify the baseline and activate under the same fence. Base: before activation
-serve independent dashboard data, report fact/channel statistics as unready, and
-retain unproved numeric rows. Bad: use a bounded empty
+serve independent dashboard data and observed durable fact/channel subtotals,
+label incomplete history, and retain unproved numeric rows. Bad: use a bounded empty
 checkpoint as whole-store proof, install a marker directly, or infer exact history
 from aggregate subtraction without event ownership.
 
@@ -202,8 +212,15 @@ from aggregate subtraction without event ownership.
 mirror ownership, same-hour/off-switch/tail behavior and before/after deletion
 equality across SQLite/MySQL/PostgreSQL. Its retained-extent and reader-barrier
 subtests cover time bounds, ID watermark, payload mutation, dashboard wrappers,
-unavailable/nil log connections without attempted serving queries, and empty-model
-parity. Require the same matrix under the race detector.
+unavailable/nil log connections without attempted serving queries, positive
+preactivation statistics, continued cleanup rejection, and empty-model parity.
+Require the same matrix under the race detector. The controller log-statistics
+suite must exercise admin/self summaries and historical rates without seeding a
+lineage marker, including ready applied/unapplied facts and cache-input measures.
+The existing cache-semantics regression must preserve exact known totals and
+verify cache-only unknownness does not reject known quota/raw-token summaries.
+The UI must show numeric known cards and a cache dash, including the mobile
+details popover, for a successful response containing null cache fields.
 `TestUsageStatisticsTransitionRejectsAmbiguousHistoryAndBuffers` protects unsafe
 activation states. `TestInstallUsageReadLineageRequiresRetainedSetProof` protects
 the exported entry point against missing and incomplete retained-set evidence.
@@ -213,8 +230,10 @@ tables' rows, columns, indexes and primary keys alongside existing history.
 
 ### Wrong vs correct
 
-Wrong: treat an installed marker, successful migration or source-only review as
-cleanup readiness. Correct: independently verify the exact integrated SHA on real
+Wrong: require historical activation merely to display observed durable usage,
+or treat an installed marker, successful migration or source-only review as
+cleanup readiness. Correct: serve coverage-labelled durable subtotals and
+independently verify the exact integrated SHA on real
 engines, retain unresolved rows, and require the operator-held source/TTL fence
 and operational rollout prerequisites before production activation or cleanup.
 
@@ -261,8 +280,8 @@ primary query includes each ready fact once regardless of whether its projection
 was applied. Pending, unknown-outcome and refund events do not count as consumes.
 SQL modulo computes start-relative offsets consistently across the three engines.
 Use the same authenticated scope, filters and known-mask requirements as the other
-fact readers. The HTTP handlers run the lineage-gated `SumUsedQuota` before the
-low-level rate subtotal reader, so preactivation endpoints remain unavailable.
+fact readers. The HTTP handlers and low-level subtotal readers remain available
+before historical activation when their required numeric facts are known.
 Coverage alone is not an activation gate. Dense zero points are subtotals under
 the accompanying coverage, never proof that historical capture was complete.
 

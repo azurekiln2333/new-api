@@ -391,11 +391,15 @@ func GetLogsSelfStat(c *gin.Context) {
 
 // logStatResponse shapes the usage-log summary cards.
 func logStatResponse(stat model.Stat) gin.H {
-	return gin.H{
+	data := gin.H{
 		"quota":             stat.Quota,
 		"rpm":               stat.Rpm,
 		"tpm":               stat.Tpm,
 		"cache_read_tokens": stat.CacheReadTokens,
 		"input_tokens":      stat.InputTokens,
 	}
+	if stat.CacheUsageUnknown {
+		data["cache_read_tokens"], data["input_tokens"] = nil, nil
+	}
+	return data
 }

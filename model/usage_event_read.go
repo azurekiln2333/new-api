@@ -14,7 +14,8 @@ const usageReadPendingLimit = 1000
 // Numeric readers return proven durable contributions even when historical
 // capture is partial. Serving callers must attach GetUsageStatisticsCoverage
 // to the response; absence of a fact is not a whole-history zero certificate.
-// Unknown measures and a truncated pending tail still return an error.
+// Unknown required measures and a truncated pending tail still return an error;
+// cache-only uncertainty is represented separately from known quota/raw tokens.
 
 // usageFactQuery preserves the log search contract on primary-database facts.
 // LIKE escaping deliberately uses the primary relational dialect even when
@@ -96,19 +97,20 @@ func usageFactQuery(ctx context.Context, filter LogFilter) (*gorm.DB, UsageEvent
 }
 
 type usageFactTotals struct {
-	Quota            int64
-	Prompt           int64
-	Completion       int64
-	CacheRead        int64
-	AnthropicRead    int64
-	AnthropicWrite   int64
-	RecentCount      int64
-	RecentPrompt     int64
-	RecentCompletion int64
-	UnknownCount     int64
+	Quota             int64
+	Prompt            int64
+	Completion        int64
+	CacheRead         int64
+	AnthropicRead     int64
+	AnthropicWrite    int64
+	RecentCount       int64
+	RecentPrompt      int64
+	RecentCompletion  int64
+	UnknownCount      int64
+	CacheUnknownCount int64
 }
 
-func readUsageFactTotals(ctx context.Context, filter LogFilter, cache bool) (usageFactTotals, error) {
+func readUsageFactTotals(ctx context.Context, filter LogFilter) (usageFactTotals, error) {
 	var totals usageFactTotals
 	query, required, err := usageFactQuery(ctx, filter)
 	if err != nil {
@@ -118,9 +120,10 @@ func readUsageFactTotals(ctx context.Context, filter LogFilter, cache bool) (usa
 		return totals, err
 	}
 	required |= UsageEventKnownQuota | UsageEventKnownPromptTokens | UsageEventKnownCompletionTokens
-	if cache {
-		required |= UsageEventKnownCacheReadTokens | UsageEventKnownCacheWriteTokens | UsageEventKnownUsageSemantic
-	}
+	const cacheKnown = UsageEventKnownCacheReadTokens | UsageEventKnownCacheWriteTokens | UsageEventKnownUsageSemantic
+	// Cache/semantic knownness is independent from quota and raw token totals.
+	// A missing cache component marks only cache summary fields unavailable.
+	// Aggregate it separately so a partially known cache total is never exposed.
 	// Aggregate the individual measures before adding them with checked Go
 	// arithmetic. SQL SUM overflow or an out-of-range scan is a read failure.
 	recent := common.GetTimestamp() - 60
@@ -133,8 +136,9 @@ func readUsageFactTotals(ctx context.Context, filter LogFilter, cache bool) (usa
 		COALESCE(SUM(CASE WHEN occurred_at >= ? THEN 1 ELSE 0 END), 0) AS recent_count,
 		COALESCE(SUM(CASE WHEN occurred_at >= ? THEN prompt_tokens ELSE 0 END), 0) AS recent_prompt,
 		COALESCE(SUM(CASE WHEN occurred_at >= ? THEN completion_tokens ELSE 0 END), 0) AS recent_completion,
-		COALESCE(SUM(CASE WHEN (known_mask & ?) <> ? THEN 1 ELSE 0 END), 0) AS unknown_count`,
-		UsageSemanticAnthropic, UsageSemanticAnthropic, recent, recent, recent, required, required).Scan(&totals).Error
+		COALESCE(SUM(CASE WHEN (known_mask & ?) <> ? THEN 1 ELSE 0 END), 0) AS unknown_count,
+		COALESCE(SUM(CASE WHEN (known_mask & ?) <> ? THEN 1 ELSE 0 END), 0) AS cache_unknown_count`,
+		UsageSemanticAnthropic, UsageSemanticAnthropic, recent, recent, recent, required, required, cacheKnown, cacheKnown).Scan(&totals).Error
 	if err != nil {
 		return usageFactTotals{}, err
 	}
@@ -147,9 +151,20 @@ func readUsageFactTotals(ctx context.Context, filter LogFilter, cache bool) (usa
 // SumUsageEventQuota reads immutable source-ready facts, including facts whose
 // projection is still pending. No diagnostic-log switch or retention applies.
 func SumUsageEventQuota(ctx context.Context, filter LogFilter) (Stat, error) {
-	totals, err := readUsageFactTotals(ctx, filter, true)
+	totals, err := readUsageFactTotals(ctx, filter)
 	if err != nil {
 		return Stat{}, err
+	}
+	tpm, err := checkedUsageAdd(totals.RecentPrompt, totals.RecentCompletion)
+	if err != nil || tpm > math.MaxInt || totals.Quota < 0 || totals.Quota > math.MaxInt || totals.RecentCount < 0 || totals.RecentCount > math.MaxInt {
+		return Stat{}, ErrUsageEventOverflow
+	}
+	stat := Stat{
+		Quota: int(totals.Quota), Rpm: int(totals.RecentCount), Tpm: int(tpm),
+		CacheUsageUnknown: totals.CacheUnknownCount != 0,
+	}
+	if stat.CacheUsageUnknown {
+		return stat, nil
 	}
 	input, err := checkedUsageAdd(totals.Prompt, totals.AnthropicRead)
 	if err != nil {
@@ -159,15 +174,12 @@ func SumUsageEventQuota(ctx context.Context, filter LogFilter) (Stat, error) {
 	if err != nil {
 		return Stat{}, err
 	}
-	tpm, err := checkedUsageAdd(totals.RecentPrompt, totals.RecentCompletion)
-	if err != nil || tpm > math.MaxInt || totals.Quota < 0 || totals.Quota > math.MaxInt || totals.RecentCount < 0 || totals.RecentCount > math.MaxInt {
-		return Stat{}, ErrUsageEventOverflow
-	}
-	return Stat{Quota: int(totals.Quota), Rpm: int(totals.RecentCount), Tpm: int(tpm), CacheReadTokens: totals.CacheRead, InputTokens: input}, nil
+	stat.CacheReadTokens, stat.InputTokens = totals.CacheRead, input
+	return stat, nil
 }
 
 func SumUsageEventTokens(ctx context.Context, filter LogFilter) (int, error) {
-	totals, err := readUsageFactTotals(ctx, filter, false)
+	totals, err := readUsageFactTotals(ctx, filter)
 	if err != nil {
 		return 0, err
 	}

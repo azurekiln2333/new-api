@@ -489,8 +489,8 @@ func GetUsageReadLineage(ctx context.Context) (UsageReadLineage, error) {
 // UsageReadLineageInstalled reports whether the operator-installed lineage
 // fence is present. A missing lineage intentionally returns the canonical
 // live codec from GetUsageReadLineage so writers can keep collecting durable
-// facts during a rolling upgrade; readers must continue serving their legacy
-// source until this explicit cutover marker exists.
+// facts during a rolling upgrade. Dashboard baseline composition and numeric-log
+// cleanup require the marker; ready fact/channel subtotals do not.
 func UsageReadLineageInstalled(ctx context.Context) (bool, error) {
 	lineage, err := GetUsageReadLineage(ctx)
 	if err != nil {
@@ -547,7 +547,8 @@ func getUsageReadLineage(db *gorm.DB) (UsageReadLineage, error) {
 // recovery. SourceSeal must identify an actual all-writer closed-world outcome
 // verification, including losses and old buffers; a backfill checkpoint, elapsed
 // time, empty apply queue or heartbeat is NOT such evidence. No current worker
-// calls this automatically. An absent attestation keeps readers not-ready.
+// calls this automatically. An absent attestation keeps coverage incomplete;
+// serving readers may still return labelled, known durable contributions.
 func AttestUsageStatisticsCoverage(ctx context.Context, coverage UsageStatisticsCoverage) error {
 	if ctx == nil || DB == nil || coverage.Family < UsageStatisticsFacts || coverage.Family > UsageStatisticsDashboard ||
 		coverage.StartAt <= 0 || coverage.EndAt < coverage.StartAt ||
