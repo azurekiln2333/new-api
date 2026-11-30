@@ -41,7 +41,7 @@ Backfill batches commit imported facts, apply state and checkpoint atomically on
 
 ## Cutover and cleanup
 
-Schema creation is additive and idempotent. Reader switching follows verified coverage, never just successful AutoMigrate. All serving writers must support the new event contract before a deployment claims complete coverage; old quota_data buffers and old writers cannot remain silently active.
+Schema creation is additive and idempotent. Dashboard baseline switching follows verified coverage, never just successful AutoMigrate. Fact/channel readers serve known durable contributions with partial/unknown coverage before this transition; the historical marker must not block their availability. All serving writers must support the new event contract before a deployment claims complete coverage; old quota_data buffers and old writers cannot remain silently active.
 
 Keep the production usage-log cleanup pause. The implementation must guard application cleanup against uncovered numeric source rows. Native ClickHouse TTL is separate: record the required pause/coverage procedure before backfill, and do not silently modify production settings. After final hosted validation, operational backup/cutover verification remains distinct from software test success.
 

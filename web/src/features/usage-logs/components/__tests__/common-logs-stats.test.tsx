@@ -36,6 +36,7 @@ import userEvent from '@testing-library/user-event'
 import { afterEach, expect, it, vi } from 'vitest'
 
 import { api } from '@/lib/api'
+import { formatLogQuota } from '@/lib/format'
 import { ROLE } from '@/lib/roles'
 import type { StatisticsCoverage } from '@/lib/statistics-coverage-types'
 import { useAuthStore } from '@/stores/auth-store'
@@ -241,7 +242,7 @@ it('shows the cache-read share of the input tokens next to TPM', async () => {
 
 it('shows a dash when complete filtered statistics report no input tokens', async () => {
   await renderStats(
-    { quota: 0, rpm: 0, tpm: 0 },
+    { quota: 0, rpm: 0, tpm: 0, cache_read_tokens: 0, input_tokens: 0 },
     {
       coverage: {
         complete: true,
@@ -259,15 +260,21 @@ it('shows a dash when complete filtered statistics report no input tokens', asyn
   expect(screen.getByText('-')).toBeVisible()
 })
 
-it('keeps observed log totals visible and labels partial coverage', async () => {
+it('keeps positive partial totals and known zero cache usage visible without verified history', async () => {
   await renderStats(
-    { quota: 125, rpm: 2, tpm: 900 },
+    {
+      quota: 125,
+      rpm: 2,
+      tpm: 900,
+      cache_read_tokens: 0,
+      input_tokens: 1000,
+    },
     {
       coverage: {
         complete: false,
         coverage: 'partial',
-        historical_coverage: 'partial',
-        live_coverage: 'complete',
+        historical_coverage: 'unknown',
+        live_coverage: 'partial',
         legacy_baseline_included: false,
         start_timestamp: 1_700_000_000,
         end_timestamp: 1_700_000_060,
@@ -278,17 +285,131 @@ it('keeps observed log totals visible and labels partial coverage', async () => 
   expect(
     within(screen.getByRole('group', { name: 'Usage' })).getByText('Usage')
       .parentElement
-  ).not.toHaveTextContent('—')
+  ).toHaveTextContent(formatLogQuota(125))
   expect(screen.getByText('2')).toBeVisible()
   expect(screen.getByText('900')).toBeVisible()
+  expect(screen.getByText('0.0%')).toBeVisible()
+  expect(screen.queryByText('Failed to load logs')).not.toBeInTheDocument()
   expect(
     screen.getByText('Totals are partial and may not include all usage.')
   ).toBeVisible()
 })
 
+it.each([
+  {
+    condition: 'both cache fields are null on desktop',
+    mobile: false,
+    cacheReadTokens: null,
+    inputTokens: null,
+    cacheReadValue: '—',
+    inputValue: '—',
+  },
+  {
+    condition: 'both cache fields are null on mobile',
+    mobile: true,
+    cacheReadTokens: null,
+    inputTokens: null,
+    cacheReadValue: '—',
+    inputValue: '—',
+  },
+  {
+    condition: 'cache reads are null but input tokens are known',
+    mobile: true,
+    cacheReadTokens: null,
+    inputTokens: 1000,
+    cacheReadValue: '—',
+    inputValue: '1,000',
+  },
+  {
+    condition: 'input tokens are null but cache reads are known',
+    mobile: true,
+    cacheReadTokens: 600,
+    inputTokens: null,
+    cacheReadValue: '600',
+    inputValue: '—',
+  },
+])(
+  'keeps partial Usage/RPM/TPM and history visible when $condition',
+  async (testCase) => {
+    await renderStats(
+      {
+        quota: 125,
+        rpm: 2,
+        tpm: 900,
+        cache_read_tokens: testCase.cacheReadTokens,
+        input_tokens: testCase.inputTokens,
+      },
+      {
+        mobile: testCase.mobile,
+        rates: [{ timestamp: 1_700_000_000, rpm: 2, tpm: 900 }],
+        bucketSeconds: 60,
+        coverage: {
+          complete: false,
+          coverage: 'partial',
+          historical_coverage: 'unknown',
+          live_coverage: 'partial',
+          legacy_baseline_included: false,
+          start_timestamp: 1_700_000_000,
+          end_timestamp: 1_700_000_060,
+        },
+      }
+    )
+    const cards = screen.getByRole('group', { name: 'Usage' })
+    expect(within(cards).getByText('Usage').parentElement).toHaveTextContent(
+      formatLogQuota(125)
+    )
+    expect(within(cards).getByText('2')).toBeVisible()
+    expect(within(cards).getByText('900')).toBeVisible()
+    expect(within(cards).getAllByText('—')).toHaveLength(1)
+    expect(screen.queryByText('0.0%')).not.toBeInTheDocument()
+    expect(screen.queryByText('Failed to load logs')).not.toBeInTheDocument()
+    expect(
+      screen.queryByText('No verified usage data available')
+    ).not.toBeInTheDocument()
+    expect(
+      screen.getByText('Totals are partial and may not include all usage.')
+    ).toBeVisible()
+    const user = userEvent.setup()
+    if (testCase.mobile) {
+      await user.click(screen.getByRole('button', { name: 'Cache Hit Rate —' }))
+      const details = await screen.findByRole('dialog', {
+        name: 'Cache Hit Rate',
+      })
+      const values = within(details).getAllByRole('definition')
+      expect(values).toHaveLength(3)
+      expect(values[0]).toHaveTextContent('—')
+      expect(values[1]).toHaveTextContent(testCase.cacheReadValue)
+      expect(values[2]).toHaveTextContent(testCase.inputValue)
+      await user.keyboard('{Escape}')
+      await waitFor(() =>
+        expect(
+          screen.queryByRole('dialog', { name: 'Cache Hit Rate' })
+        ).not.toBeInTheDocument()
+      )
+    }
+    await user.click(screen.getByRole('button', { name: 'RPM / TPM · Trend' }))
+    const history = await screen.findByRole('dialog', {
+      name: 'RPM / TPM · Trend',
+    })
+    expect(
+      await within(history).findByRole('figure', {
+        name: 'Requests per minute / Tokens per minute',
+      })
+    ).toBeVisible()
+    expect(within(cards).getByText('2')).toBeVisible()
+    expect(within(cards).getByText('900')).toBeVisible()
+  }
+)
+
 it('does not present an empty incomplete log summary as verified zero', async () => {
   await renderStats(
-    { quota: 0, rpm: 0, tpm: 0 },
+    {
+      quota: 0,
+      rpm: 0,
+      tpm: 0,
+      cache_read_tokens: null,
+      input_tokens: null,
+    },
     {
       mobile: true,
       coverage: {

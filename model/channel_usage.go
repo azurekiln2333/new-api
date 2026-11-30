@@ -36,18 +36,12 @@ type ChannelUsageDetail struct {
 	Models []ChannelModelUsage `json:"models"`
 }
 
-// GetChannelUsages combines lifetime projections with their ready pending tail.
+// GetChannelUsages combines observed lifetime projections with their ready
+// pending tail. Historical activation is not required; callers retain coverage.
 func GetChannelUsages(channelIds []int) ([]ChannelUsage, error) {
 	usages := make([]ChannelUsage, 0, len(channelIds))
 	if len(channelIds) == 0 {
 		return usages, nil
-	}
-	installed, err := UsageReadLineageInstalled(context.Background())
-	if err != nil {
-		return nil, err
-	}
-	if !installed {
-		return nil, ErrUsageStatisticsNotReady
 	}
 	rows, err := readUsageChannels(context.Background(), channelIds, false)
 	if err != nil {
@@ -71,16 +65,10 @@ func GetChannelUsages(channelIds []int) ([]ChannelUsage, error) {
 	return usages, nil
 }
 
-// GetChannelUsageDetail returns the usage of one channel by model. The models
-// are the configured models plus historical durable models, busiest first.
+// GetChannelUsageDetail returns observed usage by model before or after
+// historical activation. Configured and historical durable models are returned
+// busiest first; callers retain coverage metadata.
 func GetChannelUsageDetail(channelId int, configuredModels []string) (*ChannelUsageDetail, error) {
-	installed, err := UsageReadLineageInstalled(context.Background())
-	if err != nil {
-		return nil, err
-	}
-	if !installed {
-		return nil, ErrUsageStatisticsNotReady
-	}
 	rows, err := readUsageChannels(context.Background(), []int{channelId}, true)
 	if err != nil {
 		return nil, err

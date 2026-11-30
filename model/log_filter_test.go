@@ -328,14 +328,30 @@ func TestSumUsedQuotaCountsCacheTokensByUsageSemantics(t *testing.T) {
 		assert.Equal(t, quotaBefore, quotaAfter)
 		installUsageReaderTestCoverage(t, primary, 0, 1000, 1004)
 
-		t.Run("unknown cache semantics are unavailable rather than a false zero", func(t *testing.T) {
-			_, err := SumUsedQuota(LogFilter{UserId: logFilterTestUser})
-			assert.ErrorIs(t, err, ErrUsageStatisticsNotReady)
-		})
+		for _, tc := range []struct {
+			name   string
+			filter LogFilter
+		}{
+			{"unknown cache semantics preserve known usage", LogFilter{UserId: logFilterTestUser}},
+			{"cache-read alone cannot prove input semantics or cache writes", LogFilter{UserId: logFilterTestUser, Group: "vi"}},
+			{"missing cache metadata is unknown rather than verified zero", LogFilter{UserId: logFilterTestUser, ModelName: "gptax"}},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				stat, err := SumUsedQuota(tc.filter)
+				require.NoError(t, err)
+				assert.True(t, stat.CacheUsageUnknown)
+				assert.Zero(t, stat.CacheReadTokens, "never expose a partially known cache subtotal")
+				assert.Zero(t, stat.InputTokens, "never use an incomplete denominator")
+				assert.Zero(t, stat.Quota)
+				assert.Zero(t, stat.Rpm, "historical facts are outside the current minute")
+				assert.Zero(t, stat.Tpm)
+			})
+		}
 
 		t.Run("anthropic prompt excludes cache while openai prompt includes it", func(t *testing.T) {
 			stat, err := SumUsedQuota(LogFilter{UserId: logFilterTestUser, RequestId: "req-alpha", MatchMode: LogMatchExact})
 			require.NoError(t, err)
+			assert.False(t, stat.CacheUsageUnknown)
 			assert.Equal(t, int64(80), stat.CacheReadTokens)
 			assert.Equal(t, int64(200), stat.InputTokens)
 		})
@@ -346,15 +362,6 @@ func TestSumUsedQuotaCountsCacheTokensByUsageSemantics(t *testing.T) {
 			assert.Equal(t, 300, tokens)
 		})
 
-		t.Run("cache-read alone cannot prove the input semantic or cache-write quantity", func(t *testing.T) {
-			_, err := SumUsedQuota(LogFilter{UserId: logFilterTestUser, Group: "vi"})
-			assert.ErrorIs(t, err, ErrUsageStatisticsNotReady)
-		})
-
-		t.Run("a log without cache metadata is unknown rather than verified zero", func(t *testing.T) {
-			_, err := SumUsedQuota(LogFilter{UserId: logFilterTestUser, ModelName: "gptax"})
-			assert.ErrorIs(t, err, ErrUsageStatisticsNotReady)
-		})
 	})
 }
 

@@ -467,35 +467,180 @@ func TestLogStatisticsHistoricalRatesAPI(t *testing.T) {
 	}
 }
 
-func TestLogStatisticsHistoricalRatesRequiresReadyFacts(t *testing.T) {
+func TestLogStatisticsObservedDurableFactsDatabaseMatrix(t *testing.T) {
 	gin.SetMode(gin.TestMode)
-	db, _ := newAuditTestDatabase(t, "sqlite", "")
-	useLogExportDatabases(t, db, db, common.DatabaseTypeSQLite, common.DatabaseTypeSQLite)
-	require.NoError(t, db.AutoMigrate(&model.Log{}, &model.QuotaData{}))
-	testutil.MigrateUsageStatisticsForTestDatabase(t, db)
-	query := "start_timestamp=1001&end_timestamp=1061&include_rates=true"
-	for _, route := range []struct {
-		name    string
-		path    string
-		handler gin.HandlerFunc
-		role    int
+	for _, engine := range []struct {
+		kind, env string
+		typ       common.DatabaseType
 	}{
-		{"admin", "/api/log/stat", GetLogsStat, common.RoleAdminUser},
-		{"self", "/api/log/self/stat", GetLogsSelfStat, common.RoleCommonUser},
+		{"sqlite", "", common.DatabaseTypeSQLite},
+		{"mysql", "AUDIT_MYSQL_DSN", common.DatabaseTypeMySQL},
+		{"postgres", "AUDIT_POSTGRES_DSN", common.DatabaseTypePostgreSQL},
 	} {
-		t.Run(route.name, func(t *testing.T) {
-			recorder := httptest.NewRecorder()
-			ctx, _ := gin.CreateTestContext(recorder)
-			ctx.Request = httptest.NewRequest(http.MethodGet, route.path+"?"+query, nil)
-			ctx.Set("id", 1)
-			ctx.Set("role", route.role)
-			route.handler(ctx)
-			require.Equal(t, http.StatusOK, recorder.Code)
-			var response map[string]any
-			require.NoError(t, common.UnmarshalJsonStr(recorder.Body.String(), &response))
-			assert.Equal(t, false, response["success"])
-			assert.Equal(t, model.ErrUsageStatisticsNotReady.Error(), response["message"])
-			assert.NotContains(t, response, "data")
+		t.Run(engine.kind, func(t *testing.T) {
+			dsn := os.Getenv(engine.env)
+			if engine.env != "" && dsn == "" {
+				t.Skip(engine.env + " is not configured")
+			}
+			for _, installation := range []string{"fresh", "upgraded"} {
+				t.Run(installation, func(t *testing.T) {
+					db, _ := newAuditTestDatabase(t, engine.kind, dsn)
+					logs, _ := newAuditTestDatabase(t, "sqlite", "")
+					useLogExportDatabases(t, db, logs, engine.typ, common.DatabaseTypeSQLite)
+					require.NoError(t, db.AutoMigrate(&model.QuotaData{}))
+					require.NoError(t, logs.AutoMigrate(&model.Log{}))
+					if installation == "upgraded" {
+						require.NoError(t, db.Create(&model.QuotaData{UserID: 1, Username: "legacy-owner", ModelName: "legacy-model", CreatedAt: 1001, Count: 9, Quota: 999, TokenUsed: 9999}).Error)
+						require.NoError(t, logs.Create(&model.Log{UserId: 1, Username: "legacy-owner", Type: model.LogTypeConsume, CreatedAt: 1001, Quota: 999, PromptTokens: 9999}).Error)
+					}
+					testutil.MigrateUsageStatisticsForTestDatabase(t, db)
+					now := time.Now().Unix()
+					start := now - 59
+					query := fmt.Sprintf("start_timestamp=%d&end_timestamp=%d", start, now)
+					known := model.UsageEventKnownUserID | model.UsageEventKnownUsername | model.UsageEventKnownModelName |
+						model.UsageEventKnownPromptTokens | model.UsageEventKnownCompletionTokens | model.UsageEventKnownQuota |
+						model.UsageEventKnownCacheReadTokens | model.UsageEventKnownCacheWriteTokens | model.UsageEventKnownUsageSemantic |
+						model.UsageEventKnownRequestID
+					for i, input := range []model.UsageEventInput{
+						{KnownMask: known, OccurredAt: now - 30, UserID: 1, Username: "user-1", ModelName: "observed-model", RequestID: "observed", PromptTokens: 100, CompletionTokens: 20, QuotaMagnitude: 11, CacheReadTokens: 30, CacheWriteTokens: 5, UsageSemantic: model.UsageSemanticAnthropic},
+						{KnownMask: known, OccurredAt: now - 30, UserID: 2, Username: "user-2", ModelName: "observed-model", RequestID: "observed", PromptTokens: 50, CompletionTokens: 10, QuotaMagnitude: 13, CacheReadTokens: 5, CacheWriteTokens: 2, UsageSemantic: model.UsageSemanticOpenAI},
+					} {
+						report, err := model.NewUsageSourceReport(t.Context(), model.UsageEventSourceRelay, model.UsageEventKindConsume, input)
+						require.NoError(t, err)
+						require.NoError(t, model.PrepareUsageSourceReport(t.Context(), report))
+						require.NoError(t, model.ConfirmUsageEvent(t.Context(), report.Receipt, model.UsageEventOutcome{State: model.UsageEventSourceReady, EvidenceRef: "observed-api-fixture"}))
+						if i == 0 {
+							require.NoError(t, model.ApplyUsageEvent(t.Context(), report.Receipt))
+						}
+					}
+					// A missing diagnostic connection must not hide either applied or
+					// ready-unapplied facts, and reads must never activate/import history.
+					model.LOG_DB = nil
+					for _, route := range []struct {
+						name                         string
+						handler                      gin.HandlerFunc
+						role                         int
+						filter                       string
+						quota, rpm, tpm, read, input int
+					}{
+						{"admin_all", GetLogsStat, common.RoleAdminUser, "&user_scope=all", 24, 2, 180, 35, 185},
+						{"admin_self", GetLogsStat, common.RoleAdminUser, "&user_scope=self&user_id=2&scope_user_id=2", 11, 1, 120, 30, 135},
+						{"admin_others", GetLogsStat, common.RoleAdminUser, "&user_scope=others", 13, 1, 60, 5, 50},
+						{"self", GetLogsSelfStat, common.RoleCommonUser, "&user_scope=others&user_id=2&scope_user_id=2&username=user-2", 11, 1, 120, 30, 135},
+						{"empty", GetLogsStat, common.RoleAdminUser, "&request_id=not-observed&match_mode=exact", 0, 0, 0, 0, 0},
+					} {
+						t.Run(route.name, func(t *testing.T) {
+							for _, includeRates := range []bool{false, true} {
+								response := callLogHandler(t, route.handler, 1, route.role, query+route.filter+fmt.Sprintf("&include_rates=%t", includeRates))[0]
+								require.Equal(t, true, response["success"])
+								data := response["data"].(map[string]any)
+								assert.EqualValues(t, route.quota, data["quota"])
+								assert.EqualValues(t, route.rpm, data["rpm"])
+								assert.EqualValues(t, route.tpm, data["tpm"])
+								assert.EqualValues(t, route.read, data["cache_read_tokens"])
+								assert.EqualValues(t, route.input, data["input_tokens"])
+								assertUsageFactCoverageMap(t, response["coverage"].(map[string]any), start, now)
+								if includeRates {
+									assert.EqualValues(t, 60, data["bucket_seconds"])
+									assert.Equal(t, []any{map[string]any{"timestamp": float64(start), "rpm": float64(route.rpm), "tpm": float64(route.tpm)}}, data["rates"])
+								} else {
+									assert.NotContains(t, data, "rates")
+								}
+							}
+						})
+					}
+
+					cacheUnknown, err := model.NewUsageSourceReport(t.Context(), model.UsageEventSourceRelay, model.UsageEventKindConsume, model.UsageEventInput{
+						KnownMask:  known &^ (model.UsageEventKnownCacheReadTokens | model.UsageEventKnownCacheWriteTokens | model.UsageEventKnownUsageSemantic),
+						OccurredAt: now - 30, UserID: 1, Username: "user-1", ModelName: "observed-model", RequestID: "observed",
+						PromptTokens: 10, CompletionTokens: 5, QuotaMagnitude: 17,
+					})
+					require.NoError(t, err)
+					require.NoError(t, model.PrepareUsageSourceReport(t.Context(), cacheUnknown))
+					require.NoError(t, model.ConfirmUsageEvent(t.Context(), cacheUnknown.Receipt, model.UsageEventOutcome{State: model.UsageEventSourceReady, EvidenceRef: "observed-api-fixture"}))
+					for _, applied := range []bool{false, true} {
+						if applied {
+							require.NoError(t, model.ApplyUsageEvent(t.Context(), cacheUnknown.Receipt))
+						}
+						for _, route := range []struct {
+							handler         gin.HandlerFunc
+							role            int
+							quota, rpm, tpm int
+						}{
+							{GetLogsStat, common.RoleAdminUser, 41, 3, 195},
+							{GetLogsSelfStat, common.RoleCommonUser, 28, 2, 135},
+						} {
+							response := callLogHandler(t, route.handler, 1, route.role, query+"&include_rates=true")[0]
+							require.Equal(t, true, response["success"], "unknown cache metadata alone must not hide known usage or rates")
+							data := response["data"].(map[string]any)
+							assert.EqualValues(t, route.quota, data["quota"])
+							assert.EqualValues(t, route.rpm, data["rpm"])
+							assert.EqualValues(t, route.tpm, data["tpm"])
+							for _, field := range []string{"cache_read_tokens", "input_tokens"} {
+								assert.Contains(t, data, field)
+								assert.Nil(t, data[field], "unavailable cache measures are null, not invented zero")
+							}
+							assert.EqualValues(t, 60, data["bucket_seconds"])
+							assert.Equal(t, []any{map[string]any{"timestamp": float64(start), "rpm": float64(route.rpm), "tpm": float64(route.tpm)}}, data["rates"])
+							assertUsageFactCoverageMap(t, response["coverage"].(map[string]any), start, now)
+						}
+					}
+					unaffected := callLogHandler(t, GetLogsStat, 1, common.RoleAdminUser, query+"&user_scope=others")[0]
+					require.Equal(t, true, unaffected["success"])
+					assert.EqualValues(t, 5, unaffected["data"].(map[string]any)["cache_read_tokens"])
+					assert.EqualValues(t, 50, unaffected["data"].(map[string]any)["input_tokens"])
+
+					for _, missing := range []struct {
+						name string
+						bit  model.UsageEventKnownMask
+					}{
+						{"quota", model.UsageEventKnownQuota},
+						{"prompt", model.UsageEventKnownPromptTokens},
+						{"completion", model.UsageEventKnownCompletionTokens},
+						{"owner", model.UsageEventKnownUserID},
+					} {
+						t.Run("unknown_"+missing.name, func(t *testing.T) {
+							input := cacheUnknown.Input
+							input.EventKey, input.Identity.OccurrenceUID = "", common.GetUUID()
+							input.Eligibility, input.KnownMask = 0, input.KnownMask&^missing.bit
+							switch missing.bit {
+							case model.UsageEventKnownQuota:
+								input.QuotaMagnitude = 0
+							case model.UsageEventKnownPromptTokens:
+								input.PromptTokens = 0
+							case model.UsageEventKnownCompletionTokens:
+								input.CompletionTokens = 0
+							case model.UsageEventKnownUserID:
+								input.UserID = 0
+							}
+							receipt, err := model.PrepareUsageEvent(t.Context(), input, model.UsageEventSourceReady)
+							require.NoError(t, err)
+							for _, handler := range []gin.HandlerFunc{GetLogsStat, GetLogsSelfStat} {
+								response := callLogHandler(t, handler, 1, common.RoleAdminUser, query+"&user_scope=self&include_rates=true")[0]
+								assert.Equal(t, false, response["success"])
+								assert.Equal(t, model.ErrUsageStatisticsNotReady.Error(), response["message"])
+								assert.NotContains(t, response, "data")
+							}
+							require.NoError(t, db.Where("event_key = ?", receipt.EventKey).Delete(&model.UsageEvent{}).Error)
+						})
+					}
+					installed, err := model.UsageReadLineageInstalled(t.Context())
+					require.NoError(t, err)
+					assert.False(t, installed, "statistics reads never activate historical lineage")
+					var facts int64
+					require.NoError(t, db.Model(&model.UsageEvent{}).Count(&facts).Error)
+					assert.EqualValues(t, 3, facts, "reads do not import retained logs or fabricate facts")
+					connection, err := db.DB()
+					require.NoError(t, err)
+					require.NoError(t, connection.Close())
+					for _, handler := range []gin.HandlerFunc{GetLogsStat, GetLogsSelfStat} {
+						response := callLogHandler(t, handler, 1, common.RoleAdminUser, query+"&include_rates=true")[0]
+						assert.Equal(t, false, response["success"], "a primary database failure cannot become successful empty statistics")
+						assert.NotEmpty(t, response["message"])
+						assert.NotContains(t, response, "data")
+					}
+				})
+			}
 		})
 	}
 }

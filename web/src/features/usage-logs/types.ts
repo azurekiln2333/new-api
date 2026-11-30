@@ -439,9 +439,10 @@ export interface LogStatistics {
   // Start-anchored buckets; the final bucket can cover fewer seconds.
   bucket_seconds?: number
   // Cache-read tokens and the total input tokens under settlement semantics.
+  // Null means cache metadata is unavailable, not a known zero.
   // The header card derives the cache hit rate from these two totals.
-  cache_read_tokens?: number
-  input_tokens?: number
+  cache_read_tokens?: number | null
+  input_tokens?: number | null
 }
 
 // ============================================================================
