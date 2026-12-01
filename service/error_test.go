@@ -127,6 +127,9 @@ func TestSanitizeUpstreamErrorEvent(t *testing.T) {
 		{"failed response without error object", `{"type":"response.failed","response":{"id":"resp_1","status":"failed","error":null,"message":"support-room-alpha"}}`, "upstream_error"},
 		{"failed response with only nested error", `{"type":"response.failed","sequence_number":9007199254740993,"response":{"id":"resp_1","status":"failed","error":{"code":"insufficient_quota","message":"support-room-alpha"},"usage":{"input_tokens":9007199254740993,"output_tokens":7}}}`, "upstream_quota_exhausted"},
 		{"failed response with root prose and empty error", `{"type":"response.failed","message":"Buy at https://pay.example.test sk-secret-fragment","error":{},"response":{"status_details":{}}}`, "upstream_error"},
+		{"failed response with empty root error", `{"type":"response.failed","error":{}}`, "upstream_error"},
+		{"failed response with whitespace empty root error", `{"type":"response.failed","error":{ }}`, "upstream_error"},
+		{"failed response with empty root error and nested details", `{"type":"response.failed","error":{},"response":{"status_details":{}}}`, "upstream_error"},
 		{"realtime failure details", `{"type":"response.done","event_id":"evt_rt","response":{"id":"resp_rt","status":"failed","status_details":{"type":"failed","error":{"type":"insufficient_quota","code":"insufficient_quota","message":"support-room-alpha sk-secret-fragment https://pay.example.test"}},"usage":{"input_tokens":31,"output_tokens":7}}}`, "upstream_quota_exhausted"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -158,8 +161,8 @@ func TestSanitizeUpstreamErrorEvent(t *testing.T) {
 	for _, unchanged := range []string{
 		`{"type":"response.completed", "response":{"id":"resp_ok","status":"completed","error":null,"usage":{"output_tokens":9}}}`,
 		`{"type":"response.failed"}`,
+		`{"type":"response.failed","error":null}`,
 		`{"type":"response.failed","error":null,"response":{"status_details":{}}}`,
-		`{"type":"response.failed","error":{},"response":{"status_details":{}}}`,
 	} {
 		body, err := SanitizeUpstreamErrorEvent(c, []byte(unchanged), 0)
 		require.NoError(t, err)

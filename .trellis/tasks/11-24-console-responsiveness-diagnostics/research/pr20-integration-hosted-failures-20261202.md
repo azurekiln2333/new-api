@@ -1,5 +1,27 @@
 # Research: PR20 remaining hosted integration failures
 
+## Follow-up: run 46711111951
+
+The backend job `142870523077` tested merge
+`021e35a60488f63cf261f462928e6668189bc81f` for head
+`7781d774cd77bb65807ce312b84428b8cfdf2777`. Artifact `15523417009`
+contains the full `backend-tests.log`. Its only failed test is
+`TestOaiStreamHandlerValidatesOutboundEnvelopes/marked_response_failure_with_empty_object`:
+an already-present root `error:{}` on `response.failed` survived projection.
+The existing handler assertions require the fixed public error code/message.
+The root package failure stopped the command before relaykit/tokenkit tests.
+
+The exact two-file correction in `service/error.go` and its existing test suite
+marks a present non-null root error, including an empty object, while preserving
+absent/null root fields on nested-only or no-detail failures. Independent source
+review accepted this correction; the actual-handler regression stays unchanged.
+No local executable validation ran. A new exact-head hosted result is required.
+
+The frontend job `142870522979` passed build, typecheck, formatting, both lint
+steps and its test suite on this head. The integration job was still running
+when this follow-up was recorded; the earlier monitor timeout remains separately
+tracked below.
+
 - Query: Determine whether the failed integration steps in CI 46695003560 are the already-corrected Responses root-error shape regression or independent failures.
 - Scope: Internal; hosted evidence reads and bounded integration-tree source reads. Product source was read only in `D:/My2KProjects/new-api-channel-integration-20261128`.
 - Date: 2026-12-02 (Asia/Shanghai)
