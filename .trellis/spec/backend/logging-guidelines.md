@@ -237,6 +237,25 @@ samples and per-group dimensions are at most 20. Only safe fixed categories/code
 server correlation and an exact saved-catalog model may be retained. Never retain
 raw errors, tokens, IPs, URLs, request/response bodies or user identity in this store.
 
+Group dimension reads collapse `(fingerprint, channel_id, model_name)` in SQL,
+with binary model spelling and `MIN(id)` ordering for first-observed selection.
+Stream the grouped rows instead of reflecting every retained occurrence into a
+capacity-sized slice. Preserve the five-second context through cursor iteration,
+scan, close and error handling; a partial cursor never produces successful data.
+
+Safe client projection follows provider provenance independently of retry/health
+classification. Provider-controlled policy-looking codes cannot exempt an error
+from projection. At a native Chat writer, detect populated errors independently
+of optional root `type` decoding; a non-string extension must not permit raw error
+bytes to pass through. Sanitize converted Responses failures at the actual event
+writer, after internal usage and stream state have been observed. Populated
+HTTP-200 error objects remain errors when optional type is absent; empty objects
+retain their existing inert behavior.
+Native Chat envelope decode failures must return before raw output, even when
+the scanner records them as soft errors. Ordinary successful frames with empty
+error objects stay unchanged; an explicit error event type still requests safe
+projection. Exercise both buffered-final and before-next-chunk writer paths.
+
 Metadata exposes capture/retention/capacity, truncation counters and observation
 time. `incomplete=true` and `capture_continuity_verified=false` reflect optional
 capture; migration or a populated page does not prove continuous history.
@@ -268,12 +287,18 @@ archive arbitrary provider code text, or fabricate a diagnostic ID from a sample
 
 `TestRequestErrorMonitorDatabaseMatrix` covers real SQLite/MySQL/PostgreSQL,
 deduplication, cancellation, filtering, rollback and bounded eviction.
+It also asserts first-observed capped dimensions, case-distinct model names,
+exact capacity totals and cancellation after cursor acquisition.
 `TestRelayErrorMonitorCapturePreservesDiagnosticOutcome` exercises the real log
 caller for eligible/excluded/off/failing capture and log-independent retention.
 `TestMonitoringAndUsageVerificationRequireAuthorizedSessions` plus dashboard route
 inventory tests cover the real route stack. Existing safe-error HTTP/SSE/WS/plugin
 suites must retain exact accounting/status/protocol assertions. Fresh and actual
 released-schema startup twice must preserve monitor rows, schema and constraints.
+`TestOaiStreamHandlerProjectsOutboundErrors` includes non-string root type
+extensions and exact token totals; `TestOpenAIHandlersRejectUntypedUpstreamErrors`
+and `TestChatToResponsesFailureProjectionPreservesAccounting` cover populated
+untyped HTTP errors and converted failure frames without changing accounting.
 Frontend viewer tests cover identity replacement, abort/retry and real drill-down.
 
 ### 7. Wrong vs Correct

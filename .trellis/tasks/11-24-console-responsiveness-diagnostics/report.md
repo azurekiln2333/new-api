@@ -1,5 +1,46 @@
 # Console responsiveness and diagnostics — integration report
 
+## Current closeout state — 2026-12-01
+
+This section supersedes the historical missing-feature and ownership snapshots
+below. PRs 1–18 are merged into GitHub main; PR19 is the active final integration
+branch `fix/key-actions-retained-status-20261201`. R27 attachment transport and
+transient history, R29 operational error monitoring, R24 durable readers/rates
+and retained-log verification, R36 URL/protocol runtime, R39 model identity and
+the requested multi-Key controls are present in the integrated source. New
+source corrections still require the final hosted gates; the task is not complete.
+
+Head `80fc13eff818d2e9be3956b142eed20d48b6eb34` was exercised in run
+`46593752515` through tree-equivalent merge
+`0dcd1fcb37446d78f9495df2b1495d6240276fbb`. Root and independent relaykit/tokenkit
+vet/build, frontend build/TypeScript and the enhanced fresh/released startup-twice
+step passed. The whole run is not accepted: frontend had one failure among 4093
+tests plus five lint findings and formatting; backend retained one obsolete safe
+error assertion; SQLite error-monitor grouping hit its deadline. Exact source
+repairs, reviews and generated-artifact provenance are in the current implement
+addendum. No local executable checks or production database operations ran.
+
+R32's branch/source inventory covers 21 worktrees. Fifteen old clean trees have
+ancestry, patch-equivalence or independent composition evidence. Five dirty old
+trees remain preserved and are not approved for disposal. The active integration
+tree is the twenty-first. See `research/worktree-capture-audit-20261201.md`.
+
+The R32 client/full-installer workflow audit found that `electron-build.yml`
+excludes hyphenated tags, cannot normalize `custom-YYYYMMDD-<sha>` as npm semver,
+and does not bind the fork update-source build default. `docker-fork.yml` invokes
+the server binary workflow only. Therefore the existing fork release pipeline
+must not be described as delivering a desktop/full installer. The requested
+workflow audit is complete; custom Electron publication was not added to this
+bounded release or represented as a passing artifact.
+
+The final target is **E:/MyNewProjects/My2KProjects/new-api**, Herdr **w6E:p1**.
+The older WebProjects path below is superseded. Target files/Git remain untouched
+until all feature corrections, GitHub validation, merge and release finish.
+Then pull the verified main, compare source/Trellis state and perform the explicit
+Herdr handoff while retaining the hosted-only build/test rule. Cache deletion was
+blocked by automatic approval review and did not execute; no alternate deletion
+method was attempted. All old worktrees remain intact.
+
 ## Current continuation and urgent mapping defect — 2026-11-26
 
 Urgent mapping save is fixed and pushed in a2c1c30dd347c121ca9096ebab9a83a15e7023cf.

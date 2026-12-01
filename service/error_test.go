@@ -36,6 +36,10 @@ func TestPrepareSafeClientError(t *testing.T) {
 		{"concurrency", 429, "concurrency_limit_exceeded", "api_error", "upstream_concurrency", "The upstream provider is temporarily unavailable."},
 		{"unknown prose is not quota evidence", 403, "unknown_error", "api_error", "upstream_rejected", "The upstream provider rejected the request."},
 		{"untrusted fields", 403, "https://pay.example.test/upgrade", "sk-secret-fragment", "upstream_rejected", "The upstream provider rejected the request."},
+		{"provider channel code", 403, "channel:invalid_key", "api_error", "upstream_rejected", "The upstream provider rejected the request."},
+		{"provider capacity code", 403, "channel_capacity_unavailable", "api_error", "upstream_rejected", "The upstream provider rejected the request."},
+		{"provider transport code", 403, "do_request_failed", "api_error", "upstream_rejected", "The upstream provider rejected the request."},
+		{"quota type with provider channel code", 403, "channel:invalid_key", "insufficient_quota", "upstream_quota_exhausted", "The upstream provider reported a quota restriction."},
 		{"upstream unavailable", 503, "server_error", "server_error", "upstream_unavailable", "The upstream provider is temporarily unavailable."},
 		{"nonstandard success status", 200, "unknown_error", "api_error", "upstream_error", "The upstream provider returned an error."},
 	} {
@@ -73,7 +77,10 @@ func TestPrepareSafeClientError(t *testing.T) {
 		})
 	}
 
-	for _, code := range []types.ErrorCode{types.ErrorCodeInvalidRequest, types.ErrorCodeInsufficientUserQuota} {
+	for _, code := range []types.ErrorCode{
+		types.ErrorCodeInvalidRequest, types.ErrorCodeInsufficientUserQuota, types.ErrorCodeChannelInvalidKey,
+		types.ErrorCodeChannelCapacityUnavailable, types.ErrorCodeDoRequestFailed,
+	} {
 		apiErr := types.NewErrorWithStatusCode(errors.New("local validation or wallet rejection"), code, http.StatusForbidden)
 		projected := PrepareSafeClientError(nil, apiErr)
 		assert.Equal(t, apiErr.ToOpenAIError(), projected.ToOpenAIError())

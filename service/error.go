@@ -146,7 +146,10 @@ func prepareSafeClientError(apiErr *types.NewAPIError, language, requestID strin
 	}
 	projected := *apiErr
 	message := apiErr.Error()
-	if RelayErrorSource(apiErr) == "upstream" {
+	// Provider envelopes are untrusted even when their code names a local
+	// channel, capacity or transport error. RelayErrorSource owns retry/health
+	// policy, so its code precedence must not decide outbound disclosure.
+	if apiErr.GetErrorType() != types.ErrorTypeNewAPIError || RelayErrorSource(apiErr) == "upstream" {
 		messageKey, code := i18n.MsgRelayUpstreamError, "upstream_error"
 		rejection := UpstreamRejectionNone
 		// A projection may cross more than one outbound writer. Its fixed
@@ -159,7 +162,13 @@ func prepareSafeClientError(apiErr *types.NewAPIError, language, requestID strin
 		case types.ErrorCode(UpstreamRejectionConcurrency):
 			rejection = UpstreamRejectionConcurrency
 		default:
-			rejection = ClassifyUpstreamRejection(apiErr)
+			upstreamError := apiErr.ToOpenAIError()
+			rejection = ClassifyUpstreamError(upstreamFieldText(upstreamError.Code), upstreamError.Type, upstreamError.Message)
+			if apiErr.StatusCode == http.StatusPaymentRequired {
+				rejection = UpstreamRejectionQuota
+			} else if rejection == UpstreamRejectionNone && apiErr.StatusCode == http.StatusTooManyRequests {
+				rejection = UpstreamRejectionRateLimit
+			}
 		}
 		if IsUpstreamFirstByteTimeout(apiErr) || apiErr.GetErrorCode() == types.ErrorCodeUpstreamFirstByteTimeout {
 			rejection = UpstreamRejectionNone

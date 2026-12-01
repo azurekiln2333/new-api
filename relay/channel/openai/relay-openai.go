@@ -26,6 +26,27 @@ func sendStreamData(c *gin.Context, info *relaycommon.RelayInfo, data string, fo
 		return nil
 	}
 
+	var envelope struct {
+		Type  common.RawMessage `json:"type"`
+		Error any               `json:"error"`
+	}
+	if err := common.UnmarshalJsonStr(data, &envelope); err != nil {
+		return err
+	}
+	// A provider's unrelated type extension must not hide a populated error.
+	var eventType string
+	_ = common.Unmarshal(envelope.Type, &eventType)
+	if openAIResponseError(envelope.Error) != nil ||
+		eventType == "error" || eventType == "response.error" || eventType == "response.failed" {
+		// The scanner has already observed the original usage and choices.
+		// Keep an error envelope intact even when normal chunks are reformatted.
+		clientData, err := service.SanitizeUpstreamErrorEvent(c, []byte(data), http.StatusOK)
+		if err != nil {
+			return err
+		}
+		return helper.StringData(c, string(clientData))
+	}
+
 	if !forceFormat && !thinkToContent {
 		return helper.StringData(c, data)
 	}
@@ -280,7 +301,7 @@ func OpenaiHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Respo
 		return nil, types.NewOpenAIError(err, types.ErrorCodeBadResponseBody, http.StatusInternalServerError)
 	}
 
-	if oaiError := simpleResponse.GetOpenAIError(); oaiError != nil && oaiError.Type != "" {
+	if oaiError := openAIResponseError(simpleResponse.Error); oaiError != nil {
 		return nil, types.WithOpenAIError(*oaiError, resp.StatusCode)
 	}
 
@@ -370,4 +391,13 @@ func OpenaiHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Respo
 	service.IOCopyBytesGracefully(c, resp, responseBody)
 
 	return &simpleResponse.Usage, nil
+}
+
+// openAIResponseError accepts populated provider errors whose optional type is
+// absent, including metadata-only errors. Empty legacy error objects stay inert.
+func openAIResponseError(errorField any) *types.OpenAIError {
+	if fields, ok := errorField.(map[string]any); ok && len(fields) == 0 {
+		return nil
+	}
+	return dto.GetOpenAIError(errorField)
 }

@@ -560,3 +560,40 @@ bounded terminal state writes in the existing system-task model/service/test
 files. These corrections remain outside this capture pending final source review
 and hosted acceptance. Full
 checks, generated locales, merge, release and E: handoff remain open.
+
+### 2026-12-01 exact hosted repair capture after head 80fc13eff
+
+Hosted run `46593752515` exercises head
+`80fc13eff818d2e9be3956b142eed20d48b6eb34` through merge SHA
+`0dcd1fcb37446d78f9495df2b1495d6240276fbb`; their source trees match.
+Root/relaykit/tokenkit vet and independent builds pass. The remaining backend
+test failure is the old postcommit error assertion now corrected in the frozen
+R34 suite. Frontend production build and TypeScript pass; 4092 of 4093 tests pass.
+The sole failed attachment idle test used a mock `onload` property while the
+actual FileReader registered a load listener. The source correction dispatches
+the real event and waits on actual submit entry, preserving exact expiry bounds.
+The related unmount test now completes conversion before checking no submit.
+Five monitor frontend lint findings have narrow guards/braces/conditional fixes.
+All four frontend repair paths have independent source-only no-finding review.
+
+Monitor SQL dimension grouping and retained-verification context propagation
+are frozen and independently source reviewed. Current hosted statistics evidence
+still reproduces the old SQLite five-second grouping timeout; the revised source
+has not run yet. The R34 final review additionally closed a non-string root-type
+extension that could hide a populated native Chat error. A subsequent bounded
+review closed malformed JSON raw forwarding and preserved inert empty error
+objects on successful SSE frames. All final six R34 paths and the exact two-file
+follow-up have independent source-only acceptance; integrated-SHA execution is
+still required. Run46593752515 completed failure; its admission/streaming race
+step repeats the same obsolete postcommit assertion, not an additional finding.
+
+Root applied the ten-file frontend formatting artifact from `46593752515`; its
+route patch is empty. Locale run `46593752504` generated 96 additions per language,
+672 total, with zero missing/extra keys. Independent review accepted all new
+translations/placeholders; reported existing ja/ru/zh untranslated counts do not
+come from these additions. No formatter, generator or test ran locally.
+
+Runtime and discovery old-tree composition now has independent source evidence;
+five dirty old trees remain unapproved for disposal. No directory, cache or E:
+workspace was changed or deleted. The complete GitHub gates, merge, release and
+E: pull/Herdr handoff are still open; source review is not executable acceptance.
