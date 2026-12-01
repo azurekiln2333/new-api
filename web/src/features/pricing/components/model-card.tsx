@@ -276,11 +276,11 @@ export const ModelCard = memo(function ModelCard(props: ModelCardProps) {
   }
 
   return (
-    <Card className='@container/model-card hover:border-primary/30 h-full min-w-0 gap-0 border p-3 ring-0 transition-colors sm:p-5'>
+    <Card className='hover:border-primary/30 @container/model-card h-full min-w-0 gap-0 border p-3 ring-0 transition-colors sm:p-5'>
       <CardHeader className='grid grid-cols-[auto_minmax(0,1fr)_auto] items-start gap-x-2.5 gap-y-1 px-0 sm:gap-x-3'>
         <div
           aria-hidden
-          className='bg-muted/40 flex size-9 shrink-0 items-center justify-center rounded-lg @min-[360px]/model-card:row-span-2 sm:size-10 sm:rounded-xl'
+          className='bg-muted/40 flex size-9 shrink-0 items-center justify-center rounded-lg sm:size-10 sm:rounded-xl @min-[360px]/model-card:row-span-2'
         >
           {modelIcon || (
             <span className='text-muted-foreground text-sm font-bold'>
@@ -316,7 +316,7 @@ export const ModelCard = memo(function ModelCard(props: ModelCardProps) {
         <div
           role='group'
           aria-label={t('Pricing')}
-          className='col-span-full flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-0.5 text-sm @min-[360px]/model-card:col-span-2 @min-[360px]/model-card:col-start-2 sm:gap-x-3'
+          className='col-span-full flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-0.5 text-sm sm:gap-x-3 @min-[360px]/model-card:col-span-2 @min-[360px]/model-card:col-start-2'
         >
           {priceSummary}
           {dynamicSummary?.providerCount && (
@@ -353,7 +353,7 @@ export const ModelCard = memo(function ModelCard(props: ModelCardProps) {
             </div>
           )}
         </div>
-        <div className='mt-2 grid min-w-0 grid-cols-1 items-start gap-x-2 gap-y-1 @min-[360px]/model-card:grid-cols-[minmax(0,1fr)_auto] sm:mt-4'>
+        <div className='mt-2 grid min-w-0 grid-cols-1 items-start gap-x-2 gap-y-1 sm:mt-4 @min-[360px]/model-card:grid-cols-[minmax(0,1fr)_auto]'>
           <div
             role='group'
             aria-label={t('Model metadata')}

@@ -654,8 +654,8 @@ func TestOpenAIImageAndAudioStreamProjectionBoundaries(t *testing.T) {
 	for _, mode := range []string{"image", "audio"} {
 		for _, tc := range []struct {
 			name, frame, event, code string
-			want                    [3]int
-			malformed               bool
+			want                     [3]int
+			malformed                bool
 		}{
 			{
 				name: "root upstream error alias with usage", event: "upstream_error", code: "upstream_quota_exhausted", want: [3]int{11, 3, 14},

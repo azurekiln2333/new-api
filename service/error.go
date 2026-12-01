@@ -68,7 +68,11 @@ func SanitizeUpstreamErrorEvent(c *gin.Context, payload []byte, status int) ([]b
 			continue
 		}
 		errorData := owner["error"]
-		markedError := index == 0 && (eventType == "error" || eventType == "upstream_error" || eventType == "response.error" || eventType == "response.failed") ||
+		// response.failed describes the whole event, not a second root error.
+		// Mark its root only when it actually carries direct error details.
+		rootFailureDetails := eventType == "response.failed" &&
+			(len(owner["message"]) != 0 || len(owner["code"]) != 0 || len(owner["param"]) != 0 || len(owner["metadata"]) != 0)
+		markedError := index == 0 && (eventType == "error" || eventType == "upstream_error" || eventType == "response.error" || rootFailureDetails) ||
 			index == 1 && statusDetails == nil && (responseStatus == "failed" || eventType == "response.failed") ||
 			index == 2 && responseStatus == "failed"
 		if len(errorData) == 0 || string(errorData) == "null" {
