@@ -594,7 +594,7 @@ test.each([
         },
       },
     ]
-    if (change === 'changed text')
+    if (change === 'changed text') {
       files.push({
         type: 'file',
         file: {
@@ -602,7 +602,8 @@ test.each([
           file_data: 'data:text/plain;base64,bm90ZXM=',
         },
       })
-    if (change === 'replaced attachment')
+    }
+    if (change === 'replaced attachment') {
       files.push({
         type: 'file',
         file: {
@@ -610,6 +611,7 @@ test.each([
           file_data: 'data:text/plain;base64,cmVwbGFjZW1lbnQ=',
         },
       })
+    }
     expect(resent.messages).toEqual([
       {
         role: 'user',
@@ -629,23 +631,21 @@ test.each([
 
 test('a successful repeated composer message preserves its previous user and assistant pair', async () => {
   const user = userEvent.setup()
-  const post = vi
-    .spyOn(api, 'post')
-    .mockResolvedValue({
-      data: {
-        id: 'reply',
-        object: 'chat.completion',
-        created: 1,
-        model: 'model',
-        choices: [
-          {
-            index: 0,
-            message: { role: 'assistant', content: 'answer' },
-            finish_reason: 'stop',
-          },
-        ],
-      },
-    })
+  const post = vi.spyOn(api, 'post').mockResolvedValue({
+    data: {
+      id: 'reply',
+      object: 'chat.completion',
+      created: 1,
+      model: 'model',
+      choices: [
+        {
+          index: 0,
+          message: { role: 'assistant', content: 'answer' },
+          finish_reason: 'stop',
+        },
+      ],
+    },
+  })
   render(<ConversationComposer />)
   const textarea = screen.getByPlaceholderText('Ask anything')
   await user.type(textarea, 'Question')
@@ -664,23 +664,21 @@ test('a successful repeated composer message preserves its previous user and ass
 test('successful history still blocks a composer send above the full attachment limit before conversion', async () => {
   const user = userEvent.setup()
   const errorToast = vi.spyOn(toast, 'error')
-  const post = vi
-    .spyOn(api, 'post')
-    .mockResolvedValue({
-      data: {
-        id: 'reply',
-        object: 'chat.completion',
-        created: 1,
-        model: 'model',
-        choices: [
-          {
-            index: 0,
-            message: { role: 'assistant', content: 'answer' },
-            finish_reason: 'stop',
-          },
-        ],
-      },
-    })
+  const post = vi.spyOn(api, 'post').mockResolvedValue({
+    data: {
+      id: 'reply',
+      object: 'chat.completion',
+      created: 1,
+      model: 'model',
+      choices: [
+        {
+          index: 0,
+          message: { role: 'assistant', content: 'answer' },
+          finish_reason: 'stop',
+        },
+      ],
+    },
+  })
   render(<ConversationComposer />)
   const textarea = screen.getByPlaceholderText('Ask anything')
   await user.type(textarea, 'Question')
@@ -822,8 +820,9 @@ test('the tab budget includes simultaneous drafts and history and releases a rem
     mediaType: 'text/plain',
     url: `data:text/plain;base64,${btoa(bytes)}`,
   }
-  for (const batch of [1, 2, 3])
+  for (const batch of [1, 2, 3]) {
     retainAttachments([historyFile, historyFile], `history-${batch}`)
+  }
   const onError = vi.fn()
   render(
     <>
@@ -1077,8 +1076,9 @@ test('unavailable channels disable uploads while keeping the current draft and c
   )
   expect(screen.getByLabelText('Upload files')).toBeDisabled()
   expect(screen.getByRole('button', { name: 'Attach' })).toBeDisabled()
-  for (const selector of screen.getAllByRole('combobox'))
+  for (const selector of screen.getAllByRole('combobox')) {
     expect(selector).toBeEnabled()
+  }
   const textarea = screen.getByPlaceholderText('Ask anything')
   fireEvent.change(textarea, { target: { value: 'Keep draft' } })
   fireEvent.drop(getComposerForm(textarea), {
@@ -1089,8 +1089,9 @@ test('unavailable channels disable uploads while keeping the current draft and c
   const composer = getComposerForm(textarea)
   for (const send of within(composer).getAllByRole('button', {
     name: 'SendSend',
-  }))
+  })) {
     expect(send).toBeDisabled()
+  }
   fireEvent.submit(composer)
   expect(onSubmit).not.toHaveBeenCalled()
 })

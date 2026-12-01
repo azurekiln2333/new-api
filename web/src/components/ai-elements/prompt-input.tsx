@@ -428,8 +428,9 @@ export const PromptInputActionAddAttachments = ({
       disabled={props.disabled || attachments.disabled}
       onClick={(event) => {
         props.onClick?.(event)
-        if (!event.defaultPrevented && !attachments.disabled)
+        if (!event.defaultPrevented && !attachments.disabled) {
           attachments.openFileDialog()
+        }
       }}
     >
       <ImageIcon className='mr-2 size-4' /> {resolvedLabel}
@@ -558,8 +559,9 @@ export const PromptInput = ({
         latest.current.disabled ||
         latest.current.attachmentsDisabled ||
         submitting.current
-      )
+      ) {
         return
+      }
       const incoming = [...fileList]
       if (incoming.length === 0) return
       if (incoming.some((file) => !matchesAccept(file))) {
@@ -670,8 +672,9 @@ export const PromptInput = ({
             latest.current.onFilesChange?.([])
           }
         : () => {
-            for (const file of localFilesRef.current)
+            for (const file of localFilesRef.current) {
               URL.revokeObjectURL(file.url)
+            }
             fileSizes.current.clear()
             localFilesRef.current = []
             latest.current.onFilesChange?.([])
@@ -686,8 +689,9 @@ export const PromptInput = ({
         !latest.current.disabled &&
         !latest.current.attachmentsDisabled &&
         !submitting.current
-      )
+      ) {
         openFileDialogLocal()
+      }
     },
     [openFileDialogLocal]
   )
@@ -744,8 +748,9 @@ export const PromptInput = ({
       if (e.dataTransfer?.types?.includes('Files')) {
         e.preventDefault()
       }
-      if (e.target instanceof Node && formRef.current?.contains(e.target))
+      if (e.target instanceof Node && formRef.current?.contains(e.target)) {
         return
+      }
       if (e.dataTransfer?.files && e.dataTransfer.files.length > 0) {
         add(e.dataTransfer.files)
       }
@@ -915,8 +920,9 @@ export const PromptInput = ({
         (messageInput instanceof HTMLTextAreaElement ||
           messageInput instanceof HTMLInputElement) &&
         messageInput.value === text
-      )
+      ) {
         form.reset()
+      }
     } catch {
       // A rejected send retains the exact draft; never retry a paid request here.
     } finally {

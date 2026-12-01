@@ -77,8 +77,9 @@ function scheduleExpiry(): void {
   expiryTimer = undefined
   if (attachments.size === 0) return
   let earliest = Date.now()
-  for (const entry of attachments.values())
+  for (const entry of attachments.values()) {
     earliest = Math.min(earliest, entry.touchedAt)
+  }
   expiryTimer = setTimeout(
     expireAttachments,
     Math.max(0, earliest + ATTACHMENT_IDLE_MS - Date.now())
@@ -240,8 +241,9 @@ function attachmentMemoryBytes(): number {
 }
 
 export function validateDraftCapacity(incoming: File[]): string | undefined {
-  if (useAuthStore.getState().auth.user?.id == null)
+  if (useAuthStore.getState().auth.user?.id == null) {
     return ATTACHMENT_UNAVAILABLE
+  }
   expireAttachments()
   const incomingSize = incoming.reduce((sum, file) => sum + file.size, 0)
   if (attachmentMemoryBytes() + incomingSize > ATTACHMENT_MAX_TAB_BYTES) {
@@ -257,8 +259,9 @@ export function retainAttachments(
   const owner = useAuthStore.getState().auth.user?.id
   if (owner == null) throw new Error(ATTACHMENT_UNAVAILABLE)
   expireAttachments()
-  if (parts.length > ATTACHMENT_MAX_FILES)
+  if (parts.length > ATTACHMENT_MAX_FILES) {
     throw new Error(ATTACHMENT_LIMIT_ERROR)
+  }
   const sizes = parts.map(inspectAttachment)
   const total = sizes.reduce((sum, size) => sum + size, 0)
   if (total > ATTACHMENT_MAX_SEND_BYTES) {
@@ -335,8 +338,9 @@ export function validateMessageAttachments(messages: Message[]): void {
     for (const descriptor of message.versions[0]?.attachments ?? []) {
       count += 1
       size += descriptor.size
-      if (!resolveAttachment(descriptor))
+      if (!resolveAttachment(descriptor)) {
         throw new Error(ATTACHMENT_UNAVAILABLE)
+      }
       if (count > ATTACHMENT_MAX_FILES || size > ATTACHMENT_MAX_SEND_BYTES) {
         throw new Error(ATTACHMENT_LIMIT_ERROR)
       }

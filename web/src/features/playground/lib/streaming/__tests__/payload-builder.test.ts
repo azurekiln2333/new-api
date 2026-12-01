@@ -196,8 +196,9 @@ test('saved histories contain descriptors only and lost bytes block replay after
   expect(saved).not.toContain('file_data')
   const restored = loadConversationMessages('chat')
   expect(restored?.[0].versions[0].attachments).toEqual([descriptor])
-  if (restored === null)
+  if (restored === null) {
     throw new Error('Expected the restored message history')
+  }
   useAuthStore.getState().auth.setUser({ id: 102, username: 'other', role: 1 })
   expect(resolveAttachment(descriptor)).toBeUndefined()
   expect(() =>
@@ -318,8 +319,9 @@ test('text-only content stays a string and descriptors never serialize transient
   const file = inlineFile('text/plain', 'notes.txt')
   const message = attachmentMessage([file])
   const descriptor = message.versions[0].attachments?.[0]
-  if (!descriptor)
+  if (!descriptor) {
     throw new Error('Expected the transient attachment descriptor')
+  }
   Object.assign(descriptor, {
     url: file.url,
     file_data: file.url,
@@ -327,8 +329,9 @@ test('text-only content stays a string and descriptors never serialize transient
   })
   expect(saveConversationMessages('metadata', [message])).toBe('ok')
   const restored = loadConversationMessages('metadata')
-  if (restored === null)
+  if (restored === null) {
     throw new Error('Expected the restored message history')
+  }
   expect(restored[0].versions[0].attachments).toEqual([
     {
       id: descriptor.id,

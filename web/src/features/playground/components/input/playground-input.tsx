@@ -127,8 +127,9 @@ export function PlaygroundInput({
       disabled ||
       !canSend ||
       (!message.text?.trim() && !message.files?.length)
-    )
+    ) {
       return false
+    }
     if (expiredDraft && !message.files?.length) return false
     try {
       const accepted = await onSubmit(message.text ?? '', message.files ?? [])
@@ -168,8 +169,9 @@ export function PlaygroundInput({
         validateFiles={validateDraftCapacity}
         onFilesChange={onFilesChange}
         beforeSubmit={(files) => {
-          if (disabled || !canSend || (expiredDraft && files.length === 0))
+          if (disabled || !canSend || (expiredDraft && files.length === 0)) {
             return false
+          }
           try {
             validateDraftSend(getSendHistory?.() ?? messages, files)
             return true

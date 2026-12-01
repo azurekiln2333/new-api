@@ -10,6 +10,19 @@ and retained-log verification, R36 URL/protocol runtime, R39 model identity and
 the requested multi-Key controls are present in the integrated source. New
 source corrections still require the final hosted gates; the task is not complete.
 
+The next captured head `4b4d775925af68e005299563019a89fb15b423d4` is running in
+`46599990985`, through tree-equivalent merge
+`653d5ba65d855e3d9cacbdb33f53b374d5422a32`. All 4093 frontend tests pass;
+formatting and 34 multiline-brace lint findings prevented frontend acceptance.
+The exact seven-file braces-only correction and two hosted formatting hunks
+are independently source accepted, with a new full hosted run required.
+Root/relaykit/tokenkit vet and builds pass. The remaining backend assertion uses
+transport `EndError` for a buffered protocol failure; its test-only correction
+has independent source acceptance and preserves original failure/accounting/wire
+assertions. The exact OpenAI race selectors are also extended. Integration is
+still running, so this head is not a complete pass. Locale run `46599991093`
+produced an empty patch with zero missing/extra keys in all seven languages.
+
 Head `80fc13eff818d2e9be3956b142eed20d48b6eb34` was exercised in run
 `46593752515` through tree-equivalent merge
 `0dcd1fcb37446d78f9495df2b1495d6240276fbb`. Root and independent relaykit/tokenkit

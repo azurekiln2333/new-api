@@ -597,3 +597,40 @@ Runtime and discovery old-tree composition now has independent source evidence;
 five dirty old trees remain unapproved for disposal. No directory, cache or E:
 workspace was changed or deleted. The complete GitHub gates, merge, release and
 E: pull/Herdr handoff are still open; source review is not executable acceptance.
+
+### 2026-12-01 hosted head 4b4d77592 follow-up
+
+Run `46599990985` checks merge `653d5ba65d855e3d9cacbdb33f53b374d5422a32`,
+whose tree `2f5a4c439a665ab1e9936afb108157cff239d205` matches head
+`4b4d775925af68e005299563019a89fb15b423d4`. All 4093 frontend tests pass;
+formatting and 34 multiline-brace lint findings remain. Root applied only the
+same-run Go one-line and frontend two-hunk formatter artifacts. Locale run
+`46599991093` has an empty generated patch and zero missing/extra keys across
+seven languages; preexisting untranslated counts are unchanged.
+
+The sole backend test failure is the new converted failure fixture's assumption
+that `EndError` must retain the original upstream failure. Scanner EOF can win
+the first-writer transport termination before buffered callback processing.
+The independently reviewed test-only correction asserts durable failure facts,
+original recorded message and returned failure-only error, while retaining
+partial usage 11/3/14 and all client-safe wire checks. The existing focused race
+selector now includes all four new OpenAI boundary tests; this is a selector
+change, not evidence of execution. Production stream lifecycle stays unchanged.
+
+The workflow worker mistakenly read original-workspace spec/task files before
+correcting its absolute source root. No original-workspace writes occurred;
+the only workflow write is the authorized integration `ci.yml` selector hunk.
+The worker reread the integration rules and froze. All further source/spec
+access remains integration-only; the original tree is skills-only.
+
+The full integration job, final captured-source gates, merge, publication and
+E: pull/Herdr handoff remain open. No local executable validation ran.
+
+The 34 frontend findings are now corrected by braces only in seven existing
+paths: shared prompt input (6), Playground input (2), conversation hook (5),
+attachment helper (4), attachment suite (5), payload suite (3), and error viewer
+suite (9). Independent source diff review confirms identical predicates,
+statements and assertions, and retention of the two hosted mock-chain formatting
+hunks. The rule/configuration was not weakened. These source changes require
+the next complete hosted run; the earlier 4093 passing tests do not validate
+the later capture.

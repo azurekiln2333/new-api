@@ -87,8 +87,9 @@ export function usePlaygroundConversation({
       draft.assistantKey !== messages.at(-1)?.key ||
       messages.at(-1)?.from !== 'assistant' ||
       !draft.messages.every((message, index) => message === messages[index])
-    )
+    ) {
       return messages
+    }
     return messages.slice(0, -2)
   }, [messages])
 
@@ -101,8 +102,9 @@ export function usePlaygroundConversation({
         !mounted.current ||
         activeConversation.current.id !== conversationId ||
         sessionOwner.current !== useAuthStore.getState().auth.user?.id
-      )
+      ) {
         return false
+      }
       const history = getSendHistory()
       const nextMessages = appendUserMessagePair(history, text)
       const userMessage = nextMessages.at(-2)
@@ -140,8 +142,9 @@ export function usePlaygroundConversation({
         !mounted.current ||
         activeConversation.current !== submittedConversation ||
         owner !== useAuthStore.getState().auth.user?.id
-      )
+      ) {
         return false
+      }
       rejectedDraft.current = accepted
         ? null
         : {
@@ -234,8 +237,9 @@ export function usePlaygroundConversation({
       if (
         !mounted.current ||
         sessionOwner.current !== useAuthStore.getState().auth.user?.id
-      )
+      ) {
         return false
+      }
       const target = messages.find((message) => message.key === messageKey)
       if (!target) return false
       try {
@@ -266,8 +270,9 @@ export function usePlaygroundConversation({
       if (
         !mounted.current ||
         sessionOwner.current !== useAuthStore.getState().auth.user?.id
-      )
+      ) {
         return
+      }
       const target = messages.find((message) => message.key === messageKey)
       const previous = target?.versions[0]?.attachments ?? []
       const nextMessages = messages.map((message) =>

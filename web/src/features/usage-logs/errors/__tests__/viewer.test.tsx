@@ -305,8 +305,9 @@ it.each(['account', 'session', 'role', 'permission', 'logout'] as const)(
       | ((value: ReturnType<typeof monitorPage>) => void)
       | undefined
     const get = vi.spyOn(api, 'get').mockImplementation((url, config) => {
-      if (url === '/api/log/errors')
+      if (url === '/api/log/errors') {
         return Promise.resolve(monitorPage([group]))
+      }
       evidenceSignal = config?.signal as AbortSignal
       return new Promise((resolve) => {
         resolveEvidence = resolve
@@ -316,8 +317,9 @@ it.each(['account', 'session', 'role', 'permission', 'logout'] as const)(
     const staleCommits: string[] = []
     renderMonitor(() => {
       const content = document.body.textContent ?? ''
-      if (observe && content.includes('private-model'))
+      if (observe && content.includes('private-model')) {
         staleCommits.push(content)
+      }
     })
     await userEvent.click(
       await screen.findByRole('button', { name: 'View evidence' })
@@ -329,8 +331,9 @@ it.each(['account', 'session', 'role', 'permission', 'logout'] as const)(
       if (change === 'account') authenticate(2)
       if (change === 'session') authenticate(1, 'session-two')
       if (change === 'role') authenticate(1, 'session-one', ROLE.USER)
-      if (change === 'permission')
+      if (change === 'permission') {
         authenticate(1, 'session-one', ROLE.ADMIN, false)
+      }
       if (change === 'logout') useAuthStore.getState().auth.reset()
     })
     expect(evidenceSignal?.aborted).toBe(true)
@@ -371,8 +374,9 @@ it('aborts a pending group read and rejects a late result after permission revoc
 it('loads safe evidence explicitly and opens real retained rows using exact error filters', async () => {
   const get = vi.spyOn(api, 'get').mockImplementation((url) => {
     if (url === '/api/log/errors') return Promise.resolve(monitorPage([group]))
-    if (url === `/api/log/errors/${group.fingerprint}`)
+    if (url === `/api/log/errors/${group.fingerprint}`) {
       return Promise.resolve(monitorPage([sample]))
+    }
     return Promise.resolve({
       data: {
         success: true,
@@ -443,10 +447,11 @@ it('offers evidence Retry and keeps an expired sample empty without fabricating 
   let sampleFailure = true
   vi.spyOn(api, 'get').mockImplementation((url) => {
     if (url === '/api/log/errors') return Promise.resolve(monitorPage([group]))
-    if (url === `/api/log/errors/${group.fingerprint}`)
+    if (url === `/api/log/errors/${group.fingerprint}`) {
       return sampleFailure
         ? Promise.resolve({ data: { success: false } })
         : Promise.resolve(monitorPage([]))
+    }
     throw new Error('Unexpected retained-log request')
   })
   renderMonitor()
@@ -468,8 +473,9 @@ it('offers evidence Retry and keeps an expired sample empty without fabricating 
 it('narrows channel-zero candidates and keeps later candidate pages reachable', async () => {
   const get = vi.spyOn(api, 'get').mockImplementation((url) => {
     if (url === '/api/log/errors') return Promise.resolve(monitorPage([group]))
-    if (url === `/api/log/errors/${group.fingerprint}`)
+    if (url === `/api/log/errors/${group.fingerprint}`) {
       return Promise.resolve(monitorPage([{ ...sample, channel_id: 0 }]))
+    }
     const page = new URL(url, 'https://example.test').searchParams.get('p')
     return Promise.resolve({
       data: {
@@ -549,8 +555,9 @@ it('keeps retained-log failure explicit and retries to an honest empty page', as
   let retainedFailure = true
   vi.spyOn(api, 'get').mockImplementation((url) => {
     if (url === '/api/log/errors') return Promise.resolve(monitorPage([group]))
-    if (url === `/api/log/errors/${group.fingerprint}`)
+    if (url === `/api/log/errors/${group.fingerprint}`) {
       return Promise.resolve(monitorPage([sample]))
+    }
     return Promise.resolve(
       retainedFailure
         ? { data: { success: false } }
@@ -596,8 +603,9 @@ it('aborts a pending retained-log lookup and masks its late rows when permission
   let complete: ((value: { data: unknown }) => void) | undefined
   vi.spyOn(api, 'get').mockImplementation((url, config) => {
     if (url === '/api/log/errors') return Promise.resolve(monitorPage([group]))
-    if (url === `/api/log/errors/${group.fingerprint}`)
+    if (url === `/api/log/errors/${group.fingerprint}`) {
       return Promise.resolve(monitorPage([sample]))
+    }
     retainedSignal = config?.signal as AbortSignal
     return new Promise((resolve) => {
       complete = resolve
@@ -639,8 +647,9 @@ it('pages safe evidence in batches of twenty and aborts it when the dialog close
   const get = vi
     .spyOn(api, 'get')
     .mockImplementation((url: string, config?: ApiRequestConfig) => {
-      if (url === '/api/log/errors')
+      if (url === '/api/log/errors') {
         return Promise.resolve(monitorPage([group]))
+      }
       const params: unknown = config?.params
       if (
         typeof params === 'object' &&
