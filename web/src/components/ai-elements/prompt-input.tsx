@@ -173,9 +173,12 @@ export function PromptInputProvider({
   // ----- attachments state (global when wrapped)
   const [, setAttachements] = useState<PromptInputFile[]>([])
   const attachmentsRef = useRef<PromptInputFile[]>([])
-  useEffect(() => () => {
-    for (const file of attachmentsRef.current) URL.revokeObjectURL(file.url)
-  }, [])
+  useEffect(
+    () => () => {
+      for (const file of attachmentsRef.current) URL.revokeObjectURL(file.url)
+    },
+    []
+  )
   const fileInputRef = useRef<HTMLInputElement | null>(null)
   const openRef = useRef<() => void>(() => {})
 
@@ -292,7 +295,8 @@ export function PromptInputAttachment({
   const local = useContext(LocalAttachmentsContext)
   const provider = useOptionalProviderAttachments()
   const attachments = local ?? provider
-  const remove = onRemove ?? (attachments ? () => attachments.remove(data.id) : undefined)
+  const remove =
+    onRemove ?? (attachments ? () => attachments.remove(data.id) : undefined)
 
   const filename = data.filename || ''
 
@@ -332,20 +336,22 @@ export function PromptInputAttachment({
               </div>
             )}
           </div>
-          {remove && <Button
-            aria-label={t('Remove attachment')}
-            className='absolute inset-0 size-5 cursor-pointer rounded p-0 opacity-0 transition-opacity group-hover:pointer-events-auto group-hover:opacity-100 focus-visible:opacity-100 [&>svg]:size-2.5'
-            disabled={disabled || attachments?.disabled}
-            onClick={(e) => {
-              e.stopPropagation()
-              remove()
-            }}
-            type='button'
-            variant='ghost'
-          >
-            <XIcon />
-            <span className='sr-only'>{t('Remove')}</span>
-          </Button>}
+          {remove && (
+            <Button
+              aria-label={t('Remove attachment')}
+              className='absolute inset-0 size-5 cursor-pointer rounded p-0 opacity-0 transition-opacity group-hover:pointer-events-auto group-hover:opacity-100 focus-visible:opacity-100 [&>svg]:size-2.5'
+              disabled={disabled || attachments?.disabled}
+              onClick={(e) => {
+                e.stopPropagation()
+                remove()
+              }}
+              type='button'
+              variant='ghost'
+            >
+              <XIcon />
+              <span className='sr-only'>{t('Remove')}</span>
+            </Button>
+          )}
         </div>
 
         <span className='flex-1 truncate'>{attachmentLabel}</span>
@@ -422,7 +428,8 @@ export const PromptInputActionAddAttachments = ({
       disabled={props.disabled || attachments.disabled}
       onClick={(event) => {
         props.onClick?.(event)
-        if (!event.defaultPrevented && !attachments.disabled) attachments.openFileDialog()
+        if (!event.defaultPrevented && !attachments.disabled)
+          attachments.openFileDialog()
       }}
     >
       <ImageIcon className='mr-2 size-4' /> {resolvedLabel}
@@ -506,8 +513,20 @@ export const PromptInput = ({
   const submitting = useRef(false)
   const [isSubmitting, setIsSubmitting] = useState(false)
   const mounted = useRef(true)
-  const latest = useRef({ disabled, attachmentsDisabled, onSubmit, onFilesChange, beforeSubmit })
-  latest.current = { disabled, attachmentsDisabled, onSubmit, onFilesChange, beforeSubmit }
+  const latest = useRef({
+    disabled,
+    attachmentsDisabled,
+    onSubmit,
+    onFilesChange,
+    beforeSubmit,
+  })
+  latest.current = {
+    disabled,
+    attachmentsDisabled,
+    onSubmit,
+    onFilesChange,
+    beforeSubmit,
+  }
   const idleTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
 
   // ----- Local attachments (only used when no provider)
@@ -535,25 +554,50 @@ export const PromptInput = ({
 
   const add = useCallback(
     (fileList: File[] | FileList) => {
-      if (latest.current.disabled || latest.current.attachmentsDisabled || submitting.current) return
+      if (
+        latest.current.disabled ||
+        latest.current.attachmentsDisabled ||
+        submitting.current
+      )
+        return
       const incoming = [...fileList]
       if (incoming.length === 0) return
       if (incoming.some((file) => !matchesAccept(file))) {
-        onError?.({ code: 'accept', message: t('No files match the accepted types.') })
+        onError?.({
+          code: 'accept',
+          message: t('No files match the accepted types.'),
+        })
         return
       }
-      const currentFiles = controller?.attachments.files ?? localFilesRef.current
-      const currentBytes = currentFiles.reduce((sum, file) => sum + (file.size ?? fileSizes.current.get(file.url) ?? 0), 0)
+      const currentFiles =
+        controller?.attachments.files ?? localFilesRef.current
+      const currentBytes = currentFiles.reduce(
+        (sum, file) =>
+          sum + (file.size ?? fileSizes.current.get(file.url) ?? 0),
+        0
+      )
       const incomingBytes = incoming.reduce((sum, file) => sum + file.size, 0)
       if (
-        incoming.some((file) => maxFileSize !== undefined && file.size > maxFileSize) ||
-        (maxTotalFileSize !== undefined && currentBytes + incomingBytes > maxTotalFileSize)
+        incoming.some(
+          (file) => maxFileSize !== undefined && file.size > maxFileSize
+        ) ||
+        (maxTotalFileSize !== undefined &&
+          currentBytes + incomingBytes > maxTotalFileSize)
       ) {
-        onError?.({ code: 'max_file_size', message: t('All files exceed the maximum size.') })
+        onError?.({
+          code: 'max_file_size',
+          message: t('All files exceed the maximum size.'),
+        })
         return
       }
-      if (maxFiles !== undefined && currentFiles.length + incoming.length > maxFiles) {
-        onError?.({ code: 'max_files', message: t('Too many files. Some were not added.') })
+      if (
+        maxFiles !== undefined &&
+        currentFiles.length + incoming.length > maxFiles
+      ) {
+        onError?.({
+          code: 'max_files',
+          message: t('Too many files. Some were not added.'),
+        })
         return
       }
       const validationError = validateFiles?.(incoming, currentBytes)
@@ -569,14 +613,30 @@ export const PromptInput = ({
       const next = incoming.map((file) => {
         const url = URL.createObjectURL(file)
         fileSizes.current.set(url, file.size)
-        return { id: nanoid(), type: 'file' as const, url, mediaType: file.type, filename: file.name, size: file.size }
+        return {
+          id: nanoid(),
+          type: 'file' as const,
+          url,
+          mediaType: file.type,
+          filename: file.name,
+          size: file.size,
+        }
       })
       const nextFiles = [...currentFiles, ...next]
       localFilesRef.current = nextFiles
       latest.current.onFilesChange?.(nextFiles)
       setItems(nextFiles)
     },
-    [controller, matchesAccept, maxFiles, maxFileSize, maxTotalFileSize, onError, t, validateFiles]
+    [
+      controller,
+      matchesAccept,
+      maxFiles,
+      maxFileSize,
+      maxTotalFileSize,
+      onError,
+      t,
+      validateFiles,
+    ]
   )
 
   const remove = useMemo(
@@ -610,7 +670,8 @@ export const PromptInput = ({
             latest.current.onFilesChange?.([])
           }
         : () => {
-            for (const file of localFilesRef.current) URL.revokeObjectURL(file.url)
+            for (const file of localFilesRef.current)
+              URL.revokeObjectURL(file.url)
             fileSizes.current.clear()
             localFilesRef.current = []
             latest.current.onFilesChange?.([])
@@ -620,10 +681,14 @@ export const PromptInput = ({
   )
 
   const openFileDialog = useMemo(
-    () =>
-      () => {
-        if (!latest.current.disabled && !latest.current.attachmentsDisabled && !submitting.current) openFileDialogLocal()
-      },
+    () => () => {
+      if (
+        !latest.current.disabled &&
+        !latest.current.attachmentsDisabled &&
+        !submitting.current
+      )
+        openFileDialogLocal()
+    },
     [openFileDialogLocal]
   )
 
@@ -679,7 +744,8 @@ export const PromptInput = ({
       if (e.dataTransfer?.types?.includes('Files')) {
         e.preventDefault()
       }
-      if (e.target instanceof Node && formRef.current?.contains(e.target)) return
+      if (e.target instanceof Node && formRef.current?.contains(e.target))
+        return
       if (e.dataTransfer?.files && e.dataTransfer.files.length > 0) {
         add(e.dataTransfer.files)
       }
@@ -709,7 +775,12 @@ export const PromptInput = ({
       if (idleTimer.current !== undefined) clearTimeout(idleTimer.current)
       idleTimer.current = setTimeout(() => {
         clear()
-        onError?.({ code: 'expired', message: t('Draft attachments expired. Reselect them before sending.') })
+        onError?.({
+          code: 'expired',
+          message: t(
+            'Draft attachments expired. Reselect them before sending.'
+          ),
+        })
       }, attachmentIdleMs)
     }
     resetIdle()
@@ -764,19 +835,43 @@ export const PromptInput = ({
   const handleSubmit: FormEventHandler<HTMLFormElement> = async (event) => {
     event.preventDefault()
     if (disabled || submitting.current) return
-    const submittedFiles = controller?.attachments.files ?? localFilesRef.current
-    if (submittedFiles.some((file) => !matchesAccept({ name: file.filename ?? '', type: file.mediaType }))) {
-      onError?.({ code: 'accept', message: t('No files match the accepted types.') })
+    const submittedFiles =
+      controller?.attachments.files ?? localFilesRef.current
+    if (
+      submittedFiles.some(
+        (file) =>
+          !matchesAccept({ name: file.filename ?? '', type: file.mediaType })
+      )
+    ) {
+      onError?.({
+        code: 'accept',
+        message: t('No files match the accepted types.'),
+      })
       return
     }
-    const bytes = submittedFiles.reduce((sum, file) => sum + (file.size ?? 0), 0)
-    if (submittedFiles.some((file) => maxFileSize !== undefined && (file.size === undefined || file.size > maxFileSize)) ||
-      (maxTotalFileSize !== undefined && bytes > maxTotalFileSize)) {
-      onError?.({ code: 'max_file_size', message: t('All files exceed the maximum size.') })
+    const bytes = submittedFiles.reduce(
+      (sum, file) => sum + (file.size ?? 0),
+      0
+    )
+    if (
+      submittedFiles.some(
+        (file) =>
+          maxFileSize !== undefined &&
+          (file.size === undefined || file.size > maxFileSize)
+      ) ||
+      (maxTotalFileSize !== undefined && bytes > maxTotalFileSize)
+    ) {
+      onError?.({
+        code: 'max_file_size',
+        message: t('All files exceed the maximum size.'),
+      })
       return
     }
     if (maxFiles !== undefined && submittedFiles.length > maxFiles) {
-      onError?.({ code: 'max_files', message: t('Too many files. Some were not added.') })
+      onError?.({
+        code: 'max_files',
+        message: t('Too many files. Some were not added.'),
+      })
       return
     }
     if (latest.current.beforeSubmit?.(submittedFiles) === false) return
@@ -791,21 +886,37 @@ export const PromptInput = ({
     try {
       let convertedFiles: PromptInputFile[]
       try {
-        convertedFiles = await Promise.all(submittedFiles.map(async (item) => ({
-          ...item,
-          url: item.url.startsWith('blob:') ? await convertBlobUrlToDataUrl(item.url) : item.url,
-        })))
+        convertedFiles = await Promise.all(
+          submittedFiles.map(async (item) => ({
+            ...item,
+            url: item.url.startsWith('blob:')
+              ? await convertBlobUrlToDataUrl(item.url)
+              : item.url,
+          }))
+        )
       } catch {
-        onError?.({ code: 'conversion', message: t('Could not read attachments. Reselect them and try again.') })
+        onError?.({
+          code: 'conversion',
+          message: t(
+            'Could not read attachments. Reselect them and try again.'
+          ),
+        })
         return
       }
       if (!mounted.current || latest.current.disabled) return
-      const result = await latest.current.onSubmit({ text, files: convertedFiles }, event)
+      const result = await latest.current.onSubmit(
+        { text, files: convertedFiles },
+        event
+      )
       if (result === false || !mounted.current) return
       clear()
       if (usingProvider) controller.textInput.clear()
-      else if ((messageInput instanceof HTMLTextAreaElement || messageInput instanceof HTMLInputElement) &&
-        messageInput.value === text) form.reset()
+      else if (
+        (messageInput instanceof HTMLTextAreaElement ||
+          messageInput instanceof HTMLInputElement) &&
+        messageInput.value === text
+      )
+        form.reset()
     } catch {
       // A rejected send retains the exact draft; never retry a paid request here.
     } finally {
@@ -935,7 +1046,10 @@ export const PromptInputTextarea = ({
 
   return (
     <InputGroupTextarea
-      className={cn('field-sizing-content max-h-48 min-h-16 break-all', className)}
+      className={cn(
+        'field-sizing-content max-h-48 min-h-16 break-all',
+        className
+      )}
       name='message'
       onCompositionEnd={() => setIsComposing(false)}
       onCompositionStart={() => setIsComposing(true)}

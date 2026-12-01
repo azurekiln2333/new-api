@@ -50,7 +50,6 @@ import {
   type ErrorMonitorMetadata,
   type ErrorMonitorSample,
 } from '../api'
-
 import { useErrorMonitorLabels } from './error-monitor-columns'
 
 const EMPTY_SAMPLES: ErrorMonitorSample[] = []
@@ -58,7 +57,9 @@ const EMPTY_LOGS: UsageLog[] = []
 // model.LogTypeError; this search never substitutes a monitor sample for a log.
 const ERROR_LOG_TYPE = 5
 
-export function ErrorMonitorCoverage(props: { metadata: ErrorMonitorMetadata }) {
+export function ErrorMonitorCoverage(props: {
+  metadata: ErrorMonitorMetadata
+}) {
   const { t, i18n } = useTranslation()
   const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
   const metadata = props.metadata
@@ -66,10 +67,16 @@ export function ErrorMonitorCoverage(props: { metadata: ErrorMonitorMetadata }) 
     <Alert>
       <AlertDescription className='space-y-1 text-xs'>
         <p>
-          {t('These are retained operational error occurrences, not billing totals or a complete request history.')}
+          {t(
+            'These are retained operational error occurrences, not billing totals or a complete request history.'
+          )}
         </p>
         {!metadata.capture_enabled && (
-          <p>{t('Error capture is disabled. Previously retained occurrences may still be shown.')}</p>
+          <p>
+            {t(
+              'Error capture is disabled. Previously retained occurrences may still be shown.'
+            )}
+          </p>
         )}
         {metadata.incomplete && (
           <p>{t('Error-monitor coverage is incomplete.')}</p>
@@ -81,28 +88,37 @@ export function ErrorMonitorCoverage(props: { metadata: ErrorMonitorMetadata }) 
           <p>{t('The rolling window was truncated by capacity limits.')}</p>
         )}
         <p>
-          {t('Retention: {{seconds}} seconds · Capacity: {{capacity}} occurrences', {
-            seconds: formatNumber(metadata.retention_seconds, locale),
-            capacity: formatNumber(metadata.capacity, locale),
-          })}
+          {t(
+            'Retention: {{seconds}} seconds · Capacity: {{capacity}} occurrences',
+            {
+              seconds: formatNumber(metadata.retention_seconds, locale),
+              capacity: formatNumber(metadata.capacity, locale),
+            }
+          )}
         </p>
         <p>
           {t('Discarded occurrences: {{total}}', {
             total: formatNumber(metadata.discarded_total, locale),
           })}
-          {metadata.discarded_total_saturated && ` · ${t('Counter limit reached')}`}
+          {metadata.discarded_total_saturated &&
+            ` · ${t('Counter limit reached')}`}
         </p>
         <p>
-          {t('Observed at')}: {dayjs.unix(metadata.observed_at).format('YYYY-MM-DD HH:mm:ss')}
+          {t('Observed at')}:{' '}
+          {dayjs.unix(metadata.observed_at).format('YYYY-MM-DD HH:mm:ss')}
         </p>
         {metadata.coverage_started_at > 0 && (
           <p>
-            {t('Coverage started at')}: {dayjs.unix(metadata.coverage_started_at).format('YYYY-MM-DD HH:mm:ss')}
+            {t('Coverage started at')}:{' '}
+            {dayjs
+              .unix(metadata.coverage_started_at)
+              .format('YYYY-MM-DD HH:mm:ss')}
           </p>
         )}
         {metadata.truncated_until > 0 && (
           <p>
-            {t('Capacity truncation affects the window until')}: {dayjs.unix(metadata.truncated_until).format('YYYY-MM-DD HH:mm:ss')}
+            {t('Capacity truncation affects the window until')}:{' '}
+            {dayjs.unix(metadata.truncated_until).format('YYYY-MM-DD HH:mm:ss')}
           </p>
         )}
       </AlertDescription>
@@ -125,8 +141,11 @@ export function ErrorMonitorDetailsDialog(props: {
   const filters = { ...props.filters, page, page_size: 20 }
   const query = useQuery({
     queryKey: [
-      'request-error-monitor', props.identity, 'samples',
-      props.group.fingerprint, filters,
+      'request-error-monitor',
+      props.identity,
+      'samples',
+      props.group.fingerprint,
+      filters,
     ],
     queryFn: ({ signal }) =>
       getErrorMonitorSamples(props.group.fingerprint, filters, signal),
@@ -135,41 +154,84 @@ export function ErrorMonitorDetailsDialog(props: {
     refetchOnWindowFocus: false,
     meta: { errorToast: false },
   })
-  const columns = useMemo<ColumnDef<ErrorMonitorSample>[]>(() => [
-    {
-      accessorKey: 'occurred_at',
-      header: t('Time'),
-      cell: ({ row }) => dayjs.unix(row.original.occurred_at).format('YYYY-MM-DD HH:mm:ss'),
-      meta: { label: t('Time'), mobileTitle: true },
-    },
-    { accessorKey: 'request_id', header: t('Request ID'), meta: { label: t('Request ID') } },
-    {
-      accessorKey: 'channel_id',
-      header: t('Channel ID'),
-      cell: ({ row }) => row.original.channel_id > 0 ? `#${row.original.channel_id}` : '—',
-      meta: { label: t('Channel ID') },
-    },
-    { accessorKey: 'model_name', header: t('Model name'), cell: ({ row }) => row.original.model_name || '—', meta: { label: t('Model name') } },
-    { accessorKey: 'phase', header: t('Phase'), cell: ({ row }) => labels.phases.get(row.original.phase) ?? labels.unknown, meta: { label: t('Phase') } },
-    { accessorKey: 'retry_index', header: t('Retry index'), cell: ({ row }) => formatNumber(row.original.retry_index, locale), meta: { label: t('Retry index') } },
-    { accessorKey: 'attempt_sequence', header: t('Attempt sequence'), cell: ({ row }) => formatNumber(row.original.attempt_sequence, locale), meta: { label: t('Attempt sequence') } },
-    {
-      id: 'retained',
-      header: t('Matching retained logs'),
-      enableHiding: false,
-      cell: ({ row }) => {
-        const available = !!row.original.request_id && !/^mon-[a-f0-9]{32}$/.test(row.original.request_id)
-        return available ? (
-          <Button variant='outline' size='sm' onClick={() => setSelected(row.original)}>{t('Find retained logs')}</Button>
-        ) : <span className='text-muted-foreground text-xs'>{t('No retained-log correlation is available')}</span>
+  const columns = useMemo<ColumnDef<ErrorMonitorSample>[]>(
+    () => [
+      {
+        accessorKey: 'occurred_at',
+        header: t('Time'),
+        cell: ({ row }) =>
+          dayjs.unix(row.original.occurred_at).format('YYYY-MM-DD HH:mm:ss'),
+        meta: { label: t('Time'), mobileTitle: true },
       },
-      meta: { label: t('Matching retained logs') },
-    },
-  ], [labels, locale, t])
+      {
+        accessorKey: 'request_id',
+        header: t('Request ID'),
+        meta: { label: t('Request ID') },
+      },
+      {
+        accessorKey: 'channel_id',
+        header: t('Channel ID'),
+        cell: ({ row }) =>
+          row.original.channel_id > 0 ? `#${row.original.channel_id}` : '—',
+        meta: { label: t('Channel ID') },
+      },
+      {
+        accessorKey: 'model_name',
+        header: t('Model name'),
+        cell: ({ row }) => row.original.model_name || '—',
+        meta: { label: t('Model name') },
+      },
+      {
+        accessorKey: 'phase',
+        header: t('Phase'),
+        cell: ({ row }) =>
+          labels.phases.get(row.original.phase) ?? labels.unknown,
+        meta: { label: t('Phase') },
+      },
+      {
+        accessorKey: 'retry_index',
+        header: t('Retry index'),
+        cell: ({ row }) => formatNumber(row.original.retry_index, locale),
+        meta: { label: t('Retry index') },
+      },
+      {
+        accessorKey: 'attempt_sequence',
+        header: t('Attempt sequence'),
+        cell: ({ row }) => formatNumber(row.original.attempt_sequence, locale),
+        meta: { label: t('Attempt sequence') },
+      },
+      {
+        id: 'retained',
+        header: t('Matching retained logs'),
+        enableHiding: false,
+        cell: ({ row }) => {
+          const available =
+            !!row.original.request_id &&
+            !/^mon-[a-f0-9]{32}$/.test(row.original.request_id)
+          return available ? (
+            <Button
+              variant='outline'
+              size='sm'
+              onClick={() => setSelected(row.original)}
+            >
+              {t('Find retained logs')}
+            </Button>
+          ) : (
+            <span className='text-muted-foreground text-xs'>
+              {t('No retained-log correlation is available')}
+            </span>
+          )
+        },
+        meta: { label: t('Matching retained logs') },
+      },
+    ],
+    [labels, locale, t]
+  )
   const { table } = useDataTable({
     columns,
     data: query.isError ? EMPTY_SAMPLES : (query.data?.items ?? EMPTY_SAMPLES),
-    getRowId: (sample, index) => `${index}:${sample.request_id}:${sample.attempt_sequence}`,
+    getRowId: (sample, index) =>
+      `${index}:${sample.request_id}:${sample.attempt_sequence}`,
     totalCount: query.isError ? 0 : (query.data?.total ?? 0),
     pagination: { pageIndex: page - 1, pageSize: 20 },
     onPaginationChange: (updater) => {
@@ -197,15 +259,35 @@ export function ErrorMonitorDetailsDialog(props: {
       bodyClassName='space-y-4'
     >
       <DetailSection label={t('Error group')}>
-        <DetailRow label={t('Category')} value={labels.categories.get(props.group.category) ?? labels.unknown} />
-        <DetailRow label={t('HTTP status')} value={props.group.status_code || '—'} />
-        <DetailRow label={t('Error code')} value={props.group.code || '—'} mono />
+        <DetailRow
+          label={t('Category')}
+          value={labels.categories.get(props.group.category) ?? labels.unknown}
+        />
+        <DetailRow
+          label={t('HTTP status')}
+          value={props.group.status_code || '—'}
+        />
+        <DetailRow
+          label={t('Error code')}
+          value={props.group.code || '—'}
+          mono
+        />
         <DetailRow label={t('Protocol')} value={props.group.protocol} />
-        <DetailRow label={t('Phase')} value={labels.phases.get(props.group.phase) ?? labels.unknown} />
-        <DetailRow label={t('Fingerprint')} value={props.group.fingerprint} mono />
+        <DetailRow
+          label={t('Phase')}
+          value={labels.phases.get(props.group.phase) ?? labels.unknown}
+        />
+        <DetailRow
+          label={t('Fingerprint')}
+          value={props.group.fingerprint}
+          mono
+        />
       </DetailSection>
       {query.isError ? (
-        <ErrorState title={t('Failed to load error evidence')} onRetry={() => void query.refetch()} />
+        <ErrorState
+          title={t('Failed to load error evidence')}
+          onRetry={() => void query.refetch()}
+        />
       ) : (
         <>
           {query.data && <ErrorMonitorCoverage metadata={query.data} />}
@@ -245,21 +327,28 @@ function RetainedLogMatches(props: {
   const [selectedLogId, setSelectedLogId] = useState<number | null>(null)
   const query = useQuery({
     queryKey: [
-      'request-error-monitor', props.identity, 'retained-logs',
-      props.sample.request_id, props.sample.channel_id, page,
+      'request-error-monitor',
+      props.identity,
+      'retained-logs',
+      props.sample.request_id,
+      props.sample.channel_id,
+      page,
     ],
     queryFn: async ({ signal }) => {
       const response = requireServerSuccess(
-        await getAllLogs({
-          request_id: props.sample.request_id,
-          ...(props.sample.channel_id > 0
-            ? { channel: props.sample.channel_id }
-            : {}),
-          type: ERROR_LOG_TYPE,
-          match_mode: 'exact',
-          p: page,
-          page_size: 20,
-        }, signal)
+        await getAllLogs(
+          {
+            request_id: props.sample.request_id,
+            ...(props.sample.channel_id > 0
+              ? { channel: props.sample.channel_id }
+              : {}),
+            type: ERROR_LOG_TYPE,
+            match_mode: 'exact',
+            p: page,
+            page_size: 20,
+          },
+          signal
+        )
       )
       if (
         response.success !== true ||
@@ -272,11 +361,12 @@ function RetainedLogMatches(props: {
       const candidates = z.array(usageLogSchema).parse(response.data.items)
       return {
         total: response.data.total,
-        items: candidates.filter((log) =>
-          log.id > 0 &&
-          log.request_id === props.sample.request_id &&
-          log.channel === props.sample.channel_id &&
-          log.type === ERROR_LOG_TYPE
+        items: candidates.filter(
+          (log) =>
+            log.id > 0 &&
+            log.request_id === props.sample.request_id &&
+            log.channel === props.sample.channel_id &&
+            log.type === ERROR_LOG_TYPE
         ),
       }
     },
@@ -285,18 +375,47 @@ function RetainedLogMatches(props: {
     refetchOnWindowFocus: false,
     meta: { errorToast: false },
   })
-  const columns = useMemo<ColumnDef<UsageLog>[]>(() => [
-    { accessorKey: 'id', header: t('Log ID'), meta: { label: t('Log ID'), mobileTitle: true } },
-    { accessorKey: 'created_at', header: t('Time'), cell: ({ row }) => dayjs.unix(row.original.created_at).format('YYYY-MM-DD HH:mm:ss'), meta: { label: t('Time') } },
-    { accessorKey: 'request_id', header: t('Request ID'), meta: { label: t('Request ID') } },
-    { accessorKey: 'model_name', header: t('Model name'), meta: { label: t('Model name') } },
-    {
-      id: 'details',
-      header: t('Details'),
-      cell: ({ row }) => <Button variant='ghost' size='sm' onClick={() => setSelectedLogId(row.original.id)}>{t('Details')}</Button>,
-      meta: { label: t('Details') },
-    },
-  ], [t])
+  const columns = useMemo<ColumnDef<UsageLog>[]>(
+    () => [
+      {
+        accessorKey: 'id',
+        header: t('Log ID'),
+        meta: { label: t('Log ID'), mobileTitle: true },
+      },
+      {
+        accessorKey: 'created_at',
+        header: t('Time'),
+        cell: ({ row }) =>
+          dayjs.unix(row.original.created_at).format('YYYY-MM-DD HH:mm:ss'),
+        meta: { label: t('Time') },
+      },
+      {
+        accessorKey: 'request_id',
+        header: t('Request ID'),
+        meta: { label: t('Request ID') },
+      },
+      {
+        accessorKey: 'model_name',
+        header: t('Model name'),
+        meta: { label: t('Model name') },
+      },
+      {
+        id: 'details',
+        header: t('Details'),
+        cell: ({ row }) => (
+          <Button
+            variant='ghost'
+            size='sm'
+            onClick={() => setSelectedLogId(row.original.id)}
+          >
+            {t('Details')}
+          </Button>
+        ),
+        meta: { label: t('Details') },
+      },
+    ],
+    [t]
+  )
   const { table } = useDataTable({
     columns,
     data: query.isError ? EMPTY_LOGS : (query.data?.items ?? EMPTY_LOGS),
@@ -320,7 +439,11 @@ function RetainedLogMatches(props: {
   } else if (query.isSuccess) {
     content = (
       <>
-        <p className='text-muted-foreground text-xs'>{t('Retained-log candidates: {{total}}', { total: formatNumber(query.data.total, locale) })}</p>
+        <p className='text-muted-foreground text-xs'>
+          {t('Retained-log candidates: {{total}}', {
+            total: formatNumber(query.data.total, locale),
+          })}
+        </p>
         <DataTablePage
           table={table}
           columns={columns}
@@ -331,19 +454,60 @@ function RetainedLogMatches(props: {
           fixedHeight={false}
         />
         <div className='flex items-center gap-2'>
-          <Button variant='outline' size='sm' disabled={query.isFetching || page <= 1} onClick={() => { setSelectedLogId(null); setPage((previous) => previous - 1) }}>{t('Previous')}</Button>
-          <span className='text-muted-foreground text-xs'>{t('Page')} {formatNumber(page, locale)}</span>
-          <Button variant='outline' size='sm' disabled={query.isFetching || page * 20 >= query.data.total} onClick={() => { setSelectedLogId(null); setPage((previous) => previous + 1) }}>{t('Load more')}</Button>
+          <Button
+            variant='outline'
+            size='sm'
+            disabled={query.isFetching || page <= 1}
+            onClick={() => {
+              setSelectedLogId(null)
+              setPage((previous) => previous - 1)
+            }}
+          >
+            {t('Previous')}
+          </Button>
+          <span className='text-muted-foreground text-xs'>
+            {t('Page')} {formatNumber(page, locale)}
+          </span>
+          <Button
+            variant='outline'
+            size='sm'
+            disabled={query.isFetching || page * 20 >= query.data.total}
+            onClick={() => {
+              setSelectedLogId(null)
+              setPage((previous) => previous + 1)
+            }}
+          >
+            {t('Load more')}
+          </Button>
         </div>
-        {selectedLog && <DetailsDialog log={selectedLog} isAdmin isRoot={props.isRoot} open onOpenChange={(open) => { if (!open) setSelectedLogId(null) }} />}
+        {selectedLog && (
+          <DetailsDialog
+            log={selectedLog}
+            isAdmin
+            isRoot={props.isRoot}
+            open
+            onOpenChange={(open) => {
+              if (!open) setSelectedLogId(null)
+            }}
+          />
+        )}
       </>
     )
   }
   return (
-    <section aria-label={t('Matching retained logs')} className='space-y-3 border-t pt-3'>
+    <section
+      aria-label={t('Matching retained logs')}
+      className='space-y-3 border-t pt-3'
+    >
       <h3 className='text-sm font-medium'>{t('Matching retained logs')}</h3>
-      <p className='text-muted-foreground text-xs break-all'>{props.sample.request_id}</p>
-      <p className='text-muted-foreground text-xs'>{t('Logs may have expired or may not have been recorded. A request can have multiple matching log entries.')}</p>
+      <p className='text-muted-foreground text-xs break-all'>
+        {props.sample.request_id}
+      </p>
+      <p className='text-muted-foreground text-xs'>
+        {t(
+          'Logs may have expired or may not have been recorded. A request can have multiple matching log entries.'
+        )}
+      </p>
       {content}
     </section>
   )

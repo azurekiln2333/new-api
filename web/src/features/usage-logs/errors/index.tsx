@@ -190,14 +190,15 @@ function ErrorMonitorViewer(props: { identity: string; isRoot: boolean }) {
                 </AlertDescription>
               </Alert>
             )}
-            {query.isError ? (
+            {query.isError && (
               <ErrorState
                 title={t('Failed to load error monitoring')}
                 onRetry={() => void query.refetch()}
               />
-            ) : query.data ? (
+            )}
+            {!query.isError && query.data && (
               <ErrorMonitorCoverage metadata={query.data} />
-            ) : null}
+            )}
           </div>
         }
       />

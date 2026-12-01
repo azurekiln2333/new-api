@@ -106,6 +106,11 @@ Existing payload-builder tests cover DTOs, full-history occurrences/bytes,
 descriptor-only serialization, owner boundaries, TTL and tab capacity. The
 focused attachment UI suite exercises real picker/drop/paste, previews, pending
 controls, failed-submit retention, reselect/remove and actual edit/regeneration.
+FileReader mocks must dispatch the actual `load`/`error` events consumed by
+`addEventListener`; calling an unused `onload` property leaves conversion pending
+and can make no-submit assertions vacuous. Before advancing pending-submit idle
+time, await a barrier resolved by the actual submit callback. Preserve exact
+expiry boundaries before, during and after rejected submission.
 Run existing Playground and shared composer callers plus the server
 `TestPlaygroundAttachmentAdmission` suite on the same integrated source.
 

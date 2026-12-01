@@ -77,7 +77,8 @@ function scheduleExpiry(): void {
   expiryTimer = undefined
   if (attachments.size === 0) return
   let earliest = Date.now()
-  for (const entry of attachments.values()) earliest = Math.min(earliest, entry.touchedAt)
+  for (const entry of attachments.values())
+    earliest = Math.min(earliest, entry.touchedAt)
   expiryTimer = setTimeout(
     expireAttachments,
     Math.max(0, earliest + ATTACHMENT_IDLE_MS - Date.now())
@@ -157,17 +158,28 @@ export function releaseRemovedMessageAttachments(
   previous: Message[],
   next: Message[]
 ): void {
-  const retained = new Set(next.flatMap((message) =>
-    message.versions.flatMap((version) => version.attachments?.map((item) => item.id) ?? [])))
-  releaseAttachments(previous.flatMap((message) =>
-    message.versions.flatMap((version) => version.attachments ?? []))
-    .filter((descriptor) => !retained.has(descriptor.id)))
+  const retained = new Set(
+    next.flatMap((message) =>
+      message.versions.flatMap(
+        (version) => version.attachments?.map((item) => item.id) ?? []
+      )
+    )
+  )
+  releaseAttachments(
+    previous
+      .flatMap((message) =>
+        message.versions.flatMap((version) => version.attachments ?? [])
+      )
+      .filter((descriptor) => !retained.has(descriptor.id))
+  )
 }
 
 export function releaseConversationAttachments(conversationId: string): void {
-  releaseAttachments([...attachments.values()]
-    .filter((entry) => entry.conversationId === conversationId)
-    .map((entry) => entry.descriptor))
+  releaseAttachments(
+    [...attachments.values()]
+      .filter((entry) => entry.conversationId === conversationId)
+      .map((entry) => entry.descriptor)
+  )
 }
 
 /** Validate the encoded representation and derive decoded bytes, never trust metadata. */
@@ -181,7 +193,11 @@ export function inspectAttachment(part: FileUIPart): number {
   if (encoded.length > 4 * Math.ceil(ATTACHMENT_MAX_FILE_BYTES / 3)) {
     throw new Error(ATTACHMENT_LIMIT_ERROR)
   }
-  if (encoded.length === 0 || encoded.length % 4 !== 0 || !/^[A-Za-z0-9+/]*={0,2}$/.test(encoded)) {
+  if (
+    encoded.length === 0 ||
+    encoded.length % 4 !== 0 ||
+    !/^[A-Za-z0-9+/]*={0,2}$/.test(encoded)
+  ) {
     throw new Error(ATTACHMENT_TYPE_ERROR)
   }
   let size: number
@@ -224,7 +240,8 @@ function attachmentMemoryBytes(): number {
 }
 
 export function validateDraftCapacity(incoming: File[]): string | undefined {
-  if (useAuthStore.getState().auth.user?.id == null) return ATTACHMENT_UNAVAILABLE
+  if (useAuthStore.getState().auth.user?.id == null)
+    return ATTACHMENT_UNAVAILABLE
   expireAttachments()
   const incomingSize = incoming.reduce((sum, file) => sum + file.size, 0)
   if (attachmentMemoryBytes() + incomingSize > ATTACHMENT_MAX_TAB_BYTES) {
@@ -240,12 +257,11 @@ export function retainAttachments(
   const owner = useAuthStore.getState().auth.user?.id
   if (owner == null) throw new Error(ATTACHMENT_UNAVAILABLE)
   expireAttachments()
-  if (parts.length > ATTACHMENT_MAX_FILES) throw new Error(ATTACHMENT_LIMIT_ERROR)
+  if (parts.length > ATTACHMENT_MAX_FILES)
+    throw new Error(ATTACHMENT_LIMIT_ERROR)
   const sizes = parts.map(inspectAttachment)
   const total = sizes.reduce((sum, size) => sum + size, 0)
-  if (
-    total > ATTACHMENT_MAX_SEND_BYTES
-  ) {
+  if (total > ATTACHMENT_MAX_SEND_BYTES) {
     throw new Error(ATTACHMENT_LIMIT_ERROR)
   }
   const ids = parts.map((part) => part.id).filter((id) => id !== undefined)
@@ -269,9 +285,12 @@ export function retainAttachments(
   }))
   for (let index = 0; index < parts.length; index++) {
     const existing = attachments.get(descriptors[index].id)
-    if (existing && (existing.dataUrl !== parts[index].url ||
-      existing.descriptor.filename !== descriptors[index].filename ||
-      existing.descriptor.mediaType !== descriptors[index].mediaType)) {
+    if (
+      existing &&
+      (existing.dataUrl !== parts[index].url ||
+        existing.descriptor.filename !== descriptors[index].filename ||
+        existing.descriptor.mediaType !== descriptors[index].mediaType)
+    ) {
       throw new Error(ATTACHMENT_TYPE_ERROR)
     }
   }
@@ -316,7 +335,8 @@ export function validateMessageAttachments(messages: Message[]): void {
     for (const descriptor of message.versions[0]?.attachments ?? []) {
       count += 1
       size += descriptor.size
-      if (!resolveAttachment(descriptor)) throw new Error(ATTACHMENT_UNAVAILABLE)
+      if (!resolveAttachment(descriptor))
+        throw new Error(ATTACHMENT_UNAVAILABLE)
       if (count > ATTACHMENT_MAX_FILES || size > ATTACHMENT_MAX_SEND_BYTES) {
         throw new Error(ATTACHMENT_LIMIT_ERROR)
       }

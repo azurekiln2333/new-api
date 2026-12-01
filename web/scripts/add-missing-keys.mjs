@@ -1108,120 +1108,178 @@ for (const [locale, translations] of Object.entries(casePolicyTranslations)) {
 
 const attachmentAndMonitoringTranslations = {
   en: {
-    'Attachments are unavailable. Reselect or remove them before sending.': 'Attachments are unavailable. Reselect or remove them before sending.',
-    'Use up to 4 attachments, 2 MiB each and 4 MiB total including chat history.': 'Use up to 4 attachments, 2 MiB each and 4 MiB total including chat history.',
-    'Supported attachments: PNG, JPEG, WebP, GIF, PDF and plain text.': 'Supported attachments: PNG, JPEG, WebP, GIF, PDF and plain text.',
-    'Attachment memory is full. Remove attachments or wait for expiry.': 'Attachment memory is full. Remove attachments or wait for expiry.',
-    'Draft attachments expired. Reselect them before sending.': 'Draft attachments expired. Reselect them before sending.',
+    'Attachments are unavailable. Reselect or remove them before sending.':
+      'Attachments are unavailable. Reselect or remove them before sending.',
+    'Use up to 4 attachments, 2 MiB each and 4 MiB total including chat history.':
+      'Use up to 4 attachments, 2 MiB each and 4 MiB total including chat history.',
+    'Supported attachments: PNG, JPEG, WebP, GIF, PDF and plain text.':
+      'Supported attachments: PNG, JPEG, WebP, GIF, PDF and plain text.',
+    'Attachment memory is full. Remove attachments or wait for expiry.':
+      'Attachment memory is full. Remove attachments or wait for expiry.',
+    'Draft attachments expired. Reselect them before sending.':
+      'Draft attachments expired. Reselect them before sending.',
     'Remove expired attachments': 'Remove expired attachments',
-    'Could not read attachments. Reselect them and try again.': 'Could not read attachments. Reselect them and try again.',
+    'Could not read attachments. Reselect them and try again.':
+      'Could not read attachments. Reselect them and try again.',
     'Reselect attachments': 'Reselect attachments',
     'Replace attachments': 'Replace attachments',
-    'Attachments stay in this tab for 30 idle minutes. Reloading requires reselecting them.': 'Attachments stay in this tab for 30 idle minutes. Reloading requires reselecting them.',
+    'Attachments stay in this tab for 30 idle minutes. Reloading requires reselecting them.':
+      'Attachments stay in this tab for 30 idle minutes. Reloading requires reselecting them.',
     'Monitoring disabled': 'Monitoring disabled',
     'Monitoring unknown': 'Monitoring unknown',
     'Request error monitoring': 'Request error monitoring',
-    'View grouped request errors and retained diagnostic evidence.': 'View grouped request errors and retained diagnostic evidence.',
+    'View grouped request errors and retained diagnostic evidence.':
+      'View grouped request errors and retained diagnostic evidence.',
   },
   zh: {
-    'Attachments are unavailable. Reselect or remove them before sending.': '附件不可用，请重新选择或移除后再发送。',
-    'Use up to 4 attachments, 2 MiB each and 4 MiB total including chat history.': '包含聊天历史在内，最多使用 4 个附件，每个不超过 2 MiB，总计不超过 4 MiB。',
-    'Supported attachments: PNG, JPEG, WebP, GIF, PDF and plain text.': '支持的附件：PNG、JPEG、WebP、GIF、PDF 和纯文本。',
-    'Attachment memory is full. Remove attachments or wait for expiry.': '附件内存已满，请移除附件或等待其过期。',
-    'Draft attachments expired. Reselect them before sending.': '草稿附件已过期，请重新选择后再发送。',
+    'Attachments are unavailable. Reselect or remove them before sending.':
+      '附件不可用，请重新选择或移除后再发送。',
+    'Use up to 4 attachments, 2 MiB each and 4 MiB total including chat history.':
+      '包含聊天历史在内，最多使用 4 个附件，每个不超过 2 MiB，总计不超过 4 MiB。',
+    'Supported attachments: PNG, JPEG, WebP, GIF, PDF and plain text.':
+      '支持的附件：PNG、JPEG、WebP、GIF、PDF 和纯文本。',
+    'Attachment memory is full. Remove attachments or wait for expiry.':
+      '附件内存已满，请移除附件或等待其过期。',
+    'Draft attachments expired. Reselect them before sending.':
+      '草稿附件已过期，请重新选择后再发送。',
     'Remove expired attachments': '移除过期附件',
-    'Could not read attachments. Reselect them and try again.': '无法读取附件，请重新选择后重试。',
+    'Could not read attachments. Reselect them and try again.':
+      '无法读取附件，请重新选择后重试。',
     'Reselect attachments': '重新选择附件',
     'Replace attachments': '替换附件',
-    'Attachments stay in this tab for 30 idle minutes. Reloading requires reselecting them.': '附件在此标签页空闲 30 分钟后过期。重新加载页面后需要重新选择。',
+    'Attachments stay in this tab for 30 idle minutes. Reloading requires reselecting them.':
+      '附件在此标签页空闲 30 分钟后过期。重新加载页面后需要重新选择。',
     'Monitoring disabled': '监控已禁用',
     'Monitoring unknown': '监控状态未知',
     'Request error monitoring': '请求错误监控',
-    'View grouped request errors and retained diagnostic evidence.': '查看分组的请求错误和留存的诊断证据。',
+    'View grouped request errors and retained diagnostic evidence.':
+      '查看分组的请求错误和留存的诊断证据。',
   },
   'zh-TW': {
-    'Attachments are unavailable. Reselect or remove them before sending.': '附件無法使用，請重新選取或移除後再傳送。',
-    'Use up to 4 attachments, 2 MiB each and 4 MiB total including chat history.': '包含聊天記錄在內，最多使用 4 個附件，每個不超過 2 MiB，合計不超過 4 MiB。',
-    'Supported attachments: PNG, JPEG, WebP, GIF, PDF and plain text.': '支援的附件：PNG、JPEG、WebP、GIF、PDF 和純文字。',
-    'Attachment memory is full. Remove attachments or wait for expiry.': '附件記憶體已滿，請移除附件或等待其到期。',
-    'Draft attachments expired. Reselect them before sending.': '草稿附件已到期，請重新選取後再傳送。',
+    'Attachments are unavailable. Reselect or remove them before sending.':
+      '附件無法使用，請重新選取或移除後再傳送。',
+    'Use up to 4 attachments, 2 MiB each and 4 MiB total including chat history.':
+      '包含聊天記錄在內，最多使用 4 個附件，每個不超過 2 MiB，合計不超過 4 MiB。',
+    'Supported attachments: PNG, JPEG, WebP, GIF, PDF and plain text.':
+      '支援的附件：PNG、JPEG、WebP、GIF、PDF 和純文字。',
+    'Attachment memory is full. Remove attachments or wait for expiry.':
+      '附件記憶體已滿，請移除附件或等待其到期。',
+    'Draft attachments expired. Reselect them before sending.':
+      '草稿附件已到期，請重新選取後再傳送。',
     'Remove expired attachments': '移除到期附件',
-    'Could not read attachments. Reselect them and try again.': '無法讀取附件，請重新選取後再試。',
+    'Could not read attachments. Reselect them and try again.':
+      '無法讀取附件，請重新選取後再試。',
     'Reselect attachments': '重新選取附件',
     'Replace attachments': '取代附件',
-    'Attachments stay in this tab for 30 idle minutes. Reloading requires reselecting them.': '附件會在此分頁閒置 30 分鐘後到期。重新載入頁面後需要重新選取。',
+    'Attachments stay in this tab for 30 idle minutes. Reloading requires reselecting them.':
+      '附件會在此分頁閒置 30 分鐘後到期。重新載入頁面後需要重新選取。',
     'Monitoring disabled': '監控已停用',
     'Monitoring unknown': '監控狀態未知',
     'Request error monitoring': '請求錯誤監控',
-    'View grouped request errors and retained diagnostic evidence.': '檢視分組的請求錯誤和保留的診斷證據。',
+    'View grouped request errors and retained diagnostic evidence.':
+      '檢視分組的請求錯誤和保留的診斷證據。',
   },
   fr: {
-    'Attachments are unavailable. Reselect or remove them before sending.': 'Pièces jointes indisponibles. Sélectionnez-les à nouveau ou retirez-les avant l’envoi.',
-    'Use up to 4 attachments, 2 MiB each and 4 MiB total including chat history.': 'Jusqu’à 4 pièces jointes, de 2 MiB chacune et 4 MiB au total, historique inclus.',
-    'Supported attachments: PNG, JPEG, WebP, GIF, PDF and plain text.': 'Pièces jointes acceptées : PNG, JPEG, WebP, GIF, PDF et texte brut.',
-    'Attachment memory is full. Remove attachments or wait for expiry.': 'La mémoire des pièces jointes est pleine. Retirez-en ou attendez leur expiration.',
-    'Draft attachments expired. Reselect them before sending.': 'Les pièces jointes du brouillon ont expiré. Sélectionnez-les à nouveau avant l’envoi.',
+    'Attachments are unavailable. Reselect or remove them before sending.':
+      'Pièces jointes indisponibles. Sélectionnez-les à nouveau ou retirez-les avant l’envoi.',
+    'Use up to 4 attachments, 2 MiB each and 4 MiB total including chat history.':
+      'Jusqu’à 4 pièces jointes, de 2 MiB chacune et 4 MiB au total, historique inclus.',
+    'Supported attachments: PNG, JPEG, WebP, GIF, PDF and plain text.':
+      'Pièces jointes acceptées : PNG, JPEG, WebP, GIF, PDF et texte brut.',
+    'Attachment memory is full. Remove attachments or wait for expiry.':
+      'La mémoire des pièces jointes est pleine. Retirez-en ou attendez leur expiration.',
+    'Draft attachments expired. Reselect them before sending.':
+      'Les pièces jointes du brouillon ont expiré. Sélectionnez-les à nouveau avant l’envoi.',
     'Remove expired attachments': 'Retirer les pièces jointes expirées',
-    'Could not read attachments. Reselect them and try again.': 'Lecture des pièces jointes impossible. Sélectionnez-les à nouveau et réessayez.',
+    'Could not read attachments. Reselect them and try again.':
+      'Lecture des pièces jointes impossible. Sélectionnez-les à nouveau et réessayez.',
     'Reselect attachments': 'Resélectionner les pièces jointes',
     'Replace attachments': 'Remplacer les pièces jointes',
-    'Attachments stay in this tab for 30 idle minutes. Reloading requires reselecting them.': 'Les pièces jointes restent dans cet onglet pendant 30 minutes d’inactivité. Après rechargement, sélectionnez-les à nouveau.',
+    'Attachments stay in this tab for 30 idle minutes. Reloading requires reselecting them.':
+      'Les pièces jointes restent dans cet onglet pendant 30 minutes d’inactivité. Après rechargement, sélectionnez-les à nouveau.',
     'Monitoring disabled': 'Surveillance désactivée',
     'Monitoring unknown': 'État de surveillance inconnu',
     'Request error monitoring': 'Surveillance des erreurs de requête',
-    'View grouped request errors and retained diagnostic evidence.': 'Afficher les erreurs de requête regroupées et les éléments de diagnostic conservés.',
+    'View grouped request errors and retained diagnostic evidence.':
+      'Afficher les erreurs de requête regroupées et les éléments de diagnostic conservés.',
   },
   ja: {
-    'Attachments are unavailable. Reselect or remove them before sending.': '添付ファイルを利用できません。再選択するか削除してから送信してください。',
-    'Use up to 4 attachments, 2 MiB each and 4 MiB total including chat history.': 'チャット履歴を含め、添付は最大 4 件、各 2 MiB、合計 4 MiB までです。',
-    'Supported attachments: PNG, JPEG, WebP, GIF, PDF and plain text.': '対応する添付形式：PNG、JPEG、WebP、GIF、PDF、プレーンテキスト。',
-    'Attachment memory is full. Remove attachments or wait for expiry.': '添付用メモリがいっぱいです。添付を削除するか、有効期限までお待ちください。',
-    'Draft attachments expired. Reselect them before sending.': '下書きの添付ファイルは有効期限切れです。再選択してから送信してください。',
+    'Attachments are unavailable. Reselect or remove them before sending.':
+      '添付ファイルを利用できません。再選択するか削除してから送信してください。',
+    'Use up to 4 attachments, 2 MiB each and 4 MiB total including chat history.':
+      'チャット履歴を含め、添付は最大 4 件、各 2 MiB、合計 4 MiB までです。',
+    'Supported attachments: PNG, JPEG, WebP, GIF, PDF and plain text.':
+      '対応する添付形式：PNG、JPEG、WebP、GIF、PDF、プレーンテキスト。',
+    'Attachment memory is full. Remove attachments or wait for expiry.':
+      '添付用メモリがいっぱいです。添付を削除するか、有効期限までお待ちください。',
+    'Draft attachments expired. Reselect them before sending.':
+      '下書きの添付ファイルは有効期限切れです。再選択してから送信してください。',
     'Remove expired attachments': '期限切れの添付を削除',
-    'Could not read attachments. Reselect them and try again.': '添付ファイルを読み取れませんでした。再選択してお試しください。',
+    'Could not read attachments. Reselect them and try again.':
+      '添付ファイルを読み取れませんでした。再選択してお試しください。',
     'Reselect attachments': '添付を再選択',
     'Replace attachments': '添付を置き換え',
-    'Attachments stay in this tab for 30 idle minutes. Reloading requires reselecting them.': '添付ファイルはこのタブで操作がない状態が 30 分続くと失効します。再読み込み後は再選択が必要です。',
+    'Attachments stay in this tab for 30 idle minutes. Reloading requires reselecting them.':
+      '添付ファイルはこのタブで操作がない状態が 30 分続くと失効します。再読み込み後は再選択が必要です。',
     'Monitoring disabled': '監視無効',
     'Monitoring unknown': '監視状態不明',
     'Request error monitoring': 'リクエストエラー監視',
-    'View grouped request errors and retained diagnostic evidence.': 'グループ化されたリクエストエラーと保持された診断証跡を表示します。',
+    'View grouped request errors and retained diagnostic evidence.':
+      'グループ化されたリクエストエラーと保持された診断証跡を表示します。',
   },
   ru: {
-    'Attachments are unavailable. Reselect or remove them before sending.': 'Вложения недоступны. Выберите их заново или удалите перед отправкой.',
-    'Use up to 4 attachments, 2 MiB each and 4 MiB total including chat history.': 'Не более 4 вложений: до 2 MiB каждое и до 4 MiB суммарно, включая историю чата.',
-    'Supported attachments: PNG, JPEG, WebP, GIF, PDF and plain text.': 'Допустимые вложения: PNG, JPEG, WebP, GIF, PDF и обычный текст.',
-    'Attachment memory is full. Remove attachments or wait for expiry.': 'Память вложений заполнена. Удалите вложения или дождитесь истечения срока хранения.',
-    'Draft attachments expired. Reselect them before sending.': 'Срок хранения вложений черновика истёк. Выберите их заново перед отправкой.',
+    'Attachments are unavailable. Reselect or remove them before sending.':
+      'Вложения недоступны. Выберите их заново или удалите перед отправкой.',
+    'Use up to 4 attachments, 2 MiB each and 4 MiB total including chat history.':
+      'Не более 4 вложений: до 2 MiB каждое и до 4 MiB суммарно, включая историю чата.',
+    'Supported attachments: PNG, JPEG, WebP, GIF, PDF and plain text.':
+      'Допустимые вложения: PNG, JPEG, WebP, GIF, PDF и обычный текст.',
+    'Attachment memory is full. Remove attachments or wait for expiry.':
+      'Память вложений заполнена. Удалите вложения или дождитесь истечения срока хранения.',
+    'Draft attachments expired. Reselect them before sending.':
+      'Срок хранения вложений черновика истёк. Выберите их заново перед отправкой.',
     'Remove expired attachments': 'Удалить просроченные вложения',
-    'Could not read attachments. Reselect them and try again.': 'Не удалось прочитать вложения. Выберите их заново и повторите попытку.',
+    'Could not read attachments. Reselect them and try again.':
+      'Не удалось прочитать вложения. Выберите их заново и повторите попытку.',
     'Reselect attachments': 'Выбрать вложения заново',
     'Replace attachments': 'Заменить вложения',
-    'Attachments stay in this tab for 30 idle minutes. Reloading requires reselecting them.': 'Вложения хранятся в этой вкладке до 30 минут бездействия. После перезагрузки их нужно выбрать заново.',
+    'Attachments stay in this tab for 30 idle minutes. Reloading requires reselecting them.':
+      'Вложения хранятся в этой вкладке до 30 минут бездействия. После перезагрузки их нужно выбрать заново.',
     'Monitoring disabled': 'Мониторинг отключён',
     'Monitoring unknown': 'Состояние мониторинга неизвестно',
     'Request error monitoring': 'Мониторинг ошибок запросов',
-    'View grouped request errors and retained diagnostic evidence.': 'Просмотр сгруппированных ошибок запросов и сохранённых диагностических данных.',
+    'View grouped request errors and retained diagnostic evidence.':
+      'Просмотр сгруппированных ошибок запросов и сохранённых диагностических данных.',
   },
   vi: {
-    'Attachments are unavailable. Reselect or remove them before sending.': 'Tệp đính kèm không khả dụng. Chọn lại hoặc xóa trước khi gửi.',
-    'Use up to 4 attachments, 2 MiB each and 4 MiB total including chat history.': 'Tối đa 4 tệp đính kèm, mỗi tệp 2 MiB và tổng cộng 4 MiB, gồm cả lịch sử trò chuyện.',
-    'Supported attachments: PNG, JPEG, WebP, GIF, PDF and plain text.': 'Tệp đính kèm được hỗ trợ: PNG, JPEG, WebP, GIF, PDF và văn bản thuần.',
-    'Attachment memory is full. Remove attachments or wait for expiry.': 'Bộ nhớ tệp đính kèm đã đầy. Xóa tệp đính kèm hoặc chờ hết hạn.',
-    'Draft attachments expired. Reselect them before sending.': 'Tệp đính kèm trong bản nháp đã hết hạn. Chọn lại trước khi gửi.',
+    'Attachments are unavailable. Reselect or remove them before sending.':
+      'Tệp đính kèm không khả dụng. Chọn lại hoặc xóa trước khi gửi.',
+    'Use up to 4 attachments, 2 MiB each and 4 MiB total including chat history.':
+      'Tối đa 4 tệp đính kèm, mỗi tệp 2 MiB và tổng cộng 4 MiB, gồm cả lịch sử trò chuyện.',
+    'Supported attachments: PNG, JPEG, WebP, GIF, PDF and plain text.':
+      'Tệp đính kèm được hỗ trợ: PNG, JPEG, WebP, GIF, PDF và văn bản thuần.',
+    'Attachment memory is full. Remove attachments or wait for expiry.':
+      'Bộ nhớ tệp đính kèm đã đầy. Xóa tệp đính kèm hoặc chờ hết hạn.',
+    'Draft attachments expired. Reselect them before sending.':
+      'Tệp đính kèm trong bản nháp đã hết hạn. Chọn lại trước khi gửi.',
     'Remove expired attachments': 'Xóa tệp đính kèm hết hạn',
-    'Could not read attachments. Reselect them and try again.': 'Không thể đọc tệp đính kèm. Chọn lại rồi thử lại.',
+    'Could not read attachments. Reselect them and try again.':
+      'Không thể đọc tệp đính kèm. Chọn lại rồi thử lại.',
     'Reselect attachments': 'Chọn lại tệp đính kèm',
     'Replace attachments': 'Thay tệp đính kèm',
-    'Attachments stay in this tab for 30 idle minutes. Reloading requires reselecting them.': 'Tệp đính kèm được giữ trong thẻ này trong 30 phút không hoạt động. Sau khi tải lại, bạn cần chọn lại tệp.',
+    'Attachments stay in this tab for 30 idle minutes. Reloading requires reselecting them.':
+      'Tệp đính kèm được giữ trong thẻ này trong 30 phút không hoạt động. Sau khi tải lại, bạn cần chọn lại tệp.',
     'Monitoring disabled': 'Đã tắt giám sát',
     'Monitoring unknown': 'Chưa rõ trạng thái giám sát',
     'Request error monitoring': 'Giám sát lỗi yêu cầu',
-    'View grouped request errors and retained diagnostic evidence.': 'Xem lỗi yêu cầu được nhóm và bằng chứng chẩn đoán được lưu giữ.',
+    'View grouped request errors and retained diagnostic evidence.':
+      'Xem lỗi yêu cầu được nhóm và bằng chứng chẩn đoán được lưu giữ.',
   },
 }
 
-for (const [locale, translations] of Object.entries(attachmentAndMonitoringTranslations)) {
+for (const [locale, translations] of Object.entries(
+  attachmentAndMonitoringTranslations
+)) {
   Object.assign(newKeys[locale], translations)
 }
 
@@ -1599,15 +1657,7 @@ const errorMonitorTranslations = [
     'Протокол',
     'Giao thức',
   ],
-  [
-    'Phase',
-    '阶段',
-    '階段',
-    'Phase',
-    'フェーズ',
-    'Этап',
-    'Giai đoạn',
-  ],
+  ['Phase', '阶段', '階段', 'Phase', 'フェーズ', 'Этап', 'Giai đoạn'],
   [
     'List truncated',
     '列表已截断',
@@ -1680,15 +1730,7 @@ const errorMonitorTranslations = [
     'Тайм-аут',
     'Hết thời gian chờ',
   ],
-  [
-    'Transport',
-    '传输',
-    '傳輸',
-    'Transport',
-    '通信',
-    'Передача',
-    'Truyền tải',
-  ],
+  ['Transport', '传输', '傳輸', 'Transport', '通信', 'Передача', 'Truyền tải'],
   [
     'Model unavailable',
     '模型不可用',
@@ -1698,24 +1740,8 @@ const errorMonitorTranslations = [
     'Модель недоступна',
     'Mô hình không khả dụng',
   ],
-  [
-    'Capacity',
-    '容量',
-    '容量',
-    'Capacité',
-    '容量',
-    'Ёмкость',
-    'Sức chứa',
-  ],
-  [
-    'Internal',
-    '内部',
-    '內部',
-    'Interne',
-    '内部',
-    'Внутренняя',
-    'Nội bộ',
-  ],
+  ['Capacity', '容量', '容量', 'Capacité', '容量', 'Ёмкость', 'Sức chứa'],
+  ['Internal', '内部', '內部', 'Interne', '内部', 'Внутренняя', 'Nội bộ'],
   [
     'These are retained operational error occurrences, not billing totals or a complete request history.',
     '这些是留存的运行错误事件，不是计费总量，也不是完整的请求历史。',
@@ -1959,15 +1985,7 @@ const errorMonitorTranslations = [
     'На этой странице нет соответствующих сохранённых записей',
     'Không có nhật ký lưu giữ khớp trên trang này',
   ],
-  [
-    'Ingress',
-    '入口',
-    '入口',
-    'Entrée',
-    '受信',
-    'Приём',
-    'Tiếp nhận',
-  ],
+  ['Ingress', '入口', '入口', 'Entrée', '受信', 'Приём', 'Tiếp nhận'],
 ]
 
 const followUpTranslationLocales = ['en', 'zh', 'zh-TW', 'fr', 'ja', 'ru', 'vi']

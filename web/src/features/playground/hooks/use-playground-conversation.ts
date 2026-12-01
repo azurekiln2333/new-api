@@ -68,7 +68,9 @@ export function usePlaygroundConversation({
   }
   useEffect(() => {
     mounted.current = true
-    return () => { mounted.current = false }
+    return () => {
+      mounted.current = false
+    }
   }, [])
   const [editingMessageKey, setEditingMessageKey] = useState<string | null>(
     null
@@ -85,13 +87,22 @@ export function usePlaygroundConversation({
       draft.assistantKey !== messages.at(-1)?.key ||
       messages.at(-1)?.from !== 'assistant' ||
       !draft.messages.every((message, index) => message === messages[index])
-    ) return messages
+    )
+      return messages
     return messages.slice(0, -2)
   }, [messages])
 
   const handleSendMessage = useCallback(
-    async (text: string, files: (FileUIPart & { id?: string })[] = []): Promise<boolean> => {
-      if (!mounted.current || activeConversation.current.id !== conversationId || sessionOwner.current !== useAuthStore.getState().auth.user?.id) return false
+    async (
+      text: string,
+      files: (FileUIPart & { id?: string })[] = []
+    ): Promise<boolean> => {
+      if (
+        !mounted.current ||
+        activeConversation.current.id !== conversationId ||
+        sessionOwner.current !== useAuthStore.getState().auth.user?.id
+      )
+        return false
       const history = getSendHistory()
       const nextMessages = appendUserMessagePair(history, text)
       const userMessage = nextMessages.at(-2)
@@ -102,9 +113,16 @@ export function usePlaygroundConversation({
       try {
         validateMessageAttachments(nextMessages)
       } catch (error) {
-        const retainedIds = new Set(messages.flatMap((message) =>
-          message.versions.flatMap((version) => version.attachments?.map((item) => item.id) ?? [])))
-        releaseAttachments(descriptors.filter((descriptor) => !retainedIds.has(descriptor.id)))
+        const retainedIds = new Set(
+          messages.flatMap((message) =>
+            message.versions.flatMap(
+              (version) => version.attachments?.map((item) => item.id) ?? []
+            )
+          )
+        )
+        releaseAttachments(
+          descriptors.filter((descriptor) => !retainedIds.has(descriptor.id))
+        )
         throw error
       }
       const owner = useAuthStore.getState().auth.user?.id
@@ -118,13 +136,20 @@ export function usePlaygroundConversation({
       } catch {
         // Keep the rejected pair available for an explicit, editable retry.
       }
-      if (!mounted.current || activeConversation.current !== submittedConversation || owner !== useAuthStore.getState().auth.user?.id) return false
-      rejectedDraft.current = accepted ? null : {
-        owner,
-        conversation: submittedConversation,
-        messages: nextMessages.slice(0, -1),
-        assistantKey: assistantMessage.key,
-      }
+      if (
+        !mounted.current ||
+        activeConversation.current !== submittedConversation ||
+        owner !== useAuthStore.getState().auth.user?.id
+      )
+        return false
+      rejectedDraft.current = accepted
+        ? null
+        : {
+            owner,
+            conversation: submittedConversation,
+            messages: nextMessages.slice(0, -1),
+            assistantKey: assistantMessage.key,
+          }
       return accepted
     },
     [conversationId, getSendHistory, messages, updateMessages, sendChat]
@@ -137,7 +162,9 @@ export function usePlaygroundConversation({
       try {
         validateMessageAttachments(nextMessages)
       } catch (error) {
-        toast.error(t(error instanceof Error ? error.message : 'Operation failed'))
+        toast.error(
+          t(error instanceof Error ? error.message : 'Operation failed')
+        )
         return
       }
       rejectedDraft.current = null
@@ -174,7 +201,9 @@ export function usePlaygroundConversation({
         try {
           validateMessageAttachments(editResult.messages)
         } catch (error) {
-          toast.error(t(error instanceof Error ? error.message : 'Operation failed'))
+          toast.error(
+            t(error instanceof Error ? error.message : 'Operation failed')
+          )
           return
         }
       }
@@ -202,36 +231,61 @@ export function usePlaygroundConversation({
 
   const attachmentActions = {
     replace: (messageKey: string, files: FileUIPart[]): boolean => {
-      if (!mounted.current || sessionOwner.current !== useAuthStore.getState().auth.user?.id) return false
+      if (
+        !mounted.current ||
+        sessionOwner.current !== useAuthStore.getState().auth.user?.id
+      )
+        return false
       const target = messages.find((message) => message.key === messageKey)
       if (!target) return false
       try {
         const descriptors = retainAttachments(files, conversationId)
-        const nextMessages = messages.map((message) => message.key === messageKey
-          ? {
-              ...message,
-              versions: [{ ...message.versions[0], attachments: descriptors }, ...message.versions.slice(1)],
-            }
-          : message)
+        const nextMessages = messages.map((message) =>
+          message.key === messageKey
+            ? {
+                ...message,
+                versions: [
+                  { ...message.versions[0], attachments: descriptors },
+                  ...message.versions.slice(1),
+                ],
+              }
+            : message
+        )
         rejectedDraft.current = null
         updateMessages(nextMessages)
         releaseRemovedMessageAttachments(messages, nextMessages)
         return true
       } catch (error) {
-        toast.error(t(error instanceof Error ? error.message : 'Operation failed'))
+        toast.error(
+          t(error instanceof Error ? error.message : 'Operation failed')
+        )
         return false
       }
     },
     remove: (messageKey: string, attachmentId: string) => {
-      if (!mounted.current || sessionOwner.current !== useAuthStore.getState().auth.user?.id) return
+      if (
+        !mounted.current ||
+        sessionOwner.current !== useAuthStore.getState().auth.user?.id
+      )
+        return
       const target = messages.find((message) => message.key === messageKey)
       const previous = target?.versions[0]?.attachments ?? []
-      const nextMessages = messages.map((message) => message.key === messageKey
-        ? {
-            ...message,
-            versions: [{ ...message.versions[0], attachments: previous.filter((item) => item.id !== attachmentId) }, ...message.versions.slice(1)],
-          }
-        : message)
+      const nextMessages = messages.map((message) =>
+        message.key === messageKey
+          ? {
+              ...message,
+              versions: [
+                {
+                  ...message.versions[0],
+                  attachments: previous.filter(
+                    (item) => item.id !== attachmentId
+                  ),
+                },
+                ...message.versions.slice(1),
+              ],
+            }
+          : message
+      )
       rejectedDraft.current = null
       updateMessages(nextMessages)
       releaseRemovedMessageAttachments(messages, nextMessages)

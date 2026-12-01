@@ -80,8 +80,9 @@ export function ErrorMonitorFilterBar(props: {
             })),
           ]}
           onValueChange={(value) => {
-            if (value !== null)
+            if (value !== null) {
               props.onChange({ category: value === 'all' ? undefined : value })
+            }
           }}
           className='w-full'
         />

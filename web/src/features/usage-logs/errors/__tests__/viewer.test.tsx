@@ -17,7 +17,15 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { Profiler } from 'react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
@@ -26,9 +34,13 @@ import { api, type ApiRequestConfig } from '@/lib/api'
 import { ROLE } from '@/lib/roles'
 import { useAuthStore } from '@/stores/auth-store'
 
-import { CompactDateTimeRangePicker } from '../../components/compact-date-time-range-picker'
 import { ErrorMonitor } from '..'
-import type { ErrorMonitorGroup, ErrorMonitorMetadata, ErrorMonitorSample } from '../api'
+import { CompactDateTimeRangePicker } from '../../components/compact-date-time-range-picker'
+import type {
+  ErrorMonitorGroup,
+  ErrorMonitorMetadata,
+  ErrorMonitorSample,
+} from '../api'
 
 const metadata: ErrorMonitorMetadata = {
   capture_enabled: true,
@@ -82,25 +94,58 @@ const retainedLog = {
   channel: 38,
 }
 
-function monitorPage<T>(items: T[], total = items.length, page = 1, extra: Partial<ErrorMonitorMetadata> = {}) {
-  return { data: { success: true, data: { ...metadata, ...extra, items, total, page, page_size: 20 } } }
+function monitorPage<T>(
+  items: T[],
+  total = items.length,
+  page = 1,
+  extra: Partial<ErrorMonitorMetadata> = {}
+) {
+  return {
+    data: {
+      success: true,
+      data: { ...metadata, ...extra, items, total, page, page_size: 20 },
+    },
+  }
 }
 
-function authenticate(id = 1, sid = 'session-one', role: number = ROLE.ADMIN, read = true) {
+function authenticate(
+  id = 1,
+  sid = 'session-one',
+  role: number = ROLE.ADMIN,
+  read = true
+) {
   useAuthStore.getState().auth.setBundle({
     access_token: 'test-access',
     token_type: 'Bearer',
     access_expires_at: 9999999999,
-    user: { id, username: `admin-${id}`, role, permissions: { admin_permissions: { log: { read } } } },
-    session: { sid, current: true, login_method: 'password', ip: '', user_agent: '', created_at: 1, last_active_at: 1, expires_at: 9999999999 },
+    user: {
+      id,
+      username: `admin-${id}`,
+      role,
+      permissions: { admin_permissions: { log: { read } } },
+    },
+    session: {
+      sid,
+      current: true,
+      login_method: 'password',
+      ip: '',
+      user_agent: '',
+      created_at: 1,
+      last_active_at: 1,
+      expires_at: 9999999999,
+    },
   })
 }
 
 function renderMonitor(onCommit?: () => void) {
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  })
   render(
     <QueryClientProvider client={client}>
-      <Profiler id='error-monitor' onRender={() => onCommit?.()}><ErrorMonitor /></Profiler>
+      <Profiler id='error-monitor' onRender={() => onCommit?.()}>
+        <ErrorMonitor />
+      </Profiler>
     </QueryClientProvider>
   )
   return client
@@ -118,34 +163,71 @@ afterEach(() => {
 
 it('keeps pending distinct from empty and offers Retry after a business failure', async () => {
   let complete: ((value: { data: unknown }) => void) | undefined
-  const get = vi.spyOn(api, 'get').mockImplementationOnce(() => new Promise((resolve) => { complete = resolve }))
+  const get = vi.spyOn(api, 'get').mockImplementationOnce(
+    () =>
+      new Promise((resolve) => {
+        complete = resolve
+      })
+  )
   renderMonitor()
-  expect(screen.getByRole('region', { name: 'Error Monitor' })).toHaveAttribute('aria-busy', 'true')
-  expect(screen.queryByText('No request errors in this window')).not.toBeInTheDocument()
+  expect(screen.getByRole('region', { name: 'Error Monitor' })).toHaveAttribute(
+    'aria-busy',
+    'true'
+  )
+  expect(
+    screen.queryByText('No request errors in this window')
+  ).not.toBeInTheDocument()
   await waitFor(() => expect(complete).toBeDefined())
-  await act(async () => { complete?.({ data: { success: false } }) })
+  await act(async () => {
+    complete?.({ data: { success: false } })
+  })
   expect(await screen.findByRole('button', { name: 'Retry' })).toBeVisible()
-  expect(screen.queryByText('No request errors in this window')).not.toBeInTheDocument()
+  expect(
+    screen.queryByText('No request errors in this window')
+  ).not.toBeInTheDocument()
   get.mockResolvedValueOnce(monitorPage([]))
   await userEvent.click(screen.getByRole('button', { name: 'Retry' }))
-  expect(await screen.findByText('No request errors in this window')).toBeVisible()
+  expect(
+    await screen.findByText('No request errors in this window')
+  ).toBeVisible()
 })
 
 it('shows disabled capture, truncation and continuity limits with retained groups', async () => {
-  vi.spyOn(api, 'get').mockResolvedValue(monitorPage([{ ...group, channel_ids_truncated: true, model_names_truncated: true }], 1, 1, {
-    capture_enabled: false,
-    window_truncated: true,
-    discarded_total: Number.MAX_SAFE_INTEGER,
-    discarded_total_saturated: true,
-    truncated_until: 1796200000,
-  }))
+  vi.spyOn(api, 'get').mockResolvedValue(
+    monitorPage(
+      [{ ...group, channel_ids_truncated: true, model_names_truncated: true }],
+      1,
+      1,
+      {
+        capture_enabled: false,
+        window_truncated: true,
+        discarded_total: Number.MAX_SAFE_INTEGER,
+        discarded_total_saturated: true,
+        truncated_until: 1796200000,
+      }
+    )
+  )
   renderMonitor()
-  expect(await screen.findByText('private-model', { exact: false })).toBeVisible()
-  expect(screen.getByText('Error capture is disabled. Previously retained occurrences may still be shown.')).toBeVisible()
-  expect(screen.getByText('Continuous capture has not been verified.')).toBeVisible()
-  expect(screen.getByText('The rolling window was truncated by capacity limits.')).toBeVisible()
-  expect(screen.getByText('Counter limit reached', { exact: false })).toBeVisible()
-  expect(screen.getAllByText('List truncated', { exact: false })).toHaveLength(2)
+  expect(
+    await screen.findByText('private-model', { exact: false })
+  ).toBeVisible()
+  expect(
+    screen.getByText(
+      'Error capture is disabled. Previously retained occurrences may still be shown.'
+    )
+  ).toBeVisible()
+  expect(
+    screen.getByText('Continuous capture has not been verified.')
+  ).toBeVisible()
+  expect(
+    screen.getByText('The rolling window was truncated by capacity limits.')
+  ).toBeVisible()
+  expect(
+    screen.getByText('Counter limit reached', { exact: false })
+  ).toBeVisible()
+  expect(screen.getAllByText('List truncated', { exact: false })).toHaveLength(
+    2
+  )
 })
 
 it('applies filters with monitor page pagination and resets the page when searching', async () => {
@@ -154,15 +236,48 @@ it('applies filters with monitor page pagination and resets the page when search
   const user = userEvent.setup()
   await screen.findByRole('button', { name: 'View evidence' })
   await user.click(screen.getByRole('button', { name: 'Go to next page' }))
-  await waitFor(() => expect(get).toHaveBeenLastCalledWith('/api/log/errors', expect.objectContaining({ params: { page: 2, page_size: 20 }, signal: expect.any(AbortSignal) })))
-  await waitFor(() => expect(screen.getByRole('region', { name: 'Error Monitor' })).toHaveAttribute('aria-busy', 'false'))
-  fireEvent.change(screen.getByRole('spinbutton', { name: 'HTTP status' }), { target: { value: '502' } })
-  fireEvent.change(screen.getByRole('spinbutton', { name: 'Channel ID' }), { target: { value: '38' } })
-  await user.type(screen.getByRole('textbox', { name: 'Model name' }), 'exact-model')
+  await waitFor(() =>
+    expect(get).toHaveBeenLastCalledWith(
+      '/api/log/errors',
+      expect.objectContaining({
+        params: { page: 2, page_size: 20 },
+        signal: expect.any(AbortSignal),
+      })
+    )
+  )
+  await waitFor(() =>
+    expect(
+      screen.getByRole('region', { name: 'Error Monitor' })
+    ).toHaveAttribute('aria-busy', 'false')
+  )
+  fireEvent.change(screen.getByRole('spinbutton', { name: 'HTTP status' }), {
+    target: { value: '502' },
+  })
+  fireEvent.change(screen.getByRole('spinbutton', { name: 'Channel ID' }), {
+    target: { value: '38' },
+  })
+  await user.type(
+    screen.getByRole('textbox', { name: 'Model name' }),
+    'exact-model'
+  )
   await user.click(screen.getByRole('combobox', { name: 'Category' }))
   await user.click(await screen.findByRole('option', { name: 'Transport' }))
   await user.click(screen.getByRole('button', { name: 'Search' }))
-  await waitFor(() => expect(get).toHaveBeenLastCalledWith('/api/log/errors', expect.objectContaining({ params: { page: 1, page_size: 20, status_code: 502, channel_id: 38, model_name: 'exact-model', category: 'transport' } })))
+  await waitFor(() =>
+    expect(get).toHaveBeenLastCalledWith(
+      '/api/log/errors',
+      expect.objectContaining({
+        params: {
+          page: 1,
+          page_size: 20,
+          status_code: 502,
+          channel_id: 38,
+          model_name: 'exact-model',
+          category: 'transport',
+        },
+      })
+    )
+  )
 })
 
 it('rejects invalid numeric filters without dispatching a monitor read', async () => {
@@ -170,157 +285,310 @@ it('rejects invalid numeric filters without dispatching a monitor read', async (
   renderMonitor()
   await screen.findByText('No request errors in this window')
   const calls = get.mock.calls.length
-  fireEvent.change(screen.getByRole('spinbutton', { name: 'HTTP status' }), { target: { value: '99' } })
+  fireEvent.change(screen.getByRole('spinbutton', { name: 'HTTP status' }), {
+    target: { value: '99' },
+  })
   await userEvent.click(screen.getByRole('button', { name: 'Search' }))
-  expect(screen.getByText('Choose a time range within the last seven days ending no later than now, a valid HTTP status, and a positive channel ID.')).toBeVisible()
+  expect(
+    screen.getByText(
+      'Choose a time range within the last seven days ending no later than now, a valid HTTP status, and a positive channel ID.'
+    )
+  ).toBeVisible()
   expect(get).toHaveBeenCalledTimes(calls)
 })
 
-it.each(['account', 'session', 'role', 'permission', 'logout'] as const)('masks old groups and aborts evidence when %s changes', async (change) => {
-  let evidenceSignal: AbortSignal | undefined
-  let resolveEvidence: ((value: ReturnType<typeof monitorPage>) => void) | undefined
-  const get = vi.spyOn(api, 'get').mockImplementation((url, config) => {
-    if (url === '/api/log/errors') return Promise.resolve(monitorPage([group]))
-    evidenceSignal = config?.signal as AbortSignal
-    return new Promise((resolve) => { resolveEvidence = resolve })
-  })
-  let observe = false
-  const staleCommits: string[] = []
-  renderMonitor(() => {
-    const content = document.body.textContent ?? ''
-    if (observe && content.includes('private-model')) staleCommits.push(content)
-  })
-  await userEvent.click(await screen.findByRole('button', { name: 'View evidence' }))
-  await waitFor(() => expect(evidenceSignal).toBeDefined())
-  get.mockImplementation(() => new Promise(() => {}))
-  observe = true
-  act(() => {
-    if (change === 'account') authenticate(2)
-    if (change === 'session') authenticate(1, 'session-two')
-    if (change === 'role') authenticate(1, 'session-one', ROLE.USER)
-    if (change === 'permission') authenticate(1, 'session-one', ROLE.ADMIN, false)
-    if (change === 'logout') useAuthStore.getState().auth.reset()
-  })
-  expect(evidenceSignal?.aborted).toBe(true)
-  expect(screen.queryByText('private-model')).not.toBeInTheDocument()
-  expect(screen.queryByRole('dialog', { name: 'Error evidence' })).not.toBeInTheDocument()
-  await act(async () => { resolveEvidence?.(monitorPage([sample])) })
-  expect(screen.queryByText(sample.request_id)).not.toBeInTheDocument()
-  expect(staleCommits).toEqual([])
-})
+it.each(['account', 'session', 'role', 'permission', 'logout'] as const)(
+  'masks old groups and aborts evidence when %s changes',
+  async (change) => {
+    let evidenceSignal: AbortSignal | undefined
+    let resolveEvidence:
+      | ((value: ReturnType<typeof monitorPage>) => void)
+      | undefined
+    const get = vi.spyOn(api, 'get').mockImplementation((url, config) => {
+      if (url === '/api/log/errors')
+        return Promise.resolve(monitorPage([group]))
+      evidenceSignal = config?.signal as AbortSignal
+      return new Promise((resolve) => {
+        resolveEvidence = resolve
+      })
+    })
+    let observe = false
+    const staleCommits: string[] = []
+    renderMonitor(() => {
+      const content = document.body.textContent ?? ''
+      if (observe && content.includes('private-model'))
+        staleCommits.push(content)
+    })
+    await userEvent.click(
+      await screen.findByRole('button', { name: 'View evidence' })
+    )
+    await waitFor(() => expect(evidenceSignal).toBeDefined())
+    get.mockImplementation(() => new Promise(() => {}))
+    observe = true
+    act(() => {
+      if (change === 'account') authenticate(2)
+      if (change === 'session') authenticate(1, 'session-two')
+      if (change === 'role') authenticate(1, 'session-one', ROLE.USER)
+      if (change === 'permission')
+        authenticate(1, 'session-one', ROLE.ADMIN, false)
+      if (change === 'logout') useAuthStore.getState().auth.reset()
+    })
+    expect(evidenceSignal?.aborted).toBe(true)
+    expect(screen.queryByText('private-model')).not.toBeInTheDocument()
+    expect(
+      screen.queryByRole('dialog', { name: 'Error evidence' })
+    ).not.toBeInTheDocument()
+    await act(async () => {
+      resolveEvidence?.(monitorPage([sample]))
+    })
+    expect(screen.queryByText(sample.request_id)).not.toBeInTheDocument()
+    expect(staleCommits).toEqual([])
+  }
+)
 
 it('aborts a pending group read and rejects a late result after permission revocation', async () => {
   let signal: AbortSignal | undefined
   let complete: ((value: ReturnType<typeof monitorPage>) => void) | undefined
   vi.spyOn(api, 'get').mockImplementation((_url, config) => {
     signal = config?.signal as AbortSignal
-    return new Promise((resolve) => { complete = resolve })
+    return new Promise((resolve) => {
+      complete = resolve
+    })
   })
   renderMonitor()
   await waitFor(() => expect(signal).toBeDefined())
   act(() => authenticate(1, 'session-one', ROLE.ADMIN, false))
   expect(signal?.aborted).toBe(true)
-  await act(async () => { complete?.(monitorPage([group])) })
+  await act(async () => {
+    complete?.(monitorPage([group]))
+  })
   expect(screen.queryByText('private-model')).not.toBeInTheDocument()
-  expect(screen.getByText('You do not have permission to view error monitoring')).toBeVisible()
+  expect(
+    screen.getByText('You do not have permission to view error monitoring')
+  ).toBeVisible()
 })
 
 it('loads safe evidence explicitly and opens real retained rows using exact error filters', async () => {
   const get = vi.spyOn(api, 'get').mockImplementation((url) => {
     if (url === '/api/log/errors') return Promise.resolve(monitorPage([group]))
-    if (url === `/api/log/errors/${group.fingerprint}`) return Promise.resolve(monitorPage([sample]))
-    return Promise.resolve({ data: { success: true, data: { items: [retainedLog, { ...retainedLog, id: 902 }], total: 21, page: 1, page_size: 20 } } })
+    if (url === `/api/log/errors/${group.fingerprint}`)
+      return Promise.resolve(monitorPage([sample]))
+    return Promise.resolve({
+      data: {
+        success: true,
+        data: {
+          items: [retainedLog, { ...retainedLog, id: 902 }],
+          total: 21,
+          page: 1,
+          page_size: 20,
+        },
+      },
+    })
   })
   renderMonitor()
   const user = userEvent.setup()
   await user.click(await screen.findByRole('button', { name: 'View evidence' }))
   const dialog = await screen.findByRole('dialog', { name: 'Error evidence' })
   await within(dialog).findByRole('button', { name: 'Find retained logs' })
-  expect(get.mock.calls.filter(([url]) => url.startsWith('/api/log?'))).toHaveLength(0)
-  await user.click(within(dialog).getByRole('button', { name: 'Find retained logs' }))
-  const matches = await within(dialog).findByRole('region', { name: 'Matching retained logs' })
+  expect(
+    get.mock.calls.filter(([url]) => url.startsWith('/api/log?'))
+  ).toHaveLength(0)
+  await user.click(
+    within(dialog).getByRole('button', { name: 'Find retained logs' })
+  )
+  const matches = await within(dialog).findByRole('region', {
+    name: 'Matching retained logs',
+  })
   await within(matches).findByRole('cell', { name: '901' })
   const logRead = get.mock.calls.find(([url]) => url.startsWith('/api/log?'))
   expect(logRead).toBeDefined()
-  const params = new URL(logRead![0], 'https://example.test').searchParams
-  expect(Object.fromEntries(params)).toEqual({ p: '1', page_size: '20', request_id: sample.request_id, channel: '38', type: '5', match_mode: 'exact' })
-  expect(logRead![1]?.signal).toBeInstanceOf(AbortSignal)
-  await user.click(within(matches).getAllByRole('button', { name: 'Details' })[0])
+  if (!logRead) {
+    throw new Error('Expected a retained-log request')
+  }
+  const params = new URL(logRead[0], 'https://example.test').searchParams
+  expect(Object.fromEntries(params)).toEqual({
+    p: '1',
+    page_size: '20',
+    request_id: sample.request_id,
+    channel: '38',
+    type: '5',
+    match_mode: 'exact',
+  })
+  expect(logRead[1]?.signal).toBeInstanceOf(AbortSignal)
+  await user.click(
+    within(matches).getAllByRole('button', { name: 'Details' })[0]
+  )
   const detail = await screen.findByRole('dialog', { name: /Log Details/ })
   expect(within(detail).getByText('Retained transport failure')).toBeVisible()
   expect(within(detail).getByText(sample.request_id)).toBeVisible()
   await user.keyboard('{Escape}')
-  await waitFor(() => expect(screen.queryByRole('dialog', { name: /Log Details/ })).not.toBeInTheDocument())
+  await waitFor(() =>
+    expect(
+      screen.queryByRole('dialog', { name: /Log Details/ })
+    ).not.toBeInTheDocument()
+  )
   await user.click(within(matches).getByRole('button', { name: 'Load more' }))
-  await waitFor(() => expect(get.mock.calls.some(([url]) => url.startsWith('/api/log?') && new URL(url, 'https://example.test').searchParams.get('p') === '2')).toBe(true))
+  await waitFor(() =>
+    expect(
+      get.mock.calls.some(
+        ([url]) =>
+          url.startsWith('/api/log?') &&
+          new URL(url, 'https://example.test').searchParams.get('p') === '2'
+      )
+    ).toBe(true)
+  )
 })
 
 it('offers evidence Retry and keeps an expired sample empty without fabricating logs', async () => {
   let sampleFailure = true
   vi.spyOn(api, 'get').mockImplementation((url) => {
     if (url === '/api/log/errors') return Promise.resolve(monitorPage([group]))
-    if (url === `/api/log/errors/${group.fingerprint}`) return sampleFailure ? Promise.resolve({ data: { success: false } }) : Promise.resolve(monitorPage([]))
+    if (url === `/api/log/errors/${group.fingerprint}`)
+      return sampleFailure
+        ? Promise.resolve({ data: { success: false } })
+        : Promise.resolve(monitorPage([]))
     throw new Error('Unexpected retained-log request')
   })
   renderMonitor()
-  await userEvent.click(await screen.findByRole('button', { name: 'View evidence' }))
+  await userEvent.click(
+    await screen.findByRole('button', { name: 'View evidence' })
+  )
   const dialog = await screen.findByRole('dialog', { name: 'Error evidence' })
   await within(dialog).findByText('Failed to load error evidence')
   sampleFailure = false
   await userEvent.click(within(dialog).getByRole('button', { name: 'Retry' }))
-  expect(await within(dialog).findByText('No retained evidence in this window')).toBeVisible()
-  expect(within(dialog).queryByRole('button', { name: 'Find retained logs' })).not.toBeInTheDocument()
+  expect(
+    await within(dialog).findByText('No retained evidence in this window')
+  ).toBeVisible()
+  expect(
+    within(dialog).queryByRole('button', { name: 'Find retained logs' })
+  ).not.toBeInTheDocument()
 })
 
 it('narrows channel-zero candidates and keeps later candidate pages reachable', async () => {
   const get = vi.spyOn(api, 'get').mockImplementation((url) => {
     if (url === '/api/log/errors') return Promise.resolve(monitorPage([group]))
-    if (url === `/api/log/errors/${group.fingerprint}`) return Promise.resolve(monitorPage([{ ...sample, channel_id: 0 }]))
+    if (url === `/api/log/errors/${group.fingerprint}`)
+      return Promise.resolve(monitorPage([{ ...sample, channel_id: 0 }]))
     const page = new URL(url, 'https://example.test').searchParams.get('p')
-    return Promise.resolve({ data: { success: true, data: { items: page === '1' ? [retainedLog] : [{ ...retainedLog, id: 903, channel: 0 }], total: 21, page: Number(page), page_size: 20 } } })
+    return Promise.resolve({
+      data: {
+        success: true,
+        data: {
+          items:
+            page === '1'
+              ? [retainedLog]
+              : [{ ...retainedLog, id: 903, channel: 0 }],
+          total: 21,
+          page: Number(page),
+          page_size: 20,
+        },
+      },
+    })
   })
   renderMonitor()
-  await userEvent.click(await screen.findByRole('button', { name: 'View evidence' }))
-  await userEvent.click(await screen.findByRole('button', { name: 'Find retained logs' }))
-  const matches = await screen.findByRole('region', { name: 'Matching retained logs' })
-  expect(await within(matches).findByText('No matching retained logs on this page')).toBeVisible()
-  expect(within(matches).queryByRole('cell', { name: '901' })).not.toBeInTheDocument()
+  await userEvent.click(
+    await screen.findByRole('button', { name: 'View evidence' })
+  )
+  await userEvent.click(
+    await screen.findByRole('button', { name: 'Find retained logs' })
+  )
+  const matches = await screen.findByRole('region', {
+    name: 'Matching retained logs',
+  })
+  expect(
+    await within(matches).findByText('No matching retained logs on this page')
+  ).toBeVisible()
+  expect(
+    within(matches).queryByRole('cell', { name: '901' })
+  ).not.toBeInTheDocument()
   const logRead = get.mock.calls.find(([url]) => url.startsWith('/api/log?'))
-  expect(new URL(logRead![0], 'https://example.test').searchParams.has('channel')).toBe(false)
-  await userEvent.click(within(matches).getByRole('button', { name: 'Load more' }))
-  expect(await within(matches).findByRole('cell', { name: '903' })).toBeVisible()
-  expect(within(matches).getByRole('button', { name: 'Load more' })).toBeDisabled()
+  if (!logRead) {
+    throw new Error('Expected a retained-log request')
+  }
+  expect(
+    new URL(logRead[0], 'https://example.test').searchParams.has('channel')
+  ).toBe(false)
+  await userEvent.click(
+    within(matches).getByRole('button', { name: 'Load more' })
+  )
+  expect(
+    await within(matches).findByRole('cell', { name: '903' })
+  ).toBeVisible()
+  expect(
+    within(matches).getByRole('button', { name: 'Load more' })
+  ).toBeDisabled()
 })
 
 it('does not query retained logs for synthetic monitor correlation', async () => {
-  const get = vi.spyOn(api, 'get').mockImplementation((url) => Promise.resolve(url === '/api/log/errors' ? monitorPage([group]) : monitorPage([{ ...sample, request_id: `mon-${'b'.repeat(32)}` }])))
+  const get = vi
+    .spyOn(api, 'get')
+    .mockImplementation((url) =>
+      Promise.resolve(
+        url === '/api/log/errors'
+          ? monitorPage([group])
+          : monitorPage([{ ...sample, request_id: `mon-${'b'.repeat(32)}` }])
+      )
+    )
   renderMonitor()
-  await userEvent.click(await screen.findByRole('button', { name: 'View evidence' }))
-  expect(await screen.findByText('No retained-log correlation is available')).toBeVisible()
-  expect(screen.queryByRole('button', { name: 'Find retained logs' })).not.toBeInTheDocument()
-  expect(get.mock.calls.filter(([url]) => url.startsWith('/api/log?'))).toHaveLength(0)
+  await userEvent.click(
+    await screen.findByRole('button', { name: 'View evidence' })
+  )
+  expect(
+    await screen.findByText('No retained-log correlation is available')
+  ).toBeVisible()
+  expect(
+    screen.queryByRole('button', { name: 'Find retained logs' })
+  ).not.toBeInTheDocument()
+  expect(
+    get.mock.calls.filter(([url]) => url.startsWith('/api/log?'))
+  ).toHaveLength(0)
 })
 
 it('keeps retained-log failure explicit and retries to an honest empty page', async () => {
   let retainedFailure = true
   vi.spyOn(api, 'get').mockImplementation((url) => {
     if (url === '/api/log/errors') return Promise.resolve(monitorPage([group]))
-    if (url === `/api/log/errors/${group.fingerprint}`) return Promise.resolve(monitorPage([sample]))
-    return Promise.resolve(retainedFailure
-      ? { data: { success: false } }
-      : { data: { success: true, data: { items: [], total: 0, page: 1, page_size: 20 } } })
+    if (url === `/api/log/errors/${group.fingerprint}`)
+      return Promise.resolve(monitorPage([sample]))
+    return Promise.resolve(
+      retainedFailure
+        ? { data: { success: false } }
+        : {
+            data: {
+              success: true,
+              data: { items: [], total: 0, page: 1, page_size: 20 },
+            },
+          }
+    )
   })
   renderMonitor()
-  await userEvent.click(await screen.findByRole('button', { name: 'View evidence' }))
-  await userEvent.click(await screen.findByRole('button', { name: 'Find retained logs' }))
-  const matches = await screen.findByRole('region', { name: 'Matching retained logs' })
-  expect(await within(matches).findByText('Failed to load retained logs')).toBeVisible()
-  expect(within(matches).queryByText('No matching retained logs on this page')).not.toBeInTheDocument()
+  await userEvent.click(
+    await screen.findByRole('button', { name: 'View evidence' })
+  )
+  await userEvent.click(
+    await screen.findByRole('button', { name: 'Find retained logs' })
+  )
+  const matches = await screen.findByRole('region', {
+    name: 'Matching retained logs',
+  })
+  expect(
+    await within(matches).findByText('Failed to load retained logs')
+  ).toBeVisible()
+  expect(
+    within(matches).queryByText('No matching retained logs on this page')
+  ).not.toBeInTheDocument()
   retainedFailure = false
   await userEvent.click(within(matches).getByRole('button', { name: 'Retry' }))
-  expect(await within(matches).findByText('No matching retained logs on this page')).toBeVisible()
-  expect(within(matches).getByRole('button', { name: 'Load more' })).toBeDisabled()
-  expect(within(matches).queryByRole('button', { name: 'Details' })).not.toBeInTheDocument()
+  expect(
+    await within(matches).findByText('No matching retained logs on this page')
+  ).toBeVisible()
+  expect(
+    within(matches).getByRole('button', { name: 'Load more' })
+  ).toBeDisabled()
+  expect(
+    within(matches).queryByRole('button', { name: 'Details' })
+  ).not.toBeInTheDocument()
 })
 
 it('aborts a pending retained-log lookup and masks its late rows when permission changes', async () => {
@@ -328,84 +596,144 @@ it('aborts a pending retained-log lookup and masks its late rows when permission
   let complete: ((value: { data: unknown }) => void) | undefined
   vi.spyOn(api, 'get').mockImplementation((url, config) => {
     if (url === '/api/log/errors') return Promise.resolve(monitorPage([group]))
-    if (url === `/api/log/errors/${group.fingerprint}`) return Promise.resolve(monitorPage([sample]))
+    if (url === `/api/log/errors/${group.fingerprint}`)
+      return Promise.resolve(monitorPage([sample]))
     retainedSignal = config?.signal as AbortSignal
-    return new Promise((resolve) => { complete = resolve })
+    return new Promise((resolve) => {
+      complete = resolve
+    })
   })
   renderMonitor()
-  await userEvent.click(await screen.findByRole('button', { name: 'View evidence' }))
-  await userEvent.click(await screen.findByRole('button', { name: 'Find retained logs' }))
-  const matches = await screen.findByRole('region', { name: 'Matching retained logs' })
+  await userEvent.click(
+    await screen.findByRole('button', { name: 'View evidence' })
+  )
+  await userEvent.click(
+    await screen.findByRole('button', { name: 'Find retained logs' })
+  )
+  const matches = await screen.findByRole('region', {
+    name: 'Matching retained logs',
+  })
   expect(within(matches).getByText('Loading...')).toBeVisible()
-  expect(within(matches).queryByText('No matching retained logs on this page')).not.toBeInTheDocument()
+  expect(
+    within(matches).queryByText('No matching retained logs on this page')
+  ).not.toBeInTheDocument()
   await waitFor(() => expect(retainedSignal).toBeDefined())
   act(() => authenticate(1, 'session-one', ROLE.ADMIN, false))
   expect(retainedSignal?.aborted).toBe(true)
-  await act(async () => { complete?.({ data: { success: true, data: { items: [retainedLog], total: 1, page: 1, page_size: 20 } } }) })
-  expect(screen.queryByRole('region', { name: 'Matching retained logs' })).not.toBeInTheDocument()
+  await act(async () => {
+    complete?.({
+      data: {
+        success: true,
+        data: { items: [retainedLog], total: 1, page: 1, page_size: 20 },
+      },
+    })
+  })
+  expect(
+    screen.queryByRole('region', { name: 'Matching retained logs' })
+  ).not.toBeInTheDocument()
   expect(screen.queryByText('retained-model')).not.toBeInTheDocument()
 })
 
 it('pages safe evidence in batches of twenty and aborts it when the dialog closes', async () => {
   let secondPageSignal: AbortSignal | undefined
-  const get = vi.spyOn(api, 'get').mockImplementation((url: string, config?: ApiRequestConfig) => {
-    if (url === '/api/log/errors') return Promise.resolve(monitorPage([group]))
-    const params: unknown = config?.params
-    if (
-      typeof params === 'object' &&
-      params !== null &&
-      'page' in params &&
-      params.page === 2
-    ) {
-      if (!(config?.signal instanceof AbortSignal)) {
-        throw new Error('Expected an abortable evidence pagination request')
+  const get = vi
+    .spyOn(api, 'get')
+    .mockImplementation((url: string, config?: ApiRequestConfig) => {
+      if (url === '/api/log/errors')
+        return Promise.resolve(monitorPage([group]))
+      const params: unknown = config?.params
+      if (
+        typeof params === 'object' &&
+        params !== null &&
+        'page' in params &&
+        params.page === 2
+      ) {
+        if (!(config?.signal instanceof AbortSignal)) {
+          throw new Error('Expected an abortable evidence pagination request')
+        }
+        secondPageSignal = config.signal
+        return new Promise(() => {})
       }
-      secondPageSignal = config.signal
-      return new Promise(() => {})
-    }
-    return Promise.resolve(monitorPage([sample], 21))
-  })
+      return Promise.resolve(monitorPage([sample], 21))
+    })
   renderMonitor()
   const user = userEvent.setup()
   await user.click(await screen.findByRole('button', { name: 'View evidence' }))
   const dialog = await screen.findByRole('dialog', { name: 'Error evidence' })
   await within(dialog).findByRole('button', { name: 'Find retained logs' })
-  await user.click(within(dialog).getByRole('button', { name: 'Go to next page' }))
-  await waitFor(() => expect(get).toHaveBeenLastCalledWith(`/api/log/errors/${group.fingerprint}`, expect.objectContaining({ params: { page: 2, page_size: 20 }, signal: expect.any(AbortSignal) })))
+  await user.click(
+    within(dialog).getByRole('button', { name: 'Go to next page' })
+  )
+  await waitFor(() =>
+    expect(get).toHaveBeenLastCalledWith(
+      `/api/log/errors/${group.fingerprint}`,
+      expect.objectContaining({
+        params: { page: 2, page_size: 20 },
+        signal: expect.any(AbortSignal),
+      })
+    )
+  )
   await user.keyboard('{Escape}')
-  await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Error evidence' })).not.toBeInTheDocument())
+  await waitFor(() =>
+    expect(
+      screen.queryByRole('dialog', { name: 'Error evidence' })
+    ).not.toBeInTheDocument()
+  )
   expect(secondPageSignal?.aborted).toBe(true)
 })
 
-it.each(['Today', '7 Days', 'This week'])('applies the monitor %s preset within the rolling window ending now', async (label) => {
-  const get = vi.spyOn(api, 'get').mockResolvedValue(monitorPage([]))
-  renderMonitor()
-  await screen.findByText('No request errors in this window')
-  const user = userEvent.setup()
-  const before = Math.floor(Date.now() / 1000)
-  await user.click(screen.getByRole('button', { name: 'Date Range' }))
-  expect(screen.queryByRole('button', { name: '30 Days' })).not.toBeInTheDocument()
-  expect(screen.queryByRole('button', { name: 'Current month' })).not.toBeInTheDocument()
-  await user.click(screen.getByRole('button', { name: label }))
-  await user.click(screen.getByRole('button', { name: 'Search' }))
-  await waitFor(() => expect(get).toHaveBeenLastCalledWith('/api/log/errors', expect.objectContaining({ params: expect.objectContaining({ start_timestamp: expect.any(Number), end_timestamp: expect.any(Number) }) })))
-  const config: ApiRequestConfig | undefined = get.mock.calls.at(-1)?.[1]
-  const params: unknown = config?.params
-  if (
-    typeof params !== 'object' ||
-    params === null ||
-    !('start_timestamp' in params) ||
-    typeof params.start_timestamp !== 'number' ||
-    !('end_timestamp' in params) ||
-    typeof params.end_timestamp !== 'number'
-  ) {
-    throw new Error('Expected numeric monitor preset time bounds')
+it.each(['Today', '7 Days', 'This week'])(
+  'applies the monitor %s preset within the rolling window ending now',
+  async (label) => {
+    const get = vi.spyOn(api, 'get').mockResolvedValue(monitorPage([]))
+    renderMonitor()
+    await screen.findByText('No request errors in this window')
+    const user = userEvent.setup()
+    const before = Math.floor(Date.now() / 1000)
+    await user.click(screen.getByRole('button', { name: 'Date Range' }))
+    expect(
+      screen.queryByRole('button', { name: '30 Days' })
+    ).not.toBeInTheDocument()
+    expect(
+      screen.queryByRole('button', { name: 'Current month' })
+    ).not.toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: label }))
+    await user.click(screen.getByRole('button', { name: 'Search' }))
+    await waitFor(() =>
+      expect(get).toHaveBeenLastCalledWith(
+        '/api/log/errors',
+        expect.objectContaining({
+          params: expect.objectContaining({
+            start_timestamp: expect.any(Number),
+            end_timestamp: expect.any(Number),
+          }),
+        })
+      )
+    )
+    const config: ApiRequestConfig | undefined = get.mock.calls.at(-1)?.[1]
+    const params: unknown = config?.params
+    if (
+      typeof params !== 'object' ||
+      params === null ||
+      !('start_timestamp' in params) ||
+      typeof params.start_timestamp !== 'number' ||
+      !('end_timestamp' in params) ||
+      typeof params.end_timestamp !== 'number'
+    ) {
+      throw new Error('Expected numeric monitor preset time bounds')
+    }
+    expect(params.end_timestamp).toBeGreaterThanOrEqual(before)
+    expect(params.end_timestamp).toBeLessThanOrEqual(
+      Math.floor(Date.now() / 1000)
+    )
+    expect(
+      params.end_timestamp - params.start_timestamp
+    ).toBeGreaterThanOrEqual(0)
+    expect(params.end_timestamp - params.start_timestamp).toBeLessThanOrEqual(
+      604800
+    )
   }
-  expect(params.end_timestamp).toBeGreaterThanOrEqual(before)
-  expect(params.end_timestamp).toBeLessThanOrEqual(Math.floor(Date.now() / 1000))
-  expect(params.end_timestamp - params.start_timestamp).toBeGreaterThanOrEqual(0)
-  expect(params.end_timestamp - params.start_timestamp).toBeLessThanOrEqual(604800)
-})
+)
 
 it('preserves the ordinary log picker thirty-day preset and end-of-day behavior', async () => {
   const onChange = vi.fn()
@@ -430,11 +758,19 @@ it('rejects manually entered future monitor bounds without silently clamping the
   const user = userEvent.setup()
   const calls = get.mock.calls.length
   await user.click(screen.getByRole('button', { name: 'Date Range' }))
-  fireEvent.change(screen.getByLabelText('Start Time'), { target: { value: '2999-12-01T00:00' } })
-  fireEvent.change(screen.getByLabelText('End Time'), { target: { value: '2999-12-02T00:00' } })
+  fireEvent.change(screen.getByLabelText('Start Time'), {
+    target: { value: '2999-12-01T00:00' },
+  })
+  fireEvent.change(screen.getByLabelText('End Time'), {
+    target: { value: '2999-12-02T00:00' },
+  })
   await user.click(screen.getByRole('button', { name: 'Confirm' }))
   await user.click(screen.getByRole('button', { name: 'Search' }))
-  expect(screen.getByText('Choose a time range within the last seven days ending no later than now, a valid HTTP status, and a positive channel ID.')).toBeVisible()
+  expect(
+    screen.getByText(
+      'Choose a time range within the last seven days ending no later than now, a valid HTTP status, and a positive channel ID.'
+    )
+  ).toBeVisible()
   expect(get).toHaveBeenCalledTimes(calls)
   await user.click(screen.getByRole('button', { name: /2999-12-01/ }))
   expect(screen.getByLabelText('End Time')).toHaveValue('2999-12-02T00:00')

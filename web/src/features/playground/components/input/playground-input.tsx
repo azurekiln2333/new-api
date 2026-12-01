@@ -127,7 +127,8 @@ export function PlaygroundInput({
       disabled ||
       !canSend ||
       (!message.text?.trim() && !message.files?.length)
-    ) return false
+    )
+      return false
     if (expiredDraft && !message.files?.length) return false
     try {
       const accepted = await onSubmit(message.text ?? '', message.files ?? [])
@@ -136,7 +137,9 @@ export function PlaygroundInput({
       setExpiredDraft(false)
       return true
     } catch (error) {
-      toast.error(t(error instanceof Error ? error.message : 'Operation failed'))
+      toast.error(
+        t(error instanceof Error ? error.message : 'Operation failed')
+      )
       return false
     }
   }
@@ -165,12 +168,15 @@ export function PlaygroundInput({
         validateFiles={validateDraftCapacity}
         onFilesChange={onFilesChange}
         beforeSubmit={(files) => {
-          if (disabled || !canSend || (expiredDraft && files.length === 0)) return false
+          if (disabled || !canSend || (expiredDraft && files.length === 0))
+            return false
           try {
             validateDraftSend(getSendHistory?.() ?? messages, files)
             return true
           } catch (error) {
-            toast.error(t(error instanceof Error ? error.message : 'Operation failed'))
+            toast.error(
+              t(error instanceof Error ? error.message : 'Operation failed')
+            )
             return false
           }
         }}
@@ -269,7 +275,9 @@ function AttachmentDraftNotice() {
   if (attachments.files.length === 0) return null
   return (
     <p className='text-muted-foreground px-4 pb-2 text-xs'>
-      {t('Attachments stay in this tab for 30 idle minutes. Reloading requires reselecting them.')}
+      {t(
+        'Attachments stay in this tab for 30 idle minutes. Reloading requires reselecting them.'
+      )}
     </p>
   )
 }
