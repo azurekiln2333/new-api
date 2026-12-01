@@ -261,6 +261,20 @@ func TestRequestErrorMonitorDatabaseMatrix(t *testing.T) {
 				assert.EqualValues(t, 2, emptyPage.Total)
 				assert.Empty(t, emptyPage.Items)
 
+				require.NoError(t, db.Model(&model.RequestErrorMonitorOccurrence{}).Where("category = ?", "unknown").Update("occurred_at", paginationNow-60).Error)
+				tiedFingerprints := []string{group.Fingerprint, unknown.Items[0].Fingerprint}
+				if tiedFingerprints[0] > tiedFingerprints[1] {
+					tiedFingerprints[0], tiedFingerprints[1] = tiedFingerprints[1], tiedFingerprints[0]
+				}
+				for i, fingerprint := range tiedFingerprints {
+					pageFilter.Page = i + 1
+					page, err := model.GetRequestErrorMonitorGroups(t.Context(), db, pageFilter)
+					require.NoError(t, err)
+					assert.EqualValues(t, 2, page.Total)
+					require.Len(t, page.Items, 1)
+					assert.Equal(t, fingerprint, page.Items[0].Fingerprint, "equal latest timestamps use fingerprint order across pages")
+				}
+
 				var beforeCancellation model.RequestErrorMonitorState
 				require.NoError(t, db.First(&beforeCancellation, 1).Error)
 				cancelled, cancel := context.WithCancel(t.Context())
@@ -268,8 +282,8 @@ func TestRequestErrorMonitorDatabaseMatrix(t *testing.T) {
 				dimensionsReached := false
 				const cancelDimensions = "request-monitor:cancel-dimensions"
 				require.NoError(t, db.Callback().Row().After("gorm:row").Register(cancelDimensions, func(tx *gorm.DB) {
-					// Cancel after the dimension cursor opens, with the count and
-					// group page already read. No sleeps or timing assumptions.
+					// Cancel after the aggregate dimension cursor opens, before
+					// completing any group page. No sleeps or timing assumptions.
 					if tx.Statement.Table == db.NamingStrategy.TableName("RequestErrorMonitorOccurrence") &&
 						len(tx.Statement.Selects) == 1 && strings.HasPrefix(tx.Statement.Selects[0], "fingerprint, channel_id, ") {
 						dimensionsReached = true

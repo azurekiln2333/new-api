@@ -515,60 +515,6 @@ func GetRequestErrorMonitorGroups(ctx context.Context, db *gorm.DB, filter Reque
 			return fmt.Errorf("request error monitor group lock: %w", err)
 		}
 		result.RequestErrorMonitorMetadata = requestErrorMonitorMetadata(state, now)
-		if err := requestErrorMonitorQuery(tx, filter).Distinct("fingerprint").Count(&result.Total).Error; err != nil {
-			return fmt.Errorf("request error monitor group count: %w", err)
-		}
-		var page []struct {
-			Fingerprint      string
-			Count            int64
-			FirstSeen        int64
-			LatestSeen       int64
-			RepresentativeID int64
-		}
-		// Aggregate only the key and numeric facts across retained matches.
-		// One representative row supplies each paged group's canonical labels.
-		if err := requestErrorMonitorQuery(tx, filter).
-			Select("fingerprint, COUNT(*) AS count, MIN(occurred_at) AS first_seen, MAX(occurred_at) AS latest_seen, MIN(id) AS representative_id").
-			Group("fingerprint").Order("latest_seen DESC").Order("fingerprint ASC").
-			Offset((filter.Page - 1) * filter.PageSize).Limit(filter.PageSize).Scan(&page).Error; err != nil {
-			return fmt.Errorf("request error monitor group page: %w", err)
-		}
-		if len(page) == 0 {
-			return nil
-		}
-		representativeIDs := make([]int64, len(page))
-		for i := range page {
-			representativeIDs[i] = page[i].RepresentativeID
-		}
-		var labels []RequestErrorMonitorOccurrence
-		if err := tx.Model(&RequestErrorMonitorOccurrence{}).
-			Select("id, fingerprint, category, status_code, code, protocol, phase").
-			Where("id IN ?", representativeIDs).Find(&labels).Error; err != nil {
-			return fmt.Errorf("request error monitor group labels: %w", err)
-		}
-		labelsByID := make(map[int64]RequestErrorMonitorOccurrence, len(labels))
-		for _, label := range labels {
-			labelsByID[label.ID] = label
-		}
-		result.Items = make([]RequestErrorMonitorGroup, len(page))
-		keys := make([]string, 0, len(result.Items))
-		byKey := make(map[string]*RequestErrorMonitorGroup, len(result.Items))
-		for i := range result.Items {
-			label, ok := labelsByID[page[i].RepresentativeID]
-			if !ok || label.Fingerprint != page[i].Fingerprint {
-				return fmt.Errorf("request error monitor group labels: %w", ErrRequestErrorMonitorState)
-			}
-			result.Items[i] = RequestErrorMonitorGroup{
-				Fingerprint: page[i].Fingerprint, Count: page[i].Count,
-				FirstSeen: page[i].FirstSeen, LatestSeen: page[i].LatestSeen,
-				Category: label.Category, StatusCode: label.StatusCode, Code: label.Code,
-				Protocol: label.Protocol, Phase: label.Phase,
-				ChannelIDs: []int{}, ModelNames: []string{},
-			}
-			group := &result.Items[i]
-			keys = append(keys, group.Fingerprint)
-			byKey[group.Fingerprint] = group
-		}
 		modelColumn := "model_name COLLATE BINARY"
 		switch common.MainDatabaseType() {
 		case common.DatabaseTypeMySQL:
@@ -576,12 +522,20 @@ func GetRequestErrorMonitorGroups(ctx context.Context, db *gorm.DB, filter Reque
 		case common.DatabaseTypePostgreSQL:
 			modelColumn = `model_name COLLATE "C"`
 		}
-		// Collapse repeated dimensions in SQL rather than reflecting every
-		// occurrence into a capacity-sized slice. MIN(id) preserves which
-		// first 20 dimensions are retained; binary grouping keeps exact models.
+		type groupSummary struct {
+			RequestErrorMonitorGroup
+			representativeID int64
+		}
+		groups := make([]*groupSummary, 0)
+		byKey := make(map[string]*groupSummary)
+		// One aggregate supplies totals, ordering facts and dimensions. The
+		// physical capacity bounds both tuples and group summaries at 50,000;
+		// each summary keeps only the first 20 distinct values per dimension.
+		// MIN(id) preserves their first-observed order and canonical label row;
+		// binary model grouping preserves exact identity on every dialect.
 		cursor, err := requestErrorMonitorQuery(tx, filter).
-			Select("fingerprint, channel_id, "+modelColumn+" AS model_name").
-			Where("fingerprint IN ?", keys).Group("fingerprint, channel_id, " + modelColumn).
+			Select("fingerprint, channel_id, "+modelColumn+" AS model_name, COUNT(*) AS count, MIN(occurred_at) AS first_seen, MAX(occurred_at) AS latest_seen, MIN(id) AS representative_id").
+			Group("fingerprint, channel_id, " + modelColumn).
 			Order("MIN(id) ASC").Limit(RequestErrorMonitorCapacity).Rows()
 		if err != nil {
 			return fmt.Errorf("request error monitor group dimensions open: %w", err)
@@ -593,10 +547,26 @@ func GetRequestErrorMonitorGroups(ctx context.Context, db *gorm.DB, filter Reque
 			}
 			var fingerprint, modelName string
 			var channelID int
-			if err := cursor.Scan(&fingerprint, &channelID, &modelName); err != nil {
+			var count, firstSeen, latestSeen, representativeID int64
+			if err := cursor.Scan(&fingerprint, &channelID, &modelName, &count, &firstSeen, &latestSeen, &representativeID); err != nil {
 				return fmt.Errorf("request error monitor group dimensions scan: %w", err)
 			}
-			group := byKey[fingerprint]
+			group, ok := byKey[fingerprint]
+			if !ok {
+				group = &groupSummary{
+					RequestErrorMonitorGroup: RequestErrorMonitorGroup{
+						Fingerprint: fingerprint, FirstSeen: firstSeen, LatestSeen: latestSeen,
+						ChannelIDs: []int{}, ModelNames: []string{},
+					},
+					representativeID: representativeID,
+				}
+				byKey[fingerprint] = group
+				groups = append(groups, group)
+			}
+			group.Count += count
+			group.FirstSeen = min(group.FirstSeen, firstSeen)
+			group.LatestSeen = max(group.LatestSeen, latestSeen)
+			group.representativeID = min(group.representativeID, representativeID)
 			if channelID > 0 && !slices.Contains(group.ChannelIDs, channelID) {
 				if len(group.ChannelIDs) < RequestErrorMonitorMaxDimensions {
 					group.ChannelIDs = append(group.ChannelIDs, channelID)
@@ -618,9 +588,49 @@ func GetRequestErrorMonitorGroups(ctx context.Context, db *gorm.DB, filter Reque
 		if err := cursor.Close(); err != nil {
 			return fmt.Errorf("request error monitor group dimensions close: %w", err)
 		}
-		for i := range result.Items {
-			slices.Sort(result.Items[i].ChannelIDs)
-			slices.Sort(result.Items[i].ModelNames)
+		result.Total = int64(len(groups))
+		slices.SortFunc(groups, func(a, b *groupSummary) int {
+			if a.LatestSeen > b.LatestSeen {
+				return -1
+			}
+			if a.LatestSeen < b.LatestSeen {
+				return 1
+			}
+			return strings.Compare(a.Fingerprint, b.Fingerprint)
+		})
+		if err := ctx.Err(); err != nil {
+			return fmt.Errorf("request error monitor group completion: %w", err)
+		}
+		offset := (filter.Page - 1) * filter.PageSize
+		if offset >= len(groups) {
+			return nil
+		}
+		page := groups[offset:min(offset+filter.PageSize, len(groups))]
+		representativeIDs := make([]int64, len(page))
+		for i := range page {
+			representativeIDs[i] = page[i].representativeID
+		}
+		var labels []RequestErrorMonitorOccurrence
+		if err := tx.Model(&RequestErrorMonitorOccurrence{}).
+			Select("id, fingerprint, category, status_code, code, protocol, phase").
+			Where("id IN ?", representativeIDs).Find(&labels).Error; err != nil {
+			return fmt.Errorf("request error monitor group labels: %w", err)
+		}
+		labelsByID := make(map[int64]RequestErrorMonitorOccurrence, len(labels))
+		for _, label := range labels {
+			labelsByID[label.ID] = label
+		}
+		result.Items = make([]RequestErrorMonitorGroup, len(page))
+		for i, group := range page {
+			label, ok := labelsByID[group.representativeID]
+			if !ok || label.Fingerprint != group.Fingerprint {
+				return fmt.Errorf("request error monitor group labels: %w", ErrRequestErrorMonitorState)
+			}
+			group.Category, group.StatusCode, group.Code = label.Category, label.StatusCode, label.Code
+			group.Protocol, group.Phase = label.Protocol, label.Phase
+			slices.Sort(group.ChannelIDs)
+			slices.Sort(group.ModelNames)
+			result.Items[i] = group.RequestErrorMonitorGroup
 		}
 		if err := ctx.Err(); err != nil {
 			return fmt.Errorf("request error monitor group completion: %w", err)

@@ -739,3 +739,39 @@ retain `/new-api` as entrypoint and include `/usage-statistics`. Native packaged
 help checks deliberately require exit 1 before environment/database initialization.
 No production import/activation/cleanup or external fence follows from packaging.
 All OS/architecture build, runtime packaging and publication gates remain hosted.
+
+### 2026-12-01 one-pass monitor aggregation after head 3822f1f
+
+Run `46620700170` tested head `3822f1fdf9313ffe1ec1910a19c9d86db43c41b5`
+through merge `25c949655ade1b4fc50e4f1d15390dbc0bcce9df`; both have tree
+`a32e396c8349ec13908a01cdbe12f327c68e7362`. Backend full checks and compiled
+operator help passed. Frontend full checks passed 4,099 tests across 292 files;
+route/formatter patches are empty. Locale run `46620700200` produced an empty
+patch with zero missing/extra keys in all seven languages.
+
+The only failed integration step is statistics. Error-monitor evidence identifies
+`request error monitor group page: context deadline exceeded` at the unchanged
+50,000-row SQLite race fixture, after writer joins and capacity/eviction checks.
+The shared five seconds begins before singleton lock/count, so this error locates
+the failure, not the duration of each query. Full non-race suites pass on all
+three primary engines; MySQL/PostgreSQL monitor race cases pass. Other statistics
+suites provide 180 required exact-once passes with no skips/failures; foundation
+and actual forwarded-auth manifests provide 49 and 57 respectively. Startup has
+35 invocations across seven topologies using actual release `custom-20261201-7a1013a`.
+
+Root reopened only `model/request_error_monitor.go` and its existing regression
+suite. The accepted correction replaces overlapping count/page/dimension queries
+with one filtered exact-model tuple aggregate, primitive cursor iteration and
+bounded fingerprint summaries. Counts/min/max/min-ID compose across tuples;
+first-observed capped dimensions retain minimum-ID order. Total and deterministic
+latest-time/fingerprint pagination precede a page-only representative-label read.
+The original singleton, five-second context, 50,000-row cap and full-capacity
+assertions remain. A compact equal-time page-order case extends the same suite.
+Independent source review accepted the exact two-file change. Root synchronized
+the existing logging spec and current report; no schema/index/timeout change,
+local executable validation, production operation or E: access occurred.
+
+The next exact-source full hosted run must establish the deadline result. Do not
+turn source review or earlier passing subsets into completion. All six children
+remain in progress; main release, eleven-asset/operator image verification, E:
+pull and Herdr handoff remain pending.

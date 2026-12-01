@@ -237,21 +237,26 @@ samples and per-group dimensions are at most 20. Only safe fixed categories/code
 server correlation and an exact saved-catalog model may be retained. Never retain
 raw errors, tokens, IPs, URLs, request/response bodies or user identity in this store.
 
-Group dimension reads collapse `(fingerprint, channel_id, model_name)` in SQL,
-with binary model spelling and `MIN(id)` ordering for first-observed selection.
-Stream the grouped rows instead of reflecting every retained occurrence into a
-capacity-sized slice. Preserve the five-second context through cursor iteration,
-scan, close and error handling; a partial cursor never produces successful data.
+One filtered SQL aggregate collapses `(fingerprint, channel_id, model_name)` with
+binary model spelling, count, earliest/latest timestamp and `MIN(id)`. Stream
+tuples ordered by `MIN(id)` and fold exact counts/timestamps into fingerprint
+summaries, retaining the first 20 distinct values per dimension. The physical
+50,000-row limit bounds tuples and summaries; never materialize raw occurrences.
+Derive the exact group total from these summaries, sort by latest timestamp
+descending then fingerprint ascending, and select the requested page. Empty or
+out-of-range pages still report the exact total. Avoid separate full-source
+count, page and dimension aggregation passes within the shared five-second limit.
+
 The canonical fingerprint already includes category, status, code, protocol and
-phase. Count distinct fingerprints and group the page by fingerprint with numeric
-aggregates and a representative `MIN(id)`. Fetch canonical labels only for those
-at-most-100 representative IDs in the same singleton transaction; verify each
-representative still matches its group. Do not aggregate repeated text labels
-across every occurrence. Preserve exact group totals, timestamps, deterministic
-page ordering and the full-capacity regression. A source optimization does not
-prove the fixed read deadline until the hosted race matrix passes. Internal
-phase-context errors preserve `%w` cancellation identity; the API still returns
-its fixed failure message without database/query details.
+phase. Fetch canonical labels for at most 100 minimum-ID representatives from
+the selected page in the same singleton transaction; verify each representative
+still matches its group. Do not aggregate repeated text labels across every
+occurrence. Preserve the context through cursor iteration, scan, close, sorting
+and label lookup; a partial read never produces successful data. Keep exact
+totals, timestamps, deterministic ordering and the full-capacity regression.
+A source optimization does not prove the fixed read deadline until the hosted
+race matrix passes. Internal phase-context errors preserve `%w` cancellation
+identity; the API still returns its fixed failure message without query details.
 
 Safe client projection follows provider provenance independently of retry/health
 classification. Provider-controlled policy-looking codes cannot exempt an error

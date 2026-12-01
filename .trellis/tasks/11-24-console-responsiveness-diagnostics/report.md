@@ -10,33 +10,42 @@ and retained-log verification, R36 URL/protocol runtime, R39 model identity and
 the requested multi-Key controls are present in the integrated source. New
 source corrections still require the final hosted gates; the task is not complete.
 
-Latest captured head `349157b7249df4ca61eb5b2669a3e8dd9ba88019` is exercised by
-run `46610556876` at tree-equivalent merge
-`c6a7f1baefe6284293ea38464f286070a4ee1602`. Backend vet/build/format succeeded,
-but five actual-forwarded Passkey begin cases failed on the optional empty body.
-Frontend build/typecheck/format/lint succeeded; three real ranking-click cases
-failed because a decorative question-mark icon polluted the drawer name.
-The narrow production corrections and preserved/extended acceptance assertions
-have independent source acceptance and await a new hosted run. Integration
-completed with three failed steps: database-contract and forwarded-auth failures are the same
-Passkey defect. The statistics artifact passes all fourteen other selectors,
-including new source interruption, physical multiplicity, process recovery and
-retained-list/export acceptance. The error-monitor full-capacity SQLite group
-read still exceeds its five-second deadline. Its subsequent source correction
-uses numeric grouping and a bounded representative-label lookup, with internal
-phase errors to identify any remaining timeout. Independent source review accepted
-it; the next hosted run remains pending. No deadline or capacity assertion is relaxed. Locale run `46610556653`
-succeeded with an empty patch and zero missing/extra keys in all seven languages;
-existing untranslated counts remain Japanese 8, Russian 9 and Chinese 7.
-These partial results do not authorize merge, release or E: migration.
+Head `3822f1fdf9313ffe1ec1910a19c9d86db43c41b5` was exercised by run
+`46620700170` at tree-equivalent merge
+`25c949655ade1b4fc50e4f1d15390dbc0bcce9df`. Backend formatting, root and
+independent-module vet/build/full tests passed. Frontend build, typecheck,
+formatting, both lints and all 4,099 tests in 292 files passed. Formatter and
+route patches are empty. Locale run `46620700200` has an empty patch and zero
+missing/extra keys in all seven languages; preexisting untranslated counts remain
+Japanese 8, Russian 9 and Chinese 7.
+
+Integration failed only the statistics step's unchanged 50,000-row SQLite monitor
+race case. Its error identifies the group-page phase after the distinct count,
+within the shared five-second deadline; individual phase durations are unknown.
+All 180 required branches in the other fourteen statistics suites passed exactly
+once without skips/failures. Foundation evidence has 49 required passes, actual
+forwarded authentication has 57, and startup records 35 invocations across seven
+topologies. Full non-race database suites and MySQL/PostgreSQL monitor race cases
+passed. The statistics aggregate manifest was not produced because the SQLite
+failure stopped that step. These results do not authorize merge or E: migration.
+
+The subsequent exact-two monitor correction has independent source acceptance:
+one filtered tuple aggregate supplies counts, timestamps and capped dimensions;
+bounded summaries provide totals and deterministic pages, followed by a page-only
+representative-label lookup of at most 100 rows. Existing capacity, deadline and assertions remain,
+with an additional equal-timestamp pagination regression. Its complete hosted
+validation is pending; source acceptance is not a performance result.
 
 The cleanup-guidance audit also found that the existing historical import utility
 was not packaged. The independently source-reviewed release correction adds
 `/usage-statistics` beside the server in images and four platform companion
 binaries to existing checksum/publication gates (eleven release assets).
-Argument-help checks stop before database initialization. This closes tool
-availability only; actual production import, activation, source/TTL fencing and
-cleanup are separate operator actions. Hosted artifact validation is pending.
+Argument-help checks stop before database initialization; the compiled CLI help
+gate passed in `46620700170`. Actual image/multi-OS packaging and publication remain
+pending. Production import, activation, source/TTL fencing and cleanup are separate
+operator actions and have not been performed.
+
+## Historical validation and capture records
 
 Head `0a4543592204d1e83244a63f3515b5cd23f9ad2c` is checked by
 `46603187473` through merge `4589fe194fb633eca373b5a817961492389e4d6a`;
