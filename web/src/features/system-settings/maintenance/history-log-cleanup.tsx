@@ -45,10 +45,7 @@ import {
   startLogCleanupTask,
   startUsageStatisticsVerification,
 } from '../api'
-import type {
-  LogCleanupTask,
-  UsageStatisticsVerificationTask,
-} from '../types'
+import type { LogCleanupTask, UsageStatisticsVerificationTask } from '../types'
 
 const HOURS_IN_DAY = 24
 
@@ -213,7 +210,7 @@ function RetainedLogVerification() {
   const result = observedTask?.result
   const observation = active
     ? observedTask?.state
-    : result ?? observedTask?.state
+    : (result ?? observedTask?.state)
   const showObservation =
     observation != null &&
     observation.observed_at > 0 &&
@@ -279,7 +276,9 @@ function RetainedLogVerification() {
         )
         break
       case 'clickhouse_cleanup_unsupported':
-        reason = t('This check does not support ClickHouse cleanup verification.')
+        reason = t(
+          'This check does not support ClickHouse cleanup verification.'
+        )
         break
       case 'query_failed':
         reason = t(
@@ -316,7 +315,9 @@ function RetainedLogVerification() {
           'Check whether numeric logs currently retained in this database have matching durable statistics. This check does not import, activate or delete data.'
         )}
       </p>
-      {currentTask.isPending && <LoadingState inline message={t('Loading...')} />}
+      {currentTask.isPending && (
+        <LoadingState inline message={t('Loading...')} />
+      )}
       {queryError && (
         <ErrorState
           className='min-h-0 py-3'

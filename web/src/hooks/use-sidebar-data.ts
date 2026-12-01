@@ -44,7 +44,9 @@ import { useTranslation } from 'react-i18next'
 
 import type { SidebarBadges, SidebarData } from '@/components/layout/types'
 import { useChatPresets } from '@/features/chat/hooks/use-chat-presets'
+import { hasPermission } from '@/lib/admin-permissions'
 import { ROLE } from '@/lib/roles'
+import { useAuthStore } from '@/stores/auth-store'
 
 /**
  * Root navigation groups for the application sidebar.
@@ -55,6 +57,13 @@ import { ROLE } from '@/lib/roles'
 export function useSidebarData(badges: SidebarBadges = {}): SidebarData {
   const { t } = useTranslation()
   const { chatPresets } = useChatPresets()
+  const user = useAuthStore((state) => state.auth.user)
+  const sid = useAuthStore((state) => state.auth.session?.sid)
+  const canReadErrors =
+    !!sid &&
+    !!user &&
+    user.role >= ROLE.ADMIN &&
+    hasPermission(user, 'log', 'read')
 
   return {
     navGroups: [
@@ -124,6 +133,16 @@ export function useSidebarData(badges: SidebarBadges = {}): SidebarData {
                 url: '/usage-logs/common',
                 icon: FileText,
               },
+              ...(canReadErrors
+                ? [
+                    {
+                      title: t('Error Monitor'),
+                      url: '/usage-logs/errors',
+                      icon: Activity,
+                      requiredRole: ROLE.ADMIN,
+                    },
+                  ]
+                : []),
               {
                 title: t('Audit Logs'),
                 url: '/usage-logs/audit',

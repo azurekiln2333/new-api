@@ -336,3 +336,70 @@ Wrong: aggregate retained logs or hourly projections to guess minute curves, the
 fill unknown historical periods as verified zero. Correct: aggregate durable
 ready event seconds once, normalize each selected bucket's actual duration and
 retain API coverage and the chart's unknown-value and readiness handling.
+
+## 10. Retained-log verification task
+
+### 1. Scope / Trigger
+
+The maintenance UI answers whether the numeric consume/refund rows observed in
+the current log database have matching durable evidence. This read-only check
+never imports, activates, deletes logs, changes TTL or authorizes SQL truncation.
+
+### 2. Signatures
+
+`POST /api/system/tasks/usage-statistics-verify` is root-session-only and no-store.
+Optional positive integer `target_timestamp` is exclusive; omission selects all
+retained numeric rows. Existing system-task current/detail APIs expose task type
+`usage_statistics_verify` and its progress/result.
+
+### 3. Contracts
+
+`VerifyRetainedUsageLogs(ctx, target, progress)` uses pages of at most 100 and the
+existing exact deletion-proof verifier. Result fields include `source_kind`,
+`observed_at`, nullable `target_timestamp`/`min_timestamp`/`max_timestamp`,
+`total`, `checked`, `verified`, `blocked`, `progress`, `scan_complete`,
+`snapshot_verified`, `source_changed`, `cleanup_supported`,
+`activation_installed`, `reason_code` and `full_history_coverage`.
+
+Do not conflate physical retained-row counts with usage totals or complete
+historical coverage. Start/end extent comparisons detect some source changes,
+but not all same-count/time-range mutations. The result describes an observed
+set, not a distributed freeze or reusable cleanup token. Application cleanup
+must still verify its exact rows; activation keeps its operator-held source,
+old-writer/buffer and TTL fence prerequisites.
+
+Retain the last completed task ID when current-task polling returns null. After
+an uncertain POST, discover an existing task; a null discovery is still
+unconfirmed and cannot silently initiate another verification.
+
+### 4. Validation & Error Matrix
+
+| Condition | Result |
+| --- | --- |
+| Missing historical lineage | `lineage_not_installed`; no imports or marker writes |
+| A retained row lacks exact durable proof | `row_proof_blocked`; no delete permission |
+| Observed extent changes | `source_changed`; explicit new verification required |
+| ClickHouse source | Metadata plus `clickhouse_cleanup_unsupported`; never verified cleanup |
+| Query/cancellation/progress-persistence error | Failure or unconfirmed result; never successful empty proof |
+| Repeated/malformed/non-positive cutoff | Invalid parameters before task enqueue |
+
+### 5. Good / Base / Bad Cases
+
+Good: all observed numeric rows have exact independent facts and the UI reports
+the snapshot time/range/counts. Base: no lineage explains why the check cannot
+confirm readiness. Bad: interpret a green result as permission to truncate the
+database or assert that unavailable historical logs were imported.
+
+### 6. Tests Required
+
+`TestRetainedUsageLogVerificationDatabaseMatrix` runs on real SQLite/MySQL/PostgreSQL;
+`TestRetainedUsageLogVerificationClickHouseMetadata` runs against actual ClickHouse.
+`TestSystemTaskUsageStatisticsVerificationProgressAndHistory` covers scheduling,
+progress/history and failure handling. The real-router session test covers root,
+admin/user/PAT denials and repeated task reuse. Existing maintenance UI tests
+cover completed-result retention, uncertain POST discovery, retry and no mutation.
+
+### 7. Wrong vs Correct
+
+Wrong: remove warnings by claiming every retained row is safe without checking it.
+Correct: show the exact observed proof and keep guarded cleanup authoritative.

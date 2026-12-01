@@ -923,7 +923,7 @@ func TestResponsesWebSocketCancelErrorDoesNotFinishActiveRequest(t *testing.T) {
 func TestResponsesWebSocketInitialUpstreamRejectionRefundsReservation(t *testing.T) {
 	for _, tc := range []struct {
 		name, upstream, wantCode, wantMessage string
-		status                               int
+		status                                int
 	}{
 		{name: "structured error", upstream: `{"type":"error","response_id":"rejected","status":400,"error":{"type":"invalid_request_error","code":"invalid_input","message":"Invalid input"}}`, status: http.StatusBadRequest, wantCode: "upstream_rejected", wantMessage: "The upstream provider rejected the request."},
 		// A frame without an error object is still reported as a request error.

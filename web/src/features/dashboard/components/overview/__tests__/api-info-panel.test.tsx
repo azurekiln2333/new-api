@@ -662,9 +662,9 @@ describe('ApiInfoPanel', () => {
       expect(within(card).getByText(monitoringLabel)).toBeVisible()
       expect(within(card).queryByText('Offline')).not.toBeInTheDocument()
       for (const label of ['CPU', 'Memory']) {
-        expect(within(card).getByRole('group', { name: label })).toHaveTextContent(
-          'Unknown'
-        )
+        expect(
+          within(card).getByRole('group', { name: label })
+        ).toHaveTextContent('Unknown')
       }
       expect(within(card).queryByText('0%')).not.toBeInTheDocument()
       if (storage !== null) {
@@ -684,7 +684,9 @@ describe('ApiInfoPanel', () => {
       expect(detail.queryByText('Offline')).not.toBeInTheDocument()
       expect(detail.queryByText('0%')).not.toBeInTheDocument()
       for (const label of ['CPU', 'Memory']) {
-        expect(detail.getByText(label).closest('div')).toHaveTextContent('Unknown')
+        expect(detail.getByText(label).closest('div')).toHaveTextContent(
+          'Unknown'
+        )
       }
       if (storage !== null) {
         expect(detail.getByText('40%')).toBeVisible()
@@ -742,7 +744,9 @@ describe('ApiInfoPanel', () => {
     expect(detail.queryByText('Online')).not.toBeInTheDocument()
     expect(detail.getByText('12%')).toBeVisible()
     expect(detail.getByText('56%')).toBeVisible()
-    expect(detail.getByText('Memory').closest('div')).toHaveTextContent('Unknown')
+    expect(detail.getByText('Memory').closest('div')).toHaveTextContent(
+      'Unknown'
+    )
     expect(detail.queryByText('0%')).not.toBeInTheDocument()
   })
 
@@ -812,8 +816,14 @@ describe('ApiInfoPanel', () => {
     })
     expect(detail.queryByText('12%')).not.toBeInTheDocument()
     expect(detail.queryByText('Online')).not.toBeInTheDocument()
+    await user.click(detail.getByRole('button', { name: 'Close' }))
+    await waitFor(() =>
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    )
     expect(
-      within(screen.getByRole('article', { name: 'CN2 GIA' })).getByText('Offline')
+      within(screen.getByRole('article', { name: 'CN2 GIA' })).getByText(
+        'Offline'
+      )
     ).toBeVisible()
   })
 })

@@ -3,7 +3,6 @@ package controller
 import (
 	"bufio"
 	"context"
-	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -568,9 +567,9 @@ func TestRealtimeUpstreamErrorProjection(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, websocket.TextMessage, kind)
 	var event struct {
-		Type    string           `json:"type"`
-		Status  int              `json:"status"`
-		EventID string           `json:"event_id"`
+		Type    string            `json:"type"`
+		Status  int               `json:"status"`
+		EventID string            `json:"event_id"`
 		Error   types.OpenAIError `json:"error"`
 	}
 	require.NoError(t, common.Unmarshal(body, &event))

@@ -44,3 +44,73 @@ and counts rather than broad regexes. In jsdom, the shared test setup supplies
 `HTMLElement.prototype.getAnimations = () => []` only if absent, so Base UI can
 inspect active animations without unhandled timer errors. Do not add another
 suite-local shim for the same missing API or replace a real implementation.
+
+## Temporary Playground attachments
+
+### 1. Scope / Trigger
+
+Applies to attachment input, stored conversations and every send/edit/regenerate
+path. Shared `PromptInput` remains the picker/drop/paste owner; feature code adds
+the Playground byte-store and payload contract.
+
+### 2. Signatures
+
+`POST /pg/chat/completions` retains existing config/messages. Text-only content
+stays a string. Mixed content carries text and either
+`{type:"image_url",image_url:{url:"data:<MIME>;base64,..."}}` or
+`{type:"file",file:{filename,file_data:"data:<MIME>;base64,..."}}`.
+There is no new upload endpoint or provider file-token API.
+
+### 3. Contracts
+
+Allowed MIME types are `image/png`, `image/jpeg`, `image/webp`, `image/gif`,
+`application/pdf` and `text/plain`. Count actual resent history occurrences:
+at most four parts, 2 MiB decoded per part and 4 MiB decoded total per request.
+The server independently validates inline content before relay initialization.
+Client MIME declarations do not prove valid media; server signatures/text/Base64
+validation remains authoritative.
+
+Attachment bytes live only in an account-scoped tab store, at most 16 MiB with a
+30-minute idle lifetime. Local storage holds descriptors only. Reload, expiry or
+owner replacement may leave descriptors whose bytes are unavailable; send, edit
+and regenerate must stop with reselect/remove recovery. Removing conversations
+releases references without dropping bytes still referenced by another message.
+
+Conversions/submissions capture account, conversation and draft identity. A late
+result must not insert into a replacement identity. Rejected async submissions
+preserve text/previews/attachments and restart draft availability; pending work
+disables conflicting mutation. Accepted submission clears only the unchanged
+submitted draft. Read the named input's value when comparing: disabled controls
+are omitted from `FormData`. Every object URL is released on removal/unmount.
+
+### 4. Validation & Error Matrix
+
+| Condition | Result |
+| --- | --- |
+| Unsupported MIME, malformed inline data or exceeded decoded budgets | Reject before dispatch; keep recoverable draft |
+| Missing/expired bytes in any resent historical message | Block request and offer reselect/remove |
+| Replaced account/conversation during conversion | Discard late result; preserve current draft |
+| Network/conversion/send rejects or returns false | Keep submitted draft and previews |
+| Successful send with later user edits | Preserve the later edits |
+| Reloaded descriptor | No Base64 in persistence and no silent text-only replay |
+
+### 5. Good / Base / Bad Cases
+
+Good: four small historical/current occurrences become exact inline parts and
+remain within both budgets. Base: text-only chat retains its original string DTO.
+Bad: count only new files, persist Base64, or silently omit missing attachments.
+
+### 6. Tests Required
+
+Existing payload-builder tests cover DTOs, full-history occurrences/bytes,
+descriptor-only serialization, owner boundaries, TTL and tab capacity. The
+focused attachment UI suite exercises real picker/drop/paste, previews, pending
+controls, failed-submit retention, reselect/remove and actual edit/regeneration.
+Run existing Playground and shared composer callers plus the server
+`TestPlaygroundAttachmentAdmission` suite on the same integrated source.
+
+### 7. Wrong vs Correct
+
+Wrong: clear a draft before awaiting submit or reconstruct missing bytes from a
+descriptor. Correct: commit clearing only after accepted submission and require
+explicit reselection when transient bytes are gone.

@@ -105,7 +105,9 @@ function ExportActions() {
       <Button onClick={() => actions.exportBatch('saved-batch')}>
         Batch export
       </Button>
-      <Button onClick={() => actions.exportIds([5, 61])}>Selected export</Button>
+      <Button onClick={() => actions.exportIds([5, 61])}>
+        Selected export
+      </Button>
       <Button
         onClick={() =>
           actions.exportFiltered({ keyword: 'release batch', status: '1' })
@@ -292,7 +294,9 @@ test.each(['invitation', 'redemption'] as const)(
   async (scope) => {
     const user = userEvent.setup()
     const copy = vi.spyOn(navigator.clipboard, 'writeText').mockResolvedValue()
-    const write = vi.spyOn(api, 'post').mockRejectedValue(new Error('No writes'))
+    const write = vi
+      .spyOn(api, 'post')
+      .mockRejectedValue(new Error('No writes'))
     const downloads = captureDownloads()
     const pending = pendingResponse<ReturnType<typeof exportResponse>>()
     const get = vi.spyOn(api, 'get').mockReturnValue(pending.promise)
@@ -324,7 +328,9 @@ test.each(['invitation', 'redemption'] as const)(
     ).toBeDisabled()
     const download = within(dialog).getByRole('button', { name: 'Download' })
     expect(download).toBeDisabled()
-    expect(within(dialog).getByRole('button', { name: 'Cancel' })).toBeDisabled()
+    expect(
+      within(dialog).getByRole('button', { name: 'Cancel' })
+    ).toBeDisabled()
     await user.click(download)
     expect(get).toHaveBeenCalledTimes(1)
     expect(get).toHaveBeenCalledWith(
@@ -357,7 +363,9 @@ test.each(['Copy', 'Download'] as const)(
     const user = userEvent.setup()
     const copy = vi.spyOn(navigator.clipboard, 'writeText').mockResolvedValue()
     const errorToast = vi.spyOn(toast, 'error')
-    const write = vi.spyOn(api, 'post').mockRejectedValue(new Error('No writes'))
+    const write = vi
+      .spyOn(api, 'post')
+      .mockRejectedValue(new Error('No writes'))
     const downloads = captureDownloads()
     const get = vi
       .spyOn(api, 'get')
@@ -367,7 +375,9 @@ test.each(['Copy', 'Download'] as const)(
           'application/json'
         )
       )
-      .mockResolvedValueOnce(exportResponse('selected-five\nselected-sixty-one\n'))
+      .mockResolvedValueOnce(
+        exportResponse('selected-five\nselected-sixty-one\n')
+      )
     renderExports()
     await user.click(screen.getByRole('button', { name: 'Selected export' }))
     const dialog = await screen.findByRole('dialog', { name: 'Export codes' })
@@ -426,12 +436,16 @@ test('history distinguishes pending and failed reads from an empty result and re
   expect(within(history).getByText('Loading...')).toBeInTheDocument()
   expect(within(history).queryByText('No create batches yet.')).toBeNull()
   await act(async () => {
-    pending.resolve({ data: { success: false, message: 'History unavailable' } })
+    pending.resolve({
+      data: { success: false, message: 'History unavailable' },
+    })
   })
   expect(await within(history).findByText('History unavailable')).toBeVisible()
   expect(within(history).queryByText('No create batches yet.')).toBeNull()
   await user.click(within(history).getByRole('button', { name: 'Retry' }))
-  expect(await within(history).findByText('No create batches yet.')).toBeVisible()
+  expect(
+    await within(history).findByText('No create batches yet.')
+  ).toBeVisible()
   expect(get).toHaveBeenCalledTimes(2)
   expect(get).toHaveBeenCalledWith('/api/redemption/batches?p=1&page_size=50', {
     signal: expect.any(AbortSignal),
@@ -481,13 +495,17 @@ test('history loads beyond fifty batches, retries the failed page and copies the
       data: { success: false, message: 'Older page unavailable' },
     })
   })
-  expect(await within(history).findByText('Older page unavailable')).toBeVisible()
+  expect(
+    await within(history).findByText('Older page unavailable')
+  ).toBeVisible()
   expect(within(history).getAllByRole('listitem')).toHaveLength(50)
   expect(within(history).queryByText('No create batches yet.')).toBeNull()
   await user.click(within(history).getByRole('button', { name: 'Retry' }))
   expect(await within(history).findByText('51 codes')).toBeVisible()
   expect(within(history).getAllByRole('listitem')).toHaveLength(51)
-  expect(within(history).queryByRole('button', { name: 'Load more' })).toBeNull()
+  expect(
+    within(history).queryByRole('button', { name: 'Load more' })
+  ).toBeNull()
   expect(get).toHaveBeenNthCalledWith(
     3,
     '/api/redemption/batches?p=2&page_size=50',
@@ -617,7 +635,9 @@ test('history ignores a late prior-account response while the replacement accoun
   await waitFor(() => expect(get).toHaveBeenCalledTimes(1))
   const previousSignal = get.mock.calls[0]?.[1]?.signal as AbortSignal
   await act(async () =>
-    useAuthStore.getState().auth.setUser({ id: 2, username: 'other', role: 100 })
+    useAuthStore
+      .getState()
+      .auth.setUser({ id: 2, username: 'other', role: 100 })
   )
   await waitFor(() => expect(get).toHaveBeenCalledTimes(2))
   expect(previousSignal.aborted).toBe(true)
@@ -657,7 +677,7 @@ test('closing history aborts its read and ignores a late successful transport', 
   const history = await screen.findByRole('dialog', { name: 'Create history' })
   const signal = get.mock.calls[0]?.[1]?.signal as AbortSignal
   expect(signal).toBeInstanceOf(AbortSignal)
-  await user.click(within(history).getByRole('button', { name: 'Close' }))
+  await user.click(within(history).getByText('Close', { selector: 'button' }))
   await waitFor(() => expect(signal.aborted).toBe(true))
   await act(async () => {
     pending.resolve({
@@ -686,7 +706,9 @@ test.each(['Copy', 'Download'] as const)(
     const signal = get.mock.calls[0]?.[1]?.signal as AbortSignal
     expect(signal).toBeInstanceOf(AbortSignal)
     await act(async () =>
-      useAuthStore.getState().auth.setUser({ id: 2, username: 'other', role: 100 })
+      useAuthStore
+        .getState()
+        .auth.setUser({ id: 2, username: 'other', role: 100 })
     )
     expect(screen.queryByRole('dialog', { name: 'Export codes' })).toBeNull()
     expect(signal.aborted).toBe(true)
@@ -698,4 +720,3 @@ test.each(['Copy', 'Download'] as const)(
     expect(screen.queryByText('previous-viewer-code')).not.toBeInTheDocument()
   }
 )
-

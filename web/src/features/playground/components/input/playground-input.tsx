@@ -16,30 +16,48 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { useState } from 'react'
+import type { FileUIPart } from 'ai'
+import { type ComponentProps, useState } from 'react'
 import { useTranslation } from 'react-i18next'
+import { toast } from 'sonner'
 
 import {
   PromptInput,
+  PromptInputAttachment,
+  PromptInputAttachments,
+  PromptInputHeader,
   PromptInputFooter,
   PromptInputTextarea,
+  usePromptInputAttachments,
   type PromptInputMessage,
 } from '@/components/ai-elements/prompt-input'
 import type { ModelGroupSelectorProps } from '@/components/model-group-selector'
+import { Button } from '@/components/ui/button'
 
-import { getSubmittableInputText } from '../../lib'
+import {
+  ATTACHMENT_ACCEPT,
+  ATTACHMENT_IDLE_MS,
+  ATTACHMENT_MAX_FILES,
+  ATTACHMENT_MAX_FILE_BYTES,
+  ATTACHMENT_MAX_SEND_BYTES,
+  useAttachmentDraft,
+  validateDraftCapacity,
+  validateDraftSend,
+} from '../../lib/input/playground-attachments'
 import type {
   ModelOption,
   GroupOption,
   ParameterEnabled,
   PlaygroundConfig,
+  Message,
 } from '../../types'
 import { PlaygroundInputControls } from './playground-input-controls'
 import { PlaygroundInputTools } from './playground-input-tools'
 
 interface PlaygroundInputProps {
   config: PlaygroundConfig
-  onSubmit: (text: string) => void
+  messages?: Message[]
+  onSubmit: (text: string, files?: FileUIPart[]) => Promise<boolean>
   onStop?: () => void
   disabled?: boolean
   isGenerating?: boolean
@@ -71,6 +89,7 @@ interface PlaygroundInputProps {
 
 export function PlaygroundInput({
   config,
+  messages = [],
   onSubmit,
   onStop,
   disabled,
@@ -96,16 +115,28 @@ export function PlaygroundInput({
 }: PlaygroundInputProps) {
   const { t } = useTranslation()
   const [text, setText] = useState('')
+  const [expiredDraft, setExpiredDraft] = useState(false)
+  const onFilesChange = useAttachmentDraft()
 
-  const handleSubmit = (message: PromptInputMessage) => {
-    const submittableText = getSubmittableInputText(
-      message,
-      disabled || !canSend
-    )
-
-    if (!submittableText) return
-    onSubmit(submittableText)
-    setText('')
+  const handleSubmit = async (
+    message: PromptInputMessage
+  ): Promise<boolean> => {
+    if (
+      disabled ||
+      !canSend ||
+      (!message.text?.trim() && !message.files?.length)
+    ) return false
+    if (expiredDraft && !message.files?.length) return false
+    try {
+      const accepted = await onSubmit(message.text ?? '', message.files ?? [])
+      if (!accepted) return false
+      setText((current) => (current === message.text ? '' : current))
+      setExpiredDraft(false)
+      return true
+    } catch (error) {
+      toast.error(t(error instanceof Error ? error.message : 'Operation failed'))
+      return false
+    }
   }
 
   return (
@@ -121,7 +152,54 @@ export function PlaygroundInput({
         className='relative'
         groupClassName='bg-background/95 dark:bg-background/80 border-border/70 shadow-[0_18px_60px_-32px_rgba(0,0,0,0.65)] ring-1 ring-foreground/5 rounded-xl overflow-hidden transition-all duration-200 focus-within:border-primary/45 focus-within:ring-primary/15 focus-within:shadow-[0_22px_70px_-34px_rgba(0,0,0,0.75)]'
         onSubmit={handleSubmit}
+        accept={ATTACHMENT_ACCEPT}
+        multiple
+        disabled={disabled}
+        attachmentsDisabled={!canSend}
+        maxFiles={ATTACHMENT_MAX_FILES}
+        maxFileSize={ATTACHMENT_MAX_FILE_BYTES}
+        maxTotalFileSize={ATTACHMENT_MAX_SEND_BYTES}
+        attachmentIdleMs={ATTACHMENT_IDLE_MS}
+        validateFiles={validateDraftCapacity}
+        onFilesChange={onFilesChange}
+        beforeSubmit={(files) => {
+          if (disabled || !canSend || (expiredDraft && files.length === 0)) return false
+          try {
+            validateDraftSend(messages, text, files)
+            return true
+          } catch (error) {
+            toast.error(t(error instanceof Error ? error.message : 'Operation failed'))
+            return false
+          }
+        }}
+        onError={(error) => {
+          if (error.code === 'expired') setExpiredDraft(true)
+          toast.error(t(error.message))
+        }}
       >
+        <PromptInputHeader>
+          <PromptInputAttachments>
+            {(attachment) => <PromptInputAttachment data={attachment} />}
+          </PromptInputAttachments>
+          <AttachmentDraftNotice />
+        </PromptInputHeader>
+        {expiredDraft && (
+          <div
+            role='alert'
+            className='flex flex-wrap items-center gap-2 px-4 py-2 text-sm'
+          >
+            {t('Draft attachments expired. Reselect them before sending.')}
+            <Button
+              variant='outline'
+              size='sm'
+              type='button'
+              disabled={disabled}
+              onClick={() => setExpiredDraft(false)}
+            >
+              {t('Remove expired attachments')}
+            </Button>
+          </div>
+        )}
         <PromptInputTextarea
           autoComplete='off'
           autoCorrect='off'
@@ -153,9 +231,9 @@ export function PlaygroundInput({
             onStop={onStop}
             text={text}
             tools={
-              <PlaygroundInputTools
+              <AttachmentInputTools
                 config={config}
-                disabled={disabled}
+                disabled={disabled || !canSend}
                 hasMessages={hasMessages}
                 onConfigChange={onConfigChange}
                 onClearMessages={onClearMessages}
@@ -167,5 +245,29 @@ export function PlaygroundInput({
         </PromptInputFooter>
       </PromptInput>
     </div>
+  )
+}
+
+function AttachmentInputTools(
+  props: ComponentProps<typeof PlaygroundInputTools>
+) {
+  const attachments = usePromptInputAttachments()
+  return (
+    <PlaygroundInputTools
+      {...props}
+      disabled={props.disabled || attachments.disabled}
+      onAttach={attachments.openFileDialog}
+    />
+  )
+}
+
+function AttachmentDraftNotice() {
+  const { t } = useTranslation()
+  const attachments = usePromptInputAttachments()
+  if (attachments.files.length === 0) return null
+  return (
+    <p className='text-muted-foreground px-4 pb-2 text-xs'>
+      {t('Attachments stay in this tab for 30 idle minutes. Reloading requires reselecting them.')}
+    </p>
   )
 }

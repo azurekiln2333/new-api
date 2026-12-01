@@ -30,7 +30,7 @@ import userEvent from '@testing-library/user-event'
 import { Profiler, useState, type ComponentProps } from 'react'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 
-import { api } from '@/lib/api'
+import { api, type ApiRequestConfig } from '@/lib/api'
 import { formatTimestampToDate } from '@/lib/format'
 import { ROLE } from '@/lib/roles'
 import { useAuthStore } from '@/stores/auth-store'
@@ -114,6 +114,20 @@ const runningVerificationTask: UsageStatisticsVerificationTask = {
     blocked: 2,
     progress: 25,
   },
+}
+
+function isVerificationTaskRequest(
+  url: string,
+  config?: ApiRequestConfig
+): boolean {
+  const params = config?.params
+  return (
+    url === '/api/system-task/current' &&
+    typeof params === 'object' &&
+    params !== null &&
+    'type' in params &&
+    params.type === 'usage_statistics_verify'
+  )
 }
 
 function renderHistory(onRender?: () => void) {
@@ -291,7 +305,9 @@ test('retained verification is explicit and never starts cleanup automatically',
       `${formatTimestampToDate(1806278400)} to ${formatTimestampToDate(1806364800)}`
     )
   ).toBeVisible()
-  expect(within(verification).getByText('All retained numeric logs')).toBeVisible()
+  expect(
+    within(verification).getByText('All retained numeric logs')
+  ).toBeVisible()
   expect(
     within(verification).getByText('Verified logs').nextElementSibling
   ).toHaveTextContent('40')
@@ -319,10 +335,7 @@ test('a real task observer resumes the exact pending task, defers success and st
   })
   let detailReads = 0
   vi.mocked(api.get).mockImplementation(async (url, config) => {
-    if (
-      url === '/api/system-task/current' &&
-      config?.params?.type === 'usage_statistics_verify'
-    ) {
+    if (isVerificationTaskRequest(url, config)) {
       return { data: { success: true, data: runningVerificationTask } }
     }
     if (url === '/api/system-task/verify_11') {
@@ -342,7 +355,9 @@ test('a real task observer resumes the exact pending task, defers success and st
   expect(
     screen.getByRole('button', { name: 'Check retained logs' })
   ).toBeDisabled()
-  expect(screen.queryByText('Captured log set verified')).not.toBeInTheDocument()
+  expect(
+    screen.queryByText('Captured log set verified')
+  ).not.toBeInTheDocument()
   expect(api.post).not.toHaveBeenCalled()
   await act(async () => {
     finishPoll({ data: { success: true, data: runningVerificationTask } })
@@ -438,7 +453,11 @@ test.each([
     task: {
       ...verificationTask,
       status: 'failed' as const,
-      result: { ...verificationResult, snapshot_verified: false, reason_code: 'query_failed' },
+      result: {
+        ...verificationResult,
+        snapshot_verified: false,
+        reason_code: 'query_failed',
+      },
     },
     reason: 'The check could not read the required evidence. Run a new check.',
   },
@@ -447,7 +466,11 @@ test.each([
     task: {
       ...verificationTask,
       status: 'failed' as const,
-      result: { ...verificationResult, snapshot_verified: false, reason_code: 'cancelled' },
+      result: {
+        ...verificationResult,
+        snapshot_verified: false,
+        reason_code: 'cancelled',
+      },
     },
     reason: 'Verification was cancelled before it could be confirmed.',
   },
@@ -456,7 +479,11 @@ test.each([
     task: {
       ...verificationTask,
       status: 'failed' as const,
-      result: { ...verificationResult, snapshot_verified: false, reason_code: 'invalid_target_timestamp' },
+      result: {
+        ...verificationResult,
+        snapshot_verified: false,
+        reason_code: 'invalid_target_timestamp',
+      },
     },
     reason: 'The verification cutoff is invalid. Start a new check.',
   },
@@ -465,7 +492,11 @@ test.each([
     task: {
       ...verificationTask,
       status: 'failed' as const,
-      result: { ...verificationResult, snapshot_verified: false, reason_code: 'state_update_failed' },
+      result: {
+        ...verificationResult,
+        snapshot_verified: false,
+        reason_code: 'state_update_failed',
+      },
     },
     reason: 'Verification progress could not be saved. Run a new check.',
   },
@@ -475,7 +506,8 @@ test.each([
       ...verificationTask,
       result: { ...verificationResult, reason_code: 'future_private_value' },
     },
-    reason: 'Verification was not completed or could not be confirmed. Run a new check.',
+    reason:
+      'Verification was not completed or could not be confirmed. Run a new check.',
   },
 ])(
   '$label is never shown as verified and never starts cleanup',
@@ -484,8 +516,7 @@ test.each([
       data: {
         success: true,
         data:
-          (url === '/api/system-task/current' &&
-            config?.params?.type === 'usage_statistics_verify') ||
+          isVerificationTaskRequest(url, config) ||
           url === '/api/system-task/verify_11'
             ? task
             : null,
@@ -500,7 +531,9 @@ test.each([
     await waitFor(() =>
       expect(screen.queryByText('Loading...')).not.toBeInTheDocument()
     )
-    expect(screen.queryByText('Captured log set verified')).not.toBeInTheDocument()
+    expect(
+      screen.queryByText('Captured log set verified')
+    ).not.toBeInTheDocument()
     expect(screen.queryByText('future_private_value')).not.toBeInTheDocument()
     if (reason) expect(await screen.findByText(reason)).toBeVisible()
     expect(api.post).not.toHaveBeenCalled()
@@ -512,10 +545,7 @@ test('a failed task read hides cached success and Retry only rereads the exact t
   const user = userEvent.setup()
   let fail = false
   vi.mocked(api.get).mockImplementation(async (url, config) => {
-    if (
-      url === '/api/system-task/current' &&
-      config?.params?.type === 'usage_statistics_verify'
-    ) {
+    if (isVerificationTaskRequest(url, config)) {
       return { data: { success: true, data: verificationTask } }
     }
     if (url === '/api/system-task/verify_11') {
@@ -543,8 +573,12 @@ test('a failed task read hides cached success and Retry only rereads the exact t
       exact: true,
     })
   })
-  expect(await screen.findByText('Failed to load verification task')).toBeVisible()
-  expect(screen.queryByText('Captured log set verified')).not.toBeInTheDocument()
+  expect(
+    await screen.findByText('Failed to load verification task')
+  ).toBeVisible()
+  expect(
+    screen.queryByText('Captured log set verified')
+  ).not.toBeInTheDocument()
   fail = false
   await user.click(screen.getByRole('button', { name: 'Retry' }))
   expect(await screen.findByText('Captured log set verified')).toBeVisible()
@@ -556,10 +590,7 @@ test('a completed verification keeps its exact task after current discovery retu
   let current: UsageStatisticsVerificationTask | null = runningVerificationTask
   let completed = verificationTask
   vi.mocked(api.get).mockImplementation(async (url, config) => {
-    if (
-      url === '/api/system-task/current' &&
-      config?.params?.type === 'usage_statistics_verify'
-    ) {
+    if (isVerificationTaskRequest(url, config)) {
       return { data: { success: true, data: current } }
     }
     return {
@@ -613,7 +644,9 @@ test('a completed verification keeps its exact task after current discovery retu
       'The retained log set changed during the check. Run a new check.'
     )
   ).toBeVisible()
-  expect(screen.queryByText('Captured log set verified')).not.toBeInTheDocument()
+  expect(
+    screen.queryByText('Captured log set verified')
+  ).not.toBeInTheDocument()
   expect(api.post).not.toHaveBeenCalled()
   expect(api.delete).not.toHaveBeenCalled()
 })
@@ -629,10 +662,7 @@ test('a cached successful result is withheld while the mounted task read is defe
     finishRead = resolve
   })
   vi.mocked(api.get).mockImplementation(async (url, config) => {
-    if (
-      url === '/api/system-task/current' &&
-      config?.params?.type === 'usage_statistics_verify'
-    ) {
+    if (isVerificationTaskRequest(url, config)) {
       return { data: { success: true, data: verificationTask } }
     }
     if (url === '/api/system-task/verify_11') {
@@ -658,7 +688,9 @@ test('a cached successful result is withheld while the mounted task read is defe
   })
   await waitFor(() => expect(reads).toBe(2))
   await waitFor(() =>
-    expect(screen.queryByText('Captured log set verified')).not.toBeInTheDocument()
+    expect(
+      screen.queryByText('Captured log set verified')
+    ).not.toBeInTheDocument()
   )
   expect(screen.getByText('Loading...')).toBeVisible()
   await act(async () => {
@@ -683,7 +715,9 @@ test('a cached successful result is withheld while the mounted task read is defe
       'The retained log set changed during the check. Run a new check.'
     )
   ).toBeVisible()
-  expect(screen.queryByText('Captured log set verified')).not.toBeInTheDocument()
+  expect(
+    screen.queryByText('Captured log set verified')
+  ).not.toBeInTheDocument()
   expect(api.post).not.toHaveBeenCalled()
   expect(api.delete).not.toHaveBeenCalled()
 })
@@ -697,8 +731,7 @@ test('an uncertain start can retry task discovery without repeating the start or
       success: true,
       data:
         discovered &&
-        ((url === '/api/system-task/current' &&
-          config?.params?.type === 'usage_statistics_verify') ||
+        (isVerificationTaskRequest(url, config) ||
           url === '/api/system-task/verify_11')
           ? verificationTask
           : null,
@@ -730,11 +763,11 @@ test('an uncertain start stays unconfirmed when discovery finds no active task',
   await user.click(screen.getByRole('button', { name: 'Retry' }))
   await waitFor(() =>
     expect(
-      vi.mocked(api.get).mock.calls.filter(
-        ([url, config]) =>
-          url === '/api/system-task/current' &&
-          config?.params?.type === 'usage_statistics_verify'
-      )
+      vi
+        .mocked(api.get)
+        .mock.calls.filter(([url, config]) =>
+          isVerificationTaskRequest(url, config)
+        )
     ).toHaveLength(2)
   )
   expect(screen.getByText('Failed to start verification')).toBeVisible()
@@ -742,7 +775,9 @@ test('an uncertain start stays unconfirmed when discovery finds no active task',
     'Retained log verification not confirmed'
   )
   expect(check).toBeDisabled()
-  expect(screen.queryByText('Captured log set verified')).not.toBeInTheDocument()
+  expect(
+    screen.queryByText('Captured log set verified')
+  ).not.toBeInTheDocument()
   expect(api.post).toHaveBeenCalledTimes(1)
   expect(api.delete).not.toHaveBeenCalled()
 })
@@ -766,8 +801,7 @@ test.each([
       data: {
         success: true,
         data:
-          (url === '/api/system-task/current' &&
-            config?.params?.type === 'usage_statistics_verify') ||
+          isVerificationTaskRequest(url, config) ||
           url === '/api/system-task/verify_11'
             ? { ...verificationTask, state: result, result }
             : null,
@@ -803,10 +837,7 @@ test.each(['unmount', 'demotion', 'account switch'] as const)(
     })
     let pollSignal: AbortSignal | undefined
     vi.mocked(api.get).mockImplementation(async (url, config) => {
-      if (
-        url === '/api/system-task/current' &&
-        config?.params?.type === 'usage_statistics_verify'
-      ) {
+      if (isVerificationTaskRequest(url, config)) {
         const data =
           useAuthStore.getState().auth.user?.id === rootUser.id
             ? runningVerificationTask
@@ -837,12 +868,16 @@ test.each(['unmount', 'demotion', 'account switch'] as const)(
       }
     })
     expect(pollSignal?.aborted).toBe(true)
-    expect(screen.queryByText('Verification in progress')).not.toBeInTheDocument()
+    expect(
+      screen.queryByText('Verification in progress')
+    ).not.toBeInTheDocument()
     await act(async () => {
       finishPoll({ data: { success: true, data: verificationTask } })
       await pendingPoll
     })
-    expect(screen.queryByText('Captured log set verified')).not.toBeInTheDocument()
+    expect(
+      screen.queryByText('Captured log set verified')
+    ).not.toBeInTheDocument()
     for (const text of commits) {
       expect(text).not.toContain('Captured log set verified')
       expect(text).not.toContain('Verification in progress')

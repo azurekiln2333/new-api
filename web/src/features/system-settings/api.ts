@@ -115,17 +115,15 @@ export async function startUsageStatisticsVerification(
   targetTimestamp?: number,
   signal?: AbortSignal
 ) {
-  const res = await api.post<SystemTaskResponse<UsageStatisticsVerificationTask>>(
-    '/api/system/tasks/usage-statistics-verify',
-    null,
-    {
-      params:
-        targetTimestamp === undefined
-          ? undefined
-          : { target_timestamp: targetTimestamp },
-      signal,
-    }
-  )
+  const res = await api.post<
+    SystemTaskResponse<UsageStatisticsVerificationTask>
+  >('/api/system/tasks/usage-statistics-verify', null, {
+    params:
+      targetTimestamp === undefined
+        ? undefined
+        : { target_timestamp: targetTimestamp },
+    signal,
+  })
   return res.data
 }
 

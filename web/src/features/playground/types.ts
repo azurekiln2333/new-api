@@ -23,9 +23,18 @@ export type MessageStatus = 'loading' | 'streaming' | 'complete' | 'error'
 
 export type PlaygroundMessageLayoutMode = 'alternating' | 'left'
 
+/** Persisted metadata only; attachment bytes live in the current tab. */
+export interface PlaygroundAttachment {
+  id: string
+  filename: string
+  mediaType: string
+  size: number
+}
+
 export interface MessageVersion {
   id: string
   content: string
+  attachments?: PlaygroundAttachment[]
 }
 
 export interface Message {
@@ -58,10 +67,14 @@ export interface ChatCompletionMessage {
 }
 
 export interface ContentPart {
-  type: 'text' | 'image_url'
+  type: 'text' | 'image_url' | 'file'
   text?: string
   image_url?: {
     url: string
+  }
+  file?: {
+    filename: string
+    file_data: string
   }
 }
 

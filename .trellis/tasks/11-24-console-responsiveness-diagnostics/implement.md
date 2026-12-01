@@ -342,3 +342,174 @@ claimed. Root owns independent review, integration, hosted validation and releas
 - No production activation/import/log cleanup/TTL/settings operations. All checks,
   formatting, builds and probes remain GitHub Actions only. Root retains final
   commit, exact-head merge and GHCR/release verification ownership.
+
+## 2026-12-01 retained-log readiness and Key action follow-up
+
+User requested the four Key editing actions in a three-dot menu, card-style power
+icons, and a gray background for disabled rows. Existing mapping/model/remark/
+user-binding behavior and stable allocation guards remain the contract. The gap
+lives in the Key row action component and its table row styling. No backend or
+credential changes are needed for this presentation slice.
+
+All eight existing w5D Pi panes are assigned bounded work in the exclusive
+D:/My2KProjects/new-api-channel-integration-20261128 tree. Root owns Git,
+coordination/spec updates, hosted validation and release. Workers do not run local
+checks, touch locales, spawn children, or operate production. Concurrent edits
+must be preserved. Old queue DONE labels and source freezes are not release proof.
+
+| Pi | Boundary | Deliverable |
+| --- | --- | --- |
+| p5 | WRITE dialogs/multi-key-table-row-actions.tsx and dialogs/multi-key-manage-dialog.tsx only, under web/src/features/channels/components | Shared menu/power styling and disabled-row background |
+| pJ | WRITE existing components/__tests__/multi-key-manage-dialog.test.tsx, multi-key-key-scope.test.tsx and multi-key-layout.test.tsx only | Menu-based interaction and stable identity/permission regressions |
+| p2 | READ ONLY statistics CLI/backfill/activation/cleanup proof | Exact current retained-set completion criteria and smallest nonmutating status contract |
+| p4 | READ ONLY durable statistics readers/writers | Remaining log dependencies and scope of deletion guarantee |
+| p6 | READ ONLY existing cleanup/settings UI and task APIs | Concrete migration-status UI placement and missing backend contract |
+| pH | READ ONLY parent R1-R20 and associated child tasks | Requirement-to-source/test evidence; unresolved vs stale bookkeeping |
+| pK | READ ONLY parent R21 onward and associated child tasks | Requirement-to-source/test evidence; unresolved vs stale bookkeeping |
+| pM | READ ONLY previous Key UI requirements, then frozen p5/pJ slice | Independent acceptance and exact actionable gaps |
+
+The current-runtime database has not been inspected. No production import,
+activation, log deletion, SQL truncation, TTL or settings mutation is authorized.
+Retained-set verification, historical completeness, application guarded cleanup
+and direct database deletion must remain distinct. A readiness/status feature
+requires the concrete proof contract from p2/p6 before backend/UI ownership is
+expanded. New requests and confirmed old gaps remain open until their own hosted
+evidence is recorded; neither parent nor statistics task is complete.
+
+2026-12-01 ownership correction: p5 experienced terminal upstream ECONNRESET
+failure after all three retries in its old and fresh conversations, with no
+source edits saved. Its write ownership is stopped. pJ now owns both announced
+production files plus its three existing test files. Independent review remains
+pM; root will not send repeated prompts into the failed p5 session.
+
+2026-12-01 independent pM audit found a narrow existing channel-editor gap:
+its site-model catalog query uses a static key and consumes data only, rendering
+pending/error as an empty candidate list despite the model-selection contract.
+pM owns the bounded drawer/existing regression correction after announcing exact
+paths (at most four existing paths, no auth redesign or locale changes). Preserve
+the separate request-site and upstream-channel catalog sources and drafts. pM
+can still review pJ Key changes; its own correction needs a different reviewer.
+
+### 2026-12-01 confirmed gaps, recovery and current ownership
+
+The baseline is fork/main 7a1013a9fff1ca15606cf7eae5f42e70c36b6dce;
+PRs 1 through 18 are merged. Their release evidence does not validate the new
+uncommitted follow-up. Old frozen/CLAIMED/PR16-unmerged notes above are historical.
+The current integration branch is fix/key-actions-retained-status-20261201.
+
+The user explicitly requested reassignment after network errors. Five Pi panes
+(p2, pH, p4, pK, p6) returned terminal Cloudflare 502/socket errors and were
+reopened on 2026-12-01; gpt-6.1-sol was verified before restoring the same owned
+paths. pJ was reopened at 98 assistant turns before its correction. p5 and pM
+continue their saved work; no duplicate writer was assigned. Network failure is
+not a test result or the 100-turn limit. New sessions must preserve partial edits.
+
+Current bounded owners in the exclusive integration tree:
+
+- pJ: Key menu/power/disabled-row exact5, now source frozen. Independent review
+  accepted the final local hover and expanded-menu background correction; all
+  executable and rendered verification is pending hosted checks.
+- pM: channel catalog identity/cancellation/error handling and fresh detail on
+  drawer reopen; exact4 drawer, channels/api.ts, model-redirect-panel.tsx and
+  existing channel-configuration suite. Optional signals for getChannel and
+  getAllModels are authorized compatible dependencies.
+- pH: R3 full-batch Copy/history pagination and R14 subscription-purchase spend
+  column; exact8 existing code-export/user components/API/types/tests. No billing
+  write or server sort contract changes.
+- p4: R8 separate heartbeat and monitoring status; exact3 API overview card,
+  panel and existing panel test. Existing observed_at/stale projection suffices.
+- pK: process-local console operations cannot fall back onto another node after
+  master dial failure; middleware/console_forward.go and trusted_proxies_test.go.
+- p5: R27 temporary disk-cache capacity reservation and finite orphan expiry;
+  common body/cache/config, service file cache, relaykit cached-file ownership
+  callback and focused existing tests. Keep active files and replay lifetime.
+- p2: retained-log verification backend exact7; p6: maintenance UI exact4. The
+  explicit system task reads evidence only; it never imports, activates or deletes
+  user data. See the durable-statistics task addendum for the DTO and safety scope.
+- Native implement agent safe_upstream_errors: R34 safe outbound projection at
+  actual host HTTP/SSE/WS/plugin sinks and safe stored error detail. Internal
+  errors remain authoritative for retry/health/accounting; generic DTO conversion
+  and masking must not silently change those consumers.
+
+Confirmed outstanding requirements beyond these slices: R27 attachments still
+need actual submit/payload/transient-store integration; R29 grouped operational
+error monitoring is absent. Existing research provides evidence, not an
+implementation or accepted runtime. Root will assign these after precise path
+and DTO coordination. Neither parent nor child tasks are complete. Migration
+to E:/MyNewProjects/My2KProjects/new-api remains last, after GitHub integration and
+full hosted evidence; no production import/activation/cleanup is authorized.
+
+### 2026-12-01 final integration continuation
+
+Terminal Pi retries later ended in actual upstream 524/503
+`system_cpu_overloaded`; root stopped their write ownership and preserved saved
+files. This was not a source/test failure. Native bounded takeovers are recorded
+in `D:/AppData/Local/Temp/new-api-pi-overload-ownership-20261201.md`. No stopped
+pane may resume writes without a new exact assignment. The 100-assistant-turn
+rollover requirement still applies; do not reopen healthy sessions repeatedly.
+
+PR19 on `fix/key-actions-retained-status-20261201` last pushed
+`8d8949c3eb54699c7cbb0274f0cbf7a95925148a`. CI46574113248 has successful root and
+independent-module builds/tests, but the backend job fails one formatting space
+and frontend has one channel catalog drawer fixture failure. Root applied the
+hosted formatting correction; the fixture is assigned. The integration matrix
+is still running at this record. These results do not validate new source below.
+
+Source handoffs now include R3 full-batch Copy/history pagination, R14 separate
+subscription-balance spending, R8 heartbeat/monitoring distinction, R34 safe
+actual-wire errors, R27 bounded spool and server inline attachment admission.
+R27 frontend exact14 is frozen and undergoing independent review. R29 backend
+exact5 and root session/permission/hook integration were independently reviewed;
+the actual-caller outcome regression is additionally source-authored. R29 frontend
+is finishing source readback, with the shared date picker explicitly added to its
+exact10 boundary so monitor presets end at now without changing ordinary logs.
+No executable acceptance is implied.
+
+The retained-log verification backend/UI is frozen with completed-task retention
+and uncertain-POST recovery fixed. It remains advisory exact observed-set proof;
+production source/writer/TTL fences and operations are outside this session.
+Backend logging/statistics and frontend chat specs now record executable DTOs,
+failure boundaries and required regression assertions.
+
+Root owns CI selector/evidence additions, the monitor fresh/released-upgrade-twice
+probe integration, seven-locale translation inputs/artifact capture, generated
+route capture, final review, GitHub capture and release. Routes are generated by
+the existing hosted production build before TypeScript checking. No local
+execution, generated locale/route writes, target E: operations or production
+database mutations have occurred. Full integrated-SHA checks remain open.
+
+### 2026-12-01 hosted failure repair and Pi recovery
+
+PR19 head `cb2e521f7e875f889dba3f39e3aa41ff0f430d57` was exercised by
+GitHub Actions run `46578277969` at merge tree
+`79f135f471682c5dbd2f54922f2a69f8ead48c83`. The full run failed. Its existing
+fresh/released statistics and allocation startup-twice step passed; this is not
+acceptance of the newly added monitor migration probe or the whole feature set.
+Independent relaykit/tokenkit builds passed. Root/controller compilation was
+blocked by a missing service import and an unused test import; the OpenAI
+terminal-error test fixture lacked i18n initialization, and the authz fixture
+needed its newly declared default log-read permission. All four bounded source
+corrections are saved without executing local checks.
+
+Frontend hosted failures were nine unsafe mock parameter reads in the retained
+verification suite and four fixture mismatches: two export assertions omitted
+AbortSignal, history had two Close buttons, and a modal hid its background card
+from accessible role queries. The fixtures now use the actual API config type,
+preserve exact export/signal assertions, target the footer Close action, and
+check the refreshed card after closing the real detail dialog. Hosted formatter
+patches were applied as reviewed source edits; no formatter ran locally.
+
+R27 frontend exact14 and R29 frontend exact10 are now source frozen. Their
+independent source reviews found no additional concrete blocker. The monitor
+probe now extends the same actual-release/fresh startup-twice workflow using
+physical table maps, preserved rows/counters/indexes and a primary-only topology
+check. Seven-locale translation input and generated route/locale artifacts remain
+part of the final hosted gate.
+
+All eight Pi panes were restored to disjoint read-only final reviews after one
+pane demonstrated recovered inference. Root observed p2, pH, p5, pJ, p4, pK, p6
+and pM working. Native owners retain bounded source-write ownership; Pi may not
+resume previous writes. Their assistant-turn counts were below 95 at dispatch,
+and rollover remains mandatory before 100. No local executable validation or
+production database operation is authorized. E: migration and Herdr handoff
+remain pending until final GitHub checks, merge and release complete.

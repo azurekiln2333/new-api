@@ -201,3 +201,144 @@ Relay/adaptor tests without their own database use
 in cleanup. Tests that already own a database add `Option` to that fixture
 instead. A false process flag alone cannot replace the activation read. Do not
 set `IsChannelTest` or change runtime admission to make these fixtures pass.
+
+## Compact request-error monitoring and safe outbound errors
+
+### 1. Scope / Trigger
+
+Use this contract for R29 operational error groups and R34 client error delivery.
+Numeric usage remains in the durable statistics stores. Compact occurrences are
+independent of retained diagnostic rows and do not duplicate bodies or prose.
+
+### 2. Signatures
+
+- `service.CaptureRequestErrorMonitor(c, channelID, apiErr, info) error` runs at
+  `RecordRelayErrorLog`'s existing enabled/no-record boundary.
+- `GET /api/log/errors` and `GET /api/log/errors/:fingerprint` require an admin
+  browser session, live `authz.LogRead` and `no-store`; PATs are denied.
+- Primary tables: `request_error_monitor_occurrences` and permanent
+  `request_error_monitor_states`, singleton `id=1`. Startup initializes its
+  `coverage_started_at` once and preserves counters on subsequent migrations.
+- `PrepareSafeClientError` returns an outbound copy; `SanitizeUpstreamErrorEvent`
+  projects provider error envelopes at actual HTTP/SSE/WebSocket/plugin sinks.
+
+### 3. Contracts
+
+The compact store retains at most 50,000 rows for seven days. Writers serialize
+through the durable singleton, deduplicate correlation/channel/retry/attempt/phase
+and use bounded expiry/capacity deletion. Capture has a two-second deadline;
+queries have five seconds. The scheduled master cleanup uses at most 101 batches
+of 500 rows within one minute. Capture failure logs only a fixed value-free warning
+and cannot replace the original client, retry, health, accounting or log outcome.
+
+Group filters are `page`, `page_size`, `category`, `status_code`, `channel_id`,
+`model_name`, `start_timestamp`, `end_timestamp`. Pages are at most 100 groups;
+samples and per-group dimensions are at most 20. Only safe fixed categories/codes,
+server correlation and an exact saved-catalog model may be retained. Never retain
+raw errors, tokens, IPs, URLs, request/response bodies or user identity in this store.
+
+Metadata exposes capture/retention/capacity, truncation counters and observation
+time. `incomplete=true` and `capture_continuity_verified=false` reflect optional
+capture; migration or a populated page does not prove continuous history.
+The page scopes caches by account/session/role/live permission, consumes query
+AbortSignals and synchronously masks stale identities. A retained-log action
+uses real authorized rows with matching request ID/type/channel; `mon-` IDs have
+no fabricated log link. The old log API remains role-based and otherwise unchanged.
+
+### 4. Validation & Error Matrix
+
+| Condition | Result |
+| --- | --- |
+| Ordinary/anonymous/PAT session or revoked `log.read` | Denied before monitor evidence |
+| Invalid or repeated filter / malformed fingerprint | Fixed invalid-parameters response |
+| Missing/unavailable primary store | Retryable failure; never successful empty data |
+| Capture disabled or error excluded | No compact occurrence and no fallback capture |
+| Compact capture fails for an otherwise eligible error | Diagnostic/error policy continues unchanged |
+| Provider promotional prose or secret-bearing error envelope | Fixed localized outbound category and correlation |
+| Diagnostic row deleted or not retained | Compact evidence remains; no invented detail row |
+
+### 5. Good / Base / Bad Cases
+
+Good: a retry's original error still drives health while its outward error and
+stored detail omit provider promotion. Base: unknown classification remains a
+fixed unknown category. Bad: mutate the original error before retry decisions,
+archive arbitrary provider code text, or fabricate a diagnostic ID from a sample.
+
+### 6. Tests Required
+
+`TestRequestErrorMonitorDatabaseMatrix` covers real SQLite/MySQL/PostgreSQL,
+deduplication, cancellation, filtering, rollback and bounded eviction.
+`TestRelayErrorMonitorCapturePreservesDiagnosticOutcome` exercises the real log
+caller for eligible/excluded/off/failing capture and log-independent retention.
+`TestMonitoringAndUsageVerificationRequireAuthorizedSessions` plus dashboard route
+inventory tests cover the real route stack. Existing safe-error HTTP/SSE/WS/plugin
+suites must retain exact accounting/status/protocol assertions. Fresh and actual
+released-schema startup twice must preserve monitor rows, schema and constraints.
+Frontend viewer tests cover identity replacement, abort/retry and real drill-down.
+
+### 7. Wrong vs Correct
+
+Wrong: infer complete failure history from compact counts or make monitor failure
+fail an already handled relay. Correct: expose bounded observed evidence with
+honest metadata and keep the existing authoritative relay outcome unchanged.
+
+## Temporary relay body and file spool
+
+### 1. Scope / Trigger
+
+Applies to host request-body and decoded-file temporary disk caches. This is
+process-local capacity/lifetime accounting; processes must use separate paths
+and assign their budgets accordingly.
+
+### 2. Signatures
+
+`CreateDiskCacheFile`, `WriteDiskCacheFile`, `RemoveDiskCacheFile`,
+`CleanupOldDiskCacheFiles(maxAge)` and `SyncDiskCacheStats` share the live-owner
+registry. `CreateBodyStorageFromReader(reader, contentLength, maxBytes)` enforces
+actual streamed bytes. `NewReplayableBodyReader` gives each replay an independent
+cursor. `relaykit/types.CachedFileData` calls a host-owned close callback without
+importing host packages.
+
+### 3. Contracts
+
+Reserve actual writes atomically before growth; size headers and the advisory
+`IsDiskCacheAvailable` check are not reservations. Active/replay owners protect
+files independently of modification time. Final unlink failure retains occupied
+bytes until a later successful removal. Stats resets reconcile surviving files
+and reservations instead of inventing free capacity.
+
+Startup and explicit stats/admission reconciliation may scan the complete cache
+directory. Periodic expiry performs one `ReadDir(256)` page per pass across
+tracked directories, runs every minute and targets unowned regular cache files
+older than five minutes. Registration does not scan. Do not follow symlinks or
+delete unrelated files. Old configured directories remain tracked while active
+owners/orphans exist. This is not a distributed filesystem quota protocol.
+
+### 4. Validation & Error Matrix
+
+| Condition | Result |
+| --- | --- |
+| Chunk would exceed configured capacity | Reject before growth, preserve occupancy |
+| Actual stream exceeds maxBytes despite misleading content length | Reject and release only owned resources |
+| HTTP request body closes while a retry still owns storage | Close that reader only; replay remains readable |
+| Unlink fails | Keep disk accounting until actual reclaim |
+| Old file still has an active owner | No age-based deletion |
+| Unrelated/symlink directory entry | Never remove as a cache orphan |
+
+### 5. Good / Base / Bad Cases
+
+Good: retries replay the same bytes while final ownership releases once. Base:
+memory-only bodies retain existing semantics. Bad: decrement capacity before
+unlink, trust content length, or scan every directory on each expiry tick.
+
+### 6. Tests Required
+
+Existing `common/body_storage_test.go` covers capacity reservations, streamed
+limits, failed unlink, active/replay lifetime, directory replacement and bounded
+orphan continuation. Run its disk-cache/body selectors under `-race`, plus root
+tests and independent `GOWORK=off go build ./...` in relaykit.
+
+### 7. Wrong vs Correct
+
+Wrong: clear counters to recover from a full cache while files remain. Correct:
+reconcile real occupied bytes and reclaim only unowned eligible files.

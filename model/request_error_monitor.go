@@ -20,12 +20,12 @@ import (
 
 const (
 	RequestErrorMonitorRetentionSeconds int64 = 7 * 24 * 60 * 60
-	RequestErrorMonitorCapacity              = 50000
-	RequestErrorMonitorMaxPageSize           = 100
-	RequestErrorMonitorMaxSamples            = 20
-	RequestErrorMonitorMaxDimensions         = 20
+	RequestErrorMonitorCapacity               = 50000
+	RequestErrorMonitorMaxPageSize            = 100
+	RequestErrorMonitorMaxSamples             = 20
+	RequestErrorMonitorMaxDimensions          = 20
 	requestErrorMonitorMaxCounter       int64 = 1<<53 - 1
-	requestErrorMonitorQueryTimeout          = 5 * time.Second
+	requestErrorMonitorQueryTimeout           = 5 * time.Second
 )
 
 var ErrRequestErrorMonitorInput = errors.New("invalid request error monitor input")

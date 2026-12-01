@@ -179,7 +179,9 @@ export function ApiInfoItemComponent(props: ApiInfoItemProps) {
 }
 
 /** The card and detail share server-computed freshness, never metric availability. */
-export function ApiInstanceStatus(props: { instance?: InstanceResourceSummary }) {
+export function ApiInstanceStatus(props: {
+  instance?: InstanceResourceSummary
+}) {
   const { t } = useTranslation()
   const instance = props.instance
   let stateLabel = t('Unknown')
@@ -205,7 +207,11 @@ export function ApiInstanceStatus(props: { instance?: InstanceResourceSummary })
     <div className='flex min-w-0 flex-wrap justify-end gap-1'>
       <StatusBadge variant={stateVariant} label={stateLabel} copyable={false} />
       {monitoringLabel && (
-        <StatusBadge label={monitoringLabel} variant='neutral' copyable={false} />
+        <StatusBadge
+          label={monitoringLabel}
+          variant='neutral'
+          copyable={false}
+        />
       )}
     </div>
   )

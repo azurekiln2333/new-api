@@ -177,3 +177,40 @@ Retain API coverage, unknown-as-dash handling, observed metrics, rate curves and
 actual error/retry states. No backend, migration, activation or cleanup change is
 part of this UI correction. Root owns independent review, hosted validation and
 release; production migration/cleanup readiness remains unverified.
+
+## Retained-log verification surface — 2026-12-01
+
+The requested maintenance view must report whether the currently retained numeric
+log rows have exact durable evidence. Old checkpoint success and idempotent
+activation replay are not a fresh whole-store check. This feature does not restore
+recurring statistics banners and does not authorize production operations.
+
+Use an explicit root-only POST /api/system/tasks/usage-statistics-verify and the
+existing persisted system-task runner, polling and history. Task type is
+usage_statistics_verify. Optional target_timestamp is a positive exclusive
+cleanup cutoff; omitted means the full retained numeric store. Scan bounded pages
+of at most 100 consume/refund physical rows, with cancellation and bounded memory.
+Capture source kind, observation time, count/range and private relational watermark.
+Reuse exact nonmutating ready/applied payload verification plus lineage checks.
+Do not call Prepare/Confirm/Apply/import/activate/delete from the verifier.
+
+Public state: source_kind, observed_at, target_timestamp, nullable min_timestamp
+and max_timestamp, total, checked, verified, blocked and progress. Result adds
+scan_complete, snapshot_verified, source_changed, cleanup_supported,
+activation_installed, reason_code and full_history_coverage="unknown". No content,
+credentials, source-row IDs or internal watermark appears in public progress.
+
+Missing lineage, unsupported ClickHouse cleanup, mismatched proof, source changes,
+errors and incomplete scans never indicate readiness. Snapshot verification is
+advisory evidence about the observed set/time, not a distributed source fence or
+permission to truncate SQL tables. Final count/extent detects changes it can
+observe; same-count mutations are not ruled out by such a check. Guarded cleanup
+retains its own per-row proof. Unknown semantic/cache evidence is not automatically
+an unimported row, and duplicate physical rows are not distinct usage events.
+
+p2 owns model/usage_event_retention.go, model/log_filter_test.go,
+model/system_task.go, service/system_task.go, service/system_task_test.go,
+controller/system_task.go and router/api-router.go. p6 owns maintenance
+history-log-cleanup.tsx, system-settings api.ts/types.ts and the existing
+maintenance/log-settings test. Root owns integration policy declarations,
+independent review, seven-locale hosted generation and exact-SHA CI gates.

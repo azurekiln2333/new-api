@@ -173,9 +173,7 @@ export function CodeBatchHistoryDialog(props: CodeBatchHistoryDialogProps) {
             variant='outline'
             className='mt-3 w-full'
             disabled={batches.isFetching}
-            onClick={() =>
-              void batches.fetchNextPage({ cancelRefetch: false })
-            }
+            onClick={() => void batches.fetchNextPage({ cancelRefetch: false })}
           >
             {batches.isFetchingNextPage ? t('Loading...') : t('Load more')}
           </Button>

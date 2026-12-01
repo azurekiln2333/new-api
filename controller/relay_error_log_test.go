@@ -28,11 +28,11 @@ import (
 func TestRelayErrorMonitorCapturePreservesDiagnosticOutcome(t *testing.T) {
 	require.NoError(t, i18n.Init())
 	for _, tc := range []struct {
-		name string
-		enabled bool
-		excluded bool
-		captureFailure bool
-		wantLogs int
+		name            string
+		enabled         bool
+		excluded        bool
+		captureFailure  bool
+		wantLogs        int
 		wantOccurrences int
 	}{
 		{name: "eligible failure", enabled: true, wantLogs: 1, wantOccurrences: 1},
