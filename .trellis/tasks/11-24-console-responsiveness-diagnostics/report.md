@@ -1,6 +1,86 @@
 # Console responsiveness and diagnostics — integration report
 
-## Current closeout state — 2026-12-01
+## Final child software acceptance — 2026-12-01
+
+This checkpoint supersedes every earlier pending software gate below. All six
+child software scopes passed final hosted acceptance for head
+`b9818bb2c5375d6540a8d2b6b9ad998c503375fd`, tested merge
+`c50ef62630e9e85082902fa5b958a9860afb738b`, identical tree
+`e3401dcf499f3db5e9ad823a490ce8d41e4a14fe`. CI `46640884810` and
+locale run `46640884781` are successful. These are the tested software anchors;
+a subsequent bookkeeping-only commit is not represented as already tested.
+
+Backend job `142619412620` passed Go formatting, root/relaykit/tokenkit vet and
+independent builds with `GOWORK=off`, full `make test`, and compiled operator
+argument help before database initialization. Artifact `15484863019` contains
+the three module test logs. Frontend job `142619413034` passed build, route
+generation, typecheck, protected formatting, both lints and all 4,099 tests in
+292 files (artifact `15486245443`). Frontend formatter `15484089997`, routes
+`15484143852` and locale `15485836853` contain empty patches. Seven languages
+have zero missing/extra keys; historical untranslated counts remain ja8/ru9/zh7.
+
+Integration job `142619413123` ran from `2026-12-01T11:54:12Z` through
+`2026-12-01T12:26:53Z`: all 55 steps succeeded, with zero failures, cancellations
+or skips. Independent reviewers reconciled every required name against the
+current workflow and raw JSONL, exactly once per evidence file:
+
+| Evidence | Current artifact | Required successful evidence |
+| --- | --- | --- |
+| Fresh/released startup twice | `15484662418` | 35 phase rows, seven primary/log topologies |
+| Durable foundation | `15487151085` | 49 branches |
+| Statistics source/readers/backfill/retention | `15487216358` | 184 branches across 15 suites |
+| Actual forwarded authentication | `15487091784` | 57 branches |
+
+The released migration baseline is `custom-20261201-7a1013a`, commit
+`7a1013a9fff1ca15606cf7eae5f42e70c36b6dce`. Hosted engines are SQLite
+3.50.4, MySQL 8.4.13, PostgreSQL 16.16 (Debian 16.16-1.pgdg13+1), ClickHouse
+25.8.33.6 and Redis 7.4.12; Go is 1.26.10 linux/amd64. Frontend tools are
+Bun 1.4.4+38afee6c8, Rsbuild 2.2.0 and Vitest 5.0.4. These versions are the
+executed matrix, not an assertion that every supported historical engine version
+was run. The unchanged 50,000-row monitor race passed on all primary engines;
+SQLite's 46.97 seconds is whole-subtest duration, not query duration. The
+production five-second read deadline, capacity and assertions remain intact.
+
+Exact commands and DSN/environment wiring are retained in the tested
+`.github/workflows/ci.yml` at merge `c50ef62630e9e85082902fa5b958a9860afb738b`.
+The downloaded full job log, pinned workflow and all 42 command blocks are in
+`D:/AppData/Local/Temp/ci46640884810-integration-watcher/`. Principal commands:
+
+```sh
+go vet ./...
+go build ./...
+make test
+go test -json -p 1 -count=1 ./model -run '^TestMigrationSchemaStability$/^(sqlite|mysql|postgres)$/^usage_statistics_foundation$'
+go test -json -p 1 -count=1 -race ./model -run '^TestUsageEventFoundationDatabaseMatrix$'
+go run .github/scripts/released_migration_probe.go "$phase"
+```
+
+The first two commands also run independently inside relaykit and tokenkit with
+`GOWORK=off`. Statistics executes `go test -json -p 1 -count=1` for the 15
+explicit selectors at workflow lines 724–738, including transition/error-monitor
+race runs, real emitters, all readers/rates, interrupted/replayed imports,
+ClickHouse physical multiplicity, process restart, deletion parity and retained
+verification. Forwarded ceremonies execute per SQLite/MySQL/PostgreSQL:
+
+```sh
+TEST_SECURITY_DIALECT=$DIALECT go test -race -json -p 1 -count=1 ./controller -run '^(TestConsoleForwardedPasswordSession|TestConsoleForwardedPasskeyLogin|TestOAuthMultiDomainLogin|TestOAuthMultiDomainFlowFailures)$'
+```
+
+The user received the actual software-readiness statement at approximately
+`2026-12-01T12:29Z`: all hosted software gates passed and six child software
+scopes are complete. Production import/resume/activation, old-writer/buffer/
+source/TTL fencing and cleanup have not been performed. Existing production
+logs cannot be declared safe to clear without their own complete retained-set
+verification; unresolved historical loss remains partial/unknown.
+
+Parent status stays `in_progress`. Remaining work is final bookkeeping capture
+and hosted checks, PR19 merge, main release with both image architectures and
+eleven server/operator/checksum assets, then verified pull into
+`E:/MyNewProjects/My2KProjects/new-api` and Herdr `w6E:p1` handoff. No local
+executable checks, production operations or target-directory changes occurred.
+All old worktrees remain preserved.
+
+## Previous closeout checkpoint — 2026-12-01
 
 This section supersedes the historical missing-feature and ownership snapshots
 below. PRs 1–18 are merged into GitHub main; PR19 is the active final integration

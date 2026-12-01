@@ -1,22 +1,23 @@
 # pi-keys report — 11-24-channel-loading-save-performance (source-only)
 
-## Integration acceptance checkpoint — 2026-12-01
+## Software acceptance checkpoint — 2026-12-01
 
-This checkpoint supersedes older WIP and validation snapshots below. Current
-integration is PR19 on `fix/key-actions-retained-status-20261201`. Functional
-frontend (4,099 tests in 292 files), backend, statistics (184 required cases)
-and foundation (49 required cases) passed for head
-`570aaa5b4b2f976d92599d810ce874d2357d774d` / merge
-`a15a07eecdc96b7dc4b15dc1330912b7d93f7fb5`. At this checkpoint, overall
-acceptance remains open for one hosted-format-only hunk and the finishing
-integration job. The [parent report](../11-24-console-responsiveness-diagnostics/report.md)
-is authoritative for exact evidence and subsequent results. This child remains
-in progress; software evidence does not establish production activation or cleanup.
+This checkpoint supersedes older WIP and validation snapshots below. Hosted
+software acceptance passed for PR19 source
+`b9818bb2c5375d6540a8d2b6b9ad998c503375fd` / tested merge
+`c50ef62630e9e85082902fa5b958a9860afb738b`:
+CI 46640884810, integration job 142619413123 (55 steps passed, completed 2026-12-01T12:26:53Z), and locale run 46640884781; startup artifact 15484662418 (35 invocations/seven topologies), foundation 15487151085 (49 required), statistics 15487216358 (184 required/15 suites), auth 15487091784 (57 required); required manifests reconciled with raw results exactly once, without skips, failures or duplicates. The
+[parent report](../11-24-console-responsiveness-diagnostics/report.md) is
+authoritative for the exact jobs, artifacts, required cases, database versions,
+commands and results. The user readiness handoff was delivered at
+2026-12-01T12:29Z (root's Chinese user-facing readiness statement). This child is complete for its software scope.
+Production import/activation/fencing/cleanup were not performed. The parent
+remains in progress through its publication and final handoff gates.
 
 The current parent contract and accepted follow-ups supersede the historical
-R14 WIP/design notes. R1/channel-R2 and separate recorded balance-funded
-subscription spend remain subject to final exact-source hosted database and
-local-route-publication evidence. Source-derived round-trip counts are not
+R14 WIP/design notes. R1/channel-R2, local route publication and separate
+recorded balance-funded subscription spend are covered by the captured-source
+hosted evidence in the parent report. Source-derived round-trip counts are not
 measured live latency.
 
 ## R14 implementation checkpoint — IN PROGRESS

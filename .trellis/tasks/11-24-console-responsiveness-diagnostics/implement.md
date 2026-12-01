@@ -1,4 +1,22 @@
 # Execution
+
+## Final child software acceptance and remaining delivery — 2026-12-01
+
+Head `b9818bb2c5375d6540a8d2b6b9ad998c503375fd` / tested merge
+`c50ef62630e9e85082902fa5b958a9860afb738b` passed CI `46640884810` and locale
+`46640884781`. Backend, all 4,099 frontend tests and all 55 integration steps
+passed; current-source startup35/foundation49/statistics184/auth57 evidence was
+independently reconciled without skips or failures. The parent report records
+exact artifacts, commands, versions and the delivered 12:29 UTC user readiness
+statement. Six child software scopes may close; production import/resume,
+activation, writer/buffer/source/TTL fencing and cleanup were not performed.
+
+Root now owns bookkeeping capture and final hosted checks, PR19 merge, actual
+main release and eleven-asset/operator/image verification, then E: pull and
+Herdr `w6E:p1` handoff. Parent remains in progress. Preserve old worktrees and
+the no-local-checks boundary. This bookkeeping does not change executable
+contracts; the existing feature specs remain authoritative.
+
 ## Release boundary correction — 2026-11-26
 
 PR #4 merged as `60928d8f207d1f874a2d64886a96a73c11d78469`. The fork release
