@@ -22,7 +22,7 @@ import userEvent from '@testing-library/user-event'
 import { Profiler } from 'react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
-import { api } from '@/lib/api'
+import { api, type ApiRequestConfig } from '@/lib/api'
 import { ROLE } from '@/lib/roles'
 import { useAuthStore } from '@/stores/auth-store'
 
@@ -86,7 +86,7 @@ function monitorPage<T>(items: T[], total = items.length, page = 1, extra: Parti
   return { data: { success: true, data: { ...metadata, ...extra, items, total, page, page_size: 20 } } }
 }
 
-function authenticate(id = 1, sid = 'session-one', role = ROLE.ADMIN, read = true) {
+function authenticate(id = 1, sid = 'session-one', role: number = ROLE.ADMIN, read = true) {
   useAuthStore.getState().auth.setBundle({
     access_token: 'test-access',
     token_type: 'Bearer',
@@ -348,10 +348,19 @@ it('aborts a pending retained-log lookup and masks its late rows when permission
 
 it('pages safe evidence in batches of twenty and aborts it when the dialog closes', async () => {
   let secondPageSignal: AbortSignal | undefined
-  const get = vi.spyOn(api, 'get').mockImplementation((url, config) => {
+  const get = vi.spyOn(api, 'get').mockImplementation((url: string, config?: ApiRequestConfig) => {
     if (url === '/api/log/errors') return Promise.resolve(monitorPage([group]))
-    if (config?.params.page === 2) {
-      secondPageSignal = config.signal as AbortSignal
+    const params: unknown = config?.params
+    if (
+      typeof params === 'object' &&
+      params !== null &&
+      'page' in params &&
+      params.page === 2
+    ) {
+      if (!(config?.signal instanceof AbortSignal)) {
+        throw new Error('Expected an abortable evidence pagination request')
+      }
+      secondPageSignal = config.signal
       return new Promise(() => {})
     }
     return Promise.resolve(monitorPage([sample], 21))
@@ -380,7 +389,18 @@ it.each(['Today', '7 Days', 'This week'])('applies the monitor %s preset within 
   await user.click(screen.getByRole('button', { name: label }))
   await user.click(screen.getByRole('button', { name: 'Search' }))
   await waitFor(() => expect(get).toHaveBeenLastCalledWith('/api/log/errors', expect.objectContaining({ params: expect.objectContaining({ start_timestamp: expect.any(Number), end_timestamp: expect.any(Number) }) })))
-  const params = get.mock.calls.at(-1)?.[1]?.params
+  const config: ApiRequestConfig | undefined = get.mock.calls.at(-1)?.[1]
+  const params: unknown = config?.params
+  if (
+    typeof params !== 'object' ||
+    params === null ||
+    !('start_timestamp' in params) ||
+    typeof params.start_timestamp !== 'number' ||
+    !('end_timestamp' in params) ||
+    typeof params.end_timestamp !== 'number'
+  ) {
+    throw new Error('Expected numeric monitor preset time bounds')
+  }
   expect(params.end_timestamp).toBeGreaterThanOrEqual(before)
   expect(params.end_timestamp).toBeLessThanOrEqual(Math.floor(Date.now() / 1000))
   expect(params.end_timestamp - params.start_timestamp).toBeGreaterThanOrEqual(0)

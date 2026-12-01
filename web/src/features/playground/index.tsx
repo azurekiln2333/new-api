@@ -91,6 +91,7 @@ function PlaygroundSession() {
 
   const {
     attachmentActions,
+    getSendHistory,
     editingMessageKey,
     handleSendMessage,
     handleRegenerateMessage,
@@ -243,6 +244,7 @@ function PlaygroundSession() {
           <PlaygroundInput
             key={`${userId}:${activeConversationId}`}
             messages={messages}
+            getSendHistory={getSendHistory}
             channels={channels}
             channelOptions={channelOptions}
             channelValue={config.channel_id}

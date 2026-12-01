@@ -309,33 +309,42 @@ function RetainedLogMatches(props: {
   const selectedLog = query.isSuccess
     ? query.data.items.find((log) => log.id === selectedLogId)
     : undefined
+  let content = <LoadingState />
+  if (query.isError) {
+    content = (
+      <ErrorState
+        title={t('Failed to load retained logs')}
+        onRetry={() => void query.refetch()}
+      />
+    )
+  } else if (query.isSuccess) {
+    content = (
+      <>
+        <p className='text-muted-foreground text-xs'>{t('Retained-log candidates: {{total}}', { total: formatNumber(query.data.total, locale) })}</p>
+        <DataTablePage
+          table={table}
+          columns={columns}
+          emptyTitle={t('No matching retained logs on this page')}
+          toolbarProps={null}
+          showPagination={false}
+          paginationInFooter={false}
+          fixedHeight={false}
+        />
+        <div className='flex items-center gap-2'>
+          <Button variant='outline' size='sm' disabled={query.isFetching || page <= 1} onClick={() => { setSelectedLogId(null); setPage((previous) => previous - 1) }}>{t('Previous')}</Button>
+          <span className='text-muted-foreground text-xs'>{t('Page')} {formatNumber(page, locale)}</span>
+          <Button variant='outline' size='sm' disabled={query.isFetching || page * 20 >= query.data.total} onClick={() => { setSelectedLogId(null); setPage((previous) => previous + 1) }}>{t('Load more')}</Button>
+        </div>
+        {selectedLog && <DetailsDialog log={selectedLog} isAdmin isRoot={props.isRoot} open onOpenChange={(open) => { if (!open) setSelectedLogId(null) }} />}
+      </>
+    )
+  }
   return (
     <section aria-label={t('Matching retained logs')} className='space-y-3 border-t pt-3'>
       <h3 className='text-sm font-medium'>{t('Matching retained logs')}</h3>
       <p className='text-muted-foreground text-xs break-all'>{props.sample.request_id}</p>
       <p className='text-muted-foreground text-xs'>{t('Logs may have expired or may not have been recorded. A request can have multiple matching log entries.')}</p>
-      {query.isPending ? <LoadingState /> : query.isError ? (
-        <ErrorState title={t('Failed to load retained logs')} onRetry={() => void query.refetch()} />
-      ) : (
-        <>
-          <p className='text-muted-foreground text-xs'>{t('Retained-log candidates: {{total}}', { total: formatNumber(query.data.total, locale) })}</p>
-          <DataTablePage
-            table={table}
-            columns={columns}
-            emptyTitle={t('No matching retained logs on this page')}
-            toolbarProps={null}
-            showPagination={false}
-            paginationInFooter={false}
-            fixedHeight={false}
-          />
-          <div className='flex items-center gap-2'>
-            <Button variant='outline' size='sm' disabled={query.isFetching || page <= 1} onClick={() => { setSelectedLogId(null); setPage((previous) => previous - 1) }}>{t('Previous')}</Button>
-            <span className='text-muted-foreground text-xs'>{t('Page')} {formatNumber(page, locale)}</span>
-            <Button variant='outline' size='sm' disabled={query.isFetching || page * 20 >= query.data.total} onClick={() => { setSelectedLogId(null); setPage((previous) => previous + 1) }}>{t('Load more')}</Button>
-          </div>
-          {selectedLog && <DetailsDialog log={selectedLog} isAdmin isRoot={props.isRoot} open onOpenChange={(open) => { if (!open) setSelectedLogId(null) }} />}
-        </>
-      )}
+      {content}
     </section>
   )
 }

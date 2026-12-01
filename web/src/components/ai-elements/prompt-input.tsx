@@ -171,7 +171,7 @@ export function PromptInputProvider({
   const clearInput = useCallback(() => setTextInput(''), [])
 
   // ----- attachments state (global when wrapped)
-  const [attachements, setAttachements] = useState<PromptInputFile[]>([])
+  const [, setAttachements] = useState<PromptInputFile[]>([])
   const attachmentsRef = useRef<PromptInputFile[]>([])
   useEffect(() => () => {
     for (const file of attachmentsRef.current) URL.revokeObjectURL(file.url)
@@ -180,19 +180,20 @@ export function PromptInputProvider({
   const openRef = useRef<() => void>(() => {})
 
   const add = useCallback((files: File[] | FileList) => {
-    const incoming = Array.from(files)
+    const incoming = [...files]
     if (incoming.length === 0) return
 
-    const next = attachmentsRef.current.concat(
-      incoming.map((file) => ({
-          id: nanoid(),
-          type: 'file' as const,
-          url: URL.createObjectURL(file),
-          mediaType: file.type,
-          filename: file.name,
-          size: file.size,
-      }))
-    )
+    const next = [
+      ...attachmentsRef.current,
+      ...incoming.map((file) => ({
+        id: nanoid(),
+        type: 'file' as const,
+        url: URL.createObjectURL(file),
+        mediaType: file.type,
+        filename: file.name,
+        size: file.size,
+      })),
+    ]
     attachmentsRef.current = next
     setAttachements(next)
   }, [])
@@ -215,17 +216,17 @@ export function PromptInputProvider({
     openRef.current?.()
   }, [])
 
-  const attachments = useMemo<AttachmentsContext>(
-    () => ({
-      get files() { return attachmentsRef.current },
-      add,
-      remove,
-      clear,
-      openFileDialog,
-      fileInputRef,
-    }),
-    [attachements, add, remove, clear, openFileDialog]
-  )
+  // Publish state updates to consumers while keeping reads synchronous.
+  const attachments: AttachmentsContext = {
+    get files() {
+      return attachmentsRef.current
+    },
+    add,
+    remove,
+    clear,
+    openFileDialog,
+    fileInputRef,
+  }
 
   const __registerFileInput = useCallback(
     (ref: RefObject<HTMLInputElement | null>, open: () => void) => {
@@ -235,18 +236,15 @@ export function PromptInputProvider({
     []
   )
 
-  const controller = useMemo<PromptInputControllerProps>(
-    () => ({
-      textInput: {
-        value: textInput,
-        setInput: setTextInput,
-        clear: clearInput,
-      },
-      attachments,
-      __registerFileInput,
-    }),
-    [textInput, clearInput, attachments, __registerFileInput]
-  )
+  const controller: PromptInputControllerProps = {
+    textInput: {
+      value: textInput,
+      setInput: setTextInput,
+      clear: clearInput,
+    },
+    attachments,
+    __registerFileInput,
+  }
 
   return (
     <PromptInputController.Provider value={controller}>
@@ -538,7 +536,7 @@ export const PromptInput = ({
   const add = useCallback(
     (fileList: File[] | FileList) => {
       if (latest.current.disabled || latest.current.attachmentsDisabled || submitting.current) return
-      const incoming = Array.from(fileList)
+      const incoming = [...fileList]
       if (incoming.length === 0) return
       if (incoming.some((file) => !matchesAccept(file))) {
         onError?.({ code: 'accept', message: t('No files match the accepted types.') })
@@ -573,7 +571,7 @@ export const PromptInput = ({
         fileSizes.current.set(url, file.size)
         return { id: nanoid(), type: 'file' as const, url, mediaType: file.type, filename: file.name, size: file.size }
       })
-      const nextFiles = currentFiles.concat(next)
+      const nextFiles = [...currentFiles, ...next]
       localFilesRef.current = nextFiles
       latest.current.onFilesChange?.(nextFiles)
       setItems(nextFiles)
@@ -737,11 +735,15 @@ export const PromptInput = ({
     const blob = await response.blob()
     return new Promise((resolve, reject) => {
       const reader = new FileReader()
-      reader.onload = () => {
-        if (typeof reader.result === 'string') resolve(reader.result)
-        else reject(new Error('Attachment read failed'))
-      }
-      reader.onerror = reject
+      reader.addEventListener(
+        'load',
+        () => {
+          if (typeof reader.result === 'string') resolve(reader.result)
+          else reject(new Error('Attachment read failed'))
+        },
+        { once: true }
+      )
+      reader.addEventListener('error', reject, { once: true })
       reader.readAsDataURL(blob)
     })
   }
@@ -887,10 +889,7 @@ export const PromptInputTextarea = ({
       attachments.files.length > 0
     ) {
       e.preventDefault()
-      const lastAttachment =
-        attachments.files.length > 0
-          ? attachments.files[attachments.files.length - 1]
-          : undefined
+      const lastAttachment = attachments.files.at(-1)
       if (lastAttachment) {
         attachments.remove(lastAttachment.id)
       }
@@ -1189,9 +1188,8 @@ export const PromptInputSpeechButton = ({
       speechRecognition.onresult = (event) => {
         let finalTranscript = ''
 
-        const results = Array.from(event.results)
-
-        for (const result of results) {
+        for (let index = 0; index < event.results.length; index++) {
+          const result = event.results.item(index)
           if (result.isFinal) {
             finalTranscript += result[0]?.transcript ?? ''
           }
@@ -1209,11 +1207,14 @@ export const PromptInputSpeechButton = ({
         }
       }
 
-      speechRecognition.onerror = (event) => {
+      speechRecognition.addEventListener('error', (event) => {
         // eslint-disable-next-line no-console
-        console.error('Speech recognition error:', event.error)
+        console.error(
+          'Speech recognition error:',
+          (event as SpeechRecognitionErrorEvent).error
+        )
         setIsListening(false)
-      }
+      })
 
       recognitionRef.current = speechRecognition
       // eslint-disable-next-line react-hooks/set-state-in-effect

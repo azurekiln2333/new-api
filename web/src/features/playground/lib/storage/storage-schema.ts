@@ -70,7 +70,11 @@ const attachmentSchema = z.object({
   id: z.string().min(1).max(128),
   filename: z.string().max(255),
   mediaType: z.string().max(64),
-  size: z.number().int().min(0).max(2 * 1024 * 1024),
+  size: z
+    .number()
+    .int()
+    .min(0)
+    .max(2 * 1024 * 1024),
 })
 
 const messageVersionSchema = z.object({

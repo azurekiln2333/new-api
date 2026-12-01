@@ -115,7 +115,13 @@ export function PlaygroundInputControls({
     ) : (
       <PromptInputButton
         className='bg-primary text-primary-foreground hover:bg-primary/90 disabled:bg-muted disabled:text-muted-foreground h-8 px-3 font-medium shadow-sm'
-        disabled={(!canSubmit && (inputDisabled || models.length === 0 || attachments.files.length === 0)) || !canSend}
+        disabled={
+          (!canSubmit &&
+            (inputDisabled ||
+              models.length === 0 ||
+              attachments.files.length === 0)) ||
+          !canSend
+        }
         type='submit'
         variant='default'
       >

@@ -283,7 +283,11 @@ export function useChatHandler({
   // Send streaming chat request
   const sendStreamingChat = useCallback(
     (messages: Message[]): Promise<boolean> => {
-      const payload = buildChatCompletionPayload(messages, config, parameterEnabled)
+      const payload = buildChatCompletionPayload(
+        messages,
+        config,
+        parameterEnabled
+      )
       const generation = requestGenerationRef.current + 1
       requestGenerationRef.current = generation
       streamResultRef.current?.(false)
@@ -299,7 +303,9 @@ export function useChatHandler({
           () => handleStreamComplete(generation),
           (error, errorCode) => handleStreamError(generation, error, errorCode),
           (sources) => handleStreamSources(generation, sources)
-        )?.catch(() => handleStreamError(generation, ERROR_MESSAGES.STREAM_START_ERROR))
+        )?.catch(() =>
+          handleStreamError(generation, ERROR_MESSAGES.STREAM_START_ERROR)
+        )
       })
     },
     [
@@ -396,7 +402,11 @@ export function useChatHandler({
         if (config.stream) return await sendStreamingChat(messages)
         return await sendNonStreamingChat(messages)
       } catch (error) {
-        handleServerError(new Error(t(error instanceof Error ? error.message : 'Operation failed')))
+        handleServerError(
+          new Error(
+            t(error instanceof Error ? error.message : 'Operation failed')
+          )
+        )
         return false
       }
     },

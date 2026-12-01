@@ -521,11 +521,17 @@ func TestMonitoringAndUsageVerificationRequireAuthorizedSessions(t *testing.T) {
 	}
 	for _, invalid := range []struct{ query, body string }{
 		{"?target_timestamp=0", ""}, {"?target_timestamp=1&target_timestamp=2", ""},
+		{"?target_timestamp=%ZZ", ""}, {"?target_timestamp=%", ""},
+		{"?target_timestamp%ZZ=1", ""}, {"?target_timestamp=1;ignored=2", ""},
+		{"?target_timestamp=1&ignored=%ZZ", ""}, {"?target_timestamp=1&ignored=2;extra=3", ""},
 		{"?target_timestamp=1", `{"target_timestamp":2}`}, {"", `{"target_timestamp":null}`},
 		{"", `{"target_timestamp":1.5}`}, {"", `{"unexpected":true}`},
 	} {
 		response := fixture.request(http.MethodPost, verificationPath+invalid.query, bundle.AccessToken, invalid.body)
 		assert.Equal(t, http.StatusBadRequest, response.Code, response.Body.String())
+		var verificationCount int64
+		require.NoError(t, fixture.database.Model(&model.SystemTask{}).Where("type = ?", model.SystemTaskTypeUsageStatisticsVerify).Count(&verificationCount).Error)
+		assert.Zero(t, verificationCount, "invalid query %q and body %q must not enqueue a verification", invalid.query, invalid.body)
 	}
 	var before int64
 	require.NoError(t, fixture.database.Model(&model.SystemTask{}).Count(&before).Error)

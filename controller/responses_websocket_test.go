@@ -1296,7 +1296,9 @@ func TestResponsesWebSocketAmbiguousControlErrorClosesAndSettlesOnce(t *testing.
 	require.NoError(t, fixture.client.WriteMessage(websocket.TextMessage, []byte(`{"type":"response.cancel","response_id":"active"}`)))
 	body, err := common.Marshal(readResponsesWSTestEvent(t, fixture.client))
 	require.NoError(t, err)
-	assert.JSONEq(t, terminal, string(body))
+	assert.JSONEq(t, `{"type":"error","status":500,"error":{"type":"upstream_error","code":"upstream_unavailable","param":"","message":"The upstream provider is temporarily unavailable. (request id: responses-ws-billing-ws-0)"}}`, string(body))
+	assert.NotContains(t, string(body), "Internal server error")
+	assert.NotContains(t, string(body), "server_error")
 	_, _, err = fixture.client.ReadMessage()
 	// A dropped socket would read as a synthetic 1006; 1011 is the gateway's frame.
 	var closeErr *websocket.CloseError

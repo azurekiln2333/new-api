@@ -1036,4 +1036,12 @@ export const STATIC_I18N_KEYS = [
   'Channel priorities changed. Refresh and try again.',
   'Invalid channel priority move',
   'Channel priority is outside the sortable range',
+  // Playground attachment errors passed through transient attachment state.
+  'Attachments are unavailable. Reselect or remove them before sending.',
+  'Use up to 4 attachments, 2 MiB each and 4 MiB total including chat history.',
+  'Supported attachments: PNG, JPEG, WebP, GIF, PDF and plain text.',
+  'Attachment memory is full. Remove attachments or wait for expiry.',
+  // Request error monitoring permission metadata served by the backend.
+  'Request error monitoring',
+  'View grouped request errors and retained diagnostic evidence.',
 ] as const

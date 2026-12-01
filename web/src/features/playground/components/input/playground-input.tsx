@@ -57,6 +57,7 @@ import { PlaygroundInputTools } from './playground-input-tools'
 interface PlaygroundInputProps {
   config: PlaygroundConfig
   messages?: Message[]
+  getSendHistory?: () => Message[]
   onSubmit: (text: string, files?: FileUIPart[]) => Promise<boolean>
   onStop?: () => void
   disabled?: boolean
@@ -90,6 +91,7 @@ interface PlaygroundInputProps {
 export function PlaygroundInput({
   config,
   messages = [],
+  getSendHistory,
   onSubmit,
   onStop,
   disabled,
@@ -165,7 +167,7 @@ export function PlaygroundInput({
         beforeSubmit={(files) => {
           if (disabled || !canSend || (expiredDraft && files.length === 0)) return false
           try {
-            validateDraftSend(messages, text, files)
+            validateDraftSend(getSendHistory?.() ?? messages, files)
             return true
           } catch (error) {
             toast.error(t(error instanceof Error ? error.message : 'Operation failed'))

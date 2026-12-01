@@ -515,7 +515,11 @@ func TestConvertedStreamFailureWithReportedUsageIsBilled(t *testing.T) {
 	assert.Equal(t, 7, usage.TotalTokens)
 	// The failed attempt is narrated to the client as the protocol terminal
 	// error, never replayed.
-	assert.Contains(t, recorder.Body.String(), "bad_response")
+	got := recorder.Body.String()
+	require.True(t, strings.HasPrefix(got, "data: "))
+	assert.JSONEq(t, `{"error":{"message":"The upstream provider is temporarily unavailable. (request id: responses-test)","type":"upstream_error","param":"","code":"upstream_unavailable"}}`, strings.TrimSpace(strings.TrimPrefix(got, "data: ")))
+	assert.NotContains(t, got, "bad_response")
+	assert.NotContains(t, got, "upstream exploded")
 }
 
 func TestConvertedStreamRefusalKeepsFramingRetryable(t *testing.T) {

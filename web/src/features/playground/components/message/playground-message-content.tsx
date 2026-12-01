@@ -27,6 +27,14 @@ import {
 import { Loader } from '@/components/ai-elements/loader'
 import { MessageContent } from '@/components/ai-elements/message'
 import {
+  PromptInput,
+  PromptInputActionAddAttachments,
+  PromptInputAttachment,
+  PromptInputAttachments,
+  PromptInputHeader,
+  PromptInputSubmit,
+} from '@/components/ai-elements/prompt-input'
+import {
   Reasoning,
   ReasoningContent,
   ReasoningTrigger,
@@ -39,14 +47,6 @@ import {
   SourcesContent,
   SourcesTrigger,
 } from '@/components/ai-elements/sources'
-import {
-  PromptInput,
-  PromptInputActionAddAttachments,
-  PromptInputAttachment,
-  PromptInputAttachments,
-  PromptInputHeader,
-  PromptInputSubmit,
-} from '@/components/ai-elements/prompt-input'
 import { Button } from '@/components/ui/button'
 import {
   DropdownMenu,
@@ -102,10 +102,16 @@ export function PlaygroundMessageContent({
 }: PlaygroundMessageContentProps) {
   const { t } = useTranslation()
   const attachmentActions = useContext(AttachmentActionsContext)
-  useSyncExternalStore(subscribeAttachments, attachmentRevision, attachmentRevision)
+  useSyncExternalStore(
+    subscribeAttachments,
+    attachmentRevision,
+    attachmentRevision
+  )
   const onFilesChange = useAttachmentDraft()
   const attachments = message.versions[0]?.attachments ?? []
-  const hasMissingAttachments = attachments.some((attachment) => !resolveAttachment(attachment))
+  const hasMissingAttachments = attachments.some(
+    (attachment) => !resolveAttachment(attachment)
+  )
   const {
     displayContent,
     hasReasoning,
@@ -148,15 +154,19 @@ export function PlaygroundMessageContent({
                   url: url ?? '',
                 }}
                 disabled={!isMessageFinal || !attachmentActions}
-                onRemove={attachmentActions
-                  ? () => attachmentActions.remove(message.key, attachment.id)
-                  : undefined}
+                onRemove={
+                  attachmentActions
+                    ? () => attachmentActions.remove(message.key, attachment.id)
+                    : undefined
+                }
               />
             )
           })}
           {hasMissingAttachments && (
             <>
-              <p role='alert' className='text-destructive text-sm'>{t(ATTACHMENT_UNAVAILABLE)}</p>
+              <p role='alert' className='text-destructive text-sm'>
+                {t(ATTACHMENT_UNAVAILABLE)}
+              </p>
               {attachmentActions && (
                 <PromptInput
                   disabled={!isMessageFinal}
@@ -175,14 +185,24 @@ export function PlaygroundMessageContent({
                   }}
                 >
                   <PromptInputHeader>
-                    <PromptInputAttachments>{(attachment) => <PromptInputAttachment data={attachment} />}</PromptInputAttachments>
+                    <PromptInputAttachments>
+                      {(attachment) => (
+                        <PromptInputAttachment data={attachment} />
+                      )}
+                    </PromptInputAttachments>
                   </PromptInputHeader>
                   <DropdownMenu>
-                    <DropdownMenuTrigger render={<Button type='button' variant='outline' size='sm' />}>
+                    <DropdownMenuTrigger
+                      render={
+                        <Button type='button' variant='outline' size='sm' />
+                      }
+                    >
                       {t('Reselect attachments')}
                     </DropdownMenuTrigger>
                     <DropdownMenuContent>
-                      <PromptInputActionAddAttachments label={t('Add photos or files')} />
+                      <PromptInputActionAddAttachments
+                        label={t('Add photos or files')}
+                      />
                     </DropdownMenuContent>
                   </DropdownMenu>
                   <PromptInputSubmit aria-label={t('Replace attachments')} />

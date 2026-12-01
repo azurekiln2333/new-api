@@ -122,8 +122,17 @@ export function PlaygroundInputTools({
               {ATTACHMENT_ACTIONS.map(({ action, icon: Icon, label }) => (
                 <DropdownMenuItem
                   key={action}
-                  disabled={disabled || action === 'take-screenshot' || action === 'take-photo' || !onAttach}
-                  title={action === 'take-screenshot' || action === 'take-photo' ? t('Feature in development') : undefined}
+                  disabled={
+                    disabled ||
+                    action === 'take-screenshot' ||
+                    action === 'take-photo' ||
+                    !onAttach
+                  }
+                  title={
+                    action === 'take-screenshot' || action === 'take-photo'
+                      ? t('Feature in development')
+                      : undefined
+                  }
                   onClick={() => handleFileAction(action)}
                 >
                   <Icon className='mr-2' size={16} />

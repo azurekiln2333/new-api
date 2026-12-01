@@ -554,7 +554,12 @@ func TestRealtimeUpstreamErrorProjection(t *testing.T) {
 		}
 		defer target.Close()
 		c.Set(common.RequestIdKey, "realtime-error-request")
-		apiErr, usage := openai.OpenaiRealtimeHandler(c, &relaycommon.RelayInfo{ClientWs: client, TargetWs: target})
+		// The production WssHelper initializes channel metadata before dispatch.
+		apiErr, usage := openai.OpenaiRealtimeHandler(c, &relaycommon.RelayInfo{
+			ClientWs:    client,
+			TargetWs:    target,
+			ChannelMeta: &relaycommon.ChannelMeta{UpstreamModelName: "gpt-4o-realtime-preview"},
+		})
 		finished <- result{err: apiErr, usage: usage}
 	})
 	gateway := httptest.NewServer(engine)

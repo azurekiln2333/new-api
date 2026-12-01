@@ -128,7 +128,9 @@ func TestGapsChainedRequests(t *testing.T) {
 		outcome := harness.post(t, "/v1/chat/completions", relayTestBody)
 
 		assert.GreaterOrEqual(t, outcome.status, http.StatusBadRequest, outcome.body)
-		assert.Contains(t, outcome.body, fmt.Sprintf("chained more than %d requests", providerplugin.MaxFollowUps))
+		assert.Equal(t, "upstream_unavailable", gjson.Get(outcome.body, "error.code").String())
+		assert.Contains(t, outcome.body, "The upstream provider is temporarily unavailable.")
+		assert.NotContains(t, outcome.body, fmt.Sprintf("chained more than %d requests", providerplugin.MaxFollowUps))
 		assert.Len(t, harness.upstream.captured(), 1+providerplugin.MaxFollowUps)
 		assert.Zero(t, outcome.quota)
 		assert.Zero(t, consumeLogCount(t))
@@ -631,7 +633,9 @@ export function convertStreamEvent(ctx, input) {
 		outcome := newVendor(t, eventStreamFrame("exception", "throttlingException", `{"message":"slow down"}`))
 
 		assert.Equal(t, http.StatusTooManyRequests, outcome.status, outcome.body)
-		assert.Contains(t, outcome.body, "slow down")
+		assert.Equal(t, "upstream_rate_limit", gjson.Get(outcome.body, "error.code").String())
+		assert.Contains(t, outcome.body, "The upstream provider is rate limiting requests.")
+		assert.NotContains(t, outcome.body, "slow down")
 		assert.Zero(t, outcome.quota)
 	})
 

@@ -184,7 +184,9 @@ function ErrorMonitorViewer(props: { identity: string; isRoot: boolean }) {
             {invalid && (
               <Alert variant='destructive'>
                 <AlertDescription>
-                  {t('Choose a time range within the last seven days ending no later than now, a valid HTTP status, and a positive channel ID.')}
+                  {t(
+                    'Choose a time range within the last seven days ending no later than now, a valid HTTP status, and a positive channel ID.'
+                  )}
                 </AlertDescription>
               </Alert>
             )}

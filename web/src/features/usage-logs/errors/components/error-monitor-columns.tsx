@@ -34,29 +34,32 @@ export function useErrorMonitorLabels() {
     categories: ReadonlyMap<string, string>
     phases: ReadonlyMap<string, string>
     unknown: string
-  }>(() => ({
-    categories: new Map([
-      ['authentication', t('Authentication')],
-      ['permission', t('Permission')],
-      ['rate_limit', t('Rate limit')],
-      ['quota', t('Quota')],
-      ['timeout', t('Timeout')],
-      ['transport', t('Transport')],
-      ['model_unavailable', t('Model unavailable')],
-      ['invalid_request', t('Invalid request')],
-      ['capacity', t('Capacity')],
-      ['upstream', t('Upstream')],
-      ['internal', t('Internal')],
-      ['unknown', t('Unknown')],
-    ]),
-    phases: new Map([
-      ['ingress', t('Ingress')],
-      ['attempt', t('Attempt')],
-      ['stream', t('Stream')],
-      ['task', t('Task')],
-    ]),
-    unknown: t('Unknown'),
-  }), [t])
+  }>(
+    () => ({
+      categories: new Map([
+        ['authentication', t('Authentication')],
+        ['permission', t('Permission')],
+        ['rate_limit', t('Rate limit')],
+        ['quota', t('Quota')],
+        ['timeout', t('Timeout')],
+        ['transport', t('Transport')],
+        ['model_unavailable', t('Model unavailable')],
+        ['invalid_request', t('Invalid request')],
+        ['capacity', t('Capacity')],
+        ['upstream', t('Upstream')],
+        ['internal', t('Internal')],
+        ['unknown', t('Unknown')],
+      ]),
+      phases: new Map([
+        ['ingress', t('Ingress')],
+        ['attempt', t('Attempt')],
+        ['stream', t('Stream')],
+        ['task', t('Task')],
+      ]),
+      unknown: t('Unknown'),
+    }),
+    [t]
+  )
 }
 
 export function useErrorMonitorColumns(
@@ -70,7 +73,8 @@ export function useErrorMonitorColumns(
       {
         accessorKey: 'category',
         header: t('Category'),
-        cell: ({ row }) => labels.categories.get(row.original.category) ?? labels.unknown,
+        cell: ({ row }) =>
+          labels.categories.get(row.original.category) ?? labels.unknown,
         meta: { label: t('Category'), mobileTitle: true },
       },
       {
@@ -103,7 +107,8 @@ export function useErrorMonitorColumns(
       {
         accessorKey: 'phase',
         header: t('Phase'),
-        cell: ({ row }) => labels.phases.get(row.original.phase) ?? labels.unknown,
+        cell: ({ row }) =>
+          labels.phases.get(row.original.phase) ?? labels.unknown,
         meta: { label: t('Phase') },
       },
       {
@@ -147,7 +152,11 @@ export function useErrorMonitorColumns(
         header: t('Evidence'),
         enableHiding: false,
         cell: ({ row }) => (
-          <Button variant='ghost' size='sm' onClick={() => onDetails(row.original)}>
+          <Button
+            variant='ghost'
+            size='sm'
+            onClick={() => onDetails(row.original)}
+          >
             {t('View evidence')}
           </Button>
         ),

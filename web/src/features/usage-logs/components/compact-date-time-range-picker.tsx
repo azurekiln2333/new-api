@@ -189,13 +189,15 @@ export function CompactDateTimeRangePicker({
           </div>
 
           <div className='flex flex-wrap gap-1.5'>
-            {([
-              { kind: 'today', label: t('Today') },
-              { kind: '7d', label: t('7 Days') },
-              { kind: 'week', label: t('This week') },
-              { kind: '30d', label: t('30 Days') },
-              { kind: 'month', label: t('Current month') },
-            ] satisfies { kind: DateTimeRangePreset; label: string }[])
+            {(
+              [
+                { kind: 'today', label: t('Today') },
+                { kind: '7d', label: t('7 Days') },
+                { kind: 'week', label: t('This week') },
+                { kind: '30d', label: t('30 Days') },
+                { kind: 'month', label: t('Current month') },
+              ] satisfies { kind: DateTimeRangePreset; label: string }[]
+            )
               .filter((preset) => !presets || presets.includes(preset.kind))
               .map((preset) => (
                 <Button

@@ -29,6 +29,7 @@ import {
 } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { useState } from 'react'
+import { toast } from 'sonner'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 
 import {
@@ -48,6 +49,7 @@ import { usePlaygroundConversation } from '../../../hooks/use-playground-convers
 import {
   ATTACHMENT_ACCEPT,
   ATTACHMENT_IDLE_MS,
+  ATTACHMENT_LIMIT_ERROR,
   ATTACHMENT_MEMORY_ERROR,
   ATTACHMENT_UNAVAILABLE,
   AttachmentActionsContext,
@@ -57,7 +59,7 @@ import {
   validateDraftCapacity,
 } from '../../../lib/input/playground-attachments'
 import { buildChatCompletionPayload } from '../../../lib/streaming/payload-builder'
-import type { Message } from '../../../types'
+import type { ChatCompletionRequest, Message } from '../../../types'
 import { PlaygroundMessageContent } from '../../message/playground-message-content'
 import { PlaygroundInput } from '../playground-input'
 
@@ -107,6 +109,45 @@ function imageFile(name = 'image.png'): File {
   return new File(['image'], name, { type: 'image/png' })
 }
 
+function getComposerForm(textarea: HTMLElement): HTMLFormElement {
+  const form = textarea.closest('form')
+  if (!form) throw new Error('Expected a composer form')
+  return form
+}
+
+function ConversationComposer() {
+  const [messages, updateMessages] = useState<Message[]>([])
+  const chat = useChatHandler({
+    config: { ...DEFAULT_CONFIG, model: 'model', stream: false },
+    parameterEnabled: DEFAULT_PARAMETER_ENABLED,
+    onMessageUpdate: updateMessages,
+  })
+  const conversation = usePlaygroundConversation({
+    messages,
+    updateMessages,
+    sendChat: chat.sendChat,
+    conversationId: 'chat',
+  })
+  return (
+    <PlaygroundInput
+      config={DEFAULT_CONFIG}
+      messages={messages}
+      getSendHistory={conversation.getSendHistory}
+      onSubmit={conversation.handleSendMessage}
+      disabled={chat.isGenerating}
+      models={[{ label: 'model', value: 'model' }]}
+      modelValue='model'
+      onModelChange={vi.fn()}
+      groups={[{ label: 'default', value: 'default', ratio: 1 }]}
+      groupValue='default'
+      onGroupChange={vi.fn()}
+      onConfigChange={vi.fn()}
+      onParameterEnabledChange={vi.fn()}
+      parameterEnabled={DEFAULT_PARAMETER_ENABLED}
+    />
+  )
+}
+
 test('picker, actual form drop and paste share allowlist, disabled state and live preview lifetime', async () => {
   const user = userEvent.setup({ applyAccept: false })
   const onError = vi.fn()
@@ -117,7 +158,7 @@ test('picker, actual form drop and paste share allowlist, disabled state and liv
   const first = screen.getByAltText('first.png')
   const firstUrl = first.getAttribute('src')
   const textarea = screen.getByRole('textbox', { name: 'Message' })
-  const form = textarea.closest('form')!
+  const form = getComposerForm(textarea)
   fireEvent.drop(form, { dataTransfer: { types: ['Files'], files: [imageFile('second.png')] } })
   expect(screen.getByAltText('second.png')).toBeInTheDocument()
   expect(first).toHaveAttribute('src', firstUrl)
@@ -172,7 +213,7 @@ test('a rejected pending submit restarts the draft idle expiry', async () => {
   render(<Composer accept={ATTACHMENT_ACCEPT} attachmentIdleMs={ATTACHMENT_IDLE_MS} onSubmit={onSubmit} onError={onError} />)
   fireEvent.change(screen.getByLabelText('Upload files'), { target: { files: [imageFile()] } })
   act(() => { vi.advanceTimersByTime(ATTACHMENT_IDLE_MS - 1000) })
-  await act(async () => { fireEvent.submit(screen.getByRole('textbox', { name: 'Message' }).closest('form')!) })
+  await act(async () => { fireEvent.submit(getComposerForm(screen.getByRole('textbox', { name: 'Message' }))) })
   expect(onSubmit).toHaveBeenCalledTimes(1)
   act(() => { vi.advanceTimersByTime(ATTACHMENT_IDLE_MS) })
   expect(screen.getByAltText('image.png')).toBeInTheDocument()
@@ -194,7 +235,7 @@ test('expired history does not revoke still-live composer previews when another 
   const liveUrl = screen.getByAltText('live.png').getAttribute('src')
   act(() => { vi.advanceTimersByTime(1000) })
   expect(() => buildChatCompletionPayload([{ key: 'old', from: 'user', versions: [{ id: 'old', content: 'old', attachments: historical }] }], DEFAULT_CONFIG, DEFAULT_PARAMETER_ENABLED)).toThrow(ATTACHMENT_UNAVAILABLE)
-  fireEvent.drop(screen.getByRole('textbox', { name: 'Message' }).closest('form')!, { dataTransfer: { types: ['Files'], files: [imageFile('second.png')] } })
+  fireEvent.drop(getComposerForm(screen.getByRole('textbox', { name: 'Message' })), { dataTransfer: { types: ['Files'], files: [imageFile('second.png')] } })
   expect(screen.getByAltText('live.png')).toHaveAttribute('src', liveUrl)
   expect(revoke).not.toHaveBeenCalledWith(liveUrl)
   unmount()
@@ -209,10 +250,10 @@ test('expired draft blocks text-only replay until the user explicitly removes th
   fireEvent.change(screen.getByLabelText('Upload files'), { target: { files: [imageFile()] } })
   act(() => { vi.advanceTimersByTime(ATTACHMENT_IDLE_MS) })
   expect(screen.getByRole('alert')).toHaveTextContent('Draft attachments expired')
-  fireEvent.submit(textarea.closest('form')!)
+  fireEvent.submit(getComposerForm(textarea))
   expect(onSubmit).not.toHaveBeenCalled()
   fireEvent.click(screen.getByRole('button', { name: 'Remove expired attachments' }))
-  await act(async () => { fireEvent.submit(textarea.closest('form')!) })
+  await act(async () => { fireEvent.submit(getComposerForm(textarea)) })
   expect(onSubmit).toHaveBeenCalledWith('Keep text', [])
 })
 
@@ -247,6 +288,128 @@ test('rejected conversation sends keep media and explicit retry sends exactly on
   const payload = buildChatCompletionPayload(resent, DEFAULT_CONFIG, DEFAULT_PARAMETER_ENABLED)
   expect(payload.messages[0].content).toEqual([{ type: 'text', text: 'Question' }, { type: 'file', file: { filename: 'notes.txt', file_data: file.url } }])
 })
+
+test.each(['changed text', 'removed attachment', 'replaced attachment'] as const)(
+  'a rejected three-file composer send retries with %s without resending the rejected pair',
+  async (change) => {
+    const user = userEvent.setup()
+    const post = vi.spyOn(api, 'post').mockRejectedValueOnce(new Error('offline')).mockResolvedValue({ data: { id: 'reply', object: 'chat.completion', created: 1, model: 'model', choices: [{ index: 0, message: { role: 'assistant', content: 'answer' }, finish_reason: 'stop' }] } })
+    render(<ConversationComposer />)
+    const textarea = screen.getByPlaceholderText('Ask anything')
+    await user.type(textarea, 'Question')
+    await user.upload(screen.getByLabelText('Upload files'), [
+      new File(['notes'], 'first.txt', { type: 'text/plain' }),
+      new File(['notes'], 'second.txt', { type: 'text/plain' }),
+      new File(['notes'], 'third.txt', { type: 'text/plain' }),
+    ])
+    fireEvent.submit(getComposerForm(textarea))
+    await waitFor(() => expect(post).toHaveBeenCalledTimes(1))
+    await waitFor(() => expect(textarea).toBeEnabled())
+    expect(textarea).toHaveValue('Question')
+    expect(screen.getByText('third.txt')).toBeInTheDocument()
+
+    if (change === 'changed text') {
+      await user.clear(textarea)
+      await user.type(textarea, 'Edited question')
+    } else {
+      await user.click(screen.getAllByRole('button', { name: 'Remove attachment' })[2])
+      expect(screen.queryByText('third.txt')).not.toBeInTheDocument()
+      if (change === 'replaced attachment') {
+        await user.upload(screen.getByLabelText('Upload files'), new File(['replacement'], 'replacement.txt', { type: 'text/plain' }))
+      }
+    }
+    fireEvent.submit(getComposerForm(textarea))
+    await waitFor(() => expect(post).toHaveBeenCalledTimes(2))
+    expect(post.mock.calls[1][0]).toBe('/pg/chat/completions')
+    const resent = post.mock.calls[1][1] as ChatCompletionRequest
+    const files = [
+      { type: 'file', file: { filename: 'first.txt', file_data: 'data:text/plain;base64,bm90ZXM=' } },
+      { type: 'file', file: { filename: 'second.txt', file_data: 'data:text/plain;base64,bm90ZXM=' } },
+    ]
+    if (change === 'changed text') files.push({ type: 'file', file: { filename: 'third.txt', file_data: 'data:text/plain;base64,bm90ZXM=' } })
+    if (change === 'replaced attachment') files.push({ type: 'file', file: { filename: 'replacement.txt', file_data: 'data:text/plain;base64,cmVwbGFjZW1lbnQ=' } })
+    expect(resent.messages).toEqual([{ role: 'user', content: [{ type: 'text', text: change === 'changed text' ? 'Edited question' : 'Question' }, ...files] }])
+    await waitFor(() => expect(textarea).toHaveValue(''))
+    expect(screen.queryByText('first.txt')).not.toBeInTheDocument()
+  }
+)
+
+test('a successful repeated composer message preserves its previous user and assistant pair', async () => {
+  const user = userEvent.setup()
+  const post = vi.spyOn(api, 'post').mockResolvedValue({ data: { id: 'reply', object: 'chat.completion', created: 1, model: 'model', choices: [{ index: 0, message: { role: 'assistant', content: 'answer' }, finish_reason: 'stop' }] } })
+  render(<ConversationComposer />)
+  const textarea = screen.getByPlaceholderText('Ask anything')
+  await user.type(textarea, 'Question')
+  fireEvent.submit(getComposerForm(textarea))
+  await waitFor(() => expect(textarea).toHaveValue(''))
+  await user.type(textarea, 'Question')
+  fireEvent.submit(getComposerForm(textarea))
+  await waitFor(() => expect(post).toHaveBeenCalledTimes(2))
+  expect((post.mock.calls[1][1] as ChatCompletionRequest).messages).toEqual([
+    { role: 'user', content: 'Question' },
+    { role: 'assistant', content: 'answer' },
+    { role: 'user', content: 'Question' },
+  ])
+})
+
+test('successful history still blocks a composer send above the full attachment limit before conversion', async () => {
+  const user = userEvent.setup()
+  const errorToast = vi.spyOn(toast, 'error')
+  const post = vi.spyOn(api, 'post').mockResolvedValue({ data: { id: 'reply', object: 'chat.completion', created: 1, model: 'model', choices: [{ index: 0, message: { role: 'assistant', content: 'answer' }, finish_reason: 'stop' }] } })
+  render(<ConversationComposer />)
+  const textarea = screen.getByPlaceholderText('Ask anything')
+  await user.type(textarea, 'Question')
+  await user.upload(screen.getByLabelText('Upload files'), [
+    new File(['notes'], 'first.txt', { type: 'text/plain' }),
+    new File(['notes'], 'second.txt', { type: 'text/plain' }),
+    new File(['notes'], 'third.txt', { type: 'text/plain' }),
+  ])
+  fireEvent.submit(getComposerForm(textarea))
+  await waitFor(() => expect(textarea).toHaveValue(''))
+  await user.type(textarea, 'Question')
+  await user.upload(screen.getByLabelText('Upload files'), [
+    new File(['notes'], 'fourth.txt', { type: 'text/plain' }),
+    new File(['notes'], 'fifth.txt', { type: 'text/plain' }),
+  ])
+  const conversion = vi.spyOn(FileReader.prototype, 'readAsDataURL')
+  fireEvent.submit(getComposerForm(textarea))
+  expect(errorToast).toHaveBeenCalledWith(ATTACHMENT_LIMIT_ERROR)
+  expect(conversion).not.toHaveBeenCalled()
+  expect(post).toHaveBeenCalledTimes(1)
+  expect(textarea).toHaveValue('Question')
+  expect(screen.getByText('fifth.txt')).toBeInTheDocument()
+})
+
+test.each(['conversation switch', 'history edit', 'assistant edit'] as const)(
+  '%s invalidates a rejected pair even when its message keys remain at the end',
+  async (change) => {
+    const initial: Message[] = [
+      { key: 'earlier-user', from: 'user', versions: [{ id: 'earlier-user', content: 'Earlier' }] },
+      { key: 'earlier-assistant', from: 'assistant', versions: [{ id: 'earlier-assistant', content: 'Earlier answer' }], status: 'complete' },
+    ]
+    const sendChat = vi.fn().mockResolvedValueOnce(false).mockResolvedValueOnce(true)
+    const { result, rerender } = renderHook(({ conversationId }) => {
+      const [messages, updateMessages] = useState(initial)
+      return { ...usePlaygroundConversation({ messages, updateMessages, sendChat, conversationId }), messages, updateMessages }
+    }, { initialProps: { conversationId: 'chat' } })
+    await act(async () => { expect(await result.current.handleSendMessage('Question')).toBe(false) })
+    if (change === 'conversation switch') {
+      rerender({ conversationId: 'other-chat' })
+      rerender({ conversationId: 'chat' })
+    } else if (change === 'history edit') {
+      act(() => result.current.updateMessages((previous) => previous.map((message, index) => index === 0 ? { ...message, versions: [{ ...message.versions[0], content: 'Saved history edit' }] } : message)))
+    } else {
+      act(() => result.current.handleEditMessage(result.current.messages[3]))
+      act(() => result.current.applyEdit('Saved history edit', false))
+    }
+    const history = result.current.messages
+    await act(async () => { expect(await result.current.handleSendMessage('Edited question')).toBe(true) })
+    const resent = sendChat.mock.calls[1][0] as Message[]
+    expect(resent).toHaveLength(6)
+    expect(resent.slice(0, 4)).toEqual(history)
+    expect(resent[4].versions[0].content).toBe('Edited question')
+  }
+)
 
 test('rapid additions keep the first preview and reject the entire batch above the count limit', () => {
   const onError = vi.fn()
@@ -355,11 +518,11 @@ test('unavailable channels disable uploads while keeping the current draft and c
   for (const selector of screen.getAllByRole('combobox')) expect(selector).toBeEnabled()
   const textarea = screen.getByPlaceholderText('Ask anything')
   fireEvent.change(textarea, { target: { value: 'Keep draft' } })
-  fireEvent.drop(textarea.closest('form')!, { dataTransfer: { types: ['Files'], files: [imageFile('disabled.png')] } })
+  fireEvent.drop(getComposerForm(textarea), { dataTransfer: { types: ['Files'], files: [imageFile('disabled.png')] } })
   expect(screen.queryByAltText('disabled.png')).not.toBeInTheDocument()
   expect(textarea).toHaveValue('Keep draft')
-  const composer = textarea.closest('form')!
-  for (const send of within(composer).getAllByRole('button', { name: 'Send' })) expect(send).toBeDisabled()
+  const composer = getComposerForm(textarea)
+  for (const send of within(composer).getAllByRole('button', { name: 'SendSend' })) expect(send).toBeDisabled()
   fireEvent.submit(composer)
   expect(onSubmit).not.toHaveBeenCalled()
 })

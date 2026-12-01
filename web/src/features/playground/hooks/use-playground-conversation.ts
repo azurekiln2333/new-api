@@ -55,9 +55,17 @@ export function usePlaygroundConversation({
   const { t } = useTranslation()
   const mounted = useRef(true)
   const sessionOwner = useRef(useAuthStore.getState().auth.user?.id)
-  const activeConversation = useRef(conversationId)
-  activeConversation.current = conversationId
-  const rejectedDraft = useRef<{ userKey: string; assistantKey: string; text: string; ids: string[] } | null>(null)
+  const activeConversation = useRef({ id: conversationId })
+  const rejectedDraft = useRef<{
+    owner: number | undefined
+    conversation: { id: string | null | undefined }
+    messages: Message[]
+    assistantKey: string
+  } | null>(null)
+  if (activeConversation.current.id !== conversationId) {
+    activeConversation.current = { id: conversationId }
+    rejectedDraft.current = null
+  }
   useEffect(() => {
     mounted.current = true
     return () => { mounted.current = false }
@@ -66,19 +74,31 @@ export function usePlaygroundConversation({
     null
   )
 
+  const getSendHistory = useCallback((): Message[] => {
+    const draft = rejectedDraft.current
+    // Only replace this rejected pair; composer edits do not change its identity.
+    if (
+      !draft ||
+      draft.owner !== useAuthStore.getState().auth.user?.id ||
+      draft.conversation !== activeConversation.current ||
+      draft.messages.length + 1 !== messages.length ||
+      draft.assistantKey !== messages.at(-1)?.key ||
+      messages.at(-1)?.from !== 'assistant' ||
+      !draft.messages.every((message, index) => message === messages[index])
+    ) return messages
+    return messages.slice(0, -2)
+  }, [messages])
+
   const handleSendMessage = useCallback(
     async (text: string, files: (FileUIPart & { id?: string })[] = []): Promise<boolean> => {
-      if (!mounted.current || sessionOwner.current !== useAuthStore.getState().auth.user?.id) return false
-      const previousDraft = rejectedDraft.current
-      const retryingDraft = previousDraft && previousDraft.text === text &&
-        previousDraft.userKey === messages.at(-2)?.key &&
-        previousDraft.assistantKey === messages.at(-1)?.key &&
-        files.length === previousDraft.ids.length &&
-        files.every((file, index) => file.id === previousDraft.ids[index])
-      const history = retryingDraft ? messages.slice(0, -2) : messages
-      const descriptors = retainAttachments(files, conversationId)
+      if (!mounted.current || activeConversation.current.id !== conversationId || sessionOwner.current !== useAuthStore.getState().auth.user?.id) return false
+      const history = getSendHistory()
       const nextMessages = appendUserMessagePair(history, text)
-      nextMessages[nextMessages.length - 2].versions[0].attachments = descriptors
+      const userMessage = nextMessages.at(-2)
+      const assistantMessage = nextMessages.at(-1)
+      if (!userMessage || !assistantMessage) return false
+      const descriptors = retainAttachments(files, conversationId)
+      userMessage.versions[0].attachments = descriptors
       try {
         validateMessageAttachments(nextMessages)
       } catch (error) {
@@ -88,24 +108,26 @@ export function usePlaygroundConversation({
         throw error
       }
       const owner = useAuthStore.getState().auth.user?.id
-      const submittedConversation = conversationId
+      const submittedConversation = activeConversation.current
+      rejectedDraft.current = null
       updateMessages(nextMessages)
+      releaseRemovedMessageAttachments(messages, nextMessages)
       let accepted = false
       try {
         accepted = await sendChat(nextMessages)
       } catch {
-        // Keep this exact draft for an explicit retry, including thrown failures.
+        // Keep the rejected pair available for an explicit, editable retry.
       }
       if (!mounted.current || activeConversation.current !== submittedConversation || owner !== useAuthStore.getState().auth.user?.id) return false
       rejectedDraft.current = accepted ? null : {
-        userKey: nextMessages[nextMessages.length - 2].key,
-        assistantKey: nextMessages[nextMessages.length - 1].key,
-        text,
-        ids: descriptors.map((descriptor) => descriptor.id),
+        owner,
+        conversation: submittedConversation,
+        messages: nextMessages.slice(0, -1),
+        assistantKey: assistantMessage.key,
       }
       return accepted
     },
-    [conversationId, messages, updateMessages, sendChat]
+    [conversationId, getSendHistory, messages, updateMessages, sendChat]
   )
 
   const handleRegenerateMessage = useCallback(
@@ -118,6 +140,7 @@ export function usePlaygroundConversation({
         toast.error(t(error instanceof Error ? error.message : 'Operation failed'))
         return
       }
+      rejectedDraft.current = null
       updateMessages(nextMessages)
       releaseRemovedMessageAttachments(messages, nextMessages)
       void sendChat(nextMessages)
@@ -155,6 +178,7 @@ export function usePlaygroundConversation({
           return
         }
       }
+      rejectedDraft.current = null
       setEditingMessageKey(null)
       updateMessages(editResult.messages)
       releaseRemovedMessageAttachments(messages, editResult.messages)
@@ -169,6 +193,7 @@ export function usePlaygroundConversation({
   const handleDeleteMessage = useCallback(
     (message: Message) => {
       const nextMessages = removeMessageByKey(messages, message.key)
+      rejectedDraft.current = null
       updateMessages(nextMessages)
       releaseRemovedMessageAttachments(messages, nextMessages)
     },
@@ -188,6 +213,7 @@ export function usePlaygroundConversation({
               versions: [{ ...message.versions[0], attachments: descriptors }, ...message.versions.slice(1)],
             }
           : message)
+        rejectedDraft.current = null
         updateMessages(nextMessages)
         releaseRemovedMessageAttachments(messages, nextMessages)
         return true
@@ -206,6 +232,7 @@ export function usePlaygroundConversation({
             versions: [{ ...message.versions[0], attachments: previous.filter((item) => item.id !== attachmentId) }, ...message.versions.slice(1)],
           }
         : message)
+      rejectedDraft.current = null
       updateMessages(nextMessages)
       releaseRemovedMessageAttachments(messages, nextMessages)
     },
@@ -213,6 +240,7 @@ export function usePlaygroundConversation({
 
   return {
     attachmentActions,
+    getSendHistory,
     editingMessageKey,
     handleSendMessage,
     handleRegenerateMessage,

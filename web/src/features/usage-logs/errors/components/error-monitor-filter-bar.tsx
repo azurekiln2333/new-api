@@ -28,7 +28,6 @@ import {
   LogsFilterToolbar,
 } from '../../components/logs-filter-toolbar'
 import type { ErrorMonitorFilters, ErrorMonitorGroup } from '../api'
-
 import { useErrorMonitorLabels } from './error-monitor-columns'
 
 export function ErrorMonitorFilterBar(props: {
@@ -46,11 +45,21 @@ export function ErrorMonitorFilterBar(props: {
       <CompactDateTimeRangePicker
         presets={['today', '7d', 'week']}
         pastOnly
-        start={props.filters.start_timestamp === undefined ? undefined : new Date(props.filters.start_timestamp * 1000)}
-        end={props.filters.end_timestamp === undefined ? undefined : new Date(props.filters.end_timestamp * 1000)}
+        start={
+          props.filters.start_timestamp === undefined
+            ? undefined
+            : new Date(props.filters.start_timestamp * 1000)
+        }
+        end={
+          props.filters.end_timestamp === undefined
+            ? undefined
+            : new Date(props.filters.end_timestamp * 1000)
+        }
         onChange={({ start, end }) =>
           props.onChange({
-            start_timestamp: start ? Math.floor(start.getTime() / 1000) : undefined,
+            start_timestamp: start
+              ? Math.floor(start.getTime() / 1000)
+              : undefined,
             end_timestamp: end ? Math.floor(end.getTime() / 1000) : undefined,
           })
         }
@@ -65,10 +74,14 @@ export function ErrorMonitorFilterBar(props: {
           value={props.filters.category ?? 'all'}
           options={[
             { value: 'all', label: t('All categories') },
-            ...Array.from(labels.categories, ([value, label]) => ({ value, label })),
+            ...Array.from(labels.categories, ([value, label]) => ({
+              value,
+              label,
+            })),
           ]}
           onValueChange={(value) => {
-            if (value !== null) props.onChange({ category: value === 'all' ? undefined : value })
+            if (value !== null)
+              props.onChange({ category: value === 'all' ? undefined : value })
           }}
           className='w-full'
         />
@@ -82,7 +95,14 @@ export function ErrorMonitorFilterBar(props: {
           max={599}
           step={1}
           value={props.filters.status_code ?? ''}
-          onChange={(event) => props.onChange({ status_code: event.target.value === '' ? undefined : event.target.valueAsNumber })}
+          onChange={(event) =>
+            props.onChange({
+              status_code:
+                event.target.value === ''
+                  ? undefined
+                  : event.target.valueAsNumber,
+            })
+          }
         />
       </LogsFilterField>
       <LogsFilterField>
@@ -93,7 +113,14 @@ export function ErrorMonitorFilterBar(props: {
           min={1}
           step={1}
           value={props.filters.channel_id ?? ''}
-          onChange={(event) => props.onChange({ channel_id: event.target.value === '' ? undefined : event.target.valueAsNumber })}
+          onChange={(event) =>
+            props.onChange({
+              channel_id:
+                event.target.value === ''
+                  ? undefined
+                  : event.target.valueAsNumber,
+            })
+          }
         />
       </LogsFilterField>
       <LogsFilterField>
@@ -101,20 +128,36 @@ export function ErrorMonitorFilterBar(props: {
           aria-label={t('Model name')}
           placeholder={t('Model name')}
           value={props.filters.model_name ?? ''}
-          onChange={(event) => props.onChange({ model_name: event.target.value || undefined })}
+          onChange={(event) =>
+            props.onChange({ model_name: event.target.value || undefined })
+          }
         />
       </LogsFilterField>
     </>
   )
-  const filterCount = [props.filters.category, props.filters.status_code, props.filters.channel_id, props.filters.model_name].filter((value) => value !== undefined).length
+  const filterCount = [
+    props.filters.category,
+    props.filters.status_code,
+    props.filters.channel_id,
+    props.filters.model_name,
+  ].filter((value) => value !== undefined).length
   return (
     <LogsFilterToolbar
       table={props.table}
-      primaryFilters={<>{dateFilter}{fields}</>}
+      primaryFilters={
+        <>
+          {dateFilter}
+          {fields}
+        </>
+      }
       mobilePinnedFilters={dateFilter}
       mobileFilters={fields}
       mobileFilterCount={filterCount}
-      hasActiveFilters={filterCount > 0 || props.filters.start_timestamp !== undefined || props.filters.end_timestamp !== undefined}
+      hasActiveFilters={
+        filterCount > 0 ||
+        props.filters.start_timestamp !== undefined ||
+        props.filters.end_timestamp !== undefined
+      }
       searchLoading={props.isFetching}
       onSearch={props.onSearch}
       onReset={props.onReset}

@@ -291,18 +291,9 @@ export function retainAttachments(
 }
 
 export function validateDraftSend(
-  messages: Message[],
-  text: string,
+  history: Message[],
   files: PromptInputFile[]
 ): void {
-  const latestUser = messages.at(-2)
-  const previousFiles = latestUser?.versions[0]?.attachments ?? []
-  const retrying =
-    latestUser?.from === 'user' &&
-    latestUser.versions[0]?.content === text &&
-    previousFiles.length === files.length &&
-    files.every((file, index) => file.id === previousFiles[index]?.id)
-  const history = retrying ? messages.slice(0, -2) : messages
   validateMessageAttachments(history)
   const descriptors = history.flatMap(
     (message) => message.versions[0]?.attachments ?? []

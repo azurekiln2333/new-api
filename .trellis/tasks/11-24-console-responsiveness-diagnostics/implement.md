@@ -513,3 +513,50 @@ resume previous writes. Their assistant-turn counts were below 95 at dispatch,
 and rollover remains mandatory before 100. No local executable validation or
 production database operation is authorized. E: migration and Herdr handoff
 remain pending until final GitHub checks, merge and release complete.
+
+### 2026-12-01 worktree audit and remaining exact-source repairs
+
+The user requested an accounting of the many old worktrees. Root recorded the
+21-tree Git/metadata snapshot in `research/worktree-capture-audit-20261201.md`.
+Twelve old clean HEADs are in GitHub main and the clean original mapping lane is
+patch-equivalent. Runtime/discovery composition and five dirty old-tree residuals
+are not certified for disposal. No tree was deleted, reset, or copied wholesale;
+the original root and E: target remain untouched.
+
+PR19 head `26e3ac6f58c47c87dea53d4e663b337ff00a675f` ran in hosted
+`46581738811` with merge tree `cf17aaf20437240e43bd5aa9d215877f96126260`.
+All three top-level jobs failed. Root and independent-module compile/build/vet
+stages passed, but these are not a full acceptance. Integration evidence reports
+35 startup invocations; monitor MySQL 8.4.13 and PostgreSQL 16.16 cases passed.
+SQLite 3.50.4 monitor grouping hit its five-second deadline after its 50,000-row
+capacity/eviction assertions passed. That distinct failure is assigned to pM in
+the existing monitor production/test files; increasing deadlines or weakening
+the capacity fixture is not an accepted fix. Other observed backend/integration
+failures map to the seven frozen R34 assertion/fixture corrections.
+
+R27 rejected attachment retry correction is independently source accepted: the
+hook identifies its exact failed pair by owner, conversation lifetime, prefix,
+user and assistant identity. Both preflight and final send use that history;
+changed text and removed/replaced files may retry without double-counting failed
+media. Successful duplicate history and explicit history edits remain distinct.
+Actual composer regressions are authored; hosted execution remains pending.
+
+The monitor probe now preserves detailed column metadata and a fixed historical
+coverage timestamp, independently source reviewed. ParseQuery rejects malformed
+verification cutoffs before enqueue. R29 viewer type narrowing and detail-view
+lint correction are frozen. Translation inputs contain 96 new keys across seven
+locales with six static registrations; independent source review found no defect.
+Root applied only reviewed, unchanged-path formatter/route artifact hunks from
+the hosted merge tree, whose tree hash matches the pushed head. No formatter or
+route/locale generator ran locally; regenerated locale artifacts remain pending.
+
+Further bounded final review found four R34 outbound presentation gaps: spoofed
+upstream codes bypassing safe projection, raw native Chat error frames, converted
+Responses failure prose, and HTTP-200 error objects omitting type. Native
+`r34_outbound_projection` owns the four affected production files and two existing
+regression suites; original retry/health/accounting semantics must remain intact.
+p2 separately owns context propagation for retained-verification progress and
+bounded terminal state writes in the existing system-task model/service/test
+files. These corrections remain outside this capture pending final source review
+and hosted acceptance. Full
+checks, generated locales, merge, release and E: handoff remain open.

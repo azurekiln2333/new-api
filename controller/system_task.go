@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"io"
 	"net/http"
+	"net/url"
 	"strconv"
 
 	"github.com/QuantumNous/new-api/common"
@@ -37,8 +38,13 @@ func CreateLogCleanupSystemTask(c *gin.Context) {
 }
 
 func CreateUsageStatisticsVerificationSystemTask(c *gin.Context) {
+	query, err := url.ParseQuery(c.Request.URL.RawQuery)
+	if err != nil {
+		common.ApiErrorStatus(c, http.StatusBadRequest, common.NewMessage("Invalid parameters"))
+		return
+	}
 	var target *int64
-	if values, present := c.Request.URL.Query()["target_timestamp"]; present {
+	if values, present := query["target_timestamp"]; present {
 		if len(values) != 1 {
 			common.ApiErrorStatus(c, http.StatusBadRequest, common.NewMessage("Invalid parameters"))
 			return
