@@ -33,6 +33,7 @@ import {
   within,
 } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
+import type { AxiosAdapter } from 'axios'
 import { useState } from 'react'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 
@@ -2139,6 +2140,248 @@ test('a failed detail request blocks updating until retry loads the saved channe
   expect(screen.getByRole('button', { name: 'Update Channel' })).toBeEnabled()
 })
 
+test.each(['success', 'business error', 'wrong identity'])(
+  'reopening a cached channel waits for this opening detail: %s',
+  async (outcome) => {
+    pluginOptions = []
+    editingChannel = {
+      ...editingChannel,
+      name: 'Cached channel',
+      models: 'cached-model',
+      model_mapping: '{"cached-model":"Cached-Upstream"}',
+      channel_info: {
+        ...editingChannel.channel_info,
+        is_multi_key: true,
+        multi_key_size: 2,
+        key_entry_revision: 7,
+      },
+    }
+    const freshChannel = {
+      ...editingChannel,
+      name: 'Fresh channel',
+      base_url: 'https://fresh.example',
+      models: 'fresh-model',
+      model_mapping: '{"fresh-model":"Fresh-Upstream"}',
+      channel_info: { ...editingChannel.channel_info, key_entry_revision: 11 },
+    }
+    client.setQueryDefaults(['channels', 'detail'], { staleTime: Infinity })
+    client.setQueryData(['channels', 'detail', 42], {
+      success: true,
+      data: editingChannel,
+    })
+    const freshReply = deferredResponse<void>()
+    let detailReads = 0
+    const originalGet = vi.mocked(api.get).getMockImplementation()
+    vi.mocked(api.get).mockImplementation(async (url, config) => {
+      if (url !== '/api/channel/42') return originalGet?.(url, config)
+      detailReads += 1
+      if (detailReads === 1) {
+        return { data: { success: true, data: editingChannel } }
+      }
+      if (detailReads === 2) {
+        await freshReply.promise
+        if (outcome === 'business error') {
+          return { data: { success: false, message: 'Failed to load channel' } }
+        }
+        if (outcome === 'wrong identity') {
+          return { data: { success: true, data: { ...freshChannel, id: 99 } } }
+        }
+      }
+      return { data: { success: true, data: freshChannel } }
+    })
+    const put = vi.spyOn(api, 'put').mockResolvedValue({
+      data: { success: true },
+    })
+    const user = userEvent.setup()
+    render(<ConfigurationHarness currentRow={editingChannel} />)
+    await screen.findByDisplayValue('Cached channel')
+    await user.click(screen.getByRole('button', { name: 'Cancel' }))
+    await waitFor(() =>
+      expect(
+        screen.queryByRole('dialog', { name: 'Edit Channel' })
+      ).not.toBeInTheDocument()
+    )
+    await user.click(screen.getByRole('button', { name: 'Open channel' }))
+    await waitFor(() => expect(detailReads).toBe(2))
+    expect(
+      screen.queryByDisplayValue('Cached channel')
+    ).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Update Channel' })).toBeDisabled()
+    expect(
+      screen.getByRole('button', { name: 'Change provider' })
+    ).toBeDisabled()
+    const channelForm = document.getElementById('channel-form')
+    expect(channelForm).not.toBeNull()
+    if (!channelForm) throw new Error('channel form missing')
+    await act(async () => {
+      fireEvent.submit(channelForm)
+    })
+    expect(put).not.toHaveBeenCalled()
+
+    await act(async () => freshReply.resolve())
+    if (outcome !== 'success') {
+      expect(await screen.findByRole('button', { name: 'Retry' })).toBeVisible()
+      expect(screen.queryByLabelText('Name *')).not.toBeInTheDocument()
+      expect(
+        screen.getByRole('button', { name: 'Update Channel' })
+      ).toBeDisabled()
+      await act(async () => {
+        fireEvent.submit(channelForm)
+      })
+      expect(put).not.toHaveBeenCalled()
+      await user.click(screen.getByRole('button', { name: 'Retry' }))
+    }
+    expect(await screen.findByDisplayValue('Fresh channel')).toBeVisible()
+    expect(screen.getByLabelText(/^Base URL$/)).toHaveValue(
+      'https://fresh.example'
+    )
+    await user.click(screen.getByRole('button', { name: 'Update Channel' }))
+    await waitFor(() => expect(put).toHaveBeenCalledTimes(1))
+    expect(put.mock.calls[0]?.[1]).toMatchObject({
+      id: 42,
+      name: 'Fresh channel',
+      base_url: 'https://fresh.example',
+      models: 'fresh-model',
+      model_mapping: '{"fresh-model":"Fresh-Upstream"}',
+      expected_revision: 11,
+    })
+    expect(put.mock.calls[0]?.[1]).not.toHaveProperty('key')
+  }
+)
+
+test('reopening cancels the old detail GET and cannot deduplicate onto its unfinished request', async () => {
+  pluginOptions = []
+  const oldReply = deferredResponse<void>()
+  const freshReply = deferredResponse<void>()
+  const originalAdapter = api.defaults.adapter
+  const mockGet = vi.mocked(api.get).getMockImplementation()
+  if (!mockGet) throw new Error('channel API fixture missing')
+  vi.mocked(api.get).mockRestore()
+  const realGet = api.get.bind(api)
+  const get = vi.spyOn(api, 'get').mockImplementation((url, config) => {
+    if (url === '/api/channel/42') return realGet(url, config)
+    return mockGet(url, config)
+  })
+  let detailReads = 0
+  const adapter: AxiosAdapter = async (config) => {
+    detailReads += 1
+    const firstOpening = detailReads === 1
+    await (firstOpening ? oldReply.promise : freshReply.promise)
+    return {
+      data: {
+        success: true,
+        data: {
+          ...editingChannel,
+          name: firstOpening ? 'Obsolete detail' : 'Current detail',
+        },
+      },
+      status: 200,
+      statusText: 'OK',
+      headers: {},
+      config,
+    }
+  }
+  api.defaults.adapter = adapter
+  try {
+    const user = userEvent.setup()
+    render(<ConfigurationHarness currentRow={editingChannel} />)
+    await waitFor(() => expect(detailReads).toBe(1))
+    const oldSignal = get.mock.calls.find(
+      ([url]) => url === '/api/channel/42'
+    )?.[1]?.signal
+    expect(oldSignal).toBeInstanceOf(AbortSignal)
+    expect(oldSignal?.aborted).toBe(false)
+    await user.click(screen.getByRole('button', { name: 'Cancel' }))
+    await waitFor(() =>
+      expect(
+        screen.queryByRole('dialog', { name: 'Edit Channel' })
+      ).not.toBeInTheDocument()
+    )
+    expect(oldSignal?.aborted).toBe(true)
+    await user.click(screen.getByRole('button', { name: 'Open channel' }))
+    // The first adapter is still pending: a shared GET would never get here.
+    await waitFor(() => expect(detailReads).toBe(2))
+    const freshSignal = get.mock.calls.filter(
+      ([url]) => url === '/api/channel/42'
+    )[1]?.[1]?.signal
+    expect(freshSignal).toBeInstanceOf(AbortSignal)
+    expect(freshSignal).not.toBe(oldSignal)
+    expect(freshSignal?.aborted).toBe(false)
+    await act(async () => oldReply.resolve())
+    expect(
+      screen.queryByDisplayValue('Obsolete detail')
+    ).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Update Channel' })).toBeDisabled()
+    await act(async () => freshReply.resolve())
+    expect(await screen.findByDisplayValue('Current detail')).toBeVisible()
+    expect(
+      screen.queryByDisplayValue('Obsolete detail')
+    ).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Update Channel' })).toBeEnabled()
+  } finally {
+    oldReply.resolve()
+    freshReply.resolve()
+    api.defaults.adapter = originalAdapter
+  }
+})
+
+test('background channel detail refresh blocks writes and preserves the draft through failure and Retry', async () => {
+  pluginOptions = []
+  const refreshReply = deferredResponse<void>()
+  let detailReads = 0
+  const originalGet = vi.mocked(api.get).getMockImplementation()
+  vi.mocked(api.get).mockImplementation(async (url, config) => {
+    if (url !== '/api/channel/42') return originalGet?.(url, config)
+    detailReads += 1
+    if (detailReads === 2) {
+      await refreshReply.promise
+      throw new Error('Channel details unavailable')
+    }
+    return { data: { success: true, data: editingChannel } }
+  })
+  const put = vi.spyOn(api, 'put').mockResolvedValue({
+    data: { success: true },
+  })
+  const user = userEvent.setup()
+  render(<ConfigurationHarness currentRow={editingChannel} />)
+  await screen.findByDisplayValue('Existing channel')
+  fireEvent.change(screen.getByLabelText('Name *'), {
+    target: { value: 'Unsaved channel draft' },
+  })
+  let refresh: Promise<void> | undefined
+  act(() => {
+    refresh = client.refetchQueries({ queryKey: ['channels', 'detail'] })
+  })
+  await waitFor(() => expect(detailReads).toBe(2))
+  expect(screen.getByDisplayValue('Unsaved channel draft')).toBeVisible()
+  expect(screen.getByRole('button', { name: 'Update Channel' })).toBeDisabled()
+  const channelForm = document.getElementById('channel-form')
+  expect(channelForm).not.toBeNull()
+  if (!channelForm) throw new Error('channel form missing')
+  await act(async () => {
+    fireEvent.submit(channelForm)
+  })
+  expect(put).not.toHaveBeenCalled()
+  await act(async () => {
+    refreshReply.resolve()
+    await refresh
+  })
+  expect(await screen.findByText('Failed to load channel')).toBeVisible()
+  expect(screen.getByDisplayValue('Unsaved channel draft')).toBeVisible()
+  expect(screen.getByRole('button', { name: 'Update Channel' })).toBeDisabled()
+  await user.click(screen.getByRole('button', { name: 'Retry' }))
+  await waitFor(() =>
+    expect(screen.getByRole('button', { name: 'Update Channel' })).toBeEnabled()
+  )
+  expect(screen.getByDisplayValue('Unsaved channel draft')).toBeVisible()
+  await user.click(screen.getByRole('button', { name: 'Update Channel' }))
+  await waitFor(() => expect(put).toHaveBeenCalledTimes(1))
+  expect(put.mock.calls[0]?.[1]).toMatchObject({
+    id: 42,
+    name: 'Unsaved channel draft',
+  })
+})
+
 test('restoring routing defaults clears the configured indicator for both the block and category', async () => {
   editingChannel = { ...editingChannel, auto_ban: 0 }
   const user = userEvent.setup()
@@ -3265,6 +3508,292 @@ test('normal and floating channel mapping use site request models and channel pl
   ).toBeVisible()
   expect(
     screen.queryByRole('option', { name: 'catalog-request-only' })
+  ).not.toBeInTheDocument()
+})
+
+test.each([
+  { failure: 'business', floating: false },
+  { failure: 'transport', floating: true },
+  { failure: 'missing data', floating: false },
+])(
+  'site catalog $failure shows Retry and preserves mapping drafts (floating=$floating)',
+  async ({ failure, floating }) => {
+    if (floating) useWideScreen()
+    pluginOptions = []
+    editingChannel.models = 'saved-request,channel-upstream'
+    editingChannel.model_mapping = '{"saved-request":"saved-upstream"}'
+    const firstReply = deferredResponse<void>()
+    const retryReply = deferredResponse<{
+      data: { success: boolean; data: Array<{ id: string }> }
+    }>()
+    let catalogReads = 0
+    const originalGet = vi.mocked(api.get).getMockImplementation()
+    vi.mocked(api.get).mockImplementation(async (url, config) => {
+      if (url !== '/api/channel/models') return originalGet?.(url, config)
+      catalogReads += 1
+      if (catalogReads > 1) return retryReply.promise
+      await firstReply.promise
+      if (failure === 'transport') throw new Error('Failed to load models')
+      if (failure === 'missing data') return { data: { success: true } }
+      return { data: { success: false, message: 'Failed to load models' } }
+    })
+    const put = vi.spyOn(api, 'put').mockResolvedValue({
+      data: { success: true },
+    })
+    const user = userEvent.setup()
+    render(<ConfigurationHarness currentRow={editingChannel} />)
+    await screen.findByDisplayValue('Existing channel')
+    const modelScope = screen.getByRole('group', { name: 'Models' })
+    await user.type(
+      within(modelScope).getByRole('combobox', {
+        name: 'Select models or add custom ones',
+      }),
+      'draft-model,'
+    )
+    expect(
+      within(modelScope).getByRole('button', { name: 'draft-model' })
+    ).toBeVisible()
+    if (floating) {
+      await user.click(screen.getByRole('button', { name: 'Redirect panel' }))
+    } else {
+      await user.click(screen.getByRole('tab', { name: /Routing & Mapping/ }))
+    }
+    const editor = within(
+      floating
+        ? await screen.findByRole('complementary', { name: 'Model redirects' })
+        : screen.getByRole('group', { name: 'Model Mapping' })
+    )
+    expect(editor.getByText('Loading current models...')).toBeVisible()
+    const request = editor.getByRole('combobox', {
+      name: 'Request Model Name',
+    })
+    const upstream = editor.getByRole('combobox', {
+      name: 'Upstream Model Name',
+    })
+    expect(request).toHaveValue('saved-request')
+    expect(upstream).toHaveValue('saved-upstream')
+    fireEvent.change(request, { target: { value: 'manual-request' } })
+    fireEvent.change(upstream, { target: { value: 'manual-upstream' } })
+
+    await act(async () => firstReply.resolve())
+    expect(await editor.findByRole('button', { name: 'Retry' })).toBeVisible()
+    expect(request).toHaveValue('manual-request')
+    expect(upstream).toHaveValue('manual-upstream')
+    await user.click(editor.getByRole('button', { name: 'Retry' }))
+    await waitFor(() => expect(catalogReads).toBe(2))
+    expect(editor.getByText('Loading current models...')).toBeVisible()
+    expect(request).toHaveValue('manual-request')
+    expect(upstream).toHaveValue('manual-upstream')
+
+    // A real empty catalog is successful; a missing catalog above was not.
+    const models = failure === 'missing data' ? [] : [{ id: 'site-request' }]
+    await act(async () =>
+      retryReply.resolve({ data: { success: true, data: models } })
+    )
+    await waitFor(() =>
+      expect(
+        editor.queryByText('Loading current models...')
+      ).not.toBeInTheDocument()
+    )
+    expect(
+      editor.queryByRole('button', { name: 'Retry' })
+    ).not.toBeInTheDocument()
+    expect(modelScope).toHaveTextContent('draft-model')
+    expect(request).toHaveValue('manual-request')
+    expect(upstream).toHaveValue('manual-upstream')
+    if (models.length > 0) {
+      await user.click(request)
+      expect(
+        await screen.findByRole('option', { name: 'site-request' })
+      ).toBeVisible()
+    }
+    await user.click(upstream)
+    expect(
+      await screen.findByRole('option', { name: 'channel-upstream' })
+    ).toBeVisible()
+    expect(
+      screen.queryByRole('option', { name: 'site-request' })
+    ).not.toBeInTheDocument()
+    expect(put).not.toHaveBeenCalled()
+  }
+)
+
+test.each([
+  'identity',
+  'role',
+  'sensitive permission',
+  'read permission',
+  'demotion',
+  'logout',
+])(
+  'site catalog follows a live %s change without exposing the prior suggestions',
+  async (change) => {
+    pluginOptions = []
+    editingChannel.model_mapping = '{"manual-request":"manual-upstream"}'
+    const initialUser = {
+      id: 10,
+      username: 'catalog-editor',
+      role: ROLE.ADMIN,
+      permissions: {
+        admin_permissions: {
+          channel: {
+            read: true,
+            write: true,
+            operate: true,
+            sensitive_write: true,
+          },
+        },
+      },
+    }
+    useAuthStore.setState({
+      auth: { ...originalAuth, user: initialUser },
+    })
+    const replacement = deferredResponse<{
+      data: { success: boolean; data: Array<{ id: string }> }
+    }>()
+    let catalogReads = 0
+    const originalGet = vi.mocked(api.get).getMockImplementation()
+    vi.mocked(api.get).mockImplementation(async (url, config) => {
+      if (url !== '/api/channel/models') return originalGet?.(url, config)
+      catalogReads += 1
+      if (catalogReads > 1) return replacement.promise
+      return { data: { success: true, data: [{ id: 'prior-site-request' }] } }
+    })
+    const user = userEvent.setup()
+    render(<ConfigurationHarness currentRow={editingChannel} />)
+    await screen.findByDisplayValue('Existing channel')
+    await user.click(screen.getByRole('tab', { name: /Routing & Mapping/ }))
+    const editor = within(screen.getByRole('group', { name: 'Model Mapping' }))
+    await user.click(
+      editor.getByRole('combobox', { name: 'Request Model Name' })
+    )
+    expect(
+      await screen.findByRole('option', { name: 'prior-site-request' })
+    ).toBeVisible()
+
+    let nextRole = initialUser.role
+    if (change === 'role') nextRole = ROLE.SUPER_ADMIN
+    if (change === 'demotion') nextRole = ROLE.USER
+    const nextUser = {
+      ...initialUser,
+      id: change === 'identity' ? 11 : initialUser.id,
+      role: nextRole,
+      permissions: {
+        admin_permissions: {
+          channel: {
+            ...initialUser.permissions.admin_permissions.channel,
+            read: change !== 'read permission',
+            sensitive_write: change !== 'sensitive permission',
+          },
+        },
+      },
+    }
+    act(() => {
+      useAuthStore.setState({
+        auth: {
+          ...originalAuth,
+          user: change === 'logout' ? null : nextUser,
+        },
+      })
+    })
+    expect(
+      screen.queryByRole('option', { name: 'prior-site-request' })
+    ).not.toBeInTheDocument()
+    expect(
+      editor.getByRole('combobox', { name: 'Request Model Name' })
+    ).toHaveValue('manual-request')
+    expect(
+      editor.getByRole('combobox', { name: 'Upstream Model Name' })
+    ).toHaveValue('manual-upstream')
+
+    if (['read permission', 'demotion', 'logout'].includes(change)) {
+      expect(
+        editor.getByText('No permission to perform this action')
+      ).toBeVisible()
+      expect(catalogReads).toBe(1)
+      expect(
+        editor.queryByRole('button', { name: 'Retry' })
+      ).not.toBeInTheDocument()
+      return
+    }
+    await waitFor(() => expect(catalogReads).toBe(2))
+    expect(editor.getByText('Loading current models...')).toBeVisible()
+    await act(async () =>
+      replacement.resolve({
+        data: { success: true, data: [{ id: 'current-site-request' }] },
+      })
+    )
+    expect(
+      await screen.findByRole('option', { name: 'current-site-request' })
+    ).toBeVisible()
+    expect(
+      screen.queryByRole('option', { name: 'prior-site-request' })
+    ).not.toBeInTheDocument()
+  }
+)
+
+test('identity replacement and unmount abort pending site catalogs and ignore late results', async () => {
+  pluginOptions = []
+  editingChannel.model_mapping = '{"manual-request":"manual-upstream"}'
+  const firstReply = deferredResponse<{
+    data: { success: boolean; data: Array<{ id: string }> }
+  }>()
+  const secondReply = deferredResponse<{
+    data: { success: boolean; data: Array<{ id: string }> }
+  }>()
+  let catalogReads = 0
+  const originalGet = vi.mocked(api.get).getMockImplementation()
+  const get = vi.mocked(api.get).mockImplementation(async (url, config) => {
+    if (url !== '/api/channel/models') return originalGet?.(url, config)
+    catalogReads += 1
+    return catalogReads === 1 ? firstReply.promise : secondReply.promise
+  })
+  const user = userEvent.setup()
+  const view = render(<ConfigurationHarness currentRow={editingChannel} />)
+  await screen.findByDisplayValue('Existing channel')
+  await user.click(screen.getByRole('tab', { name: /Routing & Mapping/ }))
+  const firstSignal = get.mock.calls.find(
+    ([url]) => url === '/api/channel/models'
+  )?.[1]?.signal
+  expect(firstSignal).toBeInstanceOf(AbortSignal)
+  expect(firstSignal?.aborted).toBe(false)
+  act(() => {
+    useAuthStore.setState({
+      auth: {
+        ...originalAuth,
+        user: { id: 2, username: 'other-root', role: ROLE.SUPER_ADMIN },
+      },
+    })
+  })
+  await waitFor(() => expect(catalogReads).toBe(2))
+  expect(firstSignal?.aborted).toBe(true)
+  await act(async () =>
+    firstReply.resolve({
+      data: { success: true, data: [{ id: 'obsolete-site-request' }] },
+    })
+  )
+  const editor = within(screen.getByRole('group', { name: 'Model Mapping' }))
+  expect(editor.getByText('Loading current models...')).toBeVisible()
+  await user.click(
+    editor.getByRole('combobox', { name: 'Request Model Name' })
+  )
+  expect(
+    screen.queryByRole('option', { name: 'obsolete-site-request' })
+  ).not.toBeInTheDocument()
+  const secondSignal = get.mock.calls.filter(
+    ([url]) => url === '/api/channel/models'
+  )[1]?.[1]?.signal
+  expect(secondSignal).toBeInstanceOf(AbortSignal)
+  expect(secondSignal?.aborted).toBe(false)
+  view.unmount()
+  expect(secondSignal?.aborted).toBe(true)
+  await act(async () =>
+    secondReply.resolve({
+      data: { success: true, data: [{ id: 'late-site-request' }] },
+    })
+  )
+  expect(
+    screen.queryByRole('dialog', { name: 'Edit Channel' })
   ).not.toBeInTheDocument()
 })
 

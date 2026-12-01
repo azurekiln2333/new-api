@@ -130,6 +130,51 @@ cannot replace another editor's state. Render remarks as escaped text, never as
 HTML. Tests belong in the existing Multi-Key manager and scope suites, alongside
 shared MultiSelect hint and channel configuration tests.
 
+## Channel editor fresh detail and catalog reads
+
+### 1. Scope / Trigger
+
+Apply when opening or reopening channel editing, replacing the target channel,
+or changing the current account, role or relevant permission while it is open.
+
+### 2. Signatures
+
+`getChannel(id, signal?)` and `getAllModels(signal?)` consume the query's
+AbortSignal while preserving their existing response envelopes.
+
+### 3. Contracts
+
+Each editor opening has its own detail-read generation. Only a successful fresh
+response matching the current channel ID can initialize that opening; cached
+detail from a previous opening is insufficient. Site model queries include live
+identity, role and permission inputs and mask unavailable cached suggestions.
+Request-ID suggestions come from the site catalog; upstream-ID suggestions come
+from channel/fetched upstream models. Preserve custom values and unsaved drafts.
+
+### 4. Validation & Error Matrix
+
+Pending, failed or mismatched fresh detail blocks Update. Show the shared
+loading/error/Retry UI. Retry after initialization preserves edits. Recheck the
+current target and read state after an asynchronous confirmation. Closing or
+replacing the editor aborts its HTTP read, including deduplicated requests.
+
+### 5. Good / Base / Bad Cases
+
+Good: reopen a channel and initialize from its newly completed read. Base: a
+failed catalog read retains custom mapping drafts while offering Retry. Bad:
+cached detail initializes the form before the new opening's read succeeds.
+
+### 6. Tests Required
+
+Extend `channel-configuration.test.tsx` with deferred fresh/cached/error/mismatched
+reads, reopen and target changes, identity/permission changes, preserved drafts,
+and real API cancellation/deduplication through a controlled Axios adapter.
+
+### 7. Wrong vs Correct
+
+Wrong: submit cached channel detail while a fresh read is pending. Correct:
+require a matching response for the current opening and recheck before writing.
+
 ## Playground channel visibility
 
 ### 1. Scope / Trigger

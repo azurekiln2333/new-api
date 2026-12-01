@@ -46,6 +46,8 @@ import {
   type ComponentProps,
   type ReactNode,
   useEffect,
+  useId,
+  useLayoutEffect,
   useState,
   useMemo,
   useCallback,
@@ -522,6 +524,13 @@ export function ChannelMutateDrawer({
     ADMIN_PERMISSION_RESOURCES.CHANNEL,
     ADMIN_PERMISSION_ACTIONS.SENSITIVE_WRITE
   )
+  const canReadSiteModelCatalog =
+    (currentUser?.role ?? ROLE.GUEST) >= ROLE.ADMIN &&
+    hasPermission(
+      currentUser,
+      ADMIN_PERMISSION_RESOURCES.CHANNEL,
+      ADMIN_PERMISSION_ACTIONS.READ
+    )
   const canOperateChannel = hasPermission(
     currentUser,
     ADMIN_PERMISSION_RESOURCES.CHANNEL,
@@ -642,9 +651,25 @@ export function ChannelMutateDrawer({
   }, [open, showProviderPicker])
   const loadedForm = useRef<{
     channelId: number
+    generation: number
     snapshot: string
     allocationRevision?: number
   } | null>(null)
+  const detailEditorId = useId()
+  const [detailOpening, setDetailOpening] = useState({
+    open,
+    channelId,
+    generation: 0,
+  })
+  if (detailOpening.open !== open || detailOpening.channelId !== channelId) {
+    setDetailOpening({
+      open,
+      channelId,
+      generation: detailOpening.generation + 1,
+    })
+  }
+  const [initializedDetailGeneration, setInitializedDetailGeneration] =
+    useState<number | null>(null)
 
   const { data: defaultBaseURLs } = useQuery({
     queryKey: channelsQueryKeys.defaultBaseURLs(),
@@ -654,19 +679,57 @@ export function ChannelMutateDrawer({
     staleTime: 5 * 60 * 1000,
   })
 
-  // Fetch channel details if editing
-  const {
-    data: channelData,
-    isLoading: isChannelLoading,
-    isError: isChannelError,
-    error: channelError,
-    refetch: refetchChannel,
-  } = useQuery({
-    queryKey: channelsQueryKeys.detail(channelId || 0),
-    queryFn: async () => requireServerSuccess(await getChannel(channelId || 0)),
+  // A new opening cannot borrow a previous opening's cached detail or request.
+  const channelDetailQuery = useQuery({
+    queryKey: [
+      ...channelsQueryKeys.detail(channelId || 0),
+      'editor',
+      detailEditorId,
+      detailOpening.generation,
+    ],
+    queryFn: async ({ signal }) => {
+      const response = requireServerSuccess(
+        await getChannel(channelId || 0, signal)
+      )
+      if (!response.data || response.data.id !== channelId) {
+        throw createServerError(response, t('Failed to load channel'))
+      }
+      return response
+    },
     enabled: open && isEditing && Boolean(channelId),
+    gcTime: 0,
     meta: { errorToast: false },
   })
+  const channelData = channelDetailQuery.data
+  const channelError = channelDetailQuery.error
+  const isChannelDetailInitialized =
+    open &&
+    detailOpening.open &&
+    detailOpening.channelId === channelId &&
+    initializedDetailGeneration === detailOpening.generation
+  const isChannelDetailReady =
+    isChannelDetailInitialized &&
+    channelDetailQuery.isSuccess &&
+    !channelDetailQuery.isFetching &&
+    channelData?.data?.id === channelId
+  const isChannelDetailLoading =
+    isEditing &&
+    (channelDetailQuery.isFetching ||
+      (!isChannelDetailInitialized && !channelDetailQuery.isError))
+  const isChannelDetailError =
+    isEditing && channelDetailQuery.isError && !channelDetailQuery.isFetching
+  const detailSubmitTarget = useRef({
+    channelId,
+    generation: detailOpening.generation,
+    ready: isChannelDetailReady,
+  })
+  useLayoutEffect(() => {
+    detailSubmitTarget.current = {
+      channelId,
+      generation: detailOpening.generation,
+      ready: isChannelDetailReady,
+    }
+  }, [channelId, detailOpening.generation, isChannelDetailReady])
 
   // Fetch available groups
   const { data: groupsData, isLoading: isLoadingGroups } = useQuery({
@@ -675,11 +738,24 @@ export function ChannelMutateDrawer({
     enabled: open && !showProviderPicker,
   })
 
-  // Fetch all available models
-  const { data: allModelsData } = useQuery({
-    queryKey: ['channel_models'],
-    queryFn: async () => requireServerSuccess(await getAllModels()),
-    enabled: open && !showProviderPicker,
+  // Site request-model suggestions belong to the live catalog reader identity.
+  const allModelsQuery = useQuery({
+    queryKey: [
+      'channel_models',
+      currentUser?.id,
+      currentUser?.role,
+      canReadSiteModelCatalog,
+      canEditSensitive,
+    ],
+    queryFn: async ({ signal }) => {
+      const response = requireServerSuccess(await getAllModels(signal))
+      if (!Array.isArray(response.data)) {
+        throw createServerError(response, t('Failed to load models'))
+      }
+      return response
+    },
+    enabled: open && !showProviderPicker && canReadSiteModelCatalog,
+    meta: { errorToast: false },
   })
 
   // Fetch prefill model groups
@@ -828,7 +904,6 @@ export function ChannelMutateDrawer({
   // Helper computed values
   const isBatchMode =
     multiKeyMode === 'batch' || multiKeyMode === 'multi_to_single'
-  const isChannelDetailLoading = isEditing && isChannelLoading
   const supportsMultiKeyAddMode = supportsMultipleChannelKeys(
     currentType,
     vertexKeyType
@@ -858,11 +933,43 @@ export function ChannelMutateDrawer({
       ? advancedCustomStats.routeTypeLabels.join(', ')
       : undefined
 
-  // Get all models list
-  const allModelsList = useMemo(
-    () => allModelsData?.data?.map((model) => model.id).filter(Boolean) || [],
-    [allModelsData]
-  )
+  // A disabled or failed query may still hold data; never offer that catalog.
+  const allModelsList = useMemo(() => {
+    if (!canReadSiteModelCatalog || !allModelsQuery.isSuccess) return []
+    return (
+      allModelsQuery.data?.data?.map((model) => model.id).filter(Boolean) ?? []
+    )
+  }, [canReadSiteModelCatalog, allModelsQuery.isSuccess, allModelsQuery.data])
+
+  let siteModelCatalogStatus: ReactNode = null
+  if (!canReadSiteModelCatalog) {
+    siteModelCatalogStatus = (
+      <p className='text-muted-foreground text-sm'>
+        {t('No permission to perform this action')}
+      </p>
+    )
+  } else if (
+    allModelsQuery.isPending ||
+    (allModelsQuery.isError && allModelsQuery.isFetching)
+  ) {
+    siteModelCatalogStatus = (
+      <LoadingState inline message={t('Loading current models...')} />
+    )
+  } else if (allModelsQuery.isError) {
+    siteModelCatalogStatus = (
+      <ErrorState
+        className='min-h-0 p-3'
+        title={t('Failed to load models')}
+        description={getServerErrorMessage(
+          allModelsQuery.error,
+          t('Failed to load models')
+        )}
+        onRetry={() => {
+          void allModelsQuery.refetch()
+        }}
+      />
+    )
+  }
 
   // Get basic models for the current channel type
   const basicModels = useMemo(() => {
@@ -1231,12 +1338,16 @@ export function ChannelMutateDrawer({
     upstreamUpdateMeta.detectedModels.length -
     upstreamDetectedModelsPreview.length
 
-  // Load channel data into form when editing
-  useEffect(() => {
+  // Initialize only from this opening's matching detail, before enabling Save.
+  useLayoutEffect(() => {
     if (!open) {
       setModelConfiguration(null)
       form.reset(CHANNEL_FORM_DEFAULT_VALUES)
       loadedForm.current = null
+      setInitializedDetailGeneration(null)
+      initialModelsRef.current = []
+      initialModelMappingRef.current = ''
+      initialStatusCodeMappingRef.current = ''
       setProviderTarget(null)
       setChoosingProvider(true)
       setConfigurationSection('connection')
@@ -1244,8 +1355,31 @@ export function ChannelMutateDrawer({
       resetModelMappingSync()
       return
     }
-    if (isEditing && channelData?.data) {
-      const isNewChannel = loadedForm.current?.channelId !== channelId
+    if (
+      isEditing &&
+      loadedForm.current?.generation !== detailOpening.generation
+    ) {
+      form.reset(CHANNEL_FORM_DEFAULT_VALUES)
+      loadedForm.current = null
+      initialModelsRef.current = []
+      initialModelMappingRef.current = ''
+      initialStatusCodeMappingRef.current = ''
+      setModelConfiguration(null)
+      setProviderTarget(null)
+      setChoosingProvider(false)
+      setConfigurationSection('connection')
+      setPendingErrorFocus(null)
+      resetModelMappingSync()
+    }
+    if (
+      isEditing &&
+      channelDetailQuery.isSuccess &&
+      !channelDetailQuery.isFetching &&
+      channelData?.data?.id === channelId
+    ) {
+      const isNewChannel =
+        loadedForm.current?.channelId !== channelId ||
+        loadedForm.current?.generation !== detailOpening.generation
       // Model selectors also change values without setting RHF's dirty flag.
       // Refresh untouched forms, while retaining every kind of unsaved input.
       if (
@@ -1259,9 +1393,11 @@ export function ChannelMutateDrawer({
       resetModelMappingSync(defaults.model_mapping, defaults.models)
       loadedForm.current = {
         channelId: channelData.data.id,
+        generation: detailOpening.generation,
         snapshot: JSON.stringify(form.getValues()),
         allocationRevision: channelData.data.channel_info?.key_entry_revision,
       }
+      setInitializedDetailGeneration(detailOpening.generation)
       setProviderTarget(
         defaults.type === CHANNEL_TYPE_TASK_PLUGIN
           ? { kind: 'plugin', key: defaults.task_plugin_key || '' }
@@ -1287,7 +1423,17 @@ export function ChannelMutateDrawer({
       initialModelMappingRef.current = ''
       initialStatusCodeMappingRef.current = ''
     }
-  }, [isEditing, channelId, channelData, form, open, resetModelMappingSync])
+  }, [
+    isEditing,
+    channelId,
+    channelData,
+    channelDetailQuery.isSuccess,
+    channelDetailQuery.isFetching,
+    detailOpening.generation,
+    form,
+    open,
+    resetModelMappingSync,
+  ])
 
   // Handle type change - set default values for specific types
   useEffect(() => {
@@ -1465,7 +1611,7 @@ export function ChannelMutateDrawer({
       open &&
       canDiscoverModels &&
       modelFetchable &&
-      (!isEditing || Boolean(channelData?.data)),
+      (!isEditing || isChannelDetailReady),
     request: usesSavedConnection ? savedRequest : previewRequest,
   })
   const upstreamModelList =
@@ -1916,7 +2062,7 @@ export function ChannelMutateDrawer({
   // Submit handler
   const onSubmit = useCallback(
     async (data: ChannelFormValues) => {
-      if (isEditing && !channelData?.data) return
+      if (isEditing && !isChannelDetailReady) return
       if (!isEditing && (!providerTarget || !canEditSensitive)) return
       // Validate key is required when creating
       if (!isEditing && !pluginLogin && !data.key?.trim()) {
@@ -2055,6 +2201,15 @@ export function ChannelMutateDrawer({
       const loginPlugin = pluginLogin ? boundTaskPlugin : undefined
       if (loginPlugin) data.key = ''
 
+      // Confirmation dialogs can outlive a detail refresh or another opening.
+      if (
+        isEditing &&
+        (!detailSubmitTarget.current.ready ||
+          detailSubmitTarget.current.channelId !== channelId ||
+          detailSubmitTarget.current.generation !== detailOpening.generation)
+      ) {
+        return
+      }
       try {
         const result = await channelMutation.mutateAsync(data)
         if (!isEditing && loginPlugin && result.channelId) {
@@ -2076,7 +2231,9 @@ export function ChannelMutateDrawer({
       providerTarget,
       canEditSensitive,
       sensitiveLocked,
-      channelData,
+      isChannelDetailReady,
+      channelId,
+      detailOpening.generation,
       form,
       confirmMissingModelMappings,
       confirmStatusCodeRisk,
@@ -2982,6 +3139,7 @@ export function ChannelMutateDrawer({
                 </FormDescription>
               </div>
             </div>
+            {siteModelCatalogStatus}
             <FormControl>
               <ModelMappingEditor
                 value={field.value || ''}
@@ -3743,6 +3901,7 @@ export function ChannelMutateDrawer({
                       {t('Configure Models')}
                     </Button>
                   </div>
+                  {siteModelCatalogStatus}
                   <FormControl>
                     <MultiSelect
                       options={modelOptions}
@@ -5499,7 +5658,7 @@ export function ChannelMutateDrawer({
   let formContent: ReactNode
   if (!isEditing && !providerTarget) {
     formContent = null
-  } else if (isEditing && isChannelError && !channelData?.data) {
+  } else if (isChannelDetailError && !isChannelDetailInitialized) {
     formContent = (
       <ErrorState
         title={t('Failed to load channel')}
@@ -5508,11 +5667,11 @@ export function ChannelMutateDrawer({
           t('Failed to load channel')
         )}
         onRetry={() => {
-          void refetchChannel()
+          void channelDetailQuery.refetch()
         }}
       />
     )
-  } else if (isChannelDetailLoading) {
+  } else if (isEditing && !isChannelDetailInitialized) {
     formContent = <ChannelEditorLoadingState />
   } else {
     formContent = (
@@ -5673,7 +5832,7 @@ export function ChannelMutateDrawer({
                         isSubmitting ||
                         (!showProviderPicker &&
                           (!canEditSensitive ||
-                            (isEditing && !channelData?.data)))
+                            (isEditing && !isChannelDetailReady)))
                       }
                       onClick={() => setChoosingProvider(!showProviderPicker)}
                     >
@@ -5721,7 +5880,7 @@ export function ChannelMutateDrawer({
               </div>
               <div className='flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between'>
                 <div className='flex min-w-0 flex-wrap items-center gap-2 sm:flex-1'>
-                  {isEditing && channelData?.data && (
+                  {isEditing && isChannelDetailInitialized && (
                     <Badge variant='secondary' className='shrink-0'>
                       {t(
                         CHANNEL_STATUS_LABELS[
@@ -5745,8 +5904,7 @@ export function ChannelMutateDrawer({
                 </div>
                 {viewportWide &&
                   !showProviderPicker &&
-                  !channelError &&
-                  !isChannelDetailLoading && (
+                  (!isEditing || isChannelDetailReady) && (
                     <ChannelQuickOptions
                       form={form}
                       layout='inline'
@@ -5825,14 +5983,29 @@ export function ChannelMutateDrawer({
               className={sideDrawerFormClassName(
                 cn(
                   'gap-5',
-                  (!isEditing ||
-                    (!isChannelDetailLoading && channelData?.data)) &&
+                  (!isEditing || isChannelDetailInitialized) &&
                     'overflow-hidden',
                   showProviderPicker && 'hidden'
                 )
               )}
               hidden={showProviderPicker}
             >
+              {isChannelDetailInitialized && isChannelDetailError && (
+                <ErrorState
+                  className='min-h-0 p-3'
+                  title={t('Failed to load channel')}
+                  description={getServerErrorMessage(
+                    channelError,
+                    t('Failed to load channel')
+                  )}
+                  onRetry={() => {
+                    void channelDetailQuery.refetch()
+                  }}
+                />
+              )}
+              {isChannelDetailInitialized && isChannelDetailLoading && (
+                <LoadingState inline message={t('Loading...')} />
+              )}
               {formContent}
             </form>
           </Form>
@@ -5861,7 +6034,7 @@ export function ChannelMutateDrawer({
                 disabled={
                   isSubmitting ||
                   (!isEditing && !canEditSensitive) ||
-                  (isEditing && !channelData?.data)
+                  (isEditing && !isChannelDetailReady)
                 }
               >
                 {isSubmitting && (
@@ -5871,32 +6044,35 @@ export function ChannelMutateDrawer({
               </Button>
             )}
           </SheetFooter>
-          {redirectPanelActive && redirectPanelPlacement && (
-            <ModelRedirectPanel
-              defaultPosition={{
-                x: redirectPanelPlacement.x,
-                y: redirectPanelPlacement.y,
-              }}
-              width={redirectPanelPlacement.width}
-              onClose={closeRedirectPanel}
-              mappingCount={mappingCount}
-              mappingValue={formValues.model_mapping || ''}
-              onMappingChange={handlePanelMappingChange}
-              onMappingCommit={handlePanelMappingCommit}
-              onBatchAdd={() =>
-                setBatchMapping({
-                  source: batchMappingSource,
-                })
-              }
-              syncModels={redirectSyncModels}
-              onSyncModelsChange={setRedirectSyncModels}
-              sourceModelOptions={allModelsList}
-              targetModelOptions={upstreamMappingModelOptions}
-              draftRequest={mappingDraftRequest}
-              onDraftRequestHandled={() => setMappingDraftRequest(null)}
-              disabled={isSubmitting}
-            />
-          )}
+          {redirectPanelActive &&
+            redirectPanelPlacement &&
+            (!isEditing || isChannelDetailInitialized) && (
+              <ModelRedirectPanel
+                defaultPosition={{
+                  x: redirectPanelPlacement.x,
+                  y: redirectPanelPlacement.y,
+                }}
+                width={redirectPanelPlacement.width}
+                onClose={closeRedirectPanel}
+                mappingCount={mappingCount}
+                mappingValue={formValues.model_mapping || ''}
+                onMappingChange={handlePanelMappingChange}
+                onMappingCommit={handlePanelMappingCommit}
+                onBatchAdd={() =>
+                  setBatchMapping({
+                    source: batchMappingSource,
+                  })
+                }
+                syncModels={redirectSyncModels}
+                onSyncModelsChange={setRedirectSyncModels}
+                sourceModelOptions={allModelsList}
+                sourceModelStatus={siteModelCatalogStatus}
+                targetModelOptions={upstreamMappingModelOptions}
+                draftRequest={mappingDraftRequest}
+                onDraftRequestHandled={() => setMappingDraftRequest(null)}
+                disabled={isSubmitting}
+              />
+            )}
         </SheetContent>
       </Sheet>
 

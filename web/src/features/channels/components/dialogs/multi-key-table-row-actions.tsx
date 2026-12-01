@@ -16,10 +16,15 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { RotateCcw, Wallet } from 'lucide-react'
+import { MoreHorizontal, Power, PowerOff, RotateCcw, Wallet } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 
+import { DataTableRowActionMenu } from '@/components/data-table'
 import { Button } from '@/components/ui/button'
+import {
+  DropdownMenuGroup,
+  DropdownMenuItem,
+} from '@/components/ui/dropdown-menu'
 import {
   Tooltip,
   TooltipContent,
@@ -72,89 +77,100 @@ export function MultiKeyTableRowActions(props: MultiKeyTableRowActionsProps) {
 
   return (
     <div className='flex flex-col flex-nowrap items-end justify-end gap-1.5 sm:flex-row sm:items-center'>
-      {isEnabled ? (
-        <Button
-          variant='outline'
-          size='sm'
-          disabled={!props.canOperate}
-          onClick={() =>
-            props.onAction({
-              type: 'disable',
-              keyIndex: keyStatus.index,
-              keyEntryId: keyStatus.id,
-              expectedRev: keyStatus.rev,
-            })
+      <Tooltip>
+        <TooltipTrigger
+          render={
+            <Button
+              variant='ghost'
+              size='icon-sm'
+              disabled={!props.canOperate}
+              aria-label={isEnabled ? t('Disable') : t('Enable')}
+              className={
+                isEnabled
+                  ? 'text-destructive hover:text-destructive'
+                  : 'text-success hover:text-success'
+              }
+              onClick={() => {
+                if (!props.canOperate) return
+                props.onAction({
+                  type: isEnabled ? 'disable' : 'enable',
+                  keyIndex: keyStatus.index,
+                  keyEntryId: keyStatus.id,
+                  expectedRev: keyStatus.rev,
+                })
+              }}
+            />
           }
         >
-          {t('Disable')}
-        </Button>
-      ) : (
-        <Button
-          variant='outline'
-          size='sm'
-          disabled={!props.canOperate}
-          onClick={() =>
-            props.onAction({
-              type: 'enable',
-              keyIndex: keyStatus.index,
-              keyEntryId: keyStatus.id,
-              expectedRev: keyStatus.rev,
-            })
-          }
-        >
-          {t('Enable')}
-        </Button>
-      )}
-      <Button
-        variant='outline'
-        size='sm'
-        onClick={() => {
-          if (!props.canManage) return
-          props.onEditModels(keyStatus)
-        }}
-        disabled={!props.canManage}
-        title={noPermissionTitle}
+          {isEnabled ? (
+            <PowerOff className='size-4' aria-hidden />
+          ) : (
+            <Power className='size-4' aria-hidden />
+          )}
+        </TooltipTrigger>
+        <TooltipContent>{isEnabled ? t('Disable') : t('Enable')}</TooltipContent>
+      </Tooltip>
+      <DataTableRowActionMenu
+        ariaLabel={t('Open menu')}
+        modal={false}
+        trigger={
+          <Button
+            variant='ghost'
+            size='icon-sm'
+            className='data-popup-open:bg-muted'
+          >
+            <MoreHorizontal className='size-4' aria-hidden />
+          </Button>
+        }
       >
-        {t('Set Models')}
-      </Button>
-      {props.onEditMapping && (
-        <Button
-          variant='outline'
-          size='sm'
-          disabled={!props.canManage || !keyStatus.id || !keyStatus.rev}
-          title={noPermissionTitle}
-          onClick={() => {
-            if (!props.canManage || !keyStatus.id || !keyStatus.rev) return
-            props.onEditMapping?.(keyStatus)
-          }}
-        >
-          {t('Model Mapping')}
-        </Button>
-      )}
-      {props.onEditRemark && (
-        <Button
-          variant='outline'
-          size='sm'
-          disabled={!props.canManage || !keyStatus.id || !keyStatus.rev}
-          title={noPermissionTitle}
-          onClick={() => props.onEditRemark?.(keyStatus)}
-        >
-          {t('Remark')}
-        </Button>
-      )}
-      <Button
-        variant='outline'
-        size='sm'
-        onClick={() => {
-          if (!props.canManage) return
-          if (keyStatus.user_id) props.onUnbind(keyStatus)
-          else props.onEditUser(keyStatus)
-        }}
-        disabled={!props.canManage}
-        title={noPermissionTitle}
-      >
-        {unbindLabel}
-      </Button>
+        <DropdownMenuGroup>
+          <DropdownMenuItem
+            onClick={() => {
+              if (!props.canManage) return
+              props.onEditModels(keyStatus)
+            }}
+            disabled={!props.canManage}
+            title={noPermissionTitle}
+          >
+            {t('Set Models')}
+          </DropdownMenuItem>
+          {props.onEditMapping && (
+            <DropdownMenuItem
+              disabled={!props.canManage || !keyStatus.id || !keyStatus.rev}
+              title={noPermissionTitle}
+              onClick={() => {
+                if (!props.canManage || !keyStatus.id || !keyStatus.rev) return
+                props.onEditMapping?.(keyStatus)
+              }}
+            >
+              {t('Model Mapping')}
+            </DropdownMenuItem>
+          )}
+          {props.onEditRemark && (
+            <DropdownMenuItem
+              disabled={!props.canManage || !keyStatus.id || !keyStatus.rev}
+              title={noPermissionTitle}
+              onClick={() => {
+                if (!props.canManage || !keyStatus.id || !keyStatus.rev) return
+                props.onEditRemark?.(keyStatus)
+              }}
+            >
+              {t('Remark')}
+            </DropdownMenuItem>
+          )}
+          <DropdownMenuItem
+            onClick={() => {
+              if (!props.canManage) return
+              if (keyStatus.user_id) props.onUnbind(keyStatus)
+              else props.onEditUser(keyStatus)
+            }}
+            disabled={!props.canManage}
+            title={noPermissionTitle}
+          >
+            {unbindLabel}
+          </DropdownMenuItem>
+        </DropdownMenuGroup>
+      </DataTableRowActionMenu>
       <Button
         variant='ghost'
         size='icon-sm'

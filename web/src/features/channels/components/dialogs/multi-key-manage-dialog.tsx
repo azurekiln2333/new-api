@@ -127,7 +127,7 @@ import { MultiKeyTableRowActions } from './multi-key-table-row-actions'
 const stickyHeadClassName = 'sticky top-0 z-10 bg-popover'
 const stickyActionsHeadClassName = `${stickyHeadClassName} right-0 z-20 text-right`
 const stickyActionsCellClassName =
-  'sticky right-0 z-10 w-auto max-w-none overflow-visible bg-popover text-right shadow-[-8px_0_10px_-10px_hsl(var(--foreground))] group-hover:[background-color:color-mix(in_oklch,var(--muted)_50%,var(--popover))]'
+  'sticky right-0 z-10 w-auto max-w-none overflow-visible bg-popover text-right shadow-[-8px_0_10px_-10px_hsl(var(--foreground))]'
 
 type MultiKeyManageDialogProps = {
   open: boolean
@@ -1867,6 +1867,11 @@ export function MultiKeyManageDialog({
                 tableProps={{ withContainer: false }}
                 data={keys}
                 getRowKey={(key) => key.id ?? key.index}
+                getRowClassName={(key) =>
+                  key.status === 1
+                    ? undefined
+                    : 'bg-muted hover:[background-color:var(--muted)] has-aria-expanded:[background-color:var(--muted)]'
+                }
                 columns={[
                   {
                     id: 'index',
@@ -2008,7 +2013,10 @@ export function MultiKeyManageDialog({
                     id: 'actions',
                     header: t('Actions'),
                     className: stickyActionsHeadClassName,
-                    cellClassName: stickyActionsCellClassName,
+                    cellClassName: (key) =>
+                      key.status === 1
+                        ? `${stickyActionsCellClassName} group-hover:[background-color:color-mix(in_oklch,var(--muted)_50%,var(--popover))]`
+                        : `${stickyActionsCellClassName} bg-muted`,
                     cell: (key) => (
                       <MultiKeyTableRowActions
                         keyStatus={key}

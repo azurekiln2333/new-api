@@ -170,6 +170,18 @@ async function renderDialog(
   return post
 }
 
+async function selectKeyMenuAction(
+  user: ReturnType<typeof userEvent.setup>,
+  name: string,
+  row?: HTMLElement
+): Promise<void> {
+  const trigger = row
+    ? within(row).getByRole('button', { name: 'Open menu' })
+    : screen.getByRole('button', { name: 'Open menu' })
+  await user.click(trigger)
+  await user.click(await screen.findByRole('menuitem', { name }))
+}
+
 test('stable duplicate allocations submit the selected ID and separate CAS revisions', async () => {
   const quota: ChannelBudgetView = {
     scope_type: 'key',
@@ -773,7 +785,7 @@ test('an empty explicit allowlist means no models and is submitted with the stab
   ])
   expect(screen.getByText('No models allowed')).toBeVisible()
   const user = userEvent.setup()
-  await user.click(screen.getByRole('button', { name: 'Set Models' }))
+  await selectKeyMenuAction(user, 'Set Models')
   expect(screen.getByRole('switch', { name: 'All models' })).not.toBeChecked()
   await user.click(screen.getByRole('button', { name: 'Save' }))
   expect(post).toHaveBeenCalledWith(
@@ -805,7 +817,7 @@ test.each(['all', 'allowlist'] as const)(
       10
     )
     const user = userEvent.setup()
-    await user.click(screen.getByRole('button', { name: 'Set Models' }))
+    await selectKeyMenuAction(user, 'Set Models')
     const editor = screen.getByRole('dialog', { name: 'Allowed Models' })
     const allModels = within(editor).getByRole('switch', { name: 'All models' })
     expect(allModels).toHaveAttribute(
@@ -877,7 +889,7 @@ test.each([
       { ...channel, model_mapping: '{"model-a":"Channel-Upstream"}' },
       10
     )
-    await user.click(screen.getByRole('button', { name: 'Set Models' }))
+    await selectKeyMenuAction(user, 'Set Models')
     const editor = screen.getByRole('dialog', { name: 'Allowed Models' })
     const input = within(editor).getByRole('combobox', {
       name: 'Select models',
@@ -955,7 +967,7 @@ test('model scope content has a bounded scroll area while its action group can w
     10
   )
   const user = userEvent.setup()
-  await user.click(screen.getByRole('button', { name: 'Set Models' }))
+  await selectKeyMenuAction(user, 'Set Models')
   const editor = screen.getByRole('dialog', { name: 'Allowed Models' })
   const input = within(editor).getByRole('combobox', { name: 'Select models' })
   const viewport = input.closest('[data-slot="scroll-area-viewport"]')
@@ -1023,7 +1035,7 @@ test('setting models sorts dropdown choices but preserves allowlist and catalog 
   )
   const user = userEvent.setup()
 
-  await user.click(screen.getByRole('button', { name: 'Set Models' }))
+  await selectKeyMenuAction(user, 'Set Models')
   const manager = screen.getByRole('dialog', { name: 'Allowed Models' })
   expect(
     [...manager.querySelectorAll('[data-slot="combobox-chip"]')].map(
@@ -1083,7 +1095,7 @@ test('binding a user posts the parsed user ID and rejects an invalid one', async
   const post = await renderDialog([keyStatus({ index: 1 })])
   const user = userEvent.setup()
 
-  await user.click(screen.getByRole('button', { name: 'Bind User' }))
+  await selectKeyMenuAction(user, 'Bind User')
   const userIdInput = screen.getByRole('spinbutton', { name: 'User ID' })
   expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled()
 
@@ -1176,9 +1188,7 @@ test('one-key discovery requires selection and Save before adding models to the 
   expect(siblingRow).not.toBeNull()
   const user = userEvent.setup()
 
-  await user.click(
-    within(row as HTMLElement).getByRole('button', { name: 'Set Models' })
-  )
+  await selectKeyMenuAction(user, 'Set Models', row as HTMLElement)
   await user.click(screen.getByRole('button', { name: 'Fetch from upstream' }))
 
   expect(
@@ -1264,11 +1274,7 @@ test('one-key discovery requires selection and Save before adding models to the 
     )
   ).toBe(false)
 
-  await user.click(
-    within(savedSiblingRow as HTMLElement).getByRole('button', {
-      name: 'Set Models',
-    })
-  )
+  await selectKeyMenuAction(user, 'Set Models', savedSiblingRow as HTMLElement)
   await user.click(screen.getByRole('combobox', { name: 'Select models' }))
   expect(await screen.findByRole('option', { name: 'model-a' })).toBeVisible()
   expect(screen.getByRole('option', { name: 'model-b' })).toBeVisible()
@@ -1297,9 +1303,7 @@ test('saving a Key scope does not substitute the channel-wide mapping for indepe
   const user = userEvent.setup()
   const row = screen.getByText('1001').closest('tr')
   expect(row).not.toBeNull()
-  await user.click(
-    within(row as HTMLElement).getByRole('button', { name: 'Set Models' })
-  )
+  await selectKeyMenuAction(user, 'Set Models', row as HTMLElement)
   await user.click(screen.getByRole('button', { name: 'Save' }))
   await waitFor(() =>
     expect(post).toHaveBeenCalledWith(
@@ -1350,7 +1354,7 @@ test.each([
       },
     })
     const user = userEvent.setup()
-    await user.click(screen.getByRole('button', { name: 'Set Models' }))
+    await selectKeyMenuAction(user, 'Set Models')
     await user.click(
       screen.getByRole('button', { name: 'Fetch from upstream' })
     )
@@ -1443,7 +1447,7 @@ test.each(['response', 'rejection'])(
     const { rerender } = render(view(channel))
     const user = userEvent.setup()
     await screen.findByText('1001')
-    await user.click(screen.getByRole('button', { name: 'Set Models' }))
+    await selectKeyMenuAction(user, 'Set Models')
     await user.click(
       screen.getByRole('button', { name: 'Fetch from upstream' })
     )
@@ -1457,7 +1461,7 @@ test.each(['response', 'rejection'])(
 
     rerender(view({ ...channel, id: 8, name: 'next channel' }))
     await screen.findByText('2001')
-    await user.click(screen.getByRole('button', { name: 'Set Models' }))
+    await selectKeyMenuAction(user, 'Set Models')
     await user.click(
       screen.getByRole('button', { name: 'Fetch from upstream' })
     )
