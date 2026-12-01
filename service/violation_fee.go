@@ -45,7 +45,16 @@ func WrapAsViolationFeeGrokCSAM(err *types.NewAPIError) *types.NewAPIError {
 	oai := err.ToOpenAIError()
 	oai.Type = string(types.ErrorCodeViolationFeeGrokCSAM)
 	oai.Code = string(types.ErrorCodeViolationFeeGrokCSAM)
-	return types.WithOpenAIError(oai, err.StatusCode, types.ErrOptionWithSkipRetry())
+	normalized := types.WithOpenAIError(oai, err.StatusCode, types.ErrOptionWithSkipRetry())
+	// Reclassification must retain the original cause and diagnostic policy.
+	// The envelope already contains any metadata expansion from the first wrap.
+	normalized.Err = err.Err
+	normalized.RelayError = oai
+	normalized.Metadata = err.Metadata
+	if !types.IsRecordErrorLog(err) {
+		types.ErrOptionWithNoRecordErrorLog()(normalized)
+	}
+	return normalized
 }
 
 // NormalizeViolationFeeError ensures:
@@ -63,8 +72,9 @@ func NormalizeViolationFeeError(err *types.NewAPIError) *types.NewAPIError {
 	}
 
 	if IsViolationFeeCode(err.GetErrorCode()) {
-		oai := err.ToOpenAIError()
-		return types.WithOpenAIError(oai, err.StatusCode, types.ErrOptionWithSkipRetry())
+		normalized := *err
+		types.ErrOptionWithSkipRetry()(&normalized)
+		return &normalized
 	}
 
 	return err
@@ -142,7 +152,7 @@ func ChargeViolationFeeIfNeeded(ctx *gin.Context, relayInfo *relaycommon.RelayIn
 	model.UpdateChannelUsedQuota(relayInfo.ChannelId, feeQuota)
 
 	useTimeSeconds := time.Now().Unix() - relayInfo.StartTime.Unix()
-	oai := apiErr.ToOpenAIError(common.UpstreamAddresses(ctx)...)
+	oai := PrepareSafeClientError(ctx, apiErr).ToOpenAIError(common.UpstreamAddresses(ctx)...)
 
 	other := model.NewLogOther()
 	other.MergePublic(map[string]any{

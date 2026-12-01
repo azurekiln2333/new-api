@@ -285,6 +285,16 @@ tracking. Preserve original `StreamStatus` evidence, outcome, error count and
 usage. Typed local diagnostics retain their existing safe projection behavior;
 text-only stored error entries have no trustworthy provenance exemption.
 
+Violation-fee normalization must retain original causes, top-level metadata and
+explicit no-record policy while applying the existing normalized fee code and
+skip-retry rule. Do not reconstruct an already-prefixed error through a public
+DTO and silently restore default recording. The marker branch still assigns the
+existing normalized internal code/type; repeated normalization must not append
+metadata again. Charge decisions continue to use that internal error. Only the
+persisted public `upstream_error_type` / `upstream_error_code` are derived from
+`PrepareSafeClientError`, since a provider can supply a chargeable fee code with
+an arbitrary secret-bearing type. No fee arithmetic or eligibility changes.
+
 Metadata exposes capture/retention/capacity, truncation counters and observation
 time. `incomplete=true` and `capture_continuity_verified=false` reflect optional
 capture; migration or a populated page does not prove continuous history.
@@ -335,6 +345,11 @@ malformed frames and unchanged successful usage. The existing
 `TestOpenaiImageStreamHandlerRecordsUpstreamErrorEvent` retains raw internal
 evidence while checking safe wire output. The Responses accounting regression
 also checks safe public stream-status copies and unchanged internal evidence.
+`TestNormalizeViolationFeeErrorPreservesInternalState` checks both normalization
+branches, cause identity, exclusion policy and idempotence. The existing
+`TestRelayUsageReportsDatabaseMatrix` violation-fee success case checks persisted
+self-visible error metadata alongside exact fee/balance/counter/event invariants
+on all three primary database engines.
 Run these OpenAI handlers in the focused race selector as
 well as the full root suite. Scanner transport termination is first-writer:
 buffered callback failures may follow an already-recorded EOF. Assert original
