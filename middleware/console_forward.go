@@ -69,14 +69,21 @@ var consoleForwardStreamingRoutes = map[string]struct{}{
 	http.MethodGet + " /api/log/self/export":             {},
 }
 
-// consoleForwardProcessLocalRoutes need the process that created the job. They
-// are forwarded normally; only a proven pre-send fallback returns 503 instead of
-// attempting to read or restart the master's job on the worker. Keys are
-// "METHOD /path/pattern" with ":" marking a single dynamic segment.
+// consoleForwardProcessLocalRoutes create or consume process-local previews
+// and jobs, or share an endpoint with them. Healthy requests forward normally;
+// a proven pre-send failure returns 503 rather than moving their state to a
+// worker. Keys are "METHOD /path/pattern" with ":" marking a dynamic segment.
 var consoleForwardProcessLocalRoutes = map[string]struct{}{
+	http.MethodPost + " /api/channel/:id/fingerprint/preview":     {},
+	http.MethodPost + " /api/channel/:id/fingerprint":             {},
 	http.MethodGet + " /api/channel/:id/fingerprint/:job":         {},
 	http.MethodPost + " /api/channel/:id/fingerprint/:job/cancel": {},
-	http.MethodPost + " /api/channel/ollama/pull/stream":          {},
+	http.MethodPost + " /api/channel/:id/fingerprint/:job/retry":  {},
+	// Preview/apply share this POST with get_key_status and other actions.
+	// Keep all actions master-affine even when the master is down, without
+	// parsing or buffering the request body.
+	http.MethodPost + " /api/channel/multi_key/manage":  {},
+	http.MethodPost + " /api/channel/ollama/pull/stream": {},
 }
 
 // ConsoleIngress verifies the internal forwarding envelope before RequestId or
@@ -612,11 +619,17 @@ func ambiguousConsolePath(request *http.Request) bool {
 	return false
 }
 
-// consoleForwardProcessLocalRoute identifies jobs which must never fall back
-// from their master process to the worker. Empty dynamic segments do not match.
+// consoleForwardProcessLocalRoute identifies previews and jobs which must never
+// fall back from their master process to a worker. Empty dynamic segments do not match.
 func consoleForwardProcessLocalRoute(method, path string) bool {
 	requestPath := strings.Trim(path, "/")
 	parts := strings.Split(requestPath, "/")
+	// The literal options route precedes :job_id in the router and reads only
+	// shared channel state, so it retains safe local fallback on dial failure.
+	if method == http.MethodGet && len(parts) == 5 && parts[0] == "api" && parts[1] == "channel" &&
+		parts[2] != "" && parts[3] == "fingerprint" && parts[4] == "options" {
+		return false
+	}
 	for pattern := range consoleForwardProcessLocalRoutes {
 		patternMethod, patternPath, found := strings.Cut(pattern, " ")
 		if !found || patternMethod != method {

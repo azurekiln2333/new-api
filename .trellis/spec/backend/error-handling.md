@@ -982,6 +982,18 @@ detect a WebSocket turn from stripped Upgrade headers. Correct: use the selected
 attempt target, apply the prompt once before conversion, and enforce transport
 support at the Responses WebSocket payload boundary.
 
+## Master-local console operations
+
+Fingerprint preview/start/job/cancel/retry and the complete
+`POST /api/channel/multi_key/manage` endpoint require their authoritative master.
+If its connection fails before sending, return the existing fixed 503 envelope
+and abort before any local handler or request-body read/close. This includes
+`get_key_status`; do not parse the body just to choose fallback behavior.
+`GET /api/channel/fingerprint/options` remains a safe read with the existing
+fallback. Never replay a request after any bytes were sent upstream. Existing
+`trusted_proxies_test.go` covers the method/path matrix, exact refusal payload,
+untouched body, zero local calls and unchanged forwarding/provenance behavior.
+
 ## Session admission and temporary refresh failures
 
 ### 1. Scope / Trigger
