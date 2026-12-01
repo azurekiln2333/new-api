@@ -465,12 +465,18 @@ func acquireSystemTaskLock(taskType string, taskID string, lockedBy string, now 
 }
 
 func UpdateSystemTaskState(taskID string, lockedBy string, state any) error {
+	return UpdateSystemTaskStateWithContext(context.Background(), taskID, lockedBy, state)
+}
+
+// UpdateSystemTaskStateWithContext keeps the progress write and the MySQL
+// unchanged-row lease confirmation within the caller's cancellation boundary.
+func UpdateSystemTaskStateWithContext(ctx context.Context, taskID string, lockedBy string, state any) error {
 	stateText, err := marshalSystemTaskJSON(state)
 	if err != nil {
 		return err
 	}
 	now := common.GetTimestamp()
-	result := DB.Model(&SystemTask{}).
+	result := DB.WithContext(ctx).Model(&SystemTask{}).
 		Where("task_id = ? AND status = ? AND locked_by = ?", taskID, SystemTaskStatusRunning, lockedBy).
 		Where("EXISTS (SELECT 1 FROM system_task_locks WHERE system_task_locks.task_id = system_tasks.task_id AND system_task_locks.locked_by = ? AND system_task_locks.locked_until >= ?)", lockedBy, now).
 		Updates(map[string]any{
@@ -489,7 +495,7 @@ func UpdateSystemTaskState(taskID string, lockedBy string, state any) error {
 	// Reuse `now` from the UPDATE so a clock tick cannot reintroduce false
 	// lock-loss; a lease that expires during the write is caught by the next heartbeat.
 	var held int64
-	err = DB.Model(&SystemTask{}).
+	err = DB.WithContext(ctx).Model(&SystemTask{}).
 		Where("task_id = ? AND status = ? AND locked_by = ?", taskID, SystemTaskStatusRunning, lockedBy).
 		Where("EXISTS (SELECT 1 FROM system_task_locks WHERE system_task_locks.task_id = system_tasks.task_id AND system_task_locks.locked_by = ? AND system_task_locks.locked_until >= ?)", lockedBy, now).
 		Count(&held).Error
@@ -553,20 +559,31 @@ func ExpireStaleSystemTaskLocks(now int64) error {
 }
 
 func ReleaseSystemTaskLock(taskID string, lockedBy string) error {
+	return ReleaseSystemTaskLockWithContext(context.Background(), taskID, lockedBy)
+}
+
+// ReleaseSystemTaskLockWithContext retains the exact owner and anchor guards.
+func ReleaseSystemTaskLockWithContext(ctx context.Context, taskID string, lockedBy string) error {
 	if strings.EqualFold(strings.TrimSpace(taskID), optionsSyncAnchorTaskID) || strings.EqualFold(strings.TrimSpace(lockedBy), optionsSyncAnchorLockedBy) {
 		return nil
 	}
-	result := DB.Where("type <> ? AND task_id = ? AND locked_by = ?", optionsSyncAnchorType, taskID, lockedBy).Delete(&SystemTaskLock{})
+	result := DB.WithContext(ctx).Where("type <> ? AND task_id = ? AND locked_by = ?", optionsSyncAnchorType, taskID, lockedBy).Delete(&SystemTaskLock{})
 	return result.Error
 }
 
 func FinishSystemTask(taskID string, lockedBy string, status SystemTaskStatus, resultPayload any, errorMessage string) error {
+	return FinishSystemTaskWithContext(context.Background(), taskID, lockedBy, status, resultPayload, errorMessage)
+}
+
+// FinishSystemTaskWithContext uses one context for the lease-guarded terminal
+// write and subsequent owner-scoped release. Cancellation never confers ownership.
+func FinishSystemTaskWithContext(ctx context.Context, taskID string, lockedBy string, status SystemTaskStatus, resultPayload any, errorMessage string) error {
 	resultText, err := marshalSystemTaskJSON(resultPayload)
 	if err != nil {
 		return err
 	}
 	now := common.GetTimestamp()
-	result := DB.Model(&SystemTask{}).
+	result := DB.WithContext(ctx).Model(&SystemTask{}).
 		Where("task_id = ? AND status = ? AND locked_by = ?", taskID, SystemTaskStatusRunning, lockedBy).
 		Where("EXISTS (SELECT 1 FROM system_task_locks WHERE system_task_locks.task_id = system_tasks.task_id AND system_task_locks.locked_by = ? AND system_task_locks.locked_until >= ?)", lockedBy, now).
 		Updates(map[string]any{
@@ -582,7 +599,7 @@ func FinishSystemTask(taskID string, lockedBy string, status SystemTaskStatus, r
 	if result.RowsAffected == 0 {
 		return ErrSystemTaskLockLost
 	}
-	return ReleaseSystemTaskLock(taskID, lockedBy)
+	return ReleaseSystemTaskLockWithContext(ctx, taskID, lockedBy)
 }
 
 func (task *SystemTask) DecodePayload(v any) error {

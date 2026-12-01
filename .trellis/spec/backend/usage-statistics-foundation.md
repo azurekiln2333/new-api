@@ -352,6 +352,10 @@ Optional positive integer `target_timestamp` is exclusive; omission selects all
 retained numeric rows. Existing system-task current/detail APIs expose task type
 `usage_statistics_verify` and its progress/result.
 
+`UpdateSystemTaskStateWithContext`, `FinishSystemTaskWithContext` and
+`ReleaseSystemTaskLockWithContext` accept the caller context; legacy wrappers
+retain their existing signatures and behavior for unrelated handlers.
+
 ### 3. Contracts
 
 `VerifyRetainedUsageLogs(ctx, target, progress)` uses pages of at most 100 and the
@@ -371,6 +375,13 @@ old-writer/buffer and TTL fence prerequisites.
 Retain the last completed task ID when current-task polling returns null. After
 an uncertain POST, discover an existing task; a null discovery is still
 unconfirmed and cannot silently initiate another verification.
+
+Verification progress uses the running context for both UPDATE and MySQL
+unchanged-row lease confirmation COUNT. Terminal progress, result and release
+share one five-second `context.WithoutCancel` cleanup context. Cancellation may
+record failure but never bypass running-status, owner or unexpired-lease guards.
+Never leave the progress COUNT unbounded or create a fresh deadline per terminal
+write; both would escape the intended cancellation or cleanup budget.
 
 ### 4. Validation & Error Matrix
 
@@ -395,7 +406,8 @@ database or assert that unavailable historical logs were imported.
 `TestRetainedUsageLogVerificationDatabaseMatrix` runs on real SQLite/MySQL/PostgreSQL;
 `TestRetainedUsageLogVerificationClickHouseMetadata` runs against actual ClickHouse.
 `TestSystemTaskUsageStatisticsVerificationProgressAndHistory` covers scheduling,
-progress/history and failure handling. The real-router session test covers root,
+progress/history, UPDATE/COUNT cancellation and lost-lease failure handling with
+deterministic barriers. The real-router session test covers root,
 admin/user/PAT denials and repeated task reuse. Existing maintenance UI tests
 cover completed-result retention, uncertain POST discovery, retry and no mutation.
 

@@ -97,6 +97,8 @@ func (logCleanupHandler) Run(ctx context.Context, task *model.SystemTask, runner
 	runLogCleanupTask(ctx, task, runnerID)
 }
 
+const usageStatisticsVerificationFinishTimeout = 5 * time.Second
+
 type usageStatisticsVerifyHandler struct{}
 
 func (usageStatisticsVerifyHandler) Type() string { return model.SystemTaskTypeUsageStatisticsVerify }
@@ -113,7 +115,7 @@ func (usageStatisticsVerifyHandler) Run(ctx context.Context, task *model.SystemT
 	} else {
 		var verifyErr error
 		result, verifyErr = model.VerifyRetainedUsageLogs(ctx, payload.TargetTimestamp, func(state model.UsageStatisticsVerificationState) error {
-			return model.UpdateSystemTaskState(task.TaskID, runnerID, state)
+			return model.UpdateSystemTaskStateWithContext(ctx, task.TaskID, runnerID, state)
 		})
 		if verifyErr != nil {
 			// Never retain raw database errors, SQL or source metadata in task
@@ -127,7 +129,12 @@ func (usageStatisticsVerifyHandler) Run(ctx context.Context, task *model.SystemT
 		model.UsageStatisticsVerificationCancelled, model.UsageStatisticsVerificationStateUpdateFailed:
 		status, message = model.SystemTaskStatusFailed, string(result.ReasonCode)
 	}
-	if err := model.UpdateSystemTaskState(task.TaskID, runnerID, result.UsageStatisticsVerificationState); err != nil {
+	// A cancelled scan may still record failure while it owns the lease. One
+	// detached, bounded context covers the final state, finish and lock release;
+	// it does not bypass the existing ownership or lease-expiration predicates.
+	finishCtx, cancelFinish := context.WithTimeout(context.WithoutCancel(ctx), usageStatisticsVerificationFinishTimeout)
+	defer cancelFinish()
+	if err := model.UpdateSystemTaskStateWithContext(finishCtx, task.TaskID, runnerID, result.UsageStatisticsVerificationState); err != nil {
 		logSystemTaskLockError(ctx, task, err)
 		result.SnapshotVerified = false
 		result.ReasonCode = model.UsageStatisticsVerificationStateUpdateFailed
@@ -138,7 +145,7 @@ func (usageStatisticsVerifyHandler) Run(ctx context.Context, task *model.SystemT
 		result.ReasonCode = model.UsageStatisticsVerificationCancelled
 		status, message = model.SystemTaskStatusFailed, string(result.ReasonCode)
 	}
-	if err := model.FinishSystemTask(task.TaskID, runnerID, status, result, message); err != nil {
+	if err := model.FinishSystemTaskWithContext(finishCtx, task.TaskID, runnerID, status, result, message); err != nil {
 		logSystemTaskLockError(ctx, task, err)
 	}
 }

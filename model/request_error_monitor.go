@@ -536,39 +536,60 @@ func GetRequestErrorMonitorGroups(ctx context.Context, db *gorm.DB, filter Reque
 			keys = append(keys, group.Fingerprint)
 			byKey[group.Fingerprint] = group
 		}
-		var dimensions []struct {
-			Fingerprint string
-			ChannelID   int
-			ModelName   string
+		modelColumn := "model_name COLLATE BINARY"
+		switch common.MainDatabaseType() {
+		case common.DatabaseTypeMySQL:
+			modelColumn = "BINARY model_name"
+		case common.DatabaseTypePostgreSQL:
+			modelColumn = `model_name COLLATE "C"`
 		}
-		// At most capacity compact tuples, never a content/log-table scan. Keep
-		// model spelling distinct in Go even with MySQL's default collation.
-		if err := requestErrorMonitorQuery(tx, filter).Select("fingerprint, channel_id, model_name").
-			Where("fingerprint IN ?", keys).Order("id ASC").Limit(RequestErrorMonitorCapacity).Scan(&dimensions).Error; err != nil {
+		// Collapse repeated dimensions in SQL rather than reflecting every
+		// occurrence into a capacity-sized slice. MIN(id) preserves which
+		// first 20 dimensions are retained; binary grouping keeps exact models.
+		cursor, err := requestErrorMonitorQuery(tx, filter).
+			Select("fingerprint, channel_id, " + modelColumn + " AS model_name").
+			Where("fingerprint IN ?", keys).Group("fingerprint, channel_id, " + modelColumn).
+			Order("MIN(id) ASC").Limit(RequestErrorMonitorCapacity).Rows()
+		if err != nil {
 			return err
 		}
-		for _, dimension := range dimensions {
-			group := byKey[dimension.Fingerprint]
-			if dimension.ChannelID > 0 && !slices.Contains(group.ChannelIDs, dimension.ChannelID) {
+		defer cursor.Close()
+		for cursor.Next() {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			var fingerprint, modelName string
+			var channelID int
+			if err := cursor.Scan(&fingerprint, &channelID, &modelName); err != nil {
+				return err
+			}
+			group := byKey[fingerprint]
+			if channelID > 0 && !slices.Contains(group.ChannelIDs, channelID) {
 				if len(group.ChannelIDs) < RequestErrorMonitorMaxDimensions {
-					group.ChannelIDs = append(group.ChannelIDs, dimension.ChannelID)
+					group.ChannelIDs = append(group.ChannelIDs, channelID)
 				} else {
 					group.ChannelIDsTruncated = true
 				}
 			}
-			if dimension.ModelName != "" && !slices.Contains(group.ModelNames, dimension.ModelName) {
+			if modelName != "" && !slices.Contains(group.ModelNames, modelName) {
 				if len(group.ModelNames) < RequestErrorMonitorMaxDimensions {
-					group.ModelNames = append(group.ModelNames, dimension.ModelName)
+					group.ModelNames = append(group.ModelNames, modelName)
 				} else {
 					group.ModelNamesTruncated = true
 				}
 			}
 		}
+		if err := cursor.Err(); err != nil {
+			return err
+		}
+		if err := cursor.Close(); err != nil {
+			return err
+		}
 		for i := range result.Items {
 			slices.Sort(result.Items[i].ChannelIDs)
 			slices.Sort(result.Items[i].ModelNames)
 		}
-		return nil
+		return ctx.Err()
 	})
 	return result, err
 }

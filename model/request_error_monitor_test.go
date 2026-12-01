@@ -123,8 +123,13 @@ func TestRequestErrorMonitorDatabaseMatrix(t *testing.T) {
 				require.Len(t, groups.Items, 1)
 				group := groups.Items[0]
 				assert.EqualValues(t, 22, group.Count)
-				assert.Len(t, group.ChannelIDs, 20)
-				assert.Len(t, group.ModelNames, 20)
+				wantChannels := make([]int, 20)
+				wantModels := make([]string, 20)
+				for i := range wantChannels {
+					wantChannels[i], wantModels[i] = i+1, fmt.Sprintf("model-%02d", i)
+				}
+				assert.Equal(t, wantChannels, group.ChannelIDs, "dimension bounds retain the first observed distinct values")
+				assert.Equal(t, wantModels, group.ModelNames)
 				assert.True(t, group.ChannelIDsTruncated)
 				assert.True(t, group.ModelNamesTruncated)
 				assert.False(t, groups.WindowTruncated)
@@ -201,6 +206,45 @@ func TestRequestErrorMonitorDatabaseMatrix(t *testing.T) {
 				filtered, err = model.GetRequestErrorMonitorGroups(t.Context(), db, model.RequestErrorMonitorFilter{ChannelID: &channelID, ModelName: "MODEL-02"})
 				require.NoError(t, err)
 				assert.Empty(t, filtered.Items, "model filters preserve exact case across dialects")
+				input = model.RequestErrorMonitorInput{
+					Correlation: requestID, RequestID: requestID, ChannelID: 3, ModelName: "MODEL-02",
+					Category: "upstream", Code: "upstream", StatusCode: 503, Protocol: "openai", Phase: "attempt",
+					RetryIndex: 23, AttemptSequence: 24,
+				}
+				inserted, err = model.RecordRequestErrorMonitor(t.Context(), db, input)
+				require.NoError(t, err)
+				require.True(t, inserted)
+				filtered, err = model.GetRequestErrorMonitorGroups(t.Context(), db, model.RequestErrorMonitorFilter{ChannelID: &channelID})
+				require.NoError(t, err)
+				require.Len(t, filtered.Items, 1)
+				assert.EqualValues(t, 2, filtered.Items[0].Count)
+				assert.Equal(t, []string{"MODEL-02", "model-02"}, filtered.Items[0].ModelNames, "dimension grouping must not collapse case-distinct models")
+				assert.False(t, filtered.Items[0].ModelNamesTruncated)
+
+				var beforeCancellation model.RequestErrorMonitorState
+				require.NoError(t, db.First(&beforeCancellation, 1).Error)
+				cancelled, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				dimensionsReached := false
+				const cancelDimensions = "request-monitor:cancel-dimensions"
+				require.NoError(t, db.Callback().Row().After("gorm:row").Register(cancelDimensions, func(tx *gorm.DB) {
+					// Cancel after the dimension cursor opens, with the count and
+					// group page already read. No sleeps or timing assumptions.
+					if tx.Statement.Table == db.NamingStrategy.TableName("RequestErrorMonitorOccurrence") &&
+						len(tx.Statement.Selects) == 1 && strings.HasPrefix(tx.Statement.Selects[0], "fingerprint, channel_id, ") {
+						dimensionsReached = true
+						cancel()
+					}
+				}))
+				removeCancellation := sync.OnceFunc(func() { assert.NoError(t, db.Callback().Row().Remove(cancelDimensions)) })
+				t.Cleanup(removeCancellation)
+				_, err = model.GetRequestErrorMonitorGroups(cancelled, db, model.RequestErrorMonitorFilter{})
+				removeCancellation()
+				require.True(t, dimensionsReached)
+				require.ErrorIs(t, err, context.Canceled, "a cancelled dimension read cannot return a successful partial group page")
+				var afterCancellation model.RequestErrorMonitorState
+				require.NoError(t, db.First(&afterCancellation, 1).Error)
+				assert.Equal(t, beforeCancellation, afterCancellation, "cancelled reads preserve the singleton and counters")
 			})
 
 			t.Run("strict capacity concurrent nodes and oldest eviction", func(t *testing.T) {
@@ -214,6 +258,7 @@ func TestRequestErrorMonitorDatabaseMatrix(t *testing.T) {
 					rows[i] = model.RequestErrorMonitorOccurrence{
 						OccurrenceKey: hex.EncodeToString(key[:]), Fingerprint: strings.Repeat("a", 64), OccurredAt: now - 60,
 						Category: "upstream", Code: "upstream", StatusCode: 503, Protocol: "openai", Phase: "attempt",
+						ChannelID: 17, ModelName: "capacity-model",
 					}
 				}
 				require.NoError(t, db.CreateInBatches(&rows, 200).Error)
@@ -289,6 +334,27 @@ func TestRequestErrorMonitorDatabaseMatrix(t *testing.T) {
 				assert.EqualValues(t, 3, state.DiscardedTotal)
 				groups, err := model.GetRequestErrorMonitorGroups(t.Context(), db, model.RequestErrorMonitorFilter{})
 				require.NoError(t, err)
+				assert.EqualValues(t, 2, groups.Total)
+				require.Len(t, groups.Items, 2)
+				var groupedCount int64
+				for _, group := range groups.Items {
+					groupedCount += group.Count
+					switch group.Category {
+					case "upstream":
+						assert.EqualValues(t, model.RequestErrorMonitorCapacity-3, group.Count)
+						assert.Equal(t, []int{17}, group.ChannelIDs)
+						assert.Equal(t, []string{"capacity-model"}, group.ModelNames)
+					case "transport":
+						assert.EqualValues(t, 3, group.Count)
+						assert.Equal(t, []int{1}, group.ChannelIDs)
+						assert.Empty(t, group.ModelNames)
+					default:
+						assert.Fail(t, "unexpected retained error category", "%s", group.Category)
+					}
+					assert.False(t, group.ChannelIDsTruncated)
+					assert.False(t, group.ModelNamesTruncated)
+				}
+				assert.EqualValues(t, model.RequestErrorMonitorCapacity, groupedCount, "dimension deduplication cannot change occurrence totals")
 				assert.True(t, groups.WindowTruncated)
 				assert.True(t, groups.Incomplete)
 				assert.Greater(t, groups.TruncatedUntil, groups.ObservedAt)
