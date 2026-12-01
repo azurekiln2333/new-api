@@ -16,7 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { memo, useMemo } from 'react'
+import { memo, useId, useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import {
@@ -52,6 +52,7 @@ export const ModelPerfBadge = memo(function ModelPerfBadge(
   props: ModelPerfBadgeProps
 ) {
   const { t } = useTranslation()
+  const statusDetailsId = useId()
   const hasLatency =
     Number.isFinite(props.perf?.avg_latency_ms) &&
     (props.perf?.avg_latency_ms ?? 0) > 0
@@ -117,8 +118,15 @@ export const ModelPerfBadge = memo(function ModelPerfBadge(
         </div>
         <Tooltip>
           <TooltipTrigger
-            render={<div tabIndex={0} />}
-            aria-label={t('Success rate')}
+            render={(triggerProps, state) => (
+              <div
+                {...triggerProps}
+                role='group'
+                tabIndex={0}
+                aria-describedby={state.open ? statusDetailsId : undefined}
+              />
+            )}
+            aria-label={`${t('Success rate')}: ${successRateText}`}
             title={`${t('Success rate')}: ${successRateText}`}
             className='focus-visible:ring-ring min-w-0 rounded-sm outline-none focus-visible:ring-2'
           >
@@ -146,7 +154,12 @@ export const ModelPerfBadge = memo(function ModelPerfBadge(
               )}
             </dd>
           </TooltipTrigger>
-          <TooltipContent align='end' className='block max-w-72'>
+          <TooltipContent
+            id={statusDetailsId}
+            role='tooltip'
+            align='end'
+            className='block max-w-72'
+          >
             <dl className='grid grid-cols-[1fr_auto] gap-x-4 gap-y-1 tabular-nums'>
               <div className='contents'>
                 <dt>{t('Success rate')}</dt>

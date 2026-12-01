@@ -1,5 +1,32 @@
 # Console responsiveness and diagnostics — integration report
 
+## PR20 first hosted correction gate — 2026-12-02
+
+PR20 head `9b34bab3760409eba171475771ca3113d922d261` / tested merge
+`c1b97d79064246e531f48cb5d4c2379331d2e6c1` started CI `46695003560`.
+This run is not accepted: hosted formatting found two Go alignment lines and
+four frontend class-order lines; its full backend and integration logs exposed
+an added root `error` in nested-only/no-detail Responses failure envelopes.
+The sanitizer now marks root details only when present, retaining the malicious
+root-message/empty-error protection. Existing accounting equality assertions are
+unchanged, and the exact two-file correction passed independent source review.
+
+Frontend build/typecheck/lint passed. Full frontend tests reported 4,092 passed
+and eight failed out of 4,100, all in the changed model-card suite (keyboard-focus
+tooltip cases and idle history display). The popup was actually open but lacked
+tooltip role/description semantics; the frozen two-file correction supplies a
+stable popup ID and an open-state description relationship without duplicating
+library event/state handling. Idle assertions now inspect the current unknown
+aggregate together with real historical samples in that popup. Independent
+source rereview accepted these corrections; hosted execution remains pending.
+Root applies only the source-bound hosted formatter diff; no local
+formatter or other executable validation is run. A new exact-source complete
+hosted pass is required before merge/publication or the destination refresh.
+The completed integration run also exposed an independent SQLite request-error
+monitor grouping deadline in its 50,000-row race fixture. Exact evidence and
+limits are recorded in `research/pr20-integration-hosted-failures-20261202.md`;
+it remains under bounded investigation and must not be dismissed as a pass.
+
 ## Final source correction acceptance — 2026-12-02
 
 Four bounded corrections have passed independent source review and are captured

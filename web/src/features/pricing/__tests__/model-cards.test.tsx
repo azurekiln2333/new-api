@@ -346,8 +346,9 @@ describe('model cards', () => {
     )
     const explanation =
       'Success rate excludes business rejections and includes the current partial hour.'
-    const trigger = screen.getByTitle('Success rate: 99.80%')
+    const trigger = screen.getByRole('group', { name: 'Success rate: 99.80%' })
     expect(screen.queryByText(explanation)).not.toBeInTheDocument()
+    expect(trigger).not.toHaveAttribute('aria-describedby')
     await user.tab()
     expect(screen.getByRole('button', { name: 'Details' })).toHaveFocus()
     await user.tab()
@@ -357,13 +358,18 @@ describe('model cards', () => {
     await user.tab()
     expect(trigger).toHaveFocus()
     expect(await screen.findByText(explanation)).toBeVisible()
-    expect(screen.getByRole('tooltip')).toHaveTextContent('99.80%')
-    expect(screen.getByRole('tooltip')).toHaveTextContent('100.00%')
-    expect(within(screen.getByRole('tooltip')).getByText('0.00%')).toBeVisible()
-    expect(trigger).toHaveAttribute('aria-describedby')
+    const tooltip = screen.getByRole('tooltip')
+    expect(tooltip).toBeVisible()
+    expect(tooltip).toHaveTextContent('99.80%')
+    expect(tooltip).toHaveTextContent('100.00%')
+    expect(within(tooltip).getByText('0.00%')).toBeVisible()
+    expect(tooltip.id).not.toBe('')
+    expect(trigger).toHaveAttribute('aria-describedby', tooltip.id)
     await user.keyboard('{Escape}')
     await waitFor(() => {
       expect(screen.queryByText(explanation)).not.toBeInTheDocument()
+      expect(screen.queryByRole('tooltip')).not.toBeInTheDocument()
+      expect(trigger).not.toHaveAttribute('aria-describedby')
       expect(trigger).toHaveFocus()
     })
     expect(onClick).not.toHaveBeenCalled()
@@ -393,6 +399,7 @@ describe('model cards', () => {
   })
 
   it('shows server history for idle models while preserving the current window metrics', async () => {
+    const user = userEvent.setup()
     const request = vi.spyOn(api, 'get').mockResolvedValue({
       data: {
         success: true,
@@ -443,9 +450,15 @@ describe('model cards', () => {
     expect(samples).toHaveLength(2)
     expect(samples[0]).toHaveClass('bg-red-500')
     expect(samples[1]).toHaveClass('bg-emerald-500')
-    expect(within(idle).getByText('—')).toBeVisible()
     expect(within(idle).getByText('—s')).toBeVisible()
     expect(within(idle).getByText('—t/s')).toBeVisible()
+    const trigger = within(idle).getByRole('group', { name: 'Success rate: —' })
+    await user.hover(trigger)
+    const tooltip = await screen.findByRole('tooltip')
+    expect(within(tooltip).getByText('—')).toBeVisible()
+    expect(within(tooltip).getByText('0.00%')).toBeVisible()
+    expect(within(tooltip).getByText('100.00%')).toBeVisible()
+    expect(trigger).toHaveAttribute('aria-describedby', tooltip.id)
   })
 
   it('keeps group, endpoint and tag overflow counts with their own metadata', () => {
@@ -530,10 +543,13 @@ describe('model cards', () => {
         />
       )
       const metrics = screen.getByLabelText('Performance')
-      const trigger = within(metrics).getByTitle(`Success rate: ${expected}`)
+      const trigger = within(metrics).getByRole('group', {
+        name: `Success rate: ${expected}`,
+      })
       await user.hover(trigger)
       const tooltip = await screen.findByRole('tooltip')
       expect(within(tooltip).getByText(expected)).toBeVisible()
+      expect(trigger).toHaveAttribute('aria-describedby', tooltip.id)
       expect(within(metrics).getByText('Status')).toBeVisible()
       expect(within(metrics).getByText('1.20s')).toBeVisible()
       expect(within(metrics).getByText('42.0t/s')).toBeVisible()
