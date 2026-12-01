@@ -1285,6 +1285,85 @@ func TestMultiKeyModelMappingFollowsStableKeyAndInheritsChannelRules(t *testing.
 	})
 }
 
+func TestAppendStaticCredentialsRequiresAllocationIdentityForDuplicates(t *testing.T) {
+	const credential = "sk-static-legacy-append"
+	for _, tc := range []struct {
+		name             string
+		appendKey        string
+		allocationSchema bool
+		wantSuccess      bool
+		wantSize         int
+	}{
+		{name: "missing schema rejects duplicate", appendKey: credential, wantSize: 1},
+		{name: "missing schema permits distinct", appendKey: "sk-static-distinct-legacy-append", wantSuccess: true, wantSize: 2},
+		{name: "available schema migrates legacy duplicate", appendKey: credential, allocationSchema: true, wantSuccess: true, wantSize: 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rootID := setupChannelCreateTest(t)
+			require.False(t, model.ChannelBudgetsEnabled())
+			channel := &model.Channel{
+				Name: "legacy-static-append", Type: constant.ChannelTypeOpenAI,
+				Key: credential, Models: "model-a", Group: "default", Status: common.ChannelStatusEnabled,
+				ChannelInfo: model.ChannelInfo{IsMultiKey: true, MultiKeySize: 1},
+			}
+			if tc.allocationSchema {
+				// Seed a legacy row; Insert would already create its allocations.
+				require.NoError(t, model.DB.Create(channel).Error)
+			} else {
+				require.NoError(t, model.DB.Migrator().DropTable(&model.ChannelKeyEntry{}))
+				require.NoError(t, channel.Insert())
+			}
+			t.Cleanup(func() { require.NoError(t, channel.Delete()) })
+			require.Zero(t, channel.ChannelInfo.KeyEntryRevision)
+			require.Empty(t, channel.KeyEntryIDs)
+			payload := map[string]any{
+				"id": channel.Id, "key": tc.appendKey, "key_mode": "append",
+			}
+			if !tc.allocationSchema {
+				payload["expected_revision"] = channel.ChannelInfo.KeyEntryRevision
+			}
+			encoded, err := common.Marshal(payload)
+			require.NoError(t, err)
+			response := putUpdateChannel(t, rootID, common.RoleRootUser, string(encoded))
+			require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+			var result struct {
+				Success bool   `json:"success"`
+				Message string `json:"message"`
+			}
+			require.NoError(t, common.Unmarshal(response.Body.Bytes(), &result))
+			assert.Equal(t, tc.wantSuccess, result.Success, response.Body.String())
+			assert.NotContains(t, response.Body.String(), credential)
+			assert.NotContains(t, response.Body.String(), tc.appendKey)
+			updated, err := model.GetChannelById(channel.Id, true)
+			require.NoError(t, err)
+			wantKey := credential
+			if tc.wantSuccess {
+				wantKey += "\n" + tc.appendKey
+			}
+			assert.Equal(t, wantKey, updated.Key)
+			assert.Equal(t, tc.wantSize, updated.ChannelInfo.MultiKeySize)
+			assert.Equal(t, channel.Status, updated.Status)
+			if tc.allocationSchema {
+				require.Len(t, updated.KeyEntryIDs, 2)
+				assert.NotEqual(t, updated.KeyEntryIDs[0], updated.KeyEntryIDs[1])
+				assert.Positive(t, updated.ChannelInfo.KeyEntryRevision)
+			} else {
+				assert.Equal(t, channel.ChannelInfo.KeyEntryRevision, updated.ChannelInfo.KeyEntryRevision)
+				assert.Equal(t, channel.KeyEntryIDs, updated.KeyEntryIDs)
+			}
+			var audits int64
+			require.NoError(t, model.DB.Model(&model.AuditEventOutbox{}).Where("action = ?", "channel.update").Count(&audits).Error)
+			if tc.wantSuccess {
+				assert.EqualValues(t, 1, audits)
+			} else {
+				assert.Equal(t, "channel allocation schema is unavailable", result.Message)
+				assert.Equal(t, channel.ChannelInfo, updated.ChannelInfo)
+				assert.Zero(t, audits, "a rejected append must not leave a success audit")
+			}
+		})
+	}
+}
+
 func TestAppendDuplicateStaticCredentialWithoutLedgerKeepsAllocationIdentity(t *testing.T) {
 	rootID := setupChannelCreateTest(t)
 	const credential = "sk-static-duplicate-append"

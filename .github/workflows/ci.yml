@@ -505,7 +505,7 @@ jobs:
         if: ${{ !cancelled() && steps.integration_checkout.outcome == 'success' && steps.integration_setup_go.outcome == 'success' }}
         run: |
           for CHANNEL_TEST_DSN in "" "$TEST_MYSQL_DSN" "$TEST_POSTGRES_DSN"; do
-            TEST_CHANNEL_SQL_DSN="$CHANNEL_TEST_DSN" go test -p 1 -count=1 -v ./controller -run 'TestChannelSupportedEndpointsPersistThroughCreateAndUpdate|TestMultiKeyEnableRestoresOnlyExhaustedChannels|TestUpdateChannelKeepsCurrentKeyState|TestUpdateChannelConvertsSingleKeyChannel|TestMultiKeyManageKeepsKeyScopesOnTheirKey|TestMultiKeyModelDiscoveryUsesOneKey|TestMultiKeyModelSyncPreviewAndApply|TestGetChannelConcurrency|TestFingerprint|TestAppendDuplicateStaticCredentialWithoutLedgerKeepsAllocationIdentity|TestChannelEditDiscoveryKeepsAllKeyResultsAndExistingModels|TestKeyDiscoveryAdditionsPreserveMappingAndSiblingScope|TestManualAllModelModePinsKeyAndPreservesRoutingScope'
+            TEST_CHANNEL_SQL_DSN="$CHANNEL_TEST_DSN" go test -p 1 -count=1 -v ./controller -run 'TestChannelSupportedEndpointsPersistThroughCreateAndUpdate|TestMultiKeyEnableRestoresOnlyExhaustedChannels|TestUpdateChannelKeepsCurrentKeyState|TestUpdateChannelConvertsSingleKeyChannel|TestMultiKeyManageKeepsKeyScopesOnTheirKey|TestMultiKeyModelDiscoveryUsesOneKey|TestMultiKeyModelSyncPreviewAndApply|TestGetChannelConcurrency|TestFingerprint|TestAppendStaticCredentialsRequiresAllocationIdentityForDuplicates|TestAppendDuplicateStaticCredentialWithoutLedgerKeepsAllocationIdentity|TestChannelEditDiscoveryKeepsAllKeyResultsAndExistingModels|TestKeyDiscoveryAdditionsPreserveMappingAndSiblingScope|TestManualAllModelModePinsKeyAndPreservesRoutingScope'
           done
 
       - name: Verify upstream pool and Key protocol contracts
@@ -981,7 +981,8 @@ jobs:
         run: |
           go test -race -p 1 -count=1 -v ./common -run 'TestDiskCache|TestReplayableBodiesOverOneStorage|TestMultipartBodyStorage|TestUnmarshalBodyReusableNoCopy'
           go test -race -p 1 -count=1 -v ./controller -run '^TestPlaygroundAttachmentAdmission'
-          go test -race -p 1 -count=1 -v ./service -run 'TestPrepareSafeClientError|TestSanitizeUpstreamErrorEvent|TestRelayErrorHandlerKeeps(OpenAIError|StructuredError)Message'
+          go test -race -p 1 -count=1 -v ./service -run 'TestPrepareSafeClientError|TestSanitizeUpstreamErrorEvent|TestRelayErrorHandlerKeeps(OpenAIError|StructuredError)Message|TestNormalizeViolationFeeErrorPreservesInternalState'
+          go test -race -p 1 -count=1 -v ./relay/channel/openai -run '^(TestOpenaiImageStreamHandlerRecordsUpstreamErrorEvent|TestOpenAIImageAndAudioStreamProjectionBoundaries|TestChatToResponsesFailureProjectionPreservesAccounting)$'
           go test -race -p 1 -count=1 -v ./controller -run 'TestRelayErrorMonitorCapturePreservesDiagnosticOutcome|TestProcessChannelErrorUsesSnapshotWithoutLeakingChannelMetadata|TestRelayStreamErrorAfterKeepAlive|TestRealtimeUpstreamErrorProjection|TestResponsesWebSocketInitialUpstreamRejectionRefundsReservation|TestResponsesStreamOutcomesPreserveAccounting|TestResponsesWebSocketForwardsErrorForOtherResponseWithoutEndingRequest'
           go test -race -p 1 -count=1 -v ./relay/requestplugin -run 'TestReportResponses|TestReply|TestRealtime'
           go test -race -p 1 -count=1 -v ./router -run '^(TestAccessTokenRouteRulesCoverEveryDashboardRoute|TestMonitoringAndUsageVerificationRequireAuthorizedSessions)$'

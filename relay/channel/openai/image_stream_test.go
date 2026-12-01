@@ -10,7 +10,9 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
+	"github.com/QuantumNous/new-api/i18n"
 	"github.com/QuantumNous/new-api/pkg/billingexpr"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	relayconstant "github.com/QuantumNous/new-api/relay/constant"
@@ -595,9 +597,9 @@ func TestOpenaiImageHandlersReturnJSONError(t *testing.T) {
 }
 
 // TestOpenaiImageStreamHandlerRecordsUpstreamErrorEvent verifies that an error
-// event inside the SSE stream is recorded as a soft error while the payload is
-// still forwarded to the client.
+// keeps its original internal evidence while only a safe copy reaches the client.
 func TestOpenaiImageStreamHandlerRecordsUpstreamErrorEvent(t *testing.T) {
+	require.NoError(t, i18n.Init())
 	oldMode := gin.Mode()
 	gin.SetMode(gin.TestMode)
 	t.Cleanup(func() { gin.SetMode(oldMode) })
@@ -606,28 +608,118 @@ func TestOpenaiImageStreamHandlerRecordsUpstreamErrorEvent(t *testing.T) {
 	constant.StreamingTimeout = 30
 	t.Cleanup(func() { constant.StreamingTimeout = oldTimeout })
 
+	const evidence = "stream error: stream ID 77; INTERNAL_ERROR; received from peer; Buy at https://pay.example.test or join support-room-alpha sk-secret-fragment"
 	body := strings.Join([]string{
 		`event: image_generation.partial_image`,
-		`data: {"type":"image_generation.partial_image","b64_json":"partial"}`,
+		`data: {"type":"image_generation.partial_image","b64_json":"partial","usage":{"input_tokens":11,"output_tokens":3,"total_tokens":14}}`,
 		``,
 		`event: error`,
-		`data: {"type":"upstream_error","error":{"message":"stream error: stream ID 77; INTERNAL_ERROR; received from peer"}}`,
+		`data: {"type":"upstream_error","error":{"message":"` + evidence + `"}}`,
 		``,
 	}, "\n")
 
 	c, recorder, resp, info := newImageTestContext(t, body, "text/event-stream", true)
+	c.Request.Header.Set("Accept-Language", "en")
+	c.Set(common.RequestIdKey, "image-stream-test")
 
 	usage, err := OpenaiImageStreamHandler(c, info, resp)
 	require.Nil(t, err)
 	require.NotNil(t, usage)
+	assert.Equal(t, 11, usage.PromptTokens)
+	assert.Equal(t, 3, usage.CompletionTokens)
+	assert.Equal(t, 14, usage.TotalTokens)
 	require.NotNil(t, info.StreamStatus)
 	require.Equal(t, relaycommon.StreamEndReasonEOF, info.StreamStatus.EndReason)
 	require.True(t, info.StreamStatus.HasErrors())
 	require.Equal(t, 1, info.StreamStatus.TotalErrorCount())
-	require.Contains(t, info.StreamStatus.Errors[0].Message, "INTERNAL_ERROR")
+	require.Equal(t, evidence, info.StreamStatus.Errors[0].Message)
 	// The scanner strips the upstream "event: error" line; the event name is
-	// rebuilt from the JSON "type" field (upstream_error). The error message
-	// is still forwarded in the data: payload (stream ID 77).
-	require.Contains(t, recorder.Body.String(), `event: upstream_error`)
-	require.Contains(t, recorder.Body.String(), `stream ID 77`)
+	// rebuilt from the original JSON type while its error text is projected.
+	got := recorder.Body.String()
+	assert.Contains(t, got, "event: upstream_error\ndata: ")
+	assert.Contains(t, got, "The upstream provider returned an error. (request id: image-stream-test)")
+	assert.Contains(t, got, `"b64_json":"partial"`)
+	for _, fragment := range []string{"stream ID 77", "INTERNAL_ERROR", "pay.example.test", "support-room-alpha", "sk-secret-fragment"} {
+		assert.NotContains(t, got, fragment)
+	}
+}
+
+func TestOpenAIImageAndAudioStreamProjectionBoundaries(t *testing.T) {
+	require.NoError(t, i18n.Init())
+	oldTimeout := constant.StreamingTimeout
+	constant.StreamingTimeout = 30
+	t.Cleanup(func() { constant.StreamingTimeout = oldTimeout })
+	const promotion = "Buy at https://pay.example.test or join support-room-alpha sk-secret-fragment"
+	const first = `{"type":"provider.custom", "payload":"unchanged", "usage":{"input_tokens":2,"output_tokens":1,"total_tokens":3}}`
+	for _, mode := range []string{"image", "audio"} {
+		for _, tc := range []struct {
+			name, frame, event, code string
+			want                     [3]int
+			malformed                bool
+		}{
+			{
+				name: "root upstream error alias with usage", event: "upstream_error", code: "upstream_quota_exhausted", want: [3]int{11, 3, 14},
+				frame: `{"type":"upstream_error","code":"insufficient_quota","message":"` + promotion + `","usage":{"input_tokens":11,"output_tokens":3,"total_tokens":14}}`,
+			},
+			{
+				name: "nested failed response", event: "response.failed", code: "upstream_error", want: [3]int{11, 3, 14},
+				frame: `{"type":"response.failed","response":{"id":"response_1","status":"failed","error":{"message":"` + promotion + `","param":"sk-secret-fragment"}},"usage":{"input_tokens":11,"output_tokens":3,"total_tokens":14}}`,
+			},
+			{name: "normalized root alias", frame: `{"type":" UpStReAm_ErRoR ","message":"` + promotion + `"}`, event: "UpStReAm_ErRoR", code: "upstream_error", want: [3]int{2, 1, 3}},
+			{name: "unrecognized successful event", frame: `{"type":"provider.custom", "message":"ordinary content", "payload":{"url":"https://media.example.test"}}`, event: "provider.custom", want: [3]int{2, 1, 3}},
+			{name: "unmarked empty error stays unchanged", frame: `{"type":"provider.custom", "error":{}, "payload":"ordinary content"}`, event: "provider.custom", want: [3]int{2, 1, 3}},
+			{name: "marked empty error is projected", frame: `{"type":"upstream_error","error":{}}`, event: "upstream_error", code: "upstream_error", want: [3]int{2, 1, 3}},
+			{name: "failed response with empty error is projected", frame: `{"type":"response.failed","message":"Buy at https://pay.example.test sk-secret-fragment","error":{},"response":{"status_details":{}}}`, event: "response.failed", code: "upstream_error", want: [3]int{2, 1, 3}},
+			{name: "unknown structured error is projected", frame: `{"error":{"detail":"` + promotion + `"}}`, code: "upstream_error", want: [3]int{2, 1, 3}},
+			{name: "malformed error has no raw fallback", frame: `{"type":"error","message":"` + promotion + `"`, want: [3]int{2, 1, 3}, malformed: true},
+		} {
+			t.Run(mode+"/"+tc.name, func(t *testing.T) {
+				body := "data: " + first + "\n\ndata: " + tc.frame + "\n\ndata: [DONE]\n\n"
+				c, recorder, resp, info := newImageTestContext(t, body, "text/event-stream", true)
+				c.Request.Header.Set("Accept-Language", "en")
+				c.Set(common.RequestIdKey, "media-stream-test")
+				info.DisablePing = true
+				var usage *dto.Usage
+				if mode == "image" {
+					imageUsage, apiErr := OpenaiImageStreamHandler(c, info, resp)
+					require.Nil(t, apiErr)
+					usage = imageUsage
+				} else {
+					usage = OpenaiTTSHandler(c, resp, info)
+				}
+				require.NotNil(t, usage)
+				assert.Equal(t, tc.want[0], usage.PromptTokens)
+				assert.Equal(t, tc.want[1], usage.CompletionTokens)
+				assert.Equal(t, tc.want[2], usage.TotalTokens)
+				got := recorder.Body.String()
+				assert.Contains(t, got, "data: "+first+"\n\n")
+				assert.Equal(t, http.StatusOK, recorder.Code)
+				if mode == "audio" {
+					assert.NotContains(t, got, "event: ")
+					assert.NotContains(t, got, "data: [DONE]")
+				} else if !tc.malformed {
+					assert.True(t, strings.HasSuffix(got, "data: [DONE]\n\n"))
+				}
+				if tc.malformed {
+					assert.True(t, info.StreamStatus.HasErrors())
+					assert.NotContains(t, got, tc.frame)
+				} else {
+					framePrefix := "data: "
+					if mode == "image" && tc.event != "" {
+						framePrefix = "event: " + tc.event + "\n" + framePrefix
+					}
+					assert.Contains(t, got, framePrefix)
+					if tc.code == "" {
+						assert.Contains(t, got, framePrefix+tc.frame+"\n\n")
+					} else {
+						assert.Contains(t, got, `"code":"`+tc.code+`"`)
+						assert.Contains(t, got, "request id: media-stream-test")
+					}
+				}
+				for _, fragment := range []string{"pay.example.test", "support-room-alpha", "sk-secret-fragment"} {
+					assert.NotContains(t, got, fragment)
+				}
+			})
+		}
+	}
 }

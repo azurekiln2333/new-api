@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"net/http"
 	"net/http/httptest"
 	"os"
 	"testing"
@@ -40,6 +41,71 @@ func TestFixedPriceBillingDatabaseMatrix(t *testing.T) {
 
 func TestRelayUsageReportsDatabaseMatrix(t *testing.T) {
 	runQuotaReportingDatabaseMatrix(t, runDurableUsageReportCases)
+}
+
+func TestNormalizeViolationFeeErrorPreservesInternalState(t *testing.T) {
+	for _, tc := range []struct {
+		name, message string
+		code          types.ErrorCode
+		marker        bool
+		local         bool
+	}{
+		{name: "marker", message: CSAMViolationMarker, code: "provider_rejection", marker: true},
+		{name: "usage marker", message: ContentViolatesUsageMarker, code: "provider_rejection", marker: true},
+		{name: "local marker", message: CSAMViolationMarker, code: "provider_rejection", marker: true, local: true},
+		{name: "provider fee code", message: "ordinary provider rejection", code: types.ErrorCodeViolationFeeGrokCSAM},
+		{name: "local fee prefix", message: "ordinary local rejection", code: "violation_fee.provider.custom", local: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cause := errors.New(tc.message)
+			wrappedCause := fmt.Errorf("original upstream context: %w", cause)
+			original := types.WithOpenAIError(types.OpenAIError{
+				Message: tc.message, Type: "provider_type", Code: string(tc.code), Param: "provider_parameter",
+				Metadata: []byte(`{"evidence":"provider original"}`),
+			}, http.StatusForbidden, types.ErrOptionWithNoRecordErrorLog())
+			if tc.local {
+				original = types.NewErrorWithStatusCode(wrappedCause, tc.code, http.StatusForbidden, types.ErrOptionWithNoRecordErrorLog())
+			}
+			original.Err = wrappedCause
+			original.Metadata = []byte(`{"internal":"retained evidence"}`)
+			before := *original
+			wantCode := tc.code
+			wantType := original.GetErrorType()
+			wantEnvelope := original.RelayError
+			if tc.marker {
+				wantCode = types.ErrorCodeViolationFeeGrokCSAM
+				wantType = types.ErrorTypeOpenAIError
+				envelope := original.ToOpenAIError()
+				envelope.Type, envelope.Code = string(wantCode), string(wantCode)
+				wantEnvelope = envelope
+			}
+
+			normalized := NormalizeViolationFeeError(original)
+			require.NotNil(t, normalized)
+			assert.NotSame(t, original, normalized)
+			assert.Same(t, wrappedCause, normalized.Err)
+			assert.ErrorIs(t, normalized, cause)
+			assert.Equal(t, before, *original, "normalization leaves caller-owned evidence untouched")
+			assert.False(t, types.IsSkipRetryError(original))
+			assert.True(t, types.IsSkipRetryError(normalized))
+			assert.False(t, types.IsRecordErrorLog(normalized))
+			assert.Equal(t, before.Metadata, normalized.Metadata)
+			assert.Equal(t, before.StatusCode, normalized.StatusCode)
+			assert.Equal(t, wantType, normalized.GetErrorType())
+			assert.Equal(t, wantCode, normalized.GetErrorCode())
+			assert.Equal(t, wantEnvelope, normalized.RelayError)
+
+			normalizedBefore := *normalized
+			again := NormalizeViolationFeeError(normalized)
+			require.NotNil(t, again)
+			assert.Equal(t, normalizedBefore, *normalized, "repeated normalization leaves its input untouched")
+			assert.Equal(t, normalizedBefore, *again, "repeated normalization does not duplicate metadata or replace the cause")
+			assert.ErrorIs(t, again, cause)
+		})
+	}
+	assert.Nil(t, NormalizeViolationFeeError(nil))
+	unrelated := types.NewError(errors.New("ordinary failure"), types.ErrorCodeBadResponse)
+	assert.Same(t, unrelated, NormalizeViolationFeeError(unrelated))
 }
 
 func runQuotaReportingDatabaseMatrix(t *testing.T, runCases func(*testing.T, *gorm.DB, *gorm.DB)) {
@@ -1960,6 +2026,11 @@ func runDurableUsageReportCases(t *testing.T, db, logDB *gorm.DB) {
 	for _, stage := range []string{"success", "funding_error", "token_error"} {
 		t.Run("violation_fee/"+stage, func(t *testing.T) {
 			user, token, channel := seedUsageReportingAccount(t, db, logDB)
+			if stage == "success" {
+				oldLogs := common.LogConsumeEnabled
+				common.LogConsumeEnabled = true
+				t.Cleanup(func() { common.LogConsumeEnabled = oldLogs })
+			}
 			c, _ := gin.CreateTestContext(httptest.NewRecorder())
 			c.Request = httptest.NewRequest("POST", "/v1/chat/completions", nil)
 			info := &relaycommon.RelayInfo{UserId: user.Id, TokenId: token.Id, TokenKey: token.Key,
@@ -1980,6 +2051,13 @@ func runDurableUsageReportCases(t *testing.T, db, logDB *gorm.DB) {
 			}))
 			t.Cleanup(func() { require.NoError(t, db.Callback().Update().Remove(callback)) })
 			apiErr := types.NewError(errors.New("violation fee"), types.ErrorCodeViolationFeeGrokCSAM)
+			const providerType = "Buy at https://pay.example.test or join support-room-alpha sk-secret-fragment"
+			if stage == "success" {
+				apiErr = NormalizeViolationFeeError(types.WithOpenAIError(types.OpenAIError{
+					Message: "ordinary provider rejection", Type: providerType, Code: string(types.ErrorCodeViolationFeeGrokCSAM),
+				}, http.StatusForbidden, types.ErrOptionWithNoRecordErrorLog()))
+			}
+			originalFeeError := *apiErr
 			assert.Equal(t, stage == "success", ChargeViolationFeeIfNeeded(c, info, apiErr))
 			assert.True(t, observedPending, "fee candidate must be durable before funding")
 			var event model.UsageEvent
@@ -1991,6 +2069,37 @@ func runDurableUsageReportCases(t *testing.T, db, logDB *gorm.DB) {
 			if stage == "success" {
 				assert.Equal(t, model.UsageEventSourceReady, event.SourceState)
 				assert.Equal(t, model.UsageEventProjectionVersion, event.AppliedVersion)
+				var eventCount int64
+				require.NoError(t, db.Model(&model.UsageEvent{}).Where("user_id = ?", user.Id).Count(&eventCount).Error)
+				assert.EqualValues(t, 1, eventCount)
+				logs, total, err := model.GetUserLogs(user.Id, model.LogFilter{Type: model.LogTypeConsume}, 0, 10)
+				require.NoError(t, err)
+				require.Len(t, logs, 1)
+				assert.EqualValues(t, 1, total)
+				assert.Equal(t, 500, logs[0].Quota)
+				assert.Zero(t, logs[0].PromptTokens)
+				assert.Zero(t, logs[0].CompletionTokens)
+				assert.Equal(t, "Violation fee charged", logs[0].Content)
+				var other map[string]any
+				require.NoError(t, common.UnmarshalJsonStr(logs[0].Other, &other))
+				assert.Equal(t, true, other["violation_fee"])
+				assert.Equal(t, string(types.ErrorCodeViolationFeeGrokCSAM), other["violation_fee_code"])
+				assert.Equal(t, float64(500), other["fee_quota"])
+				assert.Equal(t, float64(http.StatusForbidden), other["status_code"])
+				assert.Equal(t, "upstream_error", other["upstream_error_type"])
+				assert.Equal(t, "upstream_rejected", other["upstream_error_code"])
+				for _, fragment := range []string{"pay.example.test", "support-room-alpha", "sk-secret-fragment"} {
+					assert.NotContains(t, logs[0].Other, fragment)
+				}
+				assert.Equal(t, providerType, apiErr.ToOpenAIError().Type)
+				assert.Equal(t, originalFeeError, *apiErr, "public log projection preserves original classification and evidence")
+				assert.Equal(t, types.ErrorCodeViolationFeeGrokCSAM, apiErr.GetErrorCode())
+				assert.True(t, types.IsSkipRetryError(apiErr))
+				assert.False(t, types.IsRecordErrorLog(apiErr))
+				var projection model.UsageChannel
+				require.NoError(t, db.Where("channel_id = ?", channel.Id).Take(&projection).Error)
+				assert.EqualValues(t, 1, projection.ConsumeCount)
+				assert.EqualValues(t, 500, projection.GrossQuota)
 			} else {
 				assert.Equal(t, model.UsageEventSourceUnknown, event.SourceState)
 				assert.Zero(t, event.AppliedVersion)
@@ -2008,6 +2117,10 @@ func runDurableUsageReportCases(t *testing.T, db, logDB *gorm.DB) {
 			}
 			if stage == "success" {
 				assert.Equal(t, 99_500, token.RemainQuota)
+				assert.Equal(t, 500, user.UsedQuota)
+				assert.Equal(t, 1, user.RequestCount)
+				require.NoError(t, db.First(&channel, channel.Id).Error)
+				assert.EqualValues(t, 500, channel.UsedQuota)
 			} else {
 				assert.Equal(t, 100_000, token.RemainQuota)
 			}

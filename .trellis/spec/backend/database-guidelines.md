@@ -134,6 +134,13 @@ attempt settlement or asynchronous task accounting use this contract.
 
 - Duplicate static credentials may have separate public/user bindings and budgets.
   Managed credential refresh identities retain their separate uniqueness rules.
+- Duplicate append requires the locked pre-append channel to have a positive
+  allocation revision and IDs covering its current key list. Check after existing
+  schema reconciliation and CAS, before assigning the new credentials. If the
+  allocation table is unavailable for a revision-zero legacy channel, return
+  `channel allocation schema is unavailable` without a successful mutation/audit.
+  Unique legacy append remains compatible, and a migrated channel may append
+  duplicate static credentials while the budget ledger is disabled.
 - Bound access precedes public-group routing, retains token model restrictions
   and normal billing group, and must agree with both model-list APIs.
 - Wallet/subscription and API-token charging remain authoritative. Local channel

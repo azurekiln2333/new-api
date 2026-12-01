@@ -1136,6 +1136,20 @@ func TestChatToResponsesFailureProjectionPreservesAccounting(t *testing.T) {
 			require.Len(t, info.StreamStatus.Errors, 1)
 			assert.Equal(t, promotion, info.StreamStatus.Errors[0].Message)
 			assert.True(t, info.StreamStatus.ResponseFailed())
+			other := service.GenerateTextOtherInfo(c, info, 0, 0, 0, 0, 0, 0, 0).Snapshot()
+			publicStatus, ok := other["stream_status"].(map[string]any)
+			require.True(t, ok)
+			assert.Equal(t, "error", publicStatus["status"])
+			assert.Equal(t, string(info.StreamStatus.EndReason), publicStatus["end_reason"])
+			assert.Equal(t, "failed", publicStatus["response_status"])
+			assert.Equal(t, 1, publicStatus["error_count"])
+			const safeMessage = "The upstream provider is temporarily unavailable. (request id: responses-test)"
+			assert.Equal(t, []string{safeMessage}, publicStatus["errors"])
+			if info.StreamStatus.EndError != nil {
+				assert.Equal(t, safeMessage, publicStatus["end_error"])
+			}
+			assert.Equal(t, promotion, info.StreamStatus.Errors[0].Message, "log projection keeps the internal evidence")
+			assert.Equal(t, outcome, info.StreamStatus.OutcomeSnapshot())
 			if tc.partial {
 				require.Nil(t, apiErr, "the host settles a delivered answer once without retry")
 				require.NotNil(t, usage)
@@ -1174,4 +1188,34 @@ func TestChatToResponsesFailureProjectionPreservesAccounting(t *testing.T) {
 			}
 		})
 	}
+	t.Run("public end error projects a copy", func(t *testing.T) {
+		c, _, _, info := newResponsesChatTestContext(t, "", true)
+		c.Request.Header.Set("Accept-Language", "en")
+		for _, failure := range []error{
+			types.WithOpenAIError(types.OpenAIError{Message: promotion, Type: "api_error", Code: "do_request_failed", Param: "sk-secret-fragment"}, http.StatusInternalServerError),
+			errors.New(promotion),
+		} {
+			info.StreamStatus = relaycommon.NewStreamStatus()
+			info.StreamStatus.SetEndReason(relaycommon.StreamEndReasonHandlerStop, failure)
+			info.StreamStatus.MarkFailed("do_request_failed", "api_error", http.StatusInternalServerError)
+			info.StreamStatus.RecordError(promotion)
+			outcome := info.StreamStatus.OutcomeSnapshot()
+			other := service.GenerateTextOtherInfo(c, info, 0, 0, 0, 0, 0, 0, 0).Snapshot()
+			publicStatus, ok := other["stream_status"].(map[string]any)
+			require.True(t, ok)
+			assert.Equal(t, "The upstream provider is temporarily unavailable. (request id: responses-test)", publicStatus["end_error"])
+			assert.Same(t, failure, info.StreamStatus.EndError)
+			assert.Equal(t, promotion, info.StreamStatus.EndError.Error())
+			assert.Equal(t, promotion, info.StreamStatus.Errors[0].Message)
+			assert.Equal(t, outcome, info.StreamStatus.OutcomeSnapshot())
+		}
+		local := types.NewError(errors.New("Response rejected by a request plugin."), types.ErrorCodeResponseRejected)
+		info.StreamStatus = relaycommon.NewStreamStatus()
+		info.StreamStatus.SetEndReason(relaycommon.StreamEndReasonHandlerStop, local)
+		other := service.GenerateTextOtherInfo(c, info, 0, 0, 0, 0, 0, 0, 0).Snapshot()
+		publicStatus, ok := other["stream_status"].(map[string]any)
+		require.True(t, ok)
+		assert.Equal(t, "Response rejected by a request plugin. (request id: responses-test)", publicStatus["end_error"])
+		assert.Equal(t, "Response rejected by a request plugin.", local.Error())
+	})
 }

@@ -2,6 +2,7 @@ package service
 
 import (
 	"encoding/base64"
+	"errors"
 	"slices"
 	"strings"
 
@@ -133,7 +134,7 @@ func GenerateTextOtherInfo(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, m
 	appendBillingInfo(relayInfo, other)
 	appendParamOverrideInfo(relayInfo, other)
 	appendRequestPluginRecord(relayInfo, other)
-	appendStreamStatus(relayInfo, other)
+	appendStreamStatus(ctx, relayInfo, other)
 	return other
 }
 
@@ -167,11 +168,12 @@ func appendRequestPluginRecord(relayInfo *relaycommon.RelayInfo, other *model.Lo
 	other.SetPublic("request_plugins", relaycommon.CapRequestPluginRecord(slices.Clone(relayInfo.RequestPluginRecord)))
 }
 
-func appendStreamStatus(relayInfo *relaycommon.RelayInfo, other *model.LogOther) {
+func appendStreamStatus(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, other *model.LogOther) {
 	if relayInfo == nil || other == nil || !relayInfo.IsStream || relayInfo.StreamStatus == nil {
 		return
 	}
 	ss := relayInfo.StreamStatus
+	outcome := ss.OutcomeSnapshot()
 	status := "ok"
 	if !ss.IsNormalEnd() || ss.HasErrors() || ss.ResponseFailed() {
 		status = "error"
@@ -184,13 +186,23 @@ func appendStreamStatus(relayInfo *relaycommon.RelayInfo, other *model.LogOther)
 		streamInfo["response_status"] = outcome
 	}
 	if ss.EndError != nil {
-		streamInfo["end_error"] = ss.EndError.Error()
+		var apiErr *types.NewAPIError
+		if !errors.As(ss.EndError, &apiErr) {
+			apiErr = types.WithOpenAIError(types.OpenAIError{
+				Message: ss.EndError.Error(), Type: outcome.ErrorType, Code: outcome.ErrorCode,
+			}, outcome.ErrorStatus)
+		}
+		streamInfo["end_error"] = PrepareSafeClientError(ctx, apiErr, relayInfo.RequestId).Error()
 	}
 	if ss.ErrorCount > 0 {
 		streamInfo["error_count"] = ss.ErrorCount
 		messages := make([]string, 0, len(ss.Errors))
 		for _, e := range ss.Errors {
-			messages = append(messages, e.Message)
+			// Text-only entries retain no provenance; their public copy is untrusted.
+			apiErr := types.WithOpenAIError(types.OpenAIError{
+				Message: e.Message, Type: outcome.ErrorType, Code: outcome.ErrorCode,
+			}, outcome.ErrorStatus)
+			messages = append(messages, PrepareSafeClientError(ctx, apiErr, relayInfo.RequestId).Error())
 		}
 		streamInfo["errors"] = messages
 	}

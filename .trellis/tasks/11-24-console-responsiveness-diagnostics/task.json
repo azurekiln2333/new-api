@@ -12,11 +12,11 @@
   "assignee": "lcy",
   "createdAt": "2026-11-24",
   "completedAt": null,
-  "branch": "fix/key-actions-retained-status-20261201",
+  "branch": "chore/console-workspace-handoff-20261201",
   "base_branch": "main",
   "worktree_path": null,
   "commit": null,
-  "pr_url": "https://github.com/azurekiln2333/new-api/pull/19",
+  "pr_url": "https://github.com/azurekiln2333/new-api/pull/20",
   "subtasks": [],
   "children": [
     "11-24-channel-loading-save-performance",

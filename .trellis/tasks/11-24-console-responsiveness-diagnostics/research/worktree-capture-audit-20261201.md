@@ -1,5 +1,43 @@
 # Worktree capture audit — December 1, 2026
 
+## Updated publication and residual disposition
+
+The following historical inventory is retained, but its pending PR19/release/E:
+statements are superseded. PR19 merged as `cfa467fea096bb52a2e44a56c8dfe50513e182ee`;
+release `46655869771` passed and the independent destination checkout received
+that exact revision. The parent report holds the evidence and current reopen.
+
+The later 30-local-branch inventory found 25 strict ancestors of `cfa467f`, one
+equal branch and four non-ancestor tips. Mapping `ef695ce97` is patch-equivalent
+to captured `4296396df`; console/fingerprint `f2c97a574` to `47a1d40d5`.
+Runtime `adaf6c0b6` and discovery `97b062c14` have independently reviewed
+composition captures `034022cee` and `6a4f7f9fa`. These four original commits
+are not ancestry-merged and their local refs remain preserved. All 21 observed
+fork branches are ancestry-contained at this snapshot; local `main` is stale
+and is not the release anchor.
+
+All 15 formerly clean old worktrees remain clean for tracked/ordinary untracked
+paths. Five also contain ignored Python caches; the statistics worktree contains
+two ignored Trellis session records. Those names were inventoried without reading
+their contents. Every linked worktree depends on the original root's shared
+`.git`; deleting that root would damage the retained worktrees.
+
+Five old dirty trees remain preserved: original 72 paths, console 47,
+coordinator 7, duplicate-key 2 and relay-safety 46. Coordinator residual hunks
+are captured in `deabcb63d`. Independent review confirmed the duplicate-key
+pre-schema allocation guard gap and assigned an exact controller/test correction;
+normal migrated installs are not demonstrated affected. The relay-safety audit
+confirmed missing image/audio SSE error projection and persisted public
+stream-error projection; these are reopened in the integration tree. Console
+formatting/mock differences are not automatically missing features; the bounded
+identity/rejection traces found no concrete defect. Original source stays protected.
+
+No worktree, branch, cache or local session has been removed. None is certified
+disposable by this inventory. Detailed reviewer receipts are retained as
+`D:/AppData/Local/Temp/new-api-final-audit-{p2,pH,p5,pJ,p4,pK,p6,pM}-20261201.md`.
+
+## Earlier inventory snapshot
+
 This is a read-only Git/metadata inventory, not a deletion approval or proof that
 every residual source hunk is integrated. No directory was removed or reset.
 GitHub main was read directly as `7a1013a9fff1ca15606cf7eae5f42e70c36b6dce`.
