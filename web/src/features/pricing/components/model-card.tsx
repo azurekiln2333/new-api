@@ -22,7 +22,7 @@ import { useTranslation } from 'react-i18next'
 
 import { CopyButton } from '@/components/copy-button'
 import { Button } from '@/components/ui/button'
-import { Card, CardContent, CardFooter, CardHeader } from '@/components/ui/card'
+import { Card, CardContent, CardHeader } from '@/components/ui/card'
 import { toIntlLocale } from '@/i18n/languages'
 import { formatCompactNumber } from '@/lib/format'
 import { getLobeIcon } from '@/lib/lobe-icon'
@@ -119,7 +119,7 @@ export const ModelCard = memo(function ModelCard(props: ModelCardProps) {
     )
     if (dynamicSummary.isSpecialExpression) {
       priceSummary = (
-        <div className='col-span-full min-w-0'>
+        <div className='min-w-0 basis-full'>
           <span className='text-warning'>
             {t('Special billing expression')}
           </span>
@@ -163,12 +163,12 @@ export const ModelCard = memo(function ModelCard(props: ModelCardProps) {
                 <div
                   key={entry.key}
                   className={cn(
-                    'flex min-w-0 flex-col gap-1',
-                    dynamicSummary.isTaskUsage && 'col-span-full'
+                    'flex min-w-0 flex-wrap items-baseline gap-x-1',
+                    dynamicSummary.isTaskUsage && 'basis-full'
                   )}
                 >
                   {label && (
-                    <span className='text-muted-foreground text-xs break-words whitespace-normal'>
+                    <span className='text-muted-foreground text-sm break-words whitespace-normal'>
                       {label}
                     </span>
                   )}
@@ -183,17 +183,17 @@ export const ModelCard = memo(function ModelCard(props: ModelCardProps) {
               )
             })}
           {dynamicSummary.isTimePricing && (
-            <span className='text-muted-foreground col-span-full text-xs'>
+            <span className='text-muted-foreground basis-full text-xs'>
               {t('Current period price')}
             </span>
           )}
           {dynamicSummary.isMixedBilling && (
-            <span className='text-muted-foreground col-span-full text-xs'>
+            <span className='text-muted-foreground basis-full text-xs'>
               {t('Token or per-call pricing')}
             </span>
           )}
           {cardExamplePrice && (
-            <span className='text-muted-foreground col-span-full text-xs break-words'>
+            <span className='text-muted-foreground basis-full text-xs break-words'>
               {cardExamplePrice.label} ≈ {cardExamplePrice.formatted}
             </span>
           )}
@@ -203,7 +203,7 @@ export const ModelCard = memo(function ModelCard(props: ModelCardProps) {
             !dynamicSummary.primaryEntries.some(
               (entry) => entry.formattedRange
             ) && (
-              <span className='text-muted-foreground col-span-full text-xs break-words'>
+              <span className='text-muted-foreground basis-full text-xs break-words'>
                 ({dynamicSummary.tier.label})
               </span>
             )}
@@ -211,7 +211,7 @@ export const ModelCard = memo(function ModelCard(props: ModelCardProps) {
       )
     } else {
       priceSummary = (
-        <span className='text-muted-foreground col-span-full'>
+        <span className='text-muted-foreground basis-full'>
           {dynamicSummary.hasUnconfiguredProviders
             ? t('Usage-based billing · price not configured')
             : t('Dynamic Pricing')}
@@ -220,7 +220,7 @@ export const ModelCard = memo(function ModelCard(props: ModelCardProps) {
     }
   } else if (isUnconfiguredTaskUsage) {
     priceSummary = (
-      <span className='text-muted-foreground col-span-full'>
+      <span className='text-muted-foreground basis-full'>
         {t('Usage-based billing · price not configured')}
       </span>
     )
@@ -233,8 +233,11 @@ export const ModelCard = memo(function ModelCard(props: ModelCardProps) {
         : []),
     ]
     priceSummary = prices.map((price) => (
-      <div key={price.type} className='flex min-w-0 flex-col gap-1'>
-        <span className='text-muted-foreground text-xs'>{price.label}</span>
+      <div
+        key={price.type}
+        className='flex min-w-0 flex-wrap items-baseline gap-x-1'
+      >
+        <span className='text-muted-foreground text-sm'>{price.label}</span>
         <span className='font-mono text-sm font-semibold tabular-nums'>
           {formatPrice(
             model,
@@ -254,7 +257,7 @@ export const ModelCard = memo(function ModelCard(props: ModelCardProps) {
     ))
   } else {
     priceSummary = (
-      <div className='col-span-full flex min-w-0 flex-col gap-1'>
+      <div className='flex min-w-0 flex-wrap items-baseline gap-x-1'>
         <span className='font-mono text-sm font-semibold tabular-nums'>
           {formatRequestPrice(
             model,
@@ -273,49 +276,30 @@ export const ModelCard = memo(function ModelCard(props: ModelCardProps) {
   }
 
   return (
-    <Card className='hover:ring-foreground/20 h-full min-w-0 gap-3 transition-colors'>
-      <CardHeader className='flex flex-col gap-3'>
-        <div className='flex min-w-0 items-start gap-3'>
-          <div
-            aria-hidden
-            className='bg-muted/50 flex size-10 shrink-0 items-center justify-center rounded-lg'
-          >
-            {modelIcon || (
-              <span className='text-muted-foreground text-sm font-bold'>
-                {initial}
-              </span>
-            )}
-          </div>
-          <div className='min-w-0 flex-1'>
-            <h3
-              className='line-clamp-2 font-mono text-[15px] leading-snug font-semibold [overflow-wrap:anywhere]'
-              title={props.model.model_name}
-            >
-              {props.model.model_name}
-            </h3>
-            <div
-              role='group'
-              aria-label={t('Pricing')}
-              className='mt-2 grid min-w-0 grid-cols-[repeat(auto-fit,minmax(72px,1fr))] gap-x-3 gap-y-2'
-            >
-              {priceSummary}
-              {dynamicSummary?.providerCount && (
-                <span className='text-muted-foreground col-span-full text-xs break-words'>
-                  {t('{{count}} providers', {
-                    count: dynamicSummary.providerCount,
-                  })}
-                  {dynamicSummary.hasUnconfiguredProviders &&
-                    ` · ${t('Not configured for some providers')}`}
-                </span>
-              )}
-            </div>
-          </div>
+    <Card className='@container/model-card hover:border-primary/30 h-full min-w-0 gap-0 border p-3 ring-0 transition-colors sm:p-5'>
+      <CardHeader className='grid grid-cols-[auto_minmax(0,1fr)_auto] items-start gap-x-2.5 gap-y-1 px-0 sm:gap-x-3'>
+        <div
+          aria-hidden
+          className='bg-muted/40 flex size-9 shrink-0 items-center justify-center rounded-lg @min-[360px]/model-card:row-span-2 sm:size-10 sm:rounded-xl'
+        >
+          {modelIcon || (
+            <span className='text-muted-foreground text-sm font-bold'>
+              {initial}
+            </span>
+          )}
         </div>
-        <div className='flex flex-wrap items-center justify-end gap-1'>
+        <h3
+          className='text-foreground min-w-0 truncate font-mono text-[15px] leading-tight font-bold'
+          title={props.model.model_name}
+        >
+          {props.model.model_name}
+        </h3>
+        <div className='flex shrink-0 items-center gap-1.5'>
           <Button
             type='button'
-            variant='ghost'
+            variant='outline'
             size='sm'
+            className='text-muted-foreground h-auto gap-1 px-2 py-1 text-xs sm:px-2.5 sm:py-1.5'
             onClick={() => props.onClick(props.model.model_name || '')}
           >
             {t('Details')}
@@ -324,17 +308,31 @@ export const ModelCard = memo(function ModelCard(props: ModelCardProps) {
           <CopyButton
             value={props.model.model_name}
             tooltip={t('Copy model name')}
-            size='sm'
-            className='h-7 px-2'
+            variant='outline'
+            className='text-muted-foreground size-7 rounded-md p-1.5'
             iconClassName='size-3.5'
-          >
-            {t('Copy')}
-          </CopyButton>
+          />
+        </div>
+        <div
+          role='group'
+          aria-label={t('Pricing')}
+          className='col-span-full flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-0.5 text-sm @min-[360px]/model-card:col-span-2 @min-[360px]/model-card:col-start-2 sm:gap-x-3'
+        >
+          {priceSummary}
+          {dynamicSummary?.providerCount && (
+            <span className='text-muted-foreground basis-full text-xs break-words'>
+              {t('{{count}} providers', {
+                count: dynamicSummary.providerCount,
+              })}
+              {dynamicSummary.hasUnconfiguredProviders &&
+                ` · ${t('Not configured for some providers')}`}
+            </span>
+          )}
         </div>
       </CardHeader>
-      <CardContent className='flex flex-1 flex-col gap-3'>
-        <div className='flex min-w-0 flex-col gap-1.5'>
-          <p className='text-muted-foreground line-clamp-2 text-[13px] leading-5 break-words'>
+      <CardContent className='flex flex-1 flex-col px-0'>
+        <div className='mt-2 flex flex-1 flex-col gap-1 sm:mt-4'>
+          <p className='text-muted-foreground line-clamp-1 text-[13px] leading-relaxed break-words sm:line-clamp-2 sm:min-h-[2.5rem]'>
             {props.model.description || t('No description available.')}
           </p>
           {tags.length > 0 && (
@@ -355,85 +353,91 @@ export const ModelCard = memo(function ModelCard(props: ModelCardProps) {
             </div>
           )}
         </div>
-        <dl
-          role='group'
-          aria-label={t('Model metadata')}
-          className='grid min-w-0 grid-cols-2 gap-x-3 gap-y-2 text-xs'
-        >
-          {props.model.vendor_name && (
-            <div className='flex min-w-0 flex-col gap-1'>
-              <dt className='text-muted-foreground'>{t('Provider')}</dt>
-              <dd
-                className='truncate font-medium'
-                title={props.model.vendor_name}
-              >
-                {props.model.vendor_name}
-              </dd>
-            </div>
-          )}
-          <div className='flex min-w-0 flex-col gap-1'>
-            <dt className='text-muted-foreground'>{t('Type')}</dt>
-            <dd>
-              <ModelBillingModeBadge model={props.model} appearance='caption' />
-            </dd>
-          </div>
-          {props.model.context_length != null &&
-            Number.isFinite(props.model.context_length) &&
-            props.model.context_length > 0 && (
-              <div className='flex min-w-0 flex-col gap-1'>
-                <dt className='text-muted-foreground'>{t('Context')}</dt>
-                <dd className='font-mono font-medium tabular-nums'>
-                  {formatCompactNumber(props.model.context_length, locale)}{' '}
-                  {t('tokens')}
+        <div className='mt-2 grid min-w-0 grid-cols-1 items-start gap-x-2 gap-y-1 @min-[360px]/model-card:grid-cols-[minmax(0,1fr)_auto] sm:mt-4'>
+          <div
+            role='group'
+            aria-label={t('Model metadata')}
+            className='flex min-w-0 flex-col gap-1'
+          >
+            <dl className='flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1'>
+              {props.model.vendor_name && (
+                <div className='min-w-0'>
+                  <dt className='sr-only'>{t('Provider')}</dt>
+                  <dd
+                    className='text-muted-foreground truncate text-sm font-medium'
+                    title={props.model.vendor_name}
+                  >
+                    {props.model.vendor_name}
+                  </dd>
+                </div>
+              )}
+              <div className='min-w-0'>
+                <dt className='sr-only'>{t('Type')}</dt>
+                <dd>
+                  <ModelBillingModeBadge
+                    model={props.model}
+                    appearance='caption'
+                    className='text-sm font-medium'
+                  />
                 </dd>
               </div>
-            )}
-          {groups.length > 0 && (
-            <div className='flex min-w-0 items-baseline gap-1.5'>
-              <dt className='text-muted-foreground shrink-0'>{t('Groups')}</dt>
-              <dd className='flex min-w-0 items-baseline gap-1'>
-                <span className='truncate' title={groups.join(', ')}>
-                  {groups[0]}
-                </span>
-                {groups.length > 1 && (
-                  <span
-                    className='text-muted-foreground shrink-0'
-                    title={groups.slice(1).join(', ')}
-                  >
-                    +{groups.length - 1}
-                  </span>
+            </dl>
+            <dl className='text-muted-foreground flex min-w-0 flex-wrap items-center gap-x-2.5 gap-y-0.5 text-xs sm:gap-x-3 sm:gap-y-1'>
+              {endpoints.length > 0 && (
+                <div className='flex min-w-0 items-baseline gap-1'>
+                  <dt className='sr-only'>{t('Endpoints')}</dt>
+                  <dd className='flex min-w-0 items-baseline gap-1'>
+                    <span className='truncate' title={endpoints.join(', ')}>
+                      {endpoints.slice(0, 2).join(', ')}
+                    </span>
+                    {endpoints.length > 2 && (
+                      <span
+                        className='text-muted-foreground shrink-0'
+                        title={endpoints.slice(2).join(', ')}
+                      >
+                        +{endpoints.length - 2}
+                      </span>
+                    )}
+                  </dd>
+                </div>
+              )}
+              {props.model.context_length != null &&
+                Number.isFinite(props.model.context_length) &&
+                props.model.context_length > 0 && (
+                  <div className='min-w-0'>
+                    <dt className='sr-only'>{t('Context')}</dt>
+                    <dd className='whitespace-nowrap tabular-nums'>
+                      {formatCompactNumber(props.model.context_length, locale)}{' '}
+                      {t('tokens')}
+                    </dd>
+                  </div>
                 )}
-              </dd>
-            </div>
-          )}
-          {endpoints.length > 0 && (
-            <div className='flex min-w-0 items-baseline gap-1.5'>
-              <dt className='text-muted-foreground shrink-0'>
-                {t('Endpoints')}
-              </dt>
-              <dd className='flex min-w-0 items-baseline gap-1'>
-                <span className='truncate' title={endpoints.join(', ')}>
-                  {endpoints.slice(0, 2).join(', ')}
-                </span>
-                {endpoints.length > 2 && (
-                  <span
-                    className='text-muted-foreground shrink-0'
-                    title={endpoints.slice(2).join(', ')}
-                  >
-                    +{endpoints.length - 2}
-                  </span>
-                )}
-              </dd>
-            </div>
-          )}
-        </dl>
+              {groups.length > 0 && (
+                <div className='flex min-w-0 items-baseline gap-1'>
+                  <dt className='sr-only'>{t('Groups')}</dt>
+                  <dd className='flex min-w-0 items-baseline gap-1'>
+                    <span className='truncate' title={groups.join(', ')}>
+                      {groups[0]}
+                    </span>
+                    {groups.length > 1 && (
+                      <span
+                        className='shrink-0'
+                        title={groups.slice(1).join(', ')}
+                      >
+                        +{groups.length - 1}
+                      </span>
+                    )}
+                  </dd>
+                </div>
+              )}
+            </dl>
+          </div>
+          <ModelPerfBadge
+            perf={props.perf}
+            className='mt-2 border-t pt-2 @min-[360px]/model-card:mt-0 @min-[360px]/model-card:border-t-0 @min-[360px]/model-card:pt-0'
+          />
+        </div>
       </CardContent>
-      <CardFooter className='mt-auto border-0 bg-transparent pt-0'>
-        <ModelPerfBadge
-          perf={props.perf}
-          className='border-border/60 border-t pt-2'
-        />
-      </CardFooter>
     </Card>
   )
 })

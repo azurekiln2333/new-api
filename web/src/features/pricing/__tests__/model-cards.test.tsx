@@ -171,7 +171,7 @@ describe('model cards', () => {
     expect(screen.getByRole('button', { name: 'Details' })).toBeEnabled()
   })
 
-  it('places prices and actions before bounded description, metadata and performance', () => {
+  it('gives narrow cards full-width prices and metrics regardless of the viewport width', () => {
     render(
       <ModelCard
         model={pricingModel({
@@ -194,12 +194,66 @@ describe('model cards', () => {
     expect(within(metadata).getByText('Token-based')).toBeVisible()
     expect(within(metadata).getByText('openai-response')).toBeVisible()
     const description = screen.getByText('A supplied model description')
-    expect(description).toHaveClass('line-clamp-2')
+    expect(description).toHaveClass('line-clamp-1', 'sm:line-clamp-2')
+    const heading = screen.getByRole('heading', { name: 'example-model' })
+    const details = screen.getByRole('button', { name: 'Details' })
+    const copy = screen.getByRole('button', { name: 'Copy model name' })
+    const header = heading.closest('[data-slot="card-header"]')
+    const card = heading.closest('[data-slot="card"]')
+    expect(header).toContainElement(details)
+    expect(header).toContainElement(copy)
+    expect(header).toHaveClass(
+      'grid',
+      'grid-cols-[auto_minmax(0,1fr)_auto]',
+      'items-start'
+    )
+    expect(details.parentElement).toHaveClass('shrink-0')
+    expect(copy.textContent).toBe('')
+    expect(heading).toHaveClass('truncate')
+    expect(pricing.parentElement).toBe(header)
+    expect(pricing).toHaveClass(
+      'col-span-full',
+      'flex',
+      'flex-wrap',
+      'items-baseline',
+      '@min-[360px]/model-card:col-span-2',
+      '@min-[360px]/model-card:col-start-2'
+    )
+    expect(card).toHaveClass(
+      '@container/model-card',
+      'p-3',
+      'sm:p-5',
+      'gap-0',
+      'border',
+      'ring-0'
+    )
+    const performance = screen.getByRole('group', { name: 'Performance' })
+    expect(metadata.parentElement).toContainElement(performance)
+    expect(metadata.parentElement).toHaveClass(
+      'grid-cols-1',
+      '@min-[360px]/model-card:grid-cols-[minmax(0,1fr)_auto]'
+    )
+    expect(metadata.parentElement).not.toHaveClass(
+      'min-[460px]:grid-cols-[minmax(0,1fr)_auto]'
+    )
+    expect(performance).toHaveClass(
+      'w-full',
+      'border-t',
+      '@min-[360px]/model-card:border-t-0',
+      '@min-[360px]/model-card:w-40'
+    )
+    expect(performance).not.toHaveClass('min-[460px]:w-40')
+    expect(within(performance).getByText('Latency')).toHaveClass(
+      'text-muted-foreground'
+    )
+    expect(within(performance).getByText('1.20s')).toHaveClass(
+      'text-muted-foreground'
+    )
     const sections = [
       screen.getByRole('heading', { name: 'example-model' }),
-      pricing,
       screen.getByRole('button', { name: 'Details' }),
       screen.getByRole('button', { name: 'Copy model name' }),
+      pricing,
       description,
       screen.getByRole('group', { name: 'Tags' }),
       metadata,
@@ -210,6 +264,26 @@ describe('model cards', () => {
         sections[index - 1].compareDocumentPosition(sections[index]) &
           Node.DOCUMENT_POSITION_FOLLOWING
       ).toBeTruthy()
+    }
+  })
+
+  it('uses configured theme radius tokens for the card, icon and actions', () => {
+    render(<ModelCard model={pricingModel()} onClick={vi.fn()} />)
+    const card = screen
+      .getByRole('heading', { name: 'example-model' })
+      .closest('[data-slot="card"]')
+    const icon = screen.getByText('E').parentElement
+    expect(card).toHaveClass('rounded-xl')
+    expect(icon).toHaveClass('rounded-lg', 'sm:rounded-xl')
+    const controls = [
+      card,
+      icon,
+      screen.getByRole('button', { name: 'Details' }),
+      screen.getByRole('button', { name: 'Copy model name' }),
+    ]
+    for (const control of controls) {
+      expect(control).not.toHaveAttribute('style')
+      expect(control?.className).not.toMatch(/rounded-\[/)
     }
   })
 
@@ -252,19 +326,27 @@ describe('model cards', () => {
     }
   )
 
-  it('opens the success-rate explanation by keyboard without opening model details', async () => {
+  it('opens the success-rate detail and caveat on keyboard focus without opening model details', async () => {
     const user = userEvent.setup()
     const onClick = vi.fn()
     render(
       <ModelCard
         model={pricingModel()}
         onClick={onClick}
-        perf={{ avg_latency_ms: 1200, avg_tps: 42, success_rate: 99.8 }}
+        perf={{
+          avg_latency_ms: 1200,
+          avg_tps: 42,
+          success_rate: 99.8,
+          recent_success_series: [
+            { ts: 3600, success_rate: 100 },
+            { ts: 18000, success_rate: 0 },
+          ],
+        }}
       />
     )
     const explanation =
       'Success rate excludes business rejections and includes the current partial hour.'
-    const trigger = screen.getByRole('button', { name: 'Success rate' })
+    const trigger = screen.getByTitle('Success rate: 99.80%')
     expect(screen.queryByText(explanation)).not.toBeInTheDocument()
     await user.tab()
     expect(screen.getByRole('button', { name: 'Details' })).toHaveFocus()
@@ -274,12 +356,14 @@ describe('model cards', () => {
     ).toHaveFocus()
     await user.tab()
     expect(trigger).toHaveFocus()
-    await user.keyboard('{Enter}')
     expect(await screen.findByText(explanation)).toBeVisible()
-    expect(trigger).toHaveAttribute('aria-expanded', 'true')
+    expect(screen.getByRole('tooltip')).toHaveTextContent('99.80%')
+    expect(screen.getByRole('tooltip')).toHaveTextContent('100.00%')
+    expect(within(screen.getByRole('tooltip')).getByText('0.00%')).toBeVisible()
+    expect(trigger).toHaveAttribute('aria-describedby')
     await user.keyboard('{Escape}')
     await waitFor(() => {
-      expect(trigger).toHaveAttribute('aria-expanded', 'false')
+      expect(screen.queryByText(explanation)).not.toBeInTheDocument()
       expect(trigger).toHaveFocus()
     })
     expect(onClick).not.toHaveBeenCalled()
@@ -343,7 +427,7 @@ describe('model cards', () => {
         />
       </QueryClientProvider>
     )
-    await screen.findByText('99.80%')
+    await screen.findByTitle('Success rate: 99.80%')
     expect(request).toHaveBeenCalledWith('/api/perf-metrics/summary', {
       params: { hours: 24, recent_model: ['active-model', 'idle-model'] },
       paramsSerializer: { indexes: null },
@@ -436,7 +520,8 @@ describe('model cards', () => {
     { success_rate: Number.POSITIVE_INFINITY, expected: '—' },
   ])(
     'shows $expected for the reported request success rate $success_rate',
-    ({ success_rate, expected }) => {
+    async ({ success_rate, expected }) => {
+      const user = userEvent.setup()
       render(
         <ModelCard
           model={pricingModel()}
@@ -445,7 +530,10 @@ describe('model cards', () => {
         />
       )
       const metrics = screen.getByLabelText('Performance')
-      expect(within(metrics).getAllByText(expected)[0]).toBeVisible()
+      const trigger = within(metrics).getByTitle(`Success rate: ${expected}`)
+      await user.hover(trigger)
+      const tooltip = await screen.findByRole('tooltip')
+      expect(within(tooltip).getByText(expected)).toBeVisible()
       expect(within(metrics).getByText('Status')).toBeVisible()
       expect(within(metrics).getByText('1.20s')).toBeVisible()
       expect(within(metrics).getByText('42.0t/s')).toBeVisible()
@@ -465,7 +553,7 @@ describe('model cards', () => {
       const metrics = screen.getByRole('group', { name: 'Performance' })
       expect(within(metrics).getByText('—s')).toBeVisible()
       expect(within(metrics).getByText('—t/s')).toBeVisible()
-      expect(within(metrics).getByText('100.00%')).toBeVisible()
+      expect(within(metrics).getByTitle('Success rate: 100.00%')).toBeVisible()
     }
   )
 
@@ -745,9 +833,14 @@ describe('model cards', () => {
       params: { hours: 24, recent_model: ['example-model'] },
       paramsSerializer: { indexes: null },
     })
+    const metrics = screen.getByLabelText('Performance')
+    expect(within(metrics).getByText('—s')).toBeVisible()
+    expect(within(metrics).getByText('—t/s')).toBeVisible()
     expect(
-      within(screen.getByLabelText('Performance')).getAllByText(/^—/)
-    ).toHaveLength(4)
+      within(metrics).getByRole('img', {
+        name: 'No performance data available',
+      })
+    ).toHaveTextContent(/^—$/)
     const user = userEvent.setup()
     await user.click(screen.getByRole('button', { name: 'Details' }))
     expect(onModelClick).toHaveBeenCalledWith('example-model')
@@ -797,9 +890,10 @@ describe('model cards', () => {
         <ModelCardGrid models={[pricingModel()]} onModelClick={vi.fn()} />
       </QueryClientProvider>
     )
-    const grid = screen
+    const card = screen
       .getByRole('heading', { name: 'example-model' })
-      .closest('.grid')
+      .closest('[data-slot="card"]')
+    const grid = card?.parentElement
     expect(grid).toHaveClass('xl:grid-cols-3')
     expect(grid).not.toHaveClass('2xl:grid-cols-3')
     expect(grid).not.toHaveClass('min-[1440px]:grid-cols-3')
@@ -965,7 +1059,7 @@ describe('model cards', () => {
     const metrics = screen.getByRole('group', { name: 'Performance' })
     expect(within(metrics).getByText('1.20s')).toBeVisible()
     expect(within(metrics).getByText('42.0t/s')).toBeVisible()
-    expect(within(metrics).getByText('80.00%')).toBeVisible()
+    expect(within(metrics).getByTitle('Success rate: 80.00%')).toBeVisible()
     expect(
       screen.queryByRole('group', {
         name: 'Performance metrics for the last 24 hours',
