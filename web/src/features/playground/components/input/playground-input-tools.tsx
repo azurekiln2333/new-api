@@ -46,6 +46,7 @@ type PlaygroundInputToolsProps = {
   config: PlaygroundConfig
   disabled?: boolean
   hasMessages?: boolean
+  onAttach?: () => void
   onClearMessages?: () => void
   onConfigChange: <K extends keyof PlaygroundConfig>(
     key: K,
@@ -62,6 +63,7 @@ export function PlaygroundInputTools({
   config,
   disabled,
   hasMessages = false,
+  onAttach,
   onClearMessages,
   onConfigChange,
   onParameterEnabledChange,
@@ -71,6 +73,11 @@ export function PlaygroundInputTools({
   const [clearConfirmOpen, setClearConfirmOpen] = useState(false)
 
   const handleFileAction = (action: string) => {
+    if (disabled) return
+    if (action === 'upload-file' || action === 'upload-photo') {
+      onAttach?.()
+      return
+    }
     const notice = getAttachmentActionNotice(action)
     toast.info(t(notice.title), {
       description: notice.description,
@@ -115,6 +122,17 @@ export function PlaygroundInputTools({
               {ATTACHMENT_ACTIONS.map(({ action, icon: Icon, label }) => (
                 <DropdownMenuItem
                   key={action}
+                  disabled={
+                    disabled ||
+                    action === 'take-screenshot' ||
+                    action === 'take-photo' ||
+                    !onAttach
+                  }
+                  title={
+                    action === 'take-screenshot' || action === 'take-photo'
+                      ? t('Feature in development')
+                      : undefined
+                  }
                   onClick={() => handleFileAction(action)}
                 >
                   <Icon className='mr-2' size={16} />

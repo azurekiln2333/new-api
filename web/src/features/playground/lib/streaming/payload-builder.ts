@@ -22,6 +22,11 @@ import type {
   PlaygroundConfig,
   ParameterEnabled,
 } from '../../types'
+import {
+  ATTACHMENT_UNAVAILABLE,
+  resolveAttachment,
+  validateMessageAttachments,
+} from '../input/playground-attachments'
 import { formatMessageForAPI, isValidMessage } from '../message/message-utils'
 
 /**
@@ -32,10 +37,28 @@ export function buildChatCompletionPayload(
   config: PlaygroundConfig,
   parameterEnabled: ParameterEnabled
 ): ChatCompletionRequest {
-  // Filter and format valid messages
-  const processedMessages = messages
-    .filter(isValidMessage)
-    .map(formatMessageForAPI)
+  // Count every attachment occurrence actually resent, not only the new draft.
+  const validMessages = messages.filter(isValidMessage)
+  validateMessageAttachments(validMessages)
+  const processedMessages = validMessages.map((message) => {
+    const formatted = formatMessageForAPI(message)
+    const attachments = message.versions[0]?.attachments ?? []
+    if (attachments.length === 0) return formatted
+    formatted.content = [{ type: 'text', text: message.versions[0].content }]
+    for (const attachment of attachments) {
+      const dataUrl = resolveAttachment(attachment, true)
+      if (!dataUrl) throw new Error(ATTACHMENT_UNAVAILABLE)
+      formatted.content.push(
+        attachment.mediaType.startsWith('image/')
+          ? { type: 'image_url', image_url: { url: dataUrl } }
+          : {
+              type: 'file',
+              file: { filename: attachment.filename, file_data: dataUrl },
+            }
+      )
+    }
+    return formatted
+  })
 
   const payload: ChatCompletionRequest = {
     model: config.model,

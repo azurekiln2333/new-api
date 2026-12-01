@@ -12,6 +12,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
 )
 
 // withSystemTaskRegistry swaps the package registry for the given handlers for
@@ -225,6 +226,282 @@ func TestSystemTaskLogRetentionDeletesOnlyAfterLegacyImportAndPreservesUsageTota
 	channelsAfter, err := model.GetChannelUsages([]int{802})
 	require.NoError(t, err)
 	assert.Equal(t, channelsBefore, channelsAfter)
+}
+
+func TestSystemTaskUsageStatisticsVerificationProgressAndHistory(t *testing.T) {
+	truncate(t)
+	previousLogDB, previousType := model.LOG_DB, common.LogDatabaseType()
+	model.LOG_DB = model.DB
+	common.SetLogDatabaseType(common.MainDatabaseType())
+	t.Cleanup(func() { model.LOG_DB = previousLogDB; common.SetLogDatabaseType(previousType) })
+	require.NoError(t, model.MigrateUsageStatistics(model.DB))
+	require.NoError(t, model.MigrateUsageEventBackfill(model.DB))
+	require.NoError(t, model.DB.AutoMigrate(&model.Log{}, &model.QuotaData{}))
+	const namespace = "abababababababababababababababab"
+	transitionTables := []any{&model.UsageEventBackfillTuple{}, &model.UsageEventBackfill{}, &model.UsageStatisticsCoverage{},
+		&model.UsageStatisticsLineage{}, &model.UsageLegacyAcknowledgement{}, &model.UsageLegacyHour{}, &model.UsageStatisticsTransition{}, &model.QuotaData{}}
+	for _, table := range transitionTables {
+		require.NoError(t, model.DB.Session(&gorm.Session{AllowGlobalUpdate: true}).Delete(table).Error)
+	}
+	t.Cleanup(func() {
+		for _, table := range transitionTables {
+			require.NoError(t, model.DB.Session(&gorm.Session{AllowGlobalUpdate: true}).Delete(table).Error)
+		}
+	})
+	log := model.Log{UserId: 803, ChannelId: 803, CreatedAt: 1000, Type: model.LogTypeConsume, ModelName: "verification-model",
+		Quota: 17, PromptTokens: 3, CompletionTokens: 4, Other: `{"cache_tokens":0,"cache_write_tokens":0,"usage_semantic":"openai"}`}
+	require.NoError(t, model.DB.Create(&log).Error)
+	plan := model.UsageEventBackfillPlan{SourceNamespace: namespace, SourceKind: model.UsageEventSourceLegacyRelational,
+		CollectionEpoch: strings.Repeat("b", 32), StartAt: 1000, EndAt: 1000, HighWatermark: int64(log.Id), FenceDigest: strings.Repeat("c", 64)}
+	page, err := model.InspectUsageEventBackfillBatch(t.Context(), model.DB, plan, model.UsageEventBackfillCursor{}, 100)
+	require.NoError(t, err)
+	require.True(t, page.Exhausted)
+	plan.ExpectedRows, plan.ManifestDigest = page.Next.Rows, page.Next.Digest
+	progress, err := model.RunUsageEventBackfillBatch(t.Context(), model.DB, plan, 100)
+	require.NoError(t, err)
+	require.True(t, progress.RetainedVerified)
+	baseline, err := model.InspectUsageLegacyQuotaData(t.Context())
+	require.NoError(t, err)
+	require.NoError(t, model.ActivateUsageStatisticsLineage(t.Context(), model.UsageReadLineage{
+		IncludeLegacyQuotaData: true, LegacyQuotaDataMaxID: baseline.MaxID, LegacyBaselineDigest: baseline.Digest,
+		FenceDigest: plan.FenceDigest, LegacySourceNamespace: plan.SourceNamespace, LegacyCollectionEpoch: plan.CollectionEpoch,
+		LiveSourceNamespace: model.UsageLiveSourceNamespace(), LiveCollectionEpoch: model.UsageLiveCollectionEpoch(),
+		DashboardEligibility: model.UsageEventProjectHours,
+	}, baseline))
+	before, err := model.SumUsedQuota(model.LogFilter{UserId: 803})
+	require.NoError(t, err)
+	task, err := StartUsageStatisticsVerificationTask(nil)
+	require.NoError(t, err)
+	require.NotNil(t, task)
+	assert.Equal(t, model.SystemTaskStatusPending, task.Status)
+	target := int64(1001)
+	existing, err := StartUsageStatisticsVerificationTask(&target)
+	require.NoError(t, err)
+	assert.Equal(t, task.TaskID, existing.TaskID, "an active task is returned without changing its selected set")
+	var payload UsageStatisticsVerifyPayload
+	require.NoError(t, existing.DecodePayload(&payload))
+	assert.Nil(t, payload.TargetTimestamp)
+	claimedTask, claimed, err := model.ClaimSystemTask(task.ID, task.Type, "verify-runner", systemTaskLockUntil())
+	require.NoError(t, err)
+	require.True(t, claimed)
+	var states []model.UsageStatisticsVerificationState
+	const callback = "usage-statistics-verification:progress"
+	require.NoError(t, model.DB.Callback().Update().Before("gorm:update").Register(callback, func(tx *gorm.DB) {
+		if tx.Statement.Table != "system_tasks" {
+			return
+		}
+		values, ok := tx.Statement.Dest.(map[string]any)
+		if !ok {
+			return
+		}
+		stateJSON, ok := values["state"].(string)
+		if !ok {
+			return
+		}
+		var state model.UsageStatisticsVerificationState
+		if common.UnmarshalJsonStr(stateJSON, &state) == nil {
+			states = append(states, state)
+		}
+	}))
+	usageStatisticsVerifyHandler{}.Run(t.Context(), claimedTask, "verify-runner")
+	require.NoError(t, model.DB.Callback().Update().Remove(callback))
+	stored, err := model.GetSystemTaskByTaskID(task.TaskID)
+	require.NoError(t, err)
+	require.NotNil(t, stored)
+	assert.Equal(t, model.SystemTaskStatusSucceeded, stored.Status)
+	assert.Empty(t, stored.Error)
+	assert.Nil(t, stored.ActiveKey)
+	var result model.UsageStatisticsVerificationResult
+	require.NoError(t, common.UnmarshalJsonStr(stored.Result, &result))
+	assert.True(t, result.SnapshotVerified)
+	assert.True(t, result.ScanComplete)
+	assert.EqualValues(t, 1, result.Verified)
+	assert.EqualValues(t, 1, result.Checked)
+	assert.Equal(t, model.UsageStatisticsVerificationVerified, result.ReasonCode)
+	require.Len(t, states, 3)
+	assert.EqualValues(t, 1, states[0].Total)
+	assert.Zero(t, states[0].Checked)
+	assert.EqualValues(t, 1, states[1].Checked)
+	assert.Equal(t, 100, states[2].Progress)
+	history, total, err := model.ListSystemTasks(model.SystemTaskFilter{Scope: "history", Type: task.Type}, 0, 20)
+	require.NoError(t, err)
+	assert.EqualValues(t, 1, total)
+	require.Len(t, history, 1)
+	assert.Equal(t, task.TaskID, history[0].TaskID)
+	after, err := model.SumUsedQuota(model.LogFilter{UserId: 803})
+	require.NoError(t, err)
+	assert.Equal(t, before, after)
+	var retained int64
+	require.NoError(t, model.DB.Model(&model.Log{}).Where("id = ?", log.Id).Count(&retained).Error)
+	assert.EqualValues(t, 1, retained, "a completed verification never deletes its source")
+
+	cancelTask, err := StartUsageStatisticsVerificationTask(&target)
+	require.NoError(t, err)
+	assert.NotEqual(t, task.TaskID, cancelTask.TaskID)
+	cancelTask, claimed, err = model.ClaimSystemTask(cancelTask.ID, cancelTask.Type, "cancel-runner", systemTaskLockUntil())
+	require.NoError(t, err)
+	require.True(t, claimed)
+	cancelledCtx, cancel := context.WithCancel(t.Context())
+	cancel()
+	usageStatisticsVerifyHandler{}.Run(cancelledCtx, cancelTask, "cancel-runner")
+	stored, err = model.GetSystemTaskByTaskID(cancelTask.TaskID)
+	require.NoError(t, err)
+	assert.Equal(t, model.SystemTaskStatusFailed, stored.Status)
+	require.NoError(t, common.UnmarshalJsonStr(stored.Result, &result))
+	assert.False(t, result.SnapshotVerified)
+	assert.Equal(t, model.UsageStatisticsVerificationCancelled, result.ReasonCode)
+	assert.Equal(t, string(model.UsageStatisticsVerificationCancelled), stored.Error)
+
+	for _, invalid := range []int64{0, -1} {
+		_, err := StartUsageStatisticsVerificationTask(&invalid)
+		assert.ErrorIs(t, err, model.ErrUsageEventInvalid)
+	}
+
+	for _, boundary := range []string{"progress_update", "noop_lease_confirmation"} {
+		t.Run("cancel_during_"+boundary, func(t *testing.T) {
+			pending, err := StartUsageStatisticsVerificationTask(nil)
+			require.NoError(t, err)
+			running, claimed, err := model.ClaimSystemTask(pending.ID, pending.Type, "blocked-runner", systemTaskLockUntil())
+			require.NoError(t, err)
+			require.True(t, claimed)
+			guardCtx, cancelGuard := context.WithTimeout(t.Context(), 10*time.Second)
+			defer cancelGuard()
+			runCtx, cancelRun := context.WithCancel(guardCtx)
+			defer cancelRun()
+			entered := make(chan context.Context, 1)
+			done := make(chan struct{})
+			var blocked bool
+			var forcedNoop bool
+			var terminalContexts []context.Context
+			const callback = "usage-statistics-verification:blocked-persistence"
+			blockUntilCancelled := func(tx *gorm.DB) {
+				if blocked || tx.Statement.Table != "system_tasks" {
+					return
+				}
+				blocked = true
+				entered <- tx.Statement.Context
+				select {
+				case <-tx.Statement.Context.Done():
+					tx.AddError(tx.Statement.Context.Err())
+				case <-guardCtx.Done():
+					tx.AddError(guardCtx.Err())
+				}
+			}
+			if boundary == "progress_update" {
+				// Block before transaction acquisition so cancellation cannot
+				// retire the fixture's single in-memory SQLite connection.
+				require.NoError(t, model.DB.Callback().Update().Before("gorm:begin_transaction").Register(callback, blockUntilCancelled))
+			} else {
+				// Model MySQL's zero changed-row acknowledgement after a real
+				// committed UPDATE, then block the handler's lease-check SQL.
+				require.NoError(t, model.DB.Callback().Update().After("gorm:commit_or_rollback_transaction").Register(callback, func(tx *gorm.DB) {
+					if !forcedNoop && tx.Statement.Table == "system_tasks" && tx.Error == nil {
+						forcedNoop = true
+						tx.RowsAffected = 0
+					}
+				}))
+				require.NoError(t, model.DB.Callback().Query().Before("gorm:query").Register(callback, blockUntilCancelled))
+			}
+			const terminalCallback = "usage-statistics-verification:terminal-context"
+			var terminalContextErrors []error
+			require.NoError(t, model.DB.Callback().Update().Before("gorm:update").Register(terminalCallback, func(tx *gorm.DB) {
+				if blocked && tx.Statement.Table == "system_tasks" && tx.Statement.Context != runCtx {
+					terminalContexts = append(terminalContexts, tx.Statement.Context)
+					terminalContextErrors = append(terminalContextErrors, tx.Statement.Context.Err())
+				}
+			}))
+			require.NoError(t, model.DB.Callback().Delete().Before("gorm:delete").Register(terminalCallback, func(tx *gorm.DB) {
+				if tx.Statement.Table == "system_task_locks" {
+					terminalContexts = append(terminalContexts, tx.Statement.Context)
+					terminalContextErrors = append(terminalContextErrors, tx.Statement.Context.Err())
+				}
+			}))
+			t.Cleanup(func() {
+				cancelRun()
+				cancelGuard()
+				<-done
+				_ = model.DB.Callback().Update().Remove(callback)
+				_ = model.DB.Callback().Query().Remove(callback)
+				_ = model.DB.Callback().Update().Remove(terminalCallback)
+				_ = model.DB.Callback().Delete().Remove(terminalCallback)
+			})
+			go func() {
+				defer close(done)
+				usageStatisticsVerifyHandler{}.Run(runCtx, running, "blocked-runner")
+			}()
+			select {
+			case sqlCtx := <-entered:
+				assert.Equal(t, runCtx, sqlCtx, "the blocked SQL must use the running verification context")
+			case <-guardCtx.Done():
+				t.Fatal("verification did not reach the selected persistence boundary")
+			}
+			cancelRun()
+			select {
+			case <-done:
+			case <-guardCtx.Done():
+				t.Fatal("cancelled progress persistence did not release the verification handler")
+			}
+			finished, err := model.GetSystemTaskByTaskID(running.TaskID)
+			require.NoError(t, err)
+			require.NotNil(t, finished)
+			assert.Equal(t, model.SystemTaskStatusFailed, finished.Status)
+			var result model.UsageStatisticsVerificationResult
+			require.NoError(t, common.UnmarshalJsonStr(finished.Result, &result))
+			assert.False(t, result.SnapshotVerified)
+			assert.Equal(t, model.UsageStatisticsVerificationCancelled, result.ReasonCode)
+			assert.Equal(t, string(model.UsageStatisticsVerificationCancelled), finished.Error)
+			assert.Nil(t, finished.ActiveKey)
+			var locks int64
+			require.NoError(t, model.DB.Model(&model.SystemTaskLock{}).Where("task_id = ?", running.TaskID).Count(&locks).Error)
+			assert.Zero(t, locks, "cancellation can record failure and release only the still-owned lease")
+			require.Len(t, terminalContexts, 3, "final state, terminal result and release all carry the bounded cleanup context")
+			for i, terminalCtx := range terminalContexts {
+				_, bounded := terminalCtx.Deadline()
+				assert.True(t, bounded)
+				assert.NotSame(t, runCtx, terminalCtx)
+				assert.NoError(t, terminalContextErrors[i], "terminal persistence must not inherit scan cancellation")
+			}
+			assert.Same(t, terminalContexts[0], terminalContexts[1])
+			assert.Same(t, terminalContexts[1], terminalContexts[2])
+		})
+	}
+
+	t.Run("lost_lease_cannot_publish_or_release_another_runner", func(t *testing.T) {
+		pending, err := StartUsageStatisticsVerificationTask(nil)
+		require.NoError(t, err)
+		running, claimed, err := model.ClaimSystemTask(pending.ID, pending.Type, "stale-runner", systemTaskLockUntil())
+		require.NoError(t, err)
+		require.True(t, claimed)
+		const callback = "usage-statistics-verification:lease-handoff"
+		var handedOff bool
+		var handoffErr error
+		require.NoError(t, model.DB.Callback().Update().Before("gorm:begin_transaction").Register(callback, func(tx *gorm.DB) {
+			if handedOff || tx.Statement.Table != "system_tasks" {
+				return
+			}
+			handedOff = true
+			handoffErr = model.DB.Model(&model.SystemTaskLock{}).Where("task_id = ? AND locked_by = ?", running.TaskID, "stale-runner").
+				Update("locked_by", "new-runner").Error
+			if handoffErr != nil {
+				tx.AddError(handoffErr)
+			}
+		}))
+		usageStatisticsVerifyHandler{}.Run(t.Context(), running, "stale-runner")
+		require.NoError(t, model.DB.Callback().Update().Remove(callback))
+		require.NoError(t, handoffErr)
+		require.True(t, handedOff)
+		unchanged, err := model.GetSystemTaskByTaskID(running.TaskID)
+		require.NoError(t, err)
+		require.NotNil(t, unchanged)
+		assert.Equal(t, model.SystemTaskStatusRunning, unchanged.Status)
+		assert.Empty(t, unchanged.Result, "a stale owner cannot publish either a successful or failed terminal result")
+		assert.Equal(t, running.State, unchanged.State)
+		var lock model.SystemTaskLock
+		require.NoError(t, model.DB.Where("task_id = ?", running.TaskID).Take(&lock).Error)
+		assert.Equal(t, "new-runner", lock.LockedBy, "detached cleanup cannot release the replacement owner's lease")
+		require.NoError(t, model.DB.Where("task_id = ?", running.TaskID).Delete(&model.SystemTaskLock{}).Error)
+		require.NoError(t, model.MarkSystemTaskLeaseExpired(running.TaskID))
+	})
 }
 
 func TestSystemTaskSchedulerSkipsDisabled(t *testing.T) {

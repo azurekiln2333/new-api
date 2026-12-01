@@ -363,6 +363,8 @@ func SetApiRouter(router *gin.Engine) {
 		handlePermissionRoute(apiRouter.Group("", middleware.DisableCache(), middleware.AdminAuth()), http.MethodGet, "/audit", authz.AuditRead, controller.GetAuditLogs)
 		apiRouter.GET("/audit/self", middleware.DisableCache(), middleware.UserAuth(), controller.GetAuditLogs)
 		logRoute := apiRouter.Group("/log")
+		logRoute.GET("/errors", middleware.DisableCache(), middleware.AdminAuth(), middleware.RequirePermission(authz.LogRead), controller.GetRequestErrorMonitorGroups)
+		logRoute.GET("/errors/:fingerprint", middleware.DisableCache(), middleware.AdminAuth(), middleware.RequirePermission(authz.LogRead), controller.GetRequestErrorMonitorSamples)
 		logRoute.GET("/request/:ref", middleware.DisableCache(), middleware.AdminAuth(), controller.GetLogRequestContent)
 		logRoute.GET("/", middleware.AdminAuth(), controller.GetAllLogs)
 		logRoute.GET("/stat", middleware.AdminAuth(), controller.GetLogsStat)
@@ -373,6 +375,8 @@ func SetApiRouter(router *gin.Engine) {
 		logRoute.GET("/export", middleware.AdminAuth(), controller.ExportAllLogs)
 		logRoute.GET("/self/export", middleware.UserAuth(), controller.ExportUserLogs)
 		logRoute.GET("/self/search", middleware.UserAuth(), middleware.SearchRateLimit(), controller.SearchUserLogs)
+
+		apiRouter.POST("/system/tasks/usage-statistics-verify", middleware.DisableCache(), middleware.RootAuth(), controller.CreateUsageStatisticsVerificationSystemTask)
 
 		systemTaskRoute := apiRouter.Group("/system-task")
 		systemTaskRoute.Use(middleware.RootAuth())

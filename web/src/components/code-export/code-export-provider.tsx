@@ -18,6 +18,10 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import React, { useState } from 'react'
 
+import { hasPermission } from '@/lib/admin-permissions'
+import { ROLE } from '@/lib/roles'
+import { useAuthStore } from '@/stores/auth-store'
+
 import { CodeBatchHistoryDialog } from './code-batch-history-dialog'
 import type { CodeExportScope } from './code-export-api'
 import {
@@ -40,28 +44,64 @@ const CodeExportContext = React.createContext<CodeExportContextValue | null>(
   null
 )
 
-/**
- * Hosts the shared export dialogs for one code surface. Both the invitation and
- * redemption pages mount this once, then their row menu, bulk toolbar, and page
- * header call into it, so the three selections share one implementation.
- */
-export function CodeExportProvider(props: {
+type CodeExportProviderProps = {
   scope: CodeExportScope
   children: React.ReactNode
-}) {
+}
+
+/** Keep open selections and clipboard work inside the current viewer boundary. */
+export function CodeExportProvider(props: CodeExportProviderProps) {
+  const user = useAuthStore((state) => state.auth.user)
+  const sessionID = useAuthStore((state) => state.auth.session?.sid)
+  const canExport =
+    (user?.role ?? 0) >= ROLE.ADMIN &&
+    (props.scope === 'redemption' || hasPermission(user, 'invitation', 'read'))
+
+  return (
+    <CodeExportHost
+      key={JSON.stringify([
+        props.scope,
+        user?.id,
+        sessionID,
+        user?.role,
+        canExport,
+      ])}
+      scope={props.scope}
+      canExport={canExport}
+    >
+      {props.children}
+    </CodeExportHost>
+  )
+}
+
+/** Shared row, bulk, filtered and historical export state for one viewer. */
+function CodeExportHost(
+  props: CodeExportProviderProps & { canExport: boolean }
+) {
   const [selection, setSelection] = useState<CodeExportSelection | null>(null)
   const [historyOpen, setHistoryOpen] = useState(false)
 
   const value: CodeExportContextValue = {
     exportIds: (ids) => {
-      if (ids.length > 0) setSelection({ kind: 'ids', ids })
+      if (!props.canExport || ids.length === 0) return
+      setHistoryOpen(false)
+      setSelection({ kind: 'ids', ids: [...ids] })
     },
     exportBatch: (operationId) => {
+      if (!props.canExport || !operationId) return
       setHistoryOpen(false)
       setSelection({ kind: 'batch', operationId })
     },
-    exportFiltered: (filters) => setSelection({ kind: 'filter', ...filters }),
-    openHistory: () => setHistoryOpen(true),
+    exportFiltered: (filters) => {
+      if (!props.canExport) return
+      setHistoryOpen(false)
+      setSelection({ kind: 'filter', ...filters })
+    },
+    openHistory: () => {
+      if (!props.canExport) return
+      setSelection(null)
+      setHistoryOpen(true)
+    },
   }
 
   return (
@@ -69,6 +109,7 @@ export function CodeExportProvider(props: {
       {props.children}
       {selection && (
         <CodeExportDialog
+          key={JSON.stringify(selection)}
           scope={props.scope}
           selection={selection}
           onClose={() => setSelection(null)}

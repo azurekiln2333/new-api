@@ -27,6 +27,7 @@ import {
   SheetHeader,
   SheetTitle,
 } from '@/components/ui/sheet'
+import { useAuthStore } from '@/stores/auth-store'
 
 import { PlaygroundChat } from './components/chat/playground-chat'
 import {
@@ -40,9 +41,20 @@ import {
   usePlaygroundOptions,
   usePlaygroundState,
 } from './hooks'
+import {
+  AttachmentActionsContext,
+  releaseConversationAttachments,
+  releaseRemovedMessageAttachments,
+} from './lib/input/playground-attachments'
 
 export function Playground() {
+  const userId = useAuthStore((state) => state.auth.user?.id)
+  return <PlaygroundSession key={userId ?? 'anonymous'} />
+}
+
+function PlaygroundSession() {
   const { t } = useTranslation()
+  const userId = useAuthStore((state) => state.auth.user?.id)
   const {
     config,
     parameterEnabled,
@@ -78,6 +90,8 @@ export function Playground() {
   })
 
   const {
+    attachmentActions,
+    getSendHistory,
     editingMessageKey,
     handleSendMessage,
     handleRegenerateMessage,
@@ -87,12 +101,14 @@ export function Playground() {
     handleDeleteMessage,
   } = usePlaygroundConversation({
     messages,
+    conversationId: activeConversationId,
     updateMessages,
     sendChat,
   })
 
   const handleClearMessages = () => {
     handleEditOpenChange(false)
+    releaseRemovedMessageAttachments(messages, [])
     clearMessages()
   }
 
@@ -138,7 +154,10 @@ export function Playground() {
   }
 
   const handleDeleteConversation = (conversationId: string) => {
-    runConversationAction(() => deleteConversation(conversationId))
+    runConversationAction(() => {
+      releaseConversationAttachments(conversationId)
+      deleteConversation(conversationId)
+    })
   }
 
   const handleArchiveConversation = (
@@ -170,7 +189,7 @@ export function Playground() {
     />
   )
 
-  return (
+  const content = (
     <div className='flex size-full min-h-0 overflow-hidden'>
       <aside className='hidden w-64 shrink-0 flex-col border-e lg:flex'>
         {conversationPanel}
@@ -208,7 +227,7 @@ export function Playground() {
             onEditMessage={handleEditMessage}
             onDeleteMessage={handleDeleteMessage}
             onSelectPrompt={(text) => {
-              if (canSend) handleSendMessage(text)
+              if (canSend) void handleSendMessage(text)
             }}
             isGenerating={isGenerating}
             editingKey={editingMessageKey}
@@ -223,6 +242,9 @@ export function Playground() {
         {/* Input area: center content and constrain to the same container width */}
         <div className='mx-auto w-full max-w-4xl'>
           <PlaygroundInput
+            key={`${userId}:${activeConversationId}`}
+            messages={messages}
+            getSendHistory={getSendHistory}
             channels={channels}
             channelOptions={channelOptions}
             channelValue={config.channel_id}
@@ -261,5 +283,13 @@ export function Playground() {
         </SheetContent>
       </Sheet>
     </div>
+  )
+
+  return (
+    <AttachmentActionsContext.Provider
+      value={isGenerating ? null : (attachmentActions ?? null)}
+    >
+      {content}
+    </AttachmentActionsContext.Provider>
   )
 }

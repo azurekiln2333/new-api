@@ -923,7 +923,7 @@ func TestReportResponses(t *testing.T) {
 			},
 			apiErr: types.WithOpenAIError(types.OpenAIError{Message: "upstream overloaded", Type: "server_error", Code: "overloaded"}, http.StatusServiceUnavailable),
 			want: `{"status":503,"contentType":"application/json; charset=utf-8","stream":false,"body":{"error":{"message":"upstream overloaded","type":"server_error","code":"overloaded"}},"bytes":BYTES,"truncated":false,
-				"error":{"status":503,"code":"overloaded","type":"server_error","message":"upstream overloaded"},"cost":{"quota":0,"usd":0}}`,
+				"error":{"status":503,"code":"upstream_unavailable","type":"upstream_error","message":"The upstream provider is temporarily unavailable. (request id: req-1)"},"cost":{"quota":0,"usd":0}}`,
 		},
 		"stream events": {
 			write: func(c *gin.Context) {
@@ -961,6 +961,7 @@ func TestReportResponses(t *testing.T) {
 			setInstances(t, `[{"id":"sink","name":"Sink","plugin":"rp-net","enabled":true,"global":true,"config":`+string(config)+`}]`)
 			started := time.Now()
 			c, recorder := reportContext(t, `{"model":"gpt","input":"hello"}`, started)
+			c.Request.Header.Set("Accept-Language", "en")
 			_, _, apiErr := Ingress(c, types.RelayFormatOpenAI)
 			require.Nil(t, apiErr)
 			info := newInfo()

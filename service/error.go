@@ -13,10 +13,223 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	taskdto "github.com/QuantumNous/new-api/dto"
+	"github.com/QuantumNous/new-api/i18n"
 	"github.com/QuantumNous/new-api/logger"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
+
+	"github.com/gin-gonic/gin"
 )
+
+// PrepareSafeClientError returns an outbound copy. Retry, health and accounting
+// must keep using the original error, including its upstream envelope and cause.
+func PrepareSafeClientError(c *gin.Context, apiErr *types.NewAPIError, requestIDs ...string) *types.NewAPIError {
+	if apiErr == nil {
+		return nil
+	}
+	requestID := ""
+	if c != nil {
+		requestID = c.GetString(common.RequestIdKey)
+	}
+	if requestID == "" && len(requestIDs) > 0 {
+		requestID = requestIDs[0]
+	}
+	return prepareSafeClientError(apiErr, i18n.StatedLang(c), requestID)
+}
+
+// SanitizeUpstreamErrorEvent prepares only error members of a provider event.
+// Call it after observing the original event for usage and protocol decisions.
+func SanitizeUpstreamErrorEvent(c *gin.Context, payload []byte, status int) ([]byte, error) {
+	var event map[string]json.RawMessage
+	if err := common.Unmarshal(payload, &event); err != nil {
+		return nil, err
+	}
+	if event == nil {
+		return payload, nil
+	}
+	var eventType string
+	_ = common.Unmarshal(event["type"], &eventType)
+	var eventStatus int
+	if common.Unmarshal(event["status"], &eventStatus) == nil && eventStatus >= 400 && eventStatus <= 599 {
+		status = eventStatus
+	}
+	var response map[string]json.RawMessage
+	_ = common.Unmarshal(event["response"], &response)
+	var statusDetails map[string]json.RawMessage
+	_ = common.Unmarshal(response["status_details"], &statusDetails)
+	var responseStatus string
+	_ = common.Unmarshal(response["status"], &responseStatus)
+	var clientError types.OpenAIError
+	changed := false
+	statusDetailsChanged := false
+	for index, owner := range []map[string]json.RawMessage{event, response, statusDetails} {
+		if owner == nil {
+			continue
+		}
+		errorData := owner["error"]
+		markedError := index == 0 && (eventType == "error" || eventType == "response.error" || eventType == "response.failed" && response == nil) ||
+			index == 1 && statusDetails == nil && (responseStatus == "failed" || eventType == "response.failed") ||
+			index == 2 && responseStatus == "failed"
+		if len(errorData) == 0 || string(errorData) == "null" {
+			if !markedError {
+				continue
+			}
+			// Error events can put their code/message directly on the envelope.
+			errorData, _ = common.Marshal(owner)
+		}
+		var errorField any
+		if err := common.Unmarshal(errorData, &errorField); err != nil {
+			return nil, err
+		}
+		upstreamError := dto.GetOpenAIError(errorField)
+		if upstreamError == nil {
+			upstreamError = &types.OpenAIError{}
+		}
+		clientError = PrepareSafeClientError(c, types.WithOpenAIError(*upstreamError, status)).ToOpenAIError()
+		body, err := common.Marshal(clientError)
+		if err != nil {
+			return nil, err
+		}
+		owner["error"] = body
+		if _, exists := owner["message"]; exists {
+			owner["message"], _ = common.Marshal(clientError.Message)
+		}
+		if _, exists := owner["code"]; exists {
+			owner["code"], _ = common.Marshal(clientError.Code)
+		}
+		delete(owner, "param")
+		delete(owner, "metadata")
+		if index == 2 {
+			statusDetailsChanged = true
+			owner["type"] = json.RawMessage(`"failed"`)
+			delete(owner, "reason")
+		}
+		changed = true
+	}
+	if !changed {
+		return payload, nil
+	}
+	// Some providers repeat error prose outside their error object. Keep other
+	// members raw so event IDs, sequence numbers and usage retain exact values.
+	if _, exists := event["message"]; exists {
+		event["message"], _ = common.Marshal(clientError.Message)
+	}
+	if _, exists := event["code"]; exists {
+		event["code"], _ = common.Marshal(clientError.Code)
+	}
+	delete(event, "param")
+	delete(event, "metadata")
+	if response != nil {
+		if responseStatus == "failed" {
+			if _, exists := response["message"]; exists {
+				response["message"], _ = common.Marshal(clientError.Message)
+			}
+			if _, exists := response["code"]; exists {
+				response["code"], _ = common.Marshal(clientError.Code)
+			}
+			delete(response, "param")
+			delete(response, "metadata")
+		}
+		if statusDetailsChanged {
+			response["status_details"], _ = common.Marshal(statusDetails)
+		} else if responseStatus == "failed" {
+			delete(response, "status_details")
+		}
+		event["response"], _ = common.Marshal(response)
+	}
+	return common.Marshal(event)
+}
+
+func prepareSafeClientError(apiErr *types.NewAPIError, language, requestID string) *types.NewAPIError {
+	if apiErr == nil {
+		return nil
+	}
+	projected := *apiErr
+	message := apiErr.Error()
+	// Provider envelopes are untrusted even when their code names a local
+	// channel, capacity or transport error. RelayErrorSource owns retry/health
+	// policy, so its code precedence must not decide outbound disclosure.
+	if apiErr.GetErrorType() != types.ErrorTypeNewAPIError || RelayErrorSource(apiErr) == "upstream" {
+		messageKey, code := i18n.MsgRelayUpstreamError, "upstream_error"
+		rejection := UpstreamRejectionNone
+		// A projection may cross more than one outbound writer. Its fixed
+		// category remains useful when the next writer prepares it again.
+		switch apiErr.GetErrorCode() {
+		case types.ErrorCode(UpstreamRejectionQuota):
+			rejection = UpstreamRejectionQuota
+		case types.ErrorCode(UpstreamRejectionRateLimit):
+			rejection = UpstreamRejectionRateLimit
+		case types.ErrorCode(UpstreamRejectionConcurrency):
+			rejection = UpstreamRejectionConcurrency
+		default:
+			upstreamError := apiErr.ToOpenAIError()
+			rejection = ClassifyUpstreamError(upstreamFieldText(upstreamError.Code), upstreamError.Type, upstreamError.Message)
+			if apiErr.StatusCode == http.StatusPaymentRequired {
+				rejection = UpstreamRejectionQuota
+			} else if rejection == UpstreamRejectionNone && apiErr.StatusCode == http.StatusTooManyRequests {
+				rejection = UpstreamRejectionRateLimit
+			}
+		}
+		if IsUpstreamFirstByteTimeout(apiErr) || apiErr.GetErrorCode() == types.ErrorCodeUpstreamFirstByteTimeout {
+			rejection = UpstreamRejectionNone
+		}
+		switch rejection {
+		case UpstreamRejectionQuota:
+			messageKey, code = i18n.MsgRelayUpstreamQuotaRestriction, string(UpstreamRejectionQuota)
+		case UpstreamRejectionRateLimit:
+			messageKey, code = i18n.MsgRelayUpstreamRateLimit, string(UpstreamRejectionRateLimit)
+		case UpstreamRejectionConcurrency:
+			messageKey, code = i18n.MsgRelayUpstreamUnavailable, string(UpstreamRejectionConcurrency)
+		default:
+			switch {
+			case IsUpstreamFirstByteTimeout(apiErr) || apiErr.GetErrorCode() == types.ErrorCodeUpstreamFirstByteTimeout:
+				messageKey, code = i18n.MsgRelayUpstreamFirstByteTimeout, string(types.ErrorCodeUpstreamFirstByteTimeout)
+			case apiErr.StatusCode >= http.StatusInternalServerError:
+				messageKey, code = i18n.MsgRelayUpstreamUnavailable, "upstream_unavailable"
+			case apiErr.StatusCode >= http.StatusBadRequest && apiErr.StatusCode < http.StatusInternalServerError:
+				messageKey, code = i18n.MsgRelayUpstreamRejected, "upstream_rejected"
+			}
+		}
+		message = i18n.Translate(language, messageKey)
+		projected = *types.WithOpenAIError(types.OpenAIError{Message: message, Type: "upstream_error", Code: code}, apiErr.StatusCode)
+		if types.IsSkipRetryError(apiErr) {
+			types.ErrOptionWithSkipRetry()(&projected)
+		}
+		if !types.IsRecordErrorLog(apiErr) {
+			types.ErrOptionWithNoRecordErrorLog()(&projected)
+		}
+	}
+	if requestID != "" {
+		suffix := " (request id: " + requestID + ")"
+		if !strings.HasSuffix(message, suffix) {
+			message += suffix
+		}
+	}
+	projected.SetMessage(message)
+	// The typed conversion methods read RelayError for provider-shaped errors.
+	// Copy its value too, without modifying the original envelope or metadata.
+	switch relayError := projected.RelayError.(type) {
+	case types.OpenAIError:
+		relayError.Message = message
+		projected.RelayError = relayError
+	case *types.OpenAIError:
+		if relayError != nil {
+			value := *relayError
+			value.Message = message
+			projected.RelayError = value
+		}
+	case types.ClaudeError:
+		relayError.Message = message
+		projected.RelayError = relayError
+	case *types.ClaudeError:
+		if relayError != nil {
+			value := *relayError
+			value.Message = message
+			projected.RelayError = value
+		}
+	}
+	return &projected
+}
 
 func MidjourneyErrorWrapper(code int, desc string) *taskdto.MidjourneyResponse {
 	return &taskdto.MidjourneyResponse{

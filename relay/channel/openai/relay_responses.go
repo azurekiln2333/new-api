@@ -32,7 +32,7 @@ func OaiResponsesHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http
 	if err != nil {
 		return nil, types.NewOpenAIError(err, types.ErrorCodeBadResponseBody, http.StatusInternalServerError)
 	}
-	if oaiError := responsesResponse.GetOpenAIError(); oaiError != nil && oaiError.Type != "" {
+	if oaiError := openAIResponseError(responsesResponse.Error); oaiError != nil {
 		return nil, types.WithOpenAIError(*oaiError, resp.StatusCode)
 	}
 
@@ -149,6 +149,14 @@ func OaiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 			writeResponsesTerminalError(c, terminalFailure)
 			sr.Stop(terminalFailure)
 			return
+		}
+		if failed {
+			clientData, err := service.SanitizeUpstreamErrorEvent(c, []byte(data), terminalFailure.StatusCode)
+			if err != nil {
+				sr.Stop(err)
+				return
+			}
+			data = string(clientData)
 		}
 		if err := helper.ResponseChunkData(c, streamResponse, data); err != nil {
 			sr.Stop(err)
@@ -324,6 +332,7 @@ func responsesStreamTruncation(status *relaycommon.StreamStatus) *types.NewAPIEr
 // stream that already delivered output, so the client sees a protocol error
 // instead of a silently truncated answer.
 func writeResponsesTerminalError(c *gin.Context, failure *types.NewAPIError) {
+	failure = service.PrepareSafeClientError(c, failure)
 	payload := map[string]any{
 		"type": "response.failed",
 		"response": map[string]any{

@@ -987,6 +987,7 @@ func (w *replyWriter) targetPlugin(instance string) string {
 
 // replyErrorBody is an error as the client's format writes it.
 func replyErrorBody(c *gin.Context, format types.RelayFormat, apiErr *types.NewAPIError) gin.H {
+	apiErr = service.PrepareSafeClientError(c, apiErr)
 	upstreamURLs := common.UpstreamAddresses(c)
 	if format == types.RelayFormatClaude {
 		return gin.H{"type": "error", "error": apiErr.ToClaudeError(upstreamURLs...)}

@@ -85,6 +85,19 @@ function keyStatusResponse(keys: KeyStatus[]) {
   }
 }
 
+async function selectKeyMenuAction(
+  user: ReturnType<typeof userEvent.setup>,
+  name: string,
+  row?: HTMLElement
+): Promise<void> {
+  const trigger = row
+    ? within(row).getByRole('button', { name: 'Open menu' })
+    : await screen.findByRole('button', { name: 'Open menu' })
+  await user.click(trigger)
+  const menu = await screen.findByRole('menu')
+  await user.click(within(menu).getByRole('menuitem', { name }))
+}
+
 function OpenDialog(props: { channel: Channel }) {
   const { setCurrentRow } = useChannels()
   useEffect(() => {
@@ -92,6 +105,175 @@ function OpenDialog(props: { channel: Channel }) {
   }, [props.channel, setCurrentRow])
   return <MultiKeyManageDialog open onOpenChange={() => {}} />
 }
+
+test.each([
+  {
+    status: 1,
+    label: 'Disable',
+    action: 'disable_key',
+    color: 'text-destructive',
+  },
+  { status: 2, label: 'Enable', action: 'enable_key', color: 'text-success' },
+  { status: 3, label: 'Enable', action: 'enable_key', color: 'text-success' },
+])(
+  'the $label power action confirms and targets its stable Key at status $status',
+  async ({ status, label, action, color }) => {
+    useAuthStore
+      .getState()
+      .auth.setUser({ id: 1, username: 'root', role: ROLE.SUPER_ADMIN })
+    const post = vi
+      .spyOn(api, 'post')
+      .mockImplementation(async (_url, body) => {
+        if ((body as { action: string }).action === 'get_key_status') {
+          return keyStatusResponse([{ ...editableAllocation, status }])
+        }
+        return { data: { success: true } }
+      })
+    const user = userEvent.setup()
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <ChannelsProvider>
+          <OpenDialog channel={channelSchema.parse(multiKeyChannel)} />
+        </ChannelsProvider>
+      </QueryClientProvider>
+    )
+    const row = await screen.findByRole('row', { name: /^2\./ })
+    const power = within(row).getByRole('button', { name: label })
+    expect(power).toHaveClass(color)
+    expect(power.textContent).toBe('')
+    await user.click(power)
+    const confirmation = await screen.findByRole('alertdialog', {
+      name: 'Confirm Action',
+    })
+    expect(post).toHaveBeenCalledTimes(1)
+    await user.click(
+      within(confirmation).getByRole('button', { name: 'Continue' })
+    )
+    await waitFor(() =>
+      expect(post).toHaveBeenCalledWith(
+        '/api/channel/multi_key/manage',
+        {
+          channel_id: 7,
+          action,
+          key_index: undefined,
+          key_entry_id: editableAllocation.id,
+          expected_rev: 4,
+        },
+        expect.objectContaining({ singleUseAuthorization: true })
+      )
+    )
+  }
+)
+
+test('operating permission controls power separately from sensitive menu edits', async () => {
+  useAuthStore.getState().auth.setUser({
+    id: 2,
+    username: 'operator',
+    role: ROLE.ADMIN,
+    permissions: {
+      admin_permissions: {
+        channel: { operate: false, sensitive_write: false },
+      },
+    },
+  })
+  const post = vi
+    .spyOn(api, 'post')
+    .mockResolvedValue(keyStatusResponse([editableAllocation]))
+  const user = userEvent.setup()
+  render(
+    <QueryClientProvider client={new QueryClient()}>
+      <ChannelsProvider>
+        <OpenDialog channel={channelSchema.parse(multiKeyChannel)} />
+      </ChannelsProvider>
+    </QueryClientProvider>
+  )
+  const power = await screen.findByRole('button', { name: 'Disable' })
+  expect(power).toBeDisabled()
+  await user.click(power)
+  expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument()
+  await user.click(screen.getByRole('button', { name: 'Open menu' }))
+  const menu = await screen.findByRole('menu')
+  for (const name of ['Set Models', 'Model Mapping', 'Remark', 'Bind User']) {
+    expect(within(menu).getByRole('menuitem', { name })).toHaveAttribute(
+      'aria-disabled',
+      'true'
+    )
+  }
+  await user.keyboard('{Escape}')
+  await waitFor(() =>
+    expect(screen.queryByRole('menu')).not.toBeInTheDocument()
+  )
+  await act(async () => {
+    useAuthStore.getState().auth.setUser({
+      id: 2,
+      username: 'operator',
+      role: ROLE.ADMIN,
+      permissions: {
+        admin_permissions: {
+          channel: { operate: true, sensitive_write: false },
+        },
+      },
+    })
+  })
+  expect(screen.getByRole('button', { name: 'Disable' })).toBeEnabled()
+  await user.click(screen.getByRole('button', { name: 'Open menu' }))
+  const restrictedMenu = await screen.findByRole('menu')
+  for (const name of ['Set Models', 'Model Mapping', 'Remark', 'Bind User']) {
+    expect(
+      within(restrictedMenu).getByRole('menuitem', { name })
+    ).toHaveAttribute('aria-disabled', 'true')
+  }
+  expect(post).toHaveBeenCalledTimes(1)
+})
+
+test('the bound Key menu offers Unbind and confirms before clearing only its own binding', async () => {
+  useAuthStore
+    .getState()
+    .auth.setUser({ id: 1, username: 'root', role: ROLE.SUPER_ADMIN })
+  const post = vi.spyOn(api, 'post').mockImplementation(async (_url, body) => {
+    if ((body as { action: string }).action === 'get_key_status') {
+      return keyStatusResponse([
+        { ...editableAllocation, id: '9007199254740993', index: 0, rev: 2 },
+        { ...editableAllocation, user_id: 12, username: 'alice' },
+      ])
+    }
+    return { data: { success: true } }
+  })
+  const user = userEvent.setup()
+  render(
+    <QueryClientProvider client={new QueryClient()}>
+      <ChannelsProvider>
+        <OpenDialog channel={channelSchema.parse(multiKeyChannel)} />
+      </ChannelsProvider>
+    </QueryClientProvider>
+  )
+  const row = await screen.findByRole('row', { name: /^2\./ })
+  expect(
+    within(row).queryByRole('button', { name: 'Unbind' })
+  ).not.toBeInTheDocument()
+  await selectKeyMenuAction(user, 'Unbind', row)
+  const confirmation = await screen.findByRole('alertdialog', {
+    name: 'Unbind User',
+  })
+  expect(post).toHaveBeenCalledTimes(1)
+  await user.click(
+    within(confirmation).getByRole('button', { name: 'Continue' })
+  )
+  await waitFor(() =>
+    expect(post).toHaveBeenCalledWith(
+      '/api/channel/multi_key/manage',
+      {
+        channel_id: 7,
+        action: 'set_key_user',
+        key_index: undefined,
+        key_entry_id: editableAllocation.id,
+        expected_rev: 4,
+        user_id: 0,
+      },
+      expect.objectContaining({ singleUseAuthorization: true })
+    )
+  )
+})
 
 test.each([1, 14])(
   'type %s saves a Key protocol without ledger activation and uses the returned revision',
@@ -658,7 +840,11 @@ test.each([
     })
     const keyList = within(manager).getByRole('region', { name: 'API Keys' })
     const row = await within(manager).findByRole('row', { name: /^2\./ })
-    await user.click(within(row).getByRole('button', { name: action }))
+    if (action === 'Bind User') {
+      await selectKeyMenuAction(user, action, row)
+    } else {
+      await user.click(within(row).getByRole('button', { name: action }))
+    }
 
     const editor = await screen.findByRole('dialog', { name: action })
     expect(editor).toHaveClass('overflow-y-auto')
@@ -853,7 +1039,7 @@ test.each([false, true])(
       name: /Multi-Key Management/,
     })
     const row = await within(manager).findByRole('row', { name: /^2\./ })
-    await user.click(within(row).getByRole('button', { name: 'Model Mapping' }))
+    await selectKeyMenuAction(user, 'Model Mapping', row)
     const editor = await screen.findByRole('dialog', { name: 'Model Mapping' })
     expect(
       within(editor).getByRole('combobox', { name: 'Upstream Model Name' })
@@ -984,9 +1170,7 @@ test.each(['conflict', 'success'] as const)(
     )
     const { rerender } = render(view(7, 'Old Channel'))
     const user = userEvent.setup()
-    await user.click(
-      await screen.findByRole('button', { name: 'Model Mapping' })
-    )
+    await selectKeyMenuAction(user, 'Model Mapping')
     const editor = await screen.findByRole('dialog', { name: 'Model Mapping' })
     await user.click(within(editor).getByRole('button', { name: 'Save' }))
     await waitFor(() =>
@@ -1028,9 +1212,7 @@ test.each(['conflict', 'success'] as const)(
     })
     expect(screen.getByRole('dialog', { name: /Next Channel/ })).toBeVisible()
     expect(post).toHaveBeenCalledTimes(3)
-    await user.click(
-      await screen.findByRole('button', { name: 'Model Mapping' })
-    )
+    await selectKeyMenuAction(user, 'Model Mapping')
     const nextEditor = await screen.findByRole('dialog', {
       name: 'Model Mapping',
     })
@@ -1112,7 +1294,7 @@ test('editing an inherited mapping hint merges new aliases once without restorin
       </ChannelsProvider>
     </QueryClientProvider>
   )
-  await user.click(await screen.findByRole('button', { name: 'Set Models' }))
+  await selectKeyMenuAction(user, 'Set Models')
   const scopeEditor = await screen.findByRole('dialog', {
     name: 'Allowed Models',
   })
@@ -1268,9 +1450,7 @@ test.each(['all', 'allowlist'] as const)(
         </ChannelsProvider>
       </QueryClientProvider>
     )
-    await user.click(
-      await screen.findByRole('button', { name: 'Model Mapping' })
-    )
+    await selectKeyMenuAction(user, 'Model Mapping')
     const mapping = await screen.findByRole('dialog', { name: 'Model Mapping' })
     await user.click(within(mapping).getByRole('button', { name: 'Save' }))
     await waitFor(() =>
@@ -1294,7 +1474,7 @@ test.each(['all', 'allowlist'] as const)(
         ([, body]) => (body as { action: string }).action === 'set_key_models'
       )
     ).toBe(false)
-    await user.click(await screen.findByRole('button', { name: 'Set Models' }))
+    await selectKeyMenuAction(user, 'Set Models')
     const scope = await screen.findByRole('dialog', { name: 'Allowed Models' })
     expect(
       within(scope).getByRole('switch', { name: 'All models' })
@@ -1377,7 +1557,7 @@ test.each(['all', 'allowlist'] as const)(
         </ChannelsProvider>
       </QueryClientProvider>
     )
-    await user.click(await screen.findByRole('button', { name: 'Set Models' }))
+    await selectKeyMenuAction(user, 'Set Models')
     const editor = await screen.findByRole('dialog', { name: 'Allowed Models' })
     const remove = within(editor).getByRole('button', {
       name: 'Remove mapped targets',
@@ -1468,7 +1648,7 @@ test('removing the only mapped target saves an explicit empty allowlist without 
       </ChannelsProvider>
     </QueryClientProvider>
   )
-  await user.click(await screen.findByRole('button', { name: 'Set Models' }))
+  await selectKeyMenuAction(user, 'Set Models')
   const editor = await screen.findByRole('dialog', { name: 'Allowed Models' })
   await user.click(
     within(editor).getByRole('button', { name: 'Remove mapped targets' })
@@ -1543,7 +1723,7 @@ test('mapping candidates separate the request catalog from channel upstream mode
       </ChannelsProvider>
     </QueryClientProvider>
   )
-  await user.click(await screen.findByRole('button', { name: 'Model Mapping' }))
+  await selectKeyMenuAction(user, 'Model Mapping')
   const editor = await screen.findByRole('dialog', { name: 'Model Mapping' })
   await waitFor(() => expect(get).toHaveBeenCalledWith('/api/channel/models'))
   const source = within(editor).getByRole('combobox', {
@@ -1621,7 +1801,7 @@ test('large Key model selections scroll separately from Save and preserve every 
       </ChannelsProvider>
     </QueryClientProvider>
   )
-  await user.click(await screen.findByRole('button', { name: 'Set Models' }))
+  await selectKeyMenuAction(user, 'Set Models')
   const editor = await screen.findByRole('dialog', { name: 'Allowed Models' })
   const viewport = within(editor)
     .getByRole('combobox', { name: 'Select models' })
@@ -1687,7 +1867,7 @@ test('changing channels discards an open binding draft and ignores its late save
   )
   const { rerender } = render(view(firstChannel))
   const user = userEvent.setup()
-  await user.click(await screen.findByRole('button', { name: 'Bind User' }))
+  await selectKeyMenuAction(user, 'Bind User')
   const editor = await screen.findByRole('dialog', { name: 'Bind User' })
   await user.type(
     within(editor).getByRole('spinbutton', { name: 'User ID' }),
@@ -1714,7 +1894,7 @@ test('changing channels discards an open binding draft and ignores its late save
     await save
   })
   expect(screen.getByRole('dialog', { name: /Next Channel/ })).toBeVisible()
-  await user.click(await screen.findByRole('button', { name: 'Bind User' }))
+  await selectKeyMenuAction(user, 'Bind User')
   const nextEditor = await screen.findByRole('dialog', { name: 'Bind User' })
   expect(
     within(nextEditor).getByRole('spinbutton', { name: 'User ID' })
@@ -1767,11 +1947,19 @@ test.each([
   )
 
   const quotaAction = await screen.findByRole('button', { name: 'Set Quota' })
-  const bindAction = screen.getByRole('button', { name: 'Bind User' })
   expect(quotaAction).toBeDisabled()
-  if (permitted) expect(bindAction).toBeEnabled()
-  else expect(bindAction).toBeDisabled()
   const user = userEvent.setup()
+  await user.click(screen.getByRole('button', { name: 'Open menu' }))
+  const bindAction = await screen.findByRole('menuitem', { name: 'Bind User' })
+  if (permitted) {
+    expect(bindAction).not.toHaveAttribute('aria-disabled', 'true')
+  } else {
+    expect(bindAction).toHaveAttribute('aria-disabled', 'true')
+  }
+  await user.keyboard('{Escape}')
+  await waitFor(() =>
+    expect(screen.queryByRole('menu')).not.toBeInTheDocument()
+  )
   await user.click(quotaAction)
   expect(
     screen.queryByRole('dialog', { name: 'Set Quota' })
@@ -1939,9 +2127,7 @@ test('remark save, clear, and cancel use the stable allocation identity and revi
   const row = (await screen.findByText('1001')).closest('tr')
   expect(row).not.toBeNull()
 
-  await user.click(
-    within(row as HTMLElement).getByRole('button', { name: 'Remark' })
-  )
+  await selectKeyMenuAction(user, 'Remark', row as HTMLElement)
   let editor = await screen.findByRole('dialog', { name: 'Remark' })
   const remarkInput = within(editor).getByRole('textbox', { name: 'Remark' })
   expect(remarkInput).toHaveValue('Initial note')
@@ -1959,9 +2145,7 @@ test('remark save, clear, and cancel use the stable allocation identity and revi
     )
   ).toBe(false)
 
-  await user.click(
-    within(row as HTMLElement).getByRole('button', { name: 'Remark' })
-  )
+  await selectKeyMenuAction(user, 'Remark', row as HTMLElement)
   editor = await screen.findByRole('dialog', { name: 'Remark' })
   await user.clear(within(editor).getByRole('textbox', { name: 'Remark' }))
   await user.type(
@@ -1985,9 +2169,7 @@ test('remark save, clear, and cancel use the stable allocation identity and revi
   await waitFor(() => expect(screen.getByText('Saved note')).toBeVisible())
 
   const updatedRow = screen.getByText('1001').closest('tr')
-  await user.click(
-    within(updatedRow as HTMLElement).getByRole('button', { name: 'Remark' })
-  )
+  await selectKeyMenuAction(user, 'Remark', updatedRow as HTMLElement)
   editor = await screen.findByRole('dialog', { name: 'Remark' })
   await user.click(within(editor).getByRole('button', { name: 'Clear' }))
   expect(within(editor).getByRole('textbox', { name: 'Remark' })).toHaveValue(
@@ -2074,10 +2256,10 @@ test('a late remark result from a previous channel does not update the new chann
   const user = userEvent.setup()
 
   const firstRow = await screen.findByText('1001')
-  await user.click(
-    within(firstRow.closest('tr') as HTMLElement).getByRole('button', {
-      name: 'Remark',
-    })
+  await selectKeyMenuAction(
+    user,
+    'Remark',
+    firstRow.closest('tr') as HTMLElement
   )
   const editor = await screen.findByRole('dialog', { name: 'Remark' })
   await user.clear(within(editor).getByRole('textbox', { name: 'Remark' }))

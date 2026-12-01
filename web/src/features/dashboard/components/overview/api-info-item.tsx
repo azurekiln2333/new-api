@@ -37,7 +37,7 @@ import {
 } from '@/features/dashboard/lib/api-info'
 import type {
   ApiInfoItem,
-  InstanceResourceStatus,
+  InstanceResourceSummary,
   InstanceResourceUsage,
   PingStatus,
 } from '@/features/dashboard/types'
@@ -48,10 +48,8 @@ interface ApiInfoItemProps {
   item: ApiInfoItem
   status: PingStatus
   onTest: (url: string) => void
-  /** Approved CPU/memory/storage percentages; null means unknown. */
-  resources?: InstanceResourceUsage | null
-  /** Coarse monitoring state for this entry's instance. */
-  instanceStatus?: InstanceResourceStatus | null
+  /** Approved summary with independent heartbeat freshness and resource state. */
+  instance?: InstanceResourceSummary
   /** Opens the filtered node detail for this API entry. */
   onOpenDetail: () => void
 }
@@ -66,18 +64,6 @@ export function ApiInfoItemComponent(props: ApiInfoItemProps) {
     failureLabel = t('Unable to measure (insecure target)')
   } else if (status.reason === 'timeout') {
     failureLabel = t('Timed out')
-  }
-
-  let stateLabel = t('Unknown')
-  let stateVariant: 'success' | 'warning' | 'neutral' = 'neutral'
-  if (props.instanceStatus === 'healthy') {
-    stateLabel = t('Online')
-    stateVariant = 'success'
-  } else if (props.instanceStatus === 'stale') {
-    stateLabel = t('Offline')
-    stateVariant = 'warning'
-  } else if (props.instanceStatus === 'disabled') {
-    stateLabel = t('Disabled')
   }
 
   return (
@@ -111,11 +97,7 @@ export function ApiInfoItemComponent(props: ApiInfoItemProps) {
               {item.route}
             </CardTitle>
           </div>
-          <StatusBadge
-            variant={stateVariant}
-            label={stateLabel}
-            copyable={false}
-          />
+          <ApiInstanceStatus instance={props.instance} />
         </div>
         <CardDescription>{item.description}</CardDescription>
       </CardHeader>
@@ -125,8 +107,8 @@ export function ApiInfoItemComponent(props: ApiInfoItemProps) {
         </p>
       </CardContent>
       <CardFooter className='pointer-events-none flex-wrap justify-between gap-3'>
-        {props.instanceStatus != null && (
-          <ResourceMeters resources={props.resources ?? null} />
+        {props.instance && (
+          <ResourceMeters resources={props.instance.resources} />
         )}
         <div className='relative ml-auto flex flex-wrap items-center gap-1'>
           {status.testing && (
@@ -193,6 +175,45 @@ export function ApiInfoItemComponent(props: ApiInfoItemProps) {
         </div>
       </CardFooter>
     </Card>
+  )
+}
+
+/** The card and detail share server-computed freshness, never metric availability. */
+export function ApiInstanceStatus(props: {
+  instance?: InstanceResourceSummary
+}) {
+  const { t } = useTranslation()
+  const instance = props.instance
+  let stateLabel = t('Unknown')
+  let stateVariant: 'success' | 'warning' | 'neutral' = 'neutral'
+  if (instance?.observed_at != null && instance.observed_at > 0) {
+    if (instance.stale) {
+      stateLabel = t('Offline')
+      stateVariant = 'warning'
+    } else {
+      stateLabel = t('Online')
+      stateVariant = 'success'
+    }
+  }
+
+  let monitoringLabel: string | undefined
+  if (instance?.disabled || instance?.status === 'disabled') {
+    monitoringLabel = t('Monitoring disabled')
+  } else if (instance?.status === 'unknown') {
+    monitoringLabel = t('Monitoring unknown')
+  }
+
+  return (
+    <div className='flex min-w-0 flex-wrap justify-end gap-1'>
+      <StatusBadge variant={stateVariant} label={stateLabel} copyable={false} />
+      {monitoringLabel && (
+        <StatusBadge
+          label={monitoringLabel}
+          variant='neutral'
+          copyable={false}
+        />
+      )}
+    </div>
   )
 }
 

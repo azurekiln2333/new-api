@@ -545,7 +545,15 @@ func TestRequestPolicyUpstreamHTTPFailover(t *testing.T) {
 				assert.Equal(t, 1, logs[0].Quota)
 			}
 			if tc.secondFail {
-				assert.Contains(t, recorder.Body.String(), "last upstream model removed")
+				var envelope struct {
+					Error types.OpenAIError `json:"error"`
+				}
+				require.NoError(t, common.Unmarshal(recorder.Body.Bytes(), &envelope))
+				assert.Equal(t, "upstream_error", envelope.Error.Type)
+				assert.Equal(t, "upstream_rejected", envelope.Error.Code)
+				assert.Equal(t, "The upstream provider rejected the request.", envelope.Error.Message)
+				assert.NotContains(t, recorder.Body.String(), "last upstream model removed")
+				assert.NotContains(t, recorder.Body.String(), "model_not_found")
 				assert.NotContains(t, recorder.Body.String(), "get_channel_failed")
 			}
 			if tc.wantReason != "" {

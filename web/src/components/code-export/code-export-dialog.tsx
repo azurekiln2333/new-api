@@ -16,19 +16,26 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { useId, useState } from 'react'
+import { useEffect, useId, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { toast } from 'sonner'
 
 import { Dialog } from '@/components/dialog'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
 import { Label } from '@/components/ui/label'
 import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group'
+import { useCopyToClipboard } from '@/hooks/use-copy-to-clipboard'
+import { hasPermission } from '@/lib/admin-permissions'
+import { handleServerError } from '@/lib/handle-server-error'
+import { ROLE } from '@/lib/roles'
+import { isServerErrorCancelled } from '@/lib/server-error-message'
+import { useAuthStore } from '@/stores/auth-store'
 
 import {
   downloadCodeExport,
+  fetchCodeExport,
   type CodeExportFormat,
+  type CodeExportRequest,
   type CodeExportScope,
 } from './code-export-api'
 
@@ -57,50 +64,80 @@ function selectionCountLabel(
 }
 
 /**
- * Shared download dialog for invitation and redemption codes. It renders the
- * selection it will export before writing anything, so an operator never
- * downloads a different set than the one the dialog describes.
+ * Shared Copy/Download dialog for invitation and redemption codes. Both actions
+ * use the complete server selection and the same field/format options.
  */
 export function CodeExportDialog(props: CodeExportDialogProps) {
   const { t } = useTranslation()
   const id = useId()
+  const user = useAuthStore((state) => state.auth.user)
+  const sessionID = useAuthStore((state) => state.auth.session?.sid)
   const [format, setFormat] = useState<CodeExportFormat>('txt')
   const [includeName, setIncludeName] = useState(true)
   const [includeQuota, setIncludeQuota] = useState(props.scope === 'redemption')
-  const [pending, setPending] = useState(false)
+  const [pending, setPending] = useState<'copy' | 'download' | null>(null)
+  const activeRequest = useRef<AbortController | null>(null)
+  const { copyToClipboard } = useCopyToClipboard()
 
-  const handleDownload = async () => {
-    setPending(true)
+  useEffect(() => {
+    return () => activeRequest.current?.abort()
+  }, [])
+
+  const handleExport = async (action: 'copy' | 'download') => {
+    if (activeRequest.current) return
+    const controller = new AbortController()
+    activeRequest.current = controller
+    setPending(action)
+    const assertCurrentViewer = () => {
+      controller.signal.throwIfAborted()
+      const current = useAuthStore.getState().auth
+      if (
+        !current.user ||
+        current.user.role < ROLE.ADMIN ||
+        current.user.id !== user?.id ||
+        current.user.role !== user?.role ||
+        current.session?.sid !== sessionID ||
+        (props.scope === 'invitation' &&
+          !hasPermission(current.user, 'invitation', 'read'))
+      ) {
+        throw new DOMException('Aborted', 'AbortError')
+      }
+    }
     try {
-      const common = {
+      assertCurrentViewer()
+      const request: CodeExportRequest = {
         scope: props.scope,
         format,
         includeName,
         includeQuota: props.scope === 'redemption' ? includeQuota : false,
       }
       if (props.selection.kind === 'ids') {
-        await downloadCodeExport({ ...common, ids: props.selection.ids })
+        request.ids = props.selection.ids
       } else if (props.selection.kind === 'batch') {
-        await downloadCodeExport({
-          ...common,
-          operationId: props.selection.operationId,
-        })
+        request.operationId = props.selection.operationId
       } else {
-        await downloadCodeExport({
-          ...common,
-          keyword: props.selection.keyword,
-          status: props.selection.status,
-        })
+        request.keyword = props.selection.keyword
+        request.status = props.selection.status
       }
-      props.onClose()
+      const blob = await fetchCodeExport(request, controller.signal)
+      assertCurrentViewer()
+      if (action === 'copy') {
+        const text = await blob.text()
+        assertCurrentViewer()
+        await copyToClipboard(text)
+      } else {
+        downloadCodeExport(request, blob)
+        props.onClose()
+      }
     } catch (error) {
-      toast.error(
-        error instanceof Error && error.message
-          ? error.message
-          : t('Failed to export codes')
-      )
+      if (!controller.signal.aborted && !isServerErrorCancelled(error)) {
+        handleServerError(error, t('Failed to export codes'))
+      }
     } finally {
-      setPending(false)
+      if (activeRequest.current === controller) {
+        activeRequest.current = null
+        if (!controller.signal.aborted) setPending(null)
+      }
     }
   }
 
@@ -108,7 +145,7 @@ export function CodeExportDialog(props: CodeExportDialogProps) {
     <Dialog
       open
       onOpenChange={(open) => {
-        if (!open && !pending) props.onClose()
+        if (!open && pending === null) props.onClose()
       }}
       title={t('Export codes')}
       description={selectionCountLabel(props.selection, t)}
@@ -116,11 +153,25 @@ export function CodeExportDialog(props: CodeExportDialogProps) {
       bodyClassName='space-y-5'
       footer={
         <>
-          <Button variant='outline' disabled={pending} onClick={props.onClose}>
+          <Button
+            variant='outline'
+            disabled={pending !== null}
+            onClick={props.onClose}
+          >
             {t('Cancel')}
           </Button>
-          <Button disabled={pending} onClick={handleDownload}>
-            {pending ? t('Exporting...') : t('Download')}
+          <Button
+            variant='outline'
+            disabled={pending !== null}
+            onClick={() => void handleExport('copy')}
+          >
+            {pending === 'copy' ? t('Copying...') : t('Copy')}
+          </Button>
+          <Button
+            disabled={pending !== null}
+            onClick={() => void handleExport('download')}
+          >
+            {pending === 'download' ? t('Exporting...') : t('Download')}
           </Button>
         </>
       }
@@ -131,6 +182,7 @@ export function CodeExportDialog(props: CodeExportDialogProps) {
           if (value === 'txt' || value === 'md') setFormat(value)
         }}
         aria-label={t('File format')}
+        disabled={pending !== null}
         className='flex flex-wrap gap-x-5 gap-y-3'
       >
         {[
@@ -148,6 +200,7 @@ export function CodeExportDialog(props: CodeExportDialogProps) {
           <Checkbox
             id={`${id}-name`}
             checked={includeName}
+            disabled={pending !== null}
             onCheckedChange={setIncludeName}
           />
           <Label htmlFor={`${id}-name`}>{t('Include name')}</Label>
@@ -157,6 +210,7 @@ export function CodeExportDialog(props: CodeExportDialogProps) {
             <Checkbox
               id={`${id}-quota`}
               checked={includeQuota}
+              disabled={pending !== null}
               onCheckedChange={setIncludeQuota}
             />
             <Label htmlFor={`${id}-quota`}>{t('Include quota')}</Label>

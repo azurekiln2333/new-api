@@ -62,13 +62,36 @@ jobs:
         run: |
           go mod download
           go build -pgo="$(go list -m -f '{{.Dir}}' github.com/MoeForge/moejs)/default.pgo" -ldflags "-s -w -X 'github.com/QuantumNous/new-api/common.Version=$VERSION' -X 'github.com/QuantumNous/new-api/setting/system_setting.UpdateSourceBuildDefaultRepository=$UPDATE_SOURCE_REPOSITORY' -extldflags '-static'" -o new-api-$VERSION
+          go build -pgo="$(go list -m -f '{{.Dir}}' github.com/MoeForge/moejs)/default.pgo" -ldflags "-s -w -X 'github.com/QuantumNous/new-api/common.Version=$VERSION' -X 'github.com/QuantumNous/new-api/setting/system_setting.UpdateSourceBuildDefaultRepository=$UPDATE_SOURCE_REPOSITORY' -extldflags '-static'" -o usage-statistics-$VERSION ./cmd/usage-statistics
+          test -x "new-api-$VERSION"
+          test -x "usage-statistics-$VERSION"
+          # Flag help deliberately exits 1 before environment or database initialization.
+          if HELP_OUTPUT=$("./usage-statistics-$VERSION" activate -h 2>&1); then
+            echo '::error::Expected usage-statistics flag help to exit 1'
+            exit 1
+          else
+            HELP_STATUS=$?
+          fi
+          test "$HELP_STATUS" -eq 1
+          printf '%s\n' "$HELP_OUTPUT"
+          grep -Fq -- 'Usage of activate:' <<< "$HELP_OUTPUT"
+          grep -Fq -- '-namespace string' <<< "$HELP_OUTPUT"
+          grep -Fq -- 'flag: help requested' <<< "$HELP_OUTPUT"
       - name: Build Backend (arm64)
         run: |
           sudo apt-get update
           DEBIAN_FRONTEND=noninteractive sudo apt-get install -y gcc-aarch64-linux-gnu
           CC=aarch64-linux-gnu-gcc CGO_ENABLED=1 GOOS=linux GOARCH=arm64 go build -pgo="$(go list -m -f '{{.Dir}}' github.com/MoeForge/moejs)/default.pgo" -ldflags "-s -w -X 'github.com/QuantumNous/new-api/common.Version=$VERSION' -X 'github.com/QuantumNous/new-api/setting/system_setting.UpdateSourceBuildDefaultRepository=$UPDATE_SOURCE_REPOSITORY' -extldflags '-static'" -o new-api-arm64-$VERSION
+          CC=aarch64-linux-gnu-gcc CGO_ENABLED=1 GOOS=linux GOARCH=arm64 go build -pgo="$(go list -m -f '{{.Dir}}' github.com/MoeForge/moejs)/default.pgo" -ldflags "-s -w -X 'github.com/QuantumNous/new-api/common.Version=$VERSION' -X 'github.com/QuantumNous/new-api/setting/system_setting.UpdateSourceBuildDefaultRepository=$UPDATE_SOURCE_REPOSITORY' -extldflags '-static'" -o usage-statistics-arm64-$VERSION ./cmd/usage-statistics
+          test -x "new-api-arm64-$VERSION"
+          test -x "usage-statistics-arm64-$VERSION"
+          file "usage-statistics-arm64-$VERSION"
+          BUILD_INFO=$(go version -m "usage-statistics-arm64-$VERSION")
+          printf '%s\n' "$BUILD_INFO"
+          grep -Fq 'GOOS=linux' <<< "$BUILD_INFO"
+          grep -Fq 'GOARCH=arm64' <<< "$BUILD_INFO"
       - name: Generate checksums
-        run: sha256sum new-api-* > checksums-linux.txt
+        run: sha256sum new-api-* usage-statistics-* > checksums-linux.txt
 
       - name: Release
         uses: softprops/action-gh-release@718ea10b132b3b2eba29c1007bb80653f286566b # v3.0.1
@@ -80,6 +103,7 @@ jobs:
           fail_on_unmatched_files: true
           files: |
             new-api-*
+            usage-statistics-*
             checksums-linux.txt
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -129,11 +153,16 @@ jobs:
         run: |
           go mod download
           go build -pgo="$(go list -m -f '{{.Dir}}' github.com/MoeForge/moejs)/default.pgo" -ldflags "-X 'github.com/QuantumNous/new-api/common.Version=$VERSION' -X 'github.com/QuantumNous/new-api/setting/system_setting.UpdateSourceBuildDefaultRepository=$UPDATE_SOURCE_REPOSITORY'" -o new-api-macos-$VERSION
+          go build -pgo="$(go list -m -f '{{.Dir}}' github.com/MoeForge/moejs)/default.pgo" -ldflags "-X 'github.com/QuantumNous/new-api/common.Version=$VERSION' -X 'github.com/QuantumNous/new-api/setting/system_setting.UpdateSourceBuildDefaultRepository=$UPDATE_SOURCE_REPOSITORY'" -o usage-statistics-macos-$VERSION ./cmd/usage-statistics
           file "new-api-macos-$VERSION"
           test "$(lipo -archs "new-api-macos-$VERSION")" = arm64
           go version -m "new-api-macos-$VERSION"
+          test -x "usage-statistics-macos-$VERSION"
+          file "usage-statistics-macos-$VERSION"
+          test "$(lipo -archs "usage-statistics-macos-$VERSION")" = arm64
+          go version -m "usage-statistics-macos-$VERSION"
       - name: Generate checksums
-        run: shasum -a 256 new-api-macos-* > checksums-macos.txt
+        run: shasum -a 256 new-api-macos-* usage-statistics-macos-* > checksums-macos.txt
 
       - name: Release
         uses: softprops/action-gh-release@718ea10b132b3b2eba29c1007bb80653f286566b # v3.0.1
@@ -145,6 +174,7 @@ jobs:
           fail_on_unmatched_files: true
           files: |
             new-api-macos-*
+            usage-statistics-macos-*
             checksums-macos.txt
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -191,8 +221,23 @@ jobs:
         run: |
           go mod download
           go build -pgo="$(go list -m -f '{{.Dir}}' github.com/MoeForge/moejs)/default.pgo" -ldflags "-s -w -X 'github.com/QuantumNous/new-api/common.Version=$VERSION' -X 'github.com/QuantumNous/new-api/setting/system_setting.UpdateSourceBuildDefaultRepository=$UPDATE_SOURCE_REPOSITORY'" -o new-api-$VERSION.exe
+          go build -pgo="$(go list -m -f '{{.Dir}}' github.com/MoeForge/moejs)/default.pgo" -ldflags "-s -w -X 'github.com/QuantumNous/new-api/common.Version=$VERSION' -X 'github.com/QuantumNous/new-api/setting/system_setting.UpdateSourceBuildDefaultRepository=$UPDATE_SOURCE_REPOSITORY'" -o usage-statistics-$VERSION.exe ./cmd/usage-statistics
+          test -x "new-api-$VERSION.exe"
+          test -x "usage-statistics-$VERSION.exe"
+          # Flag help deliberately exits 1 before environment or database initialization.
+          if HELP_OUTPUT=$("./usage-statistics-$VERSION.exe" activate -h 2>&1); then
+            echo '::error::Expected usage-statistics flag help to exit 1'
+            exit 1
+          else
+            HELP_STATUS=$?
+          fi
+          test "$HELP_STATUS" -eq 1
+          printf '%s\n' "$HELP_OUTPUT"
+          grep -Fq -- 'Usage of activate:' <<< "$HELP_OUTPUT"
+          grep -Fq -- '-namespace string' <<< "$HELP_OUTPUT"
+          grep -Fq -- 'flag: help requested' <<< "$HELP_OUTPUT"
       - name: Generate checksums
-        run: sha256sum new-api-*.exe > checksums-windows.txt
+        run: sha256sum new-api-*.exe usage-statistics-*.exe > checksums-windows.txt
 
       - name: Release
         uses: softprops/action-gh-release@718ea10b132b3b2eba29c1007bb80653f286566b # v3.0.1
@@ -204,6 +249,7 @@ jobs:
           fail_on_unmatched_files: true
           files: |
             new-api-*.exe
+            usage-statistics-*.exe
             checksums-windows.txt
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

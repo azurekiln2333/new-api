@@ -34,8 +34,8 @@ import {
   cleanup,
   render,
   screen,
-  within,
   waitFor,
+  within,
 } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { createInstance } from 'i18next'
@@ -52,7 +52,7 @@ import {
   useSystemConfigStore,
 } from '@/stores/system-config-store'
 
-import type { User } from '../../types'
+import { userSchema } from '../../types'
 import { useUsersColumns } from '../users-columns'
 import { UsersProvider } from '../users-provider'
 import { UsersTable } from '../users-table'
@@ -65,16 +65,25 @@ await i18n.init({
   initAsync: false,
 })
 
-function QuotaTable(props: { remaining: number; used: number }) {
+function QuotaTable(props: {
+  remaining: number
+  used: number
+  subscriptionBalanceUsed?: number | null
+  includeSubscription?: boolean
+}) {
+  const columnIds = ['quota', 'used_quota']
+  if (props.includeSubscription) {
+    columnIds.push('subscription_balance_used_quota')
+  }
   const columns = useUsersColumns().filter((column) =>
-    ['quota', 'used_quota'].includes(
+    columnIds.includes(
       column.id ?? ('accessorKey' in column ? String(column.accessorKey) : '')
     )
   )
   const table = useReactTable({
     columns,
     data: [
-      {
+      userSchema.parse({
         id: 1,
         username: 'test',
         display_name: '',
@@ -82,9 +91,10 @@ function QuotaTable(props: { remaining: number; used: number }) {
         status: 1,
         quota: props.remaining,
         used_quota: props.used,
+        subscription_balance_used_quota: props.subscriptionBalanceUsed,
         request_count: 0,
         group: 'default',
-      } as User,
+      }),
     ],
     getCoreRowModel: getCoreRowModel(),
   })
@@ -174,6 +184,100 @@ it('shows balance and total used in separate sortable columns and opens quota de
   )
   expect(trigger).toHaveFocus()
 })
+
+it.each([
+  { display: 'USD', unit: '$', expected: '15' },
+  { display: 'CNY', unit: '¥', expected: '105' },
+  { display: 'CUSTOM', unit: '🐱', expected: '30' },
+  { display: 'TOKENS', unit: 'Tokens', expected: '7500k' },
+] as const)(
+  'shows subscription purchases separately without enabling server sorting in $display mode',
+  ({ display, unit, expected }) => {
+    useSystemConfigStore.getState().setConfig({
+      currency: {
+        ...DEFAULT_CURRENCY_CONFIG,
+        quotaDisplayType: display,
+        usdExchangeRate: 7,
+        customCurrencySymbol: '🐱',
+        customCurrencyExchangeRate: 2,
+      },
+    })
+    render(
+      <I18nextProvider i18n={i18n}>
+        <QuotaTable
+          remaining={500000}
+          used={1000000}
+          subscriptionBalanceUsed={7500000}
+          includeSubscription
+        />
+      </I18nextProvider>
+    )
+    expect(
+      screen.getByRole('columnheader', {
+        name: `Subscription Balance Used (${unit})`,
+      })
+    ).toHaveAttribute('data-sortable', 'false')
+    const cells = screen.getAllByRole('cell')
+    expect(cells).toHaveLength(3)
+    expect(cells[2].textContent).toBe(expected)
+    expect(cells[0].textContent).not.toBe(expected)
+    expect(cells[1].textContent).not.toBe(expected)
+  }
+)
+
+it.each([
+  { subscriptionBalanceUsed: undefined, expected: '—' },
+  { subscriptionBalanceUsed: null, expected: '—' },
+  { subscriptionBalanceUsed: 0, expected: '0' },
+])(
+  'distinguishes an absent subscription purchase total from a recorded zero ($expected)',
+  ({ subscriptionBalanceUsed, expected }) => {
+    render(
+      <I18nextProvider i18n={i18n}>
+        <QuotaTable
+          remaining={1900}
+          used={1100}
+          subscriptionBalanceUsed={subscriptionBalanceUsed}
+          includeSubscription
+        />
+      </I18nextProvider>
+    )
+    expect(screen.getAllByRole('cell')[2].textContent).toBe(expected)
+  }
+)
+
+it.each([
+  { language: 'en', expected: '15.5' },
+  { language: 'zhCN', expected: '15.5' },
+  { language: 'zhTW', expected: '15.5' },
+  { language: 'fr', expected: '15,5' },
+  { language: 'ru', expected: '15,5' },
+  { language: 'ja', expected: '15.5' },
+  { language: 'vi', expected: '15,5' },
+  { language: 'invalid-language', expected: '15.5' },
+])(
+  'formats the subscription purchase total with the normalized $language locale',
+  async ({ language, expected }) => {
+    const localeI18n = createInstance()
+    await localeI18n.init({
+      lng: language,
+      fallbackLng: 'en',
+      resources: { [language]: { translation: {} } },
+      initAsync: false,
+    })
+    render(
+      <I18nextProvider i18n={localeI18n}>
+        <QuotaTable
+          remaining={500000}
+          used={1000000}
+          subscriptionBalanceUsed={7750000}
+          includeSubscription
+        />
+      </I18nextProvider>
+    )
+    expect(screen.getAllByRole('cell')[2].textContent).toBe(expected)
+  }
+)
 
 it.each([0, 500000])(
   'keeps zero balances and usage visible in their own columns (used=%s)',
@@ -277,6 +381,7 @@ async function renderUsersList(
             status: 1,
             quota: 1900,
             used_quota: 1100,
+            subscription_balance_used_quota: 7500000,
             request_count: 0,
             created_at: Math.floor(Date.now() / 1000) - 86400,
             last_login_at: Math.floor(Date.now() / 1000) - 20,
@@ -341,6 +446,15 @@ it('sends balance sorting to the server and keeps invitation details on two line
   expect(
     screen.getByRole('button', { name: 'Total Used ($)' })
   ).toBeInTheDocument()
+  const subscriptionHeader = screen.getByRole('columnheader', {
+    name: 'Subscription Balance Used ($)',
+  })
+  expect(within(subscriptionHeader).queryByRole('button')).toBeNull()
+  const row = screen.getByRole('row', {
+    name: /long-user-name-for-table-layout/,
+  })
+  expect(within(row).getByText('15')).toBeInTheDocument()
+  expect(within(row).getByText('0.0022')).toBeInTheDocument()
   expect(screen.getByText('Inviter ID: 42')).toBeInTheDocument()
   expect(screen.getByText(/Invited 2 users · Earnings:/)).toBeInTheDocument()
 })
@@ -415,6 +529,10 @@ it('shows separate balance and usage fields on mobile cards in Chinese', async (
     await renderUsersList()
     expect(screen.getByText('可用余额 ($)')).toBeInTheDocument()
     expect(screen.getByText('累计已用 ($)')).toBeInTheDocument()
+    expect(
+      screen.getByText(`${i18n.t('Subscription Balance Used')} ($)`)
+    ).toBeInTheDocument()
+    expect(screen.getByText('15')).toBeInTheDocument()
     expect(screen.getByText('0.0038')).toBeInTheDocument()
     expect(screen.getByText('0.0022')).toBeInTheDocument()
     expect(screen.queryByRole('table')).not.toBeInTheDocument()
@@ -463,7 +581,12 @@ it('combines creation and last login into one column with full dates visible dir
 it('updates the header unit and converted amounts together when currency settings change', () => {
   render(
     <I18nextProvider i18n={i18n}>
-      <QuotaTable remaining={500000} used={1000000} />
+      <QuotaTable
+        remaining={500000}
+        used={1000000}
+        subscriptionBalanceUsed={7500000}
+        includeSubscription
+      />
     </I18nextProvider>
   )
   act(() =>
@@ -487,6 +610,12 @@ it('updates the header unit and converted amounts together when currency setting
   expect(
     within(screen.getAllByRole('cell')[1]).getByText('14')
   ).toBeInTheDocument()
+  expect(
+    screen.getByRole('columnheader', {
+      name: 'Subscription Balance Used (¥)',
+    })
+  ).toBeInTheDocument()
+  expect(screen.getAllByRole('cell')[2]).toHaveTextContent(/^105$/)
   for (const cell of screen.getAllByRole('cell')) {
     expect(cell).not.toHaveTextContent('¥')
   }
@@ -530,14 +659,26 @@ it('keeps the quota formatter for token balances when language changes', async (
   })
   render(
     <I18nextProvider i18n={tokenI18n}>
-      <QuotaTable remaining={318574217} used={1500000} />
+      <QuotaTable
+        remaining={318574217}
+        used={1500000}
+        subscriptionBalanceUsed={7500000}
+        includeSubscription
+      />
     </I18nextProvider>
   )
   expect(screen.getAllByRole('cell')[0]).toHaveTextContent('318574.2k')
   expect(screen.getAllByRole('cell')[1]).toHaveTextContent('1500k')
+  expect(screen.getAllByRole('cell')[2]).toHaveTextContent(/^7500k$/)
   await act(() => tokenI18n.changeLanguage('zhCN'))
   expect(screen.getAllByRole('cell')[0]).toHaveTextContent('318574.2k')
   expect(screen.getAllByRole('cell')[1]).toHaveTextContent('1500k')
+  expect(screen.getAllByRole('cell')[2]).toHaveTextContent(/^7500k$/)
+  expect(
+    screen.getByRole('columnheader', {
+      name: 'Subscription Balance Used (令牌)',
+    })
+  ).toBeInTheDocument()
   await userEvent.click(screen.getByRole('button'))
   const detail = await screen.findByRole('dialog')
   expect(within(detail).getByText('318574.2k')).toBeVisible()

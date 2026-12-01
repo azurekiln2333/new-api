@@ -97,8 +97,94 @@ func (logCleanupHandler) Run(ctx context.Context, task *model.SystemTask, runner
 	runLogCleanupTask(ctx, task, runnerID)
 }
 
+const usageStatisticsVerificationFinishTimeout = 5 * time.Second
+
+type usageStatisticsVerifyHandler struct{}
+
+func (usageStatisticsVerifyHandler) Type() string { return model.SystemTaskTypeUsageStatisticsVerify }
+
+func (usageStatisticsVerifyHandler) Run(ctx context.Context, task *model.SystemTask, runnerID string) {
+	payload := UsageStatisticsVerifyPayload{}
+	result := model.UsageStatisticsVerificationResult{
+		UsageStatisticsVerificationState: model.UsageStatisticsVerificationState{SourceKind: "unknown"},
+		FullHistoryCoverage:              model.UsageCoverageUnknown,
+	}
+	decodeErr := task.DecodePayload(&payload)
+	if decodeErr != nil || (payload.TargetTimestamp != nil && *payload.TargetTimestamp <= 0) {
+		result.ReasonCode = model.UsageStatisticsVerificationInvalidTarget
+	} else {
+		var verifyErr error
+		result, verifyErr = model.VerifyRetainedUsageLogs(ctx, payload.TargetTimestamp, func(state model.UsageStatisticsVerificationState) error {
+			return model.UpdateSystemTaskStateWithContext(ctx, task.TaskID, runnerID, state)
+		})
+		if verifyErr != nil {
+			// Never retain raw database errors, SQL or source metadata in task
+			// history. The fixed reason is enough to report an unsuccessful run.
+			logger.LogWarn(ctx, common.LogText("system task %s failed: %v", task.TaskID, result.ReasonCode))
+		}
+	}
+	status, message := model.SystemTaskStatusSucceeded, ""
+	switch result.ReasonCode {
+	case model.UsageStatisticsVerificationInvalidTarget, model.UsageStatisticsVerificationQueryFailed,
+		model.UsageStatisticsVerificationCancelled, model.UsageStatisticsVerificationStateUpdateFailed:
+		status, message = model.SystemTaskStatusFailed, string(result.ReasonCode)
+	}
+	// A cancelled scan may still record failure while it owns the lease. One
+	// detached, bounded context covers the final state, finish and lock release;
+	// it does not bypass the existing ownership or lease-expiration predicates.
+	finishCtx, cancelFinish := context.WithTimeout(context.WithoutCancel(ctx), usageStatisticsVerificationFinishTimeout)
+	defer cancelFinish()
+	if err := model.UpdateSystemTaskStateWithContext(finishCtx, task.TaskID, runnerID, result.UsageStatisticsVerificationState); err != nil {
+		logSystemTaskLockError(ctx, task, err)
+		result.SnapshotVerified = false
+		result.ReasonCode = model.UsageStatisticsVerificationStateUpdateFailed
+		status, message = model.SystemTaskStatusFailed, string(result.ReasonCode)
+	}
+	if ctx.Err() != nil {
+		result.SnapshotVerified = false
+		result.ReasonCode = model.UsageStatisticsVerificationCancelled
+		status, message = model.SystemTaskStatusFailed, string(result.ReasonCode)
+	}
+	if err := model.FinishSystemTaskWithContext(finishCtx, task.TaskID, runnerID, status, result, message); err != nil {
+		logSystemTaskLockError(ctx, task, err)
+	}
+}
+
 func init() {
 	RegisterSystemTaskHandler(logCleanupHandler{})
+	RegisterSystemTaskHandler(usageStatisticsVerifyHandler{})
+}
+
+type UsageStatisticsVerifyPayload struct {
+	TargetTimestamp *int64 `json:"target_timestamp,omitempty"`
+}
+
+// StartUsageStatisticsVerificationTask only enqueues persisted work. It never
+// counts or scans retained logs on the HTTP request's critical path.
+func StartUsageStatisticsVerificationTask(targetTimestamp *int64) (*model.SystemTask, error) {
+	payload := UsageStatisticsVerifyPayload{}
+	if targetTimestamp != nil {
+		target := *targetTimestamp
+		if target <= 0 {
+			return nil, model.ErrUsageEventInvalid
+		}
+		payload.TargetTimestamp = &target
+	}
+	active, err := model.GetActiveSystemTask(model.SystemTaskTypeUsageStatisticsVerify)
+	if err != nil || active != nil {
+		return active, err
+	}
+	state := model.UsageStatisticsVerificationState{SourceKind: "unknown", TargetTimestamp: payload.TargetTimestamp}
+	task, err := model.CreateSystemTask(model.SystemTaskTypeUsageStatisticsVerify, payload, state)
+	if err != nil {
+		active, activeErr := model.GetActiveSystemTask(model.SystemTaskTypeUsageStatisticsVerify)
+		if activeErr == nil && active != nil {
+			return active, nil
+		}
+		return nil, err
+	}
+	notifySystemTaskRunner()
+	return task, nil
 }
 
 type LogCleanupPayload struct {

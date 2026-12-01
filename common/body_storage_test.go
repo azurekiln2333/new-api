@@ -3,20 +3,458 @@ package common
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"io"
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
+	"testing/iotest"
+	"time"
 
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/relaykit/dto"
+	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
+
+// diskCacheTestFixture isolates the configured directory, not the shared
+// counters: tests must return every live lease and orphan to the baseline.
+func diskCacheTestFixture(t *testing.T) DiskCacheStats {
+	t.Helper()
+	previous := GetDiskCacheConfig()
+	path := t.TempDir()
+	SetDiskCacheConfig(DiskCacheConfig{Enabled: true, ThresholdMB: 0, MaxSizeMB: 1, Path: path})
+	baseline := GetDiskCacheStats()
+	t.Cleanup(func() {
+		defer SetDiskCacheConfig(previous)
+		SyncDiskCacheStats()
+		stats := GetDiskCacheStats()
+		assert.Equal(t, baseline.ActiveDiskFiles, stats.ActiveDiskFiles)
+		assert.Equal(t, baseline.CurrentDiskUsageBytes, stats.CurrentDiskUsageBytes)
+	})
+	return baseline
+}
+
+// diskCacheBarrierReader pauses only after Copy has written the first part.
+// It makes in-progress capacity contention deterministic without timing sleeps.
+type diskCacheBarrierReader struct {
+	first   io.Reader
+	reached chan struct{}
+	resume  chan struct{}
+	once    sync.Once
+}
+
+func (r *diskCacheBarrierReader) Read(data []byte) (int, error) {
+	n, err := r.first.Read(data)
+	if err != io.EOF {
+		return n, err
+	}
+	r.once.Do(func() {
+		close(r.reached)
+		<-r.resume
+	})
+	return 0, io.EOF
+}
+
+func TestDiskCacheReservationsCoverBodyAndFileWriters(t *testing.T) {
+	baseline := diskCacheTestFixture(t)
+	payload := bytes.Repeat([]byte("x"), 1<<19)
+	reader := &diskCacheBarrierReader{
+		first: bytes.NewReader(payload), reached: make(chan struct{}), resume: make(chan struct{}),
+	}
+	type storageResult struct {
+		storage BodyStorage
+		err     error
+	}
+	done := make(chan storageResult, 1)
+	go func() {
+		storage, err := CreateBodyStorageFromReader(reader, 1, 2<<20)
+		done <- storageResult{storage, err}
+	}()
+	resume := sync.OnceFunc(func() { close(reader.resume) })
+	result := sync.OnceValue(func() storageResult { return <-done })
+	t.Cleanup(func() {
+		resume()
+		if storage := result().storage; storage != nil {
+			require.NoError(t, storage.Close())
+		}
+	})
+	select {
+	case <-reader.reached:
+	case early := <-done:
+		done <- early
+		require.NoError(t, early.err)
+		require.FailNow(t, "body writer finished before the controlled contention point")
+	}
+	assert.Equal(t, baseline.CurrentDiskUsageBytes+int64(len(payload)), GetDiskCacheStats().CurrentDiskUsageBytes)
+	SyncDiskCacheStats()
+	ResetDiskCacheUsage()
+	assert.Equal(t, baseline.CurrentDiskUsageBytes+int64(len(payload)), GetDiskCacheStats().CurrentDiskUsageBytes)
+
+	// The body has already reserved half the capacity while its reader is
+	// blocked. A second file writer cannot spend those same bytes.
+	attemptedPath, err := WriteDiskCacheFile(DiskCacheTypeFile, bytes.Repeat([]byte("y"), len(payload)+1))
+	if attemptedPath != "" {
+		t.Cleanup(func() { require.NoError(t, RemoveDiskCacheFile(attemptedPath)) })
+	}
+	require.ErrorIs(t, err, ErrDiskCacheFull)
+	assert.Equal(t, baseline.CurrentDiskUsageBytes+int64(len(payload)), GetDiskCacheStats().CurrentDiskUsageBytes)
+
+	path, err := WriteDiskCacheFileString(DiskCacheTypeFile, string(payload))
+	require.NoError(t, err)
+	cached := types.NewDiskCachedData(path, "text/plain", int64(len(payload)))
+	cached.DiskSize = int64(len(payload))
+	cached.RemoveFile = RemoveDiskCacheFile
+	t.Cleanup(func() { require.NoError(t, cached.Close()) })
+	assert.Equal(t, baseline.CurrentDiskUsageBytes+1<<20, GetDiskCacheStats().CurrentDiskUsageBytes)
+	old := time.Now().Add(-time.Hour)
+	require.NoError(t, os.Chtimes(path, old, old))
+	require.NoError(t, CleanupOldDiskCacheFiles(time.Minute))
+	fileData, err := cached.GetBase64Data()
+	require.NoError(t, err)
+	assert.Equal(t, string(payload), fileData, "a live cached-file lease survives age-based cleanup")
+
+	resume()
+	finished := result()
+	require.NoError(t, finished.err)
+	require.NotNil(t, finished.storage)
+	assert.True(t, finished.storage.IsDisk())
+	assert.Equal(t, int64(len(payload)), finished.storage.Size())
+	require.NoError(t, cached.Close())
+	require.NoError(t, cached.Close())
+	require.NoError(t, finished.storage.Close())
+	require.NoError(t, finished.storage.Close())
+	assert.Equal(t, baseline.CurrentDiskUsageBytes, GetDiskCacheStats().CurrentDiskUsageBytes)
+}
+
+func TestDiskCacheStreamBoundsAndFailureRelease(t *testing.T) {
+	readFailure := errors.New("source read failed")
+	for _, tc := range []struct {
+		name          string
+		reader        io.Reader
+		contentLength int64
+		maxBytes      int64
+		wantErr       error
+	}{
+		{"understated body limit", strings.NewReader("123456789"), 1, 8, ErrRequestBodyTooLarge},
+		{"body limit at disk capacity", bytes.NewReader(bytes.Repeat([]byte("x"), 1<<20+1)), 1, 1 << 20, ErrRequestBodyTooLarge},
+		{"understated disk limit", bytes.NewReader(bytes.Repeat([]byte("x"), 1<<20+1)), 1, 2 << 20, ErrDiskCacheFull},
+		{"unknown length disk limit", bytes.NewReader(bytes.Repeat([]byte("x"), 1<<20+1)), -1, 2 << 20, ErrDiskCacheFull},
+		{"read error after partial write", io.MultiReader(strings.NewReader("partial"), iotest.ErrReader(readFailure)), 1, 32, readFailure},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			baseline := diskCacheTestFixture(t)
+			storage, err := CreateBodyStorageFromReader(tc.reader, tc.contentLength, tc.maxBytes)
+			if storage != nil {
+				t.Cleanup(func() { require.NoError(t, storage.Close()) })
+			}
+			require.ErrorIs(t, err, tc.wantErr)
+			assert.Nil(t, storage)
+			assert.Equal(t, baseline.CurrentDiskUsageBytes, GetDiskCacheStats().CurrentDiskUsageBytes)
+			entries, err := os.ReadDir(GetDiskCacheDir())
+			require.NoError(t, err)
+			assert.Empty(t, entries)
+		})
+	}
+
+	t.Run("failed file write releases its reservation", func(t *testing.T) {
+		baseline := diskCacheTestFixture(t)
+		path, file, err := CreateDiskCacheFile(DiskCacheTypeFile)
+		require.NoError(t, err)
+		t.Cleanup(func() { require.NoError(t, RemoveDiskCacheFile(path)) })
+		// A read-only descriptor can seek but deterministically fails the
+		// actual write, after the shared wrapper has reserved bytes.
+		require.NoError(t, file.file.Close())
+		file.file, err = file.directory.root.Open(file.name)
+		require.NoError(t, err)
+		_, err = file.Write([]byte("not written"))
+		require.Error(t, err)
+		assert.Equal(t, baseline.CurrentDiskUsageBytes, GetDiskCacheStats().CurrentDiskUsageBytes)
+		require.NoError(t, RemoveDiskCacheFile(path))
+		require.NoError(t, RemoveDiskCacheFile(path))
+		assert.Equal(t, baseline.ActiveDiskFiles, GetDiskCacheStats().ActiveDiskFiles)
+	})
+}
+
+func TestDiskCacheUnknownAndUnderstatedLengthsSpillAtThreshold(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		size          int
+		contentLength int64
+		disk          bool
+	}{
+		{"empty", 0, -1, false},
+		{"small unknown", 32, -1, false},
+		{"threshold unknown", 1 << 20, -1, true},
+		{"large understated", 1<<20 + 1, 1, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			diskCacheTestFixture(t)
+			config := GetDiskCacheConfig()
+			config.ThresholdMB = 1
+			config.MaxSizeMB = 2
+			SetDiskCacheConfig(config)
+			payload := bytes.Repeat([]byte("x"), tc.size)
+			storage, err := CreateBodyStorageFromReader(bytes.NewReader(payload), tc.contentLength, 2<<20)
+			require.NoError(t, err)
+			t.Cleanup(func() { require.NoError(t, storage.Close()) })
+			assert.Equal(t, tc.disk, storage.IsDisk())
+			assert.Equal(t, int64(tc.size), storage.Size())
+			actual, err := io.ReadAll(storage)
+			require.NoError(t, err)
+			assert.Equal(t, payload, actual)
+		})
+	}
+}
+
+func TestDiskCacheFailedRemovalRetainsOccupancyUntilSweep(t *testing.T) {
+	baseline := diskCacheTestFixture(t)
+	path, err := WriteDiskCacheFileString(DiskCacheTypeFile, "still occupies disk")
+	require.NoError(t, err)
+	cached := types.NewDiskCachedData(path, "text/plain", 19)
+	calls := 0
+	cached.RemoveFile = func(path string) error {
+		calls++
+		return RemoveDiskCacheFile(path)
+	}
+	t.Cleanup(func() { _ = cached.Close() })
+	diskCacheState.Lock()
+	directory := diskCacheState.directories[filepath.Dir(path)]
+	diskCacheState.Unlock()
+	// Closing the root deterministically fails unlink without depending on
+	// permissions, OS timing or whether the hosted runner is privileged.
+	require.NoError(t, directory.root.Close())
+	reopen := sync.OnceFunc(func() {
+		root, err := openDiskCacheRoot(filepath.Dir(path), false)
+		require.NoError(t, err)
+		diskCacheState.Lock()
+		directory.root = root
+		diskCacheState.Unlock()
+	})
+	t.Cleanup(reopen)
+	require.Error(t, cached.Close())
+	require.NoError(t, cached.Close())
+	assert.Equal(t, 1, calls)
+	assert.Equal(t, baseline.CurrentDiskUsageBytes+19, GetDiskCacheStats().CurrentDiskUsageBytes)
+	reopen()
+	old := time.Now().Add(-time.Hour)
+	require.NoError(t, os.Chtimes(path, old, old))
+	require.NoError(t, CleanupOldDiskCacheFiles(time.Minute))
+	_, err = os.Stat(path)
+	assert.True(t, os.IsNotExist(err))
+	assert.Equal(t, baseline.CurrentDiskUsageBytes, GetDiskCacheStats().CurrentDiskUsageBytes)
+}
+
+func TestDiskCacheCleanupKeepsActiveReplayLease(t *testing.T) {
+	baseline := diskCacheTestFixture(t)
+	payload := []byte("a long-running request still owns these bytes")
+	storage, err := CreateBodyStorage(payload)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, storage.Close()) })
+	disk, ok := storage.(*diskStorage)
+	require.True(t, ok)
+	replay, err := storage.NewReader()
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, replay.Close()) })
+	old := time.Now().Add(-time.Hour)
+	require.NoError(t, os.Chtimes(disk.filePath, old, old))
+	require.NoError(t, CleanupOldDiskCacheFiles(time.Minute))
+	_, err = os.Stat(disk.filePath)
+	require.NoError(t, err, "mtime expiry must not delete a live owner")
+	require.NoError(t, storage.Close())
+	require.NoError(t, storage.Close())
+	require.NoError(t, CleanupOldDiskCacheFiles(time.Minute))
+	assert.Equal(t, baseline.CurrentDiskUsageBytes+int64(len(payload)), GetDiskCacheStats().CurrentDiskUsageBytes)
+	_, err = storage.NewReader()
+	assert.ErrorIs(t, err, ErrStorageClosed)
+	actual, err := io.ReadAll(replay)
+	require.NoError(t, err)
+	assert.Equal(t, payload, actual)
+	require.NoError(t, replay.Close())
+	require.NoError(t, replay.Close())
+	_, err = os.Stat(disk.filePath)
+	assert.True(t, os.IsNotExist(err))
+	assert.Equal(t, baseline.CurrentDiskUsageBytes, GetDiskCacheStats().CurrentDiskUsageBytes)
+}
+
+func TestDiskCacheSurvivingFilesConsumeCapacity(t *testing.T) {
+	baseline := diskCacheTestFixture(t)
+	require.NoError(t, EnsureDiskCacheDir())
+	orphan := filepath.Join(GetDiskCacheDir(), "body-0123abcd-123.tmp")
+	require.NoError(t, os.WriteFile(orphan, bytes.Repeat([]byte("x"), 1<<20), 0600))
+	t.Cleanup(func() { _ = os.Remove(orphan) })
+	attemptedPath, err := WriteDiskCacheFile(DiskCacheTypeFile, []byte("x"))
+	if attemptedPath != "" {
+		t.Cleanup(func() { require.NoError(t, RemoveDiskCacheFile(attemptedPath)) })
+	}
+	require.ErrorIs(t, err, ErrDiskCacheFull, "startup files must count before the first write")
+	assert.Equal(t, baseline.CurrentDiskUsageBytes+1<<20, GetDiskCacheStats().CurrentDiskUsageBytes)
+	SyncDiskCacheStats()
+	ResetDiskCacheUsage()
+	assert.Equal(t, baseline.CurrentDiskUsageBytes+1<<20, GetDiskCacheStats().CurrentDiskUsageBytes)
+	old := time.Now().Add(-time.Hour)
+	require.NoError(t, os.Chtimes(orphan, old, old))
+	require.NoError(t, CleanupOldDiskCacheFiles(time.Minute))
+	_, err = os.Stat(orphan)
+	assert.True(t, os.IsNotExist(err))
+	path, err := WriteDiskCacheFile(DiskCacheTypeFile, []byte("admitted after expiry"))
+	require.NoError(t, err)
+	require.NoError(t, RemoveDiskCacheFile(path))
+}
+
+func TestDiskCacheOrphanCleanupIsPagedAndConfined(t *testing.T) {
+	baseline := diskCacheTestFixture(t)
+	require.NoError(t, EnsureDiskCacheDir())
+	dir := GetDiskCacheDir()
+	old := time.Now().Add(-time.Hour)
+	orphans := make([]string, diskCacheCleanupBatch+3)
+	for i := range orphans {
+		path := filepath.Join(dir, fmt.Sprintf("body-%08x-%d.tmp", i, i+1))
+		require.NoError(t, os.WriteFile(path, []byte("x"), 0600))
+		require.NoError(t, os.Chtimes(path, old, old))
+		orphans[i] = path
+	}
+	fresh := filepath.Join(dir, "file-0123abcd-456.tmp")
+	require.NoError(t, os.WriteFile(fresh, []byte("fresh"), 0600))
+	nested := filepath.Join(dir, "body-abcdef02-790.tmp")
+	require.NoError(t, os.Mkdir(nested, 0700))
+	nestedFile := filepath.Join(nested, "file-0123abcd-123.tmp")
+	require.NoError(t, os.WriteFile(nestedFile, []byte("not a top-level cache file"), 0600))
+	require.NoError(t, os.Chtimes(nestedFile, old, old))
+	unrelated := filepath.Join(dir, "unrelated.tmp")
+	require.NoError(t, os.WriteFile(unrelated, []byte("keep"), 0600))
+	require.NoError(t, os.Chtimes(unrelated, old, old))
+	outside := filepath.Join(t.TempDir(), "outside.txt")
+	require.NoError(t, os.WriteFile(outside, []byte("outside"), 0600))
+	link := filepath.Join(dir, "body-abcdef01-789.tmp")
+	require.NoError(t, os.Symlink(outside, link))
+	t.Cleanup(func() {
+		for _, path := range append(orphans, fresh, unrelated, link) {
+			_ = os.Remove(path)
+		}
+	})
+	SyncDiskCacheStats()
+	assert.Equal(t, baseline.CurrentDiskUsageBytes+int64(len(orphans))+5, GetDiskCacheStats().CurrentDiskUsageBytes)
+	require.NoError(t, CleanupOldDiskCacheFiles(time.Minute))
+	count, _, err := GetDiskCacheInfo()
+	require.NoError(t, err)
+	assert.Greater(t, count, 1, "one pass must not drain a directory larger than one page")
+	assert.Less(t, count, len(orphans)+1)
+	// Complete the remaining page, EOF and one wrap; no timing dependency.
+	for range 3 {
+		require.NoError(t, CleanupOldDiskCacheFiles(time.Minute))
+	}
+	for _, path := range orphans {
+		_, err := os.Stat(path)
+		assert.True(t, os.IsNotExist(err))
+	}
+	for _, path := range []string{fresh, unrelated, outside, link, nestedFile} {
+		_, err := os.Lstat(path)
+		assert.NoError(t, err)
+	}
+	assert.Equal(t, baseline.CurrentDiskUsageBytes+5, GetDiskCacheStats().CurrentDiskUsageBytes)
+}
+
+func TestDiskCacheCleanupOpensDirectoriesWithoutFullScan(t *testing.T) {
+	for _, retired := range []bool{false, true} {
+		t.Run(map[bool]string{false: "unregistered", true: "retired before partial admission"}[retired], func(t *testing.T) {
+			baseline := diskCacheTestFixture(t)
+			require.NoError(t, EnsureDiskCacheDir())
+			if retired {
+				path, err := WriteDiskCacheFile(DiskCacheTypeFile, []byte("previous owner"))
+				require.NoError(t, err)
+				require.NoError(t, RemoveDiskCacheFile(path))
+			}
+			paths := make([]string, diskCacheCleanupBatch+1)
+			t.Cleanup(func() {
+				for _, path := range paths {
+					_ = os.Remove(path)
+				}
+			})
+			for i := range paths {
+				paths[i] = filepath.Join(GetDiskCacheDir(), fmt.Sprintf("body-%08x-%d.tmp", i, i+1))
+				require.NoError(t, os.WriteFile(paths[i], []byte("x"), 0600))
+			}
+
+			// Fresh files remain present, so newly discovered occupancy makes
+			// every visit observable. Registration must not scan the extra file
+			// before the periodic cleanup's one 256-entry page.
+			require.NoError(t, CleanupOldDiskCacheFiles(time.Hour))
+			stats := GetDiskCacheStats()
+			assert.Equal(t, baseline.ActiveDiskFiles+diskCacheCleanupBatch, stats.ActiveDiskFiles)
+			assert.Equal(t, baseline.CurrentDiskUsageBytes+diskCacheCleanupBatch, stats.CurrentDiskUsageBytes)
+			if retired {
+				// Only one page has been visited. Admission must still discover
+				// the final byte before allowing a writer to spend the balance.
+				path, err := WriteDiskCacheFile(DiskCacheTypeFile, bytes.Repeat([]byte("y"), 1<<20-diskCacheCleanupBatch))
+				if path != "" {
+					t.Cleanup(func() { require.NoError(t, RemoveDiskCacheFile(path)) })
+				}
+				require.ErrorIs(t, err, ErrDiskCacheFull)
+			} else {
+				require.NoError(t, CleanupOldDiskCacheFiles(time.Hour))
+			}
+			stats = GetDiskCacheStats()
+			assert.Equal(t, baseline.ActiveDiskFiles+int64(len(paths)), stats.ActiveDiskFiles)
+			assert.Equal(t, baseline.CurrentDiskUsageBytes+int64(len(paths)), stats.CurrentDiskUsageBytes)
+		})
+	}
+	t.Run("active writer after cache path change", func(t *testing.T) {
+		baseline := diskCacheTestFixture(t)
+		activePath, active, err := CreateDiskCacheFile(DiskCacheTypeFile)
+		require.NoError(t, err)
+		t.Cleanup(func() { require.NoError(t, RemoveDiskCacheFile(activePath)) })
+		config := GetDiskCacheConfig()
+		config.Path = filepath.Join(config.Path, "next")
+		SetDiskCacheConfig(config)
+		require.NoError(t, EnsureDiskCacheDir())
+		paths := make([]string, diskCacheCleanupBatch+1)
+		t.Cleanup(func() {
+			for _, path := range paths {
+				_ = os.Remove(path)
+			}
+		})
+		for i := range paths {
+			paths[i] = filepath.Join(GetDiskCacheDir(), fmt.Sprintf("body-%08x-%d.tmp", i, i+1))
+			require.NoError(t, os.WriteFile(paths[i], []byte("x"), 0600))
+		}
+		// Two passes rotate over both directories exactly once. The current
+		// directory remains partially visited while the old writer is live.
+		for range 2 {
+			require.NoError(t, CleanupOldDiskCacheFiles(time.Hour))
+		}
+		assert.Equal(t, baseline.CurrentDiskUsageBytes+diskCacheCleanupBatch, GetDiskCacheStats().CurrentDiskUsageBytes)
+		n, err := active.Write(bytes.Repeat([]byte("y"), 1<<20-diskCacheCleanupBatch))
+		require.ErrorIs(t, err, ErrDiskCacheFull)
+		assert.Zero(t, n)
+		assert.Equal(t, baseline.CurrentDiskUsageBytes+int64(len(paths)), GetDiskCacheStats().CurrentDiskUsageBytes)
+		require.NoError(t, RemoveDiskCacheFile(activePath))
+	})
+}
+
+func TestDiskCacheRejectsLinkedCacheDirectory(t *testing.T) {
+	diskCacheTestFixture(t)
+	outside := t.TempDir()
+	path := filepath.Join(outside, "body-0123abcd-123.tmp")
+	require.NoError(t, os.WriteFile(path, []byte("outside"), 0600))
+	old := time.Now().Add(-time.Hour)
+	require.NoError(t, os.Chtimes(path, old, old))
+	require.NoError(t, os.Symlink(outside, GetDiskCacheDir()))
+	require.Error(t, CleanupOldDiskCacheFiles(time.Minute))
+	_, err := WriteDiskCacheFile(DiskCacheTypeBody, []byte("not written"))
+	require.Error(t, err)
+	contents, err := os.ReadFile(path)
+	require.NoError(t, err)
+	assert.Equal(t, "outside", string(contents))
+}
 
 func TestReplayableBodiesOverOneStorageKeepOwnCursors(t *testing.T) {
 	previous := GetDiskCacheConfig()
@@ -197,7 +635,7 @@ func TestReusableJSONBodyRequiresOneCompleteValue(t *testing.T) {
 
 func BenchmarkUnmarshalBodyReusableImageRequest(b *testing.B) {
 	previous := GetDiskCacheConfig()
-	SetDiskCacheConfig(DiskCacheConfig{Path: b.TempDir()})
+	SetDiskCacheConfig(DiskCacheConfig{MaxSizeMB: 16, Path: b.TempDir()})
 	b.Cleanup(func() { SetDiskCacheConfig(previous) })
 	payload := []byte(`{"model":"image-model","messages":[{"role":"user","content":[{"type":"image_url","image_url":{"url":"data:image/png;base64,` + strings.Repeat("A", 1<<20) + `"}}]}]}`)
 	for _, mode := range []string{"memory_copy", "memory_no_copy", "file_read_all", "file_stream"} {
@@ -241,7 +679,7 @@ func BenchmarkUnmarshalBodyReusableImageRequest(b *testing.B) {
 func BenchmarkMultipartBodyStorage(b *testing.B) {
 	previous := GetDiskCacheConfig()
 	previousLimit := constant.MaxFileDownloadMB
-	SetDiskCacheConfig(DiskCacheConfig{Path: b.TempDir()})
+	SetDiskCacheConfig(DiskCacheConfig{MaxSizeMB: 16, Path: b.TempDir()})
 	constant.MaxFileDownloadMB = 1
 	b.Cleanup(func() { SetDiskCacheConfig(previous); constant.MaxFileDownloadMB = previousLimit })
 	var payload bytes.Buffer

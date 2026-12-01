@@ -946,7 +946,9 @@ func TestPluginConverterLeavesErrorsToTheHost(t *testing.T) {
 	outcome := harness.post(t, "/v1/chat/completions", relayTestBody)
 
 	assert.Equal(t, http.StatusBadRequest, outcome.status, outcome.body)
-	assert.Contains(t, outcome.body, "bad prompt")
+	assert.Equal(t, "upstream_rejected", gjson.Get(outcome.body, "error.code").String())
+	assert.Contains(t, outcome.body, "The upstream provider rejected the request.")
+	assert.NotContains(t, outcome.body, "bad prompt")
 	assert.Zero(t, outcome.quota)
 }
 
@@ -1036,7 +1038,9 @@ export function convertStreamEvent() { throw new Error("a native response skips 
 	}
 	outcome := harness.post(t, "/v1/chat/completions", relayTestBody)
 	assert.Equal(t, http.StatusTooManyRequests, outcome.status, outcome.body)
-	assert.Contains(t, outcome.body, "vendor said slow down")
+	assert.Equal(t, "upstream_rate_limit", gjson.Get(outcome.body, "error.code").String())
+	assert.Contains(t, outcome.body, "The upstream provider is rate limiting requests.")
+	assert.NotContains(t, outcome.body, "vendor said slow down")
 	assert.Zero(t, outcome.quota)
 }
 
@@ -1128,11 +1132,11 @@ func respondWith(status int, contentType, body string) func(w http.ResponseWrite
 
 func TestPluginConverterMapsVendorErrors(t *testing.T) {
 	const rateLimited = `{"code":1302,"msg":"too many requests"}`
-	protocols := map[string]struct{ path, body, format string }{
-		"chat":      {path: "/v1/chat/completions", body: relayTestBody, format: `"code":"1302"`},
-		"responses": {path: "/v1/responses", body: `{"model":"` + relayTestModel + `","input":"hello there"}`, format: `"code":"1302"`},
-		"messages":  {path: "/v1/messages", body: `{"model":"` + relayTestModel + `","max_tokens":32,"messages":[{"role":"user","content":"hello there"}]}`, format: `"type":"error"`},
-		"gemini":    {path: "/v1beta/models/" + relayTestModel + ":generateContent", body: `{"contents":[{"role":"user","parts":[{"text":"hello there"}]}]}`, format: `"code":"1302"`},
+	protocols := map[string]struct{ path, body, errorType, errorCode string }{
+		"chat":      {path: "/v1/chat/completions", body: relayTestBody, errorType: "upstream_error", errorCode: "upstream_rate_limit"},
+		"responses": {path: "/v1/responses", body: `{"model":"` + relayTestModel + `","input":"hello there"}`, errorType: "upstream_error", errorCode: "upstream_rate_limit"},
+		"messages":  {path: "/v1/messages", body: `{"model":"` + relayTestModel + `","max_tokens":32,"messages":[{"role":"user","content":"hello there"}]}`, errorType: "upstream_rate_limit"},
+		"gemini":    {path: "/v1beta/models/" + relayTestModel + ":generateContent", body: `{"contents":[{"role":"user","parts":[{"text":"hello there"}]}]}`, errorType: "upstream_error", errorCode: "upstream_rate_limit"},
 	}
 	for name, protocol := range protocols {
 		t.Run("200 with an error code on "+name, func(t *testing.T) {
@@ -1144,8 +1148,14 @@ func TestPluginConverterMapsVendorErrors(t *testing.T) {
 			outcome := harness.post(t, protocol.path, protocol.body)
 
 			assert.Equal(t, http.StatusTooManyRequests, outcome.status, outcome.body)
-			assert.Contains(t, outcome.body, "too many requests")
-			assert.Contains(t, outcome.body, protocol.format, "the error comes in the client's protocol")
+			assert.Equal(t, protocol.errorType, gjson.Get(outcome.body, "error.type").String(), "the error comes in the client's protocol")
+			assert.Equal(t, protocol.errorCode, gjson.Get(outcome.body, "error.code").String())
+			if name == "messages" {
+				assert.Equal(t, "error", gjson.Get(outcome.body, "type").String())
+			}
+			assert.Contains(t, outcome.body, "The upstream provider is rate limiting requests.")
+			assert.NotContains(t, outcome.body, "too many requests")
+			assert.NotContains(t, outcome.body, `"1302"`)
 			assert.Len(t, harness.upstream.captured(), 1)
 			assert.Zero(t, outcome.quota, "an error reply is refunded")
 		})
@@ -1159,8 +1169,10 @@ func TestPluginConverterMapsVendorErrors(t *testing.T) {
 		outcome := harness.post(t, "/v1/chat/completions", relayTestBody)
 
 		assert.Equal(t, http.StatusBadRequest, outcome.status, outcome.body)
-		assert.Contains(t, outcome.body, "prompt too long")
-		assert.Contains(t, outcome.body, `"code":"1214"`)
+		assert.Equal(t, "upstream_rejected", gjson.Get(outcome.body, "error.code").String())
+		assert.Contains(t, outcome.body, "The upstream provider rejected the request.")
+		assert.NotContains(t, outcome.body, "prompt too long")
+		assert.NotContains(t, outcome.body, `"1214"`)
 		assert.Zero(t, outcome.quota)
 	})
 	for name, tc := range map[string]struct {
@@ -1211,7 +1223,9 @@ func TestPluginStreamErrors(t *testing.T) {
 
 		assert.Equal(t, http.StatusTooManyRequests, outcome.status, outcome.body)
 		assert.False(t, strings.HasPrefix(outcome.header.Get("Content-Type"), "text/event-stream"))
-		assert.Contains(t, outcome.body, "busy")
+		assert.Equal(t, "upstream_rate_limit", gjson.Get(outcome.body, "error.code").String())
+		assert.Contains(t, outcome.body, "The upstream provider is rate limiting requests.")
+		assert.NotContains(t, outcome.body, "busy")
 		assert.Zero(t, outcome.quota)
 	})
 

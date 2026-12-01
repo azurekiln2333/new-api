@@ -96,7 +96,7 @@ Mobile log entries prioritize the model name, streaming status and actual availa
 
 Complete all feature/fix work and hosted verification before migration. Then audit all local/remote branches and source/Trellis progress, exclude secrets/build/native/intermediate artifacts, commit genuine project progress to GitHub, integrate reviewed work into main and obtain a clean source checkout. Audit cloud CI/CD and client/full-installer workflows; all future builds/tests remain GitHub-only.
 
-The source is `D:\My2KProjects\new-api`; the verified target is `E:\MyNewProjects\WebProjects\new-api` (Herdr workspace w6E, Codex p1 and four Pi p2–p5). Pull completed GitHub main to the target, configure GitHub as its only remote if setup is needed, compare both source trees and complete Trellis state, and hand off through Herdr. Persist the no-local-build/test/generated-artifact rule. Inventory and safely remove only verified build artifacts, and report the original-directory cleanup process. Target Pi may assist against explicitly named old-source paths now; target files/Git and migration stay untouched until the prerequisite work is complete.
+The source is `D:\My2KProjects\new-api`; the verified target is `E:\MyNewProjects\My2KProjects\new-api` (Herdr workspace w6E, Codex p1 and four Pi p2–p5). Pull completed GitHub main to the target, configure GitHub as its only remote if setup is needed, compare both source trees and complete Trellis state, and hand off through Herdr. Persist the no-local-build/test/generated-artifact rule. Inventory and safely remove only verified build artifacts, and report the original-directory cleanup process. Target Pi may assist against explicitly named old-source paths now; target files/Git and migration stay untouched until the prerequisite work is complete.
 
 ## R33 — Common-log search and scope consistency
 
@@ -164,3 +164,14 @@ Provide the existing Remove mapped targets action in the Key model editor: it
 removes upstream target IDs from that Key's draft list and uses the normal Save.
 Retain target IDs that are also effective request aliases. Preserve unsaved model
 choices when a mapping save returns, and never apply a late result to another Key.
+
+## 2026-12-01 R32 target correction and handoff authorization
+
+User specified the final checkout path as
+E:\MyNewProjects\My2KProjects\new-api. This supersedes the earlier WebProjects
+path in R32. Finish the current plans, publish reviewed changes and Trellis
+progress through GitHub, then pull the verified revision into that target and
+hand off through Herdr to its main agent. Preserve existing source worktrees and
+unrelated changes. No early filesystem move or production statistics migration,
+activation, TTL change or log deletion is implied. Root owns final revision
+verification and records any remaining operational evidence honestly.

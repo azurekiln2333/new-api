@@ -1,7 +1,10 @@
 package controller
 
 import (
+	"bytes"
+	"io"
 	"net/http"
+	"net/url"
 	"strconv"
 
 	"github.com/QuantumNous/new-api/common"
@@ -27,6 +30,66 @@ func CreateLogCleanupSystemTask(c *gin.Context) {
 		return
 	}
 
+	c.JSON(http.StatusOK, gin.H{
+		"success": true,
+		"message": "",
+		"data":    task.ToResponse(),
+	})
+}
+
+func CreateUsageStatisticsVerificationSystemTask(c *gin.Context) {
+	query, err := url.ParseQuery(c.Request.URL.RawQuery)
+	if err != nil {
+		common.ApiErrorStatus(c, http.StatusBadRequest, common.NewMessage("Invalid parameters"))
+		return
+	}
+	var target *int64
+	if values, present := query["target_timestamp"]; present {
+		if len(values) != 1 {
+			common.ApiErrorStatus(c, http.StatusBadRequest, common.NewMessage("Invalid parameters"))
+			return
+		}
+		value, err := strconv.ParseInt(values[0], 10, 64)
+		if err != nil || value <= 0 {
+			common.ApiErrorStatus(c, http.StatusBadRequest, common.NewMessage("Invalid parameters"))
+			return
+		}
+		target = &value
+	}
+	if c.Request.Body != nil {
+		body, err := io.ReadAll(http.MaxBytesReader(c.Writer, c.Request.Body, 1024))
+		if err != nil {
+			common.ApiErrorStatus(c, http.StatusBadRequest, common.NewMessage("Invalid parameters"))
+			return
+		}
+		if len(bytes.TrimSpace(body)) > 0 {
+			var fields map[string]common.RawMessage
+			if common.Unmarshal(body, &fields) != nil || fields == nil || len(fields) > 1 {
+				common.ApiErrorStatus(c, http.StatusBadRequest, common.NewMessage("Invalid parameters"))
+				return
+			}
+			if raw, present := fields["target_timestamp"]; present {
+				var value int64
+				if target != nil || bytes.Equal(bytes.TrimSpace(raw), []byte("null")) || common.Unmarshal(raw, &value) != nil || value <= 0 {
+					common.ApiErrorStatus(c, http.StatusBadRequest, common.NewMessage("Invalid parameters"))
+					return
+				}
+				target = &value
+			} else if len(fields) != 0 {
+				common.ApiErrorStatus(c, http.StatusBadRequest, common.NewMessage("Invalid parameters"))
+				return
+			}
+		}
+	}
+	if c.Request.Context().Err() != nil {
+		common.ApiErrorStatus(c, http.StatusRequestTimeout, common.NewMessage("Request cancelled"))
+		return
+	}
+	task, err := service.StartUsageStatisticsVerificationTask(target)
+	if err != nil {
+		common.ApiErrorT(c, "Failed to create system task")
+		return
+	}
 	c.JSON(http.StatusOK, gin.H{
 		"success": true,
 		"message": "",

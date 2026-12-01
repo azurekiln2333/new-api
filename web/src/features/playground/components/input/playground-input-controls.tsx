@@ -20,7 +20,10 @@ import { SendIcon, SquareIcon } from 'lucide-react'
 import type { ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 
-import { PromptInputButton } from '@/components/ai-elements/prompt-input'
+import {
+  PromptInputButton,
+  usePromptInputAttachments,
+} from '@/components/ai-elements/prompt-input'
 import {
   ModelGroupSelector,
   type ModelGroupSelectorProps,
@@ -69,9 +72,11 @@ export function PlaygroundInputControls({
   tools,
 }: PlaygroundInputControlsProps) {
   const { t } = useTranslation()
+  const attachments = usePromptInputAttachments()
+  const inputDisabled = disabled || attachments.disabled
   const { canSubmit, isSelectorDisabled, shouldShowStop } =
     getInputControlState({
-      disabled,
+      disabled: inputDisabled,
       groups,
       hasStopHandler: Boolean(onStop),
       isGenerating,
@@ -110,7 +115,13 @@ export function PlaygroundInputControls({
     ) : (
       <PromptInputButton
         className='bg-primary text-primary-foreground hover:bg-primary/90 disabled:bg-muted disabled:text-muted-foreground h-8 px-3 font-medium shadow-sm'
-        disabled={!canSubmit || !canSend}
+        disabled={
+          (!canSubmit &&
+            (inputDisabled ||
+              models.length === 0 ||
+              attachments.files.length === 0)) ||
+          !canSend
+        }
         type='submit'
         variant='default'
       >

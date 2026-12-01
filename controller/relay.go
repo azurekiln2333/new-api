@@ -74,7 +74,6 @@ func geminiRelayHandler(c *gin.Context, info *relaycommon.RelayInfo) *types.NewA
 
 func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 
-	requestId := c.GetString(common.RequestIdKey)
 	//group := common.GetContextKeyString(c, constant.ContextKeyUsingGroup)
 	//originalModel := common.GetContextKeyString(c, constant.ContextKeyOriginalModel)
 
@@ -111,12 +110,9 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 			if !types.IsRecordErrorLog(newAPIError) {
 				c.Set("request_error_log_excluded", true)
 			}
-			if service.IsUpstreamFirstByteTimeout(newAPIError) || newAPIError.GetErrorCode() == types.ErrorCodeUpstreamFirstByteTimeout {
-				newAPIError.SetMessage(i18n.T(c, i18n.MsgRelayUpstreamFirstByteTimeout))
-			}
 			service.RecordRequestPolicyTermination(c, newAPIError)
 			logger.LogError(c, common.LogText("relay error: %s", common.LocalLogPreview(newAPIError.Error())))
-			newAPIError.SetMessage(common.MessageWithRequestId(newAPIError.Error(), requestId))
+			clientError := service.PrepareSafeClientError(c, newAPIError)
 			upstreamURLs := common.UpstreamAddresses(c)
 			streamStarted := c.Writer.Written()
 			if streamEnvelope != nil {
@@ -133,18 +129,18 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 			switch relayFormat {
 			case types.RelayFormatOpenAIRealtime:
 				if ws != nil {
-					helper.WssError(c, ws, newAPIError.ToOpenAIError(upstreamURLs...))
+					helper.WssError(c, ws, clientError.ToOpenAIError(upstreamURLs...))
 				} else {
-					c.JSON(newAPIError.StatusCode, gin.H{"error": newAPIError.ToOpenAIError(upstreamURLs...)})
+					c.JSON(newAPIError.StatusCode, gin.H{"error": clientError.ToOpenAIError(upstreamURLs...)})
 				}
 			case types.RelayFormatClaude:
 				c.JSON(newAPIError.StatusCode, gin.H{
 					"type":  "error",
-					"error": newAPIError.ToClaudeError(upstreamURLs...),
+					"error": clientError.ToClaudeError(upstreamURLs...),
 				})
 			default:
 				c.JSON(newAPIError.StatusCode, gin.H{
-					"error": newAPIError.ToOpenAIError(upstreamURLs...),
+					"error": clientError.ToOpenAIError(upstreamURLs...),
 				})
 			}
 		}
@@ -391,14 +387,15 @@ func writeRelayStreamError(c *gin.Context, format types.RelayFormat, apiError *t
 		common.SetContextKey(c, constant.ContextKeyResponseStreamStatus, status)
 	}
 	status.MarkFailed(string(apiError.GetErrorCode()), string(apiError.GetErrorType()), apiError.StatusCode)
+	clientError := service.PrepareSafeClientError(c, apiError)
 	upstreamURLs := common.UpstreamAddresses(c)
 	if format == types.RelayFormatClaude {
-		_ = helper.ClaudeData(c, dto.ClaudeResponse{Type: "error", Error: apiError.ToClaudeError(upstreamURLs...)})
+		_ = helper.ClaudeData(c, dto.ClaudeResponse{Type: "error", Error: clientError.ToClaudeError(upstreamURLs...)})
 		return
 	}
 	if format == types.RelayFormatOpenAIResponses {
 		payload := gin.H{"type": "response.failed", "response": gin.H{
-			"status": "failed", "error": apiError.ToOpenAIError(upstreamURLs...),
+			"status": "failed", "error": clientError.ToOpenAIError(upstreamURLs...),
 		}}
 		body, err := common.Marshal(payload)
 		if err == nil {
@@ -407,7 +404,7 @@ func writeRelayStreamError(c *gin.Context, format types.RelayFormat, apiError *t
 		}
 		return
 	}
-	_ = helper.ObjectData(c, gin.H{"error": apiError.ToOpenAIError(upstreamURLs...)})
+	_ = helper.ObjectData(c, gin.H{"error": clientError.ToOpenAIError(upstreamURLs...)})
 	helper.Done(c)
 }
 

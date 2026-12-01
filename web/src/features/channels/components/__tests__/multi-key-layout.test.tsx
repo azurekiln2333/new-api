@@ -23,7 +23,13 @@ import {
   createRouter,
   RouterContextProvider,
 } from '@tanstack/react-router'
-import { cleanup, render, screen } from '@testing-library/react'
+import {
+  cleanup,
+  render,
+  screen,
+  waitFor,
+  within,
+} from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { createInstance } from 'i18next'
 import { useEffect, useState } from 'react'
@@ -75,10 +81,12 @@ const channel: Channel = {
   settings: '{}',
 }
 
-const manyKeys: KeyStatus[] = Array.from({ length: 10 }, (_, index) => ({
-  index,
-  status: 1,
-}))
+const manyKeys: KeyStatus[] = Array.from({ length: 10 }, (_, index) => {
+  let status = 1
+  if (index === 1) status = 2
+  if (index === 2) status = 3
+  return { index, status }
+})
 
 function DialogHarness() {
   const [router] = useState(() =>
@@ -127,9 +135,9 @@ beforeEach(() => {
             page: 1,
             page_size: 10,
             total_pages: 4,
-            enabled_count: 40,
-            manual_disabled_count: 0,
-            auto_disabled_count: 0,
+            enabled_count: 38,
+            manual_disabled_count: 1,
+            auto_disabled_count: 1,
           },
         },
       }
@@ -171,9 +179,14 @@ test('the key list is the only scroll region and is keyboard focusable', async (
 
 test('statistics, toolbar and pagination stay outside the scrolling key list', async () => {
   const keyList = await findKeyList()
+  const dialog = within(screen.getByRole('dialog'))
 
-  expect(keyList).not.toContainElement(screen.getByText('Manual Disabled'))
-  expect(keyList).not.toContainElement(screen.getByText('Auto Disabled'))
+  expect(keyList).not.toContainElement(
+    dialog.getByText('Manual Disabled', { selector: 'div' })
+  )
+  expect(keyList).not.toContainElement(
+    dialog.getByText('Auto Disabled', { selector: 'div' })
+  )
   expect(keyList).not.toContainElement(
     screen.getByRole('button', { name: 'Refresh' })
   )
@@ -191,22 +204,64 @@ test('column headers stick to the top of the key list', async () => {
 
 test('per-key actions stay pinned to the right edge without wrapping', async () => {
   await findKeyList()
-  const [firstSetModels] = screen.getAllByRole('button', { name: 'Set Models' })
+  const [firstMenu] = screen.getAllByRole('button', { name: 'Open menu' })
 
   expect(screen.getByRole('columnheader', { name: 'Actions' })).toHaveClass(
     'sticky',
     'top-0',
     'right-0'
   )
-  expect(firstSetModels.closest('td')).toHaveClass('sticky', 'right-0')
-  expect(firstSetModels.parentElement).toHaveClass('flex-nowrap')
+  expect(firstMenu.closest('td')).toHaveClass('sticky', 'right-0')
+  expect(firstMenu.parentElement).toHaveClass('flex-nowrap')
+})
+
+test('disabled Key rows and sticky actions stay gray on hover and menu expansion without graying enabled rows', async () => {
+  const keyList = await findKeyList()
+  const user = userEvent.setup()
+  const enabledHoverBackground =
+    'group-hover:[background-color:color-mix(in_oklch,var(--muted)_50%,var(--popover))]'
+  const sharedRowBackground =
+    '[background-color:color-mix(in_oklch,var(--muted)_50%,var(--background))]'
+  const enabledRow = within(keyList).getByRole('row', { name: /^1\./ })
+  expect(enabledRow).not.toHaveClass('bg-muted')
+  expect(
+    within(enabledRow).getByRole('button', { name: 'Open menu' }).closest('td')
+  ).toHaveClass('bg-popover', enabledHoverBackground)
+  for (const { name, status } of [
+    { name: /^2\./, status: 'Manual Disabled' },
+    { name: /^3\./, status: 'Auto Disabled' },
+  ]) {
+    const row = within(keyList).getByRole('row', { name })
+    const menuTrigger = within(row).getByRole('button', { name: 'Open menu' })
+    const actionsCell = menuTrigger.closest('td')
+    await user.hover(row)
+    expect(row).toHaveClass('bg-muted', 'hover:[background-color:var(--muted)]')
+    expect(row).not.toHaveClass(`hover:${sharedRowBackground}`)
+    expect(within(row).getByRole('button', { name: 'Enable' })).toBeEnabled()
+    await user.click(menuTrigger)
+    const menu = await screen.findByRole('menu')
+    expect(menu).toBeVisible()
+    expect(menuTrigger).toHaveAttribute('aria-expanded', 'true')
+    expect(within(row).getByText(status)).toBeVisible()
+    expect(row).toHaveClass(
+      'bg-muted',
+      'has-aria-expanded:[background-color:var(--muted)]'
+    )
+    expect(row).not.toHaveClass(`has-aria-expanded:${sharedRowBackground}`)
+    expect(actionsCell).toHaveClass('sticky', 'right-0', 'bg-muted')
+    expect(actionsCell).not.toHaveClass(enabledHoverBackground)
+    await user.keyboard('{Escape}')
+    await waitFor(() => expect(menu).not.toBeInTheDocument())
+    expect(menuTrigger).toHaveAttribute('aria-expanded', 'false')
+  }
 })
 
 test('opening the models editor keeps it outside the scrolling key list', async () => {
   const keyList = await findKeyList()
   const user = userEvent.setup()
 
-  await user.click(screen.getAllByRole('button', { name: 'Set Models' })[0])
+  await user.click(screen.getAllByRole('button', { name: 'Open menu' })[0])
+  await user.click(await screen.findByRole('menuitem', { name: 'Set Models' }))
 
   const modelsSelect = screen.getByRole('combobox', { name: 'All models' })
   expect(keyList).not.toContainElement(modelsSelect)

@@ -110,7 +110,9 @@ func GeminiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, r
 		return true
 	}
 	failResponsesStream := func(err error) bool {
-		failureResults, handled := state.FailResponsesStream("server_error", err.Error(), "")
+		apiErr := types.NewError(err, types.ErrorCodeBadResponse)
+		clientError := service.PrepareSafeClientError(c, apiErr).ToOpenAIError()
+		failureResults, handled := state.FailResponsesStream(clientError.Type, clientError.Message, fmt.Sprint(clientError.Code))
 		if !handled {
 			return false
 		}

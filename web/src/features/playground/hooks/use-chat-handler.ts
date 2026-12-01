@@ -79,6 +79,7 @@ export function useChatHandler({
   const [isRequesting, setIsRequesting] = useState(false)
   const abortControllerRef = useRef<AbortController | null>(null)
   const requestGenerationRef = useRef(0)
+  const streamResultRef = useRef<((accepted: boolean) => void) | null>(null)
   const pendingStreamChunksRef = useRef<PendingStreamChunks>({
     generation: 0,
     content: '',
@@ -184,6 +185,8 @@ export function useChatHandler({
       }
       abortControllerRef.current?.abort()
       abortControllerRef.current = null
+      streamResultRef.current?.(false)
+      streamResultRef.current = null
     },
     []
   )
@@ -239,6 +242,8 @@ export function useChatHandler({
       if (generation !== requestGenerationRef.current) return
       flushStreamUpdates(generation)
       setIsRequesting(false)
+      streamResultRef.current?.(true)
+      streamResultRef.current = null
       onMessageUpdate((prev) => {
         if (generation !== requestGenerationRef.current) return prev
         return updateLastAssistantMessage(prev, (message) =>
@@ -257,6 +262,8 @@ export function useChatHandler({
       if (generation !== requestGenerationRef.current) return
       flushStreamUpdates(generation)
       setIsRequesting(false)
+      streamResultRef.current?.(false)
+      streamResultRef.current = null
       const displayError = getDisplayError(error)
       handleServerError(new Error(displayError))
       const errorTitle = t(ERROR_MESSAGES.API_REQUEST_ERROR)
@@ -275,25 +282,31 @@ export function useChatHandler({
 
   // Send streaming chat request
   const sendStreamingChat = useCallback(
-    (messages: Message[]) => {
-      const generation = requestGenerationRef.current + 1
-      requestGenerationRef.current = generation
-      abortControllerRef.current?.abort()
-      abortControllerRef.current = null
-      discardPendingStreamUpdates(generation)
-      setIsRequesting(true)
+    (messages: Message[]): Promise<boolean> => {
       const payload = buildChatCompletionPayload(
         messages,
         config,
         parameterEnabled
       )
-      void sendStreamRequest(
-        payload,
-        (type, chunk) => handleStreamUpdate(generation, type, chunk),
-        () => handleStreamComplete(generation),
-        (error, errorCode) => handleStreamError(generation, error, errorCode),
-        (sources) => handleStreamSources(generation, sources)
-      )
+      const generation = requestGenerationRef.current + 1
+      requestGenerationRef.current = generation
+      streamResultRef.current?.(false)
+      abortControllerRef.current?.abort()
+      abortControllerRef.current = null
+      discardPendingStreamUpdates(generation)
+      setIsRequesting(true)
+      return new Promise<boolean>((resolve) => {
+        streamResultRef.current = resolve
+        void sendStreamRequest(
+          payload,
+          (type, chunk) => handleStreamUpdate(generation, type, chunk),
+          () => handleStreamComplete(generation),
+          (error, errorCode) => handleStreamError(generation, error, errorCode),
+          (sources) => handleStreamSources(generation, sources)
+        )?.catch(() =>
+          handleStreamError(generation, ERROR_MESSAGES.STREAM_START_ERROR)
+        )
+      })
     },
     [
       config,
@@ -309,7 +322,7 @@ export function useChatHandler({
 
   // Send non-streaming chat request
   const sendNonStreamingChat = useCallback(
-    async (messages: Message[]) => {
+    async (messages: Message[]): Promise<boolean> => {
       const payload = buildChatCompletionPayload(
         messages,
         config,
@@ -334,12 +347,12 @@ export function useChatHandler({
           abortController.signal.aborted ||
           requestGenerationRef.current !== generation
         ) {
-          return
+          return false
         }
 
         if (!hasChatCompletionChoice(response)) {
           handleStreamError(generation, ERROR_MESSAGES.API_REQUEST_ERROR)
-          return
+          return false
         }
 
         onMessageUpdate((prev) => {
@@ -353,16 +366,18 @@ export function useChatHandler({
             return updatedMessage ?? message
           })
         })
+        return true
       } catch (error: unknown) {
         if (
           abortController.signal.aborted ||
           requestGenerationRef.current !== generation
         ) {
-          return
+          return false
         }
 
         const { errorCode, errorMessage } = parseRequestErrorDetails(error)
         handleStreamError(generation, errorMessage, errorCode)
+        return false
       } finally {
         if (requestGenerationRef.current === generation) {
           abortControllerRef.current = null
@@ -382,14 +397,20 @@ export function useChatHandler({
 
   // Send chat request (stream or non-stream based on config)
   const sendChat = useCallback(
-    (messages: Message[]) => {
-      if (config.stream) {
-        sendStreamingChat(messages)
-      } else {
-        sendNonStreamingChat(messages)
+    async (messages: Message[]): Promise<boolean> => {
+      try {
+        if (config.stream) return await sendStreamingChat(messages)
+        return await sendNonStreamingChat(messages)
+      } catch (error) {
+        handleServerError(
+          new Error(
+            t(error instanceof Error ? error.message : 'Operation failed')
+          )
+        )
+        return false
       }
     },
-    [config.stream, sendStreamingChat, sendNonStreamingChat]
+    [config.stream, sendStreamingChat, sendNonStreamingChat, t]
   )
 
   // Stop generation
@@ -402,6 +423,8 @@ export function useChatHandler({
     stopStream()
     abortControllerRef.current?.abort()
     abortControllerRef.current = null
+    streamResultRef.current?.(false)
+    streamResultRef.current = null
     setIsRequesting(false)
     onMessageUpdate((prev) => {
       if (requestGenerationRef.current !== idleGeneration) return prev

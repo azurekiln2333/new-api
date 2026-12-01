@@ -91,6 +91,29 @@ jobs:
           provenance: mode=max
           sbom: true
 
+      - name: Verify packaged operator command
+        env:
+          IMAGE_ARCH: ${{ matrix.arch }}
+        shell: bash
+        run: |
+          docker run --rm --pull=always --platform "linux/$IMAGE_ARCH" --network none --read-only \
+            --entrypoint /bin/sh "$IMAGE:sha-$GITHUB_SHA-$IMAGE_ARCH" -ec '
+              test -x /new-api
+              test -x /usage-statistics
+              # Flag help exits before environment or database initialization.
+              if HELP_OUTPUT=$(/usage-statistics activate -h 2>&1); then
+                echo "Expected usage-statistics flag help to exit 1" >&2
+                exit 1
+              else
+                HELP_STATUS=$?
+              fi
+              test "$HELP_STATUS" -eq 1
+              printf "%s\n" "$HELP_OUTPUT"
+              printf "%s\n" "$HELP_OUTPUT" | grep -Fq -- "Usage of activate:"
+              printf "%s\n" "$HELP_OUTPUT" | grep -Fq -- "-namespace string"
+              printf "%s\n" "$HELP_OUTPUT" | grep -Fq -- "flag: help requested"
+            '
+
   publish:
     name: Publish multi-platform image
     needs: [prepare, build]
@@ -144,7 +167,7 @@ jobs:
             exit 0
           fi
           NOTES="$RUNNER_TEMP/fork-release-notes.md"
-          printf 'Automated custom build of new-api.\n\nCommit: `%s`\n\nDocker image (Linux AMD64 / ARM64):\n```text\n%s:%s\n```\n\nLinux, macOS, and Windows binaries and SHA-256 checksums are attached.\n' \
+          printf 'Automated custom build of new-api.\n\nCommit: `%s`\n\nDocker image (Linux AMD64 / ARM64):\n```text\n%s:%s\n```\n\nLinux, macOS, and Windows server and usage-statistics operator binaries and SHA-256 checksums are attached.\n' \
             "$GITHUB_SHA" "$IMAGE" "$CUSTOM_VERSION" > "$NOTES"
           gh release create "$CUSTOM_VERSION" --repo "$GITHUB_REPOSITORY" \
             --target "$GITHUB_SHA" --draft --title "new-api $CUSTOM_VERSION" --notes-file "$NOTES"
@@ -176,6 +199,8 @@ jobs:
           ASSETS=$(gh release view "$CUSTOM_VERSION" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name')
           for ASSET in "new-api-$CUSTOM_VERSION" "new-api-arm64-$CUSTOM_VERSION" \
             "new-api-macos-$CUSTOM_VERSION" "new-api-$CUSTOM_VERSION.exe" \
+            "usage-statistics-$CUSTOM_VERSION" "usage-statistics-arm64-$CUSTOM_VERSION" \
+            "usage-statistics-macos-$CUSTOM_VERSION" "usage-statistics-$CUSTOM_VERSION.exe" \
             checksums-linux.txt checksums-macos.txt checksums-windows.txt; do
             if ! grep -Fxq "$ASSET" <<< "$ASSETS"; then
               echo "::error::Missing release asset: $ASSET"

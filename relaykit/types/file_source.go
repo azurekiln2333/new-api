@@ -157,6 +157,9 @@ type CachedFileData struct {
 	statDecremented bool       // 是否已扣减统计
 
 	OnClose func(size int64)
+	// RemoveFile lets the host own disk reservations and failed-unlink
+	// accounting without introducing a relaykit dependency on host packages.
+	RemoveFile func(path string) error
 }
 
 func NewMemoryCachedData(base64Data string, mimeType string, size int64) *CachedFileData {
@@ -221,7 +224,11 @@ func (c *CachedFileData) Close() error {
 
 	c.diskClosed = true
 	if c.diskPath != "" {
-		err := os.Remove(c.diskPath)
+		remove := c.RemoveFile
+		if remove == nil {
+			remove = os.Remove
+		}
+		err := remove(c.diskPath)
 		if err == nil && !c.statDecremented && c.OnClose != nil {
 			c.OnClose(c.DiskSize)
 			c.statDecremented = true

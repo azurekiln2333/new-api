@@ -133,6 +133,12 @@ func AccessTokenCatalog(userID, role int) []AccessTokenCatalogGroup {
 	}
 	if role >= common.RoleAdminUser {
 		for _, definition := range authz.Catalog() {
+			// Existing role-based token scopes keep their established grants.
+			// A session-only permission may share the resource without adding a
+			// duplicate token group or granting access to its session-only route.
+			if slices.ContainsFunc(accessTokenStaticResources, func(resource AccessTokenResource) bool { return resource.Resource == definition.Resource }) {
+				continue
+			}
 			resource := AccessTokenResource{Resource: definition.Resource, LabelKey: definition.LabelKey}
 			for _, action := range definition.Actions {
 				if authz.Can(userID, role, authz.Permission{Resource: definition.Resource, Action: action.Action}) {
@@ -164,6 +170,9 @@ func AccessTokenScopeDictionary() []AccessTokenResource {
 		resources = append(resources, resource)
 	}
 	for _, definition := range definitions {
+		if slices.ContainsFunc(resources, func(resource AccessTokenResource) bool { return resource.Resource == definition.Resource }) {
+			continue
+		}
 		resources = append(resources, AccessTokenResource{Resource: definition.Resource, LabelKey: definition.LabelKey, Actions: definition.Actions})
 	}
 	return resources

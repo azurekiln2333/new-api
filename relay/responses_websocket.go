@@ -195,6 +195,7 @@ func ResponsesWebSocketHelper(c *gin.Context, client *websocket.Conn, runner Res
 func (s *responsesWSSession) runRequest(state *responsesWSCallState, message []byte, envelope responsesWSCreateEvent, streamID string, requestID string) {
 	create, parseErr := normalizeResponsesWSCreateEvent(message, envelope, streamID)
 	var apiErr *types.NewAPIError
+	var clientError *types.NewAPIError
 	var upstreamURLs []string
 	defer func() {
 		if recovered := recover(); recovered != nil {
@@ -208,7 +209,10 @@ func (s *responsesWSSession) runRequest(state *responsesWSCallState, message []b
 		// as a normal closure; shutdown itself takes neither lock.
 		outgoing := state.terminal
 		if apiErr != nil {
-			if body, err := buildResponsesWSErrorPayload(envelope.EventID, streamID, apiErr, upstreamURLs...); err == nil {
+			if clientError == nil {
+				clientError = service.PrepareSafeClientError(nil, apiErr, requestID)
+			}
+			if body, err := buildResponsesWSErrorPayload(envelope.EventID, streamID, clientError, upstreamURLs...); err == nil {
 				outgoing = &responsesWSMessage{kind: websocket.TextMessage, body: body}
 			}
 		}
@@ -241,6 +245,7 @@ func (s *responsesWSSession) runRequest(state *responsesWSCallState, message []b
 		c.Request.ContentLength = int64(len(create.Body))
 		callErr := s.runCall(c, state, create)
 		upstreamURLs = common.UpstreamAddresses(c)
+		clientError = service.PrepareSafeClientError(c, callErr)
 		return callErr
 	})
 	if apiErr != nil && (apiErr.StatusCode == http.StatusUnauthorized || apiErr.StatusCode == http.StatusForbidden) {
@@ -536,7 +541,7 @@ func (s *responsesWSSession) runCall(c *gin.Context, state *responsesWSCallState
 		if stopErr == nil {
 			return &incoming
 		}
-		openAIErr := stopErr.ToOpenAIError(common.UpstreamAddresses(c)...)
+		openAIErr := service.PrepareSafeClientError(c, stopErr).ToOpenAIError(common.UpstreamAddresses(c)...)
 		body, _ := common.Marshal(&responsesWSErrorEvent{Type: "error", Status: stopErr.StatusCode, EventID: create.EventID, StreamID: create.StreamID, ResponseID: responseID, Error: &openAIErr})
 		return &responsesWSMessage{kind: websocket.TextMessage, body: body}
 	}
@@ -576,6 +581,17 @@ func (s *responsesWSSession) runCall(c *gin.Context, state *responsesWSCallState
 				return nil
 			}
 			info.SetFirstResponseTime()
+			// Inspect and settle the original event below. Every client/plugin
+			// writer uses this separate projection, including other-stream events.
+			clientIncoming := incoming
+			if incoming.kind == websocket.TextMessage {
+				body, err := service.SanitizeUpstreamErrorEvent(c, incoming.body, 0)
+				if err != nil {
+					invalid := types.NewError(err, types.ErrorCodeBadResponse)
+					body, _ = buildResponsesWSErrorPayload(create.EventID, create.StreamID, service.PrepareSafeClientError(c, invalid))
+				}
+				clientIncoming.body = body
+			}
 			var event struct {
 				dto.ResponsesStreamResponse
 				StreamID string `json:"stream_id"`
@@ -584,7 +600,7 @@ func (s *responsesWSSession) runCall(c *gin.Context, state *responsesWSCallState
 				info.StreamStatus.RecordError("invalid upstream websocket event")
 			} else {
 				if event.Type != "error" && event.StreamID != "" && event.StreamID != create.StreamID {
-					if err := s.writeClient(incoming.kind, incoming.body); err != nil {
+					if err := s.writeClient(clientIncoming.kind, clientIncoming.body); err != nil {
 						s.shutdown(websocket.CloseInternalServerErr, "")
 					}
 					continue
@@ -609,7 +625,7 @@ func (s *responsesWSSession) runCall(c *gin.Context, state *responsesWSCallState
 							}
 							continue
 						}
-						if err := s.writeClient(incoming.kind, incoming.body); err != nil {
+						if err := s.writeClient(clientIncoming.kind, clientIncoming.body); err != nil {
 							s.shutdown(websocket.CloseInternalServerErr, "")
 						}
 						// Only a control error in this stream resolves its pending control.
@@ -629,7 +645,7 @@ func (s *responsesWSSession) runCall(c *gin.Context, state *responsesWSCallState
 						accumulator.Observe(&event.ResponsesStreamResponse, incoming.body)
 						info.StreamStatus.SetEndReason(relaycommon.StreamEndReasonDone, nil)
 						s.lastResponseID = responseID
-						state.terminal = terminalOf(incoming)
+						state.terminal = terminalOf(clientIncoming)
 						if ambiguous {
 							state.closeCode = websocket.CloseInternalServerErr
 						}
@@ -661,15 +677,15 @@ func (s *responsesWSSession) runCall(c *gin.Context, state *responsesWSCallState
 					s.lastResponseID = event.Response.ID
 				}
 				info.StreamStatus.SetEndReason(relaycommon.StreamEndReasonDone, nil)
-				state.terminal = terminalOf(incoming)
+				state.terminal = terminalOf(clientIncoming)
 				ConsumeResponsesQuota(c, info, accumulator.Finish())
 				return nil
 			}
 			if stopErr == nil {
-				if socket != nil && incoming.kind == websocket.TextMessage {
-					socket.Event(incoming.body)
+				if socket != nil && clientIncoming.kind == websocket.TextMessage {
+					socket.Event(clientIncoming.body)
 					stopErr = socket.Stopped()
-				} else if err := s.writeClient(incoming.kind, incoming.body); err != nil {
+				} else if err := s.writeClient(clientIncoming.kind, clientIncoming.body); err != nil {
 					s.shutdown(websocket.CloseInternalServerErr, "")
 				}
 			}
@@ -1054,7 +1070,7 @@ func (s *responsesWSSession) sendError(eventID, streamID string, apiErr *types.N
 	if apiErr == nil {
 		return
 	}
-	payload, err := buildResponsesWSErrorPayload(eventID, streamID, apiErr)
+	payload, err := buildResponsesWSErrorPayload(eventID, streamID, service.PrepareSafeClientError(nil, apiErr))
 	if err == nil {
 		_ = s.writeClient(websocket.TextMessage, payload)
 	}

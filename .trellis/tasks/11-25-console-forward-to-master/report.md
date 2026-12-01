@@ -1,5 +1,25 @@
 # Console forwarding core — queue #1 handoff
 
+## Software acceptance checkpoint — 2026-12-01
+
+This checkpoint supersedes older WIP and validation snapshots below. Hosted
+software acceptance passed for PR19 source
+`b9818bb2c5375d6540a8d2b6b9ad998c503375fd` / tested merge
+`c50ef62630e9e85082902fa5b958a9860afb738b`:
+CI 46640884810, integration job 142619413123 (55 steps passed, completed 2026-12-01T12:26:53Z), and locale run 46640884781; startup artifact 15484662418 (35 invocations/seven topologies), foundation 15487151085 (49 required), statistics 15487216358 (184 required/15 suites), auth 15487091784 (57 required); required manifests reconciled with raw results exactly once, without skips, failures or duplicates. The
+[parent report](../11-24-console-responsiveness-diagnostics/report.md) is
+authoritative for the exact jobs, artifacts, required cases, database versions,
+commands and results. The user readiness handoff was delivered at
+2026-12-01T12:29Z (root's Chinese user-facing readiness statement). This child is complete for its software scope.
+Production import/activation/fencing/cleanup were not performed. The parent
+remains in progress through its publication and final handoff gates.
+
+F1–F7 remain the software contract and deployment/rollback notes are supplied
+below. Captured-source hosted forwarding/auth evidence is recorded in the parent
+report. Live public-domain/provider/browser ceremonies, network/firewall inventory
+and enabling/rotating node configuration remain operator work, not performed
+actions or whole-application ASVS compliance.
+
 Owner: **pi-fwd**, herdr w5D:p2. Integrator: Claude w5D:p1. Date: 2026-11-25.
 Task: `.trellis/tasks/11-25-console-forward-to-master`, parent
 `.trellis/tasks/11-24-console-responsiveness-diagnostics`.
@@ -380,3 +400,36 @@ Also keep existing full backend formatting/vet/build gates and existing router
 permission/auth-flow regressions; forwarding tests do not substitute for the live
 provider/browser ceremonies. Exact final selectors go to pi-web #10. **No check
 above is reported as passed.** Root owns commit/push/release and precise patch grouping.
+
+## 2026-12-01 actual forwarded authentication acceptance
+
+The final integration adds source-reviewed cases in existing
+`controller/auth_flow_test.go` that cross the real ConsoleForwarder HTTP transport,
+ConsoleIngress and native handlers. They cover password login, refresh and logout
+with secure cookies on/off; bad password and secure-mode foreign/null/missing
+Origin denial; host-only cookie attributes, rotation and revocation; real signed
+Passkey assertions with UV/challenge/origin/expiry/replay failures; and existing
+OAuth multidomain login/browser binding/failure cases through the same proxy.
+The fixture constructs worker middleware before fixing the serving master role,
+never changes role globals during requests, and closes the HTTP server before
+restoring globals. Public HTTPS/client IP and unsynthesized Origin are asserted.
+
+Author and independent reviewer consulted the applicable OWASP Authentication,
+Session Management, CSRF, OAuth2, MFA and Passkey guidance and stable ASVS 5.0.0.
+The initial acceptance slice changed no production authentication control. The hosted workflow selects the
+four exact parent tests with `-race` on SQLite, MySQL and PostgreSQL and requires
+the named adverse/origin branches; source acceptance is not an executed pass.
+Live public-domain, trusted-network/firewall and deployment ceremonies remain
+separate operator work, not software acceptance evidence or blanket compliance.
+
+Hosted run `46610556876` then exposed a supported bodyless Passkey begin failure:
+the no-replay forwarder sends an empty body with unknown/chunked length, so the
+optional RP-hint decoder returned EOF. The narrow source-reviewed correction in
+`controller/passkey.go` accepts only decoder EOF as an absent optional body.
+Malformed/truncated JSON still fails before creating a pending flow; RP/origin,
+UV, challenge and session checks remain intact. Existing forwarded nil-body
+ceremonies are preserved, and the foreign-origin case now supplies valid RP-hint
+JSON to reach its intended origin guard. The required hosted case manifest also
+includes `malformed_JSON` and `truncated_JSON` on each primary engine. These later
+corrections require a new exact-source hosted run; no runtime or compliance pass
+is inferred from independent source acceptance.

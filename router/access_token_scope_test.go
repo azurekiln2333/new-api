@@ -482,6 +482,75 @@ func (f *adminChannelSurfaceFixture) request(method, path, credential, body stri
 	return response
 }
 
+func TestMonitoringAndUsageVerificationRequireAuthorizedSessions(t *testing.T) {
+	fixture := setupAdminChannelSurfaceFixture(t)
+	monitorPaths := []string{"/api/log/errors", "/api/log/errors/" + strings.Repeat("a", 64)}
+	logPAT := createAdminSurfacePAT(t, fixture.adminId, authz.LogRead)
+	for _, path := range monitorPaths {
+		for _, credential := range []string{fixture.ordinarySession, logPAT} {
+			response := fixture.request(http.MethodGet, path, credential, "")
+			assert.Equal(t, http.StatusForbidden, response.Code, response.Body.String())
+		}
+		response := fixture.request(http.MethodGet, path, "", "")
+		assert.Equal(t, http.StatusUnauthorized, response.Code, response.Body.String())
+		response = fixture.request(http.MethodGet, path, fixture.adminSession, "")
+		require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+		assert.Contains(t, response.Body.String(), `"success":true`)
+		assert.Equal(t, "no-store", response.Header().Get("Cache-Control"))
+	}
+	require.NoError(t, authz.SetUserPermissions(fixture.adminId, authz.PermissionsMap{authz.ResourceLog: {authz.ActionRead: false}}))
+	for _, path := range monitorPaths {
+		response := fixture.request(http.MethodGet, path, fixture.adminSession, "")
+		assert.Equal(t, http.StatusForbidden, response.Code, response.Body.String())
+	}
+	// An explicitly granted ordinary account still cannot cross AdminAuth.
+	require.NoError(t, authz.SetUserPermissions(fixture.ordinaryId, authz.PermissionsMap{authz.ResourceLog: {authz.ActionRead: true}}))
+	response := fixture.request(http.MethodGet, monitorPaths[0], fixture.ordinarySession, "")
+	assert.Equal(t, http.StatusForbidden, response.Code, response.Body.String())
+
+	root := &model.User{Username: "monitor-root", Password: "password-placeholder", Role: common.RoleRootUser,
+		Status: common.UserStatusEnabled, Group: "default", AffCode: "monitor-root-aff", AuthVersion: 1}
+	require.NoError(t, fixture.database.Create(root).Error)
+	bundle, err := service.CreateLoginSession(root.Id, "password", "127.0.0.1", "monitor-root")
+	require.NoError(t, err)
+	rootPAT := createAdminSurfacePAT(t, root.Id, authz.Permission{Resource: "ops", Action: authz.ActionWrite})
+	const verificationPath = "/api/system/tasks/usage-statistics-verify"
+	for _, credential := range []string{fixture.ordinarySession, fixture.adminSession, rootPAT} {
+		response := fixture.request(http.MethodPost, verificationPath, credential, `{}`)
+		assert.Equal(t, http.StatusForbidden, response.Code, response.Body.String())
+	}
+	for _, invalid := range []struct{ query, body string }{
+		{"?target_timestamp=0", ""}, {"?target_timestamp=1&target_timestamp=2", ""},
+		{"?target_timestamp=%ZZ", ""}, {"?target_timestamp=%", ""},
+		{"?target_timestamp%ZZ=1", ""}, {"?target_timestamp=1;ignored=2", ""},
+		{"?target_timestamp=1&ignored=%ZZ", ""}, {"?target_timestamp=1&ignored=2;extra=3", ""},
+		{"?target_timestamp=1", `{"target_timestamp":2}`}, {"", `{"target_timestamp":null}`},
+		{"", `{"target_timestamp":1.5}`}, {"", `{"unexpected":true}`},
+	} {
+		response := fixture.request(http.MethodPost, verificationPath+invalid.query, bundle.AccessToken, invalid.body)
+		assert.Equal(t, http.StatusBadRequest, response.Code, response.Body.String())
+		var verificationCount int64
+		require.NoError(t, fixture.database.Model(&model.SystemTask{}).Where("type = ?", model.SystemTaskTypeUsageStatisticsVerify).Count(&verificationCount).Error)
+		assert.Zero(t, verificationCount, "invalid query %q and body %q must not enqueue a verification", invalid.query, invalid.body)
+	}
+	var before int64
+	require.NoError(t, fixture.database.Model(&model.SystemTask{}).Count(&before).Error)
+	response = fixture.request(http.MethodPost, verificationPath, bundle.AccessToken, `{}`)
+	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+	assert.Contains(t, response.Body.String(), `"success":true`)
+	assert.Contains(t, response.Body.String(), `"type":"usage_statistics_verify"`)
+	var tasks []model.SystemTask
+	require.NoError(t, fixture.database.Where("type = ?", model.SystemTaskTypeUsageStatisticsVerify).Find(&tasks).Error)
+	require.Len(t, tasks, 1)
+	var after int64
+	require.NoError(t, fixture.database.Model(&model.SystemTask{}).Count(&after).Error)
+	assert.Equal(t, before+1, after, "the authorized call only enqueues one verification")
+	response = fixture.request(http.MethodPost, verificationPath, bundle.AccessToken, `{}`)
+	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+	require.NoError(t, fixture.database.Model(&model.SystemTask{}).Count(&after).Error)
+	assert.Equal(t, before+1, after, "an active verification is reused")
+}
+
 // TestAdminChannelSurfaceRejectsOrdinaryCredentials pins the authorization of
 // every surface that exposes the administrator's channel fingerprint, the
 // channel list and the single-channel test path. ASVS 5.0.0 V8.2.1/V8.2.2 and

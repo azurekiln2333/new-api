@@ -1,4 +1,22 @@
 # Execution
+
+## Final child software acceptance and remaining delivery — 2026-12-01
+
+Head `b9818bb2c5375d6540a8d2b6b9ad998c503375fd` / tested merge
+`c50ef62630e9e85082902fa5b958a9860afb738b` passed CI `46640884810` and locale
+`46640884781`. Backend, all 4,099 frontend tests and all 55 integration steps
+passed; current-source startup35/foundation49/statistics184/auth57 evidence was
+independently reconciled without skips or failures. The parent report records
+exact artifacts, commands, versions and the delivered 12:29 UTC user readiness
+statement. Six child software scopes may close; production import/resume,
+activation, writer/buffer/source/TTL fencing and cleanup were not performed.
+
+Root now owns bookkeeping capture and final hosted checks, PR19 merge, actual
+main release and eleven-asset/operator/image verification, then E: pull and
+Herdr `w6E:p1` handoff. Parent remains in progress. Preserve old worktrees and
+the no-local-checks boundary. This bookkeeping does not change executable
+contracts; the existing feature specs remain authoritative.
+
 ## Release boundary correction — 2026-11-26
 
 PR #4 merged as `60928d8f207d1f874a2d64886a96a73c11d78469`. The fork release
@@ -342,3 +360,465 @@ claimed. Root owns independent review, integration, hosted validation and releas
 - No production activation/import/log cleanup/TTL/settings operations. All checks,
   formatting, builds and probes remain GitHub Actions only. Root retains final
   commit, exact-head merge and GHCR/release verification ownership.
+
+## 2026-12-01 retained-log readiness and Key action follow-up
+
+User requested the four Key editing actions in a three-dot menu, card-style power
+icons, and a gray background for disabled rows. Existing mapping/model/remark/
+user-binding behavior and stable allocation guards remain the contract. The gap
+lives in the Key row action component and its table row styling. No backend or
+credential changes are needed for this presentation slice.
+
+All eight existing w5D Pi panes are assigned bounded work in the exclusive
+D:/My2KProjects/new-api-channel-integration-20261128 tree. Root owns Git,
+coordination/spec updates, hosted validation and release. Workers do not run local
+checks, touch locales, spawn children, or operate production. Concurrent edits
+must be preserved. Old queue DONE labels and source freezes are not release proof.
+
+| Pi | Boundary | Deliverable |
+| --- | --- | --- |
+| p5 | WRITE dialogs/multi-key-table-row-actions.tsx and dialogs/multi-key-manage-dialog.tsx only, under web/src/features/channels/components | Shared menu/power styling and disabled-row background |
+| pJ | WRITE existing components/__tests__/multi-key-manage-dialog.test.tsx, multi-key-key-scope.test.tsx and multi-key-layout.test.tsx only | Menu-based interaction and stable identity/permission regressions |
+| p2 | READ ONLY statistics CLI/backfill/activation/cleanup proof | Exact current retained-set completion criteria and smallest nonmutating status contract |
+| p4 | READ ONLY durable statistics readers/writers | Remaining log dependencies and scope of deletion guarantee |
+| p6 | READ ONLY existing cleanup/settings UI and task APIs | Concrete migration-status UI placement and missing backend contract |
+| pH | READ ONLY parent R1-R20 and associated child tasks | Requirement-to-source/test evidence; unresolved vs stale bookkeeping |
+| pK | READ ONLY parent R21 onward and associated child tasks | Requirement-to-source/test evidence; unresolved vs stale bookkeeping |
+| pM | READ ONLY previous Key UI requirements, then frozen p5/pJ slice | Independent acceptance and exact actionable gaps |
+
+The current-runtime database has not been inspected. No production import,
+activation, log deletion, SQL truncation, TTL or settings mutation is authorized.
+Retained-set verification, historical completeness, application guarded cleanup
+and direct database deletion must remain distinct. A readiness/status feature
+requires the concrete proof contract from p2/p6 before backend/UI ownership is
+expanded. New requests and confirmed old gaps remain open until their own hosted
+evidence is recorded; neither parent nor statistics task is complete.
+
+2026-12-01 ownership correction: p5 experienced terminal upstream ECONNRESET
+failure after all three retries in its old and fresh conversations, with no
+source edits saved. Its write ownership is stopped. pJ now owns both announced
+production files plus its three existing test files. Independent review remains
+pM; root will not send repeated prompts into the failed p5 session.
+
+2026-12-01 independent pM audit found a narrow existing channel-editor gap:
+its site-model catalog query uses a static key and consumes data only, rendering
+pending/error as an empty candidate list despite the model-selection contract.
+pM owns the bounded drawer/existing regression correction after announcing exact
+paths (at most four existing paths, no auth redesign or locale changes). Preserve
+the separate request-site and upstream-channel catalog sources and drafts. pM
+can still review pJ Key changes; its own correction needs a different reviewer.
+
+### 2026-12-01 confirmed gaps, recovery and current ownership
+
+The baseline is fork/main 7a1013a9fff1ca15606cf7eae5f42e70c36b6dce;
+PRs 1 through 18 are merged. Their release evidence does not validate the new
+uncommitted follow-up. Old frozen/CLAIMED/PR16-unmerged notes above are historical.
+The current integration branch is fix/key-actions-retained-status-20261201.
+
+The user explicitly requested reassignment after network errors. Five Pi panes
+(p2, pH, p4, pK, p6) returned terminal Cloudflare 502/socket errors and were
+reopened on 2026-12-01; gpt-6.1-sol was verified before restoring the same owned
+paths. pJ was reopened at 98 assistant turns before its correction. p5 and pM
+continue their saved work; no duplicate writer was assigned. Network failure is
+not a test result or the 100-turn limit. New sessions must preserve partial edits.
+
+Current bounded owners in the exclusive integration tree:
+
+- pJ: Key menu/power/disabled-row exact5, now source frozen. Independent review
+  accepted the final local hover and expanded-menu background correction; all
+  executable and rendered verification is pending hosted checks.
+- pM: channel catalog identity/cancellation/error handling and fresh detail on
+  drawer reopen; exact4 drawer, channels/api.ts, model-redirect-panel.tsx and
+  existing channel-configuration suite. Optional signals for getChannel and
+  getAllModels are authorized compatible dependencies.
+- pH: R3 full-batch Copy/history pagination and R14 subscription-purchase spend
+  column; exact8 existing code-export/user components/API/types/tests. No billing
+  write or server sort contract changes.
+- p4: R8 separate heartbeat and monitoring status; exact3 API overview card,
+  panel and existing panel test. Existing observed_at/stale projection suffices.
+- pK: process-local console operations cannot fall back onto another node after
+  master dial failure; middleware/console_forward.go and trusted_proxies_test.go.
+- p5: R27 temporary disk-cache capacity reservation and finite orphan expiry;
+  common body/cache/config, service file cache, relaykit cached-file ownership
+  callback and focused existing tests. Keep active files and replay lifetime.
+- p2: retained-log verification backend exact7; p6: maintenance UI exact4. The
+  explicit system task reads evidence only; it never imports, activates or deletes
+  user data. See the durable-statistics task addendum for the DTO and safety scope.
+- Native implement agent safe_upstream_errors: R34 safe outbound projection at
+  actual host HTTP/SSE/WS/plugin sinks and safe stored error detail. Internal
+  errors remain authoritative for retry/health/accounting; generic DTO conversion
+  and masking must not silently change those consumers.
+
+Confirmed outstanding requirements beyond these slices: R27 attachments still
+need actual submit/payload/transient-store integration; R29 grouped operational
+error monitoring is absent. Existing research provides evidence, not an
+implementation or accepted runtime. Root will assign these after precise path
+and DTO coordination. Neither parent nor child tasks are complete. Migration
+to E:/MyNewProjects/My2KProjects/new-api remains last, after GitHub integration and
+full hosted evidence; no production import/activation/cleanup is authorized.
+
+### 2026-12-01 final integration continuation
+
+Terminal Pi retries later ended in actual upstream 524/503
+`system_cpu_overloaded`; root stopped their write ownership and preserved saved
+files. This was not a source/test failure. Native bounded takeovers are recorded
+in `D:/AppData/Local/Temp/new-api-pi-overload-ownership-20261201.md`. No stopped
+pane may resume writes without a new exact assignment. The 100-assistant-turn
+rollover requirement still applies; do not reopen healthy sessions repeatedly.
+
+PR19 on `fix/key-actions-retained-status-20261201` last pushed
+`8d8949c3eb54699c7cbb0274f0cbf7a95925148a`. CI46574113248 has successful root and
+independent-module builds/tests, but the backend job fails one formatting space
+and frontend has one channel catalog drawer fixture failure. Root applied the
+hosted formatting correction; the fixture is assigned. The integration matrix
+is still running at this record. These results do not validate new source below.
+
+Source handoffs now include R3 full-batch Copy/history pagination, R14 separate
+subscription-balance spending, R8 heartbeat/monitoring distinction, R34 safe
+actual-wire errors, R27 bounded spool and server inline attachment admission.
+R27 frontend exact14 is frozen and undergoing independent review. R29 backend
+exact5 and root session/permission/hook integration were independently reviewed;
+the actual-caller outcome regression is additionally source-authored. R29 frontend
+is finishing source readback, with the shared date picker explicitly added to its
+exact10 boundary so monitor presets end at now without changing ordinary logs.
+No executable acceptance is implied.
+
+The retained-log verification backend/UI is frozen with completed-task retention
+and uncertain-POST recovery fixed. It remains advisory exact observed-set proof;
+production source/writer/TTL fences and operations are outside this session.
+Backend logging/statistics and frontend chat specs now record executable DTOs,
+failure boundaries and required regression assertions.
+
+Root owns CI selector/evidence additions, the monitor fresh/released-upgrade-twice
+probe integration, seven-locale translation inputs/artifact capture, generated
+route capture, final review, GitHub capture and release. Routes are generated by
+the existing hosted production build before TypeScript checking. No local
+execution, generated locale/route writes, target E: operations or production
+database mutations have occurred. Full integrated-SHA checks remain open.
+
+### 2026-12-01 hosted failure repair and Pi recovery
+
+PR19 head `cb2e521f7e875f889dba3f39e3aa41ff0f430d57` was exercised by
+GitHub Actions run `46578277969` at merge tree
+`79f135f471682c5dbd2f54922f2a69f8ead48c83`. The full run failed. Its existing
+fresh/released statistics and allocation startup-twice step passed; this is not
+acceptance of the newly added monitor migration probe or the whole feature set.
+Independent relaykit/tokenkit builds passed. Root/controller compilation was
+blocked by a missing service import and an unused test import; the OpenAI
+terminal-error test fixture lacked i18n initialization, and the authz fixture
+needed its newly declared default log-read permission. All four bounded source
+corrections are saved without executing local checks.
+
+Frontend hosted failures were nine unsafe mock parameter reads in the retained
+verification suite and four fixture mismatches: two export assertions omitted
+AbortSignal, history had two Close buttons, and a modal hid its background card
+from accessible role queries. The fixtures now use the actual API config type,
+preserve exact export/signal assertions, target the footer Close action, and
+check the refreshed card after closing the real detail dialog. Hosted formatter
+patches were applied as reviewed source edits; no formatter ran locally.
+
+R27 frontend exact14 and R29 frontend exact10 are now source frozen. Their
+independent source reviews found no additional concrete blocker. The monitor
+probe now extends the same actual-release/fresh startup-twice workflow using
+physical table maps, preserved rows/counters/indexes and a primary-only topology
+check. Seven-locale translation input and generated route/locale artifacts remain
+part of the final hosted gate.
+
+All eight Pi panes were restored to disjoint read-only final reviews after one
+pane demonstrated recovered inference. Root observed p2, pH, p5, pJ, p4, pK, p6
+and pM working. Native owners retain bounded source-write ownership; Pi may not
+resume previous writes. Their assistant-turn counts were below 95 at dispatch,
+and rollover remains mandatory before 100. No local executable validation or
+production database operation is authorized. E: migration and Herdr handoff
+remain pending until final GitHub checks, merge and release complete.
+
+### 2026-12-01 worktree audit and remaining exact-source repairs
+
+The user requested an accounting of the many old worktrees. Root recorded the
+21-tree Git/metadata snapshot in `research/worktree-capture-audit-20261201.md`.
+Twelve old clean HEADs are in GitHub main and the clean original mapping lane is
+patch-equivalent. Runtime/discovery composition and five dirty old-tree residuals
+are not certified for disposal. No tree was deleted, reset, or copied wholesale;
+the original root and E: target remain untouched.
+
+PR19 head `26e3ac6f58c47c87dea53d4e663b337ff00a675f` ran in hosted
+`46581738811` with merge tree `cf17aaf20437240e43bd5aa9d215877f96126260`.
+All three top-level jobs failed. Root and independent-module compile/build/vet
+stages passed, but these are not a full acceptance. Integration evidence reports
+35 startup invocations; monitor MySQL 8.4.13 and PostgreSQL 16.16 cases passed.
+SQLite 3.50.4 monitor grouping hit its five-second deadline after its 50,000-row
+capacity/eviction assertions passed. That distinct failure is assigned to pM in
+the existing monitor production/test files; increasing deadlines or weakening
+the capacity fixture is not an accepted fix. Other observed backend/integration
+failures map to the seven frozen R34 assertion/fixture corrections.
+
+R27 rejected attachment retry correction is independently source accepted: the
+hook identifies its exact failed pair by owner, conversation lifetime, prefix,
+user and assistant identity. Both preflight and final send use that history;
+changed text and removed/replaced files may retry without double-counting failed
+media. Successful duplicate history and explicit history edits remain distinct.
+Actual composer regressions are authored; hosted execution remains pending.
+
+The monitor probe now preserves detailed column metadata and a fixed historical
+coverage timestamp, independently source reviewed. ParseQuery rejects malformed
+verification cutoffs before enqueue. R29 viewer type narrowing and detail-view
+lint correction are frozen. Translation inputs contain 96 new keys across seven
+locales with six static registrations; independent source review found no defect.
+Root applied only reviewed, unchanged-path formatter/route artifact hunks from
+the hosted merge tree, whose tree hash matches the pushed head. No formatter or
+route/locale generator ran locally; regenerated locale artifacts remain pending.
+
+Further bounded final review found four R34 outbound presentation gaps: spoofed
+upstream codes bypassing safe projection, raw native Chat error frames, converted
+Responses failure prose, and HTTP-200 error objects omitting type. Native
+`r34_outbound_projection` owns the four affected production files and two existing
+regression suites; original retry/health/accounting semantics must remain intact.
+p2 separately owns context propagation for retained-verification progress and
+bounded terminal state writes in the existing system-task model/service/test
+files. These corrections remain outside this capture pending final source review
+and hosted acceptance. Full
+checks, generated locales, merge, release and E: handoff remain open.
+
+### 2026-12-01 exact hosted repair capture after head 80fc13eff
+
+Hosted run `46593752515` exercises head
+`80fc13eff818d2e9be3956b142eed20d48b6eb34` through merge SHA
+`0dcd1fcb37446d78f9495df2b1495d6240276fbb`; their source trees match.
+Root/relaykit/tokenkit vet and independent builds pass. The remaining backend
+test failure is the old postcommit error assertion now corrected in the frozen
+R34 suite. Frontend production build and TypeScript pass; 4092 of 4093 tests pass.
+The sole failed attachment idle test used a mock `onload` property while the
+actual FileReader registered a load listener. The source correction dispatches
+the real event and waits on actual submit entry, preserving exact expiry bounds.
+The related unmount test now completes conversion before checking no submit.
+Five monitor frontend lint findings have narrow guards/braces/conditional fixes.
+All four frontend repair paths have independent source-only no-finding review.
+
+Monitor SQL dimension grouping and retained-verification context propagation
+are frozen and independently source reviewed. Current hosted statistics evidence
+still reproduces the old SQLite five-second grouping timeout; the revised source
+has not run yet. The R34 final review additionally closed a non-string root-type
+extension that could hide a populated native Chat error. A subsequent bounded
+review closed malformed JSON raw forwarding and preserved inert empty error
+objects on successful SSE frames. All final six R34 paths and the exact two-file
+follow-up have independent source-only acceptance; integrated-SHA execution is
+still required. Run46593752515 completed failure; its admission/streaming race
+step repeats the same obsolete postcommit assertion, not an additional finding.
+
+Root applied the ten-file frontend formatting artifact from `46593752515`; its
+route patch is empty. Locale run `46593752504` generated 96 additions per language,
+672 total, with zero missing/extra keys. Independent review accepted all new
+translations/placeholders; reported existing ja/ru/zh untranslated counts do not
+come from these additions. No formatter, generator or test ran locally.
+
+Runtime and discovery old-tree composition now has independent source evidence;
+five dirty old trees remain unapproved for disposal. No directory, cache or E:
+workspace was changed or deleted. The complete GitHub gates, merge, release and
+E: pull/Herdr handoff are still open; source review is not executable acceptance.
+
+### 2026-12-01 hosted head 4b4d77592 follow-up
+
+Run `46599990985` checks merge `653d5ba65d855e3d9cacbdb33f53b374d5422a32`,
+whose tree `2f5a4c439a665ab1e9936afb108157cff239d205` matches head
+`4b4d775925af68e005299563019a89fb15b423d4`. All 4093 frontend tests pass;
+formatting and 34 multiline-brace lint findings remain. Root applied only the
+same-run Go one-line and frontend two-hunk formatter artifacts. Locale run
+`46599991093` has an empty generated patch and zero missing/extra keys across
+seven languages; preexisting untranslated counts are unchanged.
+
+The sole backend test failure is the new converted failure fixture's assumption
+that `EndError` must retain the original upstream failure. Scanner EOF can win
+the first-writer transport termination before buffered callback processing.
+The independently reviewed test-only correction asserts durable failure facts,
+original recorded message and returned failure-only error, while retaining
+partial usage 11/3/14 and all client-safe wire checks. The existing focused race
+selector now includes all four new OpenAI boundary tests; this is a selector
+change, not evidence of execution. Production stream lifecycle stays unchanged.
+
+The workflow worker mistakenly read original-workspace spec/task files before
+correcting its absolute source root. No original-workspace writes occurred;
+the only workflow write is the authorized integration `ci.yml` selector hunk.
+The worker reread the integration rules and froze. All further source/spec
+access remains integration-only; the original tree is skills-only.
+
+The full integration job, final captured-source gates, merge, publication and
+E: pull/Herdr handoff remain open. No local executable validation ran.
+
+The 34 frontend findings are now corrected by braces only in seven existing
+paths: shared prompt input (6), Playground input (2), conversation hook (5),
+attachment helper (4), attachment suite (5), payload suite (3), and error viewer
+suite (9). Independent source diff review confirms identical predicates,
+statements and assertions, and retention of the two hosted mock-chain formatting
+hunks. The rule/configuration was not weakened. These source changes require
+the next complete hosted run; the earlier 4093 passing tests do not validate
+the later capture.
+
+### 2026-12-01 final literal acceptance coverage
+
+Run `46603187473` tests head `0a4543592204d1e83244a63f3515b5cd23f9ad2c`
+through tree-equivalent merge `4589fe194fb633eca373b5a817961492389e4d6a`.
+Backend and frontend full jobs pass; integration is still running. Locale run
+`46603187444` has an empty patch and zero missing/extra keys. Fresh/released
+startup evidence records 35 completed invocations across seven topologies from
+actual release `custom-20261201-7a1013a`; behavior remains a separate gate.
+
+The final acceptance audit authorized test-only additions in two existing
+frontend suites, `model/usage_event_test.go`, `controller/log_export_test.go`
+and `controller/auth_flow_test.go`. The ranking/resource exact2 has independent
+source acceptance for real page clicks, API AbortSignals, late-result isolation
+and the 29,999+1 ms observer boundary. Statistics exact2 is frozen for independent
+review and covers identical physical ClickHouse tuples, source-read interruption,
+held-read/live-write/late-source interleaving, sequential preparer/recovery
+processes and actual empty list/export responses with unchanged durable statistics.
+The old watermark deliberately excludes the retained late row; no whole-history
+or operator source-fence claim follows from that case. Forwarding exact1 is in
+progress for actual password/OAuth/Passkey flows through the HTTP proxy.
+
+Root extended hosted statistics selectors and the required exact-pass manifest.
+Independent workflow review found and closed a missing step-scoped
+`AUDIT_CLICKHOUSE_DSN` alias; its required-variable guard now prevents a silent
+skip. These changes and their source reviews are not executable passes. No local
+tests, builds, formatters, generators or database operations ran. Old worktrees,
+production state and the E: target remain untouched.
+
+The statistics exact2 subsequently received independent source acceptance.
+Hosted `46603187473` exposed one actual failure in the pre-addition tree:
+`TestRequestErrorMonitorDatabaseMatrix/sqlite/strict_capacity_concurrent_nodes_and_oldest_eviction`
+reaches its final group read after both worker joins and exact capacity/eviction
+assertions, then exceeds the existing five-second query deadline. Other saved
+statistics labels report no failed/skipped test events. Root reopened only
+`model/request_error_monitor.go` and its existing regression suite for redundant
+grouping removal and small-group pagination assertions, preserving the full
+50,000-row case, singleton locking, cancellation and deadline. Individual SQL
+stage timing is not in the artifact, so improvement requires a hosted result.
+
+The final error-monitor exact2 and forwarded-auth exact1 are now independently
+source accepted. The monitor uses distinct fingerprint count and fingerprint-only
+page grouping with aggregate canonical labels; all capacity/deadline/error fences
+remain. The auth suite exercises real signed HTTP forwarding and native
+password/session, OAuth and Passkey handlers. Its new hosted race matrix requires
+all three primary engines, password secure-cookie modes, Passkey adverse cases,
+all three public OAuth origins and OAuth failure branches. Review also added an
+explicit Bash shell so a failed Go test pipeline propagates through tee.
+
+Run `46603187473` completed failure solely at the error-monitor statistics step;
+every other integration step passed. None of these later source additions is
+covered by that run. Root is capturing the reviewed additions for a complete new
+hosted run; merge, publication, task completion and E: handoff remain pending.
+
+### 2026-12-01 hosted acceptance repairs after head 349157b
+
+Run `46610556876` tests head `349157b7249df4ca61eb5b2669a3e8dd9ba88019`
+through tree-equivalent merge `c6a7f1baefe6284293ea38464f286070a4ee1602`.
+Backend job `142514407904` passed formatting and root/independent-module vet and
+build but failed five actual-forwarded bodyless Passkey begins. The no-replay
+transport correctly preserves an empty unknown-length body; the optional JSON
+decoder rejected its EOF. Exact2 `controller/passkey.go` and existing
+`controller/auth_flow_test.go` now accept only empty-body EOF, retain malformed
+JSON rejection, keep the real bodyless ceremonies and pin foreign-origin failure
+with a valid RP-hint body. Independent source review accepted the correction.
+The hosted required-case list adds malformed/truncated JSON on all three engines.
+
+Frontend job `142514407472` passed build/typecheck/format/both lints, then reported
+3 failed and 4096 passed tests across 292 files. All failures were the real-page
+ranking clicks: the missing-vendor `?` fallback was included in the dialog name.
+The one-attribute correction makes only that decorative icon aria-hidden in
+`model-usage-drawer.tsx`; exact model-name and real-click assertions remain intact.
+Independent source review accepted both this fix and the workflow case additions.
+Locale run `46610556653` and formatter artifacts contain empty patches from the
+same merge SHA, with zero missing/extra keys in all seven locales.
+
+Integration job `142514407971` completed failure; database-contract and
+forwarded-auth failures are the same Passkey defect. Statistics artifact
+`15469880958` has no skipped events and passes all fourteen other selector
+packages, including the new backfill interruption/multiplicity, process restart
+and retained-list/export regressions. The error-monitor full-capacity SQLite
+case still fails at the final grouped read (`request_error_monitor_test.go:376`)
+with `context deadline exceeded`; no failure was found in its writer/capacity
+assertions. Root reopened source diagnosis without changing the deadline or
+50,000-row capacity. The resulting one-file monitor correction groups only
+numeric facts plus a representative `MIN(id)`, then reads labels for at most the
+current page within the same singleton transaction. Missing/mismatched labels
+fail closed, and fixed internal phase-context errors retain cancellation identity
+through `%w`. Existing pagination/labels/cancellation/full-capacity tests are
+unchanged. Independent source review accepted this correction; a new hosted run
+is pending. The exact
+timeout stage and actual query plan are not established by the earlier artifact.
+Every other integration step passed. No local validation, production database
+operations, worktree removal or E: access occurred.
+
+The final cleanup-guidance audit found a delivery gap: the existing
+`cmd/usage-statistics` could not be invoked from produced images or binary assets.
+Root authorized only Dockerfile, Dockerfile.dev, release.yml and docker-fork.yml
+for companion builds/copies, checksums and required assets. The exact4 correction
+and root's CI help gate have independent source acceptance. Expected release is
+eight binaries (four server, four operator) plus three checksum manifests; images
+retain `/new-api` as entrypoint and include `/usage-statistics`. Native packaged
+help checks deliberately require exit 1 before environment/database initialization.
+No production import/activation/cleanup or external fence follows from packaging.
+All OS/architecture build, runtime packaging and publication gates remain hosted.
+
+### 2026-12-01 one-pass monitor aggregation after head 3822f1f
+
+Run `46620700170` tested head `3822f1fdf9313ffe1ec1910a19c9d86db43c41b5`
+through merge `25c949655ade1b4fc50e4f1d15390dbc0bcce9df`; both have tree
+`a32e396c8349ec13908a01cdbe12f327c68e7362`. Backend full checks and compiled
+operator help passed. Frontend full checks passed 4,099 tests across 292 files;
+route/formatter patches are empty. Locale run `46620700200` produced an empty
+patch with zero missing/extra keys in all seven languages.
+
+The only failed integration step is statistics. Error-monitor evidence identifies
+`request error monitor group page: context deadline exceeded` at the unchanged
+50,000-row SQLite race fixture, after writer joins and capacity/eviction checks.
+The shared five seconds begins before singleton lock/count, so this error locates
+the failure, not the duration of each query. Full non-race suites pass on all
+three primary engines; MySQL/PostgreSQL monitor race cases pass. Other statistics
+suites provide 180 required exact-once passes with no skips/failures; foundation
+and actual forwarded-auth manifests provide 49 and 57 respectively. Startup has
+35 invocations across seven topologies using actual release `custom-20261201-7a1013a`.
+
+Root reopened only `model/request_error_monitor.go` and its existing regression
+suite. The accepted correction replaces overlapping count/page/dimension queries
+with one filtered exact-model tuple aggregate, primitive cursor iteration and
+bounded fingerprint summaries. Counts/min/max/min-ID compose across tuples;
+first-observed capped dimensions retain minimum-ID order. Total and deterministic
+latest-time/fingerprint pagination precede a page-only representative-label read.
+The original singleton, five-second context, 50,000-row cap and full-capacity
+assertions remain. A compact equal-time page-order case extends the same suite.
+Independent source review accepted the exact two-file change. Root synchronized
+the existing logging spec and current report; no schema/index/timeout change,
+local executable validation, production operation or E: access occurred.
+
+The next exact-source full hosted run must establish the deadline result. Do not
+turn source review or earlier passing subsets into completion. All six children
+remain in progress; main release, eleven-asset/operator image verification, E:
+pull and Herdr handoff remain pending.
+
+### 2026-12-01 functional acceptance and final formatter capture
+
+Head `570aaa5b4b2f976d92599d810ce874d2357d774d`, merge
+`a15a07eecdc96b7dc4b15dc1330912b7d93f7fb5`, and equal tree
+`a2e5ecf5cfe86c52fa267aa32d7bca952aaa35c0` were exercised by CI
+`46634813732`. Integration job `142598402939` completed success at
+`2026-12-01T11:50:28Z`. Required manifests contain 184 statistics, 49 foundation
+and 57 actual-forwarded-authentication passes without skips/failures. The
+unchanged 50,000-row monitor race now passes all three primary engines;
+33.67 seconds is SQLite's entire subtest, not a query measurement. Startup has
+35 invocations across seven topologies against released baseline
+`custom-20261201-7a1013a`; SQLite 3.50.4, MySQL 8.4.13, PostgreSQL 16.16,
+ClickHouse 25.8.33.6, Redis 7.4.12 and Go 1.26.10. All 55 integration steps pass.
+
+Backend root/independent-module vet/build/full tests and compiled CLI help pass.
+Frontend full checks and all 4,099 tests in 292 files pass; route/formatter
+patches are empty. Locale `46634814085` also has an empty patch and seven-language
+missing/extras zero. Overall CI fails solely the Go-format step: artifact
+`15480602926` supplies one whitespace hunk in `model/request_error_monitor.go`.
+Root applied that exact hunk without running a local formatter. Capture also
+refreshes six child branch/PR metadata and pending report checkpoints, preserving
+in-progress status and all historical records. Final complete hosted validation
+of the captured correction is required before software closeout/merge.
+
+No local executable validation, production import/activation/cleanup, old-tree
+removal or E: access occurred. Required artifact IDs are recorded in the parent
+report. Main release, eleven assets and companion image checks, then the
+authorized E: pull/comparison and Herdr handoff remain separate open gates.

@@ -3,7 +3,6 @@ package controller
 import (
 	"bufio"
 	"context"
-	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -21,6 +20,7 @@ import (
 	"github.com/QuantumNous/new-api/relay/channel"
 	"github.com/QuantumNous/new-api/relay/channel/coze"
 	"github.com/QuantumNous/new-api/relay/channel/jimeng"
+	"github.com/QuantumNous/new-api/relay/channel/openai"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relay/helper"
 	"github.com/QuantumNous/new-api/relaykit/dto"
@@ -477,31 +477,123 @@ func TestRelayKeepAliveHonorsStreamSettings(t *testing.T) {
 }
 
 func TestRelayStreamErrorAfterKeepAlive(t *testing.T) {
-	for _, format := range []types.RelayFormat{types.RelayFormatClaude, types.RelayFormatOpenAI} {
+	require.NoError(t, i18n.Init())
+	for _, format := range []types.RelayFormat{types.RelayFormatClaude, types.RelayFormatOpenAI, types.RelayFormatOpenAIResponses} {
 		t.Run(string(format), func(t *testing.T) {
 			recorder := httptest.NewRecorder()
 			c, _ := gin.CreateTestContext(recorder)
 			c.Request = httptest.NewRequest(http.MethodPost, "/stream", nil)
+			c.Request.Header.Set("Accept-Language", "en")
+			c.Set(common.RequestIdKey, "stream-error-request")
 			helper.SetEventStreamHeaders(c)
 			require.NoError(t, helper.PingData(c))
 			common.SetContextKey(c, constant.ContextKeyChannelBaseUrl, "https://provider.example")
 			common.SetContextKey(c, constant.ContextKeyUpstreamRequestOrigin, "https://provider.example")
-			apiError := types.NewErrorWithStatusCode(errors.New("upstream rejected input at https://provider.example/v1/messages"), types.ErrorCodeBadResponseStatusCode, http.StatusBadRequest)
+			const upstreamBody = `{"error":{"message":"Shared free quota exhausted. Buy credits at https://pay.example.test/upgrade or join support-room-alpha sk-secret-fragment","type":"insufficient_quota","code":"insufficient_quota"}}`
+			apiError := service.RelayErrorHandler(c, &http.Response{StatusCode: http.StatusForbidden, Body: io.NopCloser(strings.NewReader(upstreamBody))}, false)
+			originalMessage, originalEnvelope := apiError.Error(), apiError.RelayError
 			writeRelayStreamError(c, format, apiError)
 			require.Equal(t, http.StatusOK, recorder.Code)
 			require.Equal(t, "text/event-stream", recorder.Header().Get("Content-Type"))
-			require.Contains(t, recorder.Body.String(), "upstream rejected input")
-			require.NotContains(t, recorder.Body.String(), "provider.example")
+			assert.Contains(t, recorder.Body.String(), "The upstream provider reported a quota restriction.")
+			assert.Contains(t, recorder.Body.String(), "upstream_quota_exhausted")
+			assert.Contains(t, recorder.Body.String(), "stream-error-request")
+			for _, fragment := range []string{"provider.example", "pay.example.test", "support-room-alpha", "sk-secret-fragment"} {
+				assert.NotContains(t, recorder.Body.String(), fragment)
+			}
+			assert.Equal(t, originalMessage, apiError.Error())
+			assert.Equal(t, originalEnvelope, apiError.RelayError)
+			assert.Equal(t, http.StatusForbidden, apiError.StatusCode)
 			status, ok := common.GetContextKeyType[*relaycommon.StreamStatus](c, constant.ContextKeyResponseStreamStatus)
 			require.True(t, ok)
 			require.True(t, status.ResponseFailed(), "stream errors must not consume the successful-request rate limit")
-			require.Equal(t, http.StatusBadRequest, status.OutcomeSnapshot().ErrorStatus)
+			assert.Equal(t, http.StatusForbidden, status.OutcomeSnapshot().ErrorStatus)
+			assert.Equal(t, "insufficient_quota", status.OutcomeSnapshot().ErrorCode)
 			if format == types.RelayFormatClaude {
 				require.Contains(t, recorder.Body.String(), "event: error\n")
+			} else if format == types.RelayFormatOpenAIResponses {
+				require.Contains(t, recorder.Body.String(), "event: response.failed\n")
 			} else {
 				require.Contains(t, recorder.Body.String(), "data: [DONE]")
 			}
 		})
+	}
+}
+
+func TestRealtimeUpstreamErrorProjection(t *testing.T) {
+	require.NoError(t, i18n.Init())
+	const upstreamEvent = `{"type":"error","status":403,"event_id":"evt_upstream","error":{"message":"Shared free quota exhausted. Buy credits at https://pay.example.test/upgrade or join support-room-alpha sk-secret-fragment","type":"insufficient_quota","code":"insufficient_quota"}}`
+	upgrader := websocket.Upgrader{}
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		connection, err := upgrader.Upgrade(w, r, nil)
+		if !assert.NoError(t, err) {
+			return
+		}
+		defer connection.Close()
+		if !assert.NoError(t, connection.WriteMessage(websocket.TextMessage, []byte(upstreamEvent))) {
+			return
+		}
+		_, _, _ = connection.ReadMessage()
+	}))
+	defer upstream.Close()
+	type result struct {
+		err   *types.NewAPIError
+		usage *dto.RealtimeUsage
+	}
+	finished := make(chan result, 1)
+	engine := gin.New()
+	engine.GET("/realtime", func(c *gin.Context) {
+		client, err := upgrader.Upgrade(c.Writer, c.Request, nil)
+		if !assert.NoError(t, err) {
+			return
+		}
+		defer client.Close()
+		target, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(upstream.URL, "http"), nil)
+		if !assert.NoError(t, err) {
+			return
+		}
+		defer target.Close()
+		c.Set(common.RequestIdKey, "realtime-error-request")
+		// The production WssHelper initializes channel metadata before dispatch.
+		apiErr, usage := openai.OpenaiRealtimeHandler(c, &relaycommon.RelayInfo{
+			ClientWs:    client,
+			TargetWs:    target,
+			ChannelMeta: &relaycommon.ChannelMeta{UpstreamModelName: "gpt-4o-realtime-preview"},
+		})
+		finished <- result{err: apiErr, usage: usage}
+	})
+	gateway := httptest.NewServer(engine)
+	defer gateway.Close()
+	client, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(gateway.URL, "http")+"/realtime", http.Header{"Accept-Language": {"en"}})
+	require.NoError(t, err)
+	defer client.Close()
+	require.NoError(t, client.SetReadDeadline(time.Now().Add(5*time.Second)))
+	kind, body, err := client.ReadMessage()
+	require.NoError(t, err)
+	assert.Equal(t, websocket.TextMessage, kind)
+	var event struct {
+		Type    string            `json:"type"`
+		Status  int               `json:"status"`
+		EventID string            `json:"event_id"`
+		Error   types.OpenAIError `json:"error"`
+	}
+	require.NoError(t, common.Unmarshal(body, &event))
+	assert.Equal(t, "error", event.Type)
+	assert.Equal(t, http.StatusForbidden, event.Status)
+	assert.Equal(t, "evt_upstream", event.EventID)
+	assert.Equal(t, "upstream_quota_exhausted", event.Error.Code)
+	assert.Equal(t, "The upstream provider reported a quota restriction. (request id: realtime-error-request)", event.Error.Message)
+	for _, fragment := range []string{"pay.example.test", "support-room-alpha", "sk-secret-fragment"} {
+		assert.NotContains(t, string(body), fragment)
+	}
+	require.NoError(t, client.Close())
+	select {
+	case outcome := <-finished:
+		assert.Nil(t, outcome.err)
+		require.NotNil(t, outcome.usage)
+		assert.Zero(t, outcome.usage.TotalTokens, "an error event must not invent billable usage")
+	case <-time.After(5 * time.Second):
+		t.Fatal("realtime handler did not finish after the client closed")
 	}
 }
 

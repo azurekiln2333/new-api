@@ -30,11 +30,15 @@ import {
 import dayjs from '@/lib/dayjs'
 import { cn } from '@/lib/utils'
 
+type DateTimeRangePreset = 'today' | '7d' | 'week' | '30d' | 'month'
+
 interface CompactDateTimeRangePickerProps {
   start?: Date
   end?: Date
   onChange: (range: { start?: Date; end?: Date }) => void
   className?: string
+  presets?: readonly DateTimeRangePreset[]
+  pastOnly?: boolean
 }
 
 function toInputValue(date?: Date): string {
@@ -52,6 +56,8 @@ export function CompactDateTimeRangePicker({
   end,
   onChange,
   className,
+  presets,
+  pastOnly = false,
 }: CompactDateTimeRangePickerProps) {
   const { t } = useTranslation()
   const [open, setOpen] = useState(false)
@@ -89,9 +95,9 @@ export function CompactDateTimeRangePicker({
     setOpen(false)
   }
 
-  const applyPreset = (kind: 'today' | '7d' | 'week' | '30d' | 'month') => {
+  const applyPreset = (kind: DateTimeRangePreset) => {
     const now = dayjs()
-    const presets = {
+    const ranges = {
       today: {
         start: now.startOf('day').toDate(),
         end: now.endOf('day').toDate(),
@@ -113,7 +119,10 @@ export function CompactDateTimeRangePicker({
         end: now.endOf('month').toDate(),
       },
     }
-    const range = presets[kind]
+    const range = {
+      ...ranges[kind],
+      end: pastOnly ? now.toDate() : ranges[kind].end,
+    }
     setDraftStart(toInputValue(range.start))
     setDraftEnd(toInputValue(range.end))
     onChange(range)
@@ -180,51 +189,28 @@ export function CompactDateTimeRangePicker({
           </div>
 
           <div className='flex flex-wrap gap-1.5'>
-            <Button
-              type='button'
-              variant='secondary'
-              size='sm'
-              className='h-7 flex-1 px-2 text-xs'
-              onClick={() => applyPreset('today')}
-            >
-              {t('Today')}
-            </Button>
-            <Button
-              type='button'
-              variant='secondary'
-              size='sm'
-              className='h-7 flex-1 px-2 text-xs'
-              onClick={() => applyPreset('7d')}
-            >
-              {t('7 Days')}
-            </Button>
-            <Button
-              type='button'
-              variant='secondary'
-              size='sm'
-              className='h-7 flex-1 px-2 text-xs'
-              onClick={() => applyPreset('week')}
-            >
-              {t('This week')}
-            </Button>
-            <Button
-              type='button'
-              variant='secondary'
-              size='sm'
-              className='h-7 flex-1 px-2 text-xs'
-              onClick={() => applyPreset('30d')}
-            >
-              {t('30 Days')}
-            </Button>
-            <Button
-              type='button'
-              variant='secondary'
-              size='sm'
-              className='h-7 flex-1 px-2 text-xs'
-              onClick={() => applyPreset('month')}
-            >
-              {t('Current month')}
-            </Button>
+            {(
+              [
+                { kind: 'today', label: t('Today') },
+                { kind: '7d', label: t('7 Days') },
+                { kind: 'week', label: t('This week') },
+                { kind: '30d', label: t('30 Days') },
+                { kind: 'month', label: t('Current month') },
+              ] satisfies { kind: DateTimeRangePreset; label: string }[]
+            )
+              .filter((preset) => !presets || presets.includes(preset.kind))
+              .map((preset) => (
+                <Button
+                  key={preset.kind}
+                  type='button'
+                  variant='secondary'
+                  size='sm'
+                  className='h-7 flex-1 px-2 text-xs'
+                  onClick={() => applyPreset(preset.kind)}
+                >
+                  {preset.label}
+                </Button>
+              ))}
           </div>
 
           <div className='flex justify-end'>

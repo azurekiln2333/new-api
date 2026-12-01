@@ -733,8 +733,13 @@ func TestConsoleForwarderScope(t *testing.T) {
 		{method: http.MethodOptions, path: "/api/user/self", forwarded: true},
 		{method: http.MethodGet, path: "/api/unknown/new-console-route", forwarded: true},
 		{method: http.MethodPost, path: "/api/status/test", forwarded: true},
+		{method: http.MethodGet, path: "/api/channel/42/fingerprint/options", forwarded: true},
+		{method: http.MethodPost, path: "/api/channel/42/fingerprint/preview", forwarded: true},
+		{method: http.MethodPost, path: "/api/channel/42/fingerprint", forwarded: true},
 		{method: http.MethodGet, path: "/api/channel/42/fingerprint/job-1", forwarded: true},
 		{method: http.MethodPost, path: "/api/channel/42/fingerprint/job-1/cancel", forwarded: true},
+		{method: http.MethodPost, path: "/api/channel/42/fingerprint/job-1/retry", forwarded: true},
+		{method: http.MethodPost, path: "/api/channel/multi_key/manage", forwarded: true},
 		{method: http.MethodPost, path: "/api/channel/ollama/pull/stream", forwarded: true},
 		{method: http.MethodGet, path: "/api/status/test", forwarded: false},
 		{method: http.MethodPost, path: "/v1/chat/completions", forwarded: false},
@@ -1009,32 +1014,60 @@ func TestConsoleForwarderReturns503ForMasterLocalJobs(t *testing.T) {
 	})
 
 	testCases := []struct {
+		name   string
 		method string
 		path   string
+		body   string
 		status int
 	}{
+		{method: http.MethodPost, path: "/api/channel/42/fingerprint/preview", status: http.StatusServiceUnavailable},
+		{method: http.MethodPost, path: "/api/channel/42/fingerprint", status: http.StatusServiceUnavailable},
 		{method: http.MethodGet, path: "/api/channel/42/fingerprint/job-1", status: http.StatusServiceUnavailable},
 		{method: http.MethodPost, path: "/api/channel/42/fingerprint/job-1/cancel", status: http.StatusServiceUnavailable},
+		{method: http.MethodPost, path: "/api/channel/42/fingerprint/job-1/retry", status: http.StatusServiceUnavailable},
+		{name: "model sync preview", method: http.MethodPost, path: "/api/channel/multi_key/manage", body: `{"channel_id":42,"action":"sync_key_models","apply":false}`, status: http.StatusServiceUnavailable},
+		{name: "model sync apply", method: http.MethodPost, path: "/api/channel/multi_key/manage", body: `{"channel_id":42,"action":"sync_key_models","apply":true,"preview_token":"master-preview"}`, status: http.StatusServiceUnavailable},
+		{name: "management route stays master-affine", method: http.MethodPost, path: "/api/channel/multi_key/manage", body: `{"channel_id":42,"action":"get_key_status"}`, status: http.StatusServiceUnavailable},
 		{method: http.MethodPost, path: "/api/channel/ollama/pull/stream", status: http.StatusServiceUnavailable},
-		{method: http.MethodPost, path: "/api/channel/42/fingerprint", status: http.StatusOK},
+		{method: http.MethodGet, path: "/api/channel/42/fingerprint/options", status: http.StatusOK},
+		{method: http.MethodGet, path: "/api/channel/42/plugin_credentials", status: http.StatusOK},
+		{method: http.MethodGet, path: "/api/models", status: http.StatusOK},
 		{method: http.MethodPost, path: "/api/channel/42/plugin_login", status: http.StatusOK},
 		{method: http.MethodPost, path: "/api/channel/42/plugin_login/continue", status: http.StatusOK},
 		{method: http.MethodPost, path: "/api/channel/plugin_login/callback", status: http.StatusOK},
 		{method: http.MethodPost, path: "/api/channel/ollama/pull", status: http.StatusOK},
 		{method: http.MethodPost, path: "/api/channel/42/fingerprint/job-1", status: http.StatusOK},
 		{method: http.MethodGet, path: "/api/channel/42/fingerprint/job-1/cancel", status: http.StatusOK},
+		{method: http.MethodPost, path: "/api/channel/multi_key/manage/other", status: http.StatusOK},
 	}
 	for _, testCase := range testCases {
-		t.Run(testCase.method+" "+testCase.path, func(t *testing.T) {
+		name := testCase.method + " " + testCase.path
+		if testCase.name != "" {
+			name += "/" + testCase.name
+		}
+		t.Run(name, func(t *testing.T) {
 			localCalls.Store(0)
+			trackedBody := &consoleTrackedBody{reader: strings.NewReader(testCase.body)}
+			request := consolePublicRequest(t, testCase.method, testCase.path, testCase.body)
+			request.Body = trackedBody
 			recorder := httptest.NewRecorder()
-			engine.ServeHTTP(recorder, consolePublicRequest(t, testCase.method, testCase.path, ""))
+			engine.ServeHTTP(recorder, request)
 			assert.Equal(t, testCase.status, recorder.Code)
+			assert.Zero(t, trackedBody.reads.Load(), "fallback routing must not inspect the request body")
+			assert.False(t, trackedBody.closed.Load(), "fallback routing must leave the server-owned body open")
 			if testCase.status == http.StatusServiceUnavailable {
-				assert.Zero(t, localCalls.Load(), "a master-process-local job must not be answered by the worker")
+				assert.Zero(t, localCalls.Load(), "master-affine routes must not reach worker handlers")
+				var response map[string]any
+				require.NoError(t, common.Unmarshal(recorder.Body.Bytes(), &response))
+				assert.Equal(t, map[string]any{
+					"success":     false,
+					"message":     "console master unavailable",
+					"message_key": "console master unavailable",
+				}, response)
 				return
 			}
-			assert.Equal(t, int32(1), localCalls.Load(), "shared state and new jobs may use pre-send local fallback")
+			assert.Equal(t, int32(1), localCalls.Load(), "unrelated shared-state routes retain pre-send local fallback")
+			assert.Equal(t, "local", recorder.Body.String())
 		})
 	}
 }

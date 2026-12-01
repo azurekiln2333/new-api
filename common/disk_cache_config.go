@@ -149,21 +149,14 @@ func ResetDiskCacheStats() {
 	atomic.StoreInt64(&diskCacheStats.MemoryCacheHits, 0)
 }
 
-// ResetDiskCacheUsage 重置磁盘缓存使用量统计（用于清理缓存后）
+// ResetDiskCacheUsage must not erase live reservations or surviving files.
 func ResetDiskCacheUsage() {
-	atomic.StoreInt64(&diskCacheStats.ActiveDiskFiles, 0)
-	atomic.StoreInt64(&diskCacheStats.CurrentDiskUsageBytes, 0)
+	SyncDiskCacheStats()
 }
 
-// SyncDiskCacheStats 从实际磁盘状态同步统计信息
-// 用于修正统计与实际不符的情况
+// SyncDiskCacheStats reconciles orphans while retaining in-flight reservations.
 func SyncDiskCacheStats() {
-	fileCount, totalSize, err := GetDiskCacheInfo()
-	if err != nil {
-		return
-	}
-	atomic.StoreInt64(&diskCacheStats.ActiveDiskFiles, int64(fileCount))
-	atomic.StoreInt64(&diskCacheStats.CurrentDiskUsageBytes, totalSize)
+	syncDiskCacheUsage()
 }
 
 // IsDiskCacheAvailable 检查是否可以创建新的磁盘缓存
@@ -171,7 +164,9 @@ func IsDiskCacheAvailable(requestSize int64) bool {
 	if !IsDiskCacheEnabled() {
 		return false
 	}
+	// Advisory only. The writer reserves each actual chunk under the shared
+	// cache lock; callers must not treat this snapshot as a reservation.
 	maxBytes := GetDiskCacheMaxSizeBytes()
 	currentUsage := atomic.LoadInt64(&diskCacheStats.CurrentDiskUsageBytes)
-	return currentUsage+requestSize <= maxBytes
+	return requestSize >= 0 && currentUsage <= maxBytes && requestSize <= maxBytes-currentUsage
 }

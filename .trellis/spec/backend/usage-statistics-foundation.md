@@ -91,6 +91,23 @@ The hosted released probe must also migrate the actual released schema twice.
 Record exact SHA/engine evidence; source acceptance is not database compatibility
 or retention readiness.
 
+Acceptance evidence must name the actual adverse boundary. In
+`TestUsageEventBackfillBatchResumesAfterTransactionalFailure`, require the
+source-read interruption and held-read/live-write/late-source-arrival branches on
+all three primary engines. A frozen watermark may finish importing its own set
+while a later source row stays retained; it does not certify whole-history coverage.
+`TestUsageEventBackfillClickHousePreservesPhysicalMultiplicity` requires real
+ClickHouse identical physical tuples spanning a batch boundary and preserves all
+occurrences through resume and replay. `TestUsageEventRecoveryAfterProcessRestart`
+uses two sequential test-binary processes sharing only the disposable fixture
+database: one exits with a failed ready obligation, the next recovers it once.
+Closing and reopening a connection in one process is not restart evidence.
+The actual admin/self list, export and statistics handlers in
+`TestLogExportDatabaseMatrix` must show empty retained rows/export counts after
+physical deletion while durable totals and historical rates remain identical.
+Hosted required-pass manifests include each parent, engine and named branch;
+missing or skipped cases fail the gate.
+
 ## 7. Wrong vs Correct
 
 Wrong: interpret a successful AutoMigrate or an empty retry page as complete
@@ -185,6 +202,25 @@ schemas are a prerequisite. Non-master primary startup checks and durable
 prerequisite helpers still run and may write; this is not a read-only connection
 mode or permission to perform production cutover. Native TTL and external SQL
 deletion remain separate operational controls.
+
+The existing release must deliver this separate executable alongside the server:
+both Docker images contain `/usage-statistics`, while binary releases include
+matching Linux amd64/arm64, macOS arm64 and Windows amd64 companions in their
+checksum manifests. The server entrypoint remains `/new-api`. Invoke the tool
+inside the application container, not the PostgreSQL container, so it uses the
+intended `SQL_DSN`/`LOG_SQL_DSN` and live source identity configuration. Preserve
+that configuration and the external fence for every page/resume/activation call.
+Do not print credentials or invent a fence digest as a substitute for the fence.
+
+`docker exec <application-container> /usage-statistics activate -h` is a
+no-database argument-help check: current parsing prints `Usage of activate:` and
+`flag: help requested`, then exits 1 before environment/database initialization.
+Top-level `-h` is not an operation. `inspect-baseline` and `inspect-backfill` are
+operator actions with the startup-write caveat above, not harmless help commands.
+Use the actual emitted baseline/count/digest and frozen plan fields; there is no
+one-command automatic import/activation or automatic deletion on installation.
+After proved activation, the ROOT retained-log verification task and guarded
+cleanup remain the supported maintenance path; direct SQL deletion bypasses it.
 
 ### Validation and error matrix
 
@@ -336,3 +372,82 @@ Wrong: aggregate retained logs or hourly projections to guess minute curves, the
 fill unknown historical periods as verified zero. Correct: aggregate durable
 ready event seconds once, normalize each selected bucket's actual duration and
 retain API coverage and the chart's unknown-value and readiness handling.
+
+## 10. Retained-log verification task
+
+### 1. Scope / Trigger
+
+The maintenance UI answers whether the numeric consume/refund rows observed in
+the current log database have matching durable evidence. This read-only check
+never imports, activates, deletes logs, changes TTL or authorizes SQL truncation.
+
+### 2. Signatures
+
+`POST /api/system/tasks/usage-statistics-verify` is root-session-only and no-store.
+Optional positive integer `target_timestamp` is exclusive; omission selects all
+retained numeric rows. Existing system-task current/detail APIs expose task type
+`usage_statistics_verify` and its progress/result.
+
+`UpdateSystemTaskStateWithContext`, `FinishSystemTaskWithContext` and
+`ReleaseSystemTaskLockWithContext` accept the caller context; legacy wrappers
+retain their existing signatures and behavior for unrelated handlers.
+
+### 3. Contracts
+
+`VerifyRetainedUsageLogs(ctx, target, progress)` uses pages of at most 100 and the
+existing exact deletion-proof verifier. Result fields include `source_kind`,
+`observed_at`, nullable `target_timestamp`/`min_timestamp`/`max_timestamp`,
+`total`, `checked`, `verified`, `blocked`, `progress`, `scan_complete`,
+`snapshot_verified`, `source_changed`, `cleanup_supported`,
+`activation_installed`, `reason_code` and `full_history_coverage`.
+
+Do not conflate physical retained-row counts with usage totals or complete
+historical coverage. Start/end extent comparisons detect some source changes,
+but not all same-count/time-range mutations. The result describes an observed
+set, not a distributed freeze or reusable cleanup token. Application cleanup
+must still verify its exact rows; activation keeps its operator-held source,
+old-writer/buffer and TTL fence prerequisites.
+
+Retain the last completed task ID when current-task polling returns null. After
+an uncertain POST, discover an existing task; a null discovery is still
+unconfirmed and cannot silently initiate another verification.
+
+Verification progress uses the running context for both UPDATE and MySQL
+unchanged-row lease confirmation COUNT. Terminal progress, result and release
+share one five-second `context.WithoutCancel` cleanup context. Cancellation may
+record failure but never bypass running-status, owner or unexpired-lease guards.
+Never leave the progress COUNT unbounded or create a fresh deadline per terminal
+write; both would escape the intended cancellation or cleanup budget.
+
+### 4. Validation & Error Matrix
+
+| Condition | Result |
+| --- | --- |
+| Missing historical lineage | `lineage_not_installed`; no imports or marker writes |
+| A retained row lacks exact durable proof | `row_proof_blocked`; no delete permission |
+| Observed extent changes | `source_changed`; explicit new verification required |
+| ClickHouse source | Metadata plus `clickhouse_cleanup_unsupported`; never verified cleanup |
+| Query/cancellation/progress-persistence error | Failure or unconfirmed result; never successful empty proof |
+| Repeated/malformed/non-positive cutoff | Invalid parameters before task enqueue |
+
+### 5. Good / Base / Bad Cases
+
+Good: all observed numeric rows have exact independent facts and the UI reports
+the snapshot time/range/counts. Base: no lineage explains why the check cannot
+confirm readiness. Bad: interpret a green result as permission to truncate the
+database or assert that unavailable historical logs were imported.
+
+### 6. Tests Required
+
+`TestRetainedUsageLogVerificationDatabaseMatrix` runs on real SQLite/MySQL/PostgreSQL;
+`TestRetainedUsageLogVerificationClickHouseMetadata` runs against actual ClickHouse.
+`TestSystemTaskUsageStatisticsVerificationProgressAndHistory` covers scheduling,
+progress/history, UPDATE/COUNT cancellation and lost-lease failure handling with
+deterministic barriers. The real-router session test covers root,
+admin/user/PAT denials and repeated task reuse. Existing maintenance UI tests
+cover completed-result retention, uncertain POST discovery, retry and no mutation.
+
+### 7. Wrong vs Correct
+
+Wrong: remove warnings by claiming every retained row is safe without checking it.
+Correct: show the exact observed proof and keep guarded cleanup authoritative.

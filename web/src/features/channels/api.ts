@@ -292,8 +292,13 @@ export async function getChannelOptions(
 /**
  * Get single channel by ID
  */
-export async function getChannel(id: number): Promise<GetChannelResponse> {
-  const res = await api.get(`/api/channel/${id}`)
+export async function getChannel(
+  id: number,
+  signal?: AbortSignal
+): Promise<GetChannelResponse> {
+  const res = signal
+    ? await api.get(`/api/channel/${id}`, { signal })
+    : await api.get(`/api/channel/${id}`)
   return res.data
 }
 
@@ -1314,12 +1319,14 @@ export async function getChannelBalanceTask(taskId: string): Promise<{
 /**
  * Get all available models
  */
-export async function getAllModels(): Promise<{
+export async function getAllModels(signal?: AbortSignal): Promise<{
   success: boolean
   message?: string
   data?: Array<{ id: string; [key: string]: unknown }>
 }> {
-  const res = await api.get('/api/channel/models')
+  const res = signal
+    ? await api.get('/api/channel/models', { signal })
+    : await api.get('/api/channel/models')
   return res.data
 }
 

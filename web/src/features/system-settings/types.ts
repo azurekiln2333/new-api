@@ -123,6 +123,40 @@ export type LogCleanupTask = SystemTask<
   LogCleanupTaskResult
 >
 
+export type UsageStatisticsVerificationPayload = {
+  target_timestamp?: number
+}
+
+export type UsageStatisticsVerificationState = {
+  source_kind: 'relational' | 'clickhouse' | 'unknown'
+  observed_at: number
+  target_timestamp: number | null
+  min_timestamp: number | null
+  max_timestamp: number | null
+  total: number
+  checked: number
+  verified: number
+  blocked: number
+  progress: number
+}
+
+export type UsageStatisticsVerificationResult =
+  UsageStatisticsVerificationState & {
+    scan_complete: boolean
+    snapshot_verified: boolean
+    source_changed: boolean
+    cleanup_supported: boolean
+    activation_installed: boolean
+    reason_code: string
+    full_history_coverage: 'unknown'
+  }
+
+export type UsageStatisticsVerificationTask = SystemTask<
+  UsageStatisticsVerificationPayload,
+  UsageStatisticsVerificationState,
+  UsageStatisticsVerificationResult
+>
+
 export type SystemTaskResponse<TTask = SystemTask | null> = {
   success: boolean
   message: string

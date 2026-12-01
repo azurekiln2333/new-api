@@ -7,6 +7,7 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
+	"github.com/QuantumNous/new-api/i18n"
 	"github.com/QuantumNous/new-api/logger"
 	"github.com/QuantumNous/new-api/model"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
@@ -216,6 +217,9 @@ func RecordRelayErrorLog(c *gin.Context, channelId int, err *types.NewAPIError, 
 		return
 	}
 	c.Set("request_error_log_written", true)
+	if captureErr := CaptureRequestErrorMonitor(c, channelId, err, relayInfo); captureErr != nil {
+		logger.LogWarn(c, common.LogText("request error monitor capture failed"))
+	}
 	userId := c.GetInt("id")
 	tokenName := c.GetString("token_name")
 	modelName := c.GetString("original_model")
@@ -225,10 +229,27 @@ func RecordRelayErrorLog(c *gin.Context, channelId int, err *types.NewAPIError, 
 	if c.Request != nil && c.Request.URL != nil {
 		other.SetPublic("request_path", c.Request.URL.Path)
 	}
-	other.SetPublic("error_type", err.GetErrorType())
-	other.SetPublic("error_code", err.GetErrorCode())
+	publicError := prepareSafeClientError(err, i18n.LangEn, c.GetString(common.RequestIdKey))
+	if RelayErrorSource(err) == "upstream" {
+		clientError := publicError.ToOpenAIError()
+		other.SetPublic("error_type", clientError.Type)
+		other.SetPublic("error_code", clientError.Code)
+	} else {
+		other.SetPublic("error_type", err.GetErrorType())
+		other.SetPublic("error_code", err.GetErrorCode())
+	}
 	other.SetPublic("status_code", err.StatusCode)
 	AppendRelayLogAdminInfo(c, relayInfo, other)
+	// Keep the bounded retry evidence without archiving arbitrary provider
+	// codes. The internal policy still holds the original decision inputs.
+	if events := RequestPolicy(c).Events(); len(events) > 0 {
+		for i := range events {
+			if events[i].ErrorSource == "upstream" && events[i].ErrorCode != "" {
+				events[i].ErrorCode = "upstream_error"
+			}
+		}
+		other.SetAdmin("request_policy", events)
+	}
 	appendRequestConversionChain(relayInfo, other)
 	appendFinalRequestFormat(relayInfo, other)
 	appendRequestPluginRecord(relayInfo, other)
@@ -239,5 +260,5 @@ func RecordRelayErrorLog(c *gin.Context, channelId int, err *types.NewAPIError, 
 		startTime = time.Now()
 	}
 	useTimeSeconds := int(time.Since(startTime).Seconds())
-	model.RecordErrorLog(c, userId, channelId, modelName, tokenName, err.MaskSensitiveErrorWithStatusCode(common.UpstreamAddresses(c)...), tokenId, useTimeSeconds, common.GetContextKeyBool(c, constant.ContextKeyIsStream), userGroup, other)
+	model.RecordErrorLog(c, userId, channelId, modelName, tokenName, publicError.MaskSensitiveErrorWithStatusCode(common.UpstreamAddresses(c)...), tokenId, useTimeSeconds, common.GetContextKeyBool(c, constant.ContextKeyIsStream), userGroup, other)
 }

@@ -22,14 +22,14 @@ User authorized implementation, cloud-only validation, commit, push and the exis
 
 ## Acceptance Criteria
 
-- [ ] Worker with forwarding configured serves a console request with zero worker DB/Redis calls; relay routes are not forwarded.
-- [ ] Without forwarding configured, behavior is unchanged.
-- [ ] Spoofed forwarding headers (missing/invalid proof or non-internal source) are ignored; valid proof yields the real client IP for rate limiting and audit.
-- [ ] Login, refresh, logout, OAuth callback, passkey and cookie flows work through a worker domain; Origin/CSRF validation still rejects foreign origins.
-- [ ] Streaming console responses flush incrementally through the forwarder.
-- [ ] Dial failure falls back locally; post-send failure returns 502 without replay; loop guard prevents re-forwarding.
-- [ ] Regression tests extend existing middleware/router test files; all validation runs in GitHub Actions only.
-- [ ] Deployment notes (env vars per node) are given in the task report, not in a new `docs/` file.
+- [x] Worker with forwarding configured serves a console request with zero worker DB/Redis calls; relay routes are not forwarded.
+- [x] Without forwarding configured, behavior is unchanged.
+- [x] Spoofed forwarding headers (missing/invalid proof or non-internal source) are ignored; valid proof yields the real client IP for rate limiting and audit.
+- [x] Login, refresh, logout, OAuth callback, passkey and cookie flows work through a worker domain; Origin/CSRF validation still rejects foreign origins.
+- [x] Streaming console responses flush incrementally through the forwarder.
+- [x] Dial failure falls back locally; post-send failure returns 502 without replay; loop guard prevents re-forwarding.
+- [x] Regression tests extend existing middleware/router test files; all validation runs in GitHub Actions only.
+- [x] Deployment notes (env vars per node) are given in the task report, not in a new `docs/` file.
 
 ## Out of scope
 

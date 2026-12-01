@@ -33,15 +33,15 @@ The user explicitly requested all statistics, a Trellis plan before implementati
 
 ## Acceptance criteria
 
-- [ ] The endpoint/UI inventory maps every usage total and ranking to an independent source, and identifies actual retained-log/storage operations explicitly.
-- [ ] Hosted integration fixtures record numeric events, capture every affected summary/ranking/channel/model result, delete all associated logs, and obtain the same results afterward. Retained-row lists correctly become empty.
-- [ ] Collection works with logging/export/content disabled, cross-node duplicate delivery, failed writes/projections, process restart and replay. No successful event is applied twice; failures leave durable recovery state.
-- [ ] Mixed raw/Anthropic usage, zero-token fees, diagnostics, asynchronous submit/positive adjustment/refund and repeated request IDs preserve their existing measures and event cardinality.
-- [ ] Inclusive second boundaries, recent 60-second intersections, fuzzy/exact filters, historical names, renamed/deleted entities and server self scoping remain correct.
-- [ ] Historical backfill is repeatable after interrupted reads/commits, interleaved live writes and late events. Legacy aggregate overlap and missing coverage are explicit and tested; neither blind addition nor destructive replacement is accepted.
-- [ ] Each relational row can be deleted only after exact source linkage/full-payload verification and all applicable projections are committed, using only verified row IDs. Unrelated active writer epochs do not block that proven row. Whole-history coverage remains partial/unknown for unresolved losses. ClickHouse broad-range cleanup requires complete multiset coverage and a no-late-write fence for that range; native TTL remains separate.
-- [ ] Real SQLite/MySQL/PostgreSQL fresh and released-upgrade startup twice, separate-log-store cases, ClickHouse source identity/multiplicity and focused race tests pass on the final exact hosted SHA. Record versions, commands and results; skips are not passes.
-- [ ] User receives a clear completion/readiness statement before returning to the separate production cleanup session. No completion or cleanup-ready claim while any required gate remains open.
+- [x] The endpoint/UI inventory maps every usage total and ranking to an independent source, and identifies actual retained-log/storage operations explicitly.
+- [x] Hosted integration fixtures record numeric events, capture every affected summary/ranking/channel/model result, delete all associated logs, and obtain the same results afterward. Retained-row lists correctly become empty.
+- [x] Collection works with logging/export/content disabled, cross-node duplicate delivery, failed writes/projections, process restart and replay. No successful event is applied twice; failures leave durable recovery state.
+- [x] Mixed raw/Anthropic usage, zero-token fees, diagnostics, asynchronous submit/positive adjustment/refund and repeated request IDs preserve their existing measures and event cardinality.
+- [x] Inclusive second boundaries, recent 60-second intersections, fuzzy/exact filters, historical names, renamed/deleted entities and server self scoping remain correct.
+- [x] Historical backfill is repeatable after interrupted reads/commits, interleaved live writes and late events. Legacy aggregate overlap and missing coverage are explicit and tested; neither blind addition nor destructive replacement is accepted.
+- [x] Each relational row can be deleted only after exact source linkage/full-payload verification and all applicable projections are committed, using only verified row IDs. Unrelated active writer epochs do not block that proven row. Whole-history coverage remains partial/unknown for unresolved losses. ClickHouse broad-range cleanup requires complete multiset coverage and a no-late-write fence for that range; native TTL remains separate.
+- [x] Real SQLite/MySQL/PostgreSQL fresh and released-upgrade startup twice, separate-log-store cases, ClickHouse source identity/multiplicity and focused race tests pass on the final exact hosted SHA. Record versions, commands and results; skips are not passes.
+- [x] User receives a clear completion/readiness statement before returning to the separate production cleanup session. No completion or cleanup-ready claim while any required gate remains open.
 
 ## Scope limits
 

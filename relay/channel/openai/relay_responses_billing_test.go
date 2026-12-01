@@ -16,6 +16,7 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
+	"github.com/QuantumNous/new-api/i18n"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	relayconstant "github.com/QuantumNous/new-api/relay/constant"
 	"github.com/QuantumNous/new-api/relay/helper"
@@ -783,6 +784,7 @@ func TestOaiResponsesStreamHandlerFailsBeforeCommit(t *testing.T) {
 // Once the client has usable output, a later failure is delivered inside the
 // open stream. It is never replayed, because the client already saw the answer.
 func TestOaiResponsesStreamHandlerKeepsPostCommitFailureInStream(t *testing.T) {
+	require.NoError(t, i18n.Init())
 	gin.SetMode(gin.TestMode)
 	oldTimeout := constant.StreamingTimeout
 	constant.StreamingTimeout = 30
@@ -817,7 +819,11 @@ func TestOaiResponsesStreamHandlerKeepsPostCommitFailureInStream(t *testing.T) {
 	assert.Equal(t, 14, usage.TotalTokens)
 	assert.True(t, c.Writer.Written())
 	assert.Contains(t, w.Body.String(), "partial answer")
-	assert.Contains(t, w.Body.String(), "upstream died")
+	_, terminal, found := strings.Cut(w.Body.String(), "event: response.failed\ndata: ")
+	require.True(t, found, "the committed stream retains its terminal failure event")
+	assert.JSONEq(t, `{"type":"response.failed","response":{"id":"resp_1","status":"failed","usage":{"input_tokens":11,"output_tokens":3,"total_tokens":14},"error":{"message":"The upstream provider is temporarily unavailable.","type":"upstream_error","param":"","code":"upstream_unavailable"}}}`, strings.TrimSpace(terminal))
+	assert.NotContains(t, w.Body.String(), "upstream died")
+	assert.NotContains(t, w.Body.String(), "server_error")
 	require.NotNil(t, info.StreamStatus)
 	assert.Equal(t, string(relaycommon.ResponseOutcomeFailed), info.StreamStatus.ResponseOutcome())
 }
@@ -888,4 +894,284 @@ func TestResponsesPostOutputTruncationEmitsFailure(t *testing.T) {
 	assert.Contains(t, w.Body.String(), "partial answer")
 	assert.Contains(t, w.Body.String(), "event: response.failed\n")
 	assert.NotContains(t, w.Body.String(), "data: [DONE]")
+}
+
+func TestOpenAIHandlersRejectUntypedUpstreamErrors(t *testing.T) {
+	for _, handler := range []struct {
+		name string
+		run  func(*gin.Context, *relaycommon.RelayInfo, *http.Response) (*dto.Usage, *types.NewAPIError)
+	}{
+		{"chat", OpenaiHandler},
+		{"responses", OaiResponsesHandler},
+		{"chat to responses", OaiChatToResponsesHandler},
+	} {
+		for _, tc := range []struct {
+			name string
+			body string
+		}{
+			{"channel code", `{"error":{"message":"Buy at https://pay.example.test or join support-room-alpha","code":"channel:invalid_key","param":"sk-secret-fragment","metadata":{"contact":"support-room-alpha"}}}`},
+			{"message only", `{"error":{"message":"Buy at https://pay.example.test or join support-room-alpha sk-secret-fragment"}}`},
+			{"code only", `{"error":{"code":"sk-secret-fragment"}}`},
+			{"metadata only", `{"error":{"metadata":{"contact":"support-room-alpha sk-secret-fragment"}}}`},
+		} {
+			t.Run(handler.name+"/"+tc.name, func(t *testing.T) {
+				c, recorder, resp, info := newResponsesChatTestContext(t, tc.body, false)
+				c.Request.Header.Set("Accept-Language", "en")
+				resp.Header.Set("Content-Type", "application/json")
+				usage, apiErr := handler.run(c, info, resp)
+				require.NotNil(t, apiErr, "a 200 error object is still an upstream failure")
+				assert.Nil(t, usage, "a refusal must not synthesize billable usage")
+				assert.Equal(t, http.StatusOK, apiErr.StatusCode)
+				assert.False(t, types.IsSkipRetryError(apiErr))
+				assert.False(t, c.Writer.Written())
+				assert.Empty(t, recorder.Body.String())
+				originalCode, originalMessage := apiErr.GetErrorCode(), apiErr.Error()
+				beforeRetry, beforeHealth := service.DecideRelayRetry(c, apiErr, 1), service.ShouldDisableChannel(apiErr)
+				wire := service.PrepareSafeClientError(c, apiErr).ToOpenAIError()
+				assert.Equal(t, "upstream_error", wire.Code)
+				assert.Equal(t, "The upstream provider returned an error. (request id: responses-test)", wire.Message)
+				assert.Empty(t, wire.Param)
+				assert.Empty(t, wire.Metadata)
+				assert.Equal(t, originalCode, apiErr.GetErrorCode())
+				assert.Equal(t, originalMessage, apiErr.Error())
+				assert.Equal(t, beforeRetry, service.DecideRelayRetry(c, apiErr, 1))
+				assert.Equal(t, beforeHealth, service.ShouldDisableChannel(apiErr))
+			})
+		}
+		t.Run(handler.name+"/empty legacy error object", func(t *testing.T) {
+			const body = `{"id":"success_1","model":"gpt-test","error":{},"status":"completed","choices":[{"index":0,"message":{"role":"assistant","content":"answer"},"finish_reason":"stop"}],"output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"answer"}]}],"usage":{"input_tokens":11,"output_tokens":3,"prompt_tokens":11,"completion_tokens":3,"total_tokens":14}}`
+			c, recorder, resp, info := newResponsesChatTestContext(t, body, false)
+			resp.Header.Set("Content-Type", "application/json")
+			usage, apiErr := handler.run(c, info, resp)
+			require.Nil(t, apiErr)
+			require.NotNil(t, usage)
+			assert.Equal(t, 11, usage.PromptTokens)
+			assert.Equal(t, 3, usage.CompletionTokens)
+			assert.Equal(t, 14, usage.TotalTokens)
+			assert.Contains(t, recorder.Body.String(), "answer")
+		})
+	}
+}
+
+func TestOaiStreamHandlerProjectsOutboundErrors(t *testing.T) {
+	previousTimeout := constant.StreamingTimeout
+	constant.StreamingTimeout = 30
+	t.Cleanup(func() { constant.StreamingTimeout = previousTimeout })
+	const refusal = `{"id":"error-envelope","sequence_number":9007199254740993,"error":{"message":"Buy at https://pay.example.test or join support-room-alpha","code":"do_request_failed","param":"sk-secret-fragment","metadata":{"contact":"support-room-alpha"}},"usage":{"prompt_tokens":11,"completion_tokens":3,"total_tokens":14}}`
+	const partial = `{"id":"chat_1","model":"gpt-test","choices":[{"index":0,"delta":{"content":"partial answer"},"finish_reason":null}]}`
+	const terminal = `{"id":"chat_1","model":"gpt-test","choices":[{"index":0,"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":11,"completion_tokens":3,"total_tokens":14}}`
+	for _, tc := range []struct {
+		name        string
+		before      string
+		after       string
+		rootType    string
+		forceFormat bool
+		thinking    bool
+		channelType int
+	}{
+		{name: "error only buffered final"},
+		{name: "error after output buffered final", before: partial},
+		{name: "error emitted before next chunk", before: partial, after: terminal},
+		{name: "force format retains error", before: partial, forceFormat: true},
+		{name: "thinking conversion retains error", before: partial, thinking: true},
+		{name: "plugin converted Chat output", before: partial, after: terminal, channelType: constant.ChannelTypeTaskPlugin},
+		{name: "object type extension cannot hide error", rootType: `{}`},
+		{name: "array type extension cannot hide error", rootType: `[]`},
+		{name: "number type extension cannot hide error", rootType: `0`},
+		{name: "boolean type extension cannot hide error", rootType: `false`},
+		{name: "null type extension cannot hide error", rootType: `null`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body := "data: " + refusal + "\n\n"
+			if tc.rootType != "" {
+				// The object variant is the reported envelope; the following frame
+				// retains the exact upstream usage and sequence-number assertions.
+				prefix := fmt.Sprintf(`{"type":%s,"error":{"message":"Buy at https://pay.example.test sk-secret-fragment","code":"do_request_failed"}}`, tc.rootType)
+				body = "data: " + prefix + "\n\n" + body
+			}
+			if tc.before != "" {
+				body = "data: " + tc.before + "\n\n" + body
+			}
+			if tc.after != "" {
+				body += "data: " + tc.after + "\n\n"
+			}
+			body += "data: [DONE]\n\n"
+			c, recorder, resp, info := newResponsesChatTestContext(t, body, true)
+			c.Request.Header.Set("Accept-Language", "en")
+			info.RelayMode = relayconstant.RelayModeChatCompletions
+			info.ChannelType = tc.channelType
+			info.ChannelSetting.ForceFormat = tc.forceFormat
+			info.ChannelSetting.ThinkingToContent = tc.thinking
+			usage, apiErr := OaiStreamHandler(c, info, resp)
+			require.Nil(t, apiErr)
+			require.NotNil(t, usage)
+			assert.Equal(t, 11, usage.PromptTokens)
+			assert.Equal(t, 3, usage.CompletionTokens)
+			assert.Equal(t, 14, usage.TotalTokens)
+			assert.Equal(t, relaycommon.StreamEndReasonDone, info.StreamStatus.EndReason)
+			assert.False(t, info.StreamStatus.HasErrors())
+			got := recorder.Body.String()
+			assert.Equal(t, http.StatusOK, recorder.Code)
+			assert.Contains(t, got, `"id":"error-envelope"`)
+			assert.Contains(t, got, `"sequence_number":9007199254740993`)
+			assert.Contains(t, got, `"code":"upstream_error"`)
+			if tc.rootType != "" {
+				assert.Equal(t, 2, strings.Count(got, `"code":"upstream_error"`), "both error envelopes remain visible")
+			}
+			assert.Contains(t, got, "The upstream provider returned an error. (request id: responses-test)")
+			assert.Contains(t, got, `"prompt_tokens":11`)
+			assert.Contains(t, got, `"completion_tokens":3`)
+			assert.Contains(t, got, "data: [DONE]")
+			for _, fragment := range []string{"pay.example.test", "support-room-alpha", "sk-secret-fragment", "do_request_failed"} {
+				assert.NotContains(t, got, fragment)
+			}
+			if tc.before != "" {
+				assert.Contains(t, got, "partial answer")
+			}
+		})
+	}
+}
+
+func TestOaiStreamHandlerValidatesOutboundEnvelopes(t *testing.T) {
+	previousTimeout := constant.StreamingTimeout
+	constant.StreamingTimeout = 30
+	t.Cleanup(func() { constant.StreamingTimeout = previousTimeout })
+	const partial = `{"id":"chat_1","model":"gpt-test","choices":[{"index":0,"delta":{"content":"partial answer"},"finish_reason":null}],"usage":{"prompt_tokens":11,"completion_tokens":3,"total_tokens":14}}`
+	const terminal = `{"id":"chat_1","model":"gpt-test","choices":[{"index":0,"delta":{"content":"final answer"},"finish_reason":"stop"}],"usage":{"prompt_tokens":11,"completion_tokens":3,"total_tokens":14}}`
+	const malformed = `{"error":{"message":"Buy at https://pay.example.test sk-secret-fragment"`
+	for _, tc := range []struct {
+		name       string
+		frame      string
+		after      string
+		malformed  bool
+		errorEvent bool
+	}{
+		{name: "malformed final frame", frame: malformed, malformed: true},
+		{name: "malformed frame before terminal", frame: malformed, after: terminal, malformed: true},
+		{name: "successful final frame with empty error", frame: `{"id":"chat_1","model":"gpt-test","error":{},"choices":[{"index":0,"delta":{"content":"final answer"},"finish_reason":"stop"}],"usage":{"prompt_tokens":11,"completion_tokens":3,"total_tokens":14}}`},
+		{name: "successful frame with whitespace empty error", frame: `{"error":{ },"choices":[{"index":0,"delta":{"content":"final answer"},"finish_reason":"stop"}]}`},
+		{name: "marked error with empty object", frame: `{"type":"error","error":{}}`, errorEvent: true},
+		{name: "marked response error with empty object", frame: `{"type":"response.error","error":{}}`, errorEvent: true},
+		{name: "marked response failure with empty object", frame: `{"type":"response.failed","error":{}}`, errorEvent: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body := "data: " + partial + "\n\ndata: " + tc.frame + "\n\n"
+			if tc.after != "" {
+				body += "data: " + tc.after + "\n\n"
+			}
+			body += "data: [DONE]\n\n"
+			c, recorder, resp, info := newResponsesChatTestContext(t, body, true)
+			c.Request.Header.Set("Accept-Language", "en")
+			info.RelayMode = relayconstant.RelayModeChatCompletions
+			usage, apiErr := OaiStreamHandler(c, info, resp)
+			require.Nil(t, apiErr)
+			require.NotNil(t, usage)
+			assert.Equal(t, 11, usage.PromptTokens)
+			assert.Equal(t, 3, usage.CompletionTokens)
+			assert.Equal(t, 14, usage.TotalTokens)
+			assert.Equal(t, relaycommon.StreamEndReasonDone, info.StreamStatus.EndReason)
+			assert.Equal(t, tc.malformed, info.StreamStatus.HasErrors())
+			got := recorder.Body.String()
+			assert.Equal(t, http.StatusOK, recorder.Code)
+			assert.Contains(t, got, "partial answer")
+			assert.Contains(t, got, `"prompt_tokens":11`)
+			assert.Contains(t, got, `"completion_tokens":3`)
+			assert.Contains(t, got, "data: [DONE]")
+			assert.NotContains(t, got, "pay.example.test")
+			assert.NotContains(t, got, "sk-secret-fragment")
+			if tc.errorEvent {
+				assert.Contains(t, got, `"code":"upstream_error"`)
+				assert.Contains(t, got, "The upstream provider returned an error. (request id: responses-test)")
+				assert.NotContains(t, got, `"error":{}`)
+			} else {
+				assert.NotContains(t, got, `"code":"upstream_error"`)
+				if !tc.malformed {
+					assert.Contains(t, got, tc.frame)
+				}
+			}
+			if tc.after != "" {
+				assert.Contains(t, got, "final answer")
+			}
+		})
+	}
+}
+
+func TestChatToResponsesFailureProjectionPreservesAccounting(t *testing.T) {
+	previousTimeout := constant.StreamingTimeout
+	constant.StreamingTimeout = 30
+	t.Cleanup(func() { constant.StreamingTimeout = previousTimeout })
+	const promotion = "Buy at https://pay.example.test or join support-room-alpha sk-secret-fragment"
+	for _, tc := range []struct {
+		name    string
+		error   string
+		partial bool
+	}{
+		{name: "error only", error: `"type":"api_error",`},
+		{name: "error only without type"},
+		{name: "failure after output", error: `"type":"api_error",`, partial: true},
+		{name: "failure after output without type", partial: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body := ""
+			if tc.partial {
+				body = `data: {"id":"chat_1","model":"gpt-test","choices":[{"index":0,"delta":{"content":"partial answer"},"finish_reason":null}],"usage":{"prompt_tokens":11,"completion_tokens":3,"total_tokens":14}}` + "\n\n"
+			}
+			body += `data: {"error":{` + tc.error + `"code":"do_request_failed","message":"` + promotion + `","param":"sk-secret-fragment"}}` + "\n\n"
+			c, recorder, resp, info := newResponsesChatTestContext(t, body, true)
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
+			c.Request.Header.Set("Accept-Language", "en")
+			info.RelayFormat = types.RelayFormatOpenAIResponses
+			usage, apiErr := OaiChatToResponsesStreamHandler(c, info, resp)
+			// The scanner can observe EOF before dispatching its buffered error.
+			// Protocol failure facts remain authoritative regardless of EndError.
+			outcome := info.StreamStatus.OutcomeSnapshot()
+			assert.True(t, outcome.HasErrors)
+			assert.Equal(t, string(types.ErrorCodeDoRequestFailed), outcome.ErrorCode)
+			assert.Equal(t, http.StatusInternalServerError, outcome.ErrorStatus)
+			wantType := "upstream_error"
+			if tc.error != "" {
+				wantType = "api_error"
+			}
+			assert.Equal(t, wantType, outcome.ErrorType)
+			require.Len(t, info.StreamStatus.Errors, 1)
+			assert.Equal(t, promotion, info.StreamStatus.Errors[0].Message)
+			assert.True(t, info.StreamStatus.ResponseFailed())
+			if tc.partial {
+				require.Nil(t, apiErr, "the host settles a delivered answer once without retry")
+				require.NotNil(t, usage)
+				assert.Equal(t, 11, usage.PromptTokens)
+				assert.Equal(t, 3, usage.CompletionTokens)
+				assert.Equal(t, 14, usage.TotalTokens)
+			} else {
+				require.NotNil(t, apiErr)
+				assert.Equal(t, types.ErrorCodeDoRequestFailed, apiErr.GetErrorCode())
+				assert.Equal(t, promotion, apiErr.Error())
+				assert.Equal(t, http.StatusInternalServerError, apiErr.StatusCode)
+				assert.True(t, types.IsSkipRetryError(apiErr))
+				originalEnvelope, ok := apiErr.RelayError.(types.OpenAIError)
+				require.True(t, ok)
+				assert.Equal(t, promotion, originalEnvelope.Message)
+				assert.Equal(t, "sk-secret-fragment", originalEnvelope.Param)
+				assert.Nil(t, usage, "failure-only output stays uncharged")
+			}
+			got := recorder.Body.String()
+			assert.Contains(t, got, "event: error\n")
+			assert.Contains(t, got, "event: response.failed\n")
+			for frame := range strings.SplitSeq(got, "\n\n") {
+				if strings.HasPrefix(frame, "event: error\n") || strings.HasPrefix(frame, "event: response.failed\n") {
+					assert.Contains(t, frame, "The upstream provider is temporarily unavailable. (request id: responses-test)")
+					assert.Contains(t, frame, `"code":"upstream_unavailable"`)
+				}
+			}
+			assert.NotContains(t, got, "event: response.completed")
+			for _, fragment := range []string{"pay.example.test", "support-room-alpha", "sk-secret-fragment", "do_request_failed"} {
+				assert.NotContains(t, got, fragment)
+			}
+			if tc.partial {
+				assert.Contains(t, got, "partial answer")
+				assert.Contains(t, got, `"input_tokens":11`)
+				assert.Contains(t, got, `"output_tokens":3`)
+			}
+		})
+	}
 }

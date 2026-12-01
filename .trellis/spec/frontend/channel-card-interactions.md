@@ -104,3 +104,15 @@ or resetting usage. Reset requires active accounting, permission and positive
 period usage; its disabled reason must be available to keyboard users.
 The existing multi-key dialog/scope suites cover these boundaries, and
 `TestMultiKeyStatusKeyPreview` covers scalar and structured redaction.
+
+Multi-Key rows collect Set Models, Model Mapping, Remark and Bind/Unbind User
+in the shared `DataTableRowActionMenu`. Enable/disable remains a ghost icon
+button with the channel card's Power/PowerOff icons, status colors and tooltip.
+Preserve each action's permission, stable allocation identity and revision guard.
+Both manually and automatically disabled rows keep a muted background while
+hovered and while their menu is open; their sticky action cell stays muted too.
+Use matching arbitrary-property hover/has-expanded variants so `cn` removes the
+shared TableRow mixtures. Apply the sticky hover mixture only to enabled rows.
+The existing layout regression must actually hover and open both disabled menus,
+assert expanded/status state and persistent muted row/cell styling, and await
+the captured popup's removal before operating another row.

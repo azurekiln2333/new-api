@@ -922,18 +922,18 @@ func TestResponsesWebSocketCancelErrorDoesNotFinishActiveRequest(t *testing.T) {
 
 func TestResponsesWebSocketInitialUpstreamRejectionRefundsReservation(t *testing.T) {
 	for _, tc := range []struct {
-		name, upstream, wantType, wantMessage string
+		name, upstream, wantCode, wantMessage string
 		status                                int
 	}{
-		{name: "structured error", upstream: `{"type":"error","response_id":"rejected","status":400,"error":{"type":"invalid_request_error","code":"invalid_input","message":"Invalid input"}}`, status: http.StatusBadRequest, wantType: "invalid_request_error", wantMessage: "Invalid input"},
+		{name: "structured error", upstream: `{"type":"error","response_id":"rejected","status":400,"error":{"type":"invalid_request_error","code":"invalid_input","message":"Invalid input"}}`, status: http.StatusBadRequest, wantCode: "upstream_rejected", wantMessage: "The upstream provider rejected the request."},
 		// A frame without an error object is still reported as a request error.
-		{name: "bare error", upstream: `{"type":"error","status":500,"message":"upstream rejected"}`, status: http.StatusInternalServerError, wantType: "invalid_request_error", wantMessage: "upstream rejected"},
+		{name: "bare error", upstream: `{"type":"error","status":500,"message":"upstream rejected"}`, status: http.StatusInternalServerError, wantCode: "upstream_unavailable", wantMessage: "The upstream provider is temporarily unavailable."},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			preConsumed := make(chan int, 1)
 			tokenID := make(chan int, 1)
 			// Pre-consume no longer estimates completion tokens, so an output-priced expression reserves nothing to refund.
-			fixture := newResponsesWSBillingTest(t, `tier("request", fixed(0.002))`, func(ws *websocket.Conn, _ *http.Request) {
+			fixture := newResponsesWSBillingTestWithHeaders(t, `tier("request", fixed(0.002))`, func(ws *websocket.Conn, _ *http.Request) {
 				if _, _, err := ws.ReadMessage(); !assert.NoError(t, err) {
 					return
 				}
@@ -946,7 +946,7 @@ func TestResponsesWebSocketInitialUpstreamRejectionRefundsReservation(t *testing
 					return
 				}
 				_, _, _ = ws.ReadMessage()
-			})
+			}, http.Header{"Accept-Language": {"en"}})
 			tokenID <- fixture.token.Id
 			// Refund is asynchronous. Observe committed token writes instead of waiting
 			// a fixed delay or returning while its worker still uses the test database.
@@ -964,8 +964,9 @@ func TestResponsesWebSocketInitialUpstreamRejectionRefundsReservation(t *testing
 			assert.Equal(t, "error", rejection["type"])
 			assert.Equal(t, float64(tc.status), rejection["status"])
 			rejectionError, _ := rejection["error"].(map[string]any)
-			assert.Equal(t, tc.wantType, rejectionError["type"])
-			assert.Equal(t, tc.wantMessage, rejectionError["message"])
+			assert.Equal(t, "upstream_error", rejectionError["type"])
+			assert.Equal(t, tc.wantCode, rejectionError["code"])
+			assert.Equal(t, tc.wantMessage+" (request id: responses-ws-billing-ws-0)", rejectionError["message"])
 			assert.Equal(t, 2000, <-preConsumed, "the rejected request reserved quota before contacting upstream")
 			deadline := time.NewTimer(3 * time.Second)
 			defer deadline.Stop()
@@ -1078,14 +1079,54 @@ func TestResponsesStreamOutcomesPreserveAccounting(t *testing.T) {
 						assertResponsesWSAccounting(t, fixture, nil)
 					} else {
 						assert.Equal(t, http.StatusOK, response.StatusCode)
-						assert.Contains(t, string(body), terminal)
+						if tc.failed {
+							assert.Contains(t, string(body), "event: response.failed\n")
+							assert.Contains(t, string(body), `"status":"failed"`)
+							assert.Contains(t, string(body), `"type":"upstream_error"`)
+							assert.Contains(t, string(body), "responses-http-billing")
+							assert.NotContains(t, string(body), "sensitive upstream detail")
+						} else {
+							assert.Contains(t, string(body), terminal)
+						}
 					}
 				} else {
 					require.NoError(t, fixture.client.WriteMessage(websocket.TextMessage, []byte(`{"type":"response.create","stream_id":"planner","model":"ws-billing","input":"hi","max_output_tokens":1}`)))
 					for _, expected := range events {
-						actual, err := common.Marshal(readResponsesWSTestEvent(t, fixture.client))
+						actual := readResponsesWSTestEvent(t, fixture.client)
+						var expectedEvent map[string]any
+						require.NoError(t, common.UnmarshalJsonStr(expected, &expectedEvent))
+						if tc.failed && expected == terminal {
+							var safeError map[string]any
+							if expectedEvent["type"] == "error" {
+								safeError, _ = actual["error"].(map[string]any)
+								delete(actual, "error")
+								delete(expectedEvent, "error")
+								wantCode := "upstream_unavailable"
+								if tc.ignored {
+									wantCode = "upstream_rejected"
+									assert.NotContains(t, safeError["message"], "Input too long")
+								}
+								assert.Equal(t, wantCode, safeError["code"])
+								assert.NotContains(t, safeError["message"], "Internal server error")
+							} else {
+								response, ok := actual["response"].(map[string]any)
+								require.True(t, ok)
+								wantedResponse := expectedEvent["response"].(map[string]any)
+								safeError, _ = response["error"].(map[string]any)
+								delete(response, "error")
+								delete(wantedResponse, "error")
+								assert.Equal(t, "upstream_error", safeError["code"])
+							}
+							require.NotNil(t, safeError)
+							assert.Equal(t, "upstream_error", safeError["type"])
+							assert.Contains(t, safeError["message"], "responses-ws-billing-ws-0")
+							assert.NotContains(t, safeError["message"], "sensitive upstream detail")
+						}
+						actualBody, err := common.Marshal(actual)
 						require.NoError(t, err)
-						assert.JSONEq(t, expected, string(actual), "upstream frames must be delivered once and unchanged")
+						expectedBody, err := common.Marshal(expectedEvent)
+						require.NoError(t, err)
+						assert.JSONEq(t, string(expectedBody), string(actualBody), "framing, identity, status and usage must be delivered once and unchanged")
 					}
 				}
 				quotas := []int{1000}
@@ -1255,7 +1296,9 @@ func TestResponsesWebSocketAmbiguousControlErrorClosesAndSettlesOnce(t *testing.
 	require.NoError(t, fixture.client.WriteMessage(websocket.TextMessage, []byte(`{"type":"response.cancel","response_id":"active"}`)))
 	body, err := common.Marshal(readResponsesWSTestEvent(t, fixture.client))
 	require.NoError(t, err)
-	assert.JSONEq(t, terminal, string(body))
+	assert.JSONEq(t, `{"type":"error","status":500,"error":{"type":"upstream_error","code":"upstream_unavailable","param":"","message":"The upstream provider is temporarily unavailable. (request id: responses-ws-billing-ws-0)"}}`, string(body))
+	assert.NotContains(t, string(body), "Internal server error")
+	assert.NotContains(t, string(body), "server_error")
 	_, _, err = fixture.client.ReadMessage()
 	// A dropped socket would read as a synthetic 1006; 1011 is the gateway's frame.
 	var closeErr *websocket.CloseError
@@ -1518,9 +1561,16 @@ func TestResponsesWebSocketForwardsErrorForOtherResponseWithoutEndingRequest(t *
 	})
 	require.NoError(t, fixture.client.WriteMessage(websocket.TextMessage, []byte(`{"type":"response.create","model":"ws-billing","input":"hi"}`)))
 	assert.Equal(t, "response.created", readResponsesWSTestEvent(t, fixture.client)["type"])
-	stray, err := common.Marshal(readResponsesWSTestEvent(t, fixture.client))
-	require.NoError(t, err)
-	assert.JSONEq(t, strayError, string(stray))
+	stray := readResponsesWSTestEvent(t, fixture.client)
+	assert.Equal(t, "error", stray["type"])
+	assert.Equal(t, "other", stray["response_id"])
+	assert.Equal(t, float64(http.StatusInternalServerError), stray["status"])
+	strayErrorObject, ok := stray["error"].(map[string]any)
+	require.True(t, ok)
+	assert.Equal(t, "upstream_error", strayErrorObject["type"])
+	assert.Equal(t, "upstream_unavailable", strayErrorObject["code"])
+	assert.Contains(t, strayErrorObject["message"], "request id:")
+	assert.NotContains(t, strayErrorObject["message"], "unrelated failure")
 	assert.Equal(t, "response.completed", readResponsesWSTestEvent(t, fixture.client)["type"])
 	fixture.closeAndWait(t)
 	assertResponsesWSAccounting(t, fixture, []int{1000})

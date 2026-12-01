@@ -32,6 +32,7 @@ import type {
   UpdatePasskeyDomainsResponse,
   UpstreamChannelsResponse,
   UpstreamRatiosResponse,
+  UsageStatisticsVerificationTask,
 } from './types'
 
 export async function getSystemOptions() {
@@ -73,31 +74,68 @@ export async function confirmPaymentCompliance() {
   return res.data
 }
 
-export async function startLogCleanupTask(targetTimestamp: number) {
+export async function startLogCleanupTask(
+  targetTimestamp: number,
+  signal?: AbortSignal
+) {
   const res = await api.post<SystemTaskResponse<LogCleanupTask>>(
     '/api/system-task/log-cleanup',
     null,
     {
       params: { target_timestamp: targetTimestamp },
+      signal,
     }
   )
   return res.data
 }
 
-export async function getCurrentLogCleanupTask() {
+export async function getCurrentLogCleanupTask(signal?: AbortSignal) {
   const res = await api.get<SystemTaskResponse<LogCleanupTask | null>>(
     '/api/system-task/current',
     {
       params: { type: 'log_cleanup' },
+      signal,
     }
   )
   return res.data
 }
 
-export async function getSystemTask(taskId: string) {
-  const res = await api.get<SystemTaskResponse<LogCleanupTask>>(
-    `/api/system-task/${taskId}`
+export async function getSystemTask<TTask = LogCleanupTask>(
+  taskId: string,
+  signal?: AbortSignal
+) {
+  const res = await api.get<SystemTaskResponse<TTask>>(
+    `/api/system-task/${taskId}`,
+    { signal }
   )
+  return res.data
+}
+
+export async function startUsageStatisticsVerification(
+  targetTimestamp?: number,
+  signal?: AbortSignal
+) {
+  const res = await api.post<
+    SystemTaskResponse<UsageStatisticsVerificationTask>
+  >('/api/system/tasks/usage-statistics-verify', null, {
+    params:
+      targetTimestamp === undefined
+        ? undefined
+        : { target_timestamp: targetTimestamp },
+    signal,
+  })
+  return res.data
+}
+
+export async function getCurrentUsageStatisticsVerification(
+  signal?: AbortSignal
+) {
+  const res = await api.get<
+    SystemTaskResponse<UsageStatisticsVerificationTask | null>
+  >('/api/system-task/current', {
+    params: { type: 'usage_statistics_verify' },
+    signal,
+  })
   return res.data
 }
 

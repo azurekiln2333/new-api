@@ -10,6 +10,7 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
+	"github.com/QuantumNous/new-api/i18n"
 	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
@@ -24,7 +25,80 @@ import (
 	"gorm.io/gorm"
 )
 
+func TestRelayErrorMonitorCapturePreservesDiagnosticOutcome(t *testing.T) {
+	require.NoError(t, i18n.Init())
+	for _, tc := range []struct {
+		name            string
+		enabled         bool
+		excluded        bool
+		captureFailure  bool
+		wantLogs        int
+		wantOccurrences int
+	}{
+		{name: "eligible failure", enabled: true, wantLogs: 1, wantOccurrences: 1},
+		{name: "capture unavailable keeps diagnostic log", enabled: true, captureFailure: true, wantLogs: 1},
+		{name: "explicit exclusion", enabled: true, excluded: true},
+		{name: "logging disabled"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db, _ := newAuditTestDatabase(t, "sqlite", "")
+			useLogExportDatabases(t, db, db, common.DatabaseTypeSQLite, common.DatabaseTypeSQLite)
+			require.NoError(t, db.AutoMigrate(&model.User{}, &model.Log{}))
+			require.NoError(t, model.MigrateRequestErrorMonitor(db))
+			previous := constant.ErrorLogEnabled
+			constant.ErrorLogEnabled = tc.enabled
+			t.Cleanup(func() { constant.ErrorLogEnabled = previous })
+			t.Setenv("REQUEST_CONTENT_LOG_ENABLED", "false")
+			if tc.captureFailure {
+				const callback = "request-error-monitor:fail-capture"
+				require.NoError(t, db.Callback().Create().Before("gorm:create").Register(callback, func(tx *gorm.DB) {
+					if tx.Statement.Table == "request_error_monitor_occurrences" {
+						tx.AddError(errors.New("monitor storage rejected the write"))
+					}
+				}))
+				t.Cleanup(func() { require.NoError(t, db.Callback().Create().Remove(callback)) })
+			}
+			ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
+			ctx.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+			requestID := common.NewRequestId()
+			ctx.Set(common.RequestIdKey, requestID)
+			ctx.Set("username", "monitor-hook")
+			const originalMessage = "private provider diagnostic https://upstream.example.test sk-provider-secret"
+			apiErr := types.WithOpenAIError(types.OpenAIError{Message: originalMessage, Type: "upstream_error"}, http.StatusServiceUnavailable)
+			if tc.excluded {
+				apiErr = types.WithOpenAIError(types.OpenAIError{Message: originalMessage}, http.StatusServiceUnavailable, types.ErrOptionWithNoRecordErrorLog())
+			}
+			originalEnvelope := apiErr.RelayError
+			service.RecordRelayErrorLog(ctx, 0, apiErr, nil)
+			assert.Equal(t, originalEnvelope, apiErr.RelayError)
+			assert.Equal(t, originalMessage, apiErr.Error())
+			var logs []model.Log
+			require.NoError(t, db.Where("request_id = ?", requestID).Find(&logs).Error)
+			require.Len(t, logs, tc.wantLogs)
+			var occurrences []model.RequestErrorMonitorOccurrence
+			require.NoError(t, db.Where("request_id = ?", requestID).Find(&occurrences).Error)
+			require.Len(t, occurrences, tc.wantOccurrences)
+			if len(logs) > 0 {
+				assert.Equal(t, model.LogTypeError, logs[0].Type)
+				assert.NotContains(t, logs[0].Content+logs[0].Other, "sk-provider-secret")
+			}
+			if len(occurrences) > 0 {
+				assert.Equal(t, "upstream", occurrences[0].Category)
+				assert.Equal(t, "ingress", occurrences[0].Phase)
+				assert.Equal(t, http.StatusServiceUnavailable, occurrences[0].StatusCode)
+				assert.Empty(t, occurrences[0].ModelName)
+				// Compact monitoring survives deletion of the diagnostic row.
+				require.NoError(t, db.Where("request_id = ?", requestID).Delete(&model.Log{}).Error)
+				var retained int64
+				require.NoError(t, db.Model(&model.RequestErrorMonitorOccurrence{}).Where("request_id = ?", requestID).Count(&retained).Error)
+				assert.EqualValues(t, 1, retained)
+			}
+		})
+	}
+}
+
 func TestRequestContentRelayLogLifecycle(t *testing.T) {
+	require.NoError(t, i18n.Init())
 	db, _ := newAuditTestDatabase(t, "sqlite", "")
 	useLogExportDatabases(t, db, db, common.DatabaseTypeSQLite, common.DatabaseTypeSQLite)
 	require.NoError(t, db.AutoMigrate(&model.User{}, &model.Log{}))
@@ -144,6 +218,7 @@ func TestRequestContentRelayLogLifecycle(t *testing.T) {
 }
 
 func TestRejectedRelayLogRetainsParsedModel(t *testing.T) {
+	require.NoError(t, i18n.Init())
 	db, _ := newAuditTestDatabase(t, "sqlite", "")
 	useLogExportDatabases(t, db, db, common.DatabaseTypeSQLite, common.DatabaseTypeSQLite)
 	require.NoError(t, db.AutoMigrate(&model.User{}, &model.Log{}, &model.Channel{}))
@@ -243,6 +318,7 @@ func TestResponsesWSRequestRunnerRequestContentDiagnostics(t *testing.T) {
 }
 
 func TestProcessChannelErrorUsesSnapshotWithoutLeakingChannelMetadata(t *testing.T) {
+	require.NoError(t, i18n.Init())
 	gin.SetMode(gin.TestMode)
 	previousDB, previousLogDB := model.DB, model.LOG_DB
 	previousRedisEnabled := common.RedisEnabled
@@ -320,6 +396,50 @@ func TestProcessChannelErrorUsesSnapshotWithoutLeakingChannelMetadata(t *testing
 		assert.NotContains(t, userOther, key)
 	}
 
+	t.Run("safe upstream detail and scoped routing evidence", func(t *testing.T) {
+		ctx.Set(common.RequestIdKey, "safe-log-request")
+		const promotion = "Shared free quota exhausted. Buy credits at https://pay.example.test/upgrade or join support-room-alpha sk-secret-fragment"
+		upstream := types.WithOpenAIError(types.OpenAIError{Message: promotion, Type: "insufficient_quota", Code: "insufficient_quota", Param: promotion}, http.StatusForbidden)
+		originalEnvelope := upstream.RelayError
+		service.RequestPolicy(ctx).AddEvent(service.PolicyEvent{ChannelID: 101, Status: http.StatusForbidden, ErrorCode: "support-room-alpha sk-secret-fragment", ErrorSource: "upstream",
+			Decision: service.PolicyDecision{Action: "stop", Reason: "status_not_retryable", Source: "global"}, Health: "unchanged"})
+		processChannelError(ctx, channelSnapshot, upstream, nil)
+		var recorded model.Log
+		require.NoError(t, database.Where("request_id = ?", "safe-log-request").Take(&recorded).Error)
+		assert.Equal(t, model.LogTypeError, recorded.Type)
+		assert.Contains(t, recorded.Content, "The upstream provider reported a quota restriction.")
+		assert.Contains(t, recorded.Content, "safe-log-request")
+		for _, fragment := range []string{"pay.example.test", "support-room-alpha", "sk-secret-fragment"} {
+			assert.NotContains(t, recorded.Content+recorded.Other, fragment)
+		}
+		var detail map[string]any
+		require.NoError(t, common.UnmarshalJsonStr(recorded.Other, &detail))
+		assert.Equal(t, "upstream_error", detail["error_type"])
+		assert.Equal(t, "upstream_quota_exhausted", detail["error_code"])
+		assert.Equal(t, float64(http.StatusForbidden), detail["status_code"])
+		adminCopy := recorded
+		model.FormatAdminLogs([]*model.Log{&adminCopy})
+		assert.Contains(t, adminCopy.Other, `"use_channel":["101"]`)
+		assert.Contains(t, adminCopy.Other, `"error_code":"upstream_error"`)
+		userLogs, count, err := model.GetUserLogs(7, model.LogFilter{Type: model.LogTypeError, RequestId: "safe-log-request"}, 0, 10)
+		require.NoError(t, err)
+		require.EqualValues(t, 1, count)
+		require.Len(t, userLogs, 1)
+		assert.Equal(t, recorded.Content, userLogs[0].Content)
+		assert.NotContains(t, userLogs[0].Other, "admin_info")
+		assert.Equal(t, originalEnvelope, upstream.RelayError)
+		assert.Equal(t, promotion, upstream.Error())
+		assert.Equal(t, "support-room-alpha sk-secret-fragment", service.RequestPolicy(ctx).Events()[0].ErrorCode, "internal policy evidence remains untouched")
+
+		ctx.Set(common.RequestIdKey, "excluded-safe-log-request")
+		excluded := types.WithOpenAIError(types.OpenAIError{Message: promotion, Code: "insufficient_quota"}, http.StatusForbidden, types.ErrOptionWithNoRecordErrorLog())
+		service.RecordRelayErrorLog(ctx, 101, excluded, nil)
+		var excludedCount int64
+		require.NoError(t, database.Model(&model.Log{}).Where("request_id = ?", "excluded-safe-log-request").Count(&excludedCount).Error)
+		assert.Zero(t, excludedCount)
+		assert.True(t, ctx.GetBool("request_error_log_excluded"))
+	})
+
 	for _, tc := range []struct {
 		name      string
 		inbound   types.RelayFormat
@@ -380,7 +500,11 @@ func TestProcessChannelErrorUsesSnapshotWithoutLeakingChannelMetadata(t *testing
 			errorOther, err := common.StrToMap(errorLog.Other)
 			require.NoError(t, err)
 			assert.Equal(t, float64(recordedErr.StatusCode), errorOther["status_code"])
-			assert.Equal(t, string(recordedErr.GetErrorCode()), errorOther["error_code"])
+			if tc.wantError != "" {
+				assert.Equal(t, "convert_request_failed", errorOther["error_code"])
+			} else {
+				assert.Equal(t, "upstream_rejected", errorOther["error_code"])
+			}
 			if tc.wantChain == nil {
 				assert.NotContains(t, errorOther, "request_conversion")
 			} else {

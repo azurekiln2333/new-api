@@ -1,5 +1,27 @@
 # Implementation and hosted validation plan
 
+## Software acceptance checkpoint — 2026-12-01
+
+This checkpoint supersedes older WIP and validation snapshots below. Hosted
+software acceptance passed for PR19 source
+`b9818bb2c5375d6540a8d2b6b9ad998c503375fd` / tested merge
+`c50ef62630e9e85082902fa5b958a9860afb738b`:
+CI 46640884810, integration job 142619413123 (55 steps passed, completed 2026-12-01T12:26:53Z), and locale run 46640884781; startup artifact 15484662418 (35 invocations/seven topologies), foundation 15487151085 (49 required), statistics 15487216358 (184 required/15 suites), auth 15487091784 (57 required); required manifests reconciled with raw results exactly once, without skips, failures or duplicates. The
+[parent report](../11-24-console-responsiveness-diagnostics/report.md) is
+authoritative for the exact jobs, artifacts, required cases, database versions,
+commands and results. The user readiness handoff was delivered at
+2026-12-01T12:29Z (root's Chinese user-facing readiness statement). This child is complete for its software scope.
+Production import/activation/fencing/cleanup were not performed. The parent
+remains in progress through its publication and final handoff gates.
+
+S1–S12 remain the full scope, superseding the historical foundation-only boundary.
+The parent report records exact-source real-engine/race/released-upgrade/
+separate-store/ClickHouse required-case evidence and the explicit user readiness
+handoff. Actual companion image/platform publication is a parent release gate.
+Production capacity, old-writer/buffer/source/TTL fencing, import/resume/activation
+and cleanup remain separate operator prerequisites/actions; none was performed
+by software delivery or advisory proof. Missing history remains partial/unknown.
+
 ## Constraints and ownership
 
 - Existing Pi agents implement/review; root coordinates artifacts, final ownership, Git and hosted runs.
@@ -177,3 +199,60 @@ Retain API coverage, unknown-as-dash handling, observed metrics, rate curves and
 actual error/retry states. No backend, migration, activation or cleanup change is
 part of this UI correction. Root owns independent review, hosted validation and
 release; production migration/cleanup readiness remains unverified.
+
+## Retained-log verification surface — 2026-12-01
+
+The requested maintenance view must report whether the currently retained numeric
+log rows have exact durable evidence. Old checkpoint success and idempotent
+activation replay are not a fresh whole-store check. This feature does not restore
+recurring statistics banners and does not authorize production operations.
+
+Use an explicit root-only POST /api/system/tasks/usage-statistics-verify and the
+existing persisted system-task runner, polling and history. Task type is
+usage_statistics_verify. Optional target_timestamp is a positive exclusive
+cleanup cutoff; omitted means the full retained numeric store. Scan bounded pages
+of at most 100 consume/refund physical rows, with cancellation and bounded memory.
+Capture source kind, observation time, count/range and private relational watermark.
+Reuse exact nonmutating ready/applied payload verification plus lineage checks.
+Do not call Prepare/Confirm/Apply/import/activate/delete from the verifier.
+
+Public state: source_kind, observed_at, target_timestamp, nullable min_timestamp
+and max_timestamp, total, checked, verified, blocked and progress. Result adds
+scan_complete, snapshot_verified, source_changed, cleanup_supported,
+activation_installed, reason_code and full_history_coverage="unknown". No content,
+credentials, source-row IDs or internal watermark appears in public progress.
+
+Missing lineage, unsupported ClickHouse cleanup, mismatched proof, source changes,
+errors and incomplete scans never indicate readiness. Snapshot verification is
+advisory evidence about the observed set/time, not a distributed source fence or
+permission to truncate SQL tables. Final count/extent detects changes it can
+observe; same-count mutations are not ruled out by such a check. Guarded cleanup
+retains its own per-row proof. Unknown semantic/cache evidence is not automatically
+an unimported row, and duplicate physical rows are not distinct usage events.
+
+p2 owns model/usage_event_retention.go, model/log_filter_test.go,
+model/system_task.go, service/system_task.go, service/system_task_test.go,
+controller/system_task.go and router/api-router.go. p6 owns maintenance
+history-log-cleanup.tsx, system-settings api.ts/types.ts and the existing
+maintenance/log-settings test. Root owns integration policy declarations,
+independent review, seven-locale hosted generation and exact-SHA CI gates.
+
+## 2026-12-01 operator-tool delivery correction
+
+The final cleanup-instruction source audit found that `cmd/usage-statistics` was
+implemented but absent from Docker and downloadable release artifacts. Verification
+does not import or activate, and the server has no equivalent subcommand. Root
+reopened only Dockerfile, Dockerfile.dev, release.yml and docker-fork.yml for
+companion packaging while preserving server startup/build behavior. Expected
+delivery is `/usage-statistics` in both images and four matching OS/architecture
+companions covered by the existing three checksum manifests (eleven release
+assets total). Root owns the compiled CLI no-database help check in CI and this
+operator guidance. All builds/execution remain GitHub-hosted; no production
+import, activation, cleanup or source/TTL fence is acquired by this work.
+
+The utility runs in the application environment, not the `postgres` container.
+`activate -h` prints flag usage and exits 1 before initialization; this is the
+packaged-artifact help check. Actual inspect/import/resume/activate commands use
+the existing bounded protocol, stable namespace/epoch, externally held fence,
+exact inspected manifest and quota_data baseline. Packaging alone does not prove
+the user's current production logs are imported or safe to delete.

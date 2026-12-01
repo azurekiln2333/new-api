@@ -1,5 +1,25 @@
 # 11-24-dashboard-node-ranking-details — pi-logs report
 
+## Software acceptance checkpoint — 2026-12-01
+
+This checkpoint supersedes older WIP and validation snapshots below. Hosted
+software acceptance passed for PR19 source
+`b9818bb2c5375d6540a8d2b6b9ad998c503375fd` / tested merge
+`c50ef62630e9e85082902fa5b958a9860afb738b`:
+CI 46640884810, integration job 142619413123 (55 steps passed, completed 2026-12-01T12:26:53Z), and locale run 46640884781; startup artifact 15484662418 (35 invocations/seven topologies), foundation 15487151085 (49 required), statistics 15487216358 (184 required/15 suites), auth 15487091784 (57 required); required manifests reconciled with raw results exactly once, without skips, failures or duplicates. The
+[parent report](../11-24-console-responsiveness-diagnostics/report.md) is
+authoritative for the exact jobs, artifacts, required cases, database versions,
+commands and results. The user readiness handoff was delivered at
+2026-12-01T12:29Z (root's Chinese user-facing readiness statement). This child is complete for its software scope.
+Production import/activation/fencing/cleanup were not performed. The parent
+remains in progress through its publication and final handoff gates.
+
+Latest parent R7/R8/R9/R16/R17 contracts supersede older presentation/masking
+text. Ordinary viewers receive full self/Unicode-safe partial other names;
+ADMIN/ROOT receive authorized full names, anonymous labels stay opaque. Historical
+click/cancellation/identity-role/timer gaps and the integrated backend/database
+contract are covered by the captured-source hosted evidence in the parent report.
+
 Owner: pi-logs (`w4C:p11`). Parent: `.trellis/tasks/11-24-console-responsiveness-diagnostics`.
 Branch: `fix/console-responsiveness-20261124`. Status: **source frozen**, pending root CI.
 

@@ -639,7 +639,7 @@ it('downloads only the invitation chosen from the row menu', async () => {
   await waitFor(() =>
     expect(get).toHaveBeenCalledWith(
       '/api/invitation/export?ids=8&format=txt&include_quota=false',
-      { responseType: 'blob' }
+      { responseType: 'blob', signal: expect.any(AbortSignal) }
     )
   )
   await waitFor(() =>
@@ -692,7 +692,7 @@ it('exports the current page and requires confirmation before deleting a code', 
   await waitFor(() => expect(downloads).toHaveLength(1))
   expect(get).toHaveBeenCalledWith(
     '/api/invitation/export?ids=7&format=txt&include_quota=false',
-    { responseType: 'blob' }
+    { responseType: 'blob', signal: expect.any(AbortSignal) }
   )
   expect(downloads[0]?.filename).toMatch(/^invitation-codes-\d+\.txt$/)
   const downloadedText = await new Promise<string>((resolve, reject) => {

@@ -16,7 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { useId } from 'react'
+import { type ReactNode, useId } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import {
@@ -45,6 +45,7 @@ type ModelRedirectPanelProps = {
   syncModels: boolean
   onSyncModelsChange: (value: boolean) => void
   sourceModelOptions: string[]
+  sourceModelStatus?: ReactNode
   targetModelOptions: string[]
   draftRequest: ModelMappingDraftRequest | null
   onDraftRequestHandled: () => void
@@ -95,6 +96,7 @@ export function ModelRedirectPanel(props: ModelRedirectPanelProps) {
         </div>
       }
     >
+      {props.sourceModelStatus}
       <ModelMappingEditor
         value={props.mappingValue}
         onChange={props.onMappingChange}

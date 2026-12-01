@@ -93,6 +93,29 @@ type migrationIndexSnapshot struct {
 	PrimaryKnown bool     `json:"primary_known"`
 }
 
+type requestErrorMonitorMigrationColumnSnapshot struct {
+	Name               string `json:"name"`
+	DatabaseType       string `json:"database_type"`
+	ColumnType         string `json:"column_type"`
+	ColumnTypeKnown    bool   `json:"column_type_known"`
+	Length             int64  `json:"length"`
+	LengthKnown        bool   `json:"length_known"`
+	Nullable           bool   `json:"nullable"`
+	NullableKnown      bool   `json:"nullable_known"`
+	DefaultValue       string `json:"default_value"`
+	DefaultKnown       bool   `json:"default_known"`
+	AutoIncrement      bool   `json:"auto_increment"`
+	AutoIncrementKnown bool   `json:"auto_increment_known"`
+}
+
+type requestErrorMonitorMigrationManifest struct {
+	Version        int                                                     `json:"version"`
+	Database       string                                                  `json:"database"`
+	Stage          string                                                  `json:"stage"`
+	Tables         []migrationTableSnapshot                                `json:"tables"`
+	ColumnMetadata map[string][]requestErrorMonitorMigrationColumnSnapshot `json:"column_metadata"`
+}
+
 // A local interface compiles against the old source without referring to an
 // absent model symbol. Only current verification requires the overlay reader.
 type allocationMappingReader interface {
@@ -166,6 +189,7 @@ func main() {
 		fail("read database version: %v", err)
 	}
 	fmt.Printf("database=%s version=%s log_database=%s shared=%t phase=%s\n", common.MainDatabaseType(), version, expectedLogDialect, shared, phase)
+	verifyRequestErrorMonitorMigration(phase, shared, logTables)
 
 	if phase == "seed" {
 		if _, err := os.Stat(allocationManifestPath()); !os.IsNotExist(err) {
@@ -189,6 +213,228 @@ func main() {
 		}
 		verifyAllocationMigration()
 	}
+}
+
+// Maps and physical table names keep this probe buildable in the released
+// checkout, including releases that predate the compact monitoring models.
+func verifyRequestErrorMonitorMigration(phase string, shared bool, logTables []string) {
+	manifestPath := os.Getenv("REDEMPTION_INDEX_MANIFEST")
+	if manifestPath == "" {
+		fail("REDEMPTION_INDEX_MANIFEST is required")
+	}
+	manifestPath += ".request-error-monitor.json"
+	previous := requestErrorMonitorMigrationManifest{}
+	encoded, err := os.ReadFile(manifestPath)
+	if phase == "seed" || phase == "fresh-first" {
+		if !os.IsNotExist(err) {
+			fail("request error monitor first phase requires a new manifest: %v", err)
+		}
+	} else {
+		if err != nil {
+			fail("read request error monitor migration manifest: %v", err)
+		}
+		if err := common.Unmarshal(encoded, &previous); err != nil {
+			fail("decode request error monitor migration manifest: %v", err)
+		}
+		expectedStage := "first_verified"
+		if phase == "upgrade-first" {
+			expectedStage = "released_seeded"
+		}
+		if previous.Version != 2 || previous.Database != string(common.MainDatabaseType()) || previous.Stage != expectedStage ||
+			(len(previous.Tables) != 0 && len(previous.Tables) != 2) || (expectedStage == "first_verified" && len(previous.Tables) != 2) ||
+			len(previous.ColumnMetadata) != len(previous.Tables) {
+			fail("invalid request error monitor migration manifest identity or stage")
+		}
+	}
+	tables := []string{"request_error_monitor_occurrences", "request_error_monitor_states"}
+	occurrencesExist := model.DB.Migrator().HasTable(tables[0])
+	stateExists := model.DB.Migrator().HasTable(tables[1])
+	if occurrencesExist != stateExists || (phase != "seed" && !occurrencesExist) {
+		fail("request error monitor startup must create both primary tables")
+	}
+	current := make([]migrationTableSnapshot, 0, len(tables))
+	columnMetadata := make(map[string][]requestErrorMonitorMigrationColumnSnapshot, len(tables))
+	for _, table := range tables {
+		if !shared && slices.Contains(logTables, table) {
+			fail("primary-only request error monitor table %s was created in LOG_DB", table)
+		}
+		if !occurrencesExist {
+			continue // The actual release may predate the monitor entirely.
+		}
+		snapshot := readMigrationTable(table)
+		columnMetadata[table] = readRequestErrorMonitorMigrationColumns(table)
+		if !slices.Equal(readPrimaryKey(table), []string{"id"}) {
+			fail("request error monitor table %s must have only its id primary key", table)
+		}
+		required := []string{"id", "retained_count", "discarded_total", "discarded_total_saturated", "truncated_until", "coverage_started_at"}
+		if table == tables[0] {
+			required = []string{"id", "occurrence_key", "fingerprint", "occurred_at", "category", "status_code", "code", "protocol", "phase", "request_id", "channel_id", "model_name", "retry_index", "attempt_sequence"}
+			for _, columns := range [][]string{{"occurrence_key"}, {"occurred_at"}, {"fingerprint", "occurred_at"}} {
+				if !slices.ContainsFunc(snapshot.Indexes, func(index migrationIndexSnapshot) bool {
+					return slices.Equal(index.Columns, columns) &&
+						(columns[0] != "occurrence_key" || index.UniqueKnown && index.Unique)
+				}) {
+					fail("request error monitor occurrence index is missing or changed: %v", columns)
+				}
+			}
+		}
+		for _, column := range required {
+			if !slices.Contains(snapshot.Columns, column) {
+				fail("request error monitor table %s is missing column %s", table, column)
+			}
+		}
+		current = append(current, snapshot)
+	}
+	first := strings.HasSuffix(phase, "-first")
+	if occurrencesExist && (phase == "seed" || first && len(previous.Tables) == 0) {
+		if len(current[0].Rows) != 0 || len(current[1].Rows) != 1 {
+			fail("new request error monitor requires no occurrences and exactly one singleton")
+		}
+		state := current[1].Rows[0]
+		for _, column := range []string{"id", "retained_count", "discarded_total", "truncated_until"} {
+			want := "0"
+			if column == "id" {
+				want = "1"
+			}
+			if state[column] == nil || *state[column] != want {
+				fail("new request error monitor singleton has incorrect %s", column)
+			}
+		}
+		if state["discarded_total_saturated"] == nil || state["coverage_started_at"] == nil {
+			fail("new request error monitor singleton is missing coverage or saturation state")
+		}
+		saturated, saturationErr := strconv.ParseBool(*state["discarded_total_saturated"])
+		coverage, coverageErr := strconv.ParseInt(*state["coverage_started_at"], 10, 64)
+		if saturationErr != nil || saturated || coverageErr != nil || coverage <= 0 {
+			fail("new request error monitor singleton has invalid initial coverage or saturation")
+		}
+		occurrence := map[string]any{
+			"occurrence_key": strings.Repeat("a", 64), "fingerprint": strings.Repeat("b", 64),
+			"occurred_at": common.GetTimestamp(), "category": "upstream", "status_code": 503,
+			"code": "upstream", "protocol": "openai", "phase": "attempt", "request_id": "mon-" + strings.Repeat("c", 32),
+			"channel_id": 17, "model_name": "migration-model", "retry_index": 2, "attempt_sequence": 3,
+		}
+		row := maps.Clone(occurrence)
+		if err := model.DB.Table(tables[0]).Create(&row).Error; err != nil {
+			fail("seed compact request error monitor occurrence: %v", err)
+		}
+		counters := map[string]any{
+			"retained_count": int64(1), "discarded_total": int64(1<<53 - 1),
+			"discarded_total_saturated": true, "truncated_until": int64(4_102_444_800),
+			// A fixed past value exposes resets even when startups share a second.
+			"coverage_started_at": int64(1_700_000_000),
+		}
+		result := model.DB.Table(tables[1]).Where("id = ?", 1).Updates(counters)
+		if result.Error != nil || result.RowsAffected != 1 {
+			fail("seed compact request error monitor counters: affected=%d error=%v", result.RowsAffected, result.Error)
+		}
+		for i, values := range []map[string]any{occurrence, counters} {
+			current[i] = readMigrationTable(tables[i])
+			if len(current[i].Rows) != 1 {
+				fail("request error monitor fixture requires exactly one row in %s", tables[i])
+			}
+			stored := current[i].Rows[0]
+			if stored["id"] == nil {
+				fail("request error monitor fixture has no id in %s", tables[i])
+			}
+			id, err := strconv.ParseInt(*stored["id"], 10, 64)
+			if err != nil || id <= 0 || i == 1 && id != 1 {
+				fail("request error monitor fixture has an invalid id in %s", tables[i])
+			}
+			for column, want := range values {
+				if stored[column] == nil {
+					fail("request error monitor fixture has NULL in %s.%s", tables[i], column)
+				}
+				got := *stored[column]
+				if _, boolean := want.(bool); boolean {
+					parsed, err := strconv.ParseBool(got)
+					if err != nil {
+						fail("request error monitor fixture has an invalid boolean in %s.%s", tables[i], column)
+					}
+					got = strconv.FormatBool(parsed)
+				}
+				if got != fmt.Sprint(want) {
+					fail("request error monitor fixture value changed in %s.%s", tables[i], column)
+				}
+			}
+		}
+	} else if len(previous.Tables) == 2 {
+		for i, expected := range previous.Tables {
+			expectedMetadata, found := previous.ColumnMetadata[expected.Table]
+			if !found || len(expectedMetadata) != len(expected.Columns) {
+				fail("request error monitor manifest lacks column metadata for %s", expected.Table)
+			}
+			if first {
+				// Preserve every released column's metadata. New columns may be
+				// additive, just as in the unchanged generic table comparison.
+				for _, column := range expectedMetadata {
+					if !slices.Contains(columnMetadata[expected.Table], column) {
+						fail("request error monitor column metadata changed in %s.%s", expected.Table, column.Name)
+					}
+				}
+				assertMigrationTable(expected, current[i], 0)
+			} else if !reflect.DeepEqual(expected, current[i]) || !slices.Equal(expectedMetadata, columnMetadata[expected.Table]) {
+				fail("second startup changed request error monitor rows, schema or indexes in %s", expected.Table)
+			}
+		}
+	}
+	for _, snapshot := range current {
+		assertMigrationConstraints(snapshot) // Duplicate probes always roll back.
+		if !reflect.DeepEqual(snapshot, readMigrationTable(snapshot.Table)) ||
+			!slices.Equal(columnMetadata[snapshot.Table], readRequestErrorMonitorMigrationColumns(snapshot.Table)) {
+			fail("request error monitor constraint probe changed %s", snapshot.Table)
+		}
+	}
+	if phase == "seed" || first {
+		stage := "first_verified"
+		if phase == "seed" {
+			stage = "released_seeded"
+		}
+		manifest := requestErrorMonitorMigrationManifest{
+			Version: 2, Database: string(common.MainDatabaseType()), Stage: stage,
+			Tables: current, ColumnMetadata: columnMetadata,
+		}
+		data, err := common.Marshal(manifest)
+		if err != nil {
+			fail("encode request error monitor migration manifest: %v", err)
+		}
+		if err := os.WriteFile(manifestPath+".tmp", data, 0o600); err != nil {
+			fail("write request error monitor migration manifest: %v", err)
+		}
+		if err := os.Rename(manifestPath+".tmp", manifestPath); err != nil {
+			fail("publish request error monitor migration manifest: %v", err)
+		}
+	}
+	fmt.Printf("verified request error monitor phase=%s tables=%d primary_only=%t rows_and_constraints=true\n", phase, len(current), !shared)
+}
+
+// Keep monitor metadata out of the shared allocation snapshots and comparisons.
+// All of these ColumnTypes APIs are already used by the released-source probe.
+func readRequestErrorMonitorMigrationColumns(table string) []requestErrorMonitorMigrationColumnSnapshot {
+	columns, err := model.DB.Migrator().ColumnTypes(table)
+	if err != nil {
+		fail("inspect request error monitor column metadata for %s: %v", table, err)
+	}
+	result := make([]requestErrorMonitorMigrationColumnSnapshot, 0, len(columns))
+	for _, column := range columns {
+		columnType, columnTypeKnown := column.ColumnType()
+		length, lengthKnown := column.Length()
+		nullable, nullableKnown := column.Nullable()
+		defaultValue, defaultKnown := column.DefaultValue()
+		autoIncrement, autoIncrementKnown := column.AutoIncrement()
+		result = append(result, requestErrorMonitorMigrationColumnSnapshot{
+			Name: column.Name(), DatabaseType: column.DatabaseTypeName(),
+			ColumnType: columnType, ColumnTypeKnown: columnTypeKnown,
+			Length: length, LengthKnown: lengthKnown,
+			Nullable: nullable, NullableKnown: nullableKnown,
+			DefaultValue: defaultValue, DefaultKnown: defaultKnown,
+			AutoIncrement: autoIncrement, AutoIncrementKnown: autoIncrementKnown,
+		})
+	}
+	slices.SortFunc(result, func(a, b requestErrorMonitorMigrationColumnSnapshot) int {
+		return strings.Compare(a.Name, b.Name)
+	})
+	return result
 }
 
 func seedReleasedRows() {

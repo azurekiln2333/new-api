@@ -16,8 +16,9 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import type { ReactNode } from 'react'
+import { type ReactNode, useContext, useSyncExternalStore } from 'react'
 import { useTranslation } from 'react-i18next'
+import { toast } from 'sonner'
 
 import {
   CodeBlock,
@@ -25,6 +26,14 @@ import {
 } from '@/components/ai-elements/code-block'
 import { Loader } from '@/components/ai-elements/loader'
 import { MessageContent } from '@/components/ai-elements/message'
+import {
+  PromptInput,
+  PromptInputActionAddAttachments,
+  PromptInputAttachment,
+  PromptInputAttachments,
+  PromptInputHeader,
+  PromptInputSubmit,
+} from '@/components/ai-elements/prompt-input'
 import {
   Reasoning,
   ReasoningContent,
@@ -38,6 +47,12 @@ import {
   SourcesContent,
   SourcesTrigger,
 } from '@/components/ai-elements/sources'
+import { Button } from '@/components/ui/button'
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu'
 import { cn } from '@/lib/utils'
 
 import { MESSAGE_ROLES, MESSAGE_STATUS } from '../../constants'
@@ -50,6 +65,20 @@ import {
   isErrorMessage,
   type MessageAlignment,
 } from '../../lib'
+import {
+  ATTACHMENT_ACCEPT,
+  ATTACHMENT_IDLE_MS,
+  ATTACHMENT_MAX_FILES,
+  ATTACHMENT_MAX_FILE_BYTES,
+  ATTACHMENT_MAX_SEND_BYTES,
+  ATTACHMENT_UNAVAILABLE,
+  AttachmentActionsContext,
+  attachmentRevision,
+  resolveAttachment,
+  subscribeAttachments,
+  useAttachmentDraft,
+  validateDraftCapacity,
+} from '../../lib/input/playground-attachments'
 import type { Message } from '../../types'
 import { MessageError } from './message-error'
 import { MessageMetadata } from './message-metadata'
@@ -72,6 +101,17 @@ export function PlaygroundMessageContent({
   versionContent,
 }: PlaygroundMessageContentProps) {
   const { t } = useTranslation()
+  const attachmentActions = useContext(AttachmentActionsContext)
+  useSyncExternalStore(
+    subscribeAttachments,
+    attachmentRevision,
+    attachmentRevision
+  )
+  const onFilesChange = useAttachmentDraft()
+  const attachments = message.versions[0]?.attachments ?? []
+  const hasMissingAttachments = attachments.some(
+    (attachment) => !resolveAttachment(attachment)
+  )
   const {
     displayContent,
     hasReasoning,
@@ -99,6 +139,79 @@ export function PlaygroundMessageContent({
         getMessageAlignmentClass(alignment)
       )}
     >
+      {attachments.length > 0 && (
+        <div className='flex max-w-full flex-col gap-2 py-2'>
+          {attachments.map((attachment) => {
+            const url = resolveAttachment(attachment)
+            return (
+              <PromptInputAttachment
+                key={attachment.id}
+                data={{
+                  id: attachment.id,
+                  type: 'file',
+                  filename: attachment.filename,
+                  mediaType: attachment.mediaType,
+                  url: url ?? '',
+                }}
+                disabled={!isMessageFinal || !attachmentActions}
+                onRemove={
+                  attachmentActions
+                    ? () => attachmentActions.remove(message.key, attachment.id)
+                    : undefined
+                }
+              />
+            )
+          })}
+          {hasMissingAttachments && (
+            <>
+              <p role='alert' className='text-destructive text-sm'>
+                {t(ATTACHMENT_UNAVAILABLE)}
+              </p>
+              {attachmentActions && (
+                <PromptInput
+                  disabled={!isMessageFinal}
+                  accept={ATTACHMENT_ACCEPT}
+                  multiple
+                  maxFiles={ATTACHMENT_MAX_FILES}
+                  maxFileSize={ATTACHMENT_MAX_FILE_BYTES}
+                  maxTotalFileSize={ATTACHMENT_MAX_SEND_BYTES}
+                  attachmentIdleMs={ATTACHMENT_IDLE_MS}
+                  validateFiles={validateDraftCapacity}
+                  onFilesChange={onFilesChange}
+                  onError={(error) => toast.error(t(error.message))}
+                  onSubmit={(draft) => {
+                    if (!draft.files?.length) return false
+                    return attachmentActions.replace(message.key, draft.files)
+                  }}
+                >
+                  <PromptInputHeader>
+                    <PromptInputAttachments>
+                      {(attachment) => (
+                        <PromptInputAttachment data={attachment} />
+                      )}
+                    </PromptInputAttachments>
+                  </PromptInputHeader>
+                  <DropdownMenu>
+                    <DropdownMenuTrigger
+                      render={
+                        <Button type='button' variant='outline' size='sm' />
+                      }
+                    >
+                      {t('Reselect attachments')}
+                    </DropdownMenuTrigger>
+                    <DropdownMenuContent>
+                      <PromptInputActionAddAttachments
+                        label={t('Add photos or files')}
+                      />
+                    </DropdownMenuContent>
+                  </DropdownMenu>
+                  <PromptInputSubmit aria-label={t('Replace attachments')} />
+                </PromptInput>
+              )}
+            </>
+          )}
+        </div>
+      )}
       {hasSources && (
         <Sources>
           <SourcesTrigger count={sources.length} />
@@ -143,7 +256,7 @@ export function PlaygroundMessageContent({
         </>
       )}
 
-      {!isError && showMessageContent && (
+      {!isError && (showMessageContent || attachments.length > 0) && (
         <>
           {isSourceVisible ? (
             <CodeBlock

@@ -66,9 +66,22 @@ const messageStatusSchema = z.enum([
   'error',
 ])
 
+const attachmentSchema = z.object({
+  id: z.string().min(1).max(128),
+  filename: z.string().max(255),
+  mediaType: z.string().max(64),
+  size: z
+    .number()
+    .int()
+    .min(0)
+    .max(2 * 1024 * 1024),
+})
+
 const messageVersionSchema = z.object({
   id: z.string(),
   content: z.string(),
+  // Zod strips unknown properties, so neither URLs nor encoded bytes persist.
+  attachments: z.array(attachmentSchema).max(4).optional(),
 })
 
 const sourceSchema = z.object({
