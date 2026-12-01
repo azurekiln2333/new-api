@@ -10,38 +10,44 @@ and retained-log verification, R36 URL/protocol runtime, R39 model identity and
 the requested multi-Key controls are present in the integrated source. New
 source corrections still require the final hosted gates; the task is not complete.
 
-Head `3822f1fdf9313ffe1ec1910a19c9d86db43c41b5` was exercised by run
-`46620700170` at tree-equivalent merge
-`25c949655ade1b4fc50e4f1d15390dbc0bcce9df`. Backend formatting, root and
-independent-module vet/build/full tests passed. Frontend build, typecheck,
-formatting, both lints and all 4,099 tests in 292 files passed. Formatter and
-route patches are empty. Locale run `46620700200` has an empty patch and zero
+Head `570aaa5b4b2f976d92599d810ce874d2357d774d` was exercised by run
+`46634813732` at tree-equivalent merge
+`a15a07eecdc96b7dc4b15dc1330912b7d93f7fb5` (tree
+`a2e5ecf5cfe86c52fa267aa32d7bca952aaa35c0`). Root and independent-module
+vet/build/full tests and compiled operator help passed. Frontend build,
+typecheck, formatting, both lints and all 4,099 tests in 292 files passed.
+Frontend formatter and route patches are empty. Locale run `46634814085` has an empty patch and zero
 missing/extra keys in all seven languages; preexisting untranslated counts remain
 Japanese 8, Russian 9 and Chinese 7.
 
-Integration failed only the statistics step's unchanged 50,000-row SQLite monitor
-race case. Its error identifies the group-page phase after the distinct count,
-within the shared five-second deadline; individual phase durations are unknown.
-All 180 required branches in the other fourteen statistics suites passed exactly
-once without skips/failures. Foundation evidence has 49 required passes, actual
-forwarded authentication has 57, and startup records 35 invocations across seven
-topologies. Full non-race database suites and MySQL/PostgreSQL monitor race cases
-passed. The statistics aggregate manifest was not produced because the SQLite
-failure stopped that step. These results do not authorize merge or E: migration.
+Integration job `142598402939` completed successfully at
+`2026-12-01T11:50:28Z`. The statistics manifest records all 184 required branches
+across fifteen suites, foundation records 49, and actual forwarded authentication
+records 57, with no skips or failures. The unchanged exact 50,000-row monitor
+race passes on SQLite, MySQL and PostgreSQL. SQLite's 33.67 seconds is the whole
+subtest duration, not the group-query duration; the production five-second read
+deadline remains unchanged. Startup records 35 invocations across seven
+topologies from actual release `custom-20261201-7a1013a`. Primary engines are
+SQLite 3.50.4, MySQL 8.4.13 and PostgreSQL 16.16; separate ClickHouse is
+25.8.33.6, Redis 7.4.12 and Go 1.26.10. All 55 integration steps succeeded.
+Required evidence artifacts are
+`15483626400` (foundation), `15482392519` (statistics), `15484915086` (authentication)
+and `15479698844` (startup).
 
-The subsequent exact-two monitor correction has independent source acceptance:
-one filtered tuple aggregate supplies counts, timestamps and capped dimensions;
-bounded summaries provide totals and deterministic pages, followed by a page-only
-representative-label lookup of at most 100 rows. Existing capacity, deadline and assertions remain,
-with an additional equal-timestamp pagination regression. Its complete hosted
-validation is pending; source acceptance is not a performance result.
+The run remains failed solely because Go formatting required spaces around one
+string concatenation. Root applied that exact one-line hunk from hosted artifact
+`15480602926`; no local formatter ran. That correction and the pending task
+checkpoints require capture and a final full hosted run. All six children remain
+in progress; merge, release and E: migration await the final complete green
+source. The independently reviewed one-pass monitor correction now has
+functional hosted evidence without relaxed capacity, deadline or assertions.
 
 The cleanup-guidance audit also found that the existing historical import utility
 was not packaged. The independently source-reviewed release correction adds
 `/usage-statistics` beside the server in images and four platform companion
 binaries to existing checksum/publication gates (eleven release assets).
 Argument-help checks stop before database initialization; the compiled CLI help
-gate passed in `46620700170`. Actual image/multi-OS packaging and publication remain
+gate passed in `46634813732`. Actual image/multi-OS packaging and publication remain
 pending. Production import, activation, source/TTL fencing and cleanup are separate
 operator actions and have not been performed.
 

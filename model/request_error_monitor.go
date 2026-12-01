@@ -534,7 +534,7 @@ func GetRequestErrorMonitorGroups(ctx context.Context, db *gorm.DB, filter Reque
 		// MIN(id) preserves their first-observed order and canonical label row;
 		// binary model grouping preserves exact identity on every dialect.
 		cursor, err := requestErrorMonitorQuery(tx, filter).
-			Select("fingerprint, channel_id, "+modelColumn+" AS model_name, COUNT(*) AS count, MIN(occurred_at) AS first_seen, MAX(occurred_at) AS latest_seen, MIN(id) AS representative_id").
+			Select("fingerprint, channel_id, " + modelColumn + " AS model_name, COUNT(*) AS count, MIN(occurred_at) AS first_seen, MAX(occurred_at) AS latest_seen, MIN(id) AS representative_id").
 			Group("fingerprint, channel_id, " + modelColumn).
 			Order("MIN(id) ASC").Limit(RequestErrorMonitorCapacity).Rows()
 		if err != nil {

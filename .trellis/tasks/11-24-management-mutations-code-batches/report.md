@@ -1,5 +1,23 @@
 # Management mutations and code batches — pi-billing report
 
+## Integration acceptance checkpoint — 2026-12-01
+
+This checkpoint supersedes older WIP and validation snapshots below. Current
+integration is PR19 on `fix/key-actions-retained-status-20261201`. Functional
+frontend (4,099 tests in 292 files), backend, statistics (184 required cases)
+and foundation (49 required cases) passed for head
+`570aaa5b4b2f976d92599d810ce874d2357d774d` / merge
+`a15a07eecdc96b7dc4b15dc1330912b7d93f7fb5`. At this checkpoint, overall
+acceptance remains open for one hosted-format-only hunk and the finishing
+integration job. The [parent report](../11-24-console-responsiveness-diagnostics/report.md)
+is authoritative for exact evidence and subsequent results. This child remains
+in progress; software evidence does not establish production activation or cleanup.
+
+R2/R3 include retry-safe creation, actor-bound recovery/export and later full-
+batch Copy/history pagination. Preserve the audit assurance limit: transaction-
+owned paths couple mutation and audit; generic post-commit paths retain their
+crash window, and delivery is at-least-once without ClickHouse uniqueness.
+
 Status: source implementation complete and frozen for integration. No local tests, builds, vet, lint, typecheck, formatting, database probes, or browser checks were run. GitHub Actions remains the validation gate.
 
 ## Delivered

@@ -1,5 +1,24 @@
 # 11-24-dashboard-node-ranking-details — pi-logs report
 
+## Integration acceptance checkpoint — 2026-12-01
+
+This checkpoint supersedes older WIP and validation snapshots below. Current
+integration is PR19 on `fix/key-actions-retained-status-20261201`. Functional
+frontend (4,099 tests in 292 files), backend, statistics (184 required cases)
+and foundation (49 required cases) passed for head
+`570aaa5b4b2f976d92599d810ce874d2357d774d` / merge
+`a15a07eecdc96b7dc4b15dc1330912b7d93f7fb5`. At this checkpoint, overall
+acceptance remains open for one hosted-format-only hunk and the finishing
+integration job. The [parent report](../11-24-console-responsiveness-diagnostics/report.md)
+is authoritative for exact evidence and subsequent results. This child remains
+in progress; software evidence does not establish production activation or cleanup.
+
+Latest parent R7/R8/R9/R16/R17 contracts supersede older presentation/masking
+text. Ordinary viewers receive full self/Unicode-safe partial other names;
+ADMIN/ROOT receive authorized full names, anonymous labels stay opaque. Historical
+click/cancellation/identity-role/timer evidence gaps are covered by the accepted
+current frontend suites; final integrated backend/database acceptance stays open.
+
 Owner: pi-logs (`w4C:p11`). Parent: `.trellis/tasks/11-24-console-responsiveness-diagnostics`.
 Branch: `fix/console-responsiveness-20261124`. Status: **source frozen**, pending root CI.
 

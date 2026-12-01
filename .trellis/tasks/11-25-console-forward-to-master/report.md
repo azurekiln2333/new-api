@@ -1,5 +1,24 @@
 # Console forwarding core — queue #1 handoff
 
+## Integration acceptance checkpoint — 2026-12-01
+
+This checkpoint supersedes older WIP and validation snapshots below. Current
+integration is PR19 on `fix/key-actions-retained-status-20261201`. Functional
+frontend (4,099 tests in 292 files), backend, statistics (184 required cases)
+and foundation (49 required cases) passed for head
+`570aaa5b4b2f976d92599d810ce874d2357d774d` / merge
+`a15a07eecdc96b7dc4b15dc1330912b7d93f7fb5`. At this checkpoint, overall
+acceptance remains open for one hosted-format-only hunk and the finishing
+integration job. The [parent report](../11-24-console-responsiveness-diagnostics/report.md)
+is authoritative for exact evidence and subsequent results. This child remains
+in progress; software evidence does not establish production activation or cleanup.
+
+F1–F7 remain the software contract and deployment/rollback notes are supplied
+below. Final captured-source hosted forwarding/auth manifests are required.
+Live public-domain/provider/browser ceremonies, network/firewall inventory and
+enabling/rotating node configuration remain operator work, not performed actions
+or whole-application ASVS compliance.
+
 Owner: **pi-fwd**, herdr w5D:p2. Integrator: Claude w5D:p1. Date: 2026-11-25.
 Task: `.trellis/tasks/11-25-console-forward-to-master`, parent
 `.trellis/tasks/11-24-console-responsiveness-diagnostics`.

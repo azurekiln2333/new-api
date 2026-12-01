@@ -775,3 +775,32 @@ The next exact-source full hosted run must establish the deadline result. Do not
 turn source review or earlier passing subsets into completion. All six children
 remain in progress; main release, eleven-asset/operator image verification, E:
 pull and Herdr handoff remain pending.
+
+### 2026-12-01 functional acceptance and final formatter capture
+
+Head `570aaa5b4b2f976d92599d810ce874d2357d774d`, merge
+`a15a07eecdc96b7dc4b15dc1330912b7d93f7fb5`, and equal tree
+`a2e5ecf5cfe86c52fa267aa32d7bca952aaa35c0` were exercised by CI
+`46634813732`. Integration job `142598402939` completed success at
+`2026-12-01T11:50:28Z`. Required manifests contain 184 statistics, 49 foundation
+and 57 actual-forwarded-authentication passes without skips/failures. The
+unchanged 50,000-row monitor race now passes all three primary engines;
+33.67 seconds is SQLite's entire subtest, not a query measurement. Startup has
+35 invocations across seven topologies against released baseline
+`custom-20261201-7a1013a`; SQLite 3.50.4, MySQL 8.4.13, PostgreSQL 16.16,
+ClickHouse 25.8.33.6, Redis 7.4.12 and Go 1.26.10. All 55 integration steps pass.
+
+Backend root/independent-module vet/build/full tests and compiled CLI help pass.
+Frontend full checks and all 4,099 tests in 292 files pass; route/formatter
+patches are empty. Locale `46634814085` also has an empty patch and seven-language
+missing/extras zero. Overall CI fails solely the Go-format step: artifact
+`15480602926` supplies one whitespace hunk in `model/request_error_monitor.go`.
+Root applied that exact hunk without running a local formatter. Capture also
+refreshes six child branch/PR metadata and pending report checkpoints, preserving
+in-progress status and all historical records. Final complete hosted validation
+of the captured correction is required before software closeout/merge.
+
+No local executable validation, production import/activation/cleanup, old-tree
+removal or E: access occurred. Required artifact IDs are recorded in the parent
+report. Main release, eleven assets and companion image checks, then the
+authorized E: pull/comparison and Herdr handoff remain separate open gates.

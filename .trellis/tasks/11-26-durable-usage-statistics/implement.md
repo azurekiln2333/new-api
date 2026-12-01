@@ -1,5 +1,26 @@
 # Implementation and hosted validation plan
 
+## Integration acceptance checkpoint — 2026-12-01
+
+This checkpoint supersedes older WIP and validation snapshots below. Current
+integration is PR19 on `fix/key-actions-retained-status-20261201`. Functional
+frontend (4,099 tests in 292 files), backend, statistics (184 required cases)
+and foundation (49 required cases) passed for head
+`570aaa5b4b2f976d92599d810ce874d2357d774d` / merge
+`a15a07eecdc96b7dc4b15dc1330912b7d93f7fb5`. At this checkpoint, overall
+acceptance remains open for one hosted-format-only hunk and the finishing
+integration job. The [parent report](../11-24-console-responsiveness-diagnostics/report.md)
+is authoritative for exact evidence and subsequent results. This child remains
+in progress; software evidence does not establish production activation or cleanup.
+
+S1–S12 remain the full scope, superseding the historical foundation-only boundary.
+Final exact-source real-engine/race/released-upgrade/separate-store/ClickHouse
+and required-case evidence plus the explicit user readiness statement remain
+software gates. Actual companion image/platform publication remains a parent
+release gate. Production capacity, old-writer/buffer/source/TTL fencing, import/
+resume/activation and cleanup are separate operator prerequisites/actions; none
+was performed by software delivery or advisory proof.
+
 ## Constraints and ownership
 
 - Existing Pi agents implement/review; root coordinates artifacts, final ownership, Git and hosted runs.

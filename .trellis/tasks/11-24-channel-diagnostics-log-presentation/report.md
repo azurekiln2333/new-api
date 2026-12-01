@@ -1,5 +1,23 @@
 # pi-ui report — channel diagnostics and log presentation (R4, R5, R6)
 
+## Integration acceptance checkpoint — 2026-12-01
+
+This checkpoint supersedes older WIP and validation snapshots below. Current
+integration is PR19 on `fix/key-actions-retained-status-20261201`. Functional
+frontend (4,099 tests in 292 files), backend, statistics (184 required cases)
+and foundation (49 required cases) passed for head
+`570aaa5b4b2f976d92599d810ce874d2357d774d` / merge
+`a15a07eecdc96b7dc4b15dc1330912b7d93f7fb5`. At this checkpoint, overall
+acceptance remains open for one hosted-format-only hunk and the finishing
+integration job. The [parent report](../11-24-console-responsiveness-diagnostics/report.md)
+is authoritative for exact evidence and subsequent results. This child remains
+in progress; software evidence does not establish production activation or cleanup.
+
+Latest parent/spec R4/R5/R6 contracts supersede older card/remaining-quota/paging
+text: preserve the type icon, billed channel.used_quota numerator and honest
+limit states, plus the accepted three-sample/stable-Key detector behavior.
+Locale missing/extras 0 does not mean preexisting untranslated entries are solved.
+
 ## Authorization and hard validation ban — ACK
 
 Explicitly acknowledged:
