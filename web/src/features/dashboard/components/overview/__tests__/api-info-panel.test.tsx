@@ -52,6 +52,7 @@ afterEach(() => {
   cleanup()
   localStorage.clear()
   client.clear()
+  vi.useRealTimers()
   vi.restoreAllMocks()
   if (getAnimationsDescriptor) {
     Object.defineProperty(
@@ -750,7 +751,8 @@ describe('ApiInfoPanel', () => {
     expect(detail.queryByText('0%')).not.toBeInTheDocument()
   })
 
-  it('keeps the open node detail on the newest sample after a refetch', async () => {
+  it('polls after 30 seconds and updates the card and open node detail with the newest sample', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
     const user = userEvent.setup()
     const instance = (cpu: number, stale = false) => ({
       instances: [
@@ -778,7 +780,6 @@ describe('ApiInfoPanel', () => {
     vi.spyOn(api, 'get').mockImplementation((url: string) => {
       if (url.includes('/api/status/instances')) {
         call += 1
-        // The second response represents the next 30s sample.
         return Promise.resolve({
           data: {
             success: true,
@@ -796,19 +797,24 @@ describe('ApiInfoPanel', () => {
 
     renderPanel()
 
-    await user.click(await screen.findByRole('button', { name: 'CN2 GIA' }))
+    const card = within(await screen.findByRole('article', { name: 'CN2 GIA' }))
+    await user.click(card.getByRole('button', { name: 'CN2 GIA' }))
     const detail = within(screen.getByRole('dialog'))
     await waitFor(() => {
       expect(detail.getByText('12%')).toBeVisible()
       expect(detail.getByText('Online')).toBeVisible()
     })
 
-    // Force the next poll; the open dialog must not keep the old snapshot.
     await act(async () => {
-      await client.refetchQueries({
-        queryKey: ['dashboard', 'overview', 'instance-resources'],
-      })
+      await vi.advanceTimersByTimeAsync(29_999)
     })
+    expect(call).toBe(1)
+    expect(detail.getByText('12%')).toBeVisible()
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1)
+    })
+    expect(call).toBe(2)
 
     await waitFor(() => {
       expect(detail.getByText('77%')).toBeVisible()
@@ -816,6 +822,8 @@ describe('ApiInfoPanel', () => {
     })
     expect(detail.queryByText('12%')).not.toBeInTheDocument()
     expect(detail.queryByText('Online')).not.toBeInTheDocument()
+    expect(card.getByText('77%')).toBeVisible()
+    expect(card.getByText('Offline')).toBeVisible()
     await user.click(detail.getByRole('button', { name: 'Close' }))
     await waitFor(() =>
       expect(screen.queryByRole('dialog')).not.toBeInTheDocument()

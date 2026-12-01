@@ -218,6 +218,59 @@ func TestLogExportDatabaseMatrix(t *testing.T) {
 			require.Len(t, literal, 1)
 			assert.Equal(t, true, literal[0]["success"])
 			assert.EqualValues(t, 0, literal[0]["data"].(map[string]any)["count"])
+
+			t.Run("retained_lists_and_exports_empty_after_deletion", func(t *testing.T) {
+				statsQuery := query + "&include_rates=true"
+				beforeAll := callLogHandler(t, GetLogsStat, 3, common.RoleAdminUser, statsQuery)[0]
+				beforeSelf := callLogHandler(t, GetLogsSelfStat, 1, common.RoleCommonUser, statsQuery)[0]
+				require.Equal(t, true, beforeAll["success"])
+				require.Equal(t, true, beforeSelf["success"])
+				assert.EqualValues(t, 30, beforeAll["data"].(map[string]any)["quota"])
+				assert.EqualValues(t, 10, beforeSelf["data"].(map[string]any)["quota"])
+				if tc.kind == "clickhouse" {
+					require.NoError(t, model.LOG_DB.Exec("ALTER TABLE logs DELETE WHERE user_id IN (1, 2) SETTINGS mutations_sync = 1").Error)
+				} else {
+					require.NoError(t, model.LOG_DB.Where("user_id IN ?", []int{1, 2}).Delete(&model.Log{}).Error)
+				}
+				var retained int64
+				require.NoError(t, model.LOG_DB.Model(&model.Log{}).Where("user_id IN ?", []int{1, 2}).Count(&retained).Error)
+				assert.Zero(t, retained, "the fixture's physical diagnostic rows were removed")
+				for _, endpoint := range []struct {
+					name    string
+					handler gin.HandlerFunc
+					userID  int
+					role    int
+				}{
+					{"admin list", GetAllLogs, 3, common.RoleAdminUser},
+					{"self list", GetUserLogs, 1, common.RoleCommonUser},
+				} {
+					response := callLogHandler(t, endpoint.handler, endpoint.userID, endpoint.role, query)[0]
+					require.Equal(t, true, response["success"], endpoint.name)
+					data := response["data"].(map[string]any)
+					assert.EqualValues(t, 0, data["total"], endpoint.name)
+					assert.Empty(t, data["items"], endpoint.name)
+				}
+				for _, endpoint := range []struct {
+					name    string
+					handler gin.HandlerFunc
+					userID  int
+					role    int
+				}{
+					{"admin export", ExportAllLogs, 3, common.RoleAdminUser},
+					{"self export", ExportUserLogs, 1, common.RoleCommonUser},
+				} {
+					response := callLogHandler(t, endpoint.handler, endpoint.userID, endpoint.role, query)
+					require.Len(t, response, 1, endpoint.name)
+					assert.Equal(t, true, response[0]["success"], endpoint.name)
+					assert.EqualValues(t, 0, response[0]["data"].(map[string]any)["count"], endpoint.name)
+				}
+				afterAll := callLogHandler(t, GetLogsStat, 3, common.RoleAdminUser, statsQuery)[0]
+				afterSelf := callLogHandler(t, GetLogsSelfStat, 1, common.RoleCommonUser, statsQuery)[0]
+				require.Equal(t, true, afterAll["success"])
+				require.Equal(t, true, afterSelf["success"])
+				assert.Equal(t, beforeAll["data"], afterAll["data"], "admin durable totals and historical rates survive source deletion")
+				assert.Equal(t, beforeSelf["data"], afterSelf["data"], "self durable totals and historical rates survive source deletion")
+			})
 		})
 	}
 }

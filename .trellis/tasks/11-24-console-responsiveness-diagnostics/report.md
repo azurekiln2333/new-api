@@ -10,18 +10,39 @@ and retained-log verification, R36 URL/protocol runtime, R39 model identity and
 the requested multi-Key controls are present in the integrated source. New
 source corrections still require the final hosted gates; the task is not complete.
 
-The next captured head `4b4d775925af68e005299563019a89fb15b423d4` is running in
-`46599990985`, through tree-equivalent merge
-`653d5ba65d855e3d9cacbdb33f53b374d5422a32`. All 4093 frontend tests pass;
-formatting and 34 multiline-brace lint findings prevented frontend acceptance.
-The exact seven-file braces-only correction and two hosted formatting hunks
-are independently source accepted, with a new full hosted run required.
-Root/relaykit/tokenkit vet and builds pass. The remaining backend assertion uses
-transport `EndError` for a buffered protocol failure; its test-only correction
-has independent source acceptance and preserves original failure/accounting/wire
-assertions. The exact OpenAI race selectors are also extended. Integration is
-still running, so this head is not a complete pass. Locale run `46599991093`
-produced an empty patch with zero missing/extra keys in all seven languages.
+Head `0a4543592204d1e83244a63f3515b5cd23f9ad2c` is checked by
+`46603187473` through merge `4589fe194fb633eca373b5a817961492389e4d6a`;
+both trees are `207b3de9d2115895cc2d8c104a599a5b57bea5ed`. Backend job
+`142489406400` and frontend job `142489406797` passed their full gates.
+This validates the buffered-stream test correction, reviewed hosted formatting
+and 34 braces-only repairs. Integration job `142489406968` has passed
+fresh/released startup twice and the full database-contract step, but its focused
+statistics step failed the error-monitor full-capacity SQLite group read under
+the race detector with `context deadline exceeded`. Writer joins, retained-count
+and eviction assertions passed before that read. The five-second production
+deadline remains unchanged; the redundant-grouping correction has independent
+source acceptance and requires new exact-source evidence. Every other integration
+step passed; this run completed failure at that one statistics step.
+Locale run `46603187444` succeeded with an empty patch and zero missing/extra
+keys across all seven languages. The superseded `46599990985` run was cancelled
+by the new push; its earlier failures are historical evidence only.
+
+The startup artifact identifies released baseline `custom-20261201-7a1013a`,
+SHA `7a1013a9fff1ca15606cf7eae5f42e70c36b6dce`, and 35 completed seed/startup
+invocations across seven primary/log topologies. Recorded primary engines are
+SQLite 3.50.4, MySQL 8.4.13 and PostgreSQL 16.16. Startup preservation alone does
+not replace the behavioral and race gates.
+
+A final literal acceptance audit found missing test evidence, now being filled
+in existing suites: real ranking/mover clicks and request cancellation, actual
+30-second resource polling, interrupted historical source reads with live/late
+arrivals, identical ClickHouse tuple multiplicity, two-process recovery, actual
+empty retained lists/exports after deletion, and authentication ceremonies through
+the real console forwarder. The frontend additions are independently source
+accepted, as are the frozen statistics and forwarding additions. All additions
+require final captured-source hosted execution.
+CI requires the named database branches and
+rejects skips. These additions keep all task completion and publication gates open.
 
 Head `80fc13eff818d2e9be3956b142eed20d48b6eb34` was exercised in run
 `46593752515` through tree-equivalent merge

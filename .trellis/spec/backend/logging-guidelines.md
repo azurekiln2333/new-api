@@ -242,6 +242,12 @@ with binary model spelling and `MIN(id)` ordering for first-observed selection.
 Stream the grouped rows instead of reflecting every retained occurrence into a
 capacity-sized slice. Preserve the five-second context through cursor iteration,
 scan, close and error handling; a partial cursor never produces successful data.
+The canonical fingerprint already includes category, status, code, protocol and
+phase. Count distinct fingerprints and group the page by fingerprint, selecting
+the fixed labels through aggregate aliases; do not sort every repeated label as
+another grouping key. Preserve exact group totals, timestamps, deterministic
+page ordering and the full-capacity regression. A source optimization does not
+prove the fixed read deadline until the hosted race matrix passes.
 
 Safe client projection follows provider provenance independently of retry/health
 classification. Provider-controlled policy-looking codes cannot exempt an error

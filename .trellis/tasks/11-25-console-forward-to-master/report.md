@@ -380,3 +380,24 @@ Also keep existing full backend formatting/vet/build gates and existing router
 permission/auth-flow regressions; forwarding tests do not substitute for the live
 provider/browser ceremonies. Exact final selectors go to pi-web #10. **No check
 above is reported as passed.** Root owns commit/push/release and precise patch grouping.
+
+## 2026-12-01 actual forwarded authentication acceptance
+
+The final integration adds source-reviewed cases in existing
+`controller/auth_flow_test.go` that cross the real ConsoleForwarder HTTP transport,
+ConsoleIngress and native handlers. They cover password login, refresh and logout
+with secure cookies on/off; bad password and secure-mode foreign/null/missing
+Origin denial; host-only cookie attributes, rotation and revocation; real signed
+Passkey assertions with UV/challenge/origin/expiry/replay failures; and existing
+OAuth multidomain login/browser binding/failure cases through the same proxy.
+The fixture constructs worker middleware before fixing the serving master role,
+never changes role globals during requests, and closes the HTTP server before
+restoring globals. Public HTTPS/client IP and unsynthesized Origin are asserted.
+
+Author and independent reviewer consulted the applicable OWASP Authentication,
+Session Management, CSRF, OAuth2, MFA and Passkey guidance and stable ASVS 5.0.0.
+No production authentication control changed. The hosted workflow selects the
+four exact parent tests with `-race` on SQLite, MySQL and PostgreSQL and requires
+the named adverse/origin branches; source acceptance is not an executed pass.
+Live public-domain, trusted-network/firewall and deployment ceremonies remain
+separate operator work, not software acceptance evidence or blanket compliance.

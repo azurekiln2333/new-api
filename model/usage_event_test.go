@@ -6,10 +6,12 @@ import (
 	"fmt"
 	"math"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/stretchr/testify/assert"
@@ -807,6 +809,27 @@ func TestUsageEventBackfillBatchResumesAfterTransactionalFailure(t *testing.T) {
 			plan := inspectUsageBackfillFixture(t, source, usageBackfillFixturePlan(t, source), 2)
 			assert.EqualValues(t, 3, plan.ExpectedRows)
 
+			t.Run("source_read_interruption", func(t *testing.T) {
+				injected := errors.New("backfill source read interrupted")
+				const callback = "usage_backfill_source_read_failure"
+				require.NoError(t, source.Callback().Row().Before("gorm:row").Register(callback, func(tx *gorm.DB) {
+					tx.AddError(injected)
+				}))
+				t.Cleanup(func() { _ = source.Callback().Row().Remove(callback) })
+				progress, err := RunUsageEventBackfillBatch(t.Context(), source, plan, 2)
+				require.NoError(t, source.Callback().Row().Remove(callback))
+				require.ErrorIs(t, err, injected)
+				assert.Zero(t, progress.Cursor.Rows)
+				var checkpoint UsageEventBackfill
+				require.NoError(t, primary.Where("source_namespace = ?", plan.SourceNamespace).Take(&checkpoint).Error)
+				assert.Zero(t, checkpoint.ImportedRows)
+				assert.Zero(t, checkpoint.LastRowID)
+				var events int64
+				require.NoError(t, primary.Model(&UsageEvent{}).Count(&events).Error)
+				assert.Zero(t, events)
+				assert.Empty(t, readUsageEventProjections(t, primary).Channels)
+			})
+
 			injected := errors.New("backfill projection failure")
 			const callback = "usage_backfill_projection_failure"
 			require.NoError(t, primary.Callback().Create().Before("gorm:create").Register(callback, func(tx *gorm.DB) {
@@ -831,8 +854,63 @@ func TestUsageEventBackfillBatchResumesAfterTransactionalFailure(t *testing.T) {
 			assert.Zero(t, channels, "failed import must roll back projections")
 			assert.Zero(t, models, "failed import must roll back projections")
 
-			first, err := RunUsageEventBackfillBatch(t.Context(), source, plan, 2)
-			require.NoError(t, err)
+			var first UsageEventBackfillProgress
+			t.Run("live_write_and_late_source_arrival_during_read", func(t *testing.T) {
+				barrierCtx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+				t.Cleanup(cancel)
+				entered, resume := make(chan struct{}), make(chan struct{})
+				const callback = "usage_backfill_source_read_barrier"
+				require.NoError(t, source.Callback().Row().Before("gorm:row").Register(callback, func(tx *gorm.DB) {
+					close(entered)
+					select {
+					case <-resume:
+					case <-barrierCtx.Done():
+						tx.AddError(barrierCtx.Err())
+					}
+				}))
+				t.Cleanup(func() { _ = source.Callback().Row().Remove(callback) })
+				results := make(chan struct {
+					progress UsageEventBackfillProgress
+					err      error
+				}, 1)
+				var importer sync.WaitGroup
+				var release sync.Once
+				importer.Go(func() {
+					progress, err := RunUsageEventBackfillBatch(barrierCtx, source, plan, 2)
+					results <- struct {
+						progress UsageEventBackfillProgress
+						err      error
+					}{progress, err}
+				})
+				t.Cleanup(func() {
+					release.Do(func() { close(resume) })
+					importer.Wait()
+				})
+				select {
+				case <-entered:
+				case <-barrierCtx.Done():
+					t.Fatal("backfill did not reach the source-read barrier")
+				}
+				// The independent source read must not retain a primary writer
+				// lock. Live numeric capture can commit before import resumes.
+				live := usageEventTestInput(44)
+				live.OccurredAt, live.ChannelID = 1003, 9420
+				receipt, err := PrepareUsageEvent(barrierCtx, live, UsageEventSourceReady)
+				require.NoError(t, err)
+				require.NoError(t, ApplyUsageEvent(barrierCtx, receipt))
+				late := logs[0]
+				late.Id, late.CreatedAt, late.RequestId = 0, 1003, "late-source-arrival"
+				require.NoError(t, source.WithContext(barrierCtx).Create(&late).Error)
+				assert.Greater(t, int64(late.Id), plan.HighWatermark)
+				release.Do(func() { close(resume) })
+				select {
+				case result := <-results:
+					require.NoError(t, result.err)
+					first = result.progress
+				case <-barrierCtx.Done():
+					t.Fatal("backfill did not complete after the source read resumed")
+				}
+			})
 			assert.EqualValues(t, 2, first.BatchRows)
 			assert.False(t, first.RetainedVerified)
 			second, err := RunUsageEventBackfillBatch(t.Context(), source, plan, 2)
@@ -840,12 +918,18 @@ func TestUsageEventBackfillBatchResumesAfterTransactionalFailure(t *testing.T) {
 			assert.EqualValues(t, 3, second.Cursor.Rows)
 			assert.EqualValues(t, 1, second.BatchRows)
 			assert.True(t, second.RetainedVerified)
+			assert.Equal(t, UsageCoverageUnknown, second.WholeHistoryCoverage, "a frozen high watermark never certifies later source arrivals")
+			var retained int64
+			require.NoError(t, source.Model(&Log{}).Count(&retained).Error)
+			assert.EqualValues(t, 4, retained, "the late source row remains retained outside this immutable import plan")
 
 			var beforeEvents, beforeChannels, beforeModels, beforeQuota int64
 			require.NoError(t, primary.Model(&UsageEvent{}).Count(&beforeEvents).Error)
 			require.NoError(t, primary.Model(&UsageChannel{}).Count(&beforeChannels).Error)
 			require.NoError(t, primary.Model(&UsageChannelModel{}).Count(&beforeModels).Error)
 			require.NoError(t, primary.Model(&UsageChannel{}).Select("COALESCE(SUM(gross_quota), 0)").Scan(&beforeQuota).Error)
+			assert.EqualValues(t, 4, beforeEvents, "three imported occurrences and the interleaved live event each count once")
+			assert.EqualValues(t, 22, beforeQuota)
 			replay, err := RunUsageEventBackfillBatch(t.Context(), source, plan, 2)
 			require.NoError(t, err)
 			assert.True(t, replay.RetainedVerified)
@@ -859,6 +943,184 @@ func TestUsageEventBackfillBatchResumesAfterTransactionalFailure(t *testing.T) {
 			assert.Equal(t, beforeChannels, afterChannels)
 			assert.Equal(t, beforeModels, afterModels)
 			assert.Equal(t, beforeQuota, afterQuota)
+		})
+	}
+}
+
+func TestUsageEventBackfillClickHousePreservesPhysicalMultiplicity(t *testing.T) {
+	dsn := os.Getenv("TEST_CLICKHOUSE_DSN")
+	if dsn == "" {
+		t.Skip("set TEST_CLICKHOUSE_DSN to run this database")
+	}
+	primary := openUsageEventTestDatabase(t, "sqlite")
+	source := withOpenTestLogDatabase(t, "clickhouse", dsn)
+	prepareUsageBackfillFixture(t, primary)
+	row := Log{UserId: 1, Username: "alice", CreatedAt: 1000, Type: LogTypeConsume, TokenName: "token-a",
+		ModelName: "identical-physical-tuple", PromptTokens: 10, CompletionTokens: 2, Quota: 3,
+		ChannelId: channelUsageTestChannel, TokenId: 11, Group: "default", RequestId: "repeated-request"}
+	logs := []Log{row, row, row}
+	require.NoError(t, source.Create(&logs).Error)
+	var physicalRows int64
+	require.NoError(t, source.Model(&Log{}).Where("channel_id = ? AND model_name = ?", row.ChannelId, row.ModelName).Count(&physicalRows).Error)
+	assert.EqualValues(t, 3, physicalRows, "the source contains three physical copies of the identical numeric tuple")
+	plan := inspectUsageBackfillFixture(t, source, usageBackfillFixturePlan(t, source), 2)
+	require.EqualValues(t, 3, plan.ExpectedRows)
+	first, err := RunUsageEventBackfillBatch(t.Context(), source, plan, 2)
+	require.NoError(t, err)
+	assert.EqualValues(t, 2, first.BatchRows)
+	assert.EqualValues(t, 2, first.Cursor.Ordinal)
+	assert.False(t, first.RetainedVerified)
+	var checkpoint UsageEventBackfill
+	require.NoError(t, primary.Where("source_namespace = ?", plan.SourceNamespace).Take(&checkpoint).Error)
+	assert.EqualValues(t, 2, checkpoint.ImportedRows)
+	assert.EqualValues(t, 2, checkpoint.CursorOrdinal)
+	resumed, err := RunUsageEventBackfillBatch(t.Context(), source, plan, 2)
+	require.NoError(t, err)
+	assert.EqualValues(t, 1, resumed.BatchRows)
+	assert.EqualValues(t, 3, resumed.Cursor.Rows)
+	assert.EqualValues(t, 3, resumed.Cursor.Ordinal)
+	assert.True(t, resumed.RetainedVerified)
+	var events []UsageEvent
+	require.NoError(t, primary.Order("source_ordinal").Find(&events).Error)
+	require.Len(t, events, 3)
+	for i, event := range events {
+		assert.EqualValues(t, i+1, event.SourceOrdinal)
+		assert.Equal(t, UsageEventSourceLegacyClickHouse, event.SourceKind)
+		assert.Equal(t, row.RequestId, event.RequestID)
+		assert.EqualValues(t, UsageEventProjectionVersion, event.AppliedVersion)
+	}
+	var tuples []UsageEventBackfillTuple
+	require.NoError(t, primary.Find(&tuples).Error)
+	require.Len(t, tuples, 1)
+	assert.EqualValues(t, 3, tuples[0].Multiplicity)
+	before := readUsageEventProjections(t, primary)
+	require.Len(t, before.Channels, 1)
+	assert.EqualValues(t, 3, before.Channels[0].ConsumeCount)
+	assert.EqualValues(t, 30, before.Channels[0].PromptTokens)
+	assert.EqualValues(t, 6, before.Channels[0].CompletionTokens)
+	assert.EqualValues(t, 9, before.Channels[0].GrossQuota)
+	require.Len(t, before.Models, 1)
+	assert.EqualValues(t, 3, before.Models[0].ConsumeCount)
+	assert.Empty(t, before.Hours, "historical imports never double-add the legacy dashboard baseline")
+	replayed, err := RunUsageEventBackfillBatch(t.Context(), source, plan, 2)
+	require.NoError(t, err)
+	assert.Zero(t, replayed.BatchRows)
+	assert.True(t, replayed.RetainedVerified)
+	assert.Equal(t, resumed.Cursor, replayed.Cursor)
+	assert.Equal(t, before, readUsageEventProjections(t, primary))
+	var afterEvents []UsageEvent
+	require.NoError(t, primary.Order("source_ordinal").Find(&afterEvents).Error)
+	assert.Equal(t, events, afterEvents)
+}
+
+func TestUsageEventRecoveryAfterProcessRestart(t *testing.T) {
+	if phase := os.Getenv("USAGE_EVENT_RESTART_PHASE"); phase != "" {
+		common.SQLitePath = os.Getenv("USAGE_EVENT_RESTART_SQLITE_PATH")
+		db, databaseType, err := chooseDB("USAGE_EVENT_RESTART_DSN", false)
+		require.NoError(t, err)
+		DB = db
+		common.SetMainDatabaseType(databaseType)
+		initCol()
+		connection, err := db.DB()
+		require.NoError(t, err)
+		t.Cleanup(func() { require.NoError(t, connection.Close()) })
+		ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+		t.Cleanup(cancel)
+		input := usageEventTestInput(99)
+		t.Logf("usage recovery phase=%s process=%d", phase, os.Getpid())
+		if phase == "prepare" {
+			receipt, err := PrepareUsageEvent(ctx, input, UsageEventSourceReady)
+			require.NoError(t, err)
+			injected := errors.New("projection unavailable before process exit")
+			const callback = "usage_event_restart_projection_failure"
+			require.NoError(t, db.Callback().Update().Before("gorm:update").Register(callback, func(tx *gorm.DB) {
+				if tx.Statement.Table == "usage_hours" {
+					tx.AddError(injected)
+				}
+			}))
+			count, err := RecoverUsageEventProjections(ctx, 1)
+			require.NoError(t, db.Callback().Update().Remove(callback))
+			require.ErrorIs(t, err, injected)
+			assert.Zero(t, count)
+			var stored UsageEvent
+			require.NoError(t, db.Where("event_key = ?", receipt.EventKey).Take(&stored).Error)
+			assert.Equal(t, UsageEventSourceReady, stored.SourceState)
+			assert.Zero(t, stored.AppliedVersion)
+			assert.EqualValues(t, 1, stored.Attempts)
+			assert.Equal(t, "statistics_apply_failed", stored.ErrorCode)
+			assert.Empty(t, readUsageEventProjections(t, db).Channels)
+			return
+		}
+		require.Equal(t, "recover", phase)
+		var stored UsageEvent
+		require.NoError(t, db.Where("occurrence_uid = ?", input.Identity.OccurrenceUID).Take(&stored).Error)
+		assert.Equal(t, UsageEventSourceReady, stored.SourceState)
+		assert.Zero(t, stored.AppliedVersion)
+		assert.EqualValues(t, 1, stored.Attempts)
+		assert.Positive(t, stored.NextAttemptAt)
+		assert.Empty(t, readUsageEventProjections(t, db).Channels)
+		// Make the persisted retry due explicitly; recovery never needs a
+		// wall-clock sleep or any in-memory state from the exited process.
+		require.NoError(t, db.Model(&UsageEvent{}).Where("id = ?", stored.ID).Update("next_attempt_at", int64(0)).Error)
+		count, err := RecoverUsageEventProjections(ctx, 1)
+		require.NoError(t, err)
+		assert.Equal(t, 1, count)
+		before := readUsageEventProjections(t, db)
+		require.Len(t, before.Channels, 1)
+		assert.EqualValues(t, 1, before.Channels[0].ConsumeCount)
+		assert.Equal(t, input.QuotaMagnitude, before.Channels[0].GrossQuota)
+		require.Len(t, before.Models, 1)
+		require.Len(t, before.Hours, 1)
+		count, err = RecoverUsageEventProjections(ctx, 1)
+		require.NoError(t, err)
+		assert.Zero(t, count)
+		receipt, err := PrepareUsageEvent(ctx, input, UsageEventSourceReady)
+		require.NoError(t, err)
+		require.NoError(t, ApplyUsageEvent(ctx, receipt))
+		assert.Equal(t, before, readUsageEventProjections(t, db))
+		return
+	}
+	testBinary, err := os.Executable()
+	require.NoError(t, err)
+	for _, dialect := range []string{"sqlite", "mysql", "postgres"} {
+		t.Run(dialect, func(t *testing.T) {
+			db := openUsageEventTestDatabase(t, dialect)
+			for _, phase := range []string{"prepare", "recover"} {
+				ctx, cancel := context.WithTimeout(t.Context(), 60*time.Second)
+				command := exec.CommandContext(ctx, testBinary, "-test.run=^TestUsageEventRecoveryAfterProcessRestart$", "-test.count=1", "-test.timeout=45s", "-test.v")
+				// Only the disposable TEST_* database selected by the fixture is
+				// passed. Production SQL/LOG/Redis settings are not inherited.
+				command.Env = []string{
+					"USAGE_EVENT_RESTART_PHASE=" + phase,
+					"USAGE_EVENT_RESTART_DSN=" + os.Getenv("USAGE_EVENT_TEST_DSN"),
+					"USAGE_EVENT_RESTART_SQLITE_PATH=" + common.SQLitePath,
+				}
+				for _, name := range []string{"SYSTEMROOT", "WINDIR", "TEMP", "TMP", "TMPDIR", "GORACE"} {
+					if value, ok := os.LookupEnv(name); ok {
+						command.Env = append(command.Env, name+"="+value)
+					}
+				}
+				output, err := command.CombinedOutput()
+				cancel()
+				require.NoError(t, err, "phase=%s output=%s", phase, output)
+				t.Logf("%s", output)
+				var stored UsageEvent
+				require.NoError(t, db.Where("occurrence_uid = ?", usageEventTestInput(99).Identity.OccurrenceUID).Take(&stored).Error)
+				assert.EqualValues(t, 1, stored.Attempts, "the failed obligation survives the first process exit")
+				if phase == "prepare" {
+					assert.Zero(t, stored.AppliedVersion)
+					assert.Empty(t, readUsageEventProjections(t, db).Channels)
+					continue
+				}
+				assert.EqualValues(t, UsageEventProjectionVersion, stored.AppliedVersion)
+				var events int64
+				require.NoError(t, db.Model(&UsageEvent{}).Count(&events).Error)
+				assert.EqualValues(t, 1, events)
+				snapshot := readUsageEventProjections(t, db)
+				require.Len(t, snapshot.Channels, 1)
+				assert.EqualValues(t, 1, snapshot.Channels[0].ConsumeCount)
+				assert.EqualValues(t, 7, snapshot.Channels[0].GrossQuota)
+			}
 		})
 	}
 }

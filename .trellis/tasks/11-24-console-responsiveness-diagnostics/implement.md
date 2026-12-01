@@ -634,3 +634,56 @@ statements and assertions, and retention of the two hosted mock-chain formatting
 hunks. The rule/configuration was not weakened. These source changes require
 the next complete hosted run; the earlier 4093 passing tests do not validate
 the later capture.
+
+### 2026-12-01 final literal acceptance coverage
+
+Run `46603187473` tests head `0a4543592204d1e83244a63f3515b5cd23f9ad2c`
+through tree-equivalent merge `4589fe194fb633eca373b5a817961492389e4d6a`.
+Backend and frontend full jobs pass; integration is still running. Locale run
+`46603187444` has an empty patch and zero missing/extra keys. Fresh/released
+startup evidence records 35 completed invocations across seven topologies from
+actual release `custom-20261201-7a1013a`; behavior remains a separate gate.
+
+The final acceptance audit authorized test-only additions in two existing
+frontend suites, `model/usage_event_test.go`, `controller/log_export_test.go`
+and `controller/auth_flow_test.go`. The ranking/resource exact2 has independent
+source acceptance for real page clicks, API AbortSignals, late-result isolation
+and the 29,999+1 ms observer boundary. Statistics exact2 is frozen for independent
+review and covers identical physical ClickHouse tuples, source-read interruption,
+held-read/live-write/late-source interleaving, sequential preparer/recovery
+processes and actual empty list/export responses with unchanged durable statistics.
+The old watermark deliberately excludes the retained late row; no whole-history
+or operator source-fence claim follows from that case. Forwarding exact1 is in
+progress for actual password/OAuth/Passkey flows through the HTTP proxy.
+
+Root extended hosted statistics selectors and the required exact-pass manifest.
+Independent workflow review found and closed a missing step-scoped
+`AUDIT_CLICKHOUSE_DSN` alias; its required-variable guard now prevents a silent
+skip. These changes and their source reviews are not executable passes. No local
+tests, builds, formatters, generators or database operations ran. Old worktrees,
+production state and the E: target remain untouched.
+
+The statistics exact2 subsequently received independent source acceptance.
+Hosted `46603187473` exposed one actual failure in the pre-addition tree:
+`TestRequestErrorMonitorDatabaseMatrix/sqlite/strict_capacity_concurrent_nodes_and_oldest_eviction`
+reaches its final group read after both worker joins and exact capacity/eviction
+assertions, then exceeds the existing five-second query deadline. Other saved
+statistics labels report no failed/skipped test events. Root reopened only
+`model/request_error_monitor.go` and its existing regression suite for redundant
+grouping removal and small-group pagination assertions, preserving the full
+50,000-row case, singleton locking, cancellation and deadline. Individual SQL
+stage timing is not in the artifact, so improvement requires a hosted result.
+
+The final error-monitor exact2 and forwarded-auth exact1 are now independently
+source accepted. The monitor uses distinct fingerprint count and fingerprint-only
+page grouping with aggregate canonical labels; all capacity/deadline/error fences
+remain. The auth suite exercises real signed HTTP forwarding and native
+password/session, OAuth and Passkey handlers. Its new hosted race matrix requires
+all three primary engines, password secure-cookie modes, Passkey adverse cases,
+all three public OAuth origins and OAuth failure branches. Review also added an
+explicit Bash shell so a failed Go test pipeline propagates through tee.
+
+Run `46603187473` completed failure solely at the error-monitor statistics step;
+every other integration step passed. None of these later source additions is
+covered by that run. Root is capturing the reviewed additions for a complete new
+hosted run; merge, publication, task completion and E: handoff remain pending.

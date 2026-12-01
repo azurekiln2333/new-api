@@ -221,6 +221,46 @@ func TestRequestErrorMonitorDatabaseMatrix(t *testing.T) {
 				assert.Equal(t, []string{"MODEL-02", "model-02"}, filtered.Items[0].ModelNames, "dimension grouping must not collapse case-distinct models")
 				assert.False(t, filtered.Items[0].ModelNamesTruncated)
 
+				paginationNow := time.Now().Unix()
+				require.NoError(t, db.Model(&model.RequestErrorMonitorOccurrence{}).Where("category = ?", "upstream").Update("occurred_at", paginationNow-60).Error)
+				require.NoError(t, db.Model(&model.RequestErrorMonitorOccurrence{}).Where("category = ?", "unknown").Update("occurred_at", paginationNow-30).Error)
+				pageFilter := model.RequestErrorMonitorFilter{StartTimestamp: paginationNow - 120, EndTimestamp: paginationNow, PageSize: 1}
+				for i, expected := range []struct {
+					fingerprint string
+					category    string
+					statusCode  int
+					code        string
+					protocol    string
+					count       int64
+					seenAt      int64
+				}{
+					{unknown.Items[0].Fingerprint, "unknown", 0, "unknown", "unknown", 1, paginationNow - 30},
+					{group.Fingerprint, "upstream", 503, "upstream", "openai", 23, paginationNow - 60},
+				} {
+					pageFilter.Page = i + 1
+					page, err := model.GetRequestErrorMonitorGroups(t.Context(), db, pageFilter)
+					require.NoError(t, err)
+					assert.EqualValues(t, 2, page.Total, "pagination counts groups rather than occurrences")
+					assert.Equal(t, i+1, page.Page)
+					assert.Equal(t, 1, page.PageSize)
+					require.Len(t, page.Items, 1)
+					item := page.Items[0]
+					assert.Equal(t, expected.fingerprint, item.Fingerprint)
+					assert.Equal(t, expected.category, item.Category)
+					assert.Equal(t, expected.statusCode, item.StatusCode)
+					assert.Equal(t, expected.code, item.Code)
+					assert.Equal(t, expected.protocol, item.Protocol)
+					assert.Equal(t, "attempt", item.Phase)
+					assert.Equal(t, expected.count, item.Count)
+					assert.Equal(t, expected.seenAt, item.FirstSeen)
+					assert.Equal(t, expected.seenAt, item.LatestSeen)
+				}
+				pageFilter.Page = 3
+				emptyPage, err := model.GetRequestErrorMonitorGroups(t.Context(), db, pageFilter)
+				require.NoError(t, err)
+				assert.EqualValues(t, 2, emptyPage.Total)
+				assert.Empty(t, emptyPage.Items)
+
 				var beforeCancellation model.RequestErrorMonitorState
 				require.NoError(t, db.First(&beforeCancellation, 1).Error)
 				cancelled, cancel := context.WithCancel(t.Context())

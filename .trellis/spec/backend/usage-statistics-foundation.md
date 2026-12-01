@@ -91,6 +91,23 @@ The hosted released probe must also migrate the actual released schema twice.
 Record exact SHA/engine evidence; source acceptance is not database compatibility
 or retention readiness.
 
+Acceptance evidence must name the actual adverse boundary. In
+`TestUsageEventBackfillBatchResumesAfterTransactionalFailure`, require the
+source-read interruption and held-read/live-write/late-source-arrival branches on
+all three primary engines. A frozen watermark may finish importing its own set
+while a later source row stays retained; it does not certify whole-history coverage.
+`TestUsageEventBackfillClickHousePreservesPhysicalMultiplicity` requires real
+ClickHouse identical physical tuples spanning a batch boundary and preserves all
+occurrences through resume and replay. `TestUsageEventRecoveryAfterProcessRestart`
+uses two sequential test-binary processes sharing only the disposable fixture
+database: one exits with a failed ready obligation, the next recovers it once.
+Closing and reopening a connection in one process is not restart evidence.
+The actual admin/self list, export and statistics handlers in
+`TestLogExportDatabaseMatrix` must show empty retained rows/export counts after
+physical deletion while durable totals and historical rates remain identical.
+Hosted required-pass manifests include each parent, engine and named branch;
+missing or skipped cases fail the gate.
+
 ## 7. Wrong vs Correct
 
 Wrong: interpret a successful AutoMigrate or an empty retry page as complete

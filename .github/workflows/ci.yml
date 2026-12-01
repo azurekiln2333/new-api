@@ -686,6 +686,7 @@ jobs:
           CGO_ENABLED: '1'
           AUDIT_MYSQL_DSN: ${{ env.TEST_MYSQL_DSN }}
           AUDIT_POSTGRES_DSN: ${{ env.TEST_POSTGRES_DSN }}
+          AUDIT_CLICKHOUSE_DSN: ${{ env.TEST_CLICKHOUSE_DSN }}
         run: |
           : "${TEST_FIXED_MYSQL_DSN:?Required fixed-price MySQL fixture DSN is missing}"
           : "${TEST_FIXED_MYSQL_LOG_DSN:?Required separate MySQL log fixture DSN is missing}"
@@ -693,6 +694,7 @@ jobs:
           : "${TEST_FIXED_POSTGRES_LOG_DSN:?Required separate PostgreSQL log fixture DSN is missing}"
           : "${AUDIT_MYSQL_DSN:?Required statistics API MySQL fixture DSN is missing}"
           : "${AUDIT_POSTGRES_DSN:?Required statistics API PostgreSQL fixture DSN is missing}"
+          : "${AUDIT_CLICKHOUSE_DSN:?Required statistics API ClickHouse fixture DSN is missing}"
           OUTPUT_DIR="${RUNNER_TEMP}/usage-statistics-tests"
           mkdir -p "${OUTPUT_DIR}"
           run_stats_tests() {
@@ -712,6 +714,9 @@ jobs:
           run_stats_tests transition ./model -run '^(TestUsageStatisticsTransition(DatabaseMatrix|RejectsAmbiguousHistoryAndBuffers)|TestInstallUsageReadLineageRequiresRetainedSetProof)$'
           run_stats_tests transition-race -race ./model -run '^TestUsageStatisticsTransitionDatabaseMatrix$'
           run_stats_tests backfill ./model -run '^(TestSumUsedQuotaCountsCacheTokensByUsageSemantics|TestUsageLegacyQuotaDataBaselineIsBoundedAndStable|TestDeleteOldLogBatchRequiresExactLinkedEventPayload|TestDeleteOldLogBatchRejectsLegacyNodeMutation|TestDeleteOldLogBatchRejectsLinkedNodeMutation|TestUsageEventBackfillBatchResumesAfterTransactionalFailure)$'
+          run_stats_tests backfill-multiplicity ./model -run '^TestUsageEventBackfillClickHousePreservesPhysicalMultiplicity$'
+          run_stats_tests process-restart ./model -run '^TestUsageEventRecoveryAfterProcessRestart$'
+          run_stats_tests retained-log-api ./controller -run '^TestLogExportDatabaseMatrix$'
           run_stats_tests retention-service ./service -run '^(TestSystemTaskLogRetentionStopsWhenUsageStatisticsAreNotReady|TestSystemTaskLogRetentionDeletesOnlyAfterLegacyImportAndPreservesUsageTotals)$'
           run_stats_tests retention-model ./model -run '^TestLogRequestDetailRetentionDatabaseMatrix$'
           run_stats_tests retained-verification ./model -run '^(TestRetainedUsageLogVerificationDatabaseMatrix|TestRetainedUsageLogVerificationClickHouseMetadata)$'
@@ -736,6 +741,11 @@ jobs:
                   "TestLogStatisticsObservedDurableFactsDatabaseMatrix", "TestLogStatisticsObservedDurableFactsDatabaseMatrix/sqlite", "TestLogStatisticsObservedDurableFactsDatabaseMatrix/mysql", "TestLogStatisticsObservedDurableFactsDatabaseMatrix/postgres",
               }),
               "backfill": ("github.com/QuantumNous/new-api/model", {"TestSumUsedQuotaCountsCacheTokensByUsageSemantics", "TestUsageLegacyQuotaDataBaselineIsBoundedAndStable", "TestDeleteOldLogBatchRequiresExactLinkedEventPayload", "TestDeleteOldLogBatchRejectsLegacyNodeMutation", "TestDeleteOldLogBatchRejectsLinkedNodeMutation", "TestUsageEventBackfillBatchResumesAfterTransactionalFailure", "TestUsageEventBackfillBatchResumesAfterTransactionalFailure/sqlite", "TestUsageEventBackfillBatchResumesAfterTransactionalFailure/mysql", "TestUsageEventBackfillBatchResumesAfterTransactionalFailure/postgres"}),
+              "backfill-multiplicity": ("github.com/QuantumNous/new-api/model", {"TestUsageEventBackfillClickHousePreservesPhysicalMultiplicity"}),
+              "process-restart": ("github.com/QuantumNous/new-api/model", {
+                  "TestUsageEventRecoveryAfterProcessRestart", "TestUsageEventRecoveryAfterProcessRestart/sqlite", "TestUsageEventRecoveryAfterProcessRestart/mysql", "TestUsageEventRecoveryAfterProcessRestart/postgres",
+              }),
+              "retained-log-api": ("github.com/QuantumNous/new-api/controller", {"TestLogExportDatabaseMatrix"}),
               "retention-service": ("github.com/QuantumNous/new-api/service", {"TestSystemTaskLogRetentionStopsWhenUsageStatisticsAreNotReady", "TestSystemTaskLogRetentionDeletesOnlyAfterLegacyImportAndPreservesUsageTotals"}),
               "retention-model": ("github.com/QuantumNous/new-api/model", {"TestLogRequestDetailRetentionDatabaseMatrix"}),
               "retained-verification": ("github.com/QuantumNous/new-api/model", {
@@ -748,6 +758,10 @@ jobs:
           }
           transition_names = {"TestUsageStatisticsTransitionDatabaseMatrix"}
           for engine in ("sqlite", "mysql", "postgres"):
+              backfill = f"TestUsageEventBackfillBatchResumesAfterTransactionalFailure/{engine}"
+              expected["backfill"][1].update(f"{backfill}/{case}" for case in (
+                  "source_read_interruption", "live_write_and_late_source_arrival_during_read",
+              ))
               prefix = f"TestUsageStatisticsTransitionDatabaseMatrix/{engine}"
               transition_names.add(prefix)
               retained = f"{prefix}/global_activation_requires_all_retained_numeric_logs"
@@ -767,6 +781,9 @@ jobs:
               transition_names.add(f"{prefix}/empty_model_detail_equal_after_activation_and_cleanup")
           expected["transition"] = ("github.com/QuantumNous/new-api/model", transition_names | {"TestUsageStatisticsTransitionRejectsAmbiguousHistoryAndBuffers", "TestInstallUsageReadLineageRequiresRetainedSetProof"})
           expected["transition-race"] = ("github.com/QuantumNous/new-api/model", transition_names)
+          for engine in ("sqlite", "mysql", "postgres", "clickhouse"):
+              prefix = f"TestLogExportDatabaseMatrix/{engine}"
+              expected["retained-log-api"][1].update({prefix, f"{prefix}/retained_lists_and_exports_empty_after_deletion"})
           report = {"source_sha": source_sha, "scope": "saved source/read/backfill/retention statistics suites", "fixed_primary_and_log_dsn_matrix": ["sqlite-separate-log", "mysql-separate-log", "postgres-separate-log"], "passed": {}}
           for label, (package, names) in expected.items():
               passed = collections.Counter(); skipped = []
@@ -847,6 +864,51 @@ jobs:
         env:
           CGO_ENABLED: '1'
         run: go test -race -p 1 -count=1 ./middleware ./service/passkey ./router -run 'TestConfigureTrustedProxies|TestLoadConsoleForwardConfig|TestVerifiedConsoleIngress|TestEffectiveRequestScheme|TestConsoleIngress|TestConsoleForwarder|TestSessionCookieOriginGuard|TestPasskeyOrigin'
+
+      - name: Verify actual forwarded authentication ceremonies on all primary engines
+        if: ${{ !cancelled() && steps.integration_checkout.outcome == 'success' && steps.integration_setup_go.outcome == 'success' }}
+        shell: bash
+        env:
+          CGO_ENABLED: '1'
+        run: |
+          OUTPUT_DIR="${RUNNER_TEMP}/forwarded-auth-tests"
+          mkdir -p "${OUTPUT_DIR}"
+          for DIALECT in sqlite mysql postgres; do
+            TEST_SECURITY_DIALECT="$DIALECT" go test -race -json -p 1 -count=1 ./controller -run '^(TestConsoleForwardedPasswordSession|TestConsoleForwardedPasskeyLogin|TestOAuthMultiDomainLogin|TestOAuthMultiDomainFlowFailures)$' 2>&1 | tee "${OUTPUT_DIR}/${DIALECT}.jsonl"
+          done
+          python3 - "${OUTPUT_DIR}" "${GITHUB_SHA}" <<'PY'
+          import collections, json, pathlib, sys
+          output, source_sha = pathlib.Path(sys.argv[1]), sys.argv[2]
+          required = {
+              "TestConsoleForwardedPasswordSession", "TestConsoleForwardedPasswordSession/secure=false", "TestConsoleForwardedPasswordSession/secure=true",
+              "TestConsoleForwardedPasskeyLogin", "TestOAuthMultiDomainLogin", "TestOAuthMultiDomainFlowFailures",
+          }
+          required.update(f"TestConsoleForwardedPasskeyLogin/{case}" for case in ("unverified", "wrong_origin", "wrong_challenge", "expired", "success"))
+          required.update(f"TestOAuthMultiDomainLogin/{origin}" for origin in ("https://main.example.com", "https://second.example.com", "https://third.example.net:8443"))
+          required.update(f"TestOAuthMultiDomainFlowFailures/{case}" for case in ("token_failure", "provider_error", "expired"))
+          report = {"source_sha": source_sha, "scope": "actual signed HTTP console forwarding with native password/session, OAuth and Passkey handlers", "passed": {}}
+          for engine in ("sqlite", "mysql", "postgres"):
+              passed = collections.Counter(); rejected = []
+              for line in (output / f"{engine}.jsonl").read_text().splitlines():
+                  try: event = json.loads(line)
+                  except json.JSONDecodeError: continue
+                  if event.get("Package") != "github.com/QuantumNous/new-api/controller": continue
+                  name, action = event.get("Test", ""), event.get("Action")
+                  if action == "pass": passed[name] += 1
+                  elif action in ("skip", "fail"): rejected.append((name, action))
+              missing = sorted(name for name in required if passed[name] != 1)
+              if missing or rejected: raise SystemExit(f"{engine}: missing/repeated={missing}; skipped/failed={rejected}")
+              report["passed"][engine] = sorted(required)
+          (output / "required-branches.json").write_text(json.dumps(report, indent=2) + "\n")
+          PY
+
+      - name: Upload forwarded authentication ceremony evidence
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: forwarded-auth-tests-${{ github.sha }}
+          path: ${{ runner.temp }}/forwarded-auth-tests/
+          if-no-files-found: warn
 
       - name: Verify update-source repository configuration
         if: ${{ !cancelled() && steps.integration_checkout.outcome == 'success' && steps.integration_setup_go.outcome == 'success' }}

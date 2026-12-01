@@ -24,6 +24,15 @@ lookups must explicitly pass `exact: false`; full-key lookups use `exact: true`.
 Do not remask names in the frontend or infer administrative capability from a
 chosen row filter.
 
+Ranking interaction acceptance mounts the real Rankings page and opens the
+shared drawer through leaderboard, rising and falling model entries. Assert
+server model/period parameters and unchanged route location. Viewer, model and
+period switches must abort the previous API signal and ignore its late result.
+For node-resource polling, drive the real query observer across 29,999 ms then
+30,000 ms and inspect both the card and an already-open detail. A manual refetch
+does not establish polling behavior; fake only interval timers and restore them
+after the test so user-event and query assertions retain their normal lifecycle.
+
 ## Model option order
 
 `ModelGroupSelector` sorts a copy of model options by display name before

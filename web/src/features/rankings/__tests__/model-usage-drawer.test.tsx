@@ -18,6 +18,13 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import {
+  createMemoryHistory,
+  createRootRoute,
+  createRoute,
+  createRouter,
+  RouterProvider,
+} from '@tanstack/react-router'
+import {
   act,
   cleanup,
   render,
@@ -30,9 +37,18 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { api } from '@/lib/api'
 import { ROLE } from '@/lib/roles'
+import { STATUS_QUERY_KEY } from '@/lib/status-query'
 import { useAuthStore } from '@/stores/auth-store'
 
+import { Rankings } from '..'
 import { ModelUsageDrawer } from '../components/model-usage-drawer'
+import type { RankingPeriod, RankingsResponse } from '../types'
+
+// Canvas is a browser boundary; ranking links and the drawer remain real.
+vi.mock('@visactor/react-vchart', () => ({ VChart: () => null }))
+vi.mock('@visactor/vchart', () => ({
+  ThemeManager: { setCurrentTheme: vi.fn() },
+}))
 
 let client: QueryClient
 const getAnimationsDescriptor = Object.getOwnPropertyDescriptor(
@@ -46,6 +62,7 @@ beforeEach(() => {
     value: () => [],
   })
   client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  useAuthStore.getState().auth.setUser(null)
 })
 
 afterEach(() => {
@@ -104,6 +121,76 @@ const usagePayload = {
   },
 }
 
+const rankingsPayload: RankingsResponse = {
+  success: true,
+  coverage: usagePayload.coverage,
+  data: {
+    totals: {
+      total_tokens: 8000,
+      cache_read_tokens: 0,
+      cache_creation_tokens: 0,
+    },
+    models: [
+      {
+        rank: 1,
+        model_name: 'gpt-fixture',
+        vendor: 'OpenAI',
+        category: 'all',
+        total_tokens: 8000,
+        cache_read_tokens: 0,
+        cache_creation_tokens: 0,
+        share: 1,
+        growth_pct: 0,
+      },
+    ],
+    vendors: [],
+    top_movers: [
+      {
+        model_name: 'gpt/rising',
+        vendor: 'OpenAI',
+        rank_delta: 2,
+        current_rank: 2,
+        growth_pct: 20,
+      },
+    ],
+    top_droppers: [
+      {
+        model_name: 'gpt-falling',
+        vendor: 'OpenAI',
+        rank_delta: -1,
+        current_rank: 3,
+        growth_pct: -10,
+      },
+    ],
+    models_history: { points: [], models: [], buckets: 0 },
+    vendor_share_history: { points: [], vendors: [], buckets: 0 },
+  },
+}
+
+async function renderRankingsPage() {
+  client.setQueryData(STATUS_QUERY_KEY, {})
+  const root = createRootRoute()
+  const rankings = createRoute({
+    getParentRoute: () => root,
+    path: 'rankings/',
+    component: Rankings,
+    validateSearch: (search: Record<string, unknown>) => ({
+      period: search.period as RankingPeriod | undefined,
+    }),
+  })
+  const router = createRouter({
+    routeTree: root.addChildren([rankings]),
+    history: createMemoryHistory({ initialEntries: ['/rankings?period=week'] }),
+  })
+  await router.load()
+  render(
+    <QueryClientProvider client={client}>
+      <RouterProvider router={router} />
+    </QueryClientProvider>
+  )
+  return router
+}
+
 function renderDrawer(onOpenChange = vi.fn()) {
   const utils = render(
     <QueryClientProvider client={client}>
@@ -119,6 +206,51 @@ function renderDrawer(onOpenChange = vi.fn()) {
 }
 
 describe('ModelUsageDrawer', () => {
+  it.each([
+    { entry: 'leaderboard', model: 'gpt-fixture' },
+    { entry: 'rising mover', model: 'gpt/rising' },
+    { entry: 'falling mover', model: 'gpt-falling' },
+  ])(
+    'opens the selected model usage drawer from a real $entry click',
+    async ({ model }) => {
+      const user = userEvent.setup()
+      const request = vi.spyOn(api, 'get').mockImplementation(async (url) => {
+        if (url === '/api/rankings') return { data: rankingsPayload }
+        if (url === '/api/rankings/model-usage') {
+          return {
+            data: {
+              ...usagePayload,
+              data: { ...usagePayload.data, model_name: model },
+            },
+          }
+        }
+        if (url === '/api/notice') {
+          return { data: { success: true, data: '' } }
+        }
+        throw new Error(`Unexpected rankings request: ${url}`)
+      })
+
+      useAuthStore.getState().auth.setUser({
+        id: 11,
+        username: 'alice',
+        role: ROLE.USER,
+      })
+      const router = await renderRankingsPage()
+      await user.click(await screen.findByRole('button', { name: model }))
+
+      const drawer = within(await screen.findByRole('dialog', { name: model }))
+      expect(await drawer.findByText('alice')).toBeVisible()
+      expect(drawer.getByText('8.0K')).toBeVisible()
+      expect(drawer.getByText('s***n')).toBeVisible()
+      expect(request).toHaveBeenCalledWith(
+        '/api/rankings/model-usage',
+        expect.objectContaining({ params: { model, period: 'week' } })
+      )
+      expect(router.state.location.pathname).toBe('/rankings')
+      expect(router.state.location.search).toEqual({ period: 'week' })
+    }
+  )
+
   it('shows the model totals and the user ranking instead of navigating to pricing', async () => {
     vi.spyOn(api, 'get').mockResolvedValue({ data: usagePayload })
 
@@ -333,6 +465,89 @@ describe('ModelUsageDrawer', () => {
         ?.queryKey.slice(-2)
     ).toEqual([22, ROLE.USER])
   })
+
+  it.each([
+    { change: 'viewer', model: 'gpt-fixture', period: 'week' as const },
+    { change: 'model', model: 'gpt/next', period: 'week' as const },
+    { change: 'period', model: 'gpt-fixture', period: 'month' as const },
+  ])(
+    'aborts the previous request on a $change switch and ignores its late response',
+    async (scenario) => {
+      const requests: {
+        signal: AbortSignal
+        resolve: (response: { data: typeof usagePayload }) => void
+      }[] = []
+      vi.spyOn(api, 'get').mockImplementation(
+        (_url, config) =>
+          new Promise((resolve) => {
+            if (!(config?.signal instanceof AbortSignal)) {
+              throw new Error('The usage request must be cancellable')
+            }
+            requests.push({ signal: config.signal, resolve })
+          })
+      )
+      useAuthStore.getState().auth.setUser({
+        id: 11,
+        username: 'first-viewer',
+        role: ROLE.ADMIN,
+      })
+      const view = renderDrawer()
+      await waitFor(() => expect(requests).toHaveLength(1))
+      expect(requests[0].signal.aborted).toBe(false)
+
+      if (scenario.change === 'viewer') {
+        await act(async () => {
+          useAuthStore.getState().auth.setUser({
+            id: 22,
+            username: 'next-viewer',
+            role: ROLE.ADMIN,
+          })
+        })
+      } else {
+        view.rerender(
+          <QueryClientProvider client={client}>
+            <ModelUsageDrawer
+              modelName={scenario.model}
+              period={scenario.period}
+              open
+              onOpenChange={view.onOpenChange}
+            />
+          </QueryClientProvider>
+        )
+      }
+
+      await waitFor(() => expect(requests).toHaveLength(2))
+      expect(requests[0].signal.aborted).toBe(true)
+      expect(requests[1].signal.aborted).toBe(false)
+      await act(async () => {
+        requests[1].resolve({
+          data: {
+            ...usagePayload,
+            data: {
+              ...usagePayload.data,
+              model_name: scenario.model,
+              period: scenario.period,
+              users: [
+                {
+                  ...usagePayload.data.users[1],
+                  display_name: 'current-ranking',
+                },
+              ],
+            },
+          },
+        })
+      })
+      expect(await screen.findByText('current-ranking')).toBeVisible()
+
+      await act(async () => {
+        requests[0].resolve({ data: usagePayload })
+      })
+
+      expect(screen.getByText('current-ranking')).toBeVisible()
+      expect(screen.queryByText('alice')).not.toBeInTheDocument()
+      expect(screen.queryByText('s***n')).not.toBeInTheDocument()
+    }
+  )
 
   it('renders a failure as an error with a retry action rather than zero usage', async () => {
     const user = userEvent.setup()

@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -47,6 +48,303 @@ func newSecurityLoginPasskey(t *testing.T, userID int) *ecdsa.PrivateKey {
 		UserPresent: true, UserVerified: true,
 	}).Error)
 	return key
+}
+
+// newConsoleForwardedAuthRouter runs native auth handlers behind the signed
+// worker-to-master boundary, including a real internal HTTP transport.
+func newConsoleForwardedAuthRouter(t *testing.T) *gin.Engine {
+	t.Helper()
+	previousConfig, previousMaster, previousNode := common.ConsoleForwardSettings, common.IsMasterNode, common.NodeName
+	t.Cleanup(func() {
+		common.ConsoleForwardSettings, common.IsMasterNode, common.NodeName = previousConfig, previousMaster, previousNode
+	})
+	_, loopback, err := net.ParseCIDR("127.0.0.0/8")
+	require.NoError(t, err)
+	settings := &common.ConsoleForwardConfig{
+		Secret: []byte("forwarded-auth-test-secret-32-bytes"), TrustedPeers: []*net.IPNet{loopback},
+		PublicOrigins: map[string]struct{}{
+			"https://example.com": {}, "https://main.example.com": {},
+			"https://second.example.com": {}, "https://third.example.net:8443": {},
+		},
+		DialTimeoutMillis: 1000, HeaderTimeoutSecond: 5, RequestTimeoutSecond: 10,
+	}
+	common.ConsoleForwardSettings, common.NodeName = settings, "auth-forward-test"
+	master := gin.New()
+	require.NoError(t, master.SetTrustedProxies(nil))
+	master.Use(middleware.ConsoleIngress(), middleware.RequestId(), func(c *gin.Context) {
+		identity, ok := common.VerifiedConsoleIngress(c.Request)
+		if !ok || !identity.Forwarded || !identity.PeerIP.IsLoopback() || c.Request.TLS != nil {
+			c.AbortWithStatus(http.StatusBadGateway)
+			return
+		}
+		c.Header("X-Auth-Test-Public-Origin", common.EffectiveRequestScheme(c.Request)+"://"+c.Request.Host)
+		c.Header("X-Auth-Test-Client-IP", c.ClientIP())
+		c.Header("X-Auth-Test-Origin-Header", c.GetHeader("Origin"))
+		c.Header("X-Auth-Test-Internal-Transport", "http")
+		c.Next()
+	})
+	master.POST("/api/user/login", Login)
+	master.POST("/api/user/auth/refresh", middleware.SessionCookieOriginGuard(), RefreshAuth)
+	master.POST("/api/user/auth/logout", middleware.SessionCookieOriginGuard(), AuthLogout)
+	master.POST("/api/oauth/state", GenerateOAuthCode)
+	master.GET("/api/oauth/:provider", HandleOAuth)
+	master.POST("/api/user/passkey/login/begin", PasskeyLoginBegin)
+	master.POST("/api/user/passkey/login/finish", PasskeyLoginFinish)
+	server := httptest.NewServer(master)
+	t.Cleanup(server.Close)
+	settings.MasterURL, err = url.Parse(server.URL)
+	require.NoError(t, err)
+	// The forwarder captures the worker role at construction; ingress checks
+	// the master role while serving. Keep that role fixed before all requests.
+	common.IsMasterNode = false
+	worker := gin.New()
+	require.NoError(t, worker.SetTrustedProxies(nil))
+	worker.Use(middleware.ConsoleIngress(), middleware.RequestId(), middleware.ConsoleForwarder())
+	worker.NoRoute(func(c *gin.Context) { c.AbortWithStatus(http.StatusServiceUnavailable) })
+	common.IsMasterNode = true
+	return worker
+}
+
+func serveConsoleForwardedAuth(t *testing.T, router *gin.Engine, request *http.Request) *httptest.ResponseRecorder {
+	t.Helper()
+	request = request.WithContext(t.Context())
+	request.RemoteAddr = "198.51.100.20:51000"
+	request.Header.Set("User-Agent", "forwarded-auth-browser")
+	request.Header.Set("Content-Type", "application/json")
+	request.Header.Set("X-Forwarded-Host", "attacker.example")
+	request.Header.Set("X-Forwarded-Proto", "http")
+	request.Header.Set("X-Forwarded-For", "203.0.113.99")
+	origin := request.Header.Get("Origin")
+	publicOrigin := request.URL.Scheme + "://" + request.Host
+	response := httptest.NewRecorder()
+	router.ServeHTTP(response, request)
+	require.Equal(t, "http", response.Header().Get("X-Auth-Test-Internal-Transport"), response.Body.String())
+	assert.Equal(t, publicOrigin, response.Header().Get("X-Auth-Test-Public-Origin"))
+	assert.Equal(t, "198.51.100.20", response.Header().Get("X-Auth-Test-Client-IP"))
+	assert.Equal(t, origin, response.Header().Get("X-Auth-Test-Origin-Header"), "forwarding must not synthesize Origin")
+	return response
+}
+
+func requireConsoleForwardedSessionCookies(t *testing.T, response *httptest.ResponseRecorder, secure, cleared bool) *http.Cookie {
+	t.Helper()
+	cookies := response.Result().Cookies()
+	require.Len(t, cookies, 2)
+	assert.ElementsMatch(t, []string{service.RefreshCookieName, service.SessionHintCookieName}, []string{cookies[0].Name, cookies[1].Name})
+	var refresh *http.Cookie
+	for _, cookie := range cookies {
+		assert.Empty(t, cookie.Domain)
+		assert.Equal(t, secure, cookie.Secure)
+		assert.Equal(t, http.SameSiteStrictMode, cookie.SameSite)
+		switch cookie.Name {
+		case service.RefreshCookieName:
+			refresh = cookie
+			assert.True(t, cookie.HttpOnly)
+			assert.Equal(t, "/api/user/auth", cookie.Path)
+		case service.SessionHintCookieName:
+			assert.False(t, cookie.HttpOnly)
+			assert.Equal(t, "/", cookie.Path)
+			if !cleared {
+				assert.Equal(t, service.SessionHintCookieValue, cookie.Value)
+			}
+		default:
+			t.Fatalf("unexpected auth cookie %q", cookie.Name)
+		}
+		if cleared {
+			assert.Equal(t, -1, cookie.MaxAge)
+			assert.Empty(t, cookie.Value)
+			assert.True(t, cookie.Expires.Before(time.Now()))
+		} else {
+			assert.Positive(t, cookie.MaxAge)
+			assert.NotEmpty(t, cookie.Value)
+			assert.True(t, cookie.Expires.After(time.Now()))
+		}
+	}
+	require.NotNil(t, refresh)
+	return refresh
+}
+
+func TestConsoleForwardedPasswordSession(t *testing.T) {
+	for _, secure := range []bool{false, true} {
+		t.Run(fmt.Sprintf("secure=%t", secure), func(t *testing.T) {
+			user, _ := setupSecurityEnrollmentTest(t)
+			previousPassword, previousSecure, previousTrusted := common.PasswordLoginEnabled, common.SessionCookieSecure, common.SessionCookieTrustedURLs
+			previousAddress := system_setting.ServerAddress
+			common.PasswordLoginEnabled, common.SessionCookieSecure, common.SessionCookieTrustedURLs = true, secure, nil
+			system_setting.ServerAddress = "https://canonical.example.net"
+			t.Cleanup(func() {
+				common.PasswordLoginEnabled, common.SessionCookieSecure, common.SessionCookieTrustedURLs = previousPassword, previousSecure, previousTrusted
+				system_setting.ServerAddress = previousAddress
+			})
+			setOAuthAllowedOrigins(t, "")
+			router := newConsoleForwardedAuthRouter(t)
+			bad := serveConsoleForwardedAuth(t, router, httptest.NewRequest(http.MethodPost, "https://example.com/api/user/login", strings.NewReader(`{"username":"enrollment-user","password":"wrong-password"}`)))
+			assert.False(t, decodeSecurityEnrollmentResponse(t, bad).Success)
+			assert.Empty(t, bad.Result().Cookies())
+			count, err := model.CountActiveUserSessions(user.Id, time.Now().Unix())
+			require.NoError(t, err)
+			assert.EqualValues(t, 1, count)
+			login := serveConsoleForwardedAuth(t, router, httptest.NewRequest(http.MethodPost, "https://example.com/api/user/login", strings.NewReader(`{"username":"enrollment-user","password":"enrollment-password"}`)))
+			result := decodeSecurityEnrollmentResponse(t, login)
+			require.True(t, result.Success, login.Body.String())
+			var bundle service.AuthBundle
+			require.NoError(t, common.Unmarshal(result.Data, &bundle))
+			identity, err := service.ParseAccessToken(bundle.AccessToken)
+			require.NoError(t, err)
+			assert.Equal(t, user.Id, identity.UserID)
+			assert.Equal(t, "password", bundle.Session.LoginMethod)
+			assert.Equal(t, "198.51.100.20", bundle.Session.IP)
+			assert.Equal(t, "forwarded-auth-browser", bundle.Session.UserAgent)
+			refreshCookie := requireConsoleForwardedSessionCookies(t, login, secure, false)
+			if secure {
+				for _, path := range []string{"refresh", "logout"} {
+					for _, origin := range []string{"https://attacker.example", "null", ""} {
+						request := httptest.NewRequest(http.MethodPost, "https://example.com/api/user/auth/"+path, nil)
+						if origin != "" {
+							request.Header.Set("Origin", origin)
+						}
+						request.Header.Set("X-Auth-Session", bundle.Session.SID)
+						request.Header.Set("Authorization", "Bearer "+bundle.AccessToken)
+						request.AddCookie(refreshCookie)
+						denied := serveConsoleForwardedAuth(t, router, request)
+						assert.Equal(t, http.StatusForbidden, denied.Code)
+						assert.Equal(t, "AUTH_ORIGIN_FORBIDDEN", decodeSecurityEnrollmentResponse(t, denied).Code)
+						assert.Empty(t, denied.Result().Cookies())
+					}
+				}
+				stored, err := model.GetUserSessionBySID(bundle.Session.SID)
+				require.NoError(t, err)
+				assert.Equal(t, model.UserSessionStatusActive, stored.Status)
+				assert.Equal(t, identity.SessionVersion, stored.Version)
+			}
+			request := httptest.NewRequest(http.MethodPost, "https://example.com/api/user/auth/refresh", nil)
+			if secure {
+				request.Header.Set("Origin", "https://example.com")
+			}
+			request.Header.Set("X-Auth-Session", bundle.Session.SID)
+			request.AddCookie(refreshCookie)
+			refreshed := serveConsoleForwardedAuth(t, router, request)
+			result = decodeSecurityEnrollmentResponse(t, refreshed)
+			require.True(t, result.Success, refreshed.Body.String())
+			var rotated service.AuthBundle
+			require.NoError(t, common.Unmarshal(result.Data, &rotated))
+			assert.Equal(t, bundle.Session.SID, rotated.Session.SID)
+			rotatedCookie := requireConsoleForwardedSessionCookies(t, refreshed, secure, false)
+			assert.NotEqual(t, refreshCookie.Value, rotatedCookie.Value)
+			request = httptest.NewRequest(http.MethodPost, "https://example.com/api/user/auth/logout", nil)
+			if secure {
+				request.Header.Set("Origin", "https://example.com")
+			}
+			request.Header.Set("X-Auth-Session", rotated.Session.SID)
+			request.Header.Set("Authorization", "Bearer "+rotated.AccessToken)
+			request.AddCookie(rotatedCookie)
+			logout := serveConsoleForwardedAuth(t, router, request)
+			result = decodeSecurityEnrollmentResponse(t, logout)
+			require.True(t, result.Success, logout.Body.String())
+			var loggedOut struct {
+				RevokedSID    string `json:"revoked_sid"`
+				CookieCleared bool   `json:"cookie_cleared"`
+			}
+			require.NoError(t, common.Unmarshal(result.Data, &loggedOut))
+			assert.Equal(t, rotated.Session.SID, loggedOut.RevokedSID, "logout must receive the forwarded bearer credential")
+			assert.True(t, loggedOut.CookieCleared)
+			requireConsoleForwardedSessionCookies(t, logout, secure, true)
+			stored, err := model.GetUserSessionBySID(rotated.Session.SID)
+			require.NoError(t, err)
+			assert.Equal(t, model.UserSessionStatusRevoked, stored.Status)
+			request = httptest.NewRequest(http.MethodPost, "https://example.com/api/user/auth/refresh", nil)
+			request.Header.Set("Origin", "https://example.com")
+			request.AddCookie(rotatedCookie)
+			rejected := serveConsoleForwardedAuth(t, router, request)
+			assert.Equal(t, http.StatusUnauthorized, rejected.Code)
+			assert.False(t, decodeSecurityEnrollmentResponse(t, rejected).Success)
+		})
+	}
+}
+
+func TestConsoleForwardedPasskeyLogin(t *testing.T) {
+	user, _ := setupSecurityEnrollmentTest(t)
+	key := newSecurityLoginPasskey(t, user.Id)
+	previousSecure := common.SessionCookieSecure
+	common.SessionCookieSecure = true
+	t.Cleanup(func() { common.SessionCookieSecure = previousSecure })
+	router := newConsoleForwardedAuthRouter(t)
+	request := httptest.NewRequest(http.MethodPost, "https://example.com/api/user/passkey/login/begin", nil)
+	request.Header.Set("Origin", "https://attacker.example")
+	denied := serveConsoleForwardedAuth(t, router, request)
+	assert.False(t, decodeSecurityEnrollmentResponse(t, denied).Success)
+	assert.Empty(t, denied.Result().Cookies())
+	for _, scenario := range []string{"unverified", "wrong origin", "wrong challenge", "expired", "success"} {
+		t.Run(scenario, func(t *testing.T) {
+			request := httptest.NewRequest(http.MethodPost, "https://example.com/api/user/passkey/login/begin", nil)
+			request.Header.Set("Origin", "https://example.com")
+			started := serveConsoleForwardedAuth(t, router, request)
+			result := decodeSecurityEnrollmentResponse(t, started)
+			require.True(t, result.Success, started.Body.String())
+			var begin struct {
+				FlowToken string `json:"flow_token"`
+				Options   struct {
+					PublicKey struct {
+						Challenge        string `json:"challenge"`
+						RPID             string `json:"rpId"`
+						UserVerification string `json:"userVerification"`
+					} `json:"publicKey"`
+				} `json:"options"`
+			}
+			require.NoError(t, common.Unmarshal(result.Data, &begin))
+			require.NotEmpty(t, begin.FlowToken)
+			require.NotEmpty(t, begin.Options.PublicKey.Challenge)
+			assert.Equal(t, "example.com", begin.Options.PublicKey.RPID)
+			assert.Equal(t, "required", begin.Options.PublicKey.UserVerification)
+			challenge := begin.Options.PublicKey.Challenge
+			if scenario == "wrong challenge" {
+				challenge = base64.RawURLEncoding.EncodeToString([]byte(strings.Repeat("x", 32)))
+			}
+			if scenario == "expired" {
+				flow, err := model.GetAuthFlow(begin.FlowToken, model.AuthFlowMatch{Purpose: model.AuthFlowPurposePasskeyLogin})
+				require.NoError(t, err)
+				require.NoError(t, model.DB.Model(flow).Update("expires_at", time.Now().Add(-time.Minute)).Error)
+			}
+			var assertion map[string]any
+			require.NoError(t, common.Unmarshal(securityPasskeyResponse(t, key, challenge, false, 0, scenario != "unverified"), &assertion))
+			credentialResponse, ok := assertion["response"].(map[string]any)
+			require.True(t, ok)
+			credentialResponse["userHandle"] = base64.RawURLEncoding.EncodeToString([]byte(fmt.Sprint(user.Id)))
+			body, err := common.Marshal(map[string]any{"flow_token": begin.FlowToken, "credential": assertion})
+			require.NoError(t, err)
+			request = httptest.NewRequest(http.MethodPost, "https://example.com/api/user/passkey/login/finish", strings.NewReader(string(body)))
+			request.Header.Set("Origin", "https://example.com")
+			if scenario == "wrong origin" {
+				request.Header.Set("Origin", "https://attacker.example")
+			}
+			finished := serveConsoleForwardedAuth(t, router, request)
+			result = decodeSecurityEnrollmentResponse(t, finished)
+			require.Equal(t, scenario == "success", result.Success, finished.Body.String())
+			if scenario == "success" {
+				var bundle service.AuthBundle
+				require.NoError(t, common.Unmarshal(result.Data, &bundle))
+				identity, err := service.ParseAccessToken(bundle.AccessToken)
+				require.NoError(t, err)
+				assert.Equal(t, user.Id, identity.UserID)
+				assert.Equal(t, "passkey", bundle.Session.LoginMethod)
+				assert.Equal(t, "198.51.100.20", bundle.Session.IP)
+				requireConsoleForwardedSessionCookies(t, finished, true, false)
+				request = httptest.NewRequest(http.MethodPost, "https://example.com/api/user/passkey/login/finish", strings.NewReader(string(body)))
+				request.Header.Set("Origin", "https://example.com")
+				replay := serveConsoleForwardedAuth(t, router, request)
+				assert.False(t, decodeSecurityEnrollmentResponse(t, replay).Success)
+				assert.Empty(t, replay.Result().Cookies())
+			} else {
+				assert.Empty(t, finished.Result().Cookies())
+			}
+			count, err := model.CountActiveUserSessions(user.Id, time.Now().Unix())
+			require.NoError(t, err)
+			expected := int64(1)
+			if scenario == "success" {
+				expected++
+			}
+			assert.Equal(t, expected, count, "rejected or replayed assertions must not issue sessions")
+		})
+	}
 }
 
 func beginSecurityLoginPasskey(t *testing.T, parentToken string) (string, string) {
@@ -988,18 +1286,15 @@ func TestOAuthMultiDomainLogin(t *testing.T) {
 	})))
 	t.Cleanup(func() { oauth.Unregister(slug) })
 	require.NoError(t, model.DB.Create(&model.UserOAuthBinding{UserId: user.Id, ProviderId: 42, ProviderUserId: "existing-sso-user"}).Error)
-	router := gin.New()
-	router.POST("/api/oauth/state", GenerateOAuthCode)
-	router.GET("/api/oauth/:provider", HandleOAuth)
+	router := newConsoleForwardedAuthRouter(t)
 	for _, origin := range []string{"https://main.example.com", "https://second.example.com", "https://third.example.net:8443"} {
 		t.Run(origin, func(t *testing.T) {
 			system_setting.ServerAddress = "https://main.example.com"
 			expectedRedirect = origin + "/oauth/" + slug
-			request := httptest.NewRequest(http.MethodPost, "/api/oauth/state", strings.NewReader(`{"provider":"`+slug+`","intent":"login"}`))
+			request := httptest.NewRequest(http.MethodPost, origin+"/api/oauth/state", strings.NewReader(`{"provider":"`+slug+`","intent":"login"}`))
 			request.Header.Set("Content-Type", "application/json")
 			request.Header.Set("Origin", origin)
-			started := httptest.NewRecorder()
-			router.ServeHTTP(started, request)
+			started := serveConsoleForwardedAuth(t, router, request)
 			var start struct {
 				Success bool `json:"success"`
 				Data    struct {
@@ -1025,8 +1320,7 @@ func TestOAuthMultiDomainLogin(t *testing.T) {
 			// Configuration changes and callback headers/parameters cannot rewrite
 			// the redirect URI used when this authorization was started.
 			system_setting.ServerAddress = "https://changed.example.com"
-			callback := httptest.NewRequest(http.MethodGet, "/api/oauth/"+slug+"?state="+start.Data.FlowToken+"&code=test-code&redirect_uri="+url.QueryEscape("https://attacker.example/oauth/"+slug), nil)
-			callback.Host = "internal-proxy:3000"
+			callback := httptest.NewRequest(http.MethodGet, origin+"/api/oauth/"+slug+"?state="+start.Data.FlowToken+"&code=test-code&redirect_uri="+url.QueryEscape("https://attacker.example/oauth/"+slug), nil)
 			callback.Header.Set("X-Forwarded-Host", "attacker.example")
 			callback.Header.Set("X-Forwarded-Proto", "http")
 			before := tokenCalls
@@ -1035,26 +1329,22 @@ func TestOAuthMultiDomainLogin(t *testing.T) {
 				if binding != "" {
 					unbound.AddCookie(&http.Cookie{Name: cookies[0].Name, Value: binding})
 				}
-				denied := httptest.NewRecorder()
-				router.ServeHTTP(denied, unbound)
+				denied := serveConsoleForwardedAuth(t, router, unbound)
 				assert.Equal(t, http.StatusForbidden, denied.Code)
 				assert.Equal(t, before, tokenCalls, "reject before contacting the SSO")
 			}
 			callback.AddCookie(cookies[0])
 			duplicate := callback.Clone(callback.Context())
 			duplicate.AddCookie(cookies[0])
-			ambiguous := httptest.NewRecorder()
-			router.ServeHTTP(ambiguous, duplicate)
+			ambiguous := serveConsoleForwardedAuth(t, router, duplicate)
 			assert.Equal(t, http.StatusForbidden, ambiguous.Code)
 			assert.Equal(t, before, tokenCalls)
 			wrongProvider := callback.Clone(callback.Context())
 			wrongProvider.URL.Path = "/api/oauth/oidc"
-			denied := httptest.NewRecorder()
-			router.ServeHTTP(denied, wrongProvider)
+			denied := serveConsoleForwardedAuth(t, router, wrongProvider)
 			assert.Equal(t, http.StatusForbidden, denied.Code)
 			assert.Equal(t, before, tokenCalls)
-			response := httptest.NewRecorder()
-			router.ServeHTTP(response, callback)
+			response := serveConsoleForwardedAuth(t, router, callback)
 			var result struct {
 				Success bool `json:"success"`
 				Data    struct {
@@ -1077,8 +1367,7 @@ func TestOAuthMultiDomainLogin(t *testing.T) {
 			assert.True(t, cleared, "completed login clears its flow cookie")
 			_, err = model.GetAuthFlow(start.Data.FlowToken, model.AuthFlowMatch{Purpose: model.AuthFlowPurposeOAuth})
 			assert.ErrorIs(t, err, model.ErrAuthFlowConsumed)
-			replay := httptest.NewRecorder()
-			router.ServeHTTP(replay, callback)
+			replay := serveConsoleForwardedAuth(t, router, callback)
 			assert.Equal(t, http.StatusForbidden, replay.Code)
 			assert.Equal(t, before+1, tokenCalls)
 		})
@@ -1145,16 +1434,13 @@ func TestOAuthMultiDomainFlowFailures(t *testing.T) {
 		Slug: "failure-sso", Name: "Failure SSO", Enabled: true, TokenEndpoint: upstream.URL,
 	})))
 	t.Cleanup(func() { oauth.Unregister("failure-sso") })
-	router := gin.New()
-	router.POST("/api/oauth/state", GenerateOAuthCode)
-	router.GET("/api/oauth/:provider", HandleOAuth)
+	router := newConsoleForwardedAuthRouter(t)
 	var previousCookie *http.Cookie
 	for _, scenario := range []string{"token failure", "provider error", "expired"} {
 		t.Run(scenario, func(t *testing.T) {
-			started := httptest.NewRecorder()
-			request := httptest.NewRequest(http.MethodPost, "/api/oauth/state", strings.NewReader(`{"provider":"failure-sso","intent":"login"}`))
+			request := httptest.NewRequest(http.MethodPost, "https://second.example.com/api/oauth/state", strings.NewReader(`{"provider":"failure-sso","intent":"login"}`))
 			request.Header.Set("Origin", "https://second.example.com")
-			router.ServeHTTP(started, request)
+			started := serveConsoleForwardedAuth(t, router, request)
 			var start struct {
 				Data struct {
 					FlowToken string `json:"flow_token"`
@@ -1166,13 +1452,12 @@ func TestOAuthMultiDomainFlowFailures(t *testing.T) {
 			require.NoError(t, err)
 			cookies := started.Result().Cookies()
 			require.Len(t, cookies, 1)
-			callback := httptest.NewRequest(http.MethodGet, "/api/oauth/failure-sso?code=test&state="+start.Data.FlowToken, nil)
+			callback := httptest.NewRequest(http.MethodGet, "https://second.example.com/api/oauth/failure-sso?code=test&state="+start.Data.FlowToken, nil)
 			before := tokenCalls
 			if previousCookie != nil {
 				crossFlow := callback.Clone(callback.Context())
 				crossFlow.AddCookie(previousCookie)
-				denied := httptest.NewRecorder()
-				router.ServeHTTP(denied, crossFlow)
+				denied := serveConsoleForwardedAuth(t, router, crossFlow)
 				assert.Equal(t, http.StatusForbidden, denied.Code)
 				assert.Equal(t, before, tokenCalls)
 			}
@@ -1184,8 +1469,7 @@ func TestOAuthMultiDomainFlowFailures(t *testing.T) {
 			if scenario == "expired" {
 				require.NoError(t, model.DB.Model(flow).Update("expires_at", time.Now().Add(-time.Minute)).Error)
 			}
-			response := httptest.NewRecorder()
-			router.ServeHTTP(response, callback)
+			response := serveConsoleForwardedAuth(t, router, callback)
 			_, err = model.GetAuthFlow(start.Data.FlowToken, model.AuthFlowMatch{Purpose: model.AuthFlowPurposeOAuth})
 			switch scenario {
 			case "token failure":

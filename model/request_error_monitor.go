@@ -515,13 +515,14 @@ func GetRequestErrorMonitorGroups(ctx context.Context, db *gorm.DB, filter Reque
 			return err
 		}
 		result.RequestErrorMonitorMetadata = requestErrorMonitorMetadata(state, now)
-		grouped := requestErrorMonitorQuery(tx, filter).Select("fingerprint").Group("fingerprint")
-		if err := tx.Table("(?) AS error_groups", grouped).Count(&result.Total).Error; err != nil {
+		if err := requestErrorMonitorQuery(tx, filter).Distinct("fingerprint").Count(&result.Total).Error; err != nil {
 			return err
 		}
+		// The fingerprint includes every canonical label. Group only its key
+		// rather than sorting repeated label columns across retained occurrences.
 		if err := requestErrorMonitorQuery(tx, filter).
-			Select("fingerprint, category, status_code, code, protocol, phase, COUNT(*) AS count, MIN(occurred_at) AS first_seen, MAX(occurred_at) AS latest_seen").
-			Group("fingerprint, category, status_code, code, protocol, phase").Order("latest_seen DESC").Order("fingerprint ASC").
+			Select("fingerprint, MIN(category) AS category, MIN(status_code) AS status_code, MIN(code) AS code, MIN(protocol) AS protocol, MIN(phase) AS phase, COUNT(*) AS count, MIN(occurred_at) AS first_seen, MAX(occurred_at) AS latest_seen").
+			Group("fingerprint").Order("latest_seen DESC").Order("fingerprint ASC").
 			Offset((filter.Page - 1) * filter.PageSize).Limit(filter.PageSize).Scan(&result.Items).Error; err != nil {
 			return err
 		}
