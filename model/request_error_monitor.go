@@ -547,7 +547,7 @@ func GetRequestErrorMonitorGroups(ctx context.Context, db *gorm.DB, filter Reque
 		// occurrence into a capacity-sized slice. MIN(id) preserves which
 		// first 20 dimensions are retained; binary grouping keeps exact models.
 		cursor, err := requestErrorMonitorQuery(tx, filter).
-			Select("fingerprint, channel_id, " + modelColumn + " AS model_name").
+			Select("fingerprint, channel_id, "+modelColumn+" AS model_name").
 			Where("fingerprint IN ?", keys).Group("fingerprint, channel_id, " + modelColumn).
 			Order("MIN(id) ASC").Limit(RequestErrorMonitorCapacity).Rows()
 		if err != nil {

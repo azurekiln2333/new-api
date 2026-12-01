@@ -1122,12 +1122,19 @@ func TestChatToResponsesFailureProjectionPreservesAccounting(t *testing.T) {
 			c.Request.Header.Set("Accept-Language", "en")
 			info.RelayFormat = types.RelayFormatOpenAIResponses
 			usage, apiErr := OaiChatToResponsesStreamHandler(c, info, resp)
-			var originalFailure *types.NewAPIError
-			require.ErrorAs(t, info.StreamStatus.EndError, &originalFailure)
-			assert.Equal(t, types.ErrorCodeDoRequestFailed, originalFailure.GetErrorCode())
-			assert.Equal(t, promotion, originalFailure.Error())
-			assert.Equal(t, http.StatusInternalServerError, originalFailure.StatusCode)
-			assert.True(t, types.IsSkipRetryError(originalFailure))
+			// The scanner can observe EOF before dispatching its buffered error.
+			// Protocol failure facts remain authoritative regardless of EndError.
+			outcome := info.StreamStatus.OutcomeSnapshot()
+			assert.True(t, outcome.HasErrors)
+			assert.Equal(t, string(types.ErrorCodeDoRequestFailed), outcome.ErrorCode)
+			assert.Equal(t, http.StatusInternalServerError, outcome.ErrorStatus)
+			wantType := "upstream_error"
+			if tc.error != "" {
+				wantType = "api_error"
+			}
+			assert.Equal(t, wantType, outcome.ErrorType)
+			require.Len(t, info.StreamStatus.Errors, 1)
+			assert.Equal(t, promotion, info.StreamStatus.Errors[0].Message)
 			assert.True(t, info.StreamStatus.ResponseFailed())
 			if tc.partial {
 				require.Nil(t, apiErr, "the host settles a delivered answer once without retry")
@@ -1136,7 +1143,15 @@ func TestChatToResponsesFailureProjectionPreservesAccounting(t *testing.T) {
 				assert.Equal(t, 3, usage.CompletionTokens)
 				assert.Equal(t, 14, usage.TotalTokens)
 			} else {
-				require.Same(t, originalFailure, apiErr)
+				require.NotNil(t, apiErr)
+				assert.Equal(t, types.ErrorCodeDoRequestFailed, apiErr.GetErrorCode())
+				assert.Equal(t, promotion, apiErr.Error())
+				assert.Equal(t, http.StatusInternalServerError, apiErr.StatusCode)
+				assert.True(t, types.IsSkipRetryError(apiErr))
+				originalEnvelope, ok := apiErr.RelayError.(types.OpenAIError)
+				require.True(t, ok)
+				assert.Equal(t, promotion, originalEnvelope.Message)
+				assert.Equal(t, "sk-secret-fragment", originalEnvelope.Param)
 				assert.Nil(t, usage, "failure-only output stays uncharged")
 			}
 			got := recorder.Body.String()

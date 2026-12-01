@@ -299,6 +299,13 @@ released-schema startup twice must preserve monitor rows, schema and constraints
 extensions and exact token totals; `TestOpenAIHandlersRejectUntypedUpstreamErrors`
 and `TestChatToResponsesFailureProjectionPreservesAccounting` cover populated
 untyped HTTP errors and converted failure frames without changing accounting.
+`TestOaiStreamHandlerValidatesOutboundEnvelopes` covers malformed frames and
+inert empty errors. Run these OpenAI handlers in the focused race selector as
+well as the full root suite. Scanner transport termination is first-writer:
+buffered callback failures may follow an already-recorded EOF. Assert original
+protocol failure through `OutcomeSnapshot` and retained error entries, then
+assert returned failure-only errors or delivered partial usage and client wire
+frames; do not require `EndError` to replace an earlier transport result.
 Frontend viewer tests cover identity replacement, abort/retry and real drill-down.
 
 ### 7. Wrong vs Correct
