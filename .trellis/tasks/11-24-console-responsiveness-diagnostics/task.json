@@ -12,7 +12,7 @@
   "assignee": "lcy",
   "createdAt": "2026-11-24",
   "completedAt": null,
-  "branch": "fix/key-actions-retained-status-20261201",
+  "branch": "chore/console-workspace-handoff-20261201",
   "base_branch": "main",
   "worktree_path": null,
   "commit": null,

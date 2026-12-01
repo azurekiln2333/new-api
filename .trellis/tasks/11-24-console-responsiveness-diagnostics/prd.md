@@ -112,6 +112,15 @@ Do not pass upstream promotional text, payment links, contact groups or API-key 
 
 Use the user's supplied pricing-card HTML/layout as visual guidance: provider icon and model title, input/output/cache prices immediately below, visible Details and Copy controls, bounded description, provider/billing-mode and supported-protocol/context metadata, then clearly labeled latency/throughput/status with success-rate detail. Reuse existing project components and authoritative model/pricing/performance data; no copied sample prices, 3s/7t values or availability percentages. Preserve price units, full-name inspection and responsive readability.
 
+The December 1 correction makes the supplied compact arrangement explicit:
+Details and icon-only Copy remain at the top right beside the identity block;
+prices are inline immediately below the model name. Footer metadata occupies
+two compact lines, with latency/throughput/status aligned at the right when
+space permits and stacked only at the narrow breakpoint. Do not replace this
+with vertically stacked price fields or a labeled metadata form. Card, icon
+container and button corners must follow the existing configurable site radius,
+including the zero-radius setting; do not hardcode pixel radii from the sample.
+
 ## R19 follow-up — Fork update-source binding
 
 User reports current `custom-20261126-37a4174` alongside latest `v1.0.0-rc.51` dated 2026-11-13 17:30:24 and asks why the update panel is not following their GitHub. Inspect effective source selection and fork build configuration; make the user's fork release flow follow `azurekiln2333/new-api` while preserving protected upstream identity/attribution. Distinguish current installed version from update-source selection and do not claim production settings changed. Verify the current/latest comparison against actual fork releases in hosted tests and remote release evidence.

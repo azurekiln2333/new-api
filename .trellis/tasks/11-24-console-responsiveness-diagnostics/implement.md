@@ -1,5 +1,81 @@
 # Execution
 
+## Final correction source capture — 2026-12-02
+
+All four bounded corrections are independently source-accepted and committed:
+`f9c3b2081` (legacy duplicate allocation identity), `c0b47e27b` (media SSE and
+persisted stream-error projection), `c57c95f63` (reference marketplace layout
+with configured radius), and `e679a61be` (fee-error evidence/public metadata).
+Frontend rereview accepted the card-container breakpoint, full-width narrow
+price/metric rows, readable semantic text and corrected unavailable assertion.
+Fee rereview accepted retained causes/metadata/no-record policy and the real
+persisted self-log fixture without changing fee decisions or accounting.
+
+Root added the duplicate guard to the three-primary-dialect hosted controller
+loop and the media/normalizer selectors to focused race coverage. Independent
+review accepted this wiring. No local executable validation ran. This source
+checkpoint is not a hosted pass or publication; push/PR, exact-source full CI,
+release and final destination refresh/Herdr acknowledgement remain pending.
+
+## Bounded reopen before final destination refresh — 2026-12-01
+
+- Frontend implementer owns the marketplace card/reference correction and its
+  existing focused regression only; exact paths are declared after source
+  discovery. Honor configurable corner radius throughout the supplied layout.
+- Backend implementer owns `relay/channel/openai/relay_image.go`, `audio.go`,
+  `service/error.go`, `service/log_info_generate.go`, and the existing
+  `image_stream_test.go` / `relay_responses_billing_test.go` suites. Fix the
+  independently confirmed SSE and persisted public stream-error projections;
+  preserve original internal evidence and all usage/accounting behavior.
+- Independent review confirmed the pre-schema duplicate append concern: a
+  revision-zero legacy channel on an unmigrated follower could gain duplicate
+  credentials without stable allocation IDs. The exact correction owns only
+  `controller/channel.go` and `controller/channel_multi_key_test.go`; require
+  authoritative pre-append allocation identity for duplicate append, retaining
+  unique legacy append and migrated ledger-independent duplicate behavior.
+- The console residual U7 query-identity/placeholder and U8 promise-rejection
+  traces found no concrete defect. The separate raw controller process-log
+  calls are privileged diagnostics, not the exposed/stored projection omission.
+  Do not restore old marker architecture or formatting wholesale. A separate
+  fee-error projection finding remains under bounded independent review.
+- Root owns independent source acceptance, task/spec capture, GitHub-only full
+  validation, publication and the final E: refresh/Herdr receipt. The previous
+  `cfa467f` delivery is real; it is not acceptance of these new corrections.
+  All original validation/production/worktree-preservation boundaries continue.
+
+Independent source review accepted the duplicate-schema guard and regressions,
+captured as `f9c3b2081`. Media/public stream-error review found an explicit
+`response.failed` + empty nested envelope bypass; the corrected case now marks
+the root failure and is present for both media handlers. Bounded rereview accepted
+that correction, captured with the original slice as `c0b47e27b`. Hosted execution
+is still required. The frontend review initially reopened container-width layout,
+unnecessarily attenuated small text and a stale unavailable-metric assertion;
+the accepted final correction is recorded above. The fee-error slice is bounded
+to `service/violation_fee.go` and its existing
+`service/text_quota_test.go` fixture; original causes/record policy are preserved
+and only the persisted public envelope is projected. No fee arithmetic changes.
+
+## Published delivery and destination receipt — 2026-12-01
+
+PR19 is merged as `cfa467fea096bb52a2e44a56c8dfe50513e182ee`. Exact-main
+release run `46655869771` passed full hosted validation and published
+`custom-20261201-cfa467f`, all eleven server/operator/checksum assets and both
+image architectures. The parent report records exact evidence and limits.
+
+Root synchronized the published revision into
+`E:/MyNewProjects/My2KProjects/new-api`; all 3,614 tracked path/mode/blob entries,
+including 516 Trellis files, match the clean integration checkout. The target
+has only its GitHub origin remote. Herdr `w6E:p1` independently acknowledged
+the clean exact revision/tree and hosted-only restrictions. Root retains sole
+write ownership until the terminal metadata publication and target refresh.
+
+The terminal record must preserve all old worktrees, four non-ancestor local
+branch histories, qualified dirty residuals and historical task limitations.
+No production import/activation/fencing/cleanup or desktop-installer delivery
+is implied. No local executable validation is authorized. Do not add another
+commit merely to record the publication of this bookkeeping commit; final
+publication/refresh evidence belongs in the delivery receipt and handoff.
+
 ## Final child software acceptance and remaining delivery — 2026-12-01
 
 Head `b9818bb2c5375d6540a8d2b6b9ad998c503375fd` / tested merge

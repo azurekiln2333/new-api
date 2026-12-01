@@ -1,5 +1,150 @@
 # Console responsiveness and diagnostics — integration report
 
+## Final source correction acceptance — 2026-12-02
+
+Four bounded corrections have passed independent source review and are captured
+as `f9c3b2081`, `c0b47e27b`, `c57c95f63` and `e679a61be`. This supersedes
+the in-progress source-review statements in the December 1 reopen below:
+
+- Legacy duplicate append requires authoritative allocation identity while
+  preserving unique legacy append and migrated ledger-independent duplicates.
+- Image/audio SSE and persisted public stream diagnostics project safe copies;
+  original evidence, classification, successful payloads and usage remain intact.
+  The explicit `response.failed`/empty-envelope bypass has a regression in both
+  media handlers and passed bounded source rereview.
+- Marketplace cards follow the supplied compact reference, adapt to actual card
+  width and use the configured theme radius, including zero. Existing pricing
+  semantics and timestamped performance samples are preserved.
+- Fee-error normalization preserves cause, metadata and no-record policy;
+  persisted public Type/Code are projected. Existing real-dialect accounting
+  coverage now includes the actual malicious-type envelope and self-log result.
+
+The hosted workflow adds the duplicate regression to all three primary database
+runs, all three media/projection selectors to the focused OpenAI race run, and
+the fee-normalizer selector to the service race run. Its wiring was independently
+source-reviewed. No local tests, builds, formatters, linters, typechecks, database
+probes or generators ran. Exact-head hosted validation and publication of these
+corrections are still pending; the destination remains at acknowledged `cfa467f`.
+Parent status remains in progress. No production data action or worktree deletion
+is authorized by source acceptance.
+
+## Reopened bounded corrections — 2026-12-01
+
+The published `cfa467f` validation and destination receipt below remain actual
+evidence, but they do not close this task. Final residual-source review confirmed
+two R34 omissions: OpenAI image/audio SSE writers forward provider error prose,
+and public consume-log `stream_status` serializes raw internal error messages.
+The correction must sanitize outward copies after usage observation while
+preserving internal evidence, classifications, successful payloads and accounting.
+Existing image-stream and Responses accounting suites require regression updates.
+
+The user also reopened the model marketplace card appearance with an explicit
+HTML reference: compact icon/name/prices header, right-hand details/copy actions,
+description, group/billing metadata, and aligned latency/throughput/status metrics.
+All corner radii must follow the existing configurable site theme. This is a
+bounded card correction, not a new marketplace design or pricing contract.
+
+Root dispatched separate frontend/backend implementers and independent review of
+the remaining pre-schema duplicate-allocation concern. Parent remains in progress.
+The destination stays read-only at the acknowledged published revision until the
+corrected GitHub revision is validated, published and fetched. No old worktree is
+approved for removal, and no production log cleanup is authorized by this record.
+
+## Published software and verified workspace handoff — 2026-12-01
+
+This checkpoint supersedes the pending merge, release and target-checkout
+statements below. PR19 merged at `2026-12-01T13:23:43Z` as
+`cfa467fea096bb52a2e44a56c8dfe50513e182ee`, tree
+`03abf6f6ac76aa1f8223c2b5c181cabc75e6a980`, identical to tested PR head
+`7a14cd2e3f97fc59480b0cfca6f952b3d7ae9936`. Its CI `46647519460` and locale
+run `46647519346` passed. Main release run `46655869771` then completed
+successfully on the actual merge revision, including all three reusable
+validation jobs and their 93 hosted steps.
+
+The final main validation passed root/relaykit/tokenkit vet, independent builds
+with `GOWORK=off`, full backend tests, frontend build/typecheck/format/lints and
+4,099 tests in 292 files. Generated-route and formatter patches were empty.
+Exact-source manifests were independently reconciled against downloaded raw
+evidence: startup 35 invocations across seven topologies; foundation 49 required
+branches in two suites; statistics 184 in 15 suites; forwarded authentication
+57 in three suites. Each required run/pass appeared exactly once, with no
+required skips or failures. Five raw optional skips outside those manifests are
+recorded in `ci-review.json`; this is not a claim that every optional test or
+minimum supported engine version ran. Hosted versions were Go 1.26.10, SQLite
+3.50.4, MySQL 8.4.13, PostgreSQL 16.16, Redis 7.4.12 and ClickHouse 25.8.33.6.
+
+Release `custom-20261201-cfa467f` (release ID `464872009`) was published at
+`2026-12-01T14:13:59Z`; its tag resolves to that exact merge commit. All eleven
+assets were uploaded: eight server/operator binaries and three checksum
+manifests. The three downloaded manifest byte hashes match GitHub asset
+digests; their eight entries match the corresponding binary asset digests.
+The version and commit image tags resolve to the same multi-platform index:
+`sha256:5dc7459fbe3ea341f5f0423defc3af1d54bb23f8742cdbe268287e1aeb032d0c`.
+AMD64/ARM64 runtime manifests and image config revision/source labels match.
+Both hosted image operator checks passed. The separate `latest` observation
+matched at `2026-12-01T14:20:55Z`; it is a timestamped observation, not a
+permanent tag guarantee. Server/operator publication does not include an
+Electron/full installer; the workflow limitations below remain applicable.
+
+At `2026-12-01T22:32:49+08:00`, the requested destination
+`E:/MyNewProjects/My2KProjects/new-api` was on `main` at the published commit,
+with only the GitHub `origin` remote. The initially empty directory received
+committed Git objects from the integration repository after a slow network
+clone was interrupted; an actual GitHub fetch then confirmed the published
+`origin/main` revision before checkout. The destination is an independent
+repository, not a linked worktree. Source and destination were both clean.
+The complete path/mode/blob manifests match: 3,614 tracked files, including
+all 516 tracked Trellis files and 3,098 other tracked files, zero differences.
+No ignored/untracked state, databases, secrets, dependencies, build outputs or
+local Trellis runtime identity was copied.
+
+Herdr `w6E:p1` independently read its instructions and verified HEAD, tree,
+clean status and its sole GitHub remote, then acknowledged receipt at 22:35
+China time. It accepted the hosted-only validation rule, production-operation
+boundary and root ownership until the terminal bookkeeping refresh. Existing
+target Pi panes still point to the superseded `WebProjects` directory; they
+must not receive relative source work. After publication of this terminal
+record, root will refresh the destination and send the final revision receipt;
+this record does not claim its own future publication has already passed.
+
+Evidence retained outside the repository:
+
+- `D:/AppData/Local/Temp/release46655869771-ci-evidence/`: exact workflows,
+  hosted commands, full raw logs, artifact digests and `ci-review.json`.
+- `D:/AppData/Local/Temp/console-release-evidence-cfa467f-assets-images/`:
+  published release/tag metadata, checksum manifests, registry metadata,
+  hosted packaging logs and `release-assets-images-final.json`.
+- `D:/AppData/Local/Temp/new-api-workspace-migration-20261201/`: complete
+  path/mode/blob manifests, `initial-checkout-receipt.json` and the actual
+  `herdr-initial-receipt.txt`. Full manifest SHA256 is
+  `769A657534997260057957CF0B7A1457FE9623BDBF5899203B9812993ED2CB5D`;
+  Trellis manifest SHA256 is
+  `604E163DBB4EB997952DD65D5C4A7E0084F942AC9368730585818FC48FB95BF8`.
+
+Eight fresh `gpt-6.1-sol` Pi sessions performed bounded branch/worktree,
+historical-task and current-requirement audits. Current R1–R31 and R33–R40
+software acceptance is recorded; no new current software gap was established
+by that requirement reconciliation. Old branch provenance and dirty residuals
+remain separately qualified in `research/worktree-capture-audit-20261201.md`.
+Do not describe all historical branches as ancestry-merged or all old
+worktrees as disposable. Every old directory remains preserved; the original
+root also owns their shared Git administration. Cache deletion was rejected
+by automatic approval review and was not retried through another mechanism.
+
+Four historical Trellis records are outside the six current child scopes:
+bootstrap guidelines still contain unfinished scaffolds; the gateway-ops batch
+retains recorded acceptance limitations; key scoping has delivered software
+evidence but stale open metadata; the November 18 finish attempt was superseded
+by the later documented November 19 repair/release. Preserve their records
+and qualifications instead of claiming every historical task is complete.
+
+Production historical import/resume, activation, writer/buffer/source/TTL
+fencing, retained-set verification and cleanup have not been performed. Neither
+this release nor the workspace handoff proves production logs are safe to
+clear. All executable validation remained hosted; no local tests, builds,
+formatters, linters, typechecks, database probes or generators ran in this
+closeout. Task records remain in place; archival was not performed.
+
 ## Final child software acceptance — 2026-12-01
 
 This checkpoint supersedes every earlier pending software gate below. All six
