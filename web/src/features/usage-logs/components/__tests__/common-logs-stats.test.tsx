@@ -291,8 +291,8 @@ it('keeps positive partial totals and known zero cache usage visible without ver
   expect(screen.getByText('0.0%')).toBeVisible()
   expect(screen.queryByText('Failed to load logs')).not.toBeInTheDocument()
   expect(
-    screen.getByText('Totals are partial and may not include all usage.')
-  ).toBeVisible()
+    screen.queryByText('Totals are partial and may not include all usage.')
+  ).not.toBeInTheDocument()
 })
 
 it.each([
@@ -367,8 +367,8 @@ it.each([
       screen.queryByText('No verified usage data available')
     ).not.toBeInTheDocument()
     expect(
-      screen.getByText('Totals are partial and may not include all usage.')
-    ).toBeVisible()
+      screen.queryByText('Totals are partial and may not include all usage.')
+    ).not.toBeInTheDocument()
     const user = userEvent.setup()
     if (testCase.mobile) {
       await user.click(screen.getByRole('button', { name: 'Cache Hit Rate —' }))
@@ -427,6 +427,9 @@ it('does not present an empty incomplete log summary as verified zero', async ()
   const row = screen.getByRole('group', { name: 'Usage' })
   expect(within(row).getAllByText('—')).toHaveLength(4)
   expect(screen.getByText('No verified usage data available')).toBeVisible()
+  expect(
+    screen.queryByText('Coverage is unknown; totals may be incomplete.')
+  ).not.toBeInTheDocument()
 
   await userEvent
     .setup()
@@ -641,7 +644,7 @@ it.each([
   { mobile: false, viewport: 'desktop' },
   { mobile: true, viewport: 'mobile' },
 ])(
-  'shows zero history buckets as partial subtotals without claiming complete coverage on $viewport',
+  'keeps zero history buckets visible without a recurring coverage notice on $viewport',
   async ({ mobile }) => {
     await renderStats(
       { quota: 0, rpm: 0, tpm: 0 },
@@ -677,10 +680,10 @@ it.each([
       )
     ).toBeVisible()
     expect(
-      within(history).getByText(
+      within(history).queryByText(
         'Totals are partial and may not include all usage.'
       )
-    ).toBeVisible()
+    ).not.toBeInTheDocument()
   }
 )
 

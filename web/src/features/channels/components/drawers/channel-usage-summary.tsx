@@ -32,7 +32,6 @@ import { StatusBadge } from '@/components/status-badge'
 import { toIntlLocale } from '@/i18n/languages'
 import { formatQuotaWithCurrency } from '@/lib/currency'
 import { formatNumber, formatTimestampToDate, formatTokens } from '@/lib/format'
-import { StatisticsCoverageNotice } from '@/lib/statistics-coverage'
 import { cn } from '@/lib/utils'
 
 import type { ChannelModelUsage, ChannelUsageDetail } from '../../types'
@@ -216,7 +215,6 @@ export function ChannelUsageSummary(props: { usage: ChannelUsageDetail }) {
 
   return (
     <div className='space-y-6'>
-      <StatisticsCoverageNotice coverage={usage.coverage} />
       <section className='space-y-3' aria-label={t('Model usage')}>
         <h3 className='text-muted-foreground text-xs font-semibold tracking-wider uppercase'>
           {t('Model usage')}

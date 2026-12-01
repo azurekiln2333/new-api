@@ -34,7 +34,6 @@ import type {
 } from '@/features/dashboard/types'
 import { toIntlLocale } from '@/i18n/languages'
 import { formatCompactNumber, formatNumber, formatQuota } from '@/lib/format'
-import { StatisticsCoverageNotice } from '@/lib/statistics-coverage'
 import { computeTimeRange } from '@/lib/time'
 import { cn } from '@/lib/utils'
 import { useAuthStore } from '@/stores/auth-store'
@@ -157,7 +156,6 @@ export function LogStatCards(props: LogStatCardsProps) {
 
   return (
     <div className='space-y-3'>
-      {!loading && !error && <StatisticsCoverageNotice coverage={coverage} />}
       <div className='overflow-hidden rounded-lg border'>
         <div className='divide-border/60 grid min-w-0 grid-cols-2 divide-x sm:grid-cols-3 lg:grid-cols-7'>
           {items.map((it, idx) => {

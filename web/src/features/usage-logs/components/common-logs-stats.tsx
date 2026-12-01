@@ -39,7 +39,6 @@ import { useMediaQuery } from '@/hooks/use-media-query'
 import { toIntlLocale } from '@/i18n/languages'
 import { formatCompactNumber, formatLogQuota, formatNumber } from '@/lib/format'
 import { requireServerSuccess } from '@/lib/server-error-message'
-import { StatisticsCoverageNotice } from '@/lib/statistics-coverage'
 import { cn } from '@/lib/utils'
 import { useAuthStore } from '@/stores/auth-store'
 
@@ -173,7 +172,6 @@ function CommonLogRateHistory(props: {
         {t('Time range')}: {tooltipTime.format(new Date(start * 1000))} –{' '}
         {tooltipTime.format(new Date(end * 1000))}
       </p>
-      <StatisticsCoverageNotice coverage={data.coverage} />
       {!hasSeries ? (
         <EmptyState title={t('No history data available')} />
       ) : (
@@ -465,7 +463,6 @@ export function CommonLogsStats() {
           />
         )}
       </Dialog>
-      <StatisticsCoverageNotice coverage={coverage} />
       {hasNoVerifiedUsage && (
         <p role='status' className='text-muted-foreground text-xs'>
           {t('No verified usage data available')}
