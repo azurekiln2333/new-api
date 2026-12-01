@@ -687,3 +687,55 @@ Run `46603187473` completed failure solely at the error-monitor statistics step;
 every other integration step passed. None of these later source additions is
 covered by that run. Root is capturing the reviewed additions for a complete new
 hosted run; merge, publication, task completion and E: handoff remain pending.
+
+### 2026-12-01 hosted acceptance repairs after head 349157b
+
+Run `46610556876` tests head `349157b7249df4ca61eb5b2669a3e8dd9ba88019`
+through tree-equivalent merge `c6a7f1baefe6284293ea38464f286070a4ee1602`.
+Backend job `142514407904` passed formatting and root/independent-module vet and
+build but failed five actual-forwarded bodyless Passkey begins. The no-replay
+transport correctly preserves an empty unknown-length body; the optional JSON
+decoder rejected its EOF. Exact2 `controller/passkey.go` and existing
+`controller/auth_flow_test.go` now accept only empty-body EOF, retain malformed
+JSON rejection, keep the real bodyless ceremonies and pin foreign-origin failure
+with a valid RP-hint body. Independent source review accepted the correction.
+The hosted required-case list adds malformed/truncated JSON on all three engines.
+
+Frontend job `142514407472` passed build/typecheck/format/both lints, then reported
+3 failed and 4096 passed tests across 292 files. All failures were the real-page
+ranking clicks: the missing-vendor `?` fallback was included in the dialog name.
+The one-attribute correction makes only that decorative icon aria-hidden in
+`model-usage-drawer.tsx`; exact model-name and real-click assertions remain intact.
+Independent source review accepted both this fix and the workflow case additions.
+Locale run `46610556653` and formatter artifacts contain empty patches from the
+same merge SHA, with zero missing/extra keys in all seven locales.
+
+Integration job `142514407971` completed failure; database-contract and
+forwarded-auth failures are the same Passkey defect. Statistics artifact
+`15469880958` has no skipped events and passes all fourteen other selector
+packages, including the new backfill interruption/multiplicity, process restart
+and retained-list/export regressions. The error-monitor full-capacity SQLite
+case still fails at the final grouped read (`request_error_monitor_test.go:376`)
+with `context deadline exceeded`; no failure was found in its writer/capacity
+assertions. Root reopened source diagnosis without changing the deadline or
+50,000-row capacity. The resulting one-file monitor correction groups only
+numeric facts plus a representative `MIN(id)`, then reads labels for at most the
+current page within the same singleton transaction. Missing/mismatched labels
+fail closed, and fixed internal phase-context errors retain cancellation identity
+through `%w`. Existing pagination/labels/cancellation/full-capacity tests are
+unchanged. Independent source review accepted this correction; a new hosted run
+is pending. The exact
+timeout stage and actual query plan are not established by the earlier artifact.
+Every other integration step passed. No local validation, production database
+operations, worktree removal or E: access occurred.
+
+The final cleanup-guidance audit found a delivery gap: the existing
+`cmd/usage-statistics` could not be invoked from produced images or binary assets.
+Root authorized only Dockerfile, Dockerfile.dev, release.yml and docker-fork.yml
+for companion builds/copies, checksums and required assets. The exact4 correction
+and root's CI help gate have independent source acceptance. Expected release is
+eight binaries (four server, four operator) plus three checksum manifests; images
+retain `/new-api` as entrypoint and include `/usage-statistics`. Native packaged
+help checks deliberately require exit 1 before environment/database initialization.
+No production import/activation/cleanup or external fence follows from packaging.
+All OS/architecture build, runtime packaging and publication gates remain hosted.

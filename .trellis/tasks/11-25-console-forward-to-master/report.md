@@ -396,8 +396,20 @@ restoring globals. Public HTTPS/client IP and unsynthesized Origin are asserted.
 
 Author and independent reviewer consulted the applicable OWASP Authentication,
 Session Management, CSRF, OAuth2, MFA and Passkey guidance and stable ASVS 5.0.0.
-No production authentication control changed. The hosted workflow selects the
+The initial acceptance slice changed no production authentication control. The hosted workflow selects the
 four exact parent tests with `-race` on SQLite, MySQL and PostgreSQL and requires
 the named adverse/origin branches; source acceptance is not an executed pass.
 Live public-domain, trusted-network/firewall and deployment ceremonies remain
 separate operator work, not software acceptance evidence or blanket compliance.
+
+Hosted run `46610556876` then exposed a supported bodyless Passkey begin failure:
+the no-replay forwarder sends an empty body with unknown/chunked length, so the
+optional RP-hint decoder returned EOF. The narrow source-reviewed correction in
+`controller/passkey.go` accepts only decoder EOF as an absent optional body.
+Malformed/truncated JSON still fails before creating a pending flow; RP/origin,
+UV, challenge and session checks remain intact. Existing forwarded nil-body
+ceremonies are preserved, and the foreign-origin case now supplies valid RP-hint
+JSON to reach its intended origin guard. The required hosted case manifest also
+includes `malformed_JSON` and `truncated_JSON` on each primary engine. These later
+corrections require a new exact-source hosted run; no runtime or compliance pass
+is inferred from independent source acceptance.

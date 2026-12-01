@@ -268,11 +268,33 @@ func TestConsoleForwardedPasskeyLogin(t *testing.T) {
 	common.SessionCookieSecure = true
 	t.Cleanup(func() { common.SessionCookieSecure = previousSecure })
 	router := newConsoleForwardedAuthRouter(t)
-	request := httptest.NewRequest(http.MethodPost, "https://example.com/api/user/passkey/login/begin", nil)
+	request := httptest.NewRequest(http.MethodPost, "https://example.com/api/user/passkey/login/begin", strings.NewReader(`{"rp_id":"example.com"}`))
 	request.Header.Set("Origin", "https://attacker.example")
 	denied := serveConsoleForwardedAuth(t, router, request)
-	assert.False(t, decodeSecurityEnrollmentResponse(t, denied).Success)
+	deniedResult := decodeSecurityEnrollmentResponse(t, denied)
+	assert.False(t, deniedResult.Success)
+	assert.Equal(t, "PASSKEY_RP_ID_UNAVAILABLE", deniedResult.Code)
 	assert.Empty(t, denied.Result().Cookies())
+	for _, test := range []struct {
+		name string
+		body string
+	}{
+		{name: "malformed JSON", body: "not-json"},
+		{name: "truncated JSON", body: `{"rp_id":`},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			request := httptest.NewRequest(http.MethodPost, "https://example.com/api/user/passkey/login/begin", strings.NewReader(test.body))
+			request.Header.Set("Origin", "https://example.com")
+			response := serveConsoleForwardedAuth(t, router, request)
+			result := decodeSecurityEnrollmentResponse(t, response)
+			assert.False(t, result.Success)
+			assert.Equal(t, "Invalid Passkey verification request", result.MessageKey)
+			assert.Empty(t, response.Result().Cookies())
+		})
+	}
+	var flows int64
+	require.NoError(t, model.DB.Model(&model.AuthFlow{}).Where("purpose = ?", model.AuthFlowPurposePasskeyLogin).Count(&flows).Error)
+	assert.Zero(t, flows, "rejected begin requests must not create a passkey flow")
 	for _, scenario := range []string{"unverified", "wrong origin", "wrong challenge", "expired", "success"} {
 		t.Run(scenario, func(t *testing.T) {
 			request := httptest.NewRequest(http.MethodPost, "https://example.com/api/user/passkey/login/begin", nil)

@@ -214,3 +214,23 @@ controller/system_task.go and router/api-router.go. p6 owns maintenance
 history-log-cleanup.tsx, system-settings api.ts/types.ts and the existing
 maintenance/log-settings test. Root owns integration policy declarations,
 independent review, seven-locale hosted generation and exact-SHA CI gates.
+
+## 2026-12-01 operator-tool delivery correction
+
+The final cleanup-instruction source audit found that `cmd/usage-statistics` was
+implemented but absent from Docker and downloadable release artifacts. Verification
+does not import or activate, and the server has no equivalent subcommand. Root
+reopened only Dockerfile, Dockerfile.dev, release.yml and docker-fork.yml for
+companion packaging while preserving server startup/build behavior. Expected
+delivery is `/usage-statistics` in both images and four matching OS/architecture
+companions covered by the existing three checksum manifests (eleven release
+assets total). Root owns the compiled CLI no-database help check in CI and this
+operator guidance. All builds/execution remain GitHub-hosted; no production
+import, activation, cleanup or source/TTL fence is acquired by this work.
+
+The utility runs in the application environment, not the `postgres` container.
+`activate -h` prints flag usage and exits 1 before initialization; this is the
+packaged-artifact help check. Actual inspect/import/resume/activate commands use
+the existing bounded protocol, stable namespace/epoch, externally held fence,
+exact inspected manifest and quota_data baseline. Packaging alone does not prove
+the user's current production logs are imported or safe to delete.

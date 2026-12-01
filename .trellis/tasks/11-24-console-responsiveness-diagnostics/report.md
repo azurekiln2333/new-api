@@ -10,6 +10,34 @@ and retained-log verification, R36 URL/protocol runtime, R39 model identity and
 the requested multi-Key controls are present in the integrated source. New
 source corrections still require the final hosted gates; the task is not complete.
 
+Latest captured head `349157b7249df4ca61eb5b2669a3e8dd9ba88019` is exercised by
+run `46610556876` at tree-equivalent merge
+`c6a7f1baefe6284293ea38464f286070a4ee1602`. Backend vet/build/format succeeded,
+but five actual-forwarded Passkey begin cases failed on the optional empty body.
+Frontend build/typecheck/format/lint succeeded; three real ranking-click cases
+failed because a decorative question-mark icon polluted the drawer name.
+The narrow production corrections and preserved/extended acceptance assertions
+have independent source acceptance and await a new hosted run. Integration
+completed with three failed steps: database-contract and forwarded-auth failures are the same
+Passkey defect. The statistics artifact passes all fourteen other selectors,
+including new source interruption, physical multiplicity, process recovery and
+retained-list/export acceptance. The error-monitor full-capacity SQLite group
+read still exceeds its five-second deadline. Its subsequent source correction
+uses numeric grouping and a bounded representative-label lookup, with internal
+phase errors to identify any remaining timeout. Independent source review accepted
+it; the next hosted run remains pending. No deadline or capacity assertion is relaxed. Locale run `46610556653`
+succeeded with an empty patch and zero missing/extra keys in all seven languages;
+existing untranslated counts remain Japanese 8, Russian 9 and Chinese 7.
+These partial results do not authorize merge, release or E: migration.
+
+The cleanup-guidance audit also found that the existing historical import utility
+was not packaged. The independently source-reviewed release correction adds
+`/usage-statistics` beside the server in images and four platform companion
+binaries to existing checksum/publication gates (eleven release assets).
+Argument-help checks stop before database initialization. This closes tool
+availability only; actual production import, activation, source/TTL fencing and
+cleanup are separate operator actions. Hosted artifact validation is pending.
+
 Head `0a4543592204d1e83244a63f3515b5cd23f9ad2c` is checked by
 `46603187473` through merge `4589fe194fb633eca373b5a817961492389e4d6a`;
 both trees are `207b3de9d2115895cc2d8c104a599a5b57bea5ed`. Backend job

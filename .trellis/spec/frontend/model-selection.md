@@ -26,7 +26,9 @@ chosen row filter.
 
 Ranking interaction acceptance mounts the real Rankings page and opens the
 shared drawer through leaderboard, rising and falling model entries. Assert
-server model/period parameters and unchanged route location. Viewer, model and
+the exact model-name dialog title, server model/period parameters and unchanged
+route location. Decorative vendor icons inside that title must be aria-hidden,
+including the missing-vendor question-mark fallback. Viewer, model and
 period switches must abort the previous API signal and ignore its late result.
 For node-resource polling, drive the real query observer across 29,999 ms then
 30,000 ms and inspect both the card and an already-open detail. A manual refetch

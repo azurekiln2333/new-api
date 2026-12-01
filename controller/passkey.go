@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"strconv"
 	"time"
@@ -278,7 +279,9 @@ func PasskeyLoginBegin(c *gin.Context) {
 		RPID string `json:"rp_id"`
 	}
 	if c.Request.Body != nil && c.Request.ContentLength != 0 {
-		if common.DecodeJson(c.Request.Body, &request) != nil {
+		// Forwarded empty bodies may use chunked framing with unknown length.
+		// The RP hint remains optional, while malformed JSON still fails closed.
+		if err := common.DecodeJson(c.Request.Body, &request); err != nil && !errors.Is(err, io.EOF) {
 			common.ApiErrorT(c, "Invalid Passkey verification request")
 			return
 		}

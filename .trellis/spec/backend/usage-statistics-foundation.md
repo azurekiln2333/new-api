@@ -203,6 +203,25 @@ prerequisite helpers still run and may write; this is not a read-only connection
 mode or permission to perform production cutover. Native TTL and external SQL
 deletion remain separate operational controls.
 
+The existing release must deliver this separate executable alongside the server:
+both Docker images contain `/usage-statistics`, while binary releases include
+matching Linux amd64/arm64, macOS arm64 and Windows amd64 companions in their
+checksum manifests. The server entrypoint remains `/new-api`. Invoke the tool
+inside the application container, not the PostgreSQL container, so it uses the
+intended `SQL_DSN`/`LOG_SQL_DSN` and live source identity configuration. Preserve
+that configuration and the external fence for every page/resume/activation call.
+Do not print credentials or invent a fence digest as a substitute for the fence.
+
+`docker exec <application-container> /usage-statistics activate -h` is a
+no-database argument-help check: current parsing prints `Usage of activate:` and
+`flag: help requested`, then exits 1 before environment/database initialization.
+Top-level `-h` is not an operation. `inspect-baseline` and `inspect-backfill` are
+operator actions with the startup-write caveat above, not harmless help commands.
+Use the actual emitted baseline/count/digest and frozen plan fields; there is no
+one-command automatic import/activation or automatic deletion on installation.
+After proved activation, the ROOT retained-log verification task and guarded
+cleanup remain the supported maintenance path; direct SQL deletion bypasses it.
+
 ### Validation and error matrix
 
 | Condition | Result |

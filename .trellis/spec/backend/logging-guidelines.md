@@ -243,11 +243,15 @@ Stream the grouped rows instead of reflecting every retained occurrence into a
 capacity-sized slice. Preserve the five-second context through cursor iteration,
 scan, close and error handling; a partial cursor never produces successful data.
 The canonical fingerprint already includes category, status, code, protocol and
-phase. Count distinct fingerprints and group the page by fingerprint, selecting
-the fixed labels through aggregate aliases; do not sort every repeated label as
-another grouping key. Preserve exact group totals, timestamps, deterministic
+phase. Count distinct fingerprints and group the page by fingerprint with numeric
+aggregates and a representative `MIN(id)`. Fetch canonical labels only for those
+at-most-100 representative IDs in the same singleton transaction; verify each
+representative still matches its group. Do not aggregate repeated text labels
+across every occurrence. Preserve exact group totals, timestamps, deterministic
 page ordering and the full-capacity regression. A source optimization does not
-prove the fixed read deadline until the hosted race matrix passes.
+prove the fixed read deadline until the hosted race matrix passes. Internal
+phase-context errors preserve `%w` cancellation identity; the API still returns
+its fixed failure message without database/query details.
 
 Safe client projection follows provider provenance independently of retry/health
 classification. Provider-controlled policy-looking codes cannot exempt an error
