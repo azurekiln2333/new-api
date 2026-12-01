@@ -82,7 +82,7 @@ var consoleForwardProcessLocalRoutes = map[string]struct{}{
 	// Preview/apply share this POST with get_key_status and other actions.
 	// Keep all actions master-affine even when the master is down, without
 	// parsing or buffering the request body.
-	http.MethodPost + " /api/channel/multi_key/manage":  {},
+	http.MethodPost + " /api/channel/multi_key/manage":   {},
 	http.MethodPost + " /api/channel/ollama/pull/stream": {},
 }
 

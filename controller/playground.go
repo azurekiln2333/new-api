@@ -49,7 +49,7 @@ func Playground(c *gin.Context) {
 	defer func() {
 		if newAPIError != nil {
 			c.JSON(newAPIError.StatusCode, gin.H{
-				"error": newAPIError.ToOpenAIError(common.UpstreamAddresses(c)...),
+				"error": service.PrepareSafeClientError(c, newAPIError).ToOpenAIError(common.UpstreamAddresses(c)...),
 			})
 		}
 	}()
@@ -57,6 +57,10 @@ func Playground(c *gin.Context) {
 	useAccessToken := c.GetBool("use_access_token")
 	if useAccessToken {
 		newAPIError = types.NewError(errors.New(i18n.T(c, i18n.MsgRelayAccessTokenUnsupported)), types.ErrorCodeAccessDenied, types.ErrOptionWithSkipRetry())
+		return
+	}
+	if err := service.ValidatePlaygroundAttachments(c); err != nil {
+		newAPIError = types.NewErrorWithStatusCode(err, types.ErrorCodeInvalidRequest, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
 		return
 	}
 

@@ -3560,6 +3560,10 @@ test.each([
       within(modelScope).getByRole('button', { name: 'draft-model' })
     ).toBeVisible()
     if (floating) {
+      await user.click(
+        screen.getByRole('button', { name: 'Fetch from Upstream' })
+      )
+      await screen.findByRole('checkbox', { name: 'upstream-model' })
       await user.click(screen.getByRole('button', { name: 'Redirect panel' }))
     } else {
       await user.click(screen.getByRole('tab', { name: /Routing & Mapping/ }))

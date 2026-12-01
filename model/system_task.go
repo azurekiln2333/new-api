@@ -30,6 +30,8 @@ const (
 	systemTaskCleanupBatchSize = 500
 )
 
+const SystemTaskTypeUsageStatisticsVerify = "usage_statistics_verify"
+
 var ErrSystemTaskLockLost = errors.New("system task lock lost")
 var ErrSystemTaskLockAnchor = errors.New("internal options sync anchor is not a task lease")
 

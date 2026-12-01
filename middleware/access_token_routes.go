@@ -193,6 +193,7 @@ var accessTokenRouteRules = map[string]accessTokenRouteRule{
 	"GET /api/performance/logs":                    accessTokenScopeRule("ops:read"),
 	"DELETE /api/performance/logs":                 accessTokenScopeRule("ops:write"),
 	"POST /api/system-task/log-cleanup":            accessTokenScopeRule("ops:write"),
+	"POST /api/system/tasks/usage-statistics-verify": accessTokenSessionRule,
 	"GET /api/system-task/list":                    accessTokenScopeRule("ops:read"),
 	"DELETE /api/system-task/history":              accessTokenScopeRule("ops:write"),
 	"GET /api/system-task/current":                 accessTokenScopeRule("ops:read"),
@@ -256,6 +257,8 @@ var accessTokenRouteRules = map[string]accessTokenRouteRule{
 	// router/api-router.go: /api/audit, /api/log, /api/data
 	"GET /api/audit/self":                       accessTokenScopeRule("usage:read"),
 	"GET /api/log/":                             accessTokenScopeRule("log:read"),
+	"GET /api/log/errors":                       accessTokenSessionRule,
+	"GET /api/log/errors/:fingerprint":          accessTokenSessionRule,
 	"GET /api/log/request/:ref":                 accessTokenScopeRule("log:read"),
 	"GET /api/log/stat":                         accessTokenScopeRule("log:read"),
 	"GET /api/log/self/stat":                    accessTokenScopeRule("usage:read"),

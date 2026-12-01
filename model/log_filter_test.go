@@ -2,6 +2,7 @@ package model
 
 import (
 	"context"
+	"errors"
 	"math"
 	"os"
 	"slices"
@@ -608,6 +609,304 @@ func TestUsageLegacyQuotaDataBaselineIsBoundedAndStable(t *testing.T) {
 	assert.ErrorIs(t, ActivateUsageStatisticsLineage(t.Context(), lineage, baseline), ErrUsageStatisticsNotReady)
 }
 
+func TestRetainedUsageLogVerificationDatabaseMatrix(t *testing.T) {
+	for _, dialect := range []string{"sqlite", "mysql", "postgres"} {
+		t.Run(dialect, func(t *testing.T) {
+			db := openUsageEventTestDatabase(t, dialect)
+			require.NoError(t, db.AutoMigrate(&QuotaData{}))
+			prepareUsageBackfillFixture(t, db)
+			sourceDSN := ""
+			if dialect == "mysql" {
+				sourceDSN = os.Getenv("TEST_MYSQL_DSN")
+			} else if dialect == "postgres" {
+				sourceDSN = os.Getenv("TEST_POSTGRES_DSN")
+			}
+			logs := withOpenTestLogDatabase(t, dialect, sourceDSN)
+			oldCache, oldPending := CacheQuotaData, pendingUsageLegacyReports
+			t.Cleanup(func() { CacheQuotaData, pendingUsageLegacyReports = oldCache, oldPending })
+			clearTransitionTestHistory(t, db, logs)
+			t.Cleanup(func() { clearTransitionTestHistory(t, db, logs) })
+			var seeded []Log
+			for i := range 100 {
+				seeded = append(seeded, Log{UserId: logFilterTestUser, ChannelId: channelUsageTestChannel,
+					CreatedAt: int64(1000 + i), Type: LogTypeConsume, ModelName: "retained-model", Quota: 2,
+					PromptTokens: 3, CompletionTokens: 1, Content: "private-content-not-for-progress",
+					Other: `{"cache_tokens":0,"cache_write_tokens":0,"usage_semantic":"openai"}`})
+			}
+			require.NoError(t, logs.Create(&seeded).Error)
+			input := usageEventTestInput(500)
+			input.Identity, input.CollectionEpoch = UsageEventIdentity{}, ""
+			input.OccurredAt, input.UserID, input.ChannelID = 1100, logFilterTestUser, channelUsageTestChannel
+			input.ModelName, input.PromptTokens, input.CompletionTokens, input.QuotaMagnitude = "retained-model", 3, 1, 2
+			input.CacheReadTokens, input.CacheWriteTokens, input.ReportedInputTokens = 1, 0, 3
+			report, err := NewUsageSourceReport(t.Context(), UsageEventSourceRelay, UsageEventKindRefund, input)
+			require.NoError(t, err)
+			require.NoError(t, PrepareUsageSourceReport(t.Context(), report))
+			require.NoError(t, ConfirmUsageSourceReport(t.Context(), report, UsageEventSourceReady, ""))
+			refund := Log{UserId: int(input.UserID), TokenId: int(input.TokenID), ChannelId: int(input.ChannelID),
+				Type: LogTypeRefund, ModelName: input.ModelName, Group: input.GroupName,
+				PromptTokens: int(input.PromptTokens), CompletionTokens: int(input.CompletionTokens), Quota: int(input.QuotaMagnitude)}
+			bound, err := bindUsageSourceReport(&refund, NewLogOther(), report)
+			require.NoError(t, err)
+			refund.Other = bound.JSONString()
+			require.NoError(t, logs.Create(&refund).Error)
+			require.NoError(t, logs.Create(&Log{UserId: logFilterTestUser, ChannelId: channelUsageTestChannel, CreatedAt: 900, Type: LogTypeError}).Error)
+			target := int64(1100)
+			missing, err := VerifyRetainedUsageLogs(t.Context(), &target, nil)
+			require.NoError(t, err)
+			assert.EqualValues(t, 100, missing.Total, "the cutoff excludes the refund exactly at its second")
+			assert.Zero(t, missing.Checked, "missing lineage cannot fabricate attempted proofs")
+			assert.Equal(t, missing.Total, missing.Blocked)
+			assert.False(t, missing.ActivationInstalled)
+			assert.False(t, missing.SnapshotVerified)
+			assert.Equal(t, UsageStatisticsVerificationLineageNotInstalled, missing.ReasonCode)
+			var lineageRows int64
+			require.NoError(t, db.Model(&UsageStatisticsLineage{}).Count(&lineageRows).Error)
+			assert.Zero(t, lineageRows, "verification cannot install the missing lineage")
+
+			baseline, err := InspectUsageLegacyQuotaData(t.Context())
+			require.NoError(t, err)
+			lineage := transitionTestLineage(baseline)
+			importTransitionTestLogs(t, logs, lineage, 1000, 1100)
+			require.NoError(t, ActivateUsageStatisticsLineage(t.Context(), lineage, baseline))
+			beforeProjections := readUsageEventProjections(t, db)
+			var beforeEvents []UsageEvent
+			require.NoError(t, db.Order("id").Find(&beforeEvents).Error)
+			var beforeLogs []Log
+			require.NoError(t, logs.Order("id").Find(&beforeLogs).Error)
+			var writes int
+			observeWrite := func(tx *gorm.DB) { writes++ }
+			const callback = "retained-usage-verification:observe-writes"
+			for _, connection := range []*gorm.DB{db, logs} {
+				require.NoError(t, connection.Callback().Create().Before("gorm:create").Register(callback, observeWrite))
+				require.NoError(t, connection.Callback().Update().Before("gorm:update").Register(callback, observeWrite))
+				require.NoError(t, connection.Callback().Delete().Before("gorm:delete").Register(callback, observeWrite))
+			}
+			var states []UsageStatisticsVerificationState
+			result, err := VerifyRetainedUsageLogs(t.Context(), nil, func(state UsageStatisticsVerificationState) error {
+				states = append(states, state)
+				return nil
+			})
+			for _, connection := range []*gorm.DB{db, logs} {
+				require.NoError(t, connection.Callback().Create().Remove(callback))
+				require.NoError(t, connection.Callback().Update().Remove(callback))
+				require.NoError(t, connection.Callback().Delete().Remove(callback))
+			}
+			require.NoError(t, err)
+			assert.Zero(t, writes, "verification must not Prepare, Confirm, Apply, import, activate or delete")
+			assert.EqualValues(t, 101, result.Total)
+			assert.Equal(t, result.Total, result.Checked)
+			assert.Equal(t, result.Total, result.Verified)
+			assert.Zero(t, result.Blocked)
+			assert.True(t, result.ScanComplete)
+			assert.True(t, result.SnapshotVerified)
+			assert.False(t, result.SourceChanged)
+			assert.True(t, result.CleanupSupported)
+			assert.True(t, result.ActivationInstalled)
+			assert.Equal(t, "relational", result.SourceKind)
+			assert.Equal(t, UsageCoverageUnknown, result.FullHistoryCoverage)
+			assert.Equal(t, UsageStatisticsVerificationVerified, result.ReasonCode)
+			assert.Equal(t, 100, result.Progress)
+			require.NotNil(t, result.MinTimestamp)
+			require.NotNil(t, result.MaxTimestamp)
+			assert.EqualValues(t, 1000, *result.MinTimestamp)
+			assert.EqualValues(t, 1100, *result.MaxTimestamp)
+			require.Len(t, states, 3, "101 rows require two bounded proof pages after the initial observation")
+			assert.EqualValues(t, 100, states[1].Checked)
+			assert.EqualValues(t, 101, states[2].Checked)
+			encoded, err := common.Marshal(result)
+			require.NoError(t, err)
+			assert.NotContains(t, string(encoded), "private-content")
+			assert.NotContains(t, string(encoded), "high_watermark")
+			assert.NotContains(t, string(encoded), "event_key")
+			var afterEvents []UsageEvent
+			require.NoError(t, db.Order("id").Find(&afterEvents).Error)
+			assert.Equal(t, beforeEvents, afterEvents)
+			assert.Equal(t, beforeProjections, readUsageEventProjections(t, db))
+			var afterLogs []Log
+			require.NoError(t, logs.Order("id").Find(&afterLogs).Error)
+			assert.Equal(t, beforeLogs, afterLogs)
+			cutoffResult, err := VerifyRetainedUsageLogs(t.Context(), &target, nil)
+			require.NoError(t, err)
+			assert.True(t, cutoffResult.SnapshotVerified)
+			assert.EqualValues(t, 100, cutoffResult.Verified)
+			emptyTarget := int64(1)
+			empty, err := VerifyRetainedUsageLogs(t.Context(), &emptyTarget, nil)
+			require.NoError(t, err)
+			assert.True(t, empty.SnapshotVerified)
+			assert.True(t, empty.ScanComplete)
+			assert.Zero(t, empty.Total)
+			assert.Nil(t, empty.MinTimestamp)
+			assert.Nil(t, empty.MaxTimestamp)
+
+			lateRow := Log{UserId: logFilterTestUser, ChannelId: channelUsageTestChannel, CreatedAt: 1000,
+				Type: LogTypeConsume, ModelName: "late-row", Quota: 1}
+			var lateInserted bool
+			changed, err := VerifyRetainedUsageLogs(t.Context(), nil, func(state UsageStatisticsVerificationState) error {
+				if state.Checked == 0 || lateInserted {
+					return nil
+				}
+				lateInserted = true
+				return logs.Create(&lateRow).Error
+			})
+			require.NoError(t, err)
+			assert.True(t, lateInserted)
+			assert.True(t, changed.SourceChanged)
+			assert.True(t, changed.ScanComplete, "only the starting set was scanned")
+			assert.False(t, changed.SnapshotVerified)
+			assert.EqualValues(t, 101, changed.Total)
+			assert.EqualValues(t, 101, changed.Verified, "every starting row passed but the verdict is invalidated by the late row")
+			assert.Equal(t, UsageStatisticsVerificationSourceChanged, changed.ReasonCode)
+			require.NoError(t, logs.Where("id = ?", lateRow.Id).Delete(&Log{}).Error)
+
+			// A missing fact, unapplied fact and changed source payload each
+			// block only their own row, without altering other statistics.
+			firstKey, err := CanonicalUsageEventKey(UsageEventIdentity{SourceNamespace: lineage.LegacySourceNamespace,
+				SourceKind: UsageEventSourceLegacyRelational, SourceRowID: int64(seeded[0].Id)})
+			require.NoError(t, err)
+			require.NoError(t, db.Where("event_key = ?", firstKey).Delete(&UsageEvent{}).Error)
+			secondKey, err := CanonicalUsageEventKey(UsageEventIdentity{SourceNamespace: lineage.LegacySourceNamespace,
+				SourceKind: UsageEventSourceLegacyRelational, SourceRowID: int64(seeded[1].Id)})
+			require.NoError(t, err)
+			require.NoError(t, db.Model(&UsageEvent{}).Where("event_key = ?", secondKey).Update("applied_version", 0).Error)
+			require.NoError(t, logs.Model(&Log{}).Where("id = ?", seeded[2].Id).Update("quota", 9).Error)
+			mixed, err := VerifyRetainedUsageLogs(t.Context(), nil, nil)
+			require.NoError(t, err)
+			assert.EqualValues(t, 101, mixed.Checked)
+			assert.EqualValues(t, 98, mixed.Verified)
+			assert.EqualValues(t, 3, mixed.Blocked)
+			assert.True(t, mixed.ScanComplete)
+			assert.False(t, mixed.SnapshotVerified)
+			assert.Equal(t, UsageStatisticsVerificationRowProofBlocked, mixed.ReasonCode)
+
+			cancelledCtx, cancel := context.WithCancel(t.Context())
+			cancelled, err := VerifyRetainedUsageLogs(cancelledCtx, nil, func(state UsageStatisticsVerificationState) error {
+				if state.Checked > 0 {
+					cancel()
+				}
+				return nil
+			})
+			cancel()
+			require.ErrorIs(t, err, context.Canceled)
+			assert.False(t, cancelled.SnapshotVerified)
+			assert.False(t, cancelled.ScanComplete)
+			assert.Equal(t, UsageStatisticsVerificationCancelled, cancelled.ReasonCode)
+
+			const queryCallback = "retained-usage-verification:query-failure"
+			rejectExtent := func(tx *gorm.DB) { tx.AddError(errors.New("fixture: source unavailable")) }
+			require.NoError(t, logs.Callback().Row().Before("gorm:row").Register(queryCallback, rejectExtent))
+			failed, err := VerifyRetainedUsageLogs(t.Context(), nil, nil)
+			require.NoError(t, logs.Callback().Row().Remove(queryCallback))
+			require.Error(t, err)
+			assert.False(t, failed.SnapshotVerified)
+			assert.False(t, failed.ScanComplete)
+			assert.Equal(t, UsageStatisticsVerificationQueryFailed, failed.ReasonCode)
+
+			rejectPage := func(tx *gorm.DB) {
+				if tx.Statement.Table == "logs" {
+					tx.AddError(errors.New("fixture: source page unavailable"))
+				}
+			}
+			require.NoError(t, logs.Callback().Query().Before("gorm:query").Register(queryCallback, rejectPage))
+			failed, err = VerifyRetainedUsageLogs(t.Context(), nil, nil)
+			require.NoError(t, logs.Callback().Query().Remove(queryCallback))
+			require.Error(t, err)
+			assert.EqualValues(t, 101, failed.Total)
+			assert.Zero(t, failed.Checked)
+			assert.False(t, failed.SnapshotVerified)
+			assert.Equal(t, UsageStatisticsVerificationQueryFailed, failed.ReasonCode)
+
+			var extentReads int
+			require.NoError(t, logs.Callback().Row().Before("gorm:row").Register(queryCallback, func(tx *gorm.DB) {
+				extentReads++
+				if extentReads > 1 {
+					tx.AddError(errors.New("fixture: final extent unavailable"))
+				}
+			}))
+			failed, err = VerifyRetainedUsageLogs(t.Context(), nil, nil)
+			require.NoError(t, logs.Callback().Row().Remove(queryCallback))
+			require.Error(t, err)
+			assert.EqualValues(t, 101, failed.Checked)
+			assert.False(t, failed.SnapshotVerified)
+			assert.Equal(t, UsageStatisticsVerificationQueryFailed, failed.ReasonCode)
+
+			stateFailure := errors.New("fixture: progress unavailable")
+			failed, err = VerifyRetainedUsageLogs(t.Context(), nil, func(UsageStatisticsVerificationState) error { return stateFailure })
+			require.ErrorIs(t, err, stateFailure)
+			assert.False(t, failed.SnapshotVerified)
+			assert.Zero(t, failed.Checked)
+			assert.Equal(t, UsageStatisticsVerificationStateUpdateFailed, failed.ReasonCode)
+
+			// The row verifier joins not-ready with its SQL error. Such a
+			// failure must remain an error, not merely an unproved row.
+			rejectFact := func(tx *gorm.DB) {
+				if tx.Statement.Table == "usage_events" {
+					tx.AddError(errors.New("fixture: numeric store unavailable"))
+				}
+			}
+			require.NoError(t, db.Callback().Query().Before("gorm:query").Register(queryCallback, rejectFact))
+			failed, err = VerifyRetainedUsageLogs(t.Context(), nil, nil)
+			require.NoError(t, db.Callback().Query().Remove(queryCallback))
+			require.Error(t, err)
+			assert.False(t, failed.SnapshotVerified)
+			assert.Equal(t, UsageStatisticsVerificationQueryFailed, failed.ReasonCode)
+
+			var lineageReads int
+			rejectLaterLineage := func(tx *gorm.DB) {
+				if tx.Statement.Table == "usage_statistics_lineages" {
+					lineageReads++
+					if lineageReads > 1 {
+						tx.AddError(errors.New("fixture: lineage store unavailable during proof"))
+					}
+				}
+			}
+			require.NoError(t, db.Callback().Query().After("gorm:query").Register(queryCallback, rejectLaterLineage))
+			failed, err = VerifyRetainedUsageLogs(t.Context(), nil, nil)
+			require.NoError(t, db.Callback().Query().Remove(queryCallback))
+			require.Error(t, err, "a prerequisite read failure collapsed by the row proof still fails the verification")
+			assert.False(t, failed.SnapshotVerified)
+			assert.Equal(t, UsageStatisticsVerificationQueryFailed, failed.ReasonCode)
+		})
+	}
+}
+
+func TestRetainedUsageLogVerificationClickHouseMetadata(t *testing.T) {
+	dsn := os.Getenv("TEST_CLICKHOUSE_DSN")
+	if dsn == "" {
+		t.Skip("set TEST_CLICKHOUSE_DSN to run this database")
+	}
+	primary := openUsageEventTestDatabase(t, "sqlite")
+	prepareUsageBackfillFixture(t, primary)
+	source := withOpenTestLogDatabase(t, "clickhouse", dsn)
+	require.NoError(t, source.Exec("ALTER TABLE logs DELETE WHERE user_id = ? SETTINGS mutations_sync = 1", logFilterTestUser).Error)
+	t.Cleanup(func() {
+		require.NoError(t, source.Exec("ALTER TABLE logs DELETE WHERE user_id = ? SETTINGS mutations_sync = 1", logFilterTestUser).Error)
+	})
+	rows := []Log{
+		{UserId: logFilterTestUser, ChannelId: channelUsageTestChannel, CreatedAt: 1000, Type: LogTypeConsume, Quota: 1},
+		{UserId: logFilterTestUser, ChannelId: channelUsageTestChannel, CreatedAt: 1002, Type: LogTypeRefund, Quota: 2},
+		{UserId: logFilterTestUser, ChannelId: channelUsageTestChannel, CreatedAt: 1001, Type: LogTypeError},
+	}
+	require.NoError(t, source.Create(&rows).Error)
+	target := int64(1003)
+	var expected int64
+	require.NoError(t, source.Model(&Log{}).Where("created_at < ? AND type IN ?", target, []int{LogTypeConsume, LogTypeRefund}).Count(&expected).Error)
+	result, err := VerifyRetainedUsageLogs(t.Context(), &target, nil)
+	require.NoError(t, err)
+	assert.Equal(t, "clickhouse", result.SourceKind)
+	assert.Equal(t, expected, result.Total)
+	assert.Equal(t, expected, result.Blocked)
+	assert.Zero(t, result.Checked)
+	assert.False(t, result.CleanupSupported)
+	assert.False(t, result.ScanComplete)
+	assert.False(t, result.SnapshotVerified)
+	assert.Equal(t, UsageStatisticsVerificationClickHouseUnsupported, result.ReasonCode)
+	require.NotNil(t, result.MinTimestamp)
+	require.NotNil(t, result.MaxTimestamp)
+	assert.LessOrEqual(t, *result.MinTimestamp, int64(1000))
+	assert.GreaterOrEqual(t, *result.MaxTimestamp, int64(1002))
+}
+
 func TestDeleteOldLogBatchRequiresExactLinkedEventPayload(t *testing.T) {
 	for _, semantic := range []struct {
 		label string
@@ -686,6 +985,18 @@ func TestDeleteOldLogBatchRequiresExactLinkedEventPayload(t *testing.T) {
 					require.NoError(t, err)
 					log.Other = bound.JSONString()
 					require.NoError(t, db.Create(log).Error)
+					target := input.OccurredAt + 1
+					verification, err := VerifyRetainedUsageLogs(t.Context(), &target, nil)
+					require.NoError(t, err)
+					assert.EqualValues(t, 1, verification.Checked)
+					assert.Equal(t, !tc.retain, verification.SnapshotVerified)
+					if tc.name == "optional_duplicates_absent" && semantic.value == UsageSemanticOpenAI {
+						require.NoError(t, db.Model(&Log{}).Where("id = ?", log.Id).Update("quota", input.QuotaMagnitude+1).Error)
+						deleted, err := DeleteOldLogBatch(t.Context(), target, 10)
+						require.ErrorIs(t, err, ErrUsageStatisticsNotReady)
+						assert.Zero(t, deleted, "cleanup must recheck even a just-verified row after it changes")
+						require.NoError(t, db.Model(&Log{}).Where("id = ?", log.Id).Update("quota", input.QuotaMagnitude).Error)
+					}
 					deleted, err := DeleteOldLogBatch(t.Context(), input.OccurredAt+1, 10)
 					if tc.retain {
 						require.ErrorIs(t, err, ErrUsageStatisticsNotReady)

@@ -714,6 +714,9 @@ jobs:
           run_stats_tests backfill ./model -run '^(TestSumUsedQuotaCountsCacheTokensByUsageSemantics|TestUsageLegacyQuotaDataBaselineIsBoundedAndStable|TestDeleteOldLogBatchRequiresExactLinkedEventPayload|TestDeleteOldLogBatchRejectsLegacyNodeMutation|TestDeleteOldLogBatchRejectsLinkedNodeMutation|TestUsageEventBackfillBatchResumesAfterTransactionalFailure)$'
           run_stats_tests retention-service ./service -run '^(TestSystemTaskLogRetentionStopsWhenUsageStatisticsAreNotReady|TestSystemTaskLogRetentionDeletesOnlyAfterLegacyImportAndPreservesUsageTotals)$'
           run_stats_tests retention-model ./model -run '^TestLogRequestDetailRetentionDatabaseMatrix$'
+          run_stats_tests retained-verification ./model -run '^(TestRetainedUsageLogVerificationDatabaseMatrix|TestRetainedUsageLogVerificationClickHouseMetadata)$'
+          run_stats_tests verification-task ./service -run '^TestSystemTaskUsageStatisticsVerificationProgressAndHistory$'
+          run_stats_tests error-monitor -race ./model -run '^TestRequestErrorMonitorDatabaseMatrix$'
           python3 - "${OUTPUT_DIR}" "${GITHUB_SHA}" <<'PY'
           import collections, json, pathlib, sys
           output, source_sha = pathlib.Path(sys.argv[1]), sys.argv[2]
@@ -735,6 +738,13 @@ jobs:
               "backfill": ("github.com/QuantumNous/new-api/model", {"TestSumUsedQuotaCountsCacheTokensByUsageSemantics", "TestUsageLegacyQuotaDataBaselineIsBoundedAndStable", "TestDeleteOldLogBatchRequiresExactLinkedEventPayload", "TestDeleteOldLogBatchRejectsLegacyNodeMutation", "TestDeleteOldLogBatchRejectsLinkedNodeMutation", "TestUsageEventBackfillBatchResumesAfterTransactionalFailure", "TestUsageEventBackfillBatchResumesAfterTransactionalFailure/sqlite", "TestUsageEventBackfillBatchResumesAfterTransactionalFailure/mysql", "TestUsageEventBackfillBatchResumesAfterTransactionalFailure/postgres"}),
               "retention-service": ("github.com/QuantumNous/new-api/service", {"TestSystemTaskLogRetentionStopsWhenUsageStatisticsAreNotReady", "TestSystemTaskLogRetentionDeletesOnlyAfterLegacyImportAndPreservesUsageTotals"}),
               "retention-model": ("github.com/QuantumNous/new-api/model", {"TestLogRequestDetailRetentionDatabaseMatrix"}),
+              "retained-verification": ("github.com/QuantumNous/new-api/model", {
+                  "TestRetainedUsageLogVerificationDatabaseMatrix", "TestRetainedUsageLogVerificationDatabaseMatrix/sqlite", "TestRetainedUsageLogVerificationDatabaseMatrix/mysql", "TestRetainedUsageLogVerificationDatabaseMatrix/postgres", "TestRetainedUsageLogVerificationClickHouseMetadata",
+              }),
+              "verification-task": ("github.com/QuantumNous/new-api/service", {"TestSystemTaskUsageStatisticsVerificationProgressAndHistory"}),
+              "error-monitor": ("github.com/QuantumNous/new-api/model", {
+                  "TestRequestErrorMonitorDatabaseMatrix", "TestRequestErrorMonitorDatabaseMatrix/sqlite", "TestRequestErrorMonitorDatabaseMatrix/mysql", "TestRequestErrorMonitorDatabaseMatrix/postgres",
+              }),
           }
           transition_names = {"TestUsageStatisticsTransitionDatabaseMatrix"}
           for engine in ("sqlite", "mysql", "postgres"):
@@ -888,6 +898,18 @@ jobs:
           CGO_ENABLED: '1'
         run: go test -race -p 1 -count=1 ./service ./controller ./relay/channel ./relay/helper ./relay/channel/openai ./relay/channel/gemini ./relay/channel/ollama ./pkg/perf_metrics -run 'RetryAvoidsFailedChannelsAcrossPrioritiesAndGroups|ChannelCapacity|ChannelWait|ChannelBudget|LedgerTaskSubmission|LegacyTaskSubmission|TaskSubmissionCommits|RelayKeepAliveDuringImagePreparation|ChannelDiagnostic|TestChannelTestStableKeyIdentityAdmissionFence|ChannelManagement|ChannelBalanceManagement|MultiKeyModel|StreamCommit|StreamComment|OaiResponsesStreamHandler|OaiResponsesToChatBufferedStreamHandler|ConvertedStream|ResponsesFailedWork|ResponsesPostOutputTruncation|UpstreamFirstByte|FirstByteTimeout|APIAndFormRequestsInheritClientCancellation|Fingerprint|RecordRedisUsesBackendSnapshotBeforeScheduling|GeminiModel|Ollama'
 
+      - name: Check attachment admission, spool lifetime and safe error delivery races
+        if: ${{ !cancelled() && steps.integration_checkout.outcome == 'success' && steps.integration_setup_go.outcome == 'success' }}
+        env:
+          CGO_ENABLED: '1'
+        run: |
+          go test -race -p 1 -count=1 -v ./common -run 'TestDiskCache|TestReplayableBodiesOverOneStorage|TestMultipartBodyStorage|TestUnmarshalBodyReusableNoCopy'
+          go test -race -p 1 -count=1 -v ./controller -run '^TestPlaygroundAttachmentAdmission'
+          go test -race -p 1 -count=1 -v ./service -run 'TestPrepareSafeClientError|TestSanitizeUpstreamErrorEvent|TestRelayErrorHandlerKeeps(OpenAIError|StructuredError)Message'
+          go test -race -p 1 -count=1 -v ./controller -run 'TestRelayErrorMonitorCapturePreservesDiagnosticOutcome|TestProcessChannelErrorUsesSnapshotWithoutLeakingChannelMetadata|TestRelayStreamErrorAfterKeepAlive|TestRealtimeUpstreamErrorProjection|TestResponsesWebSocketInitialUpstreamRejectionRefundsReservation|TestResponsesStreamOutcomesPreserveAccounting|TestResponsesWebSocketForwardsErrorForOtherResponseWithoutEndingRequest'
+          go test -race -p 1 -count=1 -v ./relay/requestplugin -run 'TestReportResponses|TestReply|TestRealtime'
+          go test -race -p 1 -count=1 -v ./router -run '^(TestAccessTokenRouteRulesCoverEveryDashboardRoute|TestMonitoringAndUsageVerificationRequireAuthorizedSessions)$'
+
   frontend:
     name: Frontend typecheck, test, and build
     if: github.event.action != 'closed' || github.event.pull_request.merged == true
@@ -917,7 +939,26 @@ jobs:
       - name: Install dependencies
         run: bun install --frozen-lockfile
 
+      - name: Build production frontend and generate routes
+        run: bun run build
+
+      - name: Capture generated route patch
+        if: ${{ !cancelled() }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/frontend-routes"
+          git rev-parse HEAD > "$RUNNER_TEMP/frontend-routes/source-sha.txt"
+          git -C .. diff --binary -- web/src/routeTree.gen.ts > "$RUNNER_TEMP/frontend-routes/routes.patch"
+
+      - name: Upload generated route patch
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: frontend-routes-${{ github.sha }}
+          path: ${{ runner.temp }}/frontend-routes/
+          if-no-files-found: error
+
       - name: Typecheck
+        if: ${{ !cancelled() }}
         run: bun check -b
 
       - name: Check frontend formatting with protected headers
@@ -1100,10 +1141,6 @@ jobs:
           name: frontend-test-logs-${{ github.sha }}
           path: ${{ runner.temp }}/frontend-tests.log
           if-no-files-found: warn
-
-      - name: Build production frontend
-        if: ${{ !cancelled() }}
-        run: bun run build
 
       - name: Capture complete frontend formatter patch after validation
         if: ${{ !cancelled() }}

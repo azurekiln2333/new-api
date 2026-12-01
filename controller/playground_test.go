@@ -1,20 +1,31 @@
 package controller
 
 import (
+	"bytes"
 	"context"
+	"encoding/base64"
 	"errors"
 	"fmt"
+	"image"
+	"image/gif"
+	"image/jpeg"
+	"image/png"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 
+	"github.com/HugoSmits86/nativewebp"
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/i18n"
 	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/pkg/jsplugin"
+	relayconstant "github.com/QuantumNous/new-api/relay/constant"
+	"github.com/QuantumNous/new-api/relay/helper"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting"
@@ -438,4 +449,189 @@ func TestPlaygroundChannelNavigationProjectionUsesPerKeyMapping(t *testing.T) {
 	options, err = service.ListPlaygroundChannels(t.Context(), rootID, "default", "default")
 	require.NoError(t, err)
 	assert.Empty(t, options, "another user's Key and an explicit empty allowlist cannot rescue unavailable public Keys")
+}
+
+func TestPlaygroundAttachmentAdmission(t *testing.T) {
+	require.NoError(t, i18n.Init())
+	imagePart := func(dataURL string) any {
+		return map[string]any{"type": "image_url", "image_url": map[string]any{"url": dataURL}}
+	}
+	filePart := func(dataURL string) any {
+		return map[string]any{"type": "file", "file": map[string]any{"filename": "private-notes.txt", "file_data": dataURL, "size": 1}}
+	}
+	userMessage := func(parts ...any) dto.Message {
+		return dto.Message{Role: "user", Content: parts}
+	}
+	dataURL := func(mimeType string, data []byte) string {
+		return "data:" + mimeType + ";base64," + base64.StdEncoding.EncodeToString(data)
+	}
+	pixel := image.NewGray(image.Rect(0, 0, 1, 1))
+	var pngBytes, jpegBytes, gifBytes, webpBytes bytes.Buffer
+	require.NoError(t, png.Encode(&pngBytes, pixel))
+	require.NoError(t, jpeg.Encode(&jpegBytes, pixel, nil))
+	require.NoError(t, gif.Encode(&gifBytes, pixel, nil))
+	require.NoError(t, nativewebp.Encode(&webpBytes, pixel, nil))
+	pngURL := dataURL("image/png", pngBytes.Bytes())
+	textURL := dataURL("text/plain", []byte("a readable document\n你好\t世界"))
+	pdfURL := dataURL("application/pdf", []byte("%PDF-1.7\n1 0 obj\n<< /Type /Catalog >>\nendobj\ntrailer\n<< /Root 1 0 R >>\n%%EOF\n"))
+	maxTextURL := dataURL("text/plain", bytes.Repeat([]byte("x"), 2<<20))
+	oversizedTextURL := dataURL("text/plain", bytes.Repeat([]byte("x"), (2<<20)+1))
+	megabyteTextURL := dataURL("text/plain", bytes.Repeat([]byte("x"), 1<<20))
+	megabytePlusOneURL := dataURL("text/plain", bytes.Repeat([]byte("x"), (1<<20)+1))
+
+	for _, tc := range []struct {
+		name        string
+		messages    []dto.Message
+		rejected    bool
+		claimSmall  bool
+		invalidJSON string
+	}{
+		{name: "text only", messages: []dto.Message{{Role: "system", Content: "Keep the existing instructions"}, {Role: "user", Content: "hello"}, {Role: "assistant", Content: nil}}},
+		{name: "empty text with attachment", messages: []dto.Message{userMessage(map[string]any{"type": "text", "text": ""}, imagePart(pngURL))}},
+		{name: "missing text with attachment", messages: []dto.Message{userMessage(imagePart(pngURL), map[string]any{"type": "text"})}, rejected: true},
+		{name: "null text with attachment", messages: []dto.Message{userMessage(imagePart(pngURL), map[string]any{"type": "text", "text": nil})}, rejected: true},
+		{name: "numeric text with attachment", messages: []dto.Message{userMessage(imagePart(pngURL), map[string]any{"type": "text", "text": 123})}, rejected: true},
+		{name: "png", messages: []dto.Message{userMessage(imagePart(pngURL))}},
+		{name: "jpeg", messages: []dto.Message{userMessage(imagePart(dataURL("image/jpeg", jpegBytes.Bytes())))}},
+		{name: "gif", messages: []dto.Message{userMessage(imagePart(dataURL("image/gif", gifBytes.Bytes())))}},
+		{name: "webp", messages: []dto.Message{userMessage(imagePart(dataURL("image/webp", webpBytes.Bytes())))}},
+		{name: "mixed four attachments", messages: []dto.Message{userMessage(map[string]any{"type": "text", "text": "Read these"}, imagePart(pngURL), filePart(pdfURL), filePart(textURL), imagePart(pngURL))}},
+		{name: "exact per file limit", messages: []dto.Message{userMessage(filePart(maxTextURL))}},
+		{name: "exact aggregate limit across history", messages: []dto.Message{userMessage(filePart(maxTextURL)), {Role: "assistant", Content: "continue"}, userMessage(filePart(maxTextURL))}},
+		{name: "four occurrences across history", messages: []dto.Message{userMessage(imagePart(pngURL), filePart(textURL)), {Role: "assistant", Content: "continue"}, userMessage(imagePart(pngURL), filePart(pdfURL))}},
+		{name: "per file actual bytes exceed claimed size", messages: []dto.Message{userMessage(filePart(oversizedTextURL))}, rejected: true, claimSmall: true},
+		{name: "aggregate one byte over across history", messages: []dto.Message{userMessage(filePart(maxTextURL)), {Role: "assistant", Content: "continue"}, userMessage(filePart(megabyteTextURL), filePart(megabytePlusOneURL))}, rejected: true},
+		{name: "five repeated occurrences across history", messages: []dto.Message{userMessage(imagePart(pngURL), imagePart(pngURL)), {Role: "assistant", Content: []any{imagePart(pngURL)}}, userMessage(imagePart(pngURL), imagePart(pngURL))}, rejected: true},
+		{name: "unsupported mime", messages: []dto.Message{userMessage(imagePart(dataURL("image/svg+xml", []byte("<svg/>"))))}, rejected: true},
+		{name: "forged image mime", messages: []dto.Message{userMessage(imagePart(dataURL("image/jpeg", pngBytes.Bytes())))}, rejected: true},
+		{name: "forged pdf mime", messages: []dto.Message{userMessage(filePart(dataURL("application/pdf", []byte("private document bytes"))))}, rejected: true},
+		{name: "binary as plain text", messages: []dto.Message{userMessage(filePart(dataURL("text/plain", []byte{0, 1, 2, 3})))}, rejected: true},
+		{name: "invalid utf8 text", messages: []dto.Message{userMessage(filePart(dataURL("text/plain", []byte{0xff, 0xfe})))}, rejected: true},
+		{name: "invalid base64", messages: []dto.Message{userMessage(filePart("data:text/plain;base64,private-not-base64"))}, rejected: true},
+		{name: "truncated base64", messages: []dto.Message{userMessage(imagePart(pngURL[:len(pngURL)-1]))}, rejected: true},
+		{name: "noncanonical base64", messages: []dto.Message{userMessage(filePart("data:text/plain;base64,Zh=="))}, rejected: true},
+		{name: "empty attachment", messages: []dto.Message{userMessage(filePart("data:text/plain;base64,"))}, rejected: true},
+		{name: "truncated png header", messages: []dto.Message{userMessage(imagePart(dataURL("image/png", pngBytes.Bytes()[:16])))}, rejected: true},
+		{name: "document in image part", messages: []dto.Message{userMessage(imagePart(pdfURL))}, rejected: true},
+		{name: "image in file part", messages: []dto.Message{userMessage(filePart(pngURL))}, rejected: true},
+		{name: "remote image", messages: []dto.Message{userMessage(imagePart("https://private.invalid/image.png"))}, rejected: true},
+		{name: "bare base64", messages: []dto.Message{userMessage(filePart("Zg=="))}, rejected: true},
+		{name: "mime parameters", messages: []dto.Message{userMessage(filePart("data:text/plain;charset=utf-8;base64,Zg=="))}, rejected: true},
+		{name: "upstream file id", messages: []dto.Message{userMessage(map[string]any{"type": "file", "file": map[string]any{"file_id": "private-upstream-file"}})}, rejected: true},
+		{name: "file id with inline bytes", messages: []dto.Message{userMessage(map[string]any{"type": "file", "file": map[string]any{"filename": "private-notes.txt", "file_id": "", "file_data": textURL}})}, rejected: true},
+		{name: "malformed file silently dropped by dto", messages: []dto.Message{userMessage(map[string]any{"type": "file", "file": map[string]any{"file_data": textURL}})}, rejected: true},
+		{name: "mislabeled attachment", messages: []dto.Message{userMessage(map[string]any{"type": "text", "text": "hello", "file": map[string]any{"file_data": textURL}})}, rejected: true},
+		{name: "unsupported audio", messages: []dto.Message{userMessage(map[string]any{"type": "input_audio", "input_audio": map[string]any{"data": "Zg==", "format": "wav"}})}, rejected: true},
+		{name: "invalid content shape", invalidJSON: `{"model":"pg-attachment","messages":[{"role":"user","content":{"type":"file","file":{"file_data":"data:text/plain;base64,Zg=="}}}]}`, rejected: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			requestBody, err := common.Marshal(map[string]any{
+				"model": "pg-attachment", "group": "default", "messages": tc.messages,
+				"provider_options": common.RawMessage(`{"zero":0,"flag":false,"large":9007199254740993}`),
+			})
+			require.NoError(t, err)
+			if tc.invalidJSON != "" {
+				requestBody = []byte(tc.invalidJSON)
+			}
+			router := gin.New()
+			router.POST("/pg/chat/completions", middleware.BodyStorageCleanup(), func(c *gin.Context) {
+				admissionErr := service.ValidatePlaygroundAttachments(c)
+				if tc.rejected {
+					require.EqualError(t, admissionErr, i18n.T(c, i18n.MsgRelayRequestRejected))
+					c.Status(http.StatusBadRequest)
+					return
+				}
+				require.NoError(t, admissionErr)
+				parsed, err := helper.GetAndValidateTextRequest(c, relayconstant.RelayModeChatCompletions)
+				require.NoError(t, err)
+				assert.Len(t, parsed.Messages, len(tc.messages))
+				for _, message := range parsed.Messages {
+					for _, part := range message.ParseContent() {
+						if part.Type == dto.ContentTypeFile {
+							require.NotNil(t, part.GetFile())
+							assert.Equal(t, "private-notes.txt", part.GetFile().FileName, "the real DTO uses filename")
+							assert.NotEmpty(t, part.GetFile().FileData)
+						}
+					}
+				}
+				forwarded, err := io.ReadAll(c.Request.Body)
+				require.NoError(t, err)
+				assert.Equal(t, requestBody, forwarded, "attachment admission preserves the exact replay body and opaque config")
+				require.NoError(t, service.ValidatePlaygroundAttachments(c), "a later reader reuses the stored body")
+				c.Status(http.StatusNoContent)
+			})
+			request := httptest.NewRequest(http.MethodPost, "/pg/chat/completions", bytes.NewReader(requestBody))
+			request.Header.Set("Content-Type", "application/json")
+			if tc.claimSmall {
+				request.ContentLength = 1
+			}
+			response := httptest.NewRecorder()
+			router.ServeHTTP(response, request)
+			wantStatus := http.StatusNoContent
+			if tc.rejected {
+				wantStatus = http.StatusBadRequest
+			}
+			assert.Equal(t, wantStatus, response.Code)
+		})
+	}
+
+	t.Run("text only retains relay validation", func(t *testing.T) {
+		c, _ := gin.CreateTestContext(httptest.NewRecorder())
+		c.Request = httptest.NewRequest(http.MethodPost, "/pg/chat/completions", strings.NewReader(`{"messages":[{"role":"user","content":"hello"}]}`))
+		c.Request.Header.Set("Content-Type", "application/json")
+		defer common.CleanupBodyStorage(c)
+		require.NoError(t, service.ValidatePlaygroundAttachments(c))
+		_, err := helper.GetAndValidateTextRequest(c, relayconstant.RelayModeChatCompletions)
+		require.EqualError(t, err, "model is required")
+	})
+}
+
+func TestPlaygroundAttachmentAdmissionRejectsBeforeRelay(t *testing.T) {
+	rootID := setupChannelCreateTest(t)
+	require.NoError(t, i18n.Init())
+	require.NoError(t, model.DB.Model(&model.User{}).Where("id = ?", rootID).Updates(map[string]any{"quota": 1000000, "group": "default"}).Error)
+	var upstreamCalls atomic.Int32
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		upstreamCalls.Add(1)
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	t.Cleanup(upstream.Close)
+	channel := &model.Channel{Name: "pg-attachment-admission", Type: constant.ChannelTypeOpenAI, Status: common.ChannelStatusEnabled,
+		Group: "default", Models: "pg-attachment-admission", Key: "attachment-test-key", BaseURL: &upstream.URL}
+	require.NoError(t, channel.Insert())
+	t.Cleanup(func() { require.NoError(t, channel.Delete()) })
+	requestBody, err := common.Marshal(map[string]any{
+		"model": "pg-attachment-admission", "group": "default", "channel_id": channel.Id,
+		"messages": []dto.Message{{Role: "user", Content: []any{map[string]any{"type": "file", "file": map[string]any{
+			"filename": "private-notes.txt", "file_data": "data:text/plain;base64,private-not-base64",
+		}}}}},
+	})
+	require.NoError(t, err)
+	router := gin.New()
+	router.POST("/pg/chat/completions", middleware.BodyStorageCleanup(), func(c *gin.Context) {
+		c.Set("id", rootID)
+		c.Set("role", common.RoleRootUser)
+		c.Set("group", "default")
+		common.SetContextKey(c, constant.ContextKeyUserSetting, dto.UserSetting{Language: "en"})
+		c.Next()
+	}, middleware.Distribute(), Playground)
+	request := httptest.NewRequest(http.MethodPost, "/pg/chat/completions", bytes.NewReader(requestBody))
+	request.Header.Set("Content-Type", "application/json")
+	response := httptest.NewRecorder()
+	router.ServeHTTP(response, request)
+	require.Equal(t, http.StatusBadRequest, response.Code, response.Body.String())
+	var result struct {
+		Error struct {
+			Message string `json:"message"`
+		} `json:"error"`
+	}
+	require.NoError(t, common.Unmarshal(response.Body.Bytes(), &result))
+	assert.Equal(t, i18n.Translate("en", i18n.MsgRelayRequestRejected), result.Error.Message, "the actual Playground caller rejects at attachment admission")
+	assert.Zero(t, upstreamCalls.Load(), "rejected attachments never reach the configured upstream")
+	assert.NotContains(t, response.Body.String(), "private-notes")
+	assert.NotContains(t, response.Body.String(), "private-not-base64")
+	assert.NotContains(t, response.Body.String(), "data:text/plain")
+	var user model.User
+	require.NoError(t, model.DB.First(&user, rootID).Error)
+	assert.Equal(t, 1000000, user.Quota, "admission rejection precedes billing")
 }

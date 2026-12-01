@@ -16,12 +16,19 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { useQuery } from '@tanstack/react-query'
+import { useInfiniteQuery } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
 
 import { Dialog } from '@/components/dialog'
+import { EmptyState } from '@/components/empty-state'
+import { ErrorState } from '@/components/error-state'
+import { LoadingState } from '@/components/loading-state'
 import { Button } from '@/components/ui/button'
+import { hasPermission } from '@/lib/admin-permissions'
 import { formatTimestampToDate } from '@/lib/format'
+import { ROLE } from '@/lib/roles'
+import { getServerErrorMessage } from '@/lib/server-error-message'
+import { useAuthStore } from '@/stores/auth-store'
 
 import { listCodeBatches, type CodeExportScope } from './code-export-api'
 
@@ -39,12 +46,55 @@ export type CodeBatchHistoryDialogProps = {
  */
 export function CodeBatchHistoryDialog(props: CodeBatchHistoryDialogProps) {
   const { t } = useTranslation()
-  const batches = useQuery({
-    queryKey: ['code-batches', props.scope],
-    queryFn: () => listCodeBatches(props.scope, 1, 50),
+  const user = useAuthStore((state) => state.auth.user)
+  const sessionID = useAuthStore((state) => state.auth.session?.sid)
+  const canRead =
+    (user?.role ?? 0) >= ROLE.ADMIN &&
+    (props.scope === 'redemption' || hasPermission(user, 'invitation', 'read'))
+  const batches = useInfiniteQuery({
+    queryKey: [
+      'code-batches',
+      props.scope,
+      user?.id,
+      sessionID,
+      user?.role,
+      canRead,
+    ],
+    enabled: canRead,
+    initialPageParam: 1,
+    queryFn: async ({ pageParam, signal }) => {
+      const assertCurrentViewer = () => {
+        signal.throwIfAborted()
+        const current = useAuthStore.getState().auth
+        if (
+          !canRead ||
+          current.user?.id !== user?.id ||
+          current.user?.role !== user?.role ||
+          current.session?.sid !== sessionID ||
+          (props.scope === 'invitation' &&
+            !hasPermission(current.user, 'invitation', 'read'))
+        ) {
+          throw new DOMException('Aborted', 'AbortError')
+        }
+      }
+      assertCurrentViewer()
+      const response = await listCodeBatches(props.scope, pageParam, 50, signal)
+      assertCurrentViewer()
+      return response
+    },
+    getNextPageParam: (lastPage, pages, lastPageParam) => {
+      const loaded = pages.reduce((count, page) => count + page.items.length, 0)
+      return lastPage.items.length > 0 && loaded < lastPage.total
+        ? lastPageParam + 1
+        : undefined
+    },
+    staleTime: 0,
+    retry: false,
+    meta: { errorToast: false },
   })
 
-  const items = batches.data?.items ?? []
+  if (!canRead) return null
+  const items = batches.data?.pages.flatMap((page) => page.items) ?? []
 
   return (
     <Dialog
@@ -63,43 +113,74 @@ export function CodeBatchHistoryDialog(props: CodeBatchHistoryDialogProps) {
         </Button>
       }
     >
-      {batches.isLoading ? (
-        <p className='text-muted-foreground text-sm'>{t('Loading...')}</p>
-      ) : null}
-      {!batches.isLoading && items.length === 0 ? (
-        <p className='text-muted-foreground text-sm'>
-          {t('No create batches yet.')}
-        </p>
-      ) : null}
-      {!batches.isLoading && items.length > 0 ? (
-        <ul className='divide-y'>
-          {items.map((batch) => (
-            <li
-              key={batch.operation_id}
-              className='flex items-center justify-between gap-4 py-3'
-            >
-              <div className='min-w-0'>
-                <p className='truncate text-sm font-medium'>
-                  {formatTimestampToDate(batch.created_at)}
-                </p>
-                <p className='text-muted-foreground truncate text-xs'>
-                  {t('{{count}} codes', { count: batch.count })}
-                  {batch.creation_batch_id
-                    ? ` · ${t('Shared claim limit')}`
-                    : ''}
-                </p>
-              </div>
-              <Button
-                variant='outline'
-                size='sm'
-                onClick={() => props.onExportBatch(batch.operation_id)}
+      <div aria-busy={batches.isFetching}>
+        {batches.isLoading && <LoadingState className='min-h-32' />}
+        {batches.isSuccess && items.length === 0 && (
+          <EmptyState
+            title={t('No create batches yet.')}
+            className='min-h-32'
+          />
+        )}
+        {items.length > 0 && (
+          <ul className='divide-y'>
+            {items.map((batch) => (
+              <li
+                key={batch.operation_id}
+                className='flex items-center justify-between gap-4 py-3'
               >
-                {t('Export')}
-              </Button>
-            </li>
-          ))}
-        </ul>
-      ) : null}
+                <div className='min-w-0'>
+                  <p className='truncate text-sm font-medium'>
+                    {formatTimestampToDate(batch.created_at)}
+                  </p>
+                  <p className='text-muted-foreground truncate text-xs'>
+                    {t('{{count}} codes', { count: batch.count })}
+                    {batch.creation_batch_id
+                      ? ` · ${t('Shared claim limit')}`
+                      : ''}
+                  </p>
+                </div>
+                <Button
+                  variant='outline'
+                  size='sm'
+                  onClick={() => props.onExportBatch(batch.operation_id)}
+                >
+                  {t('Export')}
+                </Button>
+              </li>
+            ))}
+          </ul>
+        )}
+        {batches.isError && (
+          <ErrorState
+            title={t('Failed to load create batches')}
+            description={getServerErrorMessage(
+              batches.error,
+              t('Failed to load create batches')
+            )}
+            onRetry={() => {
+              if (batches.isFetching) return
+              if (batches.isFetchNextPageError) {
+                void batches.fetchNextPage({ cancelRefetch: false })
+              } else {
+                void batches.refetch({ cancelRefetch: false })
+              }
+            }}
+            className='min-h-32'
+          />
+        )}
+        {batches.hasNextPage && !batches.isError && (
+          <Button
+            variant='outline'
+            className='mt-3 w-full'
+            disabled={batches.isFetching}
+            onClick={() =>
+              void batches.fetchNextPage({ cancelRefetch: false })
+            }
+          >
+            {batches.isFetchingNextPage ? t('Loading...') : t('Load more')}
+          </Button>
+        )}
+      </div>
     </Dialog>
   )
 }

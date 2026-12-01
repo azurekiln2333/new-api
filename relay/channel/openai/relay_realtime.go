@@ -237,13 +237,20 @@ func OpenaiRealtimeHandler(c *gin.Context, info *relaycommon.RelayInfo) (*types.
 					localUsage.OutputTokenDetails.AudioTokens += audioToken
 				}
 
+				// Usage and session decisions above retain the original event. Only
+				// the client/plugin copy receives fixed-safe upstream error fields.
+				clientMessage, sanitizeErr := service.SanitizeUpstreamErrorEvent(c, message, 0)
+				if sanitizeErr != nil {
+					errChan <- fmt.Errorf("invalid upstream realtime event: %w", sanitizeErr)
+					return
+				}
 				if plugins != nil {
 					var responseUsage *dto.RealtimeUsage
 					if realtimeEvent.Response != nil {
 						responseUsage = realtimeEvent.Response.Usage
 					}
-					plugins.ServerEvent(realtimeEvent.Type, message, responseUsage, quota)
-				} else if err = writeClient(message); err != nil {
+					plugins.ServerEvent(realtimeEvent.Type, clientMessage, responseUsage, quota)
+				} else if err = writeClient(clientMessage); err != nil {
 					errChan <- fmt.Errorf("error writing to client: %v", err)
 					return
 				}

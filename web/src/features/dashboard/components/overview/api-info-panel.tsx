@@ -36,7 +36,7 @@ import type {
 } from '@/features/dashboard/types'
 
 import { PanelWrapper } from '../ui/panel-wrapper'
-import { ApiInfoItemComponent } from './api-info-item'
+import { ApiInfoItemComponent, ApiInstanceStatus } from './api-info-item'
 
 /** Only the approved public summary fields enter this API-specific detail. */
 function NodeDetailPanel(props: {
@@ -46,16 +46,14 @@ function NodeDetailPanel(props: {
   const { t } = useTranslation()
   const instance = props.instance
 
-  let stateLabel = t('Unknown')
-  if (instance?.status === 'healthy') stateLabel = t('Online')
-  else if (instance?.status === 'stale') stateLabel = t('Offline')
-  else if (instance?.status === 'disabled') stateLabel = t('Disabled')
-
   return (
     <dl className='flex flex-col gap-3 text-sm'>
       <DetailRow label={t('API URL')} value={props.item.url} mono />
       <DetailRow label={t('Route')} value={props.item.route} mono />
-      <DetailRow label={t('Status')} value={stateLabel} />
+      <DetailRow
+        label={t('Status')}
+        value={<ApiInstanceStatus instance={instance} />}
+      />
       {instance && (
         <>
           <DetailRow
@@ -194,8 +192,7 @@ export function ApiInfoPanel() {
               item={item}
               status={pingStatus[item.url] || getDefaultPingStatus()}
               onTest={handleTest}
-              resources={instance?.resources ?? null}
-              instanceStatus={instance?.status ?? null}
+              instance={instance}
               onOpenDetail={() => setDetailKey(key)}
             />
           )

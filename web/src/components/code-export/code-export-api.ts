@@ -16,7 +16,10 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import { t } from 'i18next'
+
 import { api } from '@/lib/api'
+import { createServerError } from '@/lib/server-error-message'
 
 /**
  * Shared export client for invitation and redemption codes.
@@ -63,17 +66,14 @@ function batchPath(scope: CodeExportScope): string {
     : '/api/redemption/batches'
 }
 
-/**
- * Downloads a code export. The server returns a file body on success and a JSON
- * `{success:false}` envelope when the selection is rejected, so the envelope is
- * detected before anything is saved — otherwise a rejected export would persist a
- * file containing the error JSON.
- */
-export async function downloadCodeExport(
-  request: CodeExportRequest
-): Promise<void> {
+/** Fetch the same complete server-formatted export for Copy and Download. */
+export async function fetchCodeExport(
+  request: CodeExportRequest,
+  signal?: AbortSignal
+): Promise<Blob> {
+  signal?.throwIfAborted()
   const params = new URLSearchParams()
-  if (request.ids?.length) {
+  if (request.ids) {
     params.set('ids', request.ids.join(','))
   }
   if (request.operationId) {
@@ -97,23 +97,31 @@ export async function downloadCodeExport(
     `${exportPath(request.scope)}?${params.toString()}`,
     {
       responseType: 'blob',
+      ...(signal ? { signal } : {}),
     }
   )
+  signal?.throwIfAborted()
 
   const contentType = String(response.headers?.['content-type'] ?? '')
   if (contentType.includes('application/json')) {
     const text = await (response.data as Blob).text()
-    let message = ''
+    signal?.throwIfAborted()
+    let payload: unknown
     try {
-      const parsed = JSON.parse(text) as { message?: string }
-      message = parsed.message ?? ''
+      payload = JSON.parse(text)
     } catch {
-      message = ''
+      payload = null
     }
-    throw new Error(message || 'Failed to export codes')
+    throw createServerError(payload, t('Failed to export codes'))
   }
+  return response.data as Blob
+}
 
-  const blob = response.data as Blob
+/** Save a fetched export only after the caller rechecks its current viewer. */
+export function downloadCodeExport(
+  request: CodeExportRequest,
+  blob: Blob
+): void {
   const url = URL.createObjectURL(blob)
   const link = document.createElement('a')
   link.href = url
@@ -128,15 +136,18 @@ export async function downloadCodeExport(
 export async function listCodeBatches(
   scope: CodeExportScope,
   page = 1,
-  pageSize = 20
+  pageSize = 20,
+  signal?: AbortSignal
 ): Promise<{ items: CodeBatchSummary[]; total: number }> {
+  signal?.throwIfAborted()
   const response = await api.get<{
     success: boolean
     message: string
     data: { items: CodeBatchSummary[]; total: number }
-  }>(`${batchPath(scope)}?p=${page}&page_size=${pageSize}`)
+  }>(`${batchPath(scope)}?p=${page}&page_size=${pageSize}`, { signal })
+  signal?.throwIfAborted()
   if (!response.data.success) {
-    throw new Error(response.data.message || 'Failed to load create batches')
+    throw createServerError(response.data, t('Failed to load create batches'))
   }
   return response.data.data
 }

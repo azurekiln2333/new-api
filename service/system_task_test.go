@@ -12,6 +12,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
 )
 
 // withSystemTaskRegistry swaps the package registry for the given handlers for
@@ -225,6 +226,136 @@ func TestSystemTaskLogRetentionDeletesOnlyAfterLegacyImportAndPreservesUsageTota
 	channelsAfter, err := model.GetChannelUsages([]int{802})
 	require.NoError(t, err)
 	assert.Equal(t, channelsBefore, channelsAfter)
+}
+
+func TestSystemTaskUsageStatisticsVerificationProgressAndHistory(t *testing.T) {
+	truncate(t)
+	previousLogDB, previousType := model.LOG_DB, common.LogDatabaseType()
+	model.LOG_DB = model.DB
+	common.SetLogDatabaseType(common.MainDatabaseType())
+	t.Cleanup(func() { model.LOG_DB = previousLogDB; common.SetLogDatabaseType(previousType) })
+	require.NoError(t, model.MigrateUsageStatistics(model.DB))
+	require.NoError(t, model.MigrateUsageEventBackfill(model.DB))
+	require.NoError(t, model.DB.AutoMigrate(&model.Log{}, &model.QuotaData{}))
+	const namespace = "abababababababababababababababab"
+	transitionTables := []any{&model.UsageEventBackfillTuple{}, &model.UsageEventBackfill{}, &model.UsageStatisticsCoverage{},
+		&model.UsageStatisticsLineage{}, &model.UsageLegacyAcknowledgement{}, &model.UsageLegacyHour{}, &model.UsageStatisticsTransition{}, &model.QuotaData{}}
+	for _, table := range transitionTables {
+		require.NoError(t, model.DB.Session(&gorm.Session{AllowGlobalUpdate: true}).Delete(table).Error)
+	}
+	t.Cleanup(func() {
+		for _, table := range transitionTables {
+			require.NoError(t, model.DB.Session(&gorm.Session{AllowGlobalUpdate: true}).Delete(table).Error)
+		}
+	})
+	log := model.Log{UserId: 803, ChannelId: 803, CreatedAt: 1000, Type: model.LogTypeConsume, ModelName: "verification-model",
+		Quota: 17, PromptTokens: 3, CompletionTokens: 4, Other: `{"cache_tokens":0,"cache_write_tokens":0,"usage_semantic":"openai"}`}
+	require.NoError(t, model.DB.Create(&log).Error)
+	plan := model.UsageEventBackfillPlan{SourceNamespace: namespace, SourceKind: model.UsageEventSourceLegacyRelational,
+		CollectionEpoch: strings.Repeat("b", 32), StartAt: 1000, EndAt: 1000, HighWatermark: int64(log.Id), FenceDigest: strings.Repeat("c", 64)}
+	page, err := model.InspectUsageEventBackfillBatch(t.Context(), model.DB, plan, model.UsageEventBackfillCursor{}, 100)
+	require.NoError(t, err)
+	require.True(t, page.Exhausted)
+	plan.ExpectedRows, plan.ManifestDigest = page.Next.Rows, page.Next.Digest
+	progress, err := model.RunUsageEventBackfillBatch(t.Context(), model.DB, plan, 100)
+	require.NoError(t, err)
+	require.True(t, progress.RetainedVerified)
+	baseline, err := model.InspectUsageLegacyQuotaData(t.Context())
+	require.NoError(t, err)
+	require.NoError(t, model.ActivateUsageStatisticsLineage(t.Context(), model.UsageReadLineage{
+		IncludeLegacyQuotaData: true, LegacyQuotaDataMaxID: baseline.MaxID, LegacyBaselineDigest: baseline.Digest,
+		FenceDigest: plan.FenceDigest, LegacySourceNamespace: plan.SourceNamespace, LegacyCollectionEpoch: plan.CollectionEpoch,
+		LiveSourceNamespace: model.UsageLiveSourceNamespace(), LiveCollectionEpoch: model.UsageLiveCollectionEpoch(),
+		DashboardEligibility: model.UsageEventProjectHours,
+	}, baseline))
+	before, err := model.SumUsedQuota(model.LogFilter{UserId: 803})
+	require.NoError(t, err)
+	task, err := StartUsageStatisticsVerificationTask(nil)
+	require.NoError(t, err)
+	require.NotNil(t, task)
+	assert.Equal(t, model.SystemTaskStatusPending, task.Status)
+	target := int64(1001)
+	existing, err := StartUsageStatisticsVerificationTask(&target)
+	require.NoError(t, err)
+	assert.Equal(t, task.TaskID, existing.TaskID, "an active task is returned without changing its selected set")
+	var payload UsageStatisticsVerifyPayload
+	require.NoError(t, existing.DecodePayload(&payload))
+	assert.Nil(t, payload.TargetTimestamp)
+	claimedTask, claimed, err := model.ClaimSystemTask(task.ID, task.Type, "verify-runner", systemTaskLockUntil())
+	require.NoError(t, err)
+	require.True(t, claimed)
+	var states []model.UsageStatisticsVerificationState
+	const callback = "usage-statistics-verification:progress"
+	require.NoError(t, model.DB.Callback().Update().Before("gorm:update").Register(callback, func(tx *gorm.DB) {
+		if tx.Statement.Table != "system_tasks" {
+			return
+		}
+		values, ok := tx.Statement.Dest.(map[string]any)
+		if !ok {
+			return
+		}
+		stateJSON, ok := values["state"].(string)
+		if !ok {
+			return
+		}
+		var state model.UsageStatisticsVerificationState
+		if common.UnmarshalJsonStr(stateJSON, &state) == nil {
+			states = append(states, state)
+		}
+	}))
+	usageStatisticsVerifyHandler{}.Run(t.Context(), claimedTask, "verify-runner")
+	require.NoError(t, model.DB.Callback().Update().Remove(callback))
+	stored, err := model.GetSystemTaskByTaskID(task.TaskID)
+	require.NoError(t, err)
+	require.NotNil(t, stored)
+	assert.Equal(t, model.SystemTaskStatusSucceeded, stored.Status)
+	assert.Empty(t, stored.Error)
+	assert.Nil(t, stored.ActiveKey)
+	var result model.UsageStatisticsVerificationResult
+	require.NoError(t, common.UnmarshalJsonStr(stored.Result, &result))
+	assert.True(t, result.SnapshotVerified)
+	assert.True(t, result.ScanComplete)
+	assert.EqualValues(t, 1, result.Verified)
+	assert.EqualValues(t, 1, result.Checked)
+	assert.Equal(t, model.UsageStatisticsVerificationVerified, result.ReasonCode)
+	require.Len(t, states, 3)
+	assert.EqualValues(t, 1, states[0].Total)
+	assert.Zero(t, states[0].Checked)
+	assert.EqualValues(t, 1, states[1].Checked)
+	assert.Equal(t, 100, states[2].Progress)
+	history, total, err := model.ListSystemTasks(model.SystemTaskFilter{Scope: "history", Type: task.Type}, 0, 20)
+	require.NoError(t, err)
+	assert.EqualValues(t, 1, total)
+	require.Len(t, history, 1)
+	assert.Equal(t, task.TaskID, history[0].TaskID)
+	after, err := model.SumUsedQuota(model.LogFilter{UserId: 803})
+	require.NoError(t, err)
+	assert.Equal(t, before, after)
+	var retained int64
+	require.NoError(t, model.DB.Model(&model.Log{}).Where("id = ?", log.Id).Count(&retained).Error)
+	assert.EqualValues(t, 1, retained, "a completed verification never deletes its source")
+
+	cancelTask, err := StartUsageStatisticsVerificationTask(&target)
+	require.NoError(t, err)
+	assert.NotEqual(t, task.TaskID, cancelTask.TaskID)
+	cancelTask, claimed, err = model.ClaimSystemTask(cancelTask.ID, cancelTask.Type, "cancel-runner", systemTaskLockUntil())
+	require.NoError(t, err)
+	require.True(t, claimed)
+	cancelledCtx, cancel := context.WithCancel(t.Context())
+	cancel()
+	usageStatisticsVerifyHandler{}.Run(cancelledCtx, cancelTask, "cancel-runner")
+	stored, err = model.GetSystemTaskByTaskID(cancelTask.TaskID)
+	require.NoError(t, err)
+	assert.Equal(t, model.SystemTaskStatusFailed, stored.Status)
+	require.NoError(t, common.UnmarshalJsonStr(stored.Result, &result))
+	assert.False(t, result.SnapshotVerified)
+	assert.Equal(t, model.UsageStatisticsVerificationCancelled, result.ReasonCode)
+	assert.Equal(t, string(model.UsageStatisticsVerificationCancelled), stored.Error)
+
+	for _, invalid := range []int64{0, -1} {
+		_, err := StartUsageStatisticsVerificationTask(&invalid)
+		assert.ErrorIs(t, err, model.ErrUsageEventInvalid)
+	}
 }
 
 func TestSystemTaskSchedulerSkipsDisabled(t *testing.T) {

@@ -316,13 +316,14 @@ func Report(c *gin.Context, format types.RelayFormat, info *relaycommon.RelayInf
 	}
 	job.record.Cost.USD = float64(job.record.Cost.Quota) / common.QuotaPerUnit
 	if apiErr != nil {
-		job.record.Error = newReportError(format, apiErr, common.UpstreamAddresses(c))
+		job.record.Error = newReportError(format, service.PrepareSafeClientError(c, apiErr), common.UpstreamAddresses(c))
 	}
 	reports.push(job)
 }
 
 // newReportError is the error a client received, as the record shows it.
 func newReportError(format types.RelayFormat, apiErr *types.NewAPIError, upstreamURLs []string) *reportError {
+	// Callers supply the same outbound projection used for the wire response.
 	reported := &reportError{Status: apiErr.StatusCode, Code: apiErr.GetErrorCode()}
 	if format == types.RelayFormatClaude {
 		claudeErr := apiErr.ToClaudeError(upstreamURLs...)

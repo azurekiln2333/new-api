@@ -368,12 +368,20 @@ describe('ApiInfoPanel', () => {
       const metric = await within(card).findByRole('group', { name: label })
       expect(within(metric).getByText('Unknown')).toHaveClass('text-[11px]')
     }
+    expect(within(card).getByText('Monitoring unknown')).toBeVisible()
+    expect(within(card).getAllByText('Unknown')).toHaveLength(4)
+    expect(within(card).queryByText('Online')).not.toBeInTheDocument()
+    expect(within(card).queryByText('Offline')).not.toBeInTheDocument()
     expect(within(card).queryByText('0%')).not.toBeInTheDocument()
 
     await user.click(within(card).getByRole('button', { name: 'CN2 GIA' }))
     const detail = within(
       await screen.findByRole('dialog', { name: 'CN2 GIA' })
     )
+    expect(detail.getByText('Monitoring unknown')).toBeVisible()
+    expect(detail.getAllByText('Unknown')).toHaveLength(4)
+    expect(detail.queryByText('Online')).not.toBeInTheDocument()
+    expect(detail.queryByText('Offline')).not.toBeInTheDocument()
     for (const label of ['CPU', 'Memory', 'Storage']) {
       const metric = detail.getByText(label).closest('div')
       expect(metric).toHaveTextContent('Unknown')
@@ -608,41 +616,88 @@ describe('ApiInfoPanel', () => {
     })
   })
 
-  it('reports an operator-disabled instance instead of pretending it is unknown', async () => {
-    mockStatusAndInstances({
-      instances: [
-        {
-          key: 'api-1',
-          name: 'CN2 GIA',
-          status: 'disabled',
-          domains: ['https://api.example.com'],
-          entry_ids: [1],
-          resources: {
-            cpu_percent: null,
-            memory_percent: null,
-            storage_percent: 40,
-          },
-          observed_at: 1000,
-          stale: false,
-          disabled: true,
-        },
-      ],
-      generated_at: 1010,
+  it.each([
+    {
+      status: 'disabled',
       monitoring: 'disabled',
-    })
+      monitoringLabel: 'Monitoring disabled',
+      storage: 40,
+    },
+    {
+      status: 'unknown',
+      monitoring: 'unknown',
+      monitoringLabel: 'Monitoring unknown',
+      storage: null,
+    },
+  ])(
+    'shows a fresh heartbeat as online independently of $status monitoring in the card and detail',
+    async ({ status, monitoring, monitoringLabel, storage }) => {
+      const user = userEvent.setup()
+      mockStatusAndInstances({
+        instances: [
+          {
+            key: 'api-1',
+            name: 'CN2 GIA',
+            status,
+            domains: ['https://api.example.com'],
+            entry_ids: [1],
+            resources: {
+              cpu_percent: null,
+              memory_percent: null,
+              storage_percent: storage,
+            },
+            observed_at: 1000,
+            stale: false,
+            disabled: status === 'disabled',
+          },
+        ],
+        generated_at: 1010,
+        monitoring,
+      })
 
-    renderPanel()
+      renderPanel()
 
-    const card = await screen.findByRole('article', { name: 'CN2 GIA' })
-    expect(await within(card).findByText('Disabled')).toBeVisible()
-    expect(within(card).queryByText('Offline')).not.toBeInTheDocument()
-    expect(within(card).getByRole('group', { name: 'CPU' })).toHaveTextContent(
-      'Unknown'
-    )
-    expect(within(card).getByText('40%')).toBeVisible()
-  })
+      const card = await screen.findByRole('article', { name: 'CN2 GIA' })
+      expect(await within(card).findByText('Online')).toBeVisible()
+      expect(within(card).getByText(monitoringLabel)).toBeVisible()
+      expect(within(card).queryByText('Offline')).not.toBeInTheDocument()
+      for (const label of ['CPU', 'Memory']) {
+        expect(within(card).getByRole('group', { name: label })).toHaveTextContent(
+          'Unknown'
+        )
+      }
+      expect(within(card).queryByText('0%')).not.toBeInTheDocument()
+      if (storage !== null) {
+        expect(within(card).getByText('40%')).toBeVisible()
+      } else {
+        expect(
+          within(card).getByRole('group', { name: 'Storage' })
+        ).toHaveTextContent('Unknown')
+      }
+
+      await user.click(within(card).getByRole('button', { name: 'CN2 GIA' }))
+      const detail = within(
+        await screen.findByRole('dialog', { name: 'CN2 GIA' })
+      )
+      expect(detail.getByText('Online')).toBeVisible()
+      expect(detail.getByText(monitoringLabel)).toBeVisible()
+      expect(detail.queryByText('Offline')).not.toBeInTheDocument()
+      expect(detail.queryByText('0%')).not.toBeInTheDocument()
+      for (const label of ['CPU', 'Memory']) {
+        expect(detail.getByText(label).closest('div')).toHaveTextContent('Unknown')
+      }
+      if (storage !== null) {
+        expect(detail.getByText('40%')).toBeVisible()
+      } else {
+        expect(detail.getByText('Storage').closest('div')).toHaveTextContent(
+          'Unknown'
+        )
+      }
+    }
+  )
 
   it('shows a stale heartbeat as offline without replacing its last sample with zero', async () => {
+    const user = userEvent.setup()
     mockStatusAndInstances({
       instances: [
         {
@@ -679,16 +734,26 @@ describe('ApiInfoPanel', () => {
       expect(within(card).queryByText('0%')).not.toBeInTheDocument()
       expect(within(card).queryByText('Disabled')).not.toBeInTheDocument()
     }
+    await user.click(screen.getByRole('button', { name: 'CN2 GIA' }))
+    const detail = within(
+      await screen.findByRole('dialog', { name: 'CN2 GIA' })
+    )
+    expect(detail.getByText('Offline')).toBeVisible()
+    expect(detail.queryByText('Online')).not.toBeInTheDocument()
+    expect(detail.getByText('12%')).toBeVisible()
+    expect(detail.getByText('56%')).toBeVisible()
+    expect(detail.getByText('Memory').closest('div')).toHaveTextContent('Unknown')
+    expect(detail.queryByText('0%')).not.toBeInTheDocument()
   })
 
   it('keeps the open node detail on the newest sample after a refetch', async () => {
     const user = userEvent.setup()
-    const instance = (cpu: number) => ({
+    const instance = (cpu: number, stale = false) => ({
       instances: [
         {
           key: 'api-1',
           name: 'CN2 GIA',
-          status: 'healthy',
+          status: stale ? 'stale' : 'healthy',
           domains: ['https://api.example.com'],
           entry_ids: [1],
           resources: {
@@ -697,7 +762,7 @@ describe('ApiInfoPanel', () => {
             storage_percent: 56,
           },
           observed_at: 1000,
-          stale: false,
+          stale,
           disabled: false,
         },
       ],
@@ -711,7 +776,10 @@ describe('ApiInfoPanel', () => {
         call += 1
         // The second response represents the next 30s sample.
         return Promise.resolve({
-          data: { success: true, data: instance(call === 1 ? 12 : 77) },
+          data: {
+            success: true,
+            data: instance(call === 1 ? 12 : 77, call > 1),
+          },
         })
       }
       return Promise.resolve({
@@ -728,6 +796,7 @@ describe('ApiInfoPanel', () => {
     const detail = within(screen.getByRole('dialog'))
     await waitFor(() => {
       expect(detail.getByText('12%')).toBeVisible()
+      expect(detail.getByText('Online')).toBeVisible()
     })
 
     // Force the next poll; the open dialog must not keep the old snapshot.
@@ -739,7 +808,12 @@ describe('ApiInfoPanel', () => {
 
     await waitFor(() => {
       expect(detail.getByText('77%')).toBeVisible()
+      expect(detail.getByText('Offline')).toBeVisible()
     })
     expect(detail.queryByText('12%')).not.toBeInTheDocument()
+    expect(detail.queryByText('Online')).not.toBeInTheDocument()
+    expect(
+      within(screen.getByRole('article', { name: 'CN2 GIA' })).getByText('Offline')
+    ).toBeVisible()
   })
 })

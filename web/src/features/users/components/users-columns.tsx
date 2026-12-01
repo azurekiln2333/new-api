@@ -212,6 +212,25 @@ export function useUsersColumns(): ColumnDef<User>[] {
         meta: { mobileOrder: 41 },
       },
       {
+        accessorKey: 'subscription_balance_used_quota',
+        header: `${t('Subscription Balance Used')} (${quotaUnit})`,
+        cell: ({ row }) => {
+          const quota = row.original.subscription_balance_used_quota
+          if (quota == null) {
+            return <span className='text-muted-foreground text-sm'>—</span>
+          }
+          return (
+            <span className='text-sm tabular-nums'>
+              {formatQuotaWithCurrency(quota, { showSymbol: false, locale })}
+            </span>
+          )
+        },
+        enableSorting: false,
+        size: 220,
+        minSize: 180,
+        meta: { mobileOrder: 42 },
+      },
+      {
         accessorKey: 'group',
         header: t('User Group'),
         cell: ({ row }) => {

@@ -19,6 +19,7 @@ For commercial licensing, please contact support@quantumnous.com
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import {
   act,
+  cleanup,
   fireEvent,
   render,
   screen,
@@ -26,12 +27,20 @@ import {
   within,
 } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { useState, type ComponentProps } from 'react'
-import { beforeEach, expect, test, vi } from 'vitest'
+import { Profiler, useState, type ComponentProps } from 'react'
+import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 
 import { api } from '@/lib/api'
+import { formatTimestampToDate } from '@/lib/format'
+import { ROLE } from '@/lib/roles'
+import { useAuthStore } from '@/stores/auth-store'
 
 import { SettingsPageProvider } from '../../components/settings-page-context'
+import type {
+  UsageStatisticsVerificationResult,
+  UsageStatisticsVerificationTask,
+} from '../../types'
+import { HistoryLogCleanup } from '../history-log-cleanup'
 import { LogSettingsSection } from '../log-settings-section'
 
 type LogSettingsDefaults = ComponentProps<
@@ -62,10 +71,71 @@ function Fixture(props: { defaultValues?: Partial<LogSettingsDefaults> }) {
   )
 }
 
+const clients: QueryClient[] = []
+const rootUser = { id: 1, username: 'root', role: ROLE.SUPER_ADMIN }
+const verificationResult: UsageStatisticsVerificationResult = {
+  source_kind: 'relational',
+  observed_at: 1806451200,
+  target_timestamp: null,
+  min_timestamp: 1806278400,
+  max_timestamp: 1806364800,
+  total: 40,
+  checked: 40,
+  verified: 40,
+  blocked: 0,
+  progress: 100,
+  scan_complete: true,
+  snapshot_verified: true,
+  source_changed: false,
+  cleanup_supported: true,
+  activation_installed: true,
+  reason_code: 'verified',
+  full_history_coverage: 'unknown',
+}
+const verificationTask: UsageStatisticsVerificationTask = {
+  id: 11,
+  task_id: 'verify_11',
+  type: 'usage_statistics_verify',
+  status: 'succeeded',
+  payload: {},
+  state: verificationResult,
+  result: verificationResult,
+  created_at: 1806451200,
+  updated_at: 1806451201,
+}
+const runningVerificationTask: UsageStatisticsVerificationTask = {
+  ...verificationTask,
+  status: 'running',
+  result: undefined,
+  state: {
+    ...verificationResult,
+    checked: 10,
+    verified: 8,
+    blocked: 2,
+    progress: 25,
+  },
+}
+
+function renderHistory(onRender?: () => void) {
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+  })
+  clients.push(client)
+  const view = render(
+    <QueryClientProvider client={client}>
+      <Profiler id='history-log-cleanup' onRender={() => onRender?.()}>
+        <HistoryLogCleanup />
+      </Profiler>
+    </QueryClientProvider>
+  )
+  return { ...view, client }
+}
+
 async function renderSettings(defaultValues?: Partial<LogSettingsDefaults>) {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
   })
+  clients.push(client)
   render(
     <QueryClientProvider client={client}>
       <Fixture defaultValues={defaultValues} />
@@ -76,7 +146,19 @@ async function renderSettings(defaultValues?: Partial<LogSettingsDefaults>) {
   })
 }
 
+afterEach(() => {
+  cleanup()
+  for (const client of clients) client.clear()
+  clients.length = 0
+  useAuthStore.getState().auth.reset()
+  vi.useRealTimers()
+})
+
 beforeEach(() => {
+  useAuthStore.getState().auth.reset()
+  useAuthStore.getState().auth.setUser(rootUser)
+  vi.spyOn(api, 'delete').mockResolvedValue({ data: { success: true } })
+  vi.spyOn(api, 'post').mockResolvedValue({ data: { success: true } })
   vi.spyOn(api, 'get').mockImplementation(async (url) => ({
     data: {
       success: true,
@@ -134,7 +216,7 @@ test('the page shows the log modules in order, each with its own controls', asyn
 
 test('confirming a history cleanup starts the task and shows its progress in that module', async () => {
   const user = userEvent.setup()
-  vi.spyOn(api, 'post').mockResolvedValue({
+  vi.mocked(api.post).mockResolvedValue({
     data: {
       success: true,
       data: {
@@ -158,7 +240,10 @@ test('confirming a history cleanup starts the task and shows its progress in tha
     expect(api.post).toHaveBeenCalledWith(
       '/api/system-task/log-cleanup',
       null,
-      { params: { target_timestamp: expect.any(Number) } }
+      {
+        params: { target_timestamp: expect.any(Number) },
+        signal: expect.any(AbortSignal),
+      }
     )
   )
   expect(
@@ -168,6 +253,604 @@ test('confirming a history cleanup starts the task and shows its progress in tha
     within(cleanup).getByRole('button', { name: 'Cleaning...' })
   ).toBeDisabled()
 })
+
+test('retained verification is explicit and never starts cleanup automatically', async () => {
+  const user = userEvent.setup()
+  vi.mocked(api.post).mockResolvedValue({
+    data: { success: true, data: runningVerificationTask },
+  })
+  vi.mocked(api.get).mockImplementation(async (url) => ({
+    data: {
+      success: true,
+      data: url === '/api/system-task/verify_11' ? verificationTask : null,
+    },
+  }))
+  renderHistory()
+  const check = screen.getByRole('button', { name: 'Check retained logs' })
+  await waitFor(() => expect(check).toBeEnabled())
+  expect(screen.getByRole('status')).toHaveTextContent('Not checked')
+  expect(api.post).not.toHaveBeenCalled()
+
+  await user.click(check)
+  expect(api.post).toHaveBeenCalledWith(
+    '/api/system/tasks/usage-statistics-verify',
+    null,
+    { params: undefined, signal: expect.any(AbortSignal) }
+  )
+  expect(await screen.findByText('Captured log set verified')).toBeVisible()
+  const verification = screen.getByRole('region', {
+    name: 'Retained log verification',
+  })
+  expect(
+    within(verification).getByText(
+      formatTimestampToDate(verificationResult.observed_at)
+    )
+  ).toBeVisible()
+  expect(
+    within(verification).getByText(
+      `${formatTimestampToDate(1806278400)} to ${formatTimestampToDate(1806364800)}`
+    )
+  ).toBeVisible()
+  expect(within(verification).getByText('All retained numeric logs')).toBeVisible()
+  expect(
+    within(verification).getByText('Verified logs').nextElementSibling
+  ).toHaveTextContent('40')
+  expect(
+    within(verification).getByText('Blocked logs').nextElementSibling
+  ).toHaveTextContent('0')
+  expect(
+    within(verification).getByText(
+      'Results describe the captured log set at the snapshot time, not a distributed freeze or proof of complete history. Changes that preserve counts and time ranges may not be detected. Logs may change after the check. Server-guarded cleanup remains the authority; this result does not authorize direct database deletion.'
+    )
+  ).toBeVisible()
+  expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument()
+  expect(api.post).toHaveBeenCalledTimes(1)
+  expect(api.delete).not.toHaveBeenCalled()
+})
+
+test('a real task observer resumes the exact pending task, defers success and stops polling when finished', async () => {
+  let finishPoll: (value: {
+    data: { success: boolean; data: UsageStatisticsVerificationTask }
+  }) => void = () => undefined
+  const pendingPoll = new Promise<{
+    data: { success: boolean; data: UsageStatisticsVerificationTask }
+  }>((resolve) => {
+    finishPoll = resolve
+  })
+  let detailReads = 0
+  vi.mocked(api.get).mockImplementation(async (url, config) => {
+    if (
+      url === '/api/system-task/current' &&
+      config?.params?.type === 'usage_statistics_verify'
+    ) {
+      return { data: { success: true, data: runningVerificationTask } }
+    }
+    if (url === '/api/system-task/verify_11') {
+      detailReads += 1
+      if (detailReads === 1) return pendingPoll
+      return { data: { success: true, data: verificationTask } }
+    }
+    return { data: { success: true, data: null } }
+  })
+  vi.useFakeTimers()
+  renderHistory()
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(1)
+  })
+  expect(screen.getByText('Verification in progress')).toBeVisible()
+  expect(detailReads).toBe(1)
+  expect(
+    screen.getByRole('button', { name: 'Check retained logs' })
+  ).toBeDisabled()
+  expect(screen.queryByText('Captured log set verified')).not.toBeInTheDocument()
+  expect(api.post).not.toHaveBeenCalled()
+  await act(async () => {
+    finishPoll({ data: { success: true, data: runningVerificationTask } })
+    await pendingPoll
+    await vi.advanceTimersByTimeAsync(1)
+  })
+  expect(
+    screen.getByRole('progressbar', {
+      name: 'Retained log verification progress',
+    })
+  ).toHaveAttribute('aria-valuenow', '25')
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(1000)
+    await vi.advanceTimersByTimeAsync(1)
+  })
+  expect(screen.getByText('Captured log set verified')).toBeVisible()
+  expect(api.get).toHaveBeenCalledWith('/api/system-task/verify_11', {
+    signal: expect.any(AbortSignal),
+  })
+  expect(detailReads).toBe(2)
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(5000)
+  })
+  expect(detailReads).toBe(2)
+  expect(api.post).not.toHaveBeenCalled()
+  expect(api.delete).not.toHaveBeenCalled()
+})
+
+test.each([
+  {
+    label: 'failed task with a stale successful result',
+    task: { ...verificationTask, status: 'failed' as const },
+  },
+  {
+    label: 'unfinished task with a stale successful result',
+    task: { ...verificationTask, status: 'running' as const },
+  },
+  {
+    label: 'changed source',
+    task: {
+      ...verificationTask,
+      result: {
+        ...verificationResult,
+        source_changed: true,
+        reason_code: 'source_changed',
+      },
+    },
+  },
+  {
+    label: 'incomplete scan',
+    task: {
+      ...verificationTask,
+      result: { ...verificationResult, scan_complete: false },
+    },
+  },
+  {
+    label: 'missing activation',
+    task: {
+      ...verificationTask,
+      result: {
+        ...verificationResult,
+        activation_installed: false,
+        reason_code: 'lineage_not_installed',
+      },
+    },
+  },
+  {
+    label: 'blocked rows',
+    task: {
+      ...verificationTask,
+      result: {
+        ...verificationResult,
+        verified: 39,
+        blocked: 1,
+        reason_code: 'row_proof_blocked',
+      },
+    },
+  },
+  {
+    label: 'unsupported ClickHouse cleanup',
+    task: {
+      ...verificationTask,
+      result: {
+        ...verificationResult,
+        source_kind: 'clickhouse' as const,
+        cleanup_supported: false,
+        reason_code: 'clickhouse_cleanup_unsupported',
+      },
+    },
+  },
+  {
+    label: 'evidence read failure',
+    task: {
+      ...verificationTask,
+      status: 'failed' as const,
+      result: { ...verificationResult, snapshot_verified: false, reason_code: 'query_failed' },
+    },
+    reason: 'The check could not read the required evidence. Run a new check.',
+  },
+  {
+    label: 'cancelled scan',
+    task: {
+      ...verificationTask,
+      status: 'failed' as const,
+      result: { ...verificationResult, snapshot_verified: false, reason_code: 'cancelled' },
+    },
+    reason: 'Verification was cancelled before it could be confirmed.',
+  },
+  {
+    label: 'invalid cutoff',
+    task: {
+      ...verificationTask,
+      status: 'failed' as const,
+      result: { ...verificationResult, snapshot_verified: false, reason_code: 'invalid_target_timestamp' },
+    },
+    reason: 'The verification cutoff is invalid. Start a new check.',
+  },
+  {
+    label: 'unsaved progress',
+    task: {
+      ...verificationTask,
+      status: 'failed' as const,
+      result: { ...verificationResult, snapshot_verified: false, reason_code: 'state_update_failed' },
+    },
+    reason: 'Verification progress could not be saved. Run a new check.',
+  },
+  {
+    label: 'unknown future reason',
+    task: {
+      ...verificationTask,
+      result: { ...verificationResult, reason_code: 'future_private_value' },
+    },
+    reason: 'Verification was not completed or could not be confirmed. Run a new check.',
+  },
+])(
+  '$label is never shown as verified and never starts cleanup',
+  async ({ task, reason }) => {
+    vi.mocked(api.get).mockImplementation(async (url, config) => ({
+      data: {
+        success: true,
+        data:
+          (url === '/api/system-task/current' &&
+            config?.params?.type === 'usage_statistics_verify') ||
+          url === '/api/system-task/verify_11'
+            ? task
+            : null,
+      },
+    }))
+    renderHistory()
+    await waitFor(() =>
+      expect(api.get).toHaveBeenCalledWith('/api/system-task/verify_11', {
+        signal: expect.any(AbortSignal),
+      })
+    )
+    await waitFor(() =>
+      expect(screen.queryByText('Loading...')).not.toBeInTheDocument()
+    )
+    expect(screen.queryByText('Captured log set verified')).not.toBeInTheDocument()
+    expect(screen.queryByText('future_private_value')).not.toBeInTheDocument()
+    if (reason) expect(await screen.findByText(reason)).toBeVisible()
+    expect(api.post).not.toHaveBeenCalled()
+    expect(api.delete).not.toHaveBeenCalled()
+  }
+)
+
+test('a failed task read hides cached success and Retry only rereads the exact task', async () => {
+  const user = userEvent.setup()
+  let fail = false
+  vi.mocked(api.get).mockImplementation(async (url, config) => {
+    if (
+      url === '/api/system-task/current' &&
+      config?.params?.type === 'usage_statistics_verify'
+    ) {
+      return { data: { success: true, data: verificationTask } }
+    }
+    if (url === '/api/system-task/verify_11') {
+      if (fail) {
+        return {
+          data: { success: false, message: 'Verification read unavailable' },
+        }
+      }
+      return { data: { success: true, data: verificationTask } }
+    }
+    return { data: { success: true, data: null } }
+  })
+  const { client } = renderHistory()
+  expect(await screen.findByText('Captured log set verified')).toBeVisible()
+  fail = true
+  await act(async () => {
+    await client.invalidateQueries({
+      queryKey: [
+        'usage-statistics-verification',
+        rootUser.id,
+        undefined,
+        rootUser.role,
+        'verify_11',
+      ],
+      exact: true,
+    })
+  })
+  expect(await screen.findByText('Failed to load verification task')).toBeVisible()
+  expect(screen.queryByText('Captured log set verified')).not.toBeInTheDocument()
+  fail = false
+  await user.click(screen.getByRole('button', { name: 'Retry' }))
+  expect(await screen.findByText('Captured log set verified')).toBeVisible()
+  expect(api.post).not.toHaveBeenCalled()
+  expect(api.delete).not.toHaveBeenCalled()
+})
+
+test('a completed verification keeps its exact task after current discovery returns no active task', async () => {
+  let current: UsageStatisticsVerificationTask | null = runningVerificationTask
+  let completed = verificationTask
+  vi.mocked(api.get).mockImplementation(async (url, config) => {
+    if (
+      url === '/api/system-task/current' &&
+      config?.params?.type === 'usage_statistics_verify'
+    ) {
+      return { data: { success: true, data: current } }
+    }
+    return {
+      data: {
+        success: true,
+        data: url === '/api/system-task/verify_11' ? completed : null,
+      },
+    }
+  })
+  const { client } = renderHistory()
+  expect(await screen.findByText('Captured log set verified')).toBeVisible()
+
+  current = null
+  await act(async () => {
+    await client.invalidateQueries({
+      queryKey: [
+        'usage-statistics-verification',
+        rootUser.id,
+        undefined,
+        rootUser.role,
+        'current',
+      ],
+      exact: true,
+    })
+  })
+  expect(await screen.findByText('Captured log set verified')).toBeVisible()
+
+  completed = {
+    ...verificationTask,
+    result: {
+      ...verificationResult,
+      snapshot_verified: false,
+      source_changed: true,
+      reason_code: 'source_changed',
+    },
+  }
+  await act(async () => {
+    await client.invalidateQueries({
+      queryKey: [
+        'usage-statistics-verification',
+        rootUser.id,
+        undefined,
+        rootUser.role,
+        'verify_11',
+      ],
+      exact: true,
+    })
+  })
+  expect(
+    await screen.findByText(
+      'The retained log set changed during the check. Run a new check.'
+    )
+  ).toBeVisible()
+  expect(screen.queryByText('Captured log set verified')).not.toBeInTheDocument()
+  expect(api.post).not.toHaveBeenCalled()
+  expect(api.delete).not.toHaveBeenCalled()
+})
+
+test('a cached successful result is withheld while the mounted task read is deferred', async () => {
+  let reads = 0
+  let finishRead: (value: {
+    data: { success: boolean; data: UsageStatisticsVerificationTask }
+  }) => void = () => undefined
+  const pendingRead = new Promise<{
+    data: { success: boolean; data: UsageStatisticsVerificationTask }
+  }>((resolve) => {
+    finishRead = resolve
+  })
+  vi.mocked(api.get).mockImplementation(async (url, config) => {
+    if (
+      url === '/api/system-task/current' &&
+      config?.params?.type === 'usage_statistics_verify'
+    ) {
+      return { data: { success: true, data: verificationTask } }
+    }
+    if (url === '/api/system-task/verify_11') {
+      reads += 1
+      if (reads > 1) return pendingRead
+      return { data: { success: true, data: verificationTask } }
+    }
+    return { data: { success: true, data: null } }
+  })
+  const { client } = renderHistory()
+  expect(await screen.findByText('Captured log set verified')).toBeVisible()
+  await act(async () => {
+    void client.invalidateQueries({
+      queryKey: [
+        'usage-statistics-verification',
+        rootUser.id,
+        undefined,
+        rootUser.role,
+        'verify_11',
+      ],
+      exact: true,
+    })
+  })
+  await waitFor(() => expect(reads).toBe(2))
+  await waitFor(() =>
+    expect(screen.queryByText('Captured log set verified')).not.toBeInTheDocument()
+  )
+  expect(screen.getByText('Loading...')).toBeVisible()
+  await act(async () => {
+    finishRead({
+      data: {
+        success: true,
+        data: {
+          ...verificationTask,
+          result: {
+            ...verificationResult,
+            source_changed: true,
+            snapshot_verified: false,
+            reason_code: 'source_changed',
+          },
+        },
+      },
+    })
+    await pendingRead
+  })
+  expect(
+    await screen.findByText(
+      'The retained log set changed during the check. Run a new check.'
+    )
+  ).toBeVisible()
+  expect(screen.queryByText('Captured log set verified')).not.toBeInTheDocument()
+  expect(api.post).not.toHaveBeenCalled()
+  expect(api.delete).not.toHaveBeenCalled()
+})
+
+test('an uncertain start can retry task discovery without repeating the start or deleting logs', async () => {
+  const user = userEvent.setup()
+  let discovered = false
+  vi.mocked(api.post).mockRejectedValue(new Error('connection lost'))
+  vi.mocked(api.get).mockImplementation(async (url, config) => ({
+    data: {
+      success: true,
+      data:
+        discovered &&
+        ((url === '/api/system-task/current' &&
+          config?.params?.type === 'usage_statistics_verify') ||
+          url === '/api/system-task/verify_11')
+          ? verificationTask
+          : null,
+    },
+  }))
+  renderHistory()
+  const check = screen.getByRole('button', { name: 'Check retained logs' })
+  await waitFor(() => expect(check).toBeEnabled())
+  await user.click(check)
+  expect(await screen.findByText('Failed to start verification')).toBeVisible()
+  expect(check).toBeDisabled()
+  discovered = true
+  await user.click(screen.getByRole('button', { name: 'Retry' }))
+  expect(await screen.findByText('Captured log set verified')).toBeVisible()
+  expect(api.post).toHaveBeenCalledTimes(1)
+  expect(api.delete).not.toHaveBeenCalled()
+  expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument()
+})
+
+test('an uncertain start stays unconfirmed when discovery finds no active task', async () => {
+  const user = userEvent.setup()
+  vi.mocked(api.post).mockRejectedValue(new Error('connection lost'))
+  renderHistory()
+  const check = screen.getByRole('button', { name: 'Check retained logs' })
+  await waitFor(() => expect(check).toBeEnabled())
+  await user.click(check)
+  expect(await screen.findByText('Failed to start verification')).toBeVisible()
+
+  await user.click(screen.getByRole('button', { name: 'Retry' }))
+  await waitFor(() =>
+    expect(
+      vi.mocked(api.get).mock.calls.filter(
+        ([url, config]) =>
+          url === '/api/system-task/current' &&
+          config?.params?.type === 'usage_statistics_verify'
+      )
+    ).toHaveLength(2)
+  )
+  expect(screen.getByText('Failed to start verification')).toBeVisible()
+  expect(screen.getByRole('status')).toHaveTextContent(
+    'Retained log verification not confirmed'
+  )
+  expect(check).toBeDisabled()
+  expect(screen.queryByText('Captured log set verified')).not.toBeInTheDocument()
+  expect(api.post).toHaveBeenCalledTimes(1)
+  expect(api.delete).not.toHaveBeenCalled()
+})
+
+test.each([
+  { label: 'empty retained store', total: 0, cutoff: null },
+  { label: 'exclusive cleanup cutoff', total: 40, cutoff: 1806451200 },
+])(
+  '$label is displayed without fabricating history or deleting logs',
+  async ({ total, cutoff }) => {
+    const result: UsageStatisticsVerificationResult = {
+      ...verificationResult,
+      total,
+      checked: total,
+      verified: total,
+      target_timestamp: cutoff,
+      min_timestamp: total === 0 ? null : verificationResult.min_timestamp,
+      max_timestamp: total === 0 ? null : verificationResult.max_timestamp,
+    }
+    vi.mocked(api.get).mockImplementation(async (url, config) => ({
+      data: {
+        success: true,
+        data:
+          (url === '/api/system-task/current' &&
+            config?.params?.type === 'usage_statistics_verify') ||
+          url === '/api/system-task/verify_11'
+            ? { ...verificationTask, state: result, result }
+            : null,
+      },
+    }))
+    renderHistory()
+    expect(await screen.findByText('Captured log set verified')).toBeVisible()
+    if (cutoff == null) {
+      expect(screen.getByText('No retained log time range')).toBeVisible()
+      expect(screen.getByText('All retained numeric logs')).toBeVisible()
+    } else {
+      expect(
+        screen.getByText(
+          `Logs before ${formatTimestampToDate(cutoff)} (exclusive)`
+        )
+      ).toBeVisible()
+    }
+    expect(api.post).not.toHaveBeenCalled()
+    expect(api.delete).not.toHaveBeenCalled()
+  }
+)
+
+test.each(['unmount', 'demotion', 'account switch'] as const)(
+  '%s aborts the real task observer and discards a late verified response',
+  async (change) => {
+    let finishPoll: (value: {
+      data: { success: boolean; data: UsageStatisticsVerificationTask }
+    }) => void = () => undefined
+    const pendingPoll = new Promise<{
+      data: { success: boolean; data: UsageStatisticsVerificationTask }
+    }>((resolve) => {
+      finishPoll = resolve
+    })
+    let pollSignal: AbortSignal | undefined
+    vi.mocked(api.get).mockImplementation(async (url, config) => {
+      if (
+        url === '/api/system-task/current' &&
+        config?.params?.type === 'usage_statistics_verify'
+      ) {
+        const data =
+          useAuthStore.getState().auth.user?.id === rootUser.id
+            ? runningVerificationTask
+            : null
+        return { data: { success: true, data } }
+      }
+      if (url === '/api/system-task/verify_11') {
+        pollSignal = config?.signal as AbortSignal
+        return pendingPoll
+      }
+      return { data: { success: true, data: null } }
+    })
+    const commits: string[] = []
+    const view = renderHistory(() =>
+      commits.push(document.body.textContent ?? '')
+    )
+    await waitFor(() => expect(pollSignal).toBeInstanceOf(AbortSignal))
+    expect(screen.getByText('Verification in progress')).toBeVisible()
+    commits.length = 0
+    await act(async () => {
+      if (change === 'unmount') view.unmount()
+      else {
+        useAuthStore.getState().auth.setUser({
+          ...rootUser,
+          id: change === 'account switch' ? 2 : rootUser.id,
+          role: change === 'demotion' ? ROLE.ADMIN : ROLE.SUPER_ADMIN,
+        })
+      }
+    })
+    expect(pollSignal?.aborted).toBe(true)
+    expect(screen.queryByText('Verification in progress')).not.toBeInTheDocument()
+    await act(async () => {
+      finishPoll({ data: { success: true, data: verificationTask } })
+      await pendingPoll
+    })
+    expect(screen.queryByText('Captured log set verified')).not.toBeInTheDocument()
+    for (const text of commits) {
+      expect(text).not.toContain('Captured log set verified')
+      expect(text).not.toContain('Verification in progress')
+    }
+    expect(api.post).not.toHaveBeenCalled()
+    expect(api.delete).not.toHaveBeenCalled()
+  }
+)
 
 test('saving sends only the log export settings that changed', async () => {
   const user = userEvent.setup()
