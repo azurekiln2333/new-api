@@ -40,7 +40,7 @@ import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import type { RequestPluginInstance } from '@/features/task-plugins/types'
 import { api } from '@/lib/api'
 import { createAppQueryClient } from '@/lib/query-client'
-import { ROLE } from '@/lib/roles'
+import { ROLE, type RoleValue } from '@/lib/roles'
 import { useAuthStore } from '@/stores/auth-store'
 
 import type { TaskPluginOption } from '../../api'
@@ -2210,7 +2210,7 @@ test.each(['success', 'business error', 'wrong identity'])(
     expect(
       screen.getByRole('button', { name: 'Change provider' })
     ).toBeDisabled()
-    const channelForm = document.getElementById('channel-form')
+    const channelForm = document.querySelector('#channel-form')
     expect(channelForm).not.toBeNull()
     if (!channelForm) throw new Error('channel form missing')
     await act(async () => {
@@ -2357,7 +2357,7 @@ test('background channel detail refresh blocks writes and preserves the draft th
   await waitFor(() => expect(detailReads).toBe(2))
   expect(screen.getByDisplayValue('Unsaved channel draft')).toBeVisible()
   expect(screen.getByRole('button', { name: 'Update Channel' })).toBeDisabled()
-  const channelForm = document.getElementById('channel-form')
+  const channelForm = document.querySelector('#channel-form')
   expect(channelForm).not.toBeNull()
   if (!channelForm) throw new Error('channel form missing')
   await act(async () => {
@@ -3546,12 +3546,16 @@ test.each([
     render(<ConfigurationHarness currentRow={editingChannel} />)
     await screen.findByDisplayValue('Existing channel')
     const modelScope = screen.getByRole('group', { name: 'Models' })
-    await user.type(
-      within(modelScope).getByRole('combobox', {
-        name: 'Select models or add custom ones',
-      }),
-      'draft-model,'
-    )
+    const modelPicker = within(modelScope).getByRole('combobox', {
+      name: 'Select models or add custom ones',
+    })
+    await user.type(modelPicker, 'draft-model,')
+    if (modelPicker.getAttribute('aria-expanded') === 'true') {
+      const modelsPopup = screen.getByRole('listbox')
+      await user.keyboard('{Escape}')
+      await waitFor(() => expect(modelsPopup).not.toBeInTheDocument())
+    }
+    expect(modelPicker).toHaveAttribute('aria-expanded', 'false')
     expect(
       within(modelScope).getByRole('button', { name: 'draft-model' })
     ).toBeVisible()
@@ -3673,7 +3677,7 @@ test.each([
       await screen.findByRole('option', { name: 'prior-site-request' })
     ).toBeVisible()
 
-    let nextRole = initialUser.role
+    let nextRole: RoleValue = initialUser.role
     if (change === 'role') nextRole = ROLE.SUPER_ADMIN
     if (change === 'demotion') nextRole = ROLE.USER
     const nextUser = {

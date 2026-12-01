@@ -179,9 +179,14 @@ test('the key list is the only scroll region and is keyboard focusable', async (
 
 test('statistics, toolbar and pagination stay outside the scrolling key list', async () => {
   const keyList = await findKeyList()
+  const dialog = within(screen.getByRole('dialog'))
 
-  expect(keyList).not.toContainElement(screen.getByText('Manual Disabled'))
-  expect(keyList).not.toContainElement(screen.getByText('Auto Disabled'))
+  expect(keyList).not.toContainElement(
+    dialog.getByText('Manual Disabled', { selector: 'div' })
+  )
+  expect(keyList).not.toContainElement(
+    dialog.getByText('Auto Disabled', { selector: 'div' })
+  )
   expect(keyList).not.toContainElement(
     screen.getByRole('button', { name: 'Refresh' })
   )
