@@ -121,12 +121,14 @@ test.each([
     useAuthStore
       .getState()
       .auth.setUser({ id: 1, username: 'root', role: ROLE.SUPER_ADMIN })
-    const post = vi.spyOn(api, 'post').mockImplementation(async (_url, body) => {
-      if ((body as { action: string }).action === 'get_key_status') {
-        return keyStatusResponse([{ ...editableAllocation, status }])
-      }
-      return { data: { success: true } }
-    })
+    const post = vi
+      .spyOn(api, 'post')
+      .mockImplementation(async (_url, body) => {
+        if ((body as { action: string }).action === 'get_key_status') {
+          return keyStatusResponse([{ ...editableAllocation, status }])
+        }
+        return { data: { success: true } }
+      })
     const user = userEvent.setup()
     render(
       <QueryClientProvider client={new QueryClient()}>
@@ -169,7 +171,9 @@ test('operating permission controls power separately from sensitive menu edits',
     username: 'operator',
     role: ROLE.ADMIN,
     permissions: {
-      admin_permissions: { channel: { operate: false, sensitive_write: false } },
+      admin_permissions: {
+        channel: { operate: false, sensitive_write: false },
+      },
     },
   })
   const post = vi
@@ -205,7 +209,9 @@ test('operating permission controls power separately from sensitive menu edits',
       username: 'operator',
       role: ROLE.ADMIN,
       permissions: {
-        admin_permissions: { channel: { operate: true, sensitive_write: false } },
+        admin_permissions: {
+          channel: { operate: true, sensitive_write: false },
+        },
       },
     })
   })

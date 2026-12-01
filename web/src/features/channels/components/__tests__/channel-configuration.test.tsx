@@ -2203,10 +2203,10 @@ test.each(['success', 'business error', 'wrong identity'])(
     )
     await user.click(screen.getByRole('button', { name: 'Open channel' }))
     await waitFor(() => expect(detailReads).toBe(2))
+    expect(screen.queryByDisplayValue('Cached channel')).not.toBeInTheDocument()
     expect(
-      screen.queryByDisplayValue('Cached channel')
-    ).not.toBeInTheDocument()
-    expect(screen.getByRole('button', { name: 'Update Channel' })).toBeDisabled()
+      screen.getByRole('button', { name: 'Update Channel' })
+    ).toBeDisabled()
     expect(
       screen.getByRole('button', { name: 'Change provider' })
     ).toBeDisabled()
@@ -2311,7 +2311,9 @@ test('reopening cancels the old detail GET and cannot deduplicate onto its unfin
     expect(
       screen.queryByDisplayValue('Obsolete detail')
     ).not.toBeInTheDocument()
-    expect(screen.getByRole('button', { name: 'Update Channel' })).toBeDisabled()
+    expect(
+      screen.getByRole('button', { name: 'Update Channel' })
+    ).toBeDisabled()
     await act(async () => freshReply.resolve())
     expect(await screen.findByDisplayValue('Current detail')).toBeVisible()
     expect(
@@ -3774,9 +3776,7 @@ test('identity replacement and unmount abort pending site catalogs and ignore la
   )
   const editor = within(screen.getByRole('group', { name: 'Model Mapping' }))
   expect(editor.getByText('Loading current models...')).toBeVisible()
-  await user.click(
-    editor.getByRole('combobox', { name: 'Request Model Name' })
-  )
+  await user.click(editor.getByRole('combobox', { name: 'Request Model Name' }))
   expect(
     screen.queryByRole('option', { name: 'obsolete-site-request' })
   ).not.toBeInTheDocument()

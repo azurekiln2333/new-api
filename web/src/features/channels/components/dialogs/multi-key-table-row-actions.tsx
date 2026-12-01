@@ -16,7 +16,13 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { MoreHorizontal, Power, PowerOff, RotateCcw, Wallet } from 'lucide-react'
+import {
+  MoreHorizontal,
+  Power,
+  PowerOff,
+  RotateCcw,
+  Wallet,
+} from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 
 import { DataTableRowActionMenu } from '@/components/data-table'
@@ -108,7 +114,9 @@ export function MultiKeyTableRowActions(props: MultiKeyTableRowActionsProps) {
             <Power className='size-4' aria-hidden />
           )}
         </TooltipTrigger>
-        <TooltipContent>{isEnabled ? t('Disable') : t('Enable')}</TooltipContent>
+        <TooltipContent>
+          {isEnabled ? t('Disable') : t('Enable')}
+        </TooltipContent>
       </Tooltip>
       <DataTableRowActionMenu
         ariaLabel={t('Open menu')}
