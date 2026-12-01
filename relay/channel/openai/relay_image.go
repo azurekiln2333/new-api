@@ -194,8 +194,13 @@ func OpenaiImageStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp 
 
 // writeOpenaiImageStreamChunk rebuilds the SSE frame for an image stream chunk:
 // it emits an "event:" line derived from the JSON "type" field (when present)
-// followed by the verbatim "data:" payload, mirroring helper.ResponseChunkData.
+// followed by the "data:" payload, projecting only provider errors.
 func writeOpenaiImageStreamChunk(c *gin.Context, data []byte) error {
+	clientData, err := service.SanitizeUpstreamErrorEvent(c, data, 0)
+	if err != nil {
+		return err
+	}
+	data = clientData
 	var payload struct {
 		Type string `json:"type"`
 	}

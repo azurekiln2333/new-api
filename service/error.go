@@ -49,6 +49,7 @@ func SanitizeUpstreamErrorEvent(c *gin.Context, payload []byte, status int) ([]b
 	}
 	var eventType string
 	_ = common.Unmarshal(event["type"], &eventType)
+	eventType = strings.ToLower(strings.TrimSpace(eventType))
 	var eventStatus int
 	if common.Unmarshal(event["status"], &eventStatus) == nil && eventStatus >= 400 && eventStatus <= 599 {
 		status = eventStatus
@@ -67,7 +68,7 @@ func SanitizeUpstreamErrorEvent(c *gin.Context, payload []byte, status int) ([]b
 			continue
 		}
 		errorData := owner["error"]
-		markedError := index == 0 && (eventType == "error" || eventType == "response.error" || eventType == "response.failed" && response == nil) ||
+		markedError := index == 0 && (eventType == "error" || eventType == "upstream_error" || eventType == "response.error" || eventType == "response.failed") ||
 			index == 1 && statusDetails == nil && (responseStatus == "failed" || eventType == "response.failed") ||
 			index == 2 && responseStatus == "failed"
 		if len(errorData) == 0 || string(errorData) == "null" {
@@ -80,6 +81,11 @@ func SanitizeUpstreamErrorEvent(c *gin.Context, payload []byte, status int) ([]b
 		var errorField any
 		if err := common.Unmarshal(errorData, &errorField); err != nil {
 			return nil, err
+		}
+		// Successful frames may carry an inert empty error object. Explicit
+		// error events and populated unknown objects still require projection.
+		if object, ok := errorField.(map[string]any); !markedError && ok && len(object) == 0 {
+			continue
 		}
 		upstreamError := dto.GetOpenAIError(errorField)
 		if upstreamError == nil {

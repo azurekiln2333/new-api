@@ -271,6 +271,20 @@ the scanner records them as soft errors. Ordinary successful frames with empty
 error objects stay unchanged; an explicit error event type still requests safe
 projection. Exercise both buffered-final and before-next-chunk writer paths.
 
+Image and audio/TTS SSE writers must use the same safe envelope projection after
+observing original usage/error data. Recognize the image handler's root
+`upstream_error` alias, including its existing trimmed/case-insensitive spelling,
+without changing the emitted event type. Malformed envelopes stop before raw
+output. An unmarked empty `error: {}` remains inert; populated unknown error
+objects and explicitly marked error events still require projection.
+
+Public consume-log `stream_status.errors` and `end_error` are also presentation
+sinks. Generate detached safe strings using request correlation; never serialize
+untrusted retained provider prose merely because it came from internal stream
+tracking. Preserve original `StreamStatus` evidence, outcome, error count and
+usage. Typed local diagnostics retain their existing safe projection behavior;
+text-only stored error entries have no trustworthy provenance exemption.
+
 Metadata exposes capture/retention/capacity, truncation counters and observation
 time. `incomplete=true` and `capture_continuity_verified=false` reflect optional
 capture; migration or a populated page does not prove continuous history.
@@ -315,7 +329,13 @@ extensions and exact token totals; `TestOpenAIHandlersRejectUntypedUpstreamError
 and `TestChatToResponsesFailureProjectionPreservesAccounting` cover populated
 untyped HTTP errors and converted failure frames without changing accounting.
 `TestOaiStreamHandlerValidatesOutboundEnvelopes` covers malformed frames and
-inert empty errors. Run these OpenAI handlers in the focused race selector as
+inert empty errors. `TestOpenAIImageAndAudioStreamProjectionBoundaries` exercises
+both actual media handlers for error aliases, nested/populated/empty objects,
+malformed frames and unchanged successful usage. The existing
+`TestOpenaiImageStreamHandlerRecordsUpstreamErrorEvent` retains raw internal
+evidence while checking safe wire output. The Responses accounting regression
+also checks safe public stream-status copies and unchanged internal evidence.
+Run these OpenAI handlers in the focused race selector as
 well as the full root suite. Scanner transport termination is first-writer:
 buffered callback failures may follow an already-recorded EOF. Assert original
 protocol failure through `OutcomeSnapshot` and retained error entries, then
