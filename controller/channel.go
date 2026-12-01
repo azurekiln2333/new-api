@@ -1634,6 +1634,16 @@ func UpdateChannel(c *gin.Context) {
 				if err := service.CheckSubmittedPluginCredentials(keptType, keptPluginKey, next, stored.Key); err != nil {
 					return err
 				}
+				if channel.KeyMode != nil && *channel.KeyMode == "append" {
+					appended := *stored
+					appended.Key, appended.Keys = next, nil
+					// Equal credentials need stable allocation identities before append,
+					// including when optional local budgeting is disabled.
+					if model.ChannelHasDuplicateCredentials(&appended) &&
+						(stored.ChannelInfo.KeyEntryRevision <= 0 || len(stored.KeyEntryIDs) != len(stored.GetKeys())) {
+						return errors.New("channel allocation schema is unavailable")
+					}
+				}
 				keyBefore, stored.Key = stored.Key, next
 			}
 			if stored.ChannelInfo.IsMultiKey {
