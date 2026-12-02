@@ -2167,6 +2167,139 @@ for (const [locale, translations] of Object.entries(plainWordingTranslations)) {
   Object.assign(newKeys[locale], translations)
 }
 
+const modelPriorityGuideTranslations = {
+  en: {
+    'Model priority overrides channel priority for models with a saved model order.':
+      'Model priority overrides channel priority for models with a saved model order.',
+    'Model priority': 'Model priority',
+    'Model + group': 'Model + group',
+    'Model + all groups': 'Model + all groups',
+    'Channel priority': 'Channel priority',
+    'Model priorities saved': 'Model priorities saved',
+    'Reset this scope': 'Reset this scope',
+    'Reset model priority?': 'Reset model priority?',
+    'Remove overrides for this model and scope? Inherited priorities will apply.':
+      'Remove overrides for this model and scope? Inherited priorities will apply.',
+    'Model priority scope reset': 'Model priority scope reset',
+    'Failed to load model priorities': 'Failed to load model priorities',
+    'Model priorities changed. Refresh and try again.':
+      'Model priorities changed. Refresh and try again.',
+    'Invalid model priority move': 'Invalid model priority move',
+  },
+  zh: {
+    'Model priority overrides channel priority for models with a saved model order.':
+      '已设置模型优先级的模型会优先使用模型优先级，而不是渠道优先级。',
+    'Model priority': '模型优先级',
+    'Model + group': '模型 + 分组',
+    'Model + all groups': '模型 + 所有分组',
+    'Channel priority': '渠道优先级',
+    'Model priorities saved': '模型优先级已保存',
+    'Reset this scope': '重置此范围',
+    'Reset model priority?': '重置模型优先级？',
+    'Remove overrides for this model and scope? Inherited priorities will apply.':
+      '移除此模型和范围的覆盖设置？移除后将使用继承的优先级。',
+    'Model priority scope reset': '模型优先级范围已重置',
+    'Failed to load model priorities': '模型优先级加载失败',
+    'Model priorities changed. Refresh and try again.':
+      '模型优先级已更改。请刷新后重试。',
+    'Invalid model priority move': '模型优先级调整无效',
+  },
+  'zh-TW': {
+    'Model priority overrides channel priority for models with a saved model order.':
+      '已設定模型優先級的模型會優先使用模型優先級，而不是通道優先級。',
+    'Model priority': '模型優先級',
+    'Model + group': '模型 + 群組',
+    'Model + all groups': '模型 + 所有群組',
+    'Channel priority': '通道優先級',
+    'Model priorities saved': '模型優先級已儲存',
+    'Reset this scope': '重設此範圍',
+    'Reset model priority?': '重設模型優先級？',
+    'Remove overrides for this model and scope? Inherited priorities will apply.':
+      '移除此模型和範圍的覆寫設定？移除後將使用繼承的優先級。',
+    'Model priority scope reset': '模型優先級範圍已重設',
+    'Failed to load model priorities': '模型優先級載入失敗',
+    'Model priorities changed. Refresh and try again.':
+      '模型優先級已變更。請重新整理後再試。',
+    'Invalid model priority move': '模型優先級調整無效',
+  },
+  fr: {
+    'Model priority overrides channel priority for models with a saved model order.':
+      'Pour les modèles avec un ordre enregistré, la priorité du modèle remplace celle du canal.',
+    'Model priority': 'Priorité du modèle',
+    'Model + group': 'Modèle + groupe',
+    'Model + all groups': 'Modèle + tous les groupes',
+    'Channel priority': 'Priorité du canal',
+    'Model priorities saved': 'Priorités des modèles enregistrées',
+    'Reset this scope': 'Réinitialiser cette portée',
+    'Reset model priority?': 'Réinitialiser la priorité du modèle ?',
+    'Remove overrides for this model and scope? Inherited priorities will apply.':
+      'Supprimer les priorités définies pour ce modèle et cette portée ? Les priorités héritées seront appliquées.',
+    'Model priority scope reset': 'Priorité du modèle réinitialisée',
+    'Failed to load model priorities': 'Échec du chargement des priorités du modèle',
+    'Model priorities changed. Refresh and try again.':
+      'Les priorités des modèles ont changé. Actualisez la page et réessayez.',
+    'Invalid model priority move': 'Déplacement de priorité du modèle invalide',
+  },
+  ja: {
+    'Model priority overrides channel priority for models with a saved model order.':
+      '優先順位を設定したモデルでは、モデルの優先順位がチャンネルの優先順位より優先されます。',
+    'Model priority': 'モデルの優先順位',
+    'Model + group': 'モデル + グループ',
+    'Model + all groups': 'モデル + 全グループ',
+    'Channel priority': 'チャンネルの優先順位',
+    'Model priorities saved': 'モデルの優先順位を保存しました',
+    'Reset this scope': 'この範囲をリセット',
+    'Reset model priority?': 'モデルの優先順位をリセットしますか？',
+    'Remove overrides for this model and scope? Inherited priorities will apply.':
+      'このモデルと範囲の上書きを削除しますか？削除後は継承した優先順位が適用されます。',
+    'Model priority scope reset': 'モデルの優先順位をリセットしました',
+    'Failed to load model priorities': 'モデルの優先順位を読み込めませんでした',
+    'Model priorities changed. Refresh and try again.':
+      'モデルの優先順位が変更されました。更新してからやり直してください。',
+    'Invalid model priority move': 'モデルの優先順位の移動が無効です',
+  },
+  ru: {
+    'Model priority overrides channel priority for models with a saved model order.':
+      'Для моделей с сохранённым порядком приоритет модели заменяет приоритет канала.',
+    'Model priority': 'Приоритет модели',
+    'Model + group': 'Модель + группа',
+    'Model + all groups': 'Модель + все группы',
+    'Channel priority': 'Приоритет канала',
+    'Model priorities saved': 'Приоритеты моделей сохранены',
+    'Reset this scope': 'Сбросить эту область',
+    'Reset model priority?': 'Сбросить приоритет модели?',
+    'Remove overrides for this model and scope? Inherited priorities will apply.':
+      'Удалить переопределения для этой модели и области? Будут применены унаследованные приоритеты.',
+    'Model priority scope reset': 'Приоритет модели сброшен',
+    'Failed to load model priorities': 'Не удалось загрузить приоритеты моделей',
+    'Model priorities changed. Refresh and try again.':
+      'Приоритеты моделей изменились. Обновите страницу и повторите попытку.',
+    'Invalid model priority move': 'Недопустимое изменение приоритета модели',
+  },
+  vi: {
+    'Model priority overrides channel priority for models with a saved model order.':
+      'Với mô hình đã lưu thứ tự, độ ưu tiên của mô hình thay thế độ ưu tiên của kênh.',
+    'Model priority': 'Độ ưu tiên mô hình',
+    'Model + group': 'Mô hình + nhóm',
+    'Model + all groups': 'Mô hình + tất cả nhóm',
+    'Channel priority': 'Độ ưu tiên kênh',
+    'Model priorities saved': 'Đã lưu độ ưu tiên mô hình',
+    'Reset this scope': 'Đặt lại phạm vi này',
+    'Reset model priority?': 'Đặt lại độ ưu tiên mô hình?',
+    'Remove overrides for this model and scope? Inherited priorities will apply.':
+      'Xóa các mức ưu tiên ghi đè cho mô hình và phạm vi này? Các mức ưu tiên kế thừa sẽ được áp dụng.',
+    'Model priority scope reset': 'Đã đặt lại phạm vi ưu tiên mô hình',
+    'Failed to load model priorities': 'Không tải được độ ưu tiên mô hình',
+    'Model priorities changed. Refresh and try again.':
+      'Độ ưu tiên mô hình đã thay đổi. Hãy làm mới trang rồi thử lại.',
+    'Invalid model priority move': 'Thao tác đổi độ ưu tiên mô hình không hợp lệ',
+  },
+}
+
+for (const locale of followUpTranslationLocales) {
+  Object.assign(newKeys[locale], modelPriorityGuideTranslations[locale])
+}
+
 async function main() {
   let totalAdded = 0
 
