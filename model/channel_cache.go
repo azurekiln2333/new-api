@@ -351,6 +351,10 @@ func ReloadChannelCache(ctx context.Context) error {
 	// Deliberately not published yet: a reload rejected by the generation check
 	// below must not overwrite a newer targeted publication's binding index.
 	pendingBoundIndex := buildUserBoundChannelIndex(channels)
+	loadedModelChannelPriorityIndex, modelChannelPriorityErr := loadModelChannelPriorityIndex()
+	if modelChannelPriorityErr != nil {
+		common.SysLog(common.LogText("failed to load model channel priorities for the cache: %s", modelChannelPriorityErr.Error()))
+	}
 
 	// sort by priority
 	for group, model2channels := range newGroup2model2channels {
@@ -390,6 +394,13 @@ func ReloadChannelCache(ctx context.Context) error {
 	group2model2channels = newGroup2model2channels
 	channelsIDM = newChannelId2channel
 	channel2advancedCustomConfig = newChannel2advancedCustomConfig
+	if modelChannelPriorityErr == nil {
+		modelChannelPriorityIndex = loadedModelChannelPriorityIndex
+	} else if modelChannelPriorityIndex == nil {
+		// A slave can start before the additive table exists. Publish the ordinary
+		// channel snapshot with an empty index on the first failed load.
+		modelChannelPriorityIndex = make(map[string]map[string]map[int]int64)
+	}
 	channelSyncLock.Unlock()
 	// Lock ordering: InvalidatePricingCache acquires updatePricingLock, and
 	// GetPricing (holding updatePricingLock) nests channelSyncLock.RLock via
@@ -424,12 +435,13 @@ func GetRandomSatisfiedChannel(
 	defer channelSyncLock.RUnlock()
 
 	// First, try to find channels with the exact model name.
-	channels, _ := filterCandidateIDs(group2model2channels[group][model], model, filters)
+	routedModel := model
+	channels, _ := filterCandidateIDs(group2model2channels[group][routedModel], model, filters)
 
 	// If no channels found, try to find channels with the normalized model name.
 	if len(channels) == 0 {
-		normalizedModel := ratio_setting.RoutingMatchModelName(model)
-		channels, _ = filterCandidateIDs(group2model2channels[group][normalizedModel], model, filters)
+		routedModel = ratio_setting.RoutingMatchModelName(model)
+		channels, _ = filterCandidateIDs(group2model2channels[group][routedModel], model, filters)
 	}
 
 	if len(channels) == 0 {
@@ -443,31 +455,31 @@ func GetRandomSatisfiedChannel(
 		return nil, fmt.Errorf("database consistency error: channel #%d does not exist, please contact the administrator", channels[0])
 	}
 
-	uniquePriorities := make(map[int]bool)
+	uniquePriorities := make(map[int64]bool)
 	for _, channelId := range channels {
 		if channel, ok := channelsIDM[channelId]; ok {
-			uniquePriorities[int(channel.GetPriority())] = true
+			uniquePriorities[effectiveChannelPriorityLocked(group, routedModel, channel)] = true
 		} else {
 			return nil, fmt.Errorf("database consistency error: channel #%d does not exist, please contact the administrator", channelId)
 		}
 	}
-	var sortedUniquePriorities []int
+	var sortedUniquePriorities []int64
 	for priority := range uniquePriorities {
 		sortedUniquePriorities = append(sortedUniquePriorities, priority)
 	}
-	sort.Sort(sort.Reverse(sort.IntSlice(sortedUniquePriorities)))
+	sort.Slice(sortedUniquePriorities, func(i, j int) bool { return sortedUniquePriorities[i] > sortedUniquePriorities[j] })
 
-	if retry >= len(uniquePriorities) {
-		retry = len(uniquePriorities) - 1
+	if retry >= len(sortedUniquePriorities) {
+		retry = len(sortedUniquePriorities) - 1
 	}
-	targetPriority := int64(sortedUniquePriorities[retry])
+	targetPriority := sortedUniquePriorities[retry]
 
 	// get the priority for the given retry number
 	var sumWeight = 0
 	var targetChannels []*Channel
 	for _, channelId := range channels {
 		if channel, ok := channelsIDM[channelId]; ok {
-			if channel.GetPriority() == targetPriority {
+			if effectiveChannelPriorityLocked(group, routedModel, channel) == targetPriority {
 				sumWeight += channel.GetWeight()
 				targetChannels = append(targetChannels, channel)
 			}

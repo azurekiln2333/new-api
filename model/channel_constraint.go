@@ -24,12 +24,15 @@ var filterEvalOrder = []dto.ChannelFilterKind{
 // so peers are exhausted before a lower priority is considered.
 func GetUntriedSatisfiedChannel(group, modelName string, failed []int, filters []dto.ChannelFilter) (*Channel, error) {
 	var candidates []*Channel
+	routedModel := modelName
+	var overrides map[int]int64
 	if common.MemoryCacheEnabled {
 		channelSyncLock.RLock()
 		defer channelSyncLock.RUnlock()
-		ids, _ := filterCandidateIDs(group2model2channels[group][modelName], modelName, filters)
+		ids, _ := filterCandidateIDs(group2model2channels[group][routedModel], modelName, filters)
 		if len(ids) == 0 {
-			ids, _ = filterCandidateIDs(group2model2channels[group][ratio_setting.RoutingMatchModelName(modelName)], modelName, filters)
+			routedModel = ratio_setting.RoutingMatchModelName(modelName)
+			ids, _ = filterCandidateIDs(group2model2channels[group][routedModel], modelName, filters)
 		}
 		for _, id := range ids {
 			if !slices.Contains(failed, id) && channelsIDM[id] != nil {
@@ -39,7 +42,9 @@ func GetUntriedSatisfiedChannel(group, modelName string, failed []int, filters [
 	} else {
 		// The database path uses exactly the same eligibility predicate as
 		// GetChannel, including path, plugin identity and WebSocket filters.
+		var overrideErr error
 		for _, name := range []string{modelName, ratio_setting.RoutingMatchModelName(modelName)} {
+			routedModel = name
 			var abilities []Ability
 			if err := DB.Where(commonGroupCol+" = ? and model = ? and enabled = ?", group, name, true).Find(&abilities).Error; err != nil {
 				return nil, err
@@ -67,18 +72,33 @@ func GetUntriedSatisfiedChannel(group, modelName string, failed []int, filters [
 				break
 			}
 		}
+		overrides, overrideErr = loadModelChannelPriorityOverrides(routedModel, group)
+		if overrideErr != nil {
+			common.SysLog(common.LogText("failed to load model channel priorities for routing: %s", overrideErr.Error()))
+			overrides = nil
+		}
 	}
 	if len(candidates) == 0 {
 		return nil, nil
 	}
-	priority := candidates[0].GetPriority()
+
+	priorityOf := func(channel *Channel) int64 {
+		if common.MemoryCacheEnabled {
+			return effectiveChannelPriorityLocked(group, routedModel, channel)
+		}
+		if priority, ok := overrides[channel.Id]; ok {
+			return priority
+		}
+		return channel.GetPriority()
+	}
+	priority := priorityOf(candidates[0])
 	for _, channel := range candidates {
-		priority = max(priority, channel.GetPriority())
+		priority = max(priority, priorityOf(channel))
 	}
 	targets := make([]*Channel, 0, len(candidates))
 	weight := 0
 	for _, channel := range candidates {
-		if channel.GetPriority() == priority {
+		if priorityOf(channel) == priority {
 			targets = append(targets, channel)
 			weight += channel.GetWeight()
 		}
