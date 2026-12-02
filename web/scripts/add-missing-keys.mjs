@@ -2091,7 +2091,7 @@ const plainWordingTranslations = {
     'Storage estimates are labeled. PostgreSQL reuses deleted space; returning it to the OS requires VACUUM FULL or pg_repack.':
       'Les estimations de stockage sont signalées. PostgreSQL réutilise l’espace libéré par les suppressions ; le rendre au système d’exploitation nécessite VACUUM FULL ou pg_repack.',
     'Refresh the preview before retrying.':
-      'Actualisez l’aperçu avant de réessayer.'}]})
+      'Actualisez l’aperçu avant de réessayer.',
     'Model list from the channel with the most models in this tag.':
       'La liste des modèles provient du canal qui contient le plus de modèles dans ce tag.',
     'Browser storage could not save this chat.':
