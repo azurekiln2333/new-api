@@ -2,7 +2,7 @@
 
 ## Goal
 
-Channel priority is global per channel. When channels A and B both serve models 1, 2 and 3, the admin cannot make A win for model 2 while B wins for model 1. Add a model priority layer that takes precedence over channel priority. It can be set for all groups or for one specific group, and it gets its own page.
+Channel priority is global per channel. When channels A and B both serve models 1, 2 and 3, the admin cannot make A win for model 2 while B wins for model 1. Add one model routing and priority page: choose a group, expand a model, inspect its channel order and edit that order in place. Model priority and the actual routing view are the same user requirement. Overrides can be set for all groups or for one specific group.
 
 ## Background (confirmed in code)
 
@@ -27,7 +27,7 @@ Channel priority is global per channel. When channels A and B both serve models 
 | R8 | Concurrency safety: a stale page gets a clear conflict error ("Model priorities changed. Refresh and try again."), so two admins cannot silently overwrite each other. In multi-node setups, other nodes pick up changes through the existing channel sync topic. |
 | R9 | Undo the last move, and "Reset this scope", which removes all overrides for one model and scope so it falls back to channel priority. Resetting one scope never touches another scope or another model. |
 | R10 | Deleting a channel removes its override rows. A reused channel id never inherits old overrides. |
-| R11 | New page: a "Model priority" tab in the Models section. It has a model picker, a scope picker (All groups or one group) and the ordered channel list. Each channel shows a source badge: model + group, model + all groups, or channel priority. Disabled channels are marked. Drag reorder reuses the channel priority interaction, with undo and reset. The tab is admin-only and hidden without channel read permission; write actions need channel write permission. |
+| R11 | One model routing/priority tab in the Models section. Choose a concrete group first; list models available to that group as expandable rows. Expanding a model shows compact channel cards, with name, ID, live current concurrency / configured limit, effective priority and its source. Without an applicable model override, show the existing channel-priority order; with overrides, show the effective model-priority tiers. Arrows connect successive tiers; equal-priority channels share a weighted candidate tier. Keep drag/keyboard editing, undo and reset on this page. Disabled channels are visibly disabled and are not presented as dispatchable. The tab is admin-only and hidden without channel read permission; writes need channel write permission. All-groups override editing remains available and is identified as a configuration scope. |
 | R12 | Supports SQLite, MySQL >= 5.7.8 and PostgreSQL >= 9.6. The migration is additive only. Fresh install, upgrade from the latest release and running startup twice all pass. |
 | R13 | All new UI and error strings exist in all 7 locales (en, zh, zh-TW, fr, ja, ru, vi), in plain wording without hedging. |
 
@@ -43,6 +43,9 @@ Channel priority is global per channel. When channels A and B both serve models 
 - [ ] Every channel delete path (single, batch, delete-disabled, delete-by-status) leaves no override rows for the deleted ids.
 - [ ] The real SQLite/MySQL/PostgreSQL matrix and the released-migration probe pass on GitHub Actions for the final SHA, with migration run twice. No local build or test.
 - [ ] Frontend: the tab renders, reorders, shows the conflict error, and supports undo and reset. Channel-permission gating works, and all 7 locales are complete.
+- [ ] The same page switches groups, filters model rows to the selected group's catalog, and expands each model into channel cards. Tests cover both the fallback channel order and overridden order, equal-priority tiers, names/IDs and real concurrency values.
+- [ ] Concurrency uses the existing sampled channel endpoint. Unknown readings render as unknown; unlimited limits render as unlimited. Neither becomes a fabricated 0. Changing group or identity clears old expanded data, cancels old requests and cannot show the previous group's routes.
+- [ ] This task is not complete with only the original model-picker/sortable-list UI. The expanded route-card view is part of PR #22 acceptance.
 
 ## Out of scope
 

@@ -68,3 +68,12 @@ Dependencies: B, C and D wait for A's frozen signatures. F waits for E. G waits 
 ## 6. Rollback
 
 Revert the PR. The table stays, unused and harmless. No data migration to undo.
+
+## 7. User clarification: routing view and priority are one deliverable
+
+Confirmed on 2026-12-02: group selector -> model rows -> expanded channel cards (name, ID, current concurrency / limit). No applicable override means ordinary channel-priority tiers; an override means the effective model-priority tiers. Equal priorities remain weighted peers. This is included in PR #22, which must remain open until this view and hosted gates pass.
+
+- [ ] UI continuation owner: existing `components/model-priority-section.tsx`, `components/model-priority-list.tsx`, `hooks/use-model-priority-order.ts` only if needed, and existing `__tests__/model-priority.test.tsx` under `web/src/features/models/`. Reuse the existing concurrency hook/components read-only. New strings are handed to the translation owner; do not overlap the active response task's shared channel API/types or generator.
+- [ ] Root: retain original backend semantics and provide hosted formatting/locale artifacts. Known hosted compile/fixture fixes are separate from user-visible completion.
+- [ ] Independent review: verify group/catalog identity, actual priority tiers, finite batch polling, unknown/unlimited semantics and preserved editable scope/reset contract.
+- [ ] Root: push the updated priority branch, inspect all PR checks, and merge only after the latest user-facing scope passes.
