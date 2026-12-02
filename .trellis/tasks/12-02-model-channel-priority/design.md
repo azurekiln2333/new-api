@@ -124,8 +124,12 @@ JSON only through `common.Marshal/Unmarshal/DecodeJson`. No secrets in responses
 - New section `priority` in `web/src/features/models/section-registry.tsx`. This uses the existing `/models/$section` route; do not add a route file, and do not hand-edit `routeTree.gen.ts`.
 - The section must also be rendered by `web/src/features/models/index.tsx`; F owns that file. E owns the `ModelTabCategory` union in `types.ts` and coordinates its addition with F.
 - API and types live in `web/src/features/models/` (follow how vendors and deployments are structured).
-- UI: model combobox and scope select (All groups + groups of that model), plus an ordered list.
-  - Each row shows name, type, status badge, weight and source badge, and has drag and keyboard reorder.
+- UI: a group selector above expandable model rows. A concrete group filters the model catalog through exact `groups` membership; expanding a row mounts that model/group's existing order editor. Keep model search for long catalogs and use existing shared accordion/collapsible components. Do not introduce another page or route.
+  - Compact channel cards show name, ID, current concurrency / limit, type, status, weight, effective priority and source. Channel fallback and model overrides use the same order endpoint. Separate priority tiers with arrows; same-tier cards are weighted peers, not a guaranteed sequential retry chain. Disabled cards stay visibly disabled and outside the dispatchable chain.
+  - Reuse `useChannelConcurrency` and the channel concurrency presentation/formatting. It batches IDs (maximum 200 per request), samples every five seconds and pauses background polling. Mount polling only for the expanded visible model. `current:null` means unknown, `limit:null` means unlimited; never coerce either to zero. Keep the sample scope and stale state available to the user.
+  - All-groups remains an override editing scope, not a claim of one concrete group's actual route. Preserve the existing obsolete-scope reset contract through clearly identified scope management without adding inaccessible models to a concrete group's routable list.
+  - Switching group or auth identity unmounts old editors, undo state and confirmations, aborts old reads, and blocks delayed results from replacing the current view. Preserve existing query identity, revision and cancellation contracts.
+  - Cards retain drag and keyboard reorder, Undo, Reset and conflict/refetch behavior. Radius follows existing theme tokens and shared cards.
   - Reuse the channel priority components and helpers from `web/src/features/channels/components/channel-priority-*` and `lib/channel-priority-order.ts`. Extract to a shared location only if needed; do not copy-paste.
   - Existing channel priority ordering and interactions remain unchanged. If shared presentation or gesture helpers need the model page's ascending-ID tie order, add a compatible explicit option whose default preserves the existing channel page behavior.
   - Undo last move, reset scope with a confirm dialog, conflict error toast plus refetch.
@@ -146,6 +150,7 @@ JSON only through `common.Marshal/Unmarshal/DecodeJson`. No secrets in responses
   - In memory mode, exact map candidates prove that model/group case variants apply their own priorities. MySQL DB-mode case-variant tests preserve the existing abilities behavior; name and document that boundary explicitly. Do not seed impossible case-variant composite abilities keys under a case-insensitive collation or change the abilities schema to satisfy the fixture.
 - CI: change the ci.yml selector at the `TestChannelPriorityDatabaseMatrix` line to `'^(TestChannelPriorityDatabaseMatrix|TestModelChannelPriorityDatabaseMatrix)$'`. Make sure `.github/scripts/released_migration_probe.go` sees the new table after upgrade.
 - Frontend: one new test file `web/src/features/models/__tests__/model-priority.test.tsx`.
+  - Extend that same suite for group-filtered model expansion, fallback versus override order, tied tiers, disabled cards, actual concurrency/unknown/unlimited/stale samples, group-switch cancellation, permissions and existing undo/reset/stale-revision behavior. Reuse existing concurrency fixtures rather than introducing another backend sampling API.
 
 ## 9. Rollback
 
