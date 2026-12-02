@@ -362,6 +362,7 @@ func migrateDB() error {
 		&Invitation{},
 		&RedemptionBatchClaim{},
 		&Ability{},
+		&ModelChannelPriority{},
 		&Log{},
 		&Midjourney{},
 		&TopUp{},
