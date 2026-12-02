@@ -39,7 +39,10 @@ import { toIntlLocale } from '@/i18n/languages'
 import { formatNumber } from '@/lib/format'
 
 import { CHANNEL_PRIORITY_GUIDE_KEYS } from '../constants'
-import type { useChannelPriorityOrder } from '../hooks/use-channel-priority-order'
+import type {
+  PriorityChange,
+  PriorityPreviewStore,
+} from '../lib/channel-priority-order'
 import type { ChannelSortBy } from '../types'
 import { ChannelPriorityContext } from './channel-priority-context'
 import { ChannelPriorityGuide } from './channel-priority-guide'
@@ -215,7 +218,15 @@ export function ChannelPriorityModeToggle(props: {
 }
 
 export function ChannelPriorityStatus(props: {
-  order: ReturnType<typeof useChannelPriorityOrder>
+  order: {
+    items: { id: number }[]
+    previewStore: PriorityPreviewStore
+    active: boolean
+    saving: boolean
+    undo: { changes: PriorityChange[] } | null
+    restore: () => Promise<void>
+  }
+  savedMessage?: string
 }) {
   const { t, i18n } = useTranslation()
   const order = props.order
@@ -256,7 +267,7 @@ export function ChannelPriorityStatus(props: {
   return (
     <div className='text-muted-foreground flex shrink-0 flex-wrap items-center justify-between gap-2 px-1 text-xs'>
       <span role='status' aria-live='polite'>
-        {message || t('Channel priorities saved')}
+        {message || props.savedMessage || t('Channel priorities saved')}
       </span>
       {!!order.undo?.changes.length && (
         <Button

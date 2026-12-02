@@ -26,13 +26,15 @@ import { toIntlLocale } from '@/i18n/languages'
 import { formatNumber } from '@/lib/format'
 import { cn } from '@/lib/utils'
 
-import type { useChannelPriorityOrder } from '../hooks/use-channel-priority-order'
-import type { Channel } from '../types'
+import type {
+  PriorityPreviewStore,
+  PrioritySortableItem,
+} from '../lib/channel-priority-order'
 
 export function ChannelPriorityDropHint(props: {
   container: HTMLElement | null
-  order: ReturnType<typeof useChannelPriorityOrder>
-  channels: Channel[]
+  order: { previewStore: PriorityPreviewStore }
+  channels: PrioritySortableItem[]
 }) {
   const { t, i18n } = useTranslation()
   const hover = useSyncExternalStore(

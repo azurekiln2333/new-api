@@ -16,7 +16,11 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import type { Channel } from '../types'
+export type PrioritySortableItem = {
+  id: number
+  priority?: number | null
+}
+export type PriorityTieOrder = 'asc' | 'desc'
 
 export type PriorityPosition = 'before' | 'after' | 'same'
 export type PriorityDrop = {
@@ -39,13 +43,23 @@ export type PriorityMove = Partial<PriorityDrop> & {
   preview?: boolean
   restore?: PriorityChange[]
 }
+export type PriorityPreviewState = {
+  drop: PriorityDrop | null
+  preview: PriorityOrder | null
+  preparing: boolean
+}
+export type PriorityPreviewStore = {
+  getSnapshot: () => PriorityPreviewState
+  subscribe: (listener: () => void) => () => void
+}
 
 /** Positions are canonical (descending priority), independent of the view. */
-export function previewPriorityDrop(
-  channels: Channel[],
+export function previewPriorityDrop<T extends PrioritySortableItem>(
+  channels: T[],
   drop: PriorityDrop,
-  desc: boolean
-): Channel[] {
+  desc: boolean,
+  tieOrder: PriorityTieOrder = 'desc'
+): T[] {
   const moving = channels.find((channel) => channel.id === drop.id)
   const target = channels.find((channel) => channel.id === drop.target_id)
   if (!moving || !target) return channels
@@ -57,7 +71,11 @@ export function previewPriorityDrop(
   let index = indices[0]
   if (drop.position === 'same') {
     index =
-      indices.find((i) => remaining[i].id < moving.id) ??
+      indices.find((i) =>
+        tieOrder === 'asc'
+          ? remaining[i].id > moving.id
+          : remaining[i].id < moving.id
+      ) ??
       (indices.at(-1) ?? 0) + 1
   } else if ((drop.position === 'after') === desc) {
     index = (indices.at(-1) ?? 0) + 1
@@ -66,11 +84,12 @@ export function previewPriorityDrop(
   return remaining
 }
 
-export function applyPriorityPreview(
-  channels: Channel[],
+export function applyPriorityPreview<T extends PrioritySortableItem>(
+  channels: T[],
   order: PriorityOrder,
-  desc: boolean
-): Channel[] {
+  desc: boolean,
+  tieOrder: PriorityTieOrder = 'desc'
+): T[] {
   const priorities = new Map(
     order.items.map((item) => [item.id, item.priority])
   )
@@ -81,6 +100,7 @@ export function applyPriorityPreview(
     }))
     .sort(
       (a, b) =>
-        ((a.priority ?? 0) - (b.priority ?? 0)) * (desc ? -1 : 1) || b.id - a.id
+        ((a.priority ?? 0) - (b.priority ?? 0)) * (desc ? -1 : 1) ||
+        (a.id - b.id) * (tieOrder === 'asc' ? 1 : -1)
     )
 }
