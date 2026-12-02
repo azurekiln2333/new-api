@@ -75,8 +75,7 @@ export function previewPriorityDrop<T extends PrioritySortableItem>(
         tieOrder === 'asc'
           ? remaining[i].id > moving.id
           : remaining[i].id < moving.id
-      ) ??
-      (indices.at(-1) ?? 0) + 1
+      ) ?? (indices.at(-1) ?? 0) + 1
   } else if ((drop.position === 'after') === desc) {
     index = (indices.at(-1) ?? 0) + 1
   }
