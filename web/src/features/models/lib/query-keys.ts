@@ -16,7 +16,11 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import type { GetModelsParams, SearchModelsParams } from '../types'
+import type {
+  GetModelsParams,
+  ModelChannelPriorityQueryIdentity,
+  SearchModelsParams,
+} from '../types'
 
 /**
  * React Query cache keys for models
@@ -28,6 +32,37 @@ export const modelsQueryKeys = {
     [...modelsQueryKeys.lists(), filters] as const,
   detail: (id: number) => [...modelsQueryKeys.all, 'detail', id] as const,
   missing: () => [...modelsQueryKeys.all, 'missing'] as const,
+}
+
+/**
+ * Model priority reads are isolated by exact scope and current authorization.
+ */
+export const modelChannelPriorityQueryKeys = {
+  all: ['models', 'channel-priority'] as const,
+  models: (identity: ModelChannelPriorityQueryIdentity) =>
+    [
+      ...modelChannelPriorityQueryKeys.all,
+      'models',
+      identity.userId,
+      identity.role,
+      identity.canRead,
+      identity.canWrite,
+    ] as const,
+  orders: () => [...modelChannelPriorityQueryKeys.all, 'order'] as const,
+  order: (
+    model: string,
+    group: string,
+    identity: ModelChannelPriorityQueryIdentity
+  ) =>
+    [
+      ...modelChannelPriorityQueryKeys.orders(),
+      model,
+      group,
+      identity.userId,
+      identity.role,
+      identity.canRead,
+      identity.canWrite,
+    ] as const,
 }
 
 /**

@@ -18,6 +18,11 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { z } from 'zod'
 
+import type {
+  PriorityChange,
+  PriorityMove,
+} from '@/features/channels/lib/channel-priority-order'
+
 // ============================================================================
 // Model Types
 // ============================================================================
@@ -343,13 +348,72 @@ export type SyncLocale = 'zh' | 'zh-CN' | 'en' | 'ja'
 export type SyncSource = 'official'
 
 // ============================================================================
+// Model Channel Priority Types
+// ============================================================================
+
+export type ModelChannelPrioritySource = 'group' | 'all_groups' | 'channel'
+
+export type ModelChannelPriorityItem = {
+  id: number
+  name: string
+  type: number
+  status: number
+  weight: number
+  channel_priority: number
+  all_groups_priority: number | null
+  group_priority: number | null
+  effective_priority: number
+  source: ModelChannelPrioritySource
+}
+
+export type ModelChannelPriorityChange = PriorityChange
+
+export type ModelChannelPriorityOrder = {
+  model: string
+  group: string
+  revision: string
+  items: ModelChannelPriorityItem[]
+  changes: ModelChannelPriorityChange[]
+}
+
+/** Omit restore for a move; nullable change values restore scope inheritance. */
+export type ModelChannelPriorityMove = PriorityMove & {
+  model: string
+  group: string
+}
+
+export type ModelChannelPriorityModel = {
+  model: string
+  channel_count: number
+  groups: string[]
+  override_scopes: string[]
+}
+
+export type ModelChannelPriorityReset = {
+  model: string
+  group: string
+  revision: string
+}
+
+export type ModelChannelPriorityQueryIdentity = {
+  userId: number | null
+  role: number
+  canRead: boolean
+  canWrite: boolean
+}
+
+// ============================================================================
 // Model Deployments Types
 // ============================================================================
 
 /**
  * Model tab type
  */
-export type ModelTabCategory = 'metadata' | 'vendors' | 'deployments'
+export type ModelTabCategory =
+  | 'metadata'
+  | 'vendors'
+  | 'deployments'
+  | 'priority'
 
 /**
  * Deployment entity from API
