@@ -57,6 +57,10 @@ func registerChannelRoutes(apiRouter *gin.RouterGroup) {
 var channelPermissionRoutes = []permissionRoute{
 	{method: http.MethodGet, path: "/priority/order", permission: authz.ChannelRead, handler: controller.GetChannelPriorityOrder},
 	{method: http.MethodPost, path: "/priority/reorder", permission: authz.ChannelWrite, handler: controller.ReorderChannelPriority},
+	{method: http.MethodGet, path: "/model_priority/models", permission: authz.ChannelRead, handler: controller.GetModelChannelPriorityModels},
+	{method: http.MethodGet, path: "/model_priority/order", permission: authz.ChannelRead, handler: controller.GetModelChannelPriorityOrder},
+	{method: http.MethodPost, path: "/model_priority/reorder", permission: authz.ChannelWrite, handler: controller.ReorderModelChannelPriority},
+	{method: http.MethodPost, path: "/model_priority/reset", permission: authz.ChannelWrite, handler: controller.ResetModelChannelPriority},
 	{method: http.MethodGet, path: "/", permission: authz.ChannelRead, handler: controller.GetAllChannels},
 	{method: http.MethodGet, path: "/search", permission: authz.ChannelRead, handler: controller.SearchChannels},
 	{method: http.MethodGet, path: "/models", permission: authz.ChannelRead, handler: controller.ChannelListModels},
