@@ -905,8 +905,10 @@ func newPinRetryContext() *gin.Context {
 }
 
 func TestRequestPolicyConfigReturnsSettingsWithoutMigration(t *testing.T) {
+	require.NoError(t, i18n.Init())
 	recorder := httptest.NewRecorder()
 	ctx, _ := gin.CreateTestContext(recorder)
+	ctx.Request = httptest.NewRequest(http.MethodGet, "/api/option/request_policy", nil)
 	GetRequestPolicy(ctx)
 	assert.Equal(t, http.StatusOK, recorder.Code)
 	var response struct {
@@ -916,6 +918,7 @@ func TestRequestPolicyConfigReturnsSettingsWithoutMigration(t *testing.T) {
 	require.NoError(t, common.Unmarshal(recorder.Body.Bytes(), &response))
 	assert.True(t, response.Success)
 	assert.Contains(t, response.Data, "options")
+	assert.Contains(t, response.Data, "upstream_error_messages")
 	assert.NotContains(t, response.Data, "migration")
 	assert.NotContains(t, response.Data, "differences")
 }
