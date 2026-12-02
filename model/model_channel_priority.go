@@ -12,8 +12,8 @@ import (
 )
 
 var (
-	ErrModelPriorityConflict = errors.New("Model priorities changed. Refresh and try again.")
-	ErrModelPriorityInvalid  = errors.New("Invalid model priority move")
+	ErrModelPriorityConflict  = errors.New("Model priorities changed. Refresh and try again.")
+	ErrModelPriorityInvalid   = errors.New("Invalid model priority move")
 	modelChannelPriorityIndex map[string]map[string]map[int]int64
 )
 
@@ -261,16 +261,16 @@ type modelChannelPriorityRevisionScopeRow struct {
 }
 
 type modelChannelPriorityRevisionData struct {
-	Model     string                                   `json:"model"`
-	Group     string                                   `json:"group"`
-	Rows      []modelChannelPriorityRevisionRow        `json:"rows"`
-	ScopeRows []modelChannelPriorityRevisionScopeRow   `json:"scope_rows,omitempty"`
+	Model     string                                 `json:"model"`
+	Group     string                                 `json:"group"`
+	Rows      []modelChannelPriorityRevisionRow      `json:"rows"`
+	ScopeRows []modelChannelPriorityRevisionScopeRow `json:"scope_rows,omitempty"`
 }
 
 func modelChannelPriorityRevision(modelName, group string, channels []*Channel, allGroups, groupOverrides map[int]int64) (string, error) {
 	data := modelChannelPriorityRevisionData{
 		Model: modelName, Group: group,
-		Rows:  make([]modelChannelPriorityRevisionRow, 0, len(channels)),
+		Rows: make([]modelChannelPriorityRevisionRow, 0, len(channels)),
 	}
 	for _, channel := range channels {
 		if channel.GetPriority() < -maxSortablePriority || channel.GetPriority() > maxSortablePriority {
@@ -413,7 +413,7 @@ func loadModelChannelPriorityChannels(db *gorm.DB, ids []int, locking bool) ([]*
 func buildModelChannelPriorityOrder(modelName, group string, channels []*Channel, allGroups, groupOverrides map[int]int64, changes []ModelChannelPriorityChange) (ModelChannelPriorityOrder, error) {
 	order := ModelChannelPriorityOrder{
 		Model: modelName, Group: group,
-		Items: make([]ModelChannelPriorityItem, 0, len(channels)),
+		Items:   make([]ModelChannelPriorityItem, 0, len(channels)),
 		Changes: append([]ModelChannelPriorityChange{}, changes...),
 	}
 	for _, channel := range channels {
@@ -779,4 +779,3 @@ func publishModelChannelPriorityDeletion(channelIDs []int) {
 	BumpChannelCacheGeneration()
 	channelSyncLock.Unlock()
 }
-
