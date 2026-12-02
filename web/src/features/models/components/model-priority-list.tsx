@@ -50,6 +50,7 @@ export function ModelPriorityList(props: {
   group: string
   identity: ModelChannelPriorityQueryIdentity
   hasOverrides: boolean
+  available: boolean
 }) {
   const { t, i18n } = useTranslation()
   const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
@@ -66,6 +67,7 @@ export function ModelPriorityList(props: {
     desc: true,
     tieOrder: 'asc',
     enabled:
+      props.available &&
       props.identity.canWrite &&
       !!order.snapshot &&
       !order.saving &&
@@ -94,6 +96,7 @@ export function ModelPriorityList(props: {
         : item.group_priority !== null
     )
 
+  if (!props.available) return null
   if (order.query.isError) {
     return (
       <ErrorState
@@ -233,11 +236,9 @@ export function ModelPriorityList(props: {
           </ScrollArea>
         </div>
         <ChannelPriorityStatus
-          order={{
-            ...order,
-            saving: order.saving || resetRevision !== null,
-          }}
+          order={order}
           savedMessage={t('Model priorities saved')}
+          undoDisabled={resetRevision !== null}
         />
       </div>
       <ConfirmDialog

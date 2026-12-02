@@ -59,10 +59,13 @@ export function useModelPriorityOrder(props: {
   model: string
   group: string
   identity: ModelChannelPriorityQueryIdentity
+  available: boolean
 }) {
   const { t } = useTranslation()
   const client = useQueryClient()
   const mounted = useRef(true)
+  const available = useRef(props.available)
+  available.current = props.available
   const sessionId = useRef(useAuthStore.getState().auth.session?.sid)
   const busy = useRef(false)
   const session = useRef<PrioritySession | null>(null)
@@ -103,10 +106,11 @@ export function useModelPriorityOrder(props: {
     queryKey,
     queryFn: ({ signal }) =>
       getModelChannelPriorityOrder(props.model, props.group, signal),
-    enabled: props.identity.canRead && props.model !== '',
+    enabled: props.available && props.identity.canRead && props.model !== '',
     meta: { errorToast: false },
   })
   const snapshot =
+    props.available &&
     props.identity.canRead &&
     !query.isError &&
     query.data?.model === props.model &&
@@ -126,7 +130,7 @@ export function useModelPriorityOrder(props: {
   function isCurrent(): boolean {
     const auth = useAuthStore.getState().auth
     const user = auth.user
-    if (!mounted.current || !user) return false
+    if (!mounted.current || !available.current || !user) return false
     return (
       auth.session?.sid === sessionId.current &&
       user.id === props.identity.userId &&
@@ -341,8 +345,13 @@ export function useModelPriorityOrder(props: {
   }
 
   useEffect(() => {
+    if (!props.available) {
+      writeController.current?.abort()
+      cancel()
+      return
+    }
     if (!busy.current) cancel()
-  }, [snapshot?.revision, cancel])
+  }, [props.available, snapshot?.revision, cancel])
   useEffect(() => {
     mounted.current = true
     return () => {

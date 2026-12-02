@@ -35,7 +35,10 @@ import {
 } from '@/components/ui/select'
 import { hasPermission } from '@/lib/admin-permissions'
 import { ROLE } from '@/lib/roles'
-import { getServerErrorMessage } from '@/lib/server-error-message'
+import {
+  getServerErrorMessage,
+  getServerErrorStatus,
+} from '@/lib/server-error-message'
 import { useAuthStore } from '@/stores/auth-store'
 
 import { modelChannelPriorityQueryKeys } from '../lib/query-keys'
@@ -81,9 +84,11 @@ function ModelPriorityCatalog(props: {
     enabled: props.identity.canRead,
     meta: { errorToast: false },
   })
-  const models = modelsQuery.isError ? undefined : modelsQuery.data
+  const models = modelsQuery.data
+  const errorStatus = getServerErrorStatus(modelsQuery.error)
+  const accessDenied = errorStatus === 401 || errorStatus === 403
   if (modelsQuery.isPending) return <LoadingState />
-  if (modelsQuery.isError) {
+  if (modelsQuery.isError && (accessDenied || !models?.length)) {
     return (
       <ErrorState
         description={getServerErrorMessage(
@@ -98,12 +103,23 @@ function ModelPriorityCatalog(props: {
     return <EmptyState title={t('No models available')} />
   }
 
-  return <ModelPriorityEditor identity={props.identity} models={models} />
+  return (
+    <ModelPriorityEditor
+      identity={props.identity}
+      models={models}
+      available={!modelsQuery.isError}
+      error={modelsQuery.error}
+      onRetry={() => void modelsQuery.refetch()}
+    />
+  )
 }
 
 function ModelPriorityEditor(props: {
   identity: ModelChannelPriorityQueryIdentity
   models: ModelChannelPriorityModel[]
+  available: boolean
+  error: unknown
+  onRetry: () => void
 }) {
   const { t } = useTranslation()
   const modelId = useId()
@@ -119,9 +135,12 @@ function ModelPriorityEditor(props: {
       })),
     [props.models]
   )
-  const groups = (selected?.groups ?? []).filter(
-    (value) => value !== '' && value !== 'auto'
-  )
+  const groups = [
+    ...new Set([
+      ...(selected?.groups ?? []),
+      ...(selected?.override_scopes ?? []),
+    ]),
+  ].filter((value) => value !== '' && value !== 'auto')
   const scopeAvailable = group === '' || groups.includes(group)
   const scopeOptions = [
     { value: '', label: t('All Groups') },
@@ -130,45 +149,57 @@ function ModelPriorityEditor(props: {
 
   return (
     <div className='flex h-full min-h-0 flex-col gap-4'>
-      <div className='flex shrink-0 flex-wrap items-end gap-3'>
-        <div className='flex min-w-0 flex-1 flex-col gap-2 sm:max-w-md'>
-          <Label htmlFor={modelId}>{t('Model')}</Label>
-          <ModelSelector
-            triggerId={modelId}
-            selectedModel={model}
-            models={options}
-            onModelChange={(value) => {
-              setModel(value)
-              setGroup('')
-            }}
-            className='w-full justify-start sm:w-full'
-          />
+      {props.available ? (
+        <div className='flex shrink-0 flex-wrap items-end gap-3'>
+          <div className='flex min-w-0 flex-1 flex-col gap-2 sm:max-w-md'>
+            <Label htmlFor={modelId}>{t('Model')}</Label>
+            <ModelSelector
+              triggerId={modelId}
+              selectedModel={model}
+              models={options}
+              onModelChange={(value) => {
+                setModel(value)
+                setGroup('')
+              }}
+              className='w-full justify-start sm:w-full'
+            />
+          </div>
+          <div className='flex min-w-0 flex-1 flex-col gap-2 sm:max-w-xs'>
+            <Label htmlFor={scopeId}>{t('Scope')}</Label>
+            <Select
+              value={group}
+              items={scopeOptions}
+              disabled={!selected}
+              onValueChange={(value) => {
+                if (value !== null) setGroup(value)
+              }}
+            >
+              <SelectTrigger id={scopeId} className='w-full'>
+                <SelectValue>
+                  {group === '' ? t('All Groups') : group}
+                </SelectValue>
+              </SelectTrigger>
+              <SelectContent>
+                <SelectGroup>
+                  {scopeOptions.map((option) => (
+                    <SelectItem key={option.value} value={option.value}>
+                      {option.label}
+                    </SelectItem>
+                  ))}
+                </SelectGroup>
+              </SelectContent>
+            </Select>
+          </div>
         </div>
-        <div className='flex min-w-0 flex-1 flex-col gap-2 sm:max-w-xs'>
-          <Label htmlFor={scopeId}>{t('Scope')}</Label>
-          <Select
-            value={group}
-            items={scopeOptions}
-            disabled={!selected}
-            onValueChange={(value) => {
-              if (value !== null) setGroup(value)
-            }}
-          >
-            <SelectTrigger id={scopeId} className='w-full'>
-              <SelectValue>{group === '' ? t('All Groups') : group}</SelectValue>
-            </SelectTrigger>
-            <SelectContent>
-              <SelectGroup>
-                {scopeOptions.map((option) => (
-                  <SelectItem key={option.value} value={option.value}>
-                    {option.label}
-                  </SelectItem>
-                ))}
-              </SelectGroup>
-            </SelectContent>
-          </Select>
-        </div>
-      </div>
+      ) : (
+        <ErrorState
+          description={getServerErrorMessage(
+            props.error,
+            t('Failed to load models')
+          )}
+          onRetry={props.onRetry}
+        />
+      )}
       {selected && scopeAvailable ? (
         <ModelPriorityList
           key={JSON.stringify([model, group])}
@@ -176,9 +207,10 @@ function ModelPriorityEditor(props: {
           group={group}
           identity={props.identity}
           hasOverrides={selected.override_scopes.includes(group)}
+          available={props.available}
         />
       ) : (
-        <EmptyState title={t('No channels found')} />
+        props.available && <EmptyState title={t('No channels found')} />
       )}
     </div>
   )

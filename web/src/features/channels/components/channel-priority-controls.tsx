@@ -227,6 +227,7 @@ export function ChannelPriorityStatus(props: {
     restore: () => Promise<void>
   }
   savedMessage?: string
+  undoDisabled?: boolean
 }) {
   const { t, i18n } = useTranslation()
   const order = props.order
@@ -274,7 +275,7 @@ export function ChannelPriorityStatus(props: {
           type='button'
           variant='ghost'
           size='sm'
-          disabled={order.active || order.saving}
+          disabled={order.active || order.saving || props.undoDisabled}
           onClick={() => void order.restore()}
         >
           <Undo2 className='size-3.5' aria-hidden />
