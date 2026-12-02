@@ -504,9 +504,7 @@ function RetainedLogMatches(props: {
         {props.sample.request_id}
       </p>
       <p className='text-muted-foreground text-xs'>
-        {t(
-          'Logs may have expired or may not have been recorded. A request can have multiple matching log entries.'
-        )}
+        {t('A request can have multiple matching log entries.')}
       </p>
       {content}
     </section>

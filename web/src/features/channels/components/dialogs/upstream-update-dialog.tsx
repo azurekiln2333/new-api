@@ -199,9 +199,7 @@ function UpstreamUpdateSession(props: UpstreamUpdateDialogProps) {
                 <AlertDescription>
                   <p>{props.upstream.applyError}</p>
                   <p>
-                    {t(
-                      'Refresh the preview before trying again; some changes may already have been saved.'
-                    )}
+                    {t('Refresh the preview before retrying.')}
                   </p>
                 </AlertDescription>
               </Alert>

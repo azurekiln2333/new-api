@@ -1990,14 +1990,148 @@ const errorMonitorTranslations = [
 
 const followUpTranslationLocales = ['en', 'zh', 'zh-TW', 'fr', 'ja', 'ru', 'vi']
 
+// Wording retired in favour of plain statements of what the data covers.
+// Kept only to strip the exact entries from all seven locales and to block
+// re-adding them through this script.
+const retiredWordingKeys = [
+  'Usage is aggregated from hourly export buckets and may lag behind live traffic.',
+  'New requests count cached tokens once in totals. Historical totals may exclude cached tokens.',
+  'Storage sizes may be unavailable or estimated. PostgreSQL deletion makes space reusable; returning it to the OS requires a separate VACUUM FULL or pg_repack operation, never run automatically.',
+  'Refresh the preview before trying again; some changes may already have been saved.',
+  'Current models for the longest channel in this tag. May not include all models from all channels.',
+  'This chat could not be saved to browser storage. Your latest changes may be lost.',
+  'Logs may have expired or may not have been recorded. A request can have multiple matching log entries.',
+  'Totals are partial and may not include all usage.',
+  'Coverage is unknown; totals may be incomplete.',
+  'Totals include verified retained history; some older usage may be missing.',
+  'Previous-period coverage is incomplete; comparisons may be affected.',
+  'This data may be unreliable, use with caution',
+]
+
+for (const locale of followUpTranslationLocales) {
+  for (const key of retiredWordingKeys) delete newKeys[locale][key]
+}
+
 for (const translations of [
   ...retainedVerificationTranslations,
   ...errorMonitorTranslations,
 ]) {
   const key = translations[0]
+  if (retiredWordingKeys.includes(key)) continue
   for (const [index, locale] of followUpTranslationLocales.entries()) {
     newKeys[locale][key] = translations[index]
   }
+}
+
+const plainWordingTranslations = {
+  en: {
+    'Usage totals cover the selected period.':
+      'Usage totals cover the selected period.',
+    'New request totals count cached tokens once. Historical totals use recorded token counts.':
+      'New request totals count cached tokens once. Historical totals use recorded token counts.',
+    'A request can have multiple matching log entries.':
+      'A request can have multiple matching log entries.',
+    'Storage estimates are labeled. PostgreSQL reuses deleted space; returning it to the OS requires VACUUM FULL or pg_repack.':
+      'Storage estimates are labeled. PostgreSQL reuses deleted space; returning it to the OS requires VACUUM FULL or pg_repack.',
+    'Refresh the preview before retrying.': 'Refresh the preview before retrying.',
+    'Model list from the channel with the most models in this tag.':
+      'Model list from the channel with the most models in this tag.',
+    'Browser storage could not save this chat.':
+      'Browser storage could not save this chat.',
+  },
+  zh: {
+    'Usage totals cover the selected period.': '用量总计覆盖所选时间段。',
+    'New request totals count cached tokens once. Historical totals use recorded token counts.':
+      '新请求的总计只计入一次缓存令牌，历史总计按当时记录的令牌数计算。',
+    'A request can have multiple matching log entries.':
+      '一个请求可对应多条匹配日志。',
+    'Storage estimates are labeled. PostgreSQL reuses deleted space; returning it to the OS requires VACUUM FULL or pg_repack.':
+      '存储估算值已标注。PostgreSQL 会复用删除数据腾出的空间；将空间归还操作系统需要执行 VACUUM FULL 或 pg_repack。',
+    'Refresh the preview before retrying.': '重试前请刷新预览。',
+    'Model list from the channel with the most models in this tag.':
+      '模型列表来自该标签下模型最多的渠道。',
+    'Browser storage could not save this chat.': '浏览器存储无法保存此对话。',
+  },
+  'zh-TW': {
+    'Usage totals cover the selected period.': '用量總計涵蓋所選時間範圍。',
+    'New request totals count cached tokens once. Historical totals use recorded token counts.':
+      '新請求的總計只計入一次快取權杖，歷史總計依當時記錄的權杖數計算。',
+    'A request can have multiple matching log entries.':
+      '一個請求可對應多筆相符日誌。',
+    'Storage estimates are labeled. PostgreSQL reuses deleted space; returning it to the OS requires VACUUM FULL or pg_repack.':
+      '儲存估算值已標示。PostgreSQL 會重複使用刪除資料騰出的空間；將空間歸還作業系統需要執行 VACUUM FULL 或 pg_repack。',
+    'Refresh the preview before retrying.': '重試前請重新整理預覽。',
+    'Model list from the channel with the most models in this tag.':
+      '模型清單來自此標籤下模型最多的通道。',
+    'Browser storage could not save this chat.': '瀏覽器儲存空間無法儲存此對話。',
+  },
+  fr: {
+    'Usage totals cover the selected period.':
+      'Les totaux d’utilisation couvrent la période sélectionnée.',
+    'New request totals count cached tokens once. Historical totals use recorded token counts.':
+      'Les nouveaux totaux de requêtes comptent les tokens en cache une seule fois. Les totaux historiques utilisent les nombres de tokens enregistrés.',
+    'A request can have multiple matching log entries.':
+      'Une requête peut correspondre à plusieurs entrées de journal.',
+    'Storage estimates are labeled. PostgreSQL reuses deleted space; returning it to the OS requires VACUUM FULL or pg_repack.':
+      'Les estimations de stockage sont signalées. PostgreSQL réutilise l’espace libéré par les suppressions ; le rendre au système d’exploitation nécessite VACUUM FULL ou pg_repack.',
+    'Refresh the preview before retrying.': 'Actualisez l’aperçu avant de réessayer.',
+    'Model list from the channel with the most models in this tag.':
+      'La liste des modèles provient du canal qui contient le plus de modèles dans ce tag.',
+    'Browser storage could not save this chat.':
+      'Le stockage du navigateur n’a pas pu enregistrer cette conversation.',
+  },
+  ja: {
+    'Usage totals cover the selected period.':
+      '使用量の合計は選択した期間を対象とします。',
+    'New request totals count cached tokens once. Historical totals use recorded token counts.':
+      '新しいリクエストの合計ではキャッシュ済みトークンを 1 回だけ数えます。過去の合計は記録されたトークン数を使用します。',
+    'A request can have multiple matching log entries.':
+      '1 つのリクエストに複数のログが一致する場合があります。',
+    'Storage estimates are labeled. PostgreSQL reuses deleted space; returning it to the OS requires VACUUM FULL or pg_repack.':
+      '保存容量の推定値はその旨を表示します。PostgreSQL は削除で空いた領域を再利用します。OS に領域を返すには VACUUM FULL または pg_repack が必要です。',
+    'Refresh the preview before retrying.':
+      '再試行する前にプレビューを更新してください。',
+    'Model list from the channel with the most models in this tag.':
+      'モデル一覧は、このタグで最も多くのモデルを持つチャネルのものです。',
+    'Browser storage could not save this chat.':
+      'ブラウザの保存領域にこのチャットを保存できませんでした。',
+  },
+  ru: {
+    'Usage totals cover the selected period.':
+      'Итоги использования охватывают выбранный период.',
+    'New request totals count cached tokens once. Historical totals use recorded token counts.':
+      'В новых итогах запросов кэшированные токены учитываются один раз. В исторических итогах используются записанные значения токенов.',
+    'A request can have multiple matching log entries.':
+      'Одному запросу могут соответствовать несколько записей.',
+    'Storage estimates are labeled. PostgreSQL reuses deleted space; returning it to the OS requires VACUUM FULL or pg_repack.':
+      'Оценочные размеры хранилища помечены как оценки. PostgreSQL повторно использует место, освобождённое при удалении; чтобы вернуть его операционной системе, нужны VACUUM FULL или pg_repack.',
+    'Refresh the preview before retrying.':
+      'Обновите предпросмотр перед повторной попыткой.',
+    'Model list from the channel with the most models in this tag.':
+      'Список моделей взят из канала с наибольшим числом моделей в этом теге.',
+    'Browser storage could not save this chat.':
+      'Хранилище браузера не смогло сохранить этот чат.',
+  },
+  vi: {
+    'Usage totals cover the selected period.':
+      'Tổng mức sử dụng bao gồm khoảng thời gian đã chọn.',
+    'New request totals count cached tokens once. Historical totals use recorded token counts.':
+      'Tổng của các yêu cầu mới chỉ tính token đã lưu đệm một lần. Tổng lịch sử dùng số token đã ghi lại.',
+    'A request can have multiple matching log entries.':
+      'Một yêu cầu có thể khớp nhiều mục nhật ký.',
+    'Storage estimates are labeled. PostgreSQL reuses deleted space; returning it to the OS requires VACUUM FULL or pg_repack.':
+      'Giá trị ước tính của dung lượng lưu trữ được ghi rõ. PostgreSQL tái sử dụng dung lượng do xóa dữ liệu giải phóng; để trả lại cho hệ điều hành cần VACUUM FULL hoặc pg_repack.',
+    'Refresh the preview before retrying.':
+      'Hãy làm mới bản xem trước trước khi thử lại.',
+    'Model list from the channel with the most models in this tag.':
+      'Danh sách mô hình lấy từ kênh có nhiều mô hình nhất trong thẻ này.',
+    'Browser storage could not save this chat.':
+      'Bộ nhớ trình duyệt không thể lưu đoạn chat này.',
+  },
+}
+
+for (const [locale, translations] of Object.entries(plainWordingTranslations)) {
+  Object.assign(newKeys[locale], translations)
 }
 
 async function main() {
@@ -2008,6 +2142,13 @@ async function main() {
     const json = JSON.parse(await fs.readFile(filePath, 'utf8'))
 
     let count = 0
+    for (const key of retiredWordingKeys) {
+      if (Object.prototype.hasOwnProperty.call(json.translation, key)) {
+        delete json.translation[key]
+        count++
+      }
+    }
+
     for (const [key, value] of Object.entries(trans)) {
       if (!Object.prototype.hasOwnProperty.call(json.translation, key)) {
         json.translation[key] = value

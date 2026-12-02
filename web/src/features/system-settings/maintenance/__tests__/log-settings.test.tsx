@@ -1094,7 +1094,7 @@ test('pending storage metadata does not block saving and later shows known, zero
   ).not.toBeInTheDocument()
   expect(
     within(storage).getByText(
-      'Storage sizes may be unavailable or estimated. PostgreSQL deletion makes space reusable; returning it to the OS requires a separate VACUUM FULL or pg_repack operation, never run automatically.'
+      'Storage estimates are labeled. PostgreSQL reuses deleted space; returning it to the OS requires VACUUM FULL or pg_repack.'
     )
   ).toBeVisible()
 })
