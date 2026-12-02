@@ -2006,6 +2006,8 @@ const retiredWordingKeys = [
   'Totals include verified retained history; some older usage may be missing.',
   'Previous-period coverage is incomplete; comparisons may be affected.',
   'This data may be unreliable, use with caution',
+  'Data comes from official vendor status pages and may be delayed. This page does not indicate the availability of this site.',
+  'Results describe the captured log set at the snapshot time, not a distributed freeze or proof of complete history. Changes that preserve counts and time ranges may not be detected. Logs may change after the check. Server-guarded cleanup remains the authority; this result does not authorize direct database deletion.',
 ]
 
 for (const locale of followUpTranslationLocales) {
@@ -2033,11 +2035,16 @@ const plainWordingTranslations = {
       'A request can have multiple matching log entries.',
     'Storage estimates are labeled. PostgreSQL reuses deleted space; returning it to the OS requires VACUUM FULL or pg_repack.':
       'Storage estimates are labeled. PostgreSQL reuses deleted space; returning it to the OS requires VACUUM FULL or pg_repack.',
-    'Refresh the preview before retrying.': 'Refresh the preview before retrying.',
+    'Refresh the preview before retrying.':
+      'Refresh the preview before retrying.',
     'Model list from the channel with the most models in this tag.':
       'Model list from the channel with the most models in this tag.',
     'Browser storage could not save this chat.':
       'Browser storage could not save this chat.',
+    'Data shows the status reported by official vendor pages. This site has separate availability.':
+      'Data shows the status reported by official vendor pages. This site has separate availability.',
+    'Verification compares retained logs with saved usage records. The freshness check detects changes to row counts and time ranges. Use server-guarded cleanup to delete logs.':
+      'Verification compares retained logs with saved usage records. The freshness check detects changes to row counts and time ranges. Use server-guarded cleanup to delete logs.',
   },
   zh: {
     'Usage totals cover the selected period.': '用量总计覆盖所选时间段。',
@@ -2051,6 +2058,10 @@ const plainWordingTranslations = {
     'Model list from the channel with the most models in this tag.':
       '模型列表来自该标签下模型最多的渠道。',
     'Browser storage could not save this chat.': '浏览器存储无法保存此对话。',
+    'Data shows the status reported by official vendor pages. This site has separate availability.':
+      '数据展示官方供应商页面报告的状态。本站可用性单独评估。',
+    'Verification compares retained logs with saved usage records. The freshness check detects changes to row counts and time ranges. Use server-guarded cleanup to delete logs.':
+      '校验结果将留存日志与已保存的用量记录进行比较。时效性检查会检测日志条数和时间范围的变化。请通过服务端保护的清理流程删除日志。',
   },
   'zh-TW': {
     'Usage totals cover the selected period.': '用量總計涵蓋所選時間範圍。',
@@ -2063,7 +2074,12 @@ const plainWordingTranslations = {
     'Refresh the preview before retrying.': '重試前請重新整理預覽。',
     'Model list from the channel with the most models in this tag.':
       '模型清單來自此標籤下模型最多的通道。',
-    'Browser storage could not save this chat.': '瀏覽器儲存空間無法儲存此對話。',
+    'Browser storage could not save this chat.':
+      '瀏覽器儲存空間無法儲存此對話。',
+    'Data shows the status reported by official vendor pages. This site has separate availability.':
+      '資料顯示官方供應商頁面回報的狀態。本站可用性另行評估。',
+    'Verification compares retained logs with saved usage records. The freshness check detects changes to row counts and time ranges. Use server-guarded cleanup to delete logs.':
+      '驗證結果會將留存日誌與已儲存的用量記錄進行比較。時效性檢查會偵測日誌筆數和時間範圍的變化。請透過伺服器保護的清理流程刪除日誌。',
   },
   fr: {
     'Usage totals cover the selected period.':
@@ -2074,11 +2090,16 @@ const plainWordingTranslations = {
       'Une requête peut correspondre à plusieurs entrées de journal.',
     'Storage estimates are labeled. PostgreSQL reuses deleted space; returning it to the OS requires VACUUM FULL or pg_repack.':
       'Les estimations de stockage sont signalées. PostgreSQL réutilise l’espace libéré par les suppressions ; le rendre au système d’exploitation nécessite VACUUM FULL ou pg_repack.',
-    'Refresh the preview before retrying.': 'Actualisez l’aperçu avant de réessayer.',
+    'Refresh the preview before retrying.':
+      'Actualisez l’aperçu avant de réessayer.'}]})
     'Model list from the channel with the most models in this tag.':
       'La liste des modèles provient du canal qui contient le plus de modèles dans ce tag.',
     'Browser storage could not save this chat.':
       'Le stockage du navigateur n’a pas pu enregistrer cette conversation.',
+    'Data shows the status reported by official vendor pages. This site has separate availability.':
+      'Les données présentent l’état signalé par les pages officielles des fournisseurs. La disponibilité de ce site est distincte.',
+    'Verification compares retained logs with saved usage records. The freshness check detects changes to row counts and time ranges. Use server-guarded cleanup to delete logs.':
+      'La vérification compare les journaux conservés aux enregistrements d’utilisation sauvegardés. Le contrôle de fraîcheur détecte les changements du nombre de lignes et des plages temporelles. Utilisez le nettoyage protégé par le serveur pour supprimer les journaux.',
   },
   ja: {
     'Usage totals cover the selected period.':
@@ -2095,6 +2116,10 @@ const plainWordingTranslations = {
       'モデル一覧は、このタグで最も多くのモデルを持つチャネルのものです。',
     'Browser storage could not save this chat.':
       'ブラウザの保存領域にこのチャットを保存できませんでした。',
+    'Data shows the status reported by official vendor pages. This site has separate availability.':
+      '公式ベンダーページが報告する状態を表示します。このサイトの稼働状況は別です。',
+    'Verification compares retained logs with saved usage records. The freshness check detects changes to row counts and time ranges. Use server-guarded cleanup to delete logs.':
+      '検証では保持されたログと保存済みの使用量記録を照合します。鮮度チェックは行数と時間範囲の変化を検出します。ログを削除するには、サーバー側で保護されたクリーンアップを使用してください。',
   },
   ru: {
     'Usage totals cover the selected period.':
@@ -2111,6 +2136,10 @@ const plainWordingTranslations = {
       'Список моделей взят из канала с наибольшим числом моделей в этом теге.',
     'Browser storage could not save this chat.':
       'Хранилище браузера не смогло сохранить этот чат.',
+    'Data shows the status reported by official vendor pages. This site has separate availability.':
+      'Данные показывают статус, сообщённый на официальных страницах поставщиков. Доступность этого сайта оценивается отдельно.',
+    'Verification compares retained logs with saved usage records. The freshness check detects changes to row counts and time ranges. Use server-guarded cleanup to delete logs.':
+      'Проверка сопоставляет сохранённые журналы с сохранёнными записями использования. Проверка актуальности обнаруживает изменения числа строк и временных диапазонов. Для удаления журналов используйте очистку с серверной защитой.',
   },
   vi: {
     'Usage totals cover the selected period.':
@@ -2127,6 +2156,10 @@ const plainWordingTranslations = {
       'Danh sách mô hình lấy từ kênh có nhiều mô hình nhất trong thẻ này.',
     'Browser storage could not save this chat.':
       'Bộ nhớ trình duyệt không thể lưu đoạn chat này.',
+    'Data shows the status reported by official vendor pages. This site has separate availability.':
+      'Dữ liệu hiển thị trạng thái do các trang chính thức của nhà cung cấp báo cáo. Tình trạng khả dụng của trang này được đánh giá riêng.',
+    'Verification compares retained logs with saved usage records. The freshness check detects changes to row counts and time ranges. Use server-guarded cleanup to delete logs.':
+      'Quá trình xác minh đối chiếu nhật ký được lưu giữ với bản ghi sử dụng đã lưu. Kiểm tra tính cập nhật phát hiện thay đổi về số dòng và khoảng thời gian. Hãy dùng chức năng dọn dẹp có bảo vệ phía máy chủ để xóa nhật ký.',
   },
 }
 
