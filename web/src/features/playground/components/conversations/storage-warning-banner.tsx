@@ -37,9 +37,7 @@ export function StorageWarningBanner(props: StorageWarningBannerProps) {
       ? t(
           'Browser storage is full or this chat is too large, so it could not be saved. Delete older chats or remove attachments to continue.'
         )
-      : t(
-          'This chat could not be saved to browser storage. Your latest changes may be lost.'
-        )
+      : t('Browser storage could not save this chat.')
 
   return (
     <div

@@ -316,7 +316,7 @@ test('retained verification is explicit and never starts cleanup automatically',
   ).toHaveTextContent('0')
   expect(
     within(verification).getByText(
-      'Results describe the captured log set at the snapshot time, not a distributed freeze or proof of complete history. Changes that preserve counts and time ranges may not be detected. Logs may change after the check. Server-guarded cleanup remains the authority; this result does not authorize direct database deletion.'
+      'Verification compares retained logs with saved usage records. The freshness check detects changes to row counts and time ranges. Use server-guarded cleanup to delete logs.'
     )
   ).toBeVisible()
   expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument()
@@ -1094,7 +1094,7 @@ test('pending storage metadata does not block saving and later shows known, zero
   ).not.toBeInTheDocument()
   expect(
     within(storage).getByText(
-      'Storage sizes may be unavailable or estimated. PostgreSQL deletion makes space reusable; returning it to the OS requires a separate VACUUM FULL or pg_repack operation, never run automatically.'
+      'Storage estimates are labeled. PostgreSQL reuses deleted space; returning it to the OS requires VACUUM FULL or pg_repack.'
     )
   ).toBeVisible()
 })

@@ -168,9 +168,7 @@ export function ModelUsageDrawer(props: ModelUsageDrawerProps) {
               </section>
 
               <p className='text-muted-foreground/70 text-xs'>
-                {t(
-                  'Usage is aggregated from hourly export buckets and may lag behind live traffic.'
-                )}
+                {t('Usage totals cover the selected period.')}
               </p>
             </div>
           )}

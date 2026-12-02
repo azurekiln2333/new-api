@@ -440,7 +440,7 @@ function RetainedLogVerification() {
       {reason && <p className='text-muted-foreground text-xs'>{reason}</p>}
       <p className='text-muted-foreground text-xs'>
         {t(
-          'Results describe the captured log set at the snapshot time, not a distributed freeze or proof of complete history. Changes that preserve counts and time ranges may not be detected. Logs may change after the check. Server-guarded cleanup remains the authority; this result does not authorize direct database deletion.'
+          'Verification compares retained logs with saved usage records. The freshness check detects changes to row counts and time ranges. Use server-guarded cleanup to delete logs.'
         )}
       </p>
     </section>

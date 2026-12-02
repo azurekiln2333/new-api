@@ -458,7 +458,7 @@ export function OfficialServiceStatus() {
           <Alert>
             <AlertDescription>
               {t(
-                'Data comes from official vendor status pages and may be delayed. This page does not indicate the availability of this site.'
+                'Data shows the status reported by official vendor pages. This site has separate availability.'
               )}
             </AlertDescription>
           </Alert>

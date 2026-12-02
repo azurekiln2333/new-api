@@ -126,7 +126,7 @@ it('renders attribution, source times and keyboard component disclosure without 
   expect(await card.findByText('Operational')).toBeVisible()
   expect(
     screen.getByText(
-      'Data comes from official vendor status pages and may be delayed. This page does not indicate the availability of this site.'
+      'Data shows the status reported by official vendor pages. This site has separate availability.'
     )
   ).toBeVisible()
   expect(card.getByText('Last successful fetch')).toBeVisible()

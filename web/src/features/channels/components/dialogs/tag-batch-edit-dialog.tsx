@@ -258,7 +258,7 @@ export function TagBatchEditDialog({
             />
             <p className='text-muted-foreground text-xs'>
               {t(
-                'Current models for the longest channel in this tag. May not include all models from all channels.'
+                'Model list from the channel with the most models in this tag.'
               )}
             </p>
           </div>
