@@ -24,6 +24,7 @@ import { describe, expect, it, vi } from 'vitest'
 import { Dialog } from '@/components/dialog'
 
 import { Combobox } from '../combobox'
+import { ComboboxInput } from '../combobox-input'
 import { Sheet, SheetContent, SheetTitle } from '../sheet'
 
 const options = [
@@ -181,6 +182,85 @@ describe('searchable single selection', () => {
       screen.getByRole('option', { name: 'Unavailable provider' })
     )
     expect(change).not.toHaveBeenCalled()
+  })
+})
+
+function CustomInputFixture(props: { disabled?: boolean }) {
+  const [value, setValue] = useState('custom-provider')
+  return (
+    <ComboboxInput
+      options={options}
+      value={value}
+      onValueChange={setValue}
+      aria-label='Custom provider'
+      allowCustomValue
+      disabled={props.disabled}
+    />
+  )
+}
+
+describe('free-text suggestions', () => {
+  it('portals outside the clipping Dialog, bounds the scrollable list, and selects with the keyboard without closing the Dialog', async () => {
+    render(
+      <Dialog open title='Custom provider settings'>
+        <CustomInputFixture />
+      </Dialog>
+    )
+    const user = userEvent.setup()
+    const dialog = screen.getByRole('dialog', {
+      name: 'Custom provider settings',
+    })
+    const input = screen.getByRole('combobox', { name: 'Custom provider' })
+    await user.click(input)
+    const list = await screen.findByRole('listbox')
+    expect(document.body).toContainElement(list)
+    expect(dialog).not.toContainElement(list)
+    expect(dialog).toHaveClass('overflow-x-hidden', 'overflow-y-auto')
+    expect(list).toHaveClass(
+      'overflow-y-auto',
+      'max-h-[min(200px,var(--available-height))]'
+    )
+    expect(list.closest('[data-slot="combobox-content"]')).toHaveClass(
+      'max-h-(--available-height)'
+    )
+
+    await user.clear(input)
+    await user.type(input, 'gemini')
+    await user.keyboard('{ArrowDown}{Enter}')
+    expect(input).toHaveValue('Google')
+    expect(input).toHaveFocus()
+    expect(input).toHaveAttribute('aria-expanded', 'false')
+    expect(dialog).toBeVisible()
+
+    await user.click(input)
+    await user.clear(input)
+    await user.type(input, 'custom-vendor')
+    await user.keyboard('{Enter}')
+    expect(input).toHaveValue('custom-vendor')
+    expect(input).toHaveAttribute('aria-expanded', 'false')
+    expect(dialog).toBeVisible()
+  })
+
+  it('rejects disabled options, closes only suggestions on Escape, and keeps a disabled input closed', async () => {
+    const view = render(<CustomInputFixture />)
+    const user = userEvent.setup()
+    const input = screen.getByRole('combobox', { name: 'Custom provider' })
+    await user.click(input)
+    const unavailable = await screen.findByRole('option', {
+      name: 'Unavailable provider',
+    })
+    expect(unavailable).toHaveAttribute('aria-disabled', 'true')
+    await user.click(unavailable)
+    expect(input).toHaveValue('custom-provider')
+    await user.keyboard('{Escape}')
+    expect(input).toHaveAttribute('aria-expanded', 'false')
+    expect(input).toHaveValue('custom-provider')
+
+    view.rerender(<CustomInputFixture disabled />)
+    expect(input).toBeDisabled()
+    await user.click(input)
+    expect(input).toHaveAttribute('aria-expanded', 'false')
+    expect(screen.queryByRole('listbox')).not.toBeInTheDocument()
   })
 })
 

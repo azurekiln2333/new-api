@@ -22,10 +22,51 @@ import { createInstance } from 'i18next'
 import { I18nextProvider } from 'react-i18next'
 import { expect, test, vi } from 'vitest'
 
+import { Dialog } from '@/components/dialog'
 import en from '@/i18n/locales/en.json'
 import zh from '@/i18n/locales/zh.json'
 
 import { ModelMappingEditor } from '../model-mapping-editor'
+
+test('nested mapping suggestions escape the modal scroll boundary and keyboard selection preserves its free-text draft', async () => {
+  const user = userEvent.setup()
+  const onChange = vi.fn()
+  render(
+    <Dialog open title='Key settings'>
+      <Dialog open title='Model Mapping'>
+        <ModelMappingEditor
+          value='{"alias":"custom-upstream"}'
+          onChange={onChange}
+          targetModelOptions={['upstream-10', 'upstream-2', 'upstream-3']}
+        />
+      </Dialog>
+    </Dialog>
+  )
+  const dialog = screen.getByRole('dialog', { name: 'Model Mapping' })
+  const target = screen.getByRole('combobox', { name: 'Upstream Model Name' })
+  await user.click(target)
+  const list = await screen.findByRole('listbox')
+  expect(dialog).not.toContainElement(list)
+  expect(list).toHaveClass('overflow-y-auto')
+  expect(list.closest('[data-slot="combobox-content"]')).toHaveClass(
+    'max-h-(--available-height)'
+  )
+  await user.clear(target)
+  await user.type(target, 'upstream-')
+  await user.keyboard('{ArrowDown}{Enter}')
+  expect(target).toHaveValue('upstream-2')
+  expect(onChange).toHaveBeenLastCalledWith('{\n  "alias": "upstream-2"\n}')
+  expect(dialog).toBeVisible()
+  expect(target).toHaveFocus()
+
+  await user.click(target)
+  await user.clear(target)
+  await user.type(target, 'unlisted-upstream')
+  await user.keyboard('{Escape}')
+  expect(target).toHaveValue('unlisted-upstream')
+  expect(target).toHaveAttribute('aria-expanded', 'false')
+  expect(dialog).toBeVisible()
+})
 
 test('external mapping changes update the editor without emitting an edit', () => {
   const onChange = vi.fn()
