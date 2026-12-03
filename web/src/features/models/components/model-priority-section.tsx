@@ -17,13 +17,19 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { useQuery } from '@tanstack/react-query'
-import { useId, useMemo, useState } from 'react'
+import { ChevronDown } from 'lucide-react'
+import { useEffect, useId, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { EmptyState } from '@/components/empty-state'
 import { ErrorState } from '@/components/error-state'
 import { LoadingState } from '@/components/loading-state'
-import { ModelSelector } from '@/components/model-group-selector'
+import {
+  Collapsible,
+  CollapsibleContent,
+  CollapsibleTrigger,
+} from '@/components/ui/collapsible'
+import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import {
   Select,
@@ -64,8 +70,9 @@ export function ModelPrioritySection() {
     }),
     [user?.id, user?.role, canRead, canWrite]
   )
+
   if (!canRead) return null
-  // Unmount old selections, Undo, confirmations and requests on access changes.
+
   return (
     <ModelPriorityCatalog
       key={JSON.stringify([identity, sessionId])}
@@ -87,6 +94,7 @@ function ModelPriorityCatalog(props: {
   const models = modelsQuery.data
   const errorStatus = getServerErrorStatus(modelsQuery.error)
   const accessDenied = errorStatus === 401 || errorStatus === 403
+
   if (modelsQuery.isPending) return <LoadingState />
   if (modelsQuery.isError && (accessDenied || !models?.length)) {
     return (
@@ -104,7 +112,7 @@ function ModelPriorityCatalog(props: {
   }
 
   return (
-    <ModelPriorityEditor
+    <ModelPriorityCatalogView
       identity={props.identity}
       models={models}
       available={!modelsQuery.isError}
@@ -114,7 +122,7 @@ function ModelPriorityCatalog(props: {
   )
 }
 
-function ModelPriorityEditor(props: {
+function ModelPriorityCatalogView(props: {
   identity: ModelChannelPriorityQueryIdentity
   models: ModelChannelPriorityModel[]
   available: boolean
@@ -122,61 +130,190 @@ function ModelPriorityEditor(props: {
   onRetry: () => void
 }) {
   const { t } = useTranslation()
-  const modelId = useId()
-  const scopeId = useId()
-  const [model, setModel] = useState(props.models[0].model)
+  const groupId = useId()
+  const searchId = useId()
   const [group, setGroup] = useState('')
-  const selected = props.models.find((item) => item.model === model)
-  const options = useMemo(
+  const [search, setSearch] = useState('')
+  const [expandedModel, setExpandedModel] = useState<string | null>(
+    props.models[0]?.model ?? null
+  )
+
+  const groups = useMemo(
     () =>
-      props.models.map((item) => ({
-        label: item.model,
-        value: item.model,
-      })),
+      [
+        ...new Set(
+          props.models
+            .flatMap((model) => model.groups)
+            .filter((value) => value !== 'auto')
+        ),
+      ].sort((a, b) => a.localeCompare(b)),
     [props.models]
   )
-  const groups = [
-    ...new Set([
-      ...(selected?.groups ?? []),
-      ...(selected?.override_scopes ?? []),
-    ]),
-  ].filter((value) => value !== '' && value !== 'auto')
-  const scopeAvailable = group === '' || groups.includes(group)
-  const scopeOptions = [
-    { value: '', label: t('All Groups') },
-    ...groups.map((value) => ({ value, label: value })),
-  ]
+  const groupOptions = useMemo(
+    () => [
+      { value: '', label: t('All Groups') },
+      ...groups.map((value) => ({ value, label: value })),
+    ],
+    [groups, t]
+  )
+  const visibleModels = useMemo(() => {
+    const keyword = search.trim().toLowerCase()
+    return props.models.filter((model) => {
+      if (group !== '' && !model.groups.includes(group)) return false
+      return !keyword || model.model.toLowerCase().includes(keyword)
+    })
+  }, [group, props.models, search])
+
+  useEffect(() => {
+    if (
+      expandedModel !== null &&
+      !visibleModels.some((model) => model.model === expandedModel)
+    ) {
+      setExpandedModel(null)
+    }
+  }, [expandedModel, visibleModels])
 
   return (
     <div className='flex h-full min-h-0 flex-col gap-4'>
       {props.available ? (
         <div className='flex shrink-0 flex-wrap items-end gap-3'>
-          <div className='flex min-w-0 flex-1 flex-col gap-2 sm:max-w-md'>
-            <Label htmlFor={modelId}>{t('Model')}</Label>
-            <ModelSelector
-              triggerId={modelId}
-              selectedModel={model}
-              models={options}
-              onModelChange={(value) => {
-                setModel(value)
-                setGroup('')
-              }}
-              className='w-full justify-start sm:w-full'
-            />
-          </div>
-          <div className='flex min-w-0 flex-1 flex-col gap-2 sm:max-w-xs'>
-            <Label htmlFor={scopeId}>{t('Scope')}</Label>
+          <div className='flex min-w-40 flex-1 flex-col gap-2 sm:max-w-xs'>
+            <Label htmlFor={groupId}>{t('Group')}</Label>
             <Select
               value={group}
-              items={scopeOptions}
-              disabled={!selected}
+              items={groupOptions}
               onValueChange={(value) => {
-                if (value !== null) setGroup(value)
+                if (value !== null) {
+                  setGroup(value)
+                  setExpandedModel(null)
+                }
+              }}
+            >
+              <SelectTrigger id={groupId} className='w-full'>
+                <SelectValue>
+                  {group === '' ? t('All Groups') : group}
+                </SelectValue>
+              </SelectTrigger>
+              <SelectContent>
+                <SelectGroup>
+                  {groupOptions.map((option) => (
+                    <SelectItem key={option.value} value={option.value}>
+                      {option.label}
+                    </SelectItem>
+                  ))}
+                </SelectGroup>
+              </SelectContent>
+            </Select>
+          </div>
+          <div className='flex min-w-48 flex-1 flex-col gap-2 sm:max-w-md'>
+            <Label htmlFor={searchId}>{t('Search models')}</Label>
+            <Input
+              id={searchId}
+              value={search}
+              placeholder={t('Search models...')}
+              onChange={(event) => setSearch(event.target.value)}
+            />
+          </div>
+          <p className='text-muted-foreground basis-full text-xs'>
+            {group === ''
+              ? t('All Groups is a configuration scope')
+              : t('Models in this group')}
+          </p>
+        </div>
+      ) : (
+        <ErrorState
+          description={getServerErrorMessage(
+            props.error,
+            t('Failed to load models')
+          )}
+          onRetry={props.onRetry}
+        />
+      )}
+
+      {visibleModels.length ? (
+        <div
+          hidden={!props.available}
+          className='min-h-0 flex-1 overflow-auto rounded-lg border px-3'
+        >
+          {visibleModels.map((model) => (
+            <ModelPriorityRow
+              key={JSON.stringify([group, model.model])}
+              model={model}
+              group={group}
+              identity={props.identity}
+              expanded={expandedModel === model.model}
+              available={props.available}
+              onOpenChange={(open) =>
+                setExpandedModel(open ? model.model : null)
+              }
+            />
+          ))}
+        </div>
+      ) : (
+        props.available && <EmptyState title={t('No models found')} />
+      )}
+    </div>
+  )
+}
+
+function ModelPriorityRow(props: {
+  model: ModelChannelPriorityModel
+  group: string
+  identity: ModelChannelPriorityQueryIdentity
+  expanded: boolean
+  available: boolean
+  onOpenChange: (open: boolean) => void
+}) {
+  const { t } = useTranslation()
+  const scopeId = useId()
+  const [scope, setScope] = useState(props.group)
+
+  const canManageSavedScopes = props.group === ''
+  const scopeOptions = useMemo(() => {
+    const values = canManageSavedScopes
+      ? [...new Set(['', ...props.model.groups, ...props.model.override_scopes])]
+          .filter((value) => value !== 'auto')
+          .sort((left, right) => {
+            if (left === '') return -1
+            if (right === '') return 1
+            return left.localeCompare(right)
+          })
+      : [props.group]
+    return values.map((value) => ({
+      value,
+      label: value === '' ? t('All Groups') : value,
+    }))
+  }, [canManageSavedScopes, props.group, props.model, t])
+
+  return (
+    <Collapsible
+      open={props.expanded}
+      onOpenChange={props.onOpenChange}
+      className='border-b last:border-b-0'
+    >
+      <CollapsibleTrigger className='flex w-full items-center gap-3 py-3 text-left text-sm font-medium outline-none hover:underline focus-visible:ring-3 focus-visible:ring-ring/50'>
+        <span className='min-w-0 flex-1 truncate font-semibold'>
+          {props.model.model}
+        </span>
+        <ChevronDown
+          aria-hidden='true'
+          className='text-muted-foreground size-4 shrink-0 transition-transform data-[state=open]:rotate-180'
+        />
+      </CollapsibleTrigger>
+      <CollapsibleContent className='pt-1 pb-4'>
+        {props.expanded && canManageSavedScopes && scopeOptions.length > 1 ? (
+          <div className='mb-3 flex max-w-xs flex-col gap-2'>
+            <Label htmlFor={scopeId}>{t('Scope')}</Label>
+            <Select
+              value={scope}
+              items={scopeOptions}
+              onValueChange={(value) => {
+                if (value !== null) setScope(value)
               }}
             >
               <SelectTrigger id={scopeId} className='w-full'>
                 <SelectValue>
-                  {group === '' ? t('All Groups') : group}
+                  {scope === '' ? t('All Groups') : scope}
                 </SelectValue>
               </SelectTrigger>
               <SelectContent>
@@ -190,28 +327,25 @@ function ModelPriorityEditor(props: {
               </SelectContent>
             </Select>
           </div>
-        </div>
-      ) : (
-        <ErrorState
-          description={getServerErrorMessage(
-            props.error,
-            t('Failed to load models')
-          )}
-          onRetry={props.onRetry}
-        />
-      )}
-      {selected && scopeAvailable ? (
-        <ModelPriorityList
-          key={JSON.stringify([model, group])}
-          model={model}
-          group={group}
-          identity={props.identity}
-          hasOverrides={selected.override_scopes.includes(group)}
-          available={props.available}
-        />
-      ) : (
-        props.available && <EmptyState title={t('No channels found')} />
-      )}
-    </div>
+        ) : null}
+        {props.expanded ? (
+          <>
+            {scope !== '' && !props.model.groups.includes(scope) ? (
+              <p className='text-muted-foreground mb-3 text-xs'>
+                {t('This saved scope has no current model channels')}
+              </p>
+            ) : null}
+            <ModelPriorityList
+              key={JSON.stringify([props.model.model, scope])}
+              model={props.model.model}
+              group={scope}
+              identity={props.identity}
+              hasOverrides={props.model.override_scopes.includes(scope)}
+              available={props.available}
+            />
+          </>
+        ) : null}
+      </CollapsibleContent>
+    </Collapsible>
   )
 }
