@@ -75,8 +75,39 @@ func ClaudeResponsesStreamHandler(c *gin.Context, resp *http.Response, info *rel
 		if !handled {
 			return false
 		}
-		for _, result := range failureResults {
-			if !sendResult(result) {
+		// The carrier is present only when the failure error itself carried one;
+		// this wrapper never derives it from the synthetic internal status.
+		upstreamStatus, hasUpstreamStatus := apiErr.GetUpstreamStatusCode()
+		for index, result := range failureResults {
+			// Only the protocol terminal event reports the received upstream HTTP
+			// status. relaykit's converter keeps its provider-neutral payload, and
+			// a failure without a captured response adds no field.
+			if index < len(failureResults)-1 || !hasUpstreamStatus {
+				if !sendResult(result) {
+					return true
+				}
+				continue
+			}
+			event, ok := result.Value.(relayconvert.ChatToResponsesStreamEvent)
+			if !ok {
+				streamErr = types.NewOpenAIError(
+					fmt.Errorf("expected OpenAI Responses stream event, got %T", result.Value),
+					types.ErrorCodeBadResponse,
+					http.StatusInternalServerError,
+				)
+				return true
+			}
+			event.Payload.Type = event.Type
+			data, marshalErr := common.Marshal(struct {
+				dto.ResponsesStreamResponse
+				UpstreamStatus int `json:"upstream_status"`
+			}{ResponsesStreamResponse: event.Payload, UpstreamStatus: upstreamStatus})
+			if marshalErr != nil {
+				streamErr = types.NewOpenAIError(marshalErr, types.ErrorCodeJsonMarshalFailed, http.StatusInternalServerError)
+				return true
+			}
+			if writeErr := helper.ResponseChunkData(c, dto.ResponsesStreamResponse{Type: event.Type}, string(data)); writeErr != nil {
+				streamErr = types.NewOpenAIError(writeErr, types.ErrorCodeBadResponse, http.StatusInternalServerError)
 				return true
 			}
 		}

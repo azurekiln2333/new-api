@@ -340,6 +340,7 @@ func writeResponsesTerminalError(c *gin.Context, failure *types.NewAPIError) {
 			"error":  failure.ToOpenAIError(common.UpstreamAddresses(c)...),
 		},
 	}
+	service.AddOutboundUpstreamStatus(payload, failure)
 	body, err := common.Marshal(payload)
 	if err != nil {
 		return

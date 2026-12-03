@@ -15,6 +15,7 @@ import (
 	taskdto "github.com/QuantumNous/new-api/dto"
 	"github.com/QuantumNous/new-api/i18n"
 	"github.com/QuantumNous/new-api/logger"
+	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
 
@@ -35,6 +36,18 @@ func PrepareSafeClientError(c *gin.Context, apiErr *types.NewAPIError, requestID
 		requestID = requestIDs[0]
 	}
 	return prepareSafeClientError(apiErr, i18n.StatedLang(c), requestID)
+}
+
+// AddOutboundUpstreamStatus reports a received upstream HTTP status on a
+// protocol envelope whose HTTP status was already committed. A local error
+// without a captured upstream response adds no field.
+func AddOutboundUpstreamStatus(payload map[string]any, apiErr *types.NewAPIError) {
+	if apiErr == nil {
+		return
+	}
+	if status, ok := apiErr.GetUpstreamStatusCode(); ok {
+		payload["upstream_status"] = status
+	}
 }
 
 // SanitizeUpstreamErrorEvent prepares only error members of a provider event.
@@ -161,48 +174,70 @@ func prepareSafeClientError(apiErr *types.NewAPIError, language, requestID strin
 	// channel, capacity or transport error. RelayErrorSource owns retry/health
 	// policy, so its code precedence must not decide outbound disclosure.
 	if apiErr.GetErrorType() != types.ErrorTypeNewAPIError || RelayErrorSource(apiErr) == "upstream" {
-		messageKey, code := i18n.MsgRelayUpstreamError, "upstream_error"
+		classificationStatus := apiErr.StatusCode
+		if upstreamStatus, ok := apiErr.GetUpstreamStatusCode(); ok {
+			classificationStatus = upstreamStatus
+		}
+		category := model.UpstreamErrorGeneric
+		code := string(model.UpstreamErrorGeneric)
 		rejection := UpstreamRejectionNone
 		// A projection may cross more than one outbound writer. Its fixed
 		// category remains useful when the next writer prepares it again.
 		switch apiErr.GetErrorCode() {
-		case types.ErrorCode(UpstreamRejectionQuota):
+		case types.ErrorCode(model.UpstreamErrorQuotaExhausted):
 			rejection = UpstreamRejectionQuota
-		case types.ErrorCode(UpstreamRejectionRateLimit):
+		case types.ErrorCode(model.UpstreamErrorRateLimit):
 			rejection = UpstreamRejectionRateLimit
-		case types.ErrorCode(UpstreamRejectionConcurrency):
+		case types.ErrorCode(model.UpstreamErrorConcurrency):
 			rejection = UpstreamRejectionConcurrency
+		case types.ErrorCode(model.UpstreamErrorFirstByteTimeout):
+			category = model.UpstreamErrorFirstByteTimeout
+			code = string(model.UpstreamErrorFirstByteTimeout)
+		case types.ErrorCode(model.UpstreamErrorUnavailable):
+			category = model.UpstreamErrorUnavailable
+			code = string(model.UpstreamErrorUnavailable)
+		case types.ErrorCode(model.UpstreamErrorRejected):
+			category = model.UpstreamErrorRejected
+			code = string(model.UpstreamErrorRejected)
+		case types.ErrorCode(model.UpstreamErrorGeneric):
+			category = model.UpstreamErrorGeneric
 		default:
 			upstreamError := apiErr.ToOpenAIError()
 			rejection = ClassifyUpstreamError(upstreamFieldText(upstreamError.Code), upstreamError.Type, upstreamError.Message)
-			if apiErr.StatusCode == http.StatusPaymentRequired {
+			if classificationStatus == http.StatusPaymentRequired {
 				rejection = UpstreamRejectionQuota
-			} else if rejection == UpstreamRejectionNone && apiErr.StatusCode == http.StatusTooManyRequests {
+			} else if rejection == UpstreamRejectionNone && classificationStatus == http.StatusTooManyRequests {
 				rejection = UpstreamRejectionRateLimit
 			}
 		}
 		if IsUpstreamFirstByteTimeout(apiErr) || apiErr.GetErrorCode() == types.ErrorCodeUpstreamFirstByteTimeout {
 			rejection = UpstreamRejectionNone
+			category, code = model.UpstreamErrorFirstByteTimeout, string(model.UpstreamErrorFirstByteTimeout)
 		}
 		switch rejection {
 		case UpstreamRejectionQuota:
-			messageKey, code = i18n.MsgRelayUpstreamQuotaRestriction, string(UpstreamRejectionQuota)
+			category, code = model.UpstreamErrorQuotaExhausted, string(model.UpstreamErrorQuotaExhausted)
 		case UpstreamRejectionRateLimit:
-			messageKey, code = i18n.MsgRelayUpstreamRateLimit, string(UpstreamRejectionRateLimit)
+			category, code = model.UpstreamErrorRateLimit, string(model.UpstreamErrorRateLimit)
 		case UpstreamRejectionConcurrency:
-			messageKey, code = i18n.MsgRelayUpstreamUnavailable, string(UpstreamRejectionConcurrency)
+			category, code = model.UpstreamErrorConcurrency, string(model.UpstreamErrorConcurrency)
 		default:
 			switch {
-			case IsUpstreamFirstByteTimeout(apiErr) || apiErr.GetErrorCode() == types.ErrorCodeUpstreamFirstByteTimeout:
-				messageKey, code = i18n.MsgRelayUpstreamFirstByteTimeout, string(types.ErrorCodeUpstreamFirstByteTimeout)
-			case apiErr.StatusCode >= http.StatusInternalServerError:
-				messageKey, code = i18n.MsgRelayUpstreamUnavailable, "upstream_unavailable"
-			case apiErr.StatusCode >= http.StatusBadRequest && apiErr.StatusCode < http.StatusInternalServerError:
-				messageKey, code = i18n.MsgRelayUpstreamRejected, "upstream_rejected"
+			case category == model.UpstreamErrorFirstByteTimeout:
+			case category == model.UpstreamErrorUnavailable || classificationStatus >= http.StatusInternalServerError:
+				category, code = model.UpstreamErrorUnavailable, string(model.UpstreamErrorUnavailable)
+			case category == model.UpstreamErrorRejected || classificationStatus >= http.StatusBadRequest && classificationStatus < http.StatusInternalServerError:
+				category, code = model.UpstreamErrorRejected, string(model.UpstreamErrorRejected)
 			}
 		}
-		message = i18n.Translate(language, messageKey)
+		message = model.CurrentRequestPolicy().UpstreamErrorMessage(category, language)
 		projected = *types.WithOpenAIError(types.OpenAIError{Message: message, Type: "upstream_error", Code: code}, apiErr.StatusCode)
+		// Only the outbound copy takes the received status. Retry, health and
+		// accounting keep reading the original error, including a mapping.
+		if upstreamStatus, ok := apiErr.GetUpstreamStatusCode(); ok {
+			projected.StatusCode = upstreamStatus
+			projected.UpstreamStatusCode = &upstreamStatus
+		}
 		if types.IsSkipRetryError(apiErr) {
 			types.ErrOptionWithSkipRetry()(&projected)
 		}
@@ -310,6 +345,11 @@ func ClaudeErrorWrapperLocal(err error, code string, statusCode int) *dto.Claude
 
 func RelayErrorHandler(ctx context.Context, resp *http.Response, showBodyWhenFail bool) (newApiErr *types.NewAPIError) {
 	newApiErr = types.InitOpenAIError(types.ErrorCodeBadResponseStatusCode, resp.StatusCode)
+	defer func() {
+		if newApiErr != nil {
+			types.ErrOptionWithUpstreamStatusCode(resp.StatusCode)(newApiErr)
+		}
+	}()
 
 	responseBody, err := io.ReadAll(resp.Body)
 	if err != nil {

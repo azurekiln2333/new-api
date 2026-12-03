@@ -496,15 +496,19 @@ func (u *responsesToolUsage) observeItem(info *relaycommon.RelayInfo, item *dto.
 func writeConvertedTerminalError(c *gin.Context, info *relaycommon.RelayInfo, streamErr *types.NewAPIError) {
 	streamErr = service.PrepareSafeClientError(c, streamErr)
 	if info.RelayFormat == types.RelayFormatClaude {
-		payload, err := common.Marshal(gin.H{"type": "error", "error": streamErr.ToClaudeError(common.UpstreamAddresses(c)...)})
+		payload := gin.H{"type": "error", "error": streamErr.ToClaudeError(common.UpstreamAddresses(c)...)}
+		service.AddOutboundUpstreamStatus(payload, streamErr)
+		body, err := common.Marshal(payload)
 		if err != nil {
 			return
 		}
-		_, _ = c.Writer.Write([]byte("event: error\ndata: " + string(payload) + "\n\n"))
+		_, _ = c.Writer.Write([]byte("event: error\ndata: " + string(body) + "\n\n"))
 		_ = helper.FlushWriter(c)
 		return
 	}
-	payload, err := common.Marshal(gin.H{"error": streamErr.ToOpenAIError(common.UpstreamAddresses(c)...)})
+	envelope := gin.H{"error": streamErr.ToOpenAIError(common.UpstreamAddresses(c)...)}
+	service.AddOutboundUpstreamStatus(envelope, streamErr)
+	payload, err := common.Marshal(envelope)
 	if err != nil {
 		return
 	}

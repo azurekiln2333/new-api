@@ -1242,6 +1242,9 @@ func buildResponsesWSErrorPayload(eventID, streamID string, apiErr *types.NewAPI
 		return nil, errors.New("api error is nil")
 	}
 	status := apiErr.StatusCode
+	if upstreamStatus, ok := apiErr.GetUpstreamStatusCode(); ok {
+		status = upstreamStatus
+	}
 	if status == 0 {
 		status = http.StatusInternalServerError
 	}
