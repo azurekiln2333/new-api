@@ -456,7 +456,7 @@ func TestModelChannelPriorityDatabaseMatrix(t *testing.T) {
 			common.MemoryCacheEnabled = false
 			initCol()
 			t.Cleanup(func() {
-				require.NoError(t, db.Migrator().DropTable(&ModelChannelPriority{}, &Ability{}, &Channel{}))
+				require.NoError(t, db.Migrator().DropTable(&ModelChannelPriority{}, &Ability{}, &Channel{}, &Option{}))
 				channelSyncLock.Lock()
 				modelChannelPriorityIndex = nil
 				channelSyncLock.Unlock()
@@ -474,7 +474,7 @@ func TestModelChannelPriorityDatabaseMatrix(t *testing.T) {
 			require.NoError(t, db.Raw(query).Scan(&version).Error)
 			t.Logf("database version: %s", version)
 
-			tables := []any{&Channel{}, &Ability{}, &ModelChannelPriority{}}
+			tables := []any{&Channel{}, &Ability{}, &ModelChannelPriority{}, &Option{}}
 			// Startup runs the additive migration on every boot; both passes must succeed.
 			require.NoError(t, db.AutoMigrate(tables...))
 			require.NoError(t, db.AutoMigrate(tables...))
