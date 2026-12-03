@@ -3,6 +3,7 @@ package controller
 import (
 	"bufio"
 	"context"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -22,6 +23,7 @@ import (
 	"github.com/QuantumNous/new-api/relay/channel/jimeng"
 	"github.com/QuantumNous/new-api/relay/channel/openai"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
+	relayconstant "github.com/QuantumNous/new-api/relay/constant"
 	"github.com/QuantumNous/new-api/relay/helper"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
@@ -594,6 +596,142 @@ func TestRealtimeUpstreamErrorProjection(t *testing.T) {
 		assert.Zero(t, outcome.usage.TotalTokens, "an error event must not invent billable usage")
 	case <-time.After(5 * time.Second):
 		t.Fatal("realtime handler did not finish after the client closed")
+	}
+
+	for _, tc := range []struct {
+		name     string
+		upstream int
+		internal int
+		mapped   int
+		category model.UpstreamErrorCategory
+	}{
+		{name: "received forbidden handshake after downstream upgrade", upstream: http.StatusForbidden, internal: http.StatusForbidden, mapped: http.StatusServiceUnavailable, category: model.UpstreamErrorRejected},
+		{name: "received rate limited handshake after downstream upgrade", upstream: http.StatusTooManyRequests, internal: http.StatusTooManyRequests, mapped: http.StatusBadRequest, category: model.UpstreamErrorRateLimit},
+		{name: "pure dial failure after downstream upgrade", internal: http.StatusInternalServerError, mapped: http.StatusForbidden},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			requests := make(chan channelDiagnosticWire, 1)
+			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				requests <- captureChannelDiagnostic(r)
+				w.WriteHeader(tc.upstream)
+				_, _ = io.WriteString(w, `{"error":{"message":"private handshake refusal sk-handshake-secret"}}`)
+			}))
+			t.Cleanup(upstream.Close)
+			if tc.upstream == 0 {
+				upstream.Close()
+			}
+			requestContext, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+			t.Cleanup(cancel)
+			dispatch, _ := gin.CreateTestContext(httptest.NewRecorder())
+			dispatch.Request = httptest.NewRequestWithContext(requestContext, http.MethodGet, "/v1/responses", nil)
+			info := &relaycommon.RelayInfo{
+				RelayFormat: types.RelayFormatOpenAIResponses, RelayMode: relayconstant.RelayModeResponses,
+				RequestURLPath: "/v1/responses", IsChannelTest: true,
+				ChannelMeta: &relaycommon.ChannelMeta{
+					ChannelType: constant.ChannelTypeOpenAI, ApiType: constant.APITypeOpenAI,
+					ChannelBaseUrl: upstream.URL, ApiKey: "handshake-channel-key",
+					ChannelKeyProtocol: dto.ChannelEndpointResponses,
+				},
+			}
+			connection, dispatchErr := channel.DoWssRequest(&openai.Adaptor{}, dispatch, info, nil)
+			if connection != nil {
+				t.Cleanup(func() { assert.NoError(t, connection.Close()) })
+			}
+			require.Error(t, dispatchErr)
+			require.Nil(t, connection)
+			var apiErr *types.NewAPIError
+			require.ErrorAs(t, dispatchErr, &apiErr)
+			require.Equal(t, tc.internal, apiErr.StatusCode)
+			if tc.upstream != 0 {
+				wire := takeChannelDiagnostic(t, requests)
+				assert.Equal(t, "/v1/responses", wire.path)
+				assert.Equal(t, "websocket", strings.ToLower(wire.headers.Get("Upgrade")), "the carrier comes from an actual upstream handshake")
+			} else {
+				assert.Empty(t, requests, "the closed endpoint cannot return upstream headers")
+			}
+			wrapped := types.NewError(fmt.Errorf("relay dispatch: %w", dispatchErr), types.ErrorCodeDoRequestFailed)
+			require.Same(t, apiErr, wrapped, "wrapping retains the received response carrier")
+			service.ResetStatusCode(wrapped, fmt.Sprintf(`{"%d":%d}`, tc.internal, tc.mapped))
+			require.Equal(t, tc.mapped, wrapped.StatusCode)
+			originalCause, originalEnvelope, originalCarrier := wrapped.Err, wrapped.RelayError, wrapped.UpstreamStatusCode
+			finished := make(chan *types.NewAPIError, 1)
+			engine := gin.New()
+			engine.GET("/realtime", func(c *gin.Context) {
+				defer close(finished)
+				client, err := upgrader.Upgrade(c.Writer, c.Request, nil)
+				if !assert.NoError(t, err) {
+					return
+				}
+				defer client.Close()
+				c.Set(common.RequestIdKey, "realtime-handshake-request")
+				projected := service.PrepareSafeClientError(c, wrapped)
+				helper.WssError(c, client, projected.ToOpenAIError(), wrapped)
+				finished <- projected
+			})
+			gateway := httptest.NewServer(engine)
+			t.Cleanup(gateway.Close)
+			client, response, err := websocket.DefaultDialer.DialContext(requestContext, "ws"+strings.TrimPrefix(gateway.URL, "http")+"/realtime", http.Header{"Accept-Language": {i18n.LangEn}})
+			require.NoError(t, err)
+			t.Cleanup(func() { assert.NoError(t, client.Close()) })
+			require.NotNil(t, response)
+			assert.Equal(t, http.StatusSwitchingProtocols, response.StatusCode, "the final error is written after a real downstream upgrade")
+			require.NoError(t, client.SetReadDeadline(time.Now().Add(5*time.Second)))
+			kind, body, err := client.ReadMessage()
+			require.NoError(t, err)
+			assert.Equal(t, websocket.TextMessage, kind)
+			var event struct {
+				Type     string            `json:"type"`
+				EventID  string            `json:"event_id"`
+				Upstream *int              `json:"upstream_status"`
+				Error    types.OpenAIError `json:"error"`
+			}
+			require.NoError(t, common.Unmarshal(body, &event))
+			var fields map[string]common.RawMessage
+			require.NoError(t, common.Unmarshal(body, &fields))
+			assert.Equal(t, "error", event.Type)
+			assert.Equal(t, "evt_realtime-handshake-request", event.EventID)
+			var projected *types.NewAPIError
+			select {
+			case projected = <-finished:
+				require.NotNil(t, projected)
+			case <-time.After(5 * time.Second):
+				t.Fatal("final WebSocket error writer did not finish")
+			}
+			wantError := projected.ToOpenAIError()
+			assert.Equal(t, wantError.Message, event.Error.Message)
+			assert.Equal(t, wantError.Type, event.Error.Type)
+			assert.Equal(t, fmt.Sprint(wantError.Code), event.Error.Code)
+			assert.Empty(t, event.Error.Param)
+			assert.Empty(t, event.Error.Metadata)
+			wantStatus := tc.mapped
+			if tc.upstream != 0 {
+				wantStatus = tc.upstream
+				require.NotNil(t, event.Upstream)
+				assert.Equal(t, tc.upstream, *event.Upstream, "the frame reports the received status rather than its internal remap")
+				assert.Equal(t, "upstream_error", event.Error.Type)
+				assert.Equal(t, string(tc.category), event.Error.Code)
+				assert.Equal(t, model.CurrentRequestPolicy().UpstreamErrorMessage(tc.category, i18n.LangEn)+" (request id: realtime-handshake-request)", event.Error.Message)
+				assert.NotContains(t, string(body), "private handshake refusal")
+				assert.NotContains(t, string(body), "sk-handshake-secret")
+			} else {
+				assert.Nil(t, event.Upstream)
+				assert.NotContains(t, fields, "upstream_status", "a pure network failure must omit the field, not return a synthetic status or null")
+				assert.Equal(t, wrapped.GetErrorType(), projected.GetErrorType())
+				assert.Equal(t, wrapped.GetErrorCode(), projected.GetErrorCode())
+				assert.Equal(t, originalCause.Error()+" (request id: realtime-handshake-request)", projected.Error(), "a carrier-free dial failure keeps its transport detail")
+			}
+			assert.Equal(t, wantStatus, projected.StatusCode)
+			assert.Equal(t, tc.mapped, wrapped.StatusCode, "the final writer leaves internal retry and health status unchanged")
+			assert.Same(t, originalCause, wrapped.Err)
+			assert.Equal(t, originalEnvelope, wrapped.RelayError)
+			assert.Same(t, originalCarrier, wrapped.UpstreamStatusCode)
+			assert.Equal(t, types.ErrorCodeDoRequestFailed, wrapped.GetErrorCode())
+			for _, current := range []*types.NewAPIError{wrapped, projected} {
+				status, received := current.GetUpstreamStatusCode()
+				assert.Equal(t, tc.upstream != 0, received)
+				assert.Equal(t, tc.upstream, status)
+			}
+		})
 	}
 }
 

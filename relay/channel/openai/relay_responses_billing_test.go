@@ -715,7 +715,8 @@ func TestAzureHostedWebSearch(t *testing.T) {
 
 // A 200 that turns into an upstream refusal before any usable output must not
 // reach the client: the attempt stays uncommitted so the relay loop can fail
-// over, and the structured code decides the status the gateway reports.
+// over. The structured code decides the internal retry status while the
+// received HTTP status remains available for final client projection.
 func TestOaiResponsesStreamHandlerFailsBeforeCommit(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	oldTimeout := constant.StreamingTimeout
@@ -775,6 +776,9 @@ func TestOaiResponsesStreamHandlerFailsBeforeCommit(t *testing.T) {
 			_, apiErr := OaiResponsesStreamHandler(c, info, resp)
 			require.NotNil(t, apiErr)
 			assert.Equal(t, tc.wantStatus, apiErr.StatusCode)
+			upstreamStatus, received := apiErr.GetUpstreamStatusCode()
+			require.True(t, received)
+			assert.Equal(t, http.StatusOK, upstreamStatus)
 			assert.False(t, c.Writer.Written(), "an uncommitted attempt must leave the response untouched")
 			assert.Empty(t, w.Body.String())
 		})
@@ -821,7 +825,8 @@ func TestOaiResponsesStreamHandlerKeepsPostCommitFailureInStream(t *testing.T) {
 	assert.Contains(t, w.Body.String(), "partial answer")
 	_, terminal, found := strings.Cut(w.Body.String(), "event: response.failed\ndata: ")
 	require.True(t, found, "the committed stream retains its terminal failure event")
-	assert.JSONEq(t, `{"type":"response.failed","response":{"id":"resp_1","status":"failed","usage":{"input_tokens":11,"output_tokens":3,"total_tokens":14},"error":{"message":"The upstream provider is temporarily unavailable.","type":"upstream_error","param":"","code":"upstream_unavailable"}}}`, strings.TrimSpace(terminal))
+	assert.JSONEq(t, `{"type":"response.failed","upstream_status":200,"response":{"id":"resp_1","status":"failed","usage":{"input_tokens":11,"output_tokens":3,"total_tokens":14},"error":{"message":"The upstream provider returned an error.","type":"upstream_error","param":"","code":"upstream_error"}}}`, strings.TrimSpace(terminal))
+	assert.Equal(t, http.StatusOK, w.Code, "an in-stream failure keeps the committed HTTP status")
 	assert.NotContains(t, w.Body.String(), "upstream died")
 	assert.NotContains(t, w.Body.String(), "server_error")
 	require.NotNil(t, info.StreamStatus)
@@ -893,7 +898,44 @@ func TestResponsesPostOutputTruncationEmitsFailure(t *testing.T) {
 	assert.True(t, info.StreamStatus.ResponseFailed())
 	assert.Contains(t, w.Body.String(), "partial answer")
 	assert.Contains(t, w.Body.String(), "event: response.failed\n")
+	assert.Contains(t, w.Body.String(), `"upstream_status":200`)
+	assert.Equal(t, http.StatusOK, w.Code)
 	assert.NotContains(t, w.Body.String(), "data: [DONE]")
+}
+
+func TestResponsesHandlersPreserveOnlyReceivedHTTPStatus(t *testing.T) {
+	for _, handler := range []struct {
+		name string
+		run  func(*gin.Context, *relaycommon.RelayInfo, *http.Response) (*dto.Usage, *types.NewAPIError)
+	}{
+		{"native stream", OaiResponsesStreamHandler},
+		{"converted JSON", OaiResponsesToChatHandler},
+		{"converted buffered stream", OaiResponsesToChatBufferedStreamHandler},
+		{"converted stream", OaiResponsesToChatStreamHandler},
+	} {
+		for _, received := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/received=%t", handler.name, received), func(t *testing.T) {
+				c, recorder, _, info := newResponsesChatTestContext(t, "", false)
+				var response *http.Response
+				if received {
+					response = &http.Response{StatusCode: http.StatusOK}
+				}
+				usage, apiErr := handler.run(c, info, response)
+				require.NotNil(t, apiErr)
+				assert.Nil(t, usage)
+				status, present := apiErr.GetUpstreamStatusCode()
+				assert.Equal(t, received, present)
+				if received {
+					assert.Equal(t, http.StatusOK, status)
+				} else {
+					assert.Zero(t, status)
+					assert.Nil(t, apiErr.UpstreamStatusCode)
+				}
+				assert.Equal(t, http.StatusInternalServerError, apiErr.StatusCode)
+				assert.Empty(t, recorder.Body.String())
+			})
+		}
+	}
 }
 
 func TestOpenAIHandlersRejectUntypedUpstreamErrors(t *testing.T) {

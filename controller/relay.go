@@ -129,7 +129,7 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 			switch relayFormat {
 			case types.RelayFormatOpenAIRealtime:
 				if ws != nil {
-					helper.WssError(c, ws, clientError.ToOpenAIError(upstreamURLs...))
+					helper.WssError(c, ws, clientError.ToOpenAIError(upstreamURLs...), newAPIError)
 				} else {
 					payload := gin.H{"error": clientError.ToOpenAIError(upstreamURLs...)}
 					service.AddOutboundUpstreamStatus(payload, newAPIError)
