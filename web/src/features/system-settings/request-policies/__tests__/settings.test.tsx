@@ -164,6 +164,13 @@ async function renderPolicies(path: string) {
     </QueryClientProvider>
   )
   await act(() => router.load())
+  if (path.endsWith('/system-settings/request-policies/errors')) {
+    await screen.findByRole('textbox', {
+      name: i18next.t('Message for {{category}}', {
+        category: 'upstream_error',
+      }),
+    })
+  }
   return router
 }
 
@@ -242,9 +249,9 @@ afterEach(async () => {
 })
 
 function upstreamMessageField(category: UpstreamErrorCategory) {
-  return document.getElementById(
-    `upstream-error-message-${category}`
-  ) as HTMLTextAreaElement
+  return screen.getByRole('textbox', {
+    name: i18next.t('Message for {{category}}', { category }),
+  }) as HTMLTextAreaElement
 }
 
 type EditorIdentityChange = 'identity' | 'session' | 'language'
