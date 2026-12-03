@@ -13,7 +13,9 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/i18n"
+	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/relaykit/types"
+	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -42,6 +44,12 @@ func TestPrepareSafeClientError(t *testing.T) {
 		{"quota type with provider channel code", 403, "channel:invalid_key", "insufficient_quota", "upstream_quota_exhausted", "The upstream provider reported a quota restriction."},
 		{"upstream unavailable", 503, "server_error", "server_error", "upstream_unavailable", "The upstream provider is temporarily unavailable."},
 		{"nonstandard success status", 200, "unknown_error", "api_error", "upstream_error", "The upstream provider returned an error."},
+		{"raw generic category at payment required", 402, "upstream_error", "api_error", "upstream_quota_exhausted", "The upstream provider reported a quota restriction."},
+		{"raw generic category at rate limit", 429, "upstream_error", "api_error", "upstream_rate_limit", "The upstream provider is rate limiting requests."},
+		{"raw generic category with quota type", 403, "upstream_error", "insufficient_quota", "upstream_quota_exhausted", "The upstream provider reported a quota restriction."},
+		{"raw generic category with concurrency type", 429, "upstream_error", "concurrency_limit_exceeded", "upstream_concurrency", "The upstream provider is temporarily unavailable."},
+		{"raw rejected category cannot suppress quota", 402, "upstream_rejected", "api_error", "upstream_quota_exhausted", "The upstream provider reported a quota restriction."},
+		{"raw generic category at success status", 200, "upstream_error", "api_error", "upstream_error", "The upstream provider returned an error."},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			c, _ := gin.CreateTestContext(httptest.NewRecorder())
@@ -68,6 +76,11 @@ func TestPrepareSafeClientError(t *testing.T) {
 			assert.True(t, types.IsSkipRetryError(clientError))
 			assert.False(t, types.IsRecordErrorLog(clientError))
 			assert.Equal(t, wire, PrepareSafeClientError(c, clientError).ToOpenAIError(), "a second writer keeps the fixed category and one correlation suffix")
+			projectedAgain := PrepareSafeClientError(c, PrepareSafeClientError(c, clientError))
+			require.NotNil(t, projectedAgain)
+			assert.Equal(t, wire, projectedAgain.ToOpenAIError(), "repeated projection uses trusted in-memory provenance, not provider category-like codes")
+			assert.Equal(t, tc.status, projectedAgain.StatusCode)
+			assert.Equal(t, 1, strings.Count(projectedAgain.Error(), "(request id: safe-error-request)"))
 			assert.Same(t, originalErr, apiErr.Err)
 			assert.Equal(t, originalEnvelope, apiErr.RelayError)
 			assert.Equal(t, originalMetadata, string(apiErr.Metadata))
@@ -171,6 +184,269 @@ func TestSanitizeUpstreamErrorEvent(t *testing.T) {
 	body, err := SanitizeUpstreamErrorEvent(c, []byte(`{"type":"error","error":`), 0)
 	require.Error(t, err)
 	assert.Nil(t, body, "malformed provider error bytes must not be forwarded")
+}
+
+func TestPrepareSafeClientErrorPreservesReceivedStatus(t *testing.T) {
+	require.NoError(t, i18n.Init())
+	previousDisable := common.AutomaticDisableChannelEnabled
+	previousRetryCodes := operation_setting.AutomaticRetryStatusCodesToString()
+	previousDisableCodes := operation_setting.AutomaticDisableStatusCodesToString()
+	previousKeywords := operation_setting.AutomaticDisableKeywords
+	t.Cleanup(func() {
+		common.AutomaticDisableChannelEnabled = previousDisable
+		assert.NoError(t, operation_setting.AutomaticRetryStatusCodesFromString(previousRetryCodes))
+		assert.NoError(t, operation_setting.AutomaticDisableStatusCodesFromString(previousDisableCodes))
+		operation_setting.AutomaticDisableKeywords = previousKeywords
+	})
+	common.AutomaticDisableChannelEnabled = true
+	require.NoError(t, operation_setting.AutomaticRetryStatusCodesFromString("429,500-599"))
+	require.NoError(t, operation_setting.AutomaticDisableStatusCodesFromString("401"))
+	operation_setting.AutomaticDisableKeywords = nil
+	const privateMessage = "private upstream refusal sk-status-secret https://private.example.test"
+	for _, tc := range []struct {
+		upstream int
+		mapped   int
+		category model.UpstreamErrorCategory
+		retry    bool
+		disable  bool
+	}{
+		{http.StatusBadRequest, http.StatusServiceUnavailable, model.UpstreamErrorRejected, true, false},
+		{http.StatusUnauthorized, http.StatusTooManyRequests, model.UpstreamErrorRejected, true, false},
+		{http.StatusPaymentRequired, http.StatusInternalServerError, model.UpstreamErrorQuotaExhausted, true, false},
+		{http.StatusForbidden, http.StatusBadRequest, model.UpstreamErrorRejected, false, false},
+		{http.StatusTooManyRequests, http.StatusForbidden, model.UpstreamErrorRateLimit, false, false},
+		{http.StatusInternalServerError, http.StatusUnauthorized, model.UpstreamErrorUnavailable, false, true},
+		{http.StatusBadGateway, http.StatusTooManyRequests, model.UpstreamErrorUnavailable, true, false},
+		{http.StatusServiceUnavailable, http.StatusBadRequest, model.UpstreamErrorUnavailable, false, false},
+		{http.StatusGatewayTimeout, http.StatusPaymentRequired, model.UpstreamErrorUnavailable, false, false},
+	} {
+		t.Run(fmt.Sprintf("%d mapped to %d", tc.upstream, tc.mapped), func(t *testing.T) {
+			c, _ := gin.CreateTestContext(httptest.NewRecorder())
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
+			c.Request.Header.Set("Accept-Language", "en")
+			c.Set(common.RequestIdKey, "original-status-request")
+			apiErr := RelayErrorHandler(c.Request.Context(), &http.Response{
+				StatusCode: tc.upstream,
+				Body:       io.NopCloser(strings.NewReader(`{"error":{"message":"` + privateMessage + `","type":"api_error","code":"unknown_error","param":"private-param"}}`)),
+			}, false)
+			require.NotNil(t, apiErr)
+			types.ErrOptionWithNoRecordErrorLog()(apiErr)
+			status, received := apiErr.GetUpstreamStatusCode()
+			require.True(t, received)
+			require.Equal(t, tc.upstream, status)
+			ResetStatusCode(apiErr, fmt.Sprintf(`{"%d":%d}`, tc.upstream, tc.mapped))
+			require.Equal(t, tc.mapped, apiErr.StatusCode)
+			originalCause, originalEnvelope := apiErr.Err, apiErr.RelayError
+			originalMetadata, originalStatus := string(apiErr.Metadata), apiErr.UpstreamStatusCode
+			beforeRetry, beforeHealth := DecideRelayRetry(c, apiErr, 1), ShouldDisableChannel(apiErr)
+			assert.Equal(t, tc.retry, beforeRetry.Action == "retry", "internal policy still reads the mapped status")
+			assert.Equal(t, tc.disable, beforeHealth)
+			assert.Equal(t, PolicyDecision{Action: "stop", Reason: "attempt_budget_exhausted", Source: "global"}, DecideRelayRetry(c, apiErr, 0))
+
+			projected := PrepareSafeClientError(c, apiErr)
+			require.NotNil(t, projected)
+			assert.NotSame(t, apiErr, projected)
+			assert.Equal(t, tc.upstream, projected.StatusCode, "only the outbound copy restores the received status")
+			wire := projected.ToOpenAIError()
+			assert.Equal(t, "upstream_error", wire.Type)
+			assert.Equal(t, string(tc.category), wire.Code, "classification uses the received status, not the internal mapping")
+			assert.Equal(t, model.CurrentRequestPolicy().UpstreamErrorMessage(tc.category, i18n.LangEn)+" (request id: original-status-request)", wire.Message)
+			assert.NotContains(t, wire.Message, privateMessage)
+			assert.Empty(t, wire.Param)
+			assert.Empty(t, wire.Metadata)
+			assert.False(t, types.IsRecordErrorLog(projected))
+			assert.Equal(t, wire, PrepareSafeClientError(c, projected).ToOpenAIError(), "multiple writers preserve one category and one request-id suffix")
+			assert.Equal(t, tc.upstream, PrepareSafeClientError(c, projected).StatusCode)
+			for _, current := range []*types.NewAPIError{apiErr, projected} {
+				payload := map[string]any{"type": "error", "status": http.StatusOK}
+				AddOutboundUpstreamStatus(payload, current)
+				assert.Equal(t, tc.upstream, payload["upstream_status"], "committed protocol envelopes report the received status, never the policy mapping")
+				assert.Equal(t, http.StatusOK, payload["status"], "adding detail does not rewrite a committed protocol status")
+			}
+
+			assert.Same(t, originalCause, apiErr.Err)
+			assert.Equal(t, originalEnvelope, apiErr.RelayError)
+			assert.Equal(t, originalMetadata, string(apiErr.Metadata))
+			assert.Same(t, originalStatus, apiErr.UpstreamStatusCode)
+			assert.Equal(t, tc.mapped, apiErr.StatusCode)
+			status, received = apiErr.GetUpstreamStatusCode()
+			assert.True(t, received)
+			assert.Equal(t, tc.upstream, status)
+			assert.Equal(t, beforeRetry, DecideRelayRetry(c, apiErr, 1))
+			assert.Equal(t, beforeHealth, ShouldDisableChannel(apiErr))
+		})
+	}
+	for _, tc := range []struct {
+		name     string
+		upstream int
+		mapped   int
+		category model.UpstreamErrorCategory
+	}{
+		{"response-backed forbidden transport wrapper", http.StatusForbidden, http.StatusServiceUnavailable, model.UpstreamErrorRejected},
+		{"response-backed rate limited transport wrapper", http.StatusTooManyRequests, http.StatusBadRequest, model.UpstreamErrorRateLimit},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, _ := gin.CreateTestContext(httptest.NewRecorder())
+			c.Request = httptest.NewRequest(http.MethodGet, "/v1/realtime", nil)
+			c.Request.Header.Set("Accept-Language", i18n.LangEn)
+			c.Set(common.RequestIdKey, "transport-carrier-request")
+			cause := errors.New("private handshake transport detail")
+			apiErr := types.NewErrorWithStatusCode(cause, types.ErrorCodeDoRequestFailed, tc.upstream, types.ErrOptionWithUpstreamStatusCode(tc.upstream))
+			ResetStatusCode(apiErr, fmt.Sprintf(`{"%d":%d}`, tc.upstream, tc.mapped))
+			require.Equal(t, tc.mapped, apiErr.StatusCode)
+			originalEnvelope, originalCarrier := apiErr.RelayError, apiErr.UpstreamStatusCode
+			beforeRetry, beforeHealth := DecideRelayRetry(c, apiErr, 1), ShouldDisableChannel(apiErr)
+			assert.Equal(t, "transport", RelayErrorSource(apiErr), "outbound projection does not redefine internal transport policy")
+			projected := PrepareSafeClientError(c, apiErr)
+			require.NotNil(t, projected)
+			assert.Equal(t, tc.upstream, projected.StatusCode)
+			assert.Equal(t, types.OpenAIError{
+				Message: model.CurrentRequestPolicy().UpstreamErrorMessage(tc.category, i18n.LangEn) + " (request id: transport-carrier-request)",
+				Type: "upstream_error", Code: string(tc.category),
+			}, projected.ToOpenAIError())
+			assert.NotContains(t, projected.Error(), cause.Error())
+			assert.Equal(t, projected.ToOpenAIError(), PrepareSafeClientError(c, projected).ToOpenAIError())
+			for _, current := range []*types.NewAPIError{apiErr, projected} {
+				status, received := current.GetUpstreamStatusCode()
+				assert.True(t, received)
+				assert.Equal(t, tc.upstream, status)
+			}
+			assert.Same(t, cause, apiErr.Err)
+			assert.Equal(t, originalEnvelope, apiErr.RelayError)
+			assert.Same(t, originalCarrier, apiErr.UpstreamStatusCode)
+			assert.Equal(t, tc.mapped, apiErr.StatusCode)
+			assert.Equal(t, beforeRetry, DecideRelayRetry(c, apiErr, 1))
+			assert.Equal(t, beforeHealth, ShouldDisableChannel(apiErr))
+		})
+	}
+}
+
+func TestPrepareSafeClientErrorWithoutUpstreamResponse(t *testing.T) {
+	require.NoError(t, i18n.Init())
+	for _, tc := range []struct {
+		name   string
+		apiErr *types.NewAPIError
+		status int
+		mapped int
+	}{
+		{"local validation", types.NewErrorWithStatusCode(errors.New("local validation"), types.ErrorCodeInvalidRequest, http.StatusBadRequest), http.StatusBadRequest, http.StatusForbidden},
+		{"local quota", types.NewErrorWithStatusCode(errors.New("local quota"), types.ErrorCodeInsufficientUserQuota, http.StatusForbidden), http.StatusForbidden, http.StatusPaymentRequired},
+		{"local capacity", types.NewErrorWithStatusCode(errors.New("local capacity"), types.ErrorCodeChannelCapacityUnavailable, http.StatusServiceUnavailable), http.StatusServiceUnavailable, http.StatusTooManyRequests},
+		{"transport failure", types.NewErrorWithStatusCode(errors.New("connection closed without a response"), types.ErrorCodeDoRequestFailed, http.StatusBadGateway), http.StatusBadGateway, http.StatusServiceUnavailable},
+		{"local first-byte timeout", types.NewErrorWithStatusCode(errors.New("no upstream byte"), types.ErrorCodeUpstreamFirstByteTimeout, http.StatusGatewayTimeout), http.StatusGatewayTimeout, http.StatusTooManyRequests},
+		{"synthetic stream failure", types.WithOpenAIError(types.OpenAIError{Message: "stream failure", Type: "api_error", Code: "server_error"}, http.StatusBadGateway), http.StatusBadGateway, http.StatusForbidden},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			status, received := tc.apiErr.GetUpstreamStatusCode()
+			assert.False(t, received)
+			assert.Zero(t, status)
+			ResetStatusCode(tc.apiErr, fmt.Sprintf(`{"%d":%d}`, tc.status, tc.mapped))
+			require.Equal(t, tc.mapped, tc.apiErr.StatusCode)
+			projected := PrepareSafeClientError(nil, tc.apiErr)
+			require.NotNil(t, projected)
+			assert.Equal(t, tc.mapped, projected.StatusCode, "mapping a local or synthetic status does not create a received HTTP response")
+			for _, apiErr := range []*types.NewAPIError{tc.apiErr, projected} {
+				status, received := apiErr.GetUpstreamStatusCode()
+				assert.False(t, received)
+				assert.Zero(t, status)
+				assert.Nil(t, apiErr.UpstreamStatusCode)
+				payload := map[string]any{"type": "error", "status": tc.mapped}
+				AddOutboundUpstreamStatus(payload, apiErr)
+				assert.Equal(t, map[string]any{"type": "error", "status": tc.mapped}, payload, "internal policy cannot fabricate an upstream response on the wire")
+			}
+			if tc.name == "local validation" || tc.name == "local quota" || tc.name == "local capacity" || tc.name == "transport failure" {
+				assert.Equal(t, tc.apiErr.ToOpenAIError(), projected.ToOpenAIError())
+			}
+			if tc.name == "transport failure" {
+				assert.Equal(t, "transport", RelayErrorSource(tc.apiErr))
+				assert.Equal(t, tc.apiErr.Error(), projected.Error(), "pure network failure retains its local message and never becomes a provider refusal")
+			}
+		})
+	}
+	var absent *types.NewAPIError
+	status, received := absent.GetUpstreamStatusCode()
+	assert.False(t, received)
+	assert.Zero(t, status)
+	payload := map[string]any{"type": "error"}
+	AddOutboundUpstreamStatus(payload, absent)
+	assert.Equal(t, map[string]any{"type": "error"}, payload)
+
+	for _, invalid := range []int{-1, 0, 99, 600} {
+		apiErr := types.WithOpenAIError(types.OpenAIError{Message: "synthetic failure"}, http.StatusBadGateway, types.ErrOptionWithUpstreamStatusCode(invalid))
+		status, received := apiErr.GetUpstreamStatusCode()
+		assert.False(t, received)
+		assert.Zero(t, status)
+		types.ErrOptionWithUpstreamStatusCode(http.StatusForbidden)(apiErr)
+		types.ErrOptionWithUpstreamStatusCode(http.StatusBadGateway)(apiErr)
+		status, received = apiErr.GetUpstreamStatusCode()
+		assert.True(t, received)
+		assert.Equal(t, http.StatusForbidden, status, "an invalid status cannot block the first real response or let a later status replace it")
+	}
+}
+
+func TestRelayErrorHandlerCapturesStatusWithoutStructuredBody(t *testing.T) {
+	for _, body := range []string{"", "upstream closed", `{"message":"private provider detail"}`} {
+		t.Run(body, func(t *testing.T) {
+			apiErr := RelayErrorHandler(t.Context(), &http.Response{
+				StatusCode: http.StatusServiceUnavailable,
+				Body:       io.NopCloser(strings.NewReader(body)),
+			}, false)
+			require.NotNil(t, apiErr)
+			status, received := apiErr.GetUpstreamStatusCode()
+			assert.True(t, received)
+			assert.Equal(t, http.StatusServiceUnavailable, status)
+			types.ErrOptionWithUpstreamStatusCode(http.StatusBadGateway)(apiErr)
+			status, received = apiErr.GetUpstreamStatusCode()
+			assert.True(t, received)
+			assert.Equal(t, http.StatusServiceUnavailable, status, "later mappings cannot overwrite the first received status")
+		})
+	}
+	t.Run("body read failure", func(t *testing.T) {
+		reader, writer := io.Pipe()
+		t.Cleanup(func() { assert.NoError(t, reader.Close()) })
+		require.NoError(t, writer.CloseWithError(errors.New("upstream body read failed")))
+		apiErr := RelayErrorHandler(t.Context(), &http.Response{StatusCode: http.StatusBadGateway, Body: reader}, false)
+		require.NotNil(t, apiErr)
+		status, received := apiErr.GetUpstreamStatusCode()
+		assert.True(t, received)
+		assert.Equal(t, http.StatusBadGateway, status, "received headers remain authoritative when reading the body fails")
+	})
+}
+
+func TestSanitizeUpstreamErrorEventPreservesProtocolStatus(t *testing.T) {
+	require.NoError(t, i18n.Init())
+	for _, status := range []int{400, 401, 402, 403, 429, 500, 502, 503, 504} {
+		for _, eventType := range []string{"error", "response.failed"} {
+			t.Run(fmt.Sprintf("%s/%d", eventType, status), func(t *testing.T) {
+				c, _ := gin.CreateTestContext(httptest.NewRecorder())
+				c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
+				c.Request.Header.Set("Accept-Language", "en")
+				c.Set(common.RequestIdKey, "protocol-status-request")
+				payload := []byte(fmt.Sprintf(`{"type":%q,"status":%d,"event_id":"event-status","error":{"message":"private provider text","type":"api_error","code":"unknown_error","param":"sk-protocol-secret"}}`, eventType, status))
+				before := string(payload)
+				projected, err := SanitizeUpstreamErrorEvent(c, payload, http.StatusBadGateway)
+				require.NoError(t, err)
+				var wire struct {
+					Type    string            `json:"type"`
+					Status  int               `json:"status"`
+					EventID string            `json:"event_id"`
+					Error   types.OpenAIError `json:"error"`
+				}
+				require.NoError(t, common.Unmarshal(projected, &wire))
+				assert.Equal(t, status, wire.Status, "SSE/WS error details preserve status without rewriting committed HTTP headers")
+				assert.Equal(t, eventType, wire.Type)
+				assert.Equal(t, "event-status", wire.EventID)
+				assert.Equal(t, "upstream_error", wire.Error.Type)
+				originalError := types.WithOpenAIError(types.OpenAIError{Message: "private provider text", Type: "api_error", Code: "unknown_error", Param: "sk-protocol-secret"}, status)
+				assert.Equal(t, PrepareSafeClientError(c, originalError).ToOpenAIError(), wire.Error, "JSON, SSE and WebSocket events use the same outbound policy")
+				assert.NotContains(t, string(projected), "private provider text")
+				assert.NotContains(t, string(projected), "sk-protocol-secret")
+				assert.Equal(t, before, string(payload))
+				_, received := types.WithOpenAIError(wire.Error, wire.Status).GetUpstreamStatusCode()
+				assert.False(t, received, "a protocol status field is not a received HTTP response")
+			})
+		}
+	}
 }
 
 func TestResetStatusCode(t *testing.T) {
