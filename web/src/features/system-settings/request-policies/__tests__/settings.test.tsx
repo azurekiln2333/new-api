@@ -33,9 +33,12 @@ import {
   waitFor,
 } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
+import i18next from 'i18next'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { api } from '@/lib/api'
+import { ROLE } from '@/lib/roles'
+import { useAuthStore } from '@/stores/auth-store'
 import { Route as ModelsRoute } from '@/routes/_authenticated/system-settings/models/$section'
 import { Route as OperationsRoute } from '@/routes/_authenticated/system-settings/operations/$section'
 import { Route as PoliciesRoute } from '@/routes/_authenticated/system-settings/request-policies/$section'
@@ -50,8 +53,57 @@ import {
 
 type PolicyBeforeLoad = (context: { params: { section: string } }) => void
 
+const upstreamErrorDefaults = [
+  ['upstream_error', 'The upstream provider returned an error.'],
+  ['upstream_rejected', 'The upstream provider rejected the request.'],
+  ['upstream_quota_exhausted', 'The upstream provider reported a quota restriction.'],
+  ['upstream_rate_limit', 'The upstream provider is rate limiting requests.'],
+  ['upstream_concurrency', 'The upstream provider is temporarily unavailable.'],
+  ['upstream_unavailable', 'The upstream provider is temporarily unavailable.'],
+  [
+    'upstream_first_byte_timeout',
+    'Timed out waiting for the first upstream response body byte.',
+  ],
+] as const
+
+type UpstreamErrorCategory = (typeof upstreamErrorDefaults)[number][0]
+
 let queryClient: QueryClient
 let settings: RequestPolicySettings
+let upstreamErrorOverrides: Partial<Record<UpstreamErrorCategory, string>>
+const originalAuth = useAuthStore.getState().auth
+const originalLanguage = i18next.resolvedLanguage || i18next.language || 'en'
+
+function policyConfigResponse(
+  language = 'en',
+  overrides: Partial<Record<UpstreamErrorCategory, string>> = upstreamErrorOverrides
+) {
+  return {
+    success: true,
+    data: {
+      options: {
+        ...Object.fromEntries(
+          Object.entries(settings).map(([key, value]) => [key, String(value)])
+        ),
+        UpstreamErrorMessages: JSON.stringify(overrides),
+      },
+      upstream_error_messages: upstreamErrorDefaults.map(
+        ([category, defaultMessage]) => {
+          const localizedDefault =
+            language === 'fr' && category === 'upstream_error'
+              ? 'Le fournisseur en amont a renvoyé une erreur.'
+              : defaultMessage
+          return {
+            category,
+            default_message: localizedDefault,
+            effective_message: overrides[category] ?? localizedDefault,
+            overridden: overrides[category] !== undefined,
+          }
+        }
+      ),
+    },
+  }
+}
 
 function optionsResponse() {
   return {
@@ -115,7 +167,8 @@ async function renderPolicies(path: string) {
   return router
 }
 
-beforeEach(() => {
+beforeEach(async () => {
+  await i18next.changeLanguage('en')
   vi.spyOn(window, 'scrollTo').mockImplementation(() => undefined)
   queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
@@ -142,27 +195,26 @@ beforeEach(() => {
       },
     ]),
   }
-  vi.spyOn(api, 'patch').mockResolvedValue({
-    data: {
-      success: true,
-      data: { options: {} },
+  upstreamErrorOverrides = {}
+  useAuthStore.setState({
+    auth: {
+      ...originalAuth,
+      user: { id: 1, username: 'root', role: ROLE.SUPER_ADMIN },
     },
   })
-  vi.spyOn(api, 'get').mockImplementation(async (url) => {
+  vi.spyOn(api, 'patch').mockImplementation(async (_url, body) => {
+    const payload = body as { options: Record<string, string> }
+    if (payload.options.UpstreamErrorMessages !== undefined) {
+      upstreamErrorOverrides = JSON.parse(payload.options.UpstreamErrorMessages)
+    }
+    return { data: policyConfigResponse() }
+  })
+  vi.spyOn(api, 'get').mockImplementation(async (url, config) => {
     if (url === '/api/option/') return { data: optionsResponse() }
     if (url === '/api/option/request_policy') {
+      const headers = config?.headers as Record<string, string> | undefined
       return {
-        data: {
-          success: true,
-          data: {
-            options: Object.fromEntries(
-              Object.entries(settings).map(([key, value]) => [
-                key,
-                String(value),
-              ])
-            ),
-          },
-        },
+        data: policyConfigResponse(headers?.['Accept-Language'] ?? 'en'),
       }
     }
     return {
@@ -182,12 +234,367 @@ beforeEach(() => {
   vi.spyOn(api, 'put').mockResolvedValue({ data: { success: true } })
 })
 
-afterEach(() => {
+afterEach(async () => {
   cleanup()
   queryClient.clear()
+  await i18next.changeLanguage(originalLanguage)
+  useAuthStore.setState({ auth: originalAuth })
 })
 
+function upstreamMessageField(category: UpstreamErrorCategory) {
+  return document.getElementById(
+    `upstream-error-message-${category}`
+  ) as HTMLTextAreaElement
+}
+
+type EditorIdentityChange = 'identity' | 'session' | 'language'
+
+async function changeEditorIdentity(
+  identityChange: EditorIdentityChange
+): Promise<void> {
+  await act(async () => {
+    if (identityChange === 'language') {
+      await i18next.changeLanguage('fr')
+      return
+    }
+    const auth = useAuthStore.getState().auth
+    useAuthStore.setState({
+      auth: {
+        ...auth,
+        ...(identityChange === 'identity'
+          ? {
+              user: {
+                id: 2,
+                username: 'second-admin',
+                role: ROLE.SUPER_ADMIN,
+              },
+            }
+          : {
+              session: {
+                sid: 'replacement-editor-session',
+                current: true,
+                login_method: 'password',
+                ip: '',
+                user_agent: '',
+                created_at: 0,
+                last_active_at: 0,
+                expires_at: 4102444800,
+              },
+            }),
+      },
+    })
+  })
+}
+
 describe('request policy settings', () => {
+  it('upstream error editing starts with populated defaults and previews safe JSON, SSE, and WebSocket examples', async () => {
+    await renderPolicies('/system-settings/request-policies/errors')
+    for (const [category, defaultMessage] of upstreamErrorDefaults) {
+      expect(upstreamMessageField(category)).toHaveValue(defaultMessage)
+    }
+    expect(screen.getByRole('button', { name: 'Save Changes' })).toBeDisabled()
+
+    await userEvent.click(
+      screen.getByRole('button', { name: 'Preview upstream_error' })
+    )
+    expect(await screen.findByText(/HTTP\/1\.1 429/)).toBeVisible()
+    expect(screen.getByText('JSON example')).toBeVisible()
+    expect(screen.getByText('SSE example')).toBeVisible()
+    const ssePreview = screen.getByText(/^data: /, { selector: 'pre' })
+    expect(ssePreview.textContent).toBe(
+      'data: {"error":{"message":"The upstream provider returned an error."},"upstream_status":429}\n\ndata: [DONE]\n\n'
+    )
+    expect(ssePreview.textContent).not.toContain('event: error')
+    expect(screen.getByText('WebSocket example')).toBeVisible()
+    expect(
+      screen.getByText(
+        'For streams and WebSockets, headers already sent stay unchanged.'
+      )
+    ).toBeVisible()
+    expect(api.patch).not.toHaveBeenCalled()
+  })
+
+  it('messages longer than 1024 characters block saving with field feedback', async () => {
+    await renderPolicies('/system-settings/request-policies/errors')
+    const message = upstreamMessageField('upstream_error')
+    fireEvent.change(message, { target: { value: 'x'.repeat(1025) } })
+
+    expect(message).toHaveAttribute('aria-invalid', 'true')
+    expect(
+      screen.getByText('Use at most 1024 characters for each error message.')
+    ).toBeVisible()
+    expect(screen.getByRole('button', { name: 'Save Changes' })).toBeDisabled()
+    expect(api.patch).not.toHaveBeenCalled()
+  })
+
+  it('a viewer can read upstream error defaults but cannot edit or save them', async () => {
+    useAuthStore.setState({
+      auth: {
+        ...originalAuth,
+        user: { id: 2, username: 'viewer', role: ROLE.USER },
+      },
+    })
+    await renderPolicies('/system-settings/request-policies/errors')
+    expect(upstreamMessageField('upstream_error')).toHaveValue(
+      'The upstream provider returned an error.'
+    )
+    expect(upstreamMessageField('upstream_error')).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Save Changes' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Restore defaults' })).toBeDisabled()
+    expect(api.patch).not.toHaveBeenCalled()
+  })
+
+  it('saving an upstream error override survives reloading the editor', async () => {
+    await renderPolicies('/system-settings/request-policies/errors')
+    const message = upstreamMessageField('upstream_error')
+    fireEvent.change(message, { target: { value: 'A safe custom message.' } })
+    await userEvent.click(screen.getByRole('button', { name: 'Save Changes' }))
+
+    await waitFor(() =>
+      expect(api.patch).toHaveBeenCalledExactlyOnceWith(
+        '/api/option/request_policy',
+        {
+          options: {
+            UpstreamErrorMessages: JSON.stringify({
+              upstream_error: 'A safe custom message.',
+            }),
+          },
+        },
+        expect.objectContaining({
+          headers: expect.objectContaining({
+            'Accept-Language': expect.any(String),
+          }),
+        })
+      )
+    )
+    expect(message).toHaveValue('A safe custom message.')
+
+    cleanup()
+    queryClient.clear()
+    await renderPolicies('/system-settings/request-policies/errors')
+    expect(upstreamMessageField('upstream_error')).toHaveValue(
+      'A safe custom message.'
+    )
+  })
+
+  it('restoring upstream defaults saves an empty override map', async () => {
+    upstreamErrorOverrides = { upstream_error: 'Saved custom message.' }
+    await renderPolicies('/system-settings/request-policies/errors')
+    expect(upstreamMessageField('upstream_error')).toHaveValue(
+      'Saved custom message.'
+    )
+
+    await userEvent.click(
+      await screen.findByRole('button', { name: 'Restore defaults' })
+    )
+    expect(upstreamMessageField('upstream_error')).toHaveValue(
+      'The upstream provider returned an error.'
+    )
+    await userEvent.click(screen.getByRole('button', { name: 'Save Changes' }))
+    await waitFor(() =>
+      expect(api.patch).toHaveBeenCalledWith(
+        '/api/option/request_policy',
+        { options: { UpstreamErrorMessages: '{}' } },
+        expect.anything()
+      )
+    )
+
+    cleanup()
+    queryClient.clear()
+    await renderPolicies('/system-settings/request-policies/errors')
+    expect(upstreamMessageField('upstream_error')).toHaveValue(
+      'The upstream provider returned an error.'
+    )
+    await act(async () => {
+      await i18next.changeLanguage('fr')
+    })
+    await waitFor(() =>
+      expect(upstreamMessageField('upstream_error')).toHaveValue(
+        'Le fournisseur en amont a renvoyé une erreur.'
+      )
+    )
+  })
+
+  it('a failed upstream error save keeps the edited text for retry', async () => {
+    vi.mocked(api.patch).mockResolvedValueOnce({
+      data: { success: false, message: 'Save rejected' },
+    })
+    await renderPolicies('/system-settings/request-policies/errors')
+    const message = upstreamMessageField('upstream_error')
+    fireEvent.change(message, { target: { value: 'Retry this save.' } })
+    await userEvent.click(screen.getByRole('button', { name: 'Save Changes' }))
+
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      'Failed to save upstream error messages. Your draft is unchanged.'
+    )
+    expect(message).toHaveValue('Retry this save.')
+    await userEvent.click(screen.getByRole('button', { name: 'Save Changes' }))
+    await waitFor(() => expect(api.patch).toHaveBeenCalledTimes(2))
+  })
+
+  it.each([
+    ['identity', 'reject'],
+    ['session', 'reject'],
+    ['language', 'resolve'],
+    ['language', 'reject'],
+  ] as const)(
+    'a %s change isolates the current editor from an older %s save',
+    async (identityChange, outcome) => {
+      let resolveSave!: (value: {
+        data: ReturnType<typeof policyConfigResponse>
+      }) => void
+      let rejectSave!: (error: Error) => void
+      const pendingSave = new Promise<{
+        data: ReturnType<typeof policyConfigResponse>
+      }>((resolve, reject) => {
+        resolveSave = resolve
+        rejectSave = reject
+      })
+      vi.mocked(api.patch).mockImplementationOnce(() => pendingSave)
+      await renderPolicies('/system-settings/request-policies/errors')
+      fireEvent.change(upstreamMessageField('upstream_error'), {
+        target: { value: 'Message submitted by the previous editor.' },
+      })
+      await userEvent.click(screen.getByRole('button', { name: 'Save Changes' }))
+      await waitFor(() => expect(api.patch).toHaveBeenCalledTimes(1))
+      expect(upstreamMessageField('upstream_error')).toBeDisabled()
+
+      await changeEditorIdentity(identityChange)
+      let currentEditorValue =
+        identityChange === 'language'
+          ? 'Message submitted by the previous editor.'
+          : 'The upstream provider returned an error.'
+      await waitFor(() =>
+        expect(upstreamMessageField('upstream_error')).toHaveValue(
+          currentEditorValue
+        )
+      )
+      expect(upstreamMessageField('upstream_error')).toBeEnabled()
+
+      if (outcome === 'resolve') {
+        currentEditorValue = 'Message from the current editor.'
+        fireEvent.change(upstreamMessageField('upstream_error'), {
+          target: { value: currentEditorValue },
+        })
+        expect(upstreamMessageField('upstream_error')).toHaveValue(
+          currentEditorValue
+        )
+        expect(
+          screen.getByRole('button', { name: i18next.t('Save Changes') })
+        ).toBeEnabled()
+      }
+
+      await act(async () => {
+        if (outcome === 'reject') {
+          // Reject before editing the current editor, which would reset the
+          // shared mutation observer and hide a stale error.
+          rejectSave(new Error('The earlier save was rejected'))
+          await pendingSave.catch(() => undefined)
+          return
+        }
+        resolveSave({
+          data: policyConfigResponse('en', {
+            upstream_error: 'Message submitted by the previous editor.',
+          }),
+        })
+        await pendingSave
+      })
+      await waitFor(() => expect(queryClient.isMutating()).toBe(0))
+      expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+      expect(upstreamMessageField('upstream_error')).toBeEnabled()
+      expect(upstreamMessageField('upstream_error')).toHaveValue(
+        currentEditorValue
+      )
+
+      if (outcome === 'reject') {
+        fireEvent.change(upstreamMessageField('upstream_error'), {
+          target: { value: 'Message from the current editor.' },
+        })
+      }
+      expect(upstreamMessageField('upstream_error')).toHaveValue(
+        'Message from the current editor.'
+      )
+      const save = screen.getByRole('button', {
+        name: i18next.t('Save Changes'),
+      })
+      expect(save).toBeEnabled()
+      await userEvent.click(save)
+      await waitFor(() =>
+        expect(api.patch).toHaveBeenLastCalledWith(
+          '/api/option/request_policy',
+          {
+            options: {
+              UpstreamErrorMessages:
+                '{"upstream_error":"Message from the current editor."}',
+            },
+          },
+          {
+            headers: {
+              'Accept-Language': identityChange === 'language' ? 'fr' : 'en',
+            },
+          }
+        )
+      )
+    }
+  )
+
+  it.each(['identity', 'session', 'language'] as const)(
+    'a %s change hides an already-failed save before any new edit',
+    async (identityChange) => {
+      vi.mocked(api.patch).mockResolvedValueOnce({
+        data: { success: false, message: 'Save rejected' },
+      })
+      await renderPolicies('/system-settings/request-policies/errors')
+      fireEvent.change(upstreamMessageField('upstream_error'), {
+        target: { value: 'Literal draft from the previous editor.' },
+      })
+      await userEvent.click(screen.getByRole('button', { name: 'Save Changes' }))
+
+      expect(await screen.findByRole('alert')).toHaveTextContent(
+        'Failed to save upstream error messages. Your draft is unchanged.'
+      )
+      expect(upstreamMessageField('upstream_error')).toHaveValue(
+        'Literal draft from the previous editor.'
+      )
+
+      await changeEditorIdentity(identityChange)
+      const currentEditorValue =
+        identityChange === 'language'
+          ? 'Literal draft from the previous editor.'
+          : 'The upstream provider returned an error.'
+      await waitFor(() =>
+        expect(upstreamMessageField('upstream_error')).toHaveValue(
+          currentEditorValue
+        )
+      )
+      expect(upstreamMessageField('upstream_error')).toBeEnabled()
+      expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+    }
+  )
+
+  it('default error messages follow a language change without pinning the old text', async () => {
+    await renderPolicies('/system-settings/request-policies/errors')
+    expect(upstreamMessageField('upstream_error')).toHaveValue(
+      'The upstream provider returned an error.'
+    )
+
+    await act(async () => {
+      await i18next.changeLanguage('fr')
+    })
+    await waitFor(() =>
+      expect(upstreamMessageField('upstream_error')).toHaveValue(
+        'Le fournisseur en amont a renvoyé une erreur.'
+      )
+    )
+    expect(api.get).toHaveBeenCalledWith(
+      '/api/option/request_policy',
+      expect.objectContaining({
+        headers: expect.objectContaining({ 'Accept-Language': 'fr' }),
+      })
+    )
+    expect(api.patch).not.toHaveBeenCalled()
+  })
+
   it.each([
     ['retry', 'Save Changes'],
     ['health', 'Save Changes'],
@@ -225,7 +632,8 @@ describe('request policy settings', () => {
       await waitFor(() =>
         expect(api.patch).toHaveBeenCalledExactlyOnceWith(
           '/api/option/request_policy',
-          { options: { [key]: String(value) } }
+          { options: { [key]: String(value) } },
+          { headers: { 'Accept-Language': 'en' } }
         )
       )
     }
