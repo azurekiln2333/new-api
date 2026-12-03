@@ -9,8 +9,9 @@ ownership in `implement.md`. All paths are relative to
 
 Confirmed by the user through root:
 
-- Channel concurrency 0 is unlimited. Key concurrency absent/0 uses the shared
-  channel pool. A positive Key limit creates its own strict pool and does not
+- Channel concurrency 0 is unlimited. Updated 2026-12-04: only absent/null Key
+  concurrency inherits the shared channel pool. Explicit Key 0 is unlimited and
+  bypasses the channel cap. A positive Key limit creates its own strict pool and does not
   consume that shared pool. Shared channel 3 plus one independent Key 3 can run
   six attempts when eligible Keys exist in both pools. A channel containing only
   that independent Key can run three, not six. Shared channel 0 plus Key 3 has an
@@ -49,7 +50,7 @@ Proposed API fields and storage semantics:
 | `groups` | JSON array backed by portable TEXT. Empty inherits the reviewed legacy access behavior. Nonempty names are normalized, unique, validated against the channel's saved groups and sorted for stable comparison. |
 | `model_mapping_mode` | `inherit`, `overlay`, `replace`. Missing legacy mode derives `inherit` for empty map and `overlay` for a nonempty map. Unknown values fail closed. |
 | `model_mapping` | Existing bounded JSON map storage. In `replace`, an empty string/object is an explicit empty map and never restores inheritance. Existing source/target bounds and cycle validation apply to the effective map. |
-| `max_concurrent_requests` | Integer 0..`dto.MaxChannelConcurrentRequests`; absent/0 selects shared pool. Positive values are independent Key caps. |
+| `max_concurrent_requests` | Nullable integer 0..`dto.MaxChannelConcurrentRequests`; null selects the inherited shared pool, explicit 0 selects an independent unlimited Key, positive values select independent strict Key caps. Omission in a mutation preserves the existing value; explicit null resets inheritance. Existing rows migrate to null, never explicit 0. |
 | `cost_ratio` | Nullable finite nonnegative number; null/missing means 1, explicit 0 remains distinguishable. Reject negative, NaN, infinity and unrepresentable input. Arithmetic uses checked quota helpers; never `PriceData.OtherRatios`. |
 
 The allocation row and its `ConfigRevision` are authoritative. Extend
@@ -130,7 +131,7 @@ For settled policy, shared occupancy counts only attempts on inherited Keys;
 independent occupancy counts that allocation's active attempts. Channel total is
 the sum of all live attempts, including diagnostics. Finite total capacity is the
 shared capacity plus independent capacities only for pools with eligible Keys;
-an eligible unlimited shared pool makes the total unlimited. A routing-specific
+an eligible unlimited shared pool or explicit unlimited Key makes the total unlimited. A routing-specific
 request can use fewer pools than a channel-wide display shows.
 
 ### Atomic admission and configuration changes
@@ -141,11 +142,12 @@ Acquire and queued grant use the same atomic admission primitive. With Redis
 configured, a finite-pool coordinator failure refuses admission; no local
 fallback. Without Redis, limits are instance-scoped and the API says so. Strict
 cross-node enforcement requires all serving nodes to use the shared coordinator.
-Unlimited shared-pool telemetry remains best effort.
+Unlimited shared-pool and explicit unlimited-Key telemetry remain best effort;
+neither can reject an unlimited request solely because telemetry failed.
 
 Count every Key's live owners even while it uses the shared pool. A revision
 change must never reset these counters. The reviewed implementation must handle
-shared-to-independent, independent-to-shared and cap reduction while old owners
+shared-to-independent, independent-to-shared, explicit-unlimited-to-finite and cap reduction while old owners
 exist: admitted work finishes; new work waits until the applicable count is below
 the new cap. Old unlimited telemetry loss must not be interpreted as zero when a
 finite policy is installed. Block finite admission until active ownership is
@@ -361,7 +363,9 @@ Hosted regression gates:
 
 - Real Redis, two clients/nodes: shared3+key3 permits six across both pools; the
   fourth request on the independent Key waits; channel0+key3 preserves both
-  semantics. Same-channel alternate Keys, retry-budget0, FIFO overlap, grant
+  semantics. Channel3 plus explicit Key0 admits beyond three without spending
+  shared slots; sibling inherited Keys still share3. Round-trip null/0/positive
+  values and preserve legacy inheritance on upgrade. Same-channel alternate Keys, retry-budget0, FIFO overlap, grant
   cancellation, expiry/renewal/ownership loss and duplicate release conserve slots.
 - Policy transitions/reorder/retirement, empty pools, stale revisions, failed
   publication and missing telemetry cannot allocate a fresh counter. Diagnostics,

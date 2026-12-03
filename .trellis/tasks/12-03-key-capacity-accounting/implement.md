@@ -95,7 +95,7 @@ Redis atomic key layout to A/D/H/root. This is a technical contract review withi
 the feature, not user reauthorization. No admission implementation may rely on
 revision-partitioned counters or an unbounded Lua scan.
 
-Implement strict stable-Key pools, shared-pool inheritance, same primitive for
+Implement strict stable-Key pools, explicit Key0 unlimited, null-only shared-pool inheritance, same primitive for
 immediate/queued grants, bounded pool-aware candidates, ownership renewal/loss,
 idempotent release and read-only bounded samples. Preserve instance versus cluster
 truth and unlimited telemetry behavior. Publish exact target/lease/grant and
