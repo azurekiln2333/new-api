@@ -107,6 +107,8 @@ test('language changes preserve draft mappings and explain the same direction in
     screen.getByPlaceholderText('gpt-3.5-turbo-0125'),
     'provider-model'
   )
+  // Typing opens the suggestion popup, which makes the tabs and body inert.
+  await user.keyboard('{Escape}')
 
   await act(() => i18n.changeLanguage('zh'))
   expect(screen.getByText('请求模型名称')).toBeVisible()
@@ -159,6 +161,9 @@ test('a new row focuses naturally sorted searchable choices without reordering c
     name: 'Request Model Name',
   })[2]
   expect(source).toHaveFocus()
+  expect(source).toHaveAttribute('aria-expanded', 'false')
+  // A focused field does not open its suggestions; the arrow key does.
+  await user.keyboard('{ArrowDown}')
   expect(source).toHaveAttribute('aria-expanded', 'true')
   expect(
     screen.getAllByRole('option').map((option) => option.textContent)
@@ -363,6 +368,8 @@ test('commit fires once an edit settles on Enter or when focus leaves, not per k
 
   await user.click(screen.getByRole('combobox', { name: 'Request Model Name' }))
   expect(onCommit).toHaveBeenCalledTimes(1)
+  // Clicking opens the suggestion popup, which makes the outside button inert.
+  await user.keyboard('{Escape}')
   await user.click(screen.getByRole('button', { name: 'outside' }))
   expect(onCommit).toHaveBeenCalledTimes(2)
 })

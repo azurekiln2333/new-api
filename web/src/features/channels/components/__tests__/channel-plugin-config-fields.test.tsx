@@ -215,10 +215,10 @@ test('the same model set twice is marked on its line', async () => {
 
   await user.click(screen.getByRole('button', { name: 'Add model' }))
   const secondRow = screen.getByRole('group', { name: 'Region per model 2' })
-  await user.type(
-    within(secondRow).getByRole('combobox', { name: 'Model' }),
-    'gpt-5'
-  )
+  const model = within(secondRow).getByRole('combobox', { name: 'Model' })
+  await user.type(model, 'gpt-5')
+  // Typing opens the suggestion popup, which makes the rest of the form inert.
+  await user.keyboard('{Escape}')
   await user.type(
     within(secondRow).getByRole('textbox', { name: 'Region' }),
     'eu-west-1'
