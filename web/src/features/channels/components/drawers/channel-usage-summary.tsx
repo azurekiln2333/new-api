@@ -68,6 +68,7 @@ function OverviewMetric(props: {
 
 function UsageOverview(props: {
   usage: ChannelUsageDetail
+  usedQuota: number
   unknownEmpty: boolean
 }) {
   const { t, i18n } = useTranslation()
@@ -109,24 +110,25 @@ function UsageOverview(props: {
       <OverviewMetric
         icon={Coins}
         label={t('Consumed quota')}
-        value={
-          props.unknownEmpty
-            ? '—'
-            : formatQuotaWithCurrency(usage.quota, {
-                digitsLarge: 2,
-                digitsSmall: 4,
-                locale,
-              })
-        }
+        value={formatQuotaWithCurrency(props.usedQuota, {
+          digitsLarge: 2,
+          digitsSmall: 4,
+          locale,
+        })}
       />
     </div>
   )
 }
 
-function ModelUsageTable(props: { models: ChannelModelUsage[] }) {
+function ModelUsageTable(props: {
+  models: ChannelModelUsage[]
+  coverageComplete: boolean
+}) {
   const { t, i18n } = useTranslation()
   const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
   const formatCount = (value: number) => formatNumber(value, locale)
+  const hasKnownUsage = (model: ChannelModelUsage) =>
+    props.coverageComplete || hasObservedModelUsage(model)
 
   return (
     <StaticDataTable<ChannelModelUsage>
@@ -164,28 +166,38 @@ function ModelUsageTable(props: { models: ChannelModelUsage[] }) {
           header: t('Input tokens'),
           className: NUMERIC_HEADER_CLASS,
           cellClassName: NUMERIC_CELL_CLASS,
-          cell: (model) => formatTokens(model.prompt_tokens, locale),
+          cell: (model) =>
+            hasKnownUsage(model)
+              ? formatTokens(model.prompt_tokens, locale)
+              : '—',
         },
         {
           id: 'completion_tokens',
           header: t('Output tokens'),
           className: NUMERIC_HEADER_CLASS,
           cellClassName: NUMERIC_CELL_CLASS,
-          cell: (model) => formatTokens(model.completion_tokens, locale),
+          cell: (model) =>
+            hasKnownUsage(model)
+              ? formatTokens(model.completion_tokens, locale)
+              : '—',
         },
         {
           id: 'total_tokens',
           header: t('Total tokens'),
           className: cn(NUMERIC_HEADER_CLASS, 'hidden sm:table-cell'),
           cellClassName: cn(NUMERIC_CELL_CLASS, 'hidden sm:table-cell'),
-          cell: (model) => formatTokens(model.total_tokens, locale),
+          cell: (model) =>
+            hasKnownUsage(model)
+              ? formatTokens(model.total_tokens, locale)
+              : '—',
         },
         {
           id: 'request_count',
           header: t('Requests'),
           className: NUMERIC_HEADER_CLASS,
           cellClassName: NUMERIC_CELL_CLASS,
-          cell: (model) => formatCount(model.request_count),
+          cell: (model) =>
+            hasKnownUsage(model) ? formatCount(model.request_count) : '—',
         },
         {
           id: 'last_used_at',
@@ -193,25 +205,42 @@ function ModelUsageTable(props: { models: ChannelModelUsage[] }) {
           className: NUMERIC_HEADER_CLASS,
           cellClassName:
             'text-muted-foreground py-2 text-right whitespace-nowrap tabular-nums',
-          cell: (model) => formatTimestampToDate(model.last_used_at),
+          cell: (model) =>
+            hasKnownUsage(model) || model.last_used_at !== 0
+              ? formatTimestampToDate(model.last_used_at)
+              : '—',
         },
       ]}
     />
   )
 }
 
+function hasObservedModelUsage(model: ChannelModelUsage): boolean {
+  return (
+    model.request_count !== 0 ||
+    model.prompt_tokens !== 0 ||
+    model.completion_tokens !== 0 ||
+    model.total_tokens !== 0 ||
+    model.quota !== 0 ||
+    model.last_used_at !== 0
+  )
+}
+
 /** Totals plus the per-model usage and status table of one channel. */
-export function ChannelUsageSummary(props: { usage: ChannelUsageDetail }) {
+export function ChannelUsageSummary(props: {
+  usage: ChannelUsageDetail
+  usedQuota: number
+}) {
   const { t } = useTranslation()
   const usage = props.usage
   const unknownEmpty =
     usage.coverage?.complete !== true &&
-    usage.models.length === 0 &&
     usage.request_count === 0 &&
     usage.prompt_tokens === 0 &&
     usage.completion_tokens === 0 &&
     usage.total_tokens === 0 &&
-    usage.quota === 0
+    usage.quota === 0 &&
+    usage.models.every((model) => !hasObservedModelUsage(model))
 
   return (
     <div className='space-y-6'>
@@ -219,7 +248,11 @@ export function ChannelUsageSummary(props: { usage: ChannelUsageDetail }) {
         <h3 className='text-muted-foreground text-xs font-semibold tracking-wider uppercase'>
           {t('Model usage')}
         </h3>
-        <UsageOverview usage={usage} unknownEmpty={unknownEmpty} />
+        <UsageOverview
+          usage={usage}
+          usedQuota={props.usedQuota}
+          unknownEmpty={unknownEmpty}
+        />
       </section>
 
       <section className='space-y-3' aria-label={t('Model status')}>
@@ -227,7 +260,10 @@ export function ChannelUsageSummary(props: { usage: ChannelUsageDetail }) {
           {t('Model status')}
         </h3>
         {usage.models.length > 0 ? (
-          <ModelUsageTable models={usage.models} />
+          <ModelUsageTable
+            models={usage.models}
+            coverageComplete={usage.coverage?.complete === true}
+          />
         ) : (
           <EmptyState
             icon={Server}
