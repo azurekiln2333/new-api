@@ -395,17 +395,17 @@ func TestChannelCapacityUnlimitedDetachedContinuationKeepsCounting(t *testing.T)
 // capacityRedisFaultHook injects a lost command or lost reply without timing
 // sleeps. Real Redis still owns every successful slot and renewal.
 type capacityRedisFaultHook struct {
-	before        atomic.Bool
-	after         atomic.Bool
-	beforeZRem    atomic.Bool
-	afterZRem     atomic.Bool
-	holdAfterZRem atomic.Bool
+	before                atomic.Bool
+	after                 atomic.Bool
+	beforeZRem            atomic.Bool
+	afterZRem             atomic.Bool
+	holdAfterZRem         atomic.Bool
 	holdRetryAfterFailure atomic.Bool
-	holdZRem      atomic.Bool
-	failure       error
-	afterPipeline func()
-	zremBlocked   chan struct{}
-	allowZRem     <-chan struct{}
+	holdZRem              atomic.Bool
+	failure               error
+	afterPipeline         func()
+	zremBlocked           chan struct{}
+	allowZRem             <-chan struct{}
 }
 
 func (h *capacityRedisFaultHook) BeforeProcess(ctx context.Context, cmd redis.Cmder) (context.Context, error) {
@@ -1403,4 +1403,3 @@ func TestChannelCapacityRedis(t *testing.T) {
 		assert.False(t, hasLostChannelCapacityOwner(releaseChannel))
 	})
 }
-

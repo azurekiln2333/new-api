@@ -34,7 +34,7 @@ const (
 	channelCapacityAdmissionCleanupTimeout = 250 * time.Millisecond
 	channelCapacityRenewalSafetyMargin     = time.Second
 	channelCapacityRedisErrorLogInterval   = time.Minute
-	channelCapacityReleaseRetryInterval     = time.Second
+	channelCapacityReleaseRetryInterval    = time.Second
 )
 
 type channelCapacityPhase string
@@ -330,7 +330,7 @@ type ChannelCapacityLease struct {
 	releaseRetryStarted atomic.Bool
 	// Release publishes this handle before returning when cleanup is scheduled.
 	// It closes after notification and lost-owner bookkeeping have finished.
-	releaseCleanupDone  chan struct{}
+	releaseCleanupDone chan struct{}
 }
 
 type channelCapacityContextKey struct{}

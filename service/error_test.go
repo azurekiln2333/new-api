@@ -302,7 +302,7 @@ func TestPrepareSafeClientErrorPreservesReceivedStatus(t *testing.T) {
 			assert.Equal(t, tc.upstream, projected.StatusCode)
 			assert.Equal(t, types.OpenAIError{
 				Message: model.CurrentRequestPolicy().UpstreamErrorMessage(tc.category, i18n.LangEn) + " (request id: transport-carrier-request)",
-				Type: "upstream_error", Code: string(tc.category),
+				Type:    "upstream_error", Code: string(tc.category),
 			}, projected.ToOpenAIError())
 			assert.NotContains(t, projected.Error(), cause.Error())
 			assert.Equal(t, projected.ToOpenAIError(), PrepareSafeClientError(c, projected).ToOpenAIError())
