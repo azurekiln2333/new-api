@@ -17,7 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { render, screen, waitFor } from '@testing-library/react'
+import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, test, vi } from 'vitest'
 
@@ -71,15 +71,20 @@ function renderDetails(
   queryClients.push(queryClient)
 
   return render(
-    <QueryClientProvider client={queryClient}>
-      <DetailsDialog
-        log={makeLog(other, type)}
-        isAdmin={isAdmin}
-        isRoot={false}
-        open={open}
-        onOpenChange={() => undefined}
-      />
-    </QueryClientProvider>
+    <DetailsDialog
+      log={makeLog(other, type)}
+      isAdmin={isAdmin}
+      isRoot={false}
+      open={open}
+      onOpenChange={() => undefined}
+    />,
+    {
+      wrapper: ({ children }) => (
+        <QueryClientProvider client={queryClient}>
+          {children}
+        </QueryClientProvider>
+      ),
+    }
   )
 }
 
@@ -90,29 +95,35 @@ afterEach(() => {
   queryClients.length = 0
 })
 
-test.each([2, 5])(
-  'original request is loaded only by an open admin detail for log type %s',
-  async (type) => {
-    const content = '<script>window.untrusted = true</script>'
-    const get = vi.spyOn(api, 'get').mockResolvedValue({
+function originalRequestResponse(ref: string, content: string) {
+  return {
+    data: {
+      success: true,
       data: {
-        success: true,
-        data: {
-          ref: 'opaque-ref',
-          request_id: 'req-1',
-          status: 'truncated',
-          captured_bytes: 120,
-          truncated: true,
-          submit_node_name: 'submit-hk',
-          payload: {
-            messages: [
-              { role: 'system', content: 'policy' },
-              { role: 'user', content },
-            ],
-          },
+        ref,
+        request_id: 'req-1',
+        status: 'truncated',
+        captured_bytes: 120,
+        truncated: true,
+        submit_node_name: 'submit-hk',
+        payload: {
+          messages: [
+            { role: 'system', content: 'policy' },
+            { role: 'user', content },
+          ],
         },
       },
-    })
+    },
+  }
+}
+
+test.each([2, 5])(
+  'original request stays last, collapsed, and expands to the captured request for log type %s',
+  async (type) => {
+    const content = '<script>window.untrusted = true</script>'
+    const get = vi
+      .spyOn(api, 'get')
+      .mockResolvedValue(originalRequestResponse('opaque-ref', content) as never)
     const metadata = {
       admin_info: {
         node_name: 'processor-us',
@@ -133,13 +144,15 @@ test.each([2, 5])(
     expect(screen.queryByText('Original Request')).not.toBeInTheDocument()
     ordinary.unmount()
     const opened = renderDetails(true, metadata, type)
-    expect(await screen.findByText(content)).toBeVisible()
-    expect(screen.getByText('system')).toBeVisible()
-    expect(screen.getByTitle('user')).toBeVisible()
+    const dialog = within(await screen.findByRole('dialog'))
     expect(screen.getByText('processor-us')).toBeVisible()
     expect(screen.getByText('submit-hk')).toBeVisible()
-    expect(screen.getByText('Truncated to the configured limit')).toBeVisible()
-    expect(document.querySelector('script')).toBeNull()
+    const toggle = dialog.getByRole('button', { name: /Original Request/ })
+    expect(toggle).toHaveTextContent('Captured (truncated)')
+    expect(toggle).toHaveAttribute('aria-expanded', 'false')
+    expect(dialog.queryByText(content)).not.toBeInTheDocument()
+    // The captured prompt is fetched by the open admin detail even while the
+    // section is collapsed, so expanding it never waits for another request.
     expect(get).toHaveBeenCalledWith(
       '/api/log/request/opaque-ref',
       expect.objectContaining({
@@ -147,9 +160,21 @@ test.each([2, 5])(
         disableDuplicate: true,
       })
     )
+    await userEvent.setup().click(toggle)
+    expect(toggle).toHaveAttribute('aria-expanded', 'true')
+    expect(await screen.findByText(content)).toBeVisible()
+    expect(screen.getByText('system')).toBeVisible()
+    expect(screen.getByTitle('user')).toBeVisible()
+    expect(screen.getByText('Truncated to the configured limit')).toBeVisible()
+    expect(document.querySelector('script')).toBeNull()
     expect(
       screen.getByRole('button', { name: 'Copy original request' })
     ).toBeEnabled()
+    // The captured request is the last section, after the log's own content.
+    const labels = [...dialog.getAllByText(/^(Content|Original Request)$/)].map(
+      (node) => node.textContent
+    )
+    expect(labels).toEqual(['Content', 'Original Request'])
     const client = queryClients.at(-1)
     opened.unmount()
     await waitFor(() =>
@@ -159,6 +184,48 @@ test.each([2, 5])(
     )
   }
 )
+
+test('a replaced log record shows the new original request collapsed again', async () => {
+  const get = vi
+    .spyOn(api, 'get')
+    .mockResolvedValueOnce(
+      originalRequestResponse('opaque-ref', 'first prompt') as never
+    )
+    .mockResolvedValueOnce(
+      originalRequestResponse('other-ref', 'second prompt') as never
+    )
+  const opened = renderDetails(true, {
+    admin_info: { request_content: { ref: 'opaque-ref', status: 'recorded' } },
+  })
+  const user = userEvent.setup()
+  const toggle = await screen.findByRole('button', { name: /Original Request/ })
+  toggle.focus()
+  await user.keyboard('{Enter}')
+  expect(await screen.findByText('first prompt')).toBeVisible()
+  expect(toggle).toHaveAttribute('aria-expanded', 'true')
+
+  opened.rerender(
+    <DetailsDialog
+      log={makeLog({
+        admin_info: { request_content: { ref: 'other-ref', status: 'recorded' } },
+      })}
+      isAdmin
+      isRoot={false}
+      open={true}
+      onOpenChange={() => undefined}
+    />
+  )
+  const dialog = within(screen.getByRole('dialog'))
+  const nextToggle = dialog.getByRole('button', {
+    name: /Original Request/,
+  })
+  expect(nextToggle).toHaveAttribute('aria-expanded', 'false')
+  expect(dialog.queryByText('first prompt')).not.toBeInTheDocument()
+  expect(dialog.queryByText('second prompt')).not.toBeInTheDocument()
+  await user.click(nextToggle)
+  expect(await dialog.findByText('second prompt')).toBeVisible()
+  expect(get).toHaveBeenCalledTimes(2)
+})
 
 test('unavailable captured body offers retry and legacy metadata never invents a processing node', async () => {
   const get = vi
@@ -178,6 +245,9 @@ test('unavailable captured body offers retry and legacy metadata never invents a
     root_info: { node_name: 'historical-submit' },
     admin_info: { request_content: { ref: 'missing-ref', status: 'recorded' } },
   })
+  await userEvent.setup().click(
+    await screen.findByRole('button', { name: /Original Request/ })
+  )
   expect(
     await screen.findByText('Original request content is no longer available')
   ).toBeVisible()
