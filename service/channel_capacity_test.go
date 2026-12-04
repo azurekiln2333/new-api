@@ -397,11 +397,36 @@ func TestChannelCapacityUnlimitedDetachedContinuationKeepsCounting(t *testing.T)
 type capacityRedisFaultHook struct {
 	before        atomic.Bool
 	after         atomic.Bool
+	beforeZRem    atomic.Bool
+	afterZRem     atomic.Bool
+	holdAfterZRem atomic.Bool
+	holdRetryAfterFailure atomic.Bool
+	holdZRem      atomic.Bool
 	failure       error
 	afterPipeline func()
+	zremSucceeded chan struct{}
+	zremBlocked   chan struct{}
+	allowZRem     <-chan struct{}
 }
 
 func (h *capacityRedisFaultHook) BeforeProcess(ctx context.Context, cmd redis.Cmder) (context.Context, error) {
+	if cmd.Name() == "zrem" {
+		if h.beforeZRem.CompareAndSwap(true, false) {
+			if h.holdRetryAfterFailure.Load() {
+				h.holdZRem.Store(true)
+			}
+			if h.failure != nil {
+				return ctx, h.failure
+			}
+			return ctx, context.DeadlineExceeded
+		}
+		if h.holdZRem.CompareAndSwap(true, false) {
+			if h.zremBlocked != nil {
+				close(h.zremBlocked)
+			}
+			<-h.allowZRem
+		}
+	}
 	if h.before.Load() && (cmd.Name() == "eval" || cmd.Name() == "evalsha") {
 		if h.failure != nil {
 			return ctx, h.failure
@@ -412,6 +437,20 @@ func (h *capacityRedisFaultHook) BeforeProcess(ctx context.Context, cmd redis.Cm
 }
 
 func (h *capacityRedisFaultHook) AfterProcess(_ context.Context, cmd redis.Cmder) error {
+	if cmd.Name() == "zrem" {
+		if h.afterZRem.CompareAndSwap(true, false) {
+			if h.holdAfterZRem.Load() {
+				h.holdZRem.Store(true)
+			}
+			return context.DeadlineExceeded
+		}
+		if h.zremSucceeded != nil {
+			select {
+			case h.zremSucceeded <- struct{}{}:
+			default:
+			}
+		}
+	}
 	if h.after.Load() && (cmd.Name() == "eval" || cmd.Name() == "evalsha") {
 		return context.DeadlineExceeded
 	}
@@ -1154,4 +1193,121 @@ func TestChannelCapacityRedis(t *testing.T) {
 		require.NotNil(t, samples[countChannel].Current, "SCRIPT FLUSH is recovered by loading the count script once")
 		assert.Equal(t, 1, *samples[countChannel].Current)
 	})
+	t.Run("failed release retries asynchronously for its owner", func(t *testing.T) {
+		previousRedis, previousClient := common.RedisEnabled, common.RDB
+		common.RedisEnabled, common.RDB = true, client
+		t.Cleanup(func() { common.RedisEnabled, common.RDB = previousRedis, previousClient })
+		releaseChannel := int(time.Now().UnixNano())
+		key := channelCapacityKey(releaseChannel)
+		t.Cleanup(func() { _ = peer.Del(ctx, key).Err() })
+		isolated := redis.NewClient(&redis.Options{Addr: address, MaxRetries: -1})
+		t.Cleanup(func() { _ = isolated.Close() })
+		allowZRem := make(chan struct{})
+		var releaseGate sync.Once
+		t.Cleanup(func() { releaseGate.Do(func() { close(allowZRem) }) })
+		fault := &capacityRedisFaultHook{
+			failure:                errors.New("release before-write failure"),
+			zremSucceeded:          make(chan struct{}, 1),
+			zremBlocked:            make(chan struct{}),
+			allowZRem:              allowZRem,
+		}
+		fault.holdRetryAfterFailure.Store(true)
+		isolated.AddHook(fault)
+		lease, apiErr := acquireRedisChannelCapacity(ctx, isolated, releaseChannel, 1)
+		require.Nil(t, apiErr)
+		fault.beforeZRem.Store(true)
+		releaseDone := make(chan struct{})
+		go func() {
+			lease.Release()
+			close(releaseDone)
+		}()
+		select {
+		case <-fault.zremBlocked:
+		case <-time.After(3 * time.Second):
+			t.Fatal("owner-specific release retry did not reach its deterministic gate")
+		}
+		select {
+		case <-releaseDone:
+		case <-time.After(3 * time.Second):
+			t.Fatal("request-path release waited for the retry worker")
+		}
+		releaseGate.Do(func() { close(allowZRem) })
+		select {
+		case <-fault.zremSucceeded:
+		case <-time.After(3 * time.Second):
+			t.Fatal("owner-specific release cleanup did not retry")
+		}
+		assert.Zero(t, peer.ZCard(ctx, key).Val())
+		successor, apiErr := acquireRedisChannelCapacity(ctx, peer, releaseChannel, 1)
+		require.Nil(t, apiErr)
+		successor.Release()
+	})
+	t.Run("ambiguous release cleanup cannot remove a successor", func(t *testing.T) {
+		previousRedis, previousClient := common.RedisEnabled, common.RDB
+		common.RedisEnabled, common.RDB = true, client
+		t.Cleanup(func() { common.RedisEnabled, common.RDB = previousRedis, previousClient })
+		releaseChannel := int(time.Now().UnixNano())
+		key := channelCapacityKey(releaseChannel)
+		t.Cleanup(func() { _ = peer.Del(ctx, key).Err() })
+		isolated := redis.NewClient(&redis.Options{Addr: address, MaxRetries: -1})
+		t.Cleanup(func() { _ = isolated.Close() })
+		allowZRem := make(chan struct{})
+		var releaseGate sync.Once
+		t.Cleanup(func() { releaseGate.Do(func() { close(allowZRem) }) })
+		fault := &capacityRedisFaultHook{
+			zremSucceeded: make(chan struct{}, 1),
+			zremBlocked:   make(chan struct{}),
+			allowZRem:     allowZRem,
+		}
+		isolated.AddHook(fault)
+		lease, apiErr := acquireRedisChannelCapacity(ctx, isolated, releaseChannel, 1)
+		require.Nil(t, apiErr)
+		fault.holdAfterZRem.Store(true)
+		fault.afterZRem.Store(true)
+		lease.Release()
+		select {
+		case <-fault.zremBlocked:
+		case <-time.After(3 * time.Second):
+			t.Fatal("ambiguous owner cleanup did not reach its deterministic gate")
+		}
+		successor, apiErr := acquireRedisChannelCapacity(ctx, peer, releaseChannel, 1)
+		require.Nil(t, apiErr)
+		releaseGate.Do(func() { close(allowZRem) })
+		select {
+		case <-fault.zremSucceeded:
+		case <-time.After(3 * time.Second):
+			t.Fatal("late owner cleanup did not finish")
+		}
+		lease.Release()
+		assert.EqualValues(t, 1, peer.ZCard(ctx, key).Val(), "a late release cannot remove a successor owner")
+		successor.Release()
+	})
+	t.Run("unlimited release retries owner and marker cleanup", func(t *testing.T) {
+		previousRedis, previousClient := common.RedisEnabled, common.RDB
+		common.RedisEnabled = true
+		t.Cleanup(func() { common.RedisEnabled, common.RDB = previousRedis, previousClient })
+		releaseChannel := int(time.Now().UnixNano())
+		key, markerKey := channelCapacityKey(releaseChannel), channelCapacityMarkerKey(releaseChannel)
+		t.Cleanup(func() { _ = peer.Del(ctx, key, markerKey).Err() })
+		isolated := redis.NewClient(&redis.Options{Addr: address, MaxRetries: -1})
+		t.Cleanup(func() { _ = isolated.Close() })
+		fault := &capacityRedisFaultHook{failure: errors.New("release pipeline failure"), zremSucceeded: make(chan struct{}, 2)}
+		isolated.AddHook(fault)
+		common.RDB = isolated
+		lease, apiErr := AcquireChannelCapacity(ctx, releaseChannel, dto.ChannelSettings{})
+		require.Nil(t, apiErr)
+		fault.before.Store(true)
+		lease.Release()
+		fault.before.Store(false)
+		for range 2 {
+			select {
+			case <-fault.zremSucceeded:
+			case <-time.After(3 * time.Second):
+				t.Fatal("unlimited owner and marker cleanup did not retry")
+			}
+		}
+		assert.Zero(t, peer.ZCard(ctx, key).Val())
+		assert.Zero(t, peer.ZCard(ctx, markerKey).Val())
+	})
 }
+
