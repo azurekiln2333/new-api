@@ -2279,6 +2279,62 @@ const errorMonitorTranslations = [
 
 const followUpTranslationLocales = ['en', 'zh', 'zh-TW', 'fr', 'ja', 'ru', 'vi']
 
+const gatewayResponseControlsTranslations = {
+  en: {
+    'Gateway response': 'Gateway response',
+    'Gateway status': 'Gateway status',
+    'No status': 'No status',
+    'Rates to show': 'Rates to show',
+    Both: 'Both',
+  },
+  zh: {
+    'Gateway response': '网关响应',
+    'Gateway status': '网关状态',
+    'No status': '无状态',
+    'Rates to show': '显示的速率',
+    Both: '两者',
+  },
+  'zh-TW': {
+    'Gateway response': '閘道回應',
+    'Gateway status': '閘道狀態',
+    'No status': '無狀態',
+    'Rates to show': '顯示的速率',
+    Both: '兩者',
+  },
+  fr: {
+    'Gateway response': 'Réponse de la passerelle',
+    'Gateway status': 'Statut de la passerelle',
+    'No status': 'Aucun statut',
+    'Rates to show': 'Débits à afficher',
+    Both: 'Les deux',
+  },
+  ja: {
+    'Gateway response': 'ゲートウェイ応答',
+    'Gateway status': 'ゲートウェイの状態',
+    'No status': 'ステータスなし',
+    'Rates to show': '表示するレート',
+    Both: '両方',
+  },
+  ru: {
+    'Gateway response': 'Ответ шлюза',
+    'Gateway status': 'Состояние шлюза',
+    'No status': 'Без статуса',
+    'Rates to show': 'Отображаемые скорости',
+    Both: 'Обе',
+  },
+  vi: {
+    'Gateway response': 'Phản hồi từ cổng kết nối',
+    'Gateway status': 'Trạng thái cổng kết nối',
+    'No status': 'Không có trạng thái',
+    'Rates to show': 'Tốc độ hiển thị',
+    Both: 'Cả hai',
+  },
+}
+
+for (const locale of followUpTranslationLocales) {
+  Object.assign(newKeys[locale], gatewayResponseControlsTranslations[locale])
+}
+
 // Wording retired in favour of plain statements of what the data covers.
 // Kept only to strip the exact entries from all seven locales and to block
 // re-adding them through this script.
