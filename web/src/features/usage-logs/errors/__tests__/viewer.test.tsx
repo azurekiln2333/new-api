@@ -192,42 +192,130 @@ it('keeps pending distinct from empty and offers Retry after a business failure'
   ).toBeVisible()
 })
 
-it('shows disabled capture, truncation and continuity limits with retained groups', async () => {
-  vi.spyOn(api, 'get').mockResolvedValue(
-    monitorPage(
-      [{ ...group, channel_ids_truncated: true, model_names_truncated: true }],
-      1,
-      1,
-      {
-        capture_enabled: false,
-        window_truncated: true,
-        discarded_total: Number.MAX_SAFE_INTEGER,
-        discarded_total_saturated: true,
-        truncated_until: 1796200000,
-      }
+it(
+  'keeps retained groups without a coverage card and defaults to 24 hours',
+  async () => {
+    const get = vi
+      .spyOn(api, 'get')
+      .mockResolvedValue(
+        monitorPage(
+          [
+            {
+              ...group,
+              channel_ids_truncated: true,
+              model_names_truncated: true,
+            },
+          ],
+          1,
+          1,
+          {
+            capture_enabled: false,
+            window_truncated: true,
+            discarded_total: Number.MAX_SAFE_INTEGER,
+            discarded_total_saturated: true,
+            truncated_until: 1796200000,
+          }
+        )
+      )
+    const before = Math.floor(Date.now() / 1000)
+    renderMonitor()
+    expect(
+      await screen.findByText('private-model', { exact: false })
+    ).toBeVisible()
+    expect(
+      screen.getAllByText('List truncated', { exact: false })
+    ).toHaveLength(2)
+    for (const coverage of [
+      'These are retained operational error occurrences, not billing totals or a complete request history.',
+      'Error capture is disabled. Previously retained occurrences may still be shown.',
+      'Error-monitor coverage is incomplete.',
+      'Continuous capture has not been verified.',
+      'The rolling window was truncated by capacity limits.',
+      'Counter limit reached',
+      'Observed at',
+      'Coverage started at',
+      'Capacity truncation affects the window until',
+    ]) {
+      expect(
+        screen.queryByText(coverage, { exact: false })
+      ).not.toBeInTheDocument()
+    }
+    expect(screen.queryByText(/Retention:/)).not.toBeInTheDocument()
+    expect(screen.queryByText(/Discarded occurrences:/)).not.toBeInTheDocument()
+    const config: ApiRequestConfig | undefined = get.mock.calls[0]?.[1]
+    const params: unknown = config?.params
+    if (
+      typeof params !== 'object' ||
+      params === null ||
+      !('start_timestamp' in params) ||
+      typeof params.start_timestamp !== 'number' ||
+      !('end_timestamp' in params) ||
+      typeof params.end_timestamp !== 'number'
+    ) {
+      throw new Error('Expected the first monitor read to bound its window')
+    }
+    expect(params.end_timestamp - params.start_timestamp).toBe(24 * 60 * 60)
+    expect(params.end_timestamp).toBeGreaterThanOrEqual(before)
+    expect(params.end_timestamp).toBeLessThanOrEqual(
+      Math.floor(Date.now() / 1000)
     )
-  )
+  }
+)
+
+it('resets to a fresh 24-hour window on page one and clears active filters', async () => {
+  const get = vi.spyOn(api, 'get').mockResolvedValue(monitorPage([group], 45))
+  const initialNow = 1796097600
+  const nowSpy = vi.spyOn(Date, 'now').mockReturnValue(initialNow * 1000)
   renderMonitor()
-  expect(
-    await screen.findByText('private-model', { exact: false })
-  ).toBeVisible()
-  expect(
-    screen.getByText(
-      'Error capture is disabled. Previously retained occurrences may still be shown.'
+  const user = userEvent.setup()
+  await screen.findByRole('button', { name: 'View evidence' })
+  await user.click(screen.getByRole('button', { name: 'Go to next page' }))
+  await waitFor(() =>
+    expect(get).toHaveBeenLastCalledWith(
+      '/api/log/errors',
+      expect.objectContaining({
+        params: expect.objectContaining({ page: 2, page_size: 20 }),
+      })
     )
-  ).toBeVisible()
-  expect(
-    screen.getByText('Continuous capture has not been verified.')
-  ).toBeVisible()
-  expect(
-    screen.getByText('The rolling window was truncated by capacity limits.')
-  ).toBeVisible()
-  expect(
-    screen.getByText('Counter limit reached', { exact: false })
-  ).toBeVisible()
-  expect(screen.getAllByText('List truncated', { exact: false })).toHaveLength(
-    2
   )
+  fireEvent.change(screen.getByRole('spinbutton', { name: 'HTTP status' }), {
+    target: { value: '502' },
+  })
+  await user.type(
+    screen.getByRole('textbox', { name: 'Model name' }),
+    'filtered-model'
+  )
+  await user.click(screen.getByRole('button', { name: 'Search' }))
+  await waitFor(() =>
+    expect(get).toHaveBeenLastCalledWith(
+      '/api/log/errors',
+      expect.objectContaining({
+        params: expect.objectContaining({ status_code: 502 }),
+      })
+    )
+  )
+
+  const resetNow = initialNow + 3600
+  nowSpy.mockReturnValue(resetNow * 1000)
+  await user.click(screen.getByRole('button', { name: 'Reset' }))
+  await waitFor(() =>
+    expect(get).toHaveBeenLastCalledWith(
+      '/api/log/errors',
+      expect.objectContaining({ params: expect.anything() })
+    )
+  )
+  const config: ApiRequestConfig | undefined = get.mock.calls.at(-1)?.[1]
+  const params: unknown = config?.params
+  if (typeof params !== 'object' || params === null) {
+    throw new Error('Expected the reset read to dispatch its window')
+  }
+  expect(params).toMatchObject({ page: 1, page_size: 20 })
+  expect(params).toHaveProperty('start_timestamp', resetNow - 24 * 60 * 60)
+  expect(params).toHaveProperty('end_timestamp', resetNow)
+  expect(params).not.toHaveProperty('status_code')
+  expect(params).not.toHaveProperty('model_name')
+  expect(params).not.toHaveProperty('channel_id')
+  expect(params).not.toHaveProperty('category')
 })
 
 it('applies filters with monitor page pagination and resets the page when searching', async () => {
@@ -240,7 +328,7 @@ it('applies filters with monitor page pagination and resets the page when search
     expect(get).toHaveBeenLastCalledWith(
       '/api/log/errors',
       expect.objectContaining({
-        params: { page: 2, page_size: 20 },
+        params: expect.objectContaining({ page: 2, page_size: 20 }),
         signal: expect.any(AbortSignal),
       })
     )
@@ -267,14 +355,16 @@ it('applies filters with monitor page pagination and resets the page when search
     expect(get).toHaveBeenLastCalledWith(
       '/api/log/errors',
       expect.objectContaining({
-        params: {
+        params: expect.objectContaining({
           page: 1,
           page_size: 20,
           status_code: 502,
           channel_id: 38,
           model_name: 'exact-model',
           category: 'transport',
-        },
+          start_timestamp: expect.any(Number),
+          end_timestamp: expect.any(Number),
+        }),
       })
     )
   )
@@ -394,6 +484,13 @@ it('loads safe evidence explicitly and opens real retained rows using exact erro
   await user.click(await screen.findByRole('button', { name: 'View evidence' }))
   const dialog = await screen.findByRole('dialog', { name: 'Error evidence' })
   await within(dialog).findByRole('button', { name: 'Find retained logs' })
+  expect(within(dialog).queryByText(/Retention:/)).not.toBeInTheDocument()
+  expect(
+    within(dialog).queryByText(/The rolling window was truncated/)
+  ).not.toBeInTheDocument()
+  expect(
+    within(dialog).queryByText(/Retained operational error occurrences/)
+  ).not.toBeInTheDocument()
   expect(
     get.mock.calls.filter(([url]) => url.startsWith('/api/log?'))
   ).toHaveLength(0)
@@ -677,7 +774,7 @@ it('pages safe evidence in batches of twenty and aborts it when the dialog close
     expect(get).toHaveBeenLastCalledWith(
       `/api/log/errors/${group.fingerprint}`,
       expect.objectContaining({
-        params: { page: 2, page_size: 20 },
+        params: expect.objectContaining({ page: 2, page_size: 20 }),
         signal: expect.any(AbortSignal),
       })
     )
@@ -699,7 +796,7 @@ it.each(['Today', '7 Days', 'This week'])(
     await screen.findByText('No request errors in this window')
     const user = userEvent.setup()
     const before = Math.floor(Date.now() / 1000)
-    await user.click(screen.getByRole('button', { name: 'Date Range' }))
+    await user.click(screen.getByRole('button', { name: / ~ / }))
     expect(
       screen.queryByRole('button', { name: '30 Days' })
     ).not.toBeInTheDocument()
@@ -760,13 +857,51 @@ it('preserves the ordinary log picker thirty-day preset and end-of-day behavior'
   expect(range.end.getSeconds()).toBe(59)
 })
 
+it('keeps the original seven-day fallback when a search starts from cleared dates', async () => {
+  const get = vi.spyOn(api, 'get').mockResolvedValue(monitorPage([]))
+  renderMonitor()
+  await screen.findByText('No request errors in this window')
+  const user = userEvent.setup()
+  await user.click(screen.getByRole('button', { name: / ~ / }))
+  fireEvent.change(screen.getByLabelText('Start Time'), {
+    target: { value: '' },
+  })
+  fireEvent.change(screen.getByLabelText('End Time'), {
+    target: { value: '' },
+  })
+  await user.click(screen.getByRole('button', { name: 'Confirm' }))
+  await user.click(screen.getByRole('button', { name: 'Search' }))
+  // The cleared range stays omitted on the wire; the seven-day bound is only
+  // the local validation fallback, never a substituted request value.
+  await waitFor(() =>
+    expect(get).toHaveBeenLastCalledWith(
+      '/api/log/errors',
+      expect.objectContaining({
+        params: expect.objectContaining({ page: 1, page_size: 20 }),
+      })
+    )
+  )
+  expect(
+    screen.queryByText(
+      'Choose a time range within the last seven days ending no later than now, a valid HTTP status, and a positive channel ID.'
+    )
+  ).not.toBeInTheDocument()
+  const config: ApiRequestConfig | undefined = get.mock.calls.at(-1)?.[1]
+  const params: unknown = config?.params
+  if (typeof params !== 'object' || params === null) {
+    throw new Error('Expected the cleared-range search to still dispatch')
+  }
+  expect(params).toHaveProperty('start_timestamp', undefined)
+  expect(params).toHaveProperty('end_timestamp', undefined)
+})
+
 it('rejects manually entered future monitor bounds without silently clamping them', async () => {
   const get = vi.spyOn(api, 'get').mockResolvedValue(monitorPage([]))
   renderMonitor()
   await screen.findByText('No request errors in this window')
   const user = userEvent.setup()
   const calls = get.mock.calls.length
-  await user.click(screen.getByRole('button', { name: 'Date Range' }))
+  await user.click(screen.getByRole('button', { name: / ~ / }))
   fireEvent.change(screen.getByLabelText('Start Time'), {
     target: { value: '2999-12-01T00:00' },
   })
