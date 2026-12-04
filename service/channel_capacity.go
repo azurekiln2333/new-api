@@ -328,6 +328,9 @@ type ChannelCapacityLease struct {
 	waitProbeOwner      string
 	waitProbeAvailable  atomic.Bool
 	releaseRetryStarted atomic.Bool
+	// Release publishes this handle before returning when cleanup is scheduled.
+	// It closes after notification and lost-owner bookkeeping have finished.
+	releaseCleanupDone  chan struct{}
 }
 
 type channelCapacityContextKey struct{}
@@ -633,9 +636,10 @@ func (l *ChannelCapacityLease) releaseUnlimited() {
 
 // scheduleReleaseCleanup retries removal of this lease's own Redis members
 // after the request-path release attempt has returned. Each failed lease owns
-// at most one worker, and the worker stops at the last confirmed lease expiry
-// (or a lease-TTL fallback measured from cleanup scheduling when no expiry was observed). It never resets a key,
-// removes another owner, or changes admission state.
+// at most one worker. Maintenance has already joined, so one TTL from scheduling
+// also covers a renewal that Redis applied without a confirmed reply. A later
+// confirmed expiry can extend cleanup, never admitted ownership. It never resets
+// a key, removes another owner, or changes admission state.
 func (l *ChannelCapacityLease) scheduleReleaseCleanup(includeMarker, clearLostOwner bool, errorClass string) bool {
 	if l.client == nil || !l.releaseRetryStarted.CompareAndSwap(false, true) {
 		return false
@@ -644,12 +648,18 @@ func (l *ChannelCapacityLease) scheduleReleaseCleanup(includeMarker, clearLostOw
 	diagnosticCtx := channelCapacityDiagnosticContext(l.control)
 	deadline := time.Now().Add(channelCapacityLeaseTTL)
 	if expiry := l.leaseExpiry.Load(); expiry > 0 {
-		deadline = time.Unix(0, expiry)
+		confirmedExpiry := time.Unix(0, expiry)
+		if confirmedExpiry.After(deadline) {
+			deadline = confirmedExpiry
+		}
 	}
 	if !deadline.After(time.Now()) {
 		return false
 	}
+	cleanupDone := make(chan struct{})
+	l.releaseCleanupDone = cleanupDone
 	go func() {
+		defer close(cleanupDone)
 		if clearLostOwner {
 			defer removeLostChannelCapacityOwner(channelID)
 		}
