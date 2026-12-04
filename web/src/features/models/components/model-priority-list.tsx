@@ -93,8 +93,14 @@ export function ModelPriorityList(props: {
       entriesById: concurrency.entriesById,
       isPending: concurrency.isPending,
       stale: concurrency.stale,
+      refreshFailed: concurrency.refreshFailed,
     }),
-    [concurrency.entriesById, concurrency.isPending, concurrency.stale]
+    [
+      concurrency.entriesById,
+      concurrency.isPending,
+      concurrency.refreshFailed,
+      concurrency.stale,
+    ]
   )
   const scope = JSON.stringify([
     props.identity,
@@ -132,7 +138,7 @@ export function ModelPriorityList(props: {
       }
       drag.keyDown(event, id)
     },
-    [drag.keyDown, dragItems]
+    [drag, dragItems]
   )
   useEffect(() => {
     if (order.saving) {
@@ -364,7 +370,7 @@ function groupPriorityTiers(items: ModelChannelPriorityItem[]) {
 
 function ModelPriorityChannelCard(props: {
   item: ModelChannelPriorityItem
-  locale: string
+  locale: string | undefined
   draggable: boolean
 }) {
   const { t } = useTranslation()

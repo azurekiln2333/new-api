@@ -147,6 +147,7 @@ function renderDrawer(props: {
     entriesById: Record<number, ChannelConcurrencyEntry>
     isPending: boolean
     stale: boolean
+    refreshFailed: boolean
   }
 }) {
   render(
@@ -158,6 +159,7 @@ function renderDrawer(props: {
               entriesById: {},
               isPending: false,
               stale: false,
+              refreshFailed: false,
             }
           }
         >
@@ -413,7 +415,12 @@ describe('ChannelDetailsDrawer', () => {
     mockDetailApi(usageWithModels)
     renderDrawer({
       channel,
-      concurrency: { entriesById: {}, isPending: false, stale: false },
+      concurrency: {
+        entriesById: {},
+        isPending: false,
+        stale: false,
+        refreshFailed: false,
+      },
     })
 
     const concurrency = await screen.findByRole('region', {
@@ -439,6 +446,7 @@ describe('ChannelDetailsDrawer', () => {
         },
         isPending: false,
         stale: false,
+        refreshFailed: false,
       },
     })
 
@@ -472,6 +480,7 @@ describe('ChannelDetailsDrawer', () => {
         },
         isPending: false,
         stale: false,
+        refreshFailed: false,
       },
     })
 
@@ -501,6 +510,7 @@ describe('ChannelDetailsDrawer', () => {
         },
         isPending: false,
         stale: true,
+        refreshFailed: true,
       },
     })
 
@@ -514,6 +524,40 @@ describe('ChannelDetailsDrawer', () => {
       )
     ).toBeVisible()
     expect(within(concurrency).queryByText('0 / 8')).not.toBeInTheDocument()
+  })
+
+  it('labels an overdue concurrency count stale without reporting a failed refresh', async () => {
+    mockDetailApi(usageWithModels)
+    renderDrawer({
+      channel,
+      concurrency: {
+        entriesById: {
+          7: {
+            id: 7,
+            current: 5,
+            limit: 8,
+            scope: 'cluster',
+            sample_time: 1_700_000_000_000,
+          },
+        },
+        isPending: false,
+        stale: true,
+        refreshFailed: false,
+      },
+    })
+
+    const concurrency = await screen.findByRole('region', {
+      name: 'Concurrency',
+    })
+    expect(
+      concurrency.querySelector('[data-concurrency-current]')?.textContent
+    ).toContain('5')
+    expect(within(concurrency).getByText('Stale')).toBeVisible()
+    expect(
+      within(concurrency).queryByText(
+        'Last known sample; the latest refresh failed'
+      )
+    ).not.toBeInTheDocument()
   })
 
   it('lists every channel group with the models it reaches', async () => {

@@ -119,7 +119,9 @@ export function ChannelConcurrencySummary(props: { channelId: number }) {
         {reading?.stale ? (
           <div className='px-3 py-2'>
             <dd className='text-muted-foreground text-xs'>
-              {t('Last known sample; the latest refresh failed')}
+              {reading.refreshFailed
+                ? t('Last known sample; the latest refresh failed')
+                : t('Stale')}
             </dd>
           </div>
         ) : null}
