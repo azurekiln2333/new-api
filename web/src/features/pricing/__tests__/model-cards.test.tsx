@@ -37,7 +37,7 @@ import i18next from 'i18next'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createJSONStorage } from 'zustand/middleware'
 
-import { api } from '@/lib/api'
+import { api, type ApiRequestConfig } from '@/lib/api'
 import {
   DEFAULT_CURRENCY_CONFIG,
   useSystemConfigStore,
@@ -401,8 +401,9 @@ describe('model cards', () => {
   })
 
   it('shows server history for idle models while preserving the current window metrics', async () => {
-    const request = vi.spyOn(api, 'get').mockImplementation(
-      async (_url, config) => {
+    const request = vi
+      .spyOn(api, 'get')
+      .mockImplementation(async (_url, config?: ApiRequestConfig) => {
         if (config?.params?.recent_model) {
           return {
             data: {
@@ -440,8 +441,7 @@ describe('model cards', () => {
             },
           },
         }
-      }
-    )
+      })
     render(
       <QueryClientProvider client={queryClient}>
         <ModelCardGrid
@@ -930,8 +930,9 @@ describe('model cards', () => {
           enable_groups: index === 21 ? ['private'] : ['default'],
         })
       )
-      const request = vi.spyOn(api, 'get').mockImplementation(
-        async (_url, config) => {
+      const request = vi
+        .spyOn(api, 'get')
+        .mockImplementation(async (_url, config?: ApiRequestConfig) => {
           const recent = Boolean(config?.params?.recent_model)
           return {
             data: {
@@ -956,8 +957,7 @@ describe('model cards', () => {
               },
             },
           }
-        }
-      )
+        })
       const root = createRootRoute()
       const pricing = createRoute({
         getParentRoute: () => root,
@@ -977,9 +977,9 @@ describe('model cards', () => {
         </QueryClientProvider>
       )
       await waitFor(() =>
-        expect(screen.getAllByRole('heading', { level: 3 })[0]).toHaveTextContent(
-          first
-        )
+        expect(
+          screen.getAllByRole('heading', { level: 3 })[0]
+        ).toHaveTextContent(first)
       )
       const firstMetrics = screen.getAllByRole('group', {
         name: 'Performance',
@@ -1008,21 +1008,25 @@ describe('model cards', () => {
         .click(screen.getByRole('button', { name: 'Next page' }))
       expect(screen.getAllByRole('heading', { level: 3 })).toHaveLength(1)
       expect(screen.getByRole('heading', { name: 'model-01' })).toBeVisible()
-      expect(screen.getByRole('button', { name: 'Success rate: —' })).toBeVisible()
+      expect(
+        screen.getByRole('button', { name: 'Success rate: —' })
+      ).toBeVisible()
       expect(screen.getByText('—s')).toBeVisible()
       await waitFor(() =>
         expect(
           screen.getByRole('img', { name: 'Success rate' }).children[0]
         ).toHaveClass('bg-emerald-500')
       )
-      expect(screen.getByRole('button', { name: 'Success rate: —' })).toBeVisible()
+      expect(
+        screen.getByRole('button', { name: 'Success rate: —' })
+      ).toBeVisible()
     }
   )
 
   it('cancels an unfinished performance request when leaving the card view', async () => {
-    const request = vi.spyOn(api, 'get').mockImplementation(
-      () => new Promise(() => {})
-    )
+    const request = vi
+      .spyOn(api, 'get')
+      .mockImplementation(() => new Promise(() => {}))
     const { unmount } = render(
       <QueryClientProvider client={queryClient}>
         <ModelCardGrid models={[pricingModel()]} onModelClick={vi.fn()} />
@@ -1057,9 +1061,9 @@ describe('model cards', () => {
           <ModelCardGrid models={models} onModelClick={vi.fn()} />
         </QueryClientProvider>
       )
-      const cards = screen.getAllByRole('heading', { level: 3 }).map(
-        (heading) => heading.closest('[data-slot="card"]')
-      )
+      const cards = screen
+        .getAllByRole('heading', { level: 3 })
+        .map((heading) => heading.closest('[data-slot="card"]'))
       const grid = cards[0]?.parentElement
       expect(grid?.children).toHaveLength(count)
       expect(grid).toHaveClass(
@@ -1153,42 +1157,45 @@ describe('model cards', () => {
     }
   })
 
-  it.each([5, 24])('shows the latest five of %i valid samples without mutating the series', (count) => {
-    const rates = [80, 0, 100, 95, 70]
-    const recentSeries = [
-      ...Array.from({ length: count }, (_, index) => ({
-        ts: (index + 1) * 7200,
-        success_rate: index < count - 5 ? 0 : rates[index - (count - 5)],
-      })),
-      { ts: (count + 1) * 7200, success_rate: Number.NaN },
-    ].reverse()
-    const originalSeries = [...recentSeries]
-    render(
-      <ModelCard
-        model={pricingModel()}
-        onClick={vi.fn()}
-        perf={{
-          avg_latency_ms: 1200,
-          avg_tps: 42,
-          success_rate: 100,
-          recent_success_series: recentSeries,
-        }}
-      />
-    )
+  it.each([5, 24])(
+    'shows the latest five of %i valid samples without mutating the series',
+    (count) => {
+      const rates = [80, 0, 100, 95, 70]
+      const recentSeries = [
+        ...Array.from({ length: count }, (_, index) => ({
+          ts: (index + 1) * 7200,
+          success_rate: index < count - 5 ? 0 : rates[index - (count - 5)],
+        })),
+        { ts: (count + 1) * 7200, success_rate: Number.NaN },
+      ].reverse()
+      const originalSeries = [...recentSeries]
+      render(
+        <ModelCard
+          model={pricingModel()}
+          onClick={vi.fn()}
+          perf={{
+            avg_latency_ms: 1200,
+            avg_tps: 42,
+            success_rate: 100,
+            recent_success_series: recentSeries,
+          }}
+        />
+      )
 
-    const spans = [
-      ...screen.getByRole('img', {
-        name: 'Success rate',
-      }).children,
-    ]
-    expect(spans).toHaveLength(5)
-    expect(spans[0]).toHaveClass('bg-amber-500')
-    expect(spans[1]).toHaveClass('bg-red-500')
-    expect(spans[2]).toHaveClass('bg-emerald-500')
-    expect(spans[3]).toHaveClass('bg-emerald-400')
-    expect(spans[4]).toHaveClass('bg-amber-500')
-    expect(recentSeries).toEqual(originalSeries)
-  })
+      const spans = [
+        ...screen.getByRole('img', {
+          name: 'Success rate',
+        }).children,
+      ]
+      expect(spans).toHaveLength(5)
+      expect(spans[0]).toHaveClass('bg-amber-500')
+      expect(spans[1]).toHaveClass('bg-red-500')
+      expect(spans[2]).toHaveClass('bg-emerald-500')
+      expect(spans[3]).toHaveClass('bg-emerald-400')
+      expect(spans[4]).toHaveClass('bg-amber-500')
+      expect(recentSeries).toEqual(originalSeries)
+    }
+  )
 
   it.each([undefined, [], [{ ts: 3600, success_rate: Number.NaN }]])(
     'shows five gray slots when the series has no valid samples: %j',
