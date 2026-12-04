@@ -273,6 +273,91 @@ describe('usage log reject reason', () => {
   })
 })
 
+describe('usage log gateway response', () => {
+  test('expands the gateway message beside the admin reject reason', async () => {
+    renderDetails(true, {
+      admin_info: {
+        reject_reason: 'claude_stop_reason=refusal',
+        gateway_error: {
+          message:
+            'Upstream service is temporarily unavailable (request id: req-1)',
+          status: 502,
+        },
+      },
+    })
+    const user = userEvent.setup()
+    const toggle = await screen.findByRole('button', {
+      name: /Gateway response/,
+    })
+
+    expect(toggle).toHaveTextContent('HTTP 502')
+    expect(toggle).toHaveAttribute('aria-expanded', 'false')
+    expect(screen.getByText('claude_stop_reason=refusal')).toBeVisible()
+    expect(
+      screen.queryByText(
+        'Upstream service is temporarily unavailable (request id: req-1)'
+      )
+    ).not.toBeInTheDocument()
+
+    await user.click(toggle)
+    expect(toggle).toHaveAttribute('aria-expanded', 'true')
+    expect(
+      screen.getByText(
+        'Upstream service is temporarily unavailable (request id: req-1)'
+      )
+    ).toBeVisible()
+    expect(screen.getByText('claude_stop_reason=refusal')).toBeVisible()
+
+    await user.click(toggle)
+    expect(toggle).toHaveAttribute('aria-expanded', 'false')
+    expect(
+      screen.queryByText(
+        'Upstream service is temporarily unavailable (request id: req-1)'
+      )
+    ).not.toBeInTheDocument()
+  })
+
+  test('keeps the gateway message admin only', () => {
+    renderDetails(false, {
+      admin_info: {
+        reject_reason: 'claude_stop_reason=refusal',
+        gateway_error: {
+          message: 'Upstream service is unavailable',
+          status: 502,
+        },
+      },
+    })
+
+    expect(
+      screen.queryByRole('button', { name: /Gateway response/ })
+    ).toBeNull()
+    expect(screen.queryByText('Upstream service is unavailable')).toBeNull()
+  })
+
+  test('hides gateway metadata that a historical log did not record', () => {
+    renderDetails(true)
+
+    expect(screen.queryByRole('button', { name: /Gateway response/ })).toBeNull()
+    expect(screen.queryByText('Gateway status')).toBeNull()
+  })
+
+  test('reports a gateway message without a status without inventing one', async () => {
+    renderDetails(true, {
+      admin_info: {
+        gateway_error: { message: 'Request rejected before upstream' },
+      },
+    })
+    const user = userEvent.setup()
+    const toggle = await screen.findByRole('button', {
+      name: /Gateway response/,
+    })
+
+    expect(toggle).toHaveTextContent('No status')
+    await user.click(toggle)
+    expect(screen.getByText('Request rejected before upstream')).toBeVisible()
+  })
+})
+
 describe.each([2, 5])('request conversion for log type %s', (type) => {
   test.each([
     { name: 'absent metadata', chain: undefined, label: 'Unknown' },
