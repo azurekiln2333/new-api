@@ -215,6 +215,12 @@ func prepareSafeClientError(apiErr *types.NewAPIError, language, requestID strin
 				category = model.UpstreamErrorRateLimit
 			case rejection == UpstreamRejectionConcurrency:
 				category = model.UpstreamErrorConcurrency
+			case receivedResponse && classificationStatus >= http.StatusOK && classificationStatus < http.StatusBadRequest:
+				// A successful upstream response can still report a terminal
+				// failure inside its protocol envelope. Keep that received status
+				// available for diagnostics, but classify the failure as an
+				// upstream outage and retain the gateway's failure status.
+				category = model.UpstreamErrorUnavailable
 			case classificationStatus >= http.StatusInternalServerError:
 				category = model.UpstreamErrorUnavailable
 			case classificationStatus >= http.StatusBadRequest && classificationStatus < http.StatusInternalServerError:
@@ -226,8 +232,10 @@ func prepareSafeClientError(apiErr *types.NewAPIError, language, requestID strin
 		// Only the outbound copy takes the received status. Retry, health and
 		// accounting keep reading the original error, including a mapping.
 		if receivedResponse {
-			projected.StatusCode = upstreamStatus
 			projected.UpstreamStatusCode = &upstreamStatus
+			if upstreamStatus >= http.StatusBadRequest {
+				projected.StatusCode = upstreamStatus
+			}
 		}
 		if types.IsSkipRetryError(apiErr) {
 			types.ErrOptionWithSkipRetry()(&projected)

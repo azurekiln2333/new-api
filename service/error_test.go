@@ -384,6 +384,36 @@ func TestPrepareSafeClientErrorWithoutUpstreamResponse(t *testing.T) {
 	}
 }
 
+func TestPrepareSafeClientErrorPreservesGatewayStatusForReceivedInBandFailure(t *testing.T) {
+	require.NoError(t, i18n.Init())
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
+	c.Request.Header.Set("Accept-Language", i18n.LangEn)
+	c.Set(common.RequestIdKey, "in-band-failure-request")
+
+	apiErr := types.WithOpenAIError(types.OpenAIError{
+		Message: "private provider failure",
+		Type:    "server_error",
+		Code:    "server_error",
+	}, http.StatusBadGateway, types.ErrOptionWithUpstreamStatusCode(http.StatusOK))
+	projected := PrepareSafeClientError(c, apiErr)
+	require.NotNil(t, projected)
+
+	assert.Equal(t, http.StatusBadGateway, projected.StatusCode, "a received 200 is not a client-facing failure status")
+	status, received := projected.GetUpstreamStatusCode()
+	require.True(t, received)
+	assert.Equal(t, http.StatusOK, status)
+	assert.Equal(t, types.OpenAIError{
+		Message: model.CurrentRequestPolicy().UpstreamErrorMessage(model.UpstreamErrorUnavailable, i18n.LangEn) + " (request id: in-band-failure-request)",
+		Type:    "upstream_error",
+		Code:    string(model.UpstreamErrorUnavailable),
+	}, projected.ToOpenAIError())
+
+	payload := map[string]any{"error": projected.ToOpenAIError()}
+	AddOutboundUpstreamStatus(payload, projected)
+	assert.Equal(t, http.StatusOK, payload["upstream_status"], "protocol details retain the received status")
+}
+
 func TestRelayErrorHandlerCapturesStatusWithoutStructuredBody(t *testing.T) {
 	for _, body := range []string{"", "upstream closed", `{"message":"private provider detail"}`} {
 		t.Run(body, func(t *testing.T) {
