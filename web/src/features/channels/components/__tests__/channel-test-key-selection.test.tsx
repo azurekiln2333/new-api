@@ -1042,7 +1042,11 @@ test('batch probes finish independently and closing cancels every pending model'
   pending.length = 0
   await user.click(screen.getByRole('button', { name: 'Test all 2 models' }))
   await waitFor(() => expect(pending).toHaveLength(2))
-  await user.click(screen.getByRole('button', { name: 'Close' }))
+  const footer = screen
+    .getByRole('dialog')
+    .querySelector<HTMLElement>('[data-slot="dialog-footer"]')
+  if (!footer) throw new Error('Missing channel test dialog footer')
+  await user.click(within(footer).getByRole('button', { name: 'Close' }))
   expect(pending.map(({ signal }) => signal.aborted)).toEqual([true, true])
   await act(async () => {
     for (const request of pending) request.finish()
@@ -1093,7 +1097,7 @@ test('replacing a pending batch prevents its remaining models from dispatching a
   await screen.findByRole('combobox', { name: 'Tested key' })
   await user.click(screen.getByRole('button', { name: 'Test all 7 models' }))
   await waitFor(() => expect(pending).toHaveLength(5))
-  const abandoned = pending.slice()
+  const abandoned = [...pending]
 
   view.rerender(
     <I18nextProvider i18n={i18n}>
@@ -1144,7 +1148,9 @@ test('replacing a pending batch prevents its remaining models from dispatching a
       ...oldModels.slice(0, 5),
       ...newModels,
     ])
-    await act(async () => pending[pending.length - 1].finish())
+    const finalProbe = pending.at(-1)
+    if (!finalProbe) throw new Error('Missing final replacement probe')
+    await act(async () => finalProbe.finish())
     expect(
       screen.getByRole('button', { name: 'Test all 6 models' })
     ).toBeEnabled()

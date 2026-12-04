@@ -168,6 +168,15 @@ async function endpointOptions() {
     .map((option) => option.textContent)
 }
 
+async function probeDefaultModel(user: ReturnType<typeof userEvent.setup>) {
+  // Single-Key diagnostics wait for the allocation snapshot before dispatch.
+  const testAll = await screen.findByRole('button', {
+    name: 'Test all 1 models',
+  })
+  await waitFor(() => expect(testAll).toBeEnabled())
+  await user.click(screen.getByRole('button', { name: 'Test Connection' }))
+}
+
 test('channel-test success shows the captured upstream status and sanitized response details', async () => {
   const user = userEvent.setup()
   testResponse = {
@@ -180,7 +189,7 @@ test('channel-test success shows the captured upstream status and sanitized resp
   }
   render(<DialogHarness channel={channel(1)} />)
 
-  await user.click(await screen.findByRole('button', { name: 'Test Connection' }))
+  await probeDefaultModel(user)
   expect(await screen.findByText('HTTP 200')).toBeVisible()
   expect(screen.getByLabelText('Upstream HTTP status: 200')).toBeVisible()
   await user.click(await screen.findByRole('button', { name: 'Details' }))
@@ -225,7 +234,7 @@ test('channel-test failure shows upstream status and a bounded truncated respons
   }
   render(<DialogHarness channel={channel(1)} />)
 
-  await user.click(await screen.findByRole('button', { name: 'Test Connection' }))
+  await probeDefaultModel(user)
   expect(await screen.findByText('HTTP 429')).toBeVisible()
   expect(screen.getByLabelText('Upstream HTTP status: 429')).toBeVisible()
   await user.click(await screen.findByRole('button', { name: 'Details' }))
@@ -246,7 +255,7 @@ test('channel-test legacy failures keep their full explanation in response detai
   }
   render(<DialogHarness channel={channel(1)} />)
 
-  await user.click(await screen.findByRole('button', { name: 'Test Connection' }))
+  await probeDefaultModel(user)
   expect(await screen.findByText('Provider rejected the request')).toBeVisible()
   await user.click(await screen.findByRole('button', { name: 'Details' }))
   const details = await screen.findByRole('dialog', { name: 'Response details' })
@@ -268,7 +277,7 @@ test('channel-test local failures show no invented upstream status or response b
   }
   render(<DialogHarness channel={channel(1)} />)
 
-  await user.click(await screen.findByRole('button', { name: 'Test Connection' }))
+  await probeDefaultModel(user)
   expect(await screen.findByText('No upstream response')).toBeVisible()
   expect(screen.queryByText(/^HTTP \d{3}$/)).not.toBeInTheDocument()
   await user.click(await screen.findByRole('button', { name: 'Details' }))
@@ -289,7 +298,7 @@ test('channel and Key identity changes clear earlier diagnostic details', async 
   }
   const view = render(<DialogHarness channel={channel(1, '', 9, 1)} />)
 
-  await user.click(await screen.findByRole('button', { name: 'Test Connection' }))
+  await probeDefaultModel(user)
   await user.click(await screen.findByRole('button', { name: 'Details' }))
   expect(await screen.findByText('old-channel-detail')).toBeVisible()
 
@@ -301,7 +310,7 @@ test('channel and Key identity changes clear earlier diagnostic details', async 
     ...testResponse,
     response_body: 'old-key-detail',
   }
-  await user.click(await screen.findByRole('button', { name: 'Test Connection' }))
+  await probeDefaultModel(user)
   await user.click(await screen.findByRole('button', { name: 'Details' }))
   expect(await screen.findByText('old-key-detail')).toBeVisible()
 
