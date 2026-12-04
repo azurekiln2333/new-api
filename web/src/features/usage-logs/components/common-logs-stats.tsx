@@ -18,7 +18,7 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { useQuery } from '@tanstack/react-query'
 import { getRouteApi } from '@tanstack/react-router'
-import { Activity, Zap } from 'lucide-react'
+import { Zap } from 'lucide-react'
 import { useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { CartesianGrid, Line, LineChart, XAxis, YAxis } from 'recharts'
@@ -35,6 +35,7 @@ import {
   ChartTooltipContent,
 } from '@/components/ui/chart'
 import { Skeleton } from '@/components/ui/skeleton'
+import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { useMediaQuery } from '@/hooks/use-media-query'
 import { toIntlLocale } from '@/i18n/languages'
 import { formatCompactNumber, formatLogQuota, formatNumber } from '@/lib/format'
@@ -73,7 +74,44 @@ function StatBadge(props: {
   )
 }
 
+/**
+ * A rate card opens the trend on its own series. Its whole box is the control,
+ * so a click anywhere on the advertised value opens the trend the card shows;
+ * the trend itself switches between both series once open.
+ */
+function RateStatBadge(props: {
+  label: string
+  value: string
+  accent: string
+  onOpenTrend: () => void
+}) {
+  return (
+    <Button
+      type='button'
+      variant='ghost'
+      size='sm'
+      aria-haspopup='dialog'
+      onClick={props.onOpenTrend}
+      className='h-7 cursor-pointer gap-1 rounded-md border border-border/60 bg-muted/25 px-1.5 text-[10px] font-normal whitespace-nowrap shadow-xs transition-colors hover:border-border hover:bg-muted/50 sm:gap-2 sm:px-2.5 sm:text-xs'
+    >
+      <span
+        className={cn('h-3.5 w-0.5 rounded-full max-sm:hidden', props.accent)}
+        aria-hidden='true'
+      />
+      <span className='text-muted-foreground'>{props.label}</span>
+      <span className='text-foreground/85 font-mono font-semibold tabular-nums'>
+        {props.value}
+      </span>
+    </Button>
+  )
+}
+
+// Which series the trend draws. `both` keeps both axes and both lines.
+type RateTrendMetric = 'rpm' | 'tpm' | 'both'
+
 function CommonLogRateHistory(props: {
+  metric: RateTrendMetric
+  onMetricChange: (metric: RateTrendMetric) => void
   params: GetLogStatsParams
   viewAccess: LogsViewAccess
   userScope: AdminLogUserScope
@@ -81,6 +119,8 @@ function CommonLogRateHistory(props: {
 }) {
   const { t, i18n } = useTranslation()
   const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
+  const showRPM = props.metric !== 'tpm'
+  const showTPM = props.metric !== 'rpm'
   const start = props.params.start_timestamp
   const end = props.params.end_timestamp
   const validRange =
@@ -165,9 +205,29 @@ function CommonLogRateHistory(props: {
   })
   const rpmLabel = `${t('RPM')} · ${t('Requests per minute')}`
   const tpmLabel = `${t('TPM')} · ${t('Tokens per minute')}`
+  let chartLabel = `${t('Requests per minute')} / ${t('Tokens per minute')}`
+  if (props.metric === 'rpm') chartLabel = t('Requests per minute')
+  if (props.metric === 'tpm') chartLabel = t('Tokens per minute')
 
   return (
     <div className='space-y-3'>
+      <Tabs
+        value={props.metric}
+        onValueChange={(value) => {
+          if (value === 'rpm' || value === 'tpm' || value === 'both') {
+            props.onMetricChange(value)
+          }
+        }}
+      >
+        <TabsList
+          aria-label={t('Rates to show')}
+          className='grid w-full grid-cols-3 sm:w-fit sm:min-w-64'
+        >
+          <TabsTrigger value='rpm'>{t('RPM')}</TabsTrigger>
+          <TabsTrigger value='tpm'>{t('TPM')}</TabsTrigger>
+          <TabsTrigger value='both'>{t('Both')}</TabsTrigger>
+        </TabsList>
+      </Tabs>
       <p className='text-muted-foreground text-xs'>
         {t('Time range')}: {tooltipTime.format(new Date(start * 1000))} –{' '}
         {tooltipTime.format(new Date(end * 1000))}
@@ -182,24 +242,28 @@ function CommonLogRateHistory(props: {
             })}
           </p>
           <div className='flex flex-wrap items-center justify-between gap-2 text-xs'>
-            <span className='text-rose-600 dark:text-rose-400'>
-              <span
-                aria-hidden='true'
-                className='mr-1 inline-block w-4 border-t-2 border-rose-500'
-              />
-              {rpmLabel}
-            </span>
-            <span className='text-sky-600 dark:text-sky-400'>
-              <span
-                aria-hidden='true'
-                className='mr-1 inline-block w-4 border-t-2 border-dashed border-sky-500'
-              />
-              {tpmLabel}
-            </span>
+            {showRPM && (
+              <span className='text-rose-600 dark:text-rose-400'>
+                <span
+                  aria-hidden='true'
+                  className='mr-1 inline-block w-4 border-t-2 border-rose-500'
+                />
+                {rpmLabel}
+              </span>
+            )}
+            {showTPM && (
+              <span className='text-sky-600 dark:text-sky-400'>
+                <span
+                  aria-hidden='true'
+                  className='mr-1 inline-block w-4 border-t-2 border-dashed border-sky-500'
+                />
+                {tpmLabel}
+              </span>
+            )}
           </div>
           <ChartContainer
             role='figure'
-            aria-label={`${t('Requests per minute')} / ${t('Tokens per minute')}`}
+            aria-label={chartLabel}
             className='aspect-auto h-64 w-full min-w-0 sm:h-80'
             config={{
               rpm: { label: rpmLabel, color: 'var(--color-rose-500)' },
@@ -221,25 +285,29 @@ function CommonLogRateHistory(props: {
                 }
                 minTickGap={36}
               />
-              <YAxis
-                yAxisId='rpm'
-                width={56}
-                domain={[0, 'auto']}
-                tickFormatter={(value: number) =>
-                  formatCompactNumber(value, locale)
-                }
-                stroke='var(--color-rpm)'
-              />
-              <YAxis
-                yAxisId='tpm'
-                orient='right'
-                width={72}
-                domain={[0, 'auto']}
-                tickFormatter={(value: number) =>
-                  formatCompactNumber(value, locale)
-                }
-                stroke='var(--color-tpm)'
-              />
+              {showRPM && (
+                <YAxis
+                  yAxisId='rpm'
+                  width={56}
+                  domain={[0, 'auto']}
+                  tickFormatter={(value: number) =>
+                    formatCompactNumber(value, locale)
+                  }
+                  stroke='var(--color-rpm)'
+                />
+              )}
+              {showTPM && (
+                <YAxis
+                  yAxisId='tpm'
+                  orient='right'
+                  width={72}
+                  domain={[0, 'auto']}
+                  tickFormatter={(value: number) =>
+                    formatCompactNumber(value, locale)
+                  }
+                  stroke='var(--color-tpm)'
+                />
+              )}
               <ChartTooltip
                 content={
                   <ChartTooltipContent
@@ -259,25 +327,29 @@ function CommonLogRateHistory(props: {
                   />
                 }
               />
-              <Line
-                yAxisId='rpm'
-                dataKey='rpm'
-                type='linear'
-                stroke='var(--color-rpm)'
-                strokeWidth={2}
-                dot={rates.length === 1}
-                isAnimationActive={false}
-              />
-              <Line
-                yAxisId='tpm'
-                dataKey='tpm'
-                type='linear'
-                stroke='var(--color-tpm)'
-                strokeWidth={2}
-                strokeDasharray='5 3'
-                dot={rates.length === 1}
-                isAnimationActive={false}
-              />
+              {showRPM && (
+                <Line
+                  yAxisId='rpm'
+                  dataKey='rpm'
+                  type='linear'
+                  stroke='var(--color-rpm)'
+                  strokeWidth={2}
+                  dot={rates.length === 1}
+                  isAnimationActive={false}
+                />
+              )}
+              {showTPM && (
+                <Line
+                  yAxisId='tpm'
+                  dataKey='tpm'
+                  type='linear'
+                  stroke='var(--color-tpm)'
+                  strokeWidth={2}
+                  strokeDasharray='5 3'
+                  dot={rates.length === 1}
+                  isAnimationActive={false}
+                />
+              )}
             </LineChart>
           </ChartContainer>
         </>
@@ -289,6 +361,8 @@ function CommonLogRateHistory(props: {
 export function CommonLogsStats() {
   const { t, i18n } = useTranslation()
   const [historyOpen, setHistoryOpen] = useState(false)
+  const [rateTrendMetric, setRateTrendMetric] =
+    useState<RateTrendMetric>('both')
   const isMobile = useMediaQuery('(max-width: 640px)')
   const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
   const { isAdminView: isAdmin, userScope, viewAccess } = useLogsViewScope()
@@ -403,8 +477,24 @@ export function CommonLogsStats() {
           value={usageValue}
           accent='bg-sky-500/70'
         />
-        <StatBadge label={t('RPM')} value={rpmValue} accent='bg-rose-500/65' />
-        <StatBadge label={t('TPM')} value={tpmValue} accent='bg-slate-400/70' />
+        <RateStatBadge
+          label={t('RPM')}
+          value={rpmValue}
+          accent='bg-rose-500/65'
+          onOpenTrend={() => {
+            setRateTrendMetric('rpm')
+            setHistoryOpen(true)
+          }}
+        />
+        <RateStatBadge
+          label={t('TPM')}
+          value={tpmValue}
+          accent='bg-slate-400/70'
+          onOpenTrend={() => {
+            setRateTrendMetric('tpm')
+            setHistoryOpen(true)
+          }}
+        />
         {isMobile ? (
           <QuotaDetailsPopover
             title={t('Cache Hit Rate')}
@@ -447,15 +537,11 @@ export function CommonLogsStats() {
         onOpenChange={setHistoryOpen}
         title={`${t('RPM')} / ${t('TPM')} · ${t('Trend')}`}
         contentClassName='sm:max-w-4xl'
-        trigger={
-          <Button type='button' variant='outline' size='sm' className='w-fit'>
-            <Activity aria-hidden='true' />
-            {t('RPM')} / {t('TPM')} · {t('Trend')}
-          </Button>
-        }
       >
         {historyOpen && (
           <CommonLogRateHistory
+            metric={rateTrendMetric}
+            onMetricChange={setRateTrendMetric}
             params={statsParams}
             viewAccess={viewAccess}
             userScope={userScope}

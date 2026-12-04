@@ -387,10 +387,16 @@ it.each([
         ).not.toBeInTheDocument()
       )
     }
-    await user.click(screen.getByRole('button', { name: 'RPM / TPM · Trend' }))
+    await user.click(screen.getByRole('button', { name: 'RPM 2' }))
     const history = await screen.findByRole('dialog', {
       name: 'RPM / TPM · Trend',
     })
+    expect(
+      await within(history).findByRole('figure', {
+        name: 'Requests per minute',
+      })
+    ).toBeVisible()
+    await user.click(within(history).getByRole('tab', { name: 'Both' }))
     expect(
       await within(history).findByRole('figure', {
         name: 'Requests per minute / Tokens per minute',
@@ -525,8 +531,14 @@ it('keeps the mobile cache label icon-only and exposes its meaning and inputs on
 it('opens the cache explanation from keyboard focus and returns focus on Escape', async () => {
   await renderStats({ quota: 0, rpm: 0, tpm: 0 }, { mobile: true })
   const user = userEvent.setup()
+  const rpmCard = screen.getByRole('button', { name: 'RPM —' })
+  const tpmCard = screen.getByRole('button', { name: 'TPM —' })
   const cache = screen.getByRole('button', { name: 'Cache Hit Rate —' })
 
+  await user.tab()
+  expect(rpmCard).toHaveFocus()
+  await user.tab()
+  expect(tpmCard).toHaveFocus()
   await user.tab()
   expect(cache).toHaveFocus()
   await user.keyboard('{Enter}')
@@ -557,20 +569,22 @@ it.each(['all', 'self', 'others'] as const)(
     const cards = screen.getByRole('group', { name: 'Usage' })
     expect(within(cards).getByText('7')).toBeVisible()
     expect(within(cards).getByText('7,000')).toBeVisible()
+    expect(screen.queryByRole('button', { name: /Trend/ })).not.toBeInTheDocument()
     expect(get).toHaveBeenCalledTimes(1)
 
     await userEvent
       .setup()
-      .click(screen.getByRole('button', { name: 'RPM / TPM · Trend' }))
+      .click(screen.getByRole('button', { name: 'RPM 7' }))
 
     const history = await screen.findByRole('dialog', {
       name: 'RPM / TPM · Trend',
     })
     expect(
       await within(history).findByRole('figure', {
-        name: 'Requests per minute / Tokens per minute',
+        name: 'Requests per minute',
       })
     ).toBeVisible()
+    await userEvent.setup().click(within(history).getByRole('tab', { name: 'Both' }))
     await waitFor(() =>
       expect(history.querySelectorAll('.recharts-line-curve')).toHaveLength(2)
     )
@@ -620,13 +634,13 @@ it('keeps historical ordinary-user requests self-scoped despite forged administr
   )
   await userEvent
     .setup()
-    .click(screen.getByRole('button', { name: 'RPM / TPM · Trend' }))
+    .click(screen.getByRole('button', { name: 'RPM 1' }))
   const history = await screen.findByRole('dialog', {
     name: 'RPM / TPM · Trend',
   })
   expect(
     await within(history).findByRole('figure', {
-      name: 'Requests per minute / Tokens per minute',
+      name: 'Requests per minute',
     })
   ).toBeVisible()
   const request = new URL(
@@ -665,13 +679,13 @@ it.each([
     )
     await userEvent
       .setup()
-      .click(screen.getByRole('button', { name: 'RPM / TPM · Trend' }))
+      .click(screen.getByRole('button', { name: 'RPM —' }))
     const history = await screen.findByRole('dialog', {
       name: 'RPM / TPM · Trend',
     })
     expect(
       await within(history).findByRole('figure', {
-        name: 'Requests per minute / Tokens per minute',
+        name: 'Requests per minute',
       })
     ).toBeVisible()
     expect(
@@ -696,7 +710,7 @@ it.each(['missing', 'empty'] as const)(
     )
     await userEvent
       .setup()
-      .click(screen.getByRole('button', { name: 'RPM / TPM · Trend' }))
+      .click(screen.getByRole('button', { name: 'RPM 1' }))
     const history = await screen.findByRole('dialog', {
       name: 'RPM / TPM · Trend',
     })
@@ -705,7 +719,7 @@ it.each(['missing', 'empty'] as const)(
     ).toBeVisible()
     expect(
       within(history).queryByRole('figure', {
-        name: 'Requests per minute / Tokens per minute',
+        name: 'Requests per minute',
       })
     ).not.toBeInTheDocument()
   }
@@ -720,7 +734,7 @@ it('does not send historical rates for an unbounded selected time range', async 
   )
   await userEvent
     .setup()
-    .click(screen.getByRole('button', { name: 'RPM / TPM · Trend' }))
+    .click(screen.getByRole('button', { name: 'RPM 1' }))
   const history = await screen.findByRole('dialog', {
     name: 'RPM / TPM · Trend',
   })
@@ -741,7 +755,7 @@ it('rejects safe-integer history timestamps outside the Date range without fetch
 
   await userEvent
     .setup()
-    .click(screen.getByRole('button', { name: 'RPM / TPM · Trend' }))
+    .click(screen.getByRole('button', { name: 'RPM 1' }))
 
   const history = await screen.findByRole('dialog', {
     name: 'RPM / TPM · Trend',
@@ -756,7 +770,7 @@ it('cancels history on close and supports a retry without changing the current c
   const { get } = await renderStats({ quota: 10, rpm: 9, tpm: 90 })
   get.mockImplementationOnce(async () => new Promise<never>(() => {}))
   const user = userEvent.setup()
-  await user.click(screen.getByRole('button', { name: 'RPM / TPM · Trend' }))
+  await user.click(screen.getByRole('button', { name: 'RPM 9' }))
   const history = await screen.findByRole('dialog', {
     name: 'RPM / TPM · Trend',
   })
@@ -774,7 +788,7 @@ it('cancels history on close and supports a retry without changing the current c
   )
 
   get.mockRejectedValueOnce(new Error('history unavailable'))
-  await user.click(screen.getByRole('button', { name: 'RPM / TPM · Trend' }))
+  await user.click(screen.getByRole('button', { name: 'RPM 9' }))
   const reopened = await screen.findByRole('dialog', {
     name: 'RPM / TPM · Trend',
   })
@@ -794,7 +808,7 @@ it('cancels history on close and supports a retry without changing the current c
   await user.click(within(reopened).getByRole('button', { name: 'Retry' }))
   expect(
     await within(reopened).findByRole('figure', {
-      name: 'Requests per minute / Tokens per minute',
+      name: 'Requests per minute',
     })
   ).toBeVisible()
 })
@@ -814,13 +828,13 @@ it.each(['filter', 'scope', 'account', 'role'] as const)(
     )
     await userEvent
       .setup()
-      .click(screen.getByRole('button', { name: 'RPM / TPM · Trend' }))
+      .click(screen.getByRole('button', { name: 'RPM 1' }))
     const history = await screen.findByRole('dialog', {
       name: 'RPM / TPM · Trend',
     })
     expect(
       await within(history).findByRole('figure', {
-        name: 'Requests per minute / Tokens per minute',
+        name: 'Requests per minute',
       })
     ).toBeVisible()
 
@@ -886,7 +900,7 @@ it.each(['filter', 'scope', 'account', 'role'] as const)(
     ).toBeVisible()
     expect(
       within(currentHistory).queryByRole('figure', {
-        name: 'Requests per minute / Tokens per minute',
+        name: 'Requests per minute',
       })
     ).not.toBeInTheDocument()
     await act(async () => {
@@ -909,6 +923,165 @@ it.each(['filter', 'scope', 'account', 'role'] as const)(
     ).toBeVisible()
   }
 )
+
+it.each([{ trigger: 'RPM' }, { trigger: 'TPM' }] as const)(
+  'opens the $trigger history from its card and switches rate display without refetching',
+  async (testCase) => {
+    const { get } = await renderStats(
+      { quota: 40, rpm: 7, tpm: 7000 },
+      {
+        role: ROLE.ADMIN,
+        rates: [
+          { timestamp: 1_700_000_000, rpm: 2, tpm: 2000 },
+          { timestamp: 1_700_000_060, rpm: 3, tpm: 3000 },
+        ],
+        bucketSeconds: 60,
+      }
+    )
+    const user = userEvent.setup()
+    const statCalls = () =>
+      get.mock.calls.filter(
+        ([url]) => !String(url).includes('include_rates=true')
+      )
+    expect(statCalls()).toHaveLength(1)
+
+    await user.click(
+      screen.getByRole('button', {
+        name: new RegExp(`^${testCase.trigger} `),
+      })
+    )
+
+    const history = await screen.findByRole('dialog', {
+      name: 'RPM / TPM · Trend',
+    })
+    const figureLabel =
+      testCase.trigger === 'RPM'
+        ? 'Requests per minute'
+        : 'Tokens per minute'
+    const legend =
+      testCase.trigger === 'RPM'
+        ? 'RPM · Requests per minute'
+        : 'TPM · Tokens per minute'
+    const hiddenLegend =
+      testCase.trigger === 'RPM'
+        ? 'TPM · Tokens per minute'
+        : 'RPM · Requests per minute'
+    expect(
+      await within(history).findByRole('figure', { name: figureLabel })
+    ).toBeVisible()
+    expect(within(history).getByText(legend)).toBeVisible()
+    expect(within(history).queryByText(hiddenLegend)).not.toBeInTheDocument()
+    expect(within(history).getAllByRole('tab')).toHaveLength(3)
+    expect(within(history).getByRole('tab', { name: 'Both' })).toHaveAttribute(
+      'aria-selected',
+      'false'
+    )
+    // One statistics read for the cards and one rates read for the trend.
+    expect(statCalls()).toHaveLength(1)
+    const ratesCalls = () =>
+      get.mock.calls.filter(([url]) =>
+        String(url).includes('include_rates=true')
+      )
+    expect(ratesCalls()).toHaveLength(1)
+
+    await user.click(within(history).getByRole('tab', { name: 'Both' }))
+    expect(
+      within(history).getByRole('tab', { name: 'Both' })
+    ).toHaveAttribute('aria-selected', 'true')
+    expect(within(history).getByText('RPM · Requests per minute')).toBeVisible()
+    expect(within(history).getByText('TPM · Tokens per minute')).toBeVisible()
+    await waitFor(() =>
+      expect(history.querySelectorAll('.recharts-line-curve')).toHaveLength(2)
+    )
+    // Switching inside the open trend reuses its one rates request.
+    expect(ratesCalls()).toHaveLength(1)
+
+    await user.click(
+      within(history).getByRole('tab', {
+        name: testCase.trigger === 'RPM' ? 'TPM' : 'RPM',
+      })
+    )
+    const oppositeFigureLabel =
+      testCase.trigger === 'RPM' ? 'Tokens per minute' : 'Requests per minute'
+    expect(
+      within(history).getByRole('figure', { name: oppositeFigureLabel })
+    ).toBeVisible()
+    expect(within(history).queryByText(legend)).not.toBeInTheDocument()
+    await waitFor(() =>
+      expect(history.querySelectorAll('.recharts-line-curve')).toHaveLength(1)
+    )
+    await user.click(
+      within(history).getByRole('tab', { name: testCase.trigger })
+    )
+    expect(
+      within(history).getByRole('figure', { name: figureLabel })
+    ).toBeVisible()
+    expect(ratesCalls()).toHaveLength(1)
+  }
+)
+
+it('opens and closes the trend from the keyboard without changing the cards', async () => {
+  await renderStats(
+    { quota: 40, rpm: 7, tpm: 7000 },
+    {
+      rates: [{ timestamp: 1_700_000_000, rpm: 2, tpm: 2000 }],
+      bucketSeconds: 60,
+    }
+  )
+  const user = userEvent.setup()
+  const tpmCard = screen.getByRole('button', { name: 'TPM 7,000' })
+
+  tpmCard.focus()
+  await user.keyboard('{Enter}')
+  const history = await screen.findByRole('dialog', {
+    name: 'RPM / TPM · Trend',
+  })
+  expect(
+    await within(history).findByRole('figure', {
+      name: 'Tokens per minute',
+    })
+  ).toBeVisible()
+
+  await user.keyboard('{Escape}')
+  await waitFor(() =>
+    expect(
+      screen.queryByRole('dialog', { name: 'RPM / TPM · Trend' })
+    ).not.toBeInTheDocument()
+  )
+  const cards = screen.getByRole('group', { name: 'Usage' })
+  expect(within(cards).getByText('7')).toBeVisible()
+  expect(within(cards).getByText('7,000')).toBeVisible()
+})
+
+it('shows a dash on the rate cards and keeps the trend reachable without verified usage', async () => {
+  await renderStats(
+    {
+      quota: 0,
+      rpm: 0,
+      tpm: 0,
+      cache_read_tokens: null,
+      input_tokens: null,
+    },
+    {
+      coverage: {
+        complete: false,
+        coverage: 'unknown',
+        historical_coverage: 'unknown',
+        live_coverage: 'unknown',
+        legacy_baseline_included: false,
+        start_timestamp: 1_700_000_000,
+        end_timestamp: 1_700_000_060,
+      },
+    }
+  )
+
+  await userEvent
+    .setup()
+    .click(screen.getByRole('button', { name: 'TPM —' }))
+  expect(
+    await screen.findByRole('dialog', { name: 'RPM / TPM · Trend' })
+  ).toBeVisible()
+})
 
 it('keeps all four loading placeholders on the same mobile scrolling row', async () => {
   await renderStats({}, { mobile: true, pending: true })
