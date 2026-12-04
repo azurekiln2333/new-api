@@ -126,9 +126,7 @@ export function ModelPriorityList(props: {
               type='button'
               size='sm'
               variant='outline'
-              disabled={
-                order.saving || order.active || order.query.isFetching
-              }
+              disabled={order.saving || order.active || order.query.isFetching}
               onClick={() => void order.query.refetch()}
             >
               {t('Refresh')}
@@ -143,9 +141,7 @@ export function ModelPriorityList(props: {
                 order.active ||
                 !hasOverrides
               }
-              onClick={() =>
-                setResetRevision(order.snapshot?.revision ?? null)
-              }
+              onClick={() => setResetRevision(order.snapshot?.revision ?? null)}
             >
               {t('Reset this scope')}
             </Button>
@@ -165,7 +161,10 @@ export function ModelPriorityList(props: {
         >
           <ScrollArea className='h-full min-h-0'>
             {order.items.length ? (
-              <ol aria-label={t('Channels')} className='flex flex-col gap-2 p-1'>
+              <ol
+                aria-label={t('Channels')}
+                className='flex flex-col gap-2 p-1'
+              >
                 {order.items.map((item) => {
                   const status = getChannelStatusBadge(item.status)
                   let source = t('Channel priority')

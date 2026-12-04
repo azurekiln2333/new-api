@@ -74,8 +74,12 @@ export function useModelPriorityOrder(props: {
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
   const [active, setActive] = useState(false)
   const [saving, setSaving] = useState(false)
-  const [optimisticDrop, setOptimisticDrop] = useState<PriorityDrop | null>(null)
-  const [lastMove, setLastMove] = useState<ModelChannelPriorityOrder | null>(null)
+  const [optimisticDrop, setOptimisticDrop] = useState<PriorityDrop | null>(
+    null
+  )
+  const [lastMove, setLastMove] = useState<ModelChannelPriorityOrder | null>(
+    null
+  )
   const [previewStore] = useState(() => {
     const listeners = new Set<() => void>()
     let snapshot: PriorityPreviewState = {
@@ -298,7 +302,12 @@ export function useModelPriorityOrder(props: {
   async function commit(): Promise<void> {
     const current = session.current
     if (busy.current) return
-    if (!current?.drop || !props.identity.canWrite || !snapshot || !isCurrent()) {
+    if (
+      !current?.drop ||
+      !props.identity.canWrite ||
+      !snapshot ||
+      !isCurrent()
+    ) {
       cancel()
       return
     }
@@ -333,10 +342,7 @@ export function useModelPriorityOrder(props: {
     })
   }
 
-  async function reset(
-    revision: string,
-    onSettled: () => void
-  ): Promise<void> {
+  async function reset(revision: string, onSettled: () => void): Promise<void> {
     await persist({
       kind: 'reset',
       request: { model: props.model, group: props.group, revision },

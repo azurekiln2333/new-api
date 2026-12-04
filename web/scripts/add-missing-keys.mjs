@@ -2235,7 +2235,8 @@ const modelPriorityGuideTranslations = {
     'Remove overrides for this model and scope? Inherited priorities will apply.':
       'Supprimer les priorités définies pour ce modèle et cette portée ? Les priorités héritées seront appliquées.',
     'Model priority scope reset': 'Priorité du modèle réinitialisée',
-    'Failed to load model priorities': 'Échec du chargement des priorités du modèle',
+    'Failed to load model priorities':
+      'Échec du chargement des priorités du modèle',
     'Model priorities changed. Refresh and try again.':
       'Les priorités des modèles ont changé. Actualisez la page et réessayez.',
     'Invalid model priority move': 'Déplacement de priorité du modèle invalide',
@@ -2271,7 +2272,8 @@ const modelPriorityGuideTranslations = {
     'Remove overrides for this model and scope? Inherited priorities will apply.':
       'Удалить переопределения для этой модели и области? Будут применены унаследованные приоритеты.',
     'Model priority scope reset': 'Приоритет модели сброшен',
-    'Failed to load model priorities': 'Не удалось загрузить приоритеты моделей',
+    'Failed to load model priorities':
+      'Не удалось загрузить приоритеты моделей',
     'Model priorities changed. Refresh and try again.':
       'Приоритеты моделей изменились. Обновите страницу и повторите попытку.',
     'Invalid model priority move': 'Недопустимое изменение приоритета модели',
@@ -2292,7 +2294,8 @@ const modelPriorityGuideTranslations = {
     'Failed to load model priorities': 'Không tải được độ ưu tiên mô hình',
     'Model priorities changed. Refresh and try again.':
       'Độ ưu tiên mô hình đã thay đổi. Hãy làm mới trang rồi thử lại.',
-    'Invalid model priority move': 'Thao tác đổi độ ưu tiên mô hình không hợp lệ',
+    'Invalid model priority move':
+      'Thao tác đổi độ ưu tiên mô hình không hợp lệ',
   },
 }
 
