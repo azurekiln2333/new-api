@@ -261,13 +261,23 @@ function renderModelsPage(canWrite = true, canRead = true) {
         data: {
           success: true,
           data: {
-            items: ids.map((id) => ({
-              id,
-              current: id === 20 ? null : id === 30 ? 4 : 2,
-              limit: id === 30 ? null : id === 10 ? 5 : 8,
-              scope: id === 20 ? 'instance' : 'cluster',
-              sample_time: 1_700_000_000_000,
-            })),
+            items: ids.map((id) => {
+              // Concurrency fixtures stay explicit per channel id, so no value
+              // is computed by chained conditions.
+              let current: number | null = 2
+              if (id === 20) current = null
+              else if (id === 30) current = 4
+              let limit: number | null = 8
+              if (id === 30) limit = null
+              else if (id === 10) limit = 5
+              return {
+                id,
+                current,
+                limit,
+                scope: id === 20 ? 'instance' : 'cluster',
+                sample_time: 1_700_000_000_000,
+              }
+            }),
           },
         },
       }
