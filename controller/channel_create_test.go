@@ -422,6 +422,101 @@ func TestChannelUpdatePersistsModelMappingAndPublishesCache(t *testing.T) {
 	}
 }
 
+func TestChannelUpdatePersistsOverridesAndPublishesCache(t *testing.T) {
+	rootID := setupChannelCreateTest(t)
+	common.MemoryCacheEnabled = true
+	channel := &model.Channel{
+		Name: t.Name(), Type: constant.ChannelTypeOpenAI, Status: common.ChannelStatusEnabled,
+		Key: "sk-override-save-fixture", Models: "override-model", Group: "default",
+	}
+	require.NoError(t, channel.Insert())
+	t.Cleanup(func() {
+		_, err := model.BatchDeleteChannels([]int{channel.Id})
+		require.NoError(t, err)
+	})
+	initial, err := model.GetChannelById(channel.Id, true)
+	require.NoError(t, err)
+	model.InitChannelCache()
+
+	const firstHeader = `{"X-Override":"override-header-first-secret","*":""}`
+	const updatedHeader = `{"X-Override":"override-header-updated-secret","*":""}`
+	const firstParam = `{"metadata":{"source":"override-param-first-secret"}}`
+	const updatedParam = `{"metadata":{"source":"override-param-updated-secret"}}`
+	for step, tc := range []struct {
+		name, header, param string
+		omit                bool
+		wantHeader          string
+		wantParam           string
+	}{
+		{name: "set overrides", header: firstHeader, param: firstParam, wantHeader: firstHeader, wantParam: firstParam},
+		{name: "replace overrides", header: updatedHeader, param: updatedParam, wantHeader: updatedHeader, wantParam: updatedParam},
+		{name: "omitted overrides preserve values", omit: true, wantHeader: updatedHeader, wantParam: updatedParam},
+		{name: "empty strings clear overrides"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			patch := map[string]any{"id": channel.Id, "name": tc.name}
+			if !tc.omit {
+				patch["header_override"], patch["param_override"] = tc.header, tc.param
+			}
+			payload, err := common.Marshal(patch)
+			require.NoError(t, err)
+			response := putUpdateChannel(t, rootID, common.RoleRootUser, string(payload))
+			require.Equal(t, http.StatusOK, response.Code)
+			var result struct {
+				Success bool          `json:"success"`
+				Data    model.Channel `json:"data"`
+			}
+			require.NoError(t, common.Unmarshal(response.Body.Bytes(), &result))
+			require.True(t, result.Success, response.Body.String())
+			assert.Equal(t, common.GetPointer(tc.wantHeader), result.Data.HeaderOverride)
+			assert.Equal(t, common.GetPointer(tc.wantParam), result.Data.ParamOverride)
+			assert.NotContains(t, response.Body.String(), channel.Key)
+
+			stored, err := model.GetChannelById(channel.Id, true)
+			require.NoError(t, err)
+			assert.Equal(t, common.GetPointer(tc.wantHeader), stored.HeaderOverride)
+			assert.Equal(t, common.GetPointer(tc.wantParam), stored.ParamOverride)
+			assert.Equal(t, initial.Key, stored.Key)
+			assert.Equal(t, initial.KeyEntryIDs, stored.KeyEntryIDs)
+			assert.Equal(t, initial.KeyEntryRevisions, stored.KeyEntryRevisions)
+			cached, err := model.CacheGetChannel(channel.Id)
+			require.NoError(t, err)
+			assert.Equal(t, common.GetPointer(tc.wantHeader), cached.HeaderOverride, "the edit must publish before returning success")
+			assert.Equal(t, common.GetPointer(tc.wantParam), cached.ParamOverride, "the edit must publish before returning success")
+
+			var audits []model.AuditEventOutbox
+			require.NoError(t, model.DB.Where("action = ?", "channel.update").Order("id").Find(&audits).Error)
+			require.Len(t, audits, step+1, "each PUT must enqueue exactly one durable audit")
+			for _, secret := range []string{channel.Key, "override-header-first-secret", "override-header-updated-secret", "override-param-first-secret", "override-param-updated-secret"} {
+				assert.NotContains(t, audits[step].ParamsJson, secret, "audit must not contain override values or credentials")
+			}
+		})
+	}
+
+	t.Run("sensitive permission is required", func(t *testing.T) {
+		user := &model.User{Username: "override-denied", Role: common.RoleCommonUser, Status: common.UserStatusEnabled, AffCode: "override-denied"}
+		require.NoError(t, model.DB.Create(user).Error)
+		t.Cleanup(func() { require.NoError(t, model.DB.Unscoped().Delete(user).Error) })
+		payload, err := common.Marshal(map[string]any{"id": channel.Id, "header_override": firstHeader, "param_override": firstParam})
+		require.NoError(t, err)
+		response := putUpdateChannel(t, user.Id, user.Role, string(payload))
+		var result struct{ Success bool }
+		require.NoError(t, common.Unmarshal(response.Body.Bytes(), &result))
+		require.False(t, result.Success, response.Body.String())
+		stored, err := model.GetChannelById(channel.Id, true)
+		require.NoError(t, err)
+		assert.Equal(t, common.GetPointer(""), stored.HeaderOverride)
+		assert.Equal(t, common.GetPointer(""), stored.ParamOverride)
+		cached, err := model.CacheGetChannel(channel.Id)
+		require.NoError(t, err)
+		assert.Equal(t, stored.HeaderOverride, cached.HeaderOverride)
+		assert.Equal(t, stored.ParamOverride, cached.ParamOverride)
+		var auditCount int64
+		require.NoError(t, model.DB.Model(&model.AuditEventOutbox{}).Where("action = ?", "channel.update").Count(&auditCount).Error)
+		assert.EqualValues(t, 4, auditCount, "a denied edit must not enqueue a successful audit")
+	})
+}
+
 func TestChannelSupportedEndpointsPersistThroughCreateAndUpdate(t *testing.T) {
 	rootID := setupChannelCreateTest(t)
 	for _, tc := range []struct {

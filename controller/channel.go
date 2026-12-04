@@ -1732,6 +1732,12 @@ func applyChannelConfigEdit(request *PatchChannel, stored *model.Channel) {
 	if candidate.ModelMapping != nil {
 		stored.ModelMapping = candidate.ModelMapping
 	}
+	if candidate.ParamOverride != nil {
+		stored.ParamOverride = candidate.ParamOverride
+	}
+	if candidate.HeaderOverride != nil {
+		stored.HeaderOverride = candidate.HeaderOverride
+	}
 	if candidate.Other != "" {
 		stored.Other = candidate.Other
 	}
