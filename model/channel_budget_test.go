@@ -57,7 +57,7 @@ func TestChannelBudgetDatabaseMatrix(t *testing.T) {
 				require.NoError(t, connection.Close())
 			})
 			t.Setenv("CHANNEL_BUDGET_ENABLED", "false")
-			tables := []any{&ChannelBudgetReservationItem{}, &ChannelBudgetReservation{}, &ChannelBudgetOperation{}, &ChannelBudgetAccount{}, &ChannelKeyEntry{}, &Channel{}, &Option{}, &User{}, &Task{}, &Token{}, &Ability{}}
+			tables := []any{&ChannelBudgetReservationItem{}, &ChannelBudgetReservation{}, &ChannelBudgetOperation{}, &ChannelBudgetAccount{}, &ChannelKeyEntry{}, &ModelChannelPriority{}, &Channel{}, &Option{}, &User{}, &Task{}, &Token{}, &Ability{}}
 			require.NoError(t, db.Migrator().DropTable(tables...))
 			t.Cleanup(func() { require.NoError(t, db.Migrator().DropTable(tables...)) })
 			var version string
@@ -272,7 +272,7 @@ func TestChannelBudgetDatabaseMatrix(t *testing.T) {
 			}
 			assert.Equal(t, 2, rejected, "existing actual usage leaves less than ten; no overshoot")
 			t.Run("task funding and recovery survive channel deletion", func(t *testing.T) {
-				require.NoError(t, db.AutoMigrate(&User{}, &Task{}, &Token{}, &Ability{}))
+				require.NoError(t, db.AutoMigrate(&User{}, &Task{}, &Token{}, &Ability{}, &ModelChannelPriority{}))
 				user := User{Username: "settlement-owner", Quota: 80}
 				require.NoError(t, db.Create(&user).Error)
 				token := Token{UserId: user.Id, Key: "settlement-token", RemainQuota: 30, UsedQuota: 20}

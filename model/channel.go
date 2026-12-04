@@ -1307,18 +1307,29 @@ func BatchDeleteChannels(ids []int) (int64, error) {
 	if len(ids) == 0 {
 		return 0, nil
 	}
+	channelPublicationLock.Lock()
+	defer channelPublicationLock.Unlock()
 	// 使用事务 分批删除channel表和abilities表
 	tx := DB.Begin()
 	if tx.Error != nil {
 		return 0, tx.Error
 	}
 	var deletedCount int64
-	for _, chunk := range lo.Chunk(ids, 200) {
+	var lockedIDs []int
+	if err := lockForUpdate(tx.Model(&Channel{}).Select("id").Where("id IN ?", ids).Order("id")).Pluck("id", &lockedIDs).Error; err != nil {
+		tx.Rollback()
+		return 0, err
+	}
+	for _, chunk := range lo.Chunk(lockedIDs, 200) {
 		for _, id := range chunk {
 			if err := RetireChannelKeyEntries(tx, id); err != nil {
 				tx.Rollback()
 				return 0, err
 			}
+		}
+		if err := pruneModelChannelPriorityTx(tx, chunk); err != nil {
+			tx.Rollback()
+			return 0, err
 		}
 		result := tx.Where("id in (?)", chunk).Delete(&Channel{})
 		if result.Error != nil {
@@ -1334,6 +1345,7 @@ func BatchDeleteChannels(ids []int) (int64, error) {
 	if err := tx.Commit().Error; err != nil {
 		return 0, err
 	}
+	publishModelChannelPriorityDeletion(lockedIDs)
 	BumpSyncTopic(SyncTopicChannels)
 	return deletedCount, nil
 }
@@ -1620,8 +1632,13 @@ func (channel *Channel) UpdateBalance(balance float64) {
 func (channel *Channel) Delete() error {
 	// Deletion stays idempotent when another administrator already removed
 	// the row. Retire any surviving allocations and clean abilities as before.
+	channelPublicationLock.Lock()
+	defer channelPublicationLock.Unlock()
 	err := channelBudgetTransaction(context.Background(), channel.Id, true, func(tx *gorm.DB) error {
 		if err := RetireChannelKeyEntries(tx, channel.Id); err != nil {
+			return err
+		}
+		if err := pruneModelChannelPriorityTx(tx, []int{channel.Id}); err != nil {
 			return err
 		}
 		if err := tx.Where("channel_id = ?", channel.Id).Delete(&Ability{}).Error; err != nil {
@@ -1630,6 +1647,7 @@ func (channel *Channel) Delete() error {
 		return tx.Delete(&Channel{}, channel.Id).Error
 	})
 	if err == nil {
+		publishModelChannelPriorityDeletion([]int{channel.Id})
 		BumpSyncTopic(SyncTopicChannels)
 	}
 	return err
@@ -2166,16 +2184,63 @@ func updateChannelUsedQuota(id int, quota int) {
 }
 
 func DeleteChannelByStatus(status int64) (int64, error) {
-	result := DB.Where("status = ?", status).Delete(&Channel{})
-	return result.RowsAffected, result.Error
+	channelPublicationLock.Lock()
+	defer channelPublicationLock.Unlock()
+	var ids []int
+	var deletedCount int64
+	err := DB.Transaction(func(tx *gorm.DB) error {
+		query := lockForUpdate(tx.Model(&Channel{}).Select("id").Where("status = ?", status))
+		if err := query.Pluck("id", &ids).Error; err != nil {
+			return err
+		}
+		if len(ids) == 0 {
+			return nil
+		}
+		if err := pruneModelChannelPriorityTx(tx, ids); err != nil {
+			return err
+		}
+		result := tx.Where("id IN ?", ids).Delete(&Channel{})
+		deletedCount = result.RowsAffected
+		return result.Error
+	})
+	if err != nil {
+		return 0, err
+	}
+	if len(ids) > 0 {
+		publishModelChannelPriorityDeletion(ids)
+		BumpSyncTopic(SyncTopicChannels)
+	}
+	return deletedCount, nil
 }
 
 func DeleteDisabledChannel() (int64, error) {
-	result := DB.Where("status = ? or status = ?", common.ChannelStatusAutoDisabled, common.ChannelStatusManuallyDisabled).Delete(&Channel{})
-	if result.Error == nil {
+	channelPublicationLock.Lock()
+	defer channelPublicationLock.Unlock()
+	var ids []int
+	var deletedCount int64
+	err := DB.Transaction(func(tx *gorm.DB) error {
+		query := lockForUpdate(tx.Model(&Channel{}).Select("id").Where("status = ? or status = ?", common.ChannelStatusAutoDisabled, common.ChannelStatusManuallyDisabled))
+		if err := query.Pluck("id", &ids).Error; err != nil {
+			return err
+		}
+		if len(ids) == 0 {
+			return nil
+		}
+		if err := pruneModelChannelPriorityTx(tx, ids); err != nil {
+			return err
+		}
+		result := tx.Where("id IN ?", ids).Delete(&Channel{})
+		deletedCount = result.RowsAffected
+		return result.Error
+	})
+	if err != nil {
+		return 0, err
+	}
+	if len(ids) > 0 {
+		publishModelChannelPriorityDeletion(ids)
 		BumpSyncTopic(SyncTopicChannels)
 	}
-	return result.RowsAffected, result.Error
+	return deletedCount, nil
 }
 
 func GetPaginatedTags(offset int, limit int) ([]*string, error) {

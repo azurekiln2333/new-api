@@ -2,7 +2,9 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"maps"
@@ -690,6 +692,19 @@ func usageMigrationTables() []usageMigrationTable {
 	// The owned-hour payload matches UsageHour's typed dimensions/measures, but
 	// has no generated ID: dimension_key alone is its primary identity.
 	legacyHour := maps.Clone(hour)
+	// Keep this additive routing fixture independent of current-only Go models:
+	// the same probe is compiled in the released checkout before the upgrade.
+	modelPriority := map[string]any{
+		"model": "Migration-Model-甲", "group_name": "", "channel_id": int64(17),
+		"priority": int64(1<<53 + 1), "updated_at": int64(1700000123),
+	}
+	var scopeBytes []byte
+	for _, column := range []string{"model", "group_name"} {
+		value := modelPriority[column].(string)
+		scopeBytes = binary.BigEndian.AppendUint64(scopeBytes, uint64(len(value)))
+		scopeBytes = append(scopeBytes, value...)
+	}
+	modelPriority["scope_key"] = fmt.Sprintf("%x", sha256.Sum256(scopeBytes))
 	return []usageMigrationTable{
 		{"usage_events", event, []string{"id"}, []redemptionIndex{
 			{"ux_usage_event_key", []string{"event_key"}, true, true},
@@ -724,6 +739,7 @@ func usageMigrationTables() []usageMigrationTable {
 		{"usage_statistics_transitions", transition, []string{"id"}, nil},
 		{"usage_legacy_acknowledgements", acknowledgement, []string{"event_key"}, nil},
 		{"usage_legacy_hours", legacyHour, []string{"dimension_key"}, nil},
+		{"model_channel_priorities", modelPriority, []string{"scope_key", "channel_id"}, nil},
 	}
 }
 
@@ -773,6 +789,9 @@ func verifyUsageMigration(first, shared bool, logTables []string) {
 			fail("second startup changed statistics schema, indexes, primary key or full row in %s", table.name)
 		}
 		verifyUsageConstraints(table)
+		if table.name == "model_channel_priorities" && !reflect.DeepEqual(snapshot, readUsageMigrationSnapshot(table)) {
+			fail("constraint probes changed model_channel_priorities schema, indexes or full row")
+		}
 		current[table.name] = snapshot
 	}
 	if first {
@@ -826,7 +845,14 @@ func readUsageMigrationSnapshot(table usageMigrationTable) usageMigrationSnapsho
 		nullable, nullableKnown := column.Nullable()
 		autoIncrement, autoKnown := column.AutoIncrement()
 		defaultValue, defaultKnown := column.DefaultValue()
-		if !slices.Contains(table.primary, name) && (!nullableKnown || nullable) {
+		requireNotNull := !slices.Contains(table.primary, name)
+		if table.name == "model_channel_priorities" {
+			requireNotNull = name == "priority"
+			if name == "channel_id" && autoIncrement {
+				fail("model_channel_priorities.channel_id must not auto-increment")
+			}
+		}
+		if requireNotNull && (!nullableKnown || nullable) {
 			fail("statistics column %s.%s must be NOT NULL", table.name, name)
 		}
 		switch value.(type) {
@@ -842,10 +868,18 @@ func readUsageMigrationSnapshot(table usageMigrationTable) usageMigrationSnapsho
 			case "error_code":
 				expectedLength = 48
 			}
+			if table.name == "model_channel_priorities" {
+				switch name {
+				case "scope_key", "group_name":
+					expectedLength = 64
+				case "model":
+					expectedLength = 255
+				}
+			}
 			if expectedLength != 0 {
 				validType := dataType == "char" || dataType == "bpchar"
-				if name == "error_code" {
-					validType = dataType == "varchar"
+				if name == "error_code" || table.name == "model_channel_priorities" && name != "scope_key" {
+					validType = dataType == "varchar" || table.name == "model_channel_priorities" && dataType == "character varying"
 				}
 				if !lengthKnown || length != expectedLength || !validType {
 					fail("invalid bounded text type for %s.%s: %s length=%d known=%t", table.name, name, dataType, length, lengthKnown)
@@ -865,17 +899,28 @@ func readUsageMigrationSnapshot(table usageMigrationTable) usageMigrationSnapsho
 			if slices.Contains([]string{"key_version", "source_kind", "source_state", "kind", "usage_semantic", "family"}, name) {
 				expectedType = "smallint"
 			}
-			if dataType != expectedType && !(expectedType == "bigint" && dataType == "int8") && !(expectedType == "smallint" && dataType == "int2") {
+			validType := dataType == expectedType || expectedType == "bigint" && dataType == "int8" || expectedType == "smallint" && dataType == "int2"
+			if table.name == "model_channel_priorities" && name == "channel_id" {
+				expectedType = "integer or bigint"
+				validType = slices.Contains([]string{"int", "integer", "int4", "bigint", "int8"}, dataType)
+			}
+			if !validType {
 				fail("unexpected numeric type for %s.%s: %s, want %s", table.name, name, dataType, expectedType)
 			}
 		}
 		snapshot.Columns = append(snapshot.Columns, fmt.Sprintf("%s|%s|%s|%t|%d|%t|%t|%t|%t|%t|%s|%t", name, dataType, columnType, typeKnown, length, lengthKnown, nullable, nullableKnown, autoIncrement, autoKnown, defaultValue, defaultKnown))
 	}
 	slices.Sort(snapshot.Columns)
-	for _, index := range readMigrationIndexes(model.DB, table.name) {
+	indexes := readMigrationIndexes(model.DB, table.name)
+	for _, index := range indexes {
 		snapshot.Indexes = append(snapshot.Indexes, index.signature())
 	}
 	slices.Sort(snapshot.Indexes)
+	if table.name == "model_channel_priorities" && !slices.ContainsFunc(indexes, func(index redemptionIndex) bool {
+		return index.known && !index.unique && slices.Equal(index.columns, []string{"channel_id"})
+	}) {
+		fail("model_channel_priorities requires a separate non-unique channel_id index")
+	}
 	for _, expected := range table.indexes {
 		if !slices.Contains(snapshot.Indexes, expected.signature()) {
 			fail("missing or altered statistics index %s.%s", table.name, expected.name)

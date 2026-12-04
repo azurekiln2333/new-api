@@ -36,9 +36,10 @@ import {
   previewPriorityDrop,
   type PriorityDrop,
   type PriorityPosition,
+  type PriorityPreviewStore,
+  type PrioritySortableItem,
+  type PriorityTieOrder,
 } from '../lib/channel-priority-order'
-import type { Channel } from '../types'
-import type { useChannelPriorityOrder } from './use-channel-priority-order'
 
 function scrollParent(element: HTMLElement): HTMLElement {
   let parent = element.parentElement
@@ -69,15 +70,16 @@ function animateDragTransform(
 }
 
 type DragOptions = {
-  items: Channel[]
+  items: PrioritySortableItem[]
   desc: boolean
+  tieOrder?: PriorityTieOrder
   enabled: boolean
   scope: string
   begin: () => void
   select: (drop: PriorityDrop | null) => void
   commit: () => Promise<void>
   cancel: () => void
-  previewStore: ReturnType<typeof useChannelPriorityOrder>['previewStore']
+  previewStore: PriorityPreviewStore
 }
 
 type DragSlot = {
@@ -116,8 +118,8 @@ type DragPoint = {
   target: string
   slots: DragSlot[]
   slotsByID: Map<number, DragSlot>
-  items: Channel[]
-  ordered: Channel[]
+  items: PrioritySortableItem[]
+  ordered: PrioritySortableItem[]
   hitIndex: number
   hitTarget: number | null
   horizontal: boolean
@@ -174,7 +176,12 @@ export function useChannelPriorityDrag(options: DragOptions) {
   const preview = useCallback(
     (current: DragPoint, drop: PriorityDrop | null, settling = false) => {
       const ordered = drop
-        ? previewPriorityDrop(current.items, drop, latest.current.desc)
+        ? previewPriorityDrop(
+            current.items,
+            drop,
+            latest.current.desc,
+            latest.current.tieOrder
+          )
         : current.items
       current.ordered = ordered
       current.drop = drop

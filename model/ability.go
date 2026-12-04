@@ -124,21 +124,36 @@ func GetChannel(
 	abilities = filterAbilitiesByConstraints(abilities, model, filters)
 	// Like the memory cache, retry with the routing name (for example without
 	// @ modifiers) when no channel serves the exact name.
+	routedModel := model
 	if normalized := ratio_setting.RoutingMatchModelName(model); len(abilities) == 0 && normalized != "" && normalized != model {
+		routedModel = normalized
 		err = DB.Where(commonGroupCol+" = ? and model = ? and enabled = ?", group, normalized, true).Order("priority DESC, weight DESC").Find(&abilities).Error
 		if err != nil {
 			return nil, err
 		}
 		abilities = filterAbilitiesByConstraints(abilities, model, filters)
 	}
+	var overrides map[int]int64
 	if len(abilities) > 0 {
+		var overrideErr error
+		overrides, overrideErr = loadModelChannelPriorityOverrides(routedModel, group)
+		if overrideErr != nil {
+			common.SysLog(common.LogText("failed to load model channel priorities for routing: %s", overrideErr.Error()))
+			overrides = nil
+		}
+		priorityOf := func(ability Ability) int64 {
+			if priority, ok := overrides[ability.ChannelId]; ok {
+				return priority
+			}
+			if ability.Priority == nil {
+				return 0
+			}
+			return *ability.Priority
+		}
 		priorities := make([]int64, 0)
 		seen := make(map[int64]bool)
 		for _, ability := range abilities {
-			priority := int64(0)
-			if ability.Priority != nil {
-				priority = *ability.Priority
-			}
+			priority := priorityOf(ability)
 			if !seen[priority] {
 				seen[priority] = true
 				priorities = append(priorities, priority)
@@ -150,7 +165,7 @@ func GetChannel(
 		}
 		targetPriority := priorities[retry]
 		abilities = lo.Filter(abilities, func(ability Ability, _ int) bool {
-			return ability.Priority == nil && targetPriority == 0 || ability.Priority != nil && *ability.Priority == targetPriority
+			return priorityOf(ability) == targetPriority
 		})
 	}
 	channel := Channel{}

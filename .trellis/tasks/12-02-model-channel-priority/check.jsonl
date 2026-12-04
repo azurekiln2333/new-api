@@ -1,0 +1,5 @@
+{"file":"AGENTS.md","reason":"Check 3-DB compatibility, migration twice, JSON helpers, commonGroupCol, no local runs"}
+{"file":"web/AGENTS.md","reason":"Check shared component reuse, no new route file, 7 locales"}
+{"file":".trellis/spec/backend/database-guidelines.md","reason":"Check explicit WHERE for empty group_name, lockForUpdate, portable writes"}
+{"file":".trellis/tasks/12-02-model-channel-priority/design.md","reason":"Check routing unchanged without overrides, lock order, delete pruning"}
+{"file":".trellis/tasks/12-02-model-channel-priority/implement.md","reason":"Review checklist section 4"}

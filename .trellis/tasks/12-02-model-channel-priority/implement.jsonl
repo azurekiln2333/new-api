@@ -1,0 +1,7 @@
+{"file":"AGENTS.md","reason":"Project rules: 3-DB compatibility, JSON helpers, reserved group column, migration idempotency, i18n"}
+{"file":"web/AGENTS.md","reason":"Frontend rules: shared components first, routing, i18n"}
+{"file":".trellis/spec/backend/database-guidelines.md","reason":"GORM portability, lockForUpdate, zero-value pitfalls, migrations"}
+{"file":".trellis/spec/backend/quality-guidelines.md","reason":"Test and code quality conventions"}
+{"file":".trellis/spec/frontend/channel-card-interactions.md","reason":"Existing channel priority drag interaction to reuse"}
+{"file":".trellis/spec/frontend/model-selection.md","reason":"Model picker conventions"}
+{"file":".trellis/tasks/12-02-model-channel-priority/design.md","reason":"Authoritative design"}

@@ -161,6 +161,11 @@ export function ChannelPriorityGuide(props: {
       <p className='text-muted-foreground mt-3 border-t pt-3 text-xs leading-5'>
         {t('Changes save on drop. You can undo the last move.')}
       </p>
+      <p className='text-muted-foreground mt-2 text-xs leading-5'>
+        {t(
+          'Model priority overrides channel priority for models with a saved model order.'
+        )}
+      </p>
     </Dialog>
   )
 }
