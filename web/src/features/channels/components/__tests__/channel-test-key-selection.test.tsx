@@ -37,7 +37,7 @@ import { useEffect, useState } from 'react'
 import { I18nextProvider } from 'react-i18next'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 
-import { api } from '@/lib/api'
+import { api, type ApiRequestConfig } from '@/lib/api'
 import { ROLE } from '@/lib/roles'
 import { useAuthStore } from '@/stores/auth-store'
 
@@ -1069,7 +1069,7 @@ test('replacing a pending batch prevents its remaining models from dispatching a
     signal: { readonly aborted: boolean }
     finish: () => void
   }> = []
-  get.mockImplementation((_url, config) => {
+  get.mockImplementation((_url: string, config?: ApiRequestConfig) => {
     const model = config?.params?.model
     if (typeof model !== 'string' || !config?.signal) {
       throw new Error('Missing model or probe cancellation signal')
