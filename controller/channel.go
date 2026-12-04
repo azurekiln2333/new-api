@@ -2404,6 +2404,12 @@ type KeyStatus struct {
 	Models           []string                 `json:"models,omitempty"`   // models this key may serve; empty means every channel model
 	UserId           int                      `json:"user_id,omitempty"`  // user this key is bound to; 0 means a public key
 	Username         string                   `json:"username,omitempty"` // display name of the bound user
+
+	// TestableModels lists the channel's public models this key actually
+	// serves, in channel order. Only returned status-page rows populate it;
+	// nil leaves the field absent for other projections of KeyStatus.
+	// Disabled Keys stay manually testable. Known empty scopes serialize [].
+	TestableModels *[]string `json:"testable_models,omitempty"`
 }
 
 // maskKeyPreview renders just enough of a key to tell it apart from the other
@@ -2641,6 +2647,9 @@ func ManageMultiKeys(c *gin.Context) {
 		}
 		allocationIDs := make([]int64, 0, len(pageKeyStatusList))
 		userIDs := make([]int, 0, len(pageKeyStatusList))
+		// Read the channel catalog once for the whole page. Computing this in the
+		// all-Keys statistics loop would multiply every Key by every model.
+		channelModels := channel.GetModels()
 		for i := range pageKeyStatusList {
 			keyStatus := &pageKeyStatusList[i]
 			allocationIDs = append(allocationIDs, channel.ChannelKeyEntryID(keyStatus.Index))
@@ -2648,6 +2657,13 @@ func ManageMultiKeys(c *gin.Context) {
 				userIDs = append(userIDs, keyStatus.UserId)
 			}
 			keyStatus.KeyPreview = maskKeyPreview(keys[keyStatus.Index])
+			testableModels := make([]string, 0, len(channelModels))
+			for _, modelName := range channelModels {
+				if channel.KeyServesModel(keyStatus.Index, modelName) {
+					testableModels = append(testableModels, modelName)
+				}
+			}
+			keyStatus.TestableModels = &testableModels
 		}
 		quotaViews, quotaSupported, err := model.ReadChannelBudgetViewsWithActivation(c.Request.Context(), model.BudgetScopeKey, allocationIDs)
 		if err != nil {

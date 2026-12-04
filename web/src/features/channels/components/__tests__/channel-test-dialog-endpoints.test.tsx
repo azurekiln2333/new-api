@@ -22,6 +22,7 @@ import {
   fireEvent,
   render,
   screen,
+  waitFor,
   within,
 } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
@@ -33,11 +34,20 @@ import { ROLE } from '@/lib/roles'
 import { useAuthStore } from '@/stores/auth-store'
 
 import type { TaskPluginOption } from '../../api'
-import { channelSchema, type Channel } from '../../types'
+import { handleTestChannel } from '../../lib/channel-actions'
+import {
+  channelSchema,
+  type Channel,
+  type ChannelTestResponse,
+  type KeyStatus,
+} from '../../types'
 import { ChannelsProvider, useChannels } from '../channels-provider'
 import { ChannelTestDialog } from '../dialogs/channel-test-dialog'
 
 const originalAuth = useAuthStore.getState().auth
+let queryClient: QueryClient
+let testResponse: ChannelTestResponse
+let keyStatuses: KeyStatus[]
 const pluginOptions: TaskPluginOption[] = [
   {
     key: 'relay-x',
@@ -56,10 +66,26 @@ function OpenDialog(props: { channel: Channel }) {
   return <ChannelTestDialog open onOpenChange={() => {}} />
 }
 
-function channel(type: number, setting = '') {
+function DialogHarness(props: { channel: Channel }) {
+  return (
+    <QueryClientProvider client={queryClient}>
+      <ChannelsProvider>
+        <OpenDialog channel={props.channel} />
+      </ChannelsProvider>
+    </QueryClientProvider>
+  )
+}
+
+function channel(
+  type: number,
+  setting = '',
+  id = 9,
+  keyEntryRevision = 0,
+  multiKey = false
+) {
   return channelSchema.parse({
-    id: 9,
-    name: 'Test channel',
+    id,
+    name: `Test channel ${id}`,
     type,
     key: '',
     status: 1,
@@ -69,39 +95,53 @@ function channel(type: number, setting = '') {
     balance_updated_time: 0,
     models: 'model-a',
     setting,
+    channel_info: {
+      key_entry_revision: keyEntryRevision,
+      is_multi_key: multiKey,
+      multi_key_size: multiKey ? 1 : 0,
+    },
   })
 }
 
 beforeEach(() => {
+  queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+  })
+  testResponse = {
+    success: true,
+    message: '',
+    time: 0.012,
+  }
+  keyStatuses = [
+    {
+      id: '101',
+      rev: 1,
+      index: 0,
+      status: 1,
+      upstream_protocol: 'inherit',
+    },
+  ]
   useAuthStore.setState({
     auth: {
       ...originalAuth,
       user: { id: 1, username: 'root', role: ROLE.SUPER_ADMIN },
     },
   })
-  vi.spyOn(api, 'post').mockResolvedValue({
+  vi.spyOn(api, 'post').mockImplementation(async () => ({
     data: {
       success: true,
       data: {
-        keys: [
-          {
-            id: '101',
-            rev: 1,
-            index: 0,
-            status: 1,
-            upstream_protocol: 'inherit',
-          },
-        ],
-        total: 1,
+        keys: keyStatuses,
+        total: keyStatuses.length,
       },
     },
-  })
+  }))
   vi.spyOn(api, 'get').mockImplementation(async (url) => {
     if (url === '/api/task_plugin_options') {
       return { data: { success: true, data: pluginOptions } }
     }
-    if (url === '/api/channel/test/9') {
-      return { data: { success: true, message: '', time: 0.012 } }
+    if (url.startsWith('/api/channel/test/')) {
+      return { data: testResponse }
     }
     throw new Error(`Unexpected GET ${url}`)
   })
@@ -109,6 +149,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup()
+  queryClient.clear()
   useAuthStore.setState({ auth: originalAuth })
   vi.restoreAllMocks()
   vi.unstubAllGlobals()
@@ -127,13 +168,194 @@ async function endpointOptions() {
     .map((option) => option.textContent)
 }
 
+test('channel-test success shows the captured upstream status and sanitized response details', async () => {
+  const user = userEvent.setup()
+  testResponse = {
+    success: true,
+    message: '',
+    time: 0.012,
+    upstream_status: 200,
+    response_body: '{"result":"safe"}',
+    response_body_truncated: false,
+  }
+  render(<DialogHarness channel={channel(1)} />)
+
+  await user.click(await screen.findByRole('button', { name: 'Test Connection' }))
+  expect(await screen.findByText('HTTP 200')).toBeVisible()
+  expect(screen.getByLabelText('Upstream HTTP status: 200')).toBeVisible()
+  await user.click(await screen.findByRole('button', { name: 'Details' }))
+  const details = await screen.findByRole('dialog', { name: 'Response details' })
+  expect(within(details).getByText('Model')).toBeVisible()
+  expect(within(details).getByText('Result')).toBeVisible()
+  expect(within(details).getByText('Upstream HTTP status')).toBeVisible()
+  expect(within(details).getByText('Sanitized response body')).toBeVisible()
+  expect(within(details).getByRole('button', { name: 'Copy' })).toBeVisible()
+  expect(await within(details).findByText('{"result":"safe"}')).toBeVisible()
+})
+
+test('channel-test callback normalizes omitted diagnostic response fields', async () => {
+  const onTestComplete = vi.fn()
+
+  await handleTestChannel(
+    9,
+    { testModel: 'model-a', silent: true },
+    onTestComplete
+  )
+
+  expect(onTestComplete).toHaveBeenCalledWith(true, 12, undefined, undefined, {
+    upstreamStatus: null,
+    responseBody: '',
+    responseBodyTruncated: false,
+  })
+  expect(api.get).toHaveBeenCalledWith(
+    '/api/channel/test/9',
+    expect.objectContaining({ params: { model: 'model-a' } })
+  )
+})
+
+test('channel-test failure shows upstream status and a bounded truncated response', async () => {
+  const user = userEvent.setup()
+  testResponse = {
+    success: false,
+    message: 'Request failed',
+    error_code: 'bad_response_status_code',
+    upstream_status: 429,
+    response_body: 'safe-response-'.repeat(1500),
+    response_body_truncated: true,
+  }
+  render(<DialogHarness channel={channel(1)} />)
+
+  await user.click(await screen.findByRole('button', { name: 'Test Connection' }))
+  expect(await screen.findByText('HTTP 429')).toBeVisible()
+  expect(screen.getByLabelText('Upstream HTTP status: 429')).toBeVisible()
+  await user.click(await screen.findByRole('button', { name: 'Details' }))
+  const details = await screen.findByRole('dialog', { name: 'Response details' })
+  const responseText = details.querySelector('pre code')?.textContent ?? ''
+  expect(responseText.length).toBeLessThanOrEqual(16 * 1024)
+  expect(within(details).getByRole('status')).toHaveTextContent(
+    'Response details were truncated'
+  )
+})
+
+test('channel-test legacy failures keep their full explanation in response details', async () => {
+  const user = userEvent.setup()
+  testResponse = {
+    success: false,
+    message:
+      'Provider rejected the request\nThe selected model is unavailable on this allocation',
+  }
+  render(<DialogHarness channel={channel(1)} />)
+
+  await user.click(await screen.findByRole('button', { name: 'Test Connection' }))
+  expect(await screen.findByText('Provider rejected the request')).toBeVisible()
+  await user.click(await screen.findByRole('button', { name: 'Details' }))
+  const details = await screen.findByRole('dialog', { name: 'Response details' })
+  expect(
+    within(details).getByText(
+      /The selected model is unavailable on this allocation/
+    )
+  ).toHaveTextContent(
+    'Provider rejected the request The selected model is unavailable on this allocation'
+  )
+})
+
+test('channel-test local failures show no invented upstream status or response body', async () => {
+  const user = userEvent.setup()
+  testResponse = {
+    success: false,
+    message: 'Local admission failed',
+    error_code: 'channel_capacity_unavailable',
+  }
+  render(<DialogHarness channel={channel(1)} />)
+
+  await user.click(await screen.findByRole('button', { name: 'Test Connection' }))
+  expect(await screen.findByText('No upstream response')).toBeVisible()
+  expect(screen.queryByText(/^HTTP \d{3}$/)).not.toBeInTheDocument()
+  await user.click(await screen.findByRole('button', { name: 'Details' }))
+  const details = await screen.findByRole('dialog', { name: 'Response details' })
+  expect(within(details).getByText('Response body is empty')).toBeVisible()
+  expect(within(details).queryByRole('button', { name: 'Copy' })).toBeNull()
+})
+
+test('channel and Key identity changes clear earlier diagnostic details', async () => {
+  const user = userEvent.setup()
+  testResponse = {
+    success: true,
+    message: '',
+    time: 0.012,
+    upstream_status: 200,
+    response_body: 'old-channel-detail',
+    response_body_truncated: false,
+  }
+  const view = render(<DialogHarness channel={channel(1, '', 9, 1)} />)
+
+  await user.click(await screen.findByRole('button', { name: 'Test Connection' }))
+  await user.click(await screen.findByRole('button', { name: 'Details' }))
+  expect(await screen.findByText('old-channel-detail')).toBeVisible()
+
+  view.rerender(<DialogHarness channel={channel(1, '', 10, 1)} />)
+  await waitFor(() =>
+    expect(screen.queryByText('old-channel-detail')).not.toBeInTheDocument()
+  )
+  testResponse = {
+    ...testResponse,
+    response_body: 'old-key-detail',
+  }
+  await user.click(await screen.findByRole('button', { name: 'Test Connection' }))
+  await user.click(await screen.findByRole('button', { name: 'Details' }))
+  expect(await screen.findByText('old-key-detail')).toBeVisible()
+
+  view.rerender(<DialogHarness channel={channel(1, '', 10, 2)} />)
+  await waitFor(() =>
+    expect(screen.queryByText('old-key-detail')).not.toBeInTheDocument()
+  )
+})
+
+test('selecting a stable Key sends only its optional diagnostic parameters', async () => {
+  const user = userEvent.setup()
+  render(<DialogHarness channel={channel(1, '', 9, 1, true)} />)
+
+  const testedKey = await screen.findByRole('combobox', { name: 'Tested key' })
+  await user.click(testedKey)
+  await user.click(await screen.findByRole('option', { name: '1 · - · Enabled' }))
+  await user.click(await screen.findByRole('button', { name: 'Test Connection' }))
+
+  await vi.waitFor(() =>
+    expect(api.get).toHaveBeenCalledWith(
+      '/api/channel/test/9',
+      expect.objectContaining({
+        params: {
+          model: 'model-a',
+          stream: true,
+          key_index: 0,
+          key_entry_id: '101',
+          expected_rev: 1,
+        },
+      })
+    )
+  )
+})
+
+test('users without channel test permission do not receive the diagnostic dialog', async () => {
+  const auth = useAuthStore.getState().auth
+  useAuthStore.setState({
+    auth: {
+      ...auth,
+      user: { id: 2, username: 'viewer', role: ROLE.USER },
+    },
+  })
+  render(<DialogHarness channel={channel(1)} />)
+
+  expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+  expect(api.get).not.toHaveBeenCalledWith(
+    '/api/channel/test/9',
+    expect.anything()
+  )
+})
+
 test('a plugin channel offers only the endpoints its plugin relays', async () => {
   render(
-    <QueryClientProvider client={new QueryClient()}>
-      <ChannelsProvider>
-        <OpenDialog channel={channel(61, '{"task_plugin_key":"relay-x"}')} />
-      </ChannelsProvider>
-    </QueryClientProvider>
+    <DialogHarness channel={channel(61, '{"task_plugin_key":"relay-x"}')} />
   )
 
   await vi.waitFor(() =>

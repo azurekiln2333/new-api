@@ -886,15 +886,6 @@ export function DetailsDialog(props: DetailsDialogProps) {
           </DetailSection>
         )}
 
-        {props.open &&
-          props.isAdmin &&
-          (showTiming || adminInfo?.request_content) && (
-            <RequestContentSection
-              key={adminInfo?.request_content?.ref ?? 'legacy'}
-              metadata={adminInfo?.request_content}
-            />
-          )}
-
         {/* Quota saturation marker (admin only) */}
         {props.isAdmin && adminInfo?.request_policy?.length ? (
           <DetailSection
@@ -1483,6 +1474,17 @@ export function DetailsDialog(props: DetailsDialogProps) {
             </div>
           </div>
         )}
+
+        {/* Original request, last in the dialog and collapsed so the captured
+            prompt never pushes the log's own details out of view. */}
+        {props.open &&
+          props.isAdmin &&
+          (showTiming || adminInfo?.request_content) && (
+            <RequestContentSection
+              key={adminInfo?.request_content?.ref ?? 'legacy'}
+              metadata={adminInfo?.request_content}
+            />
+          )}
       </div>
     </Dialog>
   )

@@ -11,10 +11,12 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
+	"github.com/QuantumNous/new-api/i18n"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	relayconstant "github.com/QuantumNous/new-api/relay/constant"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
+	"github.com/QuantumNous/new-api/service"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -165,6 +167,102 @@ func TestGeminiResponsesStreamHandlerReturnsOpenAIResponsesSSE(t *testing.T) {
 		`event: response.output_text.done`,
 		`event: response.completed`,
 	)
+}
+
+func TestGeminiResponsesHandlerPreservesReceivedStatusOnRejection(t *testing.T) {
+	require.NoError(t, i18n.Init())
+	gin.SetMode(gin.TestMode)
+	for _, tc := range []struct {
+		name       string
+		body       string
+		wantStatus int
+		wantCode   types.ErrorCode
+	}{
+		{
+			name:       "blocked",
+			body:       `{"promptFeedback":{"blockReason":"upstream-private-reason"}}`,
+			wantStatus: http.StatusBadRequest,
+			wantCode:   types.ErrorCodePromptBlocked,
+		},
+		{
+			name:       "empty candidates",
+			body:       `{"candidates":[]}`,
+			wantStatus: http.StatusInternalServerError,
+			wantCode:   types.ErrorCodeEmptyResponse,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			recorder := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(recorder)
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
+			c.Request.Header.Set("Accept-Language", "en")
+			_, apiErr := GeminiResponsesHandler(c, newGeminiResponsesRelayInfo(false), &http.Response{
+				StatusCode: http.StatusOK,
+				Body:       io.NopCloser(strings.NewReader(tc.body)),
+				Header:     http.Header{"Content-Type": {"application/json"}},
+			})
+			require.NotNil(t, apiErr)
+			assert.Equal(t, tc.wantStatus, apiErr.StatusCode)
+			assert.Equal(t, tc.wantCode, apiErr.GetErrorCode())
+			upstreamStatus, received := apiErr.GetUpstreamStatusCode()
+			require.True(t, received)
+			assert.Equal(t, http.StatusOK, upstreamStatus)
+			assert.False(t, c.Writer.Written())
+
+			clientError := service.PrepareSafeClientError(c, apiErr)
+			assert.Equal(t, http.StatusOK, clientError.StatusCode)
+			assert.Equal(t, "The upstream provider returned an error.", clientError.ToOpenAIError().Message)
+			assert.Equal(t, tc.wantStatus, apiErr.StatusCode, "outbound projection keeps the internal refusal status")
+			assert.Equal(t, tc.wantCode, apiErr.GetErrorCode())
+		})
+	}
+}
+
+func TestGeminiResponsesStreamFailurePreservesReceivedStatus(t *testing.T) {
+	require.NoError(t, i18n.Init())
+	gin.SetMode(gin.TestMode)
+	oldStreamingTimeout := constant.StreamingTimeout
+	constant.StreamingTimeout = 30
+	t.Cleanup(func() { constant.StreamingTimeout = oldStreamingTimeout })
+	recorder := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(recorder)
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
+	c.Request.Header.Set("Accept-Language", "en")
+	info := newGeminiResponsesRelayInfo(true)
+	streamBody := "data: " + `{"candidates":[{"content":{"role":"model","parts":[{"text":"partial answer"}]}}],"usageMetadata":{"promptTokenCount":2,"candidatesTokenCount":3,"totalTokenCount":5}}` + "\n\n" +
+		"data: upstream-private-malformed-frame\n\n"
+	usage, apiErr := GeminiResponsesStreamHandler(c, info, &http.Response{
+		StatusCode: http.StatusOK,
+		Body:       io.NopCloser(strings.NewReader(streamBody)),
+		Header:     http.Header{"Content-Type": {"text/event-stream"}},
+	})
+	require.Nil(t, apiErr, "a delivered terminal error retains the already observed usage for settlement")
+	require.NotNil(t, usage)
+	assert.Equal(t, 2, usage.PromptTokens)
+	assert.Equal(t, 3, usage.CompletionTokens)
+	assert.Equal(t, 5, usage.TotalTokens)
+	assert.Equal(t, http.StatusOK, recorder.Code)
+	assert.Contains(t, recorder.Body.String(), "partial answer")
+	assert.Equal(t, 1, strings.Count(recorder.Body.String(), "event: response.failed\n"))
+	_, terminal, found := strings.Cut(recorder.Body.String(), "event: response.failed\ndata: ")
+	require.True(t, found)
+	var failure struct {
+		Type           string `json:"type"`
+		UpstreamStatus int    `json:"upstream_status"`
+		Response       struct {
+			Status string `json:"status"`
+			Error  struct {
+				Message string `json:"message"`
+			} `json:"error"`
+		} `json:"response"`
+	}
+	require.NoError(t, common.Unmarshal([]byte(strings.TrimSpace(terminal)), &failure))
+	assert.Equal(t, "response.failed", failure.Type)
+	assert.Equal(t, http.StatusOK, failure.UpstreamStatus)
+	assert.Equal(t, "failed", failure.Response.Status)
+	assert.Equal(t, "The upstream provider returned an error.", failure.Response.Error.Message)
+	assert.NotContains(t, recorder.Body.String(), "upstream-private-malformed-frame")
+	assert.NotContains(t, recorder.Body.String(), "event: response.completed\n")
 }
 
 func newGeminiResponsesRelayInfo(isStream bool) *relaycommon.RelayInfo {

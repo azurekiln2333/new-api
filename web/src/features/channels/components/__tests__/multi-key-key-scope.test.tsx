@@ -44,6 +44,7 @@ import { useAuthStore } from '@/stores/auth-store'
 import type { Channel, ChannelBudgetView, KeyStatus } from '../../types'
 import { ChannelsProvider, useChannels } from '../channels-provider'
 import { MultiKeyManageDialog } from '../dialogs/multi-key-manage-dialog'
+import { MultiKeyModelsEditor } from '../dialogs/multi-key-models-editor'
 
 const i18n = createInstance()
 await i18n.init({
@@ -448,7 +449,7 @@ test('a permitted administrator can append a distinct static credential with the
   })
   expect(await within(manager).findByText('1002')).toBeVisible()
   expect(within(manager).getByText('1001')).toBeVisible()
-  expect(within(manager).getByText('2. sk-dist...inct')).toBeVisible()
+  expect(within(manager).getByText('sk-dist...inct')).toBeVisible()
   expect(screen.queryByLabelText('Upstream Key')).not.toBeInTheDocument()
   expect(put).toHaveBeenCalledExactlyOnceWith(
     '/api/channel/',
@@ -857,6 +858,61 @@ test.each(['all', 'allowlist'] as const)(
   }
 )
 
+test.each(['all', 'legacy'] as const)(
+  'opening and returning from the direct mapping shortcut leaves an empty %s scope implicit until removal is invoked',
+  async (scope) => {
+    vi.spyOn(api, 'get').mockResolvedValue({
+      data: { success: true, data: [] },
+    })
+    const post = await renderDialog(
+      [
+        keyStatus({
+          id: '1001',
+          rev: 3,
+          scope_mode: scope === 'all' ? 'all' : undefined,
+          models: [],
+          model_mapping: '{"model-a":"model-b"}',
+        }),
+      ],
+      channel,
+      10
+    )
+    const user = userEvent.setup()
+    await selectKeyMenuAction(user, 'Set Models')
+    const editor = screen.getByRole('dialog', { name: 'Allowed Models' })
+    expect(
+      within(editor).getByRole('button', { name: 'Remove mapped targets' })
+    ).toBeEnabled()
+    await user.click(
+      within(editor).getByRole('button', { name: 'Model Mapping' })
+    )
+    const mapping = screen.getByRole('dialog', { name: 'Model Mapping' })
+    await user.click(within(mapping).getByRole('button', { name: 'Cancel' }))
+    const returned = screen.getByRole('dialog', { name: 'Allowed Models' })
+    expect(
+      within(returned).getByRole('switch', { name: 'All models' })
+    ).toBeChecked()
+    expect(
+      returned.querySelectorAll('[data-slot="combobox-chip"]')
+    ).toHaveLength(0)
+    expect(post).toHaveBeenCalledTimes(1)
+    await user.click(within(returned).getByRole('button', { name: 'Save' }))
+    await waitFor(() =>
+      expect(post).toHaveBeenCalledWith(
+        '/api/channel/multi_key/manage',
+        expect.objectContaining({
+          action: 'set_key_models',
+          key_entry_id: '1001',
+          expected_rev: 3,
+          scope_mode: 'all',
+          models: [],
+        }),
+        expect.objectContaining({ singleUseAuthorization: true })
+      )
+    )
+  }
+)
+
 test.each([
   {
     name: 'inherited channel target',
@@ -1012,14 +1068,119 @@ test('each key row shows its allowed models and bound user', async () => {
   expect(screen.getByText('All models')).toBeVisible()
 })
 
-test('each key row shows the masked key preview next to its index', async () => {
+test.each(['allowlist', 'all', 'legacy'] as const)(
+  'the %s model summary stays bounded and opens the complete scrollable list with shared copy actions',
+  async (scope) => {
+    const models = [
+      'model-a',
+      'model-b',
+      'model-with-a-long-provider-and-version-identifier',
+      'model-d',
+    ]
+    await renderDialog(
+      [
+        keyStatus({
+          id: '1001',
+          rev: 3,
+          scope_mode: scope === 'legacy' ? undefined : scope,
+          models: scope === 'allowlist' ? models : [],
+          remark: 'Independent operator remark',
+        }),
+      ],
+      { ...channel, models: models.join(',') },
+      10
+    )
+    const user = userEvent.setup()
+    const copy = vi.spyOn(navigator.clipboard, 'writeText').mockResolvedValue()
+    const summary = screen.getByRole('button', {
+      name: 'View models for Key 1001',
+    })
+    expect(summary).toHaveClass('max-w-60')
+    expect(summary.querySelector('.truncate')).not.toBeNull()
+    if (scope === 'allowlist') {
+      expect(summary).toHaveTextContent('model-a, model-b')
+      expect(summary).toHaveTextContent('+2 more')
+    } else {
+      expect(summary).toHaveTextContent('All models')
+    }
+    expect(summary).not.toHaveTextContent(models[2])
+    const manager = screen.getByRole('dialog', {
+      name: /Multi-Key Management/,
+    })
+    expect(within(manager).queryByText(models[2])).not.toBeInTheDocument()
+    expect(
+      within(manager).getByText('Independent operator remark')
+    ).toBeVisible()
+
+    summary.focus()
+    await user.keyboard('{Enter}')
+    const fullList = screen.getByRole('dialog', { name: 'Allowed Models' })
+    const list = within(fullList).getByRole('list', { name: 'Allowed Models' })
+    const viewport = list.closest('[data-slot="scroll-area-viewport"]')
+    expect(viewport).not.toBeNull()
+    expect(viewport?.closest('[data-slot="scroll-area"]')).toHaveClass(
+      'min-h-0',
+      'flex-1'
+    )
+    expect(
+      within(list).getAllByRole('listitem').map((item) =>
+        item.querySelector('span')?.textContent
+      )
+    ).toEqual(models)
+    const first = within(list).getAllByRole('listitem')[0]
+    await user.click(within(first).getByRole('button', { name: 'Copy' }))
+    await waitFor(() => expect(copy).toHaveBeenLastCalledWith('model-a'))
+    const copyAll = within(fullList).getByRole('button', {
+      name: 'Copy all models',
+    })
+    expect(viewport).not.toContainElement(copyAll)
+    await user.click(copyAll)
+    await waitFor(() =>
+      expect(copy).toHaveBeenLastCalledWith(models.join('\n'))
+    )
+    await user.keyboard('{Escape}')
+    await waitFor(() => expect(fullList).not.toBeInTheDocument())
+    expect(manager).toBeVisible()
+    expect(summary).toHaveFocus()
+  }
+)
+
+test('an empty all-model catalog opens an empty full list without inventing names or enabling copy', async () => {
+  await renderDialog(
+    [keyStatus({ id: '1001', rev: 3, scope_mode: 'all', models: [] })],
+    { ...channel, models: '' },
+    10
+  )
+  await userEvent.setup().click(
+    screen.getByRole('button', { name: 'View models for Key 1001' })
+  )
+  const fullList = screen.getByRole('dialog', { name: 'Allowed Models' })
+  expect(within(fullList).getByText('No channel models yet')).toBeVisible()
+  expect(within(fullList).queryByRole('list')).not.toBeInTheDocument()
+  expect(
+    within(fullList).queryByRole('button', { name: 'Copy all models' })
+  ).not.toBeInTheDocument()
+})
+
+test('each key row keeps its masked credential separate from the allocation identity', async () => {
   await renderDialog([
-    keyStatus({ index: 0, key_preview: 'sk-…mnop' }),
-    keyStatus({ index: 1 }),
+    keyStatus({ id: '1001', index: 0, key_preview: 'sk-…mnop' }),
+    keyStatus({ id: '1002', index: 1 }),
   ])
 
-  expect(screen.getByText('1. sk-…mnop')).toBeVisible()
-  expect(screen.getByText('2. -')).toBeVisible()
+  const keyColumn = screen.getAllByRole('columnheader').findIndex(
+    (header) => header.textContent === 'Key'
+  )
+  const firstRow = screen.getByText('1001').closest('tr')
+  const secondRow = screen.getByText('1002').closest('tr')
+  if (!firstRow || !secondRow) throw new Error('Key rows missing')
+  expect(screen.getByText('sk-…mnop')).toBeVisible()
+  expect(
+    within(firstRow).getAllByRole('cell')[keyColumn]
+  ).toHaveTextContent('sk-…mnop')
+  expect(
+    within(secondRow).getAllByRole('cell')[keyColumn]
+  ).toHaveTextContent('-')
 })
 
 test('setting models sorts dropdown choices but preserves allowlist and catalog order in the key-index save', async () => {
@@ -1286,6 +1447,274 @@ test('one-key discovery requires selection and Save before adding models to the 
   await user.click(screen.getByRole('button', { name: 'Cancel' }))
 })
 
+test.each([
+  {
+    scope: 'allowlist' as const,
+    initialModels: ['request-alias', 'model-a'],
+    expectedModels: [
+      'request-alias',
+      'model-a',
+      'draft-only',
+      'model-c',
+      'MODEL-C',
+      'model-d',
+    ],
+  },
+  {
+    scope: 'all' as const,
+    initialModels: ['request-alias'],
+    expectedModels: [
+      'model-a',
+      'model-b',
+      'draft-only',
+      'request-alias',
+      'model-c',
+      'MODEL-C',
+      'model-d',
+    ],
+  },
+])(
+  'Add all merges normalized discovery with the current $scope draft and saves only the selected stable Key',
+  async ({ scope, initialModels, expectedModels }) => {
+    const catalog = ['model-a', 'model-b', 'draft-only']
+    const keys = [
+      keyStatus({
+        id: '1001',
+        rev: 3,
+        scope_mode: scope,
+        models: initialModels,
+        model_mapping: '{"request-alias":"Vendor-ID"}',
+      }),
+      keyStatus({
+        id: '1002',
+        rev: 7,
+        index: 1,
+        scope_mode: 'allowlist',
+        models: ['model-b'],
+      }),
+    ]
+    const savedResponse = {
+      data: {
+        success: true,
+        data: {
+          revision: 11,
+          channel_models: [...catalog, 'model-c', 'MODEL-C', 'model-d'],
+        },
+      },
+    }
+    let resolveSave!: (response: typeof savedResponse) => void
+    const saving = new Promise<typeof savedResponse>((resolve) => {
+      resolveSave = resolve
+    })
+    const post = vi.spyOn(api, 'post').mockImplementation(async (_url, body) => {
+      const request = body as { action: string }
+      if (request.action === 'fetch_key_models') {
+        return {
+          data: {
+            success: true,
+            data: {
+              key_entry_id: '1001',
+              rev: 3,
+              models: [
+                ' model-a ',
+                'model-c',
+                'model-c',
+                'MODEL-C',
+                '',
+                ' model-d ',
+              ],
+            },
+          },
+        }
+      }
+      if (request.action === 'set_key_models') return saving
+      return {
+        data: {
+          success: true,
+          data: {
+            keys,
+            revision: 10,
+            total: 2,
+            page: 1,
+            page_size: 10,
+            total_pages: 1,
+            enabled_count: 2,
+          },
+        },
+      }
+    })
+    render(
+      <I18nextProvider i18n={i18n}>
+        <DialogHarness channel={{ ...channel, models: catalog.join(',') }} />
+      </I18nextProvider>
+    )
+    const user = userEvent.setup()
+    const row = (await screen.findByText('1001')).closest('tr')
+    if (!row) throw new Error('Selected Key row missing')
+    await selectKeyMenuAction(user, 'Set Models', row)
+    const editor = screen.getByRole('dialog', { name: 'Allowed Models' })
+    const input = within(editor).getByRole('combobox', {
+      name: scope === 'all' ? 'All models' : 'Select models',
+    })
+    await user.click(input)
+    await user.click(await screen.findByRole('option', { name: 'draft-only' }))
+    if (input.getAttribute('aria-expanded') === 'true') {
+      await user.keyboard('{Escape}')
+    }
+    if (scope === 'all') {
+      await user.click(
+        within(editor).getByRole('switch', { name: 'All models' })
+      )
+    }
+    expect(
+      within(editor).queryByRole('button', { name: 'Add all' })
+    ).not.toBeInTheDocument()
+    await user.click(
+      within(editor).getByRole('button', { name: 'Fetch from upstream' })
+    )
+    const addAll = await within(editor).findByRole('button', { name: 'Add all' })
+    expect(addAll).toBeEnabled()
+    expect(addAll.parentElement).toContainElement(
+      within(editor).getByText('Models this key serves upstream:')
+    )
+    expect(
+      within(editor).getByRole('switch', { name: 'All models' })
+    ).toHaveAttribute('aria-checked', String(scope === 'all'))
+    expect(
+      [...editor.querySelectorAll('[data-slot="combobox-chip"]')].map(
+        (chip) => chip.textContent
+      )
+    ).toEqual([...initialModels, 'draft-only'])
+    await user.click(addAll)
+    await user.click(addAll)
+    expect(
+      within(editor).getByRole('switch', { name: 'All models' })
+    ).not.toBeChecked()
+    expect(
+      [...editor.querySelectorAll('[data-slot="combobox-chip"]')].map(
+        (chip) => chip.textContent
+      )
+    ).toEqual(expectedModels)
+    expect(
+      post.mock.calls.map(([, body]) => (body as { action: string }).action)
+    ).toEqual(['get_key_status', 'fetch_key_models'])
+    expect(keys[1].models).toEqual(['model-b'])
+    expect(catalog).toEqual(['model-a', 'model-b', 'draft-only'])
+    await user.click(within(editor).getByRole('button', { name: 'Save' }))
+    await waitFor(() =>
+      expect(post).toHaveBeenCalledWith(
+        '/api/channel/multi_key/manage',
+        {
+          channel_id: 7,
+          action: 'set_key_models',
+          key_entry_id: '1001',
+          expected_rev: 3,
+          key_index: undefined,
+          scope_mode: 'allowlist',
+          models: expectedModels,
+        },
+        expect.objectContaining({ singleUseAuthorization: true })
+      )
+    )
+    expect(addAll).toBeDisabled()
+    await act(async () => {
+      resolveSave(savedResponse)
+      await saving
+    })
+    await waitFor(() => expect(editor).not.toBeInTheDocument())
+    const sibling = screen.getByText('1002').closest('tr')
+    if (!sibling) throw new Error('Sibling Key row missing')
+    expect(within(sibling).getByText('model-b')).toBeVisible()
+  }
+)
+
+test('Add all retains new mapping sources and rejects saving, refetching and invalidated discovery controls', async () => {
+  const props = {
+    channelId: 7,
+    keyIndex: 0,
+    keyEntryId: '1001',
+    expectedRev: 3,
+    initialScopeMode: 'allowlist' as const,
+    channelModels: ['model-a'],
+    initialModels: ['existing-alias'],
+    isSaving: false,
+    onCancel: vi.fn(),
+    onConflict: vi.fn(),
+    onSave: vi.fn(),
+  }
+  const additions = { revision: 3, models: ['new-alias'] }
+  const response = {
+    data: {
+      success: true,
+      data: { key_entry_id: '1002', rev: 3, models: ['stale-model'] },
+    },
+  }
+  let resolveRefetch!: (value: typeof response) => void
+  const refetch = new Promise<typeof response>((resolve) => {
+    resolveRefetch = resolve
+  })
+  vi.spyOn(api, 'post')
+    .mockResolvedValueOnce({
+      data: {
+        success: true,
+        data: { key_entry_id: '1001', rev: 3, models: ['fetched-model'] },
+      },
+    })
+    .mockImplementationOnce(() => refetch)
+  const view = render(
+    <I18nextProvider i18n={i18n}>
+      <MultiKeyModelsEditor {...props} />
+    </I18nextProvider>
+  )
+  const user = userEvent.setup()
+  await user.click(screen.getByRole('button', { name: 'Fetch from upstream' }))
+  const addAll = await screen.findByRole('button', { name: 'Add all' })
+  view.rerender(
+    <I18nextProvider i18n={i18n}>
+      <MultiKeyModelsEditor
+        {...props}
+        mappingModelAdditions={additions}
+        isSaving
+      />
+    </I18nextProvider>
+  )
+  expect(addAll).toBeDisabled()
+  await user.click(addAll)
+  expect(
+    screen.queryByRole('button', { name: 'fetched-model', pressed: true })
+  ).not.toBeInTheDocument()
+  view.rerender(
+    <I18nextProvider i18n={i18n}>
+      <MultiKeyModelsEditor {...props} mappingModelAdditions={additions} />
+    </I18nextProvider>
+  )
+  await user.click(addAll)
+  await user.click(screen.getByRole('button', { name: 'Save' }))
+  expect(props.onSave).toHaveBeenCalledExactlyOnceWith(
+    ['existing-alias', 'new-alias', 'fetched-model'],
+    'allowlist'
+  )
+  await user.click(screen.getByRole('button', { name: 'Fetch from upstream' }))
+  expect(
+    screen.queryByRole('button', { name: 'Add all' })
+  ).not.toBeInTheDocument()
+  expect(
+    screen.getByRole('button', { name: 'Fetch from upstream' })
+  ).toBeDisabled()
+  await act(async () => {
+    resolveRefetch(response)
+    await refetch
+  })
+  expect(props.onConflict).toHaveBeenCalledTimes(1)
+  expect(
+    screen.queryByRole('button', { name: 'Add all' })
+  ).not.toBeInTheDocument()
+  expect(
+    screen.queryByRole('button', { name: 'stale-model' })
+  ).not.toBeInTheDocument()
+  expect(props.onSave).toHaveBeenCalledTimes(1)
+})
+
 test('saving a Key scope does not substitute the channel-wide mapping for independent Key mapping', async () => {
   const post = await renderDialog(
     [
@@ -1339,9 +1768,15 @@ test.each([
     identity: { key_entry_id: '1001', rev: 4 },
     accepted: false,
   },
+  {
+    name: 'empty model response',
+    identity: { key_entry_id: '1001', rev: 3 },
+    accepted: true,
+    empty: true,
+  },
 ])(
   'discovery accepts only the active Key or a $name',
-  async ({ identity, accepted }) => {
+  async ({ identity, accepted, empty }) => {
     const post = await renderDialog(
       [keyStatus({ id: '1001', rev: 3, scope_mode: 'allowlist', models: [] })],
       channel,
@@ -1350,7 +1785,7 @@ test.each([
     post.mockResolvedValueOnce({
       data: {
         success: true,
-        data: { models: ['discovered-only'], ...identity },
+        data: { models: empty ? [] : ['discovered-only'], ...identity },
       },
     })
     const user = userEvent.setup()
@@ -1360,9 +1795,19 @@ test.each([
     )
 
     if (accepted) {
-      expect(
-        await screen.findByRole('button', { name: 'discovered-only' })
-      ).toBeVisible()
+      if (empty) {
+        expect(
+          await screen.findByText('No models returned by the upstream')
+        ).toBeVisible()
+        expect(
+          screen.queryByRole('button', { name: 'Add all' })
+        ).not.toBeInTheDocument()
+      } else {
+        expect(
+          await screen.findByRole('button', { name: 'discovered-only' })
+        ).toBeVisible()
+        expect(screen.getByRole('button', { name: 'Add all' })).toBeEnabled()
+      }
       expect(screen.getByRole('button', { name: 'Save' })).toBeEnabled()
     } else {
       await waitFor(() =>
@@ -1372,6 +1817,9 @@ test.each([
       )
       expect(
         screen.queryByRole('button', { name: 'discovered-only' })
+      ).not.toBeInTheDocument()
+      expect(
+        screen.queryByRole('button', { name: 'Add all' })
       ).not.toBeInTheDocument()
       expect(
         post.mock.calls.filter(
@@ -1387,21 +1835,27 @@ test.each([
   }
 )
 
-test.each(['response', 'rejection'])(
-  'a late %s conflict from cancelled discovery cannot replace the new channel editor',
+test.each(['response', 'rejection', 'success'])(
+  'a late %s from cancelled discovery cannot expose stale Add all or replace the new channel editor',
   async (outcome) => {
     const conflict = {
       success: false,
       error_code: 'channel_key_revision_conflict',
     }
-    let resolveOld!: (value: { data: typeof conflict }) => void
+    const staleSuccess = {
+      success: true,
+      data: { models: ['stale-key-model'] },
+    }
+    let resolveOld!: (value: {
+      data: typeof conflict | typeof staleSuccess
+    }) => void
     let rejectOld!: (reason: unknown) => void
-    const oldDiscovery = new Promise<{ data: typeof conflict }>(
-      (resolve, reject) => {
-        resolveOld = resolve
-        rejectOld = reject
-      }
-    )
+    const oldDiscovery = new Promise<{
+      data: typeof conflict | typeof staleSuccess
+    }>((resolve, reject) => {
+      resolveOld = resolve
+      rejectOld = reject
+    })
     let resolveCurrent!: (value: {
       data: { success: boolean; data: { models: string[] } }
     }) => void
@@ -1469,11 +1923,18 @@ test.each(['response', 'rejection'])(
 
     await act(async () => {
       if (outcome === 'response') resolveOld({ data: conflict })
+      else if (outcome === 'success') resolveOld({ data: staleSuccess })
       else rejectOld({ response: { status: 409, data: conflict } })
       await oldDiscovery.catch(() => {})
     })
     expect(screen.getByText('2001')).toBeVisible()
     expect(screen.queryByText('1001')).not.toBeInTheDocument()
+    expect(
+      screen.queryByRole('button', { name: 'Add all' })
+    ).not.toBeInTheDocument()
+    expect(
+      screen.queryByRole('button', { name: 'stale-key-model' })
+    ).not.toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled()
     expect(
       post.mock.calls.filter(([, body]) => {
@@ -1491,6 +1952,7 @@ test.each(['response', 'rejection'])(
     expect(
       await screen.findByRole('button', { name: 'current-key-model' })
     ).toBeVisible()
+    expect(screen.getByRole('button', { name: 'Add all' })).toBeEnabled()
     expect(screen.getByRole('button', { name: 'Save' })).toBeEnabled()
     await user.click(screen.getByRole('button', { name: 'Cancel' }))
   }

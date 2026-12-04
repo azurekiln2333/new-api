@@ -310,14 +310,19 @@ func WssObject(c *gin.Context, ws *websocket.Conn, object any) error {
 	return ws.WriteMessage(1, jsonData)
 }
 
-func WssError(c *gin.Context, ws *websocket.Conn, openaiError types.OpenAIError) {
+func WssError(c *gin.Context, ws *websocket.Conn, openaiError types.OpenAIError, apiErrors ...*types.NewAPIError) {
 	if ws == nil {
 		return
 	}
-	errorObj := &dto.RealtimeEvent{
-		Type:    "error",
-		EventId: GetLocalRealtimeID(c),
-		Error:   &openaiError,
+	errorObj := map[string]any{
+		"type":     "error",
+		"event_id": GetLocalRealtimeID(c),
+		"error":    &openaiError,
+	}
+	if len(apiErrors) > 0 {
+		if status, ok := apiErrors[0].GetUpstreamStatusCode(); ok {
+			errorObj["upstream_status"] = status
+		}
 	}
 	_ = WssObject(c, ws, errorObj)
 }

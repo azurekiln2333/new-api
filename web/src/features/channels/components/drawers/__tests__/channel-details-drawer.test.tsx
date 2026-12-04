@@ -30,6 +30,7 @@ import { I18nextProvider } from 'react-i18next'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { api } from '@/lib/api'
+import { formatQuotaWithCurrency } from '@/lib/currency'
 import { formatNumber, formatTimestampToDate, formatTokens } from '@/lib/format'
 import { ROLE } from '@/lib/roles'
 import { useAuthStore } from '@/stores/auth-store'
@@ -146,6 +147,7 @@ function renderDrawer(props: {
     entriesById: Record<number, ChannelConcurrencyEntry>
     isPending: boolean
     stale: boolean
+    refreshFailed: boolean
   }
 }) {
   render(
@@ -157,6 +159,7 @@ function renderDrawer(props: {
               entriesById: {},
               isPending: false,
               stale: false,
+              refreshFailed: false,
             }
           }
         >
@@ -244,6 +247,65 @@ describe('ChannelDetailsDrawer', () => {
     expect(within(overview).getByText('Consumed quota')).toBeVisible()
   })
 
+  it('shows the channel lifetime quota when usage facts are unavailable', async () => {
+    const usedQuota = 3_500_000_000
+    mockDetailApi(detail())
+    renderDrawer({ channel: { ...channel, used_quota: usedQuota } })
+
+    const overview = await screen.findByRole('region', {
+      name: 'Model usage',
+    })
+    expect(
+      within(overview).getByText(
+        formatQuotaWithCurrency(usedQuota, {
+          digitsLarge: 2,
+          digitsSmall: 4,
+          locale: 'en',
+        })
+      )
+    ).toBeVisible()
+    expect(within(overview).getAllByText('—')).toHaveLength(4)
+  })
+
+  it('keeps configured-only model values unknown under incomplete coverage', async () => {
+    mockDetailApi(
+      detail({
+        coverage: {
+          complete: false,
+          coverage: 'unknown',
+          historical_coverage: 'unknown',
+          live_coverage: 'unknown',
+          legacy_baseline_included: false,
+          start_timestamp: 0,
+          end_timestamp: 0,
+        },
+        models: [
+          {
+            model_name: 'gpt-4o',
+            enabled: true,
+            request_count: 0,
+            prompt_tokens: 0,
+            completion_tokens: 0,
+            total_tokens: 0,
+            quota: 0,
+            last_used_at: 0,
+          },
+        ],
+      })
+    )
+    renderDrawer({ channel })
+
+    const overview = await screen.findByRole('region', {
+      name: 'Model usage',
+    })
+    expect(within(overview).getAllByText('—')).toHaveLength(4)
+
+    const table = await screen.findByRole('table')
+    const [, modelRow] = within(table).getAllByRole('row')
+    expect(within(modelRow).getAllByText('—')).toHaveLength(5)
+    expect(within(modelRow).getByText('gpt-4o')).toBeVisible()
+  })
+
   it('shows a confirmed empty state when the channel has no recorded usage', async () => {
     mockDetailApi(
       detail({
@@ -262,6 +324,46 @@ describe('ChannelDetailsDrawer', () => {
 
     expect(await screen.findByText('No usage recorded yet')).toBeVisible()
     expect(screen.queryByRole('table')).not.toBeInTheDocument()
+  })
+
+  it('shows zero for model usage when coverage is complete', async () => {
+    mockDetailApi(
+      detail({
+        coverage: {
+          complete: true,
+          coverage: 'complete',
+          historical_coverage: 'complete',
+          live_coverage: 'complete',
+          legacy_baseline_included: true,
+          start_timestamp: 1_700_000_000,
+          end_timestamp: 1_700_000_060,
+        },
+        models: [
+          {
+            model_name: 'gpt-4o',
+            enabled: true,
+            request_count: 0,
+            prompt_tokens: 0,
+            completion_tokens: 0,
+            total_tokens: 0,
+            quota: 0,
+            last_used_at: 0,
+          },
+        ],
+      })
+    )
+    renderDrawer({ channel })
+
+    const overview = await screen.findByRole('region', {
+      name: 'Model usage',
+    })
+    expect(within(overview).getAllByText('0').length).toBeGreaterThanOrEqual(4)
+
+    const table = await screen.findByRole('table')
+    const [, modelRow] = within(table).getAllByRole('row')
+    expect(
+      within(modelRow).getAllByRole('cell').map((cell) => cell.textContent)
+    ).toEqual(['gpt-4o', 'Enabled', '0', '0', '0', '0', '-'])
   })
 
   it('shows the server error and retries when the usage request fails', async () => {
@@ -313,7 +415,12 @@ describe('ChannelDetailsDrawer', () => {
     mockDetailApi(usageWithModels)
     renderDrawer({
       channel,
-      concurrency: { entriesById: {}, isPending: false, stale: false },
+      concurrency: {
+        entriesById: {},
+        isPending: false,
+        stale: false,
+        refreshFailed: false,
+      },
     })
 
     const concurrency = await screen.findByRole('region', {
@@ -339,6 +446,7 @@ describe('ChannelDetailsDrawer', () => {
         },
         isPending: false,
         stale: false,
+        refreshFailed: false,
       },
     })
 
@@ -372,6 +480,7 @@ describe('ChannelDetailsDrawer', () => {
         },
         isPending: false,
         stale: false,
+        refreshFailed: false,
       },
     })
 
@@ -401,6 +510,7 @@ describe('ChannelDetailsDrawer', () => {
         },
         isPending: false,
         stale: true,
+        refreshFailed: true,
       },
     })
 
@@ -414,6 +524,40 @@ describe('ChannelDetailsDrawer', () => {
       )
     ).toBeVisible()
     expect(within(concurrency).queryByText('0 / 8')).not.toBeInTheDocument()
+  })
+
+  it('labels an overdue concurrency count stale without reporting a failed refresh', async () => {
+    mockDetailApi(usageWithModels)
+    renderDrawer({
+      channel,
+      concurrency: {
+        entriesById: {
+          7: {
+            id: 7,
+            current: 5,
+            limit: 8,
+            scope: 'cluster',
+            sample_time: 1_700_000_000_000,
+          },
+        },
+        isPending: false,
+        stale: true,
+        refreshFailed: false,
+      },
+    })
+
+    const concurrency = await screen.findByRole('region', {
+      name: 'Concurrency',
+    })
+    expect(
+      concurrency.querySelector('[data-concurrency-current]')?.textContent
+    ).toContain('5')
+    expect(within(concurrency).getByText('Stale')).toBeVisible()
+    expect(
+      within(concurrency).queryByText(
+        'Last known sample; the latest refresh failed'
+      )
+    ).not.toBeInTheDocument()
   })
 
   it('lists every channel group with the models it reaches', async () => {

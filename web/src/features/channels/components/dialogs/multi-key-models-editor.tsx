@@ -29,7 +29,10 @@ import { handleServerError } from '@/lib/handle-server-error'
 import { compareModelOptions } from '@/lib/model-options'
 
 import { fetchMultiKeyModels } from '../../api'
-import { findExposedTargetModels } from '../../lib/model-mapping-validation'
+import {
+  extractMappingSourceModels,
+  findExposedTargetModels,
+} from '../../lib/model-mapping-validation'
 import { isQuotaConflict } from '../../lib/quota-operation'
 
 type MultiKeyModelsEditorProps = {
@@ -49,6 +52,7 @@ type MultiKeyModelsEditorProps = {
   onCancel: () => void
   onConflict: () => void
   onUpstreamModelsChange?: (models: string[]) => void
+  onEditMapping?: () => void
   onHintClick?: (value: string, target: string) => void
   onSave: (models: string[], scopeMode: 'all' | 'allowlist') => void
 }
@@ -82,7 +86,9 @@ export function MultiKeyModelsEditor(props: MultiKeyModelsEditorProps) {
   }, [props.channelId, props.keyEntryId, props.keyIndex, props.expectedRev])
 
   const fetchUpstreamModels = async () => {
+    if (isFetching || props.isSaving) return
     const requestId = ++discoveryRequest.current
+    setUpstreamModels(null)
     setIsFetching(true)
     try {
       const response = await fetchMultiKeyModels(
@@ -149,10 +155,13 @@ export function MultiKeyModelsEditor(props: MultiKeyModelsEditorProps) {
     }
   }
 
+  const effectiveMapping = JSON.stringify(Object.fromEntries(mappingHints))
+  const requestModels = new Set(extractMappingSourceModels(effectiveMapping))
+  const scopeModels = allModels ? props.channelModels : models
   const removableTargets = findExposedTargetModels(
-    JSON.stringify(Object.fromEntries(mappingHints)),
-    models
-  ).filter((model) => !mappingHints.has(model))
+    effectiveMapping,
+    scopeModels
+  ).filter((model) => !requestModels.has(model))
   const options = [
     ...new Set([...props.channelModels, ...models, ...(upstreamModels ?? [])]),
   ].map((model) => ({
@@ -168,6 +177,17 @@ export function MultiKeyModelsEditor(props: MultiKeyModelsEditorProps) {
           {t('Allowed Models')} #{props.keyEntryId ?? props.keyIndex + 1}
         </p>
         <div className='flex min-w-0 flex-wrap items-center gap-2'>
+          {props.onEditMapping && (
+            <Button
+              type='button'
+              variant='outline'
+              size='sm'
+              disabled={props.isSaving || isFetching}
+              onClick={props.onEditMapping}
+            >
+              {t('Model Mapping')}
+            </Button>
+          )}
           <Button
             type='button'
             variant='outline'
@@ -199,16 +219,12 @@ export function MultiKeyModelsEditor(props: MultiKeyModelsEditorProps) {
             variant='outline'
             size='sm'
             disabled={
-              allModels ||
-              props.isSaving ||
-              isFetching ||
-              removableTargets.length === 0
+              props.isSaving || isFetching || removableTargets.length === 0
             }
             onClick={() => {
               const targets = new Set(removableTargets)
-              setModels((current) =>
-                current.filter((model) => !targets.has(model))
-              )
+              setModels(scopeModels.filter((model) => !targets.has(model)))
+              setAllModels(false)
             }}
           >
             {t('Remove mapped targets')}
@@ -274,13 +290,40 @@ export function MultiKeyModelsEditor(props: MultiKeyModelsEditorProps) {
             disabled={props.isSaving}
           />
 
-          {upstreamModels && (
+          {upstreamModels && !isFetching && (
             <div className='space-y-1 text-xs'>
               {upstreamModels.length > 0 && (
                 <div>
-                  <p className='text-muted-foreground'>
-                    {t('Models this key serves upstream:')}
-                  </p>
+                  <div className='mb-1 flex flex-wrap items-center justify-between gap-2'>
+                    <p className='text-muted-foreground'>
+                      {t('Models this key serves upstream:')}
+                    </p>
+                    <Button
+                      type='button'
+                      variant='outline'
+                      size='sm'
+                      disabled={props.isSaving || isFetching}
+                      onClick={() => {
+                        if (
+                          props.isSaving ||
+                          isFetching ||
+                          !upstreamModels?.length
+                        ) {
+                          return
+                        }
+                        setModels((current) => [
+                          ...new Set([
+                            ...(allModels ? props.channelModels : []),
+                            ...current,
+                            ...upstreamModels,
+                          ]),
+                        ])
+                        setAllModels(false)
+                      }}
+                    >
+                      {t('Add all')}
+                    </Button>
+                  </div>
                   <div className='flex flex-wrap gap-1'>
                     {upstreamModels.map((model) => (
                       <Button

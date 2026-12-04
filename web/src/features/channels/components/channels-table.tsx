@@ -702,7 +702,7 @@ export function ChannelsTable() {
                   />
                 )
               }}
-              cardGridClassName='grid grid-cols-1 gap-3 sm:gap-4 lg:grid-cols-3'
+              cardGridClassName='flex flex-wrap gap-3 sm:gap-4 [&>*]:min-w-0 [&>*]:grow [&>*]:basis-full md:[&>*]:basis-[calc((100%_-_1rem)/2)] lg:[&>*]:basis-[calc((100%_-_2rem)/3)]'
               applyHeaderSize
               afterTable={<ChannelPriorityStatus order={priorityOrder} />}
               toolbarProps={{

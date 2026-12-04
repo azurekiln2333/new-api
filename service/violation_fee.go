@@ -46,6 +46,9 @@ func WrapAsViolationFeeGrokCSAM(err *types.NewAPIError) *types.NewAPIError {
 	oai.Type = string(types.ErrorCodeViolationFeeGrokCSAM)
 	oai.Code = string(types.ErrorCodeViolationFeeGrokCSAM)
 	normalized := types.WithOpenAIError(oai, err.StatusCode, types.ErrOptionWithSkipRetry())
+	if status, ok := err.GetUpstreamStatusCode(); ok {
+		types.ErrOptionWithUpstreamStatusCode(status)(normalized)
+	}
 	// Reclassification must retain the original cause and diagnostic policy.
 	// The envelope already contains any metadata expansion from the first wrap.
 	normalized.Err = err.Err
@@ -73,6 +76,9 @@ func NormalizeViolationFeeError(err *types.NewAPIError) *types.NewAPIError {
 
 	if IsViolationFeeCode(err.GetErrorCode()) {
 		normalized := *err
+		if _, ok := err.GetUpstreamStatusCode(); !ok {
+			normalized.UpstreamStatusCode = nil
+		}
 		types.ErrOptionWithSkipRetry()(&normalized)
 		return &normalized
 	}

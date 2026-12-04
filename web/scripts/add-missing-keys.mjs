@@ -688,6 +688,295 @@ const newKeys = {
   },
 }
 
+const responseControlsTranslations = {
+  en: {
+    'All channel models': 'All channel models',
+    'Add to key': 'Add to key',
+    'Add all': 'Add all',
+    'View models for Key {{id}}': 'View models for Key {{id}}',
+    'Success rate: High to Low': 'Success rate: High to Low',
+    'Success rate: Low to High': 'Success rate: Low to High',
+    'Upstream error responses': 'Upstream error responses',
+    'Customize filtered error messages without changing the upstream HTTP status.':
+      'Customize filtered error messages without changing the upstream HTTP status.',
+    'Built-in defaults follow the client language. Custom messages use the exact text saved.':
+      'Built-in defaults follow the client language. Custom messages use the exact text saved.',
+    'Restore defaults changes the draft. Save Changes applies it.':
+      'Restore defaults changes the draft. Save Changes applies it.',
+    'Message for {{category}}': 'Message for {{category}}',
+    'Use at most 1024 characters for each error message.':
+      'Use at most 1024 characters for each error message.',
+    'Failed to save upstream error messages. Your draft is unchanged.':
+      'Failed to save upstream error messages. Your draft is unchanged.',
+    'Timed out waiting for the first upstream response body byte.':
+      'Timed out waiting for the first upstream response body byte.',
+    'Normal reply filtering': 'Normal reply filtering',
+    'Use Check replies and Rejection message in request-filter. request-redact masks matched reply text with ***.':
+      'Use Check replies and Rejection message in request-filter. request-redact masks matched reply text with ***.',
+    'Preview {{category}}': 'Preview {{category}}',
+    'Upstream error preview': 'Upstream error preview',
+    'This example uses HTTP 429. The actual upstream status is preserved.':
+      'This example uses HTTP 429. The actual upstream status is preserved.',
+    'JSON example': 'JSON example',
+    'SSE example': 'SSE example',
+    'WebSocket example': 'WebSocket example',
+    'For streams and WebSockets, headers already sent stay unchanged.':
+      'For streams and WebSockets, headers already sent stay unchanged.',
+    'No upstream response': 'No upstream response',
+    'Upstream HTTP status': 'Upstream HTTP status',
+    'Response details': 'Response details',
+    'Sanitized response body': 'Sanitized response body',
+    'Response body is empty': 'Response body is empty',
+    'Response details were truncated': 'Response details were truncated',
+  },
+  zh: {
+    'All channel models': '全部渠道模型',
+    'Add to key': '添加到密钥',
+    'Add all': '全部添加',
+    'View models for Key {{id}}': '查看密钥 {{id}} 的模型',
+    'Success rate: High to Low': '成功率：从高到低',
+    'Success rate: Low to High': '成功率：从低到高',
+    'Upstream error responses': '上游错误响应',
+    'Customize filtered error messages without changing the upstream HTTP status.':
+      '自定义筛选后的错误消息，不更改上游 HTTP 状态码。',
+    'Built-in defaults follow the client language. Custom messages use the exact text saved.':
+      '内置默认消息使用客户端语言。自定义消息使用保存的原文。',
+    'Restore defaults changes the draft. Save Changes applies it.':
+      '恢复默认值只会修改草稿。点击“保存更改”后才会应用。',
+    'Message for {{category}}': '{{category}} 的消息',
+    'Use at most 1024 characters for each error message.':
+      '每条错误消息最多可输入 1024 个字符。',
+    'Failed to save upstream error messages. Your draft is unchanged.':
+      '上游错误消息保存失败，草稿保持不变。',
+    'Timed out waiting for the first upstream response body byte.':
+      '等待上游响应正文的首个字节超时。',
+    'Normal reply filtering': '普通回复筛选',
+    'Use Check replies and Rejection message in request-filter. request-redact masks matched reply text with ***.':
+      '在 request-filter 中使用“检查回复”和“拒绝消息”。request-redact 会将匹配的回复文本替换为 ***。',
+    'Preview {{category}}': '预览 {{category}}',
+    'Upstream error preview': '上游错误预览',
+    'This example uses HTTP 429. The actual upstream status is preserved.':
+      '此示例使用 HTTP 429。实际的上游状态码会保留。',
+    'JSON example': 'JSON 示例',
+    'SSE example': 'SSE 示例',
+    'WebSocket example': 'WebSocket 示例',
+    'For streams and WebSockets, headers already sent stay unchanged.':
+      '对于流式响应和 WebSocket，已发送的标头保持不变。',
+    'No upstream response': '没有上游响应',
+    'Upstream HTTP status': '上游 HTTP 状态码',
+    'Response details': '响应详情',
+    'Sanitized response body': '已清理的响应正文',
+    'Response body is empty': '响应正文为空',
+    'Response details were truncated': '响应详情已截断',
+  },
+  'zh-TW': {
+    'All channel models': '所有渠道模型',
+    'Add to key': '新增至金鑰',
+    'Add all': '全部新增',
+    'View models for Key {{id}}': '檢視金鑰 {{id}} 的模型',
+    'Success rate: High to Low': '成功率：由高至低',
+    'Success rate: Low to High': '成功率：由低至高',
+    'Upstream error responses': '上游錯誤回應',
+    'Customize filtered error messages without changing the upstream HTTP status.':
+      '自訂篩選後的錯誤訊息，不變更上游 HTTP 狀態碼。',
+    'Built-in defaults follow the client language. Custom messages use the exact text saved.':
+      '內建預設訊息會依照用戶端語言顯示。自訂訊息會使用儲存的原文。',
+    'Restore defaults changes the draft. Save Changes applies it.':
+      '還原預設值只會變更草稿。按下「儲存變更」後才會套用。',
+    'Message for {{category}}': '{{category}} 的訊息',
+    'Use at most 1024 characters for each error message.':
+      '每則錯誤訊息最多可輸入 1024 個字元。',
+    'Failed to save upstream error messages. Your draft is unchanged.':
+      '上游錯誤訊息儲存失敗，草稿維持不變。',
+    'Timed out waiting for the first upstream response body byte.':
+      '等待上游回應本文的首個位元組逾時。',
+    'Normal reply filtering': '一般回覆篩選',
+    'Use Check replies and Rejection message in request-filter. request-redact masks matched reply text with ***.':
+      '在 request-filter 中使用「檢查回覆」和「拒絕訊息」。request-redact 會將符合的回覆文字遮罩為 ***。',
+    'Preview {{category}}': '預覽 {{category}}',
+    'Upstream error preview': '上游錯誤預覽',
+    'This example uses HTTP 429. The actual upstream status is preserved.':
+      '此範例使用 HTTP 429。實際的上游狀態碼會保留。',
+    'JSON example': 'JSON 範例',
+    'SSE example': 'SSE 範例',
+    'WebSocket example': 'WebSocket 範例',
+    'For streams and WebSockets, headers already sent stay unchanged.':
+      '對於串流和 WebSocket，已傳送的標頭維持不變。',
+    'No upstream response': '沒有上游回應',
+    'Upstream HTTP status': '上游 HTTP 狀態碼',
+    'Response details': '回應詳細資料',
+    'Sanitized response body': '已清理的回應本文',
+    'Response body is empty': '回應本文為空',
+    'Response details were truncated': '回應詳細資料已截斷',
+  },
+  fr: {
+    'All channel models': 'Tous les modèles du canal',
+    'Add to key': 'Ajouter à la clé',
+    'Add all': 'Tout ajouter',
+    'View models for Key {{id}}': 'Voir les modèles de la clé {{id}}',
+    'Success rate: High to Low': 'Taux de réussite : du plus élevé au plus faible',
+    'Success rate: Low to High': 'Taux de réussite : du plus faible au plus élevé',
+    'Upstream error responses': 'Erreurs du fournisseur en amont',
+    'Customize filtered error messages without changing the upstream HTTP status.':
+      'Personnalisez les messages d’erreur filtrés sans modifier le statut HTTP en amont.',
+    'Built-in defaults follow the client language. Custom messages use the exact text saved.':
+      'Les valeurs par défaut suivent la langue du client. Les messages personnalisés reprennent le texte enregistré.',
+    'Restore defaults changes the draft. Save Changes applies it.':
+      'Le rétablissement des valeurs par défaut modifie le brouillon. Enregistrez pour l’appliquer.',
+    'Message for {{category}}': 'Message pour {{category}}',
+    'Use at most 1024 characters for each error message.':
+      'Chaque message d’erreur est limité à 1 024 caractères.',
+    'Failed to save upstream error messages. Your draft is unchanged.':
+      'Échec de l’enregistrement des messages d’erreur en amont. Le brouillon est inchangé.',
+    'Timed out waiting for the first upstream response body byte.':
+      'Le délai d’attente du premier octet du corps de réponse en amont a expiré.',
+    'Normal reply filtering': 'Filtrage des réponses normales',
+    'Use Check replies and Rejection message in request-filter. request-redact masks matched reply text with ***.':
+      'Utilisez « Vérifier les réponses » et « Message de refus » dans request-filter. request-redact masque les réponses correspondantes avec ***.',
+    'Preview {{category}}': 'Aperçu de {{category}}',
+    'Upstream error preview': 'Aperçu d’erreur en amont',
+    'This example uses HTTP 429. The actual upstream status is preserved.':
+      'Cet exemple utilise HTTP 429. Le statut réel en amont est conservé.',
+    'JSON example': 'Exemple JSON',
+    'SSE example': 'Exemple SSE',
+    'WebSocket example': 'Exemple WebSocket',
+    'For streams and WebSockets, headers already sent stay unchanged.':
+      'Pour les flux et WebSockets, les en-têtes déjà envoyés restent inchangés.',
+    'No upstream response': 'Aucune réponse en amont',
+    'Upstream HTTP status': 'Statut HTTP en amont',
+    'Response details': 'Détails de la réponse',
+    'Sanitized response body': 'Corps de réponse assaini',
+    'Response body is empty': 'Le corps de la réponse est vide',
+    'Response details were truncated': 'Les détails de la réponse ont été tronqués',
+  },
+  ja: {
+    'All channel models': 'すべてのチャネルモデル',
+    'Add to key': 'キーに追加',
+    'Add all': 'すべて追加',
+    'View models for Key {{id}}': 'キー {{id}} のモデルを表示',
+    'Success rate: High to Low': '成功率：高い順',
+    'Success rate: Low to High': '成功率：低い順',
+    'Upstream error responses': '上流エラー応答',
+    'Customize filtered error messages without changing the upstream HTTP status.':
+      '上流の HTTP ステータスを変更せずに、フィルター後のエラーメッセージをカスタマイズします。',
+    'Built-in defaults follow the client language. Custom messages use the exact text saved.':
+      '組み込みの既定メッセージはクライアントの言語に従います。カスタムメッセージには保存したテキストがそのまま使われます。',
+    'Restore defaults changes the draft. Save Changes applies it.':
+      '既定値に戻すと下書きが変更されます。「変更を保存」を押すと適用されます。',
+    'Message for {{category}}': '{{category}} のメッセージ',
+    'Use at most 1024 characters for each error message.':
+      '各エラーメッセージは 1024 文字以内で入力してください。',
+    'Failed to save upstream error messages. Your draft is unchanged.':
+      '上流エラーメッセージを保存できませんでした。下書きは変更されていません。',
+    'Timed out waiting for the first upstream response body byte.':
+      '上流応答本文の最初のバイトを待機中にタイムアウトしました。',
+    'Normal reply filtering': '通常の返信フィルター',
+    'Use Check replies and Rejection message in request-filter. request-redact masks matched reply text with ***.':
+      'request-filter の「返信を確認」と「拒否メッセージ」を使用します。request-redact は一致した返信テキストを *** に置き換えます。',
+    'Preview {{category}}': '{{category}} をプレビュー',
+    'Upstream error preview': '上流エラーのプレビュー',
+    'This example uses HTTP 429. The actual upstream status is preserved.':
+      'この例では HTTP 429 を使用します。実際の上流ステータスは保持されます。',
+    'JSON example': 'JSON の例',
+    'SSE example': 'SSE の例',
+    'WebSocket example': 'WebSocket の例',
+    'For streams and WebSockets, headers already sent stay unchanged.':
+      'ストリームと WebSocket では、送信済みのヘッダーは変更されません。',
+    'No upstream response': '上流応答なし',
+    'Upstream HTTP status': '上流 HTTP ステータス',
+    'Response details': '応答の詳細',
+    'Sanitized response body': 'サニタイズ済み応答本文',
+    'Response body is empty': '応答本文は空です',
+    'Response details were truncated': '応答の詳細は省略されています',
+  },
+  ru: {
+    'All channel models': 'Все модели канала',
+    'Add to key': 'Добавить к ключу',
+    'Add all': 'Добавить все',
+    'View models for Key {{id}}': 'Показать модели ключа {{id}}',
+    'Success rate: High to Low': 'Успешность: от высокой к низкой',
+    'Success rate: Low to High': 'Успешность: от низкой к высокой',
+    'Upstream error responses': 'Ошибки провайдера',
+    'Customize filtered error messages without changing the upstream HTTP status.':
+      'Настройте отфильтрованные сообщения об ошибках, не меняя HTTP-статус провайдера.',
+    'Built-in defaults follow the client language. Custom messages use the exact text saved.':
+      'Встроенные значения по умолчанию соответствуют языку клиента. Для пользовательских сообщений используется сохранённый текст.',
+    'Restore defaults changes the draft. Save Changes applies it.':
+      'Восстановление значений по умолчанию меняет черновик. Нажмите «Сохранить изменения», чтобы применить его.',
+    'Message for {{category}}': 'Сообщение для {{category}}',
+    'Use at most 1024 characters for each error message.':
+      'Длина каждого сообщения об ошибке не должна превышать 1024 символа.',
+    'Failed to save upstream error messages. Your draft is unchanged.':
+      'Не удалось сохранить сообщения об ошибках провайдера. Черновик не изменён.',
+    'Timed out waiting for the first upstream response body byte.':
+      'Истекло время ожидания первого байта тела ответа провайдера.',
+    'Normal reply filtering': 'Фильтрация обычных ответов',
+    'Use Check replies and Rejection message in request-filter. request-redact masks matched reply text with ***.':
+      'Используйте параметры «Проверять ответы» и «Сообщение об отклонении» в request-filter. request-redact заменяет совпавший текст ответа на ***.',
+    'Preview {{category}}': 'Предпросмотр: {{category}}',
+    'Upstream error preview': 'Предпросмотр ошибки провайдера',
+    'This example uses HTTP 429. The actual upstream status is preserved.':
+      'В примере используется HTTP 429. Фактический статус провайдера сохраняется.',
+    'JSON example': 'Пример JSON',
+    'SSE example': 'Пример SSE',
+    'WebSocket example': 'Пример WebSocket',
+    'For streams and WebSockets, headers already sent stay unchanged.':
+      'Для потоков и WebSocket уже отправленные заголовки не меняются.',
+    'No upstream response': 'Ответа провайдера нет',
+    'Upstream HTTP status': 'HTTP-статус провайдера',
+    'Response details': 'Подробности ответа',
+    'Sanitized response body': 'Очищенное тело ответа',
+    'Response body is empty': 'Тело ответа пустое',
+    'Response details were truncated': 'Подробности ответа сокращены',
+  },
+  vi: {
+    'All channel models': 'Tất cả mô hình của kênh',
+    'Add to key': 'Thêm vào khóa',
+    'Add all': 'Thêm tất cả',
+    'View models for Key {{id}}': 'Xem mô hình của khóa {{id}}',
+    'Success rate: High to Low': 'Tỷ lệ thành công: cao đến thấp',
+    'Success rate: Low to High': 'Tỷ lệ thành công: thấp đến cao',
+    'Upstream error responses': 'Lỗi từ nhà cung cấp thượng nguồn',
+    'Customize filtered error messages without changing the upstream HTTP status.':
+      'Tùy chỉnh thông báo lỗi đã lọc mà không thay đổi trạng thái HTTP thượng nguồn.',
+    'Built-in defaults follow the client language. Custom messages use the exact text saved.':
+      'Thông báo mặc định tích hợp sẵn theo ngôn ngữ của máy khách. Thông báo tùy chỉnh dùng đúng nội dung đã lưu.',
+    'Restore defaults changes the draft. Save Changes applies it.':
+      'Khôi phục mặc định sẽ thay đổi bản nháp. Chọn Lưu thay đổi để áp dụng.',
+    'Message for {{category}}': 'Thông báo cho {{category}}',
+    'Use at most 1024 characters for each error message.':
+      'Mỗi thông báo lỗi tối đa 1024 ký tự.',
+    'Failed to save upstream error messages. Your draft is unchanged.':
+      'Không lưu được thông báo lỗi thượng nguồn. Bản nháp không thay đổi.',
+    'Timed out waiting for the first upstream response body byte.':
+      'Đã hết thời gian chờ byte đầu tiên trong nội dung phản hồi thượng nguồn.',
+    'Normal reply filtering': 'Lọc phản hồi thông thường',
+    'Use Check replies and Rejection message in request-filter. request-redact masks matched reply text with ***.':
+      'Dùng Check replies và Rejection message trong request-filter. request-redact che nội dung phản hồi khớp bằng ***.',
+    'Preview {{category}}': 'Xem trước {{category}}',
+    'Upstream error preview': 'Xem trước lỗi thượng nguồn',
+    'This example uses HTTP 429. The actual upstream status is preserved.':
+      'Ví dụ này dùng HTTP 429. Trạng thái thượng nguồn thực tế được giữ nguyên.',
+    'JSON example': 'Ví dụ JSON',
+    'SSE example': 'Ví dụ SSE',
+    'WebSocket example': 'Ví dụ WebSocket',
+    'For streams and WebSockets, headers already sent stay unchanged.':
+      'Với luồng và WebSocket, các tiêu đề đã gửi được giữ nguyên.',
+    'No upstream response': 'Không có phản hồi thượng nguồn',
+    'Upstream HTTP status': 'Trạng thái HTTP thượng nguồn',
+    'Response details': 'Chi tiết phản hồi',
+    'Sanitized response body': 'Nội dung phản hồi đã làm sạch',
+    'Response body is empty': 'Nội dung phản hồi trống',
+    'Response details were truncated': 'Chi tiết phản hồi đã bị cắt bớt',
+  },
+}
+
+for (const [locale, translations] of Object.entries(
+  responseControlsTranslations
+)) {
+  Object.assign(newKeys[locale], translations)
+}
+
 const channelTranslations = {
   en: {
     'Base URL pool': 'Base URL pool',
@@ -2235,7 +2524,8 @@ const modelPriorityGuideTranslations = {
     'Remove overrides for this model and scope? Inherited priorities will apply.':
       'Supprimer les priorités définies pour ce modèle et cette portée ? Les priorités héritées seront appliquées.',
     'Model priority scope reset': 'Priorité du modèle réinitialisée',
-    'Failed to load model priorities': 'Échec du chargement des priorités du modèle',
+    'Failed to load model priorities':
+      'Échec du chargement des priorités du modèle',
     'Model priorities changed. Refresh and try again.':
       'Les priorités des modèles ont changé. Actualisez la page et réessayez.',
     'Invalid model priority move': 'Déplacement de priorité du modèle invalide',
@@ -2271,7 +2561,8 @@ const modelPriorityGuideTranslations = {
     'Remove overrides for this model and scope? Inherited priorities will apply.':
       'Удалить переопределения для этой модели и области? Будут применены унаследованные приоритеты.',
     'Model priority scope reset': 'Приоритет модели сброшен',
-    'Failed to load model priorities': 'Не удалось загрузить приоритеты моделей',
+    'Failed to load model priorities':
+      'Не удалось загрузить приоритеты моделей',
     'Model priorities changed. Refresh and try again.':
       'Приоритеты моделей изменились. Обновите страницу и повторите попытку.',
     'Invalid model priority move': 'Недопустимое изменение приоритета модели',
@@ -2292,12 +2583,60 @@ const modelPriorityGuideTranslations = {
     'Failed to load model priorities': 'Không tải được độ ưu tiên mô hình',
     'Model priorities changed. Refresh and try again.':
       'Độ ưu tiên mô hình đã thay đổi. Hãy làm mới trang rồi thử lại.',
-    'Invalid model priority move': 'Thao tác đổi độ ưu tiên mô hình không hợp lệ',
+    'Invalid model priority move':
+      'Thao tác đổi độ ưu tiên mô hình không hợp lệ',
   },
 }
 
 for (const locale of followUpTranslationLocales) {
   Object.assign(newKeys[locale], modelPriorityGuideTranslations[locale])
+}
+
+const keyModelSyncTranslations = {
+  en: {
+    'Select models separately for each Key. Fetching does not save. Apply adds only your selections to that Key and the channel catalog, preserving existing models.':
+      'Select models separately for each Key. Fetching does not save. Apply adds only your selections to that Key and the channel catalog, preserving existing models.',
+    'No new models selected for the channel.':
+      'No new models selected for the channel.',
+  },
+  zh: {
+    'Select models separately for each Key. Fetching does not save. Apply adds only your selections to that Key and the channel catalog, preserving existing models.':
+      '每个密钥分别选择模型。获取不会保存。应用仅把所选模型添加到该密钥和渠道模型列表，并保留已有模型。',
+    'No new models selected for the channel.': '未选择要添加到渠道的新模型。',
+  },
+  'zh-TW': {
+    'Select models separately for each Key. Fetching does not save. Apply adds only your selections to that Key and the channel catalog, preserving existing models.':
+      '每個金鑰分別選擇模型。擷取不會儲存。套用僅將所選模型加入該金鑰與頻道模型清單，並保留既有模型。',
+    'No new models selected for the channel.': '未選擇要加入頻道的新模型。',
+  },
+  fr: {
+    'Select models separately for each Key. Fetching does not save. Apply adds only your selections to that Key and the channel catalog, preserving existing models.':
+      'Sélectionnez les modèles séparément pour chaque clé. La récupération n’enregistre rien. Appliquer ajoute uniquement vos sélections à cette clé et au catalogue du canal, en conservant les modèles existants.',
+    'No new models selected for the channel.':
+      'Aucun nouveau modèle sélectionné pour le canal.',
+  },
+  ja: {
+    'Select models separately for each Key. Fetching does not save. Apply adds only your selections to that Key and the channel catalog, preserving existing models.':
+      'モデルはキーごとに個別に選択します。取得しても保存されません。適用では選択したモデルのみをそのキーとチャネルのモデル一覧に追加し、既存のモデルは保持します。',
+    'No new models selected for the channel.':
+      'チャネルに追加するモデルが選択されていません。',
+  },
+  ru: {
+    'Select models separately for each Key. Fetching does not save. Apply adds only your selections to that Key and the channel catalog, preserving existing models.':
+      'Выбирайте модели отдельно для каждого ключа. Получение не сохраняет данные. «Применить» добавляет только выбранные модели к этому ключу и в каталог канала, сохраняя существующие модели.',
+    'No new models selected for the channel.':
+      'Для канала не выбрано ни одной новой модели.',
+  },
+  vi: {
+    'Select models separately for each Key. Fetching does not save. Apply adds only your selections to that Key and the channel catalog, preserving existing models.':
+      'Chọn mô hình riêng cho từng khóa. Thao tác tải không lưu lại. Áp dụng chỉ thêm các mục bạn chọn vào khóa đó và danh mục mô hình của kênh, giữ nguyên các mô hình hiện có.',
+    'No new models selected for the channel.':
+      'Chưa chọn mô hình mới nào cho kênh.',
+  },
+}
+
+for (const locale of followUpTranslationLocales) {
+  Object.assign(newKeys[locale], keyModelSyncTranslations[locale])
 }
 
 async function main() {

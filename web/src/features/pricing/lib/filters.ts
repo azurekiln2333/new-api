@@ -194,9 +194,37 @@ function getSortPrice(
  */
 export function sortModels(
   models: PricingModel[],
-  sortBy: string
+  sortBy: string,
+  successRates?: ReadonlyMap<string, number>
 ): PricingModel[] {
   const sorted = [...models]
+
+  if (
+    sortBy === SORT_OPTIONS.SUCCESS_RATE_HIGH ||
+    sortBy === SORT_OPTIONS.SUCCESS_RATE_LOW
+  ) {
+    const direction = sortBy === SORT_OPTIONS.SUCCESS_RATE_HIGH ? -1 : 1
+    sorted.sort((a, b) => {
+      const rateA = successRates?.get(a.model_name)
+      const rateB = successRates?.get(b.model_name)
+      const knownA =
+        rateA !== undefined &&
+        Number.isFinite(rateA) &&
+        rateA >= 0 &&
+        rateA <= 100
+      const knownB =
+        rateB !== undefined &&
+        Number.isFinite(rateB) &&
+        rateB >= 0 &&
+        rateB <= 100
+      if (knownA !== knownB) return knownA ? -1 : 1
+      if (knownA && knownB && rateA !== rateB) {
+        return direction * (rateA - rateB)
+      }
+      return (a.model_name || '').localeCompare(b.model_name || '')
+    })
+    return sorted
+  }
 
   const priceSort = PRICE_SORTS[sortBy as SortOption]
   if (priceSort) {
@@ -240,7 +268,8 @@ export function filterAndSortModels(
     endpointType: string
     tag: string
     sortBy: string
-  }
+  },
+  successRates?: ReadonlyMap<string, number>
 ): PricingModel[] {
   let result = filterBySearch(models, filters.search)
   result = filterByVendor(result, filters.vendor)
@@ -248,7 +277,7 @@ export function filterAndSortModels(
   result = filterByQuotaType(result, filters.quotaType)
   result = filterByEndpointType(result, filters.endpointType)
   result = filterByTag(result, filters.tag)
-  result = sortModels(result, filters.sortBy)
+  result = sortModels(result, filters.sortBy, successRates)
 
   return result
 }

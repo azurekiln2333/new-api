@@ -1,8 +1,27 @@
 import { api } from '@/lib/api'
+import { toIntlLocale } from '@/i18n/languages'
 import { requireServerSuccess } from '@/lib/server-error-message'
+
+export const UPSTREAM_ERROR_CATEGORIES = [
+  'upstream_error',
+  'upstream_rejected',
+  'upstream_quota_exhausted',
+  'upstream_rate_limit',
+  'upstream_concurrency',
+  'upstream_unavailable',
+  'upstream_first_byte_timeout',
+] as const
+export type UpstreamErrorCategory = (typeof UPSTREAM_ERROR_CATEGORIES)[number]
+export type UpstreamErrorMessageDescriptor = {
+  category: UpstreamErrorCategory
+  default_message: string
+  effective_message: string
+  overridden: boolean
+}
 
 export type PolicyConfig = {
   options: Record<string, string>
+  upstream_error_messages: UpstreamErrorMessageDescriptor[]
 }
 export type PolicyDecision = { action: string; reason: string; source: string }
 export type PolicyEvent = {
@@ -18,16 +37,56 @@ export type PolicyEvent = {
   health?: string
 }
 type Response<T> = { success: boolean; message?: string; data: T }
-export async function getPolicyConfig() {
+
+function languageHeaders(language: string) {
+  return { 'Accept-Language': toIntlLocale(language) ?? 'en' }
+}
+
+export async function getPolicyConfig(
+  languageOrContext?: string | { signal?: AbortSignal },
+  signal?: AbortSignal
+) {
+  const language =
+    typeof languageOrContext === 'string' ? languageOrContext : undefined
+  const requestSignal =
+    typeof languageOrContext === 'string'
+      ? signal
+      : languageOrContext?.signal
   const response = await api.get<Response<PolicyConfig>>(
-    '/api/option/request_policy'
+    '/api/option/request_policy',
+    language
+      ? { headers: languageHeaders(language), signal: requestSignal }
+      : { signal: requestSignal }
   )
   return requireServerSuccess(response.data).data
 }
-export async function savePolicyConfig(options: Record<string, string>) {
+export async function savePolicyConfig(
+  options: Record<string, string>,
+  language?: string
+) {
+  if (language) {
+    const response = await api.patch<Response<PolicyConfig>>(
+      '/api/option/request_policy',
+      { options },
+      { headers: languageHeaders(language) }
+    )
+    return requireServerSuccess(response.data).data
+  }
   const response = await api.patch<Response<PolicyConfig>>(
     '/api/option/request_policy',
     { options }
+  )
+  return requireServerSuccess(response.data).data
+}
+
+export async function saveUpstreamErrorMessages(
+  messages: Partial<Record<UpstreamErrorCategory, string>>,
+  language: string
+) {
+  const response = await api.patch<Response<PolicyConfig>>(
+    '/api/option/request_policy',
+    { options: { UpstreamErrorMessages: JSON.stringify(messages) } },
+    { headers: languageHeaders(language) }
   )
   return requireServerSuccess(response.data).data
 }

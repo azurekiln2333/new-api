@@ -101,14 +101,15 @@ const (
 )
 
 type NewAPIError struct {
-	Err            error
-	RelayError     any
-	skipRetry      bool
-	recordErrorLog *bool
-	errorType      ErrorType
-	errorCode      ErrorCode
-	StatusCode     int
-	Metadata       json.RawMessage
+	Err                error
+	RelayError         any
+	skipRetry          bool
+	recordErrorLog     *bool
+	errorType          ErrorType
+	errorCode          ErrorCode
+	StatusCode         int
+	UpstreamStatusCode *int `json:"-"`
+	Metadata           json.RawMessage
 }
 
 // Unwrap enables errors.Is / errors.As to work with NewAPIError by exposing the underlying error.
@@ -131,6 +132,17 @@ func (e *NewAPIError) GetErrorType() ErrorType {
 		return ""
 	}
 	return e.errorType
+}
+
+func (e *NewAPIError) GetUpstreamStatusCode() (int, bool) {
+	if e == nil || e.UpstreamStatusCode == nil {
+		return 0, false
+	}
+	statusCode := *e.UpstreamStatusCode
+	if statusCode < 100 || statusCode > 599 {
+		return 0, false
+	}
+	return statusCode, true
 }
 
 func (e *NewAPIError) Error() string {
@@ -405,6 +417,18 @@ func ErrOptionWithSkipRetry() NewAPIErrorOptions {
 func ErrOptionWithNoRecordErrorLog() NewAPIErrorOptions {
 	return func(e *NewAPIError) {
 		e.recordErrorLog = kitutil.GetPointer(false)
+	}
+}
+
+func ErrOptionWithUpstreamStatusCode(statusCode int) NewAPIErrorOptions {
+	return func(e *NewAPIError) {
+		if e == nil || statusCode < 100 || statusCode > 599 {
+			return
+		}
+		if _, ok := e.GetUpstreamStatusCode(); ok {
+			return
+		}
+		e.UpstreamStatusCode = &statusCode
 	}
 }
 

@@ -4,12 +4,14 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
@@ -821,6 +823,713 @@ func TestRecordChannelTestUsagePersistsCanonicalCacheUsage(t *testing.T) {
 			require.NoError(t, common.UnmarshalJsonStr(logs[0].Other, &other))
 			assert.Equal(t, tc.wantLogSemantic, other["usage_semantic"])
 			assert.Equal(t, float64(tc.wantCacheWrite), other["cache_write_tokens"])
+		})
+	}
+}
+
+func TestChannelDiagnosticUpstreamErrorPolicySaveReloadReset(t *testing.T) {
+	setupChannelDiagnosticRequests(t)
+	previousPolicy := maps.Clone(model.CurrentRequestPolicy().Options)
+	common.OptionMapRWMutex.Lock()
+	previousOptions := common.OptionMap
+	common.OptionMap = maps.Clone(previousOptions)
+	if common.OptionMap == nil {
+		common.OptionMap = make(map[string]string)
+	}
+	maps.Copy(common.OptionMap, previousPolicy)
+	common.OptionMapRWMutex.Unlock()
+	t.Cleanup(func() {
+		assert.NoError(t, model.UpdateRequestPolicyOptions(previousPolicy, i18n.LangEn))
+		common.OptionMapRWMutex.Lock()
+		common.OptionMap = previousOptions
+		common.OptionMapRWMutex.Unlock()
+	})
+
+	type policyResponse struct {
+		Success bool `json:"success"`
+		Data    struct {
+			Options  map[string]string                     `json:"options"`
+			Messages []model.UpstreamErrorMessageDescriptor `json:"upstream_error_messages"`
+		} `json:"data"`
+	}
+	invoke := func(method, language string, overrides map[model.UpstreamErrorCategory]string) policyResponse {
+		var body io.Reader
+		if method == http.MethodPatch {
+			messages, err := common.Marshal(overrides)
+			require.NoError(t, err)
+			encoded, err := common.Marshal(map[string]any{"options": map[string]string{model.UpstreamErrorMessagesOption: string(messages)}})
+			require.NoError(t, err)
+			body = strings.NewReader(string(encoded))
+		}
+		w := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(w)
+		c.Request = httptest.NewRequestWithContext(t.Context(), method, "/api/option/request_policy", body)
+		c.Request.Header.Set("Content-Type", "application/json")
+		c.Request.Header.Set("Accept-Language", language)
+		if method == http.MethodPatch {
+			UpdateRequestPolicy(c)
+		} else {
+			GetRequestPolicy(c)
+		}
+		require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+		var response policyResponse
+		require.NoError(t, common.Unmarshal(w.Body.Bytes(), &response))
+		require.True(t, response.Success, w.Body.String())
+		return response
+	}
+	const customMessage = "Try a different request."
+	for _, tc := range []struct {
+		name, language, readLanguage, action string
+		initialCustom, wantCustom            bool
+	}{
+		{name: "initial translated defaults", language: i18n.LangEn},
+		{name: "saving populated defaults does not pin English", language: i18n.LangEn, readLanguage: i18n.LangZhTW, action: "defaults"},
+		{name: "explicit override survives reload and language change", language: i18n.LangEn, readLanguage: i18n.LangZhCN, action: "custom", wantCustom: true},
+		{name: "existing override in another language", language: i18n.LangZhCN, initialCustom: true, wantCustom: true},
+		{name: "restore populated translated defaults", language: i18n.LangZhCN, readLanguage: i18n.LangZhTW, action: "defaults", initialCustom: true},
+		{name: "empty map restores defaults", language: i18n.LangZhCN, readLanguage: i18n.LangEn, action: "clear", initialCustom: true},
+		{name: "empty category restores defaults", language: i18n.LangEn, readLanguage: i18n.LangZhTW, action: "empty", initialCustom: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			initial := "{}"
+			if tc.initialCustom {
+				initial = `{"upstream_rejected":"Try a different request."}`
+			}
+			require.NoError(t, model.UpdateRequestPolicyOptions(map[string]string{model.UpstreamErrorMessagesOption: initial}, tc.language))
+			require.NoError(t, model.LoadOptionsFromDatabase())
+			response := invoke(http.MethodGet, tc.language, nil)
+			if tc.action != "" {
+				draft := make(map[model.UpstreamErrorCategory]string)
+				switch tc.action {
+				case "defaults":
+					for _, descriptor := range response.Data.Messages {
+						draft[descriptor.Category] = descriptor.DefaultMessage
+					}
+				case "custom":
+					draft[model.UpstreamErrorRejected] = customMessage
+				case "empty":
+					draft[model.UpstreamErrorRejected] = ""
+				}
+				saved := invoke(http.MethodPatch, tc.language, draft)
+				require.NoError(t, model.LoadOptionsFromDatabase())
+				response = invoke(http.MethodGet, tc.language, nil)
+				assert.Equal(t, saved.Data, response.Data, "PATCH and rehydrated GET expose the same policy")
+			}
+			language := tc.language
+			if tc.readLanguage != "" {
+				language = tc.readLanguage
+				response = invoke(http.MethodGet, language, nil)
+			}
+			var stored model.Option
+			require.NoError(t, model.DB.Where(&model.Option{Key: model.UpstreamErrorMessagesOption}).First(&stored).Error)
+			assert.Equal(t, stored.Value, response.Data.Options[model.UpstreamErrorMessagesOption])
+			assert.Contains(t, response.Data.Options, "RetryTimes", "the additive descriptors retain the existing options contract")
+			require.Len(t, response.Data.Messages, 7)
+			categories := make([]model.UpstreamErrorCategory, 0, len(response.Data.Messages))
+			var rejected model.UpstreamErrorMessageDescriptor
+			for _, descriptor := range response.Data.Messages {
+				categories = append(categories, descriptor.Category)
+				assert.NotEmpty(t, descriptor.DefaultMessage)
+				if descriptor.Category == model.UpstreamErrorRejected && tc.wantCustom {
+					assert.True(t, descriptor.Overridden)
+					assert.Equal(t, customMessage, descriptor.EffectiveMessage)
+				} else {
+					assert.False(t, descriptor.Overridden)
+					assert.Equal(t, descriptor.DefaultMessage, descriptor.EffectiveMessage)
+				}
+				if descriptor.Category == model.UpstreamErrorRejected {
+					rejected = descriptor
+				}
+			}
+			assert.Equal(t, []model.UpstreamErrorCategory{
+				model.UpstreamErrorGeneric, model.UpstreamErrorRejected, model.UpstreamErrorQuotaExhausted,
+				model.UpstreamErrorRateLimit, model.UpstreamErrorConcurrency, model.UpstreamErrorUnavailable, model.UpstreamErrorFirstByteTimeout,
+			}, categories)
+			assert.Equal(t, i18n.Translate(language, i18n.MsgRelayUpstreamRejected), rejected.DefaultMessage)
+			var overrides map[model.UpstreamErrorCategory]string
+			require.NoError(t, common.UnmarshalJsonStr(response.Data.Options[model.UpstreamErrorMessagesOption], &overrides))
+			if !tc.wantCustom {
+				assert.Empty(t, overrides, "defaults stay dynamic after save, reload and reset")
+			} else {
+				assert.Equal(t, map[model.UpstreamErrorCategory]string{model.UpstreamErrorRejected: customMessage}, overrides)
+			}
+
+			for _, format := range []types.RelayFormat{types.RelayFormatOpenAI, types.RelayFormatClaude, types.RelayFormatOpenAIResponses} {
+				w := httptest.NewRecorder()
+				c, _ := gin.CreateTestContext(w)
+				c.Request = httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/stream", nil)
+				c.Request.Header.Set("Accept-Language", language)
+				c.Set(common.RequestIdKey, "policy-response-request")
+				apiErr := service.RelayErrorHandler(c.Request.Context(), &http.Response{
+					StatusCode: http.StatusForbidden,
+					Body:       io.NopCloser(strings.NewReader(`{"error":{"message":"private provider sk-policy-secret","type":"api_error","code":"provider_refusal"}}`)),
+				}, false)
+				require.NotNil(t, apiErr)
+				service.ResetStatusCode(apiErr, `{"403":503}`)
+				originalCause, originalEnvelope := apiErr.Err, apiErr.RelayError
+				projected := service.PrepareSafeClientError(c, apiErr)
+				require.NotNil(t, projected)
+				assert.Equal(t, http.StatusForbidden, projected.StatusCode)
+				assert.Equal(t, rejected.EffectiveMessage+" (request id: policy-response-request)", projected.ToOpenAIError().Message)
+				if format == types.RelayFormatOpenAIResponses {
+					event, err := service.SanitizeUpstreamErrorEvent(c, []byte(`{"type":"error","status":403,"error":{"type":"api_error","code":"provider_refusal","message":"private provider sk-policy-secret"}}`), http.StatusServiceUnavailable)
+					require.NoError(t, err)
+					var wire struct {
+						Status int               `json:"status"`
+						Error  types.OpenAIError `json:"error"`
+					}
+					require.NoError(t, common.Unmarshal(event, &wire))
+					assert.Equal(t, http.StatusForbidden, wire.Status)
+					assert.Equal(t, projected.ToOpenAIError(), wire.Error, "WebSocket events use the saved policy and original status too")
+				}
+				helper.SetEventStreamHeaders(c)
+				require.NoError(t, helper.PingData(c))
+				committedHeaders := w.Result().Header.Clone()
+				writeRelayStreamError(c, format, apiErr)
+				assert.Equal(t, http.StatusOK, w.Code, "an error after keepalive cannot change committed HTTP status")
+				assert.Equal(t, committedHeaders, w.Result().Header)
+				assert.Equal(t, committedHeaders, w.Header())
+				assert.Equal(t, "text/event-stream", w.Result().Header.Get("Content-Type"))
+				assert.Contains(t, w.Body.String(), rejected.EffectiveMessage)
+				assert.NotContains(t, w.Body.String(), "private provider")
+				assert.NotContains(t, w.Body.String(), "sk-policy-secret")
+				assert.Same(t, originalCause, apiErr.Err)
+				assert.Equal(t, originalEnvelope, apiErr.RelayError)
+				assert.Equal(t, http.StatusServiceUnavailable, apiErr.StatusCode)
+				stream, ok := common.GetContextKeyType[*relaycommon.StreamStatus](c, constant.ContextKeyResponseStreamStatus)
+				require.True(t, ok)
+				require.NotNil(t, stream)
+				assert.Equal(t, http.StatusServiceUnavailable, stream.OutcomeSnapshot().ErrorStatus, "outbound text/status does not change internal stream accounting")
+			}
+		})
+	}
+}
+
+func TestChannelDiagnosticResponseDetails(t *testing.T) {
+	userID := setupChannelDiagnosticRequests(t)
+	const selectedKey = "diagnostic-selected-credential"
+	const otherKey = "diagnostic-other-credential"
+	const authorization = "diagnostic-bearer-secret"
+	const cookie = "diagnostic-cookie-secret"
+	const apiKey = "diagnostic-api-key-secret"
+	const staticSecret = `diag"credential`
+	const unknownAccessToken = "fresh-quoted-access-token"
+	const unknownRefreshToken = "fresh-quoted-refresh-token"
+	const unknownAuthorization = "fresh-quoted-authorization"
+	const unknownCookie = "fresh-quoted-cookie"
+	const unknownAPIKey = "fresh-quoted-api-key"
+	const unknownArrayTail = "fresh-array-credential-tail"
+	const unknownObjectTail = "fresh-object-credential-tail"
+	const unknownCookieTail = "fresh-cookie-credential-tail"
+	const visible = "diagnostic-visible-marker"
+	escapedStaticSecretBytes, err := common.Marshal(staticSecret)
+	require.NoError(t, err)
+	escapedStaticSecret := string(escapedStaticSecretBytes[1 : len(escapedStaticSecretBytes)-1])
+	for _, tc := range []struct {
+		name          string
+		upstream      int
+		mapped        int
+		stream        bool
+		large         bool
+		empty         bool
+		incomplete    bool
+		local         bool
+		disconnect    bool
+		wantSuccess   bool
+		wantTruncated bool
+	}{
+		{name: "successful response", upstream: http.StatusOK, wantSuccess: true},
+		{name: "400 mapped to 503", upstream: http.StatusBadRequest, mapped: http.StatusServiceUnavailable},
+		{name: "401 mapped to 429", upstream: http.StatusUnauthorized, mapped: http.StatusTooManyRequests},
+		{name: "402 mapped to 500", upstream: http.StatusPaymentRequired, mapped: http.StatusInternalServerError},
+		{name: "403 mapped to 400", upstream: http.StatusForbidden, mapped: http.StatusBadRequest},
+		{name: "429 mapped to 403", upstream: http.StatusTooManyRequests, mapped: http.StatusForbidden},
+		{name: "500 mapped to 401", upstream: http.StatusInternalServerError, mapped: http.StatusUnauthorized},
+		{name: "503 with no body", upstream: http.StatusServiceUnavailable, empty: true},
+		{name: "incomplete nested JSON refusal", upstream: http.StatusForbidden, incomplete: true},
+		{name: "successful oversized response", upstream: http.StatusOK, large: true, wantSuccess: true, wantTruncated: true},
+		{name: "oversized upstream refusal", upstream: http.StatusForbidden, large: true, wantTruncated: true},
+		{name: "SSE failure after real HTTP 200", upstream: http.StatusOK, stream: true},
+		{name: "no response on local endpoint refusal", upstream: http.StatusOK, local: true},
+		{name: "connection closes before response headers", disconnect: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			text := visible
+			if tc.large {
+				text += strings.Repeat("界", 6000) + "diagnostic-tail-marker"
+			}
+			unknownCredentials := map[string]any{
+				"access_token": unknownAccessToken,
+				"api_key":      []any{unknownAPIKey, unknownArrayTail},
+				"credential":   map[string]any{"first": unknownAccessToken, "last": unknownObjectTail},
+				"nested": []any{map[string]any{
+					"refresh_token": unknownRefreshToken, "Authorization": "Bearer " + unknownAuthorization,
+					"Cookie": "session=" + unknownCookie + "; other=" + unknownCookieTail, "api_key": unknownAPIKey, "client_secret": staticSecret,
+				}},
+			}
+			quotedCredentials, err := common.Marshal(unknownCredentials)
+			require.NoError(t, err)
+			quotedStaticSecretJSON, err := common.Marshal(map[string]any{"provider_note": staticSecret})
+			require.NoError(t, err)
+			secrets := map[string]any{
+				"Authorization": "Bearer " + authorization, "Cookie": "session=" + cookie, "api_key": apiKey,
+				"selected_key": selectedKey, "other_key": otherKey, "static_header": staticSecret,
+				"nested": unknownCredentials, "quoted_json": string(quotedCredentials), "quoted_static_secret": string(quotedStaticSecretJSON),
+			}
+			payload := map[string]any{
+				"id":         "diagnostic-upstream",
+				"object":     "chat.completion",
+				"model":      "gpt-4.1",
+				"choices":    []any{map[string]any{"index": 0, "message": map[string]any{"role": "assistant", "content": text}, "finish_reason": "stop"}},
+				"usage":      map[string]any{"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15},
+				"diagnostic": secrets,
+			}
+			refusal := text + "; Authorization: Bearer " + authorization + "\r\nCookie: session=" + cookie + "; other=" + unknownCookieTail + "\r\napi_key: " + apiKey + "; selected=" + selectedKey + "; other=" + otherKey + "; static=" + staticSecret + "; provider JSON: " + string(quotedCredentials)
+			if !tc.wantSuccess {
+				payload = map[string]any{
+					"error": map[string]any{"message": refusal, "code": "provider_refusal", "type": "api_error"}, "diagnostic": secrets,
+				}
+			}
+			if tc.stream {
+				payload = map[string]any{
+					"type": "response.failed", "diagnostic": secrets,
+					"response": map[string]any{"id": "diagnostic-upstream", "status": "failed", "error": map[string]any{"code": "provider_refusal", "message": refusal}},
+				}
+			}
+			body, err := common.Marshal(payload)
+			require.NoError(t, err)
+			for _, secret := range []string{unknownAccessToken, unknownRefreshToken, unknownAuthorization, unknownCookie, unknownAPIKey, unknownArrayTail, unknownObjectTail, unknownCookieTail} {
+				require.Contains(t, string(body), secret, "novel credentials must actually enter the upstream fixture")
+			}
+			if tc.incomplete {
+				body = body[:len(body)-1]
+			}
+			if tc.stream {
+				body = []byte("event: response.failed\ndata: " + string(body) + "\n\n")
+			}
+			if tc.empty {
+				body = nil
+			}
+			var calls atomic.Int32
+			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				_, _ = io.ReadAll(r.Body)
+				calls.Add(1)
+				if tc.disconnect {
+					connection, _, err := w.(http.Hijacker).Hijack()
+					if assert.NoError(t, err) {
+						assert.NoError(t, connection.Close())
+					}
+					return
+				}
+				contentType := "application/json"
+				if tc.stream {
+					contentType = "text/event-stream"
+				}
+				w.Header().Set("Content-Type", contentType)
+				w.Header().Set("Content-Length", fmt.Sprint(len(body)))
+				w.Header().Set("Set-Cookie", "session="+cookie)
+				w.WriteHeader(tc.upstream)
+				_, _ = w.Write(body)
+			}))
+			t.Cleanup(upstream.Close)
+			setting := `{"supported_endpoints":["chat"]}`
+			endpoint := "openai"
+			if tc.stream {
+				setting = `{"supported_endpoints":["responses"]}`
+				endpoint = "openai-response"
+			}
+			if tc.local {
+				setting = `{"supported_endpoints":["responses"]}`
+				endpoint = "gemini"
+			}
+			mapping := "{}"
+			if tc.mapped != 0 {
+				mapping = fmt.Sprintf(`{"%d":%d}`, tc.upstream, tc.mapped)
+			}
+			selected := &model.Channel{
+				Type: constant.ChannelTypeOpenAI, Name: "diagnostic-response-details", Key: selectedKey + "\n" + otherKey,
+				Models: "gpt-4.1", Group: "default", Status: common.ChannelStatusEnabled, BaseURL: &upstream.URL,
+				Setting: &setting, StatusCodeMapping: &mapping, HeaderOverride: lo.ToPtr(`{"X-Diagnostic-Secret":"diag\"credential"}`),
+				ChannelInfo: model.ChannelInfo{IsMultiKey: true, MultiKeySize: 2, MultiKeyMode: constant.MultiKeyModePolling},
+			}
+			require.NoError(t, selected.Insert())
+			t.Cleanup(func() { require.NoError(t, selected.Delete()) })
+			w := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(w)
+			c.Request = httptest.NewRequestWithContext(t.Context(), http.MethodGet, fmt.Sprintf("/api/channel/test/%d?model=gpt-4.1&key_index=0&endpoint_type=%s&stream=%t", selected.Id, endpoint, tc.stream), nil)
+			c.Params = gin.Params{{Key: "id", Value: fmt.Sprint(selected.Id)}}
+			c.Set("id", userID)
+			TestChannel(c)
+			require.Equal(t, http.StatusOK, w.Code, "the management envelope is not the upstream HTTP status")
+			var fields map[string]common.RawMessage
+			require.NoError(t, common.Unmarshal(w.Body.Bytes(), &fields))
+			for _, field := range []string{"success", "message", "time", "upstream_status", "response_body", "response_body_truncated"} {
+				require.Contains(t, fields, field, "diagnostic fields belong at the existing response top level")
+			}
+			var response struct {
+				Success       bool            `json:"success"`
+				Message       string          `json:"message"`
+				Time          float64         `json:"time"`
+				ErrorCode     types.ErrorCode `json:"error_code"`
+				Upstream      *int            `json:"upstream_status"`
+				Body          string          `json:"response_body"`
+				BodyTruncated bool            `json:"response_body_truncated"`
+			}
+			require.NoError(t, common.Unmarshal(w.Body.Bytes(), &response))
+			assert.Equal(t, tc.wantSuccess, response.Success, w.Body.String())
+			assert.GreaterOrEqual(t, response.Time, 0.0)
+			assert.Equal(t, tc.wantTruncated, response.BodyTruncated)
+			assert.Equal(t, fmt.Sprint(tc.wantTruncated), string(fields["response_body_truncated"]))
+			assert.NotEqual(t, "null", string(fields["response_body"]), "absent bytes are an empty string, not JSON null")
+			assert.LessOrEqual(t, len(response.Body), 16<<10, "the sanitized detail has a byte bound, not a rune bound")
+			assert.True(t, utf8.ValidString(response.Body))
+			assert.LessOrEqual(t, len(response.Message), 16<<10, "the legacy message has the same byte bound")
+			assert.True(t, utf8.ValidString(response.Message))
+			for _, secret := range []string{selectedKey, otherKey, authorization, cookie, apiKey, staticSecret, unknownAccessToken, unknownRefreshToken, unknownAuthorization, unknownCookie, unknownAPIKey, unknownArrayTail, unknownObjectTail, unknownCookieTail} {
+				assert.NotContains(t, response.Body, secret, "decoded details cannot hide credentials behind JSON escaping")
+				assert.NotContains(t, response.Message, secret, "legacy diagnostics use the same redaction contract")
+				assert.NotContains(t, w.Body.String(), secret, "neither the detail nor legacy message may return a usable credential")
+			}
+			for _, diagnostic := range []string{response.Body, response.Message, w.Body.String()} {
+				assert.NotContains(t, diagnostic, escapedStaticSecret, "configured secrets are removed even in JSON-escaped nested JSON strings")
+			}
+			assert.Empty(t, w.Result().Header.Get("Set-Cookie"), "upstream cookies never become console cookies")
+			if tc.wantSuccess {
+				assert.Empty(t, response.Message)
+				assert.Empty(t, response.ErrorCode)
+			} else {
+				assert.NotEmpty(t, response.Message)
+				assert.NotEmpty(t, response.ErrorCode)
+				if !tc.empty && !tc.incomplete && !tc.stream && !tc.local && !tc.disconnect {
+					assert.Contains(t, response.Message, visible, "redacting the legacy message preserves safe provider detail")
+					if !tc.large {
+						assert.Contains(t, response.Message, "***", "legacy messages show redaction rather than leaking or dropping the diagnostic")
+					}
+				}
+			}
+			if tc.local || tc.disconnect {
+				assert.Nil(t, response.Upstream)
+				assert.JSONEq(t, "null", string(fields["upstream_status"]))
+				assert.Empty(t, response.Body, "without response bytes there are no recorder-generated details")
+			} else {
+				require.NotNil(t, response.Upstream)
+				assert.Equal(t, tc.upstream, *response.Upstream, "capture occurs before mapping and protocol conversion")
+				if tc.empty {
+					assert.Empty(t, response.Body)
+				} else {
+					assert.Contains(t, response.Body, visible, "safe upstream detail remains useful on both success and failure")
+					assert.Contains(t, response.Body, "***", "the detail shows redaction instead of discarding the whole response")
+				}
+			}
+			if tc.large {
+				assert.NotContains(t, response.Body, "diagnostic-tail-marker", "the bounded detail cannot include the discarded suffix")
+			}
+			if tc.local {
+				assert.Zero(t, calls.Load(), "local endpoint admission makes no upstream call")
+			} else {
+				assert.EqualValues(t, 1, calls.Load(), "diagnostics do not add retries for ordinary refusals")
+			}
+		})
+	}
+}
+
+func TestChannelDiagnosticResponseBodyRedactsUnknownJSONCredentials(t *testing.T) {
+	const nested = `{"marker":"safe-body-marker","access_token":"novel-access-437","nested":[{"refresh_token":"novel-refresh-582","Authorization":"Basic novel-auth-693","Cookie":"session=novel-cookie-724; other=novel-cookie-tail-835","api_key":"novel-api-946","client_secret":"novel-client-1057"}]}`
+	const redacted = `{"marker":"safe-body-marker","access_token":"***","nested":[{"refresh_token":"***","Authorization":"***","Cookie":"***","api_key":"***","client_secret":"***"}]}`
+	quoted, err := common.Marshal(map[string]any{"marker": "safe-body-marker", "details": nested})
+	require.NoError(t, err)
+	for _, tc := range []struct {
+		name       string
+		body       string
+		truncated  bool
+		quotedJSON bool
+		wantJSON   string
+	}{
+		{name: "nested objects and arrays", body: nested, wantJSON: redacted},
+		{name: "quoted nested JSON", body: string(quoted), quotedJSON: true},
+		{
+			name:      "truncated JSON with an unterminated credential",
+			body:      `{"marker":"safe-body-marker","access_token":"novel-access-437","nested":[{"refresh_token":"novel-refresh-582","Authorization":"Basic novel-auth-693","Cookie":"session=novel-cookie-724; other=novel-cookie-tail-835","client_secret":"novel-client-1057","api_key":"novel-api-946`,
+			truncated: true,
+		},
+		{
+			name:      "truncated quoted JSON with an unterminated credential",
+			body:      `{"marker":"safe-body-marker","details":"{\"access_token\":\"novel-access-437\",\"nested\":[{\"refresh_token\":\"novel-refresh-582\",\"Authorization\":\"Basic novel-auth-693\",\"Cookie\":\"session=novel-cookie-724; other=novel-cookie-tail-835\",\"client_secret\":\"novel-client-1057\",\"api_key\":\"novel-api-946`,
+			truncated: true,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body := []byte(tc.body)
+			var parsed any
+			err := common.Unmarshal(body, &parsed)
+			if tc.truncated {
+				require.Error(t, err, "the truncated fixture must exercise redaction without a complete JSON document")
+			} else {
+				require.NoError(t, err)
+			}
+			// No channel, selected key or response headers can pre-register these values.
+			got, truncated := sanitizeChannelTestResponseBody(body, tc.truncated, nil, nil, nil)
+			assert.Equal(t, tc.body, string(body), "diagnostic redaction does not mutate the upstream bytes")
+			assert.Equal(t, tc.truncated, truncated, "redaction never clears an upstream truncation flag")
+			assert.True(t, utf8.ValidString(got))
+			assert.LessOrEqual(t, len(got), 16<<10)
+			assert.Contains(t, got, "safe-body-marker")
+			assert.Contains(t, got, "***")
+			for _, secret := range []string{"novel-access-437", "novel-refresh-582", "novel-auth-693", "novel-cookie-724", "novel-cookie-tail-835", "novel-api-946", "novel-client-1057"} {
+				require.Contains(t, tc.body, secret, "each regression fixture must contain every novel credential")
+				assert.NotContains(t, got, secret, "quoted delimiters and incomplete JSON cannot expose credential values")
+			}
+			if tc.wantJSON != "" {
+				assert.JSONEq(t, tc.wantJSON, got, "safe JSON structure remains useful")
+			}
+			if tc.quotedJSON {
+				var result struct {
+					Marker  string `json:"marker"`
+					Details string `json:"details"`
+				}
+				require.NoError(t, common.Unmarshal([]byte(got), &result))
+				assert.Equal(t, "safe-body-marker", result.Marker)
+				assert.JSONEq(t, redacted, result.Details, "quoted JSON is compared structurally, independently of object key order")
+			}
+		})
+	}
+
+	const safeFields = `"model":"gpt-4.1","prompt_tokens":11,"completion_tokens":3,"total_tokens":14,"max_tokens":16,"usage":{"input_tokens":11,"output_tokens":3}`
+	const safeLine = "model=gpt-4.1; max_tokens=16; prompt_tokens=11; completion_tokens=3; token_count=14"
+	const prefix = `{"marker":"safe-body-marker",`
+	const array = `["novel-boundary-head",{"opaque":"quoted \"] } novel-boundary-tail","nested":[1,2]}]`
+	const object = `{"first":"novel-boundary-head","opaque":["novel-boundary-tail","[ }"],"nested":{"value":"\\","more":2}}`
+	for _, tc := range []struct {
+		name, body, want   string
+		truncated, escaped bool
+	}{
+		{
+			name: "malformed JSON credential array retains safe siblings",
+			body: prefix + `"api_key":` + array + `,` + safeFields + `,}`,
+			want: prefix + `"api_key":***,` + safeFields + `,}`,
+		},
+		{
+			name:      "truncated outer JSON credential object retains safe siblings",
+			body:      prefix + `"client_secret":` + object + `,` + safeFields,
+			want:      prefix + `"client_secret":***,` + safeFields,
+			truncated: true,
+		},
+		{
+			name:      "capture ends inside credential array",
+			body:      prefix + safeFields + `,"api_key":["novel-boundary-head",{"opaque":"novel-boundary-tail`,
+			want:      prefix + safeFields + `,"api_key":***`,
+			truncated: true,
+		},
+		{
+			name:      "capture ends inside credential object",
+			body:      prefix + safeFields + `,"client_secret":{"first":"novel-boundary-head","opaque":["novel-boundary-tail`,
+			want:      prefix + safeFields + `,"client_secret":***`,
+			truncated: true,
+		},
+		{
+			name: "mismatched credential container has no safe suffix boundary",
+			body: prefix + safeFields + `,"credential":{"first":"novel-boundary-head","opaque":["novel-boundary-tail"},"after":"unknown-boundary"}`,
+			want: prefix + safeFields + `,"credential":***`,
+		},
+		{
+			name:      "quoted malformed JSON credential array",
+			body:      prefix + `"api_key":` + array + `,` + safeFields + `,}`,
+			want:      prefix + `"api_key":***,` + safeFields + `,}`,
+			truncated: true,
+			escaped:   true,
+		},
+		{
+			name:      "quoted truncated JSON credential object",
+			body:      prefix + `"client_secret":` + object + `,` + safeFields,
+			want:      prefix + `"client_secret":***,` + safeFields,
+			truncated: true,
+			escaped:   true,
+		},
+		{
+			name: "Cookie line redacts all semicolon-separated pairs",
+			body: "safe-body-marker\r\nCookie: session=novel-boundary-head; other=novel-boundary-tail\r\n" + safeFields + "\n" + safeLine,
+			want: "safe-body-marker\r\nCookie: ***\r\n" + safeFields + "\n" + safeLine,
+		},
+		{
+			name: "Cookie line inside malformed JSON retains the next line and fields",
+			body: prefix + `"note":"Cookie: session=novel-boundary-head; other=novel-boundary-tail\nX-Next: safe-next-line",` + safeFields + `,}`,
+			want: prefix + `"note":"Cookie: ***\nX-Next: safe-next-line",` + safeFields + `,}`,
+		},
+		{
+			name: "literal cookie backslashes are not encoded line breaks",
+			body: prefix + `"note":"Cookie: session=novel-boundary-head\\n; other=novel-boundary-tail",` + safeFields + `,}`,
+			want: prefix + `"note":"Cookie: ***",` + safeFields + `,}`,
+		},
+		{
+			name: "quoted Cookie pair does not end the header",
+			body: "safe-body-marker\ncOoKiE: \"novel-boundary-head\"; other=novel-boundary-tail\n" + safeFields,
+			want: "safe-body-marker\ncOoKiE: ***\n" + safeFields,
+		},
+		{
+			name: "empty Cookie line does not consume the next diagnostic line",
+			body: "safe-body-marker\nCookie: \t\nX-Next: safe-next-line\n" + safeFields + "\nCookie: session=novel-boundary-head; other=novel-boundary-tail",
+			want: "safe-body-marker\nCookie: \t***\nX-Next: safe-next-line\n" + safeFields + "\nCookie: ***",
+		},
+		{
+			name: "Set-Cookie line redacts combined values and expiry commas",
+			body: "safe-body-marker\nSet-Cookie: session=novel-boundary-head; Expires=Wed, 21 Oct 2030 07:28:00 GMT; HttpOnly, other=novel-boundary-tail\n" + safeFields,
+			want: "safe-body-marker\nSet-Cookie: ***\n" + safeFields,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body, want := []byte(tc.body), tc.want
+			if tc.escaped {
+				encodedBody, err := common.Marshal(tc.body)
+				require.NoError(t, err)
+				encodedWant, err := common.Marshal(tc.want)
+				require.NoError(t, err)
+				body = append([]byte(`{"details":`), encodedBody...)
+				want = `{"details":` + string(encodedWant)
+			}
+			original := string(body)
+			var parsed any
+			require.Error(t, common.Unmarshal(body, &parsed), "the incomplete or malformed fixture must exercise fallback redaction")
+			got, truncated := sanitizeChannelTestResponseBody(body, tc.truncated, nil, nil, nil)
+			assert.Equal(t, original, string(body), "redaction must not mutate captured bytes")
+			assert.Equal(t, want, got, "preserve safe prefixes, siblings and following lines around the complete credential value")
+			assert.Equal(t, tc.truncated, truncated)
+			assert.True(t, utf8.ValidString(got))
+			assert.LessOrEqual(t, len(got), 16<<10)
+			for _, secret := range []string{"novel-boundary-head", "novel-boundary-tail"} {
+				require.Contains(t, original, secret)
+				assert.NotContains(t, got, secret, "credential container and Cookie tails must be redacted")
+			}
+		})
+	}
+
+	const basicPayload = "dXNlcjpwYXNzd29yZA=="
+	const boundary = "Authorization: Basic " + basicPayload + " extra-credential-fragment\r\nX-Next: safe-header-boundary-marker"
+	got, _ := sanitizeChannelTestResponseBody([]byte(boundary), false, nil, nil, nil)
+	assert.NotContains(t, got, "Basic", "diagnostic headers must not retain the Authorization scheme")
+	assert.NotContains(t, got, basicPayload, "the complete Basic credential ends at the header boundary")
+	assert.NotContains(t, got, "extra-credential-fragment", "spaces cannot expose a Basic payload suffix")
+	assert.Contains(t, got, "safe-header-boundary-marker", "redaction stops at the next header")
+}
+
+func TestChannelDiagnosticResponseBodyUTF8ByteBound(t *testing.T) {
+	const marker = "safe-byte-bound-marker:"
+	const limit = 16 << 10
+	multibyte := []byte(marker + strings.Repeat("界", 6000) + "discarded-body-tail")
+	for _, tc := range []struct {
+		name      string
+		body      []byte
+		captured  bool
+		truncated bool
+		want      string
+	}{
+		{name: "exact limit is not truncated", body: []byte(marker + strings.Repeat("a", limit-len(marker))), want: marker + strings.Repeat("a", limit-len(marker))},
+		{name: "one byte beyond limit", body: []byte(marker + strings.Repeat("a", limit-len(marker)) + "z"), truncated: true, want: marker + strings.Repeat("a", limit-len(marker))},
+		{name: "oversized multibyte body", body: multibyte, truncated: true, want: marker + strings.Repeat("界", (limit-len(marker))/len("界"))},
+		{name: "capture ends inside a UTF8 rune", body: multibyte[:limit], captured: true, truncated: true, want: marker + strings.Repeat("界", (limit-len(marker))/len("界"))},
+		{name: "capture ends inside credential array", body: []byte(marker + `"api_key":["novel-capture-head","` + strings.Repeat("a", limit))[:limit], captured: true, truncated: true, want: marker + `"api_key":***`},
+		{name: "UTF8 repair expands past the byte bound", body: []byte(marker + strings.Repeat("\xffa", 6000) + "discarded-body-tail"), truncated: true, want: marker + strings.Repeat("�a", (limit-len(marker))/len("�a"))},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, truncated := sanitizeChannelTestResponseBody(tc.body, tc.captured, nil, nil, nil)
+			assert.Equal(t, tc.truncated, truncated)
+			assert.Equal(t, tc.want, got)
+			assert.True(t, utf8.ValidString(got), "the 16 KiB byte cut cannot split a rune")
+			assert.LessOrEqual(t, len(got), limit)
+			assert.NotContains(t, got, "discarded-body-tail")
+		})
+	}
+}
+
+func TestChannelDiagnosticWebSocketHandshakeStatusCarrier(t *testing.T) {
+	require.NoError(t, i18n.Init())
+	for _, tc := range []struct {
+		name      string
+		upstream  int
+		internal  int
+		mapped    int
+		local     bool
+		cancelled bool
+	}{
+		{name: "real forbidden handshake", upstream: http.StatusForbidden, internal: http.StatusForbidden, mapped: http.StatusServiceUnavailable},
+		{name: "real rate limited handshake", upstream: http.StatusTooManyRequests, internal: http.StatusTooManyRequests, mapped: http.StatusBadRequest},
+		{name: "local protocol refusal without a response", internal: http.StatusBadRequest, mapped: http.StatusServiceUnavailable, local: true},
+		{name: "cancelled dial without a response", internal: http.StatusInternalServerError, mapped: http.StatusForbidden, cancelled: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			requests := make(chan channelDiagnosticWire, 1)
+			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				requests <- captureChannelDiagnostic(r)
+				if tc.upstream == 0 {
+					w.WriteHeader(http.StatusTeapot)
+					return
+				}
+				w.WriteHeader(tc.upstream)
+				_, _ = io.WriteString(w, `{"error":{"message":"handshake refused"}}`)
+			}))
+			t.Cleanup(upstream.Close)
+			requestContext, cancel := context.WithCancel(t.Context())
+			t.Cleanup(cancel)
+			if tc.cancelled {
+				cancel()
+			}
+			c, _ := gin.CreateTestContext(httptest.NewRecorder())
+			c.Request = httptest.NewRequestWithContext(requestContext, http.MethodGet, "/v1/responses", nil)
+			c.Request.Header.Set("Accept-Language", i18n.LangEn)
+			info := &relaycommon.RelayInfo{
+				RelayFormat: types.RelayFormatOpenAIResponses, RelayMode: relayconstant.RelayModeResponses,
+				RequestURLPath: "/v1/responses", IsChannelTest: true,
+				ChannelMeta: &relaycommon.ChannelMeta{
+					ChannelType: constant.ChannelTypeOpenAI, ApiType: constant.APITypeOpenAI,
+					ChannelBaseUrl: upstream.URL, ApiKey: "handshake-channel-key",
+					ChannelKeyProtocol: dto.ChannelEndpointResponses,
+				},
+			}
+			if tc.local {
+				info.ChannelKeyProtocol = dto.ChannelEndpointChat
+			}
+			conn, err := channel.DoWssRequest(&openai.Adaptor{}, c, info, nil)
+			if conn != nil {
+				t.Cleanup(func() { assert.NoError(t, conn.Close()) })
+			}
+			require.Error(t, err)
+			assert.Nil(t, conn)
+			var apiErr *types.NewAPIError
+			require.ErrorAs(t, err, &apiErr)
+			assert.Equal(t, tc.internal, apiErr.StatusCode)
+			if tc.upstream != 0 {
+				wire := takeChannelDiagnostic(t, requests)
+				assert.Equal(t, "/v1/responses", wire.path)
+				assert.Equal(t, "websocket", strings.ToLower(wire.headers.Get("Upgrade")), "the status originates from a real WebSocket handshake")
+			} else {
+				assert.Empty(t, requests, "a local failure does not dispatch a handshake")
+			}
+			wrapped := types.NewError(fmt.Errorf("relay dispatch: %w", err), types.ErrorCodeDoRequestFailed)
+			assert.Same(t, apiErr, wrapped, "relay wrapping preserves the original carrier")
+			service.ResetStatusCode(wrapped, fmt.Sprintf(`{"%d":%d}`, tc.internal, tc.mapped))
+			assert.Equal(t, tc.mapped, wrapped.StatusCode, "internal policy retains its mapped status")
+			projected := service.PrepareSafeClientError(c, wrapped)
+			require.NotNil(t, projected)
+			wantStatus := tc.mapped
+			if tc.upstream != 0 {
+				wantStatus = tc.upstream
+			}
+			assert.Equal(t, wantStatus, projected.StatusCode, "only a received handshake response restores its true outbound status")
+			for _, current := range []*types.NewAPIError{wrapped, projected} {
+				status, received := current.GetUpstreamStatusCode()
+				assert.Equal(t, tc.upstream != 0, received)
+				assert.Equal(t, tc.upstream, status)
+				payload := map[string]any{"type": "error"}
+				service.AddOutboundUpstreamStatus(payload, current)
+				if tc.upstream == 0 {
+					assert.Nil(t, current.UpstreamStatusCode, "local policy status is not evidence of an upstream response")
+					assert.Equal(t, map[string]any{"type": "error"}, payload)
+				} else {
+					require.NotNil(t, current.UpstreamStatusCode)
+					assert.Equal(t, tc.upstream, *current.UpstreamStatusCode)
+					assert.Equal(t, map[string]any{"type": "error", "upstream_status": tc.upstream}, payload)
+				}
+			}
+			assert.Equal(t, tc.mapped, wrapped.StatusCode, "outbound projection does not mutate the policy error")
 		})
 	}
 }

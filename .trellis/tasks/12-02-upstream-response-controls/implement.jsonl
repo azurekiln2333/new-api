@@ -1,0 +1,4 @@
+{"file":".trellis/spec/backend/error-handling.md","reason":"Outbound projection and internal policy separation"}
+{"file":".trellis/spec/backend/database-guidelines.md","reason":"Atomic option persistence"}
+{"file":"web/AGENTS.md","reason":"Shared UI and translation requirements"}
+{"file":".trellis/spec/guides/cross-layer-thinking-guide.md","reason":"Policy and diagnostic DTO contracts"}

@@ -34,6 +34,7 @@ const (
 	channelCapacityAdmissionCleanupTimeout = 250 * time.Millisecond
 	channelCapacityRenewalSafetyMargin     = time.Second
 	channelCapacityRedisErrorLogInterval   = time.Minute
+	channelCapacityReleaseRetryInterval    = time.Second
 )
 
 type channelCapacityPhase string
@@ -45,6 +46,7 @@ const (
 	channelCapacityQueueRegisterPhase channelCapacityPhase = "queue_register"
 	channelCapacityQueueAcquirePhase  channelCapacityPhase = "queue_acquire"
 	channelCapacityBusyReportPhase    channelCapacityPhase = "busy_report"
+	channelCapacityReleasePhase       channelCapacityPhase = "release"
 )
 
 type channelCapacityRedisFailure struct {
@@ -325,6 +327,10 @@ type ChannelCapacityLease struct {
 	waitCoordinator     *channelWaitCoordinator
 	waitProbeOwner      string
 	waitProbeAvailable  atomic.Bool
+	releaseRetryStarted atomic.Bool
+	// Release publishes this handle before returning when cleanup is scheduled.
+	// It closes after notification and lost-owner bookkeeping have finished.
+	releaseCleanupDone chan struct{}
 }
 
 type channelCapacityContextKey struct{}
@@ -434,9 +440,10 @@ func (l *ChannelCapacityLease) Release() {
 			<-l.done
 			ctx, cancel := context.WithTimeout(context.Background(), channelCapacityRedisTimeout)
 			defer cancel()
-			// Failure leaves only this owner's expiring lease, never a local
-			// fallback counter or a deletion of a successor's reservation.
-			_ = l.client.ZRem(ctx, l.key, l.owner).Err()
+			err := l.client.ZRem(ctx, l.key, l.owner).Err()
+			if err != nil {
+				l.scheduleReleaseCleanup(false, false, channelCapacityRedisErrorClass(err))
+			}
 			_ = l.client.Publish(ctx, channelWaitNotifications, "release").Err()
 			return
 		}
@@ -515,6 +522,7 @@ func acquireUnlimitedChannelCapacity(ctx context.Context, channelID int) *Channe
 		handles:   1,
 		markerKey: channelCapacityMarkerKey(channelID),
 	}
+	lease.leaseExpiry.Store(time.Now().Add(channelCapacityLeaseTTL).UnixNano())
 	lease.ctx = context.WithValue(lease.ctx, channelCapacityUnlimitedKey{}, lease)
 	// The local owner lifecycle exists in both modes: it is the instance's
 	// sample in memory mode and the last-resort signal when the shared count is
@@ -544,6 +552,7 @@ func acquireUnlimitedChannelCapacity(ctx context.Context, channelID int) *Channe
 	if err == nil && counted == 1 {
 		lease.client, lease.key, lease.owner = common.RDB, key, owner
 		lease.done = make(chan struct{})
+		lease.leaseExpiry.Store(time.Now().Add(channelCapacityLeaseTTL).UnixNano())
 		lease.telemetryRegistered = true
 		go lease.maintainUnlimited()
 		return lease
@@ -593,15 +602,27 @@ func (l *ChannelCapacityLease) releaseUnlimited() {
 	lost := l.telemetryLost
 	l.telemetryRegistered, l.telemetryMarker, l.telemetryLost = false, false, false
 	releaseCtx, releaseCancel := context.WithTimeout(context.Background(), channelCapacityTelemetryTimeout)
+	var ownerCmd, markerCmd *redis.IntCmd
+	var releaseErr error
 	if l.client != nil {
 		pipe := l.client.Pipeline()
-		pipe.ZRem(releaseCtx, l.key, l.owner)
-		pipe.ZRem(releaseCtx, l.markerKey, l.owner)
-		_, _ = pipe.Exec(releaseCtx)
+		ownerCmd = pipe.ZRem(releaseCtx, l.key, l.owner)
+		markerCmd = pipe.ZRem(releaseCtx, l.markerKey, l.owner)
+		_, releaseErr = pipe.Exec(releaseCtx)
 	}
 	releaseCancel()
+	if ownerCmd != nil && ownerCmd.Err() != nil {
+		releaseErr = ownerCmd.Err()
+	}
+	if markerCmd != nil && markerCmd.Err() != nil {
+		releaseErr = markerCmd.Err()
+	}
 	l.telemetryMu.Unlock()
-	if lost {
+	if releaseErr != nil {
+		if !l.scheduleReleaseCleanup(true, lost, channelCapacityRedisErrorClass(releaseErr)) && lost {
+			removeLostChannelCapacityOwner(l.channelID)
+		}
+	} else if lost {
 		removeLostChannelCapacityOwner(l.channelID)
 	}
 	localChannelCapacity.Lock()
@@ -611,6 +632,66 @@ func (l *ChannelCapacityLease) releaseUnlimited() {
 		delete(localChannelCapacity.active, l.channelID)
 	}
 	localChannelCapacity.Unlock()
+}
+
+// scheduleReleaseCleanup retries removal of this lease's own Redis members
+// after the request-path release attempt has returned. Each failed lease owns
+// at most one worker. Maintenance has already joined, so one TTL from scheduling
+// also covers a renewal that Redis applied without a confirmed reply. A later
+// confirmed expiry can extend cleanup, never admitted ownership. It never resets
+// a key, removes another owner, or changes admission state.
+func (l *ChannelCapacityLease) scheduleReleaseCleanup(includeMarker, clearLostOwner bool, errorClass string) bool {
+	if l.client == nil || !l.releaseRetryStarted.CompareAndSwap(false, true) {
+		return false
+	}
+	client, key, owner, markerKey, channelID := l.client, l.key, l.owner, l.markerKey, l.channelID
+	diagnosticCtx := channelCapacityDiagnosticContext(l.control)
+	deadline := time.Now().Add(channelCapacityLeaseTTL)
+	if expiry := l.leaseExpiry.Load(); expiry > 0 {
+		confirmedExpiry := time.Unix(0, expiry)
+		if confirmedExpiry.After(deadline) {
+			deadline = confirmedExpiry
+		}
+	}
+	if !deadline.After(time.Now()) {
+		return false
+	}
+	cleanupDone := make(chan struct{})
+	l.releaseCleanupDone = cleanupDone
+	go func() {
+		defer close(cleanupDone)
+		if clearLostOwner {
+			defer removeLostChannelCapacityOwner(channelID)
+		}
+		logChannelCapacityRedisError(diagnosticCtx, channelID, channelCapacityReleasePhase, errorClass)
+		for {
+			remaining := time.Until(deadline)
+			if remaining <= 0 {
+				return
+			}
+			commandTimeout := min(channelCapacityRedisTimeout, remaining)
+			ctx, cancel := context.WithTimeout(context.Background(), commandTimeout)
+			ownerErr := client.ZRem(ctx, key, owner).Err()
+			var markerErr error
+			if includeMarker && markerKey != "" {
+				markerErr = client.ZRem(ctx, markerKey, owner).Err()
+			}
+			cancel()
+			if ownerErr == nil && markerErr == nil {
+				notifyCtx, notifyCancel := context.WithTimeout(context.Background(), min(channelCapacityTelemetryTimeout, remaining))
+				_ = client.Publish(notifyCtx, channelWaitNotifications, "release").Err()
+				notifyCancel()
+				return
+			}
+			remaining = time.Until(deadline)
+			if remaining <= 0 {
+				return
+			}
+			timer := time.NewTimer(min(channelCapacityReleaseRetryInterval, remaining))
+			<-timer.C
+		}
+	}()
+	return true
 }
 
 // maintainUnlimited keeps a live owner's shared entries fresh. A failed initial
@@ -653,8 +734,10 @@ func (l *ChannelCapacityLease) refreshUnlimited() bool {
 	l.telemetryMu.Unlock()
 
 	if registered {
+		renewalStarted := time.Now()
 		renewed, err := channelCapacityRenewScript.Run(ctx, l.client, []string{l.key}, l.owner, channelCapacityLeaseTTL.Milliseconds()).Int()
 		if err == nil && renewed == 1 {
+			l.leaseExpiry.Store(renewalStarted.Add(channelCapacityLeaseTTL).UnixNano())
 			return l.reconcileTelemetry(marked)
 		}
 		// The entry is gone or unreachable: this owner is no longer counted.
@@ -664,8 +747,10 @@ func (l *ChannelCapacityLease) refreshUnlimited() bool {
 	}
 	// Re-register the still-running owner. A released lease has already
 	// stopped this loop, so a drained owner is never resurrected.
+	registrationStarted := time.Now()
 	counted, err := channelCapacityCountAdmitScript.Run(ctx, l.client, []string{l.key}, l.owner, channelCapacityLeaseTTL.Milliseconds()).Int()
 	if err == nil && counted == 1 {
+		l.leaseExpiry.Store(registrationStarted.Add(channelCapacityLeaseTTL).UnixNano())
 		l.telemetryMu.Lock()
 		l.telemetryRegistered = true
 		l.telemetryMu.Unlock()

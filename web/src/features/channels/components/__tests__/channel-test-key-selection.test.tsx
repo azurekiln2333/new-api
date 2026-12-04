@@ -37,7 +37,7 @@ import { useEffect, useState } from 'react'
 import { I18nextProvider } from 'react-i18next'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 
-import { api } from '@/lib/api'
+import { api, type ApiRequestConfig } from '@/lib/api'
 import { ROLE } from '@/lib/roles'
 import { useAuthStore } from '@/stores/auth-store'
 
@@ -120,7 +120,10 @@ function OpenWithRow({ channel }: { channel: Channel }) {
   )
 }
 
-function mockChannelTest(keys: KeyStatus[]) {
+function mockChannelTest(
+  keys: KeyStatus[],
+  channelInfo?: Channel['channel_info']
+) {
   const get = vi.spyOn(api, 'get').mockImplementation(async (url) => {
     if (url === '/api/channel/test/7') {
       return {
@@ -129,7 +132,8 @@ function mockChannelTest(keys: KeyStatus[]) {
     }
     return { data: { success: true } }
   })
-  const post = vi.spyOn(api, 'post').mockImplementation(async (url) => {
+  const post = vi.spyOn(api, 'post').mockImplementation(async (url, body) => {
+    const requestedPage = (body as { page?: number } | undefined)?.page ?? 1
     if (url === '/api/channel/multi_key/manage') {
       return {
         data: {
@@ -140,10 +144,13 @@ function mockChannelTest(keys: KeyStatus[]) {
               rev: 1,
               ...key,
             })),
-            total: keys.length,
-            page: 1,
-            page_size: keys.length,
-            total_pages: 1,
+            total: Math.max(keys.length, channelInfo?.multi_key_size ?? 0),
+            page: requestedPage,
+            page_size: 100,
+            total_pages: Math.max(
+              1,
+              Math.ceil((channelInfo?.multi_key_size ?? keys.length) / 100)
+            ),
             enabled_count: keys.filter((key) => key.status === 1).length,
             manual_disabled_count: 0,
             auto_disabled_count: 0,
@@ -157,7 +164,7 @@ function mockChannelTest(keys: KeyStatus[]) {
 }
 
 function renderDialog(channel: Channel, keys: KeyStatus[]) {
-  const mocks = mockChannelTest(keys)
+  const mocks = mockChannelTest(keys, channel.channel_info)
   render(
     <I18nextProvider i18n={i18n}>
       <DialogHarness channel={channel} />
@@ -456,7 +463,7 @@ test.each([
   { protocol: 'chat' as const, endpoints: ['messages'] },
   { protocol: 'responses' as const, endpoints: ['chat'] },
 ])(
-  'a $protocol Key excluded by the channel cannot start any diagnostic',
+  'a $protocol Key excluded by the channel cannot start diagnostics in all-channel mode',
   async ({ protocol, endpoints }) => {
     const { get } = renderDialog(
       makeChannel({
@@ -477,8 +484,16 @@ test.each([
     expect(
       screen.getByRole('button', { name: 'Test all 0 models' })
     ).toBeDisabled()
+    await user.click(screen.getByRole('switch', { name: 'All channel models' }))
+    const batch = screen.getByRole('button', { name: 'Test all 0 models' })
+    expect(batch).toBeDisabled()
+    await user.click(batch)
     expect(
       screen.queryByRole('button', { name: 'Test Connection' })
+    ).not.toBeInTheDocument()
+    expect(screen.queryByText('Failed')).not.toBeInTheDocument()
+    expect(
+      screen.queryByRole('button', { name: /Delete failed models/ })
     ).not.toBeInTheDocument()
     expect(get).not.toHaveBeenCalled()
   }
@@ -685,6 +700,106 @@ test.each<{
         },
       }))
     )
+  }
+)
+
+test.each([
+  {
+    scope: 'selected-Key',
+    allChannelModels: false,
+    matchingModel: 'model-b',
+    allModels: ['model-b', 'model-c'],
+  },
+  {
+    scope: 'all-channel',
+    allChannelModels: true,
+    matchingModel: 'model-a',
+    allModels: ['model-a', 'model-b', 'model-c'],
+  },
+])(
+  'filtering $scope models keeps the batch count and dispatch within the matching models',
+  async ({ allChannelModels, matchingModel, allModels }) => {
+    const { get } = renderDialog(
+      makeChannel({ models: 'model-a,model-b,model-c' }),
+      [
+        {
+          id: '101',
+          rev: 3,
+          index: 0,
+          status: 1,
+          key_preview: 'sk-…mnop',
+          scope_mode: 'allowlist',
+          models: ['model-b', 'model-c'],
+        },
+      ]
+    )
+    const user = userEvent.setup()
+    await user.click(
+      await screen.findByRole('combobox', { name: 'Tested key' })
+    )
+    await user.click(
+      await screen.findByRole('option', { name: '1 · sk-…mnop · Enabled' })
+    )
+    if (allChannelModels) {
+      await user.click(
+        screen.getByRole('switch', { name: 'All channel models' })
+      )
+    }
+    expect(
+      screen.getByRole('button', { name: `Test all ${allModels.length} models` })
+    ).toBeEnabled()
+
+    const filter = screen.getByPlaceholderText('Filter models...')
+    await user.type(filter, matchingModel)
+    await user.click(
+      screen.getByRole('button', { name: 'Test 1 matching models' })
+    )
+    await waitFor(() =>
+      expect(
+        screen.getByRole('button', { name: 'Test 1 matching models' })
+      ).toBeEnabled()
+    )
+    const scopeParams = allChannelModels ? { model_scope: 'all' } : {}
+    expect(get.mock.calls.map(([, config]) => config?.params)).toEqual([
+      {
+        model: matchingModel,
+        stream: true,
+        key_index: 0,
+        key_entry_id: '101',
+        expected_rev: 3,
+        ...scopeParams,
+      },
+    ])
+
+    await user.clear(filter)
+    await user.click(
+      screen.getByRole('button', { name: `Test all ${allModels.length} models` })
+    )
+    await waitFor(() =>
+      expect(
+        screen.getByRole('button', {
+          name: `Test all ${allModels.length} models`,
+        })
+      ).toBeEnabled()
+    )
+    expect(get.mock.calls.slice(1).map(([, config]) => config?.params)).toEqual(
+      allModels.map((model) => ({
+        model,
+        stream: true,
+        key_index: 0,
+        key_entry_id: '101',
+        expected_rev: 3,
+        ...scopeParams,
+      }))
+    )
+
+    await user.type(filter, 'missing-model')
+    const emptyBatch = screen.getByRole('button', {
+      name: 'Test 0 matching models',
+    })
+    expect(emptyBatch).toBeDisabled()
+    await user.click(emptyBatch)
+    expect(get).toHaveBeenCalledTimes(1 + allModels.length)
   }
 )
 
@@ -895,6 +1010,150 @@ test('the selected key cannot change while its test is pending', async () => {
   )
 })
 
+test('batch probes finish independently and closing cancels every pending model', async () => {
+  const { get } = renderDialog(makeChannel(), [
+    { index: 0, status: 1, key_preview: 'sk-…mnop' },
+  ])
+  const pending: Array<{
+    signal: { readonly aborted: boolean }
+    finish: () => void
+  }> = []
+  get.mockImplementation((_url, config) => {
+    if (!config?.signal) throw new Error('Missing probe cancellation signal')
+    const signal = config.signal
+    return new Promise((resolve) => {
+      pending.push({
+        signal,
+        finish: () =>
+          resolve({ data: { success: true, message: '', time: 0.012 } }),
+      })
+    })
+  })
+  const user = userEvent.setup()
+  await screen.findByRole('combobox', { name: 'Tested key' })
+  await user.click(screen.getByRole('button', { name: 'Test all 2 models' }))
+  await waitFor(() => expect(pending).toHaveLength(2))
+  expect(pending.map(({ signal }) => signal.aborted)).toEqual([false, false])
+  await act(async () => {
+    for (const request of pending) request.finish()
+  })
+  await waitFor(() => expect(screen.getAllByText('Success')).toHaveLength(2))
+
+  pending.length = 0
+  await user.click(screen.getByRole('button', { name: 'Test all 2 models' }))
+  await waitFor(() => expect(pending).toHaveLength(2))
+  await user.click(screen.getByRole('button', { name: 'Close' }))
+  expect(pending.map(({ signal }) => signal.aborted)).toEqual([true, true])
+  await act(async () => {
+    for (const request of pending) request.finish()
+  })
+  expect(screen.queryByText('Success')).not.toBeInTheDocument()
+})
+
+test('replacing a pending batch prevents its remaining models from dispatching after a new batch starts', async () => {
+  const oldModels = [
+    'old-1',
+    'old-2',
+    'old-3',
+    'old-4',
+    'old-5',
+    'old-6',
+    'old-7',
+  ]
+  const newModels = ['new-1', 'new-2', 'new-3', 'new-4', 'new-5', 'new-6']
+  const { get } = mockChannelTest([
+    { index: 0, status: 1, key_preview: 'sk-…mnop' },
+  ])
+  const pending: Array<{
+    model: string
+    signal: { readonly aborted: boolean }
+    finish: () => void
+  }> = []
+  get.mockImplementation((_url: string, config?: ApiRequestConfig) => {
+    const model = config?.params?.model
+    if (typeof model !== 'string' || !config?.signal) {
+      throw new Error('Missing model or probe cancellation signal')
+    }
+    const signal = config.signal
+    return new Promise((resolve) => {
+      pending.push({
+        model,
+        signal,
+        finish: () =>
+          resolve({ data: { success: true, message: '', time: 0.012 } }),
+      })
+    })
+  })
+  const view = render(
+    <I18nextProvider i18n={i18n}>
+      <DialogHarness channel={makeChannel({ models: oldModels.join(',') })} />
+    </I18nextProvider>
+  )
+  const user = userEvent.setup()
+  await screen.findByRole('combobox', { name: 'Tested key' })
+  await user.click(screen.getByRole('button', { name: 'Test all 7 models' }))
+  await waitFor(() => expect(pending).toHaveLength(5))
+  const abandoned = pending.slice()
+
+  view.rerender(
+    <I18nextProvider i18n={i18n}>
+      <DialogHarness channel={makeChannel({ models: newModels.join(',') })} />
+    </I18nextProvider>
+  )
+  await user.click(
+    await screen.findByRole('button', { name: 'Test all 6 models' })
+  )
+  await waitFor(() => expect(pending).toHaveLength(10))
+  expect(abandoned.map(({ signal }) => signal.aborted)).toEqual([
+    true,
+    true,
+    true,
+    true,
+    true,
+  ])
+  const replacement = pending.slice(5)
+
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  try {
+    await act(async () => {
+      for (const request of abandoned) request.finish()
+    })
+    await act(async () => {
+      await vi.runOnlyPendingTimersAsync()
+    })
+    expect(pending.map(({ model }) => model)).toEqual([
+      ...oldModels.slice(0, 5),
+      ...newModels.slice(0, 5),
+    ])
+    expect(screen.getByRole('button', { name: 'Stop testing' })).toBeEnabled()
+    expect(replacement.map(({ signal }) => signal.aborted)).toEqual([
+      false,
+      false,
+      false,
+      false,
+      false,
+    ])
+
+    await act(async () => {
+      for (const request of replacement) request.finish()
+    })
+    await act(async () => {
+      await vi.runOnlyPendingTimersAsync()
+    })
+    expect(pending.map(({ model }) => model)).toEqual([
+      ...oldModels.slice(0, 5),
+      ...newModels,
+    ])
+    await act(async () => pending[pending.length - 1].finish())
+    expect(
+      screen.getByRole('button', { name: 'Test all 6 models' })
+    ).toBeEnabled()
+    expect(screen.getAllByText('Success')).toHaveLength(6)
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
 test.each(['reordered', 'revised', 'removed'])(
   'a %s selected allocation stays unavailable rather than retargeting its index',
   async (change) => {
@@ -908,7 +1167,8 @@ test.each(['reordered', 'revised', 'removed'])(
     await user.click(
       await screen.findByRole('option', { name: '1 · sk-…mnop · Enabled' })
     )
-    const queryKey = channelsQueryKeys.multiKeyStatus(7)
+    await user.click(screen.getByRole('switch', { name: 'All channel models' }))
+    const queryKey = channelsQueryKeys.multiKeyStatusPage(7, 1, 100)
     const previous = client.getQueryData<MultiKeyStatusResponse>(queryKey)
     if (!previous?.data) throw new Error('Missing loaded key status')
     const original = previous.data.keys[0]
@@ -937,6 +1197,63 @@ test.each(['reordered', 'revised', 'removed'])(
     expect(get).not.toHaveBeenCalled()
   }
 )
+
+test('a Key revision change cancels its pending test and discards late diagnostic details', async () => {
+  const { get } = renderDialog(makeChannel(), [
+    { id: '101', rev: 1, index: 0, status: 1, key_preview: 'sk-…mnop' },
+  ])
+  let finishTest!: () => void
+  let signal: { readonly aborted: boolean } | undefined
+  get.mockImplementation((_url, config) => {
+    signal = config?.signal
+    return new Promise((resolve) => {
+      finishTest = () =>
+        resolve({
+          data: {
+            success: true,
+            time: 0.012,
+            upstream_status: 200,
+            response_body: 'old-key-response',
+          },
+        })
+    })
+  })
+  const user = userEvent.setup()
+  const key = await screen.findByRole('combobox', { name: 'Tested key' })
+  await user.click(key)
+  await user.click(
+    await screen.findByRole('option', { name: '1 · sk-…mnop · Enabled' })
+  )
+  await user.click(
+    (await testModelRow('model-a')).getByRole('button', {
+      name: 'Test Connection',
+    })
+  )
+  await waitFor(() => expect(signal).toBeDefined())
+  const queryKey = channelsQueryKeys.multiKeyStatusPage(7, 1, 100)
+  const previous = client.getQueryData<MultiKeyStatusResponse>(queryKey)
+  if (!previous?.data) throw new Error('Missing loaded Key status')
+  const keyStatuses = previous.data.keys
+  act(() => {
+    client.setQueryData(queryKey, {
+      ...previous,
+      data: {
+        ...previous.data,
+        keys: keyStatuses.map((entry) => ({ ...entry, rev: 2 })),
+      },
+    })
+  })
+  await waitFor(() =>
+    expect(key).toHaveValue(
+      'Channel key configuration changed, reload and retry'
+    )
+  )
+  expect(signal).toHaveProperty('aborted', true)
+  await act(async () => finishTest())
+  expect(screen.queryByText('HTTP 200')).not.toBeInTheDocument()
+  expect(screen.queryByText('old-key-response')).not.toBeInTheDocument()
+  expect(screen.queryByRole('button', { name: 'Details' })).toBeNull()
+})
 
 test('a server stale-selection rejection never retries through automatic routing', async () => {
   const { get } = renderDialog(makeChannel(), [
@@ -1047,6 +1364,397 @@ test('deleting failures for a selected key preserves models hidden by its scope'
       expect.anything()
     )
   )
+})
+
+test('switching keys after all-channel mode clears the override for the new key', async () => {
+  const { get } = renderDialog(makeChannel(), [
+    {
+      index: 0,
+      status: 1,
+      key_preview: 'sk-…mnop',
+      models: ['model-b'],
+      scope_mode: 'allowlist',
+    },
+    {
+      index: 1,
+      status: 1,
+      key_preview: '…67',
+      models: ['model-a'],
+      scope_mode: 'allowlist',
+    },
+  ])
+  const user = userEvent.setup()
+  await user.click(await screen.findByRole('combobox', { name: 'Tested key' }))
+  await user.click(
+    await screen.findByRole('option', { name: '1 · sk-…mnop · Enabled' })
+  )
+  await user.click(screen.getByRole('switch', { name: 'All channel models' }))
+  await user.click(
+    await screen.findByRole('combobox', { name: 'Tested key' })
+  )
+  await user.click(
+    await screen.findByRole('option', { name: '2 · …67 · Enabled' })
+  )
+
+  expect(
+    screen.getByRole('switch', { name: 'All channel models' })
+  ).not.toBeChecked()
+  expect(await screen.findByText('model-a')).toBeVisible()
+  expect(screen.queryByText('model-b')).not.toBeInTheDocument()
+  const row = await testModelRow('model-a')
+  await user.click(row.getByRole('button', { name: 'Test Connection' }))
+  await waitFor(() =>
+    expect(get).toHaveBeenCalledWith(
+      '/api/channel/test/7',
+      expect.objectContaining({
+        params: {
+          model: 'model-a',
+          stream: true,
+          key_index: 1,
+          key_entry_id: '102',
+          expected_rev: 1,
+        },
+      })
+    )
+  )
+})
+
+test.each([
+  {
+    label: 'authoritative empty list despite legacy all scope',
+    key: {
+      id: '101',
+      rev: 2,
+      index: 0,
+      status: 1,
+      key_preview: 'sk-…mnop',
+      models: ['model-a'],
+      scope_mode: 'all' as const,
+      testable_models: [],
+    },
+    shown: [] as string[],
+    button: 'Test all 0 models',
+  },
+  {
+    label: 'all scope',
+    key: {
+      id: '101',
+      rev: 2,
+      index: 0,
+      status: 1,
+      key_preview: 'sk-…mnop',
+      scope_mode: 'all' as const,
+      testable_models: ['model-a', 'model-b'],
+    },
+    shown: ['model-a', 'model-b'],
+    button: 'Test all 2 models',
+  },
+  {
+    label: 'legacy key without scope fields',
+    key: {
+      id: '101',
+      rev: 2,
+      index: 0,
+      status: 1,
+      key_preview: 'sk-…mnop',
+      testable_models: ['model-a', 'model-b'],
+    },
+    shown: ['model-a', 'model-b'],
+    button: 'Test all 2 models',
+  },
+])(
+  'the server testable models win for a $label key',
+  async ({ button, key, shown }) => {
+    const { get } = renderDialog(makeChannel(), [key])
+    const user = userEvent.setup()
+    await user.click(
+      await screen.findByRole('combobox', { name: 'Tested key' })
+    )
+    await user.click(
+      await screen.findByRole('option', { name: '1 · sk-…mnop · Enabled' })
+    )
+
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: button })).toBeInTheDocument()
+    )
+    for (const model of ['model-a', 'model-b']) {
+      const visible = shown.includes(model)
+      expect(Boolean(screen.queryByText(model))).toBe(visible)
+    }
+    expect(get).not.toHaveBeenCalled()
+  }
+)
+
+test('a key whose server testable models map aliases accepts the mapped model', async () => {
+  const { get } = renderDialog(makeChannel(), [
+    {
+      id: '101',
+      rev: 5,
+      index: 0,
+      status: 1,
+      key_preview: 'sk-…mnop',
+      models: ['public-alias'],
+      scope_mode: 'allowlist',
+      testable_models: ['model-a'],
+    },
+  ])
+  const user = userEvent.setup()
+  await user.click(
+    await screen.findByRole('combobox', { name: 'Tested key' })
+  )
+  await user.click(
+    await screen.findByRole('option', { name: '1 · sk-…mnop · Enabled' })
+  )
+  const row = await testModelRow('model-a')
+  await user.click(row.getByRole('button', { name: 'Test Connection' }))
+  await waitFor(() =>
+    expect(get).toHaveBeenCalledWith(
+      '/api/channel/test/7',
+      expect.objectContaining({
+        params: {
+          model: 'model-a',
+          stream: true,
+          key_index: 0,
+          key_entry_id: '101',
+          expected_rev: 5,
+        },
+      })
+    )
+  )
+})
+
+test('a key beyond the first server page stays selectable and testable', async () => {
+  const { get, post } = renderDialog(
+    makeChannel({
+      channel_info: {
+        is_multi_key: true,
+        multi_key_size: 101,
+        multi_key_polling_index: 0,
+        multi_key_mode: 'random',
+      },
+    }),
+    [{ id: '101', rev: 1, index: 0, status: 1, key_preview: 'page…one' }]
+  )
+  post.mockResolvedValue({
+    data: {
+      success: true,
+      data: {
+        keys: [
+          {
+            id: '201',
+            rev: 4,
+            index: 100,
+            status: 1,
+            key_preview: 'page…two',
+          },
+        ],
+        total: 101,
+        page: 2,
+        page_size: 100,
+        total_pages: 2,
+        enabled_count: 101,
+        manual_disabled_count: 0,
+        auto_disabled_count: 0,
+      },
+    },
+  })
+  const user = userEvent.setup()
+  expect(await screen.findByText('Page 1 of 2')).toBeVisible()
+  await user.click(
+    within(screen.getByRole('navigation', { name: 'Page' })).getByRole(
+      'button',
+      { name: 'Go to next page' }
+    )
+  )
+  expect(await screen.findByText('Page 2 of 2')).toBeVisible()
+  await user.click(await screen.findByRole('combobox', { name: 'Tested key' }))
+  expect(
+    screen.queryByRole('option', { name: '1 · page…one · Enabled' })
+  ).not.toBeInTheDocument()
+  await user.click(
+    await screen.findByRole('option', { name: '101 · page…two · Enabled' })
+  )
+  const row = await testModelRow('model-a')
+  await user.click(row.getByRole('button', { name: 'Test Connection' }))
+  await waitFor(() =>
+    expect(get).toHaveBeenCalledWith(
+      '/api/channel/test/7',
+      expect.objectContaining({
+        params: {
+          model: 'model-a',
+          stream: true,
+          key_index: 100,
+          key_entry_id: '201',
+          expected_rev: 4,
+        },
+      })
+    )
+  )
+  const pageRequests = post.mock.calls.filter(
+    ([, body]) =>
+      (body as { action?: string; page?: number }).action === 'get_key_status' &&
+      (body as { page?: number }).page === 2
+  )
+  expect(pageRequests).toHaveLength(1)
+})
+
+test.each(['revised', 'removed'])(
+  'a %s selected Key is fenced before a test from another page',
+  async (change) => {
+    const selectedKey: KeyStatus = {
+      id: '101',
+      rev: 1,
+      index: 0,
+      status: 1,
+      key_preview: 'page…one',
+    }
+    const { get, post } = renderDialog(
+      makeChannel({
+        channel_info: {
+          is_multi_key: true,
+          multi_key_size: 101,
+          multi_key_polling_index: 0,
+          multi_key_mode: 'random',
+        },
+      }),
+      [selectedKey]
+    )
+    const user = userEvent.setup()
+    const key = await screen.findByRole('combobox', { name: 'Tested key' })
+    await user.click(key)
+    await user.click(
+      await screen.findByRole('option', { name: '1 · page…one · Enabled' })
+    )
+    const firstPage = client.getQueryData<MultiKeyStatusResponse>(
+      channelsQueryKeys.multiKeyStatusPage(7, 1, 100)
+    )
+    if (!firstPage?.data) throw new Error('Missing loaded Key page')
+    post.mockImplementation(async (_url, body) => {
+      const page = (body as { page: number }).page
+      const keys: KeyStatus[] = []
+      if (page === 2) {
+        keys.push({
+          id: '201',
+          rev: 1,
+          index: 100,
+          status: 1,
+          key_preview: 'page…two',
+        })
+      } else if (change === 'revised') {
+        keys.push({ ...selectedKey, rev: 2 })
+      }
+      return {
+        data: {
+          success: true,
+          data: {
+            ...firstPage.data,
+            page,
+            keys,
+          },
+        },
+      }
+    })
+    await user.click(
+      within(screen.getByRole('navigation', { name: 'Page' })).getByRole(
+        'button',
+        { name: 'Go to next page' }
+      )
+    )
+    expect(await screen.findByText('Page 2 of 2')).toBeVisible()
+    await user.click(key)
+    expect(
+      await screen.findByRole('option', { name: '101 · page…two · Enabled' })
+    ).toBeVisible()
+    await user.keyboard('{Escape}')
+    expect(key).toHaveValue('1 · page…one · Enabled')
+    await user.click(
+      (await testModelRow('model-a')).getByRole('button', {
+        name: 'Test Connection',
+      })
+    )
+    await waitFor(() =>
+      expect(key).toHaveValue(
+        'Channel key configuration changed, reload and retry'
+      )
+    )
+    expect(get).not.toHaveBeenCalled()
+    expect(
+      post.mock.calls.map(([, body]) => (body as { page: number }).page)
+    ).toEqual([1, 2, 1])
+  }
+)
+
+test('changing Key pages aborts the old page and ignores its late response', async () => {
+  const { get, post } = renderDialog(
+    makeChannel({
+      channel_info: {
+        is_multi_key: true,
+        multi_key_size: 101,
+        multi_key_polling_index: 0,
+        multi_key_mode: 'random',
+      },
+    }),
+    [{ id: '101', rev: 1, index: 0, status: 1, key_preview: 'page…one' }]
+  )
+  const user = userEvent.setup()
+  expect(await screen.findByText('Page 1 of 2')).toBeVisible()
+  const firstPage = client.getQueryData<MultiKeyStatusResponse>(
+    channelsQueryKeys.multiKeyStatusPage(7, 1, 100)
+  )
+  if (!firstPage?.data) throw new Error('Missing loaded Key page')
+  let releaseStale!: () => void
+  let staleSignal: { readonly aborted: boolean } | undefined
+  post.mockImplementation((_url, body, config) => {
+    const page = (body as { page: number }).page
+    if (page === 1) {
+      staleSignal = config?.signal
+      return new Promise((resolve) => {
+        releaseStale = () => resolve({ data: firstPage })
+      })
+    }
+    return Promise.resolve({
+      data: {
+        success: true,
+        data: {
+          ...firstPage.data,
+          keys: [
+            {
+              id: '201',
+              rev: 2,
+              index: 100,
+              status: 1,
+              key_preview: 'page…two',
+            },
+          ],
+          page: 2,
+        },
+      },
+    })
+  })
+  act(() => {
+    void client.invalidateQueries({
+      queryKey: channelsQueryKeys.multiKeyStatusPage(7, 1, 100),
+    })
+  })
+  await waitFor(() => expect(staleSignal).toBeDefined())
+  await user.click(
+    within(screen.getByRole('navigation', { name: 'Page' })).getByRole(
+      'button',
+      { name: 'Go to next page' }
+    )
+  )
+  expect(await screen.findByText('Page 2 of 2')).toBeVisible()
+  expect(staleSignal).toHaveProperty('aborted', true)
+  await act(async () => releaseStale())
+  await user.click(await screen.findByRole('combobox', { name: 'Tested key' }))
+  expect(
+    await screen.findByRole('option', { name: '101 · page…two · Enabled' })
+  ).toBeVisible()
+  expect(
+    screen.queryByRole('option', { name: '1 · page…one · Enabled' })
+  ).not.toBeInTheDocument()
+  await user.keyboard('{Escape}')
+  expect(get).not.toHaveBeenCalled()
 })
 
 test('reopening a test dialog restores streaming without starting a probe', async () => {

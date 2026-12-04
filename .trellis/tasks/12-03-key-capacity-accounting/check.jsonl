@@ -1,0 +1,16 @@
+{"file":".trellis/tasks/12-03-key-capacity-accounting/prd.md","reason":"Acceptance and confirmed user rules; do not invent user charging changes"}
+{"file":".trellis/tasks/12-03-key-capacity-accounting/design.md","reason":"Review actual stable Key, access/mapping, atomic pool, dual-amount and migration paths"}
+{"file":".trellis/tasks/12-03-key-capacity-accounting/implement.md","reason":"Respect peer ownership and hosted-only validation; verify A-H handoff and selectors"}
+{"file":"AGENTS.md","reason":"Repository requirements for real databases, independent modules, audit and meaningful tests"}
+{"file":".agents/rules/billing.md","reason":"Full mandatory cost accounting review gate and checked nonnegative quota arithmetic"}
+{"file":"pkg/billingexpr/expr.md","reason":"Verify existing user expression/usage semantics remain independent of Key cost ratio"}
+{"file":".trellis/spec/backend/database-guidelines.md","reason":"Check authoritative identity, retained history, atomic task intent, replay and spec synchronization"}
+{"file":".trellis/spec/backend/error-handling.md","reason":"Check all lease/queue/management entry points, failure behavior and spec synchronization"}
+{"file":".trellis/spec/backend/model-identity.md","reason":"Check group-aware visibility, actual mapping and stable allocation on every routing path"}
+{"file":".trellis/spec/backend/node-coordination.md","reason":"Check policy fencing, cross-node scope and no unsafe coordinator fallback"}
+{"file":".trellis/spec/backend/quality-guidelines.md","reason":"Require observable accounting and ownership assertions; no sleeps or skipped fixtures as proof"}
+{"file":"web/AGENTS.md","reason":"Check shared components, stale/identity behavior, i18n and frontend quality gates"}
+{"file":".agents/skills/shadcn-ui/SKILL.md","reason":"Review reuse of mapping editor, table, dialog, selector and concurrency presentation"}
+{"file":".agents/skills/i18n-translate/SKILL.md","reason":"Check seven-language contract and hosted-generated locale artifacts"}
+{"file":".github/workflows/ci.yml","reason":"Verify exact SHA, nonempty selectors, real DB/Redis, races and full frontend checks"}
+{"file":".github/scripts/released_migration_probe.go","reason":"Verify latest-release seed and both current startups preserve old and new Key/cost data"}

@@ -32,6 +32,7 @@ import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 
 import { ConfirmDialog } from '@/components/confirm-dialog'
+import { CopyButton } from '@/components/copy-button'
 import { StaticDataTable } from '@/components/data-table'
 import { Dialog } from '@/components/dialog'
 import { ErrorState } from '@/components/error-state'
@@ -40,6 +41,7 @@ import { StatusBadge } from '@/components/status-badge'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
+import { ScrollArea } from '@/components/ui/scroll-area'
 import {
   Select,
   SelectContent,
@@ -224,6 +226,10 @@ export function MultiKeyManageDialog({
     keyStatus: KeyStatus
     draftRequest?: ModelMappingDraftRequest
   } | null>(null)
+  const [showModelMapping, setShowModelMapping] = useState(false)
+  const mappingOpenerRef = useRef<HTMLElement | null>(null)
+  const mappingPaneRef = useRef<HTMLDivElement>(null)
+  const modelsPaneRef = useRef<HTMLDivElement>(null)
   const [discoveredModels, setDiscoveredModels] = useState<string[]>([])
   const [remarkEditor, setRemarkEditor] = useState<{
     channelId: number
@@ -314,10 +320,22 @@ export function MultiKeyManageDialog({
     Number.isSafeInteger(parsedUserId) &&
     parsedUserId > 0
 
+  useEffect(() => {
+    if (showModelMapping) {
+      mappingPaneRef.current?.focus()
+      return
+    }
+    const opener = mappingOpenerRef.current
+    mappingOpenerRef.current = null
+    if (opener?.isConnected) opener.focus()
+    else if (opener) modelsPaneRef.current?.focus()
+  }, [showModelMapping])
+
   // Reset and load data when dialog opens
   useEffect(() => {
     setAppendKey('')
     setMappingEditor(null)
+    setShowModelMapping(false)
     setRemarkEditor(null)
     setIsSavingRemark(false)
     remarkWrite.current = false
@@ -417,6 +435,7 @@ export function MultiKeyManageDialog({
 
   const reloadAfterConflict = async () => {
     setMappingEditor(null)
+    setShowModelMapping(false)
     setRemarkEditor(null)
     setModelsEditor(null)
     setUserEditor(null)
@@ -547,6 +566,8 @@ export function MultiKeyManageDialog({
         toast.success(getServerMessage(response) || t('Operation successful'))
         queryClient.invalidateQueries({ queryKey: channelsQueryKeys.lists() })
         setModelsEditor(null)
+        setMappingEditor(null)
+        setShowModelMapping(false)
         setUserEditor(null)
         await loadKeyStatus()
       } else if (isQuotaConflict(response)) {
@@ -669,6 +690,39 @@ export function MultiKeyManageDialog({
     )
   }
 
+  const openModelMapping = (
+    draft?: Omit<ModelMappingDraftRequest, 'token'>
+  ) => {
+    if (
+      !currentRow ||
+      !modelsEditor?.keyStatus.id ||
+      !modelsEditor.keyStatus.rev ||
+      !canEditSensitive ||
+      isSavingAssignment ||
+      isSavingMapping
+    ) {
+      return
+    }
+    const opener = document.activeElement
+    mappingOpenerRef.current = opener instanceof HTMLElement ? opener : null
+    const token = ++mappingRequest.current
+    setMappingEditor((current) => {
+      if (
+        current?.channelId === currentRow.id &&
+        current.keyStatus.id === modelsEditor.keyStatus.id &&
+        current.keyStatus.rev === modelsEditor.keyStatus.rev
+      ) {
+        return draft ? { ...current, draftRequest: { ...draft, token } } : current
+      }
+      return {
+        channelId: currentRow.id,
+        keyStatus: modelsEditor.keyStatus,
+        draftRequest: draft ? { ...draft, token } : undefined,
+      }
+    })
+    setShowModelMapping(true)
+  }
+
   const saveMapping = async (value: string) => {
     if (
       !mappingEditor ||
@@ -717,9 +771,13 @@ export function MultiKeyManageDialog({
       ) {
         throw new Error('Channel key configuration changed, reload and retry')
       }
+      const previousModels = new Set([
+        ...(target.keyStatus.models ?? []),
+        ...extractMappingSourceModels(target.keyStatus.model_mapping ?? ''),
+      ])
       const mappingModels = extractMappingSourceModels(
         savedMapping.model_mapping
-      )
+      ).filter((model) => !previousModels.has(model))
       setKeys((current) =>
         current.map((key) =>
           key.id === savedMapping.key_entry_id
@@ -757,6 +815,7 @@ export function MultiKeyManageDialog({
           : current
       )
       setMappingEditor(null)
+      setShowModelMapping(false)
       toast.success(getServerMessage(response) || t('Operation successful'))
       void queryClient.invalidateQueries({
         queryKey: channelsQueryKeys.lists(),
@@ -1330,6 +1389,41 @@ export function MultiKeyManageDialog({
     )
   }
 
+  const mappingEditorContent =
+    mappingEditor &&
+    mappingEditor.channelId === currentRow.id && (
+      <>
+        {modelCatalogQuery.isPending && (
+          <LoadingState size='sm' className='min-h-0 shrink-0 py-2' />
+        )}
+        {modelCatalogQuery.isError && (
+          <ErrorState
+            className='min-h-0 py-2'
+            title={t('Failed to fetch models')}
+            onRetry={() => void modelCatalogQuery.refetch()}
+          />
+        )}
+        <MultiKeyModelMappingEditor
+          key={`${mappingEditor.channelId}:${mappingEditor.keyStatus.id}:${mappingEditor.keyStatus.rev}`}
+          value={mappingEditor.keyStatus.model_mapping ?? ''}
+          sourceModelOptions={
+            modelCatalogQuery.isError ? [] : (modelCatalogQuery.data ?? [])
+          }
+          targetModelOptions={[
+            ...new Set([...channelModels, ...discoveredModels]),
+          ]}
+          draftRequest={mappingEditor.draftRequest}
+          isSaving={isSavingMapping}
+          onCancel={() => {
+            mappingRequest.current += 1
+            if (modelsEditor) setShowModelMapping(false)
+            else setMappingEditor(null)
+          }}
+          onSave={(value) => void saveMapping(value)}
+        />
+      </>
+    )
+
   return (
     <>
       <Dialog
@@ -1570,54 +1664,81 @@ export function MultiKeyManageDialog({
           <Dialog
             open={open && canEditSensitive && modelsEditor !== null}
             onOpenChange={(next) => {
-              if (!next && !isSavingAssignment) setModelsEditor(null)
+              if (next || isSavingAssignment || isSavingMapping) return
+              if (showModelMapping) {
+                setShowModelMapping(false)
+                return
+              }
+              setModelsEditor(null)
+              setMappingEditor(null)
             }}
             onOpenChangeComplete={(next) => {
               if (!next && open) bodyRef.current?.focus()
             }}
-            title={t('Allowed Models')}
+            title={showModelMapping ? t('Model Mapping') : t('Allowed Models')}
             contentClassName='h-[min(80dvh,var(--dialog-available-height))] min-h-0 overflow-hidden [&>div.overscroll-contain]:flex-1 [&>div.overscroll-contain]:overflow-hidden'
             bodyClassName='flex h-full min-h-0 flex-col'
           >
-            {modelsEditor && currentRow && (
-              <MultiKeyModelsEditor
-                key={`${modelsEditor.keyStatus.id ?? modelsEditor.keyStatus.index}:${modelsEditor.models.join(',')}`}
-                channelId={currentRow.id}
-                keyIndex={modelsEditor.keyStatus.index}
-                keyEntryId={modelsEditor.keyStatus.id}
-                expectedRev={modelsEditor.keyStatus.rev}
-                initialScopeMode={modelsEditor.keyStatus.scope_mode}
-                channelModels={channelModels}
-                channelModelMapping={currentRow.model_mapping ?? undefined}
-                keyModelMapping={modelsEditor.keyStatus.model_mapping}
-                initialModels={modelsEditor.models}
-                mappingModelAdditions={modelsEditor.mappingModelAdditions}
-                isSaving={isSavingAssignment || isSavingMapping}
-                onUpstreamModelsChange={setDiscoveredModels}
-                onHintClick={(from, to) => {
-                  mappingRequest.current += 1
-                  setMappingEditor({
-                    channelId: currentRow.id,
-                    keyStatus: modelsEditor.keyStatus,
-                    draftRequest: {
-                      from,
-                      to,
-                      focus: 'to',
-                      token: mappingRequest.current,
-                    },
-                  })
-                }}
-                onCancel={() => setModelsEditor(null)}
-                onConflict={() => void reloadAfterConflict()}
-                onSave={saveModels}
-              />
-            )}
+            <div
+              ref={modelsPaneRef}
+              tabIndex={-1}
+              className={
+                showModelMapping
+                  ? 'hidden'
+                  : 'flex h-full min-h-0 flex-col outline-none'
+              }
+            >
+              {modelsEditor && currentRow && (
+                <MultiKeyModelsEditor
+                  key={`${modelsEditor.keyStatus.id ?? modelsEditor.keyStatus.index}:${modelsEditor.models.join(',')}`}
+                  channelId={currentRow.id}
+                  keyIndex={modelsEditor.keyStatus.index}
+                  keyEntryId={modelsEditor.keyStatus.id}
+                  expectedRev={modelsEditor.keyStatus.rev}
+                  initialScopeMode={modelsEditor.keyStatus.scope_mode}
+                  channelModels={channelModels}
+                  channelModelMapping={currentRow.model_mapping ?? undefined}
+                  keyModelMapping={modelsEditor.keyStatus.model_mapping}
+                  initialModels={modelsEditor.models}
+                  mappingModelAdditions={modelsEditor.mappingModelAdditions}
+                  isSaving={isSavingAssignment || isSavingMapping}
+                  onUpstreamModelsChange={setDiscoveredModels}
+                  onEditMapping={
+                    modelsEditor.keyStatus.id && modelsEditor.keyStatus.rev
+                      ? () => openModelMapping()
+                      : undefined
+                  }
+                  onHintClick={(from, to) =>
+                    openModelMapping({ from, to, focus: 'to' })
+                  }
+                  onCancel={() => {
+                    setModelsEditor(null)
+                    setMappingEditor(null)
+                  }}
+                  onConflict={() => void reloadAfterConflict()}
+                  onSave={saveModels}
+                />
+              )}
+            </div>
+            {/* Keep both editors mounted while navigating within this draft. */}
+            <div
+              ref={mappingPaneRef}
+              tabIndex={-1}
+              className={
+                showModelMapping
+                  ? 'flex h-full min-h-0 flex-col gap-2 outline-none'
+                  : 'hidden'
+              }
+            >
+              {modelsEditor && mappingEditorContent}
+            </div>
           </Dialog>
 
           <Dialog
             open={
               open &&
               canEditSensitive &&
+              !modelsEditor &&
               mappingEditor !== null &&
               mappingEditor.channelId === currentRow.id
             }
@@ -1634,37 +1755,7 @@ export function MultiKeyManageDialog({
             contentClassName='h-[min(80dvh,var(--dialog-available-height))] min-h-0 overflow-hidden [&>div.overscroll-contain]:flex-1 [&>div.overscroll-contain]:overflow-hidden'
             bodyClassName='flex h-full min-h-0 flex-col gap-2'
           >
-            {modelCatalogQuery.isPending && (
-              <LoadingState size='sm' className='min-h-0 shrink-0 py-2' />
-            )}
-            {modelCatalogQuery.isError && (
-              <ErrorState
-                className='min-h-0 py-2'
-                title={t('Failed to fetch models')}
-                onRetry={() => void modelCatalogQuery.refetch()}
-              />
-            )}
-            {mappingEditor && mappingEditor.channelId === currentRow.id && (
-              <MultiKeyModelMappingEditor
-                key={`${mappingEditor.channelId}:${mappingEditor.keyStatus.id}:${mappingEditor.keyStatus.rev}`}
-                value={mappingEditor.keyStatus.model_mapping ?? ''}
-                sourceModelOptions={
-                  modelCatalogQuery.isError
-                    ? []
-                    : (modelCatalogQuery.data ?? [])
-                }
-                targetModelOptions={[
-                  ...new Set([...channelModels, ...discoveredModels]),
-                ]}
-                draftRequest={mappingEditor.draftRequest}
-                isSaving={isSavingMapping}
-                onCancel={() => {
-                  mappingRequest.current += 1
-                  setMappingEditor(null)
-                }}
-                onSave={(value) => void saveMapping(value)}
-              />
-            )}
+            {!modelsEditor && mappingEditorContent}
           </Dialog>
 
           <Dialog
@@ -1874,14 +1965,6 @@ export function MultiKeyManageDialog({
                 }
                 columns={[
                   {
-                    id: 'index',
-                    header: t('Index'),
-                    className: `${stickyHeadClassName} w-40`,
-                    cellClassName: 'font-mono text-xs sm:text-sm',
-                    cell: (key) =>
-                      `${key.index + 1}. ${key.key_preview || '-'}`,
-                  },
-                  {
                     id: 'entry-id',
                     header: t('Allocation ID'),
                     className: `${stickyHeadClassName} w-32`,
@@ -1896,16 +1979,17 @@ export function MultiKeyManageDialog({
                     ),
                   },
                   {
-                    id: 'remark',
-                    header: t('Remark'),
-                    className: `${stickyHeadClassName} min-w-[180px]`,
+                    id: 'key-preview',
+                    header: t('Key'),
+                    className: `${stickyHeadClassName} w-40`,
+                    cellClassName: 'font-mono text-xs sm:text-sm',
                     cell: (key) => (
-                      <span
-                        className='block max-w-56 truncate text-sm'
-                        title={key.remark ?? ''}
-                      >
-                        {key.remark || '-'}
-                      </span>
+                      <>
+                        <span className='sr-only'>{key.index + 1}. </span>
+                        <span className='block max-w-40 truncate'>
+                          {key.key_preview || '-'}
+                        </span>
+                      </>
                     ),
                   },
                   {
@@ -1924,6 +2008,31 @@ export function MultiKeyManageDialog({
                         },
                       ]
                     : []),
+                  {
+                    id: 'models',
+                    header: t('Allowed Models'),
+                    className: `${stickyHeadClassName} w-64`,
+                    cellClassName: 'text-sm',
+                    cell: (key) => (
+                      <KeyModelsCell
+                        keyStatus={key}
+                        channelModels={channelModels}
+                      />
+                    ),
+                  },
+                  {
+                    id: 'remark',
+                    header: t('Remark'),
+                    className: `${stickyHeadClassName} min-w-[180px]`,
+                    cell: (key) => (
+                      <span
+                        className='block max-w-56 truncate text-sm'
+                        title={key.remark ?? ''}
+                      >
+                        {key.remark || '-'}
+                      </span>
+                    ),
+                  },
                   {
                     id: 'quota',
                     header: t('Quota'),
@@ -1964,24 +2073,6 @@ export function MultiKeyManageDialog({
                         },
                       ]
                     : []),
-                  {
-                    id: 'models',
-                    header: t('Allowed Models'),
-                    className: `${stickyHeadClassName} min-w-[160px]`,
-                    cellClassName: 'text-sm',
-                    cell: (key) => {
-                      if (key.scope_mode === 'all') return t('All models')
-                      if (
-                        key.scope_mode === 'allowlist' &&
-                        !key.models?.length
-                      ) {
-                        return t('No models allowed')
-                      }
-                      return key.models?.length
-                        ? key.models.join(', ')
-                        : t('All models')
-                    },
-                  },
                   {
                     id: 'user',
                     header: t('Bound User'),
@@ -2031,6 +2122,7 @@ export function MultiKeyManageDialog({
                         onAction={openConfirm}
                         onEditMapping={(keyStatus) => {
                           mappingRequest.current += 1
+                          setShowModelMapping(false)
                           setDiscoveredModels([])
                           setRemarkEditor(null)
                           setModelsEditor(null)
@@ -2042,6 +2134,7 @@ export function MultiKeyManageDialog({
                           })
                         }}
                         onEditModels={(keyStatus) => {
+                          setShowModelMapping(false)
                           setDiscoveredModels([])
                           setRemarkEditor(null)
                           setMappingEditor(null)
@@ -2218,6 +2311,92 @@ export function MultiKeyManageDialog({
         onRefresh={() => void loadDedupPreview()}
         onApply={() => void applyDedup()}
       />
+    </>
+  )
+}
+
+/** A bounded Key-table summary; the full scope is inspected and copied separately. */
+function KeyModelsCell(props: { keyStatus: KeyStatus; channelModels: string[] }) {
+  const { t } = useTranslation()
+  const [open, setOpen] = useState(false)
+  const summaryRef = useRef<HTMLButtonElement>(null)
+  const key = props.keyStatus
+  const allModels =
+    key.scope_mode === 'all' ||
+    (key.scope_mode !== 'allowlist' && !key.models?.length)
+  const models = allModels ? props.channelModels : (key.models ?? [])
+  const visibleModels = models.slice(0, 2)
+  const hiddenCount = models.length - visibleModels.length
+  let summary = visibleModels.join(', ')
+  if (allModels) summary = t('All models')
+  else if (models.length === 0) summary = t('No models allowed')
+
+  return (
+    <>
+      <Button
+        ref={summaryRef}
+        type='button'
+        variant='link'
+        size='sm'
+        className='h-auto max-w-60 min-w-0 justify-start p-0 text-left font-normal'
+        aria-label={t('View models for Key {{id}}', {
+          id: key.id ?? key.index + 1,
+        })}
+        onClick={() => setOpen(true)}
+      >
+        <span className='min-w-0 truncate'>{summary}</span>
+        {!allModels && hiddenCount > 0 && (
+          <span className='text-muted-foreground shrink-0'>
+            {t('+{{count}} more', { count: hiddenCount })}
+          </span>
+        )}
+      </Button>
+      <Dialog
+        open={open}
+        onOpenChange={setOpen}
+        onOpenChangeComplete={(next) => {
+          if (!next) summaryRef.current?.focus()
+        }}
+        title={t('Allowed Models')}
+        description={`${t('Allocation ID')}: ${key.id ?? '-'}`}
+        contentClassName='h-[min(70dvh,var(--dialog-available-height))] min-h-0 overflow-hidden [&>div.overscroll-contain]:flex-1 [&>div.overscroll-contain]:overflow-hidden'
+        bodyClassName='flex h-full min-h-0 flex-col'
+        footer={
+          open && models.length > 0 ? (
+            <CopyButton
+              value={models.join('\n')}
+              variant='outline'
+              size='default'
+              aria-label={t('Copy all models')}
+            >
+              {t('Copy all models')}
+            </CopyButton>
+          ) : undefined
+        }
+      >
+        <ScrollArea className='min-h-0 flex-1'>
+          {models.length > 0 ? (
+            <ul aria-label={t('Allowed Models')} className='space-y-1 pr-3'>
+              {open &&
+                models.map((model) => (
+                  <li
+                    key={model}
+                    className='flex items-start justify-between gap-2'
+                  >
+                    <span className='min-w-0 py-2 font-mono text-sm break-all'>
+                      {model}
+                    </span>
+                    <CopyButton value={model} aria-label={t('Copy')} />
+                  </li>
+                ))}
+            </ul>
+          ) : (
+            <p className='text-muted-foreground text-sm'>
+              {allModels ? t('No channel models yet') : t('No models allowed')}
+            </p>
+          )}
+        </ScrollArea>
+      </Dialog>
     </>
   )
 }

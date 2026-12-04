@@ -182,8 +182,14 @@ export function ChannelsProvider({ children }: { children: React.ReactNode }) {
       entriesById: concurrency.entriesById,
       isPending: concurrency.isPending,
       stale: concurrency.stale,
+      refreshFailed: concurrency.refreshFailed,
     }),
-    [concurrency.entriesById, concurrency.isPending, concurrency.stale]
+    [
+      concurrency.entriesById,
+      concurrency.isPending,
+      concurrency.refreshFailed,
+      concurrency.stale,
+    ]
   )
 
   return (

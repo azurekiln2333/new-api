@@ -17,7 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { useQuery } from '@tanstack/react-query'
-import { FileText } from 'lucide-react'
+import { ChevronDown, FileText } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 
 import { CodeBlock } from '@/components/ai-elements/code-block'
@@ -25,6 +25,12 @@ import { CopyButton } from '@/components/copy-button'
 import { ErrorState } from '@/components/error-state'
 import { LoadingState } from '@/components/loading-state'
 import { StatusBadge } from '@/components/status-badge'
+import {
+  Collapsible,
+  CollapsibleContent,
+  CollapsibleTrigger,
+} from '@/components/ui/collapsible'
+import { IconBadge } from '@/components/ui/icon-badge'
 import { toIntlLocale } from '@/i18n/languages'
 import { formatBytes } from '@/lib/format'
 import { getServerErrorStatus } from '@/lib/server-error-message'
@@ -37,14 +43,14 @@ import {
   getRequestContentStatusLabel,
 } from '../../lib/request-content'
 import type { RequestContentMetadata } from '../../types'
-import { DetailSection } from './log-detail-layout'
 
 type RequestContentSectionProps = {
   metadata?: RequestContentMetadata
 }
 
 /**
- * The original prompt/messages of one request. The text is fetched on demand
+ * The original prompt/messages of one request, kept last and collapsed by
+ * default so the log's own details stay in view. The text is fetched on demand
  * for the open dialog only and never kept in the log list record, so a closed
  * or unauthorized view discloses nothing.
  */
@@ -114,12 +120,23 @@ export function RequestContentSection(props: RequestContentSectionProps) {
   }
 
   return (
-    <DetailSection
-      icon={<FileText className='size-3.5' aria-hidden='true' />}
-      iconTone='chart-3'
-      label={t('Original Request')}
-    >
-      <div className='min-w-0 space-y-2'>
+    <Collapsible className='min-w-0 space-y-1.5'>
+      <CollapsibleTrigger
+        className='group flex w-full cursor-pointer items-center gap-1.5 text-xs font-semibold'
+      >
+        <IconBadge tone='chart-3' size='xs'>
+          <FileText aria-hidden='true' />
+        </IconBadge>
+        <span className='min-w-0 truncate'>{t('Original Request')}</span>
+        <span className='text-muted-foreground text-xs font-normal'>
+          {t(getRequestContentStatusLabel(status))}
+        </span>
+        <ChevronDown
+          aria-hidden='true'
+          className='text-muted-foreground ms-auto size-3.5 shrink-0 transition-transform group-aria-expanded:rotate-180'
+        />
+      </CollapsibleTrigger>
+      <CollapsibleContent className='bg-muted/30 min-w-0 space-y-2 overflow-hidden rounded-md border p-2.5 max-sm:p-2'>
         <div className='flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1'>
           <StatusBadge
             label={t(getRequestContentStatusLabel(status))}
@@ -153,8 +170,8 @@ export function RequestContentSection(props: RequestContentSectionProps) {
           )}
         </div>
         {body}
-      </div>
-    </DetailSection>
+      </CollapsibleContent>
+    </Collapsible>
   )
 }
 

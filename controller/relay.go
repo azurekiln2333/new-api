@@ -129,19 +129,23 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 			switch relayFormat {
 			case types.RelayFormatOpenAIRealtime:
 				if ws != nil {
-					helper.WssError(c, ws, clientError.ToOpenAIError(upstreamURLs...))
+					helper.WssError(c, ws, clientError.ToOpenAIError(upstreamURLs...), newAPIError)
 				} else {
-					c.JSON(newAPIError.StatusCode, gin.H{"error": clientError.ToOpenAIError(upstreamURLs...)})
+					payload := gin.H{"error": clientError.ToOpenAIError(upstreamURLs...)}
+					service.AddOutboundUpstreamStatus(payload, newAPIError)
+					c.JSON(clientError.StatusCode, payload)
 				}
 			case types.RelayFormatClaude:
-				c.JSON(newAPIError.StatusCode, gin.H{
+				payload := gin.H{
 					"type":  "error",
 					"error": clientError.ToClaudeError(upstreamURLs...),
-				})
+				}
+				service.AddOutboundUpstreamStatus(payload, newAPIError)
+				c.JSON(clientError.StatusCode, payload)
 			default:
-				c.JSON(newAPIError.StatusCode, gin.H{
-					"error": clientError.ToOpenAIError(upstreamURLs...),
-				})
+				payload := gin.H{"error": clientError.ToOpenAIError(upstreamURLs...)}
+				service.AddOutboundUpstreamStatus(payload, newAPIError)
+				c.JSON(clientError.StatusCode, payload)
 			}
 		}
 	}()
@@ -390,13 +394,23 @@ func writeRelayStreamError(c *gin.Context, format types.RelayFormat, apiError *t
 	clientError := service.PrepareSafeClientError(c, apiError)
 	upstreamURLs := common.UpstreamAddresses(c)
 	if format == types.RelayFormatClaude {
-		_ = helper.ClaudeData(c, dto.ClaudeResponse{Type: "error", Error: clientError.ToClaudeError(upstreamURLs...)})
+		// The typed Claude event drops unknown fields, so build the same
+		// event:error frame from a map that can carry the real received status.
+		payload := gin.H{"type": "error", "error": clientError.ToClaudeError(upstreamURLs...)}
+		service.AddOutboundUpstreamStatus(payload, apiError)
+		body, err := common.Marshal(payload)
+		if err == nil {
+			helper.SetEventStreamHeaders(c)
+			_, _ = c.Writer.Write([]byte("event: error\ndata: " + string(body) + "\n\n"))
+			_ = helper.FlushWriter(c)
+		}
 		return
 	}
 	if format == types.RelayFormatOpenAIResponses {
 		payload := gin.H{"type": "response.failed", "response": gin.H{
 			"status": "failed", "error": clientError.ToOpenAIError(upstreamURLs...),
 		}}
+		service.AddOutboundUpstreamStatus(payload, apiError)
 		body, err := common.Marshal(payload)
 		if err == nil {
 			_, _ = c.Writer.Write([]byte("event: response.failed\ndata: " + string(body) + "\n\n"))
@@ -404,7 +418,9 @@ func writeRelayStreamError(c *gin.Context, format types.RelayFormat, apiError *t
 		}
 		return
 	}
-	_ = helper.ObjectData(c, gin.H{"error": clientError.ToOpenAIError(upstreamURLs...)})
+	payload := gin.H{"error": clientError.ToOpenAIError(upstreamURLs...)}
+	service.AddOutboundUpstreamStatus(payload, apiError)
+	_ = helper.ObjectData(c, payload)
 	helper.Done(c)
 }
 
