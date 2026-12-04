@@ -2592,6 +2592,53 @@ for (const locale of followUpTranslationLocales) {
   Object.assign(newKeys[locale], modelPriorityGuideTranslations[locale])
 }
 
+const keyModelSyncTranslations = {
+  en: {
+    'Select models separately for each Key. Fetching does not save. Apply adds only your selections to that Key and the channel catalog, preserving existing models.':
+      'Select models separately for each Key. Fetching does not save. Apply adds only your selections to that Key and the channel catalog, preserving existing models.',
+    'No new models selected for the channel.':
+      'No new models selected for the channel.',
+  },
+  zh: {
+    'Select models separately for each Key. Fetching does not save. Apply adds only your selections to that Key and the channel catalog, preserving existing models.':
+      '每个密钥分别选择模型。获取不会保存。应用仅把所选模型添加到该密钥和渠道模型列表，并保留已有模型。',
+    'No new models selected for the channel.': '未选择要添加到渠道的新模型。',
+  },
+  'zh-TW': {
+    'Select models separately for each Key. Fetching does not save. Apply adds only your selections to that Key and the channel catalog, preserving existing models.':
+      '每個金鑰分別選擇模型。擷取不會儲存。套用僅將所選模型加入該金鑰與頻道模型清單，並保留既有模型。',
+    'No new models selected for the channel.': '未選擇要加入頻道的新模型。',
+  },
+  fr: {
+    'Select models separately for each Key. Fetching does not save. Apply adds only your selections to that Key and the channel catalog, preserving existing models.':
+      'Sélectionnez les modèles séparément pour chaque clé. La récupération n’enregistre rien. Appliquer ajoute uniquement vos sélections à cette clé et au catalogue du canal, en conservant les modèles existants.',
+    'No new models selected for the channel.':
+      'Aucun nouveau modèle sélectionné pour le canal.',
+  },
+  ja: {
+    'Select models separately for each Key. Fetching does not save. Apply adds only your selections to that Key and the channel catalog, preserving existing models.':
+      'モデルはキーごとに個別に選択します。取得しても保存されません。適用では選択したモデルのみをそのキーとチャネルのモデル一覧に追加し、既存のモデルは保持します。',
+    'No new models selected for the channel.':
+      'チャネルに追加するモデルが選択されていません。',
+  },
+  ru: {
+    'Select models separately for each Key. Fetching does not save. Apply adds only your selections to that Key and the channel catalog, preserving existing models.':
+      'Выбирайте модели отдельно для каждого ключа. Получение не сохраняет данные. «Применить» добавляет только выбранные модели к этому ключу и в каталог канала, сохраняя существующие модели.',
+    'No new models selected for the channel.':
+      'Для канала не выбрано ни одной новой модели.',
+  },
+  vi: {
+    'Select models separately for each Key. Fetching does not save. Apply adds only your selections to that Key and the channel catalog, preserving existing models.':
+      'Chọn mô hình riêng cho từng khóa. Thao tác tải không lưu lại. Áp dụng chỉ thêm các mục bạn chọn vào khóa đó và danh mục mô hình của kênh, giữ nguyên các mô hình hiện có.',
+    'No new models selected for the channel.':
+      'Chưa chọn mô hình mới nào cho kênh.',
+  },
+}
+
+for (const locale of followUpTranslationLocales) {
+  Object.assign(newKeys[locale], keyModelSyncTranslations[locale])
+}
+
 async function main() {
   let totalAdded = 0
 
