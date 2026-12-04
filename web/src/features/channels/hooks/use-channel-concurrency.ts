@@ -63,7 +63,10 @@ export function useChannelConcurrency(ids: number[]) {
         start < uniqueIds.length;
         start += CHANNEL_CONCURRENCY_BATCH_SIZE
       ) {
-        const batch = uniqueIds.slice(start, start + CHANNEL_CONCURRENCY_BATCH_SIZE)
+        const batch = uniqueIds.slice(
+          start,
+          start + CHANNEL_CONCURRENCY_BATCH_SIZE
+        )
         entries.push(...(await getChannelConcurrency(batch, signal)))
       }
       return entries
@@ -78,7 +81,10 @@ export function useChannelConcurrency(ids: number[]) {
   })
 
   // React Query pauses the interval while the tab is hidden. Refetch when the
-  // user returns so a retained sample is never mistaken for a fresh one.
+  // user returns so a retained sample is never mistaken for a fresh one. Depend
+  // on React Query's `refetch` callback rather than the whole query object, so a
+  // render that only changes query state does not re-subscribe these listeners.
+  const refetch = query.refetch
   useEffect(() => {
     if (uniqueIds.length === 0 || typeof window === 'undefined') return
 
@@ -86,7 +92,7 @@ export function useChannelConcurrency(ids: number[]) {
     const refetchWhenVisible = () => {
       if (document.visibilityState === 'hidden' || refreshing) return
       refreshing = true
-      void query.refetch().finally(() => {
+      void refetch().finally(() => {
         refreshing = false
       })
     }
@@ -100,7 +106,7 @@ export function useChannelConcurrency(ids: number[]) {
       document.removeEventListener('visibilitychange', handleVisibilityChange)
       window.removeEventListener('focus', refetchWhenVisible)
     }
-  }, [query.refetch, uniqueIds.length])
+  }, [refetch, uniqueIds.length])
 
   // Age transitions happen between query updates, so schedule one render at
   // the freshness boundary. The timestamp comes from React Query's local
@@ -152,8 +158,7 @@ export function useChannelConcurrency(ids: number[]) {
     ...query,
     // React Query treats placeholder data as a successful query. For this
     // live sample, the visible set is still waiting for its first result.
-    isPending:
-      query.isPending || (query.isPlaceholderData && !query.isError),
+    isPending: query.isPending || (query.isPlaceholderData && !query.isError),
     entriesById,
     /**
      * True when the displayed sample is no longer live, including a pending
