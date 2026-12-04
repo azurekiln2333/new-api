@@ -53,20 +53,23 @@ type testResult struct {
 	keyIndex int
 	// A caller that reads the reply, such as a model fingerprint probe, receives
 	// the response body and the usage the relay settled.
-	responseBody          []byte
-	upstreamStatus        *int
-	diagnosticResponse    string
-	diagnosticMessage     string
-	diagnosticTruncated   bool
-	promptTokens          int
-	completionTokens      int
-	consumedUsage         bool
+	responseBody        []byte
+	upstreamStatus      *int
+	diagnosticResponse  string
+	diagnosticMessage   string
+	diagnosticTruncated bool
+	promptTokens        int
+	completionTokens    int
+	consumedUsage       bool
 }
 
 const channelTestDiagnosticBodyLimit = 16 << 10
 
 var channelTestAuthorizationHeaderPattern = regexp.MustCompile(`(?im)((?:proxy-)?authorization[ \t]*:[ \t]*[A-Za-z][A-Za-z0-9_-]*[ \t]+)[^\r\n]+`)
-var channelTestSensitiveValuePattern = regexp.MustCompile(`(?i)((?:bearer|basic|digest|hoba|mutual|negotiate|ntlm|oauth(?:2)?|scram-sha-[0-9]+|aws4-hmac-sha256|token|hmac|signature|vapid)[ \t]+)["']?[^,;"'\s}\]]+`)
+// The scheme value ends at the separators of the enclosing syntax and at a
+// backslash, so an escaped JSON member's closing \" bound is never folded
+// into the credential and the next member keeps its own boundary.
+var channelTestSensitiveValuePattern = regexp.MustCompile(`(?i)((?:bearer|basic|digest|hoba|mutual|negotiate|ntlm|oauth(?:2)?|scram-sha-[0-9]+|aws4-hmac-sha256|token|hmac|signature|vapid)[ \t]+)["']?[^,;"'\s}\]\\]+`)
 
 // channelTestKeyError marks a key named for a channel test that the channel or
 // the tested model cannot accept. Such a test only reports the reason: the
@@ -1339,12 +1342,12 @@ func redactChannelTestCredentialPatterns(text string) string {
 }
 
 type channelTestCredentialAssignment struct {
-	valueStart       int
-	contentStart     int
-	contentEnd       int
-	valueEnd         int
-	quoted           bool
-	hasClosingQuote  bool
+	valueStart      int
+	contentStart    int
+	contentEnd      int
+	valueEnd        int
+	quoted          bool
+	hasClosingQuote bool
 }
 
 func findChannelTestCredentialAssignment(text string, start int) (channelTestCredentialAssignment, bool) {
@@ -1550,9 +1553,9 @@ func findChannelTestQuotedValueEnd(text string, start int, quote byte, escaped b
 
 func channelTestDiagnosticFields(result testResult) gin.H {
 	return gin.H{
-		"upstream_status":          result.upstreamStatus,
-		"response_body":            result.diagnosticResponse,
-		"response_body_truncated":  result.diagnosticTruncated,
+		"upstream_status":         result.upstreamStatus,
+		"response_body":           result.diagnosticResponse,
+		"response_body_truncated": result.diagnosticTruncated,
 	}
 }
 

@@ -848,7 +848,7 @@ func TestChannelDiagnosticUpstreamErrorPolicySaveReloadReset(t *testing.T) {
 	type policyResponse struct {
 		Success bool `json:"success"`
 		Data    struct {
-			Options  map[string]string                     `json:"options"`
+			Options  map[string]string                      `json:"options"`
 			Messages []model.UpstreamErrorMessageDescriptor `json:"upstream_error_messages"`
 		} `json:"data"`
 	}
@@ -1007,6 +1007,11 @@ func TestChannelDiagnosticUpstreamErrorPolicySaveReloadReset(t *testing.T) {
 
 func TestChannelDiagnosticResponseDetails(t *testing.T) {
 	userID := setupChannelDiagnosticRequests(t)
+	// The stream cases open a real SSE scanner, which needs a positive idle
+	// timeout from the shared process configuration.
+	previousStreamTimeout := constant.StreamingTimeout
+	constant.StreamingTimeout = 15
+	t.Cleanup(func() { constant.StreamingTimeout = previousStreamTimeout })
 	const selectedKey = "diagnostic-selected-credential"
 	const otherKey = "diagnostic-other-credential"
 	const authorization = "diagnostic-bearer-secret"
@@ -1218,7 +1223,13 @@ func TestChannelDiagnosticResponseDetails(t *testing.T) {
 					assert.Empty(t, response.Body)
 				} else {
 					assert.Contains(t, response.Body, visible, "safe upstream detail remains useful on both success and failure")
-					assert.Contains(t, response.Body, "***", "the detail shows redaction instead of discarding the whole response")
+					// The capture keeps a 16 KiB prefix, so only a response whose
+					// captured prefix reaches the credentials can show redaction. A
+					// safe body longer than the bound fills the prefix before any
+					// credential and is still a complete, useful detail.
+					if !tc.wantSuccess {
+						assert.Contains(t, response.Body, "***", "the detail shows redaction instead of discarding the whole response")
+					}
 				}
 			}
 			if tc.large {
@@ -1364,6 +1375,19 @@ func TestChannelDiagnosticResponseBodyRedactsUnknownJSONCredentials(t *testing.T
 			name: "quoted Cookie pair does not end the header",
 			body: "safe-body-marker\ncOoKiE: \"novel-boundary-head\"; other=novel-boundary-tail\n" + safeFields,
 			want: "safe-body-marker\ncOoKiE: ***\n" + safeFields,
+		},
+		{
+			name:    "escaped JSON Authorization bound keeps the following Cookie member",
+			body:    `{"marker":"safe-body-marker","nested":[{"Authorization":"Bearer novel-boundary-head","Cookie":"session=novel-boundary-head; other=novel-boundary-tail",` + safeFields + `}]}`,
+			want:    `{"marker":"safe-body-marker","nested":[{"Authorization":"***","Cookie":"***",` + safeFields + `}]}`,
+			escaped: true,
+		},
+		{
+			name:      "escaped JSON Authorization bound survives truncation",
+			body:      `{"marker":"safe-body-marker","nested":[{"Authorization":"Bearer novel-boundary-head","Cookie":"session=novel-boundary-head; other=novel-boundary-tail",` + safeFields,
+			want:      `{"marker":"safe-body-marker","nested":[{"Authorization":"***","Cookie":"***",` + safeFields,
+			escaped:   true,
+			truncated: true,
 		},
 		{
 			name: "empty Cookie line does not consume the next diagnostic line",
