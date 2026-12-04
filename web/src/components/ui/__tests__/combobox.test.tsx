@@ -22,6 +22,7 @@ import { useState } from 'react'
 import { describe, expect, it, vi } from 'vitest'
 
 import { Dialog } from '@/components/dialog'
+import { Input } from '@/components/ui/input'
 
 import { Combobox } from '../combobox'
 import { ComboboxInput } from '../combobox-input'
@@ -200,6 +201,32 @@ function CustomInputFixture(props: { disabled?: boolean }) {
 }
 
 describe('free-text suggestions', () => {
+  it('keeps modal fields accessible when the dialog focuses a custom-value input and the user tabs away from open suggestions', async () => {
+    render(
+      <Dialog open title='Custom provider settings'>
+        <CustomInputFixture />
+        <Input aria-label='Channel ID' />
+      </Dialog>
+    )
+    const user = userEvent.setup()
+    const input = screen.getByRole('combobox', { name: 'Custom provider' })
+    const channelId = screen.getByRole('textbox', { name: 'Channel ID' })
+
+    await waitFor(() => expect(input).toHaveFocus())
+    expect(input).toHaveAttribute('aria-expanded', 'false')
+    expect(screen.queryByRole('listbox')).not.toBeInTheDocument()
+    expect(channelId).toBeVisible()
+
+    await user.click(input)
+    expect(screen.getByRole('listbox')).toBeVisible()
+    await user.tab()
+
+    expect(channelId).toHaveFocus()
+    expect(input).toHaveAttribute('aria-expanded', 'false')
+    expect(screen.queryByRole('listbox')).not.toBeInTheDocument()
+    expect(channelId).toBeVisible()
+  })
+
   it('portals outside the clipping Dialog, bounds the scrollable list, and selects with the keyboard without closing the Dialog', async () => {
     render(
       <Dialog open title='Custom provider settings'>

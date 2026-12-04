@@ -67,7 +67,7 @@ export function ComboboxInput({
   popupClassName,
   id,
   allowCustomValue = false,
-  openOnFocus = true,
+  openOnFocus = false,
   disabled = false,
   onKeyDown,
   'aria-label': ariaLabel,
@@ -148,6 +148,16 @@ export function ComboboxInput({
             setSearchChanged(false)
             if (openOnFocus || pointerFocusRef.current) setOpen(true)
             pointerFocusRef.current = false
+          }}
+          onBlur={(event) => {
+            const nextFocus = event.relatedTarget
+            if (
+              nextFocus instanceof Node &&
+              popupRef.current?.contains(nextFocus)
+            ) {
+              return
+            }
+            closeSuggestions()
           }}
           onKeyDown={(event) => {
             if (!open && (event.key === 'ArrowDown' || event.key === 'ArrowUp')) {
