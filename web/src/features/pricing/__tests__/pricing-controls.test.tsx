@@ -351,15 +351,19 @@ describe('pricing controls', () => {
     )
   })
 
-  it('selects price sorting from the shared dropdown', async () => {
+  it.each([
+    ['Input Price: Low to High', 'input-price-low'],
+    ['Success rate: High to Low', 'success-rate-high'],
+    ['Success rate: Low to High', 'success-rate-low'],
+  ])('selects %s from the shared sorting dropdown', async (label, value) => {
     const props = toolbarProps()
     const user = userEvent.setup()
     render(<PricingToolbar {...props} />)
     await user.click(screen.getByRole('button', { name: 'Name' }))
     await user.click(
-      screen.getByRole('menuitem', { name: 'Input Price: Low to High' })
+      screen.getByRole('menuitem', { name: label })
     )
-    expect(props.onSortChange).toHaveBeenCalledWith('input-price-low')
+    expect(props.onSortChange).toHaveBeenCalledWith(value)
   })
 
   it('opens mobile filters from the left, selects a group, and restores focus on close', async () => {

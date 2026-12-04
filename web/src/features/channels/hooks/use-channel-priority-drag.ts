@@ -87,6 +87,12 @@ type DragSlot = {
   element: HTMLElement
   rect: DOMRect
   transform: string
+  position: string
+  left: string
+  top: string
+  width: string
+  height: string
+  boxSizing: string
   minHeight: string
   willChange: string
   boxShadow: string
@@ -124,6 +130,15 @@ type DragPoint = {
   hitTarget: number | null
   horizontal: boolean
   table: boolean
+  cardGrid: {
+    element: HTMLElement
+    rect: DOMRect
+    left: number
+    top: number
+    position: string
+    height: string
+    boxSizing: string
+  } | null
   destination: DOMRect | null
   scrollTop: number
   scrollLeft: number
@@ -131,7 +146,7 @@ type DragPoint = {
   commit: boolean
 }
 
-/** The gesture keeps React rows and DOM order fixed. Only transforms change. */
+/** The gesture keeps React's DOM order fixed and previews frozen slot geometry. */
 export function useChannelPriorityDrag(options: DragOptions) {
   const root = useRef<HTMLDivElement>(null)
   const point = useRef<DragPoint | null>(null)
@@ -161,6 +176,12 @@ export function useChannelPriorityDrag(options: DragOptions) {
       animations.current.get(slot.element)?.stop()
       Object.assign(slot.element.style, {
         transform: slot.transform,
+        position: slot.position,
+        left: slot.left,
+        top: slot.top,
+        width: slot.width,
+        height: slot.height,
+        boxSizing: slot.boxSizing,
         minHeight: slot.minHeight,
         willChange: slot.willChange,
         boxShadow: slot.boxShadow,
@@ -169,6 +190,13 @@ export function useChannelPriorityDrag(options: DragOptions) {
       delete slot.element.dataset.priorityDrop
     }
     animations.current.clear()
+    if (current.cardGrid) {
+      Object.assign(current.cardGrid.element.style, {
+        position: current.cardGrid.position,
+        height: current.cardGrid.height,
+        boxSizing: current.cardGrid.boxSizing,
+      })
+    }
     if (root.current) delete root.current.dataset.priorityDragging
     released.current = null
   }, [])
@@ -229,7 +257,23 @@ export function useChannelPriorityDrag(options: DragOptions) {
         }
         const x = destination.left - slot.rect.left
         const y = destination.top - slot.rect.top
-        if (item.id === current.id) current.destination = destination
+        if (!current.table) {
+          Object.assign(slot.element.style, {
+            width: `${destination.width}px`,
+            height: `${destination.height}px`,
+            minHeight: `${destination.height}px`,
+          })
+        }
+        if (item.id === current.id) {
+          current.destination = destination
+          if (!current.table && current.clone) {
+            Object.assign(current.clone.style, {
+              width: `${destination.width}px`,
+              height: `${destination.height}px`,
+              minHeight: `${destination.height}px`,
+            })
+          }
+        }
         // Table rows remain stable hit targets; animate the result on release.
         if (current.table && !settling) continue
         if (slot.x === x && slot.y === y) continue
@@ -363,6 +407,12 @@ export function useChannelPriorityDrag(options: DragOptions) {
           element,
           rect: element.getBoundingClientRect(),
           transform: element.style.transform,
+          position: element.style.position,
+          left: element.style.left,
+          top: element.style.top,
+          width: element.style.width,
+          height: element.style.height,
+          boxSizing: element.style.boxSizing,
           minHeight: element.style.minHeight,
           willChange: element.style.willChange,
           boxShadow: element.style.boxShadow,
@@ -376,6 +426,19 @@ export function useChannelPriorityDrag(options: DragOptions) {
         const origin = current.slotsByID.get(current.id)?.rect
         if (!origin) return
         current.table = current.source.tagName === 'TR'
+        const grid = current.table ? null : current.source.parentElement
+        if (grid) {
+          const rect = grid.getBoundingClientRect()
+          current.cardGrid = {
+            element: grid,
+            rect,
+            left: rect.left + grid.clientLeft - grid.scrollLeft,
+            top: rect.top + grid.clientTop - grid.scrollTop,
+            position: grid.style.position,
+            height: grid.style.height,
+            boxSizing: grid.style.boxSizing,
+          }
+        }
         current.scrollBounds = current.scroller.getBoundingClientRect()
         current.rootBounds = root.current.getBoundingClientRect()
         current.scrollTop = current.scroller.scrollTop
@@ -436,6 +499,7 @@ export function useChannelPriorityDrag(options: DragOptions) {
           width: current.table ? '300px' : `${origin.width}px`,
           maxWidth: 'calc(100vw - 16px)',
           height: current.table ? 'auto' : `${origin.height}px`,
+          boxSizing: 'border-box',
           pointerEvents: 'none',
           background: 'var(--card)',
           borderRadius: 'var(--radius)',
@@ -487,10 +551,28 @@ export function useChannelPriorityDrag(options: DragOptions) {
         setFeedbackContainer(feedback)
         current.overlay = overlay
         current.clone = ghost
+        if (current.cardGrid) {
+          Object.assign(current.cardGrid.element.style, {
+            position: 'relative',
+            height: `${current.cardGrid.rect.height}px`,
+            boxSizing: 'border-box',
+          })
+        }
         for (const slot of current.slots) {
           slot.element.style.willChange = 'transform'
-          if (slot.element.tagName !== 'TR') {
-            slot.element.style.minHeight = `${slot.rect.height}px`
+          if (current.cardGrid) {
+            // Keep the grid footprint and hit rectangles fixed while cards
+            // take their destination's size, including a stretched last row.
+            Object.assign(slot.element.style, {
+              position: 'absolute',
+              left: `${slot.rect.left - current.cardGrid.left}px`,
+              top: `${slot.rect.top - current.cardGrid.top}px`,
+              width: `${slot.rect.width}px`,
+              height: `${slot.rect.height}px`,
+              minHeight: `${slot.rect.height}px`,
+              boxSizing: 'border-box',
+              transform: 'translate3d(0px, 0px, 0)',
+            })
           }
         }
         current.source.style.opacity = '0.2'
@@ -516,13 +598,33 @@ export function useChannelPriorityDrag(options: DragOptions) {
       const pointerX = current.x + scrollX
       const pointerY = current.y + scrollY
       let hitIndex = -1
+      let hitInside = false
       let distance = Infinity
       for (const [index, slot] of current.slots.entries()) {
+        if (
+          pointerX < slot.rect.left - 8 ||
+          pointerX > slot.rect.right + 8 ||
+          pointerY < slot.rect.top - 8 ||
+          pointerY > slot.rect.bottom + 8
+        ) {
+          continue
+        }
+        const inside =
+          pointerX >= slot.rect.left &&
+          pointerX <= slot.rect.right &&
+          pointerY >= slot.rect.top &&
+          pointerY <= slot.rect.bottom
         const dx = pointerX - slot.rect.left - slot.rect.width / 2
         const dy = pointerY - slot.rect.top - slot.rect.height / 2
         const squared = dx * dx + dy * dy
-        if (squared < distance) {
+        // A stretched last-row card owns its full bounds even when another
+        // row's narrower card has a closer center. Keep the gap tolerance.
+        if (
+          (inside && !hitInside) ||
+          (inside === hitInside && squared < distance)
+        ) {
           hitIndex = index
+          hitInside = inside
           distance = squared
         }
       }
@@ -674,6 +776,7 @@ export function useChannelPriorityDrag(options: DragOptions) {
         hitTarget: null,
         horizontal: false,
         table: false,
+        cardGrid: null,
         destination: null,
         scrollTop: 0,
         scrollLeft: 0,

@@ -16,21 +16,16 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { memo, useId, useMemo } from 'react'
+import { memo, useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
 
-import {
-  Tooltip,
-  TooltipContent,
-  TooltipTrigger,
-} from '@/components/ui/tooltip'
+import { Button } from '@/components/ui/button'
 import {
   formatLatency,
   formatThroughput,
   getSuccessRateDotClass,
 } from '@/features/performance-metrics/lib/format'
 import type { SuccessRatePoint } from '@/features/performance-metrics/types'
-import { formatTimestamp } from '@/lib/format'
 import { cn } from '@/lib/utils'
 
 export type ModelPerfBadgeData = {
@@ -44,15 +39,15 @@ export type ModelPerfBadgeData = {
 
 export interface ModelPerfBadgeProps extends React.HTMLAttributes<HTMLDivElement> {
   perf: ModelPerfBadgeData | undefined
+  onDetails: () => void
 }
 
-const STATUS_SAMPLE_LIMIT = 24
+const STATUS_SAMPLE_LIMIT = 5
 
 export const ModelPerfBadge = memo(function ModelPerfBadge(
   props: ModelPerfBadgeProps
 ) {
   const { t } = useTranslation()
-  const statusDetailsId = useId()
   const hasLatency =
     Number.isFinite(props.perf?.avg_latency_ms) &&
     (props.perf?.avg_latency_ms ?? 0) > 0
@@ -116,71 +111,43 @@ export const ModelPerfBadge = memo(function ModelPerfBadge(
             {throughputText}
           </dd>
         </div>
-        <Tooltip>
-          <TooltipTrigger
-            render={(triggerProps, state) => (
-              <div
-                {...triggerProps}
-                role='group'
-                tabIndex={0}
-                aria-describedby={state.open ? statusDetailsId : undefined}
-              />
-            )}
-            aria-label={`${t('Success rate')}: ${successRateText}`}
-            title={`${t('Success rate')}: ${successRateText}`}
-            className='focus-visible:ring-ring min-w-0 rounded-sm outline-none focus-visible:ring-2'
-          >
-            <dt className='text-muted-foreground truncate text-[10px] leading-4'>
-              {t('Status')}
-            </dt>
-            <dd
-              role='img'
-              aria-label={statusLabel}
-              className='flex h-4 min-w-0 items-center gap-px'
+        <div className='min-w-0'>
+          <dt className='text-muted-foreground truncate text-[10px] leading-4'>
+            {t('Status')}
+          </dt>
+          <dd className='flex @min-[360px]/model-card:justify-end'>
+            <Button
+              type='button'
+              variant='ghost'
+              aria-label={`${t('Success rate')}: ${successRateText}`}
+              title={`${t('Success rate')}: ${successRateText}`}
+              onClick={props.onDetails}
+              className='h-4 w-11 rounded-sm p-0'
             >
-              {statusSamples.length > 0 ? (
-                statusSamples.map((sample) => (
-                  <span
-                    key={sample.ts}
-                    aria-hidden
-                    className={cn(
-                      'h-3 min-w-0 flex-1 rounded-sm',
-                      getSuccessRateDotClass(sample.success_rate)
-                    )}
-                  />
-                ))
-              ) : (
-                <span className='text-muted-foreground font-mono'>—</span>
-              )}
-            </dd>
-          </TooltipTrigger>
-          <TooltipContent
-            id={statusDetailsId}
-            role='tooltip'
-            align='end'
-            className='block max-w-72'
-          >
-            <dl className='grid grid-cols-[1fr_auto] gap-x-4 gap-y-1 tabular-nums'>
-              <div className='contents'>
-                <dt>{t('Success rate')}</dt>
-                <dd className='text-right font-mono'>{successRateText}</dd>
-              </div>
-              {statusSamples.map((sample) => (
-                <div key={sample.ts} className='contents'>
-                  <dt>{formatTimestamp(sample.ts)}</dt>
-                  <dd className='text-right font-mono'>
-                    {sample.success_rate.toFixed(2)}%
-                  </dd>
-                </div>
-              ))}
-            </dl>
-            <p className='text-muted-foreground mt-2'>
-              {t(
-                'Success rate excludes business rejections and includes the current partial hour.'
-              )}
-            </p>
-          </TooltipContent>
-        </Tooltip>
+              <span
+                role='img'
+                aria-label={statusLabel}
+                className='grid h-4 w-11 grid-cols-5 items-center gap-px'
+              >
+                {Array.from({ length: STATUS_SAMPLE_LIMIT }, (_, index) => {
+                  const sample = statusSamples[index]
+                  return (
+                    <span
+                      key={index}
+                      aria-hidden
+                      className={cn(
+                        'h-3 min-w-0 rounded-sm',
+                        sample
+                          ? getSuccessRateDotClass(sample.success_rate)
+                          : 'bg-muted-foreground/20'
+                      )}
+                    />
+                  )
+                })}
+              </span>
+            </Button>
+          </dd>
+        </div>
       </dl>
       {props.children}
     </div>
