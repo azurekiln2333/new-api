@@ -712,7 +712,9 @@ export function MultiKeyManageDialog({
         current.keyStatus.id === modelsEditor.keyStatus.id &&
         current.keyStatus.rev === modelsEditor.keyStatus.rev
       ) {
-        return draft ? { ...current, draftRequest: { ...draft, token } } : current
+        return draft
+          ? { ...current, draftRequest: { ...draft, token } }
+          : current
       }
       return {
         channelId: currentRow.id,
@@ -1389,8 +1391,7 @@ export function MultiKeyManageDialog({
     )
   }
 
-  const mappingEditorContent =
-    mappingEditor &&
+  const mappingEditorContent = mappingEditor &&
     mappingEditor.channelId === currentRow.id && (
       <>
         {modelCatalogQuery.isPending && (
@@ -2316,7 +2317,10 @@ export function MultiKeyManageDialog({
 }
 
 /** A bounded Key-table summary; the full scope is inspected and copied separately. */
-function KeyModelsCell(props: { keyStatus: KeyStatus; channelModels: string[] }) {
+function KeyModelsCell(props: {
+  keyStatus: KeyStatus
+  channelModels: string[]
+}) {
   const { t } = useTranslation()
   const [open, setOpen] = useState(false)
   const summaryRef = useRef<HTMLButtonElement>(null)

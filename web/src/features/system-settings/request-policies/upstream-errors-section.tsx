@@ -32,6 +32,10 @@ import { Field, FieldError, FieldLabel } from '@/components/ui/field'
 import { Textarea } from '@/components/ui/textarea'
 import { ROLE } from '@/lib/roles'
 import { useAuthStore } from '@/stores/auth-store'
+
+import { SettingsCard } from '../components/settings-card'
+import { SettingsPageFormActions } from '../components/settings-page-context'
+import { SettingsSection } from '../components/settings-section'
 import {
   getPolicyConfig,
   saveUpstreamErrorMessages,
@@ -39,10 +43,6 @@ import {
   type UpstreamErrorCategory,
   type UpstreamErrorMessageDescriptor,
 } from './api'
-
-import { SettingsCard } from '../components/settings-card'
-import { SettingsPageFormActions } from '../components/settings-page-context'
-import { SettingsSection } from '../components/settings-section'
 
 const MAX_ERROR_MESSAGE_CHARACTERS = 1024
 
@@ -193,7 +193,9 @@ export function UpstreamErrorsSection() {
   })
 
   const changeMessage = (category: string, value: string) => {
-    if (!UPSTREAM_ERROR_CATEGORIES.includes(category as UpstreamErrorCategory)) {
+    if (
+      !UPSTREAM_ERROR_CATEGORIES.includes(category as UpstreamErrorCategory)
+    ) {
       return
     }
     const messageCategory = category as UpstreamErrorCategory
@@ -321,7 +323,9 @@ function UpstreamErrorsEditor(props: UpstreamErrorsEditorProps) {
             'Built-in defaults follow the client language. Custom messages use the exact text saved.'
           )}
         </p>
-        <p>{t('Restore defaults changes the draft. Save Changes applies it.')}</p>
+        <p>
+          {t('Restore defaults changes the draft. Save Changes applies it.')}
+        </p>
       </div>
       <div className='min-w-0 space-y-4'>
         {props.messages.map((message) => {
@@ -370,7 +374,9 @@ function UpstreamErrorsEditor(props: UpstreamErrorsEditorProps) {
       </div>
       {props.saveFailed && (
         <p role='alert' className='text-destructive text-sm'>
-          {t('Failed to save upstream error messages. Your draft is unchanged.')}
+          {t(
+            'Failed to save upstream error messages. Your draft is unchanged.'
+          )}
         </p>
       )}
       <SettingsCard title={t('Normal reply filtering')} className='shadow-none'>

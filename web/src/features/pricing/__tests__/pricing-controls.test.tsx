@@ -360,9 +360,7 @@ describe('pricing controls', () => {
     const user = userEvent.setup()
     render(<PricingToolbar {...props} />)
     await user.click(screen.getByRole('button', { name: 'Name' }))
-    await user.click(
-      screen.getByRole('menuitem', { name: label })
-    )
+    await user.click(screen.getByRole('menuitem', { name: label }))
     expect(props.onSortChange).toHaveBeenCalledWith(value)
   })
 

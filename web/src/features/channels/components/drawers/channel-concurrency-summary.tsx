@@ -69,9 +69,7 @@ export function ChannelConcurrencySummary(props: { channelId: number }) {
         {formatNumber(reading.current, locale)}
         <span className='text-muted-foreground'>
           {' / '}
-          {reading.limit === null
-            ? '∞'
-            : formatNumber(reading.limit, locale)}
+          {reading.limit === null ? '∞' : formatNumber(reading.limit, locale)}
         </span>
       </span>
     )

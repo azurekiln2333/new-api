@@ -160,7 +160,10 @@ export function ComboboxInput({
             closeSuggestions()
           }}
           onKeyDown={(event) => {
-            if (!open && (event.key === 'ArrowDown' || event.key === 'ArrowUp')) {
+            if (
+              !open &&
+              (event.key === 'ArrowDown' || event.key === 'ArrowUp')
+            ) {
               setSearchValue(allowCustomValue ? value : '')
               setSearchChanged(false)
             }

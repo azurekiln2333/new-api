@@ -1053,7 +1053,10 @@ function ChannelTestDialogContent({
               return
             }
             const keys = refreshed.data?.keys ?? []
-            setLoadedKeyPages((previous) => ({ ...previous, [fencePage]: keys }))
+            setLoadedKeyPages((previous) => ({
+              ...previous,
+              [fencePage]: keys,
+            }))
             const freshKey = keys.find((key) => key.id === testedKey.id)
             if (
               !freshKey ||

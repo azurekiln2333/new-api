@@ -1,5 +1,5 @@
-import { api } from '@/lib/api'
 import { toIntlLocale } from '@/i18n/languages'
+import { api } from '@/lib/api'
 import { requireServerSuccess } from '@/lib/server-error-message'
 
 export const UPSTREAM_ERROR_CATEGORIES = [
@@ -49,9 +49,7 @@ export async function getPolicyConfig(
   const language =
     typeof languageOrContext === 'string' ? languageOrContext : undefined
   const requestSignal =
-    typeof languageOrContext === 'string'
-      ? signal
-      : languageOrContext?.signal
+    typeof languageOrContext === 'string' ? signal : languageOrContext?.signal
   const response = await api.get<Response<PolicyConfig>>(
     '/api/option/request_policy',
     language

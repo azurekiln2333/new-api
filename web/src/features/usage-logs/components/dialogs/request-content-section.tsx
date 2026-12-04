@@ -121,9 +121,7 @@ export function RequestContentSection(props: RequestContentSectionProps) {
 
   return (
     <Collapsible className='min-w-0 space-y-1.5'>
-      <CollapsibleTrigger
-        className='group flex w-full cursor-pointer items-center gap-1.5 text-xs font-semibold'
-      >
+      <CollapsibleTrigger className='group flex w-full cursor-pointer items-center gap-1.5 text-xs font-semibold'>
         <IconBadge tone='chart-3' size='xs'>
           <FileText aria-hidden='true' />
         </IconBadge>

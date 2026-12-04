@@ -17,7 +17,6 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { ArrowDown } from 'lucide-react'
-import { useTranslation } from 'react-i18next'
 import {
   Fragment,
   useCallback,
@@ -27,6 +26,7 @@ import {
   useState,
   type KeyboardEvent,
 } from 'react'
+import { useTranslation } from 'react-i18next'
 
 import { ConfirmDialog } from '@/components/confirm-dialog'
 import { EmptyState } from '@/components/empty-state'
@@ -187,8 +187,7 @@ export function ModelPriorityList(props: {
   const hasOutOfOrderPriorities = dragItems.some(
     (item, index) =>
       index > 0 &&
-      item.effective_priority >
-        (dragItems[index - 1]?.effective_priority ?? 0)
+      item.effective_priority > (dragItems[index - 1]?.effective_priority ?? 0)
   )
   const tiers = hasOutOfOrderPriorities ? [] : groupPriorityTiers(dragItems)
   const tierByItemId = new Map(
@@ -212,7 +211,9 @@ export function ModelPriorityList(props: {
                   : t('You do not have permission to edit channels')}
               </p>
               <p>
-                {t('Equal-priority channels are weighted peers, not a serial order')}
+                {t(
+                  'Equal-priority channels are weighted peers, not a serial order'
+                )}
               </p>
               {hasDisabled ? (
                 <p>{t('Disabled channels are not dispatchable')}</p>
@@ -270,10 +271,7 @@ export function ModelPriorityList(props: {
                       <Fragment key={item.id}>
                         {[
                           startsTier && tierEntry ? (
-                            <div
-                              key='tier'
-                              className='flex flex-col gap-2'
-                            >
+                            <div key='tier' className='flex flex-col gap-2'>
                               {tierEntry.index > 0 ? (
                                 <div
                                   className='text-muted-foreground flex justify-center py-0.5'
@@ -286,7 +284,10 @@ export function ModelPriorityList(props: {
                                 <span className='font-medium'>
                                   {t('Priority')}{' '}
                                   <span className='font-mono'>
-                                    {formatNumber(tierEntry.tier.priority, locale)}
+                                    {formatNumber(
+                                      tierEntry.tier.priority,
+                                      locale
+                                    )}
                                   </span>
                                 </span>
                                 {tierEntry.tier.items.length > 1 ? (
@@ -355,7 +356,8 @@ export function ModelPriorityList(props: {
 }
 
 function groupPriorityTiers(items: ModelChannelPriorityItem[]) {
-  const tiers: Array<{ priority: number; items: ModelChannelPriorityItem[] }> = []
+  const tiers: Array<{ priority: number; items: ModelChannelPriorityItem[] }> =
+    []
   for (const item of items) {
     const priority = item.effective_priority
     const current = tiers.at(-1)

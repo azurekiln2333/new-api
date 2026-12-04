@@ -271,7 +271,13 @@ function ModelPriorityRow(props: {
   const canManageSavedScopes = props.group === ''
   const scopeOptions = useMemo(() => {
     const values = canManageSavedScopes
-      ? [...new Set(['', ...props.model.groups, ...props.model.override_scopes])]
+      ? [
+          ...new Set([
+            '',
+            ...props.model.groups,
+            ...props.model.override_scopes,
+          ]),
+        ]
           .filter((value) => value !== 'auto')
           .sort((left, right) => {
             if (left === '') return -1
@@ -291,7 +297,7 @@ function ModelPriorityRow(props: {
       onOpenChange={props.onOpenChange}
       className='border-b last:border-b-0'
     >
-      <CollapsibleTrigger className='flex w-full items-center gap-3 py-3 text-left text-sm font-medium outline-none hover:underline focus-visible:ring-3 focus-visible:ring-ring/50'>
+      <CollapsibleTrigger className='focus-visible:ring-ring/50 flex w-full items-center gap-3 py-3 text-left text-sm font-medium outline-none hover:underline focus-visible:ring-3'>
         <span className='min-w-0 flex-1 truncate font-semibold'>
           {props.model.model}
         </span>

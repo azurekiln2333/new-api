@@ -701,9 +701,7 @@ test.each([
     await mount()
     pointerGeometry(3, true)
     const scope = screen.getByRole('region', { name: 'Channels' })
-    const cards = [
-      ...scope.querySelectorAll<HTMLElement>('[data-sortable-id]'),
-    ]
+    const cards = [...scope.querySelectorAll<HTMLElement>('[data-sortable-id]')]
     const slots = cards.map((card) => card.getBoundingClientRect())
     const originalStyles = cards.map((card) => card.style.cssText)
     const grid = cards[0].parentElement
@@ -800,9 +798,7 @@ test.each(['Escape', 'pointercancel'] as const)(
     await mount()
     pointerGeometry(3, true)
     const scope = screen.getByRole('region', { name: 'Channels' })
-    const cards = [
-      ...scope.querySelectorAll<HTMLElement>('[data-sortable-id]'),
-    ]
+    const cards = [...scope.querySelectorAll<HTMLElement>('[data-sortable-id]')]
     Object.assign(cards[3].style, {
       width: '100%',
       height: 'auto',

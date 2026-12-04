@@ -362,7 +362,9 @@ describe('ChannelDetailsDrawer', () => {
     const table = await screen.findByRole('table')
     const [, modelRow] = within(table).getAllByRole('row')
     expect(
-      within(modelRow).getAllByRole('cell').map((cell) => cell.textContent)
+      within(modelRow)
+        .getAllByRole('cell')
+        .map((cell) => cell.textContent)
     ).toEqual(['gpt-4o', 'Enabled', '0', '0', '0', '0', '-'])
   })
 

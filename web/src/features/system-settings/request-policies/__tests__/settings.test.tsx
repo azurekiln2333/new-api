@@ -38,12 +38,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { api } from '@/lib/api'
 import { ROLE } from '@/lib/roles'
-import { useAuthStore } from '@/stores/auth-store'
 import { Route as ModelsRoute } from '@/routes/_authenticated/system-settings/models/$section'
 import { Route as OperationsRoute } from '@/routes/_authenticated/system-settings/operations/$section'
 import { Route as PoliciesRoute } from '@/routes/_authenticated/system-settings/request-policies/$section'
 import { Route as PolicyIndexRoute } from '@/routes/_authenticated/system-settings/request-policies/index'
 import { Route as SecurityRoute } from '@/routes/_authenticated/system-settings/security/$section'
+import { useAuthStore } from '@/stores/auth-store'
 
 import { RequestPolicies } from '..'
 import {
@@ -56,7 +56,10 @@ type PolicyBeforeLoad = (context: { params: { section: string } }) => void
 const upstreamErrorDefaults = [
   ['upstream_error', 'The upstream provider returned an error.'],
   ['upstream_rejected', 'The upstream provider rejected the request.'],
-  ['upstream_quota_exhausted', 'The upstream provider reported a quota restriction.'],
+  [
+    'upstream_quota_exhausted',
+    'The upstream provider reported a quota restriction.',
+  ],
   ['upstream_rate_limit', 'The upstream provider is rate limiting requests.'],
   ['upstream_concurrency', 'The upstream provider is temporarily unavailable.'],
   ['upstream_unavailable', 'The upstream provider is temporarily unavailable.'],
@@ -76,7 +79,9 @@ const originalLanguage = i18next.resolvedLanguage || i18next.language || 'en'
 
 function policyConfigResponse(
   language = 'en',
-  overrides: Partial<Record<UpstreamErrorCategory, string>> = upstreamErrorOverrides
+  overrides: Partial<
+    Record<UpstreamErrorCategory, string>
+  > = upstreamErrorOverrides
 ) {
   return {
     success: true,
@@ -347,7 +352,9 @@ describe('request policy settings', () => {
     )
     expect(upstreamMessageField('upstream_error')).toBeDisabled()
     expect(screen.getByRole('button', { name: 'Save Changes' })).toBeDisabled()
-    expect(screen.getByRole('button', { name: 'Restore defaults' })).toBeDisabled()
+    expect(
+      screen.getByRole('button', { name: 'Restore defaults' })
+    ).toBeDisabled()
     expect(api.patch).not.toHaveBeenCalled()
   })
 
@@ -462,7 +469,9 @@ describe('request policy settings', () => {
       fireEvent.change(upstreamMessageField('upstream_error'), {
         target: { value: 'Message submitted by the previous editor.' },
       })
-      await userEvent.click(screen.getByRole('button', { name: 'Save Changes' }))
+      await userEvent.click(
+        screen.getByRole('button', { name: 'Save Changes' })
+      )
       await waitFor(() => expect(api.patch).toHaveBeenCalledTimes(1))
       expect(upstreamMessageField('upstream_error')).toBeDisabled()
 
@@ -555,7 +564,9 @@ describe('request policy settings', () => {
       fireEvent.change(upstreamMessageField('upstream_error'), {
         target: { value: 'Literal draft from the previous editor.' },
       })
-      await userEvent.click(screen.getByRole('button', { name: 'Save Changes' }))
+      await userEvent.click(
+        screen.getByRole('button', { name: 'Save Changes' })
+      )
 
       expect(await screen.findByRole('alert')).toHaveTextContent(
         'Failed to save upstream error messages. Your draft is unchanged.'
