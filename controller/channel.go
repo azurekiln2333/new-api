@@ -1455,6 +1455,14 @@ func UpdateChannel(c *gin.Context) {
 	if channelHasSensitiveChanges(&channel, originChannel, requestData) && !requireChannelSensitiveWrite(c) {
 		return
 	}
+	// Unchanged sensitive values carry no edit intent: preserve a concurrent
+	// writer's locked values instead of restoring the pre-lock snapshot.
+	if equalStringPtr(channel.ParamOverride, originChannel.ParamOverride) {
+		channel.ParamOverride = nil
+	}
+	if equalStringPtr(channel.HeaderOverride, originChannel.HeaderOverride) {
+		channel.HeaderOverride = nil
+	}
 
 	// If the request explicitly specifies a new MultiKeyMode, apply it on top of the original info.
 	if channel.MultiKeyMode != nil && *channel.MultiKeyMode != "" {
@@ -1787,6 +1795,12 @@ func updateAuditParams(stored, baseline *model.Channel) map[string]any {
 	}
 	if !equalStringPtr(stored.ModelMapping, baseline.ModelMapping) {
 		changedFields = append(changedFields, "model_mapping")
+	}
+	if !equalStringPtr(stored.ParamOverride, baseline.ParamOverride) {
+		changedFields = append(changedFields, "param_override")
+	}
+	if !equalStringPtr(stored.HeaderOverride, baseline.HeaderOverride) {
+		changedFields = append(changedFields, "header_override")
 	}
 	if stored.Key != baseline.Key {
 		changedFields = append(changedFields, "key")

@@ -21,6 +21,7 @@ import (
 	"github.com/QuantumNous/new-api/relay/helper"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/service"
+	"github.com/QuantumNous/new-api/service/authz"
 	"github.com/QuantumNous/new-api/setting/model_setting"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
 	"github.com/gin-gonic/gin"
@@ -444,18 +445,23 @@ func TestChannelUpdatePersistsOverridesAndPublishesCache(t *testing.T) {
 	const updatedParam = `{"metadata":{"source":"override-param-updated-secret"}}`
 	for step, tc := range []struct {
 		name, header, param string
-		omit                bool
+		omit, null          bool
 		wantHeader          string
 		wantParam           string
+		changed             bool
 	}{
-		{name: "set overrides", header: firstHeader, param: firstParam, wantHeader: firstHeader, wantParam: firstParam},
-		{name: "replace overrides", header: updatedHeader, param: updatedParam, wantHeader: updatedHeader, wantParam: updatedParam},
+		{name: "set overrides", header: firstHeader, param: firstParam, wantHeader: firstHeader, wantParam: firstParam, changed: true},
+		{name: "replace overrides", header: updatedHeader, param: updatedParam, wantHeader: updatedHeader, wantParam: updatedParam, changed: true},
 		{name: "omitted overrides preserve values", omit: true, wantHeader: updatedHeader, wantParam: updatedParam},
-		{name: "empty strings clear overrides"},
+		{name: "null overrides preserve values", null: true, wantHeader: updatedHeader, wantParam: updatedParam},
+		{name: "unchanged overrides preserve values", header: updatedHeader, param: updatedParam, wantHeader: updatedHeader, wantParam: updatedParam},
+		{name: "empty strings clear overrides", changed: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			patch := map[string]any{"id": channel.Id, "name": tc.name}
-			if !tc.omit {
+			if tc.null {
+				patch["header_override"], patch["param_override"] = nil, nil
+			} else if !tc.omit {
 				patch["header_override"], patch["param_override"] = tc.header, tc.param
 			}
 			payload, err := common.Marshal(patch)
@@ -487,6 +493,15 @@ func TestChannelUpdatePersistsOverridesAndPublishesCache(t *testing.T) {
 			var audits []model.AuditEventOutbox
 			require.NoError(t, model.DB.Where("action = ?", "channel.update").Order("id").Find(&audits).Error)
 			require.Len(t, audits, step+1, "each PUT must enqueue exactly one durable audit")
+			changedFields := []string{}
+			if tc.changed {
+				changedFields = append(changedFields, "param_override", "header_override")
+			}
+			expectedAudit, err := common.Marshal(map[string]any{
+				"id": channel.Id, "name": tc.name, "changed_fields": changedFields,
+			})
+			require.NoError(t, err)
+			assert.JSONEq(t, string(expectedAudit), audits[step].ParamsJson, "audit records only the override field names that changed")
 			for _, secret := range []string{channel.Key, "override-header-first-secret", "override-header-updated-secret", "override-param-first-secret", "override-param-updated-secret"} {
 				assert.NotContains(t, audits[step].ParamsJson, secret, "audit must not contain override values or credentials")
 			}
@@ -513,7 +528,85 @@ func TestChannelUpdatePersistsOverridesAndPublishesCache(t *testing.T) {
 		assert.Equal(t, stored.ParamOverride, cached.ParamOverride)
 		var auditCount int64
 		require.NoError(t, model.DB.Model(&model.AuditEventOutbox{}).Where("action = ?", "channel.update").Count(&auditCount).Error)
-		assert.EqualValues(t, 4, auditCount, "a denied edit must not enqueue a successful audit")
+		assert.EqualValues(t, 6, auditCount, "a denied edit must not enqueue a successful audit")
+	})
+
+	t.Run("unchanged overrides preserve a concurrent sensitive edit", func(t *testing.T) {
+		// A scoped root PAT exercises the real route and sensitive-write gate
+		// without replacing the global authorization enforcer for this fixture.
+		require.NoError(t, model.DB.AutoMigrate(&model.UserAccessToken{}))
+		credential, token := createScopedAccessToken(t, rootID, 0, service.AccessTokenScopeOf(authz.ChannelWrite))
+		t.Cleanup(func() { require.NoError(t, model.DB.Delete(token).Error) })
+		const updatePath = "/api/channel/"
+		middleware.DeclareAccessTokenPermissionRoute(http.MethodPut, updatePath, authz.ChannelWrite)
+		router := gin.New()
+		router.Use(middleware.AccessTokenAudit())
+		router.PUT(updatePath, middleware.AdminAuth(), middleware.RequirePermission(authz.ChannelWrite), UpdateChannel)
+
+		concurrentPayload, err := common.Marshal(map[string]any{
+			"id": channel.Id, "header_override": updatedHeader, "param_override": updatedParam,
+		})
+		require.NoError(t, err)
+		denied := accessTokenRequest(router, http.MethodPut, updatePath, credential, "", string(concurrentPayload))
+		require.Equal(t, http.StatusForbidden, denied.Code, denied.Body.String())
+		assert.Contains(t, denied.Body.String(), "ACCESS_TOKEN_SCOPE_DENIED")
+		before, err := model.GetChannelById(channel.Id, true)
+		require.NoError(t, err)
+		require.Equal(t, common.GetPointer(""), before.HeaderOverride)
+		require.Equal(t, common.GetPointer(""), before.ParamOverride)
+		payload, err := common.Marshal(map[string]any{
+			"id": channel.Id, "name": "override-concurrent-rename",
+			"header_override": before.HeaderOverride, "param_override": before.ParamOverride,
+		})
+		require.NoError(t, err)
+
+		// Commit the authorized PUT after the first request reads its origin,
+		// before that request acquires the configuration transaction's locks.
+		const callback = "test:channel-edit-current-overrides"
+		injected := false
+		var concurrentResponse *httptest.ResponseRecorder
+		require.NoError(t, model.DB.Callback().Query().After("gorm:after_query").Register(callback, func(tx *gorm.DB) {
+			editing, ok := tx.Statement.Dest.(*model.Channel)
+			if tx.Error != nil || !ok || editing.Id != channel.Id || injected {
+				return
+			}
+			injected = true
+			concurrentResponse = putUpdateChannel(t, rootID, common.RoleRootUser, string(concurrentPayload))
+		}))
+		t.Cleanup(func() { require.NoError(t, model.DB.Callback().Query().Remove(callback)) })
+		response := accessTokenRequest(router, http.MethodPut, updatePath, credential, "", string(payload))
+		require.True(t, injected, "the authorized writer must commit after the original snapshot is read")
+		require.NotNil(t, concurrentResponse)
+		require.Equal(t, http.StatusOK, concurrentResponse.Code, concurrentResponse.Body.String())
+		var concurrentResult struct{ Success bool }
+		require.NoError(t, common.Unmarshal(concurrentResponse.Body.Bytes(), &concurrentResult))
+		require.True(t, concurrentResult.Success, concurrentResponse.Body.String())
+		require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+		var result struct {
+			Success bool          `json:"success"`
+			Data    model.Channel `json:"data"`
+		}
+		require.NoError(t, common.Unmarshal(response.Body.Bytes(), &result))
+		require.True(t, result.Success, response.Body.String())
+		assert.Equal(t, "override-concurrent-rename", result.Data.Name)
+		assert.Equal(t, common.GetPointer(updatedHeader), result.Data.HeaderOverride)
+		assert.Equal(t, common.GetPointer(updatedParam), result.Data.ParamOverride)
+		stored, err := model.GetChannelById(channel.Id, true)
+		require.NoError(t, err)
+		assert.Equal(t, result.Data.Name, stored.Name)
+		assert.Equal(t, result.Data.HeaderOverride, stored.HeaderOverride)
+		assert.Equal(t, result.Data.ParamOverride, stored.ParamOverride)
+		cached, err := model.CacheGetChannel(channel.Id)
+		require.NoError(t, err)
+		assert.Equal(t, stored.HeaderOverride, cached.HeaderOverride)
+		assert.Equal(t, stored.ParamOverride, cached.ParamOverride)
+		var audit model.AuditEventOutbox
+		require.NoError(t, model.DB.Where("action = ? AND success = ?", "channel.update", true).Order("id DESC").First(&audit).Error)
+		expectedAudit, err := common.Marshal(map[string]any{
+			"id": channel.Id, "name": result.Data.Name, "changed_fields": []string{},
+		})
+		require.NoError(t, err)
+		assert.JSONEq(t, string(expectedAudit), audit.ParamsJson, "the stale request must not claim the concurrent override changes")
 	})
 }
 
