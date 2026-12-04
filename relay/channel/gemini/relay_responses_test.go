@@ -12,6 +12,7 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/i18n"
+	"github.com/QuantumNous/new-api/model"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	relayconstant "github.com/QuantumNous/new-api/relay/constant"
 	"github.com/QuantumNous/new-api/relaykit/dto"
@@ -210,8 +211,12 @@ func TestGeminiResponsesHandlerPreservesReceivedStatusOnRejection(t *testing.T) 
 			assert.False(t, c.Writer.Written())
 
 			clientError := service.PrepareSafeClientError(c, apiErr)
-			assert.Equal(t, http.StatusOK, clientError.StatusCode)
-			assert.Equal(t, "The upstream provider returned an error.", clientError.ToOpenAIError().Message)
+			assert.Equal(t, tc.wantStatus, clientError.StatusCode, "an in-band failure keeps the gateway status, not the received 200")
+			assert.Equal(t, string(model.UpstreamErrorUnavailable), clientError.ToOpenAIError().Code, "a received 200 carrier classifies the failure as an outage")
+			assert.Equal(t, "The upstream provider is temporarily unavailable.", clientError.ToOpenAIError().Message)
+			clientUpstreamStatus, clientReceived := clientError.GetUpstreamStatusCode()
+			require.True(t, clientReceived, "the outbound copy still reports the received carrier status")
+			assert.Equal(t, upstreamStatus, clientUpstreamStatus)
 			assert.Equal(t, tc.wantStatus, apiErr.StatusCode, "outbound projection keeps the internal refusal status")
 			assert.Equal(t, tc.wantCode, apiErr.GetErrorCode())
 		})
@@ -260,7 +265,7 @@ func TestGeminiResponsesStreamFailurePreservesReceivedStatus(t *testing.T) {
 	assert.Equal(t, "response.failed", failure.Type)
 	assert.Equal(t, http.StatusOK, failure.UpstreamStatus)
 	assert.Equal(t, "failed", failure.Response.Status)
-	assert.Equal(t, "The upstream provider returned an error.", failure.Response.Error.Message)
+	assert.Equal(t, "The upstream provider is temporarily unavailable.", failure.Response.Error.Message)
 	assert.NotContains(t, recorder.Body.String(), "upstream-private-malformed-frame")
 	assert.NotContains(t, recorder.Body.String(), "event: response.completed\n")
 }

@@ -17,6 +17,7 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/i18n"
+	"github.com/QuantumNous/new-api/model"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	relayconstant "github.com/QuantumNous/new-api/relay/constant"
 	"github.com/QuantumNous/new-api/relay/helper"
@@ -940,12 +941,14 @@ func TestResponsesHandlersPreserveOnlyReceivedHTTPStatus(t *testing.T) {
 
 func TestOpenAIHandlersRejectUntypedUpstreamErrors(t *testing.T) {
 	for _, handler := range []struct {
-		name string
-		run  func(*gin.Context, *relaycommon.RelayInfo, *http.Response) (*dto.Usage, *types.NewAPIError)
+		name        string
+		run         func(*gin.Context, *relaycommon.RelayInfo, *http.Response) (*dto.Usage, *types.NewAPIError)
+		wantCode    string
+		wantMessage string
 	}{
-		{"chat", OpenaiHandler},
-		{"responses", OaiResponsesHandler},
-		{"chat to responses", OaiChatToResponsesHandler},
+		{"chat", OpenaiHandler, "upstream_error", "The upstream provider returned an error. (request id: responses-test)"},
+		{"responses", OaiResponsesHandler, string(model.UpstreamErrorUnavailable), "The upstream provider is temporarily unavailable. (request id: responses-test)"},
+		{"chat to responses", OaiChatToResponsesHandler, "upstream_error", "The upstream provider returned an error. (request id: responses-test)"},
 	} {
 		for _, tc := range []struct {
 			name string
@@ -970,8 +973,8 @@ func TestOpenAIHandlersRejectUntypedUpstreamErrors(t *testing.T) {
 				originalCode, originalMessage := apiErr.GetErrorCode(), apiErr.Error()
 				beforeRetry, beforeHealth := service.DecideRelayRetry(c, apiErr, 1), service.ShouldDisableChannel(apiErr)
 				wire := service.PrepareSafeClientError(c, apiErr).ToOpenAIError()
-				assert.Equal(t, "upstream_error", wire.Code)
-				assert.Equal(t, "The upstream provider returned an error. (request id: responses-test)", wire.Message)
+				assert.Equal(t, handler.wantCode, wire.Code, "only a handler that received a 200 carrier classifies the failure as an outage")
+				assert.Equal(t, handler.wantMessage, wire.Message)
 				assert.Empty(t, wire.Param)
 				assert.Empty(t, wire.Metadata)
 				assert.Equal(t, originalCode, apiErr.GetErrorCode())
