@@ -275,6 +275,28 @@ func TestRequestErrorMonitorDatabaseMatrix(t *testing.T) {
 					assert.Equal(t, fingerprint, page.Items[0].Fingerprint, "equal latest timestamps use fingerprint order across pages")
 				}
 
+				input.ChannelID, input.ModelName = 1, "model-00"
+				input.RetryIndex, input.AttemptSequence = 24, 25
+				inserted, err = model.RecordRequestErrorMonitor(t.Context(), db, input)
+				require.NoError(t, err)
+				require.True(t, inserted)
+				require.NoError(t, db.Model(&model.RequestErrorMonitorOccurrence{}).
+					Where("fingerprint = ? AND channel_id = ?", group.Fingerprint, 22).
+					Update("occurred_at", paginationNow-110).Error)
+				require.NoError(t, db.Model(&model.RequestErrorMonitorOccurrence{}).
+					Where("fingerprint = ? AND attempt_sequence = ?", group.Fingerprint, 25).
+					Update("occurred_at", paginationNow-10).Error)
+				repeatedGroups, err := model.GetRequestErrorMonitorGroups(t.Context(), db, model.RequestErrorMonitorFilter{
+					StartTimestamp: paginationNow - 120, EndTimestamp: paginationNow, Category: "upstream",
+				})
+				require.NoError(t, err)
+				assert.EqualValues(t, 1, repeatedGroups.Total)
+				require.Len(t, repeatedGroups.Items, 1)
+				expectedRepeated := group
+				expectedRepeated.Count = 24
+				expectedRepeated.FirstSeen, expectedRepeated.LatestSeen = paginationNow-110, paginationNow-10
+				assert.Equal(t, expectedRepeated, repeatedGroups.Items[0], "interleaved repeated dimensions keep occurrence totals, timestamp extrema, labels and first-observed dimension bounds")
+
 				var beforeCancellation model.RequestErrorMonitorState
 				require.NoError(t, db.First(&beforeCancellation, 1).Error)
 				cancelled, cancel := context.WithCancel(t.Context())
@@ -282,7 +304,7 @@ func TestRequestErrorMonitorDatabaseMatrix(t *testing.T) {
 				dimensionsReached := false
 				const cancelDimensions = "request-monitor:cancel-dimensions"
 				require.NoError(t, db.Callback().Row().After("gorm:row").Register(cancelDimensions, func(tx *gorm.DB) {
-					// Cancel after the aggregate dimension cursor opens, before
+					// Cancel after the dimension cursor opens, before
 					// completing any group page. No sleeps or timing assumptions.
 					if tx.Statement.Table == db.NamingStrategy.TableName("RequestErrorMonitorOccurrence") &&
 						len(tx.Statement.Selects) == 1 && strings.HasPrefix(tx.Statement.Selects[0], "fingerprint, channel_id, ") {
@@ -306,6 +328,8 @@ func TestRequestErrorMonitorDatabaseMatrix(t *testing.T) {
 				now := time.Now().Unix()
 				// This exact-size fixture tests the public hard bound, not stress or
 				// timing. Seed compact rows directly to avoid 50000 transactions.
+				// Every row shares one occurred_at, so ordering, eviction and grouping
+				// must follow insertion order rather than timestamp ticks.
 				rows := make([]model.RequestErrorMonitorOccurrence, model.RequestErrorMonitorCapacity)
 				for i := range rows {
 					key := sha256.Sum256([]byte(fmt.Sprintf("capacity-fixture-%d", i)))
