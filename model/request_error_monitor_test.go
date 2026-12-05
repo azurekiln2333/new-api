@@ -275,6 +275,28 @@ func TestRequestErrorMonitorDatabaseMatrix(t *testing.T) {
 					assert.Equal(t, fingerprint, page.Items[0].Fingerprint, "equal latest timestamps use fingerprint order across pages")
 				}
 
+				input.ChannelID, input.ModelName = 1, "model-00"
+				input.RetryIndex, input.AttemptSequence = 24, 25
+				inserted, err = model.RecordRequestErrorMonitor(t.Context(), db, input)
+				require.NoError(t, err)
+				require.True(t, inserted)
+				require.NoError(t, db.Model(&model.RequestErrorMonitorOccurrence{}).
+					Where("fingerprint = ? AND channel_id = ?", group.Fingerprint, 22).
+					Update("occurred_at", paginationNow-110).Error)
+				require.NoError(t, db.Model(&model.RequestErrorMonitorOccurrence{}).
+					Where("fingerprint = ? AND attempt_sequence = ?", group.Fingerprint, 25).
+					Update("occurred_at", paginationNow-10).Error)
+				repeatedGroups, err := model.GetRequestErrorMonitorGroups(t.Context(), db, model.RequestErrorMonitorFilter{
+					StartTimestamp: paginationNow - 120, EndTimestamp: paginationNow, Category: "upstream",
+				})
+				require.NoError(t, err)
+				assert.EqualValues(t, 1, repeatedGroups.Total)
+				require.Len(t, repeatedGroups.Items, 1)
+				expectedRepeated := group
+				expectedRepeated.Count = 24
+				expectedRepeated.FirstSeen, expectedRepeated.LatestSeen = paginationNow-110, paginationNow-10
+				assert.Equal(t, expectedRepeated, repeatedGroups.Items[0], "interleaved repeated dimensions keep occurrence totals, timestamp extrema, labels and first-observed dimension bounds")
+
 				var beforeCancellation model.RequestErrorMonitorState
 				require.NoError(t, db.First(&beforeCancellation, 1).Error)
 				cancelled, cancel := context.WithCancel(t.Context())
@@ -282,7 +304,7 @@ func TestRequestErrorMonitorDatabaseMatrix(t *testing.T) {
 				dimensionsReached := false
 				const cancelDimensions = "request-monitor:cancel-dimensions"
 				require.NoError(t, db.Callback().Row().After("gorm:row").Register(cancelDimensions, func(tx *gorm.DB) {
-					// Cancel after the aggregate dimension cursor opens, before
+					// Cancel after the dimension cursor opens, before
 					// completing any group page. No sleeps or timing assumptions.
 					if tx.Statement.Table == db.NamingStrategy.TableName("RequestErrorMonitorOccurrence") &&
 						len(tx.Statement.Selects) == 1 && strings.HasPrefix(tx.Statement.Selects[0], "fingerprint, channel_id, ") {
@@ -306,6 +328,8 @@ func TestRequestErrorMonitorDatabaseMatrix(t *testing.T) {
 				now := time.Now().Unix()
 				// This exact-size fixture tests the public hard bound, not stress or
 				// timing. Seed compact rows directly to avoid 50000 transactions.
+				// Every row shares one occurred_at, so ordering, eviction and grouping
+				// must follow insertion order rather than timestamp ticks.
 				rows := make([]model.RequestErrorMonitorOccurrence, model.RequestErrorMonitorCapacity)
 				for i := range rows {
 					key := sha256.Sum256([]byte(fmt.Sprintf("capacity-fixture-%d", i)))
@@ -386,7 +410,92 @@ func TestRequestErrorMonitorDatabaseMatrix(t *testing.T) {
 				require.NoError(t, db.First(&state, 1).Error)
 				assert.Equal(t, count, state.RetainedCount)
 				assert.EqualValues(t, 3, state.DiscardedTotal)
+				// All writers have joined. Observe only this grouped read, then remove
+				// the callbacks before running any failure-only diagnostic query.
+				var groupReadStarted, lastPhaseAt, dimensionCursorReturnedAt time.Time
+				var groupReadPhases []string
+				var dimensionSQL string
+				var dimensionVars []any
+				var removeReadDiagnostics []func()
+				for _, phase := range []struct {
+					name     string
+					register func(string, func(*gorm.DB)) error
+					remove   func(string) error
+				}{
+					{"lock.update.before", db.Callback().Update().Before("gorm:update").Register, db.Callback().Update().Remove},
+					{"lock.update.after", db.Callback().Update().After("gorm:update").Register, db.Callback().Update().Remove},
+					{"state.query.before", db.Callback().Query().Before("gorm:query").Register, db.Callback().Query().Remove},
+					{"state.query.after", db.Callback().Query().After("gorm:query").Register, db.Callback().Query().Remove},
+					{"dimensions.row.before", db.Callback().Row().Before("gorm:row").Register, db.Callback().Row().Remove},
+					{"dimensions.row.after", db.Callback().Row().After("gorm:row").Register, db.Callback().Row().Remove},
+				} {
+					name := "request-monitor:capacity-read:" + phase.name
+					require.NoError(t, phase.register(name, func(tx *gorm.DB) {
+						if tx.Statement.Schema == nil {
+							return
+						}
+						if strings.HasPrefix(phase.name, "dimensions.") {
+							if tx.Statement.Schema.Name != "RequestErrorMonitorOccurrence" ||
+								len(tx.Statement.Selects) != 1 || !strings.HasPrefix(tx.Statement.Selects[0], "fingerprint, channel_id, ") {
+								return
+							}
+						} else if tx.Statement.Schema.Name != "RequestErrorMonitorState" {
+							return
+						}
+						phaseAt := time.Now()
+						deadline, hasDeadline := tx.Statement.Context.Deadline()
+						remaining := time.Duration(0)
+						if hasDeadline {
+							remaining = deadline.Sub(phaseAt)
+						}
+						groupReadPhases = append(groupReadPhases, fmt.Sprintf(
+							"phase=%s since_call_start=%s since_previous_phase=%s has_deadline=%t deadline=%s remaining=%s context_error=%v operation_error=%v",
+							phase.name, phaseAt.Sub(groupReadStarted), phaseAt.Sub(lastPhaseAt), hasDeadline,
+							deadline.Format(time.RFC3339Nano), remaining, tx.Statement.Context.Err(), tx.Error))
+						lastPhaseAt = phaseAt
+						if phase.name == "dimensions.row.after" {
+							// GORM has returned from QueryContext; cursor iteration has not
+							// started. This boundary is not the aggregate execution time.
+							dimensionCursorReturnedAt = phaseAt
+							dimensionSQL = tx.Statement.SQL.String()
+							dimensionVars = append([]any(nil), tx.Statement.Vars...)
+						}
+					}))
+					remove := sync.OnceFunc(func() { assert.NoError(t, phase.remove(name)) })
+					t.Cleanup(remove)
+					removeReadDiagnostics = append(removeReadDiagnostics, remove)
+				}
+				groupReadStarted = time.Now()
+				lastPhaseAt = groupReadStarted
 				groups, err := model.GetRequestErrorMonitorGroups(t.Context(), db, model.RequestErrorMonitorFilter{})
+				groupReadReturnedAt := time.Now()
+				for _, remove := range removeReadDiagnostics {
+					remove()
+				}
+				if err != nil {
+					t.Logf("capacity grouped read: dialect=%s elapsed=%s error=%v", dialect, groupReadReturnedAt.Sub(groupReadStarted), err)
+					for _, phase := range groupReadPhases {
+						t.Log(phase)
+					}
+					if !dimensionCursorReturnedAt.IsZero() {
+						t.Logf("dimension Row callback return to grouped read return (includes cursor iteration and transaction cleanup): %s", groupReadReturnedAt.Sub(dimensionCursorReturnedAt))
+					}
+					if dialect == "sqlite" && dimensionSQL != "" {
+						// Replay the captured statement and fixture-only parameters for
+						// its plan, using a fresh diagnostic budget after rollback.
+						t.Logf("SQLite dimension SQL: %s; parameters: %#v", dimensionSQL, dimensionVars)
+						explainCtx, cancelExplain := context.WithTimeout(context.Background(), 5*time.Second)
+						var plan []struct {
+							ID      int
+							Parent  int
+							NotUsed int `gorm:"column:notused"`
+							Detail  string
+						}
+						explainErr := db.WithContext(explainCtx).Raw("EXPLAIN QUERY PLAN "+dimensionSQL, dimensionVars...).Scan(&plan).Error
+						cancelExplain()
+						t.Logf("SQLite dimension EXPLAIN QUERY PLAN: error=%v rows=%+v", explainErr, plan)
+					}
+				}
 				require.NoError(t, err)
 				assert.EqualValues(t, 2, groups.Total)
 				require.Len(t, groups.Items, 2)
