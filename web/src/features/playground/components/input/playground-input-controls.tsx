@@ -98,6 +98,7 @@ export function PlaygroundInputControls({
       groups={groups}
       onGroupChange={onGroupChange}
       disabled={isSelectorDisabled}
+      isLoadingModels={isModelLoading}
     />
   )
 
