@@ -29,9 +29,10 @@ import { createInstance } from 'i18next'
 import { I18nextProvider } from 'react-i18next'
 import { beforeEach, expect, it, vi } from 'vitest'
 
-import { formatNumber } from '@/lib/format'
+import { formatLogQuota, formatNumber } from '@/lib/format'
 
 import { usageLogSchema, type UsageLog } from '../../data/schema'
+import { formatLogTokenSummary } from '../../lib/format'
 import {
   MOBILE_LOG_VIEW_MODES,
   MOBILE_LOG_VIEW_STORAGE_KEY,
@@ -155,16 +156,12 @@ it('shows the processing node in compact and expanded cards without showing the 
     ],
   })
   const compact = screen.getByRole('button', { expanded: false })
-  expect(screen.getByText('processor-us')).toBeVisible()
+  expect(within(compact).queryByText('processor-us')).toBeNull()
   await user.click(compact)
-  expect(
-    screen.getByRole('button', { name: 'Processing Node: processor-us' })
-  ).toBeVisible()
-  expect(
-    screen.queryByText(/submit-hk|historical-node/)
-  ).not.toBeInTheDocument()
+  expect(screen.getByText(`Processing Node processor-us`)).toBeVisible()
+  expect(screen.queryByText(/submit-hk|historical-node/)).not.toBeInTheDocument()
   await user.click(screen.getByRole('button', { name: 'Hide sensitive data' }))
-  expect(screen.queryByText('processor-us')).not.toBeInTheDocument()
+  expect(screen.queryByText(/processor-us/)).not.toBeInTheDocument()
 })
 
 it('shows model mismatch evidence when tapping the mobile model badge', async () => {
@@ -456,9 +453,13 @@ it('keeps an absent model readable when a rejected compact row is expanded', asy
     logs: [{ ...log, type: 5, channel: 0, channel_name: '', model_name: '' }],
   })
   const row = screen.getByRole('button', { expanded: false })
-  expect(within(row).getByText('-')).toBeVisible()
+  expect(screen.getByText('-')).toBeVisible()
   await userEvent.setup().click(row)
-  expect(screen.getByLabelText('Model: -')).toBeVisible()
+  expect(
+    within(row.closest('[data-slot="mobile-log-row"]') as HTMLElement).getByText(
+      'No additional details recorded'
+    )
+  ).toBeVisible()
   expect(screen.queryByText('#0')).not.toBeInTheDocument()
 })
 
@@ -532,32 +533,32 @@ it('shows loading placeholders without displaying stale log fields', () => {
 })
 
 it.each([false, true])(
-  'leads a collapsed row with a wrapping model, mode and measured throughput for streaming=%s',
+  'leads a dense row with time, mode, model, channel and cost for streaming=%s',
   (streaming) => {
     renderCompactLogs({ logs: [{ ...log, is_stream: streaming }] })
     const row = screen.getByRole('button', { expanded: false })
-    const model = within(row).getByText(longName)
-    expect(model).toHaveClass('[overflow-wrap:anywhere]')
-    expect(model).not.toHaveClass('truncate')
     const primary = row.closest('[data-slot="mobile-log-primary"]')
     expect(primary).not.toBeNull()
-    const stream = within(primary as HTMLElement).getByText(
-      streaming ? 'Stream' : 'Non-stream'
-    )
-    expect(stream).toBeVisible()
-    expect(row).not.toContainElement(stream)
-    expect(within(primary as HTMLElement).getByText('533 t/s')).toBeVisible()
-    expect(within(primary as HTMLElement).queryByText('Input')).toBeNull()
-    expect(within(primary as HTMLElement).queryByText('Cost')).toBeNull()
-    expect(screen.getByText('Input')).toBeVisible()
-    expect(screen.getByText('1,200')).toBeVisible()
-    expect(screen.getByText('Output')).toBeVisible()
-    expect(screen.getByText('800')).toBeVisible()
-    expect(screen.getByText('backend-production-token')).toBeVisible()
-    expect(screen.getByText('production-admin')).toBeVisible()
+    const header = primary as HTMLElement
+    // Time, status, model and cost share the first line, so every row keeps its
+    // identity visible without expanding.
+    expect(within(header).getByText(/^\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/)).toBeVisible()
     expect(
-      screen.queryByRole('button', { name: /Channel:/ })
-    ).not.toBeInTheDocument()
+      within(header).getByText(streaming ? 'Stream' : 'Non-stream')
+    ).toBeVisible()
+    expect(within(header).getByText(longName)).toBeVisible()
+    expect(within(header).getByText(formatLogQuota(log.quota))).toBeVisible()
+    expect(row).not.toContainElement(
+      within(header).getByText(streaming ? 'Stream' : 'Non-stream')
+    )
+    // The second line keeps token, channel, token name, user and duration.
+    expect(within(row).getByText(`↑${formatLogTokenSummary(1200)} ↓${formatLogTokenSummary(800)}`)).toBeVisible()
+    expect(within(row).getByText(`${longName} #372`)).toBeVisible()
+    expect(within(row).getByText('backend-production-token')).toBeVisible()
+    expect(within(row).getByText('production-admin')).toBeVisible()
+    expect(within(row).getByText('1.5s')).toBeVisible()
+    expect(within(row).queryByText('Input')).toBeNull()
+    expect(within(row).queryByText(`Channel: ${longName} #372`)).toBeNull()
   }
 )
 
@@ -611,7 +612,7 @@ it('retains stream failure evidence outside the collapsed expand button', async 
         is_stream: true,
         other: JSON.stringify({
           stream_status: {
-            status: 'error',
+            status: 'upstream_closed',
             end_reason: 'upstream_closed',
             error_count: 2,
           },
@@ -630,9 +631,101 @@ it('retains stream failure evidence outside the collapsed expand button', async 
   expect(screen.getByText('upstream_closed')).toBeVisible()
   expect(screen.getByText('Soft Errors: 2')).toBeVisible()
   expect(expand).toHaveAttribute('aria-expanded', 'false')
+  // The dense row states the failure in words, so it cannot be mistaken for an
+  // HTTP status field.
+  expect(
+    screen.queryByText('Stream Status upstream_closed')
+  ).not.toBeInTheDocument()
 })
 
-it('expands a compact row into the full card using the keyboard', async () => {
+it('states a stream failure in the expanded summary, not as a raw identifier', async () => {
+  const user = userEvent.setup()
+  renderCompactLogs({
+    logs: [
+      {
+        ...log,
+        is_stream: true,
+        other: JSON.stringify({
+          stream_status: {
+            status: 'upstream_closed',
+            end_reason: 'upstream_closed',
+            error_count: 2,
+          },
+        }),
+      },
+    ],
+  })
+  await user.click(screen.getByRole('button', { expanded: false }))
+  const summary = screen
+    .getByRole('button', { expanded: true })
+    .closest('[data-slot="mobile-log-row"]')
+    ?.querySelector('[data-slot="mobile-log-expanded"]')
+  expect(summary).not.toBeNull()
+  expect(
+    within(summary as HTMLElement).getByText('Stream Status Error · Soft Errors 2')
+  ).toBeVisible()
+  expect(
+    within(summary as HTMLElement).queryByText('upstream_closed')
+  ).toBeNull()
+})
+
+it('keeps a whole list of logs compact until one row is expanded', () => {
+  renderCompactLogs({
+    logs: [
+      { ...log, id: 1 },
+      { ...log, id: 2, model_name: 'second-model' },
+      { ...log, id: 3, model_name: 'third-model' },
+    ],
+  })
+  const expanders = screen.getAllByRole('button', { expanded: false })
+  expect(expanders).toHaveLength(3)
+  for (const expander of expanders) {
+    expect(
+      within(expander).queryByText('Input')
+    ).not.toBeInTheDocument()
+    expect(
+      expander.closest('[data-slot="mobile-log-expanded"]')
+    ).toBeNull()
+  }
+})
+
+it('expands a dense row into a height-limited summary with only the missing facts', async () => {
+  const user = userEvent.setup()
+  renderCompactLogs({
+    logs: [
+      {
+        ...log,
+        other: JSON.stringify({
+          cache_tokens: 300,
+          group_ratio: 1,
+          admin_info: { node_name: 'processor-us' },
+        }),
+      },
+    ],
+  })
+  const row = screen.getByRole('button', { expanded: false }).closest(
+    '[data-slot="mobile-log-row"]'
+  )
+  expect(row).not.toBeNull()
+  await user.click(screen.getByRole('button', { expanded: false }))
+  const expanded = screen.getByRole('button', { expanded: true })
+    .closest('[data-slot="mobile-log-row"]')
+    ?.querySelector('[data-slot="mobile-log-expanded"]')
+  expect(expanded).not.toBeNull()
+  const summary = expanded as HTMLElement
+  // Bounded so a long log cannot push the next row off the screen.
+  expect(summary).toHaveClass('max-h-40')
+  expect(summary).toHaveClass('overflow-y-auto')
+  // Cache, group and node are absent from the row, so they belong here.
+  expect(within(summary).getByText('Cache ↓ 300')).toBeVisible()
+  expect(within(summary).getByText('Group enterprise-production')).toBeVisible()
+  expect(within(summary).getByText('Processing Node processor-us')).toBeVisible()
+  // Facts already shown in the row must not be repeated.
+  expect(within(summary).queryByText(`↑` + '1.2K' + ` ↓` + '800')).toBeNull()
+  expect(within(summary).queryByText('1.5s')).toBeNull()
+})
+
+it('keeps the full card one tap away inside the expanded summary', async () => {
   const user = userEvent.setup()
   renderCompactLogs()
 
@@ -640,6 +733,9 @@ it('expands a compact row into the full card using the keyboard', async () => {
   await user.keyboard('{Enter}')
 
   expect(screen.getByRole('button', { expanded: true })).toBeVisible()
+  const details = screen.getByText('Full details').closest('details')
+  expect(details).not.toBeNull()
+  await user.click(within(details as HTMLElement).getByText('Full details'))
   const channel = screen.getByRole('button', {
     name: `Channel: ${longName} #372`,
   })
@@ -649,10 +745,15 @@ it('expands a compact row into the full card using the keyboard', async () => {
   expect(within(card as HTMLElement).getByText('Input')).toBeVisible()
 })
 
-it('keeps large compact token counts exact and separated by readable labels', () => {
+it('keeps large token quantities exact in the expanded summary', async () => {
+  const user = userEvent.setup()
   renderCompactLogs({
     logs: [{ ...log, prompt_tokens: 318574217, completion_tokens: 0 }],
   })
+  // The dense row keeps the compact summary the list is sized around.
+  expect(screen.getByText(`↑${formatLogTokenSummary(318574217)} ↓-`)).toBeVisible()
+  await user.click(screen.getByRole('button', { expanded: false }))
+  await user.click(screen.getByText('Full details'))
   const input = screen.getByText('318,574,217')
   expect(input).toBeVisible()
   expect(input).toHaveClass('[overflow-wrap:anywhere]')
@@ -664,7 +765,8 @@ it('keeps large compact token counts exact and separated by readable labels', ()
   expect(screen.queryByText(/318\.57M|↑318/)).not.toBeInTheDocument()
 })
 
-it('updates exact compact token counts with each interface language and invalid-locale fallback', async () => {
+it('updates exact token counts in the full card with each interface language and invalid-locale fallback', async () => {
+  const user = userEvent.setup()
   const i18n = createInstance()
   await i18n.init({
     lng: 'en',
@@ -685,6 +787,8 @@ it('updates exact compact token counts with each interface language and invalid-
       </QueryClientProvider>
     </I18nextProvider>
   )
+  await user.click(screen.getByRole('button', { expanded: false }))
+  await user.click(screen.getByText('Full details'))
   for (const [language, value] of [
     ['en', '41,258'],
     ['zhCN', '41,258'],
