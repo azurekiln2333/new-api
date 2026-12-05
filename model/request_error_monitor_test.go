@@ -386,7 +386,92 @@ func TestRequestErrorMonitorDatabaseMatrix(t *testing.T) {
 				require.NoError(t, db.First(&state, 1).Error)
 				assert.Equal(t, count, state.RetainedCount)
 				assert.EqualValues(t, 3, state.DiscardedTotal)
+				// All writers have joined. Observe only this grouped read, then remove
+				// the callbacks before running any failure-only diagnostic query.
+				var groupReadStarted, lastPhaseAt, dimensionCursorReturnedAt time.Time
+				var groupReadPhases []string
+				var dimensionSQL string
+				var dimensionVars []any
+				var removeReadDiagnostics []func()
+				for _, phase := range []struct {
+					name     string
+					register func(string, func(*gorm.DB)) error
+					remove   func(string) error
+				}{
+					{"lock.update.before", db.Callback().Update().Before("gorm:update").Register, db.Callback().Update().Remove},
+					{"lock.update.after", db.Callback().Update().After("gorm:update").Register, db.Callback().Update().Remove},
+					{"state.query.before", db.Callback().Query().Before("gorm:query").Register, db.Callback().Query().Remove},
+					{"state.query.after", db.Callback().Query().After("gorm:query").Register, db.Callback().Query().Remove},
+					{"dimensions.row.before", db.Callback().Row().Before("gorm:row").Register, db.Callback().Row().Remove},
+					{"dimensions.row.after", db.Callback().Row().After("gorm:row").Register, db.Callback().Row().Remove},
+				} {
+					name := "request-monitor:capacity-read:" + phase.name
+					require.NoError(t, phase.register(name, func(tx *gorm.DB) {
+						if tx.Statement.Schema == nil {
+							return
+						}
+						if strings.HasPrefix(phase.name, "dimensions.") {
+							if tx.Statement.Schema.Name != "RequestErrorMonitorOccurrence" ||
+								len(tx.Statement.Selects) != 1 || !strings.HasPrefix(tx.Statement.Selects[0], "fingerprint, channel_id, ") {
+								return
+							}
+						} else if tx.Statement.Schema.Name != "RequestErrorMonitorState" {
+							return
+						}
+						phaseAt := time.Now()
+						deadline, hasDeadline := tx.Statement.Context.Deadline()
+						remaining := time.Duration(0)
+						if hasDeadline {
+							remaining = deadline.Sub(phaseAt)
+						}
+						groupReadPhases = append(groupReadPhases, fmt.Sprintf(
+							"phase=%s since_call_start=%s since_previous_phase=%s has_deadline=%t deadline=%s remaining=%s context_error=%v operation_error=%v",
+							phase.name, phaseAt.Sub(groupReadStarted), phaseAt.Sub(lastPhaseAt), hasDeadline,
+							deadline.Format(time.RFC3339Nano), remaining, tx.Statement.Context.Err(), tx.Error))
+						lastPhaseAt = phaseAt
+						if phase.name == "dimensions.row.after" {
+							// GORM has returned from QueryContext; cursor iteration has not
+							// started. This boundary is not the aggregate execution time.
+							dimensionCursorReturnedAt = phaseAt
+							dimensionSQL = tx.Statement.SQL.String()
+							dimensionVars = append([]any(nil), tx.Statement.Vars...)
+						}
+					}))
+					remove := sync.OnceFunc(func() { assert.NoError(t, phase.remove(name)) })
+					t.Cleanup(remove)
+					removeReadDiagnostics = append(removeReadDiagnostics, remove)
+				}
+				groupReadStarted = time.Now()
+				lastPhaseAt = groupReadStarted
 				groups, err := model.GetRequestErrorMonitorGroups(t.Context(), db, model.RequestErrorMonitorFilter{})
+				groupReadReturnedAt := time.Now()
+				for _, remove := range removeReadDiagnostics {
+					remove()
+				}
+				if err != nil {
+					t.Logf("capacity grouped read: dialect=%s elapsed=%s error=%v", dialect, groupReadReturnedAt.Sub(groupReadStarted), err)
+					for _, phase := range groupReadPhases {
+						t.Log(phase)
+					}
+					if !dimensionCursorReturnedAt.IsZero() {
+						t.Logf("dimension Row callback return to grouped read return (includes cursor iteration and transaction cleanup): %s", groupReadReturnedAt.Sub(dimensionCursorReturnedAt))
+					}
+					if dialect == "sqlite" && dimensionSQL != "" {
+						// Replay the captured statement and fixture-only parameters for
+						// its plan, using a fresh diagnostic budget after rollback.
+						t.Logf("SQLite dimension SQL: %s; parameters: %#v", dimensionSQL, dimensionVars)
+						explainCtx, cancelExplain := context.WithTimeout(context.Background(), 5*time.Second)
+						var plan []struct {
+							ID      int
+							Parent  int
+							NotUsed int `gorm:"column:notused"`
+							Detail  string
+						}
+						explainErr := db.WithContext(explainCtx).Raw("EXPLAIN QUERY PLAN "+dimensionSQL, dimensionVars...).Scan(&plan).Error
+						cancelExplain()
+						t.Logf("SQLite dimension EXPLAIN QUERY PLAN: error=%v rows=%+v", explainErr, plan)
+					}
+				}
 				require.NoError(t, err)
 				assert.EqualValues(t, 2, groups.Total)
 				require.Len(t, groups.Items, 2)
