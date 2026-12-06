@@ -43,6 +43,45 @@ type RouteWrite =
   | { kind: 'save'; request: ModelKeyRouteSave }
   | { kind: 'reset'; request: ModelKeyRouteReset }
 
+// Share read capacity across rendered cards; TanStack Query owns caching,
+// deduplication, retries and cancellation for each exact query identity.
+const MAX_CONCURRENT_KEY_ROUTE_READS = 4
+const waitingKeyRouteReads: Array<() => void> = []
+let activeKeyRouteReads = 0
+
+async function readModelKeyRouteOrder(
+  model: string,
+  group: string,
+  signal: AbortSignal
+): Promise<ModelKeyRouteOrder> {
+  signal.throwIfAborted()
+  await new Promise<void>((resolve, reject) => {
+    const start = () => {
+      signal.removeEventListener('abort', cancel)
+      activeKeyRouteReads += 1
+      resolve()
+    }
+    const cancel = () => {
+      const index = waitingKeyRouteReads.indexOf(start)
+      if (index !== -1) waitingKeyRouteReads.splice(index, 1)
+      reject(signal.reason)
+    }
+    if (activeKeyRouteReads < MAX_CONCURRENT_KEY_ROUTE_READS) {
+      start()
+    } else {
+      waitingKeyRouteReads.push(start)
+      signal.addEventListener('abort', cancel, { once: true })
+    }
+  })
+  try {
+    signal.throwIfAborted()
+    return await getModelKeyRouteOrder(model, group, signal)
+  } finally {
+    activeKeyRouteReads -= 1
+    waitingKeyRouteReads.shift()?.()
+  }
+}
+
 export function useModelKeyRouteOrder(props: {
   model: string
   group: string
@@ -72,16 +111,12 @@ export function useModelKeyRouteOrder(props: {
   const query = useQuery({
     queryKey,
     queryFn: ({ signal }) =>
-      getModelKeyRouteOrder(props.model, props.group, signal),
-    enabled:
-      props.expanded &&
-      props.available &&
-      props.identity.canRead &&
-      !saving &&
-      !dragging,
+      readModelKeyRouteOrder(props.model, props.group, signal),
+    enabled: props.available && props.identity.canRead && !saving && !dragging,
     staleTime: CHANNEL_CONCURRENCY_REFRESH_MS,
-    refetchInterval: CHANNEL_CONCURRENCY_REFRESH_MS,
+    refetchInterval: props.expanded ? CHANNEL_CONCURRENCY_REFRESH_MS : false,
     refetchIntervalInBackground: false,
+    refetchOnReconnect: props.expanded,
     refetchOnWindowFocus: false,
     meta: { errorToast: false },
   })
@@ -164,7 +199,7 @@ export function useModelKeyRouteOrder(props: {
         if (expanded.current) {
           await query.refetch()
         } else {
-          // A collapsed card refreshes on its next expansion, never in hiding.
+          // Mark the collapsed snapshot stale without an immediate refetch.
           await client.invalidateQueries({
             queryKey,
             exact: true,
