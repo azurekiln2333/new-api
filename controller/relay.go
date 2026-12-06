@@ -669,6 +669,7 @@ func waitForChannelGrant(c *gin.Context, info *relaycommon.RelayInfo) (*service.
 			candidates = slices.DeleteFunc(candidates, func(candidate service.ChannelWaitCandidate) bool { return candidate.ChannelID == grant.ChannelID })
 			continue
 		}
+		grant.Lease.AttributeSelectedKey(c)
 		info.UsingGroup = group
 		if info.TokenGroup == "auto" {
 			common.SetContextKey(c, constant.ContextKeyAutoGroup, group)
