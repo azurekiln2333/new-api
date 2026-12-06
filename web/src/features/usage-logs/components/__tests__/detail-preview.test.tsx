@@ -206,9 +206,7 @@ test.each([undefined, ''])(
     fireEvent.click(preview)
     const dialog = within(await screen.findByRole('dialog'))
 
-    expect(
-      dialog.queryByText('Upstream service tier')
-    ).not.toBeInTheDocument()
+    expect(dialog.queryByText('Upstream service tier')).not.toBeInTheDocument()
     expect(dialog.queryByText('Fast (priority)')).not.toBeInTheDocument()
   }
 )
