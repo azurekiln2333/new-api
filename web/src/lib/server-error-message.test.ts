@@ -123,7 +123,8 @@ describe('server error message mapping', () => {
         })
       ).toBe(
         i18next.t(
-          getServerErrorMessageKey({ code: 'AUTH_SESSION_ISSUANCE_LIMIT' }) ?? ''
+          getServerErrorMessageKey({ code: 'AUTH_SESSION_ISSUANCE_LIMIT' }) ??
+            ''
         )
       )
     } finally {
@@ -148,7 +149,10 @@ describe('server error message mapping', () => {
     'renders a translated retry hint with valid and invalid interface locales ($language)',
     async ({ language, translations }) => {
       const originalLanguage = i18next.language
-      const originalResources = i18next.hasResourceBundle(language, 'translation')
+      const originalResources = i18next.hasResourceBundle(
+        language,
+        'translation'
+      )
         ? structuredClone(i18next.getResourceBundle(language, 'translation'))
         : undefined
       const key = 'Too many requests, retry in {{seconds}} seconds'
