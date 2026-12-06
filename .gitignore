@@ -24,7 +24,6 @@ tiktoken_cache
 .gomodcache/
 .cache
 .plans
-.claude
 .cursor
 
 electron/node_modules
@@ -48,3 +47,20 @@ go.work.sum
 # Trellis: raw agent session transcripts and Python caches stay local
 .trellis/**/pi-*.jsonl
 .trellis/**/__pycache__/
+
+# Agent platforms: the shared Trellis agents, hooks, skills and settings in
+# .claude/, .codex/, .pi/ and .agents/skills/ are tracked so every checkout
+# gets the same workflow. Personal and runtime files stay local.
+.claude/settings.local.json
+.claude/scheduled_tasks.lock
+.claude/scheduled_tasks.json
+.claude/routines/.state/
+.claude/worktrees/
+.claude/checkpoints/
+.claude/mailbox/
+.claude/agent-registry.json
+.claude/agent-memory-local
+.claude/first-run
+.claude/assistant-daemon-state.json
+**/__pycache__/
+*.pyc
