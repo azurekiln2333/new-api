@@ -395,7 +395,7 @@ describe('model cards', () => {
     const statusStrip = screen.getByRole('img', {
       name: 'Success rate',
     })
-    expect(statusStrip).toHaveClass('w-11', 'grid-cols-5', 'gap-0.5')
+    expect(statusStrip).toHaveClass('w-9', 'grid-cols-5', 'gap-0.5')
     expect(statusStrip.children).toHaveLength(5)
     expect(statusStrip).not.toHaveClass('justify-between')
   })
