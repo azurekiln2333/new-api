@@ -40,6 +40,7 @@ interface ConversationPanelProps {
   onCreateProject: (name: string) => void
   onRenameProject: (projectId: string, name: string) => void
   onDeleteProject: (projectId: string) => void
+  onExport?: (conversationIds: string[]) => void
 }
 
 export function ConversationPanel(props: ConversationPanelProps) {
@@ -84,6 +85,7 @@ export function ConversationPanel(props: ConversationPanelProps) {
             onArchive={props.onArchive}
             onDelete={props.onDelete}
             onDeleteProject={props.onDeleteProject}
+            onExport={props.onExport}
             onMoveToProject={props.onMoveToProject}
             onRename={props.onRename}
             onRenameProject={props.onRenameProject}

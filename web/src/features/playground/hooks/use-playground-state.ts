@@ -32,6 +32,7 @@ import {
   getInitialPlaygroundConfig,
   loadConversationIndex,
   loadConversationMessages,
+  loadConversationMessagesForExport,
   nextActiveConversationId,
   normalizeConversationTitle,
   normalizeProjectName,
@@ -44,6 +45,7 @@ import {
   type MessageStateUpdater,
   type StorageSaveResult,
 } from '../lib'
+import { downloadPlaygroundSessions } from '../lib/conversation/session-export'
 import type {
   Message,
   PlaygroundConfig,
@@ -464,6 +466,29 @@ export function usePlaygroundState() {
     ]
   )
 
+  const exportConversations = useCallback(
+    (conversationIds: string[]) => {
+      const selectedIds = new Set(conversationIds)
+      const selected = conversationsRef.current.filter((conversation) =>
+        selectedIds.has(conversation.id)
+      )
+      downloadPlaygroundSessions(
+        selected,
+        (conversationId) => {
+          const pending = pendingSavesRef.current.get(conversationId)
+          if (pending) return pending
+          if (conversationId === activeConversationIdRef.current) {
+            return messagesRef.current
+          }
+          return loadConversationMessagesForExport(conversationId)
+        },
+        config,
+        parameterEnabled
+      )
+    },
+    [config, parameterEnabled]
+  )
+
   const dismissStorageFailure = useCallback(() => {
     storageFailureDismissedRef.current = true
     setStorageFailure(null)
@@ -594,6 +619,7 @@ export function usePlaygroundState() {
     renameProject,
     deleteProject,
     moveConversationToProject,
+    exportConversations,
     dismissStorageFailure,
   }
 }

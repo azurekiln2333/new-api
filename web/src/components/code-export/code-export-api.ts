@@ -19,6 +19,7 @@ For commercial licensing, please contact support@quantumnous.com
 import { t } from 'i18next'
 
 import { api } from '@/lib/api'
+import { downloadBlob } from '@/lib/download'
 import { createServerError } from '@/lib/server-error-message'
 
 /**
@@ -122,14 +123,8 @@ export function downloadCodeExport(
   request: CodeExportRequest,
   blob: Blob
 ): void {
-  const url = URL.createObjectURL(blob)
-  const link = document.createElement('a')
-  link.href = url
-  link.download = `${request.scope}-codes-${Date.now()}.${request.format ?? 'txt'}`
-  document.body.append(link)
-  link.click()
-  link.remove()
-  URL.revokeObjectURL(url)
+  const filename = `${request.scope}-codes-${Date.now()}.${request.format ?? 'txt'}`
+  downloadBlob(filename, blob)
 }
 
 /** Lists the caller's committed create batches, newest first. */
