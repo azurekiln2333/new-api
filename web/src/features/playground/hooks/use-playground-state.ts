@@ -21,6 +21,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { useAuthStore } from '@/stores/auth-store'
 
 import { DEFAULT_CONFIG, DEFAULT_PARAMETER_ENABLED } from '../constants'
+import { downloadPlaygroundSessions } from '../lib/conversation/session-export'
 import {
   applyMessageStateUpdate,
   canSelectPlaygroundChannel,
@@ -32,6 +33,7 @@ import {
   getInitialPlaygroundConfig,
   loadConversationIndex,
   loadConversationMessages,
+  loadConversationMessagesForExport,
   nextActiveConversationId,
   normalizeConversationTitle,
   normalizeProjectName,
@@ -464,6 +466,29 @@ export function usePlaygroundState() {
     ]
   )
 
+  const exportConversations = useCallback(
+    (conversationIds: string[]) => {
+      const selectedIds = new Set(conversationIds)
+      const selected = conversationsRef.current.filter((conversation) =>
+        selectedIds.has(conversation.id)
+      )
+      downloadPlaygroundSessions(
+        selected,
+        (conversationId) => {
+          const pending = pendingSavesRef.current.get(conversationId)
+          if (pending) return pending
+          if (conversationId === activeConversationIdRef.current) {
+            return messagesRef.current
+          }
+          return loadConversationMessagesForExport(conversationId)
+        },
+        config,
+        parameterEnabled
+      )
+    },
+    [config, parameterEnabled]
+  )
+
   const dismissStorageFailure = useCallback(() => {
     storageFailureDismissedRef.current = true
     setStorageFailure(null)
@@ -594,6 +619,7 @@ export function usePlaygroundState() {
     renameProject,
     deleteProject,
     moveConversationToProject,
+    exportConversations,
     dismissStorageFailure,
   }
 }

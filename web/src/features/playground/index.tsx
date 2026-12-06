@@ -79,6 +79,7 @@ function PlaygroundSession() {
     renameProject,
     deleteProject,
     moveConversationToProject,
+    exportConversations,
     dismissStorageFailure,
   } = usePlaygroundState()
   const [isHistoryOpen, setIsHistoryOpen] = useState(false)
@@ -180,6 +181,7 @@ function PlaygroundSession() {
       onCreateProject={createProject}
       onDelete={handleDeleteConversation}
       onDeleteProject={deleteProject}
+      onExport={exportConversations}
       onMoveToProject={moveConversationToProject}
       onArchive={handleArchiveConversation}
       onRename={renameConversation}

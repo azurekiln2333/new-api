@@ -18,6 +18,7 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import {
   ChevronDownIcon,
+  DownloadIcon,
   FolderIcon,
   MoreHorizontalIcon,
   PencilIcon,
@@ -25,6 +26,7 @@ import {
 } from 'lucide-react'
 import { useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
+import { toast } from 'sonner'
 
 import { ConfirmDialog } from '@/components/confirm-dialog'
 import { Button } from '@/components/ui/button'
@@ -36,6 +38,7 @@ import {
 import {
   DropdownMenu,
   DropdownMenuContent,
+  DropdownMenuGroup,
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
@@ -61,6 +64,7 @@ interface ConversationListProps {
   onMoveToProject: (conversationId: string, projectId: string | null) => void
   onRenameProject: (projectId: string, name: string) => void
   onDeleteProject: (projectId: string) => void
+  onExport?: (conversationIds: string[]) => void
 }
 
 export function ConversationList(props: ConversationListProps) {
@@ -68,6 +72,9 @@ export function ConversationList(props: ConversationListProps) {
   const [renamingId, setRenamingId] = useState<string | null>(null)
   const [deletingId, setDeletingId] = useState<string | null>(null)
   const [archivedOpen, setArchivedOpen] = useState(false)
+  const [selectedIds, setSelectedIds] = useState<ReadonlySet<string>>(
+    () => new Set()
+  )
   const [collapsedProjectIds, setCollapsedProjectIds] = useState<
     ReadonlySet<string>
   >(() => new Set())
@@ -111,8 +118,62 @@ export function ConversationList(props: ConversationListProps) {
     (conversation) => conversation.id === deletingId
   )
 
+  const selectedConversations = props.conversations.filter((conversation) =>
+    selectedIds.has(conversation.id)
+  )
+
+  const setConversationSelected = (id: string, checked: boolean): void => {
+    setSelectedIds((current) => {
+      const next = new Set(current)
+      if (checked) {
+        next.add(id)
+      } else {
+        next.delete(id)
+      }
+      return next
+    })
+  }
+
+  const exportConversations = (ids: string[]): void => {
+    if (ids.length === 0) return
+    try {
+      props.onExport?.(ids)
+    } catch {
+      toast.error(t('Operation failed'))
+    }
+  }
+
   return (
     <div className='flex flex-col gap-0.5'>
+      {props.onExport ? (
+        <div className='mb-2 flex flex-col gap-1'>
+          <Button
+            className='h-auto min-h-7 justify-start whitespace-normal text-start'
+            disabled={selectedConversations.length === 0}
+            size='sm'
+            type='button'
+            variant='outline'
+            onClick={() => {
+              exportConversations(
+                selectedConversations.map((item) => item.id)
+              )
+            }}
+          >
+            <DownloadIcon aria-hidden='true' />
+            {t('Export selected chats')}
+          </Button>
+          {selectedConversations.length > 0 ? (
+            <Button
+              size='sm'
+              type='button'
+              variant='ghost'
+              onClick={() => setSelectedIds(new Set())}
+            >
+              {t('Clear selection')}
+            </Button>
+          ) : null}
+        </div>
+      ) : null}
       {props.conversations.length === 0 ? (
         <p className='text-muted-foreground px-2 py-6 text-center text-xs'>
           {t('No chats yet')}
@@ -131,6 +192,13 @@ export function ConversationList(props: ConversationListProps) {
                   onDelete={() => setDeletingId(conversation.id)}
                   onMoveToProject={(projectId) =>
                     props.onMoveToProject(conversation.id, projectId)
+                  }
+                  checked={selectedIds.has(conversation.id)}
+                  onCheckedChange={
+                    props.onExport
+                      ? (checked) =>
+                          setConversationSelected(conversation.id, checked)
+                      : undefined
                   }
                   onRename={() => setRenamingId(conversation.id)}
                   onSelect={() => props.onSelect(conversation.id)}
@@ -193,19 +261,40 @@ export function ConversationList(props: ConversationListProps) {
                   <span className='sr-only'>{t('More options')}</span>
                 </DropdownMenuTrigger>
                 <DropdownMenuContent align='end' className='w-40'>
-                  <DropdownMenuItem
-                    onClick={() => setRenamingProjectId(projectId)}
-                  >
-                    <PencilIcon />
-                    {t('Rename')}
-                  </DropdownMenuItem>
-                  <DropdownMenuItem
-                    variant='destructive'
-                    onClick={() => setDeletingProjectId(projectId)}
-                  >
-                    <Trash2Icon />
-                    {t('Delete')}
-                  </DropdownMenuItem>
+                  <DropdownMenuGroup>
+                    {props.onExport ? (
+                      <DropdownMenuItem
+                        disabled={
+                          !props.conversations.some(
+                            (item) => item.projectId === projectId
+                          )
+                        }
+                        onClick={() =>
+                          exportConversations(
+                            props.conversations
+                              .filter((item) => item.projectId === projectId)
+                              .map((item) => item.id)
+                          )
+                        }
+                      >
+                        <DownloadIcon aria-hidden='true' />
+                        {t('Export project')}
+                      </DropdownMenuItem>
+                    ) : null}
+                    <DropdownMenuItem
+                      onClick={() => setRenamingProjectId(projectId)}
+                    >
+                      <PencilIcon />
+                      {t('Rename')}
+                    </DropdownMenuItem>
+                    <DropdownMenuItem
+                      variant='destructive'
+                      onClick={() => setDeletingProjectId(projectId)}
+                    >
+                      <Trash2Icon />
+                      {t('Delete')}
+                    </DropdownMenuItem>
+                  </DropdownMenuGroup>
                 </DropdownMenuContent>
               </DropdownMenu>
             </div>
@@ -219,6 +308,13 @@ export function ConversationList(props: ConversationListProps) {
                   onDelete={() => setDeletingId(conversation.id)}
                   onMoveToProject={(nextProjectId) =>
                     props.onMoveToProject(conversation.id, nextProjectId)
+                  }
+                  checked={selectedIds.has(conversation.id)}
+                  onCheckedChange={
+                    props.onExport
+                      ? (checked) =>
+                          setConversationSelected(conversation.id, checked)
+                      : undefined
                   }
                   onRename={() => setRenamingId(conversation.id)}
                   onSelect={() => props.onSelect(conversation.id)}
@@ -261,6 +357,13 @@ export function ConversationList(props: ConversationListProps) {
                 onDelete={() => setDeletingId(conversation.id)}
                 onMoveToProject={(projectId) =>
                   props.onMoveToProject(conversation.id, projectId)
+                }
+                checked={selectedIds.has(conversation.id)}
+                onCheckedChange={
+                  props.onExport
+                    ? (checked) =>
+                        setConversationSelected(conversation.id, checked)
+                    : undefined
                 }
                 onRename={() => setRenamingId(conversation.id)}
                 onSelect={() => props.onSelect(conversation.id)}
