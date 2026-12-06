@@ -19,6 +19,8 @@ For commercial licensing, please contact support@quantumnous.com
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 
+import { render, screen } from '@testing-library/react'
+import { createElement } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { THEME_STORAGE_KEYS } from '@/lib/theme-storage'
@@ -53,6 +55,105 @@ afterEach(() => {
   vi.restoreAllMocks()
   localStorage.clear()
   document.documentElement.classList.remove('light', 'dark')
+})
+
+describe('index.html first-load state', () => {
+  beforeEach(() => {
+    const page = new DOMParser().parseFromString(html, 'text/html')
+    const root = page.getElementById('root')
+    if (!root) throw new Error('The HTML template must contain #root')
+    document.body.append(document.importNode(root, true))
+  })
+
+  afterEach(() => {
+    document.getElementById('root')?.remove()
+  })
+
+  it('shows a self-contained loader before the application bundle runs', () => {
+    const root = document.getElementById('root')!
+    const loader = root.querySelector<HTMLElement>('[aria-busy="true"]')
+    expect(loader).not.toBeNull()
+    expect(loader).toHaveAttribute('role', 'status')
+    const style = window.getComputedStyle(loader!)
+    expect(style.position).toBe('fixed')
+    expect(Number.parseFloat(style.inset)).toBe(0)
+    expect(style.display).toBe('grid')
+    expect(style.placeItems).toBe('center')
+    expect(root.querySelector('script, link, img')).toBeNull()
+
+    const rules = Array.from(root.querySelector('style')!.sheet!.cssRules)
+    const bar = rules.find(
+      (rule) => (rule as CSSStyleRule).selectorText === '#boot:before'
+    ) as CSSStyleRule
+    const spinner = rules.find(
+      (rule) => (rule as CSSStyleRule).selectorText === '#boot:after'
+    ) as CSSStyleRule
+    expect(bar.style.getPropertyValue('height')).toBe('2px')
+    expect(bar.style.getPropertyValue('background')).toBe('currentColor')
+    expect(bar.style.getPropertyValue('animation')).toContain('infinite')
+    expect(spinner.style.getPropertyValue('width')).toBe('24px')
+    expect(spinner.style.getPropertyValue('height')).toBe('24px')
+    expect(spinner.style.getPropertyValue('border-right-color')).toBe(
+      'transparent'
+    )
+    expect(spinner.style.getPropertyValue('animation')).toContain('infinite')
+  })
+
+  it.each([
+    { saved: 'light', systemDark: true, background: 'rgb(255, 255, 255)' },
+    { saved: 'dark', systemDark: false, background: 'rgb(30, 30, 30)' },
+    { saved: 'system', systemDark: true, background: 'rgb(30, 30, 30)' },
+    { saved: 'system', systemDark: false, background: 'rgb(255, 255, 255)' },
+  ])(
+    'uses $saved theme with systemDark=$systemDark before React mounts',
+    ({ saved, systemDark, background }) => {
+      localStorage.setItem(THEME_STORAGE_KEYS.mode, saved)
+      mockSystemDarkMode(systemDark)
+      runBootScript()
+
+      const loader = document.querySelector<HTMLElement>('[aria-busy="true"]')!
+      expect(window.getComputedStyle(loader).backgroundColor).toBe(background)
+    }
+  )
+
+  it('supports system dark mode without JavaScript and reduced motion', () => {
+    const rules = Array.from(
+      document.querySelector<HTMLStyleElement>('#root style')!.sheet!.cssRules
+    )
+    const dark = rules.find(
+      (rule) =>
+        (rule as CSSMediaRule).conditionText?.replace(/\s/g, '') ===
+        '(prefers-color-scheme:dark)'
+    ) as CSSMediaRule
+    const reduced = rules.find(
+      (rule) =>
+        (rule as CSSMediaRule).conditionText?.replace(/\s/g, '') ===
+        '(prefers-reduced-motion:reduce)'
+    ) as CSSMediaRule
+
+    const darkStyle = dark.cssRules[0] as CSSStyleRule
+    expect(darkStyle.selectorText).toBe('html:not(.light) #boot')
+    const darkSurface = document.createElement('div')
+    darkSurface.style.background =
+      darkStyle.style.getPropertyValue('background')
+    expect(darkSurface.style.backgroundColor).toBe('rgb(30, 30, 30)')
+    const reducedStyle = reduced.cssRules[0] as CSSStyleRule
+    expect(reducedStyle.selectorText.replace(/\s/g, '')).toBe(
+      '#boot:before,#boot:after'
+    )
+    expect(reducedStyle.style.getPropertyValue('animation')).toBe('none')
+  })
+
+  it('replaces the loader and its styles on the first React render', () => {
+    const root = document.getElementById('root')!
+
+    render(createElement('main', null, 'Application ready'), {
+      container: root,
+    })
+
+    expect(screen.getByRole('main')).toHaveTextContent('Application ready')
+    expect(root.querySelector('[aria-busy], style')).toBeNull()
+  })
 })
 
 describe('index.html theme boot script', () => {
