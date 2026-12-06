@@ -146,7 +146,7 @@ function renderModelsPage(options: {
             ...serverOrder,
             model: options.routedModel ?? params.model,
             group: params.group,
-          },,
+          },
         },
       }
     }

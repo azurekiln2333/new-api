@@ -178,8 +178,8 @@ func TestModelKeyRouteDatabaseMatrix(t *testing.T) {
 				unchanged, err := GetModelKeyRouteOrder("save-model", "default")
 				require.NoError(t, err)
 				assert.Equal(t, saved, unchanged, "rejected writes leave every position intact")
-				appended, err := UpdateChannelKeyAllocations(a.Id, a.ChannelInfo.KeyEntryRevision, func(entries []ChannelKeyEntry) ([]ChannelKeyEntry, error) {
-					return append(entries, ChannelKeyEntry{Key: "new-route-test-credential", Status: common.ChannelStatusEnabled}), nil
+				appended, err := UpdateChannelKeyAllocations(a.Id, a.ChannelInfo.KeyEntryRevision, func(entries []ChannelKeyEntry) ([]ChannelKeyEntry, []ChannelKeyEntry, error) {
+					return append(entries, ChannelKeyEntry{Key: "new-route-test-credential", Status: common.ChannelStatusEnabled}), nil, nil
 				})
 				require.NoError(t, err)
 				newID := appended.KeyEntryIDs[2]

@@ -19,8 +19,7 @@ For commercial licensing, please contact support@quantumnous.com
 import { useQueryClient } from '@tanstack/react-query'
 import { getRouteApi, useNavigate } from '@tanstack/react-router'
 import { Plus } from 'lucide-react'
-import { useCallback, useEffect, useState } from 'react'
-import type { ReactNode } from 'react'
+import { useCallback, useEffect, useState, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { SectionPageLayout } from '@/components/layout'
@@ -45,10 +44,10 @@ import { VendorsTable } from './components/vendors-table'
 import { useModelDeploymentSettings } from './hooks/use-model-deployment-settings'
 import { deploymentsQueryKeys } from './lib'
 import {
+  type ModelsSectionId,
   MODELS_DEFAULT_SECTION,
   MODELS_SECTION_IDS,
 } from './section-registry'
-import type { ModelsSectionId } from './section-registry'
 
 const route = getRouteApi('/_authenticated/models/$section')
 
