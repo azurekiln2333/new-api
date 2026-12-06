@@ -363,6 +363,7 @@ func migrateDB() error {
 		&RedemptionBatchClaim{},
 		&Ability{},
 		&ModelChannelPriority{},
+		&ModelKeyRoute{},
 		&Log{},
 		&Midjourney{},
 		&TopUp{},

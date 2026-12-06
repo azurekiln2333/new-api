@@ -1,0 +1,349 @@
+package model
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/QuantumNous/new-api/common"
+	"github.com/glebarez/sqlite"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"gorm.io/driver/mysql"
+	"gorm.io/driver/postgres"
+	"gorm.io/gorm"
+	"gorm.io/gorm/schema"
+)
+
+func newModelKeyRouteTestChannel(t *testing.T, name, modelName, group string, priority int64, weight uint, keyCount int) Channel {
+	t.Helper()
+	keys := make([]string, keyCount)
+	for index := range keys {
+		keys[index] = fmt.Sprintf("route-test-credential-%s-%d", name, index)
+	}
+	channel := Channel{
+		Type: 1, Status: common.ChannelStatusEnabled, Name: name, Key: strings.Join(keys, "\n"),
+		Models: modelName, Group: group, Priority: &priority, Weight: &weight,
+		ChannelInfo: ChannelInfo{IsMultiKey: keyCount > 1},
+	}
+	require.NoError(t, channel.Insert())
+	require.Len(t, channel.KeyEntryIDs, keyCount)
+	return channel
+}
+
+func modelKeyRouteTestEntryIDs(order ModelKeyRouteOrder) []int64 {
+	ids := make([]int64, len(order.Items))
+	for index, item := range order.Items {
+		ids[index] = item.EntryID
+	}
+	return ids
+}
+
+func TestModelKeyRouteDatabaseMatrix(t *testing.T) {
+	for _, dialect := range []string{"sqlite", "mysql", "postgres"} {
+		t.Run(dialect, func(t *testing.T) {
+			var driver gorm.Dialector
+			switch dialect {
+			case "sqlite":
+				driver = sqlite.Open(":memory:")
+			case "mysql":
+				dsn := os.Getenv("TEST_MYSQL_DSN")
+				if dsn == "" {
+					t.Skip("TEST_MYSQL_DSN not configured")
+				}
+				driver = mysql.Open(dsn)
+			case "postgres":
+				dsn := os.Getenv("TEST_POSTGRES_DSN")
+				if dsn == "" {
+					t.Skip("TEST_POSTGRES_DSN not configured")
+				}
+				driver = postgres.Open(dsn)
+			}
+			db, err := gorm.Open(driver, &gorm.Config{NamingStrategy: schema.NamingStrategy{TablePrefix: "key_route_test_"}})
+			require.NoError(t, err)
+			pool, err := db.DB()
+			require.NoError(t, err)
+			pool.SetMaxOpenConns(1)
+			previousDB, previousType := DB, common.MainDatabaseType()
+			previousMemory, previousRedis := common.MemoryCacheEnabled, common.RedisEnabled
+			channelSyncLock.Lock()
+			previousChannels, previousGroups, previousConfigs := channelsIDM, group2model2channels, channel2advancedCustomConfig
+			previousPriorities, previousRoutes := modelChannelPriorityIndex, modelKeyRouteIndex
+			userBoundChannelsLock.Lock()
+			previousBindings := userBoundChannels
+			userBoundChannels = nil
+			userBoundChannelsLock.Unlock()
+			channelsIDM, group2model2channels, channel2advancedCustomConfig = nil, nil, nil
+			modelChannelPriorityIndex, modelKeyRouteIndex = nil, nil
+			channelSyncLock.Unlock()
+			previousAliases := taskAliasViewPtr.Load()
+			DB = db
+			common.SetMainDatabaseType(common.DatabaseType(dialect))
+			common.MemoryCacheEnabled, common.RedisEnabled = false, false
+			t.Setenv("CHANNEL_BUDGET_ENABLED", "false")
+			initCol()
+			tables := []any{&ModelKeyRoute{}, &ModelChannelPriority{}, &ChannelKeyEntry{}, &Ability{}, &Channel{}, &Option{}, &SystemTask{}}
+			t.Cleanup(func() {
+				assert.NoError(t, db.Migrator().DropTable(tables...))
+				DB = previousDB
+				common.SetMainDatabaseType(previousType)
+				common.MemoryCacheEnabled, common.RedisEnabled = previousMemory, previousRedis
+				initCol()
+				channelSyncLock.Lock()
+				channelsIDM, group2model2channels, channel2advancedCustomConfig = previousChannels, previousGroups, previousConfigs
+				modelChannelPriorityIndex, modelKeyRouteIndex = previousPriorities, previousRoutes
+				userBoundChannelsLock.Lock()
+				userBoundChannels = previousBindings
+				userBoundChannelsLock.Unlock()
+				channelSyncLock.Unlock()
+				taskAliasViewPtr.Store(previousAliases)
+				require.NoError(t, pool.Close())
+			})
+			// ChannelKeyEntry has a fixed physical table name, so isolate it
+			// explicitly even though the other fixture tables have a prefix.
+			require.NoError(t, db.Migrator().DropTable(tables...))
+			for range 2 {
+				require.NoError(t, db.AutoMigrate(tables...))
+			}
+			var version string
+			versionQuery := "SELECT version()"
+			if dialect == "sqlite" {
+				versionQuery = "SELECT sqlite_version()"
+			}
+			require.NoError(t, db.Raw(versionQuery).Scan(&version).Error)
+			t.Logf("database=%s version=%s", dialect, version)
+
+			t.Run("default uses effective priorities weight channel identity and key position", func(t *testing.T) {
+				a := newModelKeyRouteTestChannel(t, "default-a", "default-model", "default,second", 100, 1, 2)
+				b := newModelKeyRouteTestChannel(t, "default-b", "default-model", "default,second", 90, 1, 2)
+				c := newModelKeyRouteTestChannel(t, "default-c", "default-model", "default,second", 90, 3, 1)
+				d := newModelKeyRouteTestChannel(t, "default-d", "default-model", "default,second", 90, 3, 1)
+				e := newModelKeyRouteTestChannel(t, "default-e", "default-model", "default,second", 95, 1, 1)
+				initial, err := GetModelKeyRouteOrder("default-model", "default")
+				require.NoError(t, err)
+				assert.False(t, initial.Custom)
+				assert.Empty(t, initial.CustomScope)
+				require.Len(t, initial.Items, 7)
+				assert.Equal(t, []int64{a.KeyEntryIDs[0], a.KeyEntryIDs[1], e.KeyEntryIDs[0], c.KeyEntryIDs[0], d.KeyEntryIDs[0], b.KeyEntryIDs[0], b.KeyEntryIDs[1]}, modelKeyRouteTestEntryIDs(initial))
+				assert.Equal(t, 0, initial.Items[0].KeyIndex)
+				assert.Equal(t, 1, initial.Items[1].KeyIndex)
+				require.NoError(t, db.Create(&[]ModelChannelPriority{
+					{ScopeKey: modelChannelPriorityScopeKey("default-model", ""), Model: "default-model", ChannelId: b.Id, Priority: 150},
+					{ScopeKey: modelChannelPriorityScopeKey("default-model", "default"), Model: "default-model", GroupName: "default", ChannelId: c.Id, Priority: 200},
+				}).Error)
+				groupOrder, err := GetModelKeyRouteOrder("default-model", "default")
+				require.NoError(t, err)
+				assert.Equal(t, []int64{c.KeyEntryIDs[0], b.KeyEntryIDs[0], b.KeyEntryIDs[1], a.KeyEntryIDs[0], a.KeyEntryIDs[1], e.KeyEntryIDs[0], d.KeyEntryIDs[0]}, modelKeyRouteTestEntryIDs(groupOrder))
+				assert.Equal(t, int64(200), groupOrder.Items[0].ChannelPriority)
+				assert.NotEqual(t, initial.Revision, groupOrder.Revision)
+				otherGroup, err := GetModelKeyRouteOrder("default-model", "second")
+				require.NoError(t, err)
+				assert.Equal(t, []int64{b.KeyEntryIDs[0], b.KeyEntryIDs[1], a.KeyEntryIDs[0], a.KeyEntryIDs[1], e.KeyEntryIDs[0], c.KeyEntryIDs[0], d.KeyEntryIDs[0]}, modelKeyRouteTestEntryIDs(otherGroup))
+			})
+
+			t.Run("cross channel save revision permutation new key and reset", func(t *testing.T) {
+				a := newModelKeyRouteTestChannel(t, "save-a", "save-model", "default", 100, 1, 2)
+				b := newModelKeyRouteTestChannel(t, "save-b", "save-model", "default", 90, 1, 1)
+				common.MemoryCacheEnabled = true
+				defer func() { common.MemoryCacheEnabled = false }()
+				require.NoError(t, ReloadChannelCache(context.Background()))
+				initial, err := GetModelKeyRouteOrder("save-model", "default")
+				require.NoError(t, err)
+				ids := []int64{a.KeyEntryIDs[1], b.KeyEntryIDs[0], a.KeyEntryIDs[0]}
+				saved, err := SaveModelKeyRouteOrder("save-model", "default", initial.Revision, ids)
+				require.NoError(t, err)
+				assert.True(t, saved.Custom)
+				assert.Equal(t, "group", saved.CustomScope)
+				assert.Equal(t, ids, modelKeyRouteTestEntryIDs(saved))
+				persisted, err := GetModelKeyRouteOrder("save-model", "default")
+				require.NoError(t, err)
+				assert.Equal(t, saved, persisted)
+				refs := []KeyRouteRef{{ChannelID: a.Id, EntryID: ids[0]}, {ChannelID: b.Id, EntryID: ids[1]}, {ChannelID: a.Id, EntryID: ids[2]}}
+				assert.Equal(t, refs, ModelKeyRouteFor("default", "save-model"), "save publishes without a reload")
+				copy := ModelKeyRouteFor("default", "save-model")
+				require.Len(t, copy, len(refs))
+				copy[0].EntryID = 0
+				assert.Equal(t, refs, ModelKeyRouteFor("default", "save-model"), "callers cannot mutate the index")
+				_, err = SaveModelKeyRouteOrder("save-model", "default", initial.Revision, ids)
+				assert.ErrorIs(t, err, ErrModelKeyRouteConflict)
+				_, err = ResetModelKeyRouteOrder("save-model", "default", initial.Revision)
+				assert.ErrorIs(t, err, ErrModelKeyRouteConflict)
+				for _, invalid := range [][]int64{nil, ids[:2], {ids[0], ids[0], ids[2]}, {ids[0], ids[1], -1}} {
+					_, err := SaveModelKeyRouteOrder("save-model", "default", saved.Revision, invalid)
+					assert.ErrorIs(t, err, ErrModelKeyRouteInvalid)
+				}
+				unchanged, err := GetModelKeyRouteOrder("save-model", "default")
+				require.NoError(t, err)
+				assert.Equal(t, saved, unchanged, "rejected writes leave every position intact")
+				appended, err := UpdateChannelKeyAllocations(a.Id, a.ChannelInfo.KeyEntryRevision, func(entries []ChannelKeyEntry) ([]ChannelKeyEntry, error) {
+					return append(entries, ChannelKeyEntry{Key: "new-route-test-credential", Status: common.ChannelStatusEnabled}), nil
+				})
+				require.NoError(t, err)
+				newID := appended.KeyEntryIDs[2]
+				withNew, err := GetModelKeyRouteOrder("save-model", "default")
+				require.NoError(t, err)
+				assert.Equal(t, append(slices.Clone(ids), newID), modelKeyRouteTestEntryIDs(withNew))
+				for index, item := range withNew.Items {
+					assert.Equal(t, index == len(ids), item.New)
+				}
+				_, err = SaveModelKeyRouteOrder("save-model", "default", saved.Revision, append(slices.Clone(ids), newID))
+				assert.ErrorIs(t, err, ErrModelKeyRouteConflict, "candidate additions invalidate the editor revision")
+				reset, err := ResetModelKeyRouteOrder("save-model", "default", withNew.Revision)
+				require.NoError(t, err)
+				assert.False(t, reset.Custom)
+				assert.Empty(t, reset.CustomScope)
+				assert.Equal(t, []int64{a.KeyEntryIDs[0], a.KeyEntryIDs[1], newID, b.KeyEntryIDs[0]}, modelKeyRouteTestEntryIDs(reset))
+				assert.Nil(t, ModelKeyRouteFor("default", "save-model"))
+				var count int64
+				require.NoError(t, db.Model(&ModelKeyRoute{}).Where("scope_key = ?", modelChannelPriorityScopeKey("save-model", "default")).Count(&count).Error)
+				assert.Zero(t, count)
+			})
+
+			t.Run("group scope wins and reset restores all groups in both routing modes", func(t *testing.T) {
+				a := newModelKeyRouteTestChannel(t, "scope-a", "scope-model", "default,second", 100, 1, 1)
+				b := newModelKeyRouteTestChannel(t, "scope-b", "scope-model", "default,second", 90, 1, 1)
+				initial, err := GetModelKeyRouteOrder("scope-model", "")
+				require.NoError(t, err)
+				_, err = SaveModelKeyRouteOrder("scope-model", "", initial.Revision, []int64{b.KeyEntryIDs[0], a.KeyEntryIDs[0]})
+				require.NoError(t, err)
+				group, err := GetModelKeyRouteOrder("scope-model", "default")
+				require.NoError(t, err)
+				assert.Equal(t, "all", group.CustomScope)
+				saved, err := SaveModelKeyRouteOrder("scope-model", "default", group.Revision, []int64{a.KeyEntryIDs[0], b.KeyEntryIDs[0]})
+				require.NoError(t, err)
+				assert.Equal(t, "group", saved.CustomScope)
+				for _, memory := range []bool{false, true} {
+					common.MemoryCacheEnabled = memory
+					if memory {
+						require.NoError(t, ReloadChannelCache(context.Background()))
+					}
+					assert.Equal(t, []KeyRouteRef{{ChannelID: a.Id, EntryID: a.KeyEntryIDs[0]}, {ChannelID: b.Id, EntryID: b.KeyEntryIDs[0]}}, ModelKeyRouteFor("default", "scope-model"))
+					assert.Equal(t, []KeyRouteRef{{ChannelID: b.Id, EntryID: b.KeyEntryIDs[0]}, {ChannelID: a.Id, EntryID: a.KeyEntryIDs[0]}}, ModelKeyRouteFor("second", "scope-model"))
+				}
+				reset, err := ResetModelKeyRouteOrder("scope-model", "default", saved.Revision)
+				require.NoError(t, err)
+				assert.Equal(t, "all", reset.CustomScope)
+				assert.Equal(t, []int64{b.KeyEntryIDs[0], a.KeyEntryIDs[0]}, modelKeyRouteTestEntryIDs(reset))
+				assert.Equal(t, []KeyRouteRef{{ChannelID: b.Id, EntryID: b.KeyEntryIDs[0]}, {ChannelID: a.Id, EntryID: a.KeyEntryIDs[0]}}, ModelKeyRouteFor("default", "scope-model"))
+				common.MemoryCacheEnabled = false
+			})
+
+			t.Run("model scopes retired keys disabled status remarks and string identity", func(t *testing.T) {
+				channel := newModelKeyRouteTestChannel(t, "candidate-scopes", "candidate-model,other-model", "default", 100, 1, 5)
+				updated, err := MutateChannelKeyEntries(context.Background(), channel.Id, channel.ChannelInfo.KeyEntryRevision, func(_ *gorm.DB, _ *Channel, entries []ChannelKeyEntry) ([]ChannelKeyEntry, []ChannelKeyEntry, error) {
+					entries[0].Status = common.ChannelStatusManuallyDisabled
+					require.NoError(t, entries[0].SetRemark("route note 甲"))
+					require.NoError(t, entries[1].SetKeyModels([]string{"other-model"}))
+					entries[2].ScopeMode, entries[2].Models = "allowlist", "[]"
+					entries[3].BoundUserId = 17
+					require.NoError(t, entries[3].SetKeyModels([]string{"candidate-model"}))
+					return entries[:4], entries[4:], nil
+				})
+				require.NoError(t, err)
+				order, err := GetModelKeyRouteOrder("candidate-model", "default")
+				require.NoError(t, err)
+				require.Len(t, order.Items, 2)
+				assert.Equal(t, []int64{updated.KeyEntryIDs[0], updated.KeyEntryIDs[3]}, modelKeyRouteTestEntryIDs(order))
+				assert.Equal(t, common.ChannelStatusManuallyDisabled, order.Items[0].KeyStatus)
+				assert.Equal(t, "route note 甲", order.Items[0].KeyName)
+				assert.Empty(t, order.Items[1].KeyName)
+				assert.Equal(t, 17, order.Items[1].BoundUserID)
+				assert.Equal(t, 3, order.Items[1].KeyIndex)
+				encoded, err := common.Marshal(order)
+				require.NoError(t, err)
+				assert.Contains(t, string(encoded), fmt.Sprintf(`"entry_id":"%d"`, updated.KeyEntryIDs[0]))
+				assert.NotContains(t, string(encoded), "route-test-credential")
+				// Disabled channels remain visible with their actual status.
+				require.NoError(t, db.Model(&Channel{}).Where("id = ?", channel.Id).Update("status", common.ChannelStatusManuallyDisabled).Error)
+				require.NoError(t, db.Model(&Ability{}).Where("channel_id = ?", channel.Id).Update("enabled", false).Error)
+				disabled, err := GetModelKeyRouteOrder("candidate-model", "default")
+				require.NoError(t, err)
+				assert.Equal(t, modelKeyRouteTestEntryIDs(order), modelKeyRouteTestEntryIDs(disabled))
+				assert.Equal(t, common.ChannelStatusManuallyDisabled, disabled.Items[0].ChannelStatus)
+			})
+
+			t.Run("exact model precedes normalized fallback and case scopes stay separate", func(t *testing.T) {
+				a := newModelKeyRouteTestChannel(t, "fallback-a", "fallback-model", "default", 100, 1, 1)
+				b := newModelKeyRouteTestChannel(t, "fallback-b", "fallback-model", "default", 90, 1, 1)
+				alias := "fallback-model@effort:max"
+				initial, err := GetModelKeyRouteOrder(alias, "default")
+				require.NoError(t, err)
+				assert.Equal(t, "fallback-model", initial.Model)
+				_, err = SaveModelKeyRouteOrder(alias, "default", initial.Revision, []int64{b.KeyEntryIDs[0], a.KeyEntryIDs[0]})
+				require.NoError(t, err)
+				for _, memory := range []bool{false, true} {
+					common.MemoryCacheEnabled = memory
+					if memory {
+						require.NoError(t, ReloadChannelCache(context.Background()))
+					}
+					assert.Equal(t, []KeyRouteRef{{ChannelID: b.Id, EntryID: b.KeyEntryIDs[0]}, {ChannelID: a.Id, EntryID: a.KeyEntryIDs[0]}}, ModelKeyRouteFor("default", alias))
+				}
+				common.MemoryCacheEnabled = false
+				exact := newModelKeyRouteTestChannel(t, "exact-alias", alias, "default", 50, 1, 1)
+				upper := newModelKeyRouteTestChannel(t, "upper-alias", "Fallback-Model", "Default", 50, 1, 1)
+				exactOrder, err := GetModelKeyRouteOrder(alias, "default")
+				require.NoError(t, err)
+				assert.False(t, exactOrder.Custom, "a real exact catalog model never inherits its stripped model's route")
+				_, err = SaveModelKeyRouteOrder(alias, "default", exactOrder.Revision, []int64{exact.KeyEntryIDs[0]})
+				require.NoError(t, err)
+				upperOrder, err := GetModelKeyRouteOrder("Fallback-Model", "Default")
+				require.NoError(t, err)
+				_, err = SaveModelKeyRouteOrder("Fallback-Model", "Default", upperOrder.Revision, []int64{upper.KeyEntryIDs[0]})
+				require.NoError(t, err)
+				for _, memory := range []bool{false, true} {
+					common.MemoryCacheEnabled = memory
+					if memory {
+						require.NoError(t, ReloadChannelCache(context.Background()))
+					}
+					assert.Equal(t, []KeyRouteRef{{ChannelID: exact.Id, EntryID: exact.KeyEntryIDs[0]}}, ModelKeyRouteFor("default", alias))
+					assert.Equal(t, []KeyRouteRef{{ChannelID: b.Id, EntryID: b.KeyEntryIDs[0]}, {ChannelID: a.Id, EntryID: a.KeyEntryIDs[0]}}, ModelKeyRouteFor("default", "fallback-model"))
+					assert.Equal(t, []KeyRouteRef{{ChannelID: upper.Id, EntryID: upper.KeyEntryIDs[0]}}, ModelKeyRouteFor("Default", "Fallback-Model"))
+					assert.Nil(t, ModelKeyRouteFor("default", "Fallback-Model"))
+				}
+				common.MemoryCacheEnabled = false
+			})
+
+			t.Run("all channel deletion paths prune both scopes", func(t *testing.T) {
+				for _, path := range []string{"single", "batch", "status", "disabled"} {
+					t.Run(path, func(t *testing.T) {
+						modelName := "prune-" + path
+						channel := newModelKeyRouteTestChannel(t, modelName, modelName, "default", 100, 1, 1)
+						for _, group := range []string{"", "default"} {
+							order, err := GetModelKeyRouteOrder(modelName, group)
+							require.NoError(t, err)
+							_, err = SaveModelKeyRouteOrder(modelName, group, order.Revision, channel.KeyEntryIDs)
+							require.NoError(t, err)
+						}
+						common.MemoryCacheEnabled = true
+						defer func() { common.MemoryCacheEnabled = false }()
+						require.NoError(t, ReloadChannelCache(context.Background()))
+						switch path {
+						case "single":
+							require.NoError(t, channel.Delete())
+						case "batch":
+							_, err := BatchDeleteChannels([]int{channel.Id})
+							require.NoError(t, err)
+						case "status":
+							require.NoError(t, db.Model(&Channel{}).Where("id = ?", channel.Id).Update("status", common.ChannelStatusManuallyDisabled).Error)
+							_, err := DeleteChannelByStatus(int64(common.ChannelStatusManuallyDisabled))
+							require.NoError(t, err)
+						case "disabled":
+							require.NoError(t, db.Model(&Channel{}).Where("id = ?", channel.Id).Update("status", common.ChannelStatusAutoDisabled).Error)
+							_, err := DeleteDisabledChannel()
+							require.NoError(t, err)
+						}
+						var count int64
+						require.NoError(t, db.Model(&ModelKeyRoute{}).Where("channel_id = ?", channel.Id).Count(&count).Error)
+						assert.Zero(t, count)
+						assert.Nil(t, ModelKeyRouteFor("default", modelName), "deletion publishes immediately")
+						common.MemoryCacheEnabled = false
+						assert.Nil(t, ModelKeyRouteFor("default", modelName))
+					})
+				}
+			})
+		})
+	}
+}

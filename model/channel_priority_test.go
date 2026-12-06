@@ -64,8 +64,8 @@ func int64Value(value int64) *int64 { return &value }
 func TestModelChannelPriorityRouting(t *testing.T) {
 	useScheduledChannelDatabase(t)
 	// The shared fixture migrates only the ordinary routing tables.
-	require.NoError(t, DB.AutoMigrate(&ModelChannelPriority{}))
-	t.Cleanup(func() { _ = DB.Migrator().DropTable(&ModelChannelPriority{}) })
+	require.NoError(t, DB.AutoMigrate(&ModelChannelPriority{}, &ModelKeyRoute{}))
+	t.Cleanup(func() { _ = DB.Migrator().DropTable(&ModelKeyRoute{}, &ModelChannelPriority{}) })
 	common.MemoryCacheEnabled = true
 
 	weight := uint(1)
@@ -456,7 +456,7 @@ func TestModelChannelPriorityDatabaseMatrix(t *testing.T) {
 			common.MemoryCacheEnabled = false
 			initCol()
 			t.Cleanup(func() {
-				require.NoError(t, db.Migrator().DropTable(&ModelChannelPriority{}, &Ability{}, &Channel{}, &Option{}))
+				require.NoError(t, db.Migrator().DropTable(&ModelKeyRoute{}, &ModelChannelPriority{}, &Ability{}, &Channel{}, &Option{}))
 				channelSyncLock.Lock()
 				modelChannelPriorityIndex = nil
 				channelSyncLock.Unlock()
@@ -474,7 +474,7 @@ func TestModelChannelPriorityDatabaseMatrix(t *testing.T) {
 			require.NoError(t, db.Raw(query).Scan(&version).Error)
 			t.Logf("database version: %s", version)
 
-			tables := []any{&Channel{}, &Ability{}, &ModelChannelPriority{}, &Option{}}
+			tables := []any{&Channel{}, &Ability{}, &ModelChannelPriority{}, &ModelKeyRoute{}, &Option{}}
 			// Startup runs the additive migration on every boot; both passes must succeed.
 			require.NoError(t, db.AutoMigrate(tables...))
 			require.NoError(t, db.AutoMigrate(tables...))
@@ -880,7 +880,7 @@ func TestModelChannelPriorityDatabaseMatrix(t *testing.T) {
 				require.NotNil(t, untried)
 				assert.Equal(t, channels[1].Id, untried.Id)
 				// Restore the additive table for the remaining subtests.
-				require.NoError(t, DB.AutoMigrate(&ModelChannelPriority{}))
+				require.NoError(t, DB.AutoMigrate(&ModelChannelPriority{}, &ModelKeyRoute{}))
 			})
 
 			t.Run("mysql repeatable read snapshot conflicts", func(t *testing.T) {

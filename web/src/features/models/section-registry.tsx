@@ -23,6 +23,11 @@ import { createSectionRegistry } from '@/features/system-settings/utils/section-
  */
 const MODELS_SECTIONS = [
   {
+    id: 'routing',
+    titleKey: 'Model routing',
+    build: () => null,
+  },
+  {
     id: 'metadata',
     titleKey: 'Models',
     build: () => null, // Content is rendered directly in the page component
@@ -52,7 +57,7 @@ const modelsRegistry = createSectionRegistry<
   []
 >({
   sections: MODELS_SECTIONS,
-  defaultSection: 'metadata',
+  defaultSection: 'routing',
   basePath: '/models',
   urlStyle: 'path',
 })

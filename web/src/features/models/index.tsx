@@ -19,7 +19,8 @@ For commercial licensing, please contact support@quantumnous.com
 import { useQueryClient } from '@tanstack/react-query'
 import { getRouteApi, useNavigate } from '@tanstack/react-router'
 import { Plus } from 'lucide-react'
-import { useCallback, useEffect, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useState } from 'react'
+import type { ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { SectionPageLayout } from '@/components/layout'
@@ -35,6 +36,7 @@ import { DeploymentAccessGuard } from './components/deployment-access-guard'
 import { DeploymentsTable } from './components/deployments-table'
 import { CreateDeploymentDrawer } from './components/dialogs/create-deployment-drawer'
 import { ModelPrioritySection } from './components/model-priority-section'
+import { ModelRoutingSection } from './components/model-routing-section'
 import { ModelsDialogs } from './components/models-dialogs'
 import { ModelsPrimaryButtons } from './components/models-primary-buttons'
 import { ModelsProvider, useModels } from './components/models-provider'
@@ -43,10 +45,10 @@ import { VendorsTable } from './components/vendors-table'
 import { useModelDeploymentSettings } from './hooks/use-model-deployment-settings'
 import { deploymentsQueryKeys } from './lib'
 import {
-  type ModelsSectionId,
   MODELS_DEFAULT_SECTION,
   MODELS_SECTION_IDS,
 } from './section-registry'
+import type { ModelsSectionId } from './section-registry'
 
 const route = getRouteApi('/_authenticated/models/$section')
 
@@ -54,6 +56,7 @@ const SECTION_META: Record<
   ModelsSectionId,
   { titleKey: string; tabKey: string }
 > = {
+  routing: { titleKey: 'Model routing', tabKey: 'Model routing' },
   metadata: {
     titleKey: 'Model management',
     tabKey: 'Models',
@@ -77,8 +80,9 @@ function ModelsContent() {
   const requestedSection = (params.section ??
     MODELS_DEFAULT_SECTION) as ModelsSectionId
   const activeSection =
-    requestedSection === 'priority' && !canReadPriority
-      ? MODELS_DEFAULT_SECTION
+    (requestedSection === 'routing' || requestedSection === 'priority') &&
+    !canReadPriority
+      ? 'metadata'
       : requestedSection
 
   // Deployment create dialog state
@@ -101,6 +105,16 @@ function ModelsContent() {
     },
     [navigate]
   )
+
+  useEffect(() => {
+    if (requestedSection === activeSection) return
+    void navigate({
+      to: '/models/$section',
+      params: { section: activeSection },
+      search: (previous) => previous,
+      replace: true,
+    })
+  }, [activeSection, navigate, requestedSection])
 
   const meta = SECTION_META[activeSection] ?? SECTION_META.metadata
 
@@ -128,6 +142,9 @@ function ModelsContent() {
       </Button>
     )
     content = <DeploymentsSection />
+  } else if (activeSection === 'routing') {
+    actions = null
+    content = <ModelRoutingSection />
   } else if (activeSection === 'priority') {
     actions = null
     content = <ModelPrioritySection />
@@ -139,14 +156,18 @@ function ModelsContent() {
         fixedContent
         stackActionsOnMobile={activeSection === 'metadata'}
       >
-        <SectionPageLayout.Title>{t(meta.titleKey)}</SectionPageLayout.Title>
+        <SectionPageLayout.Title>
+          {activeSection === 'routing' ? t('Model routing') : t(meta.titleKey)}
+        </SectionPageLayout.Title>
         <SectionPageLayout.Actions>{actions}</SectionPageLayout.Actions>
         <SectionPageLayout.Content>
           <div className='flex h-full min-h-0 flex-col gap-4'>
             <Tabs value={activeSection} onValueChange={handleSectionChange}>
               <TabsList className='max-w-full flex-wrap justify-start group-data-horizontal/tabs:h-auto'>
                 {MODELS_SECTION_IDS.filter(
-                  (section) => section !== 'priority' || canReadPriority
+                  (section) =>
+                    (section !== 'routing' && section !== 'priority') ||
+                    canReadPriority
                 ).map((section) => (
                   <TabsTrigger key={section} value={section}>
                     {t(SECTION_META[section].tabKey)}
