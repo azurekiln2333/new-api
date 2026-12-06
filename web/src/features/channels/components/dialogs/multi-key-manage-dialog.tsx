@@ -103,7 +103,10 @@ import {
   supportsChannelUpstreamPool,
 } from '../../lib'
 import { formatChannelBalanceSummary } from '../../lib/channel-balance'
-import { extractMappingSourceModels } from '../../lib/model-mapping-validation'
+import {
+  extractMappingSourceModels,
+  getEffectiveKeyModelMapping,
+} from '../../lib/model-mapping-validation'
 import { isQuotaConflict, newQuotaOperationId } from '../../lib/quota-operation'
 import type {
   ChannelUpstreamProtocol,
@@ -725,7 +728,10 @@ export function MultiKeyManageDialog({
     setShowModelMapping(true)
   }
 
-  const saveMapping = async (value: string) => {
+  const saveMapping = async (
+    value: string,
+    mode: 'inherit' | 'replace'
+  ) => {
     if (
       !mappingEditor ||
       !currentRow ||
@@ -747,6 +753,7 @@ export function MultiKeyManageDialog({
           keyEntryId: target.keyStatus.id,
           expectedRev: target.keyStatus.rev,
           modelMapping: value,
+          mode,
         })
       )
       if (
@@ -787,6 +794,9 @@ export function MultiKeyManageDialog({
                 ...key,
                 rev: savedMapping.rev,
                 model_mapping: savedMapping.model_mapping,
+                model_mapping_mode: savedMapping.model_mapping_mode ?? mode,
+                effective_model_mapping:
+                  savedMapping.effective_model_mapping,
                 models: savedMapping.models,
                 scope_mode: savedMapping.scope_mode,
               }
@@ -806,6 +816,9 @@ export function MultiKeyManageDialog({
                 ...current.keyStatus,
                 rev: savedMapping.rev,
                 model_mapping: savedMapping.model_mapping,
+                model_mapping_mode: savedMapping.model_mapping_mode ?? mode,
+                effective_model_mapping:
+                  savedMapping.effective_model_mapping,
                 models: savedMapping.models,
                 scope_mode: savedMapping.scope_mode,
               },
@@ -1406,7 +1419,21 @@ export function MultiKeyManageDialog({
         )}
         <MultiKeyModelMappingEditor
           key={`${mappingEditor.channelId}:${mappingEditor.keyStatus.id}:${mappingEditor.keyStatus.rev}`}
-          value={mappingEditor.keyStatus.model_mapping ?? ''}
+          value={
+            mappingEditor.keyStatus.effective_model_mapping ??
+            getEffectiveKeyModelMapping(
+              currentRow.model_mapping ?? '',
+              mappingEditor.keyStatus.model_mapping ?? '',
+              mappingEditor.keyStatus.model_mapping_mode
+            ) ?? ''
+          }
+          mode={
+            mappingEditor.keyStatus.model_mapping_mode ??
+            (extractMappingSourceModels(
+              mappingEditor.keyStatus.model_mapping ?? ''
+            ).length ? 'overlay' : 'inherit')
+          }
+          channelMapping={currentRow.model_mapping ?? ''}
           sourceModelOptions={
             modelCatalogQuery.isError ? [] : (modelCatalogQuery.data ?? [])
           }
@@ -1420,7 +1447,7 @@ export function MultiKeyManageDialog({
             if (modelsEditor) setShowModelMapping(false)
             else setMappingEditor(null)
           }}
-          onSave={(value) => void saveMapping(value)}
+          onSave={(value, mode) => void saveMapping(value, mode)}
         />
       </>
     )
@@ -1701,6 +1728,12 @@ export function MultiKeyManageDialog({
                   channelModels={channelModels}
                   channelModelMapping={currentRow.model_mapping ?? undefined}
                   keyModelMapping={modelsEditor.keyStatus.model_mapping}
+                  keyModelMappingMode={
+                    modelsEditor.keyStatus.model_mapping_mode
+                  }
+                  effectiveModelMapping={
+                    modelsEditor.keyStatus.effective_model_mapping
+                  }
                   initialModels={modelsEditor.models}
                   mappingModelAdditions={modelsEditor.mappingModelAdditions}
                   isSaving={isSavingAssignment || isSavingMapping}

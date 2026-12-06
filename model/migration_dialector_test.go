@@ -157,7 +157,7 @@ func TestMigrationSchemaStability(t *testing.T) {
 							// separate requirement for full startup compatibility.
 							require.NoError(t, db.AutoMigrate(&migrationChannelKeyEntryV1{}))
 							require.False(t, db.Migrator().HasColumn(&ChannelKeyEntry{}, "model_mapping"))
-							require.NoError(t, db.Omit("ModelMapping", "UpstreamProtocol", "Remark").Create(&rows).Error)
+							require.NoError(t, db.Omit("ModelMapping", "ModelMappingMode", "UpstreamProtocol", "Remark").Create(&rows).Error)
 							legacyIndexes = codeOperationIndexSnapshot(t, db, &migrationChannelKeyEntryV1{})
 						}
 						for pass := range 2 {
@@ -167,6 +167,7 @@ func TestMigrationSchemaStability(t *testing.T) {
 								assert.Empty(t, recorder.schemaMutations(), "the second migration must not repeat DDL")
 							}
 							require.True(t, db.Migrator().HasColumn(&ChannelKeyEntry{}, "model_mapping"))
+							require.True(t, db.Migrator().HasColumn(&ChannelKeyEntry{}, "model_mapping_mode"))
 							require.True(t, db.Migrator().HasColumn(&ChannelKeyEntry{}, "remark"))
 							if pass == 0 {
 								if mode == "fresh" {
@@ -179,8 +180,9 @@ func TestMigrationSchemaStability(t *testing.T) {
 								// stores the complete mapping and retains target casing.
 								rows[1].ModelMapping = `{"` + strings.Repeat("s", 200) + `":"` + strings.Repeat("T", 200) + `"}`
 								rows[1].Remark = strings.Repeat("备注", 127) + "终"
+								rows[1].ModelMappingMode = KeyModelMappingReplace
 								require.NoError(t, db.Model(&ChannelKeyEntry{}).Where("id = ?", rows[1].Id).Updates(map[string]any{
-									"model_mapping": rows[1].ModelMapping, "remark": rows[1].Remark,
+									"model_mapping": rows[1].ModelMapping, "model_mapping_mode": rows[1].ModelMappingMode, "remark": rows[1].Remark,
 								}).Error)
 							}
 							var saved []ChannelKeyEntry
@@ -199,7 +201,18 @@ func TestMigrationSchemaStability(t *testing.T) {
 						empty = ChannelKeyEntry{}
 						require.NoError(t, db.First(&empty, rows[1].Id).Error)
 						assert.Empty(t, empty.Remark)
-						err := db.Transaction(func(tx *gorm.DB) error { return tx.Create(&rows[0]).Error })
+						require.NoError(t, db.Model(&ChannelKeyEntry{}).Where("id = ?", rows[0].Id).Update("model_mapping_mode", nil).Error)
+						empty = ChannelKeyEntry{}
+						require.NoError(t, db.First(&empty, rows[0].Id).Error)
+						legacyMode, err := NormalizeKeyModelMappingMode(empty.ModelMappingMode, empty.ModelMapping)
+						require.NoError(t, err)
+						assert.Equal(t, KeyModelMappingInherit, legacyMode)
+						require.NoError(t, db.Model(&ChannelKeyEntry{}).Where("id = ?", rows[1].Id).Update("model_mapping", "").Error)
+						empty = ChannelKeyEntry{}
+						require.NoError(t, db.First(&empty, rows[1].Id).Error)
+						assert.Equal(t, KeyModelMappingReplace, empty.ModelMappingMode)
+						assert.Empty(t, empty.ModelMapping)
+						err = db.Transaction(func(tx *gorm.DB) error { return tx.Create(&rows[0]).Error })
 						assert.Error(t, err, "migration must retain primary-key uniqueness")
 					})
 				}

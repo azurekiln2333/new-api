@@ -16,6 +16,8 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import { type KeyModelMappingMode } from '../types'
+
 // ============================================================================
 // Model Mapping Validation Utilities
 // ============================================================================
@@ -94,6 +96,30 @@ export function extractRedirectModels(modelMapping: string): string[] {
   } catch {
     return []
   }
+}
+
+/** Compatibility projection for older status responses without an effective map. */
+export function getEffectiveKeyModelMapping(
+  channelMapping: string,
+  keyMapping: string,
+  mode?: KeyModelMappingMode
+): string | null {
+  const resolvedMode =
+    mode ?? (extractMappingSourceModels(keyMapping).length ? 'overlay' : 'inherit')
+  if (resolvedMode === 'inherit') return channelMapping
+  if (resolvedMode === 'replace') return keyMapping
+  if (resolvedMode !== 'overlay') return null
+  if (
+    !validateModelMappingJson(channelMapping).valid ||
+    !validateModelMappingJson(keyMapping).valid
+  ) {
+    return null
+  }
+  const inherited: Record<string, string> = JSON.parse(
+    channelMapping.trim() || '{}'
+  )
+  const overrides: Record<string, string> = JSON.parse(keyMapping.trim() || '{}')
+  return JSON.stringify({ ...inherited, ...overrides }, null, 2)
 }
 
 /**

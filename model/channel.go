@@ -100,9 +100,10 @@ type ChannelInfo struct {
 	MultiKeyPollingIndex   int                   `json:"multi_key_polling_index"`             // 多Key模式下轮询的key索引
 	MultiKeyMode           constant.MultiKeyMode `json:"multi_key_mode"`
 	// 每个key可用的模型，key index -> models；缺失或空表示该key可用渠道全部模型
-	MultiKeyModels        map[int][]string `json:"multi_key_models,omitempty"`
-	MultiKeyModelMappings map[int]string   `json:"multi_key_model_mappings,omitempty"`
-	MultiKeyScopeModes    map[int]string   `json:"multi_key_scope_modes,omitempty"`
+	MultiKeyModels            map[int][]string `json:"multi_key_models,omitempty"`
+	MultiKeyModelMappings     map[int]string   `json:"multi_key_model_mappings,omitempty"`
+	MultiKeyModelMappingModes map[int]string   `json:"multi_key_model_mapping_modes,omitempty"`
+	MultiKeyScopeModes        map[int]string   `json:"multi_key_scope_modes,omitempty"`
 	// Derived from stable allocation rows; omitted entries inherit channel policy.
 	MultiKeyUpstreamProtocols map[int]string `json:"multi_key_upstream_protocols,omitempty"`
 	// 独占某个key的用户，key index -> user id；缺失或0表示公共key
@@ -297,7 +298,7 @@ func (channel *Channel) GetNextEnabledKeyFor(modelName string, userId int, exclu
 	// too, so a pin or queued candidate recheck that skipped selection cannot
 	// forward a known-unavailable combination.
 	if !channel.ChannelInfo.IsMultiKey {
-		if !entryEligible(0) {
+		if !entryEligible(0) || !channel.KeyServesModel(0, modelName) {
 			return "", 0, types.NewError(errors.New("no enabled key serves this request"), types.ErrorCodeChannelKeyScopeUnsatisfied)
 		}
 		if len(channel.ChannelInfo.ModelUnavailable) > 0 {
@@ -431,6 +432,14 @@ func (channel *Channel) GetNextEnabledKeyFor(modelName string, userId int, exclu
 // without a configured scope serves every model of the channel. Explicit
 // scopes may name the request alias or the channel's exact upstream target.
 func (channel *Channel) KeyServesModel(idx int, modelName string) bool {
+	if _, err := channel.KeyModelMappingMode(idx); err != nil {
+		return false
+	}
+	if modelName != "" {
+		if _, ok := channel.RoutingUpstreamModelNameForKey(idx, modelName); !ok {
+			return false
+		}
+	}
 	if modelName == "" {
 		return true
 	}
@@ -518,13 +527,28 @@ func (channel *Channel) RoutingUpstreamModelName(modelName string) (string, bool
 	return upstream, true
 }
 
-// GetModelMappingForKey overlays only the selected allocation's source rules.
-// No override inherits the channel mapping byte-for-byte. Never mutate either
-// stored map while building an attempt snapshot.
+// KeyModelMappingMode reads the authoritative projection, deriving missing
+// legacy modes without rewriting the allocation.
+func (channel *Channel) KeyModelMappingMode(index int) (string, error) {
+	return NormalizeKeyModelMappingMode(channel.ChannelInfo.MultiKeyModelMappingModes[index], channel.ChannelInfo.MultiKeyModelMappings[index])
+}
+
+// GetModelMappingForKey is the shared effective-map resolver for routing,
+// visibility, previews and dispatch. Replacement never parses inherited edges.
 func (channel *Channel) GetModelMappingForKey(index int) (string, error) {
-	override := strings.TrimSpace(channel.ChannelInfo.MultiKeyModelMappings[index])
-	if override == "" || override == "{}" {
+	mode, err := channel.KeyModelMappingMode(index)
+	if err != nil {
+		return "", err
+	}
+	if mode == KeyModelMappingInherit {
 		return channel.GetModelMapping(), nil
+	}
+	override, err := normalizeKeyModelMapping(channel.ChannelInfo.MultiKeyModelMappings[index])
+	if err != nil {
+		return "", err
+	}
+	if mode == KeyModelMappingReplace {
+		return override, nil
 	}
 	mapping := map[string]string{}
 	if inherited := strings.TrimSpace(channel.GetModelMapping()); inherited != "" {
@@ -532,11 +556,13 @@ func (channel *Channel) GetModelMappingForKey(index int) (string, error) {
 			return "", errors.New("Invalid key model mapping")
 		}
 	}
-	var keyMapping map[string]string
-	if common.UnmarshalJsonStr(override, &keyMapping) != nil || keyMapping == nil {
-		return "", errors.New("Invalid key model mapping")
+	if override != "" {
+		var keyMapping map[string]string
+		if common.UnmarshalJsonStr(override, &keyMapping) != nil || keyMapping == nil {
+			return "", errors.New("Invalid key model mapping")
+		}
+		maps.Copy(mapping, keyMapping)
 	}
-	maps.Copy(mapping, keyMapping)
 	encoded, err := common.Marshal(mapping)
 	return string(encoded), err
 }
@@ -791,7 +817,7 @@ func (channel *Channel) modelsServedByKeys(keyIndexes []int, models []string) []
 func (channel *Channel) PublicModels() []string {
 	models := channel.GetModels()
 	if !channel.ChannelInfo.IsMultiKey {
-		return models
+		return channel.modelsServedByKeys([]int{0}, models)
 	}
 	keys := channel.GetKeys()
 	public := make([]int, 0, len(keys))
