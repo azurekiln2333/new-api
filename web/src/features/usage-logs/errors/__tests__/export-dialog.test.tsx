@@ -29,8 +29,8 @@ import userEvent from '@testing-library/user-event'
 import { toast } from 'sonner'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
-import { ErrorMonitorExportDialog } from '../components/error-monitor-export-dialog'
 import type { ErrorMonitorFilters, ErrorMonitorGroup } from '../api'
+import { ErrorMonitorExportDialog } from '../components/error-monitor-export-dialog'
 
 const DAY_MS = 24 * 60 * 60 * 1000
 const createObjectURL = vi.fn((_blob: Blob) => 'blob:error-groups')
@@ -260,7 +260,9 @@ it.each([1, 200])(
     await waitFor(() => expect(complete).toBeDefined())
     const signal = onLoad.mock.calls[0][1] as AbortSignal
     const dialog = screen.getByRole('dialog')
-    expect(within(dialog).getByRole('button', { name: 'Export' })).toBeDisabled()
+    expect(
+      within(dialog).getByRole('button', { name: 'Export' })
+    ).toBeDisabled()
 
     await user.click(within(dialog).getByRole('button', { name: 'Cancel' }))
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
@@ -279,7 +281,9 @@ it.each([1, 200])(
 it('reports the monitor failure detail and keeps the dialog open without a download', async () => {
   const onLoad = vi.fn().mockRejectedValue(new Error('monitor unavailable'))
   const error = vi.spyOn(toast, 'error')
-  render(<ErrorMonitorExportDialog filters={searchedFilters()} onLoad={onLoad} />)
+  render(
+    <ErrorMonitorExportDialog filters={searchedFilters()} onLoad={onLoad} />
+  )
 
   await openAndExport()
 

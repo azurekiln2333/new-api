@@ -16,7 +16,13 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { cleanup, render, screen, waitFor, within } from '@testing-library/react'
+import {
+  cleanup,
+  render,
+  screen,
+  waitFor,
+  within,
+} from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { createElement } from 'react'
 import { toast } from 'sonner'
@@ -198,7 +204,10 @@ it('discards loaded groups when the final monitor page returns a business failur
 
   await waitFor(() => expect(error).toHaveBeenCalledWith('Invalid parameters'))
   expect(get).toHaveBeenCalledTimes(2)
-  expect(get.mock.calls[1][1]?.params).toMatchObject({ page: 2, page_size: 100 })
+  expect(get.mock.calls[1][1]?.params).toMatchObject({
+    page: 2,
+    page_size: 100,
+  })
   expect(createObjectURL).not.toHaveBeenCalled()
   expect(success).not.toHaveBeenCalled()
   expect(screen.getByRole('dialog')).toBeVisible()
@@ -242,7 +251,10 @@ it('aborts a pending final monitor page on Cancel without downloading loaded gro
     within(screen.getByRole('dialog')).getByRole('button', { name: 'Export' })
   )
   await waitFor(() => expect(pendingSignal).toBeInstanceOf(AbortSignal))
-  expect(get.mock.calls[1][1]?.params).toMatchObject({ page: 2, page_size: 100 })
+  expect(get.mock.calls[1][1]?.params).toMatchObject({
+    page: 2,
+    page_size: 100,
+  })
   await user.click(
     within(screen.getByRole('dialog')).getByRole('button', { name: 'Cancel' })
   )

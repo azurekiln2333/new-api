@@ -18,6 +18,7 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { afterEach, expect, it, vi } from 'vitest'
 
+import { formatTimestampToDate } from '@/lib/format'
 import type { ErrorMonitorGroup } from '../api'
 import { getErrorGroupCsvHeader, getErrorGroupCsvRow } from '../lib/export'
 
@@ -76,8 +77,9 @@ it('keeps translated category and phase labels, raw codes and the truncation mar
     'Attempt',
     '#38, #42 · List truncated',
     'gpt-4o, =cmd|calc',
-    '2026-12-01 12:31:40',
-    '2026-12-01 12:33:20',
+    // The CSV uses the viewer's local time, like the list.
+    formatTimestampToDate(group.first_seen),
+    formatTimestampToDate(group.latest_seen),
   ])
 })
 
@@ -107,7 +109,8 @@ it('uses the honest unknown label and an empty status when the server recorded n
     'Unknown',
     '',
     '',
-    '2026-12-01 12:31:40',
-    '2026-12-01 12:33:20',
+    // The CSV uses the viewer's local time, like the list.
+    formatTimestampToDate(group.first_seen),
+    formatTimestampToDate(group.latest_seen),
   ])
 })
