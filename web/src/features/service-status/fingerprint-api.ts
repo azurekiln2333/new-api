@@ -41,6 +41,7 @@ export interface FingerprintProbe {
   started_at?: number
   finished_at?: number
   timeout_seconds?: number
+  /** The server authorizes one additional dispatch per unsuccessful round. */
   retry_allowed?: boolean
 }
 
@@ -112,6 +113,7 @@ export interface StartFingerprintPayload extends FingerprintContext {
 
 export interface RetryFingerprintPayload extends StartFingerprintPayload {
   probe_id: string
+  /** Zero means the round was cancelled before its first dispatch. */
   expected_attempt: number
 }
 

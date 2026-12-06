@@ -735,6 +735,9 @@ func runFingerprintProbe(
 		PromptTokens: result.promptTokens,
 		OutputTokens: result.completionTokens,
 	}
+	if err := ctx.Err(); err != nil {
+		return probeResult, err
+	}
 	if errors.Is(result.localErr, errFingerprintWirePromptChanged) {
 		return probeResult, errFingerprintWirePromptChanged
 	}

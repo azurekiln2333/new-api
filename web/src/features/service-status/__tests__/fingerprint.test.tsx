@@ -527,21 +527,21 @@ it('ignores an older job revision polled after retry and cancels only the visibl
   await user.click(screen.getByRole('button', { name: /^cancel$/i }))
   expect(await within(sample).findByText('Cancelled')).toBeVisible()
   expect(
-    screen.queryByRole('button', { name: /retry sample/i })
-  ).not.toBeInTheDocument()
+    within(sample).getByRole('button', { name: /retry sample/i })
+  ).toBeDisabled()
   expect(screen.getByText('preserved answer 1')).toBeVisible()
   expect(startChannelFingerprint).toHaveBeenCalledTimes(1)
   expect(retryChannelFingerprintProbe).toHaveBeenCalledTimes(1)
 })
 
-it.each(['cancelled', 'exhausted', 'already retried'] as const)(
-  'does not offer paid sample retry when the server reports %s',
+it.each(['exhausted', 'already retried'] as const)(
+  'keeps sample retry visible but disabled when the server reports %s',
   async (condition) => {
     getChannelOptions.mockResolvedValue(channels)
     const initial = retryableJob()
     vi.mocked(startChannelFingerprint).mockResolvedValue({
       ...initial,
-      state: condition === 'cancelled' ? 'cancelled' : 'failed',
+      state: 'failed',
       tokens_used: condition === 'exhausted' ? 24000 : initial.tokens_used,
       probes: initial.probes.map((probe) => ({
         ...probe,
@@ -560,10 +560,215 @@ it.each(['cancelled', 'exhausted', 'already retried'] as const)(
     )
     await user.click(screen.getByRole('button', { name: /start check/i }))
     expect(await screen.findByText('preserved answer 1')).toBeVisible()
-    expect(
-      screen.queryByRole('button', { name: /retry sample/i })
-    ).not.toBeInTheDocument()
+    const retry = screen.getByRole('button', { name: /retry sample/i })
+    expect(retry).toBeVisible()
+    expect(retry).toBeDisabled()
     expect(retryChannelFingerprintProbe).not.toHaveBeenCalled()
+  }
+)
+
+it.each([
+  {
+    label: 'HTTP failure on a finished job',
+    state: 'failed',
+    jobState: 'completed',
+    error: 'fingerprint request failed (HTTP 503)',
+    attempt: 1,
+  },
+  {
+    label: 'timed out round',
+    state: 'failed',
+    jobState: 'failed',
+    error: 'context deadline exceeded',
+    attempt: 1,
+  },
+  {
+    label: 'cancelled request',
+    state: 'cancelled',
+    jobState: 'cancelled',
+    error: 'Cancelled during the request.',
+    attempt: 1,
+  },
+  {
+    label: 'cancelled before dispatch',
+    state: 'cancelled',
+    jobState: 'cancelled',
+    error: 'Cancelled before dispatch.',
+    attempt: 0,
+  },
+] as const)(
+  'offers a single-round retry for $label without rerunning successful rounds',
+  async ({ state, jobState, error, attempt }) => {
+    getChannelOptions.mockResolvedValue(channels)
+    const initial = retryableJob({ state: jobState })
+    const retried = retryableJob({
+      revision: 2,
+      state: 'running',
+      finished_at: undefined,
+    })
+    initial.probes[1] = {
+      ...initial.probes[1],
+      state,
+      error,
+      attempt,
+      retry_allowed: true,
+    }
+    retried.probes[1] = {
+      ...initial.probes[1],
+      state: 'running',
+      retry_allowed: false,
+      error: undefined,
+    }
+    startChannelFingerprint.mockResolvedValue(initial)
+    retryChannelFingerprintProbe.mockResolvedValue(retried)
+    getChannelFingerprint.mockReturnValue(new Promise(() => {}))
+    const user = userEvent.setup()
+    renderPage()
+    await user.click(screen.getByRole('combobox', { name: /^channel$/i }))
+    await user.click(
+      await screen.findByRole('option', { name: '#7 channel-seven' })
+    )
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: /start check/i })).toBeEnabled()
+    )
+    await user.click(screen.getByRole('button', { name: /start check/i }))
+    await screen.findByText('preserved answer 1')
+    const round = screen.getByRole('region', { name: /^challenge 2$/i })
+    await user.click(
+      await within(round).findByRole('button', { name: /retry sample/i })
+    )
+    await waitFor(() =>
+      expect(retryChannelFingerprintProbe).toHaveBeenCalledTimes(1)
+    )
+    expect(retryChannelFingerprintProbe).toHaveBeenCalledWith(
+      7,
+      initial.id,
+      {
+        preview_id: preview.preview_id,
+        model: initial.model,
+        count: 3,
+        probe_id: preview.probes[1].id,
+        expected_attempt: attempt,
+      },
+      expect.any(AbortSignal)
+    )
+    expect(startChannelFingerprint).toHaveBeenCalledTimes(1)
+    expect(screen.getByText('preserved answer 1')).toBeVisible()
+    expect(screen.getByText('preserved answer 3')).toBeVisible()
+  }
+)
+
+it.each(['failed', 'running'] as const)(
+  'rechecks a Status unavailable round and %s authoritative state never duplicates live work',
+  async (authoritativeState) => {
+    getChannelOptions.mockResolvedValue(channels)
+    const terminal = retryableJob()
+    const stale = retryableJob({ state: 'running', finished_at: undefined })
+    stale.probes[1] = {
+      ...terminal.probes[1],
+      state: 'running',
+      retry_allowed: false,
+      error: undefined,
+    }
+    startChannelFingerprint.mockResolvedValue(stale)
+    const refreshed = authoritativeState === 'failed' ? terminal : stale
+    getChannelFingerprint
+      .mockRejectedValueOnce(new Error('round status unavailable'))
+      .mockResolvedValueOnce(refreshed)
+      .mockReturnValue(new Promise(() => {}))
+    retryChannelFingerprintProbe.mockResolvedValue({ ...stale, revision: 2 })
+    const user = userEvent.setup()
+    renderPage()
+    await user.click(screen.getByRole('combobox', { name: /^channel$/i }))
+    await user.click(
+      await screen.findByRole('option', { name: '#7 channel-seven' })
+    )
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: /start check/i })).toBeEnabled()
+    )
+    await user.click(screen.getByRole('button', { name: /start check/i }))
+    await screen.findByText('preserved answer 1')
+    const round = screen.getByRole('region', { name: /^challenge 2$/i })
+    expect(await within(round).findByText('Status unavailable')).toBeVisible()
+    await user.click(
+      within(round).getByRole('button', { name: /retry sample/i })
+    )
+    if (authoritativeState === 'failed') {
+      await waitFor(() =>
+        expect(retryChannelFingerprintProbe).toHaveBeenCalledTimes(1)
+      )
+      expect(retryChannelFingerprintProbe.mock.calls[0][2]).toMatchObject({
+        probe_id: preview.probes[1].id,
+        expected_attempt: 1,
+      })
+    } else {
+      expect(await within(round).findByText('Running')).toBeVisible()
+      expect(retryChannelFingerprintProbe).not.toHaveBeenCalled()
+    }
+    expect(startChannelFingerprint).toHaveBeenCalledTimes(1)
+    expect(screen.getByText('preserved answer 1')).toBeVisible()
+    expect(screen.getByText('preserved answer 3')).toBeVisible()
+  }
+)
+
+it.each([
+  {
+    prediction: 'gpt-4.1', label: 'GPT-4.1', verdict: 'Matched',
+    decision: 'scored', used: 3,
+  },
+  {
+    prediction: 'claude-sonnet-4', label: 'Claude Sonnet 4', verdict: 'Not matched',
+    decision: 'scored', used: 3,
+  },
+  {
+    prediction: 'gpt-4.1', label: 'GPT-4.1', verdict: 'Inconclusive',
+    decision: 'inconclusive', used: 2,
+  },
+])(
+  'shows a prominent predicted model and $verdict state above closest matches',
+  async ({ prediction, label, verdict, decision, used }) => {
+    getChannelOptions.mockResolvedValue(channels)
+    startChannelFingerprint.mockResolvedValue(retryableJob({
+      state: 'completed',
+      analysis: {
+        Decision: decision,
+        Prediction: prediction,
+        PredictionName: label,
+        Family: '',
+        FamilyName: '',
+        Probability: null,
+        UsedOutputs: used,
+        Reason: '',
+        BankVersion: 'bank',
+        Results: [{
+          Model: prediction, DisplayName: label, Family: '', FamilyName: '',
+          Score: 0.8, Probability: null,
+        }],
+      },
+    }))
+    const user = userEvent.setup()
+    renderPage()
+    await user.click(screen.getByRole('combobox', { name: /^channel$/i }))
+    await user.click(
+      await screen.findByRole('option', { name: '#7 channel-seven' })
+    )
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: /start check/i })).toBeEnabled()
+    )
+    await user.click(screen.getByRole('button', { name: /start check/i }))
+    const result = await screen.findByRole('region', { name: /^result$/i })
+    const name = within(result).getByRole('heading', { name: label })
+    expect(name).toHaveClass('text-2xl', 'font-bold')
+    expect(name).toHaveTextContent(label)
+    expect(within(result).getByText('Request Model')).toBeVisible()
+    expect(within(result).getByText('gpt-4.1')).toBeVisible()
+    expect(within(result).getByText(verdict, { exact: true })).toBeVisible()
+    const logo = within(result).getByRole('img', { name: label })
+    await waitFor(() => expect(logo.querySelector('svg')).not.toBeNull())
+    expect(
+      name.compareDocumentPosition(within(result).getByText('Closest matches')) &
+        Node.DOCUMENT_POSITION_FOLLOWING
+    ).toBeTruthy()
   }
 )
 
@@ -653,7 +858,7 @@ it('shows a failed poll and replays only the same accepted preview instead of st
   expect(
     within(unavailableSample).queryByText('Queued')
   ).not.toBeInTheDocument()
-  expect(screen.getByRole('button', { name: /retry/i })).toBeTruthy()
+  expect(screen.getByRole('button', { name: /^retry$/i })).toBeTruthy()
   // A stopped run must not keep the form disabled: otherwise the operator could
   // not pick another channel or model after the run expired elsewhere.
   expect(screen.getByRole('combobox', { name: /^model$/i })).toBeEnabled()
@@ -875,7 +1080,7 @@ it('keeps a new run when cancelling the previous run completes late', async () =
     expect(screen.getByRole('button', { name: /start check/i })).toBeEnabled()
   )
   await user.click(screen.getByRole('button', { name: /start check/i }))
-  await screen.findByRole('button', { name: /retry/i })
+  await screen.findByRole('button', { name: /^retry$/i })
   await user.click(screen.getByRole('button', { name: /^cancel$/i }))
   await waitFor(() =>
     expect(cancelChannelFingerprint).toHaveBeenCalledWith(
@@ -1654,7 +1859,15 @@ it('updates live probe states and preserves terminal scoring, failure evidence a
     'No challenge produced a reply.'
   )
   expect(within(failed).getByText('Parsed numbers: 0')).toBeVisible()
-  expect(screen.getByText('Reference candidate')).toBeVisible()
+  expect(
+    screen.getByRole('heading', { level: 3, name: 'Closest matches' })
+  ).toBeVisible()
+  expect(
+    within(screen.getByRole('list')).getByText('Reference candidate')
+  ).toBeVisible()
+  expect(
+    screen.getByRole('heading', { name: 'Reference candidate' })
+  ).toBeVisible()
   expect(screen.getByText('score 0.750 (uncalibrated)')).toBeVisible()
   expect(
     screen.getByText(

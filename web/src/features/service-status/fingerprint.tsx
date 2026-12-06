@@ -54,6 +54,8 @@ import { toIntlLocale } from '@/i18n/languages'
 import { hasPermission } from '@/lib/admin-permissions'
 import { formatNumber } from '@/lib/format'
 import { handleServerError } from '@/lib/handle-server-error'
+import { getLobeIcon } from '@/lib/lobe-icon'
+import { resolveModelProvider } from '@/lib/model-provider'
 import { ROLE } from '@/lib/roles'
 import {
   getServerErrorMessage,
@@ -218,6 +220,7 @@ function FingerprintSampleCard(props: {
   previewProbe?: { id: string; prompt: string; expected_count: number }
   onRetry?: () => void
   retryPending?: boolean
+  retryDisabled?: boolean
   statusUnavailable?: boolean
 }) {
   const { t, i18n } = useTranslation()
@@ -364,7 +367,7 @@ function FingerprintSampleCard(props: {
                 variant='outline'
                 size='sm'
                 onClick={props.onRetry}
-                disabled={props.retryPending}
+                disabled={props.retryPending || props.retryDisabled}
               >
                 <RefreshCw aria-hidden='true' />
                 {t('Retry sample')}
@@ -839,16 +842,49 @@ function FingerprintConsole({ identity }: { identity: string }) {
       channelId: number
       jobId: string
       payload: RetryFingerprintPayload
+      refresh: boolean
       signal: AbortSignal
     }) => {
       submission.signal.throwIfAborted()
       if (!isCurrentContext(submission.context)) {
         throw new DOMException('Aborted', 'AbortError')
       }
+      let payload = submission.payload
+      if (submission.refresh) {
+        // A failed status read is not evidence that upstream work stopped.
+        // Refresh the selected round before authorizing another paid request.
+        const latest = await getChannelFingerprint(
+          submission.channelId,
+          submission.jobId,
+          submission.signal
+        )
+        submission.signal.throwIfAborted()
+        if (!isCurrentContext(submission.context)) {
+          throw new DOMException('Aborted', 'AbortError')
+        }
+        if (
+          latest.id !== submission.jobId ||
+          latest.channel_id !== submission.channelId
+        ) {
+          throw new Error('fingerprint check was not found or has expired')
+        }
+        const sample = latest.probes.find(
+          (probe) => probe.id === payload.probe_id
+        )
+        if (
+          latest.state === 'running' ||
+          !sample ||
+          !['failed', 'cancelled'].includes(sample.state) ||
+          !sample.retry_allowed
+        ) {
+          return latest
+        }
+        payload = { ...payload, expected_attempt: sample.attempt ?? 1 }
+      }
       const retried = await retryChannelFingerprintProbe(
         submission.channelId,
         submission.jobId,
-        submission.payload,
+        payload,
         submission.signal
       )
       submission.signal.throwIfAborted()
@@ -856,7 +892,12 @@ function FingerprintConsole({ identity }: { identity: string }) {
     },
     retry: false,
     onSuccess: (retried, submission) => {
-      if (submission.signal.aborted || !isCurrentContext(submission.context)) {
+      if (
+        submission.signal.aborted ||
+        !isCurrentContext(submission.context) ||
+        retried.id !== submission.jobId ||
+        retried.channel_id !== submission.channelId
+      ) {
         return
       }
       void queryClient.cancelQueries({
@@ -1029,6 +1070,23 @@ function FingerprintConsole({ identity }: { identity: string }) {
   // pick another channel or model and start a fresh check.
   const controlsDisabled = (running && !pollStopped) || starting || retrying
   const channelInput = channelOpen ? keyword : selectedChannelLabel
+  const analysis = job?.analysis
+  const closestCandidate = analysis?.Results?.[0]
+  const detectedModel = closestCandidate
+    ? analysis?.Prediction.trim() || closestCandidate.Model
+    : ''
+  const detectedName =
+    analysis?.PredictionName || closestCandidate?.DisplayName || detectedModel
+  const detectedProvider =
+    resolveModelProvider(detectedModel) ?? resolveModelProvider(detectedName)
+  const scored = analysis?.Decision === 'scored' && analysis.UsedOutputs >= 3
+  const modelMatched = detectedModel === job?.model.trim()
+  let matchLabel = 'Inconclusive'
+  let matchTone: StatusVariant = 'warning'
+  if (scored) {
+    matchLabel = modelMatched ? 'Matched' : 'Not matched'
+    matchTone = modelMatched ? 'success' : 'danger'
+  }
 
   return (
     <SectionPageLayout>
@@ -1264,14 +1322,21 @@ function FingerprintConsole({ identity }: { identity: string }) {
                   probe={probe}
                   previewProbe={job ? undefined : previewProbe}
                   retryPending={retrying}
+                  retryDisabled={
+                    starting ||
+                    (cancelMutation.isPending &&
+                      cancelMutation.variables?.context === contextKey &&
+                      !cancelMutation.variables.signal.aborted) ||
+                    (!pollStopped && (running || !probe?.retry_allowed))
+                  }
                   statusUnavailable={pollStopped}
                   onRetry={
                     job &&
                     preview &&
-                    probe?.state === 'failed' &&
-                    probe.retry_allowed &&
-                    !running &&
-                    !starting
+                    probe &&
+                    (['failed', 'cancelled'].includes(probe.state) ||
+                      (pollStopped &&
+                        ['running', 'queued'].includes(probe.state)))
                       ? () => {
                           retryController.current?.abort()
                           const controller = new AbortController()
@@ -1280,6 +1345,7 @@ function FingerprintConsole({ identity }: { identity: string }) {
                             context: contextKey,
                             channelId: job.channel_id,
                             jobId: job.id,
+                            refresh: pollStopped,
                             payload: {
                               preview_id: preview.preview_id,
                               model: preview.model,
@@ -1371,8 +1437,44 @@ function FingerprintConsole({ identity }: { identity: string }) {
           </div>
 
           {job && (
-            <Card>
-              <CardHeader>
+            <Card role='region' aria-label={t('Result')}>
+              <CardHeader className='gap-4'>
+                {detectedModel && (
+                  <div className='flex min-w-0 flex-wrap items-center gap-4'>
+                    <span
+                      role='img'
+                      aria-label={detectedName}
+                      className='bg-muted/40 flex size-16 shrink-0 items-center justify-center rounded-xl'
+                    >
+                      <span aria-hidden='true'>
+                        {getLobeIcon(detectedProvider?.icon, 40)}
+                      </span>
+                    </span>
+                    <div className='min-w-0 flex-1 space-y-1'>
+                      <p className='text-muted-foreground text-xs'>
+                        {t('Result')}
+                      </p>
+                      <h2 className='text-2xl font-bold [overflow-wrap:anywhere] sm:text-3xl'>
+                        {detectedName}
+                      </h2>
+                    </div>
+                    <div className='min-w-0 space-y-2'>
+                      <dl className='text-sm'>
+                        <dt className='text-muted-foreground text-xs'>
+                          {t('Request Model')}
+                        </dt>
+                        <dd className='font-medium [overflow-wrap:anywhere]'>
+                          {job.model}
+                        </dd>
+                      </dl>
+                      <StatusBadge
+                        copyable={false}
+                        variant={matchTone}
+                        label={t(matchLabel)}
+                      />
+                    </div>
+                  </div>
+                )}
                 <div className='flex flex-wrap items-center justify-between gap-2'>
                   <CardTitle className='min-w-0 break-words'>
                     {`#${job.channel_id} ${job.channel_name} · ${job.model}`}

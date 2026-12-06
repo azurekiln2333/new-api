@@ -887,14 +887,20 @@ func TestFingerprintRetryCancellationFencesEarlierRevision(t *testing.T) {
 	assert.Equal(t, 3, final.Probes[0].OutputTokens)
 	assert.Equal(t, before.Probes[1].Error, final.Probes[1].Error)
 	assert.Equal(t, before.TokensUsed+10, final.TokensUsed)
-	for _, sample := range final.Probes {
-		assert.False(t, sample.RetryAllowed)
-	}
+	assert.False(t, final.Probes[0].RetryAllowed, "the interrupted retry already spent its one additional dispatch")
+	assert.True(t, final.Probes[1].RetryAllowed, "an explicit retry may resume an untouched failed round after cancellation")
 	_, err = RetryChannelFingerprintProbe(t.Context(), 9, preview.PreviewID, live.ID, preview.Probes[1].ID, 1, request, FingerprintKeySelection{}, func(context.Context, lmfp.Challenge, uint) (FingerprintProbeResult, error) {
-		t.Error("cancellation must prevent another failed sample from dispatching")
-		return FingerprintProbeResult{}, nil
+		return FingerprintProbeResult{Text: "12 34 56", ParsedCount: 3, PromptTokens: 7, OutputTokens: 3}, errors.New("retry failed")
 	})
-	require.Error(t, err, "cancellation forbids all later retries")
+	require.NoError(t, err)
+	<-live.done
+	resumed := live.snapshot()
+	assert.NotEqual(t, "cancelled", resumed.State)
+	assert.Equal(t, final.Probes[0], resumed.Probes[0], "resuming a sibling never repeats the cancelled retry")
+	assert.Equal(t, "failed", resumed.Probes[1].State)
+	assert.False(t, resumed.Probes[1].RetryAllowed)
+	assert.Equal(t, final.RequestsUsed+1, resumed.RequestsUsed)
+	assert.Equal(t, final.TokensUsed+10, resumed.TokensUsed)
 }
 
 func TestStartChannelFingerprintChallengeCountDefaultsAndOverrides(t *testing.T) {

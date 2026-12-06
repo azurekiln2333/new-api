@@ -185,7 +185,7 @@ func StartChannelFingerprintPreview(
 	return job, nil
 }
 
-// RetryChannelFingerprintProbe admits one explicit retry of one failed sample.
+// RetryChannelFingerprintProbe admits one explicit retry of one unsuccessful sample.
 // The original preview binds owner, prompts and selection; expectedAttempt is
 // also the idempotency key, so response loss cannot authorize a second retry.
 func RetryChannelFingerprintProbe(parent context.Context, ownerID int, previewID, jobID, probeID string, expectedAttempt int, request FingerprintRequest, selection FingerprintKeySelection, probe FingerprintProber) (*FingerprintJob, error) {
@@ -215,7 +215,7 @@ func RetryChannelFingerprintProbe(parent context.Context, ownerID int, previewID
 		}
 	}
 	key := probeID + ":" + strconv.Itoa(expectedAttempt)
-	if index < 0 || index >= len(job.Probes) || expectedAttempt != 1 {
+	if index < 0 || index >= len(job.Probes) || expectedAttempt < 0 || expectedAttempt > 1 {
 		job.mu.Unlock()
 		return nil, errors.New("fingerprint sample cannot be retried")
 	}
@@ -223,8 +223,10 @@ func RetryChannelFingerprintProbe(parent context.Context, ownerID int, previewID
 		job.mu.Unlock()
 		return job.snapshot(), nil
 	}
-	if job.FinishedAt == 0 || job.cancelled || job.State == "cancelled" || probe == nil ||
-		job.Probes[index].State != "failed" || job.Probes[index].Attempt != expectedAttempt {
+	if job.FinishedAt == 0 || probe == nil ||
+		(job.Probes[index].State != "failed" && job.Probes[index].State != "cancelled") ||
+		job.Probes[index].Attempt != expectedAttempt ||
+		job.retryAccepted[probeID+":0"] || job.retryAccepted[probeID+":1"] {
 		job.mu.Unlock()
 		return nil, errors.New("fingerprint sample cannot be retried")
 	}
@@ -254,9 +256,9 @@ func RetryChannelFingerprintProbe(parent context.Context, ownerID int, previewID
 		parent = context.Background()
 	}
 	job.mu.Lock()
-	// Recheck under the job lock after counting active runs. Cancellation uses
-	// this same lock, so no accepted cancellation can be overwritten here.
-	if job.cancelled || job.FinishedAt == 0 {
+	// Cancellation of the previous worker has completed before this point.
+	// A new explicit retry may resume one cancelled round, never the whole run.
+	if job.FinishedAt == 0 {
 		job.mu.Unlock()
 		return nil, errors.New("fingerprint sample cannot be retried")
 	}
@@ -268,12 +270,18 @@ func RetryChannelFingerprintProbe(parent context.Context, ownerID int, previewID
 	job.retryAccepted[key] = true
 	job.Revision++
 	job.RequestBudget++
+	job.cancelled = false
 	job.State, job.Error, job.Analysis, job.FinishedAt = "running", "", nil, 0
 	// Retain successful samples and all prior spend. Only this slot is reset.
 	old := job.Probes[index]
 	job.Probes[index] = FingerprintProbe{
 		ID: old.ID, Prompt: old.Prompt, PromptTruncated: old.PromptTruncated,
 		ExpectedCount: old.ExpectedCount, Attempt: old.Attempt, State: "queued",
+	}
+	// A failed slot is never scoring evidence, including when a cancellation
+	// stopped the original run after another slot had already completed.
+	if index < len(job.replies) {
+		job.replies[index] = lmfp.Reply{}
 	}
 	detector, timeout := job.detector, job.probeTimeout
 	job.mu.Unlock()

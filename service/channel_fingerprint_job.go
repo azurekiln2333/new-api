@@ -265,9 +265,10 @@ func (job *FingerprintJob) snapshot() *FingerprintJob {
 	}
 	copy(copied.Probes, job.Probes)
 	for i := range copied.Probes {
-		copied.Probes[i].RetryAllowed = job.FinishedAt != 0 && !job.cancelled &&
-			job.State != "cancelled" && copied.Probes[i].State == "failed" && copied.Probes[i].Attempt == 1 &&
-			!job.retryAccepted[copied.Probes[i].ID+":1"] &&
+		probe := &copied.Probes[i]
+		probe.RetryAllowed = job.FinishedAt != 0 &&
+			(probe.State == "failed" || probe.State == "cancelled") && probe.Attempt >= 0 && probe.Attempt <= 1 &&
+			!job.retryAccepted[probe.ID+":0"] && !job.retryAccepted[probe.ID+":1"] &&
 			job.TokenBudget-job.TokensUsed >= fingerprintProbeInputReserve+fingerprintMinProbeTokens
 	}
 	if job.Analysis != nil {

@@ -1,12 +1,14 @@
 package controller
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"io"
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -2479,6 +2481,7 @@ func TestFingerprintRetryHTTPPreservesSuccessfulSamplesAndSelection(t *testing.T
 	}, 5*time.Second, 10*time.Millisecond)
 	before, err := service.GetChannelFingerprint(jobID)
 	require.NoError(t, err)
+	require.NotZero(t, before.FinishedAt, "a finished job must still accept an eligible single-round retry")
 	require.Equal(t, "complete", before.Probes[0].State)
 	require.True(t, before.Probes[1].RetryAllowed)
 	for _, sample := range preview.Probes {
@@ -2528,6 +2531,15 @@ func TestFingerprintRetryHTTPPreservesSuccessfulSamplesAndSelection(t *testing.T
 	assert.Equal(t, 24000, final.TokenBudget)
 	assert.Greater(t, final.TokensUsed, before.TokensUsed)
 	assert.Equal(t, 4, final.RequestsUsed)
+	require.NotNil(t, final.Analysis, "a finished-job retry must recompute scoring from retained successful rounds")
+	detector, err := lmfp.Load(t.Context(), lmfp.Options{})
+	require.NoError(t, err)
+	expectedAnalysis, err := detector.Analyze([]lmfp.Reply{
+		{Text: final.Probes[0].Output, ExpectedCount: final.Probes[0].ExpectedCount},
+		{Text: final.Probes[1].Output, ExpectedCount: final.Probes[1].ExpectedCount},
+	})
+	require.NoError(t, err)
+	assert.Equal(t, expectedAnalysis, final.Analysis)
 	replay := invoke(RetryChannelFingerprintProbe, userID, selected.Id, jobID, payload)
 	require.True(t, gjson.Get(replay.Body.String(), "success").Bool(), replay.Body.String())
 	assert.EqualValues(t, final.Revision, gjson.Get(replay.Body.String(), "data.revision").Int())
@@ -2570,6 +2582,9 @@ func TestFingerprintRetryHTTPPreservesSuccessfulSamplesAndSelection(t *testing.T
 	wire = takeChannelDiagnostic(t, requests)
 	assert.Equal(t, preview.Probes[2].Prompt, gjson.GetBytes(wire.body, "messages.0.content").String())
 	assert.Equal(t, "Bearer retry-selected", wire.headers.Get("Authorization"))
+	interrupted, err := service.GetChannelFingerprint(jobID)
+	require.NoError(t, err)
+	assert.False(t, interrupted.Probes[2].RetryAllowed, "the interrupted additional attempt cannot consume another paid retry")
 
 	// A retry request cannot fall back after its selected Key changes.
 	_, err = model.UpdateChannelKeyAllocations(selected.Id, selected.ChannelInfo.KeyEntryRevision, func(entries []model.ChannelKeyEntry) ([]model.ChannelKeyEntry, []model.ChannelKeyEntry, error) {
@@ -2582,6 +2597,134 @@ func TestFingerprintRetryHTTPPreservesSuccessfulSamplesAndSelection(t *testing.T
 	assert.False(t, gjson.Get(stale.Body.String(), "success").Bool())
 	assert.Equal(t, "the selected key is unavailable for this model", gjson.Get(stale.Body.String(), "message").String())
 	assert.EqualValues(t, 5, calls.Load())
+	assert.Empty(t, requests)
+}
+
+func TestFingerprintRetryCancelledJobRescoresOnlySelectedRound(t *testing.T) {
+	userID := setupChannelDiagnosticRequests(t)
+	requests := make(chan channelDiagnosticWire, 4)
+	initialRequest := make(chan struct{})
+	initialReturned := make(chan struct{})
+	var calls atomic.Int32
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests <- captureChannelDiagnostic(r)
+		if calls.Add(1) == 1 {
+			close(initialRequest)
+			<-r.Context().Done()
+			close(initialReturned)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		if calls.Load() == 3 {
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = io.WriteString(w, `{"error":{"message":"failed additional round"}}`)
+			return
+		}
+		_, _ = io.WriteString(w, channelDiagnosticChatReply)
+	}))
+	t.Cleanup(upstream.Close)
+	selected := &model.Channel{Type: constant.ChannelTypeOpenAI, Name: "fingerprint-cancelled-round",
+		Key: "cancelled-round-secret", Models: "gpt-4.1", Group: "default", Status: common.ChannelStatusEnabled, BaseURL: &upstream.URL}
+	require.NoError(t, selected.Insert())
+	t.Cleanup(func() { require.NoError(t, selected.Delete()) })
+	payload := fingerprintProbeRequest{Model: "gpt-4.1", Count: 3}
+	invoke := func(handler gin.HandlerFunc, jobID string, input any) *httptest.ResponseRecorder {
+		encoded, err := common.Marshal(input)
+		require.NoError(t, err)
+		response := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(response)
+		c.Request = httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/", bytes.NewReader(encoded))
+		c.Params = gin.Params{{Key: "id", Value: strconv.Itoa(selected.Id)}, {Key: "job_id", Value: jobID}}
+		c.Set("id", userID)
+		handler(c)
+		return response
+	}
+	response := invoke(PreviewChannelFingerprint, "", payload)
+	var preview struct {
+		Success bool                       `json:"success"`
+		Data    service.FingerprintPreview `json:"data"`
+	}
+	require.NoError(t, common.Unmarshal(response.Body.Bytes(), &preview))
+	require.True(t, preview.Success, response.Body.String())
+	payload.PreviewID = preview.Data.PreviewID
+	response = invoke(StartChannelFingerprint, "", payload)
+	require.True(t, gjson.Get(response.Body.String(), "success").Bool(), response.Body.String())
+	jobID := gjson.Get(response.Body.String(), "data.id").String()
+	t.Cleanup(func() {
+		_, _ = service.CancelChannelFingerprint(jobID)
+		require.Eventually(t, func() bool {
+			job, err := service.GetChannelFingerprint(jobID)
+			return err != nil || job.FinishedAt != 0
+		}, 5*time.Second, 10*time.Millisecond)
+	})
+	select {
+	case <-initialRequest:
+	case <-time.After(5 * time.Second):
+		t.Fatal("initial round did not dispatch")
+	}
+	response = invoke(CancelChannelFingerprint, jobID, map[string]int{"expected_revision": 1})
+	require.True(t, gjson.Get(response.Body.String(), "success").Bool(), response.Body.String())
+	require.Eventually(t, func() bool {
+		job, err := service.GetChannelFingerprint(jobID)
+		return err == nil && job.State == "cancelled" && job.FinishedAt != 0
+	}, 5*time.Second, 10*time.Millisecond)
+	select {
+	case <-initialReturned:
+	case <-time.After(5 * time.Second):
+		t.Fatal("cancelled upstream request did not close")
+	}
+	before, err := service.GetChannelFingerprint(jobID)
+	require.NoError(t, err)
+	require.Zero(t, before.Probes[1].Attempt)
+	require.True(t, before.Probes[1].RetryAllowed)
+	_ = takeChannelDiagnostic(t, requests)
+	payload.ProbeID = preview.Data.Probes[1].ID
+	payload.ExpectedAttempt = 0
+	response = invoke(RetryChannelFingerprintProbe, jobID, payload)
+	require.True(t, gjson.Get(response.Body.String(), "success").Bool(), response.Body.String())
+	require.Eventually(t, func() bool {
+		job, err := service.GetChannelFingerprint(jobID)
+		return err == nil && job.FinishedAt != 0 && job.Revision == 2
+	}, 5*time.Second, 10*time.Millisecond)
+	final, err := service.GetChannelFingerprint(jobID)
+	require.NoError(t, err)
+	assert.NotEqual(t, "cancelled", final.State)
+	assert.Equal(t, before.Probes[0].State, final.Probes[0].State)
+	assert.Equal(t, before.Probes[2].State, final.Probes[2].State)
+	assert.Equal(t, "complete", final.Probes[1].State)
+	require.NotNil(t, final.Analysis)
+	wire := takeChannelDiagnostic(t, requests)
+	assert.Equal(t, preview.Data.Probes[1].Prompt, gjson.GetBytes(wire.body, "messages.0.content").String())
+	assert.Equal(t, before.RequestsUsed+1, final.RequestsUsed)
+	assert.Greater(t, final.TokensUsed, before.TokensUsed)
+	assert.EqualValues(t, 2, calls.Load())
+	response = invoke(RetryChannelFingerprintProbe, jobID, payload)
+	require.True(t, gjson.Get(response.Body.String(), "success").Bool(), response.Body.String())
+	assert.EqualValues(t, 2, calls.Load(), "an accepted cancelled-round retry is idempotent")
+	assert.Empty(t, requests)
+
+	// An undispatched round that fails its one explicit retry must not acquire
+	// a second retry by changing the idempotency key from attempt zero to one.
+	payload.ProbeID = preview.Data.Probes[2].ID
+	response = invoke(RetryChannelFingerprintProbe, jobID, payload)
+	require.True(t, gjson.Get(response.Body.String(), "success").Bool(), response.Body.String())
+	require.Eventually(t, func() bool {
+		job, err := service.GetChannelFingerprint(jobID)
+		return err == nil && job.FinishedAt != 0 && job.Revision == 3
+	}, 5*time.Second, 10*time.Millisecond)
+	failed, err := service.GetChannelFingerprint(jobID)
+	require.NoError(t, err)
+	assert.Equal(t, "failed", failed.Probes[2].State)
+	assert.Equal(t, 1, failed.Probes[2].Attempt)
+	assert.False(t, failed.Probes[2].RetryAllowed)
+	assert.Equal(t, final.Probes[1], failed.Probes[1], "successful retried evidence is not repeated")
+	_ = takeChannelDiagnostic(t, requests)
+	response = invoke(RetryChannelFingerprintProbe, jobID, payload)
+	require.True(t, gjson.Get(response.Body.String(), "success").Bool(), response.Body.String())
+	payload.ExpectedAttempt = 1
+	response = invoke(RetryChannelFingerprintProbe, jobID, payload)
+	assert.False(t, gjson.Get(response.Body.String(), "success").Bool())
+	assert.EqualValues(t, 3, calls.Load())
 	assert.Empty(t, requests)
 }
 
