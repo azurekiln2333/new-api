@@ -7698,6 +7698,7 @@
     "Too many items in batch request, maximum is {{max}}": "Слишком много элементов в пакетном запросе, максимум {{max}}",
     "Too many login sessions were created recently. Please wait for the rolling window to pass, then try again.": "За последнее время создано слишком много сеансов входа. Дождитесь окончания скользящего временного окна и повторите попытку.",
     "Too many requests": "Слишком много запросов",
+    "Too many requests, retry in {{seconds}} seconds": "Слишком много запросов, повторите через {{seconds}} секунд",
     "Took {{ms}} ms": "Заняло {{ms}} мс",
     "Tool / function declarations the model may call": "Объявления инструментов и функций, которые модель может вызывать",
     "Tool identifier": "Идентификатор инструмента",
