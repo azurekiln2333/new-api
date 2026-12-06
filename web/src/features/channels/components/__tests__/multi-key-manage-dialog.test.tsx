@@ -98,6 +98,32 @@ async function selectKeyMenuAction(
   await user.click(within(menu).getByRole('menuitem', { name }))
 }
 
+/** Close suggestions before returning to the still-mounted model scope. */
+async function cancelMappingDraft(
+  user: ReturnType<typeof userEvent.setup>,
+  mapping: HTMLElement
+): Promise<void> {
+  const active = document.activeElement
+  if (
+    active?.getAttribute('role') === 'combobox' &&
+    active.getAttribute('aria-expanded') === 'true'
+  ) {
+    await user.keyboard('{Escape}')
+  }
+  const source = within(mapping).getAllByRole('combobox', {
+    name: 'Request Model Name',
+  })[0]
+  const pane = source.closest('[data-slot="scroll-area"]')?.parentElement
+  if (!pane) throw new Error('mapping pane missing')
+  // Tailwind's hidden class does not hide the sibling pane in jsdom.
+  await user.click(within(pane).getByRole('button', { name: 'Cancel' }))
+  await waitFor(() =>
+    expect(
+      screen.queryByRole('dialog', { name: 'Model Mapping' })
+    ).not.toBeInTheDocument()
+  )
+}
+
 function OpenDialog(props: { channel: Channel }) {
   const { setCurrentRow } = useChannels()
   useEffect(() => {
@@ -697,7 +723,9 @@ test('after a key is deleted, Escape closes Manage Keys and not the dialog that 
   const manage = await screen.findByRole('dialog', {
     name: /Multi-Key Management/,
   })
-  const row = await within(manage).findByRole('row', { name: /2\. -/ })
+  const row = await within(manage).findByRole('row', {
+    name: /\b2\.\s+-/,
+  })
   await user.click(within(row).getByRole('button', { name: 'Delete' }))
   await user.click(await screen.findByRole('button', { name: 'Continue' }))
 
@@ -705,7 +733,7 @@ test('after a key is deleted, Escape closes Manage Keys and not the dialog that 
     expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument()
   )
   expect(
-    within(manage).queryByRole('row', { name: /2\. -/ })
+    within(manage).queryByRole('row', { name: /\b2\.\s+-/ })
   ).not.toBeInTheDocument()
   expect(post).toHaveBeenNthCalledWith(
     2,
@@ -1306,6 +1334,9 @@ test.each(['all', 'allowlist'] as const)(
     })
     await user.clear(target)
     await user.type(target, 'Draft-Upstream')
+    if (target.getAttribute('aria-expanded') === 'true') {
+      await user.keyboard('{Escape}')
+    }
     await user.click(
       within(mapping).getByRole('button', { name: 'Add Mapping' })
     )
@@ -1313,7 +1344,7 @@ test.each(['all', 'allowlist'] as const)(
       name: 'Upstream Model Name',
     })
     await user.type(targets[1], 'target-only-draft')
-    await user.click(within(mapping).getByRole('button', { name: 'Cancel' }))
+    await cancelMappingDraft(user, mapping)
     const returned = screen.getByRole('dialog', { name: 'Allowed Models' })
     expect(within(returned).getByRole('button', { name: 'alias' })).toBeVisible()
     expect(
@@ -1335,13 +1366,15 @@ test.each(['all', 'allowlist'] as const)(
       within(reopened).getAllByRole('combobox', { name: 'Request Model Name' })
     ).toHaveLength(2)
     expect(post).toHaveBeenCalledTimes(1)
-    await user.click(within(reopened).getByRole('button', { name: 'Cancel' }))
-    await user.click(
-      within(screen.getByRole('dialog', { name: 'Allowed Models' })).getByRole(
-        'button',
-        { name: 'Save' }
-      )
-    )
+    await cancelMappingDraft(user, reopened)
+    const scopeInput = within(
+      screen.getByRole('dialog', { name: 'Allowed Models' })
+    ).getByRole('combobox', {
+      name: scopeMode === 'all' ? 'All models' : 'Select models',
+    })
+    const pane = scopeInput.closest('[data-slot="scroll-area"]')?.parentElement
+    if (!pane) throw new Error('model scope pane missing')
+    await user.click(within(pane).getByRole('button', { name: 'Save' }))
     await waitFor(() =>
       expect(post).toHaveBeenCalledWith(
         '/api/channel/multi_key/manage',
@@ -1357,7 +1390,8 @@ test.each(['all', 'allowlist'] as const)(
     )
     expect(
       post.mock.calls.some(
-        ([, body]) => (body as { action: string }).action === 'set_key_model_mapping'
+        ([, body]) =>
+          (body as { action: string }).action === 'set_key_model_mapping'
       )
     ).toBe(false)
   }
@@ -1476,7 +1510,10 @@ test('editing an inherited mapping hint merges new aliases once without restorin
   await user.type(sources[1], 'new-alias')
   await user.type(targets[1], 'New-Upstream')
   await user.tab()
-  await user.click(within(mappingEditor).getByRole('button', { name: 'Save' }))
+  const mappingPane = targets[1]
+    .closest('[data-slot="scroll-area"]')?.parentElement
+  if (!mappingPane) throw new Error('mapping pane missing')
+  await user.click(within(mappingPane).getByRole('button', { name: 'Save' }))
   await waitFor(() =>
     expect(
       screen.queryByRole('dialog', { name: 'Model Mapping' })
@@ -1520,7 +1557,11 @@ test('editing an inherited mapping hint merges new aliases once without restorin
     }),
     expect.objectContaining({ singleUseAuthorization: true })
   )
-  await user.click(within(preservedScope).getByRole('button', { name: 'Save' }))
+  const scopePane = within(preservedScope)
+    .getByRole('combobox', { name: 'Select models' })
+    .closest('[data-slot="scroll-area"]')?.parentElement
+  if (!scopePane) throw new Error('model scope pane missing')
+  await user.click(within(scopePane).getByRole('button', { name: 'Save' }))
   await waitFor(() =>
     expect(post).toHaveBeenCalledWith(
       '/api/channel/multi_key/manage',
@@ -2500,9 +2541,9 @@ test('a plugin channel shows each key its own balance', async () => {
     </QueryClientProvider>
   )
 
-  const first = await screen.findByRole('row', { name: /1\. -/ })
+  const first = await screen.findByRole('row', { name: /\b1\.\s+-/ })
   expect(within(first).getByText('CN¥42')).toBeInTheDocument()
-  const second = screen.getByRole('row', { name: /2\. -/ })
+  const second = screen.getByRole('row', { name: /\b2\.\s+-/ })
   expect(within(second).getByText('75% used')).toBeInTheDocument()
   expect(within(second).getByText('Daily: 30 / 40')).toBeInTheDocument()
   expect(
@@ -2511,7 +2552,7 @@ test('a plugin channel shows each key its own balance', async () => {
   const balanceColumn = screen
     .getAllByRole('columnheader')
     .findIndex((header) => header.textContent === 'Balance')
-  const third = screen.getByRole('row', { name: /3\. -/ })
+  const third = screen.getByRole('row', { name: /\b3\.\s+-/ })
   expect(within(third).getAllByRole('cell')[balanceColumn]).toHaveTextContent(
     /^-$/
   )

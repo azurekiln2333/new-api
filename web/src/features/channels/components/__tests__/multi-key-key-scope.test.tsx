@@ -183,6 +183,43 @@ async function selectKeyMenuAction(
   await user.click(await screen.findByRole('menuitem', { name }))
 }
 
+/** Close suggestions first, then cancel only the mounted mapping pane. */
+async function cancelMappingDraft(
+  user: ReturnType<typeof userEvent.setup>,
+  mapping: HTMLElement
+): Promise<void> {
+  const active = document.activeElement
+  if (
+    active?.getAttribute('role') === 'combobox' &&
+    active.getAttribute('aria-expanded') === 'true'
+  ) {
+    await user.keyboard('{Escape}')
+  }
+  const source = within(mapping).getAllByRole('combobox', {
+    name: 'Request Model Name',
+  })[0]
+  const pane = source.closest('[data-slot="scroll-area"]')?.parentElement
+  if (!pane) throw new Error('mapping pane missing')
+  // Tailwind's hidden class does not hide the sibling pane in jsdom.
+  await user.click(within(pane).getByRole('button', { name: 'Cancel' }))
+  await waitFor(() =>
+    expect(
+      screen.queryByRole('dialog', { name: 'Model Mapping' })
+    ).not.toBeInTheDocument()
+  )
+}
+
+/** Cancel the scope pane, not the still-mounted mapping draft. */
+async function cancelModelScope(
+  user: ReturnType<typeof userEvent.setup>
+): Promise<void> {
+  const scope = await screen.findByRole('dialog', { name: 'Allowed Models' })
+  const input = within(scope).getByRole('combobox', { name: 'Select models' })
+  const pane = input.closest('[data-slot="scroll-area"]')?.parentElement
+  if (!pane) throw new Error('model scope pane missing')
+  await user.click(within(pane).getByRole('button', { name: 'Cancel' }))
+}
+
 test('stable duplicate allocations submit the selected ID and separate CAS revisions', async () => {
   const quota: ChannelBudgetView = {
     scope_type: 'key',
@@ -887,7 +924,7 @@ test.each(['all', 'legacy'] as const)(
       within(editor).getByRole('button', { name: 'Model Mapping' })
     )
     const mapping = screen.getByRole('dialog', { name: 'Model Mapping' })
-    await user.click(within(mapping).getByRole('button', { name: 'Cancel' }))
+    await cancelMappingDraft(user, mapping)
     const returned = screen.getByRole('dialog', { name: 'Allowed Models' })
     expect(
       within(returned).getByRole('switch', { name: 'All models' })
@@ -896,7 +933,10 @@ test.each(['all', 'legacy'] as const)(
       returned.querySelectorAll('[data-slot="combobox-chip"]')
     ).toHaveLength(0)
     expect(post).toHaveBeenCalledTimes(1)
-    await user.click(within(returned).getByRole('button', { name: 'Save' }))
+    const input = within(returned).getByRole('combobox', { name: 'All models' })
+    const pane = input.closest('[data-slot="scroll-area"]')?.parentElement
+    if (!pane) throw new Error('model scope pane missing')
+    await user.click(within(pane).getByRole('button', { name: 'Save' }))
     await waitFor(() =>
       expect(post).toHaveBeenCalledWith(
         '/api/channel/multi_key/manage',
@@ -965,9 +1005,11 @@ test.each([
     expect(
       within(editor).getByRole('switch', { name: 'All models' })
     ).not.toBeChecked()
-    expect(
-      screen.queryByRole('dialog', { name: 'Model Mapping' })
-    ).not.toBeInTheDocument()
+    await waitFor(() =>
+      expect(
+        screen.queryByRole('dialog', { name: 'Model Mapping' })
+      ).not.toBeInTheDocument()
+    )
     const hint = within(chip).getByRole('button', { name: 'Edit mapping' })
     hint.focus()
     expect(hint).toHaveFocus()
@@ -990,14 +1032,7 @@ test.each([
     })
     expect(copy).toHaveBeenCalledTimes(1)
     expect(post).toHaveBeenCalledTimes(1)
-    await user.click(
-      within(mappingEditor).getByRole('button', { name: 'Cancel' })
-    )
-    await waitFor(() =>
-      expect(
-        screen.queryByRole('dialog', { name: 'Model Mapping' })
-      ).not.toBeInTheDocument()
-    )
+    await cancelMappingDraft(user, mappingEditor)
     const preserved = screen.getByRole('dialog', { name: 'Allowed Models' })
     expect(
       within(preserved).getByRole('button', { name: 'model-a' })
@@ -1444,7 +1479,7 @@ test('one-key discovery requires selection and Save before adding models to the 
     screen.queryByRole('option', { name: 'model-d' })
   ).not.toBeInTheDocument()
   await user.keyboard('{Escape}')
-  await user.click(screen.getByRole('button', { name: 'Cancel' }))
+  await cancelModelScope(user)
 })
 
 test.each([
@@ -1733,7 +1768,12 @@ test('saving a Key scope does not substitute the channel-wide mapping for indepe
   const row = screen.getByText('1001').closest('tr')
   expect(row).not.toBeNull()
   await selectKeyMenuAction(user, 'Set Models', row as HTMLElement)
-  await user.click(screen.getByRole('button', { name: 'Save' }))
+  const input = within(
+    screen.getByRole('dialog', { name: 'Allowed Models' })
+  ).getByRole('combobox', { name: 'Select models' })
+  const pane = input.closest('[data-slot="scroll-area"]')?.parentElement
+  if (!pane) throw new Error('model scope pane missing')
+  await user.click(within(pane).getByRole('button', { name: 'Save' }))
   await waitFor(() =>
     expect(post).toHaveBeenCalledWith(
       '/api/channel/multi_key/manage',

@@ -1,6 +1,7 @@
 package model
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -496,6 +497,24 @@ type RequestErrorMonitorGroups struct {
 	PageSize int                        `json:"page_size"`
 }
 
+// firstObservedValues returns at most limit distinct values ordered by the id of
+// their first retained occurrence. The flag reports further distinct values that
+// the dimension bound excluded, so truncation never hides a later first id.
+// Each value owns a distinct occurrence id, so the order is total.
+func firstObservedValues[T int | string](firstID map[T]int64, limit int) ([]T, bool) {
+	values := make([]T, 0, len(firstID))
+	for value := range firstID {
+		values = append(values, value)
+	}
+	slices.SortFunc(values, func(a, b T) int {
+		return cmp.Compare(firstID[a], firstID[b])
+	})
+	if len(values) <= limit {
+		return values, false
+	}
+	return values[:limit], true
+}
+
 func GetRequestErrorMonitorGroups(ctx context.Context, db *gorm.DB, filter RequestErrorMonitorFilter) (RequestErrorMonitorGroups, error) {
 	result := RequestErrorMonitorGroups{Items: []RequestErrorMonitorGroup{}}
 	now := time.Now().Unix()
@@ -525,32 +544,30 @@ func GetRequestErrorMonitorGroups(ctx context.Context, db *gorm.DB, filter Reque
 		type groupSummary struct {
 			RequestErrorMonitorGroup
 			representativeID int64
+			channelFirstID   map[int]int64
+			modelFirstID     map[string]int64
 		}
 		groups := make([]*groupSummary, 0)
 		byKey := make(map[string]*groupSummary)
-		// One aggregate supplies totals, ordering facts and dimensions. The
-		// physical capacity bounds both tuples and group summaries at 50,000;
-		// each summary keeps only the first 20 distinct values per dimension.
-		// MIN(id) preserves their first-observed order and canonical label row;
-		// binary model grouping preserves exact identity on every dialect.
-		cursor, err := requestErrorMonitorQuery(tx, filter).
-			Select("fingerprint, channel_id, " + modelColumn + " AS model_name, COUNT(*) AS count, MIN(occurred_at) AS first_seen, MAX(occurred_at) AS latest_seen, MIN(id) AS representative_id").
-			Group("fingerprint, channel_id, " + modelColumn).
-			Order("MIN(id) ASC").Limit(RequestErrorMonitorCapacity).Rows()
-		if err != nil {
-			return fmt.Errorf("request error monitor group dimensions open: %w", err)
+		isSQLite := common.UsingMainDatabase(common.DatabaseTypeSQLite)
+		query := requestErrorMonitorQuery(tx, filter)
+		if isSQLite {
+			// The compact table holds at most 50,000 occurrences. Read matched rows
+			// without GROUP BY or ORDER BY so SQLite builds no temporary B-tree, and
+			// aggregate below; every retained fact is order-independent.
+			query = query.Select("fingerprint, channel_id, model_name, occurred_at, id")
+		} else {
+			// MIN(id) preserves first-observed dimensions and the canonical label
+			// row; binary model grouping preserves exact identity on each dialect.
+			query = query.
+				Select("fingerprint, channel_id, " + modelColumn + " AS model_name, COUNT(*) AS count, MIN(occurred_at) AS first_seen, MAX(occurred_at) AS latest_seen, MIN(id) AS representative_id").
+				Group("fingerprint, channel_id, " + modelColumn).
+				Order("MIN(id) ASC").Limit(RequestErrorMonitorCapacity)
 		}
-		defer cursor.Close()
-		for cursor.Next() {
-			if err := ctx.Err(); err != nil {
-				return fmt.Errorf("request error monitor group dimensions context: %w", err)
-			}
-			var fingerprint, modelName string
-			var channelID int
-			var count, firstSeen, latestSeen, representativeID int64
-			if err := cursor.Scan(&fingerprint, &channelID, &modelName, &count, &firstSeen, &latestSeen, &representativeID); err != nil {
-				return fmt.Errorf("request error monitor group dimensions scan: %w", err)
-			}
+		// collect folds one query row into its fingerprint summary. SQLite supplies
+		// single occurrences and the aggregate supplies whole dimension tuples, so
+		// count, timestamp extrema and the lowest id stay exact either way.
+		collect := func(fingerprint, modelName string, channelID int, count, firstSeen, latestSeen, firstID int64) {
 			group, ok := byKey[fingerprint]
 			if !ok {
 				group = &groupSummary{
@@ -558,7 +575,9 @@ func GetRequestErrorMonitorGroups(ctx context.Context, db *gorm.DB, filter Reque
 						Fingerprint: fingerprint, FirstSeen: firstSeen, LatestSeen: latestSeen,
 						ChannelIDs: []int{}, ModelNames: []string{},
 					},
-					representativeID: representativeID,
+					representativeID: firstID,
+					channelFirstID:   make(map[int]int64),
+					modelFirstID:     make(map[string]int64),
 				}
 				byKey[fingerprint] = group
 				groups = append(groups, group)
@@ -566,21 +585,45 @@ func GetRequestErrorMonitorGroups(ctx context.Context, db *gorm.DB, filter Reque
 			group.Count += count
 			group.FirstSeen = min(group.FirstSeen, firstSeen)
 			group.LatestSeen = max(group.LatestSeen, latestSeen)
-			group.representativeID = min(group.representativeID, representativeID)
-			if channelID > 0 && !slices.Contains(group.ChannelIDs, channelID) {
-				if len(group.ChannelIDs) < RequestErrorMonitorMaxDimensions {
-					group.ChannelIDs = append(group.ChannelIDs, channelID)
-				} else {
-					group.ChannelIDsTruncated = true
+			group.representativeID = min(group.representativeID, firstID)
+			if channelID > 0 {
+				if known, seen := group.channelFirstID[channelID]; !seen || firstID < known {
+					group.channelFirstID[channelID] = firstID
 				}
 			}
-			if modelName != "" && !slices.Contains(group.ModelNames, modelName) {
-				if len(group.ModelNames) < RequestErrorMonitorMaxDimensions {
-					group.ModelNames = append(group.ModelNames, modelName)
-				} else {
-					group.ModelNamesTruncated = true
+			if modelName != "" {
+				if known, seen := group.modelFirstID[modelName]; !seen || firstID < known {
+					group.modelFirstID[modelName] = firstID
 				}
 			}
+		}
+		// The dimension cursors track each distinct value's first id, so the label
+		// bounds below do not depend on the order rows arrive in.
+		cursor, err := query.Rows()
+		if err != nil {
+			return fmt.Errorf("request error monitor group dimensions open: %w", err)
+		}
+		defer cursor.Close()
+		// Reuse scan destinations across the full-capacity SQLite cursor instead
+		// of allocating escaping destinations for every retained occurrence.
+		var fingerprint, modelName string
+		var channelID int
+		var count, firstSeen, latestSeen, representativeID int64
+		for cursor.Next() {
+			if err := ctx.Err(); err != nil {
+				return fmt.Errorf("request error monitor group dimensions context: %w", err)
+			}
+			var scanErr error
+			if isSQLite {
+				scanErr = cursor.Scan(&fingerprint, &channelID, &modelName, &firstSeen, &representativeID)
+				count, latestSeen = 1, firstSeen
+			} else {
+				scanErr = cursor.Scan(&fingerprint, &channelID, &modelName, &count, &firstSeen, &latestSeen, &representativeID)
+			}
+			if scanErr != nil {
+				return fmt.Errorf("request error monitor group dimensions scan: %w", scanErr)
+			}
+			collect(fingerprint, modelName, channelID, count, firstSeen, latestSeen, representativeID)
 		}
 		if err := cursor.Err(); err != nil {
 			return fmt.Errorf("request error monitor group dimensions rows: %w", err)
@@ -589,6 +632,11 @@ func GetRequestErrorMonitorGroups(ctx context.Context, db *gorm.DB, filter Reque
 			return fmt.Errorf("request error monitor group dimensions close: %w", err)
 		}
 		result.Total = int64(len(groups))
+		for _, group := range groups {
+			group.ChannelIDs, group.ChannelIDsTruncated = firstObservedValues(group.channelFirstID, RequestErrorMonitorMaxDimensions)
+			group.ModelNames, group.ModelNamesTruncated = firstObservedValues(group.modelFirstID, RequestErrorMonitorMaxDimensions)
+			group.channelFirstID, group.modelFirstID = nil, nil
+		}
 		slices.SortFunc(groups, func(a, b *groupSummary) int {
 			if a.LatestSeen > b.LatestSeen {
 				return -1

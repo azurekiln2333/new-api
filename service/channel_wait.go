@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
@@ -86,6 +87,9 @@ type channelWaitCoordinator struct {
 	busy    map[int]*channelUpstreamGate
 	wake    chan struct{}
 	running bool
+	// cleanupWorkers bounds the dispatch cleanup goroutine count per
+	// coordinator; every worker retries only its own generated owner token.
+	cleanupWorkers atomic.Int32
 }
 
 func newChannelWaitCoordinator(client *redis.Client) *channelWaitCoordinator {
@@ -330,9 +334,11 @@ func (c *channelWaitCoordinator) run() {
 		if len(c.entries) == 0 {
 			c.running = false
 			c.mu.Unlock()
+			flushDispatchDiagnostics()
 			return
 		}
 		c.mu.Unlock()
+		flushDispatchDiagnostics()
 	}
 }
 
@@ -514,6 +520,9 @@ func (c *channelWaitCoordinator) dispatchRedisLocked() {
 	_, _ = pipe.Exec(ctx)
 	remaining := make([]*channelWaitEntry, 0, len(c.entries))
 	cleanup := c.client.Pipeline()
+	// Diagnostics are collected here and written after the coordinator lock is
+	// released, so a blocked log writer cannot stall dispatch or cleanup retries.
+	var deferred []channelWaitDispatchFailure
 	for i, entry := range c.entries {
 		var grant *ChannelWaitGrant
 		var apiErr *types.NewAPIError
@@ -530,7 +539,11 @@ func (c *channelWaitCoordinator) dispatchRedisLocked() {
 			if err != nil {
 				errorClass = channelCapacityRedisErrorClass(err)
 			}
-			logChannelWaitRedisError(entry, channelCapacityQueueAcquirePhase, errorClass)
+			// The EVAL may have written a capacity owner, a probe handle and a wake
+			// receipt, and removed the queue ticket, before its reply was lost. The
+			// entry leaves the queue here, so its exact-owner cleanup is retained
+			// before any blocking diagnostic write.
+			deferred = append(deferred, channelWaitDispatchFailure{entry: entry, owner: owners[i], errorClass: errorClass, pending: true})
 			apiErr = channelCapacityError(types.ErrorCodeChannelCapacityUnavailable)
 		case result[0] == -1:
 			apiErr = channelCapacityError(types.ErrorCodeChannelCapacityWaitTimeout)
@@ -553,7 +566,7 @@ func (c *channelWaitCoordinator) dispatchRedisLocked() {
 			if entry.ctx.Err() != nil {
 				apiErr = channelWaitContextError(entry.ctx)
 			} else {
-				logChannelWaitRedisError(entry, channelCapacityQueueAcquirePhase, "invalid_response")
+				deferred = append(deferred, channelWaitDispatchFailure{entry: entry, owner: owners[i], errorClass: "invalid_response", pending: true})
 				apiErr = channelCapacityError(types.ErrorCodeChannelCapacityUnavailable)
 			}
 		}
@@ -572,13 +585,155 @@ func (c *channelWaitCoordinator) dispatchRedisLocked() {
 		}
 		if owners[i] != "" {
 			cleanup.Del(context.Background(), channelWaitGrantKey(owners[i]))
+			if grant != nil {
+				// A delivered grant keeps its owner: only a wake receipt the shared
+				// pipeline did not confirm is retried, so a late replay can never
+				// match a leaked receipt from an earlier attempt.
+				deferred = append(deferred, channelWaitDispatchFailure{entry: entry, owner: owners[i], errorClass: "receipt", receiptOnly: true, pending: true})
+			}
 		}
 		entry.result <- channelWaitResult{grant: grant, err: apiErr}
 	}
 	c.entries = remaining
 	cleanupCtx, cleanupCancel := context.WithTimeout(context.Background(), channelCapacityRedisTimeout)
 	defer cleanupCancel()
-	_, _ = cleanup.Exec(cleanupCtx)
+	_, cleanupErr := cleanup.Exec(cleanupCtx)
+	var diagnostics []channelWaitDispatchFailure
+	for _, failure := range deferred {
+		// A dispatch whose command outcome was unknown must keep retrying here
+		// even when an unrelated attempt in the same pipeline cleaned up fine.
+		if cleanupErr == nil {
+			failure.pending = false
+		}
+		if failure.pending {
+			c.scheduleDispatchCleanup(failure)
+		}
+		if !failure.receiptOnly {
+			diagnostics = append(diagnostics, failure)
+		}
+	}
+	// The caller still holds coordinator.mu, so diagnostics are published by the
+	// coordinator loop after the lock is released.
+	if len(diagnostics) > 0 {
+		dispatchQueueLock.Lock()
+		dispatchDiagnostics = append(dispatchDiagnostics, diagnostics...)
+		dispatchQueueLock.Unlock()
+	}
+}
+
+// channelWaitDispatchFailure defers one queued-entry diagnostic and its
+// exact-owner cleanup until the coordinator lock is released.
+type channelWaitDispatchFailure struct {
+	entry      *channelWaitEntry
+	owner      string
+	errorClass string
+	// pending records that this attempt owns Redis state whose removal the shared
+	// cleanup pipeline did not confirm. Set when the outcome was already unknown.
+	pending bool
+	// receiptOnly limits the retry to this attempt's wake receipt, because a
+	// delivered grant still owns its live capacity lease and probe.
+	receiptOnly bool
+}
+
+// dispatchQueueLock guards the diagnostics handed from a locked dispatch sweep
+// to the coordinator loop, which writes them after releasing coordinator.mu.
+var dispatchQueueLock sync.Mutex
+
+var dispatchDiagnostics []channelWaitDispatchFailure
+
+// flushDispatchDiagnostics writes the deferrals of one completed sweep. It runs
+// from a non-blocking context after coordinator.mu is released, including the
+// deterministic dispatch path that calls it directly, so a blocked log writer
+// cannot stall dispatch; ordinary per-phase suppression still bounds the output.
+func flushDispatchDiagnostics() {
+	dispatchQueueLock.Lock()
+	pending := dispatchDiagnostics
+	dispatchDiagnostics = nil
+	dispatchQueueLock.Unlock()
+	for _, failure := range pending {
+		logChannelWaitRedisError(failure.entry, channelCapacityQueueAcquirePhase, failure.errorClass)
+	}
+}
+
+// clearQueuedDispatch removes one waiter's queue ticket and wake receipt and,
+// when owner is set, only that generated capacity owner and probe handle. Every
+// command is idempotent, so a retry after a lost reply cannot touch a foreign
+// owner, cannot clear another request's probe and never admits the waiter.
+// Every independent command is attempted even after another one failed: a
+// leftover owner or probe is the state that keeps capacity occupied, so the
+// worker must not defer its removal merely because an earlier step failed.
+func clearQueuedDispatch(ctx context.Context, client *redis.Client, entry *channelWaitEntry, owner string) error {
+	var firstErr error
+	keys := []string{channelWaitGlobalKey, channelWaitUserKey(entry.userID)}
+	for _, candidate := range entry.candidates {
+		keys = append(keys, channelWaitQueueKey(candidate.ChannelID))
+	}
+	if _, err := client.Eval(ctx, channelWaitRemoveLua, keys, entry.id, channelWaitNotifications).Result(); err != nil {
+		firstErr = err
+	}
+	if owner != "" {
+		if _, err := client.Del(ctx, channelWaitGrantKey(owner)).Result(); err != nil && firstErr == nil {
+			firstErr = err
+		}
+		for _, candidate := range entry.candidates {
+			if err := client.ZRem(ctx, channelCapacityKey(candidate.ChannelID), owner).Err(); err != nil && firstErr == nil {
+				firstErr = err
+			}
+			if _, err := channelWaitProbeScript.Run(ctx, client, []string{channelWaitBusyKey(candidate.ChannelID)}, owner, "release", channelWaitNotifications).Result(); err != nil && firstErr == nil {
+				firstErr = err
+			}
+		}
+	}
+	return firstErr
+}
+
+// channelWaitDispatchCleanupWorkers bounds concurrent ghost-cleanup workers, so
+// a coordinator outage cannot accumulate one goroutine per failed sweep.
+const channelWaitDispatchCleanupWorkers = 8
+
+// channelWaitDispatchCleanupRetry spaces ghost-cleanup retries. It is a fixed
+// local constant because the ghost path needs no coordination with release.
+const channelWaitDispatchCleanupRetry = time.Second
+
+// scheduleDispatchCleanup retries removal of one unconfirmed queued grant. The
+// EVAL may have written a capacity owner, a probe handle and a wake receipt
+// before its reply was lost, and the waiting entry is already gone, so the
+// worker owns that generated token for one lease TTL of idempotent exact-member
+// commands. Admission is never replayed and no other owner, probe or ticket is
+// touched.
+func (c *channelWaitCoordinator) scheduleDispatchCleanup(failure channelWaitDispatchFailure) {
+	if c.client == nil || c.cleanupWorkers.Add(1) > channelWaitDispatchCleanupWorkers {
+		c.cleanupWorkers.Add(-1)
+		return
+	}
+	client, owner, receiptOnly := c.client, failure.owner, failure.receiptOnly
+	go func() {
+		defer c.cleanupWorkers.Add(-1)
+		deadline := time.Now().Add(channelCapacityLeaseTTL)
+		for {
+			remaining := time.Until(deadline)
+			if remaining <= 0 {
+				return
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), min(channelCapacityRedisTimeout, remaining))
+			var err error
+			if receiptOnly {
+				_, err = client.Del(ctx, channelWaitGrantKey(owner)).Result()
+			} else {
+				err = clearQueuedDispatch(ctx, client, failure.entry, owner)
+			}
+			cancel()
+			if err == nil {
+				return
+			}
+			remaining = time.Until(deadline)
+			if remaining <= 0 {
+				return
+			}
+			timer := time.NewTimer(min(channelWaitDispatchCleanupRetry, remaining))
+			<-timer.C
+		}
+	}()
 }
 
 // Called with localChannelWait.mu held, before the ordinary local admission

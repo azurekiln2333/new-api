@@ -23,10 +23,18 @@ import {
   createRouter,
   RouterProvider,
 } from '@tanstack/react-router'
-import { act, cleanup, render, screen, waitFor } from '@testing-library/react'
+import {
+  act,
+  cleanup,
+  render,
+  screen,
+  waitFor,
+  within,
+} from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import type { QuotaDataItem } from '@/features/dashboard/types'
 import { api } from '@/lib/api'
 import { useAuthStore } from '@/stores/auth-store'
 import { useSystemConfigStore } from '@/stores/system-config-store'
@@ -36,6 +44,7 @@ import { OverviewDashboard } from '../overview-dashboard'
 const storageKey = 'dashboard_overview_setup_guide_expanded'
 let client: QueryClient
 let keyLookupError: Error | null
+let quotaData: QuotaDataItem[]
 
 beforeEach(() => {
   window.localStorage.clear()
@@ -52,6 +61,7 @@ beforeEach(() => {
     defaultOptions: { queries: { retry: false } },
   })
   keyLookupError = null
+  quotaData = []
   vi.spyOn(api, 'get').mockImplementation(async (url) => {
     switch (url) {
       case '/api/token/?p=1&size=10':
@@ -78,7 +88,7 @@ beforeEach(() => {
       case '/api/user/models':
         return { data: { success: true, data: ['gpt-4o-mini'] } }
       case '/api/data/self':
-        return { data: { success: true, data: [] } }
+        return { data: { success: true, data: quotaData } }
       default:
         throw new Error(`Unexpected dashboard request: ${url}`)
     }
@@ -237,5 +247,31 @@ describe('overview setup guide', () => {
     expect(
       screen.queryByRole('button', { name: 'Setup guide' })
     ).not.toBeInTheDocument()
+  })
+})
+
+describe('overview wallet summary', () => {
+  it('keeps wallet data and the setup guide entry while removing summary navigation', async () => {
+    const user = userEvent.setup()
+    quotaData = [{ created_at: 1_700_000_000, quota: 250000 }]
+    await renderOverview()
+
+    const walletBlock = (
+      await screen.findByText('Credit remaining')
+    ).closest('div.border-t') as HTMLElement
+    const wallet = within(walletBlock)
+
+    expect(await wallet.findByText('~4 days')).toBeVisible()
+    expect(wallet.getByText('$2')).toBeVisible()
+    expect(wallet.getByText('Last 24h usage')).toBeVisible()
+    expect(wallet.getByText('$0.5')).toBeVisible()
+    expect(wallet.getByText('Runway')).toBeVisible()
+    expect(wallet.queryByRole('link')).not.toBeInTheDocument()
+    expect(wallet.queryByRole('button')).not.toBeInTheDocument()
+
+    await user.click(await screen.findByRole('button', { name: 'Setup guide' }))
+    expect(
+      await screen.findByRole('link', { name: /Add credits/ })
+    ).toHaveAttribute('href', '/wallet')
   })
 })

@@ -160,7 +160,11 @@ afterEach(() => {
 
 async function findKeyList() {
   await screen.findByRole('columnheader', { name: 'Actions' })
-  return screen.getByRole('region', { name: 'API Keys' })
+  const keyList = screen.getByRole('region', { name: 'API Keys' })
+  // The header renders before the first status page resolves. The allocation
+  // ID precedes the Key index, and its screen-reader text can add whitespace.
+  await within(keyList).findByRole('row', { name: /\b1\.\s+-/ })
+  return keyList
 }
 
 test('dialog widens beyond the default narrow width on desktop viewports', async () => {
@@ -242,14 +246,16 @@ test('disabled Key rows and sticky actions stay gray on hover and menu expansion
     'group-hover:[background-color:color-mix(in_oklch,var(--muted)_50%,var(--popover))]'
   const sharedRowBackground =
     '[background-color:color-mix(in_oklch,var(--muted)_50%,var(--background))]'
-  const enabledRow = within(keyList).getByRole('row', { name: /1\. -/ })
+  const enabledRow = within(keyList).getByRole('row', {
+    name: /\b1\.\s+-/,
+  })
   expect(enabledRow).not.toHaveClass('bg-muted')
   expect(
     within(enabledRow).getByRole('button', { name: 'Open menu' }).closest('td')
   ).toHaveClass('bg-popover', enabledHoverBackground)
   for (const { name, status } of [
-    { name: /2\. -/, status: 'Manual Disabled' },
-    { name: /3\. -/, status: 'Auto Disabled' },
+    { name: /\b2\.\s+-/, status: 'Manual Disabled' },
+    { name: /\b3\.\s+-/, status: 'Auto Disabled' },
   ]) {
     const row = within(keyList).getByRole('row', { name })
     const menuTrigger = within(row).getByRole('button', { name: 'Open menu' })

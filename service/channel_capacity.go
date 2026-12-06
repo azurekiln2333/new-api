@@ -440,6 +440,9 @@ func (l *ChannelCapacityLease) Release() {
 			<-l.done
 			ctx, cancel := context.WithTimeout(context.Background(), channelCapacityRedisTimeout)
 			defer cancel()
+			// A failed removal is retried for this owner only; the request
+			// path never waits for that retry, and no local fallback counter
+			// or successor reservation is touched.
 			err := l.client.ZRem(ctx, l.key, l.owner).Err()
 			if err != nil {
 				l.scheduleReleaseCleanup(false, false, channelCapacityRedisErrorClass(err))
@@ -567,12 +570,19 @@ func acquireUnlimitedChannelCapacity(ctx context.Context, channelID int) *Channe
 	// the shared marker with its own bounded context (the registration context
 	// has usually expired by now) and record the owner locally as a last-resort
 	// signal. The maintenance loop then retries registration immediately.
+	// The lost flag is set under telemetryMu, matching the coordinator-missing
+	// path above, so a release that races this registration observes it and
+	// still removes this owner's local record exactly once.
 	lease.client, lease.key, lease.owner = common.RDB, key, owner
 	lease.done = make(chan struct{})
+	lease.telemetryMu.Lock()
 	lease.telemetryLost = true
+	lease.telemetryMu.Unlock()
 	addLostChannelCapacityOwner(channelID)
 	if lease.publishTelemetryMarker() == nil {
+		lease.telemetryMu.Lock()
 		lease.telemetryMarker = true
+		lease.telemetryMu.Unlock()
 	}
 	go lease.maintainUnlimited()
 	return lease
@@ -618,6 +628,9 @@ func (l *ChannelCapacityLease) releaseUnlimited() {
 		releaseErr = markerCmd.Err()
 	}
 	l.telemetryMu.Unlock()
+	// A failed cleanup schedules one owner-scoped retry worker that also clears
+	// this attempt's local lost-owner record when it finishes, so an unreachable
+	// coordinator never leaves a durable false "incomplete" sample.
 	if releaseErr != nil {
 		if !l.scheduleReleaseCleanup(true, lost, channelCapacityRedisErrorClass(releaseErr)) && lost {
 			removeLostChannelCapacityOwner(l.channelID)

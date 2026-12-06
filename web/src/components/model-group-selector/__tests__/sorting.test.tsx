@@ -243,31 +243,59 @@ describe.each([
     expect(screen.queryByText('No model found.')).not.toBeInTheDocument()
   })
 
-  test('selects any model from the full catalog once it loads', async () => {
+  test('updates the open picker with every loaded model and selects beyond the first 200', async () => {
     vi.stubGlobal('innerWidth', width)
     const user = userEvent.setup()
     const onModelChange = vi.fn()
-    render(
-      <ModelGroupSelector
-        models={[
-          { label: 'gpt-4o', value: 'gpt-4o' },
-          { label: 'claude-sonnet-4', value: 'claude-sonnet-4' },
-          { label: 'gemini-2.5-pro', value: 'gemini-2.5-pro' },
-        ]}
-        selectedModel='gpt-4o'
-        onModelChange={onModelChange}
-        groups={[{ label: 'Default', value: 'default' }]}
-        selectedGroup='default'
-        onGroupChange={vi.fn()}
-      />
+    const models = Array.from({ length: 205 }, (_, index) => ({
+      label: `model-${index + 1}`,
+      value: `model-${index + 1}`,
+    }))
+    Object.freeze(models)
+    const props = {
+      selectedModel: 'model-2',
+      onModelChange,
+      groups: [{ label: 'Default', value: 'default' }],
+      selectedGroup: 'default',
+      onGroupChange: vi.fn(),
+    }
+    const view = render(
+      <ModelGroupSelector {...props} models={[]} isLoadingModels />
+    )
+    const trigger = screen.getByRole('combobox')
+    await user.click(trigger)
+    expect(screen.getByRole('status')).toHaveTextContent('Loading...')
+
+    view.rerender(
+      <ModelGroupSelector {...props} models={models} isLoadingModels={false} />
     )
 
-    await user.click(screen.getByRole('combobox'))
-
+    expect(trigger).toHaveAttribute('aria-expanded', 'true')
+    expect(trigger).toHaveTextContent('model-2')
+    expect(screen.queryByRole('status')).not.toBeInTheDocument()
     expect(
       screen.getAllByRole('option').map((item) => item.textContent)
-    ).toEqual(['claude-sonnet-4', 'gemini-2.5-pro', 'gpt-4o'])
-    await user.click(screen.getByRole('option', { name: 'gemini-2.5-pro' }))
-    expect(onModelChange).toHaveBeenCalledExactlyOnceWith('gemini-2.5-pro')
+    ).toEqual(models.map((model) => model.label))
+    expect(onModelChange).not.toHaveBeenCalled()
+
+    if (width < 768) {
+      const drawer = screen.getByRole('dialog', { name: 'Select Model' })
+      expect(drawer).toHaveClass('max-h-[85dvh]', 'overflow-hidden')
+      expect(
+        drawer.querySelector('.flex-1.overflow-y-auto')
+      ).toHaveClass('min-h-0', 'overscroll-contain')
+      expect(screen.getByRole('listbox')).toHaveClass(
+        'max-h-[45dvh]',
+        'overflow-y-auto',
+        'overscroll-contain'
+      )
+    }
+
+    const search = screen.getByPlaceholderText('Search models...')
+    await user.type(search, 'model-205')
+    expect(screen.getAllByRole('option')).toHaveLength(1)
+    await user.click(screen.getByRole('option', { name: 'model-205' }))
+    expect(onModelChange).toHaveBeenCalledExactlyOnceWith('model-205')
+    expect(trigger).toHaveAttribute('aria-expanded', 'false')
   })
 })

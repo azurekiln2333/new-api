@@ -397,6 +397,7 @@ func TestChannelCapacityUnlimitedDetachedContinuationKeepsCounting(t *testing.T)
 type capacityRedisFaultHook struct {
 	before                atomic.Bool
 	after                 atomic.Bool
+	failPipelineOnce      atomic.Bool
 	beforeZRem            atomic.Bool
 	afterZRem             atomic.Bool
 	holdAfterZRem         atomic.Bool
@@ -451,6 +452,12 @@ func (h *capacityRedisFaultHook) AfterProcess(_ context.Context, cmd redis.Cmder
 }
 
 func (h *capacityRedisFaultHook) BeforeProcessPipeline(ctx context.Context, _ []redis.Cmder) (context.Context, error) {
+	if h.failPipelineOnce.CompareAndSwap(true, false) {
+		if h.failure != nil {
+			return ctx, h.failure
+		}
+		return ctx, context.DeadlineExceeded
+	}
 	if h.before.Load() {
 		if h.failure != nil {
 			return ctx, h.failure
@@ -495,13 +502,26 @@ func (c *capacityLostReplyConn) Read(data []byte) (int, error) {
 	return c.reader.Read(data)
 }
 
+// waitForChannelCapacityReleaseCleanup waits for an owner-specific release
+// cleanup to finish. Release publishes the handle while it runs, so the test
+// polls instead of reading the field once without synchronization.
 func waitForChannelCapacityReleaseCleanup(t *testing.T, lease *ChannelCapacityLease) {
 	t.Helper()
-	require.NotNil(t, lease.releaseCleanupDone, "failed release schedules owner-specific cleanup")
-	select {
-	case <-lease.releaseCleanupDone:
-	case <-time.After(3 * time.Second):
-		t.Fatal("owner-specific cleanup did not finish publication and bookkeeping")
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		done := lease.releaseCleanupDone
+		if done != nil {
+			select {
+			case <-done:
+				return
+			case <-time.After(time.Until(deadline)):
+				t.Fatal("owner-specific cleanup did not finish publication and bookkeeping")
+			}
+		}
+		if !time.Now().Before(deadline) {
+			t.Fatal("failed release schedules owner-specific cleanup")
+		}
+		time.Sleep(5 * time.Millisecond)
 	}
 }
 
@@ -837,6 +857,67 @@ func TestChannelCapacityRedis(t *testing.T) {
 		assert.Empty(t, peer.HGet(ctx, busyKey, "probe").Val())
 		assert.Zero(t, peer.ZCard(ctx, channelWaitQueueKey(queuedChannel)).Val())
 		assert.Zero(t, peer.ZCard(ctx, channelWaitUserKey(entry.userID)).Val())
+	})
+	t.Run("unconfirmed queued grant retries its own owner probe and receipt when the cleanup pipeline fails", func(t *testing.T) {
+		isolated := redis.NewClient(&redis.Options{Addr: address, MaxRetries: -1})
+		t.Cleanup(func() { _ = isolated.Close() })
+		fault := &capacityRedisFaultHook{}
+		isolated.AddHook(fault)
+		ghostChannel := channelID + 8
+		key, busyKey := channelCapacityKey(ghostChannel), channelWaitBusyKey(ghostChannel)
+		t.Cleanup(func() { require.NoError(t, peer.Del(ctx, key, busyKey).Err()) })
+		// A foreign owner must survive the ghost cleanup.
+		foreign, apiErr := acquireRedisChannelCapacity(ctx, peer, ghostChannel, 3)
+		require.Nil(t, apiErr)
+		t.Cleanup(foreign.Release)
+		coordinator := newChannelWaitCoordinator(isolated)
+		coordinator.running = true
+		entry := channelWaitTestEntry(ghostChannel, ChannelWaitCandidate{ChannelID: ghostChannel, Settings: dto.ChannelSettings{MaxConcurrentRequests: common.GetPointer(3)}})
+		require.Nil(t, coordinator.register(entry, 1000, 20))
+		t.Cleanup(func() { coordinator.remove(entry) })
+		require.NoError(t, peer.HSet(ctx, busyKey, "until", 0).Err())
+		var ghostOwner string
+		// The grant EVAL is applied and only its reply is lost, so the generated
+		// ghost owner is readable. The cleanup pipeline then fails its first ZREM,
+		// which leaves that owner behind for the retry the coordinator schedules
+		// on the next successful worker attempt.
+		fault.afterPipeline = func() {
+			ghostOwner = peer.HGet(ctx, busyKey, "probe").Val()
+			fault.failPipelineOnce.Store(true)
+		}
+		fault.after.Store(true)
+		dispatchChannelWaitTest(coordinator)
+		var result channelWaitResult
+		select {
+		case result = <-entry.result:
+		default:
+			t.Fatal("ambiguous queued grant did not return its terminal error")
+		}
+		require.Nil(t, result.grant)
+		require.NotNil(t, result.err)
+		assert.Equal(t, types.ErrorCodeChannelCapacityUnavailable, result.err.GetErrorCode())
+		require.NotEmpty(t, ghostOwner, "the lost reply followed an actual Redis grant")
+		assert.NotEqual(t, foreign.owner, ghostOwner)
+		// A failed cleanup pipeline answers its waiter and leaves the diagnostic to
+		// the coordinator loop, which this deterministic dispatch does not run.
+		dispatchQueueLock.Lock()
+		queuedDiagnostics := len(dispatchDiagnostics)
+		dispatchQueueLock.Unlock()
+		assert.Equal(t, 1, queuedDiagnostics, "the unconfirmed dispatch defers exactly one diagnostic")
+		flushDispatchDiagnostics()
+		owners, err := peer.ZRange(ctx, key, 0, -1).Result()
+		require.NoError(t, err)
+		assert.Contains(t, owners, foreign.owner)
+		require.Eventually(t, func() bool {
+			_, scoreErr := peer.ZScore(ctx, key, ghostOwner).Result()
+			return errors.Is(scoreErr, redis.Nil)
+		}, 3*time.Second, 10*time.Millisecond, "the retried cleanup removes only this attempt's ghost owner")
+		assert.Zero(t, peer.Exists(ctx, channelWaitGrantKey(ghostOwner)).Val(), "the ghost receipt is removed with the owner")
+		assert.Zero(t, peer.ZCard(ctx, channelWaitQueueKey(ghostChannel)).Val())
+		assert.Zero(t, peer.ZCard(ctx, channelWaitUserKey(entry.userID)).Val())
+		_, err = peer.ZScore(ctx, key, foreign.owner).Result()
+		require.NoError(t, err, "cleanup never removes a foreign owner")
+		require.Eventually(t, func() bool { return coordinator.cleanupWorkers.Load() == 0 }, 3*time.Second, 10*time.Millisecond, "the worker releases its slot after cleanup")
 	})
 	t.Run("queue and detached renewal diagnostics omit Redis secrets", func(t *testing.T) {
 		output := captureCapacityDiagnostics(t)
@@ -1231,9 +1312,7 @@ func TestChannelCapacityRedis(t *testing.T) {
 		t.Cleanup(func() {
 			releaseGate.Do(func() { close(allowZRem) })
 			lease.Release()
-			if lease.releaseCleanupDone != nil {
-				waitForChannelCapacityReleaseCleanup(t, lease)
-			}
+			waitForChannelCapacityReleaseCleanup(t, lease)
 		})
 		fault.beforeZRem.Store(true)
 		releaseDone := make(chan struct{})
@@ -1290,9 +1369,7 @@ func TestChannelCapacityRedis(t *testing.T) {
 			fault.beforeZRem.Store(false)
 			releaseGate.Do(func() { close(allowZRem) })
 			lease.Release()
-			if lease.releaseCleanupDone != nil {
-				waitForChannelCapacityReleaseCleanup(t, lease)
-			}
+			waitForChannelCapacityReleaseCleanup(t, lease)
 		})
 		require.NoError(t, channelCapacityRenewScript.Load(ctx, isolated).Err())
 		confirmed := lease.leaseExpiry.Load()
@@ -1347,9 +1424,7 @@ func TestChannelCapacityRedis(t *testing.T) {
 		t.Cleanup(func() {
 			releaseGate.Do(func() { close(allowZRem) })
 			lease.Release()
-			if lease.releaseCleanupDone != nil {
-				waitForChannelCapacityReleaseCleanup(t, lease)
-			}
+			waitForChannelCapacityReleaseCleanup(t, lease)
 		})
 		fault.holdAfterZRem.Store(true)
 		fault.afterZRem.Store(true)
@@ -1385,9 +1460,7 @@ func TestChannelCapacityRedis(t *testing.T) {
 		t.Cleanup(func() {
 			fault.before.Store(false)
 			lease.Release()
-			if lease.releaseCleanupDone != nil {
-				waitForChannelCapacityReleaseCleanup(t, lease)
-			}
+			waitForChannelCapacityReleaseCleanup(t, lease)
 		})
 		lease.cancel(context.Canceled)
 		<-lease.done
