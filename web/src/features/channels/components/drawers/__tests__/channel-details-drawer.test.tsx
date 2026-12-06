@@ -188,45 +188,109 @@ afterEach(() => {
 })
 
 describe('ChannelDetailsDrawer', () => {
-  it('renders each model row with its enabled status and token numbers', async () => {
+  it('renders each model with its enabled status and labeled usage metrics', async () => {
     mockDetailApi(usageWithModels)
     renderDrawer({ channel })
 
-    const table = await screen.findByRole('table')
-    const [headerRow, ...bodyRows] = within(table).getAllByRole('row')
+    const list = await screen.findByRole('list', { name: 'Model status' })
+    const modelRows = within(list).getAllByRole('listitem')
+    expect(modelRows).toHaveLength(2)
+
+    const enabledRow = within(modelRows[0])
+    expect(enabledRow.getByRole('heading', { name: 'gpt-4o' })).toBeVisible()
+    expect(enabledRow.getByText('Enabled')).toBeVisible()
     expect(
-      within(headerRow)
-        .getAllByRole('columnheader')
-        .map((cell) => cell.textContent)
+      enabledRow.getAllByRole('term').map((term) => term.textContent)
     ).toEqual([
-      'Model',
-      'Status',
       'Input tokens',
       'Output tokens',
       'Total tokens',
       'Requests',
       'Last used',
     ])
-
-    const enabledRow = within(bodyRows[0])
-    expect(enabledRow.getByText('gpt-4o')).toBeVisible()
-    expect(enabledRow.getByText('Enabled')).toBeVisible()
-    expect(enabledRow.getByText(formatTokens(900_000, 'en'))).toBeVisible()
-    expect(enabledRow.getByText(formatTokens(1_100_000, 'en'))).toBeVisible()
-    expect(enabledRow.getByText(formatNumber(30, 'en'))).toBeVisible()
     expect(
-      enabledRow.getByText(formatTimestampToDate(1_700_000_000))
-    ).toBeVisible()
+      enabledRow.getAllByRole('definition').map((value) => value.textContent)
+    ).toEqual([
+      formatTokens(900_000, 'en'),
+      formatTokens(200_000, 'en'),
+      formatTokens(1_100_000, 'en'),
+      formatNumber(30, 'en'),
+      formatTimestampToDate(1_700_000_000),
+    ])
 
-    const disabledRow = within(bodyRows[1])
-    expect(disabledRow.getByText('gpt-4o-mini')).toBeVisible()
+    const disabledRow = within(modelRows[1])
+    expect(
+      disabledRow.getByRole('heading', { name: 'gpt-4o-mini' })
+    ).toBeVisible()
     expect(disabledRow.getByText('Disabled')).toBeVisible()
     expect(disabledRow.getByText(formatTokens(400_000, 'en'))).toBeVisible()
     expect(disabledRow.queryByText(/\d{4}-\d{2}-\d{2}/)).not.toBeInTheDocument()
     expect(disabledRow.getByText('-')).toBeVisible()
   })
 
-  it('summarises the channel totals above the model table', async () => {
+  it('keeps many model rows in the drawer scroller with the first model last-used field in a wrapping layout', async () => {
+    const longModelName =
+      'provider/gpt4oproductiondeployment0123456789abcdef0123456789abcdef'
+    const models = [
+      { ...usageWithModels.models[0], model_name: longModelName },
+      usageWithModels.models[1],
+      ...Array.from({ length: 24 }, (_, index) => ({
+        model_name: `gpt-4o-mini-deployment-${index + 1}`,
+        enabled: true,
+        request_count: 0,
+        prompt_tokens: 0,
+        completion_tokens: 0,
+        total_tokens: 0,
+        quota: 0,
+        last_used_at: 0,
+      })),
+    ]
+    mockDetailApi({ ...usageWithModels, models })
+    renderDrawer({ channel })
+
+    const list = await screen.findByRole('list', { name: 'Model status' })
+    const modelRows = within(list).getAllByRole('listitem')
+    expect(modelRows).toHaveLength(models.length)
+
+    const dialog = screen.getByRole('dialog', { name: channel.name })
+    const drawerScroller = dialog.querySelector('.overflow-y-auto')
+    expect(drawerScroller).toContainElement(list)
+    expect(
+      dialog.querySelectorAll(
+        '.overflow-auto, .overflow-scroll, .overflow-y-auto, .overflow-y-scroll'
+      )
+    ).toHaveLength(1)
+    const status = screen.getByRole('region', { name: 'Model status' })
+    expect(
+      status.querySelectorAll(
+        '.overflow-auto, .overflow-scroll, .overflow-y-auto, .overflow-y-scroll, .overflow-x-auto, .overflow-x-scroll'
+      )
+    ).toHaveLength(0)
+
+    const firstModel = within(modelRows[0])
+    const modelHeading = firstModel.getByRole('heading', {
+      name: longModelName,
+    })
+    expect(modelHeading).toHaveClass('min-w-0', 'wrap-anywhere')
+    expect(modelHeading.parentElement).toHaveClass('flex-wrap')
+    expect(modelRows[0].querySelector('dl')).toHaveClass(
+      'grid',
+      'grid-cols-2',
+      'sm:grid-cols-3'
+    )
+    expect(firstModel.getByText('Total tokens')).toBeVisible()
+    const lastUsed = firstModel.getByText('Last used').nextElementSibling
+    expect(lastUsed).toBeVisible()
+    expect(lastUsed).toHaveTextContent(formatTimestampToDate(1_700_000_000))
+    expect(lastUsed).toHaveClass('whitespace-normal', 'wrap-anywhere')
+    expect(
+      within(list).getByRole('heading', {
+        name: 'gpt-4o-mini-deployment-24',
+      })
+    ).toBeVisible()
+  })
+
+  it('summarises the channel totals above the model list', async () => {
     mockDetailApi(usageWithModels)
     renderDrawer({ channel })
 
@@ -300,8 +364,8 @@ describe('ChannelDetailsDrawer', () => {
     })
     expect(within(overview).getAllByText('—')).toHaveLength(4)
 
-    const table = await screen.findByRole('table')
-    const [, modelRow] = within(table).getAllByRole('row')
+    const list = await screen.findByRole('list', { name: 'Model status' })
+    const [modelRow] = within(list).getAllByRole('listitem')
     expect(within(modelRow).getAllByText('—')).toHaveLength(5)
     expect(within(modelRow).getByText('gpt-4o')).toBeVisible()
   })
@@ -323,7 +387,9 @@ describe('ChannelDetailsDrawer', () => {
     renderDrawer({ channel })
 
     expect(await screen.findByText('No usage recorded yet')).toBeVisible()
-    expect(screen.queryByRole('table')).not.toBeInTheDocument()
+    expect(
+      screen.queryByRole('list', { name: 'Model status' })
+    ).not.toBeInTheDocument()
   })
 
   it('shows zero for model usage when coverage is complete', async () => {
@@ -359,13 +425,13 @@ describe('ChannelDetailsDrawer', () => {
     })
     expect(within(overview).getAllByText('0').length).toBeGreaterThanOrEqual(4)
 
-    const table = await screen.findByRole('table')
-    const [, modelRow] = within(table).getAllByRole('row')
+    const list = await screen.findByRole('list', { name: 'Model status' })
+    const [modelRow] = within(list).getAllByRole('listitem')
     expect(
       within(modelRow)
-        .getAllByRole('cell')
-        .map((cell) => cell.textContent)
-    ).toEqual(['gpt-4o', 'Enabled', '0', '0', '0', '0', '-'])
+        .getAllByRole('definition')
+        .map((value) => value.textContent)
+    ).toEqual(['0', '0', '0', '0', '-'])
   })
 
   it('shows the server error and retries when the usage request fails', async () => {
@@ -381,7 +447,9 @@ describe('ChannelDetailsDrawer', () => {
     get.mockResolvedValue({ data: { success: true, data: usageWithModels } })
     await userEvent.setup().click(screen.getByRole('button', { name: 'Retry' }))
 
-    expect(await screen.findByRole('table')).toBeVisible()
+    expect(
+      await screen.findByRole('list', { name: 'Model status' })
+    ).toBeVisible()
     expect(get).toHaveBeenCalledTimes(2)
   })
 
@@ -390,7 +458,9 @@ describe('ChannelDetailsDrawer', () => {
     renderDrawer({ channel: null })
 
     expect(get).not.toHaveBeenCalled()
-    expect(screen.queryByRole('table')).not.toBeInTheDocument()
+    expect(
+      screen.queryByRole('list', { name: 'Model status' })
+    ).not.toBeInTheDocument()
   })
 
   it('does not request usage while the drawer is closed', () => {
@@ -404,12 +474,14 @@ describe('ChannelDetailsDrawer', () => {
     const get = mockDetailApi(usageWithModels)
     renderDrawer({ channel })
 
-    await screen.findByRole('table')
+    await screen.findByRole('list', { name: 'Model status' })
     await userEvent
       .setup()
       .click(screen.getByRole('button', { name: 'Refresh' }))
 
-    expect(await screen.findByRole('table')).toBeVisible()
+    expect(
+      await screen.findByRole('list', { name: 'Model status' })
+    ).toBeVisible()
     expect(get).toHaveBeenCalledTimes(2)
   })
 
