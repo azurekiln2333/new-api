@@ -183,7 +183,9 @@ func exerciseQueuedChannelKeyConcurrency(t *testing.T, coordinator *channelWaitC
 			if withProbe {
 				if coordinator.client != nil {
 					require.NoError(t, coordinator.client.HSet(t.Context(), channelWaitBusyKey(channelID), "until", 0).Err())
-					t.Cleanup(func() { require.NoError(t, coordinator.client.Del(context.Background(), channelWaitBusyKey(channelID)).Err()) })
+					t.Cleanup(func() {
+						require.NoError(t, coordinator.client.Del(context.Background(), channelWaitBusyKey(channelID)).Err())
+					})
 				} else {
 					coordinator.mu.Lock()
 					coordinator.busy[channelID] = &channelUpstreamGate{expires: time.Now().Add(10 * time.Minute)}
