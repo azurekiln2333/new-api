@@ -683,6 +683,254 @@ func TestMultiKeyManageKeepsKeyScopesOnTheirKey(t *testing.T) {
 	assert.Equal(t, "manual-model,model-a,model-b,model-c,model-new", loaded.Models, "clearing a key scope never shrinks the channel catalog")
 }
 
+func TestMultiKeyGroupsFollowsStableAllocation(t *testing.T) {
+	rootID := setupChannelCreateTest(t)
+	common.MemoryCacheEnabled = true
+	const credential = "groups-duplicate-secret"
+	const subsetMessage = "Key groups must be a subset of the channel groups"
+	for _, raw := range []string{`{}`, `"default"`, `null`, `[null]`, `["default",1]`, `[`} {
+		_, err := (&model.ChannelKeyEntry{Groups: raw}).KeyGroups()
+		require.Error(t, err, "malformed group policy must not become inheritance")
+	}
+	for _, invalid := range []string{string([]byte{0xff}), "nul\x00group"} {
+		entry := model.ChannelKeyEntry{Groups: `["default"]`}
+		require.Error(t, entry.SetGroups([]string{invalid}, &model.Channel{Group: "default"}))
+		assert.Equal(t, `["default"]`, entry.Groups)
+	}
+	for _, multi := range []bool{false, true} {
+		t.Run(fmt.Sprintf("multi=%t", multi), func(t *testing.T) {
+			channel := &model.Channel{Name: t.Name(), Type: constant.ChannelTypeOpenAI,
+				Key: credential, Models: "m", Group: "default,vip", Status: common.ChannelStatusEnabled}
+			if multi {
+				channel.Key += "\n" + credential
+				channel.ChannelInfo = model.ChannelInfo{IsMultiKey: true, MultiKeySize: 2, MultiKeyUsers: map[int]int{0: rootID}}
+			}
+			require.NoError(t, channel.Insert())
+			t.Cleanup(func() { require.NoError(t, channel.Delete()) })
+			model.InitChannelCache()
+			loaded, err := model.GetChannelById(channel.Id, true)
+			require.NoError(t, err)
+			target := loaded.KeyEntryIDs[0]
+			entryID := loaded.KeyEntryIDStrings[0]
+			initialRev := loaded.KeyEntryRevisions[0]
+			for _, tc := range []struct {
+				name         string
+				groups       *[]string
+				want         []string
+				reorder      bool
+				clone        bool
+				shrink       bool
+				stale        bool
+				missingID    bool
+				missingRev   bool
+				zeroRev      bool
+				mismatch     bool
+				rejected     bool
+				failureTable string
+			}{
+				{name: "normalized subset", groups: common.GetPointer([]string{" vip ", "default", "vip", " ", ""}), want: []string{"default", "vip"}},
+				{name: "outsider rejected", groups: common.GetPointer([]string{"default", "outside"}), want: []string{"default", "vip"}, rejected: true},
+				{name: "reorder keeps subset", reorder: true, want: []string{"default", "vip"}},
+				{name: "clone keeps subset", clone: true, want: []string{"default", "vip"}},
+				{name: "channel shrink retains stale names", shrink: true, want: []string{"default", "vip"}},
+				{name: "resubmitted stale group rejected", groups: common.GetPointer([]string{"vip"}), want: []string{"default", "vip"}, rejected: true},
+				{name: "stale revision rejected", groups: common.GetPointer([]string{"default"}), want: []string{"default", "vip"}, stale: true, rejected: true},
+				{name: "missing groups rejected", want: []string{"default", "vip"}, rejected: true},
+				{name: "missing stable ID rejected", groups: common.GetPointer([]string{"default"}), want: []string{"default", "vip"}, missingID: true, rejected: true},
+				{name: "missing revision rejected", groups: common.GetPointer([]string{"default"}), want: []string{"default", "vip"}, missingRev: true, rejected: true},
+				{name: "nonpositive revision rejected", groups: common.GetPointer([]string{"default"}), want: []string{"default", "vip"}, zeroRev: true, rejected: true},
+				{name: "mismatched index rejected", groups: common.GetPointer([]string{"default"}), want: []string{"default", "vip"}, mismatch: true, rejected: true},
+				{name: "audit failure rolls back", groups: common.GetPointer([]string{"default"}), want: []string{"default", "vip"}, rejected: true, failureTable: "audit_event_outbox"},
+				{name: "entry write failure rolls back", groups: common.GetPointer([]string{"default"}), want: []string{"default", "vip"}, rejected: true, failureTable: "channel_key_entries"},
+				{name: "clear to inherit", groups: common.GetPointer([]string{}), want: []string{}},
+				{name: "blank entries inherit", groups: common.GetPointer([]string{" ", ""}), want: []string{}},
+			} {
+				if tc.reorder && !multi {
+					continue
+				}
+				t.Run(tc.name, func(t *testing.T) {
+					position := slices.Index(loaded.KeyEntryIDs, target)
+					require.NotNegative(t, position)
+					if tc.clone {
+						response := httptest.NewRecorder()
+						c, _ := gin.CreateTestContext(response)
+						c.Set("id", rootID)
+						c.Set("role", common.RoleRootUser)
+						c.Params = gin.Params{{Key: "id", Value: strconv.Itoa(channel.Id)}}
+						c.Request = httptest.NewRequest(http.MethodPost, "/api/channel/copy/"+strconv.Itoa(channel.Id), nil)
+						CopyChannel(c)
+						var result struct {
+							Success bool `json:"success"`
+							Data    struct {
+								ID int `json:"id"`
+							} `json:"data"`
+						}
+						require.NoError(t, common.Unmarshal(response.Body.Bytes(), &result))
+						require.True(t, result.Success, response.Body.String())
+						copied, err := model.GetChannelById(result.Data.ID, true)
+						require.NoError(t, err)
+						t.Cleanup(func() { require.NoError(t, copied.Delete()) })
+						require.Len(t, copied.KeyEntryIDs, len(loaded.KeyEntryIDs))
+						assert.NotContains(t, loaded.KeyEntryIDs, copied.KeyEntryIDs[position])
+						assert.Equal(t, tc.want, copied.KeyEntryGroups[copied.KeyEntryIDs[position]])
+						return
+					}
+					if tc.shrink {
+						response := putUpdateChannel(t, rootID, common.RoleRootUser, fmt.Sprintf(`{"id":%d,"group":"default"}`, channel.Id))
+						var result struct {
+							Success bool `json:"success"`
+						}
+						require.NoError(t, common.Unmarshal(response.Body.Bytes(), &result))
+						require.True(t, result.Success, response.Body.String())
+						loaded, err = model.GetChannelById(channel.Id, true)
+						require.NoError(t, err)
+						position = slices.Index(loaded.KeyEntryIDs, target)
+						require.NotNegative(t, position)
+						// An unrelated row-policy edit runs the normal persistence path.
+						response = postMultiKeyManage(t, rootID, MultiKeyManageRequest{ChannelId: channel.Id, Action: "set_key_name", KeyEntryID: entryID, ExpectedRev: &loaded.KeyEntryRevisions[position], Name: common.GetPointer("Groups stay independent")})
+						require.NoError(t, common.Unmarshal(response.Body.Bytes(), &result))
+						require.True(t, result.Success, response.Body.String())
+						loaded, err = model.GetChannelById(channel.Id, true)
+						require.NoError(t, err)
+						assert.Equal(t, []string{"default"}, loaded.GetGroups())
+						assert.Equal(t, tc.want, loaded.KeyEntryGroups[target], "stale explicit names never become inheritance")
+						return
+					}
+					revision := loaded.KeyEntryRevisions[position]
+					request := MultiKeyManageRequest{ChannelId: channel.Id, Action: "set_key_groups", KeyEntryID: entryID, ExpectedRev: &revision, Groups: tc.groups}
+					if tc.stale {
+						request.ExpectedRev = &initialRev
+					}
+					if tc.missingID {
+						request.KeyEntryID = ""
+						request.KeyIndex = &position
+					}
+					if tc.missingRev {
+						request.ExpectedRev = nil
+					}
+					if tc.zeroRev {
+						request.ExpectedRev = common.GetPointer(int64(0))
+					}
+					if tc.mismatch {
+						request.KeyIndex = common.GetPointer(position + 1)
+					}
+					if tc.reorder {
+						request.Action = "reorder_keys"
+						request.ExpectedRevision = &loaded.ChannelInfo.KeyEntryRevision
+						request.KeyEntryIDs = []string{loaded.KeyEntryIDStrings[1], entryID}
+					}
+					injected := false
+					if tc.failureTable != "" {
+						const callback = "test:groups-save-failure"
+						fail := func(tx *gorm.DB) {
+							if tx.Statement.Table == tc.failureTable {
+								injected = true
+								_ = tx.AddError(gorm.ErrInvalidDB)
+							}
+						}
+						require.NoError(t, model.DB.Callback().Create().Before("gorm:create").Register(callback, fail))
+						require.NoError(t, model.DB.Callback().Update().Before("gorm:update").Register(callback, fail))
+						t.Cleanup(func() {
+							require.NoError(t, model.DB.Callback().Create().Remove(callback))
+							require.NoError(t, model.DB.Callback().Update().Remove(callback))
+						})
+					}
+					response := postMultiKeyManage(t, rootID, request)
+					assert.Equal(t, tc.failureTable != "", injected)
+					var result struct {
+						Success bool   `json:"success"`
+						Message string `json:"message"`
+						Data    struct {
+							ID       string   `json:"key_entry_id"`
+							Rev      int64    `json:"rev"`
+							Revision int64    `json:"revision"`
+							Groups   []string `json:"groups"`
+						} `json:"data"`
+					}
+					require.NoError(t, common.Unmarshal(response.Body.Bytes(), &result))
+					require.Equal(t, !tc.rejected, result.Success, response.Body.String())
+					if tc.name == "outsider rejected" || tc.name == "resubmitted stale group rejected" {
+						assert.Equal(t, subsetMessage, result.Message)
+					}
+					if tc.stale {
+						assert.Equal(t, http.StatusConflict, response.Code)
+					}
+					next, err := model.GetChannelById(channel.Id, true)
+					require.NoError(t, err)
+					if tc.rejected {
+						assert.Equal(t, loaded.KeyEntryRevisions, next.KeyEntryRevisions)
+						assert.Equal(t, loaded.ChannelInfo.KeyEntryRevision, next.ChannelInfo.KeyEntryRevision)
+					} else if !tc.reorder {
+						assert.Equal(t, entryID, result.Data.ID)
+						assert.Equal(t, revision+1, result.Data.Rev)
+						assert.Equal(t, loaded.ChannelInfo.KeyEntryRevision+1, result.Data.Revision)
+						assert.Equal(t, tc.want, result.Data.Groups)
+					}
+					assert.Equal(t, tc.want, next.KeyEntryGroups[target])
+					nextPosition := slices.Index(next.KeyEntryIDs, target)
+					require.NotNegative(t, nextPosition)
+					assert.Equal(t, loaded.ChannelInfo.MultiKeyUsers[position], next.ChannelInfo.MultiKeyUsers[nextPosition], "Groups storage does not change ownership")
+					entry, err := model.ChannelKeyEntryByID(channel.Id, target)
+					require.NoError(t, err)
+					storedGroups, err := entry.KeyGroups()
+					require.NoError(t, err)
+					assert.Equal(t, tc.want, storedGroups)
+					if len(tc.want) == 0 {
+						assert.Empty(t, entry.Groups, "inheritance is stored as empty TEXT")
+					} else {
+						assert.Equal(t, `["default","vip"]`, entry.Groups)
+					}
+					cached, err := model.CacheGetChannel(channel.Id)
+					require.NoError(t, err)
+					assert.Equal(t, next.KeyEntryGroups, cached.KeyEntryGroups)
+					list := postMultiKeyManage(t, rootID, MultiKeyManageRequest{ChannelId: channel.Id, Action: "get_key_status"})
+					var status struct {
+						Success bool                   `json:"success"`
+						Data    MultiKeyStatusResponse `json:"data"`
+					}
+					require.NoError(t, common.Unmarshal(list.Body.Bytes(), &status))
+					require.True(t, status.Success, list.Body.String())
+					position = slices.Index(next.KeyEntryIDs, target)
+					require.Len(t, status.Data.Keys, len(next.KeyEntryIDs))
+					assert.Equal(t, entryID, status.Data.Keys[position].Id)
+					assert.Equal(t, tc.want, status.Data.Keys[position].Groups)
+					single := newSingleKeyChannel(next, credential, position)
+					assert.Equal(t, map[int64][]string{target: tc.want}, single.KeyEntryGroups)
+					if len(tc.want) > 0 {
+						single.KeyEntryGroups[target][0] = "local-only"
+						assert.Equal(t, tc.want, next.KeyEntryGroups[target], "selected copies do not share a mutable Groups slice")
+					}
+					assert.Empty(t, newSingleKeyChannel(next, "ad-hoc-credential").KeyEntryGroups)
+					assert.NotContains(t, response.Body.String(), credential)
+					if multi {
+						assert.Empty(t, next.KeyEntryGroups[next.KeyEntryIDs[1-position]], "duplicate credentials keep separate group settings")
+					}
+					loaded = next
+				})
+			}
+			var audits []model.AuditEventOutbox
+			require.NoError(t, model.DB.Where("action = ?", "channel.multi_key_manage").Find(&audits).Error)
+			count := 0
+			for _, audit := range audits {
+				var params map[string]any
+				require.NoError(t, common.UnmarshalJsonStr(audit.ParamsJson, &params))
+				if params["action"] != "set_key_groups" || params["entry_id"] != entryID {
+					continue
+				}
+				count++
+				assert.True(t, audit.Success)
+				assert.Equal(t, []any{"groups"}, params["fields"])
+				assert.Contains(t, params, "rev")
+				assert.Contains(t, params, "revision")
+				assert.NotContains(t, params, "groups")
+				assert.NotContains(t, audit.ParamsJson, credential)
+			}
+			assert.Equal(t, 3, count, "only successful group saves enqueue audits")
+			assert.False(t, model.ChannelBudgetsEnabled(), "Groups storage is independent of the quota ledger")
+		})
+	}
+}
+
 func TestMultiKeyNameFollowsStableAllocation(t *testing.T) {
 	rootID := setupChannelCreateTest(t)
 	common.MemoryCacheEnabled = true
@@ -1126,7 +1374,7 @@ func TestMultiKeyRemarkRejectsInvalidAndRollsBack(t *testing.T) {
 	ordinary := &model.User{Username: "remark-denied", Role: common.RoleCommonUser, Status: common.UserStatusEnabled, AffCode: "remark-denied"}
 	require.NoError(t, model.DB.Create(ordinary).Error)
 	t.Cleanup(func() { require.NoError(t, model.DB.Unscoped().Delete(ordinary).Error) })
-	for _, action := range []string{"set_key_remark", "set_key_name"} {
+	for _, action := range []string{"set_key_remark", "set_key_name", "set_key_groups"} {
 		for _, tc := range []struct {
 			name   string
 			role   int
@@ -1136,7 +1384,7 @@ func TestMultiKeyRemarkRejectsInvalidAndRollsBack(t *testing.T) {
 			{name: "root PAT without sensitive scope", role: common.RoleRootUser, scoped: true},
 		} {
 			t.Run(action+"/"+tc.name, func(t *testing.T) {
-				payload, err := common.Marshal(MultiKeyManageRequest{ChannelId: channel.Id, Action: action, KeyEntryID: entryID, ExpectedRev: &rev, Name: common.GetPointer("forbidden"), Remark: common.GetPointer("forbidden")})
+				payload, err := common.Marshal(MultiKeyManageRequest{ChannelId: channel.Id, Action: action, KeyEntryID: entryID, ExpectedRev: &rev, Name: common.GetPointer("forbidden"), Groups: common.GetPointer([]string{"default"}), Remark: common.GetPointer("forbidden")})
 				require.NoError(t, err)
 				response := httptest.NewRecorder()
 				c, _ := gin.CreateTestContext(response)
@@ -1164,6 +1412,7 @@ func TestMultiKeyRemarkRejectsInvalidAndRollsBack(t *testing.T) {
 				entry, err := model.ChannelKeyEntryByID(channel.Id, channel.KeyEntryIDs[0])
 				require.NoError(t, err)
 				assert.Empty(t, entry.Name)
+				assert.Empty(t, entry.Groups)
 				assert.Empty(t, entry.Remark)
 				assert.Equal(t, rev, entry.ConfigRevision)
 				var audits int64
@@ -1950,6 +2199,22 @@ func TestChannelAllocationsDedupConservesUsageAndConflicts(t *testing.T) {
 			assert.Empty(t, distinct.Data.Groups, "equal credential text cannot erase an independent name")
 		}
 	}
+	for i := range 2 {
+		entry, err := model.ChannelKeyEntryByID(selected.Id, selected.KeyEntryIDs[i])
+		require.NoError(t, err)
+		response := postMultiKeyManage(t, rootID, MultiKeyManageRequest{ChannelId: selected.Id, Action: "set_key_groups", KeyEntryID: strconv.FormatInt(entry.Id, 10), ExpectedRev: &entry.ConfigRevision, Groups: common.GetPointer([]string{"default"})})
+		var saved struct {
+			Success bool `json:"success"`
+		}
+		require.NoError(t, common.Unmarshal(response.Body.Bytes(), &saved))
+		require.True(t, saved.Success, response.Body.String())
+		if i == 0 {
+			differentGroups := postMultiKeyManage(t, rootID, MultiKeyManageRequest{ChannelId: selected.Id, Action: "deduplicate_keys"})
+			require.NoError(t, common.Unmarshal(differentGroups.Body.Bytes(), &distinct))
+			require.True(t, distinct.Success, differentGroups.Body.String())
+			assert.Empty(t, distinct.Data.Groups, "dedup must not turn explicit Groups into inheritance")
+		}
+	}
 	previewResponse := postMultiKeyManage(t, rootID, MultiKeyManageRequest{ChannelId: selected.Id, Action: "deduplicate_keys"})
 	var decoded struct {
 		Success bool                `json:"success"`
@@ -1971,6 +2236,7 @@ func TestChannelAllocationsDedupConservesUsageAndConflicts(t *testing.T) {
 	require.Len(t, loaded.KeyEntryIDs, 2)
 	assert.Equal(t, selected.KeyEntryIDs[0], loaded.KeyEntryIDs[0])
 	assert.Equal(t, sharedName, loaded.KeyEntryNames[loaded.KeyEntryIDs[0]])
+	assert.Equal(t, []string{"default"}, loaded.KeyEntryGroups[loaded.KeyEntryIDs[0]])
 	assert.Equal(t, rootID, loaded.ChannelInfo.MultiKeyUsers[1])
 	view, err := model.ReadChannelBudget(context.Background(), model.BudgetScopeKey, loaded.KeyEntryIDs[0])
 	require.NoError(t, err)

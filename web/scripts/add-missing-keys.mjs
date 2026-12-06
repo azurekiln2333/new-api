@@ -2698,6 +2698,41 @@ for (const locale of followUpTranslationLocales) {
   Object.assign(newKeys[locale], keyModelSyncTranslations[locale])
 }
 
+const keyGroupPolicyTranslations = {
+  en: {
+    'Key groups must be a subset of the channel groups':
+      'Key groups must be a subset of the channel groups',
+  },
+  zh: {
+    'Key groups must be a subset of the channel groups':
+      '密钥分组必须是渠道分组的子集',
+  },
+  'zh-TW': {
+    'Key groups must be a subset of the channel groups':
+      '金鑰群組必須是通道群組的子集',
+  },
+  fr: {
+    'Key groups must be a subset of the channel groups':
+      'Les groupes de la clé doivent être un sous-ensemble des groupes du canal',
+  },
+  ja: {
+    'Key groups must be a subset of the channel groups':
+      'キーのグループはチャネルのグループのサブセットである必要があります',
+  },
+  ru: {
+    'Key groups must be a subset of the channel groups':
+      'Группы ключа должны быть подмножеством групп канала',
+  },
+  vi: {
+    'Key groups must be a subset of the channel groups':
+      'Các nhóm của khóa phải là tập con của các nhóm của kênh',
+  },
+}
+
+for (const locale of followUpTranslationLocales) {
+  Object.assign(newKeys[locale], keyGroupPolicyTranslations[locale])
+}
+
 async function main() {
   let totalAdded = 0
 

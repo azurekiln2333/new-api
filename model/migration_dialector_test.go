@@ -158,7 +158,8 @@ func TestMigrationSchemaStability(t *testing.T) {
 							require.NoError(t, db.AutoMigrate(&migrationChannelKeyEntryV1{}))
 							require.False(t, db.Migrator().HasColumn(&ChannelKeyEntry{}, "model_mapping"))
 							require.False(t, db.Migrator().HasColumn(&ChannelKeyEntry{}, "name"))
-							require.NoError(t, db.Omit("ModelMapping", "ModelMappingMode", "UpstreamProtocol", "Name", "Remark").Create(&rows).Error)
+							require.False(t, db.Migrator().HasColumn(&ChannelKeyEntry{}, "groups"))
+							require.NoError(t, db.Omit("ModelMapping", "ModelMappingMode", "UpstreamProtocol", "Name", "Groups", "Remark").Create(&rows).Error)
 							legacyIndexes = codeOperationIndexSnapshot(t, db, &migrationChannelKeyEntryV1{})
 						}
 						for pass := range 2 {
@@ -170,6 +171,7 @@ func TestMigrationSchemaStability(t *testing.T) {
 							require.True(t, db.Migrator().HasColumn(&ChannelKeyEntry{}, "model_mapping"))
 							require.True(t, db.Migrator().HasColumn(&ChannelKeyEntry{}, "model_mapping_mode"))
 							require.True(t, db.Migrator().HasColumn(&ChannelKeyEntry{}, "name"))
+							require.True(t, db.Migrator().HasColumn(&ChannelKeyEntry{}, "groups"))
 							require.True(t, db.Migrator().HasColumn(&ChannelKeyEntry{}, "remark"))
 							if pass == 0 {
 								if mode == "fresh" {
@@ -178,19 +180,28 @@ func TestMigrationSchemaStability(t *testing.T) {
 								var inherited []ChannelKeyEntry
 								require.NoError(t, db.Order("position, id").Find(&inherited).Error)
 								assert.Equal(t, rows, inherited, "an absent column upgrades to inheritance without changing allocations")
+								for _, entry := range inherited {
+									groups, err := entry.KeyGroups()
+									require.NoError(t, err)
+									assert.Equal(t, []string{}, groups, "legacy empty or NULL Groups inherits")
+								}
 								if mode == "legacy_upgrade" {
 									var named int64
 									require.NoError(t, db.Model(&ChannelKeyEntry{}).Where("name IS NOT NULL").Count(&named).Error)
 									assert.Zero(t, named, "legacy Name cells stay NULL without a backfill")
+									var grouped int64
+									require.NoError(t, db.Model(&ChannelKeyEntry{}).Where(clause.Neq{Column: clause.Column{Name: "groups"}, Value: nil}).Count(&grouped).Error)
+									assert.Zero(t, grouped, "legacy Groups cells stay NULL without a backfill")
 								}
 								// A payload wider than VARCHAR(255) proves the new column
 								// stores the complete mapping and retains target casing.
 								rows[1].ModelMapping = `{"` + strings.Repeat("s", 200) + `":"` + strings.Repeat("T", 200) + `"}`
 								rows[1].Name = strings.Repeat("名称", 127) + "终"
+								rows[1].Groups = `["default","vip"]`
 								rows[1].Remark = strings.Repeat("备注", 127) + "终"
 								rows[1].ModelMappingMode = KeyModelMappingReplace
 								require.NoError(t, db.Model(&ChannelKeyEntry{}).Where("id = ?", rows[1].Id).Updates(map[string]any{
-									"model_mapping": rows[1].ModelMapping, "model_mapping_mode": rows[1].ModelMappingMode, "name": rows[1].Name, "remark": rows[1].Remark,
+									"model_mapping": rows[1].ModelMapping, "model_mapping_mode": rows[1].ModelMappingMode, "name": rows[1].Name, "groups": rows[1].Groups, "remark": rows[1].Remark,
 								}).Error)
 							}
 							var saved []ChannelKeyEntry
@@ -201,8 +212,22 @@ func TestMigrationSchemaStability(t *testing.T) {
 							}
 						}
 						// Explicit empty updates persist a clear, including a legacy NULL.
-						require.NoError(t, db.Model(&ChannelKeyEntry{}).Where("id = ?", rows[0].Id).Update("name", nil).Error)
+						require.NoError(t, db.Model(&ChannelKeyEntry{}).Where("id = ?", rows[0].Id).Update("groups", nil).Error)
 						var empty ChannelKeyEntry
+						require.NoError(t, db.First(&empty, rows[0].Id).Error)
+						groups, err := empty.KeyGroups()
+						require.NoError(t, err)
+						assert.Equal(t, []string{}, groups)
+						require.NoError(t, db.Model(&ChannelKeyEntry{}).Where("id = ?", rows[1].Id).Update("groups", "").Error)
+						empty = ChannelKeyEntry{}
+						require.NoError(t, db.First(&empty, rows[1].Id).Error)
+						groups, err = empty.KeyGroups()
+						require.NoError(t, err)
+						assert.Equal(t, []string{}, groups)
+						assert.Equal(t, rows[1].Name, empty.Name, "clearing Groups does not clear Name")
+						assert.Equal(t, rows[1].Remark, empty.Remark, "clearing Groups does not clear Remark")
+						require.NoError(t, db.Model(&ChannelKeyEntry{}).Where("id = ?", rows[0].Id).Update("name", nil).Error)
+						empty = ChannelKeyEntry{}
 						require.NoError(t, db.First(&empty, rows[0].Id).Error)
 						assert.Empty(t, empty.Name)
 						require.NoError(t, db.Model(&ChannelKeyEntry{}).Where("id = ?", rows[1].Id).Update("name", "").Error)

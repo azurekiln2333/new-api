@@ -94,6 +94,7 @@ type ChannelKeyEntry struct {
 	ModelMapping     string `json:"-" gorm:"type:text"`
 	ModelMappingMode string `json:"model_mapping_mode" gorm:"type:varchar(16)"`
 	Name             string `json:"name" gorm:"type:text"`
+	Groups           string `json:"groups" gorm:"type:text"`
 	Remark           string `json:"remark" gorm:"type:text"`
 	Status           int    `json:"status" gorm:"not null;default:1"`
 	DisabledReason   string `json:"disabled_reason,omitempty" gorm:"type:text"`
@@ -123,6 +124,66 @@ func (entry *ChannelKeyEntry) SetName(name string) error {
 		return common.NewMessage("Invalid parameters")
 	}
 	entry.Name = name
+	return nil
+}
+
+// KeyGroups decodes the stored policy without intersecting the current channel
+// groups. Removed group names remain explicit until an administrator edits them.
+func (entry *ChannelKeyEntry) KeyGroups() ([]string, error) {
+	if entry.Groups == "" {
+		return []string{}, nil
+	}
+	var stored []*string
+	if !utf8.ValidString(entry.Groups) || !strings.HasPrefix(strings.TrimSpace(entry.Groups), "[") || common.UnmarshalJsonStr(entry.Groups, &stored) != nil {
+		return nil, common.NewMessage("Invalid parameters")
+	}
+	groups := make([]string, 0, len(stored))
+	for _, group := range stored {
+		if group == nil {
+			return nil, common.NewMessage("Invalid parameters")
+		}
+		groups = append(groups, *group)
+	}
+	return normalizeKeyGroups(groups)
+}
+
+func normalizeKeyGroups(groups []string) ([]string, error) {
+	normalized := make([]string, 0, len(groups))
+	for _, group := range groups {
+		group = strings.TrimSpace(group)
+		if !utf8.ValidString(group) || strings.ContainsRune(group, '\x00') {
+			return nil, common.NewMessage("Invalid parameters")
+		}
+		if group != "" && !slices.Contains(normalized, group) {
+			normalized = append(normalized, group)
+		}
+	}
+	slices.Sort(normalized)
+	return normalized, nil
+}
+
+// SetGroups validates an explicit policy edit against the locked saved channel.
+// Empty groups clear the override; ordinary persistence retains stale names.
+func (entry *ChannelKeyEntry) SetGroups(groups []string, channel *Channel) error {
+	normalized, err := normalizeKeyGroups(groups)
+	if err != nil {
+		return err
+	}
+	channelGroups := channel.GetGroups()
+	for _, group := range normalized {
+		if !slices.Contains(channelGroups, group) {
+			return common.NewMessage("Key groups must be a subset of the channel groups")
+		}
+	}
+	if len(normalized) == 0 {
+		entry.Groups = ""
+		return nil
+	}
+	encoded, err := common.Marshal(normalized)
+	if err != nil {
+		return err
+	}
+	entry.Groups = string(encoded)
 	return nil
 }
 
@@ -343,6 +404,7 @@ func ChannelKeyEntryByID(channelID int, id int64) (*ChannelKeyEntry, error) {
 func (channel *Channel) applyKeyEntryProjection(entries []ChannelKeyEntry) error {
 	keys := make([]string, 0, len(entries))
 	channel.KeyEntryNames = make(map[int64]string, len(entries))
+	channel.KeyEntryGroups = make(map[int64][]string, len(entries))
 	channel.KeyEntryRemarks = make(map[int64]string, len(entries))
 	info := &channel.ChannelInfo
 	info.MultiKeyModels = nil
@@ -356,8 +418,13 @@ func (channel *Channel) applyKeyEntryProjection(entries []ChannelKeyEntry) error
 	info.MultiKeyDisabledTime = nil
 	for i := range entries {
 		entry := &entries[i]
+		groups, err := entry.KeyGroups()
+		if err != nil {
+			return err
+		}
 		if entry.Id > 0 {
 			channel.KeyEntryNames[entry.Id] = entry.Name
+			channel.KeyEntryGroups[entry.Id] = groups
 			channel.KeyEntryRemarks[entry.Id] = entry.Remark
 		}
 		protocol, err := dto.NormalizeChannelUpstreamProtocol(entry.UpstreamProtocol)
@@ -479,8 +546,8 @@ func syncKeyEntryAttributesFromProjection(entries []ChannelKeyEntry, channel *Ch
 	for i := range entries {
 		entry := &entries[i]
 		before := *entry
-		// Mapping and its mode stay on the stable row, like protocol, Name
-		// and Remark; legacy index projections cannot overwrite those policies.
+		// Mapping and its mode stay on the stable row, like protocol, Name,
+		// Groups and Remark; legacy projections cannot overwrite those policies.
 		entry.BoundUserId = channel.ChannelInfo.MultiKeyUsers[i]
 		_ = entry.SetKeyModels(channel.ChannelInfo.MultiKeyModels[i])
 		if mode := channel.ChannelInfo.MultiKeyScopeModes[i]; mode != "" {
@@ -546,6 +613,20 @@ func persistKeyEntries(tx *gorm.DB, channel *Channel, entries, retired []Channel
 		if err := entry.SetName(entry.Name); err != nil {
 			return err
 		}
+		// Only an explicit SetGroups edit checks channel membership. Reorders
+		// and unrelated saves preserve stale restrictions after a group removal.
+		groups, err := entry.KeyGroups()
+		if err != nil {
+			return err
+		}
+		entry.Groups = ""
+		if len(groups) > 0 {
+			encoded, err := common.Marshal(groups)
+			if err != nil {
+				return err
+			}
+			entry.Groups = string(encoded)
+		}
 		if err := entry.SetRemark(entry.Remark); err != nil {
 			return err
 		}
@@ -566,7 +647,7 @@ func persistKeyEntries(tx *gorm.DB, channel *Channel, entries, retired []Channel
 				return err
 			}
 		} else {
-			if err := tx.Model(&ChannelKeyEntry{}).Where("id = ? AND channel_id = ? AND retired_at = 0", entry.Id, channel.Id).Select("position", "key", "credential_ref", "bound_user_id", "scope_mode", "upstream_protocol", "models", "model_mapping", "model_mapping_mode", "name", "remark", "status", "disabled_reason", "disabled_time", "config_revision", "updated_time").Updates(entry).Error; err != nil {
+			if err := tx.Model(&ChannelKeyEntry{}).Where("id = ? AND channel_id = ? AND retired_at = 0", entry.Id, channel.Id).Select("position", "key", "credential_ref", "bound_user_id", "scope_mode", "upstream_protocol", "models", "model_mapping", "model_mapping_mode", "name", "groups", "remark", "status", "disabled_reason", "disabled_time", "config_revision", "updated_time").Updates(entry).Error; err != nil {
 				return err
 			}
 		}
@@ -691,9 +772,17 @@ func CreateChannelKeyEntries(tx *gorm.DB, channel *Channel) error {
 			status = value
 		}
 		entry := ChannelKeyEntry{Key: key, BoundUserId: channel.ChannelInfo.MultiKeyUsers[i], ModelMapping: channel.ChannelInfo.MultiKeyModelMappings[i], ModelMappingMode: channel.ChannelInfo.MultiKeyModelMappingModes[i], Status: status, DisabledReason: channel.ChannelInfo.MultiKeyDisabledReason[i], DisabledTime: channel.ChannelInfo.MultiKeyDisabledTime[i], UpstreamProtocol: channel.KeyUpstreamProtocol(i)}
-		// Internal channel copies retain source IDs until new rows are created.
-		// Legacy rows have no Name projection and therefore start empty.
-		entry.Name = channel.KeyEntryNames[channel.ChannelKeyEntryID(i)]
+		// Internal copies retain source IDs until new rows are created. Legacy
+		// rows have no policy projection and start with empty Name/Groups.
+		entryID := channel.ChannelKeyEntryID(i)
+		entry.Name = channel.KeyEntryNames[entryID]
+		if groups := channel.KeyEntryGroups[entryID]; len(groups) > 0 {
+			encoded, err := common.Marshal(groups)
+			if err != nil {
+				return err
+			}
+			entry.Groups = string(encoded)
+		}
 		if err := entry.SetKeyModels(channel.ChannelInfo.MultiKeyModels[i]); err != nil {
 			return err
 		}
