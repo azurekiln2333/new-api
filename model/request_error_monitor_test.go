@@ -297,6 +297,24 @@ func TestRequestErrorMonitorDatabaseMatrix(t *testing.T) {
 				expectedRepeated.FirstSeen, expectedRepeated.LatestSeen = paginationNow-110, paginationNow-10
 				assert.Equal(t, expectedRepeated, repeatedGroups.Items[0], "interleaved repeated dimensions keep occurrence totals, timestamp extrema, labels and first-observed dimension bounds")
 
+				if dialect == "sqlite" {
+					var reversedGroups model.RequestErrorMonitorGroups
+					err := db.Connection(func(conn *gorm.DB) error {
+						if err := conn.Exec("PRAGMA reverse_unordered_selects = ON").Error; err != nil {
+							return err
+						}
+						defer func() { assert.NoError(t, conn.Exec("PRAGMA reverse_unordered_selects = OFF").Error) }()
+						var queryErr error
+						reversedGroups, queryErr = model.GetRequestErrorMonitorGroups(t.Context(), conn, model.RequestErrorMonitorFilter{
+							StartTimestamp: paginationNow - 120, EndTimestamp: paginationNow, Category: "upstream",
+						})
+						return queryErr
+					})
+					require.NoError(t, err)
+					assert.Equal(t, repeatedGroups.Total, reversedGroups.Total)
+					assert.Equal(t, repeatedGroups.Items, reversedGroups.Items, "reversing the SQLite scan preserves exact summaries and first-observed dimensions")
+				}
+
 				var beforeCancellation model.RequestErrorMonitorState
 				require.NoError(t, db.First(&beforeCancellation, 1).Error)
 				cancelled, cancel := context.WithCancel(t.Context())
@@ -411,7 +429,7 @@ func TestRequestErrorMonitorDatabaseMatrix(t *testing.T) {
 				assert.Equal(t, count, state.RetainedCount)
 				assert.EqualValues(t, 3, state.DiscardedTotal)
 				// All writers have joined. Observe only this grouped read, then remove
-				// the callbacks before running any failure-only diagnostic query.
+				// the callbacks before inspecting its actual SQLite query plan.
 				var groupReadStarted, lastPhaseAt, dimensionCursorReturnedAt time.Time
 				var groupReadPhases []string
 				var dimensionSQL string
@@ -480,23 +498,34 @@ func TestRequestErrorMonitorDatabaseMatrix(t *testing.T) {
 					if !dimensionCursorReturnedAt.IsZero() {
 						t.Logf("dimension Row callback return to grouped read return (includes cursor iteration and transaction cleanup): %s", groupReadReturnedAt.Sub(dimensionCursorReturnedAt))
 					}
-					if dialect == "sqlite" && dimensionSQL != "" {
-						// Replay the captured statement and fixture-only parameters for
-						// its plan, using a fresh diagnostic budget after rollback.
+				}
+				var plan []struct {
+					ID      int
+					Parent  int
+					NotUsed int `gorm:"column:notused"`
+					Detail  string
+				}
+				var explainErr error
+				if dialect == "sqlite" && dimensionSQL != "" {
+					// Inspect the actual full-capacity statement on both success and
+					// failure, after its transaction and deadline have finished.
+					explainCtx, cancelExplain := context.WithTimeout(t.Context(), 5*time.Second)
+					explainErr = db.WithContext(explainCtx).Raw("EXPLAIN QUERY PLAN "+dimensionSQL, dimensionVars...).Scan(&plan).Error
+					cancelExplain()
+					if err != nil {
 						t.Logf("SQLite dimension SQL: %s; parameters: %#v", dimensionSQL, dimensionVars)
-						explainCtx, cancelExplain := context.WithTimeout(context.Background(), 5*time.Second)
-						var plan []struct {
-							ID      int
-							Parent  int
-							NotUsed int `gorm:"column:notused"`
-							Detail  string
-						}
-						explainErr := db.WithContext(explainCtx).Raw("EXPLAIN QUERY PLAN "+dimensionSQL, dimensionVars...).Scan(&plan).Error
-						cancelExplain()
 						t.Logf("SQLite dimension EXPLAIN QUERY PLAN: error=%v rows=%+v", explainErr, plan)
 					}
 				}
 				require.NoError(t, err)
+				if dialect == "sqlite" {
+					require.NotEmpty(t, dimensionSQL, "inspect the production dimension query rather than a test-only substitute")
+					require.NoError(t, explainErr)
+					require.NotEmpty(t, plan)
+					for _, step := range plan {
+						assert.NotContains(t, strings.ToUpper(step.Detail), "TEMP B-TREE", "the full-capacity dimension read must stream without temporary sorting")
+					}
+				}
 				assert.EqualValues(t, 2, groups.Total)
 				require.Len(t, groups.Items, 2)
 				var groupedCount int64
