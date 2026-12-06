@@ -81,6 +81,7 @@ type ApiInfo = {
   color: string
   /** System instance this API domain is bound to. Empty means unbound. */
   node_name?: string
+  hidden?: boolean
 }
 
 type ApiInfoSectionProps = {
@@ -95,6 +96,7 @@ const createApiInfoSchema = (t: (key: string) => string) =>
     description: z.string().min(1, t('Description is required')),
     color: z.string().min(1, t('Color is required')),
     node_name: z.string().optional(),
+    hidden: z.boolean(),
   })
 
 type ApiInfoFormValues = z.infer<ReturnType<typeof createApiInfoSchema>>
@@ -200,6 +202,7 @@ export function ApiInfoSection({ enabled, data }: ApiInfoSectionProps) {
       description: '',
       color: 'blue',
       node_name: '',
+      hidden: false,
     },
   })
   const selectedNodeName =
@@ -263,6 +266,7 @@ export function ApiInfoSection({ enabled, data }: ApiInfoSectionProps) {
       description: '',
       color: 'blue',
       node_name: '',
+      hidden: false,
     })
     setShowDialog(true)
   }
@@ -275,6 +279,7 @@ export function ApiInfoSection({ enabled, data }: ApiInfoSectionProps) {
       description: apiInfo.description,
       color: apiInfo.color,
       node_name: apiInfo.node_name ?? '',
+      hidden: apiInfo.hidden ?? false,
     })
     setShowDialog(true)
   }
@@ -451,6 +456,14 @@ export function ApiInfoSection({ enabled, data }: ApiInfoSectionProps) {
                     variant='neutral'
                     copyable={false}
                   />
+                  {apiInfo.hidden && (
+                    <StatusBadge
+                      label={t('Hidden')}
+                      variant='warning'
+                      className='shrink-0'
+                      copyable={false}
+                    />
+                  )}
                 </BadgeCell>
               ),
             },
@@ -622,6 +635,21 @@ export function ApiInfoSection({ enabled, data }: ApiInfoSectionProps) {
                       {...field}
                     />
                   </FormControl>
+                  <FormMessage />
+                </FormItem>
+              )}
+            />
+            <FormField
+              control={form.control}
+              name='hidden'
+              render={({ field }) => (
+                <FormItem>
+                  <SettingsSwitchField
+                    controlId={`${API_INFO_FORM_ID}-hidden`}
+                    label={t('Hidden')}
+                    checked={field.value}
+                    onCheckedChange={field.onChange}
+                  />
                   <FormMessage />
                 </FormItem>
               )}
