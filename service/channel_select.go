@@ -1,6 +1,7 @@
 package service
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net/http"
@@ -132,7 +133,8 @@ func RetryChannelBudgetAdmission(c *gin.Context, channelID int, err *types.NewAP
 	return true
 }
 
-// CacheGetRandomSatisfiedChannel tries to get a random channel that satisfies the requirements.
+// CacheGetRandomSatisfiedChannel first applies a saved Key route, then falls
+// back to a random channel that satisfies the requirements.
 // 尝试获取一个满足要求的随机渠道。
 //
 // For "auto" tokenGroup with cross-group Retry enabled:
@@ -168,6 +170,8 @@ func RetryChannelBudgetAdmission(c *gin.Context, channelID int, err *types.NewAP
 //	Retry=3: GroupB, priority1 (startRetryIndex=2, priorityRetry=1)
 //	         分组B, 优先级1
 func CacheGetRandomSatisfiedChannel(param *RetryParam) (*model.Channel, string, error) {
+	state := RequestPolicy(param.Ctx)
+	state.KeyRouteEntryID = 0
 	var channel *model.Channel
 	var err error
 	selectGroup := param.TokenGroup
@@ -191,11 +195,25 @@ func CacheGetRandomSatisfiedChannel(param *RetryParam) (*model.Channel, string, 
 				startGroupIndex = idx
 			}
 		}
+		// Saved Key orders are resolved across the permitted groups before
+		// ordinary routing, keeping the token's group order for route matches.
+		for i := startGroupIndex; i < len(autoGroups); i++ {
+			channel = selectModelKeyRoute(param.Ctx, autoGroups[i], param.ModelName, filters)
+			if channel == nil {
+				continue
+			}
+			if i > startGroupIndex {
+				param.SetRetry(0)
+				affinityRetryOffset = 0
+				param.Ctx.Set(ginKeyChannelAffinityRetryOffset, 0)
+			}
+			startGroupIndex = i
+			break
+		}
 		// Cross-group retries also prefer an untried channel in a later group
 		// over repeating a failed channel in the current group.
-		state := RequestPolicy(param.Ctx)
 		excluded := state.ChannelSelectionExclusions()
-		if crossGroupRetry && len(excluded) > 0 {
+		if channel == nil && crossGroupRetry && len(excluded) > 0 {
 			for i := startGroupIndex; i < len(autoGroups); i++ {
 				candidate, candidateErr := model.GetUntriedSatisfiedChannel(autoGroups[i], param.ModelName, excluded, filters)
 				if candidateErr != nil {
@@ -286,17 +304,94 @@ func CacheGetRandomSatisfiedChannel(param *RetryParam) (*model.Channel, string, 
 			break
 		}
 	} else {
-		channel, err = selectRetryChannel(param.Ctx,
-			param.TokenGroup,
-			param.ModelName,
-			max(param.GetRetry()-affinityRetryOffset, 0),
-			filters,
-		)
+		channel = selectModelKeyRoute(param.Ctx, param.TokenGroup, param.ModelName, filters)
+		if channel == nil {
+			channel, err = selectRetryChannel(param.Ctx,
+				param.TokenGroup,
+				param.ModelName,
+				max(param.GetRetry()-affinityRetryOffset, 0),
+				filters,
+			)
+		}
 		if err != nil {
 			return nil, param.TokenGroup, err
 		}
 	}
 	return channel, selectGroup, nil
+}
+
+// selectModelKeyRoute resolves a saved allocation order without redrawing a Key
+// or mutating polling state. Setup still rechecks the selected allocation.
+func selectModelKeyRoute(c *gin.Context, group, modelName string, filters []dto.ChannelFilter) *model.Channel {
+	state := RequestPolicy(c)
+	state.KeyRouteEntryID = 0
+	_, pinned, _ := GetChannelConstraints(c).ResolvedPin()
+	affinityBound := state.CurrentChannelID > 0 || c.GetInt("channel_id") > 0
+	if pinned || affinityBound && (state.SessionMode == "strict" || ShouldSkipRetryAfterChannelAffinityFailure(c)) {
+		return nil
+	}
+	excluded := state.KeyRouteChannelExclusions()
+	userID := c.GetInt("id")
+	for _, ref := range model.ModelKeyRouteFor(group, modelName) {
+		if ref.EntryID <= 0 || slices.Contains(state.TriedKeyEntryIDs, ref.EntryID) || slices.Contains(excluded, ref.ChannelID) {
+			continue
+		}
+		channel, err := model.CacheGetChannel(ref.ChannelID)
+		if err != nil || channel == nil || channel.Status != common.ChannelStatusEnabled || !model.IsChannelEnabledForGroupModel(group, modelName, channel.Id) {
+			continue
+		}
+		if ok, _ := model.ChannelSatisfiesFilters(channel, modelName, filters, userID); !ok {
+			continue
+		}
+		index := slices.Index(channel.KeyEntryIDs, ref.EntryID)
+		if index < 0 || index >= len(channel.GetKeys()) || !channel.KeyServesModel(index, modelName) {
+			continue
+		}
+		if status, found := channel.ChannelInfo.MultiKeyStatusList[index]; found && status != common.ChannelStatusEnabled {
+			continue
+		}
+		if owner := channel.ChannelInfo.MultiKeyUsers[index]; owner != 0 && owner != userID {
+			continue
+		}
+		if userID > 0 && channel.ChannelInfo.MultiKeyUsers[index] == 0 {
+			// Query bound-Key eligibility for the requested identity, including
+			// routing modifiers, without changing the cached channel catalog.
+			boundCandidate := *channel
+			boundCandidate.Models = modelName
+			if len(boundCandidate.UserBoundModels(userID)) > 0 {
+				continue
+			}
+		}
+		if model.ChannelBudgetsEnabled() {
+			ctx := context.Background()
+			if c.Request != nil {
+				ctx = c.Request.Context()
+			}
+			allowed, err := model.ChannelBudgetAllows(ctx, channel.Id, []int64{ref.EntryID})
+			if err != nil || !allowed[ref.EntryID] {
+				continue
+			}
+		}
+		if len(channel.ChannelInfo.ModelUnavailable) > 0 {
+			// Reuse the model's mapped-credential availability rule, restricted
+			// to this allocation, without changing the cached channel's maps.
+			candidate := *channel
+			candidate.ChannelInfo.IsMultiKey = true
+			candidate.ChannelInfo.MultiKeyStatusList = make(map[int]int, len(channel.KeyEntryIDs))
+			for i := range channel.KeyEntryIDs {
+				if i != index {
+					candidate.ChannelInfo.MultiKeyStatusList[i] = common.ChannelStatusManuallyDisabled
+				}
+			}
+			if candidate.ModelUnavailableForServingKeys(modelName, userID) {
+				continue
+			}
+		}
+		state.KeyRouteEntryID = ref.EntryID
+		state.AddEvent(PolicyEvent{ChannelID: channel.Id, Group: group, Decision: PolicyDecision{Action: "select", Reason: "model_key_route", Source: "routing"}})
+		return channel
+	}
+	return nil
 }
 
 func selectRetryChannel(c *gin.Context, group, modelName string, retry int, filters []dto.ChannelFilter) (*model.Channel, error) {
@@ -399,11 +494,14 @@ type ChannelSelectError struct {
 
 // SelectChannelForRequest resolves the channel for one attempt with the rules
 // shared by the HTTP distributor and the Responses WebSocket relay: a pinned
-// channel wins, then session affinity (first attempt only), then a random
-// eligible channel; every candidate must satisfy the request's channel
-// filters. The group the channel was chosen from is returned for auto-group
-// callers. The caller still applies SetupContextForSelectedChannel.
+// channel wins, then user-bound Keys and session affinity (first attempt only),
+// then the saved Key order or a random eligible channel; every candidate must
+// satisfy the request's channel filters. The group the channel was chosen from
+// is returned for auto-group callers. The caller still applies
+// SetupContextForSelectedChannel.
 func SelectChannelForRequest(c *gin.Context, modelName string, retry *RetryParam) (*model.Channel, string, *ChannelSelectError) {
+	state := RequestPolicy(c)
+	state.KeyRouteEntryID = 0
 	constraints := GetChannelConstraints(c)
 	if pin, found, overridden := constraints.ResolvedPin(); found {
 		for _, lost := range overridden {
@@ -432,7 +530,6 @@ func SelectChannelForRequest(c *gin.Context, modelName string, retry *RetryParam
 	usingGroup := retry.TokenGroup
 	var channel *model.Channel
 	var selectGroup string
-	state := RequestPolicy(c)
 	if retry.GetRetry() == 0 && len(state.FailedChannelIDs) == 0 && len(state.SaturatedChannelIDs) == 0 && len(state.CapacityRejectedChannelIDs) == 0 && len(state.BudgetRejectedChannelIDs) == 0 {
 		// A key bound to the requesting user routes the first attempt to the
 		// channel carrying it, before session affinity. Retries keep the

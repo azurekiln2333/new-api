@@ -246,8 +246,9 @@ func Distribute() func(c *gin.Context) {
 				if nextErr != nil || next == nil {
 					break
 				}
-				if slices.Contains(policyState.FailedChannelIDs, next.Id) {
-					// Every candidate the routing returned for this tier was unusable too.
+				if slices.Contains(policyState.FailedChannelIDs, next.Id) && policyState.KeyRouteEntryID == 0 {
+					// Ordinary routing skips failed channels; a saved Key route can
+					// still select an untried allocation of the same channel.
 					continue
 				}
 				channel = next
@@ -774,8 +775,19 @@ func SetupContextForSelectedChannel(c *gin.Context, channel *model.Channel, mode
 }
 
 func SetupContextForSelectedChannelExcluding(c *gin.Context, channel *model.Channel, modelName string, excludedIDs []int64) *types.NewAPIError {
+	state := service.RequestPolicy(c)
+	entryID := state.KeyRouteEntryID
+	state.KeyRouteEntryID = 0
 	if newAPIError := applySelectedChannelContext(c, channel, modelName); newAPIError != nil {
 		return newAPIError
+	}
+	if entryID > 0 && slices.Contains(channel.KeyEntryIDs, entryID) {
+		excludedIDs = slices.Clone(excludedIDs)
+		for _, id := range channel.KeyEntryIDs {
+			if id != entryID && !slices.Contains(excludedIDs, id) {
+				excludedIDs = append(excludedIDs, id)
+			}
+		}
 	}
 	// A key bound to the requesting user belongs to that user alone, and a
 	// per-key model scope decides which key serves this model.
@@ -783,7 +795,13 @@ func SetupContextForSelectedChannelExcluding(c *gin.Context, channel *model.Chan
 	if newAPIError != nil {
 		return newAPIError
 	}
-	return setSelectedChannelKey(c, channel, key, index)
+	if newAPIError := setSelectedChannelKey(c, channel, key, index); newAPIError != nil {
+		return newAPIError
+	}
+	if entryID := channel.ChannelKeyEntryID(index); entryID > 0 && !slices.Contains(state.TriedKeyEntryIDs, entryID) {
+		state.TriedKeyEntryIDs = append(state.TriedKeyEntryIDs, entryID)
+	}
+	return nil
 }
 
 // setSelectedChannelKey freezes the selected credential, allocation policy and

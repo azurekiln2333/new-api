@@ -37,9 +37,9 @@ type PolicyEvent struct {
 	Health      string         `json:"health,omitempty"`
 }
 
-// RequestPolicyState records how one request was routed so administrators can
-// read the decision flow in the log details. Channel selection and the retry
-// decision stay in the relay flows; this state only records them.
+// RequestPolicyState keeps request-local channel exclusions and Key choices
+// alongside the decision flow shown to administrators in log details. Channel
+// selection and retry decisions stay in the relay flows.
 type RequestPolicyState struct {
 	FinalLogged                bool
 	StartedAt                  time.Time
@@ -53,6 +53,8 @@ type RequestPolicyState struct {
 	FailureRecorded            bool
 	CurrentChannelID           int
 	FailedChannelIDs           []int
+	TriedKeyEntryIDs           []int64
+	KeyRouteEntryID            int64
 	SaturatedChannelIDs        []int
 	CapacityRejectedChannelIDs []int
 	UpstreamBusyChannelIDs     []int
@@ -63,13 +65,19 @@ type RequestPolicyState struct {
 	events                     []PolicyEvent
 }
 
-// ChannelSelectionExclusions keeps local admission refusals and known upstream
-// congestion excluded even when ordinary upstream failures may reuse a channel.
-func (s *RequestPolicyState) ChannelSelectionExclusions() []int {
+// KeyRouteChannelExclusions keeps channel-wide admission refusals separate
+// from failed attempts: another Key of a failed channel can still be routed.
+func (s *RequestPolicyState) KeyRouteChannelExclusions() []int {
 	excluded := slices.Clone(s.SaturatedChannelIDs)
 	excluded = append(excluded, s.CapacityRejectedChannelIDs...)
 	excluded = append(excluded, s.UpstreamBusyChannelIDs...)
-	excluded = append(excluded, s.BudgetRejectedChannelIDs...)
+	return append(excluded, s.BudgetRejectedChannelIDs...)
+}
+
+// ChannelSelectionExclusions keeps local admission refusals and known upstream
+// congestion excluded even when ordinary upstream failures may reuse a channel.
+func (s *RequestPolicyState) ChannelSelectionExclusions() []int {
+	excluded := s.KeyRouteChannelExclusions()
 	if operation_setting.GetChannelAffinitySetting().RetryAvoidFailedChannels {
 		excluded = append(excluded, s.FailedChannelIDs...)
 	}
