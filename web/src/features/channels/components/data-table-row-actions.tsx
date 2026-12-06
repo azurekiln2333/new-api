@@ -29,7 +29,5 @@ interface DataTableRowActionsProps {
 
 export function DataTableRowActions(props: DataTableRowActionsProps) {
   const layout = useContext(ChannelRowActionsLayoutContext)
-  return (
-    <ChannelActions channel={props.row.original} presentation={layout} />
-  )
+  return <ChannelActions channel={props.row.original} presentation={layout} />
 }

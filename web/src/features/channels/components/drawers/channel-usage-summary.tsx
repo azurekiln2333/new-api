@@ -121,19 +121,14 @@ function ModelUsageList(props: {
   const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
 
   return (
-    <ul
-      aria-label={t('Model status')}
-      className='flex min-w-0 flex-col gap-3'
-    >
+    <ul aria-label={t('Model status')} className='flex min-w-0 flex-col gap-3'>
       {props.models.map((model) => {
         const knownUsage =
           props.coverageComplete || hasObservedModelUsage(model)
         const metrics = [
           {
             label: t('Input tokens'),
-            value: knownUsage
-              ? formatTokens(model.prompt_tokens, locale)
-              : '—',
+            value: knownUsage ? formatTokens(model.prompt_tokens, locale) : '—',
           },
           {
             label: t('Output tokens'),
@@ -143,15 +138,11 @@ function ModelUsageList(props: {
           },
           {
             label: t('Total tokens'),
-            value: knownUsage
-              ? formatTokens(model.total_tokens, locale)
-              : '—',
+            value: knownUsage ? formatTokens(model.total_tokens, locale) : '—',
           },
           {
             label: t('Requests'),
-            value: knownUsage
-              ? formatNumber(model.request_count, locale)
-              : '—',
+            value: knownUsage ? formatNumber(model.request_count, locale) : '—',
           },
           {
             label: t('Last used'),
@@ -163,10 +154,7 @@ function ModelUsageList(props: {
         ]
 
         return (
-          <li
-            key={model.model_name}
-            className='min-w-0 rounded-lg border p-3'
-          >
+          <li key={model.model_name} className='min-w-0 rounded-lg border p-3'>
             <div className='flex min-w-0 flex-wrap items-start justify-between gap-2'>
               <h4 className='min-w-0 flex-[1_1_12rem] font-mono text-sm font-medium wrap-anywhere'>
                 {model.model_name}
@@ -186,7 +174,7 @@ function ModelUsageList(props: {
                   <dt className='text-muted-foreground text-xs wrap-anywhere'>
                     {metric.label}
                   </dt>
-                  <dd className='mt-0.5 font-mono text-sm whitespace-normal wrap-anywhere tabular-nums'>
+                  <dd className='mt-0.5 font-mono text-sm wrap-anywhere whitespace-normal tabular-nums'>
                     {metric.value}
                   </dd>
                 </div>

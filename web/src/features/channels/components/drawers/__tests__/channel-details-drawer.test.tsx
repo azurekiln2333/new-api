@@ -320,7 +320,13 @@ describe('ChannelDetailsDrawer actions', () => {
     await userEvent
       .setup()
       .hover(within(actions).getByRole('button', { name: 'Edit' }))
-    expect(await screen.findByRole('tooltip')).toHaveTextContent('Edit')
+    // Base UI tooltip popups carry no tooltip role; match the shared slot.
+    const tooltip = await waitFor(() => {
+      const content = document.querySelector('[data-slot="tooltip-content"]')
+      expect(content).not.toBeNull()
+      return content
+    })
+    expect(tooltip).toHaveTextContent('Edit')
   })
 
   it('opens the existing editor for the selected channel with the Edit shortcut', async () => {
@@ -331,9 +337,7 @@ describe('ChannelDetailsDrawer actions', () => {
     await user.keyboard('{Enter}')
 
     const editor = await screen.findByRole('dialog', { name: 'Edit Channel' })
-    expect(
-      await within(editor).findByDisplayValue(channel.name)
-    ).toBeVisible()
+    expect(await within(editor).findByDisplayValue(channel.name)).toBeVisible()
     expect(get).toHaveBeenCalledWith('/api/channel/7', expect.any(Object))
     expect(screen.queryByRole('dialog', { name: channel.name })).toBeNull()
   })
@@ -398,9 +402,7 @@ describe('ChannelDetailsDrawer actions', () => {
         Boolean(actions.queryByRole('button', { name: 'Add allocation' }))
       ).toBe(item.allocation)
       expect(
-        Boolean(
-          actions.queryByRole('button', { name: 'Manage Ollama Models' })
-        )
+        Boolean(actions.queryByRole('button', { name: 'Manage Ollama Models' }))
       ).toBe(item.ollama)
       expect(
         Boolean(actions.queryByRole('button', { name: 'Upstream Updates' }))
