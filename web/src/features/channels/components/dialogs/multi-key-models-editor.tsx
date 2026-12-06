@@ -35,7 +35,7 @@ import {
   getEffectiveKeyModelMapping,
 } from '../../lib/model-mapping-validation'
 import { isQuotaConflict } from '../../lib/quota-operation'
-import { type KeyModelMappingMode } from '../../types'
+import type { KeyModelMappingMode } from '../../types'
 
 type MultiKeyModelsEditorProps = {
   channelId: number

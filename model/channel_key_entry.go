@@ -525,11 +525,12 @@ func persistKeyEntries(tx *gorm.DB, channel *Channel, entries, retired []Channel
 			return err
 		}
 		entry.ModelMapping = normalizedMapping
-		mode, err := NormalizeKeyModelMappingMode(entry.ModelMappingMode, normalizedMapping)
-		if err != nil {
+		// Validate without storing the derived mode: an empty legacy mode keeps
+		// deriving from the saved mapping, so only an explicit mapping action
+		// freezes inherit/overlay/replace on the row.
+		if _, err := NormalizeKeyModelMappingMode(entry.ModelMappingMode, normalizedMapping); err != nil {
 			return err
 		}
-		entry.ModelMappingMode = mode
 		if err := entry.SetRemark(entry.Remark); err != nil {
 			return err
 		}

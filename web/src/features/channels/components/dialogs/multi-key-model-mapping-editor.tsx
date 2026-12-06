@@ -5,7 +5,7 @@ import { Button } from '@/components/ui/button'
 import { ScrollArea } from '@/components/ui/scroll-area'
 
 import { validateModelMappingJson } from '../../lib/model-mapping-validation'
-import { type KeyModelMappingMode } from '../../types'
+import type { KeyModelMappingMode } from '../../types'
 import {
   ModelMappingEditor,
   type ModelMappingDraftRequest,

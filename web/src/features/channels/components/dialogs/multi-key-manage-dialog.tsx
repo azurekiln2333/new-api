@@ -728,10 +728,7 @@ export function MultiKeyManageDialog({
     setShowModelMapping(true)
   }
 
-  const saveMapping = async (
-    value: string,
-    mode: 'inherit' | 'replace'
-  ) => {
+  const saveMapping = async (value: string, mode: 'inherit' | 'replace') => {
     if (
       !mappingEditor ||
       !currentRow ||
@@ -795,8 +792,7 @@ export function MultiKeyManageDialog({
                 rev: savedMapping.rev,
                 model_mapping: savedMapping.model_mapping,
                 model_mapping_mode: savedMapping.model_mapping_mode ?? mode,
-                effective_model_mapping:
-                  savedMapping.effective_model_mapping,
+                effective_model_mapping: savedMapping.effective_model_mapping,
                 models: savedMapping.models,
                 scope_mode: savedMapping.scope_mode,
               }
@@ -817,8 +813,7 @@ export function MultiKeyManageDialog({
                 rev: savedMapping.rev,
                 model_mapping: savedMapping.model_mapping,
                 model_mapping_mode: savedMapping.model_mapping_mode ?? mode,
-                effective_model_mapping:
-                  savedMapping.effective_model_mapping,
+                effective_model_mapping: savedMapping.effective_model_mapping,
                 models: savedMapping.models,
                 scope_mode: savedMapping.scope_mode,
               },
@@ -1425,13 +1420,16 @@ export function MultiKeyManageDialog({
               currentRow.model_mapping ?? '',
               mappingEditor.keyStatus.model_mapping ?? '',
               mappingEditor.keyStatus.model_mapping_mode
-            ) ?? ''
+            ) ??
+            ''
           }
           mode={
             mappingEditor.keyStatus.model_mapping_mode ??
             (extractMappingSourceModels(
               mappingEditor.keyStatus.model_mapping ?? ''
-            ).length ? 'overlay' : 'inherit')
+            ).length
+              ? 'overlay'
+              : 'inherit')
           }
           channelMapping={currentRow.model_mapping ?? ''}
           sourceModelOptions={
