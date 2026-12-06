@@ -7541,7 +7541,7 @@
     "Three calls made by the same vip user. Assume the base price of one call is 10.": "同一个 vip 用户发起三次调用，假设模型单次调用基础价格为 10：",
     "Three groups; the override matrix has exactly one cell filled in (highlighted).": "三个分组；覆盖矩阵只填了一个格子（高亮显示）。",
     "Three steps to get started": "三步快速上手",
-    "Throughput": "吞吐量",
+    "Throughput": "吞吐",
     "Throughput by group": "各分组吞吐量",
     "Throughput short": "吞吐",
     "Throughput trend": "吞吐量趋势",
