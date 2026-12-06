@@ -773,7 +773,9 @@ test('channel read permission hides the priority tab and read-only access disabl
   expect(
     screen.getByRole('button', { name: 'Reorder channel 10' })
   ).toBeDisabled()
-  expect(screen.getByRole('button', { name: 'Reset this scope' })).toBeDisabled()
+  expect(
+    screen.getByRole('button', { name: 'Reset this scope' })
+  ).toBeDisabled()
 
   cleanup()
   queries.splice(0).forEach((client) => client.clear())
@@ -796,7 +798,9 @@ test('reset confirmation disables Undo without announcing Saving until reset sta
   expect(screen.queryByText('Saving...')).not.toBeInTheDocument()
 
   const confirmation = within(await screen.findByRole('alertdialog'))
-  await user.click(confirmation.getByRole('button', { name: 'Reset this scope' }))
+  await user.click(
+    confirmation.getByRole('button', { name: 'Reset this scope' })
+  )
   await waitFor(() =>
     expect(post).toHaveBeenCalledWith(
       '/api/channel/model_priority/reset',
@@ -837,13 +841,19 @@ test('a failed catalog refresh masks old rows and retry preserves selected scope
     })
   })
   expect(await screen.findByRole('button', { name: 'Retry' })).toBeVisible()
-  expect(screen.queryByRole('combobox', { name: 'Model' })).not.toBeInTheDocument()
-  expect(screen.queryByRole('combobox', { name: 'Scope' })).not.toBeInTheDocument()
+  expect(
+    screen.queryByRole('combobox', { name: 'Model' })
+  ).not.toBeInTheDocument()
+  expect(
+    screen.queryByRole('combobox', { name: 'Scope' })
+  ).not.toBeInTheDocument()
   expect(document.querySelector('[data-sortable-id]')).not.toBeInTheDocument()
   expect(screen.queryByText('Channel 10')).not.toBeInTheDocument()
 
   await user.click(screen.getByRole('button', { name: 'Retry' }))
-  expect(await screen.findByRole('button', { name: 'Reorder channel 30' })).toBeVisible()
+  expect(
+    await screen.findByRole('button', { name: 'Reorder channel 30' })
+  ).toBeVisible()
   expect(screen.getByRole('combobox', { name: 'Group' })).toHaveTextContent(
     'default'
   )
@@ -902,7 +912,9 @@ test('identity changes, 403 responses, and read revocation hide privileged conte
     })
   })
   expect(await screen.findByRole('button', { name: 'Retry' })).toBeVisible()
-  expect(screen.queryByRole('combobox', { name: 'Model' })).not.toBeInTheDocument()
+  expect(
+    screen.queryByRole('combobox', { name: 'Model' })
+  ).not.toBeInTheDocument()
   expect(document.querySelector('[data-sortable-id]')).not.toBeInTheDocument()
 
   await act(async () => {
@@ -914,7 +926,9 @@ test('identity changes, 403 responses, and read revocation hide privileged conte
     })
   })
   await waitFor(() =>
-    expect(screen.queryByRole('tab', { name: 'Model priority' })).not.toBeInTheDocument()
+    expect(
+      screen.queryByRole('tab', { name: 'Model priority' })
+    ).not.toBeInTheDocument()
   )
   expect(document.querySelector('[data-sortable-id]')).not.toBeInTheDocument()
 })
@@ -963,13 +977,7 @@ test('a persisted former group remains resettable when its model has no current 
 })
 
 test('the channel priority guide explains model-priority precedence', () => {
-  render(
-    <ChannelPriorityGuide
-      open
-      viewMode='table'
-      onOpenChange={() => {}}
-    />
-  )
+  render(<ChannelPriorityGuide open viewMode='table' onOpenChange={() => {}} />)
   expect(
     screen.getByText(
       'Model priority overrides channel priority for models with a saved model order.'
