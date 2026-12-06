@@ -557,6 +557,8 @@ func TestChannelCapacityUnlimitedDetachedContinuationKeepsCounting(t *testing.T)
 type capacityRedisFaultHook struct {
 	before                atomic.Bool
 	after                 atomic.Bool
+	failPipelineOnce      atomic.Bool
+	afterPipelineOnce     atomic.Bool
 	beforeZRem            atomic.Bool
 	afterZRem             atomic.Bool
 	holdAfterZRem         atomic.Bool
@@ -611,6 +613,12 @@ func (h *capacityRedisFaultHook) AfterProcess(_ context.Context, cmd redis.Cmder
 }
 
 func (h *capacityRedisFaultHook) BeforeProcessPipeline(ctx context.Context, _ []redis.Cmder) (context.Context, error) {
+	if h.failPipelineOnce.CompareAndSwap(true, false) {
+		if h.failure != nil {
+			return ctx, h.failure
+		}
+		return ctx, context.DeadlineExceeded
+	}
 	if h.before.Load() {
 		if h.failure != nil {
 			return ctx, h.failure
@@ -621,10 +629,12 @@ func (h *capacityRedisFaultHook) BeforeProcessPipeline(ctx context.Context, _ []
 }
 
 func (h *capacityRedisFaultHook) AfterProcessPipeline(context.Context, []redis.Cmder) error {
-	if h.after.Swap(false) {
-		if h.afterPipeline != nil {
-			h.afterPipeline()
-		}
+	failed := h.after.Swap(false)
+	callback := h.afterPipelineOnce.Swap(false)
+	if (failed || callback) && h.afterPipeline != nil {
+		h.afterPipeline()
+	}
+	if failed {
 		return context.DeadlineExceeded
 	}
 	return nil
@@ -1004,6 +1014,120 @@ func TestChannelCapacityRedis(t *testing.T) {
 		assert.Zero(t, peer.ZCard(ctx, channelWaitQueueKey(queuedChannel)).Val())
 		assert.Zero(t, peer.ZCard(ctx, channelWaitUserKey(entry.userID)).Val())
 	})
+	t.Run("queued grant cleanup retries only undelivered owners or delivered receipts", func(t *testing.T) {
+		for _, unconfirmed := range []bool{true, false} {
+			t.Run(fmt.Sprintf("unconfirmed=%t", unconfirmed), func(t *testing.T) {
+				output := captureCapacityDiagnostics(t)
+				isolated := redis.NewClient(&redis.Options{Addr: address, MaxRetries: -1})
+				t.Cleanup(func() { _ = isolated.Close() })
+				previousRedis, previousClient := common.RedisEnabled, common.RDB
+				common.RedisEnabled, common.RDB = true, peer
+				t.Cleanup(func() { common.RedisEnabled, common.RDB = previousRedis, previousClient })
+				allowZRem := make(chan struct{})
+				var releaseGate sync.Once
+				fault := &capacityRedisFaultHook{zremBlocked: make(chan struct{}), allowZRem: allowZRem}
+				isolated.AddHook(fault)
+				queuedChannel := channelID + 8
+				key, busyKey := channelCapacityKey(queuedChannel), channelWaitBusyKey(queuedChannel)
+				t.Cleanup(func() { require.NoError(t, peer.Del(ctx, key, busyKey).Err()) })
+				const foreignEntryID = int64(9007199254740993)
+				foreign, apiErr := acquireRedisChannelCapacityForEntry(ctx, peer, queuedChannel, 2, foreignEntryID)
+				require.Nil(t, apiErr)
+				t.Cleanup(foreign.Release)
+				coordinator := newChannelWaitCoordinator(isolated)
+				coordinator.running = true
+				t.Cleanup(func() {
+					releaseGate.Do(func() { close(allowZRem) })
+					require.Eventually(t, func() bool { return coordinator.cleanupWorkers.Load() == 0 }, 3*time.Second, 10*time.Millisecond, "cleanup finishes before its client and fixture are restored")
+				})
+				settings := dto.ChannelSettings{MaxConcurrentRequests: common.GetPointer(2)}
+				entry := channelWaitTestEntry(queuedChannel, ChannelWaitCandidate{ChannelID: queuedChannel, Settings: settings})
+				entryCtx, cancelEntry := context.WithCancel(context.WithValue(ctx, common.RequestIdKey, "capacity-dispatch-cleanup-request"))
+				t.Cleanup(cancelEntry)
+				entry.ctx, entry.leaseCtx = entryCtx, entryCtx
+				require.Nil(t, coordinator.register(entry, 1000, 20))
+				t.Cleanup(func() { coordinator.remove(entry) })
+				require.NoError(t, peer.HSet(ctx, busyKey, "until", 0).Err())
+				var owner string
+				fault.afterPipeline = func() {
+					owner = peer.HGet(ctx, busyKey, "probe").Val()
+					fault.failPipelineOnce.Store(true)
+					if unconfirmed {
+						fault.holdZRem.Store(true)
+					}
+				}
+				fault.afterPipelineOnce.Store(true)
+				fault.after.Store(unconfirmed)
+				// Leave diagnostics unwritten until the independent cleanup has
+				// progressed, just as a blocked writer must not delay cleanup.
+				coordinator.mu.Lock()
+				diagnostics := coordinator.dispatchLocked(time.Now())
+				coordinator.mu.Unlock()
+				var result channelWaitResult
+				select {
+				case result = <-entry.result:
+				default:
+					t.Fatal("queued dispatch did not return its terminal result")
+				}
+				require.NotEmpty(t, owner, "Redis granted an actual owner and probe before cleanup failed")
+				assert.NotEqual(t, foreign.owner, owner)
+				if unconfirmed {
+					require.Nil(t, result.grant)
+					require.NotNil(t, result.err)
+					assert.Equal(t, types.ErrorCodeChannelCapacityUnavailable, result.err.GetErrorCode())
+					cancelEntry() // Returning the terminal wait result cancels its parking context.
+					select {
+					case <-fault.zremBlocked:
+					case <-time.After(3 * time.Second):
+						t.Fatal("the retry did not reach its exact-owner removal")
+					}
+					_, err := peer.ZScore(ctx, key, owner).Result()
+					require.NoError(t, err, "failed pipeline left the unconfirmed owner for retry")
+				} else {
+					require.Nil(t, result.err)
+					require.NotNil(t, result.grant)
+					t.Cleanup(result.grant.Lease.Release)
+					assert.Equal(t, result.grant.Lease.owner, owner)
+				}
+				assert.NotContains(t, output.String(), "phase=queue_acquire", "dispatch never writes diagnostics under the coordinator lock")
+				releaseGate.Do(func() { close(allowZRem) })
+				require.Eventually(t, func() bool { return coordinator.cleanupWorkers.Load() == 0 }, 3*time.Second, 10*time.Millisecond)
+				assert.Zero(t, peer.Exists(ctx, channelWaitGrantKey(owner)).Val(), "retry removes the exact receipt")
+				assert.Zero(t, peer.ZCard(ctx, channelWaitQueueKey(queuedChannel)).Val())
+				assert.Zero(t, peer.ZCard(ctx, channelWaitUserKey(entry.userID)).Val())
+				_, err := peer.ZScore(ctx, channelWaitGlobalKey, entry.id).Result()
+				assert.ErrorIs(t, err, redis.Nil)
+				owners, err := peer.ZRange(ctx, key, 0, -1).Result()
+				require.NoError(t, err)
+				if unconfirmed {
+					assert.Equal(t, []string{foreign.owner}, owners, "retry removes only the undelivered owner")
+					assert.Empty(t, peer.HGet(ctx, busyKey, "probe").Val())
+				} else {
+					assert.ElementsMatch(t, []string{foreign.owner, owner}, owners, "receipt cleanup preserves delivered capacity")
+					assert.Equal(t, owner, peer.HGet(ctx, busyKey, "probe").Val(), "receipt cleanup preserves the delivered probe")
+					assert.NoError(t, result.grant.Lease.Context().Err())
+					_, apiErr := acquireRedisChannelCapacity(ctx, peer, queuedChannel, 2)
+					require.NotNil(t, apiErr, "receipt cleanup cannot admit overlapping work")
+					assert.Equal(t, types.ErrorCodeChannelCapacitySaturated, apiErr.GetErrorCode())
+					result.grant.Lease.Release()
+				}
+				keySamples := ReadChannelKeyConcurrency(ctx, []int{queuedChannel})
+				require.Len(t, keySamples, 1)
+				require.NotNil(t, keySamples[foreignEntryID].Current)
+				assert.Equal(t, 1, *keySamples[foreignEntryID].Current, "cleanup preserves the foreign per-Key lease")
+				logChannelWaitDispatchFailures(diagnostics)
+				logged := output.String()
+				if unconfirmed {
+					assert.Equal(t, 1, strings.Count(logged, "phase=queue_acquire "))
+					assert.Contains(t, logged, "| capacity-dispatch-cleanup-request |")
+				} else {
+					assert.NotContains(t, logged, "phase=queue_acquire")
+				}
+				assert.NotContains(t, logged, owner)
+				assert.NotContains(t, logged, key)
+			})
+		}
+	})
 	t.Run("queue and detached renewal diagnostics omit Redis secrets", func(t *testing.T) {
 		output := captureCapacityDiagnostics(t)
 		const secret = "redis://private-user:capacity-secret@private-redis.invalid/owner-secret"
@@ -1035,6 +1159,8 @@ func TestChannelCapacityRedis(t *testing.T) {
 		fault.before.Store(false)
 		require.Nil(t, coordinator.register(entry, 1000, 20))
 		t.Cleanup(func() {
+			fault.before.Store(false)
+			require.Eventually(t, func() bool { return coordinator.cleanupWorkers.Load() == 0 }, 3*time.Second, 10*time.Millisecond)
 			require.NoError(t, channelWaitRemoveScript.Run(ctx, peer, []string{channelWaitGlobalKey, channelWaitUserKey(entry.userID), channelWaitQueueKey(diagnosticChannel)}, entry.id, channelWaitNotifications).Err())
 		})
 		fault.before.Store(true)
