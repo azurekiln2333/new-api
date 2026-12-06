@@ -560,7 +560,7 @@ export function CommonLogsFilterBar<TData>(
         popupClassName={sensitiveInputClass}
         value={filters.group || ''}
         onValueChange={(value) => handleChange('group', value ?? '')}
-        onKeyDown={(event) => {
+        onKeyDown={(event: React.KeyboardEvent<HTMLInputElement>) => {
           // Confirm the active suggestion before Enter can submit filters.
           if (
             event.currentTarget.getAttribute('aria-expanded') === 'true' &&
