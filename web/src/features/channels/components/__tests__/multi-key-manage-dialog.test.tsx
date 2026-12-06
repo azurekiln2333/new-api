@@ -999,7 +999,11 @@ test.each([false, true])(
     const post = vi
       .spyOn(api, 'post')
       .mockImplementation(async (_url, body) => {
-        const request = body as { action: string; model_mapping?: string }
+        const request = body as {
+          action: string
+          model_mapping?: string
+          mode?: 'inherit' | 'replace'
+        }
         if (request.action === 'get_key_status') return keyStatusResponse(keys)
         keys[1] = {
           ...keys[1],
@@ -1008,6 +1012,7 @@ test.each([false, true])(
             ? ['shared', 'Second-Upstream']
             : ['shared', 'Second-Upstream', 'alias'],
           model_mapping: request.model_mapping,
+          model_mapping_mode: request.mode,
         }
         return {
           data: {
@@ -1017,6 +1022,10 @@ test.each([false, true])(
               key_entry_id: editableAllocation.id,
               rev: 5,
               model_mapping: request.model_mapping,
+              model_mapping_mode: request.mode,
+              effective_model_mapping: clear
+                ? '{"alias":"Channel-Upstream"}'
+                : request.model_mapping,
               models: keys[1].models,
               scope_mode: 'allowlist',
               channel_models: ['alias', 'shared', 'Second-Upstream'],
@@ -1060,13 +1069,11 @@ test.each([false, true])(
     expect(
       within(editor).queryByDisplayValue('First-Upstream')
     ).not.toBeInTheDocument()
+    expect(post).toHaveBeenCalledTimes(1)
     if (clear) {
       await user.click(
         within(editor).getByRole('button', { name: 'Restore inheritance' })
       )
-      expect(
-        within(editor).queryByDisplayValue('Second-Upstream')
-      ).not.toBeInTheDocument()
     } else {
       const target = within(editor).getByRole('combobox', {
         name: 'Upstream Model Name',
@@ -1074,9 +1081,9 @@ test.each([false, true])(
       await user.clear(target)
       await user.type(target, 'Updated-Upstream')
       await user.tab()
+      expect(post).toHaveBeenCalledTimes(1)
+      await user.click(within(editor).getByRole('button', { name: 'Save' }))
     }
-    expect(post).toHaveBeenCalledTimes(1)
-    await user.click(within(editor).getByRole('button', { name: 'Save' }))
     await waitFor(() =>
       expect(post).toHaveBeenCalledWith(
         '/api/channel/multi_key/manage',
@@ -1086,6 +1093,7 @@ test.each([false, true])(
           key_entry_id: '9007199254740995',
           expected_rev: 4,
           model_mapping: clear ? '' : '{\n  "alias": "Updated-Upstream"\n}',
+          mode: clear ? 'inherit' : 'replace',
         },
         expect.objectContaining({ singleUseAuthorization: true })
       )
@@ -1619,7 +1627,8 @@ test.each(['all', 'allowlist'] as const)(
         action: 'set_key_model_mapping',
         key_entry_id: allocation.id,
         expected_rev: 4,
-        model_mapping: '{"new-alias":"Vendor-ID"}',
+        model_mapping: '{\n  "new-alias": "Vendor-ID"\n}',
+        mode: 'replace',
       },
       expect.objectContaining({ singleUseAuthorization: true })
     )

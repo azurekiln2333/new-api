@@ -26,7 +26,107 @@ import { Dialog } from '@/components/dialog'
 import en from '@/i18n/locales/en.json'
 import zh from '@/i18n/locales/zh.json'
 
+import { getEffectiveKeyModelMapping } from '../../lib/model-mapping-validation'
+import { MultiKeyModelMappingEditor } from '../dialogs/multi-key-model-mapping-editor'
 import { ModelMappingEditor } from '../model-mapping-editor'
+
+test('copying channel mapping changes only the draft and saves a replacement', async () => {
+  const user = userEvent.setup()
+  const onSave = vi.fn()
+  render(
+    <MultiKeyModelMappingEditor
+      value='{"alias":"Key-Upstream","shared":"Shared-Upstream"}'
+      mode='overlay'
+      channelMapping='{"alias":"Channel-Upstream"}'
+      sourceModelOptions={[]}
+      targetModelOptions={[]}
+      isSaving={false}
+      onSave={onSave}
+      onCancel={vi.fn()}
+    />
+  )
+  expect(screen.getByText('Mode: Merge')).toBeVisible()
+  expect(screen.getByDisplayValue('Shared-Upstream')).toBeVisible()
+  await user.click(screen.getByRole('button', { name: 'Copy channel mapping' }))
+  expect(screen.getByDisplayValue('Channel-Upstream')).toBeVisible()
+  expect(screen.queryByDisplayValue('Shared-Upstream')).not.toBeInTheDocument()
+  expect(onSave).not.toHaveBeenCalled()
+  await user.click(screen.getByRole('button', { name: 'Save' }))
+  expect(onSave).toHaveBeenCalledExactlyOnceWith(
+    '{"alias":"Channel-Upstream"}',
+    'replace'
+  )
+})
+
+test('clearing the JSON saves no mapping while restore inheritance is separate', async () => {
+  const user = userEvent.setup()
+  const onSave = vi.fn()
+  render(
+    <MultiKeyModelMappingEditor
+      value='{"alias":"Key-Upstream"}'
+      mode='replace'
+      channelMapping='{"alias":"Channel-Upstream"}'
+      sourceModelOptions={[]}
+      targetModelOptions={[]}
+      isSaving={false}
+      onSave={onSave}
+      onCancel={vi.fn()}
+    />
+  )
+  expect(screen.getByText('Mode: Replace')).toBeVisible()
+  await user.click(screen.getByRole('tab', { name: 'JSON' }))
+  await user.clear(screen.getByRole('textbox', { name: 'Model Mapping' }))
+  expect(onSave).not.toHaveBeenCalled()
+  await user.click(screen.getByRole('button', { name: 'Save' }))
+  expect(onSave).toHaveBeenLastCalledWith('', 'replace')
+  await user.click(screen.getByRole('button', { name: 'Restore inheritance' }))
+  expect(onSave).toHaveBeenLastCalledWith('', 'inherit')
+})
+
+test('copying then canceling never persists a mapping or changes its mode', async () => {
+  const user = userEvent.setup()
+  const onSave = vi.fn()
+  const onCancel = vi.fn()
+  render(
+    <MultiKeyModelMappingEditor
+      value=''
+      mode='inherit'
+      channelMapping='{"alias":"Channel-Upstream"}'
+      sourceModelOptions={[]}
+      targetModelOptions={[]}
+      isSaving={false}
+      onSave={onSave}
+      onCancel={onCancel}
+    />
+  )
+  expect(screen.getByText('Mode: Inherited')).toBeVisible()
+  await user.click(screen.getByRole('button', { name: 'Copy channel mapping' }))
+  await user.click(screen.getByRole('button', { name: 'Cancel' }))
+  expect(onSave).not.toHaveBeenCalled()
+  expect(onCancel).toHaveBeenCalledTimes(1)
+})
+
+test('effective mapping compatibility derives legacy modes and keeps empty replacements empty', () => {
+  const channel = '{"alias":"Channel-Upstream","shared":"Shared-Upstream"}'
+  expect(getEffectiveKeyModelMapping(channel, '')).toBe(channel)
+  expect(getEffectiveKeyModelMapping(channel, '{}')).toBe(channel)
+  expect(
+    JSON.parse(
+      getEffectiveKeyModelMapping(channel, '{"alias":"Key-Upstream"}') ?? '{}'
+    )
+  ).toEqual({ alias: 'Key-Upstream', shared: 'Shared-Upstream' })
+  expect(
+    JSON.parse(
+      getEffectiveKeyModelMapping(' \n ', '{"alias":"Key-Upstream"}') ?? '{}'
+    )
+  ).toEqual({ alias: 'Key-Upstream' })
+  expect(
+    JSON.parse(getEffectiveKeyModelMapping(channel, ' \n ', 'overlay') ?? '{}')
+  ).toEqual({ alias: 'Channel-Upstream', shared: 'Shared-Upstream' })
+  expect(getEffectiveKeyModelMapping(channel, '', 'replace')).toBe('')
+  expect(getEffectiveKeyModelMapping(channel, '{}', 'replace')).toBe('{}')
+  expect(getEffectiveKeyModelMapping(channel, '', 'inherit')).toBe(channel)
+})
 
 test('nested mapping suggestions escape the modal scroll boundary and keyboard selection preserves its free-text draft', async () => {
   const user = userEvent.setup()

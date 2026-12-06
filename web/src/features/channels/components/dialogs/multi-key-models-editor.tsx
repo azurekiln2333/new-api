@@ -32,8 +32,10 @@ import { fetchMultiKeyModels } from '../../api'
 import {
   extractMappingSourceModels,
   findExposedTargetModels,
+  getEffectiveKeyModelMapping,
 } from '../../lib/model-mapping-validation'
 import { isQuotaConflict } from '../../lib/quota-operation'
+import type { KeyModelMappingMode } from '../../types'
 
 type MultiKeyModelsEditorProps = {
   channelId: number
@@ -48,6 +50,8 @@ type MultiKeyModelsEditorProps = {
   mappingModelAdditions?: { revision: number; models: string[] }
   channelModelMapping?: string
   keyModelMapping?: string
+  keyModelMappingMode?: KeyModelMappingMode
+  effectiveModelMapping?: string
   isSaving: boolean
   onCancel: () => void
   onConflict: () => void
@@ -135,10 +139,14 @@ export function MultiKeyModelsEditor(props: MultiKeyModelsEditorProps) {
   }
 
   const mappingHints = new Map<string, string>()
-  for (const mappingText of [
-    props.channelModelMapping,
-    props.keyModelMapping,
-  ]) {
+  const resolvedMapping =
+    props.effectiveModelMapping ??
+    getEffectiveKeyModelMapping(
+      props.channelModelMapping ?? '',
+      props.keyModelMapping ?? '',
+      props.keyModelMappingMode
+    )
+  for (const mappingText of [resolvedMapping]) {
     if (!mappingText?.trim()) continue
     try {
       const mapping: unknown = JSON.parse(mappingText)

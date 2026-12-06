@@ -166,6 +166,7 @@ func applyChannelModelSync(c *gin.Context, channel *model.Channel, request Multi
 	updated, err := model.MutateChannelKeyEntries(c.Request.Context(), channel.Id, 0, func(tx *gorm.DB, current *model.Channel, entries []model.ChannelKeyEntry) ([]model.ChannelKeyEntry, []model.ChannelKeyEntry, error) {
 		if !sameChannelModelUpdateSource(preview.source, current) ||
 			!reflect.DeepEqual(preview.source.ChannelInfo.MultiKeyModelMappings, current.ChannelInfo.MultiKeyModelMappings) ||
+			!reflect.DeepEqual(preview.source.ChannelInfo.MultiKeyModelMappingModes, current.ChannelInfo.MultiKeyModelMappingModes) ||
 			!reflect.DeepEqual(preview.source.ChannelInfo.MultiKeyUpstreamProtocols, current.ChannelInfo.MultiKeyUpstreamProtocols) {
 			return nil, nil, model.ErrChannelKeyEntryRevisionStale
 		}
