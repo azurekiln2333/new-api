@@ -605,15 +605,23 @@ test('the split header keeps pinned actions above the scrolling cells on the dia
   render(<DialogHarness channel={channel(1)} />)
 
   const region = await screen.findByRole('region', { name: 'Channel models' })
-  // Model rows render after the allocation snapshot loads.
-  const testButton = await within(region).findByRole('button', {
-    name: 'Test Connection',
+  // Model rows re-render once the allocation snapshot loads; query the cell
+  // after that so the assertion never holds a replaced, detached button.
+  const testAll = await screen.findByRole('button', {
+    name: 'Test all 1 models',
   })
+  await waitFor(() => expect(testAll).toBeEnabled())
+  await waitFor(() =>
+    expect(
+      within(region)
+        .getByRole('button', { name: 'Test Connection' })
+        .closest('td')
+    ).toHaveClass('sticky', 'right-0', 'z-10', 'bg-popover')
+  )
   const actionsHeader = within(region).getByRole('columnheader', {
     name: 'Actions',
   })
   const header = actionsHeader.closest('thead')
-  const actionsCell = testButton.closest('td')
 
   expect(header).toHaveClass(
     'sticky',
@@ -636,7 +644,6 @@ test('the split header keeps pinned actions above the scrolling cells on the dia
   expect(actionsHeader.closest('tr')).toHaveClass(
     'hover:[background-color:var(--table-header-hover)]'
   )
-  expect(actionsCell).toHaveClass('sticky', 'right-0', 'z-10', 'bg-popover')
 })
 
 test('a short viewport keeps secondary settings out of the model list and footer', async () => {
