@@ -814,8 +814,10 @@ const responseControlsTranslations = {
     'Add to key': 'Ajouter à la clé',
     'Add all': 'Tout ajouter',
     'View models for Key {{id}}': 'Voir les modèles de la clé {{id}}',
-    'Success rate: High to Low': 'Taux de réussite : du plus élevé au plus faible',
-    'Success rate: Low to High': 'Taux de réussite : du plus faible au plus élevé',
+    'Success rate: High to Low':
+      'Taux de réussite : du plus élevé au plus faible',
+    'Success rate: Low to High':
+      'Taux de réussite : du plus faible au plus élevé',
     'Upstream error responses': 'Erreurs du fournisseur en amont',
     'Customize filtered error messages without changing the upstream HTTP status.':
       'Personnalisez les messages d’erreur filtrés sans modifier le statut HTTP en amont.',
@@ -847,7 +849,8 @@ const responseControlsTranslations = {
     'Response details': 'Détails de la réponse',
     'Sanitized response body': 'Corps de réponse assaini',
     'Response body is empty': 'Le corps de la réponse est vide',
-    'Response details were truncated': 'Les détails de la réponse ont été tronqués',
+    'Response details were truncated':
+      'Les détails de la réponse ont été tronqués',
   },
   ja: {
     'All channel models': 'すべてのチャネルモデル',

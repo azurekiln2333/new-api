@@ -285,102 +285,108 @@ function renderModelsPage(canWrite = true, canRead = true) {
     return { data: { success: true, data: [] } }
   })
 
-  const post = vi.spyOn(api, 'post').mockImplementation(async (url, body, config) => {
-    if (url === '/api/channel/model_priority/reorder') {
-      const move = body as ModelChannelPriorityMove
-      if (reorderResponseGate && !move.preview && !move.restore) {
-        oldScopeSignal = config?.signal as AbortSignal | undefined
-        await reorderResponseGate
-      }
-      if (conflictNextReorder && !move.preview) {
-        conflictNextReorder = false
-        return {
-          data: {
-            success: false,
-            message_key: 'Model priorities changed. Refresh and try again.',
-            message: 'Model priorities changed. Refresh and try again.',
-          },
+  const post = vi
+    .spyOn(api, 'post')
+    .mockImplementation(async (url, body, config) => {
+      if (url === '/api/channel/model_priority/reorder') {
+        const move = body as ModelChannelPriorityMove
+        if (reorderResponseGate && !move.preview && !move.restore) {
+          oldScopeSignal = config?.signal as AbortSignal | undefined
+          await reorderResponseGate
         }
-      }
-      if (failReorder && !move.preview && !move.restore) {
-        if (holdReorderFailure) await failureGate
-        return {
-          data: {
-            success: false,
-            message: 'Model priorities could not be saved.',
-          },
+        if (conflictNextReorder && !move.preview) {
+          conflictNextReorder = false
+          return {
+            data: {
+              success: false,
+              message_key: 'Model priorities changed. Refresh and try again.',
+              message: 'Model priorities changed. Refresh and try again.',
+            },
+          }
         }
-      }
-      if (move.restore) {
-        const restored: ModelChannelPriorityOrder = {
-          ...(move.model === 'model-beta' && move.group === 'default'
-            ? betaDefaultOrder
-            : initialOrder),
+        if (failReorder && !move.preview && !move.restore) {
+          if (holdReorderFailure) await failureGate
+          return {
+            data: {
+              success: false,
+              message: 'Model priorities could not be saved.',
+            },
+          }
+        }
+        if (move.restore) {
+          const restored: ModelChannelPriorityOrder = {
+            ...(move.model === 'model-beta' && move.group === 'default'
+              ? betaDefaultOrder
+              : initialOrder),
+            model: move.model,
+            group: move.group,
+            revision: `${move.revision}-restored`,
+            changes: [],
+          }
+          latestOrder = restored
+          return { data: { success: true, data: restored } }
+        }
+
+        const defaultSaved: ModelChannelPriorityOrder = {
+          ...initialOrder,
           model: move.model,
           group: move.group,
-          revision: `${move.revision}-restored`,
-          changes: [],
+          revision: `${move.revision}-saved`,
+          items: [
+            priorityItem(30, 50, 'group', 50),
+            priorityItem(10, 40, 'group', 40),
+            priorityItem(
+              20,
+              40,
+              'all_groups',
+              null,
+              move.model === 'model-alpha' ? 2 : 1
+            ),
+            ...(move.model === 'model-alpha'
+              ? [priorityItem(40, 0, 'channel')]
+              : []),
+          ],
+          changes: [{ id: 30, previous: null, priority: 50 }],
         }
-        latestOrder = restored
-        return { data: { success: true, data: restored } }
+        const saved = move.preview
+          ? (queuedReorderOrders[0] ?? defaultSaved)
+          : (queuedReorderOrders.shift() ??
+            (move.model === 'model-alpha' && move.group === ''
+              ? movedOrder
+              : defaultSaved))
+        const result = move.preview
+          ? { ...saved, revision: `${move.revision}-preview` }
+          : saved
+        if (!move.preview) latestOrder = result
+        return { data: { success: true, data: result } }
       }
-
-      const defaultSaved: ModelChannelPriorityOrder = {
-        ...initialOrder,
-        model: move.model,
-        group: move.group,
-        revision: `${move.revision}-saved`,
-        items: [
-          priorityItem(30, 50, 'group', 50),
-          priorityItem(10, 40, 'group', 40),
-          priorityItem(
-            20,
-            40,
-            'all_groups',
-            null,
-            move.model === 'model-alpha' ? 2 : 1
-          ),
-          ...(move.model === 'model-alpha'
-            ? [priorityItem(40, 0, 'channel')]
-            : []),
-        ],
-        changes: [{ id: 30, previous: null, priority: 50 }],
+      if (url === '/api/channel/model_priority/reset') {
+        const request = body as {
+          model: string
+          group: string
+          revision: string
+        }
+        if (holdResetResponse) {
+          await new Promise<void>((resolve) => {
+            releaseResetResponse = resolve
+          })
+        }
+        const result: ModelChannelPriorityOrder = {
+          ...resetOrder,
+          model: request.model,
+          group: request.group,
+          revision: `${request.revision}-reset`,
+          items:
+            request.model === 'model-retired-group' &&
+            request.group === 'archived-group'
+              ? []
+              : resetOrder.items,
+        }
+        latestOrder = result
+        return { data: { success: true, data: result } }
       }
-      const saved = move.preview
-        ? (queuedReorderOrders[0] ?? defaultSaved)
-        : (queuedReorderOrders.shift() ??
-          (move.model === 'model-alpha' && move.group === ''
-            ? movedOrder
-            : defaultSaved))
-      const result = move.preview
-        ? { ...saved, revision: `${move.revision}-preview` }
-        : saved
-      if (!move.preview) latestOrder = result
-      return { data: { success: true, data: result } }
-    }
-    if (url === '/api/channel/model_priority/reset') {
-      const request = body as { model: string; group: string; revision: string }
-      if (holdResetResponse) {
-        await new Promise<void>((resolve) => {
-          releaseResetResponse = resolve
-        })
-      }
-      const result: ModelChannelPriorityOrder = {
-        ...resetOrder,
-        model: request.model,
-        group: request.group,
-        revision: `${request.revision}-reset`,
-        items:
-          request.model === 'model-retired-group' &&
-          request.group === 'archived-group'
-            ? []
-            : resetOrder.items,
-      }
-      latestOrder = result
-      return { data: { success: true, data: result } }
-    }
-    return { data: { success: true, data: {} } }
-  })
+      return { data: { success: true, data: {} } }
+    })
 
   const client = new QueryClient({
     defaultOptions: {
@@ -458,7 +464,9 @@ test('the Models priority tab selects model and group, reorders, undoes, and res
   expect(screen.getByText('4 / ∞')).toBeVisible()
   expect(screen.getByText('Unavailable')).toBeVisible()
   expect(screen.getAllByText('Channel priority')).toHaveLength(4)
-  expect(screen.getByText('Disabled channels are not dispatchable')).toBeVisible()
+  expect(
+    screen.getByText('Disabled channels are not dispatchable')
+  ).toBeVisible()
   const disabledCard = screen
     .getByText('Channel 20')
     .closest('[data-dispatchable]')
@@ -574,7 +582,9 @@ test('keyboard save failure rolls back order and focus without overlapping write
       )
     ).toEqual(['channel:30', 'channel:10', 'channel:40'])
   )
-  expect(screen.getByRole('button', { name: 'Reorder channel 10' })).toBeDisabled()
+  expect(
+    screen.getByRole('button', { name: 'Reorder channel 10' })
+  ).toBeDisabled()
   fireEvent.keyDown(handle, { key: 'ArrowDown' })
   expect(
     [...document.querySelectorAll<HTMLElement>('[data-sortable-id]')].map(
@@ -735,7 +745,9 @@ test.each(['read', 'reorder'] as const)(
       )
     ).toEqual(['channel:10', 'channel:20', 'channel:30'])
     expect(screen.queryByText('Channel 40')).not.toBeInTheDocument()
-    expect(screen.queryByRole('button', { name: 'Undo' })).not.toBeInTheDocument()
+    expect(
+      screen.queryByRole('button', { name: 'Undo' })
+    ).not.toBeInTheDocument()
     expect(screen.queryByText('Model priorities saved')).not.toBeInTheDocument()
   }
 )
