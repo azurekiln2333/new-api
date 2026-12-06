@@ -68,9 +68,7 @@ function cssRule(source: string, selector: string): CSSStyleDeclaration {
 // OKLCH -> OKLab -> linear sRGB. WCAG relative luminance uses linear sRGB,
 // so no gamma encoding is needed for these opaque palette colors.
 function relativeLuminance(color: string): number {
-  const components = color.trim().match(
-    /^oklch\(([\d.]+) ([\d.]+) ([\d.]+)\)$/
-  )
+  const components = color.trim().match(/^oklch\(([\d.]+) ([\d.]+) ([\d.]+)\)$/)
   if (!components) {
     throw new Error(`Expected an opaque OKLCH color, received: ${color}`)
   }
@@ -114,8 +112,10 @@ describe('JsonCodeEditor syntax colors', () => {
           expect.arrayContaining([...examples])
         )
         expect(
-          cssRule(editorCss, `.json-code-editor-highlight ${selector}`)
-            .getPropertyValue('color')
+          cssRule(
+            editorCss,
+            `.json-code-editor-highlight ${selector}`
+          ).getPropertyValue('color')
         ).toBe(`var(--json-editor-${variable})`)
       }
     })
