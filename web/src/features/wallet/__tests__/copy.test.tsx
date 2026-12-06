@@ -275,6 +275,33 @@ it('shows the existing check-in card in Wallet and refreshes authoritative balan
   ).toHaveLength(1)
 })
 
+it('places Daily Check-in beside the recharge card on wide screens', async () => {
+  await i18n.changeLanguage('en')
+  renderCheckinWallet(true)
+  const title = await screen.findByText('Daily Check-in')
+  const checkin = title.closest('[data-slot="card"]')?.parentElement
+  const recharge = document.getElementById('wallet-add-funds')
+  expect(checkin?.parentElement).toBe(recharge?.parentElement)
+  expect(recharge?.parentElement).toHaveClass(
+    'xl:grid-cols-[minmax(0,1.05fr)_minmax(360px,0.95fr)]'
+  )
+  expect(checkin).toHaveClass('xl:col-start-2', 'xl:row-start-1')
+  expect(recharge).toHaveClass('xl:col-start-1', 'xl:row-start-1')
+})
+
+it('keeps the recharge card full width without check-in or plans', async () => {
+  await i18n.changeLanguage('en')
+  renderCheckinWallet(false)
+  expect(await screen.findByText(formatQuota(1000000))).toBeVisible()
+  const recharge = document.getElementById('wallet-add-funds')
+  await waitFor(() =>
+    expect(recharge?.parentElement).not.toHaveClass(
+      'xl:grid-cols-[minmax(0,1.05fr)_minmax(360px,0.95fr)]'
+    )
+  )
+  expect(recharge).not.toHaveClass('xl:col-start-1')
+})
+
 it('keeps Wallet check-in hidden without requesting check-in data when the feature is disabled', async () => {
   await i18n.changeLanguage('en')
   const { get, post } = renderCheckinWallet(false)
