@@ -55,10 +55,20 @@ export const ModelCardGrid = memo(function ModelCardGrid(
     return props.models.slice(start, start + pageSize)
   }, [currentPage, pageSize, props.models])
   const recentModels = pagedModels.map((model) => model.model_name || '')
+  const summaryQuery = useQuery({
+    queryKey: ['perf-metrics-summary', 24],
+    queryFn: async ({ signal }) =>
+      requireServerSuccess(await getPerfMetricsSummary(24, undefined, signal)),
+    enabled: props.models.length > 0,
+    staleTime: 60 * 1000,
+    retry: false,
+  })
   const perfQuery = useQuery({
     queryKey: ['perf-metrics-summary', 24, recentModels],
-    queryFn: async () =>
-      requireServerSuccess(await getPerfMetricsSummary(24, recentModels)),
+    queryFn: async ({ signal }) =>
+      requireServerSuccess(
+        await getPerfMetricsSummary(24, recentModels, signal)
+      ),
     enabled: recentModels.length > 0,
     staleTime: 60 * 1000,
     retry: false,
@@ -66,11 +76,13 @@ export const ModelCardGrid = memo(function ModelCardGrid(
 
   const perfMap = useMemo(() => {
     const map = new Map<string, ModelPerfBadgeData>()
-    for (const model of perfQuery.data?.data?.models ?? []) {
+    // Recent-model aggregates can span older samples. Match sorting's fixed
+    // summary window and use the recent request only for the history strip.
+    for (const model of summaryQuery.data?.data?.models ?? []) {
       map.set(model.model_name, {
         ...model,
-        window_start: perfQuery.data?.data.window_start,
-        window_end: perfQuery.data?.data.window_end,
+        window_start: summaryQuery.data?.data.window_start,
+        window_end: summaryQuery.data?.data.window_end,
       })
     }
     for (const [name, series] of Object.entries(
@@ -85,7 +97,7 @@ export const ModelCardGrid = memo(function ModelCardGrid(
       })
     }
     return map
-  }, [perfQuery.data])
+  }, [summaryQuery.data, perfQuery.data])
 
   if (props.models.length === 0) {
     return null
@@ -93,7 +105,7 @@ export const ModelCardGrid = memo(function ModelCardGrid(
 
   return (
     <div className='flex flex-col gap-4 sm:gap-5'>
-      <div className='grid grid-cols-1 gap-3 sm:gap-4 md:grid-cols-2 xl:grid-cols-3'>
+      <div className='flex flex-wrap gap-3 sm:gap-4 [&>*]:min-w-0 [&>*]:grow [&>*]:basis-full md:[&>*]:basis-[calc((100%_-_1rem)/2)] xl:[&>*]:basis-[calc((100%_-_2rem)/3)]'>
         {pagedModels.map((model) => (
           <ModelCard
             key={model.id ?? model.model_name}

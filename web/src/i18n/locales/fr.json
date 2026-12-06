@@ -6969,6 +6969,8 @@
     "Success": "Succès",
     "Success rate": "Taux de réussite",
     "Success rate excludes business rejections and includes the current partial hour.": "Le taux de réussite exclut les rejets métier et inclut l’heure en cours.",
+    "Success rate: High to Low": "Taux de réussite : du plus élevé au plus faible",
+    "Success rate: Low to High": "Taux de réussite : du plus faible au plus élevé",
     "Successful scheduled or bulk checks can restore automatically disabled channels. Manually disabled channels stay disabled.": "Les contrôles périodiques ou groupés réussis peuvent rétablir les canaux désactivés automatiquement. Ceux désactivés manuellement le restent.",
     "Successfully created {{count}} API Key(s)": "{{count}} clé(s) API créée(s) avec succès",
     "Successfully created {{count}} redemption codes": "{{count}} codes de réduction créés avec succès",

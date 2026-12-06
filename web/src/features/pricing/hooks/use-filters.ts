@@ -16,10 +16,13 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import { useQuery } from '@tanstack/react-query'
 import { useSearch } from '@tanstack/react-router'
 import { useMemo, useCallback, useState } from 'react'
 
+import { getPerfMetricsSummary } from '@/features/performance-metrics/api'
 import { useDebounce } from '@/hooks/use-debounce'
+import { requireServerSuccess } from '@/lib/server-error-message'
 
 import {
   FILTER_ALL,
@@ -80,6 +83,27 @@ export function useFilters(models: PricingModel[]) {
     filterState.tokenUnit === 'K' ? 'K' : DEFAULT_TOKEN_UNIT
   const viewMode = normalizeViewMode(filterState.view)
   const showRechargePrice = filterState.rechargePrice === true
+  const successSummary = useQuery({
+    queryKey: ['perf-metrics-summary', 24],
+    queryFn: async ({ signal }) =>
+      requireServerSuccess(await getPerfMetricsSummary(24, undefined, signal)),
+    enabled:
+      models.length > 0 &&
+      (sortBy === SORT_OPTIONS.SUCCESS_RATE_HIGH ||
+        sortBy === SORT_OPTIONS.SUCCESS_RATE_LOW),
+    staleTime: 60 * 1000,
+    retry: false,
+  })
+  const successRates = useMemo(
+    () =>
+      new Map(
+        (successSummary.data?.data?.models ?? []).map((model) => [
+          model.model_name,
+          model.success_rate,
+        ])
+      ),
+    [successSummary.data]
+  )
 
   const updateFilters = useCallback((updates: Record<string, unknown>) => {
     setFilterState((prev) => {
@@ -149,15 +173,19 @@ export function useFilters(models: PricingModel[]) {
   const filteredModels = useMemo(() => {
     if (!models || models.length === 0) return []
 
-    return filterAndSortModels(models, {
-      search: debouncedSearchInput,
-      vendor: vendorFilter,
-      group: groupFilter,
-      quotaType: quotaTypeFilter,
-      endpointType: endpointTypeFilter,
-      tag: tagFilter,
-      sortBy,
-    })
+    return filterAndSortModels(
+      models,
+      {
+        search: debouncedSearchInput,
+        vendor: vendorFilter,
+        group: groupFilter,
+        quotaType: quotaTypeFilter,
+        endpointType: endpointTypeFilter,
+        tag: tagFilter,
+        sortBy,
+      },
+      successRates
+    )
   }, [
     models,
     debouncedSearchInput,
@@ -167,6 +195,7 @@ export function useFilters(models: PricingModel[]) {
     endpointTypeFilter,
     tagFilter,
     sortBy,
+    successRates,
   ])
 
   const hasActiveFilters = useMemo(

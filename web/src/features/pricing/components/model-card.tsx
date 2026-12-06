@@ -434,6 +434,7 @@ export const ModelCard = memo(function ModelCard(props: ModelCardProps) {
           </div>
           <ModelPerfBadge
             perf={props.perf}
+            onDetails={() => props.onClick(props.model.model_name)}
             className='mt-2 border-t pt-2 @min-[360px]/model-card:mt-0 @min-[360px]/model-card:border-t-0 @min-[360px]/model-card:pt-0'
           />
         </div>

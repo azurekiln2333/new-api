@@ -19,7 +19,7 @@ For commercial licensing, please contact support@quantumnous.com
 import { describe, expect, test } from 'vitest'
 
 import { SORT_OPTIONS } from '../constants'
-import { sortModels } from '../lib/filters'
+import { filterAndSortModels, sortModels } from '../lib/filters'
 import type { PricingModel } from '../types'
 
 function pricingModel(
@@ -64,6 +64,70 @@ const models = [
     billing_usage_examples: [{ label: '5s', facts: { seconds: 5 } }],
   }),
 ]
+
+test.each([
+  [SORT_OPTIONS.SUCCESS_RATE_HIGH, ['a-tied', 'b-tied', 'zero']],
+  [SORT_OPTIONS.SUCCESS_RATE_LOW, ['zero', 'a-tied', 'b-tied']],
+])(
+  '%s sorts the filtered catalog with unknown rates last and model names breaking ties',
+  (sortBy, knownOrder) => {
+    const names = [
+      'b-tied',
+      'unknown-missing',
+      'a-tied',
+      'unknown-nan',
+      'zero',
+      'unknown-high',
+      'unknown-low',
+      'unknown-infinite',
+      'excluded',
+    ]
+    const catalog = names.map((name) =>
+      pricingModel(name, {
+        enable_groups: name === 'excluded' ? ['private'] : ['default'],
+      })
+    )
+    const rates = new Map([
+      ['a-tied', 99],
+      ['b-tied', 99],
+      ['zero', 0],
+      ['unknown-nan', Number.NaN],
+      ['unknown-high', 101],
+      ['unknown-low', -1],
+      ['unknown-infinite', Number.POSITIVE_INFINITY],
+      ['excluded', 100],
+    ])
+    expect(
+      filterAndSortModels(
+        catalog,
+        {
+          search: '',
+          vendor: 'all',
+          group: 'default',
+          quotaType: 'all',
+          endpointType: 'all',
+          tag: 'all',
+          sortBy,
+        },
+        rates
+      ).map((model) => model.model_name)
+    ).toEqual([
+      ...knownOrder,
+      'unknown-high',
+      'unknown-infinite',
+      'unknown-low',
+      'unknown-missing',
+      'unknown-nan',
+    ])
+    expect(catalog.map((model) => model.model_name)).toEqual(names)
+    expect(sortModels(catalog, SORT_OPTIONS.NAME, rates)).toEqual(
+      sortModels(catalog, SORT_OPTIONS.NAME)
+    )
+    expect(sortModels(catalog, sortBy)).toEqual(
+      sortModels(catalog, SORT_OPTIONS.NAME)
+    )
+  }
+)
 
 describe('price sorting', () => {
   test.each([
