@@ -256,9 +256,9 @@ describe('overview wallet summary', () => {
     quotaData = [{ created_at: 1_700_000_000, quota: 250000 }]
     await renderOverview()
 
-    const walletBlock = (
-      await screen.findByText('Credit remaining')
-    ).closest('div.border-t') as HTMLElement
+    const walletBlock = (await screen.findByText('Credit remaining')).closest(
+      'div.border-t'
+    ) as HTMLElement
     const wallet = within(walletBlock)
 
     expect(await wallet.findByText('~4 days')).toBeVisible()
