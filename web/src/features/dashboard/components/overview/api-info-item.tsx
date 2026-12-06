@@ -45,26 +45,22 @@ import { getBgColorClass } from '@/lib/colors'
 import { cn } from '@/lib/utils'
 
 interface ApiInfoItemProps {
-  item: ApiInfoItem
-  status: PingStatus
+  entries: {
+    key: string
+    item: ApiInfoItem
+    status: PingStatus
+  }[]
   onTest: (url: string) => void
   /** Approved summary with independent heartbeat freshness and resource state. */
   instance?: InstanceResourceSummary
-  /** Opens the filtered node detail for this API entry. */
-  onOpenDetail: () => void
+  /** Opens the filtered node detail for the selected API entry. */
+  onOpenDetail: (key: string) => void
 }
 
 export function ApiInfoItemComponent(props: ApiInfoItemProps) {
-  const { t } = useTranslation()
-  const item = props.item
-  const status = props.status
-
-  let failureLabel = t('Unable to measure')
-  if (status.reason === 'mixed-content') {
-    failureLabel = t('Unable to measure (insecure target)')
-  } else if (status.reason === 'timeout') {
-    failureLabel = t('Timed out')
-  }
+  const first = props.entries[0]
+  if (!first) return null
+  const item = first.item
 
   return (
     <Card
@@ -81,7 +77,7 @@ export function ApiInfoItemComponent(props: ApiInfoItemProps) {
         className='absolute inset-0 size-full rounded-xl bg-transparent p-0 hover:bg-transparent dark:hover:bg-transparent'
         aria-label={item.route}
         aria-haspopup='dialog'
-        onClick={props.onOpenDetail}
+        onClick={() => props.onOpenDetail(first.key)}
       />
       <CardHeader className='pointer-events-none'>
         <div className='flex items-start justify-between gap-3'>
@@ -99,82 +95,135 @@ export function ApiInfoItemComponent(props: ApiInfoItemProps) {
           </div>
           <ApiInstanceStatus instance={props.instance} />
         </div>
-        <CardDescription>{item.description}</CardDescription>
+        <CardDescription className='break-words'>
+          {item.description}
+        </CardDescription>
       </CardHeader>
-      <CardContent className='pointer-events-none'>
-        <p className='text-muted-foreground font-mono text-xs break-all'>
-          {item.url}
-        </p>
-      </CardContent>
-      <CardFooter className='pointer-events-none flex-wrap justify-between gap-3'>
-        {props.instance && (
-          <ResourceMeters resources={props.instance.resources} />
-        )}
-        <div className='relative ml-auto flex flex-wrap items-center gap-1'>
-          {status.testing && (
-            <StatusBadge
-              label={t('Testing...')}
-              variant='warning'
-              className='animate-pulse'
-              copyable={false}
-            />
-          )}
-          {status.latency !== null && !status.testing && (
-            <StatusBadge
-              variant='success'
-              label={`${status.latency}${t('ms')}`}
-              className={cn(
-                'font-mono font-medium',
-                getLatencyColorClass(status.latency)
-              )}
-              copyable={false}
-            />
-          )}
-          {status.error && (
-            <StatusBadge
-              label={failureLabel}
-              variant='neutral'
-              copyable={false}
-            />
-          )}
-          <div className='pointer-events-auto flex items-center gap-0.5'>
-            <Button
-              type='button'
-              variant='ghost'
-              size='icon-sm'
-              onClick={() => props.onTest(item.url)}
-              disabled={status.testing}
-              title={t('Test Latency')}
-              aria-label={t('Test Latency')}
-            >
-              <Zap
-                className={cn('size-3.5', status.testing && 'animate-pulse')}
-                aria-hidden='true'
-              />
-            </Button>
-            <Button
-              type='button'
-              variant='ghost'
-              size='icon-sm'
-              onClick={() => openExternalSpeedTest(item.url)}
-              title={t('External Speed Test')}
-              aria-label={t('External Speed Test')}
-            >
-              <Gauge className='size-3.5' aria-hidden='true' />
-            </Button>
-            <CopyButton
-              value={item.url}
-              variant='ghost'
-              size='sm'
-              className='size-7 p-0'
-              iconClassName='size-3.5'
-              tooltip={t('Copy URL')}
-              aria-label={t('Copy URL')}
+      <CardContent className='pointer-events-none space-y-3'>
+        {props.entries.map((entry, index) => (
+          <div
+            key={entry.key}
+            role='group'
+            aria-label={entry.item.route}
+            className={cn(
+              'relative min-w-0 space-y-2',
+              index > 0 && 'border-t pt-3'
+            )}
+          >
+            {index > 0 && (
+              <>
+                <Button
+                  type='button'
+                  variant='ghost'
+                  className={cn(
+                    'pointer-events-auto h-auto max-w-full px-0 text-left',
+                    'font-mono break-words whitespace-normal'
+                  )}
+                  aria-haspopup='dialog'
+                  onClick={() => props.onOpenDetail(entry.key)}
+                >
+                  {entry.item.route}
+                </Button>
+                <p className='text-muted-foreground text-sm break-words'>
+                  {entry.item.description}
+                </p>
+              </>
+            )}
+            <p className='text-muted-foreground font-mono text-xs break-all'>
+              {entry.item.url}
+            </p>
+            <ApiAddressControls
+              item={entry.item}
+              status={entry.status}
+              onTest={props.onTest}
             />
           </div>
-        </div>
-      </CardFooter>
+        ))}
+      </CardContent>
+      {props.instance && (
+        <CardFooter className='pointer-events-none flex-wrap gap-3'>
+          <ResourceMeters resources={props.instance.resources} />
+        </CardFooter>
+      )}
     </Card>
+  )
+}
+
+function ApiAddressControls(props: {
+  item: ApiInfoItem
+  status: PingStatus
+  onTest: (url: string) => void
+}) {
+  const { t } = useTranslation()
+  const item = props.item
+  const status = props.status
+  let failureLabel = t('Unable to measure')
+  if (status.reason === 'mixed-content') {
+    failureLabel = t('Unable to measure (insecure target)')
+  } else if (status.reason === 'timeout') {
+    failureLabel = t('Timed out')
+  }
+
+  return (
+    <div className='relative flex flex-wrap items-center justify-end gap-1'>
+      {status.testing && (
+        <StatusBadge
+          label={t('Testing...')}
+          variant='warning'
+          className='animate-pulse'
+          copyable={false}
+        />
+      )}
+      {status.latency !== null && !status.testing && (
+        <StatusBadge
+          variant='success'
+          label={`${status.latency}${t('ms')}`}
+          className={cn(
+            'font-mono font-medium',
+            getLatencyColorClass(status.latency)
+          )}
+          copyable={false}
+        />
+      )}
+      {status.error && (
+        <StatusBadge label={failureLabel} variant='neutral' copyable={false} />
+      )}
+      <div className='pointer-events-auto flex items-center gap-0.5'>
+        <Button
+          type='button'
+          variant='ghost'
+          size='icon-sm'
+          onClick={() => props.onTest(item.url)}
+          disabled={status.testing}
+          title={t('Test Latency')}
+          aria-label={t('Test Latency')}
+        >
+          <Zap
+            className={cn('size-3.5', status.testing && 'animate-pulse')}
+            aria-hidden='true'
+          />
+        </Button>
+        <Button
+          type='button'
+          variant='ghost'
+          size='icon-sm'
+          onClick={() => openExternalSpeedTest(item.url)}
+          title={t('External Speed Test')}
+          aria-label={t('External Speed Test')}
+        >
+          <Gauge className='size-3.5' aria-hidden='true' />
+        </Button>
+        <CopyButton
+          value={item.url}
+          variant='ghost'
+          size='sm'
+          className='size-7 p-0'
+          iconClassName='size-3.5'
+          tooltip={t('Copy URL')}
+          aria-label={t('Copy URL')}
+        />
+      </div>
+    </div>
   )
 }
 

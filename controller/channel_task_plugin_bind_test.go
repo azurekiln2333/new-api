@@ -37,7 +37,7 @@ func setupTaskPluginBindChannelTest(t *testing.T) {
 	sqlDB.SetMaxOpenConns(1)
 	// Option holds the durable activation marker; the allocation and budget
 	// tables keep channel insertion and key allocation on their real schema.
-	require.NoError(t, database.AutoMigrate(&model.Channel{}, &model.ModelChannelPriority{}, &model.Ability{}, &model.CasbinRule{}, &model.AuthzRole{}, &model.Log{}, &model.AuditLog{}, &model.AuditEventOutbox{}, &model.User{},
+	require.NoError(t, database.AutoMigrate(&model.Channel{}, &model.ModelChannelPriority{}, &model.ModelKeyRoute{}, &model.Ability{}, &model.CasbinRule{}, &model.AuthzRole{}, &model.Log{}, &model.AuditLog{}, &model.AuditEventOutbox{}, &model.User{},
 		&model.Option{}, &model.SystemTask{}, &model.ChannelKeyEntry{}, &model.ChannelBudgetAccount{}, &model.ChannelBudgetReservation{}, &model.ChannelBudgetReservationItem{}, &model.ChannelBudgetOperation{}))
 	model.DB = database
 	model.LOG_DB = database

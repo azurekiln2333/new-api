@@ -30,6 +30,8 @@ For commercial licensing, please contact support@quantumnous.com
  * - `data-theme-radius` and `data-theme-scale` adjust visual density
  *   independently. The radius block is intentionally placed AFTER the preset
  *   blocks so an explicit user choice overrides the preset's default radius.
+ * - `--json-editor-*` are text ink, not chart fills: low lightness in light
+ *   mode and high lightness in dark mode preserve AA contrast on background.
  */
 
 /* ── Underground ──────────────────────────────────────────────────────── */
@@ -44,6 +46,10 @@ For commercial licensing, please contact support@quantumnous.com
   --chart-3: oklch(0.8603 0.0731 158.6);
   --chart-4: oklch(0.8292 0.0422 332);
   --chart-5: oklch(0.9564 0.0234 159.23);
+  --json-editor-string: oklch(0.42 0.06 156);
+  --json-editor-number: oklch(0.42 0.06 334);
+  --json-editor-keyword: oklch(0.42 0.06 250);
+  --json-editor-punctuation: oklch(0.42 0 0);
   --sidebar-primary: oklch(0.5315 0.0694 156.19);
   --sidebar-primary-foreground: oklch(1 0 0);
   --sidebar-accent: oklch(0.9687 0.0051 247.88);
@@ -62,6 +68,10 @@ For commercial licensing, please contact support@quantumnous.com
   --chart-3: oklch(0.7122 0.0991 154.66);
   --chart-4: oklch(0.7308 0.07 333.6);
   --chart-5: oklch(0.781 0.0975 156.24);
+  --json-editor-string: oklch(0.84 0.06 156);
+  --json-editor-number: oklch(0.84 0.06 334);
+  --json-editor-keyword: oklch(0.84 0.06 250);
+  --json-editor-punctuation: oklch(0.82 0 0);
   --sidebar-primary: oklch(0.6147 0.0867 154.73);
   --sidebar-primary-foreground: oklch(0.129 0.0306 264.71);
   --sidebar-accent: oklch(0.279 0.0299 260.05);
@@ -81,6 +91,10 @@ For commercial licensing, please contact support@quantumnous.com
   --chart-3: oklch(0.7135 0.1879 7.69);
   --chart-4: oklch(0.8131 0.1129 5.67);
   --chart-5: oklch(0.9429 0.0283 5.52);
+  --json-editor-string: oklch(0.42 0.08 12);
+  --json-editor-number: oklch(0.42 0.08 325);
+  --json-editor-keyword: oklch(0.42 0.08 285);
+  --json-editor-punctuation: oklch(0.42 0 0);
   --sidebar-primary: oklch(0.5827 0.2418 12.23);
   --sidebar-primary-foreground: oklch(1 0 0);
   --sidebar-accent: oklch(0.5827 0.2418 12.23);
@@ -99,6 +113,10 @@ For commercial licensing, please contact support@quantumnous.com
   --chart-3: oklch(0.7135 0.1879 7.69);
   --chart-4: oklch(0.8131 0.1129 5.67);
   --chart-5: oklch(0.9429 0.0283 5.52);
+  --json-editor-string: oklch(0.84 0.08 12);
+  --json-editor-number: oklch(0.84 0.08 325);
+  --json-editor-keyword: oklch(0.84 0.08 285);
+  --json-editor-punctuation: oklch(0.82 0 0);
   --sidebar-primary: oklch(0.6476 0.2348 10.36);
   --sidebar-primary-foreground: oklch(1 0 0);
   --sidebar-accent: oklch(0.6476 0.2348 10.36);
@@ -118,6 +136,10 @@ For commercial licensing, please contact support@quantumnous.com
   --chart-3: oklch(0.845 0.143 164.98);
   --chart-4: oklch(0.8576 0.1202 192.38);
   --chart-5: oklch(0.95 0.052 163.05);
+  --json-editor-string: oklch(0.42 0.07 163);
+  --json-editor-number: oklch(0.42 0.06 200);
+  --json-editor-keyword: oklch(0.42 0.08 285);
+  --json-editor-punctuation: oklch(0.42 0 0);
   --sidebar-primary: oklch(0.765 0.177 163.22);
   --sidebar-primary-foreground: oklch(0 0 0);
   --sidebar-accent: oklch(0.765 0.177 163.22);
@@ -136,6 +158,10 @@ For commercial licensing, please contact support@quantumnous.com
   --chart-3: oklch(0.845 0.143 164.98);
   --chart-4: oklch(0.8576 0.1202 192.38);
   --chart-5: oklch(0.95 0.052 163.05);
+  --json-editor-string: oklch(0.84 0.07 163);
+  --json-editor-number: oklch(0.84 0.06 200);
+  --json-editor-keyword: oklch(0.84 0.08 285);
+  --json-editor-punctuation: oklch(0.82 0 0);
   --sidebar-primary: oklch(0.765 0.177 163.22);
   --sidebar-primary-foreground: oklch(0 0 0);
   --sidebar-accent: oklch(0.765 0.177 163.22);
@@ -155,6 +181,10 @@ For commercial licensing, please contact support@quantumnous.com
   --chart-3: oklch(0.809 0.0875 17.95);
   --chart-4: oklch(0.8964 0.0724 43.73);
   --chart-5: oklch(0.9381 0.0241 16.66);
+  --json-editor-string: oklch(0.42 0.08 25);
+  --json-editor-number: oklch(0.42 0.07 60);
+  --json-editor-keyword: oklch(0.42 0.08 325);
+  --json-editor-punctuation: oklch(0.42 0 0);
   --sidebar-primary: oklch(0.5591 0.1882 25.33);
   --sidebar-primary-foreground: oklch(1 0 0);
   --sidebar-accent: oklch(0.5591 0.1882 25.33);
@@ -173,6 +203,10 @@ For commercial licensing, please contact support@quantumnous.com
   --chart-3: oklch(0.809 0.0875 17.95);
   --chart-4: oklch(0.8964 0.0724 43.73);
   --chart-5: oklch(0.9381 0.0241 16.66);
+  --json-editor-string: oklch(0.84 0.08 25);
+  --json-editor-number: oklch(0.84 0.07 60);
+  --json-editor-keyword: oklch(0.84 0.08 325);
+  --json-editor-punctuation: oklch(0.82 0 0);
   --sidebar-primary: oklch(0.6387 0.1822 23.51);
   --sidebar-primary-foreground: oklch(1 0 0);
   --sidebar-accent: oklch(0.6387 0.1822 23.51);
@@ -192,6 +226,10 @@ For commercial licensing, please contact support@quantumnous.com
   --chart-3: oklch(0.7741 0.1676 178.16);
   --chart-4: oklch(0.7294 0.0416 244.67);
   --chart-5: oklch(0.9511 0.0547 177.24);
+  --json-editor-string: oklch(0.42 0.06 180);
+  --json-editor-number: oklch(0.42 0.06 245);
+  --json-editor-keyword: oklch(0.42 0.08 285);
+  --json-editor-punctuation: oklch(0.42 0 0);
   --sidebar-primary: oklch(0.5276 0.1072 182.22);
   --sidebar-primary-foreground: oklch(1 0 0);
   --sidebar-accent: oklch(0.5276 0.1072 182.22);
@@ -210,6 +248,10 @@ For commercial licensing, please contact support@quantumnous.com
   --chart-3: oklch(0.7741 0.1676 178.16);
   --chart-4: oklch(0.7294 0.0416 244.67);
   --chart-5: oklch(0.9511 0.0547 177.24);
+  --json-editor-string: oklch(0.84 0.06 180);
+  --json-editor-number: oklch(0.84 0.06 245);
+  --json-editor-keyword: oklch(0.84 0.08 285);
+  --json-editor-punctuation: oklch(0.82 0 0);
   --sidebar-primary: oklch(0.5991 0.1318 180.39);
   --sidebar-primary-foreground: oklch(1 0 0);
   --sidebar-accent: oklch(0.5991 0.1318 180.39);
@@ -229,6 +271,10 @@ For commercial licensing, please contact support@quantumnous.com
   --chart-3: oklch(0.809 0.0922 251.81);
   --chart-4: oklch(0.785 0.1007 274.72);
   --chart-5: oklch(0.932 0.0281 255.58);
+  --json-editor-string: oklch(0.42 0.08 255);
+  --json-editor-number: oklch(0.42 0.08 280);
+  --json-editor-keyword: oklch(0.42 0.06 200);
+  --json-editor-punctuation: oklch(0.42 0 0);
   --sidebar-primary: oklch(0.5461 0.2152 262.88);
   --sidebar-primary-foreground: oklch(1 0 0);
   --sidebar-accent: oklch(0.5461 0.2152 262.88);
@@ -247,6 +293,10 @@ For commercial licensing, please contact support@quantumnous.com
   --chart-3: oklch(0.809 0.0922 251.81);
   --chart-4: oklch(0.785 0.1007 274.72);
   --chart-5: oklch(0.932 0.0281 255.58);
+  --json-editor-string: oklch(0.84 0.08 255);
+  --json-editor-number: oklch(0.84 0.08 280);
+  --json-editor-keyword: oklch(0.84 0.06 200);
+  --json-editor-punctuation: oklch(0.82 0 0);
   --sidebar-primary: oklch(0.623 0.188 259.81);
   --sidebar-primary-foreground: oklch(1 0 0);
   --sidebar-accent: oklch(0.623 0.188 259.81);
@@ -266,6 +316,10 @@ For commercial licensing, please contact support@quantumnous.com
   --chart-3: oklch(0.8281 0.078 309.73);
   --chart-4: oklch(0.8611 0.0504 198.03);
   --chart-5: oklch(0.947 0.0212 309.77);
+  --json-editor-string: oklch(0.42 0.09 307);
+  --json-editor-number: oklch(0.42 0.06 200);
+  --json-editor-keyword: oklch(0.42 0.08 265);
+  --json-editor-punctuation: oklch(0.42 0 0);
   --sidebar-primary: oklch(0.5709 0.1808 306.89);
   --sidebar-primary-foreground: oklch(1 0 0);
   --sidebar-accent: oklch(0.5709 0.1808 306.89);
@@ -284,6 +338,10 @@ For commercial licensing, please contact support@quantumnous.com
   --chart-3: oklch(0.8281 0.078 309.73);
   --chart-4: oklch(0.8611 0.0504 198.03);
   --chart-5: oklch(0.947 0.0212 309.77);
+  --json-editor-string: oklch(0.84 0.09 307);
+  --json-editor-number: oklch(0.84 0.06 200);
+  --json-editor-keyword: oklch(0.84 0.08 265);
+  --json-editor-punctuation: oklch(0.82 0 0);
   --sidebar-primary: oklch(0.6359 0.1699 307.95);
   --sidebar-primary-foreground: oklch(1 0 0);
   --sidebar-accent: oklch(0.6359 0.1699 307.95);
@@ -329,6 +387,11 @@ For commercial licensing, please contact support@quantumnous.com
   --chart-3: oklch(0.48 0.13 250);
   --chart-4: oklch(0.72 0.14 75);
   --chart-5: oklch(0.55 0.2 28);
+
+  --json-editor-string: oklch(0.32 0 0);
+  --json-editor-number: oklch(0.42 0.05 250);
+  --json-editor-keyword: oklch(0.42 0.05 145);
+  --json-editor-punctuation: oklch(0.42 0 0);
 
   --sidebar: oklch(0.96 0 0);
   --sidebar-foreground: oklch(0.15 0 0);
@@ -390,6 +453,11 @@ For commercial licensing, please contact support@quantumnous.com
   --chart-4: oklch(0.82 0.13 75);
   --chart-5: oklch(0.68 0.19 25);
 
+  --json-editor-string: oklch(0.9 0 0);
+  --json-editor-number: oklch(0.84 0.05 250);
+  --json-editor-keyword: oklch(0.84 0.05 145);
+  --json-editor-punctuation: oklch(0.82 0 0);
+
   --sidebar: oklch(0.205 0 0);
   --sidebar-foreground: oklch(0.97 0 0);
   --sidebar-primary: oklch(0.94 0 0);
@@ -428,8 +496,8 @@ For commercial licensing, please contact support@quantumnous.com
  *     cards/borders rather than tinting them with the clay accent).
  *   - `simple-large`: keeps intentionally neutral, high-contrast surfaces. */
 [data-theme-preset]:not([data-theme-preset='default']):not(
-  [data-theme-preset='anthropic']
-):not([data-theme-preset='simple-large']) {
+    [data-theme-preset='anthropic']
+  ):not([data-theme-preset='simple-large']) {
   --card: color-mix(in oklch, var(--primary) 3%, var(--background));
   --popover: color-mix(in oklch, var(--primary) 5%, var(--background));
   --muted: color-mix(in oklch, var(--primary) 7%, var(--background));
@@ -539,6 +607,11 @@ For commercial licensing, please contact support@quantumnous.com
   --chart-4: oklch(0.7 0.115 0); /* fig */
   --chart-5: oklch(0.83 0.027 175); /* cactus */
 
+  --json-editor-string: oklch(0.42 0.06 130);
+  --json-editor-number: oklch(0.42 0.07 0);
+  --json-editor-keyword: oklch(0.42 0.07 38);
+  --json-editor-punctuation: oklch(0.42 0.006 75);
+
   --sidebar: oklch(0.955 0.008 92);
   --sidebar-foreground: oklch(0.255 0.005 60);
   --sidebar-primary: oklch(0.685 0.142 38);
@@ -598,6 +671,11 @@ For commercial licensing, please contact support@quantumnous.com
   --chart-3: oklch(0.72 0.085 248);
   --chart-4: oklch(0.78 0.13 0);
   --chart-5: oklch(0.83 0.027 175);
+
+  --json-editor-string: oklch(0.84 0.06 130);
+  --json-editor-number: oklch(0.84 0.07 0);
+  --json-editor-keyword: oklch(0.84 0.07 38);
+  --json-editor-punctuation: oklch(0.82 0.006 75);
 
   --sidebar: oklch(0.205 0.004 60);
   --sidebar-foreground: oklch(0.95 0.005 92);

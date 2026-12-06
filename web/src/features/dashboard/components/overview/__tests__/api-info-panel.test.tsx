@@ -112,6 +112,160 @@ function renderPanel() {
 }
 
 describe('ApiInfoPanel', () => {
+  it('groups bound routes and separates unbound routes', async () => {
+    const user = userEvent.setup()
+    const copy = vi.spyOn(navigator.clipboard, 'writeText').mockResolvedValue()
+    const fetch = vi
+      .spyOn(globalThis, 'fetch')
+      .mockResolvedValue({} as Response)
+    mockStatusAndInstances(
+      {
+        instances: [
+          {
+            key: 'api-1',
+            name: 'CN2 GIA',
+            entry_ids: [1, 2],
+            domains: apiInfoEntries.map((entry) => entry.url),
+            status: 'healthy',
+            resources: {
+              cpu_percent: 12,
+              memory_percent: 34,
+              storage_percent: 56,
+            },
+            observed_at: 1000,
+            stale: false,
+            disabled: false,
+          },
+        ],
+        generated_at: 1010,
+        monitoring: 'enabled',
+      },
+      false,
+      [
+        apiInfoEntries[0],
+        { ...apiInfoEntries[0], id: 3, route: 'Independent' },
+        apiInfoEntries[1],
+        { ...apiInfoEntries[1], id: 4, route: 'Another unbound' },
+      ]
+    )
+    renderPanel()
+
+    expect(await screen.findByText('12%')).toBeVisible()
+    const cards = screen.getAllByRole('article')
+    expect(cards.map((card) => card.getAttribute('aria-label'))).toEqual([
+      'CN2 GIA',
+      'Independent',
+      'Another unbound',
+    ])
+    const grouped = within(cards[0])
+    expect(grouped.getByText(apiInfoEntries[0].url)).toBeVisible()
+    expect(grouped.getByText(apiInfoEntries[1].url)).toBeVisible()
+    expect(grouped.getAllByRole('group', { name: 'CPU' })).toHaveLength(1)
+    expect(grouped.getAllByRole('button', { name: 'Copy URL' })).toHaveLength(2)
+    expect(
+      within(cards[1]).queryByRole('group', { name: 'CPU' })
+    ).not.toBeInTheDocument()
+    await user.click(grouped.getAllByRole('button', { name: 'Copy URL' })[1])
+    await waitFor(() =>
+      expect(copy).toHaveBeenCalledWith(apiInfoEntries[1].url)
+    )
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    await user.click(
+      grouped.getAllByRole('button', { name: 'Test Latency' })[1]
+    )
+    await waitFor(() =>
+      expect(fetch).toHaveBeenCalledWith(
+        apiInfoEntries[1].url,
+        expect.any(Object)
+      )
+    )
+    await waitFor(() =>
+      expect(
+        grouped.getAllByRole('button', { name: 'Test Latency' })[1]
+      ).toBeEnabled()
+    )
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    await user.click(grouped.getByRole('button', { name: 'Backup' }))
+    const detail = within(await screen.findByRole('dialog', { name: 'Backup' }))
+    expect(detail.getByText(apiInfoEntries[1].url)).toBeVisible()
+    expect(detail.getByText('Standby route')).toBeVisible()
+    expect(detail.getByText('12%')).toBeVisible()
+  })
+
+  it('drops hidden domains from a cached resource summary', async () => {
+    const user = userEvent.setup()
+    mockStatusAndInstances({
+      instances: [
+        {
+          key: 'api-1',
+          name: 'CN2 GIA',
+          entry_ids: [1, 2],
+          domains: apiInfoEntries.map((entry) => entry.url),
+          status: 'healthy',
+          resources: {
+            cpu_percent: 12,
+            memory_percent: 34,
+            storage_percent: 56,
+          },
+          observed_at: 1000,
+          stale: false,
+          disabled: false,
+        },
+      ],
+    })
+    renderPanel()
+    expect(await screen.findByText('12%')).toBeVisible()
+    await user.click(screen.getByRole('button', { name: 'CN2 GIA' }))
+    const dialog = await screen.findByRole('dialog', { name: 'CN2 GIA' })
+    const domains = within(dialog).getByText('Domains').nextElementSibling
+    expect(domains).toHaveTextContent(apiInfoEntries[1].url)
+
+    act(() => {
+      client.setQueryData(STATUS_QUERY_KEY, {
+        api_info_enabled: true,
+        api_info: [apiInfoEntries[0]],
+      })
+    })
+    await waitFor(() =>
+      expect(domains).not.toHaveTextContent(apiInfoEntries[1].url)
+    )
+    expect(domains).toHaveTextContent(apiInfoEntries[0].url)
+    expect(within(dialog).getByText('12%')).toBeVisible()
+    await user.keyboard('{Escape}')
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    const card = screen.getByRole('article', { name: 'CN2 GIA' })
+    expect(within(card).queryByText('Backup')).not.toBeInTheDocument()
+    expect(within(card).getByRole('button', { name: 'Copy URL' })).toBeEnabled()
+  })
+
+  it('closes removed details when public addresses change', async () => {
+    const user = userEvent.setup()
+    mockStatusAndInstances({ instances: [] })
+    renderPanel()
+    await user.click(await screen.findByRole('button', { name: 'CN2 GIA' }))
+    expect(await screen.findByRole('dialog', { name: 'CN2 GIA' })).toBeVisible()
+
+    act(() => {
+      client.setQueryData(STATUS_QUERY_KEY, {
+        api_info_enabled: true,
+        api_info: [apiInfoEntries[1]],
+      })
+    })
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    expect(screen.queryByText(apiInfoEntries[0].url)).not.toBeInTheDocument()
+    expect(screen.queryByRole('article', { name: 'CN2 GIA' })).toBeNull()
+    expect(screen.getByRole('article', { name: 'Backup' })).toBeVisible()
+
+    act(() => {
+      client.setQueryData(STATUS_QUERY_KEY, {
+        api_info_enabled: true,
+        api_info: [],
+      })
+    })
+    expect(await screen.findByText('No API routes configured')).toBeVisible()
+    expect(screen.queryByRole('article')).not.toBeInTheDocument()
+  })
+
   it('renders distinct API cards in configured order while the instance summary is still loading', async () => {
     // Resource loading must never block the API cards: the routes are the
     // primary content and their controls stay usable.
@@ -724,19 +878,19 @@ describe('ApiInfoPanel', () => {
     })
     renderPanel()
 
-    for (const label of ['CN2 GIA', 'Backup']) {
-      const card = await screen.findByRole('article', { name: label })
-      expect(await within(card).findByText('Offline')).toBeVisible()
-      expect(within(card).getByText('12%')).toBeVisible()
-      expect(within(card).getByText('56%')).toBeVisible()
-      expect(
-        within(within(card).getByRole('group', { name: 'Memory' })).getByText(
-          'Unknown'
-        )
-      ).toHaveClass('text-[11px]')
-      expect(within(card).queryByText('0%')).not.toBeInTheDocument()
-      expect(within(card).queryByText('Disabled')).not.toBeInTheDocument()
-    }
+    const card = await screen.findByRole('article', { name: 'CN2 GIA' })
+    expect(await within(card).findByText('Offline')).toBeVisible()
+    expect(screen.getAllByRole('article')).toHaveLength(1)
+    expect(within(card).getByText('Backup')).toBeVisible()
+    expect(within(card).getByText('12%')).toBeVisible()
+    expect(within(card).getByText('56%')).toBeVisible()
+    expect(
+      within(within(card).getByRole('group', { name: 'Memory' })).getByText(
+        'Unknown'
+      )
+    ).toHaveClass('text-[11px]')
+    expect(within(card).queryByText('0%')).not.toBeInTheDocument()
+    expect(within(card).queryByText('Disabled')).not.toBeInTheDocument()
     await user.click(screen.getByRole('button', { name: 'CN2 GIA' }))
     const detail = within(
       await screen.findByRole('dialog', { name: 'CN2 GIA' })

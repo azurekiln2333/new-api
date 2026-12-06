@@ -79,24 +79,25 @@ For commercial licensing, please contact support@quantumnous.com
     white-space: pre !important;
   }
 
+  /* Quoted JSON keys and values share Yace's string token. */
   .json-code-editor-highlight .yace-tok--str {
-    color: var(--chart-5);
+    color: var(--json-editor-string);
   }
 
   .json-code-editor-highlight .yace-tok--num {
-    color: var(--chart-4);
+    color: var(--json-editor-number);
   }
 
   .json-code-editor-highlight .yace-tok--kw {
-    color: var(--chart-1);
+    color: var(--json-editor-keyword);
   }
 
   .json-code-editor-highlight .yace-tok--punc {
-    color: var(--muted-foreground);
+    color: var(--json-editor-punctuation);
   }
 
   .json-code-editor-highlight .yace-tok--com {
-    color: var(--muted-foreground);
+    color: var(--json-editor-punctuation);
   }
 }
 

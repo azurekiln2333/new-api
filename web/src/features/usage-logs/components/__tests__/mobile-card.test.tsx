@@ -553,9 +553,7 @@ it.each([false, true])(
     const row = screen.getByRole('button', { expanded: false })
     const container = row.closest('[data-slot="mobile-log-row"]')
     expect(container).not.toBeNull()
-    const primary = container?.querySelector(
-      '[data-slot="mobile-log-primary"]'
-    )
+    const primary = container?.querySelector('[data-slot="mobile-log-primary"]')
     expect(primary).not.toBeNull()
     const header = primary as HTMLElement
     // Time, status, model and cost share the first line, so every row keeps its

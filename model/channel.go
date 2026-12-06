@@ -1357,6 +1357,10 @@ func BatchDeleteChannels(ids []int) (int64, error) {
 			tx.Rollback()
 			return 0, err
 		}
+		if err := pruneModelKeyRouteTx(tx, chunk); err != nil {
+			tx.Rollback()
+			return 0, err
+		}
 		result := tx.Where("id in (?)", chunk).Delete(&Channel{})
 		if result.Error != nil {
 			tx.Rollback()
@@ -1372,6 +1376,7 @@ func BatchDeleteChannels(ids []int) (int64, error) {
 		return 0, err
 	}
 	publishModelChannelPriorityDeletion(lockedIDs)
+	publishModelKeyRouteDeletion(lockedIDs)
 	BumpSyncTopic(SyncTopicChannels)
 	return deletedCount, nil
 }
@@ -1667,6 +1672,9 @@ func (channel *Channel) Delete() error {
 		if err := pruneModelChannelPriorityTx(tx, []int{channel.Id}); err != nil {
 			return err
 		}
+		if err := pruneModelKeyRouteTx(tx, []int{channel.Id}); err != nil {
+			return err
+		}
 		if err := tx.Where("channel_id = ?", channel.Id).Delete(&Ability{}).Error; err != nil {
 			return err
 		}
@@ -1674,6 +1682,7 @@ func (channel *Channel) Delete() error {
 	})
 	if err == nil {
 		publishModelChannelPriorityDeletion([]int{channel.Id})
+		publishModelKeyRouteDeletion([]int{channel.Id})
 		BumpSyncTopic(SyncTopicChannels)
 	}
 	return err
@@ -2225,6 +2234,9 @@ func DeleteChannelByStatus(status int64) (int64, error) {
 		if err := pruneModelChannelPriorityTx(tx, ids); err != nil {
 			return err
 		}
+		if err := pruneModelKeyRouteTx(tx, ids); err != nil {
+			return err
+		}
 		result := tx.Where("id IN ?", ids).Delete(&Channel{})
 		deletedCount = result.RowsAffected
 		return result.Error
@@ -2234,6 +2246,7 @@ func DeleteChannelByStatus(status int64) (int64, error) {
 	}
 	if len(ids) > 0 {
 		publishModelChannelPriorityDeletion(ids)
+		publishModelKeyRouteDeletion(ids)
 		BumpSyncTopic(SyncTopicChannels)
 	}
 	return deletedCount, nil
@@ -2255,6 +2268,9 @@ func DeleteDisabledChannel() (int64, error) {
 		if err := pruneModelChannelPriorityTx(tx, ids); err != nil {
 			return err
 		}
+		if err := pruneModelKeyRouteTx(tx, ids); err != nil {
+			return err
+		}
 		result := tx.Where("id IN ?", ids).Delete(&Channel{})
 		deletedCount = result.RowsAffected
 		return result.Error
@@ -2264,6 +2280,7 @@ func DeleteDisabledChannel() (int64, error) {
 	}
 	if len(ids) > 0 {
 		publishModelChannelPriorityDeletion(ids)
+		publishModelKeyRouteDeletion(ids)
 		BumpSyncTopic(SyncTopicChannels)
 	}
 	return deletedCount, nil

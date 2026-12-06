@@ -35,6 +35,7 @@ import {
 } from './api'
 import { useErrorMonitorColumns } from './components/error-monitor-columns'
 import { ErrorMonitorDetailsDialog } from './components/error-monitor-details-dialog'
+import { ErrorMonitorExportDialog } from './components/error-monitor-export-dialog'
 import { ErrorMonitorFilterBar } from './components/error-monitor-filter-bar'
 
 const EMPTY_GROUPS: ErrorMonitorGroup[] = []
@@ -182,6 +183,18 @@ function ErrorMonitorViewer(props: { identity: string; isRoot: boolean }) {
                 setInvalid(false)
               }}
               isFetching={query.isFetching}
+              exportAction={
+                // The searched filters describe the rows on screen; the unsaved
+                // draft and a rejected read have nothing to export.
+                query.isError ? undefined : (
+                  <ErrorMonitorExportDialog
+                    filters={filters}
+                    onLoad={(windowFilters, signal) =>
+                      getErrorMonitorGroups(windowFilters, signal)
+                    }
+                  />
+                )
+              }
               onSearch={search}
               onReset={() => {
                 const next = {
