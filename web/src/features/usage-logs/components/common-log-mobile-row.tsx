@@ -219,20 +219,23 @@ export function CommonLogMobileRow<TData>(props: {
                     {formatUseTime(log.use_time)}
                   </span>
                 )}
-                {timing && props.cells.has('is_stream') && (
-                  <StreamTpsCell
-                    compact
-                    className='hidden shrink-0 @min-[20rem]/log-row:flex'
-                    isStream={log.is_stream}
-                    isTask={other?.is_task === true}
-                    isSyncTask={other?.task_sync === true}
-                    tokensPerSecond={tokensPerSecond}
-                    streamStatus={other?.stream_status}
-                  />
-                )}
               </>
             )}
           </Button>
+          {!contentPreview && timing && props.cells.has('is_stream') && (
+            <StreamTpsCell
+              compact
+              className={cn(
+                'shrink-0',
+                !streamFailed && 'hidden @min-[20rem]/log-row:flex'
+              )}
+              isStream={log.is_stream}
+              isTask={other?.is_task === true}
+              isSyncTask={other?.task_sync === true}
+              tokensPerSecond={tokensPerSecond}
+              streamStatus={other?.stream_status}
+            />
+          )}
           <ChevronDown
             aria-hidden='true'
             className={cn(

@@ -697,7 +697,7 @@ test('after a key is deleted, Escape closes Manage Keys and not the dialog that 
   const manage = await screen.findByRole('dialog', {
     name: /Multi-Key Management/,
   })
-  const row = await within(manage).findByRole('row', { name: /2\. -/ })
+  const row = await within(manage).findByRole('row', { name: /\b2\.\s*-/ })
   await user.click(within(row).getByRole('button', { name: 'Delete' }))
   await user.click(await screen.findByRole('button', { name: 'Continue' }))
 
@@ -705,7 +705,7 @@ test('after a key is deleted, Escape closes Manage Keys and not the dialog that 
     expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument()
   )
   expect(
-    within(manage).queryByRole('row', { name: /2\. -/ })
+    within(manage).queryByRole('row', { name: /\b2\.\s*-/ })
   ).not.toBeInTheDocument()
   expect(post).toHaveBeenNthCalledWith(
     2,
@@ -1310,6 +1310,10 @@ test.each(['all', 'allowlist'] as const)(
     })
     await user.clear(target)
     await user.type(target, 'Draft-Upstream')
+    await user.tab()
+    await waitFor(() =>
+      expect(target).toHaveAttribute('aria-expanded', 'false')
+    )
     await user.click(
       within(mapping).getByRole('button', { name: 'Add Mapping' })
     )
@@ -1317,6 +1321,10 @@ test.each(['all', 'allowlist'] as const)(
       name: 'Upstream Model Name',
     })
     await user.type(targets[1], 'target-only-draft')
+    await user.tab()
+    await waitFor(() =>
+      expect(targets[1]).toHaveAttribute('aria-expanded', 'false')
+    )
     await user.click(within(mapping).getByRole('button', { name: 'Cancel' }))
     const returned = screen.getByRole('dialog', { name: 'Allowed Models' })
     expect(
@@ -2511,9 +2519,9 @@ test('a plugin channel shows each key its own balance', async () => {
     </QueryClientProvider>
   )
 
-  const first = await screen.findByRole('row', { name: /1\. -/ })
+  const first = await screen.findByRole('row', { name: /\b1\.\s*-/ })
   expect(within(first).getByText('CN¥42')).toBeInTheDocument()
-  const second = screen.getByRole('row', { name: /2\. -/ })
+  const second = screen.getByRole('row', { name: /\b2\.\s*-/ })
   expect(within(second).getByText('75% used')).toBeInTheDocument()
   expect(within(second).getByText('Daily: 30 / 40')).toBeInTheDocument()
   expect(
@@ -2522,7 +2530,7 @@ test('a plugin channel shows each key its own balance', async () => {
   const balanceColumn = screen
     .getAllByRole('columnheader')
     .findIndex((header) => header.textContent === 'Balance')
-  const third = screen.getByRole('row', { name: /3\. -/ })
+  const third = screen.getByRole('row', { name: /\b3\.\s*-/ })
   expect(within(third).getAllByRole('cell')[balanceColumn]).toHaveTextContent(
     /^-$/
   )

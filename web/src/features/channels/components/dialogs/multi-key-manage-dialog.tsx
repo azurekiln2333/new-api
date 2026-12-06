@@ -1683,6 +1683,7 @@ export function MultiKeyManageDialog({
             <div
               ref={modelsPaneRef}
               tabIndex={-1}
+              hidden={showModelMapping}
               className={
                 showModelMapping
                   ? 'hidden'
@@ -1725,6 +1726,7 @@ export function MultiKeyManageDialog({
             <div
               ref={mappingPaneRef}
               tabIndex={-1}
+              hidden={!showModelMapping}
               className={
                 showModelMapping
                   ? 'flex h-full min-h-0 flex-col gap-2 outline-none'

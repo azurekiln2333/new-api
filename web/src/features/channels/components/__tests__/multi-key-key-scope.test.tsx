@@ -887,8 +887,14 @@ test.each(['all', 'legacy'] as const)(
       within(editor).getByRole('button', { name: 'Model Mapping' })
     )
     const mapping = screen.getByRole('dialog', { name: 'Model Mapping' })
+    expect(
+      within(mapping).queryByRole('switch', { name: 'All models' })
+    ).not.toBeInTheDocument()
     await user.click(within(mapping).getByRole('button', { name: 'Cancel' }))
     const returned = screen.getByRole('dialog', { name: 'Allowed Models' })
+    expect(
+      within(returned).queryByRole('combobox', { name: 'Upstream Model Name' })
+    ).not.toBeInTheDocument()
     expect(
       within(returned).getByRole('switch', { name: 'All models' })
     ).toBeChecked()
