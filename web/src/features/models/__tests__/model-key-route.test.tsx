@@ -99,16 +99,18 @@ const initialOrder: ModelKeyRouteOrder = {
 }
 const clients: QueryClient[] = []
 
-function renderModelsPage(options: {
-  canRead?: boolean
-  canWrite?: boolean
-  order?: ModelKeyRouteOrder
-  models?: ModelChannelPriorityModel[]
-  routedModel?: string
-  failSave?: boolean
-  holdSave?: boolean
-  failRead?: boolean
-} = {}) {
+function renderModelsPage(
+  options: {
+    canRead?: boolean
+    canWrite?: boolean
+    order?: ModelKeyRouteOrder
+    models?: ModelChannelPriorityModel[]
+    routedModel?: string
+    failSave?: boolean
+    holdSave?: boolean
+    failRead?: boolean
+  } = {}
+) {
   useAuthStore.getState().auth.setUser({
     id: 7,
     username: 'routing-admin',

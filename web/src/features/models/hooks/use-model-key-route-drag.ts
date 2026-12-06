@@ -182,9 +182,7 @@ export function useModelKeyRouteDrag(options: {
     if (event.key === 'ArrowRight' || event.key === 'ArrowDown') delta = 1
     if (!delta) return
     event.preventDefault()
-    const index = latest.current.items.findIndex(
-      (item) => item.entry_id === id
-    )
+    const index = latest.current.items.findIndex((item) => item.entry_id === id)
     const target = latest.current.items[index + delta]
     if (index < 0 || !target) return
     commit(

@@ -19,9 +19,7 @@ For commercial licensing, please contact support@quantumnous.com
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useEffect, useRef, useState } from 'react'
 
-import {
-  CHANNEL_CONCURRENCY_REFRESH_MS,
-} from '@/features/channels/hooks/use-channel-concurrency'
+import { CHANNEL_CONCURRENCY_REFRESH_MS } from '@/features/channels/hooks/use-channel-concurrency'
 import { hasPermission } from '@/lib/admin-permissions'
 import { handleServerError } from '@/lib/handle-server-error'
 import { ROLE } from '@/lib/roles'
@@ -88,9 +86,7 @@ export function useModelKeyRouteOrder(props: {
     meta: { errorToast: false },
   })
   const snapshot =
-    props.available &&
-    !query.isError &&
-    query.data?.group === props.group
+    props.available && !query.isError && query.data?.group === props.group
       ? (optimisticOrder ?? query.data)
       : undefined
   const mutation = useMutation({

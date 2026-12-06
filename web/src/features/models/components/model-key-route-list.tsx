@@ -122,11 +122,7 @@ export function ModelKeyRouteList(props: {
                 {keyName}
               </span>
               {item.new && (
-                <StatusBadge
-                  label={t('New')}
-                  variant='info'
-                  copyable={false}
-                />
+                <StatusBadge label={t('New')} variant='info' copyable={false} />
               )}
             </div>
             {item.channel_status !== 1 && (
