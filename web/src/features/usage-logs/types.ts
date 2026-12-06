@@ -362,6 +362,8 @@ export interface LogOtherData {
     upstream_model: string
     returned_model: string
   }
+  /** Actual received upstream HTTP status, independent of gateway output. */
+  upstream_status?: number
   audio_ratio?: number
   audio_completion_ratio?: number
   frt?: number

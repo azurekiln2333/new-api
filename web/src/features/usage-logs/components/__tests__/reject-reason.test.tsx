@@ -274,6 +274,45 @@ describe('usage log reject reason', () => {
 })
 
 describe('usage log gateway response', () => {
+  test('compares received upstream status with the delivered gateway status', async () => {
+    renderDetails(true, {
+      upstream_status: 200,
+      admin_info: {
+        gateway_error: {
+          message: 'Configured failure (request id: req-1)',
+          status: 502,
+        },
+      },
+    })
+    const user = userEvent.setup()
+    await user.click(
+      await screen.findByRole('button', { name: /Gateway response/ })
+    )
+    expect(screen.getByText('Upstream HTTP status')).toBeVisible()
+    expect(screen.getByText('HTTP 200')).toBeVisible()
+    expect(
+      screen.getByText('Configured failure (request id: req-1)')
+    ).toBeVisible()
+    expect(screen.getAllByText('HTTP 502')).toHaveLength(2)
+  })
+
+  test('does not turn a WebSocket protocol status into a gateway HTTP status', async () => {
+    renderDetails(true, {
+      upstream_status: 403,
+      admin_info: {
+        gateway_error: { message: 'Configured WebSocket failure' },
+      },
+    })
+    const user = userEvent.setup()
+    const toggle = await screen.findByRole('button', {
+      name: /Gateway response/,
+    })
+    expect(toggle).toHaveTextContent('No status')
+    await user.click(toggle)
+    expect(screen.getByText('HTTP 403')).toBeVisible()
+    expect(screen.getByText('Configured WebSocket failure')).toBeVisible()
+  })
+
   test('expands the gateway message beside the admin reject reason', async () => {
     renderDetails(true, {
       admin_info: {

@@ -195,7 +195,10 @@ function isGatewayStatus(status: number | undefined): status is number {
  * with. The message already follows the reply language the gateway selected,
  * so it is shown as written instead of being re-translated.
  */
-function GatewayErrorSection(props: { gatewayError: GatewayErrorInfo }) {
+function GatewayErrorSection(props: {
+  gatewayError: GatewayErrorInfo
+  upstreamStatus?: number
+}) {
   const { t } = useTranslation()
   const gatewayError = props.gatewayError
   const hasStatus = isGatewayStatus(gatewayError.status)
@@ -218,6 +221,13 @@ function GatewayErrorSection(props: { gatewayError: GatewayErrorInfo }) {
       </CollapsibleTrigger>
       <CollapsibleContent className='bg-muted/30 min-w-0 space-y-1.5 overflow-hidden rounded-md border p-2.5 max-sm:p-2'>
         <DetailRow label={t('Gateway status')} value={statusText} mono />
+        {isGatewayStatus(props.upstreamStatus) && (
+          <DetailRow
+            label={t('Upstream HTTP status')}
+            value={`HTTP ${props.upstreamStatus}`}
+            mono
+          />
+        )}
         <p className='text-xs leading-relaxed wrap-break-word whitespace-pre-wrap'>
           {gatewayError.message}
         </p>
@@ -1003,7 +1013,10 @@ export function DetailsDialog(props: DetailsDialogProps) {
         {props.isAdmin &&
           adminInfo?.gateway_error &&
           adminInfo.gateway_error.message.trim() !== '' && (
-            <GatewayErrorSection gatewayError={adminInfo.gateway_error} />
+            <GatewayErrorSection
+              gatewayError={adminInfo.gateway_error}
+              upstreamStatus={other?.upstream_status}
+            />
           )}
 
         {/* Violation fee info */}
