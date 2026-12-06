@@ -366,7 +366,32 @@ export function UsageLogsMobileList<TData>({
         }
 
         return (
-          <div key={row.id} className={rowClassName}>
+          <div
+            key={row.id}
+            className={cn(
+              rowClassName,
+              logCategory === 'common' &&
+                'focus-visible:ring-ring cursor-pointer focus-visible:ring-2 focus-visible:ring-inset focus-visible:outline-none'
+            )}
+            data-usage-log-id={
+              logCategory === 'common'
+                ? (row.original as UsageLog).id
+                : undefined
+            }
+            role={logCategory === 'common' ? 'group' : undefined}
+            tabIndex={logCategory === 'common' ? 0 : undefined}
+            aria-label={
+              logCategory === 'common'
+                ? `${t('Log Details')} #${(row.original as UsageLog).id}`
+                : undefined
+            }
+            aria-haspopup={logCategory === 'common' ? 'dialog' : undefined}
+            title={
+              logCategory === 'common'
+                ? t('Click to view full details')
+                : undefined
+            }
+          >
             {compactCommon && (
               <CommonLogMobileRow
                 log={row.original as UsageLog}

@@ -19,7 +19,12 @@ For commercial licensing, please contact support@quantumnous.com
 import { useQuery } from '@tanstack/react-query'
 import { getRouteApi } from '@tanstack/react-router'
 import type { ColumnDef } from '@tanstack/react-table'
-import { useCallback } from 'react'
+import {
+  useCallback,
+  useState,
+  type KeyboardEvent,
+  type MouseEvent,
+} from 'react'
 import { useTranslation } from 'react-i18next'
 
 import {
@@ -42,12 +47,14 @@ import {
   LOG_TYPE_ALL_VALUE,
   LOG_TYPE_ENUM,
 } from '../constants'
+import type { UsageLog } from '../data/schema'
 import { shouldShowBillingSource } from '../lib/billing-source'
 import { useColumnsByCategory } from '../lib/columns'
 import { parseLogOther } from '../lib/format'
 import { fetchLogsByCategory } from '../lib/utils'
 import type { LogCategory } from '../types'
 import { CommonLogsFilterBar } from './common-logs-filter-bar'
+import { DetailsDialog } from './dialogs/details-dialog'
 import { TaskLogsFilterBar } from './task-logs-filter-bar'
 import { UsageLogsMobileList } from './usage-logs-mobile-card'
 import { useLogsViewScope, type LogsViewAccess } from './usage-logs-provider'
@@ -62,6 +69,11 @@ const logTypeRowTint: Record<number, string> = {
 // Warning tint for logs where a quota conversion saturated (admin-only marker).
 // Takes precedence over the per-type tint since it flags a billing anomaly.
 const quotaSaturationRowTint = 'bg-amber-50/60 dark:bg-amber-950/25'
+
+// Child controls and portal surfaces retain their own actions. Include custom
+// focusable triggers as well as native controls (stream errors use an SVG).
+const LOG_ROW_INTERACTIVE_SELECTOR =
+  'button, a, input, select, textarea, label, summary, [role=button], [role=link], [role=checkbox], [role=switch], [role=combobox], [role=menuitem], [role=option], [contenteditable]:not([contenteditable=false]), [tabindex]:not([tabindex="-1"]), [data-slot$="-trigger"]'
 
 function getColumnVisibilityStorageKey(
   logCategory: LogCategory,
@@ -99,6 +111,10 @@ export function UsageLogsTable({ logCategory }: UsageLogsTableProps) {
   const isMobile = useMediaQuery('(max-width: 640px)')
   const searchParams = route.useSearch()
   const userId = useAuthStore((state) => state.auth.user?.id)
+  const [detailTarget, setDetailTarget] = useState<{
+    id: number
+    scope: string
+  } | null>(null)
   const { data: showBillingSource = false } = useQuery({
     queryKey: ['usage-log-billing-source', isAdmin, userId],
     enabled: logCategory === 'common' && userId != null,
@@ -238,62 +254,165 @@ export function UsageLogsTable({ logCategory }: UsageLogsTableProps) {
   })
 
   const isCommon = logCategory === 'common'
+  const detailScope = JSON.stringify([
+    logCategory,
+    viewAccess,
+    userScope,
+    userId,
+  ])
+  // Never retain a previous viewer's or page's record in the row-opened dialog.
+  const detailLog =
+    isCommon && detailTarget?.scope === detailScope
+      ? (logs as UsageLog[]).find((log) => log.id === detailTarget.id)
+      : undefined
+  if (detailTarget && !detailLog) setDetailTarget(null)
+
+  function openLogRowDetails(event: MouseEvent<HTMLDivElement>): void {
+    if (
+      !isCommon ||
+      event.defaultPrevented ||
+      event.button !== 0 ||
+      event.altKey ||
+      event.ctrlKey ||
+      event.metaKey ||
+      event.shiftKey ||
+      window.getSelection()?.toString()
+    ) {
+      return
+    }
+    const target = event.target
+    if (!(target instanceof Element) || !event.currentTarget.contains(target)) {
+      return
+    }
+    const row = target.closest<HTMLElement>('[data-usage-log-id]')
+    if (!row || !event.currentTarget.contains(row)) return
+    const control = target.closest(LOG_ROW_INTERACTIVE_SELECTOR)
+    if (control && control !== row && row.contains(control)) return
+    const log = (logs as UsageLog[]).find(
+      (entry) => entry.id === Number(row.dataset.usageLogId)
+    )
+    if (!log) return
+    row.focus({ preventScroll: true })
+    setDetailTarget({ id: log.id, scope: detailScope })
+  }
+
+  function handleLogRowKeyDown(event: KeyboardEvent<HTMLDivElement>): void {
+    if (
+      !isCommon ||
+      event.key !== 'Enter' ||
+      event.defaultPrevented ||
+      event.repeat ||
+      event.nativeEvent.isComposing ||
+      event.altKey ||
+      event.ctrlKey ||
+      event.metaKey ||
+      event.shiftKey
+    ) {
+      return
+    }
+    const target = event.target
+    if (
+      !(target instanceof HTMLElement) ||
+      !target.matches('[data-usage-log-id]') ||
+      !event.currentTarget.contains(target)
+    ) {
+      return
+    }
+    const log = (logs as UsageLog[]).find(
+      (entry) => entry.id === Number(target.dataset.usageLogId)
+    )
+    if (!log) return
+    event.preventDefault()
+    setDetailTarget({ id: log.id, scope: detailScope })
+  }
 
   return (
-    <DataTablePage
-      table={table}
-      compactPagination={isMobile && isCommon}
-      columns={columns as ColumnDef<Record<string, unknown>>[]}
-      isLoading={isLoadingData}
-      isFetching={isFetching}
-      emptyTitle={t('No Logs Found')}
-      emptyDescription={t(
-        'No usage logs available. Logs will appear here once API calls are made.'
-      )}
-      skeletonKeyPrefix='usage-log-skeleton'
-      applyHeaderSize
-      tableClassName={cn(
-        '[&_[data-slot=table]]:text-[13px] [&_[data-slot=table]_td]:text-[13px] [&_[data-slot=table]_td_*]:text-[13px] [&_[data-slot=table]_th]:text-[13px] [&_[data-slot=table]_th_*]:text-[13px]'
-      )}
-      mobile={
-        <UsageLogsMobileList
+    <>
+      <div
+        className='h-full min-h-0'
+        onClick={openLogRowDetails}
+        onKeyDown={handleLogRowKeyDown}
+      >
+        <DataTablePage
           table={table}
+          compactPagination={isMobile && isCommon}
+          columns={columns as ColumnDef<Record<string, unknown>>[]}
           isLoading={isLoadingData}
-          logCategory={logCategory}
-        />
-      }
-      toolbar={
-        isCommon ? (
-          <CommonLogsFilterBar table={table} />
-        ) : (
-          <TaskLogsFilterBar table={table} logCategory={logCategory} />
-        )
-      }
-      renderRow={(row) => {
-        const logType = (row.original as Record<string, unknown>).type as
-          | number
-          | undefined
-        let tintClass =
-          isCommon && logType != null ? (logTypeRowTint[logType] ?? '') : ''
-        if (isCommon && isAdmin) {
-          const other = parseLogOther(
-            ((row.original as Record<string, unknown>).other as string) ?? ''
-          )
-          if (other?.admin_info?.quota_saturation) {
-            tintClass = quotaSaturationRowTint
+          isFetching={isFetching}
+          emptyTitle={t('No Logs Found')}
+          emptyDescription={t(
+            'No usage logs available. Logs will appear here once API calls are made.'
+          )}
+          skeletonKeyPrefix='usage-log-skeleton'
+          applyHeaderSize
+          tableClassName={cn(
+            '[&_[data-slot=table]]:text-[13px] [&_[data-slot=table]_td]:text-[13px] [&_[data-slot=table]_td_*]:text-[13px] [&_[data-slot=table]_th]:text-[13px] [&_[data-slot=table]_th_*]:text-[13px]'
+          )}
+          mobile={
+            <UsageLogsMobileList
+              table={table}
+              isLoading={isLoadingData}
+              logCategory={logCategory}
+            />
           }
-        }
+          toolbar={
+            isCommon ? (
+              <CommonLogsFilterBar table={table} />
+            ) : (
+              <TaskLogsFilterBar table={table} logCategory={logCategory} />
+            )
+          }
+          renderRow={(row) => {
+            const logId = isCommon ? (row.original.id as number) : undefined
+            const logType = (row.original as Record<string, unknown>).type as
+              | number
+              | undefined
+            let tintClass =
+              isCommon && logType != null ? (logTypeRowTint[logType] ?? '') : ''
+            if (isCommon && isAdmin) {
+              const other = parseLogOther(
+                ((row.original as Record<string, unknown>).other as string) ?? ''
+              )
+              if (other?.admin_info?.quota_saturation) {
+                tintClass = quotaSaturationRowTint
+              }
+            }
 
-        return (
-          <DataTableRow
-            key={row.id}
-            row={row}
-            className={cn('transition-colors', tintClass)}
-            getColumnClassName={getColumnClassName}
-            cellRenderColumns={table.options.columns}
-          />
-        )
-      }}
-    />
+            return (
+              <DataTableRow
+                key={row.id}
+                row={row}
+                className={cn(
+                  'transition-colors',
+                  isCommon &&
+                    'focus-visible:ring-ring cursor-pointer focus-visible:ring-2 focus-visible:ring-inset focus-visible:outline-none',
+                  tintClass
+                )}
+                data-usage-log-id={logId}
+                tabIndex={isCommon ? 0 : undefined}
+                aria-label={
+                  isCommon ? `${t('Log Details')} #${logId}` : undefined
+                }
+                aria-haspopup={isCommon ? 'dialog' : undefined}
+                title={isCommon ? t('Click to view full details') : undefined}
+                getColumnClassName={getColumnClassName}
+                cellRenderColumns={table.options.columns}
+              />
+            )
+          }}
+        />
+      </div>
+      {detailLog && (
+        <DetailsDialog
+          log={detailLog}
+          isAdmin={isAdmin}
+          isRoot={isRoot}
+          open
+          onOpenChange={(open) => {
+            if (!open) setDetailTarget(null)
+          }}
+        />
+      )}
+    </>
   )
 }
