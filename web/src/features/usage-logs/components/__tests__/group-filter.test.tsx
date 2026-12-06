@@ -64,9 +64,46 @@ async function renderFilter(
   groups: Record<string, { desc: string; ratio: number }> | null = {
     default: { desc: '', ratio: 1 },
     premium: { desc: '', ratio: 2 },
-  }
+  },
+  channelOptions: Array<{ id: number; name: string; models: string[] }> | null =
+    []
 ) {
-  vi.spyOn(api, 'get').mockImplementation(async (url) => {
+  vi.spyOn(api, 'get').mockImplementation(async (url, config) => {
+    if (url === '/api/channel/options') {
+      if (channelOptions === null) {
+        return { data: { success: false, message: 'Unavailable' } }
+      }
+      const params = config?.params as {
+        p?: number
+        keyword?: string
+        ids?: string
+      }
+      const selected = channelOptions.filter(
+        (channel) => String(channel.id) === params.ids
+      )
+      const matches = channelOptions.filter(
+        (channel) =>
+          !params.keyword ||
+          channel.name.toLowerCase().includes(params.keyword.toLowerCase())
+      )
+      const page = params.p ?? 1
+      const byId = new Map(
+        [...selected, ...matches.slice((page - 1) * 30, page * 30)].map(
+          (channel) => [channel.id, channel]
+        )
+      )
+      return {
+        data: {
+          success: true,
+          data: {
+            items: [...byId.values()],
+            page,
+            page_size: 30,
+            has_more: page * 30 < matches.length,
+          },
+        },
+      }
+    }
     if (url === '/api/user/self/groups' || url === '/api/group/') {
       if (groups === null) throw new Error('Group loading failed')
       return {
@@ -84,7 +121,10 @@ async function renderFilter(
     getParentRoute: () => auth,
     path: '/usage-logs/$section',
     component: FilterFixture,
-    validateSearch: (search: Record<string, unknown>) => search,
+    validateSearch: (search: Record<string, unknown>) => ({
+      ...search,
+      ...(search.channel != null ? { channel: String(search.channel) } : {}),
+    }),
   })
   const router = createRouter({
     routeTree: root.addChildren([auth.addChildren([logs])]),
@@ -286,6 +326,200 @@ it.each([1, 10])(
     )
   }
 )
+
+async function openChannelPicker() {
+  const expand = screen.queryByRole('button', { name: /^Expand/ })
+  if (expand) await userEvent.click(expand)
+  return screen.findByRole('combobox', { name: 'Search channels' })
+}
+
+it('searches bounded channel names, disambiguates duplicates by id and submits only the selected id', async () => {
+  useAuthStore.getState().auth.setUser({
+    id: 1,
+    username: 'admin',
+    role: 10,
+    permissions: { admin_permissions: { channel: { read: true } } },
+  })
+  const router = await renderFilter(
+    '/usage-logs/common?user_scope=others',
+    undefined,
+    [
+      { id: 9, name: 'Primary', models: [] },
+      { id: 42, name: 'Primary', models: [] },
+      { id: 77, name: 'Backup', models: [] },
+    ]
+  )
+  const input = await openChannelPicker()
+  await userEvent.click(input)
+  await userEvent.type(input, 'Primary')
+  await waitFor(() =>
+    expect(
+      vi.mocked(api.get).mock.calls.some(
+        ([url, config]) =>
+          url === '/api/channel/options' &&
+          config?.params?.keyword === 'Primary'
+      )
+    ).toBe(true)
+  )
+  expect(
+    await screen.findByRole('option', { name: 'Primary (#9)' })
+  ).toBeVisible()
+  await userEvent.click(
+    await screen.findByRole('option', { name: 'Primary (#42)' })
+  )
+  expect(router.state.location.search).not.toHaveProperty('channel')
+  await userEvent.click(screen.getByRole('button', { name: 'Search' }))
+  await waitFor(() =>
+    expect(router.state.location.search).toMatchObject({
+      channel: '42',
+      user_scope: 'others',
+      page: 1,
+    })
+  )
+  await waitFor(() => expect(input).toHaveValue('Primary (#42)'))
+  const optionCalls = vi
+    .mocked(api.get)
+    .mock.calls.filter(([url]) => url === '/api/channel/options')
+  expect(
+    optionCalls.some(([, config]) => config?.params?.keyword === 'Primary')
+  ).toBe(true)
+  for (const [, config] of optionCalls) {
+    expect(config?.params?.page_size).toBe(30)
+    expect(config?.signal).toBeInstanceOf(AbortSignal)
+  }
+  expect(
+    vi.mocked(api.get).mock.calls.some(
+      ([url]) =>
+        String(url).startsWith('/api/channel/?') || url === '/api/channel/'
+    )
+  ).toBe(false)
+})
+
+it('hydrates a selected channel outside the first page, pages options and preserves scope on reset', async () => {
+  useAuthStore.getState().auth.setUser({
+    id: 1,
+    username: 'admin',
+    role: 10,
+    permissions: { admin_permissions: { channel: { read: true } } },
+  })
+  const channels = Array.from({ length: 35 }, (_, index) => ({
+    id: index + 1,
+    name: `Channel ${index + 1}`,
+    models: [],
+  }))
+  const router = await renderFilter(
+    '/usage-logs/common?channel=35&user_scope=self',
+    undefined,
+    channels
+  )
+  const input = await openChannelPicker()
+  await waitFor(() => expect(input).toHaveValue('Channel 35 (#35)'))
+  expect(api.get).toHaveBeenCalledWith(
+    '/api/channel/options',
+    expect.objectContaining({
+      params: expect.objectContaining({ p: 1, page_size: 30, ids: '35' }),
+      signal: expect.any(AbortSignal),
+    })
+  )
+  await userEvent.click(input)
+  await userEvent.click(await screen.findByRole('button', { name: 'Load more' }))
+  expect(
+    await screen.findByRole('option', { name: 'Channel 34 (#34)' })
+  ).toBeVisible()
+  expect(api.get).toHaveBeenCalledWith(
+    '/api/channel/options',
+    expect.objectContaining({
+      params: expect.objectContaining({ p: 2, page_size: 30, ids: '35' }),
+    })
+  )
+  await userEvent.keyboard('{Escape}')
+  await userEvent.click(screen.getByRole('button', { name: 'Reset' }))
+  await waitFor(() =>
+    expect(router.state.location.search).not.toHaveProperty('channel')
+  )
+  expect(router.state.location.search).toHaveProperty('user_scope', 'self')
+  await router.history.push('/usage-logs/common?channel=34&user_scope=others')
+  await waitFor(() => expect(input).toHaveValue('Channel 34 (#34)'))
+})
+
+it.each([
+  { role: 1, read: true },
+  { role: 10, read: false },
+])(
+  'does not fetch channel options without both administrator role and channel.read ($role/$read)',
+  async ({ role, read }) => {
+    useAuthStore.getState().auth.setUser({
+      id: 1,
+      username: 'viewer',
+      role,
+      permissions: { admin_permissions: { channel: { read } } },
+    })
+    await renderFilter('/usage-logs/common?channel=9')
+    const expand = screen.queryByRole('button', { name: /^Expand/ })
+    if (expand) await userEvent.click(expand)
+    expect(
+      screen.queryByRole('combobox', { name: 'Search channels' })
+    ).not.toBeInTheDocument()
+    expect(
+      vi.mocked(api.get).mock.calls.some(([url]) => url === '/api/channel/options')
+    ).toBe(false)
+    if (role === 10) {
+      expect(screen.getByPlaceholderText('Channel ID')).toHaveValue('9')
+    }
+  }
+)
+
+it('hides cached channel names immediately after channel.read is revoked', async () => {
+  const admin = {
+    id: 1,
+    username: 'admin',
+    role: 10,
+    permissions: { admin_permissions: { channel: { read: true } } },
+  }
+  useAuthStore.getState().auth.setUser(admin)
+  await renderFilter('/usage-logs/common?channel=9', undefined, [
+    { id: 9, name: 'Protected name', models: [] },
+  ])
+  const input = await openChannelPicker()
+  await waitFor(() => expect(input).toHaveValue('Protected name (#9)'))
+  useAuthStore.getState().auth.setUser({
+    ...admin,
+    permissions: { admin_permissions: { channel: { read: false } } },
+  })
+  await waitFor(() =>
+    expect(
+      screen.queryByRole('combobox', { name: 'Search channels' })
+    ).not.toBeInTheDocument()
+  )
+  expect(
+    screen.queryByDisplayValue('Protected name (#9)')
+  ).not.toBeInTheDocument()
+  expect(screen.getByPlaceholderText('Channel ID')).toHaveValue('9')
+})
+
+it('keeps an unavailable selected channel id and offers retry instead of presenting a business error as no matches', async () => {
+  useAuthStore.getState().auth.setUser({ id: 1, username: 'root', role: 100 })
+  const router = await renderFilter(
+    '/usage-logs/common?channel=99',
+    undefined,
+    null
+  )
+  const input = await openChannelPicker()
+  await userEvent.click(input)
+  expect(await screen.findByRole('button', { name: 'Retry' })).toBeVisible()
+  expect(screen.queryByText('No matching channels')).not.toBeInTheDocument()
+  expect(router.state.location.search).toHaveProperty('channel', '99')
+  const before = vi
+    .mocked(api.get)
+    .mock.calls.filter(([url]) => url === '/api/channel/options').length
+  await userEvent.click(screen.getByRole('button', { name: 'Retry' }))
+  await waitFor(() =>
+    expect(
+      vi.mocked(api.get).mock.calls.filter(([url]) => url === '/api/channel/options')
+        .length
+    ).toBeGreaterThan(before)
+  )
+})
 
 it('keeps historical auto values editable when auto is the only available group', async () => {
   const router = await renderFilter('/usage-logs/common?group=auto', {

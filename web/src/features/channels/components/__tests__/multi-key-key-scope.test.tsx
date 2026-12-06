@@ -41,7 +41,12 @@ import { api } from '@/lib/api'
 import { ROLE } from '@/lib/roles'
 import { useAuthStore } from '@/stores/auth-store'
 
-import type { Channel, ChannelBudgetView, KeyStatus } from '../../types'
+import type {
+  Channel,
+  ChannelBudgetView,
+  KeyStatus,
+  MultiKeyStatusResponse,
+} from '../../types'
 import { ChannelsProvider, useChannels } from '../channels-provider'
 import { MultiKeyManageDialog } from '../dialogs/multi-key-manage-dialog'
 
@@ -54,6 +59,21 @@ await i18n.init({
 
 const originalAuth = useAuthStore.getState().auth
 let client: QueryClient
+
+const inactiveAllocationQuota: ChannelBudgetView = {
+  scope_type: 'key',
+  scope_id: '1001',
+  channel_id: 7,
+  ledger_enabled: false,
+  enabled: false,
+  limit_quota: 0,
+  period_used_quota: 0,
+  lifetime_used_quota: 0,
+  reserved_quota: 0,
+  reset_epoch: 0,
+  config_version: 0,
+  accounting_started_at: 0,
+}
 
 const channel: Channel = {
   id: 7,
@@ -112,7 +132,7 @@ function OpenWithRow(props: { channel: Channel }) {
   return <MultiKeyManageDialog open onOpenChange={() => {}} />
 }
 
-function mockKeyStatus(keys: KeyStatus[]) {
+function mockKeyStatus(keys: KeyStatus[], revision?: number) {
   return vi.spyOn(api, 'post').mockImplementation(async (url) => {
     if (url === '/api/channel/multi_key/manage') {
       return {
@@ -120,15 +140,16 @@ function mockKeyStatus(keys: KeyStatus[]) {
           success: true,
           data: {
             keys,
+            revision,
             total: keys.length,
             page: 1,
             page_size: 10,
             total_pages: 1,
-            enabled_count: keys.length,
-            manual_disabled_count: 0,
-            auto_disabled_count: 0,
+            enabled_count: keys.filter((key) => key.status === 1).length,
+            manual_disabled_count: keys.filter((key) => key.status === 2).length,
+            auto_disabled_count: keys.filter((key) => key.status === 3).length,
           },
-        },
+        } satisfies MultiKeyStatusResponse,
       }
     }
     return { data: { success: true } }
@@ -154,14 +175,25 @@ afterEach(() => {
   vi.restoreAllMocks()
 })
 
-async function renderDialog(keys: KeyStatus[], currentChannel = channel) {
-  const post = mockKeyStatus(keys)
+async function renderDialog(
+  keys: KeyStatus[],
+  currentChannel = channel,
+  revision?: number
+) {
+  const post = mockKeyStatus(keys, revision)
   render(
     <I18nextProvider i18n={i18n}>
       <DialogHarness channel={currentChannel} />
     </I18nextProvider>
   )
-  await screen.findByText('Allowed Models')
+  const keyList = await screen.findByRole('region', { name: 'API Keys' })
+  if (keys.length === 0) {
+    await within(keyList).findByText('No keys found')
+  } else {
+    await waitFor(() =>
+      expect(within(keyList).getAllByRole('row')).toHaveLength(keys.length + 1)
+    )
+  }
   return post
 }
 
@@ -212,8 +244,10 @@ test('stable duplicate allocations submit the selected ID and separate CAS revis
           page_size: 10,
           total_pages: 1,
           enabled_count: 2,
+          manual_disabled_count: 0,
+          auto_disabled_count: 0,
         },
-      },
+      } satisfies MultiKeyStatusResponse,
     }
   })
   render(
@@ -292,7 +326,11 @@ test('dedup apply submits only the explicitly confirmed server preview token', a
             keyStatus({
               id: '101',
               rev: 2,
-              quota: { ledger_enabled: true } as ChannelBudgetView,
+              quota: {
+                ...inactiveAllocationQuota,
+                scope_id: '101',
+                ledger_enabled: true,
+              },
             }),
           ],
           revision: 19,
@@ -301,8 +339,10 @@ test('dedup apply submits only the explicitly confirmed server preview token', a
           page_size: 10,
           total_pages: 1,
           enabled_count: 1,
+          manual_disabled_count: 0,
+          auto_disabled_count: 0,
         },
-      },
+      } satisfies MultiKeyStatusResponse,
     }
   })
   render(
@@ -311,9 +351,11 @@ test('dedup apply submits only the explicitly confirmed server preview token', a
     </I18nextProvider>
   )
   const user = userEvent.setup()
-  await user.click(
-    await screen.findByRole('button', { name: 'Deduplicate Keys' })
-  )
+  const deduplicate = await screen.findByRole('button', {
+    name: 'Deduplicate Keys',
+  })
+  await waitFor(() => expect(deduplicate).toBeEnabled())
+  await user.click(deduplicate)
   expect(await screen.findByText('103')).toBeVisible()
   expect(
     post.mock.calls.filter(
@@ -337,20 +379,259 @@ test('dedup apply submits only the explicitly confirmed server preview token', a
   )
 })
 
-test('inactive allocation ledger hides budget controls rather than offering a fake unlimited account', async () => {
-  await renderDialog([
-    keyStatus({
-      id: '1001',
-      rev: 1,
-      quota: { ledger_enabled: false, enabled: true } as ChannelBudgetView,
-    }),
-  ])
+test('inactive allocation ledger permits append but keeps quota, reset and dedup unavailable', async () => {
+  await renderDialog(
+    [
+      keyStatus({
+        id: '1001',
+        rev: 1,
+        quota: {
+          ...inactiveAllocationQuota,
+          enabled: true,
+          period_used_quota: 30,
+        },
+      }),
+    ],
+    channel,
+    10
+  )
   expect(screen.getByRole('button', { name: 'Set Quota' })).toBeDisabled()
-  expect(screen.getByRole('button', { name: 'Add allocation' })).toBeDisabled()
+  expect(
+    screen.getByRole('button', { name: 'Reset used amount' })
+  ).toBeDisabled()
+  expect(screen.getByRole('button', { name: 'Add allocation' })).toBeEnabled()
   expect(
     screen.getByRole('button', { name: 'Deduplicate Keys' })
   ).toBeDisabled()
   expect(screen.getByText('Not enabled')).toBeVisible()
+})
+
+test('a permitted administrator can append a distinct static credential with the ledger disabled and refresh the allocations', async () => {
+  useAuthStore.getState().auth.setUser({
+    id: 2,
+    username: 'operator',
+    role: ROLE.ADMIN,
+    permissions: {
+      admin_permissions: {
+        channel: { operate: true, write: true, sensitive_write: true },
+      },
+    },
+  })
+  const original = keyStatus({
+    id: '1001',
+    rev: 2,
+    key_preview: 'sk-orig...inal',
+    quota: inactiveAllocationQuota,
+  })
+  const added = keyStatus({
+    id: '1002',
+    rev: 1,
+    index: 1,
+    key_preview: 'sk-dist...inct',
+    quota: { ...inactiveAllocationQuota, scope_id: '1002' },
+  })
+  const put = vi.spyOn(api, 'put').mockResolvedValue({
+    data: { success: true },
+  })
+  const post = await renderDialog([original], channel, 10)
+  post.mockResolvedValueOnce({
+    data: {
+      success: true,
+      data: {
+        keys: [original, added],
+        revision: 11,
+        total: 2,
+        page: 1,
+        page_size: 10,
+        total_pages: 1,
+        enabled_count: 2,
+        manual_disabled_count: 0,
+        auto_disabled_count: 0,
+      },
+    } satisfies MultiKeyStatusResponse,
+  })
+  const user = userEvent.setup()
+  await user.click(screen.getByRole('button', { name: 'Add allocation' }))
+  const confirm = await screen.findByRole('alertdialog', {
+    name: 'Add allocation',
+  })
+  const input = within(confirm).getByLabelText('Upstream Key')
+  expect(input).toHaveAttribute('type', 'password')
+  expect(within(confirm).getByRole('button', { name: 'Add' })).toBeDisabled()
+  await user.type(input, '  distinct-static-key  ')
+  expect(put).not.toHaveBeenCalled()
+  await user.click(within(confirm).getByRole('button', { name: 'Add' }))
+
+  await waitFor(() =>
+    expect(
+      screen.queryByRole('alertdialog', { name: 'Add allocation' })
+    ).not.toBeInTheDocument()
+  )
+  const manager = screen.getByRole('dialog', {
+    name: /Multi-Key Management.*multi/,
+  })
+  expect(await within(manager).findByText('1002')).toBeVisible()
+  expect(within(manager).getByText('1001')).toBeVisible()
+  expect(within(manager).getByText('2. sk-dist...inct')).toBeVisible()
+  expect(screen.queryByLabelText('Upstream Key')).not.toBeInTheDocument()
+  expect(put).toHaveBeenCalledExactlyOnceWith(
+    '/api/channel/',
+    {
+      id: 7,
+      key: 'distinct-static-key',
+      key_mode: 'append',
+      to_multi_key: undefined,
+      expected_revision: 10,
+    },
+    expect.objectContaining({ singleUseAuthorization: true })
+  )
+  expect(post).toHaveBeenCalledTimes(2)
+})
+
+test.each(['operate', 'write', 'sensitive_write'] as const)(
+  'missing channel.%s permission prevents opening the append dialog',
+  async (permission) => {
+    useAuthStore.getState().auth.setUser({
+      id: 2,
+      username: 'operator',
+      role: ROLE.ADMIN,
+      permissions: {
+        admin_permissions: {
+          channel: {
+            operate: true,
+            write: true,
+            sensitive_write: true,
+            [permission]: false,
+          },
+        },
+      },
+    })
+    const put = vi.spyOn(api, 'put').mockResolvedValue({
+      data: { success: true },
+    })
+    await renderDialog([keyStatus({ id: '1001', rev: 1 })], channel, 10)
+    expect(
+      screen.queryByRole('button', { name: 'Add allocation' })
+    ).not.toBeInTheDocument()
+    expect(screen.queryByLabelText('Upstream Key')).not.toBeInTheDocument()
+    expect(put).not.toHaveBeenCalled()
+  }
+)
+
+test.each([
+  { provider: 'Codex', type: 57, settings: '{}' },
+  {
+    provider: 'Vertex API key',
+    type: 41,
+    settings: '{"vertex_key_type":"api_key"}',
+  },
+  { provider: 'task plugin', type: 61, settings: '{}' },
+])(
+  '$provider credentials cannot use the static append shortcut',
+  async ({ type, settings }) => {
+    const put = vi.spyOn(api, 'put').mockResolvedValue({
+      data: { success: true },
+    })
+    await renderDialog(
+      [keyStatus({ id: '1001', rev: 1 })],
+      { ...channel, type, settings },
+      10
+    )
+    expect(
+      screen.queryByRole('button', { name: 'Add allocation' })
+    ).not.toBeInTheDocument()
+    expect(screen.queryByLabelText('Upstream Key')).not.toBeInTheDocument()
+    expect(put).not.toHaveBeenCalled()
+  }
+)
+
+test.each(['application failure', 'request rejection'])(
+  'append %s keeps the password and confirmation open without retrying',
+  async (outcome) => {
+    const put = vi.spyOn(api, 'put')
+    if (outcome === 'application failure') {
+      put.mockResolvedValue({
+        data: { success: false, message: 'Append unavailable' },
+      })
+    } else {
+      put.mockRejectedValue(new Error('Connection unavailable'))
+    }
+    const post = await renderDialog(
+      [
+        keyStatus({
+          id: '1001',
+          rev: 2,
+          quota: inactiveAllocationQuota,
+        }),
+      ],
+      channel,
+      10
+    )
+    const user = userEvent.setup()
+    await user.click(screen.getByRole('button', { name: 'Add allocation' }))
+    const confirm = await screen.findByRole('alertdialog', {
+      name: 'Add allocation',
+    })
+    const input = within(confirm).getByLabelText('Upstream Key')
+    await user.type(input, 'distinct-static-key')
+    await user.click(within(confirm).getByRole('button', { name: 'Add' }))
+
+    await waitFor(() => {
+      expect(put).toHaveBeenCalledExactlyOnceWith(
+        '/api/channel/',
+        {
+          id: 7,
+          key: 'distinct-static-key',
+          key_mode: 'append',
+          to_multi_key: undefined,
+          expected_revision: 10,
+        },
+        expect.objectContaining({ singleUseAuthorization: true })
+      )
+      expect(
+        within(confirm).getByRole('button', { name: 'Add' })
+      ).toBeEnabled()
+    })
+    expect(confirm).toBeVisible()
+    expect(input).toHaveAttribute('type', 'password')
+    expect(input).toHaveValue('distinct-static-key')
+    expect(input).toBeEnabled()
+    await user.type(input, '-edited')
+    expect(input).toHaveValue('distinct-static-key-edited')
+    expect(put).toHaveBeenCalledTimes(1)
+    expect(post).toHaveBeenCalledTimes(1)
+  }
+)
+
+test('an append revision conflict closes confirmation and reloads without replaying the write', async () => {
+  const put = vi.spyOn(api, 'put').mockResolvedValue({
+    data: { success: false, error_code: 'channel_key_revision_conflict' },
+  })
+  const post = await renderDialog(
+    [keyStatus({ id: '1001', rev: 2 })],
+    channel,
+    10
+  )
+  const user = userEvent.setup()
+  await user.click(screen.getByRole('button', { name: 'Add allocation' }))
+  const confirm = await screen.findByRole('alertdialog', {
+    name: 'Add allocation',
+  })
+  await user.type(within(confirm).getByLabelText('Upstream Key'), 'new-key')
+  await user.click(within(confirm).getByRole('button', { name: 'Add' }))
+
+  await waitFor(() =>
+    expect(
+      screen.queryByRole('alertdialog', { name: 'Add allocation' })
+    ).not.toBeInTheDocument()
+  )
+  expect(await screen.findByText('1001')).toBeVisible()
+  expect(post).toHaveBeenCalledTimes(2)
+  expect(put).toHaveBeenCalledTimes(1)
+  await user.click(screen.getByRole('button', { name: 'Add allocation' }))
+  expect(await screen.findByLabelText('Upstream Key')).toHaveValue('')
+  expect(screen.getByRole('button', { name: 'Add' })).toBeDisabled()
+  expect(put).toHaveBeenCalledTimes(1)
 })
 
 test('appending the original key to a single static channel preserves both allocation IDs', async () => {
@@ -405,6 +686,73 @@ test('appending the original key to a single static channel preserves both alloc
     },
     expect.objectContaining({ singleUseAuthorization: true })
   )
+})
+
+test('a single static channel converts to multiple allocations without requesting budget data when the ledger is disabled', async () => {
+  const single = {
+    ...channel,
+    channel_info: {
+      ...channel.channel_info,
+      is_multi_key: false,
+      key_entry_revision: 6,
+    },
+  }
+  const get = vi.spyOn(api, 'get').mockResolvedValue({
+    data: { success: true, data: { ledger_enabled: false } },
+  })
+  const put = vi.spyOn(api, 'put').mockResolvedValue({
+    data: { success: true },
+  })
+  const post = mockKeyStatus(
+    [
+      keyStatus({
+        id: '1001',
+        rev: 1,
+        key_preview: 'sk-orig...inal',
+        quota: inactiveAllocationQuota,
+      }),
+      keyStatus({
+        id: '1002',
+        rev: 1,
+        index: 1,
+        key_preview: 'sk-dist...inct',
+        quota: { ...inactiveAllocationQuota, scope_id: '1002' },
+      }),
+    ],
+    7
+  )
+  render(
+    <I18nextProvider i18n={i18n}>
+      <DialogHarness channel={single} />
+    </I18nextProvider>
+  )
+  const user = userEvent.setup()
+  const input = await screen.findByLabelText('Upstream Key')
+  expect(input).toHaveAttribute('type', 'password')
+  expect(input).toBeEnabled()
+  expect(post).not.toHaveBeenCalled()
+  await user.type(input, 'distinct-static-key')
+  await user.click(screen.getByRole('button', { name: 'Add' }))
+
+  const manager = await screen.findByRole('dialog', {
+    name: /Multi-Key Management.*multi/,
+  })
+  expect(await within(manager).findByText('1001')).toBeVisible()
+  expect(within(manager).getByText('1002')).toBeVisible()
+  expect(screen.queryByLabelText('Upstream Key')).not.toBeInTheDocument()
+  expect(put).toHaveBeenCalledExactlyOnceWith(
+    '/api/channel/',
+    {
+      id: 7,
+      key: 'distinct-static-key',
+      key_mode: 'append',
+      to_multi_key: true,
+      expected_revision: 6,
+    },
+    expect.objectContaining({ singleUseAuthorization: true })
+  )
+  expect(post).toHaveBeenCalledTimes(1)
+  expect(get).not.toHaveBeenCalled()
 })
 
 test('an empty explicit allowlist means no models and is submitted with the stable identity', async () => {
@@ -609,7 +957,7 @@ test('one-key discovery requires selection and Save before adding models to the 
           manual_disabled_count: 0,
           auto_disabled_count: 0,
         },
-      },
+      } satisfies MultiKeyStatusResponse,
     }
   })
   render(
@@ -727,21 +1075,27 @@ test('one-key discovery requires selection and Save before adding models to the 
   await user.click(screen.getByRole('button', { name: 'Cancel' }))
 })
 
-test.each(['response', 'rejection'])(
-  'a late %s conflict from cancelled discovery cannot replace the new channel editor',
+test.each(['response', 'rejection', 'success'] as const)(
+  'a late %s from cancelled discovery cannot replace the new channel editor',
   async (outcome) => {
     const conflict = {
       success: false,
       error_code: 'channel_key_revision_conflict',
     }
-    let resolveOld!: (value: { data: typeof conflict }) => void
+    const staleSuccess = {
+      success: true,
+      data: { models: ['stale-key-model'] },
+    }
+    let resolveOld!: (value: {
+      data: typeof conflict | typeof staleSuccess
+    }) => void
     let rejectOld!: (reason: unknown) => void
-    const oldDiscovery = new Promise<{ data: typeof conflict }>(
-      (resolve, reject) => {
-        resolveOld = resolve
-        rejectOld = reject
-      }
-    )
+    const oldDiscovery = new Promise<{
+      data: typeof conflict | typeof staleSuccess
+    }>((resolve, reject) => {
+      resolveOld = resolve
+      rejectOld = reject
+    })
     let resolveCurrent!: (value: {
       data: { success: boolean; data: { models: string[] } }
     }) => void
@@ -775,8 +1129,10 @@ test.each(['response', 'rejection'])(
               page_size: 10,
               total_pages: 1,
               enabled_count: 1,
+              manual_disabled_count: 0,
+              auto_disabled_count: 0,
             },
-          },
+          } satisfies MultiKeyStatusResponse,
         }
       })
     const view = (row: Channel) => (
@@ -791,11 +1147,20 @@ test.each(['response', 'rejection'])(
     await user.click(
       screen.getByRole('button', { name: 'Fetch from upstream' })
     )
+    const oldSignal = post.mock.calls.find(([, body]) => {
+      const params = body as { action: string; channel_id: number }
+      return params.action === 'fetch_key_models' && params.channel_id === 7
+    })?.[2]?.signal
+    expect(oldSignal).toBeInstanceOf(AbortSignal)
+    expect(oldSignal?.aborted).toBe(false)
     expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled()
     await user.click(screen.getByRole('button', { name: 'Cancel' }))
-    expect(
-      screen.queryByRole('button', { name: 'Save' })
-    ).not.toBeInTheDocument()
+    await waitFor(() =>
+      expect(
+        screen.queryByRole('button', { name: 'Save' })
+      ).not.toBeInTheDocument()
+    )
+    expect(oldSignal?.aborted).toBe(true)
 
     rerender(view({ ...channel, id: 8, name: 'next channel' }))
     await screen.findByText('2001')
@@ -803,16 +1168,27 @@ test.each(['response', 'rejection'])(
     await user.click(
       screen.getByRole('button', { name: 'Fetch from upstream' })
     )
+    const currentSignal = post.mock.calls.find(([, body]) => {
+      const params = body as { action: string; channel_id: number }
+      return params.action === 'fetch_key_models' && params.channel_id === 8
+    })?.[2]?.signal
+    expect(currentSignal).toBeInstanceOf(AbortSignal)
+    expect(currentSignal?.aborted).toBe(false)
     expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled()
 
     await act(async () => {
       if (outcome === 'response') resolveOld({ data: conflict })
+      else if (outcome === 'success') resolveOld({ data: staleSuccess })
       else rejectOld({ response: { status: 409, data: conflict } })
       await oldDiscovery.catch(() => {})
     })
     expect(screen.getByText('2001')).toBeVisible()
     expect(screen.queryByText('1001')).not.toBeInTheDocument()
+    expect(
+      screen.queryByRole('button', { name: 'stale-key-model' })
+    ).not.toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled()
+    expect(currentSignal?.aborted).toBe(false)
     expect(
       post.mock.calls.filter(([, body]) => {
         const params = body as { action: string; channel_id: number }
@@ -831,6 +1207,7 @@ test.each(['response', 'rejection'])(
     ).toBeVisible()
     expect(screen.getByRole('button', { name: 'Save' })).toBeEnabled()
     await user.click(screen.getByRole('button', { name: 'Cancel' }))
+    expect(currentSignal?.aborted).toBe(true)
   }
 )
 
@@ -875,7 +1252,7 @@ test('syncing models from upstream previews per-key counts before applying', asy
       data: {
         success: true,
         data: {
-          keys: [keyStatus({ index: 0 }), keyStatus({ index: 1 })],
+          keys: [keyStatus({ index: 0 }), keyStatus({ index: 1, status: 2 })],
           total: 2,
           page: 1,
           page_size: 10,
@@ -884,7 +1261,7 @@ test('syncing models from upstream previews per-key counts before applying', asy
           manual_disabled_count: 1,
           auto_disabled_count: 0,
         },
-      },
+      } satisfies MultiKeyStatusResponse,
     }
   })
   render(

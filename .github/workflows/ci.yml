@@ -246,7 +246,7 @@ jobs:
 
       - name: Verify startup migration from released baseline
         env:
-          RELEASED_BASELINE_SHA: 53a71f88d5b568847cd7233a08f934824dcb22d3
+          RELEASED_BASELINE_SHA: 37a417457fccc74bef82f4b2afb7729dada4439c
           NODE_TYPE: master
         run: |
           set -o pipefail
@@ -453,6 +453,12 @@ jobs:
         run: >-
           go test -race -p 1 -count=1 -v ./model
           -run '^(TestManagementMutationOutboxDatabaseMatrix|TestConcurrentCodeBatchSubmitCollapsesToOneBatch|TestAuditOutboxReplayAfterLostAcknowledgement|TestCodeOperationRecoveryRequiresAuthorization)$'
+
+      - name: Check durable usage foundation races
+        if: ${{ !cancelled() && steps.integration_checkout.outcome == 'success' && steps.integration_setup_go.outcome == 'success' }}
+        env:
+          CGO_ENABLED: '1'
+        run: go test -race -p 1 -count=1 -v ./model -run '^TestUsageEventFoundationDatabaseMatrix$'
 
       - name: Verify allocation identity and quota management on MySQL and PostgreSQL
         if: ${{ !cancelled() && steps.integration_checkout.outcome == 'success' && steps.integration_setup_go.outcome == 'success' }}

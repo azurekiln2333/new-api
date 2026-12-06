@@ -13,9 +13,12 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	taskdto "github.com/QuantumNous/new-api/dto"
+	"github.com/QuantumNous/new-api/i18n"
 	"github.com/QuantumNous/new-api/logger"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
+
+	"github.com/gin-gonic/gin"
 )
 
 func MidjourneyErrorWrapper(code int, desc string) *taskdto.MidjourneyResponse {
@@ -84,8 +87,43 @@ func ClaudeErrorWrapperLocal(err error, code string, statusCode int) *dto.Claude
 	return claudeErr
 }
 
+// PrepareSafeClientError localizes only the fixed upstream projection at a
+// client sink. Retry, channel health and accounting retain the original error.
+// Local errors keep their existing DTO and request-correlation behavior.
+func PrepareSafeClientError(c *gin.Context, apiErr *types.NewAPIError) {
+	if !apiErr.IsUpstreamResponse() {
+		return
+	}
+	category := apiErr.SafeClientErrorCategory()
+	key := i18n.MsgRelayUpstreamError
+	switch category {
+	case types.ClientErrorUpstreamRejected:
+		key = i18n.MsgRelayUpstreamRejected
+	case types.ClientErrorUpstreamQuotaRestriction:
+		key = i18n.MsgRelayUpstreamQuotaRestriction
+	case types.ClientErrorUpstreamRateLimit:
+		key = i18n.MsgRelayUpstreamRateLimit
+	case types.ClientErrorUpstreamUnavailable:
+		key = i18n.MsgRelayUpstreamUnavailable
+	}
+	message := category.DefaultMessage()
+	if err := i18n.Init(); err == nil {
+		if translated := i18n.T(c, key); translated != "" && translated != key {
+			message = translated
+		}
+	}
+	if c != nil {
+		message = common.MessageWithRequestId(message, c.GetString(common.RequestIdKey))
+	}
+	apiErr.SetSafeClientMessage(message)
+}
+
 func RelayErrorHandler(ctx context.Context, resp *http.Response, showBodyWhenFail bool) (newApiErr *types.NewAPIError) {
 	newApiErr = types.InitOpenAIError(types.ErrorCodeBadResponseStatusCode, resp.StatusCode)
+	// Every return here describes this actual upstream HTTP response, even
+	// when its body could not be read or parsed. Constructors also serve local
+	// errors elsewhere, so provenance must not be inferred in those helpers.
+	defer func() { newApiErr.MarkUpstreamResponse() }()
 
 	responseBody, err := io.ReadAll(resp.Body)
 	if err != nil {

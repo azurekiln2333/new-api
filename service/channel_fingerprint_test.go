@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"math"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -279,15 +281,217 @@ func TestFingerprintRegistryKeepsRunningJobsPastRetention(t *testing.T) {
 // starts from a known state and leaves no jobs behind.
 func isolateFingerprintRegistry(t *testing.T) {
 	t.Helper()
+	fingerprintPreviews.mu.Lock()
+	previousPreviews, previousPreviewNow := fingerprintPreviews.previews, fingerprintPreviews.now
+	fingerprintPreviews.previews, fingerprintPreviews.now = map[string]*fingerprintPreviewRecord{}, time.Now
 	fingerprintJobs.mu.Lock()
 	previousJobs, previousNow := fingerprintJobs.jobs, fingerprintJobs.now
 	fingerprintJobs.jobs, fingerprintJobs.now = map[string]*FingerprintJob{}, time.Now
 	fingerprintJobs.mu.Unlock()
+	fingerprintPreviews.mu.Unlock()
 	t.Cleanup(func() {
+		fingerprintPreviews.mu.Lock()
 		fingerprintJobs.mu.Lock()
 		fingerprintJobs.jobs, fingerprintJobs.now = previousJobs, previousNow
 		fingerprintJobs.mu.Unlock()
+		fingerprintPreviews.previews, fingerprintPreviews.now = previousPreviews, previousPreviewNow
+		fingerprintPreviews.mu.Unlock()
 	})
+}
+
+func TestFingerprintPreviewExactChallengesAndRetryBinding(t *testing.T) {
+	isolateFingerprintRegistry(t)
+	request := FingerprintRequest{ChannelID: 12, Model: "m", Endpoint: "openai", Count: 3}
+	selection := FingerprintKeySelection{EntryID: 41, Revision: 7, Index: 1, HasIndex: true}
+	preview, err := CreateChannelFingerprintPreview(t.Context(), 9, request, selection)
+	require.NoError(t, err)
+	require.Len(t, preview.Probes, 3)
+	assert.Empty(t, fingerprintJobs.jobs, "generating actual SDK prompts never starts upstream work")
+	reshuffled, err := CreateChannelFingerprintPreview(t.Context(), 9, request, selection)
+	require.NoError(t, err)
+	assert.NotEqual(t, preview.PreviewID, reshuffled.PreviewID)
+	assert.NotEqual(t, preview.Probes[0].ID, reshuffled.Probes[0].ID, "reshuffling creates a separate SDK challenge set")
+	assert.Empty(t, fingerprintJobs.jobs)
+	assert.Equal(t, "41", *preview.KeyEntryID)
+	assert.EqualValues(t, 7, *preview.ExpectedRev)
+	assert.Equal(t, 1, *preview.KeyIndex)
+	for _, sample := range preview.Probes {
+		assert.NotEmpty(t, sample.ID)
+		assert.NotEmpty(t, sample.Prompt)
+		assert.GreaterOrEqual(t, sample.ExpectedCount, 292)
+		assert.LessOrEqual(t, sample.ExpectedCount, 332)
+	}
+
+	// The response is a copy: client-side edits cannot change retained prompts.
+	expected := append([]FingerprintPreviewProbe(nil), preview.Probes...)
+	preview.Probes[0].Prompt = "client replacement must never be dispatched"
+	var calls atomic.Int32
+	seen := make(chan lmfp.Challenge, 3)
+	release := make(chan struct{})
+	probe := func(ctx context.Context, challenge lmfp.Challenge, _ uint) (FingerprintProbeResult, error) {
+		calls.Add(1)
+		seen <- challenge
+		select {
+		case <-release:
+		case <-ctx.Done():
+		}
+		return FingerprintProbeResult{PromptTokens: 1, OutputTokens: 1}, errors.New("no scoreable reply")
+	}
+	var starts sync.WaitGroup
+	type result struct {
+		job *FingerprintJob
+		err error
+	}
+	results := make(chan result, 2)
+	for range 2 {
+		starts.Go(func() {
+			started, startErr := StartChannelFingerprintPreview(t.Context(), 9, preview.PreviewID, request, selection, probe)
+			results <- result{job: started, err: startErr}
+		})
+	}
+	starts.Wait()
+	accepted := <-results
+	require.NoError(t, accepted.err)
+	job := accepted.job
+	live := fingerprintJobs.get(job.ID)
+	require.NotNil(t, live)
+	t.Cleanup(func() {
+		live.cancel()
+		<-live.done
+	})
+	concurrent := <-results
+	require.NoError(t, concurrent.err)
+	assert.Equal(t, job.ID, concurrent.job.ID, "concurrent first Starts admit exactly one job")
+	assert.Equal(t, 24000, job.TokenBudget)
+	replayed, err := StartChannelFingerprintPreview(t.Context(), 9, preview.PreviewID, request, selection, probe)
+	require.NoError(t, err)
+	assert.Equal(t, job.ID, replayed.ID, "response-loss retries bind to the accepted job")
+	select {
+	case first := <-seen:
+		assert.Equal(t, expected[0].Prompt, first.Prompt)
+		assert.Equal(t, expected[0].ID, first.ID)
+		assert.Equal(t, expected[0].ExpectedCount, first.ExpectedCount)
+	case <-time.After(5 * time.Second):
+		t.Fatal("accepted preview never reached its prober")
+	}
+	assert.EqualValues(t, 1, calls.Load(), "a retry must not launch an additional paid worker")
+	close(release)
+	select {
+	case <-live.done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("accepted preview did not finish")
+	}
+	for _, sample := range expected[1:] {
+		challenge := <-seen
+		assert.Equal(t, sample.Prompt, challenge.Prompt)
+		assert.Equal(t, sample.ID, challenge.ID)
+		assert.Equal(t, sample.ExpectedCount, challenge.ExpectedCount)
+	}
+	final, err := StartChannelFingerprintPreview(t.Context(), 9, preview.PreviewID, request, selection, probe)
+	require.NoError(t, err)
+	assert.Equal(t, job.ID, final.ID, "completed/cancelled runs cannot be restarted with the same preview")
+	assert.EqualValues(t, 3, calls.Load())
+}
+
+func TestFingerprintPreviewRejectsContextMismatchAndLostState(t *testing.T) {
+	isolateFingerprintRegistry(t)
+	request := FingerprintRequest{ChannelID: 12, Model: "m", Endpoint: "", Count: 3}
+	selection := FingerprintKeySelection{EntryID: 41, Revision: 7, Index: 1, HasIndex: true}
+	preview, err := CreateChannelFingerprintPreview(t.Context(), 9, request, selection)
+	require.NoError(t, err)
+	for _, tc := range []struct {
+		name      string
+		owner     int
+		id        string
+		request   FingerprintRequest
+		selection FingerprintKeySelection
+	}{
+		{name: "wrong owner", owner: 10, id: preview.PreviewID, request: request, selection: selection},
+		{name: "missing owner", id: preview.PreviewID, request: request, selection: selection},
+		{name: "other process or restart", owner: 9, id: "unknown", request: request, selection: selection},
+		{name: "missing preview", owner: 9, request: request, selection: selection},
+		{name: "channel", owner: 9, id: preview.PreviewID, request: FingerprintRequest{ChannelID: 13, Model: "m", Count: 3}, selection: selection},
+		{name: "model", owner: 9, id: preview.PreviewID, request: FingerprintRequest{ChannelID: 12, Model: "n", Count: 3}, selection: selection},
+		{name: "raw auto differs from chat intent", owner: 9, id: preview.PreviewID, request: FingerprintRequest{ChannelID: 12, Model: "m", Endpoint: "openai", Count: 3}, selection: selection},
+		{name: "count", owner: 9, id: preview.PreviewID, request: FingerprintRequest{ChannelID: 12, Model: "m", Count: 2}, selection: selection},
+		{name: "automatic cannot replace selected", owner: 9, id: preview.PreviewID, request: request},
+		{name: "key identity", owner: 9, id: preview.PreviewID, request: request, selection: FingerprintKeySelection{EntryID: 42, Revision: 7, Index: 1, HasIndex: true}},
+		{name: "key revision", owner: 9, id: preview.PreviewID, request: request, selection: FingerprintKeySelection{EntryID: 41, Revision: 8, Index: 1, HasIndex: true}},
+		{name: "key index fence", owner: 9, id: preview.PreviewID, request: request, selection: FingerprintKeySelection{EntryID: 41, Revision: 7, Index: 0, HasIndex: true}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := StartChannelFingerprintPreview(t.Context(), tc.owner, tc.id, tc.request, tc.selection, func(context.Context, lmfp.Challenge, uint) (FingerprintProbeResult, error) {
+				t.Error("invalid preview must never dispatch")
+				return FingerprintProbeResult{}, nil
+			})
+			require.ErrorIs(t, err, ErrFingerprintPreviewUnavailable)
+			assert.Empty(t, fingerprintJobs.jobs)
+		})
+	}
+
+	accepted, err := StartChannelFingerprintPreview(t.Context(), 9, preview.PreviewID, request, selection, func(context.Context, lmfp.Challenge, uint) (FingerprintProbeResult, error) {
+		return FingerprintProbeResult{PromptTokens: 1, OutputTokens: 1}, errors.New("no scoreable reply")
+	})
+	require.NoError(t, err)
+	live := fingerprintJobs.get(accepted.ID)
+	require.NotNil(t, live)
+	<-live.done
+	fingerprintJobs.mu.Lock()
+	delete(fingerprintJobs.jobs, accepted.ID) // Simulate completed-job eviction or lost process state.
+	fingerprintJobs.mu.Unlock()
+	_, err = StartChannelFingerprintPreview(t.Context(), 9, preview.PreviewID, request, selection, nil)
+	require.ErrorIs(t, err, ErrFingerprintPreviewUnavailable)
+	assert.Empty(t, fingerprintJobs.jobs, "a lost job handle must not recreate paid work")
+}
+
+func TestFingerprintPreviewExpiryCapacityAndActiveRetention(t *testing.T) {
+	isolateFingerprintRegistry(t)
+	now := time.Now()
+	fingerprintPreviews.now = func() time.Time { return now }
+	request := FingerprintRequest{ChannelID: 12, Model: "m", Count: 1}
+	var first *FingerprintPreview
+	for range fingerprintPreviewMaxPerOwner {
+		preview, err := CreateChannelFingerprintPreview(t.Context(), 9, request, FingerprintKeySelection{})
+		require.NoError(t, err)
+		if first == nil {
+			first = preview
+		}
+	}
+	_, err := CreateChannelFingerprintPreview(t.Context(), 9, request, FingerprintKeySelection{})
+	require.ErrorIs(t, err, ErrFingerprintPreviewLimit)
+	now = now.Add(fingerprintPreviewTTL)
+	_, err = StartChannelFingerprintPreview(t.Context(), 9, first.PreviewID, request, FingerprintKeySelection{}, nil)
+	require.ErrorIs(t, err, ErrFingerprintPreviewUnavailable, "expiry boundary is closed")
+	assert.Empty(t, fingerprintJobs.jobs)
+
+	preview, err := CreateChannelFingerprintPreview(t.Context(), 9, request, FingerprintKeySelection{})
+	require.NoError(t, err)
+	job, err := StartChannelFingerprintPreview(t.Context(), 9, preview.PreviewID, request, FingerprintKeySelection{}, func(ctx context.Context, _ lmfp.Challenge, _ uint) (FingerprintProbeResult, error) {
+		<-ctx.Done()
+		return FingerprintProbeResult{}, ctx.Err()
+	})
+	require.NoError(t, err)
+	live := fingerprintJobs.get(job.ID)
+	require.NotNil(t, live)
+	t.Cleanup(func() { live.cancel(); <-live.done })
+	now = now.Add(fingerprintPreviewRunLifetime + fingerprintJobTTL + time.Hour)
+	replayed, err := StartChannelFingerprintPreview(t.Context(), 9, preview.PreviewID, request, FingerprintKeySelection{}, nil)
+	require.NoError(t, err)
+	assert.Equal(t, job.ID, replayed.ID, "active bindings are never expired or evicted")
+
+	// Fill the actual bounded registry without launching paid runs. Admission
+	// must reject rather than evict the active preview's cancellation/replay handle.
+	for owner := 100; owner < 100+fingerprintPreviewMaxRetained-1; owner++ {
+		_, err := CreateChannelFingerprintPreview(t.Context(), owner, request, FingerprintKeySelection{})
+		require.NoError(t, err)
+	}
+	_, err = CreateChannelFingerprintPreview(t.Context(), 999, request, FingerprintKeySelection{})
+	require.ErrorIs(t, err, ErrFingerprintPreviewLimit)
+	replayed, err = StartChannelFingerprintPreview(t.Context(), 9, preview.PreviewID, request, FingerprintKeySelection{}, nil)
+	require.NoError(t, err)
+	assert.Equal(t, job.ID, replayed.ID)
+	live.cancel()
+	<-live.done
 }
 
 func TestStartChannelFingerprintChallengeCountDefaultsAndOverrides(t *testing.T) {

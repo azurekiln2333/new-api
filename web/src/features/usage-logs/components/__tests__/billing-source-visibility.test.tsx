@@ -34,19 +34,18 @@ import { useAuthStore } from '@/stores/auth-store'
 import { useSystemConfigStore } from '@/stores/system-config-store'
 
 import { usageLogSchema } from '../../data/schema'
-import { UsageLogsProvider, useUsageLogsContext } from '../usage-logs-provider'
+import { UsageLogsProvider, useLogsViewScope } from '../usage-logs-provider'
 import { UsageLogsTable } from '../usage-logs-table'
 
 function LogsFixture() {
-  const { viewScope, setViewScope } = useUsageLogsContext()
+  const { setViewScope } = useLogsViewScope()
   return (
     <>
-      <button
-        type='button'
-        onClick={() => setViewScope(viewScope === 'all' ? 'self' : 'all')}
-      >
-        Switch scope
-      </button>
+      {(['all', 'self', 'others'] as const).map((scope) => (
+        <button key={scope} type='button' onClick={() => setViewScope(scope)}>
+          Scope {scope}
+        </button>
+      ))}
       <UsageLogsTable logCategory='common' />
     </>
   )
@@ -56,6 +55,7 @@ async function renderLogs(props: {
   role: number
   enabledPlans: boolean[]
   activeSubscription: boolean
+  initialEntry?: string
 }) {
   useAuthStore
     .getState()
@@ -104,7 +104,9 @@ async function renderLogs(props: {
   })
   const router = createRouter({
     routeTree: root.addChildren([auth.addChildren([logs])]),
-    history: createMemoryHistory({ initialEntries: ['/usage-logs/common'] }),
+    history: createMemoryHistory({
+      initialEntries: [props.initialEntry ?? '/usage-logs/common'],
+    }),
   })
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false } },
@@ -177,20 +179,125 @@ test('shows both source icons for a user with an active subscription', async () 
   expect(screen.getByRole('img', { name: 'Subscription' })).toBeVisible()
 })
 
-test('uses personal subscriptions when an admin switches to only-self view', async () => {
+test.each([ROLE.ADMIN, ROLE.SUPER_ADMIN])(
+  'preserves administrator columns, source visibility and preferences in every row scope for role %s',
+  async (role) => {
+    const user = userEvent.setup()
+    const tier = role === ROLE.SUPER_ADMIN ? 'root' : 'admin'
+    const preferenceKey = `usage-logs:common:${tier}:column-visibility`
+    localStorage.setItem(preferenceKey, JSON.stringify({ token_name: false }))
+    const client = await renderLogs({
+      role,
+      enabledPlans: [true],
+      activeSubscription: false,
+    })
+    const headers = () =>
+      screen.getAllByRole('columnheader').map((header) => header.textContent)
+    const originalHeaders = headers()
+    expect(originalHeaders).toContain('Channel')
+    expect(originalHeaders).toContain('User')
+    expect(originalHeaders).not.toContain('Token')
+    expect(screen.getByRole('img', { name: 'Wallet' })).toBeVisible()
+
+    for (const scope of ['self', 'others', 'all']) {
+      await user.click(screen.getByRole('button', { name: `Scope ${scope}` }))
+      await waitFor(() => {
+        const urls = vi.mocked(api.get).mock.calls.map(([url]) => String(url))
+        for (const path of ['/api/log?', '/api/log/stat?']) {
+          expect(
+            urls.some(
+              (url) =>
+                url.startsWith(path) &&
+                new URL(url, 'http://localhost').searchParams.get(
+                  'user_scope'
+                ) === scope
+            )
+          ).toBe(true)
+        }
+      })
+      await waitFor(() => expect(client.isFetching()).toBe(0))
+      expect(headers()).toEqual(originalHeaders)
+      expect(screen.getByRole('img', { name: 'Wallet' })).toBeVisible()
+      expect(screen.getByRole('img', { name: 'Subscription' })).toBeVisible()
+      expect(JSON.parse(localStorage.getItem(preferenceKey) ?? '{}')).toEqual({
+        token_name: false,
+      })
+      expect(
+        localStorage.getItem('usage-logs:common:self:column-visibility')
+      ).toBeNull()
+    }
+    const urls = vi.mocked(api.get).mock.calls.map(([url]) => String(url))
+    expect(urls.some((url) => url.startsWith('/api/log/self'))).toBe(false)
+    expect(urls).not.toContain('/api/subscription/self')
+    expect(urls).toContain('/api/subscription/admin/plans')
+  }
+)
+
+test('keeps every list request on the applied URL predicate while table filters catch up', async () => {
   const user = userEvent.setup()
   const client = await renderLogs({
     role: ROLE.ADMIN,
-    enabledPlans: [true],
+    enabledPlans: [],
     activeSubscription: false,
+    initialEntry: '/usage-logs/common?model=previous-model',
   })
-  expect(screen.getByRole('img', { name: 'Wallet' })).toBeVisible()
+  const model = screen.getByPlaceholderText('Model Name')
+  await user.clear(model)
+  await user.type(model, 'current-model')
+  await user.click(screen.getByRole('button', { name: /^Expand/ }))
+  await user.type(screen.getByPlaceholderText('Request ID'), 'current-request')
+  await user.click(screen.getByRole('button', { name: 'Search' }))
 
-  await user.click(screen.getByRole('button', { name: 'Switch scope' }))
+  await waitFor(() => {
+    const urls = vi.mocked(api.get).mock.calls.map(([url]) => String(url))
+    for (const path of ['/api/log?', '/api/log/stat?']) {
+      expect(
+        urls.some(
+          (url) =>
+            url.startsWith(path) &&
+            new URL(url, 'http://localhost').searchParams.get('request_id') ===
+              'current-request'
+        )
+      ).toBe(true)
+    }
+  })
   await waitFor(() => expect(client.isFetching()).toBe(0))
-  expect(screen.queryByRole('img', { name: 'Wallet' })).not.toBeInTheDocument()
-  expect(screen.getByRole('img', { name: 'Subscription' })).toBeVisible()
+  for (const [url] of vi.mocked(api.get).mock.calls) {
+    if (!url.startsWith('/api/log?') && !url.startsWith('/api/log/stat?')) {
+      continue
+    }
+    const params = new URL(url, 'http://localhost').searchParams
+    if (params.get('request_id') !== 'current-request') continue
+    expect(params.get('model_name')).toBe('current-model')
+    expect(params.get('user_scope')).toBe('all')
+  }
+})
 
-  await user.click(screen.getByRole('button', { name: 'Switch scope' }))
-  expect(await screen.findByRole('img', { name: 'Wallet' })).toBeVisible()
+test('keeps an ordinary user self-only despite a forged URL scope and scope controls', async () => {
+  const user = userEvent.setup()
+  const client = await renderLogs({
+    role: ROLE.USER,
+    enabledPlans: [],
+    activeSubscription: false,
+    initialEntry: '/usage-logs/common?user_scope=others&username=bob&channel=9',
+  })
+  const headers = screen
+    .getAllByRole('columnheader')
+    .map((header) => header.textContent)
+  expect(headers).not.toContain('Channel')
+  expect(headers).not.toContain('User')
+  await user.click(screen.getByRole('button', { name: 'Scope all' }))
+  await user.click(screen.getByRole('button', { name: 'Scope others' }))
+  await waitFor(() => expect(client.isFetching()).toBe(0))
+  const urls = vi.mocked(api.get).mock.calls.map(([url]) => String(url))
+  const logUrls = urls.filter((url) => url.startsWith('/api/log'))
+  expect(logUrls.length).toBeGreaterThan(0)
+  for (const url of logUrls) {
+    expect(url).toMatch(/^\/api\/log\/self(?:\/stat)?\?/)
+    const params = new URL(url, 'http://localhost').searchParams
+    expect(params.has('user_scope')).toBe(false)
+    expect(params.has('username')).toBe(false)
+    expect(params.has('channel')).toBe(false)
+  }
+  expect(urls).not.toContain('/api/subscription/admin/plans')
 })

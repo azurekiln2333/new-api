@@ -16,6 +16,16 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import {
+  parseChannelSettings,
+  supportsChannelEndpointSelection,
+} from '@/features/channels/lib'
+import type {
+  ChannelSettings,
+  GetChannelResponse,
+  KeyStatus,
+  MultiKeyStatusResponse,
+} from '@/features/channels/types'
 import { api } from '@/lib/api'
 import { requireServerSuccess } from '@/lib/server-error-message'
 
@@ -83,22 +93,123 @@ export interface FingerprintJob {
   finished_at?: number
 }
 
-export interface StartFingerprintPayload {
+export interface FingerprintContext {
   model: string
   endpoint_type: string
   count: number
-  token_budget: number
+  key_entry_id?: string
+  expected_rev?: number
+  key_index?: number
+}
+
+export interface FingerprintPreview extends FingerprintContext {
+  preview_id: string
+  expires_at: number
+  channel_id: number
+  probes: { id: string; prompt: string; expected_count: number }[]
+}
+
+export interface StartFingerprintPayload extends FingerprintContext {
+  preview_id: string
+}
+
+export interface FingerprintChannel {
+  id: number
+  type: number
+  models: string[]
+  is_multi_key: boolean
+  supported_endpoints?: ChannelSettings['supported_endpoints']
+}
+
+/** Read the existing sanitized channel view, never the credential endpoint. */
+export async function getFingerprintChannel(
+  channelId: number,
+  signal?: AbortSignal
+): Promise<FingerprintChannel> {
+  const response = await api.get<GetChannelResponse>(
+    `/api/channel/${channelId}`,
+    { signal }
+  )
+  const channel = requireServerSuccess(response.data).data
+  if (!channel || channel.id !== channelId) {
+    throw new Error('Channel does not exist')
+  }
+  return {
+    id: channel.id,
+    type: channel.type,
+    models: channel.models
+      .split(',')
+      .map((name) => name.trim())
+      .filter(Boolean),
+    is_multi_key: channel.channel_info.is_multi_key,
+    supported_endpoints: supportsChannelEndpointSelection(channel.type)
+      ? parseChannelSettings(channel.setting).supported_endpoints
+      : undefined,
+  }
+}
+
+/** Read only the masked allocation metadata from the existing management API. */
+export async function getFingerprintKeys(
+  channelId: number,
+  page: number,
+  signal?: AbortSignal
+) {
+  const response = await api.post<MultiKeyStatusResponse>(
+    '/api/channel/multi_key/manage',
+    {
+      channel_id: channelId,
+      action: 'get_key_status',
+      page,
+      page_size: 50,
+    },
+    { signal }
+  )
+  const data = requireServerSuccess(response.data).data
+  if (!data) {
+    throw new Error('Channel key configuration changed, reload and retry')
+  }
+  return {
+    page: data.page,
+    total_pages: data.total_pages,
+    revision: data.revision,
+    keys: (data.keys ?? []).map(
+      (key): KeyStatus => ({
+        id: key.id,
+        rev: key.rev,
+        index: key.index,
+        status: key.status,
+        key_preview: key.key_preview,
+        scope_mode: key.scope_mode,
+        models: key.models,
+      })
+    ),
+  }
+}
+
+/** Preview generates server-held prompts only; it does not dispatch a probe. */
+export async function previewChannelFingerprint(
+  channelId: number,
+  payload: FingerprintContext,
+  signal?: AbortSignal
+): Promise<FingerprintPreview> {
+  const response = await api.post<{
+    success: boolean
+    message?: string
+    data: FingerprintPreview
+  }>(`/api/channel/${channelId}/fingerprint/preview`, payload, { signal })
+  return requireServerSuccess(response.data).data
 }
 
 export async function startChannelFingerprint(
   channelId: number,
-  payload: StartFingerprintPayload
+  payload: StartFingerprintPayload,
+  signal?: AbortSignal
 ) {
   const response = await api.post<{
     success: boolean
     message?: string
     data: FingerprintJob
-  }>(`/api/channel/${channelId}/fingerprint`, payload)
+  }>(`/api/channel/${channelId}/fingerprint`, payload, { signal })
   return requireServerSuccess(response.data).data
 }
 
@@ -117,12 +228,17 @@ export async function getChannelFingerprint(
 
 export async function cancelChannelFingerprint(
   channelId: number,
-  jobId: string
+  jobId: string,
+  signal?: AbortSignal
 ) {
   const response = await api.post<{
     success: boolean
     message?: string
     data: FingerprintJob
-  }>(`/api/channel/${channelId}/fingerprint/${jobId}/cancel`, {})
+  }>(
+    `/api/channel/${channelId}/fingerprint/${jobId}/cancel`,
+    {},
+    { signal }
+  )
   return requireServerSuccess(response.data).data
 }

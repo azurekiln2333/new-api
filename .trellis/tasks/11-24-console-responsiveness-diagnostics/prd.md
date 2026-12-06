@@ -1,7 +1,7 @@
 # Console responsiveness and diagnostics
 ## Goal and authorization
 Make channel reads and management writes responsive, unify batch-code operations, and expose useful diagnostic/usage information in existing console surfaces.
-The user explicitly authorized task planning, immediate implementation by FOUR existing Pi workers, review, commit, push, tag and CI/CD on 2026-11-24. No additional planning approval is required. No direct production deployment.
+The user explicitly authorized task planning, immediate implementation by FOUR existing Pi workers, review, commit, push, tag and CI/CD on 2026-11-24. No additional planning approval is required. On 2026-11-26 the user clarified that production updates use Watchtower: publish the verified fork image/`latest` through the existing release workflow. No server login or manual restart is needed for this delivery. Publication alone does not prove the running container has updated.
 **NO LOCAL TESTS, BUILDS, VET, LINT, TYPECHECKS, GOFMT CHECKS, DATABASE PROBES, BENCHMARKS OR EXECUTABLE VALIDATION. All validation runs only in GitHub Actions.**
 ## Requirements
 | ID | Observable requirement | Owner |
@@ -9,7 +9,7 @@ The user explicitly authorized task planning, immediate implementation by FOUR e
 | R1 | Refresh/open channel management and fingerprint channel dropdown without full-table/per-row query amplification; correct SQL pagination/filter totals, authoritative allocation state and cancellation | pi-keys |
 | R2 | Management create/save must not appear frozen. Persisted success closes dialog and updates visible state promptly; background propagation/refetch does not block it. Pending/error/unknown outcomes are visible; retry cannot silently duplicate code batches. Preserve durable audit and immediate local routing correctness | pi-billing + pi-keys |
 | R3 | Invitation and registration/redemption code management share selection/export/action patterns: entire newly created batch downloadable/copyable, historical batch recoverable, current-page and cross-page filtered selection/export supported. Invitation rows use redemption's compact density and shared row-action menu; long names and wrapping inline actions must not inflate row height. Preserve distinct business semantics and confirmation/disabled states | pi-billing |
-| R4 | Card header omits the entire channel-type badge/slot; the existing channel name renderer occupies that position, with ID below. Concurrency 0/limit plus icons next; used Tokens, billed used quota / total, response and last-test follow; priority/weight last. Numerator is channel.used_quota even when local quota is disabled; known ledger-off/disabled/unconfigured total is 0; only ledger-enabled and budget-enabled configured total is limit_quota. Unknown loading/failure must not masquerade as 0. Response and relative last-test labels/values display completely without clipping. Preserve privacy, aggregate rows, details and table type display | pi-ui |
+| R4 | User clarification 2026-11-27: keep the channel-type icon immediately before the channel name; remove only the type text. Preserve every other current card position, metric, action and ID display. Table/list layout must expose the same existing channel-address jump icon and destination as cards. Numerator is channel.used_quota even when local quota is disabled; known ledger-off/disabled/unconfigured total is 0; only ledger-enabled and budget-enabled configured total is limit_quota. Unknown loading/failure must not masquerade as 0. Preserve privacy, aggregate rows, details and table type display | pi-ui |
 | R5 | Fingerprint shows three prompt/output cards below controls, actual prompts and actual replies, live queued/running/complete/error states; preserve score/cancel/limits, admin-only access, do not launch extra paid probes | pi-ui |
 | R6 | Common log columns: time, user, model, stream, Token usage, duration, cost, channel, processing node; remaining fields afterward | pi-ui |
 | R7 | Public homepage signed-in avatar navigates directly to console; console avatar opens menu. Hide overview onboarding guide for admins, including entry/reminder; preserve initial installer | pi-logs |
@@ -122,13 +122,38 @@ The user supplied the rendered body of `https://lm.ikale.io/` and explicitly req
 
 Fix the slow/incomplete channel selector and confusing standalone Previous/Next paging controls. Include a selectable Key for multi-Key channels; model scope and effective endpoint/request follow the selected channel and stable Key identity/revision. Supported conversion remains available and stale selections never silently choose another Key. Compare against the user's installed `custom-20261126-37a4174`; do not explain an already-released defect as merely unpublished work.
 
+### R5 correction — Configuration-derived routing (2026-11-27)
+
+Fingerprint controls are channel, model and optional Key. Remove the endpoint
+selector and visible estimated-budget setting. Derive endpoint, protocol,
+upstream address and mapping from effective channel/Key configuration on the
+server. Automatic selection only uses currently eligible Keys for the model;
+an explicitly selected stable Key is never silently replaced. Preserve current
+scope, availability, identity/revision and budget controls. Retain truthful
+per-sample progress and explicit failed-sample retry; do not claim a pending
+branch is already deployed to the user.
+
 ## R37 — Multi-key management, discovery and identifiable previews (2026-11-26)
+
+The user again reported unchanged masking and the two icons to the right of Bind
+User after the `custom-20261126-60928d8` release. Those icons are Set Quota and
+Reset used amount. Make their availability understandable and let quota
+inspection explain inactive accounting; retain server accounting/revision guards.
+Static credential append must not depend on enabling the quota ledger.
 
 Add credentials directly from multi-key management without returning to channel edit. Ordinary distinct-key addition must not depend on enabling the quota ledger; preserve sensitive permissions, supported credential types, revision conflicts and duplicate-allocation rules.
 
 Expose model mapping alongside upstream discovery in multi-key management using the existing editor and the authoritative mapping scope. Channel edit must also fetch models across all of that channel's Keys and deduplicate their union. After explicit confirmation, models added to a Key must also join the channel's total catalog, preserving existing models and other Keys. Fetch alone must not silently save; partial failures remain visible and cannot erase previously configured models.
 
 In multi-key management and channel testing, show a server-masked prefix plus suffix with useful identifying characters, for example `sk-abcd...wxyz`. Never return a complete short credential or structured credential secrets, and never fetch raw credentials solely to format the preview. Selection identity remains stable Key ID/revision, not the preview.
+
+## R37 clarification — Independent Key mapping and selected discovery (2026-11-27)
+
+Each stable Key allocation needs its own editable model mapping, reusing the channel editor interaction. An exact per-Key source rule overrides the same channel source rule; absent overrides inherit channel mappings, and clearing Key overrides restores that inheritance. Public authorization and billing identity remain unchanged, while the resolved upstream target keeps its exact spelling. Selection, admission, ordinary relay, diagnostics and cross-node publication must agree on the effective mapping. Two allocations with the same credential retain independent stable IDs and policies.
+
+Upstream discovery in multi-Key management presents a separate model-selection box for each Key. Fetching does not save. Explicit confirmation adds only selected models to the corresponding Key and additively unions them into the channel catalog. Preserve unselected existing models, other Keys, partial failures and stale-revision conflicts. Channel edit also fetches all Keys and offers their deduplicated catalog.
+
+The user reports that adding an already present credential still fails with an inactive local-budget/allocation error. Ordinary credential/allocation creation must be usable without activating optional local-budget accounting. Trace and remove inappropriate activation coupling while preserving identity/revision, authorization, active-request and actual budget controls; do not activate accounting as a workaround.
 
 ## R38 — Explicit connectivity testing beyond a Key's configured model scope (2026-11-26)
 
@@ -141,6 +166,18 @@ After an observed successful test of an out-of-scope model, offer an explicit on
 The user reports that saving `deepseek-r1` mapped to upstream `DeepSeek-R1` does not take effect on both another node and the main node. Trace form submission, persisted mapping, local publication, cross-node synchronization and the actual upstream model value; do not presume replication is the cause. Preserve case-only mappings exactly and verify them through an observable request regression.
 
 Add configurable case-insensitive model-ID matching. The user confirmed both a site-wide setting and a per-channel setting, with the site-wide setting disabled by default. Channels inherit that setting by default and can explicitly enable or disable it. Preserve the configured canonical/upstream spelling, give exact matches priority, and explicitly handle case-fold collisions rather than selecting an arbitrary model. Authentication/model scopes, routing and billing must agree on the resolved identity; this option must not widen permissions or substitute pricing silently. Establish the configuration boundary from source before implementation.
+
+## R40 — User edits and disable actions through another node (2026-11-26)
+
+The user reports that editing or disabling a user through another node remains
+pending with a spinner. Trace browser mutation completion, console forwarding,
+authoritative user writes, session revocation, token/user cache invalidation,
+audit and synchronization separately. Remove demonstrated avoidable blocking and
+bound failed operations while preserving immediate authorization correctness.
+Do not report success before required durable/security changes or defer revocation
+without a proven authoritative fence. Keep edits/disable semantics, permissions,
+audit, concurrent-use safety and honest failure/retry behavior. Source-only
+diagnosis is not proof of the live deployment's latency or cross-node recovery.
 
 ## R36 — Multiple upstream addresses and per-Key upstream protocols
 

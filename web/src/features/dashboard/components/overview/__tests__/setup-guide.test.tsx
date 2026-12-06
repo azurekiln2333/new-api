@@ -27,15 +27,18 @@ import { act, cleanup, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import type { QuotaDataItem } from '@/features/dashboard/types'
 import { api } from '@/lib/api'
 import { useAuthStore } from '@/stores/auth-store'
 import { useSystemConfigStore } from '@/stores/system-config-store'
 
 import { OverviewDashboard } from '../overview-dashboard'
+import { SummaryCards } from '../summary-cards'
 
 const storageKey = 'dashboard_overview_setup_guide_expanded'
 let client: QueryClient
 let keyLookupError: Error | null
+let quotaData: QuotaDataItem[]
 
 beforeEach(() => {
   window.localStorage.clear()
@@ -52,6 +55,7 @@ beforeEach(() => {
     defaultOptions: { queries: { retry: false } },
   })
   keyLookupError = null
+  quotaData = []
   vi.spyOn(api, 'get').mockImplementation(async (url) => {
     switch (url) {
       case '/api/token/?p=1&size=10':
@@ -78,7 +82,7 @@ beforeEach(() => {
       case '/api/user/models':
         return { data: { success: true, data: ['gpt-4o-mini'] } }
       case '/api/data/self':
-        return { data: { success: true, data: [] } }
+        return { data: { success: true, data: quotaData } }
       default:
         throw new Error(`Unexpected dashboard request: ${url}`)
     }
@@ -93,9 +97,9 @@ afterEach(() => {
   window.localStorage.clear()
 })
 
-async function renderOverview() {
+async function renderOverview(component = OverviewDashboard) {
   const router = createRouter({
-    routeTree: createRootRoute({ component: OverviewDashboard }),
+    routeTree: createRootRoute({ component }),
     history: createMemoryHistory({ initialEntries: ['/'] }),
   })
   await router.load()
@@ -107,6 +111,40 @@ async function renderOverview() {
 }
 
 describe('overview setup guide', () => {
+  it('keeps wallet metrics visible without links or buttons in the summary', async () => {
+    quotaData = [{ created_at: Math.floor(Date.now() / 1000), quota: 250000 }]
+    await renderOverview(SummaryCards)
+
+    expect(await screen.findByText('~4 days')).toBeVisible()
+    expect(screen.getByText('Credit remaining')).toBeVisible()
+    expect(screen.getByText('$2')).toBeVisible()
+    for (const label of screen.getAllByText('Last 24h usage')) {
+      expect(label).toBeVisible()
+    }
+    for (const amount of screen.getAllByText('$0.5')) {
+      expect(amount).toBeVisible()
+    }
+    expect(screen.getByText('Runway')).toBeVisible()
+    expect(screen.queryByRole('link')).not.toBeInTheDocument()
+    expect(screen.queryByRole('button')).not.toBeInTheDocument()
+  })
+
+  it('keeps Add credits linked to the wallet when setup is incomplete', async () => {
+    useAuthStore.getState().auth.setUser({
+      id: 1,
+      username: 'dashboard-user',
+      role: 1,
+      quota: 0,
+      used_quota: 0,
+      request_count: 1,
+    })
+    await renderOverview()
+
+    const addCredits = await screen.findByRole('link', { name: /Add credits/ })
+    expect(addCredits).toBeVisible()
+    expect(addCredits).toHaveAttribute('href', '/wallet')
+  })
+
   it('shows usage first and only a header entry when setup is complete', async () => {
     await renderOverview()
 

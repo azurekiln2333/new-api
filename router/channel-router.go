@@ -99,6 +99,7 @@ var channelPermissionRoutes = []permissionRoute{
 	// Model fingerprint checks are an operator-triggered, bounded probe run that
 	// reuses the channel test path, so starting one spends the operator's
 	// upstream quota and needs the channel operate permission.
+	{method: http.MethodPost, path: "/:id/fingerprint/preview", permission: authz.ChannelOperate, handler: controller.PreviewChannelFingerprint},
 	{method: http.MethodPost, path: "/:id/fingerprint", permission: authz.ChannelOperate, handler: controller.StartChannelFingerprint},
 	{method: http.MethodGet, path: "/:id/fingerprint/:job_id", permission: authz.ChannelOperate, handler: controller.GetChannelFingerprint},
 	{method: http.MethodPost, path: "/:id/fingerprint/:job_id/cancel", permission: authz.ChannelOperate, handler: controller.CancelChannelFingerprint},

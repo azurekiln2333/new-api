@@ -51,3 +51,20 @@ Record exact final SHA, database versions, commands, result artifacts and any sk
 ## Rollout handoff
 
 Separate software verification from deployment readiness. Provide the all-writer migration order, old-buffer treatment, backfill/readiness/coverage procedure, native TTL prerequisite, backup reference and rollback limits. Inform the user when the implementation and required hosted checks pass; do not perform their later 24-hour production cleanup from this session.
+
+## Foundation source disposition — 2026-11-26
+
+The exact five model paths are saved/frozen and independently SOURCE ACCEPTED by
+native `r24_foundation_review`, with no concrete findings. Saved selectors are
+`TestUsageEventFoundationDatabaseMatrix`, `TestUsageEventInputBoundsAndIdentity`
+and `TestMigrationSchemaStability/usage_statistics_foundation`. No compiler,
+database, race or released-upgrade validation ran locally. Root's latest-release
+probe/workflow changes receive their separate source review before capture.
+
+The exported API is Prepare/Confirm/Apply with context and Tx variants, plus
+bounded `RecoverUsageEventProjections`. Prepare takes finalized facts and
+pending/ready state; Confirm takes `UsageEventOutcome{State, EvidenceRef}`. This
+does not authorize source promotion during recovery or claim source integration.
+The original foundation writer now performs read-only source-integration planning;
+all five saved paths stay frozen. Proposed caller/test paths require root handoff
+before implementation, especially the R34-owned violation-fee normalization seam.

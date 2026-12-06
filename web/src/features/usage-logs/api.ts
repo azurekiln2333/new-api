@@ -81,16 +81,26 @@ async function fetchLogStats<T>(
 export const getAllLogs = (params: GetLogsParams = {}) =>
   fetchLogs('/api/log', params, true)
 
+function selfLogParams<T extends GetLogStatsParams>(params: T) {
+  const {
+    user_scope: _scope,
+    username: _username,
+    channel: _channel,
+    ...self
+  } = params
+  return self
+}
+
 export const getUserLogs = (
-  params: Omit<GetLogsParams, 'username' | 'channel'> = {}
-) => fetchLogs('/api/log', params, false)
+  params: Omit<GetLogsParams, 'username' | 'channel' | 'user_scope'> = {}
+) => fetchLogs('/api/log', selfLogParams(params), false)
 
 export const getLogStats = (params: GetLogStatsParams = {}) =>
   fetchLogStats('/api/log', params, true)
 
 export const getUserLogStats = (
-  params: Omit<GetLogStatsParams, 'username' | 'channel'> = {}
-) => fetchLogStats('/api/log', params, false)
+  params: Omit<GetLogStatsParams, 'username' | 'channel' | 'user_scope'> = {}
+) => fetchLogStats('/api/log', selfLogParams(params), false)
 
 /**
  * Stream the logs matching params, newest first. The server sends one JSON
@@ -103,7 +113,10 @@ export async function exportLogs(
   options: { signal: AbortSignal; onLog: (log: UsageLog) => void }
 ): Promise<number> {
   const queryParams = buildQueryParams(
-    params as unknown as Record<string, unknown>
+    (isAdmin ? params : selfLogParams(params)) as unknown as Record<
+      string,
+      unknown
+    >
   )
   const response = await fetch(
     `${buildApiPath('/api/log', isAdmin)}/export?${queryParams}`,

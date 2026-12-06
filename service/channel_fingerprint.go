@@ -149,9 +149,9 @@ type fingerprintRegistry struct {
 
 var fingerprintJobs = fingerprintRegistry{jobs: map[string]*FingerprintJob{}, now: time.Now}
 
-// StartChannelFingerprint validates the run, records its budget and starts the
-// probes. It returns as soon as the run is admitted; the run continues on its
-// own bounded context, so the HTTP request finishing does not stop it.
+// StartChannelFingerprint is the internal direct-start primitive used by
+// bounded service tests and trusted in-process callers. Console HTTP starts
+// must use StartChannelFingerprintPreview so retries retain one accepted job.
 func StartChannelFingerprint(
 	parent context.Context,
 	request FingerprintRequest,
@@ -167,11 +167,31 @@ func StartChannelFingerprint(
 	if request.Count < 1 || request.Count > fingerprintMaxChallenges {
 		return nil, fmt.Errorf("the challenge count must be between 1 and %d", fingerprintMaxChallenges)
 	}
-	detector, err := loadFingerprintDetector(parent)
+	challenges, err := lmfp.Challenges(request.Count)
 	if err != nil {
 		return nil, err
 	}
-	challenges, err := lmfp.Challenges(request.Count)
+	return startChannelFingerprintWithChallenges(parent, request, challenges, probe, nil)
+}
+
+func startChannelFingerprintWithChallenges(
+	parent context.Context,
+	request FingerprintRequest,
+	challenges []lmfp.Challenge,
+	probe FingerprintProber,
+	onAccepted func(*FingerprintJob),
+) (*FingerprintJob, error) {
+	model := strings.TrimSpace(request.Model)
+	if model == "" {
+		return nil, errors.New("a model is required")
+	}
+	if request.Count == 0 {
+		request.Count = len(challenges)
+	}
+	if request.Count < 1 || request.Count > fingerprintMaxChallenges || request.Count != len(challenges) {
+		return nil, fmt.Errorf("the challenge count must be between 1 and %d", fingerprintMaxChallenges)
+	}
+	detector, err := loadFingerprintDetector(parent)
 	if err != nil {
 		return nil, err
 	}
@@ -207,6 +227,9 @@ func StartChannelFingerprint(
 	}
 	if probeTimeout > fingerprintMaxProbeTimeout {
 		return nil, fmt.Errorf("the probe timeout cannot exceed %s", fingerprintMaxProbeTimeout)
+	}
+	if parent == nil {
+		parent = context.Background()
 	}
 	// The run outlives the HTTP request that started it: WithoutCancel keeps its
 	// values while dropping the handler's cancellation, and the timeout bounds
@@ -247,6 +270,11 @@ func StartChannelFingerprint(
 	if err := fingerprintJobs.add(job); err != nil {
 		cancel()
 		return nil, err
+	}
+	// Preview acceptance records this exact job ID while its registry lock is
+	// still held and before the worker goroutine can dispatch a paid probe.
+	if onAccepted != nil {
+		onAccepted(job)
 	}
 	go runFingerprintJob(runCtx, job, challenges, detector, probe, probeTimeout)
 	return job.snapshot(), nil

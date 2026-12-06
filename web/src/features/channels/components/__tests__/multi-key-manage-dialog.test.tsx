@@ -78,8 +78,8 @@ function keyStatusResponse(keys: KeyStatus[]) {
         page_size: 10,
         total_pages: 1,
         enabled_count: enabled,
-        manual_disabled_count: 0,
-        auto_disabled_count: keys.length - enabled,
+        manual_disabled_count: keys.filter((key) => key.status === 2).length,
+        auto_disabled_count: keys.filter((key) => key.status === 3).length,
       },
     },
   }
@@ -184,16 +184,20 @@ test('after a key is deleted, Escape closes Manage Keys and not the dialog that 
   const manage = await screen.findByRole('dialog', {
     name: /Multi-Key Management/,
   })
-  const row = await within(manage).findByRole('row', { name: /^2\./ })
+  const row = await within(manage).findByRole('row', {
+    name: /\b2\.\s+-/,
+  })
   await user.click(within(row).getByRole('button', { name: 'Delete' }))
   await user.click(await screen.findByRole('button', { name: 'Continue' }))
 
   await waitFor(() =>
     expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument()
   )
-  expect(
-    within(manage).queryByRole('row', { name: /^2\./ })
-  ).not.toBeInTheDocument()
+  await waitFor(() =>
+    expect(
+      within(manage).queryByRole('row', { name: /\b2\.\s+-/ })
+    ).not.toBeInTheDocument()
+  )
   expect(post).toHaveBeenNthCalledWith(
     2,
     '/api/channel/multi_key/manage',
@@ -330,7 +334,9 @@ test.each([
       name: /Multi-Key Management/,
     })
     const keyList = within(manager).getByRole('region', { name: 'API Keys' })
-    const row = await within(manager).findByRole('row', { name: /^2\./ })
+    const row = await within(manager).findByRole('row', {
+      name: /\b9007199254740995\b/,
+    })
     await user.click(within(row).getByRole('button', { name: action }))
 
     const editor = await screen.findByRole('dialog', { name: action })
@@ -400,6 +406,7 @@ test('changing channels discards an open binding draft and ignores its late save
     ...multiKeyChannel,
     id: 8,
     name: 'Next Channel',
+    models: 'next-channel-model,next-channel-other',
   })
   const view = (channel: Channel) => (
     <QueryClientProvider client={client}>
@@ -427,9 +434,11 @@ test('changing channels discards an open binding draft and ignores its late save
 
   rerender(view(nextChannel))
   await screen.findByRole('dialog', { name: /Next Channel/ })
-  expect(
-    screen.queryByRole('dialog', { name: 'Bind User' })
-  ).not.toBeInTheDocument()
+  await waitFor(() =>
+    expect(
+      screen.queryByRole('dialog', { name: 'Bind User' })
+    ).not.toBeInTheDocument()
+  )
   await act(async () => {
     resolveSave({
       data: { success: true, data: { channel_models: ['old-channel-model'] } },
@@ -451,6 +460,19 @@ test('changing channels discards an open binding draft and ignores its late save
       screen.queryByRole('dialog', { name: 'Bind User' })
     ).not.toBeInTheDocument()
   )
+  await user.click(screen.getByRole('button', { name: 'Set Models' }))
+  await user.click(screen.getByRole('combobox', { name: 'All models' }))
+  expect(
+    await screen.findByRole('option', { name: 'next-channel-model' })
+  ).toBeVisible()
+  expect(
+    screen.getByRole('option', { name: 'next-channel-other' })
+  ).toBeVisible()
+  expect(
+    screen.queryByRole('option', { name: 'old-channel-model' })
+  ).not.toBeInTheDocument()
+  await user.keyboard('{Escape}')
+  await user.click(screen.getByRole('button', { name: 'Cancel' }))
 })
 
 test.each([
@@ -547,9 +569,9 @@ test('a plugin channel shows each key its own balance', async () => {
     </QueryClientProvider>
   )
 
-  const first = await screen.findByRole('row', { name: /^1\./ })
+  const first = await screen.findByRole('row', { name: /\b1\.\s+-/ })
   expect(within(first).getByText('CN¥42')).toBeInTheDocument()
-  const second = screen.getByRole('row', { name: /^2\./ })
+  const second = screen.getByRole('row', { name: /\b2\.\s+-/ })
   expect(within(second).getByText('75% used')).toBeInTheDocument()
   expect(within(second).getByText('Daily: 30 / 40')).toBeInTheDocument()
   expect(
@@ -558,7 +580,7 @@ test('a plugin channel shows each key its own balance', async () => {
   const balanceColumn = screen
     .getAllByRole('columnheader')
     .findIndex((header) => header.textContent === 'Balance')
-  const third = screen.getByRole('row', { name: /^3\./ })
+  const third = screen.getByRole('row', { name: /\b3\.\s+-/ })
   expect(within(third).getAllByRole('cell')[balanceColumn]).toHaveTextContent(
     /^-$/
   )

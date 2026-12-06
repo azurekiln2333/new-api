@@ -80,12 +80,13 @@ type channelUpstreamGate struct {
 // of queue length. Waiters park on their own result channel, never a Redis
 // blocking command or a periodic Redis query in each request goroutine.
 type channelWaitCoordinator struct {
-	mu      sync.Mutex
-	client  *redis.Client
-	entries []*channelWaitEntry
-	busy    map[int]*channelUpstreamGate
-	wake    chan struct{}
-	running bool
+	mu             sync.Mutex
+	client         *redis.Client
+	entries        []*channelWaitEntry
+	pendingCleanup []redis.Cmder
+	busy           map[int]*channelUpstreamGate
+	wake           chan struct{}
+	running        bool
 }
 
 func newChannelWaitCoordinator(client *redis.Client) *channelWaitCoordinator {
@@ -310,7 +311,7 @@ func (c *channelWaitCoordinator) run() {
 		}
 		c.mu.Lock()
 		c.dispatchLocked(time.Now())
-		if len(c.entries) == 0 {
+		if len(c.entries) == 0 && len(c.pendingCleanup) == 0 {
 			c.running = false
 			c.mu.Unlock()
 			return
@@ -493,6 +494,9 @@ func (c *channelWaitCoordinator) dispatchRedisLocked() {
 	_, _ = pipe.Exec(ctx)
 	remaining := make([]*channelWaitEntry, 0, len(c.entries))
 	cleanup := c.client.Pipeline()
+	for _, command := range c.pendingCleanup {
+		_ = cleanup.Process(context.Background(), command)
+	}
 	for i, entry := range c.entries {
 		var grant *ChannelWaitGrant
 		var apiErr *types.NewAPIError
@@ -548,7 +552,14 @@ func (c *channelWaitCoordinator) dispatchRedisLocked() {
 	c.entries = remaining
 	cleanupCtx, cleanupCancel := context.WithTimeout(context.Background(), channelCapacityRedisTimeout)
 	defer cleanupCancel()
-	_, _ = cleanup.Exec(cleanupCtx)
+	pending, cleanupErr := cleanup.Exec(cleanupCtx)
+	c.pendingCleanup = nil
+	if cleanupErr != nil {
+		// These commands target only the original ticket/owner, so retrying an
+		// ambiguous cleanup cannot remove a successor's lease or probe. Keep the
+		// coordinator alive even after every waiter has received its result.
+		c.pendingCleanup = pending
+	}
 }
 
 // Called with localChannelWait.mu held, before the ordinary local admission

@@ -33,7 +33,7 @@ func OaiResponsesHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http
 		return nil, types.NewOpenAIError(err, types.ErrorCodeBadResponseBody, http.StatusInternalServerError)
 	}
 	if oaiError := responsesResponse.GetOpenAIError(); oaiError != nil && oaiError.Type != "" {
-		return nil, types.WithOpenAIError(*oaiError, resp.StatusCode)
+		return nil, types.WithOpenAIError(*oaiError, resp.StatusCode, types.ErrOptionWithUpstreamResponse())
 	}
 
 	info.ObserveResponseModel(responsesResponse.Model)
@@ -111,7 +111,7 @@ func OaiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 		sawWork = sawWork || responsesFailureHasBillableWork(streamResponse) || (!failed && isResponsesSubstantiveEvent(streamResponse))
 		if failed {
 			terminalFailure = responsesStreamFailure(streamResponse, data)
-			info.StreamStatus.MarkFailed(string(terminalFailure.GetErrorCode()), string(terminalFailure.GetErrorType()), terminalFailure.StatusCode)
+			info.StreamStatus.MarkFailed(string(terminalFailure.GetErrorCode()), terminalFailure.GetInternalErrorType(), terminalFailure.StatusCode)
 			if gate != nil && !gate.Committed() && !sawWork {
 				earlyFailure = terminalFailure
 				gate.Discard()
@@ -145,7 +145,9 @@ func OaiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 				return
 			}
 		}
-		if failed && streamResponse.Type != "response.failed" {
+		if failed {
+			// Accounting above consumed the untouched upstream event. Emit only
+			// the safe error envelope, never the provider's failed-event body.
 			writeResponsesTerminalError(c, terminalFailure)
 			sr.Stop(terminalFailure)
 			return
@@ -294,7 +296,7 @@ func responsesStreamFailure(event dto.ResponsesStreamResponse, raw string) *type
 		message = "upstream stream failed before any output"
 	}
 	rejection := service.ClassifyUpstreamError(code, errorType, message)
-	return types.WithOpenAIError(types.OpenAIError{Code: code, Type: errorType, Message: message}, service.UpstreamRejectionStatusCode(rejection))
+	return types.WithOpenAIError(types.OpenAIError{Code: code, Type: errorType, Message: message}, service.UpstreamRejectionStatusCode(rejection), types.ErrOptionWithUpstreamResponse())
 }
 
 // responsesStreamTruncation reports a stream that ended without its terminal
@@ -324,6 +326,7 @@ func responsesStreamTruncation(status *relaycommon.StreamStatus) *types.NewAPIEr
 // stream that already delivered output, so the client sees a protocol error
 // instead of a silently truncated answer.
 func writeResponsesTerminalError(c *gin.Context, failure *types.NewAPIError) {
+	service.PrepareSafeClientError(c, failure)
 	payload := map[string]any{
 		"type": "response.failed",
 		"response": map[string]any{

@@ -37,6 +37,16 @@ const (
 
 type ErrorCode string
 
+type ClientErrorCategory string
+
+const (
+	ClientErrorUpstreamRejected         ClientErrorCategory = "relay.upstream_rejected"
+	ClientErrorUpstreamQuotaRestriction ClientErrorCategory = "relay.upstream_quota_restriction"
+	ClientErrorUpstreamRateLimit        ClientErrorCategory = "relay.upstream_rate_limit"
+	ClientErrorUpstreamUnavailable      ClientErrorCategory = "relay.upstream_unavailable"
+	ClientErrorUpstreamGeneric          ClientErrorCategory = "relay.upstream_error"
+)
+
 const (
 	ErrorCodeInvalidRequest         ErrorCode = "invalid_request"
 	ErrorCodeSensitiveWordsDetected ErrorCode = "sensitive_words_detected"
@@ -101,14 +111,16 @@ const (
 )
 
 type NewAPIError struct {
-	Err            error
-	RelayError     any
-	skipRetry      bool
-	recordErrorLog *bool
-	errorType      ErrorType
-	errorCode      ErrorCode
-	StatusCode     int
-	Metadata       json.RawMessage
+	Err               error
+	RelayError        any
+	skipRetry         bool
+	recordErrorLog    *bool
+	errorType         ErrorType
+	errorCode         ErrorCode
+	StatusCode        int
+	Metadata          json.RawMessage
+	upstreamResponse  bool
+	safeClientMessage string
 }
 
 // Unwrap enables errors.Is / errors.As to work with NewAPIError by exposing the underlying error.
@@ -131,6 +143,124 @@ func (e *NewAPIError) GetErrorType() ErrorType {
 		return ""
 	}
 	return e.errorType
+}
+
+// GetInternalErrorType exposes the original protocol type for host-only
+// classification. It must not be serialized as a client error projection.
+func (e *NewAPIError) GetInternalErrorType() string {
+	if e == nil {
+		return ""
+	}
+	switch provider := e.RelayError.(type) {
+	case OpenAIError:
+		if e.errorType == ErrorTypeOpenAIError {
+			return provider.Type
+		}
+	case ClaudeError:
+		if e.errorType == ErrorTypeClaudeError {
+			return provider.Type
+		}
+	}
+	return string(e.errorType)
+}
+
+// WithInternalErrorCode copies an error for intentional host normalization,
+// preserving its original cause, provider envelope, provenance and log policy.
+// Unlike client DTO round-tripping, this cannot replace internal provider data.
+func (e *NewAPIError) WithInternalErrorCode(code ErrorCode, ops ...NewAPIErrorOptions) *NewAPIError {
+	if e == nil {
+		return nil
+	}
+	result := *e
+	result.errorCode = code
+	for _, op := range ops {
+		op(&result)
+	}
+	return &result
+}
+
+// MarkUpstreamResponse records provenance without changing the error used by
+// retry, channel health, usage settlement or billing decisions.
+func (e *NewAPIError) MarkUpstreamResponse() {
+	if e != nil {
+		e.upstreamResponse = true
+	}
+}
+
+func (e *NewAPIError) IsUpstreamResponse() bool {
+	return e != nil && e.upstreamResponse
+}
+
+// SafeClientErrorCategory is a bounded, language-independent category for
+// client projections. The original provider code remains available internally.
+func (e *NewAPIError) SafeClientErrorCategory() ClientErrorCategory {
+	if e == nil {
+		return ClientErrorUpstreamGeneric
+	}
+	rateLimited := false
+	for _, field := range []string{string(e.errorCode), e.GetInternalErrorType()} {
+		switch strings.ToLower(strings.TrimSpace(field)) {
+		case "insufficient_quota", "quota_exceeded", "billing_hard_limit_reached", "billing_not_active",
+			"insufficient_balance", "credit_balance_too_low", "exceeded_current_quota_error",
+			"organization_quota_exceeded", "monthly_quota_exceeded":
+			return ClientErrorUpstreamQuotaRestriction
+		case "rate_limit_exceeded", "rate_limit_error", "requests_per_minute_exceeded",
+			"tokens_per_minute_exceeded", "too_many_requests", "rate_limited":
+			rateLimited = true
+		}
+	}
+	switch {
+	case e.StatusCode == http.StatusPaymentRequired:
+		return ClientErrorUpstreamQuotaRestriction
+	case e.StatusCode == http.StatusTooManyRequests || rateLimited:
+		return ClientErrorUpstreamRateLimit
+	case e.StatusCode >= http.StatusInternalServerError:
+		return ClientErrorUpstreamUnavailable
+	case e.StatusCode >= http.StatusBadRequest && e.StatusCode < http.StatusInternalServerError:
+		return ClientErrorUpstreamRejected
+	default:
+		return ClientErrorUpstreamGeneric
+	}
+}
+
+// SetSafeClientMessage stores a host-localized fixed category message. It is
+// ignored for local errors and never replaces Err or RelayError.
+func (e *NewAPIError) SetSafeClientMessage(message string) {
+	if e == nil || !e.upstreamResponse {
+		return
+	}
+	message = strings.TrimSpace(message)
+	if len(message) > 512 {
+		return
+	}
+	e.safeClientMessage = message
+}
+
+func (e *NewAPIError) SafeClientMessage() string {
+	if e == nil {
+		return ""
+	}
+	if e.safeClientMessage != "" {
+		return e.safeClientMessage
+	}
+	return e.SafeClientErrorCategory().DefaultMessage()
+}
+
+// DefaultMessage is the fixed English fallback and stored-log translation key.
+// It never contains provider-supplied text or request-specific values.
+func (category ClientErrorCategory) DefaultMessage() string {
+	switch category {
+	case ClientErrorUpstreamRejected:
+		return "The upstream provider rejected the request."
+	case ClientErrorUpstreamQuotaRestriction:
+		return "The upstream provider reported a quota restriction."
+	case ClientErrorUpstreamRateLimit:
+		return "The upstream provider is rate limiting requests."
+	case ClientErrorUpstreamUnavailable:
+		return "The upstream provider is temporarily unavailable."
+	default:
+		return "The upstream provider returned an error."
+	}
 }
 
 func (e *NewAPIError) Error() string {
@@ -164,6 +294,9 @@ func (e *NewAPIError) MaskSensitiveError(upstreamURLs ...string) string {
 	if e == nil {
 		return ""
 	}
+	if e.upstreamResponse {
+		return e.SafeClientMessage()
+	}
 	if e.Err == nil {
 		return string(e.errorCode)
 	}
@@ -195,6 +328,14 @@ func (e *NewAPIError) SetMessage(message string) {
 // ToOpenAIError masks the upstream addresses in the message; pass those of the
 // channel that produced the error, or none when no channel did.
 func (e *NewAPIError) ToOpenAIError(upstreamURLs ...string) OpenAIError {
+	if e != nil && e.upstreamResponse {
+		return OpenAIError{
+			Message: e.SafeClientMessage(),
+			Type:    string(ErrorTypeUpstreamError),
+			Param:   "",
+			Code:    string(e.SafeClientErrorCategory()),
+		}
+	}
 	var result OpenAIError
 	switch e.errorType {
 	case ErrorTypeOpenAIError:
@@ -229,6 +370,12 @@ func (e *NewAPIError) ToOpenAIError(upstreamURLs ...string) OpenAIError {
 
 // ToClaudeError masks the upstream addresses like ToOpenAIError.
 func (e *NewAPIError) ToClaudeError(upstreamURLs ...string) ClaudeError {
+	if e != nil && e.upstreamResponse {
+		return ClaudeError{
+			Type:    string(ErrorTypeUpstreamError),
+			Message: e.SafeClientMessage(),
+		}
+	}
 	var result ClaudeError
 	switch e.errorType {
 	case ErrorTypeOpenAIError:
@@ -394,6 +541,14 @@ func IsSkipRetryError(err *NewAPIError) bool {
 	}
 
 	return err.skipRetry
+}
+
+// ErrOptionWithUpstreamResponse is only for errors parsed from an upstream
+// response, never for local validation using an upstream-compatible envelope.
+func ErrOptionWithUpstreamResponse() NewAPIErrorOptions {
+	return func(e *NewAPIError) {
+		e.MarkUpstreamResponse()
+	}
 }
 
 func ErrOptionWithSkipRetry() NewAPIErrorOptions {

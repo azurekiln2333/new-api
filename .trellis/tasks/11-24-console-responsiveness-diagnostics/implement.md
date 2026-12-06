@@ -1,5 +1,23 @@
 # Execution
+## Release boundary correction — 2026-11-26
+
+PR #4 merged as `60928d8f207d1f874a2d64886a96a73c11d78469`; release workflow
+`45813059715` succeeded and published `custom-20261126-60928d8` plus GHCR
+`latest` at 12:23 UTC. Watchtower performs the user's deployment.
+
+Accepted R37 masked preview/direct append changes were left uncommitted and
+were NOT in that release. Root isolated those deltas in the sibling worktree
+`D:/My2KProjects/new-api-multikey-hotfix-20261126` on the released main, branch
+`fix/multikey-preview-actions-20261126`. Backend masking and frontend controls
+have separate owners there. Original R33 remains exclusively with finish_r33;
+all other original partial slices are preserved. No whole-task completion claim.
+
 ## Live continuation — 2026-11-26
+
+- Current pushed head a484445ef8eadc63d1783eafde7a15049a267462: CI45785253955 frontend139790287316 and backend139790287330 completed SUCCESS. Published frontend log reports289/289 files and3705/3705 tests passed; typecheck, format, both lints and production build passed. Root/relaykit/tokenkit vet, builds and tests passed. Both jobs checked out232963c5643e9a94657ca0e466682995a279646a; remote commit APIs independently confirm its tree6cb9d9aea0494ea07830be33fae1b248bbeff47a equals head. Integration139790286991 remains running at admission/waiting/streaming/timeout races, with no failed completed step in this bounded snapshot. PR4 remains draft/open; no new tag/release, published tag remains custom-20261126-37a4174. Uncaptured feature slices are not covered by this run.
+- User clarified R40 spinner is inside the security-verification dialog after selecting Disable. Frontend source trace identifies unbounded auth-refresh/browser-lock waits and a conditional password-encryption key-fetch wait; current hook cancellation/reset fences are present. Native backend trace identifies synchronous recordUserSecurityAudit after proof creation and before returning proof, writing LOG_DB without request context. These are concrete candidate blocking seams, not a verified live root cause. Native reviewer resumed after429; both investigations remain source-only and no R40 write boundary has opened.
+- User reported another cross-node spinner on editing/disabling users. R40 is recorded; native r33_review owns read-only backend trace and pH owns read-only frontend/transport trace. Preliminary backend evidence: disable waits for synchronous user-cache refresh, all-session revocation and sequential token-cache invalidation; several calls use background/no request context. No live timing or safe optimization is yet established; no implementation ownership expansion.
+- Latest frontend45779078756 completed with3704/3705 tests passing; only API-key Auto-group selector failed because exact accessible names concatenate adjacent spans. Corrected exact3 literals independently SOURCE ACCEPTED and captured a484445ef. Unsupported role-query option correction2aab94859 and task evidence08de21834 are included; root pushed a484445ef. Typecheck had exactly the already-fixed unsupported exact option, formatter skipped; both lints/build succeeded. No unhandled-error summary found in the full published job log. New exact-SHA CI remains required.
 
 - Narrow role-query correction is frozen, independently accepted and captured in2aab94859; string accessible-name equality is retained and the unsupported option removed. It is not yet pushed while root collects the running frontend test result. Current locale artifact45779078819 has an empty locales.patch at source3a974518b3eb7b3a98dca49ab18336d4d56c344e. A fresh read of all12 task Pi panes shows p2 resumed direct reads after /new; the others show frozen handoffs or fresh idle sessions, with no additional current100-turn error. No healthy session was reset.
 
@@ -145,3 +163,53 @@ After pJ identified the positional-Key race, pJ owns the narrow manual-test back
 - R26's original reviewer found cached administrator rows surviving same-session demotion. Owner corrected only its API/table/existing suite and re-froze exact11; pH owns final read-only review. Prior PAT/footer fixes remain accepted.
 - R5 backend froze6, but pH found arbitrary upstream code/type leaking through public retained errors. pJ reopens only its controller/existing controller suite for fixed-safe projection and malicious-refusal replay coverage. Root also requires the preview-to-final-wire prompt contract to account for configured overrides before claiming actual dispatched prompt identity. UI remains separately owned/unfrozen.
 - Native `plugin_submit_trace` traces the hosted plugin chip assertion without production edits; an empty queried list is not proof of state loss or a submit root cause. Preserve callback/full ordered payload assertions and establish actual component interaction first.
+
+## R37 / R5 user corrections and owners — 2026-11-27
+
+User clarified three multi-Key behaviors: each allocation needs an independent
+mapping list; fetched models must be displayed in a separate selectable box per
+Key and applied additively to that Key plus the channel catalog; repeated
+credentials must be addable without requiring optional local-budget activation.
+Per-Key exact-source overrides win over channel rules; missing overrides inherit.
+Root records these as R37 clarification in PRD, preserving stable ID/rev,
+authorization, actual budget checks and public billing identity.
+
+- w6E:p3 owns per-Key mapping in isolated `new-api-key-mapping-20261127`, based
+  on green PR6 head `9cb7f168f`; announce paths and publish DTO early.
+- w6E:p2 resumes discovery/manual diagnostics in `new-api-key-discovery-20261127`
+  after observed filesystem tool loss, new session and verified gpt-6.1-sol.
+- w5D:p6 traces repeated-key activation coupling against PR6; its earlier cache
+  reload exact4 remains separate and has a reviewer finding for cache-disabled
+  main startup/topic wiring. No cache acceptance yet.
+- w5D:pM now owns R5 fingerprint exact10 plus bounded process-local forwarding
+  guard and existing middleware regression. p3 has stopped fingerprint writes.
+  Remove endpoint chooser: channel/model/optional Key only; automatic selection
+  respects model eligibility, explicit Key is stable with no substitution,
+  endpoint/address/protocol/mapping derive from effective configuration. No
+  visible token-budget input. Preserve progress and failed-sample retry.
+- pK hands concrete R5 review findings to pM; acceptance under the earlier endpoint
+  selector contract cannot establish the newly requested behavior.
+
+R24 remains incomplete and top priority. Source, all readers, coverage/backfill
+and migration-probe lanes are actively implementing in `new-api-statistics-20261127`.
+Reader migration must not make lifetime/current statistics permanently unavailable;
+provide honest partial/unknown coverage separately from persisted numeric values,
+without inventing completeness or combining overlapping legacy dashboard totals.
+
+PR6 merged as `8d8f5e2faab25cbaeeb5da721d5f0a7c263e8d2f` after head9cb7f168f CI
+45877751336 all three jobs succeeded. Release run45887242142 started; no image
+publication claim yet. Previous main9f918c414 image latest and commit/custom tags
+were published by run45877178520; macOS binary job had still queued, so no final
+GitHub release/Watchtower pickup claim. Actual custom tag is custom-20261127-9f918c4.
+
+R33 exact19 source-accepted delta captured with specs/task record in f50b28bbb,
+pushed as PR8. Hosted validation pending. R40 PR7 failed frontend TS/lint while
+backend/integration passed; pH exact3 correction is frozen under pJ review.
+R34/R36 tool-loss sessions were restarted and verified back on gpt-6.1-sol;
+source completion and exact freeze are still required. No local validation ran.
+
+Hosted follow-up: initial run45878804471 failed frontend TS2345/internal-header
+typing and two lint rules while backend/integration passed. Exact3 correction
+35dfa7176 passed independent source review. Main8d8f5e2 was merged preserving
+both task records (only conflict); head482e790bb now runs CI45892496358. No local
+validation ran and prior-head pass is not current-head evidence.

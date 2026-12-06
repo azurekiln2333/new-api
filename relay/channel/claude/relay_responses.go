@@ -69,7 +69,13 @@ func ClaudeResponsesStreamHandler(c *gin.Context, resp *http.Response, info *rel
 		return sendResponsesEvent(event.Type, event.Payload)
 	}
 	failResponsesStream := func(err error) bool {
-		failureResults, handled := state.FailResponsesStream("server_error", err.Error(), "")
+		code, message := "server_error", err.Error()
+		if apiErr, ok := err.(*types.NewAPIError); ok && apiErr.IsUpstreamResponse() {
+			service.PrepareSafeClientError(c, apiErr)
+			projection := apiErr.ToOpenAIError()
+			code, message = string(apiErr.SafeClientErrorCategory()), projection.Message
+		}
+		failureResults, handled := state.FailResponsesStream(code, message, "")
 		if !handled {
 			return false
 		}
@@ -97,11 +103,12 @@ func ClaudeResponsesStreamHandler(c *gin.Context, resp *http.Response, info *rel
 			return
 		}
 		if claudeError := claudeResponse.GetClaudeError(); claudeError != nil && claudeError.Type != "" {
-			if failResponsesStream(fmt.Errorf("%s", claudeError.Message)) {
+			failure := types.WithClaudeError(*claudeError, http.StatusInternalServerError, types.ErrOptionWithUpstreamResponse())
+			if failResponsesStream(failure) {
 				sr.Stop(streamErr)
 				return
 			}
-			streamErr = types.WithClaudeError(*claudeError, http.StatusInternalServerError)
+			streamErr = failure
 			sr.Stop(streamErr)
 			return
 		}

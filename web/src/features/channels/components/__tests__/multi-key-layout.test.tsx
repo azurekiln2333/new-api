@@ -23,7 +23,7 @@ import {
   createRouter,
   RouterContextProvider,
 } from '@tanstack/react-router'
-import { cleanup, render, screen } from '@testing-library/react'
+import { cleanup, render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { createInstance } from 'i18next'
 import { useEffect, useState } from 'react'
@@ -151,8 +151,9 @@ afterEach(() => {
 })
 
 async function findKeyList() {
-  await screen.findByRole('columnheader', { name: 'Actions' })
-  return screen.getByRole('region', { name: 'API Keys' })
+  const keyList = await screen.findByRole('region', { name: 'API Keys' })
+  await within(keyList).findByRole('row', { name: /\b1\.\s+-/ })
+  return keyList
 }
 
 test('dialog widens beyond the default narrow width on desktop viewports', async () => {
@@ -166,14 +167,31 @@ test('the key list is the only scroll region and is keyboard focusable', async (
 
   expect(keyList).toHaveClass('overflow-auto', 'min-h-0', 'flex-1')
   expect(keyList).toHaveAttribute('tabindex', '0')
+  expect(keyList.parentElement).toHaveClass(
+    'flex',
+    'min-h-0',
+    'flex-1',
+    'flex-col',
+    'overflow-hidden'
+  )
+  expect(keyList.parentElement?.parentElement).toHaveClass(
+    'flex',
+    'h-full',
+    'min-h-0',
+    'flex-col',
+    'overflow-hidden'
+  )
   expect(screen.getByRole('dialog')).toContainElement(keyList)
 })
 
 test('statistics, toolbar and pagination stay outside the scrolling key list', async () => {
   const keyList = await findKeyList()
 
-  expect(keyList).not.toContainElement(screen.getByText('Manual Disabled'))
-  expect(keyList).not.toContainElement(screen.getByText('Auto Disabled'))
+  for (const label of ['Manual Disabled', 'Auto Disabled']) {
+    for (const element of screen.getAllByText(label)) {
+      expect(keyList).not.toContainElement(element)
+    }
+  }
   expect(keyList).not.toContainElement(
     screen.getByRole('button', { name: 'Refresh' })
   )
@@ -190,8 +208,11 @@ test('column headers stick to the top of the key list', async () => {
 })
 
 test('per-key actions stay pinned to the right edge without wrapping', async () => {
-  await findKeyList()
-  const [firstSetModels] = screen.getAllByRole('button', { name: 'Set Models' })
+  const keyList = await findKeyList()
+  const firstRow = within(keyList).getByRole('row', { name: /\b1\.\s+-/ })
+  const firstSetModels = within(firstRow).getByRole('button', {
+    name: 'Set Models',
+  })
 
   expect(screen.getByRole('columnheader', { name: 'Actions' })).toHaveClass(
     'sticky',
@@ -206,9 +227,12 @@ test('opening the models editor keeps it outside the scrolling key list', async 
   const keyList = await findKeyList()
   const user = userEvent.setup()
 
-  await user.click(screen.getAllByRole('button', { name: 'Set Models' })[0])
+  const firstRow = within(keyList).getByRole('row', { name: /\b1\.\s+-/ })
+  await user.click(within(firstRow).getByRole('button', { name: 'Set Models' }))
 
-  const modelsSelect = screen.getByRole('combobox', { name: 'All models' })
+  const modelsSelect = await screen.findByRole('combobox', {
+    name: 'All models',
+  })
   expect(keyList).not.toContainElement(modelsSelect)
   expect(screen.getByRole('button', { name: 'Save' })).toBeVisible()
 })

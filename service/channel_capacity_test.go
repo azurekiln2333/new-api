@@ -298,8 +298,14 @@ func TestChannelCapacityUnlimitedDetachedContinuationKeepsCounting(t *testing.T)
 // capacityRedisFaultHook injects a lost command or lost reply without timing
 // sleeps. Real Redis still owns every successful slot and renewal.
 type capacityRedisFaultHook struct {
-	before atomic.Bool
-	after  atomic.Bool
+	before        atomic.Bool
+	after         atomic.Bool
+	acquireAfter  atomic.Bool
+	cleanupBefore atomic.Bool
+	cleanupAfter  atomic.Bool
+	cleanupCalls  atomic.Int32
+	cleanupReady  chan struct{}
+	cleanupResume chan struct{}
 }
 
 func (h *capacityRedisFaultHook) BeforeProcess(ctx context.Context, cmd redis.Cmder) (context.Context, error) {
@@ -316,11 +322,40 @@ func (h *capacityRedisFaultHook) AfterProcess(_ context.Context, cmd redis.Cmder
 	return nil
 }
 
-func (*capacityRedisFaultHook) BeforeProcessPipeline(ctx context.Context, _ []redis.Cmder) (context.Context, error) {
+func (h *capacityRedisFaultHook) BeforeProcessPipeline(ctx context.Context, commands []redis.Cmder) (context.Context, error) {
+	for _, command := range commands {
+		if command.Name() == "eval" && command.Args()[1] == channelWaitRemoveLua {
+			h.cleanupCalls.Add(1)
+			if h.cleanupReady != nil {
+				select {
+				case h.cleanupReady <- struct{}{}:
+				default:
+				}
+				select {
+				case <-h.cleanupResume:
+				case <-ctx.Done():
+					return ctx, ctx.Err()
+				}
+			}
+			if h.cleanupBefore.Load() {
+				return ctx, context.DeadlineExceeded
+			}
+			break
+		}
+	}
 	return ctx, nil
 }
 
-func (*capacityRedisFaultHook) AfterProcessPipeline(context.Context, []redis.Cmder) error {
+func (h *capacityRedisFaultHook) AfterProcessPipeline(_ context.Context, commands []redis.Cmder) error {
+	for _, command := range commands {
+		if command.Name() != "eval" {
+			continue
+		}
+		if (command.Args()[1] == channelWaitAcquireLua && h.acquireAfter.Load()) ||
+			(command.Args()[1] == channelWaitRemoveLua && h.cleanupAfter.Load()) {
+			return context.DeadlineExceeded
+		}
+	}
 	return nil
 }
 
@@ -343,6 +378,159 @@ func TestChannelCapacityRedis(t *testing.T) {
 		}
 	}
 	channelID := int(time.Now().UnixNano())
+	t.Run("wait cleanup retries only failed pipelines", func(t *testing.T) {
+		for _, tc := range []struct {
+			name     string
+			before   bool
+			after    bool
+			canceled bool
+		}{
+			{name: "confirmed cleanup"},
+			{name: "cleanup command lost", before: true},
+			{name: "cleanup reply lost", after: true},
+			{name: "canceled ticket confirmed cleanup", canceled: true},
+			{name: "canceled ticket cleanup command lost", before: true, canceled: true},
+			{name: "canceled ticket cleanup reply lost", after: true, canceled: true},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				isolated := redis.NewClient(&redis.Options{Addr: address, MaxRetries: -1})
+				t.Cleanup(func() { _ = isolated.Close() })
+				fault := &capacityRedisFaultHook{}
+				isolated.AddHook(fault)
+				c := newChannelWaitCoordinator(isolated)
+				c.running = true // Drive the failed dispatch before starting recovery.
+				id := int(time.Now().UnixNano())
+				candidate := ChannelWaitCandidate{ChannelID: id, Settings: dto.ChannelSettings{MaxConcurrentRequests: common.GetPointer(1)}}
+				entry := channelWaitTestEntry(id, candidate)
+				waitCtx, cancel := context.WithCancel(ctx)
+				t.Cleanup(cancel)
+				entry.ctx = waitCtx
+				keys := []string{channelWaitGlobalKey, channelWaitUserKey(id), channelWaitQueueKey(id), channelWaitBusyKey(id), channelCapacityKey(id)}
+				t.Cleanup(func() { require.NoError(t, client.Del(ctx, keys[1:]...).Err()) })
+				t.Cleanup(func() { require.NoError(t, client.ZRem(ctx, channelWaitGlobalKey, entry.id).Err()) })
+				// An expired busy gate makes the ambiguous grant own both capacity
+				// and the probe. Its reply is lost while the real Redis writes remain.
+				// Cancellation instead leaves the ticket for the cleanup pipeline.
+				require.NoError(t, client.HSet(ctx, channelWaitBusyKey(id), "until", 0).Err())
+				require.Nil(t, c.register(entry, 1000, 20))
+				if tc.canceled {
+					cancel()
+				}
+				fault.acquireAfter.Store(true)
+				fault.cleanupBefore.Store(tc.before)
+				fault.cleanupAfter.Store(tc.after)
+				dispatchChannelWaitTest(c)
+				select {
+				case result := <-entry.result:
+					require.Nil(t, result.grant)
+					require.NotNil(t, result.err)
+					if tc.canceled {
+						assert.Equal(t, types.ErrorCodeDoRequestFailed, result.err.GetErrorCode())
+					} else {
+						assert.Equal(t, types.ErrorCodeChannelCapacityUnavailable, result.err.GetErrorCode())
+					}
+				default:
+					t.Fatal("wait dispatch did not return its result")
+				}
+				require.EqualValues(t, 1, fault.cleanupCalls.Load())
+				remaining, err := client.ZCard(ctx, channelCapacityKey(id)).Result()
+				require.NoError(t, err)
+				if tc.before && !tc.canceled {
+					assert.EqualValues(t, 1, remaining, "lost cleanup leaves the ambiguous owner until retry")
+					probe, err := client.HGet(ctx, channelWaitBusyKey(id), "probe").Result()
+					require.NoError(t, err)
+					assert.NotEmpty(t, probe)
+				} else {
+					assert.Zero(t, remaining)
+				}
+				for _, key := range keys[:3] {
+					_, err := client.ZScore(ctx, key, entry.id).Result()
+					if tc.canceled && tc.before {
+						require.NoError(t, err, "lost cleanup leaves the canceled wait ticket until retry")
+					} else {
+						assert.ErrorIs(t, err, redis.Nil)
+					}
+				}
+				wantCalls := int32(1)
+				done := make(chan struct{})
+				fault.cleanupReady = make(chan struct{}, 1)
+				fault.cleanupResume = make(chan struct{})
+				go func() {
+					c.run()
+					close(done)
+				}()
+				t.Cleanup(func() {
+					fault.cleanupBefore.Store(false)
+					fault.cleanupAfter.Store(false)
+					select {
+					case <-fault.cleanupResume:
+					default:
+						close(fault.cleanupResume)
+					}
+					c.notify()
+					select {
+					case <-done:
+					case <-time.After(3 * time.Second):
+						t.Error("cleanup coordinator did not stop")
+					}
+				})
+				if tc.before || tc.after {
+					// Let one recovery sweep fail, then hold the next one. The
+					// coordinator must survive both failures with no waiters left.
+					for attempt := range 2 {
+						c.notify()
+						select {
+						case <-fault.cleanupReady:
+						case <-done:
+							t.Fatal("coordinator stopped before retrying failed cleanup")
+						case <-time.After(3 * time.Second):
+							t.Fatal("coordinator did not retry failed cleanup")
+						}
+						wantCalls++
+						if attempt == 0 {
+							select {
+							case fault.cleanupResume <- struct{}{}:
+							case <-done:
+								t.Fatal("coordinator stopped during cleanup retry")
+							case <-time.After(3 * time.Second):
+								t.Fatal("cleanup retry did not resume")
+							}
+						}
+					}
+				}
+				// Cleanup must never remove another owner's slot or probe.
+				require.NoError(t, client.ZAdd(ctx, channelCapacityKey(id), &redis.Z{Score: float64(time.Now().Add(time.Minute).UnixMilli()), Member: "successor"}).Err())
+				require.NoError(t, client.HSet(ctx, channelWaitBusyKey(id), "probe", "successor", "probe_until", time.Now().Add(time.Minute).UnixMilli()).Err())
+				fault.acquireAfter.Store(false)
+				fault.cleanupBefore.Store(false)
+				fault.cleanupAfter.Store(false)
+				close(fault.cleanupResume)
+				select {
+				case <-done:
+				case <-time.After(3 * time.Second):
+					t.Fatal("cleanup recovery did not finish after the last waiter left")
+				}
+				assert.Equal(t, wantCalls, fault.cleanupCalls.Load())
+				owners, err := client.ZRange(ctx, channelCapacityKey(id), 0, -1).Result()
+				require.NoError(t, err)
+				assert.Equal(t, []string{"successor"}, owners)
+				probe, err := client.HGet(ctx, channelWaitBusyKey(id), "probe").Result()
+				require.NoError(t, err)
+				assert.Equal(t, "successor", probe)
+				for _, key := range keys[:3] {
+					_, err := client.ZScore(ctx, key, entry.id).Result()
+					assert.ErrorIs(t, err, redis.Nil, "cleanup removes only this wait ticket")
+				}
+				dispatchChannelWaitTest(c)
+				assert.Equal(t, wantCalls, fault.cleanupCalls.Load(), "confirmed cleanup is not replayed")
+				select {
+				case <-entry.result:
+					t.Fatal("cleanup retry delivered a duplicate waiter result")
+				default:
+				}
+			})
+		}
+	})
 	t.Run("independent clients and owner release", func(t *testing.T) {
 		first, apiErr := acquireRedisChannelCapacity(ctx, client, channelID, 2)
 		require.Nil(t, apiErr)

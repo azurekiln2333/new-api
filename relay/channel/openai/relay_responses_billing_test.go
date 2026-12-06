@@ -16,6 +16,7 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
+	"github.com/QuantumNous/new-api/i18n"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	relayconstant "github.com/QuantumNous/new-api/relay/constant"
 	"github.com/QuantumNous/new-api/relay/helper"
@@ -783,6 +784,7 @@ func TestOaiResponsesStreamHandlerFailsBeforeCommit(t *testing.T) {
 // Once the client has usable output, a later failure is delivered inside the
 // open stream. It is never replayed, because the client already saw the answer.
 func TestOaiResponsesStreamHandlerKeepsPostCommitFailureInStream(t *testing.T) {
+	require.NoError(t, i18n.Init())
 	gin.SetMode(gin.TestMode)
 	oldTimeout := constant.StreamingTimeout
 	constant.StreamingTimeout = 30
@@ -791,10 +793,12 @@ func TestOaiResponsesStreamHandlerKeepsPostCommitFailureInStream(t *testing.T) {
 	})
 
 	const delta = `{"type":"response.output_text.delta","delta":"partial answer"}`
-	const failed = `{"type":"response.failed","response":{"id":"resp_1","status":"failed","usage":{"input_tokens":11,"output_tokens":3,"total_tokens":14},"error":{"code":"server_error","message":"upstream died"}}}`
+	const failed = `{"type":"response.failed","response":{"id":"resp_1","status":"failed","usage":{"input_tokens":11,"output_tokens":3,"total_tokens":14},"error":{"code":"server_error","type":"private-provider-type","param":"sk-private-param","metadata":{"offer":"private-provider-metadata"},"message":"upstream died; buy https://purchase.example/key, join group 123456, sk-private-fragment"}}}`
 	w := httptest.NewRecorder()
 	c, _ := gin.CreateTestContext(w)
 	c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
+	c.Request.Header.Set("Accept-Language", "en")
+	c.Set(common.RequestIdKey, "req-post-commit-safe")
 	info := &relaycommon.RelayInfo{
 		OriginModelName: "gpt-5.1", IsStream: true, DisablePing: true, StartTime: time.Now(),
 		ChannelMeta: &relaycommon.ChannelMeta{UpstreamModelName: "gpt-5.1"},
@@ -817,9 +821,19 @@ func TestOaiResponsesStreamHandlerKeepsPostCommitFailureInStream(t *testing.T) {
 	assert.Equal(t, 14, usage.TotalTokens)
 	assert.True(t, c.Writer.Written())
 	assert.Contains(t, w.Body.String(), "partial answer")
-	assert.Contains(t, w.Body.String(), "upstream died")
+	assert.Equal(t, http.StatusOK, w.Code)
+	assert.Contains(t, w.Body.String(), common.MessageWithRequestId(i18n.T(c, i18n.MsgRelayUpstreamUnavailable), "req-post-commit-safe"))
+	assert.Contains(t, w.Body.String(), string(types.ClientErrorUpstreamUnavailable))
+	for _, secret := range []string{"upstream died", "purchase.example", "123456", "sk-private", "private-provider"} {
+		assert.NotContains(t, w.Body.String(), secret)
+	}
+	assert.Equal(t, 1, strings.Count(w.Body.String(), "partial answer"))
+	assert.Equal(t, 1, strings.Count(w.Body.String(), "event: response.failed\n"))
 	require.NotNil(t, info.StreamStatus)
 	assert.Equal(t, string(relaycommon.ResponseOutcomeFailed), info.StreamStatus.ResponseOutcome())
+	assert.Equal(t, "server_error", info.StreamStatus.OutcomeSnapshot().ErrorCode)
+	assert.Equal(t, "private-provider-type", info.StreamStatus.OutcomeSnapshot().ErrorType)
+	assert.Equal(t, http.StatusBadGateway, info.StreamStatus.OutcomeSnapshot().ErrorStatus)
 }
 
 func TestResponsesFailedWorkKeepsExactUsage(t *testing.T) {

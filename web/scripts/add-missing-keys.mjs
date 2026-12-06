@@ -90,6 +90,15 @@ const newKeys = {
     'Everyone except me': 'Everyone except me',
     'fingerprint request no longer matches the previewed prompt':
       'fingerprint request no longer matches the previewed prompt',
+    'Expand all': 'Expand all',
+    'Export codes': 'Export codes',
+    'Export selected redemption codes': 'Export selected redemption codes',
+    'Exporting...': 'Exporting...',
+    'Failed to export codes': 'Failed to export codes',
+    'File format': 'File format',
+    Length: 'Length',
+    Restore: 'Restore',
+    'Select preset': 'Select preset',
   },
   zh: {
     'Deployment default': '部署默认值',
@@ -162,6 +171,15 @@ const newKeys = {
     'Everyone except me': '除我以外的所有人',
     'fingerprint request no longer matches the previewed prompt':
       '指纹检测请求与预览的提示词不再匹配。',
+    'Expand all': '全部展开',
+    'Export codes': '导出邀请码/兑换码',
+    'Export selected redemption codes': '导出选中的兑换码',
+    'Exporting...': '正在导出...',
+    'Failed to export codes': '邀请码/兑换码导出失败',
+    'File format': '文件格式',
+    Length: '长度',
+    Restore: '恢复',
+    'Select preset': '选择预设',
   },
   'zh-TW': {
     'Deployment default': '部署預設值',
@@ -235,6 +253,15 @@ const newKeys = {
     'Everyone except me': '除我以外的所有人',
     'fingerprint request no longer matches the previewed prompt':
       '指紋偵測請求與預覽的提示詞不再相符。',
+    'Expand all': '全部展開',
+    'Export codes': '匯出邀請碼／兌換碼',
+    'Export selected redemption codes': '匯出所選兌換碼',
+    'Exporting...': '正在匯出...',
+    'Failed to export codes': '邀請碼／兌換碼匯出失敗',
+    'File format': '檔案格式',
+    Length: '長度',
+    Restore: '還原',
+    'Select preset': '選擇預設',
   },
   fr: {
     'Deployment default': 'Valeur du déploiement',
@@ -321,6 +348,16 @@ const newKeys = {
     'Everyone except me': 'Tout le monde sauf moi',
     'fingerprint request no longer matches the previewed prompt':
       'La requête de détection d’empreinte ne correspond plus à l’instruction prévisualisée.',
+    'Expand all': 'Tout développer',
+    'Export codes': 'Exporter les codes',
+    'Export selected redemption codes':
+      'Exporter les codes d’échange sélectionnés',
+    'Exporting...': 'Exportation en cours...',
+    'Failed to export codes': 'Échec de l’exportation des codes',
+    'File format': 'Format de fichier',
+    Length: 'Longueur',
+    Restore: 'Restaurer',
+    'Select preset': 'Sélectionner un préréglage',
   },
   ja: {
     'Deployment default': 'デプロイの既定値',
@@ -407,6 +444,16 @@ const newKeys = {
     'Everyone except me': '自分以外の全員',
     'fingerprint request no longer matches the previewed prompt':
       'フィンガープリント検出のリクエストがプレビューしたプロンプトと一致しなくなりました。',
+    'Expand all': 'すべて展開',
+    'Export codes': 'コードをエクスポート',
+    'Export selected redemption codes':
+      '選択した引き換えコードをエクスポート',
+    'Exporting...': 'エクスポート中...',
+    'Failed to export codes': 'コードをエクスポートできませんでした',
+    'File format': 'ファイル形式',
+    Length: '長さ',
+    Restore: '復元',
+    'Select preset': 'プリセットを選択',
   },
   ru: {
     'Deployment default': 'По умолчанию для установки',
@@ -492,6 +539,16 @@ const newKeys = {
     'Everyone except me': 'Все, кроме меня',
     'fingerprint request no longer matches the previewed prompt':
       'Запрос проверки отпечатка больше не соответствует промпту из предпросмотра.',
+    'Expand all': 'Развернуть все',
+    'Export codes': 'Экспортировать коды',
+    'Export selected redemption codes':
+      'Экспортировать выбранные коды активации',
+    'Exporting...': 'Экспорт...',
+    'Failed to export codes': 'Не удалось экспортировать коды',
+    'File format': 'Формат файла',
+    Length: 'Длина',
+    Restore: 'Восстановить',
+    'Select preset': 'Выберите шаблон',
   },
   vi: {
     'Deployment default': 'Mặc định của bản triển khai',
@@ -577,6 +634,15 @@ const newKeys = {
     'Everyone except me': 'Mọi người trừ tôi',
     'fingerprint request no longer matches the previewed prompt':
       'Yêu cầu kiểm tra dấu vân tay không còn khớp với câu lệnh đã xem trước.',
+    'Expand all': 'Mở rộng tất cả',
+    'Export codes': 'Xuất mã',
+    'Export selected redemption codes': 'Xuất mã đổi thưởng đã chọn',
+    'Exporting...': 'Đang xuất...',
+    'Failed to export codes': 'Không thể xuất mã',
+    'File format': 'Định dạng tệp',
+    Length: 'Độ dài',
+    Restore: 'Khôi phục',
+    'Select preset': 'Chọn cấu hình có sẵn',
   },
 }
 

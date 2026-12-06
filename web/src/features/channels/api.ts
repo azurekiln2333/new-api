@@ -633,7 +633,8 @@ export async function getPluginCredentials(
  * Manage multi-key channel operations
  */
 export async function manageMultiKeys(
-  params: MultiKeyManageParams
+  params: MultiKeyManageParams,
+  signal?: AbortSignal
 ): Promise<MultiKeyStatusResponse | { success: boolean; message?: string }> {
   const write =
     params.action !== 'get_key_status' &&
@@ -646,7 +647,7 @@ export async function manageMultiKeys(
   const res = await api.post(
     '/api/channel/multi_key/manage',
     params,
-    channelActionConfig({ singleUseAuthorization: write })
+    channelActionConfig({ singleUseAuthorization: write, signal })
   )
   return res.data
 }
@@ -889,19 +890,23 @@ export async function fetchMultiKeyModels(
   channelId: number,
   keyIndex: number,
   keyEntryId?: string,
-  expectedRev?: number
+  expectedRev?: number,
+  signal?: AbortSignal
 ): Promise<{
   success: boolean
   message?: string
   data?: { models: string[] }
 }> {
-  return manageMultiKeys({
-    channel_id: channelId,
-    action: 'fetch_key_models',
-    key_index: keyEntryId ? undefined : keyIndex,
-    key_entry_id: keyEntryId,
-    expected_rev: expectedRev,
-  }) as Promise<{
+  return manageMultiKeys(
+    {
+      channel_id: channelId,
+      action: 'fetch_key_models',
+      key_index: keyEntryId ? undefined : keyIndex,
+      key_entry_id: keyEntryId,
+      expected_rev: expectedRev,
+    },
+    signal
+  ) as Promise<{
     success: boolean
     message?: string
     data?: { models: string[] }

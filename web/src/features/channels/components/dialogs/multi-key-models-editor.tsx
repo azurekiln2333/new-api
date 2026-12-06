@@ -57,6 +57,7 @@ export function MultiKeyModelsEditor(props: MultiKeyModelsEditorProps) {
   const [upstreamModels, setUpstreamModels] = useState<string[] | null>(null)
   const [isFetching, setIsFetching] = useState(false)
   const discoveryRequest = useRef(0)
+  const discoveryController = useRef<AbortController | null>(null)
 
   useLayoutEffect(() => {
     setUpstreamModels(null)
@@ -64,20 +65,27 @@ export function MultiKeyModelsEditor(props: MultiKeyModelsEditorProps) {
     return () => {
       // A late conflict must not close another editor or reload an old channel.
       discoveryRequest.current += 1
+      discoveryController.current?.abort()
     }
   }, [props.channelId, props.keyEntryId, props.keyIndex, props.expectedRev])
 
   const fetchUpstreamModels = async () => {
     const requestId = ++discoveryRequest.current
+    discoveryController.current?.abort()
+    const controller = new AbortController()
+    discoveryController.current = controller
     setIsFetching(true)
     try {
       const response = await fetchMultiKeyModels(
         props.channelId,
         props.keyIndex,
         props.keyEntryId,
-        props.expectedRev
+        props.expectedRev,
+        controller.signal
       )
-      if (requestId !== discoveryRequest.current) return
+      if (controller.signal.aborted || requestId !== discoveryRequest.current) {
+        return
+      }
       if (!response.success) {
         if (isQuotaConflict(response)) props.onConflict()
         else handleServerError(response, t('Failed to fetch models'))
@@ -91,7 +99,9 @@ export function MultiKeyModelsEditor(props: MultiKeyModelsEditorProps) {
         ),
       ])
     } catch (error: unknown) {
-      if (requestId !== discoveryRequest.current) return
+      if (controller.signal.aborted || requestId !== discoveryRequest.current) {
+        return
+      }
       if (isQuotaConflict(error)) props.onConflict()
       else handleServerError(error, t('Failed to fetch models'))
     } finally {
