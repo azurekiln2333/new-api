@@ -32,6 +32,8 @@ import {
 } from '@/components/ui/collapsible'
 import { toIntlLocale } from '@/i18n/languages'
 import { formatNumber } from '@/lib/format'
+import { getLobeIcon } from '@/lib/lobe-icon'
+import { resolveModelProvider } from '@/lib/model-provider'
 import { getServerErrorMessage } from '@/lib/server-error-message'
 import { cn } from '@/lib/utils'
 
@@ -53,14 +55,17 @@ export function ModelKeyRouteCard(props: {
   const [resetRevision, setResetRevision] = useState<string | null>(null)
   const order = useModelKeyRouteOrder({ ...props, expanded })
   const snapshot = order.snapshot
+  const provider = resolveModelProvider(props.model)
   const canEdit =
     props.available &&
     props.identity.canWrite &&
     !!snapshot &&
     !order.saving &&
     resetRevision === null
-  let source = t('Expand to load routing order')
-  if (snapshot) {
+  let source = t('Loading...')
+  if (order.query.isError) {
+    source = t('Failed to load Key routing')
+  } else if (snapshot) {
     source = snapshot.custom ? t('Custom order') : t('Channel priority')
   }
   const keyCount = snapshot ? formatNumber(snapshot.items.length, locale) : '-'
@@ -127,6 +132,13 @@ export function ModelKeyRouteCard(props: {
               }
               aria-expanded={expanded}
             >
+              <span
+                aria-hidden='true'
+                title={provider?.label ?? provider?.name}
+                className='bg-muted/40 flex size-9 shrink-0 items-center justify-center rounded-lg'
+              >
+                {getLobeIcon(provider?.icon ?? props.model, 28)}
+              </span>
               <span
                 id={headingId}
                 className='min-w-0 flex-1 font-medium wrap-anywhere'
