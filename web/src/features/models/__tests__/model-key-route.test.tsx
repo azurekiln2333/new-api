@@ -385,7 +385,10 @@ test.each([false, true])(
       expect(
         get.mock.calls
           .filter(([url]) => url === '/api/channel/model_key_route/order')
-          .map(([, config]) => (config?.params as { model: string }).model)
+          .map(
+            ([, config]) =>
+              (config?.params as { model?: string } | undefined)?.model
+          )
       ).toEqual(models.map((item) => item.model))
       const expectedSource = failRead
         ? 'Failed to load Key routing'
@@ -441,7 +444,10 @@ test('filtering away queued models cancels their background reads', async () => 
     expect(
       get.mock.calls
         .filter(([url]) => url === '/api/channel/model_key_route/order')
-        .map(([, config]) => (config?.params as { model: string }).model)
+        .map(
+          ([, config]) =>
+            (config?.params as { model?: string } | undefined)?.model
+        )
     ).toEqual([
       'route-one',
       'route-two',
@@ -502,7 +508,10 @@ test('only expanded cards poll and expansion uses the background cache', async (
   expect(
     get.mock.calls
       .filter(([url]) => url === '/api/channel/model_key_route/order')
-      .map(([, config]) => (config?.params as { model: string }).model)
+      .map(
+        ([, config]) =>
+          (config?.params as { model?: string } | undefined)?.model
+      )
   ).toEqual(['model-alpha', 'model-beta', 'model-alpha'])
   expect(beta).toHaveAttribute('aria-expanded', 'false')
 
@@ -674,7 +683,8 @@ test('failed saves report the conflict and restore server order', async () => {
       get.mock.calls.filter(
         ([url, config]) =>
           url === '/api/channel/model_key_route/order' &&
-          (config?.params as { model: string }).model === 'model-alpha'
+          (config?.params as { model?: string } | undefined)?.model ===
+            'model-alpha'
       )
     ).toHaveLength(2)
     const keys = within(list).getAllByRole('listitem')
@@ -734,43 +744,46 @@ test.each([
   ['ja', '2 / 1,234 モデル'],
   ['vi', '2 / 1.234 mô hình'],
   ['invalid_locale', '2 / 1,234 models'],
-])('model counts follow a language change to %s', async (language, expected) => {
-  const i18n = createInstance()
-  await i18n.init({
-    lng: 'en',
-    fallbackLng: 'en',
-    initAsync: false,
-    interpolation: { escapeValue: false },
-    resources: {
-      en: enLocale,
-      zhCN: zhLocale,
-      zhTW: zhTwLocale,
-      fr: frLocale,
-      ru: ruLocale,
-      ja: jaLocale,
-      vi: viLocale,
-    },
-  })
-  // A four-digit catalog with only two visible cards exercises number grouping
-  // without mounting or fetching routes for thousands of filtered-out models.
-  renderModelsPage({
-    i18n,
-    models: [
-      ...catalog,
-      ...Array.from({ length: 1232 }, (_, index) => ({
-        model: `retired-model-${index}`,
-        channel_count: 0,
-        groups: [],
-        override_scopes: [],
-      })),
-    ],
-  })
-  const count = await screen.findByText('2 / 1,234 models')
-  await act(async () => {
-    await i18n.changeLanguage(language)
-  })
-  expect(count.textContent).toBe(expected)
-})
+])(
+  'model counts follow a language change to %s',
+  async (language, expected) => {
+    const i18n = createInstance()
+    await i18n.init({
+      lng: 'en',
+      fallbackLng: 'en',
+      initAsync: false,
+      interpolation: { escapeValue: false },
+      resources: {
+        en: enLocale,
+        zhCN: zhLocale,
+        zhTW: zhTwLocale,
+        fr: frLocale,
+        ru: ruLocale,
+        ja: jaLocale,
+        vi: viLocale,
+      },
+    })
+    // A four-digit catalog with only two visible cards exercises number grouping
+    // without mounting or fetching routes for thousands of filtered-out models.
+    renderModelsPage({
+      i18n,
+      models: [
+        ...catalog,
+        ...Array.from({ length: 1232 }, (_, index) => ({
+          model: `retired-model-${index}`,
+          channel_count: 0,
+          groups: [],
+          override_scopes: [],
+        })),
+      ],
+    })
+    const count = await screen.findByText('2 / 1,234 models')
+    await act(async () => {
+      await i18n.changeLanguage(language)
+    })
+    expect(count.textContent).toBe(expected)
+  }
+)
 
 test('confirmed reset replaces custom order without collapsing the card', async () => {
   const user = userEvent.setup()
