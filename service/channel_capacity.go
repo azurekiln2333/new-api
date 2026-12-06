@@ -16,6 +16,7 @@ import (
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/i18n"
 	"github.com/QuantumNous/new-api/logger"
+	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/gin-gonic/gin"
@@ -173,6 +174,16 @@ func channelCapacityKey(channelID int) string {
 	return fmt.Sprintf("new-api:channel-capacity:%d", channelID)
 }
 
+// The suffix attributes a live owner to a stable Key entry without changing
+// the capacity set's cardinality, renewal, expiry or owner-specific release.
+func channelCapacityOwner(entryID int64) string {
+	owner := uuid.NewString()
+	if entryID > 0 {
+		owner = fmt.Sprintf("%s|%d", owner, entryID)
+	}
+	return owner
+}
+
 // The marker key is shared: any gateway that lost a live owner's counter entry
 // publishes a marker there, so every instance reports an incomplete sample
 // instead of a silently low cluster count.
@@ -251,8 +262,9 @@ return 1
 
 var localChannelCapacity = struct {
 	sync.Mutex
-	active map[int]int
-}{active: make(map[int]int)}
+	active        map[int]int
+	activeEntries map[int]map[int64]int
+}{active: make(map[int]int), activeEntries: make(map[int]map[int64]int)}
 
 // channelCapacityLostOwners counts live unlimited attempts on this gateway that
 // are outside the shared count. It makes the local sampler report unavailable
@@ -299,6 +311,7 @@ type ChannelCapacityLease struct {
 	cancel       context.CancelCauseFunc
 	once         sync.Once
 	channelID    int
+	entryID      int64
 	client       *redis.Client
 	key          string
 	owner        string
@@ -379,6 +392,43 @@ func WithChannelCapacityCancellation(ctx context.Context) (context.Context, cont
 
 func (l *ChannelCapacityLease) Context() context.Context { return l.ctx }
 
+// trackKey keeps only the stable allocation identity, never the credential or
+// Gin context. Redis leases also retain a local identity so a failed shared
+// read can report known live entries as unavailable instead of false zeros.
+func (l *ChannelCapacityLease) trackKey(entryID int64) {
+	if entryID <= 0 {
+		return
+	}
+	l.entryID = entryID
+	localChannelCapacity.Lock()
+	entries := localChannelCapacity.activeEntries[l.channelID]
+	if entries == nil {
+		entries = make(map[int64]int)
+		localChannelCapacity.activeEntries[l.channelID] = entries
+	}
+	entries[entryID]++
+	localChannelCapacity.Unlock()
+}
+
+// releaseKey follows the lease's single final cleanup, including an unlimited
+// attempt retained by detached work. Renewal never increments the count.
+func (l *ChannelCapacityLease) releaseKey() {
+	if l.entryID <= 0 {
+		return
+	}
+	localChannelCapacity.Lock()
+	entries := localChannelCapacity.activeEntries[l.channelID]
+	if remaining := entries[l.entryID] - 1; remaining > 0 {
+		entries[l.entryID] = remaining
+	} else {
+		delete(entries, l.entryID)
+	}
+	if len(entries) == 0 {
+		delete(localChannelCapacity.activeEntries, l.channelID)
+	}
+	localChannelCapacity.Unlock()
+}
+
 // Err reports coordination loss separately from client cancellation and from
 // the transport error resulting from canceling an admitted attempt.
 func (l *ChannelCapacityLease) Err() *types.NewAPIError {
@@ -435,6 +485,7 @@ func (l *ChannelCapacityLease) Release() {
 	}
 	l.once.Do(func() {
 		defer l.releaseWaitProbe()
+		defer l.releaseKey()
 		l.cancel(context.Canceled)
 		if l.client != nil {
 			<-l.done
@@ -474,6 +525,10 @@ func IsChannelCapacityError(err *types.NewAPIError) bool {
 }
 
 func AcquireChannelCapacity(ctx context.Context, channelID int, settings dto.ChannelSettings) (*ChannelCapacityLease, *types.NewAPIError) {
+	return acquireChannelCapacity(ctx, channelID, settings, 0)
+}
+
+func acquireChannelCapacity(ctx context.Context, channelID int, settings dto.ChannelSettings, entryID int64) (*ChannelCapacityLease, *types.NewAPIError) {
 	if err := ctx.Err(); err != nil {
 		return nil, types.NewErrorWithStatusCode(err, types.ErrorCodeDoRequestFailed, http.StatusRequestTimeout, types.ErrOptionWithSkipRetry())
 	}
@@ -482,7 +537,7 @@ func AcquireChannelCapacity(ctx context.Context, channelID int, settings dto.Cha
 		limit = *settings.MaxConcurrentRequests
 	}
 	if limit == 0 {
-		return acquireUnlimitedChannelCapacity(ctx, channelID), nil
+		return acquireUnlimitedChannelCapacity(ctx, channelID, entryID), nil
 	}
 	if !common.RedisEnabled {
 		localChannelWait.mu.Lock()
@@ -491,12 +546,15 @@ func AcquireChannelCapacity(ctx context.Context, channelID int, settings dto.Cha
 			return nil, channelCapacityError(types.ErrorCodeChannelCapacitySaturated)
 		}
 		localChannelCapacity.Lock()
-		defer localChannelCapacity.Unlock()
 		if localChannelCapacity.active[channelID] >= limit {
+			localChannelCapacity.Unlock()
 			return nil, channelCapacityError(types.ErrorCodeChannelCapacitySaturated)
 		}
 		localChannelCapacity.active[channelID]++
-		return newChannelCapacityLease(ctx, channelID), nil
+		localChannelCapacity.Unlock()
+		lease := newChannelCapacityLease(ctx, channelID)
+		lease.trackKey(entryID)
+		return lease, nil
 	}
 	// A configured shared coordinator must never degrade into independent
 	// per-process admission, including during startup/reconnection failures.
@@ -504,14 +562,14 @@ func AcquireChannelCapacity(ctx context.Context, channelID int, settings dto.Cha
 		logChannelCapacityRedisError(ctx, channelID, channelCapacityAdmissionPhase, "coordinator_missing")
 		return nil, channelCapacityError(types.ErrorCodeChannelCapacityUnavailable)
 	}
-	return acquireRedisChannelCapacity(ctx, common.RDB, channelID, limit)
+	return acquireRedisChannelCapacityForEntry(ctx, common.RDB, channelID, limit, entryID)
 }
 
 // acquireUnlimitedChannelCapacity counts an attempt without ever rejecting it.
 // Native submission retries can carry a detached previous attempt's context
 // values, so the lease context keeps a typed-nil lease and cannot rebind that
 // old attempt; counting never becomes an admission or cancellation signal.
-func acquireUnlimitedChannelCapacity(ctx context.Context, channelID int) *ChannelCapacityLease {
+func acquireUnlimitedChannelCapacity(ctx context.Context, channelID int, entryID int64) *ChannelCapacityLease {
 	control, cancelControl := context.WithCancelCause(context.Background())
 	lease := &ChannelCapacityLease{
 		ctx:       context.WithValue(ctx, channelCapacityContextKey{}, (*ChannelCapacityLease)(nil)),
@@ -530,11 +588,12 @@ func acquireUnlimitedChannelCapacity(ctx context.Context, channelID int) *Channe
 	localChannelCapacity.Lock()
 	localChannelCapacity.active[channelID]++
 	localChannelCapacity.Unlock()
+	lease.trackKey(entryID)
 	if !common.RedisEnabled {
 		return lease
 	}
 	key := channelCapacityKey(channelID)
-	owner := uuid.NewString()
+	owner := channelCapacityOwner(entryID)
 	if common.RDB == nil {
 		// A coordinator may appear while this attempt is still running. Until it
 		// does, this live attempt is outside the shared count, so keep the local
@@ -594,6 +653,7 @@ func (l *ChannelCapacityLease) publishTelemetryMarker() error {
 // write may have registered it even though this gateway never saw a success.
 // Losing telemetry never resurrects a drained owner.
 func (l *ChannelCapacityLease) releaseUnlimited() {
+	defer l.releaseKey()
 	l.cancel(context.Canceled)
 	if l.done != nil {
 		<-l.done
@@ -808,8 +868,12 @@ func (l *ChannelCapacityLease) reconcileTelemetry(marked bool) bool {
 }
 
 func acquireRedisChannelCapacity(ctx context.Context, client *redis.Client, channelID, limit int) (*ChannelCapacityLease, *types.NewAPIError) {
+	return acquireRedisChannelCapacityForEntry(ctx, client, channelID, limit, 0)
+}
+
+func acquireRedisChannelCapacityForEntry(ctx context.Context, client *redis.Client, channelID, limit int, entryID int64) (*ChannelCapacityLease, *types.NewAPIError) {
 	key := channelCapacityKey(channelID)
-	owner := uuid.NewString()
+	owner := channelCapacityOwner(entryID)
 	acquireStarted := time.Now()
 	commandCtx, cancel := context.WithTimeout(ctx, channelCapacityAdmissionTimeout())
 	admitted, err := channelCapacityAcquireScript.Run(commandCtx, client, []string{key, channelWaitQueueKey(channelID), channelWaitGlobalKey}, limit, owner, channelCapacityLeaseTTL.Milliseconds()).Int()
@@ -829,6 +893,7 @@ func acquireRedisChannelCapacity(ctx context.Context, client *redis.Client, chan
 		return nil, channelCapacityError(types.ErrorCodeChannelCapacitySaturated)
 	}
 	lease := newChannelCapacityLease(ctx, channelID)
+	lease.trackKey(entryID)
 	lease.client, lease.key, lease.owner, lease.done = client, key, owner, make(chan struct{})
 	lease.leaseExpiry.Store(acquireStarted.Add(channelCapacityLeaseTTL).UnixNano())
 	go lease.maintain()
@@ -950,7 +1015,12 @@ func (l *ChannelCapacityLease) maintain() {
 
 func AcquireRequestChannelCapacity(c *gin.Context, channelID int) (*ChannelCapacityLease, *types.NewAPIError) {
 	settings, _ := common.GetContextKeyType[dto.ChannelSettings](c, constant.ContextKeyChannelSetting)
-	lease, err := AcquireChannelCapacity(c.Request.Context(), channelID, settings)
+	allocation, _ := common.GetContextKeyType[model.ChannelAllocation](c, constant.ContextKeyChannelAllocation)
+	entryID := int64(0)
+	if allocation.ChannelID == channelID && allocation.EntryID > 0 {
+		entryID = allocation.EntryID
+	}
+	lease, err := acquireChannelCapacity(c.Request.Context(), channelID, settings, entryID)
 	if IsChannelCapacityError(err) {
 		key := i18n.MsgChannelCapacitySaturated
 		if err.GetErrorCode() == types.ErrorCodeChannelCapacityUnavailable {

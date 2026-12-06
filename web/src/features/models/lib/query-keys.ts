@@ -65,6 +65,28 @@ export const modelChannelPriorityQueryKeys = {
     ] as const,
 }
 
+/** Exact Key orders never share cache entries across scopes or sessions. */
+export const modelKeyRouteQueryKeys = {
+  all: ['models', 'key-route'] as const,
+  order: (
+    model: string,
+    group: string,
+    identity: ModelChannelPriorityQueryIdentity,
+    sessionId?: string
+  ) =>
+    [
+      ...modelKeyRouteQueryKeys.all,
+      'order',
+      model,
+      group,
+      identity.userId,
+      identity.role,
+      identity.canRead,
+      identity.canWrite,
+      sessionId,
+    ] as const,
+}
+
 /**
  * React Query cache keys for vendors
  */

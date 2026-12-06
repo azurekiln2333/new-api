@@ -403,6 +403,46 @@ export type ModelChannelPriorityQueryIdentity = {
 }
 
 // ============================================================================
+// Model Key Routing Types
+// ============================================================================
+
+export type ModelKeyRouteItem = {
+  channel_id: number
+  channel_name: string
+  channel_type: number
+  channel_status: number
+  channel_priority: number
+  entry_id: string
+  key_index: number
+  key_name: string
+  key_status: number
+  bound_user_id: number
+  new: boolean
+  concurrency_current: number | null
+  concurrency_limit?: number | null
+  concurrency_scope: string
+}
+
+export type ModelKeyRouteOrder = {
+  model: string
+  group: string
+  custom: boolean
+  custom_scope: 'group' | 'all' | ''
+  revision: string
+  items: ModelKeyRouteItem[]
+}
+
+export type ModelKeyRouteReset = {
+  model: string
+  group: string
+  revision: string
+}
+
+export type ModelKeyRouteSave = ModelKeyRouteReset & {
+  entry_ids: string[]
+}
+
+// ============================================================================
 // Model Deployments Types
 // ============================================================================
 
@@ -410,6 +450,7 @@ export type ModelChannelPriorityQueryIdentity = {
  * Model tab type
  */
 export type ModelTabCategory =
+  | 'routing'
   | 'metadata'
   | 'vendors'
   | 'deployments'

@@ -122,12 +122,12 @@ export const ModelPerfBadge = memo(function ModelPerfBadge(
               aria-label={`${t('Success rate')}: ${successRateText}`}
               title={`${t('Success rate')}: ${successRateText}`}
               onClick={props.onDetails}
-              className='h-4 w-11 rounded-sm p-0'
+              className='h-5 w-11 rounded-sm p-0'
             >
               <span
                 role='img'
                 aria-label={statusLabel}
-                className='grid h-4 w-11 grid-cols-5 items-center gap-px'
+                className='grid h-5 w-11 grid-cols-5 items-center gap-0.5'
               >
                 {Array.from({ length: STATUS_SAMPLE_LIMIT }, (_, index) => {
                   const sample = statusSamples[index]
@@ -136,7 +136,7 @@ export const ModelPerfBadge = memo(function ModelPerfBadge(
                       key={index}
                       aria-hidden
                       className={cn(
-                        'h-3 min-w-0 rounded-sm',
+                        'h-4 min-w-0 rounded-sm',
                         sample
                           ? getSuccessRateDotClass(sample.success_rate)
                           : 'bg-muted-foreground/20'
