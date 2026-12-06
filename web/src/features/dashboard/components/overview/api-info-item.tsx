@@ -35,11 +35,11 @@ import {
   getLatencyColorClass,
   openExternalSpeedTest,
 } from '@/features/dashboard/lib/api-info'
-import {
-  type ApiInfoItem,
-  type InstanceResourceSummary,
-  type InstanceResourceUsage,
-  type PingStatus,
+import type {
+  ApiInfoItem,
+  InstanceResourceSummary,
+  InstanceResourceUsage,
+  PingStatus,
 } from '@/features/dashboard/types'
 import { getBgColorClass } from '@/lib/colors'
 import { cn } from '@/lib/utils'
@@ -186,11 +186,7 @@ function ApiAddressControls(props: {
         />
       )}
       {status.error && (
-        <StatusBadge
-          label={failureLabel}
-          variant='neutral'
-          copyable={false}
-        />
+        <StatusBadge label={failureLabel} variant='neutral' copyable={false} />
       )}
       <div className='pointer-events-auto flex items-center gap-0.5'>
         <Button

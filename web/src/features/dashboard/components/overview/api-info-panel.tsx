@@ -29,10 +29,10 @@ import {
   testUrlLatency,
   getDefaultPingStatus,
 } from '@/features/dashboard/lib/api-info'
-import {
-  type PingStatusMap,
-  type ApiInfoItem,
-  type InstanceResourceSummary,
+import type {
+  ApiInfoItem,
+  InstanceResourceSummary,
+  PingStatusMap,
 } from '@/features/dashboard/types'
 
 import { PanelWrapper } from '../ui/panel-wrapper'

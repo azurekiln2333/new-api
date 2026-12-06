@@ -161,9 +161,7 @@ describe('ApiInfoPanel', () => {
     expect(grouped.getByText(apiInfoEntries[0].url)).toBeVisible()
     expect(grouped.getByText(apiInfoEntries[1].url)).toBeVisible()
     expect(grouped.getAllByRole('group', { name: 'CPU' })).toHaveLength(1)
-    expect(
-      grouped.getAllByRole('button', { name: 'Copy URL' })
-    ).toHaveLength(2)
+    expect(grouped.getAllByRole('button', { name: 'Copy URL' })).toHaveLength(2)
     expect(
       within(cards[1]).queryByRole('group', { name: 'CPU' })
     ).not.toBeInTheDocument()
@@ -188,9 +186,7 @@ describe('ApiInfoPanel', () => {
     )
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
     await user.click(grouped.getByRole('button', { name: 'Backup' }))
-    const detail = within(
-      await screen.findByRole('dialog', { name: 'Backup' })
-    )
+    const detail = within(await screen.findByRole('dialog', { name: 'Backup' }))
     expect(detail.getByText(apiInfoEntries[1].url)).toBeVisible()
     expect(detail.getByText('Standby route')).toBeVisible()
     expect(detail.getByText('12%')).toBeVisible()
@@ -239,9 +235,7 @@ describe('ApiInfoPanel', () => {
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
     const card = screen.getByRole('article', { name: 'CN2 GIA' })
     expect(within(card).queryByText('Backup')).not.toBeInTheDocument()
-    expect(
-      within(card).getByRole('button', { name: 'Copy URL' })
-    ).toBeEnabled()
+    expect(within(card).getByRole('button', { name: 'Copy URL' })).toBeEnabled()
   })
 
   it('closes removed details when public addresses change', async () => {
@@ -249,9 +243,7 @@ describe('ApiInfoPanel', () => {
     mockStatusAndInstances({ instances: [] })
     renderPanel()
     await user.click(await screen.findByRole('button', { name: 'CN2 GIA' }))
-    expect(
-      await screen.findByRole('dialog', { name: 'CN2 GIA' })
-    ).toBeVisible()
+    expect(await screen.findByRole('dialog', { name: 'CN2 GIA' })).toBeVisible()
 
     act(() => {
       client.setQueryData(STATUS_QUERY_KEY, {
