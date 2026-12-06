@@ -629,6 +629,7 @@
     "Announcement displayed to users (supports Markdown & HTML)": "Annonce affichée aux utilisateurs (prend en charge Markdown et HTML)",
     "Announcement updated. Click \"Save Settings\" to apply.": "Annonce mise à jour. Cliquez sur \"Enregistrer les paramètres\" pour appliquer.",
     "Announcements": "Annonces",
+    "Announcement not found": "Annonce introuvable",
     "Announcements cannot exceed 100 entries": "Les annonces ne peuvent pas dépasser 100 entrées",
     "Announcements saved successfully": "Annonces enregistrées avec succès",
     "Another log export is running. Try again after it finishes.": "Une autre exportation de journaux est en cours. Réessayez quand elle sera terminée.",

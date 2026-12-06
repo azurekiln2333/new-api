@@ -629,6 +629,7 @@
     "Announcement displayed to users (supports Markdown & HTML)": "Announcement displayed to users (supports Markdown & HTML)",
     "Announcement updated. Click \"Save Settings\" to apply.": "Announcement updated. Click \"Save Settings\" to apply.",
     "Announcements": "Announcements",
+    "Announcement not found": "Announcement not found",
     "Announcements cannot exceed 100 entries": "Announcements cannot exceed 100 entries",
     "Announcements saved successfully": "Announcements saved successfully",
     "Another log export is running. Try again after it finishes.": "Another log export is running. Try again after it finishes.",

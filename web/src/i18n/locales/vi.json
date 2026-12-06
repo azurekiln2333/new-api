@@ -629,6 +629,7 @@
     "Announcement displayed to users (supports Markdown & HTML)": "Thông báo hiển thị cho người dùng (hỗ trợ Markdown & HTML)",
     "Announcement updated. Click \"Save Settings\" to apply.": "Đã cập nhật thông báo. Nhấp \"Save Settings\" để áp dụng.",
     "Announcements": "Thông báo",
+    "Announcement not found": "Không tìm thấy thông báo",
     "Announcements cannot exceed 100 entries": "Thông báo không được vượt quá 100 mục",
     "Announcements saved successfully": "Đã lưu thông báo thành công",
     "Another log export is running. Try again after it finishes.": "Đang có một lượt xuất nhật ký khác. Hãy thử lại sau khi lượt đó hoàn tất.",

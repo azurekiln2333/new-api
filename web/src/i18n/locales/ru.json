@@ -629,6 +629,7 @@
     "Announcement displayed to users (supports Markdown & HTML)": "Объявление, отображаемое пользователям (поддерживает Markdown и HTML)",
     "Announcement updated. Click \"Save Settings\" to apply.": "Объявление обновлено. Нажмите \"Сохранить настройки\", чтобы применить.",
     "Announcements": "Объявления",
+    "Announcement not found": "Объявление не найдено",
     "Announcements cannot exceed 100 entries": "Объявлений не может быть больше 100",
     "Announcements saved successfully": "Объявления успешно сохранены",
     "Another log export is running. Try again after it finishes.": "Уже выполняется другой экспорт журналов. Повторите попытку после его завершения.",

@@ -629,6 +629,7 @@
     "Announcement displayed to users (supports Markdown & HTML)": "ユーザーに表示されるお知らせ (Markdown & HTML対応)",
     "Announcement updated. Click \"Save Settings\" to apply.": "お知らせが更新されました。\"設定を保存\" をクリックして適用してください。",
     "Announcements": "お知らせ",
+    "Announcement not found": "お知らせが見つかりません",
     "Announcements cannot exceed 100 entries": "お知らせは 100 件までです",
     "Announcements saved successfully": "お知らせが正常に保存されました",
     "Another log export is running. Try again after it finishes.": "別のログのエクスポートが実行中です。完了してからもう一度お試しください。",

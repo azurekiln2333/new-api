@@ -629,6 +629,7 @@
     "Announcement displayed to users (supports Markdown & HTML)": "向用戶顯示的公告（支援 Markdown 和 HTML）",
     "Announcement updated. Click \"Save Settings\" to apply.": "公告已更新。點擊「儲存設定」以套用。",
     "Announcements": "公告",
+    "Announcement not found": "公告不存在",
     "Announcements cannot exceed 100 entries": "系統公告數量不能超過 100 個",
     "Announcements saved successfully": "公告儲存成功",
     "Another log export is running. Try again after it finishes.": "已有一個日誌匯出正在進行，請等它完成後再試。",
