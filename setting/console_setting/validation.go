@@ -157,6 +157,12 @@ func validateApiInfo(apiInfoStr string) error {
 			return err
 		}
 
+		if hidden, exists := apiInfo["hidden"]; exists {
+			if _, ok := hidden.(bool); !ok {
+				return common.NewMessage("Invalid API info format: {{error}}", map[string]any{"error": "hidden"})
+			}
+		}
+
 		// node_name binds this API entry to a system instance. It is optional,
 		// never rendered publicly, and one instance may serve many entries.
 		if nodeName, ok := apiInfo["node_name"]; ok {
@@ -177,9 +183,10 @@ func GetApiInfo() []map[string]any {
 }
 
 // GetPublicApiInfo returns the API info entries as served to the public status
-// endpoint. It strips the instance binding (node_name), which is console
-// management data and must not reach untrusted viewers; a node name often
-// defaults to the hostname, so leaking it would expose internal identity.
+// endpoint. Hidden entries are excluded server-side. It strips the visibility
+// flag and instance binding (node_name), which are console management data and
+// must not reach untrusted viewers; a node name often defaults to the hostname,
+// so leaking it would expose internal identity.
 func GetPublicApiInfo() []map[string]any {
 	list := getJSONList(GetConsoleSetting().ApiInfo)
 	if len(list) == 0 {
@@ -187,9 +194,12 @@ func GetPublicApiInfo() []map[string]any {
 	}
 	projected := make([]map[string]any, 0, len(list))
 	for _, item := range list {
+		if hidden, _ := item["hidden"].(bool); hidden {
+			continue
+		}
 		entry := make(map[string]any, len(item))
 		for key, value := range item {
-			if key == "node_name" {
+			if key == "node_name" || key == "hidden" {
 				continue
 			}
 			entry[key] = value
@@ -199,12 +209,20 @@ func GetPublicApiInfo() []map[string]any {
 	return projected
 }
 
-// ApiInfoBindings returns the configured API-to-instance bindings used by the
-// instance resource summary. Each binding carries the entry id, the bound
-// node_name, the route label and the display name; node_name never leaves the
-// server through the public summary.
+// ApiInfoBindings returns visible API-to-instance bindings used by the
+// viewer-safe instance resource summary. Hidden entries must not contribute
+// domains, route labels or entry ids to that payload. Stored bindings remain
+// intact in GetApiInfo; node_name never leaves the server through the summary.
 func ApiInfoBindings() []map[string]any {
-	return getJSONList(GetConsoleSetting().ApiInfo)
+	entries := GetApiInfo()
+	bindings := make([]map[string]any, 0, len(entries))
+	for _, entry := range entries {
+		if hidden, _ := entry["hidden"].(bool); hidden {
+			continue
+		}
+		bindings = append(bindings, entry)
+	}
+	return bindings
 }
 
 func validateAnnouncements(announcementsStr string) error {

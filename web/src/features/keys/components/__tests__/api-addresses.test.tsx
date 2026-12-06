@@ -111,6 +111,56 @@ it('shows every configured address and copies only the chosen visible URL', asyn
   ).toBeVisible()
 })
 
+it('drops newly hidden addresses from the open copy list', async () => {
+  const user = userEvent.setup()
+  const writeText = vi.spyOn(navigator.clipboard, 'writeText')
+  const visible = {
+    id: 7,
+    route: 'Public route',
+    description: 'Public address',
+    url: 'https://public.example.com',
+    color: 'blue',
+  }
+  const hidden = {
+    id: 8,
+    route: 'Former public route',
+    description: 'Removed by the server',
+    url: 'https://private.example.com',
+    color: 'green',
+  }
+  renderAddresses({
+    api_info_enabled: true,
+    api_info: [visible, hidden],
+  })
+  await user.click(screen.getByRole('button', { name: 'API Addresses' }))
+  const dialog = await screen.findByRole('dialog', { name: 'API Addresses' })
+  expect(within(dialog).getByText(hidden.url)).toBeVisible()
+
+  act(() => {
+    client.setQueryData(STATUS_QUERY_KEY, {
+      api_info_enabled: true,
+      api_info: [visible],
+    })
+  })
+  await waitFor(() => {
+    expect(within(dialog).queryByText(hidden.url)).not.toBeInTheDocument()
+    expect(within(dialog).queryByText(hidden.route)).not.toBeInTheDocument()
+  })
+  expect(within(dialog).getAllByRole('listitem')).toHaveLength(1)
+  expect(
+    within(dialog).queryByRole('button', {
+      name: `Copy API URL: ${hidden.url}`,
+    })
+  ).not.toBeInTheDocument()
+  await user.click(
+    within(dialog).getByRole('button', {
+      name: `Copy API URL: ${visible.url}`,
+    })
+  )
+  await waitFor(() => expect(writeText).toHaveBeenCalledWith(visible.url))
+  expect(writeText).not.toHaveBeenCalledWith(hidden.url)
+})
+
 it.each([
   {
     status: {
