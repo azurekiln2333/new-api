@@ -941,11 +941,11 @@ func TestKeyModelMappingExplicitModesAndLegacyMutations(t *testing.T) {
 			require.NoError(t, err)
 			entryID := loaded.KeyEntryIDStrings[0]
 			for _, tc := range []struct {
-				name string
-				mapping string
-				mode *string
-				wantMode string
-				wantAlias string
+				name       string
+				mapping    string
+				mode       *string
+				wantMode   string
+				wantAlias  string
 				wantShared string
 			}{
 				{name: "omitted keeps overlay", mapping: `{"alias":"Key-Upstream"}`, wantMode: "overlay", wantAlias: "Key-Upstream", wantShared: "Shared-Upstream"},
@@ -963,8 +963,8 @@ func TestKeyModelMappingExplicitModesAndLegacyMutations(t *testing.T) {
 					})
 					var result struct {
 						Success bool `json:"success"`
-						Data struct {
-							Mode string `json:"model_mapping_mode"`
+						Data    struct {
+							Mode      string `json:"model_mapping_mode"`
 							Effective string `json:"effective_model_mapping"`
 						} `json:"data"`
 					}
@@ -1007,7 +1007,9 @@ func TestKeyModelMappingExplicitModesAndLegacyMutations(t *testing.T) {
 					ChannelId: channel.Id, Action: "set_key_model_mapping", KeyEntryID: entryID,
 					ExpectedRev: &revision, ModelMapping: &value, ModelMappingMode: &invalidMode,
 				})
-				var result struct { Success bool `json:"success"` }
+				var result struct {
+					Success bool `json:"success"`
+				}
 				require.NoError(t, common.Unmarshal(response.Body.Bytes(), &result))
 				assert.False(t, result.Success)
 				unchanged, err := model.GetChannelById(channel.Id, true)

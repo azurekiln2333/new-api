@@ -15,11 +15,11 @@ import (
 func TestKeyModelMappingModesResolveOnlyEffectiveRules(t *testing.T) {
 	channelMapping := `{"alias":"Channel-Upstream","shared":"Shared-Upstream"}`
 	for _, tc := range []struct {
-		name string
-		mode string
-		mapping string
-		wantMode string
-		wantAlias string
+		name       string
+		mode       string
+		mapping    string
+		wantMode   string
+		wantAlias  string
 		wantShared string
 	}{
 		{name: "legacy empty", wantMode: KeyModelMappingInherit, wantAlias: "Channel-Upstream", wantShared: "Shared-Upstream"},
@@ -31,7 +31,7 @@ func TestKeyModelMappingModesResolveOnlyEffectiveRules(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			channel := Channel{ModelMapping: &channelMapping, ChannelInfo: ChannelInfo{
-				MultiKeyModelMappings: map[int]string{0: tc.mapping},
+				MultiKeyModelMappings:     map[int]string{0: tc.mapping},
 				MultiKeyModelMappingModes: map[int]string{0: tc.mode},
 			}}
 			mode, err := channel.KeyModelMappingMode(0)

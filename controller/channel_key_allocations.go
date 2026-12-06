@@ -142,18 +142,18 @@ func channelKeyDedupPreview(tx *gorm.DB, ch *model.Channel, entries []model.Chan
 			return plan, nil, err
 		}
 		policy := struct {
-			Protocol string
+			Protocol    string
 			MappingMode string
-			Key      string
-			Owner    int
-			Scope    string
-			Models   []string
-			Mapping  string
-			Remark   string
-			Status   int
-			Reason   string
-			Enabled  bool
-			Limit    int64
+			Key         string
+			Owner       int
+			Scope       string
+			Models      []string
+			Mapping     string
+			Remark      string
+			Status      int
+			Reason      string
+			Enabled     bool
+			Limit       int64
 		}{protocol, mappingMode, entry.Key, entry.BoundUserId, entry.ScopeMode, models, entry.ModelMapping, entry.Remark, entry.Status, entry.DisabledReason, account.Enabled, account.LimitQuota}
 		data, err := common.Marshal(policy)
 		if err != nil {

@@ -2413,23 +2413,23 @@ type MultiKeyStatusResponse struct {
 }
 
 type KeyStatus struct {
-	Id               string                   `json:"id"`
-	Rev              int64                    `json:"rev"`
-	ScopeMode        string                   `json:"scope_mode"`
-	UpstreamProtocol string                   `json:"upstream_protocol"`
-	ModelMapping     string                   `json:"model_mapping"`
-	ModelMappingMode string                   `json:"model_mapping_mode"`
-	EffectiveModelMapping string              `json:"effective_model_mapping"`
-	Remark           string                   `json:"remark"`
-	Quota            *model.ChannelBudgetView `json:"quota,omitempty"`
-	Index            int                      `json:"index"`
-	Status           int                      `json:"status"` // 1: enabled, 2: disabled
-	DisabledTime     int64                    `json:"disabled_time,omitempty"`
-	Reason           string                   `json:"reason,omitempty"`
-	KeyPreview       string                   `json:"key_preview"`        // masked key for identification; never the full key
-	Models           []string                 `json:"models,omitempty"`   // models this key may serve; empty means every channel model
-	UserId           int                      `json:"user_id,omitempty"`  // user this key is bound to; 0 means a public key
-	Username         string                   `json:"username,omitempty"` // display name of the bound user
+	Id                    string                   `json:"id"`
+	Rev                   int64                    `json:"rev"`
+	ScopeMode             string                   `json:"scope_mode"`
+	UpstreamProtocol      string                   `json:"upstream_protocol"`
+	ModelMapping          string                   `json:"model_mapping"`
+	ModelMappingMode      string                   `json:"model_mapping_mode"`
+	EffectiveModelMapping string                   `json:"effective_model_mapping"`
+	Remark                string                   `json:"remark"`
+	Quota                 *model.ChannelBudgetView `json:"quota,omitempty"`
+	Index                 int                      `json:"index"`
+	Status                int                      `json:"status"` // 1: enabled, 2: disabled
+	DisabledTime          int64                    `json:"disabled_time,omitempty"`
+	Reason                string                   `json:"reason,omitempty"`
+	KeyPreview            string                   `json:"key_preview"`        // masked key for identification; never the full key
+	Models                []string                 `json:"models,omitempty"`   // models this key may serve; empty means every channel model
+	UserId                int                      `json:"user_id,omitempty"`  // user this key is bound to; 0 means a public key
+	Username              string                   `json:"username,omitempty"` // display name of the bound user
 
 	// TestableModels lists the channel's public models this key actually
 	// serves, in channel order. Only returned status-page rows populate it;
