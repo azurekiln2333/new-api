@@ -232,7 +232,8 @@ test('keyboard selection leaves the active chat unchanged', async () => {
   expect(checkbox).toBeChecked()
   expect(exportButton).toBeEnabled()
   expect(screen.getByRole('button', { name: /^Alpha/ })).toHaveAttribute(
-    'aria-current', 'true'
+    'aria-current',
+    'true'
   )
   await user.keyboard(' ')
   expect(checkbox).not.toBeChecked()
@@ -242,13 +243,17 @@ test('keyboard selection leaves the active chat unchanged', async () => {
 test('selected chats export one JSON and preserve navigation', async () => {
   const user = userEvent.setup()
   render(<StatefulPanel />)
-  await user.click(await screen.findByRole('checkbox', {
-    name: 'Select chat: Alpha',
-  }))
+  await user.click(
+    await screen.findByRole('checkbox', {
+      name: 'Select chat: Alpha',
+    })
+  )
   await user.click(screen.getByRole('checkbox', { name: 'Select chat: Beta' }))
-  await user.click(screen.getByRole('button', {
-    name: 'Export selected chats',
-  }))
+  await user.click(
+    screen.getByRole('button', {
+      name: 'Export selected chats',
+    })
+  )
 
   expect(downloads).toHaveLength(1)
   expect(downloads[0].filename).toMatch(
@@ -280,18 +285,24 @@ test('selected chats export one JSON and preserve navigation', async () => {
   expect(new Date(payload.exportedAt).toISOString()).toBe(payload.exportedAt)
   expect(URL.revokeObjectURL).toHaveBeenCalledWith('blob:playground-export')
   expect(screen.getByRole('button', { name: /^Alpha/ })).toHaveAttribute(
-    'aria-current', 'true'
+    'aria-current',
+    'true'
   )
-  expect(screen.getByRole('checkbox', {
-    name: 'Select chat: Alpha',
-  })).toBeChecked()
+  expect(
+    screen.getByRole('checkbox', {
+      name: 'Select chat: Alpha',
+    })
+  ).toBeChecked()
   await user.click(screen.getByRole('button', { name: 'Clear selection' }))
-  expect(screen.getByRole('button', {
-    name: 'Export selected chats',
-  })).toBeDisabled()
+  expect(
+    screen.getByRole('button', {
+      name: 'Export selected chats',
+    })
+  ).toBeDisabled()
   await user.click(screen.getByRole('button', { name: /^Beta/ }))
   expect(screen.getByRole('button', { name: /^Beta/ })).toHaveAttribute(
-    'aria-current', 'true'
+    'aria-current',
+    'true'
   )
 })
 
@@ -310,19 +321,25 @@ test.each([false, true])(
       })
     }
     render(<StatefulPanel />)
-    await user.click(await screen.findByRole('checkbox', {
-      name: 'Select chat: Beta',
-    }))
+    await user.click(
+      await screen.findByRole('checkbox', {
+        name: 'Select chat: Beta',
+      })
+    )
     const header = screen.getByRole('button', { name: /^Research/ })
     await user.click(header)
     expect(header).toHaveAttribute('aria-expanded', 'false')
     const group = header.closest('[data-slot=collapsible]') as HTMLElement
-    await user.click(within(group).getByRole('button', {
-      name: 'More options',
-    }))
-    await user.click(await screen.findByRole('menuitem', {
-      name: 'Export project',
-    }))
+    await user.click(
+      within(group).getByRole('button', {
+        name: 'More options',
+      })
+    )
+    await user.click(
+      await screen.findByRole('menuitem', {
+        name: 'Export project',
+      })
+    )
 
     expect(downloads).toHaveLength(1)
     const text = await readDownload(downloads[0])
@@ -340,9 +357,11 @@ test.each([false, true])(
       parameterEnabled: enabled,
     })
     expect(header).toHaveAttribute('aria-expanded', 'false')
-    expect(screen.getByRole('checkbox', {
-      name: 'Select chat: Beta',
-    })).toBeChecked()
+    expect(
+      screen.getByRole('checkbox', {
+        name: 'Select chat: Beta',
+      })
+    ).toBeChecked()
   }
 )
 
@@ -366,7 +385,9 @@ test('export includes unsaved active and inactive messages', async () => {
   await waitFor(() => expect(view.result.current.isLoadingMessages).toBe(false))
   const originalSetItem = Storage.prototype.setItem
   vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (
-    this: Storage, key: string, value: string
+    this: Storage,
+    key: string,
+    value: string
   ) {
     if (key.startsWith(`${STORAGE_KEYS.CONVERSATION_MESSAGES}:`)) {
       throw new DOMException('quota exceeded', 'QuotaExceededError')
@@ -409,19 +430,25 @@ test('unreadable history aborts export and allows retry', async () => {
     '{broken'
   )
   render(<StatefulPanel />)
-  await user.click(await screen.findByRole('checkbox', {
-    name: 'Select chat: Alpha',
-  }))
+  await user.click(
+    await screen.findByRole('checkbox', {
+      name: 'Select chat: Alpha',
+    })
+  )
   await user.click(screen.getByRole('checkbox', { name: 'Select chat: Beta' }))
-  await user.click(screen.getByRole('button', {
-    name: 'Export selected chats',
-  }))
+  await user.click(
+    screen.getByRole('button', {
+      name: 'Export selected chats',
+    })
+  )
 
   expect(downloads).toHaveLength(0)
   expect(errorToast).toHaveBeenCalledWith('Operation failed')
   saveConversationMessages('beta', histories.beta)
-  await user.click(screen.getByRole('button', {
-    name: 'Export selected chats',
-  }))
+  await user.click(
+    screen.getByRole('button', {
+      name: 'Export selected chats',
+    })
+  )
   expect(downloads).toHaveLength(1)
 })

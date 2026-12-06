@@ -148,15 +148,13 @@ export function ConversationList(props: ConversationListProps) {
       {props.onExport ? (
         <div className='mb-2 flex flex-col gap-1'>
           <Button
-            className='h-auto min-h-7 justify-start whitespace-normal text-start'
+            className='h-auto min-h-7 justify-start text-start whitespace-normal'
             disabled={selectedConversations.length === 0}
             size='sm'
             type='button'
             variant='outline'
             onClick={() => {
-              exportConversations(
-                selectedConversations.map((item) => item.id)
-              )
+              exportConversations(selectedConversations.map((item) => item.id))
             }}
           >
             <DownloadIcon aria-hidden='true' />

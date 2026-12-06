@@ -123,8 +123,7 @@ export function downloadCodeExport(
   request: CodeExportRequest,
   blob: Blob
 ): void {
-  const filename =
-    `${request.scope}-codes-${Date.now()}.${request.format ?? 'txt'}`
+  const filename = `${request.scope}-codes-${Date.now()}.${request.format ?? 'txt'}`
   downloadBlob(filename, blob)
 }
 
