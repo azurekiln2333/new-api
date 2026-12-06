@@ -605,13 +605,15 @@ test('the split header keeps pinned actions above the scrolling cells on the dia
   render(<DialogHarness channel={channel(1)} />)
 
   const region = await screen.findByRole('region', { name: 'Channel models' })
+  // Model rows render after the allocation snapshot loads.
+  const testButton = await within(region).findByRole('button', {
+    name: 'Test Connection',
+  })
   const actionsHeader = within(region).getByRole('columnheader', {
     name: 'Actions',
   })
   const header = actionsHeader.closest('thead')
-  const actionsCell = within(region)
-    .getByRole('button', { name: 'Test Connection' })
-    .closest('td')
+  const actionsCell = testButton.closest('td')
 
   expect(header).toHaveClass(
     'sticky',
