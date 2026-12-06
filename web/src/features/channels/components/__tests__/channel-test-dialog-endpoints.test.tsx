@@ -193,7 +193,9 @@ test('channel-test success shows the captured upstream status and sanitized resp
   expect(await screen.findByText('HTTP 200')).toBeVisible()
   expect(screen.getByLabelText('Upstream HTTP status: 200')).toBeVisible()
   await user.click(await screen.findByRole('button', { name: 'Details' }))
-  const details = await screen.findByRole('dialog', { name: 'Response details' })
+  const details = await screen.findByRole('dialog', {
+    name: 'Response details',
+  })
   expect(within(details).getByText('Model')).toBeVisible()
   expect(within(details).getByText('Result')).toBeVisible()
   expect(within(details).getByText('Upstream HTTP status')).toBeVisible()
@@ -238,7 +240,9 @@ test('channel-test failure shows upstream status and a bounded truncated respons
   expect(await screen.findByText('HTTP 429')).toBeVisible()
   expect(screen.getByLabelText('Upstream HTTP status: 429')).toBeVisible()
   await user.click(await screen.findByRole('button', { name: 'Details' }))
-  const details = await screen.findByRole('dialog', { name: 'Response details' })
+  const details = await screen.findByRole('dialog', {
+    name: 'Response details',
+  })
   const responseText = details.querySelector('pre code')?.textContent ?? ''
   expect(responseText.length).toBeLessThanOrEqual(16 * 1024)
   expect(within(details).getByRole('status')).toHaveTextContent(
@@ -258,7 +262,9 @@ test('channel-test legacy failures keep their full explanation in response detai
   await probeDefaultModel(user)
   expect(await screen.findByText('Provider rejected the request')).toBeVisible()
   await user.click(await screen.findByRole('button', { name: 'Details' }))
-  const details = await screen.findByRole('dialog', { name: 'Response details' })
+  const details = await screen.findByRole('dialog', {
+    name: 'Response details',
+  })
   expect(
     within(details).getByText(
       /The selected model is unavailable on this allocation/
@@ -281,7 +287,9 @@ test('channel-test local failures show no invented upstream status or response b
   expect(await screen.findByText('No upstream response')).toBeVisible()
   expect(screen.queryByText(/^HTTP \d{3}$/)).not.toBeInTheDocument()
   await user.click(await screen.findByRole('button', { name: 'Details' }))
-  const details = await screen.findByRole('dialog', { name: 'Response details' })
+  const details = await screen.findByRole('dialog', {
+    name: 'Response details',
+  })
   expect(within(details).getByText('Response body is empty')).toBeVisible()
   expect(within(details).queryByRole('button', { name: 'Copy' })).toBeNull()
 })
@@ -326,8 +334,12 @@ test('selecting a stable Key sends only its optional diagnostic parameters', asy
 
   const testedKey = await screen.findByRole('combobox', { name: 'Tested key' })
   await user.click(testedKey)
-  await user.click(await screen.findByRole('option', { name: '1 · - · Enabled' }))
-  await user.click(await screen.findByRole('button', { name: 'Test Connection' }))
+  await user.click(
+    await screen.findByRole('option', { name: '1 · - · Enabled' })
+  )
+  await user.click(
+    await screen.findByRole('button', { name: 'Test Connection' })
+  )
 
   await vi.waitFor(() =>
     expect(api.get).toHaveBeenCalledWith(

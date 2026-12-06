@@ -1246,19 +1246,21 @@ test.each(['all', 'allowlist'] as const)(
     vi.spyOn(api, 'get').mockResolvedValue({
       data: { success: true, data: [] },
     })
-    const post = vi.spyOn(api, 'post').mockImplementation(async (_url, body) => {
-      if ((body as { action: string }).action === 'get_key_status') {
-        return keyStatusResponse([
-          {
-            ...editableAllocation,
-            scope_mode: scopeMode,
-            models: ['alias', 'kept'],
-            model_mapping: '{"alias":"Saved-Upstream"}',
-          },
-        ])
-      }
-      return { data: { success: true } }
-    })
+    const post = vi
+      .spyOn(api, 'post')
+      .mockImplementation(async (_url, body) => {
+        if ((body as { action: string }).action === 'get_key_status') {
+          return keyStatusResponse([
+            {
+              ...editableAllocation,
+              scope_mode: scopeMode,
+              models: ['alias', 'kept'],
+              model_mapping: '{"alias":"Saved-Upstream"}',
+            },
+          ])
+        }
+        return { data: { success: true } }
+      })
     const user = userEvent.setup()
     render(
       <QueryClientProvider client={new QueryClient()}>
@@ -1295,7 +1297,9 @@ test.each(['all', 'allowlist'] as const)(
       await user.keyboard('{Escape}')
     }
     if (scopeMode === 'all') {
-      await user.click(within(scope).getByRole('switch', { name: 'All models' }))
+      await user.click(
+        within(scope).getByRole('switch', { name: 'All models' })
+      )
     }
     await user.click(
       within(scope).getByRole('button', { name: 'Model Mapping' })
@@ -1315,7 +1319,9 @@ test.each(['all', 'allowlist'] as const)(
     await user.type(targets[1], 'target-only-draft')
     await user.click(within(mapping).getByRole('button', { name: 'Cancel' }))
     const returned = screen.getByRole('dialog', { name: 'Allowed Models' })
-    expect(within(returned).getByRole('button', { name: 'alias' })).toBeVisible()
+    expect(
+      within(returned).getByRole('button', { name: 'alias' })
+    ).toBeVisible()
     expect(
       within(returned).getByRole('button', { name: 'draft-only' })
     ).toBeVisible()
@@ -1330,7 +1336,9 @@ test.each(['all', 'allowlist'] as const)(
     )
     const reopened = screen.getByRole('dialog', { name: 'Model Mapping' })
     expect(within(reopened).getByDisplayValue('Draft-Upstream')).toBeVisible()
-    expect(within(reopened).getByDisplayValue('target-only-draft')).toBeVisible()
+    expect(
+      within(reopened).getByDisplayValue('target-only-draft')
+    ).toBeVisible()
     expect(
       within(reopened).getAllByRole('combobox', { name: 'Request Model Name' })
     ).toHaveLength(2)
@@ -1357,7 +1365,8 @@ test.each(['all', 'allowlist'] as const)(
     )
     expect(
       post.mock.calls.some(
-        ([, body]) => (body as { action: string }).action === 'set_key_model_mapping'
+        ([, body]) =>
+          (body as { action: string }).action === 'set_key_model_mapping'
       )
     ).toBe(false)
   }
@@ -1780,17 +1789,19 @@ test.each(['all', 'allowlist'] as const)(
       models: scopeMode === 'all' ? [] : ['Vendor-ID'],
       model_mapping: '{"alias":"Vendor-ID"}',
     }
-    const post = vi.spyOn(api, 'post').mockImplementation(async (_url, body) => {
-      if ((body as { action: string }).action === 'get_key_status') {
-        return keyStatusResponse([allocation])
-      }
-      return {
-        data: {
-          success: true,
-          data: { revision: 11, channel_models: ['alias', 'Vendor-ID'] },
-        },
-      }
-    })
+    const post = vi
+      .spyOn(api, 'post')
+      .mockImplementation(async (_url, body) => {
+        if ((body as { action: string }).action === 'get_key_status') {
+          return keyStatusResponse([allocation])
+        }
+        return {
+          data: {
+            success: true,
+            data: { revision: 11, channel_models: ['alias', 'Vendor-ID'] },
+          },
+        }
+      })
     const user = userEvent.setup()
     render(
       <QueryClientProvider client={new QueryClient()}>

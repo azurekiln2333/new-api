@@ -746,7 +746,9 @@ test.each([
       )
     }
     expect(
-      screen.getByRole('button', { name: `Test all ${allModels.length} models` })
+      screen.getByRole('button', {
+        name: `Test all ${allModels.length} models`,
+      })
     ).toBeEnabled()
 
     const filter = screen.getByPlaceholderText('Filter models...')
@@ -773,7 +775,9 @@ test.each([
 
     await user.clear(filter)
     await user.click(
-      screen.getByRole('button', { name: `Test all ${allModels.length} models` })
+      screen.getByRole('button', {
+        name: `Test all ${allModels.length} models`,
+      })
     )
     await waitFor(() =>
       expect(
@@ -1395,9 +1399,7 @@ test('switching keys after all-channel mode clears the override for the new key'
     await screen.findByRole('option', { name: '1 · sk-…mnop · Enabled' })
   )
   await user.click(screen.getByRole('switch', { name: 'All channel models' }))
-  await user.click(
-    await screen.findByRole('combobox', { name: 'Tested key' })
-  )
+  await user.click(await screen.findByRole('combobox', { name: 'Tested key' }))
   await user.click(
     await screen.findByRole('option', { name: '2 · …67 · Enabled' })
   )
@@ -1505,9 +1507,7 @@ test('a key whose server testable models map aliases accepts the mapped model', 
     },
   ])
   const user = userEvent.setup()
-  await user.click(
-    await screen.findByRole('combobox', { name: 'Tested key' })
-  )
+  await user.click(await screen.findByRole('combobox', { name: 'Tested key' }))
   await user.click(
     await screen.findByRole('option', { name: '1 · sk-…mnop · Enabled' })
   )
@@ -1598,8 +1598,8 @@ test('a key beyond the first server page stays selectable and testable', async (
   )
   const pageRequests = post.mock.calls.filter(
     ([, body]) =>
-      (body as { action?: string; page?: number }).action === 'get_key_status' &&
-      (body as { page?: number }).page === 2
+      (body as { action?: string; page?: number }).action ===
+        'get_key_status' && (body as { page?: number }).page === 2
   )
   expect(pageRequests).toHaveLength(1)
 })

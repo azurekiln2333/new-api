@@ -569,12 +569,12 @@ it.each(['all', 'self', 'others'] as const)(
     const cards = screen.getByRole('group', { name: 'Usage' })
     expect(within(cards).getByText('7')).toBeVisible()
     expect(within(cards).getByText('7,000')).toBeVisible()
-    expect(screen.queryByRole('button', { name: /Trend/ })).not.toBeInTheDocument()
+    expect(
+      screen.queryByRole('button', { name: /Trend/ })
+    ).not.toBeInTheDocument()
     expect(get).toHaveBeenCalledTimes(1)
 
-    await userEvent
-      .setup()
-      .click(screen.getByRole('button', { name: 'RPM 7' }))
+    await userEvent.setup().click(screen.getByRole('button', { name: 'RPM 7' }))
 
     const history = await screen.findByRole('dialog', {
       name: 'RPM / TPM · Trend',
@@ -584,7 +584,9 @@ it.each(['all', 'self', 'others'] as const)(
         name: 'Requests per minute',
       })
     ).toBeVisible()
-    await userEvent.setup().click(within(history).getByRole('tab', { name: 'Both' }))
+    await userEvent
+      .setup()
+      .click(within(history).getByRole('tab', { name: 'Both' }))
     await waitFor(() =>
       expect(history.querySelectorAll('.recharts-line-curve')).toHaveLength(2)
     )
@@ -632,9 +634,7 @@ it('keeps historical ordinary-user requests self-scoped despite forged administr
       bucketSeconds: 60,
     }
   )
-  await userEvent
-    .setup()
-    .click(screen.getByRole('button', { name: 'RPM 1' }))
+  await userEvent.setup().click(screen.getByRole('button', { name: 'RPM 1' }))
   const history = await screen.findByRole('dialog', {
     name: 'RPM / TPM · Trend',
   })
@@ -677,9 +677,7 @@ it.each([
         },
       }
     )
-    await userEvent
-      .setup()
-      .click(screen.getByRole('button', { name: 'RPM —' }))
+    await userEvent.setup().click(screen.getByRole('button', { name: 'RPM —' }))
     const history = await screen.findByRole('dialog', {
       name: 'RPM / TPM · Trend',
     })
@@ -708,9 +706,7 @@ it.each(['missing', 'empty'] as const)(
       { quota: 10, rpm: 1, tpm: 10 },
       { rates: series === 'empty' ? [] : undefined, bucketSeconds: 60 }
     )
-    await userEvent
-      .setup()
-      .click(screen.getByRole('button', { name: 'RPM 1' }))
+    await userEvent.setup().click(screen.getByRole('button', { name: 'RPM 1' }))
     const history = await screen.findByRole('dialog', {
       name: 'RPM / TPM · Trend',
     })
@@ -732,9 +728,7 @@ it('does not send historical rates for an unbounded selected time range', async 
       initialEntry: '/usage-logs/common?startTime=1700000000000',
     }
   )
-  await userEvent
-    .setup()
-    .click(screen.getByRole('button', { name: 'RPM 1' }))
+  await userEvent.setup().click(screen.getByRole('button', { name: 'RPM 1' }))
   const history = await screen.findByRole('dialog', {
     name: 'RPM / TPM · Trend',
   })
@@ -753,9 +747,7 @@ it('rejects safe-integer history timestamps outside the Date range without fetch
     }
   )
 
-  await userEvent
-    .setup()
-    .click(screen.getByRole('button', { name: 'RPM 1' }))
+  await userEvent.setup().click(screen.getByRole('button', { name: 'RPM 1' }))
 
   const history = await screen.findByRole('dialog', {
     name: 'RPM / TPM · Trend',
@@ -826,9 +818,7 @@ it.each(['filter', 'scope', 'account', 'role'] as const)(
         bucketSeconds: 60,
       }
     )
-    await userEvent
-      .setup()
-      .click(screen.getByRole('button', { name: 'RPM 1' }))
+    await userEvent.setup().click(screen.getByRole('button', { name: 'RPM 1' }))
     const history = await screen.findByRole('dialog', {
       name: 'RPM / TPM · Trend',
     })
@@ -955,9 +945,7 @@ it.each([{ trigger: 'RPM' }, { trigger: 'TPM' }] as const)(
       name: 'RPM / TPM · Trend',
     })
     const figureLabel =
-      testCase.trigger === 'RPM'
-        ? 'Requests per minute'
-        : 'Tokens per minute'
+      testCase.trigger === 'RPM' ? 'Requests per minute' : 'Tokens per minute'
     const legend =
       testCase.trigger === 'RPM'
         ? 'RPM · Requests per minute'
@@ -985,9 +973,10 @@ it.each([{ trigger: 'RPM' }, { trigger: 'TPM' }] as const)(
     expect(ratesCalls()).toHaveLength(1)
 
     await user.click(within(history).getByRole('tab', { name: 'Both' }))
-    expect(
-      within(history).getByRole('tab', { name: 'Both' })
-    ).toHaveAttribute('aria-selected', 'true')
+    expect(within(history).getByRole('tab', { name: 'Both' })).toHaveAttribute(
+      'aria-selected',
+      'true'
+    )
     expect(within(history).getByText('RPM · Requests per minute')).toBeVisible()
     expect(within(history).getByText('TPM · Tokens per minute')).toBeVisible()
     await waitFor(() =>
@@ -1075,9 +1064,7 @@ it('shows a dash on the rate cards and keeps the trend reachable without verifie
     }
   )
 
-  await userEvent
-    .setup()
-    .click(screen.getByRole('button', { name: 'TPM —' }))
+  await userEvent.setup().click(screen.getByRole('button', { name: 'TPM —' }))
   expect(
     await screen.findByRole('dialog', { name: 'RPM / TPM · Trend' })
   ).toBeVisible()

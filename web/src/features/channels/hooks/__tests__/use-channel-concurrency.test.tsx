@@ -503,7 +503,5 @@ test('labels an overdue sample stale without claiming its refresh failed', () =>
   expect(
     screen.queryByText('Last known sample; the latest refresh failed')
   ).not.toBeInTheDocument()
-  expect(
-    document.querySelector('[data-concurrency-stale]')
-  ).toBeInTheDocument()
+  expect(document.querySelector('[data-concurrency-stale]')).toBeInTheDocument()
 })

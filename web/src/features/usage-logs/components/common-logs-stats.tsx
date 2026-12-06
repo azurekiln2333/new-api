@@ -91,8 +91,9 @@ function RateStatBadge(props: {
       variant='ghost'
       size='sm'
       aria-haspopup='dialog'
+      aria-label={`${props.label} ${props.value}`}
       onClick={props.onOpenTrend}
-      className='h-7 cursor-pointer gap-1 rounded-md border border-border/60 bg-muted/25 px-1.5 text-[10px] font-normal whitespace-nowrap shadow-xs transition-colors hover:border-border hover:bg-muted/50 sm:gap-2 sm:px-2.5 sm:text-xs'
+      className='border-border/60 bg-muted/25 hover:border-border hover:bg-muted/50 h-7 cursor-pointer gap-1 rounded-md border px-1.5 text-[10px] font-normal whitespace-nowrap shadow-xs transition-colors sm:gap-2 sm:px-2.5 sm:text-xs'
     >
       <span
         className={cn('h-3.5 w-0.5 rounded-full max-sm:hidden', props.accent)}

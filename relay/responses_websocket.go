@@ -336,7 +336,9 @@ func (s *responsesWSSession) runCall(c *gin.Context, state *responsesWSCallState
 		}
 		// The request plugins' report hooks get the response once it settled.
 		requestplugin.Report(c, types.RelayFormatOpenAIResponses, info, ingressRecord, cmp.Or(apiErr, stopErr))
-		if finalError := cmp.Or(apiErr, stopErr, terminalError); finalError != nil &&
+		// A plugin reply stop is a delivered client response, not a failed
+		// request, so only gateway and upstream errors write an error log.
+		if finalError := cmp.Or(apiErr, terminalError); finalError != nil &&
 			!c.GetBool("request_error_log_excluded") {
 			service.DeferRelayErrorLog(c, policy.CurrentChannelID, finalError, info)
 		}

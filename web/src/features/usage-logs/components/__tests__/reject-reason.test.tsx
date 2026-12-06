@@ -123,7 +123,9 @@ test.each([2, 5])(
     const content = '<script>window.untrusted = true</script>'
     const get = vi
       .spyOn(api, 'get')
-      .mockResolvedValue(originalRequestResponse('opaque-ref', content) as never)
+      .mockResolvedValue(
+        originalRequestResponse('opaque-ref', content) as never
+      )
     const metadata = {
       admin_info: {
         node_name: 'processor-us',
@@ -207,7 +209,9 @@ test('a replaced log record shows the new original request collapsed again', asy
   opened.rerender(
     <DetailsDialog
       log={makeLog({
-        admin_info: { request_content: { ref: 'other-ref', status: 'recorded' } },
+        admin_info: {
+          request_content: { ref: 'other-ref', status: 'recorded' },
+        },
       })}
       isAdmin
       isRoot={false}
@@ -245,9 +249,9 @@ test('unavailable captured body offers retry and legacy metadata never invents a
     root_info: { node_name: 'historical-submit' },
     admin_info: { request_content: { ref: 'missing-ref', status: 'recorded' } },
   })
-  await userEvent.setup().click(
-    await screen.findByRole('button', { name: /Original Request/ })
-  )
+  await userEvent
+    .setup()
+    .click(await screen.findByRole('button', { name: /Original Request/ }))
   expect(
     await screen.findByText('Original request content is no longer available')
   ).toBeVisible()
@@ -376,7 +380,9 @@ describe('usage log gateway response', () => {
   test('hides gateway metadata that a historical log did not record', () => {
     renderDetails(true)
 
-    expect(screen.queryByRole('button', { name: /Gateway response/ })).toBeNull()
+    expect(
+      screen.queryByRole('button', { name: /Gateway response/ })
+    ).toBeNull()
     expect(screen.queryByText('Gateway status')).toBeNull()
   })
 

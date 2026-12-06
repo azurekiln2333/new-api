@@ -114,7 +114,8 @@ export function CommonLogMobileRow<TData>(props: {
   // the row above. The full channel name is one such line, because the row
   // truncates it to keep the model readable; it is plain text so it cannot
   // impersonate a channel badge. Group is skipped on operation logs, which
-  // have no model row to attribute it to.  const expandedFacts: string[] = []
+  // have no model row to attribute it to.
+  const expandedFacts: string[] = []
   if (showChannel && channelLabel) {
     expandedFacts.push(
       `${t('Channel')} ${sensitiveVisible ? channelLabel : '••••'}`
@@ -129,14 +130,10 @@ export function CommonLogMobileRow<TData>(props: {
     )
   }
   if (cacheRead > 0) {
-    expandedFacts.push(
-      `${t('Cache')} ↓ ${formatNumber(cacheRead, locale)}`
-    )
+    expandedFacts.push(`${t('Cache')} ↓ ${formatNumber(cacheRead, locale)}`)
   }
   if (cacheWrite > 0) {
-    expandedFacts.push(
-      `${t('Cache')} ↑ ${formatNumber(cacheWrite, locale)}`
-    )
+    expandedFacts.push(`${t('Cache')} ↑ ${formatNumber(cacheWrite, locale)}`)
   }
   if (streamFailed) {
     const softErrors = other?.stream_status?.error_count ?? 0

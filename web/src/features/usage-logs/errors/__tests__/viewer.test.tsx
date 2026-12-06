@@ -192,75 +192,70 @@ it('keeps pending distinct from empty and offers Retry after a business failure'
   ).toBeVisible()
 })
 
-it(
-  'keeps retained groups without a coverage card and defaults to 24 hours',
-  async () => {
-    const get = vi
-      .spyOn(api, 'get')
-      .mockResolvedValue(
-        monitorPage(
-          [
-            {
-              ...group,
-              channel_ids_truncated: true,
-              model_names_truncated: true,
-            },
-          ],
-          1,
-          1,
-          {
-            capture_enabled: false,
-            window_truncated: true,
-            discarded_total: Number.MAX_SAFE_INTEGER,
-            discarded_total_saturated: true,
-            truncated_until: 1796200000,
-          }
-        )
-      )
-    const before = Math.floor(Date.now() / 1000)
-    renderMonitor()
-    expect(
-      await screen.findByText('private-model', { exact: false })
-    ).toBeVisible()
-    expect(
-      screen.getAllByText('List truncated', { exact: false })
-    ).toHaveLength(2)
-    for (const coverage of [
-      'These are retained operational error occurrences, not billing totals or a complete request history.',
-      'Error capture is disabled. Previously retained occurrences may still be shown.',
-      'Error-monitor coverage is incomplete.',
-      'Continuous capture has not been verified.',
-      'The rolling window was truncated by capacity limits.',
-      'Counter limit reached',
-      'Observed at',
-      'Coverage started at',
-      'Capacity truncation affects the window until',
-    ]) {
-      expect(
-        screen.queryByText(coverage, { exact: false })
-      ).not.toBeInTheDocument()
-    }
-    expect(screen.queryByText(/Retention:/)).not.toBeInTheDocument()
-    expect(screen.queryByText(/Discarded occurrences:/)).not.toBeInTheDocument()
-    const config: ApiRequestConfig | undefined = get.mock.calls[0]?.[1]
-    const params: unknown = config?.params
-    if (
-      typeof params !== 'object' ||
-      params === null ||
-      !('start_timestamp' in params) ||
-      typeof params.start_timestamp !== 'number' ||
-      !('end_timestamp' in params) ||
-      typeof params.end_timestamp !== 'number'
-    ) {
-      throw new Error('Expected the first monitor read to bound its window')
-    }
-    expect(params.end_timestamp - params.start_timestamp).toBe(24 * 60 * 60)
-    expect(params.end_timestamp).toBeGreaterThanOrEqual(before)
-    expect(params.end_timestamp).toBeLessThanOrEqual(
-      Math.floor(Date.now() / 1000)
+it('keeps retained groups without a coverage card and defaults to 24 hours', async () => {
+  const get = vi.spyOn(api, 'get').mockResolvedValue(
+    monitorPage(
+      [
+        {
+          ...group,
+          channel_ids_truncated: true,
+          model_names_truncated: true,
+        },
+      ],
+      1,
+      1,
+      {
+        capture_enabled: false,
+        window_truncated: true,
+        discarded_total: Number.MAX_SAFE_INTEGER,
+        discarded_total_saturated: true,
+        truncated_until: 1796200000,
+      }
     )
+  )
+  const before = Math.floor(Date.now() / 1000)
+  renderMonitor()
+  expect(
+    await screen.findByText('private-model', { exact: false })
+  ).toBeVisible()
+  expect(screen.getAllByText('List truncated', { exact: false })).toHaveLength(
+    2
+  )
+  for (const coverage of [
+    'These are retained operational error occurrences, not billing totals or a complete request history.',
+    'Error capture is disabled. Previously retained occurrences may still be shown.',
+    'Error-monitor coverage is incomplete.',
+    'Continuous capture has not been verified.',
+    'The rolling window was truncated by capacity limits.',
+    'Counter limit reached',
+    'Observed at',
+    'Coverage started at',
+    'Capacity truncation affects the window until',
+  ]) {
+    expect(
+      screen.queryByText(coverage, { exact: false })
+    ).not.toBeInTheDocument()
   }
-)
+  expect(screen.queryByText(/Retention:/)).not.toBeInTheDocument()
+  expect(screen.queryByText(/Discarded occurrences:/)).not.toBeInTheDocument()
+  const config: ApiRequestConfig | undefined = get.mock.calls[0]?.[1]
+  const params: unknown = config?.params
+  if (
+    typeof params !== 'object' ||
+    params === null ||
+    !('start_timestamp' in params) ||
+    typeof params.start_timestamp !== 'number' ||
+    !('end_timestamp' in params) ||
+    typeof params.end_timestamp !== 'number'
+  ) {
+    throw new Error('Expected the first monitor read to bound its window')
+  }
+  expect(params.end_timestamp - params.start_timestamp).toBe(24 * 60 * 60)
+  expect(params.end_timestamp).toBeGreaterThanOrEqual(before)
+  expect(params.end_timestamp).toBeLessThanOrEqual(
+    Math.floor(Date.now() / 1000)
+  )
+})
 
 it('resets to a fresh 24-hour window on page one and clears active filters', async () => {
   const get = vi.spyOn(api, 'get').mockResolvedValue(monitorPage([group], 45))

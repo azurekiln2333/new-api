@@ -2066,7 +2066,11 @@ export function outbound(ctx, req) {
 	assert.JSONEq(t, `{"plugin":"rp-relay","name":{"en":"Redact"},"stage":"outbound","rejected":{"code":"blocked.upstream"}}`,
 		gjson.Get(errorLog.Other, `request_plugins.#(rejected.code=="blocked.upstream")`).Raw)
 	assert.Equal(t, "reject", gjson.Get(errorLog.Other, `admin_info.request_plugins.#(instance=="block")#.action|@reverse|0`).Str)
-	assert.NotContains(t, errorLog.Other, "Not for this channel")
+	// The plugin records keep only the rejection code. The delivered message
+	// is recorded once, as the gateway response the client received.
+	assert.NotContains(t, gjson.Get(errorLog.Other, "request_plugins").Raw, "Not for this channel")
+	assert.NotContains(t, gjson.Get(errorLog.Other, "admin_info.request_plugins").Raw, "Not for this channel")
+	assert.Contains(t, gjson.Get(errorLog.Other, "admin_info.gateway_error.message").Str, "Not for this channel (code: blocked.upstream)")
 
 	// An ingress rejection, before any channel, has its error log too.
 	harness.upstream.reset()

@@ -159,7 +159,9 @@ it('shows the processing node in compact and expanded cards without showing the 
   expect(within(compact).queryByText('processor-us')).toBeNull()
   await user.click(compact)
   expect(screen.getByText(`Processing Node processor-us`)).toBeVisible()
-  expect(screen.queryByText(/submit-hk|historical-node/)).not.toBeInTheDocument()
+  expect(
+    screen.queryByText(/submit-hk|historical-node/)
+  ).not.toBeInTheDocument()
   await user.click(screen.getByRole('button', { name: 'Hide sensitive data' }))
   expect(screen.queryByText(/processor-us/)).not.toBeInTheDocument()
 })
@@ -456,9 +458,9 @@ it('keeps an absent model readable when a rejected compact row is expanded', asy
   expect(screen.getByText('-')).toBeVisible()
   await userEvent.setup().click(row)
   expect(
-    within(row.closest('[data-slot="mobile-log-row"]') as HTMLElement).getByText(
-      'No additional details recorded'
-    )
+    within(
+      row.closest('[data-slot="mobile-log-row"]') as HTMLElement
+    ).getByText('No additional details recorded')
   ).toBeVisible()
   expect(screen.queryByText('#0')).not.toBeInTheDocument()
 })
@@ -542,7 +544,9 @@ it.each([false, true])(
     const header = primary as HTMLElement
     // Time, status, model and cost share the first line, so every row keeps its
     // identity visible without expanding.
-    expect(within(header).getByText(/^\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/)).toBeVisible()
+    expect(
+      within(header).getByText(/^\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/)
+    ).toBeVisible()
     expect(
       within(header).getByText(streaming ? 'Stream' : 'Non-stream')
     ).toBeVisible()
@@ -552,7 +556,11 @@ it.each([false, true])(
       within(header).getByText(streaming ? 'Stream' : 'Non-stream')
     )
     // The second line keeps token, channel, token name, user and duration.
-    expect(within(row).getByText(`↑${formatLogTokenSummary(1200)} ↓${formatLogTokenSummary(800)}`)).toBeVisible()
+    expect(
+      within(row).getByText(
+        `↑${formatLogTokenSummary(1200)} ↓${formatLogTokenSummary(800)}`
+      )
+    ).toBeVisible()
     expect(within(row).getByText(`${longName} #372`)).toBeVisible()
     expect(within(row).getByText('backend-production-token')).toBeVisible()
     expect(within(row).getByText('production-admin')).toBeVisible()
@@ -662,7 +670,9 @@ it('states a stream failure in the expanded summary, not as a raw identifier', a
     ?.querySelector('[data-slot="mobile-log-expanded"]')
   expect(summary).not.toBeNull()
   expect(
-    within(summary as HTMLElement).getByText('Stream Status Error · Soft Errors 2')
+    within(summary as HTMLElement).getByText(
+      'Stream Status Error · Soft Errors 2'
+    )
   ).toBeVisible()
   expect(
     within(summary as HTMLElement).queryByText('upstream_closed')
@@ -680,12 +690,8 @@ it('keeps a whole list of logs compact until one row is expanded', () => {
   const expanders = screen.getAllByRole('button', { expanded: false })
   expect(expanders).toHaveLength(3)
   for (const expander of expanders) {
-    expect(
-      within(expander).queryByText('Input')
-    ).not.toBeInTheDocument()
-    expect(
-      expander.closest('[data-slot="mobile-log-expanded"]')
-    ).toBeNull()
+    expect(within(expander).queryByText('Input')).not.toBeInTheDocument()
+    expect(expander.closest('[data-slot="mobile-log-expanded"]')).toBeNull()
   }
 })
 
@@ -703,12 +709,13 @@ it('expands a dense row into a height-limited summary with only the missing fact
       },
     ],
   })
-  const row = screen.getByRole('button', { expanded: false }).closest(
-    '[data-slot="mobile-log-row"]'
-  )
+  const row = screen
+    .getByRole('button', { expanded: false })
+    .closest('[data-slot="mobile-log-row"]')
   expect(row).not.toBeNull()
   await user.click(screen.getByRole('button', { expanded: false }))
-  const expanded = screen.getByRole('button', { expanded: true })
+  const expanded = screen
+    .getByRole('button', { expanded: true })
     .closest('[data-slot="mobile-log-row"]')
     ?.querySelector('[data-slot="mobile-log-expanded"]')
   expect(expanded).not.toBeNull()
@@ -719,7 +726,9 @@ it('expands a dense row into a height-limited summary with only the missing fact
   // Cache, group and node are absent from the row, so they belong here.
   expect(within(summary).getByText('Cache ↓ 300')).toBeVisible()
   expect(within(summary).getByText('Group enterprise-production')).toBeVisible()
-  expect(within(summary).getByText('Processing Node processor-us')).toBeVisible()
+  expect(
+    within(summary).getByText('Processing Node processor-us')
+  ).toBeVisible()
   // Facts already shown in the row must not be repeated.
   expect(within(summary).queryByText(`↑` + '1.2K' + ` ↓` + '800')).toBeNull()
   expect(within(summary).queryByText('1.5s')).toBeNull()
@@ -751,7 +760,9 @@ it('keeps large token quantities exact in the expanded summary', async () => {
     logs: [{ ...log, prompt_tokens: 318574217, completion_tokens: 0 }],
   })
   // The dense row keeps the compact summary the list is sized around.
-  expect(screen.getByText(`↑${formatLogTokenSummary(318574217)} ↓-`)).toBeVisible()
+  expect(
+    screen.getByText(`↑${formatLogTokenSummary(318574217)} ↓-`)
+  ).toBeVisible()
   await user.click(screen.getByRole('button', { expanded: false }))
   await user.click(screen.getByText('Full details'))
   const input = screen.getByText('318,574,217')

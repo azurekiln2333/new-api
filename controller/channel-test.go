@@ -66,6 +66,7 @@ type testResult struct {
 const channelTestDiagnosticBodyLimit = 16 << 10
 
 var channelTestAuthorizationHeaderPattern = regexp.MustCompile(`(?im)((?:proxy-)?authorization[ \t]*:[ \t]*[A-Za-z][A-Za-z0-9_-]*[ \t]+)[^\r\n]+`)
+
 // The scheme value ends at the separators of the enclosing syntax and at a
 // backslash, so an escaped JSON member's closing \" bound is never folded
 // into the credential and the next member keeps its own boundary.

@@ -1123,9 +1123,9 @@ test.each(['allowlist', 'all', 'legacy'] as const)(
       'flex-1'
     )
     expect(
-      within(list).getAllByRole('listitem').map((item) =>
-        item.querySelector('span')?.textContent
-      )
+      within(list)
+        .getAllByRole('listitem')
+        .map((item) => item.querySelector('span')?.textContent)
     ).toEqual(models)
     const first = within(list).getAllByRole('listitem')[0]
     await user.click(within(first).getByRole('button', { name: 'Copy' }))
@@ -1151,9 +1151,9 @@ test('an empty all-model catalog opens an empty full list without inventing name
     { ...channel, models: '' },
     10
   )
-  await userEvent.setup().click(
-    screen.getByRole('button', { name: 'View models for Key 1001' })
-  )
+  await userEvent
+    .setup()
+    .click(screen.getByRole('button', { name: 'View models for Key 1001' }))
   const fullList = screen.getByRole('dialog', { name: 'Allowed Models' })
   expect(within(fullList).getByText('No channel models yet')).toBeVisible()
   expect(within(fullList).queryByRole('list')).not.toBeInTheDocument()
@@ -1168,19 +1168,19 @@ test('each key row keeps its masked credential separate from the allocation iden
     keyStatus({ id: '1002', index: 1 }),
   ])
 
-  const keyColumn = screen.getAllByRole('columnheader').findIndex(
-    (header) => header.textContent === 'Key'
-  )
+  const keyColumn = screen
+    .getAllByRole('columnheader')
+    .findIndex((header) => header.textContent === 'Key')
   const firstRow = screen.getByText('1001').closest('tr')
   const secondRow = screen.getByText('1002').closest('tr')
   if (!firstRow || !secondRow) throw new Error('Key rows missing')
   expect(screen.getByText('sk-…mnop')).toBeVisible()
-  expect(
-    within(firstRow).getAllByRole('cell')[keyColumn]
-  ).toHaveTextContent('sk-…mnop')
-  expect(
-    within(secondRow).getAllByRole('cell')[keyColumn]
-  ).toHaveTextContent('-')
+  expect(within(firstRow).getAllByRole('cell')[keyColumn]).toHaveTextContent(
+    'sk-…mnop'
+  )
+  expect(within(secondRow).getAllByRole('cell')[keyColumn]).toHaveTextContent(
+    '-'
+  )
 })
 
 test('setting models sorts dropdown choices but preserves allowlist and catalog order in the key-index save', async () => {
@@ -1506,43 +1506,45 @@ test.each([
     const saving = new Promise<typeof savedResponse>((resolve) => {
       resolveSave = resolve
     })
-    const post = vi.spyOn(api, 'post').mockImplementation(async (_url, body) => {
-      const request = body as { action: string }
-      if (request.action === 'fetch_key_models') {
+    const post = vi
+      .spyOn(api, 'post')
+      .mockImplementation(async (_url, body) => {
+        const request = body as { action: string }
+        if (request.action === 'fetch_key_models') {
+          return {
+            data: {
+              success: true,
+              data: {
+                key_entry_id: '1001',
+                rev: 3,
+                models: [
+                  ' model-a ',
+                  'model-c',
+                  'model-c',
+                  'MODEL-C',
+                  '',
+                  ' model-d ',
+                ],
+              },
+            },
+          }
+        }
+        if (request.action === 'set_key_models') return saving
         return {
           data: {
             success: true,
             data: {
-              key_entry_id: '1001',
-              rev: 3,
-              models: [
-                ' model-a ',
-                'model-c',
-                'model-c',
-                'MODEL-C',
-                '',
-                ' model-d ',
-              ],
+              keys,
+              revision: 10,
+              total: 2,
+              page: 1,
+              page_size: 10,
+              total_pages: 1,
+              enabled_count: 2,
             },
           },
         }
-      }
-      if (request.action === 'set_key_models') return saving
-      return {
-        data: {
-          success: true,
-          data: {
-            keys,
-            revision: 10,
-            total: 2,
-            page: 1,
-            page_size: 10,
-            total_pages: 1,
-            enabled_count: 2,
-          },
-        },
-      }
-    })
+      })
     render(
       <I18nextProvider i18n={i18n}>
         <DialogHarness channel={{ ...channel, models: catalog.join(',') }} />
@@ -1572,7 +1574,9 @@ test.each([
     await user.click(
       within(editor).getByRole('button', { name: 'Fetch from upstream' })
     )
-    const addAll = await within(editor).findByRole('button', { name: 'Add all' })
+    const addAll = await within(editor).findByRole('button', {
+      name: 'Add all',
+    })
     expect(addAll).toBeEnabled()
     expect(addAll.parentElement).toContainElement(
       within(editor).getByText('Models this key serves upstream:')
