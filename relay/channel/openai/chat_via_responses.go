@@ -47,6 +47,7 @@ func OaiResponsesToChatHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 		return nil, types.WithOpenAIError(*oaiError, resp.StatusCode)
 	}
 
+	observeUpstreamServiceTier(info, body, "service_tier")
 	info.ObserveResponseModel(responsesResp.Model)
 	responseValue, usage, err := convertResponsesResponseForClient(c, info, &responsesResp)
 	if err != nil {
@@ -104,6 +105,7 @@ func OaiResponsesToChatBufferedStreamHandler(c *gin.Context, info *relaycommon.R
 			streamErr = types.NewOpenAIError(err, types.ErrorCodeBadResponseBody, http.StatusInternalServerError)
 			break
 		}
+		observeUpstreamServiceTier(info, common.StringToByteSlice(data), "response.service_tier")
 		if streamResp.Response != nil {
 			info.ObserveResponseModel(streamResp.Response.Model)
 			if streamResp.Response.Usage != nil {
@@ -306,6 +308,7 @@ func OaiResponsesToChatStreamHandler(c *gin.Context, info *relaycommon.RelayInfo
 			return
 		}
 
+		observeUpstreamServiceTier(info, common.StringToByteSlice(data), "response.service_tier")
 		// Accounting facts belong to the upstream event, even when conversion,
 		// committing held framing, or writing the converted event fails next.
 		service.ObserveResponsesOutcome(info, &streamResp)

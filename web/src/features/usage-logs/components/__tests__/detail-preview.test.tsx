@@ -44,6 +44,7 @@ import {
 import type { UsageLog } from '../../data/schema'
 import type { LogOtherData } from '../../types'
 import { useCommonLogsColumns } from '../columns/common-logs-columns'
+import { DetailsDialog } from '../dialogs/details-dialog'
 
 vi.mock('@lobehub/icons', () => ({}))
 vi.hoisted(() => {
@@ -153,6 +154,89 @@ test('keeps log details open when the parent refreshes with unchanged data', asy
   expect(await screen.findByRole('dialog')).toBeVisible()
   rerender(<DetailPreview other={other} isAdmin />)
   expect(screen.getByRole('dialog')).toBeVisible()
+})
+
+test.each([true, false])(
+  'shows the served fast tier above group and node details for admin=%s',
+  async (isAdmin) => {
+    const preview = renderPreview(
+      {
+        model_price: 0.25,
+        upstream_service_tier: 'priority',
+        admin_info: {
+          node_name: 'processor-us',
+          submit_node_name: 'submit-hk',
+        },
+      },
+      isAdmin
+    )
+    fireEvent.click(preview)
+    const dialog = within(await screen.findByRole('dialog'))
+
+    expect(dialog.getByText('Fast (priority)')).toBeVisible()
+    const labels = dialog
+      .getAllByText(
+        /^(Upstream service tier|Group|Processing Node|Submit Node)$/
+      )
+      .map((node) => node.textContent)
+    const expected = ['Upstream service tier', 'Group']
+    if (isAdmin) expected.push('Processing Node', 'Submit Node')
+    expect(labels).toEqual(expected)
+  }
+)
+
+test.each(['default', 'flex', 'scale', 'vendor-custom'])(
+  'shows the upstream tier %s verbatim without labeling it fast',
+  async (tier) => {
+    const preview = renderPreview({ upstream_service_tier: tier })
+    fireEvent.click(preview)
+    const dialog = within(await screen.findByRole('dialog'))
+
+    const tierLabel = dialog.getByText('Upstream service tier')
+    expect(tierLabel).toBeVisible()
+    expect(tierLabel.parentElement).toHaveTextContent(tier)
+    expect(dialog.queryByText('Fast (priority)')).not.toBeInTheDocument()
+  }
+)
+
+test.each([undefined, ''])(
+  'omits the upstream tier row when the recorded tier is %s',
+  async (tier) => {
+    const preview = renderPreview({ upstream_service_tier: tier })
+    fireEvent.click(preview)
+    const dialog = within(await screen.findByRole('dialog'))
+
+    expect(
+      dialog.queryByText('Upstream service tier')
+    ).not.toBeInTheDocument()
+    expect(dialog.queryByText('Fast (priority)')).not.toBeInTheDocument()
+  }
+)
+
+test('updates the upstream tier label and fast description when the language changes', async () => {
+  i18n.addResourceBundle('zh', 'translation', zh.translation)
+  render(
+    <I18nextProvider i18n={i18n}>
+      <QueryClientProvider client={client}>
+        <DetailsDialog
+          log={makeLog({ upstream_service_tier: 'priority' })}
+          isAdmin
+          isRoot={false}
+          open
+          onOpenChange={() => undefined}
+        />
+      </QueryClientProvider>
+    </I18nextProvider>
+  )
+  const dialog = within(await screen.findByRole('dialog'))
+  expect(dialog.getByText('Upstream service tier')).toBeVisible()
+  expect(dialog.getByText('Fast (priority)')).toBeVisible()
+
+  await act(() => i18n.changeLanguage('zh'))
+
+  expect(dialog.getByText('上游服务层级')).toBeVisible()
+  expect(dialog.getByText('快速 (priority)')).toBeVisible()
+  expect(dialog.queryByText('Upstream service tier')).not.toBeInTheDocument()
 })
 
 test('orders the common log columns for the table and mobile card', () => {
