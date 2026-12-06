@@ -34,14 +34,23 @@ import {
   type ErrorMonitorGroup,
 } from './api'
 import { useErrorMonitorColumns } from './components/error-monitor-columns'
-import {
-  ErrorMonitorCoverage,
-  ErrorMonitorDetailsDialog,
-} from './components/error-monitor-details-dialog'
+import { ErrorMonitorDetailsDialog } from './components/error-monitor-details-dialog'
 import { ErrorMonitorExportDialog } from './components/error-monitor-export-dialog'
 import { ErrorMonitorFilterBar } from './components/error-monitor-filter-bar'
 
 const EMPTY_GROUPS: ErrorMonitorGroup[] = []
+// Only the initial load and reset open on the last 24 hours, and the filter bar
+// shows the same bounds the first read sends. Search keeps its original
+// contract, so an emptied range still falls back to the previous seven days.
+const DEFAULT_WINDOW_SECONDS = 24 * 60 * 60
+
+function defaultWindow(): Pick<
+  ErrorMonitorFilters,
+  'start_timestamp' | 'end_timestamp'
+> {
+  const now = Math.floor(Date.now() / 1000)
+  return { start_timestamp: now - DEFAULT_WINDOW_SECONDS, end_timestamp: now }
+}
 
 export function ErrorMonitor() {
   const { t } = useTranslation()
@@ -73,10 +82,11 @@ export function ErrorMonitor() {
 
 function ErrorMonitorViewer(props: { identity: string; isRoot: boolean }) {
   const { t } = useTranslation()
-  const [filters, setFilters] = useState<ErrorMonitorFilters>({
+  const [filters, setFilters] = useState<ErrorMonitorFilters>(() => ({
     page: 1,
     page_size: 20,
-  })
+    ...defaultWindow(),
+  }))
   const [draft, setDraft] = useState(filters)
   const [selected, setSelected] = useState<ErrorMonitorGroup | null>(null)
   const [invalid, setInvalid] = useState(false)
@@ -187,7 +197,11 @@ function ErrorMonitorViewer(props: { identity: string; isRoot: boolean }) {
               }
               onSearch={search}
               onReset={() => {
-                const next = { page: 1, page_size: filters.page_size }
+                const next = {
+                  page: 1,
+                  page_size: filters.page_size,
+                  ...defaultWindow(),
+                }
                 setDraft(next)
                 setFilters(next)
                 setSelected(null)
@@ -208,9 +222,6 @@ function ErrorMonitorViewer(props: { identity: string; isRoot: boolean }) {
                 title={t('Failed to load error monitoring')}
                 onRetry={() => void query.refetch()}
               />
-            )}
-            {!query.isError && query.data && (
-              <ErrorMonitorCoverage metadata={query.data} />
             )}
           </div>
         }

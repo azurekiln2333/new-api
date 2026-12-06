@@ -31,6 +31,8 @@ type InputControlStateOptions = {
 type InputControlState = {
   canSubmit: boolean
   isSelectorDisabled: boolean
+  /** Catalog still loading; the picker stays openable and shows this state. */
+  isModelLoading: boolean
   shouldShowStop: boolean
 }
 
@@ -62,7 +64,11 @@ export function getInputControlState({
 
   return {
     canSubmit: !disabled && hasModels && text.trim().length > 0,
-    isSelectorDisabled: disabled || isModelLoading || groups.length === 0,
+    // Only a hard disable or an empty group list blocks opening the picker. A
+    // slow model catalog must not present a long dead grey button; the panel
+    // opens immediately and reports the loading catalog in its own list.
+    isSelectorDisabled: disabled || groups.length === 0,
+    isModelLoading: Boolean(isModelLoading),
     shouldShowStop: Boolean(isGenerating && hasStopHandler),
   }
 }

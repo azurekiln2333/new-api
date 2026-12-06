@@ -110,7 +110,12 @@ export function ChannelDetailsDrawer(props: ChannelDetailsDrawerProps) {
         />
       )
     } else if (usageQuery.data) {
-      body = <ChannelUsageSummary usage={usageQuery.data} />
+      body = (
+        <ChannelUsageSummary
+          usage={usageQuery.data}
+          usedQuota={props.channel?.used_quota ?? 0}
+        />
+      )
     }
   }
 

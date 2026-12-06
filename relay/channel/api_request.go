@@ -28,6 +28,75 @@ import (
 	"github.com/gorilla/websocket"
 )
 
+const upstreamResponseCaptureContextKey = "channel_test_upstream_response_capture"
+
+// UpstreamResponseCapture receives a bounded prefix from a real HTTP response.
+type UpstreamResponseCapture func(status int, headers http.Header, bodyPrefix []byte, truncated bool)
+
+// SetUpstreamResponseCapture registers diagnostic-only capture for one request.
+func SetUpstreamResponseCapture(c *gin.Context, capture UpstreamResponseCapture) {
+	if c != nil && capture != nil {
+		c.Set(upstreamResponseCaptureContextKey, capture)
+	}
+}
+
+type capturedResponseBody struct {
+	body          io.ReadCloser
+	status        int
+	headers       http.Header
+	contentLength int64
+	capture       UpstreamResponseCapture
+	mu            sync.Mutex
+	prefix        []byte
+	read          int64
+	truncated     bool
+	finished      bool
+}
+
+func (body *capturedResponseBody) Read(buffer []byte) (int, error) {
+	n, err := body.body.Read(buffer)
+	body.mu.Lock()
+	if n > 0 && !body.finished {
+		body.read += int64(n)
+		remaining := channelTestDiagnosticCaptureLimit - len(body.prefix)
+		captured := min(n, remaining)
+		body.prefix = append(body.prefix, buffer[:captured]...)
+		body.truncated = body.truncated || captured < n
+	}
+	body.mu.Unlock()
+	if err == io.EOF {
+		body.finish(false)
+	}
+	return n, err
+}
+
+func (body *capturedResponseBody) Close() error {
+	err := body.body.Close()
+	body.mu.Lock()
+	closedEarly := body.contentLength < 0 || body.read < body.contentLength
+	body.mu.Unlock()
+	body.finish(closedEarly)
+	return err
+}
+
+func (body *capturedResponseBody) finish(closedEarly bool) {
+	body.mu.Lock()
+	if body.finished {
+		body.mu.Unlock()
+		return
+	}
+	body.finished = true
+	if closedEarly || body.contentLength >= 0 && body.read < body.contentLength {
+		body.truncated = true
+	}
+	prefix := append([]byte(nil), body.prefix...)
+	truncated := body.truncated
+	body.mu.Unlock()
+	body.capture(body.status, body.headers, prefix, truncated)
+}
+
+const channelTestDiagnosticCaptureLimit = 16 << 10
+
 // ApplyUpstreamBodyMetadata restores metadata that net/http cannot infer from
 // a ReplayableBody. Callers pass the body given to NewRequest, which wraps a
 // body that has no Close method.
@@ -571,13 +640,15 @@ func DoWssRequest(a Adaptor, c *gin.Context, info *common.RelayInfo, requestBody
 	targetConn, resp, err := dialer.DialContext(c.Request.Context(), fullRequestURL, targetHeader)
 	if err != nil {
 		statusCode := http.StatusInternalServerError
+		var options []types.NewAPIErrorOptions
 		if resp != nil {
 			statusCode = resp.StatusCode
+			options = append(options, types.ErrOptionWithUpstreamStatusCode(resp.StatusCode))
 			if resp.Body != nil {
 				_ = resp.Body.Close()
 			}
 		}
-		return nil, types.NewErrorWithStatusCode(fmt.Errorf("dial failed to %s: %w", common.SanitizeURLForLog(fullRequestURL), err), types.ErrorCodeDoRequestFailed, statusCode)
+		return nil, types.NewErrorWithStatusCode(fmt.Errorf("dial failed to %s: %w", common.SanitizeURLForLog(fullRequestURL), err), types.ErrorCodeDoRequestFailed, statusCode, options...)
 	}
 	return targetConn, nil
 }
@@ -664,6 +735,20 @@ func doRequest(c *gin.Context, req *http.Request, info *common.RelayInfo) (*http
 	}
 	if resp == nil {
 		return nil, errors.New("resp is nil")
+	}
+	if info.IsChannelTest {
+		if value, exists := c.Get(upstreamResponseCaptureContextKey); exists {
+			if capture, ok := value.(UpstreamResponseCapture); ok {
+				if resp.Body == nil {
+					capture(resp.StatusCode, resp.Header.Clone(), nil, false)
+				} else {
+					resp.Body = &capturedResponseBody{
+						body: resp.Body, status: resp.StatusCode, headers: resp.Header.Clone(), contentLength: resp.ContentLength, capture: capture,
+						prefix: make([]byte, 0, channelTestDiagnosticCaptureLimit),
+					}
+				}
+			}
+		}
 	}
 	if common2.DebugEnabled {
 		policy := service.NormalizeHTTPTransportPolicy(settings)

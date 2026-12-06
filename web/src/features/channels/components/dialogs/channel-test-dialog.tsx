@@ -23,8 +23,9 @@ import type {
   Table as TanStackTable,
 } from '@tanstack/react-table'
 import {
-  Check,
   CheckCircle2,
+  ChevronLeft,
+  ChevronRight,
   Copy,
   Gauge,
   Info,
@@ -44,6 +45,7 @@ import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 
 import { ConfirmDialog } from '@/components/confirm-dialog'
+import { CopyButton } from '@/components/copy-button'
 import {
   DataTableBulkActions as BulkActionsToolbar,
   DataTablePagination,
@@ -130,11 +132,15 @@ type ModelRow = {
 type TestStatus = 'idle' | 'testing' | 'success' | 'error'
 
 type TestResult = {
+  identity?: string
   status: TestStatus
   responseTime?: number
   completedAt?: number
   error?: string
   errorCode?: string
+  upstreamStatus?: number | null
+  responseBody?: string
+  responseBodyTruncated?: boolean
   keyEntryId?: string
   keyRevision?: number
   outOfScope?: boolean
@@ -259,6 +265,8 @@ const STREAM_INCOMPATIBLE_ENDPOINTS = new Set([
 
 const MODEL_PRICE_ERROR_CODE = 'model_price_error'
 const FAILURE_SUMMARY_MAX_LENGTH = 96
+// The management endpoint accepts at most 100 allocations per page.
+const KEY_PAGE_SIZE = 100
 const BATCH_TEST_CONCURRENCY = 5
 const BATCH_TEST_DELAY_MS = 100
 const AUTO_TEST_KEY = 'auto'
@@ -267,8 +275,12 @@ const KEY_CONFIGURATION_CHANGED =
 
 // Explicit key scope controls both visible models and dispatch. An empty
 // allowlist denies every model; only an all-model or unrestricted legacy key
-// serves every configured channel model.
+// serves every configured channel model. A server-computed testable list, when
+// present, already accounts for the Key's effective routing and wins.
 function keyServesModel(key: KeyStatus, model: string) {
+  if (Array.isArray(key.testable_models)) {
+    return key.testable_models.includes(model)
+  }
   const models = key.models ?? []
   if (key.scope_mode === 'all') return true
   if (key.scope_mode === 'allowlist') return models.includes(model)
@@ -289,15 +301,9 @@ function keyMenuLabel(
   return `${key.index + 1} · ${key.key_preview || '-'} · ${status}`
 }
 
-type FailureStatusDisplay = {
-  summary: string
-  details?: string
-}
-
-type FailureDetailsState = {
+type TestDetailsState = {
   model: string
-  summary: string
-  details: string
+  result: TestResult
 }
 
 function sleep(ms: number) {
@@ -333,28 +339,14 @@ function getFailureStatusDisplay({
   fallbackSummary: string
   isModelPriceError: boolean
   modelPriceSummary: string
-}): FailureStatusDisplay {
-  const rawError = errorText?.trim()
+}): string {
+  const error = errorText?.trim()
 
-  if (!rawError) {
-    return { summary: fallbackSummary }
-  }
+  if (!error) return fallbackSummary
+  if (isModelPriceError) return modelPriceSummary
 
-  if (isModelPriceError) {
-    return {
-      summary: modelPriceSummary,
-      details: rawError === modelPriceSummary ? undefined : rawError,
-    }
-  }
-
-  const firstLine = getFirstErrorLine(rawError) ?? rawError
-  const summary = truncateFailureSummary(normalizeInlineError(firstLine))
-  const normalizedRawError = normalizeInlineError(rawError)
-
-  return {
-    summary,
-    details: summary === normalizedRawError ? undefined : rawError,
-  }
+  const firstLine = getFirstErrorLine(error) ?? error
+  return truncateFailureSummary(normalizeInlineError(firstLine))
 }
 
 function getTestTableColumnClass(columnId: string) {
@@ -379,14 +371,20 @@ export function ChannelTestDialog({
   onOpenChange,
 }: ChannelTestDialogProps) {
   const { currentRow } = useChannels()
+  const currentUser = useAuthStore((state) => state.auth.user)
+  const canTestChannel = hasPermission(
+    currentUser,
+    ADMIN_PERMISSION_RESOURCES.CHANNEL,
+    ADMIN_PERMISSION_ACTIONS.OPERATE
+  )
 
-  if (!currentRow) {
+  if (!currentRow || !open || !canTestChannel) {
     return null
   }
 
   return (
     <ChannelTestDialogContent
-      key={currentRow.id}
+      key={`${currentUser?.id}:${currentUser?.role}:${currentRow.id}:${currentRow.channel_info.key_entry_revision ?? 0}`}
       open={open}
       onOpenChange={onOpenChange}
       currentRow={currentRow}
@@ -403,9 +401,19 @@ function ChannelTestDialogContent({
   const queryClient = useQueryClient()
   const currentChannelId = currentRow.id
   const batchStopRequestedRef = useRef(false)
+  const diagnosticGenerationRef = useRef(0)
   const batchProgressToastIdRef = useRef<ReturnType<
     typeof toast.loading
   > | null>(null)
+  // An identity change cancels all concurrent probes, not the preceding model.
+  const testAbortRefs = useRef(new Set<AbortController>())
+  // Bounded multi-Key paging: one page of allocations at a time, never the whole
+  // list.
+  const [keyPage, setKeyPage] = useState(1)
+  const [selectedKeyPage, setSelectedKeyPage] = useState(1)
+  const [loadedKeyPages, setLoadedKeyPages] = useState<
+    Record<number, KeyStatus[]>
+  >({})
   const [endpointType, setEndpointType] = useState('auto')
   const [isStreamTest, setIsStreamTest] = useState(true)
   const [selectedTestKey, setSelectedTestKey] = useState<KeyStatus | null>(null)
@@ -423,7 +431,9 @@ function ChannelTestDialogContent({
       ADMIN_PERMISSION_ACTIONS.SENSITIVE_WRITE
     )
   const [searchTerm, setSearchTerm] = useState('')
-  const [testResults, setTestResults] = useState<Record<string, TestResult>>({})
+  const [storedTestResults, setTestResults] = useState<
+    Record<string, TestResult>
+  >({})
   const [rowSelection, setRowSelection] = useState<RowSelectionState>({})
   const [testingModels, setTestingModels] = useState<Set<string>>(
     () => new Set()
@@ -437,8 +447,7 @@ function ChannelTestDialogContent({
   const [isDeleteFailedDialogOpen, setIsDeleteFailedDialogOpen] =
     useState(false)
   const [isDeletingFailed, setIsDeletingFailed] = useState(false)
-  const [failureDetails, setFailureDetails] =
-    useState<FailureDetailsState | null>(null)
+  const [testDetails, setTestDetails] = useState<TestDetailsState | null>(null)
   const [pagination, setPagination] = useState({
     pageIndex: 0,
     pageSize: 30,
@@ -461,13 +470,25 @@ function ChannelTestDialogContent({
   const requiresSingleKeyStatus =
     !isMultiKeyChannel && supportsChannelUpstreamPool(currentRow.type)
   const keyStatusQuery = useQuery({
-    queryKey: channelsQueryKeys.multiKeyStatus(currentChannelId),
-    queryFn: async () =>
+    // The page is part of the key, so moving between pages never serves one
+    // page's allocations for another.
+    queryKey: isMultiKeyChannel
+      ? channelsQueryKeys.multiKeyStatusPage(
+          currentChannelId,
+          keyPage,
+          KEY_PAGE_SIZE
+        )
+      : channelsQueryKeys.multiKeyStatus(currentChannelId),
+    queryFn: async ({ signal }) =>
       requireServerSuccess(
         await getMultiKeyStatus(
           currentChannelId,
-          1,
-          Math.max(1, currentRow.channel_info.multi_key_size)
+          isMultiKeyChannel ? keyPage : 1,
+          isMultiKeyChannel
+            ? KEY_PAGE_SIZE
+            : Math.max(1, currentRow.channel_info.multi_key_size),
+          undefined,
+          signal
         )
       ),
     enabled:
@@ -479,24 +500,61 @@ function ChannelTestDialogContent({
     () => keyStatusQuery.data?.data?.keys ?? [],
     [keyStatusQuery.data]
   )
-  // Keep the allocation snapshot, not its mutable position in the key list.
-  // A reordered/revised/deleted allocation requires an explicit new selection.
-  const selectedKey = selectedTestKey
-    ? channelKeys.find(
-        (key) =>
-          key.id === selectedTestKey.id &&
-          key.rev === selectedTestKey.rev &&
-          key.index === selectedTestKey.index
+  useEffect(() => {
+    if (!isMultiKeyChannel || !keyStatusQuery.data?.data) return
+    const keys = keyStatusQuery.data.data.keys ?? []
+    setLoadedKeyPages((previous) => ({ ...previous, [keyPage]: keys }))
+  }, [isMultiKeyChannel, keyPage, keyStatusQuery.data])
+  const keyTotalCount =
+    keyStatusQuery.data?.data?.total ?? currentRow.channel_info.multi_key_size
+  const keyTotalPages = isMultiKeyChannel
+    ? Math.max(
+        keyPage,
+        keyStatusQuery.data?.data?.total_pages ??
+          Math.ceil(keyTotalCount / KEY_PAGE_SIZE)
       )
-    : undefined
+    : 1
+  // Only the displayed page and its retained selection enter the dropdown.
   const selectedKeyValue = selectedTestKey
     ? `${selectedTestKey.id}:${selectedTestKey.rev}:${selectedTestKey.index}`
     : AUTO_TEST_KEY
-  const selectedKeyUnavailable = selectedTestKey !== null && !selectedKey
+  // Keep the allocation snapshot, not its mutable position in the key list.
+  // A reordered/revised/deleted allocation requires an explicit new selection;
+  // being absent from another loaded page is not a deletion.
+  const selectedPageKeys =
+    keyPage === selectedKeyPage && keyStatusQuery.isSuccess
+      ? channelKeys
+      : loadedKeyPages[selectedKeyPage]
+  const retainedSelectedKey =
+    channelKeys.find((key) => key.id === selectedTestKey?.id) ??
+    selectedPageKeys?.find((key) => key.id === selectedTestKey?.id)
+  const selectedKey =
+    retainedSelectedKey &&
+    retainedSelectedKey.rev === selectedTestKey?.rev &&
+    retainedSelectedKey.index === selectedTestKey?.index
+      ? retainedSelectedKey
+      : (selectedTestKey ?? undefined)
+  const selectedKeyStale =
+    selectedTestKey !== null &&
+    (!selectedTestKey.id ||
+      (selectedPageKeys !== undefined && !retainedSelectedKey) ||
+      (retainedSelectedKey !== undefined &&
+        (retainedSelectedKey.rev !== selectedTestKey.rev ||
+          retainedSelectedKey.index !== selectedTestKey.index)))
+  const selectedKeyUnavailable = selectedKeyStale
+  const visibleKeys = useMemo(() => {
+    if (
+      selectedTestKey &&
+      !selectedKeyStale &&
+      !channelKeys.some((key) => key.id === selectedTestKey.id)
+    ) {
+      return [...channelKeys, selectedTestKey]
+    }
+    return channelKeys
+  }, [channelKeys, selectedKeyStale, selectedTestKey])
   const singleKeyUnavailable =
     requiresSingleKeyStatus &&
     (!keyStatusQuery.isSuccess || channelKeys.length !== 1)
-  const listedKeyCount = keyStatusQuery.data?.data?.total ?? channelKeys.length
   const keySelectItems = useMemo(
     () => [
       { value: AUTO_TEST_KEY, label: t('Auto (by tested model)') },
@@ -509,14 +567,14 @@ function ChannelTestDialogContent({
             },
           ]
         : []),
-      ...channelKeys.map((key) => ({
+      ...visibleKeys.map((key) => ({
         value: `${key.id}:${key.rev}:${key.index}`,
         label: keyMenuLabel(key, t),
         disabled:
           !key.id || !/^[1-9]\d*$/.test(key.id) || !key.rev || key.rev < 1,
       })),
     ],
-    [channelKeys, selectedKeyUnavailable, selectedKeyValue, t]
+    [selectedKeyUnavailable, selectedKeyValue, t, visibleKeys]
   )
 
   const addKeyModel = useMutation({
@@ -611,10 +669,16 @@ function ChannelTestDialogContent({
   useEffect(() => dismissBatchProgressToast, [dismissBatchProgressToast])
 
   const resetState = useCallback(() => {
+    diagnosticGenerationRef.current += 1
+    for (const controller of testAbortRefs.current) controller.abort()
+    testAbortRefs.current.clear()
     batchStopRequestedRef.current = true
     setEndpointType('auto')
     setIsStreamTest(true)
     setSelectedTestKey(null)
+    setSelectedKeyPage(1)
+    setLoadedKeyPages({})
+    setKeyPage(1)
     setTestAllChannelModels(false)
     setSearchTerm('')
     setTestResults({})
@@ -626,7 +690,7 @@ function ChannelTestDialogContent({
     setRemovedModels(() => new Set())
     setIsDeleteFailedDialogOpen(false)
     setIsDeletingFailed(false)
-    setFailureDetails(null)
+    setTestDetails(null)
     setPagination({ pageIndex: 0, pageSize: 30 })
   }, [])
 
@@ -634,38 +698,154 @@ function ChannelTestDialogContent({
     effectiveEndpointType
   )
   const effectiveStreamTest = !streamDisabled && isStreamTest
+  const diagnosticIdentity = useMemo(
+    () =>
+      JSON.stringify([
+        currentChannelId,
+        currentUser?.id,
+        currentUser?.role,
+        canAddKeyModels,
+        currentRow.channel_info.key_entry_revision,
+        currentRow.models,
+        currentRow.model_mapping,
+        currentRow.setting,
+        channelKeys.map((key) => [key.id, key.rev, key.index]),
+        keyPage,
+        keyStatusQuery.data?.data?.revision ?? null,
+        selectedKeyValue,
+        selectedKeyStale,
+        effectiveEndpointType,
+        effectiveStreamTest,
+        testAllChannelModels,
+      ]),
+    [
+      currentChannelId,
+      currentUser?.id,
+      currentUser?.role,
+      canAddKeyModels,
+      currentRow.channel_info.key_entry_revision,
+      currentRow.models,
+      currentRow.model_mapping,
+      currentRow.setting,
+      channelKeys,
+      keyPage,
+      keyStatusQuery.data?.data?.revision,
+      selectedKeyValue,
+      selectedKeyStale,
+      effectiveEndpointType,
+      effectiveStreamTest,
+      testAllChannelModels,
+    ]
+  )
+  const diagnosticIdentityRef = useRef(diagnosticIdentity)
+  diagnosticIdentityRef.current = diagnosticIdentity
+  const testResults = useMemo(
+    () =>
+      Object.fromEntries(
+        Object.entries(storedTestResults).filter(
+          ([, result]) => result.identity === diagnosticIdentity
+        )
+      ),
+    [storedTestResults, diagnosticIdentity]
+  )
+  const visibleTestDetails =
+    testDetails && testResults[testDetails.model] === testDetails.result
+      ? testDetails
+      : null
+
+  useEffect(() => {
+    const generation = ++diagnosticGenerationRef.current
+    for (const controller of testAbortRefs.current) controller.abort()
+    testAbortRefs.current.clear()
+    setTestResults({})
+    setTestDetails(null)
+    setIsDeleteFailedDialogOpen(false)
+    setTestingModels(() => new Set())
+    setIsBatchTesting(false)
+    setIsBatchStopRequested(false)
+    setBatchProgress(null)
+    batchStopRequestedRef.current = true
+    return () => {
+      if (diagnosticGenerationRef.current !== generation) return
+      diagnosticGenerationRef.current += 1
+      batchStopRequestedRef.current = true
+    }
+  }, [diagnosticIdentity])
+
+  useEffect(() => {
+    const controllers = testAbortRefs.current
+    return () => {
+      for (const controller of controllers) controller.abort()
+      controllers.clear()
+    }
+  }, [])
 
   const handleEndpointTypeChange = useCallback((value: string | null) => {
     if (value === null) return
 
+    diagnosticGenerationRef.current += 1
     setEndpointType(value)
     if (STREAM_INCOMPATIBLE_ENDPOINTS.has(value)) {
       setIsStreamTest(false)
     }
   }, [])
 
+  // Retain the source page for the pre-test fence while browsing other Keys.
+  const selectKey = useCallback(
+    (selected: KeyStatus | null) => {
+      setSelectedTestKey(selected ? { ...selected } : null)
+      if (selected && channelKeys.some((key) => key.id === selected.id)) {
+        setSelectedKeyPage(keyPage)
+      }
+    },
+    [channelKeys, keyPage]
+  )
+
   const handleKeyChange = useCallback(
     (value: string | null) => {
       if (value === null) return
-      const key = channelKeys.find(
+      // Keep the current selection available beside the displayed page; an
+      // unknown value is refused instead of guessed.
+      const key = visibleKeys.find(
         (item) => `${item.id}:${item.rev}:${item.index}` === value
       )
-      if (
-        value !== AUTO_TEST_KEY &&
-        (!key?.id || !/^[1-9]\d*$/.test(key.id) || !key.rev || key.rev < 1)
-      ) {
-        return
+      let selected: KeyStatus | null = null
+      if (value !== AUTO_TEST_KEY) {
+        if (!key?.id || !/^[1-9]\d*$/.test(key.id) || !key.rev || key.rev < 1) {
+          return
+        }
+        selected = key
       }
-      setSelectedTestKey(key ? { ...key } : null)
+      diagnosticGenerationRef.current += 1
+      // One Key's all-models override never carries over to another identity.
+      setTestAllChannelModels(false)
+      selectKey(selected)
       setTestResults({})
-      setFailureDetails(null)
+      setTestDetails(null)
       setIsDeleteFailedDialogOpen(false)
       setRowSelection({})
       setPagination((prev) =>
         prev.pageIndex === 0 ? prev : { ...prev, pageIndex: 0 }
       )
     },
-    [channelKeys]
+    [selectKey, visibleKeys]
+  )
+
+  const handleKeyPageChange = useCallback(
+    (nextPage: number) => {
+      if (nextPage < 1 || nextPage > keyTotalPages || nextPage === keyPage) {
+        return
+      }
+      // Another page is another list of candidates, not another identity of the
+      // selected one; results are cleared and the selection is retained.
+      diagnosticGenerationRef.current += 1
+      setLoadedKeyPages({})
+      setKeyPage(nextPage)
+      setTestResults({})
+      setTestDetails(null)
+      setIsDeleteFailedDialogOpen(false)
+    },
+    [keyPage, keyTotalPages]
   )
 
   const handleSearchTermChange = useCallback(
@@ -698,11 +878,15 @@ function ChannelTestDialogContent({
     if (singleKeyUnavailable || endpointSelectItems.length === 0) return []
     if (selectedTestKey === null) return models
     if (!selectedKey) return []
+    if (selectedKeyStale) return []
+    // The administrator's scope override still requires an admitted Key and a
+    // compatible endpoint before including every configured channel model.
     if (testAllChannelModels) return models
     return models.filter((model) => keyServesModel(selectedKey, model))
   }, [
     models,
     selectedKey,
+    selectedKeyStale,
     selectedTestKey,
     testAllChannelModels,
     singleKeyUnavailable,
@@ -748,13 +932,21 @@ function ChannelTestDialogContent({
     })
   }, [])
 
-  const updateTestResult = useCallback((key: string, result: TestResult) => {
-    setFailureDetails((current) => (current?.model === key ? null : current))
-    setTestResults((prev) => ({
-      ...prev,
-      [key]: result,
-    }))
-  }, [])
+  const updateTestResult = useCallback(
+    (key: string, result: TestResult, generation: number) => {
+      if (
+        generation !== diagnosticGenerationRef.current ||
+        diagnosticIdentityRef.current !== diagnosticIdentity
+      ) {
+        return
+      }
+      setTestResults((prev) => ({
+        ...prev,
+        [key]: { ...result, identity: diagnosticIdentity },
+      }))
+    },
+    [diagnosticIdentity]
+  )
 
   const updateChannelTestCache = useCallback(
     (patch?: ChannelTestCachePatch) => {
@@ -808,10 +1000,13 @@ function ChannelTestDialogContent({
     async (
       model: string,
       silent = false,
-      refreshList = true
+      refreshList = true,
+      generation = diagnosticGenerationRef.current
     ): Promise<TestResult | undefined> => {
       if (
         !currentRow ||
+        generation !== diagnosticGenerationRef.current ||
+        diagnosticIdentityRef.current !== diagnosticIdentity ||
         singleKeyUnavailable ||
         endpointSelectItems.length === 0
       ) {
@@ -819,17 +1014,66 @@ function ChannelTestDialogContent({
       }
       if (
         selectedTestKey !== null &&
-        (!selectedKey ||
+        (selectedKeyStale ||
+          !selectedKey ||
           (!testAllChannelModels && !keyServesModel(selectedKey, model)))
       ) {
         return
       }
 
+      const controller = new AbortController()
+      testAbortRefs.current.add(controller)
       markModelTesting(model, true)
-      updateTestResult(model, { status: 'testing' })
+      updateTestResult(model, { status: 'testing' }, generation)
       let finalResult: TestResult | undefined
+      // The selected allocation owns its page. Re-read only that page before the
+      // request so a Key changed elsewhere cannot be tested under a stale
+      // revision; nothing about its scope is inferred from another page.
+      const fencePage = selectedKeyPage
+      const testedKey = selectedTestKey
 
       try {
+        if (testedKey?.id) {
+          const cached = loadedKeyPages[fencePage]
+          if (!cached) {
+            const refreshed = requireServerSuccess(
+              await getMultiKeyStatus(
+                currentChannelId,
+                fencePage,
+                KEY_PAGE_SIZE,
+                undefined,
+                controller.signal
+              )
+            )
+            if (
+              controller.signal.aborted ||
+              generation !== diagnosticGenerationRef.current ||
+              diagnosticIdentityRef.current !== diagnosticIdentity
+            ) {
+              return
+            }
+            const keys = refreshed.data?.keys ?? []
+            setLoadedKeyPages((previous) => ({
+              ...previous,
+              [fencePage]: keys,
+            }))
+            const freshKey = keys.find((key) => key.id === testedKey.id)
+            if (
+              !freshKey ||
+              freshKey.rev !== testedKey.rev ||
+              freshKey.index !== testedKey.index
+            ) {
+              return
+            }
+          }
+        }
+        if (
+          controller.signal.aborted ||
+          generation !== diagnosticGenerationRef.current ||
+          diagnosticIdentityRef.current !== diagnosticIdentity
+        ) {
+          return
+        }
         await handleTestChannel(
           currentRow.id,
           {
@@ -840,14 +1084,20 @@ function ChannelTestDialogContent({
                 ? undefined
                 : effectiveEndpointType,
             stream: effectiveStreamTest || undefined,
-            keyIndex: selectedTestKey?.index,
-            keyEntryId: selectedTestKey?.id,
-            expectedRev: selectedTestKey?.rev,
-            modelScope:
-              selectedTestKey && testAllChannelModels ? 'all' : undefined,
+            keyIndex: testedKey?.index,
+            keyEntryId: testedKey?.id,
+            expectedRev: testedKey?.rev,
+            modelScope: testedKey && testAllChannelModels ? 'all' : undefined,
             silent,
+            signal: controller.signal,
           },
-          (success, responseTime, error, errorCode) => {
+          (success, responseTime, error, errorCode, diagnostic) => {
+            if (
+              generation !== diagnosticGenerationRef.current ||
+              diagnosticIdentityRef.current !== diagnosticIdentity
+            ) {
+              return
+            }
             const completedAt = Date.now()
             finalResult = {
               status: success ? 'success' : 'error',
@@ -855,39 +1105,55 @@ function ChannelTestDialogContent({
               completedAt,
               error,
               errorCode,
-              keyEntryId: selectedTestKey?.id,
-              keyRevision: selectedTestKey?.rev,
+              ...diagnostic,
+              keyEntryId: testedKey?.id,
+              keyRevision: testedKey?.rev,
               outOfScope:
                 !!selectedKey &&
                 testAllChannelModels &&
                 !keyServesModel(selectedKey, model),
             }
-            updateTestResult(model, finalResult)
+            updateTestResult(model, finalResult, generation)
           }
         )
-      } catch (error: unknown) {
-        finalResult = {
-          status: 'error',
-          completedAt: Date.now(),
-          error: error instanceof Error ? error.message : t('Test failed'),
+      } catch {
+        if (
+          generation === diagnosticGenerationRef.current &&
+          diagnosticIdentityRef.current === diagnosticIdentity
+        ) {
+          finalResult = {
+            status: 'error',
+            completedAt: Date.now(),
+            error: t('Test failed'),
+          }
+          updateTestResult(model, finalResult, generation)
         }
-        updateTestResult(model, finalResult)
       } finally {
-        markModelTesting(model, false)
-        if (refreshList) {
-          refreshChannelLists(
-            createChannelTestCachePatch(
-              finalResult?.responseTime,
-              finalResult?.completedAt
+        testAbortRefs.current.delete(controller)
+        if (
+          generation === diagnosticGenerationRef.current &&
+          diagnosticIdentityRef.current === diagnosticIdentity
+        ) {
+          markModelTesting(model, false)
+          if (refreshList) {
+            refreshChannelLists(
+              createChannelTestCachePatch(
+                finalResult?.responseTime,
+                finalResult?.completedAt
+              )
             )
-          )
+          }
         }
       }
       return finalResult
     },
     [
       currentRow,
+      currentChannelId,
+      selectedKeyPage,
+      loadedKeyPages,
       selectedKey,
+      selectedKeyStale,
       selectedTestKey,
       testAllChannelModels,
       singleKeyUnavailable,
@@ -898,6 +1164,7 @@ function ChannelTestDialogContent({
       refreshChannelLists,
       t,
       updateTestResult,
+      diagnosticIdentity,
     ]
   )
 
@@ -908,17 +1175,25 @@ function ChannelTestDialogContent({
     setIsBatchStopRequested(true)
   }, [isBatchStopRequested, isBatchTesting])
 
+  const batchCandidateModels = filteredModels
+
   const handleBatchTest = useCallback(
     async (modelsToTest: string[]) => {
       const uniqueModels = [
         ...new Set(
           modelsToTest
             .map((model) => model.trim())
-            .filter((model) => availableModels.includes(model))
+            .filter((model) => batchCandidateModels.includes(model))
         ),
       ]
-      if (!uniqueModels.length) return
+      if (
+        !uniqueModels.length ||
+        diagnosticIdentityRef.current !== diagnosticIdentity
+      ) {
+        return
+      }
 
+      const generation = diagnosticGenerationRef.current
       batchStopRequestedRef.current = false
       setIsBatchTesting(true)
       setIsBatchStopRequested(false)
@@ -936,12 +1211,6 @@ function ChannelTestDialogContent({
       let failedCount = 0
 
       try {
-        const createFallbackResult = (error?: unknown): TestResult => ({
-          status: 'error',
-          completedAt: Date.now(),
-          error: error instanceof Error ? error.message : t('Test failed'),
-        })
-
         const recordBatchResult = (result: TestResult) => {
           results.push(result)
           completedCount += 1
@@ -963,7 +1232,11 @@ function ChannelTestDialogContent({
           startIndex < uniqueModels.length;
           startIndex += BATCH_TEST_CONCURRENCY
         ) {
-          if (batchStopRequestedRef.current) {
+          if (
+            batchStopRequestedRef.current ||
+            generation !== diagnosticGenerationRef.current ||
+            diagnosticIdentityRef.current !== diagnosticIdentity
+          ) {
             break
           }
 
@@ -972,26 +1245,29 @@ function ChannelTestDialogContent({
             startIndex + BATCH_TEST_CONCURRENCY
           )
           const batchPromises = batch.map(async (modelName) => {
-            try {
-              const result = await testSingleModel(modelName, true, false)
-              const finalResult = result ?? createFallbackResult()
-              if (!result) {
-                updateTestResult(modelName, finalResult)
-              }
-              recordBatchResult(finalResult)
-              return finalResult
-            } catch (error: unknown) {
-              const fallbackResult = createFallbackResult(error)
-              updateTestResult(modelName, fallbackResult)
-              recordBatchResult(fallbackResult)
-              return fallbackResult
+            const result = await testSingleModel(
+              modelName,
+              true,
+              false,
+              generation
+            )
+            if (
+              !result ||
+              generation !== diagnosticGenerationRef.current ||
+              diagnosticIdentityRef.current !== diagnosticIdentity
+            ) {
+              return
             }
+            recordBatchResult(result)
+            return result
           })
 
           await Promise.allSettled(batchPromises)
 
           if (
             batchStopRequestedRef.current ||
+            generation !== diagnosticGenerationRef.current ||
+            diagnosticIdentityRef.current !== diagnosticIdentity ||
             startIndex + BATCH_TEST_CONCURRENCY >= uniqueModels.length
           ) {
             break
@@ -1000,6 +1276,12 @@ function ChannelTestDialogContent({
           await sleep(BATCH_TEST_DELAY_MS)
         }
 
+        if (
+          generation !== diagnosticGenerationRef.current ||
+          diagnosticIdentityRef.current !== diagnosticIdentity
+        ) {
+          return
+        }
         resultPatch = getLatestChannelTestCachePatch(results)
         const stopped =
           batchStopRequestedRef.current && completedCount < uniqueModels.length
@@ -1035,21 +1317,26 @@ function ChannelTestDialogContent({
           )
         }
       } finally {
-        batchStopRequestedRef.current = false
-        setIsBatchTesting(false)
-        setIsBatchStopRequested(false)
-        setBatchProgress(null)
-        setRowSelection({})
-        refreshChannelLists(resultPatch)
+        const currentGeneration =
+          generation === diagnosticGenerationRef.current &&
+          diagnosticIdentityRef.current === diagnosticIdentity
+        if (currentGeneration) {
+          batchStopRequestedRef.current = false
+          setIsBatchTesting(false)
+          setIsBatchStopRequested(false)
+          setBatchProgress(null)
+          setRowSelection({})
+          refreshChannelLists(resultPatch)
+        }
       }
     },
     [
-      availableModels,
+      batchCandidateModels,
       dismissBatchProgressToast,
       refreshChannelLists,
       t,
       testSingleModel,
-      updateTestResult,
+      diagnosticIdentity,
     ]
   )
 
@@ -1126,9 +1413,10 @@ function ChannelTestDialogContent({
   const isAnyTesting =
     testingModels.size > 0 || isBatchTesting || addKeyModel.isPending
   const isFilteringModels = searchTerm.trim().length > 0
+  const testedModelCount = batchCandidateModels.length
   const testAllButtonLabel = isFilteringModels
-    ? t('Test {{count}} matching models', { count: filteredModels.length })
-    : t('Test all {{count}} models', { count: filteredModels.length })
+    ? t('Test {{count}} matching models', { count: testedModelCount })
+    : t('Test all {{count}} models', { count: testedModelCount })
 
   const columns = useMemo<ColumnDef<ModelRow>[]>(
     () => [
@@ -1202,7 +1490,7 @@ function ChannelTestDialogContent({
             <TestResultCell
               result={result}
               model={model}
-              onOpenDetails={setFailureDetails}
+              onOpenDetails={setTestDetails}
             />
           )
         },
@@ -1322,10 +1610,11 @@ function ChannelTestDialogContent({
                 checked={testAllChannelModels}
                 disabled={isAnyTesting || selectedKeyUnavailable}
                 onCheckedChange={(checked) => {
+                  diagnosticGenerationRef.current += 1
                   setTestAllChannelModels(checked)
                   setTestResults({})
                   setRowSelection({})
-                  setFailureDetails(null)
+                  setTestDetails(null)
                   setIsDeleteFailedDialogOpen(false)
                   setPagination((previous) => ({ ...previous, pageIndex: 0 }))
                 }}
@@ -1369,6 +1658,37 @@ function ChannelTestDialogContent({
                   className='w-full min-w-0'
                   placeholder={t('Auto (by tested model)')}
                 />
+                {keyTotalPages > 1 && (
+                  <nav
+                    aria-label={t('Page')}
+                    className='text-muted-foreground mt-1 flex items-center justify-between gap-2 text-xs'
+                  >
+                    <Button
+                      variant='outline'
+                      size='icon-sm'
+                      aria-label={t('Go to previous page')}
+                      onClick={() => handleKeyPageChange(keyPage - 1)}
+                      disabled={isAnyTesting || keyPage <= 1}
+                    >
+                      <ChevronLeft aria-hidden='true' />
+                    </Button>
+                    <span className='tabular-nums' aria-live='polite'>
+                      {t('Page {{page}} of {{total}}', {
+                        page: keyPage,
+                        total: keyTotalPages,
+                      })}
+                    </span>
+                    <Button
+                      variant='outline'
+                      size='icon-sm'
+                      aria-label={t('Go to next page')}
+                      onClick={() => handleKeyPageChange(keyPage + 1)}
+                      disabled={isAnyTesting || keyPage >= keyTotalPages}
+                    >
+                      <ChevronRight aria-hidden='true' />
+                    </Button>
+                  </nav>
+                )}
               </div>
             )}
             <Input
@@ -1398,6 +1718,7 @@ function ChannelTestDialogContent({
                   <Combobox
                     options={endpointSelectItems}
                     value={effectiveEndpointType}
+                    disabled={isAnyTesting}
                     onValueChange={handleEndpointTypeChange}
                     id='endpoint-type'
                     className='w-full min-w-0'
@@ -1410,13 +1731,14 @@ function ChannelTestDialogContent({
                     id='stream-toggle'
                     checked={effectiveStreamTest}
                     onCheckedChange={setIsStreamTest}
-                    disabled={streamDisabled}
+                    disabled={streamDisabled || isAnyTesting}
                   />
                 </div>
-                {listedKeyCount > channelKeys.length && (
+                {keyTotalPages > 1 && (
                   <p className='text-muted-foreground text-xs'>
-                    {t('Only the first {{count}} keys are listed.', {
+                    {t('{{count}} keys on this page', {
                       count: channelKeys.length,
+                      total: keyTotalCount,
                     })}
                   </p>
                 )}
@@ -1444,8 +1766,8 @@ function ChannelTestDialogContent({
                 <>
                   <Button
                     size='sm'
-                    onClick={() => handleBatchTest(filteredModels)}
-                    disabled={isAnyTesting || filteredModels.length === 0}
+                    onClick={() => handleBatchTest(batchCandidateModels)}
+                    disabled={isAnyTesting || batchCandidateModels.length === 0}
                   >
                     {testAllButtonLabel}
                   </Button>
@@ -1539,11 +1861,11 @@ function ChannelTestDialogContent({
         confirmText={t('Delete')}
         handleConfirm={handleDeleteFailedModels}
       />
-      <FailureDetailsSheet
-        details={failureDetails}
+      <TestDetailsSheet
+        details={visibleTestDetails}
         onOpenChange={(sheetOpen) => {
           if (!sheetOpen) {
-            setFailureDetails(null)
+            setTestDetails(null)
           }
         }}
       />
@@ -1587,7 +1909,7 @@ function TestResultCell({
 }: {
   result?: TestResult
   model: string
-  onOpenDetails: (details: FailureDetailsState) => void
+  onOpenDetails: (details: TestDetailsState) => void
 }) {
   const { t } = useTranslation()
 
@@ -1604,53 +1926,35 @@ function TestResultCell({
     )
   }
 
-  if (result.status === 'success') {
-    return typeof result.responseTime === 'number' ? (
-      <span className='text-muted-foreground text-sm'>
-        {formatResponseTime(result.responseTime, t)}
-      </span>
-    ) : (
-      <span className='text-muted-foreground text-sm'>-</span>
-    )
-  }
-
-  return (
-    <FailureResultContent
-      result={result}
-      model={model}
-      onOpenDetails={onOpenDetails}
-    />
-  )
-}
-
-function FailureResultContent({
-  result,
-  model,
-  onOpenDetails,
-}: {
-  result: TestResult
-  model: string
-  onOpenDetails: (details: FailureDetailsState) => void
-}) {
-  const { t } = useTranslation()
-  const errorText = result.error?.trim()
   const isModelPriceError = result.errorCode === MODEL_PRICE_ERROR_CODE
-  const modelPriceSummary = t(
-    'Model price is not configured. Please complete model pricing in settings.'
-  )
-  const { summary, details } = getFailureStatusDisplay({
-    errorText,
+  const failureSummary = getFailureStatusDisplay({
+    errorText: result.error,
     fallbackSummary: t('Test failed'),
     isModelPriceError,
-    modelPriceSummary,
+    modelPriceSummary: t(
+      'Model price is not configured. Please complete model pricing in settings.'
+    ),
   })
 
   return (
-    <div className='flex min-w-0 items-center gap-2 text-xs whitespace-normal'>
-      <p className='text-muted-foreground line-clamp-2 min-w-0 flex-1 leading-snug wrap-break-word'>
-        {summary}
-      </p>
-      <div className='flex shrink-0 flex-wrap items-center justify-end gap-1.5'>
+    <div className='flex min-w-0 flex-col gap-1.5 text-xs whitespace-normal'>
+      <div className='flex min-w-0 flex-wrap items-center gap-2'>
+        {(hasUpstreamStatus(result.upstreamStatus) ||
+          result.status === 'error') && (
+          <UpstreamResponseStatus status={result.upstreamStatus} />
+        )}
+        {typeof result.responseTime === 'number' && (
+          <span className='text-muted-foreground'>
+            {formatResponseTime(result.responseTime, t)}
+          </span>
+        )}
+      </div>
+      {result.status === 'error' && (
+        <p className='text-muted-foreground line-clamp-2 min-w-0 leading-snug wrap-break-word'>
+          {failureSummary}
+        </p>
+      )}
+      <div className='flex flex-wrap items-center gap-1.5'>
         {isModelPriceError && (
           <Button
             variant='outline'
@@ -1660,40 +1964,77 @@ function FailureResultContent({
               window.open('/system-settings/billing/model-pricing', '_blank')
             }
           >
-            <Settings className='mr-1 h-3 w-3 shrink-0' />
+            <Settings className='mr-1 h-3 w-3 shrink-0' aria-hidden='true' />
             {t('Go to Settings')}
           </Button>
         )}
-        {details && (
-          <Button
-            variant='ghost'
-            size='sm'
-            className='h-7 w-fit px-2 text-xs'
-            aria-haspopup='dialog'
-            onClick={() => onOpenDetails({ model, summary, details })}
-          >
-            <Info className='mr-1 h-3 w-3 shrink-0' />
-            {t('Details')}
-          </Button>
-        )}
+        <Button
+          variant='ghost'
+          size='sm'
+          className='h-7 w-fit px-2 text-xs'
+          aria-haspopup='dialog'
+          onClick={() => onOpenDetails({ model, result })}
+        >
+          <Info className='mr-1 h-3 w-3 shrink-0' aria-hidden='true' />
+          {t('Details')}
+        </Button>
       </div>
     </div>
   )
 }
 
-function FailureDetailsSheet({
-  details,
-  onOpenChange,
-}: {
-  details: FailureDetailsState | null
+function hasUpstreamStatus(status?: number | null): status is number {
+  return (
+    typeof status === 'number' &&
+    Number.isInteger(status) &&
+    status >= 100 &&
+    status <= 599
+  )
+}
+
+function UpstreamResponseStatus(props: { status?: number | null }) {
+  const { t } = useTranslation()
+  const status = props.status
+  if (!hasUpstreamStatus(status)) {
+    return (
+      <span className='text-muted-foreground text-xs'>
+        {t('No upstream response')}
+      </span>
+    )
+  }
+
+  return (
+    <StatusBadge
+      label={`HTTP ${status}`}
+      aria-label={`${t('Upstream HTTP status')}: ${status}`}
+      variant={status >= 400 ? 'warning' : 'info'}
+      copyable={false}
+    />
+  )
+}
+
+function TestDetailsSheet(props: {
+  details: TestDetailsState | null
   onOpenChange: (open: boolean) => void
 }) {
   const { t } = useTranslation()
   const isMobile = useIsMobile()
-  const { copiedText, copyToClipboard } = useCopyToClipboard({ notify: false })
+  const result = props.details?.result
+  // Only the server-sanitized diagnostic body belongs here, never an Axios
+  // response, request headers, or raw provider error object.
+  const responseBody = result?.responseBody ?? ''
+  const truncated = result?.responseBodyTruncated
+  const failureSummary = getFailureStatusDisplay({
+    errorText: result?.error,
+    fallbackSummary: t('Test failed'),
+    isModelPriceError: result?.errorCode === MODEL_PRICE_ERROR_CODE,
+    modelPriceSummary: t(
+      'Model price is not configured. Please complete model pricing in settings.'
+    ),
+  })
 
   return (
-    <Sheet open={Boolean(details)} onOpenChange={onOpenChange}>
+    <Sheet open={Boolean(props.details)} onOpenChange={props.onOpenChange}>
       <SheetContent
         side={isMobile ? 'bottom' : 'right'}
         className={
@@ -1702,12 +2043,12 @@ function FailureDetailsSheet({
             : sideDrawerContentClassName('sm:max-w-lg')
         }
       >
-        {details && (
+        {props.details && result && (
           <>
             <SheetHeader className={sideDrawerHeaderClassName('sm:px-5')}>
-              <SheetTitle className='pr-10'>{t('Details')}</SheetTitle>
+              <SheetTitle className='pr-10'>{t('Response details')}</SheetTitle>
               <SheetDescription className='pr-10 wrap-break-word'>
-                {details.model}
+                {props.details.model}
               </SheetDescription>
             </SheetHeader>
             <div className={sideDrawerFormClassName('gap-4 sm:px-5')}>
@@ -1715,39 +2056,66 @@ function FailureDetailsSheet({
                 <div className='text-muted-foreground text-xs font-medium'>
                   {t('Model')}
                 </div>
-                <p className='text-sm font-medium break-all'>{details.model}</p>
+                <p className='text-sm font-medium break-all'>
+                  {props.details.model}
+                </p>
               </section>
               <section className='space-y-1'>
                 <div className='text-muted-foreground text-xs font-medium'>
-                  {t('Failed')}
+                  {t('Upstream HTTP status')}
                 </div>
-                <p className='text-muted-foreground text-sm leading-relaxed wrap-break-word'>
-                  {details.summary}
-                </p>
+                {hasUpstreamStatus(result.upstreamStatus) ||
+                result.status === 'error' ? (
+                  <UpstreamResponseStatus status={result.upstreamStatus} />
+                ) : (
+                  <span className='text-muted-foreground text-sm'>-</span>
+                )}
+              </section>
+              <section className='space-y-1'>
+                <div className='text-muted-foreground text-xs font-medium'>
+                  {t('Result')}
+                </div>
+                <TestStatusCell result={result} />
+                {result.status === 'error' && (
+                  <p className='text-muted-foreground text-sm leading-relaxed wrap-break-word'>
+                    {result.error?.trim() || failureSummary}
+                  </p>
+                )}
               </section>
               <section className='space-y-2'>
                 <div className='text-muted-foreground text-xs font-medium'>
-                  {t('Details')}
+                  {t('Sanitized response body')}
                 </div>
-                <pre className='bg-muted/30 text-muted-foreground m-0 max-w-full rounded-md border p-3 text-xs leading-relaxed wrap-break-word whitespace-pre-wrap'>
-                  {details.details}
-                </pre>
+                {responseBody ? (
+                  <pre className='bg-muted/30 text-muted-foreground m-0 max-h-96 max-w-full overflow-auto rounded-md border p-3 text-xs leading-relaxed wrap-break-word whitespace-pre-wrap'>
+                    <code>{responseBody}</code>
+                  </pre>
+                ) : (
+                  <p className='text-muted-foreground text-sm'>
+                    {t('Response body is empty')}
+                  </p>
+                )}
+                {truncated && (
+                  <p className='text-muted-foreground text-xs' role='status'>
+                    {t('Response details were truncated')}
+                  </p>
+                )}
               </section>
             </div>
-            <SheetFooter className={sideDrawerFooterClassName('sm:px-5')}>
-              <Button
-                variant='outline'
-                className='w-full sm:w-auto'
-                onClick={() => copyToClipboard(details.details)}
-              >
-                {copiedText === details.details ? (
-                  <Check className='mr-2 h-4 w-4 text-green-600' />
-                ) : (
-                  <Copy className='mr-2 h-4 w-4' />
-                )}
-                {t('Copy')}
-              </Button>
-            </SheetFooter>
+            {responseBody && (
+              <SheetFooter className={sideDrawerFooterClassName('sm:px-5')}>
+                <CopyButton
+                  key={responseBody}
+                  value={responseBody}
+                  variant='outline'
+                  size='default'
+                  className='w-full sm:w-auto'
+                  aria-label={t('Copy')}
+                >
+                  {t('Copy')}
+                </CopyButton>
+              </SheetFooter>
+            )}
           </>
         )}
       </SheetContent>

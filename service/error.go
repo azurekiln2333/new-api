@@ -12,14 +12,83 @@ import (
 	"strings"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/constant"
 	taskdto "github.com/QuantumNous/new-api/dto"
 	"github.com/QuantumNous/new-api/i18n"
 	"github.com/QuantumNous/new-api/logger"
+	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
 
 	"github.com/gin-gonic/gin"
 )
+
+// GatewayErrorResponse records the message actually written to the client.
+// Status is absent for WebSocket frames, which have no per-turn HTTP response.
+type GatewayErrorResponse struct {
+	Message        string `json:"message"`
+	Status         int    `json:"status,omitempty"`
+	UpstreamStatus int    `json:"-"`
+}
+
+// GatewayErrorResponseFromPayload reads only the already projected wire body.
+// Callers publish it after a complete write (and, for SSE, a successful flush).
+func GatewayErrorResponseFromPayload(payload []byte, status int) *GatewayErrorResponse {
+	var envelope struct {
+		UpstreamStatus int                `json:"upstream_status"`
+		Error          *types.OpenAIError `json:"error"`
+		Response       *struct {
+			Error         *types.OpenAIError `json:"error"`
+			StatusDetails *struct {
+				Error *types.OpenAIError `json:"error"`
+			} `json:"status_details"`
+		} `json:"response"`
+	}
+	if common.Unmarshal(payload, &envelope) != nil {
+		return nil
+	}
+	wireError := envelope.Error
+	if wireError == nil && envelope.Response != nil {
+		wireError = envelope.Response.Error
+		if wireError == nil && envelope.Response.StatusDetails != nil {
+			wireError = envelope.Response.StatusDetails.Error
+		}
+	}
+	if wireError == nil || wireError.Message == "" {
+		return nil
+	}
+	if status < 100 || status > 599 {
+		status = 0
+	}
+	upstreamStatus := envelope.UpstreamStatus
+	if upstreamStatus < 100 || upstreamStatus > 599 {
+		upstreamStatus = 0
+	}
+	return &GatewayErrorResponse{Message: wireError.Message, Status: status, UpstreamStatus: upstreamStatus}
+}
+
+func RecordGatewayErrorResponse(c *gin.Context, payload []byte, status int) {
+	if c == nil {
+		return
+	}
+	if response := GatewayErrorResponseFromPayload(payload, status); response != nil {
+		common.SetContextKey(c, constant.ContextKeyGatewayErrorResponse, *response)
+	}
+}
+
+// WriteGatewayErrorJSON retains the actual writer status when output has
+// already started, instead of recording the requested status as delivered.
+func WriteGatewayErrorJSON(c *gin.Context, status int, payload map[string]any) {
+	body, err := common.Marshal(payload)
+	if err != nil {
+		return
+	}
+	c.Header("Content-Type", "application/json; charset=utf-8")
+	c.Status(status)
+	if n, err := c.Writer.Write(body); err == nil && n == len(body) {
+		RecordGatewayErrorResponse(c, body, c.Writer.Status())
+	}
+}
 
 // PrepareSafeClientError returns an outbound copy. Retry, health and accounting
 // must keep using the original error, including its upstream envelope and cause.
@@ -37,9 +106,22 @@ func PrepareSafeClientError(c *gin.Context, apiErr *types.NewAPIError, requestID
 	return prepareSafeClientError(apiErr, i18n.StatedLang(c), requestID)
 }
 
+// AddOutboundUpstreamStatus reports a received upstream HTTP status on a
+// protocol envelope whose HTTP status was already committed. A local error
+// without a captured upstream response adds no field.
+func AddOutboundUpstreamStatus(payload map[string]any, apiErr *types.NewAPIError) {
+	if apiErr == nil {
+		return
+	}
+	if status, ok := apiErr.GetUpstreamStatusCode(); ok {
+		payload["upstream_status"] = status
+	}
+}
+
 // SanitizeUpstreamErrorEvent prepares only error members of a provider event.
 // Call it after observing the original event for usage and protocol decisions.
 func SanitizeUpstreamErrorEvent(c *gin.Context, payload []byte, status int) ([]byte, error) {
+	upstreamHTTPStatus := status
 	var event map[string]json.RawMessage
 	if err := common.Unmarshal(payload, &event); err != nil {
 		return nil, err
@@ -120,6 +202,12 @@ func SanitizeUpstreamErrorEvent(c *gin.Context, payload []byte, status int) ([]b
 	if !changed {
 		return payload, nil
 	}
+	// A provider's protocol status cannot establish a received HTTP status.
+	// This gateway-owned field comes only from the caller's response carrier.
+	delete(event, "upstream_status")
+	if upstreamHTTPStatus >= 100 && upstreamHTTPStatus <= 599 {
+		event["upstream_status"], _ = common.Marshal(upstreamHTTPStatus)
+	}
 	// Some providers repeat error prose outside their error object. Keep other
 	// members raw so event IDs, sequence numbers and usage retain exact values.
 	if _, exists := event["message"]; exists {
@@ -151,58 +239,79 @@ func SanitizeUpstreamErrorEvent(c *gin.Context, payload []byte, status int) ([]b
 	return common.Marshal(event)
 }
 
+// safeUpstreamErrorProjection marks an in-memory outbound copy. Provider codes
+// and messages cannot establish that an error was already safely projected.
+type safeUpstreamErrorProjection struct {
+	message  string
+	category model.UpstreamErrorCategory
+}
+
+func (e *safeUpstreamErrorProjection) Error() string { return e.message }
+
 func prepareSafeClientError(apiErr *types.NewAPIError, language, requestID string) *types.NewAPIError {
 	if apiErr == nil {
 		return nil
 	}
 	projected := *apiErr
 	message := apiErr.Error()
+	upstreamStatus, receivedResponse := apiErr.GetUpstreamStatusCode()
+	var category model.UpstreamErrorCategory
 	// Provider envelopes are untrusted even when their code names a local
-	// channel, capacity or transport error. RelayErrorSource owns retry/health
-	// policy, so its code precedence must not decide outbound disclosure.
-	if apiErr.GetErrorType() != types.ErrorTypeNewAPIError || RelayErrorSource(apiErr) == "upstream" {
-		messageKey, code := i18n.MsgRelayUpstreamError, "upstream_error"
-		rejection := UpstreamRejectionNone
-		// A projection may cross more than one outbound writer. Its fixed
-		// category remains useful when the next writer prepares it again.
-		switch apiErr.GetErrorCode() {
-		case types.ErrorCode(UpstreamRejectionQuota):
-			rejection = UpstreamRejectionQuota
-		case types.ErrorCode(UpstreamRejectionRateLimit):
-			rejection = UpstreamRejectionRateLimit
-		case types.ErrorCode(UpstreamRejectionConcurrency):
-			rejection = UpstreamRejectionConcurrency
-		default:
-			upstreamError := apiErr.ToOpenAIError()
-			rejection = ClassifyUpstreamError(upstreamFieldText(upstreamError.Code), upstreamError.Type, upstreamError.Message)
-			if apiErr.StatusCode == http.StatusPaymentRequired {
+	// channel, capacity or transport error. A received response also takes
+	// this path when a gateway transport wrapper carries its actual status;
+	// retry and health continue to use the original error and source policy.
+	if receivedResponse || apiErr.GetErrorType() != types.ErrorTypeNewAPIError || RelayErrorSource(apiErr) == "upstream" {
+		category = model.UpstreamErrorGeneric
+		safeProjection, alreadyProjected := apiErr.Err.(*safeUpstreamErrorProjection)
+		if alreadyProjected {
+			category = safeProjection.category
+			message = safeProjection.message
+		} else {
+			classificationStatus := apiErr.StatusCode
+			if receivedResponse {
+				classificationStatus = upstreamStatus
+			}
+			code, errorType, errorMessage, hasEnvelope := upstreamErrorEnvelope(apiErr)
+			if !hasEnvelope {
+				code, errorType, errorMessage = string(apiErr.GetErrorCode()), string(apiErr.GetErrorType()), apiErr.Error()
+			}
+			rejection := ClassifyUpstreamError(code, errorType, errorMessage)
+			if classificationStatus == http.StatusPaymentRequired {
 				rejection = UpstreamRejectionQuota
-			} else if rejection == UpstreamRejectionNone && apiErr.StatusCode == http.StatusTooManyRequests {
+			} else if rejection == UpstreamRejectionNone && classificationStatus == http.StatusTooManyRequests {
 				rejection = UpstreamRejectionRateLimit
 			}
-		}
-		if IsUpstreamFirstByteTimeout(apiErr) || apiErr.GetErrorCode() == types.ErrorCodeUpstreamFirstByteTimeout {
-			rejection = UpstreamRejectionNone
-		}
-		switch rejection {
-		case UpstreamRejectionQuota:
-			messageKey, code = i18n.MsgRelayUpstreamQuotaRestriction, string(UpstreamRejectionQuota)
-		case UpstreamRejectionRateLimit:
-			messageKey, code = i18n.MsgRelayUpstreamRateLimit, string(UpstreamRejectionRateLimit)
-		case UpstreamRejectionConcurrency:
-			messageKey, code = i18n.MsgRelayUpstreamUnavailable, string(UpstreamRejectionConcurrency)
-		default:
 			switch {
 			case IsUpstreamFirstByteTimeout(apiErr) || apiErr.GetErrorCode() == types.ErrorCodeUpstreamFirstByteTimeout:
-				messageKey, code = i18n.MsgRelayUpstreamFirstByteTimeout, string(types.ErrorCodeUpstreamFirstByteTimeout)
-			case apiErr.StatusCode >= http.StatusInternalServerError:
-				messageKey, code = i18n.MsgRelayUpstreamUnavailable, "upstream_unavailable"
-			case apiErr.StatusCode >= http.StatusBadRequest && apiErr.StatusCode < http.StatusInternalServerError:
-				messageKey, code = i18n.MsgRelayUpstreamRejected, "upstream_rejected"
+				category = model.UpstreamErrorFirstByteTimeout
+			case rejection == UpstreamRejectionQuota:
+				category = model.UpstreamErrorQuotaExhausted
+			case rejection == UpstreamRejectionRateLimit:
+				category = model.UpstreamErrorRateLimit
+			case rejection == UpstreamRejectionConcurrency:
+				category = model.UpstreamErrorConcurrency
+			case receivedResponse && classificationStatus >= http.StatusOK && classificationStatus < http.StatusBadRequest:
+				// A successful upstream response can still report a terminal
+				// failure inside its protocol envelope. Keep that received status
+				// available for diagnostics, but classify the failure as an
+				// upstream outage and retain the gateway's failure status.
+				category = model.UpstreamErrorUnavailable
+			case classificationStatus >= http.StatusInternalServerError:
+				category = model.UpstreamErrorUnavailable
+			case classificationStatus >= http.StatusBadRequest && classificationStatus < http.StatusInternalServerError:
+				category = model.UpstreamErrorRejected
+			}
+			message = model.CurrentRequestPolicy().UpstreamErrorMessage(category, language)
+		}
+		projected = *types.WithOpenAIError(types.OpenAIError{Message: message, Type: "upstream_error", Code: string(category)}, apiErr.StatusCode)
+		// Only the outbound copy takes the received status. Retry, health and
+		// accounting keep reading the original error, including a mapping.
+		if receivedResponse {
+			projected.UpstreamStatusCode = &upstreamStatus
+			if upstreamStatus >= http.StatusBadRequest {
+				projected.StatusCode = upstreamStatus
 			}
 		}
-		message = i18n.Translate(language, messageKey)
-		projected = *types.WithOpenAIError(types.OpenAIError{Message: message, Type: "upstream_error", Code: code}, apiErr.StatusCode)
 		if types.IsSkipRetryError(apiErr) {
 			types.ErrOptionWithSkipRetry()(&projected)
 		}
@@ -216,7 +325,11 @@ func prepareSafeClientError(apiErr *types.NewAPIError, language, requestID strin
 			message += suffix
 		}
 	}
-	projected.SetMessage(message)
+	if category == "" {
+		projected.SetMessage(message)
+	} else {
+		projected.Err = &safeUpstreamErrorProjection{message: message, category: category}
+	}
 	// The typed conversion methods read RelayError for provider-shaped errors.
 	// Copy its value too, without modifying the original envelope or metadata.
 	switch relayError := projected.RelayError.(type) {
@@ -310,6 +423,11 @@ func ClaudeErrorWrapperLocal(err error, code string, statusCode int) *dto.Claude
 
 func RelayErrorHandler(ctx context.Context, resp *http.Response, showBodyWhenFail bool) (newApiErr *types.NewAPIError) {
 	newApiErr = types.InitOpenAIError(types.ErrorCodeBadResponseStatusCode, resp.StatusCode)
+	defer func() {
+		if newApiErr != nil {
+			types.ErrOptionWithUpstreamStatusCode(resp.StatusCode)(newApiErr)
+		}
+	}()
 
 	responseBody, err := io.ReadAll(resp.Body)
 	if err != nil {

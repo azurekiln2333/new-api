@@ -106,6 +106,7 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 	}()
 
 	defer func() {
+		defer func() { service.FinishRelayErrorLog(c, newAPIError, relayInfo) }()
 		if newAPIError != nil {
 			if !types.IsRecordErrorLog(newAPIError) {
 				c.Set("request_error_log_excluded", true)
@@ -129,19 +130,23 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 			switch relayFormat {
 			case types.RelayFormatOpenAIRealtime:
 				if ws != nil {
-					helper.WssError(c, ws, clientError.ToOpenAIError(upstreamURLs...))
+					helper.WssError(c, ws, clientError.ToOpenAIError(upstreamURLs...), newAPIError)
 				} else {
-					c.JSON(newAPIError.StatusCode, gin.H{"error": clientError.ToOpenAIError(upstreamURLs...)})
+					payload := gin.H{"error": clientError.ToOpenAIError(upstreamURLs...)}
+					service.AddOutboundUpstreamStatus(payload, newAPIError)
+					service.WriteGatewayErrorJSON(c, clientError.StatusCode, payload)
 				}
 			case types.RelayFormatClaude:
-				c.JSON(newAPIError.StatusCode, gin.H{
+				payload := gin.H{
 					"type":  "error",
 					"error": clientError.ToClaudeError(upstreamURLs...),
-				})
+				}
+				service.AddOutboundUpstreamStatus(payload, newAPIError)
+				service.WriteGatewayErrorJSON(c, clientError.StatusCode, payload)
 			default:
-				c.JSON(newAPIError.StatusCode, gin.H{
-					"error": clientError.ToOpenAIError(upstreamURLs...),
-				})
+				payload := gin.H{"error": clientError.ToOpenAIError(upstreamURLs...)}
+				service.AddOutboundUpstreamStatus(payload, newAPIError)
+				service.WriteGatewayErrorJSON(c, clientError.StatusCode, payload)
 			}
 		}
 	}()
@@ -157,7 +162,7 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 		// plugins did.
 		ingress := &relaycommon.RelayInfo{}
 		ingress.SetRequestPluginIngress(ingressSteps, ingressRecord)
-		service.RecordRelayErrorLog(c, 0, newAPIError, ingress)
+		service.DeferRelayErrorLog(c, 0, newAPIError, ingress)
 		return
 	}
 
@@ -229,6 +234,11 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 				newAPIError = channelErr
 			}
 			break
+		}
+		// Selection can fail without replacing the last upstream error. Only
+		// flush its diagnostic once another attempt will actually begin.
+		if draft := service.TakeDeferredRelayErrorLog(c); draft != nil {
+			draft.Write(nil)
 		}
 		defer lease.Release() // protects setup panics before the attempt scope
 		// Accounting from a released attempt must not follow a newly selected channel.
@@ -361,7 +371,7 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 
 		decision := service.DecideRelayRetry(c, newAPIError, common.RetryTimes-retryParam.GetRetry())
 		service.RecordPolicyFailure(c, channel.Id, newAPIError, decision)
-		processChannelError(c, *types.NewChannelError(channel.Id, channel.Type, channel.Name, channel.ChannelInfo.IsMultiKey, common.GetContextKeyString(c, constant.ContextKeyChannelKey), channel.GetAutoBan()), newAPIError, relayInfo)
+		service.ProcessChannelError(c, *types.NewChannelError(channel.Id, channel.Type, channel.Name, channel.ChannelInfo.IsMultiKey, common.GetContextKeyString(c, constant.ContextKeyChannelKey), channel.GetAutoBan()), newAPIError, relayInfo, true)
 
 		if decision.Action != "retry" {
 			break
@@ -390,22 +400,29 @@ func writeRelayStreamError(c *gin.Context, format types.RelayFormat, apiError *t
 	clientError := service.PrepareSafeClientError(c, apiError)
 	upstreamURLs := common.UpstreamAddresses(c)
 	if format == types.RelayFormatClaude {
-		_ = helper.ClaudeData(c, dto.ClaudeResponse{Type: "error", Error: clientError.ToClaudeError(upstreamURLs...)})
+		payload := gin.H{"type": "error", "error": clientError.ToClaudeError(upstreamURLs...)}
+		service.AddOutboundUpstreamStatus(payload, apiError)
+		if body, err := common.Marshal(payload); err == nil {
+			_ = helper.ResponseChunkData(c, dto.ResponsesStreamResponse{Type: "error"}, string(body))
+		}
 		return
 	}
 	if format == types.RelayFormatOpenAIResponses {
 		payload := gin.H{"type": "response.failed", "response": gin.H{
 			"status": "failed", "error": clientError.ToOpenAIError(upstreamURLs...),
 		}}
+		service.AddOutboundUpstreamStatus(payload, apiError)
 		body, err := common.Marshal(payload)
 		if err == nil {
-			_, _ = c.Writer.Write([]byte("event: response.failed\ndata: " + string(body) + "\n\n"))
-			_ = helper.FlushWriter(c)
+			_ = helper.ResponseChunkData(c, dto.ResponsesStreamResponse{Type: "response.failed"}, string(body))
 		}
 		return
 	}
-	_ = helper.ObjectData(c, gin.H{"error": clientError.ToOpenAIError(upstreamURLs...)})
-	helper.Done(c)
+	payload := gin.H{"error": clientError.ToOpenAIError(upstreamURLs...)}
+	service.AddOutboundUpstreamStatus(payload, apiError)
+	if err := helper.ObjectData(c, payload); err == nil {
+		helper.Done(c)
+	}
 }
 
 // CountClaudeTokens implements Anthropic's token-counting utility endpoint.

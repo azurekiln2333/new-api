@@ -26,7 +26,6 @@ import { DataTablePage, useDataTable } from '@/components/data-table'
 import { Dialog } from '@/components/dialog'
 import { ErrorState } from '@/components/error-state'
 import { LoadingState } from '@/components/loading-state'
-import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import { toIntlLocale } from '@/i18n/languages'
 import dayjs from '@/lib/dayjs'
@@ -47,7 +46,6 @@ import {
   getErrorMonitorSamples,
   type ErrorMonitorFilters,
   type ErrorMonitorGroup,
-  type ErrorMonitorMetadata,
   type ErrorMonitorSample,
 } from '../api'
 import { useErrorMonitorLabels } from './error-monitor-columns'
@@ -56,75 +54,6 @@ const EMPTY_SAMPLES: ErrorMonitorSample[] = []
 const EMPTY_LOGS: UsageLog[] = []
 // model.LogTypeError; this search never substitutes a monitor sample for a log.
 const ERROR_LOG_TYPE = 5
-
-export function ErrorMonitorCoverage(props: {
-  metadata: ErrorMonitorMetadata
-}) {
-  const { t, i18n } = useTranslation()
-  const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
-  const metadata = props.metadata
-  return (
-    <Alert>
-      <AlertDescription className='space-y-1 text-xs'>
-        <p>
-          {t(
-            'These are retained operational error occurrences, not billing totals or a complete request history.'
-          )}
-        </p>
-        {!metadata.capture_enabled && (
-          <p>
-            {t(
-              'Error capture is disabled. Previously retained occurrences may still be shown.'
-            )}
-          </p>
-        )}
-        {metadata.incomplete && (
-          <p>{t('Error-monitor coverage is incomplete.')}</p>
-        )}
-        {!metadata.capture_continuity_verified && (
-          <p>{t('Continuous capture has not been verified.')}</p>
-        )}
-        {metadata.window_truncated && (
-          <p>{t('The rolling window was truncated by capacity limits.')}</p>
-        )}
-        <p>
-          {t(
-            'Retention: {{seconds}} seconds · Capacity: {{capacity}} occurrences',
-            {
-              seconds: formatNumber(metadata.retention_seconds, locale),
-              capacity: formatNumber(metadata.capacity, locale),
-            }
-          )}
-        </p>
-        <p>
-          {t('Discarded occurrences: {{total}}', {
-            total: formatNumber(metadata.discarded_total, locale),
-          })}
-          {metadata.discarded_total_saturated &&
-            ` · ${t('Counter limit reached')}`}
-        </p>
-        <p>
-          {t('Observed at')}:{' '}
-          {dayjs.unix(metadata.observed_at).format('YYYY-MM-DD HH:mm:ss')}
-        </p>
-        {metadata.coverage_started_at > 0 && (
-          <p>
-            {t('Coverage started at')}:{' '}
-            {dayjs
-              .unix(metadata.coverage_started_at)
-              .format('YYYY-MM-DD HH:mm:ss')}
-          </p>
-        )}
-        {metadata.truncated_until > 0 && (
-          <p>
-            {t('Capacity truncation affects the window until')}:{' '}
-            {dayjs.unix(metadata.truncated_until).format('YYYY-MM-DD HH:mm:ss')}
-          </p>
-        )}
-      </AlertDescription>
-    </Alert>
-  )
-}
 
 export function ErrorMonitorDetailsDialog(props: {
   identity: string
@@ -290,7 +219,6 @@ export function ErrorMonitorDetailsDialog(props: {
         />
       ) : (
         <>
-          {query.data && <ErrorMonitorCoverage metadata={query.data} />}
           <DataTablePage
             table={table}
             columns={columns}

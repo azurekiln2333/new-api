@@ -187,6 +187,16 @@ export type RequestPluginRecordEntry = {
   more_attachments?: number
 }
 
+/**
+ * The final error message the gateway sent to the API client. Administrators
+ * can compare it with the separately recorded upstream failure.
+ */
+export interface GatewayErrorInfo {
+  message: string
+  /** The gateway's own HTTP status; absent when none was produced. */
+  status?: number
+}
+
 /** The record ends with a count of the entries left out, when it was cut. */
 export type RequestPluginRecordItem =
   | RequestPluginRecordEntry
@@ -284,6 +294,8 @@ export interface LogOtherData {
     }
     // Reject / intercept reason (admin only)
     reject_reason?: string
+    // Present only when the gateway recorded a successful error write.
+    gateway_error?: GatewayErrorInfo
     task_plugin?: TaskPluginInfo
   }
   root_info?: {
@@ -350,6 +362,8 @@ export interface LogOtherData {
     upstream_model: string
     returned_model: string
   }
+  /** Actual received upstream HTTP status, independent of gateway output. */
+  upstream_status?: number
   audio_ratio?: number
   audio_completion_ratio?: number
   frt?: number

@@ -280,7 +280,22 @@ export interface ChannelOpsResponse {
   }
 }
 
+/** Normalized diagnostic data passed from channel actions to the test dialog. */
+export interface ChannelTestDiagnostic {
+  upstreamStatus: number | null
+  responseBody: string
+  responseBodyTruncated: boolean
+}
+
+/**
+ * Server-owned diagnostic fields remain optional for older responses. Channel
+ * actions normalize them once before invoking UI callbacks.
+ */
 export interface ChannelTestResponse {
+  /** The actual upstream HTTP status; null when no upstream response arrived. */
+  upstream_status?: number | null
+  response_body?: string
+  response_body_truncated?: boolean
   success: boolean
   message?: string
   error_code?: string
@@ -368,6 +383,12 @@ export interface KeyStatus {
   key_preview?: string
   // An empty allowlist denies all models; legacy rows may omit scope_mode.
   models?: string[]
+  /**
+   * Channel models this allocation may be tested with, computed by the server
+   * from the Key scope and its effective routing. Absent from older servers;
+   * callers fall back to the scope fields above.
+   */
+  testable_models?: string[]
   // User that exclusively owns this key; absent or 0 = public key.
   user_id?: number
   username?: string

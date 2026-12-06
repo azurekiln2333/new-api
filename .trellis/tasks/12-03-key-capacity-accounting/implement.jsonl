@@ -1,0 +1,15 @@
+{"file":".trellis/tasks/12-03-key-capacity-accounting/prd.md","reason":"Confirmed user scope and accepted compatibility decisions; implementation remains planning until root release"}
+{"file":".trellis/tasks/12-03-key-capacity-accounting/design.md","reason":"Unified stable Key policy, pool semantics, independent frozen costs and migration contracts"}
+{"file":".trellis/tasks/12-03-key-capacity-accounting/implement.md","reason":"Exclusive A-H file ownership, sequential shared-file handoff and hosted acceptance gates"}
+{"file":"AGENTS.md","reason":"Repository security, database compatibility, billing read gate and test quality rules"}
+{"file":".agents/rules/billing.md","reason":"Mandatory full read before cost estimates, quota arithmetic, reservation, settlement or review"}
+{"file":"pkg/billingexpr/expr.md","reason":"Preserve self-contained user pricing and usage while deriving a separate cost projection"}
+{"file":".trellis/spec/backend/database-guidelines.md","reason":"Stable allocation projection, binding compatibility, ledger atomicity and three-engine migrations"}
+{"file":".trellis/spec/backend/error-handling.md","reason":"Capacity lease lifetime, queue grants, diagnostics, cancellation and coordination failure"}
+{"file":".trellis/spec/backend/model-identity.md","reason":"Shared routing/model identity and model visibility across cache, SQL and mapping"}
+{"file":".trellis/spec/backend/node-coordination.md","reason":"Multi-node policy publication and authoritative coordinator boundaries"}
+{"file":".trellis/spec/backend/quality-guidelines.md","reason":"Meaningful accounting fixtures and deterministic lifecycle verification"}
+{"file":".trellis/spec/guides/cross-layer-thinking-guide.md","reason":"One typed policy and distinct user/cost totals across storage, API, runtime and UI"}
+{"file":"web/AGENTS.md","reason":"Shared business components, i18n, formatting, frontend interaction tests and hosted checks"}
+{"file":".agents/skills/shadcn-ui/SKILL.md","reason":"Required project component discovery before frontend changes"}
+{"file":".agents/skills/i18n-translate/SKILL.md","reason":"Required seven-language wording and hosted translation generation workflow"}

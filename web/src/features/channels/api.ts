@@ -434,11 +434,12 @@ export async function testChannel(
     key_entry_id?: string
     expected_rev?: number
     model_scope?: 'all'
-  }
+  },
+  signal?: AbortSignal
 ): Promise<ChannelTestResponse> {
   const res = await api.get(
     `/api/channel/test/${id}`,
-    channelActionConfig({ params })
+    channelActionConfig({ params, signal })
   )
   return res.data
 }
@@ -651,7 +652,8 @@ export async function getPluginCredentials(
  * Manage multi-key channel operations
  */
 export async function manageMultiKeys(
-  params: MultiKeyManageParams
+  params: MultiKeyManageParams,
+  signal?: AbortSignal
 ): Promise<MultiKeyStatusResponse | { success: boolean; message?: string }> {
   const write =
     params.action !== 'get_key_status' &&
@@ -664,7 +666,7 @@ export async function manageMultiKeys(
   const res = await api.post(
     '/api/channel/multi_key/manage',
     params,
-    channelActionConfig({ singleUseAuthorization: write })
+    channelActionConfig({ singleUseAuthorization: write, signal })
   )
   return res.data
 }
@@ -777,21 +779,26 @@ export async function deduplicateMultiKeys(
 }
 
 /**
- * Get key status for multi-key channel
+ * Get key status for multi-key channel. `signal` lets the channel test dialog
+ * drop a page the administrator navigated away from.
  */
 export async function getMultiKeyStatus(
   channelId: number,
   page = 1,
   pageSize = 50,
-  status?: number
+  status?: number,
+  signal?: AbortSignal
 ): Promise<MultiKeyStatusResponse> {
-  return manageMultiKeys({
-    channel_id: channelId,
-    action: 'get_key_status',
-    page,
-    page_size: pageSize,
-    status,
-  }) as Promise<MultiKeyStatusResponse>
+  return manageMultiKeys(
+    {
+      channel_id: channelId,
+      action: 'get_key_status',
+      page,
+      page_size: pageSize,
+      status,
+    },
+    signal
+  ) as Promise<MultiKeyStatusResponse>
 }
 
 /**

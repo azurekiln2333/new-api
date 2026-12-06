@@ -32,6 +32,25 @@ describe('model group selector layout', () => {
     expect(groupScrollClasses.includes('content-start')).toBeTruthy()
   })
 
+  test('keeps the panel inside the viewport instead of a fixed half-height cap', () => {
+    expect(modelGroupSelectorLayoutClasses.desktopPanel).toContain(
+      'max-h-[min(70vh,32rem)]'
+    )
+    expect(modelGroupSelectorLayoutClasses.desktopPanel).not.toContain('50vh')
+    expect(modelGroupSelectorLayoutClasses.desktopContent).toContain(
+      'h-[min(70vh,32rem)]'
+    )
+  })
+
+  test('lets the model list scroll instead of clipping longer catalogs', () => {
+    const modelListClasses =
+      modelGroupSelectorLayoutClasses.modelList.split(' ')
+
+    expect(modelListClasses.includes('overflow-y-auto')).toBeTruthy()
+    expect(modelListClasses.includes('overscroll-contain')).toBeTruthy()
+    expect(modelListClasses.includes('flex-1')).toBeTruthy()
+  })
+
   test('centers the selected group inside its own scroll container', () => {
     const scrollCalls: ScrollToOptions[] = []
     const selectedOption = {

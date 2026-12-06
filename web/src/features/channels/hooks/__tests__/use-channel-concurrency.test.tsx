@@ -17,7 +17,14 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { cleanup, render, renderHook, screen, waitFor } from '@testing-library/react'
+import {
+  act,
+  cleanup,
+  render,
+  renderHook,
+  screen,
+  waitFor,
+} from '@testing-library/react'
 import { createInstance } from 'i18next'
 import type { ReactNode } from 'react'
 import { I18nextProvider } from 'react-i18next'
@@ -33,6 +40,7 @@ import type { ChannelConcurrencyEntry } from '../../types'
 import {
   CHANNEL_CONCURRENCY_BATCH_SIZE,
   CHANNEL_CONCURRENCY_REFRESH_MS,
+  CHANNEL_CONCURRENCY_STALE_AFTER_MS,
   useChannelConcurrency,
 } from '../use-channel-concurrency'
 
@@ -129,9 +137,9 @@ test('splits a set larger than the endpoint cap instead of truncating it', async
     expect(Object.keys(result.current.entriesById)).toHaveLength(ids.length)
   )
   expect(get).toHaveBeenCalledTimes(2)
-  expect(get.mock.calls.map(([, config]) => requestedIds(config).length)).toEqual(
-    [CHANNEL_CONCURRENCY_BATCH_SIZE, 2]
-  )
+  expect(
+    get.mock.calls.map(([, config]) => requestedIds(config).length)
+  ).toEqual([CHANNEL_CONCURRENCY_BATCH_SIZE, 2])
 })
 
 test('does not sample anything when no channel is visible', () => {
@@ -150,12 +158,14 @@ test('resamples when the visible set changes to another page', async () => {
     data: { success: true, data: { items: [entry({ id: 3, current: 1 })] } },
   })
 
-  const { rerender } = renderHook(
+  const { result, rerender } = renderHook(
     (props: { ids: number[] }) => useChannelConcurrency(props.ids),
     { wrapper: QueryWrapper, initialProps: { ids: [3] } }
   )
   await waitFor(() => expect(get).toHaveBeenCalledTimes(1))
   rerender({ ids: [7] })
+  expect(result.current.entriesById).toEqual({})
+  expect(result.current.stale).toBe(true)
 
   await waitFor(() => expect(get).toHaveBeenCalledTimes(2))
   expect(get).toHaveBeenLastCalledWith(
@@ -186,7 +196,94 @@ test('keeps the last sample and marks it stale when a refresh fails', async () =
 
   await waitFor(() => expect(result.current.stale).toBe(true))
   expect(result.current.entriesById[3].current).toBe(4)
+  expect(result.current.refreshFailed).toBe(true)
   expect(get).toHaveBeenCalledTimes(2)
+})
+
+test('marks an aged pending refresh stale and clears it with the next sample', async () => {
+  vi.useFakeTimers()
+  let releaseRefresh!: () => void
+  const refreshGate = new Promise<void>((resolve) => {
+    releaseRefresh = resolve
+  })
+  const get = vi
+    .spyOn(api, 'get')
+    .mockResolvedValueOnce({
+      data: {
+        success: true,
+        data: { items: [entry({ id: 3, current: 25, limit: 25 })] },
+      },
+    })
+    .mockImplementationOnce(async () => {
+      await refreshGate
+      return {
+        data: {
+          success: true,
+          data: { items: [entry({ id: 3, current: 10, limit: 25 })] },
+        },
+      }
+    })
+    .mockResolvedValue({
+      data: {
+        success: true,
+        data: { items: [entry({ id: 3, current: 10, limit: 25 })] },
+      },
+    })
+
+  try {
+    const { result } = renderHook(() => useChannelConcurrency([3]), {
+      wrapper: QueryWrapper,
+    })
+    await vi.waitFor(() => expect(result.current.entriesById[3]).toBeDefined())
+
+    // vi.waitFor also advances fake timers. Target the sample's receipt age
+    // using the current clock after each wait rather than summing our advances.
+    const receiptTime = result.current.dataUpdatedAt
+    const staleAfterMs = CHANNEL_CONCURRENCY_STALE_AFTER_MS
+    const advanceToAge = async (ageMs: number) => {
+      const remainingMs = receiptTime + ageMs - Date.now()
+      expect(remainingMs).toBeGreaterThanOrEqual(0)
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(remainingMs)
+      })
+    }
+    const ageNow = () => Math.max(0, Date.now() - receiptTime)
+
+    await advanceToAge(CHANNEL_CONCURRENCY_REFRESH_MS)
+    await vi.waitFor(() => expect(get).toHaveBeenCalledTimes(2))
+    expect(result.current.refreshFailed).toBe(false)
+
+    // One millisecond short of the boundary: still inside the freshness window,
+    // so the retained sample must not be presented as stale.
+    await advanceToAge(staleAfterMs - 1)
+    expect(ageNow()).toBe(staleAfterMs - 1)
+    expect(result.current.stale).toBe(false)
+    expect(result.current.refreshFailed).toBe(false)
+    expect(result.current.entriesById[3].current).toBe(25)
+
+    // Crossing that last millisecond makes the overdue in-flight refresh stale.
+    // The last sample is retained and the failure flag stays clear: age is not
+    // a failure. The pending refresh is already in flight, so no extra request
+    // is issued while crossing the boundary.
+    await advanceToAge(staleAfterMs)
+    expect(ageNow()).toBe(staleAfterMs)
+    expect(result.current.stale).toBe(true)
+    expect(result.current.refreshFailed).toBe(false)
+    expect(result.current.entriesById[3].current).toBe(25)
+    expect(get).toHaveBeenCalledTimes(2)
+
+    await act(async () => {
+      releaseRefresh()
+      await refreshGate
+    })
+    await vi.waitFor(() =>
+      expect(result.current.entriesById[3].current).toBe(10)
+    )
+    expect(result.current.stale).toBe(false)
+    expect(result.current.refreshFailed).toBe(false)
+  } finally {
+    vi.useRealTimers()
+  }
 })
 
 test('refreshes the shared sample every five seconds', async () => {
@@ -207,6 +304,27 @@ test('refreshes the shared sample every five seconds', async () => {
   } finally {
     vi.useRealTimers()
   }
+})
+
+test('refreshes the shared sample when the window regains focus', async () => {
+  const get = vi
+    .spyOn(api, 'get')
+    .mockResolvedValueOnce({
+      data: { success: true, data: { items: [entry({ id: 3, current: 1 })] } },
+    })
+    .mockResolvedValue({
+      data: { success: true, data: { items: [entry({ id: 3, current: 4 })] } },
+    })
+
+  const { result } = renderHook(() => useChannelConcurrency([3]), {
+    wrapper: QueryWrapper,
+  })
+  await waitFor(() => expect(result.current.entriesById[3]?.current).toBe(1))
+
+  window.dispatchEvent(new Event('focus'))
+
+  await waitFor(() => expect(result.current.entriesById[3]?.current).toBe(4))
+  expect(get).toHaveBeenCalledTimes(2)
 })
 
 test('pauses the refresh timer while the tab is hidden', async () => {
@@ -234,6 +352,13 @@ test('pauses the refresh timer while the tab is hidden', async () => {
 
     await vi.advanceTimersByTimeAsync(CHANNEL_CONCURRENCY_REFRESH_MS * 3)
     expect(get).toHaveBeenCalledTimes(1)
+
+    Object.defineProperty(document, 'visibilityState', {
+      configurable: true,
+      get: () => 'visible',
+    })
+    document.dispatchEvent(new Event('visibilitychange'))
+    await vi.waitFor(() => expect(get).toHaveBeenCalledTimes(2))
   } finally {
     if (originalVisibility) {
       Object.defineProperty(document, 'visibilityState', originalVisibility)
@@ -248,6 +373,7 @@ function renderCell(
     entriesById: Record<number, ChannelConcurrencyEntry>
     isPending: boolean
     stale: boolean
+    refreshFailed: boolean
   },
   props: { channelId: number | null; aggregate?: boolean }
 ) {
@@ -260,7 +386,7 @@ function renderCell(
   )
 }
 
-const settled = { isPending: false, stale: false }
+const settled = { isPending: false, stale: false, refreshFailed: false }
 
 test('shows the live count against a configured limit', () => {
   renderCell(
@@ -293,6 +419,29 @@ test('shows unavailable, never zero, when the sample could not be read', () => {
   expect(screen.queryByText('0/10')).not.toBeInTheDocument()
 })
 
+test.each([
+  { refreshFailed: false, label: 'Stale', otherLabel: 'Refresh failed' },
+  { refreshFailed: true, label: 'Refresh failed', otherLabel: 'Stale' },
+])(
+  'keeps $label visible when the concurrency count is unavailable',
+  (state) => {
+    renderCell(
+      {
+        entriesById: { 1: entry({ current: null, limit: 10 }) },
+        isPending: false,
+        stale: true,
+        refreshFailed: state.refreshFailed,
+      },
+      { channelId: 1 }
+    )
+
+    expect(screen.getByText('Unavailable')).toBeVisible()
+    expect(screen.getByText(state.label)).toBeVisible()
+    expect(screen.queryByText(state.otherLabel)).not.toBeInTheDocument()
+    expect(screen.queryByText('0/10')).not.toBeInTheDocument()
+  }
+)
+
 test('renders an idle channel as a real zero sample', () => {
   renderCell(
     { ...settled, entriesById: { 1: entry({ current: 0, limit: 10 }) } },
@@ -313,24 +462,46 @@ test('a tag aggregate row has no channel of its own to sample', () => {
 })
 
 test('shows a pending placeholder before the first sample arrives', () => {
-  renderCell({ entriesById: {}, isPending: true, stale: false }, { channelId: 1 })
+  renderCell(
+    { entriesById: {}, isPending: true, stale: false, refreshFailed: false },
+    { channelId: 1 }
+  )
 
   expect(screen.getByText('…')).toBeVisible()
 })
 
-test('keeps a stale sample readable instead of hiding it in a tooltip', () => {
+test('keeps the last count and reports a failed refresh separately', () => {
   renderCell(
     {
       entriesById: { 1: entry({ current: 3, limit: 10 }) },
       isPending: false,
       stale: true,
+      refreshFailed: true,
     },
     { channelId: 1 }
   )
 
   expect(screen.getByText('3/10')).toBeVisible()
   expect(screen.getByText('Refresh failed')).toBeVisible()
+  expect(document.querySelector('[data-concurrency-stale]')).toBeInTheDocument()
+})
+
+test('labels an overdue sample stale without claiming its refresh failed', () => {
+  renderCell(
+    {
+      entriesById: { 1: entry({ current: 3, limit: 10 }) },
+      isPending: false,
+      stale: true,
+      refreshFailed: false,
+    },
+    { channelId: 1 }
+  )
+
+  expect(screen.getByText('3/10')).toBeVisible()
+  expect(screen.getByText('Stale')).toBeVisible()
+  expect(screen.queryByText('Refresh failed')).not.toBeInTheDocument()
   expect(
-    document.querySelector('[data-concurrency-stale]')
-  ).toBeInTheDocument()
+    screen.queryByText('Last known sample; the latest refresh failed')
+  ).not.toBeInTheDocument()
+  expect(document.querySelector('[data-concurrency-stale]')).toBeInTheDocument()
 })

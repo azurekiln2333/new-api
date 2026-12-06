@@ -97,6 +97,12 @@ func (t *firstByteTimeoutTransport) RoundTrip(req *http.Request) (*http.Response
 		err = req.Context().Err()
 	}
 	if err != nil {
+		if resp != nil {
+			// Timer cancellation already exposed its cause to transport readers.
+			apiErr := *types.NewError(err, types.ErrorCodeDoRequestFailed)
+			types.ErrOptionWithUpstreamStatusCode(resp.StatusCode)(&apiErr)
+			err = &apiErr
+		}
 		cancel(err)
 		if resp != nil && resp.Body != nil {
 			_ = resp.Body.Close()

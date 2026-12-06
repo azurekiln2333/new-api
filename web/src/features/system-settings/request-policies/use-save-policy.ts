@@ -8,9 +8,10 @@ import { savePolicyConfig } from './api'
 
 export function useSavePolicy() {
   const client = useQueryClient()
-  const { t } = useTranslation()
+  const { t, i18n } = useTranslation()
   return useMutation({
-    mutationFn: savePolicyConfig,
+    mutationFn: (options: Record<string, string>) =>
+      savePolicyConfig(options, i18n.resolvedLanguage || i18n.language || 'en'),
     onSuccess: (data, options) => {
       client.setQueryData(['request-policy'], data)
       void client.invalidateQueries({ queryKey: ['system-options'] })

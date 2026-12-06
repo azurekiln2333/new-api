@@ -517,7 +517,7 @@ func TestConvertedStreamFailureWithReportedUsageIsBilled(t *testing.T) {
 	// error, never replayed.
 	got := recorder.Body.String()
 	require.True(t, strings.HasPrefix(got, "data: "))
-	assert.JSONEq(t, `{"error":{"message":"The upstream provider is temporarily unavailable. (request id: responses-test)","type":"upstream_error","param":"","code":"upstream_unavailable"}}`, strings.TrimSpace(strings.TrimPrefix(got, "data: ")))
+	assert.JSONEq(t, `{"error":{"message":"The upstream provider is temporarily unavailable. (request id: responses-test)","type":"upstream_error","param":"","code":"upstream_unavailable"},"upstream_status":200}`, strings.TrimSpace(strings.TrimPrefix(got, "data: ")))
 	assert.NotContains(t, got, "bad_response")
 	assert.NotContains(t, got, "upstream exploded")
 }

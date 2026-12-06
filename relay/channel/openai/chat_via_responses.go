@@ -21,7 +21,12 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
-func OaiResponsesToChatHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Response) (*dto.Usage, *types.NewAPIError) {
+func OaiResponsesToChatHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Response) (_ *dto.Usage, responseErr *types.NewAPIError) {
+	defer func() {
+		if responseErr != nil && resp != nil {
+			types.ErrOptionWithUpstreamStatusCode(resp.StatusCode)(responseErr)
+		}
+	}()
 	if resp == nil || resp.Body == nil {
 		return nil, types.NewOpenAIError(fmt.Errorf("invalid response"), types.ErrorCodeBadResponse, http.StatusInternalServerError)
 	}
@@ -58,7 +63,12 @@ func OaiResponsesToChatHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 	return usage, nil
 }
 
-func OaiResponsesToChatBufferedStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Response) (*dto.Usage, *types.NewAPIError) {
+func OaiResponsesToChatBufferedStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Response) (_ *dto.Usage, responseErr *types.NewAPIError) {
+	defer func() {
+		if responseErr != nil && resp != nil {
+			types.ErrOptionWithUpstreamStatusCode(resp.StatusCode)(responseErr)
+		}
+	}()
 	if resp == nil || resp.Body == nil {
 		return nil, types.NewOpenAIError(fmt.Errorf("invalid response"), types.ErrorCodeBadResponse, http.StatusInternalServerError)
 	}
@@ -184,7 +194,12 @@ func convertResponsesResponseForClient(c *gin.Context, info *relaycommon.RelayIn
 	return result.Value, usage, nil
 }
 
-func OaiResponsesToChatStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Response) (*dto.Usage, *types.NewAPIError) {
+func OaiResponsesToChatStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Response) (_ *dto.Usage, responseErr *types.NewAPIError) {
+	defer func() {
+		if responseErr != nil && resp != nil {
+			types.ErrOptionWithUpstreamStatusCode(resp.StatusCode)(responseErr)
+		}
+	}()
 	if resp == nil || resp.Body == nil {
 		return nil, types.NewOpenAIError(fmt.Errorf("invalid response"), types.ErrorCodeBadResponse, http.StatusInternalServerError)
 	}
@@ -322,7 +337,7 @@ func OaiResponsesToChatStreamHandler(c *gin.Context, info *relaycommon.RelayInfo
 		sawWork = sawWork || knownUsage.TotalTokens > 0 || knownUsage.PromptTokens > 0 || knownUsage.CompletionTokens > 0 ||
 			responsesFailureHasBillableWork(streamResp) || (!failed && isResponsesSubstantiveEvent(streamResp))
 		if failed {
-			streamErr = responsesStreamFailure(streamResp, data)
+			streamErr = responsesStreamFailure(streamResp, data, resp.StatusCode)
 			stopStream(sr, streamErr)
 			return
 		}
@@ -354,7 +369,7 @@ func OaiResponsesToChatStreamHandler(c *gin.Context, info *relaycommon.RelayInfo
 	common.SetContextKey(c, constant.ContextKeyResponseStreamStatus, info.StreamStatus)
 	info.StreamStatus.RequireTerminal()
 	if streamErr == nil {
-		streamErr = responsesStreamTruncation(info.StreamStatus)
+		streamErr = responsesStreamTruncation(info.StreamStatus, resp.StatusCode)
 	}
 	if streamErr == nil && !info.StreamStatus.IsNormalEnd() {
 		endErr := info.StreamStatus.EndError
@@ -385,6 +400,7 @@ func OaiResponsesToChatStreamHandler(c *gin.Context, info *relaycommon.RelayInfo
 	state.SetUsage(usage)
 
 	finishFailure := func(failure *types.NewAPIError) (*dto.Usage, *types.NewAPIError) {
+		types.ErrOptionWithUpstreamStatusCode(resp.StatusCode)(failure)
 		info.StreamStatus.MarkFailed(string(failure.GetErrorCode()), string(failure.GetErrorType()), failure.StatusCode)
 		if !sawWork && !gate.Committed() {
 			gate.Discard()
@@ -496,18 +512,20 @@ func (u *responsesToolUsage) observeItem(info *relaycommon.RelayInfo, item *dto.
 func writeConvertedTerminalError(c *gin.Context, info *relaycommon.RelayInfo, streamErr *types.NewAPIError) {
 	streamErr = service.PrepareSafeClientError(c, streamErr)
 	if info.RelayFormat == types.RelayFormatClaude {
-		payload, err := common.Marshal(gin.H{"type": "error", "error": streamErr.ToClaudeError(common.UpstreamAddresses(c)...)})
+		payload := gin.H{"type": "error", "error": streamErr.ToClaudeError(common.UpstreamAddresses(c)...)}
+		service.AddOutboundUpstreamStatus(payload, streamErr)
+		body, err := common.Marshal(payload)
 		if err != nil {
 			return
 		}
-		_, _ = c.Writer.Write([]byte("event: error\ndata: " + string(payload) + "\n\n"))
-		_ = helper.FlushWriter(c)
+		_ = helper.ResponseChunkData(c, dto.ResponsesStreamResponse{Type: "error"}, string(body))
 		return
 	}
-	payload, err := common.Marshal(gin.H{"error": streamErr.ToOpenAIError(common.UpstreamAddresses(c)...)})
+	envelope := gin.H{"error": streamErr.ToOpenAIError(common.UpstreamAddresses(c)...)}
+	service.AddOutboundUpstreamStatus(envelope, streamErr)
+	payload, err := common.Marshal(envelope)
 	if err != nil {
 		return
 	}
-	_, _ = c.Writer.Write([]byte("data: " + string(payload) + "\n\n"))
-	_ = helper.FlushWriter(c)
+	_ = helper.StringData(c, string(payload))
 }

@@ -193,6 +193,26 @@ test('statistics, toolbar and pagination stay outside the scrolling key list', a
   expect(keyList).not.toContainElement(screen.getByText('Page 1 of 4'))
 })
 
+test('leading columns use allocation identity, masked Key, status, protocol and models before the independent remark', async () => {
+  await findKeyList()
+  expect(
+    screen
+      .getAllByRole('columnheader')
+      .slice(0, 6)
+      .map((header) => header.textContent)
+  ).toEqual([
+    'Allocation ID',
+    'Key',
+    'Status',
+    'Upstream protocol',
+    'Allowed Models',
+    'Remark',
+  ])
+  expect(
+    screen.queryByRole('columnheader', { name: 'Name' })
+  ).not.toBeInTheDocument()
+})
+
 test('column headers stick to the top of the key list', async () => {
   await findKeyList()
 
@@ -222,14 +242,14 @@ test('disabled Key rows and sticky actions stay gray on hover and menu expansion
     'group-hover:[background-color:color-mix(in_oklch,var(--muted)_50%,var(--popover))]'
   const sharedRowBackground =
     '[background-color:color-mix(in_oklch,var(--muted)_50%,var(--background))]'
-  const enabledRow = within(keyList).getByRole('row', { name: /^1\./ })
+  const enabledRow = within(keyList).getByRole('row', { name: /\b1\.\s*-/ })
   expect(enabledRow).not.toHaveClass('bg-muted')
   expect(
     within(enabledRow).getByRole('button', { name: 'Open menu' }).closest('td')
   ).toHaveClass('bg-popover', enabledHoverBackground)
   for (const { name, status } of [
-    { name: /^2\./, status: 'Manual Disabled' },
-    { name: /^3\./, status: 'Auto Disabled' },
+    { name: /\b2\.\s*-/, status: 'Manual Disabled' },
+    { name: /\b3\.\s*-/, status: 'Auto Disabled' },
   ]) {
     const row = within(keyList).getByRole('row', { name })
     const menuTrigger = within(row).getByRole('button', { name: 'Open menu' })

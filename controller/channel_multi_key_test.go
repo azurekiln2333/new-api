@@ -998,6 +998,11 @@ func TestMultiKeyModelMappingFollowsStableKeyAndInheritsChannelRules(t *testing.
 	require.Len(t, status.Data.Keys, 3)
 	assert.Empty(t, status.Data.Keys[0].ModelMapping)
 	assert.Equal(t, keyMapping, status.Data.Keys[1].ModelMapping)
+	for _, key := range status.Data.Keys {
+		require.NotNil(t, key.TestableModels)
+		assert.Equal(t, []string{"alias", "shared"}, *key.TestableModels,
+			"the effective Key mapping matches upstream scopes without exposing upstream-only targets")
+	}
 
 	entryID := strconv.FormatInt(loaded.KeyEntryIDs[1], 10)
 	revision := loaded.KeyEntryRevisions[1]
@@ -3425,6 +3430,10 @@ func TestMultiKeyModelSyncPreviewAndApply(t *testing.T) {
 // Status reads must not reconcile migrated allocations or enrich keys outside
 // the requested page while holding up other channel management operations.
 func TestMultiKeyStatusReadIsPageBounded(t *testing.T) {
+	unpopulated, err := common.Marshal(KeyStatus{})
+	require.NoError(t, err)
+	assert.NotContains(t, string(unpopulated), `"testable_models"`, "other KeyStatus projections leave the optional field absent")
+
 	for _, active := range []bool{false, true} {
 		t.Run(fmt.Sprintf("ledger=%t", active), func(t *testing.T) {
 			rootID := setupChannelCreateTest(t)
@@ -3446,14 +3455,27 @@ func TestMultiKeyStatusReadIsPageBounded(t *testing.T) {
 					entries[i].BoundUserId = owner.Id
 					entries[i].ConfigRevision++
 				}
+				entries[0].ScopeMode, entries[0].Models = "all", `["model-b"]`
 				entries[1].Status = common.ChannelStatusManuallyDisabled
 				entries[1].DisabledTime = 123
 				entries[1].DisabledReason = "manual review"
+				entries[1].ScopeMode, entries[1].Models = "allowlist", `["model-b"]`
 				entries[2].Status = common.ChannelStatusAutoDisabled
+				entries[2].ScopeMode, entries[2].Models = "allowlist", `["model-a"]`
 				entries[3].ScopeMode, entries[3].Models = "allowlist", "[]"
+				entries[4].ScopeMode, entries[4].Models = "allowlist", `["model-b","model-a"]`
+				entries[5].ScopeMode, entries[5].Models = "allowlist", `["MODEL-A","upstream-only"]`
 				return entries, nil, nil
 			})
 			require.NoError(t, err)
+			wantTestableModels := [][]string{
+				{"model-a", "model-b"},
+				{"model-b"},
+				{"model-a"},
+				{},
+				{"model-a", "model-b"},
+				{},
+			}
 			// Stored compatibility JSON can lag the allocation rows. The read
 			// must derive identity, binding, scope and status from those rows.
 			staleInfo := selected.ChannelInfo
@@ -3527,14 +3549,30 @@ func TestMultiKeyStatusReadIsPageBounded(t *testing.T) {
 						assert.Equal(t, index, key.Index)
 						assert.Equal(t, strconv.FormatInt(current.KeyEntryIDs[index], 10), key.Id)
 						assert.Equal(t, current.KeyEntryRevisions[index], key.Rev)
+						require.NotNil(t, key.TestableModels, "every returned Key has an authoritative candidate list, including []")
+						assert.Equal(t, wantTestableModels[index], *key.TestableModels)
 						assert.Equal(t, owner.Id, key.UserId)
 						assert.Equal(t, owner.Username, key.Username)
 						require.NotNil(t, key.Quota)
 						assert.Equal(t, active, key.Quota.LedgerEnabled)
 						assert.EqualValues(t, index+1, key.Quota.PeriodUsedQuota)
+						if index == 0 {
+							assert.Equal(t, "all", key.ScopeMode)
+							assert.Equal(t, []string{"model-b"}, key.Models, "explicit all mode ignores the retained scope list")
+						}
 						if index == 1 {
+							assert.Equal(t, common.ChannelStatusManuallyDisabled, key.Status)
 							assert.Equal(t, "manual review", key.Reason)
 							assert.EqualValues(t, 123, key.DisabledTime)
+							pinned, err := pinChannelTestKey(current, index, current.KeyEntryIDs[index], key.Rev, "model-b")
+							require.NoError(t, err, "a disabled Key remains manually testable with its stable identity")
+							require.NotNil(t, pinned)
+							assert.Equal(t, current.KeyEntryIDs[index], pinned.entryID)
+							assert.Equal(t, key.Rev, pinned.revision)
+							assert.Equal(t, current.GetKeys()[index], pinned.value)
+							_, err = pinChannelTestKey(current, index, pinned.entryID, key.Rev+1, "model-b")
+							require.Error(t, err, "candidate publication never bypasses the revision fence")
+							require.Error(t, checkChannelTestKey(current, index, "model-a"), "the same Key still rejects an out-of-scope diagnostic")
 						}
 						if index == 3 {
 							assert.Equal(t, "allowlist", key.ScopeMode)
@@ -3556,13 +3594,23 @@ func TestMultiKeyStatusReadIsPageBounded(t *testing.T) {
 					assert.True(t, enrichmentUnlocked, "budget/name reads must not hold the channel polling mutex")
 				})
 			}
+			fresh, err := model.ReadChannelKeyEntriesSnapshot(t.Context(), selected.Id)
+			require.NoError(t, err)
+			assert.Equal(t, current.KeyEntryIDs, fresh.KeyEntryIDs)
+			assert.Equal(t, current.KeyEntryRevisions, fresh.KeyEntryRevisions)
+			assert.Equal(t, current.ChannelInfo, fresh.ChannelInfo, "status enrichment preserves allocation ownership, scopes, status and routing configuration")
+			assert.Equal(t, current.Models, fresh.Models)
+			assert.Empty(t, fresh.PublicModels(), "diagnostic candidates do not turn owner-bound allocations into public routes")
+			_, _, apiErr := fresh.GetNextEnabledKeyFor("model-b", 0, fresh.KeyEntryIDs[0], fresh.KeyEntryIDs[4])
+			require.NotNil(t, apiErr, "a manually testable disabled Key is still excluded from automatic routing")
+			assert.Equal(t, types.ErrorCodeChannelKeyScopeUnsatisfied, apiErr.GetErrorCode())
 		})
 	}
 }
 
 func TestMultiKeyStatusReadLegacyMigrationAndCancellation(t *testing.T) {
 	rootID := setupChannelCreateTest(t)
-	legacy := &model.Channel{Name: t.Name(), Type: 1, Key: "sk-legacy-first\nsk-legacy-second", Models: "model-a", Group: "default", Status: common.ChannelStatusEnabled,
+	legacy := &model.Channel{Name: t.Name(), Type: 1, Key: "sk-legacy-first\nsk-legacy-second", Models: "model-b,model-a", Group: "default", Status: common.ChannelStatusEnabled,
 		ChannelInfo: model.ChannelInfo{IsMultiKey: true, MultiKeySize: 2, MultiKeyUsers: map[int]int{1: rootID}, MultiKeyScopeModes: map[int]string{1: "allowlist"}}}
 	require.NoError(t, model.DB.Create(legacy).Error)
 	response := postMultiKeyManage(t, rootID, MultiKeyManageRequest{ChannelId: legacy.Id, Action: "get_key_status"})
@@ -3576,9 +3624,14 @@ func TestMultiKeyStatusReadLegacyMigrationAndCancellation(t *testing.T) {
 	assert.Positive(t, body.Data.Revision)
 	assert.NotEqual(t, "0", body.Data.Keys[0].Id)
 	assert.NotEqual(t, body.Data.Keys[0].Id, body.Data.Keys[1].Id)
+	assert.Equal(t, "all", body.Data.Keys[0].ScopeMode)
+	require.NotNil(t, body.Data.Keys[0].TestableModels)
+	assert.Equal(t, []string{"model-b", "model-a"}, *body.Data.Keys[0].TestableModels, "a legacy Key without scope remains unrestricted in channel order")
 	assert.Equal(t, rootID, body.Data.Keys[1].UserId)
 	assert.Equal(t, "allowlist", body.Data.Keys[1].ScopeMode)
 	assert.Empty(t, body.Data.Keys[1].Models)
+	require.NotNil(t, body.Data.Keys[1].TestableModels, "known empty scope must serialize [] rather than null or an absent field")
+	assert.Equal(t, []string{}, *body.Data.Keys[1].TestableModels)
 	fresh, err := model.ReadChannelKeyEntriesSnapshot(t.Context(), legacy.Id)
 	require.NoError(t, err)
 	assert.Equal(t, body.Data.Revision, fresh.ChannelInfo.KeyEntryRevision)

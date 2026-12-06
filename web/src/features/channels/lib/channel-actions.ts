@@ -43,7 +43,11 @@ import {
   type ChannelBalanceTask,
 } from '../api'
 import { CHANNEL_STATUS, ERROR_MESSAGES, SUCCESS_MESSAGES } from '../constants'
-import type { ChannelTestResponse, CopyChannelParams } from '../types'
+import type {
+  ChannelTestDiagnostic,
+  ChannelTestResponse,
+  CopyChannelParams,
+} from '../types'
 
 // ============================================================================
 // Query Keys
@@ -78,6 +82,47 @@ export const channelsQueryKeys = {
     [...channelsQueryKeys.all, 'concurrency', ids] as const,
   pluginCredentials: (id: number) =>
     [...channelsQueryKeys.detail(id), 'plugin_credentials'] as const,
+  /**
+   * The bounded page of Key allocations the channel test dropdown is showing.
+   * The page is part of the key so two pages never share an entry.
+   */
+  multiKeyStatusPage: (id: number, page: number, pageSize: number) =>
+    [
+      ...channelsQueryKeys.multiKeyStatus(id),
+      { page, page_size: pageSize },
+    ] as const,
+}
+
+/**
+ * Reads the server-owned diagnostic fields once, so the dialog never renders an
+ * unvalidated wire value. An absent or invalid status stays null instead of
+ * inventing one, and only the sanitized body text crosses into the UI.
+ */
+function getChannelTestDiagnostic(
+  response?: Partial<ChannelTestResponse> | null
+): ChannelTestDiagnostic {
+  const upstreamStatus = response?.upstream_status
+  const rawBody =
+    typeof response?.response_body === 'string' ? response.response_body : ''
+  const encodedBody = new TextEncoder().encode(rawBody)
+  const bodyLimit = 16 * 1024
+  const truncated = encodedBody.length > bodyLimit
+  return {
+    upstreamStatus:
+      typeof upstreamStatus === 'number' &&
+      Number.isInteger(upstreamStatus) &&
+      upstreamStatus >= 100 &&
+      upstreamStatus <= 599
+        ? upstreamStatus
+        : null,
+    responseBody: truncated
+      ? new TextDecoder().decode(encodedBody.subarray(0, bodyLimit), {
+          stream: true,
+        })
+      : rawBody,
+    responseBodyTruncated:
+      truncated || response?.response_body_truncated === true,
+  }
 }
 
 function getChannelTestResponseTime(
@@ -304,14 +349,17 @@ export async function handleTestChannel(
     expectedRev?: number
     modelScope?: 'all'
     silent?: boolean
+    signal?: AbortSignal
   },
   onTestComplete?: (
     success: boolean,
     responseTime?: number,
     error?: string,
-    errorCode?: string
+    errorCode?: string,
+    diagnostic?: ChannelTestDiagnostic
   ) => void
 ): Promise<void> {
+  if (options?.signal?.aborted) return
   const hasKeyIndex =
     typeof options?.keyIndex === 'number' && options.keyIndex >= 0
   const payload =
@@ -339,7 +387,8 @@ export async function handleTestChannel(
       : undefined
 
   try {
-    const response = await testChannel(id, payload)
+    const response = await testChannel(id, payload, options?.signal)
+    if (options?.signal?.aborted) return
     const responseTime = getChannelTestResponseTime(response)
     const duration = formatChannelTestDuration(responseTime)
     const target = getChannelTestLabel(options)
@@ -356,7 +405,13 @@ export async function handleTestChannel(
             : undefined
         )
       }
-      onTestComplete?.(true, responseTime)
+      onTestComplete?.(
+        true,
+        responseTime,
+        undefined,
+        undefined,
+        getChannelTestDiagnostic(response)
+      )
     } else {
       const errorMsg =
         getServerMessage(response) || i18next.t(ERROR_MESSAGES.TEST_FAILED)
@@ -368,9 +423,17 @@ export async function handleTestChannel(
             : errorMsg,
         })
       }
-      onTestComplete?.(false, responseTime, errorMsg, response.error_code)
+      onTestComplete?.(
+        false,
+        responseTime,
+        errorMsg,
+        response.error_code,
+        getChannelTestDiagnostic(response)
+      )
     }
   } catch (_error: unknown) {
+    // A result for an abandoned identity never reaches the dialog.
+    if (options?.signal?.aborted) return
     const err = _error as { response?: { data?: unknown } }
     const errorMsg =
       getServerMessage(err?.response?.data) ||
@@ -382,7 +445,10 @@ export async function handleTestChannel(
         description: errorMsg,
       })
     }
-    onTestComplete?.(false, undefined, errorMsg)
+    const diagnostic = getChannelTestDiagnostic(
+      err?.response?.data as Partial<ChannelTestResponse> | undefined
+    )
+    onTestComplete?.(false, undefined, errorMsg, undefined, diagnostic)
   }
 }
 
