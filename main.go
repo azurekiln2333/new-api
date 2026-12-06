@@ -387,6 +387,9 @@ func InitResources() error {
 		if err := model.MigrateSensitiveWords(); err != nil {
 			common.SysError(common.LogText("failed to migrate sensitive words: %s", err.Error()))
 		}
+		if err := model.MigrateBlockedWordsPreset(); err != nil {
+			common.SysError(common.LogText("failed to seed blocked words preset: %s", err.Error()))
+		}
 	}
 	model.InitOptionMap()
 
