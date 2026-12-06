@@ -57,31 +57,48 @@ afterEach(() => {
   document.documentElement.classList.remove('light', 'dark')
 })
 
+function bootRoot() {
+  const root = document.querySelector<HTMLElement>('#root')
+  if (!root) throw new Error('The HTML template must contain #root')
+  return root
+}
+
+function bootLoader() {
+  const loader = bootRoot().querySelector<HTMLElement>('[aria-busy="true"]')
+  if (!loader) throw new Error('#root must contain the loading state')
+  return loader
+}
+
+function bootRules() {
+  const sheet = bootRoot().querySelector('style')?.sheet
+  if (!sheet) throw new Error('#root must contain the loading styles')
+  return [...sheet.cssRules]
+}
+
 describe('index.html first-load state', () => {
   beforeEach(() => {
     const page = new DOMParser().parseFromString(html, 'text/html')
-    const root = page.getElementById('root')
+    const root = page.querySelector('#root')
     if (!root) throw new Error('The HTML template must contain #root')
     document.body.append(document.importNode(root, true))
   })
 
   afterEach(() => {
-    document.getElementById('root')?.remove()
+    document.querySelector('#root')?.remove()
   })
 
   it('shows a self-contained loader before the application bundle runs', () => {
-    const root = document.getElementById('root')!
-    const loader = root.querySelector<HTMLElement>('[aria-busy="true"]')
-    expect(loader).not.toBeNull()
+    const root = bootRoot()
+    const loader = bootLoader()
     expect(loader).toHaveAttribute('role', 'status')
-    const style = window.getComputedStyle(loader!)
+    const style = window.getComputedStyle(loader)
     expect(style.position).toBe('fixed')
     expect(Number.parseFloat(style.inset)).toBe(0)
     expect(style.display).toBe('grid')
     expect(style.placeItems).toBe('center')
     expect(root.querySelector('script, link, img')).toBeNull()
 
-    const rules = Array.from(root.querySelector('style')!.sheet!.cssRules)
+    const rules = bootRules()
     const bar = rules.find(
       (rule) => (rule as CSSStyleRule).selectorText === '#boot:before'
     ) as CSSStyleRule
@@ -89,7 +106,10 @@ describe('index.html first-load state', () => {
       (rule) => (rule as CSSStyleRule).selectorText === '#boot:after'
     ) as CSSStyleRule
     expect(bar.style.getPropertyValue('height')).toBe('2px')
-    expect(bar.style.getPropertyValue('background')).toBe('currentColor')
+    // CSS keywords are case-insensitive; the CSSOM may lowercase them.
+    expect(bar.style.getPropertyValue('background').toLowerCase()).toBe(
+      'currentcolor'
+    )
     expect(bar.style.getPropertyValue('animation')).toContain('infinite')
     expect(spinner.style.getPropertyValue('width')).toBe('24px')
     expect(spinner.style.getPropertyValue('height')).toBe('24px')
@@ -111,23 +131,22 @@ describe('index.html first-load state', () => {
       mockSystemDarkMode(systemDark)
       runBootScript()
 
-      const loader = document.querySelector<HTMLElement>('[aria-busy="true"]')!
-      expect(window.getComputedStyle(loader).backgroundColor).toBe(background)
+      expect(window.getComputedStyle(bootLoader()).backgroundColor).toBe(
+        background
+      )
     }
   )
 
   it('supports system dark mode without JavaScript and reduced motion', () => {
-    const rules = Array.from(
-      document.querySelector<HTMLStyleElement>('#root style')!.sheet!.cssRules
-    )
+    const rules = bootRules()
     const dark = rules.find(
       (rule) =>
-        (rule as CSSMediaRule).conditionText?.replace(/\s/g, '') ===
+        (rule as CSSMediaRule).conditionText?.replaceAll(/\s/g, '') ===
         '(prefers-color-scheme:dark)'
     ) as CSSMediaRule
     const reduced = rules.find(
       (rule) =>
-        (rule as CSSMediaRule).conditionText?.replace(/\s/g, '') ===
+        (rule as CSSMediaRule).conditionText?.replaceAll(/\s/g, '') ===
         '(prefers-reduced-motion:reduce)'
     ) as CSSMediaRule
 
@@ -138,14 +157,14 @@ describe('index.html first-load state', () => {
       darkStyle.style.getPropertyValue('background')
     expect(darkSurface.style.backgroundColor).toBe('rgb(30, 30, 30)')
     const reducedStyle = reduced.cssRules[0] as CSSStyleRule
-    expect(reducedStyle.selectorText.replace(/\s/g, '')).toBe(
+    expect(reducedStyle.selectorText.replaceAll(/\s/g, '')).toBe(
       '#boot:before,#boot:after'
     )
     expect(reducedStyle.style.getPropertyValue('animation')).toBe('none')
   })
 
   it('replaces the loader and its styles on the first React render', () => {
-    const root = document.getElementById('root')!
+    const root = bootRoot()
 
     render(createElement('main', null, 'Application ready'), {
       container: root,
