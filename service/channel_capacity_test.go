@@ -85,17 +85,219 @@ func TestChannelCapacityLocalLifecycle(t *testing.T) {
 	}
 }
 
-func acquireRequestKeyCapacityForTest(t *testing.T, ctx context.Context, channelID int, entryID int64, settings dto.ChannelSettings) *ChannelCapacityLease {
-	t.Helper()
+func channelCapacitySelectionForTest(ctx context.Context, channelID int, entryID int64) *gin.Context {
 	c, _ := gin.CreateTestContext(httptest.NewRecorder())
 	c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", nil).WithContext(ctx)
-	common.SetContextKey(c, constant.ContextKeyChannelSetting, settings)
 	common.SetContextKey(c, constant.ContextKeyChannelAllocation, model.ChannelAllocation{ChannelID: channelID, EntryID: entryID})
+	return c
+}
+
+func acquireRequestKeyCapacityForTest(t *testing.T, ctx context.Context, channelID int, entryID int64, settings dto.ChannelSettings) *ChannelCapacityLease {
+	t.Helper()
+	c := channelCapacitySelectionForTest(ctx, channelID, entryID)
+	common.SetContextKey(c, constant.ContextKeyChannelSetting, settings)
 	lease, apiErr := AcquireRequestChannelCapacity(c, channelID)
 	require.Nil(t, apiErr)
 	require.NotNil(t, lease)
 	t.Cleanup(lease.Release)
 	return lease
+}
+
+func queuedChannelCapacityForTest(t *testing.T, coordinator *channelWaitCoordinator, channelID int) *ChannelCapacityLease {
+	t.Helper()
+	candidate := ChannelWaitCandidate{ChannelID: channelID, Settings: dto.ChannelSettings{MaxConcurrentRequests: common.GetPointer(1)}}
+	entry := channelWaitTestEntry(channelID, candidate)
+	require.Nil(t, coordinator.register(entry, 1000, 20))
+	t.Cleanup(func() { coordinator.remove(entry) })
+	dispatchChannelWaitTest(coordinator)
+	var result channelWaitResult
+	select {
+	case result = <-entry.result:
+	default:
+		require.FailNow(t, "queued capacity was not granted")
+	}
+	require.Nil(t, result.err)
+	require.NotNil(t, result.grant)
+	require.NotNil(t, result.grant.Lease)
+	t.Cleanup(result.grant.Lease.Release)
+	return result.grant.Lease
+}
+
+func exerciseSelectedChannelKeyConcurrency(t *testing.T, channelID int) {
+	t.Helper()
+	const entryID = int64(9007199254740993)
+	for _, tc := range []struct {
+		name     string
+		settings dto.ChannelSettings
+	}{
+		{name: "limited", settings: dto.ChannelSettings{MaxConcurrentRequests: common.GetPointer(1)}},
+		{name: "unset"},
+		{name: "zero", settings: dto.ChannelSettings{MaxConcurrentRequests: common.GetPointer(0)}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			sessionCtx, cancelSession := context.WithCancel(t.Context())
+			defer cancelSession()
+			messageCtx, cancelMessage := context.WithCancel(t.Context())
+			cancelMessage()
+			c := channelCapacitySelectionForTest(messageCtx, channelID, entryID)
+			c.Request.Header.Set("Accept-Language", "en")
+			lease, apiErr := AcquireSelectedChannelCapacity(sessionCtx, c, channelID, tc.settings)
+			require.Nil(t, apiErr)
+			require.NotNil(t, lease)
+			t.Cleanup(lease.Release)
+			assert.NoError(t, lease.Context().Err(), "the session, not the ended message, owns the lease")
+			samples := ReadChannelKeyConcurrency(t.Context(), []int{channelID})
+			require.Len(t, samples, 1)
+			require.NotNil(t, samples[entryID].Current)
+			assert.Equal(t, 1, *samples[entryID].Current)
+			totals := ReadChannelConcurrency(t.Context(), []int{channelID})
+			require.NotNil(t, totals[channelID].Current)
+			assert.Equal(t, 1, *totals[channelID].Current)
+			if tc.name == "limited" {
+				_, selectedErr := AcquireSelectedChannelCapacity(sessionCtx, c, channelID, tc.settings)
+				_, originalErr := AcquireChannelCapacity(sessionCtx, channelID, tc.settings)
+				require.NotNil(t, selectedErr)
+				require.NotNil(t, originalErr)
+				assert.Equal(t, originalErr.Error(), selectedErr.Error(), "session admission retains the original translation behavior")
+				assert.Equal(t, originalErr.StatusCode, selectedErr.StatusCode)
+			}
+			cancelSession()
+			assert.ErrorIs(t, lease.Context().Err(), context.Canceled)
+			samples = ReadChannelKeyConcurrency(t.Context(), []int{channelID})
+			require.NotNil(t, samples[entryID].Current)
+			assert.Equal(t, 1, *samples[entryID].Current, "session cancellation holds the count until socket cleanup")
+			lease.Release()
+			assert.Empty(t, ReadChannelKeyConcurrency(t.Context(), []int{channelID}))
+			totals = ReadChannelConcurrency(t.Context(), []int{channelID})
+			require.NotNil(t, totals[channelID].Current)
+			assert.Zero(t, *totals[channelID].Current)
+		})
+	}
+}
+
+func exerciseQueuedChannelKeyConcurrency(t *testing.T, coordinator *channelWaitCoordinator, channelID int) {
+	t.Helper()
+	const entryA, entryB = int64(9007199254740993), int64(9007199254740994)
+	for _, withProbe := range []bool{false, true} {
+		t.Run(fmt.Sprintf("probe=%t", withProbe), func(t *testing.T) {
+			if withProbe {
+				if coordinator.client != nil {
+					require.NoError(t, coordinator.client.HSet(t.Context(), channelWaitBusyKey(channelID), "until", 0).Err())
+					t.Cleanup(func() {
+						require.NoError(t, coordinator.client.Del(context.Background(), channelWaitBusyKey(channelID)).Err())
+					})
+				} else {
+					coordinator.mu.Lock()
+					coordinator.busy[channelID] = &channelUpstreamGate{expires: time.Now().Add(10 * time.Minute)}
+					coordinator.mu.Unlock()
+				}
+			}
+			lease := queuedChannelCapacityForTest(t, coordinator, channelID)
+			for _, allocation := range []model.ChannelAllocation{
+				{}, {ChannelID: channelID + 1, EntryID: entryA}, {ChannelID: channelID}, {ChannelID: channelID, EntryID: -1},
+			} {
+				lease.AttributeSelectedKey(channelCapacitySelectionForTest(t.Context(), allocation.ChannelID, allocation.EntryID))
+			}
+			assert.Empty(t, ReadChannelKeyConcurrency(t.Context(), []int{channelID, channelID + 1}), "missing or stale selection cannot attribute a queue grant")
+			var originalScore float64
+			originalOwner, originalProbe := lease.owner, lease.waitProbeOwner
+			if coordinator.client != nil {
+				var err error
+				originalScore, err = coordinator.client.ZScore(t.Context(), lease.key, originalOwner).Result()
+				require.NoError(t, err)
+				require.NoError(t, coordinator.client.PExpire(t.Context(), lease.key, 15*time.Second).Err())
+			}
+			c := channelCapacitySelectionForTest(t.Context(), channelID, entryA)
+			lease.AttributeSelectedKey(c)
+			lease.AttributeSelectedKey(c)
+			lease.AttributeSelectedKey(channelCapacitySelectionForTest(t.Context(), channelID, entryB))
+			samples := ReadChannelKeyConcurrency(t.Context(), []int{channelID})
+			require.Len(t, samples, 1)
+			require.NotNil(t, samples[entryA].Current)
+			assert.Equal(t, 1, *samples[entryA].Current, "a queued lease is attributed only once, even if selection is later replaced")
+			assert.NotContains(t, samples, entryB)
+			if coordinator.client != nil {
+				attributedOwner := fmt.Sprintf("%s|%d", originalOwner, entryA)
+				score, err := coordinator.client.ZScore(t.Context(), lease.key, attributedOwner).Result()
+				require.NoError(t, err)
+				assert.Equal(t, originalScore, score, "attribution never renews the admitted slot")
+				_, err = coordinator.client.ZScore(t.Context(), lease.key, originalOwner).Result()
+				assert.ErrorIs(t, err, redis.Nil)
+				ttl, err := coordinator.client.PTTL(t.Context(), lease.key).Result()
+				require.NoError(t, err)
+				assert.Positive(t, ttl, "renaming a sole member preserves key expiry")
+				assert.LessOrEqual(t, ttl, 15*time.Second)
+				assert.Equal(t, originalOwner, lease.owner, "admission identity stays immutable")
+				assert.Equal(t, originalProbe, lease.waitProbeOwner, "probe identity is independent of Key attribution")
+				require.True(t, lease.renew(), "renewal finds the attributed member without changing probe identity")
+			}
+			totals := ReadChannelConcurrency(t.Context(), []int{channelID})
+			require.NotNil(t, totals[channelID].Current)
+			assert.Equal(t, 1, *totals[channelID].Current, "attribution and renewal leave channel totals unchanged")
+			unexpected, apiErr := AcquireChannelCapacity(t.Context(), channelID, dto.ChannelSettings{MaxConcurrentRequests: common.GetPointer(1)})
+			if unexpected != nil {
+				t.Cleanup(unexpected.Release)
+			}
+			require.Nil(t, unexpected)
+			require.NotNil(t, apiErr)
+			assert.Equal(t, types.ErrorCodeChannelCapacitySaturated, apiErr.GetErrorCode(), "the same admitted slot still enforces the cap")
+			samples = ReadChannelKeyConcurrency(t.Context(), []int{channelID})
+			require.NotNil(t, samples[entryA].Current)
+			assert.Equal(t, 1, *samples[entryA].Current)
+			if withProbe {
+				lease.MarkUpstreamAvailable()
+				if coordinator.client != nil {
+					remaining, err := coordinator.client.Exists(t.Context(), channelWaitBusyKey(channelID)).Result()
+					require.NoError(t, err)
+					assert.Zero(t, remaining, "success still clears the exact queue probe")
+				} else {
+					coordinator.mu.Lock()
+					gate := coordinator.busy[channelID]
+					coordinator.mu.Unlock()
+					assert.Nil(t, gate)
+				}
+			}
+			lease.Release()
+			lease.Release()
+			assert.Empty(t, ReadChannelKeyConcurrency(t.Context(), []int{channelID}))
+			totals = ReadChannelConcurrency(t.Context(), []int{channelID})
+			require.NotNil(t, totals[channelID].Current)
+			assert.Zero(t, *totals[channelID].Current)
+		})
+	}
+	for _, concurrent := range []bool{false, true} {
+		t.Run(fmt.Sprintf("release before or during attribution/concurrent=%t", concurrent), func(t *testing.T) {
+			lease := queuedChannelCapacityForTest(t, coordinator, channelID)
+			c := channelCapacitySelectionForTest(t.Context(), channelID, entryA)
+			if concurrent {
+				start := make(chan struct{})
+				var workers sync.WaitGroup
+				workers.Go(func() {
+					<-start
+					lease.AttributeSelectedKey(c)
+				})
+				workers.Go(func() {
+					<-start
+					lease.Release()
+				})
+				close(start)
+				workers.Wait()
+			} else {
+				lease.Release()
+				lease.AttributeSelectedKey(c)
+			}
+			assert.Empty(t, ReadChannelKeyConcurrency(t.Context(), []int{channelID}), "late attribution cannot outlive final cleanup")
+			totals := ReadChannelConcurrency(t.Context(), []int{channelID})
+			require.NotNil(t, totals[channelID].Current)
+			assert.Zero(t, *totals[channelID].Current)
+		})
+	}
+}
+
+func TestChannelKeyConcurrencySelectedAndQueuedLocal(t *testing.T) {
+	coordinator := setupChannelWaitLocal(t)
+	t.Run("selected session", func(t *testing.T) { exerciseSelectedChannelKeyConcurrency(t, 71023) })
+	t.Run("queued grant", func(t *testing.T) { exerciseQueuedChannelKeyConcurrency(t, coordinator, 71024) })
 }
 
 func exerciseChannelKeyConcurrency(t *testing.T, channelID int, scope string) {
@@ -699,6 +901,131 @@ func TestChannelCapacityRedis(t *testing.T) {
 		common.RedisEnabled, common.RDB = true, client
 		t.Cleanup(func() { common.RedisEnabled, common.RDB = previousRedis, previousClient })
 		exerciseChannelKeyConcurrency(t, channelID+20, ChannelConcurrencyScopeCluster)
+	})
+	t.Run("selected sessions and queued grants retain Key attribution", func(t *testing.T) {
+		previousRedis, previousClient := common.RedisEnabled, common.RDB
+		common.RedisEnabled, common.RDB = true, client
+		t.Cleanup(func() { common.RedisEnabled, common.RDB = previousRedis, previousClient })
+		t.Run("selected session", func(t *testing.T) { exerciseSelectedChannelKeyConcurrency(t, channelID+22) })
+		coordinator := newChannelWaitCoordinator(client)
+		coordinator.running = true
+		t.Run("queued grant", func(t *testing.T) { exerciseQueuedChannelKeyConcurrency(t, coordinator, channelID+23) })
+	})
+	t.Run("queued attribution failures preserve the slot and probe", func(t *testing.T) {
+		previousRedis, previousClient := common.RedisEnabled, common.RDB
+		common.RedisEnabled, common.RDB = true, peer
+		t.Cleanup(func() { common.RedisEnabled, common.RDB = previousRedis, previousClient })
+		const entryID = int64(9007199254740993)
+		for _, lostReply := range []bool{false, true} {
+			t.Run(fmt.Sprintf("lost reply=%t", lostReply), func(t *testing.T) {
+				isolated := redis.NewClient(&redis.Options{Addr: address, MaxRetries: -1})
+				t.Cleanup(func() { _ = isolated.Close() })
+				fault := &capacityRedisFaultHook{}
+				isolated.AddHook(fault)
+				coordinator := newChannelWaitCoordinator(isolated)
+				coordinator.running = true
+				queuedChannel := channelID + 24
+				busyKey := channelWaitBusyKey(queuedChannel)
+				require.NoError(t, peer.HSet(ctx, busyKey, "until", 0).Err())
+				t.Cleanup(func() { require.NoError(t, peer.Del(ctx, busyKey).Err()) })
+				lease := queuedChannelCapacityForTest(t, coordinator, queuedChannel)
+				require.NoError(t, channelCapacityAttributeKeyScript.Load(ctx, isolated).Err())
+				if lostReply {
+					fault.after.Store(true)
+				} else {
+					fault.before.Store(true)
+				}
+				lease.AttributeSelectedKey(channelCapacitySelectionForTest(t.Context(), queuedChannel, entryID))
+				fault.before.Store(false)
+				fault.after.Store(false)
+				lease.AttributeSelectedKey(channelCapacitySelectionForTest(t.Context(), queuedChannel, entryID))
+				assert.NoError(t, lease.Context().Err(), "telemetry failure never cancels admitted traffic")
+				assert.Nil(t, lease.Err())
+				samples := ReadChannelKeyConcurrency(t.Context(), []int{queuedChannel})
+				if lostReply {
+					require.NotNil(t, samples[entryID].Current, "Redis committed the attribution before its reply was lost")
+					assert.Equal(t, 1, *samples[entryID].Current)
+				} else {
+					assert.Empty(t, samples, "a failed write keeps the admitted owner unattributed")
+				}
+				require.True(t, lease.renew(), "either possible member name retains the same lease")
+				probe, err := peer.HGet(ctx, busyKey, "probe").Result()
+				require.NoError(t, err)
+				assert.Equal(t, lease.waitProbeOwner, probe)
+				totals := ReadChannelConcurrency(t.Context(), []int{queuedChannel})
+				require.NotNil(t, totals[queuedChannel].Current)
+				assert.Equal(t, 1, *totals[queuedChannel].Current)
+				if lostReply {
+					fault.beforeZRem.Store(true)
+				}
+				lease.Release()
+				if lostReply {
+					waitForChannelCapacityReleaseCleanup(t, lease)
+				}
+				assert.Empty(t, ReadChannelKeyConcurrency(t.Context(), []int{queuedChannel}))
+				totals = ReadChannelConcurrency(t.Context(), []int{queuedChannel})
+				require.NotNil(t, totals[queuedChannel].Current)
+				assert.Zero(t, *totals[queuedChannel].Current, "immediate or retried cleanup removes the attributed alias")
+				probe, err = peer.HGet(ctx, busyKey, "probe").Result()
+				assert.ErrorIs(t, err, redis.Nil)
+				assert.Empty(t, probe, "release still clears its original probe identity")
+			})
+		}
+	})
+	t.Run("queued attribution serializes with renewal", func(t *testing.T) {
+		previousRedis, previousClient := common.RedisEnabled, common.RDB
+		common.RedisEnabled, common.RDB = true, peer
+		t.Cleanup(func() { common.RedisEnabled, common.RDB = previousRedis, previousClient })
+		coordinator := newChannelWaitCoordinator(client)
+		coordinator.running = true
+		queuedChannel := channelID + 25
+		lease := queuedChannelCapacityForTest(t, coordinator, queuedChannel)
+		const entryID = int64(9007199254740993)
+		c := channelCapacitySelectionForTest(t.Context(), queuedChannel, entryID)
+		start := make(chan struct{})
+		renewed := make(chan bool, 1)
+		var workers sync.WaitGroup
+		workers.Go(func() {
+			<-start
+			lease.AttributeSelectedKey(c)
+		})
+		workers.Go(func() {
+			<-start
+			renewed <- lease.renew()
+		})
+		close(start)
+		workers.Wait()
+		require.True(t, <-renewed)
+		assert.NoError(t, lease.Context().Err())
+		samples := ReadChannelKeyConcurrency(t.Context(), []int{queuedChannel})
+		require.Len(t, samples, 1)
+		require.NotNil(t, samples[entryID].Current)
+		assert.Equal(t, 1, *samples[entryID].Current)
+		totals := ReadChannelConcurrency(t.Context(), []int{queuedChannel})
+		require.NotNil(t, totals[queuedChannel].Current)
+		assert.Equal(t, 1, *totals[queuedChannel].Current)
+	})
+	t.Run("expired queued attribution cannot revive or release a successor", func(t *testing.T) {
+		previousRedis, previousClient := common.RedisEnabled, common.RDB
+		common.RedisEnabled, common.RDB = true, peer
+		t.Cleanup(func() { common.RedisEnabled, common.RDB = previousRedis, previousClient })
+		coordinator := newChannelWaitCoordinator(client)
+		coordinator.running = true
+		queuedChannel := channelID + 26
+		lease := queuedChannelCapacityForTest(t, coordinator, queuedChannel)
+		require.NoError(t, peer.ZAdd(ctx, lease.key, &redis.Z{Score: 0, Member: lease.owner}).Err())
+		lease.AttributeSelectedKey(channelCapacitySelectionForTest(t.Context(), queuedChannel, 710261))
+		assert.Empty(t, ReadChannelKeyConcurrency(t.Context(), []int{queuedChannel}))
+		successor, apiErr := acquireRedisChannelCapacity(t.Context(), peer, queuedChannel, 1)
+		require.Nil(t, apiErr)
+		require.NotNil(t, successor)
+		t.Cleanup(successor.Release)
+		assert.False(t, lease.renew(), "expired ownership remains fail-closed")
+		lease.Release()
+		totals := ReadChannelConcurrency(t.Context(), []int{queuedChannel})
+		require.NotNil(t, totals[queuedChannel].Current)
+		assert.Equal(t, 1, *totals[queuedChannel].Current, "stale alias cleanup cannot release another owner")
+		assert.NoError(t, successor.Context().Err())
 	})
 	t.Run("independent clients and owner release", func(t *testing.T) {
 		first, apiErr := acquireRedisChannelCapacity(ctx, client, channelID, 2)
