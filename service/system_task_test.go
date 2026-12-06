@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -10,6 +11,7 @@ import (
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
 
+	"github.com/glebarez/sqlite"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
@@ -150,6 +152,65 @@ func TestSystemTaskLogRetention(t *testing.T) {
 	common.OptionMapRWMutex.Unlock()
 	maxRetentionPayload := handler.NewPayload().(LogCleanupPayload)
 	assert.Greater(t, maxRetentionPayload.TargetTimestamp, int64(0), "the maximum accepted retention must not create an invalid task cutoff")
+}
+
+func TestSystemTaskLogRetentionRequestCapacity(t *testing.T) {
+	db, err := gorm.Open(sqlite.Open(filepath.Join(t.TempDir(), "request-capacity.db")), &gorm.Config{})
+	require.NoError(t, err)
+	pool, err := db.DB()
+	require.NoError(t, err)
+	previousDB, previousLogs := model.DB, model.LOG_DB
+	previousMainType, previousLogType := common.MainDatabaseType(), common.LogDatabaseType()
+	previousMaster := common.IsMasterNode
+	settings := operation_setting.GetLogSetting()
+	common.OptionMapRWMutex.Lock()
+	previousDays, previousCapacity := settings.RequestContentRetentionDays, settings.RequestContentMaxBytes
+	settings.RequestContentRetentionDays, settings.RequestContentMaxBytes = 0, 100
+	common.OptionMapRWMutex.Unlock()
+	model.DB, model.LOG_DB = db, db
+	common.SetDatabaseTypes(common.DatabaseTypeSQLite, common.DatabaseTypeSQLite)
+	common.IsMasterNode = false
+	t.Cleanup(func() {
+		common.OptionMapRWMutex.Lock()
+		settings.RequestContentRetentionDays, settings.RequestContentMaxBytes = previousDays, previousCapacity
+		common.OptionMapRWMutex.Unlock()
+		model.DB, model.LOG_DB = previousDB, previousLogs
+		common.SetDatabaseTypes(previousMainType, previousLogType)
+		common.IsMasterNode = previousMaster
+		assert.NoError(t, pool.Close())
+	})
+	require.NoError(t, db.AutoMigrate(&model.Task{}, &model.Log{}))
+	require.NoError(t, model.MigrateLogRequestDetails())
+	now := common.GetTimestamp()
+	for i, ref := range []string{"00000000000000000000000000000001", "00000000000000000000000000000002"} {
+		requestID := "capacity-" + ref
+		other := model.NewLogOther()
+		other.SetAdmin("request_content", common.RequestContentMetadata{Ref: ref, Status: common.RequestContentStatusRecorded})
+		require.NoError(t, db.Create(&model.LogRequestDetail{Ref: ref, RequestID: requestID, UserID: 1,
+			CreatedAt: now - 172800 + int64(i), Status: common.RequestContentStatusRecorded, CapturedBytes: 100,
+			Payload: model.LogRequestPayload(`{"prompt":"` + strings.Repeat("x", 87) + `"}`)}).Error)
+		require.NoError(t, db.Create(&model.LogRequestContentProtection{Ref: ref, RequestID: requestID, UserID: 1,
+			CreatedAt: now - 172800 + int64(i), Phase: "ready"}).Error)
+		require.NoError(t, db.Create(&model.Log{UserId: 1, RequestId: requestID, Type: model.LogTypeError, CreatedAt: now, Other: other.JSONString()}).Error)
+	}
+	cleanupLogRequestContent()
+	var refs []string
+	require.NoError(t, db.Model(&model.LogRequestDetail{}).Order("ref").Pluck("ref", &refs).Error)
+	assert.Len(t, refs, 2, "followers must not execute capacity cleanup")
+	common.IsMasterNode = true
+	cleanupLogRequestContent()
+	refs = nil
+	require.NoError(t, db.Model(&model.LogRequestDetail{}).Order("ref").Pluck("ref", &refs).Error)
+	assert.Equal(t, []string{"00000000000000000000000000000002"}, refs, "capacity runs even when day retention is zero")
+	common.OptionMapRWMutex.Lock()
+	settings.RequestContentRetentionDays, settings.RequestContentMaxBytes = 1, 0
+	common.OptionMapRWMutex.Unlock()
+	cleanupLogRequestContent()
+	var contents, logs int64
+	require.NoError(t, db.Model(&model.LogRequestDetail{}).Count(&contents).Error)
+	require.NoError(t, db.Model(&model.Log{}).Count(&logs).Error)
+	assert.Zero(t, contents, "day retention still runs after disabling capacity")
+	assert.EqualValues(t, 2, logs, "both retention triggers preserve the diagnostic log rows")
 }
 
 func TestSystemTaskLogRetentionStopsWhenUsageStatisticsAreNotReady(t *testing.T) {

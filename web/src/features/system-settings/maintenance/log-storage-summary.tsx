@@ -21,23 +21,11 @@ import { useTranslation } from 'react-i18next'
 
 import { LoadingState } from '@/components/loading-state'
 import { toIntlLocale } from '@/i18n/languages'
-import { api } from '@/lib/api'
-import { formatBytes } from '@/lib/format'
+import { formatBytes, formatTimestampToDate } from '@/lib/format'
 import { requireServerSuccess } from '@/lib/server-error-message'
 import { useAuthStore } from '@/stores/auth-store'
 
-type LogStorageSummaryData = {
-  tables: {
-    name: string
-    database: string
-    bytes: number | null
-    estimated: boolean
-  }[]
-  capture_enabled: boolean
-  capture_max_bytes: number
-  capture_enabled_override: boolean
-  capture_max_bytes_override: boolean
-}
+import { getLogStorageSummary } from '../api'
 
 export function LogStorageSummary() {
   const { t, i18n } = useTranslation()
@@ -45,17 +33,37 @@ export function LogStorageSummary() {
   const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
   const summary = useQuery({
     queryKey: ['log-storage-summary', userId],
-    queryFn: async () => {
-      const response = await api.get<{
-        success: boolean
-        data: LogStorageSummaryData
-      }>('/api/option/log_storage')
-      return requireServerSuccess(response.data).data
-    },
+    queryFn: async ({ signal }) =>
+      requireServerSuccess(await getLogStorageSummary(signal)).data,
     staleTime: 30000,
+    refetchInterval: 60000,
     retry: false,
     meta: { errorToast: false },
   })
+
+  const capacity = summary.data?.request_content_capacity
+  let maintenance = t('Request content maintenance is pending')
+  if (capacity?.reclaim_state === 'reclaimed') {
+    maintenance = t('Request content maintenance completed at {{time}}', {
+      time: formatTimestampToDate(capacity.last_reclaimed_at),
+    })
+  } else if (capacity?.reclaim_state === 'deferred_writer') {
+    maintenance = t(
+      'Request content maintenance is deferred while writers are active'
+    )
+  } else if (capacity?.reclaim_state === 'reusable') {
+    maintenance = t(
+      'Deleted request content space is reusable inside the database'
+    )
+  } else if (capacity?.reclaim_state === 'pending_parts') {
+    maintenance = t(
+      'ClickHouse is waiting to remove inactive request content parts'
+    )
+  } else if (capacity?.reclaim_state === 'failed') {
+    maintenance = t(
+      'Request content maintenance failed; the next scheduled attempt will retry'
+    )
+  }
 
   return (
     <div
@@ -68,6 +76,32 @@ export function LogStorageSummary() {
       )}
       {summary.data && (
         <>
+          {capacity && (
+            <div className='flex min-w-0 flex-col gap-1'>
+              <p>
+                {capacity.used_bytes == null
+                  ? t('Request content usage has not been measured on this node')
+                  : t('Captured request content: {{used}}, measured {{time}}', {
+                      used: formatBytes(capacity.used_bytes, locale),
+                      time: formatTimestampToDate(capacity.measured_at),
+                    })}
+              </p>
+              <p>
+                {t('Request content capacity: {{limit}}', {
+                  limit:
+                    capacity.limit_bytes === 0
+                      ? t('Unlimited')
+                      : formatBytes(capacity.limit_bytes, locale),
+                })}
+              </p>
+              {capacity.limit_bytes > 0 && <p>{maintenance}</p>}
+              <p>
+                {t(
+                  'Capacity counts original captured JSON bytes. Database allocation is shown separately below.'
+                )}
+              </p>
+            </div>
+          )}
           <p>
             {t('Effective capture on this node: {{enabled}}, limit {{limit}}', {
               enabled: summary.data.capture_enabled

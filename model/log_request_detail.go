@@ -738,10 +738,19 @@ func hasActiveTaskContentReference(tx *gorm.DB, protection *LogRequestContentPro
 }
 
 func deleteRequestContentDetail(db *gorm.DB, ref string) error {
+	var err error
+	deleted := false
 	if common.UsingLogDatabase(common.DatabaseTypeClickHouse) {
-		return db.Exec("ALTER TABLE log_request_details DELETE WHERE ref = ? SETTINGS mutations_sync = 1", ref).Error
+		err = db.Exec("ALTER TABLE log_request_details DELETE WHERE ref = ? SETTINGS mutations_sync = 1", ref).Error
+		deleted = err == nil
+	} else {
+		result := db.Where("ref = ?", ref).Delete(&LogRequestDetail{})
+		err, deleted = result.Error, result.RowsAffected > 0
 	}
-	return db.Where("ref = ?", ref).Delete(&LogRequestDetail{}).Error
+	if err == nil && deleted {
+		markLogRequestCapacityDirty()
+	}
+	return err
 }
 
 // CleanupLogRequestDetails inspects a bounded, rotating set of candidates. A

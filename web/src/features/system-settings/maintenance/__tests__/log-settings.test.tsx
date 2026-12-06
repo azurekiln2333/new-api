@@ -61,7 +61,8 @@ function Fixture(props: { defaultValues?: Partial<LogSettingsDefaults> }) {
             'log_setting.retention_days': 0,
             'log_setting.request_content_retention_days': 0,
             'log_setting.request_content_enabled': true,
-            'log_setting.request_content_max_bytes': 262144,
+            'log_setting.request_content_max_bytes': 0,
+            'log_setting.request_content_capture_max_bytes': 262144,
             'system_task_setting.retention_days': 30,
             ...props.defaultValues,
           }}
@@ -949,7 +950,7 @@ test('retention defaults keep forever and changed content settings save in one b
       { key: 'log_setting.retention_days', value: 30 },
       { key: 'log_setting.request_content_retention_days', value: 7 },
       { key: 'log_setting.request_content_enabled', value: false },
-      { key: 'log_setting.request_content_max_bytes', value: 4096 },
+      { key: 'log_setting.request_content_capture_max_bytes', value: 4096 },
     ],
   })
 })
@@ -987,7 +988,7 @@ test.each([256, 134217728])(
         { key: 'log_setting.retention_days', value: 0 },
         { key: 'log_setting.request_content_retention_days', value: 0 },
         { key: 'log_setting.request_content_enabled', value: true },
-        { key: 'log_setting.request_content_max_bytes', value: limit },
+        { key: 'log_setting.request_content_capture_max_bytes', value: limit },
       ],
     })
   }
@@ -1012,6 +1013,118 @@ test.each([
   await waitFor(() => expect(input).toHaveAttribute('aria-invalid', 'true'))
   expect(api.put).not.toHaveBeenCalled()
 })
+
+test.each([0, 3, 5.25, 10])(
+  'a capacity of %s GB saves decimal bytes without changing the capture budget',
+  async (gb) => {
+    const user = userEvent.setup()
+    await renderSettings({ 'log_setting.request_content_max_bytes': 1e9 })
+    const capacity = screen.getByRole('spinbutton', {
+      name: 'Request content capacity (GB)',
+    })
+    expect(capacity).toHaveValue(1)
+    fireEvent.change(capacity, { target: { value: String(gb) } })
+    await user.click(screen.getByRole('button', { name: 'Save log settings' }))
+    await waitFor(() => expect(api.put).toHaveBeenCalledTimes(1))
+    expect(api.put).toHaveBeenCalledWith('/api/option/batch', {
+      options: [
+        { key: 'log_setting.request_content_max_bytes', value: gb * 1e9 },
+      ],
+    })
+    expect(
+      screen.getByRole('spinbutton', {
+        name: 'Request content limit (bytes)',
+      })
+    ).toHaveValue(262144)
+  }
+)
+
+test.each(['-1', '-0.0000000001', '9007200'])(
+  'invalid capacity %s GB shows a field error without saving',
+  async (value) => {
+    const user = userEvent.setup()
+    await renderSettings()
+    const capacity = screen.getByRole('spinbutton', {
+      name: 'Request content capacity (GB)',
+    })
+    fireEvent.change(capacity, { target: { value } })
+    await user.click(screen.getByRole('button', { name: 'Save log settings' }))
+    await waitFor(() => expect(capacity).toHaveAttribute('aria-invalid', 'true'))
+    expect(api.put).not.toHaveBeenCalled()
+  }
+)
+
+test.each([
+  {
+    used: 3250000000,
+    limit: 5000000000,
+    state: 'reusable',
+    message: 'Deleted request content space is reusable inside the database',
+  },
+  {
+    used: null,
+    limit: 0,
+    state: 'pending',
+    message: 'Request content usage has not been measured on this node',
+  },
+  {
+    used: 0,
+    limit: 3000000000,
+    state: 'deferred_writer',
+    message: 'Request content maintenance is deferred while writers are active',
+  },
+  {
+    used: 1,
+    limit: 3000000000,
+    state: 'pending_parts',
+    message: 'ClickHouse is waiting to remove inactive request content parts',
+  },
+])(
+  'capacity status displays $state without inventing measured bytes',
+  async ({ used, limit, state, message }) => {
+    vi.mocked(api.get).mockImplementation(async (url) => ({
+      data: {
+        success: true,
+        data:
+          url === '/api/option/log_storage'
+            ? {
+                tables: [],
+                capture_enabled: true,
+                capture_max_bytes: 262144,
+                capture_enabled_override: false,
+                capture_max_bytes_override: false,
+                request_content_capacity: {
+                  used_bytes: used,
+                  limit_bytes: limit,
+                  measured_at: 1806451200,
+                  last_sweep_at: 1806451200,
+                  last_reclaimed_at: 0,
+                  engine: 'postgres',
+                  reclaim_state: state,
+                },
+              }
+            : null,
+      },
+    }))
+    await renderSettings()
+    expect(await screen.findByText(message)).toBeVisible()
+    if (used === null) {
+      expect(
+        screen.queryByText(/Captured request content:/)
+      ).not.toBeInTheDocument()
+      expect(
+        screen.getByText('Request content capacity: Unlimited')
+      ).toBeVisible()
+    } else {
+      expect(screen.getByText(/Captured request content:/)).toHaveTextContent(
+        formatTimestampToDate(1806451200)
+      )
+      expect(screen.getByText(/Request content capacity:/)).toHaveTextContent(
+        limit === 5000000000 ? '5 GB' : '3 GB'
+      )
+    }
+  }
+)
 
 test('pending storage metadata does not block saving and later shows known, zero and estimated sizes', async () => {
   const user = userEvent.setup()

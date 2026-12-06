@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"errors"
+	"fmt"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -392,6 +393,209 @@ func TestLogRequestDetailRetentionDatabaseMatrix(t *testing.T) {
 				assert.GreaterOrEqual(t, *table.Bytes, int64(0))
 			}
 		}
+	})
+}
+
+func TestLogRequestDetailCapacityDatabaseMatrix(t *testing.T) {
+	runRequestLogStorageMatrix(t, func(t *testing.T, db *gorm.DB, upgrade bool) {
+		require.NoError(t, DB.AutoMigrate(&Task{}))
+		if upgrade {
+			legacy := Log{UserId: logFilterTestUser, RequestId: common.NewRequestId(), CreatedAt: 1000, Type: LogTypeError}
+			if common.UsingLogDatabase(common.DatabaseTypeClickHouse) {
+				require.NoError(t, db.Exec(clickHouseLogCreateTableSQL(0)).Error)
+			} else {
+				require.NoError(t, db.AutoMigrate(&Log{}))
+			}
+			require.NoError(t, db.Create(&legacy).Error)
+		}
+		require.NoError(t, migrateLOGDB())
+		require.NoError(t, migrateLOGDB())
+		used, err := logRequestCapacityUsage(t.Context())
+		require.NoError(t, err)
+		assert.Zero(t, used, "an empty payload store measures zero, not unavailable")
+		now := common.GetTimestamp()
+		var details []LogRequestDetail
+		var protections []LogRequestContentProtection
+		for _, row := range []struct {
+			ref    string
+			at     int64
+			writer int64
+			phase  string
+		}{
+			{"00000000000000000000000000000001", 100, now + 300, requestContentPhaseReady},
+			{"00000000000000000000000000000002", 200, 0, requestContentPhaseReady},
+			{"00000000000000000000000000000003", 200, 0, requestContentPhaseReady},
+			{"00000000000000000000000000000004", 300, 0, requestContentPhaseReady},
+			{"00000000000000000000000000000005", 50, 0, requestContentPhaseLinkPending},
+			{"00000000000000000000000000000006", 400, 0, requestContentPhaseReady},
+		} {
+			details = append(details, LogRequestDetail{Ref: row.ref, RequestID: "capacity-" + row.ref, UserID: logFilterTestUser,
+				CreatedAt: row.at, Status: common.RequestContentStatusRecorded, CapturedBytes: 100,
+				Payload: LogRequestPayload(`{"prompt":"` + strings.Repeat("x", 87) + `"}`)})
+			protections = append(protections, LogRequestContentProtection{Ref: row.ref, RequestID: "capacity-" + row.ref, UserID: logFilterTestUser,
+				CreatedAt: row.at, WriterUntil: row.writer, Phase: row.phase})
+		}
+		require.NoError(t, requestContentStore(db, t.Context()).Create(&details).Error)
+		require.NoError(t, DB.Create(&protections).Error)
+		task := Task{TaskID: "capacity-live-task", UserId: logFilterTestUser, Platform: "capacity", Status: TaskStatusSubmitted,
+			PrivateData: TaskPrivateData{RequestContent: &TaskRequestContent{Ref: details[5].Ref, RequestID: details[5].RequestID}}}
+		require.NoError(t, DB.Create(&task).Error)
+		require.NoError(t, DB.Model(&LogRequestContentProtection{}).Where("ref = ?", details[5].Ref).
+			Updates(map[string]any{"task_id": task.TaskID, "task_platform": "capacity"}).Error)
+		other := NewLogOther()
+		other.SetAdmin("request_content", common.RequestContentMetadata{Ref: details[1].Ref, Status: common.RequestContentStatusRecorded})
+		linkedLog := Log{UserId: logFilterTestUser, RequestId: details[1].RequestID, CreatedAt: 201, Type: LogTypeError, Other: other.JSONString()}
+		require.NoError(t, requestContentStore(db, t.Context()).Create(&linkedLog).Error)
+		used, err = logRequestCapacityUsage(t.Context())
+		require.NoError(t, err)
+		assert.EqualValues(t, 600, used)
+		require.NoError(t, MaintainLogRequestCapacity(t.Context(), now, 0, 100))
+		status := GetLogRequestCapacityStatus()
+		require.NotNil(t, status.UsedBytes)
+		assert.EqualValues(t, 600, *status.UsedBytes, "zero capacity never expires content")
+		// Suppress physical maintenance here: behavioral cases must not be
+		// confused with the separate per-engine disk observations below.
+		requestContentCapacity.Lock()
+		requestContentCapacity.lastAttempt = now
+		requestContentCapacity.status.ReclaimState = "pending"
+		requestContentCapacity.Unlock()
+		require.NoError(t, MaintainLogRequestCapacity(t.Context(), now, 500, 100))
+		var remaining []string
+		require.NoError(t, db.Model(&LogRequestDetail{}).Order("ref").Pluck("ref", &remaining).Error)
+		assert.Equal(t, []string{details[0].Ref, details[2].Ref, details[3].Ref, details[4].Ref, details[5].Ref}, remaining,
+			"a single equal-time eviction removes only the lexically oldest ref")
+		require.NoError(t, MaintainLogRequestCapacity(t.Context(), now, 400, 100))
+		remaining = nil
+		require.NoError(t, db.Model(&LogRequestDetail{}).Order("ref").Pluck("ref", &remaining).Error)
+		assert.Equal(t, []string{details[0].Ref, details[3].Ref, details[4].Ref, details[5].Ref}, remaining, "writer/task/pending fences survive; equal-time refs evict in exact order")
+		var survivingLogs int64
+		require.NoError(t, db.Model(&Log{}).Where("request_id = ?", linkedLog.RequestId).Count(&survivingLogs).Error)
+		assert.EqualValues(t, 1, survivingLogs, "capacity removes original content independently of retained usage/error logs")
+		require.NoError(t, MaintainLogRequestCapacity(t.Context(), now, 400, 100))
+		status = GetLogRequestCapacityStatus()
+		require.NotNil(t, status.UsedBytes)
+		assert.EqualValues(t, 400, *status.UsedBytes, "a repeated sweep is idempotent")
+		// Capacity does not keep a record which day retention expires, and
+		// day retention does not remove either live or uncertain operations.
+		require.NoError(t, ExpireLogRequestDetails(t.Context(), 500, 100))
+		require.NoError(t, MaintainLogRequestCapacity(t.Context(), now, 400, 100))
+		remaining = nil
+		require.NoError(t, db.Model(&LogRequestDetail{}).Order("ref").Pluck("ref", &remaining).Error)
+		assert.Equal(t, []string{details[0].Ref, details[4].Ref, details[5].Ref}, remaining)
+		// Retirement keeps a delayed snapshot from recreating evicted bytes.
+		require.NoError(t, WithLogRequestDetail(t.Context(), &common.RequestContentSnapshot{
+			Ref: details[1].Ref, RequestID: details[1].RequestID, UserID: details[1].UserID,
+			CreatedAt: details[1].CreatedAt, Status: common.RequestContentStatusRecorded, Payload: []byte(details[1].Payload),
+		}, func(_ *gorm.DB, detailErr error) error {
+			assert.Error(t, detailErr)
+			return nil
+		}))
+		// Bounded scans advance past a pinned prefix rather than spinning on
+		// it forever. A completed scan wraps so a released older fence is
+		// considered again before later data in the next traversal.
+		late := LogRequestDetail{Ref: "00000000000000000000000000000007", RequestID: "capacity-late", UserID: logFilterTestUser,
+			CreatedAt: 500, Status: common.RequestContentStatusRecorded, CapturedBytes: 100, Payload: details[0].Payload}
+		require.NoError(t, requestContentStore(db, t.Context()).Create(&late).Error)
+		require.NoError(t, DB.Create(&LogRequestContentProtection{Ref: late.Ref, RequestID: late.RequestID, UserID: late.UserID,
+			CreatedAt: late.CreatedAt, Phase: requestContentPhaseReady}).Error)
+		for range 5 {
+			require.NoError(t, MaintainLogRequestCapacity(t.Context(), now, 1, 1))
+		}
+		status = GetLogRequestCapacityStatus()
+		require.NotNil(t, status.UsedBytes)
+		assert.EqualValues(t, 300, *status.UsedBytes, "newer eligible rows are not starved by a fully protected oldest page")
+		require.NoError(t, DB.Model(&LogRequestContentProtection{}).Where("ref = ?", details[0].Ref).Update("writer_until", 0).Error)
+		require.NoError(t, DB.Model(&LogRequestContentProtection{}).Where("ref = ?", details[4].Ref).Update("phase", requestContentPhaseReady).Error)
+		require.NoError(t, MaintainLogRequestCapacity(t.Context(), now, 1, 1))
+		remaining = nil
+		require.NoError(t, db.Model(&LogRequestDetail{}).Order("ref").Pluck("ref", &remaining).Error)
+		assert.Equal(t, []string{details[0].Ref, details[5].Ref}, remaining, "exactly one oldest ref is evicted per bounded pass")
+		require.NoError(t, MaintainLogRequestCapacity(t.Context(), now, 1, 1))
+		status = GetLogRequestCapacityStatus()
+		require.NotNil(t, status.UsedBytes)
+		assert.EqualValues(t, 100, *status.UsedBytes, "an active task remains protected even while capacity is exceeded")
+	})
+}
+
+func TestLogRequestDetailCapacityReclamationDatabaseMatrix(t *testing.T) {
+	runRequestLogStorageMatrix(t, func(t *testing.T, db *gorm.DB, _ bool) {
+		require.NoError(t, MigrateLogRequestDetails())
+		require.NoError(t, MigrateLogRequestDetails())
+		versionSQL := "SELECT version()"
+		if common.UsingLogDatabase(common.DatabaseTypeSQLite) {
+			versionSQL = "SELECT sqlite_version()"
+		}
+		var version string
+		require.NoError(t, db.Raw(versionSQL).Scan(&version).Error)
+		t.Logf("capacity maintenance engine=%s version=%s", common.LogDatabaseType(), version)
+		// Explicit deterministic large text creates real free pages/TOAST/parts;
+		// row counts alone are never the physical reclamation assertion.
+		var payload strings.Builder
+		payload.WriteString(`{"prompt":"`)
+		for i := range 32768 {
+			block := sha256.Sum256([]byte(fmt.Sprintf("capacity-fixture-%d", i)))
+			payload.WriteString(base64.RawStdEncoding.EncodeToString(block[:]))
+		}
+		payload.WriteString(`"}`)
+		detail := LogRequestDetail{Ref: "00000000000000000000000000000001", RequestID: "capacity-disk", UserID: logFilterTestUser,
+			CreatedAt: 1000, Status: common.RequestContentStatusRecorded, CapturedBytes: payload.Len(), Payload: LogRequestPayload(payload.String())}
+		require.NoError(t, requestContentStore(db, t.Context()).Create(&detail).Error)
+		if common.UsingLogDatabase(common.DatabaseTypeMySQL) {
+			require.NoError(t, db.Exec("ANALYZE TABLE log_request_details").Error)
+		}
+		var before, after int64
+		if common.UsingLogDatabase(common.DatabaseTypeSQLite) {
+			require.NoError(t, db.Raw("PRAGMA page_count").Scan(&before).Error)
+		} else if common.UsingLogDatabase(common.DatabaseTypeClickHouse) {
+			require.NoError(t, db.Raw("SELECT coalesce(sum(bytes_on_disk), 0) FROM system.parts WHERE database = currentDatabase() AND table = 'log_request_details' AND active").Scan(&before).Error)
+		} else {
+			for _, table := range GetLogStorageTables(t.Context()) {
+				if table.Name == "log_request_details" {
+					require.NotNil(t, table.Bytes)
+					before = *table.Bytes
+				}
+			}
+		}
+		require.Greater(t, before, int64(0))
+		require.NoError(t, deleteRequestContentDetail(requestContentStore(db, t.Context()), detail.Ref))
+		if common.UsingLogDatabase(common.DatabaseTypeSQLite) && requestContentSameStore() {
+			guard := LogRequestContentProtection{Ref: detail.Ref, Phase: requestContentPhaseReady, WriterUntil: common.GetTimestamp() + 300}
+			require.NoError(t, DB.Create(&guard).Error)
+			state, err := reclaimLogRequestStore(t.Context(), common.GetTimestamp())
+			require.NoError(t, err)
+			assert.Equal(t, "deferred_writer", state, "shared SQLite must not vacuum while a relay writer owns its fence")
+			require.NoError(t, DB.Model(&guard).Update("writer_until", 0).Error)
+		}
+		state, err := reclaimLogRequestStore(t.Context(), common.GetTimestamp())
+		require.NoError(t, err)
+		if common.UsingLogDatabase(common.DatabaseTypeSQLite) {
+			require.Equal(t, "reclaimed", state)
+			require.NoError(t, db.Raw("PRAGMA page_count").Scan(&after).Error)
+			assert.Less(t, after, before, "VACUUM must shrink the actual file page allocation")
+			return
+		}
+		if common.UsingLogDatabase(common.DatabaseTypeClickHouse) {
+			require.NoError(t, db.Raw("SELECT coalesce(sum(bytes_on_disk), 0) FROM system.parts WHERE database = currentDatabase() AND table = 'log_request_details' AND active").Scan(&after).Error)
+		} else {
+			for _, table := range GetLogStorageTables(t.Context()) {
+				if table.Name == "log_request_details" {
+					require.NotNil(t, table.Bytes)
+					after = *table.Bytes
+				}
+			}
+		}
+		if common.UsingLogDatabase(common.DatabaseTypePostgreSQL) {
+			assert.Equal(t, "reusable", state, "plain VACUUM is not a promise of an OS-level rewrite")
+			assert.Less(t, after, before, "VACUUM must at least truncate this completely empty payload/TOAST fixture")
+		} else if common.UsingLogDatabase(common.DatabaseTypeClickHouse) {
+			assert.Equal(t, "pending_parts", state, "inactive parts have not been reported as reclaimed")
+			assert.Less(t, after, before, "active parts must shrink while inactive physical parts remain pending")
+		} else if state == "reclaimed" {
+			assert.Less(t, after, before, "file-per-table OPTIMIZE must reduce table allocation")
+		} else {
+			assert.Equal(t, "reusable", state, "a shared MySQL tablespace is not reported as physically reclaimed")
+		}
+		t.Logf("engine=%s maintenance=%s bytes_before=%d bytes_after=%d", common.LogDatabaseType(), state, before, after)
 	})
 }
 

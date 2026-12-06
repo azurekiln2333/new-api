@@ -91,6 +91,7 @@ func TestUpdateOptionPersistsAcrossDialects(t *testing.T) {
 	for _, dialect := range []string{"sqlite", "mysql", "postgres"} {
 		t.Run(dialect, func(t *testing.T) {
 			db := optionTestDB(t, dialect)
+			require.NoError(t, migrateRequestContentCapacityOptions(db))
 			consoleSettings := console_setting.GetConsoleSetting()
 			common.OptionMapRWMutex.RLock()
 			previousConsoleSettings := *consoleSettings
@@ -136,13 +137,16 @@ func TestUpdateOptionPersistsAcrossDialects(t *testing.T) {
 				{Key: "log_setting.retention_days", Value: "0"},
 				{Key: "log_setting.request_content_retention_days", Value: "7"},
 				{Key: "log_setting.request_content_enabled", Value: "false"},
-				{Key: "log_setting.request_content_max_bytes", Value: "256"},
+				{Key: "log_setting.request_content_capture_max_bytes", Value: "256"},
+				{Key: "log_setting.request_content_max_bytes", Value: "5000000000"},
 			} {
 				require.NoError(t, UpdateOption(option.Key, option.Value))
 				var persisted Option
 				require.NoError(t, db.Where(&Option{Key: option.Key}).First(&persisted).Error)
 				assert.Equal(t, option.Value, persisted.Value)
 			}
+			assert.EqualValues(t, 5000000000, operation_setting.LogRequestContentMaxBytes())
+			assert.Equal(t, 256, settings.RequestContentCaptureMaxBytes)
 			usageDays, contentDays = operation_setting.LogRetentionDays()
 			assert.Zero(t, usageDays)
 			assert.Equal(t, 7, contentDays)
@@ -177,10 +181,60 @@ func TestUpdateOptionPersistsAcrossDialects(t *testing.T) {
 	}
 }
 
-// TestUpdateOptionReportsWriteFailure fails the write and asserts the caller sees
-// an error while the in-memory map keeps the last persisted value. Announcing
-// success after a failed write is what let the console show values the database
-// never stored.
+// TestLogRequestDetailCapacityOptionsUpgrade protects the repurposed option
+// across fresh startup, legacy capture settings and subsequent migrations.
+func TestLogRequestDetailCapacityOptionsUpgrade(t *testing.T) {
+	for _, dialect := range []string{"sqlite", "mysql", "postgres"} {
+		t.Run(dialect, func(t *testing.T) {
+			for _, legacy := range []string{"", "4096"} {
+				name := "fresh"
+				if legacy != "" {
+					name = "saved_capture_limit"
+				}
+				t.Run(name, func(t *testing.T) {
+					db := optionTestDB(t, dialect)
+					settings := operation_setting.GetLogSetting()
+					common.OptionMapRWMutex.RLock()
+					previousSettings := *settings
+					common.OptionMapRWMutex.RUnlock()
+					t.Cleanup(func() {
+						common.OptionMapRWMutex.Lock()
+						*settings = previousSettings
+						common.OptionMapRWMutex.Unlock()
+					})
+					if legacy != "" {
+						require.NoError(t, db.Create(&Option{Key: operation_setting.RequestContentMaxBytesOptionKey, Value: legacy}).Error)
+						require.NoError(t, LoadOptionsFromDatabase(), "a follower needs only read access before the master migrates")
+						assert.Zero(t, operation_setting.LogRequestContentMaxBytes())
+						assert.Equal(t, 4096, settings.RequestContentCaptureMaxBytes)
+					}
+					require.NoError(t, migrateRequestContentCapacityOptions(db))
+					require.NoError(t, migrateRequestContentCapacityOptions(db))
+					var capacity Option
+					require.NoError(t, db.Where(&Option{Key: operation_setting.RequestContentMaxBytesOptionKey}).Take(&capacity).Error)
+					assert.Equal(t, "0", capacity.Value, "upgrade must never interpret the old capture budget as a tiny global quota")
+					var capture Option
+					err := db.Where(&Option{Key: operation_setting.RequestContentCaptureMaxBytesOptionKey}).Take(&capture).Error
+					if legacy == "" {
+						assert.ErrorIs(t, err, gorm.ErrRecordNotFound, "fresh capture retains its built-in default")
+					} else {
+						require.NoError(t, err)
+						assert.Equal(t, legacy, capture.Value)
+					}
+					require.NoError(t, db.Model(&Option{}).Where(&Option{Key: capacity.Key}).Update("value", "5000000000").Error)
+					require.NoError(t, migrateRequestContentCapacityOptions(db), "later startups must preserve explicitly enabled capacity")
+					capacity = Option{}
+					require.NoError(t, db.Where(&Option{Key: operation_setting.RequestContentMaxBytesOptionKey}).Take(&capacity).Error)
+					assert.Equal(t, "5000000000", capacity.Value)
+					require.Error(t, validateOptionValue(requestContentCapacityMigrationKey, "pending"))
+				})
+			}
+		})
+	}
+}
+
+// TestUpdateOptionReportsWriteFailure protects committed settings from a failed
+// replacement write, including the in-memory publication surface.
 func TestUpdateOptionReportsWriteFailure(t *testing.T) {
 	db := optionTestDB(t, "sqlite")
 	const key = "TestUpsertFailureKey"
@@ -311,7 +365,10 @@ func TestOrdinaryOptionsBatchValidationDoesNotPublish(t *testing.T) {
 		{Key: "log_setting.retention_days", Value: "-1"},
 		{Key: "log_setting.request_content_retention_days", Value: "36501"},
 		{Key: "log_setting.request_content_enabled", Value: "yes"},
-		{Key: "log_setting.request_content_max_bytes", Value: "255"},
+		{Key: "log_setting.request_content_capture_max_bytes", Value: "255"},
+		{Key: "log_setting.request_content_max_bytes", Value: "-1"},
+		{Key: "log_setting.request_content_max_bytes", Value: "1.5"},
+		{Key: "log_setting.request_content_max_bytes", Value: "9007199254740992"},
 		{Key: "InviteRegisterEnabled", Value: "invalid"},
 		{Key: "passkey.rp_id", Value: "example.com"},
 		{Key: "ServerAddress", Value: "https://example.com"},

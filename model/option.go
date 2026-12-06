@@ -3,6 +3,7 @@ package model
 import (
 	"context"
 	"maps"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -242,8 +243,25 @@ func LoadOptionsFromDatabase() error {
 	}()
 	passkeyOptions := make(map[string]string)
 	announcementOptions := make([]*Option, 0, 2)
+	capacityMigrated := slices.ContainsFunc(options, func(option *Option) bool {
+		return option.Key == requestContentCapacityMigrationKey && option.Value == "done"
+	})
+	if !capacityMigrated {
+		// A read-only follower can start before the master upgrades options.
+		// Keep the released capture meaning until the atomic marker is visible;
+		// never publish a legacy per-request budget as a global eviction limit.
+		if err := updateOptionMap(operation_setting.RequestContentMaxBytesOptionKey, "0"); err != nil {
+			return err
+		}
+	}
 	for _, option := range options {
-		if option.Key == requestPolicyRetryDefaultsMigrationKey {
+		if option.Key == requestPolicyRetryDefaultsMigrationKey || option.Key == requestContentCapacityMigrationKey {
+			continue
+		}
+		if !capacityMigrated && option.Key == operation_setting.RequestContentMaxBytesOptionKey {
+			if err := updateOptionMap(operation_setting.RequestContentCaptureMaxBytesOptionKey, option.Value); err != nil {
+				return err
+			}
 			continue
 		}
 		if IsPasskeyDomainOption(option.Key) {
@@ -288,7 +306,7 @@ func validateOptionValue(key string, value string) error {
 }
 
 func validateOptionValueWithUpdates(key string, value string, updates map[string]string) error {
-	if key == requestPolicyRetryDefaultsMigrationKey || IsLoginVerificationUserOption(key) {
+	if key == requestPolicyRetryDefaultsMigrationKey || key == requestContentCapacityMigrationKey || IsLoginVerificationUserOption(key) {
 		return common.NewMessage("Invalid parameters")
 	}
 	if (key == "InviteRegisterEnabled" || key == "RegisterAffiliateLinkEnabled" || key == "LoginVerificationRequiredEnabled" || key == "global.model_id_case_insensitive") && value != "true" && value != "false" {

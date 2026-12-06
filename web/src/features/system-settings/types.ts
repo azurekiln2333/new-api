@@ -432,6 +432,7 @@ export type OperationsSettings = {
   'log_setting.request_content_retention_days': number
   'log_setting.request_content_enabled': boolean
   'log_setting.request_content_max_bytes': number
+  'log_setting.request_content_capture_max_bytes': number
   'system_task_setting.retention_days': number
   'performance_setting.disk_cache_enabled': boolean
   'performance_setting.disk_cache_threshold_mb': number
@@ -446,6 +447,37 @@ export type OperationsSettings = {
   'perf_metrics_setting.bucket_time': 'hour' | 'minute' | '5min'
   'perf_metrics_setting.retention_days': number
   'system_update_setting.repository': string
+}
+
+export type LogRequestCapacityStatus = {
+  used_bytes: number | null
+  limit_bytes: number
+  measured_at: number
+  last_sweep_at: number
+  last_reclaimed_at: number
+  engine: string
+  reclaim_state:
+    | 'pending'
+    | 'reclaimed'
+    | 'deferred_writer'
+    | 'reusable'
+    | 'pending_parts'
+    | 'failed'
+    | 'unsupported'
+}
+
+export type LogStorageSummaryData = {
+  tables: {
+    name: string
+    database: string
+    bytes: number | null
+    estimated: boolean
+  }[]
+  capture_enabled: boolean
+  capture_max_bytes: number
+  capture_enabled_override: boolean
+  capture_max_bytes_override: boolean
+  request_content_capacity: LogRequestCapacityStatus
 }
 
 export type SecuritySettings = {
