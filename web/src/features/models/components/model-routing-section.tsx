@@ -34,7 +34,9 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select'
+import { toIntlLocale } from '@/i18n/languages'
 import { hasPermission } from '@/lib/admin-permissions'
+import { formatNumber } from '@/lib/format'
 import { ROLE } from '@/lib/roles'
 import { getServerErrorMessage } from '@/lib/server-error-message'
 import { useAuthStore } from '@/stores/auth-store'
@@ -115,7 +117,8 @@ function ModelRoutingCatalogEditor(props: {
   identity: ModelChannelPriorityQueryIdentity
   sessionId?: string
 }) {
-  const { t } = useTranslation()
+  const { t, i18n } = useTranslation()
+  const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
   const searchId = useId()
   const groupId = useId()
   const [search, setSearch] = useState('')
@@ -138,6 +141,8 @@ function ModelRoutingCatalogEditor(props: {
     (item) =>
       item.groups.includes(group) && item.model.toLowerCase().includes(needle)
   )
+  const shown = formatNumber(filtered.length, locale)
+  const total = formatNumber(props.models.length, locale)
   const groupOptions = groups.map((value) => ({ value, label: value }))
 
   return (
@@ -177,6 +182,12 @@ function ModelRoutingCatalogEditor(props: {
             </SelectContent>
           </Select>
         </div>
+        <p className='text-muted-foreground py-2 text-sm' role='status'>
+          {t('{{count}} models', {
+            replace: { count: `${shown} / ${total}` },
+            interpolation: { escapeValue: false },
+          })}
+        </p>
       </div>
       <ScrollArea className='min-h-0 flex-1'>
         <div className='flex min-w-0 flex-col gap-3 p-1'>
