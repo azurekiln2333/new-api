@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -1385,6 +1386,406 @@ func TestMultiKeyModelMappingFollowsStableKeyAndInheritsChannelRules(t *testing.
 		assert.Equal(t, []string{}, result.Data.ChannelModels)
 		assert.Equal(t, "all", result.Data.ScopeMode)
 	})
+}
+
+func TestMultiKeyCostRatioStorageAndCopies(t *testing.T) {
+	for _, fixture := range []struct {
+		name    string
+		multi   bool
+		managed bool
+	}{
+		{name: "single"},
+		{name: "multiple equal credentials", multi: true},
+		{name: "copy removes managed allocation", multi: true, managed: true},
+	} {
+		t.Run(fixture.name, func(t *testing.T) {
+			rootID := setupChannelCreateTest(t)
+			common.MemoryCacheEnabled = true
+			const credential = "cost-ratio-allocation-secret"
+			channel := &model.Channel{Name: t.Name(), Type: constant.ChannelTypeOpenAI, Key: credential,
+				Models: "m", Group: "default", Status: common.ChannelStatusEnabled, UsedQuota: 37}
+			index := 0
+			if fixture.multi {
+				channel.Key += "\n" + credential + "\ncost-ratio-sibling-secret"
+				channel.ChannelInfo = model.ChannelInfo{IsMultiKey: true, MultiKeySize: 3}
+				index = 1
+			}
+			if fixture.managed {
+				managed, err := (jsplugin.Credential{Plugin: "cost-copy-fixture", AccountID: "managed-account", Data: []byte(`{"token":"copy-managed-secret"}`)}).Line()
+				require.NoError(t, err)
+				channel.Key = managed + "\n" + channel.Key
+				channel.ChannelInfo.MultiKeySize++
+				index++
+			}
+			require.NoError(t, channel.Insert())
+			t.Cleanup(func() { require.NoError(t, channel.Delete()) })
+			model.InitChannelCache()
+			target := channel.KeyEntryIDs[index]
+			entryID := channel.KeyEntryIDStrings[index]
+			current, err := model.GetChannelById(channel.Id, true)
+			require.NoError(t, err)
+			for _, tc := range []struct {
+				raw  string
+				want *float64
+			}{
+				{raw: "0.5", want: common.GetPointer(0.5)},
+				{raw: "0", want: common.GetPointer(0.0)},
+				{raw: "1", want: common.GetPointer(1.0)},
+				{raw: "2", want: common.GetPointer(2.0)},
+				{raw: "1000", want: common.GetPointer(1000.0)},
+				{raw: "null"},
+			} {
+				index = slices.Index(current.KeyEntryIDs, target)
+				require.NotNegative(t, index)
+				revision := current.KeyEntryRevisions[index]
+				listRevision := current.ChannelInfo.KeyEntryRevision
+				response := postMultiKeyManage(t, rootID, MultiKeyManageRequest{ChannelId: channel.Id,
+					Action: "set_key_cost_ratio", KeyEntryID: entryID, ExpectedRev: &revision, CostRatio: []byte(tc.raw)})
+				var result struct {
+					Success bool `json:"success"`
+					Data    struct {
+						ID        string   `json:"key_entry_id"`
+						Rev       int64    `json:"rev"`
+						Revision  int64    `json:"revision"`
+						CostRatio *float64 `json:"cost_ratio"`
+					} `json:"data"`
+				}
+				require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+				require.NoError(t, common.Unmarshal(response.Body.Bytes(), &result))
+				require.True(t, result.Success, response.Body.String())
+				assert.Equal(t, entryID, result.Data.ID)
+				assert.Equal(t, revision+1, result.Data.Rev)
+				assert.Equal(t, listRevision+1, result.Data.Revision)
+				assert.Equal(t, tc.want, result.Data.CostRatio)
+				assert.NotContains(t, response.Body.String(), credential)
+				if tc.raw == "null" {
+					assert.Contains(t, response.Body.String(), `"cost_ratio":null`)
+				}
+				current, err = model.GetChannelById(channel.Id, true)
+				require.NoError(t, err)
+				entry, err := model.ChannelKeyEntryByID(channel.Id, target)
+				require.NoError(t, err)
+				assert.Equal(t, tc.want, entry.CostRatio)
+				assert.Equal(t, tc.want, current.KeyEntryCostRatios[target])
+				assert.EqualValues(t, 37, current.UsedQuota, "storage policy does not change user-charge usage")
+				cached, err := model.CacheGetChannel(channel.Id)
+				require.NoError(t, err)
+				assert.Equal(t, current.KeyEntryCostRatios, cached.KeyEntryCostRatios)
+				list := postMultiKeyManage(t, rootID, MultiKeyManageRequest{ChannelId: channel.Id, Action: "get_key_status"})
+				var status struct {
+					Success bool                   `json:"success"`
+					Data    MultiKeyStatusResponse `json:"data"`
+				}
+				require.NoError(t, common.Unmarshal(list.Body.Bytes(), &status))
+				require.True(t, status.Success, list.Body.String())
+				require.Len(t, status.Data.Keys, len(current.KeyEntryIDs))
+				assert.Equal(t, entryID, status.Data.Keys[index].Id)
+				assert.Equal(t, tc.want, status.Data.Keys[index].CostRatio)
+				for _, sibling := range status.Data.Keys {
+					if sibling.Id != entryID {
+						assert.Nil(t, sibling.CostRatio, "identical credential text does not identify the edited row")
+					}
+				}
+				assert.False(t, status.Data.QuotaSupported)
+				if tc.raw != "0.5" && tc.raw != "0" {
+					continue
+				}
+				stale := postMultiKeyManage(t, rootID, MultiKeyManageRequest{ChannelId: channel.Id,
+					Action: "set_key_cost_ratio", KeyEntryID: entryID, ExpectedRev: &revision, CostRatio: []byte("0")})
+				assert.Equal(t, http.StatusConflict, stale.Code)
+				if fixture.multi && tc.raw == "0.5" {
+					order := []string{entryID}
+					for _, id := range current.KeyEntryIDStrings {
+						if id != entryID {
+							order = append(order, id)
+						}
+					}
+					response = postMultiKeyManage(t, rootID, MultiKeyManageRequest{ChannelId: channel.Id,
+						Action: "reorder_keys", ExpectedRevision: &current.ChannelInfo.KeyEntryRevision, KeyEntryIDs: order})
+					var reordered struct {
+						Success bool `json:"success"`
+					}
+					require.NoError(t, common.Unmarshal(response.Body.Bytes(), &reordered))
+					require.True(t, reordered.Success, response.Body.String())
+					current, err = model.GetChannelById(channel.Id, true)
+					require.NoError(t, err)
+					assert.Equal(t, target, current.KeyEntryIDs[0])
+					assert.Equal(t, tc.want, current.KeyEntryCostRatios[target])
+					index = 0
+				}
+				selected := newSingleKeyChannel(current, credential, index)
+				assert.Equal(t, map[int64]*float64{target: tc.want}, selected.KeyEntryCostRatios)
+				assert.Empty(t, newSingleKeyChannel(current, "ad-hoc-credential").KeyEntryCostRatios)
+				copyResponse := httptest.NewRecorder()
+				c, _ := gin.CreateTestContext(copyResponse)
+				c.Set("id", rootID)
+				c.Set("role", common.RoleRootUser)
+				c.Params = gin.Params{{Key: "id", Value: strconv.Itoa(channel.Id)}}
+				c.Request = httptest.NewRequest(http.MethodPost, "/api/channel/copy/"+strconv.Itoa(channel.Id), nil)
+				CopyChannel(c)
+				var copied struct {
+					Success bool `json:"success"`
+					Data    struct {
+						ID int `json:"id"`
+					} `json:"data"`
+				}
+				require.NoError(t, common.Unmarshal(copyResponse.Body.Bytes(), &copied))
+				require.True(t, copied.Success, copyResponse.Body.String())
+				clone, err := model.GetChannelById(copied.Data.ID, true)
+				require.NoError(t, err)
+				t.Cleanup(func() { require.NoError(t, clone.Delete()) })
+				wantKeys := []string{credential}
+				if fixture.multi {
+					wantKeys = []string{credential, credential, "cost-ratio-sibling-secret"}
+				}
+				assert.Equal(t, wantKeys, clone.GetKeys())
+				require.Len(t, clone.KeyEntryIDs, len(wantKeys))
+				for i, id := range clone.KeyEntryIDs {
+					assert.NotContains(t, current.KeyEntryIDs, id, "a copy creates new stable allocations")
+					var wantRatio *float64
+					if i == 0 {
+						wantRatio = tc.want
+					}
+					assert.Equal(t, wantRatio, clone.KeyEntryCostRatios[id], "only the selected allocation's policy survives at its new ID")
+				}
+				current, err = model.GetChannelById(channel.Id, true)
+				require.NoError(t, err)
+				assert.Equal(t, tc.want, current.KeyEntryCostRatios[target], "copying never rewrites the source allocation")
+			}
+			assert.False(t, model.ChannelBudgetsEnabled(), "saving cost policy never activates accounting")
+			var audits []model.AuditEventOutbox
+			require.NoError(t, model.DB.Where("action = ?", "channel.multi_key_manage").Find(&audits).Error)
+			count := 0
+			for _, audit := range audits {
+				var params map[string]any
+				require.NoError(t, common.UnmarshalJsonStr(audit.ParamsJson, &params))
+				if params["action"] != "set_key_cost_ratio" {
+					continue
+				}
+				count++
+				assert.True(t, audit.Success)
+				assert.Equal(t, entryID, params["entry_id"])
+				assert.Equal(t, []any{"cost_ratio"}, params["fields"])
+				assert.NotContains(t, params, "cost_ratio", "audit describes the field, not its value")
+				assert.NotContains(t, audit.ParamsJson, credential)
+			}
+			assert.Equal(t, 6, count, "stale writes do not enqueue a success audit")
+		})
+	}
+}
+
+func TestMultiKeyCostRatioRejectsInvalidAndRollsBack(t *testing.T) {
+	for _, invalid := range []float64{math.NaN(), math.Inf(1), math.Inf(-1), -0.5, 1000.5} {
+		entry := model.ChannelKeyEntry{CostRatio: common.GetPointer(0.5)}
+		err := entry.SetCostRatio(&invalid)
+		var message *common.Message
+		require.ErrorAs(t, err, &message)
+		assert.Equal(t, "Invalid parameters", message.Key)
+		assert.Equal(t, common.GetPointer(0.5), entry.CostRatio)
+	}
+	rootID := setupChannelCreateTest(t)
+	common.MemoryCacheEnabled = true
+	channel := &model.Channel{Name: t.Name(), Type: constant.ChannelTypeOpenAI, Key: "cost-ratio-one\ncost-ratio-two",
+		Models: "m", Group: "default", Status: common.ChannelStatusEnabled, ChannelInfo: model.ChannelInfo{IsMultiKey: true, MultiKeySize: 2}}
+	require.NoError(t, channel.Insert())
+	t.Cleanup(func() { require.NoError(t, channel.Delete()) })
+	response := postMultiKeyManage(t, rootID, MultiKeyManageRequest{ChannelId: channel.Id, Action: "set_key_cost_ratio",
+		KeyEntryID: channel.KeyEntryIDStrings[0], ExpectedRev: &channel.KeyEntryRevisions[0], CostRatio: []byte("0.5")})
+	var saved struct {
+		Success bool `json:"success"`
+	}
+	require.NoError(t, common.Unmarshal(response.Body.Bytes(), &saved))
+	require.True(t, saved.Success, response.Body.String())
+	baseline, err := model.GetChannelById(channel.Id, true)
+	require.NoError(t, err)
+	model.InitChannelCache()
+	entryID, revision := baseline.KeyEntryIDStrings[0], baseline.KeyEntryRevisions[0]
+	for _, tc := range []struct {
+		name         string
+		raw          string
+		id           string
+		rev          *int64
+		listRevision *int64
+		index        *int
+		failureTable string
+		conflict     bool
+	}{
+		{name: "missing ratio", id: entryID, rev: &revision},
+		{name: "negative", raw: "-0.5", id: entryID, rev: &revision},
+		{name: "above maximum", raw: "1000.5", id: entryID, rev: &revision},
+		{name: "unrepresentable", raw: "1e9999", id: entryID, rev: &revision},
+		{name: "string", raw: `"0.5"`, id: entryID, rev: &revision},
+		{name: "boolean", raw: "true", id: entryID, rev: &revision},
+		{name: "object", raw: "{}", id: entryID, rev: &revision},
+		{name: "array", raw: "[]", id: entryID, rev: &revision},
+		{name: "index only", raw: "0", rev: &revision, index: common.GetPointer(0)},
+		{name: "zero ID", raw: "0", id: "0", rev: &revision},
+		{name: "noncanonical ID", raw: "0", id: "0" + entryID, rev: &revision},
+		{name: "missing revision", raw: "0", id: entryID},
+		{name: "zero revision", raw: "0", id: entryID, rev: common.GetPointer(int64(0))},
+		{name: "stale revision", raw: "0", id: entryID, rev: common.GetPointer(revision - 1), conflict: true},
+		{name: "invalid list revision", raw: "0", id: entryID, rev: &revision, listRevision: common.GetPointer(int64(0))},
+		{name: "stale list revision", raw: "0", id: entryID, rev: &revision, listRevision: common.GetPointer(baseline.ChannelInfo.KeyEntryRevision + 1), conflict: true},
+		{name: "mismatched index", raw: "0", id: entryID, rev: &revision, index: common.GetPointer(1), conflict: true},
+		{name: "audit failure", raw: "0", id: entryID, rev: &revision, failureTable: "audit_event_outbox"},
+		{name: "entry write failure", raw: "0", id: entryID, rev: &revision, failureTable: "channel_key_entries"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			injected := false
+			if tc.failureTable != "" {
+				const callback = "test:cost-ratio-save-failure"
+				fail := func(tx *gorm.DB) {
+					if tx.Statement.Table == tc.failureTable {
+						injected = true
+						_ = tx.AddError(gorm.ErrInvalidDB)
+					}
+				}
+				require.NoError(t, model.DB.Callback().Create().Before("gorm:create").Register(callback, fail))
+				require.NoError(t, model.DB.Callback().Update().Before("gorm:update").Register(callback, fail))
+				t.Cleanup(func() {
+					require.NoError(t, model.DB.Callback().Create().Remove(callback))
+					require.NoError(t, model.DB.Callback().Update().Remove(callback))
+				})
+			}
+			response := postMultiKeyManage(t, rootID, MultiKeyManageRequest{ChannelId: channel.Id, Action: "set_key_cost_ratio",
+				KeyEntryID: tc.id, ExpectedRev: tc.rev, ExpectedRevision: tc.listRevision, KeyIndex: tc.index, CostRatio: []byte(tc.raw)})
+			var result struct {
+				Success bool `json:"success"`
+			}
+			require.NoError(t, common.Unmarshal(response.Body.Bytes(), &result))
+			assert.False(t, result.Success, response.Body.String())
+			if tc.conflict {
+				assert.Equal(t, http.StatusConflict, response.Code)
+			}
+			assert.Equal(t, tc.failureTable != "", injected)
+			current, err := model.GetChannelById(channel.Id, true)
+			require.NoError(t, err)
+			assert.Equal(t, baseline.ChannelInfo, current.ChannelInfo)
+			assert.Equal(t, baseline.KeyEntryRevisions, current.KeyEntryRevisions)
+			assert.Equal(t, baseline.KeyEntryCostRatios, current.KeyEntryCostRatios)
+			cached, err := model.CacheGetChannel(channel.Id)
+			require.NoError(t, err)
+			assert.Equal(t, baseline.KeyEntryCostRatios, cached.KeyEntryCostRatios)
+			var audits int64
+			require.NoError(t, model.DB.Model(&model.AuditEventOutbox{}).Count(&audits).Error)
+			assert.EqualValues(t, 1, audits, "a rejected edit cannot leave a success audit")
+		})
+	}
+	ordinary := &model.User{Username: "cost-ratio-denied", Role: common.RoleCommonUser, Status: common.UserStatusEnabled, AffCode: "cost-ratio-denied"}
+	require.NoError(t, model.DB.Create(ordinary).Error)
+	t.Cleanup(func() { require.NoError(t, model.DB.Unscoped().Delete(ordinary).Error) })
+	for _, tc := range []struct {
+		name string
+		user int
+		role int
+		pat  bool
+	}{
+		{name: "ordinary user", user: ordinary.Id, role: common.RoleCommonUser},
+		{name: "PAT without sensitive scope", user: rootID, role: common.RoleRootUser, pat: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			payload, err := common.Marshal(MultiKeyManageRequest{ChannelId: channel.Id, Action: "set_key_cost_ratio",
+				KeyEntryID: entryID, ExpectedRev: &revision, CostRatio: []byte("0")})
+			require.NoError(t, err)
+			response := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(response)
+			c.Set("id", tc.user)
+			c.Set("role", tc.role)
+			if tc.pat {
+				c.Set("access_token_id", 1)
+				c.Set("access_token_scopes", []string{service.AccessTokenScopeOf(authz.ChannelOperate)})
+			}
+			c.Request = httptest.NewRequest(http.MethodPost, "/api/channel/multi_key/manage", bytes.NewReader(payload))
+			c.Request.Header.Set("Content-Type", "application/json")
+			ManageMultiKeys(c)
+			var result struct {
+				Success bool `json:"success"`
+			}
+			require.NoError(t, common.Unmarshal(response.Body.Bytes(), &result))
+			assert.False(t, result.Success, response.Body.String())
+			if tc.pat {
+				assert.Equal(t, http.StatusForbidden, response.Code)
+			}
+			entry, err := model.ChannelKeyEntryByID(channel.Id, baseline.KeyEntryIDs[0])
+			require.NoError(t, err)
+			assert.Equal(t, common.GetPointer(0.5), entry.CostRatio)
+			assert.Equal(t, revision, entry.ConfigRevision)
+			var audits int64
+			require.NoError(t, model.DB.Model(&model.AuditEventOutbox{}).Count(&audits).Error)
+			assert.EqualValues(t, 1, audits)
+		})
+	}
+}
+
+func TestMultiKeyCostRatioDedupPreservesPolicy(t *testing.T) {
+	rootID := setupChannelCreateTest(t)
+	t.Setenv("CHANNEL_BUDGET_ENABLED", "true")
+	t.Setenv("BATCH_UPDATE_ENABLED", "false")
+	previousBatch := common.BatchUpdateEnabled
+	common.BatchUpdateEnabled = false
+	t.Cleanup(func() { common.BatchUpdateEnabled = previousBatch })
+	require.NoError(t, model.InitializeChannelBudgets())
+	channel := &model.Channel{Name: t.Name(), Type: constant.ChannelTypeOpenAI,
+		Key: "cost-dedup-secret\ncost-dedup-secret", Models: "m", Group: "default", Status: common.ChannelStatusEnabled,
+		ChannelInfo: model.ChannelInfo{IsMultiKey: true, MultiKeySize: 2}}
+	require.NoError(t, channel.Insert())
+	t.Cleanup(func() { require.NoError(t, channel.Delete()) })
+	current := channel
+	for _, tc := range []struct {
+		name string
+		raw  string
+	}{
+		{name: "fractional differs from null", raw: "0.5"},
+		{name: "zero differs from null", raw: "0"},
+		{name: "explicit default differs from null", raw: "1"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			response := postMultiKeyManage(t, rootID, MultiKeyManageRequest{ChannelId: channel.Id,
+				Action: "set_key_cost_ratio", KeyEntryID: current.KeyEntryIDStrings[1], ExpectedRev: &current.KeyEntryRevisions[1], CostRatio: []byte(tc.raw)})
+			var saved struct {
+				Success bool `json:"success"`
+			}
+			require.NoError(t, common.Unmarshal(response.Body.Bytes(), &saved))
+			require.True(t, saved.Success, response.Body.String())
+			response = postMultiKeyManage(t, rootID, MultiKeyManageRequest{ChannelId: channel.Id, Action: "deduplicate_keys"})
+			var preview struct {
+				Success bool                `json:"success"`
+				Data    channelKeyDedupPlan `json:"data"`
+			}
+			require.NoError(t, common.Unmarshal(response.Body.Bytes(), &preview))
+			require.True(t, preview.Success, response.Body.String())
+			assert.Empty(t, preview.Data.Groups, "dedup must not erase independently configured ratio policy")
+			var err error
+			current, err = model.GetChannelById(channel.Id, true)
+			require.NoError(t, err)
+		})
+	}
+	response := postMultiKeyManage(t, rootID, MultiKeyManageRequest{ChannelId: channel.Id, Action: "set_key_cost_ratio",
+		KeyEntryID: current.KeyEntryIDStrings[0], ExpectedRev: &current.KeyEntryRevisions[0], CostRatio: []byte("1")})
+	var saved struct {
+		Success bool `json:"success"`
+	}
+	require.NoError(t, common.Unmarshal(response.Body.Bytes(), &saved))
+	require.True(t, saved.Success, response.Body.String())
+	response = postMultiKeyManage(t, rootID, MultiKeyManageRequest{ChannelId: channel.Id, Action: "deduplicate_keys"})
+	var preview struct {
+		Success bool                `json:"success"`
+		Data    channelKeyDedupPlan `json:"data"`
+	}
+	require.NoError(t, common.Unmarshal(response.Body.Bytes(), &preview))
+	require.True(t, preview.Success, response.Body.String())
+	require.Len(t, preview.Data.Groups, 1)
+	response = postMultiKeyManage(t, rootID, MultiKeyManageRequest{ChannelId: channel.Id, Action: "deduplicate_keys",
+		Apply: true, ExpectedRevision: &preview.Data.Revision, PreviewToken: preview.Data.PreviewToken})
+	require.NoError(t, common.Unmarshal(response.Body.Bytes(), &saved))
+	require.True(t, saved.Success, response.Body.String())
+	current, err := model.GetChannelById(channel.Id, true)
+	require.NoError(t, err)
+	require.Len(t, current.KeyEntryIDs, 1)
+	assert.Equal(t, channel.KeyEntryIDs[0], current.KeyEntryIDs[0])
+	entry, err := model.ChannelKeyEntryByID(channel.Id, current.KeyEntryIDs[0])
+	require.NoError(t, err)
+	assert.Equal(t, common.GetPointer(1.0), entry.CostRatio)
 }
 
 func TestAppendStaticCredentialsRequiresAllocationIdentityForDuplicates(t *testing.T) {

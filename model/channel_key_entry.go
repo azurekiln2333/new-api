@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"reflect"
 	"slices"
 	"strconv"
@@ -82,26 +83,27 @@ func ProjectChannelKeyEntries(tx *gorm.DB, ctx context.Context, channels []*Chan
 // A credential is not an allocation identity; duplicate static credentials have
 // distinct rows, permissions, revisions and retained budget history.
 type ChannelKeyEntry struct {
-	Id               int64  `json:"id,string" gorm:"primaryKey;autoIncrement"`
-	ChannelId        int    `json:"channel_id" gorm:"not null;index:idx_channel_key_entries_order,priority:1"`
-	Position         int    `json:"position" gorm:"not null;index:idx_channel_key_entries_order,priority:2"`
-	Key              string `json:"-" gorm:"type:text;not null"`
-	CredentialRef    string `json:"-" gorm:"type:varchar(255);not null;default:''"`
-	BoundUserId      int    `json:"bound_user_id" gorm:"not null;default:0"`
-	ScopeMode        string `json:"scope_mode" gorm:"type:varchar(16);not null;default:'all'"`
-	UpstreamProtocol string `json:"upstream_protocol" gorm:"type:varchar(16);not null;default:'inherit'"`
-	Models           string `json:"-" gorm:"type:text;not null"`
-	ModelMapping     string `json:"-" gorm:"type:text"`
-	ModelMappingMode string `json:"model_mapping_mode" gorm:"type:varchar(16)"`
-	Remark           string `json:"remark" gorm:"type:text"`
-	Status           int    `json:"status" gorm:"not null;default:1"`
-	DisabledReason   string `json:"disabled_reason,omitempty" gorm:"type:text"`
-	DisabledTime     int64  `json:"disabled_time,omitempty" gorm:"not null;default:0"`
-	ConfigRevision   int64  `json:"config_revision" gorm:"not null;default:1"`
-	RetiredAt        int64  `json:"retired_at" gorm:"not null;default:0"`
-	MergedIntoId     int64  `json:"merged_into_id,string" gorm:"not null;default:0"`
-	CreatedTime      int64  `json:"created_time" gorm:"not null;default:0"`
-	UpdatedTime      int64  `json:"updated_time" gorm:"not null;default:0"`
+	Id               int64    `json:"id,string" gorm:"primaryKey;autoIncrement"`
+	ChannelId        int      `json:"channel_id" gorm:"not null;index:idx_channel_key_entries_order,priority:1"`
+	Position         int      `json:"position" gorm:"not null;index:idx_channel_key_entries_order,priority:2"`
+	Key              string   `json:"-" gorm:"type:text;not null"`
+	CredentialRef    string   `json:"-" gorm:"type:varchar(255);not null;default:''"`
+	BoundUserId      int      `json:"bound_user_id" gorm:"not null;default:0"`
+	ScopeMode        string   `json:"scope_mode" gorm:"type:varchar(16);not null;default:'all'"`
+	UpstreamProtocol string   `json:"upstream_protocol" gorm:"type:varchar(16);not null;default:'inherit'"`
+	Models           string   `json:"-" gorm:"type:text;not null"`
+	ModelMapping     string   `json:"-" gorm:"type:text"`
+	ModelMappingMode string   `json:"model_mapping_mode" gorm:"type:varchar(16)"`
+	CostRatio        *float64 `json:"cost_ratio"`
+	Remark           string   `json:"remark" gorm:"type:text"`
+	Status           int      `json:"status" gorm:"not null;default:1"`
+	DisabledReason   string   `json:"disabled_reason,omitempty" gorm:"type:text"`
+	DisabledTime     int64    `json:"disabled_time,omitempty" gorm:"not null;default:0"`
+	ConfigRevision   int64    `json:"config_revision" gorm:"not null;default:1"`
+	RetiredAt        int64    `json:"retired_at" gorm:"not null;default:0"`
+	MergedIntoId     int64    `json:"merged_into_id,string" gorm:"not null;default:0"`
+	CreatedTime      int64    `json:"created_time" gorm:"not null;default:0"`
+	UpdatedTime      int64    `json:"updated_time" gorm:"not null;default:0"`
 }
 
 func (ChannelKeyEntry) TableName() string { return "channel_key_entries" }
@@ -114,6 +116,24 @@ var (
 	ErrChannelKeyEntryRevisionStale = errors.New("channel key allocation revision is stale")
 	ErrChannelAllocationsInactive   = errors.New("channel allocation budgets are not activated")
 )
+
+// MaxChannelKeyCostRatio bounds stored cost policy to a 1000-fold multiplier.
+// This is configuration only; charging does not consume it yet.
+const MaxChannelKeyCostRatio = 1000
+
+// SetCostRatio preserves nil (default policy) and explicit zero separately.
+// Copy the value so a caller cannot mutate validated policy through its pointer.
+func (entry *ChannelKeyEntry) SetCostRatio(ratio *float64) error {
+	if ratio == nil {
+		entry.CostRatio = nil
+		return nil
+	}
+	if math.IsNaN(*ratio) || math.IsInf(*ratio, 0) || *ratio < 0 || *ratio > MaxChannelKeyCostRatio {
+		return common.NewMessage("Invalid parameters")
+	}
+	entry.CostRatio = common.GetPointer(*ratio)
+	return nil
+}
 
 // SetRemark uses the channel memo's 255-character limit without trimming away
 // intentional whitespace. NUL is not portable to PostgreSQL text columns.
@@ -332,6 +352,7 @@ func ChannelKeyEntryByID(channelID int, id int64) (*ChannelKeyEntry, error) {
 func (channel *Channel) applyKeyEntryProjection(entries []ChannelKeyEntry) error {
 	keys := make([]string, 0, len(entries))
 	channel.KeyEntryRemarks = make(map[int64]string, len(entries))
+	channel.KeyEntryCostRatios = make(map[int64]*float64, len(entries))
 	info := &channel.ChannelInfo
 	info.MultiKeyModels = nil
 	info.MultiKeyModelMappings = nil
@@ -346,6 +367,9 @@ func (channel *Channel) applyKeyEntryProjection(entries []ChannelKeyEntry) error
 		entry := &entries[i]
 		if entry.Id > 0 {
 			channel.KeyEntryRemarks[entry.Id] = entry.Remark
+			if entry.CostRatio != nil {
+				channel.KeyEntryCostRatios[entry.Id] = common.GetPointer(*entry.CostRatio)
+			}
 		}
 		protocol, err := dto.NormalizeChannelUpstreamProtocol(entry.UpstreamProtocol)
 		if err != nil {
@@ -466,8 +490,8 @@ func syncKeyEntryAttributesFromProjection(entries []ChannelKeyEntry, channel *Ch
 	for i := range entries {
 		entry := &entries[i]
 		before := *entry
-		// Mapping and its mode stay on the stable row, like protocol and
-		// Remark; legacy index projections cannot overwrite those policies.
+		// Mapping, its mode and cost ratio stay on the stable row, like
+		// protocol and Remark; legacy index projections cannot overwrite them.
 		entry.BoundUserId = channel.ChannelInfo.MultiKeyUsers[i]
 		_ = entry.SetKeyModels(channel.ChannelInfo.MultiKeyModels[i])
 		if mode := channel.ChannelInfo.MultiKeyScopeModes[i]; mode != "" {
@@ -530,6 +554,9 @@ func persistKeyEntries(tx *gorm.DB, channel *Channel, entries, retired []Channel
 			return err
 		}
 		entry.ModelMappingMode = mode
+		if err := entry.SetCostRatio(entry.CostRatio); err != nil {
+			return err
+		}
 		if err := entry.SetRemark(entry.Remark); err != nil {
 			return err
 		}
@@ -550,7 +577,7 @@ func persistKeyEntries(tx *gorm.DB, channel *Channel, entries, retired []Channel
 				return err
 			}
 		} else {
-			if err := tx.Model(&ChannelKeyEntry{}).Where("id = ? AND channel_id = ? AND retired_at = 0", entry.Id, channel.Id).Select("position", "key", "credential_ref", "bound_user_id", "scope_mode", "upstream_protocol", "models", "model_mapping", "model_mapping_mode", "remark", "status", "disabled_reason", "disabled_time", "config_revision", "updated_time").Updates(entry).Error; err != nil {
+			if err := tx.Model(&ChannelKeyEntry{}).Where("id = ? AND channel_id = ? AND retired_at = 0", entry.Id, channel.Id).Select("position", "key", "credential_ref", "bound_user_id", "scope_mode", "upstream_protocol", "models", "model_mapping", "model_mapping_mode", "cost_ratio", "remark", "status", "disabled_reason", "disabled_time", "config_revision", "updated_time").Updates(entry).Error; err != nil {
 				return err
 			}
 		}
@@ -675,6 +702,11 @@ func CreateChannelKeyEntries(tx *gorm.DB, channel *Channel) error {
 			status = value
 		}
 		entry := ChannelKeyEntry{Key: key, BoundUserId: channel.ChannelInfo.MultiKeyUsers[i], ModelMapping: channel.ChannelInfo.MultiKeyModelMappings[i], ModelMappingMode: channel.ChannelInfo.MultiKeyModelMappingModes[i], Status: status, DisabledReason: channel.ChannelInfo.MultiKeyDisabledReason[i], DisabledTime: channel.ChannelInfo.MultiKeyDisabledTime[i], UpstreamProtocol: channel.KeyUpstreamProtocol(i)}
+		// A channel copy carries source allocation IDs only until its new rows
+		// are created. Legacy channels have no IDs and retain a NULL ratio.
+		if err := entry.SetCostRatio(channel.KeyEntryCostRatios[channel.ChannelKeyEntryID(i)]); err != nil {
+			return err
+		}
 		if err := entry.SetKeyModels(channel.ChannelInfo.MultiKeyModels[i]); err != nil {
 			return err
 		}

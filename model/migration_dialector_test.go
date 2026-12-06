@@ -157,7 +157,8 @@ func TestMigrationSchemaStability(t *testing.T) {
 							// separate requirement for full startup compatibility.
 							require.NoError(t, db.AutoMigrate(&migrationChannelKeyEntryV1{}))
 							require.False(t, db.Migrator().HasColumn(&ChannelKeyEntry{}, "model_mapping"))
-							require.NoError(t, db.Omit("ModelMapping", "ModelMappingMode", "UpstreamProtocol", "Remark").Create(&rows).Error)
+							require.False(t, db.Migrator().HasColumn(&ChannelKeyEntry{}, "cost_ratio"))
+							require.NoError(t, db.Omit("ModelMapping", "ModelMappingMode", "UpstreamProtocol", "CostRatio", "Remark").Create(&rows).Error)
 							legacyIndexes = codeOperationIndexSnapshot(t, db, &migrationChannelKeyEntryV1{})
 						}
 						for pass := range 2 {
@@ -169,6 +170,7 @@ func TestMigrationSchemaStability(t *testing.T) {
 							require.True(t, db.Migrator().HasColumn(&ChannelKeyEntry{}, "model_mapping"))
 							require.True(t, db.Migrator().HasColumn(&ChannelKeyEntry{}, "model_mapping_mode"))
 							require.True(t, db.Migrator().HasColumn(&ChannelKeyEntry{}, "remark"))
+							require.True(t, db.Migrator().HasColumn(&ChannelKeyEntry{}, "cost_ratio"))
 							if pass == 0 {
 								if mode == "fresh" {
 									require.NoError(t, db.Create(&rows).Error)
@@ -176,13 +178,19 @@ func TestMigrationSchemaStability(t *testing.T) {
 								var inherited []ChannelKeyEntry
 								require.NoError(t, db.Order("position, id").Find(&inherited).Error)
 								assert.Equal(t, rows, inherited, "an absent column upgrades to inheritance without changing allocations")
+								var nullRatios int64
+								require.NoError(t, db.Model(&ChannelKeyEntry{}).Where("cost_ratio IS NULL").Count(&nullRatios).Error)
+								assert.EqualValues(t, len(rows), nullRatios, "new and legacy allocations retain SQL NULL, not an invented historical ratio")
+								rows[0].CostRatio = common.GetPointer(0.0)
+								require.NoError(t, db.Model(&ChannelKeyEntry{}).Where("id = ?", rows[0].Id).Update("cost_ratio", rows[0].CostRatio).Error)
+								rows[1].CostRatio = common.GetPointer(0.5)
 								// A payload wider than VARCHAR(255) proves the new column
 								// stores the complete mapping and retains target casing.
 								rows[1].ModelMapping = `{"` + strings.Repeat("s", 200) + `":"` + strings.Repeat("T", 200) + `"}`
 								rows[1].Remark = strings.Repeat("备注", 127) + "终"
 								rows[1].ModelMappingMode = KeyModelMappingReplace
 								require.NoError(t, db.Model(&ChannelKeyEntry{}).Where("id = ?", rows[1].Id).Updates(map[string]any{
-									"model_mapping": rows[1].ModelMapping, "model_mapping_mode": rows[1].ModelMappingMode, "remark": rows[1].Remark,
+									"model_mapping": rows[1].ModelMapping, "model_mapping_mode": rows[1].ModelMappingMode, "remark": rows[1].Remark, "cost_ratio": rows[1].CostRatio,
 								}).Error)
 							}
 							var saved []ChannelKeyEntry
@@ -192,6 +200,15 @@ func TestMigrationSchemaStability(t *testing.T) {
 								assert.Equal(t, legacyIndexes, codeOperationIndexSnapshot(t, db, &ChannelKeyEntry{}), "allocation indexes must survive the additive migration")
 							}
 						}
+						// Resetting a stored fractional ratio writes SQL NULL; explicit
+						// zero on its sibling must remain distinguishable after reload.
+						require.NoError(t, db.Model(&ChannelKeyEntry{}).Where("id = ?", rows[1].Id).Update("cost_ratio", nil).Error)
+						var resetRatio ChannelKeyEntry
+						require.NoError(t, db.First(&resetRatio, rows[1].Id).Error)
+						assert.Nil(t, resetRatio.CostRatio)
+						var zeroRatio ChannelKeyEntry
+						require.NoError(t, db.First(&zeroRatio, rows[0].Id).Error)
+						assert.Equal(t, common.GetPointer(0.0), zeroRatio.CostRatio)
 						// Explicit empty updates persist a clear, including a legacy NULL.
 						require.NoError(t, db.Model(&ChannelKeyEntry{}).Where("id = ?", rows[0].Id).Update("remark", nil).Error)
 						var empty ChannelKeyEntry

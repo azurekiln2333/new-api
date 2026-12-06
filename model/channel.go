@@ -84,6 +84,9 @@ type Channel struct {
 	// KeyEntryRemarks is a read-only, ID-keyed management snapshot, never a
 	// positional configuration input or part of the public channel response.
 	KeyEntryRemarks map[int64]string `json:"-" gorm:"-"`
+	// KeyEntryCostRatios is storage-only policy projected by stable allocation
+	// ID. Missing entries retain NULL; no charging path consumes this map.
+	KeyEntryCostRatios map[int64]*float64 `json:"-" gorm:"-"`
 	// BalanceDetail is the last balance query in channel responses; see
 	// GetBalanceDetail.
 	BalanceDetail *ChannelBalanceDetail `json:"balance_detail,omitempty" gorm:"-"`

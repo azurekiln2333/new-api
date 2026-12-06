@@ -2274,6 +2274,31 @@ func CopyChannel(c *gin.Context) {
 	clone.ChannelInfo.MultiKeyScopeModes = maps.Clone(origin.ChannelInfo.MultiKeyScopeModes)
 	clone.ChannelInfo.MultiKeyUpstreamProtocols = maps.Clone(origin.ChannelInfo.MultiKeyUpstreamProtocols)
 	service.DropPluginCredentials(&clone)
+	// Carry cost policy by source allocation ID in the retained key order.
+	// DropPluginCredentials owns filtering; Insert assigns new allocation IDs.
+	clone.KeyEntryIDs = nil
+	clone.KeyEntryCostRatios = make(map[int64]*float64)
+	sourceKeys, copiedKeys := origin.GetKeys(), clone.GetKeys()
+	if !origin.ChannelInfo.IsMultiKey {
+		sourceKeys = []string{origin.Key}
+		copiedKeys = nil
+		if clone.Key != "" {
+			copiedKeys = []string{clone.Key}
+		}
+	}
+	for i, key := range sourceKeys {
+		if len(clone.KeyEntryIDs) >= len(copiedKeys) {
+			break
+		}
+		if key != copiedKeys[len(clone.KeyEntryIDs)] {
+			continue
+		}
+		id := origin.ChannelKeyEntryID(i)
+		clone.KeyEntryIDs = append(clone.KeyEntryIDs, id)
+		if ratio := origin.KeyEntryCostRatios[id]; ratio != nil {
+			clone.KeyEntryCostRatios[id] = common.GetPointer(*ratio)
+		}
+	}
 
 	if err := clone.ValidateSettings(); err != nil {
 		common.SysError(common.LogText("failed to validate cloned channel: %s", err.Error()))
@@ -2305,6 +2330,7 @@ type MultiKeyManageRequest struct {
 	Models                []string                 `json:"models,omitempty"`    // for set_key_models: the models this key may serve, empty clears the limit
 	ModelMapping          *string                  `json:"model_mapping,omitempty"`
 	ModelMappingMode      *string                  `json:"mode,omitempty"`
+	CostRatio             common.RawMessage        `json:"cost_ratio,omitempty"` // absent is invalid for set_key_cost_ratio; null clears
 	Remark                *string                  `json:"remark,omitempty"`
 	UserId                *int                     `json:"user_id,omitempty"`   // for set_key_user: the user this key is bound to, 0 unbinds
 	Apply                 bool                     `json:"apply,omitempty"`     // for sync_key_models: persist the discovered models and key scopes instead of previewing them
@@ -2359,6 +2385,7 @@ func newSingleKeyChannel(channel *model.Channel, key string, sourceIndex ...int)
 	singleKeyChannel.ChannelInfo.MultiKeyUsers = nil
 	singleKeyChannel.ChannelInfo.MultiKeyScopeModes = nil
 	singleKeyChannel.ChannelInfo.MultiKeyModelMappingModes = nil
+	singleKeyChannel.KeyEntryCostRatios = nil
 	singleKeyChannel.KeyEntryRemarks = nil
 	if len(sourceIndex) > 0 {
 		index := sourceIndex[0]
@@ -2368,6 +2395,9 @@ func newSingleKeyChannel(channel *model.Channel, key string, sourceIndex ...int)
 			singleKeyChannel.KeyEntryRevisions = []int64{channel.KeyEntryRevisions[index]}
 			singleKeyChannel.KeyEntryIDStrings = singleKeyChannel.ChannelKeyEntryIDsAsStrings()
 			entryID := channel.KeyEntryIDs[index]
+			if ratio := channel.KeyEntryCostRatios[entryID]; ratio != nil {
+				singleKeyChannel.KeyEntryCostRatios = map[int64]*float64{entryID: common.GetPointer(*ratio)}
+			}
 			singleKeyChannel.KeyEntryRemarks = map[int64]string{entryID: channel.KeyEntryRemarks[entryID]}
 			if mapping := channel.ChannelInfo.MultiKeyModelMappings[index]; mapping != "" {
 				singleKeyChannel.ChannelInfo.MultiKeyModelMappings = map[int]string{0: mapping}
@@ -2413,23 +2443,24 @@ type MultiKeyStatusResponse struct {
 }
 
 type KeyStatus struct {
-	Id               string                   `json:"id"`
-	Rev              int64                    `json:"rev"`
-	ScopeMode        string                   `json:"scope_mode"`
-	UpstreamProtocol string                   `json:"upstream_protocol"`
-	ModelMapping     string                   `json:"model_mapping"`
-	ModelMappingMode string                   `json:"model_mapping_mode"`
-	EffectiveModelMapping string              `json:"effective_model_mapping"`
-	Remark           string                   `json:"remark"`
-	Quota            *model.ChannelBudgetView `json:"quota,omitempty"`
-	Index            int                      `json:"index"`
-	Status           int                      `json:"status"` // 1: enabled, 2: disabled
-	DisabledTime     int64                    `json:"disabled_time,omitempty"`
-	Reason           string                   `json:"reason,omitempty"`
-	KeyPreview       string                   `json:"key_preview"`        // masked key for identification; never the full key
-	Models           []string                 `json:"models,omitempty"`   // models this key may serve; empty means every channel model
-	UserId           int                      `json:"user_id,omitempty"`  // user this key is bound to; 0 means a public key
-	Username         string                   `json:"username,omitempty"` // display name of the bound user
+	Id                    string                   `json:"id"`
+	Rev                   int64                    `json:"rev"`
+	ScopeMode             string                   `json:"scope_mode"`
+	UpstreamProtocol      string                   `json:"upstream_protocol"`
+	ModelMapping          string                   `json:"model_mapping"`
+	ModelMappingMode      string                   `json:"model_mapping_mode"`
+	CostRatio             *float64                 `json:"cost_ratio"`
+	EffectiveModelMapping string                   `json:"effective_model_mapping"`
+	Remark                string                   `json:"remark"`
+	Quota                 *model.ChannelBudgetView `json:"quota,omitempty"`
+	Index                 int                      `json:"index"`
+	Status                int                      `json:"status"` // 1: enabled, 2: disabled
+	DisabledTime          int64                    `json:"disabled_time,omitempty"`
+	Reason                string                   `json:"reason,omitempty"`
+	KeyPreview            string                   `json:"key_preview"`        // masked key for identification; never the full key
+	Models                []string                 `json:"models,omitempty"`   // models this key may serve; empty means every channel model
+	UserId                int                      `json:"user_id,omitempty"`  // user this key is bound to; 0 means a public key
+	Username              string                   `json:"username,omitempty"` // display name of the bound user
 
 	// TestableModels lists the channel's public models this key actually
 	// serves, in channel order. Only returned status-page rows populate it;
@@ -2534,7 +2565,7 @@ func ManageMultiKeys(c *gin.Context) {
 	}
 
 	if !channel.ChannelInfo.IsMultiKey && request.Action != "set_key_protocol" &&
-		request.Action != "set_key_model_mapping" && request.Action != "get_key_status" {
+		request.Action != "set_key_model_mapping" && request.Action != "set_key_cost_ratio" && request.Action != "get_key_status" {
 		common.ApiErrorT(c, "This channel is not in multi-key mode")
 		return
 	}
@@ -2631,6 +2662,7 @@ func ManageMultiKeys(c *gin.Context) {
 				UpstreamProtocol: channel.KeyUpstreamProtocol(i),
 				ModelMapping:     channel.ChannelInfo.MultiKeyModelMappings[i],
 				ModelMappingMode: channel.ChannelInfo.MultiKeyModelMappingModes[i],
+				CostRatio:        channel.KeyEntryCostRatios[channel.ChannelKeyEntryID(i)],
 				Remark:           channel.KeyEntryRemarks[channel.ChannelKeyEntryID(i)],
 				Index:            i,
 				Status:           status,
@@ -3175,7 +3207,7 @@ func multiKeyActionRequiresSensitiveWrite(action string) bool {
 	// the channel, so they need the same permission as deleting a key. Applying
 	// an upstream model sync changes the channel model list the same way.
 	switch action {
-	case "delete_key", "delete_disabled_keys", "set_key_models", "set_key_model_mapping", "set_key_remark", "set_key_protocol", "set_key_user", "sync_key_models", "set_key_quota", "reset_key_quota", "deduplicate_keys", "reorder_keys":
+	case "delete_key", "delete_disabled_keys", "set_key_models", "set_key_model_mapping", "set_key_cost_ratio", "set_key_remark", "set_key_protocol", "set_key_user", "sync_key_models", "set_key_quota", "reset_key_quota", "deduplicate_keys", "reorder_keys":
 		return true
 	default:
 		return false

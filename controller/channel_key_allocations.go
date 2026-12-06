@@ -142,19 +142,20 @@ func channelKeyDedupPreview(tx *gorm.DB, ch *model.Channel, entries []model.Chan
 			return plan, nil, err
 		}
 		policy := struct {
-			Protocol string
+			Protocol    string
 			MappingMode string
-			Key      string
-			Owner    int
-			Scope    string
-			Models   []string
-			Mapping  string
-			Remark   string
-			Status   int
-			Reason   string
-			Enabled  bool
-			Limit    int64
-		}{protocol, mappingMode, entry.Key, entry.BoundUserId, entry.ScopeMode, models, entry.ModelMapping, entry.Remark, entry.Status, entry.DisabledReason, account.Enabled, account.LimitQuota}
+			CostRatio   *float64
+			Key         string
+			Owner       int
+			Scope       string
+			Models      []string
+			Mapping     string
+			Remark      string
+			Status      int
+			Reason      string
+			Enabled     bool
+			Limit       int64
+		}{protocol, mappingMode, entry.CostRatio, entry.Key, entry.BoundUserId, entry.ScopeMode, models, entry.ModelMapping, entry.Remark, entry.Status, entry.DisabledReason, account.Enabled, account.LimitQuota}
 		data, err := common.Marshal(policy)
 		if err != nil {
 			return plan, nil, err
@@ -235,7 +236,7 @@ func channelKeyDedupPreview(tx *gorm.DB, ch *model.Channel, entries []model.Chan
 
 func isChannelKeyAllocationAction(action string) bool {
 	switch action {
-	case "disable_key", "enable_key", "enable_all_keys", "disable_all_keys", "delete_key", "delete_disabled_keys", "set_key_models", "set_key_model_mapping", "set_key_remark", "set_key_protocol", "set_key_user", "set_key_quota", "reset_key_quota", "deduplicate_keys", "reorder_keys":
+	case "disable_key", "enable_key", "enable_all_keys", "disable_all_keys", "delete_key", "delete_disabled_keys", "set_key_models", "set_key_model_mapping", "set_key_cost_ratio", "set_key_remark", "set_key_protocol", "set_key_user", "set_key_quota", "reset_key_quota", "deduplicate_keys", "reorder_keys":
 		return true
 	default:
 		return false
@@ -249,6 +250,28 @@ func handleChannelKeyAllocationAction(c *gin.Context, channel *model.Channel, re
 	if request.Action == "set_key_model_mapping" && (request.KeyEntryID == "" || request.ModelMapping == nil) {
 		common.ApiErrorT(c, "Invalid parameters")
 		return true
+	}
+	var costPolicy model.ChannelKeyEntry
+	if request.Action == "set_key_cost_ratio" {
+		if request.KeyEntryID == "" || len(request.CostRatio) == 0 || request.ExpectedRev == nil || *request.ExpectedRev <= 0 ||
+			(request.ExpectedRevision != nil && *request.ExpectedRevision <= 0) {
+			common.ApiErrorT(c, "Invalid parameters")
+			return true
+		}
+		kind := common.GetJsonType(request.CostRatio)
+		if kind != "number" && kind != "null" {
+			common.ApiErrorT(c, "Invalid parameters")
+			return true
+		}
+		var ratio *float64
+		if err := common.Unmarshal(request.CostRatio, &ratio); err != nil {
+			common.ApiErrorT(c, "Invalid parameters")
+			return true
+		}
+		if err := costPolicy.SetCostRatio(ratio); err != nil {
+			channelKeyManageError(c, err)
+			return true
+		}
 	}
 	if request.Action == "set_key_remark" && (request.KeyEntryID == "" || request.Remark == nil || request.ExpectedRev == nil || *request.ExpectedRev <= 0 ||
 		(request.ExpectedRevision != nil && *request.ExpectedRevision <= 0)) {
@@ -295,6 +318,7 @@ func handleChannelKeyAllocationAction(c *gin.Context, channel *model.Channel, re
 	var preview channelKeyDedupPlan
 	var removedKeys []string
 	var protocolResult gin.H
+	var costRatioResult gin.H
 	var remarkResult gin.H
 	auditActor := snapshotAuditActor(c)
 	updated, err := model.MutateChannelKeyEntries(c.Request.Context(), channel.Id, expected, func(tx *gorm.DB, current *model.Channel, entries []model.ChannelKeyEntry) ([]model.ChannelKeyEntry, []model.ChannelKeyEntry, error) {
@@ -392,7 +416,7 @@ func handleChannelKeyAllocationAction(c *gin.Context, channel *model.Channel, re
 		if err != nil {
 			return nil, nil, err
 		}
-		if (request.Action == "set_key_protocol" || request.Action == "set_key_remark") && request.KeyIndex != nil && *request.KeyIndex != index {
+		if (request.Action == "set_key_protocol" || request.Action == "set_key_cost_ratio" || request.Action == "set_key_remark") && request.KeyIndex != nil && *request.KeyIndex != index {
 			return nil, nil, model.ErrChannelKeyEntryRevisionStale
 		}
 		entry := &entries[index]
@@ -467,6 +491,10 @@ func handleChannelKeyAllocationAction(c *gin.Context, channel *model.Channel, re
 				entry.Models = string(models)
 				current.Models = strings.Join(mergeModelNames(current.GetModels(), sources), ",")
 			}
+		case "set_key_cost_ratio":
+			if err := entry.SetCostRatio(costPolicy.CostRatio); err != nil {
+				return nil, nil, err
+			}
 		case "set_key_remark":
 			if err := entry.SetRemark(*request.Remark); err != nil {
 				return nil, nil, err
@@ -511,7 +539,7 @@ func handleChannelKeyAllocationAction(c *gin.Context, channel *model.Channel, re
 			return nil, nil, nil
 		}
 		entry.ConfigRevision++
-		if request.Action == "set_key_models" || request.Action == "set_key_model_mapping" || request.Action == "set_key_protocol" || request.Action == "set_key_remark" {
+		if request.Action == "set_key_models" || request.Action == "set_key_model_mapping" || request.Action == "set_key_cost_ratio" || request.Action == "set_key_protocol" || request.Action == "set_key_remark" {
 			// persistKeyEntries advances the list revision once after this callback.
 			// The audit, catalog, scope and abilities share its transaction, so any
 			// later persistence failure also removes this audit obligation.
@@ -529,6 +557,11 @@ func handleChannelKeyAllocationAction(c *gin.Context, channel *model.Channel, re
 				params["upstream_protocol"] = entry.UpstreamProtocol
 				params["rev"] = entry.ConfigRevision
 				protocolResult = gin.H{"revision": current.ChannelInfo.KeyEntryRevision + 1, "key_entry_id": request.KeyEntryID, "rev": entry.ConfigRevision, "upstream_protocol": entry.UpstreamProtocol}
+			}
+			if request.Action == "set_key_cost_ratio" {
+				params["fields"] = []string{"cost_ratio"}
+				params["rev"] = entry.ConfigRevision
+				costRatioResult = gin.H{"revision": current.ChannelInfo.KeyEntryRevision + 1, "key_entry_id": request.KeyEntryID, "rev": entry.ConfigRevision, "cost_ratio": entry.CostRatio}
 			}
 			if request.Action == "set_key_remark" {
 				params["fields"] = []string{"remark"}
@@ -551,7 +584,7 @@ func handleChannelKeyAllocationAction(c *gin.Context, channel *model.Channel, re
 		common.ApiSuccess(c, preview)
 		return true
 	}
-	if request.Action == "set_key_models" || request.Action == "set_key_model_mapping" || request.Action == "set_key_protocol" || request.Action == "set_key_remark" {
+	if request.Action == "set_key_models" || request.Action == "set_key_model_mapping" || request.Action == "set_key_cost_ratio" || request.Action == "set_key_protocol" || request.Action == "set_key_remark" {
 		markAuditLogged(c)
 	} else {
 		recordManageAudit(c, "channel.multi_key_manage", map[string]any{"id": channel.Id, "action": request.Action, "entry_id": request.KeyEntryID, "revision": updated.ChannelInfo.KeyEntryRevision})
@@ -584,6 +617,8 @@ func handleChannelKeyAllocationAction(c *gin.Context, channel *model.Channel, re
 				return true
 			}
 		}
+	} else if request.Action == "set_key_cost_ratio" {
+		common.ApiSuccess(c, costRatioResult)
 	} else if request.Action == "set_key_remark" {
 		common.ApiSuccess(c, remarkResult)
 	} else if request.Action == "set_key_protocol" {
