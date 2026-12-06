@@ -137,8 +137,13 @@ func channelKeyDedupPreview(tx *gorm.DB, ch *model.Channel, entries []model.Chan
 		if err != nil {
 			return plan, nil, err
 		}
+		mappingMode, err := model.NormalizeKeyModelMappingMode(entry.ModelMappingMode, entry.ModelMapping)
+		if err != nil {
+			return plan, nil, err
+		}
 		policy := struct {
 			Protocol string
+			MappingMode string
 			Key      string
 			Owner    int
 			Scope    string
@@ -149,7 +154,7 @@ func channelKeyDedupPreview(tx *gorm.DB, ch *model.Channel, entries []model.Chan
 			Reason   string
 			Enabled  bool
 			Limit    int64
-		}{protocol, entry.Key, entry.BoundUserId, entry.ScopeMode, models, entry.ModelMapping, entry.Remark, entry.Status, entry.DisabledReason, account.Enabled, account.LimitQuota}
+		}{protocol, mappingMode, entry.Key, entry.BoundUserId, entry.ScopeMode, models, entry.ModelMapping, entry.Remark, entry.Status, entry.DisabledReason, account.Enabled, account.LimitQuota}
 		data, err := common.Marshal(policy)
 		if err != nil {
 			return plan, nil, err
@@ -436,7 +441,11 @@ func handleChannelKeyAllocationAction(c *gin.Context, channel *model.Channel, re
 				current.Models = strings.Join(mergeModelNames(current.GetModels(), models), ",")
 			}
 		case "set_key_model_mapping":
-			if err := entry.SetModelMapping(*request.ModelMapping, current); err != nil {
+			var modes []string
+			if request.ModelMappingMode != nil {
+				modes = []string{*request.ModelMappingMode}
+			}
+			if err := entry.SetModelMapping(*request.ModelMapping, current, modes...); err != nil {
 				return nil, nil, err
 			}
 			if entry.ModelMapping != "" {
@@ -512,6 +521,10 @@ func handleChannelKeyAllocationAction(c *gin.Context, channel *model.Channel, re
 				"entry_id": strconv.FormatInt(entry.Id, 10),
 				"revision": current.ChannelInfo.KeyEntryRevision + 1,
 			}
+			if request.Action == "set_key_model_mapping" {
+				params["fields"] = []string{"model_mapping", "model_mapping_mode"}
+				params["mode"] = entry.ModelMappingMode
+			}
 			if request.Action == "set_key_protocol" {
 				params["upstream_protocol"] = entry.UpstreamProtocol
 				params["rev"] = entry.ConfigRevision
@@ -558,8 +571,14 @@ func handleChannelKeyAllocationAction(c *gin.Context, channel *model.Channel, re
 				if scopeMode == "" {
 					scopeMode = "all"
 				}
+				effectiveMapping, err := updated.GetModelMappingForKey(i)
+				if err != nil {
+					channelKeyManageError(c, err)
+					return true
+				}
 				common.ApiSuccess(c, gin.H{"revision": updated.ChannelInfo.KeyEntryRevision, "key_entry_id": request.KeyEntryID,
 					"rev": updated.KeyEntryRevisions[i], "model_mapping": updated.ChannelInfo.MultiKeyModelMappings[i],
+					"model_mapping_mode": updated.ChannelInfo.MultiKeyModelMappingModes[i], "effective_model_mapping": effectiveMapping,
 					"models": append([]string{}, updated.ChannelInfo.MultiKeyModels[i]...), "scope_mode": scopeMode,
 					"channel_models": append([]string{}, normalizeModelNames(updated.GetModels())...)})
 				return true

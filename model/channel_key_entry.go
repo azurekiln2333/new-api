@@ -92,6 +92,7 @@ type ChannelKeyEntry struct {
 	UpstreamProtocol string `json:"upstream_protocol" gorm:"type:varchar(16);not null;default:'inherit'"`
 	Models           string `json:"-" gorm:"type:text;not null"`
 	ModelMapping     string `json:"-" gorm:"type:text"`
+	ModelMappingMode string `json:"model_mapping_mode" gorm:"type:varchar(16)"`
 	Remark           string `json:"remark" gorm:"type:text"`
 	Status           int    `json:"status" gorm:"not null;default:1"`
 	DisabledReason   string `json:"disabled_reason,omitempty" gorm:"type:text"`
@@ -152,8 +153,34 @@ func (entry *ChannelKeyEntry) SetKeyModels(models []string) error {
 	return nil
 }
 
-// Key mappings overlay exact source rules on the channel mapping. Empty input
-// clears the override; bounded JSON objects retain exact model-ID spelling.
+const (
+	KeyModelMappingInherit = "inherit"
+	KeyModelMappingOverlay = "overlay"
+	KeyModelMappingReplace = "replace"
+)
+
+// NormalizeKeyModelMappingMode derives only legacy missing modes. Unknown modes
+// never fall back to inheritance or overlay.
+func NormalizeKeyModelMappingMode(mode, raw string) (string, error) {
+	switch mode {
+	case KeyModelMappingInherit, KeyModelMappingOverlay, KeyModelMappingReplace:
+		return mode, nil
+	case "":
+		normalized, err := normalizeKeyModelMapping(raw)
+		if err != nil {
+			return "", err
+		}
+		if normalized == "" {
+			return KeyModelMappingInherit, nil
+		}
+		return KeyModelMappingOverlay, nil
+	default:
+		return "", errors.New("Invalid key model mapping")
+	}
+}
+
+// Bounded JSON objects retain exact model-ID spelling. Empty input represents
+// an empty map; the mode determines whether it inherits or disables mapping.
 func normalizeKeyModelMapping(raw string) (string, error) {
 	invalid := errors.New("Invalid key model mapping")
 	raw = strings.TrimSpace(raw)
@@ -181,15 +208,30 @@ func normalizeKeyModelMapping(raw string) (string, error) {
 	return string(encoded), err
 }
 
-// SetModelMapping rejects cycles introduced by the override plus inherited
-// rules before anything is persisted. Runtime resolution uses the same overlay.
-func (entry *ChannelKeyEntry) SetModelMapping(raw string, channel *Channel) error {
+// SetModelMapping validates the map actually used. Omitting mode preserves the
+// legacy overlay / clear-to-inherit mutation contract.
+func (entry *ChannelKeyEntry) SetModelMapping(raw string, channel *Channel, modes ...string) error {
 	normalized, err := normalizeKeyModelMapping(raw)
 	if err != nil {
 		return err
 	}
+	mode := ""
+	if len(modes) > 0 {
+		mode = modes[0]
+		if mode == "" {
+			return errors.New("Invalid key model mapping")
+		}
+	}
+	mode, err = NormalizeKeyModelMappingMode(mode, normalized)
+	if err != nil {
+		return err
+	}
+	if mode == KeyModelMappingInherit {
+		normalized = ""
+	}
 	candidate := *channel
 	candidate.ChannelInfo.MultiKeyModelMappings = map[int]string{0: normalized}
+	candidate.ChannelInfo.MultiKeyModelMappingModes = map[int]string{0: mode}
 	merged, err := candidate.GetModelMappingForKey(0)
 	if err != nil {
 		return errors.New("Invalid key model mapping")
@@ -204,6 +246,7 @@ func (entry *ChannelKeyEntry) SetModelMapping(raw string, channel *Channel) erro
 		}
 	}
 	entry.ModelMapping = normalized
+	entry.ModelMappingMode = mode
 	return nil
 }
 
@@ -292,6 +335,7 @@ func (channel *Channel) applyKeyEntryProjection(entries []ChannelKeyEntry) error
 	info := &channel.ChannelInfo
 	info.MultiKeyModels = nil
 	info.MultiKeyModelMappings = nil
+	info.MultiKeyModelMappingModes = nil
 	info.MultiKeyScopeModes = nil
 	info.MultiKeyUpstreamProtocols = nil
 	info.MultiKeyUsers = nil
@@ -313,6 +357,14 @@ func (channel *Channel) applyKeyEntryProjection(entries []ChannelKeyEntry) error
 			}
 			info.MultiKeyUpstreamProtocols[i] = protocol
 		}
+		mode, err := NormalizeKeyModelMappingMode(entry.ModelMappingMode, entry.ModelMapping)
+		if err != nil {
+			return err
+		}
+		if info.MultiKeyModelMappingModes == nil {
+			info.MultiKeyModelMappingModes = make(map[int]string)
+		}
+		info.MultiKeyModelMappingModes[i] = mode
 		keys = append(keys, entry.Key)
 		if entry.ModelMapping != "" {
 			if info.MultiKeyModelMappings == nil {
@@ -414,6 +466,8 @@ func syncKeyEntryAttributesFromProjection(entries []ChannelKeyEntry, channel *Ch
 	for i := range entries {
 		entry := &entries[i]
 		before := *entry
+		// Mapping and its mode stay on the stable row, like protocol and
+		// Remark; legacy index projections cannot overwrite those policies.
 		entry.BoundUserId = channel.ChannelInfo.MultiKeyUsers[i]
 		_ = entry.SetKeyModels(channel.ChannelInfo.MultiKeyModels[i])
 		if mode := channel.ChannelInfo.MultiKeyScopeModes[i]; mode != "" {
@@ -471,6 +525,11 @@ func persistKeyEntries(tx *gorm.DB, channel *Channel, entries, retired []Channel
 			return err
 		}
 		entry.ModelMapping = normalizedMapping
+		mode, err := NormalizeKeyModelMappingMode(entry.ModelMappingMode, normalizedMapping)
+		if err != nil {
+			return err
+		}
+		entry.ModelMappingMode = mode
 		if err := entry.SetRemark(entry.Remark); err != nil {
 			return err
 		}
@@ -491,7 +550,7 @@ func persistKeyEntries(tx *gorm.DB, channel *Channel, entries, retired []Channel
 				return err
 			}
 		} else {
-			if err := tx.Model(&ChannelKeyEntry{}).Where("id = ? AND channel_id = ? AND retired_at = 0", entry.Id, channel.Id).Select("position", "key", "credential_ref", "bound_user_id", "scope_mode", "upstream_protocol", "models", "model_mapping", "remark", "status", "disabled_reason", "disabled_time", "config_revision", "updated_time").Updates(entry).Error; err != nil {
+			if err := tx.Model(&ChannelKeyEntry{}).Where("id = ? AND channel_id = ? AND retired_at = 0", entry.Id, channel.Id).Select("position", "key", "credential_ref", "bound_user_id", "scope_mode", "upstream_protocol", "models", "model_mapping", "model_mapping_mode", "remark", "status", "disabled_reason", "disabled_time", "config_revision", "updated_time").Updates(entry).Error; err != nil {
 				return err
 			}
 		}
@@ -615,7 +674,7 @@ func CreateChannelKeyEntries(tx *gorm.DB, channel *Channel) error {
 		if value, ok := channel.ChannelInfo.MultiKeyStatusList[i]; ok {
 			status = value
 		}
-		entry := ChannelKeyEntry{Key: key, BoundUserId: channel.ChannelInfo.MultiKeyUsers[i], ModelMapping: channel.ChannelInfo.MultiKeyModelMappings[i], Status: status, DisabledReason: channel.ChannelInfo.MultiKeyDisabledReason[i], DisabledTime: channel.ChannelInfo.MultiKeyDisabledTime[i], UpstreamProtocol: channel.KeyUpstreamProtocol(i)}
+		entry := ChannelKeyEntry{Key: key, BoundUserId: channel.ChannelInfo.MultiKeyUsers[i], ModelMapping: channel.ChannelInfo.MultiKeyModelMappings[i], ModelMappingMode: channel.ChannelInfo.MultiKeyModelMappingModes[i], Status: status, DisabledReason: channel.ChannelInfo.MultiKeyDisabledReason[i], DisabledTime: channel.ChannelInfo.MultiKeyDisabledTime[i], UpstreamProtocol: channel.KeyUpstreamProtocol(i)}
 		if err := entry.SetKeyModels(channel.ChannelInfo.MultiKeyModels[i]); err != nil {
 			return err
 		}
@@ -655,7 +714,7 @@ func ReadChannelKeyEntriesSnapshot(ctx context.Context, channelID int) (*Channel
 	}
 	// Only a legacy row needs the existing migration transaction, which reloads
 	// under its own lock before creating entries. Never migrate a stale snapshot.
-	if channel.ChannelInfo.IsMultiKey && channel.ChannelInfo.KeyEntryRevision == 0 {
+	if channel.ChannelInfo.KeyEntryRevision == 0 {
 		if err := ensureChannelKeyEntries(ctx, &channel); err != nil {
 			return nil, err
 		}

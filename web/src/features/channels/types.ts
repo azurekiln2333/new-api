@@ -49,6 +49,8 @@ export type ChannelUpstreamProtocol = z.infer<
   typeof channelUpstreamProtocolSchema
 >
 
+export type KeyModelMappingMode = 'inherit' | 'overlay' | 'replace'
+
 export const channelInfoSchema = z.object({
   model_unavailable: z.array(channelModelUnavailabilitySchema).optional(),
   key_entry_revision: z.number().optional(),
@@ -393,8 +395,10 @@ export interface KeyStatus {
   user_id?: number
   username?: string
   scope_mode?: 'all' | 'allowlist'
-  /** Only this allocation's overrides; empty inherits the channel mapping. */
+  /** Stored Key map; the explicit mode determines inheritance. */
   model_mapping?: string
+  model_mapping_mode?: KeyModelMappingMode
+  effective_model_mapping?: string
   /** Stable operator note for this allocation; an empty string clears it. */
   remark?: string
   upstream_protocol?: ChannelUpstreamProtocol
@@ -592,7 +596,8 @@ export interface MultiKeyManageParams {
   status?: number // 1=enabled, 2=manual_disabled, 3=auto_disabled
   upstream_protocol?: ChannelUpstreamProtocol // set_key_protocol: explicitly present
   models?: string[] // set_key_models: empty array clears the restriction
-  model_mapping?: string // set_key_model_mapping: empty restores inheritance
+  model_mapping?: string // Empty replaces with no mapping in replace mode.
+  mode?: KeyModelMappingMode // Omission retains legacy overlay/clear semantics.
   add_models?: boolean // merge additions without replacing the current scope
   model_selections?: MultiKeyModelSelection[] // explicit per-Key discovery additions
   user_id?: number // set_key_user: 0 unbinds

@@ -12,6 +12,66 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestKeyModelMappingModesResolveOnlyEffectiveRules(t *testing.T) {
+	channelMapping := `{"alias":"Channel-Upstream","shared":"Shared-Upstream"}`
+	for _, tc := range []struct {
+		name string
+		mode string
+		mapping string
+		wantMode string
+		wantAlias string
+		wantShared string
+	}{
+		{name: "legacy empty", wantMode: KeyModelMappingInherit, wantAlias: "Channel-Upstream", wantShared: "Shared-Upstream"},
+		{name: "legacy empty object", mapping: "{}", wantMode: KeyModelMappingInherit, wantAlias: "Channel-Upstream", wantShared: "Shared-Upstream"},
+		{name: "legacy overlay", mapping: `{"alias":"Key-Upstream"}`, wantMode: KeyModelMappingOverlay, wantAlias: "Key-Upstream", wantShared: "Shared-Upstream"},
+		{name: "replace empty", mode: KeyModelMappingReplace, wantMode: KeyModelMappingReplace, wantAlias: "alias", wantShared: "shared"},
+		{name: "replace nonempty", mode: KeyModelMappingReplace, mapping: `{"alias":"Key-Upstream"}`, wantMode: KeyModelMappingReplace, wantAlias: "Key-Upstream", wantShared: "shared"},
+		{name: "explicit inherit", mode: KeyModelMappingInherit, mapping: `{"alias":"unused"}`, wantMode: KeyModelMappingInherit, wantAlias: "Channel-Upstream", wantShared: "Shared-Upstream"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			channel := Channel{ModelMapping: &channelMapping, ChannelInfo: ChannelInfo{
+				MultiKeyModelMappings: map[int]string{0: tc.mapping},
+				MultiKeyModelMappingModes: map[int]string{0: tc.mode},
+			}}
+			mode, err := channel.KeyModelMappingMode(0)
+			require.NoError(t, err)
+			assert.Equal(t, tc.wantMode, mode)
+			alias, ok := channel.RoutingUpstreamModelNameForKey(0, "alias")
+			require.True(t, ok)
+			assert.Equal(t, tc.wantAlias, alias)
+			shared, ok := channel.RoutingUpstreamModelNameForKey(0, "shared")
+			require.True(t, ok)
+			assert.Equal(t, tc.wantShared, shared)
+		})
+	}
+
+	channel := Channel{Key: "selected-key", Models: "alias", ModelMapping: &channelMapping,
+		ChannelInfo: ChannelInfo{MultiKeyModelMappingModes: map[int]string{0: "unknown"}}}
+	_, err := channel.GetModelMappingForKey(0)
+	require.Error(t, err)
+	assert.False(t, channel.KeyServesModel(0, "alias"))
+	assert.Empty(t, channel.PublicModels())
+	_, _, apiErr := channel.GetNextEnabledKeyFor("alias", 0)
+	assert.NotNil(t, apiErr)
+
+	entry := ChannelKeyEntry{}
+	require.NoError(t, entry.SetModelMapping(`{"Channel-Upstream":"alias"}`, &channel, KeyModelMappingReplace))
+	before := entry
+	assert.Error(t, entry.SetModelMapping(`{"Channel-Upstream":"alias"}`, &channel, KeyModelMappingOverlay))
+	assert.Equal(t, before, entry, "a cycle through inherited edges cannot partially mutate the row")
+	assert.Error(t, entry.SetModelMapping(`{"a":"b","b":"a"}`, &channel, KeyModelMappingReplace))
+	assert.Error(t, entry.SetModelMapping("", &channel, "unknown"))
+	assert.Error(t, entry.SetModelMapping("", &channel, ""))
+	require.NoError(t, entry.SetModelMapping("{}", &channel, KeyModelMappingReplace))
+	assert.Equal(t, KeyModelMappingReplace, entry.ModelMappingMode)
+	assert.Empty(t, entry.ModelMapping)
+	require.NoError(t, entry.SetModelMapping(`{"alias":"Key-Upstream"}`, &channel))
+	assert.Equal(t, KeyModelMappingOverlay, entry.ModelMappingMode)
+	require.NoError(t, entry.SetModelMapping("", &channel))
+	assert.Equal(t, KeyModelMappingInherit, entry.ModelMappingMode)
+}
+
 // TestChannelModelUnavailability covers the persisted upstream "model missing"
 // observation: it must skip only the recorded channel, model and credential,
 // survive a cache reload, refuse to attach to a replaced key or mapping, and be
