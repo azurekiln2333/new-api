@@ -601,6 +601,42 @@ test('only the model list scrolls while test controls and the footer stay outsid
   expect(within(footer).getByRole('button', { name: 'Close' })).toBeVisible()
 })
 
+test('the split header keeps pinned actions above the scrolling cells on the dialog surface', async () => {
+  render(<DialogHarness channel={channel(1)} />)
+
+  const region = await screen.findByRole('region', { name: 'Channel models' })
+  const actionsHeader = within(region).getByRole('columnheader', {
+    name: 'Actions',
+  })
+  const header = actionsHeader.closest('thead')
+  const actionsCell = within(region)
+    .getByRole('button', { name: 'Test Connection' })
+    .closest('td')
+
+  expect(header).toHaveClass(
+    'sticky',
+    'top-0',
+    'z-20',
+    'bg-(--table-header-bg)',
+    '[--table-header-bg:var(--popover)]',
+    '[--table-header-hover:var(--popover)]'
+  )
+  for (const name of ['Model', 'Status', 'Result']) {
+    expect(header).toContainElement(
+      within(region).getByRole('columnheader', { name })
+    )
+  }
+  expect(actionsHeader).toHaveClass(
+    'sticky',
+    'right-0',
+    '[background-color:var(--table-header-bg,var(--table-header))]'
+  )
+  expect(actionsHeader.closest('tr')).toHaveClass(
+    'hover:[background-color:var(--table-header-hover)]'
+  )
+  expect(actionsCell).toHaveClass('sticky', 'right-0', 'z-10', 'bg-popover')
+})
+
 test('a short viewport keeps secondary settings out of the model list and footer', async () => {
   vi.stubGlobal('innerWidth', 360)
   vi.stubGlobal('innerHeight', 400)
