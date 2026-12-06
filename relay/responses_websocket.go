@@ -43,6 +43,24 @@ const responsesWSWriteTimeout = 30 * time.Second
 // middleware around one complete request, without a second HTTP connection.
 type ResponsesWSRequestRunner func(*http.Request, string, func(*gin.Context) *types.NewAPIError) *types.NewAPIError
 
+type responsesWSErrorLogKey struct{}
+
+// This holder outlives only one middleware invocation. It carries a detached
+// diagnostic draft, never the pooled request context or writer.
+type responsesWSErrorLogHolder struct {
+	draft *service.DeferredRelayErrorLog
+}
+
+// SetResponsesWSErrorLog transfers the detached middleware draft to the turn
+// that owns the final write. Standalone runners have no turn holder.
+func SetResponsesWSErrorLog(request *http.Request, draft *service.DeferredRelayErrorLog) bool {
+	if holder, ok := request.Context().Value(responsesWSErrorLogKey{}).(*responsesWSErrorLogHolder); ok {
+		holder.draft = draft
+		return true
+	}
+	return false
+}
+
 type responsesWSCreateEvent struct {
 	Type     string            `json:"type"`
 	EventID  string            `json:"event_id,omitempty"`
@@ -197,7 +215,10 @@ func (s *responsesWSSession) runRequest(state *responsesWSCallState, message []b
 	var apiErr *types.NewAPIError
 	var clientError *types.NewAPIError
 	var upstreamURLs []string
+	errorLog := &responsesWSErrorLogHolder{}
 	defer func() {
+		var delivered *service.GatewayErrorResponse
+		defer func() { errorLog.draft.Write(delivered) }()
 		if recovered := recover(); recovered != nil {
 			apiErr = types.NewError(fmt.Errorf("responses websocket request panic: %v", recovered), types.ErrorCodeBadResponse, types.ErrOptionWithSkipRetry())
 			state.closeCode = websocket.CloseInternalServerErr
@@ -223,6 +244,8 @@ func (s *responsesWSSession) runRequest(state *responsesWSCallState, message []b
 				state.closeCode = websocket.CloseInternalServerErr
 			} else if err := s.client.WriteMessage(outgoing.kind, outgoing.body); err != nil {
 				state.closeCode = websocket.CloseInternalServerErr
+			} else if apiErr == nil || types.IsRecordErrorLog(apiErr) {
+				delivered = service.GatewayErrorResponseFromPayload(outgoing.body, 0)
 			}
 		}
 		if state.closeCode != 0 {
@@ -233,7 +256,7 @@ func (s *responsesWSSession) runRequest(state *responsesWSCallState, message []b
 		s.stateMu.Unlock()
 		s.clientWriteMu.Unlock()
 	}()
-	request := s.request.Clone(s.ctx)
+	request := s.request.Clone(context.WithValue(s.ctx, responsesWSErrorLogKey{}, errorLog))
 	request.Body = io.NopCloser(bytes.NewReader(message))
 	request.ContentLength = int64(len(message))
 	request.Header.Set("Content-Type", "application/json")
@@ -246,6 +269,9 @@ func (s *responsesWSSession) runRequest(state *responsesWSCallState, message []b
 		callErr := s.runCall(c, state, create)
 		upstreamURLs = common.UpstreamAddresses(c)
 		clientError = service.PrepareSafeClientError(c, callErr)
+		if draft := service.TakeDeferredRelayErrorLog(c); draft != nil {
+			errorLog.draft = draft
+		}
 		return callErr
 	})
 	if apiErr != nil && (apiErr.StatusCode == http.StatusUnauthorized || apiErr.StatusCode == http.StatusForbidden) {
@@ -272,6 +298,7 @@ func (s *responsesWSSession) runCall(c *gin.Context, state *responsesWSCallState
 	// stopErr is the error the client gets for a response a request plugin
 	// stopped while checking its text.
 	var stopErr *types.NewAPIError
+	var terminalError *types.NewAPIError
 	defer func() {
 		if recovered := recover(); recovered != nil {
 			apiErr = types.NewError(fmt.Errorf("responses websocket call panic: %v", recovered), types.ErrorCodeBadResponse, types.ErrOptionWithSkipRetry())
@@ -309,6 +336,10 @@ func (s *responsesWSSession) runCall(c *gin.Context, state *responsesWSCallState
 		}
 		// The request plugins' report hooks get the response once it settled.
 		requestplugin.Report(c, types.RelayFormatOpenAIResponses, info, ingressRecord, cmp.Or(apiErr, stopErr))
+		if finalError := cmp.Or(apiErr, stopErr, terminalError); finalError != nil &&
+			!c.GetBool("request_error_log_excluded") {
+			service.DeferRelayErrorLog(c, policy.CurrentChannelID, finalError, info)
+		}
 	}()
 	if modelName == "" {
 		return newResponsesWSInvalidRequestError(errors.New("model is required"))
@@ -333,7 +364,7 @@ func (s *responsesWSSession) runCall(c *gin.Context, state *responsesWSCallState
 	if ingressErr != nil {
 		ingress := &relaycommon.RelayInfo{}
 		ingress.SetRequestPluginIngress(ingressSteps, ingressRecord)
-		service.RecordRelayErrorLog(c, 0, ingressErr, ingress)
+		service.DeferRelayErrorLog(c, 0, ingressErr, ingress)
 		return ingressErr
 	}
 	if changed {
@@ -420,6 +451,9 @@ func (s *responsesWSSession) runCall(c *gin.Context, state *responsesWSCallState
 				}
 				lastBusy = selectionErr
 			}
+			if draft := service.TakeDeferredRelayErrorLog(c); draft != nil {
+				draft.Write(nil)
+			}
 			if info == nil {
 				info = relaycommon.GenRelayInfoResponses(c, &create.Request)
 				info.IsStream = true
@@ -470,7 +504,7 @@ func (s *responsesWSSession) runCall(c *gin.Context, state *responsesWSCallState
 				service.ResetStatusCode(apiErr, c.GetString("status_code_mapping"))
 				decision := service.DecideRelayRetry(c, apiErr, common.RetryTimes-retry.GetRetry())
 				service.RecordPolicyFailure(c, channel.Id, apiErr, decision)
-				service.ProcessChannelError(c, *types.NewChannelError(channel.Id, channel.Type, channel.Name, channel.ChannelInfo.IsMultiKey, info.ApiKey, channel.GetAutoBan()), apiErr, info)
+				service.ProcessChannelError(c, *types.NewChannelError(channel.Id, channel.Type, channel.Name, channel.ChannelInfo.IsMultiKey, info.ApiKey, channel.GetAutoBan()), apiErr, info, true)
 				if decision.Action == "retry" {
 					// Keep a final attempt's reservation for the deferred fee policy.
 					service.ReleaseAttemptChannelBudget(c, info)
@@ -635,6 +669,11 @@ func (s *responsesWSSession) runCall(c *gin.Context, state *responsesWSCallState
 						continue
 					}
 					if accepted {
+						upstreamError := rejection.Error
+						if upstreamError == nil {
+							upstreamError = &types.OpenAIError{Message: event.Message, Code: event.Code}
+						}
+						terminalError = types.WithOpenAIError(*upstreamError, rejection.Status)
 						if rejection.Error != nil {
 							code := ""
 							if rejection.Error.Code != nil {
@@ -673,6 +712,23 @@ func (s *responsesWSSession) runCall(c *gin.Context, state *responsesWSCallState
 			}
 			switch event.Type {
 			case "response.completed", "response.done", "response.incomplete", "response.failed", "response.cancelled", "response.canceled":
+				// Only a projected terminal error needs a response snapshot. Empty
+				// error members on successful events are inert. Keep the original
+				// provider envelope for diagnostics, independent of settlement.
+				if service.GatewayErrorResponseFromPayload(clientIncoming.body, 0) != nil {
+					var upstreamError *types.OpenAIError
+					for _, path := range []string{"error", "response.error", "response.status_details.error"} {
+						var errorField any
+						if common.UnmarshalJsonStr(ojson.GetBytesNoCopy(incoming.body, path).Raw, &errorField) == nil && errorField != nil {
+							upstreamError = dto.GetOpenAIError(errorField)
+							break
+						}
+					}
+					if upstreamError == nil {
+						upstreamError = &types.OpenAIError{Message: "upstream websocket response failed"}
+					}
+					terminalError = types.WithOpenAIError(*upstreamError, http.StatusBadGateway)
+				}
 				if event.Response != nil {
 					s.lastResponseID = event.Response.ID
 				}
@@ -931,7 +987,7 @@ func reloadResponsesWSCreate(c *gin.Context, create *responsesWSCreateRequest) *
 func recordResponsesWSPluginError(c *gin.Context, info *relaycommon.RelayInfo, apiErr *types.NewAPIError) {
 	switch apiErr.GetErrorCode() {
 	case types.ErrorCodeRequestRejected, types.ErrorCodeRequestPluginFailed:
-		service.RecordRelayErrorLog(c, info.ChannelId, apiErr, info)
+		service.DeferRelayErrorLog(c, info.ChannelId, apiErr, info)
 	}
 }
 

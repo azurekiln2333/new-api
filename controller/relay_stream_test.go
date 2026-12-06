@@ -666,6 +666,11 @@ func TestRealtimeUpstreamErrorProjection(t *testing.T) {
 				c.Set(common.RequestIdKey, "realtime-handshake-request")
 				projected := service.PrepareSafeClientError(c, wrapped)
 				helper.WssError(c, client, projected.ToOpenAIError(), wrapped)
+				snapshot, recorded := common.GetContextKeyType[service.GatewayErrorResponse](c, constant.ContextKeyGatewayErrorResponse)
+				assert.True(t, recorded)
+				assert.Equal(t, projected.ToOpenAIError().Message, snapshot.Message)
+				assert.Zero(t, snapshot.Status, "an upgraded WebSocket has no per-event HTTP status")
+				assert.Equal(t, tc.upstream, snapshot.UpstreamStatus)
 				finished <- projected
 			})
 			gateway := httptest.NewServer(engine)

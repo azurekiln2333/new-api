@@ -518,8 +518,7 @@ func writeConvertedTerminalError(c *gin.Context, info *relaycommon.RelayInfo, st
 		if err != nil {
 			return
 		}
-		_, _ = c.Writer.Write([]byte("event: error\ndata: " + string(body) + "\n\n"))
-		_ = helper.FlushWriter(c)
+		_ = helper.ResponseChunkData(c, dto.ResponsesStreamResponse{Type: "error"}, string(body))
 		return
 	}
 	envelope := gin.H{"error": streamErr.ToOpenAIError(common.UpstreamAddresses(c)...)}
@@ -528,6 +527,5 @@ func writeConvertedTerminalError(c *gin.Context, info *relaycommon.RelayInfo, st
 	if err != nil {
 		return
 	}
-	_, _ = c.Writer.Write([]byte("data: " + string(payload) + "\n\n"))
-	_ = helper.FlushWriter(c)
+	_ = helper.StringData(c, string(payload))
 }

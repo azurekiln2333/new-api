@@ -356,8 +356,7 @@ func writeResponsesTerminalError(c *gin.Context, failure *types.NewAPIError) {
 	if err != nil {
 		return
 	}
-	_, _ = c.Writer.Write([]byte("event: response.failed\ndata: " + string(body) + "\n\n"))
-	helper.FlushWriter(c)
+	_ = helper.ResponseChunkData(c, dto.ResponsesStreamResponse{Type: "response.failed"}, string(body))
 }
 func rewriteSGLangResponsesCreatedAt(info *relaycommon.RelayInfo, payload []byte, path string, createdAt dto.IntValue) []byte {
 	if info.GetChannelType() != constant.ChannelTypeSGLang {

@@ -13,6 +13,7 @@ import (
 	"github.com/QuantumNous/new-api/logger"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
+	"github.com/QuantumNous/new-api/service"
 
 	"github.com/gin-gonic/gin"
 	"github.com/gorilla/websocket"
@@ -252,10 +253,18 @@ func writeStreamFrame(c *gin.Context, event, data string) error {
 		event = strings.NewReplacer("\r", "\\r", "\n", "\\n").Replace(event)
 		frame = "event: " + event + "\n" + frame
 	}
-	if _, err := c.Writer.Write([]byte(frame)); err != nil {
+	if n, err := c.Writer.Write([]byte(frame)); err != nil {
+		return err
+	} else if n != len(frame) {
+		return fmt.Errorf("short stream frame write: %d of %d bytes", n, len(frame))
+	}
+	if err := FlushWriter(c); err != nil {
 		return err
 	}
-	return FlushWriter(c)
+	if gate := StreamCommitGateFrom(c); gate == nil || gate.Committed() {
+		service.RecordGatewayErrorResponse(c, []byte(data), c.Writer.Status())
+	}
+	return nil
 }
 
 func PingData(c *gin.Context) error {
@@ -320,11 +329,12 @@ func WssError(c *gin.Context, ws *websocket.Conn, openaiError types.OpenAIError,
 		"error":    &openaiError,
 	}
 	if len(apiErrors) > 0 {
-		if status, ok := apiErrors[0].GetUpstreamStatusCode(); ok {
-			errorObj["upstream_status"] = status
-		}
+		service.AddOutboundUpstreamStatus(errorObj, apiErrors[0])
 	}
-	_ = WssObject(c, ws, errorObj)
+	body, err := common.Marshal(errorObj)
+	if err == nil && ws.WriteMessage(websocket.TextMessage, body) == nil {
+		service.RecordGatewayErrorResponse(c, body, 0)
+	}
 }
 
 func GetResponseID(c *gin.Context) string {

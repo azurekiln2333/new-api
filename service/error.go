@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/constant"
 	taskdto "github.com/QuantumNous/new-api/dto"
 	"github.com/QuantumNous/new-api/i18n"
 	"github.com/QuantumNous/new-api/logger"
@@ -21,6 +22,73 @@ import (
 
 	"github.com/gin-gonic/gin"
 )
+
+// GatewayErrorResponse records the message actually written to the client.
+// Status is absent for WebSocket frames, which have no per-turn HTTP response.
+type GatewayErrorResponse struct {
+	Message        string `json:"message"`
+	Status         int    `json:"status,omitempty"`
+	UpstreamStatus int    `json:"-"`
+}
+
+// GatewayErrorResponseFromPayload reads only the already projected wire body.
+// Callers publish it after a complete write (and, for SSE, a successful flush).
+func GatewayErrorResponseFromPayload(payload []byte, status int) *GatewayErrorResponse {
+	var envelope struct {
+		UpstreamStatus int                `json:"upstream_status"`
+		Error          *types.OpenAIError `json:"error"`
+		Response       *struct {
+			Error         *types.OpenAIError `json:"error"`
+			StatusDetails *struct {
+				Error *types.OpenAIError `json:"error"`
+			} `json:"status_details"`
+		} `json:"response"`
+	}
+	if common.Unmarshal(payload, &envelope) != nil {
+		return nil
+	}
+	wireError := envelope.Error
+	if wireError == nil && envelope.Response != nil {
+		wireError = envelope.Response.Error
+		if wireError == nil && envelope.Response.StatusDetails != nil {
+			wireError = envelope.Response.StatusDetails.Error
+		}
+	}
+	if wireError == nil || wireError.Message == "" {
+		return nil
+	}
+	if status < 100 || status > 599 {
+		status = 0
+	}
+	upstreamStatus := envelope.UpstreamStatus
+	if upstreamStatus < 100 || upstreamStatus > 599 {
+		upstreamStatus = 0
+	}
+	return &GatewayErrorResponse{Message: wireError.Message, Status: status, UpstreamStatus: upstreamStatus}
+}
+
+func RecordGatewayErrorResponse(c *gin.Context, payload []byte, status int) {
+	if c == nil {
+		return
+	}
+	if response := GatewayErrorResponseFromPayload(payload, status); response != nil {
+		common.SetContextKey(c, constant.ContextKeyGatewayErrorResponse, *response)
+	}
+}
+
+// WriteGatewayErrorJSON retains the actual writer status when output has
+// already started, instead of recording the requested status as delivered.
+func WriteGatewayErrorJSON(c *gin.Context, status int, payload map[string]any) {
+	body, err := common.Marshal(payload)
+	if err != nil {
+		return
+	}
+	c.Header("Content-Type", "application/json; charset=utf-8")
+	c.Status(status)
+	if n, err := c.Writer.Write(body); err == nil && n == len(body) {
+		RecordGatewayErrorResponse(c, body, c.Writer.Status())
+	}
+}
 
 // PrepareSafeClientError returns an outbound copy. Retry, health and accounting
 // must keep using the original error, including its upstream envelope and cause.
@@ -53,6 +121,7 @@ func AddOutboundUpstreamStatus(payload map[string]any, apiErr *types.NewAPIError
 // SanitizeUpstreamErrorEvent prepares only error members of a provider event.
 // Call it after observing the original event for usage and protocol decisions.
 func SanitizeUpstreamErrorEvent(c *gin.Context, payload []byte, status int) ([]byte, error) {
+	upstreamHTTPStatus := status
 	var event map[string]json.RawMessage
 	if err := common.Unmarshal(payload, &event); err != nil {
 		return nil, err
@@ -132,6 +201,12 @@ func SanitizeUpstreamErrorEvent(c *gin.Context, payload []byte, status int) ([]b
 	}
 	if !changed {
 		return payload, nil
+	}
+	// A provider's protocol status cannot establish a received HTTP status.
+	// This gateway-owned field comes only from the caller's response carrier.
+	delete(event, "upstream_status")
+	if upstreamHTTPStatus >= 100 && upstreamHTTPStatus <= 599 {
+		event["upstream_status"], _ = common.Marshal(upstreamHTTPStatus)
 	}
 	// Some providers repeat error prose outside their error object. Keep other
 	// members raw so event IDs, sequence numbers and usage retain exact values.
