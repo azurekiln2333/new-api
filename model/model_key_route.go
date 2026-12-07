@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"unicode/utf8"
@@ -299,7 +300,7 @@ func ModelKeyRouteRemainderFor(group, modelName string) []KeyRouteRef {
 					continue
 				}
 				candidates = append(candidates, modelKeyRouteCandidate{
-					Item: ModelKeyRouteItem{ChannelID: channel.Id, EntryID: channel.KeyEntryIDs[index], KeyIndex: index, ChannelPriority: priority},
+					Item:   ModelKeyRouteItem{ChannelID: channel.Id, EntryID: channel.KeyEntryIDs[index], KeyIndex: index, ChannelPriority: priority},
 					Weight: weight,
 				})
 			}
@@ -346,10 +347,15 @@ func ModelKeyRouteRemainderFor(group, modelName string) []KeyRouteRef {
 		for _, entry := range entries {
 			entriesByChannel[entry.ChannelId] = append(entriesByChannel[entry.ChannelId], entry)
 		}
-		priorities, err := loadModelChannelPriorityOverrides(routedModel, group)
+		// Read the overrides inside this transaction: a second pool connection
+		// would deadlock on SQLite, which runs with a single connection.
+		allGroupPriorities, groupPriorities, err := loadModelChannelPriorityScopeRows(tx, routedModel, group, false)
 		if err != nil {
 			return err
 		}
+		priorities := make(map[int]int64, len(allGroupPriorities)+len(groupPriorities))
+		maps.Copy(priorities, allGroupPriorities)
+		maps.Copy(priorities, groupPriorities)
 		candidates := make([]modelKeyRouteCandidate, 0, len(entries))
 		for _, channel := range channels {
 			// A channel that stopped serving the model keeps its saved rows but
@@ -380,7 +386,7 @@ func ModelKeyRouteRemainderFor(group, modelName string) []KeyRouteRef {
 					continue
 				}
 				candidates = append(candidates, modelKeyRouteCandidate{
-					Item: ModelKeyRouteItem{ChannelID: channel.Id, EntryID: entry.Id, KeyIndex: index, ChannelPriority: priority},
+					Item:   ModelKeyRouteItem{ChannelID: channel.Id, EntryID: entry.Id, KeyIndex: index, ChannelPriority: priority},
 					Weight: weight,
 				})
 			}
