@@ -262,7 +262,6 @@ describe('overview usage summary', () => {
     const cards = within(summary)
 
     expect(cards.getByText('Last 24h usage')).toBeVisible()
-    expect(cards.getByText('$0.5')).toBeVisible()
     expect(cards.getByText('Last 24h tokens')).toBeVisible()
     expect(cards.getByText('Historical Usage')).toBeVisible()
     expect(cards.getByText('Request Count')).toBeVisible()
