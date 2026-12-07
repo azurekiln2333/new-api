@@ -79,6 +79,9 @@ afterEach(async () => {
   localStorage.clear()
   vi.restoreAllMocks()
   await i18next.changeLanguage('en')
+  for (const language of ['zhCN', 'zhTW', 'fr', 'ru', 'ja', 'vi']) {
+    i18next.removeResourceBundle(language, 'translation')
+  }
 })
 
 function renderAnnouncements(children = <AnnouncementsPanel />) {
@@ -357,10 +360,12 @@ test('a failed background refresh hides cached counts instead of showing zero', 
   await act(async () => {
     await client.invalidateQueries({ queryKey: ['announcements', 'stats'] })
   })
-  expect(screen.queryByLabelText(/^Reads:/)).not.toBeInTheDocument()
-  expect(
-    screen.queryByRole('button', { name: 'Like announcement' })
-  ).not.toBeInTheDocument()
+  await waitFor(() => {
+    expect(screen.queryByLabelText(/^Reads:/)).not.toBeInTheDocument()
+    expect(
+      screen.queryByRole('button', { name: 'Like announcement' })
+    ).not.toBeInTheDocument()
+  })
   expect(
     screen.getByRole('button', { name: /Release announcement/ })
   ).toBeEnabled()
@@ -446,16 +451,27 @@ test.each([
 ])(
   'announcement counts follow a language change to %s',
   async (language, reads, likes) => {
+    if (language !== 'en' && language !== 'invalid_locale') {
+      // The shared fixture only has English resources. Register this locale
+      // so resolvedLanguage follows the change instead of falling back to en.
+      i18next.addResourceBundle(language, 'translation', {
+        'Reads: {{value}}': 'Reads: {{value}}',
+      })
+    }
     mockStats({ reads: 1234, likes: 2345, liked_by_me: false })
     renderAnnouncements()
     await screen.findByLabelText('Reads: 1,234')
     await act(async () => {
       await i18next.changeLanguage(language)
     })
-    expect(screen.getByLabelText(`Reads: ${reads}`)).toHaveTextContent(reads)
+    const counter = screen.getByRole('img', { name: /^Reads:/ })
+    // Query/text normalizers collapse French/Russian grouping spaces; the
+    // attribute and raw text preserve the exact Intl formatting contract.
+    expect(counter).toHaveAttribute('aria-label', `Reads: ${reads}`)
+    expect(counter.textContent).toBe(reads)
     expect(
-      screen.getByRole('button', { name: 'Like announcement' })
-    ).toHaveTextContent(likes)
+      screen.getByRole('button', { name: 'Like announcement' }).textContent
+    ).toBe(likes)
   }
 )
 
