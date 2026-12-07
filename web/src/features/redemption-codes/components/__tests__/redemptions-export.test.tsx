@@ -205,7 +205,7 @@ const detailCode: Redemption = {
 }
 
 test.each([false, true])(
-  'redemption row/card opens all stored fields and supports keyboard reopening (mobile=%s)',
+  'redemption row/card opens all stored fields and supports keyboard reopening',
   async (mobile) => {
     const user = userEvent.setup()
     const copy = vi.spyOn(navigator.clipboard, 'writeText').mockResolvedValue()
@@ -282,9 +282,18 @@ test.each([false, true])(
       screen.queryByRole('dialog', { name: 'Redemption code details' })
     ).not.toBeInTheDocument()
     if (!mobile) {
-      const checkbox = within(row).getByRole('checkbox')
-      await user.click(checkbox)
-      expect(checkbox).toBeChecked()
+      await user.click(within(row).getByRole('checkbox'))
+      // Re-query from the live table: selection re-renders the cell, so a
+      // reference captured before the click can point at a detached node.
+      await waitFor(() =>
+        expect(
+          within(
+            screen.getByRole('row', {
+              name: `Details #${detailCode.id}: ${detailCode.name}`,
+            })
+          ).getByRole('checkbox')
+        ).toBeChecked()
+      )
       expect(
         screen.queryByRole('dialog', { name: 'Redemption code details' })
       ).not.toBeInTheDocument()

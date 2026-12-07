@@ -52,7 +52,7 @@ export function InvitationDetailsDialog(props: {
         { label: t('ID'), value: String(invitation.id) },
         { label: t('Name'), value: invitation.name },
         { label: t('Status'), value: `${status} (${invitation.status})` },
-        { label: t('Created by'), value: String(invitation.user_id) },,
+        { label: t('Created by'), value: String(invitation.user_id) },
         {
           label: t('Created time'),
           value: formatTimestampToDate(invitation.created_time),
