@@ -280,7 +280,8 @@ test('a pending paid grant fixes the charge controls and a rejected grant preser
   await user.click(add)
 
   expect(add).toBeDisabled()
-  expect(toggle).toBeDisabled()
+  // Base UI switches render a span and mark disabled with aria-disabled.
+  expect(toggle).toHaveAttribute('aria-disabled', 'true')
   expect(screen.getByRole('combobox')).toBeDisabled()
   expect(screen.getByText('Will charge $12.5')).toBeVisible()
   await user.click(add)
@@ -289,7 +290,7 @@ test('a pending paid grant fixes the charge controls and a rejected grant preser
   expect(await screen.findByText('Insufficient balance')).toBeVisible()
   await waitFor(() => expect(add).toBeEnabled())
   expect(toggle).toBeChecked()
-  expect(toggle).toBeEnabled()
+  expect(toggle).not.toHaveAttribute('aria-disabled', 'true')
   expect(screen.getByRole('combobox')).toHaveValue('Pro ($12.5)')
 
   post.mockResolvedValueOnce({ data: { success: true } })
