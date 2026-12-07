@@ -279,22 +279,20 @@ test.each([true, false])(
     const keywords = configureKeywordFilter(enabled)
     const originalInstances = structuredClone(instances)
     let resolveSave!: () => void
-    const put = vi.spyOn(api, 'put').mockImplementationOnce(
-      async (_url, body) => {
+    const put = vi
+      .spyOn(api, 'put')
+      .mockImplementationOnce(async (_url, body) => {
         await new Promise<void>((resolve) => {
           resolveSave = resolve
         })
         return { data: { success: true, data: body } }
-      }
-    )
+      })
     const user = userEvent.setup()
     renderInstances()
     await screen.findByText('Block secrets')
 
     // Closing a large editor must leave the list ready for the next toggle.
-    await user.click(
-      screen.getByRole('button', { name: 'Edit Block secrets' })
-    )
+    await user.click(screen.getByRole('button', { name: 'Edit Block secrets' }))
     const dialog = await screen.findByRole('dialog')
     expect(
       within(dialog).getByRole('textbox', { name: 'Keywords' })
@@ -313,11 +311,12 @@ test.each([true, false])(
 
     expect(toggle).toHaveAttribute('aria-checked', String(!enabled))
     expect(toggle).toHaveAttribute('aria-busy', 'true')
-    expect(toggle).toBeDisabled()
+    // Base UI switches render a span and mark disabled with aria-disabled.
+    expect(toggle).toHaveAttribute('aria-disabled', 'true')
     expect(within(row).getByRole('status')).toHaveTextContent('Saving...')
     expect(
       screen.getByRole('switch', { name: 'Enable VIP filter' })
-    ).toBeDisabled()
+    ).toHaveAttribute('aria-disabled', 'true')
     expect(
       screen.getByRole('button', { name: 'Move Block secrets down' })
     ).toBeDisabled()
@@ -346,9 +345,7 @@ test.each([true, false])(
         .slice(1)
         .map((item) => within(item).getAllByRole('cell')[1].textContent)
     ).toEqual(['Block secrets', 'VIP filter', 'Channel filter'])
-    await user.click(
-      screen.getByRole('button', { name: 'Edit Block secrets' })
-    )
+    await user.click(screen.getByRole('button', { name: 'Edit Block secrets' }))
     expect(
       within(screen.getByRole('dialog')).getByRole('textbox', {
         name: 'Keywords',

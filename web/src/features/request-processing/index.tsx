@@ -194,8 +194,7 @@ export function RequestProcessing() {
                 toggleMutation.variables?.id === instance.id
                   ? toggleMutation.variables
                   : undefined
-              const toggling =
-                toggleMutation.isPending && toggle !== undefined
+              const toggling = toggleMutation.isPending && toggle !== undefined
               return (
                 <TableRow key={instance.id || index}>
                   <TableCell>
@@ -303,9 +302,7 @@ export function RequestProcessing() {
                             id: instance.id,
                             enabled,
                             instances: instances.map((item, itemIndex) =>
-                              itemIndex === index
-                                ? { ...item, enabled }
-                                : item
+                              itemIndex === index ? { ...item, enabled } : item
                             ),
                           })
                         }}
@@ -315,10 +312,7 @@ export function RequestProcessing() {
                           role='status'
                           className='text-muted-foreground inline-flex items-center gap-1.5 text-xs'
                         >
-                          <Spinner
-                            aria-hidden='true'
-                            className='size-3.5'
-                          />
+                          <Spinner aria-hidden='true' className='size-3.5' />
                           {t('Saving...')}
                         </span>
                       )}
