@@ -866,7 +866,7 @@ func TestModelKeyRouteRuntime(t *testing.T) {
 				for attempt, want := range []struct {
 					channel *model.Channel
 					index   int
-				}{{second, 0}, {first, 0}, {first, 1}, {late, 0}} {
+				}{{second, 0}, {first, 0}, {first, 1}, {second, 1}, {late, 0}} {
 					var selected *model.Channel
 					if attempt == 0 {
 						var selectErr *service.ChannelSelectError
@@ -879,18 +879,16 @@ func TestModelKeyRouteRuntime(t *testing.T) {
 					}
 					require.NotNil(t, selected)
 					assert.Equal(t, want.channel.Id, selected.Id)
-					if attempt < 3 {
-						assert.Equal(t, want.channel.KeyEntryIDs[want.index], state.KeyRouteEntryID, "a saved Key reports its allocation")
-					} else {
-						assert.Zero(t, state.KeyRouteEntryID, "the appended Key is selected without a stored allocation")
-					}
+					// Saved allocations and appended Keys both report the exact
+					// ChannelKeyEntry they selected, so setup forces that Key.
+					assert.Equal(t, want.channel.KeyEntryIDs[want.index], state.KeyRouteEntryID)
 					require.Nil(t, SetupContextForSelectedChannel(c, selected, "key-route-model"))
 					assert.Equal(t, want.index, common.GetContextKeyInt(c, constant.ContextKeyChannelMultiKeyIndex))
 					state.BeginAttempt(selected, "default")
 					service.RecordChannelFailure(c)
 					retry.IncreaseRetry()
 				}
-				assert.Equal(t, []int64{second.KeyEntryIDs[0], first.KeyEntryIDs[0], first.KeyEntryIDs[1], late.KeyEntryIDs[0]}, state.TriedKeyEntryIDs)
+				assert.Equal(t, []int64{second.KeyEntryIDs[0], first.KeyEntryIDs[0], first.KeyEntryIDs[1], second.KeyEntryIDs[1], late.KeyEntryIDs[0]}, state.TriedKeyEntryIDs)
 			})
 
 			t.Run("auto groups resolve saved routes before ordinary fallback", func(t *testing.T) {
