@@ -462,14 +462,16 @@ func TestCodeExportColumnsOmitTheClaimBatch(t *testing.T) {
 		{name: "current filters", query: "keyword=exported&status=1"},
 	} {
 		t.Run(selection.name, func(t *testing.T) {
+			// TXT is one code per line with no header; Markdown starts with a
+			// header and a separator row.
 			for _, format := range []struct {
 				name        string
 				query       string
-				firstLine   string
+				header      string
 				contentType string
 			}{
-				{name: "txt", query: "format=txt", firstLine: "Name\tCode\tQuota", contentType: "text/plain"},
-				{name: "markdown", query: "format=md&include_quota=false", firstLine: "| Name | Code |", contentType: "text/markdown"},
+				{name: "txt", query: "format=txt", contentType: "text/plain"},
+				{name: "markdown", query: "format=md&include_quota=false", header: "| Name | Code |", contentType: "text/markdown"},
 			} {
 				recorder := httptest.NewRecorder()
 				ctx, _ := gin.CreateTestContext(recorder)
@@ -479,14 +481,18 @@ func TestCodeExportColumnsOmitTheClaimBatch(t *testing.T) {
 				require.Equal(t, http.StatusOK, recorder.Code)
 				assert.Contains(t, recorder.Header().Get("Content-Type"), format.contentType)
 				lines := strings.Split(strings.TrimSpace(recorder.Body.String()), "\n")
-				assert.Equal(t, format.firstLine, lines[0], "the exported header keeps only the selected fields")
 				assert.NotContains(t, recorder.Body.String(), "Batch")
 				assert.NotContains(t, recorder.Body.String(), "batch_id")
 				// Every data row carries exactly the exported cells, so a stray batch
 				// column cannot come back unnoticed.
-				dataRows := lines[1:]
+				dataRows := lines
 				if format.name == "markdown" {
+					assert.Equal(t, format.header, lines[0], "the exported header keeps only the selected fields")
 					dataRows = lines[2:]
+				}
+				assert.Len(t, dataRows, len(created))
+				for _, row := range created {
+					assert.Contains(t, recorder.Body.String(), row.Key)
 				}
 				require.NotEmpty(t, dataRows)
 				for _, row := range dataRows {
