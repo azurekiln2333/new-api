@@ -7699,6 +7699,7 @@
     "Too many items in batch request, maximum is {{max}}": "Too many items in batch request, maximum is {{max}}",
     "Too many login sessions were created recently. Please wait for the rolling window to pass, then try again.": "Too many login sessions were created recently. Please wait for the rolling window to pass, then try again.",
     "Too many requests": "Too many requests",
+    "Too many requests, retry in {{seconds}} seconds": "Too many requests, retry in {{seconds}} seconds",
     "Took {{ms}} ms": "Took {{ms}} ms",
     "Tool / function declarations the model may call": "Tool / function declarations the model may call",
     "Tool identifier": "Tool identifier",
