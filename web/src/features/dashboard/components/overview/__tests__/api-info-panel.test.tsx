@@ -16,7 +16,11 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import {
+  focusManager,
+  QueryClient,
+  QueryClientProvider,
+} from '@tanstack/react-query'
 import {
   cleanup,
   render,
@@ -50,6 +54,8 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup()
+  focusManager.setFocused(undefined)
+  vi.unstubAllGlobals()
   localStorage.clear()
   client.clear()
   vi.useRealTimers()
@@ -903,6 +909,82 @@ describe('ApiInfoPanel', () => {
       'Unknown'
     )
     expect(detail.queryByText('0%')).not.toBeInTheDocument()
+  })
+
+  it('pauses resource polling off-screen and in a hidden tab while retaining the last readings', async () => {
+    vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval'] })
+    let notify: IntersectionObserverCallback = () => {}
+    vi.stubGlobal(
+      'IntersectionObserver',
+      class {
+        constructor(callback: IntersectionObserverCallback) {
+          notify = callback
+        }
+        observe() {}
+        disconnect() {}
+      }
+    )
+    mockStatusAndInstances({
+      instances: [
+        {
+          key: 'api-1',
+          entry_ids: [1],
+          status: 'healthy',
+          resources: {
+            cpu_percent: 12,
+            memory_percent: 34,
+            storage_percent: 56,
+          },
+          observed_at: 1000,
+          stale: false,
+          disabled: false,
+        },
+      ],
+    })
+    renderPanel()
+    const resourceReads = () =>
+      vi.mocked(api.get).mock.calls.filter(
+        ([url]) => url === '/api/status/instances'
+      ).length
+    await screen.findByRole('article', { name: 'CN2 GIA' })
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(60_000)
+    })
+    expect(resourceReads()).toBe(0)
+    act(() =>
+      notify(
+        [{ isIntersecting: true } as IntersectionObserverEntry],
+        {} as IntersectionObserver
+      )
+    )
+    await waitFor(() => expect(resourceReads()).toBe(1))
+    expect(await screen.findByText('12%')).toBeVisible()
+    await waitFor(() => expect(client.isFetching()).toBe(0))
+    act(() =>
+      notify(
+        [{ isIntersecting: false } as IntersectionObserverEntry],
+        {} as IntersectionObserver
+      )
+    )
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(60_000)
+    })
+    expect(resourceReads()).toBe(1)
+    expect(screen.getByText('12%')).toBeVisible()
+    act(() => {
+      focusManager.setFocused(false)
+      notify(
+        [{ isIntersecting: true } as IntersectionObserverEntry],
+        {} as IntersectionObserver
+      )
+    })
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(60_000)
+    })
+    expect(resourceReads()).toBe(1)
+    act(() => focusManager.setFocused(true))
+    await waitFor(() => expect(resourceReads()).toBe(2))
+    expect(screen.getByRole('article', { name: 'CN2 GIA' })).toBeVisible()
   })
 
   it('polls after 30 seconds and updates the card and open node detail with the newest sample', async () => {

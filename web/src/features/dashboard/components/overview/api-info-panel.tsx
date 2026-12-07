@@ -34,6 +34,7 @@ import type {
   InstanceResourceSummary,
   PingStatusMap,
 } from '@/features/dashboard/types'
+import { usePollingVisibility } from '@/hooks/use-polling-visibility'
 
 import { PanelWrapper } from '../ui/panel-wrapper'
 import { ApiInfoItemComponent, ApiInstanceStatus } from './api-info-item'
@@ -115,9 +116,12 @@ function DetailRow(props: { label: string; value: ReactNode; mono?: boolean }) {
 export function ApiInfoPanel() {
   const { t } = useTranslation()
   const { items: list, loading } = useApiInfo()
-  const { instances } = useInstanceResourceSummary()
+  const visibility = usePollingVisibility<HTMLDivElement>()
   const [pingStatus, setPingStatus] = useState<PingStatusMap>({})
   const [detailKey, setDetailKey] = useState<string | null>(null)
+  const { instances } = useInstanceResourceSummary(
+    list.length > 0 && (visibility.visible || detailKey !== null)
+  )
   // Saved entries have persistent ids. Legacy entries use their public content
   // so routes sharing a URL remain distinct and selection survives reordering.
   const entries = useMemo(() => {
@@ -194,7 +198,7 @@ export function ApiInfoPanel() {
   }, [])
 
   return (
-    <>
+    <div ref={visibility.ref}>
       <PanelWrapper
         title={
           <span className='flex items-center gap-2'>
@@ -240,6 +244,6 @@ export function ApiInfoPanel() {
           />
         )}
       </Dialog>
-    </>
+    </div>
   )
 }

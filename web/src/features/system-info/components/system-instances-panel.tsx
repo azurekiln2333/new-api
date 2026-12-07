@@ -57,6 +57,7 @@ import {
   TooltipProvider,
   TooltipTrigger,
 } from '@/components/ui/tooltip'
+import { usePollingVisibility } from '@/hooks/use-polling-visibility'
 import { toIntlLocale } from '@/i18n/languages'
 import { formatTimestampRelative, formatTimestampToDate } from '@/lib/format'
 import { handleServerError } from '@/lib/handle-server-error'
@@ -498,6 +499,7 @@ function SystemInstancesList(props: SystemInstancesTableProps) {
 
 export function SystemInstancesPanel() {
   const { t } = useTranslation()
+  const visibility = usePollingVisibility<HTMLElement>()
   const queryClient = useQueryClient()
   const [deleteTarget, setDeleteTarget] = useState<SystemInstance | null>(null)
   const [deleteAllConfirmOpen, setDeleteAllConfirmOpen] = useState(false)
@@ -511,18 +513,20 @@ export function SystemInstancesPanel() {
       }
       return res.data
     },
+    enabled: visibility.visible,
+    refetchIntervalInBackground: false,
     staleTime: 30 * 1000,
     retry: false,
     refetchInterval: INSTANCE_POLL_INTERVAL_MS,
   })
-  const syncQuery = useNodeSync()
+  const syncQuery = useNodeSync(undefined, visibility.visible)
 
   const instances = instancesQuery.data ?? []
   const staleInstances = instances.filter(
     (instance) => instance.status === 'stale'
   )
   const hasStaleInstances = staleInstances.length > 0
-  const loading = instancesQuery.isLoading
+  const loading = instancesQuery.isPending
   const refreshing = instancesQuery.isFetching && !instancesQuery.isLoading
 
   const invalidateInstances = async () => {
@@ -637,7 +641,10 @@ export function SystemInstancesPanel() {
 
   return (
     <>
-      <section className='bg-card overflow-hidden rounded-lg border shadow-xs'>
+      <section
+        ref={visibility.ref}
+        className='bg-card overflow-hidden rounded-lg border shadow-xs'
+      >
         <div className='flex flex-col gap-3 border-b px-4 py-3 sm:flex-row sm:items-center sm:justify-between sm:px-5'>
           <div className='min-w-0'>
             <div className='flex items-center gap-2'>

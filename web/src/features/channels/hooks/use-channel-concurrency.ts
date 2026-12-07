@@ -19,6 +19,8 @@ For commercial licensing, please contact support@quantumnous.com
 import { keepPreviousData, useQuery } from '@tanstack/react-query'
 import { useEffect, useMemo, useState } from 'react'
 
+import { usePageVisible } from '@/hooks/use-polling-visibility'
+
 import { getChannelConcurrency } from '../api'
 import { channelsQueryKeys } from '../lib/channel-actions'
 import type { ChannelConcurrencyEntry } from '../types'
@@ -47,7 +49,9 @@ export const CHANNEL_CONCURRENCY_STALE_AFTER_MS =
  * when no channel is visible, and the last sample is retained on failure so the
  * UI can present it as stale rather than replacing it with zero.
  */
-export function useChannelConcurrency(ids: number[]) {
+export function useChannelConcurrency(ids: number[], active = true) {
+  const pageVisible = usePageVisible()
+  const enabled = active && pageVisible
   const idsKey = [...new Set(ids)].sort((a, b) => a - b).join(',')
   const uniqueIds = useMemo(
     () => (idsKey ? idsKey.split(',').map(Number) : []),
@@ -71,7 +75,7 @@ export function useChannelConcurrency(ids: number[]) {
       }
       return entries
     },
-    enabled: uniqueIds.length > 0,
+    enabled: enabled && uniqueIds.length > 0,
     refetchInterval: CHANNEL_CONCURRENCY_REFRESH_MS,
     // A hidden tab must not keep sampling the coordinator every 5 seconds.
     refetchIntervalInBackground: false,
@@ -86,13 +90,13 @@ export function useChannelConcurrency(ids: number[]) {
   // render that only changes query state does not re-subscribe these listeners.
   const refetch = query.refetch
   useEffect(() => {
-    if (uniqueIds.length === 0 || typeof window === 'undefined') return
+    if (!active || uniqueIds.length === 0 || typeof window === 'undefined') return
 
     let refreshing = false
     const refetchWhenVisible = () => {
       if (document.visibilityState === 'hidden' || refreshing) return
       refreshing = true
-      void refetch().finally(() => {
+      void refetch({ cancelRefetch: false }).finally(() => {
         refreshing = false
       })
     }
@@ -106,7 +110,7 @@ export function useChannelConcurrency(ids: number[]) {
       document.removeEventListener('visibilitychange', handleVisibilityChange)
       window.removeEventListener('focus', refetchWhenVisible)
     }
-  }, [refetch, uniqueIds.length])
+  }, [active, refetch, uniqueIds.length])
 
   // Age transitions happen between query updates, so schedule one render at
   // the freshness boundary. The timestamp comes from React Query's local

@@ -28,6 +28,7 @@ import {
   PopoverTrigger,
 } from '@/components/ui/popover'
 import { Spinner } from '@/components/ui/spinner'
+import { usePollingVisibility } from '@/hooks/use-polling-visibility'
 import { cn } from '@/lib/utils'
 
 import { useNodeSync } from '../hooks/use-node-sync'
@@ -80,12 +81,14 @@ type NodeSyncIndicatorProps = {
  */
 export function NodeSyncIndicator(props: NodeSyncIndicatorProps) {
   const { t } = useTranslation()
-  const syncQuery = useNodeSync(props.topics)
+  const visibility = usePollingVisibility<HTMLElement>()
+  const syncQuery = useNodeSync(props.topics, visibility.visible)
   const sync = syncQuery.data
-  if (!sync) return null
-  const topics = registeredSyncTopics(sync, props.topics)
-  const nodes = sync.nodes.filter((node) => node.online)
-  if (topics.length === 0 || nodes.length < 2) return null
+  const topics = sync ? registeredSyncTopics(sync, props.topics) : []
+  const nodes = sync?.nodes.filter((node) => node.online) ?? []
+  if (!sync || topics.length === 0 || nodes.length < 2) {
+    return <span ref={visibility.ref} className='inline-flex min-h-px min-w-px' />
+  }
 
   const states = nodes.map((node) => nodeSyncState(node, topics))
   const failedCount = states.filter((state) => state === 'failed').length
@@ -108,6 +111,7 @@ export function NodeSyncIndicator(props: NodeSyncIndicatorProps) {
       <PopoverTrigger
         render={
           <Button
+            ref={visibility.ref}
             variant='ghost'
             size='sm'
             className={cn('font-normal', STATE_TEXT_CLASS_NAME[summary])}

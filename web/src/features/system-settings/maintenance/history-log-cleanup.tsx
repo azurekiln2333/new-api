@@ -27,6 +27,7 @@ import { ErrorState } from '@/components/error-state'
 import { LoadingState } from '@/components/loading-state'
 import { Button } from '@/components/ui/button'
 import { Progress } from '@/components/ui/progress'
+import { usePollingVisibility } from '@/hooks/use-polling-visibility'
 import { toIntlLocale } from '@/i18n/languages'
 import { formatNumber, formatTimestampToDate } from '@/lib/format'
 import { handleServerError } from '@/lib/handle-server-error'
@@ -48,6 +49,7 @@ import {
 import type { LogCleanupTask, UsageStatisticsVerificationTask } from '../types'
 
 const HOURS_IN_DAY = 24
+const TASK_POLL_INTERVAL_MS = 15_000
 
 const getDateHoursAgo = (hours: number) => {
   const date = new Date()
@@ -76,7 +78,7 @@ function isActiveLogCleanupTask(task: LogCleanupTask | null) {
   return task?.status === 'pending' || task?.status === 'running'
 }
 
-function RetainedLogVerification() {
+function RetainedLogVerification(props: { active: boolean }) {
   const { t, i18n } = useTranslation()
   const titleId = useId()
   const queryClient = useQueryClient()
@@ -105,6 +107,7 @@ function RetainedLogVerification() {
 
   const currentTask = useQuery({
     queryKey: currentTaskKey,
+    enabled: props.active,
     queryFn: async ({ signal }) => {
       signal.throwIfAborted()
       const response = requireServerSuccess(
@@ -142,7 +145,7 @@ function RetainedLogVerification() {
       role,
       taskId,
     ],
-    enabled: !!taskId && !currentTask.isError,
+    enabled: props.active && !!taskId && !currentTask.isError,
     queryFn: async ({ signal }) => {
       signal.throwIfAborted()
       if (!taskId) throw new Error(t('Failed to load verification task'))
@@ -163,8 +166,11 @@ function RetainedLogVerification() {
     refetchInterval: (query) => {
       if (query.state.status === 'error') return false
       const status = (query.state.data ?? currentTask.data)?.status
-      return status === 'pending' || status === 'running' ? 1000 : false
+      return status === 'pending' || status === 'running'
+        ? TASK_POLL_INTERVAL_MS
+        : false
     },
+    refetchIntervalInBackground: false,
     refetchOnWindowFocus: false,
     retry: false,
     meta: { errorToast: false },
@@ -458,6 +464,7 @@ export function HistoryLogCleanup() {
 
 function AuthorizedHistoryLogCleanup() {
   const { t } = useTranslation()
+  const visibility = usePollingVisibility<HTMLDivElement>()
   const titleId = useId()
   const [purgeDate, setPurgeDate] = useState<Date | undefined>(() =>
     getDateDaysAgo(30)
@@ -470,6 +477,7 @@ function AuthorizedHistoryLogCleanup() {
   const cleanupStartController = useRef<AbortController | null>(null)
 
   useEffect(() => {
+    if (!visibility.visible) return
     let cancelled = false
     const controller = new AbortController()
 
@@ -490,8 +498,11 @@ function AuthorizedHistoryLogCleanup() {
     return () => {
       cancelled = true
       controller.abort()
-      cleanupStartController.current?.abort()
     }
+  }, [visibility.visible])
+
+  useEffect(() => {
+    return () => cleanupStartController.current?.abort()
   }, [])
 
   const purgeTimestamp = useMemo(() => {
@@ -515,19 +526,21 @@ function AuthorizedHistoryLogCleanup() {
   const logCleanupTaskId = logCleanupTask?.task_id
 
   useEffect(() => {
-    if (!logCleanupTaskId || !logCleanupActive) return
+    if (!visibility.visible || !logCleanupTaskId || !logCleanupActive) return
 
     let cancelled = false
     const controller = new AbortController()
-    const interval = window.setInterval(async () => {
+    let timer: ReturnType<typeof window.setTimeout>
+    const poll = async () => {
+      let active = true
       try {
         const res = await getSystemTask(logCleanupTaskId, controller.signal)
         controller.signal.throwIfAborted()
-        if (cancelled || !res.success || !res.data) return
-
-        setLogCleanupTask(res.data)
-        if (!isActiveLogCleanupTask(res.data)) {
-          if (res.data.status === 'succeeded') {
+        if (cancelled) return
+        if (res.success && res.data) {
+          setLogCleanupTask(res.data)
+          active = isActiveLogCleanupTask(res.data)
+          if (!active && res.data.status === 'succeeded') {
             const count =
               res.data.result?.deleted_count ?? res.data.state?.processed ?? 0
             toast.success(
@@ -535,21 +548,25 @@ function AuthorizedHistoryLogCleanup() {
                 ? t('{{count}} log entries removed.', { count })
                 : t('No log entries matched the selected time.')
             )
-          } else if (res.data.status === 'failed') {
+          } else if (!active && res.data.status === 'failed') {
             handleServerError(res.data, t('Failed to clean logs'))
           }
         }
       } catch {
-        /* keep polling */
+        // Retain the last progress and retry only after this request settles.
       }
-    }, 1000)
+      if (!cancelled && active) {
+        timer = window.setTimeout(poll, TASK_POLL_INTERVAL_MS)
+      }
+    }
+    timer = window.setTimeout(poll, TASK_POLL_INTERVAL_MS)
 
     return () => {
       cancelled = true
       controller.abort()
-      window.clearInterval(interval)
+      window.clearTimeout(timer)
     }
-  }, [logCleanupActive, logCleanupTaskId, t])
+  }, [logCleanupActive, logCleanupTaskId, t, visibility.visible])
 
   const handleRequestCleanLogs = () => {
     if (!purgeTimestamp) {
@@ -593,6 +610,7 @@ function AuthorizedHistoryLogCleanup() {
 
   return (
     <div
+      ref={visibility.ref}
       role='group'
       aria-labelledby={titleId}
       className='flex min-w-0 flex-col gap-4'
@@ -605,7 +623,7 @@ function AuthorizedHistoryLogCleanup() {
           {t('Remove all log entries created before the selected timestamp.')}
         </p>
       </div>
-      <RetainedLogVerification />
+      <RetainedLogVerification active={visibility.visible} />
       <DateTimePicker value={purgeDate} onChange={setPurgeDate} />
       <div className='flex flex-wrap gap-3'>
         {quickSelectOptions.map((option) => (

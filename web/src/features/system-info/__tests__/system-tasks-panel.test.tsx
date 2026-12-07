@@ -16,8 +16,13 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import {
+  focusManager,
+  QueryClient,
+  QueryClientProvider,
+} from '@tanstack/react-query'
+import {
+  act,
   cleanup,
   render,
   screen,
@@ -41,11 +46,13 @@ const task = {
   updated_at: 200,
   locked_by: 'history-runner',
 }
+const clients: QueryClient[] = []
 
 function renderPanel() {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
   })
+  clients.push(client)
   render(
     <QueryClientProvider client={client}>
       <SystemTasksPanel />
@@ -57,7 +64,71 @@ function renderPanel() {
 
 afterEach(() => {
   cleanup()
+  for (const client of clients.splice(0)) client.clear()
+  focusManager.setFocused(undefined)
+  vi.useRealTimers()
+  vi.unstubAllGlobals()
   vi.restoreAllMocks()
+})
+
+it('pauses task and history reads while off-screen or hidden and uses a fifteen-second cadence', async () => {
+  vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval'] })
+  let notify: IntersectionObserverCallback = () => {}
+  vi.stubGlobal(
+    'IntersectionObserver',
+    class {
+      constructor(callback: IntersectionObserverCallback) {
+        notify = callback
+      }
+      observe() {}
+      disconnect() {}
+    }
+  )
+  const get = vi.spyOn(api, 'get').mockResolvedValue({
+    data: { success: true, data: [{ ...task, status: 'running' }], total: 1 },
+  })
+  const client = renderPanel()
+  const intersect = (isIntersecting: boolean) => {
+    act(() =>
+      notify(
+        [{ isIntersecting } as IntersectionObserverEntry],
+        {} as IntersectionObserver
+      )
+    )
+  }
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(30_000)
+  })
+  expect(get).not.toHaveBeenCalled()
+  intersect(true)
+  await screen.findByText('Auto-refreshing every 15s')
+  await waitFor(() => expect(client.isFetching()).toBe(0))
+  const activeReads = () =>
+    get.mock.calls.filter(([, config]) => config?.params?.scope === 'active')
+      .length
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(14_999)
+  })
+  expect(activeReads()).toBe(1)
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(1)
+  })
+  await waitFor(() => expect(activeReads()).toBe(2))
+  await waitFor(() => expect(client.isFetching()).toBe(0))
+  intersect(false)
+  const beforePause = get.mock.calls.length
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(30_000)
+  })
+  expect(get).toHaveBeenCalledTimes(beforePause)
+  act(() => focusManager.setFocused(false))
+  intersect(true)
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(30_000)
+  })
+  expect(get).toHaveBeenCalledTimes(beforePause)
+  act(() => focusManager.setFocused(true))
+  await waitFor(() => expect(activeReads()).toBe(3))
 })
 
 it('filters history on the server and resets pagination without hiding active tasks', async () => {
@@ -82,7 +153,7 @@ it('filters history on the server and resets pagination without hiding active ta
       }
       return { data: { success: true, data: [task], total: 21 } }
     })
-  const client = renderPanel()
+  renderPanel()
   await screen.findByRole('combobox', { name: 'Type' })
   await userEvent.click(
     await screen.findByRole('button', { name: 'Go to next page' })
@@ -117,20 +188,18 @@ it('filters history on the server and resets pagination without hiding active ta
     )
   )
   expect(screen.getByText('active-runner')).toBeVisible()
-  client.clear()
 })
 
 it('keeps filters available and disables cleanup when history is empty', async () => {
   vi.spyOn(api, 'get').mockResolvedValue({
     data: { success: true, data: [], total: 0 },
   })
-  const client = renderPanel()
+  renderPanel()
   expect(await screen.findByText('No historical system tasks.')).toBeVisible()
   expect(screen.getByRole('combobox', { name: 'Type' })).toBeEnabled()
   expect(
     screen.getByRole('button', { name: 'Clean task history' })
   ).toBeDisabled()
-  client.clear()
 })
 
 it('requires confirmation and cleans all matching history pages using the selected filters', async () => {
@@ -146,7 +215,7 @@ it('requires confirmation and cleans all matching history pages using the select
   const remove = vi
     .spyOn(api, 'delete')
     .mockResolvedValue({ data: { success: true, data: { deleted_count: 20 } } })
-  const client = renderPanel()
+  renderPanel()
   await userEvent.selectOptions(
     await screen.findByRole('combobox', { name: 'Type' }),
     'model_update'
@@ -180,7 +249,6 @@ it('requires confirmation and cleans all matching history pages using the select
   await waitFor(() =>
     expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument()
   )
-  client.clear()
 })
 
 it('retains the confirmation and shows the server error when cleanup fails', async () => {
@@ -196,7 +264,7 @@ it('retains the confirmation and shows the server error when cleanup fails', asy
     }
   )
   vi.spyOn(api, 'delete').mockReturnValue(response)
-  const client = renderPanel()
+  renderPanel()
   await waitFor(() =>
     expect(
       screen.getByRole('button', { name: 'Clean task history' })
@@ -216,7 +284,6 @@ it('retains the confirmation and shows the server error when cleanup fails', asy
   })
   expect(await screen.findByText('History cleanup unavailable')).toBeVisible()
   expect(within(dialog).getByRole('button', { name: 'Delete' })).toBeEnabled()
-  client.clear()
 })
 
 it('shows history query failures without hiding active tasks and allows retry', async () => {
@@ -243,7 +310,7 @@ it('shows history query failures without hiding active tasks and allows retry', 
       }
     }
   )
-  const client = renderPanel()
+  renderPanel()
   expect(await screen.findByText('History unavailable')).toBeVisible()
   expect(screen.getByText('active-runner')).toBeVisible()
   expect(
@@ -254,7 +321,6 @@ it('shows history query failures without hiding active tasks and allows retry', 
     screen.getByRole('button', { name: /retry|try again/i })
   )
   expect(await screen.findByText('history-runner')).toBeVisible()
-  client.clear()
 })
 
 it('refreshes history when the last running task finishes', async () => {
@@ -269,7 +335,7 @@ it('refreshes history when the last running task finishes', async () => {
       return { data: { success: true, data, total: data.length } }
     }
   )
-  const client = renderPanel()
+  renderPanel()
   await screen.findByText('No historical system tasks.')
   finished = true
   await userEvent.click(screen.getByRole('button', { name: 'Refresh' }))
@@ -280,5 +346,4 @@ it('refreshes history when the last running task finishes', async () => {
     ).not.toBeInTheDocument()
   )
   expect(screen.getByText('history-runner')).toBeVisible()
-  client.clear()
 })
