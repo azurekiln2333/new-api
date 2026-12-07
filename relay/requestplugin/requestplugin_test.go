@@ -177,14 +177,14 @@ func TestOutboundEffectsAndAudit(t *testing.T) {
 	assert.Equal(t, relaycommon.RequestPluginStep{Instance: "patch", Name: "Patch", Plugin: "rp-stages", Version: "1.2.3", Stage: StageOutbound, Action: "continue", Effects: 2,
 		Findings: []relaycommon.RequestPluginFinding{{Rule: "r1", Category: "test", Count: 2}}, DurationMS: step.DurationMS}, step)
 
-	// Users see what changed, header names without values, and the rule of
-	// each finding that names words rather than a category.
+	// Users see what changed, header names without values, and category counts
+	// without private rule IDs.
 	record, err := common.Marshal(info.RequestPluginRecord)
 	require.NoError(t, err)
 	assert.JSONEq(t, `{"plugin":"rp-stages","name":{"en":"Stages"},"stage":"outbound",
 		"changes":[{"op":"add","path":"store","value":false}],
 		"headers":{"set":["x-vendor"],"remove":["x-client-hint"]},
-		"findings":[{"rule":"r1","category":"test","count":2}]}`, gjson.GetBytes(record, "#(stage==\"outbound\")").Raw)
+		"findings":[{"category":"test","count":2}]}`, gjson.GetBytes(record, "#(stage==\"outbound\")").Raw)
 	assert.NotContains(t, string(record), "one")
 	assert.NotContains(t, string(record), "r1")
 }
@@ -655,11 +655,86 @@ func TestPublicRecord(t *testing.T) {
 		{"op":"add","path":"extra","type":"object","length":3},
 		{"op":"add","path":"messages[-]","type":"object","length":2},
 		{"op":"replace","path":"messages[0].content","value":"short text"}],
-		"findings":[{"rule":"r1","category":"test","count":2}],
+		"findings":[{"category":"test","count":2}],
 		"notice":{"en":"Personal data was hidden","zh":"已隐藏个人信息"}}]`, string(record))
 	// Old values and matched text never appear.
 	assert.NotContains(t, string(record), "a@b.c")
 	assert.NotContains(t, string(record), `"v"`)
+}
+
+func TestPublicFindingProjection(t *testing.T) {
+	registry := jsplugin.DefaultRegistry
+	jsplugin.DefaultRegistry = jsplugin.NewRegistry()
+	t.Cleanup(func() { jsplugin.DefaultRegistry = registry })
+
+	for _, tc := range []struct {
+		name      string
+		plugin    string
+		findings  string
+		wantStage []relaycommon.RequestPluginCount
+		wantReply []relaycommon.RequestPluginCount
+	}{
+		{
+			name: "private rules sharing a category stay private and their reply counts merge", plugin: "rp-findings",
+			findings:  `[{"rule":"private-one","category":"email","count":1},{"rule":"private-two","category":"email","count":2}]`,
+			wantStage: []relaycommon.RequestPluginCount{{Category: "email", Count: 1}, {Category: "email", Count: 2}},
+			wantReply: []relaycommon.RequestPluginCount{{Category: "email", Count: 3}},
+		},
+		{
+			name: "another plugin cannot expose a rule named keywords", plugin: "rp-findings",
+			findings:  `[{"rule":"keywords","category":"custom","count":2}]`,
+			wantStage: []relaycommon.RequestPluginCount{{Category: "custom", Count: 2}},
+			wantReply: []relaycommon.RequestPluginCount{{Category: "custom", Count: 2}},
+		},
+		{
+			name: "a non-keyword request-filter rule stays private", plugin: "request-filter",
+			findings:  `[{"rule":"private-rule","category":"policy","count":1}]`,
+			wantStage: []relaycommon.RequestPluginCount{{Category: "policy", Count: 1}},
+			wantReply: []relaycommon.RequestPluginCount{{Category: "policy", Count: 1}},
+		},
+		{
+			name: "only the request-filter keyword list carries its public rule", plugin: "request-filter",
+			findings:  `[{"rule":"keywords","category":"Project Falcon","count":2}]`,
+			wantStage: []relaycommon.RequestPluginCount{{Rule: "keywords", Category: "Project Falcon", Count: 2}},
+			wantReply: []relaycommon.RequestPluginCount{{Rule: "keywords", Category: "Project Falcon", Count: 2}},
+		},
+		{
+			name: "a request-filter finding without words does not expose its rule", plugin: "request-filter",
+			findings:  `[{"rule":"keywords","count":1}]`,
+			wantStage: []relaycommon.RequestPluginCount{{Count: 1}},
+			wantReply: []relaycommon.RequestPluginCount{{Count: 1}},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			source := fmt.Sprintf(`export const meta = {apiVersion: 1, key: %q, name: "Findings", version: "1.0.0", author: {name: "Test"}};
+export function ingress() { return {action: "continue", findings: %s}; }
+export function reply() { return {action: "continue", findings: %s}; }`, tc.plugin, tc.findings, tc.findings)
+			plugin, err := jsplugin.DefaultRegistry.Register(source, jsplugin.Options{})
+			require.NoError(t, err)
+			t.Cleanup(func() { require.NoError(t, jsplugin.DefaultRegistry.Unregister(plugin.Meta.Key)) })
+			reply := "reply body stays private"
+			result := DryRun(t.Context(), DryRunInput{
+				Format: "openai", Model: "gpt", Group: "default", Body: []byte(`{"prompt":"request body stays private"}`), Reply: &reply,
+				Instance: &request_plugin_setting.Instance{ID: "findings", Name: "Findings", Plugin: tc.plugin, Config: []byte(`{}`)},
+			})
+			require.Nil(t, result.Failed)
+			require.Nil(t, result.Rejected)
+			require.Len(t, result.Record, 2)
+			assert.Equal(t, StageIngress, result.Record[0].Stage)
+			assert.Equal(t, tc.wantStage, result.Record[0].Findings)
+			assert.Equal(t, StageReply, result.Record[1].Stage)
+			assert.Equal(t, tc.wantReply, result.Record[1].Findings)
+			var wantAudit []relaycommon.RequestPluginFinding
+			require.NoError(t, common.UnmarshalJsonStr(tc.findings, &wantAudit))
+			require.Len(t, result.Steps, 2)
+			assert.Equal(t, wantAudit, result.Steps[0].Findings)
+			assert.Equal(t, wantAudit, result.Steps[1].Findings)
+			encoded, err := common.Marshal(result.Record)
+			require.NoError(t, err)
+			assert.NotContains(t, string(encoded), "request body stays private")
+			assert.NotContains(t, string(encoded), "reply body stays private")
+		})
+	}
 }
 
 func TestPublicRecordCaps(t *testing.T) {
@@ -901,7 +976,7 @@ func TestReportSuccess(t *testing.T) {
 			"bytes":`+strconv.Itoa(recorder.Body.Len())+`,"truncated":false},
 		"usage":{"promptTokens":10,"completionTokens":4,"cacheTokens":3},
 		"cost":{"quota":1500,"usd":0.003},
-		"requestPlugins":[{"plugin":"rp-stages","name":{"en":"Stages"},"stage":"ingress","changes":[{"op":"add","path":"patched","value":true}],"findings":[{"rule":"r1","category":"test","count":2}]}]
+		"requestPlugins":[{"plugin":"rp-stages","name":{"en":"Stages"},"stage":"ingress","changes":[{"op":"add","path":"patched","value":true}],"findings":[{"category":"test","count":2}]}]
 	}`, sent.Get("record").Raw)
 	assert.GreaterOrEqual(t, sent.Get("record.durationMs").Int(), int64(1000))
 	assert.Empty(t, received)
@@ -1180,7 +1255,7 @@ func TestReplyMasksNonStreamAnswers(t *testing.T) {
 
 	require.Len(t, info.RequestPluginRecord, 2)
 	assert.Equal(t, relaycommon.RequestPluginRecord{Plugin: "rp-reply", Name: map[string]string{"en": "Reply"}, Stage: StageReply, Masked: 2,
-		Findings: []relaycommon.RequestPluginCount{{Rule: "word", Category: "word", Count: 2}}}, info.RequestPluginRecord[0])
+		Findings: []relaycommon.RequestPluginCount{{Category: "word", Count: 2}}}, info.RequestPluginRecord[0])
 	assert.Equal(t, 1, info.RequestPluginRecord[1].Masked)
 	assert.Equal(t, map[string]string{"en": "5/alice/ci/reply/openai"}, map[string]string(info.RequestPluginRecord[1].Notice))
 	first := stepOf(t, info.RequestPluginSteps, "first", StageReply)

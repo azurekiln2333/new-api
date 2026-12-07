@@ -490,7 +490,7 @@ func (p *Plan) runInstance(ctx context.Context, call Call, instance *request_plu
 
 	next := change{body: body, findings: result.Findings}
 	for _, finding := range result.Findings {
-		next.record.Findings = append(next.record.Findings, relaycommon.RequestPluginCount{Rule: finding.Rule, Category: finding.Category, Count: finding.Count})
+		next.record.Findings = append(next.record.Findings, publicFinding(instance.Plugin, finding.Rule, finding.Category, finding.Count))
 	}
 	next.record.Attachments, next.record.MoreAttachments = attachments.record()
 	if len(result.Notice) > 0 {

@@ -2042,7 +2042,7 @@ export function outbound(ctx, req) {
 	assert.NotContains(t, outcome.log.Other, "example.com")
 	// Users see what changed; instance ids stay in admin_info.
 	assert.JSONEq(t, `[
-		{"plugin":"rp-relay","name":{"en":"Redact"},"stage":"ingress","changes":[{"op":"replace","path":"messages[0].content","value":"mail [email] now"}],"findings":[{"rule":"email","count":1}]},
+		{"plugin":"rp-relay","name":{"en":"Redact"},"stage":"ingress","changes":[{"op":"replace","path":"messages[0].content","value":"mail [email] now"}],"findings":[{"count":1}]},
 		{"plugin":"rp-relay","name":{"en":"Redact"},"stage":"ingress","changes":[{"op":"add","path":"user","value":"late:openai"}]},
 		{"plugin":"rp-relay","name":{"en":"Redact"},"stage":"outbound","changes":[{"op":"add","path":"store","value":false}],"headers":{"set":["x-vendor-flag"]}}
 	]`, gjson.Get(outcome.log.Other, "request_plugins").Raw)
@@ -2130,7 +2130,7 @@ export function egress(ctx, req) {
 		{"plugin":"rp-order","name":{"en":"Order"},"stage":"outbound",
 			"changes":[{"op":"add","path":"temperature","value":0.7,"overridden":true},{"op":"add","path":"top_p","value":0.9}],
 			"headers":{"set":["x-bar","x-foo"],"overridden":["x-foo"]},"notice":{"en":"openai messages true"}},
-		{"plugin":"rp-order","name":{"en":"Order"},"stage":"egress","findings":[{"rule":"seen","category":"check","count":1}],"notice":{"en":"openai temperature 0.2"}}
+		{"plugin":"rp-order","name":{"en":"Order"},"stage":"egress","findings":[{"category":"check","count":1}],"notice":{"en":"openai temperature 0.2"}}
 	]`, gjson.Get(outcome.log.Other, "request_plugins").Raw)
 
 	// A chat request the channel sends as a Responses request takes the
@@ -2208,7 +2208,7 @@ export function reply(ctx, res) {
 	assert.Equal(t, "mail *** now", gjson.Get(plain.body, "choices.0.message.content").Str)
 	assert.Equal(t, strconv.Itoa(len(plain.body)), plain.header.Get("Content-Length"))
 	assert.Positive(t, plain.quota)
-	assert.JSONEq(t, `[{"plugin":"rp-reply-relay","name":{"en":"Reply"},"stage":"reply","masked":1,"findings":[{"rule":"email","category":"email","count":1}]}]`,
+	assert.JSONEq(t, `[{"plugin":"rp-reply-relay","name":{"en":"Reply"},"stage":"reply","masked":1,"findings":[{"category":"email","count":1}]}]`,
 		gjson.Get(plain.log.Other, "request_plugins").Raw)
 	assert.Equal(t, "continue", gjson.Get(plain.log.Other, `admin_info.request_plugins.#(stage=="reply").action`).Str)
 	assert.NotContains(t, plain.log.Other, "example.com")

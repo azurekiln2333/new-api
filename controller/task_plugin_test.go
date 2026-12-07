@@ -2117,7 +2117,7 @@ export function parseTaskResult() { return {}; }`,
 	require.Equal(t, http.StatusOK, code, body)
 	assert.Contains(t, body, `"success":true`)
 	assert.Contains(t, body, `"instance":"`+instances[0].ID+`"`)
-	assert.Contains(t, body, `"record":[{"plugin":"rp-api","name":{"en":"Limit","zh":"限制"},"stage":"ingress","findings":[{"rule":"seen","count":1}]}]`)
+	assert.Contains(t, body, `"record":[{"plugin":"rp-api","name":{"en":"Limit","zh":"限制"},"stage":"ingress","findings":[{"count":1}]}]`)
 
 	// An editor tries its unsaved settings: that instance runs alone, even
 	// while it is switched off or bound to channels only.

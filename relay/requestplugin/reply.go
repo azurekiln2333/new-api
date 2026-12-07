@@ -466,13 +466,14 @@ func (r *replyCheck) record() []relaycommon.RequestPluginRecord {
 	for _, target := range r.targets {
 		entry := relaycommon.RequestPluginRecord{Plugin: target.instance.Plugin, Name: pluginName(target.plugin.Meta), Stage: StageReply, Masked: target.masked, Unchecked: target.unchecked}
 		for _, finding := range target.findings {
+			public := publicFinding(target.instance.Plugin, finding.Rule, finding.Category, finding.Count)
 			index := slices.IndexFunc(entry.Findings, func(count relaycommon.RequestPluginCount) bool {
-				return count.Rule == finding.Rule && count.Category == finding.Category
+				return count.Rule == public.Rule && count.Category == public.Category
 			})
 			if index < 0 {
-				entry.Findings = append(entry.Findings, relaycommon.RequestPluginCount{Rule: finding.Rule, Category: finding.Category, Count: finding.Count})
+				entry.Findings = append(entry.Findings, public)
 			} else {
-				entry.Findings[index].Count += finding.Count
+				entry.Findings[index].Count += public.Count
 			}
 		}
 		if len(target.notice) > 0 {

@@ -1235,6 +1235,12 @@ func TestRequestFilterKeywords(t *testing.T) {
 	require.NotNil(t, result.Rejected)
 	assert.Equal(t, "request_filtered", result.Rejected.Code)
 	assert.Equal(t, "keywords", result.Steps[0].RuleID)
+	require.Len(t, result.Record, 1)
+	assert.Equal(t, []relaycommon.RequestPluginCount{{Rule: "keywords", Category: "Forbidden", Count: 1}}, result.Record[0].Findings)
+	record, err := common.Marshal(result.Record)
+	require.NoError(t, err)
+	assert.NotContains(t, string(record), "FORBIDDEN")
+	assert.NotContains(t, string(record), "this is")
 	assert.NotContains(t, result.Rejected.Message, "Forbidden")
 	result = dryRunBuiltIn(t, "request-filter", map[string]any{"keywords": "Forbidden", "keywordsCaseSensitive": true}, `{"model":"gpt","messages":[{"role":"user","content":"this is FORBIDDEN"}]}`)
 	assert.Nil(t, result.Rejected)
@@ -1274,9 +1280,27 @@ func TestRequestFilterKeywords(t *testing.T) {
 
 	// Replies too, holding back the longest keyword.
 	replies := `{"keywords": "Forbidden\nab", "replies": true}`
-	assert.Equal(t, jsplugin.ReplyResult{Action: "stop", Code: "request_filtered", Findings: []jsplugin.TransformFinding{{Rule: "keywords", Count: 1}}},
+	assert.Equal(t, jsplugin.ReplyResult{Action: "stop", Code: "request_filtered", Findings: []jsplugin.TransformFinding{{Rule: "keywords", Category: "Forbidden", Count: 1}}},
 		runReplyHook(t, "request-filter", replies, true, false, "this is forbidden"))
 	assert.Equal(t, jsplugin.ReplyResult{Action: "continue", Hold: len("Forbidden") - 1}, runReplyHook(t, "request-filter", replies, true, false, "fine"))
+
+	plugin, found := jsplugin.DefaultRegistry.Generation().Get("request-filter")
+	require.True(t, found)
+	validated, err := plugin.ValidateConfig([]byte(replies))
+	require.NoError(t, err)
+	reply := "private reply around forbidden"
+	result = requestplugin.DryRun(t.Context(), requestplugin.DryRunInput{
+		Format: "openai", Model: "gpt", Group: "default", Body: []byte(`{"model":"gpt","messages":[{"role":"user","content":"hello"}]}`), Reply: &reply,
+		Instance: &request_plugin_setting.Instance{ID: "try", Name: "Try", Plugin: "request-filter", Config: validated},
+	})
+	require.Nil(t, result.Failed)
+	require.Len(t, result.Record, 1)
+	assert.Equal(t, "reply", result.Record[0].Stage)
+	assert.Equal(t, []relaycommon.RequestPluginCount{{Rule: "keywords", Category: "Forbidden", Count: 1}}, result.Record[0].Findings)
+	record, err = common.Marshal(result.Record)
+	require.NoError(t, err)
+	assert.NotContains(t, string(record), reply)
+	assert.NotContains(t, string(record), "private reply around")
 }
 
 // A migrated sensitive-word list checks at least the text the gateway's own
