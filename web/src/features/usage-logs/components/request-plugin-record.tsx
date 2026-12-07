@@ -172,12 +172,13 @@ function RecordEntry(props: {
     (entry.headers?.overridden ?? []).map((name) => name.toLowerCase())
   )
   const recordedFindings = entry.findings ?? []
-  // A finding whose category differs from its rule names the words that
-  // matched, as the request filter reports the keywords of its list; the
-  // others count what they found by category.
+  // Only the request filter's keyword-list rule stores matched words in
+  // category. Other rules can have category names that differ from their IDs.
   const namesMatchedWords = (finding: { rule?: string; category?: string }) =>
     Boolean(
-      finding.rule && finding.category && finding.rule !== finding.category
+      entry.plugin === 'request-filter' &&
+      finding.rule === 'keywords' &&
+      finding.category
     )
   const matchedWords = [
     ...new Set(
