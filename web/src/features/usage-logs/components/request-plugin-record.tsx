@@ -171,10 +171,34 @@ function RecordEntry(props: {
   const headersOverridden = new Set(
     (entry.headers?.overridden ?? []).map((name) => name.toLowerCase())
   )
-  const findings = (entry.findings ?? [])
+  const recordedFindings = entry.findings ?? []
+  // A finding whose category differs from its rule names the words that
+  // matched, as the request filter reports the keywords of its list; the
+  // others count what they found by category.
+  const namesMatchedWords = (finding: { rule?: string; category?: string }) =>
+    Boolean(
+      finding.rule && finding.category && finding.rule !== finding.category
+    )
+  const matchedWords = [
+    ...new Set(
+      recordedFindings
+        .filter(namesMatchedWords)
+        .map((finding) => finding.category as string)
+    ),
+  ]
+  const matchedRules = [
+    ...new Set(
+      recordedFindings
+        .map((finding) => finding.rule)
+        .filter((rule): rule is string => Boolean(rule))
+    ),
+  ]
+  const findings = recordedFindings
+    .filter((finding) => finding.category && !namesMatchedWords(finding))
     .map((finding) => {
-      const category = FINDING_CATEGORY_LABELS[finding.category]
-      return `${category ? t(category) : finding.category} × ${formatNumber(finding.count, locale)}`
+      const label = FINDING_CATEGORY_LABELS[finding.category as string]
+      const category = label ? t(label) : (finding.category as string)
+      return `${category} × ${formatNumber(finding.count, locale)}`
     })
     .join(', ')
 
@@ -294,6 +318,12 @@ function RecordEntry(props: {
           label={t('Masked parts')}
           value={formatNumber(entry.masked, locale)}
         />
+      )}
+      {matchedWords.length > 0 && (
+        <DetailRow label={t('Matched')} value={matchedWords.join(', ')} />
+      )}
+      {matchedRules.length > 0 && (
+        <DetailRow label={t('Rules')} value={matchedRules.join(', ')} mono />
       )}
       {findings && <DetailRow label={t('Findings')} value={findings} />}
     </div>

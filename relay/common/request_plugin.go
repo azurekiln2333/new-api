@@ -44,10 +44,13 @@ type RequestPluginStep struct {
 // could not read the body at a stage (Unchecked). A reply check entry
 // (stage "reply") counts the spans it Masked in the answer. It names what
 // changed and never holds old values, matched or masked text, header values,
-// rule ids, plugin messages or thrown text. The last entry of a capped record
-// holds Truncated alone. Audio marks, with Unchecked, an instance that does
-// not check the audio input of a Realtime session. Attachments are present
-// when the instance looked at the request's attachments.
+// plugin messages or thrown text. Findings name the rule that matched and
+// its category; the request-filter plugin puts the keywords of its list that
+// matched, never the text around them, in the category. The last entry of a
+// capped record holds Truncated alone. Audio marks, with Unchecked, an
+// instance that does not check the audio input of a Realtime session.
+// Attachments are present when the instance looked at the request's
+// attachments.
 type RequestPluginRecord struct {
 	Plugin          string                     `json:"plugin,omitempty"`
 	Name            map[string]string          `json:"name,omitempty"`
@@ -117,8 +120,11 @@ type RequestPluginAttachment struct {
 	Rewritten bool   `json:"rewritten,omitempty"`
 }
 
-// RequestPluginCount is a finding as users see it: its category and count.
+// RequestPluginCount is a finding as users see it: the rule that matched, its
+// category and count. Rule and Category are what the plugin reported; a
+// keyword match puts the keywords of the list in Category.
 type RequestPluginCount struct {
+	Rule     string `json:"rule,omitempty"`
 	Category string `json:"category,omitempty"`
 	Count    int    `json:"count"`
 }

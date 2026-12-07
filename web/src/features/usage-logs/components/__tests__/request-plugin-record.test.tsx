@@ -271,6 +271,106 @@ describe('request processing in the log details', () => {
   })
 })
 
+test('a keyword match shows the rule and the words that matched', () => {
+  render(
+    withClient(
+      <DetailsDialog
+        log={makeLog({
+          request_plugins: [
+            {
+              plugin: 'request-filter',
+              name: 'Request filter',
+              stage: 'ingress',
+              rejected: { code: 'request_filtered' },
+              findings: [
+                {
+                  rule: 'keywords',
+                  category: 'internal use only, Project Falcon',
+                  count: 2,
+                },
+              ],
+            },
+          ],
+        })}
+        isAdmin={false}
+        isRoot={false}
+        open
+        onOpenChange={() => undefined}
+      />
+    )
+  )
+
+  expect(screen.getByText('Matched').parentElement).toHaveTextContent(
+    'Matchedinternal use only, Project Falcon'
+  )
+  expect(screen.getByText('Rules').parentElement).toHaveTextContent(
+    'Ruleskeywords'
+  )
+  // The words are not counted again as a finding category.
+  expect(screen.queryByText('Findings')).toBeNull()
+})
+
+test('a finding that counts a category keeps the findings row and the rule stays listed', () => {
+  render(
+    withClient(
+      <DetailsDialog
+        log={makeLog({
+          request_plugins: [
+            {
+              plugin: 'request-redact',
+              name: 'Request redaction',
+              stage: 'ingress',
+              findings: [
+                { rule: 'email', category: 'email', count: 2 },
+                { rule: 'name', category: 'custom', count: 1 },
+              ],
+            },
+          ],
+        })}
+        isAdmin={false}
+        isRoot={false}
+        open
+        onOpenChange={() => undefined}
+      />
+    )
+  )
+
+  expect(screen.getByText('Findings').parentElement).toHaveTextContent(
+    'FindingsEmail address × 2, custom × 1'
+  )
+  expect(screen.getByText('Rules').parentElement).toHaveTextContent(
+    'Rulesemail, name'
+  )
+  expect(screen.queryByText('Matched')).toBeNull()
+})
+
+test('a record without findings shows neither the matched words nor the rule', () => {
+  render(
+    withClient(
+      <DetailsDialog
+        log={makeLog({
+          request_plugins: [
+            {
+              plugin: 'request-filter',
+              name: 'Request filter',
+              stage: 'ingress',
+              rejected: { code: 'request_filtered' },
+            },
+          ],
+        })}
+        isAdmin={false}
+        isRoot={false}
+        open
+        onOpenChange={() => undefined}
+      />
+    )
+  )
+
+  expect(screen.queryByText('Matched')).toBeNull()
+  expect(screen.queryByText('Rules')).toBeNull()
+  expect(screen.queryByText('Findings')).toBeNull()
+})
+
 test('a processed request is marked in the log list and the mark names its plugins', async () => {
   render(withClient(<ModelCell />))
 
