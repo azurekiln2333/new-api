@@ -238,7 +238,9 @@ test('the charge preview follows language changes without clearing the selected 
     </I18nextProvider>
   )
   await choosePlan(user, 'Pro')
-  const toggle = screen.getByRole('switch', { name: 'Deduct from user balance' })
+  const toggle = screen.getByRole('switch', {
+    name: 'Deduct from user balance',
+  })
   await user.click(toggle)
 
   for (const code of languages) {
@@ -270,7 +272,9 @@ test('a pending paid grant fixes the charge controls and a rejected grant preser
   renderDialog()
   render(<Toaster />)
   await choosePlan(user, 'Pro')
-  const toggle = screen.getByRole('switch', { name: 'Deduct from user balance' })
+  const toggle = screen.getByRole('switch', {
+    name: 'Deduct from user balance',
+  })
   await user.click(toggle)
   const add = screen.getByRole('button', { name: 'Add subscription' })
   await user.click(add)
