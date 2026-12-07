@@ -1535,16 +1535,8 @@ func UpdateChannel(c *gin.Context) {
 				}
 			}
 
-			seen := make(map[string]bool, len(existingKeys)+len(newKeys))
-			for _, key := range existingKeys {
-				seen[key] = true
-			}
-			for _, key := range newKeys {
-				if seen[key] && !model.ChannelBudgetsEnabled() {
-					return "", model.ErrChannelAllocationsInactive
-				}
-				seen[key] = true
-			}
+			// Append preserves every submitted occurrence. Equal static keys are
+			// separate allocations; explicit deduplication is a different action.
 			allKeys := append(existingKeys, newKeys...)
 			return strings.Join(allKeys, "\n"), nil
 		}
@@ -1629,6 +1621,14 @@ func UpdateChannel(c *gin.Context) {
 				next, err := nextKey(stored.Key)
 				if err != nil {
 					return err
+				}
+				appended := *stored
+				appended.Key, appended.Keys = next, nil
+				if channel.KeyMode != nil && *channel.KeyMode == "append" && model.ChannelHasDuplicateCredentials(&appended) &&
+					(stored.ChannelInfo.KeyEntryRevision <= 0 || len(stored.KeyEntryIDs) != len(stored.GetKeys())) {
+					// Equal static credentials need distinct allocation rows, not an
+					// activated quota ledger. Reconciliation owns those rows here.
+					return errors.New("channel allocation schema is unavailable")
 				}
 				if err := service.CheckSubmittedPluginCredentials(keptType, keptPluginKey, next, stored.Key); err != nil {
 					return err

@@ -1216,6 +1216,145 @@ func TestUpdateChannelKeepsCurrentKeyState(t *testing.T) {
 	}
 }
 
+func TestUpdateChannelAppendsDuplicateAllocationsWithoutLedger(t *testing.T) {
+	for _, multiKey := range []bool{false, true} {
+		for _, cacheEnabled := range []bool{false, true} {
+			t.Run(fmt.Sprintf("multi=%t/cache=%t", multiKey, cacheEnabled), func(t *testing.T) {
+				rootID := setupChannelCreateTest(t)
+				common.MemoryCacheEnabled = cacheEnabled
+				require.False(t, model.ChannelBudgetsEnabled())
+				const credential = "duplicate-static-credential"
+				channel := &model.Channel{
+					Name: t.Name(), Type: constant.ChannelTypeOpenAI, Key: credential,
+					Models: "original-model,new-model,last-model,sibling-model", Group: "default", Status: common.ChannelStatusEnabled,
+					ChannelInfo: model.ChannelInfo{
+						IsMultiKey: multiKey, MultiKeyMode: constant.MultiKeyModeRandom,
+						MultiKeyModels: map[int][]string{0: {"original-model"}}, MultiKeyUsers: map[int]int{0: rootID},
+					},
+				}
+				if multiKey {
+					channel.Key += "\nsibling-static-credential"
+					channel.ChannelInfo.MultiKeyModels[1] = []string{"sibling-model"}
+					channel.ChannelInfo.MultiKeyStatusList = map[int]int{1: common.ChannelStatusManuallyDisabled}
+					channel.ChannelInfo.MultiKeyDisabledReason = map[int]string{1: "manual fixture disable"}
+					channel.ChannelInfo.MultiKeyDisabledTime = map[int]int64{1: 1700000000}
+				}
+				require.NoError(t, channel.Insert())
+				t.Cleanup(func() { require.NoError(t, channel.Delete()) })
+				before, err := model.GetChannelById(channel.Id, true)
+				require.NoError(t, err)
+				oldCount := len(before.KeyEntryIDs)
+				require.Positive(t, oldCount)
+				model.InitChannelCache()
+				payload, err := common.Marshal(map[string]any{
+					"id": channel.Id, "to_multi_key": true, "key_mode": "append",
+					"key": credential + "\n" + credential, "expected_revision": before.ChannelInfo.KeyEntryRevision,
+				})
+				require.NoError(t, err)
+				denied := putUpdateChannel(t, rootID+1, common.RoleCommonUser, string(payload))
+				var denial struct{ Success bool }
+				require.NoError(t, common.Unmarshal(denied.Body.Bytes(), &denial))
+				require.False(t, denial.Success, denied.Body.String())
+				response := putUpdateChannel(t, rootID, common.RoleRootUser, string(payload))
+				require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+				var result struct {
+					Success bool          `json:"success"`
+					Data    model.Channel `json:"data"`
+				}
+				require.NoError(t, common.Unmarshal(response.Body.Bytes(), &result))
+				require.True(t, result.Success, response.Body.String())
+				assert.NotContains(t, response.Body.String(), credential)
+				loaded, err := model.GetChannelById(channel.Id, true)
+				require.NoError(t, err)
+				require.Len(t, loaded.KeyEntryIDs, oldCount+2)
+				assert.Equal(t, before.Key+"\n"+credential+"\n"+credential, loaded.Key)
+				assert.True(t, loaded.ChannelInfo.IsMultiKey)
+				assert.Equal(t, oldCount+2, loaded.ChannelInfo.MultiKeySize)
+				assert.Greater(t, loaded.ChannelInfo.KeyEntryRevision, before.ChannelInfo.KeyEntryRevision)
+				assert.Equal(t, before.KeyEntryIDs, loaded.KeyEntryIDs[:oldCount])
+				assert.Equal(t, before.KeyEntryRevisions, loaded.KeyEntryRevisions[:oldCount])
+				assert.Equal(t, before.ChannelInfo.MultiKeyModels, loaded.ChannelInfo.MultiKeyModels)
+				assert.Equal(t, before.ChannelInfo.MultiKeyUsers, loaded.ChannelInfo.MultiKeyUsers)
+				assert.Equal(t, before.ChannelInfo.MultiKeyStatusList, loaded.ChannelInfo.MultiKeyStatusList)
+				assert.Equal(t, before.ChannelInfo.MultiKeyDisabledReason, loaded.ChannelInfo.MultiKeyDisabledReason)
+				assert.Equal(t, before.ChannelInfo.MultiKeyDisabledTime, loaded.ChannelInfo.MultiKeyDisabledTime)
+				responseInfo := loaded.ChannelInfo
+				responseInfo.MultiKeyDisabledReason, responseInfo.MultiKeyDisabledTime = nil, nil
+				assert.Equal(t, responseInfo, result.Data.ChannelInfo)
+				for i := oldCount; i < len(loaded.KeyEntryIDs); i++ {
+					assert.Positive(t, loaded.KeyEntryIDs[i])
+					assert.NotContains(t, loaded.KeyEntryIDs[:i], loaded.KeyEntryIDs[i])
+					assert.EqualValues(t, 1, loaded.KeyEntryRevisions[i])
+				}
+				if cacheEnabled {
+					cached, err := model.CacheGetChannel(channel.Id)
+					require.NoError(t, err)
+					assert.Equal(t, loaded.KeyEntryIDs, cached.KeyEntryIDs)
+					assert.Equal(t, loaded.ChannelInfo, cached.ChannelInfo)
+				}
+				var audits []model.AuditEventOutbox
+				require.NoError(t, model.DB.Where("action = ?", "channel.update").Find(&audits).Error)
+				require.Len(t, audits, 1)
+				auditJSON, err := common.Marshal(audits)
+				require.NoError(t, err)
+				assert.NotContains(t, string(auditJSON), credential)
+
+				// Replaying the old list revision cannot append another occurrence.
+				stale := putUpdateChannel(t, rootID, common.RoleRootUser, string(payload))
+				require.Equal(t, http.StatusConflict, stale.Code, stale.Body.String())
+				unchanged, err := model.GetChannelById(channel.Id, true)
+				require.NoError(t, err)
+				assert.Equal(t, loaded.Key, unchanged.Key)
+				assert.Equal(t, loaded.KeyEntryIDs, unchanged.KeyEntryIDs)
+				assert.Equal(t, loaded.ChannelInfo, unchanged.ChannelInfo)
+
+				// Equal credentials can acquire different scopes by stable ID.
+				for i, modelName := range []string{"new-model", "last-model"} {
+					index := oldCount + i
+					response := postMultiKeyManage(t, rootID, MultiKeyManageRequest{
+						ChannelId: channel.Id, Action: "set_key_models", KeyEntryID: strconv.FormatInt(loaded.KeyEntryIDs[index], 10),
+						ExpectedRev: &loaded.KeyEntryRevisions[index], ScopeMode: common.GetPointer("allowlist"), Models: []string{modelName},
+					})
+					require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+					var saved struct{ Success bool }
+					require.NoError(t, common.Unmarshal(response.Body.Bytes(), &saved))
+					require.True(t, saved.Success, response.Body.String())
+				}
+				routed, err := model.GetChannelById(channel.Id, true)
+				require.NoError(t, err)
+				for _, route := range []struct {
+					model string
+					index int
+				}{{"original-model", 0}, {"new-model", oldCount}, {"last-model", oldCount + 1}} {
+					key, index, apiErr := routed.GetNextEnabledKeyFor(route.model, rootID)
+					require.Nil(t, apiErr)
+					assert.Equal(t, credential, key)
+					assert.Equal(t, route.index, index)
+					assert.Equal(t, loaded.KeyEntryIDs[route.index], routed.ChannelKeyEntryID(index))
+				}
+				_, _, apiErr := routed.GetNextEnabledKeyFor("original-model", rootID+1)
+				assert.NotNil(t, apiErr, "a duplicate does not inherit its sibling's user binding or model scope")
+				assert.Equal(t, before.KeyEntryRevisions, routed.KeyEntryRevisions[:oldCount])
+				for _, action := range []string{"set_key_quota", "reset_key_quota", "deduplicate_keys"} {
+					response := postMultiKeyManage(t, rootID, MultiKeyManageRequest{
+						ChannelId: channel.Id, Action: action, KeyEntryID: strconv.FormatInt(routed.KeyEntryIDs[oldCount], 10),
+						ExpectedRev: &routed.KeyEntryRevisions[oldCount], ExpectedConfigVersion: common.GetPointer(int64(0)),
+						Enabled: common.GetPointer(true), LimitQuota: common.GetPointer(int64(10)), OperationID: "inactive-reset",
+					})
+					var rejected struct{ Success bool }
+					require.NoError(t, common.Unmarshal(response.Body.Bytes(), &rejected))
+					assert.False(t, rejected.Success, "%s remains gated by ledger activation", action)
+					assert.Contains(t, response.Body.String(), model.ErrChannelAllocationsInactive.Error())
+				}
+				assert.False(t, model.ChannelBudgetsEnabled())
+				var accounts int64
+				require.NoError(t, model.DB.Model(&model.ChannelBudgetAccount{}).Where("channel_id = ?", channel.Id).Count(&accounts).Error)
+				assert.Zero(t, accounts, "adding allocations must not activate or configure quota accounts")
+			})
+		}
+	}
+}
+
 // TestUpdateChannelConvertsSingleKeyChannel pins the single-key to multi-key
 // conversion: the existing key stays the first key and later keys are appended.
 func TestUpdateChannelConvertsSingleKeyChannel(t *testing.T) {
