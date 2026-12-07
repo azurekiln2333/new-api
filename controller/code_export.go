@@ -21,6 +21,10 @@ import (
 //
 // The row bound lives in the model layer; these handlers only validate input,
 // choose the response format, and never echo key material into an error.
+//
+// No selection exports the internal claim batch id: it identifies a shared claim
+// limit that only the console needs, and the console reads it from the create
+// history dialog instead.
 
 const codeExportFormats = "txt,md"
 
@@ -132,7 +136,7 @@ func ExportRedemptions(c *gin.Context) {
 	}
 	includeName := c.DefaultQuery("include_name", "true") != "false"
 	includeQuota := c.DefaultQuery("include_quota", "true") != "false"
-	headers := make([]string, 0, 4)
+	headers := make([]string, 0, 3)
 	if includeName {
 		headers = append(headers, "Name")
 	}
@@ -140,10 +144,9 @@ func ExportRedemptions(c *gin.Context) {
 	if includeQuota {
 		headers = append(headers, "Quota")
 	}
-	headers = append(headers, "Batch")
 	cells := make([][]string, 0, len(rows))
 	for _, row := range rows {
-		line := make([]string, 0, 4)
+		line := make([]string, 0, 3)
 		if includeName {
 			line = append(line, sanitizeCodeExportCell(row.Name))
 		}
@@ -151,7 +154,6 @@ func ExportRedemptions(c *gin.Context) {
 		if includeQuota {
 			line = append(line, strconv.Itoa(row.Quota))
 		}
-		line = append(line, sanitizeCodeExportCell(row.BatchId))
 		cells = append(cells, line)
 	}
 	writeCodeExport(c, "redemption-codes-"+common.GetTimeString(), headers, cells, codeExportFormat(c))

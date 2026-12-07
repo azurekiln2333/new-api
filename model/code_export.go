@@ -37,8 +37,8 @@ type CodeExportFilter struct {
 	Status  string
 }
 
-// RedemptionExportRow is the export projection. It intentionally omits user ids
-// and timestamps the console does not display.
+// RedemptionExportRow is the export projection. It intentionally omits user ids,
+// timestamps and the internal claim batch id the console does not export.
 type RedemptionExportRow struct {
 	Id          int    `json:"id"`
 	Name        string `json:"name"`
@@ -46,7 +46,6 @@ type RedemptionExportRow struct {
 	Quota       int    `json:"quota"`
 	Status      int    `json:"status"`
 	ExpiredTime int64  `json:"expired_time"`
-	BatchId     string `json:"batch_id"`
 }
 
 // InvitationExportRow mirrors RedemptionExportRow for invitation codes.
@@ -128,7 +127,7 @@ func ExportRedemptions(ids []int, creationBatchId string, actorUserId int, filte
 	var rows []RedemptionExportRow
 	// Query one row past the bound so an oversized filtered export is reported
 	// instead of silently returning a truncated file.
-	err := query.Select("id", "name", commonKeyCol+" AS "+commonKeyCol, "quota", "status", "expired_time", "batch_id").
+	err := query.Select("id", "name", commonKeyCol+" AS "+commonKeyCol, "quota", "status", "expired_time").
 		Order("id desc").Limit(limit + 1).Find(&rows).Error
 	if err != nil {
 		return nil, err
