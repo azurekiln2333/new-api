@@ -304,7 +304,6 @@ export function UserSubscriptionsDialog(props: Props) {
                     checked={deductBalance}
                     onCheckedChange={setDeductBalance}
                     disabled={loading || creating}
-                    aria-label={t('Deduct from user balance')}
                   />
                   <span>{t('Deduct from user balance')}</span>
                 </label>
