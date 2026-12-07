@@ -25,11 +25,14 @@ import {
   DISABLED_ROW_DESKTOP,
   DISABLED_ROW_MOBILE,
   DataTablePage,
+  DataTableRow,
   useDataTable,
 } from '@/components/data-table'
 import { useMediaQuery } from '@/hooks'
+import { useRowDetails } from '@/hooks/use-row-details'
 import { useTableUrlState } from '@/hooks/use-table-url-state'
 import { createServerError } from '@/lib/server-error-message'
+import { cn } from '@/lib/utils'
 
 import { getRedemptions, searchRedemptions } from '../api'
 import {
@@ -40,6 +43,7 @@ import {
 import { isRedemptionExpired } from '../lib'
 import type { Redemption } from '../types'
 import { DataTableBulkActions } from './data-table-bulk-actions'
+import { RedemptionsDetailsDialog } from './redemptions-details-dialog'
 import { useRedemptionsColumns } from './redemptions-columns'
 import { RedemptionsMobileList } from './redemptions-mobile-list'
 import { useRedemptions } from './redemptions-provider'
@@ -127,6 +131,10 @@ export function RedemptionsTable() {
   })
 
   const redemptions = data?.items || []
+  const details = useRowDetails(
+    redemptions,
+    JSON.stringify([pagination, globalFilter, statusFilterValue])
+  )
 
   const { table } = useDataTable({
     data: redemptions,
@@ -158,35 +166,78 @@ export function RedemptionsTable() {
   )
 
   return (
-    <DataTablePage
-      table={table}
-      columns={columns}
-      isLoading={isLoading}
-      isFetching={isFetching}
-      emptyTitle={t('No Redemption Codes Found')}
-      emptyDescription={t(
-        'No redemption codes available. Create your first redemption code to get started.'
+    <>
+      <div
+        className='h-full min-h-0'
+        onClick={details.onClick}
+        onKeyDown={details.onKeyDown}
+      >
+        <DataTablePage
+          table={table}
+          columns={columns}
+          isLoading={isLoading}
+          isFetching={isFetching}
+          emptyTitle={t('No Redemption Codes Found')}
+          emptyDescription={t(
+            'No redemption codes available. Create your first redemption code to get started.'
+          )}
+          skeletonKeyPrefix='redemptions-skeleton'
+          applyHeaderSize
+          toolbarProps={{
+            searchPlaceholder: t('Filter by name or ID...'),
+            searchDebounceMs: 500,
+            filters: [
+              {
+                columnId: 'status',
+                title: t('Status'),
+                options: redemptionStatusOptions,
+                singleSelect: true,
+              },
+            ],
+          }}
+          mobile={
+            <RedemptionsMobileList
+              table={table}
+              isLoading={isLoading}
+              getRowProps={(row) =>
+                details.getRowProps(
+                  row.original,
+                  `${t('Details')} #${row.original.id}: ${row.original.name}`
+                )
+              }
+            />
+          }
+          renderRow={(row, helpers) => (
+            <DataTableRow
+              key={row.id}
+              row={row}
+              {...details.getRowProps(
+                row.original,
+                `${t('Details')} #${row.original.id}: ${row.original.name}`
+              )}
+              className={cn(
+                'focus-visible:ring-ring cursor-pointer focus-visible:ring-2 focus-visible:ring-inset focus-visible:outline-none',
+                isDisabledRedemptionRow(row.original) && DISABLED_ROW_DESKTOP
+              )}
+              getColumnClassName={(columnId) =>
+                helpers.getCellClassName(columnId)
+              }
+              cellRenderColumns={table.options.columns}
+            />
+          )}
+          getRowClassName={(row, { isMobile }) => {
+            if (!isDisabledRedemptionRow(row.original)) return undefined
+            return isMobile ? DISABLED_ROW_MOBILE : DISABLED_ROW_DESKTOP
+          }}
+          bulkActions={<DataTableBulkActions table={table} />}
+        />
+      </div>
+      {details.detail && (
+        <RedemptionsDetailsDialog
+          redemption={details.detail}
+          onClose={details.close}
+        />
       )}
-      skeletonKeyPrefix='redemptions-skeleton'
-      applyHeaderSize
-      toolbarProps={{
-        searchPlaceholder: t('Filter by name or ID...'),
-        searchDebounceMs: 500,
-        filters: [
-          {
-            columnId: 'status',
-            title: t('Status'),
-            options: redemptionStatusOptions,
-            singleSelect: true,
-          },
-        ],
-      }}
-      mobile={<RedemptionsMobileList table={table} isLoading={isLoading} />}
-      getRowClassName={(row, { isMobile }) => {
-        if (!isDisabledRedemptionRow(row.original)) return undefined
-        return isMobile ? DISABLED_ROW_MOBILE : DISABLED_ROW_DESKTOP
-      }}
-      bulkActions={<DataTableBulkActions table={table} />}
-    />
+    </>
   )
 }

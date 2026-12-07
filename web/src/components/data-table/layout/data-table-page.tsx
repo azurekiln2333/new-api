@@ -147,6 +147,9 @@ export type DataTablePageProps<TData> = {
     enableRowSelection?: boolean
     getRowKey?: (row: Row<TData>) => string | number
     getRowClassName?: (row: Row<TData>) => string | undefined
+    getRowProps?: (
+      row: Row<TData>
+    ) => Omit<React.ComponentProps<'div'>, 'children' | 'className'>
   }
 
   /**
@@ -482,6 +485,7 @@ function renderMobile<TData>(
           emptyDescription={props.emptyDescription}
           getRowKey={props.mobileProps?.getRowKey}
           getRowClassName={mobileGetRowClassName}
+          getRowProps={props.mobileProps?.getRowProps}
         />
       )
     }

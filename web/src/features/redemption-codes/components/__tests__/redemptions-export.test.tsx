@@ -18,6 +18,13 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import {
+  createMemoryHistory,
+  createRootRoute,
+  createRoute,
+  createRouter,
+  RouterProvider,
+} from '@tanstack/react-router'
+import {
   act,
   cleanup,
   fireEvent,
@@ -42,12 +49,15 @@ import {
 } from '@/components/code-export/code-export-provider'
 import { Button } from '@/components/ui/button'
 import { api } from '@/lib/api'
+import { formatQuota, formatTimestampToDate } from '@/lib/format'
 import { useAuthStore, type AuthBundle } from '@/stores/auth-store'
 import {
   DEFAULT_CURRENCY_CONFIG,
   useSystemConfigStore,
 } from '@/stores/system-config-store'
 
+import { Redemptions } from '../../index'
+import type { Redemption } from '../../types'
 import { RedemptionsMutateDrawer } from '../redemptions-mutate-drawer'
 import { RedemptionsProvider } from '../redemptions-provider'
 
@@ -133,6 +143,177 @@ function renderExports(scope: CodeExportScope = 'redemption') {
     </QueryClientProvider>
   )
 }
+
+async function renderRedemptionsPage(mobile: boolean, item: Redemption) {
+  const matchMedia = window.matchMedia.bind(window)
+  vi.spyOn(window, 'matchMedia').mockImplementation((query) => ({
+    ...matchMedia(query),
+    matches:
+      query === '(max-width: 640px)' ? mobile : matchMedia(query).matches,
+  }))
+  vi.spyOn(window, 'scrollTo').mockImplementation(() => undefined)
+  vi.spyOn(api, 'get').mockImplementation(async (url) => ({
+    data: {
+      success: true,
+      data:
+        url === `/api/redemption/${item.id}`
+          ? item
+          : { items: [item], total: 1 },
+    },
+  }))
+  const root = createRootRoute()
+  const authenticated = createRoute({
+    getParentRoute: () => root,
+    id: '_authenticated',
+  })
+  const redemptions = createRoute({
+    getParentRoute: () => authenticated,
+    path: 'redemption-codes/',
+    component: Redemptions,
+  })
+  const router = createRouter({
+    routeTree: root.addChildren([authenticated.addChildren([redemptions])]),
+    history: createMemoryHistory({ initialEntries: ['/redemption-codes'] }),
+  })
+  await router.load()
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  })
+  clients.push(client)
+  render(
+    <QueryClientProvider client={client}>
+      <RouterProvider router={router} />
+    </QueryClientProvider>
+  )
+  return screen.findByRole(mobile ? 'group' : 'row', {
+    name: `Details #${item.id}: ${item.name}`,
+  })
+}
+
+const detailCode: Redemption = {
+  id: 7,
+  user_id: 19,
+  key: 'redemption-private-full-code',
+  name: 'Partner redemption',
+  status: 1,
+  quota: 500_000,
+  created_time: 1_700_000_000,
+  expired_time: 0,
+  redeemed_time: 0,
+  used_user_id: 0,
+  batch_id: 'shared-redemption-batch',
+}
+
+test.each([false, true])(
+  'redemption row/card opens all stored fields and supports keyboard reopening (mobile=%s)',
+  async (mobile) => {
+    const user = userEvent.setup()
+    const copy = vi.spyOn(navigator.clipboard, 'writeText').mockResolvedValue()
+    const used = {
+      ...detailCode,
+      status: 3,
+      used_user_id: 42,
+      redeemed_time: 1_700_000_060,
+      expired_time: 1_700_003_600,
+    }
+    const row = await renderRedemptionsPage(mobile, used)
+    await user.click(row)
+    const dialog = await screen.findByRole('dialog', {
+      name: 'Redemption code details',
+    })
+    expect(
+      within(dialog).getAllByRole('term').map((field) => field.textContent)
+    ).toEqual([
+      'Full Code',
+      'ID',
+      'Name',
+      'Status',
+      'Quota',
+      'Created by',
+      'Created time',
+      'Expiration time',
+      'Redeemed By',
+      'Redeemed at',
+      'Redemption batch ID',
+    ])
+    expect(
+      within(dialog)
+        .getAllByRole('definition')
+        .map((field) => field.textContent)
+    ).toEqual([
+      used.key,
+      '7',
+      used.name,
+      'Used (3)',
+      formatQuota(used.quota),
+      '19',
+      formatTimestampToDate(used.created_time),
+      formatTimestampToDate(used.expired_time),
+      '42',
+      formatTimestampToDate(used.redeemed_time),
+      used.batch_id,
+    ])
+    expect(within(dialog).getByText(used.key)).toHaveClass('wrap-anywhere')
+    await user.click(
+      within(dialog).getByRole('button', { name: 'Copy redemption code' })
+    )
+    expect(copy).toHaveBeenCalledWith(used.key)
+    await user.keyboard('{Escape}')
+    await waitFor(() => expect(dialog).not.toBeInTheDocument())
+    expect(row).toHaveFocus()
+    await user.keyboard('{Enter}')
+    expect(
+      await screen.findByRole('dialog', { name: 'Redemption code details' })
+    ).toBeVisible()
+  }
+)
+
+test.each([false, true])(
+  'redemption copy and Edit keep their actions instead of opening details (mobile=%s)',
+  async (mobile) => {
+    const user = userEvent.setup()
+    const copy = vi.spyOn(navigator.clipboard, 'writeText').mockResolvedValue()
+    const row = await renderRedemptionsPage(mobile, detailCode)
+    await user.click(
+      within(row).getByRole('button', { name: 'Copy redemption code' })
+    )
+    expect(copy).toHaveBeenCalledWith(detailCode.key)
+    expect(
+      screen.queryByRole('dialog', { name: 'Redemption code details' })
+    ).not.toBeInTheDocument()
+    if (!mobile) {
+      const checkbox = within(row).getByRole('checkbox')
+      await user.click(checkbox)
+      expect(checkbox).toBeChecked()
+      expect(
+        screen.queryByRole('dialog', { name: 'Redemption code details' })
+      ).not.toBeInTheDocument()
+    }
+    await user.click(within(row).getByRole('button', { name: 'Open menu' }))
+    expect(await screen.findByRole('menu')).toBeVisible()
+    await user.keyboard('{Escape}')
+    await user.click(within(row).getByRole('button', { name: 'Edit' }))
+    expect(
+      await screen.findByRole('dialog', { name: 'Update Redemption Code' })
+    ).toBeVisible()
+    expect(
+      screen.queryByRole('dialog', { name: 'Redemption code details' })
+    ).not.toBeInTheDocument()
+  }
+)
+
+test('redemption details shows never/unredeemed fields without inventing values', async () => {
+  const row = await renderRedemptionsPage(false, {
+    ...detailCode,
+    batch_id: '',
+  })
+  await userEvent.setup().click(row)
+  const dialog = await screen.findByRole('dialog', {
+    name: 'Redemption code details',
+  })
+  expect(within(dialog).getByText('Never')).toBeVisible()
+  expect(within(dialog).getAllByText('-')).toHaveLength(3)
+})
 
 function exportResponse(
   body: string,

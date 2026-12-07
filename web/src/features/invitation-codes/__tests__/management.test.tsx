@@ -25,7 +25,9 @@ import {
   RouterProvider,
 } from '@tanstack/react-router'
 import {
+  act,
   cleanup,
+  fireEvent,
   render,
   screen,
   waitFor,
@@ -39,6 +41,7 @@ import {
   completeCodeCreateOperation,
   getCodeCreateOperation,
 } from '@/lib/code-create-operation'
+import { formatTimestampToDate } from '@/lib/format'
 import { useAuthStore } from '@/stores/auth-store'
 
 import type { Invitation } from '../api'
@@ -55,6 +58,7 @@ function operationIdFromRequestConfig(config: unknown) {
 
 const item: Invitation = {
   id: 7,
+  user_id: 19,
   key: 'private-invitation-code',
   name: 'Launch invitations',
   status: 1,
@@ -74,6 +78,8 @@ afterEach(() => {
   vi.restoreAllMocks()
   vi.unstubAllGlobals()
   sessionStorage.clear()
+  localStorage.clear()
+  window.getSelection()?.removeAllRanges()
   useAuthStore.getState().auth.setUser(null)
 })
 
@@ -85,7 +91,17 @@ function queryClient() {
   return client
 }
 
-async function renderManager(items: Invitation[], failure = false) {
+async function renderManager(
+  items: Invitation[],
+  failure = false,
+  mobile = false
+) {
+  const matchMedia = window.matchMedia.bind(window)
+  vi.spyOn(window, 'matchMedia').mockImplementation((query) => ({
+    ...matchMedia(query),
+    matches:
+      query === '(max-width: 640px)' ? mobile : matchMedia(query).matches,
+  }))
   vi.spyOn(window, 'scrollTo').mockImplementation(() => undefined)
   const get = vi.spyOn(api, 'get').mockImplementation(async () => {
     if (failure) throw new Error('offline')
@@ -106,13 +122,15 @@ async function renderManager(items: Invitation[], failure = false) {
     history: createMemoryHistory({ initialEntries: ['/invitation-codes'] }),
   })
   await router.load()
+  const client = queryClient()
   render(
-    <QueryClientProvider client={queryClient()}>
+    <QueryClientProvider client={client}>
       <RouterProvider router={router} />
     </QueryClientProvider>
   )
   await screen.findByRole('button', { name: 'Generate invitation codes' })
   return {
+    client,
     get,
     recover: () => {
       failure = false
@@ -506,6 +524,173 @@ it('shows a retry action on load failure and the empty state after recovery', as
   expect(
     screen.getByRole('button', { name: 'Export current page' })
   ).toBeDisabled()
+})
+
+it.each([false, true])(
+  'opens all invitation fields from a row/card click and restores focus after keyboard details (mobile=%s)',
+  async (mobile) => {
+    const used: Invitation = {
+      ...item,
+      status: 3,
+      expired_time: 1_700_003_600,
+      used_user_id: 42,
+      used_time: 1_700_000_000,
+    }
+    await renderManager([used], false, mobile)
+    const row = await screen.findByRole(mobile ? 'group' : 'row', {
+      name: `Details #7: ${item.name}`,
+    })
+    const user = userEvent.setup()
+    const copy = vi.spyOn(navigator.clipboard, 'writeText').mockResolvedValue()
+    await user.click(row)
+    const dialog = await screen.findByRole('dialog', {
+      name: 'Invitation code details',
+    })
+    expect(
+      within(dialog).getAllByRole('term').map((field) => field.textContent)
+    ).toEqual([
+      'Full Code',
+      'ID',
+      'Name',
+      'Status',
+      'Created by',
+      'Created time',
+      'Expiration time',
+      'Used by',
+      'Used time',
+    ])
+    expect(
+      within(dialog)
+        .getAllByRole('definition')
+        .map((field) => field.textContent)
+    ).toEqual([
+      item.key,
+      '7',
+      item.name,
+      'Used (3)',
+      '19',
+      formatTimestampToDate(item.created_time),
+      formatTimestampToDate(used.expired_time),
+      '42',
+      formatTimestampToDate(used.used_time),
+    ])
+    expect(within(dialog).getByText(item.key)).toHaveClass('wrap-anywhere')
+    await user.click(
+      within(dialog).getByRole('button', { name: 'Copy invitation code' })
+    )
+    expect(copy).toHaveBeenCalledWith(item.key)
+    await user.keyboard('{Escape}')
+    await waitFor(() => expect(dialog).not.toBeInTheDocument())
+    expect(row).toHaveFocus()
+    await user.keyboard('{Enter}')
+    expect(
+      await screen.findByRole('dialog', { name: 'Invitation code details' })
+    ).toBeVisible()
+  }
+)
+
+it.each([false, true])(
+  'keeps invitation copy, selection, and menu actions independent from details (mobile=%s)',
+  async (mobile) => {
+    const user = userEvent.setup()
+    const copy = vi.spyOn(navigator.clipboard, 'writeText').mockResolvedValue()
+    await renderManager([item], false, mobile)
+    const row = await screen.findByRole(mobile ? 'group' : 'row', {
+      name: `Details #7: ${item.name}`,
+    })
+    await user.click(
+      within(row).getByRole('button', { name: 'Copy invitation code' })
+    )
+    expect(copy).toHaveBeenCalledWith(item.key)
+    expect(
+      screen.queryByRole('dialog', { name: 'Invitation code details' })
+    ).not.toBeInTheDocument()
+    const checkbox = within(row).getByRole('checkbox')
+    await user.click(checkbox)
+    expect(checkbox).toBeChecked()
+    expect(
+      screen.queryByRole('dialog', { name: 'Invitation code details' })
+    ).not.toBeInTheDocument()
+    const menu = within(row).getByRole('button', { name: 'Open menu' })
+    menu.focus()
+    await user.keyboard('{Enter}')
+    expect(await screen.findByRole('menu')).toBeVisible()
+    await user.click(screen.getByRole('menuitem', { name: 'Edit' }))
+    expect(
+      await screen.findByRole('dialog', { name: 'Edit invitation code' })
+    ).toBeVisible()
+    expect(
+      screen.queryByRole('dialog', { name: 'Invitation code details' })
+    ).not.toBeInTheDocument()
+  }
+)
+
+it('ignores modified invitation row clicks and clicks made while selecting text', async () => {
+  await renderManager([item])
+  const row = await screen.findByRole('row', {
+    name: `Details #7: ${item.name}`,
+  })
+  fireEvent.click(row, { ctrlKey: true })
+  expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+  const selection = window.getSelection()
+  const range = document.createRange()
+  range.selectNodeContents(within(row).getByText(item.name))
+  selection?.addRange(range)
+  fireEvent.click(row)
+  expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+  selection?.removeAllRanges()
+  fireEvent.click(row)
+  const dialog = await screen.findByRole('dialog', {
+    name: 'Invitation code details',
+  })
+  expect(within(dialog).getByText('Never')).toBeVisible()
+  expect(within(dialog).getAllByText('-')).toHaveLength(2)
+})
+
+it('updates open invitation details from refreshed rows and closes them when the code disappears', async () => {
+  const manager = await renderManager([item])
+  const user = userEvent.setup()
+  await user.click(
+    await screen.findByRole('row', {
+      name: `Details #7: ${item.name}`,
+    })
+  )
+  const dialog = await screen.findByRole('dialog', {
+    name: 'Invitation code details',
+  })
+  manager.get.mockResolvedValue({
+    data: {
+      success: true,
+      data: { items: [{ ...item, name: 'Updated invitation' }], total: 1 },
+    },
+  })
+  await act(async () => {
+    await manager.client.invalidateQueries({ queryKey: ['invitations'] })
+  })
+  expect(await within(dialog).findByText('Updated invitation')).toBeVisible()
+  manager.get.mockResolvedValue({
+    data: { success: true, data: { items: [], total: 0 } },
+  })
+  await act(async () => {
+    await manager.client.invalidateQueries({ queryKey: ['invitations'] })
+  })
+  await waitFor(() => expect(dialog).not.toBeInTheDocument())
+})
+
+it('closes invitation details immediately when the viewer changes', async () => {
+  await renderManager([item])
+  await userEvent.setup().click(
+    await screen.findByRole('row', {
+      name: `Details #7: ${item.name}`,
+    })
+  )
+  const dialog = await screen.findByRole('dialog', {
+    name: 'Invitation code details',
+  })
+  act(() => {
+    useAuthStore.getState().auth.setUser({ ...actor, id: 2 })
+  })
+  expect(dialog).not.toBeInTheDocument()
 })
 
 it('keeps long invitation names and row actions compact while preserving keyboard menu access', async () => {
