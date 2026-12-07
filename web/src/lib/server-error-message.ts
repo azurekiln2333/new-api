@@ -20,6 +20,9 @@ import { isCancelledError } from '@tanstack/react-query'
 import { isCancel } from 'axios'
 import i18next from 'i18next'
 
+import { toIntlLocale } from '@/i18n/languages'
+import { formatNumber } from '@/lib/format'
+
 export const safeServerErrorMessage = Symbol('safeServerErrorMessage')
 
 const serverErrorMessageKeys = {
@@ -356,6 +359,41 @@ export function getServerErrorMessage(
   }
   const key = getServerErrorMessageKey(value)
   if (key) return i18next.t(key)
+  const status = getServerErrorStatus(value)
+  const isRateLimited =
+    status === 429 ||
+    sources.some((source) => source.code === 'RATE_LIMIT_EXCEEDED')
+  if (isRateLimited) {
+    for (const source of sources) {
+      const headers = isRecord(source.response)
+        ? source.response.headers
+        : source.headers
+      if (!isRecord(headers)) continue
+      const retryAfter = Object.entries(headers).find(
+        ([name]) => name.toLowerCase() === 'retry-after'
+      )?.[1]
+      if (typeof retryAfter !== 'string' && typeof retryAfter !== 'number') {
+        continue
+      }
+      const text = String(retryAfter).trim()
+      let seconds: number
+      if (/^\d+$/.test(text)) {
+        seconds = Number(text)
+      } else if (/^[a-z]{3},/i.test(text)) {
+        seconds = Math.max(0, Math.ceil((Date.parse(text) - Date.now()) / 1000))
+      } else {
+        continue
+      }
+      if (!Number.isSafeInteger(seconds) || seconds < 0) continue
+      const locale = toIntlLocale(i18next.resolvedLanguage || i18next.language)
+      return i18next.t('Too many requests, retry in {{seconds}} seconds', {
+        seconds: formatNumber(seconds, locale),
+      })
+    }
+    if (sources.some((source) => source.code === 'RATE_LIMIT_EXCEEDED')) {
+      return i18next.t('Too many requests')
+    }
+  }
   for (const source of sources) {
     if (
       source instanceof Error ||
@@ -373,9 +411,13 @@ export function getServerErrorMessage(
         ? undefined
         : translateChannelManagementError(i18next.t, detail)) ||
       messageText(source.title)
-    if (message) return message
+    if (message) {
+      if (isRateLimited && /^\s*(?:\{|\[)/.test(message)) {
+        return i18next.t('Too many requests')
+      }
+      return message
+    }
   }
-  const status = getServerErrorStatus(value)
   if (status === 304) return i18next.t('Content not modified!')
   if (status === 204) return i18next.t('Content not found.')
   if (status === 429) return i18next.t('Too many requests')

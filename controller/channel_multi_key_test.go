@@ -921,6 +921,105 @@ func TestMultiKeyRemarkRejectsInvalidAndRollsBack(t *testing.T) {
 	}
 }
 
+func TestKeyModelMappingExplicitModesAndLegacyMutations(t *testing.T) {
+	rootID := setupChannelCreateTest(t)
+	common.MemoryCacheEnabled = true
+	for _, multi := range []bool{false, true} {
+		t.Run(fmt.Sprintf("multi=%v", multi), func(t *testing.T) {
+			channelMapping := `{"alias":"Channel-Upstream","shared":"Shared-Upstream"}`
+			channel := &model.Channel{Name: "mapping-modes", Type: constant.ChannelTypeOpenAI,
+				Key: "selected-key", Models: "alias,shared", Group: "default", Status: common.ChannelStatusEnabled,
+				ModelMapping: &channelMapping}
+			if multi {
+				channel.Key += "\nsibling-key"
+				channel.ChannelInfo = model.ChannelInfo{IsMultiKey: true, MultiKeySize: 2}
+			}
+			require.NoError(t, channel.Insert())
+			t.Cleanup(func() { require.NoError(t, channel.Delete()) })
+			model.InitChannelCache()
+			loaded, err := model.GetChannelById(channel.Id, true)
+			require.NoError(t, err)
+			entryID := loaded.KeyEntryIDStrings[0]
+			for _, tc := range []struct {
+				name       string
+				mapping    string
+				mode       *string
+				wantMode   string
+				wantAlias  string
+				wantShared string
+			}{
+				{name: "omitted keeps overlay", mapping: `{"alias":"Key-Upstream"}`, wantMode: "overlay", wantAlias: "Key-Upstream", wantShared: "Shared-Upstream"},
+				{name: "replace ignores inherited cycle", mapping: `{"Channel-Upstream":"alias"}`, mode: common.GetPointer("replace"), wantMode: "replace", wantAlias: "alias", wantShared: "shared"},
+				{name: "copy channel then replace", mapping: channelMapping, mode: common.GetPointer("replace"), wantMode: "replace", wantAlias: "Channel-Upstream", wantShared: "Shared-Upstream"},
+				{name: "replace empty disables mapping", mapping: "", mode: common.GetPointer("replace"), wantMode: "replace", wantAlias: "alias", wantShared: "shared"},
+				{name: "restore inheritance", mapping: "", mode: common.GetPointer("inherit"), wantMode: "inherit", wantAlias: "Channel-Upstream", wantShared: "Shared-Upstream"},
+				{name: "legacy clear restores inheritance", mapping: "{}", wantMode: "inherit", wantAlias: "Channel-Upstream", wantShared: "Shared-Upstream"},
+			} {
+				t.Run(tc.name, func(t *testing.T) {
+					revision := loaded.KeyEntryRevisions[0]
+					response := postMultiKeyManage(t, rootID, MultiKeyManageRequest{
+						ChannelId: channel.Id, Action: "set_key_model_mapping", KeyEntryID: entryID,
+						ExpectedRev: &revision, ModelMapping: &tc.mapping, ModelMappingMode: tc.mode,
+					})
+					var result struct {
+						Success bool `json:"success"`
+						Data    struct {
+							Mode      string `json:"model_mapping_mode"`
+							Effective string `json:"effective_model_mapping"`
+						} `json:"data"`
+					}
+					require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+					require.NoError(t, common.Unmarshal(response.Body.Bytes(), &result))
+					require.True(t, result.Success, response.Body.String())
+					assert.Equal(t, tc.wantMode, result.Data.Mode)
+					loaded, err = model.GetChannelById(channel.Id, true)
+					require.NoError(t, err)
+					entry, err := model.ChannelKeyEntryByID(channel.Id, loaded.KeyEntryIDs[0])
+					require.NoError(t, err)
+					assert.Equal(t, tc.wantMode, entry.ModelMappingMode)
+					assert.Equal(t, entryID, loaded.KeyEntryIDStrings[0])
+					effective, err := loaded.GetModelMappingForKey(0)
+					require.NoError(t, err)
+					assert.Equal(t, effective, result.Data.Effective)
+					upstream, ok := loaded.RoutingUpstreamModelNameForKey(0, "shared")
+					require.True(t, ok)
+					assert.Equal(t, tc.wantShared, upstream)
+					cached, err := model.CacheGetChannel(channel.Id)
+					require.NoError(t, err)
+					assert.Equal(t, loaded.ChannelInfo, cached.ChannelInfo)
+					ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
+					require.Nil(t, middleware.SetupChannelTestContext(ctx, loaded, "alias", "selected-key", 0))
+					request := &dto.GeneralOpenAIRequest{Model: "alias"}
+					info := &relaycommon.RelayInfo{OriginModelName: "alias", ChannelMeta: &relaycommon.ChannelMeta{UpstreamModelName: "alias"}}
+					require.NoError(t, helper.ModelMappedHelper(ctx, info, request))
+					assert.Equal(t, tc.wantAlias, request.Model)
+					assert.Equal(t, "alias", info.OriginModelName)
+					if multi {
+						assert.Equal(t, "inherit", loaded.ChannelInfo.MultiKeyModelMappingModes[1])
+						assert.Empty(t, loaded.ChannelInfo.MultiKeyModelMappings[1])
+					}
+				})
+			}
+			for _, invalidMode := range []string{"", "unknown", "REPLACE"} {
+				revision := loaded.KeyEntryRevisions[0]
+				value := ""
+				response := postMultiKeyManage(t, rootID, MultiKeyManageRequest{
+					ChannelId: channel.Id, Action: "set_key_model_mapping", KeyEntryID: entryID,
+					ExpectedRev: &revision, ModelMapping: &value, ModelMappingMode: &invalidMode,
+				})
+				var result struct {
+					Success bool `json:"success"`
+				}
+				require.NoError(t, common.Unmarshal(response.Body.Bytes(), &result))
+				assert.False(t, result.Success)
+				unchanged, err := model.GetChannelById(channel.Id, true)
+				require.NoError(t, err)
+				assert.Equal(t, loaded.ChannelInfo, unchanged.ChannelInfo)
+			}
+		})
+	}
+}
+
 func TestMultiKeyModelMappingFollowsStableKeyAndInheritsChannelRules(t *testing.T) {
 	rootID := setupChannelCreateTest(t)
 	common.MemoryCacheEnabled = true

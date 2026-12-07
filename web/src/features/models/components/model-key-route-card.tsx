@@ -32,6 +32,8 @@ import {
 } from '@/components/ui/collapsible'
 import { toIntlLocale } from '@/i18n/languages'
 import { formatNumber } from '@/lib/format'
+import { getLobeIcon } from '@/lib/lobe-icon'
+import { resolveModelProvider } from '@/lib/model-provider'
 import { getServerErrorMessage } from '@/lib/server-error-message'
 import { cn } from '@/lib/utils'
 
@@ -53,14 +55,17 @@ export function ModelKeyRouteCard(props: {
   const [resetRevision, setResetRevision] = useState<string | null>(null)
   const order = useModelKeyRouteOrder({ ...props, expanded })
   const snapshot = order.snapshot
+  const provider = resolveModelProvider(props.model)
   const canEdit =
     props.available &&
     props.identity.canWrite &&
     !!snapshot &&
     !order.saving &&
     resetRevision === null
-  let source = t('Expand to load routing order')
-  if (snapshot) {
+  let source = t('Loading...')
+  if (order.query.isError) {
+    source = t('Failed to load Key routing')
+  } else if (snapshot) {
     source = snapshot.custom ? t('Custom order') : t('Channel priority')
   }
   const keyCount = snapshot ? formatNumber(snapshot.items.length, locale) : '-'
@@ -110,49 +115,65 @@ export function ModelKeyRouteCard(props: {
         render={<article aria-labelledby={headingId} />}
         className='bg-card w-full min-w-0 shrink-0 rounded-xl border'
       >
-        <div className='flex min-w-0 flex-wrap items-center gap-3 p-4'>
-          <h2
-            id={headingId}
-            className='min-w-0 flex-1 font-medium wrap-anywhere'
-          >
-            {props.model}
+        <div className='flex min-w-0 items-center'>
+          <h2 aria-labelledby={headingId} className='min-w-0 flex-1'>
+            <CollapsibleTrigger
+              render={
+                <Button
+                  type='button'
+                  variant='ghost'
+                  className='h-auto w-full min-w-0 cursor-pointer flex-wrap justify-start gap-3 rounded-xl p-4 text-left text-base font-normal whitespace-normal select-text'
+                />
+              }
+              aria-label={
+                expanded
+                  ? t('Collapse Keys for {{model}}', { model: props.model })
+                  : t('Expand Keys for {{model}}', { model: props.model })
+              }
+              aria-expanded={expanded}
+            >
+              <span
+                aria-hidden='true'
+                title={provider?.label ?? provider?.name}
+                className='bg-muted/40 flex size-9 shrink-0 items-center justify-center rounded-lg'
+              >
+                {getLobeIcon(provider?.icon ?? props.model, 28)}
+              </span>
+              <span
+                id={headingId}
+                className='min-w-0 flex-1 font-medium wrap-anywhere'
+              >
+                {props.model}
+              </span>
+              <span className='text-muted-foreground text-xs'>
+                {t('Keys')}: {keyCount}
+              </span>
+              <StatusBadge
+                label={source}
+                variant={snapshot?.custom ? 'info' : 'neutral'}
+                copyable={false}
+              />
+              <ChevronDown
+                aria-hidden='true'
+                className={cn(
+                  'size-4 transition-transform',
+                  expanded && 'rotate-180'
+                )}
+              />
+            </CollapsibleTrigger>
           </h2>
-          <span className='text-muted-foreground text-xs'>
-            {t('Keys')}: {keyCount}
-          </span>
-          <StatusBadge
-            label={source}
-            variant={snapshot?.custom ? 'info' : 'neutral'}
-            copyable={false}
-          />
           {snapshot?.custom && (
             <Button
               type='button'
               size='sm'
               variant='outline'
+              className='mr-4'
               disabled={!canEdit || order.dragging}
               onClick={() => setResetRevision(snapshot.revision)}
             >
               {t('Reset')}
             </Button>
           )}
-          <CollapsibleTrigger
-            render={<Button type='button' variant='ghost' size='icon-sm' />}
-            aria-label={
-              expanded
-                ? t('Collapse Keys for {{model}}', { model: props.model })
-                : t('Expand Keys for {{model}}', { model: props.model })
-            }
-            aria-expanded={expanded}
-          >
-            <ChevronDown
-              aria-hidden='true'
-              className={cn(
-                'size-4 transition-transform',
-                expanded && 'rotate-180'
-              )}
-            />
-          </CollapsibleTrigger>
         </div>
         <CollapsibleContent>
           {expanded && <div className='min-w-0 border-t p-4'>{body}</div>}

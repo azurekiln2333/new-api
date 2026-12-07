@@ -37,8 +37,9 @@ func channelWaitTestEntry(userID int, candidates ...ChannelWaitCandidate) *chann
 
 func dispatchChannelWaitTest(c *channelWaitCoordinator) {
 	c.mu.Lock()
-	c.dispatchLocked(time.Now())
+	diagnostics := c.dispatchLocked(time.Now())
 	c.mu.Unlock()
+	logChannelWaitDispatchFailures(diagnostics)
 }
 
 func TestChannelDiagnosticAdmission(t *testing.T) {

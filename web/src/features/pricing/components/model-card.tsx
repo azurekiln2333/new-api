@@ -16,15 +16,11 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { ChevronRight } from 'lucide-react'
 import { memo, useMemo, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { CopyButton } from '@/components/copy-button'
-import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader } from '@/components/ui/card'
-import { toIntlLocale } from '@/i18n/languages'
-import { formatCompactNumber } from '@/lib/format'
 import { getLobeIcon } from '@/lib/lobe-icon'
 import { cn } from '@/lib/utils'
 import { useSystemConfigStore } from '@/stores/system-config-store'
@@ -44,8 +40,10 @@ import { withBasePricing } from '../lib/plugin-pricing'
 import { formatPrice, formatRequestPrice } from '../lib/price'
 import { taskPriceLabel, taskUsageUnitLabel } from '../lib/task-price-display'
 import type { PricingModel, PriceType, TokenUnit } from '../types'
-import { ModelBillingModeBadge } from './model-billing-mode-badge'
 import { ModelPerfBadge, type ModelPerfBadgeData } from './model-perf-badge'
+
+const MODEL_CARD_INTERACTIVE_SELECTOR =
+  'button, a, input, select, textarea, label, summary, [role=button], [role=link], [role=checkbox], [role=switch], [role=combobox], [role=menuitem], [role=option], [contenteditable]:not([contenteditable=false]), [tabindex]:not([tabindex="-1"]), [data-slot$="-trigger"]'
 
 export interface ModelCardProps {
   model: PricingModel
@@ -60,7 +58,6 @@ export interface ModelCardProps {
 
 export const ModelCard = memo(function ModelCard(props: ModelCardProps) {
   const { t, i18n } = useTranslation()
-  const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
   const tokenUnit = props.tokenUnit ?? DEFAULT_TOKEN_UNIT
   const priceRate = props.priceRate ?? 1
   const usdExchangeRate = props.usdExchangeRate ?? 1
@@ -70,7 +67,6 @@ export const ModelCard = memo(function ModelCard(props: ModelCardProps) {
   const isTokenBased = isTokenBasedModel(model)
   const tokenUnitLabel = tokenUnit === 'K' ? '1K' : '1M'
   const tags = parseTags(props.model.tags)
-  const endpoints = props.model.supported_endpoint_types || []
   const modelIconKey = props.model.icon || props.model.vendor_icon
   const modelIcon = modelIconKey ? getLobeIcon(modelIconKey, 28) : null
   const initial = props.model.model_name?.charAt(0).toUpperCase() || '?'
@@ -275,8 +271,55 @@ export const ModelCard = memo(function ModelCard(props: ModelCardProps) {
   }
 
   return (
-    <Card className='hover:border-primary/30 @container/model-card h-full min-w-0 gap-0 border p-3 ring-0 transition-colors sm:p-5'>
-      <CardHeader className='grid grid-cols-[auto_minmax(0,1fr)_auto] items-start gap-x-2.5 gap-y-1 px-0 sm:gap-x-3'>
+    <Card
+      role='button'
+      tabIndex={0}
+      aria-label={`${t('Model details')}: ${props.model.model_name}`}
+      aria-haspopup='dialog'
+      onClick={(event) => {
+        if (
+          event.defaultPrevented ||
+          event.button !== 0 ||
+          event.altKey ||
+          event.ctrlKey ||
+          event.metaKey ||
+          event.shiftKey ||
+          window.getSelection()?.toString()
+        ) {
+          return
+        }
+        const target = event.target
+        if (
+          !(target instanceof Element) ||
+          !event.currentTarget.contains(target)
+        ) {
+          return
+        }
+        const control = target.closest(MODEL_CARD_INTERACTIVE_SELECTOR)
+        if (control && control !== event.currentTarget) return
+        event.currentTarget.focus({ preventScroll: true })
+        props.onClick(props.model.model_name)
+      }}
+      onKeyDown={(event) => {
+        if (
+          event.target !== event.currentTarget ||
+          event.defaultPrevented ||
+          event.repeat ||
+          event.nativeEvent.isComposing ||
+          event.altKey ||
+          event.ctrlKey ||
+          event.metaKey ||
+          event.shiftKey ||
+          (event.key !== 'Enter' && event.key !== ' ')
+        ) {
+          return
+        }
+        event.preventDefault()
+        props.onClick(props.model.model_name)
+      }}
+      className='hover:border-primary/30 focus-visible:ring-ring @container/model-card h-full min-w-0 transform-none! cursor-pointer gap-0 border px-3 py-2.5 ring-0 transition-colors focus-visible:ring-2 focus-visible:outline-none sm:px-4 sm:py-3'
+    >
+      <CardHeader className='grid grid-cols-[auto_minmax(0,1fr)_auto] items-start gap-x-2.5 gap-y-0.5 px-0 sm:gap-x-3'>
         <div
           aria-hidden
           className='bg-muted/40 flex size-9 shrink-0 items-center justify-center rounded-lg sm:size-10 sm:rounded-xl @min-[360px]/model-card:row-span-2'
@@ -294,16 +337,6 @@ export const ModelCard = memo(function ModelCard(props: ModelCardProps) {
           {props.model.model_name}
         </h3>
         <div className='flex shrink-0 items-center gap-1.5'>
-          <Button
-            type='button'
-            variant='outline'
-            size='sm'
-            className='text-muted-foreground h-auto gap-1 px-2 py-1 text-xs sm:px-2.5 sm:py-1.5'
-            onClick={() => props.onClick(props.model.model_name || '')}
-          >
-            {t('Details')}
-            <ChevronRight aria-hidden className='size-3.5' />
-          </Button>
           <CopyButton
             value={props.model.model_name}
             tooltip={t('Copy model name')}
@@ -329,9 +362,9 @@ export const ModelCard = memo(function ModelCard(props: ModelCardProps) {
           )}
         </div>
       </CardHeader>
-      <CardContent className='flex flex-1 flex-col px-0'>
-        <div className='mt-2 flex flex-1 flex-col gap-1 sm:mt-4'>
-          <p className='text-muted-foreground line-clamp-1 text-[13px] leading-relaxed break-words sm:line-clamp-2 sm:min-h-[2.5rem]'>
+      <CardContent className='mt-1.5 flex flex-1 items-start gap-x-2 px-0'>
+        <div className='flex min-w-0 flex-1 flex-col gap-0.5'>
+          <p className='text-muted-foreground line-clamp-1 text-[13px] leading-snug break-words sm:line-clamp-2'>
             {props.model.description || t('No description available.')}
           </p>
           {tags.length > 0 && (
@@ -352,73 +385,10 @@ export const ModelCard = memo(function ModelCard(props: ModelCardProps) {
             </div>
           )}
         </div>
-        <div className='mt-2 grid min-w-0 grid-cols-1 items-start gap-x-2 gap-y-1 sm:mt-4 @min-[360px]/model-card:grid-cols-[minmax(0,1fr)_auto]'>
-          <div
-            role='group'
-            aria-label={t('Model metadata')}
-            className='flex min-w-0 flex-col gap-1'
-          >
-            <dl className='flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1'>
-              {props.model.vendor_name && (
-                <div className='min-w-0'>
-                  <dt className='sr-only'>{t('Provider')}</dt>
-                  <dd
-                    className='text-muted-foreground truncate text-sm font-medium'
-                    title={props.model.vendor_name}
-                  >
-                    {props.model.vendor_name}
-                  </dd>
-                </div>
-              )}
-              <div className='min-w-0'>
-                <dt className='sr-only'>{t('Type')}</dt>
-                <dd>
-                  <ModelBillingModeBadge
-                    model={props.model}
-                    appearance='caption'
-                    className='text-sm font-medium'
-                  />
-                </dd>
-              </div>
-            </dl>
-            <dl className='text-muted-foreground flex min-w-0 flex-wrap items-center gap-x-2.5 gap-y-0.5 text-xs sm:gap-x-3 sm:gap-y-1'>
-              {endpoints.length > 0 && (
-                <div className='flex min-w-0 items-baseline gap-1'>
-                  <dt className='sr-only'>{t('Endpoints')}</dt>
-                  <dd className='flex min-w-0 items-baseline gap-1'>
-                    <span className='truncate' title={endpoints.join(', ')}>
-                      {endpoints.slice(0, 2).join(', ')}
-                    </span>
-                    {endpoints.length > 2 && (
-                      <span
-                        className='text-muted-foreground shrink-0'
-                        title={endpoints.slice(2).join(', ')}
-                      >
-                        +{endpoints.length - 2}
-                      </span>
-                    )}
-                  </dd>
-                </div>
-              )}
-              {props.model.context_length != null &&
-                Number.isFinite(props.model.context_length) &&
-                props.model.context_length > 0 && (
-                  <div className='min-w-0'>
-                    <dt className='sr-only'>{t('Context')}</dt>
-                    <dd className='whitespace-nowrap tabular-nums'>
-                      {formatCompactNumber(props.model.context_length, locale)}{' '}
-                      {t('tokens')}
-                    </dd>
-                  </div>
-                )}
-            </dl>
-          </div>
-          <ModelPerfBadge
-            perf={props.perf}
-            onDetails={() => props.onClick(props.model.model_name)}
-            className='mt-2 border-t pt-2 @min-[360px]/model-card:mt-0 @min-[360px]/model-card:border-t-0 @min-[360px]/model-card:pt-0'
-          />
-        </div>
+        <ModelPerfBadge
+          perf={props.perf}
+          onDetails={() => props.onClick(props.model.model_name)}
+        />
       </CardContent>
     </Card>
   )

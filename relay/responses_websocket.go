@@ -444,7 +444,7 @@ func (s *responsesWSSession) runCall(c *gin.Context, state *responsesWSCallState
 				}
 				// The upstream socket outlives this response.create's middleware
 				// invocation, so its lease belongs to the whole session context.
-				pendingLease, selectionErr = service.AcquireChannelCapacity(s.ctx, channel.Id, channel.GetSetting())
+				pendingLease, selectionErr = service.AcquireSelectedChannelCapacity(s.ctx, c, channel.Id, channel.GetSetting())
 				if selectionErr == nil {
 					break
 				}

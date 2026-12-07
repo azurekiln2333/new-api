@@ -243,7 +243,7 @@ func LoadOptionsFromDatabase() error {
 	passkeyOptions := make(map[string]string)
 	announcementOptions := make([]*Option, 0, 2)
 	for _, option := range options {
-		if option.Key == requestPolicyRetryDefaultsMigrationKey {
+		if option.Key == requestPolicyRetryDefaultsMigrationKey || option.Key == blockedWordsPresetMigrationKey {
 			continue
 		}
 		if IsPasskeyDomainOption(option.Key) {
@@ -288,7 +288,7 @@ func validateOptionValue(key string, value string) error {
 }
 
 func validateOptionValueWithUpdates(key string, value string, updates map[string]string) error {
-	if key == requestPolicyRetryDefaultsMigrationKey || IsLoginVerificationUserOption(key) {
+	if key == requestPolicyRetryDefaultsMigrationKey || key == blockedWordsPresetMigrationKey || IsLoginVerificationUserOption(key) {
 		return common.NewMessage("Invalid parameters")
 	}
 	if (key == "InviteRegisterEnabled" || key == "RegisterAffiliateLinkEnabled" || key == "LoginVerificationRequiredEnabled" || key == "global.model_id_case_insensitive") && value != "true" && value != "false" {

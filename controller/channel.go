@@ -2269,6 +2269,7 @@ func CopyChannel(c *gin.Context) {
 	clone.ChannelInfo.MultiKeyDisabledTime = maps.Clone(origin.ChannelInfo.MultiKeyDisabledTime)
 	clone.ChannelInfo.MultiKeyModels = maps.Clone(origin.ChannelInfo.MultiKeyModels)
 	clone.ChannelInfo.MultiKeyModelMappings = maps.Clone(origin.ChannelInfo.MultiKeyModelMappings)
+	clone.ChannelInfo.MultiKeyModelMappingModes = maps.Clone(origin.ChannelInfo.MultiKeyModelMappingModes)
 	clone.ChannelInfo.MultiKeyUsers = maps.Clone(origin.ChannelInfo.MultiKeyUsers)
 	clone.ChannelInfo.MultiKeyScopeModes = maps.Clone(origin.ChannelInfo.MultiKeyScopeModes)
 	clone.ChannelInfo.MultiKeyUpstreamProtocols = maps.Clone(origin.ChannelInfo.MultiKeyUpstreamProtocols)
@@ -2303,6 +2304,7 @@ type MultiKeyManageRequest struct {
 	KeyIndex              *int                     `json:"key_index,omitempty"` // for disable_key, enable_key, delete_key, fetch_key_models, set_key_models and set_key_user actions
 	Models                []string                 `json:"models,omitempty"`    // for set_key_models: the models this key may serve, empty clears the limit
 	ModelMapping          *string                  `json:"model_mapping,omitempty"`
+	ModelMappingMode      *string                  `json:"mode,omitempty"`
 	Remark                *string                  `json:"remark,omitempty"`
 	UserId                *int                     `json:"user_id,omitempty"`   // for set_key_user: the user this key is bound to, 0 unbinds
 	Apply                 bool                     `json:"apply,omitempty"`     // for sync_key_models: persist the discovered models and key scopes instead of previewing them
@@ -2356,6 +2358,7 @@ func newSingleKeyChannel(channel *model.Channel, key string, sourceIndex ...int)
 	singleKeyChannel.ChannelInfo.MultiKeyModels = nil
 	singleKeyChannel.ChannelInfo.MultiKeyUsers = nil
 	singleKeyChannel.ChannelInfo.MultiKeyScopeModes = nil
+	singleKeyChannel.ChannelInfo.MultiKeyModelMappingModes = nil
 	singleKeyChannel.KeyEntryRemarks = nil
 	if len(sourceIndex) > 0 {
 		index := sourceIndex[0]
@@ -2371,6 +2374,7 @@ func newSingleKeyChannel(channel *model.Channel, key string, sourceIndex ...int)
 			} else {
 				singleKeyChannel.ChannelInfo.MultiKeyModelMappings = nil
 			}
+			singleKeyChannel.ChannelInfo.MultiKeyModelMappingModes = map[int]string{0: channel.ChannelInfo.MultiKeyModelMappingModes[index]}
 			if protocol := channel.KeyUpstreamProtocol(index); protocol != dto.ChannelUpstreamProtocolInherit {
 				singleKeyChannel.ChannelInfo.MultiKeyUpstreamProtocols = map[int]string{0: protocol}
 			} else {
@@ -2409,21 +2413,23 @@ type MultiKeyStatusResponse struct {
 }
 
 type KeyStatus struct {
-	Id               string                   `json:"id"`
-	Rev              int64                    `json:"rev"`
-	ScopeMode        string                   `json:"scope_mode"`
-	UpstreamProtocol string                   `json:"upstream_protocol"`
-	ModelMapping     string                   `json:"model_mapping"`
-	Remark           string                   `json:"remark"`
-	Quota            *model.ChannelBudgetView `json:"quota,omitempty"`
-	Index            int                      `json:"index"`
-	Status           int                      `json:"status"` // 1: enabled, 2: disabled
-	DisabledTime     int64                    `json:"disabled_time,omitempty"`
-	Reason           string                   `json:"reason,omitempty"`
-	KeyPreview       string                   `json:"key_preview"`        // masked key for identification; never the full key
-	Models           []string                 `json:"models,omitempty"`   // models this key may serve; empty means every channel model
-	UserId           int                      `json:"user_id,omitempty"`  // user this key is bound to; 0 means a public key
-	Username         string                   `json:"username,omitempty"` // display name of the bound user
+	Id                    string                   `json:"id"`
+	Rev                   int64                    `json:"rev"`
+	ScopeMode             string                   `json:"scope_mode"`
+	UpstreamProtocol      string                   `json:"upstream_protocol"`
+	ModelMapping          string                   `json:"model_mapping"`
+	ModelMappingMode      string                   `json:"model_mapping_mode"`
+	EffectiveModelMapping string                   `json:"effective_model_mapping"`
+	Remark                string                   `json:"remark"`
+	Quota                 *model.ChannelBudgetView `json:"quota,omitempty"`
+	Index                 int                      `json:"index"`
+	Status                int                      `json:"status"` // 1: enabled, 2: disabled
+	DisabledTime          int64                    `json:"disabled_time,omitempty"`
+	Reason                string                   `json:"reason,omitempty"`
+	KeyPreview            string                   `json:"key_preview"`        // masked key for identification; never the full key
+	Models                []string                 `json:"models,omitempty"`   // models this key may serve; empty means every channel model
+	UserId                int                      `json:"user_id,omitempty"`  // user this key is bound to; 0 means a public key
+	Username              string                   `json:"username,omitempty"` // display name of the bound user
 
 	// TestableModels lists the channel's public models this key actually
 	// serves, in channel order. Only returned status-page rows populate it;
@@ -2528,7 +2534,7 @@ func ManageMultiKeys(c *gin.Context) {
 	}
 
 	if !channel.ChannelInfo.IsMultiKey && request.Action != "set_key_protocol" &&
-		!(request.Action == "get_key_status" && (channel.Type == constant.ChannelTypeOpenAI || channel.Type == constant.ChannelTypeAnthropic)) {
+		request.Action != "set_key_model_mapping" && request.Action != "get_key_status" {
 		common.ApiErrorT(c, "This channel is not in multi-key mode")
 		return
 	}
@@ -2624,6 +2630,7 @@ func ManageMultiKeys(c *gin.Context) {
 				ScopeMode:        scopeMode,
 				UpstreamProtocol: channel.KeyUpstreamProtocol(i),
 				ModelMapping:     channel.ChannelInfo.MultiKeyModelMappings[i],
+				ModelMappingMode: channel.ChannelInfo.MultiKeyModelMappingModes[i],
 				Remark:           channel.KeyEntryRemarks[channel.ChannelKeyEntryID(i)],
 				Index:            i,
 				Status:           status,
@@ -2672,6 +2679,18 @@ func ManageMultiKeys(c *gin.Context) {
 		channelModels := channel.GetModels()
 		for i := range pageKeyStatusList {
 			keyStatus := &pageKeyStatusList[i]
+			mappingMode, err := channel.KeyModelMappingMode(keyStatus.Index)
+			if err != nil {
+				channelKeyManageError(c, err)
+				return
+			}
+			effectiveMapping, err := channel.GetModelMappingForKey(keyStatus.Index)
+			if err != nil {
+				channelKeyManageError(c, err)
+				return
+			}
+			keyStatus.ModelMappingMode = mappingMode
+			keyStatus.EffectiveModelMapping = effectiveMapping
 			allocationIDs = append(allocationIDs, channel.ChannelKeyEntryID(keyStatus.Index))
 			if keyStatus.UserId > 0 && !slices.Contains(userIDs, keyStatus.UserId) {
 				userIDs = append(userIDs, keyStatus.UserId)

@@ -349,8 +349,15 @@ func AdminUpdateSubscriptionPlanStatus(c *gin.Context) {
 }
 
 type AdminBindSubscriptionRequest struct {
-	UserId int `json:"user_id"`
-	PlanId int `json:"plan_id"`
+	UserId        int   `json:"user_id"`
+	PlanId        int   `json:"plan_id"`
+	DeductBalance *bool `json:"deduct_balance"`
+}
+
+// resolveDeductBalance reports whether an admin grant should charge the user's
+// wallet balance. Absent or false keeps the grant free.
+func resolveDeductBalance(value *bool) bool {
+	return value != nil && *value
 }
 
 func AdminBindSubscription(c *gin.Context) {
@@ -363,12 +370,33 @@ func AdminBindSubscription(c *gin.Context) {
 		common.ApiErrorT(c, "Invalid parameters")
 		return
 	}
-	msg, err := model.AdminBindSubscription(req.UserId, req.PlanId, "")
+	if !resolveDeductBalance(req.DeductBalance) {
+		msg, err := model.AdminBindSubscription(req.UserId, req.PlanId, "")
+		if err != nil {
+			common.ApiError(c, err)
+			return
+		}
+		subscriptionChangeSuccess(c, msg)
+		return
+	}
+	result, err := model.AdminBindSubscriptionWithBalance(req.UserId, req.PlanId, "")
 	if err != nil {
 		common.ApiError(c, err)
 		return
 	}
-	subscriptionChangeSuccess(c, msg)
+	auditAdminSubscriptionGrant(c, req.UserId, req.PlanId, result.ChargedQuota)
+	subscriptionChangeSuccess(c, result.Notice)
+}
+
+// auditAdminSubscriptionGrant records the admin's choice to charge the grant to
+// the user's wallet balance, together with the quota actually debited.
+func auditAdminSubscriptionGrant(c *gin.Context, userId int, planId int, chargedQuota int) {
+	recordManageAuditFor(c, userId, "subscription.admin_grant", map[string]any{
+		"target_user_id": userId,
+		"plan_id":        planId,
+		"deduct_balance": true,
+		"charged_quota":  chargedQuota,
+	})
 }
 
 // subscriptionChangeSuccess replies to an admin subscription change. notice
@@ -443,7 +471,8 @@ func AdminListUserSubscriptions(c *gin.Context) {
 }
 
 type AdminCreateUserSubscriptionRequest struct {
-	PlanId int `json:"plan_id"`
+	PlanId        int   `json:"plan_id"`
+	DeductBalance *bool `json:"deduct_balance"`
 }
 
 type AdminResetSubscriptionRequest struct {
@@ -487,12 +516,22 @@ func AdminCreateUserSubscription(c *gin.Context) {
 		common.ApiErrorT(c, "Invalid parameters")
 		return
 	}
-	msg, err := model.AdminBindSubscription(userId, req.PlanId, "")
+	if !resolveDeductBalance(req.DeductBalance) {
+		msg, err := model.AdminBindSubscription(userId, req.PlanId, "")
+		if err != nil {
+			common.ApiError(c, err)
+			return
+		}
+		subscriptionChangeSuccess(c, msg)
+		return
+	}
+	result, err := model.AdminBindSubscriptionWithBalance(userId, req.PlanId, "")
 	if err != nil {
 		common.ApiError(c, err)
 		return
 	}
-	subscriptionChangeSuccess(c, msg)
+	auditAdminSubscriptionGrant(c, userId, req.PlanId, result.ChargedQuota)
+	subscriptionChangeSuccess(c, result.Notice)
 }
 
 func AdminResetUserSubscriptionsByPlan(c *gin.Context) {

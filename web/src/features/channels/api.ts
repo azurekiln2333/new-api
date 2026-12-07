@@ -53,6 +53,7 @@ import type {
   GetChannelResponse,
   GetChannelsParams,
   GetChannelsResponse,
+  KeyModelMappingMode,
   MultiKeyDedupResult,
   MultiKeyManageParams,
   MultiKeyModelSelection,
@@ -938,12 +939,13 @@ export async function setMultiKeyModels(
   }>
 }
 
-/** Save exact-source mapping overrides for one stable allocation only. */
+/** Save the mapping policy for one stable allocation only. */
 export async function setMultiKeyModelMapping(params: {
   channelId: number
   keyEntryId: string
   expectedRev: number
   modelMapping: string
+  mode?: KeyModelMappingMode
 }): Promise<{
   success: boolean
   message?: string
@@ -952,6 +954,8 @@ export async function setMultiKeyModelMapping(params: {
     key_entry_id: string
     rev: number
     model_mapping: string
+    model_mapping_mode: KeyModelMappingMode
+    effective_model_mapping: string
     models: string[]
     scope_mode: 'all' | 'allowlist'
     channel_models: string[]
@@ -963,6 +967,7 @@ export async function setMultiKeyModelMapping(params: {
     key_entry_id: params.keyEntryId,
     expected_rev: params.expectedRev,
     model_mapping: params.modelMapping,
+    mode: params.mode,
   }) as Promise<{
     success: boolean
     message?: string
@@ -971,6 +976,8 @@ export async function setMultiKeyModelMapping(params: {
       key_entry_id: string
       rev: number
       model_mapping: string
+      model_mapping_mode: KeyModelMappingMode
+      effective_model_mapping: string
       models: string[]
       scope_mode: 'all' | 'allowlist'
       channel_models: string[]
