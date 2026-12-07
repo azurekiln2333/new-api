@@ -366,7 +366,7 @@ export const ModelCard = memo(function ModelCard(props: ModelCardProps) {
       <CardContent className='mt-1.5 flex h-8 shrink-0 items-start gap-x-2 px-0'>
         {/* Always two reserved lines, so a short, long or missing description
             cannot change the card height. */}
-        <p className='text-muted-foreground line-clamp-2 h-8 min-w-0 flex-1 text-[13px] leading-4 break-words'>
+        <p className='text-muted-foreground line-clamp-2 h-8 min-w-0 flex-1 overflow-hidden text-[13px] leading-4 break-words'>
           {props.model.description || t('No description available.')}
         </p>
         <ModelPerfBadge
