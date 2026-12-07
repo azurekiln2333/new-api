@@ -34,7 +34,6 @@ import {
   getDynamicPricingSummary,
   isUnconfiguredTaskUsageModel,
 } from '../lib/dynamic-price'
-import { parseTags } from '../lib/filters'
 import { isTokenBasedModel } from '../lib/model-helpers'
 import { withBasePricing } from '../lib/plugin-pricing'
 import { formatPrice, formatRequestPrice } from '../lib/price'
@@ -66,7 +65,6 @@ export const ModelCard = memo(function ModelCard(props: ModelCardProps) {
   const model = useMemo(() => withBasePricing(props.model), [props.model])
   const isTokenBased = isTokenBasedModel(model)
   const tokenUnitLabel = tokenUnit === 'K' ? '1K' : '1M'
-  const tags = parseTags(props.model.tags)
   const modelIconKey = props.model.icon || props.model.vendor_icon
   const modelIcon = modelIconKey ? getLobeIcon(modelIconKey, 28) : null
   const initial = props.model.model_name?.charAt(0).toUpperCase() || '?'
@@ -317,9 +315,9 @@ export const ModelCard = memo(function ModelCard(props: ModelCardProps) {
         event.preventDefault()
         props.onClick(props.model.model_name)
       }}
-      className='hover:border-primary/30 focus-visible:ring-ring @container/model-card h-full min-w-0 transform-none! cursor-pointer gap-0 border px-3 py-2.5 ring-0 transition-colors focus-visible:ring-2 focus-visible:outline-none sm:px-4 sm:py-3'
+      className='hover:border-primary/30 focus-visible:ring-ring @container/model-card flex h-36 min-w-0 transform-none! cursor-pointer flex-col gap-0 overflow-hidden border px-3 py-2.5 ring-0 transition-colors focus-visible:ring-2 focus-visible:outline-none sm:h-40 sm:px-4 sm:py-3'
     >
-      <CardHeader className='grid grid-cols-[auto_minmax(0,1fr)_auto] items-start gap-x-2.5 gap-y-0.5 px-0 sm:gap-x-3'>
+      <CardHeader className='grid shrink-0 grid-cols-[auto_minmax(0,1fr)_auto] items-start gap-x-2.5 gap-y-0.5 px-0 sm:gap-x-3'>
         <div
           aria-hidden
           className='bg-muted/40 flex size-9 shrink-0 items-center justify-center rounded-lg sm:size-10 sm:rounded-xl @min-[360px]/model-card:row-span-2'
@@ -345,10 +343,13 @@ export const ModelCard = memo(function ModelCard(props: ModelCardProps) {
             iconClassName='size-3.5'
           />
         </div>
+        {/* The price block keeps a fixed height so a model with more price
+            lines or a long billing expression can never grow the card; the
+            complete prices stay in the details drawer. */}
         <div
           role='group'
           aria-label={t('Pricing')}
-          className='col-span-full flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-0.5 text-sm sm:gap-x-3 @min-[360px]/model-card:col-span-2 @min-[360px]/model-card:col-start-2'
+          className='col-span-full flex h-10 min-w-0 flex-wrap content-start items-baseline gap-x-2 gap-y-0.5 overflow-hidden text-sm sm:gap-x-3 @min-[360px]/model-card:col-span-2 @min-[360px]/model-card:col-start-2'
         >
           {priceSummary}
           {dynamicSummary?.providerCount && (
@@ -362,29 +363,12 @@ export const ModelCard = memo(function ModelCard(props: ModelCardProps) {
           )}
         </div>
       </CardHeader>
-      <CardContent className='mt-1.5 flex flex-1 items-start gap-x-2 px-0'>
-        <div className='flex min-w-0 flex-1 flex-col gap-0.5'>
-          <p className='text-muted-foreground line-clamp-1 text-[13px] leading-snug break-words sm:line-clamp-2'>
-            {props.model.description || t('No description available.')}
-          </p>
-          {tags.length > 0 && (
-            <div
-              role='group'
-              aria-label={t('Tags')}
-              className='text-muted-foreground flex min-w-0 items-baseline gap-1.5 text-xs'
-            >
-              <span className='shrink-0'>{t('Tags')}</span>
-              <span className='truncate' title={tags.join(', ')}>
-                {tags.slice(0, 2).join(', ')}
-              </span>
-              {tags.length > 2 && (
-                <span className='shrink-0' title={tags.slice(2).join(', ')}>
-                  +{tags.length - 2}
-                </span>
-              )}
-            </div>
-          )}
-        </div>
+      <CardContent className='mt-1.5 flex h-8 shrink-0 items-start gap-x-2 px-0'>
+        {/* Always two reserved lines, so a short, long or missing description
+            cannot change the card height. */}
+        <p className='text-muted-foreground line-clamp-2 h-8 min-w-0 flex-1 overflow-hidden text-[13px] leading-4 break-words'>
+          {props.model.description || t('No description available.')}
+        </p>
         <ModelPerfBadge
           perf={props.perf}
           onDetails={() => props.onClick(props.model.model_name)}
