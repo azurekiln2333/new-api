@@ -90,7 +90,8 @@ export function useChannelConcurrency(ids: number[], active = true) {
   // render that only changes query state does not re-subscribe these listeners.
   const refetch = query.refetch
   useEffect(() => {
-    if (!active || uniqueIds.length === 0 || typeof window === 'undefined') return
+    if (!active || uniqueIds.length === 0 || typeof window === 'undefined')
+      return
 
     let refreshing = false
     const refetchWhenVisible = () => {

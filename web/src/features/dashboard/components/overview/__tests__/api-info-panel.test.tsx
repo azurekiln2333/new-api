@@ -943,9 +943,9 @@ describe('ApiInfoPanel', () => {
     })
     renderPanel()
     const resourceReads = () =>
-      vi.mocked(api.get).mock.calls.filter(
-        ([url]) => url === '/api/status/instances'
-      ).length
+      vi
+        .mocked(api.get)
+        .mock.calls.filter(([url]) => url === '/api/status/instances').length
     await screen.findByRole('article', { name: 'CN2 GIA' })
     await act(async () => {
       await vi.advanceTimersByTimeAsync(60_000)

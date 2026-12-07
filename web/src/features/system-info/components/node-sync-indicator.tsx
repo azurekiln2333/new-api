@@ -87,7 +87,9 @@ export function NodeSyncIndicator(props: NodeSyncIndicatorProps) {
   const topics = sync ? registeredSyncTopics(sync, props.topics) : []
   const nodes = sync?.nodes.filter((node) => node.online) ?? []
   if (!sync || topics.length === 0 || nodes.length < 2) {
-    return <span ref={visibility.ref} className='inline-flex min-h-px min-w-px' />
+    return (
+      <span ref={visibility.ref} className='inline-flex min-h-px min-w-px' />
+    )
   }
 
   const states = nodes.map((node) => nodeSyncState(node, topics))
