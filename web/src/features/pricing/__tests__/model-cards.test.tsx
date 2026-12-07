@@ -399,7 +399,9 @@ describe('model cards', () => {
       'leading-4'
     )
     expect(description).not.toHaveClass('sm:min-h-[2.5rem]')
-    expect(screen.queryByRole('group', { name: 'Tags' })).not.toBeInTheDocument()
+    expect(
+      screen.queryByRole('group', { name: 'Tags' })
+    ).not.toBeInTheDocument()
     const heading = screen.getByRole('heading', { name: 'example-model' })
     const copy = screen.getByRole('button', { name: 'Copy model name' })
     const header = heading.closest('[data-slot="card-header"]')
@@ -496,9 +498,10 @@ describe('model cards', () => {
     )
     const placeholder = screen.getByText('No description available.')
     expect(placeholder).toHaveClass('line-clamp-2', 'h-8')
-    expect(
-      placeholder.closest('[data-slot="card"]')
-    ).toHaveClass('h-36', 'sm:h-40')
+    expect(placeholder.closest('[data-slot="card"]')).toHaveClass(
+      'h-36',
+      'sm:h-40'
+    )
   })
 
   it('shows no tag or capability labels on the card face', () => {
@@ -513,9 +516,7 @@ describe('model cards', () => {
         onClick={vi.fn()}
       />
     )
-    expect(
-      screen.getByText('A supplied model description')
-    ).toBeInTheDocument()
+    expect(screen.getByText('A supplied model description')).toBeInTheDocument()
     expect(
       screen.queryByRole('group', { name: 'Tags' })
     ).not.toBeInTheDocument()
