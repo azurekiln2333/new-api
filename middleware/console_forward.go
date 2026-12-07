@@ -74,6 +74,9 @@ var consoleForwardStreamingRoutes = map[string]struct{}{
 // attempting to read or restart the master's job on the worker. Keys are
 // "METHOD /path/pattern" with ":" marking a single dynamic segment.
 var consoleForwardProcessLocalRoutes = map[string]struct{}{
+	http.MethodPost + " /api/channel/:id/fingerprint/preview":    {},
+	http.MethodPost + " /api/channel/:id/fingerprint":            {},
+	http.MethodPost + " /api/channel/:id/fingerprint/:job/retry": {},
 	http.MethodGet + " /api/channel/:id/fingerprint/:job":         {},
 	http.MethodPost + " /api/channel/:id/fingerprint/:job/cancel": {},
 	http.MethodPost + " /api/channel/ollama/pull/stream":          {},

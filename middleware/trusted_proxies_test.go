@@ -1016,7 +1016,9 @@ func TestConsoleForwarderReturns503ForMasterLocalJobs(t *testing.T) {
 		{method: http.MethodGet, path: "/api/channel/42/fingerprint/job-1", status: http.StatusServiceUnavailable},
 		{method: http.MethodPost, path: "/api/channel/42/fingerprint/job-1/cancel", status: http.StatusServiceUnavailable},
 		{method: http.MethodPost, path: "/api/channel/ollama/pull/stream", status: http.StatusServiceUnavailable},
-		{method: http.MethodPost, path: "/api/channel/42/fingerprint", status: http.StatusOK},
+		{method: http.MethodPost, path: "/api/channel/42/fingerprint/preview", status: http.StatusServiceUnavailable},
+		{method: http.MethodPost, path: "/api/channel/42/fingerprint", status: http.StatusServiceUnavailable},
+		{method: http.MethodPost, path: "/api/channel/42/fingerprint/job-1/retry", status: http.StatusServiceUnavailable},
 		{method: http.MethodPost, path: "/api/channel/42/plugin_login", status: http.StatusOK},
 		{method: http.MethodPost, path: "/api/channel/42/plugin_login/continue", status: http.StatusOK},
 		{method: http.MethodPost, path: "/api/channel/plugin_login/callback", status: http.StatusOK},
@@ -1031,7 +1033,8 @@ func TestConsoleForwarderReturns503ForMasterLocalJobs(t *testing.T) {
 			engine.ServeHTTP(recorder, consolePublicRequest(t, testCase.method, testCase.path, ""))
 			assert.Equal(t, testCase.status, recorder.Code)
 			if testCase.status == http.StatusServiceUnavailable {
-				assert.Zero(t, localCalls.Load(), "a master-process-local job must not be answered by the worker")
+				assert.Zero(t, localCalls.Load(), "process-local fingerprint creation, retry and reads must never execute on the worker")
+				assert.Contains(t, recorder.Body.String(), "console master unavailable")
 				return
 			}
 			assert.Equal(t, int32(1), localCalls.Load(), "shared state and new jobs may use pre-send local fallback")

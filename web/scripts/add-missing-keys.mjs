@@ -90,6 +90,17 @@ const newKeys = {
     'Everyone except me': 'Everyone except me',
     'fingerprint request no longer matches the previewed prompt':
       'fingerprint request no longer matches the previewed prompt',
+    'Retry sample': 'Retry sample',
+    'Waiting for reply: {{seconds}}s elapsed; request timeout {{timeout}}s.':
+      'Waiting for reply: {{seconds}}s elapsed; request timeout {{timeout}}s.',
+    'Retries only this failed sample using the same prompt. This sends one additional paid request within the remaining run budget.':
+      'Retries only this failed sample using the same prompt. This sends one additional paid request within the remaining run budget.',
+    'Replies are not streamed. Status and elapsed request time refresh while each sample runs; output appears when its request finishes.':
+      'Replies are not streamed. Status and elapsed request time refresh while each sample runs; output appears when its request finishes.',
+    'fingerprint sample cannot be retried':
+      'fingerprint sample cannot be retried',
+    'fingerprint retry budget is exhausted':
+      'fingerprint retry budget is exhausted',
   },
   zh: {
     'Deployment default': '部署默认值',
@@ -162,6 +173,15 @@ const newKeys = {
     'Everyone except me': '除我以外的所有人',
     'fingerprint request no longer matches the previewed prompt':
       '指纹检测请求与预览的提示词不再匹配。',
+    'Retry sample': '重试样本',
+    'Waiting for reply: {{seconds}}s elapsed; request timeout {{timeout}}s.':
+      '等待回复：已用 {{seconds}} 秒；请求超时时间为 {{timeout}} 秒。',
+    'Retries only this failed sample using the same prompt. This sends one additional paid request within the remaining run budget.':
+      '仅使用相同提示词重试此失败样本。这会在本轮检测的剩余预算内额外发送一次付费请求。',
+    'Replies are not streamed. Status and elapsed request time refresh while each sample runs; output appears when its request finishes.':
+      '回复不以流式方式返回。每个样本运行时会刷新状态和请求已用时间；请求完成后才会显示输出。',
+    'fingerprint sample cannot be retried': '此指纹检测样本无法重试。',
+    'fingerprint retry budget is exhausted': '指纹检测重试预算已用尽。',
   },
   'zh-TW': {
     'Deployment default': '部署預設值',
@@ -235,6 +255,15 @@ const newKeys = {
     'Everyone except me': '除我以外的所有人',
     'fingerprint request no longer matches the previewed prompt':
       '指紋偵測請求與預覽的提示詞不再相符。',
+    'Retry sample': '重試樣本',
+    'Waiting for reply: {{seconds}}s elapsed; request timeout {{timeout}}s.':
+      '等待回覆：已過 {{seconds}} 秒；請求逾時時間為 {{timeout}} 秒。',
+    'Retries only this failed sample using the same prompt. This sends one additional paid request within the remaining run budget.':
+      '僅使用相同提示詞重試此失敗樣本。這會在本輪偵測的剩餘預算內額外傳送一次付費請求。',
+    'Replies are not streamed. Status and elapsed request time refresh while each sample runs; output appears when its request finishes.':
+      '回覆不採用串流方式。每個樣本執行時會更新狀態與請求經過時間；請求完成後才會顯示輸出。',
+    'fingerprint sample cannot be retried': '此指紋偵測樣本無法重試。',
+    'fingerprint retry budget is exhausted': '指紋偵測重試預算已用盡。',
   },
   fr: {
     'Deployment default': 'Valeur du déploiement',
@@ -321,6 +350,17 @@ const newKeys = {
     'Everyone except me': 'Tout le monde sauf moi',
     'fingerprint request no longer matches the previewed prompt':
       'La requête de détection d’empreinte ne correspond plus à l’instruction prévisualisée.',
+    'Retry sample': 'Relancer l’échantillon',
+    'Waiting for reply: {{seconds}}s elapsed; request timeout {{timeout}}s.':
+      'En attente de réponse : {{seconds}} s écoulées ; délai maximal de la requête : {{timeout}} s.',
+    'Retries only this failed sample using the same prompt. This sends one additional paid request within the remaining run budget.':
+      'Seul cet échantillon en échec est relancé, avec la même instruction. Une requête payante supplémentaire est envoyée dans la limite du budget restant de l’exécution.',
+    'Replies are not streamed. Status and elapsed request time refresh while each sample runs; output appears when its request finishes.':
+      'Les réponses ne sont pas diffusées en continu. L’état et le temps écoulé de la requête sont actualisés pendant l’exécution de chaque échantillon ; la sortie apparaît à la fin de sa requête.',
+    'fingerprint sample cannot be retried':
+      'Cet échantillon de détection d’empreinte ne peut pas être relancé.',
+    'fingerprint retry budget is exhausted':
+      'Le budget de nouvelles tentatives de détection d’empreinte est épuisé.',
   },
   ja: {
     'Deployment default': 'デプロイの既定値',
@@ -407,6 +447,17 @@ const newKeys = {
     'Everyone except me': '自分以外の全員',
     'fingerprint request no longer matches the previewed prompt':
       'フィンガープリント検出のリクエストがプレビューしたプロンプトと一致しなくなりました。',
+    'Retry sample': 'サンプルを再試行',
+    'Waiting for reply: {{seconds}}s elapsed; request timeout {{timeout}}s.':
+      '応答待ち：{{seconds}}秒経過、リクエストのタイムアウト：{{timeout}}秒。',
+    'Retries only this failed sample using the same prompt. This sends one additional paid request within the remaining run budget.':
+      '同じプロンプトで失敗したこのサンプルのみを再試行します。実行全体の残りの予算内で、有料リクエストを1回追加送信します。',
+    'Replies are not streamed. Status and elapsed request time refresh while each sample runs; output appears when its request finishes.':
+      '応答はストリーミングされません。各サンプルの実行中にステータスとリクエストの経過時間が更新され、リクエストの完了後に出力が表示されます。',
+    'fingerprint sample cannot be retried':
+      'フィンガープリント検出のこのサンプルは再試行できません。',
+    'fingerprint retry budget is exhausted':
+      'フィンガープリント検出の再試行予算を使い切りました。',
   },
   ru: {
     'Deployment default': 'По умолчанию для установки',
@@ -492,6 +543,17 @@ const newKeys = {
     'Everyone except me': 'Все, кроме меня',
     'fingerprint request no longer matches the previewed prompt':
       'Запрос проверки отпечатка больше не соответствует промпту из предпросмотра.',
+    'Retry sample': 'Повторить пробу',
+    'Waiting for reply: {{seconds}}s elapsed; request timeout {{timeout}}s.':
+      'Ожидание ответа: прошло {{seconds}} с; тайм-аут запроса — {{timeout}} с.',
+    'Retries only this failed sample using the same prompt. This sends one additional paid request within the remaining run budget.':
+      'Повторяется только эта неудачная проба с тем же промптом. Будет отправлен один дополнительный платный запрос в пределах оставшегося бюджета запуска.',
+    'Replies are not streamed. Status and elapsed request time refresh while each sample runs; output appears when its request finishes.':
+      'Ответы не передаются потоком. Во время выполнения каждой пробы обновляются состояние и время выполнения запроса; результат появляется после завершения запроса.',
+    'fingerprint sample cannot be retried':
+      'Эту пробу проверки отпечатка нельзя повторить.',
+    'fingerprint retry budget is exhausted':
+      'Бюджет повторных попыток проверки отпечатка исчерпан.',
   },
   vi: {
     'Deployment default': 'Mặc định của bản triển khai',
@@ -577,6 +639,17 @@ const newKeys = {
     'Everyone except me': 'Mọi người trừ tôi',
     'fingerprint request no longer matches the previewed prompt':
       'Yêu cầu kiểm tra dấu vân tay không còn khớp với câu lệnh đã xem trước.',
+    'Retry sample': 'Thử lại mẫu',
+    'Waiting for reply: {{seconds}}s elapsed; request timeout {{timeout}}s.':
+      'Đang chờ phản hồi: đã qua {{seconds}} giây; thời gian chờ tối đa của yêu cầu là {{timeout}} giây.',
+    'Retries only this failed sample using the same prompt. This sends one additional paid request within the remaining run budget.':
+      'Chỉ thử lại mẫu bị lỗi này với cùng câu lệnh. Thao tác này gửi thêm một yêu cầu tính phí trong ngân sách còn lại của lượt kiểm tra.',
+    'Replies are not streamed. Status and elapsed request time refresh while each sample runs; output appears when its request finishes.':
+      'Phản hồi không được truyền theo luồng. Trạng thái và thời gian đã trôi qua của yêu cầu được cập nhật khi từng mẫu đang chạy; kết quả xuất hiện khi yêu cầu hoàn tất.',
+    'fingerprint sample cannot be retried':
+      'Không thể thử lại mẫu kiểm tra dấu vân tay này.',
+    'fingerprint retry budget is exhausted':
+      'Ngân sách thử lại kiểm tra dấu vân tay đã cạn.',
   },
 }
 

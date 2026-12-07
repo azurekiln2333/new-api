@@ -26,6 +26,9 @@ export const STATIC_I18N_KEYS = [
   // Storage retention validation errors returned by the backend.
   'Retention must be a whole number of days between 0 and 36500',
   'Request content limit must be between 256 and 134217728 bytes',
+  // Fingerprint retry errors returned by the backend.
+  'fingerprint sample cannot be retried',
+  'fingerprint retry budget is exhausted',
   // Channel capability labels and validation messages passed to t() dynamically.
   'Inherit existing routing',
   'Chat Completions only',
