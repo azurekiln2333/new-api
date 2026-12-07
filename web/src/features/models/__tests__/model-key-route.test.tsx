@@ -40,8 +40,12 @@ import { I18nextProvider } from 'react-i18next'
 import { Toaster, toast } from 'sonner'
 import { afterEach, expect, test, vi } from 'vitest'
 
-import { invalidateChannelRoutingQueries } from '@/features/channels/lib/channel-route-invalidation'
-import { MODEL_KEY_ROUTE_REFRESH_MS } from '@/features/models/hooks/use-model-key-route-order'
+import {
+  invalidateChannelRoutingQueries,
+} from '@/features/channels/lib/channel-route-invalidation'
+import {
+  MODEL_KEY_ROUTE_REFRESH_MS,
+} from '@/features/models/hooks/use-model-key-route-order'
 import { Models } from '@/features/models'
 import { MODELS_DEFAULT_SECTION } from '@/features/models/section-registry'
 import type {
@@ -67,13 +71,20 @@ const catalog: ModelChannelPriorityModel[] = [
     channel_count: 2,
     groups: ['default', 'premium', 'auto'],
     override_scopes: ['archived'],
+    vendor_id: 1,
   },
   {
     model: 'model-beta',
     channel_count: 1,
     groups: ['default'],
     override_scopes: [],
+    vendor_id: 2,
   },
+]
+
+const vendors = [
+  { id: 1, name: 'Acme Labs' },
+  { id: 2, name: 'Other Supplier' },
 ]
 
 const firstKey: ModelKeyRouteItem = {
@@ -110,12 +121,44 @@ const initialOrder: ModelKeyRouteOrder = {
 }
 const clients: QueryClient[] = []
 
+/** Minimal channel row for the editor's detail read. */
+function channelRow(id: number) {
+  return {
+    id,
+    type: 1,
+    key: '',
+    status: 1,
+    name: `Channel ${id}`,
+    weight: 0,
+    created_time: 0,
+    test_time: 0,
+    response_time: 0,
+    other: '',
+    balance: 0,
+    balance_updated_time: 0,
+    models: 'model-alpha',
+    group: 'default',
+    used_quota: 0,
+    remark: '',
+    max_input_tokens: 0,
+    other_info: '',
+    channel_info: {
+      is_multi_key: true,
+      multi_key_size: 2,
+      multi_key_polling_index: 0,
+      multi_key_mode: 'random',
+    },
+    settings: '{}',
+  }
+}
+
 function renderModelsPage(
   options: {
     canRead?: boolean
     canWrite?: boolean
     order?: ModelKeyRouteOrder
     models?: ModelChannelPriorityModel[]
+    vendors?: Array<{ id: number; name: string }>
     routedModel?: string
     failSave?: boolean
     holdSave?: boolean
@@ -178,13 +221,59 @@ function renderModelsPage(
       }
     }
     // Metadata fallback uses the real table and its ordinary API contracts.
-    if (url === '/api/models/' || url === '/api/vendors/') {
+    if (url === '/api/models/') {
       return {
         data: {
           success: true,
           data: { items: [], total: 0, page: 1, page_size: 10 },
         },
       }
+    }
+    // The supplier filter reuses the vendors contract of the Models list.
+    if (url === '/api/vendors/') {
+      return {
+        data: {
+          success: true,
+          data: {
+            items: options.vendors ?? vendors,
+            total: vendors.length,
+            page: 1,
+            page_size: 1000,
+          },
+        },
+      }
+    }
+    // The channel editor loads the full row through its ordinary detail route.
+    if (/^\/api\/channel\/\d+$/.test(String(url))) {
+      const id = Number(String(url).split('/').pop())
+      return {
+        data: {
+          success: true,
+          data: {
+            ...channelRow(id),
+            name: `Edited Channel ${id}`,
+          },
+        },
+      }
+    }
+    // The editor's supporting reads keep their ordinary contracts.
+    if (url === '/api/channel/default_base_urls') {
+      return { data: { success: true, data: {} } }
+    }
+    if (url === '/api/group/') {
+      return { data: { success: true, data: ['default'] } }
+    }
+    if (url === '/api/channel/models') {
+      return { data: { success: true, data: [{ id: 'model-alpha' }] } }
+    }
+    if (url === '/api/prefill_group') {
+      return { data: { success: true, data: [] } }
+    }
+    if (url === '/api/task_plugin_options') {
+      return { data: { success: true, data: [] } }
+    }
+    if (url === '/api/request_plugin/instances') {
+      return { data: { success: true, data: { instances: [] } } }
     }
     return { data: { success: true, data: [] } }
   })
@@ -709,6 +798,142 @@ test('failed saves report the conflict and restore server order', async () => {
     expect(within(keys[1]).getByText('Backup')).toBeVisible()
   })
   expect(screen.queryByText('Custom order')).not.toBeInTheDocument()
+})
+
+test('the supplier filter narrows cards to one vendor and defaults to All', async () => {
+  const user = userEvent.setup()
+  renderModelsPage()
+  const count = await screen.findByText('2 / 2 models')
+  const supplier = screen.getByRole('combobox', { name: 'Supplier' })
+  expect(supplier).toHaveTextContent('All')
+  await user.click(supplier)
+  expect(
+    screen.getAllByRole('option').map((option) => option.textContent?.trim())
+  ).toEqual(['All', 'Acme Labs', 'Other Supplier'])
+  await user.click(screen.getByRole('option', { name: 'Acme Labs' }))
+  expect(count).toHaveTextContent('1 / 2 models')
+  expect(screen.getByRole('heading', { name: 'model-alpha' })).toBeVisible()
+  expect(
+    screen.queryByRole('heading', { name: 'model-beta' })
+  ).not.toBeInTheDocument()
+  await user.click(supplier)
+  await user.click(screen.getByRole('option', { name: 'All' }))
+  expect(count).toHaveTextContent('2 / 2 models')
+  expect(screen.getByRole('heading', { name: 'model-beta' })).toBeVisible()
+})
+
+test('the supplier filter combines with search and the group selector', async () => {
+  const user = userEvent.setup()
+  renderModelsPage({
+    models: [
+      { ...catalog[0], vendor_id: 1 },
+      { ...catalog[1], vendor_id: 1 },
+      { ...catalog[1], model: 'model-gamma', vendor_id: 2 },
+    ],
+  })
+  const count = await screen.findByText('3 / 3 models')
+  await user.click(screen.getByRole('combobox', { name: 'Supplier' }))
+  await user.click(screen.getByRole('option', { name: 'Acme Labs' }))
+  expect(count).toHaveTextContent('2 / 3 models')
+  await user.type(screen.getByRole('searchbox'), 'beta')
+  expect(count).toHaveTextContent('1 / 3 models')
+  expect(screen.getByRole('heading', { name: 'model-beta' })).toBeVisible()
+  // A model of another supplier does not appear under this filter.
+  await user.clear(screen.getByRole('searchbox'))
+  await user.type(screen.getByRole('searchbox'), 'gamma')
+  expect(count).toHaveTextContent('0 / 3 models')
+  expect(screen.getByText('No model found.')).toBeVisible()
+})
+
+test('a Key card opens the channel editor for its channel, not for a drag', async () => {
+  const user = userEvent.setup()
+  const { get, post } = renderModelsPage()
+  await user.click(
+    await screen.findByRole('button', { name: 'Expand Keys for model-alpha' })
+  )
+  const list = await screen.findByRole('list', { name: 'Keys for model-alpha' })
+  const [firstCard, secondCard] = within(list).getAllByRole('listitem')
+  expect(firstCard).toHaveAttribute('role', 'button')
+  expect(firstCard).toHaveAttribute('tabindex', '0')
+  // Nested controls are not exposed as extra buttons through the card root.
+  expect(within(firstCard).getAllByRole('button')).toHaveLength(1)
+
+  // The drag handle keeps its own behaviour and never opens the editor.
+  // A click is dispatched directly because the gesture itself needs pointer
+  // capture, which jsdom does not implement.
+  fireEvent.click(
+    within(secondCard).getByRole('button', { name: 'Reorder Key Backup' })
+  )
+  expect(get).not.toHaveBeenCalledWith('/api/channel/2', expect.anything())
+
+  // Clicking the card body opens the shared channel editor for that channel.
+  await user.click(within(secondCard).getByText('Channel Two'))
+  const editor = await screen.findByRole('dialog', { name: 'Edit Channel' })
+  expect(get).toHaveBeenCalledWith('/api/channel/2', expect.anything())
+  expect(
+    await within(editor).findByRole('button', { name: 'Update Channel' })
+  ).toBeVisible()
+  expect(post).not.toHaveBeenCalled()
+
+  // Escape closes it and the routing order is still there.
+  await user.keyboard('{Escape}')
+  await waitFor(() =>
+    expect(
+      screen.queryByRole('dialog', { name: 'Edit Channel' })
+    ).not.toBeInTheDocument()
+  )
+  expect(
+    screen.getByRole('list', { name: 'Keys for model-alpha' })
+  ).toBeVisible()
+
+  // Enter on the focused card opens the same editor.
+  act(() => firstCard.focus())
+  await user.keyboard('{Enter}')
+  const otherEditor = await screen.findByRole('dialog', {
+    name: 'Edit Channel',
+  })
+  expect(
+    await within(otherEditor).findByRole('button', { name: 'Update Channel' })
+  ).toBeVisible()
+  expect(get).toHaveBeenCalledWith('/api/channel/1', expect.anything())
+})
+
+test('the drag handle never opens the channel editor', async () => {
+  // The pointer gesture itself needs pointer capture, which jsdom does not
+  // implement; this covers the click that ends a press on the handle.
+  const user = userEvent.setup()
+  const { get, post } = renderModelsPage()
+  await user.click(
+    await screen.findByRole('button', { name: 'Expand Keys for model-alpha' })
+  )
+  const list = await screen.findByRole('list', { name: 'Keys for model-alpha' })
+  const [firstCard, secondCard] = within(list).getAllByRole('listitem')
+  for (const card of [firstCard, secondCard]) {
+    fireEvent.click(within(card).getByRole('button', { name: /Reorder Key/ }))
+  }
+  expect(
+    screen.queryByRole('dialog', { name: 'Edit Channel' })
+  ).not.toBeInTheDocument()
+  expect(
+    get.mock.calls.some(([url]) => /^\/api\/channel\/\d+$/.test(String(url)))
+  ).toBe(false)
+  expect(post).not.toHaveBeenCalled()
+})
+
+test('a card without channel edit permission is not a button', async () => {
+  const user = userEvent.setup()
+  renderModelsPage({ canWrite: false })
+  await user.click(
+    await screen.findByRole('button', { name: 'Expand Keys for model-alpha' })
+  )
+  const list = await screen.findByRole('list', { name: 'Keys for model-alpha' })
+  const [firstCard] = within(list).getAllByRole('listitem')
+  expect(firstCard).not.toHaveAttribute('role')
+  expect(firstCard).not.toHaveAttribute('tabindex')
+  await user.click(within(firstCard).getByText('Channel One'))
+  expect(
+    screen.queryByRole('dialog', { name: 'Edit Channel' })
+  ).not.toBeInTheDocument()
 })
 
 test('search and concrete group selection update filtered and total model counts', async () => {

@@ -225,12 +225,10 @@ import {
   assessBaseUrlTrust,
   nextTaskPluginBaseUrl,
 } from '../../lib/task-plugin-base-url'
-import type { Channel } from '../../types'
 import { ChannelPluginExtensions } from '../channel-plugin-extensions'
 import { ChannelQuickOptions } from '../channel-quick-options'
 import { ChannelRequestLimits } from '../channel-request-limits'
 import { ChannelTypeLogo } from '../channel-type-badge'
-import { useChannels } from '../channels-provider'
 import { AdvancedCustomEditorDialog } from '../dialogs/advanced-custom-editor-dialog'
 import { ConfigureModelsDialog } from '../dialogs/configure-models-dialog'
 import { HeaderTemplateApplyDialog } from '../dialogs/header-template-apply-dialog'
@@ -276,7 +274,12 @@ import {
 type ChannelMutateDrawerProps = {
   open: boolean
   onOpenChange: (open: boolean) => void
-  currentRow?: Channel | null
+  /**
+   * Only the channel identity is read: the editor always loads the full row
+   * through its own detail query, so surfaces with a partial row (the model
+   * routing page's Key cards) can open the same drawer.
+   */
+  currentRow?: { id: number } | null
 }
 
 type ModelMappingGuardrail = {
@@ -518,7 +521,6 @@ export function ChannelMutateDrawer({
 }: ChannelMutateDrawerProps) {
   const { t, i18n } = useTranslation()
   const queryClient = useQueryClient()
-  const { setOpen } = useChannels()
   const currentUser = useAuthStore((s) => s.auth.user)
   const canEditSensitive = hasPermission(
     currentUser,
@@ -1933,8 +1935,7 @@ export function ChannelMutateDrawer({
       })
     }
     onOpenChange(false)
-    setOpen(null)
-  }, [channelId, queryClient, onOpenChange, setOpen])
+  }, [channelId, queryClient, onOpenChange])
 
   // Show missing models confirmation dialog
   const confirmMissingModelMappings = useCallback(

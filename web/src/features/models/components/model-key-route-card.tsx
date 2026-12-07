@@ -47,6 +47,8 @@ export function ModelKeyRouteCard(props: {
   identity: ModelChannelPriorityQueryIdentity
   sessionId?: string
   available: boolean
+  /** Opens the channel editor for a Key's channel, when permitted. */
+  onOpenChannel?: (channelId: number) => void
 }) {
   const { t, i18n } = useTranslation()
   const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
@@ -99,6 +101,7 @@ export function ModelKeyRouteCard(props: {
           enabled={canEdit}
           save={order.save}
           onDraggingChange={order.setDragging}
+          onOpenChannel={props.onOpenChannel}
         />
         {order.saving && (
           <p className='text-muted-foreground mt-2 text-xs' role='status'>

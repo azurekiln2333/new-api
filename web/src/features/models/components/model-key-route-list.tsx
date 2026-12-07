@@ -17,6 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { GripVertical } from 'lucide-react'
+import { type KeyboardEvent, type MouseEvent } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { EmptyState } from '@/components/empty-state'
@@ -39,12 +40,23 @@ import { cn } from '@/lib/utils'
 import { useModelKeyRouteDrag } from '../hooks/use-model-key-route-drag'
 import type { ModelKeyRouteOrder } from '../types'
 
+/**
+ * Controls inside a Key card keep their own click behaviour: the drag handle,
+ * status tooltips and anything else focusable.
+ */
+const KEY_CARD_INTERACTIVE_SELECTOR =
+  'button, a, input, select, textarea, label, [role=button], [role=link], ' +
+  '[role=menuitem], [role=checkbox], [role=switch], [role=combobox], ' +
+  '[role=option], [contenteditable=true], [tabindex]:not([tabindex="-1"])'
+
 export function ModelKeyRouteList(props: {
   model: string
   order: ModelKeyRouteOrder
   enabled: boolean
   save: (entryIds: string[], revision: string) => Promise<boolean>
   onDraggingChange: (dragging: boolean) => void
+  /** Set when the channel editor is open for a Key card, either mode. */
+  onOpenChannel?: (channelId: number) => void
 }) {
   const { t, i18n } = useTranslation()
   const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
@@ -57,6 +69,31 @@ export function ModelKeyRouteList(props: {
   })
   if (!props.order.items.length) {
     return <EmptyState title={t('No Keys available')} className='min-h-24' />
+  }
+
+  // Dragging stays independent of the click: the drag handle is an interactive
+  // control, the gesture captures the pointer on the list, and both states are
+  // checked here, so releasing a drag never opens the editor.
+  const openChannel = (event: MouseEvent<HTMLElement>, channelId: number) => {
+    if (!props.onOpenChannel || drag.sourceId !== null || drag.drop) return
+    if (window.getSelection()?.toString()) return
+    const target = event.target as HTMLElement
+    const interactive = target.closest(KEY_CARD_INTERACTIVE_SELECTOR)
+    // The card root is itself the button; only controls inside it keep their
+    // own click behaviour.
+    if (interactive && interactive !== event.currentTarget) return
+    props.onOpenChannel(channelId)
+  }
+  const openChannelWithKey = (
+    event: KeyboardEvent<HTMLElement>,
+    channelId: number
+  ) => {
+    if (!props.onOpenChannel || drag.sourceId !== null || drag.drop) return
+    if (event.key !== 'Enter') return
+    // A key pressed inside a nested control belongs to that control.
+    if (event.target !== event.currentTarget) return
+    event.preventDefault()
+    props.onOpenChannel(channelId)
   }
 
   return (
@@ -86,14 +123,23 @@ export function ModelKeyRouteList(props: {
         if (item.concurrency_scope === 'cluster') scope = t('Cluster')
         else if (item.concurrency_scope === 'instance') scope = t('Instance')
         const targeted = drag.drop?.targetId === item.entry_id
+        const opensChannel = Boolean(props.onOpenChannel)
 
         return (
           <li
             key={item.entry_id}
             data-route-entry-id={item.entry_id}
+            role={opensChannel ? 'button' : undefined}
+            tabIndex={opensChannel ? 0 : undefined}
+            aria-keyshortcuts={opensChannel ? 'Enter' : undefined}
+            onKeyDown={(event) => openChannelWithKey(event, item.channel_id)}
+            onClick={(event) => openChannel(event, item.channel_id)}
             className={cn(
               'bg-background relative flex w-full min-w-0 flex-col gap-1.5',
               'rounded-lg border p-2 sm:w-52',
+              opensChannel &&
+                'hover:border-ring focus-visible:ring-ring cursor-pointer ' +
+                  'focus-visible:ring-2 focus-visible:outline-none',
               drag.sourceId !== null && 'select-none',
               drag.sourceId === item.entry_id && 'opacity-50',
               targeted &&

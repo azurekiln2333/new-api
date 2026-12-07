@@ -34,6 +34,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select'
+import { ChannelMutateDrawer } from '@/features/channels/components/drawers/channel-mutate-drawer'
 import { toIntlLocale } from '@/i18n/languages'
 import { hasPermission } from '@/lib/admin-permissions'
 import { formatNumber } from '@/lib/format'
@@ -128,10 +129,16 @@ function ModelRoutingCatalogEditor(props: {
   const vendorId = useId()
   const [search, setSearch] = useState('')
   const [selectedGroup, setSelectedGroup] = useState<string | null>(null)
-  const [selectedVendor, setSelectedVendor] = useState<string>('all')
+  const [selectedVendor, setSelectedVendor] = useState('all')
+  // The channel editor opens as a modal sheet on top of this page, so the
+  // routing order behind it stays visible and draggable after saving.
+  const [editingChannelId, setEditingChannelId] = useState<number | null>(null)
+  // Reuse the catalog's own vendors contract and cache entry, exactly like the
+  // Models list filter, so no second vendor endpoint is introduced.
   const vendors = useQuery({
     queryKey: vendorsQueryKeys.list(),
     queryFn: async () => getVendors({ page_size: 1000 }),
+    staleTime: 5 * 60 * 1000,
     meta: { errorToast: false },
   })
   const vendorOptions = useMemo(
@@ -169,6 +176,7 @@ function ModelRoutingCatalogEditor(props: {
   const shown = formatNumber(filtered.length, locale)
   const total = formatNumber(props.models.length, locale)
   const groupOptions = groups.map((value) => ({ value, label: value }))
+  const canEditChannel = props.identity.canWrite
 
   return (
     <div className='flex h-full min-h-0 flex-col gap-4'>
@@ -248,6 +256,9 @@ function ModelRoutingCatalogEditor(props: {
                 identity={props.identity}
                 sessionId={props.sessionId}
                 available
+                onOpenChannel={
+                  canEditChannel ? setEditingChannelId : undefined
+                }
               />
             ))
           ) : (
@@ -255,6 +266,16 @@ function ModelRoutingCatalogEditor(props: {
           )}
         </div>
       </ScrollArea>
+      {editingChannelId !== null && (
+        <ChannelMutateDrawer
+          key={editingChannelId}
+          open
+          onOpenChange={(open) => {
+            if (!open) setEditingChannelId(null)
+          }}
+          currentRow={{ id: editingChannelId }}
+        />
+      )}
     </div>
   )
 }
