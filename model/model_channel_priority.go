@@ -71,6 +71,10 @@ type ModelChannelPriorityModel struct {
 	ChannelCount   int      `json:"channel_count"`
 	Groups         []string `json:"groups"`
 	OverrideScopes []string `json:"override_scopes"`
+	// VendorID is the model's catalog vendor (0 when the model has no metadata),
+	// so the routing page can filter cards by supplier through the ordinary
+	// metadata model list and its vendors query.
+	VendorID int `json:"vendor_id"`
 }
 
 // modelChannelPriorityScopeKey hashes the exact model/group bytes with an
@@ -203,6 +207,18 @@ func GetModelChannelPriorityModels() ([]ModelChannelPriorityModel, error) {
 		if err := tx.Find(&overrides).Error; err != nil {
 			return err
 		}
+		// The routing page filters by supplier; model metadata is optional, so a
+		// model without a row simply has no vendor.
+		vendorIDs := make(map[string]int)
+		var metadata []Model
+		if err := tx.Model(&Model{}).Select("model_name", "vendor_id").Find(&metadata).Error; err != nil {
+			return err
+		}
+		for _, item := range metadata {
+			if item.VendorID > 0 {
+				vendorIDs[item.ModelName] = item.VendorID
+			}
+		}
 		scopes := make(map[string]map[string]struct{})
 		for _, override := range overrides {
 			if override.ScopeKey != modelChannelPriorityScopeKey(override.Model, override.GroupName) {
@@ -235,6 +251,7 @@ func GetModelChannelPriorityModels() ([]ModelChannelPriorityModel, error) {
 			slices.Sort(modelScopes)
 			result = append(result, ModelChannelPriorityModel{
 				Model: modelName, ChannelCount: len(channelIDs[modelName]), Groups: modelGroups, OverrideScopes: modelScopes,
+				VendorID: vendorIDs[modelName],
 			})
 		}
 		return nil

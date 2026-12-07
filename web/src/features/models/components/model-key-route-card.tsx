@@ -68,7 +68,9 @@ export function ModelKeyRouteCard(props: {
   } else if (snapshot) {
     source = snapshot.custom ? t('Custom order') : t('Channel priority')
   }
-  const keyCount = snapshot ? formatNumber(snapshot.items.length, locale) : '-'
+  // Only an expanded card has a loaded order; collapsed cards show the hint
+  // instead of fetching one request per rendered model.
+  const keyCount = snapshot ? formatNumber(snapshot.items.length, locale) : null
   let body: ReactNode = <LoadingState className='min-h-24' />
   if (order.query.isError) {
     body = (
@@ -146,13 +148,17 @@ export function ModelKeyRouteCard(props: {
                 {props.model}
               </span>
               <span className='text-muted-foreground text-xs'>
-                {t('Keys')}: {keyCount}
+                {keyCount === null
+                  ? t('Expand to load routing order')
+                  : `${t('Keys')}: ${keyCount}`}
               </span>
-              <StatusBadge
-                label={source}
-                variant={snapshot?.custom ? 'info' : 'neutral'}
-                copyable={false}
-              />
+              {snapshot && (
+                <StatusBadge
+                  label={source}
+                  variant={snapshot.custom ? 'info' : 'neutral'}
+                  copyable={false}
+                />
+              )}
               <ChevronDown
                 aria-hidden='true'
                 className={cn(

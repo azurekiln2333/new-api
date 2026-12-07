@@ -41,7 +41,11 @@ import { ROLE } from '@/lib/roles'
 import { getServerErrorMessage } from '@/lib/server-error-message'
 import { useAuthStore } from '@/stores/auth-store'
 
-import { modelChannelPriorityQueryKeys } from '../lib/query-keys'
+import { getVendors } from '../api'
+import {
+  modelChannelPriorityQueryKeys,
+  vendorsQueryKeys,
+} from '../lib/query-keys'
 import { getModelChannelPriorityModels } from '../model-priority-api'
 import type {
   ModelChannelPriorityModel,
@@ -121,8 +125,27 @@ function ModelRoutingCatalogEditor(props: {
   const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
   const searchId = useId()
   const groupId = useId()
+  const vendorId = useId()
   const [search, setSearch] = useState('')
   const [selectedGroup, setSelectedGroup] = useState<string | null>(null)
+  const [selectedVendor, setSelectedVendor] = useState<string>('all')
+  const vendors = useQuery({
+    queryKey: vendorsQueryKeys.list(),
+    queryFn: async () => getVendors({ page_size: 1000 }),
+    meta: { errorToast: false },
+  })
+  const vendorOptions = useMemo(
+    () =>
+      (vendors.data?.data?.items ?? [])
+        .filter((vendor) => vendor.id > 0)
+        .map((vendor) => ({ value: String(vendor.id), label: vendor.name }))
+        .sort((left, right) => left.label.localeCompare(right.label)),
+    [vendors.data]
+  )
+  const supplierOptions = useMemo(
+    () => [{ value: 'all', label: t('All') }, ...vendorOptions],
+    [vendorOptions, t]
+  )
   const groups = useMemo(() => {
     const values = [...new Set(props.models.flatMap((item) => item.groups))]
       .filter((value) => value !== '' && value !== 'auto')
@@ -139,7 +162,9 @@ function ModelRoutingCatalogEditor(props: {
   const needle = search.trim().toLowerCase()
   const filtered = props.models.filter(
     (item) =>
-      item.groups.includes(group) && item.model.toLowerCase().includes(needle)
+      item.groups.includes(group) &&
+      item.model.toLowerCase().includes(needle) &&
+      (selectedVendor === 'all' || String(item.vendor_id) === selectedVendor)
   )
   const shown = formatNumber(filtered.length, locale)
   const total = formatNumber(props.models.length, locale)
@@ -174,6 +199,29 @@ function ModelRoutingCatalogEditor(props: {
             <SelectContent>
               <SelectGroup>
                 {groupOptions.map((option) => (
+                  <SelectItem key={option.value} value={option.value}>
+                    {option.label}
+                  </SelectItem>
+                ))}
+              </SelectGroup>
+            </SelectContent>
+          </Select>
+        </div>
+        <div className='flex min-w-0 flex-1 flex-col gap-2 sm:max-w-xs'>
+          <Label htmlFor={vendorId}>{t('Supplier')}</Label>
+          <Select
+            value={selectedVendor}
+            items={supplierOptions}
+            onValueChange={(value) => {
+              if (value !== null) setSelectedVendor(String(value))
+            }}
+          >
+            <SelectTrigger id={vendorId} className='w-full'>
+              <SelectValue placeholder={t('All')} />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectGroup>
+                {supplierOptions.map((option) => (
                   <SelectItem key={option.value} value={option.value}>
                     {option.label}
                   </SelectItem>

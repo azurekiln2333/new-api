@@ -221,6 +221,180 @@ func ModelKeyRouteFor(group, modelName string) []KeyRouteRef {
 	return refs
 }
 
+// appendModelKeyRouteRemainder projects the Keys of ids that serve modelName and
+// are absent from the saved order. It matches the console's appended (New)
+// candidates: serving Key, enabled status, effective priority, weight, channel
+// identity and Key position. User-bound and request-filter eligibility belong to
+// the request, so the caller revalidates every returned Key.
+func appendModelKeyRouteRemainder(candidates []modelKeyRouteCandidate, cached bool, lookup func(channelID int) *Channel, saved map[int64]struct{}, refs []KeyRouteRef) []KeyRouteRef {
+	slices.SortFunc(candidates, func(left, right modelKeyRouteCandidate) int {
+		if priority := cmp.Compare(right.Item.ChannelPriority, left.Item.ChannelPriority); priority != 0 {
+			return priority
+		}
+		if weight := cmp.Compare(right.Weight, left.Weight); weight != 0 {
+			return weight
+		}
+		if channelID := cmp.Compare(left.Item.ChannelID, right.Item.ChannelID); channelID != 0 {
+			return channelID
+		}
+		return cmp.Compare(left.Item.KeyIndex, right.Item.KeyIndex)
+	})
+	for _, candidate := range candidates {
+		item := candidate.Item
+		if _, exists := saved[item.EntryID]; exists {
+			continue
+		}
+		// A cached entry carries raw Key text: report its real enabled status.
+		if cached {
+			channel := lookup(item.ChannelID)
+			if channel == nil || channel.Status != common.ChannelStatusEnabled || !channel.keyEnabled(item.KeyIndex) {
+				continue
+			}
+		}
+		refs = append(refs, KeyRouteRef{ChannelID: item.ChannelID, EntryID: item.EntryID})
+	}
+	return refs
+}
+
+// ModelKeyRouteRemainderFor returns the Keys that serve modelName in group but
+// are not in the saved order, in the order the console appends them (New Keys
+// last). Routing tries them after the saved order and before the ordinary
+// priority fallback, without storing new rows.
+func ModelKeyRouteRemainderFor(group, modelName string) []KeyRouteRef {
+	if modelName == "" {
+		return nil
+	}
+	if common.MemoryCacheEnabled {
+		channelSyncLock.RLock()
+		defer channelSyncLock.RUnlock()
+		routedModel := modelName
+		if len(group2model2channels[group][routedModel]) == 0 {
+			routedModel = ratio_setting.RoutingMatchModelName(modelName)
+		}
+		groups := modelKeyRouteIndex[routedModel]
+		rows := groups[""]
+		if len(groups[group]) > 0 {
+			rows = groups[group]
+		}
+		if len(rows) == 0 {
+			return nil
+		}
+		saved := make(map[int64]struct{}, len(rows))
+		for _, row := range rows {
+			saved[row.EntryID] = struct{}{}
+		}
+		candidates := make([]modelKeyRouteCandidate, 0, len(group2model2channels[group][routedModel]))
+		for _, id := range group2model2channels[group][routedModel] {
+			channel := channelsIDM[id]
+			if channel == nil || channel.Status != common.ChannelStatusEnabled {
+				continue
+			}
+			priority := effectiveChannelPriorityLocked(group, routedModel, channel)
+			var weight uint
+			if channel.Weight != nil {
+				weight = *channel.Weight
+			}
+			for index := range channel.GetKeys() {
+				if !channel.KeyServesModel(index, modelName) {
+					continue
+				}
+				candidates = append(candidates, modelKeyRouteCandidate{
+					Item: ModelKeyRouteItem{ChannelID: channel.Id, EntryID: channel.KeyEntryIDs[index], KeyIndex: index, ChannelPriority: priority},
+					Weight: weight,
+				})
+			}
+		}
+		return appendModelKeyRouteRemainder(candidates, true, func(channelID int) *Channel {
+			return channelsIDM[channelID]
+		}, saved, nil)
+	}
+	var refs []KeyRouteRef
+	err := DB.Transaction(func(tx *gorm.DB) error {
+		routedModel, ids, err := modelKeyRouteCandidateChannels(tx, modelName, group, true, false)
+		if err != nil {
+			return err
+		}
+		if len(ids) == 0 {
+			routedModel = ratio_setting.RoutingMatchModelName(modelName)
+		}
+		allGroups, groupRows, err := loadModelKeyRouteScopes(tx, routedModel, group, false)
+		if err != nil {
+			return err
+		}
+		rows := allGroups
+		if len(groupRows) > 0 {
+			rows = groupRows
+		}
+		if len(rows) == 0 {
+			return nil
+		}
+		saved := make(map[int64]struct{}, len(rows))
+		for _, row := range rows {
+			saved[row.KeyEntryId] = struct{}{}
+		}
+		channels := make([]*Channel, 0, len(ids))
+		entriesByChannel := make(map[int][]ChannelKeyEntry, len(ids))
+		if err := tx.Select("id", "name", "type", "status", "weight", "priority", "models", "model_mapping", "channel_info").
+			Where("id IN ?", ids).Find(&channels).Error; err != nil {
+			return err
+		}
+		var entries []ChannelKeyEntry
+		if err := tx.Select("id", "channel_id", "position", "scope_mode", "upstream_protocol", "models", "model_mapping").
+			Where("channel_id IN ? AND retired_at = 0", ids).Order("channel_id, id").Find(&entries).Error; err != nil {
+			return err
+		}
+		for _, entry := range entries {
+			entriesByChannel[entry.ChannelId] = append(entriesByChannel[entry.ChannelId], entry)
+		}
+		priorities, err := loadModelChannelPriorityOverrides(routedModel, group)
+		if err != nil {
+			return err
+		}
+		candidates := make([]modelKeyRouteCandidate, 0, len(entries))
+		for _, channel := range channels {
+			// A channel that stopped serving the model keeps its saved rows but
+			// contributes no appended Key.
+			if channel.Status != common.ChannelStatusEnabled {
+				continue
+			}
+			channelEntries := entriesByChannel[channel.Id]
+			slices.SortFunc(channelEntries, func(left, right ChannelKeyEntry) int {
+				if position := cmp.Compare(left.Position, right.Position); position != 0 {
+					return position
+				}
+				return cmp.Compare(left.Id, right.Id)
+			})
+			if err := channel.applyKeyEntryProjection(channelEntries); err != nil {
+				return err
+			}
+			priority := channel.GetPriority()
+			if value, ok := priorities[channel.Id]; ok {
+				priority = value
+			}
+			var weight uint
+			if channel.Weight != nil {
+				weight = *channel.Weight
+			}
+			for index, entry := range channelEntries {
+				if !channel.KeyServesModel(index, modelName) {
+					continue
+				}
+				candidates = append(candidates, modelKeyRouteCandidate{
+					Item: ModelKeyRouteItem{ChannelID: channel.Id, EntryID: entry.Id, KeyIndex: index, ChannelPriority: priority},
+					Weight: weight,
+				})
+			}
+		}
+		refs = appendModelKeyRouteRemainder(candidates, false, nil, saved, refs)
+		return nil
+	})
+	if err != nil {
+		common.SysLog(common.LogText("failed to load model key route remainder for routing: %s", err.Error()))
+		return nil
+	}
+	return refs
+}
+
 func readModelKeyRouteSnapshot(db *gorm.DB, modelName, group string, locking bool) (modelKeyRouteSnapshot, error) {
 	if modelName == "" || group == "auto" || !utf8.ValidString(modelName) || !utf8.ValidString(group) ||
 		utf8.RuneCountInString(modelName) > 255 || utf8.RuneCountInString(group) > 64 ||

@@ -19,7 +19,6 @@ For commercial licensing, please contact support@quantumnous.com
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useEffect, useRef, useState } from 'react'
 
-import { CHANNEL_CONCURRENCY_REFRESH_MS } from '@/features/channels/hooks/use-channel-concurrency'
 import { hasPermission } from '@/lib/admin-permissions'
 import { handleServerError } from '@/lib/handle-server-error'
 import { ROLE } from '@/lib/roles'
@@ -46,6 +45,15 @@ type RouteWrite =
 // Share read capacity across rendered cards; TanStack Query owns caching,
 // deduplication, retries and cancellation for each exact query identity.
 const MAX_CONCURRENT_KEY_ROUTE_READS = 4
+
+/**
+ * An expanded card refreshes its Key order on this cadence. The order request
+ * also carries concurrency limits, so a slower cadence keeps a large routing
+ * page (many expanded cards) inside the management API's per-IP budget while a
+ * channel save invalidates the query directly.
+ */
+export const MODEL_KEY_ROUTE_REFRESH_MS = 30_000
+
 const waitingKeyRouteReads: Array<() => void> = []
 let activeKeyRouteReads = 0
 
@@ -112,9 +120,16 @@ export function useModelKeyRouteOrder(props: {
     queryKey,
     queryFn: ({ signal }) =>
       readModelKeyRouteOrder(props.model, props.group, signal),
-    enabled: props.available && props.identity.canRead && !saving && !dragging,
-    staleTime: CHANNEL_CONCURRENCY_REFRESH_MS,
-    refetchInterval: props.expanded ? CHANNEL_CONCURRENCY_REFRESH_MS : false,
+    // Collapsed cards must not fetch at all: one request per rendered model
+    // exhausts the per-IP management budget on a large catalog.
+    enabled:
+      props.available &&
+      props.identity.canRead &&
+      props.expanded &&
+      !saving &&
+      !dragging,
+    staleTime: MODEL_KEY_ROUTE_REFRESH_MS,
+    refetchInterval: props.expanded ? MODEL_KEY_ROUTE_REFRESH_MS : false,
     refetchIntervalInBackground: false,
     refetchOnReconnect: props.expanded,
     refetchOnWindowFocus: false,

@@ -92,8 +92,8 @@ export function ModelKeyRouteList(props: {
             key={item.entry_id}
             data-route-entry-id={item.entry_id}
             className={cn(
-              'bg-background relative flex w-full min-w-0 flex-col gap-2',
-              'rounded-lg border p-3 sm:w-64',
+              'bg-background relative flex w-full min-w-0 flex-col gap-1.5',
+              'rounded-lg border p-2 sm:w-52',
               drag.sourceId !== null && 'select-none',
               drag.sourceId === item.entry_id && 'opacity-50',
               targeted &&
@@ -108,17 +108,17 @@ export function ModelKeyRouteList(props: {
                 ]
             )}
           >
-            <div className='flex min-w-0 items-center gap-2'>
+            <div className='flex min-w-0 items-center gap-1.5'>
               <ChannelTypeLogo type={item.channel_type} />
-              <span className='min-w-0 flex-1 text-sm wrap-anywhere'>
+              <span className='min-w-0 flex-1 text-xs wrap-anywhere'>
                 {item.channel_name}
               </span>
               <span className='text-muted-foreground shrink-0 text-xs'>
                 #{item.channel_id}
               </span>
             </div>
-            <div className='flex min-w-0 items-center gap-2'>
-              <span className='min-w-0 flex-1 font-medium wrap-anywhere'>
+            <div className='flex min-w-0 items-center gap-1.5'>
+              <span className='min-w-0 flex-1 text-sm font-medium wrap-anywhere'>
                 {keyName}
               </span>
               {item.new && (
@@ -145,12 +145,12 @@ export function ModelKeyRouteList(props: {
                 />
               </div>
             )}
-            <div className='mt-auto flex flex-wrap items-center gap-2'>
+            <div className='mt-auto flex flex-wrap items-center gap-1.5'>
               <span className='text-muted-foreground text-xs'>
                 {t('Concurrency')}
               </span>
               <span
-                className='font-mono text-sm tabular-nums'
+                className='font-mono text-xs tabular-nums'
                 title={`${t('Scope')}: ${scope}`}
               >
                 {current}/{limit}

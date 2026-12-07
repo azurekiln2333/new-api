@@ -203,6 +203,7 @@ import {
   type ChannelProviderTarget,
 } from '../../lib/channel-configuration'
 import { supportsMessagesEndpoint } from '../../lib/channel-form'
+import { invalidateChannelRoutingQueries } from '../../lib/channel-route-invalidation'
 import {
   getChannelPluginExtensions,
   supportsChannelPluginExtensions,
@@ -1925,7 +1926,7 @@ export function ChannelMutateDrawer({
 
   // Handle successful submission
   const handleSuccess = useCallback(() => {
-    queryClient.invalidateQueries({ queryKey: channelsQueryKeys.lists() })
+    invalidateChannelRoutingQueries(queryClient)
     if (channelId) {
       queryClient.invalidateQueries({
         queryKey: channelsQueryKeys.detail(channelId),

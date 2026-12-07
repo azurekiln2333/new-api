@@ -846,6 +846,53 @@ func TestModelKeyRouteRuntime(t *testing.T) {
 				}
 			}
 
+			t.Run("a Key added after the saved order is tried before the ordinary fallback", func(t *testing.T) {
+				db, first, second := setupDistributorModelKeyRoute(t, cached, true)
+				// A third channel gains the model after the order was saved: it is
+				// appended after every saved Key at the highest priority.
+				late := &model.Channel{
+					Id: 8103, Type: constant.ChannelTypeOpenAI, Status: common.ChannelStatusEnabled, Name: "channel-3",
+					Key: "key-5", Models: "key-route-model", Group: "default,vip", Priority: common.GetPointer(int64(500)),
+				}
+				require.NoError(t, db.Create(late).Error)
+				require.NoError(t, model.CreateChannelKeyEntries(db, late))
+				require.Len(t, late.KeyEntryIDs, 1)
+				require.NoError(t, db.Model(&model.Channel{}).Where("id = ?", late.Id).Update("channel_info", late.ChannelInfo).Error)
+				require.NoError(t, db.Create(&model.Ability{Group: "default", Model: "key-route-model", ChannelId: late.Id, Enabled: true, Priority: late.Priority, Weight: 100}).Error)
+				require.NoError(t, model.ReloadChannelCache(t.Context()))
+				c := newDistributorModelKeyRouteContext()
+				retry := &service.RetryParam{Ctx: c, TokenGroup: "default", ModelName: "key-route-model"}
+				state := service.RequestPolicy(c)
+				for attempt, want := range []struct {
+					channel *model.Channel
+					index   int
+				}{{second, 0}, {first, 0}, {first, 1}, {late, 0}} {
+					var selected *model.Channel
+					if attempt == 0 {
+						var selectErr *service.ChannelSelectError
+						selected, _, selectErr = service.SelectChannelForRequest(c, "key-route-model", retry)
+						require.Nil(t, selectErr)
+					} else {
+						var err error
+						selected, _, err = service.CacheGetRandomSatisfiedChannel(retry)
+						require.NoError(t, err)
+					}
+					require.NotNil(t, selected)
+					assert.Equal(t, want.channel.Id, selected.Id)
+					if attempt < 3 {
+						assert.Equal(t, want.channel.KeyEntryIDs[want.index], state.KeyRouteEntryID, "a saved Key reports its allocation")
+					} else {
+						assert.Zero(t, state.KeyRouteEntryID, "the appended Key is selected without a stored allocation")
+					}
+					require.Nil(t, SetupContextForSelectedChannel(c, selected, "key-route-model"))
+					assert.Equal(t, want.index, common.GetContextKeyInt(c, constant.ContextKeyChannelMultiKeyIndex))
+					state.BeginAttempt(selected, "default")
+					service.RecordChannelFailure(c)
+					retry.IncreaseRetry()
+				}
+				assert.Equal(t, []int64{second.KeyEntryIDs[0], first.KeyEntryIDs[0], first.KeyEntryIDs[1], late.KeyEntryIDs[0]}, state.TriedKeyEntryIDs)
+			})
+
 			t.Run("auto groups resolve saved routes before ordinary fallback", func(t *testing.T) {
 				_, _, second := setupDistributorModelKeyRoute(t, cached, true)
 				order, err := model.GetModelKeyRouteOrder("key-route-model", "default")

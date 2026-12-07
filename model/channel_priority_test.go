@@ -704,6 +704,14 @@ func TestModelChannelPriorityDatabaseMatrix(t *testing.T) {
 
 			t.Run("recognized scope whose abilities disappeared", func(t *testing.T) {
 				channels := addCandidates("stale-model", "old-group,new-group", 100, 90)
+				var vendorID int
+				if DB.Migrator().HasTable(&Model{}) {
+					vendor := Model{ModelName: "stale-model", VendorID: 31}
+					if err := DB.Create(&vendor).Error; err == nil {
+						vendorID = vendor.VendorID
+						defer func() { assert.NoError(t, DB.Delete(&vendor).Error) }()
+					}
+				}
 				require.NoError(t, DB.Create(&[]ModelChannelPriority{
 					{ScopeKey: modelChannelPriorityScopeKey("stale-model", "old-group"), Model: "stale-model", GroupName: "old-group", ChannelId: channels[0].Id, Priority: 210},
 					{ScopeKey: modelChannelPriorityScopeKey("stale-model", "old-group"), Model: "stale-model", GroupName: "old-group", ChannelId: channels[1].Id, Priority: 205},
@@ -731,6 +739,7 @@ func TestModelChannelPriorityDatabaseMatrix(t *testing.T) {
 					listed = true
 					assert.Equal(t, []string{"new-group"}, entry.Groups, "the catalog stays abilities-derived")
 					assert.Contains(t, entry.OverrideScopes, "old-group", "the stale scope stays in the group picker")
+					assert.Equal(t, vendorID, entry.VendorID, "the catalog carries the model's supplier for the routing filter")
 				}
 				assert.True(t, listed, "a model with remaining abilities stays listed")
 
