@@ -296,7 +296,7 @@ func ModelKeyRouteRemainderFor(group, modelName string) []KeyRouteRef {
 				weight = *channel.Weight
 			}
 			for index := range channel.GetKeys() {
-				if !channel.KeyServesModel(index, modelName) {
+				if !channel.keyEnabled(index) || !channel.KeyServesModel(index, modelName) {
 					continue
 				}
 				candidates = append(candidates, modelKeyRouteCandidate{
@@ -340,7 +340,7 @@ func ModelKeyRouteRemainderFor(group, modelName string) []KeyRouteRef {
 			return err
 		}
 		var entries []ChannelKeyEntry
-		if err := tx.Select("id", "channel_id", "position", "scope_mode", "upstream_protocol", "models", "model_mapping").
+		if err := tx.Select("id", "channel_id", "position", "status", "scope_mode", "upstream_protocol", "models", "model_mapping").
 			Where("channel_id IN ? AND retired_at = 0", ids).Order("channel_id, id").Find(&entries).Error; err != nil {
 			return err
 		}
@@ -382,7 +382,7 @@ func ModelKeyRouteRemainderFor(group, modelName string) []KeyRouteRef {
 				weight = *channel.Weight
 			}
 			for index, entry := range channelEntries {
-				if !channel.KeyServesModel(index, modelName) {
+				if entry.Status != common.ChannelStatusEnabled || !channel.KeyServesModel(index, modelName) {
 					continue
 				}
 				candidates = append(candidates, modelKeyRouteCandidate{

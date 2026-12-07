@@ -456,7 +456,7 @@ func TestModelChannelPriorityDatabaseMatrix(t *testing.T) {
 			common.MemoryCacheEnabled = false
 			initCol()
 			t.Cleanup(func() {
-				require.NoError(t, db.Migrator().DropTable(&ModelKeyRoute{}, &ModelChannelPriority{}, &Ability{}, &Channel{}, &Option{}))
+				require.NoError(t, db.Migrator().DropTable(&ModelKeyRoute{}, &ModelChannelPriority{}, &Ability{}, &Channel{}, &Option{}, &Model{}))
 				channelSyncLock.Lock()
 				modelChannelPriorityIndex = nil
 				channelSyncLock.Unlock()
@@ -474,7 +474,7 @@ func TestModelChannelPriorityDatabaseMatrix(t *testing.T) {
 			require.NoError(t, db.Raw(query).Scan(&version).Error)
 			t.Logf("database version: %s", version)
 
-			tables := []any{&Channel{}, &Ability{}, &ModelChannelPriority{}, &ModelKeyRoute{}, &Option{}}
+			tables := []any{&Channel{}, &Ability{}, &ModelChannelPriority{}, &ModelKeyRoute{}, &Option{}, &Model{}}
 			// Startup runs the additive migration on every boot; both passes must succeed.
 			require.NoError(t, db.AutoMigrate(tables...))
 			require.NoError(t, db.AutoMigrate(tables...))
@@ -704,14 +704,10 @@ func TestModelChannelPriorityDatabaseMatrix(t *testing.T) {
 
 			t.Run("recognized scope whose abilities disappeared", func(t *testing.T) {
 				channels := addCandidates("stale-model", "old-group,new-group", 100, 90)
-				var vendorID int
-				if DB.Migrator().HasTable(&Model{}) {
-					vendor := Model{ModelName: "stale-model", VendorID: 31}
-					if err := DB.Create(&vendor).Error; err == nil {
-						vendorID = vendor.VendorID
-						defer func() { assert.NoError(t, DB.Delete(&vendor).Error) }()
-					}
-				}
+				vendor := Model{ModelName: "stale-model", VendorID: 31}
+				require.NoError(t, DB.Create(&vendor).Error)
+				defer func() { assert.NoError(t, DB.Unscoped().Delete(&vendor).Error) }()
+				vendorID := vendor.VendorID
 				require.NoError(t, DB.Create(&[]ModelChannelPriority{
 					{ScopeKey: modelChannelPriorityScopeKey("stale-model", "old-group"), Model: "stale-model", GroupName: "old-group", ChannelId: channels[0].Id, Priority: 210},
 					{ScopeKey: modelChannelPriorityScopeKey("stale-model", "old-group"), Model: "stale-model", GroupName: "old-group", ChannelId: channels[1].Id, Priority: 205},
