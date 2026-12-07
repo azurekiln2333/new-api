@@ -203,12 +203,12 @@ import {
   type ChannelProviderTarget,
 } from '../../lib/channel-configuration'
 import { supportsMessagesEndpoint } from '../../lib/channel-form'
-import { invalidateChannelRoutingQueries } from '../../lib/channel-route-invalidation'
 import {
   getChannelPluginExtensions,
   supportsChannelPluginExtensions,
   supportsNewAPIUpstream,
 } from '../../lib/channel-plugin-extensions'
+import { invalidateChannelRoutingQueries } from '../../lib/channel-route-invalidation'
 import { getChannelTypeConfig } from '../../lib/channel-type-config'
 import {
   buildHeaderOverrideJson,
@@ -2052,7 +2052,7 @@ export function ChannelMutateDrawer({
   }, [])
 
   const channelMutation = useChannelMutateForm({
-    currentRow,
+    currentRow: channelData?.data,
     isEditing,
     isMultiKeyChannel,
     allocationRevision: loadedForm.current?.allocationRevision,

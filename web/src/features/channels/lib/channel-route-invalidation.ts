@@ -18,9 +18,12 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import type { QueryClient } from '@tanstack/react-query'
 
-import { modelChannelPriorityQueryKeys, modelKeyRouteQueryKeys } from '@/features/models/lib/query-keys'
+import {
+  modelChannelPriorityQueryKeys,
+  modelKeyRouteQueryKeys,
+} from '@/features/models/lib/query-keys'
 
-import { channelsQueryKeys } from './channel-actions'
+import { channelsQueryKeys } from './query-keys'
 
 /**
  * A channel or Key edit changes the routing cards' concurrency limits, Key

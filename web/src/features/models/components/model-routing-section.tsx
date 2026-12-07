@@ -256,9 +256,7 @@ function ModelRoutingCatalogEditor(props: {
                 identity={props.identity}
                 sessionId={props.sessionId}
                 available
-                onOpenChannel={
-                  canEditChannel ? setEditingChannelId : undefined
-                }
+                onOpenChannel={canEditChannel ? setEditingChannelId : undefined}
               />
             ))
           ) : (

@@ -70,9 +70,13 @@ export function ModelKeyRouteCard(props: {
   } else if (snapshot) {
     source = snapshot.custom ? t('Custom order') : t('Channel priority')
   }
-  // Only an expanded card has a loaded order; collapsed cards show the hint
-  // instead of fetching one request per rendered model.
-  const keyCount = snapshot ? formatNumber(snapshot.items.length, locale) : null
+  // Retain the snapshot for Reset, but do not present it as a live collapsed read.
+  let keySummary = t('Expand to load routing order')
+  if (expanded) {
+    keySummary = snapshot
+      ? `${t('Keys')}: ${formatNumber(snapshot.items.length, locale)}`
+      : source
+  }
   let body: ReactNode = <LoadingState className='min-h-24' />
   if (order.query.isError) {
     body = (
@@ -151,11 +155,9 @@ export function ModelKeyRouteCard(props: {
                 {props.model}
               </span>
               <span className='text-muted-foreground text-xs'>
-                {keyCount === null
-                  ? t('Expand to load routing order')
-                  : `${t('Keys')}: ${keyCount}`}
+                {keySummary}
               </span>
-              {snapshot && (
+              {expanded && snapshot && (
                 <StatusBadge
                   label={source}
                   variant={snapshot.custom ? 'info' : 'neutral'}

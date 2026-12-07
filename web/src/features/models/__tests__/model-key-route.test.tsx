@@ -40,13 +40,9 @@ import { I18nextProvider } from 'react-i18next'
 import { Toaster, toast } from 'sonner'
 import { afterEach, expect, test, vi } from 'vitest'
 
-import {
-  invalidateChannelRoutingQueries,
-} from '@/features/channels/lib/channel-route-invalidation'
-import {
-  MODEL_KEY_ROUTE_REFRESH_MS,
-} from '@/features/models/hooks/use-model-key-route-order'
+import { invalidateChannelRoutingQueries } from '@/features/channels/lib/channel-route-invalidation'
 import { Models } from '@/features/models'
+import { MODEL_KEY_ROUTE_REFRESH_MS } from '@/features/models/hooks/use-model-key-route-order'
 import { MODELS_DEFAULT_SECTION } from '@/features/models/section-registry'
 import type {
   ModelChannelPriorityModel,
@@ -414,23 +410,36 @@ test('a collapsed routing card requests no Key order and shows the expand hint',
 
 test('an expanded card loads its saved custom source', async () => {
   const user = userEvent.setup()
-  renderModelsPage({
+  const { get, client } = renderModelsPage({
     order: { ...initialOrder, custom: true, custom_scope: 'group' },
   })
   const trigger = await screen.findByRole('button', {
     name: 'Expand Keys for model-alpha',
   })
-  expect(within(trigger).getByText('Expand to load routing order')).toBeVisible()
+  expect(
+    within(trigger).getByText('Expand to load routing order')
+  ).toBeVisible()
   expect(within(trigger).queryByText('Custom order')).not.toBeInTheDocument()
   await user.click(trigger)
   expect(await within(trigger).findByText('Custom order')).toBeVisible()
   expect(within(trigger).getByText('Keys: 2')).toBeVisible()
   expect(trigger).toHaveAttribute('aria-expanded', 'true')
-  // Collapsing keeps the already-loaded order from the cache and issues nothing.
+  // Collapsing hides the cached summary but preserves the order for reopening.
   await user.click(trigger)
   expect(trigger).toHaveAttribute('aria-expanded', 'false')
-  expect(within(trigger).getByText('Expand to load routing order')).toBeVisible()
+  expect(
+    within(trigger).getByText('Expand to load routing order')
+  ).toBeVisible()
   expect(within(trigger).queryByText('Custom order')).not.toBeInTheDocument()
+  await user.click(trigger)
+  expect(await within(trigger).findByText('Custom order')).toBeVisible()
+  expect(within(trigger).getByText('Keys: 2')).toBeVisible()
+  await waitFor(() => expect(client.isFetching()).toBe(0))
+  expect(
+    get.mock.calls.filter(
+      ([url]) => url === '/api/channel/model_key_route/order'
+    )
+  ).toHaveLength(1)
 })
 
 test('a known model renders its shared provider icon beside the name', async () => {
@@ -438,7 +447,8 @@ test('a known model renders its shared provider icon beside the name', async () 
   const trigger = await screen.findByRole('button', {
     name: 'Expand Keys for gpt-4o',
   })
-  const icon = within(trigger).getByTitle('OpenAI')
+  // The icon wrapper and its SVG title both carry the provider name.
+  const icon = within(trigger).getAllByTitle('OpenAI')[0]
   expect(icon).toHaveAttribute('aria-hidden', 'true')
   await waitFor(() => expect(icon.querySelector('svg')).not.toBeNull())
   expect(screen.getByRole('heading', { name: 'gpt-4o' })).toBeVisible()
@@ -483,8 +493,9 @@ test('only expanded cards request routing order, one request each', async () => 
       ).toHaveLength(2)
     )
     expect(
-      within(screen.getByRole('button', { name: 'Collapse Keys for route-one' }))
-        .getByText('Loading...')
+      within(
+        screen.getByRole('button', { name: 'Collapse Keys for route-one' })
+      ).getByText('Loading...')
     ).toBeVisible()
     await act(async () => releaseReads())
     await waitFor(() => expect(client.isFetching()).toBe(0))
@@ -853,10 +864,23 @@ test('a Key card opens the channel editor for its channel, not for a drag', asyn
   )
   const list = await screen.findByRole('list', { name: 'Keys for model-alpha' })
   const [firstCard, secondCard] = within(list).getAllByRole('listitem')
-  expect(firstCard).toHaveAttribute('role', 'button')
-  expect(firstCard).toHaveAttribute('tabindex', '0')
-  // Nested controls are not exposed as extra buttons through the card root.
-  expect(within(firstCard).getAllByRole('button')).toHaveLength(1)
+  expect(firstCard.tagName).toBe('LI')
+  expect(firstCard).not.toHaveAttribute('role')
+  expect(firstCard).not.toHaveAttribute('tabindex')
+  const edit = within(firstCard).getByRole('button', {
+    name: 'Edit Channel: Channel One · Primary',
+  })
+  const handle = within(firstCard).getByRole('button', {
+    name: 'Reorder Key Primary',
+  })
+  expect(edit.tagName).toBe('BUTTON')
+  expect(edit).toHaveAttribute('type', 'button')
+  expect(edit).toHaveAttribute('aria-haspopup', 'dialog')
+  expect(edit).toHaveClass('absolute', 'inset-0', 'size-full')
+  expect(edit).not.toContainElement(handle)
+  expect(handle).not.toContainElement(edit)
+  expect(within(firstCard).getAllByRole('button')).toEqual([edit, handle])
+  expect(edit.querySelector('button, a, input, [tabindex]')).toBeNull()
 
   // The drag handle keeps its own behaviour and never opens the editor.
   // A click is dispatched directly because the gesture itself needs pointer
@@ -866,8 +890,12 @@ test('a Key card opens the channel editor for its channel, not for a drag', asyn
   )
   expect(get).not.toHaveBeenCalledWith('/api/channel/2', expect.anything())
 
-  // Clicking the card body opens the shared channel editor for that channel.
-  await user.click(within(secondCard).getByText('Channel Two'))
+  // The card-wide native button opens the shared editor for that channel.
+  await user.click(
+    within(secondCard).getByRole('button', {
+      name: 'Edit Channel: Channel Two · Backup',
+    })
+  )
   const editor = await screen.findByRole('dialog', { name: 'Edit Channel' })
   expect(get).toHaveBeenCalledWith('/api/channel/2', expect.anything())
   expect(
@@ -886,8 +914,8 @@ test('a Key card opens the channel editor for its channel, not for a drag', asyn
     screen.getByRole('list', { name: 'Keys for model-alpha' })
   ).toBeVisible()
 
-  // Enter on the focused card opens the same editor.
-  act(() => firstCard.focus())
+  // Enter on the focused card control opens the same editor.
+  act(() => edit.focus())
   await user.keyboard('{Enter}')
   const otherEditor = await screen.findByRole('dialog', {
     name: 'Edit Channel',
@@ -896,6 +924,46 @@ test('a Key card opens the channel editor for its channel, not for a drag', asyn
     await within(otherEditor).findByRole('button', { name: 'Update Channel' })
   ).toBeVisible()
   expect(get).toHaveBeenCalledWith('/api/channel/1', expect.anything())
+})
+
+test('an identity-only Key card edits the loaded channel instead of creating a new one', async () => {
+  const user = userEvent.setup()
+  const { get, post } = renderModelsPage()
+  const put = vi.spyOn(api, 'put').mockResolvedValue({
+    data: { success: true },
+  })
+  await user.click(
+    await screen.findByRole('button', { name: 'Expand Keys for model-alpha' })
+  )
+  await user.click(
+    await screen.findByRole('button', {
+      name: 'Edit Channel: Channel Two · Backup',
+    })
+  )
+  const editor = await screen.findByRole('dialog', { name: 'Edit Channel' })
+  const name = await within(editor).findByDisplayValue('Edited Channel 2')
+  await user.clear(name)
+  await user.type(name, 'Updated from routing')
+  await user.click(
+    within(editor).getByRole('button', { name: 'Update Channel' })
+  )
+  await waitFor(() =>
+    expect(put).toHaveBeenCalledWith(
+      '/api/channel/',
+      expect.objectContaining({ id: 2, name: 'Updated from routing' }),
+      expect.anything()
+    )
+  )
+  await waitFor(() =>
+    expect(
+      screen.queryByRole('dialog', { name: 'Edit Channel' })
+    ).not.toBeInTheDocument()
+  )
+  expect(post).not.toHaveBeenCalled()
+  expect(get).toHaveBeenCalledWith('/api/channel/2', expect.anything())
+  expect(
+    screen.getByRole('list', { name: 'Keys for model-alpha' })
+  ).toBeVisible()
 })
 
 test('the drag handle never opens the channel editor', async () => {
@@ -909,7 +977,10 @@ test('the drag handle never opens the channel editor', async () => {
   const list = await screen.findByRole('list', { name: 'Keys for model-alpha' })
   const [firstCard, secondCard] = within(list).getAllByRole('listitem')
   for (const card of [firstCard, secondCard]) {
-    fireEvent.click(within(card).getByRole('button', { name: /Reorder Key/ }))
+    const handle = within(card).getByRole('button', { name: /Reorder Key/ })
+    fireEvent.click(handle)
+    act(() => handle.focus())
+    await user.keyboard('{Enter} ')
   }
   expect(
     screen.queryByRole('dialog', { name: 'Edit Channel' })
@@ -930,6 +1001,9 @@ test('a card without channel edit permission is not a button', async () => {
   const [firstCard] = within(list).getAllByRole('listitem')
   expect(firstCard).not.toHaveAttribute('role')
   expect(firstCard).not.toHaveAttribute('tabindex')
+  expect(
+    within(firstCard).queryByRole('button', { name: /Edit Channel/ })
+  ).not.toBeInTheDocument()
   await user.click(within(firstCard).getByText('Channel One'))
   expect(
     screen.queryByRole('dialog', { name: 'Edit Channel' })
@@ -1016,6 +1090,7 @@ test.each([
           channel_count: 0,
           groups: [],
           override_scopes: [],
+          vendor_id: 0,
         })),
       ],
     })

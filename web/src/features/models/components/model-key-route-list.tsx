@@ -17,7 +17,6 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { GripVertical } from 'lucide-react'
-import { type KeyboardEvent, type MouseEvent } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { EmptyState } from '@/components/empty-state'
@@ -40,15 +39,6 @@ import { cn } from '@/lib/utils'
 import { useModelKeyRouteDrag } from '../hooks/use-model-key-route-drag'
 import type { ModelKeyRouteOrder } from '../types'
 
-/**
- * Controls inside a Key card keep their own click behaviour: the drag handle,
- * status tooltips and anything else focusable.
- */
-const KEY_CARD_INTERACTIVE_SELECTOR =
-  'button, a, input, select, textarea, label, [role=button], [role=link], ' +
-  '[role=menuitem], [role=checkbox], [role=switch], [role=combobox], ' +
-  '[role=option], [contenteditable=true], [tabindex]:not([tabindex="-1"])'
-
 export function ModelKeyRouteList(props: {
   model: string
   order: ModelKeyRouteOrder
@@ -69,31 +59,6 @@ export function ModelKeyRouteList(props: {
   })
   if (!props.order.items.length) {
     return <EmptyState title={t('No Keys available')} className='min-h-24' />
-  }
-
-  // Dragging stays independent of the click: the drag handle is an interactive
-  // control, the gesture captures the pointer on the list, and both states are
-  // checked here, so releasing a drag never opens the editor.
-  const openChannel = (event: MouseEvent<HTMLElement>, channelId: number) => {
-    if (!props.onOpenChannel || drag.sourceId !== null || drag.drop) return
-    if (window.getSelection()?.toString()) return
-    const target = event.target as HTMLElement
-    const interactive = target.closest(KEY_CARD_INTERACTIVE_SELECTOR)
-    // The card root is itself the button; only controls inside it keep their
-    // own click behaviour.
-    if (interactive && interactive !== event.currentTarget) return
-    props.onOpenChannel(channelId)
-  }
-  const openChannelWithKey = (
-    event: KeyboardEvent<HTMLElement>,
-    channelId: number
-  ) => {
-    if (!props.onOpenChannel || drag.sourceId !== null || drag.drop) return
-    if (event.key !== 'Enter') return
-    // A key pressed inside a nested control belongs to that control.
-    if (event.target !== event.currentTarget) return
-    event.preventDefault()
-    props.onOpenChannel(channelId)
   }
 
   return (
@@ -129,17 +94,10 @@ export function ModelKeyRouteList(props: {
           <li
             key={item.entry_id}
             data-route-entry-id={item.entry_id}
-            role={opensChannel ? 'button' : undefined}
-            tabIndex={opensChannel ? 0 : undefined}
-            aria-keyshortcuts={opensChannel ? 'Enter' : undefined}
-            onKeyDown={(event) => openChannelWithKey(event, item.channel_id)}
-            onClick={(event) => openChannel(event, item.channel_id)}
             className={cn(
               'bg-background relative flex w-full min-w-0 flex-col gap-1.5',
               'rounded-lg border p-2 sm:w-52',
-              opensChannel &&
-                'hover:border-ring focus-visible:ring-ring cursor-pointer ' +
-                  'focus-visible:ring-2 focus-visible:outline-none',
+              opensChannel && 'hover:border-ring',
               drag.sourceId !== null && 'select-none',
               drag.sourceId === item.entry_id && 'opacity-50',
               targeted &&
@@ -154,7 +112,38 @@ export function ModelKeyRouteList(props: {
                 ]
             )}
           >
-            <div className='flex min-w-0 items-center gap-1.5'>
+            {/* The editor button covers the card; the drag handle is a sibling. */}
+            {opensChannel && (
+              <Button
+                type='button'
+                variant='ghost'
+                aria-label={`${t('Edit Channel')}: ${item.channel_name} · ${keyName}`}
+                aria-haspopup='dialog'
+                className='absolute inset-0 size-full cursor-pointer rounded-lg p-0 hover:bg-transparent dark:hover:bg-transparent'
+                onClick={(event) => {
+                  if (
+                    event.defaultPrevented ||
+                    event.button !== 0 ||
+                    event.altKey ||
+                    event.ctrlKey ||
+                    event.metaKey ||
+                    event.shiftKey ||
+                    drag.sourceId !== null ||
+                    drag.drop ||
+                    window.getSelection()?.toString()
+                  ) {
+                    return
+                  }
+                  props.onOpenChannel?.(item.channel_id)
+                }}
+              />
+            )}
+            <div
+              className={cn(
+                'flex min-w-0 items-center gap-1.5',
+                opensChannel && 'pointer-events-none'
+              )}
+            >
               <ChannelTypeLogo type={item.channel_type} />
               <span className='min-w-0 flex-1 text-xs wrap-anywhere'>
                 {item.channel_name}
@@ -163,7 +152,12 @@ export function ModelKeyRouteList(props: {
                 #{item.channel_id}
               </span>
             </div>
-            <div className='flex min-w-0 items-center gap-1.5'>
+            <div
+              className={cn(
+                'flex min-w-0 items-center gap-1.5',
+                opensChannel && 'pointer-events-none'
+              )}
+            >
               <span className='min-w-0 flex-1 text-sm font-medium wrap-anywhere'>
                 {keyName}
               </span>
@@ -172,7 +166,12 @@ export function ModelKeyRouteList(props: {
               )}
             </div>
             {item.channel_status !== 1 && (
-              <div className='flex flex-wrap items-center gap-1 text-xs'>
+              <div
+                className={cn(
+                  'flex flex-wrap items-center gap-1 text-xs',
+                  opensChannel && 'pointer-events-none'
+                )}
+              >
                 <span className='text-muted-foreground'>{t('Channel')}</span>
                 <StatusBadge
                   label={t(channelStatus.label)}
@@ -182,7 +181,12 @@ export function ModelKeyRouteList(props: {
               </div>
             )}
             {item.key_status !== 1 && (
-              <div className='flex flex-wrap items-center gap-1 text-xs'>
+              <div
+                className={cn(
+                  'flex flex-wrap items-center gap-1 text-xs',
+                  opensChannel && 'pointer-events-none'
+                )}
+              >
                 <span className='text-muted-foreground'>{t('Key')}</span>
                 <StatusBadge
                   label={t(keyStatus.label)}
@@ -191,7 +195,12 @@ export function ModelKeyRouteList(props: {
                 />
               </div>
             )}
-            <div className='mt-auto flex flex-wrap items-center gap-1.5'>
+            <div
+              className={cn(
+                'mt-auto flex flex-wrap items-center gap-1.5',
+                opensChannel && 'pointer-events-none'
+              )}
+            >
               <span className='text-muted-foreground text-xs'>
                 {t('Concurrency')}
               </span>
@@ -203,7 +212,9 @@ export function ModelKeyRouteList(props: {
               </span>
               <Tooltip>
                 <TooltipTrigger
-                  render={<span className='ml-auto inline-flex shrink-0' />}
+                  render={
+                    <span className='pointer-events-auto relative ml-auto inline-flex shrink-0' />
+                  }
                 >
                   <Button
                     type='button'
@@ -213,6 +224,7 @@ export function ModelKeyRouteList(props: {
                       'text-muted-foreground cursor-grab touch-none',
                       'active:cursor-grabbing'
                     )}
+                    data-key-route-drag-handle
                     disabled={!props.enabled}
                     aria-label={t('Reorder Key {{name}}', { name: keyName })}
                     onPointerDown={(event) => drag.start(event, item.entry_id)}
