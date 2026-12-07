@@ -237,6 +237,9 @@ func OpenaiRealtimeHandler(c *gin.Context, info *relaycommon.RelayInfo) (*types.
 					localUsage.OutputTokenDetails.AudioTokens += audioToken
 				}
 
+				// Token counting and settlement above use the original event.
+				// Only known error frames are projected for clients/report hooks.
+				message = service.SafeUpstreamErrorEvent(c, message)
 				if plugins != nil {
 					var responseUsage *dto.RealtimeUsage
 					if realtimeEvent.Response != nil {

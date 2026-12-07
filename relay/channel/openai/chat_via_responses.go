@@ -38,8 +38,8 @@ func OaiResponsesToChatHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 		return nil, types.NewOpenAIError(err, types.ErrorCodeBadResponseBody, http.StatusInternalServerError)
 	}
 
-	if oaiError := responsesResp.GetOpenAIError(); oaiError != nil && oaiError.Type != "" {
-		return nil, types.WithOpenAIError(*oaiError, resp.StatusCode)
+	if oaiError := service.ParseUpstreamError(body); oaiError != nil {
+		return nil, types.WithOpenAIError(*oaiError, resp.StatusCode, types.ErrOptionWithUpstreamResponse())
 	}
 
 	info.ObserveResponseModel(responsesResp.Model)
@@ -117,14 +117,21 @@ func OaiResponsesToChatBufferedStreamHandler(c *gin.Context, info *relaycommon.R
 					finalResponse.Status = []byte(`"incomplete"`)
 				}
 			}
-		case "response.failed", "response.error":
-			if streamResp.Response != nil {
-				if oaiErr := streamResp.Response.GetOpenAIError(); oaiErr != nil && oaiErr.Type != "" {
-					streamErr = types.WithOpenAIError(*oaiErr, http.StatusInternalServerError)
-					break
+		case "response.failed", "response.error", "error":
+			oaiErr := service.ParseUpstreamError(common.StringToByteSlice(data))
+			if oaiErr == nil && streamResp.Response != nil {
+				var envelope struct {
+					Response common.RawMessage `json:"response"`
+				}
+				if common.UnmarshalJsonStr(data, &envelope) == nil {
+					oaiErr = service.ParseUpstreamError(envelope.Response)
 				}
 			}
-			streamErr = types.NewOpenAIError(fmt.Errorf("responses stream error: %s", streamResp.Type), types.ErrorCodeBadResponse, http.StatusInternalServerError)
+			if oaiErr != nil {
+				streamErr = types.WithOpenAIError(*oaiErr, http.StatusInternalServerError, types.ErrOptionWithUpstreamResponse())
+			} else {
+				streamErr = types.NewOpenAIError(fmt.Errorf("responses stream error: %s", streamResp.Type), types.ErrorCodeBadResponse, http.StatusInternalServerError, types.ErrOptionWithUpstreamResponse())
+			}
 		}
 		if streamErr != nil || finalResponse != nil {
 			break
@@ -385,7 +392,7 @@ func OaiResponsesToChatStreamHandler(c *gin.Context, info *relaycommon.RelayInfo
 	state.SetUsage(usage)
 
 	finishFailure := func(failure *types.NewAPIError) (*dto.Usage, *types.NewAPIError) {
-		info.StreamStatus.MarkFailed(string(failure.GetErrorCode()), string(failure.GetErrorType()), failure.StatusCode)
+		info.StreamStatus.MarkFailed(string(failure.GetErrorCode()), failure.GetInternalErrorType(), failure.StatusCode)
 		if !sawWork && !gate.Committed() {
 			gate.Discard()
 			return nil, failure
@@ -394,7 +401,9 @@ func OaiResponsesToChatStreamHandler(c *gin.Context, info *relaycommon.RelayInfo
 		// output exists, preserve settlement and narrate failure in the stream.
 		if c.Request.Context().Err() == nil {
 			if err := gate.Commit(); err == nil {
-				failure.SetMessage(common.MessageWithRequestId(failure.Error(), c.GetString(common.RequestIdKey)))
+				if !failure.IsUpstreamResponse() {
+					failure.SetMessage(common.MessageWithRequestId(failure.Error(), c.GetString(common.RequestIdKey)))
+				}
 				writeConvertedTerminalError(c, info, failure)
 			} else {
 				info.StreamStatus.RecordError(err.Error())
@@ -495,6 +504,7 @@ func (u *responsesToolUsage) observeItem(info *relaycommon.RelayInfo, item *dto.
 // frame on an open stream. Writing a JSON body here would corrupt the SSE the
 // client is already reading.
 func writeConvertedTerminalError(c *gin.Context, info *relaycommon.RelayInfo, streamErr *types.NewAPIError) {
+	service.PrepareSafeClientError(c, streamErr)
 	if info.RelayFormat == types.RelayFormatClaude {
 		payload, err := common.Marshal(gin.H{"type": "error", "error": streamErr.ToClaudeError(common.UpstreamAddresses(c)...)})
 		if err != nil {

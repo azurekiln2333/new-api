@@ -15,6 +15,7 @@ import (
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	relayconstant "github.com/QuantumNous/new-api/relay/constant"
 	"github.com/QuantumNous/new-api/relaykit/dto"
+	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -563,9 +564,12 @@ func TestOpenaiImageHandlersReturnJSONError(t *testing.T) {
 		require.NotNil(t, err)
 		require.Equal(t, http.StatusOK, err.StatusCode)
 		oaiError := err.ToOpenAIError()
-		require.Equal(t, "content moderation failed", oaiError.Message)
+		require.Equal(t, "content moderation failed", err.Error())
+		require.True(t, err.IsUpstreamResponse())
+		require.Equal(t, types.ErrorCode("content_moderation_failed"), err.GetErrorCode())
+		require.Equal(t, "The upstream provider returned an error.", oaiError.Message)
 		require.Equal(t, "upstream_error", oaiError.Type)
-		require.Equal(t, "content_moderation_failed", oaiError.Code)
+		require.Equal(t, string(types.ClientErrorUpstreamGeneric), oaiError.Code)
 		require.Empty(t, recorder.Body.String())
 	})
 
@@ -576,7 +580,9 @@ func TestOpenaiImageHandlersReturnJSONError(t *testing.T) {
 		require.Nil(t, usage)
 		require.NotNil(t, err)
 		require.Equal(t, http.StatusOK, err.StatusCode)
-		require.Equal(t, "content moderation failed", err.ToOpenAIError().Message)
+		require.Equal(t, "content moderation failed", err.Error())
+		require.True(t, err.IsUpstreamResponse())
+		require.Equal(t, "The upstream provider returned an error.", err.ToOpenAIError().Message)
 		require.Empty(t, recorder.Body.String())
 	})
 
@@ -588,15 +594,17 @@ func TestOpenaiImageHandlersReturnJSONError(t *testing.T) {
 		require.Nil(t, usage)
 		require.NotNil(t, err)
 		require.Equal(t, http.StatusBadGateway, err.StatusCode)
-		require.Equal(t, "content moderation failed", err.ToOpenAIError().Message)
+		require.Equal(t, "content moderation failed", err.Error())
+		require.True(t, err.IsUpstreamResponse())
+		require.Equal(t, "The upstream provider is temporarily unavailable.", err.ToOpenAIError().Message)
 		require.Empty(t, recorder.Body.String())
 		require.NotContains(t, recorder.Header().Get("Content-Type"), "text/event-stream")
 	})
 }
 
 // TestOpenaiImageStreamHandlerRecordsUpstreamErrorEvent verifies that an error
-// event inside the SSE stream is recorded as a soft error while the payload is
-// still forwarded to the client.
+// event inside the SSE stream retains its internal evidence while only a safe
+// projection is forwarded to the client.
 func TestOpenaiImageStreamHandlerRecordsUpstreamErrorEvent(t *testing.T) {
 	oldMode := gin.Mode()
 	gin.SetMode(gin.TestMode)
@@ -626,8 +634,10 @@ func TestOpenaiImageStreamHandlerRecordsUpstreamErrorEvent(t *testing.T) {
 	require.Equal(t, 1, info.StreamStatus.TotalErrorCount())
 	require.Contains(t, info.StreamStatus.Errors[0].Message, "INTERNAL_ERROR")
 	// The scanner strips the upstream "event: error" line; the event name is
-	// rebuilt from the JSON "type" field (upstream_error). The error message
-	// is still forwarded in the data: payload (stream ID 77).
+	// rebuilt from the JSON "type" field (upstream_error). Only the fixed
+	// category is public; the original evidence above remains unchanged.
 	require.Contains(t, recorder.Body.String(), `event: upstream_error`)
-	require.Contains(t, recorder.Body.String(), `stream ID 77`)
+	require.Contains(t, recorder.Body.String(), `"type":"upstream_error"`)
+	require.NotContains(t, recorder.Body.String(), `stream ID 77`)
+	require.NotContains(t, recorder.Body.String(), `INTERNAL_ERROR`)
 }

@@ -34,18 +34,17 @@ func HasCSAMViolationMarker(err *types.NewAPIError) bool {
 	if strings.Contains(err.Error(), CSAMViolationMarker) || strings.Contains(err.Error(), ContentViolatesUsageMarker) {
 		return true
 	}
-	msg := err.ToOpenAIError().Message
-	return strings.Contains(msg, CSAMViolationMarker) || strings.Contains(err.Error(), ContentViolatesUsageMarker)
+	if provider, ok := err.RelayError.(types.OpenAIError); ok && err.GetErrorType() == types.ErrorTypeOpenAIError {
+		return strings.Contains(provider.Message, CSAMViolationMarker)
+	}
+	return false
 }
 
 func WrapAsViolationFeeGrokCSAM(err *types.NewAPIError) *types.NewAPIError {
 	if err == nil {
 		return nil
 	}
-	oai := err.ToOpenAIError()
-	oai.Type = string(types.ErrorCodeViolationFeeGrokCSAM)
-	oai.Code = string(types.ErrorCodeViolationFeeGrokCSAM)
-	return types.WithOpenAIError(oai, err.StatusCode, types.ErrOptionWithSkipRetry())
+	return err.WithInternalErrorCode(types.ErrorCodeViolationFeeGrokCSAM, types.ErrOptionWithSkipRetry())
 }
 
 // NormalizeViolationFeeError ensures:
@@ -63,8 +62,7 @@ func NormalizeViolationFeeError(err *types.NewAPIError) *types.NewAPIError {
 	}
 
 	if IsViolationFeeCode(err.GetErrorCode()) {
-		oai := err.ToOpenAIError()
-		return types.WithOpenAIError(oai, err.StatusCode, types.ErrOptionWithSkipRetry())
+		return err.WithInternalErrorCode(err.GetErrorCode(), types.ErrOptionWithSkipRetry())
 	}
 
 	return err

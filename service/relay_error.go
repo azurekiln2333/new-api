@@ -214,10 +214,32 @@ func RecordRelayErrorLog(c *gin.Context, channelId int, err *types.NewAPIError, 
 	if c.Request != nil && c.Request.URL != nil {
 		other.SetPublic("request_path", c.Request.URL.Path)
 	}
-	other.SetPublic("error_type", err.GetErrorType())
-	other.SetPublic("error_code", err.GetErrorCode())
+	content := err.MaskSensitiveErrorWithStatusCode(common.UpstreamAddresses(c)...)
+	if err.IsUpstreamResponse() {
+		// Persist the stable English key, not provider prose or a reader's
+		// localized/request-correlated projection. Correlation and status have
+		// their own fields; arbitrary provider type/code/metadata stay out.
+		content = err.SafeClientErrorCategory().DefaultMessage()
+		other.SetPublic("error_type", types.ErrorTypeUpstreamError)
+		other.SetPublic("error_code", err.SafeClientErrorCategory())
+	} else {
+		other.SetPublic("error_type", err.GetErrorType())
+		other.SetPublic("error_code", err.GetErrorCode())
+	}
 	other.SetPublic("status_code", err.StatusCode)
 	AppendRelayLogAdminInfo(c, relayInfo, other)
+	// The policy keeps original provider codes for control flow. Scrub only
+	// the detached log copy, including earlier upstream attempts when the
+	// final error is local. Local policy codes retain their existing meaning.
+	events := RequestPolicy(c).Events()
+	for i := range events {
+		if events[i].ErrorCode != "" && (events[i].ErrorSource == "upstream" || events[i].ErrorSource == "" && err.IsUpstreamResponse() && events[i].ErrorCode == string(err.GetErrorCode())) {
+			events[i].ErrorCode = string(types.ClientErrorUpstreamGeneric)
+		}
+	}
+	if len(events) > 0 {
+		other.SetAdmin("request_policy", events)
+	}
 	appendRequestConversionChain(relayInfo, other)
 	appendFinalRequestFormat(relayInfo, other)
 	appendRequestPluginRecord(relayInfo, other)
@@ -228,5 +250,5 @@ func RecordRelayErrorLog(c *gin.Context, channelId int, err *types.NewAPIError, 
 		startTime = time.Now()
 	}
 	useTimeSeconds := int(time.Since(startTime).Seconds())
-	model.RecordErrorLog(c, userId, channelId, modelName, tokenName, err.MaskSensitiveErrorWithStatusCode(common.UpstreamAddresses(c)...), tokenId, useTimeSeconds, common.GetContextKeyBool(c, constant.ContextKeyIsStream), userGroup, other)
+	model.RecordErrorLog(c, userId, channelId, modelName, tokenName, content, tokenId, useTimeSeconds, common.GetContextKeyBool(c, constant.ContextKeyIsStream), userGroup, other)
 }

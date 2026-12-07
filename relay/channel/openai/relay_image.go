@@ -36,8 +36,8 @@ func OpenaiImageHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.
 		return nil, types.NewOpenAIError(err, types.ErrorCodeBadResponseBody, http.StatusInternalServerError)
 	}
 
-	if oaiError := usageResp.GetOpenAIError(); oaiError != nil && oaiError.Type != "" {
-		return nil, types.WithOpenAIError(*oaiError, resp.StatusCode)
+	if oaiError := service.ParseUpstreamError(responseBody); oaiError != nil {
+		return nil, types.WithOpenAIError(*oaiError, resp.StatusCode, types.ErrOptionWithUpstreamResponse())
 	}
 
 	info.UpdateImageCount(openaiImageResponseCount(responseBody))
@@ -148,7 +148,11 @@ func OpenaiImageStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp 
 		if isOpenAIImageStreamErrorEvent(raw) {
 			// Record the error as a soft error; the scanner drives the final
 			// EndReason. HasErrors() flags the failure for logging/handling.
-			sr.Error(fmt.Errorf("%s", extractOpenAIImageStreamErrorMessage(raw)))
+			provider := service.ParseUpstreamError(raw)
+			if provider == nil {
+				provider = &types.OpenAIError{Message: extractOpenAIImageStreamErrorMessage(raw)}
+			}
+			sr.Error(types.WithOpenAIError(*provider, http.StatusInternalServerError, types.ErrOptionWithUpstreamResponse()))
 		}
 		var chunk struct {
 			Type  string    `json:"type"`
@@ -199,6 +203,7 @@ func writeOpenaiImageStreamChunk(c *gin.Context, data []byte) error {
 	var payload struct {
 		Type string `json:"type"`
 	}
+	data = service.SafeUpstreamErrorEvent(c, data)
 	_ = common.Unmarshal(data, &payload)
 	if eventName := strings.TrimSpace(payload.Type); eventName != "" {
 		return helper.ResponseChunkData(c, dto.ResponsesStreamResponse{Type: eventName}, string(data))
@@ -271,8 +276,8 @@ func openaiImageJSONAsStreamHandler(c *gin.Context, info *relaycommon.RelayInfo,
 	if err := common.Unmarshal(responseBody, &usageResp); err != nil {
 		return nil, types.NewOpenAIError(err, types.ErrorCodeBadResponseBody, http.StatusInternalServerError)
 	}
-	if oaiError := usageResp.GetOpenAIError(); oaiError != nil && oaiError.Type != "" {
-		return nil, types.WithOpenAIError(*oaiError, resp.StatusCode)
+	if oaiError := service.ParseUpstreamError(responseBody); oaiError != nil {
+		return nil, types.WithOpenAIError(*oaiError, resp.StatusCode, types.ErrOptionWithUpstreamResponse())
 	}
 	normalizeOpenAIUsage(&usageResp.Usage)
 	applyUsagePostProcessing(info, &usageResp.Usage, responseBody)

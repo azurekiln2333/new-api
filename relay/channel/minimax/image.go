@@ -191,7 +191,7 @@ func miniMaxImageHandler(c *gin.Context, resp *http.Response, info *relaycommon.
 			Message: minimaxResponse.BaseResp.StatusMsg,
 			Type:    "minimax_image_error",
 			Code:    fmt.Sprintf("%d", minimaxResponse.BaseResp.StatusCode),
-		}, resp.StatusCode)
+		}, resp.StatusCode, types.ErrOptionWithUpstreamResponse())
 	}
 
 	openAIResponse, err := responseMiniMax2OpenAIImage(&minimaxResponse, info)

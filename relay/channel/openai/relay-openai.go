@@ -26,6 +26,9 @@ func sendStreamData(c *gin.Context, info *relaycommon.RelayInfo, data string, fo
 		return nil
 	}
 
+	if service.ParseUpstreamError(common.StringToByteSlice(data)) != nil {
+		return helper.StringData(c, string(service.SafeUpstreamErrorEvent(c, common.StringToByteSlice(data))))
+	}
 	if !forceFormat && !thinkToContent {
 		return helper.StringData(c, data)
 	}
@@ -201,6 +204,11 @@ func OaiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Re
 // observeStreamChoices collects billable function call names and records the
 // finish reason facts used by health sampling from one parsed chunk.
 func observeStreamChoices(info *relaycommon.RelayInfo, data string, seen map[string]struct{}, names *[]string) {
+	if provider := service.ParseUpstreamError(common.StringToByteSlice(data)); provider != nil {
+		failure := types.WithOpenAIError(*provider, http.StatusInternalServerError, types.ErrOptionWithUpstreamResponse())
+		info.StreamStatus.MarkFailed(string(failure.GetErrorCode()), failure.GetInternalErrorType(), failure.StatusCode)
+		info.StreamStatus.RecordErrorCause(failure)
+	}
 	var streamResponse dto.ChatCompletionsStreamResponse
 	if err := common.UnmarshalJsonStr(data, &streamResponse); err != nil {
 		return
@@ -280,8 +288,8 @@ func OpenaiHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Respo
 		return nil, types.NewOpenAIError(err, types.ErrorCodeBadResponseBody, http.StatusInternalServerError)
 	}
 
-	if oaiError := simpleResponse.GetOpenAIError(); oaiError != nil && oaiError.Type != "" {
-		return nil, types.WithOpenAIError(*oaiError, resp.StatusCode)
+	if oaiError := service.ParseUpstreamError(responseBody); oaiError != nil {
+		return nil, types.WithOpenAIError(*oaiError, resp.StatusCode, types.ErrOptionWithUpstreamResponse())
 	}
 
 	info.ObserveResponseModel(simpleResponse.Model)

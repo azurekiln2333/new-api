@@ -49,7 +49,9 @@ func OpenaiTTSHandler(c *gin.Context, resp *http.Response, info *relaycommon.Rel
 					usage.TotalTokens = simpleResponse.TotalTokens
 				}
 			}
-			if err := helper.StringData(c, data); err != nil {
+			// Usage above consumes the original frame; only the client/report
+			// copy is projected when this is a recognized upstream error.
+			if err := helper.StringData(c, string(service.SafeUpstreamErrorEvent(c, common.StringToByteSlice(data)))); err != nil {
 				sr.Error(err)
 			}
 		})

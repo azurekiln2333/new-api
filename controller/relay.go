@@ -111,12 +111,16 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 			if !types.IsRecordErrorLog(newAPIError) {
 				c.Set("request_error_log_excluded", true)
 			}
-			if service.IsUpstreamFirstByteTimeout(newAPIError) || newAPIError.GetErrorCode() == types.ErrorCodeUpstreamFirstByteTimeout {
+			if !newAPIError.IsUpstreamResponse() && (service.IsUpstreamFirstByteTimeout(newAPIError) || newAPIError.GetErrorCode() == types.ErrorCodeUpstreamFirstByteTimeout) {
 				newAPIError.SetMessage(i18n.T(c, i18n.MsgRelayUpstreamFirstByteTimeout))
 			}
 			service.RecordRequestPolicyTermination(c, newAPIError)
-			logger.LogError(c, common.LogText("relay error: %s", common.LocalLogPreview(newAPIError.Error())))
-			newAPIError.SetMessage(common.MessageWithRequestId(newAPIError.Error(), requestId))
+			logger.LogError(c, common.LogText("relay error: %s", common.LocalLogPreview(newAPIError.MaskSensitiveError(common.UpstreamAddresses(c)...))))
+			if newAPIError.IsUpstreamResponse() {
+				service.PrepareSafeClientError(c, newAPIError)
+			} else {
+				newAPIError.SetMessage(common.MessageWithRequestId(newAPIError.Error(), requestId))
+			}
 			upstreamURLs := common.UpstreamAddresses(c)
 			streamStarted := c.Writer.Written()
 			if streamEnvelope != nil {
@@ -384,13 +388,14 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 }
 
 func writeRelayStreamError(c *gin.Context, format types.RelayFormat, apiError *types.NewAPIError) {
+	service.PrepareSafeClientError(c, apiError)
 	// 心跳提交响应头后，最终错误继续通过同一个流返回。
 	status, _ := common.GetContextKeyType[*relaycommon.StreamStatus](c, constant.ContextKeyResponseStreamStatus)
 	if status == nil {
 		status = relaycommon.NewStreamStatus()
 		common.SetContextKey(c, constant.ContextKeyResponseStreamStatus, status)
 	}
-	status.MarkFailed(string(apiError.GetErrorCode()), string(apiError.GetErrorType()), apiError.StatusCode)
+	status.MarkFailed(string(apiError.GetErrorCode()), apiError.GetInternalErrorType(), apiError.StatusCode)
 	upstreamURLs := common.UpstreamAddresses(c)
 	if format == types.RelayFormatClaude {
 		_ = helper.ClaudeData(c, dto.ClaudeResponse{Type: "error", Error: apiError.ToClaudeError(upstreamURLs...)})

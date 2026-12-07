@@ -2,6 +2,7 @@ package service
 
 import (
 	"encoding/base64"
+	"errors"
 	"slices"
 	"strings"
 
@@ -96,6 +97,13 @@ func AppendRelayLogAdminInfo(ctx *gin.Context, relayInfo *relaycommon.RelayInfo,
 
 	AppendChannelAffinityAdminInfo(ctx, other)
 	if events := RequestPolicy(ctx).Events(); len(events) > 0 {
+		// Events returns a detached copy. Retry/classification must continue
+		// to see the original provider codes, including earlier attempts.
+		for i := range events {
+			if events[i].ErrorSource == "upstream" && events[i].ErrorCode != "" {
+				events[i].ErrorCode = string(types.ClientErrorUpstreamGeneric)
+			}
+		}
 		other.SetAdmin("request_policy", events)
 	}
 }
@@ -184,15 +192,16 @@ func appendStreamStatus(relayInfo *relaycommon.RelayInfo, other *model.LogOther)
 		streamInfo["response_status"] = outcome
 	}
 	if ss.EndError != nil {
-		streamInfo["end_error"] = ss.EndError.Error()
+		message := ss.EndError.Error()
+		var apiErr *types.NewAPIError
+		if errors.As(ss.EndError, &apiErr) && apiErr.IsUpstreamResponse() {
+			message = apiErr.SafeClientErrorCategory().DefaultMessage()
+		}
+		streamInfo["end_error"] = message
 	}
 	if ss.ErrorCount > 0 {
 		streamInfo["error_count"] = ss.ErrorCount
-		messages := make([]string, 0, len(ss.Errors))
-		for _, e := range ss.Errors {
-			messages = append(messages, e.Message)
-		}
-		streamInfo["errors"] = messages
+		streamInfo["errors"] = ss.LogErrors()
 	}
 	other.SetPublic("stream_status", streamInfo)
 }

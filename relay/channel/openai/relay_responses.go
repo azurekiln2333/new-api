@@ -32,8 +32,8 @@ func OaiResponsesHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http
 	if err != nil {
 		return nil, types.NewOpenAIError(err, types.ErrorCodeBadResponseBody, http.StatusInternalServerError)
 	}
-	if oaiError := responsesResponse.GetOpenAIError(); oaiError != nil && oaiError.Type != "" {
-		return nil, types.WithOpenAIError(*oaiError, resp.StatusCode)
+	if oaiError := service.ParseUpstreamError(responseBody); oaiError != nil {
+		return nil, types.WithOpenAIError(*oaiError, resp.StatusCode, types.ErrOptionWithUpstreamResponse())
 	}
 
 	info.ObserveResponseModel(responsesResponse.Model)
@@ -111,7 +111,7 @@ func OaiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 		sawWork = sawWork || responsesFailureHasBillableWork(streamResponse) || (!failed && isResponsesSubstantiveEvent(streamResponse))
 		if failed {
 			terminalFailure = responsesStreamFailure(streamResponse, data)
-			info.StreamStatus.MarkFailed(string(terminalFailure.GetErrorCode()), string(terminalFailure.GetErrorType()), terminalFailure.StatusCode)
+			info.StreamStatus.MarkFailed(string(terminalFailure.GetErrorCode()), terminalFailure.GetInternalErrorType(), terminalFailure.StatusCode)
 			if gate != nil && !gate.Committed() && !sawWork {
 				earlyFailure = terminalFailure
 				gate.Discard()
@@ -145,17 +145,15 @@ func OaiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 				return
 			}
 		}
-		if failed && streamResponse.Type != "response.failed" {
+		if failed {
+			// Accounting above consumed the untouched upstream event. Emit only
+			// the safe error envelope, never the provider's failed-event body.
 			writeResponsesTerminalError(c, terminalFailure)
 			sr.Stop(terminalFailure)
 			return
 		}
 		if err := helper.ResponseChunkData(c, streamResponse, data); err != nil {
 			sr.Stop(err)
-			return
-		}
-		if failed {
-			sr.Stop(terminalFailure)
 			return
 		}
 		if (streamResponse.Type == "response.completed" || streamResponse.Type == "response.done") &&
@@ -293,8 +291,23 @@ func responsesStreamFailure(event dto.ResponsesStreamResponse, raw string) *type
 	if message == "" {
 		message = "upstream stream failed before any output"
 	}
+	provider := types.OpenAIError{Code: code, Type: errorType, Message: message}
+	// Keep the original envelope (including metadata/param) internally. The
+	// client projection must not become the retry/accounting evidence.
+	var envelope struct {
+		Response any `json:"response"`
+	}
+	if common.UnmarshalJsonStr(raw, &envelope) == nil && envelope.Response != nil {
+		if body, err := common.Marshal(envelope.Response); err == nil {
+			if parsed := service.ParseUpstreamError(body); parsed != nil {
+				provider = *parsed
+			}
+		}
+	} else if parsed := service.ParseUpstreamError(common.StringToByteSlice(raw)); parsed != nil {
+		provider = *parsed
+	}
 	rejection := service.ClassifyUpstreamError(code, errorType, message)
-	return types.WithOpenAIError(types.OpenAIError{Code: code, Type: errorType, Message: message}, service.UpstreamRejectionStatusCode(rejection))
+	return types.WithOpenAIError(provider, service.UpstreamRejectionStatusCode(rejection), types.ErrOptionWithUpstreamResponse())
 }
 
 // responsesStreamTruncation reports a stream that ended without its terminal
@@ -324,6 +337,7 @@ func responsesStreamTruncation(status *relaycommon.StreamStatus) *types.NewAPIEr
 // stream that already delivered output, so the client sees a protocol error
 // instead of a silently truncated answer.
 func writeResponsesTerminalError(c *gin.Context, failure *types.NewAPIError) {
+	service.PrepareSafeClientError(c, failure)
 	payload := map[string]any{
 		"type": "response.failed",
 		"response": map[string]any{

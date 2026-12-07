@@ -13,9 +13,12 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	taskdto "github.com/QuantumNous/new-api/dto"
+	"github.com/QuantumNous/new-api/i18n"
 	"github.com/QuantumNous/new-api/logger"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
+
+	"github.com/gin-gonic/gin"
 )
 
 func MidjourneyErrorWrapper(code int, desc string) *taskdto.MidjourneyResponse {
@@ -84,8 +87,184 @@ func ClaudeErrorWrapperLocal(err error, code string, statusCode int) *dto.Claude
 	return claudeErr
 }
 
+// PrepareSafeClientError localizes only the fixed upstream projection at a
+// client sink. Retry, channel health and accounting retain the original error.
+// Local errors keep their existing DTO and request-correlation behavior.
+func PrepareSafeClientError(c *gin.Context, apiErr *types.NewAPIError) {
+	if apiErr == nil || !apiErr.IsUpstreamResponse() {
+		return
+	}
+	category := apiErr.SafeClientErrorCategory()
+	key := i18n.MsgRelayUpstreamError
+	switch category {
+	case types.ClientErrorUpstreamRejected:
+		key = i18n.MsgRelayUpstreamRejected
+	case types.ClientErrorUpstreamQuotaRestriction:
+		key = i18n.MsgRelayUpstreamQuotaRestriction
+	case types.ClientErrorUpstreamRateLimit:
+		key = i18n.MsgRelayUpstreamRateLimit
+	case types.ClientErrorUpstreamUnavailable:
+		key = i18n.MsgRelayUpstreamUnavailable
+	}
+	message := category.DefaultMessage()
+	if err := i18n.Init(); err == nil {
+		if translated := i18n.T(c, key); translated != "" && translated != key {
+			message = translated
+		}
+	}
+	if c != nil {
+		message = common.MessageWithRequestId(message, c.GetString(common.RequestIdKey))
+	}
+	apiErr.SetSafeClientMessage(message)
+}
+
+// ParseUpstreamError reads the standard error member without projecting or
+// discarding its provider metadata. Callers decide provenance at the response
+// boundary, rather than marking every locally constructed OpenAI envelope.
+func ParseUpstreamError(data []byte) *types.OpenAIError {
+	var envelope struct {
+		Error json.RawMessage `json:"error"`
+	}
+	if common.Unmarshal(data, &envelope) != nil || len(envelope.Error) == 0 || string(envelope.Error) == "null" {
+		return nil
+	}
+	var provider types.OpenAIError
+	if common.Unmarshal(envelope.Error, &provider) == nil {
+		if provider.Type == "" && provider.Message == "" && provider.Code == nil {
+			return nil
+		}
+		return &provider
+	}
+	var value any
+	if common.Unmarshal(envelope.Error, &value) != nil {
+		return nil
+	}
+	return dto.GetOpenAIError(value)
+}
+
+// SafeUpstreamErrorEvent projects only recognized protocol error frames. Call
+// after reading accounting and attribution from the original bytes, and before
+// client output or report capture. Successful and unrecognized frames are not
+// rewritten; this is not a privacy guarantee for arbitrary passthrough data.
+func SafeUpstreamErrorEvent(c *gin.Context, data []byte) []byte {
+	var event struct {
+		Type       json.RawMessage `json:"type"`
+		Status     json.RawMessage `json:"status"`
+		EventID    json.RawMessage `json:"event_id"`
+		StreamID   json.RawMessage `json:"stream_id"`
+		ResponseID json.RawMessage `json:"response_id"`
+		Error      json.RawMessage `json:"error"`
+		Code       any             `json:"code"`
+		Message    json.RawMessage `json:"message"`
+		Response   json.RawMessage `json:"response"`
+	}
+	if common.Unmarshal(data, &event) != nil {
+		return data
+	}
+	var eventType string
+	_ = common.Unmarshal(event.Type, &eventType)
+	var response struct {
+		ID            string          `json:"id"`
+		Status        string          `json:"status"`
+		Error         json.RawMessage `json:"error"`
+		StatusDetails json.RawMessage `json:"status_details"`
+	}
+	_ = common.Unmarshal(event.Response, &response)
+	hasError := ParseUpstreamError(data) != nil
+	failed := hasError || eventType == "error" || eventType == "upstream_error" || eventType == "response.error" || eventType == "response.failed"
+	switch eventType {
+	case "response.completed", "response.done", "response.incomplete":
+		failed = failed || response.Status == "failed" || ParseUpstreamError(event.Response) != nil
+	}
+	if !failed {
+		return data
+	}
+
+	rawError := event.Error
+	if len(response.Error) > 0 && string(response.Error) != "null" {
+		rawError = response.Error
+	} else if len(response.StatusDetails) > 0 {
+		var details struct {
+			Error json.RawMessage `json:"error"`
+		}
+		if common.Unmarshal(response.StatusDetails, &details) == nil {
+			rawError = details.Error
+		}
+	}
+	provider := types.OpenAIError{Code: event.Code}
+	_ = common.Unmarshal(event.Message, &provider.Message)
+	var errorEventID struct {
+		EventID string `json:"event_id"`
+	}
+	if len(rawError) > 0 && string(rawError) != "null" {
+		if common.Unmarshal(rawError, &provider) != nil {
+			var value any
+			if common.Unmarshal(rawError, &value) == nil {
+				if parsed := dto.GetOpenAIError(value); parsed != nil {
+					provider = *parsed
+				}
+			}
+		}
+		_ = common.Unmarshal(rawError, &errorEventID)
+	}
+	var status int
+	_ = common.Unmarshal(event.Status, &status)
+	if status < http.StatusBadRequest || status > 599 {
+		status = http.StatusInternalServerError
+	}
+	failure := types.WithOpenAIError(provider, status, types.ErrOptionWithUpstreamResponse())
+	PrepareSafeClientError(c, failure)
+	projection := failure.ToOpenAIError()
+	safeError := map[string]any{"type": projection.Type, "code": projection.Code, "message": projection.Message, "param": ""}
+	if errorEventID.EventID != "" {
+		safeError["event_id"] = errorEventID.EventID
+	}
+	payload := map[string]any{}
+	switch eventType {
+	case "error", "upstream_error", "response.error", "response.failed", "response.completed", "response.done", "response.incomplete":
+		payload["type"] = eventType
+	case "":
+	default:
+		payload["type"] = "error"
+	}
+	var originalStatus int
+	if common.Unmarshal(event.Status, &originalStatus) == nil && originalStatus != 0 {
+		payload["status"] = originalStatus
+	}
+	for key, raw := range map[string]json.RawMessage{"event_id": event.EventID, "stream_id": event.StreamID, "response_id": event.ResponseID} {
+		var value string
+		if common.Unmarshal(raw, &value) == nil && value != "" {
+			payload[key] = value
+		}
+	}
+	if len(event.Response) > 0 && string(event.Response) != "null" && eventType != "error" {
+		safeResponse := map[string]any{"status": "failed"}
+		if response.ID != "" {
+			safeResponse["id"] = response.ID
+		}
+		if len(response.StatusDetails) > 0 && string(response.StatusDetails) != "null" {
+			safeResponse["status_details"] = map[string]any{"type": "failed", "error": safeError}
+		} else {
+			safeResponse["error"] = safeError
+		}
+		payload["response"] = safeResponse
+	} else {
+		payload["error"] = safeError
+	}
+	body, err := common.Marshal(payload)
+	if err != nil {
+		// Never fall back to an already recognized unsafe error frame.
+		return []byte(`{"type":"error","error":{"type":"upstream_error","code":"relay.upstream_error","message":"The upstream provider returned an error."}}`)
+	}
+	return body
+}
+
 func RelayErrorHandler(ctx context.Context, resp *http.Response, showBodyWhenFail bool) (newApiErr *types.NewAPIError) {
 	newApiErr = types.InitOpenAIError(types.ErrorCodeBadResponseStatusCode, resp.StatusCode)
+	// Every return here describes this actual upstream HTTP response, even
+	// when its body could not be read or parsed. Constructors also serve local
+	// errors elsewhere, so provenance must not be inferred in those helpers.
+	defer func() { newApiErr.MarkUpstreamResponse() }()
 
 	responseBody, err := io.ReadAll(resp.Body)
 	if err != nil {

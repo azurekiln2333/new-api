@@ -316,6 +316,7 @@ func Report(c *gin.Context, format types.RelayFormat, info *relaycommon.RelayInf
 	}
 	job.record.Cost.USD = float64(job.record.Cost.Quota) / common.QuotaPerUnit
 	if apiErr != nil {
+		service.PrepareSafeClientError(c, apiErr)
 		job.record.Error = newReportError(format, apiErr, common.UpstreamAddresses(c))
 	}
 	reports.push(job)
@@ -327,6 +328,11 @@ func newReportError(format types.RelayFormat, apiErr *types.NewAPIError, upstrea
 	if format == types.RelayFormatClaude {
 		claudeErr := apiErr.ToClaudeError(upstreamURLs...)
 		reported.Type, reported.Message = claudeErr.Type, claudeErr.Message
+		if apiErr.IsUpstreamResponse() {
+			// Claude's client envelope has no code. Never supplement the
+			// reported projection with the private provider code.
+			reported.Code = nil
+		}
 	} else {
 		openAIErr := apiErr.ToOpenAIError(upstreamURLs...)
 		reported.Code, reported.Type, reported.Message = openAIErr.Code, openAIErr.Type, openAIErr.Message

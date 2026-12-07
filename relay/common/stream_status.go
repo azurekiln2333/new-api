@@ -1,10 +1,13 @@
 package common
 
 import (
+	"errors"
 	"fmt"
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/QuantumNous/new-api/relaykit/types"
 )
 
 type StreamEndReason string
@@ -38,6 +41,17 @@ const maxStreamErrorEntries = 20
 type StreamErrorEntry struct {
 	Message   string
 	Timestamp time.Time
+	cause     error
+}
+
+// LogMessage projects only marked upstream evidence. The original message and
+// cause remain intact for internal diagnostics and classification.
+func (e StreamErrorEntry) LogMessage() string {
+	var apiErr *types.NewAPIError
+	if errors.As(e.cause, &apiErr) && apiErr.IsUpstreamResponse() {
+		return apiErr.SafeClientErrorCategory().DefaultMessage()
+	}
+	return e.Message
 }
 
 type StreamStatus struct {
@@ -85,6 +99,18 @@ func (s *StreamStatus) SetEndReason(reason StreamEndReason, err error) {
 }
 
 func (s *StreamStatus) RecordError(msg string) {
+	s.recordError(msg, nil)
+}
+
+// RecordErrorCause retains provenance separately from the original message.
+// Log sinks can redact their copy without changing stream outcome evidence.
+func (s *StreamStatus) RecordErrorCause(err error) {
+	if err != nil {
+		s.recordError(err.Error(), err)
+	}
+}
+
+func (s *StreamStatus) recordError(msg string, cause error) {
 	if s == nil {
 		return
 	}
@@ -95,8 +121,23 @@ func (s *StreamStatus) RecordError(msg string) {
 		s.Errors = append(s.Errors, StreamErrorEntry{
 			Message:   msg,
 			Timestamp: time.Now(),
+			cause:     cause,
 		})
 	}
+}
+
+// LogErrors takes a detached, sink-safe copy of the bounded soft errors.
+func (s *StreamStatus) LogErrors() []string {
+	if s == nil {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	messages := make([]string, 0, len(s.Errors))
+	for _, entry := range s.Errors {
+		messages = append(messages, entry.LogMessage())
+	}
+	return messages
 }
 
 // RequireTerminal declares that the protocol always ends with an explicit

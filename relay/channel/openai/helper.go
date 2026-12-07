@@ -2,6 +2,7 @@ package openai
 
 import (
 	"fmt"
+	"net/http"
 	"strings"
 
 	"github.com/QuantumNous/new-api/common"
@@ -21,6 +22,14 @@ import (
 
 // 辅助函数
 func HandleStreamFormat(c *gin.Context, info *relaycommon.RelayInfo, data string, forceFormat bool, thinkToContent bool) error {
+	if provider := service.ParseUpstreamError(common.StringToByteSlice(data)); provider != nil {
+		failure := types.WithOpenAIError(*provider, http.StatusInternalServerError, types.ErrOptionWithUpstreamResponse())
+		service.PrepareSafeClientError(c, failure)
+		if info.RelayFormat == types.RelayFormatClaude {
+			return helper.ClaudeData(c, dto.ClaudeResponse{Type: "error", Error: failure.ToClaudeError()})
+		}
+		return helper.ObjectData(c, gin.H{"error": failure.ToOpenAIError()})
+	}
 	switch info.RelayFormat {
 	case types.RelayFormatOpenAI:
 		info.SendResponseCount++

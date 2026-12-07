@@ -100,6 +100,7 @@ type responsesWSSession struct {
 	runner         ResponsesWSRequestRunner
 	request        *http.Request
 	requestID      string
+	clientErrors   *gin.Context
 	nextEventIndex int
 	workers        sync.WaitGroup
 	closeOnce      sync.Once
@@ -140,6 +141,11 @@ func ResponsesWebSocketHelper(c *gin.Context, client *websocket.Conn, runner Res
 	if s.requestID == "" {
 		s.requestID = common.NewRequestId()
 	}
+	// Idle upstream frames have no active turn. Retain only a detached
+	// language/correlation context, never a middleware-owned Gin context.
+	s.clientErrors = &gin.Context{Request: s.request.Clone(ctx)}
+	s.clientErrors.Set(common.RequestIdKey, s.requestID)
+	common.SetContextKey(s.clientErrors, appconstant.ContextKeyUserSetting, dto.UserSetting{Language: i18n.StatedLang(c)})
 	maxMB := appconstant.MaxRequestBodyMB
 	if maxMB <= 0 {
 		maxMB = 128
@@ -565,7 +571,7 @@ func (s *responsesWSSession) runCall(c *gin.Context, state *responsesWSCallState
 				info.StreamStatus.RecordError("invalid upstream websocket event")
 			} else {
 				if event.Type != "error" && event.StreamID != "" && event.StreamID != create.StreamID {
-					if err := s.writeClient(incoming.kind, incoming.body); err != nil {
+					if err := s.writeClient(incoming.kind, service.SafeUpstreamErrorEvent(c, incoming.body)); err != nil {
 						s.shutdown(websocket.CloseInternalServerErr, "")
 					}
 					continue
@@ -590,7 +596,7 @@ func (s *responsesWSSession) runCall(c *gin.Context, state *responsesWSCallState
 							}
 							continue
 						}
-						if err := s.writeClient(incoming.kind, incoming.body); err != nil {
+						if err := s.writeClient(incoming.kind, service.SafeUpstreamErrorEvent(c, incoming.body)); err != nil {
 							s.shutdown(websocket.CloseInternalServerErr, "")
 						}
 						// Only a control error in this stream resolves its pending control.
@@ -610,6 +616,7 @@ func (s *responsesWSSession) runCall(c *gin.Context, state *responsesWSCallState
 						accumulator.Observe(&event.ResponsesStreamResponse, incoming.body)
 						info.StreamStatus.SetEndReason(relaycommon.StreamEndReasonDone, nil)
 						s.lastResponseID = responseID
+						incoming.body = service.SafeUpstreamErrorEvent(c, incoming.body)
 						state.terminal = terminalOf(incoming)
 						if ambiguous {
 							state.closeCode = websocket.CloseInternalServerErr
@@ -622,7 +629,7 @@ func (s *responsesWSSession) runCall(c *gin.Context, state *responsesWSCallState
 						// rejected request; keep the client-facing type stable.
 						rejection.Error = &types.OpenAIError{Type: "invalid_request_error", Message: event.Message, Code: event.Code}
 					}
-					rejected := types.WithOpenAIError(*rejection.Error, rejection.Status, types.ErrOptionWithSkipRetry())
+					rejected := types.WithOpenAIError(*rejection.Error, rejection.Status, types.ErrOptionWithSkipRetry(), types.ErrOptionWithUpstreamResponse())
 					if rejected.StatusCode < 400 || rejected.StatusCode > 599 {
 						rejected.StatusCode = http.StatusBadRequest
 					}
@@ -636,6 +643,9 @@ func (s *responsesWSSession) runCall(c *gin.Context, state *responsesWSCallState
 				}
 				accumulator.Observe(&event.ResponsesStreamResponse, incoming.body)
 			}
+			// Attribution, outcome and usage above consume the original frame.
+			// Also project recognized errors the typed event could not decode.
+			incoming.body = service.SafeUpstreamErrorEvent(c, incoming.body)
 			switch event.Type {
 			case "response.completed", "response.done", "response.incomplete", "response.failed", "response.cancelled", "response.canceled":
 				if event.Response != nil {
@@ -943,7 +953,7 @@ func (s *responsesWSSession) startTargetReader(target *websocket.Conn) {
 				s.shutdown(code, "upstream connection closed")
 				return
 			}
-			if writeErr := s.writeClient(kind, body); writeErr != nil {
+			if writeErr := s.writeClient(kind, service.SafeUpstreamErrorEvent(s.clientErrors, body)); writeErr != nil {
 				s.shutdown(websocket.CloseInternalServerErr, "")
 				return
 			}
