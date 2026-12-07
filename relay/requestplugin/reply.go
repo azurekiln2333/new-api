@@ -466,7 +466,9 @@ func (r *replyCheck) record() []relaycommon.RequestPluginRecord {
 	for _, target := range r.targets {
 		entry := relaycommon.RequestPluginRecord{Plugin: target.instance.Plugin, Name: pluginName(target.plugin.Meta), Stage: StageReply, Masked: target.masked, Unchecked: target.unchecked}
 		for _, finding := range target.findings {
-			index := slices.IndexFunc(entry.Findings, func(count relaycommon.RequestPluginCount) bool { return count.Rule == finding.Rule && count.Category == finding.Category })
+			index := slices.IndexFunc(entry.Findings, func(count relaycommon.RequestPluginCount) bool {
+				return count.Rule == finding.Rule && count.Category == finding.Category
+			})
 			if index < 0 {
 				entry.Findings = append(entry.Findings, relaycommon.RequestPluginCount{Rule: finding.Rule, Category: finding.Category, Count: finding.Count})
 			} else {
