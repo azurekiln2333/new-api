@@ -129,6 +129,8 @@ export interface SubscriptionPayResponse {
 
 export interface CreateUserSubscriptionRequest {
   plan_id: number
+  /** Omit for a free admin grant; true charges the selected plan price. */
+  deduct_balance?: boolean
 }
 
 export interface ResetUserSubscriptionsRequest {

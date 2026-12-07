@@ -48,6 +48,8 @@ import {
   SheetDescription,
 } from '@/components/ui/sheet'
 import { Switch } from '@/components/ui/switch'
+import { toIntlLocale } from '@/i18n/languages'
+import { formatBillingCurrencyFromUSD } from '@/lib/currency'
 import { formatQuota } from '@/lib/format'
 import { handleServerError } from '@/lib/handle-server-error'
 import { getServerMessage } from '@/lib/server-error-message'
@@ -106,12 +108,14 @@ function SubscriptionStatusBadge(props: {
 }
 
 export function UserSubscriptionsDialog(props: Props) {
-  const { t } = useTranslation()
+  const { t, i18n } = useTranslation()
+  const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
   const [loading, setLoading] = useState(false)
   const [creating, setCreating] = useState(false)
   const [plans, setPlans] = useState<PlanRecord[]>([])
   const [subs, setSubs] = useState<UserSubscriptionRecord[]>([])
   const [selectedPlanId, setSelectedPlanId] = useState<string>('')
+  const [deductBalance, setDeductBalance] = useState(false)
   const [resetting, setResetting] = useState(false)
   const [advanceResetTime, setAdvanceResetTime] = useState(true)
   const [resetAction, setResetAction] = useState<{
@@ -123,6 +127,16 @@ export function UserSubscriptionsDialog(props: Props) {
     subId: number
   } | null>(null)
 
+  const selectedPlan = plans.find(
+    (record) => String(record.plan.id) === selectedPlanId
+  )?.plan
+  const formatPrice = (amount: number): string =>
+    formatBillingCurrencyFromUSD(amount, {
+      digitsLarge: 2,
+      digitsSmall: 2,
+      abbreviate: false,
+      locale,
+    })
   const planTitleMap = useMemo(() => {
     const map = new Map<number, string>()
     plans.forEach((p) => {
@@ -159,19 +173,25 @@ export function UserSubscriptionsDialog(props: Props) {
   useEffect(() => {
     if (props.open && props.user?.id) {
       setSelectedPlanId('')
-      loadData()
+      setDeductBalance(false)
     }
+  }, [props.open, props.user?.id])
+
+  useEffect(() => {
+    if (props.open && props.user?.id) void loadData()
   }, [props.open, props.user?.id, loadData])
 
   const handleCreate = async () => {
-    if (!props.user?.id || !selectedPlanId) {
+    if (creating || loading) return
+    if (!props.user?.id || !selectedPlan) {
       toast.error(t('Please select a subscription plan'))
       return
     }
     setCreating(true)
     try {
       const res = await createUserSubscription(props.user.id, {
-        plan_id: Number(selectedPlanId),
+        plan_id: selectedPlan.id,
+        ...(deductBalance ? { deduct_balance: true } : {}),
       })
       if (res.success) {
         toast.success(getServerMessage(res.data) || t('Added successfully'))
@@ -256,24 +276,46 @@ export function UserSubscriptionsDialog(props: Props) {
           </SheetHeader>
 
           <div className={sideDrawerFormClassName()}>
-            <div className='flex gap-2'>
-              <Combobox
-                options={plans.map((p) => ({
-                  value: String(p.plan.id),
-                  label: `${p.plan.title} ($${Number(p.plan.price_amount || 0).toFixed(2)})`,
-                }))}
-                value={selectedPlanId}
-                onValueChange={(v) => v !== null && setSelectedPlanId(v)}
-                className='flex-1'
-                placeholder={t('Select subscription plan')}
-              />
-              <Button
-                onClick={handleCreate}
-                disabled={creating || !selectedPlanId}
-              >
-                <Plus className='mr-1 h-4 w-4' />
-                {t('Add subscription')}
-              </Button>
+            <div className='space-y-3'>
+              <div className='flex flex-col gap-2 sm:flex-row'>
+                <Combobox
+                  options={plans.map((p) => ({
+                    value: String(p.plan.id),
+                    label: `${p.plan.title} (${formatPrice(p.plan.price_amount || 0)})`,
+                  }))}
+                  value={selectedPlanId}
+                  onValueChange={(v) => v !== null && setSelectedPlanId(v)}
+                  disabled={loading || creating}
+                  className='flex-1'
+                  aria-label={t('Select subscription plan')}
+                  placeholder={t('Select subscription plan')}
+                />
+                <Button
+                  onClick={handleCreate}
+                  disabled={loading || creating || !selectedPlan}
+                >
+                  <Plus className='mr-1 h-4 w-4' />
+                  {t('Add subscription')}
+                </Button>
+              </div>
+              <div className='flex flex-wrap items-center justify-between gap-2 text-sm'>
+                <label className='flex items-center gap-2'>
+                  <Switch
+                    checked={deductBalance}
+                    onCheckedChange={setDeductBalance}
+                    disabled={loading || creating}
+                    aria-label={t('Deduct from user balance')}
+                  />
+                  <span>{t('Deduct from user balance')}</span>
+                </label>
+                {deductBalance && selectedPlan && (
+                  <p className='text-muted-foreground' role='status'>
+                    {t('Will charge {{amount}}', {
+                      amount: formatPrice(selectedPlan.price_amount || 0),
+                    })}
+                  </p>
+                )}
+              </div>
             </div>
 
             <StaticDataTable
