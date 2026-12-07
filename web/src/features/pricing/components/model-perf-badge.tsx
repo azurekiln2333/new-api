@@ -138,7 +138,7 @@ export const ModelPerfBadge = memo(function ModelPerfBadge(
                     aria-label={`${t('Success rate')}: ${successRateText}`}
                     title={`${t('Success rate')}: ${successRateText}`}
                     onClick={props.onDetails}
-                    className='h-4 w-auto shrink-0 transform-none! translate-none! rounded-sm border-0 p-0'
+                    className='h-4 w-auto shrink-0 translate-none! transform-none! rounded-sm border-0 p-0'
                   />
                 }
               >

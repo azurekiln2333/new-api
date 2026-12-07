@@ -126,8 +126,8 @@ func TestModelSuccessRateWindowsUseWeightedCountersAndSupportedResolution(t *tes
 		hour - 23*3600: {requestCount: 100, successCount: 100},
 		hour - 11*3600: {requestCount: 100},
 		hour - 5*3600:  {requestCount: 2, successCount: 1},
-		hour:          {requestCount: 1},
-		end + 3600:    {requestCount: 1000, successCount: 1000},
+		hour:           {requestCount: 1},
+		end + 3600:     {requestCount: 1000, successCount: 1000},
 	}
 	assert.Equal(t, map[string]float64{
 		"24h": 49.75, "12h": 0.97, "6h": 33.33, "1h": 0,

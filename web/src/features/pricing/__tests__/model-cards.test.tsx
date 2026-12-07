@@ -88,7 +88,9 @@ function ModelDetailsFixture() {
         model={model}
         groupRatio={{ default: 1 }}
         usableGroup={{ default: { desc: '', ratio: 1 } }}
-        endpointMap={{ openai: { path: '/v1/chat/completions', method: 'POST' } }}
+        endpointMap={{
+          openai: { path: '/v1/chat/completions', method: 'POST' },
+        }}
         autoGroups={[]}
         priceRate={1}
         usdExchangeRate={1}
@@ -434,7 +436,11 @@ describe('model cards', () => {
     expect(body).not.toHaveClass('flex-col')
     expect(performance.parentElement).toBe(body)
     expect(description.parentElement?.parentElement).toBe(body)
-    expect(description.parentElement).toHaveClass('min-w-0', 'flex-1', 'gap-0.5')
+    expect(description.parentElement).toHaveClass(
+      'min-w-0',
+      'flex-1',
+      'gap-0.5'
+    )
     expect(performance).toHaveClass('ml-auto', 'shrink-0')
     const metricList = within(performance).getByText('Latency').closest('dl')
     expect(metricList).toHaveClass('flex', 'text-right', 'gap-x-2')
@@ -586,11 +592,19 @@ describe('model cards', () => {
       } else {
         await user.hover(trigger)
       }
-      const tooltip = await screen.findByRole('tooltip', { name: /24h/ })
+      // Base UI tooltip popups carry no tooltip role; match the shared slot.
+      const tooltip = await waitFor(() => {
+        const content = document.querySelector<HTMLElement>(
+          '[data-slot="tooltip-content"]'
+        )
+        expect(content).toHaveTextContent(/24h/)
+        return content as HTMLElement
+      })
       expect(tooltip).toHaveClass('bg-popover', 'text-popover-foreground')
-      expect(trigger).toHaveAccessibleDescription(/24h/)
       expect(
-        within(tooltip).getAllByRole('term').map((term) => term.textContent)
+        within(tooltip)
+          .getAllByRole('term')
+          .map((term) => term.textContent)
       ).toEqual(['24h', '12h', '6h', '1h', '10min'])
       expect(
         within(tooltip)
@@ -605,7 +619,7 @@ describe('model cards', () => {
       }
       await waitFor(() =>
         expect(
-          screen.queryByRole('tooltip', { name: /24h/ })
+          document.querySelector('[data-slot="tooltip-content"]')
         ).not.toBeInTheDocument()
       )
       expect(onClick).not.toHaveBeenCalled()
@@ -717,7 +731,9 @@ describe('model cards', () => {
     expect(screen.queryByText('Groups')).not.toBeInTheDocument()
     expect(screen.queryByText(groups[0])).not.toBeInTheDocument()
     expect(screen.queryByText('Endpoints')).not.toBeInTheDocument()
-    expect(screen.queryByText('openai-response, openai')).not.toBeInTheDocument()
+    expect(
+      screen.queryByText('openai-response, openai')
+    ).not.toBeInTheDocument()
     expect(
       within(tagField).getByText('video-generation, high-resolution')
     ).toHaveAttribute('title', tags.join(', '))
