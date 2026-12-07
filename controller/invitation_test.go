@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -433,6 +434,73 @@ func TestManagementCodeCreateReplaySurvivesExpiry(t *testing.T) {
 			assert.EqualValues(t, 1, rows)
 			assert.EqualValues(t, 1, batches)
 			assert.EqualValues(t, 1, audits)
+		})
+	}
+}
+
+func TestCodeExportColumnsOmitTheClaimBatch(t *testing.T) {
+	setupInvitationTest(t)
+	confirmPaymentComplianceForTest(t)
+	require.NoError(t, model.DB.AutoMigrate(&model.Redemption{}))
+	identity := service.AuthIdentity{UserID: 1}
+	response := securityEnrollmentRequest(http.MethodPost, "/api/redemption/", `{"name":"exported","count":2,"quota":100,"limit_per_user":true}`, "", identity, AddRedemption)
+	require.True(t, decodeSecurityEnrollmentResponse(t, response).Success, response.Body.String())
+	var created []model.Redemption
+	require.NoError(t, model.DB.Where("name = ?", "exported").Order("id").Find(&created).Error)
+	require.Len(t, created, 2)
+	createdIds := make([]string, 0, len(created))
+	for _, row := range created {
+		createdIds = append(createdIds, strconv.Itoa(row.Id))
+		assert.NotEmpty(t, row.BatchId, "the shared claim limit is stored but not exported")
+	}
+
+	for _, selection := range []struct {
+		name  string
+		query string
+	}{
+		{name: "explicit ids", query: "ids=" + strings.Join(createdIds, ",")},
+		{name: "current filters", query: "keyword=exported&status=1"},
+	} {
+		t.Run(selection.name, func(t *testing.T) {
+			for _, format := range []struct {
+				name        string
+				query       string
+				firstLine   string
+				contentType string
+			}{
+				{name: "txt", query: "format=txt", firstLine: "Name\tCode\tQuota", contentType: "text/plain"},
+				{name: "markdown", query: "format=md&include_quota=false", firstLine: "| Name | Code |", contentType: "text/markdown"},
+			} {
+				recorder := httptest.NewRecorder()
+				ctx, _ := gin.CreateTestContext(recorder)
+				ctx.Request = httptest.NewRequest(http.MethodGet, "/api/redemption/export?"+selection.query+"&"+format.query, nil)
+				ctx.Set("id", 1)
+				ExportRedemptions(ctx)
+				require.Equal(t, http.StatusOK, recorder.Code)
+				assert.Contains(t, recorder.Header().Get("Content-Type"), format.contentType)
+				lines := strings.Split(strings.TrimSpace(recorder.Body.String()), "\n")
+				assert.Equal(t, format.firstLine, lines[0], "the exported header keeps only the selected fields")
+				assert.NotContains(t, recorder.Body.String(), "Batch")
+				assert.NotContains(t, recorder.Body.String(), "batch_id")
+				// Every data row carries exactly the exported cells, so a stray batch
+				// column cannot come back unnoticed.
+				dataRows := lines[1:]
+				if format.name == "markdown" {
+					dataRows = lines[2:]
+				}
+				require.NotEmpty(t, dataRows)
+				for _, row := range dataRows {
+					cells := strings.Split(row, "\t")
+					if format.name == "markdown" {
+						cells = strings.Split(strings.Trim(row, "| "), " | ")
+					}
+					expectedCells := 3
+					if format.name == "markdown" {
+						expectedCells = 2
+					}
+					assert.Len(t, cells, expectedCells, row)
+				}
+			}
 		})
 	}
 }
