@@ -530,7 +530,9 @@ function AuthorizedHistoryLogCleanup() {
 
     let cancelled = false
     const controller = new AbortController()
-    let timer: ReturnType<typeof window.setTimeout>
+    // The Node type definitions are in scope, so the browser globals are used
+    // consistently as `setTimeout`/`clearTimeout` from the DOM library.
+    let timer: ReturnType<typeof setTimeout>
     const poll = async () => {
       let active = true
       try {
@@ -556,15 +558,15 @@ function AuthorizedHistoryLogCleanup() {
         // Retain the last progress and retry only after this request settles.
       }
       if (!cancelled && active) {
-        timer = window.setTimeout(poll, TASK_POLL_INTERVAL_MS)
+        timer = setTimeout(poll, TASK_POLL_INTERVAL_MS)
       }
     }
-    timer = window.setTimeout(poll, TASK_POLL_INTERVAL_MS)
+    timer = setTimeout(poll, TASK_POLL_INTERVAL_MS)
 
     return () => {
       cancelled = true
       controller.abort()
-      window.clearTimeout(timer)
+      clearTimeout(timer)
     }
   }, [logCleanupActive, logCleanupTaskId, t, visibility.visible])
 

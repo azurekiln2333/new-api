@@ -84,7 +84,12 @@ test('polls only a visible section in a visible tab and resumes without remounti
   const section = screen.getByTestId('section')
   const intersect = (isIntersecting: boolean) => {
     observers.get(section)?.(
-      [{ target: section, isIntersecting } as IntersectionObserverEntry],
+      [
+        {
+          target: section,
+          isIntersecting,
+        } as unknown as IntersectionObserverEntry,
+      ],
       {} as IntersectionObserver
     )
   }

@@ -153,6 +153,9 @@ export function ChannelsTable() {
     setConcurrencyVisible,
   } = useChannels()
   const visibility = usePollingVisibility<HTMLDivElement>()
+  // The returned object is recreated on every render; the state setter is
+  // stable, so the ref callback depends on it directly.
+  const setRootRef = visibility.ref
   const isMobile = useMediaQuery('(max-width: 640px)')
 
   const idSort = sorting[0]?.id === 'id'
@@ -660,9 +663,9 @@ export function ChannelsTable() {
   const setTableElement = useCallback(
     (element: HTMLDivElement | null) => {
       drag.root.current = element
-      visibility.ref(element)
+      setRootRef(element)
     },
-    [drag.root, visibility.ref]
+    [drag.root, setRootRef]
   )
 
   return (

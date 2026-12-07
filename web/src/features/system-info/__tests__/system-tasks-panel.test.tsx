@@ -104,8 +104,10 @@ it('pauses task and history reads while off-screen or hidden and uses a fifteen-
   await screen.findByText('Auto-refreshing every 15s')
   await waitFor(() => expect(client.isFetching()).toBe(0))
   const activeReads = () =>
-    get.mock.calls.filter(([, config]) => config?.params?.scope === 'active')
-      .length
+    get.mock.calls.filter(
+      (call) =>
+        (call[1] as ApiRequestConfig | undefined)?.params?.scope === 'active'
+    ).length
   await act(async () => {
     await vi.advanceTimersByTimeAsync(14_999)
   })
