@@ -4,9 +4,12 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"strconv"
 	"testing"
 
+	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/controller"
+	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/service/authz"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
@@ -52,6 +55,69 @@ func TestChannelConcurrencyRequiresAuthentication(t *testing.T) {
 	recorder := httptest.NewRecorder()
 	engine.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/api/channel/concurrency?ids=1", nil))
 	assert.Equal(t, http.StatusUnauthorized, recorder.Code)
+}
+
+func TestAdminChannelHiddenRequiresOperateAndPreservesConfiguration(t *testing.T) {
+	fixture := setupAdminChannelSurfaceFixture(t)
+	path := "/api/channel/" + strconv.Itoa(fixture.channelId) + "/hidden"
+	operatePAT := createAdminSurfacePAT(t, fixture.adminId, authz.ChannelOperate)
+	var baseline model.Channel
+	require.NoError(t, fixture.database.First(&baseline, fixture.channelId).Error)
+	require.False(t, baseline.Hidden)
+	require.NoError(t, authz.SetUserPermissions(fixture.ordinaryId, authz.PermissionsMap{
+		authz.ResourceChannel: {authz.ActionOperate: true},
+	}))
+	require.NoError(t, authz.SetUserPermissions(fixture.adminId, authz.PermissionsMap{
+		authz.ResourceChannel: {authz.ActionOperate: false},
+	}))
+	// Exercise the production AdminAuth, live session validation, Casbin and
+	// scoped-PAT guards. An ordinary user's explicit grant cannot replace role.
+	for _, test := range []struct {
+		name, credential string
+		status           int
+	}{
+		{name: "anonymous", status: http.StatusUnauthorized},
+		{name: "ordinary with operate grant", credential: fixture.ordinarySession, status: http.StatusForbidden},
+		{name: "admin without operate", credential: fixture.adminSession, status: http.StatusForbidden},
+		{name: "operate PAT without owner permission", credential: operatePAT, status: http.StatusForbidden},
+		{name: "read-only PAT", credential: fixture.adminPAT, status: http.StatusForbidden},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			response := fixture.request(http.MethodPost, path, test.credential, `{"hidden":true}`)
+			require.Equal(t, test.status, response.Code, response.Body.String())
+			var stored model.Channel
+			require.NoError(t, fixture.database.First(&stored, fixture.channelId).Error)
+			assert.Equal(t, baseline, stored, "rejected visibility updates must not mutate the channel")
+		})
+	}
+	require.NoError(t, authz.SetUserPermissions(fixture.adminId, authz.PermissionsMap{
+		authz.ResourceChannel: {authz.ActionOperate: true},
+	}))
+	for _, test := range []struct {
+		name, credential string
+		hidden           bool
+	}{
+		{name: "admin session hides", credential: fixture.adminSession, hidden: true},
+		{name: "scoped PAT unhides", credential: operatePAT, hidden: false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			body := `{"hidden":` + strconv.FormatBool(test.hidden) + `,"status":2,"name":"forged","key":"forged"}`
+			response := fixture.request(http.MethodPost, path, test.credential, body)
+			require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+			var result struct {
+				Success bool `json:"success"`
+				Data    bool `json:"data"`
+			}
+			require.NoError(t, common.Unmarshal(response.Body.Bytes(), &result))
+			require.True(t, result.Success, response.Body.String())
+			assert.Equal(t, test.hidden, result.Data)
+			var stored model.Channel
+			require.NoError(t, fixture.database.First(&stored, fixture.channelId).Error)
+			expected := baseline
+			expected.Hidden = test.hidden
+			assert.Equal(t, expected, stored, "the dedicated operation writes only visibility")
+		})
+	}
 }
 
 func TestChannelDeleteRoutesUseSensitiveWritePermission(t *testing.T) {

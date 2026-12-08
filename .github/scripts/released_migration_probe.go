@@ -1948,6 +1948,7 @@ func verifyAllocationMigration() {
 		}
 	}
 	assertUpstreamProtocolSchema()
+	verifyChannelHiddenMigration(manifest)
 	columns, err := model.DB.Migrator().ColumnTypes("channel_key_entries")
 	if err != nil {
 		fail("inspect current allocation mapping: %v", err)
@@ -2015,6 +2016,91 @@ func verifyAllocationMigration() {
 	}
 	writeAllocationManifest(manifest)
 	fmt.Printf("verified allocation migration stage=%s nullable_TEXT=true mapping_bytes=%d tables=%d\n", manifest.Stage, len(allocationLongMapping()), len(manifest.Released))
+}
+
+func verifyChannelHiddenMigration(manifest allocationMigrationManifest) {
+	columns, err := model.DB.Migrator().ColumnTypes("channels")
+	if err != nil {
+		fail("inspect channel visibility schema: %v", err)
+	}
+	found := false
+	for _, column := range columns {
+		if column.Name() != "hidden" {
+			continue
+		}
+		found = true
+		nullable, known := column.Nullable()
+		if !known || !nullable {
+			fail("channels.hidden must support legacy NULL: nullable=%t known=%t", nullable, known)
+		}
+		if value, known := column.DefaultValue(); known && value != "" && !strings.EqualFold(value, "NULL") {
+			fail("channels.hidden must not have a boolean database default: %q", value)
+		}
+	}
+	if !found {
+		fail("current startup did not add channels.hidden")
+	}
+	before := readMigrationTable("channels")
+	var stored struct {
+		Hidden sql.NullBool
+	}
+	if err := model.DB.Table("channels").Select("hidden").Where("id = ?", manifest.ChannelID).Take(&stored).Error; err != nil {
+		fail("read migrated channel visibility: %v", err)
+	}
+	if stored.Hidden.Valid && stored.Hidden.Bool {
+		fail("existing channel became hidden across startup")
+	}
+	// Filter numbers are the management query's stable wire-independent values.
+	// This probe also compiles in the released checkout, where the additive
+	// constants and Channel.Hidden field do not exist. Only current phases run it.
+	for _, test := range []struct {
+		name   string
+		value  any
+		hidden bool
+	}{
+		{name: "NULL", value: nil},
+		{name: "false", value: false},
+		{name: "true", value: true, hidden: true},
+	} {
+		// First startup exercises both legacy NULL and explicit boolean storage;
+		// the second startup validates the persisted original without any writes.
+		if manifest.Stage != "seeded" {
+			break
+		}
+		if err := model.DB.Table("channels").Where("id = ?", manifest.ChannelID).Update("hidden", test.value).Error; err != nil {
+			fail("write %s channel visibility: %v", test.name, err)
+		}
+		for _, filter := range []int{-1, -2, -3} {
+			var count int64
+			if err := model.ChannelSearchQueryFiltered(context.Background(), "", "", "", filter, -1).
+				Where("id = ?", manifest.ChannelID).Count(&count).Error; err != nil {
+				fail("query %s channel visibility filter %d: %v", test.name, filter, err)
+			}
+			want := int64(0)
+			if filter == -1 || filter == -2 && test.hidden || filter == -3 && !test.hidden {
+				want = 1
+			}
+			if count != want {
+				fail("%s channel visibility filter %d: got %d want %d", test.name, filter, count, want)
+			}
+		}
+	}
+	if manifest.Stage == "seeded" {
+		var original any
+		if stored.Hidden.Valid {
+			original = stored.Hidden.Bool
+		}
+		if err := model.DB.Table("channels").Where("id = ?", manifest.ChannelID).Update("hidden", original).Error; err != nil {
+			fail("restore original channel visibility: %v", err)
+		}
+	}
+	var visible int64
+	if err := model.ChannelSearchQueryFiltered(context.Background(), "", "", "", -3, -1).
+		Where("id = ?", manifest.ChannelID).Count(&visible).Error; err != nil || visible != 1 {
+		fail("existing channel is absent from Not hidden after startup: count=%d error=%v", visible, err)
+	}
+	assertMigrationTable(before, readMigrationTable("channels"), 0)
+	fmt.Printf("verified channel visibility stage=%s nullable=true legacy_visible=true\n", manifest.Stage)
 }
 
 func assertMigrationUpstreamProtocols(expected, actual migrationTableSnapshot) {
