@@ -2891,6 +2891,20 @@ for (const [locale, translations] of Object.entries(homepageTranslations)) {
   Object.assign(newKeys[locale], translations)
 }
 
+const keyModelCandidateTranslations = {
+  en: { 'Fetch from channel': 'Fetch from channel' },
+  zh: { 'Fetch from channel': '从渠道拉取' },
+  'zh-TW': { 'Fetch from channel': '從渠道擷取' },
+  fr: { 'Fetch from channel': 'Récupérer du canal' },
+  ja: { 'Fetch from channel': 'チャネルから取得' },
+  ru: { 'Fetch from channel': 'Получить из канала' },
+  vi: { 'Fetch from channel': 'Lấy từ kênh' },
+}
+
+for (const [locale, translations] of Object.entries(keyModelCandidateTranslations)) {
+  Object.assign(newKeys[locale], translations)
+}
+
 async function main() {
   let totalAdded = 0
   const translationsToApply =

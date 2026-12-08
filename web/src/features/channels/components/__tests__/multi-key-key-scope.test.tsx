@@ -858,6 +858,7 @@ test('selecting every offered model saves an allowlist until the administrator e
     </I18nextProvider>
   )
   const user = userEvent.setup()
+  await user.click(screen.getByRole('button', { name: 'Fetch from channel' }))
   await user.click(screen.getByRole('combobox', { name: 'Select models' }))
   await user.click(await screen.findByRole('option', { name: 'model-a' }))
   await user.click(screen.getByRole('option', { name: 'model-b' }))
@@ -1297,6 +1298,7 @@ test('setting models sorts dropdown choices but preserves allowlist and catalog 
       (chip) => chip.textContent
     )
   ).toEqual(['z-model', 'model-10', 'selected-only'])
+  await user.click(screen.getByRole('button', { name: 'Fetch from channel' }))
   await user.click(screen.getByRole('combobox', { name: 'Select models' }))
   expect(
     screen.getAllByRole('option').map((option) => option.textContent)
@@ -1530,6 +1532,7 @@ test('one-key discovery requires selection and Save before adding models to the 
   ).toBe(false)
 
   await selectKeyMenuAction(user, 'Set Models', savedSiblingRow as HTMLElement)
+  await user.click(screen.getByRole('button', { name: 'Fetch from channel' }))
   await user.click(screen.getByRole('combobox', { name: 'Select models' }))
   expect(await screen.findByRole('option', { name: 'model-a' })).toBeVisible()
   expect(screen.getByRole('option', { name: 'model-b' })).toBeVisible()
@@ -1558,9 +1561,8 @@ test.each([
     scope: 'all' as const,
     initialModels: [],
     expectedModels: [
-      'model-a',
-      'model-b',
       'draft-only',
+      'model-a',
       'model-c',
       'MODEL-C',
       'model-d',
@@ -1648,6 +1650,9 @@ test.each([
     if (!row) throw new Error('Selected Key row missing')
     await selectKeyMenuAction(user, 'Set Models', row)
     const editor = screen.getByRole('dialog', { name: 'Allowed Models' })
+    await user.click(
+      within(editor).getByRole('button', { name: 'Fetch from channel' })
+    )
     const input = within(editor).getByRole('combobox', {
       name: scope === 'all' ? 'All models' : 'Select models',
     })
@@ -1661,9 +1666,7 @@ test.each([
         within(editor).getByRole('switch', { name: 'All models' })
       )
     }
-    expect(
-      within(editor).queryByRole('button', { name: 'Add all' })
-    ).not.toBeInTheDocument()
+    expect(within(editor).getByRole('button', { name: 'Add all' })).toBeEnabled()
     await user.click(
       within(editor).getByRole('button', { name: 'Fetch from upstream' })
     )
@@ -1722,6 +1725,109 @@ test.each([
     const sibling = screen.getByText('1002').closest('tr')
     if (!sibling) throw new Error('Sibling Key row missing')
     expect(within(sibling).getByText('model-b')).toBeVisible()
+  }
+)
+
+test.each(['all', 'allowlist'] as const)(
+  'candidate sources replace each other without selecting or saving the %s draft',
+  async (scope) => {
+    const onSave = vi.fn()
+    const initialModels = scope === 'all' ? [] : ['saved-only']
+    const post = vi.spyOn(api, 'post').mockResolvedValue({
+      data: {
+        success: true,
+        data: { key_entry_id: '1001', rev: 3, models: ['upstream-only'] },
+      },
+    })
+    render(
+      <I18nextProvider i18n={i18n}>
+        <MultiKeyModelsEditor
+          channelId={7}
+          keyIndex={0}
+          keyEntryId='1001'
+          expectedRev={3}
+          initialScopeMode={scope}
+          initialModels={initialModels}
+          channelModels={[' channel-only ', 'channel-only', '']}
+          isSaving={false}
+          onCancel={vi.fn()}
+          onConflict={vi.fn()}
+          onSave={onSave}
+        />
+      </I18nextProvider>
+    )
+    const user = userEvent.setup()
+    const chips = () =>
+      [...document.querySelectorAll('[data-slot="combobox-chip"]')].map(
+        (chip) => chip.textContent
+      )
+    expect(screen.queryByRole('button', { name: 'Add all' })).not.toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Fetch from channel' }))
+    expect(screen.getByRole('button', { name: 'channel-only', pressed: false })).toBeVisible()
+    expect(chips()).toEqual(initialModels)
+    expect(post).not.toHaveBeenCalled()
+    await user.click(screen.getByRole('button', { name: 'Fetch from upstream' }))
+    expect(await screen.findByRole('button', { name: 'upstream-only', pressed: false })).toBeVisible()
+    expect(screen.queryByRole('button', { name: 'channel-only' })).not.toBeInTheDocument()
+    expect(chips()).toEqual(initialModels)
+    expect(screen.getByRole('switch', { name: 'All models' })).toHaveAttribute('aria-checked', String(scope === 'all'))
+    expect(onSave).not.toHaveBeenCalled()
+    await user.click(screen.getByRole('button', { name: 'Add all' }))
+    expect(chips()).toEqual([...initialModels, 'upstream-only'])
+    expect(screen.getByRole('switch', { name: 'All models' })).not.toBeChecked()
+    expect(screen.getByRole('button', { name: 'Add all' })).toBeDisabled()
+    await user.click(screen.getByRole('button', { name: 'Fetch from channel' }))
+    expect(screen.queryByRole('button', { name: 'upstream-only', pressed: true })).not.toBeInTheDocument()
+    expect(chips()).toEqual([...initialModels, 'upstream-only'])
+    await user.click(screen.getByRole('button', { name: 'Add all' }))
+    await user.click(screen.getByRole('button', { name: 'Save' }))
+    expect(onSave).toHaveBeenCalledExactlyOnceWith(
+      [...initialModels, 'upstream-only', 'channel-only'],
+      'allowlist'
+    )
+    expect(post).toHaveBeenCalledTimes(1)
+  }
+)
+
+test.each(['empty', 'failure'] as const)(
+  'an %s upstream result clears previous channel candidates without changing the saved draft',
+  async (outcome) => {
+    const onSave = vi.fn()
+    vi.spyOn(api, 'post').mockResolvedValue({
+      data: outcome === 'empty'
+        ? { success: true, data: { models: [] } }
+        : { success: false, message: 'Provider unavailable' },
+    })
+    render(
+      <I18nextProvider i18n={i18n}>
+        <MultiKeyModelsEditor
+          channelId={7}
+          keyIndex={0}
+          initialScopeMode='allowlist'
+          initialModels={['saved-only']}
+          channelModels={['channel-only']}
+          isSaving={false}
+          onCancel={vi.fn()}
+          onConflict={vi.fn()}
+          onSave={onSave}
+        />
+      </I18nextProvider>
+    )
+    const user = userEvent.setup()
+    await user.click(screen.getByRole('button', { name: 'Fetch from channel' }))
+    expect(screen.getByRole('button', { name: 'channel-only', pressed: false })).toBeVisible()
+    await user.click(screen.getByRole('button', { name: 'Fetch from upstream' }))
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Fetch from upstream' })).toBeEnabled())
+    expect(screen.queryByRole('button', { name: 'channel-only' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Add all' })).not.toBeInTheDocument()
+    const input = screen.getByRole('combobox', { name: 'Select models' })
+    await user.click(input)
+    expect(screen.queryByRole('option', { name: 'channel-only' })).not.toBeInTheDocument()
+    if (input.getAttribute('aria-expanded') === 'true') {
+      await user.keyboard('{Escape}')
+    }
+    await user.click(screen.getByRole('button', { name: 'Save' }))
+    expect(onSave).toHaveBeenCalledExactlyOnceWith(['saved-only'], 'allowlist')
   }
 )
 
