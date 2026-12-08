@@ -104,6 +104,7 @@ import {
   supportsChannelUpstreamPool,
 } from '../../lib'
 import { formatChannelBalanceSummary } from '../../lib/channel-balance'
+import { invalidateChannelRoutingQueries } from '../../lib/channel-route-invalidation'
 import {
   extractMappingSourceModels,
   getEffectiveKeyModelMapping,
@@ -580,7 +581,7 @@ export function MultiKeyManageDialog({
           })
         }
         toast.success(getServerMessage(response) || t('Operation successful'))
-        queryClient.invalidateQueries({ queryKey: channelsQueryKeys.lists() })
+        invalidateChannelRoutingQueries(queryClient)
         setModelsEditor(null)
         setMappingEditor(null)
         setShowModelMapping(false)
@@ -796,7 +797,10 @@ export function MultiKeyManageDialog({
       ])
       const mappingModels = extractMappingSourceModels(
         savedMapping.model_mapping
-      ).filter((model) => !previousModels.has(model))
+      ).filter(
+        (model) =>
+          !previousModels.has(model) && savedMapping.models.includes(model)
+      )
       setKeys((current) =>
         current.map((key) =>
           key.id === savedMapping.key_entry_id
@@ -1130,7 +1134,7 @@ export function MultiKeyManageDialog({
       if (response.success) {
         toast.success(getServerMessage(response) || t('Operation successful'))
         setQuotaEditor(null)
-        queryClient.invalidateQueries({ queryKey: channelsQueryKeys.lists() })
+        invalidateChannelRoutingQueries(queryClient)
         await loadKeyStatus()
         return
       }
@@ -1174,7 +1178,7 @@ export function MultiKeyManageDialog({
       if (response.success) {
         toast.success(getServerMessage(response) || t('Operation successful'))
         setResetQuotaTarget(null)
-        queryClient.invalidateQueries({ queryKey: channelsQueryKeys.lists() })
+        invalidateChannelRoutingQueries(queryClient)
         await loadKeyStatus()
         return
       }
@@ -2581,9 +2585,7 @@ function KeyModelsCell(props: {
   const [open, setOpen] = useState(false)
   const summaryRef = useRef<HTMLButtonElement>(null)
   const key = props.keyStatus
-  const allModels =
-    key.scope_mode === 'all' ||
-    (key.scope_mode !== 'allowlist' && !key.models?.length)
+  const allModels = key.scope_mode === 'all' && !key.models?.length
   const models = allModels ? props.channelModels : (key.models ?? [])
   const visibleModels = models.slice(0, 2)
   const hiddenCount = models.length - visibleModels.length

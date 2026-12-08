@@ -2444,13 +2444,14 @@ type KeyStatus struct {
 	DisabledTime          int64                    `json:"disabled_time,omitempty"`
 	Reason                string                   `json:"reason,omitempty"`
 	KeyPreview            string                   `json:"key_preview"`        // masked key for identification; never the full key
-	Models                []string                 `json:"models,omitempty"`   // models this key may serve; empty means every channel model
+	Models                []string                 `json:"models,omitempty"`   // nonempty is always an allowlist; only all mode with no saved list uses the channel catalog
 	UserId                int                      `json:"user_id,omitempty"`  // user this key is bound to; 0 means a public key
 	Username              string                   `json:"username,omitempty"` // display name of the bound user
 
-	// TestableModels lists the channel's public models this key actually
-	// serves, in channel order. Only returned status-page rows populate it;
-	// nil leaves the field absent for other projections of KeyStatus.
+	// TestableModels retains a Key's saved model names in saved order, including
+	// names outside the channel catalog. Only a Key without a saved list in all
+	// mode uses channel order. Only status-page rows populate the field; nil
+	// leaves it absent for other projections of KeyStatus.
 	// Disabled Keys stay manually testable. Known empty scopes serialize [].
 	TestableModels *[]string `json:"testable_models,omitempty"`
 }
@@ -2638,7 +2639,7 @@ func ManageMultiKeys(c *gin.Context) {
 			}
 
 			scopeMode := "all"
-			if channel.ChannelInfo.MultiKeyScopeModes[i] == "allowlist" {
+			if len(channel.ChannelInfo.MultiKeyModels[i]) > 0 || channel.ChannelInfo.MultiKeyScopeModes[i] == "allowlist" {
 				scopeMode = "allowlist"
 			}
 			allKeyStatusList = append(allKeyStatusList, KeyStatus{
@@ -2714,8 +2715,12 @@ func ManageMultiKeys(c *gin.Context) {
 				userIDs = append(userIDs, keyStatus.UserId)
 			}
 			keyStatus.KeyPreview = maskKeyPreview(keys[keyStatus.Index])
-			testableModels := make([]string, 0, len(channelModels))
-			for _, modelName := range channelModels {
+			keyModels := channelModels
+			if keyStatus.ScopeMode == "allowlist" {
+				keyModels = keyStatus.Models
+			}
+			testableModels := make([]string, 0, len(keyModels))
+			for _, modelName := range keyModels {
 				if channel.KeyServesModel(keyStatus.Index, modelName) {
 					testableModels = append(testableModels, modelName)
 				}

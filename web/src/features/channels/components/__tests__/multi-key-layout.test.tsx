@@ -85,7 +85,7 @@ const manyKeys: KeyStatus[] = Array.from({ length: 10 }, (_, index) => {
   let status = 1
   if (index === 1) status = 2
   if (index === 2) status = 3
-  return { index, status }
+  return { index, status, scope_mode: 'all' as const }
 })
 
 function DialogHarness() {

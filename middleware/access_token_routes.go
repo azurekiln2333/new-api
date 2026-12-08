@@ -60,6 +60,14 @@ var accessTokenRouteRules = map[string]accessTokenRouteRule{
 	"GET /api/verify/methods":             accessTokenAnyRule,
 	"POST /api/verify":                    accessTokenAnyRule,
 
+	// router/api-router.go: /api/announcements
+	"GET /api/announcements/stats": accessTokenAnyRule,
+	// Reading and liking are interactive browser-session actions. Keep scoped
+	// and legacy PATs from recording engagement on a user's behalf.
+	"POST /api/announcements/:id/read":   accessTokenSessionRule,
+	"POST /api/announcements/:id/like":   accessTokenSessionRule,
+	"DELETE /api/announcements/:id/like": accessTokenSessionRule,
+
 	// router/api-router.go: /api/user (self)
 	"GET /api/user/sessions":                       accessTokenSessionRule,
 	"GET /api/user/login-verification":             accessTokenSessionRule,
