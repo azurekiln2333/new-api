@@ -84,7 +84,7 @@ const channel: Channel = {
 }
 
 function keyStatus(overrides: Partial<KeyStatus>): KeyStatus {
-  return { index: 0, status: 1, ...overrides }
+  return { index: 0, status: 1, scope_mode: 'all', ...overrides }
 }
 
 function DialogHarness(props: { channel?: Channel }) {
@@ -780,6 +780,97 @@ test('a single static channel converts to multiple allocations without requestin
   expect(get).not.toHaveBeenCalled()
 })
 
+test.each(['all', 'allowlist', undefined] as const)(
+  'a saved list with %s scope stays limited to its own models after the channel catalog grows',
+  async (scopeMode) => {
+    const savedModels = ['model-a', 'model-b']
+    const post = await renderDialog(
+      [
+        keyStatus({
+          id: '1001',
+          rev: 3,
+          scope_mode: scopeMode,
+          models: savedModels,
+        }),
+      ],
+      { ...channel, models: 'model-a,model-b,channel-only' },
+      10
+    )
+    const user = userEvent.setup()
+    const summary = screen.getByRole('button', {
+      name: 'View models for Key 1001',
+    })
+    expect(summary).toHaveTextContent('model-a, model-b')
+    expect(summary).not.toHaveTextContent('All models')
+    await user.click(summary)
+    const details = screen.getByRole('dialog', { name: 'Allowed Models' })
+    expect(
+      within(details)
+        .getAllByRole('listitem')
+        .map((item) => item.querySelector('span')?.textContent)
+    ).toEqual(savedModels)
+    expect(within(details).queryByText('channel-only')).not.toBeInTheDocument()
+    await user.keyboard('{Escape}')
+    await waitFor(() => expect(details).not.toBeInTheDocument())
+
+    await selectKeyMenuAction(user, 'Set Models')
+    const editor = screen.getByRole('dialog', { name: 'Allowed Models' })
+    expect(
+      within(editor).getByRole('switch', { name: 'All models' })
+    ).not.toBeChecked()
+    expect(
+      [...editor.querySelectorAll('[data-slot="combobox-chip"]')].map(
+        (chip) => chip.textContent
+      )
+    ).toEqual(savedModels)
+    await user.click(within(editor).getByRole('button', { name: 'Save' }))
+    await waitFor(() =>
+      expect(post).toHaveBeenCalledWith(
+        '/api/channel/multi_key/manage',
+        expect.objectContaining({
+          action: 'set_key_models',
+          key_entry_id: '1001',
+          expected_rev: 3,
+          scope_mode: 'allowlist',
+          models: savedModels,
+        }),
+        expect.objectContaining({ singleUseAuthorization: true })
+      )
+    )
+  }
+)
+
+test('selecting every offered model saves an allowlist until the administrator explicitly enables All models', async () => {
+  const save = vi.fn()
+  render(
+    <I18nextProvider i18n={i18n}>
+      <MultiKeyModelsEditor
+        channelId={7}
+        keyIndex={0}
+        initialScopeMode='allowlist'
+        initialModels={[]}
+        channelModels={['model-a', 'model-b']}
+        isSaving={false}
+        onCancel={() => {}}
+        onConflict={() => {}}
+        onSave={save}
+      />
+    </I18nextProvider>
+  )
+  const user = userEvent.setup()
+  await user.click(screen.getByRole('combobox', { name: 'Select models' }))
+  await user.click(await screen.findByRole('option', { name: 'model-a' }))
+  await user.click(screen.getByRole('option', { name: 'model-b' }))
+  await user.keyboard('{Escape}')
+  expect(screen.getByRole('switch', { name: 'All models' })).not.toBeChecked()
+  await user.click(screen.getByRole('button', { name: 'Save' }))
+  expect(save).toHaveBeenLastCalledWith(['model-a', 'model-b'], 'allowlist')
+
+  await user.click(screen.getByRole('switch', { name: 'All models' }))
+  await user.click(screen.getByRole('button', { name: 'Save' }))
+  expect(save).toHaveBeenLastCalledWith([], 'all')
+})
+
 test('an empty explicit allowlist means no models and is submitted with the stable identity', async () => {
   const post = await renderDialog([
     keyStatus({ id: '1001', rev: 3, scope_mode: 'allowlist', models: [] }),
@@ -821,10 +912,7 @@ test.each(['all', 'allowlist'] as const)(
     await selectKeyMenuAction(user, 'Set Models')
     const editor = screen.getByRole('dialog', { name: 'Allowed Models' })
     const allModels = within(editor).getByRole('switch', { name: 'All models' })
-    expect(allModels).toHaveAttribute(
-      'aria-checked',
-      String(scopeMode === 'all')
-    )
+    expect(allModels).not.toBeChecked()
 
     await user.click(within(editor).getByRole('button', { name: 'Clear all' }))
 
@@ -859,7 +947,7 @@ test.each(['all', 'allowlist'] as const)(
 )
 
 test.each(['all', 'legacy'] as const)(
-  'opening and returning from the direct mapping shortcut leaves an empty %s scope implicit until removal is invoked',
+  'opening and returning from the direct mapping shortcut preserves an empty %s scope without inferring all-channel access',
   async (scope) => {
     vi.spyOn(api, 'get').mockResolvedValue({
       data: { success: true, data: [] },
@@ -882,7 +970,7 @@ test.each(['all', 'legacy'] as const)(
     const editor = screen.getByRole('dialog', { name: 'Allowed Models' })
     expect(
       within(editor).getByRole('button', { name: 'Remove mapped targets' })
-    ).toBeEnabled()
+    ).toHaveProperty('disabled', scope !== 'all')
     await user.click(
       within(editor).getByRole('button', { name: 'Model Mapping' })
     )
@@ -897,7 +985,7 @@ test.each(['all', 'legacy'] as const)(
     ).not.toBeInTheDocument()
     expect(
       within(returned).getByRole('switch', { name: 'All models' })
-    ).toBeChecked()
+    ).toHaveAttribute('aria-checked', String(scope === 'all'))
     expect(
       returned.querySelectorAll('[data-slot="combobox-chip"]')
     ).toHaveLength(0)
@@ -910,7 +998,7 @@ test.each(['all', 'legacy'] as const)(
           action: 'set_key_models',
           key_entry_id: '1001',
           expected_rev: 3,
-          scope_mode: 'all',
+          scope_mode: scope === 'all' ? 'all' : 'allowlist',
           models: [],
         }),
         expect.objectContaining({ singleUseAuthorization: true })
@@ -1089,7 +1177,7 @@ test.each(['allowlist', 'all', 'legacy'] as const)(
           id: '1001',
           rev: 3,
           scope_mode: scope === 'legacy' ? undefined : scope,
-          models: scope === 'allowlist' ? models : [],
+          models: scope === 'all' ? [] : models,
           remark: 'Independent operator remark',
         }),
       ],
@@ -1103,7 +1191,7 @@ test.each(['allowlist', 'all', 'legacy'] as const)(
     })
     expect(summary).toHaveClass('max-w-60')
     expect(summary.querySelector('.truncate')).not.toBeNull()
-    if (scope === 'allowlist') {
+    if (scope !== 'all') {
       expect(summary).toHaveTextContent('model-a, model-b')
       expect(summary).toHaveTextContent('+2 more')
     } else {
@@ -1468,12 +1556,11 @@ test.each([
   },
   {
     scope: 'all' as const,
-    initialModels: ['request-alias'],
+    initialModels: [],
     expectedModels: [
       'model-a',
       'model-b',
       'draft-only',
-      'request-alias',
       'model-c',
       'MODEL-C',
       'model-d',
@@ -1637,6 +1724,42 @@ test.each([
     expect(within(sibling).getByText('model-b')).toBeVisible()
   }
 )
+
+test('mapping additions turn an open all-model editor into the saved Key list without channel-only models', async () => {
+  const save = vi.fn()
+  const props = {
+    channelId: 7,
+    keyIndex: 0,
+    initialScopeMode: 'all' as const,
+    initialModels: [],
+    channelModels: ['channel-only'],
+    isSaving: false,
+    onCancel: () => {},
+    onConflict: () => {},
+    onSave: save,
+  }
+  const view = render(
+    <I18nextProvider i18n={i18n}>
+      <MultiKeyModelsEditor {...props} />
+    </I18nextProvider>
+  )
+  expect(screen.getByRole('switch', { name: 'All models' })).toBeChecked()
+  view.rerender(
+    <I18nextProvider i18n={i18n}>
+      <MultiKeyModelsEditor
+        {...props}
+        mappingModelAdditions={{ revision: 4, models: ['key-only'] }}
+      />
+    </I18nextProvider>
+  )
+  expect(screen.getByRole('switch', { name: 'All models' })).not.toBeChecked()
+  expect(screen.getByRole('button', { name: 'key-only' })).toBeVisible()
+  expect(
+    screen.queryByRole('button', { name: 'channel-only' })
+  ).not.toBeInTheDocument()
+  await userEvent.setup().click(screen.getByRole('button', { name: 'Save' }))
+  expect(save).toHaveBeenCalledExactlyOnceWith(['key-only'], 'allowlist')
+})
 
 test('Add all retains new mapping sources and rejects saving, refetching and invalidated discovery controls', async () => {
   const props = {
