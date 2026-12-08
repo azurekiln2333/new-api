@@ -1,0 +1,2 @@
+{"file":".agents/rules/billing.md","reason":"Verify token-count and billing invariants remain unchanged"}
+{"file":".trellis/spec/backend/merge-release-contract.md","reason":"Verify actual source, benchmark and release evidence"}

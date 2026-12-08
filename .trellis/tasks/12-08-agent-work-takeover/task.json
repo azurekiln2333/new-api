@@ -18,7 +18,9 @@
   "commit": null,
   "pr_url": null,
   "subtasks": [],
-  "children": [],
+  "children": [
+    "12-08-long-context-cpu"
+  ],
   "parent": null,
   "relatedFiles": [],
   "notes": "Execution approved by the user with 光速下去做 on 2026-12-08; task started. Intake and supervisor-pane closure are complete. Codex wAC:p9 coordinates native implement/check agents and retained Pi queues. User additionally authorized the narrow Pi transient-error retry correction. See research/handoff.md for current ownership, original sources and verified PR heads.",
