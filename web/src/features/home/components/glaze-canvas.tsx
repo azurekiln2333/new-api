@@ -78,7 +78,10 @@ export function GlazeCanvas(props: {
     }
     const ignite = (event: PointerEvent) => {
       if (event.pointerType === 'touch') return
-      if (event.target instanceof Element && event.target.closest('a, button')) {
+      if (
+        event.target instanceof Element &&
+        event.target.closest('a, button')
+      ) {
         return
       }
       move(event)
