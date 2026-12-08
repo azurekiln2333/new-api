@@ -19,7 +19,6 @@ For commercial licensing, please contact support@quantumnous.com
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useEffect, useRef, useState } from 'react'
 
-import { CHANNEL_CONCURRENCY_REFRESH_MS } from '@/features/channels/hooks/use-channel-concurrency'
 import { hasPermission } from '@/lib/admin-permissions'
 import { handleServerError } from '@/lib/handle-server-error'
 import { ROLE } from '@/lib/roles'
@@ -46,6 +45,10 @@ type RouteWrite =
 // Share read capacity across rendered cards; TanStack Query owns caching,
 // deduplication, retries and cancellation for each exact query identity.
 const MAX_CONCURRENT_KEY_ROUTE_READS = 4
+
+/** Base cadence; the catalog lengthens it when many visible cards are expanded. */
+export const MODEL_KEY_ROUTE_REFRESH_MS = 30_000
+
 const waitingKeyRouteReads: Array<() => void> = []
 let activeKeyRouteReads = 0
 
@@ -88,6 +91,8 @@ export function useModelKeyRouteOrder(props: {
   identity: ModelChannelPriorityQueryIdentity
   sessionId?: string
   expanded: boolean
+  visible: boolean
+  refreshInterval: number
   available: boolean
 }) {
   const client = useQueryClient()
@@ -112,11 +117,20 @@ export function useModelKeyRouteOrder(props: {
     queryKey,
     queryFn: ({ signal }) =>
       readModelKeyRouteOrder(props.model, props.group, signal),
-    enabled: props.available && props.identity.canRead && !saving && !dragging,
-    staleTime: CHANNEL_CONCURRENCY_REFRESH_MS,
-    refetchInterval: props.expanded ? CHANNEL_CONCURRENCY_REFRESH_MS : false,
+    // Offscreen expanded cards keep their snapshot without spending the page's
+    // polling allowance. They resume when visible; collapsed cards never read.
+    enabled:
+      props.available &&
+      props.identity.canRead &&
+      props.expanded &&
+      props.visible &&
+      !saving &&
+      !dragging,
+    staleTime: props.refreshInterval,
+    refetchInterval:
+      props.expanded && props.visible ? props.refreshInterval : false,
     refetchIntervalInBackground: false,
-    refetchOnReconnect: props.expanded,
+    refetchOnReconnect: props.expanded && props.visible,
     refetchOnWindowFocus: false,
     meta: { errorToast: false },
   })
