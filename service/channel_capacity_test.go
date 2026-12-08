@@ -37,7 +37,7 @@ import (
 
 func TestChannelCapacityPoolsDatabaseMatrix(t *testing.T) {
 	require.NoError(t, i18n.Init())
-	for _, dialect := range []string{"sqlite", "mysql", "postgres"} {
+	for dialectIndex, dialect := range []string{"sqlite", "mysql", "postgres"} {
 		t.Run(dialect, func(t *testing.T) {
 			var driver gorm.Dialector
 			switch dialect {
@@ -81,7 +81,7 @@ func TestChannelCapacityPoolsDatabaseMatrix(t *testing.T) {
 			for range 2 {
 				require.NoError(t, database.AutoMigrate(&model.Channel{}, &model.ChannelKeyEntry{}, &model.ChannelCapacityPolicy{}, &model.ChannelCapacityParticipant{}, &model.Ability{}, &model.Option{}))
 			}
-			for _, backend := range []string{"memory", "redis"} {
+			for backendIndex, backend := range []string{"memory", "redis"} {
 				t.Run(backend, func(t *testing.T) {
 					if backend == "redis" {
 						address := os.Getenv("TEST_REDIS_ADDR")
@@ -93,7 +93,7 @@ func TestChannelCapacityPoolsDatabaseMatrix(t *testing.T) {
 						common.RedisEnabled, common.RDB = true, client
 						t.Cleanup(func() { common.RedisEnabled = false; require.NoError(t, client.Close()) })
 					}
-					channel := model.Channel{Key: "inherited\nindependent\nunlimited", Models: "m", Group: "default", Status: common.ChannelStatusEnabled, ChannelInfo: model.ChannelInfo{IsMultiKey: true}}
+					channel := model.Channel{Id: 77000000 + dialectIndex*10 + backendIndex, Key: "inherited\nindependent\nunlimited", Models: "m", Group: "default", Status: common.ChannelStatusEnabled, ChannelInfo: model.ChannelInfo{IsMultiKey: true}}
 					channel.SetSetting(dto.ChannelSettings{MaxConcurrentRequests: common.GetPointer(3)})
 					require.NoError(t, channel.Insert())
 					channelID := channel.Id
