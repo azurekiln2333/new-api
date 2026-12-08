@@ -608,6 +608,10 @@ it.each([false, true])(
     const checkbox = within(row).getByRole('checkbox')
     await user.click(checkbox)
     expect(checkbox).toBeChecked()
+    expect(checkbox).toHaveFocus()
+    await user.keyboard(' ')
+    expect(checkbox).not.toBeChecked()
+    expect(checkbox).toHaveFocus()
     expect(
       screen.queryByRole('dialog', { name: 'Invitation code details' })
     ).not.toBeInTheDocument()
@@ -624,6 +628,26 @@ it.each([false, true])(
     ).not.toBeInTheDocument()
   }
 )
+
+it('keeps select-all focused while selecting and clearing invitation rows', async () => {
+  await renderManager([item])
+  const user = userEvent.setup()
+  const selectAll = screen.getByRole('checkbox', { name: 'Select all' })
+  const row = screen.getByRole('row', {
+    name: `Details #7: ${item.name}`,
+  })
+  await user.click(selectAll)
+  expect(selectAll).toBeChecked()
+  expect(selectAll).toHaveFocus()
+  expect(within(row).getByRole('checkbox')).toBeChecked()
+  await user.keyboard(' ')
+  expect(selectAll).not.toBeChecked()
+  expect(selectAll).toHaveFocus()
+  expect(within(row).getByRole('checkbox')).not.toBeChecked()
+  expect(
+    screen.queryByRole('dialog', { name: 'Invitation code details' })
+  ).not.toBeInTheDocument()
+})
 
 it('ignores modified invitation row clicks and clicks made while selecting text', async () => {
   await renderManager([item])

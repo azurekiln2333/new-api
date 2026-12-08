@@ -18,7 +18,7 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { getRouteApi } from '@tanstack/react-router'
-import type { ColumnDef } from '@tanstack/react-table'
+import type { CellContext, ColumnDef, HeaderContext } from '@tanstack/react-table'
 import { Download, Edit, History, Power, PowerOff, Trash2 } from 'lucide-react'
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
@@ -61,6 +61,33 @@ import { InvitationDetailsDialog } from './components/invitation-details-dialog'
 import { InvitationEditor } from './components/invitation-editor'
 
 const route = getRouteApi('/_authenticated/invitation-codes/')
+
+// TanStack renders these functions as components. Keep their identity stable so
+// selection updates retain the checkbox DOM node and its keyboard focus.
+function InvitationSelectAll(props: HeaderContext<Invitation, unknown>) {
+  const { t } = useTranslation()
+  return (
+    <Checkbox
+      aria-label={t('Select all')}
+      checked={props.table.getIsAllPageRowsSelected()}
+      indeterminate={props.table.getIsSomePageRowsSelected()}
+      onCheckedChange={(value) =>
+        props.table.toggleAllPageRowsSelected(!!value)
+      }
+    />
+  )
+}
+
+function InvitationSelectRow(props: CellContext<Invitation, unknown>) {
+  const { t } = useTranslation()
+  return (
+    <Checkbox
+      aria-label={t('Select row')}
+      checked={props.row.getIsSelected()}
+      onCheckedChange={(value) => props.row.toggleSelected(!!value)}
+    />
+  )
+}
 
 export function InvitationCodes() {
   return (
@@ -189,21 +216,8 @@ function InvitationCodesContent() {
   const columns: ColumnDef<Invitation>[] = [
     {
       id: 'select',
-      header: ({ table }) => (
-        <Checkbox
-          aria-label={t('Select all')}
-          checked={table.getIsAllPageRowsSelected()}
-          indeterminate={table.getIsSomePageRowsSelected()}
-          onCheckedChange={(value) => table.toggleAllPageRowsSelected(!!value)}
-        />
-      ),
-      cell: ({ row }) => (
-        <Checkbox
-          aria-label={t('Select row')}
-          checked={row.getIsSelected()}
-          onCheckedChange={(value) => row.toggleSelected(!!value)}
-        />
-      ),
+      header: InvitationSelectAll,
+      cell: InvitationSelectRow,
       enableSorting: false,
       enableHiding: false,
       size: 40,
