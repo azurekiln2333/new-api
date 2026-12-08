@@ -37,6 +37,9 @@ import (
 
 func TestChannelCapacityPoolsDatabaseMatrix(t *testing.T) {
 	require.NoError(t, i18n.Init())
+	// Full-package and focused CI commands share Redis but create fresh SQL
+	// fixtures. Their durable coordinator evidence must use separate identities.
+	channelNamespace := int(time.Now().UnixNano())
 	for dialectIndex, dialect := range []string{"sqlite", "mysql", "postgres"} {
 		t.Run(dialect, func(t *testing.T) {
 			var driver gorm.Dialector
@@ -93,7 +96,7 @@ func TestChannelCapacityPoolsDatabaseMatrix(t *testing.T) {
 						common.RedisEnabled, common.RDB = true, client
 						t.Cleanup(func() { common.RedisEnabled = false; require.NoError(t, client.Close()) })
 					}
-					channel := model.Channel{Id: 77000000 + dialectIndex*10 + backendIndex, Key: "inherited\nindependent\nunlimited", Models: "m", Group: "default", Status: common.ChannelStatusEnabled, ChannelInfo: model.ChannelInfo{IsMultiKey: true}}
+					channel := model.Channel{Id: channelNamespace + dialectIndex*10 + backendIndex, Key: "inherited\nindependent\nunlimited", Models: "m", Group: "default", Status: common.ChannelStatusEnabled, ChannelInfo: model.ChannelInfo{IsMultiKey: true}}
 					channel.SetSetting(dto.ChannelSettings{MaxConcurrentRequests: common.GetPointer(3)})
 					require.NoError(t, channel.Insert())
 					channelID := channel.Id
@@ -115,6 +118,19 @@ func TestChannelCapacityPoolsDatabaseMatrix(t *testing.T) {
 					assert.Nil(t, allocations[0].MaxConcurrentRequests)
 					require.NotNil(t, allocations[2].MaxConcurrentRequests)
 					assert.Zero(t, *allocations[2].MaxConcurrentRequests)
+					if backend == "redis" {
+						client := common.RDB
+						t.Cleanup(func() {
+							// Registered before lease cleanup below, so actual owners
+							// release before only this fixture's Redis evidence is retired.
+							require.NoError(t, FlushChannelCapacityDrains(context.Background()))
+							keys := []string{channelCapacityKey(channelID), channelCapacityControlKey(channelID), channelCapacityMarkerKey(channelID)}
+							for _, entryID := range []int64{0, allocations[1].EntryID, allocations[2].EntryID} {
+								keys = append(keys, channelCapacityPoolKey(channelID, entryID))
+							}
+							require.NoError(t, client.Del(context.Background(), keys...).Err())
+						})
+					}
 					var leases []*ChannelCapacityLease
 					t.Cleanup(func() {
 						for _, lease := range leases {
@@ -1408,7 +1424,7 @@ func TestChannelCapacityRedis(t *testing.T) {
 				if err != nil {
 					return nil, err
 				}
-				return &capacityLostReplyConn{Conn: conn, reader: bufio.NewReader(conn), loseReply: &loseReply}, nil
+				return &capacityLostReplyConn{Conn: conn, reader: bufio.NewReader(conn), loseReply: &loseReply, replyHead: ":"}, nil
 			},
 		})
 		t.Cleanup(func() { _ = isolated.Close() })

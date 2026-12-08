@@ -67,7 +67,7 @@ func TestChannelWaitRouting(t *testing.T) {
 			require.NoError(t, i18n.Init())
 			user, token := setupResponsesWSRequestTest(t)
 			db, logDB := model.DB, model.LOG_DB
-			require.NoError(t, db.AutoMigrate(&model.Channel{}, &model.Ability{}, &model.ChannelKeyEntry{}, &model.QuotaData{}))
+			require.NoError(t, db.AutoMigrate(&model.Channel{}, &model.Ability{}, &model.ChannelKeyEntry{}, &model.ChannelCapacityPolicy{}, &model.ChannelCapacityParticipant{}, &model.QuotaData{}))
 			require.NoError(t, logDB.AutoMigrate(&model.Log{}))
 			// These routing cases do not exercise asynchronous quota notifications.
 			require.NoError(t, db.Model(user).Update("setting", `{"billing_preference":"wallet_only","quota_warning_enabled":false}`).Error)
@@ -619,7 +619,7 @@ func TestChannelCapacityFailover(t *testing.T) {
 		} {
 			t.Run(fmt.Sprintf("cache=%t/%s", cached, tc.name), func(t *testing.T) {
 				user, _ := setupResponsesWSRequestTest(t)
-				require.NoError(t, model.DB.AutoMigrate(&model.Channel{}, &model.Ability{}, &model.ChannelKeyEntry{}))
+				require.NoError(t, model.DB.AutoMigrate(&model.Channel{}, &model.Ability{}, &model.ChannelKeyEntry{}, &model.ChannelCapacityPolicy{}, &model.ChannelCapacityParticipant{}))
 				previousRetries := common.RetryTimes
 				affinity := operation_setting.GetChannelAffinitySetting()
 				previousAffinity := *affinity

@@ -355,9 +355,14 @@ func TestChannelBalanceManagementDatabaseMatrix(t *testing.T) {
 				}))
 				t.Cleanup(server.Close)
 				channel := &model.Channel{Type: constant.ChannelTypeNewAPI, BaseURL: &server.URL, Key: "sk-stale", Name: t.Name(), Status: common.ChannelStatusManuallyDisabled}
-				require.NoError(t, db.Create(channel).Error)
+				require.NoError(t, channel.Insert())
+				_, err := model.UpdateChannelLocked(channel.Id, func(current *model.Channel) error {
+					current.Key = "sk-current"
+					return nil
+				})
+				require.NoError(t, err)
 				require.NoError(t, db.Model(&model.Channel{}).Where("id = ?", channel.Id).Updates(map[string]any{
-					"key": "sk-current", "setting": `{"max_concurrent_requests":1}`,
+					"setting": `{"max_concurrent_requests":1}`,
 					"header_override": `{"X-Key":"{api_key}","X-Static":"current","Host":"balance.example"}`,
 				}).Error)
 				ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -408,7 +413,7 @@ func TestChannelBalanceManagementDatabaseMatrix(t *testing.T) {
 				t.Cleanup(server.Close)
 				setting := `{"max_concurrent_requests":1}`
 				channel := &model.Channel{Type: constant.ChannelTypeSub2API, BaseURL: &server.URL, Key: "sk-cancel", Name: t.Name(), Balance: 17, Setting: &setting, Status: common.ChannelStatusEnabled}
-				require.NoError(t, db.Create(channel).Error)
+				require.NoError(t, channel.Insert())
 				ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 				done := make(chan struct{})
 				go func() { defer close(done); updateBalanceInRunContext(ctx, channel) }()
@@ -615,7 +620,7 @@ export function refresh(ctx) {
 									channel.Key += "\n" + second
 									channel.ChannelInfo = model.ChannelInfo{IsMultiKey: true, MultiKeySize: 2, MultiKeyUsers: map[int]int{0: 42}, MultiKeyModels: map[int][]string{0: {"model-first"}}}
 								}
-								require.NoError(t, db.Create(channel).Error)
+								require.NoError(t, channel.Insert())
 
 								if changed == "own refresh" || changed == "stored replacement used by retry" {
 									balances, detail, err := updatePluginChannelBalanceContext(context.Background(), channel, refreshPlugin, false)
@@ -723,7 +728,16 @@ export function refresh(ctx) {
 										return
 									}
 									if len(tc.updates) > 0 {
-										if err := db.Model(&model.Channel{}).Where("id = ?", channel.Id).Updates(tc.updates).Error; err != nil {
+										var err error
+										if key, changed := tc.updates["key"].(string); changed {
+											_, err = model.UpdateChannelLocked(channel.Id, func(current *model.Channel) error {
+												current.Key = key
+												return nil
+											})
+										} else {
+											err = db.Model(&model.Channel{}).Where("id = ?", channel.Id).Updates(tc.updates).Error
+										}
+										if err != nil {
 											t.Errorf("change channel while balance is pending: %v", err)
 											w.WriteHeader(http.StatusInternalServerError)
 											return
@@ -740,7 +754,7 @@ export function refresh(ctx) {
 								if provider == "plugin" {
 									channel.Type = constant.ChannelTypeTaskPlugin
 								}
-								require.NoError(t, db.Create(channel).Error)
+								require.NoError(t, channel.Insert())
 								common.MemoryCacheEnabled = cached
 								t.Cleanup(func() { common.MemoryCacheEnabled = false })
 								if cached {
@@ -777,7 +791,15 @@ export function refresh(ctx) {
 						server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 							requests.Add(1)
 							if r.URL.Path == "/second" && r.Header.Get("Authorization") == "Bearer sk-second" {
-								assert.NoError(t, db.Model(&model.Channel{}).Where("id = ?", channel.Id).Updates(updates).Error)
+								if key, changed := updates["key"].(string); changed {
+									_, err := model.UpdateChannelLocked(channel.Id, func(current *model.Channel) error {
+										current.Key = key
+										return nil
+									})
+									assert.NoError(t, err)
+								} else {
+									assert.NoError(t, db.Model(&model.Channel{}).Where("id = ?", channel.Id).Updates(updates).Error)
+								}
 							}
 							_, _ = io.WriteString(w, `{"amount":9}`)
 						}))
@@ -785,7 +807,7 @@ export function refresh(ctx) {
 						setting := fmt.Sprintf(`{"task_plugin_key":%q,"max_concurrent_requests":1}`, pluginKey)
 						channel = &model.Channel{Type: constant.ChannelTypeTaskPlugin, BaseURL: &server.URL, Key: "sk-first\nsk-second", Name: t.Name(), Setting: &setting, Status: common.ChannelStatusEnabled, Balance: 17,
 							ChannelInfo: model.ChannelInfo{IsMultiKey: true, MultiKeySize: 2}}
-						require.NoError(t, db.Create(channel).Error)
+						require.NoError(t, channel.Insert())
 						initial, err := model.UpdateChannelBalanceDetail(channel.Id, func(*model.ChannelBalanceDetail) (*model.ChannelBalanceDetail, *float64) {
 							return &model.ChannelBalanceDetail{BalanceResult: jsplugin.BalanceResult{Amount: common.GetPointer(17.0), Currency: "USD"}, Keys: map[string]model.ChannelBalanceDetail{"0": {BalanceResult: jsplugin.BalanceResult{Amount: common.GetPointer(17.0), Currency: "USD"}}}}, nil
 						})
@@ -797,7 +819,15 @@ export function refresh(ctx) {
 							require.ErrorIs(t, err, context.Canceled)
 						} else {
 							if strings.HasSuffix(changed, "before admission") {
-								require.NoError(t, db.Model(&model.Channel{}).Where("id = ?", channel.Id).Updates(updates).Error)
+								if key, keyChanged := updates["key"].(string); keyChanged {
+									_, err = model.UpdateChannelLocked(channel.Id, func(current *model.Channel) error {
+										current.Key = key
+										return nil
+									})
+									require.NoError(t, err)
+								} else {
+									require.NoError(t, db.Model(&model.Channel{}).Where("id = ?", channel.Id).Updates(updates).Error)
+								}
 							}
 							_, _, err = updatePluginChannelBalanceContext(context.Background(), channel, plugin, false)
 							require.Error(t, err)
@@ -823,7 +853,11 @@ export function refresh(ctx) {
 					if r.Header.Get("Authorization") == "Bearer sk-first" {
 						info := channel.ChannelInfo
 						info.MultiKeyStatusList = map[int]int{0: common.ChannelStatusManuallyDisabled}
-						assert.NoError(t, db.Model(&model.Channel{}).Where("id = ?", channel.Id).Update("channel_info", info).Error)
+						_, err := model.UpdateChannelLocked(channel.Id, func(current *model.Channel) error {
+							current.ChannelInfo = info
+							return nil
+						})
+						assert.NoError(t, err)
 						_, _ = io.WriteString(w, `{"amount":0}`)
 						return
 					}
@@ -833,7 +867,7 @@ export function refresh(ctx) {
 				setting := fmt.Sprintf(`{"task_plugin_key":%q,"max_concurrent_requests":1}`, pluginKey)
 				channel = &model.Channel{Type: constant.ChannelTypeTaskPlugin, BaseURL: &server.URL, Key: "sk-first\nsk-second", Name: t.Name(), Setting: &setting, Status: common.ChannelStatusEnabled, AutoBan: common.GetPointer(1),
 					ChannelInfo: model.ChannelInfo{IsMultiKey: true, MultiKeySize: 2}}
-				require.NoError(t, db.Create(channel).Error)
+				require.NoError(t, channel.Insert())
 				updateBalanceInRunContext(context.Background(), channel)
 				stored, err := model.GetChannelById(channel.Id, true)
 				require.NoError(t, err)
@@ -865,7 +899,7 @@ export function refresh(ctx) {
 				headers := `{"X-Key":"{api_key}"}`
 				channel := &model.Channel{Type: constant.ChannelTypeTaskPlugin, BaseURL: &server.URL, Key: "sk-enabled\nsk-disabled", Name: t.Name(), Setting: &setting, HeaderOverride: &headers, Status: common.ChannelStatusManuallyDisabled,
 					ChannelInfo: model.ChannelInfo{IsMultiKey: true, MultiKeySize: 2, MultiKeyStatusList: map[int]int{1: common.ChannelStatusManuallyDisabled}}}
-				require.NoError(t, db.Create(channel).Error)
+				require.NoError(t, channel.Insert())
 				ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 				var result jsplugin.BalanceResult
 				var queryErr error
@@ -911,9 +945,10 @@ export function refresh(ctx) {
 						setting := fmt.Sprintf(`{"task_plugin_key":%q,"max_concurrent_requests":1}`, pluginKey)
 						channel := &model.Channel{Type: constant.ChannelTypeTaskPlugin, BaseURL: &server.URL, Key: "sk-first\nsk-second", Name: t.Name(), Setting: &setting, Status: common.ChannelStatusEnabled,
 							ChannelInfo: model.ChannelInfo{IsMultiKey: true, MultiKeySize: 2}}
-						require.NoError(t, db.Create(channel).Error)
+						require.NoError(t, channel.Insert())
 						updates := map[string]any{}
 						wantErr := ""
+						var err error
 						switch changed {
 						case "disabled channel":
 							updates["status"], wantErr = common.ChannelStatusManuallyDisabled, "channel is no longer enabled"
@@ -928,7 +963,20 @@ export function refresh(ctx) {
 						case "built-in multi-key":
 							updates["type"], wantErr = constant.ChannelTypeNewAPI, "Multi-key channels do not support balance queries"
 						}
-						require.NoError(t, db.Model(&model.Channel{}).Where("id = ?", channel.Id).Updates(updates).Error)
+						if changed == "disabled key" {
+							_, err = model.UpdateChannelLocked(channel.Id, func(current *model.Channel) error {
+								current.ChannelInfo = updates["channel_info"].(model.ChannelInfo)
+								return nil
+							})
+						} else if changed == "replaced key" {
+							_, err = model.UpdateChannelLocked(channel.Id, func(current *model.Channel) error {
+								current.Key = updates["key"].(string)
+								return nil
+							})
+						} else {
+							err = db.Model(&model.Channel{}).Where("id = ?", channel.Id).Updates(updates).Error
+						}
+						require.NoError(t, err)
 						if changed == "built-in multi-key" {
 							_, err = updateChannelBalanceContext(context.Background(), channel)
 						} else {
