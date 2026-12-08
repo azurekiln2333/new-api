@@ -47,7 +47,10 @@ export function FilterCard(props: ComponentProps<'div'>) {
   return (
     <div
       {...props}
-      className={cn('bg-card/50 rounded-lg border p-2.5 sm:p-3', props.className)}
+      className={cn(
+        'bg-card/50 rounded-lg border p-2.5 sm:p-3',
+        props.className
+      )}
     />
   )
 }

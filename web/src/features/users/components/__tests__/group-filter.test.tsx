@@ -196,7 +196,9 @@ it('shows global summary tiles and updates the count beside User Group when the 
     ['Banned', '3'],
     ['Filtered', '12'],
   ]) {
-    expect(within(summary).getByText(label).parentElement).toHaveTextContent(value)
+    expect(within(summary).getByText(label).parentElement).toHaveTextContent(
+      value
+    )
   }
   const count = screen.getByRole('status', { name: 'Filtered users' })
   expect(count).toHaveTextContent('12 users')
@@ -212,7 +214,9 @@ it('shows global summary tiles and updates the count beside User Group when the 
     ['Normal', '8'],
     ['Banned', '3'],
   ]) {
-    expect(within(summary).getByText(label).parentElement).toHaveTextContent(value)
+    expect(within(summary).getByText(label).parentElement).toHaveTextContent(
+      value
+    )
   }
 })
 
@@ -223,7 +227,9 @@ it('shows zero matches while retaining global totals when the filters return no 
   expect(
     within(summary).getByText('Total users').parentElement
   ).toHaveTextContent('12')
-  expect(within(summary).getByText('Filtered').parentElement).toHaveTextContent('0')
+  expect(within(summary).getByText('Filtered').parentElement).toHaveTextContent(
+    '0'
+  )
   expect(
     screen.getByRole('status', { name: 'Filtered users' })
   ).toHaveTextContent('0 users')
@@ -234,9 +240,13 @@ it('uses the list total for filtered users without inventing global totals from 
 
   const summary = screen.getByRole('group', { name: 'User statistics' })
   for (const label of ['Total users', 'Normal', 'Banned']) {
-    expect(within(summary).getByText(label).parentElement).toHaveTextContent('—')
+    expect(within(summary).getByText(label).parentElement).toHaveTextContent(
+      '—'
+    )
   }
-  expect(within(summary).getByText('Filtered').parentElement).toHaveTextContent('3')
+  expect(within(summary).getByText('Filtered').parentElement).toHaveTextContent(
+    '3'
+  )
   expect(
     screen.getByRole('status', { name: 'Filtered users' })
   ).toHaveTextContent('3 users')
@@ -247,7 +257,9 @@ it('shows unavailable counts rather than zero when the list request fails', asyn
 
   const summary = screen.getByRole('group', { name: 'User statistics' })
   for (const label of ['Total users', 'Normal', 'Banned', 'Filtered']) {
-    expect(within(summary).getByText(label).parentElement).toHaveTextContent('—')
+    expect(within(summary).getByText(label).parentElement).toHaveTextContent(
+      '—'
+    )
   }
   expect(
     screen.getByRole('status', { name: 'Filtered users' })
@@ -283,29 +295,33 @@ it.each([
   ['ru', '12\u00a0345'],
   ['vi', '12.345'],
   ['invalid_locale', '12,345'],
-])('%s counts reformat after switching language', async (language, expected) => {
-  // The test environment has an empty English bundle. Give this locale the
-  // two queried labels so resolvedLanguage does not fall back to English.
-  for (const bundle of new Set([language, 'vi'])) {
-    if (bundle === 'en') continue
-    i18next.addResourceBundle(bundle, 'translation', {
-      'User statistics': 'User statistics',
-      'Total users': 'Total users',
-    })
-    languageBundles.push(bundle)
-  }
-  await i18next.changeLanguage(language)
-  await renderUsers('/users/', { totalUsers: 12345 })
+])(
+  '%s counts reformat after switching language',
+  async (language, expected) => {
+    // The test environment has an empty English bundle. Give this locale the
+    // two queried labels so resolvedLanguage does not fall back to English.
+    for (const bundle of new Set([language, 'vi'])) {
+      if (bundle === 'en') continue
+      i18next.addResourceBundle(bundle, 'translation', {
+        'User statistics': 'User statistics',
+        'Total users': 'Total users',
+      })
+      languageBundles.push(bundle)
+    }
+    await i18next.changeLanguage(language)
+    await renderUsers('/users/', { totalUsers: 12345 })
 
-  const total = within(screen.getByRole('group', { name: 'User statistics' }))
-    .getByText('Total users').parentElement
-  // Read raw text so NBSP grouping remains distinct from an ordinary space.
-  expect(total?.textContent).toBe(`Total users${expected}`)
-  await act(async () => {
-    await i18next.changeLanguage('vi')
-  })
-  await waitFor(() => expect(total?.textContent).toBe('Total users12.345'))
-})
+    const total = within(
+      screen.getByRole('group', { name: 'User statistics' })
+    ).getByText('Total users').parentElement
+    // Read raw text so NBSP grouping remains distinct from an ordinary space.
+    expect(total?.textContent).toBe(`Total users${expected}`)
+    await act(async () => {
+      await i18next.changeLanguage('vi')
+    })
+    await waitFor(() => expect(total?.textContent).toBe('Total users12.345'))
+  }
+)
 
 it('restores the user group filter from the page URL on load', async () => {
   const { get } = await renderUsers('/users/?group=%5B%22premium%22%5D')
