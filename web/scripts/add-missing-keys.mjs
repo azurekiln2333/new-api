@@ -2708,7 +2708,8 @@ const homepageTranslations = {
       'One API. A world of intelligence. Made for what you build next.',
     'Enter console': 'Enter console',
     'Explore the possibilities': 'Explore the possibilities',
-    'From a spark to your next creation.': 'From a spark to your next creation.',
+    'From a spark to your next creation.':
+      'From a spark to your next creation.',
     'Site age': 'Site age',
     'Site start date unavailable': 'Site start date unavailable',
     Days: 'Days',
@@ -2754,12 +2755,14 @@ const homepageTranslations = {
     'The Azure Kiln': 'Le four azur',
     'Intelligence, carefully crafted': 'L’intelligence, façonnée avec soin',
     'Computation is the fire.': 'Le calcul est le feu.',
-    'Intelligence, fired to celadon.': 'L’intelligence prend une teinte céladon.',
+    'Intelligence, fired to celadon.':
+      'L’intelligence prend une teinte céladon.',
     'One API. A world of intelligence. Made for what you build next.':
       'Une API. Un monde d’intelligence. Pour donner vie à votre prochaine création.',
     'Enter console': 'Ouvrir la console',
     'Explore the possibilities': 'Explorer les possibilités',
-    'From a spark to your next creation.': 'D’une étincelle à votre prochaine création.',
+    'From a spark to your next creation.':
+      'D’une étincelle à votre prochaine création.',
     'Site age': 'Depuis l’ouverture',
     'Site start date unavailable': 'Date d’ouverture non fournie',
     Days: 'Jours',
@@ -2793,7 +2796,8 @@ const homepageTranslations = {
       'Один API. Мир интеллекта. Для вашего следующего творения.',
     'Enter console': 'Открыть консоль',
     'Explore the possibilities': 'Открыть возможности',
-    'From a spark to your next creation.': 'От искры к вашему следующему творению.',
+    'From a spark to your next creation.':
+      'От искры к вашему следующему творению.',
     'Site age': 'С момента открытия',
     'Site start date unavailable': 'Дата открытия не указана',
     Days: 'Дни',

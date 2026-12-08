@@ -2,7 +2,10 @@ import { useEffect, useState } from 'react'
 
 /** Decorative effects follow live device and accessibility preferences. */
 export function useHomeMotion() {
-  const [preferences, setPreferences] = useState({ animate: false, pointer: false })
+  const [preferences, setPreferences] = useState({
+    animate: false,
+    pointer: false,
+  })
 
   useEffect(() => {
     const reduced = window.matchMedia('(prefers-reduced-motion: reduce)')

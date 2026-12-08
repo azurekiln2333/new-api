@@ -45,28 +45,38 @@ export function KilnHome(props: { isAuthenticated: boolean }) {
         <div className='kiln-hero-grid' aria-hidden='true' />
         <div className='kiln-hero-topline'>
           <span className='kiln-eyebrow'>AzureKilnAPI</span>
-          <span className='kiln-edition'>{t('Intelligence, carefully crafted')}</span>
+          <span className='kiln-edition'>
+            {t('Intelligence, carefully crafted')}
+          </span>
         </div>
 
         <div className='kiln-hero-content'>
           <div className='kiln-copy'>
             <p className='kiln-kicker'>
-              <span className='kiln-seal' aria-hidden='true'>天青</span>
+              <span className='kiln-seal' aria-hidden='true'>
+                天青
+              </span>
               <span>{t('The Azure Kiln')}</span>
             </p>
             <h1 id='kiln-title' className='kiln-title'>
               <span>{t('Computation is the fire.')}</span>
-              <span className='kiln-title-accent'>{t('Intelligence, fired to celadon.')}</span>
+              <span className='kiln-title-accent'>
+                {t('Intelligence, fired to celadon.')}
+              </span>
             </h1>
             <p className='kiln-description'>
-              {t('One API. A world of intelligence. Made for what you build next.')}
+              {t(
+                'One API. A world of intelligence. Made for what you build next.'
+              )}
             </p>
             <div className='kiln-actions'>
               <Button
                 size='lg'
                 className='kiln-primary-action'
                 render={
-                  <Link to={props.isAuthenticated ? '/dashboard' : '/sign-in'} />
+                  <Link
+                    to={props.isAuthenticated ? '/dashboard' : '/sign-in'}
+                  />
                 }
               >
                 {t('Enter console')}
@@ -110,7 +120,9 @@ export function KilnHome(props: { isAuthenticated: boolean }) {
       </section>
 
       <section id='kiln-connections' className='kiln-connections'>
-        <p className='kiln-connections-title'>{t('From a spark to your next creation.')}</p>
+        <p className='kiln-connections-title'>
+          {t('From a spark to your next creation.')}
+        </p>
         <div className='kiln-resource-links'>
           {docsUrl.startsWith('http') ? (
             <a href={docsUrl} target='_blank' rel='noopener noreferrer'>

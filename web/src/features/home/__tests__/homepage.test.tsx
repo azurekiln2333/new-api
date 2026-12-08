@@ -35,7 +35,9 @@ vi.mock('@/context/theme-provider', () => ({
   useTheme: () => ({ resolvedTheme: 'light' }),
 }))
 vi.mock('@/stores/auth-store', () => ({
-  useAuthStore: () => ({ auth: { user: state.authenticated ? { id: 1 } : null } }),
+  useAuthStore: () => ({
+    auth: { user: state.authenticated ? { id: 1 } : null },
+  }),
 }))
 vi.mock('@/hooks/use-status', () => ({
   useStatus: () => ({ status: { docs_link: 'https://docs.example.test' } }),
@@ -69,10 +71,12 @@ afterEach(() => {
 describe('kiln homepage', () => {
   test('default homepage replaces the old hero and retains console, pricing, docs and registration access', () => {
     render(<Home />)
+    expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent(
+      'Computation is the fire.'
+    )
     expect(
-      screen.getByRole('heading', { level: 1 })
-    ).toHaveTextContent('Computation is the fire.')
-    expect(screen.queryByText('Unified API Gateway for')).not.toBeInTheDocument()
+      screen.queryByText('Unified API Gateway for')
+    ).not.toBeInTheDocument()
     expect(screen.queryByText('Cherry Studio')).not.toBeInTheDocument()
     expect(screen.getByRole('link', { name: 'Enter console' })).toHaveAttribute(
       'href',
@@ -86,10 +90,9 @@ describe('kiln homepage', () => {
       'href',
       'https://docs.example.test'
     )
-    expect(screen.getByRole('link', { name: 'Create account' })).toHaveAttribute(
-      'href',
-      '/sign-up'
-    )
+    expect(
+      screen.getByRole('link', { name: 'Create account' })
+    ).toHaveAttribute('href', '/sign-up')
     expect(screen.getByRole('contentinfo')).toHaveTextContent('QuantumNous')
   })
 
@@ -108,7 +111,10 @@ describe('kiln homepage', () => {
   ])('configured $mode content retains its renderer', (scenario) => {
     state.content = scenario.content
     render(<Home />)
-    expect(screen.getByRole('article')).toHaveAttribute('data-mode', scenario.mode)
+    expect(screen.getByRole('article')).toHaveAttribute(
+      'data-mode',
+      scenario.mode
+    )
     expect(screen.queryByRole('heading')).not.toBeInTheDocument()
   })
 
@@ -139,9 +145,13 @@ describe('site age', () => {
     vi.setSystemTime(new Date((1_700_000_000 + 90_061) * 1000))
     render(<SiteAge startedAt={1_700_000_000} />)
     const timer = screen.getByRole('timer')
-    expect(timer).toHaveTextContent(/01.*Days.*01.*Hours.*01.*Minutes.*01.*Seconds/)
+    expect(timer).toHaveTextContent(
+      /01.*Days.*01.*Hours.*01.*Minutes.*01.*Seconds/
+    )
     act(() => vi.advanceTimersByTime(2000))
-    expect(timer).toHaveTextContent(/01.*Days.*01.*Hours.*01.*Minutes.*03.*Seconds/)
+    expect(timer).toHaveTextContent(
+      /01.*Days.*01.*Hours.*01.*Minutes.*03.*Seconds/
+    )
   })
 
   test('a creation timestamp received after initial loading starts the timer', () => {
