@@ -31,12 +31,12 @@ type ChannelCapacityPolicy struct {
 }
 
 type ChannelCapacityPolicyState struct {
-	Generation   int64
-	Pending      bool
-	ChannelLimit int
-	EntryLimits  map[int64]*int
-	EntryIDs map[int64]bool
-	Allocations map[int64]ChannelAllocation
+	Generation               int64
+	Pending                  bool
+	ChannelLimit             int
+	EntryLimits              map[int64]*int
+	EntryIDs                 map[int64]bool
+	Allocations              map[int64]ChannelAllocation
 	MayInitializeCoordinator bool
 }
 

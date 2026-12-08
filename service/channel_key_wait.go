@@ -38,19 +38,19 @@ func (c ChannelWaitCandidate) busyKey() string {
 
 type channelPoolWaitReservation struct {
 	allocation model.ChannelAllocation
-	pool channelCapacityPool
-	limit int
+	pool       channelCapacityPool
+	limit      int
 	generation int64
 	initialize int
-	policy *channelPoolPolicy
-	release func()
+	policy     *channelPoolPolicy
+	release    func()
 }
 
 type channelPoolWaitAttempt struct {
 	reservations []channelPoolWaitReservation
-	owner string
-	started time.Time
-	command *redis.Cmd
+	owner        string
+	started      time.Time
+	command      *redis.Cmd
 }
 
 func (l *ChannelCapacityLease) waitBusyRedisKey() string {
@@ -86,7 +86,9 @@ func (c *channelWaitCoordinator) dispatchPoolEntriesLocked(now time.Time) []*cha
 		if entry.ctx.Err() != nil {
 			if attempt := attempts[entry]; attempt != nil {
 				grant, _ := c.finishRedisPoolWait(entry, attempt)
-				if grant != nil { grant.Lease.Release() }
+				if grant != nil {
+					grant.Lease.Release()
+				}
 			}
 			entry.result <- channelWaitResult{err: channelWaitContextError(entry.ctx)}
 			if c.client != nil {
@@ -105,10 +107,14 @@ func (c *channelWaitCoordinator) dispatchPoolEntriesLocked(now time.Time) []*cha
 			for index := start; index < end; index++ {
 				candidate := entry.candidates[index]
 				policy, release, policyErr := beginChannelPoolPolicy(entry.ctx, candidate.ChannelID)
-				if policyErr != nil { continue }
+				if policyErr != nil {
+					continue
+				}
 				current, exists := policy.allocation(candidate.Allocation.EntryID)
 				release()
-				if !exists { continue }
+				if !exists {
+					continue
+				}
 				candidate.Allocation = current
 				entry.candidates[index] = candidate
 				identity := candidate.poolIdentity()
@@ -163,7 +169,9 @@ func (c *channelWaitCoordinator) prepareRedisPoolWait(entry *channelWaitEntry, p
 	entry.candidateOffset = end % len(entry.candidates)
 	reservations := make([]channelPoolWaitReservation, 0, end-start)
 	oldQueues := make([]string, 0, end-start)
-	for _, candidate := range entry.candidates[start:end] { oldQueues = append(oldQueues, candidate.queueKey()) }
+	for _, candidate := range entry.candidates[start:end] {
+		oldQueues = append(oldQueues, candidate.queueKey())
+	}
 	seen := make(map[channelCapacityPool]bool)
 	for index := start; index < end; index++ {
 		candidate := entry.candidates[index]
@@ -177,7 +185,10 @@ func (c *channelWaitCoordinator) prepareRedisPoolWait(entry *channelWaitEntry, p
 			continue
 		}
 		current, exists := policy.allocation(candidate.Allocation.EntryID)
-		if !exists { release(); continue }
+		if !exists {
+			release()
+			continue
+		}
 		candidate.Allocation = current
 		entry.candidates[index] = candidate
 		if seen[candidate.poolIdentity()] {
@@ -185,7 +196,10 @@ func (c *channelWaitCoordinator) prepareRedisPoolWait(entry *channelWaitEntry, p
 			continue
 		}
 		seen[candidate.poolIdentity()] = true
-		if poolID != candidate.poolIdentity().entryID { release(); continue }
+		if poolID != candidate.poolIdentity().entryID {
+			release()
+			continue
+		}
 		reserved := channelPoolWaitReservation{allocation: candidate.Allocation, pool: candidate.poolIdentity(), limit: limit, generation: generation, policy: policy, release: release}
 		if initialize {
 			reserved.initialize = 1
@@ -196,7 +210,9 @@ func (c *channelWaitCoordinator) prepareRedisPoolWait(entry *channelWaitEntry, p
 		return nil
 	}
 	newQueues := make([]string, 0, end-start)
-	for _, candidate := range entry.candidates[start:end] { newQueues = append(newQueues, candidate.queueKey()) }
+	for _, candidate := range entry.candidates[start:end] {
+		newQueues = append(newQueues, candidate.queueKey())
+	}
 	if !slices.Equal(oldQueues, newQueues) {
 		keys := append([]string{channelWaitGlobalKey}, oldQueues...)
 		keys = append(keys, newQueues...)
@@ -214,12 +230,14 @@ func (c *channelWaitCoordinator) prepareRedisPoolWait(entry *channelWaitEntry, p
 }
 
 func (c *channelWaitCoordinator) finishRedisPoolWait(entry *channelWaitEntry, attempt *channelPoolWaitAttempt) (*ChannelWaitGrant, *types.NewAPIError) {
-	if attempt == nil { return nil, nil }
+	if attempt == nil {
+		return nil, nil
+	}
 	reservations, owner, started := attempt.reservations, attempt.owner, attempt.started
 	result, err := attempt.command.Int64Slice()
 	selected := -1
 	if err == nil && len(result) == 2 && result[0] > 0 && result[0] <= int64(len(reservations)) {
-		selected = int(result[0])-1
+		selected = int(result[0]) - 1
 	}
 	for index, reserved := range reservations {
 		if index == selected {

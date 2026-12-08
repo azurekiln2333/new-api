@@ -25,21 +25,21 @@ const (
 	channelWaitSequenceKey      = "new-api:channel-wait:sequence"
 	channelWaitNotifications    = "new-api:channel-wait:wake"
 	channelWaitRecoveryInterval = time.Second
-	channelWaitCandidateBatch = 256
+	channelWaitCandidateBatch   = 256
 )
 
 // ChannelWaitCandidate contains a policy-approved candidate snapshot. A grant is
 // an admission reservation, not authorization: the caller must revalidate its
 // current group/key/model/pin policy before using the returned lease.
 type ChannelWaitCandidate struct {
-	ChannelID int
-	Settings  dto.ChannelSettings
+	ChannelID  int
+	Settings   dto.ChannelSettings
 	Allocation model.ChannelAllocation
 }
 
 type ChannelWaitGrant struct {
-	ChannelID int
-	Lease     *ChannelCapacityLease
+	ChannelID  int
+	Lease      *ChannelCapacityLease
 	Allocation model.ChannelAllocation
 }
 
@@ -67,14 +67,14 @@ type channelWaitResult struct {
 }
 
 type channelWaitEntry struct {
-	id         string
-	userID     int
-	ctx        context.Context
-	leaseCtx   context.Context
-	deadline   time.Time
-	candidates []ChannelWaitCandidate
-	result     chan channelWaitResult
-	sequence   int64
+	id              string
+	userID          int
+	ctx             context.Context
+	leaseCtx        context.Context
+	deadline        time.Time
+	candidates      []ChannelWaitCandidate
+	result          chan channelWaitResult
+	sequence        int64
 	candidateOffset int
 }
 
@@ -89,17 +89,17 @@ type channelUpstreamGate struct {
 // of queue length. Waiters park on their own result channel, never a Redis
 // blocking command or a periodic Redis query in each request goroutine.
 type channelWaitCoordinator struct {
-	mu      sync.Mutex
-	client  *redis.Client
-	entries []*channelWaitEntry
-	busy    map[int]*channelUpstreamGate
+	mu       sync.Mutex
+	client   *redis.Client
+	entries  []*channelWaitEntry
+	busy     map[int]*channelUpstreamGate
 	poolBusy map[channelCapacityPool]*channelUpstreamGate
-	wake    chan struct{}
-	running bool
+	wake     chan struct{}
+	running  bool
 	// Cleanup workers retain only generated owner/ticket identities, never a
 	// request context, and are bounded independently of the queue length.
 	cleanupWorkers atomic.Int32
-	nextSequence int64
+	nextSequence   int64
 }
 
 func newChannelWaitCoordinator(client *redis.Client) *channelWaitCoordinator {
@@ -301,7 +301,13 @@ func (c *channelWaitCoordinator) register(entry *channelWaitEntry, maxTotal, max
 	}
 	c.entries = append(c.entries, entry)
 	slices.SortStableFunc(c.entries, func(a, b *channelWaitEntry) int {
-		if a.sequence < b.sequence { return -1 }; if a.sequence > b.sequence { return 1 }; return 0
+		if a.sequence < b.sequence {
+			return -1
+		}
+		if a.sequence > b.sequence {
+			return 1
+		}
+		return 0
 	})
 	if !c.running {
 		c.running = true

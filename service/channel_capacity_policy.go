@@ -13,23 +13,23 @@ import (
 )
 
 type channelPoolPolicy struct {
-	mu sync.Mutex
-	database *gorm.DB
-	channelID int
-	owners int
+	mu         sync.Mutex
+	database   *gorm.DB
+	channelID  int
+	owners     int
 	registered bool
-	retired bool
-	leases map[*ChannelCapacityLease]struct{}
-	blocked bool
-	dirty bool
-	state model.ChannelCapacityPolicyState
+	retired    bool
+	leases     map[*ChannelCapacityLease]struct{}
+	blocked    bool
+	dirty      bool
+	state      model.ChannelCapacityPolicyState
 }
 
 var channelPoolPolicies = struct {
 	sync.Mutex
-	bootID string
+	bootID  string
 	entries map[int]*channelPoolPolicy
-	once sync.Once
+	once    sync.Once
 }{bootID: uuid.NewString(), entries: make(map[int]*channelPoolPolicy)}
 
 // Admission revalidates the authoritative policy under the same channel lock

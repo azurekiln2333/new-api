@@ -16,7 +16,7 @@ import (
 
 type channelCapacityPool struct {
 	channelID int
-	entryID int64
+	entryID   int64
 }
 
 var localChannelPools = struct {
