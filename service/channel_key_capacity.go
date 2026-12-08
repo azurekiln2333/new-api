@@ -157,6 +157,11 @@ func acquireAllocationChannelCapacity(ctx context.Context, allocation model.Chan
 	if apiErr != nil {
 		return nil, apiErr
 	}
+	current, exists := policy.allocation(allocation.EntryID)
+	if !exists || current.Revision != allocation.Revision || current.Key != allocation.Key {
+		releasePolicy()
+		return nil, channelCapacityError(types.ErrorCodeChannelCapacityUnavailable)
+	}
 	poolEntryID, limit, generation, mayInitialize := policy.target(allocation.EntryID)
 	if generation == 0 {
 		releasePolicy()
@@ -174,6 +179,11 @@ func acquireAllocationChannelCapacity(ctx context.Context, allocation model.Chan
 			lease.ctx = bound
 			policy.attachLease(lease, releasePolicy)
 		})
+		if lease.Err() != nil {
+			err := lease.Err()
+			lease.Release()
+			return nil, err
+		}
 		return lease, nil
 	}
 	pool := channelCapacityPool{channelID: allocation.ChannelID, entryID: poolEntryID}

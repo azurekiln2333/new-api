@@ -36,10 +36,42 @@ type ChannelCapacityPolicyState struct {
 	ChannelLimit int
 	EntryLimits  map[int64]*int
 	EntryIDs map[int64]bool
+	Allocations map[int64]ChannelAllocation
 	MayInitializeCoordinator bool
 }
 
 var ErrChannelCapacityBootRetired = errors.New("channel capacity boot was retired")
+
+func channelCapacityFingerprint(channel *Channel) string {
+	limit := 0
+	if configured := channel.GetSetting().MaxConcurrentRequests; configured != nil {
+		limit = *configured
+	}
+	ids := slices.Clone(channel.KeyEntryIDs)
+	slices.Sort(ids)
+	var fingerprint strings.Builder
+	fmt.Fprintf(&fingerprint, "%d;", limit)
+	for _, id := range ids {
+		if configured := channel.KeyEntryConcurrentRequests[id]; configured != nil {
+			fmt.Fprintf(&fingerprint, "%d:%d;", id, *configured)
+		} else {
+			fmt.Fprintf(&fingerprint, "%d:inherit;", id)
+		}
+	}
+	digest := sha256.Sum256([]byte(fingerprint.String()))
+	return hex.EncodeToString(digest[:])
+}
+
+// markChannelCapacityPolicyPendingTx runs in the configuration transaction.
+// Only serving channels have a policy row; fresh, never-served allocations do
+// not need a drain. Older migration fixtures can lack the additive policy table.
+func markChannelCapacityPolicyPendingTx(tx *gorm.DB, channel *Channel) error {
+	if !tx.Migrator().HasTable(&ChannelCapacityPolicy{}) {
+		return nil
+	}
+	desired := channelCapacityFingerprint(channel)
+	return tx.Model(&ChannelCapacityPolicy{}).Where("channel_id = ? AND fingerprint <> ?", channel.Id, desired).Update("pending_fingerprint", desired).Error
+}
 
 // UpdateChannelCapacityParticipant serializes new local active epochs with
 // policy changes on the channel's existing row lock. Policy activation requires
@@ -62,21 +94,15 @@ func UpdateChannelCapacityParticipant(ctx context.Context, channelID int, bootID
 		if limit := channel.GetSetting().MaxConcurrentRequests; limit != nil {
 			state.ChannelLimit = *limit
 		}
-		ids := slices.Clone(channel.KeyEntryIDs)
-		state.EntryIDs = make(map[int64]bool, len(ids))
-		slices.Sort(ids)
-		var fingerprint strings.Builder
-		fmt.Fprintf(&fingerprint, "%d;", state.ChannelLimit)
-		for _, id := range ids {
+		state.EntryIDs = make(map[int64]bool, len(channel.KeyEntryIDs))
+		state.Allocations = make(map[int64]ChannelAllocation, len(channel.KeyEntryIDs))
+		for index, id := range channel.KeyEntryIDs {
 			state.EntryIDs[id] = true
-			if limit := state.EntryLimits[id]; limit != nil {
-				fmt.Fprintf(&fingerprint, "%d:%d;", id, *limit)
-			} else {
-				fmt.Fprintf(&fingerprint, "%d:inherit;", id)
+			if allocation, ok := channel.ChannelAllocationByPosition(index); ok {
+				state.Allocations[id] = allocation
 			}
 		}
-		digest := sha256.Sum256([]byte(fingerprint.String()))
-		desired := hex.EncodeToString(digest[:])
+		desired := channelCapacityFingerprint(&channel)
 		var policy ChannelCapacityPolicy
 		err := tx.Where("channel_id = ?", channelID).First(&policy).Error
 		if err == gorm.ErrRecordNotFound {

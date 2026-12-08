@@ -573,7 +573,10 @@ func persistKeyEntries(tx *gorm.DB, channel *Channel, entries, retired []Channel
 		}
 	}
 	channel.ChannelInfo.KeyEntryRevision++
-	return channel.applyKeyEntryProjection(entries)
+	if err := channel.applyKeyEntryProjection(entries); err != nil {
+		return err
+	}
+	return markChannelCapacityPolicyPendingTx(tx, channel)
 }
 
 type KeyEdit struct{ Replace bool }

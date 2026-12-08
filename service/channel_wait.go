@@ -25,6 +25,7 @@ const (
 	channelWaitSequenceKey      = "new-api:channel-wait:sequence"
 	channelWaitNotifications    = "new-api:channel-wait:wake"
 	channelWaitRecoveryInterval = time.Second
+	channelWaitCandidateBatch = 256
 )
 
 // ChannelWaitCandidate contains a policy-approved candidate snapshot. A grant is
@@ -56,6 +57,8 @@ type ChannelWaiter struct {
 	maxTotal    int
 	maxUser     int
 	coordinator *channelWaitCoordinator
+	ticketID    string
+	sequence    int64
 }
 
 type channelWaitResult struct {
@@ -71,6 +74,8 @@ type channelWaitEntry struct {
 	deadline   time.Time
 	candidates []ChannelWaitCandidate
 	result     chan channelWaitResult
+	sequence   int64
+	candidateOffset int
 }
 
 type channelUpstreamGate struct {
@@ -94,6 +99,7 @@ type channelWaitCoordinator struct {
 	// Cleanup workers retain only generated owner/ticket identities, never a
 	// request context, and are bounded independently of the queue length.
 	cleanupWorkers atomic.Int32
+	nextSequence int64
 }
 
 func newChannelWaitCoordinator(client *redis.Client) *channelWaitCoordinator {
@@ -170,7 +176,7 @@ func (w *ChannelWaiter) Wait(ctx context.Context, candidates []ChannelWaitCandid
 	if waitCtx.Err() != nil {
 		return nil, channelWaitContextError(waitCtx)
 	}
-	if len(candidates) == 0 || len(candidates) > 256 {
+	if len(candidates) == 0 {
 		return nil, types.NewErrorWithStatusCode(errors.New("no eligible channel to wait for"), types.ErrorCodeInvalidRequest, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
 	}
 	seen := make(map[channelCapacityPool]bool, len(candidates))
@@ -185,10 +191,14 @@ func (w *ChannelWaiter) Wait(ctx context.Context, candidates []ChannelWaitCandid
 	// expiry must use that effective deadline so a crashed gateway cannot leave
 	// its already-expired request blocking peers until the longer queue limit.
 	deadline, _ := waitCtx.Deadline()
-	entry := &channelWaitEntry{id: uuid.NewString(), userID: w.userID, ctx: waitCtx, leaseCtx: ctx, deadline: deadline, candidates: slices.Clone(candidates), result: make(chan channelWaitResult, 1)}
+	if w.ticketID == "" {
+		w.ticketID = uuid.NewString()
+	}
+	entry := &channelWaitEntry{id: w.ticketID, sequence: w.sequence, userID: w.userID, ctx: waitCtx, leaseCtx: ctx, deadline: deadline, candidates: slices.Clone(candidates), result: make(chan channelWaitResult, 1)}
 	if apiErr := w.coordinator.register(entry, w.maxTotal, w.maxUser); apiErr != nil {
 		return nil, apiErr
 	}
+	w.sequence = entry.sequence
 	defer w.coordinator.remove(entry)
 	select {
 	case result := <-entry.result:
@@ -253,7 +263,7 @@ func (c *channelWaitCoordinator) register(entry *channelWaitEntry, maxTotal, max
 			keys = append(keys, candidate.queueKey())
 		}
 		ctx, cancel := context.WithTimeout(entry.ctx, channelCapacityAdmissionTimeout())
-		registered, err := channelWaitRegisterScript.Run(ctx, c.client, keys, entry.id, time.Until(entry.deadline).Milliseconds(), maxTotal, maxUser).Int()
+		registered, err := channelWaitRegisterScript.Run(ctx, c.client, keys, entry.id, time.Until(entry.deadline).Milliseconds(), maxTotal, maxUser, entry.sequence).Int64()
 		cancel()
 		if err != nil {
 			logChannelWaitRedisError(entry, channelCapacityQueueRegisterPhase, channelCapacityRedisErrorClass(err))
@@ -263,6 +273,7 @@ func (c *channelWaitCoordinator) register(entry *channelWaitEntry, maxTotal, max
 		if registered == 0 {
 			return channelCapacityError(types.ErrorCodeChannelCapacityQueueFull)
 		}
+		entry.sequence = registered
 	}
 	c.mu.Lock()
 	if entry.ctx.Err() != nil {
@@ -283,8 +294,15 @@ func (c *channelWaitCoordinator) register(entry *channelWaitEntry, maxTotal, max
 		if len(c.entries) >= maxTotal || userCount >= maxUser {
 			return channelCapacityError(types.ErrorCodeChannelCapacityQueueFull)
 		}
+		if entry.sequence == 0 {
+			c.nextSequence++
+			entry.sequence = c.nextSequence
+		}
 	}
 	c.entries = append(c.entries, entry)
+	slices.SortStableFunc(c.entries, func(a, b *channelWaitEntry) int {
+		if a.sequence < b.sequence { return -1 }; if a.sequence > b.sequence { return 1 }; return 0
+	})
 	if !c.running {
 		c.running = true
 		go c.run()
@@ -773,12 +791,14 @@ if expiry and tonumber(expiry)>now then
   for i=4,#KEYS do
     if not redis.call('ZSCORE',KEYS[i],ARGV[1]) then return 0 end
   end
+  if ARGV[5] then return tonumber(redis.call('ZSCORE',KEYS[4],ARGV[1])) end
   return 1
 end
 redis.call('ZREMRANGEBYSCORE', KEYS[1], '-inf', now)
 redis.call('ZREMRANGEBYSCORE', KEYS[2], '-inf', now)
 if ttl <= 0 or redis.call('ZCARD',KEYS[1]) >= tonumber(ARGV[3]) or redis.call('ZCARD',KEYS[2]) >= tonumber(ARGV[4]) then return 0 end
-local seq = redis.call('INCR', KEYS[3])
+local seq = tonumber(ARGV[5]) or 0
+if seq<=0 then seq=redis.call('INCR', KEYS[3]) end
 redis.call('ZADD', KEYS[1], now+ttl, ARGV[1])
 redis.call('ZADD', KEYS[2], now+ttl, ARGV[1])
 local function retain(key)
@@ -786,6 +806,7 @@ local function retain(key)
 end
 for i=4,#KEYS do redis.call('ZADD',KEYS[i],seq,ARGV[1]); retain(KEYS[i]) end
 retain(KEYS[1]); retain(KEYS[2])
+if ARGV[5] then return seq end
 return 1
 `)
 

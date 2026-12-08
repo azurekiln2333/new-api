@@ -32,8 +32,9 @@ var channelPoolPolicies = struct {
 	once sync.Once
 }{bootID: uuid.NewString(), entries: make(map[int]*channelPoolPolicy)}
 
-// Only epoch boundaries write SQL. All admitted local owners keep that durable
-// participant active, even while an unlimited request cannot reach Redis.
+// Admission revalidates the authoritative policy under the same channel lock
+// as configuration writes. Keeping an epoch active is not permission to start
+// another request after a concurrent administrator has installed a drain gate.
 func beginChannelPoolPolicy(ctx context.Context, channelID int) (*channelPoolPolicy, func(), *types.NewAPIError) {
 	channelPoolPolicies.Lock()
 	policy := channelPoolPolicies.entries[channelID]
@@ -48,16 +49,14 @@ func beginChannelPoolPolicy(ctx context.Context, channelID int) (*channelPoolPol
 	if policy.retired {
 		return nil, nil, channelCapacityError(types.ErrorCodeChannelCapacityUnavailable)
 	}
-	if !policy.registered {
-		state, err := model.UpdateChannelCapacityParticipant(ctx, channelID, channelPoolPolicies.bootID, true, false, policy.database)
-		if err != nil {
-			return nil, nil, channelCapacityError(types.ErrorCodeChannelCapacityUnavailable)
-		}
-		policy.state = state
-		policy.blocked = state.Pending
-		policy.dirty = true
-		policy.registered = !state.Pending
+	state, err := model.UpdateChannelCapacityParticipant(ctx, channelID, channelPoolPolicies.bootID, true, false, policy.database)
+	if err != nil {
+		return nil, nil, channelCapacityError(types.ErrorCodeChannelCapacityUnavailable)
 	}
+	policy.state = state
+	policy.blocked = state.Pending
+	policy.dirty = true
+	policy.registered = !state.Pending
 	if policy.blocked {
 		return nil, nil, channelCapacityError(types.ErrorCodeChannelCapacitySaturated)
 	}
@@ -136,6 +135,7 @@ func FlushChannelCapacityDrains(ctx context.Context) error {
 		entries = append(entries, entry)
 	}
 	channelPoolPolicies.Unlock()
+	var failures []error
 	for _, entry := range entries {
 		entry.mu.Lock()
 		if entry.owners != 0 || !entry.dirty || entry.retired {
@@ -143,16 +143,21 @@ func FlushChannelCapacityDrains(ctx context.Context) error {
 			continue
 		}
 		state, err := model.UpdateChannelCapacityParticipant(ctx, entry.channelID, channelPoolPolicies.bootID, false, false, entry.database)
-		if err == nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			// No allocation on a deleted channel can admit new work. The local
+			// epoch is already proven idle; do not keep polling a removed row.
+			entry.dirty, entry.registered, entry.blocked = false, false, true
+			err = nil
+		} else if err == nil {
 			entry.state, entry.dirty, entry.registered = state, false, false
 			entry.blocked = state.Pending
 		}
 		entry.mu.Unlock()
 		if err != nil {
-			return err
+			failures = append(failures, err)
 		}
 	}
-	return nil
+	return errors.Join(failures...)
 }
 
 func (p *channelPoolPolicy) attachLease(lease *ChannelCapacityLease, release func()) {
@@ -183,4 +188,11 @@ func (p *channelPoolPolicy) target(entryID int64) (int64, int, int64, bool) {
 		return entryID, *limit, p.state.Generation, initialize
 	}
 	return 0, p.state.ChannelLimit, p.state.Generation, initialize
+}
+
+func (p *channelPoolPolicy) allocation(entryID int64) (model.ChannelAllocation, bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	allocation, ok := p.state.Allocations[entryID]
+	return allocation, ok
 }

@@ -1627,7 +1627,20 @@ func (channel *Channel) UpdateConfig() error {
 }
 
 func (channel *Channel) saveConfiguration(omit ...string) error {
-	if err := DB.Model(channel).Omit(omit...).Updates(channel).Error; err != nil {
+	if err := DB.Transaction(func(tx *gorm.DB) error {
+		var current Channel
+		if err := lockForUpdate(tx).First(&current, "id = ?", channel.Id).Error; err != nil {
+			return err
+		}
+		if err := tx.Model(channel).Omit(omit...).Updates(channel).Error; err != nil {
+			return err
+		}
+		var updated Channel
+		if err := tx.First(&updated, "id = ?", channel.Id).Error; err != nil {
+			return err
+		}
+		return markChannelCapacityPolicyPendingTx(tx, &updated)
+	}); err != nil {
 		return err
 	}
 	defer BumpSyncTopic(SyncTopicChannels)

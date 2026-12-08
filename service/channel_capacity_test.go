@@ -25,10 +25,184 @@ import (
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/gin-gonic/gin"
+	"github.com/glebarez/sqlite"
 	"github.com/go-redis/redis/v8"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"gorm.io/driver/mysql"
+	"gorm.io/driver/postgres"
+	"gorm.io/gorm"
+	"gorm.io/gorm/logger"
 )
+
+func TestChannelCapacityPoolsDatabaseMatrix(t *testing.T) {
+	require.NoError(t, i18n.Init())
+	for _, dialect := range []string{"sqlite", "mysql", "postgres"} {
+		t.Run(dialect, func(t *testing.T) {
+			var driver gorm.Dialector
+			switch dialect {
+			case "sqlite":
+				driver = sqlite.Open(t.TempDir()+"/capacity.db")
+			case "mysql":
+				if os.Getenv("TEST_MYSQL_DSN") == "" { t.Skip("TEST_MYSQL_DSN missing") }
+				driver = mysql.Open(os.Getenv("TEST_MYSQL_DSN"))
+			case "postgres":
+				if os.Getenv("TEST_POSTGRES_DSN") == "" { t.Skip("TEST_POSTGRES_DSN missing") }
+				driver = postgres.Open(os.Getenv("TEST_POSTGRES_DSN"))
+			}
+			database, err := gorm.Open(driver, &gorm.Config{Logger: logger.Default.LogMode(logger.Silent)})
+			require.NoError(t, err)
+			connection, err := database.DB()
+			require.NoError(t, err)
+			connection.SetMaxOpenConns(1)
+			oldDB, oldType := model.DB, common.MainDatabaseType()
+			oldRedis, oldClient := common.RedisEnabled, common.RDB
+			model.DB = database
+			common.SetMainDatabaseType(common.DatabaseType(dialect))
+			common.RedisEnabled = false
+			t.Cleanup(func() {
+				require.NoError(t, FlushChannelCapacityDrains(context.Background()))
+				channelPoolPolicies.Lock()
+				for id, policy := range channelPoolPolicies.entries {
+					if policy.database == database { delete(channelPoolPolicies.entries, id) }
+				}
+				channelPoolPolicies.Unlock()
+				model.DB = oldDB
+				common.SetMainDatabaseType(oldType)
+				common.RedisEnabled, common.RDB = oldRedis, oldClient
+				require.NoError(t, connection.Close())
+			})
+			for range 2 {
+				require.NoError(t, database.AutoMigrate(&model.Channel{}, &model.ChannelKeyEntry{}, &model.ChannelCapacityPolicy{}, &model.ChannelCapacityParticipant{}, &model.Ability{}, &model.Option{}))
+			}
+			for _, backend := range []string{"memory", "redis"} {
+				t.Run(backend, func(t *testing.T) {
+					if backend == "redis" {
+						address := os.Getenv("TEST_REDIS_ADDR")
+						if address == "" { t.Skip("TEST_REDIS_ADDR missing") }
+						client := redis.NewClient(&redis.Options{Addr: address, MaxRetries: -1})
+						require.NoError(t, client.Ping(t.Context()).Err())
+						common.RedisEnabled, common.RDB = true, client
+						t.Cleanup(func() { common.RedisEnabled = false; require.NoError(t, client.Close()) })
+					}
+					channel := model.Channel{Key: "inherited\nindependent\nunlimited", Models: "m", Group: "default", Status: common.ChannelStatusEnabled, ChannelInfo: model.ChannelInfo{IsMultiKey: true}}
+					channel.SetSetting(dto.ChannelSettings{MaxConcurrentRequests: common.GetPointer(3)})
+					require.NoError(t, channel.Insert())
+					channelID := channel.Id
+					t.Cleanup(func() {
+						for _, row := range []any{&model.ChannelCapacityParticipant{}, &model.ChannelCapacityPolicy{}, &model.ChannelKeyEntry{}, &model.Ability{}} {
+							require.NoError(t, database.Where("channel_id = ?", channelID).Delete(row).Error)
+						}
+						require.NoError(t, database.Delete(&model.Channel{}, channelID).Error)
+					})
+					require.NoError(t, database.Model(&model.ChannelKeyEntry{}).Where("id = ?", channel.KeyEntryIDs[1]).Update("max_concurrent_requests", 3).Error)
+					require.NoError(t, database.Model(&model.ChannelKeyEntry{}).Where("id = ?", channel.KeyEntryIDs[2]).Update("max_concurrent_requests", 0).Error)
+					require.NoError(t, database.First(&channel, channelID).Error)
+					allocations := make([]model.ChannelAllocation, 3)
+					for i := range allocations {
+						var ok bool
+						allocations[i], ok = channel.ChannelAllocationByPosition(i)
+						require.True(t, ok)
+					}
+					assert.Nil(t, allocations[0].MaxConcurrentRequests)
+					require.NotNil(t, allocations[2].MaxConcurrentRequests)
+					assert.Zero(t, *allocations[2].MaxConcurrentRequests)
+					var leases []*ChannelCapacityLease
+					t.Cleanup(func() { for _, lease := range leases { lease.Release() } })
+					for _, allocation := range allocations[:2] {
+						for range 3 {
+							lease, apiErr := AcquireAllocationChannelCapacity(t.Context(), allocation)
+							require.Nil(t, apiErr)
+							leases = append(leases, lease)
+						}
+						_, apiErr := AcquireAllocationChannelCapacity(t.Context(), allocation)
+						require.NotNil(t, apiErr)
+						assert.Equal(t, types.ErrorCodeChannelCapacitySaturated, apiErr.GetErrorCode())
+					}
+					assert.EqualValues(t, 6, *ReadChannelConcurrency(t.Context(), []int{channelID})[channelID].Current)
+					for range 4 {
+						lease, apiErr := AcquireAllocationChannelCapacity(t.Context(), allocations[2])
+						require.Nil(t, apiErr)
+						leases = append(leases, lease)
+					}
+					assert.EqualValues(t, 10, *ReadChannelConcurrency(t.Context(), []int{channelID})[channelID].Current)
+					coordinator := newChannelWaitCoordinator(common.RDB)
+					if backend == "memory" { coordinator.client = nil }
+					coordinator.running = true
+					first := channelWaitTestEntry(1, ChannelWaitCandidate{ChannelID: channelID, Allocation: allocations[1]})
+					second := channelWaitTestEntry(2, first.candidates...)
+					require.Nil(t, coordinator.register(first, 10, 10))
+					require.Nil(t, coordinator.register(second, 10, 10))
+					t.Cleanup(func() { coordinator.remove(first); coordinator.remove(second) })
+					dispatchChannelWaitTest(coordinator)
+					assert.Empty(t, first.result)
+					leases[3].Release()
+					dispatchChannelWaitTest(coordinator)
+					select {
+					case result := <-first.result:
+						require.Nil(t, result.err)
+						require.NotNil(t, result.grant)
+						assert.Equal(t, allocations[1].EntryID, result.grant.Allocation.EntryID)
+						leases = append(leases, result.grant.Lease)
+					default: require.FailNow(t, "first independent-pool waiter did not acquire the freed slot")
+					}
+					assert.Empty(t, second.result, "overlapping waiters preserve FIFO")
+					coordinator.remove(second)
+					for _, lease := range leases { lease.Release(); lease.Release() }
+					require.NoError(t, FlushChannelCapacityDrains(t.Context()))
+					// A remote participant stays active without a heartbeat or Redis owner.
+					state, err := model.UpdateChannelCapacityParticipant(t.Context(), channelID, "stopped-peer", true, false)
+					require.NoError(t, err)
+					lease, apiErr := AcquireAllocationChannelCapacity(t.Context(), allocations[0])
+					require.Nil(t, apiErr)
+					leases = append(leases, lease)
+					channel.SetSetting(dto.ChannelSettings{MaxConcurrentRequests: common.GetPointer(1)})
+					require.NoError(t, channel.Update())
+					_, apiErr = AcquireAllocationChannelCapacity(t.Context(), allocations[1])
+					require.NotNil(t, apiErr, "policy edits freeze even unchanged independent pools")
+					lease.Release()
+					require.NoError(t, FlushChannelCapacityDrains(t.Context()))
+					_, apiErr = AcquireAllocationChannelCapacity(t.Context(), allocations[1])
+					require.NotNil(t, apiErr, "a peer's absent heartbeat is not drain proof")
+					require.ErrorIs(t, database.Transaction(func(tx *gorm.DB) error { return model.RetireChannelCapacityParticipantTx(tx, channelID, "stopped-peer", state.Generation+1) }), model.ErrChannelKeyEntryRevisionStale)
+					require.NoError(t, database.Transaction(func(tx *gorm.DB) error { return model.RetireChannelCapacityParticipantTx(tx, channelID, "stopped-peer", state.Generation) }))
+					require.ErrorIs(t, database.Transaction(func(tx *gorm.DB) error { return model.RetireChannelCapacityParticipantTx(tx, channelID, "stopped-peer", state.Generation) }), model.ErrChannelKeyEntryRevisionStale)
+					_, err = model.UpdateChannelCapacityParticipant(t.Context(), channelID, "stopped-peer", true, false)
+					require.ErrorIs(t, err, model.ErrChannelCapacityBootRetired)
+					require.NoError(t, FlushChannelCapacityDrains(t.Context()))
+					replacement, apiErr := AcquireAllocationChannelCapacity(t.Context(), allocations[0])
+					require.Nil(t, apiErr)
+					leases = append(leases, replacement)
+					_, apiErr = AcquireAllocationChannelCapacity(t.Context(), allocations[0])
+					require.NotNil(t, apiErr, "the drained generation installs the new cap")
+					// Stale/deleted candidates in the first bounded page must not
+					// permanently hide an eligible pool beyond the old 256-row cap.
+					candidates := make([]ChannelWaitCandidate, channelWaitCandidateBatch+1)
+					for i := range channelWaitCandidateBatch {
+						allocation := allocations[1]
+						allocation.EntryID = 1000000000+int64(i)
+						candidates[i] = ChannelWaitCandidate{ChannelID: channelID, Allocation: allocation}
+					}
+					candidates[channelWaitCandidateBatch] = ChannelWaitCandidate{ChannelID: channelID, Allocation: allocations[2]}
+					tail := channelWaitTestEntry(3, candidates...)
+					require.Nil(t, coordinator.register(tail, 10, 10))
+					t.Cleanup(func() { coordinator.remove(tail) })
+					dispatchChannelWaitTest(coordinator)
+					assert.Empty(t, tail.result)
+					dispatchChannelWaitTest(coordinator)
+					select {
+					case result := <-tail.result:
+						require.Nil(t, result.err)
+						require.NotNil(t, result.grant)
+						assert.Equal(t, allocations[2].EntryID, result.grant.Allocation.EntryID)
+						leases = append(leases, result.grant.Lease)
+					default: require.FailNow(t, "rotation did not reach the eligible tail pool")
+					}
+				})
+			}
+		})
+	}
+}
 
 func TestChannelCapacityLocalLifecycle(t *testing.T) {
 	require.NoError(t, i18n.Init())

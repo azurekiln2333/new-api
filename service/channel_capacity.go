@@ -750,6 +750,11 @@ func acquireUnlimitedChannelCapacity(ctx context.Context, channelID int, entryID
 		counted, err = channelCapacityCountAdmitScript.Run(commandCtx, common.RDB, []string{key}, owner, channelCapacityLeaseTTL.Milliseconds()).Int()
 	}
 	cancel()
+	if lease.poolPolicy != nil && err == nil && counted == -1 {
+		lease.client, lease.key, lease.owner = common.RDB, key, owner
+		lease.cancel(channelCapacityError(types.ErrorCodeChannelCapacityUnavailable))
+		return lease
+	}
 	if err == nil && counted == 1 {
 		lease.client, lease.key, lease.owner = common.RDB, key, owner
 		lease.done = make(chan struct{})
@@ -952,6 +957,11 @@ func (l *ChannelCapacityLease) refreshUnlimited() bool {
 			return l.reconcileTelemetry(marked)
 		}
 		l.markTelemetryLost()
+		if l.publishTelemetryMarker() == nil {
+			l.telemetryMu.Lock()
+			l.telemetryMarker = true
+			l.telemetryMu.Unlock()
+		}
 		return false
 	}
 	l.telemetryMu.Lock()
