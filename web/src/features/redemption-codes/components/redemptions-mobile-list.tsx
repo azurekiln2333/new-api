@@ -16,8 +16,9 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import type { Table as TanstackTable } from '@tanstack/react-table'
+import type { Row, Table as TanstackTable } from '@tanstack/react-table'
 import { Database } from 'lucide-react'
+import type { ComponentProps } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { DISABLED_ROW_MOBILE } from '@/components/data-table'
@@ -73,6 +74,9 @@ function RedemptionsMobileSkeleton() {
 interface RedemptionsMobileListProps {
   table: TanstackTable<Redemption>
   isLoading: boolean
+  getRowProps: (
+    row: Row<Redemption>
+  ) => Omit<ComponentProps<'div'>, 'children' | 'className'>
 }
 
 export function RedemptionsMobileList(props: RedemptionsMobileListProps) {
@@ -114,9 +118,11 @@ export function RedemptionsMobileList(props: RedemptionsMobileListProps) {
 
         return (
           <div
+            {...props.getRowProps(row)}
             key={row.id}
+            role='group'
             className={cn(
-              'bg-card space-y-2.5 border-b px-3 py-2.5 last:border-b-0',
+              'bg-card focus-visible:ring-ring cursor-pointer space-y-2.5 border-b px-3 py-2.5 last:border-b-0 focus-visible:ring-2 focus-visible:ring-inset focus-visible:outline-none',
               expired || redemption.status !== REDEMPTION_STATUS.ENABLED
                 ? DISABLED_ROW_MOBILE
                 : undefined

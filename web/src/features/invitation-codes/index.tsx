@@ -18,7 +18,11 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { getRouteApi } from '@tanstack/react-router'
-import type { ColumnDef } from '@tanstack/react-table'
+import type {
+  CellContext,
+  ColumnDef,
+  HeaderContext,
+} from '@tanstack/react-table'
 import { Download, Edit, History, Power, PowerOff, Trash2 } from 'lucide-react'
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
@@ -31,6 +35,7 @@ import { ConfirmDialog } from '@/components/confirm-dialog'
 import {
   DataTableBulkActions,
   DataTablePage,
+  DataTableRow,
   DataTableRowActionMenu,
   TruncatedCell,
   useDataTable,
@@ -46,6 +51,7 @@ import {
   DropdownMenuSeparator,
   DropdownMenuShortcut,
 } from '@/components/ui/dropdown-menu'
+import { useRowDetails } from '@/hooks/use-row-details'
 import { useTableUrlState } from '@/hooks/use-table-url-state'
 import { formatTimestampToDate } from '@/lib/format'
 
@@ -55,9 +61,37 @@ import {
   updateInvitation,
   type Invitation,
 } from './api'
+import { InvitationDetailsDialog } from './components/invitation-details-dialog'
 import { InvitationEditor } from './components/invitation-editor'
 
 const route = getRouteApi('/_authenticated/invitation-codes/')
+
+// TanStack renders these functions as components. Keep their identity stable so
+// selection updates retain the checkbox DOM node and its keyboard focus.
+function InvitationSelectAll(props: HeaderContext<Invitation, unknown>) {
+  const { t } = useTranslation()
+  return (
+    <Checkbox
+      aria-label={t('Select all')}
+      checked={props.table.getIsAllPageRowsSelected()}
+      indeterminate={props.table.getIsSomePageRowsSelected()}
+      onCheckedChange={(value) =>
+        props.table.toggleAllPageRowsSelected(!!value)
+      }
+    />
+  )
+}
+
+function InvitationSelectRow(props: CellContext<Invitation, unknown>) {
+  const { t } = useTranslation()
+  return (
+    <Checkbox
+      aria-label={t('Select row')}
+      checked={props.row.getIsSelected()}
+      onCheckedChange={(value) => props.row.toggleSelected(!!value)}
+    />
+  )
+}
 
 export function InvitationCodes() {
   return (
@@ -97,6 +131,10 @@ function InvitationCodesContent() {
         status
       ),
   })
+  const details = useRowDetails(
+    query.data?.items ?? [],
+    JSON.stringify([state.pagination, state.globalFilter, status])
+  )
   const refresh = () =>
     queryClient.invalidateQueries({ queryKey: ['invitations'] })
   // Patch every cached page from the committed values, filtered the same way the
@@ -182,21 +220,8 @@ function InvitationCodesContent() {
   const columns: ColumnDef<Invitation>[] = [
     {
       id: 'select',
-      header: ({ table }) => (
-        <Checkbox
-          aria-label={t('Select all')}
-          checked={table.getIsAllPageRowsSelected()}
-          indeterminate={table.getIsSomePageRowsSelected()}
-          onCheckedChange={(value) => table.toggleAllPageRowsSelected(!!value)}
-        />
-      ),
-      cell: ({ row }) => (
-        <Checkbox
-          aria-label={t('Select row')}
-          checked={row.getIsSelected()}
-          onCheckedChange={(value) => row.toggleSelected(!!value)}
-        />
-      ),
+      header: InvitationSelectAll,
+      cell: InvitationSelectRow,
       enableSorting: false,
       enableHiding: false,
       size: 40,
@@ -392,55 +417,93 @@ function InvitationCodesContent() {
               onRetry={() => void query.refetch()}
             />
           ) : (
-            <DataTablePage
-              table={table}
-              columns={columns}
-              isLoading={query.isLoading}
-              isFetching={query.isFetching}
-              emptyTitle={t('No invitation codes found')}
-              applyHeaderSize
-              toolbarProps={{
-                searchPlaceholder: t('Search by name or code'),
-                searchDebounceMs: 300,
-                filters: [
-                  {
-                    columnId: 'status',
-                    title: t('Status'),
-                    singleSelect: true,
-                    options: [
-                      { value: '1', label: t('Unused') },
-                      { value: '2', label: t('Disabled') },
-                      { value: '3', label: t('Used') },
-                      { value: 'expired', label: t('Expired') },
-                    ],
-                  },
-                ],
-              }}
-              mobileProps={{ enableRowSelection: true }}
-              showMobileBulkActions
-              bulkActions={
-                <DataTableBulkActions
-                  table={table}
-                  entityName={t('Invitation codes')}
-                >
-                  <Button
-                    variant='outline'
-                    onClick={() => exportIds(selected.map((row) => row.id))}
+            <div
+              className='h-full min-h-0'
+              onClick={details.onClick}
+              onKeyDown={details.onKeyDown}
+            >
+              <DataTablePage
+                table={table}
+                columns={columns}
+                isLoading={query.isLoading}
+                isFetching={query.isFetching}
+                emptyTitle={t('No invitation codes found')}
+                applyHeaderSize
+                toolbarProps={{
+                  searchPlaceholder: t('Search by name or code'),
+                  searchDebounceMs: 300,
+                  filters: [
+                    {
+                      columnId: 'status',
+                      title: t('Status'),
+                      singleSelect: true,
+                      options: [
+                        { value: '1', label: t('Unused') },
+                        { value: '2', label: t('Disabled') },
+                        { value: '3', label: t('Used') },
+                        { value: 'expired', label: t('Expired') },
+                      ],
+                    },
+                  ],
+                }}
+                renderRow={(row, helpers) => (
+                  <DataTableRow
+                    key={row.id}
+                    row={row}
+                    {...details.getRowProps(
+                      row.original,
+                      `${t('Details')} #${row.original.id}: ${row.original.name}`
+                    )}
+                    className='focus-visible:ring-ring cursor-pointer focus-visible:ring-2 focus-visible:outline-none focus-visible:ring-inset'
+                    getColumnClassName={(columnId) =>
+                      helpers.getCellClassName(columnId)
+                    }
+                    cellRenderColumns={table.options.columns}
+                  />
+                )}
+                mobileProps={{
+                  enableRowSelection: true,
+                  getRowClassName: () =>
+                    'focus-visible:ring-ring cursor-pointer focus-visible:ring-2 focus-visible:ring-inset focus-visible:outline-none',
+                  getRowProps: (row) => ({
+                    ...details.getRowProps(
+                      row.original,
+                      `${t('Details')} #${row.original.id}: ${row.original.name}`
+                    ),
+                    role: 'group',
+                  }),
+                }}
+                showMobileBulkActions
+                bulkActions={
+                  <DataTableBulkActions
+                    table={table}
+                    entityName={t('Invitation codes')}
                   >
-                    {t('Export')}
-                  </Button>
-                  <Button
-                    variant='destructive'
-                    onClick={() => setRemove(selected.map((row) => row.id))}
-                  >
-                    {t('Delete')}
-                  </Button>
-                </DataTableBulkActions>
-              }
-            />
+                    <Button
+                      variant='outline'
+                      onClick={() => exportIds(selected.map((row) => row.id))}
+                    >
+                      {t('Export')}
+                    </Button>
+                    <Button
+                      variant='destructive'
+                      onClick={() => setRemove(selected.map((row) => row.id))}
+                    >
+                      {t('Delete')}
+                    </Button>
+                  </DataTableBulkActions>
+                }
+              />
+            </div>
           )}
         </SectionPageLayout.Content>
       </SectionPageLayout>
+      {details.detail && (
+        <InvitationDetailsDialog
+          invitation={details.detail}
+          onClose={details.close}
+        />
+      )}
       {editor && (
         <InvitationEditor
           invitation={editor === 'new' ? undefined : editor}

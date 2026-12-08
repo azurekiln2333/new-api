@@ -57,9 +57,19 @@ afterEach(() => {
   localStorage.clear()
 })
 
-function renderCheckinWallet(enabled: boolean, rejected = false) {
+function renderCheckinWallet(
+  enabled: boolean,
+  rejected = false,
+  affiliateCardEnabled?: boolean
+) {
   useAuthStore.getState().auth.setUser(walletUser)
-  const status = { checkin_enabled: enabled, turnstile_check: false }
+  const status: Record<string, unknown> = {
+    checkin_enabled: enabled,
+    turnstile_check: false,
+  }
+  if (affiliateCardEnabled !== undefined) {
+    status.affiliate_card_enabled = affiliateCardEnabled
+  }
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   })
@@ -314,6 +324,25 @@ it('keeps Wallet check-in hidden without requesting check-in data when the featu
   expect(post.mock.calls.some(([url]) => url === '/api/user/checkin')).toBe(
     false
   )
+})
+
+it('shows the referral card while the display setting is on or absent', async () => {
+  await i18n.changeLanguage('en')
+  renderCheckinWallet(true, false, true)
+  expect(await screen.findByText('Referral Program')).toBeVisible()
+
+  cleanup()
+  clients.forEach((client) => client.clear())
+  clients.length = 0
+  renderCheckinWallet(true)
+  expect(await screen.findByText('Referral Program')).toBeVisible()
+})
+
+it('hides the referral card when the administrator turns its display off', async () => {
+  await i18n.changeLanguage('en')
+  renderCheckinWallet(true, false, false)
+  expect(await screen.findByText(formatQuota(1000000))).toBeVisible()
+  expect(screen.queryByText('Referral Program')).not.toBeInTheDocument()
 })
 
 it('keeps the Wallet balance unchanged and permits retry when check-in is rejected', async () => {

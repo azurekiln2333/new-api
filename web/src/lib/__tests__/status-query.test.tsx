@@ -30,6 +30,7 @@ import {
 import {
   STATUS_QUERY_KEY,
   ensureStatus,
+  mapStatusDataToConfig,
   statusQueryOptions,
 } from '@/lib/status-query'
 import { useSystemConfigStore } from '@/stores/system-config-store'
@@ -44,6 +45,32 @@ type MockableApi = { get: ApiMethod }
 
 const apiClient = api as unknown as MockableApi
 const originalGet = apiClient.get
+
+describe('site creation status mapping', () => {
+  test('maps the public Unix timestamp into the shared system config', () => {
+    expect(
+      mapStatusDataToConfig({ site_started_at: 1_700_000_000 })
+    ).toMatchObject({
+      siteStartedAt: 1_700_000_000,
+    })
+  })
+
+  test.each([
+    undefined,
+    0,
+    -1,
+    Number.NaN,
+    Number.POSITIVE_INFINITY,
+    '1700000000',
+  ])(
+    'clears an unusable timestamp %s instead of retaining an old site age',
+    (site_started_at) => {
+      expect(mapStatusDataToConfig({ site_started_at })).toMatchObject({
+        siteStartedAt: 0,
+      })
+    }
+  )
+})
 
 let statusRequests: string[] = []
 const queryClients: QueryClient[] = []
