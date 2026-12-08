@@ -2782,6 +2782,62 @@ for (const locale of followUpTranslationLocales) {
   Object.assign(newKeys[locale], userStatisticsTranslations[locale])
 }
 
+const channelHiddenTranslations = {
+  en: {
+    Hidden_channel: 'Hidden',
+    'Not hidden': 'Not hidden',
+    Unhide: 'Unhide',
+    'Channel hidden': 'Channel hidden',
+    'Channel unhidden': 'Channel unhidden',
+  },
+  zh: {
+    Hidden_channel: '已隐藏',
+    'Not hidden': '未隐藏',
+    Unhide: '取消隐藏',
+    'Channel hidden': '渠道已隐藏',
+    'Channel unhidden': '渠道已取消隐藏',
+  },
+  'zh-TW': {
+    Hidden_channel: '已隱藏',
+    'Not hidden': '未隱藏',
+    Unhide: '取消隱藏',
+    'Channel hidden': '頻道已隱藏',
+    'Channel unhidden': '頻道已取消隱藏',
+  },
+  fr: {
+    Hidden_channel: 'Masqué',
+    'Not hidden': 'Non masqué',
+    Unhide: 'Afficher',
+    'Channel hidden': 'Canal masqué',
+    'Channel unhidden': 'Canal affiché',
+  },
+  ja: {
+    Hidden_channel: '非表示',
+    'Not hidden': '非表示ではない',
+    Unhide: '表示する',
+    'Channel hidden': 'チャネルを非表示にしました',
+    'Channel unhidden': 'チャネルを表示しました',
+  },
+  ru: {
+    Hidden_channel: 'Скрытые',
+    'Not hidden': 'Не скрытые',
+    Unhide: 'Показать',
+    'Channel hidden': 'Канал скрыт',
+    'Channel unhidden': 'Канал снова отображается',
+  },
+  vi: {
+    Hidden_channel: 'Đã ẩn',
+    'Not hidden': 'Chưa ẩn',
+    Unhide: 'Bỏ ẩn',
+    'Channel hidden': 'Đã ẩn kênh',
+    'Channel unhidden': 'Đã bỏ ẩn kênh',
+  },
+}
+
+for (const locale of followUpTranslationLocales) {
+  Object.assign(newKeys[locale], channelHiddenTranslations[locale])
+}
+
 const homepageTranslations = {
   en: {
     'The Azure Kiln': 'The Azure Kiln',
@@ -2914,13 +2970,19 @@ for (const [locale, translations] of Object.entries(homepageTranslations)) {
 
 async function main() {
   let totalAdded = 0
+  const translationsToApply =
+    process.env.CHANNEL_HIDDEN_ONLY === '1'
+      ? channelHiddenTranslations
+      : newKeys
 
-  for (const [locale, trans] of Object.entries(newKeys)) {
+  for (const [locale, trans] of Object.entries(translationsToApply)) {
     const filePath = path.join(LOCALES_DIR, `${locale}.json`)
     const json = JSON.parse(await fs.readFile(filePath, 'utf8'))
 
     let count = 0
-    for (const key of retiredWordingKeys) {
+    for (const key of process.env.CHANNEL_HIDDEN_ONLY === '1'
+      ? []
+      : retiredWordingKeys) {
       if (Object.prototype.hasOwnProperty.call(json.translation, key)) {
         delete json.translation[key]
         count++

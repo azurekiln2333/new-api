@@ -23,6 +23,8 @@ import {
   DollarSign,
   Download,
   ExternalLink,
+  Eye,
+  EyeOff,
   Gauge,
   Key,
   Loader2,
@@ -72,6 +74,7 @@ import {
   handleDeleteChannel,
   handleTestChannel,
   handleToggleChannelStatus,
+  handleToggleChannelHidden,
   isChannelEnabled,
   isMultiKeyChannel,
   resolveChannelAddressUrl,
@@ -117,6 +120,7 @@ export function ChannelActions(props: {
   const [deleteConfirmOpen, setDeleteConfirmOpen] = useState(false)
   const [isTesting, setIsTesting] = useState(false)
   const [isTogglingStatus, setIsTogglingStatus] = useState(false)
+  const [isTogglingHidden, setIsTogglingHidden] = useState(false)
   const mounted = useRef(true)
   useEffect(() => {
     mounted.current = true
@@ -251,6 +255,33 @@ export function ChannelActions(props: {
           )
         } finally {
           setIsTogglingStatus(false)
+        }
+      },
+    },
+    {
+      id: 'hidden',
+      label: channel.hidden ? t('Unhide') : t('Hide'),
+      icon: channel.hidden ? Eye : EyeOff,
+      primary: true,
+      menu: true,
+      disabled: isTogglingHidden || !canOperate,
+      pending: isTogglingHidden,
+      onAction: async () => {
+        if (!canOperate) return
+        setIsTogglingHidden(true)
+        try {
+          await handleToggleChannelHidden(
+            channel.id,
+            channel.hidden === true,
+            queryClient,
+            () => {
+              if (details && mounted.current) {
+                setCurrentRow({ ...channel, hidden: !channel.hidden })
+              }
+            }
+          )
+        } finally {
+          setIsTogglingHidden(false)
         }
       },
     },
