@@ -783,7 +783,10 @@ export function MultiKeyManageDialog({
       ])
       const mappingModels = extractMappingSourceModels(
         savedMapping.model_mapping
-      ).filter((model) => !previousModels.has(model))
+      ).filter(
+        (model) =>
+          !previousModels.has(model) && savedMapping.models.includes(model)
+      )
       setKeys((current) =>
         current.map((key) =>
           key.id === savedMapping.key_entry_id
@@ -2358,9 +2361,7 @@ function KeyModelsCell(props: {
   const [open, setOpen] = useState(false)
   const summaryRef = useRef<HTMLButtonElement>(null)
   const key = props.keyStatus
-  const allModels =
-    key.scope_mode === 'all' ||
-    (key.scope_mode !== 'allowlist' && !key.models?.length)
+  const allModels = key.scope_mode === 'all' && !key.models?.length
   const models = allModels ? props.channelModels : (key.models ?? [])
   const visibleModels = models.slice(0, 2)
   const hiddenCount = models.length - visibleModels.length
