@@ -1557,7 +1557,9 @@ test('canceling channel and mapping model additions discards the draft and a lat
   editor = await screen.findByRole('dialog', { name: 'Allowed Models' })
   expect(within(editor).getByRole('button', { name: 'key-only' })).toBeVisible()
   for (const name of ['channel-only', 'gpt-6-astra']) {
-    expect(within(editor).queryByRole('button', { name })).not.toBeInTheDocument()
+    expect(
+      within(editor).queryByRole('button', { name })
+    ).not.toBeInTheDocument()
   }
   await user.click(
     within(editor).getByRole('button', { name: 'Add missing models' })

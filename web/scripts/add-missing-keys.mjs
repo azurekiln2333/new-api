@@ -10,6 +10,7 @@ function stableStringify(obj) {
 
 const newKeys = {
   en: {
+    'Add channel models': 'Add channel models',
     'Per-minute averages in buckets of up to {{seconds}} seconds':
       'Per-minute averages in buckets of up to {{seconds}} seconds',
     'Coverage is unknown; totals may be incomplete.':
@@ -107,6 +108,7 @@ const newKeys = {
       'fingerprint request no longer matches the previewed prompt',
   },
   zh: {
+    'Add channel models': '从渠道添加模型',
     'Per-minute averages in buckets of up to {{seconds}} seconds':
       '按最长 {{seconds}} 秒分段计算每分钟平均值',
     'Coverage is unknown; totals may be incomplete.':
@@ -194,6 +196,7 @@ const newKeys = {
       '指纹检测请求与预览的提示词不再匹配。',
   },
   'zh-TW': {
+    'Add channel models': '從渠道新增模型',
     'Per-minute averages in buckets of up to {{seconds}} seconds':
       '按最長 {{seconds}} 秒分段計算每分鐘平均值',
     'Coverage is unknown; totals may be incomplete.':
@@ -282,6 +285,7 @@ const newKeys = {
       '指紋偵測請求與預覽的提示詞不再相符。',
   },
   fr: {
+    'Add channel models': 'Ajouter les modèles du canal',
     'Per-minute averages in buckets of up to {{seconds}} seconds':
       'Moyennes par minute sur des intervalles de {{seconds}} secondes maximum',
     'Coverage is unknown; totals may be incomplete.':
@@ -384,6 +388,7 @@ const newKeys = {
       'La requête de détection d’empreinte ne correspond plus à l’instruction prévisualisée.',
   },
   ja: {
+    'Add channel models': 'チャネルのモデルを追加',
     'Per-minute averages in buckets of up to {{seconds}} seconds':
       '最大 {{seconds}} 秒の区間ごとに算出した1分あたりの平均値',
     'Coverage is unknown; totals may be incomplete.':
@@ -485,6 +490,7 @@ const newKeys = {
       'フィンガープリント検出のリクエストがプレビューしたプロンプトと一致しなくなりました。',
   },
   ru: {
+    'Add channel models': 'Добавить модели канала',
     'Per-minute averages in buckets of up to {{seconds}} seconds':
       'Средние значения в минуту за интервалы до {{seconds}} секунд',
     'Coverage is unknown; totals may be incomplete.':
@@ -586,6 +592,7 @@ const newKeys = {
       'Запрос проверки отпечатка больше не соответствует промпту из предпросмотра.',
   },
   vi: {
+    'Add channel models': 'Thêm mô hình của kênh',
     'Per-minute averages in buckets of up to {{seconds}} seconds':
       'Giá trị trung bình mỗi phút theo các khoảng tối đa {{seconds}} giây',
     'Coverage is unknown; totals may be incomplete.':

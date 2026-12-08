@@ -32,7 +32,9 @@ import { fetchMultiKeyModels } from '../../api'
 import {
   extractMappingSourceModels,
   findExposedTargetModels,
+  findMissingModelsInMapping,
   getEffectiveKeyModelMapping,
+  validateModelMappingJson,
 } from '../../lib/model-mapping-validation'
 import { isQuotaConflict } from '../../lib/quota-operation'
 import type { KeyModelMappingMode } from '../../types'
@@ -165,6 +167,14 @@ export function MultiKeyModelsEditor(props: MultiKeyModelsEditorProps) {
   const effectiveMapping = JSON.stringify(Object.fromEntries(mappingHints))
   const requestModels = new Set(extractMappingSourceModels(effectiveMapping))
   const scopeModels = allModels ? props.channelModels : models
+  const selectedModels = new Set([...scopeModels, ...models])
+  const missingChannelModels = props.channelModels.filter(
+    (model) => !selectedModels.has(model)
+  )
+  const missingMappingModels =
+    resolvedMapping && validateModelMappingJson(resolvedMapping).valid
+      ? findMissingModelsInMapping(effectiveMapping, [...selectedModels])
+      : []
   const removableTargets = findExposedTargetModels(
     effectiveMapping,
     scopeModels
@@ -208,6 +218,49 @@ export function MultiKeyModelsEditor(props: MultiKeyModelsEditorProps) {
               <RefreshCw className='mr-2 h-4 w-4' aria-hidden />
             )}
             {t('Fetch from upstream')}
+          </Button>
+          <Button
+            type='button'
+            variant='outline'
+            size='sm'
+            disabled={
+              props.isSaving ||
+              isFetching ||
+              props.channelModels.length === 0 ||
+              (!allModels && missingChannelModels.length === 0)
+            }
+            onClick={() => {
+              setModels((current) => [
+                ...new Set([
+                  ...(allModels ? props.channelModels : []),
+                  ...current,
+                  ...props.channelModels,
+                ]),
+              ])
+              setAllModels(false)
+            }}
+          >
+            {t('Add channel models')}
+          </Button>
+          <Button
+            type='button'
+            variant='outline'
+            size='sm'
+            disabled={
+              props.isSaving || isFetching || missingMappingModels.length === 0
+            }
+            onClick={() => {
+              setModels((current) => [
+                ...new Set([
+                  ...(allModels ? props.channelModels : []),
+                  ...current,
+                  ...missingMappingModels,
+                ]),
+              ])
+              setAllModels(false)
+            }}
+          >
+            {t('Add missing models')}
           </Button>
           <Button
             type='button'
