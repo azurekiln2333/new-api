@@ -2698,6 +2698,132 @@ for (const locale of followUpTranslationLocales) {
   Object.assign(newKeys[locale], keyModelSyncTranslations[locale])
 }
 
+const homepageTranslations = {
+  en: {
+    'The Azure Kiln': 'The Azure Kiln',
+    'Intelligence, carefully crafted': 'Intelligence, carefully crafted',
+    'Computation is the fire.': 'Computation is the fire.',
+    'Intelligence, fired to celadon.': 'Intelligence, fired to celadon.',
+    'One API. A world of intelligence. Made for what you build next.':
+      'One API. A world of intelligence. Made for what you build next.',
+    'Enter console': 'Enter console',
+    'Explore the possibilities': 'Explore the possibilities',
+    'From a spark to your next creation.': 'From a spark to your next creation.',
+    'Site age': 'Site age',
+    'Site start date unavailable': 'Site start date unavailable',
+    Days: 'Days',
+    Hours: 'Hours',
+    Minutes: 'Minutes',
+    Seconds: 'Seconds',
+  },
+  zh: {
+    'The Azure Kiln': '天青窑',
+    'Intelligence, carefully crafted': '精于算，成于心',
+    'Computation is the fire.': '以算为火，',
+    'Intelligence, fired to celadon.': '烧一窑天青。',
+    'One API. A world of intelligence. Made for what you build next.':
+      '一个 API，连接万千智能。为你的下一次创造，备好窑火。',
+    'Enter console': '进入控制台',
+    'Explore the possibilities': '向下探索',
+    'From a spark to your next creation.': '从一星火，到下一次创造。',
+    'Site age': '自开窑以来',
+    'Site start date unavailable': '建站日期未提供',
+    Days: '天',
+    Hours: '时',
+    Minutes: '分',
+    Seconds: '秒',
+  },
+  'zh-TW': {
+    'The Azure Kiln': '天青窯',
+    'Intelligence, carefully crafted': '精於算，成於心',
+    'Computation is the fire.': '以算為火，',
+    'Intelligence, fired to celadon.': '燒一窯天青。',
+    'One API. A world of intelligence. Made for what you build next.':
+      '一個 API，連接萬千智慧。為你的下一次創造，備好窯火。',
+    'Enter console': '進入控制台',
+    'Explore the possibilities': '向下探索',
+    'From a spark to your next creation.': '從一星火，到下一次創造。',
+    'Site age': '自開窯以來',
+    'Site start date unavailable': '建站日期未提供',
+    Days: '天',
+    Hours: '時',
+    Minutes: '分',
+    Seconds: '秒',
+  },
+  fr: {
+    'The Azure Kiln': 'Le four azur',
+    'Intelligence, carefully crafted': 'L’intelligence, façonnée avec soin',
+    'Computation is the fire.': 'Le calcul est le feu.',
+    'Intelligence, fired to celadon.': 'L’intelligence prend une teinte céladon.',
+    'One API. A world of intelligence. Made for what you build next.':
+      'Une API. Un monde d’intelligence. Pour donner vie à votre prochaine création.',
+    'Enter console': 'Ouvrir la console',
+    'Explore the possibilities': 'Explorer les possibilités',
+    'From a spark to your next creation.': 'D’une étincelle à votre prochaine création.',
+    'Site age': 'Depuis l’ouverture',
+    'Site start date unavailable': 'Date d’ouverture non fournie',
+    Days: 'Jours',
+    Hours: 'Heures',
+    Minutes: 'Minutes',
+    Seconds: 'Secondes',
+  },
+  ja: {
+    'The Azure Kiln': '天青の窯',
+    'Intelligence, carefully crafted': '知性を、丁寧にかたちに',
+    'Computation is the fire.': '計算を炎に、',
+    'Intelligence, fired to celadon.': '知性を天青に焼き上げる。',
+    'One API. A world of intelligence. Made for what you build next.':
+      'ひとつの API で、広がる知性。あなたの次の創造のために。',
+    'Enter console': 'コンソールへ',
+    'Explore the possibilities': '可能性を探る',
+    'From a spark to your next creation.': 'ひとつの火花から、次の創造へ。',
+    'Site age': '開設からの時間',
+    'Site start date unavailable': '開設日は未提供です',
+    Days: '日',
+    Hours: '時間',
+    Minutes: '分',
+    Seconds: '秒',
+  },
+  ru: {
+    'The Azure Kiln': 'Лазурная печь',
+    'Intelligence, carefully crafted': 'Интеллект, созданный с заботой',
+    'Computation is the fire.': 'Вычисления — огонь.',
+    'Intelligence, fired to celadon.': 'Интеллект в оттенках селадона.',
+    'One API. A world of intelligence. Made for what you build next.':
+      'Один API. Мир интеллекта. Для вашего следующего творения.',
+    'Enter console': 'Открыть консоль',
+    'Explore the possibilities': 'Открыть возможности',
+    'From a spark to your next creation.': 'От искры к вашему следующему творению.',
+    'Site age': 'С момента открытия',
+    'Site start date unavailable': 'Дата открытия не указана',
+    Days: 'Дни',
+    Hours: 'Часы',
+    Minutes: 'Минуты',
+    Seconds: 'Секунды',
+  },
+  vi: {
+    'The Azure Kiln': 'Lò Thiên Thanh',
+    'Intelligence, carefully crafted': 'Trí tuệ, được tạo tác tận tâm',
+    'Computation is the fire.': 'Lấy tính toán làm lửa.',
+    'Intelligence, fired to celadon.': 'Nung trí tuệ thành men thiên thanh.',
+    'One API. A world of intelligence. Made for what you build next.':
+      'Một API. Cả thế giới trí tuệ. Dành cho sáng tạo tiếp theo của bạn.',
+    'Enter console': 'Vào bảng điều khiển',
+    'Explore the possibilities': 'Khám phá tiềm năng',
+    'From a spark to your next creation.': 'Từ tia lửa đến sáng tạo tiếp theo.',
+    'Site age': 'Từ ngày mở cửa',
+    'Site start date unavailable': 'Chưa có ngày mở cửa',
+    Days: 'Ngày',
+    Hours: 'Giờ',
+    Minutes: 'Phút',
+    Seconds: 'Giây',
+  },
+}
+
+for (const [locale, translations] of Object.entries(homepageTranslations)) {
+  Object.assign(newKeys[locale], translations)
+}
+
 async function main() {
   let totalAdded = 0
 
