@@ -35,6 +35,9 @@ type PolicyEvent struct {
 	ElapsedMS   int64          `json:"elapsed_ms"`
 	Decision    PolicyDecision `json:"decision"`
 	Health      string         `json:"health,omitempty"`
+
+	// SkippedAffinityChannelID identifies a binding displaced by a saved Key route.
+	SkippedAffinityChannelID int `json:"skipped_affinity_channel_id,omitempty"`
 }
 
 // RequestPolicyState keeps request-local channel exclusions and Key choices

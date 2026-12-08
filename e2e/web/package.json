@@ -1,0 +1,14 @@
+{
+  "name": "new-api-e2e-web",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "playwright test"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.57.0",
+    "@types/node": "26.2.0",
+    "typescript": "5.9.3"
+  }
+}
