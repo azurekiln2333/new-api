@@ -6,7 +6,7 @@ import { loginAsRoot } from './helpers/auth'
 test('Key model additions preserve inherited models, require Save and survive reload', async ({ page }) => {
   await loginAsRoot(page)
   const channelName = 'e2e-key-model-additions-' + Date.now()
-  const created = await apiRequest<{ ids: number[] }>(page, '/api/channel', {
+  const created = await apiRequest<{ ids: number[] }>(page, '/api/channel/', {
     method: 'POST',
     data: {
       mode: 'multi_to_single',
