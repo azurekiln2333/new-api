@@ -18,18 +18,35 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import {
+  createMemoryHistory,
+  createRootRoute,
+  createRoute,
+  createRouter,
+  RouterProvider,
+} from '@tanstack/react-router'
+import {
   flexRender,
   getCoreRowModel,
   useReactTable,
   type VisibilityState,
 } from '@tanstack/react-table'
-import { act, render, screen, within, waitFor } from '@testing-library/react'
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  within,
+  waitFor,
+} from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { createInstance } from 'i18next'
 import { I18nextProvider } from 'react-i18next'
-import { beforeEach, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
+import { api } from '@/lib/api'
 import { formatLogQuota, formatNumber } from '@/lib/format'
+import { useAuthStore } from '@/stores/auth-store'
 
 import { usageLogSchema, type UsageLog } from '../../data/schema'
 import { formatLogTokenSummary } from '../../lib/format'
@@ -42,6 +59,7 @@ import {
 import { useCommonLogsColumns } from '../columns/common-logs-columns'
 import { UsageLogsMobileList } from '../usage-logs-mobile-card'
 import { UsageLogsProvider, useUsageLogsContext } from '../usage-logs-provider'
+import { UsageLogsTable } from '../usage-logs-table'
 
 const longName = 'enterprise-production-failover-2026-without-any-short-alias'
 const log = usageLogSchema.parse({
@@ -135,9 +153,302 @@ function renderCompactLogs(props: Parameters<typeof Fixture>[0] = {}) {
   return renderWithViewMode(props)
 }
 
+const tableClients: QueryClient[] = []
+
+async function renderLogTable(
+  view: 'desktop' | 'compact' | 'card',
+  records: UsageLog[] = [{ ...log, request_id: 'req-row-one' }]
+) {
+  const matchMedia = window.matchMedia.bind(window)
+  vi.spyOn(window, 'matchMedia').mockImplementation((query) => ({
+    ...matchMedia(query),
+    matches:
+      query === '(max-width: 640px)'
+        ? view !== 'desktop'
+        : matchMedia(query).matches,
+  }))
+  window.localStorage.setItem(
+    MOBILE_LOG_VIEW_STORAGE_KEY,
+    view === 'card' ? MOBILE_LOG_VIEW_MODES.CARD : MOBILE_LOG_VIEW_MODES.COMPACT
+  )
+  useAuthStore.getState().auth.setUser({
+    id: 2,
+    username: 'production-admin',
+    role: 10,
+  })
+  vi.spyOn(api, 'get').mockImplementation(async (url) => {
+    let data: unknown = { quota: 0, rpm: 0, tpm: 0 }
+    if (url.startsWith('/api/log?')) {
+      data = {
+        items: records.map((record) => ({ ...record })),
+        total: records.length,
+      }
+    } else if (
+      url === '/api/group/' ||
+      url === '/api/subscription/admin/plans'
+    ) {
+      data = []
+    }
+    return { data: { success: true, data } }
+  })
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  })
+  client.setQueryData(['status'], {}, { updatedAt: Date.now() + 60_000 })
+  tableClients.push(client)
+  const root = createRootRoute()
+  const auth = createRoute({ getParentRoute: () => root, id: '_authenticated' })
+  const logs = createRoute({
+    getParentRoute: () => auth,
+    path: '/usage-logs/$section',
+    component: () => <UsageLogsTable logCategory='common' />,
+    validateSearch: (search: Record<string, unknown>) => search,
+  })
+  const router = createRouter({
+    routeTree: root.addChildren([auth.addChildren([logs])]),
+    history: createMemoryHistory({ initialEntries: ['/usage-logs/common'] }),
+  })
+  render(
+    <QueryClientProvider client={client}>
+      <UsageLogsProvider>
+        <RouterProvider router={router} />
+      </UsageLogsProvider>
+    </QueryClientProvider>
+  )
+  const row = await screen.findByRole(view === 'desktop' ? 'row' : 'group', {
+    name: 'Log Details #1',
+  })
+  await waitFor(() => expect(client.isFetching()).toBe(0))
+  return { row, client }
+}
+
 beforeEach(() => {
   window.localStorage.clear()
 })
+
+afterEach(() => {
+  cleanup()
+  tableClients.splice(0).forEach((client) => client.clear())
+  window.getSelection()?.removeAllRanges()
+  useAuthStore.getState().auth.reset()
+  vi.restoreAllMocks()
+})
+
+it.each(['desktop', 'compact', 'card'] as const)(
+  'clicking the %s row opens that log even with the details column hidden',
+  async (view) => {
+    const user = userEvent.setup()
+    window.localStorage.setItem(
+      'usage-logs:common:admin:column-visibility',
+      JSON.stringify({ content: false })
+    )
+    await renderLogTable(view, [
+      { ...log, request_id: 'req-row-one' },
+      { ...log, id: 2, model_name: 'second-model', request_id: 'req-row-two' },
+    ])
+    const row = screen.getByRole(view === 'desktop' ? 'row' : 'group', {
+      name: 'Log Details #2',
+    })
+    await user.click(row)
+    const dialog = await screen.findByRole('dialog', { name: /^Log Details/ })
+    expect(within(dialog).getByText('req-row-two')).toBeVisible()
+    expect(within(dialog).queryByText('req-row-one')).not.toBeInTheDocument()
+    expect(screen.getAllByRole('dialog')).toHaveLength(1)
+  }
+)
+
+it.each(['desktop', 'compact', 'card'] as const)(
+  'Enter on the focused %s row opens details without a nested row button',
+  async (view) => {
+    const user = userEvent.setup()
+    const { row } = await renderLogTable(view)
+    expect(row).toHaveAttribute('tabindex', '0')
+    expect(row).toHaveAttribute('aria-haspopup', 'dialog')
+    expect(row.tagName).toBe(view === 'desktop' ? 'TR' : 'DIV')
+    act(() => row.focus())
+    expect(row).toHaveFocus()
+    await user.keyboard('{Enter}')
+    const dialog = await screen.findByRole('dialog', { name: /^Log Details/ })
+    expect(within(dialog).getByText('req-row-one')).toBeVisible()
+    await user.keyboard('{Escape}')
+    await waitFor(() => {
+      expect(dialog).not.toBeInTheDocument()
+      expect(row).toHaveFocus()
+    })
+  }
+)
+
+it('the row-opened dialog follows refreshed records and closes when the row disappears', async () => {
+  const user = userEvent.setup()
+  const records = [{ ...log, request_id: 'req-before-refresh' }]
+  const { row, client } = await renderLogTable('desktop', records)
+  await user.click(row)
+  const dialog = await screen.findByRole('dialog', { name: /^Log Details/ })
+  expect(within(dialog).getByText('req-before-refresh')).toBeVisible()
+
+  records[0] = { ...log, request_id: 'req-after-refresh' }
+  await act(async () => {
+    await client.invalidateQueries({ queryKey: ['logs'] })
+  })
+  expect(await within(dialog).findByText('req-after-refresh')).toBeVisible()
+  expect(
+    within(dialog).queryByText('req-before-refresh')
+  ).not.toBeInTheDocument()
+
+  records.splice(0)
+  await act(async () => {
+    await client.invalidateQueries({ queryKey: ['logs'] })
+  })
+  await waitFor(() => expect(dialog).not.toBeInTheDocument())
+  records.push({ ...log, request_id: 'req-returned-row' })
+  await act(async () => {
+    await client.invalidateQueries({ queryKey: ['logs'] })
+  })
+  expect(
+    await screen.findByRole('row', { name: 'Log Details #1' })
+  ).toBeVisible()
+  expect(
+    screen.queryByRole('dialog', { name: /^Log Details/ })
+  ).not.toBeInTheDocument()
+})
+
+it.each(['desktop', 'compact', 'card'] as const)(
+  'nested actions in a %s row keep their own click and Enter behavior',
+  async (view) => {
+    const user = userEvent.setup()
+    const copy = vi.spyOn(navigator.clipboard, 'writeText').mockResolvedValue()
+    const { row } = await renderLogTable(view)
+    if (view === 'compact') {
+      const expand = within(row).getByRole('button', { expanded: false })
+      await user.click(expand)
+      expect(expand).toHaveAttribute('aria-expanded', 'true')
+      expect(
+        screen.queryByRole('dialog', { name: /^Log Details/ })
+      ).not.toBeInTheDocument()
+      act(() => expand.focus())
+      await user.keyboard('{Enter}')
+      expect(expand).toHaveAttribute('aria-expanded', 'false')
+    } else {
+      const model =
+        view === 'card'
+          ? within(row).getByRole('button', { name: `Model: ${longName}` })
+          : within(row).getByTitle(`Click to copy: ${longName}`)
+      await user.click(model)
+      expect(copy).toHaveBeenCalledWith(longName)
+      if (view === 'card') {
+        const time = within(row).getByRole('button', { name: /^Time:/ })
+        act(() => time.focus())
+        await user.keyboard('{Enter}')
+        expect(
+          await screen.findByRole('dialog', { name: 'Time' })
+        ).toBeVisible()
+      }
+    }
+    expect(
+      screen.queryByRole('dialog', { name: /^Log Details/ })
+    ).not.toBeInTheDocument()
+  }
+)
+
+it.each(['desktop', 'compact', 'card'] as const)(
+  'selecting text in the %s row does not open details on the selection click',
+  async (view) => {
+    const { row } = await renderLogTable(view)
+    const text = within(row).getByText(view === 'card' ? 'Input' : 'Consume')
+    const selection = window.getSelection()
+    if (!selection) throw new Error('The text-selection API must be available')
+    selection.selectAllChildren(text)
+    expect(selection.toString()).not.toBe('')
+    fireEvent.click(text)
+    expect(
+      screen.queryByRole('dialog', { name: /^Log Details/ })
+    ).not.toBeInTheDocument()
+    selection.removeAllRanges()
+    fireEvent.click(text)
+    expect(
+      await screen.findByRole('dialog', { name: /^Log Details/ })
+    ).toBeVisible()
+  }
+)
+
+it('clicking mobile field-dialog text does not bubble into log-row activation', async () => {
+  const user = userEvent.setup()
+  const { row } = await renderLogTable('card')
+  const time = within(row).getByRole('button', { name: /^Time:/ })
+  const value = time.getAttribute('aria-label')?.slice('Time: '.length)
+  if (!value) throw new Error('The time action must name its full value')
+  await user.click(time)
+  const dialog = await screen.findByRole('dialog', { name: 'Time' })
+  await user.click(within(dialog).getByText(value))
+  expect(dialog).toBeVisible()
+  expect(
+    screen.queryByRole('dialog', { name: /^Log Details/ })
+  ).not.toBeInTheDocument()
+})
+
+it('desktop model popovers keep their trigger and portaled content independent', async () => {
+  const user = userEvent.setup()
+  const { row } = await renderLogTable('desktop', [
+    {
+      ...log,
+      other: JSON.stringify({
+        is_model_mapped: true,
+        upstream_model_name: 'mapped-model-for-this-row',
+      }),
+    },
+  ])
+  await user.click(
+    within(row).getByRole('button', { name: `Model: ${longName}` })
+  )
+  const mapped = await screen.findByText('mapped-model-for-this-row')
+  await user.click(mapped)
+  expect(mapped).toBeVisible()
+  expect(
+    screen.queryByRole('dialog', { name: /^Log Details/ })
+  ).not.toBeInTheDocument()
+})
+
+it.each(['desktop', 'compact', 'card'] as const)(
+  'clicking the %s stream tooltip keeps the tooltip independent of log details',
+  async (view) => {
+    const user = userEvent.setup()
+    const { row } = await renderLogTable(view, [
+      {
+        ...log,
+        is_stream: true,
+        other: JSON.stringify({
+          stream_status: {
+            status: 'upstream_closed',
+            end_reason: 'upstream_closed',
+            error_count: 2,
+          },
+        }),
+      },
+    ])
+    const indicator = within(row)
+      .getByText('Stream')
+      .querySelector('[data-slot="tooltip-trigger"]')
+    if (!indicator) throw new Error('The stream error must expose its tooltip')
+    await user.hover(indicator)
+    expect(await screen.findByText('Stream Status: Error')).toBeVisible()
+    await user.click(indicator)
+    expect(
+      screen.queryByRole('dialog', { name: /^Log Details/ })
+    ).not.toBeInTheDocument()
+  }
+)
+
+it.each(['desktop', 'card'] as const)(
+  'the existing %s details-preview button still opens only one log dialog',
+  async (view) => {
+    const user = userEvent.setup()
+    const { row } = await renderLogTable(view)
+    await user.click(within(row).getByTitle('Click to view full details'))
+    const dialog = await screen.findByRole('dialog', { name: /^Log Details/ })
+    expect(within(dialog).getByText('req-row-one')).toBeVisible()
+    expect(screen.getAllByRole('dialog')).toHaveLength(1)
+  }
+)
 
 it('shows the processing node in compact and expanded cards without showing the submit node', async () => {
   const user = userEvent.setup()

@@ -30,6 +30,7 @@ import {
   useState,
   useMemo,
   useEffect,
+  useCallback,
   type KeyboardEvent,
   type MouseEvent,
 } from 'react'
@@ -52,6 +53,7 @@ import {
   TooltipTrigger,
 } from '@/components/ui/tooltip'
 import { useMediaQuery } from '@/hooks'
+import { usePollingVisibility } from '@/hooks/use-polling-visibility'
 import { useTableUrlState } from '@/hooks/use-table-url-state'
 import { hasPermission } from '@/lib/admin-permissions'
 import { requireServerSuccess } from '@/lib/server-error-message'
@@ -148,7 +150,12 @@ export function ChannelsTable() {
     currentRow,
     open,
     setConcurrencyIds,
+    setConcurrencyVisible,
   } = useChannels()
+  const visibility = usePollingVisibility<HTMLDivElement>()
+  // The returned object is recreated on every render; the state setter is
+  // stable, so the ref callback depends on it directly.
+  const setRootRef = visibility.ref
   const isMobile = useMediaQuery('(max-width: 640px)')
 
   const idSort = sorting[0]?.id === 'id'
@@ -420,6 +427,10 @@ export function ChannelsTable() {
   useEffect(() => {
     setConcurrencyIds(concurrencyIds)
   }, [concurrencyIds, setConcurrencyIds])
+  useEffect(() => {
+    setConcurrencyVisible(visibility.visible)
+    return () => setConcurrencyVisible(false)
+  }, [setConcurrencyVisible, visibility.visible])
 
   const [viewMode, setViewMode] = useDataTableViewMode({
     storageKey: CHANNELS_VIEW_MODE_STORAGE_KEY,
@@ -649,6 +660,14 @@ export function ChannelsTable() {
     })),
   ]
 
+  const setTableElement = useCallback(
+    (element: HTMLDivElement | null) => {
+      drag.root.current = element
+      setRootRef(element)
+    },
+    [drag.root, setRootRef]
+  )
+
   return (
     <ChannelPriorityContext.Provider value={dragControls}>
       <ChannelBudgetContext.Provider value={budgetContext}>
@@ -669,7 +688,7 @@ export function ChannelsTable() {
             channels={channels}
           />
           <div
-            ref={drag.root}
+            ref={setTableElement}
             role='region'
             aria-label={t('Channels')}
             onClick={openChannelDetails}

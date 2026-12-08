@@ -358,7 +358,7 @@ function getTestTableColumnClass(columnId: string) {
     case 'result':
       return 'w-80 min-w-80 max-w-80 whitespace-normal'
     case 'actions':
-      return 'bg-popover w-px whitespace-nowrap'
+      return 'w-px whitespace-nowrap'
     default:
       return undefined
   }
@@ -1810,6 +1810,7 @@ function ChannelTestDialogContent({
                   'aria-label': t('Channel models'),
                 }}
                 tableContainerClassName='h-full min-h-0'
+                tableHeaderClassName='[--table-header-bg:var(--popover)] [--table-header-hover:var(--popover)]'
                 splitHeader
                 splitHeaderScrollClassName='h-full'
                 bodyContainerClassName='[scrollbar-gutter:stable]'

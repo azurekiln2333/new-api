@@ -72,6 +72,7 @@ type ModelSummary struct {
 	SuccessRate         float64            `json:"success_rate"`
 	AvgTps              float64            `json:"avg_tps"`
 	RecentSuccessSeries []SuccessRatePoint `json:"recent_success_series,omitempty"`
+	SuccessRateWindows  map[string]float64 `json:"success_rate_windows,omitempty"`
 	RequestCount        int64              `json:"-"`
 }
 
