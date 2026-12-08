@@ -24,7 +24,7 @@ import {
   createRouter,
   RouterProvider,
 } from '@tanstack/react-router'
-import { cleanup, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { createInstance } from 'i18next'
 import { I18nextProvider } from 'react-i18next'
@@ -82,6 +82,8 @@ afterEach(() => {
   cleanup()
   localStorage.clear()
   clients.splice(0).forEach((client) => client.clear())
+  vi.unstubAllGlobals()
+  vi.useRealTimers()
   vi.restoreAllMocks()
 })
 
@@ -96,6 +98,24 @@ async function renderChannelsPage(
         data: {
           success: true,
           data: { items: [channel('prod')], total: 1, type_counts: {} },
+        },
+      }
+    }
+    if (url === '/api/channel/concurrency') {
+      return {
+        data: {
+          success: true,
+          data: {
+            items: [
+              {
+                id: 3,
+                current: 2,
+                limit: 5,
+                scope: 'cluster',
+                sample_time: 1000,
+              },
+            ],
+          },
         },
       }
     }
@@ -134,6 +154,48 @@ async function renderChannelsPage(
   expect((await screen.findAllByText('prod')).length).toBeGreaterThan(0)
   return get
 }
+
+it('the channel page samples its one batched query only while the table is in view', async () => {
+  vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval'] })
+  let notify: IntersectionObserverCallback = () => {}
+  vi.stubGlobal(
+    'IntersectionObserver',
+    class {
+      constructor(callback: IntersectionObserverCallback) {
+        notify = callback
+      }
+      observe() {}
+      disconnect() {}
+    }
+  )
+  const get = await renderChannelsPage(() => Promise.resolve())
+  const reads = () =>
+    get.mock.calls.filter(([url]) => url === '/api/channel/concurrency').length
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(15_000)
+  })
+  expect(reads()).toBe(0)
+  act(() =>
+    notify(
+      [{ isIntersecting: true } as IntersectionObserverEntry],
+      {} as IntersectionObserver
+    )
+  )
+  await waitFor(() => expect(reads()).toBe(1))
+  await waitFor(() =>
+    expect(screen.getAllByText(/2\s*\/\s*5/).length).toBeGreaterThan(0)
+  )
+  act(() =>
+    notify(
+      [{ isIntersecting: false } as IntersectionObserverEntry],
+      {} as IntersectionObserver
+    )
+  )
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(15_000)
+  })
+  expect(reads()).toBe(1)
+})
 
 it('refetches the channel list with the current filters and marks Refresh busy while it runs', async () => {
   let gate = Promise.resolve()

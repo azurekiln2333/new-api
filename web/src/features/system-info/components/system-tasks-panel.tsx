@@ -25,16 +25,18 @@ import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Skeleton } from '@/components/ui/skeleton'
 import { listSystemTasks } from '@/features/system-settings/api'
+import { usePollingVisibility } from '@/hooks/use-polling-visibility'
 import { createServerError } from '@/lib/server-error-message'
 import { cn } from '@/lib/utils'
 
 import { SystemTaskHistory } from './system-task-history'
 import { SystemTasksTable } from './system-tasks-table'
 
-const ACTIVE_POLL_INTERVAL_MS = 8000
+const ACTIVE_POLL_INTERVAL_MS = 15_000
 
 export function SystemTasksPanel() {
   const { t } = useTranslation()
+  const visibility = usePollingVisibility<HTMLElement>()
   const tasksQuery = useQuery({
     queryKey: ['system-info', 'system-tasks', 'active'],
     queryFn: async () => {
@@ -44,6 +46,8 @@ export function SystemTasksPanel() {
       }
       return res.data
     },
+    enabled: visibility.visible,
+    refetchIntervalInBackground: false,
     staleTime: 30 * 1000,
     retry: false,
     refetchInterval: (query) =>
@@ -51,12 +55,15 @@ export function SystemTasksPanel() {
   })
 
   const activeTasks = tasksQuery.data ?? []
-  const loading = tasksQuery.isLoading
+  const loading = tasksQuery.isPending
   const refreshing = tasksQuery.isFetching && !loading
   const hasActiveTasks = activeTasks.length > 0
 
   return (
-    <section className='bg-card overflow-hidden rounded-lg border shadow-xs'>
+    <section
+      ref={visibility.ref}
+      className='bg-card overflow-hidden rounded-lg border shadow-xs'
+    >
       <div className='flex flex-col gap-3 border-b px-4 py-3 sm:flex-row sm:items-center sm:justify-between sm:px-5'>
         <div className='min-w-0'>
           <div className='flex items-center gap-2'>
@@ -156,7 +163,10 @@ export function SystemTasksPanel() {
         )}
       </div>
       <div className='p-4 pt-0 sm:p-5 sm:pt-0'>
-        <SystemTaskHistory activeRefreshAt={tasksQuery.dataUpdatedAt} />
+        <SystemTaskHistory
+          activeRefreshAt={tasksQuery.dataUpdatedAt}
+          enabled={visibility.visible}
+        />
       </div>
     </section>
   )

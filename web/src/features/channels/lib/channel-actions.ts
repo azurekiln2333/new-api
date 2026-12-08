@@ -16,7 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import type { QueryClient } from '@tanstack/react-query'
+import { focusManager, type QueryClient } from '@tanstack/react-query'
 import i18next from 'i18next'
 import { toast } from 'sonner'
 
@@ -724,7 +724,7 @@ export async function handleTestAllChannels(
 }
 
 /** How often the progress of a balance update is checked. */
-const BALANCE_UPDATE_POLL_MS = 5_000
+const BALANCE_UPDATE_POLL_MS = 15_000
 
 /** Balance updates this page follows, so a second click adds no follower. */
 const followedBalanceUpdates = new Set<string>()
@@ -743,6 +743,7 @@ async function followBalanceUpdate(
   let reloadedAt = 0
   for (;;) {
     await new Promise((resolve) => setTimeout(resolve, BALANCE_UPDATE_POLL_MS))
+    if (!focusManager.isFocused()) continue
     let task: ChannelBalanceTask | null | undefined
     try {
       const response = await getChannelBalanceTask(taskId)
