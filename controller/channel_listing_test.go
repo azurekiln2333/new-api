@@ -51,14 +51,17 @@ func TestChannelSearchHiddenPersistenceAndFiltering(t *testing.T) {
 
 	for _, endpoint := range []struct {
 		handler gin.HandlerFunc
-		path string
+		path    string
 	}{
 		{GetAllChannels, "/api/channel/?"},
 		{GetAllChannels, "/api/channel/?tag_mode=true&"},
 		{SearchChannels, "/api/channel/search?keyword=visibility-&"},
 		{SearchChannels, "/api/channel/search?keyword=visibility-&tag_mode=true&"},
 	} {
-		for _, filter := range []struct { status string; ids []int }{
+		for _, filter := range []struct {
+			status string
+			ids    []int
+		}{
 			{"all", []int{hidden.Id, visible.Id}},
 			{"enabled", []int{hidden.Id, visible.Id}},
 			{"disabled", nil},
@@ -69,8 +72,8 @@ func TestChannelSearchHiddenPersistenceAndFiltering(t *testing.T) {
 				response := runChannelHandler(t, endpoint.handler, endpoint.path+"status="+filter.status+"&page_size=1&p=1")
 				var body struct {
 					Success bool `json:"success"`
-					Data struct {
-						Total int64 `json:"total"`
+					Data    struct {
+						Total int64           `json:"total"`
 						Items []model.Channel `json:"items"`
 					} `json:"data"`
 				}
@@ -99,7 +102,9 @@ func TestChannelSearchHiddenPersistenceAndFiltering(t *testing.T) {
 	assert.True(t, stored.Hidden, "ordinary edit cannot reset visibility")
 	copyResponse, raw := callChannelAPI(t, CopyChannel, http.MethodPost, "/api/channel/copy", "", idParam(hidden.Id))
 	require.True(t, copyResponse.Success, raw)
-	var copied struct { Id int `json:"id"` }
+	var copied struct {
+		Id int `json:"id"`
+	}
 	require.NoError(t, common.Unmarshal(copyResponse.Data, &copied))
 	copyChannel, err := model.GetChannelById(copied.Id, true)
 	require.NoError(t, err)
