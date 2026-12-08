@@ -842,11 +842,13 @@ func TestModelKeyRouteRuntime(t *testing.T) {
 				pinned     bool
 				bound      bool
 				missing    bool
+				exhausted  bool
 			}{
 				{name: "saved route overrides preferred affinity", mode: "prefer", hit: true},
 				{name: "new preferred session uses saved route", mode: "prefer"},
 				{name: "no saved route keeps affinity", mode: "prefer", hit: true, noCustom: true},
-				{name: "no usable routed Key keeps affinity", mode: "prefer", hit: true, unusable: true},
+				{name: "new Key after disabled saved allocations overrides affinity", mode: "prefer", hit: true, unusable: true},
+				{name: "no untried routed Key keeps affinity", mode: "prefer", hit: true, unusable: true, exhausted: true},
 				{name: "strict session keeps affinity", mode: "strict", hit: true},
 				{name: "unavailable strict binding does not use saved route", mode: "strict", hit: true, missing: true},
 				{name: "new strict session uses saved route", mode: "strict"},
@@ -862,6 +864,7 @@ func TestModelKeyRouteRuntime(t *testing.T) {
 							[]int64{second.KeyEntryIDs[1], second.KeyEntryIDs[0], first.KeyEntryIDs[0], first.KeyEntryIDs[1]})
 						require.NoError(t, err)
 					}
+					var newKey *model.ChannelKeyEntry
 					if tc.unusable {
 						// A new Key serves affinity but is absent from the saved order;
 						// all the saved allocations have since been disabled.
@@ -869,10 +872,11 @@ func TestModelKeyRouteRuntime(t *testing.T) {
 							require.NoError(t, db.Model(&model.ChannelKeyEntry{}).Where("id IN ?", channel.KeyEntryIDs).
 								Update("status", common.ChannelStatusManuallyDisabled).Error)
 						}
-						require.NoError(t, db.Create(&model.ChannelKeyEntry{
+						newKey = &model.ChannelKeyEntry{
 							ChannelId: first.Id, Position: 2, Key: "new-affinity-key",
 							ScopeMode: "all", Models: "[]", Status: common.ChannelStatusEnabled,
-						}).Error)
+						}
+						require.NoError(t, db.Create(newKey).Error)
 					}
 					if tc.bound {
 						require.NoError(t, db.Model(&model.ChannelKeyEntry{}).Where("id = ?", first.KeyEntryIDs[1]).Update("bound_user_id", 77).Error)
@@ -888,6 +892,9 @@ func TestModelKeyRouteRuntime(t *testing.T) {
 					seedDistributorModelKeyRouteAffinity(t, tc.mode, "default", affinityChannelID)
 					c := newDistributorModelKeyRouteContext()
 					c.Request.Header.Set("X-Session", t.Name())
+					if tc.exhausted {
+						service.RequestPolicy(c).TriedKeyEntryIDs = []int64{newKey.Id}
+					}
 					if tc.pinned {
 						service.GetChannelConstraints(c).AddPin(filterdto.ChannelPin{ChannelId: first.Id, Source: filterdto.PinSourceToken, Rank: filterdto.PinRankToken})
 					}
@@ -902,6 +909,13 @@ func TestModelKeyRouteRuntime(t *testing.T) {
 					require.Nil(t, selectErr)
 					require.NotNil(t, selected)
 					state := service.RequestPolicy(c)
+					if tc.unusable && !tc.exhausted {
+						assert.Equal(t, first.Id, selected.Id)
+						assert.Equal(t, newKey.Id, state.KeyRouteEntryID)
+						require.Nil(t, SetupContextForSelectedChannel(c, selected, "key-route-model"))
+						assert.Equal(t, "new-affinity-key", common.GetContextKeyString(c, constant.ContextKeyChannelKey))
+						return
+					}
 					routed := !tc.noCustom && !tc.unusable && !tc.pinned && !tc.bound && (!tc.hit || tc.mode != "strict")
 					if !routed {
 						assert.Equal(t, first.Id, selected.Id)
@@ -1020,6 +1034,51 @@ func TestModelKeyRouteRuntime(t *testing.T) {
 					require.Nil(t, SetupContextForSelectedChannel(c, selected, "key-route-model"))
 				})
 			}
+
+			t.Run("a Key added after the saved order is tried before the ordinary fallback", func(t *testing.T) {
+				db, first, second := setupDistributorModelKeyRoute(t, cached, true)
+				// A third channel gains the model after the order was saved: it is
+				// appended after every saved Key at the highest priority.
+				late := &model.Channel{
+					Id: 8103, Type: constant.ChannelTypeOpenAI, Status: common.ChannelStatusEnabled, Name: "channel-3",
+					Key: "key-5", Models: "key-route-model", Group: "default,vip", Priority: common.GetPointer(int64(500)),
+				}
+				require.NoError(t, db.Create(late).Error)
+				require.NoError(t, model.CreateChannelKeyEntries(db, late))
+				require.Len(t, late.KeyEntryIDs, 1)
+				require.NoError(t, db.Model(&model.Channel{}).Where("id = ?", late.Id).Update("channel_info", late.ChannelInfo).Error)
+				require.NoError(t, db.Create(&model.Ability{Group: "default", Model: "key-route-model", ChannelId: late.Id, Enabled: true, Priority: late.Priority, Weight: 100}).Error)
+				require.NoError(t, model.ReloadChannelCache(t.Context()))
+				c := newDistributorModelKeyRouteContext()
+				retry := &service.RetryParam{Ctx: c, TokenGroup: "default", ModelName: "key-route-model"}
+				state := service.RequestPolicy(c)
+				for attempt, want := range []struct {
+					channel *model.Channel
+					index   int
+				}{{second, 0}, {first, 0}, {first, 1}, {second, 1}, {late, 0}} {
+					var selected *model.Channel
+					if attempt == 0 {
+						var selectErr *service.ChannelSelectError
+						selected, _, selectErr = service.SelectChannelForRequest(c, "key-route-model", retry)
+						require.Nil(t, selectErr)
+					} else {
+						var err error
+						selected, _, err = service.CacheGetRandomSatisfiedChannel(retry)
+						require.NoError(t, err)
+					}
+					require.NotNil(t, selected)
+					assert.Equal(t, want.channel.Id, selected.Id)
+					// Saved allocations and appended Keys both report the exact
+					// ChannelKeyEntry they selected, so setup forces that Key.
+					assert.Equal(t, want.channel.KeyEntryIDs[want.index], state.KeyRouteEntryID)
+					require.Nil(t, SetupContextForSelectedChannel(c, selected, "key-route-model"))
+					assert.Equal(t, want.index, common.GetContextKeyInt(c, constant.ContextKeyChannelMultiKeyIndex))
+					state.BeginAttempt(selected, "default")
+					service.RecordChannelFailure(c)
+					retry.IncreaseRetry()
+				}
+				assert.Equal(t, []int64{second.KeyEntryIDs[0], first.KeyEntryIDs[0], first.KeyEntryIDs[1], second.KeyEntryIDs[1], late.KeyEntryIDs[0]}, state.TriedKeyEntryIDs)
+			})
 
 			t.Run("auto groups resolve saved routes before ordinary fallback", func(t *testing.T) {
 				_, _, second := setupDistributorModelKeyRoute(t, cached, true)

@@ -103,6 +103,7 @@ import {
   supportsChannelUpstreamPool,
 } from '../../lib'
 import { formatChannelBalanceSummary } from '../../lib/channel-balance'
+import { invalidateChannelRoutingQueries } from '../../lib/channel-route-invalidation'
 import {
   extractMappingSourceModels,
   getEffectiveKeyModelMapping,
@@ -568,7 +569,7 @@ export function MultiKeyManageDialog({
           })
         }
         toast.success(getServerMessage(response) || t('Operation successful'))
-        queryClient.invalidateQueries({ queryKey: channelsQueryKeys.lists() })
+        invalidateChannelRoutingQueries(queryClient)
         setModelsEditor(null)
         setMappingEditor(null)
         setShowModelMapping(false)
@@ -1078,7 +1079,7 @@ export function MultiKeyManageDialog({
       if (response.success) {
         toast.success(getServerMessage(response) || t('Operation successful'))
         setQuotaEditor(null)
-        queryClient.invalidateQueries({ queryKey: channelsQueryKeys.lists() })
+        invalidateChannelRoutingQueries(queryClient)
         await loadKeyStatus()
         return
       }
@@ -1122,7 +1123,7 @@ export function MultiKeyManageDialog({
       if (response.success) {
         toast.success(getServerMessage(response) || t('Operation successful'))
         setResetQuotaTarget(null)
-        queryClient.invalidateQueries({ queryKey: channelsQueryKeys.lists() })
+        invalidateChannelRoutingQueries(queryClient)
         await loadKeyStatus()
         return
       }

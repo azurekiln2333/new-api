@@ -1,5 +1,128 @@
 # Verified takeover evidence — 2026-12-08
 
+## Supervisor pB continuation — 2026-12-09 00:02 +08:00
+
+This checkpoint supersedes all earlier progress tables. The task remains active.
+The old supervisor wAC:pA is closed; current supervisor is wAC:pB.
+
+- Homepage #68 merged as ca3c7a316. Final source/DB/browser checks and all five
+  screenshots passed. Release run 48088531093 is entirely SUCCESS; published
+  custom-20261208-ca3c7a3 at 2026-12-08T15:57:15Z. A fresh production status probe
+  still returned custom-20261208-2405c53 and no site_started_at. Published release
+  and actual deployment are therefore distinct. Its clean worktree was moved to
+  ARecyclerBin/new-api-homepage-20261208; local and remote branches removed.
+- #63 Key model scope + R8/R9 draft additions passed independent full review and
+  every final-head check: CI 48089077473, locales 48089077551, head db2eaa380.
+  Merged as bb52c377a at 2026-12-08T15:41:01Z. Release 48096563017 is running.
+  Its clean worktree is detached at ARecyclerBin/new-api-key-model-scope-20261207;
+  local and remote branches removed. Final review is review-pr63-final.md.
+- #53 full source review passed. After #63 merged, root integrated it without
+  conflicts as 00160c63b and pushed. CI 48096799773 is running (frontend/backend
+  success; integration/browser pending). Older 48089095649 was canceled by the
+  newer head and is not final acceptance. Final body still needs updating after
+  current checks. Worktree new-api-routing-fixes-20261207 remains active.
+- Channel Hide/Unhide source and independent review completed; feature commit
+  76c75452c, main integration 4601ab686, draft PR #69. CI 48100454352 running;
+  locale generation 48100454499 succeeded, source-bound artifacts not yet applied.
+  Five server filters and desktop/mobile actions are implemented, but source is
+  not released. Root owns artifacts/formatting/real DB/browser completion.
+- #67 nine released fixtures committed e3e1ae52b. Root integrated main/#63 as
+  b9433b8fe; conflicts retained both rate budgets, homepage/concurrency generator
+  inputs and both manager test imports. CI 48099693572 running with formatting
+  failures to collect. Native homepage_timestamp owns real typed-preview identity
+  regression plus remaining actual fixture failures; this is not only a test bug.
+- #66 Pi p4 owns single-Key Name entry completion, including actions for providers
+  that cannot append allocations; old green dcf1d0206 does not satisfy full scope.
+- Prefix/A-Z mapping source (18 files) was released by p3. Native homepage_frontend
+  now reviews it against #63, including list-first scope and normalization/dedup.
+  Its initial AddChannel data.id concern was withdrawn after source confirmed the
+  single-create response retains both id and ids; do not reopen that false finding.
+
+The user asked why Pi stopped. Live inspection found p2 done, p3/p4 idle after
+source/review handoff; no 429/disconnection was present. Root had not promptly
+assigned the next slices. All four were resumed and freshly observed working.
+p3 and p5 exceeded 100 assistant turns, so root preserved all WIP, sent /new,
+reselected newapi/gpt-6.1-sol + thinking max, then completely redispatched them.
+
+| Owner | Current responsibility |
+| --- | --- |
+| wAC:p2 | raw-log capacity: repair four concrete review defects R1-R4; retain F1/F2 |
+| wAC:p3 | existing user-statistics WIP; preserve usage-log behavior |
+| wAC:p4 | #66 single-Key Name entry and existing regression/browser coverage |
+| wAC:p5 | finish subscription redemption code WIP, actual filters/grants/migration/browser |
+| native homepage_frontend | independent mapping-prefix/A-Z full review and narrow fixes |
+| native homepage_timestamp | #67 diagnostic identity/typed preview and actual fixture failures |
+| root | #69 hosted artifacts and CI, #53 integration gates, release tracking and Git |
+
+New p3 session: 2026-12-08T15-37-11-404Z_01a2564d-39e9-70a2-9ebe-fecad9d86ed9.
+New p5 session: 2026-12-08T15-37-11-748Z_01a2564d-3b40-774b-adf9-571a0364b48e.
+Full dispatches and handoffs remain in new-api-key-routing-notes-20261206.
+Channel source/review/PR notes are in new-api-homepage-review-20261208/notes.
+All product execution stays on GitHub Actions. No task archive or completion claim.
+
+## Supervisor pB delivery checkpoint — 2026-12-08 22:15 +08:00
+
+This checkpoint supersedes older progress and ownership tables below. The task
+remains in progress. Current main is ee0010dce; old Codex pane wAC:pA is closed.
+
+- Published and freshly observed through GET /api/status:
+  custom-20261208-2405c53, source 2405c53df, release run 48030088487 success.
+  PRs #56 and #61 are merged but are not in that published version. The latest
+  release attempt for c36af65df (48035255578) failed its browser job.
+- Homepage #68: head a83f9de17, CI 48064746490 has all four gates successful.
+  Tested merge bc8a67af6a5aa69dbf26ccb915aa8dac1d6d4e32 has parents ee0010dce
+  and a83f9de17. TestGetStatusSiteStartedAtDatabaseMatrix passed on SQLite
+  3.50.4, MySQL 8.4.13 and PostgreSQL 16.16, including the dedicated selector.
+  Seven-language reviewed generator output is committed (14 keys per language).
+  Native homepage_check owns the final full-scope and five-screenshot review;
+  root owns PR update, merge and release. Worktree new-api-homepage-20261208.
+- #53: head fb914db06; CI 48070565814 all success. The real browser suite now
+  covers desktop and mobile, installs a fictional provider through the actual
+  plugin API, and retains the strict per-page read budget. Tested merge
+  6e0dfc21739d04b6d0585f69ec06a77921f411c3 has parents ee0010dce and fb914db06.
+- #63: head 4b3ca4707; CI 48069990461 and locale generation all success.
+  Tested merge bd452ba8ef5075cd7ac8595f80d1d733a13e4ef9 has parents ee0010dce
+  and 4b3ca4707. The shared-IP browser failure was the global API bucket,
+  not the already-corrected critical bucket. Test-only GLOBAL_API_RATE_LIMIT
+  2000 is commit 4350a9603 on #53 and 4b3ca4707 on #63; production defaults
+  remain 360 per 180 seconds. Final review/merge remains required.
+- #66: old head dcf1d0206 passed CI 48037155079, but independent review found
+  single-Key channels lacked the required Name view/edit/clear entry. Pi p4
+  now owns the narrow three-file repair and regression, so do not merge old green.
+- #67: root committed disabled-switch matcher 2e9d2a296 and composite-primary
+  migration-probe repair a9eb8203a. Native homepage_timestamp owns nine backend
+  fixture files and is finishing namespace/cleanup review; do not stage its WIP
+  before its handoff. Current run 48076671801 is not acceptance of dirty fixtures.
+- Channel Hide/Unhide is not delivered. Native homepage_frontend owns the entire
+  approved queue-p3 item 1d in new-api-channel-hidden-20261208, fast-forwarded
+  to ee0010dce. Hidden only affects management visibility, preserving routing,
+  enabled state, testing and billing; five filters and real pagination are required.
+
+The four Pi were idle because the prior coordinator dispatch explicitly said to
+wait after handoff. All four were resumed with newapi/gpt-6.1-sol, thinking max;
+a fresh inventory now reports all working. Current ownership:
+
+| Owner | Worktree / responsibility |
+| --- | --- |
+| wAC:p2 | new-api-raw-log-capacity-20261206, independent complete source review |
+| wAC:p3 | new-api-model-mapping-prefix-20261208, approved prefix/conflict/preservation/A-Z slice |
+| wAC:p4 | new-api-key-name-20261208, single-Key Name UI and existing tests/E2E |
+| wAC:p5 | new-api-subscription-codes-20261208, approved subscription redemption codes |
+
+Raw-log capacity source has been released: 19 dirty paths, including the 16
+inherited WIP paths. New capacity option stays distinct from the released capture
+limit. Root integrates main after p2 review, preserves both conflict intents, and
+applies hosted locale artifacts before final CI. Other source-only handoffs still
+await integration: model-list JSON, editable test prompt, routing consolidation,
+and subscription administration. None is a release claim.
+
+Dispatches and source handoffs are under
+E:/MyNewProjects/Temp/new-api-key-routing-notes-20261206/. Homepage evidence is
+under new-api-homepage-review-20261208; #67 failure evidence is under
+new-api-pr67-review-20261208. Released p4 pr66-* artifacts were moved intact
+under new-api-pr66-review-20261208; no files were deleted. All product execution
+remains on GitHub Actions. Root alone owns Git mutations and release decisions.
+
 ## Supervisor pB takeover — 2026-12-08 (current)
 
 This section supersedes the earlier intake snapshots below. The user requested

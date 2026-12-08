@@ -48,50 +48,10 @@ import type {
   ChannelTestResponse,
   CopyChannelParams,
 } from '../types'
+import { invalidateChannelRoutingQueries } from './channel-route-invalidation'
+import { channelsQueryKeys } from './query-keys'
 
-// ============================================================================
-// Query Keys
-// ============================================================================
-
-export const channelsQueryKeys = {
-  all: ['channels'] as const,
-  defaultBaseURLs: () =>
-    [...channelsQueryKeys.all, 'default_base_urls'] as const,
-  lists: () => [...channelsQueryKeys.all, 'list'] as const,
-  list: (params: Record<string, unknown>) =>
-    [...channelsQueryKeys.lists(), params] as const,
-  details: () => [...channelsQueryKeys.all, 'detail'] as const,
-  detail: (id: number) => [...channelsQueryKeys.details(), id] as const,
-  budgets: () => [...channelsQueryKeys.all, 'budget'] as const,
-  budget: (id: number | undefined) =>
-    [...channelsQueryKeys.budgets(), 'detail', id] as const,
-  budgetSummaries: (ids: number[]) =>
-    [...channelsQueryKeys.budgets(), 'page', ids] as const,
-  multiKeyStatus: (id: number) =>
-    [...channelsQueryKeys.detail(id), 'multi_key_status'] as const,
-  usage: () => [...channelsQueryKeys.all, 'usage'] as const,
-  usageSummaries: (ids: number[]) =>
-    [...channelsQueryKeys.usage(), 'summaries', ids] as const,
-  usageDetail: (id: number) =>
-    [...channelsQueryKeys.usage(), 'detail', id] as const,
-  // One key for the whole visible set: cards and the open details drawer share
-  // this single sample, so there is no per-card query and no per-card timer.
-  // The id set is part of the key so a page change resamples instead of
-  // serving another page's numbers.
-  concurrency: (ids: number[]) =>
-    [...channelsQueryKeys.all, 'concurrency', ids] as const,
-  pluginCredentials: (id: number) =>
-    [...channelsQueryKeys.detail(id), 'plugin_credentials'] as const,
-  /**
-   * The bounded page of Key allocations the channel test dropdown is showing.
-   * The page is part of the key so two pages never share an entry.
-   */
-  multiKeyStatusPage: (id: number, page: number, pageSize: number) =>
-    [
-      ...channelsQueryKeys.multiKeyStatus(id),
-      { page, page_size: pageSize },
-    ] as const,
-}
+export { channelsQueryKeys }
 
 /**
  * Reads the server-owned diagnostic fields once, so the dialog never renders an
@@ -195,7 +155,7 @@ export async function handleEnableChannel(
     const response = await updateChannelStatus(id, CHANNEL_STATUS.ENABLED)
     if (response.success) {
       toast.success(i18next.t(SUCCESS_MESSAGES.ENABLED))
-      queryClient?.invalidateQueries({ queryKey: channelsQueryKeys.lists() })
+      invalidateChannelRoutingQueries(queryClient)
       onSuccess?.()
     } else {
       handleServerError(response, i18next.t(ERROR_MESSAGES.UPDATE_FAILED))
@@ -220,7 +180,7 @@ export async function handleDisableChannel(
     )
     if (response.success) {
       toast.success(i18next.t(SUCCESS_MESSAGES.DISABLED))
-      queryClient?.invalidateQueries({ queryKey: channelsQueryKeys.lists() })
+      invalidateChannelRoutingQueries(queryClient)
       onSuccess?.()
     } else {
       handleServerError(response, i18next.t(ERROR_MESSAGES.UPDATE_FAILED))
@@ -258,7 +218,7 @@ export async function handleDeleteChannel(
     const response = await deleteChannel(id)
     if (response.success) {
       toast.success(i18next.t(SUCCESS_MESSAGES.DELETED))
-      queryClient?.invalidateQueries({ queryKey: channelsQueryKeys.lists() })
+      invalidateChannelRoutingQueries(queryClient)
       onSuccess?.()
     } else {
       handleServerError(response, i18next.t(ERROR_MESSAGES.DELETE_FAILED))
@@ -290,7 +250,7 @@ export async function handleUpdateChannelField(
           value,
         })
       )
-      queryClient?.invalidateQueries({ queryKey: channelsQueryKeys.lists() })
+      invalidateChannelRoutingQueries(queryClient)
       onSuccess?.()
     } else {
       handleServerError(response, i18next.t(ERROR_MESSAGES.UPDATE_FAILED))
