@@ -367,7 +367,11 @@ it('places only the type icon immediately before the long channel name and keeps
 it('masks the channel name and ID when card details are hidden', async () => {
   const card = await renderCardView()
 
-  await userEvent.setup().click(screen.getByRole('button', { name: 'Hide' }))
+  const privacyToggle = screen.getByRole('button', {
+    name: (name, element) =>
+      name === 'Hide' && !element.closest('[data-sortable-id]'),
+  })
+  await userEvent.setup().click(privacyToggle)
 
   expect(within(card).getByRole('button', { name: '••••' })).toBeVisible()
   expect(within(card).getByText('#••••')).toBeVisible()
