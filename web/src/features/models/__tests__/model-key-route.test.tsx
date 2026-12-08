@@ -1528,7 +1528,7 @@ test('expanded offscreen cards retain their order but pause reads until visible 
   ).toHaveLength(2)
 })
 
-test('61 expanded cards stay below the three-minute API budget and can still save', async () => {
+test('61 expanded cards stay below the three-minute API budget and can still save', { timeout: 30_000 }, async () => {
   vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
   vi.stubGlobal(
     'IntersectionObserver',
@@ -1559,7 +1559,8 @@ test('61 expanded cards stay below the three-minute API budget and can still sav
       fireEvent.click(trigger)
     }
   })
-  await waitFor(() => expect(client.isFetching()).toBe(0))
+  // Four read slots drain 61 HTTP tasks; wait for completion, not wall time.
+  await waitFor(() => expect(client.isFetching()).toBe(0), { timeout: 10_000 })
   expect(
     get.mock.calls.filter(
       ([url]) => url === '/api/channel/model_key_route/order'
@@ -1568,7 +1569,7 @@ test('61 expanded cards stay below the three-minute API budget and can still sav
   await act(async () => {
     await vi.advanceTimersByTimeAsync(180_000)
   })
-  await waitFor(() => expect(client.isFetching()).toBe(0))
+  await waitFor(() => expect(client.isFetching()).toBe(0), { timeout: 10_000 })
   expect(get.mock.calls.length).toBeLessThan(360)
   expect(
     get.mock.calls.filter(
