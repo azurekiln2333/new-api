@@ -1246,7 +1246,7 @@ jobs:
     name: End-to-end (Playwright)
     needs: frontend
     if: github.event.action != 'closed' || github.event.pull_request.merged == true
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 30
     env:
       E2E_BASE_URL: http://127.0.0.1:3000
