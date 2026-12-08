@@ -1245,6 +1245,104 @@ test.each(['conflict', 'success'] as const)(
   }
 )
 
+test('saving a mapping from a list-free all-model draft keeps all channel models on the next scope Save', async () => {
+  useAuthStore
+    .getState()
+    .auth.setUser({ id: 1, username: 'root', role: ROLE.SUPER_ADMIN })
+  vi.spyOn(api, 'get').mockResolvedValue({
+    data: { success: true, data: [{ id: 'alias' }] },
+  })
+  let allocation: KeyStatus = {
+    ...editableAllocation,
+    scope_mode: 'all',
+    models: [],
+    model_mapping: '',
+  }
+  const post = vi.spyOn(api, 'post').mockImplementation(async (_url, body) => {
+    const request = body as { action: string; model_mapping?: string }
+    if (request.action === 'get_key_status') {
+      return keyStatusResponse([allocation])
+    }
+    if (request.action === 'set_key_model_mapping') {
+      allocation = {
+        ...allocation,
+        rev: 5,
+        model_mapping: request.model_mapping,
+      }
+      return {
+        data: {
+          success: true,
+          data: {
+            revision: 11,
+            key_entry_id: allocation.id,
+            rev: 5,
+            model_mapping: request.model_mapping,
+            models: [],
+            scope_mode: 'all',
+            channel_models: ['alias', 'unrelated'],
+          },
+        },
+      }
+    }
+    return {
+      data: {
+        success: true,
+        data: { channel_models: ['alias', 'unrelated'], revision: 12 },
+      },
+    }
+  })
+  const user = userEvent.setup()
+  render(
+    <QueryClientProvider client={new QueryClient()}>
+      <ChannelsProvider>
+        <OpenDialog
+          channel={channelSchema.parse({
+            ...multiKeyChannel,
+            type: 1,
+            models: 'alias,unrelated',
+            model_mapping: '{"alias":"Inherited-Upstream"}',
+          })}
+        />
+      </ChannelsProvider>
+    </QueryClientProvider>
+  )
+  await selectKeyMenuAction(user, 'Set Models')
+  const scope = await screen.findByRole('dialog', { name: 'Allowed Models' })
+  expect(within(scope).getByRole('switch', { name: 'All models' })).toBeChecked()
+  await user.click(within(scope).getByRole('button', { name: 'Model Mapping' }))
+  const mapping = await screen.findByRole('dialog', { name: 'Model Mapping' })
+  const target = await within(mapping).findByRole('combobox', {
+    name: 'Upstream Model Name',
+  })
+  await user.clear(target)
+  await user.type(target, 'Key-Upstream')
+  await user.tab()
+  await user.click(within(mapping).getByRole('button', { name: 'Save' }))
+  await waitFor(() =>
+    expect(
+      screen.queryByRole('dialog', { name: 'Model Mapping' })
+    ).not.toBeInTheDocument()
+  )
+  const returned = screen.getByRole('dialog', { name: 'Allowed Models' })
+  expect(
+    within(returned).getByRole('switch', { name: 'All models' })
+  ).toBeChecked()
+  await user.click(within(returned).getByRole('button', { name: 'Save' }))
+  await waitFor(() =>
+    expect(post).toHaveBeenCalledWith(
+      '/api/channel/multi_key/manage',
+      expect.objectContaining({
+        action: 'set_key_models',
+        key_entry_id: editableAllocation.id,
+        expected_rev: 5,
+        models: [],
+        scope_mode: 'all',
+      }),
+      expect.objectContaining({ singleUseAuthorization: true })
+    )
+  )
+})
+
 test.each(['all', 'allowlist'] as const)(
   'the direct mapping shortcut retains the unsaved %s scope, selected models and incomplete mapping rows without changing allocation identity',
   async (scopeMode) => {
