@@ -736,6 +736,7 @@ jobs:
           run_stats_tests retained-verification ./model -run '^(TestRetainedUsageLogVerificationDatabaseMatrix|TestRetainedUsageLogVerificationClickHouseMetadata)$'
           run_stats_tests verification-task ./service -run '^TestSystemTaskUsageStatisticsVerificationProgressAndHistory$'
           run_stats_tests error-monitor -race ./model -run '^TestRequestErrorMonitorDatabaseMatrix$'
+          run_stats_tests announcements ./model -run '^TestAnnouncementInteractionDatabaseMatrix$'
           python3 - "${OUTPUT_DIR}" "${GITHUB_SHA}" <<'PY'
           import collections, json, pathlib, sys
           output, source_sha = pathlib.Path(sys.argv[1]), sys.argv[2]
@@ -768,6 +769,9 @@ jobs:
               "verification-task": ("github.com/QuantumNous/new-api/service", {"TestSystemTaskUsageStatisticsVerificationProgressAndHistory"}),
               "error-monitor": ("github.com/QuantumNous/new-api/model", {
                   "TestRequestErrorMonitorDatabaseMatrix", "TestRequestErrorMonitorDatabaseMatrix/sqlite", "TestRequestErrorMonitorDatabaseMatrix/mysql", "TestRequestErrorMonitorDatabaseMatrix/postgres",
+              }),
+              "announcements": ("github.com/QuantumNous/new-api/model", {
+                  "TestAnnouncementInteractionDatabaseMatrix", "TestAnnouncementInteractionDatabaseMatrix/sqlite", "TestAnnouncementInteractionDatabaseMatrix/mysql", "TestAnnouncementInteractionDatabaseMatrix/postgres",
               }),
           }
           transition_names = {"TestUsageStatisticsTransitionDatabaseMatrix"}
