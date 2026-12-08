@@ -340,7 +340,7 @@ func ModelKeyRouteRemainderFor(group, modelName string) []KeyRouteRef {
 			return err
 		}
 		var entries []ChannelKeyEntry
-		if err := tx.Select("id", "channel_id", "position", "status", "scope_mode", "upstream_protocol", "models", "model_mapping").
+		if err := tx.Select("id", "channel_id", "position", "status", "scope_mode", "upstream_protocol", "models", "model_mapping", "model_mapping_mode").
 			Where("channel_id IN ? AND retired_at = 0", ids).Order("channel_id, id").Find(&entries).Error; err != nil {
 			return err
 		}
@@ -445,7 +445,7 @@ func readModelKeyRouteSnapshot(db *gorm.DB, modelName, group string, locking boo
 	}
 	for chunk := range slices.Chunk(ids, channelKeyEntryProjectionChunk) {
 		// Neither the read projection nor the revision needs a credential.
-		query := db.Select("id", "channel_id", "position", "bound_user_id", "scope_mode", "upstream_protocol", "models", "model_mapping", "remark", "status", "config_revision").
+		query := db.Select("id", "channel_id", "position", "bound_user_id", "scope_mode", "upstream_protocol", "models", "model_mapping", "model_mapping_mode", "remark", "status", "config_revision").
 			Where("channel_id IN ? AND retired_at = 0", chunk).Order("channel_id, id")
 		if locking {
 			query = lockForUpdate(query)

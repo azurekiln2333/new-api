@@ -46,12 +46,7 @@ type RouteWrite =
 // deduplication, retries and cancellation for each exact query identity.
 const MAX_CONCURRENT_KEY_ROUTE_READS = 4
 
-/**
- * An expanded card refreshes its Key order on this cadence. The order request
- * also carries concurrency limits, so a slower cadence keeps a large routing
- * page (many expanded cards) inside the management API's per-IP budget while a
- * channel save invalidates the query directly.
- */
+/** Base cadence; the catalog lengthens it when many visible cards are expanded. */
 export const MODEL_KEY_ROUTE_REFRESH_MS = 30_000
 
 const waitingKeyRouteReads: Array<() => void> = []
@@ -96,6 +91,8 @@ export function useModelKeyRouteOrder(props: {
   identity: ModelChannelPriorityQueryIdentity
   sessionId?: string
   expanded: boolean
+  visible: boolean
+  refreshInterval: number
   available: boolean
 }) {
   const client = useQueryClient()
@@ -120,18 +117,20 @@ export function useModelKeyRouteOrder(props: {
     queryKey,
     queryFn: ({ signal }) =>
       readModelKeyRouteOrder(props.model, props.group, signal),
-    // Collapsed cards must not fetch at all: one request per rendered model
-    // exhausts the per-IP management budget on a large catalog.
+    // Offscreen expanded cards keep their snapshot without spending the page's
+    // polling allowance. They resume when visible; collapsed cards never read.
     enabled:
       props.available &&
       props.identity.canRead &&
       props.expanded &&
+      props.visible &&
       !saving &&
       !dragging,
-    staleTime: MODEL_KEY_ROUTE_REFRESH_MS,
-    refetchInterval: props.expanded ? MODEL_KEY_ROUTE_REFRESH_MS : false,
+    staleTime: props.refreshInterval,
+    refetchInterval:
+      props.expanded && props.visible ? props.refreshInterval : false,
     refetchIntervalInBackground: false,
-    refetchOnReconnect: props.expanded,
+    refetchOnReconnect: props.expanded && props.visible,
     refetchOnWindowFocus: false,
     meta: { errorToast: false },
   })

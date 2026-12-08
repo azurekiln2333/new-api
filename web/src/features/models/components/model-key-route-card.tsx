@@ -17,7 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { ChevronDown } from 'lucide-react'
-import { useId, useState, type ReactNode } from 'react'
+import { useEffect, useId, useRef, useState, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { ConfirmDialog } from '@/components/confirm-dialog'
@@ -47,15 +47,37 @@ export function ModelKeyRouteCard(props: {
   identity: ModelChannelPriorityQueryIdentity
   sessionId?: string
   available: boolean
+  refreshInterval: number
+  onPollingChange: (model: string, active: boolean) => void
   /** Opens the channel editor for a Key's channel, when permitted. */
   onOpenChannel?: (channelId: number) => void
 }) {
   const { t, i18n } = useTranslation()
   const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
   const headingId = useId()
+  const article = useRef<HTMLElement>(null)
+  const [visible, setVisible] = useState(
+    () => typeof IntersectionObserver === 'undefined'
+  )
   const [expanded, setExpanded] = useState(false)
   const [resetRevision, setResetRevision] = useState<string | null>(null)
-  const order = useModelKeyRouteOrder({ ...props, expanded })
+  const order = useModelKeyRouteOrder({ ...props, expanded, visible })
+  useEffect(() => {
+    const target = article.current
+    if (!target || typeof IntersectionObserver === 'undefined') return
+    const observer = new IntersectionObserver(([entry]) => {
+      if (entry) setVisible(entry.isIntersecting)
+    })
+    observer.observe(target)
+    return () => observer.disconnect()
+  }, [])
+  const polling =
+    expanded && visible && props.available && props.identity.canRead
+  const onPollingChange = props.onPollingChange
+  useEffect(() => {
+    onPollingChange(props.model, polling)
+    return () => onPollingChange(props.model, false)
+  }, [props.model, polling, onPollingChange])
   const snapshot = order.snapshot
   const provider = resolveModelProvider(props.model)
   const canEdit =
@@ -121,7 +143,7 @@ export function ModelKeyRouteCard(props: {
       <Collapsible
         open={expanded}
         onOpenChange={setExpanded}
-        render={<article aria-labelledby={headingId} />}
+        render={<article ref={article} aria-labelledby={headingId} />}
         className='bg-card w-full min-w-0 shrink-0 rounded-xl border'
       >
         <div className='flex min-w-0 items-center'>

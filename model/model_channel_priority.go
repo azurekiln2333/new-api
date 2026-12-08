@@ -207,17 +207,11 @@ func GetModelChannelPriorityModels() ([]ModelChannelPriorityModel, error) {
 		if err := tx.Find(&overrides).Error; err != nil {
 			return err
 		}
-		// The routing page filters by supplier; model metadata is optional, so a
-		// model without a row simply has no vendor.
-		vendorIDs := make(map[string]int)
+		// Resolve supplier assignments with the catalog's metadata rule precedence.
+		// Metadata never adds models to this abilities-derived routing catalog.
 		var metadata []Model
-		if err := tx.Model(&Model{}).Select("model_name", "vendor_id").Find(&metadata).Error; err != nil {
+		if err := tx.Model(&Model{}).Select("model_name", "vendor_id", "name_rule").Find(&metadata).Error; err != nil {
 			return err
-		}
-		for _, item := range metadata {
-			if item.VendorID > 0 {
-				vendorIDs[item.ModelName] = item.VendorID
-			}
 		}
 		scopes := make(map[string]map[string]struct{})
 		for _, override := range overrides {
@@ -237,6 +231,7 @@ func GetModelChannelPriorityModels() ([]ModelChannelPriorityModel, error) {
 			modelNames = append(modelNames, modelName)
 		}
 		slices.Sort(modelNames)
+		resolvedMetadata := resolveModelMetadata(metadata, modelNames)
 		result = make([]ModelChannelPriorityModel, 0, len(modelNames))
 		for _, modelName := range modelNames {
 			modelGroups := make([]string, 0, len(groups[modelName]))
@@ -249,9 +244,13 @@ func GetModelChannelPriorityModels() ([]ModelChannelPriorityModel, error) {
 				modelScopes = append(modelScopes, groupName)
 			}
 			slices.Sort(modelScopes)
+			vendorID := 0
+			if item := resolvedMetadata[modelName]; item != nil && item.VendorID > 0 {
+				vendorID = item.VendorID
+			}
 			result = append(result, ModelChannelPriorityModel{
 				Model: modelName, ChannelCount: len(channelIDs[modelName]), Groups: modelGroups, OverrideScopes: modelScopes,
-				VendorID: vendorIDs[modelName],
+				VendorID: vendorID,
 			})
 		}
 		return nil

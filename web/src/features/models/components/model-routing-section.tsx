@@ -17,7 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { useQuery } from '@tanstack/react-query'
-import { useId, useMemo, useState } from 'react'
+import { useCallback, useEffect, useId, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { EmptyState } from '@/components/empty-state'
@@ -34,15 +34,25 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select'
+import { getChannel } from '@/features/channels/api'
+import {
+  ChannelsProvider,
+  useChannels,
+} from '@/features/channels/components/channels-provider'
 import { ChannelMutateDrawer } from '@/features/channels/components/drawers/channel-mutate-drawer'
 import { toIntlLocale } from '@/i18n/languages'
 import { hasPermission } from '@/lib/admin-permissions'
 import { formatNumber } from '@/lib/format'
 import { ROLE } from '@/lib/roles'
-import { getServerErrorMessage } from '@/lib/server-error-message'
+import {
+  createServerError,
+  getServerErrorMessage,
+  requireServerSuccess,
+} from '@/lib/server-error-message'
 import { useAuthStore } from '@/stores/auth-store'
 
 import { getVendors } from '../api'
+import { MODEL_KEY_ROUTE_REFRESH_MS } from '../hooks/use-model-key-route-order'
 import {
   modelChannelPriorityQueryKeys,
   vendorsQueryKeys,
@@ -51,6 +61,7 @@ import { getModelChannelPriorityModels } from '../model-priority-api'
 import type {
   ModelChannelPriorityModel,
   ModelChannelPriorityQueryIdentity,
+  Vendor,
 } from '../types'
 import { ModelKeyRouteCard } from './model-key-route-card'
 
@@ -133,17 +144,58 @@ function ModelRoutingCatalogEditor(props: {
   // The channel editor opens as a modal sheet on top of this page, so the
   // routing order behind it stays visible and draggable after saving.
   const [editingChannelId, setEditingChannelId] = useState<number | null>(null)
-  // Reuse the catalog's own vendors contract and cache entry, exactly like the
-  // Models list filter, so no second vendor endpoint is introduced.
+  const [pollingModels, setPollingModels] = useState<Set<string>>(() => new Set())
+  const updatePollingModel = useCallback((model: string, active: boolean) => {
+    setPollingModels((previous) => {
+      if (previous.has(model) === active) return previous
+      const next = new Set(previous)
+      if (active) next.add(model)
+      else next.delete(model)
+      return next
+    })
+  }, [])
+  // Target 120 periodic order reads per three minutes across active cards.
+  // Up to 20 visible expanded cards keep the existing 30-second cadence.
+  const refreshInterval =
+    MODEL_KEY_ROUTE_REFRESH_MS * Math.max(1, Math.ceil(pollingModels.size / 20))
   const vendors = useQuery({
-    queryKey: vendorsQueryKeys.list(),
-    queryFn: async () => getVendors({ page_size: 1000 }),
+    // This complete selector catalog must not share a single-page cache entry
+    // with the Models table or the paginated Vendors page.
+    queryKey: [
+      ...vendorsQueryKeys.lists(),
+      'routing-options',
+      props.identity,
+      props.sessionId,
+    ],
+    queryFn: async ({ signal }) => {
+      const items: Vendor[] = []
+      for (let page = 1; ; page += 1) {
+        const response = requireServerSuccess(
+          await getVendors({ p: page, page_size: 100 }, signal)
+        )
+        signal.throwIfAborted()
+        const data = response.data
+        if (
+          !data ||
+          !Array.isArray(data.items) ||
+          !Number.isSafeInteger(data.total) ||
+          data.total < 0
+        ) {
+          throw createServerError(response, t('Failed to load vendors'))
+        }
+        items.push(...data.items)
+        if (items.length >= data.total) return items
+        if (!data.items.length) {
+          throw createServerError(response, t('Failed to load vendors'))
+        }
+      }
+    },
     staleTime: 5 * 60 * 1000,
     meta: { errorToast: false },
   })
   const vendorOptions = useMemo(
     () =>
-      (vendors.data?.data?.items ?? [])
+      (vendors.data ?? [])
         .filter((vendor) => vendor.id > 0)
         .map((vendor) => ({ value: String(vendor.id), label: vendor.name }))
         .sort((left, right) => left.label.localeCompare(right.label)),
@@ -220,6 +272,7 @@ function ModelRoutingCatalogEditor(props: {
           <Select
             value={selectedVendor}
             items={supplierOptions}
+            disabled={!vendors.isSuccess}
             onValueChange={(value) => {
               if (value !== null) setSelectedVendor(String(value))
             }}
@@ -245,6 +298,14 @@ function ModelRoutingCatalogEditor(props: {
           })}
         </p>
       </div>
+      {vendors.isError && (
+        <ErrorState
+          className='min-h-0 shrink-0 p-3'
+          title={t('Failed to load vendors')}
+          description={getServerErrorMessage(vendors.error)}
+          onRetry={() => void vendors.refetch()}
+        />
+      )}
       <ScrollArea className='min-h-0 flex-1'>
         <div className='flex min-w-0 flex-col gap-3 p-1'>
           {filtered.length ? (
@@ -256,6 +317,8 @@ function ModelRoutingCatalogEditor(props: {
                 identity={props.identity}
                 sessionId={props.sessionId}
                 available
+                refreshInterval={refreshInterval}
+                onPollingChange={updatePollingModel}
                 onOpenChannel={canEditChannel ? setEditingChannelId : undefined}
               />
             ))
@@ -265,15 +328,60 @@ function ModelRoutingCatalogEditor(props: {
         </div>
       </ScrollArea>
       {editingChannelId !== null && (
-        <ChannelMutateDrawer
-          key={editingChannelId}
-          open
-          onOpenChange={(open) => {
-            if (!open) setEditingChannelId(null)
-          }}
-          currentRow={{ id: editingChannelId }}
-        />
+        <ChannelsProvider key={editingChannelId}>
+          <RoutingChannelEditor
+            channelId={editingChannelId}
+            onClose={() => setEditingChannelId(null)}
+          />
+        </ChannelsProvider>
       )}
     </div>
+  )
+}
+
+/** Supply the same selected-channel context the shared editor has on Channels. */
+function RoutingChannelEditor(props: { channelId: number; onClose: () => void }) {
+  const { t } = useTranslation()
+  const { currentRow, setCurrentRow } = useChannels()
+  const openingId = useId()
+  const detail = useQuery({
+    queryKey: ['channels', 'routing-editor', props.channelId, openingId],
+    queryFn: async ({ signal }) => {
+      const response = requireServerSuccess(
+        await getChannel(props.channelId, signal)
+      )
+      if (!response.data || response.data.id !== props.channelId) {
+        throw createServerError(response, t('Failed to load channel'))
+      }
+      return response.data
+    },
+    gcTime: 0,
+    staleTime: Infinity,
+    meta: { errorToast: false },
+  })
+  useEffect(() => {
+    if (detail.data?.id === props.channelId) setCurrentRow(detail.data)
+  }, [detail.data, props.channelId, setCurrentRow])
+  if (detail.isError) {
+    return (
+      <ErrorState
+        className='min-h-0 shrink-0 p-3'
+        title={t('Failed to load channel')}
+        description={getServerErrorMessage(detail.error)}
+        onRetry={() => void detail.refetch()}
+      />
+    )
+  }
+  if (!detail.isSuccess || currentRow?.id !== props.channelId) {
+    return <LoadingState />
+  }
+  return (
+    <ChannelMutateDrawer
+      open
+      currentRow={{ id: props.channelId }}
+      onOpenChange={(open) => {
+        if (!open) props.onClose()
+      }}
+    />
   )
 }
