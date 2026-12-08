@@ -2361,14 +2361,14 @@ func CopyChannel(c *gin.Context) {
 
 // ChannelKeyAppend carries one new allocation and its optional display metadata.
 type ChannelKeyAppend struct {
-	Key string `json:"key"`
-	Name string `json:"name"`
+	Key    string `json:"key"`
+	Name   string `json:"name"`
 	Remark string `json:"remark"`
 }
 
 // MultiKeyManageRequest represents the request for multi-key management operations.
 type MultiKeyManageRequest struct {
-	AppendKeys []ChannelKeyAppend `json:"append_keys,omitempty"`
+	AppendKeys            []ChannelKeyAppend       `json:"append_keys,omitempty"`
 	ChannelId             int                      `json:"channel_id"`
 	Action                string                   `json:"action"`              // "disable_key", "enable_key", "delete_key", "delete_disabled_keys", "get_key_status", "set_key_models", "set_key_user", "fetch_key_models", "sync_key_models"
 	KeyIndex              *int                     `json:"key_index,omitempty"` // for disable_key, enable_key, delete_key, fetch_key_models, set_key_models and set_key_user actions

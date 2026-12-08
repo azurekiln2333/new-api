@@ -256,7 +256,9 @@ func handleChannelKeyAllocationAction(c *gin.Context, channel *model.Channel, re
 			common.ApiErrorStatus(c, http.StatusForbidden, common.NewMessage("No permission to perform this action"), nil)
 			return true
 		}
-		if !middleware.RequireAccessTokenScope(c, authz.ChannelWrite) { return true }
+		if !middleware.RequireAccessTokenScope(c, authz.ChannelWrite) {
+			return true
+		}
 		if len(request.AppendKeys) == 0 || len(request.AppendKeys) > 100 || request.ExpectedRevision == nil || *request.ExpectedRevision <= 0 {
 			common.ApiErrorT(c, "Invalid parameters")
 			return true
@@ -330,28 +332,44 @@ func handleChannelKeyAllocationAction(c *gin.Context, channel *model.Channel, re
 			next := slices.Clone(entries)
 			for _, input := range request.AppendKeys {
 				key := strings.TrimSpace(input.Key)
-				if key == "" { return nil, nil, common.NewMessage("Invalid parameters") }
+				if key == "" {
+					return nil, nil, common.NewMessage("Invalid parameters")
+				}
 				if current.Type == constant.ChannelTypeVertexAi {
 					var object map[string]any
-					if err := common.UnmarshalJsonStr(key, &object); err != nil || object == nil { return nil, nil, common.NewMessage("Invalid parameters") }
+					if err := common.UnmarshalJsonStr(key, &object); err != nil || object == nil {
+						return nil, nil, common.NewMessage("Invalid parameters")
+					}
 					encoded, err := common.Marshal(object)
-					if err != nil { return nil, nil, err }
+					if err != nil {
+						return nil, nil, err
+					}
 					key = string(encoded)
 				} else if strings.ContainsAny(key, "\r\n") {
 					return nil, nil, common.NewMessage("Invalid parameters")
 				}
-				if err := service.CheckSubmittedPluginCredentials(current.Type, current.GetSetting().TaskPluginKey, key, current.Key); err != nil { return nil, nil, err }
+				if err := service.CheckSubmittedPluginCredentials(current.Type, current.GetSetting().TaskPluginKey, key, current.Key); err != nil {
+					return nil, nil, err
+				}
 				entry := model.ChannelKeyEntry{Key: key, Status: common.ChannelStatusEnabled}
-				if err := entry.SetName(input.Name); err != nil { return nil, nil, err }
-				if err := entry.SetRemark(input.Remark); err != nil { return nil, nil, err }
+				if err := entry.SetName(input.Name); err != nil {
+					return nil, nil, err
+				}
+				if err := entry.SetRemark(input.Remark); err != nil {
+					return nil, nil, err
+				}
 				next = append(next, entry)
 			}
 			current.ChannelInfo.IsMultiKey = true
-			if current.ChannelInfo.MultiKeyMode == "" { current.ChannelInfo.MultiKeyMode = constant.MultiKeyModeRandom }
+			if current.ChannelInfo.MultiKeyMode == "" {
+				current.ChannelInfo.MultiKeyMode = constant.MultiKeyModeRandom
+			}
 			// No credential or free-form metadata enters the audit. An audit or
 			// allocation failure rolls back the entire batch, including conversion.
 			draft := buildAuditDraft(auditActor, "channel.multi_key_manage", map[string]any{"id": current.Id, "action": request.Action, "added_count": len(request.AppendKeys), "revision": current.ChannelInfo.KeyEntryRevision + 1})
-			if _, err := model.EnqueueAuditEventTx(tx, draft); err != nil { return nil, nil, err }
+			if _, err := model.EnqueueAuditEventTx(tx, draft); err != nil {
+				return nil, nil, err
+			}
 			return next, nil, nil
 		}
 		if request.Action == "deduplicate_keys" {
@@ -633,7 +651,9 @@ func handleChannelKeyAllocationAction(c *gin.Context, channel *model.Channel, re
 	} else {
 		recordManageAudit(c, "channel.multi_key_manage", map[string]any{"id": channel.Id, "action": request.Action, "entry_id": request.KeyEntryID, "revision": updated.ChannelInfo.KeyEntryRevision})
 	}
-	if request.Action != "append_keys" { closeActiveChannelWebSockets([]int{channel.Id}) }
+	if request.Action != "append_keys" {
+		closeActiveChannelWebSockets([]int{channel.Id})
+	}
 	if len(removedKeys) > 0 {
 		service.RevokeRemovedChannelCredentials(updated, channel.Key, updated.Key)
 	}

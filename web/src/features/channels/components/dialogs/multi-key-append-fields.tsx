@@ -23,12 +23,21 @@ import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Textarea } from '@/components/ui/textarea'
 
-export type KeyAppendDraft = { id: number; key: string; name: string; remark: string }
+export type KeyAppendDraft = {
+  id: number
+  key: string
+  name: string
+  remark: string
+}
 
 export function MultiKeyAppendFields(props: {
   drafts: KeyAppendDraft[]
   disabled: boolean
-  onChange: (id: number, field: 'key' | 'name' | 'remark', value: string) => void
+  onChange: (
+    id: number,
+    field: 'key' | 'name' | 'remark',
+    value: string
+  ) => void
   onAdd: () => void
   onRemove: (id: number) => void
 }) {
@@ -36,18 +45,66 @@ export function MultiKeyAppendFields(props: {
   return (
     <div className='grid max-h-[55dvh] gap-4 overflow-y-auto pr-1'>
       {props.drafts.map((draft, index) => (
-        <fieldset key={draft.id} className='grid gap-2 rounded-md border p-3' disabled={props.disabled}>
-          <legend className='px-1 text-sm'>{t('Upstream Key')} {index + 1}</legend>
+        <fieldset
+          key={draft.id}
+          className='grid gap-2 rounded-md border p-3'
+          disabled={props.disabled}
+        >
+          <legend className='px-1 text-sm'>
+            {t('Upstream Key')} {index + 1}
+          </legend>
           <Label htmlFor={`append-key-${draft.id}`}>{t('Upstream Key')}</Label>
-          <Textarea id={`append-key-${draft.id}`} autoComplete='off' spellCheck={false} rows={2} value={draft.key} onChange={(event) => props.onChange(draft.id, 'key', event.target.value)} />
-          <Label htmlFor={`append-name-${draft.id}`}>{t('Name')} · {t('Optional')}</Label>
-          <Input id={`append-name-${draft.id}`} value={draft.name} onChange={(event) => props.onChange(draft.id, 'name', event.target.value)} />
-          <Label htmlFor={`append-remark-${draft.id}`}>{t('Remark')} · {t('Optional')}</Label>
-          <Textarea id={`append-remark-${draft.id}`} rows={2} value={draft.remark} onChange={(event) => props.onChange(draft.id, 'remark', event.target.value)} />
-          <Button type='button' variant='ghost' className='justify-self-end' disabled={props.disabled || props.drafts.length === 1} aria-label={`${t('Remove')} ${index + 1}`} onClick={() => props.onRemove(draft.id)}>{t('Remove')}</Button>
+          <Textarea
+            id={`append-key-${draft.id}`}
+            autoComplete='off'
+            spellCheck={false}
+            rows={2}
+            value={draft.key}
+            onChange={(event) =>
+              props.onChange(draft.id, 'key', event.target.value)
+            }
+          />
+          <Label htmlFor={`append-name-${draft.id}`}>
+            {t('Name')} · {t('Optional')}
+          </Label>
+          <Input
+            id={`append-name-${draft.id}`}
+            value={draft.name}
+            onChange={(event) =>
+              props.onChange(draft.id, 'name', event.target.value)
+            }
+          />
+          <Label htmlFor={`append-remark-${draft.id}`}>
+            {t('Remark')} · {t('Optional')}
+          </Label>
+          <Textarea
+            id={`append-remark-${draft.id}`}
+            rows={2}
+            value={draft.remark}
+            onChange={(event) =>
+              props.onChange(draft.id, 'remark', event.target.value)
+            }
+          />
+          <Button
+            type='button'
+            variant='ghost'
+            className='justify-self-end'
+            disabled={props.disabled || props.drafts.length === 1}
+            aria-label={`${t('Remove')} ${index + 1}`}
+            onClick={() => props.onRemove(draft.id)}
+          >
+            {t('Remove')}
+          </Button>
         </fieldset>
       ))}
-      <Button type='button' variant='outline' disabled={props.disabled || props.drafts.length >= 100} onClick={props.onAdd}>{t('Add Row')}</Button>
+      <Button
+        type='button'
+        variant='outline'
+        disabled={props.disabled || props.drafts.length >= 100}
+        onClick={props.onAdd}
+      >
+        {t('Add Row')}
+      </Button>
     </div>
   )
 }

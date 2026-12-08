@@ -2977,7 +2977,9 @@ const keyManagerPaginationTranslations = {
   ru: { 'Keys per page': 'Ключей на странице' },
   vi: { 'Keys per page': 'Số khóa mỗi trang' },
 }
-for (const [locale, translations] of Object.entries(keyManagerPaginationTranslations)) {
+for (const [locale, translations] of Object.entries(
+  keyManagerPaginationTranslations
+)) {
   Object.assign(newKeys[locale], translations)
 }
 

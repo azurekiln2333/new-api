@@ -35,15 +35,20 @@ function readKeyStatusPreference(): number | null {
   return null
 }
 
-export const useKeyManagerPreferencesStore = create<KeyManagerPreferences>((set) => ({
-  statusFilter: readKeyStatusPreference(),
-  setStatusFilter: (statusFilter) => {
-    if (statusFilter !== null && ![1, 2, 3].includes(statusFilter)) return
-    set({ statusFilter })
-    try {
-      localStorage.setItem(storageKey, statusFilter === null ? 'all' : String(statusFilter))
-    } catch {
-      // A blocked write must not prevent filtering the current manager.
-    }
-  },
-}))
+export const useKeyManagerPreferencesStore = create<KeyManagerPreferences>(
+  (set) => ({
+    statusFilter: readKeyStatusPreference(),
+    setStatusFilter: (statusFilter) => {
+      if (statusFilter !== null && ![1, 2, 3].includes(statusFilter)) return
+      set({ statusFilter })
+      try {
+        localStorage.setItem(
+          storageKey,
+          statusFilter === null ? 'all' : String(statusFilter)
+        )
+      } catch {
+        // A blocked write must not prevent filtering the current manager.
+      }
+    },
+  })
+)
