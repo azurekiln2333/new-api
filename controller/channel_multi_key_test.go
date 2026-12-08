@@ -2021,6 +2021,32 @@ func TestChannelAllocationsMappedModelScope(t *testing.T) {
 					require.ErrorIs(t, err, model.ErrBudgetAllocationInvalid)
 				})
 			}
+			t.Run("owned list with stale all mode stays fenced at budget admission", func(t *testing.T) {
+				updated, err := model.MutateChannelKeyEntries(t.Context(), channel.Id, 0, func(_ *gorm.DB, _ *model.Channel, entries []model.ChannelKeyEntry) ([]model.ChannelKeyEntry, []model.ChannelKeyEntry, error) {
+					entries[1].ScopeMode = "all"
+					entries[1].ConfigRevision++
+					return entries, nil, nil
+				})
+				require.NoError(t, err)
+				assert.True(t, updated.KeyServesModel(1, alias), "the exact mapped target remains eligible")
+				assert.False(t, updated.KeyServesModel(1, unrelated))
+				for _, name := range []string{alias, unrelated} {
+					attempt := selection
+					attempt.AllocationRevision = updated.KeyEntryRevisions[1]
+					attempt.ModelName = name
+					hold, err := model.ReserveChannelBudgets(t.Context(), model.BudgetReserveRequest{
+						AttemptKey: fmt.Sprintf("stale-all-scope-%d-%s", channel.Id, name), Selection: attempt, ReserveQuota: 1,
+					})
+					if name == unrelated {
+						require.ErrorIs(t, err, model.ErrBudgetAllocationInvalid, "all mode cannot bypass a saved list in authoritative admission")
+						assert.Nil(t, hold)
+						continue
+					}
+					require.NoError(t, err)
+					require.NotNil(t, hold)
+					require.NoError(t, model.SettleChannelBudgets(t.Context(), model.BudgetSettleRequest{ReservationID: hold.Id, Revision: 1, Final: true}))
+				}
+			})
 		})
 	}
 }
@@ -3034,6 +3060,44 @@ func TestKeyDiscoveryAdditionsPreserveMappingAndSiblingScope(t *testing.T) {
 	assert.Equal(t, updated.Models, after.Models)
 	assert.Equal(t, updated.ChannelInfo, after.ChannelInfo)
 	assert.Equal(t, *updated.ModelMapping, *after.ModelMapping)
+
+	for _, tc := range []struct {
+		name  string
+		mode  string
+		scope []string
+		want  []string
+	}{
+		{name: "list-free all scope", mode: "all", want: []string{}},
+		{name: "owned list with stale all mode", mode: "all", scope: []string{"public"}, want: []string{"new-model", "public"}},
+		{name: "empty explicit allowlist", mode: "allowlist", want: []string{"new-model"}},
+	} {
+		t.Run("add models preserves "+tc.name, func(t *testing.T) {
+			source := &model.Channel{Name: t.Name(), Type: constant.ChannelTypeOpenAI, Key: "selected-key\nsibling-key", Models: "manual,public", Group: "default", Status: common.ChannelStatusEnabled,
+				ChannelInfo: model.ChannelInfo{IsMultiKey: true, MultiKeySize: 2,
+					MultiKeyScopeModes: map[int]string{0: tc.mode}, MultiKeyModels: map[int][]string{0: tc.scope}}}
+			require.NoError(t, source.Insert())
+			t.Cleanup(func() { require.NoError(t, source.Delete()) })
+			response := postMultiKeyManage(t, rootID, MultiKeyManageRequest{ChannelId: source.Id, Action: "set_key_models",
+				KeyEntryID: source.KeyEntryIDStrings[0], ExpectedRev: &source.KeyEntryRevisions[0], Models: []string{"new-model"}, AddModels: true})
+			var result struct {
+				Success bool `json:"success"`
+			}
+			require.NoError(t, common.Unmarshal(response.Body.Bytes(), &result))
+			require.True(t, result.Success, response.Body.String())
+			stored, err := model.GetChannelById(source.Id, true)
+			require.NoError(t, err)
+			entry, err := model.ChannelKeyEntryByID(source.Id, source.KeyEntryIDs[0])
+			require.NoError(t, err)
+			assert.Equal(t, tc.mode, entry.ScopeMode)
+			assert.Equal(t, tc.want, entry.KeyModels())
+			assert.Equal(t, "manual,public,new-model", stored.Models)
+			assert.True(t, stored.KeyServesModel(0, "new-model"))
+			assert.Equal(t, tc.mode == "all" && len(tc.scope) == 0, stored.KeyServesModel(0, "manual"))
+			assert.Equal(t, source.KeyEntryIDs, stored.KeyEntryIDs)
+			assert.Equal(t, source.KeyEntryRevisions[1], stored.KeyEntryRevisions[1])
+			assert.Equal(t, source.KeyEntryRevisions[0]+1, stored.KeyEntryRevisions[0])
+		})
+	}
 }
 
 func TestManualAllModelModePinsKeyAndPreservesRoutingScope(t *testing.T) {
@@ -3429,11 +3493,56 @@ func TestMultiKeyModelSyncPreviewAndApply(t *testing.T) {
 	assert.Equal(t, "model-a,model-shared,model-b", loaded.Models, "existing models keep their order and new ones are appended once")
 	assert.Equal(t, map[int][]string{
 		1: {"model-a"},
-		2: {"model-b"},
 		3: {"model-shared"},
-	}, loaded.ChannelInfo.MultiKeyModels, "only the selected Key receives additions; unselected, failed and skipped Keys retain scope")
-	assert.Equal(t, "all", loaded.ChannelInfo.MultiKeyScopeModes[2], "adding candidates preserves an existing all scope")
-	assert.True(t, loaded.KeyServesModel(2, "model-a"), "the selected Key still serves channel models outside its added candidate list")
+	}, loaded.ChannelInfo.MultiKeyModels, "discovery must not manufacture an owned list for a list-free all-mode Key")
+	assert.Empty(t, loaded.ChannelInfo.MultiKeyModels[2])
+	assert.True(t, loaded.KeyServesModel(2, "model-a"), "the selected Key still serves unrelated channel models")
+	assert.True(t, loaded.KeyServesModel(2, "model-b"), "the new candidate is served through the expanded channel catalog")
+	entry, err := model.ChannelKeyEntryByID(channel.Id, loaded.KeyEntryIDs[2])
+	require.NoError(t, err)
+	assert.Equal(t, "all", entry.ScopeMode)
+	assert.Empty(t, entry.KeyModels(), "the persisted row must remain list-free, not just its response")
+
+	for _, tc := range []struct {
+		name  string
+		mode  string
+		scope []string
+		want  []string
+	}{
+		{name: "owned allowlist", mode: "allowlist", scope: []string{"model-shared"}, want: []string{"model-b", "model-shared"}},
+		{name: "owned list with stale all mode", mode: "all", scope: []string{"model-shared"}, want: []string{"model-b", "model-shared"}},
+		{name: "empty explicit allowlist", mode: "allowlist", want: []string{"model-b"}},
+	} {
+		t.Run("sync preserves "+tc.name, func(t *testing.T) {
+			source := &model.Channel{Name: t.Name(), Type: constant.ChannelTypeOpenAI, Key: "sk-alpha\nsk-beta", Models: "model-a,model-shared,channel-only", Group: "default", BaseURL: &baseURL,
+				ChannelInfo: model.ChannelInfo{IsMultiKey: true, MultiKeySize: 2,
+					MultiKeyScopeModes: map[int]string{1: tc.mode}, MultiKeyModels: map[int][]string{1: tc.scope}}}
+			require.NoError(t, source.Insert())
+			t.Cleanup(func() { require.NoError(t, source.Delete()) })
+			before, err := model.GetChannelById(source.Id, true)
+			require.NoError(t, err)
+			response := postMultiKeyManage(t, rootID, MultiKeyManageRequest{ChannelId: source.Id, Action: "sync_key_models"})
+			var sampled syncResponse
+			require.NoError(t, common.Unmarshal(response.Body.Bytes(), &sampled))
+			require.True(t, sampled.Success, response.Body.String())
+			require.Len(t, sampled.Data.Results, 2)
+			selected := sampled.Data.Results[1]
+			response = postMultiKeyManage(t, rootID, MultiKeyManageRequest{ChannelId: source.Id, Action: "sync_key_models", Apply: true,
+				ExpectedRevision: &sampled.Data.Revision, PreviewToken: sampled.Data.PreviewToken,
+				ModelSelections: []MultiKeyModelSelection{{KeyEntryID: selected.KeyEntryID, Rev: selected.Rev, Models: []string{"model-b"}}}})
+			var result syncResponse
+			require.NoError(t, common.Unmarshal(response.Body.Bytes(), &result))
+			require.True(t, result.Success, response.Body.String())
+			stored, err := model.GetChannelById(source.Id, true)
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, stored.ChannelInfo.MultiKeyModels[1])
+			assert.True(t, stored.KeyServesModel(1, "model-b"))
+			assert.False(t, stored.KeyServesModel(1, "channel-only"), "sync cannot expand an owned list to the channel catalog")
+			assert.Equal(t, before.KeyEntryIDs, stored.KeyEntryIDs)
+			assert.Equal(t, before.KeyEntryRevisions[0], stored.KeyEntryRevisions[0])
+			assert.Equal(t, before.KeyEntryRevisions[1]+1, stored.KeyEntryRevisions[1])
+		})
+	}
 
 	// The extended model list really reaches the routing table, and the skipped
 	// key keeps its own scope.
@@ -3531,7 +3640,9 @@ func TestMultiKeyModelSyncPreviewAndApply(t *testing.T) {
 			require.NoError(t, err)
 			if schedulingEdit {
 				assert.Equal(t, "model-original,model-new", stored.Models)
-				assert.Equal(t, []string{"model-new"}, stored.ChannelInfo.MultiKeyModels[0])
+				assert.Empty(t, stored.ChannelInfo.MultiKeyModels[0], "a concurrent scheduling edit must not manufacture an owned model list")
+				assert.True(t, stored.KeyServesModel(0, "model-original"))
+				assert.True(t, stored.KeyServesModel(0, "model-new"))
 				assert.Equal(t, constant.MultiKeyModePolling, stored.ChannelInfo.MultiKeyMode)
 				assert.Equal(t, 1, stored.ChannelInfo.MultiKeyPollingIndex)
 				assert.Equal(t, map[int]string{1: "current reason"}, stored.ChannelInfo.MultiKeyDisabledReason)
