@@ -16,6 +16,13 @@ The root coordinator owns commits, pushes, PR integration, final-head CI checks 
 
 ## Integration contracts
 
+### Key model draft additions
+
+The requested two buttons belong in the existing `MultiKeyModelsEditor` toolbar in the #63 worktree. Its parent already supplies channel models and channel/Key/effective mappings, so no API expansion is needed. Reuse the shared mapping-source/missing-model helpers and current Button/MultiSelect composition. Resolve mapping from the existing effective mapping logic, append source IDs only, retain draft entries, and deduplicate exact model IDs. An explicit action on an all-model draft materializes its current channel models into an allowlist before appending; opening/canceling retains existing behavior. Disable actions while saving/discovering and when there is nothing applicable to add.
+
+Implementation owns only the Key editor, its existing regression suite, scoped E2E case and any required translation generator entries. Do not change shared components or the channel editor's behavior. The new native implementer must publish tests before production is committed; root owns hosted red/green evidence and integration with #64.
+
+
 - Before consuming a worktree: read status, current HEAD, the owner's handoff and actual diff. Stage only the accepted files.
 - Preserve the tests-first sequence already begun on #63. Confirm the failed test identities from run `47974691465` before committing its three pending implementation files; a generic failed job is not sufficient red evidence.
 - Main already contains changes not present in older feature bases. Resolve each conflict from both intents and retain existing regression coverage; never project an entire old file over main.

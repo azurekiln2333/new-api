@@ -11,6 +11,14 @@
 
 ## First execution batch
 
+### Supervisor continuation priority
+
+1. Repair #64 Playwright runner compatibility, run the real browser tests, and propagate the accepted infrastructure to feature branches needing E2E acceptance.
+2. Complete #65 tokenizer compatibility and measured performance gates at its new head.
+3. Implement the user's two additive Key model editor actions in #63, extend its existing unit tests plus browser acceptance, and preserve the approved scope fix.
+4. Review the existing independent-Key-capacity technical design against current admission/queue/lease behavior and release the smallest complete ownership boundary before implementing it. Retain the separate name/groups/cost queue.
+
+
 1. Recheck the live four-Pi state and current worktree ownership. Notify them that Codex coordinates the existing queues; recover actual interrupted tasks without duplicate prompts or concurrent edits.
 2. Read completed run `47974691465` and verify that #63's failure is the newly recorded model-sync/additive-discovery/budget-admission regression. Load the applicable backend and billing guidance before reviewing its budget-admission file. Verify and commit only `controller/channel_key_allocations.go`, `controller/channel_model_sync.go`, and `model/channel_budget.go` after the owner releases them. Push and follow all jobs to completion.
 3. Finish p2's shared browser helpers and CI infrastructure, publish the helper contract and integrate the existing feature browser cases. Keep this work separate from feature branch mutations.

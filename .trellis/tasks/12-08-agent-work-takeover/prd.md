@@ -14,6 +14,13 @@ Recover and coordinate the existing new-api PRs and Pi queues handed over from K
 - R6. Preserve the new model-mapping requests (prefix mapping, A-Z sorting, retained mappings) and the channel Hide/Unhide request with the five requested status filters. The inherited design treats hiding as management-list visibility only; traffic, enabled state and billing stay unchanged.
 - R7. Commit each completed change separately, push to the fork, review the final PR head and verify all required CI jobs before merge. Record release results separately from live deployment observations. Preserve unfinished work and recycle worktrees only after verified integration.
 
+## User additions — 2026-12-08 supervisor continuation
+
+- R8. In the per-Key model manager, provide an action to append the channel's configured models to the current Key model draft, retaining existing draft entries and removing duplicates. Saving persists the resulting explicit Key allowlist; canceling makes no mutation.
+- R9. In the same dialog, provide the channel editor's equivalent Add missing models action against the Key's effective mapping. In inherited mode, channel mapping `gpt-6-astra -> gpt-6.2-astra` adds the missing request ID `gpt-6-astra`; it does not add the target as a substitute. Respect explicit overlay/replace mapping modes and preserve unrelated models. No defaults or other controls change.
+- R10. Finish the previously authorized independent Key concurrency contract as a priority: inherited Keys use shared channel N, positive explicit limits use separate Key pools, explicit zero is unlimited. Existing Key live counters alone do not satisfy this requirement.
+- The user asked where Key names can be customized. Released main has no name field/UI; the separate existing name/groups queue remains unfinished and must be completed under its original scope.
+
 ## Background
 
 The main checkout was clean at `0029006ec`, 51 commits behind the fetched remote. It has been fast-forwarded to released source `3daac17130ddb2e1d271b14395dcd5181324064f`. Release run `47905580324` succeeded for that source. Twenty-five older Trellis tasks exist, but no task was active before this takeover; their statuses alone do not determine what remains unfinished.
