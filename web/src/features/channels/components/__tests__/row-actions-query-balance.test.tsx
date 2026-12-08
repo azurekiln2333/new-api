@@ -18,7 +18,13 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import type { Row } from '@tanstack/react-table'
-import { cleanup, render, screen } from '@testing-library/react'
+import {
+  cleanup,
+  render,
+  screen,
+  waitFor,
+  within,
+} from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 
@@ -28,15 +34,107 @@ import { ROLE } from '@/lib/roles'
 import { useAuthStore } from '@/stores/auth-store'
 
 import type { TaskPluginOption } from '../../api'
-import { channelSchema, type Channel } from '../../types'
-import { ChannelsProvider } from '../channels-provider'
+import { channelSchema, type Channel, type KeyStatus } from '../../types'
+import { ChannelActions } from '../channel-actions'
+import { ChannelsProvider, useChannels } from '../channels-provider'
 import { DataTableRowActions } from '../data-table-row-actions'
+import { MultiKeyManageDialog } from '../dialogs/multi-key-manage-dialog'
 
 const originalAuth = useAuthStore.getState().auth
 const pluginOptions: TaskPluginOption[] = [
   { key: 'with-balance', name: 'With balance', models: [], balance: true },
   { key: 'no-balance', name: 'No balance', models: [], balance: false },
 ]
+
+function KeyManagementHarness(props: {
+  channel: Channel
+  presentation: 'table' | 'card'
+}) {
+  const { open, setOpen } = useChannels()
+  return (
+    <>
+      <ChannelActions
+        channel={props.channel}
+        presentation={props.presentation}
+      />
+      <MultiKeyManageDialog
+        open={open === 'multi-key-manage'}
+        onOpenChange={(next) => !next && setOpen(null)}
+      />
+    </>
+  )
+}
+
+const singleKeyChannel = channelSchema.parse({
+  id: 3,
+  name: 'Single channel',
+  type: 3,
+  base_url: 'https://upstream.example',
+  key: 'single-credential-not-for-display',
+  status: 1,
+  created_time: 1,
+  test_time: 0,
+  response_time: 0,
+  balance_updated_time: 0,
+  channel_info: { is_multi_key: false },
+})
+
+test.each(['table', 'card'] as const)(
+  '%s Hide and Unhide persist visibility without changing enabled state',
+  async (presentation) => {
+    const channel = channelSchema.parse({
+      id: 3,
+      name: 'Visibility channel',
+      type: 1,
+      key: '',
+      status: 1,
+      created_time: 1,
+      test_time: 0,
+      response_time: 0,
+      balance_updated_time: 0,
+      base_url: 'https://example.com',
+      hidden: false,
+    })
+    const post = vi
+      .spyOn(api, 'post')
+      .mockResolvedValue({ data: { success: true } })
+    const client = new QueryClient()
+    const user = userEvent.setup()
+    const view = (hidden: boolean) => (
+      <QueryClientProvider client={client}>
+        <ChannelsProvider>
+          <TooltipProvider>
+            <ChannelActions
+              channel={{ ...channel, hidden }}
+              presentation={presentation}
+            />
+          </TooltipProvider>
+        </ChannelsProvider>
+      </QueryClientProvider>
+    )
+    const rendered = render(view(false))
+    await user.click(screen.getByRole('button', { name: 'Hide' }))
+    await vi.waitFor(() =>
+      expect(post).toHaveBeenCalledWith(
+        '/api/channel/3/hidden',
+        { hidden: true },
+        expect.anything()
+      )
+    )
+    expect(screen.getByRole('button', { name: 'Disable' })).toBeVisible()
+    rendered.rerender(view(true))
+    await user.click(screen.getByRole('button', { name: 'Unhide' }))
+    await vi.waitFor(() =>
+      expect(post).toHaveBeenCalledWith(
+        '/api/channel/3/hidden',
+        { hidden: false },
+        expect.anything()
+      )
+    )
+    expect(screen.getByRole('button', { name: 'Disable' })).toBeVisible()
+    client.clear()
+  }
+)
 
 beforeEach(() => {
   useAuthStore.setState({
@@ -143,5 +241,259 @@ test.each([
     if (item.admin) {
       expect(api.get).not.toHaveBeenCalledWith('/api/task_plugin_options')
     }
+  }
+)
+
+test.each([
+  { provider: 'Codex', type: 57, settings: '{}', write: true },
+  {
+    provider: 'Vertex API key',
+    type: 41,
+    settings: '{"vertex_key_type":"api_key"}',
+    write: true,
+  },
+  { provider: 'task plugin', type: 61, settings: '{}', write: true },
+  { provider: 'Azure without write', type: 3, settings: '{}', write: false },
+])(
+  '$provider opens Name management from its row action, saves and reloads without allocation or protocol access',
+  async (item) => {
+    useAuthStore.getState().auth.setUser({
+      id: 2,
+      username: 'name-operator',
+      role: ROLE.ADMIN,
+      permissions: {
+        admin_permissions: {
+          channel: {
+            read: true,
+            operate: true,
+            sensitive_write: true,
+            write: item.write,
+          },
+        },
+      },
+    })
+    let allocation: KeyStatus = {
+      id: '9007199254740995',
+      rev: 4,
+      index: 0,
+      status: 1,
+      name: 'Original account',
+      remark: 'Keep allocation note',
+    }
+    const post = vi
+      .spyOn(api, 'post')
+      .mockImplementation(async (_url, body) => {
+        const request = body as { action: string; name: string }
+        if (request.action === 'get_key_status') {
+          return {
+            data: {
+              success: true,
+              data: {
+                keys: [{ ...allocation }],
+                revision: (allocation.rev ?? 4) + 6,
+                total: 1,
+              },
+            },
+          }
+        }
+        if (request.action !== 'set_key_name') {
+          throw new Error(`Unexpected action ${request.action}`)
+        }
+        allocation = { ...allocation, name: request.name, rev: 5 }
+        return {
+          data: {
+            success: true,
+            data: {
+              key_entry_id: allocation.id,
+              rev: allocation.rev,
+              revision: 11,
+              name: allocation.name,
+            },
+          },
+        }
+      })
+    const put = vi
+      .spyOn(api, 'put')
+      .mockResolvedValue({ data: { success: true } })
+    const user = userEvent.setup()
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <ChannelsProvider>
+          <TooltipProvider>
+            <KeyManagementHarness
+              channel={{
+                ...singleKeyChannel,
+                type: item.type,
+                settings: item.settings,
+                key:
+                  item.type === 57
+                    ? '{"access_token":"single-credential-not-for-display","account_id":"fixture-account"}'
+                    : singleKeyChannel.key,
+                setting:
+                  item.type === 61 ? '{"task_plugin_key":"no-balance"}' : '',
+              }}
+              presentation={item.type === 41 ? 'card' : 'table'}
+            />
+          </TooltipProvider>
+        </ChannelsProvider>
+      </QueryClientProvider>
+    )
+    await user.click(screen.getByRole('button', { name: 'Open menu' }))
+    expect(
+      screen.queryByRole('menuitem', { name: 'Add allocation' })
+    ).not.toBeInTheDocument()
+    await user.click(screen.getByRole('menuitem', { name: 'Manage Keys' }))
+    let manager = await screen.findByRole('alertdialog', {
+      name: 'Multi-Key Management',
+    })
+    expect(await within(manager).findByText('Original account')).toBeVisible()
+    expect(manager).not.toHaveTextContent(singleKeyChannel.key)
+    expect(within(manager).queryByLabelText('Upstream Key')).toBeNull()
+    expect(within(manager).queryByRole('combobox')).toBeNull()
+    expect(within(manager).getByRole('button', { name: 'Add' })).toBeDisabled()
+    await user.click(within(manager).getByRole('button', { name: 'Add' }))
+    await user.click(within(manager).getByRole('button', { name: 'Edit' }))
+    const editor = await screen.findByRole('dialog', { name: 'Name' })
+    await user.clear(within(editor).getByRole('textbox', { name: 'Name' }))
+    await user.type(
+      within(editor).getByRole('textbox', { name: 'Name' }),
+      'Renamed account'
+    )
+    await user.click(within(editor).getByRole('button', { name: 'Save' }))
+    await waitFor(() =>
+      expect(post).toHaveBeenCalledWith(
+        '/api/channel/multi_key/manage',
+        {
+          channel_id: 3,
+          action: 'set_key_name',
+          key_entry_id: '9007199254740995',
+          expected_rev: 4,
+          name: 'Renamed account',
+        },
+        expect.objectContaining({ singleUseAuthorization: true })
+      )
+    )
+    await waitFor(() =>
+      expect(
+        screen.queryByRole('dialog', { name: 'Name' })
+      ).not.toBeInTheDocument()
+    )
+    expect(await within(manager).findByText('Renamed account')).toBeVisible()
+    expect(
+      post.mock.calls.filter(
+        ([, body]) => (body as { action: string }).action !== 'get_key_status'
+      )
+    ).toHaveLength(1)
+    await user.click(within(manager).getByRole('button', { name: 'Cancel' }))
+    await waitFor(() =>
+      expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument()
+    )
+    post.mockClear()
+    await user.click(screen.getByRole('button', { name: 'Open menu' }))
+    await user.click(screen.getByRole('menuitem', { name: 'Manage Keys' }))
+    manager = await screen.findByRole('alertdialog', {
+      name: 'Multi-Key Management',
+    })
+    expect(await within(manager).findByText('Renamed account')).toBeVisible()
+    expect(post).toHaveBeenCalledWith(
+      '/api/channel/multi_key/manage',
+      expect.objectContaining({ channel_id: 3, action: 'get_key_status' }),
+      expect.anything()
+    )
+    await user.click(within(manager).getByRole('button', { name: 'Edit' }))
+    expect(await screen.findByRole('textbox', { name: 'Name' })).toHaveValue(
+      'Renamed account'
+    )
+    expect(allocation).toMatchObject({
+      id: '9007199254740995',
+      rev: 5,
+      remark: 'Keep allocation note',
+    })
+    expect(
+      post.mock.calls.every(
+        ([, body]) => (body as { action: string }).action === 'get_key_status'
+      )
+    ).toBe(true)
+    expect(put).not.toHaveBeenCalled()
+  }
+)
+
+test.each([
+  { type: 57, operate: false, sensitive: true, shown: false },
+  { type: 57, operate: true, sensitive: false, shown: false },
+  { type: 3, operate: false, sensitive: true, shown: false },
+  { type: 3, operate: true, sensitive: false, shown: false },
+  { type: 1, operate: true, sensitive: false, shown: true },
+])(
+  'single-Key provider $type with operate $operate and sensitive $sensitive keeps its Name permission boundary',
+  async (item) => {
+    useAuthStore.getState().auth.setUser({
+      id: 2,
+      username: 'limited-operator',
+      role: ROLE.ADMIN,
+      permissions: {
+        admin_permissions: {
+          channel: {
+            read: true,
+            operate: item.operate,
+            sensitive_write: item.sensitive,
+            write: true,
+          },
+        },
+      },
+    })
+    const post = vi.spyOn(api, 'post').mockResolvedValue({
+      data: {
+        success: true,
+        data: {
+          keys: [
+            { id: '31', rev: 2, index: 0, status: 1, name: 'Read-only name' },
+          ],
+          revision: 3,
+          total: 1,
+        },
+      },
+    })
+    const user = userEvent.setup()
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <ChannelsProvider>
+          <TooltipProvider>
+            <KeyManagementHarness
+              channel={{ ...singleKeyChannel, type: item.type }}
+              presentation='table'
+            />
+          </TooltipProvider>
+        </ChannelsProvider>
+      </QueryClientProvider>
+    )
+    await user.click(screen.getByRole('button', { name: 'Open menu' }))
+    expect(
+      screen.queryByRole('menuitem', { name: 'Add allocation' })
+    ).not.toBeInTheDocument()
+    if (!item.shown) {
+      expect(
+        screen.queryByRole('menuitem', { name: 'Manage Keys' })
+      ).not.toBeInTheDocument()
+      expect(post).not.toHaveBeenCalled()
+      return
+    }
+    await user.click(screen.getByRole('menuitem', { name: 'Manage Keys' }))
+    const manager = await screen.findByRole('alertdialog', {
+      name: 'Multi-Key Management',
+    })
+    expect(await within(manager).findByText('Read-only name')).toBeVisible()
+    const edit = within(manager).getByRole('button', { name: 'Edit' })
+    expect(edit).toBeDisabled()
+    expect(within(manager).getByRole('combobox')).toBeDisabled()
+    expect(within(manager).queryByLabelText('Upstream Key')).toBeNull()
+    expect(within(manager).getByRole('button', { name: 'Add' })).toBeDisabled()
+    await user.click(edit)
+    expect(screen.queryByRole('dialog', { name: 'Name' })).toBeNull()
+    expect(
+      post.mock.calls.every(
+        ([, body]) => (body as { action: string }).action === 'get_key_status'
+      )
+    ).toBe(true)
   }
 )

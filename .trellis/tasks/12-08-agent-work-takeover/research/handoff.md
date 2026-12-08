@@ -1,5 +1,193 @@
 # Verified takeover evidence — 2026-12-08
 
+## Supervisor pC recovery — 2026-12-09
+
+This checkpoint supersedes prior intake snapshots. The user requested a careful
+handoff from Codex `wAC:pB`, including the Pi conversations, and continuation of
+the same approved task. New coordinator is `wAC:pC`, session
+`01a25740-63f0-7731-907e-0db8cbd57a24`; the existing task was activated for this
+session without creating another task. The user also requested closing pB after
+recovery. `herdr pane close wAC:pB` returned `type: ok`; a fresh inventory contains
+only coordinator pC and the four working Pi p2/p3/p4/p5 in this workspace.
+The old manager-UX worker's transcript, implementation boundary and eleven dirty
+paths were additionally captured in `manager-before-pane-close/`. Its app-server
+thread still reports active, so it retains source ownership until a fresh final
+handoff or a verified stopped state; no duplicate editor has been dispatched.
+
+The final manual-checkin message in the old Codex session was explicitly
+withdrawn by the user and is excluded from this repository's requirements.
+The actual last product correction is R19: Fetch fills candidates, Add all uses
+only those candidates plus explicit draft selections, and Save persists. R14-R18
+remain scoped to the multi-Key management dialog, including optional individual
+Name/Remark in Add and Batch add, preserved full-page position, page-size selector,
+page-specific translations and a validated browser-wide status preference.
+
+### Recovered evidence and live ownership
+
+- Old Codex session `01a25552-653e-7b40-9370-6e745c73f4c0` ended with two
+  `upstream_rejected` HTTP400 responses, then interruption. Its last recorded
+  input was167535 tokens against a reported258400 window; six compactions exist.
+  No recorded error explicitly identifies context exhaustion.
+- Recovered the available 144-turn cleaned Codex dialogue and six retained
+  summaries. Read the product instructions, current four Pi dialogues, their
+  immediately preceding sessions, original four queues and durable feature
+  handoffs. Codex reports 85 encrypted inter-agent
+  payloads; missing plaintext is recovered from worker sessions/files, not invented.
+- Evidence and staged/unstaged binary patches plus untracked files are preserved
+  under `E:/MyNewProjects/Temp/new-api-codex-handoff-20261209/`. The snapshot covers
+  ten dirty worktrees. Editors were live; refresh each owned diff before staging.
+  Routing's220 status entries include its in-progress main merge.
+- All four Pi received the pC coordination handoff and remained working. Existing
+  model/thinking settings are `newapi/gpt-6.1-sol` / `max`; no session was reset
+  merely for this handoff. All product execution remains GitHub Actions only.
+
+| Owner | Current worktree under `E:/MyNewProjects/Temp/` | Actual remaining work |
+| --- | --- | --- |
+| p2 | `new-api-key-concurrency-20261208` | PR67 routing Key limit projection and single-Key concurrency controls; prior seven balance fixes committed34a8c11cc |
+| p3 | `new-api-api-address-20261208` | Four-path overview instance-card source completion and real browser coverage |
+| p4 | `new-api-routing-merge-20261207` | Preserve both sides of main merge after4353f81c4, including all eight routing E2E cases; existing feature-branch Git exception retained |
+| p5 | `new-api-subscription-codes-20261208` | Complete existing48-path subscription-code source audit and precise release handoff |
+| old native `key_manager_ux` | `new-api-key-manager-ux-20261209` | Still writing R14-R18; do not stage while owned; direct app-server messaging was rejected for multi-agent v2 |
+| pC candidate checker | `new-api-key-model-candidates-20261209` | R19 five-path source released by old worker; independent review found a candidate/chip ambiguous browser locator and is fixing it |
+
+### Verified PR and release state
+
+- Main is `f5c177be06ce653dda95a7a783dc6ec3b1acb9ae`, merged Key Name PR66.
+  Release48146474374 is running. Hidden-channel release48135297829 succeeded.
+  No new production-version probe has been made by pC.
+- PR71 head1d408f71a: CI48138056385 four jobs and locale48138056387 all SUCCESS;
+  independent final source/hosted review passed, browser22/22, user-statistics
+  matrix SQLite3.50.4/MySQL8.4.13/PostgreSQL16.16. Current main merge is compatible.
+- PR70 head5810a9294: CI48140774100 and locale48140774129 all SUCCESS. Fresh
+  GitHub mergeability is CONFLICTING after Name landed; integrate current main
+  before another final-head gate. The old green run is not integration proof.
+- PR72 head9bcecddb7: backend/frontend/Playwright/locales pass in48144690415,
+  database still running. Six actual screenshots have now been inspected by pC's
+  checker: light-theme header text/icons are dark over the dark glaze and need
+  a default-homepage-only contrast correction. Other visual acceptance details
+  are in `new-api-homepage-glaze-notes-20261209/review-current.md`.
+- PR73 headaa086435a: backend/frontend/Playwright/locales/benchmark pass;
+  database run48145759388 remains in progress, including required MySQL5.7.8.
+- PR67 head34a8c11cc remains source WIP beyond that head; no current-head green
+  check exists. Preserve p2's ownership until actual source release.
+
+Retained source-only queues also include model-list JSON, channel test prompt and
+subscription administration in their existing dirty worktrees. Remaining Key
+groups/cost ratio, fingerprints, Fast tier and baseline work retain their original
+queue ordering and acceptance. No old DONE marker is treated as delivered.
+
+## Supervisor continuation — 2026-12-09 03:20 +08:00
+
+This checkpoint supersedes prior status, retaining all original requirements.
+The latest user focus is the public homepage; source delivery is not publication.
+
+- Homepage correction is now draft PR #72. Source a1e29548e, main integration
+  2ffcb9914, generated nine keys across seven locales 6e91fb857. Independent
+  source review accepted2ffcb9914 and verified the actual reference shader,
+  calendar months, requested copy removal and integrated Footer. Coarse/null
+  WebGL/context-loss defects were fixed before commit; spec is synchronized.
+  Current CI48140023681 has typecheck/lint success and formatting failure; tests
+  are running before the complete hosted formatter artifact is uploaded. Root
+  must apply that artifact, rerun gates and inspect the actual five screenshots
+  with homepage_check before merge. Artifacts/reports: new-api-homepage-glaze-notes-20261209.
+- #69 Hide/Unhide merged ascebcf406d820389111d0d6944bd274cf97ea0519 after
+  all final-head gates succeeded. Release48135297829 is running (backend,
+  frontend, browser successful; database still running). The clean detached
+  worktree is recycled atARecyclerBin/new-api-channel-hidden-20261208; both
+  branch refs removed. Redundant ready-event CI48135299797 was canceled.
+- #66 all gates passed ond8c76594c; full final review report is written.
+  Integrated newmain preserving both Name and Hide tests as3f378660c. Current
+  CI48136945235: backend/frontend pass, browser/database pending. Must wait for
+  this head; do not merge based only on older green evidence.
+- #70 curly fixes220f5a6aa and main integrationbdc0762e5 passed typecheck/lint/
+  all tests; CI48138075142 failed only two formatting wraps. Applied exact
+  hosted artifact16204556522 and pushed5810a9294; new checks pending.
+- #71 fixed exact raw NBSP assertionsb23c19b40, hosted format13cf652ec,
+  scoped8keys×7artifact6967ede70, integratedmain1d408f71a. Independent full
+  source review passed; CI48138056385 backend/frontend pass, DB/browser pending.
+- #67 released10 diagnostic files committed/pushed0be063dd7. P2 still finishes
+  the remaining7files (2balanceproduction+5tests); its report's RELEASED text
+  preceded final live edits, so require an actual fresh handoff. Native
+  key_diagnostic_complete performs independent full review while p2 finishes.
+- Raw-log all source fixes released. Native homepage_glaze now owns final
+  source sanity + exact21path commit/push/main integration in the raw-log
+  worktree. This explicit Git exception is feature-branch only, not PR/main.
+  Expected report raw-log-integration-final.md in the original routing notes.
+- P3 continues overview API instance cards; P4 integrates combined model routing
+  and priority, retaining all eight E2E scenarios. P5 finishes subscription codes.
+  P2 and P5 were reset after102 and116 assistant turns respectively. Fresh
+  sessions: p2 2026-12-08T19-14-36-393Z_01a25714-46e7-72c5-ac7b-5aeddf192dbc;
+  p5 2026-12-08T19-10-26-553Z_01a25710-76f3-774b-adf9-571f82600305. Both were
+  set tonewapi/gpt-6.1-sol + thinkingmax and fully redispatched from durable
+  notes; all four Pi were freshly observedworking.
+
+Keep all product execution hosted. Preserve unrelated untracked long-context
+research. No refreshed production endpoint probe or new homepage release yet.
+
+## Supervisor continuation — 2026-12-09 02:50 +08:00
+
+This checkpoint supersedes the earlier progress tables. The task remains active;
+old supervisor wAC:pA is closed and root is wAC:pB. Four Pi panes p2–p5 were
+freshly observed working. Source completion, green CI, release and live deployment
+are separate states.
+
+- User rejected the released ceramic-disc homepage. Highest priority is the actual
+  live-glaze reference at D:/azurekiln-company, kiln temperature/pointer/click,
+  View models, calendar months, requested body copy removal and integrated footer.
+  Preserve New API / QuantumNous attribution and custom homepage modes. Requirements
+  R11–R13 and research/homepage-glaze-revision.md record the exact approved scope.
+- Homepage implementer homepage_glaze owns new-api-homepage-glaze-20261209,
+  branch feat/homepage-glaze-20261209 based on fbe1c8732. Actual hero/canvas/months/
+  footer/generator code is written; tests and real hosted screenshots remain.
+  homepage_check independently reviews source and later the screenshots. This
+  correction has not been committed or released at this checkpoint.
+- Main is fbe1c87327518f2ee7a862a67d8508ddfe20673e, the #53 routing repair merge.
+  Its release 48114347746 succeeded: custom-20261209-fbe1c87. No new live probe
+  follows the earlier observed custom-20261208-bb52c37 with site_started_at1779709775.
+  Routing repairs do not combine the two interfaces.
+- #69 Hide/Unhide head2a50fb5f576323e1c2ec1ebcc85602e7e687e752 is fully green:
+  CI48123874228, locale48123874098. Tested merge91e53bad8 has parents mainfbe1
+  and head2a50. Real row/card browser cases passed; 35 released/fresh migration
+  phases use baselinebb52, repeated startup and relational/log topologies.
+  Artifacts: new-api-channel-hidden-review-20261209/final-48123874228.
+  Root is finalizing PR body/evidence before merge; no release claim yet.
+- #66 Key names headd8c76594cb2482b1b0f0a30d2e0ed2697377c96b has backend/frontend/
+  browser success in CI48125668629; database is pending. Native
+  key_diagnostic_complete is writing final exact-head acceptance. Artifacts in
+  new-api-pr66-review-20261208/final-48125668629. Single and multiple Key names
+  remain unpublished.
+- #70 prefix/A-Z/retained mapping final source review accepted2305390b0.
+  CI48125648543 passed typecheck and 304 testfiles but found9 curly lint sites.
+  Those plus the formatter-exposed guard were fixed and pushed as220f5a6aa;
+  fresh checks pending. Seven-language generated additions are already applied.
+- #71 user statistics draft head47b7c2b161d6868dde5c0ad153e3d6d37ee78829.
+  CI48126368570 failed only the Russian NBSP matcher among tests. Reviewer fixed
+  raw textContent assertions (locale/switch contract retained) and released the
+  single test file. Root still owns commit/hosted format/locales/full acceptance.
+  Locale artifact16195214834 is downloaded but not applied.
+- #67 independent Key concurrency: native diagnostic10-file repair is released,
+  uncommitted; p2 owns the remaining3-file balance admission repair. Preserve
+  authoritative identity, enabledOnly=false recovery and strict after-grant
+  validation. Commit released slices separately; main integration/full gates remain.
+- Raw-log capacity reviewer released5 fixes: current-policy publication lock at
+  actual deletion/maintenance, real save0-during-sweep regression, status0 retention,
+  narrow race selector and RTL exact-argument correction. Report:
+  new-api-key-routing-notes-20261206/raw-log-final-fixes.md. No hosted acceptance yet.
+
+| Owner | Current responsibility |
+| --- | --- |
+| p2 | #67 remaining balance admission/queued identity repairs |
+| p3 | Overview API compact instance/resource/line cards, fresh session18:07Z |
+| p4 | Combine priority/routing; commit inherited WIP and integrate main preserving all8 E2E cases, fresh session18:28Z |
+| p5 | Subscription codes actual admin-proof cleanup and final source audit, fresh session18:02Z |
+
+All product checks/builds/generators/formatters/browsers/databases remain hosted in
+GitHub Actions. Local work is source/Git/artifact handling. Preserve the unrelated
+untracked .trellis/tasks/12-08-long-context-cpu/research/ directory.
+
+Performance #65 remains the measured local-path4–7.5x result, not10000x or whole-site.
+Its benchmark evidence remains new-api-codex-takeover-20261208/benchmark-a5e7473b4.
+
 ## Supervisor pB continuation — 2026-12-09 00:02 +08:00
 
 This checkpoint supersedes all earlier progress tables. The task remains active.
@@ -314,4 +502,3 @@ Queue labels are scheduling evidence; verify current files and completed notes b
 ## Outstanding evidence, not user questions
 
 Exact #63 failure identities come from its completed logs. Browser helper availability comes from p2's worktree and published exports. PR readiness comes from final-head checks plus independent review. Retired branch/worktree cleanup comes after per-branch integration/preservation checks. These checks are owned by the coordinator and assigned implementers, not delegated to the user to investigate.
-

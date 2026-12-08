@@ -2712,6 +2712,139 @@ for (const locale of followUpTranslationLocales) {
   Object.assign(newKeys[locale], keyModelSyncTranslations[locale])
 }
 
+const userStatisticsTranslations = {
+  en: {
+    'Total users': 'Total users',
+    Normal: 'Normal',
+    Banned: 'Banned',
+    Filtered: 'Filtered',
+    'Filtered users': 'Filtered users',
+    'User statistics': 'User statistics',
+    'User filters': 'User filters',
+    '{{userCount}} users': '{{userCount}} users',
+  },
+  zh: {
+    'Total users': '总用户量',
+    Normal: '正常用户',
+    Banned: '封禁用户',
+    Filtered: '筛选用户',
+    'Filtered users': '筛选用户数',
+    'User statistics': '用户统计',
+    'User filters': '用户筛选',
+    '{{userCount}} users': '{{userCount}} 位用户',
+  },
+  'zh-TW': {
+    'Total users': '總使用者數',
+    Normal: '正常使用者',
+    Banned: '已封鎖使用者',
+    Filtered: '篩選使用者',
+    'Filtered users': '篩選使用者數',
+    'User statistics': '使用者統計',
+    'User filters': '使用者篩選',
+    '{{userCount}} users': '{{userCount}} 位使用者',
+  },
+  fr: {
+    'Total users': 'Total des utilisateurs',
+    Normal: 'Actifs',
+    Banned: 'Bannis',
+    Filtered: 'Filtrés',
+    'Filtered users': 'Utilisateurs filtrés',
+    'User statistics': 'Statistiques des utilisateurs',
+    'User filters': 'Filtres des utilisateurs',
+    '{{userCount}} users': '{{userCount}} utilisateurs',
+  },
+  ja: {
+    'Total users': '総ユーザー数',
+    Normal: '通常ユーザー',
+    Banned: '利用停止ユーザー',
+    Filtered: '絞り込み結果',
+    'Filtered users': '絞り込みユーザー数',
+    'User statistics': 'ユーザー統計',
+    'User filters': 'ユーザーフィルター',
+    '{{userCount}} users': '{{userCount}} 人のユーザー',
+  },
+  ru: {
+    'Total users': 'Всего пользователей',
+    Normal: 'Активные',
+    Banned: 'Заблокированные',
+    Filtered: 'По фильтру',
+    'Filtered users': 'Пользователи по фильтру',
+    'User statistics': 'Статистика пользователей',
+    'User filters': 'Фильтры пользователей',
+    '{{userCount}} users': 'Пользователей: {{userCount}}',
+  },
+  vi: {
+    'Total users': 'Tổng người dùng',
+    Normal: 'Bình thường',
+    Banned: 'Bị cấm',
+    Filtered: 'Đã lọc',
+    'Filtered users': 'Người dùng đã lọc',
+    'User statistics': 'Thống kê người dùng',
+    'User filters': 'Bộ lọc người dùng',
+    '{{userCount}} users': '{{userCount}} người dùng',
+  },
+}
+
+for (const locale of followUpTranslationLocales) {
+  Object.assign(newKeys[locale], userStatisticsTranslations[locale])
+}
+
+const channelHiddenTranslations = {
+  en: {
+    Hidden_channel: 'Hidden',
+    'Not hidden': 'Not hidden',
+    Unhide: 'Unhide',
+    'Channel hidden': 'Channel hidden',
+    'Channel unhidden': 'Channel unhidden',
+  },
+  zh: {
+    Hidden_channel: '已隐藏',
+    'Not hidden': '未隐藏',
+    Unhide: '取消隐藏',
+    'Channel hidden': '渠道已隐藏',
+    'Channel unhidden': '渠道已取消隐藏',
+  },
+  'zh-TW': {
+    Hidden_channel: '已隱藏',
+    'Not hidden': '未隱藏',
+    Unhide: '取消隱藏',
+    'Channel hidden': '頻道已隱藏',
+    'Channel unhidden': '頻道已取消隱藏',
+  },
+  fr: {
+    Hidden_channel: 'Masqué',
+    'Not hidden': 'Non masqué',
+    Unhide: 'Afficher',
+    'Channel hidden': 'Canal masqué',
+    'Channel unhidden': 'Canal affiché',
+  },
+  ja: {
+    Hidden_channel: '非表示',
+    'Not hidden': '非表示ではない',
+    Unhide: '表示する',
+    'Channel hidden': 'チャネルを非表示にしました',
+    'Channel unhidden': 'チャネルを表示しました',
+  },
+  ru: {
+    Hidden_channel: 'Скрытые',
+    'Not hidden': 'Не скрытые',
+    Unhide: 'Показать',
+    'Channel hidden': 'Канал скрыт',
+    'Channel unhidden': 'Канал снова отображается',
+  },
+  vi: {
+    Hidden_channel: 'Đã ẩn',
+    'Not hidden': 'Chưa ẩn',
+    Unhide: 'Bỏ ẩn',
+    'Channel hidden': 'Đã ẩn kênh',
+    'Channel unhidden': 'Đã bỏ ẩn kênh',
+  },
+}
+
+for (const locale of followUpTranslationLocales) {
+  Object.assign(newKeys[locale], channelHiddenTranslations[locale])
+}
+
 const homepageTranslations = {
   en: {
     'The Azure Kiln': 'The Azure Kiln',
@@ -2844,13 +2977,19 @@ for (const [locale, translations] of Object.entries(homepageTranslations)) {
 
 async function main() {
   let totalAdded = 0
+  const translationsToApply =
+    process.env.CHANNEL_HIDDEN_ONLY === '1'
+      ? channelHiddenTranslations
+      : newKeys
 
-  for (const [locale, trans] of Object.entries(newKeys)) {
+  for (const [locale, trans] of Object.entries(translationsToApply)) {
     const filePath = path.join(LOCALES_DIR, `${locale}.json`)
     const json = JSON.parse(await fs.readFile(filePath, 'utf8'))
 
     let count = 0
-    for (const key of retiredWordingKeys) {
+    for (const key of process.env.CHANNEL_HIDDEN_ONLY === '1'
+      ? []
+      : retiredWordingKeys) {
       if (Object.prototype.hasOwnProperty.call(json.translation, key)) {
         delete json.translation[key]
         count++

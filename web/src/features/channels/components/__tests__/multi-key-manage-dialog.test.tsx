@@ -196,7 +196,13 @@ test('operating permission controls power separately from sensitive menu edits',
   expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument()
   await user.click(screen.getByRole('button', { name: 'Open menu' }))
   const menu = await screen.findByRole('menu')
-  for (const name of ['Set Models', 'Model Mapping', 'Remark', 'Bind User']) {
+  for (const name of [
+    'Set Models',
+    'Model Mapping',
+    'Name',
+    'Remark',
+    'Bind User',
+  ]) {
     expect(within(menu).getByRole('menuitem', { name })).toHaveAttribute(
       'aria-disabled',
       'true'
@@ -221,7 +227,13 @@ test('operating permission controls power separately from sensitive menu edits',
   expect(screen.getByRole('button', { name: 'Disable' })).toBeEnabled()
   await user.click(screen.getByRole('button', { name: 'Open menu' }))
   const restrictedMenu = await screen.findByRole('menu')
-  for (const name of ['Set Models', 'Model Mapping', 'Remark', 'Bind User']) {
+  for (const name of [
+    'Set Models',
+    'Model Mapping',
+    'Name',
+    'Remark',
+    'Bind User',
+  ]) {
     expect(
       within(restrictedMenu).getByRole('menuitem', { name })
     ).toHaveAttribute('aria-disabled', 'true')
@@ -447,6 +459,255 @@ test.each([1, 14])(
       },
       expect.objectContaining({ singleUseAuthorization: true })
     )
+  }
+)
+
+test.each([1, 14, 3])(
+  'a type %s single-Key name saves, clears and cancels with its current allocation revision and independent remark',
+  async (type) => {
+    useAuthStore
+      .getState()
+      .auth.setUser({ id: 1, username: 'root', role: ROLE.SUPER_ADMIN })
+    let currentKey: KeyStatus = {
+      id: '9007199254740995',
+      rev: 4,
+      index: 0,
+      status: 1,
+      name: 'Single account',
+      remark: 'Keep allocation note',
+    }
+    const post = vi
+      .spyOn(api, 'post')
+      .mockImplementation(async (_url, body) => {
+        const request = body as {
+          action: string
+          key_entry_id?: string
+          name?: string
+        }
+        if (request.action === 'get_key_status') {
+          const response = keyStatusResponse([currentKey])
+          response.data.data.revision = (currentKey.rev ?? 4) + 6
+          return response
+        }
+        if (request.action === 'set_key_name') {
+          currentKey = {
+            ...currentKey,
+            rev: (currentKey.rev ?? 4) + 1,
+            name: request.name,
+          }
+          return {
+            data: {
+              success: true,
+              data: {
+                revision: (currentKey.rev ?? 4) + 6,
+                key_entry_id: request.key_entry_id,
+                rev: currentKey.rev,
+                name: currentKey.name,
+              },
+            },
+          }
+        }
+        return { data: { success: true } }
+      })
+    const put = vi
+      .spyOn(api, 'put')
+      .mockResolvedValue({ data: { success: true } })
+    const user = userEvent.setup()
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <ChannelsProvider>
+          <OpenDialog
+            channel={channelSchema.parse({
+              ...multiKeyChannel,
+              type,
+              key: 'single-key-secret-not-for-display',
+              channel_info: {
+                is_multi_key: false,
+                key_entry_revision: 10,
+                multi_key_size: 1,
+                multi_key_polling_index: 0,
+                multi_key_mode: 'random',
+              },
+            })}
+          />
+        </ChannelsProvider>
+      </QueryClientProvider>
+    )
+    const manager = await screen.findByRole('alertdialog', {
+      name: 'Multi-Key Management',
+    })
+    expect(await within(manager).findByText('Single account')).toBeVisible()
+    expect(manager).not.toHaveTextContent('single-key-secret-not-for-display')
+    expect(within(manager).getByLabelText('Upstream Key')).toHaveValue('')
+    expect(within(manager).getByRole('button', { name: 'Add' })).toBeDisabled()
+
+    await user.click(within(manager).getByRole('button', { name: 'Edit' }))
+    let editor = await screen.findByRole('dialog', { name: 'Name' })
+    await user.clear(within(editor).getByRole('textbox', { name: 'Name' }))
+    await user.type(
+      within(editor).getByRole('textbox', { name: 'Name' }),
+      'Discard single name'
+    )
+    await user.click(within(editor).getByRole('button', { name: 'Cancel' }))
+    await waitFor(() =>
+      expect(
+        screen.queryByRole('dialog', { name: 'Name' })
+      ).not.toBeInTheDocument()
+    )
+    expect(
+      post.mock.calls.filter(
+        ([, body]) => (body as { action: string }).action !== 'get_key_status'
+      )
+    ).toHaveLength(0)
+    expect(within(manager).getByText('Single account')).toBeVisible()
+    await waitFor(() =>
+      expect(manager.contains(document.activeElement)).toBe(true)
+    )
+
+    await user.click(within(manager).getByRole('button', { name: 'Edit' }))
+    editor = await screen.findByRole('dialog', { name: 'Name' })
+    const input = within(editor).getByRole('textbox', { name: 'Name' })
+    expect(input).toHaveValue('Single account')
+    await user.clear(input)
+    await user.type(input, 'Renamed single account')
+    await user.click(within(editor).getByRole('button', { name: 'Save' }))
+    await waitFor(() =>
+      expect(post).toHaveBeenCalledWith(
+        '/api/channel/multi_key/manage',
+        {
+          channel_id: 7,
+          action: 'set_key_name',
+          key_entry_id: '9007199254740995',
+          expected_rev: 4,
+          name: 'Renamed single account',
+        },
+        expect.objectContaining({ singleUseAuthorization: true })
+      )
+    )
+    await waitFor(() =>
+      expect(
+        screen.queryByRole('dialog', { name: 'Name' })
+      ).not.toBeInTheDocument()
+    )
+    expect(
+      await within(manager).findByText('Renamed single account')
+    ).toBeVisible()
+    await waitFor(() =>
+      expect(
+        within(manager).getByRole('button', { name: 'Edit' })
+      ).toBeEnabled()
+    )
+    expect(currentKey.remark).toBe('Keep allocation note')
+
+    await user.click(within(manager).getByRole('button', { name: 'Edit' }))
+    editor = await screen.findByRole('dialog', { name: 'Name' })
+    await user.click(within(editor).getByRole('button', { name: 'Clear' }))
+    expect(within(editor).getByRole('textbox', { name: 'Name' })).toHaveValue(
+      ''
+    )
+    await user.click(within(editor).getByRole('button', { name: 'Save' }))
+    await waitFor(() =>
+      expect(post).toHaveBeenCalledWith(
+        '/api/channel/multi_key/manage',
+        {
+          channel_id: 7,
+          action: 'set_key_name',
+          key_entry_id: '9007199254740995',
+          expected_rev: 5,
+          name: '',
+        },
+        expect.objectContaining({ singleUseAuthorization: true })
+      )
+    )
+    await waitFor(() =>
+      expect(
+        screen.queryByRole('dialog', { name: 'Name' })
+      ).not.toBeInTheDocument()
+    )
+    expect(currentKey).toMatchObject({
+      id: '9007199254740995',
+      rev: 6,
+      name: '',
+      remark: 'Keep allocation note',
+    })
+    expect(await within(manager).findByText('-')).toBeVisible()
+    expect(within(manager).getByLabelText('Upstream Key')).toHaveValue('')
+    expect(
+      post.mock.calls.filter(
+        ([, body]) => (body as { action: string }).action !== 'get_key_status'
+      )
+    ).toHaveLength(2)
+    expect(put).not.toHaveBeenCalled()
+    await user.type(
+      within(manager).getByLabelText('Upstream Key'),
+      'new-allocation'
+    )
+    await user.click(within(manager).getByRole('button', { name: 'Add' }))
+    await waitFor(() =>
+      expect(put).toHaveBeenCalledWith(
+        '/api/channel/',
+        {
+          id: 7,
+          key: 'new-allocation',
+          key_mode: 'append',
+          to_multi_key: true,
+          expected_revision: 12,
+        },
+        expect.objectContaining({ singleUseAuthorization: true })
+      )
+    )
+  }
+)
+
+test.each([
+  { permission: false, id: '31', rev: 2 },
+  { permission: true, id: '031', rev: 2 },
+  { permission: true, id: '31', rev: 0 },
+])(
+  'a single-Key name is read-only with sensitive permission $permission and allocation $id revision $rev',
+  async ({ permission, id, rev }) => {
+    useAuthStore.getState().auth.setUser({
+      id: 2,
+      username: 'operator',
+      role: ROLE.ADMIN,
+      permissions: {
+        admin_permissions: {
+          channel: { operate: true, sensitive_write: permission },
+        },
+      },
+    })
+    const post = vi
+      .spyOn(api, 'post')
+      .mockResolvedValue(
+        keyStatusResponse([
+          { id, rev, index: 0, status: 1, name: 'Visible name' },
+        ])
+      )
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <ChannelsProvider>
+          <OpenDialog
+            channel={channelSchema.parse({
+              ...multiKeyChannel,
+              type: 1,
+              channel_info: { is_multi_key: false, multi_key_size: 1 },
+            })}
+          />
+        </ChannelsProvider>
+      </QueryClientProvider>
+    )
+    expect(await screen.findByText('Visible name')).toBeVisible()
+    const edit = screen.getByRole('button', { name: 'Edit' })
+    expect(edit).toBeDisabled()
+    await userEvent.setup().click(edit)
+    expect(
+      screen.queryByRole('dialog', { name: 'Name' })
+    ).not.toBeInTheDocument()
+    expect(
+      post.mock.calls.every(
+        ([, body]) => (body as { action: string }).action === 'get_key_status'
+      )
+    ).toBe(true)
   }
 )
 
@@ -2600,6 +2861,223 @@ test('an active budget with no current-period usage explains why reset is unavai
   await user.keyboard('{Enter}')
   expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument()
   expect(post).toHaveBeenCalledTimes(1)
+})
+
+test('key name save, clear, independent remark, validation and cancel use the stable allocation identity and revision', async () => {
+  useAuthStore
+    .getState()
+    .auth.setUser({ id: 1, username: 'root', role: ROLE.SUPER_ADMIN })
+  let currentKey: KeyStatus = {
+    ...editableAllocation,
+    id: '1001',
+    rev: 4,
+    name: 'Primary account',
+    remark: 'Initial note',
+  }
+  const post = vi.spyOn(api, 'post').mockImplementation(async (_url, body) => {
+    const request = body as {
+      action: string
+      key_entry_id?: string
+      expected_rev?: number
+      name?: string
+      remark?: string
+    }
+    if (request.action === 'get_key_status') {
+      return keyStatusResponse([currentKey])
+    }
+    if (request.action === 'set_key_name') {
+      currentKey = {
+        ...currentKey,
+        rev: (currentKey.rev ?? 4) + 1,
+        name: request.name,
+      }
+      return {
+        data: {
+          success: true,
+          data: {
+            revision: 11,
+            key_entry_id: request.key_entry_id,
+            rev: currentKey.rev,
+            name: currentKey.name,
+          },
+        },
+      }
+    }
+    if (request.action === 'set_key_remark') {
+      currentKey = {
+        ...currentKey,
+        rev: (currentKey.rev ?? 4) + 1,
+        remark: request.remark,
+      }
+      return { data: { success: true } }
+    }
+    return { data: { success: true } }
+  })
+  const user = userEvent.setup()
+  render(
+    <QueryClientProvider client={new QueryClient()}>
+      <ChannelsProvider>
+        <OpenDialog channel={channelSchema.parse(multiKeyChannel)} />
+      </ChannelsProvider>
+    </QueryClientProvider>
+  )
+  const row = (await screen.findByText('1001')).closest('tr')
+  expect(row).not.toBeNull()
+  expect(
+    within(row as HTMLElement).getByRole('cell', { name: 'Primary account' })
+  ).toBeVisible()
+  expect(
+    within(row as HTMLElement).getByRole('cell', { name: 'Initial note' })
+  ).toBeVisible()
+
+  await selectKeyMenuAction(user, 'Name', row as HTMLElement)
+  let editor = await screen.findByRole('dialog', { name: 'Name' })
+  const nameInput = within(editor).getByRole('textbox', { name: 'Name' })
+  expect(nameInput).toHaveValue('Primary account')
+  await user.clear(nameInput)
+  await user.type(nameInput, 'Discarded name')
+  await user.click(within(editor).getByRole('button', { name: 'Cancel' }))
+  await waitFor(() =>
+    expect(
+      screen.queryByRole('dialog', { name: 'Name' })
+    ).not.toBeInTheDocument()
+  )
+  expect(
+    post.mock.calls.some(
+      ([, body]) => (body as { action: string }).action === 'set_key_name'
+    )
+  ).toBe(false)
+
+  await selectKeyMenuAction(user, 'Name', row as HTMLElement)
+  editor = await screen.findByRole('dialog', { name: 'Name' })
+  const reopened = within(editor).getByRole('textbox', { name: 'Name' })
+  await user.clear(reopened)
+  await user.type(reopened, `${'界'.repeat(256)}`)
+  expect(reopened).toHaveAttribute('aria-invalid', 'true')
+  expect(within(editor).getByRole('button', { name: 'Save' })).toBeDisabled()
+  await user.clear(reopened)
+  await user.type(reopened, 'Renamed account')
+  expect(within(editor).getByRole('button', { name: 'Save' })).toBeEnabled()
+  await user.click(within(editor).getByRole('button', { name: 'Save' }))
+  await waitFor(() =>
+    expect(post).toHaveBeenCalledWith(
+      '/api/channel/multi_key/manage',
+      {
+        channel_id: 7,
+        action: 'set_key_name',
+        key_entry_id: '1001',
+        expected_rev: 4,
+        name: 'Renamed account',
+      },
+      expect.objectContaining({ singleUseAuthorization: true })
+    )
+  )
+  await waitFor(() =>
+    expect(screen.getByRole('cell', { name: 'Renamed account' })).toBeVisible()
+  )
+  expect(screen.getByRole('cell', { name: 'Initial note' })).toBeVisible()
+  expect(
+    post.mock.calls.filter(
+      ([, body]) => (body as { action: string }).action === 'set_key_remark'
+    )
+  ).toHaveLength(0)
+
+  const renamedRow = screen.getByText('1001').closest('tr')
+  await selectKeyMenuAction(user, 'Name', renamedRow as HTMLElement)
+  editor = await screen.findByRole('dialog', { name: 'Name' })
+  await user.click(within(editor).getByRole('button', { name: 'Clear' }))
+  expect(within(editor).getByRole('textbox', { name: 'Name' })).toHaveValue('')
+  expect(within(editor).getByRole('button', { name: 'Save' })).toBeEnabled()
+  await user.click(within(editor).getByRole('button', { name: 'Save' }))
+  await waitFor(() =>
+    expect(post).toHaveBeenCalledWith(
+      '/api/channel/multi_key/manage',
+      {
+        channel_id: 7,
+        action: 'set_key_name',
+        key_entry_id: '1001',
+        expected_rev: 5,
+        name: '',
+      },
+      expect.objectContaining({ singleUseAuthorization: true })
+    )
+  )
+  await waitFor(() =>
+    expect(
+      screen.queryByRole('cell', { name: 'Renamed account' })
+    ).not.toBeInTheDocument()
+  )
+  expect(screen.getByRole('cell', { name: 'Initial note' })).toBeVisible()
+})
+
+test('a conflicting key name save reloads the authoritative Name and Remark instead of keeping the rejected draft', async () => {
+  useAuthStore
+    .getState()
+    .auth.setUser({ id: 1, username: 'root', role: ROLE.SUPER_ADMIN })
+  let conflicted = false
+  const post = vi.spyOn(api, 'post').mockImplementation(async (_url, body) => {
+    const request = body as { action: string; name?: string }
+    if (request.action === 'get_key_status') {
+      return keyStatusResponse([
+        {
+          ...editableAllocation,
+          id: '1001',
+          rev: conflicted ? 6 : 4,
+          name: conflicted ? 'Authoritative account' : 'Rejected draft',
+          remark: 'Kept note',
+        },
+      ])
+    }
+    conflicted = true
+    if (request.action === 'set_key_name') {
+      return {
+        data: {
+          success: false,
+          error_code: 'channel_key_revision_conflict',
+          message: 'Channel key configuration changed, reload and retry',
+        },
+      }
+    }
+    return { data: { success: true } }
+  })
+  const user = userEvent.setup()
+  render(
+    <QueryClientProvider client={new QueryClient()}>
+      <ChannelsProvider>
+        <OpenDialog channel={channelSchema.parse(multiKeyChannel)} />
+      </ChannelsProvider>
+    </QueryClientProvider>
+  )
+  const row = (await screen.findByText('1001')).closest('tr')
+  await selectKeyMenuAction(user, 'Name', row as HTMLElement)
+  const editor = await screen.findByRole('dialog', { name: 'Name' })
+  await user.clear(within(editor).getByRole('textbox', { name: 'Name' }))
+  await user.type(
+    within(editor).getByRole('textbox', { name: 'Name' }),
+    'Stale rename'
+  )
+  await user.click(within(editor).getByRole('button', { name: 'Save' }))
+  await waitFor(() =>
+    expect(
+      screen.queryByRole('dialog', { name: 'Name' })
+    ).not.toBeInTheDocument()
+  )
+  expect(
+    await screen.findByRole('cell', { name: 'Authoritative account' })
+  ).toBeVisible()
+  expect(screen.getByRole('cell', { name: 'Kept note' })).toBeVisible()
+  expect(screen.queryByText('Stale rename')).not.toBeInTheDocument()
+  expect(post).toHaveBeenCalledWith(
+    '/api/channel/multi_key/manage',
+    {
+      channel_id: 7,
+      action: 'set_key_name',
+      key_entry_id: '1001',
+      expected_rev: 4,
+      name: 'Stale rename',
+    },
+    expect.objectContaining({ singleUseAuthorization: true })
+  )
 })
 
 test('remark save, clear, and cancel use the stable allocation identity and revision', async () => {

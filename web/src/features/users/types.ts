@@ -97,9 +97,17 @@ export interface GetUsersParams {
   sort_order?: UserSortOrder
 }
 
+export interface UserCounts {
+  filtered: number
+  total: number
+  enabled: number
+  disabled: number
+}
+
 export interface GetUsersResponse {
   success: boolean
   message?: string
+  counts?: UserCounts
   data?: {
     items: User[]
     total: number
