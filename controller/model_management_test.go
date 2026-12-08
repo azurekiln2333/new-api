@@ -2,6 +2,7 @@ package controller
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"net/http"
@@ -54,6 +55,7 @@ func modelManagementDB(t *testing.T, kind, dsn string) *gorm.DB {
 		{ratio_setting.AudioCompletionRatio2JSONString(), ratio_setting.UpdateAudioCompletionRatioByJSONString},
 	}
 	t.Cleanup(func() {
+		assert.NoError(t, service.FlushChannelCapacityDrains(context.Background()))
 		currentDB := model.DB
 		model.DB, model.LOG_DB = previousDB, previousLogDB
 		common.OptionMap = previousOptions

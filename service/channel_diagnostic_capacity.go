@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"errors"
+	"slices"
 
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/relaykit/dto"
@@ -76,7 +77,18 @@ func DiagnosticChannelAllocation(channel *model.Channel, position int, contexts 
 		if err != nil {
 			return model.ChannelAllocation{}, err
 		}
-		allocation, ok = current.ChannelAllocationByPosition(max(0, position))
+		// Hydrate the original projection, not just the returned allocation.
+		// Later reload callbacks must retain the same selected IDs and revisions.
+		// Never infer a narrowed snapshot's identity from credential text.
+		if channel.ChannelInfo.IsMultiKey != current.ChannelInfo.IsMultiKey || !slices.Equal(channel.GetKeys(), current.GetKeys()) {
+			return model.ChannelAllocation{}, errors.New("channel key configuration changed during admission")
+		}
+		channel.KeyEntryIDs = current.KeyEntryIDs
+		channel.KeyEntryRevisions = current.KeyEntryRevisions
+		channel.KeyEntryIDStrings = current.KeyEntryIDStrings
+		channel.KeyEntryConcurrentRequests = current.KeyEntryConcurrentRequests
+		channel.ChannelInfo.KeyEntryRevision = current.ChannelInfo.KeyEntryRevision
+		allocation, ok = channel.ChannelAllocationByPosition(max(0, position))
 	}
 	if !ok || allocation.EntryID <= 0 || allocation.Revision <= 0 {
 		return model.ChannelAllocation{}, errors.New("channel key configuration changed during admission")

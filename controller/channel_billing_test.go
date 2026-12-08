@@ -223,6 +223,25 @@ func TestChannelBalanceManagementDatabaseMatrix(t *testing.T) {
 			db := modelManagementDB(t, dialect.kind, os.Getenv(dialect.env))
 			limited := dto.ChannelSettings{MaxConcurrentRequests: common.GetPointer(1)}
 
+			t.Run("diagnostic hydration retains its allocation and rejects a changed key", func(t *testing.T) {
+				channel := &model.Channel{Name: t.Name(), Type: constant.ChannelTypeOpenAI, Key: "legacy-diagnostic-key", Models: "m", Group: "default", Status: common.ChannelStatusEnabled}
+				channel.SetSetting(limited)
+				require.NoError(t, db.Create(channel).Error)
+				t.Cleanup(func() { require.NoError(t, channel.Delete()) })
+				allocation, err := service.DiagnosticChannelAllocation(channel, 0, t.Context())
+				require.NoError(t, err)
+				projected, ok := channel.ChannelAllocationByPosition(0)
+				require.True(t, ok, "the caller must retain the migrated identity for its reload")
+				assert.True(t, service.SameDiagnosticAllocation(allocation, projected))
+				assert.Positive(t, projected.EntryID)
+				assert.Positive(t, projected.Revision)
+				stale := *channel
+				stale.KeyEntryIDs, stale.KeyEntryRevisions = nil, nil
+				stale.Key = "different-diagnostic-key"
+				_, err = service.DiagnosticChannelAllocation(&stale, 0, t.Context())
+				require.ErrorContains(t, err, "channel key configuration changed during admission")
+			})
+
 			t.Run("management holds the selected independent Key through body close", func(t *testing.T) {
 				var calls atomic.Int32
 				upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
