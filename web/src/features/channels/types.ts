@@ -399,6 +399,8 @@ export interface KeyStatus {
   model_mapping?: string
   model_mapping_mode?: KeyModelMappingMode
   effective_model_mapping?: string
+  /** Stable display name for this allocation; independent from the remark. */
+  name?: string
   /** Stable operator note for this allocation; an empty string clears it. */
   remark?: string
   upstream_protocol?: ChannelUpstreamProtocol
@@ -572,6 +574,7 @@ export type MultiKeyManageAction =
   | 'delete_disabled_keys'
   | 'set_key_models'
   | 'set_key_model_mapping'
+  | 'set_key_name'
   | 'set_key_remark'
   | 'set_key_protocol'
   | 'set_key_user'
@@ -605,6 +608,7 @@ export interface MultiKeyManageParams {
   // set_key_quota / reset_key_quota
   expected_rev?: number
   remark?: string // set_key_remark: empty clears the note
+  name?: string // set_key_name: empty clears the name; the remark is untouched
   expected_config_version?: number
   enabled?: boolean
   limit_quota?: number
