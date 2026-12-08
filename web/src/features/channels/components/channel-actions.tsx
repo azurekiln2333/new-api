@@ -69,7 +69,6 @@ import {
   useChannelModelFetchable,
 } from '../hooks/use-task-plugin-option'
 import {
-  canAppendStaticAllocation,
   channelsQueryKeys,
   handleDeleteChannel,
   handleTestChannel,
@@ -155,15 +154,8 @@ export function ChannelActions(props: {
     ADMIN_PERMISSION_RESOURCES.CHANNEL,
     ADMIN_PERMISSION_ACTIONS.OPERATE
   )
-  const canAddAllocation =
-    canEditSensitive &&
-    canOperate &&
-    hasPermission(
-      currentUser,
-      ADMIN_PERMISSION_RESOURCES.CHANNEL,
-      ADMIN_PERMISSION_ACTIONS.WRITE
-    ) &&
-    canAppendStaticAllocation(channel)
+  const canManageKeys =
+    canOperate && (isMultiKey || poolSupported || canEditSensitive)
 
   const actions: ChannelAction[] = [
     {
@@ -353,15 +345,12 @@ export function ChannelActions(props: {
     },
     {
       id: 'keys',
-      label:
-        isMultiKey || poolSupported ? t('Manage Keys') : t('Add allocation'),
+      label: t('Manage Keys'),
       icon: Key,
       menu: true,
-      hidden: !(
-        (canOperate && (isMultiKey || poolSupported)) ||
-        (!isMultiKey && canAddAllocation)
-      ),
+      hidden: !canManageKeys,
       onAction: () => {
+        if (!canManageKeys) return
         setCurrentRow(channel)
         setOpen('multi-key-manage')
       },
