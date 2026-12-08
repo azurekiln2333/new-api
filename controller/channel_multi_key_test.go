@@ -753,7 +753,7 @@ func TestMultiKeyNameFollowsStableAllocation(t *testing.T) {
 				}
 				t.Run(tc.name, func(t *testing.T) {
 					position := slices.Index(loaded.KeyEntryIDs, target)
-					require.NotNegative(t, position)
+					require.GreaterOrEqual(t, position, 0)
 					if tc.action == "copy_channel" {
 						response := httptest.NewRecorder()
 						c, _ := gin.CreateTestContext(response)

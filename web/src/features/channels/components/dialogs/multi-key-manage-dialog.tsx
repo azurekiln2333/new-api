@@ -868,12 +868,7 @@ export function MultiKeyManageDialog({
   }
 
   const saveName = async () => {
-    if (
-      !nameEditor ||
-      !canEditSensitive ||
-      !nameValid ||
-      nameWrite.current
-    ) {
+    if (!nameEditor || !canEditSensitive || !nameValid || nameWrite.current) {
       return
     }
     const target = nameEditor

@@ -195,7 +195,13 @@ test('operating permission controls power separately from sensitive menu edits',
   expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument()
   await user.click(screen.getByRole('button', { name: 'Open menu' }))
   const menu = await screen.findByRole('menu')
-  for (const name of ['Set Models', 'Model Mapping', 'Name', 'Remark', 'Bind User']) {
+  for (const name of [
+    'Set Models',
+    'Model Mapping',
+    'Name',
+    'Remark',
+    'Bind User',
+  ]) {
     expect(within(menu).getByRole('menuitem', { name })).toHaveAttribute(
       'aria-disabled',
       'true'
@@ -220,7 +226,13 @@ test('operating permission controls power separately from sensitive menu edits',
   expect(screen.getByRole('button', { name: 'Disable' })).toBeEnabled()
   await user.click(screen.getByRole('button', { name: 'Open menu' }))
   const restrictedMenu = await screen.findByRole('menu')
-  for (const name of ['Set Models', 'Model Mapping', 'Name', 'Remark', 'Bind User']) {
+  for (const name of [
+    'Set Models',
+    'Model Mapping',
+    'Name',
+    'Remark',
+    'Bind User',
+  ]) {
     expect(
       within(restrictedMenu).getByRole('menuitem', { name })
     ).toHaveAttribute('aria-disabled', 'true')
@@ -2336,7 +2348,9 @@ test('key name save, clear, independent remark, validation and cancel use the st
   await user.type(nameInput, 'Discarded name')
   await user.click(within(editor).getByRole('button', { name: 'Cancel' }))
   await waitFor(() =>
-    expect(screen.queryByRole('dialog', { name: 'Name' })).not.toBeInTheDocument()
+    expect(
+      screen.queryByRole('dialog', { name: 'Name' })
+    ).not.toBeInTheDocument()
   )
   expect(
     post.mock.calls.some(
@@ -2371,9 +2385,7 @@ test('key name save, clear, independent remark, validation and cancel use the st
   await waitFor(() =>
     expect(screen.getByRole('cell', { name: 'Renamed account' })).toBeVisible()
   )
-  expect(
-    screen.getByRole('cell', { name: 'Initial note' })
-  ).toBeVisible()
+  expect(screen.getByRole('cell', { name: 'Initial note' })).toBeVisible()
   expect(
     post.mock.calls.filter(
       ([, body]) => (body as { action: string }).action === 'set_key_remark'
@@ -2405,9 +2417,7 @@ test('key name save, clear, independent remark, validation and cancel use the st
       screen.queryByRole('cell', { name: 'Renamed account' })
     ).not.toBeInTheDocument()
   )
-  expect(
-    screen.getByRole('cell', { name: 'Initial note' })
-  ).toBeVisible()
+  expect(screen.getByRole('cell', { name: 'Initial note' })).toBeVisible()
 })
 
 test('a conflicting key name save reloads the authoritative Name and Remark instead of keeping the rejected draft', async () => {
