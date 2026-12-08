@@ -80,6 +80,9 @@ func (dispatch *codexWhamDispatch) send(request *http.Request) (*http.Response, 
 		Reload: func() (*http.Request, dto.ChannelSettings, error) {
 			return dispatch.reload(request)
 		},
+		ReloadAllocation: func() (model.ChannelAllocation, error) {
+			return service.DiagnosticChannelAllocation(dispatch.channel, 0)
+		},
 	})
 }
 

@@ -287,6 +287,24 @@ func runChannelTest(ctx context.Context, channel *model.Channel, spec channelTes
 	if pinned != nil {
 		spec.keyIndex = pinned.index
 	}
+	if pinned == nil {
+		key, index, apiErr := channel.GetNextEnabledKeyFor(channelTestModel(channel, spec.model), 0)
+		if apiErr != nil {
+			return testResult{localErr: apiErr, newAPIError: apiErr}
+		}
+		pinned = &pinnedChannelTestKey{index: index, value: key}
+		if channel.ChannelInfo.IsMultiKey {
+			if allocation, ok := channel.ChannelAllocationByPosition(index); ok {
+				pinned.entryID, pinned.revision = allocation.EntryID, allocation.Revision
+			}
+		} else {
+			pinned.index = -1
+		}
+	}
+	allocation, err := service.DiagnosticChannelAllocation(channel, pinned.index)
+	if err != nil {
+		return testResult{localErr: err}
+	}
 	requireConfiguredModel := spec.model != "" && channelTestModelConfigured(channel, spec.model)
 	admissionUserID := spec.userID
 	if spec.healthCheck || channelTestPromptFromContext(ctx) != nil {
@@ -295,7 +313,7 @@ func runChannelTest(ctx context.Context, channel *model.Channel, spec channelTes
 	admission := service.NewChannelDiagnosticAdmission(ctx, admissionUserID)
 	defer admission.Close()
 
-	lease, current, apiErr := admitChannelTest(ctx, admission, channel, false)
+	lease, current, apiErr := admitChannelTest(ctx, admission, channel, false, allocation)
 	if apiErr != nil {
 		return testResult{localErr: apiErr, newAPIError: apiErr}
 	}
@@ -317,7 +335,7 @@ func runChannelTest(ctx context.Context, channel *model.Channel, spec channelTes
 			}
 		}
 	}
-	lease, latest, apiErr := admitChannelTest(ctx, admission, current, true)
+	lease, latest, apiErr := admitChannelTest(ctx, admission, current, true, allocation)
 	if apiErr != nil {
 		return testResult{localErr: apiErr, newAPIError: apiErr}
 	}
@@ -344,14 +362,21 @@ func channelTestModelConfigured(channel *model.Channel, name string) bool {
 
 // admitChannelTest reads persisted policy after the grant, not from the
 // routing cache. The lease must reflect the current cap before it can be used.
-func admitChannelTest(ctx context.Context, admission *service.ChannelDiagnosticAdmission, channel *model.Channel, afterBusy bool) (*service.ChannelCapacityLease, *model.Channel, *types.NewAPIError) {
+func admitChannelTest(ctx context.Context, admission *service.ChannelDiagnosticAdmission, channel *model.Channel, afterBusy bool, selected ...model.ChannelAllocation) (*service.ChannelCapacityLease, *model.Channel, *types.NewAPIError) {
+	allocation, err := service.DiagnosticChannelAllocation(channel, 0)
+	if len(selected) > 0 {
+		allocation, err = selected[0], nil
+	}
+	if err != nil {
+		return nil, nil, types.NewError(err, types.ErrorCodeGetChannelFailed, types.ErrOptionWithSkipRetry())
+	}
 	for range 3 {
 		settings := channel.GetSetting()
-		acquire := admission.Acquire
+		acquire := admission.AcquireAllocation
 		if afterBusy {
-			acquire = admission.Wait
+			acquire = admission.WaitAllocation
 		}
-		lease, apiErr := acquire(ctx, channel.Id, settings)
+		lease, apiErr := acquire(ctx, allocation, settings)
 		if apiErr != nil {
 			return nil, nil, apiErr
 		}
@@ -366,6 +391,12 @@ func admitChannelTest(ctx context.Context, admission *service.ChannelDiagnosticA
 				apiErr = types.NewError(err, types.ErrorCodeGetChannelFailed, types.ErrOptionWithSkipRetry())
 			}
 			return nil, nil, apiErr
+		}
+		position := slices.Index(latest.KeyEntryIDs, allocation.EntryID)
+		freshAllocation, err := service.DiagnosticChannelAllocation(&latest, position)
+		if err != nil || position < 0 || !service.SameDiagnosticAllocation(allocation, freshAllocation) {
+			lease.Release()
+			return nil, nil, types.NewError(model.ErrChannelKeyEntryRevisionStale, types.ErrorCodeChannelKeyScopeUnsatisfied, types.ErrOptionWithSkipRetry())
 		}
 		if max(0, lo.FromPtr(settings.MaxConcurrentRequests)) == max(0, lo.FromPtr(latest.GetSetting().MaxConcurrentRequests)) {
 			return lease, &latest, nil

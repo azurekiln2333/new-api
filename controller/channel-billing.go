@@ -641,10 +641,18 @@ func updateChannelBalanceContext(ctx context.Context, channel *model.Channel) (r
 
 // acquireBalanceChannel reserves the fixed channel for a complete balance
 // operation, then reloads its current configuration before any upstream work.
-func acquireBalanceChannel(ctx context.Context, channel *model.Channel, admission *service.ChannelDiagnosticAdmission) (*model.Channel, *service.ChannelCapacityLease, error) {
+func acquireBalanceChannel(ctx context.Context, channel *model.Channel, admission *service.ChannelDiagnosticAdmission, positions ...int) (*model.Channel, *service.ChannelCapacityLease, error) {
+	position := 0
+	if len(positions) > 0 {
+		position = positions[0]
+	}
+	allocation, err := service.DiagnosticChannelAllocation(channel, position)
+	if err != nil {
+		return nil, nil, err
+	}
 	settings := channel.GetSetting()
 	for attempt := 0; ; attempt++ {
-		lease, apiErr := admission.Acquire(ctx, channel.Id, settings)
+		lease, apiErr := admission.AcquireAllocation(ctx, allocation, settings)
 		if apiErr != nil {
 			return nil, nil, apiErr
 		}
@@ -656,6 +664,11 @@ func acquireBalanceChannel(ctx context.Context, channel *model.Channel, admissio
 			}
 		} else {
 			*current = *channel
+		}
+		freshAllocation, err := service.DiagnosticChannelAllocation(current, position)
+		if err != nil || !service.SameDiagnosticAllocation(allocation, freshAllocation) {
+			lease.Release()
+			return nil, nil, errors.New("channel balance key changed during admission")
 		}
 		previousLimit, currentLimit := 0, 0
 		if settings.MaxConcurrentRequests != nil {

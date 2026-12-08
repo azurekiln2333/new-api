@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/go-redis/redis/v8"
@@ -32,11 +33,13 @@ const (
 type ChannelWaitCandidate struct {
 	ChannelID int
 	Settings  dto.ChannelSettings
+	Allocation model.ChannelAllocation
 }
 
 type ChannelWaitGrant struct {
 	ChannelID int
 	Lease     *ChannelCapacityLease
+	Allocation model.ChannelAllocation
 }
 
 // ChannelWaiter belongs to one relay request. Repeated upstream busy responses
@@ -85,6 +88,7 @@ type channelWaitCoordinator struct {
 	client  *redis.Client
 	entries []*channelWaitEntry
 	busy    map[int]*channelUpstreamGate
+	poolBusy map[channelCapacityPool]*channelUpstreamGate
 	wake    chan struct{}
 	running bool
 	// Cleanup workers retain only generated owner/ticket identities, never a
@@ -93,7 +97,7 @@ type channelWaitCoordinator struct {
 }
 
 func newChannelWaitCoordinator(client *redis.Client) *channelWaitCoordinator {
-	return &channelWaitCoordinator{client: client, busy: make(map[int]*channelUpstreamGate), wake: make(chan struct{}, 1)}
+	return &channelWaitCoordinator{client: client, busy: make(map[int]*channelUpstreamGate), poolBusy: make(map[channelCapacityPool]*channelUpstreamGate), wake: make(chan struct{}, 1)}
 }
 
 var localChannelWait = newChannelWaitCoordinator(nil)
@@ -169,12 +173,13 @@ func (w *ChannelWaiter) Wait(ctx context.Context, candidates []ChannelWaitCandid
 	if len(candidates) == 0 || len(candidates) > 256 {
 		return nil, types.NewErrorWithStatusCode(errors.New("no eligible channel to wait for"), types.ErrorCodeInvalidRequest, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
 	}
-	seen := make(map[int]bool, len(candidates))
+	seen := make(map[channelCapacityPool]bool, len(candidates))
 	for _, candidate := range candidates {
-		if candidate.ChannelID <= 0 || seen[candidate.ChannelID] {
+		identity := candidate.poolIdentity()
+		if candidate.ChannelID <= 0 || seen[identity] {
 			return nil, types.NewErrorWithStatusCode(errors.New("invalid channel wait candidates"), types.ErrorCodeInvalidRequest, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
 		}
-		seen[candidate.ChannelID] = true
+		seen[identity] = true
 	}
 	// The request may end earlier than the queue's maximum duration. Redis
 	// expiry must use that effective deadline so a crashed gateway cannot leave
@@ -245,7 +250,7 @@ func (c *channelWaitCoordinator) register(entry *channelWaitEntry, maxTotal, max
 	if c.client != nil {
 		keys := []string{channelWaitGlobalKey, channelWaitUserKey(entry.userID), channelWaitSequenceKey}
 		for _, candidate := range entry.candidates {
-			keys = append(keys, channelWaitQueueKey(candidate.ChannelID))
+			keys = append(keys, candidate.queueKey())
 		}
 		ctx, cancel := context.WithTimeout(entry.ctx, channelCapacityAdmissionTimeout())
 		registered, err := channelWaitRegisterScript.Run(ctx, c.client, keys, entry.id, time.Until(entry.deadline).Milliseconds(), maxTotal, maxUser).Int()
@@ -306,7 +311,7 @@ func (c *channelWaitCoordinator) remove(entry *channelWaitEntry) {
 func (c *channelWaitCoordinator) removeRedis(entry *channelWaitEntry) {
 	keys := []string{channelWaitGlobalKey, channelWaitUserKey(entry.userID)}
 	for _, candidate := range entry.candidates {
-		keys = append(keys, channelWaitQueueKey(candidate.ChannelID))
+		keys = append(keys, candidate.queueKey())
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), channelCapacityRedisTimeout)
 	defer cancel()
@@ -344,6 +349,15 @@ func (c *channelWaitCoordinator) run() {
 }
 
 func (c *channelWaitCoordinator) dispatchLocked(now time.Time) []channelWaitDispatchFailure {
+	if slices.ContainsFunc(c.entries, func(entry *channelWaitEntry) bool {
+		return slices.ContainsFunc(entry.candidates, func(candidate ChannelWaitCandidate) bool { return candidate.Allocation.EntryID > 0 })
+	}) {
+		pending := c.dispatchPoolEntriesLocked(now)
+		defer func() { c.entries = append(c.entries, pending...) }()
+	}
+	if len(c.entries) == 0 {
+		return nil
+	}
 	if c.client != nil {
 		return c.dispatchRedisLocked()
 	}
@@ -412,6 +426,16 @@ func (c *channelWaitCoordinator) tryLocal(entry *channelWaitEntry, candidate Cha
 // response prose are not queue triggers. Retry-After is bounded to one minute.
 func ReportChannelUpstreamBusy(ctx context.Context, channelID int, retryAfter time.Duration) *types.NewAPIError {
 	c := currentChannelWaitCoordinator()
+	lease, _ := ctx.Value(channelCapacityContextKey{}).(*ChannelCapacityLease)
+	if lease == nil {
+		lease, _ = ctx.Value(channelCapacityUnlimitedKey{}).(*ChannelCapacityLease)
+	}
+	var pool *channelCapacityPool
+	busyKey := channelWaitBusyKey(channelID)
+	if lease != nil && lease.pool != nil && lease.channelID == channelID {
+		pool = lease.pool
+		busyKey = fmt.Sprintf("new-api:channel-wait:pool-busy:%d:%d", pool.channelID, pool.entryID)
+	}
 	if common.RedisEnabled && c.client == nil {
 		logChannelCapacityRedisError(ctx, channelID, channelCapacityBusyReportPhase, "coordinator_missing")
 		return channelCapacityError(types.ErrorCodeChannelCapacityUnavailable)
@@ -421,7 +445,7 @@ func ReportChannelUpstreamBusy(ctx context.Context, channelID int, retryAfter ti
 	if c.client != nil {
 		commandCtx, cancel := context.WithTimeout(ctx, channelCapacityAdmissionTimeout())
 		defer cancel()
-		_, err := channelWaitBusyScript.Run(commandCtx, c.client, []string{channelWaitBusyKey(channelID)}, retryAfter.Milliseconds(), jitter.Milliseconds()).Result()
+		_, err := channelWaitBusyScript.Run(commandCtx, c.client, []string{busyKey}, retryAfter.Milliseconds(), jitter.Milliseconds()).Result()
 		if err != nil {
 			if ctx.Err() == nil {
 				logChannelCapacityRedisError(ctx, channelID, channelCapacityBusyReportPhase, channelCapacityRedisErrorClass(err))
@@ -434,9 +458,16 @@ func ReportChannelUpstreamBusy(ctx context.Context, channelID int, retryAfter ti
 	defer c.mu.Unlock()
 	now := time.Now()
 	gate := c.busy[channelID]
+	if pool != nil {
+		gate = c.poolBusy[*pool]
+	}
 	if gate == nil || !now.Before(gate.expires) {
 		gate = &channelUpstreamGate{}
-		c.busy[channelID] = gate
+		if pool == nil {
+			c.busy[channelID] = gate
+		} else {
+			c.poolBusy[*pool] = gate
+		}
 	}
 	gate.attempts = min(6, gate.attempts+1)
 	delay := min(30*time.Second, time.Second<<(gate.attempts-1)) + jitter
@@ -456,11 +487,15 @@ func (l *ChannelCapacityLease) MarkUpstreamAvailable() {
 	if c.client != nil {
 		ctx, cancel := context.WithTimeout(context.Background(), channelCapacityRedisTimeout)
 		defer cancel()
-		_, _ = channelWaitProbeScript.Run(ctx, c.client, []string{channelWaitBusyKey(l.channelID)}, l.waitProbeOwner, "success", channelWaitNotifications).Result()
+		_, _ = channelWaitProbeScript.Run(ctx, c.client, []string{l.waitBusyRedisKey()}, l.waitProbeOwner, "success", channelWaitNotifications).Result()
 		return
 	}
 	c.mu.Lock()
-	if gate := c.busy[l.channelID]; gate != nil && gate.probe == l.waitProbeOwner {
+	if l.pool != nil {
+		if gate := c.poolBusy[*l.pool]; gate != nil && gate.probe == l.waitProbeOwner {
+			delete(c.poolBusy, *l.pool)
+		}
+	} else if gate := c.busy[l.channelID]; gate != nil && gate.probe == l.waitProbeOwner {
 		delete(c.busy, l.channelID)
 	}
 	c.mu.Unlock()
@@ -474,10 +509,14 @@ func (l *ChannelCapacityLease) releaseWaitProbe() {
 	if c.client != nil {
 		ctx, cancel := context.WithTimeout(context.Background(), channelCapacityRedisTimeout)
 		defer cancel()
-		_, _ = channelWaitProbeScript.Run(ctx, c.client, []string{channelWaitBusyKey(l.channelID)}, l.waitProbeOwner, "release", channelWaitNotifications).Result()
+		_, _ = channelWaitProbeScript.Run(ctx, c.client, []string{l.waitBusyRedisKey()}, l.waitProbeOwner, "release", channelWaitNotifications).Result()
 	} else {
 		c.mu.Lock()
-		if gate := c.busy[l.channelID]; gate != nil && gate.probe == l.waitProbeOwner {
+		gate := c.busy[l.channelID]
+		if l.pool != nil {
+			gate = c.poolBusy[*l.pool]
+		}
+		if gate != nil && gate.probe == l.waitProbeOwner {
 			gate.probe = ""
 			// Cancellation or an unclassified failure is not evidence of
 			// recovery. Avoid an immediate unbounded chain of probes.

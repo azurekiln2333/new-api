@@ -337,6 +337,12 @@ type ChannelCapacityLease struct {
 	once         sync.Once
 	channelID    int
 	entryID      int64
+	pool         *channelCapacityPool
+	poolKey      string
+	poolGeneration int64
+	policyRelease func()
+	poolPolicy   *channelPoolPolicy
+	initializePoolCoordinator bool
 	client       *redis.Client
 	key          string
 	owner        string
@@ -368,6 +374,7 @@ type ChannelCapacityLease struct {
 	markerKey           string
 	waitCoordinator     *channelWaitCoordinator
 	waitProbeOwner      string
+	waitBusyKey         string
 	waitProbeAvailable  atomic.Bool
 	releaseRetryStarted atomic.Bool
 	// Release publishes this handle before returning when cleanup is scheduled.
@@ -407,6 +414,15 @@ func WithChannelCapacityCancellation(ctx context.Context) (context.Context, cont
 	lease, _ := ctx.Value(channelCapacityContextKey{}).(*ChannelCapacityLease)
 	if lease == nil {
 		if unlimited, _ := ctx.Value(channelCapacityUnlimitedKey{}).(*ChannelCapacityLease); unlimited != nil {
+			if unlimited.poolPolicy != nil {
+				retained := unlimited.retainCountingHandle()
+				bound, cancel := context.WithCancelCause(ctx)
+				stop := context.AfterFunc(unlimited.control, func() { cancel(context.Cause(unlimited.control)) })
+				if cause := context.Cause(unlimited.control); cause != nil {
+					cancel(cause)
+				}
+				return bound, func() { stop(); cancel(context.Canceled); retained() }
+			}
 			return ctx, unlimited.retainCountingHandle()
 		}
 		return ctx, func() {}
@@ -573,8 +589,15 @@ func (l *ChannelCapacityLease) Release() {
 		l.handleMu.Unlock()
 		defer l.releaseWaitProbe()
 		defer l.releaseKey()
+		if l.policyRelease != nil {
+			defer l.policyRelease()
+		}
 		if l.client != nil {
 			<-l.done
+			if l.pool != nil {
+				l.releasePool()
+				return
+			}
 			ctx, cancel := context.WithTimeout(context.Background(), channelCapacityRedisTimeout)
 			defer cancel()
 			err := l.client.ZRem(ctx, l.key, l.redisOwnerMembers()...).Err()
@@ -590,6 +613,7 @@ func (l *ChannelCapacityLease) Release() {
 			delete(localChannelCapacity.active, l.channelID)
 		}
 		localChannelCapacity.Unlock()
+		l.releasePool()
 		localChannelWait.notify()
 	})
 }
@@ -626,6 +650,10 @@ func selectedChannelCapacityEntryID(c *gin.Context, channelID int) int64 {
 // as the lease's parent, so a WebSocket session can outlive a message context.
 // Like AcquireChannelCapacity, it leaves capacity error translation unchanged.
 func AcquireSelectedChannelCapacity(ctx context.Context, c *gin.Context, channelID int, settings dto.ChannelSettings) (*ChannelCapacityLease, *types.NewAPIError) {
+	allocation, _ := common.GetContextKeyType[model.ChannelAllocation](c, constant.ContextKeyChannelAllocation)
+	if allocation.ChannelID == channelID && allocation.EntryID > 0 && allocation.Revision > 0 {
+		return AcquireAllocationChannelCapacity(ctx, allocation)
+	}
 	return acquireChannelCapacity(ctx, channelID, settings, selectedChannelCapacityEntryID(c, channelID))
 }
 
@@ -670,7 +698,7 @@ func acquireChannelCapacity(ctx context.Context, channelID int, settings dto.Cha
 // Native submission retries can carry a detached previous attempt's context
 // values, so the lease context keeps a typed-nil lease and cannot rebind that
 // old attempt; counting never becomes an admission or cancellation signal.
-func acquireUnlimitedChannelCapacity(ctx context.Context, channelID int, entryID int64) *ChannelCapacityLease {
+func acquireUnlimitedChannelCapacity(ctx context.Context, channelID int, entryID int64, prepared ...func(*ChannelCapacityLease)) *ChannelCapacityLease {
 	control, cancelControl := context.WithCancelCause(context.Background())
 	lease := &ChannelCapacityLease{
 		ctx:       context.WithValue(ctx, channelCapacityContextKey{}, (*ChannelCapacityLease)(nil)),
@@ -683,6 +711,9 @@ func acquireUnlimitedChannelCapacity(ctx context.Context, channelID int, entryID
 	}
 	lease.leaseExpiry.Store(time.Now().Add(channelCapacityLeaseTTL).UnixNano())
 	lease.ctx = context.WithValue(lease.ctx, channelCapacityUnlimitedKey{}, lease)
+	if len(prepared) > 0 {
+		prepared[0](lease)
+	}
 	// The local owner lifecycle exists in both modes: it is the instance's
 	// sample in memory mode and the last-resort signal when the shared count is
 	// known to be missing this live attempt.
@@ -707,7 +738,17 @@ func acquireUnlimitedChannelCapacity(ctx context.Context, channelID int, entryID
 		return lease
 	}
 	commandCtx, cancel := context.WithTimeout(ctx, channelCapacityTelemetryTimeout)
-	counted, err := channelCapacityCountAdmitScript.Run(commandCtx, common.RDB, []string{key}, owner, channelCapacityLeaseTTL.Milliseconds()).Int()
+	var counted int
+	var err error
+	if lease.poolPolicy != nil {
+		initialize := 0
+		if lease.initializePoolCoordinator {
+			initialize = 1
+		}
+		counted, err = channelPoolTelemetryScript.Run(commandCtx, common.RDB, []string{key, channelCapacityControlKey(channelID)}, owner, channelCapacityLeaseTTL.Milliseconds(), lease.poolGeneration, channelPoolPolicies.bootID, initialize).Int()
+	} else {
+		counted, err = channelCapacityCountAdmitScript.Run(commandCtx, common.RDB, []string{key}, owner, channelCapacityLeaseTTL.Milliseconds()).Int()
+	}
 	cancel()
 	if err == nil && counted == 1 {
 		lease.client, lease.key, lease.owner = common.RDB, key, owner
@@ -755,6 +796,10 @@ func (l *ChannelCapacityLease) publishTelemetryMarker() error {
 // Losing telemetry never resurrects a drained owner.
 func (l *ChannelCapacityLease) releaseUnlimited() {
 	defer l.releaseKey()
+	defer l.releaseWaitProbe()
+	if l.policyRelease != nil {
+		defer l.policyRelease()
+	}
 	l.cancel(context.Canceled)
 	if l.done != nil {
 		<-l.done
@@ -891,6 +936,24 @@ func (l *ChannelCapacityLease) maintainUnlimited() {
 func (l *ChannelCapacityLease) refreshUnlimited() bool {
 	ctx, cancel := context.WithTimeout(l.control, channelCapacityTelemetryTimeout)
 	defer cancel()
+	if l.poolPolicy != nil {
+		started := time.Now()
+		counted, err := channelPoolTelemetryScript.Run(ctx, l.client, []string{l.key, channelCapacityControlKey(l.channelID)}, l.owner, channelCapacityLeaseTTL.Milliseconds(), l.poolGeneration, channelPoolPolicies.bootID, 0).Int()
+		if err == nil && counted == -1 {
+			l.cancel(channelCapacityError(types.ErrorCodeChannelCapacityUnavailable))
+			return false
+		}
+		if err == nil && counted == 1 {
+			l.leaseExpiry.Store(started.Add(channelCapacityLeaseTTL).UnixNano())
+			l.telemetryMu.Lock()
+			l.telemetryRegistered = true
+			marked := l.telemetryMarker
+			l.telemetryMu.Unlock()
+			return l.reconcileTelemetry(marked)
+		}
+		l.markTelemetryLost()
+		return false
+	}
 	l.telemetryMu.Lock()
 	registered, marked := l.telemetryRegistered, l.telemetryMarker
 	l.telemetryMu.Unlock()
@@ -1054,7 +1117,13 @@ func (l *ChannelCapacityLease) renew() bool {
 	}
 	started := time.Now()
 	ctx, cancel := context.WithTimeout(l.control, commandTimeout)
-	renewed, err := channelCapacityRenewScript.Run(ctx, l.client, []string{l.key}, l.owner, channelCapacityLeaseTTL.Milliseconds(), l.attributedOwner).Int()
+	var renewed int
+	var err error
+	if l.pool != nil {
+		renewed, err = channelPoolRenewScript.Run(ctx, l.client, []string{l.key, l.poolKey, channelCapacityControlKey(l.channelID)}, l.owner, channelCapacityLeaseTTL.Milliseconds(), l.poolGeneration, channelPoolPolicies.bootID).Int()
+	} else {
+		renewed, err = channelCapacityRenewScript.Run(ctx, l.client, []string{l.key}, l.owner, channelCapacityLeaseTTL.Milliseconds(), l.attributedOwner).Int()
+	}
 	cancel()
 	if err != nil {
 		return l.retryRenewal(channelCapacityRenewalPhase, err)
@@ -1073,7 +1142,7 @@ func (l *ChannelCapacityLease) renew() bool {
 		}
 		probeStarted := time.Now()
 		probeCtx, probeCancel := context.WithTimeout(l.control, probeTimeout)
-		probeRenewed, probeErr := channelWaitProbeRenewScript.Run(probeCtx, l.client, []string{channelWaitBusyKey(l.channelID)}, l.waitProbeOwner, channelCapacityLeaseTTL.Milliseconds()).Int()
+		probeRenewed, probeErr := channelWaitProbeRenewScript.Run(probeCtx, l.client, []string{l.waitBusyRedisKey()}, l.waitProbeOwner, channelCapacityLeaseTTL.Milliseconds()).Int()
 		probeCancel()
 		if probeErr != nil && !l.waitProbeAvailable.Load() {
 			return l.retryRenewal(channelCapacityProbeRenewalPhase, probeErr)

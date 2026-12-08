@@ -157,7 +157,7 @@ func TestMigrationSchemaStability(t *testing.T) {
 							// separate requirement for full startup compatibility.
 							require.NoError(t, db.AutoMigrate(&migrationChannelKeyEntryV1{}))
 							require.False(t, db.Migrator().HasColumn(&ChannelKeyEntry{}, "model_mapping"))
-							require.NoError(t, db.Omit("ModelMapping", "ModelMappingMode", "UpstreamProtocol", "Remark").Create(&rows).Error)
+							require.NoError(t, db.Omit("ModelMapping", "ModelMappingMode", "UpstreamProtocol", "Remark", "MaxConcurrentRequests").Create(&rows).Error)
 							legacyIndexes = codeOperationIndexSnapshot(t, db, &migrationChannelKeyEntryV1{})
 						}
 						for pass := range 2 {
@@ -169,6 +169,7 @@ func TestMigrationSchemaStability(t *testing.T) {
 							require.True(t, db.Migrator().HasColumn(&ChannelKeyEntry{}, "model_mapping"))
 							require.True(t, db.Migrator().HasColumn(&ChannelKeyEntry{}, "model_mapping_mode"))
 							require.True(t, db.Migrator().HasColumn(&ChannelKeyEntry{}, "remark"))
+							require.True(t, db.Migrator().HasColumn(&ChannelKeyEntry{}, "max_concurrent_requests"))
 							if pass == 0 {
 								if mode == "fresh" {
 									require.NoError(t, db.Create(&rows).Error)
@@ -181,8 +182,11 @@ func TestMigrationSchemaStability(t *testing.T) {
 								rows[1].ModelMapping = `{"` + strings.Repeat("s", 200) + `":"` + strings.Repeat("T", 200) + `"}`
 								rows[1].Remark = strings.Repeat("备注", 127) + "终"
 								rows[1].ModelMappingMode = KeyModelMappingReplace
+								rows[0].MaxConcurrentRequests = common.GetPointer(0)
+								rows[1].MaxConcurrentRequests = common.GetPointer(3)
+								require.NoError(t, db.Model(&ChannelKeyEntry{}).Where("id = ?", rows[0].Id).Update("max_concurrent_requests", 0).Error)
 								require.NoError(t, db.Model(&ChannelKeyEntry{}).Where("id = ?", rows[1].Id).Updates(map[string]any{
-									"model_mapping": rows[1].ModelMapping, "model_mapping_mode": rows[1].ModelMappingMode, "remark": rows[1].Remark,
+									"model_mapping": rows[1].ModelMapping, "model_mapping_mode": rows[1].ModelMappingMode, "remark": rows[1].Remark, "max_concurrent_requests": rows[1].MaxConcurrentRequests,
 								}).Error)
 							}
 							var saved []ChannelKeyEntry

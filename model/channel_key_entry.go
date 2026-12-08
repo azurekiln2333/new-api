@@ -94,6 +94,7 @@ type ChannelKeyEntry struct {
 	ModelMapping     string `json:"-" gorm:"type:text"`
 	ModelMappingMode string `json:"model_mapping_mode" gorm:"type:varchar(16)"`
 	Remark           string `json:"remark" gorm:"type:text"`
+	MaxConcurrentRequests *int `json:"max_concurrent_requests"`
 	Status           int    `json:"status" gorm:"not null;default:1"`
 	DisabledReason   string `json:"disabled_reason,omitempty" gorm:"type:text"`
 	DisabledTime     int64  `json:"disabled_time,omitempty" gorm:"not null;default:0"`
@@ -332,6 +333,7 @@ func ChannelKeyEntryByID(channelID int, id int64) (*ChannelKeyEntry, error) {
 func (channel *Channel) applyKeyEntryProjection(entries []ChannelKeyEntry) error {
 	keys := make([]string, 0, len(entries))
 	channel.KeyEntryRemarks = make(map[int64]string, len(entries))
+	channel.KeyEntryConcurrentRequests = make(map[int64]*int, len(entries))
 	info := &channel.ChannelInfo
 	info.MultiKeyModels = nil
 	info.MultiKeyModelMappings = nil
@@ -346,6 +348,10 @@ func (channel *Channel) applyKeyEntryProjection(entries []ChannelKeyEntry) error
 		entry := &entries[i]
 		if entry.Id > 0 {
 			channel.KeyEntryRemarks[entry.Id] = entry.Remark
+			if entry.MaxConcurrentRequests != nil {
+				limit := *entry.MaxConcurrentRequests
+				channel.KeyEntryConcurrentRequests[entry.Id] = &limit
+			}
 		}
 		protocol, err := dto.NormalizeChannelUpstreamProtocol(entry.UpstreamProtocol)
 		if err != nil {
@@ -534,6 +540,9 @@ func persistKeyEntries(tx *gorm.DB, channel *Channel, entries, retired []Channel
 		if err := entry.SetRemark(entry.Remark); err != nil {
 			return err
 		}
+		if entry.MaxConcurrentRequests != nil && (*entry.MaxConcurrentRequests < 0 || *entry.MaxConcurrentRequests > dto.MaxChannelConcurrentRequests) {
+			return common.NewMessage("Invalid parameters")
+		}
 		entry.CredentialRef = credentialRefFor(entry.Key)
 		if entry.CredentialRef != "" {
 			if managed[entry.CredentialRef] {
@@ -551,7 +560,7 @@ func persistKeyEntries(tx *gorm.DB, channel *Channel, entries, retired []Channel
 				return err
 			}
 		} else {
-			if err := tx.Model(&ChannelKeyEntry{}).Where("id = ? AND channel_id = ? AND retired_at = 0", entry.Id, channel.Id).Select("position", "key", "credential_ref", "bound_user_id", "scope_mode", "upstream_protocol", "models", "model_mapping", "model_mapping_mode", "remark", "status", "disabled_reason", "disabled_time", "config_revision", "updated_time").Updates(entry).Error; err != nil {
+			if err := tx.Model(&ChannelKeyEntry{}).Where("id = ? AND channel_id = ? AND retired_at = 0", entry.Id, channel.Id).Select("position", "key", "credential_ref", "bound_user_id", "scope_mode", "upstream_protocol", "models", "model_mapping", "model_mapping_mode", "remark", "max_concurrent_requests", "status", "disabled_reason", "disabled_time", "config_revision", "updated_time").Updates(entry).Error; err != nil {
 				return err
 			}
 		}
@@ -676,6 +685,10 @@ func CreateChannelKeyEntries(tx *gorm.DB, channel *Channel) error {
 			status = value
 		}
 		entry := ChannelKeyEntry{Key: key, BoundUserId: channel.ChannelInfo.MultiKeyUsers[i], ModelMapping: channel.ChannelInfo.MultiKeyModelMappings[i], ModelMappingMode: channel.ChannelInfo.MultiKeyModelMappingModes[i], Status: status, DisabledReason: channel.ChannelInfo.MultiKeyDisabledReason[i], DisabledTime: channel.ChannelInfo.MultiKeyDisabledTime[i], UpstreamProtocol: channel.KeyUpstreamProtocol(i)}
+		if limit := channel.KeyEntryConcurrentRequests[channel.ChannelKeyEntryID(i)]; limit != nil {
+			value := *limit
+			entry.MaxConcurrentRequests = &value
+		}
 		if err := entry.SetKeyModels(channel.ChannelInfo.MultiKeyModels[i]); err != nil {
 			return err
 		}
@@ -786,6 +799,7 @@ type ChannelAllocation struct {
 	UserID           int
 	Revision         int64
 	UpstreamProtocol string
+	MaxConcurrentRequests *int
 }
 
 // KeyUpstreamProtocol reads the authoritative allocation projection. It is a
@@ -802,7 +816,7 @@ func (channel *Channel) ChannelAllocationByPosition(position int) (ChannelAlloca
 	if position < 0 || position >= len(keys) || position >= len(channel.KeyEntryRevisions) {
 		return ChannelAllocation{}, false
 	}
-	return ChannelAllocation{ChannelID: channel.Id, EntryID: channel.KeyEntryIDs[position], Position: position, Key: keys[position], CredentialRef: credentialRefFor(keys[position]), UserID: channel.ChannelInfo.MultiKeyUsers[position], Revision: channel.KeyEntryRevisions[position], UpstreamProtocol: channel.KeyUpstreamProtocol(position)}, true
+	return ChannelAllocation{ChannelID: channel.Id, EntryID: channel.KeyEntryIDs[position], Position: position, Key: keys[position], CredentialRef: credentialRefFor(keys[position]), UserID: channel.ChannelInfo.MultiKeyUsers[position], Revision: channel.KeyEntryRevisions[position], UpstreamProtocol: channel.KeyUpstreamProtocol(position), MaxConcurrentRequests: channel.KeyEntryConcurrentRequests[channel.KeyEntryIDs[position]]}, true
 }
 
 // UpdateChannelAllocationStatus attributes delayed health evidence only to the

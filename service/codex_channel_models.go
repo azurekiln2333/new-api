@@ -202,6 +202,11 @@ func fetchCodexChannelModelAttempt(ctx context.Context, channel *model.Channel, 
 		Settings: settings, ChannelID: channel.Id,
 		Admission: options.Admission, NoRedirect: true,
 	}
+	if options.Admission != nil {
+		call.ReloadAllocation = func() (model.ChannelAllocation, error) {
+			return DiagnosticChannelAllocation(used, 0)
+		}
+	}
 	if reloadAfterGrant {
 		// Only the context is needed before admission; prepare the credential
 		// and target from the reloaded row, never from this snapshot.

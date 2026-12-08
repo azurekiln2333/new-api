@@ -57,6 +57,7 @@ type RequestPolicyState struct {
 	CurrentChannelID           int
 	FailedChannelIDs           []int
 	TriedKeyEntryIDs           []int64
+	UpstreamBusyKeyEntryIDs    []int64
 	KeyRouteEntryID            int64
 	SaturatedChannelIDs        []int
 	CapacityRejectedChannelIDs []int

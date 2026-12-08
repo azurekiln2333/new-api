@@ -188,7 +188,7 @@ func queryPluginKeyBalanceWithPolicy(ctx context.Context, channel *model.Channel
 	defer cancel()
 	admission := service.NewChannelDiagnosticAdmission(ctx, 0)
 	defer admission.Close()
-	current, lease, err := acquireBalanceChannel(ctx, channel, admission)
+	current, lease, err := acquireBalanceChannel(ctx, channel, admission, index)
 	if err != nil {
 		return jsplugin.BalanceResult{}, nil, err
 	}

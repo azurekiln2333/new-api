@@ -390,6 +390,8 @@ func migrateDB() error {
 		&AuthzRole{},
 		&UserAccessToken{},
 		&ChannelKeyEntry{},
+		&ChannelCapacityPolicy{},
+		&ChannelCapacityParticipant{},
 		&ChannelBudgetAccount{},
 		&ChannelBudgetReservation{},
 		&ChannelBudgetReservationItem{},

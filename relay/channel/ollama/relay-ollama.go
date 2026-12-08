@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/model"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relay/helper"
 	"github.com/QuantumNous/new-api/relaykit/dto"
@@ -349,6 +350,8 @@ type OllamaRequestOptions struct {
 	Admission *service.ChannelDiagnosticAdmission
 	ChannelID int
 	Reload    func() (baseURL string, headers http.Header, settings dto.ChannelSettings, err error)
+	Allocation model.ChannelAllocation
+	ReloadAllocation func() (model.ChannelAllocation, error)
 }
 
 func doOllamaManagementRequest(ctx context.Context, method, baseURL, path, apiKey string, body []byte, options OllamaRequestOptions, timeout time.Duration) (*http.Response, error) {
@@ -382,6 +385,7 @@ func doOllamaManagementRequest(ctx context.Context, method, baseURL, path, apiKe
 	call := service.ChannelManagementCall{
 		Request: request, Settings: options.Settings, ChannelID: options.ChannelID,
 		Admission: options.Admission, Timeout: timeout, NoRedirect: method != http.MethodGet,
+		Allocation: options.Allocation, ReloadAllocation: options.ReloadAllocation,
 	}
 	if options.Reload != nil {
 		call.Reload = func() (*http.Request, dto.ChannelSettings, error) {

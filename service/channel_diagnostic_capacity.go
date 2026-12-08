@@ -2,7 +2,9 @@ package service
 
 import (
 	"context"
+	"errors"
 
+	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
 )
@@ -49,6 +51,65 @@ func (a *ChannelDiagnosticAdmission) Acquire(ctx context.Context, channelID int,
 // without a configured local limit. Generic 429 and quota errors are not busy.
 func (a *ChannelDiagnosticAdmission) Wait(ctx context.Context, channelID int, settings dto.ChannelSettings) (*ChannelCapacityLease, *types.NewAPIError) {
 	grant, apiErr := a.waiter.Wait(ctx, []ChannelWaitCandidate{{ChannelID: channelID, Settings: settings}})
+	if apiErr != nil {
+		return nil, apiErr
+	}
+	return grant.Lease, nil
+}
+
+// DiagnosticChannelAllocation binds a saved management operation to the actual
+// allocation selected before admission. Unsaved previews have no pool identity.
+func DiagnosticChannelAllocation(channel *model.Channel, position int) (model.ChannelAllocation, error) {
+	if channel == nil {
+		return model.ChannelAllocation{}, errors.New("channel not found")
+	}
+	if channel.Id <= 0 {
+		return model.ChannelAllocation{}, nil
+	}
+	allocation, ok := channel.ChannelAllocationByPosition(max(0, position))
+	if !ok || allocation.EntryID <= 0 || allocation.Revision <= 0 {
+		return model.ChannelAllocation{}, errors.New("channel key configuration changed during admission")
+	}
+	return allocation, nil
+}
+
+// SameDiagnosticAllocation prevents an admitted operation from switching to a
+// sibling pool when its credentials or policy were edited while it waited.
+func SameDiagnosticAllocation(before, after model.ChannelAllocation) bool {
+	if before.ChannelID != after.ChannelID || before.EntryID != after.EntryID || before.Revision != after.Revision || before.Key != after.Key {
+		return false
+	}
+	if before.MaxConcurrentRequests == nil || after.MaxConcurrentRequests == nil {
+		return before.MaxConcurrentRequests == nil && after.MaxConcurrentRequests == nil
+	}
+	return *before.MaxConcurrentRequests == *after.MaxConcurrentRequests
+}
+
+func (a *ChannelDiagnosticAdmission) AcquireAllocation(ctx context.Context, allocation model.ChannelAllocation, settings dto.ChannelSettings) (*ChannelCapacityLease, *types.NewAPIError) {
+	if allocation.EntryID <= 0 {
+		return a.Acquire(ctx, allocation.ChannelID, settings)
+	}
+	if ctx.Err() != nil {
+		return nil, channelWaitContextError(ctx)
+	}
+	if a.waiter.ctx.Err() != nil {
+		return nil, channelWaitContextError(a.waiter.ctx)
+	}
+	limit := allocation.MaxConcurrentRequests
+	if limit == nil {
+		limit = settings.MaxConcurrentRequests
+	}
+	if limit == nil || *limit <= 0 {
+		return AcquireAllocationChannelCapacity(ctx, allocation)
+	}
+	return a.WaitAllocation(ctx, allocation, settings)
+}
+
+func (a *ChannelDiagnosticAdmission) WaitAllocation(ctx context.Context, allocation model.ChannelAllocation, settings dto.ChannelSettings) (*ChannelCapacityLease, *types.NewAPIError) {
+	if allocation.EntryID <= 0 {
+		return a.Wait(ctx, allocation.ChannelID, settings)
+	}
+	grant, apiErr := a.waiter.Wait(ctx, []ChannelWaitCandidate{{ChannelID: allocation.ChannelID, Settings: settings, Allocation: allocation}})
 	if apiErr != nil {
 		return nil, apiErr
 	}
