@@ -1,6 +1,7 @@
 package controller
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"net/http"
@@ -73,6 +74,7 @@ func setupChannelCreateTest(t *testing.T) int {
 	require.NoError(t, seedSQL.Close())
 	t.Cleanup(func() {
 		if model.DB != nil && model.DB != previousDB && model.DB != previousLogDB {
+			assert.NoError(t, service.FlushChannelCapacityDrains(context.Background()))
 			pool, err := model.DB.DB()
 			if assert.NoError(t, err) {
 				assert.NoError(t, pool.Close())

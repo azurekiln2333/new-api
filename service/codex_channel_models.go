@@ -126,13 +126,14 @@ func currentCodexModelChannel(ctx context.Context, channel *model.Channel, previ
 	}
 	current := *channel
 	if channel.Id > 0 {
-		current = model.Channel{}
-		if err := model.DB.WithContext(ctx).First(&current, channel.Id).Error; err != nil {
+		saved, err := model.ReadChannelKeyEntriesSnapshot(ctx, channel.Id)
+		if err != nil {
 			if ctx.Err() != nil {
 				return nil, ctx.Err()
 			}
 			return nil, errors.New("channel not found")
 		}
+		current = *saved
 	}
 	expectedType := constant.ChannelTypeCodex
 	if current.Id > 0 && preview != nil && preview.SourceType > 0 {
@@ -144,6 +145,11 @@ func currentCodexModelChannel(ctx context.Context, channel *model.Channel, previ
 	if current.ChannelInfo.IsMultiKey {
 		return nil, errors.New("codex channel does not support multi-key model discovery")
 	}
+	return applyCodexModelPreview(&current, preview), nil
+}
+
+func applyCodexModelPreview(channel *model.Channel, preview *CodexModelDiscoveryPreview) *model.Channel {
+	current := *channel
 	if preview != nil {
 		// Validate the real saved row before applying the effective draft.
 		// The ID, current concurrency cap and all other transport policy stay
@@ -164,13 +170,27 @@ func currentCodexModelChannel(ctx context.Context, channel *model.Channel, previ
 			current.SetSetting(settings)
 		}
 	}
-	return &current, nil
+	return &current
 }
 
 // One attempt owns at most one HTTP lease. Reload rebuilds the target,
 // transport settings and header overrides from the same current channel row.
 func fetchCodexChannelModelAttempt(ctx context.Context, channel *model.Channel, outerLimit int, version string, options CodexModelDiscoveryOptions) (int, []string, *model.Channel, error) {
 	used := channel
+	// Capacity belongs to the saved allocation. A typed preview credential is
+	// applied only to the outbound copy, never to this admission identity.
+	source := channel
+	if channel.Id > 0 && options.Admission != nil {
+		var sourcePreview *CodexModelDiscoveryPreview
+		if options.Preview != nil {
+			sourcePreview = &CodexModelDiscoveryPreview{SourceType: options.Preview.SourceType}
+		}
+		var err error
+		source, err = currentCodexModelChannel(ctx, channel, sourcePreview)
+		if err != nil {
+			return 0, nil, nil, err
+		}
+	}
 	settings := channel.GetSetting()
 	reloadAfterGrant := channel.Id > 0 && options.Admission != nil
 	// An already-held outer lease cannot be reused under a different cap.
@@ -204,7 +224,7 @@ func fetchCodexChannelModelAttempt(ctx context.Context, channel *model.Channel, 
 	}
 	if options.Admission != nil {
 		call.ReloadAllocation = func() (model.ChannelAllocation, error) {
-			return DiagnosticChannelAllocation(used, 0, ctx)
+			return DiagnosticChannelAllocation(source, 0, ctx)
 		}
 	}
 	if reloadAfterGrant {
@@ -212,15 +232,21 @@ func fetchCodexChannelModelAttempt(ctx context.Context, channel *model.Channel, 
 		// and target from the reloaded row, never from this snapshot.
 		call.Request = (&http.Request{}).WithContext(ctx)
 		call.Reload = func() (*http.Request, dto.ChannelSettings, error) {
-			current, err := currentCodexModelChannel(ctx, channel, options.Preview)
+			var sourcePreview *CodexModelDiscoveryPreview
+			if options.Preview != nil {
+				sourcePreview = &CodexModelDiscoveryPreview{SourceType: options.Preview.SourceType}
+			}
+			saved, err := currentCodexModelChannel(ctx, channel, sourcePreview)
 			if err != nil {
 				return nil, dto.ChannelSettings{}, err
 			}
+			current := applyCodexModelPreview(saved, options.Preview)
 			fresh, err := prepare(current)
 			if err != nil {
 				return nil, dto.ChannelSettings{}, err
 			}
 			used = current
+			source = saved
 			return fresh, current.GetSetting(), nil
 		}
 	} else {

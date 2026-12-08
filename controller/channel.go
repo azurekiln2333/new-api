@@ -3206,26 +3206,38 @@ func multiKeyActionRequiresSensitiveWrite(action string) bool {
 // rebuilds static headers and key/transport policy after every grant, including
 // a cap change, without ever borrowing another channel or copying browser headers.
 func ollamaManagementOptions(ctx context.Context, channel *model.Channel, admission *service.ChannelDiagnosticAdmission) ollama.OllamaRequestOptions {
-	_, position, keyErr := channel.GetNextEnabledKey()
-	allocation, allocationErr := service.DiagnosticChannelAllocation(channel, position, ctx)
+	var allocation model.ChannelAllocation
 	selected := channel
-	selectedPosition := position
+	selectedPosition := 0
+	initialized := false
 	return ollama.OllamaRequestOptions{
 		Header: make(http.Header), Settings: channel.GetSetting(),
 		ChannelID: channel.Id, Admission: admission,
 		Allocation: allocation,
 		ReloadAllocation: func() (model.ChannelAllocation, error) {
-			if keyErr != nil {
-				return model.ChannelAllocation{}, keyErr
-			}
-			if allocationErr != nil {
-				return model.ChannelAllocation{}, allocationErr
+			if !initialized {
+				current, err := model.ReadChannelKeyEntriesSnapshot(ctx, channel.Id)
+				if err != nil {
+					return model.ChannelAllocation{}, err
+				}
+				if current.Type != constant.ChannelTypeOllama {
+					return model.ChannelAllocation{}, common.NewMessage("This operation is only supported for Ollama channels")
+				}
+				_, position, keyErr := current.GetNextEnabledKey()
+				if keyErr != nil {
+					return model.ChannelAllocation{}, keyErr
+				}
+				allocation, err = service.DiagnosticChannelAllocation(current, position, ctx)
+				if err != nil {
+					return model.ChannelAllocation{}, err
+				}
+				selected, selectedPosition, initialized = current, position, true
 			}
 			return service.DiagnosticChannelAllocation(selected, selectedPosition, ctx)
 		},
 		Reload: func() (string, http.Header, dto.ChannelSettings, error) {
-			var current model.Channel
-			if err := model.DB.WithContext(ctx).First(&current, channel.Id).Error; err != nil {
+			current, err := model.ReadChannelKeyEntriesSnapshot(ctx, channel.Id)
+			if err != nil {
 				return "", nil, dto.ChannelSettings{}, err
 			}
 			if current.Type != constant.ChannelTypeOllama {
@@ -3236,19 +3248,19 @@ func ollamaManagementOptions(ctx context.Context, channel *model.Channel, admiss
 				return "", nil, dto.ChannelSettings{}, common.NewMessage("Channel key configuration changed, reload and retry")
 			}
 			key := current.GetKeys()[position]
-			if !channelManagementKeyEnabled(&current, key) {
+			if !channelManagementKeyEnabled(current, key) {
 				return "", nil, dto.ChannelSettings{}, common.NewMessage("No enabled channel key")
 			}
 			key = strings.TrimSpace(key)
-			headers, err := buildFetchModelsHeaders(&current, key)
+			headers, err := buildFetchModelsHeaders(current, key)
 			if err != nil {
 				return "", nil, dto.ChannelSettings{}, common.NewMessage("Invalid channel header override")
 			}
 			if (key == "" || key == "EMPTY") && headers.Get("Authorization") == "Bearer "+key {
 				headers.Del("Authorization")
 			}
-			selected, selectedPosition = &current, position
-			return channelBaseURL(&current), headers, current.GetSetting(), nil
+			selected, selectedPosition = current, position
+			return channelBaseURL(current), headers, current.GetSetting(), nil
 		},
 	}
 }

@@ -2001,27 +2001,35 @@ func TestChannelDiagnosticReadmissionUsesCurrentCapAndPolicy(t *testing.T) {
 			}
 			require.NoError(t, selected.Insert())
 			t.Cleanup(func() { require.NoError(t, selected.Delete()) })
-			first, apiErr := service.AcquireChannelCapacity(t.Context(), selected.Id, selected.GetSetting())
+			allocation, ok := selected.ChannelAllocationByPosition(0)
+			require.True(t, ok)
+			first, apiErr := service.AcquireAllocationChannelCapacity(t.Context(), allocation)
 			require.Nil(t, apiErr)
 			t.Cleanup(first.Release)
-			second, apiErr := service.AcquireChannelCapacity(t.Context(), selected.Id, selected.GetSetting())
+			second, apiErr := service.AcquireAllocationChannelCapacity(t.Context(), allocation)
 			require.Nil(t, apiErr)
 			t.Cleanup(second.Release)
 
 			// Observe the real post-grant DB read. The attempt must release that
 			// lease before reaching upstream, even while the second holder stays active.
 			reads := make(chan context.Context, 2)
+			continueReload := make(chan struct{})
+			ctx, cancel := context.WithTimeout(context.WithValue(t.Context(), diagnosticRequest{}, true), 10*time.Second)
 			queries := model.DB.Callback().Query()
-			require.NoError(t, queries.After("gorm:query").Register(callback, func(tx *gorm.DB) {
-				if row, ok := tx.Statement.Dest.(*model.Channel); ok && row.Id == selected.Id && tx.Statement.Context.Value(diagnosticRequest{}) != nil {
+			var reloads atomic.Int32
+			require.NoError(t, queries.Before("gorm:query").Register(callback, func(tx *gorm.DB) {
+				if _, ok := tx.Statement.Dest.(*model.Channel); ok && tx.Statement.Context.Value(diagnosticRequest{}) != nil && tx.Statement.Context != ctx && reloads.Add(1) == 1 {
 					select {
 					case reads <- tx.Statement.Context:
+					case <-tx.Statement.Context.Done():
+					}
+					select {
+					case <-continueReload:
 					case <-tx.Statement.Context.Done():
 					}
 				}
 			}))
 			t.Cleanup(func() { require.NoError(t, queries.Remove(callback)) })
-			ctx, cancel := context.WithTimeout(context.WithValue(t.Context(), diagnosticRequest{}, true), 10*time.Second)
 			done := make(chan testResult, 1)
 			finished := make(chan struct{})
 			t.Cleanup(func() { cancel(); <-finished })
@@ -2030,24 +2038,19 @@ func TestChannelDiagnosticReadmissionUsesCurrentCapAndPolicy(t *testing.T) {
 				done <- testChannel(ctx, selected, userID, "gpt-4.1", "", false, -1)
 			}()
 
-			// The credential must change through the authoritative write path: a raw
-			// channels.key update would leave the allocation rows (and the
-			// projection read from them) on the old credential.
-			_, err := model.UpdateChannelLocked(selected.Id, func(stored *model.Channel) error {
-				stored.Key = "new-key"
-				return nil
-			})
-			require.NoError(t, err)
-			require.NoError(t, model.DB.Model(&model.Channel{}).Where("id = ?", selected.Id).Updates(map[string]any{
-				"setting": `{"max_concurrent_requests":1,"supported_endpoints":["responses"]}`, "header_override": `{"X-Policy":"new:{api_key}"}`,
-			}).Error)
-			first.Release() // one slot under the old cap, none under the new cap
+			first.Release() // grant under the original cap before its policy reload
 			var staleLease context.Context
 			select {
 			case staleLease = <-reads:
 			case <-ctx.Done():
 				t.Fatal("no reload after the first grant")
 			}
+			// The grant is real but its DB reload has not read policy yet. Change
+			// only channel policy; credential/revision changes are rejected below.
+			require.NoError(t, model.DB.Model(&model.Channel{}).Where("id = ?", selected.Id).Updates(map[string]any{
+				"setting": `{"max_concurrent_requests":1,"supported_endpoints":["responses"]}`, "header_override": `{"X-Policy":"new:{api_key}"}`,
+			}).Error)
+			close(continueReload)
 			select {
 			case <-staleLease.Done():
 			case <-ctx.Done():
@@ -2070,11 +2073,76 @@ func TestChannelDiagnosticReadmissionUsesCurrentCapAndPolicy(t *testing.T) {
 					require.NoError(t, result.localErr)
 					wire := takeChannelDiagnostic(t, requests)
 					assert.Equal(t, "/v1/responses", wire.path)
-					assert.Equal(t, "Bearer new-key", wire.headers.Get("Authorization"))
-					assert.Equal(t, "new:new-key", wire.headers.Get("X-Policy"))
+					assert.Equal(t, "Bearer old-key", wire.headers.Get("Authorization"))
+					assert.Equal(t, "new:old-key", wire.headers.Get("X-Policy"))
 				}
 			case <-time.After(10 * time.Second):
 				t.Fatal("the diagnostic did not finish after release or cancellation")
+			}
+			sample := service.ReadChannelConcurrency(t.Context(), []int{selected.Id})[selected.Id]
+			require.NotNil(t, sample.Current)
+			assert.Zero(t, *sample.Current)
+		})
+	}
+	for _, mutation := range []string{"credential", "revision"} {
+		t.Run("reject queued "+mutation+" change", func(t *testing.T) {
+			requests := make(chan channelDiagnosticWire, 1)
+			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				requests <- captureChannelDiagnostic(r)
+				_, _ = io.WriteString(w, channelDiagnosticChatReply)
+			}))
+			t.Cleanup(upstream.Close)
+			selected := &model.Channel{
+				Type: constant.ChannelTypeOpenAI, Name: "diagnostic-queued-" + mutation, Key: "original-key", Models: "gpt-4.1", Group: "default",
+				Status: common.ChannelStatusEnabled, BaseURL: &upstream.URL, Setting: lo.ToPtr(`{"max_concurrent_requests":1}`),
+			}
+			require.NoError(t, selected.Insert())
+			t.Cleanup(func() { require.NoError(t, selected.Delete()) })
+			allocation, ok := selected.ChannelAllocationByPosition(0)
+			require.True(t, ok)
+			held, apiErr := service.AcquireAllocationChannelCapacity(t.Context(), allocation)
+			require.Nil(t, apiErr)
+			t.Cleanup(held.Release)
+			read := make(chan struct{}, 1)
+			queries := model.DB.Callback().Query()
+			require.NoError(t, queries.After("gorm:query").Register(callback, func(tx *gorm.DB) {
+				if row, ok := tx.Statement.Dest.(*model.Channel); ok && row.Id == selected.Id && tx.Statement.Context.Value(diagnosticRequest{}) != nil {
+					select {
+					case read <- struct{}{}:
+					default:
+					}
+				}
+			}))
+			t.Cleanup(func() { require.NoError(t, queries.Remove(callback)) })
+			ctx, cancel := context.WithTimeout(context.WithValue(t.Context(), diagnosticRequest{}, true), 10*time.Second)
+			done := make(chan testResult, 1)
+			finished := make(chan struct{})
+			t.Cleanup(func() { cancel(); <-finished })
+			go func() {
+				defer close(finished)
+				done <- testChannel(ctx, selected, userID, "gpt-4.1", "", false, -1)
+			}()
+			select {
+			case <-read:
+			case <-ctx.Done():
+				t.Fatal("diagnostic did not attempt admission into the held pool")
+			}
+			_, err := model.UpdateChannelKeyAllocations(selected.Id, 0, func(entries []model.ChannelKeyEntry) ([]model.ChannelKeyEntry, []model.ChannelKeyEntry, error) {
+				if mutation == "credential" {
+					entries[0].Key = "replacement-key"
+				}
+				entries[0].ConfigRevision++
+				return entries, nil, nil
+			})
+			require.NoError(t, err)
+			assert.Empty(t, requests, "a full selected pool cannot dispatch before its holder releases")
+			held.Release()
+			select {
+			case result := <-done:
+				require.ErrorIs(t, result.localErr, model.ErrChannelKeyEntryRevisionStale)
+				assert.Empty(t, requests, "a queued diagnostic must not send the old or replacement credential")
+			case <-ctx.Done():
+				t.Fatal("changed allocation was not rejected after re-admission")
 			}
 			sample := service.ReadChannelConcurrency(t.Context(), []int{selected.Id})[selected.Id]
 			require.NotNil(t, sample.Current)

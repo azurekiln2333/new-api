@@ -504,11 +504,7 @@ func fetchChannelUpstreamModelIDsForRequest(parent context.Context, channel *mod
 }
 
 func reloadManagementChannel(ctx context.Context, channelID int) (*model.Channel, error) {
-	var channel model.Channel
-	if err := model.DB.WithContext(ctx).First(&channel, channelID).Error; err != nil {
-		return nil, err
-	}
-	return &channel, nil
+	return model.ReadChannelKeyEntriesSnapshot(ctx, channelID)
 }
 
 // applyChannelModelPreview overlays submitted fields on the current saved row.
@@ -559,6 +555,21 @@ func acquireDiscoverySnapshot(ctx context.Context, channel *model.Channel, admis
 	}
 	if channel.Id <= 0 || admission == nil {
 		return channel, nil, nil
+	}
+	if options.Preview != nil {
+		// The form credential is outbound-only. Resolve capacity from the
+		// current persisted allocation before applying any preview fields.
+		current, err := reloadManagementChannel(ctx, channel.Id)
+		if err != nil {
+			return nil, nil, err
+		}
+		channel = current
+	} else if len(channel.KeyEntryIDs) == 0 {
+		current, err := reloadManagementChannel(ctx, channel.Id)
+		if err != nil {
+			return nil, nil, err
+		}
+		channel = current
 	}
 	settings := channel.GetSetting()
 	limit := discoveryConcurrencyLimit(settings)
