@@ -1147,60 +1147,82 @@ test.each([
   { language: 'en', resource: en, label: 'Request content capacity (GB)' },
   { language: 'zhCN', resource: zh, label: '原始请求日志容量上限（GB）' },
   { language: 'zhTW', resource: zhTW, label: '原始請求日誌容量上限（GB）' },
-  { language: 'fr', resource: fr, label: 'Capacité du contenu des requêtes (Go)' },
+  {
+    language: 'fr',
+    resource: fr,
+    label: 'Capacité du contenu des requêtes (Go)',
+  },
   { language: 'ja', resource: ja, label: '元のリクエストログの容量上限（GB）' },
-  { language: 'ru', resource: ru, label: 'Лимит объёма содержимого запросов (ГБ)' },
-  { language: 'vi', resource: viLocale, label: 'Giới hạn dung lượng nội dung yêu cầu (GB)' },
-])('generated $language capacity copy is complete and labels the real setting', async ({ language, resource, label }) => {
-  const keys = [
-    'Request content capacity (GB)',
-    'Zero disables the capacity limit. 1 GB is 1,000,000,000 captured bytes. Capacity and day retention remove the oldest eligible content independently.',
-    'Captured request content: {{used}}, measured {{time}}',
-    'Request content capacity: {{limit}}',
-    'Request content usage has not been measured on this node',
-    'Capacity counts original captured JSON bytes. Database allocation is shown separately below.',
-    'Request content maintenance is pending',
-    'Request content maintenance completed at {{time}}',
-    'Request content maintenance is deferred while writers are active',
-    'Deleted request content space is reusable inside the database',
-    'ClickHouse is waiting to remove inactive request content parts',
-    'Request content maintenance failed; the next scheduled attempt will retry',
-    'Request content capacity must be a whole number of bytes between 0 and 9007199254740991',
-  ]
-  const translations: Record<string, string> = resource.translation
-  for (const key of keys) {
-    const value = translations[key]
-    expect(value, `${language}: ${key}`).toBeTypeOf('string')
-    expect(value?.trim(), `${language}: ${key}`).toBeTruthy()
-    expect(value?.match(/{{[^{}]+}}/g)?.sort() ?? []).toEqual(
-      key.match(/{{[^{}]+}}/g)?.sort() ?? []
-    )
-    if (language === 'en') expect(value).toBe(key)
-    else expect(value).not.toBe(key)
-  }
+  {
+    language: 'ru',
+    resource: ru,
+    label: 'Лимит объёма содержимого запросов (ГБ)',
+  },
+  {
+    language: 'vi',
+    resource: viLocale,
+    label: 'Giới hạn dung lượng nội dung yêu cầu (GB)',
+  },
+])(
+  'generated $language capacity copy is complete and labels the real setting',
+  async ({ language, resource, label }) => {
+    const keys = [
+      'Request content capacity (GB)',
+      'Zero disables the capacity limit. 1 GB is 1,000,000,000 captured bytes. Capacity and day retention remove the oldest eligible content independently.',
+      'Captured request content: {{used}}, measured {{time}}',
+      'Request content capacity: {{limit}}',
+      'Request content usage has not been measured on this node',
+      'Capacity counts original captured JSON bytes. Database allocation is shown separately below.',
+      'Request content maintenance is pending',
+      'Request content maintenance completed at {{time}}',
+      'Request content maintenance is deferred while writers are active',
+      'Deleted request content space is reusable inside the database',
+      'ClickHouse is waiting to remove inactive request content parts',
+      'Request content maintenance failed; the next scheduled attempt will retry',
+      'Request content capacity must be a whole number of bytes between 0 and 9007199254740991',
+    ]
+    const translations: Record<string, string> = resource.translation
+    for (const key of keys) {
+      const value = translations[key]
+      expect(value, `${language}: ${key}`).toBeTypeOf('string')
+      expect(value?.trim(), `${language}: ${key}`).toBeTruthy()
+      expect(value?.match(/{{[^{}]+}}/g)?.sort() ?? []).toEqual(
+        key.match(/{{[^{}]+}}/g)?.sort() ?? []
+      )
+      if (language === 'en') expect(value).toBe(key)
+      else expect(value).not.toBe(key)
+    }
 
-  const translationsInstance = createInstance()
-  await translationsInstance.init({
-    lng: language,
-    fallbackLng: false,
-    resources: { [language]: resource },
-    nsSeparator: false,
-    interpolation: { escapeValue: false },
-  })
-  const client = new QueryClient({
-    defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
-  })
-  clients.push(client)
-  render(
-    <I18nextProvider i18n={translationsInstance}>
-      <QueryClientProvider client={client}>
-        <Fixture />
-      </QueryClientProvider>
-    </I18nextProvider>
-  )
-  expect(await screen.findByRole('spinbutton', { name: label })).toHaveValue(0)
-  expect(screen.getByText(translations[keys[1]], { exact: true })).toBeVisible()
-})
+    const translationsInstance = createInstance()
+    await translationsInstance.init({
+      lng: language,
+      fallbackLng: false,
+      resources: { [language]: resource },
+      nsSeparator: false,
+      interpolation: { escapeValue: false },
+    })
+    const client = new QueryClient({
+      defaultOptions: {
+        queries: { retry: false },
+        mutations: { retry: false },
+      },
+    })
+    clients.push(client)
+    render(
+      <I18nextProvider i18n={translationsInstance}>
+        <QueryClientProvider client={client}>
+          <Fixture />
+        </QueryClientProvider>
+      </I18nextProvider>
+    )
+    expect(await screen.findByRole('spinbutton', { name: label })).toHaveValue(
+      0
+    )
+    expect(
+      screen.getByText(translations[keys[1]], { exact: true })
+    ).toBeVisible()
+  }
+)
 
 test.each(['-1', '-0.0000000001', '9007200'])(
   'invalid capacity %s GB shows a field error without saving',
@@ -1212,7 +1234,9 @@ test.each(['-1', '-0.0000000001', '9007200'])(
     })
     fireEvent.change(capacity, { target: { value } })
     await user.click(screen.getByRole('button', { name: 'Save log settings' }))
-    await waitFor(() => expect(capacity).toHaveAttribute('aria-invalid', 'true'))
+    await waitFor(() =>
+      expect(capacity).toHaveAttribute('aria-invalid', 'true')
+    )
     expect(api.put).not.toHaveBeenCalled()
   }
 )

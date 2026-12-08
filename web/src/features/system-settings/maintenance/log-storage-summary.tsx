@@ -80,7 +80,9 @@ export function LogStorageSummary() {
             <div className='flex min-w-0 flex-col gap-1'>
               <p>
                 {capacity.used_bytes == null
-                  ? t('Request content usage has not been measured on this node')
+                  ? t(
+                      'Request content usage has not been measured on this node'
+                    )
                   : t('Captured request content: {{used}}, measured {{time}}', {
                       used: formatBytes(capacity.used_bytes, locale),
                       time: formatTimestampToDate(capacity.measured_at),

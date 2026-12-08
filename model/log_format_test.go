@@ -679,7 +679,9 @@ func TestLogRequestDetailCapacityReclamationDatabaseMatrix(t *testing.T) {
 			// remains shared even when the server's file-per-table default is on.
 			var globalDefault int
 			require.NoError(t, db.Raw("SELECT @@GLOBAL.innodb_file_per_table").Scan(&globalDefault).Error)
-			t.Cleanup(func() { assert.NoError(t, db.Exec("SET GLOBAL innodb_file_per_table = "+strconv.Itoa(globalDefault)).Error) })
+			t.Cleanup(func() {
+				assert.NoError(t, db.Exec("SET GLOBAL innodb_file_per_table = "+strconv.Itoa(globalDefault)).Error)
+			})
 			require.NoError(t, db.Exec("SET GLOBAL innodb_file_per_table = 1").Error)
 			space := "capacity_" + common.GetUUID()
 			require.NoError(t, db.Exec("CREATE TABLESPACE ? ADD DATAFILE ? ENGINE=InnoDB", clause.Table{Name: space}, clause.Expr{SQL: "'" + space + ".ibd'"}).Error)

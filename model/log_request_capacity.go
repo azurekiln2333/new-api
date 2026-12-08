@@ -365,7 +365,7 @@ func reclaimLogRequestStore(ctx context.Context, now int64) (string, error) {
 func logRequestMySQLPrivateTablespace(db *gorm.DB) bool {
 	for _, table := range []string{"information_schema.INNODB_TABLES", "information_schema.INNODB_SYS_TABLES"} {
 		var row struct{ SpaceType string }
-		err := db.Raw("SELECT SPACE_TYPE AS space_type FROM "+table+" WHERE NAME = CONCAT(DATABASE(), '/log_request_details')").Scan(&row).Error
+		err := db.Raw("SELECT SPACE_TYPE AS space_type FROM " + table + " WHERE NAME = CONCAT(DATABASE(), '/log_request_details')").Scan(&row).Error
 		if err == nil && row.SpaceType != "" {
 			return row.SpaceType == "Single"
 		}

@@ -2661,108 +2661,189 @@ for (const locale of followUpTranslationLocales) {
 const rawLogCapacityTranslations = {
   en: {
     'Request content capacity (GB)': 'Request content capacity (GB)',
-    'Zero disables the capacity limit. 1 GB is 1,000,000,000 captured bytes. Capacity and day retention remove the oldest eligible content independently.': 'Zero disables the capacity limit. 1 GB is 1,000,000,000 captured bytes. Capacity and day retention remove the oldest eligible content independently.',
-    'Captured request content: {{used}}, measured {{time}}': 'Captured request content: {{used}}, measured {{time}}',
-    'Request content capacity: {{limit}}': 'Request content capacity: {{limit}}',
-    'Request content usage has not been measured on this node': 'Request content usage has not been measured on this node',
-    'Capacity counts original captured JSON bytes. Database allocation is shown separately below.': 'Capacity counts original captured JSON bytes. Database allocation is shown separately below.',
-    'Request content maintenance is pending': 'Request content maintenance is pending',
-    'Request content maintenance completed at {{time}}': 'Request content maintenance completed at {{time}}',
-    'Request content maintenance is deferred while writers are active': 'Request content maintenance is deferred while writers are active',
-    'Deleted request content space is reusable inside the database': 'Deleted request content space is reusable inside the database',
-    'ClickHouse is waiting to remove inactive request content parts': 'ClickHouse is waiting to remove inactive request content parts',
-    'Request content maintenance failed; the next scheduled attempt will retry': 'Request content maintenance failed; the next scheduled attempt will retry',
-    'Request content capacity must be a whole number of bytes between 0 and 9007199254740991': 'Request content capacity must be a whole number of bytes between 0 and 9007199254740991',
+    'Zero disables the capacity limit. 1 GB is 1,000,000,000 captured bytes. Capacity and day retention remove the oldest eligible content independently.':
+      'Zero disables the capacity limit. 1 GB is 1,000,000,000 captured bytes. Capacity and day retention remove the oldest eligible content independently.',
+    'Captured request content: {{used}}, measured {{time}}':
+      'Captured request content: {{used}}, measured {{time}}',
+    'Request content capacity: {{limit}}':
+      'Request content capacity: {{limit}}',
+    'Request content usage has not been measured on this node':
+      'Request content usage has not been measured on this node',
+    'Capacity counts original captured JSON bytes. Database allocation is shown separately below.':
+      'Capacity counts original captured JSON bytes. Database allocation is shown separately below.',
+    'Request content maintenance is pending':
+      'Request content maintenance is pending',
+    'Request content maintenance completed at {{time}}':
+      'Request content maintenance completed at {{time}}',
+    'Request content maintenance is deferred while writers are active':
+      'Request content maintenance is deferred while writers are active',
+    'Deleted request content space is reusable inside the database':
+      'Deleted request content space is reusable inside the database',
+    'ClickHouse is waiting to remove inactive request content parts':
+      'ClickHouse is waiting to remove inactive request content parts',
+    'Request content maintenance failed; the next scheduled attempt will retry':
+      'Request content maintenance failed; the next scheduled attempt will retry',
+    'Request content capacity must be a whole number of bytes between 0 and 9007199254740991':
+      'Request content capacity must be a whole number of bytes between 0 and 9007199254740991',
   },
   zh: {
     'Request content capacity (GB)': '原始请求日志容量上限（GB）',
-    'Zero disables the capacity limit. 1 GB is 1,000,000,000 captured bytes. Capacity and day retention remove the oldest eligible content independently.': '0 表示不限制容量。1 GB 为 1,000,000,000 字节的采集内容。容量限制与按天保留各自清理符合条件的最旧内容。',
-    'Captured request content: {{used}}, measured {{time}}': '已采集请求内容：{{used}}，统计时间 {{time}}',
+    'Zero disables the capacity limit. 1 GB is 1,000,000,000 captured bytes. Capacity and day retention remove the oldest eligible content independently.':
+      '0 表示不限制容量。1 GB 为 1,000,000,000 字节的采集内容。容量限制与按天保留各自清理符合条件的最旧内容。',
+    'Captured request content: {{used}}, measured {{time}}':
+      '已采集请求内容：{{used}}，统计时间 {{time}}',
     'Request content capacity: {{limit}}': '原始请求日志容量上限：{{limit}}',
-    'Request content usage has not been measured on this node': '此节点尚未统计请求内容用量',
-    'Capacity counts original captured JSON bytes. Database allocation is shown separately below.': '容量按原始采集 JSON 的字节数统计。数据库实际分配空间单独列于下方。',
+    'Request content usage has not been measured on this node':
+      '此节点尚未统计请求内容用量',
+    'Capacity counts original captured JSON bytes. Database allocation is shown separately below.':
+      '容量按原始采集 JSON 的字节数统计。数据库实际分配空间单独列于下方。',
     'Request content maintenance is pending': '原始请求日志维护待执行',
-    'Request content maintenance completed at {{time}}': '原始请求日志维护完成于 {{time}}',
-    'Request content maintenance is deferred while writers are active': '存在活跃写入，原始请求日志维护已延后',
-    'Deleted request content space is reusable inside the database': '已删除请求内容的空间可在数据库内部复用',
-    'ClickHouse is waiting to remove inactive request content parts': 'ClickHouse 正等待移除不活跃的请求内容数据分片',
-    'Request content maintenance failed; the next scheduled attempt will retry': '原始请求日志维护失败，将在下次计划执行时重试',
-    'Request content capacity must be a whole number of bytes between 0 and 9007199254740991': '原始请求日志容量必须为 0 到 9007199254740991 之间的整数字节数',
+    'Request content maintenance completed at {{time}}':
+      '原始请求日志维护完成于 {{time}}',
+    'Request content maintenance is deferred while writers are active':
+      '存在活跃写入，原始请求日志维护已延后',
+    'Deleted request content space is reusable inside the database':
+      '已删除请求内容的空间可在数据库内部复用',
+    'ClickHouse is waiting to remove inactive request content parts':
+      'ClickHouse 正等待移除不活跃的请求内容数据分片',
+    'Request content maintenance failed; the next scheduled attempt will retry':
+      '原始请求日志维护失败，将在下次计划执行时重试',
+    'Request content capacity must be a whole number of bytes between 0 and 9007199254740991':
+      '原始请求日志容量必须为 0 到 9007199254740991 之间的整数字节数',
   },
   'zh-TW': {
     'Request content capacity (GB)': '原始請求日誌容量上限（GB）',
-    'Zero disables the capacity limit. 1 GB is 1,000,000,000 captured bytes. Capacity and day retention remove the oldest eligible content independently.': '0 表示不限制容量。1 GB 為 1,000,000,000 位元組的擷取內容。容量限制與按天保留各自清理符合條件的最舊內容。',
-    'Captured request content: {{used}}, measured {{time}}': '已擷取請求內容：{{used}}，統計時間 {{time}}',
+    'Zero disables the capacity limit. 1 GB is 1,000,000,000 captured bytes. Capacity and day retention remove the oldest eligible content independently.':
+      '0 表示不限制容量。1 GB 為 1,000,000,000 位元組的擷取內容。容量限制與按天保留各自清理符合條件的最舊內容。',
+    'Captured request content: {{used}}, measured {{time}}':
+      '已擷取請求內容：{{used}}，統計時間 {{time}}',
     'Request content capacity: {{limit}}': '原始請求日誌容量上限：{{limit}}',
-    'Request content usage has not been measured on this node': '此節點尚未統計請求內容用量',
-    'Capacity counts original captured JSON bytes. Database allocation is shown separately below.': '容量依原始擷取 JSON 的位元組數統計。資料庫實際配置空間另列於下方。',
+    'Request content usage has not been measured on this node':
+      '此節點尚未統計請求內容用量',
+    'Capacity counts original captured JSON bytes. Database allocation is shown separately below.':
+      '容量依原始擷取 JSON 的位元組數統計。資料庫實際配置空間另列於下方。',
     'Request content maintenance is pending': '原始請求日誌維護待執行',
-    'Request content maintenance completed at {{time}}': '原始請求日誌維護完成於 {{time}}',
-    'Request content maintenance is deferred while writers are active': '存在活躍寫入，原始請求日誌維護已延後',
-    'Deleted request content space is reusable inside the database': '已刪除請求內容的空間可在資料庫內部重複使用',
-    'ClickHouse is waiting to remove inactive request content parts': 'ClickHouse 正等待移除非活躍的請求內容資料分片',
-    'Request content maintenance failed; the next scheduled attempt will retry': '原始請求日誌維護失敗，將於下次排程執行時重試',
-    'Request content capacity must be a whole number of bytes between 0 and 9007199254740991': '原始請求日誌容量必須為 0 到 9007199254740991 之間的整數位元組數',
+    'Request content maintenance completed at {{time}}':
+      '原始請求日誌維護完成於 {{time}}',
+    'Request content maintenance is deferred while writers are active':
+      '存在活躍寫入，原始請求日誌維護已延後',
+    'Deleted request content space is reusable inside the database':
+      '已刪除請求內容的空間可在資料庫內部重複使用',
+    'ClickHouse is waiting to remove inactive request content parts':
+      'ClickHouse 正等待移除非活躍的請求內容資料分片',
+    'Request content maintenance failed; the next scheduled attempt will retry':
+      '原始請求日誌維護失敗，將於下次排程執行時重試',
+    'Request content capacity must be a whole number of bytes between 0 and 9007199254740991':
+      '原始請求日誌容量必須為 0 到 9007199254740991 之間的整數位元組數',
   },
   fr: {
     'Request content capacity (GB)': 'Capacité du contenu des requêtes (Go)',
-    'Zero disables the capacity limit. 1 GB is 1,000,000,000 captured bytes. Capacity and day retention remove the oldest eligible content independently.': 'Zéro désactive la limite. 1 Go vaut 1 000 000 000 octets capturés. La capacité et la durée de conservation suppriment indépendamment le contenu admissible le plus ancien.',
-    'Captured request content: {{used}}, measured {{time}}': 'Contenu capturé : {{used}}, mesuré le {{time}}',
-    'Request content capacity: {{limit}}': 'Capacité du contenu des requêtes : {{limit}}',
-    'Request content usage has not been measured on this node': 'Le volume du contenu des requêtes n’a pas encore été mesuré sur ce nœud',
-    'Capacity counts original captured JSON bytes. Database allocation is shown separately below.': 'La capacité compte les octets JSON capturés d’origine. L’espace alloué par la base est indiqué séparément ci-dessous.',
-    'Request content maintenance is pending': 'Maintenance du contenu des requêtes en attente',
-    'Request content maintenance completed at {{time}}': 'Maintenance du contenu des requêtes terminée le {{time}}',
-    'Request content maintenance is deferred while writers are active': 'Maintenance du contenu reportée pendant les écritures actives',
-    'Deleted request content space is reusable inside the database': 'L’espace du contenu supprimé est réutilisable dans la base de données',
-    'ClickHouse is waiting to remove inactive request content parts': 'ClickHouse attend la suppression des parties inactives du contenu des requêtes',
-    'Request content maintenance failed; the next scheduled attempt will retry': 'Échec de la maintenance du contenu ; nouvelle tentative à la prochaine exécution planifiée',
-    'Request content capacity must be a whole number of bytes between 0 and 9007199254740991': 'La capacité du contenu doit être un nombre entier d’octets entre 0 et 9007199254740991',
+    'Zero disables the capacity limit. 1 GB is 1,000,000,000 captured bytes. Capacity and day retention remove the oldest eligible content independently.':
+      'Zéro désactive la limite. 1 Go vaut 1 000 000 000 octets capturés. La capacité et la durée de conservation suppriment indépendamment le contenu admissible le plus ancien.',
+    'Captured request content: {{used}}, measured {{time}}':
+      'Contenu capturé : {{used}}, mesuré le {{time}}',
+    'Request content capacity: {{limit}}':
+      'Capacité du contenu des requêtes : {{limit}}',
+    'Request content usage has not been measured on this node':
+      'Le volume du contenu des requêtes n’a pas encore été mesuré sur ce nœud',
+    'Capacity counts original captured JSON bytes. Database allocation is shown separately below.':
+      'La capacité compte les octets JSON capturés d’origine. L’espace alloué par la base est indiqué séparément ci-dessous.',
+    'Request content maintenance is pending':
+      'Maintenance du contenu des requêtes en attente',
+    'Request content maintenance completed at {{time}}':
+      'Maintenance du contenu des requêtes terminée le {{time}}',
+    'Request content maintenance is deferred while writers are active':
+      'Maintenance du contenu reportée pendant les écritures actives',
+    'Deleted request content space is reusable inside the database':
+      'L’espace du contenu supprimé est réutilisable dans la base de données',
+    'ClickHouse is waiting to remove inactive request content parts':
+      'ClickHouse attend la suppression des parties inactives du contenu des requêtes',
+    'Request content maintenance failed; the next scheduled attempt will retry':
+      'Échec de la maintenance du contenu ; nouvelle tentative à la prochaine exécution planifiée',
+    'Request content capacity must be a whole number of bytes between 0 and 9007199254740991':
+      'La capacité du contenu doit être un nombre entier d’octets entre 0 et 9007199254740991',
   },
   ja: {
     'Request content capacity (GB)': '元のリクエストログの容量上限（GB）',
-    'Zero disables the capacity limit. 1 GB is 1,000,000,000 captured bytes. Capacity and day retention remove the oldest eligible content independently.': '0 は容量制限なしです。1 GB は記録した内容の 1,000,000,000 バイトです。容量制限と保存日数は、それぞれ条件を満たす最も古い内容を削除します。',
-    'Captured request content: {{used}}, measured {{time}}': '記録したリクエスト内容：{{used}}、計測日時 {{time}}',
-    'Request content capacity: {{limit}}': 'リクエスト内容の容量上限：{{limit}}',
-    'Request content usage has not been measured on this node': 'このノードではリクエスト内容の使用量がまだ計測されていません',
-    'Capacity counts original captured JSON bytes. Database allocation is shown separately below.': '容量は元の記録済み JSON のバイト数です。データベースの割り当て容量は下に別途表示します。',
-    'Request content maintenance is pending': 'リクエスト内容のメンテナンス待ち',
-    'Request content maintenance completed at {{time}}': 'リクエスト内容のメンテナンス完了日時：{{time}}',
-    'Request content maintenance is deferred while writers are active': '書き込み処理中のためリクエスト内容のメンテナンスを延期しています',
-    'Deleted request content space is reusable inside the database': '削除したリクエスト内容の領域はデータベース内部で再利用できます',
-    'ClickHouse is waiting to remove inactive request content parts': 'ClickHouse は非アクティブなリクエスト内容パーツの削除を待っています',
-    'Request content maintenance failed; the next scheduled attempt will retry': 'リクエスト内容のメンテナンスに失敗しました。次回の定期実行で再試行します',
-    'Request content capacity must be a whole number of bytes between 0 and 9007199254740991': 'リクエスト内容の容量は 0 から 9007199254740991 までの整数バイトで指定してください',
+    'Zero disables the capacity limit. 1 GB is 1,000,000,000 captured bytes. Capacity and day retention remove the oldest eligible content independently.':
+      '0 は容量制限なしです。1 GB は記録した内容の 1,000,000,000 バイトです。容量制限と保存日数は、それぞれ条件を満たす最も古い内容を削除します。',
+    'Captured request content: {{used}}, measured {{time}}':
+      '記録したリクエスト内容：{{used}}、計測日時 {{time}}',
+    'Request content capacity: {{limit}}':
+      'リクエスト内容の容量上限：{{limit}}',
+    'Request content usage has not been measured on this node':
+      'このノードではリクエスト内容の使用量がまだ計測されていません',
+    'Capacity counts original captured JSON bytes. Database allocation is shown separately below.':
+      '容量は元の記録済み JSON のバイト数です。データベースの割り当て容量は下に別途表示します。',
+    'Request content maintenance is pending':
+      'リクエスト内容のメンテナンス待ち',
+    'Request content maintenance completed at {{time}}':
+      'リクエスト内容のメンテナンス完了日時：{{time}}',
+    'Request content maintenance is deferred while writers are active':
+      '書き込み処理中のためリクエスト内容のメンテナンスを延期しています',
+    'Deleted request content space is reusable inside the database':
+      '削除したリクエスト内容の領域はデータベース内部で再利用できます',
+    'ClickHouse is waiting to remove inactive request content parts':
+      'ClickHouse は非アクティブなリクエスト内容パーツの削除を待っています',
+    'Request content maintenance failed; the next scheduled attempt will retry':
+      'リクエスト内容のメンテナンスに失敗しました。次回の定期実行で再試行します',
+    'Request content capacity must be a whole number of bytes between 0 and 9007199254740991':
+      'リクエスト内容の容量は 0 から 9007199254740991 までの整数バイトで指定してください',
   },
   ru: {
     'Request content capacity (GB)': 'Лимит объёма содержимого запросов (ГБ)',
-    'Zero disables the capacity limit. 1 GB is 1,000,000,000 captured bytes. Capacity and day retention remove the oldest eligible content independently.': 'Ноль отключает лимит. 1 ГБ — это 1 000 000 000 записанных байт. Лимит объёма и срок хранения независимо удаляют самое старое допустимое содержимое.',
-    'Captured request content: {{used}}, measured {{time}}': 'Записанное содержимое запросов: {{used}}, измерено {{time}}',
-    'Request content capacity: {{limit}}': 'Лимит объёма содержимого запросов: {{limit}}',
-    'Request content usage has not been measured on this node': 'Объём содержимого запросов на этом узле ещё не измерен',
-    'Capacity counts original captured JSON bytes. Database allocation is shown separately below.': 'Объём считается по исходным записанным байтам JSON. Место, выделенное базой данных, показано отдельно ниже.',
-    'Request content maintenance is pending': 'Обслуживание содержимого запросов ожидает выполнения',
-    'Request content maintenance completed at {{time}}': 'Обслуживание содержимого запросов завершено {{time}}',
-    'Request content maintenance is deferred while writers are active': 'Обслуживание содержимого отложено до завершения активных записей',
-    'Deleted request content space is reusable inside the database': 'Место удалённого содержимого можно повторно использовать внутри базы данных',
-    'ClickHouse is waiting to remove inactive request content parts': 'ClickHouse ожидает удаления неактивных частей содержимого запросов',
-    'Request content maintenance failed; the next scheduled attempt will retry': 'Ошибка обслуживания содержимого; повтор при следующем запуске по расписанию',
-    'Request content capacity must be a whole number of bytes between 0 and 9007199254740991': 'Лимит содержимого запросов должен быть целым числом байт от 0 до 9007199254740991',
+    'Zero disables the capacity limit. 1 GB is 1,000,000,000 captured bytes. Capacity and day retention remove the oldest eligible content independently.':
+      'Ноль отключает лимит. 1 ГБ — это 1 000 000 000 записанных байт. Лимит объёма и срок хранения независимо удаляют самое старое допустимое содержимое.',
+    'Captured request content: {{used}}, measured {{time}}':
+      'Записанное содержимое запросов: {{used}}, измерено {{time}}',
+    'Request content capacity: {{limit}}':
+      'Лимит объёма содержимого запросов: {{limit}}',
+    'Request content usage has not been measured on this node':
+      'Объём содержимого запросов на этом узле ещё не измерен',
+    'Capacity counts original captured JSON bytes. Database allocation is shown separately below.':
+      'Объём считается по исходным записанным байтам JSON. Место, выделенное базой данных, показано отдельно ниже.',
+    'Request content maintenance is pending':
+      'Обслуживание содержимого запросов ожидает выполнения',
+    'Request content maintenance completed at {{time}}':
+      'Обслуживание содержимого запросов завершено {{time}}',
+    'Request content maintenance is deferred while writers are active':
+      'Обслуживание содержимого отложено до завершения активных записей',
+    'Deleted request content space is reusable inside the database':
+      'Место удалённого содержимого можно повторно использовать внутри базы данных',
+    'ClickHouse is waiting to remove inactive request content parts':
+      'ClickHouse ожидает удаления неактивных частей содержимого запросов',
+    'Request content maintenance failed; the next scheduled attempt will retry':
+      'Ошибка обслуживания содержимого; повтор при следующем запуске по расписанию',
+    'Request content capacity must be a whole number of bytes between 0 and 9007199254740991':
+      'Лимит содержимого запросов должен быть целым числом байт от 0 до 9007199254740991',
   },
   vi: {
-    'Request content capacity (GB)': 'Giới hạn dung lượng nội dung yêu cầu (GB)',
-    'Zero disables the capacity limit. 1 GB is 1,000,000,000 captured bytes. Capacity and day retention remove the oldest eligible content independently.': '0 tắt giới hạn dung lượng. 1 GB là 1.000.000.000 byte đã ghi. Giới hạn dung lượng và số ngày lưu giữ độc lập xóa nội dung cũ nhất đủ điều kiện.',
-    'Captured request content: {{used}}, measured {{time}}': 'Nội dung yêu cầu đã ghi: {{used}}, đo lúc {{time}}',
-    'Request content capacity: {{limit}}': 'Giới hạn dung lượng nội dung yêu cầu: {{limit}}',
-    'Request content usage has not been measured on this node': 'Chưa đo dung lượng nội dung yêu cầu trên nút này',
-    'Capacity counts original captured JSON bytes. Database allocation is shown separately below.': 'Dung lượng được tính theo byte JSON gốc đã ghi. Dung lượng cơ sở dữ liệu cấp phát được hiển thị riêng bên dưới.',
-    'Request content maintenance is pending': 'Đang chờ bảo trì nội dung yêu cầu',
-    'Request content maintenance completed at {{time}}': 'Đã hoàn tất bảo trì nội dung yêu cầu lúc {{time}}',
-    'Request content maintenance is deferred while writers are active': 'Hoãn bảo trì nội dung yêu cầu khi vẫn có tác vụ ghi đang hoạt động',
-    'Deleted request content space is reusable inside the database': 'Không gian nội dung đã xóa có thể tái sử dụng trong cơ sở dữ liệu',
-    'ClickHouse is waiting to remove inactive request content parts': 'ClickHouse đang chờ xóa các phần nội dung yêu cầu không còn hoạt động',
-    'Request content maintenance failed; the next scheduled attempt will retry': 'Bảo trì nội dung yêu cầu thất bại; sẽ thử lại vào lần chạy theo lịch tiếp theo',
-    'Request content capacity must be a whole number of bytes between 0 and 9007199254740991': 'Dung lượng nội dung yêu cầu phải là số byte nguyên từ 0 đến 9007199254740991',
+    'Request content capacity (GB)':
+      'Giới hạn dung lượng nội dung yêu cầu (GB)',
+    'Zero disables the capacity limit. 1 GB is 1,000,000,000 captured bytes. Capacity and day retention remove the oldest eligible content independently.':
+      '0 tắt giới hạn dung lượng. 1 GB là 1.000.000.000 byte đã ghi. Giới hạn dung lượng và số ngày lưu giữ độc lập xóa nội dung cũ nhất đủ điều kiện.',
+    'Captured request content: {{used}}, measured {{time}}':
+      'Nội dung yêu cầu đã ghi: {{used}}, đo lúc {{time}}',
+    'Request content capacity: {{limit}}':
+      'Giới hạn dung lượng nội dung yêu cầu: {{limit}}',
+    'Request content usage has not been measured on this node':
+      'Chưa đo dung lượng nội dung yêu cầu trên nút này',
+    'Capacity counts original captured JSON bytes. Database allocation is shown separately below.':
+      'Dung lượng được tính theo byte JSON gốc đã ghi. Dung lượng cơ sở dữ liệu cấp phát được hiển thị riêng bên dưới.',
+    'Request content maintenance is pending':
+      'Đang chờ bảo trì nội dung yêu cầu',
+    'Request content maintenance completed at {{time}}':
+      'Đã hoàn tất bảo trì nội dung yêu cầu lúc {{time}}',
+    'Request content maintenance is deferred while writers are active':
+      'Hoãn bảo trì nội dung yêu cầu khi vẫn có tác vụ ghi đang hoạt động',
+    'Deleted request content space is reusable inside the database':
+      'Không gian nội dung đã xóa có thể tái sử dụng trong cơ sở dữ liệu',
+    'ClickHouse is waiting to remove inactive request content parts':
+      'ClickHouse đang chờ xóa các phần nội dung yêu cầu không còn hoạt động',
+    'Request content maintenance failed; the next scheduled attempt will retry':
+      'Bảo trì nội dung yêu cầu thất bại; sẽ thử lại vào lần chạy theo lịch tiếp theo',
+    'Request content capacity must be a whole number of bytes between 0 and 9007199254740991':
+      'Dung lượng nội dung yêu cầu phải là số byte nguyên từ 0 đến 9007199254740991',
   },
 }
 
@@ -2772,21 +2853,37 @@ const rawLogCapacityTranslations = {
 const rawLogCapacityKeys = Object.keys(rawLogCapacityTranslations.en)
 for (const locale of followUpTranslationLocales) {
   const translations = rawLogCapacityTranslations[locale]
-  if (!translations || Object.keys(translations).length !== rawLogCapacityKeys.length) {
-    throw new Error(`Incomplete raw request log capacity translations: ${locale}`)
+  if (
+    !translations ||
+    Object.keys(translations).length !== rawLogCapacityKeys.length
+  ) {
+    throw new Error(
+      `Incomplete raw request log capacity translations: ${locale}`
+    )
   }
   for (const key of rawLogCapacityKeys) {
     const value = translations[key]
     if (typeof value !== 'string' || value.trim().length === 0) {
-      throw new Error(`Missing raw request log capacity translation: ${locale}: ${key}`)
+      throw new Error(
+        `Missing raw request log capacity translation: ${locale}: ${key}`
+      )
     }
-    if ((locale === 'en' && value !== key) || (locale !== 'en' && value === key)) {
-      throw new Error(`Untranslated raw request log capacity copy: ${locale}: ${key}`)
+    if (
+      (locale === 'en' && value !== key) ||
+      (locale !== 'en' && value === key)
+    ) {
+      throw new Error(
+        `Untranslated raw request log capacity copy: ${locale}: ${key}`
+      )
     }
     const placeholders = key.match(/{{[^{}]+}}/g)?.sort() ?? []
     const translatedPlaceholders = value.match(/{{[^{}]+}}/g)?.sort() ?? []
-    if (JSON.stringify(placeholders) !== JSON.stringify(translatedPlaceholders)) {
-      throw new Error(`Invalid raw request log capacity interpolation: ${locale}: ${key}`)
+    if (
+      JSON.stringify(placeholders) !== JSON.stringify(translatedPlaceholders)
+    ) {
+      throw new Error(
+        `Invalid raw request log capacity interpolation: ${locale}: ${key}`
+      )
     }
   }
   Object.assign(newKeys[locale], translations)
@@ -3042,7 +3139,8 @@ async function main() {
     const json = JSON.parse(await fs.readFile(filePath, 'utf8'))
 
     let count = 0
-    for (const key of rawLogCapacityOnly || process.env.CHANNEL_HIDDEN_ONLY === '1'
+    for (const key of rawLogCapacityOnly ||
+    process.env.CHANNEL_HIDDEN_ONLY === '1'
       ? []
       : retiredWordingKeys) {
       if (Object.prototype.hasOwnProperty.call(json.translation, key)) {
