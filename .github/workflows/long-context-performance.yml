@@ -71,11 +71,17 @@ jobs:
             if [[ "$revision" == baseline ]]; then
               source_dir="$baseline_dir"
             fi
+            (cd "$source_dir/tokenkit" && go test -v -count=1 ./... -run '^TestCountCompatibilityCorpus$') \
+              | tee "$output/$revision-token-compatibility.txt"
+            sed -n 's/.*COUNT_COMPAT /COUNT_COMPAT /p' "$output/$revision-token-compatibility.txt" \
+              | LC_ALL=C sort > "$output/$revision-token-records.txt"
+            test "$(wc -l < "$output/$revision-token-records.txt")" -eq 34
             (cd "$source_dir" && go test ./common -run "^$" -bench "^BenchmarkRequestContentBudget$" -benchmem -benchtime=500ms -count=5) \
               | tee "$output/$revision-request-content.txt"
             (cd "$source_dir/tokenkit" && go test ./... -run "^$" -bench "^BenchmarkCount$" -benchmem -benchtime=500ms -count=5) \
               | tee "$output/$revision-tokenkit.txt"
           done
+          diff -u "$output/baseline-token-records.txt" "$output/candidate-token-records.txt"
           for report in "$output"/*.txt; do
             {
               printf "\n### %s\n\n" "$(basename "$report")"
