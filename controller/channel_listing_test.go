@@ -1,6 +1,7 @@
 package controller
 
 import (
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
@@ -15,6 +16,119 @@ import (
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 )
+
+// This selector runs in the existing channel-management three-database job.
+func TestChannelSearchHiddenPersistenceAndFiltering(t *testing.T) {
+	setupChannelCreateTest(t)
+	hidden := insertListedChannel(t, "visibility-hidden", 1, "visibility-route")
+	visible := insertListedChannel(t, "visibility-visible", 2, "other-route")
+	tag := "visibility-tag"
+	require.NoError(t, model.BatchSetChannelTag([]int{hidden.Id, visible.Id}, &tag))
+
+	for _, body := range []string{`{}`, `{"hidden":null}`, `{"hidden":"true"}`} {
+		response, raw := callChannelAPI(t, UpdateChannelHidden, http.MethodPost, "/api/channel/hidden", body, idParam(hidden.Id))
+		assert.False(t, response.Success, raw)
+	}
+	for range 2 {
+		response, raw := callChannelAPI(t, UpdateChannelHidden, http.MethodPost, "/api/channel/hidden", `{"hidden":true}`, idParam(hidden.Id))
+		require.True(t, response.Success, raw)
+	}
+	stored, err := model.GetChannelById(hidden.Id, true)
+	require.NoError(t, err)
+	assert.True(t, stored.Hidden)
+	assert.Equal(t, common.ChannelStatusEnabled, stored.Status)
+	for _, cached := range []bool{false, true} {
+		common.MemoryCacheEnabled = cached
+		if cached {
+			model.InitChannelCache()
+		}
+		selected, err := model.GetRandomSatisfiedChannel("default", "visibility-route", 0, nil)
+		require.NoError(t, err)
+		require.NotNil(t, selected)
+		assert.Equal(t, hidden.Id, selected.Id, "hidden channels remain eligible for relay")
+	}
+	common.MemoryCacheEnabled = false
+
+	for _, endpoint := range []struct {
+		handler gin.HandlerFunc
+		path string
+	}{
+		{GetAllChannels, "/api/channel/?"},
+		{GetAllChannels, "/api/channel/?tag_mode=true&"},
+		{SearchChannels, "/api/channel/search?keyword=visibility-&"},
+		{SearchChannels, "/api/channel/search?keyword=visibility-&tag_mode=true&"},
+	} {
+		for _, filter := range []struct { status string; ids []int }{
+			{"all", []int{hidden.Id, visible.Id}},
+			{"enabled", []int{hidden.Id, visible.Id}},
+			{"disabled", nil},
+			{"hidden", []int{hidden.Id}},
+			{"not-hidden", []int{visible.Id}},
+		} {
+			t.Run(endpoint.path+filter.status, func(t *testing.T) {
+				response := runChannelHandler(t, endpoint.handler, endpoint.path+"status="+filter.status+"&page_size=1&p=1")
+				var body struct {
+					Success bool `json:"success"`
+					Data struct {
+						Total int64 `json:"total"`
+						Items []model.Channel `json:"items"`
+					} `json:"data"`
+				}
+				require.NoError(t, common.Unmarshal(response.Body.Bytes(), &body))
+				require.True(t, body.Success, response.Body.String())
+				wantTotal := len(filter.ids)
+				if strings.Contains(endpoint.path, "tag_mode=true") && wantTotal > 0 && !strings.Contains(endpoint.path, "/search") {
+					wantTotal = 1 // list tag mode paginates distinct tags
+				}
+				assert.EqualValues(t, wantTotal, body.Data.Total)
+				for _, item := range body.Data.Items {
+					assert.Contains(t, filter.ids, item.Id)
+				}
+				if len(filter.ids) == 1 {
+					require.Len(t, body.Data.Items, 1)
+					assert.Equal(t, filter.ids[0], body.Data.Items[0].Id)
+				}
+			})
+		}
+	}
+
+	edit, raw := callChannelAPI(t, UpdateChannel, http.MethodPut, "/api/channel/", fmt.Sprintf(`{"id":%d,"name":"visibility-edited","hidden":false}`, hidden.Id))
+	require.True(t, edit.Success, raw)
+	stored, err = model.GetChannelById(hidden.Id, true)
+	require.NoError(t, err)
+	assert.True(t, stored.Hidden, "ordinary edit cannot reset visibility")
+	copyResponse, raw := callChannelAPI(t, CopyChannel, http.MethodPost, "/api/channel/copy", "", idParam(hidden.Id))
+	require.True(t, copyResponse.Success, raw)
+	var copied struct { Id int `json:"id"` }
+	require.NoError(t, common.Unmarshal(copyResponse.Data, &copied))
+	copyChannel, err := model.GetChannelById(copied.Id, true)
+	require.NoError(t, err)
+	assert.False(t, copyChannel.Hidden)
+	response, raw := callChannelAPI(t, UpdateChannelHidden, http.MethodPost, "/api/channel/hidden", `{"hidden":false}`, idParam(hidden.Id))
+	require.True(t, response.Success, raw)
+	stored, err = model.GetChannelById(hidden.Id, true)
+	require.NoError(t, err)
+	assert.False(t, stored.Hidden)
+}
+
+func TestChannelSearchHiddenMigrationKeepsExistingChannelsVisible(t *testing.T) {
+	setupChannelCreateTest(t)
+	legacy := insertListedChannel(t, "visibility-legacy", 1, "legacy-route")
+	require.NoError(t, model.DB.Migrator().DropColumn(&model.Channel{}, "hidden"))
+	for range 2 {
+		require.NoError(t, model.DB.AutoMigrate(&model.Channel{}))
+	}
+	stored, err := model.GetChannelById(legacy.Id, true)
+	require.NoError(t, err)
+	assert.False(t, stored.Hidden)
+	var total int64
+	require.NoError(t, buildChannelListQuery("", parseStatusFilter("not-hidden"), -1).Count(&total).Error)
+	assert.EqualValues(t, 1, total)
+	selected, err := model.GetRandomSatisfiedChannel("default", "legacy-route", 0, nil)
+	require.NoError(t, err)
+	require.NotNil(t, selected)
+	assert.Equal(t, legacy.Id, selected.Id)
+}
 
 // insertListedChannel creates an enabled channel of the given type and models so
 // the listing/options projections have deterministic rows to page.

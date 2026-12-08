@@ -30,6 +30,7 @@ import { useAuthStore } from '@/stores/auth-store'
 import type { TaskPluginOption } from '../../api'
 import { channelSchema, type Channel } from '../../types'
 import { ChannelsProvider } from '../channels-provider'
+import { ChannelActions } from '../channel-actions'
 import { DataTableRowActions } from '../data-table-row-actions'
 
 const originalAuth = useAuthStore.getState().auth
@@ -37,6 +38,42 @@ const pluginOptions: TaskPluginOption[] = [
   { key: 'with-balance', name: 'With balance', models: [], balance: true },
   { key: 'no-balance', name: 'No balance', models: [], balance: false },
 ]
+
+test.each(['table', 'card'] as const)(
+  '%s Hide and Unhide persist visibility without changing enabled state',
+  async (presentation) => {
+    const channel = channelSchema.parse({
+      id: 3, name: 'Visibility channel', type: 1, key: '', status: 1,
+      created_time: 1, test_time: 0, response_time: 0, balance_updated_time: 0,
+      base_url: 'https://example.com', hidden: false,
+    })
+    const post = vi.spyOn(api, 'post').mockResolvedValue({ data: { success: true } })
+    const client = new QueryClient()
+    const user = userEvent.setup()
+    const view = (hidden: boolean) => (
+      <QueryClientProvider client={client}>
+        <ChannelsProvider>
+          <TooltipProvider>
+            <ChannelActions channel={{ ...channel, hidden }} presentation={presentation} />
+          </TooltipProvider>
+        </ChannelsProvider>
+      </QueryClientProvider>
+    )
+    const rendered = render(view(false))
+    await user.click(screen.getByRole('button', { name: 'Hide', exact: true }))
+    await vi.waitFor(() => expect(post).toHaveBeenCalledWith(
+      '/api/channel/3/hidden', { hidden: true }, expect.anything()
+    ))
+    expect(screen.getByRole('button', { name: 'Disable', exact: true })).toBeVisible()
+    rendered.rerender(view(true))
+    await user.click(screen.getByRole('button', { name: 'Unhide', exact: true }))
+    await vi.waitFor(() => expect(post).toHaveBeenCalledWith(
+      '/api/channel/3/hidden', { hidden: false }, expect.anything()
+    ))
+    expect(screen.getByRole('button', { name: 'Disable', exact: true })).toBeVisible()
+    client.clear()
+  }
+)
 
 beforeEach(() => {
   useAuthStore.setState({

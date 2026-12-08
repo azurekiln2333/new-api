@@ -89,7 +89,8 @@ afterEach(() => {
 
 async function renderChannelsPage(
   searchGate: () => Promise<void>,
-  filtered = true
+  filtered = true,
+  hidden = false
 ) {
   const get = vi.spyOn(api, 'get').mockImplementation(async (url) => {
     if (url === '/api/channel/search' || url === '/api/channel') {
@@ -97,7 +98,7 @@ async function renderChannelsPage(
       return {
         data: {
           success: true,
-          data: { items: [channel('prod')], total: 1, type_counts: {} },
+          data: { items: [{ ...channel('prod'), hidden }], total: 1, type_counts: {} },
         },
       }
     }
@@ -218,6 +219,22 @@ it('refetches the channel list with the current filters and marks Refresh busy w
   expect(refresh).toHaveAttribute('aria-busy', 'true')
   release()
   await waitFor(() => expect(refresh).toHaveAttribute('aria-busy', 'false'))
+})
+
+it.each([
+  { status: 'hidden', label: 'Hidden' },
+  { status: 'not-hidden', label: 'Not hidden' },
+])('restores $label and sends the matching server filter', async ({ status, label }) => {
+  localStorage.setItem('channel-status-filter', status)
+  const get = await renderChannelsPage(() => Promise.resolve(), false, status === 'hidden')
+  await waitFor(() => expect(get).toHaveBeenCalledWith('/api/channel', expect.objectContaining({
+    params: expect.objectContaining({ status }),
+  })))
+  const user = userEvent.setup()
+  await user.click(screen.getByRole('button', { name: new RegExp(`Status.*${label}`) }))
+  for (const option of ['All', 'Enabled', 'Disabled', 'Hidden', 'Not hidden']) {
+    expect(screen.getByRole('option', { name: option, exact: true })).toBeVisible()
+  }
 })
 
 it.each([

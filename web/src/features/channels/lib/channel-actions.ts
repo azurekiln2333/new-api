@@ -29,6 +29,7 @@ import {
   testChannel,
   updateChannel,
   updateChannelStatus,
+  updateChannelHidden,
   batchUpdateChannelStatus,
   batchDeleteChannels,
   batchSetChannelTag,
@@ -243,6 +244,26 @@ export async function handleToggleChannelStatus(
     await handleDisableChannel(id, queryClient, onSuccess)
   } else {
     await handleEnableChannel(id, queryClient, onSuccess)
+  }
+}
+
+export async function handleToggleChannelHidden(
+  id: number,
+  hidden: boolean,
+  queryClient?: QueryClient,
+  onSuccess?: () => void
+): Promise<void> {
+  try {
+    const response = await updateChannelHidden(id, !hidden)
+    if (response.success) {
+      toast.success(i18next.t(!hidden ? 'Channel hidden' : 'Channel unhidden'))
+      queryClient?.invalidateQueries({ queryKey: channelsQueryKeys.lists() })
+      onSuccess?.()
+    } else {
+      handleServerError(response, i18next.t(ERROR_MESSAGES.UPDATE_FAILED))
+    }
+  } catch (error) {
+    handleServerError(error, i18next.t(ERROR_MESSAGES.UPDATE_FAILED))
   }
 }
 

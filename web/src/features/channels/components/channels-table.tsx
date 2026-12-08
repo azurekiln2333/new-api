@@ -187,7 +187,9 @@ export function ChannelsTable() {
           const stored = localStorage.getItem(
             CHANNELS_STATUS_FILTER_STORAGE_KEY
           )
-          return stored === 'enabled' || stored === 'disabled' ? [stored] : []
+          return stored && CHANNEL_STATUS_OPTIONS.some((option) => option.value === stored)
+            ? [stored]
+            : []
         },
       },
       { columnId: 'type', searchKey: 'type', type: 'array' },
@@ -745,7 +747,13 @@ export function ChannelsTable() {
                   {
                     columnId: 'status',
                     title: t('Status'),
-                    options: [...CHANNEL_STATUS_OPTIONS],
+                    options: CHANNEL_STATUS_OPTIONS.map((option) => ({
+                      ...option,
+                      label:
+                        option.value === 'hidden'
+                          ? t('Hidden', { context: 'channel' })
+                          : option.label,
+                    })),
                     singleSelect: true,
                   },
                   {

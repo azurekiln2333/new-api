@@ -1056,6 +1056,14 @@ export function useChannelsColumns(
             isMultiKey && keySize > 0
               ? `${t(config.label)} (${enabledCount}/${keySize})`
               : t(config.label)
+          const hiddenBadge = channel.hidden ? (
+            <StatusBadge
+              label={t('Hidden', { context: 'channel' })}
+              variant='warning'
+              size='sm'
+              copyable={false}
+            />
+          ) : null
 
           // Auto-disabled: show reason and time tooltip
           if (status === 3) {
@@ -1078,7 +1086,8 @@ export function useChannelsColumns(
             if (statusReason || statusTime) {
               return (
                 <TooltipProvider delay={100}>
-                  <Tooltip>
+                  <div className='flex flex-wrap items-center gap-1'>
+                    <Tooltip>
                     <TooltipTrigger render={<span />}>
                       <StatusBadge
                         label={label}
@@ -1102,19 +1111,24 @@ export function useChannelsColumns(
                         )}
                       </div>
                     </TooltipContent>
-                  </Tooltip>
+                    </Tooltip>
+                    {hiddenBadge}
+                  </div>
                 </TooltipProvider>
               )
             }
           }
 
           return (
-            <StatusBadge
-              label={label}
-              variant={config.variant}
-              size='sm'
-              copyable={false}
-            />
+            <div className='flex flex-wrap items-center gap-1'>
+              <StatusBadge
+                label={label}
+                variant={config.variant}
+                size='sm'
+                copyable={false}
+              />
+              {hiddenBadge}
+            </div>
           )
         },
         filterFn: (row, id, value) => {
@@ -1127,6 +1141,12 @@ export function useChannelsColumns(
           }
           if (value.includes('disabled')) {
             return status !== 1
+          }
+          if (value.includes('hidden')) {
+            return row.original.hidden === true
+          }
+          if (value.includes('not-hidden')) {
+            return row.original.hidden !== true
           }
           return false
         },
