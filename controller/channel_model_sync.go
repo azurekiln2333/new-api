@@ -183,11 +183,17 @@ func applyChannelModelSync(c *gin.Context, channel *model.Channel, request Multi
 				return nil, nil, model.ErrChannelKeyEntryRevisionStale
 			}
 			matched++
-			scope := entries[i].ScopeMode
-			if err := entries[i].SetKeyModels(mergeModelNames(entries[i].KeyModels(), selection.Models)); err != nil {
-				return nil, nil, err
+			// A nonempty saved list always scopes its Key. Preserve list-free
+			// all-mode allocations by adding discoveries only to the catalog;
+			// owned lists and explicit empty allowlists still merge selections.
+			models := entries[i].KeyModels()
+			if entries[i].ScopeMode != "all" || len(models) > 0 {
+				scope := entries[i].ScopeMode
+				if err := entries[i].SetKeyModels(mergeModelNames(models, selection.Models)); err != nil {
+					return nil, nil, err
+				}
+				entries[i].ScopeMode = scope
 			}
-			entries[i].ScopeMode = scope // additions never narrow all or erase an existing allowlist
 			entries[i].ConfigRevision++
 			added = mergeModelNames(added, subtractModelNames(selection.Models, current.GetModels()))
 			current.Models = strings.Join(mergeModelNames(current.GetModels(), selection.Models), ",")

@@ -419,16 +419,20 @@ func handleChannelKeyAllocationAction(c *gin.Context, channel *model.Channel, re
 				return nil, nil, model.ErrChannelKeyEntryRevisionStale
 			}
 			previousScopeMode := entry.ScopeMode
+			previousModels := entry.KeyModels()
 			models := normalizeModelNames(request.Models)
 			if request.AddModels {
-				models = mergeModelNames(entry.KeyModels(), models)
+				models = mergeModelNames(previousModels, models)
 			}
-			if err := entry.SetKeyModels(models); err != nil {
-				return nil, nil, err
-			}
-			if request.AddModels {
-				// Additions never replace an existing allowlist or narrow an all scope.
-				entry.ScopeMode = previousScopeMode
+			// Additions expand the channel catalog, but must not create an owned
+			// list on a list-free all-mode Key: every nonempty list is a scope.
+			if !request.AddModels || previousScopeMode != "all" || len(previousModels) > 0 {
+				if err := entry.SetKeyModels(models); err != nil {
+					return nil, nil, err
+				}
+				if request.AddModels {
+					entry.ScopeMode = previousScopeMode
+				}
 			}
 			if request.ScopeMode != nil && !request.AddModels {
 				// SetKeyModels infers legacy empty selections as all. An explicit
