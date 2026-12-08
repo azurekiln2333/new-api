@@ -104,7 +104,11 @@ func maintainChannelPoolPolicies() {
 			ctx, cancel := context.WithTimeout(context.Background(), channelCapacityRedisTimeout)
 			state, err := model.UpdateChannelCapacityParticipant(ctx, entry.channelID, channelPoolPolicies.bootID, entry.owners > 0, false, entry.database)
 			cancel()
-			if err == nil {
+			if entry.owners == 0 && errors.Is(err, gorm.ErrRecordNotFound) {
+				// A deleted channel cannot admit another owner. Its actual local
+				// drain is complete, so stop querying the retired channel row.
+				entry.dirty, entry.registered, entry.blocked = false, false, true
+			} else if err == nil {
 				state.MayInitializeCoordinator = false
 				entry.state = state
 				entry.blocked = state.Pending
