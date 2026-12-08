@@ -31,6 +31,6 @@ The current operational requirements are in `E:/MyNewProjects/Temp/new-api-key-r
 ## Scope exclusions and deferred work
 
 - The four large historical goals (100x speed, half the code, regression properties for historical bugs, proof/counterexamples for implicit invariants) retain their original deferred position after the smaller deliveries. This takeover does not claim they are completed or silently reduce their targets.
-- No production database cleanup, proxy/provider change, new product behavior or global agent configuration change is part of the takeover.
+- No production database cleanup, proxy/provider change or new product behavior is part of the takeover. On 2026-12-08 the user additionally authorized fixing Pi's failure to retry the Chinese temporary-upstream-unavailable error; this narrow agent-tooling correction is in scope.
 - Historical completed features are checked against main before reopening; all existing uncommitted work remains with its owner until an explicit handoff.
-- Task creation authorizes planning. Starting the new coordination/execution plan awaits the final planning review required by the active Trellis workflow.
+- The user approved execution with “光速下去做”; the coordination task is in progress. No further execution approval is pending.

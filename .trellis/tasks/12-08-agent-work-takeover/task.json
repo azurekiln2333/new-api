@@ -3,7 +3,7 @@
   "name": "agent-work-takeover",
   "title": "Take over Kiro and Claude Code work",
   "description": "Recover and coordinate the existing new-api PRs and Pi queues handed over from Kiro and Claude Code without expanding feature scope.",
-  "status": "planning",
+  "status": "in_progress",
   "dev_type": null,
   "scope": null,
   "package": null,
@@ -12,7 +12,7 @@
   "assignee": "lcy",
   "createdAt": "2026-12-08",
   "completedAt": null,
-  "branch": null,
+  "branch": "main",
   "base_branch": "main",
   "worktree_path": null,
   "commit": null,
@@ -21,6 +21,6 @@
   "children": [],
   "parent": null,
   "relatedFiles": [],
-  "notes": "Task creation approved by the user on 2026-12-08. Intake and supervisor-pane closure are complete. PR/feature execution plan awaits final review. Codex wAC:p9 coordinates; existing Pi p2-p5 retain their worktrees. See research/handoff.md for original queue sources and verified PR heads.",
+  "notes": "Execution approved by the user with 光速下去做 on 2026-12-08; task started. Intake and supervisor-pane closure are complete. Codex wAC:p9 coordinates native implement/check agents and retained Pi queues. User additionally authorized the narrow Pi transient-error retry correction. See research/handoff.md for current ownership, original sources and verified PR heads.",
   "meta": {}
 }

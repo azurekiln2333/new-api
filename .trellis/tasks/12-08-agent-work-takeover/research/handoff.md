@@ -1,5 +1,17 @@
 # Verified takeover evidence — 2026-12-08
 
+## Execution update — 2026-12-08
+
+- User approved execution with “光速下去做”; `task.py start` set the task to `in_progress`. Claude/Kiro panes remain closed.
+- #63's executed red assertions were recovered from completed run `47974691465`, including stale-all budget admission, list-free additive discovery and model sync. Full raw log is outside the repository at `E:/MyNewProjects/Temp/new-api-takeover-20261208/ci-47974691465-failed.log`.
+- Native checker accepted the three pending backend production files. Root committed and pushed `48b21384301531da1b778128a3d87bf0d8433e95` (`fix(channels): preserve key scope during model discovery`); run `47982801965` started. CI completion remains pending.
+- The same checker found a frontend regression: saving a mapping on a list-free all-mode Key adds the alias to the still-open model editor and changes it into an owned list. Tests-first correction is owned by native `review_key_scope`, including explicit three-database execution of `TestChannelAllocationsMappedModelScope`.
+- #56's old CI proves the desktop selection node remounts; native `fix_code_details` finished a two-file correction with retained-node/focus/Space regressions. Independent review, commit and hosted verification remain pending.
+- #53's independent review identified five bugs: missing channel provider for the edit drawer, missing allocation mapping-mode projection, supplier-list truncation, missing metadata pattern matching and offscreen polling volume. Pi p4 owns these repairs in its original worktree.
+- #61 and #62 have all three CI checks successful at their intake heads. Independent final reviews and browser acceptance are still required.
+- Native `finish_e2e` owns `new-api-e2e-20261208` and the independent Playwright CI job. Shared helper exports are `loginAsRoot(page)`, `loginAs(page, username, password)` and `apiRequest<T>(page, path, options?)`; API mutations are never retried by that helper. Pi p2/p3 have released the infrastructure/#56 worktrees and are waiting.
+- User additionally requested fixing Pi's immediate stop on “上游服务商暂时不可用”. Installed Pi is 1.8.0; configured retry budget is already 20, with 2-second initial delay and 60-second cap. The native classifier only recognizes specific error text, so this Chinese error bypasses retries. Native `fix_code_details` owns a candidate extension in `E:/MyNewProjects/Temp/new-api-pi-retry-20261208`; root owns review/installation/reload. Permission, credit and invalid-request errors remain outside this correction.
+
 ## Source records
 
 Source folder: `E:/MyNewProjects/Temp/new-api-key-routing-notes-20261206/`.

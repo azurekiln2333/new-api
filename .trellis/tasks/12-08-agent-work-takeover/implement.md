@@ -7,7 +7,7 @@
 - [x] Preserve final pane records outside the repository and close only the two user-specified supervisor panes.
 - [x] Fast-forward the clean main checkout to the fetched released commit, preserving the new task directory.
 - [x] Write converged requirements, coordination design, evidence index and curated context manifests.
-- [ ] Present the final plan and receive implementation approval, then run `python .trellis/scripts/task.py start .trellis/tasks/12-08-agent-work-takeover`.
+- [x] Receive execution approval (“光速下去做”) and run `python .trellis/scripts/task.py start .trellis/tasks/12-08-agent-work-takeover`.
 
 ## First execution batch
 
@@ -18,6 +18,8 @@
 5. Collect independent reviews for #53, #56, #61, #62 and #63 as their final changes settle. Verify each finding against the current head, repair within the assigned scope, rerun affected checks, and merge only after every acceptance gate passes.
 
 ## Remaining owned queues
+
+Execution ownership updates supersede the intake Pi assignments: native `finish_e2e` owns the shared browser infrastructure; native `fix_code_details` completed the #56 checkbox slice and now owns the user-requested Pi retry correction; native `review_key_scope` owns #63 review and its narrow follow-up. Pi p2/p3 have released those worktrees and are waiting. Pi p4 owns #53's five confirmed repairs. Root owns all Git mutations and integration. See the latest dated section in `research/handoff.md` for evidence.
 
 - p2: editable channel test prompt; compact kiln homepage; recovered Fast-tier passthrough requirement; hosted performance baseline.
 - p3: model-list JSON mode; prefix mapping/retained mappings/A-Z sorting; channel hiding/filtering; user statistics; API-address cards; check whether Key-toggle/card-navigation work is already in main; blocked-word presentation.
