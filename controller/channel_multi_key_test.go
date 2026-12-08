@@ -788,6 +788,91 @@ func TestMultiKeyConcurrencyRejectsInvalidAndRollsBack(t *testing.T) {
 	assert.Equal(t, rev, entry.ConfigRevision)
 }
 
+func TestRetireChannelCapacityBootRequiresRootConfirmationAndFreshGeneration(t *testing.T) {
+	rootID := setupChannelCreateTest(t)
+	channel := &model.Channel{Name: t.Name(), Type: constant.ChannelTypeOpenAI, Key: "retirement-key", Models: "m", Group: "default", Status: common.ChannelStatusEnabled}
+	require.NoError(t, channel.Insert())
+	t.Cleanup(func() { require.NoError(t, channel.Delete()) })
+	const boot = "11111111-1111-4111-8111-111111111111"
+	generation := int64(7)
+	require.NoError(t, model.DB.Create(&model.ChannelCapacityPolicy{ChannelID: channel.Id, Generation: generation, Fingerprint: "old", PendingFingerprint: "new"}).Error)
+	require.NoError(t, model.DB.Create(&model.ChannelCapacityParticipant{ChannelID: channel.Id, BootID: boot, Active: true}).Error)
+	request := MultiKeyManageRequest{ChannelId: channel.Id, Action: "retire_capacity_boot", CapacityBootID: boot, ExpectedCapacityGeneration: &generation, ConfirmBootStopped: true}
+	for _, tc := range []struct {
+		name    string
+		role    int
+		scoped  bool
+		request MultiKeyManageRequest
+	}{
+		{name: "ordinary user", role: common.RoleCommonUser, request: request},
+		{name: "administrator is not root", role: common.RoleAdminUser, request: request},
+		{name: "root PAT lacks sensitive scope", role: common.RoleRootUser, scoped: true, request: request},
+		{name: "missing stopped confirmation", role: common.RoleRootUser, request: MultiKeyManageRequest{ChannelId: channel.Id, Action: request.Action, CapacityBootID: boot, ExpectedCapacityGeneration: &generation}},
+		{name: "missing generation", role: common.RoleRootUser, request: MultiKeyManageRequest{ChannelId: channel.Id, Action: request.Action, CapacityBootID: boot, ConfirmBootStopped: true}},
+		{name: "stale generation", role: common.RoleRootUser, request: MultiKeyManageRequest{ChannelId: channel.Id, Action: request.Action, CapacityBootID: boot, ExpectedCapacityGeneration: common.GetPointer(generation + 1), ConfirmBootStopped: true}},
+		{name: "invalid boot", role: common.RoleRootUser, request: MultiKeyManageRequest{ChannelId: channel.Id, Action: request.Action, CapacityBootID: "invalid", ExpectedCapacityGeneration: &generation, ConfirmBootStopped: true}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			payload, err := common.Marshal(tc.request)
+			require.NoError(t, err)
+			response := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(response)
+			c.Set("id", rootID)
+			c.Set("role", tc.role)
+			if tc.scoped {
+				c.Set("access_token_id", 1)
+				c.Set("access_token_scopes", []string{service.AccessTokenScopeOf(authz.ChannelOperate)})
+			}
+			c.Request = httptest.NewRequest(http.MethodPost, "/api/channel/multi_key/manage", bytes.NewReader(payload))
+			c.Request.Header.Set("Content-Type", "application/json")
+			ManageMultiKeys(c)
+			var result struct {
+				Success bool `json:"success"`
+			}
+			require.NoError(t, common.Unmarshal(response.Body.Bytes(), &result))
+			assert.False(t, result.Success, response.Body.String())
+			var participant model.ChannelCapacityParticipant
+			require.NoError(t, model.DB.Where("channel_id = ? AND boot_id = ?", channel.Id, boot).First(&participant).Error)
+			assert.True(t, participant.Active)
+			assert.False(t, participant.Retired)
+			var audits int64
+			require.NoError(t, model.DB.Model(&model.AuditEventOutbox{}).Count(&audits).Error)
+			assert.Zero(t, audits, "rejection must not create a successful retirement audit")
+		})
+	}
+	const callback = "test:retirement-audit-failure"
+	require.NoError(t, model.DB.Callback().Create().Before("gorm:create").Register(callback, func(tx *gorm.DB) {
+		if tx.Statement.Table == "audit_event_outbox" {
+			_ = tx.AddError(gorm.ErrInvalidDB)
+		}
+	}))
+	failed := postMultiKeyManage(t, rootID, request)
+	require.NoError(t, model.DB.Callback().Create().Remove(callback))
+	var failedResult struct {
+		Success bool `json:"success"`
+	}
+	require.NoError(t, common.Unmarshal(failed.Body.Bytes(), &failedResult))
+	assert.False(t, failedResult.Success)
+	var participant model.ChannelCapacityParticipant
+	require.NoError(t, model.DB.Where("channel_id = ? AND boot_id = ?", channel.Id, boot).First(&participant).Error)
+	assert.True(t, participant.Active, "audit failure must roll back the retirement")
+	assert.False(t, participant.Retired)
+	response := postMultiKeyManage(t, rootID, request)
+	var result struct {
+		Success bool `json:"success"`
+	}
+	require.NoError(t, common.Unmarshal(response.Body.Bytes(), &result))
+	require.True(t, result.Success, response.Body.String())
+	require.NoError(t, model.DB.Where("channel_id = ? AND boot_id = ?", channel.Id, boot).First(&participant).Error)
+	assert.False(t, participant.Active)
+	assert.True(t, participant.Retired)
+	replay := postMultiKeyManage(t, rootID, request)
+	assert.Equal(t, http.StatusConflict, replay.Code)
+	var audits int64
+	require.NoError(t, model.DB.Model(&model.AuditEventOutbox{}).Count(&audits).Error)
+	assert.EqualValues(t, 1, audits, "only the committed retirement has a successful audit")
+}
+
 func TestMultiKeyRemarkFollowsStableAllocation(t *testing.T) {
 	rootID := setupChannelCreateTest(t)
 	common.MemoryCacheEnabled = true
