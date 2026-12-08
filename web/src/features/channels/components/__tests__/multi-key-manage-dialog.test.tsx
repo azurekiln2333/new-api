@@ -39,6 +39,7 @@ import {
 } from '../../types'
 import { ChannelsProvider, useChannels } from '../channels-provider'
 import { MultiKeyManageDialog } from '../dialogs/multi-key-manage-dialog'
+import { MultiKeyModelsEditor } from '../dialogs/multi-key-models-editor'
 
 afterEach(async () => {
   vi.restoreAllMocks()
@@ -1245,6 +1246,348 @@ test.each(['conflict', 'success'] as const)(
   }
 )
 
+test('saving a mapping from a list-free all-model draft keeps all channel models on the next scope Save', async () => {
+  useAuthStore
+    .getState()
+    .auth.setUser({ id: 1, username: 'root', role: ROLE.SUPER_ADMIN })
+  vi.spyOn(api, 'get').mockResolvedValue({
+    data: { success: true, data: [{ id: 'alias' }] },
+  })
+  let allocation: KeyStatus = {
+    ...editableAllocation,
+    scope_mode: 'all',
+    models: [],
+    model_mapping: '',
+  }
+  const post = vi.spyOn(api, 'post').mockImplementation(async (_url, body) => {
+    const request = body as { action: string; model_mapping?: string }
+    if (request.action === 'get_key_status') {
+      return keyStatusResponse([allocation])
+    }
+    if (request.action === 'set_key_model_mapping') {
+      allocation = {
+        ...allocation,
+        rev: 5,
+        model_mapping: request.model_mapping,
+      }
+      return {
+        data: {
+          success: true,
+          data: {
+            revision: 11,
+            key_entry_id: allocation.id,
+            rev: 5,
+            model_mapping: request.model_mapping,
+            models: [],
+            scope_mode: 'all',
+            channel_models: ['alias', 'unrelated'],
+          },
+        },
+      }
+    }
+    return {
+      data: {
+        success: true,
+        data: { channel_models: ['alias', 'unrelated'], revision: 12 },
+      },
+    }
+  })
+  const user = userEvent.setup()
+  render(
+    <QueryClientProvider client={new QueryClient()}>
+      <ChannelsProvider>
+        <OpenDialog
+          channel={channelSchema.parse({
+            ...multiKeyChannel,
+            type: 1,
+            models: 'alias,unrelated',
+            model_mapping: '{"alias":"Inherited-Upstream"}',
+          })}
+        />
+      </ChannelsProvider>
+    </QueryClientProvider>
+  )
+  await selectKeyMenuAction(user, 'Set Models')
+  const scope = await screen.findByRole('dialog', { name: 'Allowed Models' })
+  expect(
+    within(scope).getByRole('switch', { name: 'All models' })
+  ).toBeChecked()
+  await user.click(within(scope).getByRole('button', { name: 'Model Mapping' }))
+  const mapping = await screen.findByRole('dialog', { name: 'Model Mapping' })
+  const target = await within(mapping).findByRole('combobox', {
+    name: 'Upstream Model Name',
+  })
+  await user.clear(target)
+  await user.type(target, 'Key-Upstream')
+  await user.tab()
+  await user.click(within(mapping).getByRole('button', { name: 'Save' }))
+  await waitFor(() =>
+    expect(
+      screen.queryByRole('dialog', { name: 'Model Mapping' })
+    ).not.toBeInTheDocument()
+  )
+  const returned = screen.getByRole('dialog', { name: 'Allowed Models' })
+  expect(
+    within(returned).getByRole('switch', { name: 'All models' })
+  ).toBeChecked()
+  await user.click(within(returned).getByRole('button', { name: 'Save' }))
+  await waitFor(() =>
+    expect(post).toHaveBeenCalledWith(
+      '/api/channel/multi_key/manage',
+      expect.objectContaining({
+        action: 'set_key_models',
+        key_entry_id: editableAllocation.id,
+        expected_rev: 5,
+        models: [],
+        scope_mode: 'all',
+      }),
+      expect.objectContaining({ singleUseAuthorization: true })
+    )
+  )
+})
+
+test.each(['all', 'allowlist'] as const)(
+  'adding channel models preserves the unsaved %s draft and saves one deduplicated explicit list',
+  async (scopeMode) => {
+    const onSave = vi.fn()
+    const user = userEvent.setup()
+    render(
+      <MultiKeyModelsEditor
+        channelId={7}
+        keyIndex={1}
+        keyEntryId={editableAllocation.id}
+        expectedRev={4}
+        initialScopeMode='allowlist'
+        initialModels={['key-only']}
+        channelModels={['shared', 'channel-only', 'draft-only', 'shared']}
+        isSaving={false}
+        onCancel={vi.fn()}
+        onConflict={vi.fn()}
+        onSave={onSave}
+      />
+    )
+    const input = screen.getByRole('combobox', { name: 'Select models' })
+    await user.click(input)
+    await user.click(await screen.findByRole('option', { name: 'draft-only' }))
+    if (input.getAttribute('aria-expanded') === 'true') {
+      await user.keyboard('{Escape}')
+    }
+    if (scopeMode === 'all') {
+      await user.click(screen.getByRole('switch', { name: 'All models' }))
+    }
+    const add = screen.getByRole('button', { name: 'Add channel models' })
+    await user.click(add)
+    expect(screen.getByRole('switch', { name: 'All models' })).not.toBeChecked()
+    for (const name of ['key-only', 'draft-only', 'shared', 'channel-only']) {
+      expect(screen.getAllByRole('button', { name })).toHaveLength(1)
+    }
+    expect(add).toBeDisabled()
+    expect(onSave).not.toHaveBeenCalled()
+    await user.click(screen.getByRole('button', { name: 'Save' }))
+    expect(onSave).toHaveBeenCalledWith(
+      scopeMode === 'all'
+        ? ['shared', 'channel-only', 'draft-only', 'key-only']
+        : ['key-only', 'draft-only', 'shared', 'channel-only'],
+      'allowlist'
+    )
+  }
+)
+
+test.each([
+  { mode: 'inherit', expected: ['shared', 'gpt-6-astra'] },
+  { mode: 'overlay', expected: ['shared', 'gpt-6-astra', 'key-alias'] },
+  { mode: 'replace', expected: ['shared', 'key-alias'] },
+] as const)(
+  'adding missing models uses the effective $mode mapping sources and materializes the inherited scope only on invocation',
+  async ({ mode, expected }) => {
+    const onSave = vi.fn()
+    const user = userEvent.setup()
+    render(
+      <MultiKeyModelsEditor
+        channelId={7}
+        keyIndex={1}
+        initialScopeMode='all'
+        initialModels={[]}
+        channelModels={['shared']}
+        channelModelMapping='{"gpt-6-astra":"gpt-6.2-astra","shared":"shared-target"}'
+        keyModelMapping='{"key-alias":"key-target"}'
+        keyModelMappingMode={mode}
+        isSaving={false}
+        onCancel={vi.fn()}
+        onConflict={vi.fn()}
+        onSave={onSave}
+      />
+    )
+    expect(screen.getByRole('switch', { name: 'All models' })).toBeChecked()
+    expect(onSave).not.toHaveBeenCalled()
+    const add = screen.getByRole('button', { name: 'Add missing models' })
+    await user.click(add)
+    expect(screen.getByRole('switch', { name: 'All models' })).not.toBeChecked()
+    for (const name of expected) {
+      expect(screen.getAllByRole('button', { name })).toHaveLength(1)
+    }
+    for (const target of ['gpt-6.2-astra', 'shared-target', 'key-target']) {
+      expect(
+        screen.queryByRole('button', { name: target })
+      ).not.toBeInTheDocument()
+    }
+    expect(add).toBeDisabled()
+    expect(onSave).not.toHaveBeenCalled()
+    await user.click(screen.getByRole('button', { name: 'Save' }))
+    expect(onSave).toHaveBeenCalledWith([...expected], 'allowlist')
+  }
+)
+
+test.each(['', '{invalid', '{"alias":5}', '{"shared":"target"}'])(
+  'model addition actions are disabled when the channel is exhausted and the effective mapping has no applicable sources (%s)',
+  (mapping) => {
+    render(
+      <MultiKeyModelsEditor
+        channelId={7}
+        keyIndex={1}
+        initialScopeMode='allowlist'
+        initialModels={['shared']}
+        channelModels={[]}
+        effectiveModelMapping={mapping}
+        isSaving={false}
+        onCancel={vi.fn()}
+        onConflict={vi.fn()}
+        onSave={vi.fn()}
+      />
+    )
+    expect(
+      screen.getByRole('button', { name: 'Add channel models' })
+    ).toBeDisabled()
+    expect(
+      screen.getByRole('button', { name: 'Add missing models' })
+    ).toBeDisabled()
+  }
+)
+
+test('model addition actions stay disabled while saving or discovering upstream models', async () => {
+  const user = userEvent.setup()
+  let resolveDiscovery!: (value: {
+    data: { success: boolean; data: { models: string[] } }
+  }) => void
+  const discovery = new Promise<Parameters<typeof resolveDiscovery>[0]>(
+    (resolve) => {
+      resolveDiscovery = resolve
+    }
+  )
+  vi.spyOn(api, 'post').mockImplementation(async () => discovery)
+  const props = {
+    channelId: 7,
+    keyIndex: 1,
+    initialModels: ['key-only'],
+    channelModels: ['channel-only'],
+    channelModelMapping: '{"alias":"target"}',
+    onCancel: vi.fn(),
+    onConflict: vi.fn(),
+    onSave: vi.fn(),
+  }
+  const { rerender } = render(<MultiKeyModelsEditor {...props} isSaving />)
+  for (const name of ['Add channel models', 'Add missing models']) {
+    expect(screen.getByRole('button', { name })).toBeDisabled()
+  }
+  rerender(<MultiKeyModelsEditor {...props} isSaving={false} />)
+  await user.click(screen.getByRole('button', { name: 'Fetch from upstream' }))
+  for (const name of ['Add channel models', 'Add missing models']) {
+    expect(screen.getByRole('button', { name })).toBeDisabled()
+  }
+  await act(async () => {
+    resolveDiscovery({ data: { success: true, data: { models: [] } } })
+    await discovery
+  })
+  for (const name of ['Add channel models', 'Add missing models']) {
+    expect(screen.getByRole('button', { name })).toBeEnabled()
+  }
+})
+
+test('canceling channel and mapping model additions discards the draft and a later save targets only the selected Key', async () => {
+  useAuthStore
+    .getState()
+    .auth.setUser({ id: 1, username: 'root', role: ROLE.SUPER_ADMIN })
+  const keys: KeyStatus[] = [
+    {
+      ...editableAllocation,
+      id: '9007199254740993',
+      index: 0,
+      models: ['sibling-only'],
+    },
+    { ...editableAllocation, scope_mode: 'allowlist', models: ['key-only'] },
+  ]
+  const post = vi.spyOn(api, 'post').mockImplementation(async (_url, body) => {
+    if ((body as { action: string }).action === 'get_key_status') {
+      return keyStatusResponse(keys)
+    }
+    return { data: { success: true, data: { revision: 11 } } }
+  })
+  const user = userEvent.setup()
+  render(
+    <QueryClientProvider client={new QueryClient()}>
+      <ChannelsProvider>
+        <OpenDialog
+          channel={channelSchema.parse({
+            ...multiKeyChannel,
+            type: 1,
+            models: 'channel-only',
+            model_mapping: '{"gpt-6-astra":"gpt-6.2-astra"}',
+          })}
+        />
+      </ChannelsProvider>
+    </QueryClientProvider>
+  )
+  const row = await screen.findByRole('row', { name: /^9007199254740995 / })
+  await selectKeyMenuAction(user, 'Set Models', row)
+  let editor = await screen.findByRole('dialog', { name: 'Allowed Models' })
+  await user.click(
+    within(editor).getByRole('button', { name: 'Add channel models' })
+  )
+  await user.click(
+    within(editor).getByRole('button', { name: 'Add missing models' })
+  )
+  expect(post).toHaveBeenCalledTimes(1)
+  await user.click(within(editor).getByRole('button', { name: 'Cancel' }))
+  await waitFor(() =>
+    expect(
+      screen.queryByRole('dialog', { name: 'Allowed Models' })
+    ).not.toBeInTheDocument()
+  )
+  await selectKeyMenuAction(user, 'Set Models', row)
+  editor = await screen.findByRole('dialog', { name: 'Allowed Models' })
+  expect(within(editor).getByRole('button', { name: 'key-only' })).toBeVisible()
+  for (const name of ['channel-only', 'gpt-6-astra']) {
+    expect(
+      within(editor).queryByRole('button', { name })
+    ).not.toBeInTheDocument()
+  }
+  await user.click(
+    within(editor).getByRole('button', { name: 'Add missing models' })
+  )
+  await user.click(within(editor).getByRole('button', { name: 'Save' }))
+  await waitFor(() =>
+    expect(post).toHaveBeenCalledWith(
+      '/api/channel/multi_key/manage',
+      {
+        channel_id: 7,
+        action: 'set_key_models',
+        key_index: undefined,
+        key_entry_id: editableAllocation.id,
+        expected_rev: 4,
+        models: ['key-only', 'gpt-6-astra'],
+        scope_mode: 'allowlist',
+      },
+      expect.objectContaining({ singleUseAuthorization: true })
+    )
+  )
+  expect(keys[0].models).toEqual(['sibling-only'])
+  expect(
+    post.mock.calls.filter(
+      ([, body]) => (body as { action: string }).action === 'set_key_models'
+    )
+  ).toHaveLength(1)
+})
+
 test.each(['all', 'allowlist'] as const)(
   'the direct mapping shortcut retains the unsaved %s scope, selected models and incomplete mapping rows without changing allocation identity',
   async (scopeMode) => {
@@ -1285,11 +1628,9 @@ test.each(['all', 'allowlist'] as const)(
     )
     await selectKeyMenuAction(user, 'Set Models')
     const scope = await screen.findByRole('dialog', { name: 'Allowed Models' })
-    if (scopeMode === 'all') {
-      await user.click(
-        within(scope).getByRole('switch', { name: 'All models' })
-      )
-    }
+    expect(
+      within(scope).getByRole('switch', { name: 'All models' })
+    ).not.toBeChecked()
     const keptChip = within(scope)
       .getByRole('button', { name: 'kept' })
       .closest('[data-slot="combobox-chip"]')
@@ -1562,7 +1903,7 @@ test('editing an inherited mapping hint merges new aliases once without restorin
 })
 
 test.each(['all', 'allowlist'] as const)(
-  'mapping Save adds aliases atomically from an empty %s model list without changing its scope',
+  'mapping Save retains the saved aliases as an allowlist after an initially empty %s scope',
   async (scopeMode) => {
     useAuthStore
       .getState()
@@ -1641,7 +1982,7 @@ test.each(['all', 'allowlist'] as const)(
     const scope = await screen.findByRole('dialog', { name: 'Allowed Models' })
     expect(
       within(scope).getByRole('switch', { name: 'All models' })
-    ).toHaveAttribute('aria-checked', String(scopeMode === 'all'))
+    ).not.toBeChecked()
     expect(
       within(scope).getAllByRole('button', { name: 'new-alias' })
     ).toHaveLength(1)
@@ -1649,7 +1990,7 @@ test.each(['all', 'allowlist'] as const)(
       within(scope).queryByRole('button', { name: 'Vendor-ID' })
     ).not.toBeInTheDocument()
     const input = within(scope).getByRole('combobox', {
-      name: scopeMode === 'all' ? 'All models' : 'Select models',
+      name: 'Select models',
     })
     await user.click(input)
     expect(
@@ -1684,7 +2025,7 @@ test.each(['all', 'allowlist', 'legacy'] as const)(
     let allocation: KeyStatus = {
       ...editableAllocation,
       scope_mode: scope === 'legacy' ? undefined : scope,
-      models: scope === 'allowlist' ? models : [],
+      models: scope === 'all' ? [] : models,
       model_mapping: keyMapping,
     }
     const post = vi
@@ -1731,8 +2072,8 @@ test.each(['all', 'allowlist', 'legacy'] as const)(
     expect(remove).toBeEnabled()
     expect(
       within(editor).getByRole('switch', { name: 'All models' })
-    ).toHaveAttribute('aria-checked', String(scope !== 'allowlist'))
-    if (scope !== 'allowlist') {
+    ).toHaveAttribute('aria-checked', String(scope === 'all'))
+    if (scope === 'all') {
       expect(
         editor.querySelectorAll('[data-slot="combobox-chip"]')
       ).toHaveLength(0)

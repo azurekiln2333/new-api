@@ -392,11 +392,16 @@ describe('model cards', () => {
     expect(screen.queryByText('openai-response')).not.toBeInTheDocument()
     const description = screen.getByText('A supplied model description')
     expect(description).toHaveClass(
-      'line-clamp-1',
-      'leading-snug',
-      'sm:line-clamp-2'
+      'line-clamp-2',
+      'h-8',
+      'min-w-0',
+      'flex-1',
+      'leading-4'
     )
     expect(description).not.toHaveClass('sm:min-h-[2.5rem]')
+    expect(
+      screen.queryByRole('group', { name: 'Tags' })
+    ).not.toBeInTheDocument()
     const heading = screen.getByRole('heading', { name: 'example-model' })
     const copy = screen.getByRole('button', { name: 'Copy model name' })
     const header = heading.closest('[data-slot="card-header"]')
@@ -416,11 +421,19 @@ describe('model cards', () => {
       'flex',
       'flex-wrap',
       'items-baseline',
+      'h-10',
+      'content-start',
+      'overflow-hidden',
       '@min-[360px]/model-card:col-span-2',
       '@min-[360px]/model-card:col-start-2'
     )
     expect(card).toHaveClass(
       '@container/model-card',
+      'flex',
+      'flex-col',
+      'h-36',
+      'sm:h-40',
+      'overflow-hidden',
       'px-3',
       'py-2.5',
       'sm:px-4',
@@ -430,17 +443,20 @@ describe('model cards', () => {
       'ring-0',
       'transform-none!'
     )
+    expect(card?.className).not.toMatch(/\bmin-h-|\bh-auto\b|\bh-full\b/)
     const performance = screen.getByRole('group', { name: 'Performance' })
     const body = description.closest('[data-slot="card-content"]')
-    expect(body).toHaveClass('mt-1.5', 'flex', 'items-start', 'gap-x-2')
+    expect(body).toHaveClass(
+      'mt-1.5',
+      'flex',
+      'h-8',
+      'shrink-0',
+      'items-start',
+      'gap-x-2'
+    )
     expect(body).not.toHaveClass('flex-col')
     expect(performance.parentElement).toBe(body)
-    expect(description.parentElement?.parentElement).toBe(body)
-    expect(description.parentElement).toHaveClass(
-      'min-w-0',
-      'flex-1',
-      'gap-0.5'
-    )
+    expect(description.parentElement).toBe(body)
     expect(performance).toHaveClass('ml-auto', 'shrink-0')
     const metricList = within(performance).getByText('Latency').closest('dl')
     expect(metricList).toHaveClass('flex', 'text-right', 'gap-x-2')
@@ -461,6 +477,57 @@ describe('model cards', () => {
     expect(within(performance).getByText('1.20s')).toHaveClass(
       'text-muted-foreground'
     )
+  })
+
+  it('clamps a long description to two reserved lines', () => {
+    const longDescription = 'A very long catalog description '.repeat(12)
+    render(
+      <ModelCard
+        model={pricingModel({ description: longDescription })}
+        onClick={vi.fn()}
+      />
+    )
+    const description = screen.getByText(longDescription.trim())
+    expect(description).toHaveClass('line-clamp-2', 'h-8', 'overflow-hidden')
+    expect(description.className).not.toMatch(/line-clamp-1|\bmin-h-/)
+  })
+
+  it('reserves the same two description lines when the description is missing', () => {
+    render(
+      <ModelCard model={pricingModel({ description: '' })} onClick={vi.fn()} />
+    )
+    const placeholder = screen.getByText('No description available.')
+    expect(placeholder).toHaveClass('line-clamp-2', 'h-8')
+    expect(placeholder.closest('[data-slot="card"]')).toHaveClass(
+      'h-36',
+      'sm:h-40'
+    )
+  })
+
+  it('shows no tag or capability labels on the card face', () => {
+    render(
+      <ModelCard
+        model={pricingModel({
+          description: 'A supplied model description',
+          tags: 'video-generation,high-resolution,fast,batch,hd,pro',
+          capabilities: ['reasoning', 'tools', 'vision'],
+          context_length: 1114112,
+        })}
+        onClick={vi.fn()}
+      />
+    )
+    expect(screen.getByText('A supplied model description')).toBeInTheDocument()
+    expect(
+      screen.queryByRole('group', { name: 'Tags' })
+    ).not.toBeInTheDocument()
+    expect(screen.queryByText('+4')).not.toBeInTheDocument()
+    expect(
+      screen.queryByText('video-generation, high-resolution')
+    ).not.toBeInTheDocument()
+    for (const label of ['Capabilities', 'Context', 'Supported modalities']) {
+      expect(screen.queryByText(label)).not.toBeInTheDocument()
+    }
+    expect(screen.queryByText('1.1M')).not.toBeInTheDocument()
   })
 
   it('uses configured theme radius tokens for the card, icon and actions', () => {
@@ -705,7 +772,7 @@ describe('model cards', () => {
     ).toBeEnabled()
   })
 
-  it('keeps tag overflow counts while leaving provider, endpoints and groups to details', () => {
+  it('leaves tags, endpoints and groups to the details drawer while keeping the description', () => {
     const groups = ['default-with-a-long-group-name', 'premium', 'internal']
     const endpoints = ['openai-response', 'openai', 'claude', 'gemini', 'jina']
     const tags = [
@@ -719,6 +786,7 @@ describe('model cards', () => {
     render(
       <ModelCard
         model={pricingModel({
+          description: 'Catalog description for the card face',
           enable_groups: groups,
           supported_endpoint_types: endpoints,
           tags: tags.join(','),
@@ -727,17 +795,19 @@ describe('model cards', () => {
       />
     )
 
-    const tagField = screen.getByRole('group', { name: 'Tags' })
+    expect(
+      screen.getByText('Catalog description for the card face')
+    ).toBeVisible()
+    expect(
+      screen.queryByRole('group', { name: 'Tags' })
+    ).not.toBeInTheDocument()
+    expect(screen.queryByText('+4')).not.toBeInTheDocument()
     expect(screen.queryByText('Groups')).not.toBeInTheDocument()
     expect(screen.queryByText(groups[0])).not.toBeInTheDocument()
     expect(screen.queryByText('Endpoints')).not.toBeInTheDocument()
     expect(
       screen.queryByText('openai-response, openai')
     ).not.toBeInTheDocument()
-    expect(
-      within(tagField).getByText('video-generation, high-resolution')
-    ).toHaveAttribute('title', tags.join(', '))
-    expect(within(tagField).getByText('+4')).toBeVisible()
     expect(screen.queryByText('Token-based')).not.toBeInTheDocument()
   })
 
@@ -1258,7 +1328,7 @@ describe('model cards', () => {
   })
 
   it.each([1, 2, 3, 4, 5, 6])(
-    'lets the final row grow across the available width with %i model cards',
+    'lays out %i model cards in equal grid columns with uniform fixed heights',
     (count) => {
       const models = Array.from({ length: count }, (_, index) =>
         pricingModel({ id: index + 1, model_name: `model-${index + 1}` })
@@ -1282,15 +1352,18 @@ describe('model cards', () => {
       const grid = cards[0]?.parentElement
       expect(grid?.children).toHaveLength(count)
       expect(grid).toHaveClass(
-        'flex',
-        'flex-wrap',
-        '[&>*]:grow',
-        '[&>*]:basis-full',
-        'md:[&>*]:basis-[calc((100%_-_1rem)/2)]',
-        'xl:[&>*]:basis-[calc((100%_-_2rem)/3)]'
+        'grid',
+        'grid-cols-1',
+        'items-stretch',
+        'md:grid-cols-2',
+        'xl:grid-cols-3'
       )
+      expect(grid?.className).not.toMatch(/flex-wrap|basis-\[/)
       for (const card of cards) {
         expect(card?.parentElement).toBe(grid)
+        // Fixed height per breakpoint, never min-h, so no content can grow it.
+        expect(card).toHaveClass('h-36', 'sm:h-40', 'overflow-hidden')
+        expect(card?.className).not.toMatch(/\bmin-h-|\bh-auto\b/)
       }
     }
   )

@@ -419,16 +419,20 @@ func handleChannelKeyAllocationAction(c *gin.Context, channel *model.Channel, re
 				return nil, nil, model.ErrChannelKeyEntryRevisionStale
 			}
 			previousScopeMode := entry.ScopeMode
+			previousModels := entry.KeyModels()
 			models := normalizeModelNames(request.Models)
 			if request.AddModels {
-				models = mergeModelNames(entry.KeyModels(), models)
+				models = mergeModelNames(previousModels, models)
 			}
-			if err := entry.SetKeyModels(models); err != nil {
-				return nil, nil, err
-			}
-			if request.AddModels {
-				// Additions never replace an existing allowlist or narrow an all scope.
-				entry.ScopeMode = previousScopeMode
+			// Additions expand the channel catalog, but must not create an owned
+			// list on a list-free all-mode Key: every nonempty list is a scope.
+			if !request.AddModels || previousScopeMode != "all" || len(previousModels) > 0 {
+				if err := entry.SetKeyModels(models); err != nil {
+					return nil, nil, err
+				}
+				if request.AddModels {
+					entry.ScopeMode = previousScopeMode
+				}
 			}
 			if request.ScopeMode != nil && !request.AddModels {
 				// SetKeyModels infers legacy empty selections as all. An explicit
@@ -458,13 +462,21 @@ func handleChannelKeyAllocationAction(c *gin.Context, channel *model.Channel, re
 					sources = append(sources, source)
 				}
 				slices.Sort(sources)
-				models, err := common.Marshal(mergeModelNames(entry.KeyModels(), sources))
-				if err != nil {
-					return nil, nil, err
+				// A mapping Save on an all-mode Key with no saved list must not
+				// write the aliases as its own allowlist, which would narrow the
+				// Key to those names. The aliases still join the channel catalog
+				// below, so the Key keeps serving them. Keys that already own a
+				// list (or an explicit allowlist) keep today's merge.
+				if entry.ScopeMode == "allowlist" || len(entry.KeyModels()) > 0 {
+					models, err := common.Marshal(mergeModelNames(entry.KeyModels(), sources))
+					if err != nil {
+						return nil, nil, err
+					}
+					// Keep existing order and scope: SetKeyModels sorts the whole
+					// list and infers a scope, while a mapping Save only adds
+					// source IDs.
+					entry.Models = string(models)
 				}
-				// Keep existing order and scope: SetKeyModels sorts the whole list
-				// and infers a scope, while a mapping Save only adds source IDs.
-				entry.Models = string(models)
 				current.Models = strings.Join(mergeModelNames(current.GetModels(), sources), ",")
 			}
 		case "set_key_remark":

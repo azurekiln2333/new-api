@@ -55,24 +55,28 @@ const models: ModelChannelPriorityModel[] = [
     channel_count: 4,
     groups: ['default', 'premium'],
     override_scopes: ['', 'premium'],
+    vendor_id: 0,
   },
   {
     model: 'model-premium',
     channel_count: 1,
     groups: ['premium'],
     override_scopes: [],
+    vendor_id: 0,
   },
   {
     model: 'model-beta',
     channel_count: 3,
     groups: ['default'],
     override_scopes: ['default'],
+    vendor_id: 0,
   },
   {
     model: 'model-retired-group',
     channel_count: 0,
     groups: [],
     override_scopes: ['archived-group', '', 'auto'],
+    vendor_id: 0,
   },
 ]
 

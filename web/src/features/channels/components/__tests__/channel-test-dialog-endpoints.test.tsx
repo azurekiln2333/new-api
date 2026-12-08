@@ -118,6 +118,7 @@ beforeEach(() => {
       rev: 1,
       index: 0,
       status: 1,
+      scope_mode: 'all',
       upstream_protocol: 'inherit',
     },
   ]
