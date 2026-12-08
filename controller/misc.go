@@ -42,6 +42,7 @@ func GetStatus(c *gin.Context) {
 
 	cs := console_setting.GetConsoleSetting()
 	passkeySetting := system_setting.PasskeySettingsSnapshot()
+	siteStartedAt := model.GetSiteStartedAt(c.Request.Context())
 	common.OptionMapRWMutex.RLock()
 	defer common.OptionMapRWMutex.RUnlock()
 
@@ -51,6 +52,7 @@ func GetStatus(c *gin.Context) {
 		"version":                     common.Version,
 		"update_source_repository":    system_setting.UpdateSourceRepository(),
 		"start_time":                  common.StartTime,
+		"site_started_at":             siteStartedAt,
 		"email_verification":          common.EmailVerificationEnabled,
 		"github_oauth":                common.GitHubOAuthEnabled,
 		"github_client_id":            common.GitHubClientId,

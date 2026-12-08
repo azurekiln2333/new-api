@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/logger"
@@ -19,6 +20,40 @@ import (
 )
 
 const UserNameMaxLength = 20
+
+var siteStartedAtCache struct {
+	sync.Mutex
+	database  *gorm.DB
+	startedAt int64
+}
+
+// GetSiteStartedAt returns the first known administrator creation time, including
+// historical soft-deleted administrators. Only a positive date is cached, so
+// pre-setup requests and temporary database errors can recover on a later request.
+func GetSiteStartedAt(ctx context.Context) int64 {
+	database := DB
+	if database == nil {
+		return 0
+	}
+	siteStartedAtCache.Lock()
+	defer siteStartedAtCache.Unlock()
+	if siteStartedAtCache.database != database {
+		siteStartedAtCache.database = database
+		siteStartedAtCache.startedAt = 0
+	}
+	if siteStartedAtCache.startedAt > 0 {
+		return siteStartedAtCache.startedAt
+	}
+	var first struct{ CreatedAt int64 }
+	err := database.WithContext(ctx).Unscoped().Model(&User{}).
+		Select("created_at").Where("role >= ? AND created_at > ?", common.RoleAdminUser, 0).
+		Order("created_at ASC").Take(&first).Error
+	if err != nil {
+		return 0
+	}
+	siteStartedAtCache.startedAt = first.CreatedAt
+	return first.CreatedAt
+}
 
 var userSortColumns = map[string]string{
 	"id":            "id",
