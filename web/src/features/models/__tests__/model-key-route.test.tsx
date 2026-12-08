@@ -79,6 +79,24 @@ function intersectionEntry(
   }
 }
 
+async function completeRoutingReads(
+  pending: Array<() => void>,
+  expected: number
+) {
+  let completed = 0
+  await act(async () => {
+    while (completed < expected) {
+      await waitFor(() => expect(pending.length).toBeGreaterThan(0))
+      const batch = pending.splice(0)
+      for (const respond of batch) respond()
+      completed += batch.length
+      // Flush this response batch and its query notifications inside act.
+      await new Promise<void>((resolve) => setTimeout(resolve, 0))
+    }
+  })
+  expect(completed).toBe(expected)
+}
+
 const catalog: ModelChannelPriorityModel[] = [
   {
     model: 'model-alpha',
@@ -181,7 +199,7 @@ function renderModelsPage(
     failSave?: boolean
     holdSave?: boolean
     holdReads?: boolean
-    asyncReadResponses?: boolean
+    controlledReadResponses?: boolean
     failRead?: boolean
     i18n?: I18nInstance
   } = {}
@@ -218,15 +236,15 @@ function renderModelsPage(
     : undefined
   const primaryModel = options.models?.[0]?.model ?? initialOrder.model
   let failVendorPage = options.failVendorPage
+  const pendingReadResponses: Array<() => void> = []
   const get = vi.spyOn(api, 'get').mockImplementation(async (url, config) => {
     if (url === '/api/channel/model_priority/models') {
       return { data: { success: true, data: options.models ?? catalog } }
     }
     if (url === '/api/channel/model_key_route/order') {
       await readGate
-      if (options.asyncReadResponses) {
-        // Real HTTP responses complete in separate tasks even when 61 cards poll.
-        await new Promise<void>((resolve) => setTimeout(resolve, 0))
+      if (options.controlledReadResponses) {
+        await new Promise<void>((resolve) => pendingReadResponses.push(resolve))
       }
       if (rejectRead) {
         return { data: { success: false, message: 'Route read failed' } }
@@ -453,6 +471,7 @@ function renderModelsPage(
     post,
     router,
     client,
+    pendingReadResponses,
     releaseReads: () => releaseReads?.(),
     releaseSave: () => releaseSave?.(),
     allowReads: () => {
@@ -1528,75 +1547,80 @@ test('expanded offscreen cards retain their order but pause reads until visible 
   ).toHaveLength(2)
 })
 
-test('61 expanded cards stay below the three-minute API budget and can still save', { timeout: 30_000 }, async () => {
-  vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
-  vi.stubGlobal(
-    'IntersectionObserver',
-    class {
-      constructor(private callback: IntersectionObserverCallback) {}
-      observe(target: Element) {
-        this.callback(
-          [intersectionEntry(target, true)],
-          this as unknown as IntersectionObserver
-        )
+test(
+  '61 expanded cards stay below the three-minute API budget and can still save',
+  { timeout: 30_000 },
+  async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
+    vi.stubGlobal(
+      'IntersectionObserver',
+      class {
+        constructor(private callback: IntersectionObserverCallback) {}
+        observe(target: Element) {
+          this.callback(
+            [intersectionEntry(target, true)],
+            this as unknown as IntersectionObserver
+          )
+        }
+        disconnect() {}
       }
-      disconnect() {}
-    }
-  )
-  const models = Array.from({ length: 61 }, (_, index) => ({
-    ...catalog[0],
-    model: `budget-model-${index + 1}`,
-  }))
-  const { get, post, client } = renderModelsPage({
-    models,
-    asyncReadResponses: true,
-  })
-  await screen.findByRole('button', { name: 'Expand Keys for budget-model-61' })
-  act(() => {
-    for (const trigger of screen.getAllByRole('button', {
-      name: /^Expand Keys for budget-model-/,
-    })) {
-      fireEvent.click(trigger)
-    }
-  })
-  // Four read slots drain 61 HTTP tasks; wait for completion, not wall time.
-  await waitFor(() => expect(client.isFetching()).toBe(0), { timeout: 10_000 })
-  expect(
-    get.mock.calls.filter(
-      ([url]) => url === '/api/channel/model_key_route/order'
     )
-  ).toHaveLength(61)
-  await act(async () => {
-    await vi.advanceTimersByTimeAsync(180_000)
-  })
-  await waitFor(() => expect(client.isFetching()).toBe(0), { timeout: 10_000 })
-  expect(get.mock.calls.length).toBeLessThan(360)
-  expect(
-    get.mock.calls.filter(
-      ([url]) => url === '/api/channel/model_key_route/order'
-    ).length
-  ).toBeGreaterThan(61)
-  const first = screen.getByRole('list', { name: 'Keys for budget-model-1' })
-  fireEvent.keyDown(
-    within(first).getByRole('button', { name: 'Reorder Key Backup' }),
-    { key: 'ArrowLeft' }
-  )
-  await waitFor(() =>
-    expect(post).toHaveBeenCalledWith(
-      '/api/channel/model_key_route/order',
-      expect.objectContaining({
-        model: 'budget-model-1',
-        entry_ids: ['9007199254740995', '9007199254740993'],
-      }),
-      expect.anything()
+    const models = Array.from({ length: 61 }, (_, index) => ({
+      ...catalog[0],
+      model: `budget-model-${index + 1}`,
+    }))
+    const { get, post, client, pendingReadResponses } = renderModelsPage({
+      models,
+      controlledReadResponses: true,
+    })
+    await screen.findByRole('button', { name: 'Expand Keys for budget-model-61' })
+    act(() => {
+      for (const trigger of screen.getAllByRole('button', {
+        name: /^Expand Keys for budget-model-/,
+      })) {
+        fireEvent.click(trigger)
+      }
+    })
+    await completeRoutingReads(pendingReadResponses, 61)
+    expect(client.isFetching()).toBe(0)
+    expect(
+      get.mock.calls.filter(
+        ([url]) => url === '/api/channel/model_key_route/order'
+      )
+    ).toHaveLength(61)
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(180_000)
+    })
+    await completeRoutingReads(pendingReadResponses, 61)
+    expect(client.isFetching()).toBe(0)
+    expect(get.mock.calls.length).toBeLessThan(360)
+    expect(
+      get.mock.calls.filter(
+        ([url]) => url === '/api/channel/model_key_route/order'
+      ).length
+    ).toBeGreaterThan(61)
+    const first = screen.getByRole('list', { name: 'Keys for budget-model-1' })
+    fireEvent.keyDown(
+      within(first).getByRole('button', { name: 'Reorder Key Backup' }),
+      { key: 'ArrowLeft' }
     )
-  )
-  expect(
-    await within(
-      screen.getByRole('article', { name: 'budget-model-1' })
-    ).findByText('Custom order')
-  ).toBeVisible()
-})
+    await waitFor(() =>
+      expect(post).toHaveBeenCalledWith(
+        '/api/channel/model_key_route/order',
+        expect.objectContaining({
+          model: 'budget-model-1',
+          entry_ids: ['9007199254740995', '9007199254740993'],
+        }),
+        expect.anything()
+      )
+    )
+    expect(
+      await within(
+        screen.getByRole('article', { name: 'budget-model-1' })
+      ).findByText('Custom order')
+    ).toBeVisible()
+  }
+)
 
 test('channel-read denial falls back to metadata once', async () => {
   const { get, router } = renderModelsPage({ canRead: false })
