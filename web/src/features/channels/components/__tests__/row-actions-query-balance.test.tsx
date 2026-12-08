@@ -79,6 +79,63 @@ const singleKeyChannel = channelSchema.parse({
   channel_info: { is_multi_key: false },
 })
 
+test.each(['table', 'card'] as const)(
+  '%s Hide and Unhide persist visibility without changing enabled state',
+  async (presentation) => {
+    const channel = channelSchema.parse({
+      id: 3,
+      name: 'Visibility channel',
+      type: 1,
+      key: '',
+      status: 1,
+      created_time: 1,
+      test_time: 0,
+      response_time: 0,
+      balance_updated_time: 0,
+      base_url: 'https://example.com',
+      hidden: false,
+    })
+    const post = vi
+      .spyOn(api, 'post')
+      .mockResolvedValue({ data: { success: true } })
+    const client = new QueryClient()
+    const user = userEvent.setup()
+    const view = (hidden: boolean) => (
+      <QueryClientProvider client={client}>
+        <ChannelsProvider>
+          <TooltipProvider>
+            <ChannelActions
+              channel={{ ...channel, hidden }}
+              presentation={presentation}
+            />
+          </TooltipProvider>
+        </ChannelsProvider>
+      </QueryClientProvider>
+    )
+    const rendered = render(view(false))
+    await user.click(screen.getByRole('button', { name: 'Hide' }))
+    await vi.waitFor(() =>
+      expect(post).toHaveBeenCalledWith(
+        '/api/channel/3/hidden',
+        { hidden: true },
+        expect.anything()
+      )
+    )
+    expect(screen.getByRole('button', { name: 'Disable' })).toBeVisible()
+    rendered.rerender(view(true))
+    await user.click(screen.getByRole('button', { name: 'Unhide' }))
+    await vi.waitFor(() =>
+      expect(post).toHaveBeenCalledWith(
+        '/api/channel/3/hidden',
+        { hidden: false },
+        expect.anything()
+      )
+    )
+    expect(screen.getByRole('button', { name: 'Disable' })).toBeVisible()
+    client.clear()
+  }
+)
+
 beforeEach(() => {
   useAuthStore.setState({
     auth: {

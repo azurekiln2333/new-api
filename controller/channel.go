@@ -66,6 +66,10 @@ func parseStatusFilter(statusParam string) int {
 		return common.ChannelStatusEnabled
 	case "disabled", "0":
 		return 0
+	case "hidden":
+		return model.ChannelListFilterHidden
+	case "not-hidden", "not_hidden":
+		return model.ChannelListFilterNotHidden
 	default:
 		return -1
 	}
@@ -176,6 +180,12 @@ func applyChannelStatusFilter(query *gorm.DB, statusFilter int) *gorm.DB {
 	}
 	if statusFilter == 0 {
 		return query.Where("status != ?", common.ChannelStatusEnabled)
+	}
+	if statusFilter == model.ChannelListFilterHidden {
+		return query.Where("hidden = ?", true)
+	}
+	if statusFilter == model.ChannelListFilterNotHidden {
+		return query.Where("(hidden = ? OR hidden IS NULL)", false)
 	}
 	return query
 }
@@ -376,7 +386,7 @@ func GetAllChannels(c *gin.Context) {
 	enableTagMode, _ := strconv.ParseBool(c.Query("tag_mode"))
 	groupFilter := model.NormalizeChannelGroupFilter(c.Query("group"))
 	statusParam := c.Query("status")
-	// statusFilter: -1 all, 1 enabled, 0 disabled (include auto & manual)
+	// Status and visibility are independent choices in the same list filter.
 	statusFilter := parseStatusFilter(statusParam)
 	// type filter
 	typeStr := c.Query("type")
@@ -1850,6 +1860,44 @@ func UpdateChannelStatus(c *gin.Context) {
 	})
 }
 
+type ChannelHiddenRequest struct {
+	Hidden *bool `json:"hidden"`
+}
+
+// UpdateChannelHidden changes management-list visibility only. It does not
+// affect channel status, routing, forwarding, testing or billing.
+func UpdateChannelHidden(c *gin.Context) {
+	id, err := strconv.Atoi(c.Param("id"))
+	if err != nil || id <= 0 {
+		common.ApiErrorT(c, "Invalid parameters")
+		return
+	}
+	var req ChannelHiddenRequest
+	if err := c.ShouldBindJSON(&req); err != nil || req.Hidden == nil {
+		common.ApiErrorT(c, "Invalid parameters")
+		return
+	}
+	var count int64
+	if err := model.DB.WithContext(c.Request.Context()).Model(&model.Channel{}).Where("id = ?", id).Count(&count).Error; err != nil {
+		common.ApiError(c, err)
+		return
+	}
+	if count == 0 {
+		common.ApiError(c, gorm.ErrRecordNotFound)
+		return
+	}
+	result := model.DB.WithContext(c.Request.Context()).Model(&model.Channel{}).Where("id = ?", id).Update("hidden", *req.Hidden)
+	if result.Error != nil {
+		common.ApiError(c, result.Error)
+		return
+	}
+	model.BumpSyncTopic(model.SyncTopicChannels)
+	recordManageAudit(c, "channel.hidden_update", map[string]any{
+		"id": id, "hidden": *req.Hidden,
+	})
+	common.ApiSuccess(c, *req.Hidden)
+}
+
 func BatchUpdateChannelStatus(c *gin.Context) {
 	req := ChannelStatusBatchRequest{}
 	if err := c.ShouldBindJSON(&req); err != nil || len(req.Ids) == 0 || !isManageableChannelStatus(req.Status) {
@@ -2254,6 +2302,7 @@ func CopyChannel(c *gin.Context) {
 	clone.Id = 0     // let DB auto-generate
 	clone.CreatedTime = common.GetTimestamp()
 	clone.Name = origin.Name + suffix
+	clone.Hidden = false
 	clone.TestTime = 0
 	clone.ResponseTime = 0
 	if resetBalance {

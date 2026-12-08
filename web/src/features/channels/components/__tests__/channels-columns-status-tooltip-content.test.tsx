@@ -52,6 +52,7 @@ test('keeps the long string inside the status tooltip is wrapped when show', asy
     key: 'test-key',
     name: 'Test-Channel-Item',
     status: 3,
+    hidden: true,
     created_time: 1,
     test_time: 0,
     response_time: 0,
@@ -70,6 +71,7 @@ test('keeps the long string inside the status tooltip is wrapped when show', asy
   )
 
   await user.hover(screen.getByText('Auto Disabled'))
+  expect(screen.getByText('Hidden', { exact: true })).toBeVisible()
 
   expect(await screen.findByText(reason, { exact: false })).toHaveClass(
     'wrap-anywhere'

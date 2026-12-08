@@ -1,5 +1,69 @@
 # Verified takeover evidence — 2026-12-08
 
+## Supervisor continuation — 2026-12-09 02:50 +08:00
+
+This checkpoint supersedes the earlier progress tables. The task remains active;
+old supervisor wAC:pA is closed and root is wAC:pB. Four Pi panes p2–p5 were
+freshly observed working. Source completion, green CI, release and live deployment
+are separate states.
+
+- User rejected the released ceramic-disc homepage. Highest priority is the actual
+  live-glaze reference at D:/azurekiln-company, kiln temperature/pointer/click,
+  View models, calendar months, requested body copy removal and integrated footer.
+  Preserve New API / QuantumNous attribution and custom homepage modes. Requirements
+  R11–R13 and research/homepage-glaze-revision.md record the exact approved scope.
+- Homepage implementer homepage_glaze owns new-api-homepage-glaze-20261209,
+  branch feat/homepage-glaze-20261209 based on fbe1c8732. Actual hero/canvas/months/
+  footer/generator code is written; tests and real hosted screenshots remain.
+  homepage_check independently reviews source and later the screenshots. This
+  correction has not been committed or released at this checkpoint.
+- Main is fbe1c87327518f2ee7a862a67d8508ddfe20673e, the #53 routing repair merge.
+  Its release 48114347746 succeeded: custom-20261209-fbe1c87. No new live probe
+  follows the earlier observed custom-20261208-bb52c37 with site_started_at1779709775.
+  Routing repairs do not combine the two interfaces.
+- #69 Hide/Unhide head2a50fb5f576323e1c2ec1ebcc85602e7e687e752 is fully green:
+  CI48123874228, locale48123874098. Tested merge91e53bad8 has parents mainfbe1
+  and head2a50. Real row/card browser cases passed; 35 released/fresh migration
+  phases use baselinebb52, repeated startup and relational/log topologies.
+  Artifacts: new-api-channel-hidden-review-20261209/final-48123874228.
+  Root is finalizing PR body/evidence before merge; no release claim yet.
+- #66 Key names headd8c76594cb2482b1b0f0a30d2e0ed2697377c96b has backend/frontend/
+  browser success in CI48125668629; database is pending. Native
+  key_diagnostic_complete is writing final exact-head acceptance. Artifacts in
+  new-api-pr66-review-20261208/final-48125668629. Single and multiple Key names
+  remain unpublished.
+- #70 prefix/A-Z/retained mapping final source review accepted2305390b0.
+  CI48125648543 passed typecheck and 304 testfiles but found9 curly lint sites.
+  Those plus the formatter-exposed guard were fixed and pushed as220f5a6aa;
+  fresh checks pending. Seven-language generated additions are already applied.
+- #71 user statistics draft head47b7c2b161d6868dde5c0ad153e3d6d37ee78829.
+  CI48126368570 failed only the Russian NBSP matcher among tests. Reviewer fixed
+  raw textContent assertions (locale/switch contract retained) and released the
+  single test file. Root still owns commit/hosted format/locales/full acceptance.
+  Locale artifact16195214834 is downloaded but not applied.
+- #67 independent Key concurrency: native diagnostic10-file repair is released,
+  uncommitted; p2 owns the remaining3-file balance admission repair. Preserve
+  authoritative identity, enabledOnly=false recovery and strict after-grant
+  validation. Commit released slices separately; main integration/full gates remain.
+- Raw-log capacity reviewer released5 fixes: current-policy publication lock at
+  actual deletion/maintenance, real save0-during-sweep regression, status0 retention,
+  narrow race selector and RTL exact-argument correction. Report:
+  new-api-key-routing-notes-20261206/raw-log-final-fixes.md. No hosted acceptance yet.
+
+| Owner | Current responsibility |
+| --- | --- |
+| p2 | #67 remaining balance admission/queued identity repairs |
+| p3 | Overview API compact instance/resource/line cards, fresh session18:07Z |
+| p4 | Combine priority/routing; commit inherited WIP and integrate main preserving all8 E2E cases, fresh session18:28Z |
+| p5 | Subscription codes actual admin-proof cleanup and final source audit, fresh session18:02Z |
+
+All product checks/builds/generators/formatters/browsers/databases remain hosted in
+GitHub Actions. Local work is source/Git/artifact handling. Preserve the unrelated
+untracked .trellis/tasks/12-08-long-context-cpu/research/ directory.
+
+Performance #65 remains the measured local-path4–7.5x result, not10000x or whole-site.
+Its benchmark evidence remains new-api-codex-takeover-20261208/benchmark-a5e7473b4.
+
 ## Supervisor pB continuation — 2026-12-09 00:02 +08:00
 
 This checkpoint supersedes all earlier progress tables. The task remains active.
