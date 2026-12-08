@@ -16,7 +16,11 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import {
+  notifyManager,
+  QueryClient,
+  QueryClientProvider,
+} from '@tanstack/react-query'
 import {
   createMemoryHistory,
   createRootRoute,
@@ -77,24 +81,6 @@ function intersectionEntry(
     rootBounds: null,
     time: 0,
   }
-}
-
-async function completeRoutingReads(
-  pending: Array<() => void>,
-  expected: number
-) {
-  let completed = 0
-  await act(async () => {
-    while (completed < expected) {
-      await waitFor(() => expect(pending.length).toBeGreaterThan(0))
-      const batch = pending.splice(0)
-      for (const respond of batch) respond()
-      completed += batch.length
-      // Flush this response batch and its query notifications inside act.
-      await new Promise<void>((resolve) => setTimeout(resolve, 0))
-    }
-  })
-  expect(completed).toBe(expected)
 }
 
 const catalog: ModelChannelPriorityModel[] = [
@@ -199,7 +185,6 @@ function renderModelsPage(
     failSave?: boolean
     holdSave?: boolean
     holdReads?: boolean
-    controlledReadResponses?: boolean
     failRead?: boolean
     i18n?: I18nInstance
   } = {}
@@ -236,16 +221,12 @@ function renderModelsPage(
     : undefined
   const primaryModel = options.models?.[0]?.model ?? initialOrder.model
   let failVendorPage = options.failVendorPage
-  const pendingReadResponses: Array<() => void> = []
   const get = vi.spyOn(api, 'get').mockImplementation(async (url, config) => {
     if (url === '/api/channel/model_priority/models') {
       return { data: { success: true, data: options.models ?? catalog } }
     }
     if (url === '/api/channel/model_key_route/order') {
       await readGate
-      if (options.controlledReadResponses) {
-        await new Promise<void>((resolve) => pendingReadResponses.push(resolve))
-      }
       if (rejectRead) {
         return { data: { success: false, message: 'Route read failed' } }
       }
@@ -471,7 +452,6 @@ function renderModelsPage(
     post,
     router,
     client,
-    pendingReadResponses,
     releaseReads: () => releaseReads?.(),
     releaseSave: () => releaseSave?.(),
     allowReads: () => {
@@ -486,6 +466,7 @@ function renderModelsPage(
 afterEach(() => {
   cleanup()
   clients.splice(0).forEach((client) => client.clear())
+  notifyManager.setNotifyFunction((callback) => callback())
   useAuthStore.getState().auth.reset()
   localStorage.clear()
   toast.dismiss()
@@ -1549,8 +1530,10 @@ test('expanded offscreen cards retain their order but pause reads until visible 
 
 test(
   '61 expanded cards stay below the three-minute API budget and can still save',
-  { timeout: 30_000 },
   async () => {
+    notifyManager.setNotifyFunction((callback) => {
+      act(callback)
+    })
     vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
     vi.stubGlobal(
       'IntersectionObserver',
@@ -1569,11 +1552,10 @@ test(
       ...catalog[0],
       model: `budget-model-${index + 1}`,
     }))
-    const { get, post, client, pendingReadResponses } = renderModelsPage({
-      models,
-      controlledReadResponses: true,
+    const { get, post, client } = renderModelsPage({ models })
+    await screen.findByRole('button', {
+      name: 'Expand Keys for budget-model-61',
     })
-    await screen.findByRole('button', { name: 'Expand Keys for budget-model-61' })
     act(() => {
       for (const trigger of screen.getAllByRole('button', {
         name: /^Expand Keys for budget-model-/,
@@ -1581,8 +1563,7 @@ test(
         fireEvent.click(trigger)
       }
     })
-    await completeRoutingReads(pendingReadResponses, 61)
-    expect(client.isFetching()).toBe(0)
+    await waitFor(() => expect(client.isFetching()).toBe(0))
     expect(
       get.mock.calls.filter(
         ([url]) => url === '/api/channel/model_key_route/order'
@@ -1591,8 +1572,7 @@ test(
     await act(async () => {
       await vi.advanceTimersByTimeAsync(180_000)
     })
-    await completeRoutingReads(pendingReadResponses, 61)
-    expect(client.isFetching()).toBe(0)
+    await waitFor(() => expect(client.isFetching()).toBe(0))
     expect(get.mock.calls.length).toBeLessThan(360)
     expect(
       get.mock.calls.filter(
