@@ -108,16 +108,19 @@ func TestGetStatusSiteStartedAtDatabaseMatrix(t *testing.T) {
 			assert.Zero(t, readStatusSiteStartedAt(t), "a startup query error must not invent a date")
 			require.NoError(t, db.AutoMigrate(&model.User{}))
 			assert.Zero(t, readStatusSiteStartedAt(t), "an empty user table must stay retryable")
-			require.NoError(t, db.Model(&model.User{}).Create([]map[string]any{
-				{"username": "ordinary-earlier", "password": "site-start-fixture-secret", "aff_code": "site-start-common", "role": common.RoleCommonUser, "created_at": int64(5)},
-				{"username": "unknown-admin-date", "password": "site-start-fixture-secret", "aff_code": "site-start-zero", "role": common.RoleAdminUser, "created_at": int64(0)},
-				{"username": "invalid-admin-date", "password": "site-start-fixture-secret", "aff_code": "site-start-negative", "role": common.RoleAdminUser, "created_at": int64(-1)},
+			require.NoError(t, db.Create(&[]model.User{
+				{Username: "ordinary-earlier", Password: "site-start-fixture-secret", AffCode: "site-start-common", Role: common.RoleCommonUser, CreatedAt: 5},
+				{Username: "unknown-admin-date", Password: "site-start-fixture-secret", AffCode: "site-start-zero", Role: common.RoleAdminUser, CreatedAt: -1},
+				{Username: "invalid-admin-date", Password: "site-start-fixture-secret", AffCode: "site-start-negative", Role: common.RoleAdminUser, CreatedAt: -1},
 			}).Error)
+			// Create's autoCreateTime fills zero values; persist the legacy zero
+			// explicitly after insertion so the fixture keeps that boundary.
+			require.NoError(t, db.Model(&model.User{}).Where("username = ?", "unknown-admin-date").UpdateColumn("created_at", 0).Error)
 			assert.Zero(t, readStatusSiteStartedAt(t), "ordinary accounts and unknown admin dates are not launch dates")
-			require.NoError(t, db.Model(&model.User{}).Create([]map[string]any{
-				{"username": "historical-root", "password": "site-start-fixture-secret", "aff_code": "site-start-historical", "role": common.RoleRootUser, "created_at": int64(100), "deleted_at": time.Unix(400, 0)},
-				{"username": "current-admin", "password": "site-start-fixture-secret", "aff_code": "site-start-admin", "role": common.RoleAdminUser, "created_at": int64(200)},
-				{"username": "current-root", "password": "site-start-fixture-secret", "aff_code": "site-start-root", "role": common.RoleRootUser, "created_at": int64(300)},
+			require.NoError(t, db.Create(&[]model.User{
+				{Username: "historical-root", Password: "site-start-fixture-secret", AffCode: "site-start-historical", Role: common.RoleRootUser, CreatedAt: 100, DeletedAt: gorm.DeletedAt{Time: time.Unix(400, 0), Valid: true}},
+				{Username: "current-admin", Password: "site-start-fixture-secret", AffCode: "site-start-admin", Role: common.RoleAdminUser, CreatedAt: 200},
+				{Username: "current-root", Password: "site-start-fixture-secret", AffCode: "site-start-root", Role: common.RoleRootUser, CreatedAt: 300},
 			}).Error)
 			assert.Equal(t, int64(100), readStatusSiteStartedAt(t), "the first positive admin timestamp survives soft deletion")
 
@@ -138,7 +141,7 @@ func readStatusSiteStartedAt(t *testing.T) int64 {
 	GetStatus(context)
 	require.Equal(t, http.StatusOK, response.Code)
 	var payload struct {
-		Success bool                        `json:"success"`
+		Success bool                         `json:"success"`
 		Data    map[string]common.RawMessage `json:"data"`
 	}
 	require.NoError(t, common.Unmarshal(response.Body.Bytes(), &payload))
