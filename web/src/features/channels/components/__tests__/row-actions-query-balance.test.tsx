@@ -18,7 +18,13 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import type { Row } from '@tanstack/react-table'
-import { cleanup, render, screen, waitFor, within } from '@testing-library/react'
+import {
+  cleanup,
+  render,
+  screen,
+  waitFor,
+  within,
+} from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 
@@ -267,9 +273,7 @@ test.each([
                     ? '{"access_token":"single-credential-not-for-display","account_id":"fixture-account"}'
                     : singleKeyChannel.key,
                 setting:
-                  item.type === 61
-                    ? '{"task_plugin_key":"no-balance"}'
-                    : '',
+                  item.type === 61 ? '{"task_plugin_key":"no-balance"}' : '',
               }}
               presentation={item.type === 41 ? 'card' : 'table'}
             />
@@ -340,9 +344,9 @@ test.each([
       expect.anything()
     )
     await user.click(within(manager).getByRole('button', { name: 'Edit' }))
-    expect(
-      await screen.findByRole('textbox', { name: 'Name' })
-    ).toHaveValue('Renamed account')
+    expect(await screen.findByRole('textbox', { name: 'Name' })).toHaveValue(
+      'Renamed account'
+    )
     expect(allocation).toMatchObject({
       id: '9007199254740995',
       rev: 5,

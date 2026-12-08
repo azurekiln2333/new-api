@@ -593,14 +593,18 @@ test.each([1, 14, 3])(
       await within(manager).findByText('Renamed single account')
     ).toBeVisible()
     await waitFor(() =>
-      expect(within(manager).getByRole('button', { name: 'Edit' })).toBeEnabled()
+      expect(
+        within(manager).getByRole('button', { name: 'Edit' })
+      ).toBeEnabled()
     )
     expect(currentKey.remark).toBe('Keep allocation note')
 
     await user.click(within(manager).getByRole('button', { name: 'Edit' }))
     editor = await screen.findByRole('dialog', { name: 'Name' })
     await user.click(within(editor).getByRole('button', { name: 'Clear' }))
-    expect(within(editor).getByRole('textbox', { name: 'Name' })).toHaveValue('')
+    expect(within(editor).getByRole('textbox', { name: 'Name' })).toHaveValue(
+      ''
+    )
     await user.click(within(editor).getByRole('button', { name: 'Save' }))
     await waitFor(() =>
       expect(post).toHaveBeenCalledWith(
