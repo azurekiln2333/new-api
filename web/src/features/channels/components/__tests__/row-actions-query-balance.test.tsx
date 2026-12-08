@@ -60,17 +60,17 @@ test.each(['table', 'card'] as const)(
       </QueryClientProvider>
     )
     const rendered = render(view(false))
-    await user.click(screen.getByRole('button', { name: 'Hide', exact: true }))
+    await user.click(screen.getByRole('button', { name: 'Hide' }))
     await vi.waitFor(() => expect(post).toHaveBeenCalledWith(
       '/api/channel/3/hidden', { hidden: true }, expect.anything()
     ))
-    expect(screen.getByRole('button', { name: 'Disable', exact: true })).toBeVisible()
+    expect(screen.getByRole('button', { name: 'Disable' })).toBeVisible()
     rendered.rerender(view(true))
-    await user.click(screen.getByRole('button', { name: 'Unhide', exact: true }))
+    await user.click(screen.getByRole('button', { name: 'Unhide' }))
     await vi.waitFor(() => expect(post).toHaveBeenCalledWith(
       '/api/channel/3/hidden', { hidden: false }, expect.anything()
     ))
-    expect(screen.getByRole('button', { name: 'Disable', exact: true })).toBeVisible()
+    expect(screen.getByRole('button', { name: 'Disable' })).toBeVisible()
     client.clear()
   }
 )

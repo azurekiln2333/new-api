@@ -296,6 +296,7 @@ describe('ChannelDetailsDrawer actions', () => {
       'Test Channel Connection',
       'Open Channel Address',
       'Disable',
+      'Hide',
       'Query Balance',
       'Local Budget',
       'Fetch Models',

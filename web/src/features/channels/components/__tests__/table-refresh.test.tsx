@@ -233,7 +233,7 @@ it.each([
   const user = userEvent.setup()
   await user.click(screen.getByRole('button', { name: new RegExp(`Status.*${label}`) }))
   for (const option of ['All', 'Enabled', 'Disabled', 'Hidden', 'Not hidden']) {
-    expect(screen.getByRole('option', { name: option, exact: true })).toBeVisible()
+    expect(screen.getByRole('option', { name: option })).toBeVisible()
   }
 })
 
