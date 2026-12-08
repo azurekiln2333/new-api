@@ -71,6 +71,7 @@ export function KilnHome(props: { isAuthenticated: boolean }) {
             </p>
             <div className='kiln-actions'>
               <Button
+                role='link'
                 size='lg'
                 className='kiln-primary-action'
                 render={
@@ -83,6 +84,7 @@ export function KilnHome(props: { isAuthenticated: boolean }) {
                 <ArrowUpRight aria-hidden='true' />
               </Button>
               <Button
+                role='link'
                 variant='ghost'
                 className='kiln-secondary-action'
                 render={<Link to='/pricing' />}

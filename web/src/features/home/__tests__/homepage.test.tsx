@@ -21,7 +21,7 @@ vi.mock('@tanstack/react-router', () => ({
   },
 }))
 vi.mock('@/components/layout', () => ({
-  PublicLayout: (props: { children: ReactNode }) => <>{props.children}</>,
+  PublicLayout: (props: { children: ReactNode }) => props.children,
 }))
 vi.mock('@/components/layout/components/footer', () => ({
   Footer: () => <footer>New API · QuantumNous</footer>,
