@@ -1,10 +1,9 @@
 import { Link } from '@tanstack/react-router'
-import { ArrowDown, ArrowUpRight } from 'lucide-react'
+import { ArrowUpRight } from 'lucide-react'
 import { lazy, Suspense, useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { Button } from '@/components/ui/button'
-import { useStatus } from '@/hooks/use-status'
 import { useSystemConfig } from '@/hooks/use-system-config'
 
 import { useHomeMotion } from '../hooks/use-home-motion'
@@ -16,13 +15,13 @@ const KilnEffects = lazy(() => import('./kiln-effects'))
 
 export function KilnHome(props: { isAuthenticated: boolean }) {
   const { t } = useTranslation()
-  const { status } = useStatus()
   const { siteStartedAt } = useSystemConfig()
   const heroRef = useRef<HTMLElement>(null)
+  const temperatureRef = useRef<HTMLSpanElement>(null)
+  const gaugeRef = useRef<HTMLSpanElement>(null)
+  const stateRef = useRef<HTMLDivElement>(null)
   const motion = useHomeMotion()
   const [painted, setPainted] = useState(false)
-  const docsUrl =
-    (status?.docs_link as string | undefined) || 'https://docs.newapi.pro'
 
   useEffect(() => {
     let secondFrame = 0
@@ -39,24 +38,15 @@ export function KilnHome(props: { isAuthenticated: boolean }) {
     <main className='kiln-home'>
       <link
         rel='stylesheet'
-        href='https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1&family=Noto+Serif+SC:wght@400;600;700&family=JetBrains+Mono:wght@400;500&display=swap'
+        href='https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1&family=Noto+Serif+SC:wght@400;600;700;900&family=JetBrains+Mono:wght@400;500&display=swap'
       />
       <section ref={heroRef} className='kiln-hero' aria-labelledby='kiln-title'>
-        <div className='kiln-hero-grid' aria-hidden='true' />
-        <div className='kiln-hero-topline'>
-          <span className='kiln-eyebrow'>AzureKilnAPI</span>
-          <span className='kiln-edition'>
-            {t('Intelligence, carefully crafted')}
-          </span>
-        </div>
-
+        <div className='kiln-hero-shade' aria-hidden='true' />
         <div className='kiln-hero-content'>
           <div className='kiln-copy'>
-            <p className='kiln-kicker'>
-              <span className='kiln-seal' aria-hidden='true'>
-                天青
-              </span>
-              <span>{t('The Azure Kiln')}</span>
+            <p className='kiln-kicker kiln-kicker--live'>
+              <span className='kiln-temperature-indicator' aria-hidden='true' />
+              {t('The Azure Kiln')}
             </p>
             <h1 id='kiln-title' className='kiln-title'>
               <span>{t('Computation is the fire.')}</span>
@@ -65,9 +55,10 @@ export function KilnHome(props: { isAuthenticated: boolean }) {
               </span>
             </h1>
             <p className='kiln-description'>
-              {t(
-                'One API. A world of intelligence. Made for what you build next.'
-              )}
+              <span>
+                {t('We fire intelligence the way the old kilns fired porcelain —')}
+              </span>{' '}
+              <em>{t('patiently, at 1280°C.')}</em>
             </p>
             <div className='kiln-actions'>
               <Button
@@ -89,58 +80,58 @@ export function KilnHome(props: { isAuthenticated: boolean }) {
                 className='kiln-secondary-action'
                 render={<Link to='/pricing' />}
               >
-                {t('View Pricing')}
+                {t('View models')}
                 <ArrowUpRight aria-hidden='true' />
               </Button>
+              {!props.isAuthenticated && (
+                <Link className='kiln-signup-action' to='/sign-up'>
+                  {t('Create account')} <ArrowUpRight aria-hidden='true' />
+                </Link>
+              )}
             </div>
           </div>
 
-          <div className='kiln-art' aria-hidden='true'>
-            <div className='kiln-orbit kiln-orbit--outer' />
-            <div className='kiln-orbit kiln-orbit--inner' />
-            <div className='kiln-ceramic'>
-              <div className='kiln-ceramic-well' />
-              <div className='kiln-ceramic-light' />
+          <aside className='kiln-readout' aria-label={t('Kiln temperature')}>
+            <div className='kiln-readout-label'>{t('KILN TEMP')}</div>
+            <div className='kiln-temperature' aria-live='off'>
+              <span ref={temperatureRef}>1180</span>
+              <small>°C</small>
             </div>
-            <span className='kiln-art-label'>Azure / Celadon</span>
-            <span className='kiln-art-mark'>青</span>
-          </div>
+            <div
+              className='kiln-gauge'
+              role='meter'
+              aria-label={t('Kiln temperature')}
+              aria-valuemin={1000}
+              aria-valuemax={1300}
+              aria-valuenow={1180}
+            >
+              <span ref={gaugeRef} />
+            </div>
+            <div ref={stateRef} className='kiln-state'>
+              {t('Glaze stable · STABLE')}
+            </div>
+          </aside>
         </div>
 
         <div className='kiln-hero-bottom'>
           <SiteAge startedAt={siteStartedAt} />
-          <a className='kiln-explore' href='#kiln-connections'>
-            {t('Explore the possibilities')}
-            <ArrowDown aria-hidden='true' />
-          </a>
+          <p className='kiln-pointer-hint'>
+            {motion.pointer
+              ? t('Move to warm the glaze · click to stoke the kiln')
+              : t('The Azure Kiln')}
+          </p>
         </div>
         {painted && motion.animate && (
           <Suspense fallback={null}>
-            <KilnEffects heroRef={heroRef} pointer={motion.pointer} />
+            <KilnEffects
+              heroRef={heroRef}
+              pointer={motion.pointer}
+              temperatureRef={temperatureRef}
+              gaugeRef={gaugeRef}
+              stateRef={stateRef}
+            />
           </Suspense>
         )}
-      </section>
-
-      <section id='kiln-connections' className='kiln-connections'>
-        <p className='kiln-connections-title'>
-          {t('From a spark to your next creation.')}
-        </p>
-        <div className='kiln-resource-links'>
-          {docsUrl.startsWith('http') ? (
-            <a href={docsUrl} target='_blank' rel='noopener noreferrer'>
-              {t('Docs')} <ArrowUpRight aria-hidden='true' />
-            </a>
-          ) : (
-            <Link to={docsUrl}>
-              {t('Docs')} <ArrowUpRight aria-hidden='true' />
-            </Link>
-          )}
-          {!props.isAuthenticated && (
-            <Link to='/sign-up'>
-              {t('Create account')} <ArrowUpRight aria-hidden='true' />
-            </Link>
-          )}
-        </div>
       </section>
     </main>
   )

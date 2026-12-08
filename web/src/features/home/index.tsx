@@ -122,8 +122,10 @@ export function Home() {
 
   return (
     <PublicLayout showMainContainer={false}>
-      <KilnHome isAuthenticated={isAuthenticated} />
-      <Footer />
+      <div className='kiln-shell'>
+        <KilnHome isAuthenticated={isAuthenticated} />
+        <Footer className='kiln-footer' />
+      </div>
     </PublicLayout>
   )
 }
