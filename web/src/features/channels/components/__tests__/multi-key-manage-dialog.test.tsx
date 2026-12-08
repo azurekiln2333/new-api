@@ -39,6 +39,7 @@ import {
 } from '../../types'
 import { ChannelsProvider, useChannels } from '../channels-provider'
 import { MultiKeyManageDialog } from '../dialogs/multi-key-manage-dialog'
+import { MultiKeyConcurrencyEditor } from '../dialogs/multi-key-concurrency-editor'
 
 afterEach(async () => {
   vi.restoreAllMocks()
@@ -195,7 +196,7 @@ test('operating permission controls power separately from sensitive menu edits',
   expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument()
   await user.click(screen.getByRole('button', { name: 'Open menu' }))
   const menu = await screen.findByRole('menu')
-  for (const name of ['Set Models', 'Model Mapping', 'Remark', 'Bind User']) {
+  for (const name of ['Set Models', 'Model Mapping', 'Key concurrency limit', 'Remark', 'Bind User']) {
     expect(within(menu).getByRole('menuitem', { name })).toHaveAttribute(
       'aria-disabled',
       'true'
@@ -220,7 +221,7 @@ test('operating permission controls power separately from sensitive menu edits',
   expect(screen.getByRole('button', { name: 'Disable' })).toBeEnabled()
   await user.click(screen.getByRole('button', { name: 'Open menu' }))
   const restrictedMenu = await screen.findByRole('menu')
-  for (const name of ['Set Models', 'Model Mapping', 'Remark', 'Bind User']) {
+  for (const name of ['Set Models', 'Model Mapping', 'Key concurrency limit', 'Remark', 'Bind User']) {
     expect(
       within(restrictedMenu).getByRole('menuitem', { name })
     ).toHaveAttribute('aria-disabled', 'true')
@@ -2259,6 +2260,107 @@ test('an active budget with no current-period usage explains why reset is unavai
   await user.keyboard('{Enter}')
   expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument()
   expect(post).toHaveBeenCalledTimes(1)
+})
+
+test('Key concurrency blocks edits, cancel and repeated saves while a write is pending', async () => {
+  const onSave = vi.fn()
+  const onCancel = vi.fn()
+  const user = userEvent.setup()
+  const props = { keyStatus: { ...editableAllocation, max_concurrent_requests: null }, onSave, onCancel }
+  const { rerender } = render(<MultiKeyConcurrencyEditor {...props} isSaving={false} />)
+  await user.click(screen.getByRole('switch', { name: 'Inherit channel concurrency' }))
+  await user.click(screen.getByRole('button', { name: 'Save' }))
+  expect(onSave).toHaveBeenCalledExactlyOnceWith(0)
+  rerender(<MultiKeyConcurrencyEditor {...props} isSaving />)
+  for (const control of [
+    screen.getByRole('switch', { name: 'Inherit channel concurrency' }),
+    screen.getByRole('textbox', { name: 'Concurrency limit' }),
+    screen.getByRole('button', { name: 'Save' }),
+    screen.getByRole('button', { name: 'Cancel' }),
+  ]) expect(control).toBeDisabled()
+  await user.click(screen.getByRole('button', { name: 'Save' }))
+  await user.click(screen.getByRole('button', { name: 'Cancel' }))
+  expect(onSave).toHaveBeenCalledTimes(1)
+  expect(onCancel).not.toHaveBeenCalled()
+})
+
+test.each([0, 3, null])('Key concurrency saves %s with stable identity and preserves sibling policy', async (limit) => {
+  useAuthStore.getState().auth.setUser({ id: 1, username: 'root', role: ROLE.SUPER_ADMIN })
+  let selected: KeyStatus = { ...editableAllocation, max_concurrent_requests: limit === null ? 3 : null }
+  const sibling: KeyStatus = { ...editableAllocation, id: '9007199254740993', index: 0, max_concurrent_requests: 9 }
+  const post = vi.spyOn(api, 'post').mockImplementation(async (_url, body) => {
+    const request = body as { action: string; max_concurrent_requests: number | null }
+    if (request.action === 'get_key_status') return keyStatusResponse([sibling, selected])
+    selected = { ...selected, max_concurrent_requests: request.max_concurrent_requests, rev: 5 }
+    return { data: { success: true, data: { revision: 11, key_entry_id: selected.id, rev: 5, max_concurrent_requests: request.max_concurrent_requests } } }
+  })
+  const user = userEvent.setup()
+  render(<QueryClientProvider client={new QueryClient()}><ChannelsProvider><OpenDialog channel={channelSchema.parse(multiKeyChannel)} /></ChannelsProvider></QueryClientProvider>)
+  const row = await screen.findByRole('row', { name: /^9007199254740995 / })
+  await selectKeyMenuAction(user, 'Key concurrency limit', row)
+  const editor = await screen.findByRole('dialog', { name: 'Key concurrency limit' })
+  const inherit = within(editor).getByRole('switch', { name: 'Inherit channel concurrency' })
+  await user.click(inherit)
+  if (limit !== null) {
+    const input = within(editor).getByRole('textbox', { name: 'Concurrency limit' })
+    await user.clear(input)
+    await user.type(input, String(limit))
+  }
+  await user.click(within(editor).getByRole('button', { name: 'Save' }))
+  await waitFor(() => expect(post).toHaveBeenCalledWith('/api/channel/multi_key/manage', { channel_id: 7, action: 'set_key_concurrency', key_entry_id: editableAllocation.id, expected_rev: 4, max_concurrent_requests: limit }, expect.objectContaining({ singleUseAuthorization: true })))
+  await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Key concurrency limit' })).not.toBeInTheDocument())
+  expect(sibling.max_concurrent_requests).toBe(9)
+  await selectKeyMenuAction(user, 'Key concurrency limit', row)
+  const reopened = await screen.findByRole('dialog', { name: 'Key concurrency limit' })
+  expect(within(reopened).getByRole('switch', { name: 'Inherit channel concurrency' })).toHaveAttribute('aria-checked', String(limit === null))
+  if (limit !== null) expect(within(reopened).getByRole('textbox', { name: 'Concurrency limit' })).toHaveValue(String(limit))
+})
+
+test('Key concurrency rejects invalid drafts and cancel leaves the inherited policy unchanged', async () => {
+  useAuthStore.getState().auth.setUser({ id: 1, username: 'root', role: ROLE.SUPER_ADMIN })
+  const post = vi.spyOn(api, 'post').mockResolvedValue(keyStatusResponse([{ ...editableAllocation, max_concurrent_requests: null }]))
+  const user = userEvent.setup()
+  render(<QueryClientProvider client={new QueryClient()}><ChannelsProvider><OpenDialog channel={channelSchema.parse(multiKeyChannel)} /></ChannelsProvider></QueryClientProvider>)
+  const row = await screen.findByRole('row', { name: /^9007199254740995 / })
+  await selectKeyMenuAction(user, 'Key concurrency limit', row)
+  let editor = await screen.findByRole('dialog', { name: 'Key concurrency limit' })
+  expect(within(editor).getByRole('button', { name: 'Save' })).toBeDisabled()
+  await user.click(within(editor).getByRole('switch', { name: 'Inherit channel concurrency' }))
+  const input = within(editor).getByRole('textbox', { name: 'Concurrency limit' })
+  for (const invalid of ['', '-1', '1.5', '1000001', 'not a number']) {
+    await user.clear(input)
+    if (invalid) await user.type(input, invalid)
+    expect(input).toHaveAttribute('aria-invalid', 'true')
+    expect(within(editor).getByRole('button', { name: 'Save' })).toBeDisabled()
+  }
+  await user.click(within(editor).getByRole('button', { name: 'Cancel' }))
+  await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Key concurrency limit' })).not.toBeInTheDocument())
+  expect(post).toHaveBeenCalledTimes(1)
+  await selectKeyMenuAction(user, 'Key concurrency limit', row)
+  editor = await screen.findByRole('dialog', { name: 'Key concurrency limit' })
+  expect(within(editor).getByRole('switch', { name: 'Inherit channel concurrency' })).toBeChecked()
+})
+
+test('a stale Key concurrency write closes the draft and reloads the authoritative policy', async () => {
+  useAuthStore.getState().auth.setUser({ id: 1, username: 'root', role: ROLE.SUPER_ADMIN })
+  let conflicted = false
+  const post = vi.spyOn(api, 'post').mockImplementation(async (_url, body) => {
+    if ((body as { action: string }).action === 'get_key_status') return keyStatusResponse([{ ...editableAllocation, rev: conflicted ? 6 : 4, max_concurrent_requests: conflicted ? 9 : null }])
+    conflicted = true
+    return { data: { success: false, error_code: 'channel_key_revision_conflict', message: 'Channel key configuration changed, reload and retry' } }
+  })
+  const user = userEvent.setup()
+  render(<QueryClientProvider client={new QueryClient()}><ChannelsProvider><OpenDialog channel={channelSchema.parse(multiKeyChannel)} /></ChannelsProvider></QueryClientProvider>)
+  const row = await screen.findByRole('row', { name: /^9007199254740995 / })
+  await selectKeyMenuAction(user, 'Key concurrency limit', row)
+  const editor = await screen.findByRole('dialog', { name: 'Key concurrency limit' })
+  await user.click(within(editor).getByRole('switch', { name: 'Inherit channel concurrency' }))
+  await user.click(within(editor).getByRole('button', { name: 'Save' }))
+  await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Key concurrency limit' })).not.toBeInTheDocument())
+  await selectKeyMenuAction(user, 'Key concurrency limit', row)
+  const reopened = await screen.findByRole('dialog', { name: 'Key concurrency limit' })
+  expect(within(reopened).getByRole('textbox', { name: 'Concurrency limit' })).toHaveValue('9')
+  expect(post.mock.calls.filter(([, body]) => (body as { action: string }).action === 'set_key_concurrency')).toHaveLength(1)
 })
 
 test('remark save, clear, and cancel use the stable allocation identity and revision', async () => {

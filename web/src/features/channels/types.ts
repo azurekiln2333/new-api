@@ -399,6 +399,8 @@ export interface KeyStatus {
   model_mapping?: string
   model_mapping_mode?: KeyModelMappingMode
   effective_model_mapping?: string
+  /** Null inherits the channel pool; zero is unlimited; positive is independent. */
+  max_concurrent_requests?: number | null
   /** Stable operator note for this allocation; an empty string clears it. */
   remark?: string
   upstream_protocol?: ChannelUpstreamProtocol
@@ -574,6 +576,7 @@ export type MultiKeyManageAction =
   | 'set_key_model_mapping'
   | 'set_key_remark'
   | 'set_key_protocol'
+  | 'set_key_concurrency'
   | 'set_key_user'
   | 'set_key_quota'
   | 'reset_key_quota'
@@ -605,6 +608,7 @@ export interface MultiKeyManageParams {
   // set_key_quota / reset_key_quota
   expected_rev?: number
   remark?: string // set_key_remark: empty clears the note
+  max_concurrent_requests?: number | null // set_key_concurrency: explicit null restores inheritance
   expected_config_version?: number
   enabled?: boolean
   limit_quota?: number

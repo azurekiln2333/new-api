@@ -80,6 +80,7 @@ import {
   deduplicateMultiKeys,
   resetMultiKeyQuota,
   setMultiKeyModels,
+  setMultiKeyConcurrency,
   setMultiKeyModelMapping,
   setMultiKeyRemark,
   setMultiKeyProtocol,
@@ -123,6 +124,7 @@ import { MultiKeyDedupDialog } from './multi-key-dedup-dialog'
 import { MultiKeyModelMappingEditor } from './multi-key-model-mapping-editor'
 import { MultiKeyModelsEditor } from './multi-key-models-editor'
 import { MultiKeyQuotaEditor } from './multi-key-quota-editor'
+import { MultiKeyConcurrencyEditor } from './multi-key-concurrency-editor'
 import { StatisticsCard } from './multi-key-statistics-card'
 import { MultiKeySyncDialog } from './multi-key-sync-dialog'
 import { MultiKeyTableRowActions } from './multi-key-table-row-actions'
@@ -241,6 +243,12 @@ export function MultiKeyManageDialog({
   } | null>(null)
   const [isSavingRemark, setIsSavingRemark] = useState(false)
   const remarkWrite = useRef(false)
+  const [concurrencyEditor, setConcurrencyEditor] = useState<{
+    channelId: number
+    keyStatus: KeyStatus
+  } | null>(null)
+  const [isSavingConcurrency, setIsSavingConcurrency] = useState(false)
+  const concurrencyWrite = useRef(false)
   const [isSavingMapping, setIsSavingMapping] = useState(false)
   const mappingRequest = useRef(0)
   const [userEditor, setUserEditor] = useState<{
@@ -306,6 +314,7 @@ export function MultiKeyManageDialog({
     isPerformingAction ||
     isSavingMapping ||
     isSavingRemark ||
+    isSavingConcurrency ||
     isSavingAssignment ||
     isSavingQuota ||
     isResettingQuota ||
@@ -342,6 +351,9 @@ export function MultiKeyManageDialog({
     setRemarkEditor(null)
     setIsSavingRemark(false)
     remarkWrite.current = false
+    setConcurrencyEditor(null)
+    setIsSavingConcurrency(false)
+    concurrencyWrite.current = false
     setDiscoveredModels([])
     setIsSavingMapping(false)
     setUserEditor(null)
@@ -437,6 +449,7 @@ export function MultiKeyManageDialog({
   }
 
   const reloadAfterConflict = async () => {
+    setConcurrencyEditor(null)
     setMappingEditor(null)
     setShowModelMapping(false)
     setRemarkEditor(null)
@@ -846,6 +859,51 @@ export function MultiKeyManageDialog({
         session === editorSession.current
       ) {
         setIsSavingMapping(false)
+      }
+    }
+  }
+
+  const saveConcurrency = async (limit: number | null) => {
+    const target = concurrencyEditor
+    if (
+      !target || !canEditSensitive || concurrencyWrite.current ||
+      !target.keyStatus.id || !target.keyStatus.rev ||
+      (limit !== null && (!Number.isSafeInteger(limit) || limit < 0 || limit > 1000000))
+    ) return
+    const session = editorSession.current
+    concurrencyWrite.current = true
+    setIsSavingConcurrency(true)
+    try {
+      const response = requireServerSuccess(await setMultiKeyConcurrency({
+        channelId: target.channelId,
+        keyEntryId: target.keyStatus.id,
+        expectedRev: target.keyStatus.rev,
+        maxConcurrentRequests: limit,
+      }))
+      if (session !== editorSession.current) return
+      const saved = response.data
+      if (
+        !saved || saved.key_entry_id !== target.keyStatus.id ||
+        !Number.isSafeInteger(saved.rev) || saved.rev <= target.keyStatus.rev ||
+        saved.max_concurrent_requests !== limit
+      ) throw new Error('Channel key configuration changed, reload and retry')
+      setKeys((current) => current.map((key) => key.id === saved.key_entry_id
+        ? { ...key, rev: saved.rev, max_concurrent_requests: saved.max_concurrent_requests }
+        : key))
+      setRevision(saved.revision)
+      setConcurrencyEditor(null)
+      toast.success(getServerMessage(response) || t('Operation successful'))
+      void queryClient.invalidateQueries({ queryKey: channelsQueryKeys.lists() })
+      void queryClient.invalidateQueries({ queryKey: channelsQueryKeys.multiKeyStatus(target.channelId) })
+      void loadKeyStatus()
+    } catch (error: unknown) {
+      if (session !== editorSession.current) return
+      if (isQuotaConflict(error)) await reloadAfterConflict()
+      else handleServerError(error, t('Operation failed'))
+    } finally {
+      if (session === editorSession.current) {
+        concurrencyWrite.current = false
+        setIsSavingConcurrency(false)
       }
     }
   }
@@ -1793,6 +1851,26 @@ export function MultiKeyManageDialog({
           </Dialog>
 
           <Dialog
+            open={open && canEditSensitive && concurrencyEditor !== null && concurrencyEditor.channelId === currentRow.id}
+            onOpenChange={(next) => {
+              if (!next && !isSavingConcurrency) setConcurrencyEditor(null)
+            }}
+            onOpenChangeComplete={(next) => {
+              if (!next && open) bodyRef.current?.focus()
+            }}
+            title={t('Key concurrency limit')}
+          >
+            {concurrencyEditor && (
+              <MultiKeyConcurrencyEditor
+                key={`${concurrencyEditor.channelId}:${concurrencyEditor.keyStatus.id}:${concurrencyEditor.keyStatus.rev}`}
+                keyStatus={concurrencyEditor.keyStatus}
+                isSaving={isSavingConcurrency}
+                onCancel={() => setConcurrencyEditor(null)}
+                onSave={(limit) => void saveConcurrency(limit)}
+              />
+            )}
+          </Dialog>
+          <Dialog
             open={
               open &&
               canEditSensitive &&
@@ -2155,6 +2233,7 @@ export function MultiKeyManageDialog({
                         }
                         onAction={openConfirm}
                         onEditMapping={(keyStatus) => {
+                          setConcurrencyEditor(null)
                           mappingRequest.current += 1
                           setShowModelMapping(false)
                           setDiscoveredModels([])
@@ -2168,6 +2247,7 @@ export function MultiKeyManageDialog({
                           })
                         }}
                         onEditModels={(keyStatus) => {
+                          setConcurrencyEditor(null)
                           setShowModelMapping(false)
                           setDiscoveredModels([])
                           setRemarkEditor(null)
@@ -2179,7 +2259,17 @@ export function MultiKeyManageDialog({
                             models: keyStatus.models ?? [],
                           })
                         }}
+                        onEditConcurrency={(keyStatus) => {
+                          setMappingEditor(null)
+                          setShowModelMapping(false)
+                          setModelsEditor(null)
+                          setRemarkEditor(null)
+                          setUserEditor(null)
+                          setQuotaEditor(null)
+                          setConcurrencyEditor({ channelId: currentRow.id, keyStatus })
+                        }}
                         onEditRemark={(keyStatus) => {
+                          setConcurrencyEditor(null)
                           setMappingEditor(null)
                           setModelsEditor(null)
                           setUserEditor(null)
@@ -2191,6 +2281,7 @@ export function MultiKeyManageDialog({
                           })
                         }}
                         onEditUser={(keyStatus) => {
+                          setConcurrencyEditor(null)
                           setRemarkEditor(null)
                           setModelsEditor(null)
                           setQuotaEditor(null)
@@ -2201,6 +2292,7 @@ export function MultiKeyManageDialog({
                         }}
                         onUnbind={setUnbindTarget}
                         onEditQuota={(keyStatus) => {
+                          setConcurrencyEditor(null)
                           setRemarkEditor(null)
                           setModelsEditor(null)
                           setUserEditor(null)
