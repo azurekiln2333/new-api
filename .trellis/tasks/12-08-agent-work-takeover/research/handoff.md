@@ -1,5 +1,14 @@
 # Verified takeover evidence — 2026-12-08
 
+## Codex supervisor handoff — 2026-12-08
+
+- The user authorized this session to take over the stopped Codex and close its pane after recovering the handoff. Live inventory identifies old supervisor `wAC:p9` (idle), new supervisor `wAC:pA`, and retained Pi panes `wAC:p2` through `wAC:p5`. The old session ended after three upstream failures and an interrupted turn. Its final pane is preserved at `E:/MyNewProjects/Temp/new-api-codex-takeover-20261208/old-codex-final-pane.txt`.
+- Recovered original queue files, all five open intake PRs, new PRs #64/#65, existing dirty worktrees, parent/child task artifacts and old native-agent ownership. The four Pi panes are idle: p2/p3/p5 were told to wait; p4 completed the five #53 source repairs and released that slice in `pi-routing-fixes.md`. No in-flight source editor remains in those panes.
+- #65 at `778b1d6f4` has all four checks successful (CI `47988881306`, benchmark `47988881377`); five uncommitted tokenizer/workflow dependency files remain in its worktree and require fresh independent review before commit. #63 and #56 have all three checks successful. #61 has its three checks successful, with browser/final acceptance still separate. #53 has nine modified tracked files and a browser spec awaiting review/commit.
+- #64 and #62 fail before browser tests run: Playwright 1.57.0 cannot install Chromium on the Ubuntu 26.04 runner. Runs `47992222671` and `47992663383` contain the exact failure. New native `repair_e2e` owns the narrow #64 infrastructure correction; root owns propagation and all Git mutations.
+- The user specifically asked about additive Key concurrency. It is not implemented in released `custom-20261208-a9de731`: admission and queued admission still use the shared channel ceiling. Existing per-Key counters and queued/WebSocket attribution are distinct from independent Key limits. The requested contract remains shared N plus independent positive Key pools, explicit Key zero unlimited, unset Key using shared N. This unfinished slice is now a takeover priority.
+- Published main is `a9de731bd31c526a7d84e27b9b63ad26b1e272da`; release run `47986734737` succeeded. Release evidence does not by itself establish the running node version.
+
 ## Execution update — 2026-12-08
 
 - Superseding deployment fact: the user now runs a single 2-core/2-GB node, with roughly ten concurrent long-context requests. The old five-node topology is historical. User requested immediate performance work; active child `.trellis/tasks/12-08-long-context-cpu` owns the dedicated `perf/long-context-cpu-20261208` branch. A public `/api/status` probe returned `custom-20261208-4e05238`.
