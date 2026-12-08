@@ -58,8 +58,9 @@ if redis.call('EXISTS',KEYS[2])==0 and recorded>0 then return -2 end
 local expiry=redis.call('ZSCORE',KEYS[2],ARGV[2])
 if expiry and tonumber(expiry)>now then return 1 end
 local removed=redis.call('ZREMRANGEBYSCORE',KEYS[2],'-inf',now)
-recorded=math.max(0,recorded-removed)
-redis.call('HSET',KEYS[3],field..':count',recorded)
+-- Expiry cannot prove that an upstream owner has finished. Keep the durable
+-- count conservative and require every SQL participant's actual drain.
+if removed>0 then return -2 end
 if redis.call('ZCARD',KEYS[2])~=recorded then return -2 end
 if recorded>=tonumber(ARGV[1]) then return 0 end
 if #KEYS>=5 then

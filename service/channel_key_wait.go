@@ -357,8 +357,7 @@ for i=4,#KEYS,5 do
   end
   local count=tonumber(redis.call('HGET',KEYS[i+3],field..':count') or '0')
   if redis.call('EXISTS',KEYS[i+1])==0 and count>0 then return {-2,index} end
-  count=math.max(0,count-redis.call('ZREMRANGEBYSCORE',KEYS[i+1],'-inf',now))
-  redis.call('HSET',KEYS[i+3],field..':count',count)
+  if redis.call('ZREMRANGEBYSCORE',KEYS[i+1],'-inf',now)>0 then return {-2,index} end
   if redis.call('ZCARD',KEYS[i+1])~=count then return {-2,index} end
   local head=redis.call('ZRANGE',KEYS[i],0,0)[1]
   while head do

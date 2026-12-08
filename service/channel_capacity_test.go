@@ -132,6 +132,15 @@ func TestChannelCapacityPoolsDatabaseMatrix(t *testing.T) {
 						assert.Equal(t, types.ErrorCodeChannelCapacitySaturated, apiErr.GetErrorCode())
 					}
 					assert.EqualValues(t, 6, *ReadChannelConcurrency(t.Context(), []int{channelID})[channelID].Current)
+					// A configuration revision is an authorization fence, never a
+					// fresh pool identity that grants three additional owners.
+					require.NoError(t, database.Model(&model.ChannelKeyEntry{}).Where("id = ?", allocations[1].EntryID).Update("config_revision", allocations[1].Revision+1).Error)
+					_, staleErr := AcquireAllocationChannelCapacity(t.Context(), allocations[1])
+					require.NotNil(t, staleErr)
+					allocations[1].Revision++
+					_, cappedErr := AcquireAllocationChannelCapacity(t.Context(), allocations[1])
+					require.NotNil(t, cappedErr)
+					assert.Equal(t, types.ErrorCodeChannelCapacitySaturated, cappedErr.GetErrorCode())
 					for range 4 {
 						lease, apiErr := AcquireAllocationChannelCapacity(t.Context(), allocations[2])
 						require.Nil(t, apiErr)
@@ -222,6 +231,49 @@ func TestChannelCapacityPoolsDatabaseMatrix(t *testing.T) {
 						leases = append(leases, result.grant.Lease)
 					default:
 						require.FailNow(t, "rotation did not reach the eligible tail pool")
+					}
+					if backend == "redis" {
+						for _, lease := range leases {
+							lease.Release()
+						}
+						require.NoError(t, FlushChannelCapacityDrains(t.Context()))
+						for _, queued := range []bool{false, true} {
+							active, apiErr := AcquireAllocationChannelCapacity(t.Context(), allocations[1])
+							require.Nil(t, apiErr)
+							leases = append(leases, active)
+							// The provider still owns this lease: changing Redis time
+							// evidence must never manufacture a real owner release.
+							require.NoError(t, common.RDB.ZAdd(t.Context(), active.poolKey, &redis.Z{Score: 1, Member: active.owner}).Err())
+							if queued {
+								entry := channelWaitTestEntry(4, ChannelWaitCandidate{ChannelID: channelID, Allocation: allocations[1]})
+								require.Nil(t, coordinator.register(entry, 10, 10))
+								dispatchChannelWaitTest(coordinator)
+								select {
+								case result := <-entry.result:
+									require.Nil(t, result.grant)
+									require.NotNil(t, result.err)
+									assert.Equal(t, types.ErrorCodeChannelCapacityUnavailable, result.err.GetErrorCode())
+								default:
+									require.FailNow(t, "expired pool did not reject its queued admission")
+								}
+							} else {
+								_, apiErr = AcquireAllocationChannelCapacity(t.Context(), allocations[1])
+								require.NotNil(t, apiErr)
+								assert.Equal(t, types.ErrorCodeChannelCapacityUnavailable, apiErr.GetErrorCode())
+							}
+							require.NoError(t, FlushChannelCapacityDrains(t.Context()))
+							_, apiErr = AcquireAllocationChannelCapacity(t.Context(), allocations[0])
+							require.NotNil(t, apiErr, "lease expiry cannot clear the actual owner epoch")
+							active.Release()
+							require.NoError(t, FlushChannelCapacityDrains(t.Context()))
+							recovered, apiErr := AcquireAllocationChannelCapacity(t.Context(), allocations[1])
+							if recovered != nil {
+								leases = append(leases, recovered)
+							}
+							require.Nil(t, apiErr, "only actual drain allows a fresh generation")
+							recovered.Release()
+							require.NoError(t, FlushChannelCapacityDrains(t.Context()))
+						}
 					}
 				})
 			}
