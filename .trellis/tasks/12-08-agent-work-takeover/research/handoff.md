@@ -1,5 +1,81 @@
 # Verified takeover evidence — 2026-12-08
 
+## Supervisor pC recovery — 2026-12-09
+
+This checkpoint supersedes prior intake snapshots. The user requested a careful
+handoff from Codex `wAC:pB`, including the Pi conversations, and continuation of
+the same approved task. New coordinator is `wAC:pC`, session
+`01a25740-63f0-7731-907e-0db8cbd57a24`; the existing task was activated for this
+session without creating another task. The user also requested closing pB after
+recovery. `herdr pane close wAC:pB` returned `type: ok`; a fresh inventory contains
+only coordinator pC and the four working Pi p2/p3/p4/p5 in this workspace.
+The old manager-UX worker's transcript, implementation boundary and eleven dirty
+paths were additionally captured in `manager-before-pane-close/`. Its app-server
+thread still reports active, so it retains source ownership until a fresh final
+handoff or a verified stopped state; no duplicate editor has been dispatched.
+
+The final manual-checkin message in the old Codex session was explicitly
+withdrawn by the user and is excluded from this repository's requirements.
+The actual last product correction is R19: Fetch fills candidates, Add all uses
+only those candidates plus explicit draft selections, and Save persists. R14-R18
+remain scoped to the multi-Key management dialog, including optional individual
+Name/Remark in Add and Batch add, preserved full-page position, page-size selector,
+page-specific translations and a validated browser-wide status preference.
+
+### Recovered evidence and live ownership
+
+- Old Codex session `01a25552-653e-7b40-9370-6e745c73f4c0` ended with two
+  `upstream_rejected` HTTP400 responses, then interruption. Its last recorded
+  input was167535 tokens against a reported258400 window; six compactions exist.
+  No recorded error explicitly identifies context exhaustion.
+- Recovered the available 144-turn cleaned Codex dialogue and six retained
+  summaries. Read the product instructions, current four Pi dialogues, their
+  immediately preceding sessions, original four queues and durable feature
+  handoffs. Codex reports 85 encrypted inter-agent
+  payloads; missing plaintext is recovered from worker sessions/files, not invented.
+- Evidence and staged/unstaged binary patches plus untracked files are preserved
+  under `E:/MyNewProjects/Temp/new-api-codex-handoff-20261209/`. The snapshot covers
+  ten dirty worktrees. Editors were live; refresh each owned diff before staging.
+  Routing's220 status entries include its in-progress main merge.
+- All four Pi received the pC coordination handoff and remained working. Existing
+  model/thinking settings are `newapi/gpt-6.1-sol` / `max`; no session was reset
+  merely for this handoff. All product execution remains GitHub Actions only.
+
+| Owner | Current worktree under `E:/MyNewProjects/Temp/` | Actual remaining work |
+| --- | --- | --- |
+| p2 | `new-api-key-concurrency-20261208` | PR67 routing Key limit projection and single-Key concurrency controls; prior seven balance fixes committed34a8c11cc |
+| p3 | `new-api-api-address-20261208` | Four-path overview instance-card source completion and real browser coverage |
+| p4 | `new-api-routing-merge-20261207` | Preserve both sides of main merge after4353f81c4, including all eight routing E2E cases; existing feature-branch Git exception retained |
+| p5 | `new-api-subscription-codes-20261208` | Complete existing48-path subscription-code source audit and precise release handoff |
+| old native `key_manager_ux` | `new-api-key-manager-ux-20261209` | Still writing R14-R18; do not stage while owned; direct app-server messaging was rejected for multi-agent v2 |
+| pC candidate checker | `new-api-key-model-candidates-20261209` | R19 five-path source released by old worker; independent review found a candidate/chip ambiguous browser locator and is fixing it |
+
+### Verified PR and release state
+
+- Main is `f5c177be06ce653dda95a7a783dc6ec3b1acb9ae`, merged Key Name PR66.
+  Release48146474374 is running. Hidden-channel release48135297829 succeeded.
+  No new production-version probe has been made by pC.
+- PR71 head1d408f71a: CI48138056385 four jobs and locale48138056387 all SUCCESS;
+  independent final source/hosted review passed, browser22/22, user-statistics
+  matrix SQLite3.50.4/MySQL8.4.13/PostgreSQL16.16. Current main merge is compatible.
+- PR70 head5810a9294: CI48140774100 and locale48140774129 all SUCCESS. Fresh
+  GitHub mergeability is CONFLICTING after Name landed; integrate current main
+  before another final-head gate. The old green run is not integration proof.
+- PR72 head9bcecddb7: backend/frontend/Playwright/locales pass in48144690415,
+  database still running. Six actual screenshots have now been inspected by pC's
+  checker: light-theme header text/icons are dark over the dark glaze and need
+  a default-homepage-only contrast correction. Other visual acceptance details
+  are in `new-api-homepage-glaze-notes-20261209/review-current.md`.
+- PR73 headaa086435a: backend/frontend/Playwright/locales/benchmark pass;
+  database run48145759388 remains in progress, including required MySQL5.7.8.
+- PR67 head34a8c11cc remains source WIP beyond that head; no current-head green
+  check exists. Preserve p2's ownership until actual source release.
+
+Retained source-only queues also include model-list JSON, channel test prompt and
+subscription administration in their existing dirty worktrees. Remaining Key
+groups/cost ratio, fingerprints, Fast tier and baseline work retain their original
+queue ordering and acceptance. No old DONE marker is treated as delivered.
+
 ## Supervisor continuation — 2026-12-09 03:20 +08:00
 
 This checkpoint supersedes prior status, retaining all original requirements.
@@ -426,4 +502,3 @@ Queue labels are scheduling evidence; verify current files and completed notes b
 ## Outstanding evidence, not user questions
 
 Exact #63 failure identities come from its completed logs. Browser helper availability comes from p2's worktree and published exports. PR readiness comes from final-head checks plus independent review. Retired branch/worktree cleanup comes after per-branch integration/preservation checks. These checks are owned by the coordinator and assigned implementers, not delegated to the user to investigate.
-

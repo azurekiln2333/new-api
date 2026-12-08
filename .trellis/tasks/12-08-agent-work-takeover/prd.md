@@ -29,6 +29,23 @@ Recover and coordinate the existing new-api PRs and Pi queues handed over from K
 
 Detailed homepage correction and acceptance are recorded in `research/homepage-glaze-revision.md`. Execution is explicitly requested; no additional approval is pending.
 
+## Multi-Key manager additions — 2026-12-09
+
+- R14. In the existing multi-Key manager dialog's Add action, allow optional Key name and remark while adding, avoiding a second edit. The user explicitly permits an additional Batch add action in that manager and selected individually editable names/remarks for each Key. Preserve existing append formats and capabilities; do not change the channel-creation page.
+- R15. After a successful append, preserve the currently viewed page, including page2 when that page was already full. Preserve current status filter and page size; never force page1 as a side effect of adding. Failed/cancelled addition does not change page or saved data. Handle a genuinely invalid page after deletion/filter changes consistently.
+- R16. Use context-specific Previous page / Next page translations for the manager's paging controls, not generic Previous / Next step wording.
+- R17. Add a per-page Key count selector immediately to the left of Previous page, reusing existing pagination/select conventions and supported server limits. Preserve the existing default until the user chooses another size.
+- R18. Persist the selected Key status filter across openings and channels for this manager. Selecting Enabled must apply to subsequent manager openings, including their first request; validate stale/invalid persisted values. This is a browser-wide manager preference, not a mutation of channel or Key status.
+
+These are explicitly requested additions to the active takeover. They use a separate
+worktree based on reviewed PR66 so the completed Key Name controls are preserved.
+Coordinate the later merge with PR67's single-Key concurrency controls in the same
+dialog; do not replace either complete file. Hosted regression and real browser
+acceptance must cover full pages, filtering, page sizes, reopen/channel switching,
+validation/failure/cancel and atomic addition metadata semantics.
+
+- R19. In the same manager's Set models editor, Fetch from upstream or Fetch from channel populates the candidate model list. Add all adds exactly that current candidate list to the explicit Key model draft; it must not silently add every channel model. Fetching itself does not select/save models, and saving is still explicit. Preserve existing selected draft entries, deduplicate exact IDs, preserve mapping-source assistance, and prevent failed/empty/stale/cancelled fetches from exposing unrelated candidates. This user correction supersedes the earlier R8 direct-add behavior for the channel-model action.
+
 ## Original background
 
 The main checkout was clean at `0029006ec`, 51 commits behind the fetched remote. It has been fast-forwarded to released source `3daac17130ddb2e1d271b14395dcd5181324064f`. Release run `47905580324` succeeded for that source. Twenty-five older Trellis tasks exist, but no task was active before this takeover; their statuses alone do not determine what remains unfinished.

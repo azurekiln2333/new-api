@@ -28,6 +28,7 @@ import { EmptyState } from '@/components/empty-state'
 import { ErrorState } from '@/components/error-state'
 import { LoadingState } from '@/components/loading-state'
 import { QuotaDetailsPopover } from '@/components/quota-details-popover'
+import { StatBadge } from '@/components/stat-badge'
 import { Button } from '@/components/ui/button'
 import {
   ChartContainer,
@@ -55,24 +56,6 @@ import {
 } from './usage-logs-provider'
 
 const route = getRouteApi('/_authenticated/usage-logs/$section')
-
-function StatBadge(props: {
-  label: string
-  value: string | number
-  accent: string
-}) {
-  return (
-    <span className='border-border/60 bg-muted/25 inline-flex h-7 shrink-0 items-center gap-1 rounded-md border px-1.5 text-[10px] whitespace-nowrap shadow-xs sm:gap-2 sm:px-2.5 sm:text-xs'>
-      <span
-        className={cn('h-3.5 w-0.5 rounded-full max-sm:hidden', props.accent)}
-      />
-      <span className='text-muted-foreground'>{props.label}</span>
-      <span className='text-foreground/85 font-mono font-semibold tabular-nums'>
-        {props.value}
-      </span>
-    </span>
-  )
-}
 
 /**
  * A rate card opens the trend on its own series. Its whole box is the control,
