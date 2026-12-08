@@ -1,0 +1,65 @@
+# Verified takeover evidence — 2026-12-08
+
+## Source records
+
+Source folder: `E:/MyNewProjects/Temp/new-api-key-routing-notes-20261206/`.
+
+- `HANDOFF-to-wAC.md`: historical original requirements 1–26, source briefs and previous integration rules.
+- `queue-p2.md`, `queue-p3.md`, `queue-p4.md`, `queue-p5.md`: current ordered assignments; p3 item 1d is Kiro's channel-hiding addition.
+- `pi-rules.md`: historical Pi quality, tests-first and Playwright contract. Its no-Trellis rule belongs to the previous session; the user approved this new task on 2026-12-08.
+- `pi-key-model-scope.md`: #63 exact follow-up tests, three-file implementation handoff and main-integration notes.
+- `pi-e2e-infra.md`: infrastructure step 1 only is complete; source presence does not prove runnable browser coverage.
+- `pi-model-list-json.md`: source work marked DONE; pending verification remains distinct.
+- `pi-raw-log-rename.md`: source progress, source conflicts, locale blocker and required database selectors.
+- `watch-kiro.sh` and `watch-low.sh`: old monitor scripts. No new-api watcher process was present at intake; no replacement was launched by Codex.
+
+Claude session: `bdac5e4a-3d33-4e91-aaf8-24f390a426f7`, recovered through `trellis mem`. Final Kiro and Claude pane snapshots are local artifacts under `E:/MyNewProjects/Temp/new-api-takeover-20261208/` (`kiro-final-handoff.txt`, `claude-final-state.txt`); they are not committed runtime logs.
+
+## Supervisors and Git baseline
+
+- Codex is `wAC:p9`. The inherited environment pointed to an obsolete `w9P` ID; live discovery established workspace `wAC` and the actual pane IDs.
+- User explicitly requested closing Claude `wAC:p7` and Kiro `wAC:p8` after handoff. Both close commands returned `type: ok`; a fresh inventory contains only Codex and p2/p3/p4/p5 in this workspace.
+- Kiro's last response explicitly releases supervision and reports no remaining monitor. Claude was interrupted at an empty prompt.
+- Original main `0029006ec` was clean. `git fetch origin` followed by `git merge --ff-only --quiet origin/main` advanced it to `3daac17130ddb2e1d271b14395dcd5181324064f`.
+- Release run `47905580324` succeeded for that commit. This is release-workflow evidence, not a fresh production version probe.
+
+## Open PR snapshot
+
+Observed during intake; refresh before acting.
+
+| PR | Head | Verified state | Next gate |
+| --- | --- | --- | --- |
+| #63 Key-owned model lists | `037a63166ab181629afd88d6890b167c57319f67` | Backend failed, frontend passed, integration running; run `47974691465`, backend job `147169082877` | Verify exact red assertions, review/push three pending production files, full CI and review/browser acceptance |
+| #62 Referral card switch | `b797f800f7b2efdbc702eb211de8f5eb4e8a0109` | Three checks passed; run `47904435331` | Independent review and remaining browser acceptance |
+| #61 Announcement reads/likes | `dc05c081935f60fa86847b29ec9be859034a2a7b` | Backend and frontend passed; integration running; run `47975783661` | Final integration result, independent review and browser acceptance |
+| #56 Code details | `50248d0b4500c15479225afe2ae8d87271b218c5` | Backend/integration passed; frontend failed; run `47904733016` | Invitation checkbox repair, final checks and review/browser acceptance |
+| #53 Model routing fixes | `d426e417337a2cf4caf452c0767e7eb46c6a78b3` | Three checks passed; run `47896091552` | p4's actionable review and remaining browser acceptance |
+
+#63 worktree: `E:/MyNewProjects/Temp/new-api-key-model-scope-20261207`. `git status` shows exactly three modified production files: `controller/channel_key_allocations.go`, `controller/channel_model_sync.go`, `model/channel_budget.go`. The follow-up test-only commit is already pushed. The expected regressions are `TestMultiKeyModelSyncPreviewAndApply`, `TestKeyDiscoveryAdditionsPreserveMappingAndSiblingScope/add models preserves list-free all scope`, and `TestChannelAllocationsMappedModelScope/.../owned list with stale all mode stays fenced at budget admission`. Kiro did not inspect their final failed logs; neither does a generic job failure establish those identities.
+
+## Current assignment map
+
+All paths below are under `E:/MyNewProjects/Temp/`. Existing worktrees and their dirty files belong to the listed Pi until released.
+
+| Pi | Current slice | Worktree | Remaining queue |
+| --- | --- | --- | --- |
+| `wAC:p2` | Shared browser infrastructure, helpers after step 1 | `new-api-e2e-20261208` | `new-api-test-prompt-20261208`; `new-api-homepage-20261208`; Fast-tier passthrough; performance baseline |
+| `wAC:p3` | Model JSON finishing work, then #56 checkbox | `new-api-model-json-20261208`; `new-api-code-details-20261207` | `new-api-model-mapping-prefix-20261208`; `new-api-channel-hidden-20261208`; `new-api-user-stats-20261208`; `new-api-api-address-20261208`; Key interaction checks; blocked-word presentation |
+| `wAC:p4` | Review #53 | `new-api-routing-fixes-20261207` (read-only review) | Reviews #56/#61/#62; `new-api-routing-merge-20261207`; `new-api-key-policy-20261207` and `new-api-key-cost-ratio-20261207`; `new-api-fingerprint-ui-20261207`; user fingerprint testing |
+| `wAC:p5` | Subscription redemption codes after #63 source handoff | `new-api-subscription-codes-20261208` | Browser cases for `new-api-subscription-admin-20261208`, #61 and #63; `new-api-raw-log-capacity-20261206` locale/browser integration |
+
+Queue labels are scheduling evidence; verify current files and completed notes before marking a deliverable done. The Pi screens showed upstream connection errors during intake; all four panes were retained, not restarted. The initial browser helper contract names `loginAsRoot(page)` but the API helper exports have not been published in the inspected note.
+
+## Preserved product decisions
+
+- Key-owned model lists remain authoritative even when all current models are selected. An explicit list-free all-model Key keeps its prior additive discovery behavior.
+- Prefix mapping converts names such as `google/gemma-3-12b-it` into public short names with mapping to the original upstream ID; conflict preview and explicit save remain required. Removing/renaming a model must not silently delete mappings. Sorting changes row order only.
+- Channel hiding uses the requested All/Enabled/Disabled/Hidden/Not hidden filters. The inherited plan treats hidden as presentation state, independent of forwarding and enabled state; preserve this boundary in final plan review.
+- Routing consolidation must first retain All Groups, weighted equal-priority tiers and editing/resetting overrides before retiring the old tab.
+- Key cost ratio affects channel/Key cost budgets, never the user's debit; missing means 1, explicit zero means free cost.
+- Raw-log capacity uses a new option key; the old per-request capture key retains its meaning across mixed versions and rollback.
+- Historical completed changes and old archive branches require comparison against main; do not merge an archive wholesale.
+
+## Outstanding evidence, not user questions
+
+Exact #63 failure identities come from its completed logs. Browser helper availability comes from p2's worktree and published exports. PR readiness comes from final-head checks plus independent review. Retired branch/worktree cleanup comes after per-branch integration/preservation checks. These checks are owned by the coordinator and assigned implementers, not delegated to the user to investigate.

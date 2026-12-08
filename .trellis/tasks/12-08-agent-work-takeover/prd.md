@@ -1,0 +1,36 @@
+# Take over Kiro and Claude Code work
+
+## Goal
+
+Recover and coordinate the existing new-api PRs and Pi queues handed over from Kiro and Claude Code without expanding feature scope.
+
+## Requirements
+
+- R1. Recover the current Kiro/Claude Code handoff, existing pull requests, Pi assignments, worktrees and Trellis records into one durable coordination record. The user approved creating this task on 2026-12-08.
+- R2. Close only the old Claude Code pane `wAC:p7` and Kiro pane `wAC:p8` after reading and preserving their final state, as explicitly requested. Keep Codex `wAC:p9` and the four existing Pi panes.
+- R3. Complete the already requested changes represented by PRs #53, #56, #61, #62 and #63, including their outstanding regression, browser, independent-review and CI gates. A source note marked DONE does not establish delivery.
+- R4. Preserve and continue the four existing feature queues in their assigned worktrees. Recover their exact requirements from the source documents listed in `research/handoff.md`; do not reinterpret the backlog as permission for unrelated cleanup or feature removal.
+- R5. Prioritize the failing Key-model-scope PR #63, the #56 invitation-checkbox defect, and the shared browser-test prerequisites. Integrate ready PRs only after their remaining acceptance gates pass. Preserve both sides of any merge conflict.
+- R6. Preserve the new model-mapping requests (prefix mapping, A-Z sorting, retained mappings) and the channel Hide/Unhide request with the five requested status filters. The inherited design treats hiding as management-list visibility only; traffic, enabled state and billing stay unchanged.
+- R7. Commit each completed change separately, push to the fork, review the final PR head and verify all required CI jobs before merge. Record release results separately from live deployment observations. Preserve unfinished work and recycle worktrees only after verified integration.
+
+## Background
+
+The main checkout was clean at `0029006ec`, 51 commits behind the fetched remote. It has been fast-forwarded to released source `3daac17130ddb2e1d271b14395dcd5181324064f`. Release run `47905580324` succeeded for that source. Twenty-five older Trellis tasks exist, but no task was active before this takeover; their statuses alone do not determine what remains unfinished.
+
+The current operational requirements are in `E:/MyNewProjects/Temp/new-api-key-routing-notes-20261206/`. Kiro's final response identifies the same queue and worktree ownership found in those files. The former supervisors are stopped and their panes are closed. No new-api watcher process was found during takeover. The four Pi panes remain available; their terminal state is not evidence of successful completion.
+
+## Acceptance Criteria
+
+- [x] R1: The handoff record identifies all five open PRs, their exact heads and observed checks, queue sources, Pi owners and known blockers.
+- [x] R2: The final handoff is preserved; a fresh pane inventory contains `wAC:p9` and `wAC:p2` through `wAC:p5`, with neither `wAC:p7` nor `wAC:p8`.
+- [ ] R3/R5: Each current PR has a verified final-head review and passing required CI, including applicable three-database and browser checks; no pending or failed check is reported as complete.
+- [ ] R4/R6: Each retained queue item is linked to its original requirement, owned implementation, regression/browser evidence and final PR, or verified as already delivered with a source commit.
+- [ ] R7: Integrated branches are removed after preservation checks, associated worktrees are moved into `E:/MyNewProjects/Temp/ARecyclerBin/`, and main's latest release result is recorded.
+
+## Scope exclusions and deferred work
+
+- The four large historical goals (100x speed, half the code, regression properties for historical bugs, proof/counterexamples for implicit invariants) retain their original deferred position after the smaller deliveries. This takeover does not claim they are completed or silently reduce their targets.
+- No production database cleanup, proxy/provider change, new product behavior or global agent configuration change is part of the takeover.
+- Historical completed features are checked against main before reopening; all existing uncommitted work remains with its owner until an explicit handoff.
+- Task creation authorizes planning. Starting the new coordination/execution plan awaits the final planning review required by the active Trellis workflow.
