@@ -369,6 +369,18 @@ export async function updateChannelStatus(
   return res.data
 }
 
+export async function updateChannelHidden(
+  id: number,
+  hidden: boolean
+): Promise<{ success: boolean; message?: string; data?: boolean }> {
+  const res = await api.post(
+    `/api/channel/${id}/hidden`,
+    { hidden },
+    channelActionConfig()
+  )
+  return res.data
+}
+
 /**
  * Batch update channel enabled/disabled status.
  */

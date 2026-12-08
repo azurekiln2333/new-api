@@ -21,7 +21,15 @@ Recover and coordinate the existing new-api PRs and Pi queues handed over from K
 - R10. Finish the previously authorized independent Key concurrency contract as a priority: inherited Keys use shared channel N, positive explicit limits use separate Key pools, explicit zero is unlimited. Existing Key live counters alone do not satisfy this requirement.
 - The user asked where Key names can be customized. Released main has no name field/UI; the separate existing name/groups queue remains unfinished and must be completed under its original scope.
 
-## Background
+## User corrections — 2026-12-09
+
+- R11. Revise the default public homepage to match the supplied live-glaze hero reference: a full hero glaze canvas, the kiln-temperature readout/gauge/state, and pointer warmth/click-fire interaction. The existing decorative ceramic disc does not satisfy this request. Source reference remains read-only at `D:/azurekiln-company/index.html` and `kiln/css/` / `kiln/js/`.
+- R12. Change the homepage pricing CTA label to View models; display site age in calendar months plus remaining days/time; remove the body AzureKilnAPI brand repetition, downward-exploration link, From a spark to your next creation copy and body Docs link. Blend the existing footer into the same glaze/background. Keep protected New API / QuantumNous attribution, navigation, auth and configured custom homepage modes.
+- R13. Prioritize completing the overview API instance cards, Key names and the combined Model routing/Model priority interface. The published #53 routing fixes are distinct from combining those two interfaces. Source handoff is not deployment.
+
+Detailed homepage correction and acceptance are recorded in `research/homepage-glaze-revision.md`. Execution is explicitly requested; no additional approval is pending.
+
+## Original background
 
 The main checkout was clean at `0029006ec`, 51 commits behind the fetched remote. It has been fast-forwarded to released source `3daac17130ddb2e1d271b14395dcd5181324064f`. Release run `47905580324` succeeded for that source. Twenty-five older Trellis tasks exist, but no task was active before this takeover; their statuses alone do not determine what remains unfinished.
 
