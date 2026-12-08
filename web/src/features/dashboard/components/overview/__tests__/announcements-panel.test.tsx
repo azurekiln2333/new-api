@@ -31,8 +31,8 @@ import { StrictMode, useState } from 'react'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 
 import { NotificationPopover } from '@/components/notification-popover'
-import { api } from '@/lib/api'
 import type { AnnouncementStats } from '@/lib/announcement-stats'
+import { api } from '@/lib/api'
 import { STATUS_QUERY_KEY } from '@/lib/status-query'
 import { useAuthStore } from '@/stores/auth-store'
 
@@ -146,11 +146,10 @@ test('the panel records one read per detail opening, not per render', async () =
   ).toHaveTextContent('3')
   expect(post).not.toHaveBeenCalled()
   // StrictMode can restart the first GET; every call still uses one batch API.
-  expect(get.mock.calls.every(([url]) => url === '/api/announcements/stats'))
-    .toBe(true)
-  await user.click(
-    screen.getByRole('button', { name: /Release announcement/ })
-  )
+  expect(
+    get.mock.calls.every(([url]) => url === '/api/announcements/stats')
+  ).toBe(true)
+  await user.click(screen.getByRole('button', { name: /Release announcement/ }))
   const dialog = await screen.findByRole('dialog', {
     name: 'Announcement Details',
   })
@@ -160,9 +159,7 @@ test('the panel records one read per detail opening, not per render', async () =
   expect(await within(dialog).findByLabelText('Reads: 13')).toBeVisible()
   await user.keyboard('{Escape}')
   await waitFor(() => expect(dialog).not.toBeInTheDocument())
-  await user.click(
-    screen.getByRole('button', { name: /Release announcement/ })
-  )
+  await user.click(screen.getByRole('button', { name: /Release announcement/ }))
   await waitFor(() => expect(post).toHaveBeenCalledTimes(2))
 })
 
@@ -186,9 +183,7 @@ test('optimistic likes share panel and dialog state, roll back, and can unlike',
   const panelLike = await screen.findByRole('button', {
     name: 'Like announcement',
   })
-  await user.click(
-    screen.getByRole('button', { name: /Release announcement/ })
-  )
+  await user.click(screen.getByRole('button', { name: /Release announcement/ }))
   const dialog = await screen.findByRole('dialog', {
     name: 'Announcement Details',
   })
@@ -297,9 +292,9 @@ test('notification rows keep likes independent and open the existing detail dial
   })
   await waitFor(() => expect(like).toBeEnabled())
   expect(like).toHaveTextContent('4')
-  expect(
-    post.mock.calls.some(([url]) => String(url).endsWith('/read'))
-  ).toBe(false)
+  expect(post.mock.calls.some(([url]) => String(url).endsWith('/read'))).toBe(
+    false
+  )
   expect(
     screen.queryByRole('dialog', { name: 'Announcement Details' })
   ).not.toBeInTheDocument()
@@ -379,9 +374,7 @@ test('legacy announcements keep details without inventing an interaction ID', as
     announcements: [{ ...announcement, id: undefined }],
   })
   renderAnnouncements()
-  await user.click(
-    screen.getByRole('button', { name: /Release announcement/ })
-  )
+  await user.click(screen.getByRole('button', { name: /Release announcement/ }))
   expect(
     await screen.findByRole('dialog', { name: 'Announcement Details' })
   ).toBeVisible()

@@ -57,9 +57,7 @@ export function AnnouncementInteractions(props: { id?: number | string }) {
           stats.liked_by_me && 'text-primary'
         )}
         aria-label={
-          stats.liked_by_me
-            ? t('Unlike announcement')
-            : t('Like announcement')
+          stats.liked_by_me ? t('Unlike announcement') : t('Like announcement')
         }
         title={t('Likes: {{value}}', { value: likes })}
         aria-pressed={stats.liked_by_me}
