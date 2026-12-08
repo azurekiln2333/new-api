@@ -67,7 +67,9 @@ test('prefix preview changes neither draft until confirmed, skips every duplicat
   await user.click(screen.getByRole('button', { name: 'Map without vendor prefix' }))
   preview = within(screen.getByRole('alertdialog', { name: 'Preview vendor prefix mappings' }))
   await user.click(preview.getByRole('button', { name: 'Apply to draft' }))
-  expect(JSON.parse(onChange.mock.lastCall![0])).toEqual({
+  const mappingChange = onChange.mock.lastCall
+  if (!mappingChange) throw new Error('Prefix confirmation did not emit a mapping')
+  expect(JSON.parse(mappingChange[0])).toEqual({
     unused: 'Keep-Upstream',
     'gemma-3-12b-it': 'google/gemma-3-12b-it',
     'model-2': 'vendor/family/model-2',
@@ -107,7 +109,9 @@ test.each(['keep', 'replace'] as const)('an existing alias conflict requires an 
     expect(onModelsChange).not.toHaveBeenCalled()
   } else {
     expect(onChange).toHaveBeenCalledTimes(1)
-    expect(JSON.parse(onChange.mock.lastCall![0])).toEqual({ gemma: 'google/gemma' })
+    const mappingChange = onChange.mock.lastCall
+    if (!mappingChange) throw new Error('No mapping emitted for replacement')
+    expect(JSON.parse(mappingChange[0])).toEqual({ gemma: 'google/gemma' })
     expect(onModelsChange).toHaveBeenCalledExactlyOnceWith(['gemma'])
   }
 })
