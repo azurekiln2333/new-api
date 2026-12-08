@@ -82,6 +82,9 @@ type Channel struct {
 	KeyEntryIDs       []int64  `json:"-" gorm:"-"`
 	KeyEntryRevisions []int64  `json:"-" gorm:"-"`
 	KeyEntryIDStrings []string `json:"key_entry_ids,omitempty" gorm:"-"`
+	// KeyEntryNames is an independent, read-only management snapshot keyed by
+	// stable allocation ID, excluded from SQL and public channel JSON.
+	KeyEntryNames map[int64]string `json:"-" gorm:"-"`
 	// KeyEntryRemarks is a read-only, ID-keyed management snapshot, never a
 	// positional configuration input or part of the public channel response.
 	KeyEntryRemarks map[int64]string `json:"-" gorm:"-"`
