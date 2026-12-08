@@ -768,6 +768,41 @@ func TestModelChannelPriorityDatabaseMatrix(t *testing.T) {
 				assert.Equal(t, count, countAfter, "rejecting an unknown scope writes nothing")
 			})
 
+			t.Run("supplier metadata uses exact prefix suffix and contains precedence", func(t *testing.T) {
+				for _, name := range []string{
+					"supplier-prefix-exact", "supplier-prefix-tail", "supplier-prefix-only",
+					"supplier-middle-tail", "supplier-middle-only", "supplier-unassigned",
+				} {
+					addCandidates(name, "default", 100)
+				}
+				metadata := []Model{
+					{ModelName: "supplier-prefix-", NameRule: NameRulePrefix, VendorID: 11},
+					{ModelName: "tail", NameRule: NameRuleSuffix, VendorID: 22},
+					{ModelName: "middle", NameRule: NameRuleContains, VendorID: 33},
+					{ModelName: "supplier-prefix-exact", NameRule: NameRuleExact, VendorID: 0},
+				}
+				require.NoError(t, db.Create(&metadata).Error)
+				t.Cleanup(func() { assert.NoError(t, db.Unscoped().Delete(&metadata).Error) })
+				catalog, err := GetModelChannelPriorityModels()
+				require.NoError(t, err)
+				vendors := make(map[string]int, len(catalog))
+				for _, item := range catalog {
+					vendors[item.Model] = item.VendorID
+				}
+				for name, want := range map[string]int{
+					"supplier-prefix-exact": 0,
+					"supplier-prefix-tail":  11,
+					"supplier-prefix-only":  11,
+					"supplier-middle-tail":  22,
+					"supplier-middle-only":  33,
+					"supplier-unassigned":   0,
+				} {
+					assert.Contains(t, vendors, name)
+					assert.Equal(t, want, vendors[name], name)
+				}
+				assert.NotContains(t, vendors, "supplier-prefix-", "metadata rules do not add routing models")
+			})
+
 			t.Run("revision covers channel priority and applicable levels", func(t *testing.T) {
 				channels := addCandidates("revision-model", "default,other", 100, 90)
 				allInitial, err := GetModelChannelPriorityOrder("revision-model", "")

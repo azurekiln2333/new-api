@@ -40,7 +40,9 @@ import { I18nextProvider } from 'react-i18next'
 import { Toaster, toast } from 'sonner'
 import { afterEach, expect, test, vi } from 'vitest'
 
+import type { TaskPluginOption } from '@/features/channels/api'
 import { invalidateChannelRoutingQueries } from '@/features/channels/lib/channel-route-invalidation'
+import type { Channel } from '@/features/channels/types'
 import { Models } from '@/features/models'
 import { MODEL_KEY_ROUTE_REFRESH_MS } from '@/features/models/hooks/use-model-key-route-order'
 import { MODELS_DEFAULT_SECTION } from '@/features/models/section-registry'
@@ -118,7 +120,7 @@ const initialOrder: ModelKeyRouteOrder = {
 const clients: QueryClient[] = []
 
 /** Minimal channel row for the editor's detail read. */
-function channelRow(id: number) {
+function channelRow(id: number): Channel {
   return {
     id,
     type: 1,
@@ -155,6 +157,10 @@ function renderModelsPage(
     order?: ModelKeyRouteOrder
     models?: ModelChannelPriorityModel[]
     vendors?: Array<{ id: number; name: string }>
+    failVendorPage?: number
+    channelDetails?: Record<number, Channel>
+    taskPlugins?: TaskPluginOption[]
+    canManageKeys?: boolean
     routedModel?: string
     failSave?: boolean
     holdSave?: boolean
@@ -172,7 +178,10 @@ function renderModelsPage(
         channel: {
           read: options.canRead ?? true,
           write: options.canWrite ?? true,
+          operate: options.canManageKeys ?? false,
+          sensitive_write: options.canManageKeys ?? false,
         },
+        task_plugin: { bind: options.canManageKeys ?? false },
       },
     },
   })
@@ -191,6 +200,7 @@ function renderModelsPage(
       })
     : undefined
   const primaryModel = options.models?.[0]?.model ?? initialOrder.model
+  let failVendorPage = options.failVendorPage
   const get = vi.spyOn(api, 'get').mockImplementation(async (url, config) => {
     if (url === '/api/channel/model_priority/models') {
       return { data: { success: true, data: options.models ?? catalog } }
@@ -225,16 +235,25 @@ function renderModelsPage(
         },
       }
     }
-    // The supplier filter reuses the vendors contract of the Models list.
+    // Match the endpoint's 100-row cap, including its returned page size.
     if (url === '/api/vendors/') {
+      const params = config?.params as
+        | { p?: number; page_size?: number }
+        | undefined
+      const page = params?.p ?? 1
+      if (page === failVendorPage) {
+        return { data: { success: false, message: 'Supplier page failed' } }
+      }
+      const pageSize = Math.min(params?.page_size ?? 10, 100)
+      const allVendors = options.vendors ?? vendors
       return {
         data: {
           success: true,
           data: {
-            items: options.vendors ?? vendors,
-            total: vendors.length,
-            page: 1,
-            page_size: 1000,
+            items: allVendors.slice((page - 1) * pageSize, page * pageSize),
+            total: allVendors.length,
+            page,
+            page_size: pageSize,
           },
         },
       }
@@ -248,6 +267,7 @@ function renderModelsPage(
           data: {
             ...channelRow(id),
             name: `Edited Channel ${id}`,
+            ...options.channelDetails?.[id],
           },
         },
       }
@@ -266,7 +286,23 @@ function renderModelsPage(
       return { data: { success: true, data: [] } }
     }
     if (url === '/api/task_plugin_options') {
-      return { data: { success: true, data: [] } }
+      return { data: { success: true, data: options.taskPlugins ?? [] } }
+    }
+    if (/^\/api\/channel\/\d+\/plugin_credentials$/.test(String(url))) {
+      return {
+        data: {
+          success: true,
+          data: {
+            items: [
+              {
+                index: 0,
+                label: 'Routing account',
+                account_id: 'routing-account',
+              },
+            ],
+          },
+        },
+      }
     }
     if (url === '/api/request_plugin/instances') {
       return { data: { success: true, data: { instances: [] } } }
@@ -274,6 +310,38 @@ function renderModelsPage(
     return { data: { success: true, data: [] } }
   })
   const post = vi.spyOn(api, 'post').mockImplementation(async (url, body) => {
+    if (url === '/api/channel/multi_key/manage') {
+      const request = body as { action: string; channel_id: number }
+      if (request.action === 'get_key_status') {
+        return {
+          data: {
+            success: true,
+            data: {
+              revision: 3,
+              keys: [
+                {
+                  id: '301',
+                  rev: 2,
+                  index: 0,
+                  status: 1,
+                  key_preview: '****',
+                  remark: 'Routing allocation',
+                },
+              ],
+              total: 1,
+              page: 1,
+              page_size: 10,
+              total_pages: 1,
+              enabled_count: 1,
+              manual_disabled_count: 0,
+              auto_disabled_count: 0,
+              quota_supported: false,
+            },
+          },
+        }
+      }
+      throw new Error(`Unexpected Key action ${request.action}`)
+    }
     if (url === '/api/channel/model_key_route/order') {
       await saveGate
       if (options.failSave) {
@@ -369,6 +437,9 @@ function renderModelsPage(
     allowReads: () => {
       rejectRead = false
     },
+    allowVendorPages: () => {
+      failVendorPage = undefined
+    },
   }
 }
 
@@ -376,8 +447,10 @@ afterEach(() => {
   cleanup()
   clients.splice(0).forEach((client) => client.clear())
   useAuthStore.getState().auth.reset()
+  localStorage.clear()
   toast.dismiss()
   vi.restoreAllMocks()
+  vi.unstubAllGlobals()
   vi.useRealTimers()
 })
 
@@ -817,6 +890,7 @@ test('the supplier filter narrows cards to one vendor and defaults to All', asyn
   const count = await screen.findByText('2 / 2 models')
   const supplier = screen.getByRole('combobox', { name: 'Supplier' })
   expect(supplier).toHaveTextContent('All')
+  await waitFor(() => expect(supplier).toBeEnabled())
   await user.click(supplier)
   expect(
     screen.getAllByRole('option').map((option) => option.textContent?.trim())
@@ -843,7 +917,9 @@ test('the supplier filter combines with search and the group selector', async ()
     ],
   })
   const count = await screen.findByText('3 / 3 models')
-  await user.click(screen.getByRole('combobox', { name: 'Supplier' }))
+  const supplier = screen.getByRole('combobox', { name: 'Supplier' })
+  await waitFor(() => expect(supplier).toBeEnabled())
+  await user.click(supplier)
   await user.click(screen.getByRole('option', { name: 'Acme Labs' }))
   expect(count).toHaveTextContent('2 / 3 models')
   await user.type(screen.getByRole('searchbox'), 'beta')
@@ -1240,6 +1316,255 @@ test('a channel edit refreshes the expanded routing cards without a reload', asy
           'model-beta'
     )
   ).toHaveLength(0)
+})
+
+test('a login-plugin Key opens its own account manager without a channel-page provider', async () => {
+  const user = userEvent.setup()
+  const { post } = renderModelsPage({
+    canManageKeys: true,
+    channelDetails: {
+      2: {
+        ...channelRow(2),
+        type: 61,
+        name: 'Routing plugin channel',
+        base_url: 'https://routing-plugin.example.test',
+        setting: JSON.stringify({ task_plugin_key: 'routing-login' }),
+      },
+    },
+    taskPlugins: [
+      {
+        key: 'routing-login',
+        name: 'Routing Login',
+        models: ['model-alpha'],
+        login: true,
+      },
+    ],
+  })
+  await user.click(
+    await screen.findByRole('button', { name: 'Expand Keys for model-alpha' })
+  )
+  await user.click(
+    await screen.findByRole('button', {
+      name: 'Edit Channel: Channel Two · Backup',
+    })
+  )
+  const editor = await screen.findByRole('dialog', { name: 'Edit Channel' })
+  expect(
+    await within(editor).findByDisplayValue('Routing plugin channel')
+  ).toBeVisible()
+  expect(await within(editor).findByText('Routing account')).toBeVisible()
+  await user.click(within(editor).getByRole('button', { name: 'Manage Keys' }))
+  const manager = await screen.findByRole('dialog', {
+    name: /Multi-Key Management/,
+  })
+  expect(await within(manager).findByText('Routing allocation')).toBeVisible()
+  expect(post).toHaveBeenCalledWith(
+    '/api/channel/multi_key/manage',
+    expect.objectContaining({ channel_id: 2, action: 'get_key_status' }),
+    expect.anything()
+  )
+  await user.keyboard('{Escape}')
+  await waitFor(() => expect(manager).not.toBeInTheDocument())
+  expect(editor).toBeVisible()
+  await user.keyboard('{Escape}')
+  await waitFor(() => expect(editor).not.toBeInTheDocument())
+  expect(
+    screen.getByRole('list', { name: 'Keys for model-alpha' })
+  ).toBeVisible()
+})
+
+test('the supplier selector includes assignments beyond the first 100 vendors', async () => {
+  const user = userEvent.setup()
+  const allVendors = Array.from({ length: 101 }, (_, index) => ({
+    id: 101 - index,
+    name: `Supplier ${101 - index}`,
+  }))
+  const { get, client } = renderModelsPage({ vendors: allVendors })
+  await screen.findByText('2 / 2 models')
+  await waitFor(() => expect(client.isFetching()).toBe(0))
+  await user.click(screen.getByRole('combobox', { name: 'Supplier' }))
+  await user.click(await screen.findByRole('option', { name: 'Supplier 1' }))
+  expect(screen.getByText('1 / 2 models')).toBeVisible()
+  expect(screen.getByRole('heading', { name: 'model-alpha' })).toBeVisible()
+  expect(
+    screen.queryByRole('heading', { name: 'model-beta' })
+  ).not.toBeInTheDocument()
+  expect(get).toHaveBeenCalledWith(
+    '/api/vendors/',
+    expect.objectContaining({ params: { p: 2, page_size: 100 } })
+  )
+  expect(
+    get.mock.calls.filter(([url]) => url === '/api/vendors/')
+  ).toHaveLength(2)
+})
+
+test('a failed later supplier page offers Retry instead of a successful partial selector', async () => {
+  const user = userEvent.setup()
+  const allVendors = Array.from({ length: 101 }, (_, index) => ({
+    id: 101 - index,
+    name: `Supplier ${101 - index}`,
+  }))
+  const { allowVendorPages } = renderModelsPage({
+    vendors: allVendors,
+    failVendorPage: 2,
+  })
+  expect(await screen.findByText('Supplier page failed')).toBeVisible()
+  expect(screen.getByRole('combobox', { name: 'Supplier' })).toBeDisabled()
+  allowVendorPages()
+  await user.click(screen.getByRole('button', { name: 'Retry' }))
+  const supplier = screen.getByRole('combobox', { name: 'Supplier' })
+  await waitFor(() => expect(supplier).toBeEnabled())
+  await user.click(supplier)
+  await user.click(await screen.findByRole('option', { name: 'Supplier 1' }))
+  expect(screen.getByRole('heading', { name: 'model-alpha' })).toBeVisible()
+})
+
+test('expanded offscreen cards retain their order but pause reads until visible again', async () => {
+  vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
+  const observed = new Map<Element, IntersectionObserverCallback>()
+  vi.stubGlobal(
+    'IntersectionObserver',
+    class {
+      constructor(private callback: IntersectionObserverCallback) {}
+      observe(target: Element) {
+        observed.set(target, this.callback)
+      }
+      disconnect() {}
+    }
+  )
+  const user = userEvent.setup()
+  const { get, client } = renderModelsPage()
+  const alpha = await screen.findByRole('button', {
+    name: 'Expand Keys for model-alpha',
+  })
+  const beta = screen.getByRole('button', {
+    name: 'Expand Keys for model-beta',
+  })
+  const alphaCard = screen.getByRole('article', { name: 'model-alpha' })
+  const betaCard = screen.getByRole('article', { name: 'model-beta' })
+  act(() => {
+    observed.get(alphaCard)?.(
+      [{ target: alphaCard, isIntersecting: true } as IntersectionObserverEntry],
+      {} as IntersectionObserver
+    )
+    observed.get(betaCard)?.(
+      [{ target: betaCard, isIntersecting: true } as IntersectionObserverEntry],
+      {} as IntersectionObserver
+    )
+  })
+  await user.click(alpha)
+  await user.click(beta)
+  await screen.findByRole('list', { name: 'Keys for model-beta' })
+  await waitFor(() => expect(client.isFetching()).toBe(0))
+  act(() => {
+    observed.get(alphaCard)?.(
+      [{ target: alphaCard, isIntersecting: false } as IntersectionObserverEntry],
+      {} as IntersectionObserver
+    )
+  })
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(180_000)
+  })
+  await waitFor(() => expect(client.isFetching()).toBe(0))
+  const alphaReads = get.mock.calls.filter(
+    ([url, config]) =>
+      url === '/api/channel/model_key_route/order' &&
+      (config?.params as { model?: string } | undefined)?.model === 'model-alpha'
+  )
+  expect(alphaReads).toHaveLength(1)
+  expect(
+    get.mock.calls.filter(
+      ([url, config]) =>
+        url === '/api/channel/model_key_route/order' &&
+        (config?.params as { model?: string } | undefined)?.model === 'model-beta'
+    )
+  ).toHaveLength(7)
+  expect(alpha).toHaveAttribute('aria-expanded', 'true')
+  expect(
+    within(
+      screen.getByRole('list', { name: 'Keys for model-alpha' })
+    ).getByText('Primary')
+  ).toBeVisible()
+  act(() => {
+    observed.get(alphaCard)?.(
+      [{ target: alphaCard, isIntersecting: true } as IntersectionObserverEntry],
+      {} as IntersectionObserver
+    )
+  })
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(30_000)
+  })
+  await waitFor(() => expect(client.isFetching()).toBe(0))
+  expect(
+    get.mock.calls.filter(
+      ([url, config]) =>
+        url === '/api/channel/model_key_route/order' &&
+        (config?.params as { model?: string } | undefined)?.model === 'model-alpha'
+    )
+  ).toHaveLength(2)
+})
+
+test('61 expanded cards stay below the three-minute API budget and can still save', async () => {
+  vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
+  vi.stubGlobal(
+    'IntersectionObserver',
+    class {
+      constructor(private callback: IntersectionObserverCallback) {}
+      observe(target: Element) {
+        this.callback(
+          [{ target, isIntersecting: true } as IntersectionObserverEntry],
+          this as unknown as IntersectionObserver
+        )
+      }
+      disconnect() {}
+    }
+  )
+  const models = Array.from({ length: 61 }, (_, index) => ({
+    ...catalog[0],
+    model: `budget-model-${index + 1}`,
+  }))
+  const { get, post, client } = renderModelsPage({ models })
+  await screen.findByRole('button', { name: 'Expand Keys for budget-model-61' })
+  act(() => {
+    for (const trigger of screen.getAllByRole('button', {
+      name: /^Expand Keys for budget-model-/,
+    })) {
+      fireEvent.click(trigger)
+    }
+  })
+  await waitFor(() => expect(client.isFetching()).toBe(0))
+  expect(
+    get.mock.calls.filter(([url]) => url === '/api/channel/model_key_route/order')
+  ).toHaveLength(61)
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(180_000)
+  })
+  await waitFor(() => expect(client.isFetching()).toBe(0))
+  expect(get.mock.calls.length).toBeLessThan(360)
+  expect(
+    get.mock.calls.filter(([url]) => url === '/api/channel/model_key_route/order')
+      .length
+  ).toBeGreaterThan(61)
+  const first = screen.getByRole('list', { name: 'Keys for budget-model-1' })
+  fireEvent.keyDown(
+    within(first).getByRole('button', { name: 'Reorder Key Backup' }),
+    { key: 'ArrowLeft' }
+  )
+  await waitFor(() =>
+    expect(post).toHaveBeenCalledWith(
+      '/api/channel/model_key_route/order',
+      expect.objectContaining({
+        model: 'budget-model-1',
+        entry_ids: ['9007199254740995', '9007199254740993'],
+      }),
+      expect.anything()
+    )
+  )
+  expect(
+    await within(
+      screen.getByRole('article', { name: 'budget-model-1' })
+    ).findByText('Custom order')
+  ).toBeVisible()
 })
 
 test('channel-read denial falls back to metadata once', async () => {
