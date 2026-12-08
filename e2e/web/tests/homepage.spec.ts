@@ -101,6 +101,14 @@ test('homepage keeps public navigation, real site age and console access on desk
   expect(await mobileMenu.evaluate((element) => getComputedStyle(element).backgroundColor)).not.toBe(
     'rgba(255, 255, 255, 0.98)'
   )
+  await expect(mobileMenu).toHaveCSS('opacity', '1')
+  await expect
+    .poll(() =>
+      mobileMenu.locator('nav a').evaluateAll((links) =>
+        links.every((link) => getComputedStyle(link).opacity === '1')
+      )
+    )
+    .toBe(true)
   await expect(mobileMenu.getByRole('link', { name: 'Rankings' })).toHaveCSS(
     'color',
     'rgb(188, 203, 203)'
