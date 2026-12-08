@@ -426,4 +426,3 @@ Queue labels are scheduling evidence; verify current files and completed notes b
 ## Outstanding evidence, not user questions
 
 Exact #63 failure identities come from its completed logs. Browser helper availability comes from p2's worktree and published exports. PR readiness comes from final-head checks plus independent review. Retired branch/worktree cleanup comes after per-branch integration/preservation checks. These checks are owned by the coordinator and assigned implementers, not delegated to the user to investigate.
-

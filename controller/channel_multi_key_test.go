@@ -698,6 +698,256 @@ func TestMultiKeyManageKeepsKeyScopesOnTheirKey(t *testing.T) {
 	assert.Equal(t, "manual-model,model-a,model-b,model-c,model-new", loaded.Models, "clearing a key scope never shrinks the channel catalog")
 }
 
+func TestMultiKeyNameFollowsStableAllocation(t *testing.T) {
+	rootID := setupChannelCreateTest(t)
+	common.MemoryCacheEnabled = true
+	const credential = "name-duplicate-secret"
+	const name = "  第二个凭据 🗝️\n保留空白  "
+	const remark = "Independent allocation remark"
+	for _, invalid := range []string{string([]byte{0xff}), strings.Repeat("界", 256), "nul\x00name"} {
+		entry := model.ChannelKeyEntry{Name: "unchanged", Remark: remark}
+		require.Error(t, entry.SetName(invalid))
+		assert.Equal(t, "unchanged", entry.Name)
+		assert.Equal(t, remark, entry.Remark)
+	}
+	for _, multi := range []bool{false, true} {
+		t.Run(fmt.Sprintf("multi=%t", multi), func(t *testing.T) {
+			channel := &model.Channel{Name: t.Name(), Type: constant.ChannelTypeOpenAI,
+				Key: credential, Models: "m", Group: "default", Status: common.ChannelStatusEnabled}
+			if multi {
+				channel.Key += "\n" + credential
+				channel.ChannelInfo = model.ChannelInfo{IsMultiKey: true, MultiKeySize: 2}
+			}
+			require.NoError(t, channel.Insert())
+			t.Cleanup(func() { require.NoError(t, channel.Delete()) })
+			loaded, err := model.MutateChannelKeyEntries(t.Context(), channel.Id, channel.ChannelInfo.KeyEntryRevision, func(_ *gorm.DB, _ *model.Channel, entries []model.ChannelKeyEntry) ([]model.ChannelKeyEntry, []model.ChannelKeyEntry, error) {
+				if err := entries[0].SetRemark(remark); err != nil {
+					return nil, nil, err
+				}
+				entries[0].ConfigRevision++
+				return entries, nil, nil
+			})
+			require.NoError(t, err)
+			model.InitChannelCache()
+			target := loaded.KeyEntryIDs[0]
+			entryID := strconv.FormatInt(target, 10)
+			staleRev := loaded.KeyEntryRevisions[0]
+			for _, tc := range []struct {
+				name         string
+				action       string
+				value        *string
+				stale        bool
+				missingID    bool
+				missingRev   bool
+				zeroRev      bool
+				badID        bool
+				mismatch     bool
+				rejected     bool
+				failureTable string
+			}{
+				{name: "set independent name", action: "set_key_name", value: common.GetPointer(name)},
+				{name: "reorder keeps name", action: "reorder_keys"},
+				{name: "clone keeps name with fresh allocation IDs", action: "copy_channel"},
+				{name: "unrelated channel edit keeps name", action: "update_channel"},
+				{name: "stale revision rejected", action: "set_key_name", value: common.GetPointer("stale"), stale: true, rejected: true},
+				{name: "missing name rejected", action: "set_key_name", rejected: true},
+				{name: "missing stable ID rejected", action: "set_key_name", value: common.GetPointer("missing ID"), missingID: true, rejected: true},
+				{name: "missing revision rejected", action: "set_key_name", value: common.GetPointer("missing revision"), missingRev: true, rejected: true},
+				{name: "nonpositive revision rejected", action: "set_key_name", value: common.GetPointer("zero revision"), zeroRev: true, rejected: true},
+				{name: "noncanonical ID rejected", action: "set_key_name", value: common.GetPointer("invalid ID"), badID: true, rejected: true},
+				{name: "mismatched index rejected", action: "set_key_name", value: common.GetPointer("wrong index"), mismatch: true, rejected: true},
+				{name: "too long rejected", action: "set_key_name", value: common.GetPointer(strings.Repeat("界", 256)), rejected: true},
+				{name: "NUL rejected", action: "set_key_name", value: common.GetPointer("nul\x00name"), rejected: true},
+				{name: "audit failure rolls back", action: "set_key_name", value: common.GetPointer("audit rollback"), rejected: true, failureTable: "audit_event_outbox"},
+				{name: "entry write failure rolls back", action: "set_key_name", value: common.GetPointer("entry rollback"), rejected: true, failureTable: "channel_key_entries"},
+				{name: "255 Unicode characters preserved", action: "set_key_name", value: common.GetPointer(strings.Repeat("🗝", 255))},
+				{name: "clear name", action: "set_key_name", value: common.GetPointer("")},
+			} {
+				if tc.action == "reorder_keys" && !multi {
+					continue
+				}
+				t.Run(tc.name, func(t *testing.T) {
+					position := slices.Index(loaded.KeyEntryIDs, target)
+					require.GreaterOrEqual(t, position, 0)
+					if tc.action == "copy_channel" {
+						response := httptest.NewRecorder()
+						c, _ := gin.CreateTestContext(response)
+						c.Set("id", rootID)
+						c.Set("role", common.RoleRootUser)
+						c.Params = gin.Params{{Key: "id", Value: strconv.Itoa(channel.Id)}}
+						c.Request = httptest.NewRequest(http.MethodPost, "/api/channel/copy/"+strconv.Itoa(channel.Id), nil)
+						CopyChannel(c)
+						var copied struct {
+							Success bool `json:"success"`
+							Data    struct {
+								ID int `json:"id"`
+							} `json:"data"`
+						}
+						require.NoError(t, common.Unmarshal(response.Body.Bytes(), &copied))
+						require.True(t, copied.Success, response.Body.String())
+						clone, err := model.GetChannelById(copied.Data.ID, true)
+						require.NoError(t, err)
+						t.Cleanup(func() { require.NoError(t, clone.Delete()) })
+						require.Len(t, clone.KeyEntryIDs, len(loaded.KeyEntryIDs))
+						for i, id := range clone.KeyEntryIDs {
+							assert.NotContains(t, loaded.KeyEntryIDs, id)
+							assert.Equal(t, loaded.KeyEntryNames[loaded.KeyEntryIDs[i]], clone.KeyEntryNames[id])
+						}
+						assert.Equal(t, name, clone.KeyEntryNames[clone.KeyEntryIDs[position]])
+						assert.NotContains(t, response.Body.String(), credential)
+						return
+					}
+					if tc.action == "update_channel" {
+						response := putUpdateChannel(t, rootID, common.RoleRootUser, fmt.Sprintf(`{"id":%d,"name":"renamed-channel"}`, channel.Id))
+						var result struct {
+							Success bool `json:"success"`
+						}
+						require.NoError(t, common.Unmarshal(response.Body.Bytes(), &result))
+						require.True(t, result.Success, response.Body.String())
+						next, err := model.GetChannelById(channel.Id, true)
+						require.NoError(t, err)
+						assert.Equal(t, loaded.KeyEntryNames, next.KeyEntryNames)
+						assert.Equal(t, loaded.KeyEntryRemarks, next.KeyEntryRemarks)
+						assert.Equal(t, loaded.KeyEntryRevisions, next.KeyEntryRevisions)
+						model.InitChannelCache()
+						cached, err := model.CacheGetChannel(channel.Id)
+						require.NoError(t, err)
+						assert.Equal(t, name, cached.KeyEntryNames[target])
+						loaded = next
+						return
+					}
+					beforeName := loaded.KeyEntryNames[target]
+					revision := loaded.KeyEntryRevisions[position]
+					request := MultiKeyManageRequest{ChannelId: channel.Id, Action: tc.action, KeyEntryID: entryID, ExpectedRev: &revision, Name: tc.value}
+					if tc.stale {
+						request.ExpectedRev = &staleRev
+					}
+					if tc.missingID {
+						request.KeyEntryID = ""
+						request.KeyIndex = &position
+					}
+					if tc.missingRev {
+						request.ExpectedRev = nil
+					}
+					if tc.zeroRev {
+						request.ExpectedRev = common.GetPointer(int64(0))
+					}
+					if tc.badID {
+						request.KeyEntryID = "0" + entryID
+					}
+					if tc.mismatch {
+						request.KeyIndex = common.GetPointer(position + 1)
+					}
+					if tc.action == "reorder_keys" {
+						request.ExpectedRevision = &loaded.ChannelInfo.KeyEntryRevision
+						request.KeyEntryIDs = []string{loaded.KeyEntryIDStrings[1], entryID}
+					}
+					injected := false
+					if tc.failureTable != "" {
+						const callback = "test:name-save-failure"
+						fail := func(tx *gorm.DB) {
+							if tx.Statement.Table == tc.failureTable {
+								injected = true
+								_ = tx.AddError(gorm.ErrInvalidDB)
+							}
+						}
+						require.NoError(t, model.DB.Callback().Create().Before("gorm:create").Register(callback, fail))
+						require.NoError(t, model.DB.Callback().Update().Before("gorm:update").Register(callback, fail))
+						t.Cleanup(func() {
+							require.NoError(t, model.DB.Callback().Create().Remove(callback))
+							require.NoError(t, model.DB.Callback().Update().Remove(callback))
+						})
+					}
+					response := postMultiKeyManage(t, rootID, request)
+					assert.Equal(t, tc.failureTable != "", injected)
+					var result struct {
+						Success bool `json:"success"`
+						Data    struct {
+							ID       string `json:"key_entry_id"`
+							Rev      int64  `json:"rev"`
+							Revision int64  `json:"revision"`
+							Name     string `json:"name"`
+						} `json:"data"`
+					}
+					require.NoError(t, common.Unmarshal(response.Body.Bytes(), &result))
+					if tc.action == "reorder_keys" {
+						assert.Equal(t, http.StatusOK, response.Code)
+					}
+					require.Equal(t, !tc.rejected, result.Success, response.Body.String())
+					assert.NotContains(t, response.Body.String(), credential)
+					if tc.stale {
+						assert.Equal(t, http.StatusConflict, response.Code)
+					}
+					next, err := model.GetChannelById(channel.Id, true)
+					require.NoError(t, err)
+					wantName := beforeName
+					if tc.rejected {
+						assert.Equal(t, loaded.KeyEntryRevisions, next.KeyEntryRevisions)
+						assert.Equal(t, loaded.ChannelInfo.KeyEntryRevision, next.ChannelInfo.KeyEntryRevision)
+					} else if tc.action == "set_key_name" {
+						wantName = *tc.value
+						assert.Equal(t, entryID, result.Data.ID)
+						assert.Equal(t, revision+1, result.Data.Rev)
+						assert.Equal(t, loaded.ChannelInfo.KeyEntryRevision+1, result.Data.Revision)
+						assert.Equal(t, wantName, result.Data.Name)
+					} else {
+						assert.Equal(t, target, next.KeyEntryIDs[1])
+					}
+					assert.Equal(t, wantName, next.KeyEntryNames[target])
+					assert.Equal(t, remark, next.KeyEntryRemarks[target])
+					entry, err := model.ChannelKeyEntryByID(channel.Id, target)
+					require.NoError(t, err)
+					assert.Equal(t, wantName, entry.Name)
+					assert.Equal(t, remark, entry.Remark)
+					cached, err := model.CacheGetChannel(channel.Id)
+					require.NoError(t, err)
+					assert.Equal(t, next.KeyEntryNames, cached.KeyEntryNames)
+					list := postMultiKeyManage(t, rootID, MultiKeyManageRequest{ChannelId: channel.Id, Action: "get_key_status"})
+					var status struct {
+						Success bool                   `json:"success"`
+						Data    MultiKeyStatusResponse `json:"data"`
+					}
+					require.NoError(t, common.Unmarshal(list.Body.Bytes(), &status))
+					require.True(t, status.Success, list.Body.String())
+					position = slices.Index(next.KeyEntryIDs, target)
+					require.Len(t, status.Data.Keys, len(next.KeyEntryIDs))
+					assert.Equal(t, entryID, status.Data.Keys[position].Id)
+					assert.Equal(t, wantName, status.Data.Keys[position].Name)
+					assert.Equal(t, remark, status.Data.Keys[position].Remark)
+					selected := newSingleKeyChannel(next, credential, position)
+					assert.Equal(t, map[int64]string{target: wantName}, selected.KeyEntryNames)
+					assert.Empty(t, newSingleKeyChannel(next, "ad-hoc-credential").KeyEntryNames)
+					if multi {
+						neighbor := next.KeyEntryIDs[1-position]
+						assert.Empty(t, next.KeyEntryNames[neighbor], "equal credentials retain independent names")
+					}
+					loaded = next
+				})
+			}
+			var audits []model.AuditEventOutbox
+			require.NoError(t, model.DB.Where("action = ?", "channel.multi_key_manage").Find(&audits).Error)
+			count := 0
+			for _, audit := range audits {
+				var params map[string]any
+				require.NoError(t, common.UnmarshalJsonStr(audit.ParamsJson, &params))
+				if params["action"] != "set_key_name" || params["entry_id"] != entryID {
+					continue
+				}
+				count++
+				assert.True(t, audit.Success)
+				assert.Equal(t, []any{"name"}, params["fields"])
+				assert.Contains(t, params, "rev")
+				assert.Contains(t, params, "revision")
+				assert.NotContains(t, params, "name", "audit records the field, not the submitted name")
+				assert.NotContains(t, audit.ParamsJson, credential)
+				assert.NotContains(t, audit.ParamsJson, name)
+			}
+			assert.Equal(t, 3, count, "only committed name changes enqueue success audits")
+			assert.False(t, model.ChannelBudgetsEnabled(), "name edits do not require the quota ledger")
+		})
+	}
+}
+
 func TestMultiKeyRemarkFollowsStableAllocation(t *testing.T) {
 	rootID := setupChannelCreateTest(t)
 	common.MemoryCacheEnabled = true
@@ -891,48 +1141,51 @@ func TestMultiKeyRemarkRejectsInvalidAndRollsBack(t *testing.T) {
 	ordinary := &model.User{Username: "remark-denied", Role: common.RoleCommonUser, Status: common.UserStatusEnabled, AffCode: "remark-denied"}
 	require.NoError(t, model.DB.Create(ordinary).Error)
 	t.Cleanup(func() { require.NoError(t, model.DB.Unscoped().Delete(ordinary).Error) })
-	for _, tc := range []struct {
-		name   string
-		role   int
-		scoped bool
-	}{
-		{name: "ordinary user", role: common.RoleCommonUser},
-		{name: "root PAT without sensitive scope", role: common.RoleRootUser, scoped: true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			payload, err := common.Marshal(MultiKeyManageRequest{ChannelId: channel.Id, Action: "set_key_remark", KeyEntryID: entryID, ExpectedRev: &rev, Remark: common.GetPointer("forbidden")})
-			require.NoError(t, err)
-			response := httptest.NewRecorder()
-			c, _ := gin.CreateTestContext(response)
-			userID := rootID
-			if !tc.scoped {
-				userID = ordinary.Id
-			}
-			c.Set("id", userID)
-			c.Set("role", tc.role)
-			if tc.scoped {
-				c.Set("access_token_id", 1)
-				c.Set("access_token_scopes", []string{service.AccessTokenScopeOf(authz.ChannelOperate)})
-			}
-			c.Request = httptest.NewRequest(http.MethodPost, "/api/channel/multi_key/manage", bytes.NewReader(payload))
-			c.Request.Header.Set("Content-Type", "application/json")
-			ManageMultiKeys(c)
-			var result struct {
-				Success bool `json:"success"`
-			}
-			require.NoError(t, common.Unmarshal(response.Body.Bytes(), &result))
-			assert.False(t, result.Success)
-			if tc.scoped {
-				assert.Equal(t, http.StatusForbidden, response.Code)
-			}
-			entry, err := model.ChannelKeyEntryByID(channel.Id, channel.KeyEntryIDs[0])
-			require.NoError(t, err)
-			assert.Empty(t, entry.Remark)
-			assert.Equal(t, rev, entry.ConfigRevision)
-			var audits int64
-			require.NoError(t, model.DB.Model(&model.AuditEventOutbox{}).Count(&audits).Error)
-			assert.Zero(t, audits)
-		})
+	for _, action := range []string{"set_key_remark", "set_key_name"} {
+		for _, tc := range []struct {
+			name   string
+			role   int
+			scoped bool
+		}{
+			{name: "ordinary user", role: common.RoleCommonUser},
+			{name: "root PAT without sensitive scope", role: common.RoleRootUser, scoped: true},
+		} {
+			t.Run(action+"/"+tc.name, func(t *testing.T) {
+				payload, err := common.Marshal(MultiKeyManageRequest{ChannelId: channel.Id, Action: action, KeyEntryID: entryID, ExpectedRev: &rev, Name: common.GetPointer("forbidden"), Remark: common.GetPointer("forbidden")})
+				require.NoError(t, err)
+				response := httptest.NewRecorder()
+				c, _ := gin.CreateTestContext(response)
+				userID := rootID
+				if !tc.scoped {
+					userID = ordinary.Id
+				}
+				c.Set("id", userID)
+				c.Set("role", tc.role)
+				if tc.scoped {
+					c.Set("access_token_id", 1)
+					c.Set("access_token_scopes", []string{service.AccessTokenScopeOf(authz.ChannelOperate)})
+				}
+				c.Request = httptest.NewRequest(http.MethodPost, "/api/channel/multi_key/manage", bytes.NewReader(payload))
+				c.Request.Header.Set("Content-Type", "application/json")
+				ManageMultiKeys(c)
+				var result struct {
+					Success bool `json:"success"`
+				}
+				require.NoError(t, common.Unmarshal(response.Body.Bytes(), &result))
+				assert.False(t, result.Success)
+				if tc.scoped {
+					assert.Equal(t, http.StatusForbidden, response.Code)
+				}
+				entry, err := model.ChannelKeyEntryByID(channel.Id, channel.KeyEntryIDs[0])
+				require.NoError(t, err)
+				assert.Empty(t, entry.Name)
+				assert.Empty(t, entry.Remark)
+				assert.Equal(t, rev, entry.ConfigRevision)
+				var audits int64
+				require.NoError(t, model.DB.Model(&model.AuditEventOutbox{}).Count(&audits).Error)
+				assert.Zero(t, audits)
+			})
+		}
 	}
 }
 
@@ -1700,6 +1953,25 @@ func TestChannelAllocationsDedupConservesUsageAndConflicts(t *testing.T) {
 	protocolResponse = postMultiKeyManage(t, rootID, MultiKeyManageRequest{ChannelId: selected.Id, Action: "set_key_protocol", KeyEntryID: strconv.FormatInt(selected.KeyEntryIDs[1], 10), ExpectedRev: &protocolRev, UpstreamProtocol: common.GetPointer("inherit")})
 	require.NoError(t, common.Unmarshal(protocolResponse.Body.Bytes(), &protocolResult))
 	require.True(t, protocolResult.Success, protocolResponse.Body.String())
+	// Names are independent policy too: unequal names prevent a merge, and
+	// equal names survive on the stable survivor rather than being erased.
+	const sharedName = "Named duplicate allocation"
+	for i := range 2 {
+		entry, err := model.ChannelKeyEntryByID(selected.Id, selected.KeyEntryIDs[i])
+		require.NoError(t, err)
+		response := postMultiKeyManage(t, rootID, MultiKeyManageRequest{ChannelId: selected.Id, Action: "set_key_name", KeyEntryID: strconv.FormatInt(entry.Id, 10), ExpectedRev: &entry.ConfigRevision, Name: common.GetPointer(sharedName)})
+		var saved struct {
+			Success bool `json:"success"`
+		}
+		require.NoError(t, common.Unmarshal(response.Body.Bytes(), &saved))
+		require.True(t, saved.Success, response.Body.String())
+		if i == 0 {
+			differentNames := postMultiKeyManage(t, rootID, MultiKeyManageRequest{ChannelId: selected.Id, Action: "deduplicate_keys"})
+			require.NoError(t, common.Unmarshal(differentNames.Body.Bytes(), &distinct))
+			require.True(t, distinct.Success, differentNames.Body.String())
+			assert.Empty(t, distinct.Data.Groups, "equal credential text cannot erase an independent name")
+		}
+	}
 	previewResponse := postMultiKeyManage(t, rootID, MultiKeyManageRequest{ChannelId: selected.Id, Action: "deduplicate_keys"})
 	var decoded struct {
 		Success bool                `json:"success"`
@@ -1720,6 +1992,7 @@ func TestChannelAllocationsDedupConservesUsageAndConflicts(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, loaded.KeyEntryIDs, 2)
 	assert.Equal(t, selected.KeyEntryIDs[0], loaded.KeyEntryIDs[0])
+	assert.Equal(t, sharedName, loaded.KeyEntryNames[loaded.KeyEntryIDs[0]])
 	assert.Equal(t, rootID, loaded.ChannelInfo.MultiKeyUsers[1])
 	view, err := model.ReadChannelBudget(context.Background(), model.BudgetScopeKey, loaded.KeyEntryIDs[0])
 	require.NoError(t, err)
