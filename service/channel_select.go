@@ -341,7 +341,14 @@ func selectModelKeyRoute(c *gin.Context, group, modelName string, filters []dto.
 	}
 	excluded := state.KeyRouteChannelExclusions()
 	userID := c.GetInt("id")
-	for _, ref := range model.ModelKeyRouteFor(group, modelName) {
+	// Saved allocations come first, then Keys that started serving the model
+	// after the order was saved (the console's appended New Keys), then the
+	// ordinary priority fallback below.
+	routeRefs := model.ModelKeyRouteFor(group, modelName)
+	if len(routeRefs) > 0 {
+		routeRefs = append(routeRefs, model.ModelKeyRouteRemainderFor(group, modelName)...)
+	}
+	for _, ref := range routeRefs {
 		if ref.EntryID <= 0 || slices.Contains(state.TriedKeyEntryIDs, ref.EntryID) || slices.Contains(excluded, ref.ChannelID) {
 			continue
 		}
