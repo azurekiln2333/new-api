@@ -624,7 +624,7 @@ func rememberChannelWaitCandidate(c *gin.Context, channelID int, group string) {
 	if allocation.ChannelID != channelID {
 		allocation = model.ChannelAllocation{}
 	}
-	if len(selections) < 256 && !slices.ContainsFunc(selections, func(candidate channelWaitSelection) bool {
+	if !slices.ContainsFunc(selections, func(candidate channelWaitSelection) bool {
 		if candidate.channelID != channelID {
 			return false
 		}

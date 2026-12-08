@@ -192,6 +192,7 @@ func main() {
 	}
 	fmt.Printf("database=%s version=%s log_database=%s shared=%t phase=%s\n", common.MainDatabaseType(), version, expectedLogDialect, shared, phase)
 	verifyRequestErrorMonitorMigration(phase, shared, logTables)
+	verifyChannelCapacityMigration(phase, shared, logTables)
 
 	if phase == "seed" {
 		if _, err := os.Stat(allocationManifestPath()); !os.IsNotExist(err) {
@@ -215,6 +216,91 @@ func main() {
 		}
 		verifyAllocationMigration()
 	}
+}
+
+// Use physical tables so this same probe compiles against releases predating
+// durable capacity policies. The seeded boot state must survive both startups.
+func verifyChannelCapacityMigration(phase string, shared bool, logTables []string) {
+	manifestPath := os.Getenv("REDEMPTION_INDEX_MANIFEST") + ".channel-capacity.json"
+	var previous []migrationTableSnapshot
+	if phase != "seed" && phase != "fresh-first" {
+		encoded, err := os.ReadFile(manifestPath)
+		if err != nil {
+			fail("read channel capacity migration manifest: %v", err)
+		}
+		if err := common.Unmarshal(encoded, &previous); err != nil {
+			fail("decode channel capacity migration manifest: %v", err)
+		}
+	}
+	tables := []string{"channel_capacity_policies", "channel_capacity_participants"}
+	policyExists := model.DB.Migrator().HasTable(tables[0])
+	participantExists := model.DB.Migrator().HasTable(tables[1])
+	if policyExists != participantExists || phase != "seed" && !policyExists {
+		fail("channel capacity startup must create both primary tables")
+	}
+	current := make([]migrationTableSnapshot, 0, len(tables))
+	for i, table := range tables {
+		if !shared && slices.Contains(logTables, table) {
+			fail("primary-only channel capacity table %s was created in LOG_DB", table)
+		}
+		if !policyExists {
+			continue
+		}
+		snapshot := readMigrationTable(table)
+		primary := []string{"channel_id"}
+		required := []string{"channel_id", "generation", "fingerprint", "pending_fingerprint"}
+		if i == 1 {
+			primary = []string{"channel_id", "boot_id"}
+			required = []string{"channel_id", "boot_id", "active", "retired"}
+		}
+		if !slices.Equal(snapshot.PrimaryKeys, primary) {
+			fail("channel capacity table %s changed primary identity: %v", table, snapshot.PrimaryKeys)
+		}
+		for _, column := range required {
+			if !slices.Contains(snapshot.Columns, column) {
+				fail("channel capacity table %s is missing %s", table, column)
+			}
+		}
+		if len(previous) == 0 {
+			if len(snapshot.Rows) != 0 {
+				fail("first channel capacity startup must not invent active boots or policy rows")
+			}
+			// No foreign key is imposed: a retained retired boot can outlive its
+			// channel. Preserve this durable fence and a distinct active epoch.
+			rows := []map[string]any{{"channel_id": 2000000001, "generation": 7, "fingerprint": strings.Repeat("a", 64), "pending_fingerprint": strings.Repeat("b", 64)}}
+			if i == 1 {
+				rows = []map[string]any{
+					{"channel_id": 2000000001, "boot_id": "11111111-1111-4111-8111-111111111111", "active": true, "retired": false},
+					{"channel_id": 2000000001, "boot_id": "22222222-2222-4222-8222-222222222222", "active": false, "retired": true},
+				}
+			}
+			for _, row := range rows {
+				if err := model.DB.Table(table).Create(&row).Error; err != nil {
+					fail("seed durable channel capacity state: %v", err)
+				}
+			}
+			snapshot = readMigrationTable(table)
+		} else {
+			if len(previous) != len(tables) || previous[i].Table != table {
+				fail("incomplete channel capacity migration manifest")
+			}
+			if !slices.Equal(previous[i].Columns, snapshot.Columns) || !reflect.DeepEqual(previous[i].Indexes, snapshot.Indexes) {
+				fail("channel capacity schema changed across startup: %s", table)
+			}
+			assertMigrationTable(previous[i], snapshot, 0)
+		}
+		assertMigrationConstraints(snapshot)
+		assertMigrationTable(snapshot, readMigrationTable(table), 0)
+		current = append(current, snapshot)
+	}
+	encoded, err := common.Marshal(current)
+	if err != nil {
+		fail("encode channel capacity migration manifest: %v", err)
+	}
+	if err := os.WriteFile(manifestPath, encoded, 0600); err != nil {
+		fail("write channel capacity migration manifest: %v", err)
+	}
+	fmt.Printf("verified durable channel capacity migration phase=%s tables=%d active_and_retired_preserved=%t\n", phase, len(current), len(current) == 2)
 }
 
 // Maps and physical table names keep this probe buildable in the released
