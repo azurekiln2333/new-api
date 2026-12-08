@@ -7,7 +7,12 @@ handoff from Codex `wAC:pB`, including the Pi conversations, and continuation of
 the same approved task. New coordinator is `wAC:pC`, session
 `01a25740-63f0-7731-907e-0db8cbd57a24`; the existing task was activated for this
 session without creating another task. The user also requested closing pB after
-recovery. Closure is pending until its still-running manager-UX worker is recovered.
+recovery. `herdr pane close wAC:pB` returned `type: ok`; a fresh inventory contains
+only coordinator pC and the four working Pi p2/p3/p4/p5 in this workspace.
+The old manager-UX worker's transcript, implementation boundary and eleven dirty
+paths were additionally captured in `manager-before-pane-close/`. Its app-server
+thread still reports active, so it retains source ownership until a fresh final
+handoff or a verified stopped state; no duplicate editor has been dispatched.
 
 The final manual-checkin message in the old Codex session was explicitly
 withdrawn by the user and is excluded from this repository's requirements.

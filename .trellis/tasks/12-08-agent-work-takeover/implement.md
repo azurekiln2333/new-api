@@ -7,7 +7,7 @@
 - [x] Exclude the old supervisor's withdrawn manual-checkin message; retain R14-R19.
 - [x] Activate this existing approved task and notify four working Pi of pC ownership.
 - [x] Preserve ten dirty worktrees in the legal Temp handoff folder.
-- [ ] Recover the old manager-UX worker's exact progress, then close only `wAC:pB`
+- [x] Recover the old manager-UX worker's exact progress, then close only `wAC:pB`
   as requested and verify pC plus all four Pi remain.
 - [ ] Finish PR71 integration/release, PR70 Name merge conflicts, PR72 light-header
   contrast and full hosted/visual acceptance, PR73 database acceptance.
