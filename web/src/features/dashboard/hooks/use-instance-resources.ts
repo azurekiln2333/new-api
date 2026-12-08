@@ -19,6 +19,8 @@ For commercial licensing, please contact support@quantumnous.com
 import { useQuery } from '@tanstack/react-query'
 import { useCallback, useMemo, useState } from 'react'
 
+import { usePageVisible } from '@/hooks/use-polling-visibility'
+
 import { getInstanceResourceSummary } from '../api'
 import type { InstanceResourceSummary } from '../types'
 
@@ -51,10 +53,13 @@ function saveOrder(ids: number[]) {
  * whatever order the server returns, so reordering never changes the stable
  * instance key.
  */
-export function useInstanceResourceSummary() {
+export function useInstanceResourceSummary(active = true) {
+  const pageVisible = usePageVisible()
   const query = useQuery({
     queryKey: ['dashboard', 'overview', 'instance-resources'],
     queryFn: async ({ signal }) => getInstanceResourceSummary(signal),
+    enabled: active && pageVisible,
+    refetchIntervalInBackground: false,
     staleTime: 30 * 1000,
     refetchInterval: 30 * 1000,
   })

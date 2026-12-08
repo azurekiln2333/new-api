@@ -16,8 +16,19 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { render, screen, waitFor, within } from '@testing-library/react'
+import {
+  focusManager,
+  QueryClient,
+  QueryClientProvider,
+} from '@tanstack/react-query'
+import {
+  act,
+  render,
+  renderHook,
+  screen,
+  waitFor,
+  within,
+} from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 
@@ -27,6 +38,7 @@ import { ROLE } from '@/lib/roles'
 import { useAuthStore } from '@/stores/auth-store'
 
 import { NodeSyncIndicator } from '../components/node-sync-indicator'
+import { useNodeSync } from '../hooks/use-node-sync'
 import type { NodeSync, NodeSyncNode, NodeSyncTopicState } from '../types'
 
 const synced: NodeSyncTopicState = {
@@ -72,6 +84,8 @@ beforeEach(() => {
 })
 
 afterEach(() => {
+  focusManager.setFocused(undefined)
+  vi.useRealTimers()
   useAuthStore.getState().auth.setUser(null)
   vi.restoreAllMocks()
 })
@@ -196,6 +210,52 @@ test('a user other than root sends no request and sees nothing', async () => {
   await Promise.resolve()
   expect(api.get).not.toHaveBeenCalled()
   expect(screen.queryByRole('button')).toBeNull()
+})
+
+test('node sync waits fifteen seconds and stops while hidden or its section is collapsed', async () => {
+  vi.useFakeTimers()
+  response = syncData([
+    node('node-a', { options: synced }),
+    node('node-b', { options: lagging }),
+  ])
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  })
+  const view = renderHook(
+    (props: { active: boolean }) => useNodeSync(['options'], props.active),
+    {
+      initialProps: { active: true },
+      wrapper: ({ children }) => (
+        <QueryClientProvider client={client}>{children}</QueryClientProvider>
+      ),
+    }
+  )
+  await vi.waitFor(() => expect(view.result.current.data).toBeDefined())
+  const receiptTime = view.result.current.dataUpdatedAt
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(receiptTime + 14_999 - Date.now())
+  })
+  expect(api.get).toHaveBeenCalledOnce()
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(1)
+  })
+  await vi.waitFor(() => expect(api.get).toHaveBeenCalledTimes(2))
+  act(() => focusManager.setFocused(false))
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(30_000)
+  })
+  expect(api.get).toHaveBeenCalledTimes(2)
+  view.rerender({ active: false })
+  await client.invalidateQueries({ queryKey: ['node-sync'] })
+  act(() => focusManager.setFocused(true))
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(30_000)
+  })
+  expect(api.get).toHaveBeenCalledTimes(2)
+  view.rerender({ active: true })
+  await vi.waitFor(() => expect(api.get).toHaveBeenCalledTimes(3))
+  view.unmount()
+  client.clear()
 })
 
 test('a saved change refetches the node states at once', async () => {

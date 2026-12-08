@@ -173,7 +173,7 @@ export type RequestPluginRecordEntry = {
     to: { mime: string; bytes: number }
     lossless?: boolean
   }[]
-  findings?: { category: string; count: number }[]
+  findings?: { rule?: string; category?: string; count: number }[]
   notice?: LocalizedTextValue
   rejected?: { code: string }
   /** How many parts of the answer a reply check masked. */
