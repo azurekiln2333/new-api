@@ -4384,6 +4384,7 @@
     "Model priorities changed. Refresh and try again.": "模型优先级已更改。请刷新后重试。",
     "Model priorities saved": "模型优先级已保存",
     "Model priority": "模型优先级",
+    "Model priority override": "模型优先级覆盖",
     "Model priority overrides channel priority for models with a saved model order.": "已设置模型优先级的模型会优先使用模型优先级，而不是渠道优先级。",
     "Model priority scope reset": "模型优先级范围已重置",
     "Model pull failed: {{msg}}": "模型拉取失败：{{msg}}",

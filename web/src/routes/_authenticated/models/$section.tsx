@@ -28,6 +28,7 @@ import { ROLE } from '@/lib/roles'
 import { useAuthStore } from '@/stores/auth-store'
 
 const modelsSearchSchema = z.object({
+  section: z.literal('priority').optional().catch(undefined),
   vPage: z.number().optional().catch(1),
   vPageSize: z.number().optional().catch(20),
   vFilter: z.string().optional().catch(''),
@@ -49,7 +50,7 @@ const modelsSearchSchema = z.object({
 })
 
 export const Route = createFileRoute('/_authenticated/models/$section')({
-  beforeLoad: ({ params }) => {
+  beforeLoad: ({ params, search }) => {
     const { auth } = useAuthStore.getState()
 
     if (!auth.user || auth.user.role < ROLE.ADMIN) {
@@ -59,10 +60,15 @@ export const Route = createFileRoute('/_authenticated/models/$section')({
     }
 
     const validSections = MODELS_SECTION_IDS as unknown as string[]
-    if (!validSections.includes(params.section)) {
+    if (
+      search.section === 'priority' ||
+      !validSections.includes(params.section)
+    ) {
       throw redirect({
         to: '/models/$section',
         params: { section: MODELS_DEFAULT_SECTION },
+        search: { ...search, section: undefined },
+        replace: true,
       })
     }
   },

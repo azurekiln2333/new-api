@@ -4384,6 +4384,7 @@
     "Model priorities changed. Refresh and try again.": "Приоритеты моделей изменились. Обновите страницу и повторите попытку.",
     "Model priorities saved": "Приоритеты моделей сохранены",
     "Model priority": "Приоритет модели",
+    "Model priority override": "Приоритет модели переопределён",
     "Model priority overrides channel priority for models with a saved model order.": "Для моделей с сохранённым порядком приоритет модели заменяет приоритет канала.",
     "Model priority scope reset": "Приоритет модели сброшен",
     "Model pull failed: {{msg}}": "Ошибка тяги модели: {{msg}}",

@@ -4384,6 +4384,7 @@
     "Model priorities changed. Refresh and try again.": "Model priorities changed. Refresh and try again.",
     "Model priorities saved": "Model priorities saved",
     "Model priority": "Model priority",
+    "Model priority override": "Model priority override",
     "Model priority overrides channel priority for models with a saved model order.": "Model priority overrides channel priority for models with a saved model order.",
     "Model priority scope reset": "Model priority scope reset",
     "Model pull failed: {{msg}}": "Model pull failed: {{msg}}",

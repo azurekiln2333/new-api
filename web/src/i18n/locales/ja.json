@@ -4384,6 +4384,7 @@
     "Model priorities changed. Refresh and try again.": "モデルの優先順位が変更されました。更新してからやり直してください。",
     "Model priorities saved": "モデルの優先順位を保存しました",
     "Model priority": "モデルの優先順位",
+    "Model priority override": "モデル優先順位の上書き",
     "Model priority overrides channel priority for models with a saved model order.": "優先順位を設定したモデルでは、モデルの優先順位がチャンネルの優先順位より優先されます。",
     "Model priority scope reset": "モデルの優先順位をリセットしました",
     "Model pull failed: {{msg}}": "モデルのプルに失敗しました： __ PH_0 __",

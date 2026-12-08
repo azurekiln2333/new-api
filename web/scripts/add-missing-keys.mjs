@@ -2520,6 +2520,7 @@ const modelPriorityGuideTranslations = {
     'Model priority overrides channel priority for models with a saved model order.':
       'Model priority overrides channel priority for models with a saved model order.',
     'Model priority': 'Model priority',
+    'Model priority override': 'Model priority override',
     'Model + group': 'Model + group',
     'Model + all groups': 'Model + all groups',
     'Channel priority': 'Channel priority',
@@ -2538,6 +2539,7 @@ const modelPriorityGuideTranslations = {
     'Model priority overrides channel priority for models with a saved model order.':
       '已设置模型优先级的模型会优先使用模型优先级，而不是渠道优先级。',
     'Model priority': '模型优先级',
+    'Model priority override': '模型优先级覆盖',
     'Model + group': '模型 + 分组',
     'Model + all groups': '模型 + 所有分组',
     'Channel priority': '渠道优先级',
@@ -2556,6 +2558,7 @@ const modelPriorityGuideTranslations = {
     'Model priority overrides channel priority for models with a saved model order.':
       '已設定模型優先級的模型會優先使用模型優先級，而不是通道優先級。',
     'Model priority': '模型優先級',
+    'Model priority override': '模型優先級覆寫',
     'Model + group': '模型 + 群組',
     'Model + all groups': '模型 + 所有群組',
     'Channel priority': '通道優先級',
@@ -2574,6 +2577,7 @@ const modelPriorityGuideTranslations = {
     'Model priority overrides channel priority for models with a saved model order.':
       'Pour les modèles avec un ordre enregistré, la priorité du modèle remplace celle du canal.',
     'Model priority': 'Priorité du modèle',
+    'Model priority override': 'Priorité du modèle personnalisée',
     'Model + group': 'Modèle + groupe',
     'Model + all groups': 'Modèle + tous les groupes',
     'Channel priority': 'Priorité du canal',
@@ -2593,6 +2597,7 @@ const modelPriorityGuideTranslations = {
     'Model priority overrides channel priority for models with a saved model order.':
       '優先順位を設定したモデルでは、モデルの優先順位がチャンネルの優先順位より優先されます。',
     'Model priority': 'モデルの優先順位',
+    'Model priority override': 'モデル優先順位の上書き',
     'Model + group': 'モデル + グループ',
     'Model + all groups': 'モデル + 全グループ',
     'Channel priority': 'チャンネルの優先順位',
@@ -2611,6 +2616,7 @@ const modelPriorityGuideTranslations = {
     'Model priority overrides channel priority for models with a saved model order.':
       'Для моделей с сохранённым порядком приоритет модели заменяет приоритет канала.',
     'Model priority': 'Приоритет модели',
+    'Model priority override': 'Приоритет модели переопределён',
     'Model + group': 'Модель + группа',
     'Model + all groups': 'Модель + все группы',
     'Channel priority': 'Приоритет канала',
@@ -2630,6 +2636,7 @@ const modelPriorityGuideTranslations = {
     'Model priority overrides channel priority for models with a saved model order.':
       'Với mô hình đã lưu thứ tự, độ ưu tiên của mô hình thay thế độ ưu tiên của kênh.',
     'Model priority': 'Độ ưu tiên mô hình',
+    'Model priority override': 'Ghi đè độ ưu tiên mô hình',
     'Model + group': 'Mô hình + nhóm',
     'Model + all groups': 'Mô hình + tất cả nhóm',
     'Channel priority': 'Độ ưu tiên kênh',

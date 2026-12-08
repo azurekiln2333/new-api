@@ -38,7 +38,10 @@ import { toIntlLocale } from '@/i18n/languages'
 import { hasPermission } from '@/lib/admin-permissions'
 import { formatNumber } from '@/lib/format'
 import { ROLE } from '@/lib/roles'
-import { getServerErrorMessage } from '@/lib/server-error-message'
+import {
+  getServerErrorMessage,
+  getServerErrorStatus,
+} from '@/lib/server-error-message'
 import { useAuthStore } from '@/stores/auth-store'
 
 import { modelChannelPriorityQueryKeys } from '../lib/query-keys'
@@ -87,9 +90,13 @@ function ModelRoutingCatalog(props: {
     queryFn: ({ signal }) => getModelChannelPriorityModels(signal),
     meta: { errorToast: false },
   })
+  const models = query.data
+  const status = getServerErrorStatus(query.error)
+  const accessDenied = status === 401 || status === 403
   if (query.isPending) return <LoadingState />
-  // Never leave privileged cards or mutation controls visible on read failure.
-  if (query.isError) {
+  // Privileged rows stay hidden on every failure; authorization failures also
+  // discard the editor. A transient refresh keeps scope and Undo for retry.
+  if (query.isError && (accessDenied || !models?.length)) {
     return (
       <ErrorState
         description={getServerErrorMessage(
@@ -100,14 +107,17 @@ function ModelRoutingCatalog(props: {
       />
     )
   }
-  if (!query.data?.length) {
+  if (!models?.length) {
     return <EmptyState title={t('No models available')} />
   }
   return (
     <ModelRoutingCatalogEditor
-      models={query.data}
+      models={models}
       identity={props.identity}
       sessionId={props.sessionId}
+      available={!query.isError}
+      error={query.error}
+      onRetry={() => void query.refetch()}
     />
   )
 }
@@ -116,6 +126,9 @@ function ModelRoutingCatalogEditor(props: {
   models: ModelChannelPriorityModel[]
   identity: ModelChannelPriorityQueryIdentity
   sessionId?: string
+  available: boolean
+  error: unknown
+  onRetry: () => void
 }) {
   const { t, i18n } = useTranslation()
   const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
@@ -133,63 +146,84 @@ function ModelRoutingCatalogEditor(props: {
     ]
   }, [props.models])
   const group =
-    selectedGroup !== null && groups.includes(selectedGroup)
+    selectedGroup === '' ||
+    (selectedGroup !== null && groups.includes(selectedGroup))
       ? selectedGroup
       : (groups[0] ?? '')
   const needle = search.trim().toLowerCase()
   const filtered = props.models.filter(
     (item) =>
-      item.groups.includes(group) && item.model.toLowerCase().includes(needle)
+      (group === '' || item.groups.includes(group)) &&
+      item.model.toLowerCase().includes(needle)
   )
   const shown = formatNumber(filtered.length, locale)
   const total = formatNumber(props.models.length, locale)
-  const groupOptions = groups.map((value) => ({ value, label: value }))
+  const groupOptions = [
+    { value: '', label: t('All Groups') },
+    ...groups.map((value) => ({ value, label: value })),
+  ]
 
   return (
     <div className='flex h-full min-h-0 flex-col gap-4'>
-      <div className='flex shrink-0 flex-wrap items-end gap-3'>
-        <div className='flex min-w-0 flex-1 flex-col gap-2 sm:max-w-md'>
-          <Label htmlFor={searchId}>{t('Search models...')}</Label>
-          <Input
-            id={searchId}
-            type='search'
-            placeholder={t('Search models...')}
-            value={search}
-            onChange={(event) => setSearch(event.target.value)}
-          />
+      {props.available ? (
+        <div className='flex shrink-0 flex-wrap items-end gap-3'>
+          <div className='flex min-w-0 flex-1 flex-col gap-2 sm:max-w-md'>
+            <Label htmlFor={searchId}>{t('Search models...')}</Label>
+            <Input
+              id={searchId}
+              type='search'
+              placeholder={t('Search models...')}
+              value={search}
+              onChange={(event) => setSearch(event.target.value)}
+            />
+          </div>
+          <div className='flex min-w-0 flex-1 flex-col gap-2 sm:max-w-xs'>
+            <Label htmlFor={groupId}>{t('Group')}</Label>
+            <Select
+              value={group}
+              items={groupOptions}
+              onValueChange={(value) => {
+                if (value !== null) setSelectedGroup(value)
+              }}
+            >
+              <SelectTrigger id={groupId} className='w-full'>
+                <SelectValue>
+                  {group === '' ? t('All Groups') : group}
+                </SelectValue>
+              </SelectTrigger>
+              <SelectContent>
+                <SelectGroup>
+                  {groupOptions.map((option) => (
+                    <SelectItem key={option.value} value={option.value}>
+                      {option.label}
+                    </SelectItem>
+                  ))}
+                </SelectGroup>
+              </SelectContent>
+            </Select>
+          </div>
+          <p className='text-muted-foreground py-2 text-sm' role='status'>
+            {t('{{count}} models', {
+              replace: { count: `${shown} / ${total}` },
+              interpolation: { escapeValue: false },
+            })}
+          </p>
+          <p className='text-muted-foreground basis-full text-xs'>
+            {group === ''
+              ? t('All Groups is a configuration scope')
+              : t('Models in this group')}
+          </p>
         </div>
-        <div className='flex min-w-0 flex-1 flex-col gap-2 sm:max-w-xs'>
-          <Label htmlFor={groupId}>{t('Group')}</Label>
-          <Select
-            value={group || null}
-            items={groupOptions}
-            disabled={!groups.length}
-            onValueChange={(value) => {
-              if (value !== null) setSelectedGroup(value)
-            }}
-          >
-            <SelectTrigger id={groupId} className='w-full'>
-              <SelectValue placeholder={t('No group found.')} />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectGroup>
-                {groupOptions.map((option) => (
-                  <SelectItem key={option.value} value={option.value}>
-                    {option.label}
-                  </SelectItem>
-                ))}
-              </SelectGroup>
-            </SelectContent>
-          </Select>
-        </div>
-        <p className='text-muted-foreground py-2 text-sm' role='status'>
-          {t('{{count}} models', {
-            replace: { count: `${shown} / ${total}` },
-            interpolation: { escapeValue: false },
-          })}
-        </p>
-      </div>
-      <ScrollArea className='min-h-0 flex-1'>
+      ) : (
+        <ErrorState
+          description={getServerErrorMessage(
+            props.error,
+            t('Failed to load models')
+          )}
+          onRetry={props.onRetry}
+        />
+      )}
+      <ScrollArea hidden={!props.available} className='min-h-0 flex-1'>
         <div className='flex min-w-0 flex-col gap-3 p-1'>
           {filtered.length ? (
             filtered.map((item) => (
@@ -197,9 +231,11 @@ function ModelRoutingCatalogEditor(props: {
                 key={JSON.stringify([item.model, group])}
                 model={item.model}
                 group={group}
+                groups={item.groups}
+                overrideScopes={item.override_scopes}
                 identity={props.identity}
                 sessionId={props.sessionId}
-                available
+                available={props.available}
               />
             ))
           ) : (
