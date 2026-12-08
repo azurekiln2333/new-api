@@ -3202,7 +3202,7 @@ func multiKeyActionRequiresSensitiveWrite(action string) bool {
 // a cap change, without ever borrowing another channel or copying browser headers.
 func ollamaManagementOptions(ctx context.Context, channel *model.Channel, admission *service.ChannelDiagnosticAdmission) ollama.OllamaRequestOptions {
 	_, position, keyErr := channel.GetNextEnabledKey()
-	allocation, allocationErr := service.DiagnosticChannelAllocation(channel, position)
+	allocation, allocationErr := service.DiagnosticChannelAllocation(channel, position, ctx)
 	selected := channel
 	selectedPosition := position
 	return ollama.OllamaRequestOptions{
@@ -3216,7 +3216,7 @@ func ollamaManagementOptions(ctx context.Context, channel *model.Channel, admiss
 			if allocationErr != nil {
 				return model.ChannelAllocation{}, allocationErr
 			}
-			return service.DiagnosticChannelAllocation(selected, selectedPosition)
+			return service.DiagnosticChannelAllocation(selected, selectedPosition, ctx)
 		},
 		Reload: func() (string, http.Header, dto.ChannelSettings, error) {
 			var current model.Channel

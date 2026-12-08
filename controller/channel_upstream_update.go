@@ -403,14 +403,14 @@ func sendFetchModelsRequest(request *http.Request, channel *model.Channel, key s
 		Timeout:   30 * time.Second,
 	}
 	if admission != nil && channel.Id > 0 {
-		allocation, err := service.DiagnosticChannelAllocation(channel, 0)
+		allocation, err := service.DiagnosticChannelAllocation(channel, 0, request.Context())
 		if err != nil || strings.TrimSpace(allocation.Key) != strings.TrimSpace(key) {
 			return nil, fmt.Errorf("channel key configuration changed during model discovery")
 		}
 		selected := channel
 		call.Allocation = allocation
 		call.ReloadAllocation = func() (model.ChannelAllocation, error) {
-			return service.DiagnosticChannelAllocation(selected, 0)
+			return service.DiagnosticChannelAllocation(selected, 0, request.Context())
 		}
 		call.Reload = func() (*http.Request, dto.ChannelSettings, error) {
 			fresh, err := reloadManagementChannel(request.Context(), channel.Id)
@@ -562,7 +562,7 @@ func acquireDiscoverySnapshot(ctx context.Context, channel *model.Channel, admis
 	}
 	settings := channel.GetSetting()
 	limit := discoveryConcurrencyLimit(settings)
-	allocation, err := service.DiagnosticChannelAllocation(channel, 0)
+	allocation, err := service.DiagnosticChannelAllocation(channel, 0, ctx)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -593,7 +593,7 @@ func acquireDiscoverySnapshot(ctx context.Context, channel *model.Channel, admis
 			}
 			fresh = newSingleKeyChannel(fresh, key, index)
 		}
-		freshAllocation, err := service.DiagnosticChannelAllocation(fresh, 0)
+		freshAllocation, err := service.DiagnosticChannelAllocation(fresh, 0, ctx)
 		if err != nil || !service.SameDiagnosticAllocation(allocation, freshAllocation) {
 			lease.Release()
 			return nil, nil, fmt.Errorf("channel key configuration changed during model discovery")
@@ -758,14 +758,14 @@ func fetchChannelUpstreamModelIDsSnapshot(ctx context.Context, channel *model.Ch
 			Header: headers, Settings: channel.GetSetting(), Admission: admission, ChannelID: channel.Id,
 		}
 		if channel.Id > 0 && admission != nil {
-			allocation, err := service.DiagnosticChannelAllocation(channel, 0)
+			allocation, err := service.DiagnosticChannelAllocation(channel, 0, ctx)
 			if err != nil {
 				return nil, err
 			}
 			selected := channel
 			options.Allocation = allocation
 			options.ReloadAllocation = func() (model.ChannelAllocation, error) {
-				return service.DiagnosticChannelAllocation(selected, 0)
+				return service.DiagnosticChannelAllocation(selected, 0, ctx)
 			}
 			options.Reload = func() (string, http.Header, dto.ChannelSettings, error) {
 				fresh, err := reloadManagementChannel(ctx, channel.Id)
@@ -932,7 +932,7 @@ func acquireMultiKeyDiscoverySnapshot(ctx context.Context, channel *model.Channe
 	}
 	settings := channel.GetSetting()
 	limit := discoveryConcurrencyLimit(settings)
-	allocation, err := service.DiagnosticChannelAllocation(channel, keyIndex)
+	allocation, err := service.DiagnosticChannelAllocation(channel, keyIndex, ctx)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -958,7 +958,7 @@ func acquireMultiKeyDiscoverySnapshot(ctx context.Context, channel *model.Channe
 			lease.Release()
 			return nil, nil, fmt.Errorf("channel key is no longer enabled")
 		}
-		freshAllocation, err := service.DiagnosticChannelAllocation(fresh, keyIndex)
+		freshAllocation, err := service.DiagnosticChannelAllocation(fresh, keyIndex, ctx)
 		if err != nil || !service.SameDiagnosticAllocation(allocation, freshAllocation) {
 			lease.Release()
 			return nil, nil, fmt.Errorf("channel key configuration changed during model discovery")

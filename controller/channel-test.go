@@ -301,7 +301,7 @@ func runChannelTest(ctx context.Context, channel *model.Channel, spec channelTes
 			pinned.index = -1
 		}
 	}
-	allocation, err := service.DiagnosticChannelAllocation(channel, pinned.index)
+	allocation, err := service.DiagnosticChannelAllocation(channel, pinned.index, ctx)
 	if err != nil {
 		return testResult{localErr: err}
 	}
@@ -363,7 +363,7 @@ func channelTestModelConfigured(channel *model.Channel, name string) bool {
 // admitChannelTest reads persisted policy after the grant, not from the
 // routing cache. The lease must reflect the current cap before it can be used.
 func admitChannelTest(ctx context.Context, admission *service.ChannelDiagnosticAdmission, channel *model.Channel, afterBusy bool, selected ...model.ChannelAllocation) (*service.ChannelCapacityLease, *model.Channel, *types.NewAPIError) {
-	allocation, err := service.DiagnosticChannelAllocation(channel, 0)
+	allocation, err := service.DiagnosticChannelAllocation(channel, 0, ctx)
 	if len(selected) > 0 {
 		allocation, err = selected[0], nil
 	}
@@ -393,7 +393,7 @@ func admitChannelTest(ctx context.Context, admission *service.ChannelDiagnosticA
 			return nil, nil, apiErr
 		}
 		position := slices.Index(latest.KeyEntryIDs, allocation.EntryID)
-		freshAllocation, err := service.DiagnosticChannelAllocation(&latest, position)
+		freshAllocation, err := service.DiagnosticChannelAllocation(&latest, position, ctx)
 		if err != nil || position < 0 || !service.SameDiagnosticAllocation(allocation, freshAllocation) {
 			lease.Release()
 			return nil, nil, types.NewError(model.ErrChannelKeyEntryRevisionStale, types.ErrorCodeChannelKeyScopeUnsatisfied, types.ErrOptionWithSkipRetry())

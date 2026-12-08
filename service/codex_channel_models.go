@@ -204,7 +204,7 @@ func fetchCodexChannelModelAttempt(ctx context.Context, channel *model.Channel, 
 	}
 	if options.Admission != nil {
 		call.ReloadAllocation = func() (model.ChannelAllocation, error) {
-			return DiagnosticChannelAllocation(used, 0)
+			return DiagnosticChannelAllocation(used, 0, ctx)
 		}
 	}
 	if reloadAfterGrant {

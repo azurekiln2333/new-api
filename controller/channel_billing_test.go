@@ -223,6 +223,95 @@ func TestChannelBalanceManagementDatabaseMatrix(t *testing.T) {
 			db := modelManagementDB(t, dialect.kind, os.Getenv(dialect.env))
 			limited := dto.ChannelSettings{MaxConcurrentRequests: common.GetPointer(1)}
 
+			t.Run("management holds the selected independent Key through body close", func(t *testing.T) {
+				var calls atomic.Int32
+				upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					calls.Add(1)
+					_, _ = io.WriteString(w, "managed")
+				}))
+				t.Cleanup(upstream.Close)
+				channel := &model.Channel{Name: t.Name(), Type: constant.ChannelTypeOpenAI, Key: "shared-key\nindependent-key", Models: "m", Group: "default", Status: common.ChannelStatusEnabled, ChannelInfo: model.ChannelInfo{IsMultiKey: true, MultiKeySize: 2}}
+				channel.SetSetting(limited)
+				require.NoError(t, channel.Insert())
+				t.Cleanup(func() { require.NoError(t, channel.Delete()) })
+				require.NoError(t, db.Model(&model.ChannelKeyEntry{}).Where("id = ?", channel.KeyEntryIDs[1]).Update("max_concurrent_requests", 1).Error)
+				current, err := model.ReadChannelKeyEntriesSnapshot(t.Context(), channel.Id)
+				require.NoError(t, err)
+				sharedAllocation, ok := current.ChannelAllocationByPosition(0)
+				require.True(t, ok)
+				independent, ok := current.ChannelAllocationByPosition(1)
+				require.True(t, ok)
+				shared, apiErr := service.AcquireAllocationChannelCapacity(t.Context(), sharedAllocation)
+				require.Nil(t, apiErr)
+				t.Cleanup(shared.Release)
+				admission := service.NewChannelDiagnosticAdmission(t.Context(), 0)
+				t.Cleanup(admission.Close)
+				request, err := http.NewRequestWithContext(t.Context(), http.MethodGet, upstream.URL, nil)
+				require.NoError(t, err)
+				response, err := service.DoChannelManagementRequest(service.ChannelManagementCall{Request: request, Settings: limited, ChannelID: channel.Id, Admission: admission, Allocation: independent})
+				require.NoError(t, err, "a saturated shared pool must not block an independent Key")
+				t.Cleanup(func() { require.NoError(t, response.Body.Close()) })
+				_, apiErr = service.AcquireAllocationChannelCapacity(t.Context(), independent)
+				require.NotNil(t, apiErr, "the response still owns the independent Key slot")
+				assert.Equal(t, types.ErrorCodeChannelCapacitySaturated, apiErr.GetErrorCode())
+				_, apiErr = service.AcquireAllocationChannelCapacity(t.Context(), sharedAllocation)
+				require.NotNil(t, apiErr, "the original shared owner must remain counted")
+				body, err := io.ReadAll(response.Body)
+				require.NoError(t, err)
+				assert.Equal(t, "managed", string(body))
+				require.NoError(t, response.Body.Close())
+				require.NoError(t, response.Body.Close(), "release remains idempotent")
+				again, apiErr := service.AcquireAllocationChannelCapacity(t.Context(), independent)
+				require.Nil(t, apiErr)
+				again.Release()
+				assert.EqualValues(t, 1, calls.Load())
+			})
+
+			t.Run("management rejects a different Key revision or limit after admission", func(t *testing.T) {
+				var calls atomic.Int32
+				upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					calls.Add(1)
+					w.WriteHeader(http.StatusOK)
+				}))
+				t.Cleanup(upstream.Close)
+				for _, change := range []string{"identity", "revision", "limit"} {
+					t.Run(change, func(t *testing.T) {
+						channel := &model.Channel{Name: t.Name(), Type: constant.ChannelTypeOpenAI, Key: "first-management-key\nsecond-management-key", Models: "m", Group: "default", Status: common.ChannelStatusEnabled, ChannelInfo: model.ChannelInfo{IsMultiKey: true, MultiKeySize: 2}}
+						channel.SetSetting(limited)
+						require.NoError(t, channel.Insert())
+						t.Cleanup(func() { require.NoError(t, channel.Delete()) })
+						allocation, ok := channel.ChannelAllocationByPosition(0)
+						require.True(t, ok)
+						selected := allocation
+						admission := service.NewChannelDiagnosticAdmission(t.Context(), 0)
+						t.Cleanup(admission.Close)
+						request, err := http.NewRequestWithContext(t.Context(), http.MethodGet, upstream.URL, nil)
+						require.NoError(t, err)
+						response, err := service.DoChannelManagementRequest(service.ChannelManagementCall{
+							Request: request, Settings: limited, ChannelID: channel.Id, Admission: admission, Allocation: allocation,
+							ReloadAllocation: func() (model.ChannelAllocation, error) { return selected, nil },
+							Reload: func() (*http.Request, dto.ChannelSettings, error) {
+								switch change {
+								case "identity":
+									selected, _ = channel.ChannelAllocationByPosition(1)
+								case "revision":
+									selected.Revision++
+								case "limit":
+									selected.MaxConcurrentRequests = common.GetPointer(0)
+								}
+								return request.Clone(t.Context()), limited, nil
+							},
+						})
+						require.ErrorContains(t, err, "channel key configuration changed during admission")
+						assert.Nil(t, response)
+						lease, apiErr := service.AcquireAllocationChannelCapacity(t.Context(), allocation)
+						require.Nil(t, apiErr, "rejected reload must release its lease")
+						lease.Release()
+					})
+				}
+				assert.Zero(t, calls.Load(), "a stale grant must never reach upstream")
+			})
+
 			t.Run("reloads settings and key while keeping one lease across requests", func(t *testing.T) {
 				type sentRequest struct{ path, authorization, key, header, host string }
 				requests := make(chan sentRequest, 2)

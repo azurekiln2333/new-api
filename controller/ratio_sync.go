@@ -264,7 +264,7 @@ func fetchPricingSyncResponse(ctx context.Context, source dto.UpstreamDTO, chann
 		if keyErr != nil {
 			return nil, errors.New("No enabled channel key")
 		}
-		allocation, err := service.DiagnosticChannelAllocation(&snapshot, position)
+		allocation, err := service.DiagnosticChannelAllocation(&snapshot, position, ctx)
 		if err != nil {
 			return nil, err
 		}
@@ -277,7 +277,7 @@ func fetchPricingSyncResponse(ctx context.Context, source dto.UpstreamDTO, chann
 		call.Admission, call.ChannelID, call.Settings = admission, snapshot.Id, snapshot.GetSetting()
 		call.Allocation = allocation
 		call.ReloadAllocation = func() (model.ChannelAllocation, error) {
-			return service.DiagnosticChannelAllocation(selected, selectedPosition)
+			return service.DiagnosticChannelAllocation(selected, selectedPosition, ctx)
 		}
 		call.Reload = func() (*http.Request, dto.ChannelSettings, error) {
 			var current model.Channel

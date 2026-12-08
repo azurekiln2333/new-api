@@ -59,7 +59,7 @@ func (a *ChannelDiagnosticAdmission) Wait(ctx context.Context, channelID int, se
 
 // DiagnosticChannelAllocation binds a saved management operation to the actual
 // allocation selected before admission. Unsaved previews have no pool identity.
-func DiagnosticChannelAllocation(channel *model.Channel, position int) (model.ChannelAllocation, error) {
+func DiagnosticChannelAllocation(channel *model.Channel, position int, contexts ...context.Context) (model.ChannelAllocation, error) {
 	if channel == nil {
 		return model.ChannelAllocation{}, errors.New("channel not found")
 	}
@@ -67,6 +67,17 @@ func DiagnosticChannelAllocation(channel *model.Channel, position int) (model.Ch
 		return model.ChannelAllocation{}, nil
 	}
 	allocation, ok := channel.ChannelAllocationByPosition(max(0, position))
+	if !ok && len(channel.KeyEntryIDs) == 0 {
+		ctx := context.Background()
+		if len(contexts) > 0 && contexts[0] != nil {
+			ctx = contexts[0]
+		}
+		current, err := model.ReadChannelKeyEntriesSnapshot(ctx, channel.Id)
+		if err != nil {
+			return model.ChannelAllocation{}, err
+		}
+		allocation, ok = current.ChannelAllocationByPosition(max(0, position))
+	}
 	if !ok || allocation.EntryID <= 0 || allocation.Revision <= 0 {
 		return model.ChannelAllocation{}, errors.New("channel key configuration changed during admission")
 	}

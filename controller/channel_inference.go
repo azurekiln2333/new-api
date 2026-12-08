@@ -111,6 +111,16 @@ func fetchInferenceStatus(ctx context.Context, channel *model.Channel) (*inferen
 	if channel.Type != constant.ChannelTypeVLLM && channel.Type != constant.ChannelTypeSGLang {
 		return nil, errors.New("This operation is only supported for vLLM or SGLang channels")
 	}
+	if channel.Id > 0 && len(channel.KeyEntryIDs) == 0 {
+		current, err := model.ReadChannelKeyEntriesSnapshot(ctx, channel.Id)
+		if err != nil {
+			return nil, err
+		}
+		if current.Type != channel.Type {
+			return nil, errors.New("Channel not found")
+		}
+		channel = current
+	}
 	baseURL, err := inferenceStatusBaseURL(channel)
 	if err != nil {
 		return nil, err
@@ -149,7 +159,7 @@ func fetchInferenceStatus(ctx context.Context, channel *model.Channel) (*inferen
 				}
 				selected = newSingleKeyChannel(channel, key, position)
 			}
-			allocation, err := service.DiagnosticChannelAllocation(selected, 0)
+			allocation, err := service.DiagnosticChannelAllocation(selected, 0, ctx)
 			if err != nil {
 				result.Error = "request_failed"
 				return
@@ -171,7 +181,7 @@ func fetchInferenceStatus(ctx context.Context, channel *model.Channel) (*inferen
 			}
 			if channel.Id > 0 {
 				call.ReloadAllocation = func() (model.ChannelAllocation, error) {
-					return service.DiagnosticChannelAllocation(selected, 0)
+					return service.DiagnosticChannelAllocation(selected, 0, ctx)
 				}
 				call.Reload = func() (*http.Request, dto.ChannelSettings, error) {
 					var current model.Channel
