@@ -43,7 +43,11 @@ func OpenaiRealtimeHandler(c *gin.Context, info *relaycommon.RelayInfo) (*types.
 	writeClient := func(message []byte) error {
 		clientWriteMu.Lock()
 		defer clientWriteMu.Unlock()
-		return helper.WssString(c, clientConn, string(message))
+		if err := helper.WssString(c, clientConn, string(message)); err != nil {
+			return err
+		}
+		service.RecordGatewayErrorResponse(c, message, 0)
+		return nil
 	}
 	writeTarget := func(message []byte) error {
 		targetWriteMu.Lock()

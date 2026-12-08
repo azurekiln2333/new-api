@@ -17,7 +17,9 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { keepPreviousData, useQuery } from '@tanstack/react-query'
-import { useMemo } from 'react'
+import { useEffect, useMemo, useState } from 'react'
+
+import { usePageVisible } from '@/hooks/use-polling-visibility'
 
 import { getChannelConcurrency } from '../api'
 import { channelsQueryKeys } from '../lib/channel-actions'
@@ -30,6 +32,14 @@ export const CHANNEL_CONCURRENCY_BATCH_SIZE = 200
 export const CHANNEL_CONCURRENCY_REFRESH_MS = 5000
 
 /**
+ * A sample is no longer presented as live after one refresh interval has been
+ * missed. This is intentionally based on the local query receipt time rather
+ * than the coordinator's sample clock, which may be skewed.
+ */
+export const CHANNEL_CONCURRENCY_STALE_AFTER_MS =
+  CHANNEL_CONCURRENCY_REFRESH_MS * 2
+
+/**
  * Live concurrency for one visible set of channels, sampled as one batched,
  * shared query: every card and the open details drawer read this result instead
  * of polling on their own. Sets larger than the endpoint's 200-ID contract are
@@ -39,7 +49,9 @@ export const CHANNEL_CONCURRENCY_REFRESH_MS = 5000
  * when no channel is visible, and the last sample is retained on failure so the
  * UI can present it as stale rather than replacing it with zero.
  */
-export function useChannelConcurrency(ids: number[]) {
+export function useChannelConcurrency(ids: number[], active = true) {
+  const pageVisible = usePageVisible()
+  const enabled = active && pageVisible
   const idsKey = [...new Set(ids)].sort((a, b) => a - b).join(',')
   const uniqueIds = useMemo(
     () => (idsKey ? idsKey.split(',').map(Number) : []),
@@ -55,12 +67,15 @@ export function useChannelConcurrency(ids: number[]) {
         start < uniqueIds.length;
         start += CHANNEL_CONCURRENCY_BATCH_SIZE
       ) {
-        const batch = uniqueIds.slice(start, start + CHANNEL_CONCURRENCY_BATCH_SIZE)
+        const batch = uniqueIds.slice(
+          start,
+          start + CHANNEL_CONCURRENCY_BATCH_SIZE
+        )
         entries.push(...(await getChannelConcurrency(batch, signal)))
       }
       return entries
     },
-    enabled: uniqueIds.length > 0,
+    enabled: enabled && uniqueIds.length > 0,
     refetchInterval: CHANNEL_CONCURRENCY_REFRESH_MS,
     // A hidden tab must not keep sampling the coordinator every 5 seconds.
     refetchIntervalInBackground: false,
@@ -69,19 +84,96 @@ export function useChannelConcurrency(ids: number[]) {
     meta: { errorToast: false },
   })
 
+  // React Query pauses the interval while the tab is hidden. Refetch when the
+  // user returns so a retained sample is never mistaken for a fresh one. Depend
+  // on React Query's `refetch` callback rather than the whole query object, so a
+  // render that only changes query state does not re-subscribe these listeners.
+  const refetch = query.refetch
+  useEffect(() => {
+    if (!active || uniqueIds.length === 0 || typeof window === 'undefined') {
+      return
+    }
+
+    let refreshing = false
+    const refetchWhenVisible = () => {
+      if (document.visibilityState === 'hidden' || refreshing) return
+      refreshing = true
+      void refetch({ cancelRefetch: false }).finally(() => {
+        refreshing = false
+      })
+    }
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'visible') refetchWhenVisible()
+    }
+
+    document.addEventListener('visibilitychange', handleVisibilityChange)
+    window.addEventListener('focus', refetchWhenVisible)
+    return () => {
+      document.removeEventListener('visibilitychange', handleVisibilityChange)
+      window.removeEventListener('focus', refetchWhenVisible)
+    }
+  }, [active, refetch, uniqueIds.length])
+
+  // Age transitions happen between query updates, so schedule one render at
+  // the freshness boundary. The timestamp comes from React Query's local
+  // receipt time; `sample_time` is server-owned and can have clock skew.
+  const [, setFreshnessTick] = useState(0)
+  useEffect(() => {
+    if (
+      query.data === undefined ||
+      query.isPlaceholderData ||
+      query.dataUpdatedAt <= 0
+    ) {
+      return
+    }
+
+    const age = Math.max(0, Date.now() - query.dataUpdatedAt)
+    if (age >= CHANNEL_CONCURRENCY_STALE_AFTER_MS) return
+
+    const timer = window.setTimeout(
+      () => setFreshnessTick((tick) => tick + 1),
+      CHANNEL_CONCURRENCY_STALE_AFTER_MS - age
+    )
+    return () => window.clearTimeout(timer)
+  }, [query.data, query.dataUpdatedAt, query.isPlaceholderData])
+
   const entriesById = useMemo(() => {
+    // `keepPreviousData` intentionally keeps the old payload during a key
+    // transition. Do not expose those entries as current readings for the new
+    // visible set while its first request is still pending.
+    if (query.isPlaceholderData) return {}
+
     const map: Record<number, ChannelConcurrencyEntry> = {}
     for (const entry of query.data ?? []) map[entry.id] = entry
     return map
-  }, [query.data])
+  }, [query.data, query.isPlaceholderData])
+
+  const hasData = query.data !== undefined
+  const refreshFailed = query.isError && hasData && !query.isPlaceholderData
+  const sampleAgeMs = hasData
+    ? Math.max(0, Date.now() - query.dataUpdatedAt)
+    : null
+  const stale =
+    hasData &&
+    (query.isPlaceholderData ||
+      refreshFailed ||
+      (sampleAgeMs !== null &&
+        sampleAgeMs >= CHANNEL_CONCURRENCY_STALE_AFTER_MS))
 
   return {
     ...query,
+    // React Query treats placeholder data as a successful query. For this
+    // live sample, the visible set is still waiting for its first result.
+    isPending: query.isPending || (query.isPlaceholderData && !query.isError),
     entriesById,
     /**
-     * True once a sample has been received and later refreshes failed: the
-     * values on screen are the last known ones, not a live reading.
+     * True when the displayed sample is no longer live, including a pending
+     * identity transition, an overdue refresh, or a failed refresh.
      */
-    stale: query.isError && query.data !== undefined,
+    stale,
+    /** True only when the latest refresh actually failed. */
+    refreshFailed,
+    /** Age of the last locally received sample, or null before first data. */
+    sampleAgeMs,
   }
 }

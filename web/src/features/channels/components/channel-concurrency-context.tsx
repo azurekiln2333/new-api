@@ -36,14 +36,17 @@ export type ChannelConcurrencyContextValue = {
   entriesById: Record<number, ChannelConcurrencyEntry>
   /** True while the first sample of this visible set is still loading. */
   isPending: boolean
-  /** True when a refresh failed after a sample was already shown. */
+  /** True when the displayed sample is no longer current. */
   stale: boolean
+  /** True when the latest refresh actually failed (age alone is not failure). */
+  refreshFailed: boolean
 }
 
 const EMPTY: ChannelConcurrencyContextValue = {
   entriesById: {},
   isPending: false,
   stale: false,
+  refreshFailed: false,
 }
 
 export const ChannelConcurrencyContext =
@@ -55,8 +58,10 @@ export type ConcurrencyReading = {
   limit: number | null
   scope: ChannelConcurrencyEntry['scope']
   sampleTime: number
-  /** The sample belongs to a previous refresh that has since failed. */
+  /** The sample is older than the freshness bound or its refresh failed. */
   stale: boolean
+  /** The latest refresh failed; false for an overdue but otherwise pending sample. */
+  refreshFailed: boolean
 }
 
 /** Live reading for one channel, or null when this set has not sampled it. */
@@ -73,6 +78,7 @@ export function useChannelConcurrencyReading(
     scope: entry.scope,
     sampleTime: entry.sample_time,
     stale: context.stale,
+    refreshFailed: context.refreshFailed,
   }
 }
 
@@ -109,13 +115,26 @@ export function ChannelConcurrencyCell(props: {
       )
     }
     return (
-      <StatusBadge
-        label={t('Unavailable')}
-        variant='neutral'
-        size='sm'
-        copyable={false}
-        showDot={false}
-      />
+      <span className='inline-flex min-w-0 flex-wrap items-center gap-1.5'>
+        <StatusBadge
+          label={t('Unavailable')}
+          variant='neutral'
+          size='sm'
+          copyable={false}
+          showDot={false}
+        />
+        {reading?.stale ? (
+          <StatusBadge
+            label={reading.refreshFailed ? t('Refresh failed') : t('Stale')}
+            variant='warning'
+            type='text'
+            size='sm'
+            copyable={false}
+            showDot={false}
+            data-concurrency-stale
+          />
+        ) : null}
+      </span>
     )
   }
 
@@ -160,7 +179,11 @@ export function ChannelConcurrencyCell(props: {
               <p key={line}>{line}</p>
             ))}
             {reading.stale ? (
-              <p>{t('Last known sample; the latest refresh failed')}</p>
+              <p>
+                {reading.refreshFailed
+                  ? t('Last known sample; the latest refresh failed')
+                  : t('Stale')}
+              </p>
             ) : null}
           </TooltipContent>
         </Tooltip>
@@ -168,7 +191,7 @@ export function ChannelConcurrencyCell(props: {
       {/* A stale sample stays readable as text, not only on hover. */}
       {reading.stale ? (
         <StatusBadge
-          label={t('Refresh failed')}
+          label={reading.refreshFailed ? t('Refresh failed') : t('Stale')}
           variant='warning'
           type='text'
           size='sm'

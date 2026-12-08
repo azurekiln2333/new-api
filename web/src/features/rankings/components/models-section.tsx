@@ -199,11 +199,6 @@ export function ModelsSection(props: ModelsSectionProps) {
           />
         </div>
       </header>
-      <p className='text-muted-foreground px-5 pb-4 text-xs'>
-        {t(
-          'New request totals count cached tokens once. Historical totals use recorded token counts.'
-        )}
-      </p>
 
       <div className='px-5 pb-5'>
         <div className='h-60 sm:h-72'>

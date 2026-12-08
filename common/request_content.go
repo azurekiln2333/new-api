@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"unicode/utf8"
 
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/gin-gonic/gin"
@@ -311,21 +312,54 @@ func boundRequestContent(value any, budget *int, depth int, truncated *bool) any
 			}
 		}
 		*truncated = true
-		low, high := 0, min(len(item), *budget)
-		for low < high {
-			middle := low + (high-low+1)/2
-			candidate := strings.ToValidUTF8(item[:middle], "")
-			encoded, _ := Marshal(candidate)
-			if len(encoded) <= *budget {
-				low = middle
-			} else {
-				high = middle - 1
+		// Preserve the legacy search for malformed source strings: incomplete
+		// byte sequences can become valid only after a later source byte.
+		if !utf8.ValidString(item) {
+			low, high := 0, min(len(item), *budget)
+			for low < high {
+				middle := low + (high-low+1)/2
+				candidate := strings.ToValidUTF8(item[:middle], "")
+				encoded, _ := Marshal(candidate)
+				if len(encoded) <= *budget {
+					low = middle
+				} else {
+					high = middle - 1
+				}
 			}
+			item = strings.ToValidUTF8(item[:low], "")
+			encoded, _ := Marshal(item)
+			*budget -= len(encoded)
+			return item
 		}
-		item = strings.ToValidUTF8(item[:low], "")
+		item = strings.ToValidUTF8(item[:min(len(item), *budget)], "")
 		encoded, _ := Marshal(item)
-		*budget -= len(encoded)
-		return item
+		if len(encoded) <= *budget {
+			*budget -= len(encoded)
+			return item
+		}
+		// Read the active codec's encoding once instead of repeatedly encoding
+		// large candidate prefixes. Keep whole runes, including escaped UTF-16
+		// pairs, and reserve the closing quote in the same byte budget.
+		encodedBytes, end := 1, 0
+		for offset, character := range item {
+			size := utf8.RuneLen(character)
+			if encoded[encodedBytes] == '\\' {
+				size = 2
+				if encoded[encodedBytes+1] == 'u' {
+					size = 6
+					if character > 0xffff {
+						size = 12
+					}
+				}
+			}
+			if encodedBytes+size+1 > *budget {
+				break
+			}
+			encodedBytes += size
+			end = offset + utf8.RuneLen(character)
+		}
+		*budget -= encodedBytes + 1
+		return item[:end]
 	case []any:
 		result := make([]any, 0, min(len(item), 1024))
 		*budget -= 2

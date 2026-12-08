@@ -26,20 +26,13 @@ import {
 } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 
-import { StaticDataTable } from '@/components/data-table'
 import { EmptyState } from '@/components/empty-state'
 import { StatusBadge } from '@/components/status-badge'
 import { toIntlLocale } from '@/i18n/languages'
 import { formatQuotaWithCurrency } from '@/lib/currency'
 import { formatNumber, formatTimestampToDate, formatTokens } from '@/lib/format'
-import { cn } from '@/lib/utils'
 
 import type { ChannelModelUsage, ChannelUsageDetail } from '../../types'
-
-const NUMERIC_HEADER_CLASS =
-  'text-muted-foreground text-right text-xs whitespace-nowrap'
-const NUMERIC_CELL_CLASS =
-  'py-2 text-right font-mono whitespace-normal tabular-nums'
 
 function OverviewMetric(props: {
   icon: React.ComponentType<{ className?: string }>
@@ -68,6 +61,7 @@ function OverviewMetric(props: {
 
 function UsageOverview(props: {
   usage: ChannelUsageDetail
+  usedQuota: number
   unknownEmpty: boolean
 }) {
   const { t, i18n } = useTranslation()
@@ -109,109 +103,116 @@ function UsageOverview(props: {
       <OverviewMetric
         icon={Coins}
         label={t('Consumed quota')}
-        value={
-          props.unknownEmpty
-            ? '—'
-            : formatQuotaWithCurrency(usage.quota, {
-                digitsLarge: 2,
-                digitsSmall: 4,
-                locale,
-              })
-        }
+        value={formatQuotaWithCurrency(props.usedQuota, {
+          digitsLarge: 2,
+          digitsSmall: 4,
+          locale,
+        })}
       />
     </div>
   )
 }
 
-function ModelUsageTable(props: { models: ChannelModelUsage[] }) {
+function ModelUsageList(props: {
+  models: ChannelModelUsage[]
+  coverageComplete: boolean
+}) {
   const { t, i18n } = useTranslation()
   const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
-  const formatCount = (value: number) => formatNumber(value, locale)
 
   return (
-    <StaticDataTable<ChannelModelUsage>
-      tableClassName='text-sm'
-      headerRowClassName='hover:bg-transparent'
-      data={props.models}
-      getRowKey={(model) => model.model_name}
-      columns={[
-        {
-          id: 'model_name',
-          header: t('Model'),
-          className: 'text-muted-foreground text-xs',
-          cellClassName: 'py-2',
-          cell: (model) => (
-            <span className='font-mono break-words'>{model.model_name}</span>
-          ),
-        },
-        {
-          id: 'status',
-          header: t('Status'),
-          className: 'text-muted-foreground text-xs whitespace-nowrap',
-          cellClassName: 'py-2',
-          cell: (model) => (
-            <StatusBadge
-              label={model.enabled ? t('Enabled') : t('Disabled')}
-              variant={model.enabled ? 'success' : 'neutral'}
-              size='sm'
-              copyable={false}
-              showDot={false}
-            />
-          ),
-        },
-        {
-          id: 'prompt_tokens',
-          header: t('Input tokens'),
-          className: NUMERIC_HEADER_CLASS,
-          cellClassName: NUMERIC_CELL_CLASS,
-          cell: (model) => formatTokens(model.prompt_tokens, locale),
-        },
-        {
-          id: 'completion_tokens',
-          header: t('Output tokens'),
-          className: NUMERIC_HEADER_CLASS,
-          cellClassName: NUMERIC_CELL_CLASS,
-          cell: (model) => formatTokens(model.completion_tokens, locale),
-        },
-        {
-          id: 'total_tokens',
-          header: t('Total tokens'),
-          className: cn(NUMERIC_HEADER_CLASS, 'hidden sm:table-cell'),
-          cellClassName: cn(NUMERIC_CELL_CLASS, 'hidden sm:table-cell'),
-          cell: (model) => formatTokens(model.total_tokens, locale),
-        },
-        {
-          id: 'request_count',
-          header: t('Requests'),
-          className: NUMERIC_HEADER_CLASS,
-          cellClassName: NUMERIC_CELL_CLASS,
-          cell: (model) => formatCount(model.request_count),
-        },
-        {
-          id: 'last_used_at',
-          header: t('Last used'),
-          className: NUMERIC_HEADER_CLASS,
-          cellClassName:
-            'text-muted-foreground py-2 text-right whitespace-nowrap tabular-nums',
-          cell: (model) => formatTimestampToDate(model.last_used_at),
-        },
-      ]}
-    />
+    <ul aria-label={t('Model status')} className='flex min-w-0 flex-col gap-3'>
+      {props.models.map((model) => {
+        const knownUsage =
+          props.coverageComplete || hasObservedModelUsage(model)
+        const metrics = [
+          {
+            label: t('Input tokens'),
+            value: knownUsage ? formatTokens(model.prompt_tokens, locale) : '—',
+          },
+          {
+            label: t('Output tokens'),
+            value: knownUsage
+              ? formatTokens(model.completion_tokens, locale)
+              : '—',
+          },
+          {
+            label: t('Total tokens'),
+            value: knownUsage ? formatTokens(model.total_tokens, locale) : '—',
+          },
+          {
+            label: t('Requests'),
+            value: knownUsage ? formatNumber(model.request_count, locale) : '—',
+          },
+          {
+            label: t('Last used'),
+            value:
+              knownUsage || model.last_used_at !== 0
+                ? formatTimestampToDate(model.last_used_at)
+                : '—',
+          },
+        ]
+
+        return (
+          <li key={model.model_name} className='min-w-0 rounded-lg border p-3'>
+            <div className='flex min-w-0 flex-wrap items-start justify-between gap-2'>
+              <h4 className='min-w-0 flex-[1_1_12rem] font-mono text-sm font-medium wrap-anywhere'>
+                {model.model_name}
+              </h4>
+              <StatusBadge
+                label={model.enabled ? t('Enabled') : t('Disabled')}
+                variant={model.enabled ? 'success' : 'neutral'}
+                size='sm'
+                copyable={false}
+                showDot={false}
+                className='shrink-0'
+              />
+            </div>
+            <dl className='mt-3 grid min-w-0 grid-cols-2 gap-x-4 gap-y-3 sm:grid-cols-3'>
+              {metrics.map((metric) => (
+                <div key={metric.label} className='min-w-0'>
+                  <dt className='text-muted-foreground text-xs wrap-anywhere'>
+                    {metric.label}
+                  </dt>
+                  <dd className='mt-0.5 font-mono text-sm wrap-anywhere whitespace-normal tabular-nums'>
+                    {metric.value}
+                  </dd>
+                </div>
+              ))}
+            </dl>
+          </li>
+        )
+      })}
+    </ul>
   )
 }
 
-/** Totals plus the per-model usage and status table of one channel. */
-export function ChannelUsageSummary(props: { usage: ChannelUsageDetail }) {
+function hasObservedModelUsage(model: ChannelModelUsage): boolean {
+  return (
+    model.request_count !== 0 ||
+    model.prompt_tokens !== 0 ||
+    model.completion_tokens !== 0 ||
+    model.total_tokens !== 0 ||
+    model.quota !== 0 ||
+    model.last_used_at !== 0
+  )
+}
+
+/** Totals plus the per-model usage and status list of one channel. */
+export function ChannelUsageSummary(props: {
+  usage: ChannelUsageDetail
+  usedQuota: number
+}) {
   const { t } = useTranslation()
   const usage = props.usage
   const unknownEmpty =
     usage.coverage?.complete !== true &&
-    usage.models.length === 0 &&
     usage.request_count === 0 &&
     usage.prompt_tokens === 0 &&
     usage.completion_tokens === 0 &&
     usage.total_tokens === 0 &&
-    usage.quota === 0
+    usage.quota === 0 &&
+    usage.models.every((model) => !hasObservedModelUsage(model))
 
   return (
     <div className='space-y-6'>
@@ -219,15 +220,25 @@ export function ChannelUsageSummary(props: { usage: ChannelUsageDetail }) {
         <h3 className='text-muted-foreground text-xs font-semibold tracking-wider uppercase'>
           {t('Model usage')}
         </h3>
-        <UsageOverview usage={usage} unknownEmpty={unknownEmpty} />
+        <UsageOverview
+          usage={usage}
+          usedQuota={props.usedQuota}
+          unknownEmpty={unknownEmpty}
+        />
       </section>
 
-      <section className='space-y-3' aria-label={t('Model status')}>
+      <section
+        className='flex min-w-0 flex-col gap-3'
+        aria-label={t('Model status')}
+      >
         <h3 className='text-muted-foreground text-xs font-semibold tracking-wider uppercase'>
           {t('Model status')}
         </h3>
         {usage.models.length > 0 ? (
-          <ModelUsageTable models={usage.models} />
+          <ModelUsageList
+            models={usage.models}
+            coverageComplete={usage.coverage?.complete === true}
+          />
         ) : (
           <EmptyState
             icon={Server}

@@ -73,6 +73,12 @@ func AppendRelayLogAdminInfo(ctx *gin.Context, relayInfo *relaycommon.RelayInfo,
 		return
 	}
 	other.SetAdmin("use_channel", ctx.GetStringSlice("use_channel"))
+	if response, ok := common.GetContextKeyType[GatewayErrorResponse](ctx, constant.ContextKeyGatewayErrorResponse); ok {
+		other.SetAdmin("gateway_error", response)
+		if response.UpstreamStatus != 0 {
+			other.SetPublic("upstream_status", response.UpstreamStatus)
+		}
+	}
 	if relayInfo != nil {
 		if billingModel := relayInfo.GetBillingModelName(); billingModel != "" && billingModel != relayInfo.OriginModelName {
 			other.SetAdmin("billing_model", billingModel)
@@ -115,6 +121,9 @@ func GenerateTextOtherInfo(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, m
 	other.SetPublic("frt", float64(relayInfo.FirstResponseTime.UnixMilli()-relayInfo.StartTime.UnixMilli()))
 	if relayInfo.ReasoningEffort != "" {
 		other.SetPublic("reasoning_effort", relayInfo.ReasoningEffort)
+	}
+	if relayInfo.UpstreamServiceTier != "" {
+		other.SetPublic("upstream_service_tier", relayInfo.UpstreamServiceTier)
 	}
 	if relayInfo.IsModelMapped {
 		other.SetPublic("is_model_mapped", true)

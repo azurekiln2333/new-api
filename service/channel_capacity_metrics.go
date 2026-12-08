@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"strconv"
 	"strings"
 	"time"
 
@@ -17,8 +18,9 @@ const (
 	ChannelConcurrencyScopeInstance = "instance"
 )
 
-// ChannelConcurrencySample is one channel's live attempt count. A nil Current
-// means the sample is unavailable, never zero: an idle channel reports 0.
+// ChannelConcurrencySample is one channel's or Key entry's live attempt count.
+// A nil Current means the sample is unavailable, never zero: an idle channel
+// reports 0.
 type ChannelConcurrencySample struct {
 	Current    *int
 	Scope      string
@@ -118,6 +120,121 @@ func readRedisChannelConcurrency(ctx context.Context, client *redis.Client, chan
 		loadCtx, cancel := context.WithTimeout(ctx, channelCapacityTelemetryTimeout)
 		_ = channelCapacityCountScript.Load(loadCtx, client).Err()
 		cancel()
+	}
+	return samples
+}
+
+// The per-Key read uses the same owners and server-time boundary as the channel
+// count. Keep entry IDs as strings: Lua numbers cannot represent every int64.
+// Unknown legacy owners still contribute to channel totals, not a guessed Key.
+const channelCapacityKeyCountLua = `
+local clock = redis.call('TIME')
+local now = clock[1] * 1000 + math.floor(clock[2] / 1000)
+local incomplete = redis.call('ZCOUNT', KEYS[2], '(' .. now, '+inf')
+local counts = {}
+for _, owner in ipairs(redis.call('ZRANGEBYSCORE', KEYS[1], '(' .. now, '+inf')) do
+  local entry = string.match(owner, '^[^|]+|([1-9]%d*)$')
+  if entry then counts[entry] = (counts[entry] or 0) + 1 end
+end
+local result = {now, incomplete}
+for entry, count in pairs(counts) do
+  result[#result + 1] = entry
+  result[#result + 1] = count
+end
+return result
+`
+
+// ReadChannelKeyConcurrency returns live attempt counts per stable Key entry ID
+// for the requested channels. Like ReadChannelConcurrency, a nil Current means
+// unavailable, never zero. Entries with no live owner are absent; callers must
+// check the channel sample's availability before treating an absent entry as 0.
+// Redis scope is the same best-effort cluster view as the channel sampler.
+// This read never renews, reaps or registers owners or incomplete markers.
+func ReadChannelKeyConcurrency(ctx context.Context, channelIDs []int) map[int64]ChannelConcurrencySample {
+	samples := make(map[int64]ChannelConcurrencySample)
+	if len(channelIDs) == 0 {
+		return samples
+	}
+	redisEnabled := common.RedisEnabled
+	scope := ChannelConcurrencyScopeInstance
+	if redisEnabled {
+		scope = ChannelConcurrencyScopeCluster
+	}
+	now := time.Now()
+	localEntries := make(map[int][]int64, len(channelIDs))
+	localChannelCapacity.Lock()
+	for _, channelID := range channelIDs {
+		for entryID, current := range localChannelCapacity.activeEntries[channelID] {
+			sample := ChannelConcurrencySample{Scope: scope, SampleTime: now}
+			if !redisEnabled {
+				count := current
+				sample.Current = &count
+			}
+			samples[entryID] = sample
+			localEntries[channelID] = append(localEntries[channelID], entryID)
+		}
+	}
+	localChannelCapacity.Unlock()
+	client := common.RDB
+	if !redisEnabled || client == nil {
+		return samples
+	}
+	localIncomplete := make(map[int]bool, len(channelIDs))
+	for _, channelID := range channelIDs {
+		localIncomplete[channelID] = hasLostChannelCapacityOwner(channelID)
+	}
+	commandCtx, cancel := context.WithTimeout(ctx, channelCapacityRedisTimeout)
+	defer cancel()
+	pipe := client.Pipeline()
+	commands := make(map[int]*redis.Cmd, len(channelIDs))
+	for _, channelID := range channelIDs {
+		// EVAL avoids a NOSCRIPT recovery round trip after coordinator restart;
+		// the script itself performs only TIME, ZCOUNT and ZRANGEBYSCORE.
+		commands[channelID] = pipe.Eval(commandCtx, channelCapacityKeyCountLua, []string{channelCapacityKey(channelID), channelCapacityMarkerKey(channelID)})
+	}
+	_, _ = pipe.Exec(commandCtx)
+	for channelID, command := range commands {
+		values, err := command.Slice()
+		if err != nil || len(values) < 2 || len(values)%2 != 0 {
+			continue
+		}
+		serverMillis, serverOK := values[0].(int64)
+		incomplete, incompleteOK := values[1].(int64)
+		if !serverOK || !incompleteOK || serverMillis <= 0 || incomplete < 0 {
+			continue
+		}
+		counts := make(map[int64]int, (len(values)-2)/2)
+		valid := true
+		for i := 2; i < len(values); i += 2 {
+			entry, entryOK := values[i].(string)
+			current, currentOK := values[i+1].(int64)
+			entryID, parseErr := strconv.ParseInt(entry, 10, 64)
+			if !entryOK || !currentOK || parseErr != nil || entryID <= 0 || current <= 0 {
+				valid = false
+				break
+			}
+			counts[entryID] = int(current)
+		}
+		if !valid {
+			continue
+		}
+		available := incomplete == 0 && !localIncomplete[channelID]
+		sampleTime := time.UnixMilli(serverMillis)
+		for _, entryID := range localEntries[channelID] {
+			if available {
+				delete(samples, entryID)
+			} else {
+				samples[entryID] = ChannelConcurrencySample{Scope: ChannelConcurrencyScopeCluster, SampleTime: sampleTime}
+			}
+		}
+		for entryID, current := range counts {
+			sample := ChannelConcurrencySample{Scope: ChannelConcurrencyScopeCluster, SampleTime: sampleTime}
+			if available {
+				count := current
+				sample.Current = &count
+			}
+			samples[entryID] = sample
+		}
 	}
 	return samples
 }

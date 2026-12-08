@@ -13,6 +13,7 @@ import (
 	"github.com/QuantumNous/new-api/logger"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
+	"github.com/QuantumNous/new-api/service"
 
 	"github.com/gin-gonic/gin"
 	"github.com/gorilla/websocket"
@@ -252,10 +253,18 @@ func writeStreamFrame(c *gin.Context, event, data string) error {
 		event = strings.NewReplacer("\r", "\\r", "\n", "\\n").Replace(event)
 		frame = "event: " + event + "\n" + frame
 	}
-	if _, err := c.Writer.Write([]byte(frame)); err != nil {
+	if n, err := c.Writer.Write([]byte(frame)); err != nil {
+		return err
+	} else if n != len(frame) {
+		return fmt.Errorf("short stream frame write: %d of %d bytes", n, len(frame))
+	}
+	if err := FlushWriter(c); err != nil {
 		return err
 	}
-	return FlushWriter(c)
+	if gate := StreamCommitGateFrom(c); gate == nil || gate.Committed() {
+		service.RecordGatewayErrorResponse(c, []byte(data), c.Writer.Status())
+	}
+	return nil
 }
 
 func PingData(c *gin.Context) error {
@@ -310,16 +319,22 @@ func WssObject(c *gin.Context, ws *websocket.Conn, object any) error {
 	return ws.WriteMessage(1, jsonData)
 }
 
-func WssError(c *gin.Context, ws *websocket.Conn, openaiError types.OpenAIError) {
+func WssError(c *gin.Context, ws *websocket.Conn, openaiError types.OpenAIError, apiErrors ...*types.NewAPIError) {
 	if ws == nil {
 		return
 	}
-	errorObj := &dto.RealtimeEvent{
-		Type:    "error",
-		EventId: GetLocalRealtimeID(c),
-		Error:   &openaiError,
+	errorObj := map[string]any{
+		"type":     "error",
+		"event_id": GetLocalRealtimeID(c),
+		"error":    &openaiError,
 	}
-	_ = WssObject(c, ws, errorObj)
+	if len(apiErrors) > 0 {
+		service.AddOutboundUpstreamStatus(errorObj, apiErrors[0])
+	}
+	body, err := common.Marshal(errorObj)
+	if err == nil && ws.WriteMessage(websocket.TextMessage, body) == nil {
+		service.RecordGatewayErrorResponse(c, body, 0)
+	}
 }
 
 func GetResponseID(c *gin.Context) string {

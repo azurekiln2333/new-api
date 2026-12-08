@@ -16,7 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import type { QueryClient } from '@tanstack/react-query'
+import { focusManager, type QueryClient } from '@tanstack/react-query'
 import i18next from 'i18next'
 import { toast } from 'sonner'
 
@@ -29,6 +29,7 @@ import {
   testChannel,
   updateChannel,
   updateChannelStatus,
+  updateChannelHidden,
   batchUpdateChannelStatus,
   batchDeleteChannels,
   batchSetChannelTag,
@@ -43,41 +44,46 @@ import {
   type ChannelBalanceTask,
 } from '../api'
 import { CHANNEL_STATUS, ERROR_MESSAGES, SUCCESS_MESSAGES } from '../constants'
-import type { ChannelTestResponse, CopyChannelParams } from '../types'
+import type {
+  ChannelTestDiagnostic,
+  ChannelTestResponse,
+  CopyChannelParams,
+} from '../types'
+import { invalidateChannelRoutingQueries } from './channel-route-invalidation'
+import { channelsQueryKeys } from './query-keys'
 
-// ============================================================================
-// Query Keys
-// ============================================================================
+export { channelsQueryKeys }
 
-export const channelsQueryKeys = {
-  all: ['channels'] as const,
-  defaultBaseURLs: () =>
-    [...channelsQueryKeys.all, 'default_base_urls'] as const,
-  lists: () => [...channelsQueryKeys.all, 'list'] as const,
-  list: (params: Record<string, unknown>) =>
-    [...channelsQueryKeys.lists(), params] as const,
-  details: () => [...channelsQueryKeys.all, 'detail'] as const,
-  detail: (id: number) => [...channelsQueryKeys.details(), id] as const,
-  budgets: () => [...channelsQueryKeys.all, 'budget'] as const,
-  budget: (id: number | undefined) =>
-    [...channelsQueryKeys.budgets(), 'detail', id] as const,
-  budgetSummaries: (ids: number[]) =>
-    [...channelsQueryKeys.budgets(), 'page', ids] as const,
-  multiKeyStatus: (id: number) =>
-    [...channelsQueryKeys.detail(id), 'multi_key_status'] as const,
-  usage: () => [...channelsQueryKeys.all, 'usage'] as const,
-  usageSummaries: (ids: number[]) =>
-    [...channelsQueryKeys.usage(), 'summaries', ids] as const,
-  usageDetail: (id: number) =>
-    [...channelsQueryKeys.usage(), 'detail', id] as const,
-  // One key for the whole visible set: cards and the open details drawer share
-  // this single sample, so there is no per-card query and no per-card timer.
-  // The id set is part of the key so a page change resamples instead of
-  // serving another page's numbers.
-  concurrency: (ids: number[]) =>
-    [...channelsQueryKeys.all, 'concurrency', ids] as const,
-  pluginCredentials: (id: number) =>
-    [...channelsQueryKeys.detail(id), 'plugin_credentials'] as const,
+/**
+ * Reads the server-owned diagnostic fields once, so the dialog never renders an
+ * unvalidated wire value. An absent or invalid status stays null instead of
+ * inventing one, and only the sanitized body text crosses into the UI.
+ */
+function getChannelTestDiagnostic(
+  response?: Partial<ChannelTestResponse> | null
+): ChannelTestDiagnostic {
+  const upstreamStatus = response?.upstream_status
+  const rawBody =
+    typeof response?.response_body === 'string' ? response.response_body : ''
+  const encodedBody = new TextEncoder().encode(rawBody)
+  const bodyLimit = 16 * 1024
+  const truncated = encodedBody.length > bodyLimit
+  return {
+    upstreamStatus:
+      typeof upstreamStatus === 'number' &&
+      Number.isInteger(upstreamStatus) &&
+      upstreamStatus >= 100 &&
+      upstreamStatus <= 599
+        ? upstreamStatus
+        : null,
+    responseBody: truncated
+      ? new TextDecoder().decode(encodedBody.subarray(0, bodyLimit), {
+          stream: true,
+        })
+      : rawBody,
+    responseBodyTruncated:
+      truncated || response?.response_body_truncated === true,
+  }
 }
 
 function getChannelTestResponseTime(
@@ -150,7 +156,7 @@ export async function handleEnableChannel(
     const response = await updateChannelStatus(id, CHANNEL_STATUS.ENABLED)
     if (response.success) {
       toast.success(i18next.t(SUCCESS_MESSAGES.ENABLED))
-      queryClient?.invalidateQueries({ queryKey: channelsQueryKeys.lists() })
+      invalidateChannelRoutingQueries(queryClient)
       onSuccess?.()
     } else {
       handleServerError(response, i18next.t(ERROR_MESSAGES.UPDATE_FAILED))
@@ -175,7 +181,7 @@ export async function handleDisableChannel(
     )
     if (response.success) {
       toast.success(i18next.t(SUCCESS_MESSAGES.DISABLED))
-      queryClient?.invalidateQueries({ queryKey: channelsQueryKeys.lists() })
+      invalidateChannelRoutingQueries(queryClient)
       onSuccess?.()
     } else {
       handleServerError(response, i18next.t(ERROR_MESSAGES.UPDATE_FAILED))
@@ -201,6 +207,26 @@ export async function handleToggleChannelStatus(
   }
 }
 
+export async function handleToggleChannelHidden(
+  id: number,
+  hidden: boolean,
+  queryClient?: QueryClient,
+  onSuccess?: () => void
+): Promise<void> {
+  try {
+    const response = await updateChannelHidden(id, !hidden)
+    if (response.success) {
+      toast.success(i18next.t(!hidden ? 'Channel hidden' : 'Channel unhidden'))
+      queryClient?.invalidateQueries({ queryKey: channelsQueryKeys.lists() })
+      onSuccess?.()
+    } else {
+      handleServerError(response, i18next.t(ERROR_MESSAGES.UPDATE_FAILED))
+    }
+  } catch (error) {
+    handleServerError(error, i18next.t(ERROR_MESSAGES.UPDATE_FAILED))
+  }
+}
+
 /**
  * Delete a channel
  */
@@ -213,7 +239,7 @@ export async function handleDeleteChannel(
     const response = await deleteChannel(id)
     if (response.success) {
       toast.success(i18next.t(SUCCESS_MESSAGES.DELETED))
-      queryClient?.invalidateQueries({ queryKey: channelsQueryKeys.lists() })
+      invalidateChannelRoutingQueries(queryClient)
       onSuccess?.()
     } else {
       handleServerError(response, i18next.t(ERROR_MESSAGES.DELETE_FAILED))
@@ -245,7 +271,7 @@ export async function handleUpdateChannelField(
           value,
         })
       )
-      queryClient?.invalidateQueries({ queryKey: channelsQueryKeys.lists() })
+      invalidateChannelRoutingQueries(queryClient)
       onSuccess?.()
     } else {
       handleServerError(response, i18next.t(ERROR_MESSAGES.UPDATE_FAILED))
@@ -304,14 +330,17 @@ export async function handleTestChannel(
     expectedRev?: number
     modelScope?: 'all'
     silent?: boolean
+    signal?: AbortSignal
   },
   onTestComplete?: (
     success: boolean,
     responseTime?: number,
     error?: string,
-    errorCode?: string
+    errorCode?: string,
+    diagnostic?: ChannelTestDiagnostic
   ) => void
 ): Promise<void> {
+  if (options?.signal?.aborted) return
   const hasKeyIndex =
     typeof options?.keyIndex === 'number' && options.keyIndex >= 0
   const payload =
@@ -339,7 +368,8 @@ export async function handleTestChannel(
       : undefined
 
   try {
-    const response = await testChannel(id, payload)
+    const response = await testChannel(id, payload, options?.signal)
+    if (options?.signal?.aborted) return
     const responseTime = getChannelTestResponseTime(response)
     const duration = formatChannelTestDuration(responseTime)
     const target = getChannelTestLabel(options)
@@ -356,7 +386,13 @@ export async function handleTestChannel(
             : undefined
         )
       }
-      onTestComplete?.(true, responseTime)
+      onTestComplete?.(
+        true,
+        responseTime,
+        undefined,
+        undefined,
+        getChannelTestDiagnostic(response)
+      )
     } else {
       const errorMsg =
         getServerMessage(response) || i18next.t(ERROR_MESSAGES.TEST_FAILED)
@@ -368,9 +404,17 @@ export async function handleTestChannel(
             : errorMsg,
         })
       }
-      onTestComplete?.(false, responseTime, errorMsg, response.error_code)
+      onTestComplete?.(
+        false,
+        responseTime,
+        errorMsg,
+        response.error_code,
+        getChannelTestDiagnostic(response)
+      )
     }
   } catch (_error: unknown) {
+    // A result for an abandoned identity never reaches the dialog.
+    if (options?.signal?.aborted) return
     const err = _error as { response?: { data?: unknown } }
     const errorMsg =
       getServerMessage(err?.response?.data) ||
@@ -382,7 +426,10 @@ export async function handleTestChannel(
         description: errorMsg,
       })
     }
-    onTestComplete?.(false, undefined, errorMsg)
+    const diagnostic = getChannelTestDiagnostic(
+      err?.response?.data as Partial<ChannelTestResponse> | undefined
+    )
+    onTestComplete?.(false, undefined, errorMsg, undefined, diagnostic)
   }
 }
 
@@ -698,7 +745,7 @@ export async function handleTestAllChannels(
 }
 
 /** How often the progress of a balance update is checked. */
-const BALANCE_UPDATE_POLL_MS = 5_000
+const BALANCE_UPDATE_POLL_MS = 15_000
 
 /** Balance updates this page follows, so a second click adds no follower. */
 const followedBalanceUpdates = new Set<string>()
@@ -717,6 +764,7 @@ async function followBalanceUpdate(
   let reloadedAt = 0
   for (;;) {
     await new Promise((resolve) => setTimeout(resolve, BALANCE_UPDATE_POLL_MS))
+    if (!focusManager.isFocused()) continue
     let task: ChannelBalanceTask | null | undefined
     try {
       const response = await getChannelBalanceTask(taskId)

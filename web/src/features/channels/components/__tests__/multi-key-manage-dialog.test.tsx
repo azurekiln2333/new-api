@@ -39,6 +39,7 @@ import {
 } from '../../types'
 import { ChannelsProvider, useChannels } from '../channels-provider'
 import { MultiKeyManageDialog } from '../dialogs/multi-key-manage-dialog'
+import { MultiKeyModelsEditor } from '../dialogs/multi-key-models-editor'
 
 afterEach(async () => {
   vi.restoreAllMocks()
@@ -137,7 +138,9 @@ test.each([
         </ChannelsProvider>
       </QueryClientProvider>
     )
-    const row = await screen.findByRole('row', { name: /^2\./ })
+    const row = await screen.findByRole('row', {
+      name: /^9007199254740995 /,
+    })
     const power = within(row).getByRole('button', { name: label })
     expect(power).toHaveClass(color)
     expect(power.textContent).toBe('')
@@ -247,7 +250,9 @@ test('the bound Key menu offers Unbind and confirms before clearing only its own
       </ChannelsProvider>
     </QueryClientProvider>
   )
-  const row = await screen.findByRole('row', { name: /^2\./ })
+  const row = await screen.findByRole('row', {
+    name: /^9007199254740995 /,
+  })
   expect(
     within(row).queryByRole('button', { name: 'Unbind' })
   ).not.toBeInTheDocument()
@@ -693,7 +698,7 @@ test('after a key is deleted, Escape closes Manage Keys and not the dialog that 
   const manage = await screen.findByRole('dialog', {
     name: /Multi-Key Management/,
   })
-  const row = await within(manage).findByRole('row', { name: /^2\./ })
+  const row = await within(manage).findByRole('row', { name: /\b2\.\s*-/ })
   await user.click(within(row).getByRole('button', { name: 'Delete' }))
   await user.click(await screen.findByRole('button', { name: 'Continue' }))
 
@@ -701,7 +706,7 @@ test('after a key is deleted, Escape closes Manage Keys and not the dialog that 
     expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument()
   )
   expect(
-    within(manage).queryByRole('row', { name: /^2\./ })
+    within(manage).queryByRole('row', { name: /\b2\.\s*-/ })
   ).not.toBeInTheDocument()
   expect(post).toHaveBeenNthCalledWith(
     2,
@@ -839,7 +844,9 @@ test.each([
       name: /Multi-Key Management/,
     })
     const keyList = within(manager).getByRole('region', { name: 'API Keys' })
-    const row = await within(manager).findByRole('row', { name: /^2\./ })
+    const row = await within(manager).findByRole('row', {
+      name: /^9007199254740995 /,
+    })
     if (action === 'Bind User') {
       await selectKeyMenuAction(user, action, row)
     } else {
@@ -920,7 +927,9 @@ test('resetting usage from a key row inside a Sheet requires confirmation and pr
   const manager = await screen.findByRole('dialog', {
     name: /Multi-Key Management/,
   })
-  const row = await within(manager).findByRole('row', { name: /^2\./ })
+  const row = await within(manager).findByRole('row', {
+    name: /^9007199254740995 /,
+  })
   const reset = within(row).getByRole('button', { name: 'Reset used amount' })
   expect(reset).toBeEnabled()
   await user.click(reset)
@@ -991,7 +1000,11 @@ test.each([false, true])(
     const post = vi
       .spyOn(api, 'post')
       .mockImplementation(async (_url, body) => {
-        const request = body as { action: string; model_mapping?: string }
+        const request = body as {
+          action: string
+          model_mapping?: string
+          mode?: 'inherit' | 'replace'
+        }
         if (request.action === 'get_key_status') return keyStatusResponse(keys)
         keys[1] = {
           ...keys[1],
@@ -1000,6 +1013,7 @@ test.each([false, true])(
             ? ['shared', 'Second-Upstream']
             : ['shared', 'Second-Upstream', 'alias'],
           model_mapping: request.model_mapping,
+          model_mapping_mode: request.mode,
         }
         return {
           data: {
@@ -1009,6 +1023,10 @@ test.each([false, true])(
               key_entry_id: editableAllocation.id,
               rev: 5,
               model_mapping: request.model_mapping,
+              model_mapping_mode: request.mode,
+              effective_model_mapping: clear
+                ? '{"alias":"Channel-Upstream"}'
+                : request.model_mapping,
               models: keys[1].models,
               scope_mode: 'allowlist',
               channel_models: ['alias', 'shared', 'Second-Upstream'],
@@ -1038,7 +1056,9 @@ test.each([false, true])(
     const manager = await screen.findByRole('dialog', {
       name: /Multi-Key Management/,
     })
-    const row = await within(manager).findByRole('row', { name: /^2\./ })
+    const row = await within(manager).findByRole('row', {
+      name: /^9007199254740995 /,
+    })
     await selectKeyMenuAction(user, 'Model Mapping', row)
     const editor = await screen.findByRole('dialog', { name: 'Model Mapping' })
     expect(
@@ -1050,13 +1070,11 @@ test.each([false, true])(
     expect(
       within(editor).queryByDisplayValue('First-Upstream')
     ).not.toBeInTheDocument()
+    expect(post).toHaveBeenCalledTimes(1)
     if (clear) {
       await user.click(
         within(editor).getByRole('button', { name: 'Restore inheritance' })
       )
-      expect(
-        within(editor).queryByDisplayValue('Second-Upstream')
-      ).not.toBeInTheDocument()
     } else {
       const target = within(editor).getByRole('combobox', {
         name: 'Upstream Model Name',
@@ -1064,9 +1082,9 @@ test.each([false, true])(
       await user.clear(target)
       await user.type(target, 'Updated-Upstream')
       await user.tab()
+      expect(post).toHaveBeenCalledTimes(1)
+      await user.click(within(editor).getByRole('button', { name: 'Save' }))
     }
-    expect(post).toHaveBeenCalledTimes(1)
-    await user.click(within(editor).getByRole('button', { name: 'Save' }))
     await waitFor(() =>
       expect(post).toHaveBeenCalledWith(
         '/api/channel/multi_key/manage',
@@ -1076,6 +1094,7 @@ test.each([false, true])(
           key_entry_id: '9007199254740995',
           expected_rev: 4,
           model_mapping: clear ? '' : '{\n  "alias": "Updated-Upstream"\n}',
+          mode: clear ? 'inherit' : 'replace',
         },
         expect.objectContaining({ singleUseAuthorization: true })
       )
@@ -1085,14 +1104,15 @@ test.each([false, true])(
         screen.queryByRole('dialog', { name: 'Model Mapping' })
       ).not.toBeInTheDocument()
     )
-    const savedRow = within(manager).getByRole('row', { name: /^2\./ })
-    expect(
-      within(savedRow).getByRole('cell', {
-        name: clear
-          ? 'shared, Second-Upstream'
-          : 'shared, Second-Upstream, alias',
-      })
-    ).toBeVisible()
+    const savedRow = within(manager).getByRole('row', {
+      name: /^9007199254740995 /,
+    })
+    const summary = within(savedRow).getByRole('button', {
+      name: 'View models for Key 9007199254740995',
+    })
+    expect(summary).toHaveTextContent('shared, Second-Upstream')
+    if (!clear) expect(summary).toHaveTextContent('+1 more')
+    expect(summary).not.toHaveTextContent('alias')
     expect(savedRow).not.toHaveTextContent('Updated-Upstream')
     expect(keys[0].rev).toBe(2)
     expect(keys[0].model_mapping).toBe('{"alias":"First-Upstream"}')
@@ -1223,6 +1243,489 @@ test.each(['conflict', 'success'] as const)(
       within(nextEditor).getByRole('button', { name: 'Save' })
     ).toBeEnabled()
     expect(screen.queryByText('old-alias')).not.toBeInTheDocument()
+  }
+)
+
+test('saving a mapping from a list-free all-model draft keeps all channel models on the next scope Save', async () => {
+  useAuthStore
+    .getState()
+    .auth.setUser({ id: 1, username: 'root', role: ROLE.SUPER_ADMIN })
+  vi.spyOn(api, 'get').mockResolvedValue({
+    data: { success: true, data: [{ id: 'alias' }] },
+  })
+  let allocation: KeyStatus = {
+    ...editableAllocation,
+    scope_mode: 'all',
+    models: [],
+    model_mapping: '',
+  }
+  const post = vi.spyOn(api, 'post').mockImplementation(async (_url, body) => {
+    const request = body as { action: string; model_mapping?: string }
+    if (request.action === 'get_key_status') {
+      return keyStatusResponse([allocation])
+    }
+    if (request.action === 'set_key_model_mapping') {
+      allocation = {
+        ...allocation,
+        rev: 5,
+        model_mapping: request.model_mapping,
+      }
+      return {
+        data: {
+          success: true,
+          data: {
+            revision: 11,
+            key_entry_id: allocation.id,
+            rev: 5,
+            model_mapping: request.model_mapping,
+            models: [],
+            scope_mode: 'all',
+            channel_models: ['alias', 'unrelated'],
+          },
+        },
+      }
+    }
+    return {
+      data: {
+        success: true,
+        data: { channel_models: ['alias', 'unrelated'], revision: 12 },
+      },
+    }
+  })
+  const user = userEvent.setup()
+  render(
+    <QueryClientProvider client={new QueryClient()}>
+      <ChannelsProvider>
+        <OpenDialog
+          channel={channelSchema.parse({
+            ...multiKeyChannel,
+            type: 1,
+            models: 'alias,unrelated',
+            model_mapping: '{"alias":"Inherited-Upstream"}',
+          })}
+        />
+      </ChannelsProvider>
+    </QueryClientProvider>
+  )
+  await selectKeyMenuAction(user, 'Set Models')
+  const scope = await screen.findByRole('dialog', { name: 'Allowed Models' })
+  expect(
+    within(scope).getByRole('switch', { name: 'All models' })
+  ).toBeChecked()
+  await user.click(within(scope).getByRole('button', { name: 'Model Mapping' }))
+  const mapping = await screen.findByRole('dialog', { name: 'Model Mapping' })
+  const target = await within(mapping).findByRole('combobox', {
+    name: 'Upstream Model Name',
+  })
+  await user.clear(target)
+  await user.type(target, 'Key-Upstream')
+  await user.tab()
+  await user.click(within(mapping).getByRole('button', { name: 'Save' }))
+  await waitFor(() =>
+    expect(
+      screen.queryByRole('dialog', { name: 'Model Mapping' })
+    ).not.toBeInTheDocument()
+  )
+  const returned = screen.getByRole('dialog', { name: 'Allowed Models' })
+  expect(
+    within(returned).getByRole('switch', { name: 'All models' })
+  ).toBeChecked()
+  await user.click(within(returned).getByRole('button', { name: 'Save' }))
+  await waitFor(() =>
+    expect(post).toHaveBeenCalledWith(
+      '/api/channel/multi_key/manage',
+      expect.objectContaining({
+        action: 'set_key_models',
+        key_entry_id: editableAllocation.id,
+        expected_rev: 5,
+        models: [],
+        scope_mode: 'all',
+      }),
+      expect.objectContaining({ singleUseAuthorization: true })
+    )
+  )
+})
+
+test.each(['all', 'allowlist'] as const)(
+  'adding channel models preserves the unsaved %s draft and saves one deduplicated explicit list',
+  async (scopeMode) => {
+    const onSave = vi.fn()
+    const user = userEvent.setup()
+    render(
+      <MultiKeyModelsEditor
+        channelId={7}
+        keyIndex={1}
+        keyEntryId={editableAllocation.id}
+        expectedRev={4}
+        initialScopeMode='allowlist'
+        initialModels={['key-only']}
+        channelModels={['shared', 'channel-only', 'draft-only', 'shared']}
+        isSaving={false}
+        onCancel={vi.fn()}
+        onConflict={vi.fn()}
+        onSave={onSave}
+      />
+    )
+    const input = screen.getByRole('combobox', { name: 'Select models' })
+    await user.click(input)
+    await user.click(await screen.findByRole('option', { name: 'draft-only' }))
+    if (input.getAttribute('aria-expanded') === 'true') {
+      await user.keyboard('{Escape}')
+    }
+    if (scopeMode === 'all') {
+      await user.click(screen.getByRole('switch', { name: 'All models' }))
+    }
+    const add = screen.getByRole('button', { name: 'Add channel models' })
+    await user.click(add)
+    expect(screen.getByRole('switch', { name: 'All models' })).not.toBeChecked()
+    for (const name of ['key-only', 'draft-only', 'shared', 'channel-only']) {
+      expect(screen.getAllByRole('button', { name })).toHaveLength(1)
+    }
+    expect(add).toBeDisabled()
+    expect(onSave).not.toHaveBeenCalled()
+    await user.click(screen.getByRole('button', { name: 'Save' }))
+    expect(onSave).toHaveBeenCalledWith(
+      scopeMode === 'all'
+        ? ['shared', 'channel-only', 'draft-only', 'key-only']
+        : ['key-only', 'draft-only', 'shared', 'channel-only'],
+      'allowlist'
+    )
+  }
+)
+
+test.each([
+  { mode: 'inherit', expected: ['shared', 'gpt-6-astra'] },
+  { mode: 'overlay', expected: ['shared', 'gpt-6-astra', 'key-alias'] },
+  { mode: 'replace', expected: ['shared', 'key-alias'] },
+] as const)(
+  'adding missing models uses the effective $mode mapping sources and materializes the inherited scope only on invocation',
+  async ({ mode, expected }) => {
+    const onSave = vi.fn()
+    const user = userEvent.setup()
+    render(
+      <MultiKeyModelsEditor
+        channelId={7}
+        keyIndex={1}
+        initialScopeMode='all'
+        initialModels={[]}
+        channelModels={['shared']}
+        channelModelMapping='{"gpt-6-astra":"gpt-6.2-astra","shared":"shared-target"}'
+        keyModelMapping='{"key-alias":"key-target"}'
+        keyModelMappingMode={mode}
+        isSaving={false}
+        onCancel={vi.fn()}
+        onConflict={vi.fn()}
+        onSave={onSave}
+      />
+    )
+    expect(screen.getByRole('switch', { name: 'All models' })).toBeChecked()
+    expect(onSave).not.toHaveBeenCalled()
+    const add = screen.getByRole('button', { name: 'Add missing models' })
+    await user.click(add)
+    expect(screen.getByRole('switch', { name: 'All models' })).not.toBeChecked()
+    for (const name of expected) {
+      expect(screen.getAllByRole('button', { name })).toHaveLength(1)
+    }
+    for (const target of ['gpt-6.2-astra', 'shared-target', 'key-target']) {
+      expect(
+        screen.queryByRole('button', { name: target })
+      ).not.toBeInTheDocument()
+    }
+    expect(add).toBeDisabled()
+    expect(onSave).not.toHaveBeenCalled()
+    await user.click(screen.getByRole('button', { name: 'Save' }))
+    expect(onSave).toHaveBeenCalledWith([...expected], 'allowlist')
+  }
+)
+
+test.each(['', '{invalid', '{"alias":5}', '{"shared":"target"}'])(
+  'model addition actions are disabled when the channel is exhausted and the effective mapping has no applicable sources (%s)',
+  (mapping) => {
+    render(
+      <MultiKeyModelsEditor
+        channelId={7}
+        keyIndex={1}
+        initialScopeMode='allowlist'
+        initialModels={['shared']}
+        channelModels={[]}
+        effectiveModelMapping={mapping}
+        isSaving={false}
+        onCancel={vi.fn()}
+        onConflict={vi.fn()}
+        onSave={vi.fn()}
+      />
+    )
+    expect(
+      screen.getByRole('button', { name: 'Add channel models' })
+    ).toBeDisabled()
+    expect(
+      screen.getByRole('button', { name: 'Add missing models' })
+    ).toBeDisabled()
+  }
+)
+
+test('model addition actions stay disabled while saving or discovering upstream models', async () => {
+  const user = userEvent.setup()
+  let resolveDiscovery!: (value: {
+    data: { success: boolean; data: { models: string[] } }
+  }) => void
+  const discovery = new Promise<Parameters<typeof resolveDiscovery>[0]>(
+    (resolve) => {
+      resolveDiscovery = resolve
+    }
+  )
+  vi.spyOn(api, 'post').mockImplementation(async () => discovery)
+  const props = {
+    channelId: 7,
+    keyIndex: 1,
+    initialModels: ['key-only'],
+    channelModels: ['channel-only'],
+    channelModelMapping: '{"alias":"target"}',
+    onCancel: vi.fn(),
+    onConflict: vi.fn(),
+    onSave: vi.fn(),
+  }
+  const { rerender } = render(<MultiKeyModelsEditor {...props} isSaving />)
+  for (const name of ['Add channel models', 'Add missing models']) {
+    expect(screen.getByRole('button', { name })).toBeDisabled()
+  }
+  rerender(<MultiKeyModelsEditor {...props} isSaving={false} />)
+  await user.click(screen.getByRole('button', { name: 'Fetch from upstream' }))
+  for (const name of ['Add channel models', 'Add missing models']) {
+    expect(screen.getByRole('button', { name })).toBeDisabled()
+  }
+  await act(async () => {
+    resolveDiscovery({ data: { success: true, data: { models: [] } } })
+    await discovery
+  })
+  for (const name of ['Add channel models', 'Add missing models']) {
+    expect(screen.getByRole('button', { name })).toBeEnabled()
+  }
+})
+
+test('canceling channel and mapping model additions discards the draft and a later save targets only the selected Key', async () => {
+  useAuthStore
+    .getState()
+    .auth.setUser({ id: 1, username: 'root', role: ROLE.SUPER_ADMIN })
+  const keys: KeyStatus[] = [
+    {
+      ...editableAllocation,
+      id: '9007199254740993',
+      index: 0,
+      models: ['sibling-only'],
+    },
+    { ...editableAllocation, scope_mode: 'allowlist', models: ['key-only'] },
+  ]
+  const post = vi.spyOn(api, 'post').mockImplementation(async (_url, body) => {
+    if ((body as { action: string }).action === 'get_key_status') {
+      return keyStatusResponse(keys)
+    }
+    return { data: { success: true, data: { revision: 11 } } }
+  })
+  const user = userEvent.setup()
+  render(
+    <QueryClientProvider client={new QueryClient()}>
+      <ChannelsProvider>
+        <OpenDialog
+          channel={channelSchema.parse({
+            ...multiKeyChannel,
+            type: 1,
+            models: 'channel-only',
+            model_mapping: '{"gpt-6-astra":"gpt-6.2-astra"}',
+          })}
+        />
+      </ChannelsProvider>
+    </QueryClientProvider>
+  )
+  const row = await screen.findByRole('row', { name: /^9007199254740995 / })
+  await selectKeyMenuAction(user, 'Set Models', row)
+  let editor = await screen.findByRole('dialog', { name: 'Allowed Models' })
+  await user.click(
+    within(editor).getByRole('button', { name: 'Add channel models' })
+  )
+  await user.click(
+    within(editor).getByRole('button', { name: 'Add missing models' })
+  )
+  expect(post).toHaveBeenCalledTimes(1)
+  await user.click(within(editor).getByRole('button', { name: 'Cancel' }))
+  await waitFor(() =>
+    expect(
+      screen.queryByRole('dialog', { name: 'Allowed Models' })
+    ).not.toBeInTheDocument()
+  )
+  await selectKeyMenuAction(user, 'Set Models', row)
+  editor = await screen.findByRole('dialog', { name: 'Allowed Models' })
+  expect(within(editor).getByRole('button', { name: 'key-only' })).toBeVisible()
+  for (const name of ['channel-only', 'gpt-6-astra']) {
+    expect(
+      within(editor).queryByRole('button', { name })
+    ).not.toBeInTheDocument()
+  }
+  await user.click(
+    within(editor).getByRole('button', { name: 'Add missing models' })
+  )
+  await user.click(within(editor).getByRole('button', { name: 'Save' }))
+  await waitFor(() =>
+    expect(post).toHaveBeenCalledWith(
+      '/api/channel/multi_key/manage',
+      {
+        channel_id: 7,
+        action: 'set_key_models',
+        key_index: undefined,
+        key_entry_id: editableAllocation.id,
+        expected_rev: 4,
+        models: ['key-only', 'gpt-6-astra'],
+        scope_mode: 'allowlist',
+      },
+      expect.objectContaining({ singleUseAuthorization: true })
+    )
+  )
+  expect(keys[0].models).toEqual(['sibling-only'])
+  expect(
+    post.mock.calls.filter(
+      ([, body]) => (body as { action: string }).action === 'set_key_models'
+    )
+  ).toHaveLength(1)
+})
+
+test.each(['all', 'allowlist'] as const)(
+  'the direct mapping shortcut retains the unsaved %s scope, selected models and incomplete mapping rows without changing allocation identity',
+  async (scopeMode) => {
+    useAuthStore
+      .getState()
+      .auth.setUser({ id: 1, username: 'root', role: ROLE.SUPER_ADMIN })
+    vi.spyOn(api, 'get').mockResolvedValue({
+      data: { success: true, data: [] },
+    })
+    const post = vi
+      .spyOn(api, 'post')
+      .mockImplementation(async (_url, body) => {
+        if ((body as { action: string }).action === 'get_key_status') {
+          return keyStatusResponse([
+            {
+              ...editableAllocation,
+              scope_mode: scopeMode,
+              models: ['alias', 'kept'],
+              model_mapping: '{"alias":"Saved-Upstream"}',
+            },
+          ])
+        }
+        return { data: { success: true } }
+      })
+    const user = userEvent.setup()
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <ChannelsProvider>
+          <OpenDialog
+            channel={channelSchema.parse({
+              ...multiKeyChannel,
+              type: 1,
+              models: 'alias,kept,draft-only,Saved-Upstream',
+            })}
+          />
+        </ChannelsProvider>
+      </QueryClientProvider>
+    )
+    await selectKeyMenuAction(user, 'Set Models')
+    const scope = await screen.findByRole('dialog', { name: 'Allowed Models' })
+    expect(
+      within(scope).getByRole('switch', { name: 'All models' })
+    ).not.toBeChecked()
+    const keptChip = within(scope)
+      .getByRole('button', { name: 'kept' })
+      .closest('[data-slot="combobox-chip"]')
+    const remove = keptChip?.querySelector<HTMLButtonElement>(
+      '[data-slot="combobox-chip-remove"]'
+    )
+    if (!remove) throw new Error('kept model remove action missing')
+    await user.click(remove)
+    const input = within(scope).getByRole('combobox', { name: 'Select models' })
+    await user.click(input)
+    await user.click(await screen.findByRole('option', { name: 'draft-only' }))
+    if (input.getAttribute('aria-expanded') === 'true') {
+      await user.keyboard('{Escape}')
+    }
+    if (scopeMode === 'all') {
+      await user.click(
+        within(scope).getByRole('switch', { name: 'All models' })
+      )
+    }
+    await user.click(
+      within(scope).getByRole('button', { name: 'Model Mapping' })
+    )
+    const mapping = await screen.findByRole('dialog', { name: 'Model Mapping' })
+    const target = within(mapping).getByRole('combobox', {
+      name: 'Upstream Model Name',
+    })
+    await user.clear(target)
+    await user.type(target, 'Draft-Upstream')
+    await user.tab()
+    await waitFor(() =>
+      expect(target).toHaveAttribute('aria-expanded', 'false')
+    )
+    await user.click(
+      within(mapping).getByRole('button', { name: 'Add Mapping' })
+    )
+    const targets = within(mapping).getAllByRole('combobox', {
+      name: 'Upstream Model Name',
+    })
+    await user.type(targets[1], 'target-only-draft')
+    await user.tab()
+    await waitFor(() =>
+      expect(targets[1]).toHaveAttribute('aria-expanded', 'false')
+    )
+    await user.click(within(mapping).getByRole('button', { name: 'Cancel' }))
+    const returned = screen.getByRole('dialog', { name: 'Allowed Models' })
+    expect(
+      within(returned).getByRole('button', { name: 'alias' })
+    ).toBeVisible()
+    expect(
+      within(returned).getByRole('button', { name: 'draft-only' })
+    ).toBeVisible()
+    expect(
+      within(returned).queryByRole('button', { name: 'kept' })
+    ).not.toBeInTheDocument()
+    expect(
+      within(returned).getByRole('switch', { name: 'All models' })
+    ).toHaveAttribute('aria-checked', String(scopeMode === 'all'))
+    await user.click(
+      within(returned).getByRole('button', { name: 'Model Mapping' })
+    )
+    const reopened = screen.getByRole('dialog', { name: 'Model Mapping' })
+    expect(within(reopened).getByDisplayValue('Draft-Upstream')).toBeVisible()
+    expect(
+      within(reopened).getByDisplayValue('target-only-draft')
+    ).toBeVisible()
+    expect(
+      within(reopened).getAllByRole('combobox', { name: 'Request Model Name' })
+    ).toHaveLength(2)
+    expect(post).toHaveBeenCalledTimes(1)
+    await user.click(within(reopened).getByRole('button', { name: 'Cancel' }))
+    await user.click(
+      within(screen.getByRole('dialog', { name: 'Allowed Models' })).getByRole(
+        'button',
+        { name: 'Save' }
+      )
+    )
+    await waitFor(() =>
+      expect(post).toHaveBeenCalledWith(
+        '/api/channel/multi_key/manage',
+        expect.objectContaining({
+          action: 'set_key_models',
+          key_entry_id: editableAllocation.id,
+          expected_rev: 4,
+          scope_mode: scopeMode,
+          models: scopeMode === 'all' ? [] : ['alias', 'draft-only'],
+        }),
+        expect.objectContaining({ singleUseAuthorization: true })
+      )
+    )
+    expect(
+      post.mock.calls.some(
+        ([, body]) =>
+          (body as { action: string }).action === 'set_key_model_mapping'
+      )
+    ).toBe(false)
   }
 )
 
@@ -1400,7 +1903,7 @@ test('editing an inherited mapping hint merges new aliases once without restorin
 })
 
 test.each(['all', 'allowlist'] as const)(
-  'mapping Save adds aliases atomically from an empty %s model list without changing its scope',
+  'mapping Save retains the saved aliases as an allowlist after an initially empty %s scope',
   async (scopeMode) => {
     useAuthStore
       .getState()
@@ -1465,7 +1968,8 @@ test.each(['all', 'allowlist'] as const)(
         action: 'set_key_model_mapping',
         key_entry_id: allocation.id,
         expected_rev: 4,
-        model_mapping: '{"new-alias":"Vendor-ID"}',
+        model_mapping: '{\n  "new-alias": "Vendor-ID"\n}',
+        mode: 'replace',
       },
       expect.objectContaining({ singleUseAuthorization: true })
     )
@@ -1478,7 +1982,7 @@ test.each(['all', 'allowlist'] as const)(
     const scope = await screen.findByRole('dialog', { name: 'Allowed Models' })
     expect(
       within(scope).getByRole('switch', { name: 'All models' })
-    ).toHaveAttribute('aria-checked', String(scopeMode === 'all'))
+    ).not.toBeChecked()
     expect(
       within(scope).getAllByRole('button', { name: 'new-alias' })
     ).toHaveLength(1)
@@ -1486,7 +1990,7 @@ test.each(['all', 'allowlist'] as const)(
       within(scope).queryByRole('button', { name: 'Vendor-ID' })
     ).not.toBeInTheDocument()
     const input = within(scope).getByRole('combobox', {
-      name: scopeMode === 'all' ? 'All models' : 'Select models',
+      name: 'Select models',
     })
     await user.click(input)
     expect(
@@ -1498,15 +2002,18 @@ test.each(['all', 'allowlist'] as const)(
   }
 )
 
-test.each(['all', 'allowlist'] as const)(
-  'Remove mapped targets from %s mode requires an explicit allowlist action and preserves request sources and mappings',
-  async (scopeMode) => {
+test.each(['all', 'allowlist', 'legacy'] as const)(
+  'Remove mapped targets from %s scope materializes only on invocation and preserves effective request sources and unrelated names',
+  async (scope) => {
     useAuthStore
       .getState()
       .auth.setUser({ id: 1, username: 'root', role: ROLE.SUPER_ADMIN })
     const keyMapping =
       '{"alias":"Key-Target","chain":"middle","middle":"Final-Target","self":"self"}'
     const models = [
+      'alias',
+      'chain',
+      'channel-alias',
       'unrelated',
       'Channel-Target',
       'Key-Target',
@@ -1517,8 +2024,8 @@ test.each(['all', 'allowlist'] as const)(
     ]
     let allocation: KeyStatus = {
       ...editableAllocation,
-      scope_mode: scopeMode,
-      models,
+      scope_mode: scope === 'legacy' ? undefined : scope,
+      models: scope === 'all' ? [] : models,
       model_mapping: keyMapping,
     }
     const post = vi
@@ -1562,17 +2069,16 @@ test.each(['all', 'allowlist'] as const)(
     const remove = within(editor).getByRole('button', {
       name: 'Remove mapped targets',
     })
-    if (scopeMode === 'all') {
-      expect(remove).toBeDisabled()
-      await user.click(remove)
-      expect(
-        within(editor).getByRole('button', { name: 'Key-Target' })
-      ).toBeVisible()
-      await user.click(
-        within(editor).getByRole('switch', { name: 'All models' })
-      )
-    }
     expect(remove).toBeEnabled()
+    expect(
+      within(editor).getByRole('switch', { name: 'All models' })
+    ).toHaveAttribute('aria-checked', String(scope === 'all'))
+    if (scope === 'all') {
+      expect(
+        editor.querySelectorAll('[data-slot="combobox-chip"]')
+      ).toHaveLength(0)
+    }
+    expect(post).toHaveBeenCalledTimes(1)
     expect(remove.closest('[data-slot="scroll-area-viewport"]')).toBeNull()
     await user.click(remove)
     for (const name of ['Key-Target', 'Final-Target', 'Channel-Only']) {
@@ -1580,7 +2086,15 @@ test.each(['all', 'allowlist'] as const)(
         within(editor).queryByRole('button', { name })
       ).not.toBeInTheDocument()
     }
-    for (const name of ['unrelated', 'Channel-Target', 'middle', 'self']) {
+    for (const name of [
+      'alias',
+      'chain',
+      'channel-alias',
+      'unrelated',
+      'Channel-Target',
+      'middle',
+      'self',
+    ]) {
       expect(within(editor).getByRole('button', { name })).toBeVisible()
     }
     expect(
@@ -1598,7 +2112,15 @@ test.each(['all', 'allowlist'] as const)(
           expected_rev: 4,
           key_index: undefined,
           scope_mode: 'allowlist',
-          models: ['unrelated', 'Channel-Target', 'middle', 'self'],
+          models: [
+            'alias',
+            'chain',
+            'channel-alias',
+            'unrelated',
+            'Channel-Target',
+            'middle',
+            'self',
+          ],
         },
         expect.objectContaining({ singleUseAuthorization: true })
       )
@@ -1613,84 +2135,89 @@ test.each(['all', 'allowlist'] as const)(
   }
 )
 
-test('removing the only mapped target saves an explicit empty allowlist without clearing its mapping', async () => {
-  useAuthStore
-    .getState()
-    .auth.setUser({ id: 1, username: 'root', role: ROLE.SUPER_ADMIN })
-  const allocation: KeyStatus = {
-    ...editableAllocation,
-    scope_mode: 'allowlist',
-    models: ['Vendor-ID'],
-    model_mapping: '{"alias":"Vendor-ID"}',
+test.each(['all', 'allowlist'] as const)(
+  'removing the only mapped target from %s scope saves an explicit empty allowlist without clearing its mapping',
+  async (scopeMode) => {
+    useAuthStore
+      .getState()
+      .auth.setUser({ id: 1, username: 'root', role: ROLE.SUPER_ADMIN })
+    const allocation: KeyStatus = {
+      ...editableAllocation,
+      scope_mode: scopeMode,
+      models: scopeMode === 'all' ? [] : ['Vendor-ID'],
+      model_mapping: '{"alias":"Vendor-ID"}',
+    }
+    const post = vi
+      .spyOn(api, 'post')
+      .mockImplementation(async (_url, body) => {
+        if ((body as { action: string }).action === 'get_key_status') {
+          return keyStatusResponse([allocation])
+        }
+        return {
+          data: {
+            success: true,
+            data: { revision: 11, channel_models: ['alias', 'Vendor-ID'] },
+          },
+        }
+      })
+    const user = userEvent.setup()
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <ChannelsProvider>
+          <OpenDialog
+            channel={channelSchema.parse({
+              ...multiKeyChannel,
+              type: 1,
+              models: scopeMode === 'all' ? 'Vendor-ID' : 'alias,Vendor-ID',
+            })}
+          />
+        </ChannelsProvider>
+      </QueryClientProvider>
+    )
+    await selectKeyMenuAction(user, 'Set Models')
+    const editor = await screen.findByRole('dialog', { name: 'Allowed Models' })
+    await user.click(
+      within(editor).getByRole('button', { name: 'Remove mapped targets' })
+    )
+    expect(
+      within(editor).queryByRole('button', { name: 'Vendor-ID' })
+    ).not.toBeInTheDocument()
+    expect(
+      within(editor).getByRole('switch', { name: 'All models' })
+    ).not.toBeChecked()
+    expect(
+      within(editor).getByRole('button', { name: 'Remove mapped targets' })
+    ).toBeDisabled()
+    expect(post).toHaveBeenCalledTimes(1)
+    await user.click(within(editor).getByRole('button', { name: 'Save' }))
+    await waitFor(() =>
+      expect(post).toHaveBeenCalledWith(
+        '/api/channel/multi_key/manage',
+        {
+          channel_id: 7,
+          action: 'set_key_models',
+          key_entry_id: allocation.id,
+          expected_rev: 4,
+          key_index: undefined,
+          scope_mode: 'allowlist',
+          models: [],
+        },
+        expect.objectContaining({ singleUseAuthorization: true })
+      )
+    )
+    expect(
+      post.mock.calls.filter(
+        ([, body]) => (body as { action: string }).action === 'set_key_models'
+      )
+    ).toHaveLength(1)
+    expect(
+      post.mock.calls.some(
+        ([, body]) =>
+          (body as { action: string }).action === 'set_key_model_mapping'
+      )
+    ).toBe(false)
   }
-  const post = vi.spyOn(api, 'post').mockImplementation(async (_url, body) => {
-    if ((body as { action: string }).action === 'get_key_status') {
-      return keyStatusResponse([allocation])
-    }
-    return {
-      data: {
-        success: true,
-        data: { revision: 11, channel_models: ['alias', 'Vendor-ID'] },
-      },
-    }
-  })
-  const user = userEvent.setup()
-  render(
-    <QueryClientProvider client={new QueryClient()}>
-      <ChannelsProvider>
-        <OpenDialog
-          channel={channelSchema.parse({
-            ...multiKeyChannel,
-            type: 1,
-            models: 'alias,Vendor-ID',
-          })}
-        />
-      </ChannelsProvider>
-    </QueryClientProvider>
-  )
-  await selectKeyMenuAction(user, 'Set Models')
-  const editor = await screen.findByRole('dialog', { name: 'Allowed Models' })
-  await user.click(
-    within(editor).getByRole('button', { name: 'Remove mapped targets' })
-  )
-  expect(
-    within(editor).queryByRole('button', { name: 'Vendor-ID' })
-  ).not.toBeInTheDocument()
-  expect(
-    within(editor).getByRole('switch', { name: 'All models' })
-  ).not.toBeChecked()
-  expect(
-    within(editor).getByRole('button', { name: 'Remove mapped targets' })
-  ).toBeDisabled()
-  expect(post).toHaveBeenCalledTimes(1)
-  await user.click(within(editor).getByRole('button', { name: 'Save' }))
-  await waitFor(() =>
-    expect(post).toHaveBeenCalledWith(
-      '/api/channel/multi_key/manage',
-      {
-        channel_id: 7,
-        action: 'set_key_models',
-        key_entry_id: allocation.id,
-        expected_rev: 4,
-        key_index: undefined,
-        scope_mode: 'allowlist',
-        models: [],
-      },
-      expect.objectContaining({ singleUseAuthorization: true })
-    )
-  )
-  expect(
-    post.mock.calls.filter(
-      ([, body]) => (body as { action: string }).action === 'set_key_models'
-    )
-  ).toHaveLength(1)
-  expect(
-    post.mock.calls.some(
-      ([, body]) =>
-        (body as { action: string }).action === 'set_key_model_mapping'
-    )
-  ).toBe(false)
-})
+)
 
 test('mapping candidates separate the request catalog from channel upstream models and keep actions outside the scroll area', async () => {
   useAuthStore
@@ -2342,9 +2869,9 @@ test('a plugin channel shows each key its own balance', async () => {
     </QueryClientProvider>
   )
 
-  const first = await screen.findByRole('row', { name: /^1\./ })
+  const first = await screen.findByRole('row', { name: /\b1\.\s*-/ })
   expect(within(first).getByText('CN¥42')).toBeInTheDocument()
-  const second = screen.getByRole('row', { name: /^2\./ })
+  const second = screen.getByRole('row', { name: /\b2\.\s*-/ })
   expect(within(second).getByText('75% used')).toBeInTheDocument()
   expect(within(second).getByText('Daily: 30 / 40')).toBeInTheDocument()
   expect(
@@ -2353,7 +2880,7 @@ test('a plugin channel shows each key its own balance', async () => {
   const balanceColumn = screen
     .getAllByRole('columnheader')
     .findIndex((header) => header.textContent === 'Balance')
-  const third = screen.getByRole('row', { name: /^3\./ })
+  const third = screen.getByRole('row', { name: /\b3\.\s*-/ })
   expect(within(third).getAllByRole('cell')[balanceColumn]).toHaveTextContent(
     /^-$/
   )

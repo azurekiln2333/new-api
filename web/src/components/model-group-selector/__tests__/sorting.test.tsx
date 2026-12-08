@@ -217,3 +217,57 @@ test('string model choices use the same natural ordering and raw-ID ties without
   ])
   expect(models).toEqual(['model-10', 'model-2', 'Model-2', 'alpha'])
 })
+
+describe.each([
+  { viewport: 'desktop', width: 1024 },
+  { viewport: 'mobile', width: 390 },
+])('model catalog loading on $viewport', ({ width }) => {
+  test('opens the picker and reports the loading catalog before models arrive', async () => {
+    vi.stubGlobal('innerWidth', width)
+    const user = userEvent.setup()
+    render(
+      <ModelGroupSelector
+        models={[]}
+        selectedModel=''
+        onModelChange={vi.fn()}
+        groups={[{ label: 'Default', value: 'default' }]}
+        selectedGroup='default'
+        onGroupChange={vi.fn()}
+        isLoadingModels
+      />
+    )
+
+    await user.click(screen.getByRole('combobox'))
+
+    expect(screen.getByText('Loading...')).toBeVisible()
+    expect(screen.queryByText('No model found.')).not.toBeInTheDocument()
+  })
+
+  test('selects any model from the full catalog once it loads', async () => {
+    vi.stubGlobal('innerWidth', width)
+    const user = userEvent.setup()
+    const onModelChange = vi.fn()
+    render(
+      <ModelGroupSelector
+        models={[
+          { label: 'gpt-4o', value: 'gpt-4o' },
+          { label: 'claude-sonnet-4', value: 'claude-sonnet-4' },
+          { label: 'gemini-2.5-pro', value: 'gemini-2.5-pro' },
+        ]}
+        selectedModel='gpt-4o'
+        onModelChange={onModelChange}
+        groups={[{ label: 'Default', value: 'default' }]}
+        selectedGroup='default'
+        onGroupChange={vi.fn()}
+      />
+    )
+
+    await user.click(screen.getByRole('combobox'))
+
+    expect(
+      screen.getAllByRole('option').map((item) => item.textContent)
+    ).toEqual(['claude-sonnet-4', 'gemini-2.5-pro', 'gpt-4o'])
+    await user.click(screen.getByRole('option', { name: 'gemini-2.5-pro' }))
+    expect(onModelChange).toHaveBeenCalledExactlyOnceWith('gemini-2.5-pro')
+  })
+})

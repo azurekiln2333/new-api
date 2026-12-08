@@ -50,12 +50,19 @@ import {
   Info,
   LogIn,
   Workflow,
+  ChevronDown,
 } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 
 import { Dialog } from '@/components/dialog'
 import { StatusBadge, type StatusBadgeProps } from '@/components/status-badge'
 import { Button } from '@/components/ui/button'
+import {
+  Collapsible,
+  CollapsibleContent,
+  CollapsibleTrigger,
+} from '@/components/ui/collapsible'
+import { IconBadge } from '@/components/ui/icon-badge'
 import { Label } from '@/components/ui/label'
 import { DynamicPricingBreakdown } from '@/features/pricing/components/dynamic-pricing-breakdown'
 import { usePricingData } from '@/features/pricing/hooks/use-pricing-data'
@@ -97,7 +104,11 @@ import {
   isPerCallBilling,
   isTimingLogType,
 } from '../../lib/utils'
-import { USAGE_BILLING_PATH, type LogOtherData } from '../../types'
+import {
+  USAGE_BILLING_PATH,
+  type GatewayErrorInfo,
+  type LogOtherData,
+} from '../../types'
 import { ResponseModelDetails } from '../model-badge'
 import { PluginAuthorLink } from '../plugin-author-link'
 import {
@@ -166,6 +177,63 @@ function isUsageBillingPathLocal(
     return adminInfo.usage_billing_path === USAGE_BILLING_PATH.LOCAL
   }
   return adminInfo?.local_count_tokens === true
+}
+
+function isGatewayStatus(status: number | undefined): status is number {
+  return (
+    typeof status === 'number' &&
+    Number.isInteger(status) &&
+    status >= 100 &&
+    status <= 599
+  )
+}
+
+/**
+ * Gateway message for one failed request. It sits beside the upstream/admin
+ * detail and never replaces it: the reject reason and the upstream status are
+ * what administrators compare, while this is the text the gateway answered
+ * with. The message already follows the reply language the gateway selected,
+ * so it is shown as written instead of being re-translated.
+ */
+function GatewayErrorSection(props: {
+  gatewayError: GatewayErrorInfo
+  upstreamStatus?: number
+}) {
+  const { t } = useTranslation()
+  const gatewayError = props.gatewayError
+  const hasStatus = isGatewayStatus(gatewayError.status)
+  const statusText = hasStatus ? `HTTP ${gatewayError.status}` : t('No status')
+
+  return (
+    <Collapsible className='min-w-0 space-y-1.5'>
+      <CollapsibleTrigger className='group flex w-full cursor-pointer items-center gap-1.5 text-xs font-semibold'>
+        <IconBadge tone='destructive' size='xs'>
+          <AlertTriangle />
+        </IconBadge>
+        <span className='min-w-0 truncate'>{t('Gateway response')}</span>
+        <span className='text-muted-foreground text-xs font-normal tabular-nums'>
+          {statusText}
+        </span>
+        <ChevronDown
+          aria-hidden='true'
+          className='text-muted-foreground ms-auto size-3.5 shrink-0 transition-transform group-aria-expanded:rotate-180'
+        />
+      </CollapsibleTrigger>
+      <CollapsibleContent className='bg-muted/30 min-w-0 space-y-1.5 overflow-hidden rounded-md border p-2.5 max-sm:p-2'>
+        <DetailRow label={t('Gateway status')} value={statusText} mono />
+        {isGatewayStatus(props.upstreamStatus) && (
+          <DetailRow
+            label={t('Upstream HTTP status')}
+            value={`HTTP ${props.upstreamStatus}`}
+            mono
+          />
+        )}
+        <p className='text-xs leading-relaxed wrap-break-word whitespace-pre-wrap'>
+          {gatewayError.message}
+        </p>
+      </CollapsibleContent>
+    </Collapsible>
+  )
 }
 
 function quotaSaturationKindLabel(
@@ -771,6 +839,18 @@ export function DetailsDialog(props: DetailsDialogProps) {
             />
           )}
 
+          {other?.upstream_service_tier && (
+            <DetailRow
+              label={t('Upstream service tier')}
+              value={
+                other.upstream_service_tier === 'priority'
+                  ? t('Fast (priority)')
+                  : other.upstream_service_tier
+              }
+              mono
+            />
+          )}
+
           {(props.log.group || other?.group) && (
             <DetailRow
               label={t('Group')}
@@ -886,15 +966,6 @@ export function DetailsDialog(props: DetailsDialogProps) {
           </DetailSection>
         )}
 
-        {props.open &&
-          props.isAdmin &&
-          (showTiming || adminInfo?.request_content) && (
-            <RequestContentSection
-              key={adminInfo?.request_content?.ref ?? 'legacy'}
-              metadata={adminInfo?.request_content}
-            />
-          )}
-
         {/* Quota saturation marker (admin only) */}
         {props.isAdmin && adminInfo?.request_policy?.length ? (
           <DetailSection
@@ -948,6 +1019,17 @@ export function DetailsDialog(props: DetailsDialogProps) {
             <p className='text-xs wrap-break-word'>{adminInfo.reject_reason}</p>
           </DetailSection>
         )}
+
+        {/* Gateway message (admin only). Logs written before the gateway
+            recorded this message keep it absent instead of inventing one. */}
+        {props.isAdmin &&
+          adminInfo?.gateway_error &&
+          adminInfo.gateway_error.message.trim() !== '' && (
+            <GatewayErrorSection
+              gatewayError={adminInfo.gateway_error}
+              upstreamStatus={other?.upstream_status}
+            />
+          )}
 
         {/* Violation fee info */}
         {isViolation && other && (
@@ -1483,6 +1565,17 @@ export function DetailsDialog(props: DetailsDialogProps) {
             </div>
           </div>
         )}
+
+        {/* Original request, last in the dialog and collapsed so the captured
+            prompt never pushes the log's own details out of view. */}
+        {props.open &&
+          props.isAdmin &&
+          (showTiming || adminInfo?.request_content) && (
+            <RequestContentSection
+              key={adminInfo?.request_content?.ref ?? 'legacy'}
+              metadata={adminInfo?.request_content}
+            />
+          )}
       </div>
     </Dialog>
   )

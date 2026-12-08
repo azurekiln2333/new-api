@@ -201,15 +201,20 @@ it('loads all groups in the administrator view', async () => {
 })
 
 it('confirms a keyboard choice before Enter submits the selected group', async () => {
+  const user = userEvent.setup()
   const router = await renderFilter()
   const input = screen.getByRole('combobox', { name: 'Group' })
-  await userEvent.click(input)
-  await screen.findByRole('option', { name: 'default' })
-  await userEvent.keyboard('{ArrowDown}{Enter}')
+  await user.click(input)
+  const option = await screen.findByRole('option', { name: 'default' })
+  await user.keyboard('{ArrowDown}')
+  await waitFor(() =>
+    expect(input).toHaveAttribute('aria-activedescendant', option.id)
+  )
+  await user.keyboard('{Enter}')
   expect(input).toHaveValue('default')
   expect(input).toHaveAttribute('aria-expanded', 'false')
   expect(router.state.location.search).not.toHaveProperty('group')
-  await userEvent.keyboard('{Enter}')
+  await user.keyboard('{Enter}')
   await waitFor(() =>
     expect(router.state.location.search).toMatchObject({ group: 'default' })
   )
@@ -226,14 +231,16 @@ it.each([{}, null])(
     expect(input).toHaveValue('retired')
     await userEvent.clear(input)
     await userEvent.type(input, 'historical')
-    await userEvent.click(screen.getByRole('button', { name: 'Search' }))
+    await userEvent.keyboard('{Escape}')
+    await userEvent.click(await screen.findByRole('button', { name: 'Search' }))
     await waitFor(() =>
       expect(router.state.location.search).toMatchObject({
         group: 'historical',
       })
     )
     await userEvent.clear(input)
-    await userEvent.click(screen.getByRole('button', { name: 'Search' }))
+    await userEvent.keyboard('{Escape}')
+    await userEvent.click(await screen.findByRole('button', { name: 'Search' }))
     await waitFor(() =>
       expect(router.state.location.search).not.toHaveProperty('group')
     )
@@ -689,7 +696,8 @@ it('keeps historical auto values editable when auto is the only available group'
   expect(screen.queryByRole('option', { name: 'auto' })).not.toBeInTheDocument()
   await userEvent.clear(input)
   await userEvent.type(input, 'retired')
-  await userEvent.click(screen.getByRole('button', { name: 'Search' }))
+  await userEvent.keyboard('{Escape}')
+  await userEvent.click(await screen.findByRole('button', { name: 'Search' }))
   await waitFor(() =>
     expect(router.state.location.search).toMatchObject({ group: 'retired' })
   )

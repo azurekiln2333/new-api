@@ -2,6 +2,7 @@ package controller
 
 import (
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -14,16 +15,320 @@ import (
 	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
+	"github.com/QuantumNous/new-api/relay/helper"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/service"
 
 	"github.com/gin-gonic/gin"
 	"github.com/glebarez/sqlite"
+	"github.com/gorilla/websocket"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 )
+
+func TestGatewayErrorSnapshotMatchesDeliveredResponse(t *testing.T) {
+	require.NoError(t, i18n.Init())
+	for _, upstream := range []int{0, 200, 400, 401, 402, 403, 429, 500, 502, 503, 504} {
+		for _, format := range []string{"json", "claude-json", string(types.RelayFormatOpenAI), string(types.RelayFormatClaude), string(types.RelayFormatOpenAIResponses)} {
+			t.Run(fmt.Sprintf("%s/%d", format, upstream), func(t *testing.T) {
+				recorder := httptest.NewRecorder()
+				c, _ := gin.CreateTestContext(recorder)
+				c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
+				c.Request.Header.Set("Accept-Language", i18n.LangEn)
+				c.Set(common.RequestIdKey, "gateway-snapshot")
+				apiErr := types.NewErrorWithStatusCode(errors.New("local failure"), types.ErrorCodeInvalidRequest, http.StatusBadGateway)
+				if upstream != 0 {
+					apiErr = types.WithOpenAIError(types.OpenAIError{Message: "private provider detail sk-snapshot-secret", Type: "api_error"},
+						http.StatusServiceUnavailable, types.ErrOptionWithUpstreamStatusCode(upstream))
+				}
+				originalCause, originalEnvelope, originalStatus := apiErr.Err, apiErr.RelayError, apiErr.StatusCode
+				projected := service.PrepareSafeClientError(c, apiErr)
+				wantStatus := projected.StatusCode
+				if format == "json" || format == "claude-json" {
+					payload := map[string]any{"error": projected.ToOpenAIError()}
+					if format == "claude-json" {
+						payload["type"], payload["error"] = "error", projected.ToClaudeError()
+					}
+					service.AddOutboundUpstreamStatus(payload, apiErr)
+					service.WriteGatewayErrorJSON(c, projected.StatusCode, payload)
+				} else {
+					helper.SetEventStreamHeaders(c)
+					require.NoError(t, helper.PingData(c))
+					writeRelayStreamError(c, types.RelayFormat(format), apiErr)
+					wantStatus = http.StatusOK
+				}
+				snapshot, ok := common.GetContextKeyType[service.GatewayErrorResponse](c, constant.ContextKeyGatewayErrorResponse)
+				require.True(t, ok)
+				assert.Equal(t, projected.ToOpenAIError().Message, snapshot.Message)
+				assert.Equal(t, wantStatus, recorder.Code)
+				assert.Equal(t, recorder.Code, snapshot.Status)
+				assert.Equal(t, upstream, snapshot.UpstreamStatus)
+				assert.NotContains(t, recorder.Body.String(), "sk-snapshot-secret")
+				assert.Same(t, originalCause, apiErr.Err)
+				assert.Equal(t, originalEnvelope, apiErr.RelayError)
+				assert.Equal(t, originalStatus, apiErr.StatusCode)
+				other := model.NewLogOther()
+				service.AppendRelayLogAdminInfo(c, nil, other)
+				var metadata map[string]any
+				require.NoError(t, common.UnmarshalJsonStr(other.JSONString(), &metadata))
+				admin, ok := metadata["admin_info"].(map[string]any)
+				require.True(t, ok)
+				assert.Equal(t, map[string]any{"message": snapshot.Message, "status": float64(wantStatus)}, admin["gateway_error"])
+				if upstream == 0 {
+					assert.NotContains(t, metadata, "upstream_status")
+				} else {
+					assert.Equal(t, float64(upstream), metadata["upstream_status"])
+				}
+			})
+		}
+	}
+
+	t.Run("already committed JSON status", func(t *testing.T) {
+		recorder := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(recorder)
+		c.Status(http.StatusAccepted)
+		c.Writer.WriteHeaderNow()
+		service.WriteGatewayErrorJSON(c, http.StatusBadGateway, map[string]any{"error": types.OpenAIError{Message: "Configured error"}})
+		snapshot, ok := common.GetContextKeyType[service.GatewayErrorResponse](c, constant.ContextKeyGatewayErrorResponse)
+		require.True(t, ok)
+		assert.Equal(t, recorder.Code, snapshot.Status)
+		assert.Equal(t, http.StatusAccepted, snapshot.Status)
+	})
+
+	for _, tc := range []struct {
+		name, payload string
+		wantMessage   string
+	}{
+		{name: "Responses terminal", payload: `{"type":"response.failed","response":{"error":{"message":"Configured terminal failure"}}}`, wantMessage: "Configured terminal failure"},
+		{name: "Responses status details", payload: `{"type":"response.failed","response":{"status_details":{"error":{"message":"Configured detail failure"}}}}`, wantMessage: "Configured detail failure"},
+		{name: "normal event", payload: `{"type":"response.output_text.delta","delta":"normal response"}`},
+		{name: "empty error member", payload: `{"response":{"status":"completed","error":{}}}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, _ := gin.CreateTestContext(httptest.NewRecorder())
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
+			require.NoError(t, helper.StringData(c, tc.payload))
+			snapshot, recorded := common.GetContextKeyType[service.GatewayErrorResponse](c, constant.ContextKeyGatewayErrorResponse)
+			assert.Equal(t, tc.wantMessage != "", recorded)
+			assert.Equal(t, tc.wantMessage, snapshot.Message)
+		})
+	}
+}
+
+type gatewaySnapshotFailureWriter struct {
+	gin.ResponseWriter
+	writeErr error
+	flushErr error
+	short    bool
+}
+
+func (w *gatewaySnapshotFailureWriter) Write(body []byte) (int, error) {
+	if w.writeErr != nil {
+		return 0, w.writeErr
+	}
+	if w.short {
+		return len(body) - 1, nil
+	}
+	return w.ResponseWriter.Write(body)
+}
+
+func (w *gatewaySnapshotFailureWriter) FlushError() error {
+	return w.flushErr
+}
+
+func TestGatewayErrorSnapshotRequiresDeliveredOutput(t *testing.T) {
+	for _, transport := range []string{"json", "sse"} {
+		for _, failure := range []string{"write", "short write", "flush", "held attempt"} {
+			if transport == "json" && (failure == "flush" || failure == "held attempt") {
+				continue
+			}
+			t.Run(transport+"/"+failure, func(t *testing.T) {
+				c, _ := gin.CreateTestContext(httptest.NewRecorder())
+				c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
+				w := &gatewaySnapshotFailureWriter{ResponseWriter: c.Writer}
+				c.Writer = w
+				switch failure {
+				case "write":
+					w.writeErr = errors.New("downstream write failed")
+				case "short write":
+					w.short = true
+				case "flush":
+					w.flushErr = errors.New("downstream flush failed")
+				case "held attempt":
+					gate := helper.InstallStreamCommitGate(c, time.Hour)
+					gate.Hold()
+					defer gate.Finish(c)
+				}
+				if transport == "json" {
+					service.WriteGatewayErrorJSON(c, http.StatusBadGateway, map[string]any{"error": types.OpenAIError{Message: "Configured error"}})
+				} else {
+					err := helper.StringData(c, `{"error":{"message":"Configured error"}}`)
+					if failure == "held attempt" {
+						require.NoError(t, err)
+					} else {
+						require.Error(t, err)
+					}
+				}
+				_, recorded := c.Get(string(constant.ContextKeyGatewayErrorResponse))
+				assert.False(t, recorded, "an undelivered error is not a gateway response snapshot")
+			})
+		}
+	}
+}
+
+func TestDeferredRelayErrorLogKeepsFinalResponseOnItsOwnAttempt(t *testing.T) {
+	require.NoError(t, i18n.Init())
+	db, _ := newAuditTestDatabase(t, "sqlite", "")
+	useLogExportDatabases(t, db, db, common.DatabaseTypeSQLite, common.DatabaseTypeSQLite)
+	require.NoError(t, db.AutoMigrate(&model.User{}, &model.Log{}))
+	require.NoError(t, model.MigrateRequestErrorMonitor(db))
+	user := &model.User{Username: "gateway-snapshot-owner", AffCode: "gateway-snapshot-owner"}
+	require.NoError(t, db.Create(user).Error)
+	previous := constant.ErrorLogEnabled
+	constant.ErrorLogEnabled = true
+	t.Cleanup(func() { constant.ErrorLogEnabled = previous })
+	t.Setenv("REQUEST_CONTENT_LOG_ENABLED", "false")
+	for _, outcome := range []string{"failure", "selection failure", "replacement failure", "success", "excluded failure"} {
+		t.Run(outcome, func(t *testing.T) {
+			c, _ := gin.CreateTestContext(httptest.NewRecorder())
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
+			c.Request.Header.Set("Accept-Language", i18n.LangEn)
+			c.Set(common.RequestIdKey, outcome)
+			c.Set("id", user.Id)
+			c.Set("username", user.Username)
+			c.Set("channel_id", 101)
+			used := []string{"101"}
+			c.Set("use_channel", used)
+			policy := service.RequestPolicy(c)
+			policy.BeginAttempt(&model.Channel{Id: 101}, "default")
+			first := types.WithOpenAIError(types.OpenAIError{Message: "private first provider detail"}, http.StatusServiceUnavailable, types.ErrOptionWithUpstreamStatusCode(http.StatusForbidden))
+			service.DeferRelayErrorLog(c, 101, first, nil)
+			service.DeferRelayErrorLog(c, 101, first, nil)
+			var count int64
+			require.NoError(t, db.Model(&model.Log{}).Where("request_id = ?", outcome).Count(&count).Error)
+			assert.Zero(t, count, "the final response has not been written yet")
+			used[0] = "mutated"
+			c.Set("channel_id", 202)
+			var finalError *types.NewAPIError
+			if outcome == "selection failure" {
+				finalError = first
+			} else if outcome == "replacement failure" {
+				finalError = types.NewErrorWithStatusCode(errors.New("local admission failed"), types.ErrorCodeGetChannelFailed, http.StatusServiceUnavailable)
+			} else {
+				draft := service.TakeDeferredRelayErrorLog(c)
+				require.NotNil(t, draft)
+				draft.Write(nil)
+				draft.Write(nil)
+				if outcome != "success" {
+					policy.BeginAttempt(&model.Channel{Id: 202}, "default")
+					c.Set("use_channel", []string{"101", "202"})
+					finalError = types.WithOpenAIError(types.OpenAIError{Message: "private second provider detail"}, http.StatusBadGateway, types.ErrOptionWithUpstreamStatusCode(http.StatusOK))
+					if outcome == "excluded failure" {
+						types.ErrOptionWithNoRecordErrorLog()(finalError)
+					}
+					service.DeferRelayErrorLog(c, 202, finalError, nil)
+				}
+			}
+			if finalError != nil {
+				projected := service.PrepareSafeClientError(c, finalError)
+				payload := map[string]any{"error": projected.ToOpenAIError()}
+				service.AddOutboundUpstreamStatus(payload, finalError)
+				service.WriteGatewayErrorJSON(c, projected.StatusCode, payload)
+			}
+			service.FinishRelayErrorLog(c, finalError, nil)
+			service.FinishRelayErrorLog(c, finalError, nil)
+			var logs []model.Log
+			require.NoError(t, db.Where("request_id = ?", outcome).Order("id").Find(&logs).Error)
+			wantLogs := 1
+			if outcome == "failure" || outcome == "replacement failure" {
+				wantLogs = 2
+			}
+			require.Len(t, logs, wantLogs)
+			assert.Equal(t, 101, logs[0].ChannelId)
+			var firstOther map[string]any
+			require.NoError(t, common.UnmarshalJsonStr(logs[0].Other, &firstOther))
+			firstAdmin, ok := firstOther["admin_info"].(map[string]any)
+			require.True(t, ok)
+			assert.Equal(t, []any{"101"}, firstAdmin["use_channel"])
+			if outcome != "selection failure" {
+				assert.NotContains(t, firstAdmin, "gateway_error")
+			}
+			if outcome == "failure" || outcome == "selection failure" || outcome == "replacement failure" {
+				final := logs[len(logs)-1]
+				var metadata map[string]any
+				require.NoError(t, common.UnmarshalJsonStr(final.Other, &metadata))
+				admin, ok := metadata["admin_info"].(map[string]any)
+				require.True(t, ok)
+				assert.Equal(t, map[string]any{"message": service.PrepareSafeClientError(c, finalError).ToOpenAIError().Message, "status": float64(c.Writer.Status())}, admin["gateway_error"])
+				if outcome == "replacement failure" {
+					assert.Equal(t, 202, final.ChannelId)
+					assert.NotContains(t, metadata, "upstream_status")
+				}
+			}
+			visible, _, err := model.GetUserLogs(user.Id, model.LogFilter{Type: model.LogTypeError, RequestId: outcome}, 0, 10)
+			require.NoError(t, err)
+			for _, log := range visible {
+				assert.NotContains(t, log.Other, "gateway_error")
+				assert.NotContains(t, log.Content+log.Other, "private first provider detail")
+				assert.NotContains(t, log.Content+log.Other, "private second provider detail")
+			}
+		})
+	}
+}
+
+func TestResponsesWSErrorSnapshotsAreIsolatedPerTurn(t *testing.T) {
+	previous := constant.ErrorLogEnabled
+	constant.ErrorLogEnabled = true
+	t.Cleanup(func() { constant.ErrorLogEnabled = previous })
+	t.Setenv("REQUEST_CONTENT_LOG_ENABLED", "false")
+	fixture := newResponsesWSBillingTestWithHeaders(t, `tier("request", fixed(0.002))`, func(ws *websocket.Conn, _ *http.Request) {
+		for turn := range 2 {
+			if _, _, err := ws.ReadMessage(); err != nil {
+				return
+			}
+			created := fmt.Sprintf(`{"type":"response.created","response":{"id":"failed-%d","status":"in_progress"}}`, turn)
+			terminal := fmt.Sprintf(`{"type":"response.failed","upstream_status":418,"response":{"id":"failed-%d","status":"failed","error":{"message":"private upstream detail","code":"server_error"}}}`, turn)
+			if !assert.NoError(t, ws.WriteMessage(websocket.TextMessage, []byte(created))) ||
+				!assert.NoError(t, ws.WriteMessage(websocket.TextMessage, []byte(terminal))) {
+				return
+			}
+		}
+		_, _, _ = ws.ReadMessage()
+	}, http.Header{"Accept-Language": {i18n.LangEn}})
+	wantMessages := make([]string, 0, 2)
+	for turn := range 2 {
+		require.NoError(t, fixture.client.WriteMessage(websocket.TextMessage, []byte(`{"type":"response.create","model":"ws-billing","input":"hello"}`)))
+		assert.Equal(t, "response.created", readResponsesWSTestEvent(t, fixture.client)["type"])
+		terminal := readResponsesWSTestEvent(t, fixture.client)
+		assert.Equal(t, "response.failed", terminal["type"])
+		assert.NotContains(t, terminal, "upstream_status", "provider frames cannot invent a received HTTP response")
+		response, ok := terminal["response"].(map[string]any)
+		require.True(t, ok)
+		wireError, ok := response["error"].(map[string]any)
+		require.True(t, ok)
+		message, ok := wireError["message"].(string)
+		require.True(t, ok)
+		assert.Contains(t, message, fmt.Sprintf("responses-ws-billing-ws-%d", turn))
+		wantMessages = append(wantMessages, message)
+	}
+	fixture.closeAndWait(t)
+	var logs []model.Log
+	require.NoError(t, model.LOG_DB.Where("user_id = ? AND type = ?", fixture.user.Id, model.LogTypeError).Order("id").Find(&logs).Error)
+	require.Len(t, logs, 2)
+	for turn, log := range logs {
+		assert.Equal(t, fmt.Sprintf("responses-ws-billing-ws-%d", turn), log.RequestId)
+		assert.Equal(t, fixture.channel.Id, log.ChannelId)
+		var metadata map[string]any
+		require.NoError(t, common.UnmarshalJsonStr(log.Other, &metadata))
+		admin, ok := metadata["admin_info"].(map[string]any)
+		require.True(t, ok)
+		assert.Equal(t, map[string]any{"message": wantMessages[turn]}, admin["gateway_error"])
+		assert.NotContains(t, metadata, "upstream_status", "a WebSocket protocol error has no per-turn upstream HTTP response")
+		assert.NotContains(t, log.Content+log.Other, "private upstream detail")
+	}
+}
 
 func TestRelayErrorMonitorCapturePreservesDiagnosticOutcome(t *testing.T) {
 	require.NoError(t, i18n.Init())

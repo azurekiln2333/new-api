@@ -49,6 +49,8 @@ export type ChannelUpstreamProtocol = z.infer<
   typeof channelUpstreamProtocolSchema
 >
 
+export type KeyModelMappingMode = 'inherit' | 'overlay' | 'replace'
+
 export const channelInfoSchema = z.object({
   model_unavailable: z.array(channelModelUnavailabilitySchema).optional(),
   key_entry_revision: z.number().optional(),
@@ -106,6 +108,7 @@ export const channelSchema = z.object({
   openai_organization: z.string().nullish(),
   test_model: z.string().nullish(),
   status: z.number(), // 1: enabled, 0: manual disabled, 2: auto disabled
+  hidden: z.boolean().optional(),
   name: z.string(),
   weight: z.number().nullish(),
   created_time: z.number(),
@@ -280,7 +283,22 @@ export interface ChannelOpsResponse {
   }
 }
 
+/** Normalized diagnostic data passed from channel actions to the test dialog. */
+export interface ChannelTestDiagnostic {
+  upstreamStatus: number | null
+  responseBody: string
+  responseBodyTruncated: boolean
+}
+
+/**
+ * Server-owned diagnostic fields remain optional for older responses. Channel
+ * actions normalize them once before invoking UI callbacks.
+ */
 export interface ChannelTestResponse {
+  /** The actual upstream HTTP status; null when no upstream response arrived. */
+  upstream_status?: number | null
+  response_body?: string
+  response_body_truncated?: boolean
   success: boolean
   message?: string
   error_code?: string
@@ -366,14 +384,23 @@ export interface KeyStatus {
   disabled_time?: number
   reason?: string
   key_preview?: string
-  // An empty allowlist denies all models; legacy rows may omit scope_mode.
+  // A nonempty saved list is always an allowlist, even with legacy all mode.
+  // Empty lists use the channel catalog only when scope_mode is explicitly all.
   models?: string[]
+  /**
+   * Saved Key model names that may be tested, including names outside the
+   * channel catalog; all-mode Keys without a saved list use channel models.
+   * Absent from older servers; never broadens a nonempty saved list.
+   */
+  testable_models?: string[]
   // User that exclusively owns this key; absent or 0 = public key.
   user_id?: number
   username?: string
   scope_mode?: 'all' | 'allowlist'
-  /** Only this allocation's overrides; empty inherits the channel mapping. */
+  /** Stored Key map; the explicit mode determines inheritance. */
   model_mapping?: string
+  model_mapping_mode?: KeyModelMappingMode
+  effective_model_mapping?: string
   /** Stable operator note for this allocation; an empty string clears it. */
   remark?: string
   upstream_protocol?: ChannelUpstreamProtocol
@@ -571,7 +598,8 @@ export interface MultiKeyManageParams {
   status?: number // 1=enabled, 2=manual_disabled, 3=auto_disabled
   upstream_protocol?: ChannelUpstreamProtocol // set_key_protocol: explicitly present
   models?: string[] // set_key_models: empty array clears the restriction
-  model_mapping?: string // set_key_model_mapping: empty restores inheritance
+  model_mapping?: string // Empty replaces with no mapping in replace mode.
+  mode?: KeyModelMappingMode // Omission retains legacy overlay/clear semantics.
   add_models?: boolean // merge additions without replacing the current scope
   model_selections?: MultiKeyModelSelection[] // explicit per-Key discovery additions
   user_id?: number // set_key_user: 0 unbinds

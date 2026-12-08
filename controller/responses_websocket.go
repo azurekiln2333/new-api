@@ -26,6 +26,7 @@ type responsesWSRequestState struct {
 	requestID string
 	handle    func(*gin.Context) *types.NewAPIError
 	apiError  *types.NewAPIError
+	errorLog  *service.DeferredRelayErrorLog
 }
 
 // Each response.create runs the ordinary request middleware to completion,
@@ -51,7 +52,11 @@ var responsesWSRequestEngine = sync.OnceValue(func() *gin.Engine {
 				status = http.StatusInternalServerError
 			}
 			c.Status(status)
+			if !c.GetBool("request_error_log_written") && !c.GetBool("request_error_log_excluded") {
+				service.DeferRelayErrorLog(c, c.GetInt("channel_id"), state.apiError, nil)
+			}
 		}
+		state.errorLog = service.TakeDeferredRelayErrorLog(c)
 	})
 	return engine
 })
@@ -98,6 +103,9 @@ func newResponsesWSRequestRunner(c *gin.Context) relay.ResponsesWSRequestRunner 
 		request.RemoteAddr = remoteAddr
 		response := &responsesWSResponseWriter{header: make(http.Header)}
 		responsesWSRequestEngine().ServeHTTP(response, request)
+		if state.errorLog != nil && !relay.SetResponsesWSErrorLog(request, state.errorLog) {
+			state.errorLog.Write(nil)
+		}
 		if state.apiError != nil {
 			return state.apiError
 		}
@@ -126,6 +134,6 @@ func ResponsesWebSocket(c *gin.Context) {
 	if apiError := relay.ResponsesWebSocketHelper(c, ws, runner); apiError != nil {
 		logger.LogError(c, common.LogText("responses websocket relay error: %s", common.LocalLogPreview(apiError.Error())))
 		clientError := service.PrepareSafeClientError(c, apiError)
-		helper.WssError(c, ws, clientError.ToOpenAIError(common.UpstreamAddresses(c)...))
+		helper.WssError(c, ws, clientError.ToOpenAIError(common.UpstreamAddresses(c)...), apiError)
 	}
 }

@@ -3706,9 +3706,12 @@ test.each([
         },
       })
     })
+    // The identity fence must drop the prior catalog before any interaction.
     expect(
       screen.queryByRole('option', { name: 'prior-site-request' })
     ).not.toBeInTheDocument()
+    // The open request suggestions make the rest of the editor inert.
+    await user.keyboard('{Escape}')
     expect(
       editor.getByRole('combobox', { name: 'Request Model Name' })
     ).toHaveValue('manual-request')
@@ -3732,6 +3735,9 @@ test.each([
       replacement.resolve({
         data: { success: true, data: [{ id: 'current-site-request' }] },
       })
+    )
+    await user.click(
+      editor.getByRole('combobox', { name: 'Request Model Name' })
     )
     expect(
       await screen.findByRole('option', { name: 'current-site-request' })
@@ -4021,10 +4027,13 @@ test('on wide screens redirecting a fetched model opens the floating panel besid
   ).toHaveValue('upstream-model')
 
   await user.type(request, 'upstream')
+  // The open suggestions cover the model list; close them before reading it.
+  await user.keyboard('{Escape}')
   const picker = within(screen.getByRole('group', { name: 'Models' }))
   expect(
     picker.queryByRole('button', { name: 'upstream' })
   ).not.toBeInTheDocument()
+  await user.click(request)
   await user.keyboard('{Enter}')
   expect(screen.getByLabelText('Published as upstream')).toBeVisible()
   expect(picker.getByRole('button', { name: 'upstream' })).toBeVisible()
@@ -4084,7 +4093,9 @@ test.each(['current session', 'saved preference'])(
     })
     let panel = within(panelElement)
     await waitFor(() =>
-      expect(panel.getByDisplayValue('upstream-model')).toBeVisible()
+      expect(
+        panel.getAllByRole('combobox', { name: 'Upstream Model Name' })[1]
+      ).toHaveValue('upstream-model')
     )
     const request = panel.getAllByRole('combobox', {
       name: 'Request Model Name',
@@ -4116,7 +4127,9 @@ test.each(['current session', 'saved preference'])(
     })
     panel = within(panelElement)
     await waitFor(() =>
-      expect(panel.getByDisplayValue('upstream-model')).toBeVisible()
+      expect(
+        panel.getAllByRole('combobox', { name: 'Upstream Model Name' })[1]
+      ).toHaveValue('upstream-model')
     )
     await waitFor(() =>
       expect(

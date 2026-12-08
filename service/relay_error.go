@@ -1,8 +1,10 @@
 package service
 
 import (
+	"context"
 	"errors"
 	"slices"
+	"sync"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
@@ -127,7 +129,108 @@ func ShouldRetryRelayError(c *gin.Context, openaiErr *types.NewAPIError, retryTi
 	return DecideRelayRetry(c, openaiErr, retryTimes).Action == "retry"
 }
 
-func ProcessChannelError(c *gin.Context, channelError types.ChannelError, err *types.NewAPIError, relayInfo *relaycommon.RelayInfo) {
+// DeferredRelayErrorLog owns a detached attempt until its final client write.
+// It never retains the pooled Gin context or its response writer.
+type DeferredRelayErrorLog struct {
+	context   *gin.Context
+	channelID int
+	apiError  *types.NewAPIError
+	relayInfo *relaycommon.RelayInfo
+	once      sync.Once
+}
+
+func DeferRelayErrorLog(c *gin.Context, channelID int, apiError *types.NewAPIError, info *relaycommon.RelayInfo) {
+	if c == nil || apiError == nil {
+		return
+	}
+	// A previous failed attempt is not the response to this attempt.
+	if previous := TakeDeferredRelayErrorLog(c); previous != nil {
+		if previous.apiError == apiError {
+			c.Set(string(constant.ContextKeyDeferRelayErrorLog), previous)
+			return
+		}
+		previous.Write(nil)
+	}
+	if !constant.ErrorLogEnabled || !types.IsRecordErrorLog(apiError) {
+		c.Set("request_error_log_excluded", true)
+		return
+	}
+	var attemptInfo *relaycommon.RelayInfo
+	if info != nil {
+		value := *info
+		if info.ChannelMeta != nil {
+			meta := *info.ChannelMeta
+			value.ChannelMeta = &meta
+		}
+		attemptInfo = &value
+	}
+	c.Set("request_error_log_written", true)
+	attemptContext := c.Copy()
+	if c.Request != nil {
+		attemptContext.Request = c.Request.WithContext(context.WithoutCancel(c.Request.Context()))
+	}
+	policy := RequestPolicy(c)
+	attemptContext.Set(requestPolicyContextKey, &RequestPolicyState{
+		StartedAt: policy.StartedAt, Attempts: policy.Attempts,
+		SelectedGroup: policy.SelectedGroup, RuleName: policy.RuleName,
+		SessionMode: policy.SessionMode, SessionModeSource: policy.SessionModeSource,
+		CurrentChannelID: policy.CurrentChannelID, events: policy.Events(),
+	})
+	attemptContext.Set("use_channel", slices.Clone(c.GetStringSlice("use_channel")))
+	common.SetContextKey(attemptContext, constant.ContextKeyGatewayErrorResponse, nil)
+	c.Set(string(constant.ContextKeyDeferRelayErrorLog), &DeferredRelayErrorLog{
+		context: attemptContext, channelID: channelID, apiError: apiError, relayInfo: attemptInfo,
+	})
+}
+
+func TakeDeferredRelayErrorLog(c *gin.Context) *DeferredRelayErrorLog {
+	if c == nil {
+		return nil
+	}
+	value, _ := c.Get(string(constant.ContextKeyDeferRelayErrorLog))
+	c.Set(string(constant.ContextKeyDeferRelayErrorLog), nil)
+	draft, _ := value.(*DeferredRelayErrorLog)
+	return draft
+}
+
+func (draft *DeferredRelayErrorLog) Write(response *GatewayErrorResponse) {
+	if draft == nil {
+		return
+	}
+	draft.once.Do(func() {
+		if response != nil {
+			common.SetContextKey(draft.context, constant.ContextKeyGatewayErrorResponse, *response)
+		}
+		RecordRelayErrorLog(draft.context, draft.channelID, draft.apiError, draft.relayInfo)
+	})
+}
+
+func FinishRelayErrorLog(c *gin.Context, apiError *types.NewAPIError, info *relaycommon.RelayInfo) {
+	if c == nil {
+		return
+	}
+	var response *GatewayErrorResponse
+	if apiError != nil && types.IsRecordErrorLog(apiError) {
+		if recorded, ok := common.GetContextKeyType[GatewayErrorResponse](c, constant.ContextKeyGatewayErrorResponse); ok {
+			response = &recorded
+		}
+	}
+	draft := TakeDeferredRelayErrorLog(c)
+	if draft != nil && apiError != nil && apiError != draft.apiError {
+		draft.Write(nil)
+		DeferRelayErrorLog(c, c.GetInt("channel_id"), apiError, info)
+		draft = TakeDeferredRelayErrorLog(c)
+	}
+	if draft != nil {
+		draft.Write(response)
+		return
+	}
+	if apiError != nil && !c.GetBool("request_error_log_written") && !c.GetBool("request_error_log_excluded") {
+		RecordRelayErrorLog(c, c.GetInt("channel_id"), apiError, info)
+	}
+}
+
+func ProcessChannelError(c *gin.Context, channelError types.ChannelError, err *types.NewAPIError, relayInfo *relaycommon.RelayInfo, deferErrorLog ...bool) {
 	if err == nil || IsChannelCapacityError(err) {
 		return
 	}
@@ -153,7 +256,11 @@ func ProcessChannelError(c *gin.Context, channelError types.ChannelError, err *t
 		})
 	}
 
-	RecordRelayErrorLog(c, channelError.ChannelId, err, relayInfo)
+	if deferFinalLog := len(deferErrorLog) > 0 && deferErrorLog[0]; deferFinalLog {
+		DeferRelayErrorLog(c, channelError.ChannelId, err, relayInfo)
+	} else {
+		RecordRelayErrorLog(c, channelError.ChannelId, err, relayInfo)
+	}
 	RecordUpstreamModelUnavailability(c, channelError, err, relayInfo)
 }
 
@@ -239,6 +346,9 @@ func RecordRelayErrorLog(c *gin.Context, channelId int, err *types.NewAPIError, 
 		other.SetPublic("error_code", err.GetErrorCode())
 	}
 	other.SetPublic("status_code", err.StatusCode)
+	if upstreamStatus, ok := err.GetUpstreamStatusCode(); ok {
+		other.SetPublic("upstream_status", upstreamStatus)
+	}
 	AppendRelayLogAdminInfo(c, relayInfo, other)
 	// Keep the bounded retry evidence without archiving arbitrary provider
 	// codes. The internal policy still holds the original decision inputs.

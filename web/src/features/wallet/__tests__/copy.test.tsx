@@ -57,9 +57,19 @@ afterEach(() => {
   localStorage.clear()
 })
 
-function renderCheckinWallet(enabled: boolean, rejected = false) {
+function renderCheckinWallet(
+  enabled: boolean,
+  rejected = false,
+  affiliateCardEnabled?: boolean
+) {
   useAuthStore.getState().auth.setUser(walletUser)
-  const status = { checkin_enabled: enabled, turnstile_check: false }
+  const status: Record<string, unknown> = {
+    checkin_enabled: enabled,
+    turnstile_check: false,
+  }
+  if (affiliateCardEnabled !== undefined) {
+    status.affiliate_card_enabled = affiliateCardEnabled
+  }
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   })
@@ -275,6 +285,33 @@ it('shows the existing check-in card in Wallet and refreshes authoritative balan
   ).toHaveLength(1)
 })
 
+it('places Daily Check-in beside the recharge card on wide screens', async () => {
+  await i18n.changeLanguage('en')
+  renderCheckinWallet(true)
+  const title = await screen.findByText('Daily Check-in')
+  const checkin = title.closest('[data-slot="card"]')?.parentElement
+  const recharge = document.getElementById('wallet-add-funds')
+  expect(checkin?.parentElement).toBe(recharge?.parentElement)
+  expect(recharge?.parentElement).toHaveClass(
+    'xl:grid-cols-[minmax(0,1.05fr)_minmax(360px,0.95fr)]'
+  )
+  expect(checkin).toHaveClass('xl:col-start-2', 'xl:row-start-1')
+  expect(recharge).toHaveClass('xl:col-start-1', 'xl:row-start-1')
+})
+
+it('keeps the recharge card full width without check-in or plans', async () => {
+  await i18n.changeLanguage('en')
+  renderCheckinWallet(false)
+  expect(await screen.findByText(formatQuota(1000000))).toBeVisible()
+  const recharge = document.getElementById('wallet-add-funds')
+  await waitFor(() =>
+    expect(recharge?.parentElement).not.toHaveClass(
+      'xl:grid-cols-[minmax(0,1.05fr)_minmax(360px,0.95fr)]'
+    )
+  )
+  expect(recharge).not.toHaveClass('xl:col-start-1')
+})
+
 it('keeps Wallet check-in hidden without requesting check-in data when the feature is disabled', async () => {
   await i18n.changeLanguage('en')
   const { get, post } = renderCheckinWallet(false)
@@ -287,6 +324,25 @@ it('keeps Wallet check-in hidden without requesting check-in data when the featu
   expect(post.mock.calls.some(([url]) => url === '/api/user/checkin')).toBe(
     false
   )
+})
+
+it('shows the referral card while the display setting is on or absent', async () => {
+  await i18n.changeLanguage('en')
+  renderCheckinWallet(true, false, true)
+  expect(await screen.findByText('Referral Program')).toBeVisible()
+
+  cleanup()
+  clients.forEach((client) => client.clear())
+  clients.length = 0
+  renderCheckinWallet(true)
+  expect(await screen.findByText('Referral Program')).toBeVisible()
+})
+
+it('hides the referral card when the administrator turns its display off', async () => {
+  await i18n.changeLanguage('en')
+  renderCheckinWallet(true, false, false)
+  expect(await screen.findByText(formatQuota(1000000))).toBeVisible()
+  expect(screen.queryByText('Referral Program')).not.toBeInTheDocument()
 })
 
 it('keeps the Wallet balance unchanged and permits retry when check-in is rejected', async () => {

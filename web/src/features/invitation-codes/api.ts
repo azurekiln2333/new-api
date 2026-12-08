@@ -21,6 +21,8 @@ import { requireServerSuccess } from '@/lib/server-error-message'
 
 export type Invitation = {
   id: number
+  /** Creator ID included by the management list endpoint. */
+  user_id: number
   key: string
   name: string
   status: number

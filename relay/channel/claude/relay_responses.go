@@ -16,7 +16,12 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
-func ClaudeResponsesStreamHandler(c *gin.Context, resp *http.Response, info *relaycommon.RelayInfo) (*dto.Usage, *types.NewAPIError) {
+func ClaudeResponsesStreamHandler(c *gin.Context, resp *http.Response, info *relaycommon.RelayInfo) (_ *dto.Usage, responseErr *types.NewAPIError) {
+	defer func() {
+		if responseErr != nil && resp != nil {
+			types.ErrOptionWithUpstreamStatusCode(resp.StatusCode)(responseErr)
+		}
+	}()
 	responseID := helper.GetResponseID(c)
 	created := common.GetTimestamp()
 	state, err := relayconvert.NewResponseStreamState(types.RelayFormatClaude, types.RelayFormatOpenAIResponses, relayconvert.ResponseStreamOptions{
@@ -70,13 +75,47 @@ func ClaudeResponsesStreamHandler(c *gin.Context, resp *http.Response, info *rel
 	}
 	failResponsesStream := func(err error) bool {
 		apiErr := types.NewError(err, types.ErrorCodeBadResponse)
+		if resp != nil {
+			types.ErrOptionWithUpstreamStatusCode(resp.StatusCode)(apiErr)
+		}
 		clientError := service.PrepareSafeClientError(c, apiErr).ToOpenAIError()
 		failureResults, handled := state.FailResponsesStream(clientError.Type, clientError.Message, fmt.Sprint(clientError.Code))
 		if !handled {
 			return false
 		}
-		for _, result := range failureResults {
-			if !sendResult(result) {
+		// Only a received HTTP response supplies the carrier, never the
+		// synthetic status used for internal conversion and retry decisions.
+		upstreamStatus, hasUpstreamStatus := apiErr.GetUpstreamStatusCode()
+		for index, result := range failureResults {
+			// Only the protocol terminal event reports the received upstream HTTP
+			// status. relaykit's converter keeps its provider-neutral payload, and
+			// a failure without a captured response adds no field.
+			if index < len(failureResults)-1 || !hasUpstreamStatus {
+				if !sendResult(result) {
+					return true
+				}
+				continue
+			}
+			event, ok := result.Value.(relayconvert.ChatToResponsesStreamEvent)
+			if !ok {
+				streamErr = types.NewOpenAIError(
+					fmt.Errorf("expected OpenAI Responses stream event, got %T", result.Value),
+					types.ErrorCodeBadResponse,
+					http.StatusInternalServerError,
+				)
+				return true
+			}
+			event.Payload.Type = event.Type
+			data, marshalErr := common.Marshal(struct {
+				dto.ResponsesStreamResponse
+				UpstreamStatus int `json:"upstream_status"`
+			}{ResponsesStreamResponse: event.Payload, UpstreamStatus: upstreamStatus})
+			if marshalErr != nil {
+				streamErr = types.NewOpenAIError(marshalErr, types.ErrorCodeJsonMarshalFailed, http.StatusInternalServerError)
+				return true
+			}
+			if writeErr := helper.ResponseChunkData(c, dto.ResponsesStreamResponse{Type: event.Type}, string(data)); writeErr != nil {
+				streamErr = types.NewOpenAIError(writeErr, types.ErrorCodeBadResponse, http.StatusInternalServerError)
 				return true
 			}
 		}

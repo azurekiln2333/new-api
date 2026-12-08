@@ -273,7 +273,11 @@ export const ModelSelector: React.FC<ModelSelectorProps> = React.memo(
         )}
         <CommandEmpty>{t('No model found.')}</CommandEmpty>
         <CommandList
-          className={isMobile ? '!max-h-full flex-1 p-2' : 'max-h-[300px]'}
+          className={
+            isMobile
+              ? 'max-h-[45dvh] flex-1 overflow-y-auto overscroll-contain p-2'
+              : 'max-h-[min(60vh,20rem)] overflow-y-auto overscroll-contain'
+          }
         >
           {Object.keys(filteredModels).length === 0 ? (
             <div className='text-muted-foreground px-3 py-6 text-xs'>
@@ -345,13 +349,13 @@ export const ModelSelector: React.FC<ModelSelectorProps> = React.memo(
             aria-expanded={open}
           />
         </DrawerTrigger>
-        <DrawerContent className='flex max-h-[80vh] min-h-[60vh] flex-col'>
-          <DrawerHeader className='flex-shrink-0 pb-4'>
+        <DrawerContent className='flex max-h-[85dvh] flex-col'>
+          <DrawerHeader className='shrink-0 pb-4'>
             <DrawerTitle className='flex items-center gap-2 text-left text-lg font-medium'>
               {t('Select Model')}
             </DrawerTitle>
           </DrawerHeader>
-          <div className='flex min-h-0 flex-1 flex-col'>
+          <div className='flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-contain'>
             {renderModelCommandContent()}
           </div>
         </DrawerContent>
@@ -588,6 +592,8 @@ export interface ModelGroupSelectorProps {
   // Common props
   className?: string
   disabled?: boolean
+  /** Catalog still loading; the open panel shows progress, not an empty result. */
+  isLoadingModels?: boolean
 }
 
 /**
@@ -607,6 +613,7 @@ export const ModelGroupSelector: React.FC<ModelGroupSelectorProps> = ({
   onChannelChange,
   className,
   disabled = false,
+  isLoadingModels = false,
 }) => {
   const { t } = useTranslation()
   const [open, setOpen] = useState(false)
@@ -726,6 +733,7 @@ export const ModelGroupSelector: React.FC<ModelGroupSelectorProps> = ({
     <div
       className={cn(
         'min-w-0 space-y-2',
+        isMobile && 'min-h-0',
         !isMobile && modelGroupSelectorLayoutClasses.groupColumn
       )}
     >
@@ -758,7 +766,9 @@ export const ModelGroupSelector: React.FC<ModelGroupSelectorProps> = ({
       <div
         className={cn(
           'grid gap-1',
-          !isMobile && modelGroupSelectorLayoutClasses.groupScroll
+          isMobile
+            ? 'max-h-[30dvh] overflow-y-auto overscroll-contain'
+            : modelGroupSelectorLayoutClasses.groupScroll
         )}
         ref={groupScrollContainerRef}
       >
@@ -865,12 +875,17 @@ export const ModelGroupSelector: React.FC<ModelGroupSelectorProps> = ({
       />
       <CommandList
         className={
-          isMobile ? 'max-h-[45vh]' : modelGroupSelectorLayoutClasses.modelList
+          isMobile
+            ? 'max-h-[45dvh] overflow-y-auto overscroll-contain'
+            : modelGroupSelectorLayoutClasses.modelList
         }
       >
         {filteredModels.length === 0 ? (
-          <div className='text-muted-foreground px-3 py-8 text-center text-[12px] leading-5'>
-            {t('No model found.')}
+          <div
+            className='text-muted-foreground px-3 py-8 text-center text-[12px] leading-5'
+            role={isLoadingModels ? 'status' : undefined}
+          >
+            {isLoadingModels ? t('Loading...') : t('No model found.')}
           </div>
         ) : (
           <CommandGroup className='p-1'>
@@ -919,14 +934,14 @@ export const ModelGroupSelector: React.FC<ModelGroupSelectorProps> = ({
     <div
       className={
         isMobile
-          ? 'grid gap-3 p-2 md:grid-cols-[9.5rem_minmax(0,1fr)]'
+          ? 'grid min-h-0 gap-3 p-2 md:grid-cols-[9.5rem_minmax(0,1fr)]'
           : modelGroupSelectorLayoutClasses.desktopContent
       }
     >
       {renderGroupList()}
       <div
         className={cn(
-          'min-w-0 overflow-hidden rounded-lg border',
+          'min-h-0 min-w-0 overflow-y-auto overscroll-contain rounded-lg border',
           !isMobile && modelGroupSelectorLayoutClasses.modelColumn
         )}
       >
@@ -938,11 +953,11 @@ export const ModelGroupSelector: React.FC<ModelGroupSelectorProps> = ({
   return isMobile ? (
     <Drawer open={open} onOpenChange={setOpen}>
       <DrawerTrigger asChild>{renderTrigger()}</DrawerTrigger>
-      <DrawerContent className='flex max-h-[80vh] min-h-[60vh] flex-col'>
-        <DrawerHeader className='pb-3 text-left'>
+      <DrawerContent className='flex max-h-[85dvh] flex-col'>
+        <DrawerHeader className='shrink-0 pb-3 text-left'>
           <DrawerTitle>{t('Select Model')}</DrawerTitle>
         </DrawerHeader>
-        <div className='min-h-0 flex-1 overflow-y-auto px-4 pb-5'>
+        <div className='min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 pb-[max(1.25rem,env(safe-area-inset-bottom))]'>
           {renderContent()}
         </div>
       </DrawerContent>

@@ -517,7 +517,7 @@ jobs:
         if: ${{ !cancelled() && steps.integration_checkout.outcome == 'success' && steps.integration_setup_go.outcome == 'success' }}
         run: |
           for CHANNEL_TEST_DSN in "" "$TEST_MYSQL_DSN" "$TEST_POSTGRES_DSN"; do
-            TEST_CHANNEL_SQL_DSN="$CHANNEL_TEST_DSN" go test -p 1 -count=1 -v ./controller -run 'TestChannelSupportedEndpointsPersistThroughCreateAndUpdate|TestMultiKeyEnableRestoresOnlyExhaustedChannels|TestUpdateChannelKeepsCurrentKeyState|TestUpdateChannelConvertsSingleKeyChannel|TestMultiKeyManageKeepsKeyScopesOnTheirKey|TestMultiKeyModelDiscoveryUsesOneKey|TestMultiKeyModelSyncPreviewAndApply|TestGetChannelConcurrency|TestFingerprint|TestAppendStaticCredentialsRequiresAllocationIdentityForDuplicates|TestAppendDuplicateStaticCredentialWithoutLedgerKeepsAllocationIdentity|TestChannelEditDiscoveryKeepsAllKeyResultsAndExistingModels|TestKeyDiscoveryAdditionsPreserveMappingAndSiblingScope|TestManualAllModelModePinsKeyAndPreservesRoutingScope'
+            TEST_CHANNEL_SQL_DSN="$CHANNEL_TEST_DSN" go test -p 1 -count=1 -v ./controller -run 'TestChannelSupportedEndpointsPersistThroughCreateAndUpdate|TestMultiKeyEnableRestoresOnlyExhaustedChannels|TestUpdateChannelKeepsCurrentKeyState|TestUpdateChannelConvertsSingleKeyChannel|TestMultiKeyManageKeepsKeyScopesOnTheirKey|TestMultiKeyModelDiscoveryUsesOneKey|TestMultiKeyModelSyncPreviewAndApply|TestGetChannelConcurrency|TestFingerprint|TestAppendStaticCredentialsRequiresAllocationIdentityForDuplicates|TestAppendDuplicateStaticCredentialWithoutLedgerKeepsAllocationIdentity|TestChannelEditDiscoveryKeepsAllKeyResultsAndExistingModels|TestKeyDiscoveryAdditionsPreserveMappingAndSiblingScope|TestManualAllModelModePinsKeyAndPreservesRoutingScope|TestChannelAllocationsMappedModelScope'
           done
 
       - name: Verify upstream pool and Key protocol contracts
@@ -748,6 +748,7 @@ jobs:
           run_stats_tests retained-verification ./model -run '^(TestRetainedUsageLogVerificationDatabaseMatrix|TestRetainedUsageLogVerificationClickHouseMetadata)$'
           run_stats_tests verification-task ./service -run '^TestSystemTaskUsageStatisticsVerificationProgressAndHistory$'
           run_stats_tests error-monitor -race ./model -run '^TestRequestErrorMonitorDatabaseMatrix$'
+          run_stats_tests announcements ./model -run '^TestAnnouncementInteractionDatabaseMatrix$'
           python3 - "${OUTPUT_DIR}" "${GITHUB_SHA}" <<'PY'
           import collections, json, pathlib, sys
           output, source_sha = pathlib.Path(sys.argv[1]), sys.argv[2]
@@ -780,6 +781,9 @@ jobs:
               "verification-task": ("github.com/QuantumNous/new-api/service", {"TestSystemTaskUsageStatisticsVerificationProgressAndHistory"}),
               "error-monitor": ("github.com/QuantumNous/new-api/model", {
                   "TestRequestErrorMonitorDatabaseMatrix", "TestRequestErrorMonitorDatabaseMatrix/sqlite", "TestRequestErrorMonitorDatabaseMatrix/mysql", "TestRequestErrorMonitorDatabaseMatrix/postgres",
+              }),
+              "announcements": ("github.com/QuantumNous/new-api/model", {
+                  "TestAnnouncementInteractionDatabaseMatrix", "TestAnnouncementInteractionDatabaseMatrix/sqlite", "TestAnnouncementInteractionDatabaseMatrix/mysql", "TestAnnouncementInteractionDatabaseMatrix/postgres",
               }),
           }
           transition_names = {"TestUsageStatisticsTransitionDatabaseMatrix"}
@@ -851,7 +855,11 @@ jobs:
 
       - name: Verify recorded subscription balance spending on SQLite, MySQL and PostgreSQL
         if: ${{ !cancelled() && steps.integration_checkout.outcome == 'success' && steps.integration_setup_go.outcome == 'success' }}
-        run: go test -p 1 -count=1 -v ./model -run '^(TestSubscriptionBalanceChargedQuota|TestSubscriptionBalanceUsedQuotaDatabaseMatrix)$'
+        run: go test -p 1 -count=1 -v ./model -run '^(TestSubscriptionBalanceChargedQuota|TestSubscriptionBalanceUsedQuotaDatabaseMatrix|TestAdminSubscriptionGrantBalanceDatabaseMatrix)$'
+
+      - name: Verify public site launch time on SQLite, MySQL and PostgreSQL
+        if: ${{ !cancelled() && steps.integration_checkout.outcome == 'success' && steps.integration_setup_go.outcome == 'success' }}
+        run: go test -p 1 -count=1 -v ./controller -run '^TestGetStatusSiteStartedAtDatabaseMatrix$'
 
       - name: Verify channel priority transactions and local routing on SQLite, MySQL and PostgreSQL
         if: ${{ !cancelled() && steps.integration_checkout.outcome == 'success' && steps.integration_setup_go.outcome == 'success' }}
@@ -1286,3 +1294,86 @@ jobs:
           name: frontend-format-${{ github.sha }}
           path: ${{ runner.temp }}/frontend-format/
           if-no-files-found: ignore
+
+  e2e_web:
+    name: End-to-end (Playwright)
+    needs: frontend
+    if: github.event.action != 'closed' || github.event.pull_request.merged == true
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      E2E_BASE_URL: http://127.0.0.1:3000
+      E2E_ROOT_PASSWORD: E2e-Root-Passw0rd!
+      CGO_ENABLED: '1'
+      GOWORK: 'off'
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          repository: ${{ github.event.pull_request.base.repo.full_name || github.repository }}
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+
+      - name: Set up Go
+        uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: |
+            go.sum
+            relaykit/go.sum
+            tokenkit/go.sum
+
+      - name: Set up Bun
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: '1.4.4'
+
+      - name: Install frontend dependencies
+        working-directory: web
+        run: bun install --frozen-lockfile
+
+      - name: Build embedded frontend
+        working-directory: web
+        run: bun run build
+
+      - name: Configure isolated application paths
+        run: |
+          printf 'E2E_APP_BINARY=%s/new-api-e2e\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
+          printf 'E2E_SQLITE_PATH=%s/new-api-e2e.sqlite\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
+
+      - name: Build application binary
+        run: go build -o "$E2E_APP_BINARY" .
+
+      - name: Install E2E dependencies
+        working-directory: e2e/web
+        run: bun install
+
+      - name: Upload E2E dependency lockfile
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: e2e-dependency-lock-${{ github.sha }}
+          path: e2e/web/bun.lock
+          if-no-files-found: error
+
+      - name: Typecheck E2E helpers and specs
+        working-directory: e2e/web
+        run: bun run typecheck
+
+      - name: Install Chromium
+        working-directory: e2e/web
+        run: bunx playwright install --with-deps chromium
+
+      - name: Run Playwright smoke suite
+        working-directory: e2e/web
+        run: bun run test
+
+      - name: Upload Playwright report
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: playwright-report-${{ github.sha }}
+          path: |
+            e2e/web/playwright-report/
+            e2e/web/test-results/
+          if-no-files-found: warn

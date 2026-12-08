@@ -430,16 +430,16 @@ func budgetLookupAllocation(tx *gorm.DB, selection BudgetSelection, diagnosticSc
 		return nil, ErrBudgetAllocationInvalid
 	}
 	switch allocation.ScopeMode {
-	case "all", "":
-	case "allowlist":
+	case "all", "", "allowlist":
 		var models []string
-		if common.UnmarshalJsonStr(allocation.Models, &models) != nil {
+		if (allocation.Models != "" || allocation.ScopeMode == "allowlist") && common.UnmarshalJsonStr(allocation.Models, &models) != nil {
 			return nil, ErrBudgetAllocationInvalid
 		}
-		// Catalog identity remains exact after request/canonical admission above.
-		// A stable Key may additionally authorize its effective upstream mapping;
-		// only an explicit stable-Key diagnostic can bypass its Key allowlist.
-		if !diagnosticScope && !budgetScopeServesModel(models, selection.ModelName, selection.CatalogModelName) &&
+		// Saved names scope the Key even when a legacy row still says all.
+		// Catalog identity remains exact, and the final mapped target is also
+		// eligible. Only a stable-Key diagnostic bypasses this Key scope.
+		if !diagnosticScope && (len(models) > 0 || allocation.ScopeMode == "allowlist") &&
+			!budgetScopeServesModel(models, selection.ModelName, selection.CatalogModelName) &&
 			!channel.keyScopeServesModel(allocation.Position, models, selection.ModelName) {
 			return nil, ErrBudgetAllocationInvalid
 		}

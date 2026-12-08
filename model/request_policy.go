@@ -9,15 +9,54 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/MoeForge/moego/regexp"
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/i18n"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/setting/config"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
+
+// UpstreamErrorCategory names the seven existing safe outbound projections.
+// It does not participate in upstream retry, health or billing classification.
+type UpstreamErrorCategory string
+
+const (
+	UpstreamErrorGeneric          UpstreamErrorCategory = "upstream_error"
+	UpstreamErrorRejected         UpstreamErrorCategory = "upstream_rejected"
+	UpstreamErrorQuotaExhausted   UpstreamErrorCategory = "upstream_quota_exhausted"
+	UpstreamErrorRateLimit        UpstreamErrorCategory = "upstream_rate_limit"
+	UpstreamErrorConcurrency      UpstreamErrorCategory = "upstream_concurrency"
+	UpstreamErrorUnavailable      UpstreamErrorCategory = "upstream_unavailable"
+	UpstreamErrorFirstByteTimeout UpstreamErrorCategory = "upstream_first_byte_timeout"
+
+	UpstreamErrorMessagesOption = "UpstreamErrorMessages"
+)
+
+var upstreamErrorMessageDefinitions = [...]struct {
+	category   UpstreamErrorCategory
+	messageKey string
+}{
+	{UpstreamErrorGeneric, i18n.MsgRelayUpstreamError},
+	{UpstreamErrorRejected, i18n.MsgRelayUpstreamRejected},
+	{UpstreamErrorQuotaExhausted, i18n.MsgRelayUpstreamQuotaRestriction},
+	{UpstreamErrorRateLimit, i18n.MsgRelayUpstreamRateLimit},
+	{UpstreamErrorConcurrency, i18n.MsgRelayUpstreamUnavailable},
+	{UpstreamErrorUnavailable, i18n.MsgRelayUpstreamUnavailable},
+	{UpstreamErrorFirstByteTimeout, i18n.MsgRelayUpstreamFirstByteTimeout},
+}
+
+type UpstreamErrorMessageDescriptor struct {
+	Category         UpstreamErrorCategory `json:"category"`
+	DefaultMessage   string                `json:"default_message"`
+	EffectiveMessage string                `json:"effective_message"`
+	Overridden       bool                  `json:"overridden"`
+}
 
 // RequestPolicySnapshot is the validated read model behind the request policy
 // settings API. It is rebuilt from the option map on every option write, so
@@ -30,7 +69,111 @@ type RequestPolicySnapshot struct {
 	DisableCodes                    []operation_setting.StatusCodeRange
 	DisableKeywords                 []string
 	AutoDisable                     bool
+	UpstreamErrorMessages           map[UpstreamErrorCategory]string
 	Options                         map[string]string
+}
+
+// UpstreamErrorMessage resolves an override or the reader's translated default.
+// Unknown categories never provide an escape hatch for untrusted upstream text.
+func (snapshot *RequestPolicySnapshot) UpstreamErrorMessage(category UpstreamErrorCategory, language string) string {
+	for _, definition := range upstreamErrorMessageDefinitions {
+		if definition.category != category {
+			continue
+		}
+		if snapshot != nil {
+			if message := snapshot.UpstreamErrorMessages[category]; message != "" {
+				return message
+			}
+		}
+		return i18n.Translate(language, definition.messageKey)
+	}
+	return i18n.Translate(language, i18n.MsgRelayUpstreamError)
+}
+
+func (snapshot *RequestPolicySnapshot) UpstreamErrorMessageDescriptors(language string) []UpstreamErrorMessageDescriptor {
+	descriptors := make([]UpstreamErrorMessageDescriptor, 0, len(upstreamErrorMessageDefinitions))
+	for _, definition := range upstreamErrorMessageDefinitions {
+		defaultMessage := i18n.Translate(language, definition.messageKey)
+		message := ""
+		if snapshot != nil {
+			message = snapshot.UpstreamErrorMessages[definition.category]
+		}
+		overridden := message != ""
+		if !overridden {
+			message = defaultMessage
+		}
+		descriptors = append(descriptors, UpstreamErrorMessageDescriptor{
+			Category:         definition.category,
+			DefaultMessage:   defaultMessage,
+			EffectiveMessage: message,
+			Overridden:       overridden,
+		})
+	}
+	return descriptors
+}
+
+func parseUpstreamErrorMessages(value string) (map[UpstreamErrorCategory]string, error) {
+	if len(value) > 32*1024 || !utf8.ValidString(value) {
+		return nil, common.NewMessage("Invalid parameters")
+	}
+	if strings.TrimSpace(value) == "" {
+		value = "{}"
+	}
+	var fields map[UpstreamErrorCategory]json.RawMessage
+	if err := common.UnmarshalJsonStr(value, &fields); err != nil || fields == nil {
+		return nil, common.NewMessage("Invalid parameters")
+	}
+	overrides := make(map[UpstreamErrorCategory]string, len(fields))
+	for category, raw := range fields {
+		known := false
+		for _, definition := range upstreamErrorMessageDefinitions {
+			if definition.category == category {
+				known = true
+				break
+			}
+		}
+		if !known {
+			return nil, common.NewMessage("Invalid parameters")
+		}
+		var message *string
+		if err := common.Unmarshal(raw, &message); err != nil || message == nil {
+			return nil, common.NewMessage("Invalid parameters")
+		}
+		if !utf8.ValidString(*message) || utf8.RuneCountInString(*message) > 1024 {
+			return nil, common.NewMessage("Invalid parameters")
+		}
+		for _, character := range *message {
+			if unicode.IsControl(character) || unicode.In(character, unicode.Cf) {
+				return nil, common.NewMessage("Invalid parameters")
+			}
+		}
+		if *message != "" {
+			overrides[category] = *message
+		}
+	}
+	encoded, err := common.Marshal(overrides)
+	if err != nil || len(encoded) > 32*1024 {
+		return nil, common.NewMessage("Invalid parameters")
+	}
+	return overrides, nil
+}
+
+// NormalizeUpstreamErrorMessages keeps populated default controls from pinning
+// the UI language. Startup parsing stays translation-free because options load
+// before the i18n bundle is initialized.
+func NormalizeUpstreamErrorMessages(value, language string) (string, error) {
+	overrides, err := parseUpstreamErrorMessages(value)
+	if err != nil {
+		return "", err
+	}
+	for _, definition := range upstreamErrorMessageDefinitions {
+		message, exists := overrides[definition.category]
+		if exists && message == i18n.Translate(language, definition.messageKey) {
+			delete(overrides, definition.category)
+		}
+	}
+	encoded, err := common.Marshal(overrides)
+	return string(encoded), err
 }
 
 var requestPolicySnapshot atomic.Pointer[RequestPolicySnapshot]
@@ -79,6 +222,7 @@ func requestPolicyDefaultOptions() map[string]string {
 			defaults[prefix+field] = value
 		}
 	}
+	defaults[UpstreamErrorMessagesOption] = "{}"
 	defaults["RetryTimes"] = strconv.Itoa(common.RetryTimes)
 	defaults["UpstreamFirstByteTimeoutSeconds"] = "0"
 	defaults["AutomaticRetryStatusCodes"] = operation_setting.AutomaticRetryStatusCodesToString()
@@ -97,7 +241,7 @@ func IsRequestPolicyOption(key string) bool {
 	switch key {
 	case "AutomaticEnableChannelEnabled", "ChannelDisableThreshold", "monitor_setting.auto_test_channel_enabled", "monitor_setting.auto_test_channel_minutes", "monitor_setting.channel_test_concurrency", "monitor_setting.channel_test_mode", "RetryTimes", "AutomaticRetryStatusCodes", "AutomaticDisableChannelEnabled", "AutomaticDisableStatusCodes", "AutomaticDisableKeywords":
 		return true
-	case "UpstreamFirstByteTimeoutSeconds":
+	case "UpstreamFirstByteTimeoutSeconds", UpstreamErrorMessagesOption:
 		return true
 	}
 	return false
@@ -126,6 +270,16 @@ func BuildRequestPolicy(options map[string]string) (*RequestPolicySnapshot, erro
 	}
 	maps.Copy(raw, options)
 	snapshot := &RequestPolicySnapshot{Options: raw}
+	messages, err := parseUpstreamErrorMessages(raw[UpstreamErrorMessagesOption])
+	if err != nil {
+		return nil, err
+	}
+	snapshot.UpstreamErrorMessages = messages
+	messageJSON, err := common.Marshal(messages)
+	if err != nil {
+		return nil, err
+	}
+	raw[UpstreamErrorMessagesOption] = string(messageJSON)
 	affinityFields := map[string]string{}
 	for key, value := range raw {
 		if field, ok := strings.CutPrefix(key, "channel_affinity_setting."); ok {
@@ -256,9 +410,21 @@ func refreshRequestPolicySnapshot() error {
 
 // UpdateRequestPolicyOptions validates the entire resulting policy before any
 // write. Unknown JSON rule fields stay in the original option string.
-func UpdateRequestPolicyOptions(values map[string]string) error {
+func UpdateRequestPolicyOptions(values map[string]string, languages ...string) error {
 	requestPolicyOptionMutex.Lock()
 	defer requestPolicyOptionMutex.Unlock()
+	values = maps.Clone(values)
+	if value, exists := values[UpstreamErrorMessagesOption]; exists {
+		language := ""
+		if len(languages) > 0 {
+			language = languages[0]
+		}
+		normalized, err := NormalizeUpstreamErrorMessages(value, language)
+		if err != nil {
+			return err
+		}
+		values[UpstreamErrorMessagesOption] = normalized
+	}
 	options := maps.Clone(CurrentRequestPolicy().Options)
 	for key, value := range values {
 		if !IsRequestPolicyOption(key) {

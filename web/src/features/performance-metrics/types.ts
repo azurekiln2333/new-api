@@ -61,6 +61,9 @@ export type PerfModelSummary = {
   success_rate: number
   avg_tps: number
   recent_success_series?: SuccessRatePoint[]
+  success_rate_windows?: Partial<
+    Record<'24h' | '12h' | '6h' | '1h' | '10min', number>
+  >
   request_count?: number
 }
 

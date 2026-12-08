@@ -202,6 +202,7 @@ export type AuthSettings = {
   RegisterEnabled: boolean
   InviteRegisterEnabled: boolean
   RegisterAffiliateLinkEnabled: boolean
+  AffiliateCardEnabled: boolean
   LoginVerificationRequiredEnabled: boolean
   EmailDomainRestrictionEnabled: boolean
   EmailAliasRestrictionEnabled: boolean

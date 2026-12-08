@@ -212,8 +212,72 @@ func TestUpdateOptionPersistsAcrossDialects(t *testing.T) {
 	}
 }
 
-// TestUpdateOptionReportsWriteFailure protects committed settings from a failed
-// replacement write, including the in-memory publication surface.
+func TestUpdateOptionPersistsAcrossDialectsAffiliateCard(t *testing.T) {
+	for _, dialect := range []string{"sqlite", "mysql", "postgres"} {
+		t.Run(dialect, func(t *testing.T) {
+			db := optionTestDB(t, dialect)
+			previousAffiliateCard := common.AffiliateCardEnabled
+			previousAffiliateLinks := common.RegisterAffiliateLinkEnabled
+			t.Cleanup(func() {
+				common.OptionMapRWMutex.Lock()
+				common.AffiliateCardEnabled = previousAffiliateCard
+				common.RegisterAffiliateLinkEnabled = previousAffiliateLinks
+				common.OptionMapRWMutex.Unlock()
+			})
+
+			const key = "AffiliateCardEnabled"
+			var stored Option
+			var count int64
+			require.NoError(t, db.Model(&Option{}).Where(&Option{Key: key}).Count(&count).Error)
+			assert.Zero(t, count, "a fresh database has no stored display override")
+			common.OptionMapRWMutex.Lock()
+			common.AffiliateCardEnabled = true
+			common.RegisterAffiliateLinkEnabled = false
+			common.OptionMapRWMutex.Unlock()
+			require.NoError(t, LoadOptionsFromDatabase())
+			assert.True(t, common.AffiliateCardEnabled, "an absent option keeps the display enabled default")
+			assert.False(t, common.RegisterAffiliateLinkEnabled, "the display setting does not enable referral attribution")
+
+			require.NoError(t, UpdateOption(key, "false"))
+			assert.False(t, common.AffiliateCardEnabled)
+			assert.Equal(t, "false", common.OptionMap[key])
+			require.NoError(t, db.Where(&Option{Key: key}).First(&stored).Error)
+			assert.Equal(t, "false", stored.Value)
+
+			common.OptionMapRWMutex.Lock()
+			common.AffiliateCardEnabled = true
+			common.OptionMap[key] = "true"
+			common.OptionMapRWMutex.Unlock()
+			require.NoError(t, LoadOptionsFromDatabase())
+			assert.False(t, common.AffiliateCardEnabled, "reload applies the persisted hidden state")
+			assert.Equal(t, "false", common.OptionMap[key])
+			assert.False(t, common.RegisterAffiliateLinkEnabled, "hiding the display card leaves referral attribution unchanged")
+
+			require.Error(t, UpdateOption(key, "yes"), "single-option writes require a strict boolean")
+			require.Error(t, UpdateOrdinaryOptionsBatch(context.Background(), []Option{{Key: key, Value: "1"}}, AuditEventDraft{
+				EventId: common.NewRequestId(), Action: "option.batch.test",
+			}), "batch writes require a strict boolean")
+			assert.False(t, common.AffiliateCardEnabled, "invalid input cannot change runtime state")
+			assert.Equal(t, "false", common.OptionMap[key])
+			assert.False(t, common.RegisterAffiliateLinkEnabled, "invalid display input cannot change referral attribution")
+			require.NoError(t, db.Where(&Option{Key: key}).First(&stored).Error)
+			assert.Equal(t, "false", stored.Value, "invalid input cannot change the persisted state")
+
+			require.NoError(t, UpdateOption(key, "true"))
+			assert.True(t, common.AffiliateCardEnabled)
+			require.NoError(t, LoadOptionsFromDatabase())
+			assert.True(t, common.AffiliateCardEnabled, "the display setting can be restored after reload")
+			assert.False(t, common.RegisterAffiliateLinkEnabled, "restoring the display card leaves referral attribution unchanged")
+			require.NoError(t, db.Where(&Option{Key: key}).First(&stored).Error)
+			assert.Equal(t, "true", stored.Value)
+		})
+	}
+}
+
+// TestUpdateOptionReportsWriteFailure fails the write and asserts the caller sees
+// an error while the in-memory map keeps the last persisted value. Announcing
+// success after a failed write is what let the console show values the database
+// never stored.
 func TestUpdateOptionReportsWriteFailure(t *testing.T) {
 	db := optionTestDB(t, "sqlite")
 	const key = "TestUpsertFailureKey"

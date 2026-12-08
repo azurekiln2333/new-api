@@ -26,16 +26,17 @@ func OaiResponsesHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http
 	var responsesResponse dto.OpenAIResponsesResponse
 	responseBody, err := io.ReadAll(resp.Body)
 	if err != nil {
-		return nil, types.NewOpenAIError(err, types.ErrorCodeReadResponseBodyFailed, http.StatusInternalServerError)
+		return nil, types.NewOpenAIError(err, types.ErrorCodeReadResponseBodyFailed, http.StatusInternalServerError, types.ErrOptionWithUpstreamStatusCode(resp.StatusCode))
 	}
 	err = common.Unmarshal(responseBody, &responsesResponse)
 	if err != nil {
-		return nil, types.NewOpenAIError(err, types.ErrorCodeBadResponseBody, http.StatusInternalServerError)
+		return nil, types.NewOpenAIError(err, types.ErrorCodeBadResponseBody, http.StatusInternalServerError, types.ErrOptionWithUpstreamStatusCode(resp.StatusCode))
 	}
 	if oaiError := openAIResponseError(responsesResponse.Error); oaiError != nil {
-		return nil, types.WithOpenAIError(*oaiError, resp.StatusCode)
+		return nil, types.WithOpenAIError(*oaiError, resp.StatusCode, types.ErrOptionWithUpstreamStatusCode(resp.StatusCode))
 	}
 
+	observeUpstreamServiceTier(info, responseBody, "service_tier")
 	info.ObserveResponseModel(responsesResponse.Model)
 	responseBody = rewriteSGLangResponsesCreatedAt(info, responseBody, "created_at", responsesResponse.CreatedAt)
 
@@ -70,7 +71,11 @@ func OaiResponsesHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http
 func OaiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Response) (*dto.Usage, *types.NewAPIError) {
 	if resp == nil || resp.Body == nil {
 		logger.LogError(c, common.LogText("invalid response or response body"))
-		return nil, types.NewError(fmt.Errorf("invalid response"), types.ErrorCodeBadResponse)
+		responseErr := types.NewError(fmt.Errorf("invalid response"), types.ErrorCodeBadResponse)
+		if resp != nil {
+			types.ErrOptionWithUpstreamStatusCode(resp.StatusCode)(responseErr)
+		}
+		return nil, responseErr
 	}
 
 	defer service.CloseResponseBodyGracefully(resp)
@@ -103,6 +108,7 @@ func OaiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 			sr.Error(err)
 			return
 		}
+		observeUpstreamServiceTier(info, common.StringToByteSlice(data), "response.service_tier")
 		if streamResponse.Response != nil {
 			data = string(rewriteSGLangResponsesCreatedAt(info, []byte(data), "response.created_at", streamResponse.Response.CreatedAt))
 			service.ApplyResponsesUsage(knownUsage, streamResponse.Response.Usage)
@@ -110,7 +116,7 @@ func OaiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 		failed := isResponsesFailureEvent(streamResponse)
 		sawWork = sawWork || responsesFailureHasBillableWork(streamResponse) || (!failed && isResponsesSubstantiveEvent(streamResponse))
 		if failed {
-			terminalFailure = responsesStreamFailure(streamResponse, data)
+			terminalFailure = responsesStreamFailure(streamResponse, data, resp.StatusCode)
 			info.StreamStatus.MarkFailed(string(terminalFailure.GetErrorCode()), string(terminalFailure.GetErrorType()), terminalFailure.StatusCode)
 			if gate != nil && !gate.Committed() && !sawWork {
 				earlyFailure = terminalFailure
@@ -151,10 +157,17 @@ func OaiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 			return
 		}
 		if failed {
-			clientData, err := service.SanitizeUpstreamErrorEvent(c, []byte(data), terminalFailure.StatusCode)
+			clientData, err := service.SanitizeUpstreamErrorEvent(c, []byte(data), resp.StatusCode)
 			if err != nil {
 				sr.Stop(err)
 				return
+			}
+			if upstreamStatus, ok := terminalFailure.GetUpstreamStatusCode(); ok {
+				clientData, err = ojson.SetBytes(clientData, "upstream_status", upstreamStatus)
+				if err != nil {
+					sr.Stop(err)
+					return
+				}
 			}
 			data = string(clientData)
 		}
@@ -182,7 +195,7 @@ func OaiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 	if gate != nil && !gate.Committed() {
 		// The upstream ended before any usable output. A required-terminal
 		// stream that stops without its terminal event was cut short.
-		if failure := responsesStreamTruncation(info.StreamStatus); failure != nil {
+		if failure := responsesStreamTruncation(info.StreamStatus, resp.StatusCode); failure != nil {
 			gate.Discard()
 			return nil, failure
 		}
@@ -192,7 +205,7 @@ func OaiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 			if failure == nil {
 				failure = errors.New("upstream stream stopped before any output")
 			}
-			return nil, types.NewErrorWithStatusCode(failure, types.ErrorCodeBadResponse, http.StatusBadGateway, types.ErrOptionWithSkipRetry())
+			return nil, types.NewErrorWithStatusCode(failure, types.ErrorCodeBadResponse, http.StatusBadGateway, types.ErrOptionWithSkipRetry(), types.ErrOptionWithUpstreamStatusCode(resp.StatusCode))
 		}
 		_ = gate.Commit()
 		return usage, nil
@@ -202,7 +215,7 @@ func OaiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 		// only on a nil error; StreamStatus retains the unsuccessful outcome.
 		return usage, nil
 	}
-	if failure := responsesStreamTruncation(info.StreamStatus); failure != nil {
+	if failure := responsesStreamTruncation(info.StreamStatus, resp.StatusCode); failure != nil {
 		// Output already reached the client: keep the delivered usage and emit
 		// the protocol's terminal error instead of replaying the attempt.
 		writeResponsesTerminalError(c, failure)
@@ -271,7 +284,7 @@ func responsesFailureHasBillableWork(event dto.ResponsesStreamResponse) bool {
 // responsesStreamFailure turns an upstream failure event into the relay error
 // that decides failover, keeping the structured code so a recognized upstream
 // concurrency rejection is named instead of guessed from prose.
-func responsesStreamFailure(event dto.ResponsesStreamResponse, raw string) *types.NewAPIError {
+func responsesStreamFailure(event dto.ResponsesStreamResponse, raw string, upstreamStatusCode int) *types.NewAPIError {
 	code, errorType, message := event.Code, "", event.Message
 	if event.Response != nil {
 		switch upstreamError := event.Response.Error.(type) {
@@ -302,12 +315,12 @@ func responsesStreamFailure(event dto.ResponsesStreamResponse, raw string) *type
 		message = "upstream stream failed before any output"
 	}
 	rejection := service.ClassifyUpstreamError(code, errorType, message)
-	return types.WithOpenAIError(types.OpenAIError{Code: code, Type: errorType, Message: message}, service.UpstreamRejectionStatusCode(rejection))
+	return types.WithOpenAIError(types.OpenAIError{Code: code, Type: errorType, Message: message}, service.UpstreamRejectionStatusCode(rejection), types.ErrOptionWithUpstreamStatusCode(upstreamStatusCode))
 }
 
 // responsesStreamTruncation reports a stream that ended without its terminal
 // event.
-func responsesStreamTruncation(status *relaycommon.StreamStatus) *types.NewAPIError {
+func responsesStreamTruncation(status *relaycommon.StreamStatus, upstreamStatusCode int) *types.NewAPIError {
 	if status == nil {
 		return nil
 	}
@@ -322,7 +335,7 @@ func responsesStreamTruncation(status *relaycommon.StreamStatus) *types.NewAPIEr
 	}
 	switch status.EndReason {
 	case relaycommon.StreamEndReasonEOF, relaycommon.StreamEndReasonDone, relaycommon.StreamEndReasonScannerErr, relaycommon.StreamEndReasonTimeout:
-		return types.NewErrorWithStatusCode(errors.New("upstream stream ended before completion"), types.ErrorCodeBadResponse, http.StatusBadGateway)
+		return types.NewErrorWithStatusCode(errors.New("upstream stream ended before completion"), types.ErrorCodeBadResponse, http.StatusBadGateway, types.ErrOptionWithUpstreamStatusCode(upstreamStatusCode))
 	default:
 		return nil
 	}
@@ -340,12 +353,12 @@ func writeResponsesTerminalError(c *gin.Context, failure *types.NewAPIError) {
 			"error":  failure.ToOpenAIError(common.UpstreamAddresses(c)...),
 		},
 	}
+	service.AddOutboundUpstreamStatus(payload, failure)
 	body, err := common.Marshal(payload)
 	if err != nil {
 		return
 	}
-	_, _ = c.Writer.Write([]byte("event: response.failed\ndata: " + string(body) + "\n\n"))
-	helper.FlushWriter(c)
+	_ = helper.ResponseChunkData(c, dto.ResponsesStreamResponse{Type: "response.failed"}, string(body))
 }
 func rewriteSGLangResponsesCreatedAt(info *relaycommon.RelayInfo, payload []byte, path string, createdAt dto.IntValue) []byte {
 	if info.GetChannelType() != constant.ChannelTypeSGLang {

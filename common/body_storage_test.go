@@ -913,3 +913,57 @@ func TestRequestContentCaptureMultipartTextFieldsOnly(t *testing.T) {
 	assert.Equal(t, RequestContentStatusRecorded, snapshot.Status)
 	assert.JSONEq(t, `{"prompt":"draw a lighthouse"}`, string(snapshot.Payload))
 }
+
+func TestRequestContentStringBudget(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		input string
+	}{
+		{name: "ascii", input: strings.Repeat("plain input ", 30)},
+		{name: "utf8", input: strings.Repeat("简体中文😀é", 30)},
+		{name: "escapes", input: strings.Repeat("<>&\"\\/\b\f\n\r\t\x00\x1f\u2028\u2029😀", 20)},
+		{name: "invalid utf8", input: "A\xff\xfe😀B\xe3\x81C\xff\u2029<" + strings.Repeat("語\xfd", 30)},
+		{name: "empty string", input: ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, limit := range []int{4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 15, 17, 31, 64, 127, 257, 4096} {
+				want, wantTruncated := legacyBoundRequestContentString(tc.input, limit)
+				wantJSON, err := Marshal(want)
+				require.NoError(t, err)
+
+				budget := limit
+				truncated := false
+				got := boundRequestContent(tc.input, &budget, 0, &truncated)
+				gotJSON, err := Marshal(got)
+				require.NoError(t, err)
+				assert.Equal(t, want, got, "budget %d", limit)
+				assert.Equal(t, string(wantJSON), string(gotJSON), "budget %d", limit)
+				assert.Equal(t, limit-len(wantJSON), budget, "budget %d", limit)
+				assert.Equal(t, wantTruncated, truncated, "budget %d", limit)
+			}
+		})
+	}
+}
+
+// Match the previous prefix selection, including its raw byte upper bound and
+// its different treatment of invalid UTF-8 on the untruncated path.
+func legacyBoundRequestContentString(value string, limit int) (string, bool) {
+	if len(value) <= limit {
+		encoded, _ := Marshal(value)
+		if len(encoded) <= limit {
+			return value, false
+		}
+	}
+	low, high := 0, min(len(value), limit)
+	for low < high {
+		middle := low + (high-low+1)/2
+		candidate := strings.ToValidUTF8(value[:middle], "")
+		encoded, _ := Marshal(candidate)
+		if len(encoded) <= limit {
+			low = middle
+		} else {
+			high = middle - 1
+		}
+	}
+	return strings.ToValidUTF8(value[:low], ""), true
+}

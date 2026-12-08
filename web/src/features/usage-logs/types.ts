@@ -173,7 +173,7 @@ export type RequestPluginRecordEntry = {
     to: { mime: string; bytes: number }
     lossless?: boolean
   }[]
-  findings?: { category: string; count: number }[]
+  findings?: { rule?: string; category?: string; count: number }[]
   notice?: LocalizedTextValue
   rejected?: { code: string }
   /** How many parts of the answer a reply check masked. */
@@ -185,6 +185,16 @@ export type RequestPluginRecordEntry = {
   /** The attachments the plugin looked at, in request order. */
   attachments?: RequestPluginRecordAttachment[]
   more_attachments?: number
+}
+
+/**
+ * The final error message the gateway sent to the API client. Administrators
+ * can compare it with the separately recorded upstream failure.
+ */
+export interface GatewayErrorInfo {
+  message: string
+  /** The gateway's own HTTP status; absent when none was produced. */
+  status?: number
 }
 
 /** The record ends with a count of the entries left out, when it was cut. */
@@ -284,6 +294,8 @@ export interface LogOtherData {
     }
     // Reject / intercept reason (admin only)
     reject_reason?: string
+    // Present only when the gateway recorded a successful error write.
+    gateway_error?: GatewayErrorInfo
     task_plugin?: TaskPluginInfo
   }
   root_info?: {
@@ -350,6 +362,10 @@ export interface LogOtherData {
     upstream_model: string
     returned_model: string
   }
+  /** Actual received upstream HTTP status, independent of gateway output. */
+  upstream_status?: number
+  /** Last non-empty service tier reported by the upstream response. */
+  upstream_service_tier?: string
   audio_ratio?: number
   audio_completion_ratio?: number
   frt?: number

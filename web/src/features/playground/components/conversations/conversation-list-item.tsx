@@ -27,6 +27,7 @@ import {
 import { useTranslation } from 'react-i18next'
 
 import { Button } from '@/components/ui/button'
+import { Checkbox } from '@/components/ui/checkbox'
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -47,6 +48,8 @@ interface ConversationListItemProps {
   conversation: PlaygroundConversation
   active: boolean
   projects: PlaygroundProject[]
+  checked?: boolean
+  onCheckedChange?: (checked: boolean) => void
   onSelect: () => void
   onRename: () => void
   onToggleArchive: () => void
@@ -79,6 +82,14 @@ export function ConversationListItem(props: ConversationListItemProps) {
         props.active ? 'bg-accent text-accent-foreground' : 'hover:bg-accent/60'
       )}
     >
+      {props.onCheckedChange ? (
+        <Checkbox
+          aria-label={t('Select chat: {{title}}', { title })}
+          checked={props.checked ?? false}
+          className='ms-2'
+          onCheckedChange={props.onCheckedChange}
+        />
+      ) : null}
       <button
         type='button'
         aria-current={props.active ? 'true' : undefined}

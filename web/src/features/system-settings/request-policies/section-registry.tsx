@@ -20,12 +20,18 @@ import { createSectionRegistry } from '../utils/section-registry'
 import { ChannelHealthSection } from './channel-health-section'
 import type { RequestPolicySettings } from './defaults'
 import { RoutingPolicySection } from './routing-section'
+import { UpstreamErrorsSection } from './upstream-errors-section'
 
 const POLICY_SECTIONS = [
   {
     id: 'routing',
     titleKey: 'Sessions and retries',
     build: () => <RoutingPolicySection />,
+  },
+  {
+    id: 'errors',
+    titleKey: 'Upstream error responses',
+    build: () => <UpstreamErrorsSection />,
   },
   {
     id: 'health',

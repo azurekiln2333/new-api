@@ -17,6 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import type { Table } from '@tanstack/react-table'
+import type { ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { Combobox } from '@/components/ui/combobox'
@@ -35,6 +36,7 @@ export function ErrorMonitorFilterBar(props: {
   filters: ErrorMonitorFilters
   onChange: (patch: Partial<ErrorMonitorFilters>) => void
   isFetching: boolean
+  exportAction?: ReactNode
   onSearch: () => void
   onReset: () => void
 }) {
@@ -160,6 +162,7 @@ export function ErrorMonitorFilterBar(props: {
         props.filters.end_timestamp !== undefined
       }
       searchLoading={props.isFetching}
+      actionStart={props.exportAction}
       onSearch={props.onSearch}
       onReset={props.onReset}
     />

@@ -16,17 +16,22 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import { useEffect, useRef } from 'react'
 import { useTranslation } from 'react-i18next'
 
+import { AnnouncementInteractions } from '@/components/announcement-interactions'
 import { Dialog } from '@/components/dialog'
 import { RichContent } from '@/components/rich-content'
 import { ScrollArea } from '@/components/ui/scroll-area'
+import { useAnnouncementStats } from '@/hooks/use-announcement-stats'
+import { isAnnouncementId } from '@/lib/announcement-stats'
 import { formatDateTimeObject } from '@/lib/time'
 
 interface AnnouncementDetailModalProps {
   open: boolean
   onOpenChange: (open: boolean) => void
   announcement: {
+    id?: number | string
     title?: string
     content?: string
     tag?: string
@@ -41,6 +46,22 @@ export function AnnouncementDetailModal({
   announcement,
 }: AnnouncementDetailModalProps) {
   const { t } = useTranslation()
+  const id = announcement?.id
+  const { markRead, viewerKey } = useAnnouncementStats(
+    open && isAnnouncementId(id)
+  )
+  const readOpening = useRef<string | null>(null)
+  useEffect(() => {
+    if (!open || !isAnnouncementId(id) || !viewerKey) {
+      readOpening.current = null
+      return
+    }
+    const opening = JSON.stringify([viewerKey, id])
+    if (readOpening.current === opening) return
+    readOpening.current = opening
+    markRead(id)
+  }, [open, id, viewerKey, markRead])
+
   return (
     <Dialog
       open={open}
@@ -55,6 +76,7 @@ export function AnnouncementDetailModal({
       contentHeight='auto'
       bodyClassName='space-y-4'
     >
+      {open && <AnnouncementInteractions id={id} />}
       <ScrollArea className='max-h-[min(58vh,520px)] pr-4'>
         <div className='space-y-4'>
           {announcement?.content && (

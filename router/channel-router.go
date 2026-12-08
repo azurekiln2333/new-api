@@ -61,6 +61,9 @@ var channelPermissionRoutes = []permissionRoute{
 	{method: http.MethodGet, path: "/model_priority/order", permission: authz.ChannelRead, handler: controller.GetModelChannelPriorityOrder},
 	{method: http.MethodPost, path: "/model_priority/reorder", permission: authz.ChannelWrite, handler: controller.ReorderModelChannelPriority},
 	{method: http.MethodPost, path: "/model_priority/reset", permission: authz.ChannelWrite, handler: controller.ResetModelChannelPriority},
+	{method: http.MethodGet, path: "/model_key_route/order", permission: authz.ChannelRead, handler: controller.GetModelKeyRouteOrder},
+	{method: http.MethodPost, path: "/model_key_route/order", permission: authz.ChannelWrite, handler: controller.SaveModelKeyRouteOrder},
+	{method: http.MethodPost, path: "/model_key_route/reset", permission: authz.ChannelWrite, handler: controller.ResetModelKeyRouteOrder},
 	{method: http.MethodGet, path: "/", permission: authz.ChannelRead, handler: controller.GetAllChannels},
 	{method: http.MethodGet, path: "/search", permission: authz.ChannelRead, handler: controller.SearchChannels},
 	{method: http.MethodGet, path: "/models", permission: authz.ChannelRead, handler: controller.ChannelListModels},
@@ -87,6 +90,7 @@ var channelPermissionRoutes = []permissionRoute{
 	{method: http.MethodPut, path: "/", permission: authz.ChannelWrite, handler: controller.UpdateChannel},
 	{method: http.MethodPost, path: "/status/batch", permission: authz.ChannelOperate, handler: controller.BatchUpdateChannelStatus},
 	{method: http.MethodPost, path: "/:id/status", permission: authz.ChannelOperate, handler: controller.UpdateChannelStatus},
+	{method: http.MethodPost, path: "/:id/hidden", permission: authz.ChannelOperate, handler: controller.UpdateChannelHidden},
 	// Clearing a remembered upstream model refusal restores routing only; no
 	// key, model or status changes, so the operate permission is enough.
 	{method: http.MethodPost, path: "/:id/model_unavailable/restore", permission: authz.ChannelOperate, handler: controller.RestoreChannelModelUnavailability},

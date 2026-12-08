@@ -102,6 +102,57 @@ function savedApiInfo(payload: unknown) {
 }
 
 describe('ApiInfoSection', () => {
+  it('hides a legacy address without losing its binding', async () => {
+    const put = savedApiInfo(null)
+    const user = userEvent.setup()
+    renderSection(JSON.stringify([configuredEntries[0]]))
+
+    await user.click(screen.getByRole('button', { name: 'Edit' }))
+    const dialog = await screen.findByRole('dialog')
+    const visibility = within(dialog).getByRole('switch', { name: 'Hidden' })
+    expect(visibility).not.toBeChecked()
+    visibility.focus()
+    await user.keyboard(' ')
+    expect(visibility).toBeChecked()
+    await user.click(within(dialog).getByRole('button', { name: 'Update' }))
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    const row = screen.getByText(configuredEntries[0].url).closest('tr')
+    expect(row).not.toBeNull()
+    expect(within(row as HTMLElement).getByText('Hidden')).toBeVisible()
+    await user.click(screen.getByRole('button', { name: 'Save Settings' }))
+    await waitFor(() => expect(put.spy).toHaveBeenCalled())
+    const body = put.spy.mock.calls[0][1] as { value: string }
+    expect(JSON.parse(body.value)).toEqual([
+      { ...configuredEntries[0], hidden: true },
+    ])
+  })
+
+  it('keeps hidden addresses editable and saves unhiding', async () => {
+    const put = savedApiInfo(null)
+    const user = userEvent.setup()
+    renderSection(JSON.stringify([{ ...configuredEntries[0], hidden: true }]))
+
+    const row = screen.getByText(configuredEntries[0].url).closest('tr')
+    expect(row).not.toBeNull()
+    expect(within(row as HTMLElement).getByText('Hidden')).toBeVisible()
+    await user.click(
+      within(row as HTMLElement).getByRole('button', { name: 'Edit' })
+    )
+    const dialog = await screen.findByRole('dialog')
+    const visibility = within(dialog).getByRole('switch', { name: 'Hidden' })
+    expect(visibility).toBeChecked()
+    await user.click(visibility)
+    await user.click(within(dialog).getByRole('button', { name: 'Update' }))
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    expect(screen.queryByText('Hidden')).not.toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Save Settings' }))
+    await waitFor(() => expect(put.spy).toHaveBeenCalled())
+    const body = put.spy.mock.calls[0][1] as { value: string }
+    expect(JSON.parse(body.value)).toEqual([
+      { ...configuredEntries[0], hidden: false },
+    ])
+  })
+
   it('selects one authorized instance for multiple API domains without changing ids', async () => {
     const put = savedApiInfo(null)
     const user = userEvent.setup()

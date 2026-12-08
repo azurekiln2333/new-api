@@ -10,11 +10,13 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
@@ -51,11 +53,24 @@ type testResult struct {
 	keyIndex int
 	// A caller that reads the reply, such as a model fingerprint probe, receives
 	// the response body and the usage the relay settled.
-	responseBody     []byte
-	promptTokens     int
-	completionTokens int
-	consumedUsage    bool
+	responseBody        []byte
+	upstreamStatus      *int
+	diagnosticResponse  string
+	diagnosticMessage   string
+	diagnosticTruncated bool
+	promptTokens        int
+	completionTokens    int
+	consumedUsage       bool
 }
+
+const channelTestDiagnosticBodyLimit = 16 << 10
+
+var channelTestAuthorizationHeaderPattern = regexp.MustCompile(`(?im)((?:proxy-)?authorization[ \t]*:[ \t]*[A-Za-z][A-Za-z0-9_-]*[ \t]+)[^\r\n]+`)
+
+// The scheme value ends at the separators of the enclosing syntax and at a
+// backslash, so an escaped JSON member's closing \" bound is never folded
+// into the credential and the next member keeps its own boundary.
+var channelTestSensitiveValuePattern = regexp.MustCompile(`(?i)((?:bearer|basic|digest|hoba|mutual|negotiate|ntlm|oauth(?:2)?|scram-sha-[0-9]+|aws4-hmac-sha256|token|hmac|signature|vapid)[ \t]+)["']?[^,;"'\s}\]\\]+`)
 
 // channelTestKeyError marks a key named for a channel test that the channel or
 // the tested model cannot accept. Such a test only reports the reason: the
@@ -716,6 +731,32 @@ func runChannelTestRequest(c *gin.Context, w *httptest.ResponseRecorder, channel
 		}
 	}
 	var knownUsage *dto.Usage
+	var upstreamStatus *int
+	var diagnosticResponse string
+	var diagnosticMessage string
+	var diagnosticTruncated bool
+	var diagnosticHeaders http.Header
+	responseCaptured := false
+	relaychannel.SetUpstreamResponseCapture(c, func(status int, headers http.Header, bodyPrefix []byte, truncated bool) {
+		if responseCaptured || status < http.StatusContinue || status > 599 {
+			return
+		}
+		responseCaptured = true
+		upstreamStatus = &status
+		diagnosticHeaders = headers
+		diagnosticResponse, diagnosticTruncated = sanitizeChannelTestResponseBody(bodyPrefix, truncated, headers, channel, info)
+	})
+	defer func() {
+		outcome.upstreamStatus = upstreamStatus
+		outcome.diagnosticResponse = diagnosticResponse
+		outcome.diagnosticMessage = diagnosticMessage
+		outcome.diagnosticTruncated = diagnosticTruncated
+		if outcome.localErr != nil {
+			outcome.diagnosticMessage, _ = sanitizeChannelTestResponseBody([]byte(outcome.localErr.Error()), false, diagnosticHeaders, channel, info)
+		} else if outcome.newAPIError != nil {
+			outcome.diagnosticMessage, _ = sanitizeChannelTestResponseBody([]byte(outcome.newAPIError.Error()), false, diagnosticHeaders, channel, info)
+		}
+	}()
 	defer func() {
 		hasUsage := knownUsage != nil && (knownUsage.PromptTokens > 0 || knownUsage.CompletionTokens > 0 || knownUsage.TotalTokens > 0 || knownUsage.InputTokens > 0 || knownUsage.OutputTokens > 0)
 		if reservation != nil {
@@ -759,6 +800,9 @@ func runChannelTestRequest(c *gin.Context, w *httptest.ResponseRecorder, channel
 		knownUsage = &usage
 	}
 	if respErr != nil {
+		if status, ok := respErr.GetUpstreamStatusCode(); ok && upstreamStatus == nil {
+			upstreamStatus = &status
+		}
 		if service.RelayErrorSource(respErr) == "upstream" {
 			service.ResetStatusCode(respErr, c.GetString("status_code_mapping"))
 		}
@@ -1125,6 +1169,397 @@ func buildTestRequest(model string, endpoint constant.EndpointType, automatic, i
 	}
 }
 
+func sanitizeChannelTestResponseBody(body []byte, truncated bool, headers http.Header, channel *model.Channel, info *relaycommon.RelayInfo) (string, bool) {
+	baseURL := ""
+	var secretValues []string
+	if channel != nil {
+		baseURL = channel.GetBaseURL()
+		secretValues = append(secretValues, channel.Key)
+		secretValues = append(secretValues, channel.GetKeys()...)
+	}
+	response := common.MaskSensitiveInfo(strings.ToValidUTF8(string(body), "�"), baseURL)
+	if info != nil {
+		secretValues = append(secretValues, info.ApiKey)
+		for _, value := range relaycommon.GetEffectiveHeaderOverride(info) {
+			if secret, ok := value.(string); ok {
+				secretValues = append(secretValues, secret)
+			}
+		}
+		for _, effect := range info.RequestPluginHeaders {
+			for _, secret := range effect.Set {
+				secretValues = append(secretValues, secret)
+			}
+		}
+	}
+	for _, headerName := range []string{"Authorization", "Proxy-Authorization", "X-Api-Key", "X-Goog-Api-Key", "Cookie", "Set-Cookie"} {
+		secretValues = append(secretValues, headers.Values(headerName)...)
+	}
+	for _, secret := range secretValues {
+		if secret == "" {
+			continue
+		}
+		response = strings.ReplaceAll(response, secret, "***")
+		response = strings.ReplaceAll(response, url.QueryEscape(secret), "***")
+		response = strings.ReplaceAll(response, url.PathEscape(secret), "***")
+		if encoded, err := common.Marshal(secret); err == nil && len(encoded) > 1 {
+			response = strings.ReplaceAll(response, string(encoded[1:len(encoded)-1]), "***")
+		}
+	}
+	response = redactChannelTestJSON(response, secretValues)
+	response = redactChannelTestCredentialPatterns(response)
+	response = jsplugin.RedactCredentialLines(response)
+	response, capped := truncateChannelTestDiagnosticText(response)
+	return response, truncated || capped
+}
+
+func truncateChannelTestDiagnosticText(text string) (string, bool) {
+	text = strings.ToValidUTF8(text, "�")
+	if len(text) <= channelTestDiagnosticBodyLimit {
+		return text, false
+	}
+	text = text[:channelTestDiagnosticBodyLimit]
+	for len(text) > 0 && !utf8.ValidString(text) {
+		text = text[:len(text)-1]
+	}
+	return text, true
+}
+
+func isChannelTestCredentialKey(key string) bool {
+	normalized := strings.ToLower(strings.NewReplacer("-", "", "_", "", ".", "").Replace(strings.TrimSpace(key)))
+	if strings.Contains(normalized, "count") || strings.Contains(normalized, "usage") || strings.HasPrefix(normalized, "max") {
+		return false
+	}
+	switch normalized {
+	case "tokens", "prompttokens", "completiontokens", "totaltokens", "inputtokens", "outputtokens", "cachedtokens", "reasoningtokens", "audiotokens", "acceptedpredictiontokens", "rejectedpredictiontokens", "cachecreationinputtokens", "cachereadinputtokens", "prompttokensdetails", "completiontokensdetails", "inputtokensdetails", "outputtokensdetails":
+		return false
+	}
+	for _, marker := range []string{"authorization", "proxyauthorization", "apikey", "accesstoken", "refreshtoken", "idtoken", "sessiontoken", "sessionid", "clientsecret", "privatekey", "secretkey", "signingkey", "secret", "password", "passwd", "credential", "cookie", "bearer", "token", "auth", "oauth", "jwt", "signature"} {
+		if strings.Contains(normalized, marker) {
+			return true
+		}
+	}
+	if normalized == "key" {
+		return true
+	}
+	lowerKey := strings.ToLower(strings.TrimSpace(key))
+	if strings.HasSuffix(normalized, "key") && strings.HasSuffix(lowerKey, "key") {
+		keyStart := len(key) - len("key")
+		return keyStart == 0 || key[keyStart-1] == '_' || key[keyStart-1] == '-' || key[keyStart-1] == '.' || key[keyStart] >= 'A' && key[keyStart] <= 'Z'
+	}
+	return false
+}
+
+func redactChannelTestJSON(value string, secretValues []string) string {
+	var parsed any
+	if err := common.Unmarshal([]byte(value), &parsed); err != nil {
+		return value
+	}
+	redacted, changed := redactChannelTestJSONValue(parsed, secretValues)
+	if !changed {
+		return value
+	}
+	encoded, err := common.Marshal(redacted)
+	if err != nil {
+		return value
+	}
+	return string(encoded)
+}
+
+func redactChannelTestJSONValue(value any, secretValues []string) (any, bool) {
+	switch typed := value.(type) {
+	case map[string]any:
+		changed := false
+		for key, child := range typed {
+			if isChannelTestCredentialKey(key) {
+				if child != nil {
+					typed[key] = "***"
+					changed = true
+				}
+				continue
+			}
+			redacted, childChanged := redactChannelTestJSONValue(child, secretValues)
+			if childChanged {
+				typed[key] = redacted
+				changed = true
+			}
+		}
+		return typed, changed
+	case []any:
+		changed := false
+		for index, child := range typed {
+			redacted, childChanged := redactChannelTestJSONValue(child, secretValues)
+			if childChanged {
+				typed[index] = redacted
+				changed = true
+			}
+		}
+		return typed, changed
+	case string:
+		redacted := typed
+		for _, secret := range secretValues {
+			if secret != "" {
+				redacted = strings.ReplaceAll(redacted, secret, "***")
+			}
+		}
+		trimmed := strings.TrimSpace(redacted)
+		if strings.HasPrefix(trimmed, "{") || strings.HasPrefix(trimmed, "[") {
+			if nested := redactChannelTestJSON(redacted, secretValues); nested != redacted {
+				return nested, true
+			}
+		}
+		redacted = redactChannelTestCredentialPatterns(redacted)
+		return redacted, redacted != typed
+	default:
+		return value, false
+	}
+}
+
+func redactChannelTestCredentialPatterns(text string) string {
+	text = channelTestAuthorizationHeaderPattern.ReplaceAllString(text, `$1***`)
+	text = channelTestSensitiveValuePattern.ReplaceAllString(text, `$1***`)
+	var redacted strings.Builder
+	redacted.Grow(len(text))
+	for index := 0; index < len(text); {
+		assignment, ok := findChannelTestCredentialAssignment(text, index)
+		if !ok {
+			redacted.WriteByte(text[index])
+			index++
+			continue
+		}
+		redacted.WriteString(text[index:assignment.valueStart])
+		if assignment.quoted {
+			redacted.WriteString(text[assignment.valueStart:assignment.contentStart])
+			redacted.WriteString("***")
+			if assignment.hasClosingQuote {
+				redacted.WriteString(text[assignment.contentEnd:assignment.valueEnd])
+			}
+		} else {
+			redacted.WriteString("***")
+			redacted.WriteString(text[assignment.contentEnd:assignment.valueEnd])
+		}
+		index = assignment.valueEnd
+	}
+	return redacted.String()
+}
+
+type channelTestCredentialAssignment struct {
+	valueStart      int
+	contentStart    int
+	contentEnd      int
+	valueEnd        int
+	quoted          bool
+	hasClosingQuote bool
+}
+
+func findChannelTestCredentialAssignment(text string, start int) (channelTestCredentialAssignment, bool) {
+	// Match bare keys only at their boundary, not at a sensitive-looking
+	// suffix of a safe field such as prompt_tokens or max_tokens.
+	if start > 0 && isChannelTestCredentialKeyByte(text[start]) && isChannelTestCredentialKeyByte(text[start-1]) {
+		return channelTestCredentialAssignment{}, false
+	}
+	keyEnd, key, ok := channelTestCredentialKeyAt(text, start)
+	if !ok || !isChannelTestCredentialKey(key) {
+		return channelTestCredentialAssignment{}, false
+	}
+	separator := keyEnd
+	for separator < len(text) && (text[separator] == ' ' || text[separator] == '\t' || text[separator] == '\r' || text[separator] == '\n') {
+		separator++
+	}
+	if separator >= len(text) || text[separator] != ':' && text[separator] != '=' {
+		return channelTestCredentialAssignment{}, false
+	}
+	valueStart := separator + 1
+	if isChannelTestCredentialKeyByte(text[start]) && strings.Contains(strings.ToLower(key), "cookie") {
+		// A Cookie/Set-Cookie line can contain several usable values, quoted
+		// pairs, spaces and commas. Its boundary is CR/LF, not a semicolon.
+		for valueStart < len(text) && (text[valueStart] == ' ' || text[valueStart] == '\t') {
+			valueStart++
+		}
+		contentEnd := len(text)
+		quotedLine := false
+		for index := 0; index < start; index++ {
+			if text[index] != '"' && text[index] != '\'' {
+				continue
+			}
+			end, next, _ := findChannelTestQuotedValueEnd(text, index+1, text[index], false)
+			if end >= start {
+				before := index - 1
+				for before >= 0 && (text[before] == ' ' || text[before] == '\t') {
+					before--
+				}
+				after := next
+				for after < len(text) && (text[after] == ' ' || text[after] == '\t') {
+					after++
+				}
+				// Only a JSON-style string supplies a closing boundary.
+				// Quotes in preceding prose or a raw header are not one.
+				if (before < 0 || strings.ContainsRune(":,[{", rune(text[before]))) &&
+					!strings.ContainsAny(text[index+1:start], "\r\n") &&
+					(after == len(text) || strings.ContainsRune(",}]", rune(text[after]))) {
+					contentEnd, quotedLine = end, true
+				}
+				break
+			}
+			index = next - 1
+		}
+		for index := valueStart; index < contentEnd; index++ {
+			if text[index] == '\r' || text[index] == '\n' {
+				contentEnd = index
+				break
+			}
+			if quotedLine && text[index] == '\\' {
+				end := index + 1
+				for end < contentEnd && text[end] == '\\' {
+					end++
+				}
+				if (end-index)%2 == 1 && end < contentEnd && (text[end] == 'r' || text[end] == 'n') {
+					contentEnd = index
+					break
+				}
+				index = end - 1
+			}
+		}
+		return channelTestCredentialAssignment{valueStart: valueStart, contentStart: valueStart, contentEnd: contentEnd, valueEnd: contentEnd}, true
+	}
+	for valueStart < len(text) && (text[valueStart] == ' ' || text[valueStart] == '\t' || text[valueStart] == '\r' || text[valueStart] == '\n') {
+		valueStart++
+	}
+	if valueStart >= len(text) {
+		return channelTestCredentialAssignment{valueStart: valueStart, contentStart: valueStart, contentEnd: valueStart, valueEnd: valueStart}, true
+	}
+	if text[valueStart] == '[' || text[valueStart] == '{' {
+		// A credential can be a whole array or object, even when the enclosing
+		// diagnostic is incomplete JSON. Only a matching container end is a
+		// safe boundary; commas and delimiters inside strings are not.
+		var closers []byte
+		contentEnd := len(text)
+		for index := valueStart; index < len(text); index++ {
+			quote := text[index]
+			quoteLength := 1
+			if quote == '\\' && index+1 < len(text) && (text[index+1] == '"' || text[index+1] == '\'') {
+				quote, quoteLength = text[index+1], 2
+			}
+			if quote == '"' || quote == '\'' {
+				_, end, closed := findChannelTestQuotedValueEnd(text, index+quoteLength, quote, quoteLength == 2)
+				if !closed {
+					break
+				}
+				index = end - 1
+				continue
+			}
+			switch text[index] {
+			case '[':
+				closers = append(closers, ']')
+			case '{':
+				closers = append(closers, '}')
+			case ']', '}':
+				if text[index] != closers[len(closers)-1] {
+					// A malformed container has no trustworthy end in this
+					// bounded capture. Keep the prefix, redact its remainder.
+					return channelTestCredentialAssignment{valueStart: valueStart, contentStart: valueStart, contentEnd: len(text), valueEnd: len(text)}, true
+				}
+				closers = closers[:len(closers)-1]
+				if len(closers) == 0 {
+					contentEnd = index + 1
+				}
+			}
+			if contentEnd != len(text) {
+				break
+			}
+		}
+		return channelTestCredentialAssignment{valueStart: valueStart, contentStart: valueStart, contentEnd: contentEnd, valueEnd: contentEnd}, true
+	}
+	quoteLength := 0
+	quote := byte(0)
+	if text[valueStart] == '\\' && valueStart+1 < len(text) && (text[valueStart+1] == '"' || text[valueStart+1] == '\'') {
+		quoteLength = 2
+		quote = text[valueStart+1]
+	} else if text[valueStart] == '"' || text[valueStart] == '\'' {
+		quoteLength = 1
+		quote = text[valueStart]
+	}
+	if quoteLength > 0 {
+		contentStart := valueStart + quoteLength
+		contentEnd, valueEnd, closed := findChannelTestQuotedValueEnd(text, contentStart, quote, quoteLength == 2)
+		return channelTestCredentialAssignment{
+			valueStart: valueStart, contentStart: contentStart, contentEnd: contentEnd, valueEnd: valueEnd,
+			quoted: true, hasClosingQuote: closed,
+		}, true
+	}
+	contentEnd := valueStart
+	for contentEnd < len(text) && !strings.ContainsRune(",;} ]", rune(text[contentEnd])) && text[contentEnd] != '\r' && text[contentEnd] != '\n' {
+		contentEnd++
+	}
+	return channelTestCredentialAssignment{valueStart: valueStart, contentStart: valueStart, contentEnd: contentEnd, valueEnd: contentEnd}, true
+}
+
+func channelTestCredentialKeyAt(text string, start int) (int, string, bool) {
+	if start >= len(text) {
+		return start, "", false
+	}
+	if text[start] == '"' || text[start] == '\'' {
+		quote := text[start]
+		for index := start + 1; index < len(text); index++ {
+			if text[index] == quote && (index == start+1 || text[index-1] != '\\') {
+				return index + 1, text[start+1 : index], true
+			}
+		}
+		return start, "", false
+	}
+	if text[start] == '\\' && start+1 < len(text) && (text[start+1] == '"' || text[start+1] == '\'') {
+		quote := text[start+1]
+		for index := start + 2; index+1 < len(text); index++ {
+			if text[index] == '\\' && text[index+1] == quote {
+				return index + 2, text[start+2 : index], true
+			}
+		}
+		return start, "", false
+	}
+	if !isChannelTestCredentialKeyByte(text[start]) {
+		return start, "", false
+	}
+	end := start + 1
+	for end < len(text) && isChannelTestCredentialKeyByte(text[end]) {
+		end++
+	}
+	return end, text[start:end], true
+}
+
+func isChannelTestCredentialKeyByte(value byte) bool {
+	return value >= 'a' && value <= 'z' || value >= 'A' && value <= 'Z' || value >= '0' && value <= '9' || value == '_' || value == '-' || value == '.'
+}
+
+func findChannelTestQuotedValueEnd(text string, start int, quote byte, escaped bool) (int, int, bool) {
+	for index := start; index < len(text); index++ {
+		if text[index] != quote {
+			continue
+		}
+		backslashes := 0
+		for before := index - 1; before >= start && text[before] == '\\'; before-- {
+			backslashes++
+		}
+		if escaped {
+			// In quoted JSON, \" closes a string but \\\" is an embedded quote.
+			if backslashes%4 == 1 {
+				return index - 1, index + 1, true
+			}
+			continue
+		}
+		if backslashes%2 == 0 {
+			return index, index + 1, true
+		}
+	}
+	return len(text), len(text), false
+}
+
+func channelTestDiagnosticFields(result testResult) gin.H {
+	return gin.H{
+		"upstream_status":         result.upstreamStatus,
+		"response_body":           result.diagnosticResponse,
+		"response_body_truncated": result.diagnosticTruncated,
+	}
+}
+
 func TestChannel(c *gin.Context) {
 	channelId, err := strconv.Atoi(c.Param("id"))
 	if err != nil {
@@ -1208,11 +1643,14 @@ func TestChannel(c *gin.Context) {
 		allowOutOfScope:  allowOutOfScope,
 	})
 	if result.localErr != nil {
-		resp := gin.H{
-			"success": false,
-			"message": result.localErr.Error(),
-			"time":    0.0,
+		resp := channelTestDiagnosticFields(result)
+		resp["success"] = false
+		message := result.localErr.Error()
+		if result.diagnosticMessage != "" {
+			message = result.diagnosticMessage
 		}
+		resp["message"] = message
+		resp["time"] = 0.0
 		if result.newAPIError != nil {
 			resp["error_code"] = result.newAPIError.GetErrorCode()
 		}
@@ -1230,19 +1668,23 @@ func TestChannel(c *gin.Context) {
 	}
 	consumedTime := result.elapsed.Seconds()
 	if result.newAPIError != nil {
-		c.JSON(http.StatusOK, gin.H{
-			"success":    false,
-			"message":    result.newAPIError.Error(),
-			"time":       consumedTime,
-			"error_code": result.newAPIError.GetErrorCode(),
-		})
+		resp := channelTestDiagnosticFields(result)
+		resp["success"] = false
+		message := result.newAPIError.Error()
+		if result.diagnosticMessage != "" {
+			message = result.diagnosticMessage
+		}
+		resp["message"] = message
+		resp["time"] = consumedTime
+		resp["error_code"] = result.newAPIError.GetErrorCode()
+		c.JSON(http.StatusOK, resp)
 		return
 	}
-	c.JSON(http.StatusOK, gin.H{
-		"success": true,
-		"message": "",
-		"time":    consumedTime,
-	})
+	resp := channelTestDiagnosticFields(result)
+	resp["success"] = true
+	resp["message"] = ""
+	resp["time"] = consumedTime
+	c.JSON(http.StatusOK, resp)
 }
 
 // channelTestSummary records the outcome of one channel test cycle so the

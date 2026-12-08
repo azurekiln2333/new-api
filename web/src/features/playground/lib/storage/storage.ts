@@ -590,6 +590,17 @@ export function loadConversationMessages(
   return loadMessagesFromBaseKey(conversationMessagesBaseKey(conversationId))
 }
 
+/** Read saved history for export without trimming or rewriting its messages. */
+export function loadConversationMessagesForExport(
+  conversationId: string
+): Message[] {
+  const saved = readStoredValue(conversationMessagesBaseKey(conversationId))
+  if (saved === null) return []
+  // Invalid or unreadable history aborts export instead of downloading an
+  // apparently successful archive with a silently empty conversation.
+  return messagesSchema.parse(unwrapStoredValue(saved)) as Message[]
+}
+
 export function saveConversationMessages(
   conversationId: string,
   messages: Message[]

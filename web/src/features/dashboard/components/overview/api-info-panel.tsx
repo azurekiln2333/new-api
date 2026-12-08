@@ -30,10 +30,11 @@ import {
   getDefaultPingStatus,
 } from '@/features/dashboard/lib/api-info'
 import type {
-  PingStatusMap,
   ApiInfoItem,
   InstanceResourceSummary,
+  PingStatusMap,
 } from '@/features/dashboard/types'
+import { usePollingVisibility } from '@/hooks/use-polling-visibility'
 
 import { PanelWrapper } from '../ui/panel-wrapper'
 import { ApiInfoItemComponent, ApiInstanceStatus } from './api-info-item'
@@ -42,6 +43,7 @@ import { ApiInfoItemComponent, ApiInstanceStatus } from './api-info-item'
 function NodeDetailPanel(props: {
   item: ApiInfoItem
   instance?: InstanceResourceSummary
+  domains: string[]
 }) {
   const { t } = useTranslation()
   const instance = props.instance
@@ -87,9 +89,7 @@ function NodeDetailPanel(props: {
       )}
       <DetailRow
         label={t('Domains')}
-        value={
-          instance?.domains.length ? instance.domains.join('\n') : t('Unknown')
-        }
+        value={props.domains.length ? props.domains.join('\n') : t('Unknown')}
         mono
       />
     </dl>
@@ -116,9 +116,12 @@ function DetailRow(props: { label: string; value: ReactNode; mono?: boolean }) {
 export function ApiInfoPanel() {
   const { t } = useTranslation()
   const { items: list, loading } = useApiInfo()
-  const { instances } = useInstanceResourceSummary()
+  const visibility = usePollingVisibility<HTMLDivElement>()
   const [pingStatus, setPingStatus] = useState<PingStatusMap>({})
   const [detailKey, setDetailKey] = useState<string | null>(null)
+  const { instances } = useInstanceResourceSummary(
+    list.length > 0 && (visibility.visible || detailKey !== null)
+  )
   // Saved entries have persistent ids. Legacy entries use their public content
   // so routes sharing a URL remain distinct and selection survives reordering.
   const entries = useMemo(() => {
@@ -148,12 +151,41 @@ export function ApiInfoPanel() {
     return map
   }, [instances])
 
+  // Keep configured order: a bound group occupies its first address's slot;
+  // unbound entries each retain their own card, even when URLs are identical.
+  const groups = useMemo(() => {
+    const grouped = new Map<
+      string,
+      {
+        key: string
+        entries: typeof entries
+        instance?: InstanceResourceSummary
+      }
+    >()
+    for (const entry of entries) {
+      const instance =
+        entry.item.id > 0 ? instanceByEntryId.get(entry.item.id) : undefined
+      const key = instance ? `instance:${instance.key}` : `entry:${entry.key}`
+      const group = grouped.get(key)
+      if (group) {
+        group.entries.push(entry)
+      } else {
+        // Retain the first address's card while instance metadata loads.
+        grouped.set(key, { key: entry.key, entries: [entry], instance })
+      }
+    }
+    return [...grouped.values()]
+  }, [entries, instanceByEntryId])
+
   const detailItem = entries.find((entry) => entry.key === detailKey)?.item
-  // Derived on every render, so the detail always reflects the newest sample.
-  const detailInstance =
-    detailItem?.id != null && detailItem.id > 0
-      ? instanceByEntryId.get(detailItem.id)
-      : undefined
+  // Use the newest sample, but only list domains still in the public payload:
+  // an older resource-summary cache must not resurrect a newly hidden address.
+  const detailGroup = groups.find((group) =>
+    group.entries.some((entry) => entry.key === detailKey)
+  )
+  const detailDomains = detailGroup?.instance
+    ? detailGroup.entries.map((entry) => entry.item.url)
+    : []
 
   const handleTest = useCallback(async (url: string) => {
     setPingStatus((prev) => ({
@@ -166,7 +198,7 @@ export function ApiInfoPanel() {
   }, [])
 
   return (
-    <>
+    <div ref={visibility.ref}>
       <PanelWrapper
         title={
           <span className='flex items-center gap-2'>
@@ -183,20 +215,18 @@ export function ApiInfoPanel() {
         height='h-72'
         contentClassName='grid gap-3 sm:grid-cols-2'
       >
-        {entries.map(({ item, key }) => {
-          const instance =
-            item.id > 0 ? instanceByEntryId.get(item.id) : undefined
-          return (
-            <ApiInfoItemComponent
-              key={key}
-              item={item}
-              status={pingStatus[item.url] || getDefaultPingStatus()}
-              onTest={handleTest}
-              instance={instance}
-              onOpenDetail={() => setDetailKey(key)}
-            />
-          )
-        })}
+        {groups.map((group) => (
+          <ApiInfoItemComponent
+            key={group.key}
+            entries={group.entries.map((entry) => ({
+              ...entry,
+              status: pingStatus[entry.item.url] || getDefaultPingStatus(),
+            }))}
+            onTest={handleTest}
+            instance={group.instance}
+            onOpenDetail={setDetailKey}
+          />
+        ))}
       </PanelWrapper>
       <Dialog
         open={detailItem !== undefined}
@@ -207,9 +237,13 @@ export function ApiInfoPanel() {
         description={detailItem?.description}
       >
         {detailItem && (
-          <NodeDetailPanel item={detailItem} instance={detailInstance} />
+          <NodeDetailPanel
+            item={detailItem}
+            instance={detailGroup?.instance}
+            domains={detailDomains}
+          />
         )}
       </Dialog>
-    </>
+    </div>
   )
 }

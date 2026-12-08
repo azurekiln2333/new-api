@@ -9,6 +9,12 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/setting/request_plugin_setting"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
+)
+
+const (
+	blockedWordsPresetMigrationKey = "internal.request_filter.blocked_words_preset_v1"
+	blockedWordsPresetInstanceID   = "rp_blocked_words_preset_v1"
 )
 
 // retiredSensitiveOptionKeys are the options of the retired sensitive word
@@ -76,6 +82,45 @@ func MigrateSensitiveWords() error {
 	return nil
 }
 
+// MigrateBlockedWordsPreset installs the supplied global filter once. The
+// completion marker survives administrator edits, disabling and deletion of the
+// instance. Startup calls it before loading options, on the master node only.
+func MigrateBlockedWordsPreset() error {
+	if !common.IsMasterNode {
+		return nil
+	}
+	if DB == nil {
+		return errors.New("database is not initialized")
+	}
+	return DB.Transaction(func(tx *gorm.DB) error {
+		// Claim before reading the list: concurrent masters serialize on this
+		// row, and SQLite acquires its writer lock before any snapshot reads.
+		marker := Option{Key: blockedWordsPresetMigrationKey, Value: "0"}
+		if err := tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&marker).Error; err != nil {
+			return err
+		}
+		if err := lockForUpdate(tx).Where(&Option{Key: marker.Key}).First(&marker).Error; err != nil {
+			return err
+		}
+		if marker.Value == "1" {
+			return nil
+		}
+		name := "违禁词"
+		if language := strings.ToLower(strings.TrimSpace(common.DefaultLanguage)); language != "" && !strings.HasPrefix(language, "zh") {
+			name = "Blocked words"
+		}
+		if err := addSensitiveWordInstance(tx, name, request_plugin_setting.BlockedWordsPreset(), true, blockedWordsPresetInstanceID); err != nil {
+			return err
+		}
+		if err := tx.Model(&marker).Update("value", "1").Error; err != nil {
+			return err
+		}
+		// The installed list, permanent completion marker and reload obligation
+		// commit together. A failed sync write leaves the seed retryable.
+		return bumpSyncTopic(tx, SyncTopicOptions)
+	})
+}
+
 // sensitiveWordLines is the old word list, one word per line, as the check
 // read it: lines trimmed, empty lines dropped.
 func sensitiveWordLines(value string) string {
@@ -95,11 +140,12 @@ func sensitiveWordInstanceName() string {
 	return "敏感词"
 }
 
-// addSensitiveWordInstance appends the instance to the saved instance list.
-// The old check matched words in any letter case.
-func addSensitiveWordInstance(tx *gorm.DB, name, words string, enabled bool) error {
+// addSensitiveWordInstance preserves the saved list and appends a global
+// case-insensitive keyword filter. An optional dedicated id identifies a one-time
+// seed and leaves an existing instance intact; legacy callers get a fresh id.
+func addSensitiveWordInstance(tx *gorm.DB, name, words string, enabled bool, instanceID ...string) error {
 	var option Option
-	err := tx.Where(&Option{Key: request_plugin_setting.InstancesOption}).First(&option).Error
+	err := lockForUpdate(tx).Where(&Option{Key: request_plugin_setting.InstancesOption}).First(&option).Error
 	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
 		return fmt.Errorf("read option %s: %w", request_plugin_setting.InstancesOption, err)
 	}
@@ -114,6 +160,12 @@ func addSensitiveWordInstance(tx *gorm.DB, name, words string, enabled bool) err
 		ids[instance.ID] = true
 	}
 	id := ""
+	if len(instanceID) > 0 {
+		id = instanceID[0]
+	}
+	if id != "" && ids[id] {
+		return nil
+	}
 	for id == "" || ids[id] {
 		id = "rp_" + strings.ToLower(rand.Text()[:8])
 	}

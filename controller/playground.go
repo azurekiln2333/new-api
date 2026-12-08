@@ -48,9 +48,10 @@ func Playground(c *gin.Context) {
 
 	defer func() {
 		if newAPIError != nil {
-			c.JSON(newAPIError.StatusCode, gin.H{
-				"error": service.PrepareSafeClientError(c, newAPIError).ToOpenAIError(common.UpstreamAddresses(c)...),
-			})
+			clientError := service.PrepareSafeClientError(c, newAPIError)
+			payload := gin.H{"error": clientError.ToOpenAIError(common.UpstreamAddresses(c)...)}
+			service.AddOutboundUpstreamStatus(payload, newAPIError)
+			service.WriteGatewayErrorJSON(c, clientError.StatusCode, payload)
 		}
 	}()
 

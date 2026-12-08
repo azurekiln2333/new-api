@@ -398,7 +398,7 @@ func newResponsesWSBillingTestWithHeaders(t *testing.T, expression string, handl
 		"group_ratio_setting.group_ratio": `{"default":1}`,
 		"perf_metrics_setting.enabled":    "true",
 	}))
-	require.NoError(t, model.DB.AutoMigrate(&model.Channel{}, &model.ModelChannelPriority{}, &model.Ability{}, &model.ChannelKeyEntry{}, &model.QuotaData{}))
+	require.NoError(t, model.DB.AutoMigrate(&model.Channel{}, &model.ModelChannelPriority{}, &model.ModelKeyRoute{}, &model.Ability{}, &model.ChannelKeyEntry{}, &model.QuotaData{}))
 	require.NoError(t, model.LOG_DB.AutoMigrate(&model.Log{}))
 	require.NoError(t, model.DB.Model(user).Updates(map[string]any{"quota": 100000, "setting": `{"billing_preference":"wallet_only"}`}).Error)
 	require.NoError(t, model.DB.Model(token).Update("remain_quota", 3000).Error)

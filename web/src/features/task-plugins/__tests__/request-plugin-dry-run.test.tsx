@@ -112,7 +112,10 @@ test('a dry run sends the sample request and shows the refusal with each step', 
   })
   const body = screen.getByRole('textbox', { name: 'Request body' })
   expect((body as HTMLTextAreaElement).value).toContain('alice@example.com')
-  await user.type(screen.getByRole('combobox', { name: 'Group' }), 'vip')
+  const group = screen.getByRole('combobox', { name: 'Group' })
+  await user.type(group, 'vip')
+  // Typing opens the suggestion popup, which makes the rest of the dialog inert.
+  await user.keyboard('{Escape}')
   fireEvent.change(screen.getByRole('textbox', { name: 'Channel ID' }), {
     target: { value: '12' },
   })

@@ -137,19 +137,24 @@ func channelKeyDedupPreview(tx *gorm.DB, ch *model.Channel, entries []model.Chan
 		if err != nil {
 			return plan, nil, err
 		}
+		mappingMode, err := model.NormalizeKeyModelMappingMode(entry.ModelMappingMode, entry.ModelMapping)
+		if err != nil {
+			return plan, nil, err
+		}
 		policy := struct {
-			Protocol string
-			Key      string
-			Owner    int
-			Scope    string
-			Models   []string
-			Mapping  string
-			Remark   string
-			Status   int
-			Reason   string
-			Enabled  bool
-			Limit    int64
-		}{protocol, entry.Key, entry.BoundUserId, entry.ScopeMode, models, entry.ModelMapping, entry.Remark, entry.Status, entry.DisabledReason, account.Enabled, account.LimitQuota}
+			Protocol    string
+			MappingMode string
+			Key         string
+			Owner       int
+			Scope       string
+			Models      []string
+			Mapping     string
+			Remark      string
+			Status      int
+			Reason      string
+			Enabled     bool
+			Limit       int64
+		}{protocol, mappingMode, entry.Key, entry.BoundUserId, entry.ScopeMode, models, entry.ModelMapping, entry.Remark, entry.Status, entry.DisabledReason, account.Enabled, account.LimitQuota}
 		data, err := common.Marshal(policy)
 		if err != nil {
 			return plan, nil, err
@@ -414,16 +419,20 @@ func handleChannelKeyAllocationAction(c *gin.Context, channel *model.Channel, re
 				return nil, nil, model.ErrChannelKeyEntryRevisionStale
 			}
 			previousScopeMode := entry.ScopeMode
+			previousModels := entry.KeyModels()
 			models := normalizeModelNames(request.Models)
 			if request.AddModels {
-				models = mergeModelNames(entry.KeyModels(), models)
+				models = mergeModelNames(previousModels, models)
 			}
-			if err := entry.SetKeyModels(models); err != nil {
-				return nil, nil, err
-			}
-			if request.AddModels {
-				// Additions never replace an existing allowlist or narrow an all scope.
-				entry.ScopeMode = previousScopeMode
+			// Additions expand the channel catalog, but must not create an owned
+			// list on a list-free all-mode Key: every nonempty list is a scope.
+			if !request.AddModels || previousScopeMode != "all" || len(previousModels) > 0 {
+				if err := entry.SetKeyModels(models); err != nil {
+					return nil, nil, err
+				}
+				if request.AddModels {
+					entry.ScopeMode = previousScopeMode
+				}
 			}
 			if request.ScopeMode != nil && !request.AddModels {
 				// SetKeyModels infers legacy empty selections as all. An explicit
@@ -436,7 +445,11 @@ func handleChannelKeyAllocationAction(c *gin.Context, channel *model.Channel, re
 				current.Models = strings.Join(mergeModelNames(current.GetModels(), models), ",")
 			}
 		case "set_key_model_mapping":
-			if err := entry.SetModelMapping(*request.ModelMapping, current); err != nil {
+			var modes []string
+			if request.ModelMappingMode != nil {
+				modes = []string{*request.ModelMappingMode}
+			}
+			if err := entry.SetModelMapping(*request.ModelMapping, current, modes...); err != nil {
 				return nil, nil, err
 			}
 			if entry.ModelMapping != "" {
@@ -449,13 +462,21 @@ func handleChannelKeyAllocationAction(c *gin.Context, channel *model.Channel, re
 					sources = append(sources, source)
 				}
 				slices.Sort(sources)
-				models, err := common.Marshal(mergeModelNames(entry.KeyModels(), sources))
-				if err != nil {
-					return nil, nil, err
+				// A mapping Save on an all-mode Key with no saved list must not
+				// write the aliases as its own allowlist, which would narrow the
+				// Key to those names. The aliases still join the channel catalog
+				// below, so the Key keeps serving them. Keys that already own a
+				// list (or an explicit allowlist) keep today's merge.
+				if entry.ScopeMode == "allowlist" || len(entry.KeyModels()) > 0 {
+					models, err := common.Marshal(mergeModelNames(entry.KeyModels(), sources))
+					if err != nil {
+						return nil, nil, err
+					}
+					// Keep existing order and scope: SetKeyModels sorts the whole
+					// list and infers a scope, while a mapping Save only adds
+					// source IDs.
+					entry.Models = string(models)
 				}
-				// Keep existing order and scope: SetKeyModels sorts the whole list
-				// and infers a scope, while a mapping Save only adds source IDs.
-				entry.Models = string(models)
 				current.Models = strings.Join(mergeModelNames(current.GetModels(), sources), ",")
 			}
 		case "set_key_remark":
@@ -512,6 +533,10 @@ func handleChannelKeyAllocationAction(c *gin.Context, channel *model.Channel, re
 				"entry_id": strconv.FormatInt(entry.Id, 10),
 				"revision": current.ChannelInfo.KeyEntryRevision + 1,
 			}
+			if request.Action == "set_key_model_mapping" {
+				params["fields"] = []string{"model_mapping", "model_mapping_mode"}
+				params["mode"] = entry.ModelMappingMode
+			}
 			if request.Action == "set_key_protocol" {
 				params["upstream_protocol"] = entry.UpstreamProtocol
 				params["rev"] = entry.ConfigRevision
@@ -558,8 +583,14 @@ func handleChannelKeyAllocationAction(c *gin.Context, channel *model.Channel, re
 				if scopeMode == "" {
 					scopeMode = "all"
 				}
+				effectiveMapping, err := updated.GetModelMappingForKey(i)
+				if err != nil {
+					channelKeyManageError(c, err)
+					return true
+				}
 				common.ApiSuccess(c, gin.H{"revision": updated.ChannelInfo.KeyEntryRevision, "key_entry_id": request.KeyEntryID,
 					"rev": updated.KeyEntryRevisions[i], "model_mapping": updated.ChannelInfo.MultiKeyModelMappings[i],
+					"model_mapping_mode": updated.ChannelInfo.MultiKeyModelMappingModes[i], "effective_model_mapping": effectiveMapping,
 					"models": append([]string{}, updated.ChannelInfo.MultiKeyModels[i]...), "scope_mode": scopeMode,
 					"channel_models": append([]string{}, normalizeModelNames(updated.GetModels())...)})
 				return true

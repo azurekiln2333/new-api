@@ -24,6 +24,7 @@ import { CheckinCalendarCard } from '@/features/profile/components/checkin-calen
 import { useStatus } from '@/hooks/use-status'
 import { useSystemConfig } from '@/hooks/use-system-config'
 import { getSelf } from '@/lib/api'
+import { cn } from '@/lib/utils'
 
 import { AffiliateRewardsCard } from './components/affiliate-rewards-card'
 import { BillingHistoryDialog } from './components/dialogs/billing-history-dialog'
@@ -83,6 +84,10 @@ export function Wallet(props: WalletProps) {
 
   const { status } = useStatus()
   const checkinEnabled = status?.checkin_enabled === true
+  // Referral card visibility is display-only; referral attribution and stored
+  // rewards stay whatever the administrator configured for registration.
+  const affiliateCardEnabled = status?.affiliate_card_enabled !== false
+  const hasSideColumn = checkinEnabled || showSubscriptionPanel
   const turnstileEnabled = !!(
     status?.turnstile_check && status?.turnstile_site_key
   )
@@ -295,23 +300,33 @@ export function Wallet(props: WalletProps) {
         <SectionPageLayout.Content>
           <div className='mx-auto flex w-full max-w-7xl flex-col gap-4 sm:gap-5'>
             <WalletStatsCard user={user} loading={userLoading} />
-            {checkinEnabled && (
-              <CheckinCalendarCard
-                checkinEnabled={checkinEnabled}
-                turnstileEnabled={turnstileEnabled}
-                turnstileSiteKey={turnstileSiteKey}
-                onCheckinSuccess={fetchUser}
-              />
-            )}
 
+            {/* xl: recharge left; check-in then plans right. */}
             <div
-              className={
-                showSubscriptionPanel
-                  ? 'grid gap-4 xl:grid-cols-[minmax(0,1.05fr)_minmax(360px,0.95fr)] xl:items-start'
-                  : 'grid gap-4'
-              }
+              className={cn(
+                'grid gap-4',
+                hasSideColumn &&
+                  'xl:grid-cols-[minmax(0,1.05fr)_minmax(360px,0.95fr)] xl:items-start'
+              )}
             >
-              <div id='wallet-add-funds' className='scroll-mt-4'>
+              {checkinEnabled && (
+                <div className='min-w-0 xl:col-start-2 xl:row-start-1'>
+                  <CheckinCalendarCard
+                    checkinEnabled={checkinEnabled}
+                    turnstileEnabled={turnstileEnabled}
+                    turnstileSiteKey={turnstileSiteKey}
+                    onCheckinSuccess={fetchUser}
+                  />
+                </div>
+              )}
+              <div
+                id='wallet-add-funds'
+                className={cn(
+                  'scroll-mt-4',
+                  hasSideColumn && 'xl:col-start-1 xl:row-start-1',
+                  checkinEnabled && showSubscriptionPanel && 'xl:row-span-2'
+                )}
+              >
                 <RechargeFormCard
                   topupInfo={topupInfo}
                   presetAmounts={presetAmounts}
@@ -345,23 +360,32 @@ export function Wallet(props: WalletProps) {
                 />
               </div>
 
-              <SubscriptionPlansCard
-                topupInfo={topupInfo}
-                onAvailabilityChange={handleSubscriptionAvailabilityChange}
-                userQuota={user?.quota}
-                onPurchaseSuccess={fetchUser}
-              />
+              <div
+                className={cn(
+                  'empty:hidden',
+                  hasSideColumn && 'xl:col-start-2'
+                )}
+              >
+                <SubscriptionPlansCard
+                  topupInfo={topupInfo}
+                  onAvailabilityChange={handleSubscriptionAvailabilityChange}
+                  userQuota={user?.quota}
+                  onPurchaseSuccess={fetchUser}
+                />
+              </div>
             </div>
 
-            <AffiliateRewardsCard
-              user={user}
-              affiliateLink={affiliateLink}
-              onTransfer={() => setTransferDialogOpen(true)}
-              complianceConfirmed={
-                topupInfo?.payment_compliance_confirmed !== false
-              }
-              loading={affiliateLoading}
-            />
+            {affiliateCardEnabled && (
+              <AffiliateRewardsCard
+                user={user}
+                affiliateLink={affiliateLink}
+                onTransfer={() => setTransferDialogOpen(true)}
+                complianceConfirmed={
+                  topupInfo?.payment_compliance_confirmed !== false
+                }
+                loading={affiliateLoading}
+              />
+            )}
           </div>
         </SectionPageLayout.Content>
       </SectionPageLayout>

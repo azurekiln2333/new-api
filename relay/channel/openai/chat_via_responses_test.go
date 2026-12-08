@@ -14,6 +14,7 @@ import (
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/i18n"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
+	relayconstant "github.com/QuantumNous/new-api/relay/constant"
 	"github.com/QuantumNous/new-api/relay/helper"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/relayconvert"
@@ -46,6 +47,102 @@ func newResponsesChatTestContext(t *testing.T, body string, isStream bool) (*gin
 		DisablePing:        true,
 	}
 	return c, recorder, resp, info
+}
+
+func TestOpenAIHandlersRecordUpstreamServiceTier(t *testing.T) {
+	previousTimeout := constant.StreamingTimeout
+	constant.StreamingTimeout = 30
+	t.Cleanup(func() { constant.StreamingTimeout = previousTimeout })
+
+	const chatResponse = `{%s"id":"chat_1","model":"gpt-test","choices":[{"index":0,"message":{"role":"assistant","content":"answer"},"finish_reason":"stop"}],"usage":{"prompt_tokens":11,"completion_tokens":3,"total_tokens":14}}`
+	const chatChunk = `{%s"id":"chat_1","model":"gpt-test","choices":[{"index":0,"delta":{"content":"answer"},"finish_reason":"stop"}],"usage":{"prompt_tokens":11,"completion_tokens":3,"total_tokens":14}}`
+	const responsesResponse = `{%s"id":"resp_1","model":"gpt-test","status":"completed","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"answer"}]}],"usage":{"input_tokens":11,"output_tokens":3,"total_tokens":14}}`
+
+	for _, handler := range []struct {
+		name      string
+		run       func(*gin.Context, *relaycommon.RelayInfo, *http.Response) (*dto.Usage, *types.NewAPIError)
+		stream    bool
+		responses bool
+		buffered  bool
+		format    types.RelayFormat
+	}{
+		{"chat JSON", OpenaiHandler, false, false, false, types.RelayFormatOpenAI},
+		{"chat stream", OaiStreamHandler, true, false, false, types.RelayFormatOpenAI},
+		{"converted chat JSON", OaiChatToResponsesHandler, false, false, false, types.RelayFormatOpenAIResponses},
+		{"converted chat stream", OaiChatToResponsesStreamHandler, true, false, false, types.RelayFormatOpenAIResponses},
+		{"Responses JSON", OaiResponsesHandler, false, true, false, types.RelayFormatOpenAIResponses},
+		{"Responses stream", OaiResponsesStreamHandler, true, true, false, types.RelayFormatOpenAIResponses},
+		{"converted Responses JSON", OaiResponsesToChatHandler, false, true, false, types.RelayFormatOpenAI},
+		{"converted Responses stream", OaiResponsesToChatStreamHandler, true, true, false, types.RelayFormatOpenAI},
+		{"buffered Responses stream", OaiResponsesToChatBufferedStreamHandler, true, true, true, types.RelayFormatOpenAI},
+	} {
+		for _, tier := range []string{"priority", "default", "flex", "scale", ""} {
+			name := tier
+			if name == "" {
+				name = "not reported"
+			}
+			t.Run(handler.name+"/"+name, func(t *testing.T) {
+				tierField, initialTier := "", ""
+				if tier != "" {
+					tierField = fmt.Sprintf(`"service_tier":%q,`, tier)
+					initialTier = `"service_tier":"default",`
+				}
+				body := fmt.Sprintf(chatResponse, tierField)
+				if handler.responses {
+					body = fmt.Sprintf(responsesResponse, tierField)
+				}
+				if handler.stream {
+					if handler.responses {
+						body = "data: {\"type\":\"response.created\",\"response\":{" + initialTier + "\"id\":\"resp_1\"}}\n\n" +
+							"data: {\"type\":\"response.in_progress\",\"response\":{" + tierField + "\"id\":\"resp_1\"}}\n\n" +
+							"data: {\"type\":\"response.in_progress\",\"response\":{\"service_tier\":\"\"}}\n\n" +
+							"data: {\"type\":\"response.in_progress\",\"response\":{\"service_tier\":null}}\n\n" +
+							"data: {\"type\":\"response.completed\",\"response\":" + fmt.Sprintf(responsesResponse, "") + "}\n\n"
+					} else {
+						body = "data: {" + initialTier + "\"choices\":[]}\n\n" +
+							"data: " + fmt.Sprintf(chatChunk, tierField) + "\n\n" +
+							"data: {\"service_tier\":\"\",\"choices\":[]}\n\n" +
+							"data: {\"service_tier\":null,\"choices\":[],\"usage\":{\"prompt_tokens\":11,\"completion_tokens\":3,\"total_tokens\":14}}\n\n"
+					}
+					body += "data: [DONE]\n\n"
+				}
+
+				c, _, resp, info := newResponsesChatTestContext(t, body, handler.stream && !handler.buffered)
+				info.RelayFormat = handler.format
+				info.RelayMode = relayconstant.RelayModeChatCompletions
+				info.ChannelType = constant.ChannelTypeOpenAI
+				// The requested tier is not evidence of what the upstream served.
+				info.Request = &dto.GeneralOpenAIRequest{ServiceTier: []byte(`"priority"`)}
+				if handler.format == types.RelayFormatOpenAIResponses {
+					info.Request = &dto.OpenAIResponsesRequest{ServiceTier: "priority"}
+					info.RelayMode = relayconstant.RelayModeResponses
+					c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
+				}
+				if !handler.stream {
+					resp.Header.Set("Content-Type", "application/json")
+				}
+
+				usage, apiErr := handler.run(c, info, resp)
+
+				require.Nil(t, apiErr)
+				require.NotNil(t, usage)
+				assert.Equal(t, 11, usage.PromptTokens)
+				assert.Equal(t, 3, usage.CompletionTokens)
+				assert.Equal(t, 14, usage.TotalTokens)
+				assert.Equal(t, tier, info.UpstreamServiceTier)
+				other := service.GenerateTextOtherInfo(c, info, 1, 1, 1, 0, 1, 0, 1).Snapshot()
+				if tier == "" {
+					assert.NotContains(t, other, "upstream_service_tier")
+				} else {
+					assert.Equal(t, tier, other["upstream_service_tier"])
+				}
+
+				info.InitChannelMeta(c)
+				other = service.GenerateTextOtherInfo(c, info, 1, 1, 1, 0, 1, 0, 1).Snapshot()
+				assert.NotContains(t, other, "upstream_service_tier", "a new upstream attempt must not inherit the previous tier")
+			})
+		}
+	}
 }
 
 func TestResponsesToChatPreservesHostedSearchUsageAndCitations(t *testing.T) {
@@ -517,7 +614,7 @@ func TestConvertedStreamFailureWithReportedUsageIsBilled(t *testing.T) {
 	// error, never replayed.
 	got := recorder.Body.String()
 	require.True(t, strings.HasPrefix(got, "data: "))
-	assert.JSONEq(t, `{"error":{"message":"The upstream provider is temporarily unavailable. (request id: responses-test)","type":"upstream_error","param":"","code":"upstream_unavailable"}}`, strings.TrimSpace(strings.TrimPrefix(got, "data: ")))
+	assert.JSONEq(t, `{"error":{"message":"The upstream provider is temporarily unavailable. (request id: responses-test)","type":"upstream_error","param":"","code":"upstream_unavailable"},"upstream_status":200}`, strings.TrimSpace(strings.TrimPrefix(got, "data: ")))
 	assert.NotContains(t, got, "bad_response")
 	assert.NotContains(t, got, "upstream exploded")
 }

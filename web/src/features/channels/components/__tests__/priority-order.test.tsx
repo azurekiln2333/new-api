@@ -147,7 +147,11 @@ beforeEach(() => {
         return {
           data: {
             success: true,
-            data: { items, total: 3, type_counts: { 1: 3 } },
+            data: {
+              items,
+              total: items.length,
+              type_counts: { 1: items.length },
+            },
           },
         }
       }
@@ -238,6 +242,41 @@ function orderInView() {
     (element) => element.dataset.sortableId
   )
 }
+
+test.each([1, 2, 4, 5])(
+  'fills incomplete rows of %i channel cards while preserving sortable identities',
+  async (count) => {
+    current = {
+      ...initial,
+      items: Array.from({ length: count }, (_, index) => ({
+        id: index + 1,
+        priority: 100 - index,
+      })),
+    }
+    await mount('card', false)
+    const identities = current.items.map((item) => `channel:${item.id}`)
+    await waitFor(() => expect(orderInView()).toEqual(identities))
+    const cards = [
+      ...document.querySelectorAll('[data-slot="data-table-card"]'),
+    ]
+    expect(cards).toHaveLength(count)
+    const layout = cards[0].parentElement
+    expect(layout?.children).toHaveLength(count)
+    expect(layout).toHaveClass(
+      'flex',
+      'flex-wrap',
+      '[&>*]:grow',
+      '[&>*]:basis-full',
+      'md:[&>*]:basis-[calc((100%_-_1rem)/2)]',
+      'lg:[&>*]:basis-[calc((100%_-_2rem)/3)]'
+    )
+    cards.forEach((card, index) => {
+      expect(card).toHaveAttribute('data-sortable-id', identities[index])
+      expect(card.parentElement).toBe(layout)
+    })
+    expect(requests).toEqual([])
+  }
+)
 
 test.each(['table', 'card'] as const)(
   '%s view opens the matching tutorial without enabling drag mode',
@@ -416,7 +455,7 @@ test('mobile view controls stay available with the filter panel collapsed', asyn
   ).toBeVisible()
 })
 
-function pointerGeometry(cardColumns = 3) {
+function pointerGeometry(cardColumns = 3, fillLastRow = false) {
   class TestPointerEvent extends MouseEvent {
     pointerId: number
     constructor(type: string, init: PointerEventInit) {
@@ -428,17 +467,29 @@ function pointerGeometry(cardColumns = 3) {
   vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(
     function (this: HTMLElement) {
       if (this.dataset.sortableId) {
-        const index = [
-          ...document.querySelectorAll('[data-sortable-id]'),
-        ].indexOf(this)
+        const cards = [...document.querySelectorAll('[data-sortable-id]')]
+        const index = cards.indexOf(this)
         if (this.tagName === 'TR') {
           return new DOMRect(0, 100 + index * 60, 1000, 60)
         }
+        const rowStart = Math.floor(index / cardColumns) * cardColumns
+        const columns = fillLastRow
+          ? Math.min(cardColumns, cards.length - rowStart)
+          : cardColumns
+        const width = (cardColumns * 320 - 20 - (columns - 1) * 20) / columns
         return new DOMRect(
-          (index % cardColumns) * 320,
+          (index % cardColumns) * (width + 20),
           100 + Math.floor(index / cardColumns) * 220,
-          300,
+          width,
           200
+        )
+      }
+      if (this.firstElementChild?.matches('[data-slot="data-table-card"]')) {
+        return new DOMRect(
+          0,
+          100,
+          cardColumns * 320 - 20,
+          Math.ceil(this.children.length / cardColumns) * 220 - 20
         )
       }
       return new DOMRect(0, 0, 1200, 800)
@@ -496,7 +547,11 @@ test.each([
 
 test('the compact table preview respects masked channel names', async () => {
   await mount('table')
-  await userEvent.setup().click(screen.getByRole('button', { name: /^Hide$/ }))
+  const privacyToggle = screen.getByRole('button', {
+    name: (name, element) =>
+      name === 'Hide' && !element.closest('[data-sortable-id]'),
+  })
+  await userEvent.setup().click(privacyToggle)
   pointerGeometry()
   const scope = screen.getByRole('region', { name: 'Channels' })
   fireEvent.pointerDown(
@@ -587,6 +642,120 @@ test('a card alone on the last grid row still uses horizontal edge targets', asy
   ])
 })
 
+test.each([
+  {
+    count: 4,
+    target: 4,
+    x: 10,
+    position: 'before',
+    priority: 75,
+    order: [2, 3, 1, 4],
+  },
+  {
+    count: 4,
+    target: 4,
+    x: 930,
+    position: 'after',
+    priority: 60,
+    order: [2, 3, 4, 1],
+  },
+  {
+    count: 5,
+    target: 4,
+    x: 10,
+    position: 'before',
+    priority: 75,
+    order: [2, 3, 1, 4, 5],
+  },
+  {
+    count: 5,
+    target: 5,
+    x: 930,
+    position: 'after',
+    priority: 50,
+    order: [2, 3, 4, 5, 1],
+  },
+] as const)(
+  'saves $position the wide last-row card $target with $count cards',
+  async ({ count, target, x, position, priority, order }) => {
+    current = {
+      revision: 'wide-cards',
+      items: Array.from({ length: count }, (_, index) => ({
+        id: index + 1,
+        priority: 100 - index * 10,
+      })),
+      changes: [],
+    }
+    vi.mocked(api.post).mockImplementation(async (url, body) => {
+      if (url !== '/api/channel/priority/reorder') {
+        return { data: { success: true } }
+      }
+      const move = body as PriorityMove
+      requests.push(move)
+      const result: PriorityOrder = {
+        revision: 'wide-cards-saved',
+        items: current.items.map((item) =>
+          item.id === 1 ? { ...item, priority } : item
+        ),
+        changes: [{ id: 1, previous: 100, priority }],
+      }
+      if (!move.preview) current = result
+      return { data: { success: true, data: result } }
+    })
+    await mount()
+    pointerGeometry(3, true)
+    const scope = screen.getByRole('region', { name: 'Channels' })
+    const cards = [...scope.querySelectorAll<HTMLElement>('[data-sortable-id]')]
+    const slots = cards.map((card) => card.getBoundingClientRect())
+    const originalStyles = cards.map((card) => card.style.cssText)
+    const grid = cards[0].parentElement
+    const originalGridStyle = grid?.style.cssText
+    fireEvent.pointerDown(
+      screen.getByRole('button', { name: 'Reorder channel 1' }),
+      { pointerId: 1, button: 0, clientX: 20, clientY: 130 }
+    )
+    // The nearest center belongs to the previous row; the pointer is inside
+    // this wide card and must still select its own leading/trailing edge.
+    fireEvent.pointerMove(scope, { pointerId: 1, clientX: x, clientY: 325 })
+    await screen.findByText('Release to insert a new priority tier')
+    expect(grid).toHaveStyle({ position: 'relative', height: '420px' })
+    for (const [index, id] of order.entries()) {
+      const destination = slots[index]
+      const origin = slots[id - 1]
+      expect(cards[id - 1]).toHaveStyle({
+        position: 'absolute',
+        left: `${origin.left}px`,
+        top: `${origin.top - 100}px`,
+        width: `${destination.width}px`,
+        height: `${destination.height}px`,
+        minHeight: `${destination.height}px`,
+        transform: `translate3d(${destination.left - origin.left}px, ${destination.top - origin.top}px, 0)`,
+      })
+    }
+    const sourceDestination = slots[order.indexOf(1)]
+    expect(document.querySelector('[data-origin-x]')).toHaveStyle({
+      width: `${sourceDestination.width}px`,
+      height: `${sourceDestination.height}px`,
+      transform: `translate3d(${x - 20}px, 195px, 0)`,
+    })
+    expect(orderInView()).toEqual(cards.map((card) => card.dataset.sortableId))
+    expect(requests.every((request) => request.preview)).toBe(true)
+    fireEvent.pointerUp(scope, { pointerId: 1, clientX: x, clientY: 325 })
+    await screen.findByRole('button', { name: 'Undo' })
+    expect(requests.filter((request) => !request.preview)).toEqual([
+      { id: 1, target_id: target, position, revision: 'wide-cards' },
+    ])
+    await waitFor(() =>
+      expect(orderInView()).toEqual(order.map((id) => `channel:${id}`))
+    )
+    for (const [index, card] of cards.entries()) {
+      expect(card.style.cssText).toBe(originalStyles[index])
+    }
+    expect(grid?.style.cssText).toBe(originalGridStyle)
+    expect(document.querySelector('[data-origin-x]')).not.toBeInTheDocument()
+  }
+)
+
 test('a quick card pointer drag saves even when released before an animation frame', async () => {
   await mount()
   pointerGeometry()
@@ -611,26 +780,80 @@ test('a quick card pointer drag saves even when released before an animation fra
   vi.unstubAllGlobals()
 })
 
-test('Escape cancels a card drag without saving and removes its ghost', async () => {
-  await mount()
-  pointerGeometry()
-  const scope = screen.getByRole('region', { name: 'Channels' })
-  fireEvent.pointerDown(
-    screen.getByRole('button', { name: 'Reorder channel 3' }),
-    { pointerId: 1, button: 0, clientX: 660, clientY: 130 }
-  )
-  fireEvent.pointerMove(scope, { pointerId: 1, clientX: 340, clientY: 150 })
-  await waitFor(() =>
-    expect(document.querySelector('[data-origin-x]')).toBeInTheDocument()
-  )
-  fireEvent.keyDown(window, { key: 'Escape' })
-  await waitFor(() =>
-    expect(document.querySelector('[data-origin-x]')).not.toBeInTheDocument()
-  )
-  expect(requests.filter((request) => !request.preview)).toEqual([])
-  expect(orderInView()).toEqual(['channel:1', 'channel:2', 'channel:3'])
-  vi.unstubAllGlobals()
-})
+test.each(['Escape', 'pointercancel'] as const)(
+  '%s restores wide card geometry and removes the ghost without saving',
+  async (event) => {
+    current = {
+      ...initial,
+      items: [
+        { id: 1, priority: 100 },
+        { id: 2, priority: 90 },
+        { id: 3, priority: 80 },
+        { id: 4, priority: 70 },
+      ],
+    }
+    vi.mocked(api.post).mockImplementation(async (url, body) => {
+      if (url !== '/api/channel/priority/reorder') {
+        return { data: { success: true } }
+      }
+      requests.push(body as PriorityMove)
+      return { data: { success: true, data: current } }
+    })
+    await mount()
+    pointerGeometry(3, true)
+    const scope = screen.getByRole('region', { name: 'Channels' })
+    const cards = [...scope.querySelectorAll<HTMLElement>('[data-sortable-id]')]
+    Object.assign(cards[3].style, {
+      width: '100%',
+      height: 'auto',
+      transform: 'translate3d(0px, 0px, 0px)',
+    })
+    const originalStyles = cards.map((card) => card.style.cssText)
+    const grid = cards[0].parentElement
+    const originalGridStyle = grid?.style.cssText
+    fireEvent.pointerDown(
+      screen.getByRole('button', { name: 'Reorder channel 1' }),
+      { pointerId: 1, button: 0, clientX: 20, clientY: 130 }
+    )
+    fireEvent.pointerMove(scope, { pointerId: 1, clientX: 930, clientY: 325 })
+    await screen.findByText('Release to insert a new priority tier')
+    expect(grid).toHaveStyle({ position: 'relative', height: '420px' })
+    expect(cards[0]).toHaveStyle({
+      position: 'absolute',
+      width: '940px',
+      height: '200px',
+      transform: 'translate3d(0px, 220px, 0)',
+    })
+    expect(cards[3]).toHaveStyle({
+      position: 'absolute',
+      width: '300px',
+      height: '200px',
+      transform: 'translate3d(640px, -220px, 0)',
+    })
+    expect(document.querySelector('[data-origin-x]')).toHaveStyle({
+      width: '940px',
+      height: '200px',
+      transform: 'translate3d(910px, 195px, 0)',
+    })
+    if (event === 'Escape') fireEvent.keyDown(window, { key: 'Escape' })
+    else fireEvent.pointerCancel(scope, { pointerId: 1 })
+    await waitFor(() =>
+      expect(document.querySelector('[data-origin-x]')).not.toBeInTheDocument()
+    )
+    for (const [index, card] of cards.entries()) {
+      expect(card.style.cssText).toBe(originalStyles[index])
+    }
+    expect(grid?.style.cssText).toBe(originalGridStyle)
+    expect(requests.filter((request) => !request.preview)).toEqual([])
+    expect(orderInView()).toEqual([
+      'channel:1',
+      'channel:2',
+      'channel:3',
+      'channel:4',
+    ])
+    vi.unstubAllGlobals()
+  }
+)
 
 test('moving from a card edge to its center joins the tier despite the moving placeholder', async () => {
   await mount()
@@ -740,7 +963,12 @@ test('the header places reorder before batch mode while shared display controls 
   expect(
     toolbar.queryByRole('button', { name: 'Drag mode' })
   ).not.toBeInTheDocument()
-  expect(toolbar.getByRole('button', { name: 'Hide' })).toBeVisible()
+  expect(
+    toolbar.getByRole('button', {
+      name: (name, element) =>
+        name === 'Hide' && !element.closest('[data-sortable-id]'),
+    })
+  ).toBeVisible()
   expect(toolbar.getByRole('group', { name: 'View mode' })).toBeVisible()
 })
 

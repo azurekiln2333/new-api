@@ -16,16 +16,25 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { memo, useMemo } from 'react'
+import { memo } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { Button } from '@/components/ui/button'
 import {
+  Tooltip,
+  TooltipContent,
+  TooltipTrigger,
+} from '@/components/ui/tooltip'
+import {
   formatLatency,
   formatThroughput,
+  formatUptimePct,
   getSuccessRateDotClass,
 } from '@/features/performance-metrics/lib/format'
-import type { SuccessRatePoint } from '@/features/performance-metrics/types'
+import type {
+  PerfModelSummary,
+  SuccessRatePoint,
+} from '@/features/performance-metrics/types'
 import { cn } from '@/lib/utils'
 
 export type ModelPerfBadgeData = {
@@ -35,6 +44,7 @@ export type ModelPerfBadgeData = {
   success_rate: number
   avg_tps: number
   recent_success_series?: SuccessRatePoint[]
+  success_rate_windows?: PerfModelSummary['success_rate_windows']
 }
 
 export interface ModelPerfBadgeProps extends React.HTMLAttributes<HTMLDivElement> {
@@ -42,7 +52,7 @@ export interface ModelPerfBadgeProps extends React.HTMLAttributes<HTMLDivElement
   onDetails: () => void
 }
 
-const STATUS_SAMPLE_LIMIT = 5
+const STATUS_WINDOWS = ['24h', '12h', '6h', '1h', '10min'] as const
 
 export const ModelPerfBadge = memo(function ModelPerfBadge(
   props: ModelPerfBadgeProps
@@ -65,87 +75,110 @@ export const ModelPerfBadge = memo(function ModelPerfBadge(
     Number.isFinite(successRate) &&
     successRate >= 0 &&
     successRate <= 100
-  const statusSamples = useMemo(
-    () =>
-      (props.perf?.recent_success_series ?? [])
-        .filter(
-          (point) =>
-            Number.isFinite(point.ts) &&
-            Number.isFinite(point.success_rate) &&
-            point.success_rate >= 0 &&
-            point.success_rate <= 100
-        )
-        .sort((a, b) => a.ts - b.ts)
-        .slice(-STATUS_SAMPLE_LIMIT),
-    [props.perf?.recent_success_series]
-  )
-  const statusLabel =
-    statusSamples.length > 0
-      ? t('Success rate')
-      : t('No performance data available')
-  const successRateText = hasSuccessRate ? `${successRate.toFixed(2)}%` : '—'
+  // Older servers still supply the fixed 24-hour summary. Never relabel their
+  // sparse hourly history as request-weighted rolling windows.
+  const statusWindows: NonNullable<ModelPerfBadgeData['success_rate_windows']> =
+    props.perf?.success_rate_windows ?? {
+      '24h': hasSuccessRate ? successRate : undefined,
+    }
+  const statusSamples = STATUS_WINDOWS.map((window) => {
+    const rate = statusWindows[window]
+    if (rate == null || !Number.isFinite(rate) || rate < 0 || rate > 100) {
+      return { window, rate: undefined }
+    }
+    return { window, rate }
+  })
+  const statusLabel = statusSamples.some((sample) => sample.rate !== undefined)
+    ? t('Success rate')
+    : t('No performance data available')
+  const windowLabels = {
+    '24h': t('24h'),
+    '12h': t('12h'),
+    '6h': t('6h'),
+    '1h': t('1h'),
+    '10min': t('10min'),
+  }
+  const successRateText = hasSuccessRate ? formatUptimePct(successRate) : '—'
 
   return (
     <div
       role='group'
       aria-label={t('Performance')}
-      className={cn(
-        'w-full min-w-0 @min-[360px]/model-card:w-40',
-        props.className
-      )}
+      className={cn('ml-auto shrink-0', props.className)}
     >
-      <dl className='grid w-full min-w-0 grid-cols-3 gap-x-2 text-left text-xs tabular-nums @min-[360px]/model-card:grid-cols-[44px_56px_44px] @min-[360px]/model-card:text-right'>
-        <div title={t('Average latency')} className='min-w-0'>
-          <dt className='text-muted-foreground truncate text-[10px] leading-4'>
+      <dl className='flex items-start justify-end gap-x-2 text-right text-xs tabular-nums'>
+        <div title={t('Average latency')} className='shrink-0'>
+          <dt className='text-muted-foreground max-w-16 truncate text-xs leading-4'>
             {t('Latency')}
           </dt>
           <dd className='text-muted-foreground font-mono leading-4 whitespace-nowrap'>
             {latencyText}
           </dd>
         </div>
-        <div title={t('Throughput')} className='min-w-0'>
-          <dt className='text-muted-foreground truncate text-[10px] leading-4'>
+        <div title={t('Throughput')} className='shrink-0'>
+          <dt className='text-muted-foreground max-w-16 truncate text-xs leading-4'>
             {t('Throughput')}
           </dt>
           <dd className='text-muted-foreground font-mono leading-4 whitespace-nowrap'>
             {throughputText}
           </dd>
         </div>
-        <div className='min-w-0'>
-          <dt className='text-muted-foreground truncate text-[10px] leading-4'>
+        <div className='shrink-0'>
+          <dt className='text-muted-foreground max-w-16 truncate text-xs leading-4'>
             {t('Status')}
           </dt>
-          <dd className='flex @min-[360px]/model-card:justify-end'>
-            <Button
-              type='button'
-              variant='ghost'
-              aria-label={`${t('Success rate')}: ${successRateText}`}
-              title={`${t('Success rate')}: ${successRateText}`}
-              onClick={props.onDetails}
-              className='h-5 w-11 rounded-sm p-0'
-            >
-              <span
-                role='img'
-                aria-label={statusLabel}
-                className='grid h-5 w-11 grid-cols-5 items-center gap-0.5'
+          {/* Keep bar dimensions fixed across theme density and active states. */}
+          <dd className='flex shrink-0 justify-end [--spacing:4px]'>
+            <Tooltip>
+              <TooltipTrigger
+                render={
+                  <Button
+                    type='button'
+                    variant='ghost'
+                    aria-label={`${t('Success rate')}: ${successRateText}`}
+                    title={`${t('Success rate')}: ${successRateText}`}
+                    onClick={props.onDetails}
+                    className='h-4 w-auto shrink-0 translate-none! transform-none! rounded-sm border-0 p-0'
+                  />
+                }
               >
-                {Array.from({ length: STATUS_SAMPLE_LIMIT }, (_, index) => {
-                  const sample = statusSamples[index]
-                  return (
+                <span
+                  role='img'
+                  aria-label={statusLabel}
+                  className='flex h-4 shrink-0 items-center justify-end gap-0.5'
+                >
+                  {statusSamples.map((sample) => (
                     <span
-                      key={index}
+                      key={sample.window}
                       aria-hidden
                       className={cn(
-                        'h-4 min-w-0 rounded-sm',
-                        sample
-                          ? getSuccessRateDotClass(sample.success_rate)
-                          : 'bg-muted-foreground/20'
+                        'h-3 w-1 shrink-0 rounded-full',
+                        sample.rate !== undefined
+                          ? getSuccessRateDotClass(sample.rate)
+                          : 'bg-muted-foreground opacity-20'
                       )}
                     />
-                  )
-                })}
-              </span>
-            </Button>
+                  ))}
+                </span>
+              </TooltipTrigger>
+              <TooltipContent>
+                <dl className='grid min-w-32 gap-1 tabular-nums'>
+                  {statusSamples.map((sample) => (
+                    <div
+                      key={sample.window}
+                      className='flex items-center justify-between gap-4'
+                    >
+                      <dt>{windowLabels[sample.window]}</dt>
+                      <dd className='font-mono'>
+                        {sample.rate === undefined
+                          ? t('No data')
+                          : formatUptimePct(sample.rate)}
+                      </dd>
+                    </div>
+                  ))}
+                </dl>
+              </TooltipContent>
+            </Tooltip>
           </dd>
         </div>
       </dl>

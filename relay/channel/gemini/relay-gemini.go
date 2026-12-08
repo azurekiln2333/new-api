@@ -202,7 +202,12 @@ func handleFinalStream(c *gin.Context, info *relaycommon.RelayInfo, resp *dto.Ch
 	return nil
 }
 
-func geminiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Response, callback func(data string, geminiResponse *dto.GeminiChatResponse) bool) (*dto.Usage, *types.NewAPIError) {
+func geminiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Response, callback func(data string, geminiResponse *dto.GeminiChatResponse) bool) (_ *dto.Usage, responseErr *types.NewAPIError) {
+	defer func() {
+		if responseErr != nil && resp != nil {
+			types.ErrOptionWithUpstreamStatusCode(resp.StatusCode)(responseErr)
+		}
+	}()
 	var usage = &dto.Usage{}
 	var imageCount int
 	var hasBillableUsageMetadata bool
@@ -410,7 +415,12 @@ func GeminiChatStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *
 	return usage, nil
 }
 
-func GeminiChatHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Response) (*dto.Usage, *types.NewAPIError) {
+func GeminiChatHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Response) (_ *dto.Usage, responseErr *types.NewAPIError) {
+	defer func() {
+		if responseErr != nil && resp != nil {
+			types.ErrOptionWithUpstreamStatusCode(resp.StatusCode)(responseErr)
+		}
+	}()
 	responseBody, err := io.ReadAll(resp.Body)
 	if err != nil {
 		return nil, types.NewOpenAIError(err, types.ErrorCodeBadResponseBody, http.StatusInternalServerError)
@@ -448,19 +458,22 @@ func GeminiChatHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.R
 			)
 		}
 
+		types.ErrOptionWithUpstreamStatusCode(resp.StatusCode)(newAPIError)
 		service.ResetStatusCode(newAPIError, c.GetString("status_code_mapping"))
 		clientError := service.PrepareSafeClientError(c, newAPIError)
 
 		switch info.RelayFormat {
 		case types.RelayFormatClaude:
-			c.JSON(newAPIError.StatusCode, gin.H{
+			payload := gin.H{
 				"type":  "error",
 				"error": clientError.ToClaudeError(common.UpstreamAddresses(c)...),
-			})
+			}
+			service.AddOutboundUpstreamStatus(payload, newAPIError)
+			c.JSON(clientError.StatusCode, payload)
 		default:
-			c.JSON(newAPIError.StatusCode, gin.H{
-				"error": clientError.ToOpenAIError(common.UpstreamAddresses(c)...),
-			})
+			payload := gin.H{"error": clientError.ToOpenAIError(common.UpstreamAddresses(c)...)}
+			service.AddOutboundUpstreamStatus(payload, newAPIError)
+			c.JSON(clientError.StatusCode, payload)
 		}
 		return &usage, nil
 	}
@@ -495,7 +508,12 @@ func GeminiChatHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.R
 	return &usage, nil
 }
 
-func GeminiEmbeddingHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Response) (*dto.Usage, *types.NewAPIError) {
+func GeminiEmbeddingHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Response) (_ *dto.Usage, responseErr *types.NewAPIError) {
+	defer func() {
+		if responseErr != nil && resp != nil {
+			types.ErrOptionWithUpstreamStatusCode(resp.StatusCode)(responseErr)
+		}
+	}()
 	defer service.CloseResponseBodyGracefully(resp)
 
 	responseBody, readErr := io.ReadAll(resp.Body)
@@ -546,7 +564,12 @@ func GeminiEmbeddingHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *h
 	return usage, nil
 }
 
-func GeminiImageHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Response) (*dto.Usage, *types.NewAPIError) {
+func GeminiImageHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Response) (_ *dto.Usage, responseErr *types.NewAPIError) {
+	defer func() {
+		if responseErr != nil && resp != nil {
+			types.ErrOptionWithUpstreamStatusCode(resp.StatusCode)(responseErr)
+		}
+	}()
 	responseBody, readErr := io.ReadAll(resp.Body)
 	if readErr != nil {
 		return nil, types.NewOpenAIError(readErr, types.ErrorCodeBadResponseBody, http.StatusInternalServerError)

@@ -355,6 +355,10 @@ func ReloadChannelCache(ctx context.Context) error {
 	if modelChannelPriorityErr != nil {
 		common.SysLog(common.LogText("failed to load model channel priorities for the cache: %s", modelChannelPriorityErr.Error()))
 	}
+	loadedModelKeyRouteIndex, modelKeyRouteErr := loadModelKeyRouteIndex()
+	if modelKeyRouteErr != nil {
+		common.SysLog(common.LogText("failed to load model key routes for the cache: %s", modelKeyRouteErr.Error()))
+	}
 
 	// sort by priority
 	for group, model2channels := range newGroup2model2channels {
@@ -400,6 +404,12 @@ func ReloadChannelCache(ctx context.Context) error {
 		// A slave can start before the additive table exists. Publish the ordinary
 		// channel snapshot with an empty index on the first failed load.
 		modelChannelPriorityIndex = make(map[string]map[string]map[int]int64)
+	}
+	if modelKeyRouteErr == nil {
+		modelKeyRouteIndex = loadedModelKeyRouteIndex
+	} else if modelKeyRouteIndex == nil {
+		// Keep ordinary routing available during an additive-table rollout.
+		modelKeyRouteIndex = make(map[string]map[string][]KeyRouteRef)
 	}
 	channelSyncLock.Unlock()
 	// Lock ordering: InvalidatePricingCache acquires updatePricingLock, and

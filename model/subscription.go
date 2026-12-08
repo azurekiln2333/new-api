@@ -788,8 +788,32 @@ func ExpireSubscriptionOrder(tradeNo string, expectedPaymentProvider string) err
 	})
 }
 
-// Admin bind (no payment). Creates a UserSubscription from a plan.
+// AdminBindSubscriptionResult reports the outcome of an admin grant. Notice is
+// set when the grant changed the user's group; ChargedQuota is the wallet quota
+// debited (0 when the grant was free) so the caller can audit it.
+type AdminBindSubscriptionResult struct {
+	Notice       *common.Message
+	ChargedQuota int
+}
+
+// AdminBindSubscription grants a subscription without payment.
 func AdminBindSubscription(userId int, planId int, sourceNote string) (*common.Message, error) {
+	result, err := adminBindSubscription(userId, planId, sourceNote, false)
+	if err != nil {
+		return nil, err
+	}
+	return result.Notice, nil
+}
+
+// AdminBindSubscriptionWithBalance grants a subscription and charges the plan
+// price from the user's wallet balance in the same transaction. An admin may
+// deduct even when the plan forbids user balance redemption, so allow_balance_pay
+// is intentionally not checked. Insufficient balance aborts the whole grant.
+func AdminBindSubscriptionWithBalance(userId int, planId int, sourceNote string) (*AdminBindSubscriptionResult, error) {
+	return adminBindSubscription(userId, planId, sourceNote, true)
+}
+
+func adminBindSubscription(userId int, planId int, sourceNote string, deductBalance bool) (*AdminBindSubscriptionResult, error) {
 	if userId <= 0 || planId <= 0 {
 		return nil, errors.New("invalid userId or planId")
 	}
@@ -797,12 +821,20 @@ func AdminBindSubscription(userId int, planId int, sourceNote string) (*common.M
 	if err != nil {
 		return nil, err
 	}
+	var chargedQuota int
 	groupChanged := false
 	err = DB.Transaction(func(tx *gorm.DB) error {
 		// 与 CompleteSubscriptionOrder 一致：先锁用户行，再做购买次数检查。
 		var userRow User
 		if err := lockForUpdate(tx).Select("id").Where("id = ?", userId).First(&userRow).Error; err != nil {
 			return err
+		}
+		if deductBalance {
+			var debitErr error
+			chargedQuota, debitErr = debitSubscriptionBalanceTx(tx, userId, plan)
+			if debitErr != nil {
+				return debitErr
+			}
 		}
 		subscription, err := CreateUserSubscriptionFromPlanTx(tx, userId, plan, "admin")
 		if err == nil {
@@ -813,11 +845,22 @@ func AdminBindSubscription(userId int, planId int, sourceNote string) (*common.M
 	if err != nil {
 		return nil, err
 	}
+	if chargedQuota > 0 {
+		if err := cacheDecrUserQuota(userId, int64(chargedQuota)); err != nil {
+			common.SysLog(common.LogText("failed to decrease user quota cache after admin subscription grant: %s", err.Error()))
+		}
+		RecordLog(userId, LogTypeTopup, common.NewMessage("Subscription purchased with balance, plan: {{plan}}, payment amount: {{amount}}, quota deducted: {{quota}}", map[string]any{
+			"plan":   plan.Title,
+			"amount": fmt.Sprintf("%.2f", plan.PriceAmount),
+			"quota":  chargedQuota,
+		}))
+	}
+	result := &AdminBindSubscriptionResult{ChargedQuota: chargedQuota}
 	if groupChanged {
 		refreshSubscriptionUserGroupCache(userId, common.LogText("admin subscription creation"))
-		return common.NewMessage("User group will be upgraded to {{group}}", map[string]any{"group": plan.UpgradeGroup}), nil
+		result.Notice = common.NewMessage("User group will be upgraded to {{group}}", map[string]any{"group": plan.UpgradeGroup})
 	}
-	return nil, nil
+	return result, nil
 }
 
 func calcSubscriptionBalanceQuota(priceAmount float64) (int, error) {
@@ -831,6 +874,34 @@ func calcSubscriptionBalanceQuota(priceAmount float64) (int, error) {
 		Mul(decimal.NewFromFloat(common.QuotaPerUnit)).
 		Ceil()
 	return common.WalletQuotaFromDecimalStrict(quota)
+}
+
+// debitSubscriptionBalanceTx converts the plan price into wallet quota and debits
+// it from the user's balance inside an existing transaction. It returns the
+// charged quota (0 for a free plan) and the existing insufficient-balance error
+// when the wallet cannot cover the price. It does not create the subscription.
+func debitSubscriptionBalanceTx(tx *gorm.DB, userId int, plan *SubscriptionPlan) (int, error) {
+	if tx == nil || plan == nil {
+		return 0, errors.New("invalid balance debit args")
+	}
+	requiredQuota, err := calcSubscriptionBalanceQuota(plan.PriceAmount)
+	if err != nil {
+		return 0, err
+	}
+	var user User
+	if err := lockForUpdate(tx).Where("id = ?", userId).First(&user).Error; err != nil {
+		return 0, err
+	}
+	if requiredQuota > 0 && user.Quota < requiredQuota {
+		return 0, common.NewMessage("Insufficient balance")
+	}
+	if requiredQuota > 0 {
+		if err := tx.Model(&User{}).Where("id = ?", userId).
+			Update("quota", gorm.Expr("quota - ?", requiredQuota)).Error; err != nil {
+			return 0, err
+		}
+	}
+	return requiredQuota, nil
 }
 
 // PurchaseSubscriptionWithBalance creates a subscription by deducting the user's wallet quota.
@@ -858,23 +929,9 @@ func PurchaseSubscriptionWithBalance(userId int, planId int) error {
 			return common.NewMessage("This plan does not allow balance redemption")
 		}
 
-		requiredQuota, err := calcSubscriptionBalanceQuota(plan.PriceAmount)
+		requiredQuota, err := debitSubscriptionBalanceTx(tx, userId, plan)
 		if err != nil {
 			return err
-		}
-
-		var user User
-		if err := lockForUpdate(tx).Where("id = ?", userId).First(&user).Error; err != nil {
-			return err
-		}
-		if requiredQuota > 0 && user.Quota < requiredQuota {
-			return common.NewMessage("Insufficient balance")
-		}
-		if requiredQuota > 0 {
-			if err := tx.Model(&User{}).Where("id = ?", userId).
-				Update("quota", gorm.Expr("quota - ?", requiredQuota)).Error; err != nil {
-				return err
-			}
 		}
 
 		subscription, err := CreateUserSubscriptionFromPlanTx(tx, userId, plan, PaymentMethodBalance)
