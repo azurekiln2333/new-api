@@ -70,13 +70,28 @@ export function MultiKeyConcurrencyEditor(props: {
           aria-describedby='key-concurrency-description'
           onChange={(event) => setLimitText(event.target.value)}
         />
-        <p id='key-concurrency-description' className='text-muted-foreground text-xs'>
-          {t('Inherited Keys share the channel limit. An independent Key limit adds capacity; 0 is unlimited.')}
+        <p
+          id='key-concurrency-description'
+          className='text-muted-foreground text-xs'
+        >
+          {t(
+            'Inherited Keys share the channel limit. An independent Key limit adds capacity; 0 is unlimited.'
+          )}
         </p>
-        {!valid && <p role='alert' className='text-destructive text-sm'>{t('max_concurrent_requests must be an integer between 0 and 1000000')}</p>}
+        {!valid && (
+          <p role='alert' className='text-destructive text-sm'>
+            {t(
+              'max_concurrent_requests must be an integer between 0 and 1000000'
+            )}
+          </p>
+        )}
       </div>
       <div className='flex justify-end gap-2'>
-        <Button variant='outline' disabled={props.isSaving} onClick={props.onCancel}>
+        <Button
+          variant='outline'
+          disabled={props.isSaving}
+          onClick={props.onCancel}
+        >
           {t('Cancel')}
         </Button>
         <Button
@@ -85,7 +100,9 @@ export function MultiKeyConcurrencyEditor(props: {
             if (valid) props.onSave(value)
           }}
         >
-          {props.isSaving && <Loader2 className='mr-2 size-4 animate-spin' aria-hidden />}
+          {props.isSaving && (
+            <Loader2 className='mr-2 size-4 animate-spin' aria-hidden />
+          )}
           {t('Save')}
         </Button>
       </div>

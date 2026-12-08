@@ -120,11 +120,11 @@ import type {
 import { ChannelBalanceDetails } from '../channel-balance-details'
 import { useChannels } from '../channels-provider'
 import type { ModelMappingDraftRequest } from '../model-mapping-editor'
+import { MultiKeyConcurrencyEditor } from './multi-key-concurrency-editor'
 import { MultiKeyDedupDialog } from './multi-key-dedup-dialog'
 import { MultiKeyModelMappingEditor } from './multi-key-model-mapping-editor'
 import { MultiKeyModelsEditor } from './multi-key-models-editor'
 import { MultiKeyQuotaEditor } from './multi-key-quota-editor'
-import { MultiKeyConcurrencyEditor } from './multi-key-concurrency-editor'
 import { StatisticsCard } from './multi-key-statistics-card'
 import { MultiKeySyncDialog } from './multi-key-sync-dialog'
 import { MultiKeyTableRowActions } from './multi-key-table-row-actions'
@@ -869,35 +869,57 @@ export function MultiKeyManageDialog({
   const saveConcurrency = async (limit: number | null) => {
     const target = concurrencyEditor
     if (
-      !target || !canEditSensitive || concurrencyWrite.current ||
-      !target.keyStatus.id || !target.keyStatus.rev ||
-      (limit !== null && (!Number.isSafeInteger(limit) || limit < 0 || limit > 1000000))
-    ) return
+      !target ||
+      !canEditSensitive ||
+      concurrencyWrite.current ||
+      !target.keyStatus.id ||
+      !target.keyStatus.rev ||
+      (limit !== null &&
+        (!Number.isSafeInteger(limit) || limit < 0 || limit > 1000000))
+    )
+      return
     const session = editorSession.current
     concurrencyWrite.current = true
     setIsSavingConcurrency(true)
     try {
-      const response = requireServerSuccess(await setMultiKeyConcurrency({
-        channelId: target.channelId,
-        keyEntryId: target.keyStatus.id,
-        expectedRev: target.keyStatus.rev,
-        maxConcurrentRequests: limit,
-      }))
+      const response = requireServerSuccess(
+        await setMultiKeyConcurrency({
+          channelId: target.channelId,
+          keyEntryId: target.keyStatus.id,
+          expectedRev: target.keyStatus.rev,
+          maxConcurrentRequests: limit,
+        })
+      )
       if (session !== editorSession.current) return
       const saved = response.data
       if (
-        !saved || saved.key_entry_id !== target.keyStatus.id ||
-        !Number.isSafeInteger(saved.rev) || saved.rev <= target.keyStatus.rev ||
+        !saved ||
+        saved.key_entry_id !== target.keyStatus.id ||
+        !Number.isSafeInteger(saved.rev) ||
+        saved.rev <= target.keyStatus.rev ||
         saved.max_concurrent_requests !== limit
-      ) throw new Error('Channel key configuration changed, reload and retry')
-      setKeys((current) => current.map((key) => key.id === saved.key_entry_id
-        ? { ...key, rev: saved.rev, max_concurrent_requests: saved.max_concurrent_requests }
-        : key))
+      )
+        throw new Error('Channel key configuration changed, reload and retry')
+      setKeys((current) =>
+        current.map((key) =>
+          key.id === saved.key_entry_id
+            ? {
+                ...key,
+                rev: saved.rev,
+                max_concurrent_requests: saved.max_concurrent_requests,
+              }
+            : key
+        )
+      )
       setRevision(saved.revision)
       setConcurrencyEditor(null)
       toast.success(getServerMessage(response) || t('Operation successful'))
-      void queryClient.invalidateQueries({ queryKey: channelsQueryKeys.lists() })
-      void queryClient.invalidateQueries({ queryKey: channelsQueryKeys.multiKeyStatus(target.channelId) })
+      void queryClient.invalidateQueries({
+        queryKey: channelsQueryKeys.lists(),
+      })
+      void queryClient.invalidateQueries({
+        queryKey: channelsQueryKeys.multiKeyStatus(target.channelId),
+      })
       void loadKeyStatus()
     } catch (error: unknown) {
       if (session !== editorSession.current) return
@@ -1854,7 +1876,12 @@ export function MultiKeyManageDialog({
           </Dialog>
 
           <Dialog
-            open={open && canEditSensitive && concurrencyEditor !== null && concurrencyEditor.channelId === currentRow.id}
+            open={
+              open &&
+              canEditSensitive &&
+              concurrencyEditor !== null &&
+              concurrencyEditor.channelId === currentRow.id
+            }
             onOpenChange={(next) => {
               if (!next && !isSavingConcurrency) setConcurrencyEditor(null)
             }}
@@ -2269,7 +2296,10 @@ export function MultiKeyManageDialog({
                           setRemarkEditor(null)
                           setUserEditor(null)
                           setQuotaEditor(null)
-                          setConcurrencyEditor({ channelId: currentRow.id, keyStatus })
+                          setConcurrencyEditor({
+                            channelId: currentRow.id,
+                            keyStatus,
+                          })
                         }}
                         onEditRemark={(keyStatus) => {
                           setConcurrencyEditor(null)

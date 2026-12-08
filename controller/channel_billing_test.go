@@ -362,7 +362,7 @@ func TestChannelBalanceManagementDatabaseMatrix(t *testing.T) {
 				})
 				require.NoError(t, err)
 				require.NoError(t, db.Model(&model.Channel{}).Where("id = ?", channel.Id).Updates(map[string]any{
-					"setting": `{"max_concurrent_requests":1}`,
+					"setting":         `{"max_concurrent_requests":1}`,
 					"header_override": `{"X-Key":"{api_key}","X-Static":"current","Host":"balance.example"}`,
 				}).Error)
 				ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)

@@ -2750,7 +2750,9 @@ const keyConcurrencyTranslations = {
   },
 }
 
-for (const [locale, translations] of Object.entries(keyConcurrencyTranslations)) {
+for (const [locale, translations] of Object.entries(
+  keyConcurrencyTranslations
+)) {
   Object.assign(newKeys[locale], translations)
 }
 
