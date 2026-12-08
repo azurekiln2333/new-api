@@ -49,6 +49,7 @@ const STATUS_RELATED_KEYS = new Set([
   'RegisterEnabled',
   'InviteRegisterEnabled',
   'RegisterAffiliateLinkEnabled',
+  'AffiliateCardEnabled',
   'LogConsumeEnabled',
   'log_setting.user_export_enabled',
   'log_setting.max_range_days',

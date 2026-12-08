@@ -91,6 +91,7 @@ func GetStatus(c *gin.Context) {
 		"register_enabled":              common.RegisterEnabled,
 		"invite_register_enabled":       common.InviteRegisterEnabled,
 		"affiliate_link_enabled":        common.RegisterAffiliateLinkEnabled,
+		"affiliate_card_enabled":        common.AffiliateCardEnabled,
 		"password_login_enabled":        common.PasswordLoginEnabled,
 		"password_register_enabled":     common.PasswordRegisterEnabled,
 		"default_use_auto_group":        setting.DefaultUseAutoGroup,

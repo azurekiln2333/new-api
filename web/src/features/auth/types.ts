@@ -135,6 +135,7 @@ export interface SystemStatus {
     register_enabled?: boolean
     invite_register_enabled?: boolean
     affiliate_link_enabled?: boolean
+    affiliate_card_enabled?: boolean
     password_login_enabled?: boolean
     password_login_encryption_enabled?: boolean
     password_register_enabled?: boolean
@@ -185,6 +186,7 @@ export interface SystemStatus {
   register_enabled?: boolean
   invite_register_enabled?: boolean
   affiliate_link_enabled?: boolean
+  affiliate_card_enabled?: boolean
   password_login_enabled?: boolean
   password_login_encryption_enabled?: boolean
   password_register_enabled?: boolean
