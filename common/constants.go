@@ -83,6 +83,11 @@ var LoginVerificationRequiredEnabled = false
 // a registration entitlement; it only attributes the inviter and its rewards.
 var RegisterAffiliateLinkEnabled = true
 
+// AffiliateCardEnabled only controls whether the console shows the wallet
+// referral card. It never gates attribution, stored rewards or their transfer,
+// so hiding the card cannot take a user's earned referral quota away.
+var AffiliateCardEnabled = true
+
 var EmailDomainRestrictionEnabled = false // 是否启用邮箱域名限制
 var EmailAliasRestrictionEnabled = false  // 是否启用邮箱别名限制
 var EmailDomainWhitelist = []string{
