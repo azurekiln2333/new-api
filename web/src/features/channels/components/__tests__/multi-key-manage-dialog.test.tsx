@@ -1308,7 +1308,9 @@ test('saving a mapping from a list-free all-model draft keeps all channel models
   )
   await selectKeyMenuAction(user, 'Set Models')
   const scope = await screen.findByRole('dialog', { name: 'Allowed Models' })
-  expect(within(scope).getByRole('switch', { name: 'All models' })).toBeChecked()
+  expect(
+    within(scope).getByRole('switch', { name: 'All models' })
+  ).toBeChecked()
   await user.click(within(scope).getByRole('button', { name: 'Model Mapping' }))
   const mapping = await screen.findByRole('dialog', { name: 'Model Mapping' })
   const target = await within(mapping).findByRole('combobox', {

@@ -783,7 +783,10 @@ export function MultiKeyManageDialog({
       ])
       const mappingModels = extractMappingSourceModels(
         savedMapping.model_mapping
-      ).filter((model) => !previousModels.has(model))
+      ).filter(
+        (model) =>
+          !previousModels.has(model) && savedMapping.models.includes(model)
+      )
       setKeys((current) =>
         current.map((key) =>
           key.id === savedMapping.key_entry_id
