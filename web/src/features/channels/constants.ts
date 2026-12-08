@@ -244,9 +244,11 @@ export const CHANNEL_STATUS_LABELS = {
 } as const
 
 export const CHANNEL_STATUS_OPTIONS = [
-  { value: 'all', label: 'All Status' },
+  { value: 'all', label: 'All' },
   { value: 'enabled', label: 'Enabled' },
   { value: 'disabled', label: 'Disabled' },
+  { value: 'hidden', label: 'Hidden' },
+  { value: 'not-hidden', label: 'Not hidden' },
 ] as const
 
 export const CHANNEL_STATUS_CONFIG = {

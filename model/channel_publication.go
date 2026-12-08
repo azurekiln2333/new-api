@@ -551,7 +551,7 @@ func UpdateChannelConfigAtomic(channelID int, edit ChannelConfigEdit) (*Channel,
 			// stored now carries both the requested configuration and the reconciled
 			// key projection, so writing it keeps the row, the allocation rows and the
 			// ability rows describing the same set of keys and scopes.
-			if err := tx.Model(&Channel{}).Where("id = ?", channelID).Updates(&stored).Error; err != nil {
+			if err := tx.Model(&Channel{}).Where("id = ?", channelID).Omit("hidden").Updates(&stored).Error; err != nil {
 				return err
 			}
 		} else if len(updates) > 0 {
