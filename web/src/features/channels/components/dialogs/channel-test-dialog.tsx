@@ -273,18 +273,16 @@ const AUTO_TEST_KEY = 'auto'
 const KEY_CONFIGURATION_CHANGED =
   'Channel key configuration changed, reload and retry'
 
-// Explicit key scope controls both visible models and dispatch. An empty
-// allowlist denies every model; only an all-model or unrestricted legacy key
-// serves every configured channel model. A server-computed testable list, when
-// present, already accounts for the Key's effective routing and wins.
+// Saved names always bound the visible and tested scope, even if an older
+// response calls it all or projects a broader testable list. Only an explicit
+// all mode without saved names can use the channel's testable catalog.
 function keyServesModel(key: KeyStatus, model: string) {
-  if (Array.isArray(key.testable_models)) {
-    return key.testable_models.includes(model)
-  }
   const models = key.models ?? []
-  if (key.scope_mode === 'all') return true
-  if (key.scope_mode === 'allowlist') return models.includes(model)
-  return !models.length || models.includes(model)
+  if (models.length > 0) return models.includes(model)
+  if (key.scope_mode !== 'all') return false
+  return (
+    !Array.isArray(key.testable_models) || key.testable_models.includes(model)
+  )
 }
 
 function getKeyDisabledReason(key: KeyStatus) {
@@ -882,9 +880,13 @@ function ChannelTestDialogContent({
     // The administrator's scope override still requires an admitted Key and a
     // compatible endpoint before including every configured channel model.
     if (testAllChannelModels) return models
-    return models.filter((model) => keyServesModel(selectedKey, model))
+    const keyModels = selectedKey.models?.length ? selectedKey.models : models
+    return keyModels.filter(
+      (model) => !removedModels.has(model) && keyServesModel(selectedKey, model)
+    )
   }, [
     models,
+    removedModels,
     selectedKey,
     selectedKeyStale,
     selectedTestKey,

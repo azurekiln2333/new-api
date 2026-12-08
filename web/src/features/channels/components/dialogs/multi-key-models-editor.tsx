@@ -44,7 +44,7 @@ type MultiKeyModelsEditorProps = {
   expectedRev?: number
   initialScopeMode?: 'all' | 'allowlist'
   channelModels: string[]
-  /** The initial allowlist, if any; scope mode is tracked independently. */
+  /** A nonempty saved list always takes precedence over a legacy all mode. */
   initialModels: string[]
   /** Sources committed by a mapping save; merge without resetting the draft. */
   mappingModelAdditions?: { revision: number; models: string[] }
@@ -65,9 +65,7 @@ type MultiKeyModelsEditorProps = {
 export function MultiKeyModelsEditor(props: MultiKeyModelsEditorProps) {
   const { t } = useTranslation()
   const [allModels, setAllModels] = useState(
-    props.initialScopeMode
-      ? props.initialScopeMode === 'all'
-      : props.initialModels.length === 0
+    props.initialModels.length === 0 && props.initialScopeMode === 'all'
   )
   const [models, setModels] = useState<string[]>(props.initialModels)
   const [upstreamModels, setUpstreamModels] = useState<string[] | null>(null)
@@ -76,8 +74,9 @@ export function MultiKeyModelsEditor(props: MultiKeyModelsEditorProps) {
 
   useLayoutEffect(() => {
     const additions = props.mappingModelAdditions
-    if (!additions) return
+    if (!additions || additions.models.length === 0) return
     setModels((current) => [...new Set([...current, ...additions.models])])
+    setAllModels(false)
   }, [props.mappingModelAdditions])
 
   useLayoutEffect(() => {

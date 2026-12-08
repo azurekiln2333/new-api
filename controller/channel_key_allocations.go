@@ -458,13 +458,21 @@ func handleChannelKeyAllocationAction(c *gin.Context, channel *model.Channel, re
 					sources = append(sources, source)
 				}
 				slices.Sort(sources)
-				models, err := common.Marshal(mergeModelNames(entry.KeyModels(), sources))
-				if err != nil {
-					return nil, nil, err
+				// A mapping Save on an all-mode Key with no saved list must not
+				// write the aliases as its own allowlist, which would narrow the
+				// Key to those names. The aliases still join the channel catalog
+				// below, so the Key keeps serving them. Keys that already own a
+				// list (or an explicit allowlist) keep today's merge.
+				if entry.ScopeMode == "allowlist" || len(entry.KeyModels()) > 0 {
+					models, err := common.Marshal(mergeModelNames(entry.KeyModels(), sources))
+					if err != nil {
+						return nil, nil, err
+					}
+					// Keep existing order and scope: SetKeyModels sorts the whole
+					// list and infers a scope, while a mapping Save only adds
+					// source IDs.
+					entry.Models = string(models)
 				}
-				// Keep existing order and scope: SetKeyModels sorts the whole list
-				// and infers a scope, while a mapping Save only adds source IDs.
-				entry.Models = string(models)
 				current.Models = strings.Join(mergeModelNames(current.GetModels(), sources), ",")
 			}
 		case "set_key_remark":
