@@ -142,6 +142,7 @@ function mockChannelTest(
             keys: keys.map((key) => ({
               id: String(101 + key.index),
               rev: 1,
+              scope_mode: 'all',
               ...key,
             })),
             total: Math.max(keys.length, channelInfo?.multi_key_size ?? 0),
@@ -622,9 +623,9 @@ test.each<{
     visible: [],
   },
   {
-    label: 'an unrestricted legacy key',
+    label: 'an empty legacy scope without an explicit all-model choice',
     models: [],
-    visible: ['model-a', 'model-b'],
+    visible: [],
   },
   {
     label: 'an all-model key',
@@ -633,10 +634,10 @@ test.each<{
     visible: ['model-a', 'model-b'],
   },
   {
-    label: 'an all-model key with a stale model list',
+    label: 'a saved model list with a stale all mode',
     models: ['model-b'],
     scopeMode: 'all',
-    visible: ['model-a', 'model-b'],
+    visible: ['model-b'],
   },
 ])(
   '$label filters visible and tested models without fallback',
@@ -700,6 +701,63 @@ test.each<{
         },
       }))
     )
+  }
+)
+
+test.each(['all', 'allowlist', undefined] as const)(
+  'a Key with a complete saved list and %s scope filters out later channel-only models and keeps Key-only names',
+  async (scopeMode) => {
+    const { get } = renderDialog(
+      makeChannel({ models: 'model-a,model-b,channel-only' }),
+      [
+        {
+          index: 0,
+          status: 1,
+          key_preview: 'sk-…mnop',
+          scope_mode: scopeMode,
+          models: ['model-a', 'model-b', 'key-only'],
+          // An older server projected only the channel catalog. Saved names
+          // must neither gain channel-only names nor lose Key-only names.
+          testable_models: ['model-a', 'model-b', 'channel-only'],
+        },
+      ]
+    )
+    const user = userEvent.setup()
+    const selector = await screen.findByRole('combobox', { name: 'Tested key' })
+    const autoTable = screen.getByRole('table')
+    expect(within(autoTable).getByText('channel-only')).toBeVisible()
+    expect(within(autoTable).queryByText('key-only')).not.toBeInTheDocument()
+    await user.click(selector)
+    await user.click(
+      await screen.findByRole('option', { name: '1 · sk-…mnop · Enabled' })
+    )
+    const keyTable = screen.getByRole('table')
+    for (const model of ['model-a', 'model-b', 'key-only']) {
+      expect(within(keyTable).getByText(model)).toBeVisible()
+    }
+    expect(within(keyTable).queryByText('channel-only')).not.toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Test all 3 models' }))
+    await waitFor(() =>
+      expect(
+        screen.getByRole('button', { name: 'Test all 3 models' })
+      ).toBeEnabled()
+    )
+    expect(get.mock.calls.map(([, config]) => config?.params)).toEqual(
+      ['model-a', 'model-b', 'key-only'].map((model) => ({
+        model,
+        stream: true,
+        key_index: 0,
+        key_entry_id: '101',
+        expected_rev: 1,
+      }))
+    )
+    await user.click(selector)
+    await user.click(
+      await screen.findByRole('option', { name: 'Auto (by tested model)' })
+    )
+    const restored = screen.getByRole('table')
+    expect(within(restored).getByText('channel-only')).toBeVisible()
+    expect(within(restored).queryByText('key-only')).not.toBeInTheDocument()
   }
 )
 
@@ -1429,7 +1487,7 @@ test('switching keys after all-channel mode clears the override for the new key'
 
 test.each([
   {
-    label: 'authoritative empty list despite legacy all scope',
+    label: 'saved nonempty scope despite an empty server list',
     key: {
       id: '101',
       rev: 2,
@@ -1440,8 +1498,8 @@ test.each([
       scope_mode: 'all' as const,
       testable_models: [],
     },
-    shown: [] as string[],
-    button: 'Test all 0 models',
+    shown: ['model-a'],
+    button: 'Test all 1 models',
   },
   {
     label: 'all scope',
@@ -1458,20 +1516,35 @@ test.each([
     button: 'Test all 2 models',
   },
   {
-    label: 'legacy key without scope fields',
+    label: 'explicit all scope with an empty server testable list',
     key: {
       id: '101',
       rev: 2,
       index: 0,
       status: 1,
       key_preview: 'sk-…mnop',
+      scope_mode: 'all' as const,
+      testable_models: [],
+    },
+    shown: [] as string[],
+    button: 'Test all 0 models',
+  },
+  {
+    label: 'empty allowlist despite an overbroad server list',
+    key: {
+      id: '101',
+      rev: 2,
+      index: 0,
+      status: 1,
+      key_preview: 'sk-…mnop',
+      scope_mode: 'allowlist' as const,
       testable_models: ['model-a', 'model-b'],
     },
-    shown: ['model-a', 'model-b'],
-    button: 'Test all 2 models',
+    shown: [] as string[],
+    button: 'Test all 0 models',
   },
 ])(
-  'the server testable models win for a $label key',
+  'saved scope bounds the server testable models for a $label Key',
   async ({ button, key, shown }) => {
     const { get } = renderDialog(makeChannel(), [key])
     const user = userEvent.setup()
@@ -1493,7 +1566,7 @@ test.each([
   }
 )
 
-test('a key whose server testable models map aliases accepts the mapped model', async () => {
+test('a Key keeps its saved alias instead of substituting server-projected channel models', async () => {
   const { get } = renderDialog(makeChannel(), [
     {
       id: '101',
@@ -1511,14 +1584,16 @@ test('a key whose server testable models map aliases accepts the mapped model', 
   await user.click(
     await screen.findByRole('option', { name: '1 · sk-…mnop · Enabled' })
   )
-  const row = await testModelRow('model-a')
+  expect(screen.queryByText('model-a')).not.toBeInTheDocument()
+  expect(screen.queryByText('model-b')).not.toBeInTheDocument()
+  const row = await testModelRow('public-alias')
   await user.click(row.getByRole('button', { name: 'Test Connection' }))
   await waitFor(() =>
     expect(get).toHaveBeenCalledWith(
       '/api/channel/test/7',
       expect.objectContaining({
         params: {
-          model: 'model-a',
+          model: 'public-alias',
           stream: true,
           key_index: 0,
           key_entry_id: '101',
@@ -1552,6 +1627,7 @@ test('a key beyond the first server page stays selectable and testable', async (
             index: 100,
             status: 1,
             key_preview: 'page…two',
+            scope_mode: 'all',
           },
         ],
         total: 101,
@@ -1613,6 +1689,7 @@ test.each(['revised', 'removed'])(
       index: 0,
       status: 1,
       key_preview: 'page…one',
+      scope_mode: 'all',
     }
     const { get, post } = renderDialog(
       makeChannel({
@@ -1645,6 +1722,7 @@ test.each(['revised', 'removed'])(
           index: 100,
           status: 1,
           key_preview: 'page…two',
+          scope_mode: 'all',
         })
       } else if (change === 'revised') {
         keys.push({ ...selectedKey, rev: 2 })
@@ -1730,6 +1808,7 @@ test('changing Key pages aborts the old page and ignores its late response', asy
               index: 100,
               status: 1,
               key_preview: 'page…two',
+              scope_mode: 'all',
             },
           ],
           page: 2,

@@ -89,9 +89,12 @@ export interface ApiResponse<T = unknown> {
 // ============================================================================
 
 export interface SystemStatus {
+  /** Unix seconds for the earliest admin/root creation; zero means unavailable. */
+  site_started_at?: number
   success?: boolean
   message?: string
   data?: {
+    site_started_at?: number
     version?: string
     system_name?: string
     logo?: string

@@ -384,12 +384,13 @@ export interface KeyStatus {
   disabled_time?: number
   reason?: string
   key_preview?: string
-  // An empty allowlist denies all models; legacy rows may omit scope_mode.
+  // A nonempty saved list is always an allowlist, even with legacy all mode.
+  // Empty lists use the channel catalog only when scope_mode is explicitly all.
   models?: string[]
   /**
-   * Channel models this allocation may be tested with, computed by the server
-   * from the Key scope and its effective routing. Absent from older servers;
-   * callers fall back to the scope fields above.
+   * Saved Key model names that may be tested, including names outside the
+   * channel catalog; all-mode Keys without a saved list use channel models.
+   * Absent from older servers; never broadens a nonempty saved list.
    */
   testable_models?: string[]
   // User that exclusively owns this key; absent or 0 = public key.
