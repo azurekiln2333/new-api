@@ -6,6 +6,7 @@ import (
 	"math"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 
@@ -91,6 +92,29 @@ func updatePluginChannelBalance(channel *model.Channel, plugin *jsplugin.LoadedP
 }
 
 func updatePluginChannelBalanceContext(ctx context.Context, channel *model.Channel, plugin *jsplugin.LoadedPlugin, enabledOnly bool) ([]pluginKeyBalance, *model.ChannelBalanceDetail, error) {
+	if channel == nil {
+		return nil, nil, fmt.Errorf("channel not found")
+	}
+	requested := channel
+	initial := channel
+	if channel.Id > 0 {
+		var err error
+		initial, err = model.ReadChannelKeyEntriesSnapshot(ctx, channel.Id)
+		if err != nil {
+			return nil, nil, err
+		}
+		if !service.ChannelBalanceSourceMatches(initial, requested) {
+			return nil, nil, service.ErrChannelBalanceSourceChanged
+		}
+		if len(requested.KeyEntryIDs) > 0 && !slices.Equal(initial.KeyEntryIDs, requested.KeyEntryIDs) {
+			return nil, nil, service.ErrChannelBalanceSourceChanged
+		}
+	}
+	currentPlugin, ok := service.PluginOfChannel(initial)
+	if !ok || plugin == nil || currentPlugin.Meta.Key != plugin.Meta.Key || !pluginReportsBalance(currentPlugin) {
+		return nil, nil, fmt.Errorf("channel balance plugin changed during admission")
+	}
+	channel, plugin = initial, currentPlugin
 	keys := []string{strings.TrimSpace(channel.Key)}
 	if channel.ChannelInfo.IsMultiKey {
 		keys = channel.GetKeys()
@@ -176,6 +200,38 @@ func updatePluginChannelBalanceContext(ctx context.Context, channel *model.Chann
 	return balances, detail, nil
 }
 
+func validatePluginBalanceSource(channel *model.Channel, plugin *jsplugin.LoadedPlugin, index int, key string, enabledOnly bool, expectedEntryID int64) (*jsplugin.LoadedPlugin, error) {
+	if channel == nil || plugin == nil {
+		return nil, fmt.Errorf("channel balance plugin changed during admission")
+	}
+	if enabledOnly && channel.Status != common.ChannelStatusEnabled {
+		return nil, fmt.Errorf("channel is no longer enabled")
+	}
+	currentPlugin, ok := service.PluginOfChannel(channel)
+	if !ok || currentPlugin.Meta.Key != plugin.Meta.Key || !pluginReportsBalance(currentPlugin) {
+		return nil, fmt.Errorf("channel balance plugin changed during admission")
+	}
+	keys := []string{strings.TrimSpace(channel.Key)}
+	if channel.ChannelInfo.IsMultiKey {
+		keys = channel.GetKeys()
+	}
+	if index < 0 || index >= len(keys) || keys[index] != key {
+		return nil, fmt.Errorf("channel balance key changed during admission")
+	}
+	if channel.ChannelInfo.KeyEntryRevision > 0 && expectedEntryID > 0 {
+		allocation, exists := channel.ChannelAllocationByPosition(index)
+		if !exists || allocation.EntryID != expectedEntryID {
+			return nil, fmt.Errorf("channel balance key changed during admission")
+		}
+	}
+	if enabledOnly && channel.ChannelInfo.IsMultiKey {
+		if status, ok := channel.ChannelInfo.MultiKeyStatusList[index]; ok && status != common.ChannelStatusEnabled {
+			return nil, fmt.Errorf("channel balance key is no longer enabled")
+		}
+	}
+	return currentPlugin, nil
+}
+
 // queryPluginKeyBalance queries the balance of one key line of a task plugin
 // channel through the channel's proxy, TLS setting and header overrides.
 func queryPluginKeyBalance(ctx context.Context, channel *model.Channel, plugin *jsplugin.LoadedPlugin, index int, key string) (jsplugin.BalanceResult, error) {
@@ -186,31 +242,38 @@ func queryPluginKeyBalance(ctx context.Context, channel *model.Channel, plugin *
 func queryPluginKeyBalanceWithPolicy(ctx context.Context, channel *model.Channel, plugin *jsplugin.LoadedPlugin, index int, key string, enabledOnly bool) (jsplugin.BalanceResult, *model.Channel, error) {
 	ctx, cancel := context.WithTimeout(ctx, balanceQueryTimeout)
 	defer cancel()
+	if channel == nil {
+		return jsplugin.BalanceResult{}, nil, fmt.Errorf("channel not found")
+	}
+	selected := channel
+	if channel.Id > 0 {
+		var err error
+		selected, err = model.ReadChannelKeyEntriesSnapshot(ctx, channel.Id)
+		if err != nil {
+			return jsplugin.BalanceResult{}, nil, err
+		}
+	}
+	expectedEntryID := int64(0)
+	if allocation, exists := channel.ChannelAllocationByPosition(index); exists {
+		expectedEntryID = allocation.EntryID
+	}
+	selectedPlugin, err := validatePluginBalanceSource(selected, plugin, index, key, enabledOnly, expectedEntryID)
+	if err != nil {
+		return jsplugin.BalanceResult{}, nil, err
+	}
+	if !service.ChannelBalanceSourceMatches(selected, channel) {
+		return jsplugin.BalanceResult{}, nil, service.ErrChannelBalanceSourceChanged
+	}
 	admission := service.NewChannelDiagnosticAdmission(ctx, 0)
 	defer admission.Close()
-	current, lease, err := acquireBalanceChannel(ctx, channel, admission, index)
+	current, lease, err := acquireBalanceChannelSnapshot(ctx, selected, admission, index)
 	if err != nil {
 		return jsplugin.BalanceResult{}, nil, err
 	}
 	defer lease.Release()
-	if enabledOnly && current.Status != common.ChannelStatusEnabled {
-		return jsplugin.BalanceResult{}, nil, fmt.Errorf("channel is no longer enabled")
-	}
-	currentPlugin, ok := service.PluginOfChannel(current)
-	if !ok || currentPlugin.Meta.Key != plugin.Meta.Key || !pluginReportsBalance(currentPlugin) {
-		return jsplugin.BalanceResult{}, nil, fmt.Errorf("channel balance plugin changed during admission")
-	}
-	keys := []string{strings.TrimSpace(current.Key)}
-	if current.ChannelInfo.IsMultiKey {
-		keys = current.GetKeys()
-	}
-	if index < 0 || index >= len(keys) || keys[index] != key {
-		return jsplugin.BalanceResult{}, nil, fmt.Errorf("channel balance key changed during admission")
-	}
-	if enabledOnly && current.ChannelInfo.IsMultiKey {
-		if status, ok := current.ChannelInfo.MultiKeyStatusList[index]; ok && status != common.ChannelStatusEnabled {
-			return jsplugin.BalanceResult{}, nil, fmt.Errorf("channel balance key is no longer enabled")
-		}
+	currentPlugin, err := validatePluginBalanceSource(current, selectedPlugin, index, key, enabledOnly, expectedEntryID)
+	if err != nil {
+		return jsplugin.BalanceResult{}, nil, err
 	}
 	ctx = lease.Context()
 	channel, plugin = current, currentPlugin

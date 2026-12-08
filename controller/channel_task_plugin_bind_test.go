@@ -45,12 +45,16 @@ func setupTaskPluginBindChannelTest(t *testing.T) {
 	model.LOG_DB = database
 	require.NoError(t, authz.Init(database))
 	t.Cleanup(func() {
-		assert.NoError(t, service.FlushChannelCapacityDrains(context.Background()))
-		require.NoError(t, sqlDB.Close())
-		common.IsMasterNode = wasMaster
-		common.RedisEnabled = previousRedisEnabled
-		model.DB = originalDB
-		model.LOG_DB = originalLogDB
+		defer func() {
+			common.IsMasterNode = wasMaster
+			common.RedisEnabled = previousRedisEnabled
+			model.DB = originalDB
+			model.LOG_DB = originalLogDB
+		}()
+		defer func() { require.NoError(t, sqlDB.Close()) }()
+		// Release callbacks registered by each test run first (LIFO). The
+		// idle participant must be published while its owning pool is open.
+		require.NoError(t, service.FlushChannelCapacityDrains(context.Background()))
 	})
 }
 

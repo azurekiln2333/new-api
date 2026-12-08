@@ -639,19 +639,17 @@ func updateChannelBalanceContext(ctx context.Context, channel *model.Channel) (r
 	return updateBuiltinChannelBalance(ctx, channel, false)
 }
 
-// acquireBalanceChannel reserves the fixed channel for a complete balance
-// operation, then reloads its current configuration before any upstream work.
-func acquireBalanceChannel(ctx context.Context, channel *model.Channel, admission *service.ChannelDiagnosticAdmission, positions ...int) (*model.Channel, *service.ChannelCapacityLease, error) {
-	if channel.Id > 0 && len(channel.KeyEntryIDs) == 0 {
-		current, err := model.ReadChannelKeyEntriesSnapshot(ctx, channel.Id)
-		if err != nil {
-			return nil, nil, err
-		}
-		channel = current
-	}
-	position := 0
-	if len(positions) > 0 {
-		position = positions[0]
+// acquireBalanceChannel admits against one authoritative initial snapshot. The
+// caller resolves that snapshot and validates any operation-specific source
+// before entering the wait queue. After every grant this revalidates the same
+// allocation ID, revision and credential; it never follows a replacement.
+func acquireBalanceChannel(ctx context.Context, channel *model.Channel, admission *service.ChannelDiagnosticAdmission, position int) (*model.Channel, *service.ChannelCapacityLease, error) {
+	return acquireBalanceChannelSnapshot(ctx, channel, admission, position)
+}
+
+func acquireBalanceChannelSnapshot(ctx context.Context, channel *model.Channel, admission *service.ChannelDiagnosticAdmission, position int) (*model.Channel, *service.ChannelCapacityLease, error) {
+	if channel == nil {
+		return nil, nil, errors.New("channel not found")
 	}
 	allocation, err := service.DiagnosticChannelAllocation(channel, position, ctx)
 	if err != nil {
@@ -704,7 +702,17 @@ func updateBuiltinChannelBalance(ctx context.Context, channel *model.Channel, en
 	defer cancel()
 	admission := service.NewChannelDiagnosticAdmission(ctx, 0)
 	defer admission.Close()
-	current, lease, err := acquireBalanceChannel(ctx, channel, admission)
+	current := channel
+	if channel != nil && channel.Id > 0 {
+		current, err = model.ReadChannelKeyEntriesSnapshot(ctx, channel.Id)
+		if err != nil {
+			return result, err
+		}
+	}
+	if enabledOnly && current.Status != common.ChannelStatusEnabled {
+		return result, errors.New("channel is no longer enabled")
+	}
+	current, lease, err := acquireBalanceChannel(ctx, current, admission, 0)
 	if err != nil {
 		return result, err
 	}

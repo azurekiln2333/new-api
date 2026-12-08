@@ -34,6 +34,19 @@ import (
 	"gorm.io/gorm"
 )
 
+// channelCapacityAllocationForTest reads the same authoritative identity that
+// request admission uses. Legacy channel-only leases do not occupy Key pools.
+func channelCapacityAllocationForTest(t *testing.T, channelID, position int) model.ChannelAllocation {
+	t.Helper()
+	channel, err := model.ReadChannelKeyEntriesSnapshot(t.Context(), channelID)
+	require.NoError(t, err)
+	allocation, ok := channel.ChannelAllocationByPosition(position)
+	require.True(t, ok)
+	require.Positive(t, allocation.EntryID)
+	require.Positive(t, allocation.Revision)
+	return allocation
+}
+
 // TestChannelWaitRouting uses actual HTTP streams: receiving the first comment
 // is the barrier proving the request is parked, before releasing a held slot or
 // changing channel policy. No recorder is read concurrently with a writer.
@@ -151,7 +164,9 @@ func TestChannelWaitRouting(t *testing.T) {
 			var held []*service.ChannelCapacityLease
 			if tc.local {
 				for i := range channels {
-					lease, apiErr := service.AcquireChannelCapacity(context.Background(), channels[i].Id, channels[i].GetSetting())
+					allocation := channelCapacityAllocationForTest(t, channels[i].Id, 0)
+					require.Nil(t, allocation.MaxConcurrentRequests, "the held Key inherits the channel's shared pool")
+					lease, apiErr := service.AcquireAllocationChannelCapacity(context.Background(), allocation)
 					require.Nil(t, apiErr)
 					held = append(held, lease)
 					t.Cleanup(lease.Release)
@@ -320,7 +335,7 @@ func TestChannelWaitRouting(t *testing.T) {
 			assert.Len(t, logs, tc.wantCharge, "busy attempts and canceled waits must never settle")
 			for i, lease := range held {
 				lease.Release()
-				probe, apiErr := service.AcquireChannelCapacity(context.Background(), channels[i].Id, channels[i].GetSetting())
+				probe, apiErr := service.AcquireAllocationChannelCapacity(context.Background(), channelCapacityAllocationForTest(t, channels[i].Id, 0))
 				require.Nil(t, apiErr, "completed or canceled wait must release its slot")
 				probe.Release()
 			}
@@ -517,7 +532,7 @@ func TestRequestPolicyUpstreamHTTPFailover(t *testing.T) {
 				case <-time.After(3 * time.Second):
 					t.Fatal("timed-out A was not canceled before the successful B response")
 				}
-				lease, capacityErr := service.AcquireChannelCapacity(context.Background(), channels[0].Id, channels[0].GetSetting())
+				lease, capacityErr := service.AcquireAllocationChannelCapacity(context.Background(), channelCapacityAllocationForTest(t, channels[0].Id, 0))
 				require.Nil(t, capacityErr, "the failed attempt must release its channel slot")
 				lease.Release()
 				assert.True(t, slices.ContainsFunc(events, func(event service.PolicyEvent) bool { return event.Decision.Reason == "upstream_first_byte_timeout" }))
@@ -559,6 +574,33 @@ func TestRequestPolicyUpstreamHTTPFailover(t *testing.T) {
 			if tc.wantReason != "" {
 				assert.True(t, slices.ContainsFunc(events, func(event service.PolicyEvent) bool { return event.Decision.Reason == tc.wantReason }), "stop reason: %s", tc.wantReason)
 			}
+		})
+	}
+}
+
+func TestChannelCapacityFixtureDrainsBeforePoolClose(t *testing.T) {
+	for _, fixture := range []string{"responses", "task plugin"} {
+		t.Run(fixture, func(t *testing.T) {
+			// The inner test owns and closes the actual SQL pool. Its release
+			// cleanup must precede the fixture's final drain and pool closure.
+			t.Run("lease owner", func(t *testing.T) {
+				if fixture == "responses" {
+					setupResponsesWSRequestTest(t)
+					require.NoError(t, model.DB.AutoMigrate(&model.Channel{}, &model.Ability{}, &model.ChannelKeyEntry{}))
+				} else {
+					setupTaskPluginBindChannelTest(t)
+				}
+				channel := &model.Channel{Name: t.Name(), Type: constant.ChannelTypeOpenAI, Key: "fixture-drain-key", Status: common.ChannelStatusEnabled, Models: "fixture-drain", Group: "default"}
+				channel.SetSetting(kitdto.ChannelSettings{MaxConcurrentRequests: common.GetPointer(1)})
+				require.NoError(t, channel.Insert())
+				t.Cleanup(func() { require.NoError(t, channel.Delete()) })
+				lease, apiErr := service.AcquireAllocationChannelCapacity(t.Context(), channelCapacityAllocationForTest(t, channel.Id, 0))
+				require.Nil(t, apiErr)
+				t.Cleanup(lease.Release)
+			})
+			// Do not repair the fixture before it closes: a missing pre-close
+			// drain remains dirty here and returns sql: database is closed.
+			require.NoError(t, service.FlushChannelCapacityDrains(context.Background()), "an idle fixture owner must not leave a drain targeting its closed pool")
 		})
 	}
 }
@@ -653,13 +695,13 @@ func TestChannelCapacityFailover(t *testing.T) {
 				var held *service.ChannelCapacityLease
 				if !tc.unavailable {
 					var apiErr *types.NewAPIError
-					held, apiErr = service.AcquireChannelCapacity(t.Context(), channels[0].Id, channels[0].GetSetting())
+					held, apiErr = service.AcquireAllocationChannelCapacity(t.Context(), channelCapacityAllocationForTest(t, channels[0].Id, 0))
 					require.Nil(t, apiErr)
 					t.Cleanup(held.Release)
 				}
 				var expiredWaiter *service.ChannelWaiter
 				if tc.waitExpired {
-					other, apiErr := service.AcquireChannelCapacity(t.Context(), channels[1].Id, channels[1].GetSetting())
+					other, apiErr := service.AcquireAllocationChannelCapacity(t.Context(), channelCapacityAllocationForTest(t, channels[1].Id, 0))
 					require.Nil(t, apiErr)
 					t.Cleanup(other.Release)
 					t.Setenv("CHANNEL_WAIT_TIMEOUT_SECONDS", "1")
@@ -668,7 +710,7 @@ func TestChannelCapacityFailover(t *testing.T) {
 					// Let the real request-scoped queue expire, without sleeps or
 					// resetting its deadline. A slot released after that expiry can
 					// only be used by the final normal admission recheck.
-					_, waitErr := expiredWaiter.Wait(t.Context(), []service.ChannelWaitCandidate{{ChannelID: channels[0].Id, Settings: channels[0].GetSetting()}})
+					_, waitErr := expiredWaiter.Wait(t.Context(), []service.ChannelWaitCandidate{{ChannelID: channels[0].Id, Settings: channels[0].GetSetting(), Allocation: channelCapacityAllocationForTest(t, channels[0].Id, 0)}})
 					require.NotNil(t, waitErr)
 					require.Equal(t, types.ErrorCodeChannelCapacityWaitTimeout, waitErr.GetErrorCode())
 					if !tc.keepBusy {
@@ -807,6 +849,7 @@ func channelRoutingTestDB(t *testing.T, kind, dsn string) *gorm.DB {
 	require.NoError(t, model.InitLogDB())
 	common.IsMasterNode = previousMaster
 	t.Cleanup(func() {
+		assert.NoError(t, service.FlushChannelCapacityDrains(context.Background()))
 		require.NoError(t, connection.Close())
 		require.NoError(t, ratio_setting.UpdateGroupRatioByJSONString(previousGroups))
 		model.DB = previousDB

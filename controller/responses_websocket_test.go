@@ -61,32 +61,36 @@ func setupResponsesWSRequestTest(t *testing.T) (*model.User, *model.Token) {
 	previousGroups := setting.ModelRequestRateLimitGroup
 	setting.ModelRequestRateLimitGroup = nil
 	setting.ModelRequestRateLimitMutex.Unlock()
+	var ownedDB, ownedLogDB *gorm.DB
 	t.Cleanup(func() {
-		currentDB, currentLogDB := model.DB, model.LOG_DB
+		// Drains retain the pool that registered the owner. Keep restoration
+		// and closure reachable even when the asserted drain fails.
+		defer func() {
+			model.DB, model.LOG_DB = previousDB, previousLogDB
+			common.SetDatabaseTypes(previousType, previousLogType)
+			common.RedisEnabled, common.RDB = previousRedis, previousRDB
+			common.IsMasterNode, common.MemoryCacheEnabled, common.SQLitePath = previousMaster, previousMemory, previousSQLite
+			setting.ModelRequestRateLimitEnabled = previousEnabled
+			setting.ModelRequestRateLimitDurationMinutes = previousDuration
+			setting.ModelRequestRateLimitCount = previousTotal
+			setting.ModelRequestRateLimitSuccessCount = previousSuccess
+			setting.ModelRequestRateLimitMutex.Lock()
+			setting.ModelRequestRateLimitGroup = previousGroups
+			setting.ModelRequestRateLimitMutex.Unlock()
+			if ownedLogDB != nil && ownedLogDB != ownedDB && ownedLogDB != previousDB && ownedLogDB != previousLogDB {
+				pool, err := ownedLogDB.DB()
+				if assert.NoError(t, err) {
+					assert.NoError(t, pool.Close())
+				}
+			}
+			if ownedDB != nil && ownedDB != previousDB && ownedDB != previousLogDB {
+				pool, err := ownedDB.DB()
+				if assert.NoError(t, err) {
+					assert.NoError(t, pool.Close())
+				}
+			}
+		}()
 		require.NoError(t, service.FlushChannelCapacityDrains(context.Background()))
-		model.DB, model.LOG_DB = previousDB, previousLogDB
-		common.SetDatabaseTypes(previousType, previousLogType)
-		common.RedisEnabled, common.RDB = previousRedis, previousRDB
-		common.IsMasterNode, common.MemoryCacheEnabled, common.SQLitePath = previousMaster, previousMemory, previousSQLite
-		setting.ModelRequestRateLimitEnabled = previousEnabled
-		setting.ModelRequestRateLimitDurationMinutes = previousDuration
-		setting.ModelRequestRateLimitCount = previousTotal
-		setting.ModelRequestRateLimitSuccessCount = previousSuccess
-		setting.ModelRequestRateLimitMutex.Lock()
-		setting.ModelRequestRateLimitGroup = previousGroups
-		setting.ModelRequestRateLimitMutex.Unlock()
-		if currentLogDB != nil && currentLogDB != currentDB && currentLogDB != previousDB && currentLogDB != previousLogDB {
-			pool, err := currentLogDB.DB()
-			if assert.NoError(t, err) {
-				assert.NoError(t, pool.Close())
-			}
-		}
-		if currentDB != nil && currentDB != previousDB && currentDB != previousLogDB {
-			pool, err := currentDB.DB()
-			if assert.NoError(t, err) {
-				assert.NoError(t, pool.Close())
-			}
-		}
 	})
 	dsn := os.Getenv("TEST_RESPONSES_SQL_DSN")
 	t.Setenv("SQL_DSN", dsn)
@@ -115,12 +119,14 @@ func setupResponsesWSRequestTest(t *testing.T) (*model.User, *model.Token) {
 	require.NoError(t, seedSQL.Close())
 	require.NoError(t, model.InitDB())
 	db := model.DB
+	ownedDB = db
 	sqlDB, err := db.DB()
 	require.NoError(t, err)
 	sqlDB.SetMaxOpenConns(1)
 	require.NoError(t, model.InitLogDB())
-	if model.LOG_DB != db {
-		logSQL, err := model.LOG_DB.DB()
+	ownedLogDB = model.LOG_DB
+	if ownedLogDB != db {
+		logSQL, err := ownedLogDB.DB()
 		require.NoError(t, err)
 		logSQL.SetMaxOpenConns(1)
 	}
@@ -636,7 +642,8 @@ func TestResponsesWebSocketReusesConnectionAndSettlesEachRequest(t *testing.T) {
 		require.Equal(t, "response.completed", terminal.Type, "unexpected response: %s", data)
 		assert.Equal(t, fmt.Sprintf("resp_%d", index+1), terminal.Response.ID)
 		observed := <-received
-		_, capacityErr := service.AcquireChannelCapacity(context.Background(), fixture.channel.Id, capacitySettings)
+		probe, capacityErr := service.AcquireAllocationChannelCapacity(context.Background(), channelCapacityAllocationForTest(t, fixture.channel.Id, 0))
+		probe.Release()
 		require.NotNil(t, capacityErr, "an idle reusable upstream socket continues to own one channel slot")
 		assert.Equal(t, "Bearer upstream-first", observed.Authorization)
 		assert.Equal(t, "gpt-4o", observed.Model)
@@ -701,7 +708,7 @@ func TestResponsesWebSocketReusesConnectionAndSettlesEachRequest(t *testing.T) {
 	assert.Equal(t, 97000, user.Quota)
 	assert.Equal(t, 3000, user.UsedQuota)
 	fixture.closeAndWait(t)
-	replacement, capacityErr := service.AcquireChannelCapacity(context.Background(), fixture.channel.Id, capacitySettings)
+	replacement, capacityErr := service.AcquireAllocationChannelCapacity(context.Background(), channelCapacityAllocationForTest(t, fixture.channel.Id, 0))
 	require.Nil(t, capacityErr, "closing the reusable connection releases its slot")
 	replacement.Release()
 }
