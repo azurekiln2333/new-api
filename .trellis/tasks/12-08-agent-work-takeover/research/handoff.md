@@ -502,3 +502,13 @@ Queue labels are scheduling evidence; verify current files and completed notes b
 ## Outstanding evidence, not user questions
 
 Exact #63 failure identities come from its completed logs. Browser helper availability comes from p2's worktree and published exports. PR readiness comes from final-head checks plus independent review. Retired branch/worktree cleanup comes after per-branch integration/preservation checks. These checks are owned by the coordinator and assigned implementers, not delegated to the user to investigate.
+
+## Priority update — homepage and multi-Key manager, 2026-12-09
+
+The user explicitly prioritized the corrected default homepage and existing multi-Key manager. Keep the other inherited queues owned and active; they do not replace this priority.
+
+- PR71 merged at b0aa9ee2a25e47b734a9a1d3f2c2377d7a907798 after head1d408f71a passed CI48138056385 and locale48138056387. Playwright22/22 and SQLite3.50.4/MySQL8.4.13/PostgreSQL16.16 accepted. Local/remote feature branches removed; clean detached worktree moved into E:/MyNewProjects/Temp/ARecyclerBin/new-api-user-stats-20261208. Release48152410300 remains pending behind Name release48146474374; no live-deployment claim.
+- Homepage PR72 head9bcecddb7 passed all CI48144690415 and locale48144690416 jobs. Actual screenshots exposed light-theme Header contrast over the dark glaze. Native homepage_handoff_check owns the narrow default-home-only ancestor/token correction and regression; shared Header and custom modes stay unchanged. New final-head screenshots and CI required before merge.
+- R19 candidate source committed43058c3c1; independently reviewed main integration committed0e9ac692d49bb2acab291877a516a06b2d63f0fb. Draft PR74 created. CI48153589368 running; locale48153589364 success. Artifact source e845122af39b7f3c4d767db9f6c6ebef49749578 includes unrelated historical keys, so candidate_handoff_check owns extracting only the Fetch from channel hunks across seven locales.
+- Old key_manager_ux native worker completed and is idle after pane closure. Its11 paths are explicitly released in E:/MyNewProjects/Temp/new-api-key-manager-ux-notes-20261209/implementation.md. Native mapping_handoff_check now owns full R14-R18 source review and narrow fixes in that worktree; root retains Git/CI. PR70 conflict remains recorded and untouched while manager takes priority.
+- Fresh herdr inventory retains coordinator wAC:pC plus working Pi p2/p3/p4/p5. Closed old wAC:pB is absent. The withdrawn manual-checkin message remains excluded.
