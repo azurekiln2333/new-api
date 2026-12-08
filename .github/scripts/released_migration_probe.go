@@ -246,13 +246,13 @@ func verifyChannelCapacityMigration(phase string, shared bool, logTables []strin
 		if !policyExists {
 			continue
 		}
-		snapshot := readMigrationTable(table)
 		primary := []string{"channel_id"}
 		required := []string{"channel_id", "generation", "fingerprint", "pending_fingerprint"}
 		if i == 1 {
-			primary = []string{"channel_id", "boot_id"}
+			primary = []string{"boot_id", "channel_id"}
 			required = []string{"channel_id", "boot_id", "active", "retired"}
 		}
+		snapshot := readMigrationTable(table, primary...)
 		if !slices.Equal(snapshot.PrimaryKeys, primary) {
 			fail("channel capacity table %s changed primary identity: %v", table, snapshot.PrimaryKeys)
 		}
@@ -279,7 +279,7 @@ func verifyChannelCapacityMigration(phase string, shared bool, logTables []strin
 					fail("seed durable channel capacity state: %v", err)
 				}
 			}
-			snapshot = readMigrationTable(table)
+			snapshot = readMigrationTable(table, primary...)
 		} else {
 			if len(previous) != len(tables) || previous[i].Table != table {
 				fail("incomplete channel capacity migration manifest")
@@ -290,7 +290,7 @@ func verifyChannelCapacityMigration(phase string, shared bool, logTables []strin
 			assertMigrationTable(previous[i], snapshot, 0)
 		}
 		assertMigrationConstraints(snapshot)
-		assertMigrationTable(snapshot, readMigrationTable(table), 0)
+		assertMigrationTable(snapshot, readMigrationTable(table, primary...), 0)
 		current = append(current, snapshot)
 	}
 	encoded, err := common.Marshal(current)
@@ -1540,7 +1540,10 @@ func writeAllocationManifest(manifest allocationMigrationManifest) {
 	}
 }
 
-func readMigrationTable(table string) migrationTableSnapshot {
+func readMigrationTable(table string, expectedPrimary ...string) migrationTableSnapshot {
+	if len(expectedPrimary) == 0 {
+		expectedPrimary = []string{"id"}
+	}
 	columns, err := model.DB.Migrator().ColumnTypes(table)
 	if err != nil {
 		fail("inspect %s columns: %v", table, err)
@@ -1554,8 +1557,8 @@ func readMigrationTable(table string) migrationTableSnapshot {
 	}
 	slices.Sort(result.Columns)
 	slices.Sort(result.PrimaryKeys)
-	if !slices.Equal(result.PrimaryKeys, []string{"id"}) {
-		fail("%s must retain its id primary key; got %v", table, result.PrimaryKeys)
+	if !slices.Equal(result.PrimaryKeys, expectedPrimary) {
+		fail("%s must retain primary key %v; got %v", table, expectedPrimary, result.PrimaryKeys)
 	}
 	indexes, err := model.DB.Migrator().GetIndexes(table)
 	if err != nil {
@@ -1630,7 +1633,11 @@ ORDER BY index_class.relname`, table).Scan(&catalog).Error; err != nil {
 
 	// Read raw stored columns, including optional future fields. String/NULL
 	// cells avoid float64 ID/quota loss when a JSON manifest crosses binaries.
-	rows, err := model.DB.Table(table).Order("id").Rows()
+	query := model.DB.Table(table)
+	for _, column := range expectedPrimary {
+		query = query.Order(column)
+	}
+	rows, err := query.Rows()
 	if err != nil {
 		fail("read %s rows: %v", table, err)
 	}
