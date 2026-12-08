@@ -187,7 +187,8 @@ export function ChannelsTable() {
           const stored = localStorage.getItem(
             CHANNELS_STATUS_FILTER_STORAGE_KEY
           )
-          return stored && CHANNEL_STATUS_OPTIONS.some((option) => option.value === stored)
+          return stored &&
+            CHANNEL_STATUS_OPTIONS.some((option) => option.value === stored)
             ? [stored]
             : []
         },

@@ -1088,29 +1088,29 @@ export function useChannelsColumns(
                 <TooltipProvider delay={100}>
                   <div className='flex flex-wrap items-center gap-1'>
                     <Tooltip>
-                    <TooltipTrigger render={<span />}>
-                      <StatusBadge
-                        label={label}
-                        variant={config.variant}
-                        size='sm'
-                        copyable={false}
-                      />
-                    </TooltipTrigger>
-                    <TooltipContent side='top' className='max-w-xs'>
-                      <div className='space-y-1 text-xs'>
-                        {statusReason && (
-                          <div className='wrap-anywhere'>
-                            {t('Reason:')}{' '}
-                            {translateServerText(t, statusReason)}
-                          </div>
-                        )}
-                        {statusTime && (
-                          <div>
-                            {t('Time:')} {statusTime}
-                          </div>
-                        )}
-                      </div>
-                    </TooltipContent>
+                      <TooltipTrigger render={<span />}>
+                        <StatusBadge
+                          label={label}
+                          variant={config.variant}
+                          size='sm'
+                          copyable={false}
+                        />
+                      </TooltipTrigger>
+                      <TooltipContent side='top' className='max-w-xs'>
+                        <div className='space-y-1 text-xs'>
+                          {statusReason && (
+                            <div className='wrap-anywhere'>
+                              {t('Reason:')}{' '}
+                              {translateServerText(t, statusReason)}
+                            </div>
+                          )}
+                          {statusTime && (
+                            <div>
+                              {t('Time:')} {statusTime}
+                            </div>
+                          )}
+                        </div>
+                      </TooltipContent>
                     </Tooltip>
                     {hiddenBadge}
                   </div>
