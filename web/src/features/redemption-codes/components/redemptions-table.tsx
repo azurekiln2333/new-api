@@ -43,8 +43,8 @@ import {
 import { isRedemptionExpired } from '../lib'
 import type { Redemption } from '../types'
 import { DataTableBulkActions } from './data-table-bulk-actions'
-import { RedemptionsDetailsDialog } from './redemptions-details-dialog'
 import { useRedemptionsColumns } from './redemptions-columns'
+import { RedemptionsDetailsDialog } from './redemptions-details-dialog'
 import { RedemptionsMobileList } from './redemptions-mobile-list'
 import { useRedemptions } from './redemptions-provider'
 

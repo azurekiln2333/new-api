@@ -52,7 +52,7 @@ export function CodeDetailsDialog(props: {
         {props.fields.map((field) => (
           <div key={field.label} className='min-w-0'>
             <dt className='text-muted-foreground text-xs'>{field.label}</dt>
-            <dd className='mt-1 text-sm whitespace-pre-wrap wrap-anywhere'>
+            <dd className='mt-1 text-sm wrap-anywhere whitespace-pre-wrap'>
               {field.value}
             </dd>
           </div>

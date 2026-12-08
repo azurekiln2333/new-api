@@ -222,7 +222,9 @@ test.each([false, true])(
       name: 'Redemption code details',
     })
     expect(
-      within(dialog).getAllByRole('term').map((field) => field.textContent)
+      within(dialog)
+        .getAllByRole('term')
+        .map((field) => field.textContent)
     ).toEqual([
       'Full Code',
       'ID',

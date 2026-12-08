@@ -18,7 +18,11 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { getRouteApi } from '@tanstack/react-router'
-import type { CellContext, ColumnDef, HeaderContext } from '@tanstack/react-table'
+import type {
+  CellContext,
+  ColumnDef,
+  HeaderContext,
+} from '@tanstack/react-table'
 import { Download, Edit, History, Power, PowerOff, Trash2 } from 'lucide-react'
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
@@ -450,7 +454,7 @@ function InvitationCodesContent() {
                       row.original,
                       `${t('Details')} #${row.original.id}: ${row.original.name}`
                     )}
-                    className='focus-visible:ring-ring cursor-pointer focus-visible:ring-2 focus-visible:ring-inset focus-visible:outline-none'
+                    className='focus-visible:ring-ring cursor-pointer focus-visible:ring-2 focus-visible:outline-none focus-visible:ring-inset'
                     getColumnClassName={(columnId) =>
                       helpers.getCellClassName(columnId)
                     }

@@ -547,7 +547,9 @@ it.each([false, true])(
       name: 'Invitation code details',
     })
     expect(
-      within(dialog).getAllByRole('term').map((field) => field.textContent)
+      within(dialog)
+        .getAllByRole('term')
+        .map((field) => field.textContent)
     ).toEqual([
       'Full Code',
       'ID',
@@ -633,7 +635,7 @@ it('keeps select-all focused while selecting and clearing invitation rows', asyn
   await renderManager([item])
   const user = userEvent.setup()
   const selectAll = screen.getByRole('checkbox', { name: 'Select all' })
-  const row = screen.getByRole('row', {
+  const row = await screen.findByRole('row', {
     name: `Details #7: ${item.name}`,
   })
   await user.click(selectAll)
