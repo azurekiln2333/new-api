@@ -1285,11 +1285,9 @@ test.each(['all', 'allowlist'] as const)(
     )
     await selectKeyMenuAction(user, 'Set Models')
     const scope = await screen.findByRole('dialog', { name: 'Allowed Models' })
-    if (scopeMode === 'all') {
-      await user.click(
-        within(scope).getByRole('switch', { name: 'All models' })
-      )
-    }
+    expect(
+      within(scope).getByRole('switch', { name: 'All models' })
+    ).not.toBeChecked()
     const keptChip = within(scope)
       .getByRole('button', { name: 'kept' })
       .closest('[data-slot="combobox-chip"]')
@@ -1562,7 +1560,7 @@ test('editing an inherited mapping hint merges new aliases once without restorin
 })
 
 test.each(['all', 'allowlist'] as const)(
-  'mapping Save adds aliases atomically from an empty %s model list without changing its scope',
+  'mapping Save retains the saved aliases as an allowlist after an initially empty %s scope',
   async (scopeMode) => {
     useAuthStore
       .getState()
@@ -1641,7 +1639,7 @@ test.each(['all', 'allowlist'] as const)(
     const scope = await screen.findByRole('dialog', { name: 'Allowed Models' })
     expect(
       within(scope).getByRole('switch', { name: 'All models' })
-    ).toHaveAttribute('aria-checked', String(scopeMode === 'all'))
+    ).not.toBeChecked()
     expect(
       within(scope).getAllByRole('button', { name: 'new-alias' })
     ).toHaveLength(1)
@@ -1649,7 +1647,7 @@ test.each(['all', 'allowlist'] as const)(
       within(scope).queryByRole('button', { name: 'Vendor-ID' })
     ).not.toBeInTheDocument()
     const input = within(scope).getByRole('combobox', {
-      name: scopeMode === 'all' ? 'All models' : 'Select models',
+      name: 'Select models',
     })
     await user.click(input)
     expect(
@@ -1684,7 +1682,7 @@ test.each(['all', 'allowlist', 'legacy'] as const)(
     let allocation: KeyStatus = {
       ...editableAllocation,
       scope_mode: scope === 'legacy' ? undefined : scope,
-      models: scope === 'allowlist' ? models : [],
+      models: scope === 'all' ? [] : models,
       model_mapping: keyMapping,
     }
     const post = vi
@@ -1731,8 +1729,8 @@ test.each(['all', 'allowlist', 'legacy'] as const)(
     expect(remove).toBeEnabled()
     expect(
       within(editor).getByRole('switch', { name: 'All models' })
-    ).toHaveAttribute('aria-checked', String(scope !== 'allowlist'))
-    if (scope !== 'allowlist') {
+    ).toHaveAttribute('aria-checked', String(scope === 'all'))
+    if (scope === 'all') {
       expect(
         editor.querySelectorAll('[data-slot="combobox-chip"]')
       ).toHaveLength(0)
