@@ -77,7 +77,7 @@ test('manager adds per-Key metadata, keeps a full second page and remembers filt
     await page.screenshot({ path: testInfo.outputPath('key-manager-metadata-pagination.png'), fullPage: true })
     await page.setViewportSize({ width: 390, height: 844 })
     await expect(manager.getByRole('combobox', { name: 'Keys per page', exact: true })).toBeVisible()
-    expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true)
+    await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true)
     await page.screenshot({ path: testInfo.outputPath('key-manager-mobile.png'), fullPage: true })
     await page.keyboard.press('Escape')
     await expect(manager).toHaveCount(0)
