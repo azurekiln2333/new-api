@@ -428,9 +428,9 @@ func (channel *Channel) GetNextEnabledKeyFor(modelName string, userId int, exclu
 	}
 }
 
-// KeyServesModel reports whether the key at idx may serve modelName. A key
-// without a configured scope serves every model of the channel. Explicit
-// scopes may name the request alias or the channel's exact upstream target.
+// KeyServesModel reports whether the key at idx may serve modelName. A nonempty
+// saved list is always an allowlist, including legacy entries marked all.
+// Scopes may name the request alias or the channel's exact upstream target.
 func (channel *Channel) KeyServesModel(idx int, modelName string) bool {
 	if _, err := channel.KeyModelMappingMode(idx); err != nil {
 		return false
@@ -444,13 +444,14 @@ func (channel *Channel) KeyServesModel(idx int, modelName string) bool {
 		return true
 	}
 	scope := channel.ChannelInfo.MultiKeyModels[idx]
-	if mode := channel.ChannelInfo.MultiKeyScopeModes[idx]; mode != "" {
-		if mode == "allowlist" {
-			return channel.keyScopeServesModel(idx, scope, modelName)
-		}
-		return mode == "all"
+	mode := channel.ChannelInfo.MultiKeyScopeModes[idx]
+	if mode != "" && mode != "all" && mode != "allowlist" {
+		return false
 	}
-	return len(scope) == 0 || channel.keyScopeServesModel(idx, scope, modelName)
+	if len(scope) > 0 || mode == "allowlist" {
+		return channel.keyScopeServesModel(idx, scope, modelName)
+	}
+	return true
 }
 
 // keyScopeServesModel matches an allocation's upstream capability without

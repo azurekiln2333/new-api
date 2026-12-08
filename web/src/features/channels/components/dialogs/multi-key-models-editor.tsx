@@ -32,7 +32,9 @@ import { fetchMultiKeyModels } from '../../api'
 import {
   extractMappingSourceModels,
   findExposedTargetModels,
+  findMissingModelsInMapping,
   getEffectiveKeyModelMapping,
+  validateModelMappingJson,
 } from '../../lib/model-mapping-validation'
 import { isQuotaConflict } from '../../lib/quota-operation'
 import type { KeyModelMappingMode } from '../../types'
@@ -44,7 +46,7 @@ type MultiKeyModelsEditorProps = {
   expectedRev?: number
   initialScopeMode?: 'all' | 'allowlist'
   channelModels: string[]
-  /** The initial allowlist, if any; scope mode is tracked independently. */
+  /** A nonempty saved list always takes precedence over a legacy all mode. */
   initialModels: string[]
   /** Sources committed by a mapping save; merge without resetting the draft. */
   mappingModelAdditions?: { revision: number; models: string[] }
@@ -65,9 +67,7 @@ type MultiKeyModelsEditorProps = {
 export function MultiKeyModelsEditor(props: MultiKeyModelsEditorProps) {
   const { t } = useTranslation()
   const [allModels, setAllModels] = useState(
-    props.initialScopeMode
-      ? props.initialScopeMode === 'all'
-      : props.initialModels.length === 0
+    props.initialModels.length === 0 && props.initialScopeMode === 'all'
   )
   const [models, setModels] = useState<string[]>(props.initialModels)
   const [upstreamModels, setUpstreamModels] = useState<string[] | null>(null)
@@ -76,8 +76,9 @@ export function MultiKeyModelsEditor(props: MultiKeyModelsEditorProps) {
 
   useLayoutEffect(() => {
     const additions = props.mappingModelAdditions
-    if (!additions) return
+    if (!additions || additions.models.length === 0) return
     setModels((current) => [...new Set([...current, ...additions.models])])
+    setAllModels(false)
   }, [props.mappingModelAdditions])
 
   useLayoutEffect(() => {
@@ -166,6 +167,14 @@ export function MultiKeyModelsEditor(props: MultiKeyModelsEditorProps) {
   const effectiveMapping = JSON.stringify(Object.fromEntries(mappingHints))
   const requestModels = new Set(extractMappingSourceModels(effectiveMapping))
   const scopeModels = allModels ? props.channelModels : models
+  const selectedModels = new Set([...scopeModels, ...models])
+  const missingChannelModels = props.channelModels.filter(
+    (model) => !selectedModels.has(model)
+  )
+  const missingMappingModels =
+    resolvedMapping && validateModelMappingJson(resolvedMapping).valid
+      ? findMissingModelsInMapping(effectiveMapping, [...selectedModels])
+      : []
   const removableTargets = findExposedTargetModels(
     effectiveMapping,
     scopeModels
@@ -209,6 +218,49 @@ export function MultiKeyModelsEditor(props: MultiKeyModelsEditorProps) {
               <RefreshCw className='mr-2 h-4 w-4' aria-hidden />
             )}
             {t('Fetch from upstream')}
+          </Button>
+          <Button
+            type='button'
+            variant='outline'
+            size='sm'
+            disabled={
+              props.isSaving ||
+              isFetching ||
+              props.channelModels.length === 0 ||
+              (!allModels && missingChannelModels.length === 0)
+            }
+            onClick={() => {
+              setModels((current) => [
+                ...new Set([
+                  ...(allModels ? props.channelModels : []),
+                  ...current,
+                  ...props.channelModels,
+                ]),
+              ])
+              setAllModels(false)
+            }}
+          >
+            {t('Add channel models')}
+          </Button>
+          <Button
+            type='button'
+            variant='outline'
+            size='sm'
+            disabled={
+              props.isSaving || isFetching || missingMappingModels.length === 0
+            }
+            onClick={() => {
+              setModels((current) => [
+                ...new Set([
+                  ...(allModels ? props.channelModels : []),
+                  ...current,
+                  ...missingMappingModels,
+                ]),
+              ])
+              setAllModels(false)
+            }}
+          >
+            {t('Add missing models')}
           </Button>
           <Button
             type='button'
