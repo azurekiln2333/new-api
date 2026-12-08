@@ -4,7 +4,9 @@ import { loginAsRoot } from './helpers/auth'
 
 test('homepage keeps public navigation, real site age and console access on desktop and mobile', async ({ page }, testInfo) => {
   await page.addInitScript(() => {
-    window.localStorage.setItem('i18nextLng', 'en')
+    if (!window.localStorage.getItem('i18nextLng')) {
+      window.localStorage.setItem('i18nextLng', 'en')
+    }
     window.localStorage.setItem('newapi:theme:v1:mode', 'system')
   })
   await page.emulateMedia({ colorScheme: 'light' })
@@ -44,6 +46,24 @@ test('homepage keeps public navigation, real site age and console access on desk
   expect(Number(await temperature.getAttribute('aria-valuenow'))).toBeGreaterThan(1250)
   await expect.poll(async () => Number(await temperature.getAttribute('aria-valuenow'))).toBeLessThan(1250)
   await page.screenshot({ path: testInfo.outputPath('homepage-desktop-light.png'), fullPage: true })
+
+  await page.evaluate(() => window.localStorage.setItem('i18nextLng', 'zhCN'))
+  await page.reload()
+  const chineseTitleLines = page.locator('.kiln-title > span')
+  await expect(chineseTitleLines).toHaveText(['以算为火，', '烧一窑天青。'])
+  await expect(chineseTitleLines.nth(0)).toHaveCSS('display', 'block')
+  await expect(chineseTitleLines.nth(1)).toHaveCSS('display', 'block')
+  await expect(home.getByRole('link', { name: '查看模型', exact: true })).toHaveAttribute('href', '/pricing')
+  await expect(page.getByRole('timer')).toContainText('个月')
+  await expect(home.locator('.kiln-glaze')).toHaveAttribute('data-ready', 'true')
+  await expect(footer).toBeAttached()
+  await page.screenshot({ path: testInfo.outputPath('homepage-desktop-zh.png'), fullPage: true })
+  await page.evaluate(() => window.localStorage.setItem('i18nextLng', 'en'))
+  await page.reload()
+  await expect(page.getByRole('heading', { level: 1 })).toContainText('Computation is the fire.')
+  await expect(timer).toContainText('Months')
+  await expect(home.locator('.kiln-glaze')).toHaveAttribute('data-ready', 'true')
+
   await page.evaluate(() => window.scrollTo(0, 150))
   await expect(page.locator('header > div')).toHaveClass(/max-w-.*52rem/)
   await page.evaluate(() => window.scrollTo(0, 0))
