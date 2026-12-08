@@ -63,6 +63,22 @@ import zhLocale from '@/i18n/locales/zh.json'
 import { api } from '@/lib/api'
 import { useAuthStore } from '@/stores/auth-store'
 
+function intersectionEntry(
+  target: Element,
+  isIntersecting: boolean
+): IntersectionObserverEntry {
+  const rect = target.getBoundingClientRect()
+  return {
+    target,
+    isIntersecting,
+    boundingClientRect: rect,
+    intersectionRatio: isIntersecting ? 1 : 0,
+    intersectionRect: rect,
+    rootBounds: null,
+    time: 0,
+  }
+}
+
 const catalog: ModelChannelPriorityModel[] = [
   {
     model: 'model-alpha',
@@ -165,6 +181,7 @@ function renderModelsPage(
     failSave?: boolean
     holdSave?: boolean
     holdReads?: boolean
+    asyncReadResponses?: boolean
     failRead?: boolean
     i18n?: I18nInstance
   } = {}
@@ -207,6 +224,10 @@ function renderModelsPage(
     }
     if (url === '/api/channel/model_key_route/order') {
       await readGate
+      if (options.asyncReadResponses) {
+        // Real HTTP responses complete in separate tasks even when 61 cards poll.
+        await new Promise<void>((resolve) => setTimeout(resolve, 0))
+      }
       if (rejectRead) {
         return { data: { success: false, message: 'Route read failed' } }
       }
@@ -1444,11 +1465,11 @@ test('expanded offscreen cards retain their order but pause reads until visible 
   const betaCard = screen.getByRole('article', { name: 'model-beta' })
   act(() => {
     observed.get(alphaCard)?.(
-      [{ target: alphaCard, isIntersecting: true } as IntersectionObserverEntry],
+      [intersectionEntry(alphaCard, true)],
       {} as IntersectionObserver
     )
     observed.get(betaCard)?.(
-      [{ target: betaCard, isIntersecting: true } as IntersectionObserverEntry],
+      [intersectionEntry(betaCard, true)],
       {} as IntersectionObserver
     )
   })
@@ -1458,7 +1479,7 @@ test('expanded offscreen cards retain their order but pause reads until visible 
   await waitFor(() => expect(client.isFetching()).toBe(0))
   act(() => {
     observed.get(alphaCard)?.(
-      [{ target: alphaCard, isIntersecting: false } as IntersectionObserverEntry],
+      [intersectionEntry(alphaCard, false)],
       {} as IntersectionObserver
     )
   })
@@ -1469,14 +1490,16 @@ test('expanded offscreen cards retain their order but pause reads until visible 
   const alphaReads = get.mock.calls.filter(
     ([url, config]) =>
       url === '/api/channel/model_key_route/order' &&
-      (config?.params as { model?: string } | undefined)?.model === 'model-alpha'
+      (config?.params as { model?: string } | undefined)?.model ===
+        'model-alpha'
   )
   expect(alphaReads).toHaveLength(1)
   expect(
     get.mock.calls.filter(
       ([url, config]) =>
         url === '/api/channel/model_key_route/order' &&
-        (config?.params as { model?: string } | undefined)?.model === 'model-beta'
+        (config?.params as { model?: string } | undefined)?.model ===
+          'model-beta'
     )
   ).toHaveLength(7)
   expect(alpha).toHaveAttribute('aria-expanded', 'true')
@@ -1487,7 +1510,7 @@ test('expanded offscreen cards retain their order but pause reads until visible 
   ).toBeVisible()
   act(() => {
     observed.get(alphaCard)?.(
-      [{ target: alphaCard, isIntersecting: true } as IntersectionObserverEntry],
+      [intersectionEntry(alphaCard, true)],
       {} as IntersectionObserver
     )
   })
@@ -1499,7 +1522,8 @@ test('expanded offscreen cards retain their order but pause reads until visible 
     get.mock.calls.filter(
       ([url, config]) =>
         url === '/api/channel/model_key_route/order' &&
-        (config?.params as { model?: string } | undefined)?.model === 'model-alpha'
+        (config?.params as { model?: string } | undefined)?.model ===
+          'model-alpha'
     )
   ).toHaveLength(2)
 })
@@ -1512,7 +1536,7 @@ test('61 expanded cards stay below the three-minute API budget and can still sav
       constructor(private callback: IntersectionObserverCallback) {}
       observe(target: Element) {
         this.callback(
-          [{ target, isIntersecting: true } as IntersectionObserverEntry],
+          [intersectionEntry(target, true)],
           this as unknown as IntersectionObserver
         )
       }
@@ -1523,7 +1547,10 @@ test('61 expanded cards stay below the three-minute API budget and can still sav
     ...catalog[0],
     model: `budget-model-${index + 1}`,
   }))
-  const { get, post, client } = renderModelsPage({ models })
+  const { get, post, client } = renderModelsPage({
+    models,
+    asyncReadResponses: true,
+  })
   await screen.findByRole('button', { name: 'Expand Keys for budget-model-61' })
   act(() => {
     for (const trigger of screen.getAllByRole('button', {
@@ -1534,7 +1561,9 @@ test('61 expanded cards stay below the three-minute API budget and can still sav
   })
   await waitFor(() => expect(client.isFetching()).toBe(0))
   expect(
-    get.mock.calls.filter(([url]) => url === '/api/channel/model_key_route/order')
+    get.mock.calls.filter(
+      ([url]) => url === '/api/channel/model_key_route/order'
+    )
   ).toHaveLength(61)
   await act(async () => {
     await vi.advanceTimersByTimeAsync(180_000)
@@ -1542,8 +1571,9 @@ test('61 expanded cards stay below the three-minute API budget and can still sav
   await waitFor(() => expect(client.isFetching()).toBe(0))
   expect(get.mock.calls.length).toBeLessThan(360)
   expect(
-    get.mock.calls.filter(([url]) => url === '/api/channel/model_key_route/order')
-      .length
+    get.mock.calls.filter(
+      ([url]) => url === '/api/channel/model_key_route/order'
+    ).length
   ).toBeGreaterThan(61)
   const first = screen.getByRole('list', { name: 'Keys for budget-model-1' })
   fireEvent.keyDown(

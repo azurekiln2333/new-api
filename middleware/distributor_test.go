@@ -842,11 +842,13 @@ func TestModelKeyRouteRuntime(t *testing.T) {
 				pinned     bool
 				bound      bool
 				missing    bool
+				exhausted  bool
 			}{
 				{name: "saved route overrides preferred affinity", mode: "prefer", hit: true},
 				{name: "new preferred session uses saved route", mode: "prefer"},
 				{name: "no saved route keeps affinity", mode: "prefer", hit: true, noCustom: true},
-				{name: "no usable routed Key keeps affinity", mode: "prefer", hit: true, unusable: true},
+				{name: "new Key after disabled saved allocations overrides affinity", mode: "prefer", hit: true, unusable: true},
+				{name: "no untried routed Key keeps affinity", mode: "prefer", hit: true, unusable: true, exhausted: true},
 				{name: "strict session keeps affinity", mode: "strict", hit: true},
 				{name: "unavailable strict binding does not use saved route", mode: "strict", hit: true, missing: true},
 				{name: "new strict session uses saved route", mode: "strict"},
@@ -862,6 +864,7 @@ func TestModelKeyRouteRuntime(t *testing.T) {
 							[]int64{second.KeyEntryIDs[1], second.KeyEntryIDs[0], first.KeyEntryIDs[0], first.KeyEntryIDs[1]})
 						require.NoError(t, err)
 					}
+					var newKey *model.ChannelKeyEntry
 					if tc.unusable {
 						// A new Key serves affinity but is absent from the saved order;
 						// all the saved allocations have since been disabled.
@@ -869,10 +872,11 @@ func TestModelKeyRouteRuntime(t *testing.T) {
 							require.NoError(t, db.Model(&model.ChannelKeyEntry{}).Where("id IN ?", channel.KeyEntryIDs).
 								Update("status", common.ChannelStatusManuallyDisabled).Error)
 						}
-						require.NoError(t, db.Create(&model.ChannelKeyEntry{
+						newKey = &model.ChannelKeyEntry{
 							ChannelId: first.Id, Position: 2, Key: "new-affinity-key",
 							ScopeMode: "all", Models: "[]", Status: common.ChannelStatusEnabled,
-						}).Error)
+						}
+						require.NoError(t, db.Create(newKey).Error)
 					}
 					if tc.bound {
 						require.NoError(t, db.Model(&model.ChannelKeyEntry{}).Where("id = ?", first.KeyEntryIDs[1]).Update("bound_user_id", 77).Error)
@@ -888,6 +892,9 @@ func TestModelKeyRouteRuntime(t *testing.T) {
 					seedDistributorModelKeyRouteAffinity(t, tc.mode, "default", affinityChannelID)
 					c := newDistributorModelKeyRouteContext()
 					c.Request.Header.Set("X-Session", t.Name())
+					if tc.exhausted {
+						service.RequestPolicy(c).TriedKeyEntryIDs = []int64{newKey.Id}
+					}
 					if tc.pinned {
 						service.GetChannelConstraints(c).AddPin(filterdto.ChannelPin{ChannelId: first.Id, Source: filterdto.PinSourceToken, Rank: filterdto.PinRankToken})
 					}
@@ -902,6 +909,13 @@ func TestModelKeyRouteRuntime(t *testing.T) {
 					require.Nil(t, selectErr)
 					require.NotNil(t, selected)
 					state := service.RequestPolicy(c)
+					if tc.unusable && !tc.exhausted {
+						assert.Equal(t, first.Id, selected.Id)
+						assert.Equal(t, newKey.Id, state.KeyRouteEntryID)
+						require.Nil(t, SetupContextForSelectedChannel(c, selected, "key-route-model"))
+						assert.Equal(t, "new-affinity-key", common.GetContextKeyString(c, constant.ContextKeyChannelKey))
+						return
+					}
 					routed := !tc.noCustom && !tc.unusable && !tc.pinned && !tc.bound && (!tc.hit || tc.mode != "strict")
 					if !routed {
 						assert.Equal(t, first.Id, selected.Id)

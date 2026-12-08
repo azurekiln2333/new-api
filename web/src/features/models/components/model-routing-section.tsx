@@ -144,7 +144,9 @@ function ModelRoutingCatalogEditor(props: {
   // The channel editor opens as a modal sheet on top of this page, so the
   // routing order behind it stays visible and draggable after saving.
   const [editingChannelId, setEditingChannelId] = useState<number | null>(null)
-  const [pollingModels, setPollingModels] = useState<Set<string>>(() => new Set())
+  const [pollingModels, setPollingModels] = useState<Set<string>>(
+    () => new Set()
+  )
   const updatePollingModel = useCallback((model: string, active: boolean) => {
     setPollingModels((previous) => {
       if (previous.has(model) === active) return previous
@@ -340,7 +342,10 @@ function ModelRoutingCatalogEditor(props: {
 }
 
 /** Supply the same selected-channel context the shared editor has on Channels. */
-function RoutingChannelEditor(props: { channelId: number; onClose: () => void }) {
+function RoutingChannelEditor(props: {
+  channelId: number
+  onClose: () => void
+}) {
   const { t } = useTranslation()
   const { currentRow, setCurrentRow } = useChannels()
   const openingId = useId()
