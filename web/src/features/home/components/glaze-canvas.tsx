@@ -65,8 +65,12 @@ export function GlazeCanvas(props: {
       if (event.pointerType === 'touch') return
       const bounds = hero.getBoundingClientRect()
       targetX = (event.clientX - bounds.left - bounds.width / 2) / bounds.height
-      targetY = (bounds.height / 2 - (event.clientY - bounds.top)) / bounds.height
-      const speed = Math.hypot(event.clientX - previousX, event.clientY - previousY)
+      targetY =
+        (bounds.height / 2 - (event.clientY - bounds.top)) / bounds.height
+      const speed = Math.hypot(
+        event.clientX - previousX,
+        event.clientY - previousY
+      )
       previousX = event.clientX
       previousY = event.clientY
       lastMove = performance.now()
@@ -74,7 +78,9 @@ export function GlazeCanvas(props: {
     }
     const ignite = (event: PointerEvent) => {
       if (event.pointerType === 'touch') return
-      if (event.target instanceof Element && event.target.closest('a, button')) return
+      if (event.target instanceof Element && event.target.closest('a, button')) {
+        return
+      }
       move(event)
       burstX = targetX
       burstY = targetY
@@ -154,7 +160,16 @@ export function GlazeCanvas(props: {
       delete canvas.dataset.ready
       resetReadout()
     }
-  }, [props.heroRef, props.pointer, props.temperatureRef, props.gaugeRef, props.stateRef, stable, heating, transmuting])
+  }, [
+    props.heroRef,
+    props.pointer,
+    props.temperatureRef,
+    props.gaugeRef,
+    props.stateRef,
+    stable,
+    heating,
+    transmuting,
+  ])
 
   return <canvas ref={canvasRef} className='kiln-glaze' aria-hidden='true' />
 }

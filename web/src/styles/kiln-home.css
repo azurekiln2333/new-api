@@ -25,7 +25,11 @@
   pointer-events: none;
   content: '';
   background:
-    radial-gradient(ellipse at 76% 17%, rgb(164 203 191 / 25%), transparent 28%),
+    radial-gradient(
+      ellipse at 76% 17%,
+      rgb(164 203 191 / 25%),
+      transparent 28%
+    ),
     radial-gradient(ellipse at 32% 22%, rgb(61 119 184 / 90%), transparent 46%),
     linear-gradient(180deg, #173d78 0%, #0c1c31 48rem, var(--kiln-paper) 76rem);
   isolation: isolate;
@@ -71,8 +75,18 @@
   inset: 0;
   pointer-events: none;
   background:
-    radial-gradient(ellipse at 72% 48%, rgb(255 106 43 / calc(var(--kiln-warmth, 0) * 16%)), transparent 65%),
-    linear-gradient(180deg, rgb(6 9 15 / 36%), transparent 30%, rgb(6 9 15 / 12%) 56%, var(--kiln-paper));
+    radial-gradient(
+      ellipse at 72% 48%,
+      rgb(255 106 43 / calc(var(--kiln-warmth, 0) * 16%)),
+      transparent 65%
+    ),
+    linear-gradient(
+      180deg,
+      rgb(6 9 15 / 36%),
+      transparent 30%,
+      rgb(6 9 15 / 12%) 56%,
+      var(--kiln-paper)
+    );
 }
 
 .kiln-hero-content {
@@ -419,7 +433,6 @@
     transform: scale(2.8);
   }
 }
-
 
 @media (max-width: 1000px) {
   .kiln-hero-content {

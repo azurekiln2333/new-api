@@ -22,7 +22,10 @@ export function getSiteAgeParts(startedAt: number, now: number) {
   const started = dayjs(startedAt * 1000)
   const current = dayjs(now * 1000)
   const months = current.diff(started, 'month')
-  const elapsed = Math.max(0, current.diff(started.add(months, 'month'), 'second'))
+  const elapsed = Math.max(
+    0,
+    current.diff(started.add(months, 'month'), 'second')
+  )
 
   return [
     months,

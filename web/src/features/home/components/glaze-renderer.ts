@@ -66,7 +66,11 @@ void main(){
   gl_FragColor=vec4(col,1.);
 }`
 
-function compileGlazeShader(gl: WebGLRenderingContext, type: number, source: string) {
+function compileGlazeShader(
+  gl: WebGLRenderingContext,
+  type: number,
+  source: string
+) {
   const shader = gl.createShader(type)
   if (!shader) return null
   gl.shaderSource(shader, source)
@@ -107,7 +111,11 @@ export function createGlazeRenderer(canvas: HTMLCanvasElement) {
   }
   gl.useProgram(program)
   gl.bindBuffer(gl.ARRAY_BUFFER, buffer)
-  gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), gl.STATIC_DRAW)
+  gl.bufferData(
+    gl.ARRAY_BUFFER,
+    new Float32Array([-1, -1, 3, -1, -1, 3]),
+    gl.STATIC_DRAW
+  )
   const position = gl.getAttribLocation(program, 'a')
   gl.enableVertexAttribArray(position)
   gl.vertexAttribPointer(position, 2, gl.FLOAT, false, 0, 0)
@@ -129,7 +137,15 @@ export function createGlazeRenderer(canvas: HTMLCanvasElement) {
       canvas.height = Math.max(1, Math.round(height * scale))
       gl.viewport(0, 0, canvas.width, canvas.height)
     },
-    draw(seconds: number, x: number, y: number, warmth: number, burstX: number, burstY: number, burstAge: number) {
+    draw(
+      seconds: number,
+      x: number,
+      y: number,
+      warmth: number,
+      burstX: number,
+      burstY: number,
+      burstAge: number
+    ) {
       if (gl.isContextLost()) return
       gl.uniform2f(resolution, canvas.width, canvas.height)
       gl.uniform1f(time, seconds)

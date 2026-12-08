@@ -56,7 +56,9 @@ export function KilnHome(props: { isAuthenticated: boolean }) {
             </h1>
             <p className='kiln-description'>
               <span>
-                {t('We fire intelligence the way the old kilns fired porcelain —')}
+                {t(
+                  'We fire intelligence the way the old kilns fired porcelain —'
+                )}
               </span>{' '}
               <em>{t('patiently, at 1280°C.')}</em>
             </p>
