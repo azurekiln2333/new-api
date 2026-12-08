@@ -478,6 +478,16 @@ jobs:
           fi
           exit "${COMMAND_STATUS[1]}"
 
+      - name: Verify user list statistics on SQLite, MySQL and PostgreSQL
+        if: ${{ !cancelled() && steps.integration_checkout.outcome == 'success' && steps.integration_setup_go.outcome == 'success' }}
+        shell: bash
+        run: |
+          : "${TEST_MYSQL_DSN:?Required user statistics MySQL fixture DSN is missing}"
+          : "${TEST_POSTGRES_DSN:?Required user statistics PostgreSQL fixture DSN is missing}"
+          for DIALECT in sqlite mysql postgres; do
+            TEST_MANAGE_USER_DIALECT="$DIALECT" go test -p 1 -count=1 -v ./controller -run '^TestUserListStatisticsDatabase$' 2>&1 | tee -a "$RUNNER_TEMP/database-integration-tests.log"
+          done
+
       - name: Upload database integration test logs
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
