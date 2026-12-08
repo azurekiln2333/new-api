@@ -27,9 +27,18 @@ import {
   within,
 } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
+import { createInstance } from 'i18next'
 import { Profiler, useState, type ComponentProps } from 'react'
+import { I18nextProvider } from 'react-i18next'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 
+import en from '@/i18n/locales/en.json'
+import fr from '@/i18n/locales/fr.json'
+import ja from '@/i18n/locales/ja.json'
+import ru from '@/i18n/locales/ru.json'
+import viLocale from '@/i18n/locales/vi.json'
+import zhTW from '@/i18n/locales/zh-TW.json'
+import zh from '@/i18n/locales/zh.json'
 import { api, type ApiRequestConfig } from '@/lib/api'
 import { formatTimestampToDate } from '@/lib/format'
 import { ROLE } from '@/lib/roles'
@@ -61,8 +70,8 @@ function Fixture(props: { defaultValues?: Partial<LogSettingsDefaults> }) {
             'log_setting.retention_days': 0,
             'log_setting.request_content_retention_days': 0,
             'log_setting.request_content_enabled': true,
-            'log_setting.request_content_max_bytes': 0,
-            'log_setting.request_content_capture_max_bytes': 262144,
+            'log_setting.request_content_max_bytes': 262144,
+            'log_setting.request_content_capacity_bytes': 0,
             'system_task_setting.retention_days': 30,
             ...props.defaultValues,
           }}
@@ -950,7 +959,7 @@ test('retention defaults keep forever and changed content settings save in one b
       { key: 'log_setting.retention_days', value: 30 },
       { key: 'log_setting.request_content_retention_days', value: 7 },
       { key: 'log_setting.request_content_enabled', value: false },
-      { key: 'log_setting.request_content_capture_max_bytes', value: 4096 },
+      { key: 'log_setting.request_content_max_bytes', value: 4096 },
     ],
   })
 })
@@ -988,7 +997,7 @@ test.each([256, 134217728])(
         { key: 'log_setting.retention_days', value: 0 },
         { key: 'log_setting.request_content_retention_days', value: 0 },
         { key: 'log_setting.request_content_enabled', value: true },
-        { key: 'log_setting.request_content_capture_max_bytes', value: limit },
+        { key: 'log_setting.request_content_max_bytes', value: limit },
       ],
     })
   }
@@ -1018,7 +1027,7 @@ test.each([0, 3, 5.25, 10])(
   'a capacity of %s GB saves decimal bytes without changing the capture budget',
   async (gb) => {
     const user = userEvent.setup()
-    await renderSettings({ 'log_setting.request_content_max_bytes': 1e9 })
+    await renderSettings({ 'log_setting.request_content_capacity_bytes': 1e9 })
     const capacity = screen.getByRole('spinbutton', {
       name: 'Request content capacity (GB)',
     })
@@ -1028,7 +1037,7 @@ test.each([0, 3, 5.25, 10])(
     await waitFor(() => expect(api.put).toHaveBeenCalledTimes(1))
     expect(api.put).toHaveBeenCalledWith('/api/option/batch', {
       options: [
-        { key: 'log_setting.request_content_max_bytes', value: gb * 1e9 },
+        { key: 'log_setting.request_content_capacity_bytes', value: gb * 1e9 },
       ],
     })
     expect(
@@ -1038,6 +1047,65 @@ test.each([0, 3, 5.25, 10])(
     ).toHaveValue(262144)
   }
 )
+
+test.each([
+  { language: 'en', resource: en, label: 'Request content capacity (GB)' },
+  { language: 'zhCN', resource: zh, label: '原始请求日志容量上限（GB）' },
+  { language: 'zhTW', resource: zhTW, label: '原始請求日誌容量上限（GB）' },
+  { language: 'fr', resource: fr, label: 'Capacité du contenu des requêtes (Go)' },
+  { language: 'ja', resource: ja, label: '元のリクエストログの容量上限（GB）' },
+  { language: 'ru', resource: ru, label: 'Лимит объёма содержимого запросов (ГБ)' },
+  { language: 'vi', resource: viLocale, label: 'Giới hạn dung lượng nội dung yêu cầu (GB)' },
+])('generated $language capacity copy is complete and labels the real setting', async ({ language, resource, label }) => {
+  const keys = [
+    'Request content capacity (GB)',
+    'Zero disables the capacity limit. 1 GB is 1,000,000,000 captured bytes. Capacity and day retention remove the oldest eligible content independently.',
+    'Captured request content: {{used}}, measured {{time}}',
+    'Request content capacity: {{limit}}',
+    'Request content usage has not been measured on this node',
+    'Capacity counts original captured JSON bytes. Database allocation is shown separately below.',
+    'Request content maintenance is pending',
+    'Request content maintenance completed at {{time}}',
+    'Request content maintenance is deferred while writers are active',
+    'Deleted request content space is reusable inside the database',
+    'ClickHouse is waiting to remove inactive request content parts',
+    'Request content maintenance failed; the next scheduled attempt will retry',
+    'Request content capacity must be a whole number of bytes between 0 and 9007199254740991',
+  ]
+  const translations: Record<string, string> = resource.translation
+  for (const key of keys) {
+    const value = translations[key]
+    expect(value, `${language}: ${key}`).toBeTypeOf('string')
+    expect(value?.trim(), `${language}: ${key}`).toBeTruthy()
+    expect(value?.match(/{{[^{}]+}}/g)?.sort() ?? []).toEqual(
+      key.match(/{{[^{}]+}}/g)?.sort() ?? []
+    )
+    if (language === 'en') expect(value).toBe(key)
+    else expect(value).not.toBe(key)
+  }
+
+  const translationsInstance = createInstance()
+  await translationsInstance.init({
+    lng: language,
+    fallbackLng: false,
+    resources: { [language]: resource },
+    nsSeparator: false,
+    interpolation: { escapeValue: false },
+  })
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+  })
+  clients.push(client)
+  render(
+    <I18nextProvider i18n={translationsInstance}>
+      <QueryClientProvider client={client}>
+        <Fixture />
+      </QueryClientProvider>
+    </I18nextProvider>
+  )
+  expect(await screen.findByRole('spinbutton', { name: label })).toHaveValue(0)
+  expect(screen.getByText(translations[keys[1]], { exact: true })).toBeVisible()
+})
 
 test.each(['-1', '-0.0000000001', '9007200'])(
   'invalid capacity %s GB shows a field error without saving',

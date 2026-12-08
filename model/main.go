@@ -399,9 +399,6 @@ func migrateDB() error {
 	if err != nil {
 		return err
 	}
-	if err := migrateRequestContentCapacityOptions(DB); err != nil {
-		return fmt.Errorf("failed to migrate request content capacity options")
-	}
 	if err := MigrateRequestErrorMonitor(DB); err != nil {
 		return err
 	}

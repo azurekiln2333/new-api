@@ -209,6 +209,18 @@ jobs:
           --health-interval=10s
           --health-timeout=5s
           --health-retries=12
+      mysql57:
+        image: mysql:5.7.8
+        env:
+          MYSQL_ROOT_PASSWORD: integration
+          MYSQL_DATABASE: relay_policy
+        ports:
+          - 3307:3306
+        options: >-
+          --health-cmd="mysqladmin ping -h 127.0.0.1 -pintegration"
+          --health-interval=10s
+          --health-timeout=5s
+          --health-retries=12
       postgres:
         image: postgres:16
         env:
@@ -732,7 +744,7 @@ jobs:
           run_stats_tests process-restart ./model -run '^TestUsageEventRecoveryAfterProcessRestart$'
           run_stats_tests retained-log-api ./controller -run '^TestLogExportDatabaseMatrix$'
           run_stats_tests retention-service ./service -run '^(TestSystemTaskLogRetentionStopsWhenUsageStatisticsAreNotReady|TestSystemTaskLogRetentionDeletesOnlyAfterLegacyImportAndPreservesUsageTotals)$'
-          run_stats_tests retention-model ./model -run '^(TestLogRequestDetailRetentionDatabaseMatrix|TestLogRequestDetailCapacityDatabaseMatrix|TestLogRequestDetailCapacityReclamationDatabaseMatrix|TestLogRequestDetailCapacityOptionsUpgrade)$'
+          run_stats_tests retention-model ./model -run '^(TestLogRequestDetailRetentionDatabaseMatrix|TestLogRequestDetailCapacityDatabaseMatrix|TestLogRequestDetailCapacityReclamationDatabaseMatrix|TestLogRequestDetailCapacityDeletePublicationDatabaseMatrix)$'
           run_stats_tests retained-verification ./model -run '^(TestRetainedUsageLogVerificationDatabaseMatrix|TestRetainedUsageLogVerificationClickHouseMetadata)$'
           run_stats_tests verification-task ./service -run '^TestSystemTaskUsageStatisticsVerificationProgressAndHistory$'
           run_stats_tests error-monitor -race ./model -run '^TestRequestErrorMonitorDatabaseMatrix$'
@@ -761,7 +773,7 @@ jobs:
               }),
               "retained-log-api": ("github.com/QuantumNous/new-api/controller", {"TestLogExportDatabaseMatrix"}),
               "retention-service": ("github.com/QuantumNous/new-api/service", {"TestSystemTaskLogRetentionStopsWhenUsageStatisticsAreNotReady", "TestSystemTaskLogRetentionDeletesOnlyAfterLegacyImportAndPreservesUsageTotals"}),
-              "retention-model": ("github.com/QuantumNous/new-api/model", {"TestLogRequestDetailRetentionDatabaseMatrix", "TestLogRequestDetailCapacityDatabaseMatrix", "TestLogRequestDetailCapacityReclamationDatabaseMatrix", "TestLogRequestDetailCapacityOptionsUpgrade"}),
+              "retention-model": ("github.com/QuantumNous/new-api/model", {"TestLogRequestDetailRetentionDatabaseMatrix", "TestLogRequestDetailCapacityDatabaseMatrix", "TestLogRequestDetailCapacityReclamationDatabaseMatrix", "TestLogRequestDetailCapacityDeletePublicationDatabaseMatrix"}),
               "retained-verification": ("github.com/QuantumNous/new-api/model", {
                   "TestRetainedUsageLogVerificationDatabaseMatrix", "TestRetainedUsageLogVerificationDatabaseMatrix/sqlite", "TestRetainedUsageLogVerificationDatabaseMatrix/mysql", "TestRetainedUsageLogVerificationDatabaseMatrix/postgres", "TestRetainedUsageLogVerificationClickHouseMetadata",
               }),
@@ -832,7 +844,7 @@ jobs:
       - name: Verify option batch writes and management settings on SQLite, MySQL and PostgreSQL
         if: ${{ !cancelled() && steps.integration_checkout.outcome == 'success' && steps.integration_setup_go.outcome == 'success' }}
         run: |
-          go test -p 1 -count=1 -v ./model -run 'TestUpdateOptionPersistsAcrossDialects|TestUpdateOptionReportsWriteFailure|TestUpdateOptionsBulkIsAtomic|TestOrdinaryOptionsBatch|TestAnnouncement'
+          go test -p 1 -count=1 -v ./model -run 'TestUpdateOptionPersistsAcrossDialects|TestUpdateOptionRequestContentCapacity|TestUpdateOptionReportsWriteFailure|TestUpdateOptionsBulkIsAtomic|TestOrdinaryOptionsBatch|TestAnnouncement'
           for DIALECT in sqlite mysql postgres; do
             TEST_SECURITY_DIALECT=$DIALECT go test -p 1 -count=1 -v ./controller -run 'TestUpdateOptionRejectsNegativeClaudeDefaultMaxTokens|TestUpdateOptionRejectsInvalidGeminiSafetyThreshold|TestUpdateOptionsBatch|TestUpdateOptionAnnouncement'
           done
@@ -847,7 +859,40 @@ jobs:
 
       - name: Verify log retention across relational and ClickHouse log stores
         if: ${{ !cancelled() && steps.integration_checkout.outcome == 'success' && steps.integration_setup_go.outcome == 'success' }}
-        run: go test -p 1 -count=1 -v ./model -run '^(TestLogRequestDetailRetentionDatabaseMatrix|TestLogRequestDetailCapacityDatabaseMatrix|TestLogRequestDetailCapacityReclamationDatabaseMatrix|TestLogRequestDetailCapacityOptionsUpgrade)$'
+        run: go test -p 1 -count=1 -v ./model -run '^(TestLogRequestDetailRetentionDatabaseMatrix|TestLogRequestDetailCapacityDatabaseMatrix|TestLogRequestDetailCapacityReclamationDatabaseMatrix|TestLogRequestDetailCapacityDeletePublicationDatabaseMatrix)$'
+
+      - name: Verify raw request capacity on minimum MySQL 5.7.8
+        if: ${{ !cancelled() && steps.integration_checkout.outcome == 'success' && steps.integration_setup_go.outcome == 'success' }}
+        env:
+          TEST_MYSQL_DSN: 'root:integration@tcp(127.0.0.1:3307)/relay_policy?charset=utf8mb4&parseTime=True&loc=Local'
+        run: |
+          OUTPUT_DIR="$RUNNER_TEMP/raw-log-mysql57"
+          mkdir -p "$OUTPUT_DIR"
+          go test -json -p 1 -count=1 ./model -run '^(TestLogRequestDetailCapacityDatabaseMatrix|TestLogRequestDetailCapacityReclamationDatabaseMatrix|TestLogRequestDetailCapacityDeletePublicationDatabaseMatrix|TestUpdateOptionRequestContentCapacityPublicationDatabaseMatrix)$/^mysql$' | tee "$OUTPUT_DIR/results.jsonl"
+          python3 - "$OUTPUT_DIR" "$GITHUB_SHA" <<'PY'
+          import collections, json, pathlib, sys
+          output, sha = pathlib.Path(sys.argv[1]), sys.argv[2]
+          required = set()
+          for suite in ("TestLogRequestDetailCapacityDatabaseMatrix", "TestLogRequestDetailCapacityReclamationDatabaseMatrix", "TestLogRequestDetailCapacityDeletePublicationDatabaseMatrix"):
+              required.update(f"{suite}/mysql/{topology}/{schema}" for topology in ("shared", "independent") for schema in ("fresh", "released_upgrade"))
+          required.update(f"TestUpdateOptionRequestContentCapacityPublicationDatabaseMatrix/mysql/{writer}" for writer in ("single", "bulk", "batch", "reload"))
+          passed = collections.Counter()
+          for line in (output / "results.jsonl").read_text().splitlines():
+              event = json.loads(line)
+              if event.get("Action") in ("skip", "fail"): raise SystemExit(f"Required minimum-version case did not pass: {event.get('Test')}")
+              if event.get("Action") == "pass": passed[event.get("Test", "")] += 1
+          missing = sorted(name for name in required if passed[name] != 1)
+          if missing: raise SystemExit(f"Missing or repeated MySQL 5.7.8 branches: {missing}")
+          (output / "required-branches.json").write_text(json.dumps({"source_sha": sha, "required": sorted(required)}, indent=2) + "\n")
+          PY
+
+      - name: Upload minimum MySQL raw request capacity evidence
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: raw-log-mysql57-${{ github.sha }}
+          path: ${{ runner.temp }}/raw-log-mysql57/
+          if-no-files-found: warn
 
       - name: Check request-content settings, retention scheduling and storage access races
         if: ${{ !cancelled() && steps.integration_checkout.outcome == 'success' && steps.integration_setup_go.outcome == 'success' }}
@@ -859,7 +904,7 @@ jobs:
         if: ${{ !cancelled() && steps.integration_checkout.outcome == 'success' && steps.integration_setup_go.outcome == 'success' }}
         env:
           CGO_ENABLED: '1'
-        run: go test -race -p 1 -count=1 ./model -run 'TestChannelBudget|TestLogRequestDetail|TestLogRequestPayloadIsAStringDriverValue'
+        run: go test -race -p 1 -count=1 ./model -run 'TestChannelBudget|TestLogRequestDetail|TestLogRequestPayloadIsAStringDriverValue|TestUpdateOptionRequestContentCapacity'
 
       - name: Check panel critical rate-limit isolation races
         if: ${{ !cancelled() && steps.integration_checkout.outcome == 'success' && steps.integration_setup_go.outcome == 'success' }}
@@ -1015,22 +1060,6 @@ jobs:
 
       - name: Install dependencies
         run: bun install --frozen-lockfile
-
-      - name: Prepare reviewed raw request log capacity translations
-        run: |
-          bun scripts/add-missing-keys.mjs --raw-log-capacity
-          bun run i18n:sync
-          mkdir -p "$RUNNER_TEMP/raw-log-capacity-locales"
-          git rev-parse HEAD > "$RUNNER_TEMP/raw-log-capacity-locales/source-sha.txt"
-          git -C .. diff --binary -- web/src/i18n/locales > "$RUNNER_TEMP/raw-log-capacity-locales/locales.patch"
-
-      - name: Upload reviewed raw request log capacity locale patch
-        if: ${{ !cancelled() }}
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
-        with:
-          name: raw-log-capacity-locales-${{ github.sha }}
-          path: ${{ runner.temp }}/raw-log-capacity-locales/
-          if-no-files-found: error
 
       - name: Build production frontend and generate routes
         run: bun run build

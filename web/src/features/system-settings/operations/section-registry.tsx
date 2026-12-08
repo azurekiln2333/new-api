@@ -115,9 +115,9 @@ const OPERATIONS_SECTIONS = [
           'log_setting.request_content_enabled':
             settings['log_setting.request_content_enabled'] ?? true,
           'log_setting.request_content_max_bytes':
-            settings['log_setting.request_content_max_bytes'] ?? 0,
-          'log_setting.request_content_capture_max_bytes':
-            settings['log_setting.request_content_capture_max_bytes'] ?? 262144,
+            settings['log_setting.request_content_max_bytes'] ?? 262144,
+          'log_setting.request_content_capacity_bytes':
+            settings['log_setting.request_content_capacity_bytes'] ?? 0,
           'system_task_setting.retention_days':
             settings['system_task_setting.retention_days'] ?? 30,
         }}

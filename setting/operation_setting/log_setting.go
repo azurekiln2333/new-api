@@ -8,12 +8,12 @@ import (
 )
 
 const (
-	LogMaxRangeDaysOptionKey               = "log_setting.max_range_days"
-	LogRetentionDaysOptionKey              = "log_setting.retention_days"
-	RequestContentRetentionDaysOptionKey   = "log_setting.request_content_retention_days"
-	RequestContentEnabledOptionKey         = "log_setting.request_content_enabled"
-	RequestContentMaxBytesOptionKey        = "log_setting.request_content_max_bytes"
-	RequestContentCaptureMaxBytesOptionKey = "log_setting.request_content_capture_max_bytes"
+	LogMaxRangeDaysOptionKey             = "log_setting.max_range_days"
+	LogRetentionDaysOptionKey            = "log_setting.retention_days"
+	RequestContentRetentionDaysOptionKey = "log_setting.request_content_retention_days"
+	RequestContentEnabledOptionKey       = "log_setting.request_content_enabled"
+	RequestContentMaxBytesOptionKey      = "log_setting.request_content_max_bytes"
+	RequestContentCapacityBytesOptionKey = "log_setting.request_content_capacity_bytes"
 
 	// Keep byte values exact in the web console as well as in Go.
 	MaxRequestContentCapacityBytes int64 = 9007199254740991
@@ -29,20 +29,20 @@ type LogSetting struct {
 	// and dashboard, and the longest range any export can cover.
 	MaxRangeDays int `json:"max_range_days"`
 	// Zero preserves existing history until a root administrator opts in.
-	RetentionDays                 int   `json:"retention_days"`
-	RequestContentRetentionDays   int   `json:"request_content_retention_days"`
-	RequestContentEnabled         bool  `json:"request_content_enabled"`
-	RequestContentMaxBytes        int64 `json:"request_content_max_bytes"`
-	RequestContentCaptureMaxBytes int   `json:"request_content_capture_max_bytes"`
+	RetentionDays               int   `json:"retention_days"`
+	RequestContentRetentionDays int   `json:"request_content_retention_days"`
+	RequestContentEnabled       bool  `json:"request_content_enabled"`
+	RequestContentMaxBytes      int   `json:"request_content_max_bytes"`
+	RequestContentCapacityBytes int64 `json:"request_content_capacity_bytes"`
 }
 
 var logSetting = LogSetting{
-	UserExportEnabled:             true,
-	MaxRangeDays:                  365,
-	RequestContentRetentionDays:   3,
-	RequestContentEnabled:         true,
-	RequestContentMaxBytes:        0,
-	RequestContentCaptureMaxBytes: common.RequestContentDefaultMaxBytes,
+	UserExportEnabled:           true,
+	MaxRangeDays:                365,
+	RequestContentRetentionDays: 3,
+	RequestContentEnabled:       true,
+	RequestContentMaxBytes:      common.RequestContentDefaultMaxBytes,
+	RequestContentCapacityBytes: 0,
 }
 
 func init() {
@@ -64,12 +64,12 @@ func LogRetentionDays() (usage, content int) {
 	return logSetting.RetentionDays, logSetting.RequestContentRetentionDays
 }
 
-// LogRequestContentMaxBytes snapshots the rolling capacity ceiling. Zero
+// LogRequestContentCapacityBytes snapshots the rolling capacity ceiling. Zero
 // disables capacity eviction without changing capture or day retention.
-func LogRequestContentMaxBytes() int64 {
+func LogRequestContentCapacityBytes() int64 {
 	common.OptionMapRWMutex.RLock()
 	defer common.OptionMapRWMutex.RUnlock()
-	return logSetting.RequestContentMaxBytes
+	return logSetting.RequestContentCapacityBytes
 }
 
 func ValidateLogStorageOption(key, value string) error {
@@ -83,12 +83,12 @@ func ValidateLogStorageOption(key, value string) error {
 		if value != "true" && value != "false" {
 			return common.NewMessage("Invalid parameters")
 		}
-	case RequestContentMaxBytesOptionKey:
+	case RequestContentCapacityBytesOptionKey:
 		bytes, err := strconv.ParseInt(value, 10, 64)
 		if err != nil || bytes < 0 || bytes > MaxRequestContentCapacityBytes {
 			return common.NewMessage("Request content capacity must be a whole number of bytes between 0 and 9007199254740991")
 		}
-	case RequestContentCaptureMaxBytesOptionKey:
+	case RequestContentMaxBytesOptionKey:
 		bytes, err := strconv.Atoi(value)
 		if err != nil || bytes < common.RequestContentMinMaxBytes || bytes > common.RequestContentMaxMaxBytes {
 			return common.NewMessage("Request content limit must be between 256 and 134217728 bytes")

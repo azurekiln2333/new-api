@@ -164,22 +164,27 @@ func TestSystemTaskLogRetentionRequestCapacity(t *testing.T) {
 	previousMaster := common.IsMasterNode
 	settings := operation_setting.GetLogSetting()
 	common.OptionMapRWMutex.Lock()
-	previousDays, previousCapacity := settings.RequestContentRetentionDays, settings.RequestContentMaxBytes
-	settings.RequestContentRetentionDays, settings.RequestContentMaxBytes = 0, 100
+	previousDays, previousCapacity := settings.RequestContentRetentionDays, settings.RequestContentCapacityBytes
+	previousOptions := common.OptionMap
+	common.OptionMap = map[string]string{}
+	settings.RequestContentRetentionDays = 0
 	common.OptionMapRWMutex.Unlock()
 	model.DB, model.LOG_DB = db, db
 	common.SetDatabaseTypes(common.DatabaseTypeSQLite, common.DatabaseTypeSQLite)
 	common.IsMasterNode = false
 	t.Cleanup(func() {
 		common.OptionMapRWMutex.Lock()
-		settings.RequestContentRetentionDays, settings.RequestContentMaxBytes = previousDays, previousCapacity
+		settings.RequestContentRetentionDays, settings.RequestContentCapacityBytes = previousDays, previousCapacity
+		common.OptionMap = previousOptions
 		common.OptionMapRWMutex.Unlock()
 		model.DB, model.LOG_DB = previousDB, previousLogs
 		common.SetDatabaseTypes(previousMainType, previousLogType)
 		common.IsMasterNode = previousMaster
 		assert.NoError(t, pool.Close())
 	})
-	require.NoError(t, db.AutoMigrate(&model.Task{}, &model.Log{}))
+	require.NoError(t, db.AutoMigrate(&model.Task{}, &model.Log{}, &model.Option{}, &model.SystemTask{}, &model.SystemTaskLock{}))
+	require.NoError(t, model.UpdateOption(operation_setting.RequestContentCapacityBytesOptionKey, "100"))
+	require.EqualValues(t, 100, operation_setting.LogRequestContentCapacityBytes())
 	require.NoError(t, model.MigrateLogRequestDetails())
 	now := common.GetTimestamp()
 	for i, ref := range []string{"00000000000000000000000000000001", "00000000000000000000000000000002"} {
@@ -203,8 +208,9 @@ func TestSystemTaskLogRetentionRequestCapacity(t *testing.T) {
 	require.NoError(t, db.Model(&model.LogRequestDetail{}).Order("ref").Pluck("ref", &refs).Error)
 	assert.Equal(t, []string{"00000000000000000000000000000002"}, refs, "capacity runs even when day retention is zero")
 	common.OptionMapRWMutex.Lock()
-	settings.RequestContentRetentionDays, settings.RequestContentMaxBytes = 1, 0
+	settings.RequestContentRetentionDays = 1
 	common.OptionMapRWMutex.Unlock()
+	require.NoError(t, model.UpdateOption(operation_setting.RequestContentCapacityBytesOptionKey, "0"))
 	cleanupLogRequestContent()
 	var contents, logs int64
 	require.NoError(t, db.Model(&model.LogRequestDetail{}).Count(&contents).Error)

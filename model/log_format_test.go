@@ -3,7 +3,9 @@ package model
 import (
 	"bytes"
 	"compress/gzip"
+	"context"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/base64"
 	"errors"
 	"fmt"
@@ -13,6 +15,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -490,30 +493,71 @@ func TestLogRequestDetailCapacityDatabaseMatrix(t *testing.T) {
 			assert.Error(t, detailErr)
 			return nil
 		}))
-		// Bounded scans advance past a pinned prefix rather than spinning on
-		// it forever. A completed scan wraps so a released older fence is
-		// considered again before later data in the next traversal.
+		// Releasing an old fence between bounded passes must take priority
+		// over a newer eligible row; no persisted scan position is authority.
 		late := LogRequestDetail{Ref: "00000000000000000000000000000007", RequestID: "capacity-late", UserID: logFilterTestUser,
 			CreatedAt: 500, Status: common.RequestContentStatusRecorded, CapturedBytes: 100, Payload: details[0].Payload}
 		require.NoError(t, requestContentStore(db, t.Context()).Create(&late).Error)
 		require.NoError(t, DB.Create(&LogRequestContentProtection{Ref: late.Ref, RequestID: late.RequestID, UserID: late.UserID,
 			CreatedAt: late.CreatedAt, Phase: requestContentPhaseReady}).Error)
-		for range 5 {
-			require.NoError(t, MaintainLogRequestCapacity(t.Context(), now, 1, 1))
-		}
-		status = GetLogRequestCapacityStatus()
-		require.NotNil(t, status.UsedBytes)
-		assert.EqualValues(t, 300, *status.UsedBytes, "newer eligible rows are not starved by a fully protected oldest page")
-		require.NoError(t, DB.Model(&LogRequestContentProtection{}).Where("ref = ?", details[0].Ref).Update("writer_until", 0).Error)
+		require.NoError(t, MaintainLogRequestCapacity(t.Context(), now, 1, 1))
+		newer := late
+		newer.Ref, newer.RequestID, newer.CreatedAt = "00000000000000000000000000000008", "capacity-newer", 600
+		require.NoError(t, requestContentStore(db, t.Context()).Create(&newer).Error)
+		require.NoError(t, DB.Create(&LogRequestContentProtection{Ref: newer.Ref, RequestID: newer.RequestID,
+			UserID: newer.UserID, CreatedAt: newer.CreatedAt, Phase: requestContentPhaseReady}).Error)
 		require.NoError(t, DB.Model(&LogRequestContentProtection{}).Where("ref = ?", details[4].Ref).Update("phase", requestContentPhaseReady).Error)
 		require.NoError(t, MaintainLogRequestCapacity(t.Context(), now, 1, 1))
 		remaining = nil
 		require.NoError(t, db.Model(&LogRequestDetail{}).Order("ref").Pluck("ref", &remaining).Error)
-		assert.Equal(t, []string{details[0].Ref, details[5].Ref}, remaining, "exactly one oldest ref is evicted per bounded pass")
+		assert.NotContains(t, remaining, details[4].Ref, "a released oldest pending ref must not be skipped by an earlier scan")
+		assert.Contains(t, remaining, newer.Ref, "newer eligible content survives until the released older ref is evicted")
+		assert.Contains(t, remaining, details[0].Ref, "the live writer stays protected")
+		require.NoError(t, DB.Model(&LogRequestContentProtection{}).Where("ref = ?", details[0].Ref).Update("writer_until", 0).Error)
 		require.NoError(t, MaintainLogRequestCapacity(t.Context(), now, 1, 1))
-		status = GetLogRequestCapacityStatus()
-		require.NotNil(t, status.UsedBytes)
-		assert.EqualValues(t, 100, *status.UsedBytes, "an active task remains protected even while capacity is exceeded")
+		remaining = nil
+		require.NoError(t, db.Model(&LogRequestDetail{}).Order("ref").Pluck("ref", &remaining).Error)
+		assert.NotContains(t, remaining, details[0].Ref, "the newly released old writer precedes newer content")
+		assert.Contains(t, remaining, newer.Ref)
+		for range 2 {
+			require.NoError(t, MaintainLogRequestCapacity(t.Context(), now, 1, 1))
+		}
+		remaining = nil
+		require.NoError(t, db.Model(&LogRequestDetail{}).Order("ref").Pluck("ref", &remaining).Error)
+		assert.Equal(t, []string{details[5].Ref}, remaining, "bounded passes make progress past live tasks without deleting them")
+		for _, active := range []struct {
+			name    string
+			status  TaskStatus
+			updated int64
+			quota   int
+			pending bool
+		}{
+			{"pending settlement", TaskStatusSuccess, 1, 0, true},
+			{"pending refund", TaskStatusFailure, 1, 1, false},
+			{"terminal handoff", TaskStatusSuccess, now, 0, false},
+		} {
+			t.Run(active.name, func(t *testing.T) {
+				task.Status, task.UpdatedAt, task.Quota = active.status, active.updated, active.quota
+				task.PrivateData.BudgetPending = active.pending
+				require.NoError(t, DB.Session(&gorm.Session{SkipHooks: true}).Model(&task).Select("status", "updated_at", "quota", "private_data").Updates(&task).Error)
+				later := late
+				later.Ref, later.RequestID = common.GetUUID(), common.NewRequestId()
+				require.NoError(t, requestContentStore(db, t.Context()).Create(&later).Error)
+				require.NoError(t, DB.Create(&LogRequestContentProtection{Ref: later.Ref, RequestID: later.RequestID,
+					UserID: later.UserID, CreatedAt: later.CreatedAt, Phase: requestContentPhaseReady}).Error)
+				require.NoError(t, MaintainLogRequestCapacity(t.Context(), now, 100, 1))
+				var refs []string
+				require.NoError(t, db.Model(&LogRequestDetail{}).Order("ref").Pluck("ref", &refs).Error)
+				assert.Equal(t, []string{details[5].Ref}, refs, "live task filtering happens before the bounded oldest selection")
+			})
+		}
+		task.Status, task.UpdatedAt, task.Quota = TaskStatusSuccess, 1, 0
+		task.PrivateData.BudgetPending = false
+		require.NoError(t, DB.Session(&gorm.Session{SkipHooks: true}).Model(&task).Select("status", "updated_at", "quota", "private_data").Updates(&task).Error)
+		require.NoError(t, MaintainLogRequestCapacity(t.Context(), now, 1, 1))
+		used, err = logRequestCapacityUsage(t.Context())
+		require.NoError(t, err)
+		assert.Zero(t, used, "a finished task no longer prevents capacity expiry")
 	})
 }
 
@@ -572,6 +616,26 @@ func TestLogRequestDetailCapacityReclamationDatabaseMatrix(t *testing.T) {
 			require.Equal(t, "reclaimed", state)
 			require.NoError(t, db.Raw("PRAGMA page_count").Scan(&after).Error)
 			assert.Less(t, after, before, "VACUUM must shrink the actual file page allocation")
+			// Also exercise existing incremental-auto-vacuum databases. The
+			// PRAGMA yields after each page and must be drained to completion.
+			require.NoError(t, db.Exec("PRAGMA auto_vacuum = INCREMENTAL").Error)
+			require.NoError(t, db.Exec("VACUUM").Error)
+			var mode int
+			require.NoError(t, db.Raw("PRAGMA auto_vacuum").Scan(&mode).Error)
+			require.Equal(t, 2, mode)
+			require.NoError(t, requestContentStore(db, t.Context()).Create(&detail).Error)
+			require.NoError(t, db.Raw("PRAGMA page_count").Scan(&before).Error)
+			require.NoError(t, deleteRequestContentDetail(requestContentStore(db, t.Context()), detail.Ref))
+			var freePages int64
+			require.NoError(t, db.Raw("PRAGMA freelist_count").Scan(&freePages).Error)
+			require.Greater(t, freePages, int64(1))
+			state, err = reclaimLogRequestStore(t.Context(), common.GetTimestamp())
+			require.NoError(t, err)
+			require.Equal(t, "reclaimed", state)
+			require.NoError(t, db.Raw("PRAGMA page_count").Scan(&after).Error)
+			assert.Less(t, after, before, "incremental vacuum must shrink the actual file page allocation")
+			require.NoError(t, db.Raw("PRAGMA freelist_count").Scan(&freePages).Error)
+			assert.Zero(t, freePages, "incremental vacuum must finish rather than stopping after one page")
 			return
 		}
 		if common.UsingLogDatabase(common.DatabaseTypeClickHouse) {
@@ -590,13 +654,187 @@ func TestLogRequestDetailCapacityReclamationDatabaseMatrix(t *testing.T) {
 		} else if common.UsingLogDatabase(common.DatabaseTypeClickHouse) {
 			assert.Equal(t, "pending_parts", state, "inactive parts have not been reported as reclaimed")
 			assert.Less(t, after, before, "active parts must shrink while inactive physical parts remain pending")
+			maintenanceCalls := 0
+			const callbackName = "test:count_capacity_optimize"
+			require.NoError(t, db.Callback().Raw().Before("gorm:raw").Register(callbackName, func(tx *gorm.DB) {
+				if tx.Statement.SQL.String() == "OPTIMIZE TABLE log_request_details FINAL" {
+					maintenanceCalls++
+				}
+			}))
+			t.Cleanup(func() { assert.NoError(t, db.Callback().Raw().Remove(callbackName)) })
+			now := common.GetTimestamp()
+			require.NoError(t, MaintainLogRequestCapacity(t.Context(), now, 1, 100))
+			assert.Equal(t, "pending_parts", GetLogRequestCapacityStatus().ReclaimState)
+			require.Equal(t, 1, maintenanceCalls)
+			require.NoError(t, MaintainLogRequestCapacity(t.Context(), now+3601, 1, 100))
+			assert.Equal(t, 1, maintenanceCalls, "inactive parts alone must not trigger another FINAL without a new deletion")
+			assert.Equal(t, "pending_parts", GetLogRequestCapacityStatus().ReclaimState, "successful maintenance does not claim inactive files are gone")
 		} else if state == "reclaimed" {
 			assert.Less(t, after, before, "file-per-table OPTIMIZE must reduce table allocation")
 		} else {
 			assert.Equal(t, "reusable", state, "a shared MySQL tablespace is not reported as physically reclaimed")
 		}
+		if common.UsingLogDatabase(common.DatabaseTypeMySQL) {
+			// This fixture owns an isolated database. A general tablespace
+			// remains shared even when the server's file-per-table default is on.
+			var globalDefault int
+			require.NoError(t, db.Raw("SELECT @@GLOBAL.innodb_file_per_table").Scan(&globalDefault).Error)
+			t.Cleanup(func() { assert.NoError(t, db.Exec("SET GLOBAL innodb_file_per_table = "+strconv.Itoa(globalDefault)).Error) })
+			require.NoError(t, db.Exec("SET GLOBAL innodb_file_per_table = 1").Error)
+			space := "capacity_" + common.GetUUID()
+			require.NoError(t, db.Exec("CREATE TABLESPACE ? ADD DATAFILE ? ENGINE=InnoDB", clause.Table{Name: space}, clause.Expr{SQL: "'" + space + ".ibd'"}).Error)
+			t.Cleanup(func() {
+				assert.NoError(t, db.Exec("ALTER TABLE log_request_details TABLESPACE=innodb_file_per_table").Error)
+				assert.NoError(t, db.Exec("DROP TABLESPACE ? ENGINE=InnoDB", clause.Table{Name: space}).Error)
+			})
+			require.NoError(t, db.Exec("ALTER TABLE log_request_details TABLESPACE=?", clause.Table{Name: space}).Error)
+			state, err = reclaimLogRequestStore(t.Context(), common.GetTimestamp())
+			require.NoError(t, err)
+			assert.Equal(t, "reusable", state, "a shared table never claims OS reclamation based on the global default")
+			require.NoError(t, db.Exec("ALTER TABLE log_request_details TABLESPACE=innodb_file_per_table").Error)
+			require.NoError(t, requestContentStore(db, t.Context()).Create(&detail).Error)
+			require.NoError(t, deleteRequestContentDetail(requestContentStore(db, t.Context()), detail.Ref))
+			require.NoError(t, db.Exec("SET GLOBAL innodb_file_per_table = 0").Error)
+			state, err = reclaimLogRequestStore(t.Context(), common.GetTimestamp())
+			require.NoError(t, err)
+			assert.Equal(t, "reclaimed", state, "an existing private table stays independently reclaimable when the global default changes")
+			require.NoError(t, db.Exec("SET GLOBAL innodb_file_per_table = 1").Error)
+		}
 		t.Logf("engine=%s maintenance=%s bytes_before=%d bytes_after=%d", common.LogDatabaseType(), state, before, after)
 	})
+}
+
+func TestLogRequestDetailCapacityDeletePublicationDatabaseMatrix(t *testing.T) {
+	runRequestLogStorageMatrix(t, func(t *testing.T, logs *gorm.DB, _ bool) {
+		require.NoError(t, DB.AutoMigrate(&Task{}))
+		require.NoError(t, migrateLOGDB())
+		now := common.GetTimestamp()
+		detail := LogRequestDetail{Ref: "00000000000000000000000000000001", RequestID: "capacity-rollback", UserID: 7,
+			CreatedAt: 100, Status: common.RequestContentStatusRecorded, CapturedBytes: 20, Payload: `{"prompt":"retained"}`}
+		protection := LogRequestContentProtection{Ref: detail.Ref, RequestID: detail.RequestID, UserID: detail.UserID,
+			CreatedAt: detail.CreatedAt, Phase: requestContentPhaseReady}
+		require.NoError(t, requestContentStore(logs, t.Context()).Create(&detail).Error)
+		require.NoError(t, DB.Create(&protection).Error)
+		require.NoError(t, MaintainLogRequestCapacity(t.Context(), now, 0, 100))
+		requestContentCapacity.Lock()
+		requestContentCapacity.dirty = false
+		requestContentCapacity.lastAttempt = now
+		requestContentCapacity.status.ReclaimState = "reusable"
+		requestContentCapacity.Unlock()
+		const callback = "test:reject_content_retirement"
+		require.NoError(t, DB.Callback().Update().Before("gorm:update").Register(callback, func(tx *gorm.DB) {
+			if tx.Statement.Schema == nil || tx.Statement.Schema.Name != "LogRequestContentProtection" {
+				return
+			}
+			updates, ok := tx.Statement.Dest.(map[string]any)
+			if ok && updates["phase"] == requestContentPhaseRetired {
+				tx.AddError(errors.New("retirement transaction rejected"))
+			}
+		}))
+		t.Cleanup(func() { assert.NoError(t, DB.Callback().Update().Remove(callback)) })
+		require.Error(t, reclaimRequestContent(t.Context(), &protection, false, now+1))
+		var count int64
+		require.NoError(t, logs.Model(&LogRequestDetail{}).Where("ref = ?", detail.Ref).Count(&count).Error)
+		requestContentCapacity.Lock()
+		dirty, state := requestContentCapacity.dirty, requestContentCapacity.status.ReclaimState
+		requestContentCapacity.Unlock()
+		var storedProtection LogRequestContentProtection
+		require.NoError(t, DB.Where("ref = ?", detail.Ref).Take(&storedProtection).Error)
+		if requestContentSameStore() {
+			assert.Equal(t, requestContentPhaseReady, storedProtection.Phase)
+			assert.EqualValues(t, 1, count, "the payload DELETE rolled back with the protection update")
+			assert.False(t, dirty, "a rolled-back deletion cannot publish a maintenance obligation")
+			assert.Equal(t, "reusable", state)
+		} else {
+			assert.Equal(t, requestContentPhaseExpirePending, storedProtection.Phase, "the uncertain primary completion keeps its durable fence")
+			assert.Zero(t, count, "the independent log-store deletion really committed")
+			assert.True(t, dirty, "a failed primary acknowledgement cannot lose committed remote maintenance")
+			assert.Equal(t, "pending", state)
+		}
+		maintenanceCalls := 0
+		const maintenanceCallback = "test:observe_retirement_maintenance"
+		// Raw(...).Scan uses the Row processor, not Query or Raw. Count
+		// SQLite's final checkpoint once, not its page-inspection PRAGMAs.
+		require.NoError(t, logs.Callback().Row().After("gorm:row").Register(maintenanceCallback, func(tx *gorm.DB) {
+			if tx.Statement.SQL.String() == "PRAGMA wal_checkpoint(TRUNCATE)" {
+				maintenanceCalls++
+			}
+		}))
+		t.Cleanup(func() { assert.NoError(t, logs.Callback().Row().Remove(maintenanceCallback)) })
+		require.NoError(t, logs.Callback().Raw().Before("gorm:raw").Register(maintenanceCallback, func(tx *gorm.DB) {
+			query := tx.Statement.SQL.String()
+			if query == `VACUUM (ANALYZE) "log_request_details"` ||
+				query == "OPTIMIZE TABLE log_request_details FINAL" || query == "ALTER TABLE log_request_details TABLESPACE=innodb_file_per_table, FORCE" {
+				maintenanceCalls++
+			}
+		}))
+		t.Cleanup(func() { assert.NoError(t, logs.Callback().Raw().Remove(maintenanceCallback)) })
+		require.NoError(t, MaintainLogRequestCapacity(t.Context(), now+3601, 1000, 1))
+		if requestContentSameStore() {
+			assert.Zero(t, maintenanceCalls, "a rolled-back DELETE must not schedule database maintenance")
+		} else {
+			assert.Equal(t, 1, maintenanceCalls, "remote committed bytes retain maintenance after primary failure")
+		}
+		require.NoError(t, DB.Callback().Update().Remove(callback))
+		if requestContentSameStore() {
+			// Fail the actual outer commit after DELETE and retirement both
+			// executed. The transaction wrapper rolls SQL back, not a mock DB.
+			pool, err := DB.DB()
+			require.NoError(t, err)
+			wrappedPool := &requestContentRollbackCommitPool{DB: pool}
+			original := DB
+			wrapped := DB.Session(&gorm.Session{NewDB: true, Initialized: true})
+			wrapped.ConnPool, wrapped.Statement.ConnPool = wrappedPool, wrappedPool
+			DB, LOG_DB = wrapped, wrapped
+			requestContentCapacity.Lock()
+			requestContentCapacity.store = wrapped
+			requestContentCapacity.Unlock()
+			err = reclaimRequestContent(t.Context(), &protection, false, now+1)
+			DB, LOG_DB = original, logs
+			requestContentCapacity.Lock()
+			requestContentCapacity.store = logs
+			requestContentCapacity.Unlock()
+			require.Error(t, err)
+			require.NoError(t, logs.Model(&LogRequestDetail{}).Where("ref = ?", detail.Ref).Count(&count).Error)
+			assert.EqualValues(t, 1, count, "a rejected commit rolls back the actual payload delete")
+			requestContentCapacity.Lock()
+			assert.False(t, requestContentCapacity.dirty, "commit failure cannot publish deletion")
+			requestContentCapacity.Unlock()
+			require.NoError(t, MaintainLogRequestCapacity(t.Context(), now+7202, 1000, 1))
+			assert.Zero(t, maintenanceCalls, "the failed outer commit cannot schedule another maintenance attempt")
+		}
+		if !requestContentSameStore() {
+			requestContentCapacity.Lock()
+			requestContentCapacity.dirty = false
+			requestContentCapacity.Unlock()
+			require.NoError(t, deleteRequestContentDetail(requestContentStore(logs, t.Context()), detail.Ref))
+			requestContentCapacity.Lock()
+			assert.False(t, requestContentCapacity.dirty, "an already absent ref does not manufacture another maintenance obligation")
+			requestContentCapacity.Unlock()
+		}
+		require.NoError(t, RecoverLogRequestContentOperations(t.Context(), 100))
+	})
+}
+
+type requestContentRollbackCommitPool struct{ *sql.DB }
+
+type requestContentRollbackCommitTx struct{ *sql.Tx }
+
+func (pool *requestContentRollbackCommitPool) GetDBConn() (*sql.DB, error) { return pool.DB, nil }
+
+func (pool *requestContentRollbackCommitPool) BeginTx(ctx context.Context, options *sql.TxOptions) (gorm.ConnPool, error) {
+	tx, err := pool.DB.BeginTx(ctx, options)
+	if err != nil {
+		return nil, err
+	}
+	return &requestContentRollbackCommitTx{Tx: tx}, nil
+}
+
+func (tx *requestContentRollbackCommitTx) Commit() error {
+	if err := tx.Tx.Rollback(); err != nil {
+		return err
+	}
+	return errors.New("request content commit rejected")
 }
 
 func TestLogRequestDetailConfiguredSQLiteAlias(t *testing.T) {

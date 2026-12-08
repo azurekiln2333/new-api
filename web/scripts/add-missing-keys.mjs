@@ -2411,26 +2411,46 @@ const rawLogCapacityTranslations = {
   },
 }
 
-// Section-A-only mode leaves other reviewed translation batches untouched.
-if (process.argv.includes('--raw-log-capacity')) {
-  for (const locale of followUpTranslationLocales) {
-    newKeys[locale] = { ...rawLogCapacityTranslations[locale] }
+// Validate the reviewed capacity batch before touching any locale file. The
+// hosted artifact must contain the same keys and interpolation in all seven
+// languages, including backend validation messages not discovered by t().
+const rawLogCapacityKeys = Object.keys(rawLogCapacityTranslations.en)
+for (const locale of followUpTranslationLocales) {
+  const translations = rawLogCapacityTranslations[locale]
+  if (!translations || Object.keys(translations).length !== rawLogCapacityKeys.length) {
+    throw new Error(`Incomplete raw request log capacity translations: ${locale}`)
   }
-} else {
-  for (const locale of followUpTranslationLocales) {
-    Object.assign(newKeys[locale], rawLogCapacityTranslations[locale])
+  for (const key of rawLogCapacityKeys) {
+    const value = translations[key]
+    if (typeof value !== 'string' || value.trim().length === 0) {
+      throw new Error(`Missing raw request log capacity translation: ${locale}: ${key}`)
+    }
+    if ((locale === 'en' && value !== key) || (locale !== 'en' && value === key)) {
+      throw new Error(`Untranslated raw request log capacity copy: ${locale}: ${key}`)
+    }
+    const placeholders = key.match(/{{[^{}]+}}/g)?.sort() ?? []
+    const translatedPlaceholders = value.match(/{{[^{}]+}}/g)?.sort() ?? []
+    if (JSON.stringify(placeholders) !== JSON.stringify(translatedPlaceholders)) {
+      throw new Error(`Invalid raw request log capacity interpolation: ${locale}: ${key}`)
+    }
   }
+  Object.assign(newKeys[locale], translations)
 }
+
+// Keep every other reviewed batch in newKeys. The optional focused mode only
+// selects what is applied; it never removes or replaces the other inputs.
+const rawLogCapacityOnly = process.argv.includes('--raw-log-capacity')
+const translationsToApply = rawLogCapacityOnly ? rawLogCapacityTranslations : newKeys
 
 async function main() {
   let totalAdded = 0
 
-  for (const [locale, trans] of Object.entries(newKeys)) {
+  for (const [locale, trans] of Object.entries(translationsToApply)) {
     const filePath = path.join(LOCALES_DIR, `${locale}.json`)
     const json = JSON.parse(await fs.readFile(filePath, 'utf8'))
 
     let count = 0
-    for (const key of process.argv.includes('--raw-log-capacity') ? [] : retiredWordingKeys) {
+    for (const key of rawLogCapacityOnly ? [] : retiredWordingKeys) {
       if (Object.prototype.hasOwnProperty.call(json.translation, key)) {
         delete json.translation[key]
         count++

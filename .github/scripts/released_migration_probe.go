@@ -192,7 +192,6 @@ func main() {
 	}
 	fmt.Printf("database=%s version=%s log_database=%s shared=%t phase=%s\n", common.MainDatabaseType(), version, expectedLogDialect, shared, phase)
 	verifyRequestErrorMonitorMigration(phase, shared, logTables)
-	verifyRequestContentCapacityOptionMigration(phase)
 
 	if phase == "seed" {
 		if _, err := os.Stat(allocationManifestPath()); !os.IsNotExist(err) {
@@ -216,56 +215,6 @@ func main() {
 		}
 		verifyAllocationMigration()
 	}
-}
-
-// Use only option rows and stable released types: this probe is also built
-// against the actual previous release, before the capacity fields existed.
-func verifyRequestContentCapacityOptionMigration(phase string) {
-	const capacityKey = "log_setting.request_content_max_bytes"
-	const captureKey = "log_setting.request_content_capture_max_bytes"
-	const markerKey = "internal.log_request_capacity.options_v1"
-	if phase == "seed" {
-		if err := model.DB.Save(&model.Option{Key: capacityKey, Value: "4096"}).Error; err != nil {
-			fail("seed released request capture option: %v", err)
-		}
-		return
-	}
-	first := strings.HasSuffix(phase, "-first")
-	expectedCapacity, expectedCapture := "5000000000", "8192"
-	if first {
-		expectedCapacity = "0"
-		expectedCapture = "4096"
-		if phase == "fresh-first" {
-			expectedCapture = ""
-		}
-	}
-	for _, expected := range []model.Option{
-		{Key: capacityKey, Value: expectedCapacity},
-		{Key: captureKey, Value: expectedCapture},
-		{Key: markerKey, Value: "done"},
-	} {
-		var stored model.Option
-		err := model.DB.Where(&model.Option{Key: expected.Key}).Take(&stored).Error
-		if expected.Value == "" {
-			if !errors.Is(err, gorm.ErrRecordNotFound) {
-				fail("fresh capture budget must retain its built-in default")
-			}
-			continue
-		}
-		if err != nil || stored.Value != expected.Value {
-			fail("request content option migration changed %s: %v", expected.Key, err)
-		}
-	}
-	if first {
-		// The second real startup must preserve administrator edits instead
-		// of resetting capacity or moving the capture key again.
-		for _, option := range []model.Option{{Key: capacityKey, Value: "5000000000"}, {Key: captureKey, Value: "8192"}} {
-			if err := model.DB.Save(&option).Error; err != nil {
-				fail("save migrated request content option: %v", err)
-			}
-		}
-	}
-	fmt.Printf("verified request content capacity option migration phase=%s\n", phase)
 }
 
 // Maps and physical table names keep this probe buildable in the released

@@ -70,7 +70,7 @@ func requestContentCaptureConfig() (enabled bool, maxBytes int) {
 			enabled = parsed
 		}
 	}
-	if value, exists := OptionMap["log_setting.request_content_capture_max_bytes"]; exists {
+	if value, exists := OptionMap["log_setting.request_content_max_bytes"]; exists {
 		if parsed, err := strconv.Atoi(value); err == nil {
 			maxBytes = parsed
 		}

@@ -12,48 +12,6 @@ import (
 	"gorm.io/gorm/clause"
 )
 
-const requestContentCapacityMigrationKey = "internal.log_request_capacity.options_v1"
-
-// The requested capacity name was previously the per-request capture budget.
-// Move that saved value once, atomically, before any node publishes options.
-// Upgrade all serving nodes before enabling capacity: old binaries interpret
-// the old key as a per-request budget and cannot participate in this contract.
-func migrateRequestContentCapacityOptions(db *gorm.DB) error {
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	return requestContentStore(db, ctx).Transaction(func(tx *gorm.DB) error {
-		marker := Option{Key: requestContentCapacityMigrationKey, Value: "pending"}
-		if err := tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&marker).Error; err != nil {
-			return err
-		}
-		if err := lockForUpdate(tx).Where(&Option{Key: marker.Key}).Take(&marker).Error; err != nil {
-			return err
-		}
-		if marker.Value == "done" {
-			return nil
-		}
-		var legacy Option
-		err := tx.Where(&Option{Key: operation_setting.RequestContentMaxBytesOptionKey}).Take(&legacy).Error
-		if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
-			return err
-		}
-		if err == nil {
-			if err := operation_setting.ValidateLogStorageOption(operation_setting.RequestContentCaptureMaxBytesOptionKey, legacy.Value); err != nil {
-				return err
-			}
-			capture := Option{Key: operation_setting.RequestContentCaptureMaxBytesOptionKey, Value: legacy.Value}
-			if err := tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&capture).Error; err != nil {
-				return err
-			}
-		}
-		capacity := Option{Key: operation_setting.RequestContentMaxBytesOptionKey, Value: "0"}
-		if err := tx.Clauses(clause.OnConflict{Columns: []clause.Column{{Name: "key"}}, DoUpdates: clause.AssignmentColumns([]string{"value"})}).Create(&capacity).Error; err != nil {
-			return err
-		}
-		return tx.Model(&Option{}).Where(&Option{Key: marker.Key}).Update("value", "done").Error
-	})
-}
-
 // UsedBytes counts original captured JSON bytes, not compressed payload bytes
 // or physical database allocation. A missing measurement is null, never zero.
 type LogRequestCapacityStatus struct {
@@ -72,8 +30,6 @@ var requestContentCapacity struct {
 	status      LogRequestCapacityStatus
 	dirty       bool
 	lastAttempt int64
-	cursorAt    int64
-	cursorRef   string
 	version     uint64
 }
 
@@ -93,7 +49,7 @@ func GetLogRequestCapacityStatus() LogRequestCapacityStatus {
 	}
 	requestContentCapacity.Unlock()
 	status.Engine = string(common.LogDatabaseType())
-	status.LimitBytes = operation_setting.LogRequestContentMaxBytes()
+	status.LimitBytes = operation_setting.LogRequestContentCapacityBytes()
 	return status
 }
 
@@ -126,6 +82,17 @@ func markLogRequestCapacityDirty() {
 // excess. Rechecking live usage on every tick/batch makes the union of the two
 // triggers resumable without rounding a ref tie into a timestamp-only cutoff.
 func MaintainLogRequestCapacity(ctx context.Context, now, maxBytes int64, limit int) error {
+	return maintainLogRequestCapacity(ctx, now, maxBytes, limit, false)
+}
+
+// MaintainConfiguredLogRequestCapacity uses the current published policy at
+// each destructive boundary. A completed disable fences the next deletion or
+// physical maintenance, including a candidate selected before that disable.
+func MaintainConfiguredLogRequestCapacity(ctx context.Context, now int64, limit int) error {
+	return maintainLogRequestCapacity(ctx, now, operation_setting.LogRequestContentCapacityBytes(), limit, true)
+}
+
+func maintainLogRequestCapacity(ctx context.Context, now, maxBytes int64, limit int, configured bool) error {
 	if DB == nil || LOG_DB == nil {
 		return errRequestContentNoStore
 	}
@@ -141,10 +108,8 @@ func MaintainLogRequestCapacity(ctx context.Context, now, maxBytes int64, limit 
 		// maintenance even when no additional payload is evicted this tick.
 		requestContentCapacity.dirty = true
 		requestContentCapacity.lastAttempt = 0
-		requestContentCapacity.cursorAt, requestContentCapacity.cursorRef = 0, ""
 	}
 	requestContentCapacity.status.LastSweepAt = now
-	cursorAt, cursorRef := requestContentCapacity.cursorAt, requestContentCapacity.cursorRef
 	requestContentCapacity.Unlock()
 
 	used, err := logRequestCapacityUsage(ctx)
@@ -153,34 +118,44 @@ func MaintainLogRequestCapacity(ctx context.Context, now, maxBytes int64, limit 
 	}
 	var errs []error
 	if maxBytes > 0 && used > maxBytes {
-		var details []LogRequestDetail
-		query := requestContentStore(LOG_DB, ctx).Select("ref", "created_at").Where("created_at <= ?", now)
-		if cursorRef != "" {
-			query = query.Where("created_at > ? OR (created_at = ? AND ref > ?)", cursorAt, cursorAt, cursorRef)
-		}
-		if err := query.Order("created_at, ref").Limit(requestContentSweepLimit(limit)).Find(&details).Error; err != nil {
-			return errRequestContentStorage
-		}
-		for _, detail := range details {
-			if used <= maxBytes || ctx.Err() != nil {
+		for range requestContentSweepLimit(limit) {
+			if configured {
+				maxBytes = operation_setting.LogRequestContentCapacityBytes()
+			}
+			if maxBytes <= 0 || used <= maxBytes || ctx.Err() != nil {
 				break
 			}
-			cursorAt, cursorRef = detail.CreatedAt, detail.Ref
-			var candidate LogRequestContentProtection
-			err := requestContentStore(DB, ctx).Where("ref = ? AND phase IN ? AND writer_until <= ?", detail.Ref,
-				[]string{requestContentPhaseReady, requestContentPhaseRetired}, now).Take(&candidate).Error
-			if errors.Is(err, gorm.ErrRecordNotFound) {
-				continue
+			// Re-select before each deletion: an older writer/task can finish
+			// after the preceding deletion, not just between scheduler ticks.
+			candidates, err := oldestLogRequestCapacityCandidates(ctx, now, 1)
+			if err != nil {
+				errs = append(errs, err)
+				break
+			}
+			if len(candidates) == 0 {
+				break
+			}
+			// A failed oldest deletion stops the pass instead of evicting
+			// newer content. The transaction rechecks all mutable fences.
+			if configured {
+				// Option saves commit before acquiring this mutex to publish. No
+				// option transaction holds a SQL lock while waiting for this fence.
+				// Keep it through this deletion's commit: save=0 can finish only
+				// before this boundary or after this one already-started operation.
+				requestContentCapacityPublicationMutex.Lock()
+				maxBytes = operation_setting.LogRequestContentCapacityBytes()
+				if maxBytes <= 0 || used <= maxBytes {
+					requestContentCapacityPublicationMutex.Unlock()
+					break
+				}
+			}
+			err = reclaimRequestContent(ctx, &candidates[0], false, now+1)
+			if configured {
+				requestContentCapacityPublicationMutex.Unlock()
 			}
 			if err != nil {
-				errs = append(errs, errRequestContentStorage)
-				break
-			}
-			// Existing locks recheck generation, writer fence and active task
-			// state. Retire even still-linked content, preserving usage logs.
-			if err := reclaimRequestContent(ctx, &candidate, false, now+1); err != nil {
 				errs = append(errs, err)
-				continue
+				break
 			}
 			// A log-store ref can have physical duplicates (ClickHouse). Read
 			// actual usage instead of subtracting one candidate's byte count;
@@ -191,14 +166,6 @@ func MaintainLogRequestCapacity(ctx context.Context, now, maxBytes int64, limit 
 				break
 			}
 		}
-		// An in-memory scan cursor advances past pinned prefixes. It is not
-		// a deletion cutoff: every ref is locked and revalidated, each page
-		// is oldest-first, and a crash or completed scan restarts at the oldest.
-		if len(details) < requestContentSweepLimit(limit) || used <= maxBytes {
-			cursorAt, cursorRef = 0, ""
-		}
-	} else {
-		cursorAt, cursorRef = 0, ""
 	}
 	if err := ctx.Err(); err != nil {
 		return err
@@ -210,11 +177,15 @@ func MaintainLogRequestCapacity(ctx context.Context, now, maxBytes int64, limit 
 	requestContentCapacity.Lock()
 	requestContentCapacity.status.UsedBytes = &used
 	requestContentCapacity.status.MeasuredAt = now
-	requestContentCapacity.cursorAt, requestContentCapacity.cursorRef = cursorAt, cursorRef
 	dirty := requestContentCapacity.dirty
 	version := requestContentCapacity.version
 	lastAttempt := requestContentCapacity.lastAttempt
 	requestContentCapacity.Unlock()
+	if configured {
+		requestContentCapacityPublicationMutex.Lock()
+		defer requestContentCapacityPublicationMutex.Unlock()
+		maxBytes = operation_setting.LogRequestContentCapacityBytes()
+	}
 	if maxBytes <= 0 || !dirty {
 		return errors.Join(errs...)
 	}
@@ -229,7 +200,9 @@ func MaintainLogRequestCapacity(ctx context.Context, now, maxBytes int64, limit 
 	state, err := reclaimLogRequestStore(ctx, now)
 	requestContentCapacity.Lock()
 	requestContentCapacity.status.ReclaimState = state
-	if err == nil && state != "deferred_writer" && state != "pending_parts" {
+	// A successful ClickHouse merge can leave inactive files pending on the
+	// server. Keep that status without rebuilding again until another deletion.
+	if err == nil && state != "deferred_writer" {
 		requestContentCapacity.dirty = requestContentCapacity.version != version
 		if requestContentCapacity.dirty {
 			requestContentCapacity.status.ReclaimState = "pending"
@@ -243,6 +216,55 @@ func MaintainLogRequestCapacity(ctx context.Context, now, maxBytes int64, limit 
 		errs = append(errs, err)
 	}
 	return errors.Join(errs...)
+}
+
+// oldestLogRequestCapacityCandidates filters live work in the primary store
+// before LIMIT. This avoids a cursor skipping an older ref whose fence expired
+// between ticks, without materializing an unbounded list of pinned payloads.
+// Retired late writes remain the existing orphan/recovery sweep's obligation.
+func oldestLogRequestCapacityCandidates(ctx context.Context, now int64, limit int) ([]LogRequestContentProtection, error) {
+	primary := requestContentStore(DB, ctx)
+	statement := &gorm.Statement{DB: primary}
+	if err := statement.Parse(&LogRequestContentProtection{}); err != nil {
+		return nil, errRequestContentStorage
+	}
+	var ref, requestID, budgetPending, valid string
+	status := "COALESCE(status, '')"
+	switch {
+	case common.UsingMainDatabase(common.DatabaseTypeMySQL):
+		ref = "BINARY JSON_UNQUOTE(JSON_EXTRACT(private_data, '$.request_content.ref')) = BINARY capacity_protection.ref"
+		requestID = "BINARY JSON_UNQUOTE(JSON_EXTRACT(private_data, '$.request_content.request_id')) = BINARY capacity_protection.request_id"
+		budgetPending = "JSON_UNQUOTE(JSON_EXTRACT(private_data, '$.budget_pending')) = 'true'"
+		valid = "JSON_VALID(private_data)"
+		status = "BINARY COALESCE(status, '')"
+	case common.UsingMainDatabase(common.DatabaseTypePostgreSQL):
+		ref = "private_data::json -> 'request_content' ->> 'ref' = capacity_protection.ref"
+		requestID = "private_data::json -> 'request_content' ->> 'request_id' = capacity_protection.request_id"
+		budgetPending = "private_data::json ->> 'budget_pending' = 'true'"
+		// The JSON column itself rejects malformed PostgreSQL values.
+		valid = "TRUE"
+	default:
+		ref = "json_extract(private_data, '$.request_content.ref') = capacity_protection.ref"
+		requestID = "json_extract(private_data, '$.request_content.request_id') = capacity_protection.request_id"
+		budgetPending = "json_extract(private_data, '$.budget_pending') = 1"
+		valid = "json_valid(private_data)"
+	}
+	// Invalid task JSON is never evidence of inactivity. CASE also prevents
+	// SQLite/MySQL from evaluating JSON paths against malformed stored text.
+	active := "CASE WHEN private_data IS NULL THEN 0 WHEN NOT " + valid + " THEN 1 WHEN " + ref + " AND " + requestID +
+		" AND (" + budgetPending + " OR " + status + " NOT IN (?, ?) OR updated_at > ? OR (" + status + " = ? AND quota > 0)) THEN 1 ELSE 0 END = 1"
+	tasks := primary.Model(&Task{}).Select("1").
+		Where("task_id = capacity_protection.task_id AND platform = capacity_protection.task_platform AND user_id = capacity_protection.user_id").
+		Where(active, TaskStatusSuccess, TaskStatusFailure, common.GetTimestamp()-requestContentLeaseSeconds, TaskStatusFailure)
+	var candidates []LogRequestContentProtection
+	if err := primary.Model(&LogRequestContentProtection{}).
+		Table("? AS capacity_protection", clause.Table{Name: statement.Schema.Table}).
+		Where("phase = ? AND writer_until <= ? AND created_at <= ?", requestContentPhaseReady, now, now).
+		Where("task_id = '' OR NOT EXISTS (?)", tasks).
+		Order("created_at, ref").Limit(requestContentSweepLimit(limit)).Find(&candidates).Error; err != nil {
+		return nil, errRequestContentStorage
+	}
+	return candidates, nil
 }
 
 // Engine maintenance is deliberately separate from logical capacity. In
@@ -274,11 +296,21 @@ func reclaimLogRequestStore(ctx context.Context, now int64) (string, error) {
 			if err := db.Raw("PRAGMA auto_vacuum").Scan(&mode).Error; err != nil {
 				return "failed", errRequestContentStorage
 			}
-			statement := "VACUUM"
 			if mode == 2 {
-				statement = "PRAGMA incremental_vacuum"
-			}
-			if err := db.Exec(statement).Error; err != nil {
+				// This PRAGMA yields after each freed page. Exec stops at its
+				// first row with the SQLite driver, so drain it to completion.
+				rows, err := db.Raw("PRAGMA incremental_vacuum").Rows()
+				if err != nil {
+					return "failed", errors.New("request content SQLite maintenance failed")
+				}
+				for rows.Next() {
+				}
+				err = rows.Err()
+				closeErr := rows.Close()
+				if err != nil || closeErr != nil {
+					return "failed", errors.New("request content SQLite maintenance failed")
+				}
+			} else if err := db.Exec("VACUUM").Error; err != nil {
 				return "failed", errors.New("request content SQLite maintenance failed")
 			}
 		}
@@ -293,27 +325,21 @@ func reclaimLogRequestStore(ctx context.Context, now int64) (string, error) {
 		}
 		return "reclaimed", nil
 	case common.UsingLogDatabase(common.DatabaseTypeMySQL):
-		var filePerTable int
-		if err := db.Raw("SELECT @@innodb_file_per_table").Scan(&filePerTable).Error; err != nil {
-			return "failed", errRequestContentStorage
-		}
-		if filePerTable == 0 {
+		if !logRequestMySQLPrivateTablespace(db) {
+			// Unknown metadata is not evidence of filesystem reclamation.
+			// Do not move a shared/general table out of its configured space.
 			return "reusable", nil
 		}
-		// OPTIMIZE returns a result set, including engine errors as rows.
-		var result []struct {
-			MsgType string `gorm:"column:Msg_type"`
-			MsgText string `gorm:"column:Msg_text"`
-		}
-		if err := db.Raw("OPTIMIZE TABLE log_request_details").Scan(&result).Error; err != nil {
+		// Explicit TABLESPACE preserves this table's private file even if the
+		// server default changed after creation. FORCE rebuilds it, just as
+		// InnoDB OPTIMIZE does, without relying on that global default.
+		if err := db.Exec("ALTER TABLE log_request_details TABLESPACE=innodb_file_per_table, FORCE").Error; err != nil {
 			return "failed", errors.New("request content MySQL maintenance failed")
 		}
-		for _, row := range result {
-			if row.MsgType == "status" && row.MsgText == "OK" {
-				return "reclaimed", nil
-			}
+		if !logRequestMySQLPrivateTablespace(db) {
+			return "reusable", nil
 		}
-		return "failed", errors.New("request content MySQL maintenance failed")
+		return "reclaimed", nil
 	case common.UsingLogDatabase(common.DatabaseTypePostgreSQL):
 		if err := db.Exec(`VACUUM (ANALYZE) "log_request_details"`).Error; err != nil {
 			return "failed", errors.New("request content PostgreSQL maintenance failed")
@@ -332,4 +358,17 @@ func reclaimLogRequestStore(ctx context.Context, now int64) (string, error) {
 	default:
 		return "unsupported", nil
 	}
+}
+
+// A global creation default says nothing about an existing table. MySQL 8
+// renamed the 5.7 metadata view; both expose the actual table's SPACE_TYPE.
+func logRequestMySQLPrivateTablespace(db *gorm.DB) bool {
+	for _, table := range []string{"information_schema.INNODB_TABLES", "information_schema.INNODB_SYS_TABLES"} {
+		var row struct{ SpaceType string }
+		err := db.Raw("SELECT SPACE_TYPE AS space_type FROM "+table+" WHERE NAME = CONCAT(DATABASE(), '/log_request_details')").Scan(&row).Error
+		if err == nil && row.SpaceType != "" {
+			return row.SpaceType == "Single"
+		}
+	}
+	return false
 }

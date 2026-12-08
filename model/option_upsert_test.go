@@ -3,6 +3,7 @@ package model
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"os"
 	"strings"
@@ -91,7 +92,6 @@ func TestUpdateOptionPersistsAcrossDialects(t *testing.T) {
 	for _, dialect := range []string{"sqlite", "mysql", "postgres"} {
 		t.Run(dialect, func(t *testing.T) {
 			db := optionTestDB(t, dialect)
-			require.NoError(t, migrateRequestContentCapacityOptions(db))
 			consoleSettings := console_setting.GetConsoleSetting()
 			common.OptionMapRWMutex.RLock()
 			previousConsoleSettings := *consoleSettings
@@ -125,6 +125,27 @@ func TestUpdateOptionPersistsAcrossDialects(t *testing.T) {
 				*settings = previousSettings
 				common.OptionMapRWMutex.Unlock()
 			})
+			for _, legacy := range []string{"", "4096"} {
+				common.OptionMapRWMutex.Lock()
+				settings.RequestContentMaxBytes = common.RequestContentDefaultMaxBytes
+				settings.RequestContentCapacityBytes = 0
+				common.OptionMapRWMutex.Unlock()
+				if legacy != "" {
+					require.NoError(t, db.Create(&Option{Key: operation_setting.RequestContentMaxBytesOptionKey, Value: legacy}).Error)
+				}
+				for range 2 {
+					require.NoError(t, LoadOptionsFromDatabase())
+					wantCapture := common.RequestContentDefaultMaxBytes
+					if legacy != "" {
+						wantCapture = 4096
+					}
+					assert.Equal(t, wantCapture, settings.RequestContentMaxBytes)
+					assert.Zero(t, operation_setting.LogRequestContentCapacityBytes(), "an absent capacity option stays disabled without repurposing legacy capture bytes")
+					var persistedCapacity int64
+					require.NoError(t, db.Model(&Option{}).Where(&Option{Key: operation_setting.RequestContentCapacityBytesOptionKey}).Count(&persistedCapacity).Error)
+					assert.Zero(t, persistedCapacity, "loading options must not migrate or create a capacity option")
+				}
+			}
 			common.OptionMapRWMutex.Lock()
 			settings.RetentionDays = 0
 			settings.RequestContentRetentionDays = 3
@@ -137,16 +158,26 @@ func TestUpdateOptionPersistsAcrossDialects(t *testing.T) {
 				{Key: "log_setting.retention_days", Value: "0"},
 				{Key: "log_setting.request_content_retention_days", Value: "7"},
 				{Key: "log_setting.request_content_enabled", Value: "false"},
-				{Key: "log_setting.request_content_capture_max_bytes", Value: "256"},
-				{Key: "log_setting.request_content_max_bytes", Value: "5000000000"},
+				{Key: "log_setting.request_content_max_bytes", Value: "256"},
+				{Key: "log_setting.request_content_capacity_bytes", Value: "5000000000"},
 			} {
 				require.NoError(t, UpdateOption(option.Key, option.Value))
 				var persisted Option
 				require.NoError(t, db.Where(&Option{Key: option.Key}).First(&persisted).Error)
 				assert.Equal(t, option.Value, persisted.Value)
 			}
-			assert.EqualValues(t, 5000000000, operation_setting.LogRequestContentMaxBytes())
-			assert.Equal(t, 256, settings.RequestContentCaptureMaxBytes)
+			assert.EqualValues(t, 5000000000, operation_setting.LogRequestContentCapacityBytes())
+			assert.Equal(t, 256, settings.RequestContentMaxBytes)
+			for range 2 {
+				require.NoError(t, LoadOptionsFromDatabase())
+				assert.EqualValues(t, 5000000000, operation_setting.LogRequestContentCapacityBytes())
+				assert.Equal(t, 256, settings.RequestContentMaxBytes, "capacity never replaces the released per-request budget")
+				for _, key := range []string{operation_setting.RequestContentMaxBytesOptionKey, operation_setting.RequestContentCapacityBytesOptionKey} {
+					var stored Option
+					require.NoError(t, db.Where(&Option{Key: key}).First(&stored).Error)
+					assert.Equal(t, common.OptionMap[key], stored.Value)
+				}
+			}
 			usageDays, contentDays = operation_setting.LogRetentionDays()
 			assert.Zero(t, usageDays)
 			assert.Equal(t, 7, contentDays)
@@ -177,58 +208,6 @@ func TestUpdateOptionPersistsAcrossDialects(t *testing.T) {
 			var count int64
 			require.NoError(t, db.Model(&Option{}).Where(&Option{Key: key}).Count(&count).Error)
 			assert.Equal(t, int64(1), count, "the upsert must not insert a duplicate row")
-		})
-	}
-}
-
-// TestLogRequestDetailCapacityOptionsUpgrade protects the repurposed option
-// across fresh startup, legacy capture settings and subsequent migrations.
-func TestLogRequestDetailCapacityOptionsUpgrade(t *testing.T) {
-	for _, dialect := range []string{"sqlite", "mysql", "postgres"} {
-		t.Run(dialect, func(t *testing.T) {
-			for _, legacy := range []string{"", "4096"} {
-				name := "fresh"
-				if legacy != "" {
-					name = "saved_capture_limit"
-				}
-				t.Run(name, func(t *testing.T) {
-					db := optionTestDB(t, dialect)
-					settings := operation_setting.GetLogSetting()
-					common.OptionMapRWMutex.RLock()
-					previousSettings := *settings
-					common.OptionMapRWMutex.RUnlock()
-					t.Cleanup(func() {
-						common.OptionMapRWMutex.Lock()
-						*settings = previousSettings
-						common.OptionMapRWMutex.Unlock()
-					})
-					if legacy != "" {
-						require.NoError(t, db.Create(&Option{Key: operation_setting.RequestContentMaxBytesOptionKey, Value: legacy}).Error)
-						require.NoError(t, LoadOptionsFromDatabase(), "a follower needs only read access before the master migrates")
-						assert.Zero(t, operation_setting.LogRequestContentMaxBytes())
-						assert.Equal(t, 4096, settings.RequestContentCaptureMaxBytes)
-					}
-					require.NoError(t, migrateRequestContentCapacityOptions(db))
-					require.NoError(t, migrateRequestContentCapacityOptions(db))
-					var capacity Option
-					require.NoError(t, db.Where(&Option{Key: operation_setting.RequestContentMaxBytesOptionKey}).Take(&capacity).Error)
-					assert.Equal(t, "0", capacity.Value, "upgrade must never interpret the old capture budget as a tiny global quota")
-					var capture Option
-					err := db.Where(&Option{Key: operation_setting.RequestContentCaptureMaxBytesOptionKey}).Take(&capture).Error
-					if legacy == "" {
-						assert.ErrorIs(t, err, gorm.ErrRecordNotFound, "fresh capture retains its built-in default")
-					} else {
-						require.NoError(t, err)
-						assert.Equal(t, legacy, capture.Value)
-					}
-					require.NoError(t, db.Model(&Option{}).Where(&Option{Key: capacity.Key}).Update("value", "5000000000").Error)
-					require.NoError(t, migrateRequestContentCapacityOptions(db), "later startups must preserve explicitly enabled capacity")
-					capacity = Option{}
-					require.NoError(t, db.Where(&Option{Key: operation_setting.RequestContentMaxBytesOptionKey}).Take(&capacity).Error)
-					assert.Equal(t, "5000000000", capacity.Value)
-					require.Error(t, validateOptionValue(requestContentCapacityMigrationKey, "pending"))
-				})
-			}
 		})
 	}
 }
@@ -365,10 +344,11 @@ func TestOrdinaryOptionsBatchValidationDoesNotPublish(t *testing.T) {
 		{Key: "log_setting.retention_days", Value: "-1"},
 		{Key: "log_setting.request_content_retention_days", Value: "36501"},
 		{Key: "log_setting.request_content_enabled", Value: "yes"},
-		{Key: "log_setting.request_content_capture_max_bytes", Value: "255"},
-		{Key: "log_setting.request_content_max_bytes", Value: "-1"},
-		{Key: "log_setting.request_content_max_bytes", Value: "1.5"},
-		{Key: "log_setting.request_content_max_bytes", Value: "9007199254740992"},
+		{Key: "log_setting.request_content_max_bytes", Value: "255"},
+		{Key: "log_setting.request_content_max_bytes", Value: "134217729"},
+		{Key: "log_setting.request_content_capacity_bytes", Value: "-1"},
+		{Key: "log_setting.request_content_capacity_bytes", Value: "1.5"},
+		{Key: "log_setting.request_content_capacity_bytes", Value: "9007199254740992"},
 		{Key: "InviteRegisterEnabled", Value: "invalid"},
 		{Key: "passkey.rp_id", Value: "example.com"},
 		{Key: "ServerAddress", Value: "https://example.com"},
@@ -621,6 +601,8 @@ type optionPublicationCommitTx struct {
 	pool *optionPublicationCommitPool
 }
 
+func (pool *optionPublicationCommitPool) GetDBConn() (*sql.DB, error) { return pool.DB, nil }
+
 func (pool *optionPublicationCommitPool) BeginTx(ctx context.Context, opts *sql.TxOptions) (gorm.ConnPool, error) {
 	tx, err := pool.DB.BeginTx(ctx, opts)
 	if err != nil {
@@ -645,6 +627,249 @@ func (tx *optionPublicationCommitTx) Commit() error {
 		}
 	}
 	return nil
+}
+
+func TestUpdateOptionRequestContentCapacityPublicationDatabaseMatrix(t *testing.T) {
+	for _, dialect := range []string{"sqlite", "mysql", "postgres"} {
+		for _, writer := range []string{"single", "bulk", "batch", "reload"} {
+			t.Run(dialect+"/"+writer, func(t *testing.T) {
+				db := optionTestDB(t, dialect)
+				settings := operation_setting.GetLogSetting()
+				previous := *settings
+				t.Cleanup(func() {
+					common.OptionMapRWMutex.Lock()
+					*settings = previous
+					common.OptionMapRWMutex.Unlock()
+				})
+				const key = operation_setting.RequestContentCapacityBytesOptionKey
+				require.NoError(t, UpdateOption(operation_setting.RequestContentMaxBytesOptionKey, "4096"))
+				require.NoError(t, UpdateOption(key, "100"))
+				ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+				defer cancel()
+				sqlDB, err := db.DB()
+				require.NoError(t, err)
+				sqlDB.SetMaxOpenConns(4)
+				pool := &optionPublicationCommitPool{DB: sqlDB, committed: make(chan struct{}), release: make(chan struct{}), ctx: ctx}
+				wrapped := db.Session(&gorm.Session{NewDB: true, Initialized: true})
+				wrapped.ConnPool, wrapped.Statement.ConnPool = pool, pool
+				DB = wrapped.Session(&gorm.Session{NewDB: true, Context: ctx})
+				previousLogs, previousLogType := LOG_DB, common.LogDatabaseType()
+				LOG_DB = DB
+				common.SetLogDatabaseType(common.MainDatabaseType())
+				t.Cleanup(func() { LOG_DB = previousLogs; common.SetLogDatabaseType(previousLogType) })
+				require.NoError(t, DB.AutoMigrate(&Task{}, &Log{}))
+				require.NoError(t, MigrateLogRequestDetails())
+				detail := LogRequestDetail{Ref: common.GetUUID(), RequestID: "capacity-publication", UserID: 7,
+					CreatedAt: 100, Status: common.RequestContentStatusRecorded, CapturedBytes: 300, Payload: `{"prompt":"saved"}`}
+				require.NoError(t, requestContentStore(DB, ctx).Create(&detail).Error)
+				require.NoError(t, DB.Create(&LogRequestContentProtection{Ref: detail.Ref, RequestID: detail.RequestID,
+					UserID: detail.UserID, CreatedAt: detail.CreatedAt, Phase: requestContentPhaseReady}).Error)
+				pool.hold.Store(writer != "reload")
+				var workers sync.WaitGroup
+				var releaseOnce sync.Once
+				t.Cleanup(func() {
+					releaseOnce.Do(func() { close(pool.release) })
+					cancel()
+					workers.Wait()
+					DB = db
+				})
+				if writer == "reload" {
+					var held atomic.Bool
+					const callback = "test:hold_capacity_reload"
+					require.NoError(t, db.Callback().Query().After("gorm:after_query").Register(callback, func(tx *gorm.DB) {
+						if _, reload := tx.Statement.Dest.(*[]*Option); !reload || !held.CompareAndSwap(false, true) {
+							return
+						}
+						close(pool.committed)
+						select {
+						case <-pool.release:
+						case <-ctx.Done():
+							tx.AddError(ctx.Err())
+						}
+					}))
+					t.Cleanup(func() { assert.NoError(t, db.Callback().Query().Remove(callback)) })
+				}
+				firstResult := make(chan error, 1)
+				workers.Go(func() {
+					switch writer {
+					case "single":
+						firstResult <- UpdateOption(key, "200")
+					case "bulk":
+						firstResult <- UpdateOptionsBulk(map[string]string{key: "200"})
+					case "batch":
+						firstResult <- UpdateOrdinaryOptionsBatch(ctx, []Option{{Key: key, Value: "200"}}, AuditEventDraft{EventId: common.NewRequestId(), Action: "option.batch.test"})
+					case "reload":
+						firstResult <- LoadOptionsFromDatabase()
+					}
+				})
+				select {
+				case <-pool.committed:
+				case <-ctx.Done():
+					t.Fatal("earlier capacity operation did not reach its barrier")
+				}
+				// The earlier operation is paused outside SQL. Observe the later
+				// actual commit before releasing the obsolete publisher/snapshot.
+				committed := make(chan struct{})
+				pool.onCommit = func() { close(committed) }
+				latestResult := make(chan error, 1)
+				workers.Go(func() {
+					latestResult <- UpdateOrdinaryOptionsBatch(ctx, []Option{{Key: key, Value: "0"}}, AuditEventDraft{EventId: common.NewRequestId(), Action: "option.batch.test"})
+				})
+				select {
+				case <-committed:
+				case <-ctx.Done():
+					t.Fatal("latest capacity value did not commit")
+				}
+				if writer != "reload" {
+					require.NoError(t, <-latestResult)
+				}
+				releaseOnce.Do(func() { close(pool.release) })
+				require.NoError(t, <-firstResult)
+				if writer == "reload" {
+					require.NoError(t, <-latestResult)
+				}
+				workers.Wait()
+				var stored Option
+				require.NoError(t, db.Where(&Option{Key: key}).Take(&stored).Error)
+				assert.Equal(t, "0", stored.Value)
+				common.OptionMapRWMutex.RLock()
+				assert.Equal(t, "0", common.OptionMap[key], "older publishers cannot re-enable capacity after the committed disable")
+				assert.EqualValues(t, 0, settings.RequestContentCapacityBytes)
+				assert.Equal(t, 4096, settings.RequestContentMaxBytes)
+				common.OptionMapRWMutex.RUnlock()
+				assert.Zero(t, GetLogRequestCapacityStatus().LimitBytes)
+				pool.onCommit = nil
+				require.NoError(t, MaintainLogRequestCapacity(ctx, common.GetTimestamp(), operation_setting.LogRequestContentCapacityBytes(), 1))
+				var retained int64
+				require.NoError(t, DB.Model(&LogRequestDetail{}).Where("ref = ?", detail.Ref).Count(&retained).Error)
+				assert.EqualValues(t, 1, retained, "cleanup must observe the latest committed disable, not the delayed older capacity")
+			})
+		}
+	}
+}
+
+func TestUpdateOptionRequestContentCapacityDisableDuringSweepDatabaseMatrix(t *testing.T) {
+	for _, dialect := range []string{"sqlite", "mysql", "postgres"} {
+		t.Run(dialect, func(t *testing.T) {
+			db := optionTestDB(t, dialect)
+			sqlDB, err := db.DB()
+			require.NoError(t, err)
+			sqlDB.SetMaxOpenConns(4)
+			previousLogs, previousLogType := LOG_DB, common.LogDatabaseType()
+			settings := operation_setting.GetLogSetting()
+			common.OptionMapRWMutex.RLock()
+			previousSettings := *settings
+			common.OptionMapRWMutex.RUnlock()
+			LOG_DB = db
+			common.SetLogDatabaseType(common.MainDatabaseType())
+			t.Cleanup(func() {
+				LOG_DB = previousLogs
+				common.SetLogDatabaseType(previousLogType)
+				common.OptionMapRWMutex.Lock()
+				*settings = previousSettings
+				common.OptionMapRWMutex.Unlock()
+			})
+			require.NoError(t, db.AutoMigrate(&Task{}, &Log{}))
+			require.NoError(t, MigrateLogRequestDetails())
+			const key = operation_setting.RequestContentCapacityBytesOptionKey
+			require.NoError(t, UpdateOption(key, "100"))
+			require.NoError(t, UpdateOption(operation_setting.RequestContentMaxBytesOptionKey, "4096"))
+			refs := []string{"00000000000000000000000000000001", "00000000000000000000000000000002", "00000000000000000000000000000003"}
+			for i, ref := range refs {
+				detail := LogRequestDetail{Ref: ref, RequestID: "capacity-disable-" + ref, UserID: 7,
+					CreatedAt: int64(100 + i), Status: common.RequestContentStatusRecorded, CapturedBytes: 100, Payload: `{"prompt":"retain after disable"}`}
+				require.NoError(t, requestContentStore(db, t.Context()).Create(&detail).Error)
+				require.NoError(t, db.Create(&LogRequestContentProtection{Ref: ref, RequestID: detail.RequestID, UserID: detail.UserID,
+					CreatedAt: detail.CreatedAt, Phase: requestContentPhaseReady}).Error)
+			}
+			ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+			selected, resume := make(chan struct{}), make(chan struct{})
+			var selections atomic.Int32
+			const callback = "test:capacity_disable_after_selection"
+			require.NoError(t, db.Callback().Query().After("gorm:after_query").Register(callback, func(tx *gorm.DB) {
+				candidates, ok := tx.Statement.Dest.(*[]LogRequestContentProtection)
+				if !ok || len(*candidates) != 1 || selections.Add(1) != 2 {
+					return
+				}
+				// The first reclaim has returned after its SQL commit. The next
+				// candidate is selected, but its destructive boundary is not entered.
+				close(selected)
+				select {
+				case <-resume:
+				case <-ctx.Done():
+					tx.AddError(ctx.Err())
+				}
+			}))
+			t.Cleanup(func() { assert.NoError(t, db.Callback().Query().Remove(callback)) })
+			done := make(chan error, 1)
+			finished := make(chan struct{})
+			t.Cleanup(func() { cancel(); <-finished })
+			go func() {
+				defer close(finished)
+				done <- MaintainConfiguredLogRequestCapacity(ctx, common.GetTimestamp(), 100)
+			}()
+			select {
+			case <-selected:
+			case <-ctx.Done():
+				t.Fatal("capacity sweep did not reach its second selected candidate")
+			}
+			var remaining []string
+			require.NoError(t, db.Model(&LogRequestDetail{}).Order("ref").Pluck("ref", &remaining).Error)
+			require.Equal(t, refs[1:], remaining, "the oldest deletion must really be committed before disabling capacity")
+			require.NoError(t, UpdateOrdinaryOptionsBatch(ctx, []Option{{Key: key, Value: "0"}}, AuditEventDraft{
+				EventId: common.NewRequestId(), Action: "option.batch.test",
+			}))
+			close(resume)
+			require.NoError(t, <-done)
+			remaining = nil
+			require.NoError(t, db.Model(&LogRequestDetail{}).Order("ref").Pluck("ref", &remaining).Error)
+			assert.Equal(t, refs[1:], remaining, "a completed disable fences even a previously selected candidate")
+			var stored Option
+			require.NoError(t, db.Where(&Option{Key: key}).Take(&stored).Error)
+			assert.Equal(t, "0", stored.Value)
+			common.OptionMapRWMutex.RLock()
+			assert.Equal(t, "0", common.OptionMap[key])
+			assert.Zero(t, settings.RequestContentCapacityBytes)
+			assert.Equal(t, 4096, settings.RequestContentMaxBytes)
+			common.OptionMapRWMutex.RUnlock()
+			status := GetLogRequestCapacityStatus()
+			assert.Zero(t, status.LimitBytes)
+			require.NotNil(t, status.UsedBytes)
+			assert.EqualValues(t, 200, *status.UsedBytes)
+			assert.Zero(t, status.LastReclaimedAt, "the disabled sweep cannot proceed to physical maintenance")
+		})
+	}
+}
+
+func TestUpdateOptionRequestContentCapacityReadFailure(t *testing.T) {
+	db := optionTestDB(t, "sqlite")
+	settings := operation_setting.GetLogSetting()
+	previous := *settings
+	t.Cleanup(func() {
+		common.OptionMapRWMutex.Lock()
+		*settings = previous
+		common.OptionMapRWMutex.Unlock()
+	})
+	const key = operation_setting.RequestContentCapacityBytesOptionKey
+	require.NoError(t, UpdateOption(key, "100"))
+	const callback = "test:reject_capacity_readback"
+	require.NoError(t, db.Callback().Query().Before("gorm:query").Register(callback, func(tx *gorm.DB) {
+		if tx.Statement.Schema != nil && tx.Statement.Schema.Name == "Option" {
+			tx.AddError(errors.New("capacity readback unavailable"))
+		}
+	}))
+	t.Cleanup(func() { assert.NoError(t, db.Callback().Query().Remove(callback)) })
+	require.NoError(t, UpdateOptionsBulk(map[string]string{key: "200", "TestCapacityUnrelated": "published"}), "a readback failure must not replay an already committed save")
+	assert.Zero(t, operation_setting.LogRequestContentCapacityBytes(), "unproven capacity cannot authorize destructive cleanup")
+	assert.Equal(t, "published", common.OptionMap["TestCapacityUnrelated"])
+	require.Error(t, LoadOptionsFromDatabase())
+	assert.Zero(t, GetLogRequestCapacityStatus().LimitBytes)
+	require.NoError(t, db.Callback().Query().Remove(callback))
+	var stored Option
+	require.NoError(t, db.Where(&Option{Key: key}).Take(&stored).Error)
+	assert.Equal(t, "200", stored.Value, "readback failure never rolls back the committed capacity")
+	require.NoError(t, LoadOptionsFromDatabase())
+	assert.Equal(t, "200", common.OptionMap[key])
 }
 
 func configureAnnouncementPasskeyDomain(t *testing.T, db *gorm.DB) (system_setting.PasskeySettings, string, map[string]string) {

@@ -739,9 +739,9 @@ func TestRequestContentCapturePersistedSettingsAndEnvironment(t *testing.T) {
 	OptionMapRWMutex.Lock()
 	previous := OptionMap
 	OptionMap = map[string]string{
-		"log_setting.request_content_enabled":           "false",
-		"log_setting.request_content_capture_max_bytes": "4096",
-		"log_setting.request_content_max_bytes":         "5000000000",
+		"log_setting.request_content_enabled":        "false",
+		"log_setting.request_content_max_bytes":      "4096",
+		"log_setting.request_content_capacity_bytes": "5000000000",
 	}
 	OptionMapRWMutex.Unlock()
 	t.Cleanup(func() {

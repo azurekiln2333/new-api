@@ -58,12 +58,12 @@ const logSettingsSchema = z.object({
     retention_days: z.number().int().min(0).max(36500),
     request_content_retention_days: z.number().int().min(0).max(36500),
     request_content_enabled: z.boolean(),
-    request_content_max_bytes: z
+    request_content_capacity_bytes: z
       .number()
       .int()
       .min(0)
       .max(Number.MAX_SAFE_INTEGER),
-    request_content_capture_max_bytes: z.number().int().min(256).max(134217728),
+    request_content_max_bytes: z.number().int().min(256).max(134217728),
   }),
   system_task_setting: z.object({
     retention_days: z.number().int().min(1),
@@ -80,8 +80,8 @@ type LogSettingsSectionProps = {
     'log_setting.retention_days': number
     'log_setting.request_content_retention_days': number
     'log_setting.request_content_enabled': boolean
+    'log_setting.request_content_capacity_bytes': number
     'log_setting.request_content_max_bytes': number
-    'log_setting.request_content_capture_max_bytes': number
     'system_task_setting.retention_days': number
   }
 }
@@ -106,10 +106,10 @@ export function LogSettingsSection(props: LogSettingsSectionProps) {
           props.defaultValues['log_setting.request_content_retention_days'],
         request_content_enabled:
           props.defaultValues['log_setting.request_content_enabled'],
+        request_content_capacity_bytes:
+          props.defaultValues['log_setting.request_content_capacity_bytes'],
         request_content_max_bytes:
           props.defaultValues['log_setting.request_content_max_bytes'],
-        request_content_capture_max_bytes:
-          props.defaultValues['log_setting.request_content_capture_max_bytes'],
       },
       system_task_setting: {
         retention_days:
@@ -145,12 +145,12 @@ export function LogSettingsSection(props: LogSettingsSectionProps) {
         values.log_setting.request_content_enabled,
       ],
       [
-        'log_setting.request_content_max_bytes',
-        values.log_setting.request_content_max_bytes,
+        'log_setting.request_content_capacity_bytes',
+        values.log_setting.request_content_capacity_bytes,
       ],
       [
-        'log_setting.request_content_capture_max_bytes',
-        values.log_setting.request_content_capture_max_bytes,
+        'log_setting.request_content_max_bytes',
+        values.log_setting.request_content_max_bytes,
       ],
       [
         'system_task_setting.retention_days',
@@ -343,7 +343,7 @@ export function LogSettingsSection(props: LogSettingsSectionProps) {
               />
               <FormField
                 control={form.control}
-                name='log_setting.request_content_capture_max_bytes'
+                name='log_setting.request_content_max_bytes'
                 render={({ field }) => (
                   <FormItem>
                     <FormLabel>{t('Request content limit (bytes)')}</FormLabel>
@@ -363,7 +363,7 @@ export function LogSettingsSection(props: LogSettingsSectionProps) {
             </SettingsFormGrid>
             <FormField
               control={form.control}
-              name='log_setting.request_content_max_bytes'
+              name='log_setting.request_content_capacity_bytes'
               render={({ field }) => (
                 <FormItem>
                   <FormLabel>{t('Request content capacity (GB)')}</FormLabel>
