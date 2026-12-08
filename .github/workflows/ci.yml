@@ -1250,8 +1250,6 @@ jobs:
     timeout-minutes: 30
     env:
       E2E_BASE_URL: http://127.0.0.1:3000
-      E2E_APP_BINARY: ${{ runner.temp }}/new-api-e2e
-      E2E_SQLITE_PATH: ${{ runner.temp }}/new-api-e2e.sqlite
       E2E_ROOT_PASSWORD: E2e-Root-Passw0rd!
       CGO_ENABLED: '1'
       GOWORK: 'off'
@@ -1285,6 +1283,11 @@ jobs:
       - name: Build embedded frontend
         working-directory: web
         run: bun run build
+
+      - name: Configure isolated application paths
+        run: |
+          printf 'E2E_APP_BINARY=%s/new-api-e2e\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
+          printf 'E2E_SQLITE_PATH=%s/new-api-e2e.sqlite\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
 
       - name: Build application binary
         run: go build -o "$E2E_APP_BINARY" .
