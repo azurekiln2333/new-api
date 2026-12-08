@@ -16,7 +16,11 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import {
+  focusManager,
+  QueryClient,
+  QueryClientProvider,
+} from '@tanstack/react-query'
 import {
   act,
   cleanup,
@@ -165,6 +169,8 @@ afterEach(() => {
   for (const client of clients) client.clear()
   clients.length = 0
   useAuthStore.getState().auth.reset()
+  focusManager.setFocused(undefined)
+  vi.unstubAllGlobals()
   vi.useRealTimers()
 })
 
@@ -266,6 +272,95 @@ test('confirming a history cleanup starts the task and shows its progress in tha
   expect(
     within(cleanup).getByRole('button', { name: 'Cleaning...' })
   ).toBeDisabled()
+})
+
+test('maintenance observers stop off-screen or hidden and do not overlap a slow cleanup read', async () => {
+  vi.useFakeTimers()
+  let notify: IntersectionObserverCallback = () => {}
+  vi.stubGlobal(
+    'IntersectionObserver',
+    class {
+      constructor(callback: IntersectionObserverCallback) {
+        notify = callback
+      }
+      observe() {}
+      disconnect() {}
+    }
+  )
+  type CleanupResponse = {
+    data: { success: boolean; data: { task_id: string; status: string } }
+  }
+  let resolveCleanup!: (value: CleanupResponse) => void
+  const pendingCleanup = new Promise<CleanupResponse>((resolve) => {
+    resolveCleanup = resolve
+  })
+  vi.mocked(api.get).mockImplementation(async (url, config) => {
+    if (isVerificationTaskRequest(url, config)) {
+      return { data: { success: true, data: runningVerificationTask } }
+    }
+    if (url === '/api/system-task/current') {
+      return {
+        data: {
+          success: true,
+          data: { task_id: 'cleanup_1', status: 'running' },
+        },
+      }
+    }
+    if (url === '/api/system-task/cleanup_1') return pendingCleanup
+    if (url === '/api/system-task/verify_11') {
+      return { data: { success: true, data: runningVerificationTask } }
+    }
+    return { data: { success: true, data: null } }
+  })
+  const view = renderHistory()
+  const intersect = (isIntersecting: boolean) =>
+    act(() =>
+      notify(
+        [{ isIntersecting } as IntersectionObserverEntry],
+        {} as IntersectionObserver
+      )
+    )
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(30_000)
+  })
+  expect(api.get).not.toHaveBeenCalled()
+  intersect(true)
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(1)
+  })
+  expect(screen.getByText('Verification in progress')).toBeVisible()
+  const reads = (url: string) =>
+    vi.mocked(api.get).mock.calls.filter(([path]) => path === url).length
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(15_000)
+  })
+  expect(reads('/api/system-task/verify_11')).toBe(2)
+  expect(reads('/api/system-task/cleanup_1')).toBe(1)
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(30_000)
+  })
+  expect(reads('/api/system-task/cleanup_1')).toBe(1)
+  intersect(false)
+  const verificationReads = reads('/api/system-task/verify_11')
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(30_000)
+  })
+  expect(reads('/api/system-task/verify_11')).toBe(verificationReads)
+  act(() => focusManager.setFocused(false))
+  intersect(true)
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(30_000)
+  })
+  expect(reads('/api/system-task/verify_11')).toBe(verificationReads)
+  expect(reads('/api/system-task/cleanup_1')).toBe(1)
+  view.unmount()
+  resolveCleanup({
+    data: {
+      success: true,
+      data: { task_id: 'cleanup_1', status: 'succeeded' },
+    },
+  })
+  await pendingCleanup
 })
 
 test('retained verification is explicit and never starts cleanup automatically', async () => {
@@ -370,7 +465,7 @@ test('a real task observer resumes the exact pending task, defers success and st
     })
   ).toHaveAttribute('aria-valuenow', '25')
   await act(async () => {
-    await vi.advanceTimersByTimeAsync(1000)
+    await vi.advanceTimersByTimeAsync(15_000)
     await vi.advanceTimersByTimeAsync(1)
   })
   expect(screen.getByText('Captured log set verified')).toBeVisible()
@@ -379,7 +474,7 @@ test('a real task observer resumes the exact pending task, defers success and st
   })
   expect(detailReads).toBe(2)
   await act(async () => {
-    await vi.advanceTimersByTimeAsync(5000)
+    await vi.advanceTimersByTimeAsync(30_000)
   })
   expect(detailReads).toBe(2)
   expect(api.post).not.toHaveBeenCalled()

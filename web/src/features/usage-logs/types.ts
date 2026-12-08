@@ -173,7 +173,7 @@ export type RequestPluginRecordEntry = {
     to: { mime: string; bytes: number }
     lossless?: boolean
   }[]
-  findings?: { category: string; count: number }[]
+  findings?: { rule?: string; category?: string; count: number }[]
   notice?: LocalizedTextValue
   rejected?: { code: string }
   /** How many parts of the answer a reply check masked. */
@@ -364,6 +364,8 @@ export interface LogOtherData {
   }
   /** Actual received upstream HTTP status, independent of gateway output. */
   upstream_status?: number
+  /** Last non-empty service tier reported by the upstream response. */
+  upstream_service_tier?: string
   audio_ratio?: number
   audio_completion_ratio?: number
   frt?: number

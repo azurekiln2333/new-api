@@ -17,7 +17,8 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { zodResolver } from '@hookform/resolvers/zod'
-import { useForm, type Resolver } from 'react-hook-form'
+import i18next from 'i18next'
+import { useForm, useWatch, type Resolver } from 'react-hook-form'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 import { z } from 'zod'
@@ -33,6 +34,13 @@ import {
 } from '@/components/ui/form'
 import { Input } from '@/components/ui/input'
 import { Switch } from '@/components/ui/switch'
+import { getCurrencyLabel } from '@/lib/currency'
+import {
+  formatNumber,
+  getEditableQuotaStep,
+  parseQuotaFromDollars,
+  quotaUnitsToEditableAmount,
+} from '@/lib/format'
 
 import {
   SettingsForm,
@@ -43,11 +51,18 @@ import { SettingsPageFormActions } from '../components/settings-page-context'
 import { SettingsSection } from '../components/settings-section'
 import { useUpdateOption } from '../hooks/use-update-option'
 
-const schema = z.object({
-  enabled: z.boolean(),
-  minQuota: z.coerce.number().int().min(0),
-  maxQuota: z.coerce.number().int().min(0),
-})
+// The option values stay raw quota integers; the inputs edit them as balance
+// amounts in the configured display currency, like the redemption-code form.
+const schema = z
+  .object({
+    enabled: z.boolean(),
+    minAmount: z.coerce.number().min(0),
+    maxAmount: z.coerce.number().min(0),
+  })
+  .refine((values) => values.minAmount <= values.maxAmount, {
+    error: () => i18next.t('The minimum must not exceed the maximum'),
+    path: ['minAmount'],
+  })
 
 type Values = z.infer<typeof schema>
 
@@ -62,21 +77,31 @@ export function CheckinSettingsSection({
 }) {
   const { t } = useTranslation()
   const updateOption = useUpdateOption()
+  const currencyLabel = getCurrencyLabel()
+  const quotaStep = getEditableQuotaStep()
 
   const form = useForm<Values>({
     resolver: zodResolver(schema) as unknown as Resolver<Values>,
     defaultValues: {
       enabled: defaultValues.enabled,
-      minQuota: defaultValues.minQuota,
-      maxQuota: defaultValues.maxQuota,
+      minAmount: quotaUnitsToEditableAmount(defaultValues.minQuota),
+      maxAmount: quotaUnitsToEditableAmount(defaultValues.maxQuota),
     },
   })
 
   const { isDirty, isSubmitting } = form.formState
-  const enabled = form.watch('enabled')
+  const enabled = useWatch({ control: form.control, name: 'enabled' })
+  const minAmount = useWatch({ control: form.control, name: 'minAmount' })
+  const maxAmount = useWatch({ control: form.control, name: 'maxAmount' })
+  // Both directions go through the shared helpers so the stored quota is the
+  // same integer the backend already reads (`checkin_setting.min_quota`).
+  const minQuota = parseQuotaFromDollars(Number(minAmount) || 0)
+  const maxQuota = parseQuotaFromDollars(Number(maxAmount) || 0)
 
   async function onSubmit(values: Values) {
     const updates: Array<{ key: string; value: string }> = []
+    const nextMinQuota = parseQuotaFromDollars(values.minAmount)
+    const nextMaxQuota = parseQuotaFromDollars(values.maxAmount)
 
     if (values.enabled !== defaultValues.enabled) {
       updates.push({
@@ -85,17 +110,17 @@ export function CheckinSettingsSection({
       })
     }
 
-    if (values.minQuota !== defaultValues.minQuota) {
+    if (nextMinQuota !== defaultValues.minQuota) {
       updates.push({
         key: 'checkin_setting.min_quota',
-        value: String(values.minQuota),
+        value: String(nextMinQuota),
       })
     }
 
-    if (values.maxQuota !== defaultValues.maxQuota) {
+    if (nextMaxQuota !== defaultValues.maxQuota) {
       updates.push({
         key: 'checkin_setting.max_quota',
-        value: String(values.maxQuota),
+        value: String(nextMaxQuota),
       })
     }
 
@@ -147,20 +172,37 @@ export function CheckinSettingsSection({
             <div className='grid gap-6 sm:grid-cols-2'>
               <FormField
                 control={form.control}
-                name='minQuota'
+                name='minAmount'
                 render={({ field }) => (
                   <FormItem>
-                    <FormLabel>{t('Minimum check-in quota')}</FormLabel>
+                    <FormLabel>{t('Minimum check-in reward')}</FormLabel>
                     <FormControl>
                       <Input
                         type='number'
                         min={0}
-                        placeholder={t('1000')}
-                        {...field}
+                        step={quotaStep}
+                        placeholder={t('Enter the reward in {{currency}}', {
+                          currency: currencyLabel,
+                        })}
+                        value={field.value ?? ''}
+                        onChange={(event) =>
+                          field.onChange(
+                            Number.parseFloat(event.target.value) || 0
+                          )
+                        }
+                        name={field.name}
+                        onBlur={field.onBlur}
+                        ref={field.ref}
                       />
                     </FormControl>
                     <FormDescription>
-                      {t('Minimum quota amount awarded for check-in')}
+                      {t(
+                        'Smallest random reward per check-in, in {{currency}}. Equivalent to {{quota}}.',
+                        {
+                          currency: currencyLabel,
+                          quota: formatNumber(minQuota),
+                        }
+                      )}
                     </FormDescription>
                     <FormMessage />
                   </FormItem>
@@ -169,20 +211,37 @@ export function CheckinSettingsSection({
 
               <FormField
                 control={form.control}
-                name='maxQuota'
+                name='maxAmount'
                 render={({ field }) => (
                   <FormItem>
-                    <FormLabel>{t('Maximum check-in quota')}</FormLabel>
+                    <FormLabel>{t('Maximum check-in reward')}</FormLabel>
                     <FormControl>
                       <Input
                         type='number'
                         min={0}
-                        placeholder={t('10000')}
-                        {...field}
+                        step={quotaStep}
+                        placeholder={t('Enter the reward in {{currency}}', {
+                          currency: currencyLabel,
+                        })}
+                        value={field.value ?? ''}
+                        onChange={(event) =>
+                          field.onChange(
+                            Number.parseFloat(event.target.value) || 0
+                          )
+                        }
+                        name={field.name}
+                        onBlur={field.onBlur}
+                        ref={field.ref}
                       />
                     </FormControl>
                     <FormDescription>
-                      {t('Maximum quota amount awarded for check-in')}
+                      {t(
+                        'Largest random reward per check-in, in {{currency}}. Equivalent to {{quota}}.',
+                        {
+                          currency: currencyLabel,
+                          quota: formatNumber(maxQuota),
+                        }
+                      )}
                     </FormDescription>
                     <FormMessage />
                   </FormItem>

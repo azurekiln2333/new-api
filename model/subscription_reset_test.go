@@ -408,6 +408,134 @@ func TestEffectiveSubscriptionListDatabaseMatrix(t *testing.T) {
 	}
 }
 
+func TestAdminSubscriptionGrantBalanceDatabaseMatrix(t *testing.T) {
+	previousQuotaPerUnit := common.QuotaPerUnit
+	previousRedisEnabled, previousBatchUpdateEnabled := common.RedisEnabled, common.BatchUpdateEnabled
+	common.QuotaPerUnit = 100
+	common.RedisEnabled, common.BatchUpdateEnabled = false, false
+	t.Cleanup(func() {
+		common.QuotaPerUnit = previousQuotaPerUnit
+		common.RedisEnabled, common.BatchUpdateEnabled = previousRedisEnabled, previousBatchUpdateEnabled
+	})
+
+	for _, engine := range []struct{ kind, env string }{
+		{"sqlite", ""}, {"mysql", "TEST_MYSQL_DSN"}, {"postgres", "TEST_POSTGRES_DSN"},
+	} {
+		t.Run(engine.kind, func(t *testing.T) {
+			dsn := os.Getenv(engine.env)
+			if engine.env != "" && dsn == "" {
+				t.Skip("set " + engine.env + " to run this database")
+			}
+			db := openRequestLogStore(t, engine.kind, dsn)
+			// Subscription creation reads database time outside its transaction.
+			pool, err := db.DB()
+			require.NoError(t, err)
+			pool.SetMaxOpenConns(4)
+			logs := openRequestLogSQLite(t)
+			useRequestLogTestStores(t, db, logs, common.DatabaseType(engine.kind), common.DatabaseTypeSQLite)
+			require.NoError(t, db.AutoMigrate(&User{}, &SubscriptionPlan{}, &UserSubscription{}))
+			require.NoError(t, logs.AutoMigrate(&Log{}))
+			require.NoError(t, PurgeSubscriptionPlanCache())
+			t.Cleanup(func() { assert.NoError(t, PurgeSubscriptionPlanCache()) })
+
+			versionQuery := "SELECT version()"
+			if engine.kind == "sqlite" {
+				versionQuery = "SELECT sqlite_version()"
+			}
+			var version string
+			require.NoError(t, db.Raw(versionQuery).Scan(&version).Error)
+			t.Logf("admin subscription grant store: %s %s", engine.kind, version)
+
+			for index, tc := range []struct {
+				name          string
+				deductBalance bool
+				startingQuota int
+				wantQuota     int
+				wantCharged   int
+				wantSubs      int
+				existingSub   bool
+				wantError     string
+			}{
+				{name: "free grant", startingQuota: 100, wantQuota: 100, wantSubs: 1},
+				{name: "paid grant", deductBalance: true, startingQuota: 2000, wantQuota: 749, wantCharged: 1251, wantSubs: 1},
+				{name: "exact balance", deductBalance: true, startingQuota: 1251, wantCharged: 1251, wantSubs: 1},
+				{name: "insufficient balance", deductBalance: true, startingQuota: 1250, wantQuota: 1250, wantError: "Insufficient balance"},
+				{name: "subscription limit rolls back debit", deductBalance: true, startingQuota: 2000, wantQuota: 2000, wantSubs: 1, existingSub: true, wantError: "Purchase limit for this plan has been reached"},
+			} {
+				t.Run(tc.name, func(t *testing.T) {
+					user := &User{
+						Username:  fmt.Sprintf("grant-%d", index),
+						AffCode:   fmt.Sprintf("grant-aff-%d", index),
+						Password:  "fixture-password",
+						Role:      common.RoleCommonUser,
+						Status:    common.UserStatusEnabled,
+						Group:     "default",
+						Quota:     tc.startingQuota,
+						UsedQuota: 17,
+					}
+					require.NoError(t, db.Create(user).Error)
+					allowBalancePay, allowWalletOverflow := false, false
+					plan := &SubscriptionPlan{
+						Title: "Admin grant", PriceAmount: 12.501,
+						DurationUnit: SubscriptionDurationMonth, DurationValue: 1,
+						TotalAmount: 1000, Enabled: true, MaxPurchasePerUser: 1,
+						AllowBalancePay: &allowBalancePay, AllowWalletOverflow: &allowWalletOverflow,
+					}
+					require.NoError(t, db.Create(plan).Error)
+					if tc.existingSub {
+						_, err := CreateUserSubscriptionFromPlanTx(db, user.Id, plan, "admin")
+						require.NoError(t, err)
+					}
+
+					var err error
+					if tc.deductBalance {
+						var result *AdminBindSubscriptionResult
+						result, err = AdminBindSubscriptionWithBalance(user.Id, plan.Id, "")
+						if tc.wantError == "" {
+							require.NotNil(t, result)
+							assert.Equal(t, tc.wantCharged, result.ChargedQuota)
+						} else {
+							assert.Nil(t, result)
+						}
+					} else {
+						_, err = AdminBindSubscription(user.Id, plan.Id, "")
+					}
+					if tc.wantError != "" {
+						require.EqualError(t, err, tc.wantError)
+					} else {
+						require.NoError(t, err)
+					}
+
+					var savedUser User
+					require.NoError(t, db.First(&savedUser, user.Id).Error)
+					assert.Equal(t, tc.wantQuota, savedUser.Quota)
+					assert.Equal(t, 17, savedUser.UsedQuota, "a grant does not count as inference usage")
+					var subscriptions []UserSubscription
+					require.NoError(t, db.Where("user_id = ?", user.Id).Find(&subscriptions).Error)
+					require.Len(t, subscriptions, tc.wantSubs)
+					if tc.wantError == "" {
+						assert.Equal(t, plan.Id, subscriptions[0].PlanId)
+						assert.Equal(t, "active", subscriptions[0].Status)
+						assert.Equal(t, "admin", subscriptions[0].Source)
+						assert.EqualValues(t, 1000, subscriptions[0].AmountTotal)
+						assert.False(t, subscriptions[0].AllowWalletOverflow)
+						assert.Greater(t, subscriptions[0].EndTime, subscriptions[0].StartTime)
+					}
+					var purchaseLogs []Log
+					require.NoError(t, logs.Where("user_id = ?", user.Id).Find(&purchaseLogs).Error)
+					if tc.wantCharged == 0 {
+						assert.Empty(t, purchaseLogs, "a free or rejected grant writes no purchase log")
+						return
+					}
+					require.Len(t, purchaseLogs, 1)
+					assert.Equal(t, LogTypeTopup, purchaseLogs[0].Type)
+					assert.Equal(t, "Subscription purchased with balance, plan: Admin grant, payment amount: 12.50, quota deducted: 1251", purchaseLogs[0].Content)
+				})
+			}
+		})
+	}
+}
+
 func TestAdminResetPlanSubscriptionsNoMatchSucceeds(t *testing.T) {
 	truncateTables(t)
 

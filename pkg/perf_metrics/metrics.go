@@ -344,6 +344,7 @@ func QuerySummaryAll(hours int, groups []string, recentModels ...string) (Summar
 			SuccessRate:         math.Round(successRate*100) / 100,
 			AvgTps:              math.Round(avgTps*100) / 100,
 			RecentSuccessSeries: recentSuccessSeries(modelBuckets[name]),
+			SuccessRateWindows:  modelSuccessRateWindows(modelBuckets[name], startTs, endTs, perf_metrics_setting.GetBucketSeconds()),
 			RequestCount:        total.requestCount,
 		})
 	}
@@ -423,6 +424,42 @@ func recentSuccessSeries(buckets map[int64]counters) []SuccessRatePoint {
 		})
 	}
 	return points
+}
+
+// modelSuccessRateWindows uses the same current-partial-hour convention as
+// queryWindow. A sub-hour window is available only with sub-hour buckets;
+// hourly counters cannot describe the last ten minutes accurately.
+func modelSuccessRateWindows(buckets map[int64]counters, startTs, endTs, bucketSeconds int64) map[string]float64 {
+	windows := make(map[string]float64, 5)
+	for _, window := range []struct {
+		key     string
+		seconds int64
+	}{
+		{"24h", 24 * 3600}, {"12h", 12 * 3600}, {"6h", 6 * 3600}, {"1h", 3600}, {"10min", 600},
+	} {
+		if bucketSeconds > window.seconds {
+			continue
+		}
+		from := endTs - window.seconds
+		if window.seconds >= 3600 {
+			from = endTs - endTs%3600 - window.seconds + 3600
+		}
+		if from < startTs {
+			continue
+		}
+		total := counters{}
+		for ts, value := range buckets {
+			if ts < from || ts > endTs {
+				continue
+			}
+			total.requestCount += value.requestCount
+			total.successCount += value.successCount
+		}
+		if total.requestCount > 0 {
+			windows[window.key] = math.Round(successRate(total)*100) / 100
+		}
+	}
+	return windows
 }
 
 func allowedGroupSet(groups []string) map[string]struct{} {
