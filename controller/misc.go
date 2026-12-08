@@ -42,6 +42,7 @@ func GetStatus(c *gin.Context) {
 
 	cs := console_setting.GetConsoleSetting()
 	passkeySetting := system_setting.PasskeySettingsSnapshot()
+	siteStartedAt := model.GetSiteStartedAt(c.Request.Context())
 	common.OptionMapRWMutex.RLock()
 	defer common.OptionMapRWMutex.RUnlock()
 
@@ -51,6 +52,7 @@ func GetStatus(c *gin.Context) {
 		"version":                     common.Version,
 		"update_source_repository":    system_setting.UpdateSourceRepository(),
 		"start_time":                  common.StartTime,
+		"site_started_at":             siteStartedAt,
 		"email_verification":          common.EmailVerificationEnabled,
 		"github_oauth":                common.GitHubOAuthEnabled,
 		"github_client_id":            common.GitHubClientId,
@@ -91,6 +93,7 @@ func GetStatus(c *gin.Context) {
 		"register_enabled":              common.RegisterEnabled,
 		"invite_register_enabled":       common.InviteRegisterEnabled,
 		"affiliate_link_enabled":        common.RegisterAffiliateLinkEnabled,
+		"affiliate_card_enabled":        common.AffiliateCardEnabled,
 		"password_login_enabled":        common.PasswordLoginEnabled,
 		"password_register_enabled":     common.PasswordRegisterEnabled,
 		"default_use_auto_group":        setting.DefaultUseAutoGroup,

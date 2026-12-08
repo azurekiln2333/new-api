@@ -32,7 +32,7 @@ import {
  * Single source of truth for `/api/status`.
  *
  * `/api/status` is entirely global on the backend: every field is read from
- * in-memory option maps under a read lock, with no user context and no auth
+ * site configuration and the cached site creation timestamp, with no user context or auth
  * middleware on the route. That makes it safe to share one cache entry across
  * every consumer — branding, nav module gates, and the setup guard.
  *
@@ -93,6 +93,12 @@ export function mapStatusDataToConfig(
 
   return {
     systemName: (data.system_name as string | undefined) || DEFAULT_SYSTEM_NAME,
+    siteStartedAt:
+      typeof data.site_started_at === 'number' &&
+      Number.isSafeInteger(data.site_started_at) &&
+      data.site_started_at > 0
+        ? data.site_started_at
+        : 0,
     logo: (data.logo as string | undefined) || DEFAULT_LOGO,
     footerHtml: data.footer_html as string | undefined,
     demoSiteEnabled: data.demo_site_enabled as boolean | undefined,
