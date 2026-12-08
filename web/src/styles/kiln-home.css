@@ -1,3 +1,30 @@
+.kiln-public-home {
+  --background: #09121d;
+  --foreground: #eef0ea;
+  --muted: #203347;
+  --muted-foreground: #bccbcb;
+  --accent: #203347;
+  --accent-foreground: #eef0ea;
+  --border: rgb(224 238 232 / 19%);
+}
+
+.kiln-public-home header {
+  color: #eef0ea;
+}
+
+.kiln-public-home header .text-foreground {
+  color: #eef0ea;
+}
+
+.kiln-public-home header .text-muted-foreground {
+  color: #bccbcb;
+}
+
+.kiln-public-home header nav[class*='rounded-2xl'] {
+  border-color: rgb(224 238 232 / 22%);
+  background-color: rgb(6 12 21 / 88%);
+}
+
 .kiln-shell {
   --kiln-paper: #09121d;
   --kiln-ink: #eef0ea;

@@ -130,6 +130,9 @@ describe('kiln homepage', () => {
     expect(screen.getByRole('contentinfo').parentElement).toHaveClass(
       'kiln-shell'
     )
+    expect(
+      screen.getByRole('heading', { level: 1 }).closest('.kiln-public-home')
+    ).not.toBeNull()
   })
 
   test('signed-in visitors enter the existing dashboard', () => {
@@ -151,6 +154,7 @@ describe('kiln homepage', () => {
       'data-mode',
       scenario.mode
     )
+    expect(screen.getByRole('article').closest('.kiln-public-home')).toBeNull()
     expect(screen.queryByRole('heading')).not.toBeInTheDocument()
   })
 
@@ -164,6 +168,7 @@ describe('kiln homepage', () => {
       'sandbox',
       'allow-forms allow-popups allow-popups-to-escape-sandbox allow-scripts allow-top-navigation-by-user-activation'
     )
+    expect(frame.closest('.kiln-public-home')).toBeNull()
     expect(screen.queryByRole('heading')).not.toBeInTheDocument()
   })
 

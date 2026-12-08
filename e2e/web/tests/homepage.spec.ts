@@ -23,6 +23,9 @@ test('homepage keeps public navigation, real site age and console access on desk
   await expect(page.getByRole('link', { name: 'Enter console', exact: true })).toHaveAttribute('href', '/sign-in')
   await expect(page.getByRole('link', { name: 'Create account', exact: true })).toBeVisible()
   const home = page.locator('.kiln-home')
+  const headerLink = page.locator('header nav a').first()
+  await expect(headerLink).toHaveCSS('color', 'rgb(238, 240, 234)')
+  await expect(page.locator('.kiln-public-home')).toHaveCount(1)
   await expect(home.getByRole('link', { name: 'View models', exact: true })).toHaveAttribute('href', '/pricing')
   await expect(home.getByRole('link', { name: 'Docs', exact: true })).toHaveCount(0)
   await expect(home.getByText('Explore the possibilities')).toHaveCount(0)
@@ -66,6 +69,10 @@ test('homepage keeps public navigation, real site age and console access on desk
 
   await page.evaluate(() => window.scrollTo(0, 150))
   await expect(page.locator('header > div')).toHaveClass(/max-w-.*52rem/)
+  await expect(page.locator('header nav')).toHaveCSS(
+    'background-color',
+    'rgba(6, 12, 21, 0.88)'
+  )
   await page.evaluate(() => window.scrollTo(0, 0))
   await expect(page.locator('header > div')).toHaveClass(/max-w-7xl/)
 
@@ -84,12 +91,41 @@ test('homepage keeps public navigation, real site age and console access on desk
   await expect(temperature).toHaveAttribute('aria-valuenow', '1180')
   await expect(home.locator('.kiln-state')).toHaveText('Glaze stable · STABLE')
   await page.screenshot({ path: testInfo.outputPath('homepage-mobile-light.png'), fullPage: true })
+  await page.getByRole('button', { name: 'Toggle navigation menu' }).click()
+  const mobileMenu = page.locator('header').locator('xpath=following-sibling::div[1]')
+  expect(
+    await page.locator('.kiln-public-home').evaluate((element) =>
+      getComputedStyle(element).getPropertyValue('--background').trim()
+    )
+  ).toBe('#09121d')
+  expect(await mobileMenu.evaluate((element) => getComputedStyle(element).backgroundColor)).not.toBe(
+    'rgba(255, 255, 255, 0.98)'
+  )
+  await expect(mobileMenu.getByRole('link', { name: 'Rankings' })).toHaveCSS(
+    'color',
+    'rgb(188, 203, 203)'
+  )
+  await page.screenshot({
+    path: testInfo.outputPath('homepage-mobile-menu-light.png'),
+    fullPage: true,
+  })
+  await page.getByRole('button', { name: 'Toggle navigation menu' }).click()
+
+  const themeToggle = page.getByRole('button', { name: 'Toggle theme' }).last()
+  await themeToggle.hover()
+  await expect(themeToggle).toHaveCSS('color', 'rgb(238, 240, 234)')
+  await expect(themeToggle).toHaveCSS('background-color', 'rgb(32, 51, 71)')
+  await page.mouse.move(0, 0)
 
   await page.getByRole('link', { name: 'Enter console', exact: true }).click()
   await expect(page).toHaveURL(new RegExp('/sign-in(?:[/?#]|$)'))
 
   await loginAsRoot(page)
   await page.goto('/')
+  await expect(page.locator('header nav button').first()).toHaveCSS(
+    'color',
+    'rgb(238, 240, 234)'
+  )
   await expect(page.getByRole('link', { name: 'Enter console', exact: true })).toHaveAttribute('href', '/dashboard')
   await expect(page.locator('header').getByRole('button', { name: /System updates, current version:/ })).toHaveCount(0)
   await page.getByRole('link', { name: 'Enter console', exact: true }).click()
