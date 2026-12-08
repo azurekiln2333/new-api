@@ -173,6 +173,7 @@ test('upstream Add all selects only fetched candidates for inherited and explici
       const expected = [...expectedDraft, 'upstream-only', 'shared']
       await expect(editor.locator('[data-slot="combobox-chip"]')).toHaveText(expected)
       await expect(editor.getByRole('button', { name: 'Add all', exact: true })).toBeDisabled()
+      await page.screenshot({ path: test.info().outputPath('key-model-candidates-' + key.index + '.png'), fullPage: true })
       await editor.getByRole('button', { name: 'Save', exact: true }).click()
       await expect(editor).toHaveCount(0)
       await page.reload()
@@ -180,7 +181,7 @@ test('upstream Add all selects only fetched candidates for inherited and explici
         method: 'POST', data: { channel_id: channelId, action: 'get_key_status' },
       })
       const selected = saved.data?.keys.find((entry) => entry.id === key.id)
-      expect(selected?.models).toEqual(expected)
+      expect(selected?.models).toEqual([...expected].sort())
       expect(selected?.scope_mode).toBe('allowlist')
       expect(saved.data?.keys.filter((entry) => entry.id !== key.id)).toEqual(
         before.data?.keys.filter((entry) => entry.id !== key.id)
