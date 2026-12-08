@@ -71,7 +71,15 @@ for (const kind of ['redemption', 'invitation'] as const) {
           }
         }
 
-        await row.getByText(name, { exact: true }).click()
+        if (kind === 'invitation') {
+          // The name is a focusable truncation control; row activation keeps
+          // that control independent and uses an ordinary status cell instead.
+          await row.getByText(name, { exact: true }).click()
+          await expect(dialog).toHaveCount(0)
+          await row.getByText('Unused', { exact: true }).click()
+        } else {
+          await row.getByText(name, { exact: true }).click()
+        }
         await expect(dialog).toBeVisible()
         await expect(dialog.getByText(key, { exact: true })).toBeVisible()
         await expect(dialog.getByText('Full Code', { exact: true })).toBeVisible()
