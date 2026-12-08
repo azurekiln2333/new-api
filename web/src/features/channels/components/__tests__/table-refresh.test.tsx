@@ -98,7 +98,11 @@ async function renderChannelsPage(
       return {
         data: {
           success: true,
-          data: { items: [{ ...channel('prod'), hidden }], total: 1, type_counts: {} },
+          data: {
+            items: [{ ...channel('prod'), hidden }],
+            total: 1,
+            type_counts: {},
+          },
         },
       }
     }
@@ -224,18 +228,38 @@ it('refetches the channel list with the current filters and marks Refresh busy w
 it.each([
   { status: 'hidden', label: 'Hidden' },
   { status: 'not-hidden', label: 'Not hidden' },
-])('restores $label and sends the matching server filter', async ({ status, label }) => {
-  localStorage.setItem('channel-status-filter', status)
-  const get = await renderChannelsPage(() => Promise.resolve(), false, status === 'hidden')
-  await waitFor(() => expect(get).toHaveBeenCalledWith('/api/channel', expect.objectContaining({
-    params: expect.objectContaining({ status }),
-  })))
-  const user = userEvent.setup()
-  await user.click(screen.getByRole('button', { name: new RegExp(`Status.*${label}`) }))
-  for (const option of ['All', 'Enabled', 'Disabled', 'Hidden', 'Not hidden']) {
-    expect(screen.getByRole('option', { name: option })).toBeVisible()
+])(
+  'restores $label and sends the matching server filter',
+  async ({ status, label }) => {
+    localStorage.setItem('channel-status-filter', status)
+    const get = await renderChannelsPage(
+      () => Promise.resolve(),
+      false,
+      status === 'hidden'
+    )
+    await waitFor(() =>
+      expect(get).toHaveBeenCalledWith(
+        '/api/channel',
+        expect.objectContaining({
+          params: expect.objectContaining({ status }),
+        })
+      )
+    )
+    const user = userEvent.setup()
+    await user.click(
+      screen.getByRole('button', { name: new RegExp(`Status.*${label}`) })
+    )
+    for (const option of [
+      'All',
+      'Enabled',
+      'Disabled',
+      'Hidden',
+      'Not hidden',
+    ]) {
+      expect(screen.getByRole('option', { name: option })).toBeVisible()
+    }
   }
-})
+)
 
 it.each([
   { filtered: false, endpoint: '/api/channel' },
