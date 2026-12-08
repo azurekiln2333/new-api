@@ -561,7 +561,7 @@ test.each([1, 14, 3])(
     ).toHaveLength(0)
     expect(within(manager).getByText('Single account')).toBeVisible()
     await waitFor(() =>
-      expect(manager).toContainElement(document.activeElement)
+      expect(manager.contains(document.activeElement)).toBe(true)
     )
 
     await user.click(within(manager).getByRole('button', { name: 'Edit' }))
