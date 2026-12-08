@@ -1159,8 +1159,9 @@ test.each([
           models?: string[]
           model_mapping?: string
         }
-        if (request.action === 'get_key_status')
+        if (request.action === 'get_key_status') {
           return keyStatusResponse([allocation])
+        }
         allocation = {
           ...allocation,
           rev: 5,
@@ -1228,8 +1229,9 @@ test.each([
       await user.click(
         await screen.findByRole('option', { name: 'draft-only' })
       )
-      if (input.getAttribute('aria-expanded') === 'true')
+      if (input.getAttribute('aria-expanded') === 'true') {
         await user.keyboard('{Escape}')
+      }
       await user.click(scope.getByRole('button', { name: 'Model Mapping' }))
     }
     let editor = within(

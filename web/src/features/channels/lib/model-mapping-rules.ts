@@ -69,8 +69,9 @@ export function previewVendorPrefixMappings(
   } catch {
     return null
   }
-  if (!mapping || typeof mapping !== 'object' || Array.isArray(mapping))
+  if (!mapping || typeof mapping !== 'object' || Array.isArray(mapping)) {
     return null
+  }
   const entries = Object.entries(mapping)
   if (entries.some(([, target]) => typeof target !== 'string')) return null
   const existing = new Map(entries as Array<[string, string]>)
@@ -101,8 +102,9 @@ export function previewVendorPrefixMappings(
     const existingTarget = existing.get(from)
     if (existingTarget !== undefined && existingTarget !== to) {
       preview.conflicts.push({ from, to, existingTarget })
-      if (!Object.hasOwn(resolutions, from) || resolutions[from] !== 'replace')
+      if (!Object.hasOwn(resolutions, from) || resolutions[from] !== 'replace') {
         continue
+      }
     }
     preview.pairs.push({ from, to })
     if (!existing.has(from)) preview.added += 1

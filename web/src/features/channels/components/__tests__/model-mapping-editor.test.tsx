@@ -80,7 +80,9 @@ test('prefix preview changes neither draft until confirmed, skips every duplicat
   )
   await user.click(preview.getByRole('button', { name: 'Apply to draft' }))
   const mappingChange = onChange.mock.lastCall
-  if (!mappingChange) throw new Error('Prefix confirmation did not emit a mapping')
+  if (!mappingChange) {
+    throw new Error('Prefix confirmation did not emit a mapping')
+  }
   expect(JSON.parse(mappingChange[0])).toEqual({
     unused: 'Keep-Upstream',
     'gemma-3-12b-it': 'google/gemma-3-12b-it',

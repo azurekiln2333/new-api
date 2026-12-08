@@ -252,8 +252,9 @@ export function ModelMappingEditor(props: ModelMappingEditorProps) {
 
   const syncExternalValue = useEffectEvent(() => {
     // A controlled echo must not move unfinished rows after an explicit sort.
-    if (preserveSortedRowsRef.current && props.value === lastEmittedRef.current)
+    if (preserveSortedRowsRef.current && props.value === lastEmittedRef.current) {
       return
+    }
     if (props.value !== lastEmittedRef.current) {
       skipSyncCommitRef.current = false
       preserveSortedRowsRef.current = false
@@ -432,8 +433,9 @@ export function ModelMappingEditor(props: ModelMappingEditorProps) {
     if (
       !preserveSortedRowsRef.current ||
       jsonValue !== convertRowsToJson(rows, true)
-    )
+    ) {
       parseJsonToRows(jsonValue)
+    }
     setMode('visual')
   }
 
@@ -714,8 +716,9 @@ export function ModelMappingEditor(props: ModelMappingEditorProps) {
               prefixPreview.conflicts.some(
                 (pair) => !Object.hasOwn(prefixResolutions, pair.from)
               )
-            )
+            ) {
               return
+            }
             if (prefixPreview.pairs.length === 0) {
               setPrefixDraft(null)
               return
@@ -770,11 +773,12 @@ export function ModelMappingEditor(props: ModelMappingEditorProps) {
                       : null
                   }
                   onValueChange={(value) => {
-                    if (value === 'keep' || value === 'replace')
+                    if (value === 'keep' || value === 'replace') {
                       setPrefixResolutions((current) => ({
                         ...current,
                         [pair.from]: value,
                       }))
+                    }
                   }}
                   items={[
                     { value: 'keep', label: t('Keep existing mapping') },
