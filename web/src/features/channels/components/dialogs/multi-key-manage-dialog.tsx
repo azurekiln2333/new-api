@@ -228,6 +228,7 @@ export function MultiKeyManageDialog({
     channelId: number
     keyStatus: KeyStatus
     draftRequest?: ModelMappingDraftRequest
+    models?: string[]
   } | null>(null)
   const [showModelMapping, setShowModelMapping] = useState(false)
   const mappingOpenerRef = useRef<HTMLElement | null>(null)
@@ -694,7 +695,8 @@ export function MultiKeyManageDialog({
   }
 
   const openModelMapping = (
-    draft?: Omit<ModelMappingDraftRequest, 'token'>
+    draft?: Omit<ModelMappingDraftRequest, 'token'>,
+    models?: string[]
   ) => {
     if (
       !currentRow ||
@@ -716,19 +718,20 @@ export function MultiKeyManageDialog({
         current.keyStatus.rev === modelsEditor.keyStatus.rev
       ) {
         return draft
-          ? { ...current, draftRequest: { ...draft, token } }
-          : current
+          ? { ...current, models: models ?? current.models, draftRequest: { ...draft, token } }
+          : { ...current, models: models ?? current.models }
       }
       return {
         channelId: currentRow.id,
         keyStatus: modelsEditor.keyStatus,
+        models,
         draftRequest: draft ? { ...draft, token } : undefined,
       }
     })
     setShowModelMapping(true)
   }
 
-  const saveMapping = async (value: string, mode: 'inherit' | 'replace') => {
+  const saveMapping = async (value: string, mode: 'inherit' | 'replace', models?: string[], preserveModels?: boolean) => {
     if (
       !mappingEditor ||
       !currentRow ||
@@ -751,6 +754,8 @@ export function MultiKeyManageDialog({
           expectedRev: target.keyStatus.rev,
           modelMapping: value,
           mode,
+          ...(models !== undefined ? { models } : {}),
+          ...(preserveModels ? { preserveModels: true } : {}),
         })
       )
       if (
@@ -817,9 +822,10 @@ export function MultiKeyManageDialog({
                 models: savedMapping.models,
                 scope_mode: savedMapping.scope_mode,
               },
+              models: models ?? current.models,
               mappingModelAdditions: {
                 revision: savedMapping.rev,
-                models: mappingModels,
+                models: models === undefined && !preserveModels ? mappingModels : [],
               },
             }
           : current
@@ -1432,6 +1438,12 @@ export function MultiKeyManageDialog({
               : 'inherit')
           }
           channelMapping={currentRow.model_mapping ?? ''}
+          models={mappingEditor.models ?? (
+            mappingEditor.keyStatus.scope_mode === 'all' &&
+            !mappingEditor.keyStatus.models?.length
+              ? channelModels
+              : (mappingEditor.keyStatus.models ?? [])
+          )}
           sourceModelOptions={
             modelCatalogQuery.isError ? [] : (modelCatalogQuery.data ?? [])
           }
@@ -1445,7 +1457,7 @@ export function MultiKeyManageDialog({
             if (modelsEditor) setShowModelMapping(false)
             else setMappingEditor(null)
           }}
-          onSave={(value, mode) => void saveMapping(value, mode)}
+          onSave={(value, mode, models, preserveModels) => void saveMapping(value, mode, models, preserveModels)}
         />
       </>
     )
@@ -1738,11 +1750,11 @@ export function MultiKeyManageDialog({
                   onUpstreamModelsChange={setDiscoveredModels}
                   onEditMapping={
                     modelsEditor.keyStatus.id && modelsEditor.keyStatus.rev
-                      ? () => openModelMapping()
+                      ? (models) => openModelMapping(undefined, models)
                       : undefined
                   }
-                  onHintClick={(from, to) =>
-                    openModelMapping({ from, to, focus: 'to' })
+                  onHintClick={(from, to, models) =>
+                    openModelMapping({ from, to, focus: 'to' }, models)
                   }
                   onCancel={() => {
                     setModelsEditor(null)

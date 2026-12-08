@@ -3144,6 +3144,13 @@ export function ChannelMutateDrawer({
               <ModelMappingEditor
                 value={field.value || ''}
                 onChange={field.onChange}
+                models={currentModelsArray}
+                onModelsChange={(models) => {
+                  const value = formatModelsArray(models)
+                  form.setValue('models', value, { shouldDirty: true })
+                  resetModelMappingSync(form.getValues('model_mapping'), value)
+                }}
+                allowSort
                 disabled={isSubmitting}
                 sourceModelOptions={allModelsList}
                 targetModelOptions={upstreamMappingModelOptions}
@@ -6056,6 +6063,11 @@ export function ChannelMutateDrawer({
                 onClose={closeRedirectPanel}
                 mappingCount={mappingCount}
                 mappingValue={formValues.model_mapping || ''}
+                models={currentModelsArray}
+                onModelsChange={(models) => {
+                  form.setValue('models', formatModelsArray(models), { shouldDirty: true })
+                  resetModelMappingSync(form.getValues('model_mapping'), formatModelsArray(models))
+                }}
                 onMappingChange={handlePanelMappingChange}
                 onMappingCommit={handlePanelMappingCommit}
                 onBatchAdd={() =>

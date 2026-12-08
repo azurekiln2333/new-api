@@ -56,8 +56,8 @@ type MultiKeyModelsEditorProps = {
   onCancel: () => void
   onConflict: () => void
   onUpstreamModelsChange?: (models: string[]) => void
-  onEditMapping?: () => void
-  onHintClick?: (value: string, target: string) => void
+  onEditMapping?: (models: string[]) => void
+  onHintClick?: (value: string, target: string, models: string[]) => void
   onSave: (models: string[], scopeMode: 'all' | 'allowlist') => void
 }
 
@@ -191,7 +191,7 @@ export function MultiKeyModelsEditor(props: MultiKeyModelsEditorProps) {
               variant='outline'
               size='sm'
               disabled={props.isSaving || isFetching}
-              onClick={props.onEditMapping}
+              onClick={() => props.onEditMapping?.([...scopeModels])}
             >
               {t('Model Mapping')}
             </Button>
@@ -288,7 +288,7 @@ export function MultiKeyModelsEditor(props: MultiKeyModelsEditorProps) {
               props.onHintClick
                 ? (value) => {
                     const target = mappingHints.get(value)
-                    if (target) props.onHintClick?.(value, target)
+                    if (target) props.onHintClick?.(value, target, [...scopeModels])
                   }
                 : undefined
             }

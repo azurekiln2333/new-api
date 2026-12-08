@@ -2304,6 +2304,7 @@ type MultiKeyManageRequest struct {
 	KeyIndex              *int                     `json:"key_index,omitempty"` // for disable_key, enable_key, delete_key, fetch_key_models, set_key_models and set_key_user actions
 	Models                []string                 `json:"models,omitempty"`    // for set_key_models: the models this key may serve, empty clears the limit
 	ModelMapping          *string                  `json:"model_mapping,omitempty"`
+	PreserveModels        *bool                    `json:"preserve_models,omitempty"` // Explicit row sorting leaves model scope untouched.
 	ModelMappingMode      *string                  `json:"mode,omitempty"`
 	Remark                *string                  `json:"remark,omitempty"`
 	UserId                *int                     `json:"user_id,omitempty"`   // for set_key_user: the user this key is bound to, 0 unbinds

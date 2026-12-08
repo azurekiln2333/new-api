@@ -946,6 +946,9 @@ export async function setMultiKeyModelMapping(params: {
   expectedRev: number
   modelMapping: string
   mode?: KeyModelMappingMode
+  /** Explicit prefix-conversion model draft; omitted ordinary saves remain additive. */
+  models?: string[]
+  preserveModels?: boolean
 }): Promise<{
   success: boolean
   message?: string
@@ -968,6 +971,8 @@ export async function setMultiKeyModelMapping(params: {
     expected_rev: params.expectedRev,
     model_mapping: params.modelMapping,
     mode: params.mode,
+    ...(params.models !== undefined ? { models: params.models } : {}),
+    ...(params.preserveModels ? { preserve_models: true } : {}),
   }) as Promise<{
     success: boolean
     message?: string

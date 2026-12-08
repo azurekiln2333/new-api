@@ -17,9 +17,10 @@ type MultiKeyModelMappingEditorProps = {
   channelMapping: string
   sourceModelOptions: string[]
   targetModelOptions: string[]
+  models?: readonly string[]
   draftRequest?: ModelMappingDraftRequest
   isSaving: boolean
-  onSave: (value: string, mode: 'inherit' | 'replace') => void
+  onSave: (value: string, mode: 'inherit' | 'replace', models?: string[], preserveModels?: boolean) => void
   onCancel: () => void
 }
 
@@ -29,6 +30,8 @@ export function MultiKeyModelMappingEditor(
 ) {
   const { t } = useTranslation()
   const [value, setValue] = useState(props.value)
+  const [modelDraft, setModelDraft] = useState<string[] | undefined>()
+  const [sortOnly, setSortOnly] = useState(false)
   const validation = validateModelMappingJson(value)
   let modeLabel = t('Inherited')
   if (props.mode === 'overlay') modeLabel = t('Merge')
@@ -50,13 +53,32 @@ export function MultiKeyModelMappingEditor(
             type='button'
             variant='outline'
             disabled={props.isSaving}
-            onClick={() => setValue(props.channelMapping)}
+            onClick={() => {
+              setValue(props.channelMapping)
+              setSortOnly(false)
+            }}
           >
             {t('Copy channel mapping')}
           </Button>
           <ModelMappingEditor
             value={value}
-            onChange={setValue}
+            onChange={(next) => {
+              if (next !== value) setSortOnly(false)
+              setValue(next)
+            }}
+            onSort={(sortedValue) => {
+              try {
+                const initial = JSON.parse(props.value.trim() || '{}') as Record<string, string>
+                const current = JSON.parse(sortedValue.trim() || '{}') as Record<string, string>
+                const entries = Object.entries(current)
+                setSortOnly(entries.length === Object.keys(initial).length && entries.every(([source, target]) => Object.hasOwn(initial, source) && initial[source] === target))
+              } catch {
+                setSortOnly(false)
+              }
+            }}
+            allowSort
+            models={modelDraft ?? props.models}
+            onModelsChange={props.models ? setModelDraft : undefined}
             sourceModelOptions={props.sourceModelOptions}
             targetModelOptions={props.targetModelOptions}
             disabled={props.isSaving}
@@ -89,7 +111,11 @@ export function MultiKeyModelMappingEditor(
         <Button
           type='button'
           disabled={props.isSaving || !validation.valid}
-          onClick={() => props.onSave(value, 'replace')}
+          onClick={() => {
+            if (modelDraft) props.onSave(value, 'replace', modelDraft)
+            else if (sortOnly) props.onSave(value, 'replace', undefined, true)
+            else props.onSave(value, 'replace')
+          }}
         >
           {t('Save')}
         </Button>
