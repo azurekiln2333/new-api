@@ -2272,12 +2272,15 @@ test('Key concurrency blocks edits, cancel and repeated saves while a write is p
   await user.click(screen.getByRole('button', { name: 'Save' }))
   expect(onSave).toHaveBeenCalledExactlyOnceWith(0)
   rerender(<MultiKeyConcurrencyEditor {...props} isSaving />)
+  const inherit = screen.getByRole('switch', { name: 'Inherit channel concurrency' })
+  expect(inherit).toHaveAttribute('aria-disabled', 'true')
   for (const control of [
-    screen.getByRole('switch', { name: 'Inherit channel concurrency' }),
     screen.getByRole('textbox', { name: 'Concurrency limit' }),
     screen.getByRole('button', { name: 'Save' }),
     screen.getByRole('button', { name: 'Cancel' }),
   ]) expect(control).toBeDisabled()
+  await user.click(inherit)
+  expect(inherit).toHaveAttribute('aria-checked', 'false')
   await user.click(screen.getByRole('button', { name: 'Save' }))
   await user.click(screen.getByRole('button', { name: 'Cancel' }))
   expect(onSave).toHaveBeenCalledTimes(1)
