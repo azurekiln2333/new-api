@@ -1,5 +1,16 @@
 # Execution and verification plan
 
+## Current handoff checkpoint — supervisor pB, 2026-12-08
+
+- [x] Resume the existing approved task, recover old Codex and worker sessions,
+  reconcile GitHub heads, preserve eight dirty worktrees, and record current Pi ownership.
+- [x] Close old supervisor `wAC:pA` after evidence preservation; verify `wAC:pB`
+  and all four Pi panes remain.
+- [ ] Continue #66 final integration, #63 browser failure, #67 fixture/migration
+  and runtime validation, and #53 final CI/browser collection from the current
+  `research/handoff.md` checkpoint. Earlier priority lists below are historical.
+- [ ] Integrate source-only Pi deliveries and continue their original broader queues.
+
 ## Completed intake
 
 - [x] Read Trellis session/phase/spec context and recent Claude conversation history.
