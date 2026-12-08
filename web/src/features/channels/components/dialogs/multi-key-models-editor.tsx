@@ -340,7 +340,8 @@ export function MultiKeyModelsEditor(props: MultiKeyModelsEditorProps) {
               props.onHintClick
                 ? (value) => {
                     const target = mappingHints.get(value)
-                    if (target) props.onHintClick?.(value, target, [...scopeModels])
+                    if (target)
+                      props.onHintClick?.(value, target, [...scopeModels])
                   }
                 : undefined
             }

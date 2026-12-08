@@ -718,7 +718,11 @@ export function MultiKeyManageDialog({
         current.keyStatus.rev === modelsEditor.keyStatus.rev
       ) {
         return draft
-          ? { ...current, models: models ?? current.models, draftRequest: { ...draft, token } }
+          ? {
+              ...current,
+              models: models ?? current.models,
+              draftRequest: { ...draft, token },
+            }
           : { ...current, models: models ?? current.models }
       }
       return {
@@ -731,7 +735,12 @@ export function MultiKeyManageDialog({
     setShowModelMapping(true)
   }
 
-  const saveMapping = async (value: string, mode: 'inherit' | 'replace', models?: string[], preserveModels?: boolean) => {
+  const saveMapping = async (
+    value: string,
+    mode: 'inherit' | 'replace',
+    models?: string[],
+    preserveModels?: boolean
+  ) => {
     if (
       !mappingEditor ||
       !currentRow ||
@@ -828,7 +837,8 @@ export function MultiKeyManageDialog({
               models: models ?? current.models,
               mappingModelAdditions: {
                 revision: savedMapping.rev,
-                models: models === undefined && !preserveModels ? mappingModels : [],
+                models:
+                  models === undefined && !preserveModels ? mappingModels : [],
               },
             }
           : current
@@ -1441,12 +1451,13 @@ export function MultiKeyManageDialog({
               : 'inherit')
           }
           channelMapping={currentRow.model_mapping ?? ''}
-          models={mappingEditor.models ?? (
-            mappingEditor.keyStatus.scope_mode === 'all' &&
+          models={
+            mappingEditor.models ??
+            (mappingEditor.keyStatus.scope_mode === 'all' &&
             !mappingEditor.keyStatus.models?.length
               ? channelModels
-              : (mappingEditor.keyStatus.models ?? [])
-          )}
+              : (mappingEditor.keyStatus.models ?? []))
+          }
           sourceModelOptions={
             modelCatalogQuery.isError ? [] : (modelCatalogQuery.data ?? [])
           }
@@ -1460,7 +1471,9 @@ export function MultiKeyManageDialog({
             if (modelsEditor) setShowModelMapping(false)
             else setMappingEditor(null)
           }}
-          onSave={(value, mode, models, preserveModels) => void saveMapping(value, mode, models, preserveModels)}
+          onSave={(value, mode, models, preserveModels) =>
+            void saveMapping(value, mode, models, preserveModels)
+          }
         />
       </>
     )

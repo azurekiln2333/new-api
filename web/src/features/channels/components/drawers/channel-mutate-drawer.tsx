@@ -6065,8 +6065,13 @@ export function ChannelMutateDrawer({
                 mappingValue={formValues.model_mapping || ''}
                 models={currentModelsArray}
                 onModelsChange={(models) => {
-                  form.setValue('models', formatModelsArray(models), { shouldDirty: true })
-                  resetModelMappingSync(form.getValues('model_mapping'), formatModelsArray(models))
+                  form.setValue('models', formatModelsArray(models), {
+                    shouldDirty: true,
+                  })
+                  resetModelMappingSync(
+                    form.getValues('model_mapping'),
+                    formatModelsArray(models)
+                  )
                 }}
                 onMappingChange={handlePanelMappingChange}
                 onMappingCommit={handlePanelMappingCommit}

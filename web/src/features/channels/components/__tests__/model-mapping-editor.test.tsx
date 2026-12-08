@@ -52,10 +52,18 @@ test('prefix preview changes neither draft until confirmed, skips every duplicat
       onModelsChange={onModelsChange}
     />
   )
-  await user.click(screen.getByRole('button', { name: 'Map without vendor prefix' }))
-  let preview = within(screen.getByRole('alertdialog', { name: 'Preview vendor prefix mappings' }))
-  expect(preview.getByText('2 mapping(s) added; 2 model ID(s) replaced')).toBeVisible()
-  expect(preview.getByText('google/gemma-3-12b-it → gemma-3-12b-it')).toBeVisible()
+  await user.click(
+    screen.getByRole('button', { name: 'Map without vendor prefix' })
+  )
+  let preview = within(
+    screen.getByRole('alertdialog', { name: 'Preview vendor prefix mappings' })
+  )
+  expect(
+    preview.getByText('2 mapping(s) added; 2 model ID(s) replaced')
+  ).toBeVisible()
+  expect(
+    preview.getByText('google/gemma-3-12b-it → gemma-3-12b-it')
+  ).toBeVisible()
   expect(preview.getByText('vendor/family/model-2 → model-2')).toBeVisible()
   expect(preview.getByText('x: a/x, b/x')).toBeVisible()
   expect(onChange).not.toHaveBeenCalled()
@@ -64,8 +72,12 @@ test('prefix preview changes neither draft until confirmed, skips every duplicat
   expect(onChange).not.toHaveBeenCalled()
   expect(onModelsChange).not.toHaveBeenCalled()
   expect(onCommit).not.toHaveBeenCalled()
-  await user.click(screen.getByRole('button', { name: 'Map without vendor prefix' }))
-  preview = within(screen.getByRole('alertdialog', { name: 'Preview vendor prefix mappings' }))
+  await user.click(
+    screen.getByRole('button', { name: 'Map without vendor prefix' })
+  )
+  preview = within(
+    screen.getByRole('alertdialog', { name: 'Preview vendor prefix mappings' })
+  )
   await user.click(preview.getByRole('button', { name: 'Apply to draft' }))
   const mappingChange = onChange.mock.lastCall
   if (!mappingChange) throw new Error('Prefix confirmation did not emit a mapping')
@@ -75,46 +87,78 @@ test('prefix preview changes neither draft until confirmed, skips every duplicat
     'model-2': 'vendor/family/model-2',
   })
   expect(onModelsChange).toHaveBeenCalledExactlyOnceWith([
-    'manual', 'gemma-3-12b-it', 'a/x', 'b/x', 'model-2',
+    'manual',
+    'gemma-3-12b-it',
+    'a/x',
+    'b/x',
+    'model-2',
   ])
   expect(onCommit).not.toHaveBeenCalled()
-  expect(models).toEqual(['manual', 'google/gemma-3-12b-it', 'a/x', 'b/x', 'vendor/family/model-2'])
+  expect(models).toEqual([
+    'manual',
+    'google/gemma-3-12b-it',
+    'a/x',
+    'b/x',
+    'vendor/family/model-2',
+  ])
 })
 
-test.each(['keep', 'replace'] as const)('an existing alias conflict requires an explicit %s decision before applying', async (decision) => {
-  const user = userEvent.setup()
-  const onChange = vi.fn()
-  const onModelsChange = vi.fn()
-  render(
-    <ModelMappingEditor
-      value='{"gemma":"Existing-Upstream"}'
-      onChange={onChange}
-      models={['google/gemma']}
-      onModelsChange={onModelsChange}
-    />
-  )
-  await user.click(screen.getByRole('button', { name: 'Map without vendor prefix' }))
-  const preview = within(screen.getByRole('alertdialog', { name: 'Preview vendor prefix mappings' }))
-  expect(preview.getByText('gemma → Existing-Upstream')).toBeVisible()
-  const apply = preview.getByRole('button', { name: 'Apply to draft' })
-  expect(apply).toBeDisabled()
-  await user.click(preview.getByRole('combobox', { name: 'Conflict resolution for gemma' }))
-  await user.click(screen.getByRole('option', { name: decision === 'keep' ? 'Keep existing mapping' : 'Replace existing mapping' }))
-  if (decision === 'keep') {
-    expect(preview.getByText('0 mapping(s) added; 0 model ID(s) replaced')).toBeVisible()
+test.each(['keep', 'replace'] as const)(
+  'an existing alias conflict requires an explicit %s decision before applying',
+  async (decision) => {
+    const user = userEvent.setup()
+    const onChange = vi.fn()
+    const onModelsChange = vi.fn()
+    render(
+      <ModelMappingEditor
+        value='{"gemma":"Existing-Upstream"}'
+        onChange={onChange}
+        models={['google/gemma']}
+        onModelsChange={onModelsChange}
+      />
+    )
+    await user.click(
+      screen.getByRole('button', { name: 'Map without vendor prefix' })
+    )
+    const preview = within(
+      screen.getByRole('alertdialog', {
+        name: 'Preview vendor prefix mappings',
+      })
+    )
+    expect(preview.getByText('gemma → Existing-Upstream')).toBeVisible()
+    const apply = preview.getByRole('button', { name: 'Apply to draft' })
+    expect(apply).toBeDisabled()
+    await user.click(
+      preview.getByRole('combobox', { name: 'Conflict resolution for gemma' })
+    )
+    await user.click(
+      screen.getByRole('option', {
+        name:
+          decision === 'keep'
+            ? 'Keep existing mapping'
+            : 'Replace existing mapping',
+      })
+    )
+    if (decision === 'keep') {
+      expect(
+        preview.getByText('0 mapping(s) added; 0 model ID(s) replaced')
+      ).toBeVisible()
+    }
+    await user.click(apply)
+    if (decision === 'keep') {
+      expect(onChange).not.toHaveBeenCalled()
+      expect(onModelsChange).not.toHaveBeenCalled()
+    } else {
+      expect(onChange).toHaveBeenCalledTimes(1)
+      const mappingChange = onChange.mock.lastCall
+      if (!mappingChange) throw new Error('No mapping emitted for replacement')
+      expect(JSON.parse(mappingChange[0])).toEqual({
+        gemma: 'google/gemma',
+      })
+      expect(onModelsChange).toHaveBeenCalledExactlyOnceWith(['gemma'])
+    }
   }
-  await user.click(apply)
-  if (decision === 'keep') {
-    expect(onChange).not.toHaveBeenCalled()
-    expect(onModelsChange).not.toHaveBeenCalled()
-  } else {
-    expect(onChange).toHaveBeenCalledTimes(1)
-    const mappingChange = onChange.mock.lastCall
-    if (!mappingChange) throw new Error('No mapping emitted for replacement')
-    expect(JSON.parse(mappingChange[0])).toEqual({ gemma: 'google/gemma' })
-    expect(onModelsChange).toHaveBeenCalledExactlyOnceWith(['gemma'])
-  }
-})
+)
 
 test('an identical saved alias is reused without adding a rule and duplicate-only or invalid drafts cannot apply', async () => {
   const user = userEvent.setup()
@@ -127,33 +171,91 @@ test('an identical saved alias is reused without adding a rule and duplicate-onl
       onModelsChange={onModelsChange}
     />
   )
-  await user.click(screen.getByRole('button', { name: 'Map without vendor prefix' }))
-  let preview = within(screen.getByRole('alertdialog', { name: 'Preview vendor prefix mappings' }))
-  expect(preview.getByText('0 mapping(s) added; 1 model ID(s) replaced')).toBeVisible()
+  await user.click(
+    screen.getByRole('button', { name: 'Map without vendor prefix' })
+  )
+  let preview = within(
+    screen.getByRole('alertdialog', { name: 'Preview vendor prefix mappings' })
+  )
+  expect(
+    preview.getByText('0 mapping(s) added; 1 model ID(s) replaced')
+  ).toBeVisible()
   await user.click(preview.getByRole('button', { name: 'Apply to draft' }))
   expect(onModelsChange).toHaveBeenLastCalledWith(['gemma'])
-  view.rerender(<ModelMappingEditor value='' onChange={vi.fn()} models={['a/x', 'b/x']} onModelsChange={onModelsChange} />)
-  await user.click(screen.getByRole('button', { name: 'Map without vendor prefix' }))
-  preview = within(screen.getByRole('alertdialog', { name: 'Preview vendor prefix mappings' }))
+  view.rerender(
+    <ModelMappingEditor
+      value=''
+      onChange={vi.fn()}
+      models={['a/x', 'b/x']}
+      onModelsChange={onModelsChange}
+    />
+  )
+  await user.click(
+    screen.getByRole('button', { name: 'Map without vendor prefix' })
+  )
+  preview = within(
+    screen.getByRole('alertdialog', { name: 'Preview vendor prefix mappings' })
+  )
   expect(preview.getByText('x: a/x, b/x')).toBeVisible()
   expect(preview.getByRole('button', { name: 'Apply to draft' })).toBeDisabled()
   await user.click(preview.getByRole('button', { name: 'Cancel' }))
-  view.rerender(<ModelMappingEditor value='{"bad":1}' onChange={vi.fn()} models={['a/x']} onModelsChange={onModelsChange} allowSort />)
-  expect(screen.getByRole('button', { name: 'Map without vendor prefix' })).toBeDisabled()
+  view.rerender(
+    <ModelMappingEditor
+      value='{"bad":1}'
+      onChange={vi.fn()}
+      models={['a/x']}
+      onModelsChange={onModelsChange}
+      allowSort
+    />
+  )
+  expect(
+    screen.getByRole('button', { name: 'Map without vendor prefix' })
+  ).toBeDisabled()
   expect(screen.getByRole('button', { name: 'Sort A-Z' })).toBeDisabled()
-  view.rerender(<ModelMappingEditor value='' onChange={vi.fn()} models={['a/x']} onModelsChange={onModelsChange} disabled allowSort />)
-  expect(screen.getByRole('button', { name: 'Map without vendor prefix' })).toBeDisabled()
+  view.rerender(
+    <ModelMappingEditor
+      value=''
+      onChange={vi.fn()}
+      models={['a/x']}
+      onModelsChange={onModelsChange}
+      disabled
+      allowSort
+    />
+  )
+  expect(
+    screen.getByRole('button', { name: 'Map without vendor prefix' })
+  ).toBeDisabled()
 })
 
 test('an externally changed model list invalidates an open prefix preview without overwriting the new draft', async () => {
   const user = userEvent.setup()
   const onChange = vi.fn()
   const onModelsChange = vi.fn()
-  const view = render(<ModelMappingEditor value='' onChange={onChange} models={['google/gemma']} onModelsChange={onModelsChange} />)
-  await user.click(screen.getByRole('button', { name: 'Map without vendor prefix' }))
-  view.rerender(<ModelMappingEditor value='' onChange={onChange} models={['new-model']} onModelsChange={onModelsChange} />)
-  const preview = within(screen.getByRole('alertdialog', { name: 'Preview vendor prefix mappings' }))
-  expect(preview.getByText('The draft changed. Close this preview and try again.')).toBeVisible()
+  const view = render(
+    <ModelMappingEditor
+      value=''
+      onChange={onChange}
+      models={['google/gemma']}
+      onModelsChange={onModelsChange}
+    />
+  )
+  await user.click(
+    screen.getByRole('button', { name: 'Map without vendor prefix' })
+  )
+  view.rerender(
+    <ModelMappingEditor
+      value=''
+      onChange={onChange}
+      models={['new-model']}
+      onModelsChange={onModelsChange}
+    />
+  )
+  const preview = within(
+    screen.getByRole('alertdialog', { name: 'Preview vendor prefix mappings' })
+  )
+  expect(
+    preview.getByText('The draft changed. Close this preview and try again.')
+  ).toBeVisible()
   expect(preview.getByRole('button', { name: 'Apply to draft' })).toBeDisabled()
   await user.click(preview.getByRole('button', { name: 'Cancel' }))
   expect(onChange).not.toHaveBeenCalled()
@@ -162,17 +264,39 @@ test('an externally changed model list invalidates an open prefix preview withou
 
 test('prefix confirmation preserves an unfinished mapping row raised from another control', async () => {
   const user = userEvent.setup()
-  render(<ModelMappingEditor value='' onChange={vi.fn()} models={['google/gemma']} onModelsChange={vi.fn()} draftRequest={{ from: 'unfinished-alias', to: '', token: 1 }} />)
-  await waitFor(() => expect(screen.getByRole('combobox', { name: 'Upstream Model Name' })).toHaveFocus())
-  await user.click(screen.getByRole('button', { name: 'Map without vendor prefix' }))
-  await user.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Apply to draft' }))
+  render(
+    <ModelMappingEditor
+      value=''
+      onChange={vi.fn()}
+      models={['google/gemma']}
+      onModelsChange={vi.fn()}
+      draftRequest={{ from: 'unfinished-alias', to: '', token: 1 }}
+    />
+  )
+  await waitFor(() =>
+    expect(
+      screen.getByRole('combobox', { name: 'Upstream Model Name' })
+    ).toHaveFocus()
+  )
+  await user.click(
+    screen.getByRole('button', { name: 'Map without vendor prefix' })
+  )
+  await user.click(
+    within(screen.getByRole('alertdialog')).getByRole('button', {
+      name: 'Apply to draft',
+    })
+  )
   expect(screen.getByDisplayValue('unfinished-alias')).toBeVisible()
   expect(screen.getByDisplayValue('gemma')).toBeVisible()
-  expect(screen.getAllByRole('combobox', { name: 'Upstream Model Name' })).toHaveLength(2)
+  expect(
+    screen.getAllByRole('combobox', { name: 'Upstream Model Name' })
+  ).toHaveLength(2)
 })
 
 function SortableMappingDraft() {
-  const [value, setValue] = useState('{"z":"Z","gemma-10":"Ten","alpha":"First","Alpha":"Second","gemma-2":"Two"}')
+  const [value, setValue] = useState(
+    '{"z":"Z","gemma-10":"Ten","alpha":"First","Alpha":"Second","gemma-2":"Two"}'
+  )
   return <ModelMappingEditor value={value} onChange={setValue} allowSort />
 }
 
@@ -181,14 +305,26 @@ test('A-Z is stable, natural and case-insensitive, preserves unfinished rows and
   render(<SortableMappingDraft />)
   await user.click(screen.getByRole('button', { name: 'Add Mapping' }))
   await user.click(screen.getByRole('button', { name: 'Sort A-Z' }))
-  expect(screen.getAllByRole('combobox', { name: 'Request Model Name' }).map((input) => (input as HTMLInputElement).value)).toEqual(['', 'alpha', 'Alpha', 'gemma-2', 'gemma-10', 'z'])
-  expect(screen.getAllByRole('combobox', { name: 'Upstream Model Name' }).map((input) => (input as HTMLInputElement).value)).toEqual(['', 'First', 'Second', 'Two', 'Ten', 'Z'])
+  expect(
+    screen
+      .getAllByRole('combobox', { name: 'Request Model Name' })
+      .map((input) => (input as HTMLInputElement).value)
+  ).toEqual(['', 'alpha', 'Alpha', 'gemma-2', 'gemma-10', 'z'])
+  expect(
+    screen
+      .getAllByRole('combobox', { name: 'Upstream Model Name' })
+      .map((input) => (input as HTMLInputElement).value)
+  ).toEqual(['', 'First', 'Second', 'Two', 'Ten', 'Z'])
   await user.click(screen.getByRole('tab', { name: 'JSON' }))
-  expect(screen.getByRole('textbox', { name: 'Model Mapping' })).toHaveValue('{\n  "alpha": "First",\n  "Alpha": "Second",\n  "gemma-2": "Two",\n  "gemma-10": "Ten",\n  "z": "Z"\n}')
+  expect(screen.getByRole('textbox', { name: 'Model Mapping' })).toHaveValue(
+    '{\n  "alpha": "First",\n  "Alpha": "Second",\n  "gemma-2": "Two",\n  "gemma-10": "Ten",\n  "z": "Z"\n}'
+  )
   await user.click(screen.getByRole('tab', { name: 'Visual' }))
   const first = screen.getByDisplayValue('First').closest('div.grid')
   if (!first) throw new Error('Mapping row missing')
-  await user.click(within(first as HTMLElement).getByRole('button', { name: 'Delete mapping' }))
+  await user.click(
+    within(first as HTMLElement).getByRole('button', { name: 'Delete mapping' })
+  )
   expect(screen.queryByDisplayValue('First')).not.toBeInTheDocument()
   expect(screen.getByDisplayValue('Second')).toBeVisible()
 })
@@ -196,16 +332,36 @@ test('A-Z is stable, natural and case-insensitive, preserves unfinished rows and
 test('A-Z preserves exact whitespace and empty JSON entries instead of normalizing saved mapping values', async () => {
   const user = userEvent.setup()
   const onChange = vi.fn()
-  render(<ModelMappingEditor value='{"z":"  Up-Z  "," a ":"Up-A","":"Empty-Source"}' onChange={onChange} allowSort />)
+  render(
+    <ModelMappingEditor
+      value='{"z":"  Up-Z  "," a ":"Up-A","":"Empty-Source"}'
+      onChange={onChange}
+      allowSort
+    />
+  )
   await user.click(screen.getByRole('button', { name: 'Sort A-Z' }))
-  expect(onChange).toHaveBeenCalledExactlyOnceWith('{\n  "": "Empty-Source",\n  " a ": "Up-A",\n  "z": "  Up-Z  "\n}')
+  expect(onChange).toHaveBeenCalledExactlyOnceWith(
+    '{\n  "": "Empty-Source",\n  " a ": "Up-A",\n  "z": "  Up-Z  "\n}'
+  )
 })
 
 test('sorting in a synced workbench never commits a model-list change even after blur', async () => {
   const user = userEvent.setup()
   const onCommit = vi.fn()
   const onModelsChange = vi.fn()
-  render(<><ModelMappingEditor value='{"z":"Up-Z","alpha":"Up-A"}' onChange={vi.fn()} onCommit={onCommit} models={['manual']} onModelsChange={onModelsChange} allowSort /><button type='button'>Outside editor</button></>)
+  render(
+    <>
+      <ModelMappingEditor
+        value='{"z":"Up-Z","alpha":"Up-A"}'
+        onChange={vi.fn()}
+        onCommit={onCommit}
+        models={['manual']}
+        onModelsChange={onModelsChange}
+        allowSort
+      />
+      <button type='button'>Outside editor</button>
+    </>
+  )
   screen.getByRole('button', { name: 'Sort A-Z' }).focus()
   await user.keyboard('{Enter}')
   await user.click(screen.getByRole('button', { name: 'Outside editor' }))
@@ -216,47 +372,117 @@ test('sorting in a synced workbench never commits a model-list change even after
 test('an empty catalog has no prefix conversion and JSON-mode sorting retains each mapping', async () => {
   const user = userEvent.setup()
   const onChange = vi.fn()
-  render(<ModelMappingEditor value='{"gemma-10":"Ten","gemma-2":"Two"}' onChange={onChange} models={[]} onModelsChange={vi.fn()} allowSort />)
-  expect(screen.getByRole('button', { name: 'Map without vendor prefix' })).toBeDisabled()
+  render(
+    <ModelMappingEditor
+      value='{"gemma-10":"Ten","gemma-2":"Two"}'
+      onChange={onChange}
+      models={[]}
+      onModelsChange={vi.fn()}
+      allowSort
+    />
+  )
+  expect(
+    screen.getByRole('button', { name: 'Map without vendor prefix' })
+  ).toBeDisabled()
   await user.click(screen.getByRole('tab', { name: 'JSON' }))
   onChange.mockClear()
   await user.click(screen.getByRole('button', { name: 'Sort A-Z' }))
-  expect(screen.getByRole('textbox', { name: 'Model Mapping' })).toHaveValue('{\n  "gemma-2": "Two",\n  "gemma-10": "Ten"\n}')
-  expect(onChange).toHaveBeenCalledExactlyOnceWith('{\n  "gemma-2": "Two",\n  "gemma-10": "Ten"\n}')
+  expect(screen.getByRole('textbox', { name: 'Model Mapping' })).toHaveValue(
+    '{\n  "gemma-2": "Two",\n  "gemma-10": "Ten"\n}'
+  )
+  expect(onChange).toHaveBeenCalledExactlyOnceWith(
+    '{\n  "gemma-2": "Two",\n  "gemma-10": "Ten"\n}'
+  )
 })
 
 test('sorting a per-Key mapping saves only ordered rules, not a model scope replacement', async () => {
   const user = userEvent.setup()
   const onSave = vi.fn()
-  render(<MultiKeyModelMappingEditor value='{"gemma-10":"Ten","gemma-2":"Two"}' mode='replace' channelMapping='' sourceModelOptions={[]} targetModelOptions={[]} models={['manual']} isSaving={false} onSave={onSave} onCancel={vi.fn()} />)
+  render(
+    <MultiKeyModelMappingEditor
+      value='{"gemma-10":"Ten","gemma-2":"Two"}'
+      mode='replace'
+      channelMapping=''
+      sourceModelOptions={[]}
+      targetModelOptions={[]}
+      models={['manual']}
+      isSaving={false}
+      onSave={onSave}
+      onCancel={vi.fn()}
+    />
+  )
   await user.click(screen.getByRole('button', { name: 'Sort A-Z' }))
   expect(onSave).not.toHaveBeenCalled()
   await user.click(screen.getByRole('button', { name: 'Save' }))
-  expect(onSave).toHaveBeenCalledExactlyOnceWith('{\n  "gemma-2": "Two",\n  "gemma-10": "Ten"\n}', 'replace', undefined, true)
+  expect(onSave).toHaveBeenCalledExactlyOnceWith(
+    '{\n  "gemma-2": "Two",\n  "gemma-10": "Ten"\n}',
+    'replace',
+    undefined,
+    true
+  )
 })
 
-test.each(['inherit', 'overlay', 'replace'] as const)('a prefix draft in %s mode is canceled without writing and normal Save passes the previewed model replacement with the mapping', async (mode) => {
-  const user = userEvent.setup()
-  const onSave = vi.fn()
-  const onCancel = vi.fn()
-  const view = render(
-    <MultiKeyModelMappingEditor value='{"unused":"Upstream"}' mode={mode} channelMapping='{"unused":"Upstream"}' sourceModelOptions={[]} targetModelOptions={['google/gemma-3-12b-it']} models={['google/gemma-3-12b-it', 'manual']} isSaving={false} onSave={onSave} onCancel={onCancel} />
-  )
-  await user.click(screen.getByRole('button', { name: 'Map without vendor prefix' }))
-  await user.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Apply to draft' }))
-  expect(onSave).not.toHaveBeenCalled()
-  await user.click(screen.getByRole('button', { name: 'Cancel' }))
-  expect(onCancel).toHaveBeenCalledOnce()
-  expect(onSave).not.toHaveBeenCalled()
-  view.unmount()
-  render(
-    <MultiKeyModelMappingEditor value='' mode={mode} channelMapping='' sourceModelOptions={[]} targetModelOptions={[]} models={['google/gemma-3-12b-it', 'manual']} isSaving={false} onSave={onSave} onCancel={onCancel} />
-  )
-  await user.click(screen.getByRole('button', { name: 'Map without vendor prefix' }))
-  await user.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Apply to draft' }))
-  await user.click(screen.getByRole('button', { name: 'Save' }))
-  expect(onSave).toHaveBeenCalledExactlyOnceWith('{\n  "gemma-3-12b-it": "google/gemma-3-12b-it"\n}', 'replace', ['gemma-3-12b-it', 'manual'])
-})
+test.each(['inherit', 'overlay', 'replace'] as const)(
+  'a prefix draft in %s mode is canceled without writing and normal Save passes the previewed model replacement with the mapping',
+  async (mode) => {
+    const user = userEvent.setup()
+    const onSave = vi.fn()
+    const onCancel = vi.fn()
+    const view = render(
+      <MultiKeyModelMappingEditor
+        value='{"unused":"Upstream"}'
+        mode={mode}
+        channelMapping='{"unused":"Upstream"}'
+        sourceModelOptions={[]}
+        targetModelOptions={['google/gemma-3-12b-it']}
+        models={['google/gemma-3-12b-it', 'manual']}
+        isSaving={false}
+        onSave={onSave}
+        onCancel={onCancel}
+      />
+    )
+    await user.click(
+      screen.getByRole('button', { name: 'Map without vendor prefix' })
+    )
+    await user.click(
+      within(screen.getByRole('alertdialog')).getByRole('button', {
+        name: 'Apply to draft',
+      })
+    )
+    expect(onSave).not.toHaveBeenCalled()
+    await user.click(screen.getByRole('button', { name: 'Cancel' }))
+    expect(onCancel).toHaveBeenCalledOnce()
+    expect(onSave).not.toHaveBeenCalled()
+    view.unmount()
+    render(
+      <MultiKeyModelMappingEditor
+        value=''
+        mode={mode}
+        channelMapping=''
+        sourceModelOptions={[]}
+        targetModelOptions={[]}
+        models={['google/gemma-3-12b-it', 'manual']}
+        isSaving={false}
+        onSave={onSave}
+        onCancel={onCancel}
+      />
+    )
+    await user.click(
+      screen.getByRole('button', { name: 'Map without vendor prefix' })
+    )
+    await user.click(
+      within(screen.getByRole('alertdialog')).getByRole('button', {
+        name: 'Apply to draft',
+      })
+    )
+    await user.click(screen.getByRole('button', { name: 'Save' }))
+    expect(onSave).toHaveBeenCalledExactlyOnceWith(
+      '{\n  "gemma-3-12b-it": "google/gemma-3-12b-it"\n}',
+      'replace',
+      ['gemma-3-12b-it', 'manual']
+    )
+  }
+)
 
 test('copying channel mapping changes only the draft and saves a replacement', async () => {
   const user = userEvent.setup()
@@ -590,8 +816,12 @@ test('the batch button is only offered when the caller handles it', async () => 
   expect(
     screen.queryByRole('button', { name: 'Batch Add' })
   ).not.toBeInTheDocument()
-  expect(screen.queryByRole('button', { name: 'Sort A-Z' })).not.toBeInTheDocument()
-  expect(screen.queryByRole('button', { name: 'Map without vendor prefix' })).not.toBeInTheDocument()
+  expect(
+    screen.queryByRole('button', { name: 'Sort A-Z' })
+  ).not.toBeInTheDocument()
+  expect(
+    screen.queryByRole('button', { name: 'Map without vendor prefix' })
+  ).not.toBeInTheDocument()
 
   view.rerender(
     <ModelMappingEditor value='' onChange={vi.fn()} onBatchAdd={onBatchAdd} />

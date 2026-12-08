@@ -33,12 +33,22 @@ import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import { ComboboxInput } from '@/components/ui/combobox-input'
 import { Input } from '@/components/ui/input'
-import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
+import {
+  Select,
+  SelectContent,
+  SelectGroup,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '@/components/ui/select'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { formatNumber } from '@/lib/format'
 import { compareModelOptions } from '@/lib/model-options'
 
-import { mergeModelMappingPairs, previewVendorPrefixMappings } from '../lib/model-mapping-rules'
+import {
+  mergeModelMappingPairs,
+  previewVendorPrefixMappings,
+} from '../lib/model-mapping-rules'
 
 type MappingField = 'from' | 'to'
 
@@ -121,16 +131,27 @@ export function ModelMappingEditor(props: ModelMappingEditorProps) {
   const [jsonError, setJsonError] = useState<string | null>(null)
   const [filter, setFilter] = useState('')
   const skipSyncCommitRef = useRef(false)
-  const [prefixDraft, setPrefixDraft] = useState<{ value: string; models: readonly string[] } | null>(null)
-  const [prefixResolutions, setPrefixResolutions] = useState<Record<string, 'keep' | 'replace'>>({})
+  const [prefixDraft, setPrefixDraft] = useState<{
+    value: string
+    models: readonly string[]
+  } | null>(null)
+  const [prefixResolutions, setPrefixResolutions] = useState<
+    Record<string, 'keep' | 'replace'>
+  >({})
   const prefixPreview = prefixDraft
-    ? previewVendorPrefixMappings(prefixDraft.models, prefixDraft.value, prefixResolutions)
+    ? previewVendorPrefixMappings(
+        prefixDraft.models,
+        prefixDraft.value,
+        prefixResolutions
+      )
     : null
-  const prefixStale = prefixDraft !== null && (
-    prefixDraft.value !== jsonValue ||
-    prefixDraft.models.length !== props.models?.length ||
-    prefixDraft.models.some((model, index) => model !== props.models?.[index])
-  )
+  const prefixStale =
+    prefixDraft !== null &&
+    (prefixDraft.value !== jsonValue ||
+      prefixDraft.models.length !== props.models?.length ||
+      prefixDraft.models.some(
+        (model, index) => model !== props.models?.[index]
+      ))
   const preserveSortedRowsRef = useRef(false)
   const nextRowIdRef = useRef(0)
   const lastEmittedRef = useRef(props.value)
@@ -216,7 +237,8 @@ export function ModelMappingEditor(props: ModelMappingEditorProps) {
         // draft survives edits to other rows.
         const mappedIds = new Set(mapped.map((row) => row.id))
         const drafts = previousRows.filter(
-          (row) => (preserveDrafts || !row.from.trim()) && !mappedIds.has(row.id)
+          (row) =>
+            (preserveDrafts || !row.from.trim()) && !mappedIds.has(row.id)
         )
         return [...mapped, ...drafts]
       })
@@ -230,7 +252,8 @@ export function ModelMappingEditor(props: ModelMappingEditorProps) {
 
   const syncExternalValue = useEffectEvent(() => {
     // A controlled echo must not move unfinished rows after an explicit sort.
-    if (preserveSortedRowsRef.current && props.value === lastEmittedRef.current) return
+    if (preserveSortedRowsRef.current && props.value === lastEmittedRef.current)
+      return
     if (props.value !== lastEmittedRef.current) {
       skipSyncCommitRef.current = false
       preserveSortedRowsRef.current = false
@@ -305,14 +328,19 @@ export function ModelMappingEditor(props: ModelMappingEditorProps) {
     return () => window.cancelAnimationFrame(frame)
   }, [props.draftRequest])
 
-  const convertRowsToJson = (updatedRows: MappingRow[], preserveValues = false): string => {
+  const convertRowsToJson = (
+    updatedRows: MappingRow[],
+    preserveValues = false
+  ): string => {
     if (updatedRows.length === 0) {
       return ''
     }
     const obj: Record<string, string> = Object.create(null)
     updatedRows.forEach((row) => {
       if (row.from.trim() || (preserveValues && row.persisted)) {
-        obj[preserveValues ? row.from : row.from.trim()] = preserveValues ? row.to : row.to.trim()
+        obj[preserveValues ? row.from : row.from.trim()] = preserveValues
+          ? row.to
+          : row.to.trim()
       }
     })
     return JSON.stringify(obj, null, 2)
@@ -401,7 +429,11 @@ export function ModelMappingEditor(props: ModelMappingEditorProps) {
       setMode('json')
       return
     }
-    if (!preserveSortedRowsRef.current || jsonValue !== convertRowsToJson(rows, true)) parseJsonToRows(jsonValue)
+    if (
+      !preserveSortedRowsRef.current ||
+      jsonValue !== convertRowsToJson(rows, true)
+    )
+      parseJsonToRows(jsonValue)
     setMode('visual')
   }
 
@@ -444,12 +476,24 @@ export function ModelMappingEditor(props: ModelMappingEditorProps) {
                 type='button'
                 variant='outline'
                 size='sm'
-                disabled={props.disabled || Boolean(jsonError) || !props.models.some((model) => model.lastIndexOf('/') > 0 && !model.endsWith('/'))}
-                onKeyDown={(event) => { if (event.key === 'Enter') event.stopPropagation() }}
+                disabled={
+                  props.disabled ||
+                  Boolean(jsonError) ||
+                  !props.models.some(
+                    (model) =>
+                      model.lastIndexOf('/') > 0 && !model.endsWith('/')
+                  )
+                }
+                onKeyDown={(event) => {
+                  if (event.key === 'Enter') event.stopPropagation()
+                }}
                 onClick={() => {
                   skipSyncCommitRef.current = true
                   setPrefixResolutions({})
-                  setPrefixDraft({ value: jsonValue, models: [...(props.models ?? [])] })
+                  setPrefixDraft({
+                    value: jsonValue,
+                    models: [...(props.models ?? [])],
+                  })
                 }}
               >
                 {t('Map without vendor prefix')}
@@ -460,13 +504,22 @@ export function ModelMappingEditor(props: ModelMappingEditorProps) {
                 type='button'
                 variant='outline'
                 size='sm'
-                disabled={props.disabled || Boolean(jsonError) || rows.length < 2}
-                onKeyDown={(event) => { if (event.key === 'Enter') event.stopPropagation() }}
+                disabled={
+                  props.disabled || Boolean(jsonError) || rows.length < 2
+                }
+                onKeyDown={(event) => {
+                  if (event.key === 'Enter') event.stopPropagation()
+                }}
                 onClick={() => {
-                  syncRows([...rows].sort((left, right) => compareModelOptions(
-                    { label: left.from, value: '' },
-                    { label: right.from, value: '' }
-                  )), true)
+                  syncRows(
+                    [...rows].sort((left, right) =>
+                      compareModelOptions(
+                        { label: left.from, value: '' },
+                        { label: right.from, value: '' }
+                      )
+                    ),
+                    true
+                  )
                   preserveSortedRowsRef.current = true
                   skipSyncCommitRef.current = true
                   props.onSort?.(lastEmittedRef.current)
@@ -637,19 +690,40 @@ export function ModelMappingEditor(props: ModelMappingEditorProps) {
       {prefixDraft && prefixPreview && (
         <ConfirmDialog
           open
-          onOpenChange={(open) => { if (!open) setPrefixDraft(null) }}
+          onOpenChange={(open) => {
+            if (!open) setPrefixDraft(null)
+          }}
           title={t('Preview vendor prefix mappings')}
           desc={t('Changes stay in this draft until you save.')}
           confirmText={t('Apply to draft')}
           className='sm:max-w-2xl'
-          disabled={props.disabled || prefixStale || (prefixPreview.duplicates.length > 0 && prefixPreview.pairs.length === 0 && prefixPreview.conflicts.length === 0) || prefixPreview.conflicts.some((pair) => !Object.hasOwn(prefixResolutions, pair.from))}
+          disabled={
+            props.disabled ||
+            prefixStale ||
+            (prefixPreview.duplicates.length > 0 &&
+              prefixPreview.pairs.length === 0 &&
+              prefixPreview.conflicts.length === 0) ||
+            prefixPreview.conflicts.some(
+              (pair) => !Object.hasOwn(prefixResolutions, pair.from)
+            )
+          }
           handleConfirm={() => {
-            if (props.disabled || prefixStale || prefixPreview.conflicts.some((pair) => !Object.hasOwn(prefixResolutions, pair.from))) return
+            if (
+              props.disabled ||
+              prefixStale ||
+              prefixPreview.conflicts.some(
+                (pair) => !Object.hasOwn(prefixResolutions, pair.from)
+              )
+            )
+              return
             if (prefixPreview.pairs.length === 0) {
               setPrefixDraft(null)
               return
             }
-            const merged = mergeModelMappingPairs(prefixDraft.value, prefixPreview.pairs)
+            const merged = mergeModelMappingPairs(
+              prefixDraft.value,
+              prefixPreview.pairs
+            )
             if (merged === null) return
             skipSyncCommitRef.current = true
             setJsonValue(merged)
@@ -663,29 +737,68 @@ export function ModelMappingEditor(props: ModelMappingEditorProps) {
         >
           <div className='max-h-[50dvh] space-y-3 overflow-y-auto text-sm'>
             <p role='status'>
-              {t('{{added}} mapping(s) added; {{replaced}} model ID(s) replaced', { added: formatNumber(prefixPreview.added), replaced: formatNumber(prefixPreview.replaced) })}
+              {t(
+                '{{added}} mapping(s) added; {{replaced}} model ID(s) replaced',
+                {
+                  added: formatNumber(prefixPreview.added),
+                  replaced: formatNumber(prefixPreview.replaced),
+                }
+              )}
             </p>
-            <ul aria-label={t('Model ID replacements')} className='space-y-1 font-mono text-xs'>
-              {prefixPreview.pairs.map((pair) => <li key={pair.to} className='wrap-anywhere'>{pair.to} → {pair.from}</li>)}
+            <ul
+              aria-label={t('Model ID replacements')}
+              className='space-y-1 font-mono text-xs'
+            >
+              {prefixPreview.pairs.map((pair) => (
+                <li key={pair.to} className='wrap-anywhere'>
+                  {pair.to} → {pair.from}
+                </li>
+              ))}
             </ul>
             {prefixPreview.conflicts.map((pair) => (
               <div key={pair.from} className='space-y-2 rounded-md border p-3'>
-                <p className='wrap-anywhere font-mono text-xs'>{pair.from} → {pair.existingTarget}</p>
-                <p className='wrap-anywhere font-mono text-xs'>{pair.to} → {pair.from}</p>
+                <p className='font-mono text-xs wrap-anywhere'>
+                  {pair.from} → {pair.existingTarget}
+                </p>
+                <p className='font-mono text-xs wrap-anywhere'>
+                  {pair.to} → {pair.from}
+                </p>
                 <Select
-                  value={Object.hasOwn(prefixResolutions, pair.from) ? prefixResolutions[pair.from] : null}
+                  value={
+                    Object.hasOwn(prefixResolutions, pair.from)
+                      ? prefixResolutions[pair.from]
+                      : null
+                  }
                   onValueChange={(value) => {
-                    if (value === 'keep' || value === 'replace') setPrefixResolutions((current) => ({ ...current, [pair.from]: value }))
+                    if (value === 'keep' || value === 'replace')
+                      setPrefixResolutions((current) => ({
+                        ...current,
+                        [pair.from]: value,
+                      }))
                   }}
-                  items={[{ value: 'keep', label: t('Keep existing mapping') }, { value: 'replace', label: t('Replace existing mapping') }]}
+                  items={[
+                    { value: 'keep', label: t('Keep existing mapping') },
+                    { value: 'replace', label: t('Replace existing mapping') },
+                  ]}
                 >
-                  <SelectTrigger className='w-full' aria-label={t('Conflict resolution for {{model}}', { model: pair.from })}>
-                    <SelectValue placeholder={t('Choose conflict resolution')} />
+                  <SelectTrigger
+                    className='w-full'
+                    aria-label={t('Conflict resolution for {{model}}', {
+                      model: pair.from,
+                    })}
+                  >
+                    <SelectValue
+                      placeholder={t('Choose conflict resolution')}
+                    />
                   </SelectTrigger>
                   <SelectContent>
                     <SelectGroup>
-                      <SelectItem value='keep'>{t('Keep existing mapping')}</SelectItem>
-                      <SelectItem value='replace'>{t('Replace existing mapping')}</SelectItem>
+                      <SelectItem value='keep'>
+                        {t('Keep existing mapping')}
+                      </SelectItem>
+                      <SelectItem value='replace'>
+                        {t('Replace existing mapping')}
+                      </SelectItem>
                     </SelectGroup>
                   </SelectContent>
                 </Select>
@@ -695,11 +808,19 @@ export function ModelMappingEditor(props: ModelMappingEditorProps) {
               <div className='space-y-1'>
                 <p>{t('Skipped duplicate short names')}</p>
                 <ul className='space-y-1 font-mono text-xs'>
-                  {prefixPreview.duplicates.map((group) => <li key={group.from} className='wrap-anywhere'>{group.from}: {group.models.join(', ')}</li>)}
+                  {prefixPreview.duplicates.map((group) => (
+                    <li key={group.from} className='wrap-anywhere'>
+                      {group.from}: {group.models.join(', ')}
+                    </li>
+                  ))}
                 </ul>
               </div>
             )}
-            {prefixStale && <p role='alert'>{t('The draft changed. Close this preview and try again.')}</p>}
+            {prefixStale && (
+              <p role='alert'>
+                {t('The draft changed. Close this preview and try again.')}
+              </p>
+            )}
           </div>
         </ConfirmDialog>
       )}

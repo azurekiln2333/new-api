@@ -69,7 +69,8 @@ export function previewVendorPrefixMappings(
   } catch {
     return null
   }
-  if (!mapping || typeof mapping !== 'object' || Array.isArray(mapping)) return null
+  if (!mapping || typeof mapping !== 'object' || Array.isArray(mapping))
+    return null
   const entries = Object.entries(mapping)
   if (entries.some(([, target]) => typeof target !== 'string')) return null
   const existing = new Map(entries as Array<[string, string]>)
@@ -82,7 +83,14 @@ export function previewVendorPrefixMappings(
     group.push(model)
     grouped.set(from, group)
   }
-  const preview: VendorPrefixPreview = { pairs: [], conflicts: [], duplicates: [], models: [], added: 0, replaced: 0 }
+  const preview: VendorPrefixPreview = {
+    pairs: [],
+    conflicts: [],
+    duplicates: [],
+    models: [],
+    added: 0,
+    replaced: 0,
+  }
   const replacements = new Map<string, string>()
   for (const [from, targets] of grouped) {
     if (targets.length > 1) {
@@ -93,14 +101,17 @@ export function previewVendorPrefixMappings(
     const existingTarget = existing.get(from)
     if (existingTarget !== undefined && existingTarget !== to) {
       preview.conflicts.push({ from, to, existingTarget })
-      if (!Object.hasOwn(resolutions, from) || resolutions[from] !== 'replace') continue
+      if (!Object.hasOwn(resolutions, from) || resolutions[from] !== 'replace')
+        continue
     }
     preview.pairs.push({ from, to })
     if (!existing.has(from)) preview.added += 1
     replacements.set(to, from)
   }
   preview.replaced = models.filter((model) => replacements.has(model)).length
-  preview.models = [...new Set(models.map((model) => replacements.get(model) ?? model))]
+  preview.models = [
+    ...new Set(models.map((model) => replacements.get(model) ?? model)),
+  ]
   return preview
 }
 

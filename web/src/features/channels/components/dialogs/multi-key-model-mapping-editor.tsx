@@ -20,7 +20,12 @@ type MultiKeyModelMappingEditorProps = {
   models?: readonly string[]
   draftRequest?: ModelMappingDraftRequest
   isSaving: boolean
-  onSave: (value: string, mode: 'inherit' | 'replace', models?: string[], preserveModels?: boolean) => void
+  onSave: (
+    value: string,
+    mode: 'inherit' | 'replace',
+    models?: string[],
+    preserveModels?: boolean
+  ) => void
   onCancel: () => void
 }
 
@@ -68,10 +73,21 @@ export function MultiKeyModelMappingEditor(
             }}
             onSort={(sortedValue) => {
               try {
-                const initial = JSON.parse(props.value.trim() || '{}') as Record<string, string>
-                const current = JSON.parse(sortedValue.trim() || '{}') as Record<string, string>
+                const initial = JSON.parse(
+                  props.value.trim() || '{}'
+                ) as Record<string, string>
+                const current = JSON.parse(
+                  sortedValue.trim() || '{}'
+                ) as Record<string, string>
                 const entries = Object.entries(current)
-                setSortOnly(entries.length === Object.keys(initial).length && entries.every(([source, target]) => Object.hasOwn(initial, source) && initial[source] === target))
+                setSortOnly(
+                  entries.length === Object.keys(initial).length &&
+                    entries.every(
+                      ([source, target]) =>
+                        Object.hasOwn(initial, source) &&
+                        initial[source] === target
+                    )
+                )
               } catch {
                 setSortOnly(false)
               }
