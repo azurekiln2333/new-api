@@ -102,7 +102,10 @@ export function previewVendorPrefixMappings(
     const existingTarget = existing.get(from)
     if (existingTarget !== undefined && existingTarget !== to) {
       preview.conflicts.push({ from, to, existingTarget })
-      if (!Object.hasOwn(resolutions, from) || resolutions[from] !== 'replace') {
+      if (
+        !Object.hasOwn(resolutions, from) ||
+        resolutions[from] !== 'replace'
+      ) {
         continue
       }
     }

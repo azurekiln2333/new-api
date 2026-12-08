@@ -252,7 +252,10 @@ export function ModelMappingEditor(props: ModelMappingEditorProps) {
 
   const syncExternalValue = useEffectEvent(() => {
     // A controlled echo must not move unfinished rows after an explicit sort.
-    if (preserveSortedRowsRef.current && props.value === lastEmittedRef.current) {
+    if (
+      preserveSortedRowsRef.current &&
+      props.value === lastEmittedRef.current
+    ) {
       return
     }
     if (props.value !== lastEmittedRef.current) {
