@@ -299,11 +299,12 @@ it.each([
 
   const total = within(screen.getByRole('group', { name: 'User statistics' }))
     .getByText('Total users').parentElement
-  expect(total).toHaveTextContent(expected, { normalizeWhitespace: false })
+  // Read raw text so NBSP grouping remains distinct from an ordinary space.
+  expect(total?.textContent).toBe(`Total users${expected}`)
   await act(async () => {
     await i18next.changeLanguage('vi')
   })
-  await waitFor(() => expect(total).toHaveTextContent('12.345'))
+  await waitFor(() => expect(total?.textContent).toBe('Total users12.345'))
 })
 
 it('restores the user group filter from the page URL on load', async () => {
