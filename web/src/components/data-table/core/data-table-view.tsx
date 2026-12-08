@@ -139,8 +139,6 @@ function SplitHeaderTableView<TData>({
       <div
         className={cn(
           'min-h-0 flex-1 overflow-auto',
-          '**:data-[slot=table-header]:[--table-header-bg:var(--table-header)]',
-          '**:data-[slot=table-header]:bg-(--table-header-bg)',
           props.splitHeaderScrollClassName,
           props.bodyContainerClassName
         )}
@@ -154,8 +152,14 @@ function SplitHeaderTableView<TData>({
           <DataTableHeader
             table={props.table}
             applyHeaderSize={props.applyHeaderSize}
-            className={cn('sticky top-0 z-10', props.tableHeaderClassName)}
-            rowClassName={props.tableHeaderRowClassName}
+            className={cn(
+              'sticky top-0 z-20 [--table-header-bg:var(--table-header)] bg-(--table-header-bg)',
+              props.tableHeaderClassName
+            )}
+            rowClassName={cn(
+              'hover:[background-color:var(--table-header-hover)]',
+              props.tableHeaderRowClassName
+            )}
             getColumnClassName={getColumnClassName}
           />
           {renderTableBody(props, rows, colSpan, getColumnClassName)}

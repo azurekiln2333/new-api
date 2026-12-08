@@ -17,7 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { ChevronDown } from 'lucide-react'
-import { useId, useState, type ReactNode } from 'react'
+import { useEffect, useId, useRef, useState, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { ConfirmDialog } from '@/components/confirm-dialog'
@@ -59,19 +59,23 @@ export function ModelKeyRouteCard(props: {
   identity: ModelChannelPriorityQueryIdentity
   sessionId?: string
   available: boolean
+  refreshInterval: number
+  onPollingChange: (model: string, active: boolean) => void
+  /** Opens the channel editor for a Key's channel, when permitted. */
+  onOpenChannel?: (channelId: number) => void
 }) {
   const { t, i18n } = useTranslation()
   const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
   const headingId = useId()
   const priorityScopeId = useId()
-  const [expanded, setExpanded] = useState(false)
-  const [selectedPriorityScope, setSelectedPriorityScope] = useState(
-    props.group
+  const article = useRef<HTMLElement>(null)
+  const [visible, setVisible] = useState(
+    () => typeof IntersectionObserver === 'undefined'
   )
+  const [expanded, setExpanded] = useState(false)
+  const [selectedPriorityScope, setSelectedPriorityScope] = useState(props.group)
   const [resetRevision, setResetRevision] = useState<string | null>(null)
-  const priorityScopes = [
-    ...new Set(['', ...props.groups, ...props.overrideScopes]),
-  ]
+  const priorityScopes = [...new Set(['', ...props.groups, ...props.overrideScopes])]
     .filter((value) => value !== 'auto')
     .sort((left, right) => {
       if (left === '') return -1
@@ -81,14 +85,28 @@ export function ModelKeyRouteCard(props: {
   const priorityScope = priorityScopes.includes(selectedPriorityScope)
     ? selectedPriorityScope
     : props.group
-  const hasPriorityOverrides = props.overrideScopes.some(
-    (scope) => scope !== 'auto'
-  )
+  const hasPriorityOverrides = props.overrideScopes.some((scope) => scope !== 'auto')
   const priorityScopeOptions = priorityScopes.map((value) => ({
     value,
     label: value === '' ? t('All Groups') : value,
   }))
-  const order = useModelKeyRouteOrder({ ...props, expanded })
+  const order = useModelKeyRouteOrder({ ...props, expanded, visible })
+  useEffect(() => {
+    const target = article.current
+    if (!target || typeof IntersectionObserver === 'undefined') return
+    const observer = new IntersectionObserver(([entry]) => {
+      if (entry) setVisible(entry.isIntersecting)
+    })
+    observer.observe(target)
+    return () => observer.disconnect()
+  }, [])
+  const polling =
+    expanded && visible && props.available && props.identity.canRead
+  const onPollingChange = props.onPollingChange
+  useEffect(() => {
+    onPollingChange(props.model, polling)
+    return () => onPollingChange(props.model, false)
+  }, [props.model, polling, onPollingChange])
   const snapshot = order.snapshot
   const provider = resolveModelProvider(props.model)
   const canEdit =
@@ -103,7 +121,13 @@ export function ModelKeyRouteCard(props: {
   } else if (snapshot) {
     source = snapshot.custom ? t('Custom order') : t('Channel priority')
   }
-  const keyCount = snapshot ? formatNumber(snapshot.items.length, locale) : '-'
+  // Retain the snapshot for Reset, but do not present it as a live collapsed read.
+  let keySummary = t('Expand to load routing order')
+  if (expanded) {
+    keySummary = snapshot
+      ? `${t('Keys')}: ${formatNumber(snapshot.items.length, locale)}`
+      : source
+  }
   let body: ReactNode = <LoadingState className='min-h-24' />
   if (order.query.isError) {
     body = (
@@ -132,6 +156,7 @@ export function ModelKeyRouteCard(props: {
           enabled={canEdit}
           save={order.save}
           onDraggingChange={order.setDragging}
+          onOpenChannel={props.onOpenChannel}
         />
         {order.saving && (
           <p className='text-muted-foreground mt-2 text-xs' role='status'>
@@ -147,7 +172,7 @@ export function ModelKeyRouteCard(props: {
       <Collapsible
         open={expanded}
         onOpenChange={setExpanded}
-        render={<article aria-labelledby={headingId} />}
+        render={<article ref={article} aria-labelledby={headingId} />}
         className='bg-card w-full min-w-0 shrink-0 rounded-xl border'
       >
         <div className='flex min-w-0 items-center'>
@@ -181,13 +206,15 @@ export function ModelKeyRouteCard(props: {
                 {props.model}
               </span>
               <span className='text-muted-foreground text-xs'>
-                {t('Keys')}: {keyCount}
+                {keySummary}
               </span>
-              <StatusBadge
-                label={source}
-                variant={snapshot?.custom ? 'info' : 'neutral'}
-                copyable={false}
-              />
+              {expanded && snapshot && (
+                <StatusBadge
+                  label={source}
+                  variant={snapshot.custom ? 'info' : 'neutral'}
+                  copyable={false}
+                />
+              )}
               {hasPriorityOverrides && (
                 <StatusBadge
                   label={t('Model priority override')}
@@ -225,9 +252,7 @@ export function ModelKeyRouteCard(props: {
                 aria-label={t('Channel priority')}
                 className='min-w-0 space-y-3 border-t pt-4'
               >
-                <h3 className='text-sm font-medium'>
-                  {t('Channel priority')}
-                </h3>
+                <h3 className='text-sm font-medium'>{t('Channel priority')}</h3>
                 {props.available && props.group === '' && priorityScopeOptions.length > 1 && (
                   <div className='flex max-w-xs flex-col gap-2'>
                     <Label htmlFor={priorityScopeId}>{t('Scope')}</Label>
@@ -240,9 +265,7 @@ export function ModelKeyRouteCard(props: {
                     >
                       <SelectTrigger id={priorityScopeId} className='w-full'>
                         <SelectValue>
-                          {priorityScope === ''
-                            ? t('All Groups')
-                            : priorityScope}
+                          {priorityScope === '' ? t('All Groups') : priorityScope}
                         </SelectValue>
                       </SelectTrigger>
                       <SelectContent>
@@ -257,12 +280,11 @@ export function ModelKeyRouteCard(props: {
                     </Select>
                   </div>
                 )}
-                {priorityScope !== '' &&
-                  !props.groups.includes(priorityScope) && (
-                    <p className='text-muted-foreground text-xs'>
-                      {t('This saved scope has no current model channels')}
-                    </p>
-                  )}
+                {priorityScope !== '' && !props.groups.includes(priorityScope) && (
+                  <p className='text-muted-foreground text-xs'>
+                    {t('This saved scope has no current model channels')}
+                  </p>
+                )}
                 <ModelRoutingPriorityList
                   key={JSON.stringify([props.model, priorityScope])}
                   model={props.model}

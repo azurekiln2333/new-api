@@ -18,6 +18,12 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import {
+  createMemoryHistory,
+  createRootRoute,
+  createRouter,
+  RouterContextProvider,
+} from '@tanstack/react-router'
+import {
   cleanup,
   render,
   screen,
@@ -29,19 +35,23 @@ import { createInstance } from 'i18next'
 import { I18nextProvider } from 'react-i18next'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { TooltipProvider } from '@/components/ui/tooltip'
 import { api } from '@/lib/api'
 import { formatQuotaWithCurrency } from '@/lib/currency'
 import { formatNumber, formatTimestampToDate, formatTokens } from '@/lib/format'
 import { ROLE } from '@/lib/roles'
 import { useAuthStore } from '@/stores/auth-store'
 
+import { channelsQueryKeys } from '../../../lib/channel-actions'
 import type {
   Channel,
   ChannelConcurrencyEntry,
   ChannelUsageDetail,
 } from '../../../types'
 import { ChannelConcurrencyContext } from '../../channel-concurrency-context'
+import { ChannelsProvider, useChannels } from '../../channels-provider'
 import { ChannelDetailsDrawer } from '../channel-details-drawer'
+import { ChannelMutateDrawer } from '../channel-mutate-drawer'
 
 const i18n = createInstance()
 await i18n.init({
@@ -135,40 +145,108 @@ function mockDetailApi(
     if (url === '/api/channel/7/usage') {
       return { data: { success: true, data, coverage } }
     }
+    if (url === '/api/channel/test/7') {
+      return { data: { success: true, data: { response_time: 24 } } }
+    }
+    if (url === '/api/channel/default_base_urls') {
+      return { data: { success: true, data: {} } }
+    }
+    if (url === '/api/group/') {
+      return { data: { success: true, data: ['default'] } }
+    }
+    if (url === '/api/channel/models') {
+      return {
+        data: {
+          success: true,
+          data: [{ id: 'gpt-4o' }, { id: 'gpt-4o-mini' }],
+        },
+      }
+    }
+    if (url === '/api/task_plugin_options') {
+      return {
+        data: {
+          success: true,
+          data: [
+            {
+              key: 'no-balance',
+              name: 'No balance',
+              models: [],
+              balance: false,
+              provider: false,
+            },
+          ],
+        },
+      }
+    }
+    if (url === '/api/prefill_group') {
+      return { data: { success: true, data: [] } }
+    }
+    if (url === '/api/request_plugin/instances') {
+      return { data: { success: true, data: { instances: [] } } }
+    }
     throw new Error(`unexpected request: ${url}`)
   })
 }
 
-function renderDrawer(props: {
+type DrawerTestProps = {
   channel: Channel | null
   open?: boolean
   onOpenChange?: (open: boolean) => void
+  showEditor?: boolean
   concurrency?: {
     entriesById: Record<number, ChannelConcurrencyEntry>
     isPending: boolean
     stale: boolean
     refreshFailed: boolean
   }
-}) {
+}
+
+function DrawerHarness(props: DrawerTestProps) {
+  const { open, setOpen, currentRow } = useChannels()
+  if (props.showEditor && open === 'update-channel') {
+    return (
+      <ChannelMutateDrawer
+        open
+        onOpenChange={(value) => !value && setOpen(null)}
+        currentRow={currentRow}
+      />
+    )
+  }
+  return (
+    <ChannelDetailsDrawer
+      channel={currentRow ?? props.channel}
+      open={props.open ?? true}
+      onOpenChange={props.onOpenChange ?? (() => {})}
+    />
+  )
+}
+
+function renderDrawer(props: DrawerTestProps) {
+  const router = createRouter({
+    routeTree: createRootRoute(),
+    history: createMemoryHistory({ initialEntries: ['/'] }),
+  })
   render(
     <I18nextProvider i18n={i18n}>
       <QueryClientProvider client={client}>
-        <ChannelConcurrencyContext.Provider
-          value={
-            props.concurrency ?? {
-              entriesById: {},
-              isPending: false,
-              stale: false,
-              refreshFailed: false,
-            }
-          }
-        >
-          <ChannelDetailsDrawer
-            channel={props.channel}
-            open={props.open ?? true}
-            onOpenChange={props.onOpenChange ?? (() => {})}
-          />
-        </ChannelConcurrencyContext.Provider>
+        <RouterContextProvider router={router}>
+          <ChannelsProvider>
+            <TooltipProvider>
+              <ChannelConcurrencyContext.Provider
+                value={
+                  props.concurrency ?? {
+                    entriesById: {},
+                    isPending: false,
+                    stale: false,
+                    refreshFailed: false,
+                  }
+                }
+              >
+                <DrawerHarness {...props} />
+              </ChannelConcurrencyContext.Provider>
+            </TooltipProvider>
+          </ChannelsProvider>
+        </RouterContextProvider>
       </QueryClientProvider>
     </I18nextProvider>
   )
@@ -178,6 +256,7 @@ beforeEach(() => {
   client = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   })
+  client.setQueryData(channelsQueryKeys.defaultBaseURLs(), {})
 })
 
 afterEach(() => {
@@ -185,48 +264,406 @@ afterEach(() => {
   client.clear()
   vi.restoreAllMocks()
   useAuthStore.getState().auth.setUser(null)
+  localStorage.clear()
+})
+
+describe('ChannelDetailsDrawer actions', () => {
+  beforeEach(() => {
+    useAuthStore
+      .getState()
+      .auth.setUser({ id: 1, username: 'root', role: ROLE.SUPER_ADMIN })
+  })
+
+  it('shows every applicable card and overflow action as a labeled tooltip button in the wrapping header', async () => {
+    mockDetailApi(usageWithModels)
+    renderDrawer({
+      channel: {
+        ...channel,
+        type: 4,
+        base_url: 'https://ollama.example',
+        channel_info: { ...channel.channel_info, is_multi_key: true },
+      },
+    })
+
+    const actions = screen.getByRole('group', { name: 'Actions' })
+    expect(actions).toHaveClass('flex-wrap')
+    expect(actions.closest('[data-slot="sheet-header"]')).toHaveClass(
+      'shrink-0'
+    )
+    const labels = [
+      'Edit',
+      'Test Connection',
+      'Test Channel Connection',
+      'Open Channel Address',
+      'Disable',
+      'Query Balance',
+      'Local Budget',
+      'Fetch Models',
+      'Upstream Updates',
+      'Manage Ollama Models',
+      'Copy Channel',
+      'Manage Keys',
+      'Delete',
+      'Refresh',
+    ]
+    expect(within(actions).getAllByRole('button')).toHaveLength(labels.length)
+    for (const label of labels) {
+      const button = within(actions).getByRole('button', { name: label })
+      expect(button).toBeVisible()
+      expect(button.querySelector('svg')).toHaveAttribute('aria-hidden', 'true')
+    }
+    expect(screen.queryByRole('menu')).not.toBeInTheDocument()
+    expect(
+      screen.queryByRole('button', { name: 'Open menu' })
+    ).not.toBeInTheDocument()
+
+    await userEvent
+      .setup()
+      .hover(within(actions).getByRole('button', { name: 'Edit' }))
+    // Base UI tooltip popups carry no tooltip role; match the shared slot.
+    const tooltip = await waitFor(() => {
+      const content = document.querySelector('[data-slot="tooltip-content"]')
+      expect(content).not.toBeNull()
+      return content
+    })
+    expect(tooltip).toHaveTextContent('Edit')
+  })
+
+  it('opens the existing editor for the selected channel with the Edit shortcut', async () => {
+    const get = mockDetailApi(usageWithModels)
+    renderDrawer({ channel, showEditor: true })
+    const user = userEvent.setup()
+    screen.getByRole('button', { name: 'Edit' }).focus()
+    await user.keyboard('{Enter}')
+
+    const editor = await screen.findByRole('dialog', { name: 'Edit Channel' })
+    expect(await within(editor).findByDisplayValue(channel.name)).toBeVisible()
+    expect(get).toHaveBeenCalledWith('/api/channel/7', expect.any(Object))
+    expect(screen.queryByRole('dialog', { name: channel.name })).toBeNull()
+  })
+
+  it.each([
+    {
+      type: 3,
+      multi: false,
+      keys: false,
+      allocation: true,
+      ollama: false,
+      updates: false,
+    },
+    {
+      type: 3,
+      multi: true,
+      keys: true,
+      allocation: false,
+      ollama: false,
+      updates: false,
+    },
+    {
+      type: 4,
+      multi: false,
+      keys: false,
+      allocation: true,
+      ollama: true,
+      updates: true,
+    },
+    {
+      type: 1,
+      multi: false,
+      keys: true,
+      allocation: false,
+      ollama: false,
+      updates: true,
+    },
+    {
+      type: 57,
+      multi: false,
+      keys: false,
+      allocation: false,
+      ollama: false,
+      updates: true,
+    },
+  ])(
+    'matches row action conditions for provider $type with multi-key $multi',
+    async (item) => {
+      mockDetailApi(usageWithModels)
+      renderDrawer({
+        channel: {
+          ...channel,
+          type: item.type,
+          channel_info: { ...channel.channel_info, is_multi_key: item.multi },
+        },
+      })
+      const actions = within(screen.getByRole('group', { name: 'Actions' }))
+      expect(
+        Boolean(actions.queryByRole('button', { name: 'Manage Keys' }))
+      ).toBe(item.keys)
+      expect(
+        Boolean(actions.queryByRole('button', { name: 'Add allocation' }))
+      ).toBe(item.allocation)
+      expect(
+        Boolean(actions.queryByRole('button', { name: 'Manage Ollama Models' }))
+      ).toBe(item.ollama)
+      expect(
+        Boolean(actions.queryByRole('button', { name: 'Upstream Updates' }))
+      ).toBe(item.updates)
+      await screen.findByRole('list', { name: 'Model status' })
+    }
+  )
+
+  it('hides balance and update detection for a plugin without those capabilities', async () => {
+    mockDetailApi(usageWithModels)
+    renderDrawer({
+      channel: {
+        ...channel,
+        type: 61,
+        setting: JSON.stringify({ task_plugin_key: 'no-balance' }),
+      },
+    })
+    await waitFor(() =>
+      expect(api.get).toHaveBeenCalledWith('/api/task_plugin_options')
+    )
+    const actions = within(screen.getByRole('group', { name: 'Actions' }))
+    expect(actions.queryByRole('button', { name: 'Query Balance' })).toBeNull()
+    expect(
+      actions.queryByRole('button', { name: 'Upstream Updates' })
+    ).toBeNull()
+    expect(actions.queryByRole('button', { name: 'Manage Keys' })).toBeNull()
+    expect(actions.queryByRole('button', { name: 'Add allocation' })).toBeNull()
+    expect(actions.getByRole('button', { name: 'Local Budget' })).toBeVisible()
+    expect(actions.getByRole('button', { name: 'Fetch Models' })).toBeVisible()
+  })
+
+  it.each([false, true])(
+    'keeps sensitive actions disabled and follows operate permission for keys: %s',
+    async (operate) => {
+      useAuthStore.getState().auth.setUser({
+        id: 8,
+        username: 'limited-admin',
+        role: ROLE.ADMIN,
+        permissions: {
+          admin_permissions: { channel: { read: true, operate } },
+        },
+      })
+      mockDetailApi(usageWithModels)
+      const remove = vi.spyOn(api, 'delete')
+      renderDrawer({
+        channel: {
+          ...channel,
+          channel_info: { ...channel.channel_info, is_multi_key: true },
+        },
+      })
+      const actions = within(screen.getByRole('group', { name: 'Actions' }))
+      const copy = actions.getByRole('button', { name: 'Copy Channel' })
+      const deleteButton = actions.getByRole('button', { name: 'Delete' })
+      expect(copy).toBeDisabled()
+      expect(deleteButton).toBeDisabled()
+      expect(
+        Boolean(actions.queryByRole('button', { name: 'Manage Keys' }))
+      ).toBe(operate)
+      const user = userEvent.setup()
+      await user.click(copy)
+      await user.click(deleteButton)
+      expect(remove).not.toHaveBeenCalled()
+      expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument()
+    }
+  )
+
+  it('uses the existing quick-test and status endpoints and updates the drawer status after toggling', async () => {
+    const get = mockDetailApi(usageWithModels)
+    const post = vi.spyOn(api, 'post').mockResolvedValue({
+      data: { success: true },
+    })
+    renderDrawer({ channel })
+    const user = userEvent.setup()
+    await user.click(screen.getByRole('button', { name: 'Test Connection' }))
+    expect(get).toHaveBeenCalledWith('/api/channel/test/7', expect.any(Object))
+    await user.click(screen.getByRole('button', { name: 'Disable' }))
+    expect(post).toHaveBeenCalledWith(
+      '/api/channel/7/status',
+      { status: 2 },
+      expect.any(Object)
+    )
+    expect(await screen.findByRole('button', { name: 'Enable' })).toBeVisible()
+  })
+
+  it('keeps the current status when the server rejects a status change', async () => {
+    mockDetailApi(usageWithModels)
+    vi.spyOn(api, 'post').mockResolvedValue({
+      data: { success: false, message: 'Channel is read-only' },
+    })
+    renderDrawer({ channel })
+    const disable = screen.getByRole('button', { name: 'Disable' })
+    await userEvent.setup().click(disable)
+    await waitFor(() => expect(disable).toBeEnabled())
+    expect(disable).toBeVisible()
+    expect(
+      screen.queryByRole('button', { name: 'Enable' })
+    ).not.toBeInTheDocument()
+  })
+
+  it('opens the safe address and detects upstream updates through the existing actions', async () => {
+    mockDetailApi(usageWithModels)
+    const open = vi.spyOn(window, 'open').mockReturnValue(null)
+    const post = vi.spyOn(api, 'post').mockResolvedValue({
+      data: { success: true, data: { add_models: [], remove_models: [] } },
+    })
+    renderDrawer({
+      channel: { ...channel, base_url: 'https://upstream.example/v1' },
+    })
+    const user = userEvent.setup()
+    await user.click(
+      screen.getByRole('button', { name: 'Open Channel Address' })
+    )
+    expect(open).toHaveBeenCalledWith(
+      'https://upstream.example/v1',
+      '_blank',
+      'noopener,noreferrer'
+    )
+    await user.click(screen.getByRole('button', { name: 'Upstream Updates' }))
+    expect(post).toHaveBeenCalledWith(
+      '/api/channel/upstream_updates/detect',
+      { id: channel.id },
+      expect.any(Object)
+    )
+  })
+
+  it('requires the existing confirmation before deleting the selected channel', async () => {
+    mockDetailApi(usageWithModels)
+    const remove = vi.spyOn(api, 'delete').mockResolvedValue({
+      data: { success: true },
+    })
+    renderDrawer({ channel })
+    const user = userEvent.setup()
+    await user.click(screen.getByRole('button', { name: 'Delete' }))
+    const confirmation = screen.getByRole('alertdialog', {
+      name: 'Delete Channel',
+    })
+    expect(confirmation).toHaveTextContent(channel.name)
+    expect(remove).not.toHaveBeenCalled()
+    await user.click(
+      within(confirmation).getByRole('button', { name: 'Cancel' })
+    )
+    expect(remove).not.toHaveBeenCalled()
+    await user.click(screen.getByRole('button', { name: 'Delete' }))
+    await user.click(
+      within(screen.getByRole('alertdialog')).getByRole('button', {
+        name: 'Delete',
+      })
+    )
+    await waitFor(() =>
+      expect(remove).toHaveBeenCalledExactlyOnceWith(
+        '/api/channel/7',
+        expect.any(Object)
+      )
+    )
+  })
 })
 
 describe('ChannelDetailsDrawer', () => {
-  it('renders each model row with its enabled status and token numbers', async () => {
+  it('renders each model with its enabled status and labeled usage metrics', async () => {
     mockDetailApi(usageWithModels)
     renderDrawer({ channel })
 
-    const table = await screen.findByRole('table')
-    const [headerRow, ...bodyRows] = within(table).getAllByRole('row')
+    const list = await screen.findByRole('list', { name: 'Model status' })
+    const modelRows = within(list).getAllByRole('listitem')
+    expect(modelRows).toHaveLength(2)
+
+    const enabledRow = within(modelRows[0])
+    expect(enabledRow.getByRole('heading', { name: 'gpt-4o' })).toBeVisible()
+    expect(enabledRow.getByText('Enabled')).toBeVisible()
     expect(
-      within(headerRow)
-        .getAllByRole('columnheader')
-        .map((cell) => cell.textContent)
+      enabledRow.getAllByRole('term').map((term) => term.textContent)
     ).toEqual([
-      'Model',
-      'Status',
       'Input tokens',
       'Output tokens',
       'Total tokens',
       'Requests',
       'Last used',
     ])
-
-    const enabledRow = within(bodyRows[0])
-    expect(enabledRow.getByText('gpt-4o')).toBeVisible()
-    expect(enabledRow.getByText('Enabled')).toBeVisible()
-    expect(enabledRow.getByText(formatTokens(900_000, 'en'))).toBeVisible()
-    expect(enabledRow.getByText(formatTokens(1_100_000, 'en'))).toBeVisible()
-    expect(enabledRow.getByText(formatNumber(30, 'en'))).toBeVisible()
     expect(
-      enabledRow.getByText(formatTimestampToDate(1_700_000_000))
-    ).toBeVisible()
+      enabledRow.getAllByRole('definition').map((value) => value.textContent)
+    ).toEqual([
+      formatTokens(900_000, 'en'),
+      formatTokens(200_000, 'en'),
+      formatTokens(1_100_000, 'en'),
+      formatNumber(30, 'en'),
+      formatTimestampToDate(1_700_000_000),
+    ])
 
-    const disabledRow = within(bodyRows[1])
-    expect(disabledRow.getByText('gpt-4o-mini')).toBeVisible()
+    const disabledRow = within(modelRows[1])
+    expect(
+      disabledRow.getByRole('heading', { name: 'gpt-4o-mini' })
+    ).toBeVisible()
     expect(disabledRow.getByText('Disabled')).toBeVisible()
     expect(disabledRow.getByText(formatTokens(400_000, 'en'))).toBeVisible()
     expect(disabledRow.queryByText(/\d{4}-\d{2}-\d{2}/)).not.toBeInTheDocument()
     expect(disabledRow.getByText('-')).toBeVisible()
   })
 
-  it('summarises the channel totals above the model table', async () => {
+  it('keeps many model rows in the drawer scroller with the first model last-used field in a wrapping layout', async () => {
+    const longModelName =
+      'provider/gpt4oproductiondeployment0123456789abcdef0123456789abcdef'
+    const models = [
+      { ...usageWithModels.models[0], model_name: longModelName },
+      usageWithModels.models[1],
+      ...Array.from({ length: 24 }, (_, index) => ({
+        model_name: `gpt-4o-mini-deployment-${index + 1}`,
+        enabled: true,
+        request_count: 0,
+        prompt_tokens: 0,
+        completion_tokens: 0,
+        total_tokens: 0,
+        quota: 0,
+        last_used_at: 0,
+      })),
+    ]
+    mockDetailApi({ ...usageWithModels, models })
+    renderDrawer({ channel })
+
+    const list = await screen.findByRole('list', { name: 'Model status' })
+    const modelRows = within(list).getAllByRole('listitem')
+    expect(modelRows).toHaveLength(models.length)
+
+    const dialog = screen.getByRole('dialog', { name: channel.name })
+    const drawerScroller = dialog.querySelector('.overflow-y-auto')
+    expect(drawerScroller).toContainElement(list)
+    expect(
+      dialog.querySelectorAll(
+        '.overflow-auto, .overflow-scroll, .overflow-y-auto, .overflow-y-scroll'
+      )
+    ).toHaveLength(1)
+    const status = screen.getByRole('region', { name: 'Model status' })
+    expect(
+      status.querySelectorAll(
+        '.overflow-auto, .overflow-scroll, .overflow-y-auto, .overflow-y-scroll, .overflow-x-auto, .overflow-x-scroll'
+      )
+    ).toHaveLength(0)
+
+    const firstModel = within(modelRows[0])
+    const modelHeading = firstModel.getByRole('heading', {
+      name: longModelName,
+    })
+    expect(modelHeading).toHaveClass('min-w-0', 'wrap-anywhere')
+    expect(modelHeading.parentElement).toHaveClass('flex-wrap')
+    expect(modelRows[0].querySelector('dl')).toHaveClass(
+      'grid',
+      'grid-cols-2',
+      'sm:grid-cols-3'
+    )
+    expect(firstModel.getByText('Total tokens')).toBeVisible()
+    const lastUsed = firstModel.getByText('Last used').nextElementSibling
+    expect(lastUsed).toBeVisible()
+    expect(lastUsed).toHaveTextContent(formatTimestampToDate(1_700_000_000))
+    expect(lastUsed).toHaveClass('whitespace-normal', 'wrap-anywhere')
+    expect(
+      within(list).getByRole('heading', {
+        name: 'gpt-4o-mini-deployment-24',
+      })
+    ).toBeVisible()
+  })
+
+  it('summarises the channel totals above the model list', async () => {
     mockDetailApi(usageWithModels)
     renderDrawer({ channel })
 
@@ -300,8 +737,8 @@ describe('ChannelDetailsDrawer', () => {
     })
     expect(within(overview).getAllByText('—')).toHaveLength(4)
 
-    const table = await screen.findByRole('table')
-    const [, modelRow] = within(table).getAllByRole('row')
+    const list = await screen.findByRole('list', { name: 'Model status' })
+    const [modelRow] = within(list).getAllByRole('listitem')
     expect(within(modelRow).getAllByText('—')).toHaveLength(5)
     expect(within(modelRow).getByText('gpt-4o')).toBeVisible()
   })
@@ -323,7 +760,9 @@ describe('ChannelDetailsDrawer', () => {
     renderDrawer({ channel })
 
     expect(await screen.findByText('No usage recorded yet')).toBeVisible()
-    expect(screen.queryByRole('table')).not.toBeInTheDocument()
+    expect(
+      screen.queryByRole('list', { name: 'Model status' })
+    ).not.toBeInTheDocument()
   })
 
   it('shows zero for model usage when coverage is complete', async () => {
@@ -359,13 +798,13 @@ describe('ChannelDetailsDrawer', () => {
     })
     expect(within(overview).getAllByText('0').length).toBeGreaterThanOrEqual(4)
 
-    const table = await screen.findByRole('table')
-    const [, modelRow] = within(table).getAllByRole('row')
+    const list = await screen.findByRole('list', { name: 'Model status' })
+    const [modelRow] = within(list).getAllByRole('listitem')
     expect(
       within(modelRow)
-        .getAllByRole('cell')
-        .map((cell) => cell.textContent)
-    ).toEqual(['gpt-4o', 'Enabled', '0', '0', '0', '0', '-'])
+        .getAllByRole('definition')
+        .map((value) => value.textContent)
+    ).toEqual(['0', '0', '0', '0', '-'])
   })
 
   it('shows the server error and retries when the usage request fails', async () => {
@@ -381,7 +820,9 @@ describe('ChannelDetailsDrawer', () => {
     get.mockResolvedValue({ data: { success: true, data: usageWithModels } })
     await userEvent.setup().click(screen.getByRole('button', { name: 'Retry' }))
 
-    expect(await screen.findByRole('table')).toBeVisible()
+    expect(
+      await screen.findByRole('list', { name: 'Model status' })
+    ).toBeVisible()
     expect(get).toHaveBeenCalledTimes(2)
   })
 
@@ -390,7 +831,9 @@ describe('ChannelDetailsDrawer', () => {
     renderDrawer({ channel: null })
 
     expect(get).not.toHaveBeenCalled()
-    expect(screen.queryByRole('table')).not.toBeInTheDocument()
+    expect(
+      screen.queryByRole('list', { name: 'Model status' })
+    ).not.toBeInTheDocument()
   })
 
   it('does not request usage while the drawer is closed', () => {
@@ -404,12 +847,14 @@ describe('ChannelDetailsDrawer', () => {
     const get = mockDetailApi(usageWithModels)
     renderDrawer({ channel })
 
-    await screen.findByRole('table')
+    await screen.findByRole('list', { name: 'Model status' })
     await userEvent
       .setup()
       .click(screen.getByRole('button', { name: 'Refresh' }))
 
-    expect(await screen.findByRole('table')).toBeVisible()
+    expect(
+      await screen.findByRole('list', { name: 'Model status' })
+    ).toBeVisible()
     expect(get).toHaveBeenCalledTimes(2)
   })
 

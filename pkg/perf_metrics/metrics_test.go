@@ -118,6 +118,34 @@ func TestHourlySuccessSeriesWeightsSmallerBuckets(t *testing.T) {
 	assert.Equal(t, []SuccessRatePoint{{Ts: 3600, SuccessRate: 99.01}, {Ts: 7200, SuccessRate: 100}}, points)
 }
 
+func TestModelSuccessRateWindowsUseWeightedCountersAndSupportedResolution(t *testing.T) {
+	end := time.Date(2026, 12, 7, 12, 37, 0, 0, time.UTC).Unix()
+	hour := end - end%3600
+	buckets := map[int64]counters{
+		hour - 24*3600: {requestCount: 1000, successCount: 1000},
+		hour - 23*3600: {requestCount: 100, successCount: 100},
+		hour - 11*3600: {requestCount: 100},
+		hour - 5*3600:  {requestCount: 2, successCount: 1},
+		hour:           {requestCount: 1},
+		end + 3600:     {requestCount: 1000, successCount: 1000},
+	}
+	assert.Equal(t, map[string]float64{
+		"24h": 49.75, "12h": 0.97, "6h": 33.33, "1h": 0,
+	}, modelSuccessRateWindows(buckets, hour-23*3600, end, 3600))
+	assert.Empty(t, modelSuccessRateWindows(nil, hour-23*3600, end, 3600))
+	assert.Equal(t, map[string]float64{"1h": 0}, modelSuccessRateWindows(buckets, hour, end, 3600))
+
+	minuteBuckets := map[int64]counters{
+		hour + 26*60: {requestCount: 100, successCount: 100},
+		hour + 27*60: {requestCount: 1, successCount: 1},
+		hour + 36*60: {requestCount: 9},
+	}
+	windows := modelSuccessRateWindows(minuteBuckets, hour-23*3600, end, 60)
+	assert.Equal(t, 10.0, windows["10min"], "use request counts, not an average of bucket percentages")
+	assert.Equal(t, 91.82, windows["1h"])
+	assert.Equal(t, counters{requestCount: 9}, minuteBuckets[hour+36*60], "window calculation must not mutate stored counters")
+}
+
 func TestRecentHistoryRejectsOversizedModelLists(t *testing.T) {
 	_, err := QuerySummaryAll(24, nil, make([]string, 51)...)
 	require.EqualError(t, err, "Invalid parameters")
@@ -342,6 +370,7 @@ func TestPerformanceAggregationAndFlush(t *testing.T) {
 			assert.Equal(t, before.Summary, summary.Summary)
 			require.Len(t, summary.Models, 1)
 			assert.Equal(t, 99.01, summary.Models[0].SuccessRate)
+			assert.Equal(t, map[string]float64{"24h": 99.01, "12h": 99.01, "6h": 99.01}, summary.Models[0].SuccessRateWindows)
 			assert.Equal(t, 99.01, summary.Models[0].RecentSuccessSeries[0].SuccessRate)
 			encoded, err := common.Marshal(summary)
 			require.NoError(t, err)

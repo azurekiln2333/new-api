@@ -170,6 +170,12 @@ func RetryChannelBudgetAdmission(c *gin.Context, channelID int, err *types.NewAP
 //	Retry=3: GroupB, priority1 (startRetryIndex=2, priorityRetry=1)
 //	         分组B, 优先级1
 func CacheGetRandomSatisfiedChannel(param *RetryParam) (*model.Channel, string, error) {
+	return selectSatisfiedChannel(param, false)
+}
+
+// selectSatisfiedChannel can probe only saved routes before affinity without
+// changing their Auto-group state transitions or using ordinary routing on a miss.
+func selectSatisfiedChannel(param *RetryParam, savedRouteOnly bool) (*model.Channel, string, error) {
 	state := RequestPolicy(param.Ctx)
 	state.KeyRouteEntryID = 0
 	var channel *model.Channel
@@ -209,6 +215,9 @@ func CacheGetRandomSatisfiedChannel(param *RetryParam) (*model.Channel, string, 
 			}
 			startGroupIndex = i
 			break
+		}
+		if channel == nil && savedRouteOnly {
+			return nil, selectGroup, nil
 		}
 		// Cross-group retries also prefer an untried channel in a later group
 		// over repeating a failed channel in the current group.
@@ -305,7 +314,7 @@ func CacheGetRandomSatisfiedChannel(param *RetryParam) (*model.Channel, string, 
 		}
 	} else {
 		channel = selectModelKeyRoute(param.Ctx, param.TokenGroup, param.ModelName, filters)
-		if channel == nil {
+		if channel == nil && !savedRouteOnly {
 			channel, err = selectRetryChannel(param.Ctx,
 				param.TokenGroup,
 				param.ModelName,
@@ -332,7 +341,14 @@ func selectModelKeyRoute(c *gin.Context, group, modelName string, filters []dto.
 	}
 	excluded := state.KeyRouteChannelExclusions()
 	userID := c.GetInt("id")
-	for _, ref := range model.ModelKeyRouteFor(group, modelName) {
+	// Saved allocations come first, then Keys that started serving the model
+	// after the order was saved (the console's appended New Keys), then the
+	// ordinary priority fallback below.
+	routeRefs := model.ModelKeyRouteFor(group, modelName)
+	if len(routeRefs) > 0 {
+		routeRefs = append(routeRefs, model.ModelKeyRouteRemainderFor(group, modelName)...)
+	}
+	for _, ref := range routeRefs {
 		if ref.EntryID <= 0 || slices.Contains(state.TriedKeyEntryIDs, ref.EntryID) || slices.Contains(excluded, ref.ChannelID) {
 			continue
 		}
@@ -494,8 +510,9 @@ type ChannelSelectError struct {
 
 // SelectChannelForRequest resolves the channel for one attempt with the rules
 // shared by the HTTP distributor and the Responses WebSocket relay: a pinned
-// channel wins, then user-bound Keys and session affinity (first attempt only),
-// then the saved Key order or a random eligible channel; every candidate must
+// channel wins, then user-bound Keys (first attempt only). A saved Key order
+// precedes preferred session affinity, but strict sessions keep their binding.
+// Retries use the saved order or a random eligible channel; every candidate must
 // satisfy the request's channel filters. The group the channel was chosen from
 // is returned for auto-group callers. The caller still applies
 // SetupContextForSelectedChannel.
@@ -540,7 +557,20 @@ func SelectChannelForRequest(c *gin.Context, modelName string, retry *RetryParam
 				return bound, "", nil
 			}
 		}
-		if preferredChannelID, found := GetPreferredChannelByAffinity(c, modelName, usingGroup); found {
+		preferredChannelID, affinityFound := GetPreferredChannelByAffinity(c, modelName, usingGroup)
+		// Lookup resolves the effective session mode and recording metadata;
+		// it does not select the affinity channel. Strict sessions must retain
+		// their binding, while a preferred binding yields to a saved Key order.
+		if affinityFound && state.SessionMode != "strict" {
+			channel, selectGroup, _ = selectSatisfiedChannel(retry, true)
+			if channel != nil {
+				state.AddEvent(PolicyEvent{
+					ChannelID: channel.Id, Group: selectGroup, SkippedAffinityChannelID: preferredChannelID,
+					Decision: PolicyDecision{Action: "skip_affinity", Reason: "model_key_route", Source: "routing"},
+				})
+			}
+		}
+		if channel == nil && affinityFound {
 			affinityUsable := false
 			preferred, err := model.CacheGetChannel(preferredChannelID)
 			affinitySatisfied := false

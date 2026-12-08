@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"strconv"
+	"strings"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/logger"
@@ -14,6 +15,27 @@ import (
 )
 
 const redisRateLimitNamespace = "rateLimit:v2"
+const rateLimitSPAFallbackKey = "rate_limit_spa_fallback"
+
+const rateLimitedPage = `<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>请求过多 / Too many requests</title>
+<style>
+:root{color-scheme:light dark;--bg:#fff;--fg:#171717;--muted:#525252;--border:#ddd;--error:#b42318}
+@media(prefers-color-scheme:dark){:root{--bg:#262626;--fg:#f5f5f5;--muted:#ccc;--border:#525252;--error:#fda29b}}
+*{box-sizing:border-box}body{margin:0;min-height:100vh;padding:1.5rem;display:grid;place-items:center;background:var(--bg);color:var(--fg);font:16px/1.6 system-ui,sans-serif}
+main{max-width:36rem;padding:2rem;text-align:center;border:1px solid var(--border);border-radius:1rem}svg{width:3rem;height:3rem;color:var(--error)}h1{font-size:1.5rem}p{color:var(--muted)}button{padding:.65rem 1.25rem;border:1px solid var(--border);border-radius:.5rem;background:var(--fg);color:var(--bg);font:inherit;cursor:pointer}button:focus-visible{outline:2px solid var(--fg);outline-offset:4px}
+</style>
+</head>
+<body><main>
+<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M12 7v6m0 4h.01"/></svg>
+<h1>请求过多 / Too many requests</h1>
+<p>%s</p>
+<button type="button" onclick="location.reload()">重试 / Retry</button>
+</main></body></html>`
 
 // Redis rate limiting intentionally uses a fixed window. The single Lua script
 // makes increment, expiry, and the limit decision atomic, while retaining the
@@ -141,6 +163,28 @@ func writeRateLimited(c *gin.Context, retryAfterSeconds int64) {
 	if retryAfterSeconds > 0 {
 		c.Header("Retry-After", strconv.FormatInt(retryAfterSeconds, 10))
 	}
+	method := c.Request.Method
+	path := c.Request.URL.Path
+	tag := c.GetString(RouteTagKey)
+	isAPI := strings.HasPrefix(path, "/api") || strings.HasPrefix(path, "/v1") || strings.HasPrefix(path, "/assets") || (tag != "" && tag != "web")
+	accept := strings.ToLower(c.GetHeader("Accept"))
+	isNavigation := (method == http.MethodGet || method == http.MethodHead) && !isAPI &&
+		(strings.Contains(accept, "text/html") || (c.GetBool(rateLimitSPAFallbackKey) && !strings.Contains(accept, "json")))
+	if isNavigation {
+		c.Header("Cache-Control", "no-store")
+		if method == http.MethodHead {
+			c.Header("Content-Type", "text/html; charset=utf-8")
+			c.Status(http.StatusTooManyRequests)
+		} else {
+			message := "请稍后重试 / Please try again shortly."
+			if retryAfterSeconds > 0 {
+				message = fmt.Sprintf("请在 %d 秒后重试 / Please retry in %d seconds.", retryAfterSeconds, retryAfterSeconds)
+			}
+			c.Data(http.StatusTooManyRequests, "text/html; charset=utf-8", []byte(fmt.Sprintf(rateLimitedPage, message)))
+		}
+		c.Abort()
+		return
+	}
 	common.ApiErrorStatus(c, http.StatusTooManyRequests, common.NewMessage("Too many requests"), gin.H{"code": "RATE_LIMIT_EXCEEDED"})
 	c.Abort()
 }
@@ -176,6 +220,9 @@ func GlobalWebRateLimit(frontendFS static.ServeFileSystem) func(c *gin.Context) 
 			staticLimit(c)
 			return
 		}
+		// This is the same fallback that serves the SPA shell after the limiter.
+		// API/relay prefixes and explicit JSON requests stay JSON in writeRateLimited.
+		c.Set(rateLimitSPAFallbackKey, true)
 		webLimit(c)
 	}
 }

@@ -250,24 +250,27 @@ describe('overview setup guide', () => {
   })
 })
 
-describe('overview wallet summary', () => {
-  it('keeps wallet data and the setup guide entry while removing summary navigation', async () => {
+describe('overview usage summary', () => {
+  it('shows only four usage cards and no wallet panel', async () => {
     const user = userEvent.setup()
     quotaData = [{ created_at: 1_700_000_000, quota: 250000 }]
     await renderOverview()
 
-    const walletBlock = (await screen.findByText('Credit remaining')).closest(
-      'div.border-t'
+    const summary = (await screen.findByText('Usage at a glance')).closest(
+      'div.bg-card'
     ) as HTMLElement
-    const wallet = within(walletBlock)
+    const cards = within(summary)
 
-    expect(await wallet.findByText('~4 days')).toBeVisible()
-    expect(wallet.getByText('$2')).toBeVisible()
-    expect(wallet.getByText('Last 24h usage')).toBeVisible()
-    expect(wallet.getByText('$0.5')).toBeVisible()
-    expect(wallet.getByText('Runway')).toBeVisible()
-    expect(wallet.queryByRole('link')).not.toBeInTheDocument()
-    expect(wallet.queryByRole('button')).not.toBeInTheDocument()
+    expect(cards.getByText('Last 24h usage')).toBeVisible()
+    expect(cards.getByText('Last 24h tokens')).toBeVisible()
+    expect(cards.getByText('Historical Usage')).toBeVisible()
+    expect(cards.getByText('Request Count')).toBeVisible()
+    // The wallet summary panel is gone: no leftover balance, runway or health.
+    expect(cards.queryByText('Credit remaining')).not.toBeInTheDocument()
+    expect(cards.queryByText('Runway')).not.toBeInTheDocument()
+    expect(cards.queryByText('~4 days')).not.toBeInTheDocument()
+    expect(cards.queryByText('Healthy')).not.toBeInTheDocument()
+    expect(cards.queryByRole('link')).not.toBeInTheDocument()
 
     await user.click(await screen.findByRole('button', { name: 'Setup guide' }))
     expect(
