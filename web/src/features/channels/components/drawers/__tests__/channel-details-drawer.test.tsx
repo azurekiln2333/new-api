@@ -296,6 +296,7 @@ describe('ChannelDetailsDrawer actions', () => {
       'Test Channel Connection',
       'Open Channel Address',
       'Disable',
+      'Hide',
       'Query Balance',
       'Local Budget',
       'Fetch Models',
@@ -346,8 +347,8 @@ describe('ChannelDetailsDrawer actions', () => {
     {
       type: 3,
       multi: false,
-      keys: false,
-      allocation: true,
+      keys: true,
+      allocation: false,
       ollama: false,
       updates: false,
     },
@@ -362,8 +363,8 @@ describe('ChannelDetailsDrawer actions', () => {
     {
       type: 4,
       multi: false,
-      keys: false,
-      allocation: true,
+      keys: true,
+      allocation: false,
       ollama: true,
       updates: true,
     },
@@ -378,7 +379,7 @@ describe('ChannelDetailsDrawer actions', () => {
     {
       type: 57,
       multi: false,
-      keys: false,
+      keys: true,
       allocation: false,
       ollama: false,
       updates: true,
@@ -428,7 +429,7 @@ describe('ChannelDetailsDrawer actions', () => {
     expect(
       actions.queryByRole('button', { name: 'Upstream Updates' })
     ).toBeNull()
-    expect(actions.queryByRole('button', { name: 'Manage Keys' })).toBeNull()
+    expect(actions.getByRole('button', { name: 'Manage Keys' })).toBeVisible()
     expect(actions.queryByRole('button', { name: 'Add allocation' })).toBeNull()
     expect(actions.getByRole('button', { name: 'Local Budget' })).toBeVisible()
     expect(actions.getByRole('button', { name: 'Fetch Models' })).toBeVisible()
