@@ -3954,6 +3954,7 @@
     "Keys failed": "Clés en échec",
     "Keys fetched": "Clés récupérées",
     "Keys for {{model}}": "Clés de {{model}}",
+    "Keys per page": "Clés par page",
     "Keys skipped": "Clés ignorées",
     "Keys, OAuth credentials, and multi-key update behavior.": "Clés, identifiants OAuth et comportement de mise à jour multi-clés.",
     "Kind": "Type",

@@ -3954,6 +3954,7 @@
     "Keys failed": "Ключей с ошибкой",
     "Keys fetched": "Ключей получено",
     "Keys for {{model}}": "Ключи {{model}}",
+    "Keys per page": "Ключей на странице",
     "Keys skipped": "Ключей пропущено",
     "Keys, OAuth credentials, and multi-key update behavior.": "Ключи, учетные данные OAuth и поведение обновления нескольких ключей.",
     "Kind": "Тип",
