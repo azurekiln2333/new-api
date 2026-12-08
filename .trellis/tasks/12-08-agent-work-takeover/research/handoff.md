@@ -1,5 +1,53 @@
 # Verified takeover evidence — 2026-12-08
 
+## Supervisor continuation — 2026-12-09 03:20 +08:00
+
+This checkpoint supersedes prior status, retaining all original requirements.
+The latest user focus is the public homepage; source delivery is not publication.
+
+- Homepage correction is now draft PR #72. Source a1e29548e, main integration
+  2ffcb9914, generated nine keys across seven locales 6e91fb857. Independent
+  source review accepted2ffcb9914 and verified the actual reference shader,
+  calendar months, requested copy removal and integrated Footer. Coarse/null
+  WebGL/context-loss defects were fixed before commit; spec is synchronized.
+  Current CI48140023681 has typecheck/lint success and formatting failure; tests
+  are running before the complete hosted formatter artifact is uploaded. Root
+  must apply that artifact, rerun gates and inspect the actual five screenshots
+  with homepage_check before merge. Artifacts/reports: new-api-homepage-glaze-notes-20261209.
+- #69 Hide/Unhide merged ascebcf406d820389111d0d6944bd274cf97ea0519 after
+  all final-head gates succeeded. Release48135297829 is running (backend,
+  frontend, browser successful; database still running). The clean detached
+  worktree is recycled atARecyclerBin/new-api-channel-hidden-20261208; both
+  branch refs removed. Redundant ready-event CI48135299797 was canceled.
+- #66 all gates passed ond8c76594c; full final review report is written.
+  Integrated newmain preserving both Name and Hide tests as3f378660c. Current
+  CI48136945235: backend/frontend pass, browser/database pending. Must wait for
+  this head; do not merge based only on older green evidence.
+- #70 curly fixes220f5a6aa and main integrationbdc0762e5 passed typecheck/lint/
+  all tests; CI48138075142 failed only two formatting wraps. Applied exact
+  hosted artifact16204556522 and pushed5810a9294; new checks pending.
+- #71 fixed exact raw NBSP assertionsb23c19b40, hosted format13cf652ec,
+  scoped8keys×7artifact6967ede70, integratedmain1d408f71a. Independent full
+  source review passed; CI48138056385 backend/frontend pass, DB/browser pending.
+- #67 released10 diagnostic files committed/pushed0be063dd7. P2 still finishes
+  the remaining7files (2balanceproduction+5tests); its report's RELEASED text
+  preceded final live edits, so require an actual fresh handoff. Native
+  key_diagnostic_complete performs independent full review while p2 finishes.
+- Raw-log all source fixes released. Native homepage_glaze now owns final
+  source sanity + exact21path commit/push/main integration in the raw-log
+  worktree. This explicit Git exception is feature-branch only, not PR/main.
+  Expected report raw-log-integration-final.md in the original routing notes.
+- P3 continues overview API instance cards; P4 integrates combined model routing
+  and priority, retaining all eight E2E scenarios. P5 finishes subscription codes.
+  P2 and P5 were reset after102 and116 assistant turns respectively. Fresh
+  sessions: p2 2026-12-08T19-14-36-393Z_01a25714-46e7-72c5-ac7b-5aeddf192dbc;
+  p5 2026-12-08T19-10-26-553Z_01a25710-76f3-774b-adf9-571f82600305. Both were
+  set tonewapi/gpt-6.1-sol + thinkingmax and fully redispatched from durable
+  notes; all four Pi were freshly observedworking.
+
+Keep all product execution hosted. Preserve unrelated untracked long-context
+research. No refreshed production endpoint probe or new homepage release yet.
+
 ## Supervisor continuation — 2026-12-09 02:50 +08:00
 
 This checkpoint supersedes the earlier progress tables. The task remains active;
