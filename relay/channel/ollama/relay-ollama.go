@@ -345,12 +345,12 @@ func ollamaEmbeddingHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *h
 // nil Header preserves the optional default Bearer key. Use Reload for a
 // persisted channel whose request acquires its own admission.
 type OllamaRequestOptions struct {
-	Header    http.Header
-	Settings  dto.ChannelSettings
-	Admission *service.ChannelDiagnosticAdmission
-	ChannelID int
-	Reload    func() (baseURL string, headers http.Header, settings dto.ChannelSettings, err error)
-	Allocation model.ChannelAllocation
+	Header           http.Header
+	Settings         dto.ChannelSettings
+	Admission        *service.ChannelDiagnosticAdmission
+	ChannelID        int
+	Reload           func() (baseURL string, headers http.Header, settings dto.ChannelSettings, err error)
+	Allocation       model.ChannelAllocation
 	ReloadAllocation func() (model.ChannelAllocation, error)
 }
 

@@ -331,25 +331,25 @@ func hasLostChannelCapacityOwner(channelID int) bool {
 // plus a best-effort shared owner entry, and their telemetry loss is recorded
 // instead of canceling the traffic.
 type ChannelCapacityLease struct {
-	ctx          context.Context
-	control      context.Context
-	cancel       context.CancelCauseFunc
-	once         sync.Once
-	channelID    int
-	entryID      int64
-	pool         *channelCapacityPool
-	poolKey      string
-	poolGeneration int64
-	policyRelease func()
-	poolPolicy   *channelPoolPolicy
+	ctx                       context.Context
+	control                   context.Context
+	cancel                    context.CancelCauseFunc
+	once                      sync.Once
+	channelID                 int
+	entryID                   int64
+	pool                      *channelCapacityPool
+	poolKey                   string
+	poolGeneration            int64
+	policyRelease             func()
+	poolPolicy                *channelPoolPolicy
 	initializePoolCoordinator bool
-	client       *redis.Client
-	key          string
-	owner        string
-	done         chan struct{}
-	leaseExpiry  atomic.Int64
-	probeExpiry  atomic.Int64
-	renewalRetry atomic.Bool
+	client                    *redis.Client
+	key                       string
+	owner                     string
+	done                      chan struct{}
+	leaseExpiry               atomic.Int64
+	probeExpiry               atomic.Int64
+	renewalRetry              atomic.Bool
 	// unlimited leases count without rejecting. A telemetry failure may never
 	// cancel their traffic, so their context carries a typed-nil lease and a
 	// separate retention handle.

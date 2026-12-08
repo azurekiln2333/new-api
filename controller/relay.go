@@ -608,8 +608,8 @@ func getChannelWithCapacity(c *gin.Context, info *relaycommon.RelayInfo, retry *
 }
 
 type channelWaitSelection struct {
-	channelID int
-	group     string
+	channelID  int
+	group      string
 	allocation model.ChannelAllocation
 }
 

@@ -18,14 +18,14 @@ import (
 // Reload may rebuild the request from current channel and key settings after
 // the grant. A replacement request must have a fresh body, if any.
 type ChannelManagementCall struct {
-	Request    *http.Request
-	Settings   dto.ChannelSettings
-	ChannelID  int
-	Admission  *ChannelDiagnosticAdmission
-	Timeout    time.Duration
-	NoRedirect bool
-	Reload     func() (*http.Request, dto.ChannelSettings, error)
-	Allocation model.ChannelAllocation
+	Request          *http.Request
+	Settings         dto.ChannelSettings
+	ChannelID        int
+	Admission        *ChannelDiagnosticAdmission
+	Timeout          time.Duration
+	NoRedirect       bool
+	Reload           func() (*http.Request, dto.ChannelSettings, error)
+	Allocation       model.ChannelAllocation
 	ReloadAllocation func() (model.ChannelAllocation, error)
 }
 
