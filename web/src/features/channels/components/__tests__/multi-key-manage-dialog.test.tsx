@@ -1650,7 +1650,12 @@ test.each(['all', 'allowlist'] as const)(
     const add = screen.getByRole('button', { name: 'Add all' })
     await user.click(add)
     expect(screen.getByRole('switch', { name: 'All models' })).not.toBeChecked()
-    expect(chips()).toEqual(['key-only', 'draft-only', 'shared', 'channel-only'])
+    expect(chips()).toEqual([
+      'key-only',
+      'draft-only',
+      'shared',
+      'channel-only',
+    ])
     expect(add).toBeDisabled()
     expect(onSave).not.toHaveBeenCalled()
     await user.click(screen.getByRole('button', { name: 'Save' }))
@@ -1726,13 +1731,19 @@ test.each(['', '{invalid', '{"alias":5}', '{"shared":"target"}'])(
     expect(
       screen.getByRole('button', { name: 'Fetch from channel' })
     ).toBeEnabled()
-    expect(screen.queryByRole('button', { name: 'Add all' })).not.toBeInTheDocument()
+    expect(
+      screen.queryByRole('button', { name: 'Add all' })
+    ).not.toBeInTheDocument()
     expect(
       screen.getByRole('button', { name: 'Add missing models' })
     ).toBeDisabled()
-    await userEvent.setup().click(screen.getByRole('button', { name: 'Fetch from channel' }))
+    await userEvent
+      .setup()
+      .click(screen.getByRole('button', { name: 'Fetch from channel' }))
     expect(screen.getByText('No channel models yet')).toBeVisible()
-    expect(screen.queryByRole('button', { name: 'Add all' })).not.toBeInTheDocument()
+    expect(
+      screen.queryByRole('button', { name: 'Add all' })
+    ).not.toBeInTheDocument()
   }
 )
 
@@ -1912,7 +1923,9 @@ test.each(['all', 'allowlist'] as const)(
     )
     if (!remove) throw new Error('kept model remove action missing')
     await user.click(remove)
-    await user.click(within(scope).getByRole('button', { name: 'Fetch from channel' }))
+    await user.click(
+      within(scope).getByRole('button', { name: 'Fetch from channel' })
+    )
     const input = within(scope).getByRole('combobox', { name: 'Select models' })
     await user.click(input)
     await user.click(await screen.findByRole('option', { name: 'draft-only' }))
@@ -2079,7 +2092,9 @@ test('editing an inherited mapping hint merges new aliases once without restorin
   )
   if (!remove) throw new Error('shared model chip remove action missing')
   await user.click(remove)
-  await user.click(within(scopeEditor).getByRole('button', { name: 'Fetch from channel' }))
+  await user.click(
+    within(scopeEditor).getByRole('button', { name: 'Fetch from channel' })
+  )
   const scopeInput = within(scopeEditor).getByRole('combobox', {
     name: 'Select models',
   })
@@ -2260,7 +2275,9 @@ test.each(['all', 'allowlist'] as const)(
     expect(
       within(scope).queryByRole('button', { name: 'Vendor-ID' })
     ).not.toBeInTheDocument()
-    await user.click(within(scope).getByRole('button', { name: 'Fetch from channel' }))
+    await user.click(
+      within(scope).getByRole('button', { name: 'Fetch from channel' })
+    )
     const input = within(scope).getByRole('combobox', {
       name: 'Select models',
     })

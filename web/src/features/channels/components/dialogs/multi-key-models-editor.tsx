@@ -182,13 +182,13 @@ export function MultiKeyModelsEditor(props: MultiKeyModelsEditorProps) {
     effectiveMapping,
     scopeModels
   ).filter((model) => !requestModels.has(model))
-  const options = [
-    ...new Set([...models, ...(candidates?.models ?? [])]),
-  ].map((model) => ({
-    value: model,
-    label: model,
-    hint: mappingHints.get(model),
-  }))
+  const options = [...new Set([...models, ...(candidates?.models ?? [])])].map(
+    (model) => ({
+      value: model,
+      label: model,
+      hint: mappingHints.get(model),
+    })
+  )
 
   return (
     <div className='flex h-full min-h-0 flex-col gap-2 rounded-md border p-3'>

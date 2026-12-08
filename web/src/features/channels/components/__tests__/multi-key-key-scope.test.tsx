@@ -1560,13 +1560,7 @@ test.each([
   {
     scope: 'all' as const,
     initialModels: [],
-    expectedModels: [
-      'draft-only',
-      'model-a',
-      'model-c',
-      'MODEL-C',
-      'model-d',
-    ],
+    expectedModels: ['draft-only', 'model-a', 'model-c', 'MODEL-C', 'model-d'],
   },
 ])(
   'Add all merges normalized discovery with the current $scope draft and saves only the selected stable Key',
@@ -1666,7 +1660,9 @@ test.each([
         within(editor).getByRole('switch', { name: 'All models' })
       )
     }
-    expect(within(editor).getByRole('button', { name: 'Add all' })).toBeEnabled()
+    expect(
+      within(editor).getByRole('button', { name: 'Add all' })
+    ).toBeEnabled()
     await user.click(
       within(editor).getByRole('button', { name: 'Fetch from upstream' })
     )
@@ -1761,23 +1757,41 @@ test.each(['all', 'allowlist'] as const)(
       [...document.querySelectorAll('[data-slot="combobox-chip"]')].map(
         (chip) => chip.textContent
       )
-    expect(screen.queryByRole('button', { name: 'Add all' })).not.toBeInTheDocument()
+    expect(
+      screen.queryByRole('button', { name: 'Add all' })
+    ).not.toBeInTheDocument()
     await user.click(screen.getByRole('button', { name: 'Fetch from channel' }))
-    expect(screen.getByRole('button', { name: 'channel-only', pressed: false })).toBeVisible()
+    expect(
+      screen.getByRole('button', { name: 'channel-only', pressed: false })
+    ).toBeVisible()
     expect(chips()).toEqual(initialModels)
     expect(post).not.toHaveBeenCalled()
-    await user.click(screen.getByRole('button', { name: 'Fetch from upstream' }))
-    expect(await screen.findByRole('button', { name: 'upstream-only', pressed: false })).toBeVisible()
-    expect(screen.queryByRole('button', { name: 'channel-only' })).not.toBeInTheDocument()
+    await user.click(
+      screen.getByRole('button', { name: 'Fetch from upstream' })
+    )
+    expect(
+      await screen.findByRole('button', {
+        name: 'upstream-only',
+        pressed: false,
+      })
+    ).toBeVisible()
+    expect(
+      screen.queryByRole('button', { name: 'channel-only' })
+    ).not.toBeInTheDocument()
     expect(chips()).toEqual(initialModels)
-    expect(screen.getByRole('switch', { name: 'All models' })).toHaveAttribute('aria-checked', String(scope === 'all'))
+    expect(screen.getByRole('switch', { name: 'All models' })).toHaveAttribute(
+      'aria-checked',
+      String(scope === 'all')
+    )
     expect(onSave).not.toHaveBeenCalled()
     await user.click(screen.getByRole('button', { name: 'Add all' }))
     expect(chips()).toEqual([...initialModels, 'upstream-only'])
     expect(screen.getByRole('switch', { name: 'All models' })).not.toBeChecked()
     expect(screen.getByRole('button', { name: 'Add all' })).toBeDisabled()
     await user.click(screen.getByRole('button', { name: 'Fetch from channel' }))
-    expect(screen.queryByRole('button', { name: 'upstream-only', pressed: true })).not.toBeInTheDocument()
+    expect(
+      screen.queryByRole('button', { name: 'upstream-only', pressed: true })
+    ).not.toBeInTheDocument()
     expect(chips()).toEqual([...initialModels, 'upstream-only'])
     await user.click(screen.getByRole('button', { name: 'Add all' }))
     await user.click(screen.getByRole('button', { name: 'Save' }))
@@ -1794,9 +1808,10 @@ test.each(['empty', 'failure'] as const)(
   async (outcome) => {
     const onSave = vi.fn()
     vi.spyOn(api, 'post').mockResolvedValue({
-      data: outcome === 'empty'
-        ? { success: true, data: { models: [] } }
-        : { success: false, message: 'Provider unavailable' },
+      data:
+        outcome === 'empty'
+          ? { success: true, data: { models: [] } }
+          : { success: false, message: 'Provider unavailable' },
     })
     render(
       <I18nextProvider i18n={i18n}>
@@ -1815,14 +1830,28 @@ test.each(['empty', 'failure'] as const)(
     )
     const user = userEvent.setup()
     await user.click(screen.getByRole('button', { name: 'Fetch from channel' }))
-    expect(screen.getByRole('button', { name: 'channel-only', pressed: false })).toBeVisible()
-    await user.click(screen.getByRole('button', { name: 'Fetch from upstream' }))
-    await waitFor(() => expect(screen.getByRole('button', { name: 'Fetch from upstream' })).toBeEnabled())
-    expect(screen.queryByRole('button', { name: 'channel-only' })).not.toBeInTheDocument()
-    expect(screen.queryByRole('button', { name: 'Add all' })).not.toBeInTheDocument()
+    expect(
+      screen.getByRole('button', { name: 'channel-only', pressed: false })
+    ).toBeVisible()
+    await user.click(
+      screen.getByRole('button', { name: 'Fetch from upstream' })
+    )
+    await waitFor(() =>
+      expect(
+        screen.getByRole('button', { name: 'Fetch from upstream' })
+      ).toBeEnabled()
+    )
+    expect(
+      screen.queryByRole('button', { name: 'channel-only' })
+    ).not.toBeInTheDocument()
+    expect(
+      screen.queryByRole('button', { name: 'Add all' })
+    ).not.toBeInTheDocument()
     const input = screen.getByRole('combobox', { name: 'Select models' })
     await user.click(input)
-    expect(screen.queryByRole('option', { name: 'channel-only' })).not.toBeInTheDocument()
+    expect(
+      screen.queryByRole('option', { name: 'channel-only' })
+    ).not.toBeInTheDocument()
     if (input.getAttribute('aria-expanded') === 'true') {
       await user.keyboard('{Escape}')
     }

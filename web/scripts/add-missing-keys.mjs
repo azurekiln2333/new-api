@@ -2978,7 +2978,9 @@ const keyModelCandidateTranslations = {
   vi: { 'Fetch from channel': 'Lấy từ kênh' },
 }
 
-for (const [locale, translations] of Object.entries(keyModelCandidateTranslations)) {
+for (const [locale, translations] of Object.entries(
+  keyModelCandidateTranslations
+)) {
   Object.assign(newKeys[locale], translations)
 }
 
