@@ -21,4 +21,12 @@
 
 ## Next action
 
-Resume the coordinator task by checking the current GitHub PR heads and failed-job logs for PR67, PR70, PR81 and PR83, then continue the outstanding coordinator queue from the refreshed evidence. Keep Git writes and releases with the coordinator; preserve each Pi's existing worktree ownership.
+The requested failure-log check is complete. Continue by triaging the shared R25 timeout and the E2E API budget on their owning PRs; do not attribute these failures to the unrelated feature assertions. Keep Git writes and releases with the coordinator; preserve each Pi's existing worktree ownership.
+
+## CI failure check — 2026-12-10
+
+- PR #67 head `eaadac20f338707204a3be4b4874aeb0c69affaf`, run `48370350918`, frontend job `148540792114`: `web/src/features/usage-logs/components/__tests__/mobile-card.test.tsx` fails only `R25 uses Name then Remark then the recorded index in the desktop view` at the 20-second test timeout. 4,623/4,624 tests passed.
+- PR #70 head `82e51dd8b350c9161ffba203789d56ab6f8559cb`, run `48365069922`, frontend job `148521717355`: the same R25 desktop test hits the same 20-second timeout. 4,634/4,635 tests passed.
+- PR #83 head `10252fed2313762b8322b01f286bc5f6b91e5c34`, run `48365134788`, frontend job `148521954750`: the same R25 desktop test hits the same 20-second timeout. 4,620/4,621 tests passed. In the shared test, the desktop case performs six sequential full table renders in one test; compact/card cases complete in about 1.1 seconds while desktop exceeds 20 seconds. This is a shared frontend test runtime failure, not evidence of a regression in these three PR features.
+- PR #81 head `7377792f6717dc015349ba6e95ab29f736b2fb42`, run `48364987650`, Playwright job `148532526285`: `tests/subscription-codes.spec.ts:14` fails after the suite receives repeated HTTP 429s from the shared API limiter. Cleanup then records 429s for redemption listing, subscription reads, plan update and `/api/verify`; the retry cannot find the sign-in textbox and times out in `helpers/auth.ts:69`. The run had 33 passing tests and one failure. The E2E server config sets `GLOBAL_API_RATE_LIMIT=2000` at `e2e/web/start-server.ts:31`; the default window is 180 seconds in `common/init.go:133-134`. This is shared E2E budget exhaustion, not a subscription-code assertion failure.
+- All four PRs remain open at the heads above. These runs are from 2026-12-09 and are not current-head acceptance. Recheck checks before any merge.
