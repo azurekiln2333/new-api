@@ -24,6 +24,13 @@ turns and actual errors, retain useful checkpoints, and recover under the
 failure/100-turn rules above. Avoid unrelated log dumps and repeated content
 that do not improve task understanding.
 
+Section 0 of the original rules also requires at least 600,000 actual input
+plus cache-read tokens before editing, with complete relevant source reloaded
+after recovery. Apply that minimum before further edits or final source-review
+conclusions. Read complete source in bounded consecutive tool chunks as needed;
+do not use cumulative terminal counters, repeated logs, generated output or
+dependencies to stand in for the requested source context.
+
 ## Ownership and dependency flow
 
 `research/handoff.md` is the ownership and evidence index. The original queue files remain the detailed source requirements. The next implementation dispatch includes the exact active task, worktree, owned files, acceptance tests and the instruction to preserve other agents' edits.

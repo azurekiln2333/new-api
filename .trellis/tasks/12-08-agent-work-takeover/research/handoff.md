@@ -1,5 +1,55 @@
 # Verified takeover evidence — 2026-12-08
 
+## Active continuation — 2026-12-09 14:55 +08:00
+
+- Root merged latest main `48a0c54fe` into PR70's worktree with no commit.
+  Automatic merge has zero conflicts. HEAD remains `60028ea6a`, MERGE_HEAD
+  is `48a0c54fe`; p5 owns the cross-feature source review, with no Git writes.
+  `mapping-final-acceptance.md` accepts the old baseline only; the pending
+  new report is `mapping-integration-review.md`. Do not commit before release.
+- PR77 final browser acceptance is complete: 27/27, no retry/flaky/skip,
+  and root viewed all three 3/2/1-column screenshots. Frontend 4562 tests and
+  backend passed. CI `48242800727` still awaits its final database/race steps.
+  Exact checkout `3fe000639` has actual parents `01cf0bc3e` + `1f4924d73`;
+  the report event's stale base metadata does not override the Git parents.
+- PR73 browser 28/28, frontend 4576 tests, backend and performance passed.
+  CI `48242167748` now has a real minimum-MySQL failure: the 5.38 MiB
+  reclamation fixture exceeds the dedicated 5.7.8-rc container's packet cap.
+  Four fresh/upgrade/shared/independent reclamation branches fail on INSERT,
+  before maintenance. Other capacity/publication assertions passed. Full
+  source-bound JSONL is in `pr73-mysql57-48242167748/`. After PR70 release,
+  p5 owns only the dedicated container configuration in ci.yml; preserve the
+  fixture and strict reclamation assertions. PR73 remains blocked by this gate.
+- PR78 CI `48241929027` completed failure. p2 retains three Go WIP paths
+  plus its authorized frontend corrections. Latest reasoning identifies
+  map-batch RETURNING needing a pointer, PostgreSQL bare-parameter comparison,
+  a disabled-plan fixture overwritten by an existing default, RTL role types,
+  widened kind union, mock lint and preselected-combobox initial focus.
+  `subscription-ci-fixes.md` remains pending; root must not consume the WIP.
+- PR67's first merge remains uncommitted and owned by p3. PR76 now has all
+  seven intended dirty paths, including the distinct-channel-set E2E, and is
+  still owned by p4. Both release reports remain IN PROGRESS.
+- Additional 14 clean merged worktrees were verified as ancestors of the
+  successfully released manager commit, detached, moved into ARecyclerBin
+  and had their local/remote branches removed. Manifest:
+  `recycled-merged-worktrees-1437.json`. Dirty and unfinished trees preserved.
+
+Upstream failures caused further preserved recoveries, not token limits:
+p2 socket reset at14:51; p3 explicit rate-limit redispatch count1 at14:51;
+p4 explicit rate-limit redispatch count2 at14:53. Socket/502/503 CPU overload
+do not count as concurrency failures. All were restored to sol/max and fully
+redispatched; p5 retained its session. Latest full prompts are
+`pi-p2-recovery-1451.txt`, `pi-p3-recovery-1451.txt`,
+`pi-p4-routing-rate-retry2-dispatch.txt`, `pi-p5-mapping-integration.txt`
+and `pi-p5-next-mysql57.txt` in the external snapshot folder.
+
+Root re-read original pi-rules.md and reinforced its exact600k input+cache
+minimum, measured from individual session requests, before subsequent edits
+or final source conclusions. Current restored sessions are loading complete
+source toward that minimum; do not claim they have all reached it. No
+cumulative terminal R value establishes current context size. The80-turn
+checkpoint continues work; only actual failures or over100turns trigger reset.
+
 ## Delivery checkpoint — 2026-12-09 14:30 +08:00
 
 - PR74 passed independent p2 acceptance and root visual review at head
