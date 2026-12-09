@@ -454,13 +454,16 @@ func TestAdminSubscriptionGrantBalanceDatabaseMatrix(t *testing.T) {
 				wantCharged   int
 				wantSubs      int
 				existingSub   bool
+				disabledPlan  bool
 				wantError     string
 			}{
 				{name: "free grant", startingQuota: 100, wantQuota: 100, wantSubs: 1},
 				{name: "paid grant", deductBalance: true, startingQuota: 2000, wantQuota: 749, wantCharged: 1251, wantSubs: 1},
+				{name: "paid admin grant retains disabled-plan behavior", deductBalance: true, startingQuota: 2000, wantQuota: 749, wantCharged: 1251, wantSubs: 1, disabledPlan: true},
 				{name: "exact balance", deductBalance: true, startingQuota: 1251, wantCharged: 1251, wantSubs: 1},
 				{name: "insufficient balance", deductBalance: true, startingQuota: 1250, wantQuota: 1250, wantError: "Insufficient balance"},
 				{name: "subscription limit rolls back debit", deductBalance: true, startingQuota: 2000, wantQuota: 2000, wantSubs: 1, existingSub: true, wantError: "Purchase limit for this plan has been reached"},
+				{name: "free admin grant retains disabled-plan behavior", startingQuota: 100, wantQuota: 100, wantSubs: 1, disabledPlan: true},
 			} {
 				t.Run(tc.name, func(t *testing.T) {
 					user := &User{
@@ -478,7 +481,7 @@ func TestAdminSubscriptionGrantBalanceDatabaseMatrix(t *testing.T) {
 					plan := &SubscriptionPlan{
 						Title: "Admin grant", PriceAmount: 12.501,
 						DurationUnit: SubscriptionDurationMonth, DurationValue: 1,
-						TotalAmount: 1000, Enabled: true, MaxPurchasePerUser: 1,
+						TotalAmount: 1000, Enabled: !tc.disabledPlan, MaxPurchasePerUser: 1,
 						AllowBalancePay: &allowBalancePay, AllowWalletOverflow: &allowWalletOverflow,
 					}
 					require.NoError(t, db.Create(plan).Error)

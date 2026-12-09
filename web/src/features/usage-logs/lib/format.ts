@@ -196,6 +196,25 @@ export function parseLogOther(other: string): LogOtherData | null {
   }
 }
 
+/** Display only the recorded Key snapshot, never today's channel/index mapping. */
+export function getLogKeyLabel(other: LogOtherData | null): string | null {
+  const admin = other?.admin_info
+  if (typeof admin?.key_name === 'string' && admin.key_name !== '') {
+    return admin.key_name
+  }
+  if (typeof admin?.key_remark === 'string' && admin.key_remark !== '') {
+    return admin.key_remark
+  }
+  if (
+    admin?.is_multi_key === true &&
+    typeof admin.multi_key_index === 'number' &&
+    Number.isFinite(admin.multi_key_index)
+  ) {
+    return String(admin.multi_key_index)
+  }
+  return null
+}
+
 export function getReasoningEffortVariant(
   effort: string | undefined
 ): StatusBadgeProps['variant'] {

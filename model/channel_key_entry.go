@@ -818,6 +818,8 @@ type ChannelAllocation struct {
 	Position              int
 	Key                   string
 	CredentialRef         string
+	Name                  string
+	Remark                string
 	UserID                int
 	Revision              int64
 	UpstreamProtocol      string
@@ -838,7 +840,20 @@ func (channel *Channel) ChannelAllocationByPosition(position int) (ChannelAlloca
 	if position < 0 || position >= len(keys) || position >= len(channel.KeyEntryRevisions) {
 		return ChannelAllocation{}, false
 	}
-	return ChannelAllocation{ChannelID: channel.Id, EntryID: channel.KeyEntryIDs[position], Position: position, Key: keys[position], CredentialRef: credentialRefFor(keys[position]), UserID: channel.ChannelInfo.MultiKeyUsers[position], Revision: channel.KeyEntryRevisions[position], UpstreamProtocol: channel.KeyUpstreamProtocol(position), MaxConcurrentRequests: channel.KeyEntryConcurrentRequests[channel.KeyEntryIDs[position]]}, true
+	entryID := channel.KeyEntryIDs[position]
+	return ChannelAllocation{
+		ChannelID:             channel.Id,
+		EntryID:               entryID,
+		Position:              position,
+		Key:                   keys[position],
+		CredentialRef:         credentialRefFor(keys[position]),
+		Name:                  channel.KeyEntryNames[entryID],
+		Remark:                channel.KeyEntryRemarks[entryID],
+		UserID:                channel.ChannelInfo.MultiKeyUsers[position],
+		Revision:              channel.KeyEntryRevisions[position],
+		UpstreamProtocol:      channel.KeyUpstreamProtocol(position),
+		MaxConcurrentRequests: channel.KeyEntryConcurrentRequests[entryID],
+	}, true
 }
 
 // UpdateChannelAllocationStatus attributes delayed health evidence only to the
