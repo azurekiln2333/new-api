@@ -283,7 +283,7 @@ test('API address cards preserve compact lines, details and visibility across de
           columns: style.gridTemplateColumns.split(' ').length,
         }
       })
-      expect(grid).toEqual({ alignment: 'start', columns: viewport.columns })
+      expect(grid).toEqual({ alignment: 'flex-start', columns: viewport.columns })
       expect(
         await page.evaluate(
           () => document.documentElement.scrollWidth <= window.innerWidth
