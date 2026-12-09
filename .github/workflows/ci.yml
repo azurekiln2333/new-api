@@ -1284,7 +1284,7 @@ jobs:
   e2e_web:
     name: End-to-end (Playwright)
     needs: frontend
-    if: github.event.action != 'closed' || github.event.pull_request.merged == true
+    if: ${{ !cancelled() && (github.event.action != 'closed' || github.event.pull_request.merged == true) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     env:
