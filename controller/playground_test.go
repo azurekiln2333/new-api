@@ -526,8 +526,8 @@ func TestPlaygroundChannelNavigationBoundedOptionsAndSelectedModels(t *testing.T
 		Success bool `json:"success"`
 		Data    struct {
 			Items      []map[string]any `json:"items"`
-			NextCursor *int            `json:"next_cursor"`
-			HasMore    bool            `json:"has_more"`
+			NextCursor *int             `json:"next_cursor"`
+			HasMore    bool             `json:"has_more"`
 		} `json:"data"`
 	}
 	readPage := func(target string) pageBody {
