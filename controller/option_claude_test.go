@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 
@@ -12,6 +13,7 @@ import (
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/setting/console_setting"
+	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
@@ -74,6 +76,127 @@ func TestUpdateOptionsBatchRejectsInvalidMemberBeforeAnyWrite(t *testing.T) {
 			assert.NotEmpty(t, payload.Message)
 			assert.Equal(t, before, ratio_setting.ImageRatio2JSONString(), "rejection must not publish a draft pricing map")
 		})
+	}
+}
+
+func TestUpdateOptionsBatchRequestContentCapacityPreservesCapture(t *testing.T) {
+	setupSecurityEnrollmentTest(t)
+	common.OptionMapRWMutex.Lock()
+	previousMap := common.OptionMap
+	settings := operation_setting.GetLogSetting()
+	previousSettings := *settings
+	common.OptionMap = map[string]string{}
+	common.OptionMapRWMutex.Unlock()
+	t.Cleanup(func() {
+		common.OptionMapRWMutex.Lock()
+		common.OptionMap = previousMap
+		*settings = previousSettings
+		common.OptionMapRWMutex.Unlock()
+	})
+	for _, key := range []string{"REQUEST_CONTENT_LOG_ENABLED", "REQUEST_CONTENT_LOG_MAX_BYTES"} {
+		t.Setenv(key, "")
+		require.NoError(t, os.Unsetenv(key))
+	}
+	const capacityKey = "log_setting.request_content_capacity_bytes"
+	const captureKey = "log_setting.request_content_max_bytes"
+	require.NoError(t, model.UpdateOption(captureKey, "4096"))
+	require.NoError(t, model.UpdateOption(capacityKey, "1000000000"))
+
+	for _, invalid := range []OptionUpdateRequest{
+		{Key: capacityKey, Value: -1},
+		{Key: capacityKey, Value: 1.5},
+		{Key: capacityKey, Value: int64(9007199254740992)},
+		{Key: captureKey, Value: 255},
+		{Key: captureKey, Value: 134217729},
+	} {
+		for _, batch := range []bool{false, true} {
+			var request any = invalid
+			path, handler := "/api/option/", UpdateOption
+			if batch {
+				path, handler = "/api/option/batch", UpdateOptionsBatch
+				request = map[string]any{"options": []OptionUpdateRequest{
+					{Key: "TestCapacityMustNotCommit", Value: "draft"}, invalid,
+				}}
+			}
+			body, err := common.Marshal(request)
+			require.NoError(t, err)
+			response := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(response)
+			c.Request = httptest.NewRequest(http.MethodPut, path, strings.NewReader(string(body)))
+			handler(c)
+			var payload struct {
+				Success bool   `json:"success"`
+				Key     string `json:"key"`
+			}
+			require.NoError(t, common.Unmarshal(response.Body.Bytes(), &payload))
+			assert.False(t, payload.Success, "key=%s value=%v batch=%t", invalid.Key, invalid.Value, batch)
+			if batch {
+				assert.Equal(t, invalid.Key, payload.Key)
+			}
+			assert.EqualValues(t, 1000000000, model.GetLogRequestCapacityStatus().LimitBytes)
+			_, capture, _, _ := common.RequestContentCaptureSettings()
+			assert.Equal(t, 4096, capture)
+			for _, option := range []model.Option{
+				{Key: capacityKey, Value: "1000000000"},
+				{Key: captureKey, Value: "4096"},
+			} {
+				var stored model.Option
+				require.NoError(t, model.DB.Where(&model.Option{Key: option.Key}).First(&stored).Error)
+				assert.Equal(t, option.Value, stored.Value, "invalid input must not change persisted settings")
+			}
+			var draftCount int64
+			require.NoError(t, model.DB.Model(&model.Option{}).Where(&model.Option{Key: "TestCapacityMustNotCommit"}).Count(&draftCount).Error)
+			assert.Zero(t, draftCount)
+			assert.NotContains(t, common.OptionMap, "TestCapacityMustNotCommit")
+		}
+	}
+
+	for _, save := range []struct {
+		option   OptionUpdateRequest
+		capacity int64
+		capture  int
+	}{
+		{OptionUpdateRequest{Key: capacityKey, Value: int64(5250000000)}, 5250000000, 4096},
+		{OptionUpdateRequest{Key: captureKey, Value: 8192}, 5250000000, 8192},
+		{OptionUpdateRequest{Key: capacityKey, Value: 0}, 0, 8192},
+	} {
+		body, err := common.Marshal(map[string]any{"options": []OptionUpdateRequest{save.option}})
+		require.NoError(t, err)
+		response := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(response)
+		c.Request = httptest.NewRequest(http.MethodPut, "/api/option/batch", strings.NewReader(string(body)))
+		UpdateOptionsBatch(c)
+		require.JSONEq(t, `{"success":true,"message":"","data":null}`, response.Body.String())
+		for range 2 {
+			common.OptionMapRWMutex.Lock()
+			*settings = previousSettings
+			common.OptionMap = map[string]string{}
+			common.OptionMapRWMutex.Unlock()
+			require.NoError(t, model.LoadOptionsFromDatabase())
+			for _, option := range []model.Option{
+				{Key: capacityKey, Value: fmt.Sprint(save.capacity)},
+				{Key: captureKey, Value: fmt.Sprint(save.capture)},
+			} {
+				var stored model.Option
+				require.NoError(t, model.DB.Where(&model.Option{Key: option.Key}).First(&stored).Error)
+				assert.Equal(t, option.Value, stored.Value)
+			}
+			response = httptest.NewRecorder()
+			c, _ = gin.CreateTestContext(response)
+			c.Request = httptest.NewRequest(http.MethodGet, "/api/option/log_storage", nil)
+			GetLogStorageSummary(c)
+			var summary struct {
+				Success bool `json:"success"`
+				Data    struct {
+					CaptureMaxBytes int                            `json:"capture_max_bytes"`
+					Capacity        model.LogRequestCapacityStatus `json:"request_content_capacity"`
+				} `json:"data"`
+			}
+			require.NoError(t, common.Unmarshal(response.Body.Bytes(), &summary))
+			assert.True(t, summary.Success)
+			assert.Equal(t, save.capacity, summary.Data.Capacity.LimitBytes)
+			assert.Equal(t, save.capture, summary.Data.CaptureMaxBytes)
+		}
 	}
 }
 

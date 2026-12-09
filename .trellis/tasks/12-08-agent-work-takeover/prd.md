@@ -80,3 +80,7 @@ The current operational requirements are in `E:/MyNewProjects/Temp/new-api-key-r
 - No production database cleanup, proxy/provider change or new product behavior is part of the takeover. On 2026-12-08 the user additionally authorized fixing Pi's failure to retry the Chinese temporary-upstream-unavailable error; this narrow agent-tooling correction is in scope.
 - Historical completed features are checked against main before reopening; all existing uncommitted work remains with its owner until an explicit handoff.
 - The user approved execution with “光速下去做”; the coordination task is in progress. No further execution approval is pending.
+
+## R27 — group equivalent model lists in channel details
+
+The user requested that the channel details drawer show a model list once for all groups with the same effective models. When every configured group has the same model set, show one row labelled All. If one group differs, show two rows; in mixed cases each row retains the names of its constituent groups. Preserve current model order, first-seen group order, empty effective sets and existing single-group display. No backend, permission, configuration or routing behavior changes. Long model and group labels must remain within drawer margins at 320px and 375px. Existing drawer functions remain available.

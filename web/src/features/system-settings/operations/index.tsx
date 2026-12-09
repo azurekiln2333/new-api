@@ -55,6 +55,7 @@ const defaultOperationsSettings: OperationsSettings = {
   'log_setting.request_content_retention_days': 3,
   'log_setting.request_content_enabled': true,
   'log_setting.request_content_max_bytes': 262144,
+  'log_setting.request_content_capacity_bytes': 0,
   'system_task_setting.retention_days': 30,
   'performance_setting.disk_cache_enabled': false,
   'performance_setting.disk_cache_threshold_mb': 10,

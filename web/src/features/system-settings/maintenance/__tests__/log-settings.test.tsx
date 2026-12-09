@@ -31,9 +31,18 @@ import {
   within,
 } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
+import { createInstance } from 'i18next'
 import { Profiler, useState, type ComponentProps } from 'react'
+import { I18nextProvider } from 'react-i18next'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 
+import en from '@/i18n/locales/en.json'
+import fr from '@/i18n/locales/fr.json'
+import ja from '@/i18n/locales/ja.json'
+import ru from '@/i18n/locales/ru.json'
+import viLocale from '@/i18n/locales/vi.json'
+import zhTW from '@/i18n/locales/zh-TW.json'
+import zh from '@/i18n/locales/zh.json'
 import { api, type ApiRequestConfig } from '@/lib/api'
 import { formatTimestampToDate } from '@/lib/format'
 import { ROLE } from '@/lib/roles'
@@ -66,6 +75,7 @@ function Fixture(props: { defaultValues?: Partial<LogSettingsDefaults> }) {
             'log_setting.request_content_retention_days': 0,
             'log_setting.request_content_enabled': true,
             'log_setting.request_content_max_bytes': 262144,
+            'log_setting.request_content_capacity_bytes': 0,
             'system_task_setting.retention_days': 30,
             ...props.defaultValues,
           }}
@@ -1107,6 +1117,201 @@ test.each([
   await waitFor(() => expect(input).toHaveAttribute('aria-invalid', 'true'))
   expect(api.put).not.toHaveBeenCalled()
 })
+
+test.each([0, 3, 5.25, 10])(
+  'a capacity of %s GB saves decimal bytes without changing the capture budget',
+  async (gb) => {
+    const user = userEvent.setup()
+    await renderSettings({ 'log_setting.request_content_capacity_bytes': 1e9 })
+    const capacity = screen.getByRole('spinbutton', {
+      name: 'Request content capacity (GB)',
+    })
+    expect(capacity).toHaveValue(1)
+    fireEvent.change(capacity, { target: { value: String(gb) } })
+    await user.click(screen.getByRole('button', { name: 'Save log settings' }))
+    await waitFor(() => expect(api.put).toHaveBeenCalledTimes(1))
+    expect(api.put).toHaveBeenCalledWith('/api/option/batch', {
+      options: [
+        { key: 'log_setting.request_content_capacity_bytes', value: gb * 1e9 },
+      ],
+    })
+    expect(
+      screen.getByRole('spinbutton', {
+        name: 'Request content limit (bytes)',
+      })
+    ).toHaveValue(262144)
+  }
+)
+
+test.each([
+  { language: 'en', resource: en, label: 'Request content capacity (GB)' },
+  { language: 'zhCN', resource: zh, label: '原始请求日志容量上限（GB）' },
+  { language: 'zhTW', resource: zhTW, label: '原始請求日誌容量上限（GB）' },
+  {
+    language: 'fr',
+    resource: fr,
+    label: 'Capacité du contenu des requêtes (Go)',
+  },
+  { language: 'ja', resource: ja, label: '元のリクエストログの容量上限（GB）' },
+  {
+    language: 'ru',
+    resource: ru,
+    label: 'Лимит объёма содержимого запросов (ГБ)',
+  },
+  {
+    language: 'vi',
+    resource: viLocale,
+    label: 'Giới hạn dung lượng nội dung yêu cầu (GB)',
+  },
+])(
+  'generated $language capacity copy is complete and labels the real setting',
+  async ({ language, resource, label }) => {
+    const keys = [
+      'Request content capacity (GB)',
+      'Zero disables the capacity limit. 1 GB is 1,000,000,000 captured bytes. Capacity and day retention remove the oldest eligible content independently.',
+      'Captured request content: {{used}}, measured {{time}}',
+      'Request content capacity: {{limit}}',
+      'Request content usage has not been measured on this node',
+      'Capacity counts original captured JSON bytes. Database allocation is shown separately below.',
+      'Request content maintenance is pending',
+      'Request content maintenance completed at {{time}}',
+      'Request content maintenance is deferred while writers are active',
+      'Deleted request content space is reusable inside the database',
+      'ClickHouse is waiting to remove inactive request content parts',
+      'Request content maintenance failed; the next scheduled attempt will retry',
+      'Request content capacity must be a whole number of bytes between 0 and 9007199254740991',
+    ]
+    const translations: Record<string, string> = resource.translation
+    for (const key of keys) {
+      const value = translations[key]
+      expect(value, `${language}: ${key}`).toBeTypeOf('string')
+      expect(value?.trim(), `${language}: ${key}`).toBeTruthy()
+      expect(value?.match(/{{[^{}]+}}/g)?.sort() ?? []).toEqual(
+        key.match(/{{[^{}]+}}/g)?.sort() ?? []
+      )
+      if (language === 'en') expect(value).toBe(key)
+      else expect(value).not.toBe(key)
+    }
+
+    const translationsInstance = createInstance()
+    await translationsInstance.init({
+      lng: language,
+      fallbackLng: false,
+      resources: { [language]: resource },
+      nsSeparator: false,
+      interpolation: { escapeValue: false },
+    })
+    const client = new QueryClient({
+      defaultOptions: {
+        queries: { retry: false },
+        mutations: { retry: false },
+      },
+    })
+    clients.push(client)
+    render(
+      <I18nextProvider i18n={translationsInstance}>
+        <QueryClientProvider client={client}>
+          <Fixture />
+        </QueryClientProvider>
+      </I18nextProvider>
+    )
+    expect(await screen.findByRole('spinbutton', { name: label })).toHaveValue(
+      0
+    )
+    expect(
+      screen.getByText(translations[keys[1]], { exact: true })
+    ).toBeVisible()
+  }
+)
+
+test.each(['-1', '-0.0000000001', '9007200'])(
+  'invalid capacity %s GB shows a field error without saving',
+  async (value) => {
+    const user = userEvent.setup()
+    await renderSettings()
+    const capacity = screen.getByRole('spinbutton', {
+      name: 'Request content capacity (GB)',
+    })
+    fireEvent.change(capacity, { target: { value } })
+    await user.click(screen.getByRole('button', { name: 'Save log settings' }))
+    await waitFor(() =>
+      expect(capacity).toHaveAttribute('aria-invalid', 'true')
+    )
+    expect(api.put).not.toHaveBeenCalled()
+  }
+)
+
+test.each([
+  {
+    used: 3250000000,
+    limit: 5000000000,
+    state: 'reusable',
+    message: 'Deleted request content space is reusable inside the database',
+  },
+  {
+    used: null,
+    limit: 0,
+    state: 'pending',
+    message: 'Request content usage has not been measured on this node',
+  },
+  {
+    used: 0,
+    limit: 3000000000,
+    state: 'deferred_writer',
+    message: 'Request content maintenance is deferred while writers are active',
+  },
+  {
+    used: 1,
+    limit: 3000000000,
+    state: 'pending_parts',
+    message: 'ClickHouse is waiting to remove inactive request content parts',
+  },
+])(
+  'capacity status displays $state without inventing measured bytes',
+  async ({ used, limit, state, message }) => {
+    vi.mocked(api.get).mockImplementation(async (url) => ({
+      data: {
+        success: true,
+        data:
+          url === '/api/option/log_storage'
+            ? {
+                tables: [],
+                capture_enabled: true,
+                capture_max_bytes: 262144,
+                capture_enabled_override: false,
+                capture_max_bytes_override: false,
+                request_content_capacity: {
+                  used_bytes: used,
+                  limit_bytes: limit,
+                  measured_at: 1806451200,
+                  last_sweep_at: 1806451200,
+                  last_reclaimed_at: 0,
+                  engine: 'postgres',
+                  reclaim_state: state,
+                },
+              }
+            : null,
+      },
+    }))
+    await renderSettings()
+    expect(await screen.findByText(message)).toBeVisible()
+    if (used === null) {
+      expect(
+        screen.queryByText(/Captured request content:/)
+      ).not.toBeInTheDocument()
+      expect(
+        screen.getByText('Request content capacity: Unlimited')
+      ).toBeVisible()
+    } else {
+      expect(screen.getByText(/Captured request content:/)).toHaveTextContent(
+        formatTimestampToDate(1806451200)
+      )
+      expect(screen.getByText(/Request content capacity:/)).toHaveTextContent(
+        limit === 5000000000 ? '5 GB' : '3 GB'
+      )
+    }
+  }
+)
 
 test('pending storage metadata does not block saving and later shows known, zero and estimated sizes', async () => {
   const user = userEvent.setup()
