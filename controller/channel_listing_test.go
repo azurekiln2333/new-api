@@ -1,6 +1,8 @@
 package controller
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -8,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
@@ -114,6 +117,168 @@ func TestChannelSearchHiddenPersistenceAndFiltering(t *testing.T) {
 	stored, err = model.GetChannelById(hidden.Id, true)
 	require.NoError(t, err)
 	assert.False(t, stored.Hidden)
+}
+
+func TestChannelSearchHiddenRoutingRevisionsRejectABA(t *testing.T) {
+	for _, action := range []string{"save route", "reset route", "move priority", "reset priority"} {
+		t.Run(action, func(t *testing.T) {
+			setupChannelCreateTest(t)
+			first := insertListedChannel(t, "visibility-aba-first", 1, "visibility-aba-model")
+			second := insertListedChannel(t, "visibility-aba-second", 1, "visibility-aba-model")
+			route, err := model.GetModelKeyRouteOrder("visibility-aba-model", "default")
+			require.NoError(t, err)
+			ids := []int64{second.KeyEntryIDs[0], first.KeyEntryIDs[0]}
+			route, err = model.SaveModelKeyRouteOrder(route.Model, route.Group, route.Revision, ids)
+			require.NoError(t, err)
+			priority, err := model.GetModelChannelPriorityOrder(route.Model, route.Group)
+			require.NoError(t, err)
+			priority, err = model.ReorderModelChannelPriority(model.ModelChannelPriorityMove{Model: route.Model, Group: route.Group, Revision: priority.Revision, ID: second.Id, TargetID: first.Id, Position: "before"})
+			require.NoError(t, err)
+			route, err = model.GetModelKeyRouteOrder(route.Model, route.Group)
+			require.NoError(t, err)
+			var routesBefore []model.ModelKeyRoute
+			var prioritiesBefore []model.ModelChannelPriority
+			require.NoError(t, model.DB.Order("scope_key, position").Find(&routesBefore).Error)
+			require.NoError(t, model.DB.Order("scope_key, channel_id").Find(&prioritiesBefore).Error)
+			for _, hidden := range []bool{true, false} {
+				response, raw := callChannelAPI(t, UpdateChannelHidden, http.MethodPost, "/api/channel/hidden", fmt.Sprintf(`{"hidden":%t}`, hidden), idParam(second.Id))
+				require.True(t, response.Success, raw)
+			}
+			freshRoute, err := model.GetModelKeyRouteOrder(route.Model, route.Group)
+			require.NoError(t, err)
+			freshPriority, err := model.GetModelChannelPriorityOrder(route.Model, route.Group)
+			require.NoError(t, err)
+			assert.Equal(t, route.Items, freshRoute.Items)
+			assert.Equal(t, priority.Items, freshPriority.Items)
+			assert.NotEqual(t, route.Revision, freshRoute.Revision, "hide then unhide still expires the old route editor")
+			assert.NotEqual(t, priority.Revision, freshPriority.Revision, "hide then unhide still expires priority Undo/reset")
+			body := map[string]any{"model": route.Model, "group": route.Group, "revision": route.Revision}
+			handler := SaveModelKeyRouteOrder
+			switch action {
+			case "save route":
+				body["entry_ids"] = []string{strconv.FormatInt(ids[0], 10), strconv.FormatInt(ids[1], 10)}
+			case "reset route":
+				handler = ResetModelKeyRouteOrder
+			case "move priority":
+				handler = ReorderModelChannelPriority
+				body["revision"], body["id"], body["target_id"], body["position"] = priority.Revision, first.Id, second.Id, "before"
+			case "reset priority":
+				handler = ResetModelChannelPriority
+				body["revision"] = priority.Revision
+			}
+			encoded, err := common.Marshal(body)
+			require.NoError(t, err)
+			response, raw := callChannelAPI(t, handler, http.MethodPost, "/api/channel/route", string(encoded))
+			assert.False(t, response.Success, raw)
+			var routesAfter []model.ModelKeyRoute
+			var prioritiesAfter []model.ModelChannelPriority
+			require.NoError(t, model.DB.Order("scope_key, position").Find(&routesAfter).Error)
+			require.NoError(t, model.DB.Order("scope_key, channel_id").Find(&prioritiesAfter).Error)
+			assert.Equal(t, routesBefore, routesAfter, "ABA conflicts leave persisted positions intact")
+			assert.Equal(t, prioritiesBefore, prioritiesAfter, "ABA conflicts leave every override intact")
+		})
+	}
+}
+
+func TestChannelSearchHiddenAtomicSyncAndOtherInfo(t *testing.T) {
+	setupChannelCreateTest(t)
+	channel := insertListedChannel(t, "visibility-atomic", 1, "visibility-atomic-model")
+	require.NoError(t, model.DB.Model(&model.Channel{}).Where("id = ?", channel.Id).UpdateColumn("other_info", `{"balance_note":"preserve","status_reason":"manual note"}`).Error)
+	route, err := model.GetModelKeyRouteOrder("visibility-atomic-model", "default")
+	require.NoError(t, err)
+	const callback = "test:visibility-sync-rollback"
+	require.NoError(t, model.DB.Callback().Create().Before("gorm:create").Register(callback, func(tx *gorm.DB) {
+		if tx.Statement.Schema != nil && tx.Statement.Schema.Name == "SystemTask" {
+			tx.AddError(errors.New("visibility sync unavailable"))
+		}
+	}))
+	t.Cleanup(func() { require.NoError(t, model.DB.Callback().Create().Remove(callback)) })
+	response, raw := callChannelAPI(t, UpdateChannelHidden, http.MethodPost, "/api/channel/hidden", `{"hidden":true}`, idParam(channel.Id))
+	assert.False(t, response.Success, "visibility and its durable revision must commit together: %s", raw)
+	require.NoError(t, model.DB.Callback().Create().Remove(callback))
+	stored, err := model.GetChannelById(channel.Id, true)
+	require.NoError(t, err)
+	assert.False(t, stored.Hidden, "a failed sync write rolls back hidden too")
+	unchanged, err := model.GetModelKeyRouteOrder(route.Model, route.Group)
+	require.NoError(t, err)
+	assert.Equal(t, route.Revision, unchanged.Revision)
+	response, raw = callChannelAPI(t, UpdateChannelHidden, http.MethodPost, "/api/channel/hidden", `{"hidden":true}`, idParam(channel.Id))
+	require.True(t, response.Success, raw)
+	stored, err = model.GetChannelById(channel.Id, true)
+	require.NoError(t, err)
+	var info map[string]common.RawMessage
+	require.NoError(t, common.UnmarshalJsonStr(stored.OtherInfo, &info))
+	assert.JSONEq(t, `"preserve"`, string(info["balance_note"]))
+	assert.JSONEq(t, `"manual note"`, string(info["status_reason"]))
+	var epoch string
+	require.NoError(t, common.Unmarshal(info["visibility_revision"], &epoch), "the persistent revision is an exact decimal string")
+	revision, err := strconv.ParseInt(epoch, 10, 64)
+	require.NoError(t, err)
+	assert.Positive(t, revision)
+	var syncTask model.SystemTask
+	require.NoError(t, model.DB.First(&syncTask, revision).Error)
+	assert.Equal(t, model.SyncTaskType(model.SyncTopicChannels), syncTask.Type)
+	before := stored.OtherInfo
+	response, raw = callChannelAPI(t, UpdateChannelHidden, http.MethodPost, "/api/channel/hidden", `{"hidden":true}`, idParam(channel.Id))
+	require.True(t, response.Success, raw)
+	stored, err = model.GetChannelById(channel.Id, true)
+	require.NoError(t, err)
+	assert.Equal(t, before, stored.OtherInfo, "an unchanged flag preserves the revision")
+	require.NoError(t, model.DB.Model(&model.Channel{}).Where("id = ?", channel.Id).UpdateColumn("other_info", "{malformed").Error)
+	response, raw = callChannelAPI(t, UpdateChannelHidden, http.MethodPost, "/api/channel/hidden", `{"hidden":false}`, idParam(channel.Id))
+	assert.False(t, response.Success, raw)
+	stored, err = model.GetChannelById(channel.Id, true)
+	require.NoError(t, err)
+	assert.True(t, stored.Hidden)
+	assert.Equal(t, "{malformed", stored.OtherInfo, "invalid stored metadata is not replaced with an invented empty object")
+}
+
+func TestChannelSearchHiddenWaitsForCurrentRowAndKeepsOtherInfo(t *testing.T) {
+	setupChannelCreateTest(t)
+	channel := insertListedChannel(t, "visibility-row-lock", 1, "visibility-row-lock-model")
+	entered, release := make(chan struct{}), make(chan struct{})
+	writer := make(chan error, 1)
+	var releaseOnce sync.Once
+	t.Cleanup(func() { releaseOnce.Do(func() { close(release) }) })
+	go func() {
+		writer <- model.ChannelBudgetTransaction(t.Context(), channel.Id, func(tx *gorm.DB) error {
+			if err := tx.Model(&model.Channel{}).Where("id = ?", channel.Id).UpdateColumn("other_info", `{"concurrent_note":"kept exactly","status_time":123}`).Error; err != nil {
+				return err
+			}
+			close(entered)
+			<-release
+			return nil
+		})
+	}()
+	select {
+	case <-entered:
+	case err := <-writer:
+		t.Fatalf("concurrent writer failed before its lock: %v", err)
+	case <-t.Context().Done():
+		t.Fatal("concurrent writer did not acquire its row")
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
+	defer cancel()
+	recorder := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(recorder)
+	c.Request = httptest.NewRequest(http.MethodPost, "/api/channel/hidden", strings.NewReader(`{"hidden":true}`)).WithContext(ctx)
+	c.Request.Header.Set("Content-Type", "application/json")
+	c.Params = gin.Params{idParam(channel.Id)}
+	UpdateChannelHidden(c)
+	var rejected channelAPIResponse
+	require.NoError(t, common.Unmarshal(recorder.Body.Bytes(), &rejected))
+	assert.False(t, rejected.Success, "hidden update waits for the uncommitted row: %s", recorder.Body.String())
+	releaseOnce.Do(func() { close(release) })
+	require.NoError(t, <-writer)
+	response, raw := callChannelAPI(t, UpdateChannelHidden, http.MethodPost, "/api/channel/hidden", `{"hidden":true}`, idParam(channel.Id))
+	require.True(t, response.Success, raw)
+	stored, err := model.GetChannelById(channel.Id, true)
+	require.NoError(t, err)
+	var info map[string]common.RawMessage
+	require.NoError(t, common.UnmarshalJsonStr(stored.OtherInfo, &info))
+	assert.JSONEq(t, `"kept exactly"`, string(info["concurrent_note"]))
+	assert.Equal(t, "123", string(info["status_time"]))
+	assert.True(t, stored.Hidden)
 }
 
 func TestChannelSearchHiddenMigrationKeepsExistingChannelsVisible(t *testing.T) {

@@ -836,6 +836,120 @@ func TestModelChannelPriorityDatabaseMatrix(t *testing.T) {
 				assert.NotEqual(t, groupAfterAll.Revision, groupAfterChannel.Revision)
 			})
 
+			t.Run("hidden-only models disappear and shared catalogs retain visible sources", func(t *testing.T) {
+				visible := addCandidates("visibility-catalog-shared", "visible-group", 100)[0]
+				hidden := addCandidates("visibility-catalog-shared", "hidden-group", 500)[0]
+				only := addCandidates("visibility-catalog-only", "hidden-group", 500)[0]
+				legacy := addCandidates("visibility-catalog-legacy", "legacy-group", 90)[0]
+				require.NoError(t, db.Model(&Channel{}).Where("id IN ?", []int{hidden.Id, only.Id}).UpdateColumn("hidden", true).Error)
+				require.NoError(t, db.Model(&Channel{}).Where("id = ?", legacy.Id).UpdateColumn("hidden", nil).Error)
+				require.NoError(t, db.Create(&[]ModelChannelPriority{
+					{ScopeKey: modelChannelPriorityScopeKey("visibility-catalog-shared", "visible-group"), Model: "visibility-catalog-shared", GroupName: "visible-group", ChannelId: visible.Id, Priority: 120},
+					{ScopeKey: modelChannelPriorityScopeKey("visibility-catalog-shared", "hidden-group"), Model: "visibility-catalog-shared", GroupName: "hidden-group", ChannelId: hidden.Id, Priority: 600},
+				}).Error)
+				catalog, err := GetModelChannelPriorityModels()
+				require.NoError(t, err)
+				byName := make(map[string]ModelChannelPriorityModel, len(catalog))
+				for _, item := range catalog {
+					byName[item.Model] = item
+				}
+				assert.NotContains(t, byName, "visibility-catalog-only")
+				assert.Equal(t, ModelChannelPriorityModel{Model: "visibility-catalog-shared", ChannelCount: 1, Groups: []string{"visible-group"}, OverrideScopes: []string{"visible-group"}}, byName["visibility-catalog-shared"])
+				assert.Equal(t, ModelChannelPriorityModel{Model: "visibility-catalog-legacy", ChannelCount: 1, Groups: []string{"legacy-group"}, OverrideScopes: []string{}}, byName["visibility-catalog-legacy"], "legacy NULL means visible")
+				hiddenOrder, err := GetModelChannelPriorityOrder("visibility-catalog-shared", "hidden-group")
+				require.NoError(t, err)
+				assert.Equal(t, []ModelChannelPriorityItem{}, hiddenOrder.Items)
+				require.NoError(t, db.Model(&Channel{}).Where("id = ?", hidden.Id).UpdateColumn("hidden", false).Error)
+				unhidden, err := GetModelChannelPriorityModels()
+				require.NoError(t, err)
+				for _, item := range unhidden {
+					if item.Model == "visibility-catalog-shared" {
+						assert.Equal(t, 2, item.ChannelCount)
+						assert.Equal(t, []string{"hidden-group", "visible-group"}, item.Groups)
+						assert.Equal(t, []string{"hidden-group", "visible-group"}, item.OverrideScopes)
+					}
+				}
+			})
+
+			t.Run("visible priority mutations and resets retain hidden overrides", func(t *testing.T) {
+				channels := addCandidates("visibility-priority", "default,second", 100, 90, 80)
+				for _, group := range []string{"", "default"} {
+					for index, value := range []int64{300, 200, 100} {
+						require.NoError(t, db.Create(&ModelChannelPriority{ScopeKey: modelChannelPriorityScopeKey("visibility-priority", group), Model: "visibility-priority", GroupName: group, ChannelId: channels[index].Id, Priority: value}).Error)
+					}
+				}
+				initial, err := GetModelChannelPriorityOrder("visibility-priority", "default")
+				require.NoError(t, err)
+				hiddenBefore := storedRows("visibility-priority", "default")[1]
+				for _, row := range storedRows("visibility-priority", "default") {
+					if row.ChannelId == channels[1].Id {
+						hiddenBefore = row
+					}
+				}
+				require.NoError(t, db.Model(&Channel{}).Where("id = ?", channels[1].Id).UpdateColumn("hidden", true).Error)
+				visible, err := GetModelChannelPriorityOrder("visibility-priority", "default")
+				require.NoError(t, err)
+				assert.NotEqual(t, initial.Revision, visible.Revision)
+				require.Len(t, visible.Items, 2)
+				assert.Equal(t, channels[0].Id, visible.Items[0].ID)
+				assert.Equal(t, channels[2].Id, visible.Items[1].ID)
+				move := ModelChannelPriorityMove{Model: "visibility-priority", Group: "default", Revision: initial.Revision, ID: channels[2].Id, TargetID: channels[0].Id, Position: "before"}
+				_, err = ReorderModelChannelPriority(move)
+				assert.ErrorIs(t, err, ErrModelPriorityConflict)
+				_, err = ResetModelChannelPriority("visibility-priority", "default", initial.Revision)
+				assert.ErrorIs(t, err, ErrModelPriorityConflict)
+				move.Revision = visible.Revision
+				applied, err := ReorderModelChannelPriority(move)
+				require.NoError(t, err)
+				assert.Equal(t, channels[2].Id, applied.Items[0].ID)
+				for _, change := range applied.Changes {
+					assert.NotEqual(t, channels[1].Id, change.ID, "hidden priorities never materialize in a visible move")
+				}
+				reloaded, err := GetModelChannelPriorityOrder("visibility-priority", "default")
+				require.NoError(t, err)
+				assert.Equal(t, applied.Revision, reloaded.Revision)
+				_, err = UpdateChannelOtherInfoLocked(t.Context(), channels[0].Id, func(current *Channel) (map[string]any, error) {
+					info := current.GetOtherInfo()
+					info["balance_note"] = "unrelated balance refresh"
+					current.SetOtherInfo(info)
+					return map[string]any{}, nil
+				})
+				require.NoError(t, err)
+				afterBalance, err := GetModelChannelPriorityOrder("visibility-priority", "default")
+				require.NoError(t, err)
+				assert.Equal(t, applied.Revision, afterBalance.Revision, "unrelated metadata must not invalidate Undo")
+				undo := ModelChannelPriorityMove{Model: "visibility-priority", Group: "default", Revision: applied.Revision}
+				for _, change := range applied.Changes {
+					undo.Restore = append(undo.Restore, ModelChannelPriorityChange{ID: change.ID, Previous: change.Priority, Priority: change.Previous})
+				}
+				restored, err := ReorderModelChannelPriority(undo)
+				require.NoError(t, err, "the committed response revision supports Undo")
+				assert.Equal(t, visible.Items, restored.Items)
+				for _, group := range []string{"default", ""} {
+					order, err := GetModelChannelPriorityOrder("visibility-priority", group)
+					require.NoError(t, err)
+					reset, err := ResetModelChannelPriority("visibility-priority", group, order.Revision)
+					require.NoError(t, err)
+					for _, change := range reset.Changes {
+						assert.NotEqual(t, channels[1].Id, change.ID)
+					}
+					rows := storedRows("visibility-priority", group)
+					require.Len(t, rows, 1)
+					assert.Equal(t, channels[1].Id, rows[0].ChannelId)
+					assert.Equal(t, int64(200), rows[0].Priority)
+					if group == "default" {
+						assert.Equal(t, hiddenBefore, rows[0])
+					}
+				}
+				require.NoError(t, db.Model(&Channel{}).Where("id = ?", channels[1].Id).UpdateColumn("hidden", false).Error)
+				unhidden, err := GetModelChannelPriorityOrder("visibility-priority", "default")
+				require.NoError(t, err)
+				require.Len(t, unhidden.Items, 3)
+				assert.Equal(t, channels[1].Id, unhidden.Items[0].ID)
+				assert.Equal(t, int64(200), unhidden.Items[0].EffectivePriority)
+				assert.Equal(t, "group", unhidden.Items[0].Source)
+			})
+
 			t.Run("channel delete paths prune override rows", func(t *testing.T) {
 				priority, weight := int64(100), uint(1)
 				addChannel := func(name string, status int) Channel {
