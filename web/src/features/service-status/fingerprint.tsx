@@ -495,14 +495,16 @@ function FingerprintConsole({ identity }: { identity: string }) {
     retry: false,
     meta: { errorToast: false },
   })
-  const selectedChannel = selectedChannelQuery.isSuccess
-    ? selectedChannelQuery.data?.data?.items.find(
-        (channel) => String(channel.id) === channelId
-      )
-    : undefined
+  const selectedChannel =
+    selectedChannelQuery.isSuccess && !selectedChannelQuery.isFetching
+      ? selectedChannelQuery.data?.data?.items.find(
+          (channel) => String(channel.id) === channelId
+        )
+      : undefined
   const selectedChannelReady = !!selectedChannel
   const selectedChannelUnavailable =
     !!channelId &&
+    !selectedChannelQuery.isFetching &&
     (selectedChannelQuery.isError ||
       (selectedChannelQuery.isSuccess && !selectedChannel))
   let selectedChannelLabel = `#${channelId}`
