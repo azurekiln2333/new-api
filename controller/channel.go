@@ -252,6 +252,11 @@ type channelOption struct {
 // capped), so neither a large page request nor a long id list can widen the
 // query. `keyword` narrows by id/name/models for a searchable dropdown.
 func GetChannelOptions(c *gin.Context) {
+	includeModels := c.Query("include_models") != "false"
+	selectedColumns := "id, name, models"
+	if !includeModels {
+		selectedColumns = "id, name"
+	}
 	const (
 		defaultPageSize = 30
 		maxPageSize     = 100
@@ -301,11 +306,12 @@ func GetChannelOptions(c *gin.Context) {
 	rows := make([]optionRow, 0)
 	optionQuery := model.DB.WithContext(c.Request.Context()).
 		Model(&model.Channel{}).
-		Select("id, name, models")
+		Select(selectedColumns).
+		Where("(hidden = ? OR hidden IS NULL)", false)
 	if keyword := strings.TrimSpace(c.Query("keyword")); keyword != "" {
 		// id/name/models is the same searchable surface the console dropdown
 		// exposes; key and base_url stay out of a read-only projection.
-		optionQuery = optionQuery.Where("id = ? OR name LIKE ? OR models LIKE ?",
+		optionQuery = optionQuery.Where("(id = ? OR name LIKE ? OR models LIKE ?)",
 			common.String2Int(keyword), "%"+keyword+"%", "%"+keyword+"%")
 	}
 	var matched int64
@@ -342,7 +348,8 @@ func GetChannelOptions(c *gin.Context) {
 			var extra []optionRow
 			if err := model.DB.WithContext(c.Request.Context()).
 				Model(&model.Channel{}).
-				Select("id, name, models").
+				Select(selectedColumns).
+				Where("(hidden = ? OR hidden IS NULL)", false).
 				Where("id IN ?", missing).
 				Order("id desc").
 				Limit(maxHydratedIds).
