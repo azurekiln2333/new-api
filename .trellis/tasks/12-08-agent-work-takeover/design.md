@@ -86,3 +86,9 @@ The raw-log work has two separate blockers: absent browser helpers and an old lo
 ## Rollback and preservation
 
 Do not reset shared worktrees, delete uncommitted files or force-push inherited branches. Preserve obsolete unique branch commits with archive tags before branch cleanup. Move verified retired worktrees with `git worktree move` into the recycle directory, checking resolved source/destination paths first. Revert an accepted feature through a reviewed Git change when needed; do not perform production data rollback as part of this task.
+
+## R27 — identical effective group model presentation
+
+Compose the existing ChannelGroupModels feature component with resolveGroupModelVisibility. Partition its effective, deduplicated model lists by exact model membership; the existing resolver already emits channel model order. Preserve the resolver and stored settings. Reuse GroupBadge for constituent group names, and the existing translated All label when multiple configured groups collapse into one bucket. Keep bucket order by the first constituent group. Empty effective sets form an ordinary distinct bucket and retain the existing empty rendering. Keep the current bounded list/grid composition, allowing group badges to wrap. No shared UI component changes are required.
+
+Extend the existing channel-details-drawer unit suite and the existing channel-hidden browser suite to exercise all-identical, one-different, several-equivalent, all-distinct, whitelist order/duplicates, empty/public-private and single-group behavior. Hosted browser acceptance covers actual drawer models and group labels at desktop/320/375px with screenshots and geometry assertions. No new suite or locale key is planned.

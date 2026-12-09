@@ -4,6 +4,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/QuantumNous/new-api/common"
@@ -92,6 +93,12 @@ func AppendRelayLogAdminInfo(ctx *gin.Context, relayInfo *relaycommon.RelayInfo,
 		if len(relayInfo.RequestPluginSteps) > 0 {
 			other.SetAdmin("request_plugins", relayInfo.RequestPluginSteps)
 		}
+	}
+	if allocation, ok := common.GetContextKeyType[model.ChannelAllocation](ctx, constant.ContextKeyChannelAllocation); ok &&
+		allocation.EntryID > 0 && allocation.ChannelID > 0 && allocation.ChannelID == common.GetContextKeyInt(ctx, constant.ContextKeyChannelId) {
+		other.SetAdmin("key_entry_id", strconv.FormatInt(allocation.EntryID, 10))
+		other.SetAdmin("key_name", allocation.Name)
+		other.SetAdmin("key_remark", allocation.Remark)
 	}
 	if common.GetContextKeyBool(ctx, constant.ContextKeyChannelIsMultiKey) {
 		other.SetAdmin("is_multi_key", true)

@@ -47,7 +47,20 @@ export function RedemptionsDetailsDialog(props: {
         { label: t('ID'), value: String(redemption.id) },
         { label: t('Name'), value: redemption.name },
         { label: t('Status'), value: `${status} (${redemption.status})` },
-        { label: t('Quota'), value: formatQuota(redemption.quota) },
+        {
+          label: t('Type'),
+          value: t(
+            redemption.kind === 'subscription' ? 'Subscription' : 'Quota'
+          ),
+        },
+        redemption.kind === 'subscription'
+          ? {
+              label: t('Subscription plan'),
+              value:
+                redemption.subscription_plan_title ||
+                `#${redemption.subscription_plan_id}`,
+            }
+          : { label: t('Quota'), value: formatQuota(redemption.quota) },
         { label: t('Created by'), value: String(redemption.user_id) },
         {
           label: t('Created time'),

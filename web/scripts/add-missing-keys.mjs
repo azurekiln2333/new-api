@@ -3335,6 +3335,111 @@ for (const [locale, translations] of Object.entries(
   Object.assign(newKeys[locale], translations)
 }
 
+const subscriptionCodeTranslations = {
+  en: {
+    'Subscription plan': 'Subscription plan',
+    'Select a subscription plan': 'Select a subscription plan',
+    'Generate codes': 'Generate codes',
+    'Redeem-code only': 'Redeem-code only',
+    'This plan is available only through redemption codes':
+      'This plan is available only through redemption codes',
+    'Subscription redeemed successfully': 'Subscription redeemed successfully',
+    'Subscription redeemed, plan: {{plan}}, code ID {{id}}':
+      'Subscription redeemed, plan: {{plan}}, code ID {{id}}',
+    'Invalid redemption code type': 'Invalid redemption code type',
+    'Generated in batches of up to 100. Completed batches remain available in create history.':
+      'Generated in batches of up to 100. Completed batches remain available in create history.',
+  },
+  zh: {
+    'Subscription plan': '订阅套餐',
+    'Select a subscription plan': '选择订阅套餐',
+    'Generate codes': '生成兑换码',
+    'Redeem-code only': '仅限兑换码兑换',
+    'This plan is available only through redemption codes':
+      '此套餐仅可通过兑换码获取',
+    'Subscription redeemed successfully': '订阅兑换成功',
+    'Subscription redeemed, plan: {{plan}}, code ID {{id}}':
+      '订阅兑换成功，套餐：{{plan}}，兑换码 ID {{id}}',
+    'Invalid redemption code type': '兑换码类型无效',
+    'Generated in batches of up to 100. Completed batches remain available in create history.':
+      '每批最多生成 100 个，已完成的批次可在创建历史中查看。',
+  },
+  'zh-TW': {
+    'Subscription plan': '訂閱方案',
+    'Select a subscription plan': '選擇訂閱方案',
+    'Generate codes': '產生兌換碼',
+    'Redeem-code only': '僅限兌換碼兌換',
+    'This plan is available only through redemption codes':
+      '此方案僅可透過兌換碼取得',
+    'Subscription redeemed successfully': '訂閱兌換成功',
+    'Subscription redeemed, plan: {{plan}}, code ID {{id}}':
+      '訂閱兌換成功，方案：{{plan}}，兌換碼 ID {{id}}',
+    'Invalid redemption code type': '兌換碼類型無效',
+    'Generated in batches of up to 100. Completed batches remain available in create history.':
+      '每批最多產生 100 個，已完成的批次可在建立歷史中查看。',
+  },
+  fr: {
+    'Subscription plan': 'Offre d’abonnement',
+    'Select a subscription plan': 'Choisir une offre d’abonnement',
+    'Generate codes': 'Générer des codes',
+    'Redeem-code only': 'Par code uniquement',
+    'This plan is available only through redemption codes':
+      'Cette offre est disponible uniquement par code',
+    'Subscription redeemed successfully': 'Abonnement activé par code',
+    'Subscription redeemed, plan: {{plan}}, code ID {{id}}':
+      'Abonnement activé, offre : {{plan}}, ID du code {{id}}',
+    'Invalid redemption code type': 'Type de code invalide',
+    'Generated in batches of up to 100. Completed batches remain available in create history.':
+      'Générés par lots de 100 au maximum. Les lots terminés restent disponibles dans l’historique de création.',
+  },
+  ja: {
+    'Subscription plan': 'サブスクリプションプラン',
+    'Select a subscription plan': 'サブスクリプションプランを選択',
+    'Generate codes': 'コードを生成',
+    'Redeem-code only': '引き換えコード専用',
+    'This plan is available only through redemption codes':
+      'このプランは引き換えコードでのみ利用できます',
+    'Subscription redeemed successfully': 'サブスクリプションを引き換えました',
+    'Subscription redeemed, plan: {{plan}}, code ID {{id}}':
+      'サブスクリプションを引き換えました。プラン：{{plan}}、コード ID {{id}}',
+    'Invalid redemption code type': '引き換えコードの種類が無効です',
+    'Generated in batches of up to 100. Completed batches remain available in create history.':
+      '1 回に最大 100 個ずつ生成します。完了したバッチは作成履歴から確認できます。',
+  },
+  ru: {
+    'Subscription plan': 'План подписки',
+    'Select a subscription plan': 'Выберите план подписки',
+    'Generate codes': 'Создать коды',
+    'Redeem-code only': 'Только по коду',
+    'This plan is available only through redemption codes':
+      'Этот план доступен только по коду активации',
+    'Subscription redeemed successfully': 'Подписка активирована по коду',
+    'Subscription redeemed, plan: {{plan}}, code ID {{id}}':
+      'Подписка активирована, план: {{plan}}, ID кода {{id}}',
+    'Invalid redemption code type': 'Недопустимый тип кода активации',
+    'Generated in batches of up to 100. Completed batches remain available in create history.':
+      'Коды создаются партиями до 100 штук. Готовые партии доступны в истории создания.',
+  },
+  vi: {
+    'Subscription plan': 'Gói đăng ký',
+    'Select a subscription plan': 'Chọn gói đăng ký',
+    'Generate codes': 'Tạo mã',
+    'Redeem-code only': 'Chỉ nhận qua mã đổi',
+    'This plan is available only through redemption codes':
+      'Gói này chỉ có thể nhận qua mã đổi',
+    'Subscription redeemed successfully': 'Đổi mã đăng ký thành công',
+    'Subscription redeemed, plan: {{plan}}, code ID {{id}}':
+      'Đã đổi mã đăng ký, gói: {{plan}}, ID mã {{id}}',
+    'Invalid redemption code type': 'Loại mã đổi không hợp lệ',
+    'Generated in batches of up to 100. Completed batches remain available in create history.':
+      'Mỗi đợt tạo tối đa 100 mã. Các đợt đã hoàn tất vẫn có trong lịch sử tạo.',
+  },
+}
+
+for (const locale of followUpTranslationLocales) {
+  Object.assign(newKeys[locale], subscriptionCodeTranslations[locale])
+}
+
 async function main() {
   let totalAdded = 0
   let translationsToApply = newKeys

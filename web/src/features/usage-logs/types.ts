@@ -262,6 +262,10 @@ export interface LogOtherData {
     request_plugins?: RequestPluginAdminStep[]
     is_multi_key?: boolean
     multi_key_index?: number
+    /** Selected allocation snapshot; old logs retain only their recorded index. */
+    key_entry_id?: string
+    key_name?: string
+    key_remark?: string
     use_channel?: number[]
     local_count_tokens?: boolean
     usage_billing_path?: UsageBillingPath | string

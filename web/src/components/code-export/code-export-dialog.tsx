@@ -34,6 +34,7 @@ import { useAuthStore } from '@/stores/auth-store'
 import {
   downloadCodeExport,
   fetchCodeExport,
+  type CodeExportFilters,
   type CodeExportFormat,
   type CodeExportRequest,
   type CodeExportScope,
@@ -42,7 +43,7 @@ import {
 export type CodeExportSelection =
   | { kind: 'ids'; ids: number[] }
   | { kind: 'batch'; operationId: string }
-  | { kind: 'filter'; keyword: string; status: string }
+  | ({ kind: 'filter' } & CodeExportFilters)
 
 export type CodeExportDialogProps = {
   scope: CodeExportScope
@@ -118,6 +119,8 @@ export function CodeExportDialog(props: CodeExportDialogProps) {
       } else {
         request.keyword = props.selection.keyword
         request.status = props.selection.status
+        request.redemptionKind = props.selection.redemptionKind
+        request.subscriptionPlanId = props.selection.subscriptionPlanId
       }
       const blob = await fetchCodeExport(request, controller.signal)
       assertCurrentViewer()
