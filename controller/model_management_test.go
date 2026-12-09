@@ -538,11 +538,11 @@ export function parseTaskResult() { return {}; }
 
 				var response struct {
 					Success bool `json:"success"`
-					Data struct {
+					Data    struct {
 						Items []struct {
-							ChannelID int `json:"channel_id"`
-							EntryID string `json:"entry_id"`
-							ConcurrencyLimit int `json:"concurrency_limit"`
+							ChannelID        int    `json:"channel_id"`
+							EntryID          string `json:"entry_id"`
+							ConcurrencyLimit int    `json:"concurrency_limit"`
 						} `json:"items"`
 					} `json:"data"`
 				}
@@ -555,9 +555,9 @@ export function parseTaskResult() { return {}; }
 					limits[item.EntryID] = item.ConcurrencyLimit
 				}
 				assert.Equal(t, map[string]int{
-					channel.KeyEntryIDStrings[0]: 7,
-					channel.KeyEntryIDStrings[1]: 0,
-					channel.KeyEntryIDStrings[2]: 3,
+					channel.KeyEntryIDStrings[0]:        7,
+					channel.KeyEntryIDStrings[1]:        0,
+					channel.KeyEntryIDStrings[2]:        3,
 					privateChannel.KeyEntryIDStrings[0]: 3,
 				}, limits)
 				assert.NotContains(t, recorder.Body.String(), "route-limit-private-seven")

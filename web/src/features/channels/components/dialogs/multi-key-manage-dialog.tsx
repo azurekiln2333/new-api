@@ -1753,7 +1753,9 @@ export function MultiKeyManageDialog({
             if (!mutationInProgress) onOpenChange(next)
           }}
           title={t('Multi-Key Management')}
-          description={t('Manage multi-key status and configuration for this channel')}
+          description={t(
+            'Manage multi-key status and configuration for this channel'
+          )}
         >
           {statusContent}
         </Dialog>
@@ -1814,7 +1816,9 @@ export function MultiKeyManageDialog({
                   type='button'
                   variant='outline'
                   disabled={mutationInProgress || revision == null}
-                  onClick={batchAppend ? () => setBatchAppend(false) : openBatchAppend}
+                  onClick={
+                    batchAppend ? () => setBatchAppend(false) : openBatchAppend
+                  }
                 >
                   {batchAppend ? t('Add allocation') : t('Batch Add')}
                 </Button>
@@ -1881,7 +1885,9 @@ export function MultiKeyManageDialog({
               if (!mutationInProgress) onOpenChange(next)
             }}
             title={t('Multi-Key Management')}
-            description={t('Manage multi-key status and configuration for this channel')}
+            description={t(
+              'Manage multi-key status and configuration for this channel'
+            )}
           >
             {singleKeyContent}
           </Dialog>
