@@ -13,9 +13,12 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/HugoSmits86/nativewebp"
 	"github.com/QuantumNous/new-api/common"
@@ -654,6 +657,189 @@ func TestPlaygroundChannelNavigationOptionValidationAndFailures(t *testing.T) {
 				require.NoError(t, common.Unmarshal(response.Body.Bytes(), &body))
 				assert.False(t, body.Success, "storage errors cannot publish partial options or hydration")
 				assert.NotContains(t, response.Body.String(), `"data"`)
+			}
+		})
+	}
+}
+
+// This opt-in hosted evidence uses real handlers and databases. Timing is an
+// observation, while correctness and request/query bounds remain deterministic.
+func TestPlaygroundChannelNavigationPerformanceEvidence(t *testing.T) {
+	if os.Getenv("CHANNEL_SELECTION_PERF") != "1" {
+		t.Skip("hosted channel selection performance evidence is opt-in")
+	}
+	variant := os.Getenv("CHANNEL_SELECTION_VARIANT")
+	require.Contains(t, []string{"before", "after"}, variant)
+	for _, fixture := range []struct {
+		channels int
+		keys     int
+		active   bool
+	}{{0, 1, false}, {1, 1, false}, {200, 1, false}, {201, 1, false}, {1000, 1, false}, {201, 1, true}, {201, 4, true}} {
+		t.Run(fmt.Sprintf("channels=%d/keys=%d/active=%t", fixture.channels, fixture.keys, fixture.active), func(t *testing.T) {
+			rootID := setupChannelCreateTest(t)
+			if fixture.active {
+				t.Setenv("CHANNEL_BUDGET_ENABLED", "true")
+				t.Setenv("BATCH_UPDATE_ENABLED", "false")
+				previousBatch := common.BatchUpdateEnabled
+				common.BatchUpdateEnabled = false
+				t.Cleanup(func() { common.BatchUpdateEnabled = previousBatch })
+				require.NoError(t, model.InitializeChannelBudgets())
+			}
+			models := make([]string, 64)
+			for i := range models {
+				models[i] = fmt.Sprintf("selection-model-%02d", i)
+			}
+			var newestID int
+			createdIDs := make(map[int]bool, fixture.channels)
+			for i := range fixture.channels {
+				channel := &model.Channel{
+					Name: fmt.Sprintf("selection-channel-%04d", i), Type: constant.ChannelTypeOpenAI,
+					Status: common.ChannelStatusEnabled, Group: "default", Models: strings.Join(models, ","),
+					Key: strings.TrimSuffix(strings.Repeat("selection-fixture-key\n", fixture.keys), "\n"),
+					ChannelInfo: model.ChannelInfo{IsMultiKey: fixture.keys > 1, MultiKeySize: fixture.keys},
+				}
+				require.NoError(t, channel.Insert())
+				newestID = channel.Id
+				createdIDs[channel.Id] = true
+			}
+			type queryCounts struct {
+				Statements int   `json:"statements"`
+				Rows       int64 `json:"rows"`
+			}
+			counts := make(map[string]queryCounts)
+			var countLock sync.Mutex
+			const callback = "test:channel-selection-performance"
+			require.NoError(t, model.DB.Callback().Query().After("gorm:query").Register(callback, func(tx *gorm.DB) {
+				countLock.Lock()
+				defer countLock.Unlock()
+				value := counts[tx.Statement.Table]
+				value.Statements++
+				value.Rows += max(tx.RowsAffected, 0)
+				counts[tx.Statement.Table] = value
+			}))
+			t.Cleanup(func() { require.NoError(t, model.DB.Callback().Query().Remove(callback)) })
+			targets := []string{"/pg/channels?group=default"}
+			if variant == "after" {
+				targets = append(targets, "/pg/channels/options?group=default&page_size=30", fmt.Sprintf("/pg/channels/selected?group=default&channel_id=%d", max(newestID, 1)))
+			}
+			for _, target := range targets {
+				for sample := range 6 {
+					countLock.Lock()
+					clear(counts)
+					countLock.Unlock()
+					started := time.Now()
+					response := runPlaygroundChannelRead(t, t.Context(), rootID, common.RoleRootUser, false, target)
+					elapsed := time.Since(started).Nanoseconds()
+					var body struct {
+						Success bool              `json:"success"`
+						Data    common.RawMessage `json:"data"`
+					}
+					require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+					require.NoError(t, common.Unmarshal(response.Body.Bytes(), &body))
+					require.True(t, body.Success, response.Body.String())
+					if strings.Contains(target, "/options?") {
+						var page struct {
+							Items []map[string]any `json:"items"`
+						}
+						require.NoError(t, common.Unmarshal(body.Data, &page))
+						require.Len(t, page.Items, min(fixture.channels, 30))
+						for _, item := range page.Items {
+							assert.Len(t, item, 2)
+						}
+					} else if strings.Contains(target, "/selected?") {
+						var selected *model.ChannelModelOption
+						require.NoError(t, common.Unmarshal(body.Data, &selected))
+						if fixture.channels == 0 {
+							assert.Nil(t, selected)
+						} else {
+							require.NotNil(t, selected)
+							assert.Equal(t, models, selected.Models)
+						}
+					} else {
+						var catalog []model.ChannelModelOption
+						require.NoError(t, common.Unmarshal(body.Data, &catalog))
+						require.Len(t, catalog, fixture.channels)
+						for _, item := range catalog {
+							assert.Equal(t, models, item.Models)
+						}
+					}
+					countLock.Lock()
+					channelReads, allocationReads := counts["channels"], counts["channel_key_entries"]
+					countLock.Unlock()
+					if strings.Contains(target, "/options?") {
+						assert.LessOrEqual(t, channelReads.Rows, int64(201))
+						assert.LessOrEqual(t, allocationReads.Rows, int64(200*fixture.keys))
+					} else if strings.Contains(target, "/selected?") {
+						assert.LessOrEqual(t, channelReads.Rows, int64(1))
+						assert.LessOrEqual(t, allocationReads.Rows, int64(fixture.keys))
+					}
+					if sample == 0 {
+						continue
+					}
+					countLock.Lock()
+					record, err := common.Marshal(map[string]any{
+						"variant": variant, "source_sha": os.Getenv("CHANNEL_SELECTION_SOURCE_SHA"), "dialect": common.MainDatabaseType(),
+						"channels": fixture.channels, "keys_per_channel": fixture.keys, "models_per_channel": len(models), "budgets_active": fixture.active,
+						"memory_cache": common.MemoryCacheEnabled, "target": target, "sample": sample, "elapsed_ns": elapsed, "bytes": response.Body.Len(), "queries": counts,
+					})
+					countLock.Unlock()
+					require.NoError(t, err)
+					t.Logf("CHANNEL_SELECTION_MEASUREMENT %s", record)
+				}
+			}
+			if variant == "after" {
+				found := make(map[int]bool, fixture.channels)
+				cursor := 0
+				requests, responseBytes := 0, 0
+				countLock.Lock()
+				clear(counts)
+				countLock.Unlock()
+				started := time.Now()
+				for {
+					target := "/pg/channels/options?group=default&page_size=30"
+					if cursor > 0 {
+						target += fmt.Sprintf("&cursor=%d", cursor)
+					}
+					response := runPlaygroundChannelRead(t, t.Context(), rootID, common.RoleRootUser, false, target)
+					requests++
+					responseBytes += response.Body.Len()
+					var body struct {
+						Success bool `json:"success"`
+						Data    struct {
+							Items []struct {
+								ID int `json:"id"`
+							} `json:"items"`
+							NextCursor *int `json:"next_cursor"`
+							HasMore    bool `json:"has_more"`
+						} `json:"data"`
+					}
+					require.NoError(t, common.Unmarshal(response.Body.Bytes(), &body))
+					require.True(t, body.Success, response.Body.String())
+					for _, item := range body.Data.Items {
+						require.True(t, createdIDs[item.ID])
+						require.False(t, found[item.ID])
+						found[item.ID] = true
+					}
+					if !body.Data.HasMore {
+						require.Nil(t, body.Data.NextCursor)
+						break
+					}
+					require.NotNil(t, body.Data.NextCursor)
+					if cursor > 0 {
+						require.Less(t, *body.Data.NextCursor, cursor)
+					}
+					cursor = *body.Data.NextCursor
+				}
+				assert.Len(t, found, fixture.channels, "all eligible channels remain reachable through bounded pages")
+				countLock.Lock()
+				record, err := common.Marshal(map[string]any{
+					"variant": variant, "source_sha": os.Getenv("CHANNEL_SELECTION_SOURCE_SHA"), "dialect": common.MainDatabaseType(),
+					"channels": fixture.channels, "keys_per_channel": fixture.keys, "budgets_active": fixture.active,
+					"target": "options_complete_traversal", "requests": requests, "bytes": responseBytes, "elapsed_ns": time.Since(started).Nanoseconds(), "queries": counts,
+				})
+				countLock.Unlock()
+				require.NoError(t, err)
+				t.Logf("CHANNEL_SELECTION_MEASUREMENT %s", record)
 			}
 		})
 	}
