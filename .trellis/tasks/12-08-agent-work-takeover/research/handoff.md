@@ -51,6 +51,22 @@ Clean, fully merged PR72/75 worktrees were detached and moved with
 remote feature branches were removed after successful ancestor checks. No
 unmerged worktree or branch was removed.
 
+Latest dispatch checkpoint (2026-12-09 11:45 +08:00): upstream socket/524/503
+failures recurred; preserved sessions/screens precede each `/new`. Fresh Herdr
+inventory again shows all four Pi working. Current p2 owns only the two-path
+PR73 import/hosted-format fix, then needs redispatch to the pending PR70 audit.
+p3 owns PR77's three dirty formatter paths and final source release; PR67's
+16-path integration task is saved externally in
+`pi-p3-next-concurrency-merge.txt` for dispatch after that release. It is not
+being edited by root. p4 continues PR76 and p5 the subscription NULL review.
+Do not infer delivery from working status. Complete prompts and live sessions
+are in the takeover snapshot directory; preserve unfinished trees.
+
+Also retired 23 already-clean worktrees' branch refs in ARecyclerBin after
+rechecking every head is an ancestor of main. Three corresponding remote refs
+still existed and were removed; the worktree files remain detached in place.
+The exact manifest is `merged-recycler-branches.json` in the snapshot directory.
+
 ## Supervisor pD recovery and priority integration — 2026-12-09
 
 Coordinator `wAC:pD`, session `01a25876-0eb7-7553-9e5f-1a0d85c73b0a`,
