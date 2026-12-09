@@ -130,39 +130,50 @@ func readAvailableChannelModels(ctx context.Context, groups []string, userID int
 		if hasMore {
 			channels = channels[:channelKeyEntryProjectionChunk]
 		}
-		if err := ProjectChannelKeyEntries(scope, projectionContext, channels, false); err != nil {
-			return nil, nil, false, err
-		}
-		channelIDs := make([]int64, 0, len(channels))
-		allocationIDs := make([]int64, 0)
-		for _, channel := range channels {
-			channelIDs = append(channelIDs, int64(channel.Id))
-			allocationIDs = append(allocationIDs, channel.KeyEntryIDs...)
-		}
 		channelExhausted := make(map[int64]bool)
 		keyExhausted := make(map[int64]bool)
-		if active {
-			for _, budget := range []struct {
-				scope     ChannelBudgetScopeType
-				ids       []int64
-				exhausted map[int64]bool
-			}{
-				{BudgetScopeChannel, channelIDs, channelExhausted},
-				{BudgetScopeKey, allocationIDs, keyExhausted},
-			} {
-				for chunk := range slices.Chunk(budget.ids, channelKeyEntryProjectionChunk) {
-					var accounts []ChannelBudgetAccount
-					if err := scope.WithContext(ctx).Where("scope_type = ? AND scope_id IN ?", budget.scope, chunk).Find(&accounts).Error; err != nil {
-						return nil, nil, false, err
-					}
-					for i := range accounts {
-						_, exhausted := budgetCapacity(&accounts[i])
-						budget.exhausted[accounts[i].ScopeId] = exhausted
+		hydratedUntil := 0
+		for index, channel := range channels {
+			if index == hydratedUntil {
+				// Dense option pages only need their requested allocations. A
+				// sparse page hydrates the remaining scan window once, avoiding
+				// one allocation query for every missing eligible result.
+				hydratedUntil = len(channels)
+				if read.pageSize > 0 && index == 0 {
+					hydratedUntil = min(read.pageSize, len(channels))
+				}
+				batch := channels[index:hydratedUntil]
+				if err := ProjectChannelKeyEntries(scope, projectionContext, batch, false); err != nil {
+					return nil, nil, false, err
+				}
+				channelIDs := make([]int64, 0, len(batch))
+				allocationIDs := make([]int64, 0)
+				for _, candidate := range batch {
+					channelIDs = append(channelIDs, int64(candidate.Id))
+					allocationIDs = append(allocationIDs, candidate.KeyEntryIDs...)
+				}
+				if active {
+					for _, budget := range []struct {
+						scope     ChannelBudgetScopeType
+						ids       []int64
+						exhausted map[int64]bool
+					}{
+						{BudgetScopeChannel, channelIDs, channelExhausted},
+						{BudgetScopeKey, allocationIDs, keyExhausted},
+					} {
+						for chunk := range slices.Chunk(budget.ids, channelKeyEntryProjectionChunk) {
+							var accounts []ChannelBudgetAccount
+							if err := scope.WithContext(ctx).Where("scope_type = ? AND scope_id IN ?", budget.scope, chunk).Find(&accounts).Error; err != nil {
+								return nil, nil, false, err
+							}
+							for i := range accounts {
+								_, exhausted := budgetCapacity(&accounts[i])
+								budget.exhausted[accounts[i].ScopeId] = exhausted
+							}
+						}
 					}
 				}
 			}
-		}
-		for index, channel := range channels {
 			beforeID = channel.Id
 			if channelExhausted[int64(channel.Id)] {
 				continue
