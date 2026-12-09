@@ -567,6 +567,7 @@ export interface CopyChannelParams {
 }
 
 export type MultiKeyManageAction =
+  | 'append_keys'
   | 'get_key_status'
   | 'disable_key'
   | 'enable_key'
@@ -588,6 +589,7 @@ export type MultiKeyManageAction =
   | 'sync_key_models'
 
 export interface MultiKeyManageParams {
+  append_keys?: { key: string; name?: string; remark?: string }[]
   channel_id: number
   action: MultiKeyManageAction
   key_index?: number

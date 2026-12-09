@@ -1741,6 +1741,177 @@ func TestAppendStaticCredentialsRequiresAllocationIdentityForDuplicates(t *testi
 	}
 }
 
+func TestAppendKeyMetadataIsAtomic(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		multi     bool
+		vertex    bool
+		invalid   bool
+		failTable string
+	}{
+		{name: "multi duplicate allocations", multi: true},
+		{name: "single conversion"},
+		{name: "structured Vertex credential", multi: true, vertex: true},
+		{name: "invalid second metadata rolls back", multi: true, invalid: true},
+		{name: "allocation persistence rolls back", multi: true, failTable: "channel_key_entries"},
+		{name: "audit persistence rolls back", multi: true, failTable: "audit_event_outbox"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rootID := setupChannelCreateTest(t)
+			channel := &model.Channel{Name: t.Name(), Type: constant.ChannelTypeOpenAI, Key: "keep-secret", Models: "model-a", Group: "default", Status: common.ChannelStatusEnabled, ChannelInfo: model.ChannelInfo{IsMultiKey: tc.multi, MultiKeySize: 1}}
+			key := "keep-secret"
+			if tc.vertex {
+				channel.Type = constant.ChannelTypeVertexAi
+				channel.Other = `{"default":"us-central1"}`
+				channel.Key = `{"project_id":"existing"}`
+				key = "{\n  \"project_id\": \"new-project\",\n  \"private_key\": \"secret-value\"\n}"
+			}
+			require.NoError(t, channel.Insert())
+			t.Cleanup(func() { require.NoError(t, channel.Delete()) })
+			var before []model.ChannelKeyEntry
+			require.NoError(t, model.DB.Where("channel_id = ? AND retired_at = 0", channel.Id).Order("position").Find(&before).Error)
+			require.Len(t, before, 1)
+			originalRevision := channel.ChannelInfo.KeyEntryRevision
+			additions := []ChannelKeyAppend{{Key: key, Name: "first 🗝️", Remark: "first note"}, {Key: key, Name: "second", Remark: "second note"}}
+			if tc.vertex {
+				additions = additions[:1]
+			}
+			if tc.invalid {
+				additions[1].Remark = strings.Repeat("界", 256)
+			}
+			failed := false
+			if tc.failTable != "" {
+				callback := "append-metadata-failure"
+				creates := 0
+				require.NoError(t, model.DB.Callback().Create().Before("gorm:create").Register(callback, func(tx *gorm.DB) {
+					if tx.Statement.Table != tc.failTable {
+						return
+					}
+					creates++
+					if tc.failTable == "audit_event_outbox" || creates == 2 {
+						failed = true
+						tx.AddError(fmt.Errorf("injected append failure"))
+					}
+				}))
+				t.Cleanup(func() { require.NoError(t, model.DB.Callback().Create().Remove(callback)) })
+			}
+			request := MultiKeyManageRequest{ChannelId: channel.Id, Action: "append_keys", ExpectedRevision: &originalRevision, AppendKeys: additions}
+			response := postMultiKeyManage(t, rootID, request)
+			var result map[string]any
+			require.NoError(t, common.Unmarshal(response.Body.Bytes(), &result))
+			rejected := tc.invalid || tc.failTable != ""
+			require.Equal(t, !rejected, result["success"], response.Body.String())
+			if tc.failTable != "" {
+				assert.True(t, failed, "the actual write boundary was reached")
+			}
+			for _, secret := range []string{key, "secret-value", "first note", "first 🗝️"} {
+				assert.NotContains(t, response.Body.String(), secret)
+			}
+			loaded, err := model.GetChannelById(channel.Id, true)
+			require.NoError(t, err)
+			var after []model.ChannelKeyEntry
+			require.NoError(t, model.DB.Where("channel_id = ? AND retired_at = 0", channel.Id).Order("position").Find(&after).Error)
+			require.NotEmpty(t, after)
+			assert.Equal(t, before[0].Id, after[0].Id)
+			assert.Equal(t, before[0].ConfigRevision, after[0].ConfigRevision)
+			assert.Equal(t, before[0].Key, after[0].Key)
+			assert.Equal(t, before[0].Name, after[0].Name)
+			assert.Equal(t, before[0].Remark, after[0].Remark)
+			var audits []model.AuditEventOutbox
+			require.NoError(t, model.DB.Find(&audits).Error)
+			if rejected {
+				assert.Equal(t, before, after)
+				assert.Equal(t, originalRevision, loaded.ChannelInfo.KeyEntryRevision)
+				assert.Equal(t, tc.multi, loaded.ChannelInfo.IsMultiKey)
+				assert.Empty(t, audits)
+				return
+			}
+			require.Len(t, after, len(additions)+1)
+			assert.True(t, loaded.ChannelInfo.IsMultiKey)
+			assert.Equal(t, originalRevision+1, loaded.ChannelInfo.KeyEntryRevision)
+			for i, addition := range additions {
+				assert.NotEqual(t, before[0].Id, after[i+1].Id)
+				assert.Equal(t, addition.Name, after[i+1].Name)
+				assert.Equal(t, addition.Remark, after[i+1].Remark)
+				assert.EqualValues(t, 1, after[i+1].ConfigRevision)
+				assert.Equal(t, "all", after[i+1].ScopeMode)
+				assert.Zero(t, after[i+1].BoundUserId)
+			}
+			require.Len(t, audits, 1)
+			auditJSON, err := common.Marshal(audits)
+			require.NoError(t, err)
+			assert.NotContains(t, string(auditJSON), "secret")
+			assert.NotContains(t, string(auditJSON), "first note")
+			assert.NotContains(t, string(auditJSON), "first 🗝️")
+			stale := postMultiKeyManage(t, rootID, request)
+			assert.Equal(t, http.StatusConflict, stale.Code, "a concurrent append using the same revision cannot duplicate the batch")
+			var final []model.ChannelKeyEntry
+			require.NoError(t, model.DB.Where("channel_id = ? AND retired_at = 0", channel.Id).Order("position").Find(&final).Error)
+			assert.Equal(t, after, final)
+		})
+	}
+}
+
+func TestAppendKeyMetadataGuards(t *testing.T) {
+	rootID := setupChannelCreateTest(t)
+	channel := &model.Channel{Name: t.Name(), Type: constant.ChannelTypeOpenAI, Key: "guard-existing", Models: "m", Group: "default", Status: common.ChannelStatusEnabled, ChannelInfo: model.ChannelInfo{IsMultiKey: true, MultiKeySize: 1}}
+	require.NoError(t, channel.Insert())
+	t.Cleanup(func() { require.NoError(t, channel.Delete()) })
+	revision := channel.ChannelInfo.KeyEntryRevision
+	for _, tc := range []struct {
+		name     string
+		keys     []ChannelKeyAppend
+		revision *int64
+		scopes   []string
+		provider int
+	}{
+		{name: "missing revision", keys: []ChannelKeyAppend{{Key: "guard-new"}}},
+		{name: "empty batch", revision: &revision},
+		{name: "empty credential", revision: &revision, keys: []ChannelKeyAppend{{Key: " "}}},
+		{name: "multiline scalar is not one allocation", revision: &revision, keys: []ChannelKeyAppend{{Key: "one\ntwo"}}},
+		{name: "NUL metadata", revision: &revision, keys: []ChannelKeyAppend{{Key: "guard-new", Name: "name\x00"}}},
+		{name: "scoped token lacks sensitive write", revision: &revision, keys: []ChannelKeyAppend{{Key: "guard-new"}}, scopes: []string{service.AccessTokenScopeOf(authz.ChannelOperate), service.AccessTokenScopeOf(authz.ChannelWrite)}},
+		{name: "scoped token lacks channel write", revision: &revision, keys: []ChannelKeyAppend{{Key: "guard-new"}}, scopes: []string{service.AccessTokenScopeOf(authz.ChannelOperate), service.AccessTokenScopeOf(authz.ChannelSensitiveWrite)}},
+		{name: "single-only provider", revision: &revision, keys: []ChannelKeyAppend{{Key: "guard-new"}}, provider: constant.ChannelTypeCodex},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.provider != 0 {
+				require.NoError(t, model.DB.Model(&model.Channel{}).Where("id = ?", channel.Id).UpdateColumn("type", tc.provider).Error)
+				defer func() {
+					require.NoError(t, model.DB.Model(&model.Channel{}).Where("id = ?", channel.Id).UpdateColumn("type", constant.ChannelTypeOpenAI).Error)
+				}()
+			}
+			payload, err := common.Marshal(MultiKeyManageRequest{ChannelId: channel.Id, Action: "append_keys", ExpectedRevision: tc.revision, AppendKeys: tc.keys})
+			require.NoError(t, err)
+			response := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(response)
+			c.Set("id", rootID)
+			c.Set("role", common.RoleRootUser)
+			if tc.scopes != nil {
+				c.Set("access_token_id", 1)
+				c.Set("access_token_scopes", tc.scopes)
+			}
+			c.Request = httptest.NewRequest(http.MethodPost, "/api/channel/multi_key/manage", bytes.NewReader(payload))
+			c.Request.Header.Set("Content-Type", "application/json")
+			ManageMultiKeys(c)
+			var result map[string]any
+			require.NoError(t, common.Unmarshal(response.Body.Bytes(), &result))
+			assert.NotEqual(t, true, result["success"], response.Body.String())
+			if tc.scopes != nil {
+				assert.Equal(t, http.StatusForbidden, response.Code)
+			}
+			loaded, err := model.GetChannelById(channel.Id, true)
+			require.NoError(t, err)
+			assert.Equal(t, revision, loaded.ChannelInfo.KeyEntryRevision)
+			assert.Equal(t, channel.KeyEntryIDs, loaded.KeyEntryIDs)
+			assert.Equal(t, "guard-existing", loaded.Key)
+			var audits int64
+			require.NoError(t, model.DB.Model(&model.AuditEventOutbox{}).Count(&audits).Error)
+			assert.Zero(t, audits)
+		})
+	}
+}
+
 func TestAppendDuplicateStaticCredentialWithoutLedgerKeepsAllocationIdentity(t *testing.T) {
 	rootID := setupChannelCreateTest(t)
 	const credential = "sk-static-duplicate-append"
