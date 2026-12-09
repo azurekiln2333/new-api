@@ -93,7 +93,7 @@ export function ChannelGroupModels(props: { channel: Channel }) {
                     {bucket.models.map((model) => (
                       <li
                         key={model}
-                        className='bg-muted/50 min-w-0 max-w-full rounded-md px-1.5 py-0.5 font-mono text-xs break-all'
+                        className='bg-muted/50 max-w-full min-w-0 rounded-md px-1.5 py-0.5 font-mono text-xs break-all'
                       >
                         {model}
                       </li>
