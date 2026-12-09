@@ -1,5 +1,50 @@
 # Verified takeover evidence — 2026-12-08
 
+## Supervisor pD recovery and priority integration — 2026-12-09
+
+Coordinator `wAC:pD`, session `01a25876-0eb7-7553-9e5f-1a0d85c73b0a`,
+resumed this existing approved task after the user requested takeover from idle
+Codex pC. The previous supervisor stopped after repeated upstream-rejected
+errors. All four Pi were idle at intake; their screens alone did not establish
+delivery. No new task was created. The current request does not ask to close pC.
+
+Snapshots, eight dirty-worktree manifests, tracked patches and untracked files
+are preserved under `E:/MyNewProjects/Temp/new-api-codex-takeover-20261209/`.
+The root tokenizer research remains untracked and outside this change.
+
+- PR72 homepage head `c022b9397` passed CI `48165411256`, locale
+  `48165411214`, Playwright 25/25, all seven final screenshots, and 35 migration
+  phases. It merged as `f96d4a213ca6fd0b6baef71b1780fce5c0aadb8c`.
+- PR75 manager head `2e5b11948` passed CI `48168255835`, locale
+  `48168255614`, 304 frontend files / 4558 tests, and Playwright 26/26 with
+  zero flaky/skipped. Final database logs now recovered: Atomic/Guards pass on
+  SQLite 3.50.4, MySQL 8.4.13 and PostgreSQL 16.16. Actual tested merge
+  `bac065086` has parents `76d1dc1de` and `2e5b11948`; this corrects the prior
+  report's parent attribution. It merged as `1b00bfcbe2565a2f3f456eb786d1ad6878c50349`.
+- Full independent acceptance is in `ui-acceptance/final-acceptance.md` under
+  the snapshot directory. Both product trees were clean before merge.
+- Homepage release `48215159273` is running; manager release `48215804279`
+  is queued. Published-source and live-node state remain separate observations.
+- Earlier user-statistics release `48152410300` succeeded at `b0aa9ee2a`.
+  Historical Key-name release `48146474374` remains failed; the later successful
+  statistics release includes that source.
+
+Current owners after recovery (all four Pi were verified working):
+
+| Owner | Scope | State / next gate |
+| --- | --- | --- |
+| Pi p2 | PR73 raw-log three-file fix, read-only independent review | Existing source released; review before commit and real DB rerun |
+| Pi p3 | PR77 API instance cards | Repair actual frontend failures and apply source-bound hosted format; root owns Git |
+| Pi p4 | PR76 routing/priority | Finish partial visibility/polling changes, six failing tests and TypeScript errors |
+| Pi p5 | Subscription-code WIP | Verify GORM NULL-scan review claims against implementation, fix only demonstrated defects |
+| Native key_concurrency_review | PR67 released residual source | Fix confirmed single-Key form/test/lint defects; add missing hosted DB selectors |
+| Root | Git, integration, final acceptance and release | PR74 needs current-main conflict resolution; PR70 all-green source still awaits integration |
+
+p4/p5 prior sessions exceeded 100 assistant turns; their sessions and WIP were
+preserved, `/new` issued, and `newapi/gpt-6.1-sol` / `max` restored before complete
+redispatch. All product execution remains hosted in Actions. Source-only queues
+still include model JSON, editable channel-test prompt and subscription admin.
+
 ## Supervisor pC recovery — 2026-12-09
 
 This checkpoint supersedes prior intake snapshots. The user requested a careful
@@ -502,3 +547,26 @@ Queue labels are scheduling evidence; verify current files and completed notes b
 ## Outstanding evidence, not user questions
 
 Exact #63 failure identities come from its completed logs. Browser helper availability comes from p2's worktree and published exports. PR readiness comes from final-head checks plus independent review. Retired branch/worktree cleanup comes after per-branch integration/preservation checks. These checks are owned by the coordinator and assigned implementers, not delegated to the user to investigate.
+
+## Priority update — homepage and multi-Key manager, 2026-12-09
+
+The user explicitly prioritized the corrected default homepage and existing multi-Key manager. Keep the other inherited queues owned and active; they do not replace this priority.
+
+- PR71 merged at b0aa9ee2a25e47b734a9a1d3f2c2377d7a907798 after head1d408f71a passed CI48138056385 and locale48138056387. Playwright22/22 and SQLite3.50.4/MySQL8.4.13/PostgreSQL16.16 accepted. Local/remote feature branches removed; clean detached worktree moved into E:/MyNewProjects/Temp/ARecyclerBin/new-api-user-stats-20261208. Release48152410300 remains pending behind Name release48146474374; no live-deployment claim.
+- Homepage PR72 head9bcecddb7 passed all CI48144690415 and locale48144690416 jobs. Actual screenshots exposed light-theme Header contrast over the dark glaze. Native homepage_handoff_check owns the narrow default-home-only ancestor/token correction and regression; shared Header and custom modes stay unchanged. New final-head screenshots and CI required before merge.
+- R19 candidate source committed43058c3c1; independently reviewed main integration committed0e9ac692d49bb2acab291877a516a06b2d63f0fb. Draft PR74 created. CI48153589368 running; locale48153589364 success. Artifact source e845122af39b7f3c4d767db9f6c6ebef49749578 includes unrelated historical keys, so candidate_handoff_check owns extracting only the Fetch from channel hunks across seven locales.
+- Old key_manager_ux native worker completed and is idle after pane closure. Its11 paths are explicitly released in E:/MyNewProjects/Temp/new-api-key-manager-ux-notes-20261209/implementation.md. Native mapping_handoff_check now owns full R14-R18 source review and narrow fixes in that worktree; root retains Git/CI. PR70 conflict remains recorded and untouched while manager takes priority.
+- Fresh herdr inventory retains coordinator wAC:pC plus working Pi p2/p3/p4/p5. Closed old wAC:pB is absent. The withdrawn manual-checkin message remains excluded.
+
+## Execution checkpoint — 2026-12-09
+
+- Coordinator remains wAC:pC. Homepage and multi-Key manager remain the first delivery priorities. All product execution stays in GitHub Actions. The old Codex pane is closed; its withdrawn last message has no task effect.
+- PR72 headc022b9397 adds settled-opacity assertions before the mobile-menu screenshot, retaining the reduced-motion scenario. Its parent5152a5333 contains the default-home-only light-navigation correction and current main; CI48159098788 frontend/backend/Playwright passed while database remained in progress. Seven actual screenshots were inspected. Desktop/Chinese/mobile/touch navigation contrast is corrected; the prior mobile-menu capture was an unfinished staggered transition. New exact-head checks and final screenshot review remain.
+- PR75 source83b4ad5f2 and reviewed main mergee60911a4d implement R14-R18. CI48157843201 exposed three inaccessible Name editors from duplicate Add field IDs, an unintended legacy append-conflict change, a boundary-input timeout, lint and formatting. Fixcd32932a3 restores legacy unannotated conflict close/reset while annotated/batch drafts survive; Add field IDs are distinct, boundary input uses paste with exact-value assertion, and hosted formatter output is applied. Head497253355 adds exactly Keys per page in seven locales from source-bound artifact16214121582. CI48164875416 pending/running; locale48164875214 success. No manager browser or final database acceptance is claimed yet.
+- PR74 headfce731fdc retains the R19 candidate behavior after hosted formatting. Earliercae7b55af frontend/backend passed; Playwright25/26 exposed a test expecting draft order where existing persistence sorts models. The new head corrects only persisted-order expectation, retains exact draft order, and adds two candidate screenshots. CI48161692050 is in progress; locale48161692141 success. Native candidate_final_acceptance owns final artifacts and counts.
+- PR70 reviewed current-main integration60028ea6a preserves decoded mapping plus Key Name and both translation blocks. CI48158226931 frontend/backend/Playwright success; database job still in progress. Browser27/27 passed with zero flaky/unexpected/skipped; both mapping scenarios passed. Report source2b94c10b has verified parentsdd740b253 and60028ea6a. Hold integration until final database acceptance and priority coordination.
+- Routing source84895f573 was released by p4. Root restored the omitted priority handoff in64aa8757b and opened draft PR76. CI48161882308 runs; locale48161882646 success. Independent review found priority concurrency sampling remains active in offscreen expanded cards with distinct channel sets. Pi p4 owns narrow existing-active/visibility propagation and existing regression/E2E corrections; all eight browser instances and editor Undo/state must remain.
+- API instance cards: p3 released exactly four paths in new-api-api-address-20261208 at basefbe1c8732; source note pi-api-address-cards.md includes exact contracts. Main integration, independent review and all hosted checks remain. p3 exceeded100turns after release, was preserved/reset, and now performs a read-only PR75 review.
+- p2 exceeded100turns; preserved session/diff and reset before continuing its existing seven-file PR67 routing-denominator/single-Key-editor correction. p5 likewise reset after118turns with48paths preserved; it continues subscription-code RowModel and remaining source fixes. No files were discarded. Current snapshots are under E:/MyNewProjects/Temp/new-api-codex-handoff-20261209/.
+- Raw-log PR73 headaa086435a is blocked by actual database failures in CI48145759388, including ClickHouse capacity/retention and MySQL5.7.8 syntax. Exact log: new-api-key-routing-notes-20261206/raw-log-48145759388-failed.log. p5 handles this after subscription source release; no simultaneous tree editing.
+- Release48152410300 for user-statistics mergeb0aa9ee2a passed all four validation jobs and is building amd64/arm64 images. Earlier Name release48146474374 published its image but failed draft-release creation with HTTP403. Exact tagcustom-20261209-f5c177b was pushed and failed jobs requeued; rerun remains pending behind the current release. Neither tag creation nor image publication establishes live deployment.

@@ -4,6 +4,8 @@ import { useTranslation } from 'react-i18next'
 import { toIntlLocale } from '@/i18n/languages'
 import { formatNumber } from '@/lib/format'
 
+import { getSiteAgeParts } from '../lib/site-age'
+
 export function SiteAge(props: { startedAt?: number }) {
   const { t, i18n } = useTranslation()
   const [now, setNow] = useState(() => Math.floor(Date.now() / 1000))
@@ -31,15 +33,15 @@ export function SiteAge(props: { startedAt?: number }) {
     )
   }
 
-  const elapsed = Math.max(0, now - startedAt)
   const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
-  const parts = [
-    Math.floor(elapsed / 86400),
-    Math.floor((elapsed % 86400) / 3600),
-    Math.floor((elapsed % 3600) / 60),
-    elapsed % 60,
+  const parts = getSiteAgeParts(startedAt, now)
+  const labels = [
+    t('Months'),
+    t('Days'),
+    t('Hours'),
+    t('Minutes'),
+    t('Seconds'),
   ]
-  const labels = [t('Days'), t('Hours'), t('Minutes'), t('Seconds')]
 
   return (
     <div className='kiln-age'>

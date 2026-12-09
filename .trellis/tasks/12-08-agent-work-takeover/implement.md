@@ -1,5 +1,17 @@
 # Execution and verification plan
 
+## Current checkpoint — supervisor pD, 2026-12-09
+
+- [x] Recover pC and all four Pi, preserve eight dirty worktrees, reactivate the existing approved task.
+- [x] Finish final hosted/visual acceptance and merge PR72 and PR75 without dropping either feature.
+- [x] Restore four Pi ownership for raw logs, API cards, routing and subscription source.
+- [ ] Track homepage and manager publication to success.
+- [ ] Integrate PR70 / PR74 and verify the resulting heads; resolve PR67 concrete single-Key defects.
+- [ ] Complete PR73 / PR76 / PR77 hosted gates and the remaining original queues.
+- [ ] Retire only merged, clean worktrees and branches after preservation checks.
+
+The latest section in `research/handoff.md` supersedes earlier checkpoint status.
+
 ## Current handoff checkpoint — supervisor pC, 2026-12-09
 
 - [x] Recover old Codex and four Pi current/previous dialogues, original queues,
