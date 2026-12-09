@@ -33,19 +33,24 @@ var (
 // CodeExportFilter is the current console filter state, reused for a cross-page
 // export so the download matches what the operator sees.
 type CodeExportFilter struct {
-	Keyword string
-	Status  string
+	Keyword            string
+	Status             string
+	Kind               string
+	SubscriptionPlanId int
 }
 
 // RedemptionExportRow is the export projection. It intentionally omits user ids,
 // timestamps and the internal claim batch id the console does not export.
 type RedemptionExportRow struct {
-	Id          int    `json:"id"`
-	Name        string `json:"name"`
-	Key         string `json:"key"`
-	Quota       int    `json:"quota"`
-	Status      int    `json:"status"`
-	ExpiredTime int64  `json:"expired_time"`
+	Id                    int    `json:"id"`
+	Name                  string `json:"name"`
+	Key                   string `json:"key"`
+	Quota                 int    `json:"quota"`
+	Kind                  string `json:"kind"`
+	SubscriptionPlanId    int    `json:"subscription_plan_id"`
+	SubscriptionPlanTitle string `json:"subscription_plan_title,omitempty"`
+	Status                int    `json:"status"`
+	ExpiredTime           int64  `json:"expired_time"`
 }
 
 // InvitationExportRow mirrors RedemptionExportRow for invitation codes.
@@ -66,7 +71,21 @@ func clampCodeExportLimit(limit int) int {
 
 // applyRedemptionExportFilter mirrors SearchRedemptions so an export selected by
 // filters returns exactly the rows the console listed.
+func applyRedemptionRewardFilter(query *gorm.DB, filter CodeExportFilter) *gorm.DB {
+	if filter.Kind == RedemptionKindQuota {
+		query = query.Where("(kind = ? OR kind = '' OR kind IS NULL)", RedemptionKindQuota)
+	}
+	if filter.Kind == RedemptionKindSubscription {
+		query = query.Where("kind = ?", RedemptionKindSubscription)
+	}
+	if filter.SubscriptionPlanId > 0 {
+		query = query.Where("subscription_plan_id = ? AND kind = ?", filter.SubscriptionPlanId, RedemptionKindSubscription)
+	}
+	return query
+}
+
 func applyRedemptionExportFilter(query *gorm.DB, filter CodeExportFilter) *gorm.DB {
+	query = applyRedemptionRewardFilter(query, filter)
 	if keyword := filter.Keyword; keyword != "" {
 		if id, err := strconv.Atoi(keyword); err == nil {
 			query = query.Where("id = ? OR name LIKE ?", id, keyword+"%")
@@ -119,7 +138,7 @@ func ExportRedemptions(ids []int, creationBatchId string, actorUserId int, filte
 		if len(result.Keys) > CodeExportMaxRows {
 			return nil, ErrCodeExportTooLarge
 		}
-		query = query.Where(commonKeyCol+" IN ?", result.Keys)
+		query = query.Where(map[string]any{"key": result.Keys})
 
 	default:
 		query = applyRedemptionExportFilter(query, filter)
@@ -127,7 +146,7 @@ func ExportRedemptions(ids []int, creationBatchId string, actorUserId int, filte
 	var rows []RedemptionExportRow
 	// Query one row past the bound so an oversized filtered export is reported
 	// instead of silently returning a truncated file.
-	err := query.Select("id", "name", commonKeyCol+" AS "+commonKeyCol, "quota", "status", "expired_time").
+	err := query.Select("id", "name", "key", "quota", "kind", "subscription_plan_id", "status", "expired_time").
 		Order("id desc").Limit(limit + 1).Find(&rows).Error
 	if err != nil {
 		return nil, err
@@ -137,6 +156,16 @@ func ExportRedemptions(ids []int, creationBatchId string, actorUserId int, filte
 	}
 	if len(rows) > limit {
 		return nil, ErrCodeExportTooLarge
+	}
+	redemptions := make([]*Redemption, len(rows))
+	for i := range rows {
+		redemptions[i] = &Redemption{Kind: rows[i].Kind, SubscriptionPlanId: rows[i].SubscriptionPlanId}
+	}
+	if err := populateRedemptionPlanTitles(DB, redemptions); err != nil {
+		return nil, err
+	}
+	for i := range rows {
+		rows[i].SubscriptionPlanTitle = redemptions[i].SubscriptionPlanTitle
 	}
 	return rows, nil
 }

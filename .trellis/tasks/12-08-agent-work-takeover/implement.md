@@ -99,3 +99,9 @@ Before each independent slice, reconcile its source brief with main, activate th
 - After verified integration: archive completed task evidence, remove only merged/preserved branches, move clean retired worktrees to the recycle directory. Final global check: only main branches remain, no open PR remains, latest main workflows succeed.
 
 The intake record alone does not satisfy the implementation or global closeout checklist.
+
+## R27 execution — 2026-12-09
+
+- Native visibility_api owns the isolated new-api-channel-group-models-20261209 tree, branch fix/channel-group-models-20261209, starting606e1bad9. Scope is the ChannelGroupModels leaf plus existing drawer/browser tests.
+- Release tests first, capture named Actions failures, then release production after independent review. Root owns commits, push, PR, hosted validation and merge. Current R23-R26 Pi assignments continue independently.
+- Final acceptance requires one list per distinct effective model set, All for multiple identical groups, full constituent names in mixed buckets, unchanged stored data/actions and bounded desktop/mobile text.
