@@ -48,6 +48,18 @@ validation/failure/cancel and atomic addition metadata semantics.
 
 - R20. Remove the default homepage's bottom interaction hint, including “Move to warm the glaze · click to stoke the kiln” and its non-pointer fallback in the same paragraph. Preserve the site-age display, temperature readout, glaze animation, pointer/click behavior and all other homepage content. This is a narrowly scoped correction requested on 2026-12-09.
 
+- R21. Remove the hero kicker containing The Azure Kiln and its orange indicator above the main heading. Remove the visible KILN TEMP label while retaining the temperature value, gauge, state and accessible labels.
+- R22. Make the public header site title and the Model Square, Rankings and About links bold in desktop and mobile navigation. Scope the three links by their existing route identities; preserve dynamic visibility, destinations and every other control.
+
+## Channel visibility, loading and log metadata additions — 2026-12-09
+
+- R23. Exclude hidden channels from the channel/model routing page and channel dropdowns, including general usage logs and Playground. Models supplied only by hidden channels are absent from the routing page; a model also supplied by a visible channel remains with that visible source. This extends R6's display scope while preserving automatic relay eligibility, status and billing. Channel management retains its explicit Hidden filter and Unhide operation.
+- R24. Optimize channel dropdown and Playground loading with many channels. Preserve search, pagination, selected-channel identity, current authorization, model/Key eligibility, cancellation and failure/retry behavior. Measure before/after latency, query/request counts and payload size on the same deterministic dataset in Actions; report the measured factor against the user's requested 100000x target rather than claiming an unmeasured speedup.
+- R25. General usage-log cards display a selected Key's nonempty Name first, otherwise its nonempty Remark, otherwise the existing numeric Key indicator. Match stable allocation identity and preserve administrator-only metadata boundaries. Long Chinese, Latin and unbroken names/remarks must remain inside desktop/mobile card boundaries; preserve the layout and access to the full value.
+- R26. Make channel model configuration optional on both create and edit. Empty models must save; explicitly clearing a saved list must persist, while an omitted models field keeps the saved list. Preserve the existing empty-catalog behavior (no automatic model route), never interpret empty as a wildcard, and retain mapping/Key configuration and all unrelated validation.
+
+Acceptance for R23–R26 requires focused backend/frontend regressions and real browser evidence, including hidden/visible shared models, selected hidden IDs, hide/unhide refresh, empty create/clear/omitted update, name/remark/index precedence and narrow cards with maximum-length metadata. Database-affecting paths require the real SQLite/MySQL/PostgreSQL matrix. Existing takeover deliveries remain active in parallel.
+
 ## Original background
 
 The main checkout was clean at `0029006ec`, 51 commits behind the fetched remote. It has been fast-forwarded to released source `3daac17130ddb2e1d271b14395dcd5181324064f`. Release run `47905580324` succeeded for that source. Twenty-five older Trellis tasks exist, but no task was active before this takeover; their statuses alone do not determine what remains unfinished.
@@ -68,3 +80,7 @@ The current operational requirements are in `E:/MyNewProjects/Temp/new-api-key-r
 - No production database cleanup, proxy/provider change or new product behavior is part of the takeover. On 2026-12-08 the user additionally authorized fixing Pi's failure to retry the Chinese temporary-upstream-unavailable error; this narrow agent-tooling correction is in scope.
 - Historical completed features are checked against main before reopening; all existing uncommitted work remains with its owner until an explicit handoff.
 - The user approved execution with “光速下去做”; the coordination task is in progress. No further execution approval is pending.
+
+## R27 — group equivalent model lists in channel details
+
+The user requested that the channel details drawer show a model list once for all groups with the same effective models. When every configured group has the same model set, show one row labelled All. If one group differs, show two rows; in mixed cases each row retains the names of its constituent groups. Preserve current model order, first-seen group order, empty effective sets and existing single-group display. No backend, permission, configuration or routing behavior changes. Long model and group labels must remain within drawer margins at 320px and 375px. Existing drawer functions remain available.

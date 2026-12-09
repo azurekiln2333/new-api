@@ -77,6 +77,7 @@ export function Wallet(props: WalletProps) {
   const [transferDialogOpen, setTransferDialogOpen] = useState(false)
   const [billingDialogOpen, setBillingDialogOpen] = useState(false)
   const [redemptionCode, setRedemptionCode] = useState('')
+  const [subscriptionRefresh, setSubscriptionRefresh] = useState(0)
   const [creemDialogOpen, setCreemDialogOpen] = useState(false)
   const [selectedCreemProduct, setSelectedCreemProduct] =
     useState<CreemProduct | null>(null)
@@ -229,6 +230,7 @@ export function Wallet(props: WalletProps) {
     const success = await redeemCode(redemptionCode)
     if (success) {
       setRedemptionCode('')
+      setSubscriptionRefresh((value) => value + 1)
       await fetchUser()
     }
   }
@@ -367,6 +369,7 @@ export function Wallet(props: WalletProps) {
                 )}
               >
                 <SubscriptionPlansCard
+                  refreshTrigger={subscriptionRefresh}
                   topupInfo={topupInfo}
                   onAvailabilityChange={handleSubscriptionAvailabilityChange}
                   userQuota={user?.quota}

@@ -776,3 +776,143 @@ The user explicitly prioritized the corrected default homepage and existing mult
 - p2 exceeded100turns; preserved session/diff and reset before continuing its existing seven-file PR67 routing-denominator/single-Key-editor correction. p5 likewise reset after118turns with48paths preserved; it continues subscription-code RowModel and remaining source fixes. No files were discarded. Current snapshots are under E:/MyNewProjects/Temp/new-api-codex-handoff-20261209/.
 - Raw-log PR73 headaa086435a is blocked by actual database failures in CI48145759388, including ClickHouse capacity/retention and MySQL5.7.8 syntax. Exact log: new-api-key-routing-notes-20261206/raw-log-48145759388-failed.log. p5 handles this after subscription source release; no simultaneous tree editing.
 - Release48152410300 for user-statistics mergeb0aa9ee2a passed all four validation jobs and is building amd64/arm64 images. Earlier Name release48146474374 published its image but failed draft-release creation with HTTP403. Exact tagcustom-20261209-f5c177b was pushed and failed jobs requeued; rerun remains pending behind the current release. Neither tag creation nor image publication establishes live deployment.
+
+## Live delivery checkpoint — 2026-12-09 08:40 UTC
+
+- Coordinator is wAC:pD. User explicitly required continued execution after a status answer; do not treat a progress summary or dispatch as task completion. Keep supervising source release, final-head Actions, merge and publication. Check actual Pi output before retrying; working alone is not delivery evidence.
+- PR77 merged a274c626cbbe6963c65745f688ff41eb66342d22. Release48248654187 is now completed/success: all four validation jobs, amd64/arm64 images, manifest publication and Linux/macOS/Windows download publication passed. Published release custom-20261209-a274c62 targets that SHA and has ten download/checksum assets. This is publication evidence; no live deployment version was probed. PR74 release48243829304 also succeeded.
+- PR79 source649002c1b918261878f7b3ffc6d9df513ef4d51f includes pointer-hint removalf926abefe, kiln labels removalec4f016ab and bold public navigation649002c1b. Pi p3 released two exact TSX paths; p4 owns independent source review, root owns CI48260983338 and final screenshots. Historical f926abefe CI48253156253 passed all jobs but does not validate the later changes.
+- PR76 source fixc1451a709a951b3c350e47776bad1446e0d78e0c preserves All Groups, weighted priorities, editing/reset/Undo, redirects and all eight browser instances. Main integratione7502cfb7 is pushed; the sole merge conflict was an appended Trellis checkpoint, preserved in full. New-source checks remain pending. p4 has released its seven paths.
+- PR78 backend fixes0d3a3a6ee are pushed: pointer map-batch scan, PostgreSQL-compatible consumed-code status guard and an explicitly disabled fixture. p2 retains six frontend/E2E paths for type/lint/focus corrections. Historical failed CI48241929027 remains red evidence; do not call the repaired source tested until final-head hosted execution passes.
+- PR67 p3 retains current no-commit merge: source marker scan found zero markers among sixteen unresolved-index paths; semantic RELEASED report is still required before root stages the merge. PR70 p5 retains no-commit main integration and must release its final review before root commits. PR73 waits on its narrow MySQL5.7.8 test-container packet-limit correction after p5's mapping handoff; the failed run48242167748 must rerun without weakening fixtures or physical-reclamation assertions.
+- After homepage independent review, p4 proceeds directly to preserved model-list JSON WIP. Channel test prompt, subscription administration, fingerprint UI, Key groups, Key cost ratio and original deferred queues remain incomplete. Source-DONE reports are not CI or publication acceptance.
+- Current external reports, recovery sessions and prompts live under E:/MyNewProjects/Temp/new-api-codex-takeover-20261209. Preserve root untracked .trellis/tasks/12-08-long-context-cpu/research/. Pi workspaces are not closed while they own work.
+
+## Live delivery checkpoint — 2026-12-09 15:10 UTC
+
+This section supersedes historical status above. The task remains in progress;
+dispatch, RELEASED reports and progress replies do not complete the inherited queue.
+Root owns Git/PR/Actions and must continue through exact-head checks, independent
+review, real screenshots, three-database evidence, merge and release. All product
+execution remains hosted. Current reports and session backups are in
+`E:/MyNewProjects/Temp/new-api-codex-pf-handoff-20261209/`.
+
+- Main is `34eee3955fbb0a1317a45dc251b6ef0213caef5f`; release48317683745 now has
+  all validation, architecture images and download publication jobs successful.
+  PR79 homepage and PR73 raw-log work were accepted, merged and released; their
+  clean retired worktrees were moved to ARecyclerBin and merged branches removed.
+- PR80 R23/R24 head `ce6ce1dac08ded342122429b64196487ff948b6a`: route visibility,
+  ABA fence and two-batch eligibility hydration are committed. CI48326009683
+  backend/frontend/browser passed; database job148381475670 is still running.
+  Performance48326009613 passed; p3 is independently reading exact measured
+  rows/SQL/bytes/timing. No 100000x speed claim. p4 owns uncommitted frontend
+  behavior tests; two earlier production files remain frozen and must not be
+  staged until committed tests yield named hosted behavioral red.
+- PR81 R26 head `72b928e3578119f1f2bb9fb4578e3253086469d8`, CI48331421126 running.
+  Empty models persist through atomic publication; omitted/null preserve stored
+  models. Prior134138fd6 failed only hosted test formatting; root applied exact
+  source-bound Go/frontend diffs without running local formatters.
+- PR82 R25 head `f2875549bbcdf3a624ee9998bd119ce80c0a9173`, CI48331595291 running.
+  Seven production paths preserve selected stable allocation Name/Remark and
+  admin-only log projection. Actual unit failures were matchMedia spy recursion,
+  an unsupported RTL query option and popup-role selectors; native review fixed
+  only the existing unit test. Independently reviewed E2E now authors17 success
+  screenshots across desktop/320/375 card/compact, full values/copy/privacy and
+  bounds. Authored screenshots are not observed acceptance; collect this head's
+  browser artifact. Reports log-key-label-frontend-red-fix.md and
+  log-key-label-e2e-independent.md include exact release hashes.
+- PR83 R27 head `1e2543ea4bcc2fae06b20bb638661f3d409aedfa`, CI48330206284 running.
+  Same effective model sets collapse into one bucket; all-equivalent multiple
+  groups show All, mixed buckets retain member names, single groups retain names.
+  Original CSV group order/model order and narrow-screen bounds are preserved.
+  Root applied the one-line hosted Tailwind ordering correction after3ba914337.
+- PR76 head `118e9ca429c128f48e709bc5c57cb63f90287fe4`, CI48328850046: backend and
+  frontend passed; browser and database pending. The actual route reader dropped
+  Key Name despite successful metadata writes; it now selects Name and applies
+  original Name then Remark. Preserve this console-reader change when merging
+  PR80's independent changes to model/model_key_route.go.
+- PR67 head `6a156f7863e96fc3f80d02e9fd459c614d8c587b`, CI48329100924: backend
+  passed; frontend lint found one unbraced conditional in the existing multi-Key
+  test. Native final_acceptance owns that exact correction. Database running;
+  browser skipped. Do not mistake earlier formatter repair for final acceptance.
+- PR70 head `5b8100a986de7a52df3151111237dc340f3e3a95`, CI48327014118: backend,
+  frontend and browser passed; database148384791885 running. Native
+  visibility_auxiliary checks actual source-bound report/screenshots and zero
+  retries after removal of two unnecessary cleanup navigations.
+- PR78 previous85950ebbd passed all four jobs in48318875803,31 browser cases
+  without retries and35 migration stages. New `cbdfb01d57aeac9f2f82fbef8a5a8dba0f406611`
+  adds real download assertions and pre-generation1440/375 drawer screenshots;
+  CI48330686054 must validate this exact head before merge.
+
+### Active Pi ownership
+
+- p2 session01a25b29, sol/max, prior single-request gate passed: tests only in new
+  `new-api-channel-test-prompt-20261209`, base6a156f786/branch
+  fix/channel-test-prompt-20261209. Owns existing controller request test,
+  endpoints/Key-selection UI tests and imported historical prompt browser spec.
+  Preserve PR67 admission, main saved-Key scope and all old20261208 WIP. Report
+  channel-test-prompt-recovery.md defines G1–G5 and exact narrow scope.
+- p3 session01a25b14, sol/max, gate passed: read-only ce6 performance acceptance,
+  then model-JSON integration preparation. At73 turns last report; checkpoint80
+  and reset after100/actual transport failure. No PR76/80 source ownership.
+- p4 session01a25b3e, sol/max: finish R23/R24 frontend tests after new-session
+  gate; release channel-visibility-frontend-tests.md before root tests-only
+  commit. Earlier API/hook production stays unstaged. Preserve other owners.
+- p5 old01a25b0c reached100; root copied the entire session with matching SHA
+  A9385A8A424448A0440D70E1C5830E0791BCAF3064F4B9CD1D506AE26F1DF585 and reset.
+  New01a25b59 is explicitly restored to newapi/gpt-6.1-sol/max and fully
+  redispatched via dispatch-p5-subscription-recovery-01a25b59.txt. New clean
+  `new-api-subscription-admin-20261209` starts85950ebbd. Only existing model reset,
+  active-users and user-subscriptions tests plus historical subscription-admin
+  E2E are writable. Old23WIP, all production and locales remain preserved.
+  Baseline model list has four arguments and no cancelUserSubscriptions helper;
+  author observable API/UI red without missing-symbol compilation failures.
+
+Original model JSON, subscription administration, channel test prompt, fingerprint,
+Key groups/cost and deferred queues remain required. Keep unrelated untracked
+`.trellis/tasks/12-08-long-context-cpu/research/` intact. Recycle only after actual
+merge and successful publication; final global branch/PR cleanup remains pending.
+
+## Live delivery checkpoint — observed 2026-12-09 16:10 UTC
+
+- PR80 frontend baseline94ef produced actual behavioral failures in closed-page
+  loading, selected hydration, hide cancellation, log metadata-only requests and
+  fingerprint/selector behavior. Native fixed two test fixtures in9e293b61c and
+  applied source-bound hosted formatting in dabe5460d. Production is p4-owned
+  after its new-session600k source gate; only the frozen plan's feature/API/hook
+  and compatible selector composition is authorized. Report
+  pr80-94ef-frontend-red-review.md identifies real assertions separately from
+  missing exports and fixture errors.
+- PR67 dcfba0e3f reserves the SQLite writer before policy snapshot reads. Native
+  independent review accepted exact sourceCB8740A0; CI48340984018 is pending.
+  A separate MySQL-selected inference test panics from uninitialized i18n. Its
+  existing-file fixture initialization is released and awaiting root commit;
+  it is not solved by the SQLite production fix.
+- PR78 cbdfb01d5 now passed all four jobs in48330686054. Actual checkout09fbcfea
+  has31 browser cases with zero retries/failures/skips, accepted1440/375 screenshots
+  and real two-code download assertions. SQLite3.50.4/MySQL8.4.13/PostgreSQL16.16
+  redemption and management tests passed. Official migration output binds35
+  completed stages to current09fbcfea and released34eee3955; old released9117
+  evidence was not reused. Merge and publication are the next root steps.
+- PR84 subscription-admin tests were committed bf9fae06e after independent review.
+  Its dedicated subscription step completed with27 named behavioral failures
+  before the run was cancelled by a later push; build/typecheck passed. Head
+  d887b1015 retains needs:frontend but permits independently built browser checks
+  after frontend assertions fail. CI48343325169 is running. P5 is authorized for
+  the feature-local frontend grant/cancel/identity/error fixes; server plan filter
+  still awaits actual browser count failure. Native owns test curly/hosted format
+  fixes. Production/old23WIP ownership is not shared.
+- Current other heads: PR70 f431aef23, PR76 8192c8ec5, PR81 29bffd0e7,
+  PR82 4e5edd56f, PR83 a32effb56. PR70 browser passed; final two preview PNGs
+  still need inspection. PR82 browser failed at hiddenTooltip count before all17
+  images, under native diagnosis. PR83 new grouping case passed but unrelated
+  referral/smoke failures still prevent acceptance. Each final database result
+  and all required job results remain separately tracked.
+
+Pi sessions remain p2=01a25b29, p3=01a25b60, p4=01a25b70, p5=01a25b59, all
+newapi/gpt-6.1-sol/max. P3/P4 were fully preserved and reset after socket/101turns
+respectively. P2 is retrying temporary upstream-unavailable responses; this is
+not a429 and does not justify a flash switch. P5 sourcegate608337 and four test
+hashes were verified; no repeat context loading is needed. Full prompts, session
+backups, source releases and CI evidence remain in the existing Temp handoff
+directory. Keep supervision active through implementation and delivery.

@@ -40,6 +40,12 @@ auth/signup access. The default hero uses the live glaze reference, the two-line
 title and a decorative kiln-temperature readout/gauge/state. View models keeps
 the public `/pricing` destination. The body contains no repeated AzureKilnAPI
 brand, Explore link, From a spark copy or Docs link; header navigation is retained.
+The hero also omits the top kiln-name kicker and orange indicator, the visible
+KILN TEMP label, and the bottom pointer/touch interaction-hint paragraph. Preserve
+temperature values, gauge/state and accessible labels when removing visible copy.
+The public header site title and links identified by `/pricing`, `/rankings` and
+`/about` use bold weight on desktop and mobile; other links and auth controls keep
+their existing typography and behavior.
 Wrap the existing default-home Footer in the same kiln-shell background and
 preserve its New API / QuantumNous attribution and custom footer content. Other
 pages and configured custom-home modes retain their own footer behavior. Only

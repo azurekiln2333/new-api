@@ -738,7 +738,11 @@ func requestContentTestContext(t *testing.T, contentType string, payload []byte)
 func TestRequestContentCapturePersistedSettingsAndEnvironment(t *testing.T) {
 	OptionMapRWMutex.Lock()
 	previous := OptionMap
-	OptionMap = map[string]string{"log_setting.request_content_enabled": "false", "log_setting.request_content_max_bytes": "4096"}
+	OptionMap = map[string]string{
+		"log_setting.request_content_enabled":        "false",
+		"log_setting.request_content_max_bytes":      "4096",
+		"log_setting.request_content_capacity_bytes": "5000000000",
+	}
 	OptionMapRWMutex.Unlock()
 	t.Cleanup(func() {
 		OptionMapRWMutex.Lock()
@@ -752,7 +756,7 @@ func TestRequestContentCapturePersistedSettingsAndEnvironment(t *testing.T) {
 	}
 	enabled, maxBytes, enabledOverride, maxOverride := RequestContentCaptureSettings()
 	assert.False(t, enabled)
-	assert.Equal(t, 4096, maxBytes)
+	assert.Equal(t, 4096, maxBytes, "the global capacity limit must not change the per-request capture budget")
 	assert.False(t, enabledOverride)
 	assert.False(t, maxOverride)
 	t.Setenv(requestContentEnabledEnv, "true")

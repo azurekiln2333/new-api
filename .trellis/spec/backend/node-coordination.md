@@ -58,3 +58,56 @@ skips. Retain existing three-database cache/bound-index stale snapshot tests.
 Wrong: disabling Redis errors or claiming a cache attempt proves synchronization.
 Correct: keep admission fail-closed, classify safe diagnostic stages, preserve
 owner identity across retries, and acknowledge only completed publication.
+
+## Capacity participant transaction ordering
+
+### 1. Scope / trigger
+
+Participant admission and allocation changes must serialize before reading their
+shared policy snapshot, including SQLite connections using deferred transactions.
+
+### 2. Signatures
+
+`UpdateChannelCapacityParticipant(ctx, channelID, bootID, active, forceDrain,
+databases ...*gorm.DB) (ChannelCapacityPolicyState, error)` uses the supplied
+database when present, otherwise the primary database.
+
+### 3. Contracts
+
+Before any SQLite snapshot read, reserve the transaction writer with the existing
+GORM no-row update: `tx.Model(&Channel{}).Where("1 = 0").UpdateColumn("id",
+gorm.Expr("id"))`. It changes no channel data. Then retain the owning-channel
+`lockForUpdate` read and allocation, policy and participant checks on the same tx.
+MySQL/PostgreSQL retain their channel row lock before dependent reads.
+
+Keep context/error propagation, durable drain proof, generation and retirement
+semantics. Grant no owner before transaction success. Configuration transactions
+must not acquire the process policy mutex after taking their database lock.
+
+### 4. Validation and error matrix
+
+| Event | Required behavior |
+| --- | --- |
+| Concurrent allocation mutation | Read the current snapshot after lock acquisition |
+| Queued diagnostic credential/revision changes | Reject stale allocation; dispatch zero requests |
+| Writer acquisition or SQL fails | Preserve fail-closed error and transaction rollback |
+| Context expires | Propagate cancellation without an owner leak |
+
+### 5. Good / base / bad cases
+
+Good: writer reservation precedes the policy SELECT. Base: MySQL/PostgreSQL keep
+their original row-lock order. Bad: SELECT first, then upgrade a SQLite read
+transaction while another writer waits to commit.
+
+### 6. Tests required
+
+Run `TestChannelDiagnosticReadmissionUsesCurrentCapAndPolicy` and the existing
+capacity/drain/race selectors on real SQLite, MySQL and PostgreSQL. Preserve the
+exact stale-revision result, zero upstream dispatch and zero final live leases.
+Do not replace those assertions with generic coordination errors or serialize
+the fixture to conceal the competing production transactions.
+
+### 7. Wrong vs correct
+
+Wrong: add retries or reclassify SQLITE_BUSY as stale allocation. Correct: acquire
+the writer before establishing the snapshot, then apply the original guards.
