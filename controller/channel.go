@@ -2359,8 +2359,16 @@ func CopyChannel(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"success": true, "message": "", "data": gin.H{"id": clone.Id}})
 }
 
-// MultiKeyManageRequest represents the request for multi-key management operations
+// ChannelKeyAppend carries one new allocation and its optional display metadata.
+type ChannelKeyAppend struct {
+	Key    string `json:"key"`
+	Name   string `json:"name"`
+	Remark string `json:"remark"`
+}
+
+// MultiKeyManageRequest represents the request for multi-key management operations.
 type MultiKeyManageRequest struct {
+	AppendKeys            []ChannelKeyAppend       `json:"append_keys,omitempty"`
 	ChannelId             int                      `json:"channel_id"`
 	Action                string                   `json:"action"`              // "disable_key", "enable_key", "delete_key", "delete_disabled_keys", "get_key_status", "set_key_models", "set_key_user", "fetch_key_models", "sync_key_models"
 	KeyIndex              *int                     `json:"key_index,omitempty"` // for disable_key, enable_key, delete_key, fetch_key_models, set_key_models and set_key_user actions
@@ -2602,7 +2610,7 @@ func ManageMultiKeys(c *gin.Context) {
 	}
 
 	if !channel.ChannelInfo.IsMultiKey && request.Action != "set_key_protocol" &&
-		request.Action != "set_key_model_mapping" && request.Action != "set_key_name" && request.Action != "get_key_status" {
+		request.Action != "set_key_model_mapping" && request.Action != "set_key_name" && request.Action != "get_key_status" && request.Action != "append_keys" {
 		common.ApiErrorT(c, "This channel is not in multi-key mode")
 		return
 	}
@@ -3248,6 +3256,8 @@ func multiKeyActionRequiresSensitiveWrite(action string) bool {
 	// the channel, so they need the same permission as deleting a key. Applying
 	// an upstream model sync changes the channel model list the same way.
 	switch action {
+	case "append_keys":
+		return true
 	case "delete_key", "delete_disabled_keys", "set_key_models", "set_key_model_mapping", "set_key_name", "set_key_remark", "set_key_protocol", "set_key_user", "sync_key_models", "set_key_quota", "reset_key_quota", "deduplicate_keys", "reorder_keys":
 		return true
 	default:

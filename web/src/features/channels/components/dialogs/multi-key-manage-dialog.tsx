@@ -66,11 +66,13 @@ import {
   translateServerText,
 } from '@/lib/server-error-message'
 import { useAuthStore } from '@/stores/auth-store'
+import { useKeyManagerPreferencesStore } from '@/stores/key-manager-preferences-store'
 
 import {
   getChannel,
   getAllModels,
   getMultiKeyStatus,
+  manageMultiKeys,
   enableMultiKey,
   disableMultiKey,
   deleteMultiKey,
@@ -121,6 +123,10 @@ import type {
 import { ChannelBalanceDetails } from '../channel-balance-details'
 import { useChannels } from '../channels-provider'
 import type { ModelMappingDraftRequest } from '../model-mapping-editor'
+import {
+  MultiKeyAppendFields,
+  type KeyAppendDraft,
+} from './multi-key-append-fields'
 import { MultiKeyDedupDialog } from './multi-key-dedup-dialog'
 import { MultiKeyModelMappingEditor } from './multi-key-model-mapping-editor'
 import { MultiKeyModelsEditor } from './multi-key-models-editor'
@@ -135,6 +141,7 @@ const stickyHeadClassName = 'sticky top-0 z-10 bg-popover'
 const stickyActionsHeadClassName = `${stickyHeadClassName} right-0 z-20 text-right`
 const stickyActionsCellClassName =
   'sticky right-0 z-10 w-auto max-w-none overflow-visible bg-popover text-right shadow-[-8px_0_10px_-10px_hsl(var(--foreground))]'
+const keyPageSizeOptions = [10, 20, 30, 40, 50, 100]
 
 type MultiKeyManageDialogProps = {
   open: boolean
@@ -193,7 +200,10 @@ export function MultiKeyManageDialog({
   const [autoDisabledCount, setAutoDisabledCount] = useState(0)
 
   // UI state
-  const [statusFilter, setStatusFilter] = useState<number | null>(null)
+  const statusFilter = useKeyManagerPreferencesStore((s) => s.statusFilter)
+  const setStatusFilter = useKeyManagerPreferencesStore(
+    (s) => s.setStatusFilter
+  )
   const [confirmAction, setConfirmAction] =
     useState<MultiKeyConfirmAction | null>(null)
   const [isPerformingAction, setIsPerformingAction] = useState(false)
@@ -305,12 +315,32 @@ export function MultiKeyManageDialog({
   })
   const [appendOpen, setAppendOpen] = useState(false)
   const [appendKey, setAppendKey] = useState('')
+  const [appendName, setAppendName] = useState('')
+  const [appendRemark, setAppendRemark] = useState('')
+  const [batchAppend, setBatchAppend] = useState(false)
+  const appendDraftId = useRef(0)
+  const [appendDrafts, setAppendDrafts] = useState<KeyAppendDraft[]>([])
+  const appendWrite = useRef(false)
   const [isAppending, setIsAppending] = useState(false)
+  const appendMetadataValid = (value: string) =>
+    [...value].length <= 255 && !value.includes('\0')
   const ledgerEnabled = quotaSupported
   const canSubmitAppend =
     canAppend &&
     (singleKey || revision != null) &&
-    !!appendKey.trim() &&
+    (!(batchAppend || appendName !== '' || appendRemark !== '') ||
+      (Number.isSafeInteger(revision) && (revision ?? 0) > 0)) &&
+    (batchAppend
+      ? appendDrafts.length > 0 &&
+        appendDrafts.every(
+          (draft) =>
+            draft.key.trim() &&
+            appendMetadataValid(draft.name) &&
+            appendMetadataValid(draft.remark)
+        )
+      : !!appendKey.trim() &&
+        appendMetadataValid(appendName) &&
+        appendMetadataValid(appendRemark)) &&
     !isAppending
   const mutationInProgress =
     isPerformingAction ||
@@ -352,6 +382,12 @@ export function MultiKeyManageDialog({
   // Reset and load data when dialog opens
   useEffect(() => {
     setAppendKey('')
+    setAppendName('')
+    setAppendRemark('')
+    setBatchAppend(false)
+    setAppendDrafts([])
+    setIsAppending(false)
+    appendWrite.current = false
     setMappingEditor(null)
     setShowModelMapping(false)
     setRemarkEditor(null)
@@ -389,8 +425,7 @@ export function MultiKeyManageDialog({
       setSyncOpen(false)
       setAppendOpen(false)
       setCurrentPage(1)
-      setStatusFilter(null)
-      void loadKeyStatus(1, pageSize, null)
+      void loadKeyStatus(1, pageSize, singleKey ? null : statusFilter)
     }
     return () => {
       statusRequest.current += 1
@@ -403,7 +438,7 @@ export function MultiKeyManageDialog({
   const loadKeyStatus = async (
     page: number = currentPage,
     size: number = pageSize,
-    status: number | null = statusFilter
+    status: number | null = singleKey ? null : statusFilter
   ) => {
     if (!currentRow) return
 
@@ -464,6 +499,9 @@ export function MultiKeyManageDialog({
   }
 
   const handleStatusFilterChange = (value: string) => {
+    if (!MULTI_KEY_FILTER_OPTIONS.some((option) => option.value === value)) {
+      return
+    }
     const newFilter = value === 'all' ? null : Number.parseInt(value)
     setStatusFilter(newFilter)
     setCurrentPage(1)
@@ -473,6 +511,14 @@ export function MultiKeyManageDialog({
   const handlePageChange = (newPage: number) => {
     setCurrentPage(newPage)
     loadKeyStatus(newPage, pageSize)
+  }
+
+  const handlePageSizeChange = (value: string | null) => {
+    const size = Number(value)
+    if (!keyPageSizeOptions.includes(size)) return
+    setPageSize(size)
+    setCurrentPage(1)
+    void loadKeyStatus(1, size)
   }
 
   const performAction = async () => {
@@ -1296,20 +1342,49 @@ export function MultiKeyManageDialog({
   }
 
   const appendAllocation = async () => {
-    if (!currentRow || !canSubmitAppend) return
+    if (!currentRow || !canSubmitAppend || appendWrite.current) return
+    const session = editorSession.current
+    const withMetadata = batchAppend || appendName !== '' || appendRemark !== ''
+    appendWrite.current = true
     setIsAppending(true)
     try {
-      const response = requireServerSuccess(
-        await updateChannel(currentRow.id, {
-          key: appendKey.trim(),
-          key_mode: 'append',
-          to_multi_key: singleKey ? true : undefined,
-          expected_revision: singleKey
-            ? (revision ?? currentRow.channel_info?.key_entry_revision)
-            : revision,
-        })
+      requireServerSuccess(
+        withMetadata
+          ? await manageMultiKeys({
+              channel_id: currentRow.id,
+              action: 'append_keys',
+              expected_revision:
+                revision ?? currentRow.channel_info?.key_entry_revision,
+              append_keys: batchAppend
+                ? appendDrafts.map(({ key, name, remark }) => ({
+                    key,
+                    name,
+                    remark,
+                  }))
+                : [
+                    {
+                      key: appendKey.trim(),
+                      name: appendName,
+                      remark: appendRemark,
+                    },
+                  ],
+            })
+          : await updateChannel(currentRow.id, {
+              key: appendKey.trim(),
+              key_mode: 'append',
+              to_multi_key: singleKey ? true : undefined,
+              expected_revision: singleKey
+                ? (revision ?? currentRow.channel_info?.key_entry_revision)
+                : revision,
+            })
       )
+      void queryClient.invalidateQueries({ queryKey: channelsQueryKeys.all })
+      if (session !== editorSession.current) return
       setAppendKey('')
+      setAppendName('')
+      setAppendRemark('')
+      setAppendDrafts([])
+      setBatchAppend(false)
       setAppendOpen(false)
       if (singleKey) {
         // The PATCH reply may omit channel configuration; retain the session's
@@ -1318,7 +1393,6 @@ export function MultiKeyManageDialog({
           ...currentRow,
           channel_info: {
             ...currentRow.channel_info,
-            ...response.data?.channel_info,
             is_multi_key: true,
           },
         })
@@ -1326,32 +1400,42 @@ export function MultiKeyManageDialog({
       toast.success(
         t('Allocation added. Set its user, models and quota below.')
       )
-      void queryClient.invalidateQueries({ queryKey: channelsQueryKeys.all })
       if (!singleKey) {
-        setStatusFilter(null)
-        await loadKeyStatus(1, pageSize, null)
+        await loadKeyStatus(currentPage, pageSize, statusFilter)
       }
     } catch (error: unknown) {
+      if (session !== editorSession.current) return
       if (isQuotaConflict(error)) {
-        setAppendKey('')
-        setAppendOpen(false)
+        if (!withMetadata) {
+          // Keep the existing unannotated append conflict flow.
+          setAppendKey('')
+          setAppendOpen(false)
+        }
+        // Annotated and batch additions keep their draft for an explicit retry.
         if (!singleKey) await reloadAfterConflict()
         else {
           try {
             const fresh = requireServerSuccess(
               await getChannel(currentRow.id)
             ).data
-            if (fresh) setCurrentRow(fresh)
+            if (fresh && session === editorSession.current) setCurrentRow(fresh)
           } catch (refreshError) {
-            handleServerError(refreshError, t('Failed to load channel'))
+            if (session === editorSession.current) {
+              handleServerError(refreshError, t('Failed to load channel'))
+            }
           }
-          handleServerError(error, t('Operation failed'))
+          if (session === editorSession.current) {
+            handleServerError(error, t('Operation failed'))
+          }
         }
         return
       }
       handleServerError(error, t('Operation failed'))
     } finally {
-      setIsAppending(false)
+      if (session === editorSession.current) {
+        appendWrite.current = false
+        setIsAppending(false)
+      }
     }
   }
 
@@ -1374,7 +1458,42 @@ export function MultiKeyManageDialog({
 
   if (!currentRow) return null
 
-  const appendInput = (
+  const openBatchAppend = () => {
+    setAppendKey('')
+    setAppendName('')
+    setAppendRemark('')
+    setBatchAppend(true)
+    setAppendDrafts([
+      { id: ++appendDraftId.current, key: '', name: '', remark: '' },
+    ])
+    if (!singleKey) setAppendOpen(true)
+  }
+
+  const appendInput = batchAppend ? (
+    <MultiKeyAppendFields
+      drafts={appendDrafts}
+      disabled={!canAppend || isAppending}
+      onChange={(id, field, value) =>
+        setAppendDrafts((drafts) =>
+          drafts.map((draft) =>
+            draft.id === id ? { ...draft, [field]: value } : draft
+          )
+        )
+      }
+      onAdd={() => {
+        const draft = {
+          id: ++appendDraftId.current,
+          key: '',
+          name: '',
+          remark: '',
+        }
+        setAppendDrafts((drafts) => [...drafts, draft])
+      }}
+      onRemove={(id) =>
+        setAppendDrafts((drafts) => drafts.filter((draft) => draft.id !== id))
+      }
+    />
+  ) : (
     <div className='grid gap-2'>
       <Label htmlFor='allocation-key'>{t('Upstream Key')}</Label>
       <Input
@@ -1383,6 +1502,25 @@ export function MultiKeyManageDialog({
         autoComplete='off'
         value={appendKey}
         onChange={(event) => setAppendKey(event.target.value)}
+        disabled={!canAppend || isAppending}
+      />
+      <Label htmlFor='append-allocation-name'>
+        {t('Name')} · {t('Optional')}
+      </Label>
+      <Input
+        id='append-allocation-name'
+        value={appendName}
+        onChange={(event) => setAppendName(event.target.value)}
+        disabled={!canAppend || isAppending}
+      />
+      <Label htmlFor='append-allocation-remark'>
+        {t('Remark')} · {t('Optional')}
+      </Label>
+      <Textarea
+        id='append-allocation-remark'
+        rows={2}
+        value={appendRemark}
+        onChange={(event) => setAppendRemark(event.target.value)}
         disabled={!canAppend || isAppending}
       />
     </div>
@@ -1537,7 +1675,19 @@ export function MultiKeyManageDialog({
     } else if (keys[0]) {
       protocolControl = renderProtocolSelect(keys[0])
     }
-    let body = appendInput
+    let body = (
+      <div className='grid gap-3'>
+        {appendInput}
+        <Button
+          type='button'
+          variant='outline'
+          disabled={isAppending || !canAppend || revision == null}
+          onClick={batchAppend ? () => setBatchAppend(false) : openBatchAppend}
+        >
+          {batchAppend ? t('Add allocation') : t('Batch Add')}
+        </Button>
+      </div>
+    )
     if (!canAppend) {
       body = <p role='status'>{t('No permission to perform this action')}</p>
     }
@@ -1741,7 +1891,7 @@ export function MultiKeyManageDialog({
               disabled={mutationInProgress}
               onValueChange={(v) => v !== null && handleStatusFilterChange(v)}
             >
-              <SelectTrigger className='w-40'>
+              <SelectTrigger className='w-40' aria-label={t('Status')}>
                 <SelectValue placeholder={t('All Status')} />
               </SelectTrigger>
               <SelectContent alignItemWithTrigger={false}>
@@ -1760,7 +1910,10 @@ export function MultiKeyManageDialog({
                 <Button
                   variant='outline'
                   size='sm'
-                  onClick={() => setAppendOpen(true)}
+                  onClick={() => {
+                    setBatchAppend(false)
+                    setAppendOpen(true)
+                  }}
                   disabled={
                     isLoading ||
                     !!statusError ||
@@ -1770,6 +1923,21 @@ export function MultiKeyManageDialog({
                 >
                   <Plus className='mr-2 size-4' aria-hidden />
                   {t('Add allocation')}
+                </Button>
+              )}
+              {canAppend && (
+                <Button
+                  variant='outline'
+                  size='sm'
+                  onClick={openBatchAppend}
+                  disabled={
+                    isLoading ||
+                    !!statusError ||
+                    revision == null ||
+                    mutationInProgress
+                  }
+                >
+                  {t('Batch Add')}
                 </Button>
               )}
               <Button
@@ -2471,38 +2639,57 @@ export function MultiKeyManageDialog({
           </div>
 
           {/* Pagination */}
-          {totalPages > 1 && (
-            <div className='flex shrink-0 items-center justify-between'>
-              <div className='text-muted-foreground text-sm'>
-                {t('Page {{current}} of {{total}}', {
-                  current: currentPage,
-                  total: totalPages,
-                })}
-              </div>
-              <div className='flex gap-2'>
-                <Button
-                  variant='outline'
-                  size='sm'
-                  onClick={() => handlePageChange(currentPage - 1)}
-                  disabled={
-                    currentPage === 1 || isLoading || mutationInProgress
-                  }
-                >
-                  {t('Previous')}
-                </Button>
-                <Button
-                  variant='outline'
-                  size='sm'
-                  onClick={() => handlePageChange(currentPage + 1)}
-                  disabled={
-                    currentPage >= totalPages || isLoading || mutationInProgress
-                  }
-                >
-                  {t('Next')}
-                </Button>
-              </div>
+          <div className='flex shrink-0 flex-wrap items-center justify-between gap-2'>
+            <div className='text-muted-foreground text-sm'>
+              {t('Page {{current}} of {{total}}', {
+                current: currentPage,
+                total: Math.max(1, totalPages),
+              })}
             </div>
-          )}
+            <div className='flex flex-wrap items-center gap-2'>
+              <Label htmlFor='key-page-size'>{t('Keys per page')}</Label>
+              <Select
+                items={keyPageSizeOptions.map((size) => ({
+                  value: String(size),
+                  label: String(size),
+                }))}
+                value={String(pageSize)}
+                onValueChange={handlePageSizeChange}
+                disabled={isLoading || mutationInProgress}
+              >
+                <SelectTrigger id='key-page-size' className='h-8 w-20'>
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent side='top' alignItemWithTrigger={false}>
+                  <SelectGroup>
+                    {keyPageSizeOptions.map((size) => (
+                      <SelectItem key={size} value={String(size)}>
+                        {size}
+                      </SelectItem>
+                    ))}
+                  </SelectGroup>
+                </SelectContent>
+              </Select>
+              <Button
+                variant='outline'
+                size='sm'
+                onClick={() => handlePageChange(currentPage - 1)}
+                disabled={currentPage === 1 || isLoading || mutationInProgress}
+              >
+                {t('Previous page')}
+              </Button>
+              <Button
+                variant='outline'
+                size='sm'
+                onClick={() => handlePageChange(currentPage + 1)}
+                disabled={
+                  currentPage >= totalPages || isLoading || mutationInProgress
+                }
+              >
+                {t('Next page')}
+              </Button>
+            </div>
+          </div>
         </div>
       </Dialog>
 
@@ -2511,10 +2698,16 @@ export function MultiKeyManageDialog({
         onOpenChange={(next) => {
           if (!isAppending) {
             setAppendOpen(next)
-            if (!next) setAppendKey('')
+            if (!next) {
+              setAppendKey('')
+              setAppendName('')
+              setAppendRemark('')
+              setAppendDrafts([])
+              setBatchAppend(false)
+            }
           }
         }}
-        title={t('Add allocation')}
+        title={batchAppend ? t('Batch Add') : t('Add allocation')}
         desc={t(
           'The same static key can have separate allocations. The new allocation starts in the public pool with all channel models.'
         )}

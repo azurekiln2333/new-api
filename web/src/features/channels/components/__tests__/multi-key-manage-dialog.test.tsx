@@ -29,6 +29,7 @@ import { Sheet, SheetContent, SheetTitle } from '@/components/ui/sheet'
 import { api } from '@/lib/api'
 import { ROLE } from '@/lib/roles'
 import { useAuthStore } from '@/stores/auth-store'
+import { useKeyManagerPreferencesStore } from '@/stores/key-manager-preferences-store'
 
 import { channelsQueryKeys } from '../../lib'
 import {
@@ -44,6 +45,8 @@ import { MultiKeyModelsEditor } from '../dialogs/multi-key-models-editor'
 afterEach(async () => {
   vi.restoreAllMocks()
   useAuthStore.getState().auth.reset()
+  useKeyManagerPreferencesStore.setState({ statusFilter: null })
+  localStorage.removeItem('newapi:key-manager:v1:status')
   await i18next.changeLanguage('en')
 })
 
@@ -99,12 +102,14 @@ async function selectKeyMenuAction(
   await user.click(within(menu).getByRole('menuitem', { name }))
 }
 
-function OpenDialog(props: { channel: Channel }) {
+function OpenDialog(props: { channel: Channel; open?: boolean }) {
   const { setCurrentRow } = useChannels()
   useEffect(() => {
     setCurrentRow(props.channel)
   }, [props.channel, setCurrentRow])
-  return <MultiKeyManageDialog open onOpenChange={() => {}} />
+  return (
+    <MultiKeyManageDialog open={props.open ?? true} onOpenChange={() => {}} />
+  )
 }
 
 test.each([
@@ -1485,6 +1490,9 @@ test.each([
       )
       if (!remove) throw new Error('Manual model removal is unavailable')
       await user.click(remove)
+      await user.click(
+        scope.getByRole('button', { name: 'Fetch from channel' })
+      )
       const input = scope.getByRole('combobox', { name: 'Select models' })
       await user.click(input)
       await user.click(
@@ -1788,7 +1796,7 @@ test('saving a mapping from a list-free all-model draft keeps all channel models
 })
 
 test.each(['all', 'allowlist'] as const)(
-  'adding channel models preserves the unsaved %s draft and saves one deduplicated explicit list',
+  'fetching channel candidates preserves the unsaved %s draft until Add all and Save',
   async (scopeMode) => {
     const onSave = vi.fn()
     const user = userEvent.setup()
@@ -1807,6 +1815,7 @@ test.each(['all', 'allowlist'] as const)(
         onSave={onSave}
       />
     )
+    await user.click(screen.getByRole('button', { name: 'Fetch from channel' }))
     const input = screen.getByRole('combobox', { name: 'Select models' })
     await user.click(input)
     await user.click(await screen.findByRole('option', { name: 'draft-only' }))
@@ -1816,19 +1825,30 @@ test.each(['all', 'allowlist'] as const)(
     if (scopeMode === 'all') {
       await user.click(screen.getByRole('switch', { name: 'All models' }))
     }
-    const add = screen.getByRole('button', { name: 'Add channel models' })
+    const chips = () =>
+      [...document.querySelectorAll('[data-slot="combobox-chip"]')].map(
+        (chip) => chip.textContent
+      )
+    await user.click(screen.getByRole('button', { name: 'Fetch from channel' }))
+    expect(chips()).toEqual(['key-only', 'draft-only'])
+    expect(screen.getByRole('switch', { name: 'All models' })).toHaveAttribute(
+      'aria-checked',
+      String(scopeMode === 'all')
+    )
+    const add = screen.getByRole('button', { name: 'Add all' })
     await user.click(add)
     expect(screen.getByRole('switch', { name: 'All models' })).not.toBeChecked()
-    for (const name of ['key-only', 'draft-only', 'shared', 'channel-only']) {
-      expect(screen.getAllByRole('button', { name })).toHaveLength(1)
-    }
+    expect(chips()).toEqual([
+      'key-only',
+      'draft-only',
+      'shared',
+      'channel-only',
+    ])
     expect(add).toBeDisabled()
     expect(onSave).not.toHaveBeenCalled()
     await user.click(screen.getByRole('button', { name: 'Save' }))
     expect(onSave).toHaveBeenCalledWith(
-      scopeMode === 'all'
-        ? ['shared', 'channel-only', 'draft-only', 'key-only']
-        : ['key-only', 'draft-only', 'shared', 'channel-only'],
+      ['key-only', 'draft-only', 'shared', 'channel-only'],
       'allowlist'
     )
   }
@@ -1880,8 +1900,8 @@ test.each([
 )
 
 test.each(['', '{invalid', '{"alias":5}', '{"shared":"target"}'])(
-  'model addition actions are disabled when the channel is exhausted and the effective mapping has no applicable sources (%s)',
-  (mapping) => {
+  'an empty channel produces no candidates and the effective mapping has no applicable sources (%s)',
+  async (mapping) => {
     render(
       <MultiKeyModelsEditor
         channelId={7}
@@ -1897,11 +1917,21 @@ test.each(['', '{invalid', '{"alias":5}', '{"shared":"target"}'])(
       />
     )
     expect(
-      screen.getByRole('button', { name: 'Add channel models' })
-    ).toBeDisabled()
+      screen.getByRole('button', { name: 'Fetch from channel' })
+    ).toBeEnabled()
+    expect(
+      screen.queryByRole('button', { name: 'Add all' })
+    ).not.toBeInTheDocument()
     expect(
       screen.getByRole('button', { name: 'Add missing models' })
     ).toBeDisabled()
+    await userEvent
+      .setup()
+      .click(screen.getByRole('button', { name: 'Fetch from channel' }))
+    expect(screen.getByText('No channel models yet')).toBeVisible()
+    expect(
+      screen.queryByRole('button', { name: 'Add all' })
+    ).not.toBeInTheDocument()
   }
 )
 
@@ -1927,19 +1957,19 @@ test('model addition actions stay disabled while saving or discovering upstream 
     onSave: vi.fn(),
   }
   const { rerender } = render(<MultiKeyModelsEditor {...props} isSaving />)
-  for (const name of ['Add channel models', 'Add missing models']) {
+  for (const name of ['Fetch from channel', 'Add missing models']) {
     expect(screen.getByRole('button', { name })).toBeDisabled()
   }
   rerender(<MultiKeyModelsEditor {...props} isSaving={false} />)
   await user.click(screen.getByRole('button', { name: 'Fetch from upstream' }))
-  for (const name of ['Add channel models', 'Add missing models']) {
+  for (const name of ['Fetch from channel', 'Add missing models']) {
     expect(screen.getByRole('button', { name })).toBeDisabled()
   }
   await act(async () => {
     resolveDiscovery({ data: { success: true, data: { models: [] } } })
     await discovery
   })
-  for (const name of ['Add channel models', 'Add missing models']) {
+  for (const name of ['Fetch from channel', 'Add missing models']) {
     expect(screen.getByRole('button', { name })).toBeEnabled()
   }
 })
@@ -1982,8 +2012,9 @@ test('canceling channel and mapping model additions discards the draft and a lat
   await selectKeyMenuAction(user, 'Set Models', row)
   let editor = await screen.findByRole('dialog', { name: 'Allowed Models' })
   await user.click(
-    within(editor).getByRole('button', { name: 'Add channel models' })
+    within(editor).getByRole('button', { name: 'Fetch from channel' })
   )
+  await user.click(within(editor).getByRole('button', { name: 'Add all' }))
   await user.click(
     within(editor).getByRole('button', { name: 'Add missing models' })
   )
@@ -2080,6 +2111,9 @@ test.each(['all', 'allowlist'] as const)(
     )
     if (!remove) throw new Error('kept model remove action missing')
     await user.click(remove)
+    await user.click(
+      within(scope).getByRole('button', { name: 'Fetch from channel' })
+    )
     const input = within(scope).getByRole('combobox', { name: 'Select models' })
     await user.click(input)
     await user.click(await screen.findByRole('option', { name: 'draft-only' }))
@@ -2118,14 +2152,10 @@ test.each(['all', 'allowlist'] as const)(
     await user.click(within(mapping).getByRole('button', { name: 'Cancel' }))
     const returned = screen.getByRole('dialog', { name: 'Allowed Models' })
     expect(
-      within(returned).getByRole('button', { name: 'alias' })
-    ).toBeVisible()
-    expect(
-      within(returned).getByRole('button', { name: 'draft-only' })
-    ).toBeVisible()
-    expect(
-      within(returned).queryByRole('button', { name: 'kept' })
-    ).not.toBeInTheDocument()
+      [...returned.querySelectorAll('[data-slot="combobox-chip"]')].map(
+        (chip) => chip.textContent
+      )
+    ).toEqual(['alias', 'draft-only'])
     expect(
       within(returned).getByRole('switch', { name: 'All models' })
     ).toHaveAttribute('aria-checked', String(scopeMode === 'all'))
@@ -2250,6 +2280,9 @@ test('editing an inherited mapping hint merges new aliases once without restorin
   )
   if (!remove) throw new Error('shared model chip remove action missing')
   await user.click(remove)
+  await user.click(
+    within(scopeEditor).getByRole('button', { name: 'Fetch from channel' })
+  )
   const scopeInput = within(scopeEditor).getByRole('combobox', {
     name: 'Select models',
   })
@@ -2430,6 +2463,9 @@ test.each(['all', 'allowlist'] as const)(
     expect(
       within(scope).queryByRole('button', { name: 'Vendor-ID' })
     ).not.toBeInTheDocument()
+    await user.click(
+      within(scope).getByRole('button', { name: 'Fetch from channel' })
+    )
     const input = within(scope).getByRole('combobox', {
       name: 'Select models',
     })
@@ -3543,3 +3579,448 @@ test('a plugin channel shows each key its own balance', async () => {
     /^-$/
   )
 })
+
+test('adding a named Key on a full second page preserves page, size and the remembered Enabled filter', async () => {
+  useAuthStore
+    .getState()
+    .auth.setUser({ id: 1, username: 'root', role: ROLE.SUPER_ADMIN })
+  let records: KeyStatus[] = Array.from({ length: 20 }, (_, index) => ({
+    id: String(index + 101),
+    rev: 1,
+    index,
+    status: 1,
+    name: `Account ${index + 1}`,
+    remark: '',
+  }))
+  const post = vi.spyOn(api, 'post').mockImplementation(async (_url, body) => {
+    const request = body as {
+      action: string
+      page?: number
+      page_size?: number
+      status?: number
+      append_keys?: { key: string; name: string; remark: string }[]
+    }
+    if (request.action === 'append_keys') {
+      records = [
+        ...records,
+        {
+          id: '121',
+          rev: 1,
+          index: 20,
+          status: 1,
+          name: request.append_keys?.[0]?.name,
+          remark: request.append_keys?.[0]?.remark,
+        },
+      ]
+      return { data: { success: true, data: { revision: 11 } } }
+    }
+    const size = request.page_size ?? 10
+    const page = request.page ?? 1
+    const visible = records.filter(
+      (key) => request.status === undefined || key.status === request.status
+    )
+    return {
+      data: {
+        success: true,
+        data: {
+          ...keyStatusResponse(records).data.data,
+          keys: visible.slice((page - 1) * size, page * size),
+          revision: records.length === 20 ? 10 : 11,
+          total: visible.length,
+          page,
+          page_size: size,
+          total_pages: Math.ceil(visible.length / size),
+        },
+      },
+    }
+  })
+  const user = userEvent.setup()
+  render(
+    <QueryClientProvider client={new QueryClient()}>
+      <ChannelsProvider>
+        <OpenDialog
+          channel={channelSchema.parse({ ...multiKeyChannel, type: 1 })}
+        />
+      </ChannelsProvider>
+    </QueryClientProvider>
+  )
+  await screen.findByText('Account 1')
+  await user.click(screen.getAllByRole('combobox')[0])
+  await user.click(await screen.findByRole('option', { name: 'Enabled' }))
+  await user.click(screen.getByRole('button', { name: 'Next page' }))
+  await screen.findByText('Account 11')
+  await user.click(screen.getByRole('button', { name: 'Add allocation' }))
+  const addition = await screen.findByRole('alertdialog', {
+    name: 'Add allocation',
+  })
+  await user.type(
+    within(addition).getByLabelText('Upstream Key'),
+    'new-key-secret'
+  )
+  await user.type(within(addition).getByLabelText(/Name/), 'New account')
+  await user.type(within(addition).getByLabelText(/Remark/), 'New note')
+  await user.click(within(addition).getByRole('button', { name: 'Add' }))
+  await waitFor(() =>
+    expect(
+      screen.queryByRole('alertdialog', { name: 'Add allocation' })
+    ).not.toBeInTheDocument()
+  )
+  expect(screen.getByText('Page 2 of 3')).toBeVisible()
+  expect(screen.getByText('Account 11')).toBeVisible()
+  expect(screen.queryByText('Account 1')).not.toBeInTheDocument()
+  expect(post).toHaveBeenLastCalledWith(
+    '/api/channel/multi_key/manage',
+    expect.objectContaining({
+      action: 'get_key_status',
+      page: 2,
+      page_size: 10,
+      status: 1,
+    }),
+    expect.anything()
+  )
+  expect(post).toHaveBeenCalledWith(
+    '/api/channel/multi_key/manage',
+    {
+      action: 'append_keys',
+      channel_id: 7,
+      expected_revision: 10,
+      append_keys: [
+        { key: 'new-key-secret', name: 'New account', remark: 'New note' },
+      ],
+    },
+    expect.objectContaining({ singleUseAuthorization: true })
+  )
+  expect(localStorage.getItem('newapi:key-manager:v1:status')).toBe('1')
+  await user.click(screen.getByRole('combobox', { name: 'Keys per page' }))
+  await user.click(await screen.findByRole('option', { name: '20' }))
+  await screen.findByText('Page 1 of 2')
+  expect(post).toHaveBeenLastCalledWith(
+    '/api/channel/multi_key/manage',
+    expect.objectContaining({
+      action: 'get_key_status',
+      page: 1,
+      page_size: 20,
+      status: 1,
+    }),
+    expect.anything()
+  )
+  for (const size of [30, 40, 50, 100, 10]) {
+    await user.click(screen.getByRole('combobox', { name: 'Keys per page' }))
+    await user.click(await screen.findByRole('option', { name: String(size) }))
+    await waitFor(() =>
+      expect(post).toHaveBeenLastCalledWith(
+        '/api/channel/multi_key/manage',
+        expect.objectContaining({
+          action: 'get_key_status',
+          page: 1,
+          page_size: size,
+          status: 1,
+        }),
+        expect.anything()
+      )
+    )
+    expect(
+      await screen.findByText(size === 10 ? 'Page 1 of 3' : 'Page 1 of 1')
+    ).toBeVisible()
+  }
+})
+
+test('status preference applies to the first request after reopening and switching channels even when storage writes fail', async () => {
+  useAuthStore
+    .getState()
+    .auth.setUser({ id: 1, username: 'root', role: ROLE.SUPER_ADMIN })
+  const post = vi
+    .spyOn(api, 'post')
+    .mockResolvedValue(keyStatusResponse([editableAllocation]))
+  const client = new QueryClient()
+  const first = channelSchema.parse({ ...multiKeyChannel, type: 1 })
+  const second = channelSchema.parse({
+    ...multiKeyChannel,
+    id: 8,
+    name: 'Second channel',
+    type: 1,
+  })
+  const view = (channel: Channel, open: boolean) => (
+    <QueryClientProvider client={client}>
+      <ChannelsProvider>
+        <OpenDialog channel={channel} open={open} />
+      </ChannelsProvider>
+    </QueryClientProvider>
+  )
+  const { rerender } = render(view(first, true))
+  await screen.findByText('9007199254740995')
+  vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+    throw new Error('Storage blocked')
+  })
+  const user = userEvent.setup()
+  await user.click(screen.getAllByRole('combobox')[0])
+  await user.click(await screen.findByRole('option', { name: 'Enabled' }))
+  await waitFor(() =>
+    expect(useKeyManagerPreferencesStore.getState().statusFilter).toBe(1)
+  )
+  rerender(view(first, false))
+  rerender(view(first, true))
+  await waitFor(() =>
+    expect(post).toHaveBeenLastCalledWith(
+      '/api/channel/multi_key/manage',
+      expect.objectContaining({
+        channel_id: 7,
+        action: 'get_key_status',
+        page: 1,
+        status: 1,
+      }),
+      expect.anything()
+    )
+  )
+  rerender(view(second, true))
+  await waitFor(() =>
+    expect(post).toHaveBeenLastCalledWith(
+      '/api/channel/multi_key/manage',
+      expect.objectContaining({
+        channel_id: 8,
+        action: 'get_key_status',
+        page: 1,
+        status: 1,
+      }),
+      expect.anything()
+    )
+  )
+  useKeyManagerPreferencesStore.getState().setStatusFilter(Number.NaN)
+  expect(useKeyManagerPreferencesStore.getState().statusFilter).toBe(1)
+})
+
+test('Batch Add sends separate metadata atomically and Cancel sends no mutation', async () => {
+  useAuthStore
+    .getState()
+    .auth.setUser({ id: 1, username: 'root', role: ROLE.SUPER_ADMIN })
+  const post = vi
+    .spyOn(api, 'post')
+    .mockResolvedValue(keyStatusResponse([editableAllocation]))
+  const user = userEvent.setup()
+  render(
+    <QueryClientProvider client={new QueryClient()}>
+      <ChannelsProvider>
+        <OpenDialog
+          channel={channelSchema.parse({ ...multiKeyChannel, type: 1 })}
+        />
+      </ChannelsProvider>
+    </QueryClientProvider>
+  )
+  await screen.findByText('9007199254740995')
+  await user.click(screen.getByRole('button', { name: 'Batch Add' }))
+  let batch = await screen.findByRole('alertdialog', { name: 'Batch Add' })
+  await user.type(within(batch).getByLabelText('Upstream Key'), 'discarded')
+  await user.click(within(batch).getByRole('button', { name: 'Cancel' }))
+  expect(
+    post.mock.calls.every(
+      ([, body]) => (body as { action: string }).action === 'get_key_status'
+    )
+  ).toBe(true)
+  await user.click(screen.getByRole('button', { name: 'Batch Add' }))
+  batch = await screen.findByRole('alertdialog', { name: 'Batch Add' })
+  expect(within(batch).getByLabelText('Upstream Key')).toHaveValue('')
+  await user.type(within(batch).getByLabelText('Upstream Key'), 'same-secret')
+  await user.type(within(batch).getByLabelText(/Name/), 'First name')
+  await user.click(within(batch).getByRole('button', { name: 'Add Row' }))
+  await user.type(
+    within(batch).getAllByLabelText('Upstream Key')[1],
+    'same-secret'
+  )
+  await user.type(within(batch).getAllByLabelText(/Remark/)[1], 'Second note')
+  await user.click(within(batch).getByRole('button', { name: 'Add' }))
+  await waitFor(() =>
+    expect(post).toHaveBeenCalledWith(
+      '/api/channel/multi_key/manage',
+      {
+        channel_id: 7,
+        action: 'append_keys',
+        expected_revision: 10,
+        append_keys: [
+          { key: 'same-secret', name: 'First name', remark: '' },
+          { key: 'same-secret', name: '', remark: 'Second note' },
+        ],
+      },
+      expect.objectContaining({ singleUseAuthorization: true })
+    )
+  )
+})
+
+test('a late append result cannot close the new channel addition or reload its page', async () => {
+  useAuthStore
+    .getState()
+    .auth.setUser({ id: 1, username: 'root', role: ROLE.SUPER_ADMIN })
+  let finish!: (value: {
+    data: { success: boolean; data: { revision: number } }
+  }) => void
+  const pending = new Promise<{
+    data: { success: boolean; data: { revision: number } }
+  }>((resolve) => {
+    finish = resolve
+  })
+  const post = vi.spyOn(api, 'post').mockImplementation(async (_url, body) => {
+    if ((body as { action: string }).action === 'append_keys') return pending
+    return keyStatusResponse([editableAllocation])
+  })
+  const client = new QueryClient()
+  const view = (id: number) => (
+    <QueryClientProvider client={client}>
+      <ChannelsProvider>
+        <OpenDialog
+          channel={channelSchema.parse({
+            ...multiKeyChannel,
+            id,
+            type: 1,
+            name: `Channel ${id}`,
+          })}
+        />
+      </ChannelsProvider>
+    </QueryClientProvider>
+  )
+  const { rerender } = render(view(7))
+  const user = userEvent.setup()
+  await screen.findByText('9007199254740995')
+  await user.click(screen.getByRole('button', { name: 'Add allocation' }))
+  let addition = await screen.findByRole('alertdialog', {
+    name: 'Add allocation',
+  })
+  await user.type(within(addition).getByLabelText('Upstream Key'), 'old-secret')
+  await user.type(within(addition).getByLabelText(/Name/), 'Old account')
+  await user.click(within(addition).getByRole('button', { name: 'Add' }))
+  await waitFor(() =>
+    expect(post).toHaveBeenCalledWith(
+      '/api/channel/multi_key/manage',
+      expect.objectContaining({ channel_id: 7, action: 'append_keys' }),
+      expect.anything()
+    )
+  )
+  rerender(view(8))
+  await screen.findByRole('dialog', { name: /Channel 8/ })
+  await waitFor(() =>
+    expect(
+      screen.queryByRole('alertdialog', { name: 'Add allocation' })
+    ).not.toBeInTheDocument()
+  )
+  await user.click(screen.getByRole('button', { name: 'Add allocation' }))
+  addition = await screen.findByRole('alertdialog', { name: 'Add allocation' })
+  await user.type(within(addition).getByLabelText('Upstream Key'), 'new-secret')
+  const callsBeforeCompletion = post.mock.calls.length
+  await act(async () =>
+    finish({ data: { success: true, data: { revision: 11 } } })
+  )
+  expect(addition).toBeVisible()
+  expect(within(addition).getByLabelText('Upstream Key')).toHaveValue(
+    'new-secret'
+  )
+  expect(post).toHaveBeenCalledTimes(callsBeforeCompletion)
+})
+
+test.each(['rejected', 'conflict'] as const)(
+  'invalid metadata blocks writes and a %s append retains its draft and full second page',
+  async (failure) => {
+    useAuthStore
+      .getState()
+      .auth.setUser({ id: 1, username: 'root', role: ROLE.SUPER_ADMIN })
+    let rejected = false
+    const records: KeyStatus[] = Array.from({ length: 20 }, (_, index) => ({
+      ...editableAllocation,
+      id: String(index + 101),
+      index,
+      name: `Account ${index + 1}`,
+    }))
+    const post = vi
+      .spyOn(api, 'post')
+      .mockImplementation(async (_url, body) => {
+        const request = body as {
+          action: string
+          page?: number
+          page_size?: number
+        }
+        if (request.action === 'append_keys') {
+          rejected = true
+          return {
+            data: {
+              success: false,
+              message: 'Addition rejected',
+              error_code:
+                failure === 'conflict'
+                  ? 'channel_key_revision_conflict'
+                  : undefined,
+            },
+          }
+        }
+        const page = request.page ?? 1
+        return {
+          data: {
+            success: true,
+            data: {
+              ...keyStatusResponse(records).data.data,
+              keys: records.slice((page - 1) * 10, page * 10),
+              revision: rejected ? 11 : 10,
+              total: 20,
+              page,
+              page_size: 10,
+              total_pages: 2,
+            },
+          },
+        }
+      })
+    const user = userEvent.setup()
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <ChannelsProvider>
+          <OpenDialog
+            channel={channelSchema.parse({ ...multiKeyChannel, type: 1 })}
+          />
+        </ChannelsProvider>
+      </QueryClientProvider>
+    )
+    await screen.findByText('Account 1')
+    await user.click(screen.getByRole('button', { name: 'Next page' }))
+    await screen.findByText('Account 11')
+    await user.click(screen.getByRole('button', { name: 'Add allocation' }))
+    const addition = await screen.findByRole('alertdialog', {
+      name: 'Add allocation',
+    })
+    await user.type(
+      within(addition).getByLabelText('Upstream Key'),
+      'draft-secret'
+    )
+    await user.click(within(addition).getByLabelText(/Name/))
+    await user.paste('a'.repeat(256))
+    expect(within(addition).getByLabelText(/Name/)).toHaveValue('a'.repeat(256))
+    expect(within(addition).getByRole('button', { name: 'Add' })).toBeDisabled()
+    expect(
+      post.mock.calls.every(
+        ([, body]) => (body as { action: string }).action === 'get_key_status'
+      )
+    ).toBe(true)
+    await user.clear(within(addition).getByLabelText(/Name/))
+    await user.type(within(addition).getByLabelText(/Name/), 'Valid name')
+    await user.type(within(addition).getByLabelText(/Remark/), 'Kept note')
+    await user.click(within(addition).getByRole('button', { name: 'Add' }))
+    await waitFor(() =>
+      expect(
+        within(addition).getByRole('button', { name: 'Add' })
+      ).toBeEnabled()
+    )
+    expect(addition).toBeVisible()
+    expect(within(addition).getByLabelText('Upstream Key')).toHaveValue(
+      'draft-secret'
+    )
+    expect(within(addition).getByLabelText(/Name/)).toHaveValue('Valid name')
+    expect(within(addition).getByLabelText(/Remark/)).toHaveValue('Kept note')
+    expect(screen.getByText('Page 2 of 2')).toBeVisible()
+    expect(screen.getByText('Account 11')).toBeVisible()
+    expect(screen.queryByText('Account 1')).not.toBeInTheDocument()
+    expect(
+      post.mock.calls.filter(
+        ([, body]) => (body as { action: string }).action === 'get_key_status'
+      )
+    ).toHaveLength(failure === 'conflict' ? 3 : 2)
+    expect(
+      post.mock.calls.filter(
+        ([, body]) => (body as { action: string }).action === 'append_keys'
+      )
+    ).toHaveLength(1)
+  }
+)
