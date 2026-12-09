@@ -11,11 +11,11 @@ type User = { id: number; username: string }
 type Code = { id: number; key: string; kind: string; subscription_plan_id: number; status: number }
 type Subscription = { id: number; plan_id: number; source: string; start_time: number; end_time: number; amount_total: number }
 
-test('admin generates subscription codes in the shared drawer and a user redeems exactly one entitlement', async ({ page, browser }) => {
+test('admin generates subscription codes in the shared drawer and a user redeems exactly one entitlement', async ({ page, browser }, testInfo) => {
   await loginAsRoot(page)
   await apiRequest(page, '/api/option/payment_compliance', { method: 'POST', data: { confirmed: true } })
   const suffix = randomUUID().slice(0, 8)
-  const title = `Code plan ${suffix}`
+  const title = `Code plan ${suffix} ${'Subscription entitlement long display name '.repeat(5).trim()}`
   const username = `codes-${suffix}`
   const password = 'E2e-Subscription-User-Passw0rd!'
   let plan: Plan | undefined
@@ -44,6 +44,25 @@ test('admin generates subscription codes in the shared drawer and a user redeems
     await expect(drawer.getByRole('combobox', { name: 'Type', exact: true })).toHaveValue('Subscription')
     await expect(drawer.getByRole('combobox', { name: 'Subscription plan', exact: true })).toHaveValue(title)
     await expect(drawer.getByRole('textbox', { name: 'Name', exact: true })).toBeFocused()
+    for (const width of [1440, 375]) {
+      await page.setViewportSize({ width, height: 1000 })
+      for (const control of [
+        drawer.getByRole('combobox', { name: 'Type', exact: true }),
+        drawer.getByRole('combobox', { name: 'Subscription plan', exact: true }),
+        drawer.getByRole('textbox', { name: 'Name', exact: true }),
+        drawer.getByRole('spinbutton', { name: 'Quantity', exact: true }),
+        drawer.getByRole('button', { name: 'Save changes', exact: true }),
+      ]) {
+        await control.scrollIntoViewIfNeeded()
+        await expect(control).toBeVisible()
+        const bounds = await control.boundingBox()
+        if (!bounds) throw new Error('The subscription-code control must have visible bounds')
+        expect(bounds.x >= 0 && bounds.x + bounds.width <= width + 1).toBe(true)
+      }
+      await expect.poll(() => drawer.evaluate((element) => element.scrollWidth - element.clientWidth)).toBeLessThanOrEqual(1)
+      await drawer.screenshot({ path: testInfo.outputPath(`subscription-code-create-${width}.png`) })
+    }
+    await page.setViewportSize({ width: 1440, height: 1000 })
     await page.keyboard.press('Escape')
     await expect(drawer).not.toBeVisible()
     const cancelled = await apiRequest<{ items: Code[]; total: number }>(page, '/api/redemption/', {
@@ -59,10 +78,24 @@ test('admin generates subscription codes in the shared drawer and a user redeems
     await drawer.getByRole('button', { name: 'Save changes', exact: true }).click()
     const exported = page.getByRole('dialog', { name: 'Export codes', exact: true })
     await expect(exported).toBeVisible()
-    await exported.getByRole('button', { name: 'Cancel', exact: true }).click()
+    await expect(exported.getByText('Every code in this create batch', { exact: true })).toBeVisible()
+    const downloaded = page.waitForEvent('download')
+    await exported.getByRole('button', { name: 'Download', exact: true }).click()
+    const download = await downloaded
+    expect(await download.failure()).toBeNull()
+    expect(download.suggestedFilename()).toMatch(/^redemption-codes-.*[.]txt$/)
+    const stream = await download.createReadStream()
+    if (!stream) throw new Error('The code export download must be readable')
+    let exportedText = ''
+    stream.setEncoding('utf8')
+    for await (const chunk of stream) exportedText += String(chunk)
+    await expect(exported).not.toBeVisible()
     const listed = await apiRequest<{ items: Code[]; total: number }>(page, '/api/redemption/', { params: { kind: 'subscription', subscription_plan_id: plan!.id, page_size: 100 } })
     const codes = listed.data?.items ?? []
     expect(codes).toHaveLength(2)
+    expect(codes.every((code) => exportedText.includes(code.key))).toBe(true)
+    expect(exportedText.trim().split('\n').length).toBe(2)
+    expect(exportedText.includes('Subscription') && exportedText.includes(title.trim())).toBe(true)
     for (const code of codes) {
       expect(code.kind).toBe('subscription')
       expect(code.subscription_plan_id).toBe(plan!.id)
