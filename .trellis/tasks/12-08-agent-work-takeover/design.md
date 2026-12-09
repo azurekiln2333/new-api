@@ -17,12 +17,12 @@ switch only the affected Pi to `newapi/deepseek-v4.1-flash`; the next new task
 starts on sol again. A submitted prompt is not proof of execution: inspect live
 state and actual tool/output progress. Root retains Git and CI coordination.
 
-Turn count alone is insufficient: p2 reached 422,674 input/cache tokens in one
-request at only 60 assistant turns. Inspect the latest successful request's
-`input + cacheRead`, preserve a concise checkpoint before it approaches 200k,
-and reset excessive contexts even below 100 turns. Use targeted log searches
-and bounded excerpts rather than loading whole CI logs or old transcripts;
-mandatory full guideline reads still apply.
+The user's original Pi rules explicitly request very long context (600k–900k)
+and complete relevant source, callers, interfaces and tests. Preserve that
+context; do not impose a supervisor-invented 200k reset threshold. Measure
+turns and actual errors, retain useful checkpoints, and recover under the
+failure/100-turn rules above. Avoid unrelated log dumps and repeated content
+that do not improve task understanding.
 
 ## Ownership and dependency flow
 

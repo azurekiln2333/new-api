@@ -7,7 +7,7 @@
 - [x] Restore four Pi ownership for raw logs, API cards, routing and subscription source.
 - [x] Close retired pC after explicit user request; fully redispatch and verify four Pi, with long-context recovery instructions.
 - [x] Verify homepage release success; push PR74 and PR73 current-main integrations and PR67 reviewed source.
-- [ ] Track homepage and manager publication to success.
+- [x] Track homepage and manager publication to success (48215159273 and 48215804279).
 - [ ] Integrate PR70 / PR74 and verify the resulting heads; resolve PR67 concrete single-Key defects.
 - [ ] Complete PR73 / PR76 / PR77 hosted gates and the remaining original queues.
 - [ ] Retire only merged, clean worktrees and branches after preservation checks.
