@@ -33,7 +33,8 @@ for (const mobile of [false, true]) {
       await expect(models.getByRole('combobox', { name: 'Select models or add custom ones', exact: true })).toHaveValue('')
       const createResponse = page.waitForResponse((response) =>
         /^\/api\/channel\/?$/.test(new URL(response.url()).pathname) &&
-        response.request().method() === 'POST'
+        response.request().method() === 'POST' &&
+        (response.status() < 300 || response.status() >= 400)
       )
       await create.getByRole('button', { name: 'Create Channel', exact: true }).click()
       const created = await createResponse
