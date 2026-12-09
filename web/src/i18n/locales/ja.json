@@ -3955,6 +3955,7 @@
     "Keys failed": "失敗したキー",
     "Keys fetched": "取得したキー",
     "Keys for {{model}}": "{{model}} のキー",
+    "Keys per page": "ページあたりのキー数",
     "Keys skipped": "スキップしたキー",
     "Keys, OAuth credentials, and multi-key update behavior.": "キー、OAuth 認証情報、マルチキー更新動作を管理します。",
     "KILN TEMP": "窯の温度",

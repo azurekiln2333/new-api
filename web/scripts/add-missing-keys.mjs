@@ -2968,6 +2968,21 @@ for (const [locale, translations] of Object.entries(homepageTranslations)) {
   Object.assign(newKeys[locale], translations)
 }
 
+const keyManagerPaginationTranslations = {
+  en: { 'Keys per page': 'Keys per page' },
+  zh: { 'Keys per page': '每页密钥数' },
+  'zh-TW': { 'Keys per page': '每頁金鑰數' },
+  fr: { 'Keys per page': 'Clés par page' },
+  ja: { 'Keys per page': 'ページあたりのキー数' },
+  ru: { 'Keys per page': 'Ключей на странице' },
+  vi: { 'Keys per page': 'Số khóa mỗi trang' },
+}
+for (const [locale, translations] of Object.entries(
+  keyManagerPaginationTranslations
+)) {
+  Object.assign(newKeys[locale], translations)
+}
+
 const homepageGlazeTranslations = {
   en: {
     Months: 'Months',

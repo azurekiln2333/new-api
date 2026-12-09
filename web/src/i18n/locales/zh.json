@@ -3955,6 +3955,7 @@
     "Keys failed": "失败密钥",
     "Keys fetched": "已拉取密钥",
     "Keys for {{model}}": "{{model}} 的密钥",
+    "Keys per page": "每页密钥数",
     "Keys skipped": "跳过密钥",
     "Keys, OAuth credentials, and multi-key update behavior.": "管理密钥、OAuth 凭据和多密钥更新行为。",
     "KILN TEMP": "窑温 · KILN TEMP",
