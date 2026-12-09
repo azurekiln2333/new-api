@@ -202,6 +202,36 @@ for (const entryPoint of ['page', 'server'] as const) {
     expect(selected.data?.items.map((row) => row.subscription_id)).toEqual([subscriptionId])
     const outsidePage = await apiRequest<ActivePage>(page, '/api/subscription/admin/active-users', { params: { p: 2, page_size: 1, plan_id: plan.id } })
     expect(outsidePage.data).toMatchObject({ items: [], total: 1, page: 2, page_size: 1 })
+    if (entryPoint === 'server') {
+      const origin = new URL(page.url()).origin
+      for (const query of [
+        'plan_id=',
+        'plan_id=0',
+        'plan_id=-1',
+        'plan_id=not-a-plan',
+        `plan_id=${plan.id}&plan_id=${sentinelPlan.id}`,
+      ]) {
+        const invalid = await page.request.get(
+          new URL(
+            `/api/subscription/admin/active-users?p=1&page_size=20&${query}`,
+            origin
+          ).toString(),
+          {
+            headers: { ...(await sessionHeaders(page)), Origin: origin },
+            maxRedirects: 0,
+            maxRetries: 0,
+          }
+        )
+        try {
+          expect(invalid.status()).toBe(400)
+          const body = await invalid.json()
+          expect(body.success).toBe(false)
+          expect(body).not.toHaveProperty('data')
+        } finally {
+          await invalid.dispose()
+        }
+      }
+    }
 
     if (entryPoint === 'page') {
       const filterResponse = page.waitForResponse((response) => {

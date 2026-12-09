@@ -1119,7 +1119,8 @@ type ActiveUserSubscriptionListItem struct {
 // ListEffectiveUserSubscriptions returns a bounded page of subscription rows
 // matching the same temporal predicate as GetAllActiveUserSubscriptions.
 // The count and data query share one application-clock snapshot.
-func ListEffectiveUserSubscriptions(ctx context.Context, now int64, offset, limit int) ([]ActiveUserSubscriptionListItem, int64, error) {
+// A supplied plan ID narrows both queries; omitted filters retain every plan.
+func ListEffectiveUserSubscriptions(ctx context.Context, now int64, offset, limit int, planIDs ...int) ([]ActiveUserSubscriptionListItem, int64, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -1129,10 +1130,17 @@ func ListEffectiveUserSubscriptions(ctx context.Context, now int64, offset, limi
 	if offset < 0 || limit <= 0 {
 		return nil, 0, errors.New("invalid effective subscription page")
 	}
+	if len(planIDs) > 1 || len(planIDs) == 1 && planIDs[0] <= 0 {
+		return nil, 0, errors.New("invalid effective subscription plan filter")
+	}
 
 	query := func() *gorm.DB {
-		return DB.WithContext(ctx).Model(&UserSubscription{}).
+		query := DB.WithContext(ctx).Model(&UserSubscription{}).
 			Where("user_subscriptions.status = ? AND user_subscriptions.end_time > ?", "active", now)
+		if len(planIDs) == 1 {
+			query = query.Where("user_subscriptions.plan_id = ?", planIDs[0])
+		}
+		return query
 	}
 	var total int64
 	if err := query().Count(&total).Error; err != nil {
