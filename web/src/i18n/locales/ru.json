@@ -3145,6 +3145,7 @@
     "Fetch": "Загрузить",
     "Fetch available models for:": "Получить доступные модели для:",
     "Fetch available models from upstream": "Получить доступные модели от вышестоящего поставщика",
+    "Fetch from channel": "Получить из канала",
     "Fetch from upstream": "Получить из апстрима",
     "Fetch from Upstream": "Получить из Upstream",
     "Fetch mode": "Режим получения",
