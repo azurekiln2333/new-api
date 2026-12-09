@@ -82,8 +82,13 @@ for (const mobile of [false, true]) {
             }
             await expect(group.getByRole('button', { name: model, exact: true })).toBeVisible()
           } else {
+            if (mobile) {
+              await picker.scrollIntoViewIfNeeded()
+              await expect(picker).toBeInViewport()
+            }
             await page.screenshot({
               path: testInfo.outputPath(`optional-models-${mobile ? 'mobile' : 'desktop'}-${phase}.png`),
+              animations: 'disabled',
               fullPage: true,
             })
             await editor.getByRole('button', { name: 'Cancel', exact: true }).click()
