@@ -255,6 +255,9 @@ func TestModelKeyRouteDatabaseMatrix(t *testing.T) {
 				encoded, err := common.Marshal(order)
 				require.NoError(t, err)
 				assert.Contains(t, string(encoded), fmt.Sprintf(`"entry_id":"%d"`, updated.KeyEntryIDs[0]))
+				largeID, err := common.Marshal(ModelKeyRouteItem{EntryID: 9007199254740993})
+				require.NoError(t, err)
+				assert.Contains(t, string(largeID), `"entry_id":"9007199254740993"`, "stable allocation IDs stay decimal strings beyond JavaScript's exact integer range")
 				assert.NotContains(t, string(encoded), "route-test-credential")
 				// Disabled channels remain visible with their actual status.
 				require.NoError(t, db.Model(&Channel{}).Where("id = ?", channel.Id).Update("status", common.ChannelStatusManuallyDisabled).Error)

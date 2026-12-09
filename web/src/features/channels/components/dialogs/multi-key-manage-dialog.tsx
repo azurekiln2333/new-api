@@ -366,11 +366,7 @@ export function MultiKeyManageDialog({
     setSyncError(null)
     setIsSavingProtocol(false)
     protocolWrite.current = false
-    if (
-      open &&
-      currentRow &&
-      (!singleKey || supportsChannelUpstreamPool(currentRow.type))
-    ) {
+    if (open && currentRow) {
       setKeys([])
       setTotal(0)
       setTotalPages(0)
@@ -869,11 +865,17 @@ export function MultiKeyManageDialog({
   const saveConcurrency = async (limit: number | null) => {
     const target = concurrencyEditor
     if (
+      !open ||
       !target ||
+      !currentRow ||
+      target.channelId !== currentRow.id ||
       !canEditSensitive ||
       concurrencyWrite.current ||
       !target.keyStatus.id ||
-      !target.keyStatus.rev ||
+      !/^[1-9]\d*$/.test(target.keyStatus.id) ||
+      target.keyStatus.rev == null ||
+      !Number.isSafeInteger(target.keyStatus.rev) ||
+      target.keyStatus.rev < 1 ||
       (limit !== null &&
         (!Number.isSafeInteger(limit) || limit < 0 || limit > 1000000))
     )
@@ -1431,54 +1433,140 @@ export function MultiKeyManageDialog({
   )
 
   if (singleKey) {
-    let protocolControl = <p role='status'>{t('Failed to load key status')}</p>
-    if (statusError) {
-      protocolControl = (
-        <ErrorState
-          className='min-h-0 py-3'
-          title={statusError}
-          onRetry={() => void loadKeyStatus()}
-        />
+    const singleKeyStatus = keys[0]
+    if (!singleKeyStatus) {
+      let statusContent = <p role='status'>{t('No keys found')}</p>
+      if (statusError) {
+        statusContent = (
+          <ErrorState
+            className='min-h-0 py-3'
+            title={statusError}
+            onRetry={() => void loadKeyStatus()}
+          />
+        )
+      } else if (isLoading) {
+        statusContent = (
+          <LoadingState inline size='sm' message={t('Loading...')} />
+        )
+      }
+      return (
+        <Dialog
+          open={open}
+          onOpenChange={(next) => {
+            if (!mutationInProgress) onOpenChange(next)
+          }}
+          title={t('Multi-Key Management')}
+          description={t('Manage multi-key status and configuration for this channel')}
+        >
+          {statusContent}
+        </Dialog>
       )
-    } else if (isLoading) {
-      protocolControl = (
-        <LoadingState inline size='sm' message={t('Loading...')} />
-      )
-    } else if (keys[0]) {
-      protocolControl = renderProtocolSelect(keys[0])
     }
-    let body = appendInput
-    if (!canAppend) {
-      body = <p role='status'>{t('No permission to perform this action')}</p>
-    }
-    return (
-      <ConfirmDialog
-        open={open}
-        onOpenChange={(next) => {
-          if (!mutationInProgress) {
-            onOpenChange(next)
-            if (!next) setAppendKey('')
-          }
-        }}
-        title={t('Multi-Key Management')}
-        desc={t(
-          'The same static key can have separate allocations. The new allocation starts in the public pool with all channel models.'
-        )}
-        confirmText={t('Add')}
-        handleConfirm={() => void appendAllocation()}
-        disabled={!canSubmitAppend}
-        isLoading={isAppending}
-      >
-        <div className='grid gap-4'>
-          {supportsChannelUpstreamPool(currentRow.type) && (
-            <div className='grid gap-2'>
-              <Label>{t('Upstream protocol')}</Label>
-              {protocolControl}
-            </div>
-          )}
-          {body}
+    const singleKeyContent = (
+      <div ref={bodyRef} tabIndex={-1} className='grid gap-4 outline-none'>
+        <div className='grid gap-1'>
+          <Label>{t('Allocation ID')}</Label>
+          <span className='font-mono text-sm'>{singleKeyStatus.id || '-'}</span>
         </div>
-      </ConfirmDialog>
+        {supportsChannelUpstreamPool(currentRow.type) && (
+          <div className='grid gap-2'>
+            <Label>{t('Upstream protocol')}</Label>
+            {renderProtocolSelect(singleKeyStatus)}
+          </div>
+        )}
+        {canEditSensitive ? (
+          <div className='grid gap-3'>
+            {canAppend && appendInput}
+            <div className='flex flex-wrap justify-end gap-2'>
+              <Button
+                variant='outline'
+                disabled={
+                  mutationInProgress ||
+                  !/^[1-9]\d*$/.test(singleKeyStatus.id ?? '') ||
+                  singleKeyStatus.rev == null ||
+                  !Number.isSafeInteger(singleKeyStatus.rev) ||
+                  singleKeyStatus.rev < 1
+                }
+                onClick={() =>
+                  setConcurrencyEditor({
+                    channelId: currentRow.id,
+                    keyStatus: singleKeyStatus,
+                  })
+                }
+              >
+                {t('Key concurrency limit')}
+              </Button>
+            </div>
+            {!canAppend && (
+              <p role='status'>
+                {t('This channel type does not support multiple keys')}
+              </p>
+            )}
+          </div>
+        ) : (
+          <p role='status'>{t('No permission to perform this action')}</p>
+        )}
+      </div>
+    )
+    return (
+      <>
+        {canAppend ? (
+          <ConfirmDialog
+            open={open}
+            onOpenChange={(next) => {
+              if (!mutationInProgress) {
+                onOpenChange(next)
+                if (!next) setAppendKey('')
+              }
+            }}
+            title={t('Multi-Key Management')}
+            desc={t(
+              'The same static key can have separate allocations. The new allocation starts in the public pool with all channel models.'
+            )}
+            confirmText={t('Add')}
+            handleConfirm={() => void appendAllocation()}
+            disabled={!canSubmitAppend}
+            isLoading={isAppending}
+          >
+            {singleKeyContent}
+          </ConfirmDialog>
+        ) : (
+          <Dialog
+            open={open}
+            onOpenChange={(next) => {
+              if (!mutationInProgress) onOpenChange(next)
+            }}
+            title={t('Multi-Key Management')}
+            description={t('Manage multi-key status and configuration for this channel')}
+          >
+            {singleKeyContent}
+          </Dialog>
+        )}
+        <Dialog
+          open={
+            open &&
+            canEditSensitive &&
+            concurrencyEditor !== null &&
+            concurrencyEditor.channelId === currentRow.id
+          }
+          onOpenChange={(next) => {
+            if (!next && !isSavingConcurrency) setConcurrencyEditor(null)
+          }}
+          onOpenChangeComplete={(next) => {
+            if (!next && open) bodyRef.current?.focus()
+          }}
+          title={t('Key concurrency limit')}
+          description={`${t('Allocation ID')}: ${singleKeyStatus.id || '-'}`}
+        >
+          <MultiKeyConcurrencyEditor
+            key={`${currentRow.id}:${singleKeyStatus.id}:${singleKeyStatus.rev}`}
+            keyStatus={singleKeyStatus}
+            isSaving={isSavingConcurrency}
+            onCancel={() => setConcurrencyEditor(null)}
+            onSave={(limit) => void saveConcurrency(limit)}
+          />
+        </Dialog>
+      </>
     )
   }
 

@@ -117,9 +117,13 @@ func writeModelKeyRouteOrder(c *gin.Context, order model.ModelKeyRouteOrder) {
 				current = &zero
 			}
 		}
+		limit := limits[item.ChannelID]
+		if item.ConcurrencyOverride != nil {
+			limit = max(0, *item.ConcurrencyOverride)
+		}
 		items = append(items, modelKeyRouteResponseItem{
 			ModelKeyRouteItem: item, ConcurrencyCurrent: current,
-			ConcurrencyLimit: limits[item.ChannelID], ConcurrencyScope: channelSample.Scope,
+			ConcurrencyLimit: limit, ConcurrencyScope: channelSample.Scope,
 		})
 	}
 	common.ApiSuccess(c, struct {

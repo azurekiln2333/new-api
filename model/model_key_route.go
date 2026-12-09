@@ -52,6 +52,9 @@ type ModelKeyRouteItem struct {
 	KeyStatus       int    `json:"key_status"`
 	BoundUserID     int    `json:"bound_user_id"`
 	New             bool   `json:"new"`
+	// ConcurrencyOverride is an internal projection from the stable allocation;
+	// the controller resolves inheritance against the channel setting.
+	ConcurrencyOverride *int `json:"-"`
 }
 
 type ModelKeyRouteOrder struct {
@@ -265,7 +268,7 @@ func readModelKeyRouteSnapshot(db *gorm.DB, modelName, group string, locking boo
 	}
 	for chunk := range slices.Chunk(ids, channelKeyEntryProjectionChunk) {
 		// Neither the read projection nor the revision needs a credential.
-		query := db.Select("id", "channel_id", "position", "bound_user_id", "scope_mode", "upstream_protocol", "models", "model_mapping", "remark", "status", "config_revision").
+		query := db.Select("id", "channel_id", "position", "bound_user_id", "scope_mode", "upstream_protocol", "models", "model_mapping", "remark", "max_concurrent_requests", "status", "config_revision").
 			Where("channel_id IN ? AND retired_at = 0", chunk).Order("channel_id, id")
 		if locking {
 			query = lockForUpdate(query)
@@ -325,6 +328,7 @@ func readModelKeyRouteSnapshot(db *gorm.DB, modelName, group string, locking boo
 					ChannelID: channel.Id, ChannelName: channel.Name, ChannelType: channel.Type,
 					ChannelStatus: channel.Status, ChannelPriority: priority, EntryID: entry.Id,
 					KeyIndex: index, KeyName: entry.Remark, KeyStatus: entry.Status, BoundUserID: entry.BoundUserId,
+					ConcurrencyOverride: entry.MaxConcurrentRequests,
 				},
 				Weight: weight, EntryRevision: entry.ConfigRevision, ChannelRevision: channel.ChannelInfo.KeyEntryRevision,
 			})

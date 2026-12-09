@@ -323,11 +323,16 @@ export function ChannelActions(props: {
     {
       id: 'keys',
       label:
-        isMultiKey || poolSupported ? t('Manage Keys') : t('Add allocation'),
+        isMultiKey ||
+        poolSupported ||
+        !canAppendStaticAllocation(channel)
+          ? t('Manage Keys')
+          : t('Add allocation'),
       icon: Key,
       menu: true,
       hidden: !(
-        (canOperate && (isMultiKey || poolSupported)) ||
+        (canOperate &&
+          (isMultiKey || poolSupported || !canAppendStaticAllocation(channel))) ||
         (!isMultiKey && canAddAllocation)
       ),
       onAction: () => {
