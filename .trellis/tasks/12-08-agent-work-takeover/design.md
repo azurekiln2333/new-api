@@ -24,6 +24,13 @@ turns and actual errors, retain useful checkpoints, and recover under the
 failure/100-turn rules above. Avoid unrelated log dumps and repeated content
 that do not improve task understanding.
 
+Section 0 of the original rules also requires at least 600,000 actual input
+plus cache-read tokens before editing, with complete relevant source reloaded
+after recovery. Apply that minimum before further edits or final source-review
+conclusions. Read complete source in bounded consecutive tool chunks as needed;
+do not use cumulative terminal counters, repeated logs, generated output or
+dependencies to stand in for the requested source context.
+
 ## Ownership and dependency flow
 
 `research/handoff.md` is the ownership and evidence index. The original queue files remain the detailed source requirements. The next implementation dispatch includes the exact active task, worktree, owned files, acceptance tests and the instruction to preserve other agents' edits.
@@ -52,6 +59,25 @@ The candidate slice owns only the leaf editor, its two existing regression suite
 - A passing PR does not establish a successful release or deployed version. Record all three observations separately.
 
 ## Known integration risks
+
+### Current channel additions
+
+R23–R26 use separate feature worktrees from current main. The display predicate belongs in routing/catalog/option reads, including selected-ID hydration; it must not silently change the shared relay eligibility contract. Existing general-log dropdown search is already bounded and must be reused. Playground currently materializes every channel/model at mount, so investigate bounded lazy reads and selected-channel hydration with current identity/group/permissions and AbortSignal before adding any cache. Preserve authoritative eligibility errors and avoid partial successful catalogs.
+
+For log Key labels, use the selected stable allocation snapshot, never reconstruct a Key from a reordered index or add one database request per log/card. Name/Remark remain non-secret administrator metadata; old logs without metadata retain their numeric indicator. Reuse the current card and bounded text/tooltip composition.
+
+For optional models, remove the form's minimum-length rule and distinguish omitted update data from an explicit empty string in the channel update request. The atomic update, abilities refresh, audit and cache path must persist the empty list together; unrelated fields retain their existing patch semantics. No new wildcard routing mode or database schema is required.
+
+Independent implementers own disjoint feature trees. Root integrates reviewed slices, runs source-bound hosted checks, and records measured performance rather than substituting pagination bounds for latency evidence.
+
+### Frozen R23–R26 contracts — 2026-12-09 pF
+
+- Keep legacy `GET /pg/channels` and its full-model array response. Add `GET /pg/channels/options?group=G&page_size=30&cursor=N&keyword=K` with `data:{items:[{id,name}],next_cursor:number|null,has_more:boolean}`. Cursor is the last examined ID, ordered descending; each read examines at most 200 visible enabled channels plus one lookahead. Empty items with `has_more:true` is a continuation. Page size is 1–100; first request omits cursor. Selected hydration uses separate `GET /pg/channels/selected?group=G&channel_id=N` returning exact eligible `{id,name,models}` or null. Preserve session-only administrator/channel-read/group guards and authoritative errors. Ordinary users keep user model/group APIs.
+- Existing administrative channel options retain pagination/hydration shape; filter hidden in both paths. `include_models=false` selects only ID/name and returns an empty models array. Price synchronization `/ratio_sync/channels` is included in hidden candidate filtering, preserving presets and actual sync behavior. Hide success cancels stale option/hydration reads, clears old data, then refetches active queries, including `upstream-channels`.
+- Console route projections retain canonical full order and overlay only visible edits. Hidden saved positions and overrides survive save/reset/unhide; visibility participates in stale-revision rejection. Shared relay candidate readers remain unchanged.
+- R25 log snapshots use the selected allocation's already-loaded Name/Remark by stable EntryID. Administrator metadata fields are `key_entry_id` (decimal int64 string), `key_name`, and `key_remark`. Display the first nonempty original string Name → Remark → existing numeric index, including a single Key with metadata. Index-only old logs retain the numeric fallback; no index remapping or database lookup. Desktop/mobile feature composition preserves layout and exposes the full value through existing Tooltip/Dialog/CopyButton controls.
+- R26 includes the narrow atomic publication change needed to persist explicit empty models, both frontend payload transformers, and the same models-required predicate in the configuration-ready indicator. Omitted/null updates retain established behavior; explicit empty strings clear models and abilities consistently with the published cache and audit transaction.
+- Existing suites are released and committed before implementation. Root must capture named failing Actions assertions, then authorize production changes. Runtime performance claims require actual hosted measurements.
 
 The old notes report GitHub artifact-download TLS failures; diagnose the actual download when needed and use available CI evidence without changing system proxy configuration. Pi panes show upstream connection failures; distinguish a stopped request from completed work before recovery. The old watcher can repeatedly send continuation prompts, so establish one named owner before starting any replacement monitor.
 

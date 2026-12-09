@@ -44,10 +44,6 @@ export function KilnHome(props: { isAuthenticated: boolean }) {
         <div className='kiln-hero-shade' aria-hidden='true' />
         <div className='kiln-hero-content'>
           <div className='kiln-copy'>
-            <p className='kiln-kicker kiln-kicker--live'>
-              <span className='kiln-temperature-indicator' aria-hidden='true' />
-              {t('The Azure Kiln')}
-            </p>
             <h1 id='kiln-title' className='kiln-title'>
               <span>{t('Computation is the fire.')}</span>
               <span className='kiln-title-accent'>
@@ -94,7 +90,6 @@ export function KilnHome(props: { isAuthenticated: boolean }) {
           </div>
 
           <aside className='kiln-readout' aria-label={t('Kiln temperature')}>
-            <div className='kiln-readout-label'>{t('KILN TEMP')}</div>
             <div className='kiln-temperature' aria-live='off'>
               <span ref={temperatureRef}>1180</span>
               <small>°C</small>
@@ -117,11 +112,6 @@ export function KilnHome(props: { isAuthenticated: boolean }) {
 
         <div className='kiln-hero-bottom'>
           <SiteAge startedAt={siteStartedAt} />
-          <p className='kiln-pointer-hint'>
-            {motion.pointer
-              ? t('Move to warm the glaze · click to stoke the kiln')
-              : t('The Azure Kiln')}
-          </p>
         </div>
         {painted && motion.animate && (
           <Suspense fallback={null}>

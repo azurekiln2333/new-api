@@ -58,6 +58,11 @@ const logSettingsSchema = z.object({
     retention_days: z.number().int().min(0).max(36500),
     request_content_retention_days: z.number().int().min(0).max(36500),
     request_content_enabled: z.boolean(),
+    request_content_capacity_bytes: z
+      .number()
+      .int()
+      .min(0)
+      .max(Number.MAX_SAFE_INTEGER),
     request_content_max_bytes: z.number().int().min(256).max(134217728),
   }),
   system_task_setting: z.object({
@@ -75,6 +80,7 @@ type LogSettingsSectionProps = {
     'log_setting.retention_days': number
     'log_setting.request_content_retention_days': number
     'log_setting.request_content_enabled': boolean
+    'log_setting.request_content_capacity_bytes': number
     'log_setting.request_content_max_bytes': number
     'system_task_setting.retention_days': number
   }
@@ -100,6 +106,8 @@ export function LogSettingsSection(props: LogSettingsSectionProps) {
           props.defaultValues['log_setting.request_content_retention_days'],
         request_content_enabled:
           props.defaultValues['log_setting.request_content_enabled'],
+        request_content_capacity_bytes:
+          props.defaultValues['log_setting.request_content_capacity_bytes'],
         request_content_max_bytes:
           props.defaultValues['log_setting.request_content_max_bytes'],
       },
@@ -135,6 +143,10 @@ export function LogSettingsSection(props: LogSettingsSectionProps) {
       [
         'log_setting.request_content_enabled',
         values.log_setting.request_content_enabled,
+      ],
+      [
+        'log_setting.request_content_capacity_bytes',
+        values.log_setting.request_content_capacity_bytes,
       ],
       [
         'log_setting.request_content_max_bytes',
@@ -349,6 +361,39 @@ export function LogSettingsSection(props: LogSettingsSectionProps) {
                 )}
               />
             </SettingsFormGrid>
+            <FormField
+              control={form.control}
+              name='log_setting.request_content_capacity_bytes'
+              render={({ field }) => (
+                <FormItem>
+                  <FormLabel>{t('Request content capacity (GB)')}</FormLabel>
+                  <FormControl>
+                    <Input
+                      type='number'
+                      min={0}
+                      max={Number.MAX_SAFE_INTEGER / 1e9}
+                      step='any'
+                      name={field.name}
+                      ref={field.ref}
+                      onBlur={field.onBlur}
+                      value={field.value / 1e9}
+                      onChange={(event) => {
+                        const gb = event.target.valueAsNumber
+                        if (Number.isFinite(gb)) {
+                          field.onChange(gb < 0 ? -1 : Math.round(gb * 1e9))
+                        }
+                      }}
+                    />
+                  </FormControl>
+                  <FormDescription>
+                    {t(
+                      'Zero disables the capacity limit. 1 GB is 1,000,000,000 captured bytes. Capacity and day retention remove the oldest eligible content independently.'
+                    )}
+                  </FormDescription>
+                  <FormMessage />
+                </FormItem>
+              )}
+            />
             <LogStorageSummary />
           </div>
 
