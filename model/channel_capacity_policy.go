@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/QuantumNous/new-api/common"
 	"gorm.io/gorm"
 )
 
@@ -86,6 +87,14 @@ func UpdateChannelCapacityParticipant(ctx context.Context, channelID int, bootID
 		database = DB
 	}
 	err := database.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		// Reserve SQLite's writer before reading the policy snapshot, as the
+		// allocation mutation transaction does. A deferred read cannot upgrade
+		// while a concurrent writer owns the lock, even with a busy timeout.
+		if common.UsingMainDatabase(common.DatabaseTypeSQLite) {
+			if err := tx.Model(&Channel{}).Where("1 = 0").UpdateColumn("id", gorm.Expr("id")).Error; err != nil {
+				return err
+			}
+		}
 		var channel Channel
 		if err := lockForUpdate(tx).Where("id = ?", channelID).First(&channel).Error; err != nil {
 			return err
