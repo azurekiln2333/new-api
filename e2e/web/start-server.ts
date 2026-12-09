@@ -23,6 +23,12 @@ const child = spawn(binary, ['--port', process.env.PORT ?? '3000'], {
     SESSION_SECRET: process.env.SESSION_SECRET ?? 'e2e-session-secret-change-me',
     CRYPTO_SECRET: process.env.CRYPTO_SECRET ?? 'e2e-crypto-secret-change-me',
     GIN_MODE: process.env.GIN_MODE ?? 'release',
+    // All browser contexts share loopback. Give this isolated application a
+    // suite-sized authentication budget while retaining rate-limit checks.
+    CRITICAL_RATE_LIMIT: '1000',
+    // Fixture writes, reloads and both viewports share one /api loopback bucket.
+    // Routing specs still enforce the production-sized per-page read budget.
+    GLOBAL_API_RATE_LIMIT: '2000',
     BATCH_UPDATE_ENABLED: 'false',
     DEBUG: 'false',
   },

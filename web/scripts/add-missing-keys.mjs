@@ -10,6 +10,7 @@ function stableStringify(obj) {
 
 const newKeys = {
   en: {
+    'Add channel models': 'Add channel models',
     'Per-minute averages in buckets of up to {{seconds}} seconds':
       'Per-minute averages in buckets of up to {{seconds}} seconds',
     'Coverage is unknown; totals may be incomplete.':
@@ -107,6 +108,7 @@ const newKeys = {
       'fingerprint request no longer matches the previewed prompt',
   },
   zh: {
+    'Add channel models': '从渠道添加模型',
     'Per-minute averages in buckets of up to {{seconds}} seconds':
       '按最长 {{seconds}} 秒分段计算每分钟平均值',
     'Coverage is unknown; totals may be incomplete.':
@@ -194,6 +196,7 @@ const newKeys = {
       '指纹检测请求与预览的提示词不再匹配。',
   },
   'zh-TW': {
+    'Add channel models': '從渠道新增模型',
     'Per-minute averages in buckets of up to {{seconds}} seconds':
       '按最長 {{seconds}} 秒分段計算每分鐘平均值',
     'Coverage is unknown; totals may be incomplete.':
@@ -282,6 +285,7 @@ const newKeys = {
       '指紋偵測請求與預覽的提示詞不再相符。',
   },
   fr: {
+    'Add channel models': 'Ajouter les modèles du canal',
     'Per-minute averages in buckets of up to {{seconds}} seconds':
       'Moyennes par minute sur des intervalles de {{seconds}} secondes maximum',
     'Coverage is unknown; totals may be incomplete.':
@@ -384,6 +388,7 @@ const newKeys = {
       'La requête de détection d’empreinte ne correspond plus à l’instruction prévisualisée.',
   },
   ja: {
+    'Add channel models': 'チャネルのモデルを追加',
     'Per-minute averages in buckets of up to {{seconds}} seconds':
       '最大 {{seconds}} 秒の区間ごとに算出した1分あたりの平均値',
     'Coverage is unknown; totals may be incomplete.':
@@ -485,6 +490,7 @@ const newKeys = {
       'フィンガープリント検出のリクエストがプレビューしたプロンプトと一致しなくなりました。',
   },
   ru: {
+    'Add channel models': 'Добавить модели канала',
     'Per-minute averages in buckets of up to {{seconds}} seconds':
       'Средние значения в минуту за интервалы до {{seconds}} секунд',
     'Coverage is unknown; totals may be incomplete.':
@@ -586,6 +592,7 @@ const newKeys = {
       'Запрос проверки отпечатка больше не соответствует промпту из предпросмотра.',
   },
   vi: {
+    'Add channel models': 'Thêm mô hình của kênh',
     'Per-minute averages in buckets of up to {{seconds}} seconds':
       'Giá trị trung bình mỗi phút theo các khoảng tối đa {{seconds}} giây',
     'Coverage is unknown; totals may be incomplete.':
@@ -2698,6 +2705,385 @@ for (const locale of followUpTranslationLocales) {
   Object.assign(newKeys[locale], keyModelSyncTranslations[locale])
 }
 
+const userStatisticsTranslations = {
+  en: {
+    'Total users': 'Total users',
+    Normal: 'Normal',
+    Banned: 'Banned',
+    Filtered: 'Filtered',
+    'Filtered users': 'Filtered users',
+    'User statistics': 'User statistics',
+    'User filters': 'User filters',
+    '{{userCount}} users': '{{userCount}} users',
+  },
+  zh: {
+    'Total users': '总用户量',
+    Normal: '正常用户',
+    Banned: '封禁用户',
+    Filtered: '筛选用户',
+    'Filtered users': '筛选用户数',
+    'User statistics': '用户统计',
+    'User filters': '用户筛选',
+    '{{userCount}} users': '{{userCount}} 位用户',
+  },
+  'zh-TW': {
+    'Total users': '總使用者數',
+    Normal: '正常使用者',
+    Banned: '已封鎖使用者',
+    Filtered: '篩選使用者',
+    'Filtered users': '篩選使用者數',
+    'User statistics': '使用者統計',
+    'User filters': '使用者篩選',
+    '{{userCount}} users': '{{userCount}} 位使用者',
+  },
+  fr: {
+    'Total users': 'Total des utilisateurs',
+    Normal: 'Actifs',
+    Banned: 'Bannis',
+    Filtered: 'Filtrés',
+    'Filtered users': 'Utilisateurs filtrés',
+    'User statistics': 'Statistiques des utilisateurs',
+    'User filters': 'Filtres des utilisateurs',
+    '{{userCount}} users': '{{userCount}} utilisateurs',
+  },
+  ja: {
+    'Total users': '総ユーザー数',
+    Normal: '通常ユーザー',
+    Banned: '利用停止ユーザー',
+    Filtered: '絞り込み結果',
+    'Filtered users': '絞り込みユーザー数',
+    'User statistics': 'ユーザー統計',
+    'User filters': 'ユーザーフィルター',
+    '{{userCount}} users': '{{userCount}} 人のユーザー',
+  },
+  ru: {
+    'Total users': 'Всего пользователей',
+    Normal: 'Активные',
+    Banned: 'Заблокированные',
+    Filtered: 'По фильтру',
+    'Filtered users': 'Пользователи по фильтру',
+    'User statistics': 'Статистика пользователей',
+    'User filters': 'Фильтры пользователей',
+    '{{userCount}} users': 'Пользователей: {{userCount}}',
+  },
+  vi: {
+    'Total users': 'Tổng người dùng',
+    Normal: 'Bình thường',
+    Banned: 'Bị cấm',
+    Filtered: 'Đã lọc',
+    'Filtered users': 'Người dùng đã lọc',
+    'User statistics': 'Thống kê người dùng',
+    'User filters': 'Bộ lọc người dùng',
+    '{{userCount}} users': '{{userCount}} người dùng',
+  },
+}
+
+for (const locale of followUpTranslationLocales) {
+  Object.assign(newKeys[locale], userStatisticsTranslations[locale])
+}
+
+const channelHiddenTranslations = {
+  en: {
+    Hidden_channel: 'Hidden',
+    'Not hidden': 'Not hidden',
+    Unhide: 'Unhide',
+    'Channel hidden': 'Channel hidden',
+    'Channel unhidden': 'Channel unhidden',
+  },
+  zh: {
+    Hidden_channel: '已隐藏',
+    'Not hidden': '未隐藏',
+    Unhide: '取消隐藏',
+    'Channel hidden': '渠道已隐藏',
+    'Channel unhidden': '渠道已取消隐藏',
+  },
+  'zh-TW': {
+    Hidden_channel: '已隱藏',
+    'Not hidden': '未隱藏',
+    Unhide: '取消隱藏',
+    'Channel hidden': '頻道已隱藏',
+    'Channel unhidden': '頻道已取消隱藏',
+  },
+  fr: {
+    Hidden_channel: 'Masqué',
+    'Not hidden': 'Non masqué',
+    Unhide: 'Afficher',
+    'Channel hidden': 'Canal masqué',
+    'Channel unhidden': 'Canal affiché',
+  },
+  ja: {
+    Hidden_channel: '非表示',
+    'Not hidden': '非表示ではない',
+    Unhide: '表示する',
+    'Channel hidden': 'チャネルを非表示にしました',
+    'Channel unhidden': 'チャネルを表示しました',
+  },
+  ru: {
+    Hidden_channel: 'Скрытые',
+    'Not hidden': 'Не скрытые',
+    Unhide: 'Показать',
+    'Channel hidden': 'Канал скрыт',
+    'Channel unhidden': 'Канал снова отображается',
+  },
+  vi: {
+    Hidden_channel: 'Đã ẩn',
+    'Not hidden': 'Chưa ẩn',
+    Unhide: 'Bỏ ẩn',
+    'Channel hidden': 'Đã ẩn kênh',
+    'Channel unhidden': 'Đã bỏ ẩn kênh',
+  },
+}
+
+for (const locale of followUpTranslationLocales) {
+  Object.assign(newKeys[locale], channelHiddenTranslations[locale])
+}
+
+const homepageTranslations = {
+  en: {
+    'The Azure Kiln': 'The Azure Kiln',
+    'Intelligence, carefully crafted': 'Intelligence, carefully crafted',
+    'Computation is the fire.': 'Computation is the fire.',
+    'Intelligence, fired to celadon.': 'Intelligence, fired to celadon.',
+    'One API. A world of intelligence. Made for what you build next.':
+      'One API. A world of intelligence. Made for what you build next.',
+    'Enter console': 'Enter console',
+    'Explore the possibilities': 'Explore the possibilities',
+    'From a spark to your next creation.':
+      'From a spark to your next creation.',
+    'Site age': 'Site age',
+    'Site start date unavailable': 'Site start date unavailable',
+    Days: 'Days',
+    Hours: 'Hours',
+    Minutes: 'Minutes',
+    Seconds: 'Seconds',
+  },
+  zh: {
+    'The Azure Kiln': '天青窑',
+    'Intelligence, carefully crafted': '精于算，成于心',
+    'Computation is the fire.': '以算为火，',
+    'Intelligence, fired to celadon.': '烧一窑天青。',
+    'One API. A world of intelligence. Made for what you build next.':
+      '一个 API，连接万千智能。为你的下一次创造，备好窑火。',
+    'Enter console': '进入控制台',
+    'Explore the possibilities': '向下探索',
+    'From a spark to your next creation.': '从一星火，到下一次创造。',
+    'Site age': '自开窑以来',
+    'Site start date unavailable': '建站日期未提供',
+    Days: '天',
+    Hours: '时',
+    Minutes: '分',
+    Seconds: '秒',
+  },
+  'zh-TW': {
+    'The Azure Kiln': '天青窯',
+    'Intelligence, carefully crafted': '精於算，成於心',
+    'Computation is the fire.': '以算為火，',
+    'Intelligence, fired to celadon.': '燒一窯天青。',
+    'One API. A world of intelligence. Made for what you build next.':
+      '一個 API，連接萬千智慧。為你的下一次創造，備好窯火。',
+    'Enter console': '進入控制台',
+    'Explore the possibilities': '向下探索',
+    'From a spark to your next creation.': '從一星火，到下一次創造。',
+    'Site age': '自開窯以來',
+    'Site start date unavailable': '建站日期未提供',
+    Days: '天',
+    Hours: '時',
+    Minutes: '分',
+    Seconds: '秒',
+  },
+  fr: {
+    'The Azure Kiln': 'Le four azur',
+    'Intelligence, carefully crafted': 'L’intelligence, façonnée avec soin',
+    'Computation is the fire.': 'Le calcul est le feu.',
+    'Intelligence, fired to celadon.':
+      'L’intelligence prend une teinte céladon.',
+    'One API. A world of intelligence. Made for what you build next.':
+      'Une API. Un monde d’intelligence. Pour donner vie à votre prochaine création.',
+    'Enter console': 'Ouvrir la console',
+    'Explore the possibilities': 'Explorer les possibilités',
+    'From a spark to your next creation.':
+      'D’une étincelle à votre prochaine création.',
+    'Site age': 'Depuis l’ouverture',
+    'Site start date unavailable': 'Date d’ouverture non fournie',
+    Days: 'Jours',
+    Hours: 'Heures',
+    Minutes: 'Minutes',
+    Seconds: 'Secondes',
+  },
+  ja: {
+    'The Azure Kiln': '天青の窯',
+    'Intelligence, carefully crafted': '知性を、丁寧にかたちに',
+    'Computation is the fire.': '計算を炎に、',
+    'Intelligence, fired to celadon.': '知性を天青に焼き上げる。',
+    'One API. A world of intelligence. Made for what you build next.':
+      'ひとつの API で、広がる知性。あなたの次の創造のために。',
+    'Enter console': 'コンソールへ',
+    'Explore the possibilities': '可能性を探る',
+    'From a spark to your next creation.': 'ひとつの火花から、次の創造へ。',
+    'Site age': '開設からの時間',
+    'Site start date unavailable': '開設日は未提供です',
+    Days: '日',
+    Hours: '時間',
+    Minutes: '分',
+    Seconds: '秒',
+  },
+  ru: {
+    'The Azure Kiln': 'Лазурная печь',
+    'Intelligence, carefully crafted': 'Интеллект, созданный с заботой',
+    'Computation is the fire.': 'Вычисления — огонь.',
+    'Intelligence, fired to celadon.': 'Интеллект в оттенках селадона.',
+    'One API. A world of intelligence. Made for what you build next.':
+      'Один API. Мир интеллекта. Для вашего следующего творения.',
+    'Enter console': 'Открыть консоль',
+    'Explore the possibilities': 'Открыть возможности',
+    'From a spark to your next creation.':
+      'От искры к вашему следующему творению.',
+    'Site age': 'С момента открытия',
+    'Site start date unavailable': 'Дата открытия не указана',
+    Days: 'Дни',
+    Hours: 'Часы',
+    Minutes: 'Минуты',
+    Seconds: 'Секунды',
+  },
+  vi: {
+    'The Azure Kiln': 'Lò Thiên Thanh',
+    'Intelligence, carefully crafted': 'Trí tuệ, được tạo tác tận tâm',
+    'Computation is the fire.': 'Lấy tính toán làm lửa.',
+    'Intelligence, fired to celadon.': 'Nung trí tuệ thành men thiên thanh.',
+    'One API. A world of intelligence. Made for what you build next.':
+      'Một API. Cả thế giới trí tuệ. Dành cho sáng tạo tiếp theo của bạn.',
+    'Enter console': 'Vào bảng điều khiển',
+    'Explore the possibilities': 'Khám phá tiềm năng',
+    'From a spark to your next creation.': 'Từ tia lửa đến sáng tạo tiếp theo.',
+    'Site age': 'Từ ngày mở cửa',
+    'Site start date unavailable': 'Chưa có ngày mở cửa',
+    Days: 'Ngày',
+    Hours: 'Giờ',
+    Minutes: 'Phút',
+    Seconds: 'Giây',
+  },
+}
+
+for (const [locale, translations] of Object.entries(homepageTranslations)) {
+  Object.assign(newKeys[locale], translations)
+}
+
+const keyManagerPaginationTranslations = {
+  en: { 'Keys per page': 'Keys per page' },
+  zh: { 'Keys per page': '每页密钥数' },
+  'zh-TW': { 'Keys per page': '每頁金鑰數' },
+  fr: { 'Keys per page': 'Clés par page' },
+  ja: { 'Keys per page': 'ページあたりのキー数' },
+  ru: { 'Keys per page': 'Ключей на странице' },
+  vi: { 'Keys per page': 'Số khóa mỗi trang' },
+}
+for (const [locale, translations] of Object.entries(
+  keyManagerPaginationTranslations
+)) {
+  Object.assign(newKeys[locale], translations)
+}
+
+const homepageGlazeTranslations = {
+  en: {
+    Months: 'Months',
+    'KILN TEMP': 'KILN TEMP',
+    'Kiln temperature': 'Kiln temperature',
+    'Glaze stable · STABLE': 'Glaze stable · STABLE',
+    'Warming · HEATING': 'Warming · HEATING',
+    'Kiln transformation · TRANSMUTING': 'Kiln transformation · TRANSMUTING',
+    'Move to warm the glaze · click to stoke the kiln':
+      'Move to warm the glaze · click to stoke the kiln',
+    'We fire intelligence the way the old kilns fired porcelain —':
+      'We fire intelligence the way the old kilns fired porcelain —',
+    'patiently, at 1280°C.': 'patiently, at 1280°C.',
+  },
+  zh: {
+    Months: '个月',
+    'KILN TEMP': '窑温 · KILN TEMP',
+    'Kiln temperature': '窑温',
+    'Glaze stable · STABLE': '釉面平稳 · STABLE',
+    'Warming · HEATING': '升温中 · HEATING',
+    'Kiln transformation · TRANSMUTING': '窑变进行中 · TRANSMUTING',
+    'Move to warm the glaze · click to stoke the kiln':
+      '移动鼠标为釉面加温 · 点击，投一把火',
+    'We fire intelligence the way the old kilns fired porcelain —':
+      '我们烧造智能，如古窑烧造瓷器——',
+    'patiently, at 1280°C.': '耐心守候，直至 1280°C。',
+  },
+  'zh-TW': {
+    Months: '個月',
+    'KILN TEMP': '窯溫 · KILN TEMP',
+    'Kiln temperature': '窯溫',
+    'Glaze stable · STABLE': '釉面平穩 · STABLE',
+    'Warming · HEATING': '升溫中 · HEATING',
+    'Kiln transformation · TRANSMUTING': '窯變進行中 · TRANSMUTING',
+    'Move to warm the glaze · click to stoke the kiln':
+      '移動滑鼠為釉面加溫 · 點擊，投一把火',
+    'We fire intelligence the way the old kilns fired porcelain —':
+      '我們燒造智慧，如古窯燒造瓷器——',
+    'patiently, at 1280°C.': '耐心守候，直至 1280°C。',
+  },
+  fr: {
+    Months: 'Mois',
+    'KILN TEMP': 'TEMP. DU FOUR',
+    'Kiln temperature': 'Température du four',
+    'Glaze stable · STABLE': 'Émail stable · STABLE',
+    'Warming · HEATING': 'En chauffe · HEATING',
+    'Kiln transformation · TRANSMUTING':
+      'Transformation de l’émail · TRANSMUTING',
+    'Move to warm the glaze · click to stoke the kiln':
+      'Bougez pour chauffer l’émail · cliquez pour attiser le four',
+    'We fire intelligence the way the old kilns fired porcelain —':
+      'Nous façonnons l’intelligence comme les anciens fours cuisaient la porcelaine —',
+    'patiently, at 1280°C.': 'patiemment, à 1280°C.',
+  },
+  ja: {
+    Months: 'か月',
+    'KILN TEMP': '窯の温度',
+    'Kiln temperature': '窯の温度',
+    'Glaze stable · STABLE': '釉面は安定 · STABLE',
+    'Warming · HEATING': '昇温中 · HEATING',
+    'Kiln transformation · TRANSMUTING': '窯変中 · TRANSMUTING',
+    'Move to warm the glaze · click to stoke the kiln':
+      'マウスで釉面を温める · クリックして火をくべる',
+    'We fire intelligence the way the old kilns fired porcelain —':
+      '古い窯が磁器を焼いたように、私たちは知性を焼き上げます——',
+    'patiently, at 1280°C.': '1280°Cで、じっくりと。',
+  },
+  ru: {
+    Months: 'Месяцы',
+    'KILN TEMP': 'ТЕМПЕРАТУРА ПЕЧИ',
+    'Kiln temperature': 'Температура печи',
+    'Glaze stable · STABLE': 'Глазурь стабильна · STABLE',
+    'Warming · HEATING': 'Нагрев · HEATING',
+    'Kiln transformation · TRANSMUTING': 'Преображение глазури · TRANSMUTING',
+    'Move to warm the glaze · click to stoke the kiln':
+      'Двигайте мышью, чтобы нагреть глазурь · нажмите, чтобы разжечь огонь',
+    'We fire intelligence the way the old kilns fired porcelain —':
+      'Мы создаём интеллект так, как старые печи обжигали фарфор —',
+    'patiently, at 1280°C.': 'терпеливо, при 1280°C.',
+  },
+  vi: {
+    Months: 'Tháng',
+    'KILN TEMP': 'NHIỆT ĐỘ LÒ',
+    'Kiln temperature': 'Nhiệt độ lò',
+    'Glaze stable · STABLE': 'Men ổn định · STABLE',
+    'Warming · HEATING': 'Đang tăng nhiệt · HEATING',
+    'Kiln transformation · TRANSMUTING': 'Men đang biến đổi · TRANSMUTING',
+    'Move to warm the glaze · click to stoke the kiln':
+      'Di chuột để làm ấm men · nhấp để tiếp lửa cho lò',
+    'We fire intelligence the way the old kilns fired porcelain —':
+      'Chúng tôi nung trí tuệ như những lò xưa nung đồ sứ —',
+    'patiently, at 1280°C.': 'kiên nhẫn, ở 1280°C.',
+  },
+}
+
+for (const [locale, translations] of Object.entries(
+  homepageGlazeTranslations
+)) {
+  Object.assign(newKeys[locale], translations)
+}
+
 const subscriptionCodeTranslations = {
   en: {
     'Subscription plan': 'Subscription plan',
@@ -2784,13 +3170,19 @@ for (const locale of followUpTranslationLocales) {
 
 async function main() {
   let totalAdded = 0
+  const translationsToApply =
+    process.env.CHANNEL_HIDDEN_ONLY === '1'
+      ? channelHiddenTranslations
+      : newKeys
 
-  for (const [locale, trans] of Object.entries(newKeys)) {
+  for (const [locale, trans] of Object.entries(translationsToApply)) {
     const filePath = path.join(LOCALES_DIR, `${locale}.json`)
     const json = JSON.parse(await fs.readFile(filePath, 'utf8'))
 
     let count = 0
-    for (const key of retiredWordingKeys) {
+    for (const key of process.env.CHANNEL_HIDDEN_ONLY === '1'
+      ? []
+      : retiredWordingKeys) {
       if (Object.prototype.hasOwnProperty.call(json.translation, key)) {
         delete json.translation[key]
         count++

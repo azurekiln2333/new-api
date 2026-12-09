@@ -381,11 +381,20 @@ func GetAllUsers(c *gin.Context) {
 		common.ApiError(c, err)
 		return
 	}
+	counts, err := model.GetUserCounts(c.Request.Context(), total)
+	if err != nil {
+		common.ApiError(c, err)
+		return
+	}
 	pageInfo.SetTotal(int(total))
 	pageInfo.SetItems(items)
 
-	common.ApiSuccess(c, pageInfo)
-	return
+	c.JSON(http.StatusOK, gin.H{
+		"success": true,
+		"message": "",
+		"data":    pageInfo,
+		"counts":  counts,
+	})
 }
 
 func SearchUsers(c *gin.Context) {
@@ -416,10 +425,20 @@ func SearchUsers(c *gin.Context) {
 		common.ApiError(c, err)
 		return
 	}
+	counts, err := model.GetUserCounts(c.Request.Context(), total)
+	if err != nil {
+		common.ApiError(c, err)
+		return
+	}
 	pageInfo.SetTotal(int(total))
 	pageInfo.SetItems(items)
-	common.ApiSuccess(c, pageInfo)
-	return
+
+	c.JSON(http.StatusOK, gin.H{
+		"success": true,
+		"message": "",
+		"data":    pageInfo,
+		"counts":  counts,
+	})
 }
 
 func canManageTargetRole(myRole int, targetRole int) bool {

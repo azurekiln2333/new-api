@@ -1,5 +1,36 @@
 # Execution and verification plan
 
+## Current checkpoint — supervisor pD, 2026-12-09
+
+- [x] Recover pC and all four Pi, preserve eight dirty worktrees, reactivate the existing approved task.
+- [x] Finish final hosted/visual acceptance and merge PR72 and PR75 without dropping either feature.
+- [x] Restore four Pi ownership for raw logs, API cards, routing and subscription source.
+- [x] Close retired pC after explicit user request; fully redispatch and verify four Pi, with long-context recovery instructions.
+- [x] Verify homepage release success; push PR74 and PR73 current-main integrations and PR67 reviewed source.
+- [x] Track homepage and manager publication to success (48215159273 and 48215804279).
+- [ ] Integrate PR70 / PR74 and verify the resulting heads; resolve PR67 concrete single-Key defects.
+- [ ] Complete PR73 / PR76 / PR77 hosted gates and the remaining original queues.
+- [ ] Retire only merged, clean worktrees and branches after preservation checks.
+
+The latest section in `research/handoff.md` supersedes earlier checkpoint status.
+
+## Current handoff checkpoint — supervisor pC, 2026-12-09
+
+- [x] Recover old Codex and four Pi current/previous dialogues, original queues,
+  task artifacts, live ownership, worker handoffs and current PR checks.
+- [x] Exclude the old supervisor's withdrawn manual-checkin message; retain R14-R19.
+- [x] Activate this existing approved task and notify four working Pi of pC ownership.
+- [x] Preserve ten dirty worktrees in the legal Temp handoff folder.
+- [x] Recover the old manager-UX worker's exact progress, then close only `wAC:pB`
+  as requested and verify pC plus all four Pi remain.
+- [ ] Finish PR71 integration/release, PR70 Name merge conflicts, PR72 light-header
+  contrast and full hosted/visual acceptance, PR73 database acceptance.
+- [ ] Review/host R19 candidate-model source and complete R14-R18 manager UX,
+  preserving Name/concurrency/mapper behavior during integration.
+- [ ] Continue the four live Pi deliveries and the retained original queues.
+
+This list supersedes the historical pB execution ordering below.
+
 ## Current handoff checkpoint — supervisor pB, 2026-12-08
 
 - [x] Resume the existing approved task, recover old Codex and worker sessions,

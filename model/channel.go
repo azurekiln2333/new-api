@@ -42,6 +42,7 @@ type Channel struct {
 	OpenAIOrganization *string `json:"openai_organization"`
 	TestModel          *string `json:"test_model"`
 	Status             int     `json:"status" gorm:"default:1"`
+	Hidden             bool    `json:"hidden"`
 	Name               string  `json:"name" gorm:"index"`
 	Weight             *uint   `json:"weight" gorm:"default:0"`
 	CreatedTime        int64   `json:"created_time" gorm:"bigint"`
@@ -81,6 +82,9 @@ type Channel struct {
 	KeyEntryIDs       []int64  `json:"-" gorm:"-"`
 	KeyEntryRevisions []int64  `json:"-" gorm:"-"`
 	KeyEntryIDStrings []string `json:"key_entry_ids,omitempty" gorm:"-"`
+	// KeyEntryNames is an independent, read-only management snapshot keyed by
+	// stable allocation ID, excluded from SQL and public channel JSON.
+	KeyEntryNames map[int64]string `json:"-" gorm:"-"`
 	// KeyEntryRemarks is a read-only, ID-keyed management snapshot, never a
 	// positional configuration input or part of the public channel response.
 	KeyEntryRemarks map[int64]string `json:"-" gorm:"-"`
@@ -88,6 +92,12 @@ type Channel struct {
 	// GetBalanceDetail.
 	BalanceDetail *ChannelBalanceDetail `json:"balance_detail,omitempty" gorm:"-"`
 }
+
+// Visibility filters are separate from persisted channel status values.
+const (
+	ChannelListFilterHidden    = -2
+	ChannelListFilterNotHidden = -3
+)
 
 const ChannelStatusReasonAllKeysDisabled = "All keys are disabled"
 
@@ -428,9 +438,9 @@ func (channel *Channel) GetNextEnabledKeyFor(modelName string, userId int, exclu
 	}
 }
 
-// KeyServesModel reports whether the key at idx may serve modelName. A key
-// without a configured scope serves every model of the channel. Explicit
-// scopes may name the request alias or the channel's exact upstream target.
+// KeyServesModel reports whether the key at idx may serve modelName. A nonempty
+// saved list is always an allowlist, including legacy entries marked all.
+// Scopes may name the request alias or the channel's exact upstream target.
 func (channel *Channel) KeyServesModel(idx int, modelName string) bool {
 	if _, err := channel.KeyModelMappingMode(idx); err != nil {
 		return false
@@ -444,13 +454,14 @@ func (channel *Channel) KeyServesModel(idx int, modelName string) bool {
 		return true
 	}
 	scope := channel.ChannelInfo.MultiKeyModels[idx]
-	if mode := channel.ChannelInfo.MultiKeyScopeModes[idx]; mode != "" {
-		if mode == "allowlist" {
-			return channel.keyScopeServesModel(idx, scope, modelName)
-		}
-		return mode == "all"
+	mode := channel.ChannelInfo.MultiKeyScopeModes[idx]
+	if mode != "" && mode != "all" && mode != "allowlist" {
+		return false
 	}
-	return len(scope) == 0 || channel.keyScopeServesModel(idx, scope, modelName)
+	if len(scope) > 0 || mode == "allowlist" {
+		return channel.keyScopeServesModel(idx, scope, modelName)
+	}
+	return true
 }
 
 // keyScopeServesModel matches an allocation's upstream capability without
@@ -1109,6 +1120,10 @@ func ChannelSearchQueryFiltered(ctx context.Context, keyword, group, modelKeywor
 		query = query.Where("status = ?", common.ChannelStatusEnabled)
 	} else if statusFilter == 0 {
 		query = query.Where("status != ?", common.ChannelStatusEnabled)
+	} else if statusFilter == ChannelListFilterHidden {
+		query = query.Where("hidden = ?", true)
+	} else if statusFilter == ChannelListFilterNotHidden {
+		query = query.Where("(hidden = ? OR hidden IS NULL)", false)
 	}
 	if typeFilter >= 0 {
 		query = query.Where("type = ?", typeFilter)
@@ -1204,6 +1219,10 @@ func ChannelTagSearchQuery(ctx context.Context, keyword, group, model string, st
 		query = query.Where("status = ?", common.ChannelStatusEnabled)
 	} else if statusFilter == 0 {
 		query = query.Where("status != ?", common.ChannelStatusEnabled)
+	} else if statusFilter == ChannelListFilterHidden {
+		query = query.Where("hidden = ?", true)
+	} else if statusFilter == ChannelListFilterNotHidden {
+		query = query.Where("(hidden = ? OR hidden IS NULL)", false)
 	}
 	if typeFilter >= 0 {
 		query = query.Where("type = ?", typeFilter)
@@ -1626,6 +1645,7 @@ func (channel *Channel) UpdateConfig() error {
 }
 
 func (channel *Channel) saveConfiguration(omit ...string) error {
+	omit = append(omit, "hidden")
 	if err := DB.Model(channel).Omit(omit...).Updates(channel).Error; err != nil {
 		return err
 	}

@@ -6,6 +6,24 @@ This is the parent coordination task for inherited deliverables. Its direct work
 
 Current user instructions and the active Trellis workflow take precedence over historical session notes. In particular, the old session's refusal to create Trellis tasks was superseded by the user's explicit 2026-12-08 approval. Closed supervisors receive no continuation messages. Existing Pi assignments are preserved; this task does not reset their sessions or change their models merely to acknowledge the handoff.
 
+The user's 2026-12-09 follow-up explicitly requires implementation and review to
+run in the four existing Pi panes, active dispatch verification, closing the
+retired Codex pane after handoff, and attention to long contexts. Preserve a
+checkpoint around 80 assistant turns. On more than 100 turns, interruption,
+connection failure or 429, preserve the session and worktree, issue `/new`,
+restore `newapi/gpt-6.1-sol` with thinking `max`, and redispatch the complete
+owned task. After three failed redispatches caused by concurrency/rate limits,
+switch only the affected Pi to `newapi/deepseek-v4.1-flash`; the next new task
+starts on sol again. A submitted prompt is not proof of execution: inspect live
+state and actual tool/output progress. Root retains Git and CI coordination.
+
+The user's original Pi rules explicitly request very long context (600k–900k)
+and complete relevant source, callers, interfaces and tests. Preserve that
+context; do not impose a supervisor-invented 200k reset threshold. Measure
+turns and actual errors, retain useful checkpoints, and recover under the
+failure/100-turn rules above. Avoid unrelated log dumps and repeated content
+that do not improve task understanding.
+
 ## Ownership and dependency flow
 
 `research/handoff.md` is the ownership and evidence index. The original queue files remain the detailed source requirements. The next implementation dispatch includes the exact active task, worktree, owned files, acceptance tests and the instruction to preserve other agents' edits.
@@ -16,11 +34,13 @@ The root coordinator owns commits, pushes, PR integration, final-head CI checks 
 
 ## Integration contracts
 
-### Key model draft additions
+### Key model candidates and draft additions
 
-The requested two buttons belong in the existing `MultiKeyModelsEditor` toolbar in the #63 worktree. Its parent already supplies channel models and channel/Key/effective mappings, so no API expansion is needed. Reuse the shared mapping-source/missing-model helpers and current Button/MultiSelect composition. Resolve mapping from the existing effective mapping logic, append source IDs only, retain draft entries, and deduplicate exact model IDs. An explicit action on an all-model draft materializes its current channel models into an allowlist before appending; opening/canceling retains existing behavior. Disable actions while saving/discovering and when there is nothing applicable to add.
+R19 supersedes the earlier R8 direct-add design. In the existing `MultiKeyModelsEditor`, Fetch from upstream and Fetch from channel replace the current candidate list without selecting or saving models. Add all merges exactly those candidates with explicitly selected draft entries, deduplicating exact IDs; leaving inherited-all mode must not materialize unrelated channel models. Failed, empty, obsolete or cancelled fetches must not expose a different source's candidates. Saving remains explicit.
 
-Implementation owns only the Key editor, its existing regression suite, scoped E2E case and any required translation generator entries. Do not change shared components or the channel editor's behavior. The new native implementer must publish tests before production is committed; root owns hosted red/green evidence and integration with #64.
+Keep the existing effective-mapping assistance and R9 Add missing models action: append missing request/source IDs, retain unrelated draft entries, and respect inherited/overlay/replace modes. Stable allocation identity/revision, session, permission and pending-state guards remain. Reuse the existing Button/MultiSelect composition; no shared component or API change is needed.
+
+The candidate slice owns only the leaf editor, its two existing regression suites, existing E2E case and one translation-generator entry. R14-R18 manager addition metadata, pagination and preferences have a separate worktree. Root integrates these with Key Name and independent-concurrency changes, preserving each feature's tests and avoiding whole-file replacement. Root owns hosted verification and source-bound locale artifacts.
 
 
 - Before consuming a worktree: read status, current HEAD, the owner's handoff and actual diff. Stage only the accepted files.
