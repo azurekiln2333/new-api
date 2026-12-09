@@ -16,6 +16,8 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import { randomUUID } from 'node:crypto'
+
 import { expect, test } from '@playwright/test'
 
 import { apiRequest } from './helpers/api'
@@ -253,30 +255,48 @@ export function login(ctx, input) {
       const models = Array.from({ length: 61 }, (_, index) =>
         `${prefix}-${String(index + 1).padStart(2, '0')}`
       )
-      await apiRequest(page, '/api/channel/', {
-        method: 'POST',
-        data: {
-          mode: 'multi_to_single',
-          multi_key_mode: 'random',
-          channel: {
-            name: `PR53 budget channel ${viewport.name} ${testInfo.retry}`,
-            type: 1,
-            status: 1,
-            key: 'pr53-budget-fixture-one\npr53-budget-fixture-two',
-            models: models.join(','),
-            group: 'default',
+      // Three disjoint channel sets keep offscreen observers from sharing the
+      // visible card's concurrency query and hiding continued background reads.
+      const channelIds: number[] = []
+      for (let set = 0; set < 3; set += 1) {
+        const created = await apiRequest<{ id: number }>(page, '/api/channel/', {
+          method: 'POST',
+          data: {
+            mode: 'multi_to_single',
+            multi_key_mode: 'random',
+            channel: {
+              name: `PR53 budget channel ${viewport.name} ${testInfo.retry} set ${set + 1}`,
+              type: 1,
+              status: 1,
+              key: 'pr53-budget-fixture-one\npr53-budget-fixture-two',
+              models: models
+                .filter((_, index) => Math.min(2, Math.floor(index / 20)) === set)
+                .join(','),
+              group: 'default',
+            },
           },
-        },
-      })
+        })
+        expect(created.data?.id).toBeGreaterThan(0)
+        if (created.data === undefined) {
+          throw new Error('Budget channel fixture was not created')
+        }
+        channelIds.push(created.data.id)
+      }
+      expect(new Set(channelIds).size).toBe(3)
       await page.clock.install()
       let apiReads = 0
       let firstModelReads = 0
+      const concurrencyReads = new Map<string, number>()
       page.on('request', (request) => {
         const url = new URL(request.url())
         if (url.pathname.startsWith('/api/') && request.method() === 'GET') apiReads += 1
         if (url.pathname === '/api/channel/model_key_route/order' &&
           request.method() === 'GET' && url.searchParams.get('model') === models[0]) {
           firstModelReads += 1
+        }
+        if (url.pathname === '/api/channel/concurrency' && request.method() === 'GET') {
+          const ids = url.searchParams.get('ids') ?? ''
+          concurrencyReads.set(ids, (concurrencyReads.get(ids) ?? 0) + 1)
         }
       })
       const catalogRead = page.waitForResponse((response) =>
@@ -293,7 +313,10 @@ export function login(ctx, input) {
         if (viewport.touch) await expand.tap()
         else await expand.click()
         await expect(page.getByRole('list', { name: `Keys for ${model}`, exact: true })).toBeVisible()
+        await expect(page.getByRole('article', { name: model, exact: true })
+          .getByRole('region', { name: 'Model priority', exact: true })).toBeVisible()
       }
+      await expect.poll(() => channelIds.every((id) => concurrencyReads.has(String(id)))).toBe(true)
       const firstArticle = page.getByRole('article', { name: models[0], exact: true })
       const lastArticle = page.getByRole('article', { name: models[60], exact: true })
       await expect(firstArticle).not.toBeInViewport()
@@ -305,6 +328,7 @@ export function login(ctx, input) {
       )).reverse()
       await page.clock.pauseAt(new Date(Date.now() + 1000))
       const before = firstModelReads
+      const beforeConcurrency = channelIds.map((id) => concurrencyReads.get(String(id)) ?? 0)
       // Advance actual browser timers, not wall-clock sleeps or a mocked query hook.
       for (let round = 0; round < 6; round += 1) {
         const sampled = page.waitForResponse((response) => {
@@ -313,10 +337,21 @@ export function login(ctx, input) {
             response.request().method() === 'GET' &&
             url.searchParams.get('model') === models[60]
         })
+        const concurrencySampled = page.waitForResponse((response) => {
+          const url = new URL(response.url())
+          return url.pathname === '/api/channel/concurrency' &&
+            response.request().method() === 'GET' &&
+            url.searchParams.get('ids') === String(channelIds[2])
+        })
         await page.clock.runFor(30_000)
         expect((await sampled).ok()).toBe(true)
+        expect((await concurrencySampled).ok()).toBe(true)
       }
       expect(firstModelReads).toBe(before)
+      for (const index of [0, 1]) {
+        expect(concurrencyReads.get(String(channelIds[index])) ?? 0).toBe(beforeConcurrency[index])
+      }
+      expect(concurrencyReads.get(String(channelIds[2])) ?? 0).toBeGreaterThan(beforeConcurrency[2])
       // The shared suite's server budget is separate from this page contract.
       expect(apiReads).toBeLessThan(360)
       const saved = page.waitForResponse((response) =>
@@ -331,6 +366,180 @@ export function login(ctx, input) {
       expect(savedOrder.success).toBe(true)
       expect(savedOrder.data.items.map((item: { entry_id: string }) => item.entry_id)).toEqual(expectedIds)
       await expect(lastArticle.getByText('Custom order', { exact: true })).toBeVisible()
+      const resumedSample = page.waitForResponse((response) => {
+        const url = new URL(response.url())
+        return url.pathname === '/api/channel/concurrency' &&
+          response.request().method() === 'GET' &&
+          url.searchParams.get('ids') === String(channelIds[0])
+      })
+      const firstHeader = firstArticle.getByRole('button', {
+        name: `Collapse Keys for ${models[0]}`,
+        exact: true,
+      })
+      await firstHeader.scrollIntoViewIfNeeded()
+      expect((await resumedSample).ok()).toBe(true)
+      await expect(firstHeader).toHaveAttribute('aria-expanded', 'true')
+      await expect(firstArticle.getByRole('list', { name: `Keys for ${models[0]}`, exact: true })).toBeVisible()
     })
+  })
+}
+
+for (const mobile of [false, true]) {
+  test(`Model routing ${mobile ? 'mobile' : 'desktop'} saves weighted peers in All Groups and redirects priority links`, async ({ page }, testInfo) => {
+    if (mobile) await page.setViewportSize({ width: 390, height: 844 })
+    await page.emulateMedia({ reducedMotion: 'reduce' })
+    await loginAsRoot(page)
+    const modelPrefix = `e2e-routing-${randomUUID()}`
+    const model = modelPrefix.padEnd(255, 'm')
+    const channelNames = [`${modelPrefix}-Primary`.padEnd(255, 'C'), `${modelPrefix}-Backup`.padEnd(255, '渠')]
+    const keyNames = ['K'.repeat(255), '键'.repeat(255)]
+    const ids: number[] = []
+    try {
+      for (const [index, channel] of [
+        { name: 'Primary', priority: 30, weight: 1 },
+        { name: 'Backup', priority: 10, weight: 3 },
+      ].entries()) {
+        const created = await apiRequest<{ id: number }>(page, '/api/channel/', {
+          method: 'POST',
+          data: {
+            mode: 'single',
+            channel: {
+              type: 1,
+              name: channelNames[index],
+              key: `sk-e2e-routing-${channel.name}`,
+              base_url: 'https://routing-fixture.invalid',
+              models: model,
+              group: 'default',
+              status: 1,
+              priority: channel.priority,
+              weight: channel.weight,
+            },
+          },
+        })
+        expect(created.data?.id).toBeGreaterThan(0)
+        if (!created.data) throw new Error('Routing channel fixture was not created')
+        const channelId = created.data.id
+        ids.push(channelId)
+        const status = await apiRequest<{ keys: Array<{ id: string; rev: number }> }>(page, '/api/channel/multi_key/manage', {
+          method: 'POST',
+          data: { channel_id: channelId, action: 'get_key_status' },
+        })
+        const key = status.data?.keys[0]
+        if (!key) throw new Error('Routing channel fixture has no stable Key')
+        await apiRequest(page, '/api/channel/multi_key/manage', {
+          method: 'POST',
+          data: { channel_id: channelId, action: 'set_key_name', key_entry_id: key.id, expected_rev: key.rev, name: keyNames[index] },
+        })
+      }
+
+      await page.goto('/models/')
+      const routing = page.getByRole('tab', { name: 'Model routing', exact: true })
+      await expect(routing).toHaveAttribute('aria-selected', 'true')
+      await expect(page.getByRole('tab', { name: 'Model priority', exact: true })).toHaveCount(0)
+      await page.getByRole('searchbox', { name: 'Search models...', exact: true }).fill(model)
+      const group = page.getByRole('combobox', { name: 'Group', exact: true })
+      await group.click()
+      await page.getByRole('option', { name: 'All Groups', exact: true }).click()
+      await expect(group).toHaveText('All Groups')
+      await expect(page.getByText('All Groups is a configuration scope', { exact: true })).toBeVisible()
+      const card = page.getByRole('article', { name: model, exact: true })
+      await card.getByRole('button', { name: `Expand Keys for ${model}`, exact: true }).click()
+      const priorities = card.getByRole('region', { name: 'Model priority', exact: true })
+      const source = priorities.getByRole('button', { name: `Reorder channel ${ids[1]}`, exact: true })
+      const targetCard = priorities.locator(`[data-sortable-id="channel:${ids[0]}"]`)
+      await expect(source).toBeEnabled()
+      await source.scrollIntoViewIfNeeded()
+      const start = await source.boundingBox()
+      expect(start).not.toBeNull()
+      const saved = page.waitForResponse((response) => {
+        const url = new URL(response.url())
+        return url.origin === new URL(page.url()).origin &&
+          url.pathname === '/api/channel/model_priority/reorder' &&
+          response.request().method() === 'POST' &&
+          response.request().postDataJSON().preview !== true
+      })
+      await page.mouse.move(start!.x + start!.width / 2, start!.y + start!.height / 2)
+      await page.mouse.down()
+      // Freeze drag geometry after revealing the target. On a phone the two
+      // channel cards need not fit in the viewport at the same time.
+      await targetCard.scrollIntoViewIfNeeded()
+      const target = await targetCard.boundingBox()
+      expect(target).not.toBeNull()
+      await page.mouse.move(target!.x + target!.width / 2, target!.y + target!.height / 2, { steps: 8 })
+      await expect(page.getByText('Release to join priority 30', { exact: true })).toBeVisible()
+      await page.mouse.up()
+      const response = await saved
+      expect(response.request().postDataJSON()).toMatchObject({
+        model, group: '', id: ids[1], target_id: ids[0], position: 'same',
+      })
+      expect(response.ok()).toBe(true)
+      expect((await response.json()).success).toBe(true)
+      await expect(priorities.getByText('Weighted peers', { exact: true })).toBeVisible()
+      await expect(card.getByText('Model priority override', { exact: true })).toBeVisible()
+
+      await page.reload()
+      await expect(routing).toHaveAttribute('aria-selected', 'true')
+      await page.getByRole('searchbox', { name: 'Search models...', exact: true }).fill(model)
+      await group.click()
+      await page.getByRole('option', { name: 'All Groups', exact: true }).click()
+      await card.getByRole('button', { name: `Expand Keys for ${model}`, exact: true }).click()
+      await expect(priorities.getByText('Weighted peers', { exact: true })).toBeVisible()
+      for (const id of ids) {
+        await expect(priorities.locator(`[data-sortable-id="channel:${id}"] [data-column-id="priority"]`)).toHaveText('30')
+      }
+      await expect(card.getByText('Equal-priority channels are weighted peers, not a serial order', { exact: true })).toBeVisible()
+      await expect(card.getByText('Model priority override', { exact: true })).toBeVisible()
+
+      // Exercise real persisted maximum-length labels in the existing scenario.
+      // Screenshots and geometry assertions cover the page and both editor panels.
+      const keys = card.getByRole('list', { name: `Keys for ${model}`, exact: true })
+      const priorityPanel = card.getByRole('region', { name: 'Channel priority', exact: true })
+      for (const width of mobile ? [390, 375, 320] : [1440]) {
+        await page.setViewportSize({ width, height: mobile ? 844 : 1000 })
+        for (const label of [...channelNames, ...keyNames]) {
+          await expect(keys.getByText(label, { exact: true })).toBeVisible()
+        }
+        for (const label of channelNames) {
+          await expect(priorities.getByText(label, { exact: true })).toBeVisible()
+        }
+        await expect(card.getByRole('heading', { name: model, exact: true })).toBeVisible()
+        await expect(priorityPanel.getByRole('button', { name: 'Refresh', exact: true })).toBeEnabled()
+        await expect(priorityPanel.getByRole('button', { name: 'Reset this scope', exact: true })).toBeEnabled()
+        await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true)
+        for (const panel of [card, keys, priorityPanel, priorities]) {
+          await expect.poll(() => panel.evaluate((element) => {
+            const bounds = element.getBoundingClientRect()
+            return element.scrollWidth <= element.clientWidth + 1 && bounds.left >= -1 && bounds.right <= window.innerWidth + 1
+          })).toBe(true)
+        }
+        await card.getByRole('button', { name: `Collapse Keys for ${model}`, exact: true }).scrollIntoViewIfNeeded()
+        await page.screenshot({ path: testInfo.outputPath(`routing-long-labels-${width}.png`), fullPage: true })
+        await priorityPanel.screenshot({ path: testInfo.outputPath(`routing-priority-long-labels-${width}.png`) })
+        for (const [index, name] of keyNames.entries()) {
+          const label = keys.getByText(name, { exact: true })
+          await label.scrollIntoViewIfNeeded()
+          await expect(label).toBeInViewport({ ratio: 1 })
+          await page.screenshot({ path: testInfo.outputPath(`routing-key-name-${index === 0 ? 'latin' : 'chinese'}-${width}.png`) })
+        }
+        const resetPriority = priorityPanel.getByRole('button', { name: 'Reset this scope', exact: true })
+        await resetPriority.scrollIntoViewIfNeeded()
+        await expect(resetPriority).toBeInViewport({ ratio: 1 })
+        await expect(priorityPanel.getByRole('button', { name: 'Refresh', exact: true })).toBeInViewport({ ratio: 1 })
+        await page.screenshot({ path: testInfo.outputPath(`routing-priority-controls-${width}.png`) })
+      }
+      if (mobile) await page.setViewportSize({ width: 390, height: 844 })
+
+      for (const url of ['/models/?section=priority', '/models/priority']) {
+        await page.goto(url)
+        await expect(page).toHaveURL(/\/models\/routing(?:[?#]|$)/)
+        expect(new URL(page.url()).searchParams.has('section')).toBe(false)
+        await expect(routing).toHaveAttribute('aria-selected', 'true')
+        await expect(page.getByRole('tab', { name: 'Model priority', exact: true })).toHaveCount(0)
+      }
+    } finally {
+      for (const id of ids) {
+        await apiRequest(page, `/api/channel/${id}`, { method: 'DELETE' })
+      }
+    }
   })
 }

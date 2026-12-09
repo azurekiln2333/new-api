@@ -56,22 +56,24 @@ import { toIntlLocale } from '@/i18n/languages'
 import { formatNumber } from '@/lib/format'
 import { getServerErrorMessage } from '@/lib/server-error-message'
 
-import { useModelPriorityOrder } from '../hooks/use-model-priority-order'
+import { useModelRoutingPriority } from '../hooks/use-model-routing-priority'
 import type {
   ModelChannelPriorityItem,
   ModelChannelPriorityQueryIdentity,
 } from '../types'
 
-export function ModelPriorityList(props: {
+export function ModelRoutingPriorityList(props: {
   model: string
   group: string
   identity: ModelChannelPriorityQueryIdentity
+  sessionId?: string
   hasOverrides: boolean
   available: boolean
+  active: boolean
 }) {
   const { t, i18n } = useTranslation()
   const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
-  const order = useModelPriorityOrder(props)
+  const order = useModelRoutingPriority(props)
   const [resetRevision, setResetRevision] = useState<string | null>(null)
   const keyboardFocusId = useRef<number | null>(null)
   const keyboardSaveStarted = useRef(false)
@@ -87,7 +89,7 @@ export function ModelPriorityList(props: {
     () => (props.available ? order.items.map((item) => item.id) : []),
     [order.items, props.available]
   )
-  const concurrency = useChannelConcurrency(channelIds)
+  const concurrency = useChannelConcurrency(channelIds, props.active)
   const concurrencyContext = useMemo(
     () => ({
       entriesById: concurrency.entriesById,
@@ -344,7 +346,9 @@ export function ModelPriorityList(props: {
           'Remove overrides for this model and scope? Inherited priorities will apply.'
         )}
         confirmText={t('Reset this scope')}
-        disabled={!props.identity.canWrite}
+        disabled={
+          !props.available || !props.identity.canWrite || !order.snapshot
+        }
         isLoading={order.saving}
         handleConfirm={() => {
           if (resetRevision === null) return
