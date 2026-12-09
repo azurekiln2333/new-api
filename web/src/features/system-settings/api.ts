@@ -156,9 +156,10 @@ export async function resetModelRatios() {
   return res.data
 }
 
-export async function getUpstreamChannels() {
+export async function getUpstreamChannels(signal?: AbortSignal) {
   const res = await api.get<UpstreamChannelsResponse>(
-    '/api/ratio_sync/channels'
+    '/api/ratio_sync/channels',
+    { signal }
   )
   return res.data
 }

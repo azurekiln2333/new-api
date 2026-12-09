@@ -921,46 +921,115 @@ func (channel *Channel) HasAvailableAllocationBudget(userIDs ...int) bool {
 // ModelsAvailableToUserGroups filters model-list contributions against current
 // allocation permissions and budgets without selecting or rotating a credential.
 func ModelsAvailableToUserGroups(ctx context.Context, groups []string, userID int) (map[string]bool, error) {
-	var channels []*Channel
-	if err := DB.WithContext(ctx).Where("status = ?", common.ChannelStatusEnabled).Find(&channels).Error; err != nil {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	active, err := channelBudgetActivation(ctx)
+	if err != nil {
 		return nil, err
 	}
 	available := map[string]bool{}
-	for _, channel := range channels {
-		allowed, err := ChannelBudgetAllows(ctx, channel.Id, channel.KeyEntryIDs)
-		if err != nil {
+	projectionContext := WithBatchedChannelKeyEntries(ctx)
+	scope := DB.Session(&gorm.Session{Logger: logger.Discard})
+	beforeID := 0
+	for {
+		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		for i := range allocationKeyList(channel) {
-			if !allowed[channel.ChannelKeyEntryID(i)] || !channel.keyEnabled(i) {
-				continue
+		query := scope.WithContext(projectionContext).Where("status = ?", common.ChannelStatusEnabled)
+		if beforeID > 0 {
+			query = query.Where("id < ?", beforeID)
+		}
+		var channels []*Channel
+		if err := query.Order("id DESC").Limit(channelKeyEntryProjectionChunk).Find(&channels).Error; err != nil {
+			return nil, err
+		}
+		if len(channels) == 0 {
+			if err := ctx.Err(); err != nil {
+				return nil, err
 			}
-			owner := channel.ChannelInfo.MultiKeyUsers[i]
-			if owner != 0 && owner != userID {
-				continue
-			}
-			for _, name := range channel.GetModels() {
-				if !channel.KeyServesModel(i, name) {
-					continue
-				}
-				upstream, _ := channel.RoutingUpstreamModelNameForKey(i, name)
-				if channel.keyModelUnavailable(i, upstream) {
-					continue
-				}
-				if owner == userID && userID > 0 {
-					available[name] = true
-					continue
-				}
-				for _, group := range groups {
-					if slices.Contains(channel.GetGroups(), group) && slices.Contains(filterGroupModels([]string{name}, channel.GetOtherSettings().GroupModels[group]), name) {
-						available[name] = true
-						break
+			return available, nil
+		}
+		if err := ProjectChannelKeyEntries(scope, projectionContext, channels, false); err != nil {
+			return nil, err
+		}
+		channelIDs := make([]int64, 0, len(channels))
+		allocationIDs := make([]int64, 0)
+		for _, channel := range channels {
+			channelIDs = append(channelIDs, int64(channel.Id))
+			allocationIDs = append(allocationIDs, channel.KeyEntryIDs...)
+		}
+		channelExhausted := make(map[int64]bool)
+		keyExhausted := make(map[int64]bool)
+		if active {
+			for _, budget := range []struct {
+				scope     ChannelBudgetScopeType
+				ids       []int64
+				exhausted map[int64]bool
+			}{
+				{BudgetScopeChannel, channelIDs, channelExhausted},
+				{BudgetScopeKey, allocationIDs, keyExhausted},
+			} {
+				for chunk := range slices.Chunk(budget.ids, channelKeyEntryProjectionChunk) {
+					var accounts []ChannelBudgetAccount
+					if err := scope.WithContext(ctx).Where("scope_type = ? AND scope_id IN ?", budget.scope, chunk).Find(&accounts).Error; err != nil {
+						return nil, err
+					}
+					for i := range accounts {
+						_, exhausted := budgetCapacity(&accounts[i])
+						budget.exhausted[accounts[i].ScopeId] = exhausted
 					}
 				}
 			}
 		}
+		for _, channel := range channels {
+			if channelExhausted[int64(channel.Id)] {
+				continue
+			}
+			models := channel.GetModels()
+			channelGroups := channel.GetGroups()
+			groupModels := channel.GetOtherSettings().GroupModels
+			for i := range allocationKeyList(channel) {
+				id := channel.ChannelKeyEntryID(i)
+				if id <= 0 || active && keyExhausted[id] || !channel.keyEnabled(i) {
+					continue
+				}
+				owner := channel.ChannelInfo.MultiKeyUsers[i]
+				if owner != 0 && owner != userID {
+					continue
+				}
+				for _, name := range models {
+					if available[name] || !channel.KeyServesModel(i, name) {
+						continue
+					}
+					upstream, _ := channel.RoutingUpstreamModelNameForKey(i, name)
+					if channel.keyModelUnavailable(i, upstream) {
+						continue
+					}
+					if owner == userID && userID > 0 {
+						available[name] = true
+						continue
+					}
+					for _, group := range groups {
+						if slices.Contains(channelGroups, group) && slices.Contains(filterGroupModels([]string{name}, groupModels[group]), name) {
+							available[name] = true
+							break
+						}
+					}
+				}
+			}
+		}
+		beforeID = channels[len(channels)-1].Id
+		if len(channels) < channelKeyEntryProjectionChunk {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+			return available, nil
+		}
 	}
-	return available, nil
 }
 
 // MutateChannelKeyEntries serializes administrative commits and publications in

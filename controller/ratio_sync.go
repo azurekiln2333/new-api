@@ -1158,7 +1158,11 @@ func convertModelsDevToRatioData(reader io.Reader) (map[string]any, error) {
 }
 
 func GetSyncableChannels(c *gin.Context) {
-	channels, err := model.GetAllChannels(0, 0, true, false)
+	var channels []*model.Channel
+	query := model.DB.WithContext(c.Request.Context()).
+		Select("id", "name", "base_url", "status", "type").
+		Where("hidden = ? OR hidden IS NULL", false)
+	err := model.NewChannelSortOptions("", "", false).Apply(query).Find(&channels).Error
 	if err != nil {
 		c.JSON(http.StatusOK, gin.H{
 			"success": false,
