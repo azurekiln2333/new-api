@@ -677,6 +677,10 @@ func TestPlaygroundChannelNavigationPerformanceEvidence(t *testing.T) {
 	}{{0, 1, false}, {1, 1, false}, {200, 1, false}, {201, 1, false}, {1000, 1, false}, {201, 1, true}, {201, 4, true}} {
 		t.Run(fmt.Sprintf("channels=%d/keys=%d/active=%t", fixture.channels, fixture.keys, fixture.active), func(t *testing.T) {
 			rootID := setupChannelCreateTest(t)
+			require.NoError(t, model.DB.Model(&model.User{}).Where("id = ?", rootID).Update("group", "default").Error)
+			previousGroups := setting.UserUsableGroups2JSONString()
+			t.Cleanup(func() { require.NoError(t, setting.UpdateUserUsableGroupsByJSONString(previousGroups)) })
+			require.NoError(t, setting.UpdateUserUsableGroupsByJSONString(`{"default":"Default"}`))
 			if fixture.active {
 				t.Setenv("CHANNEL_BUDGET_ENABLED", "true")
 				t.Setenv("BATCH_UPDATE_ENABLED", "false")
@@ -699,9 +703,23 @@ func TestPlaygroundChannelNavigationPerformanceEvidence(t *testing.T) {
 					ChannelInfo: model.ChannelInfo{IsMultiKey: fixture.keys > 1, MultiKeySize: fixture.keys},
 				}
 				require.NoError(t, channel.Insert())
+				if fixture.active {
+					accounts := []model.ChannelBudgetAccount{
+						{ChannelId: channel.Id, ScopeType: model.BudgetScopeChannel, ScopeId: int64(channel.Id), Enabled: true, LimitQuota: 100, PeriodUsedQuota: 1},
+					}
+					for _, entryID := range channel.KeyEntryIDs {
+						accounts = append(accounts, model.ChannelBudgetAccount{ChannelId: channel.Id, ScopeType: model.BudgetScopeKey, ScopeId: entryID, Enabled: true, LimitQuota: 100, PeriodUsedQuota: 1})
+					}
+					require.NoError(t, model.DB.Create(&accounts).Error)
+				}
 				newestID = channel.Id
 				createdIDs[channel.Id] = true
 			}
+			// Publish this fixture's bound-user index before reads. Keep the
+			// measured mode uncached, matching the baseline PG reader.
+			common.MemoryCacheEnabled = true
+			require.NoError(t, model.ReloadChannelCache(t.Context()))
+			common.MemoryCacheEnabled = false
 			type queryCounts struct {
 				Statements int   `json:"statements"`
 				Rows       int64 `json:"rows"`
@@ -718,7 +736,7 @@ func TestPlaygroundChannelNavigationPerformanceEvidence(t *testing.T) {
 				counts[tx.Statement.Table] = value
 			}))
 			t.Cleanup(func() { require.NoError(t, model.DB.Callback().Query().Remove(callback)) })
-			targets := []string{"/pg/channels?group=default"}
+			targets := []string{"/pg/channels?group=default", "/api/user/models?group=default"}
 			if variant == "after" {
 				targets = append(targets, "/pg/channels/options?group=default&page_size=30", fmt.Sprintf("/pg/channels/selected?group=default&channel_id=%d", max(newestID, 1)))
 			}
@@ -728,7 +746,16 @@ func TestPlaygroundChannelNavigationPerformanceEvidence(t *testing.T) {
 					clear(counts)
 					countLock.Unlock()
 					started := time.Now()
-					response := runPlaygroundChannelRead(t, t.Context(), rootID, common.RoleRootUser, false, target)
+					var response *httptest.ResponseRecorder
+					if strings.HasPrefix(target, "/api/user/models?") {
+						response = httptest.NewRecorder()
+						c, _ := gin.CreateTestContext(response)
+						c.Request = httptest.NewRequest(http.MethodGet, target, nil).WithContext(t.Context())
+						c.Set("id", rootID)
+						GetUserModels(c)
+					} else {
+						response = runPlaygroundChannelRead(t, t.Context(), rootID, common.RoleRootUser, false, target)
+					}
 					elapsed := time.Since(started).Nanoseconds()
 					var body struct {
 						Success bool              `json:"success"`
@@ -737,7 +764,15 @@ func TestPlaygroundChannelNavigationPerformanceEvidence(t *testing.T) {
 					require.Equal(t, http.StatusOK, response.Code, response.Body.String())
 					require.NoError(t, common.Unmarshal(response.Body.Bytes(), &body))
 					require.True(t, body.Success, response.Body.String())
-					if strings.Contains(target, "/options?") {
+					if strings.HasPrefix(target, "/api/user/models?") {
+						var catalog []string
+						require.NoError(t, common.Unmarshal(body.Data, &catalog))
+						if fixture.channels == 0 {
+							assert.Empty(t, catalog)
+						} else {
+							assert.ElementsMatch(t, models, catalog, "the full user model catalog remains identical")
+						}
+					} else if strings.Contains(target, "/options?") {
 						var page struct {
 							Items []map[string]any `json:"items"`
 						}
