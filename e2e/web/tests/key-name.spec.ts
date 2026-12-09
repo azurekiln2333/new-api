@@ -203,13 +203,17 @@ test('R25 selected Key snapshots keep Name, Remark and numeric fallbacks inside 
       expect(tooltipBounds.x).toBeGreaterThanOrEqual(0)
       expect(tooltipBounds.x + tooltipBounds.width).toBeLessThanOrEqual(1441)
       const screenshotSuffix = snapshot === first ? '' : `-${snapshot.caseName}`
+      await expect.poll(() => tooltip.evaluate((element) => getComputedStyle(element).opacity)).toBe('1')
       await page.screenshot({ path: testInfo.outputPath(`r25-key-label-desktop${screenshotSuffix}.png`), fullPage: true })
       await page.keyboard.press('Escape')
       await expect(tooltip).toHaveCount(0)
     }
     await page.getByRole('button', { name: 'Hide', exact: true }).click()
+    await page.keyboard.press('Tab')
     const hiddenDesktop = page.getByRole('row', { name: `Log Details #${first.log.id}`, exact: true })
-    await hiddenDesktop.locator('[data-column-id="channel"] [data-slot="tooltip-trigger"]').focus()
+    const hiddenTrigger = hiddenDesktop.locator('[data-column-id="channel"] [data-slot="tooltip-trigger"]')
+    await hiddenTrigger.focus()
+    await expect(hiddenTrigger).toBeFocused()
     const hiddenTooltip = page.locator('[data-slot="tooltip-content"]').filter({
       has: page.getByText(`#${channelId}`, { exact: true }),
     })
