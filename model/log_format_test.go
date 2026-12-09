@@ -713,7 +713,7 @@ func TestLogRequestDetailCapacityReclamationDatabaseMatrix(t *testing.T) {
 				require.NoError(t, db.Exec("CREATE TABLESPACE ? ADD DATAFILE ? ENGINE=InnoDB", clause.Table{Name: space}, clause.Expr{SQL: "'" + space + ".ibd'"}).Error)
 				t.Cleanup(func() {
 					assert.NoError(t, db.Exec("ALTER TABLE log_request_details TABLESPACE=innodb_file_per_table").Error)
-					assert.NoError(t, db.Exec("DROP TABLESPACE " + space).Error)
+					assert.NoError(t, db.Exec("DROP TABLESPACE "+space).Error)
 				})
 				require.NoError(t, db.Exec("ALTER TABLE log_request_details TABLESPACE=?", clause.Table{Name: space}).Error)
 				state, err = reclaimLogRequestStore(t.Context(), common.GetTimestamp())
