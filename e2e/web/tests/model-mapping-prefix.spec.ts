@@ -90,7 +90,6 @@ test('channel prefix preview, conflict decisions, normal Save and model removal 
     await expect(source).toHaveValue('gemma-3-12b-it')
     await expect(editor.getByRole('combobox', { name: 'Upstream Model Name', exact: true }).nth(2)).toHaveValue('google/gemma-3-12b-it')
   } finally {
-    await page.goto('/channels')
     await apiRequest(page, `/api/channel/${id}`, { method: 'DELETE' })
   }
 })
@@ -149,7 +148,6 @@ test('per-Key prefix Save replaces only its list and sorting survives mapping no
     expect(remaining.model_mapping).toBe(saved.model_mapping)
     expect((await apiRequest<ChannelRecord>(page, `/api/channel/${id}`)).data!.models.split(',')).toContain('google/gemma-3-12b-it')
   } finally {
-    await page.goto('/channels')
     await apiRequest(page, `/api/channel/${id}`, { method: 'DELETE' })
   }
 })
