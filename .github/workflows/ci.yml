@@ -282,7 +282,7 @@ jobs:
             fi
           done
 
-      - name: Verify fresh and released statistics and allocation startup twice
+      - name: Verify fresh and released statistics, allocation and subscription code startup twice
         env:
           GH_TOKEN: ${{ github.token }}
           NODE_TYPE: master
@@ -411,7 +411,7 @@ jobs:
           actual = [tuple(line.split("\t")) for line in (output / "completed.tsv").read_text().splitlines()]
           if len(actual) != len(expected) or set(actual) != expected:
               raise SystemExit(f"Incomplete startup matrix: missing={expected - set(actual)}, unexpected={set(actual) - expected}")
-          report = {"scope": "usage physical schema across all topologies and stable allocation/mapping/ledger/audit preservation on shared relational stores; behavioral gates remain separate", "current_sha": current_sha, "released_sha": released_sha, "completed": sorted(actual)}
+          report = {"scope": "usage physical schema across all topologies, additive subscription codes and redeem-only policy with legacy quota/default preservation, and stable allocation/mapping/ledger/audit preservation on shared relational stores; behavioral gates remain separate", "current_sha": current_sha, "released_sha": released_sha, "completed": sorted(actual)}
           (output / "matrix-report.json").write_text(json.dumps(report, indent=2) + "\n")
           print(f"Verified {len(actual)} startup invocations, including both current startups in every fresh/upgrade topology")
           PY
@@ -841,6 +841,16 @@ jobs:
             TEST_SECURITY_DIALECT=$DIALECT go test -p 1 -count=1 -v ./controller -run 'TestUpdateOptionRejectsNegativeClaudeDefaultMaxTokens|TestUpdateOptionRejectsInvalidGeminiSafetyThreshold|TestUpdateOptionsBatch|TestUpdateOptionAnnouncement'
           done
 
+      - name: Verify subscription redemption grants, legacy quota and payment policy
+        if: ${{ !cancelled() && steps.integration_checkout.outcome == 'success' && steps.integration_setup_go.outcome == 'success' }}
+        run: |
+          : "${TEST_MYSQL_DSN:?Required subscription MySQL fixture DSN is missing}"
+          : "${TEST_POSTGRES_DSN:?Required subscription PostgreSQL fixture DSN is missing}"
+          go test -p 1 -count=1 -v ./model -run '^(TestSubscriptionRedemptionDatabaseMatrix|TestRedeem.*|TestSearchRedemptionsFiltersAndPaginates|TestRedemptionQuotaRejectsWalletOverflow)$'
+          for DIALECT in sqlite mysql postgres; do
+            TEST_SECURITY_DIALECT=$DIALECT go test -p 1 -count=1 -v ./controller -run '^TestSubscriptionCodeManagement$'
+          done
+
       - name: Verify recorded subscription balance spending on SQLite, MySQL and PostgreSQL
         if: ${{ !cancelled() && steps.integration_checkout.outcome == 'success' && steps.integration_setup_go.outcome == 'success' }}
         run: go test -p 1 -count=1 -v ./model -run '^(TestSubscriptionBalanceChargedQuota|TestSubscriptionBalanceUsedQuotaDatabaseMatrix|TestAdminSubscriptionGrantBalanceDatabaseMatrix)$'
@@ -1173,6 +1183,16 @@ jobs:
           src/features/system-settings/maintenance/log-storage-summary.tsx
           src/features/system-settings/maintenance/__tests__/log-settings.test.tsx
 
+      - name: Test subscription code composition and filtered export
+        if: ${{ !cancelled() }}
+        run: >-
+          bun run test
+          src/features/redemption-codes/components/__tests__/redemptions-mutate-drawer.test.tsx
+          src/features/redemption-codes/components/__tests__/redemptions-export.test.tsx
+          src/features/subscriptions/__tests__/active-users.test.tsx
+          src/features/subscriptions/__tests__/user-subscriptions-dialog.test.tsx
+          src/features/wallet/__tests__/copy.test.tsx
+
       - name: Test
         if: ${{ !cancelled() }}
         run: |
@@ -1315,7 +1335,13 @@ jobs:
         working-directory: e2e/web
         run: bunx playwright install --with-deps chromium
 
+      - name: Run subscription codes real-browser acceptance
+        if: ${{ !cancelled() }}
+        working-directory: e2e/web
+        run: bun run test tests/subscription-codes.spec.ts
+
       - name: Run Playwright smoke suite
+        if: ${{ !cancelled() }}
         working-directory: e2e/web
         run: bun run test
 

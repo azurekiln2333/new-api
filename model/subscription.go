@@ -171,6 +171,8 @@ type SubscriptionPlan struct {
 	CustomSeconds int64  `json:"custom_seconds" gorm:"type:bigint;not null;default:0"`
 
 	Enabled   bool `json:"enabled" gorm:"default:true"`
+	// SQL NULL on released rows retains ordinary purchasing.
+	RedeemOnly bool `json:"redeem_only"`
 	SortOrder int  `json:"sort_order" gorm:"type:int;default:0"`
 
 	AllowBalancePay *bool `json:"allow_balance_pay"`
@@ -244,7 +246,21 @@ func (o *SubscriptionOrder) Insert() error {
 	if o.CreateTime == 0 {
 		o.CreateTime = common.GetTimestamp()
 	}
-	return DB.Create(o).Error
+	return DB.Transaction(func(tx *gorm.DB) error {
+		if common.UsingMainDatabase(common.DatabaseTypeSQLite) {
+			if err := tx.Model(&SubscriptionPlan{}).Where("id = ?", o.PlanId).UpdateColumn("id", gorm.Expr("id")).Error; err != nil {
+				return err
+			}
+		}
+		var plan SubscriptionPlan
+		if err := lockForUpdate(tx).First(&plan, o.PlanId).Error; err != nil {
+			return err
+		}
+		if plan.RedeemOnly {
+			return common.NewMessage("This plan is available only through redemption codes")
+		}
+		return tx.Create(o).Error
+	})
 }
 
 func (o *SubscriptionOrder) Update() error {
@@ -469,7 +485,7 @@ func getSubscriptionPlanByIdTx(tx *gorm.DB, id int) (*SubscriptionPlan, error) {
 		return nil, errors.New("invalid plan id")
 	}
 	key := subscriptionPlanCacheKey(id)
-	if key != "" {
+	if tx == nil && key != "" {
 		if cached, found, err := getSubscriptionPlanCache().Get(key); err == nil && found {
 			cached.NormalizeDefaults()
 			return &cached, nil
@@ -484,7 +500,7 @@ func getSubscriptionPlanByIdTx(tx *gorm.DB, id int) (*SubscriptionPlan, error) {
 		return nil, err
 	}
 	plan.NormalizeDefaults()
-	_ = getSubscriptionPlanCache().SetWithTTL(key, plan, subscriptionPlanCacheTTL())
+	if tx == nil { _ = getSubscriptionPlanCache().SetWithTTL(key, plan, subscriptionPlanCacheTTL()) }
 	return &plan, nil
 }
 
@@ -580,7 +596,7 @@ func CreateUserSubscriptionFromPlanTx(tx *gorm.DB, userId int, plan *Subscriptio
 			return nil, common.NewMessage("Purchase limit for this plan has been reached")
 		}
 	}
-	nowUnix := GetDBTimestamp()
+	nowUnix := GetDBTimestamp(tx)
 	now := time.Unix(nowUnix, 0)
 	endUnix, err := calcPlanEndTime(now, plan)
 	if err != nil {
@@ -671,19 +687,16 @@ func CompleteSubscriptionOrder(tradeNo string, providerPayload string, expectedP
 		if order.Status != common.TopUpStatusPending {
 			return ErrSubscriptionOrderStatusInvalid
 		}
-		plan, err := GetSubscriptionPlanById(order.PlanId)
-		if err != nil {
-			return err
-		}
-		if !plan.Enabled {
-			// still allow completion for already purchased orders
-		}
+		// Plans disabled or made code-only after an accepted order do not
+		// invalidate completion. Read after the user lock, through this tx.
 		// 锁定用户行：并发完成同一用户的不同订单（包括多实例部署下）时，
 		// 使 CreateUserSubscriptionFromPlanTx 的 MaxPurchasePerUser 检查按用户串行。
 		var userRow User
 		if err := lockForUpdate(tx).Select("id").Where("id = ?", order.UserId).First(&userRow).Error; err != nil {
 			return err
 		}
+		plan, err := getSubscriptionPlanByIdTx(tx, order.PlanId)
+		if err != nil { return err }
 		subscription, err := CreateUserSubscriptionFromPlanTx(tx, order.UserId, plan, "order")
 		if err != nil {
 			return err
@@ -808,7 +821,8 @@ func AdminBindSubscription(userId int, planId int, sourceNote string) (*common.M
 // AdminBindSubscriptionWithBalance grants a subscription and charges the plan
 // price from the user's wallet balance in the same transaction. An admin may
 // deduct even when the plan forbids user balance redemption, so allow_balance_pay
-// is intentionally not checked. Insufficient balance aborts the whole grant.
+// is intentionally not checked. Redeem-only plans still prohibit paid grants.
+// Insufficient balance aborts the whole grant.
 func AdminBindSubscriptionWithBalance(userId int, planId int, sourceNote string) (*AdminBindSubscriptionResult, error) {
 	return adminBindSubscription(userId, planId, sourceNote, true)
 }
@@ -829,7 +843,21 @@ func adminBindSubscription(userId int, planId int, sourceNote string, deductBala
 		if err := lockForUpdate(tx).Select("id").Where("id = ?", userId).First(&userRow).Error; err != nil {
 			return err
 		}
+		if common.UsingMainDatabase(common.DatabaseTypeSQLite) {
+			if err := tx.Model(&SubscriptionPlan{}).Where("id = ?", planId).UpdateColumn("id", gorm.Expr("id")).Error; err != nil {
+				return err
+			}
+		}
+		if err := lockForUpdate(tx).First(&plan, planId).Error; err != nil {
+			return err
+		}
+		plan.NormalizeDefaults()
+		if deductBalance && plan.RedeemOnly {
+			return common.NewMessage("This plan is available only through redemption codes")
+		}
 		if deductBalance {
+			// Paid administrative grants enforce the same persisted code-only
+			// policy as user purchases. Free grants retain their existing path.
 			var debitErr error
 			chargedQuota, debitErr = debitSubscriptionBalanceTx(tx, userId, plan)
 			if debitErr != nil {
@@ -915,12 +943,28 @@ func PurchaseSubscriptionWithBalance(userId int, planId int) error {
 	var chargedQuota int
 	var upgradeGroup string
 	err := DB.Transaction(func(tx *gorm.DB) error {
-		plan, err := getSubscriptionPlanByIdTx(tx, planId)
-		if err != nil {
+		// Lock before a plain plan read establishes a MySQL repeatable-read
+		// snapshot, so a concurrent redemption's committed grant is visible.
+		if common.UsingMainDatabase(common.DatabaseTypeSQLite) {
+			if err := tx.Model(&User{}).Where("id = ?", userId).UpdateColumn("id", gorm.Expr("id")).Error; err != nil { return err }
+		}
+		var userRow User
+		if err := lockForUpdate(tx).Select("id").First(&userRow, userId).Error; err != nil { return err }
+		if common.UsingMainDatabase(common.DatabaseTypeSQLite) {
+			if err := tx.Model(&SubscriptionPlan{}).Where("id = ?", planId).UpdateColumn("id", gorm.Expr("id")).Error; err != nil {
+				return err
+			}
+		}
+		var plan SubscriptionPlan
+		if err := lockForUpdate(tx).First(&plan, planId).Error; err != nil {
 			return err
 		}
 		if !plan.Enabled {
 			return common.NewMessage("Subscription plan is not enabled")
+		}
+		plan.NormalizeDefaults()
+		if plan.RedeemOnly {
+			return common.NewMessage("This plan is available only through redemption codes")
 		}
 		if plan.PriceAmount < 0 {
 			return common.NewMessage("Price cannot be negative")
@@ -929,12 +973,12 @@ func PurchaseSubscriptionWithBalance(userId int, planId int) error {
 			return common.NewMessage("This plan does not allow balance redemption")
 		}
 
-		requiredQuota, err := debitSubscriptionBalanceTx(tx, userId, plan)
+		requiredQuota, err := debitSubscriptionBalanceTx(tx, userId, &plan)
 		if err != nil {
 			return err
 		}
 
-		subscription, err := CreateUserSubscriptionFromPlanTx(tx, userId, plan, PaymentMethodBalance)
+		subscription, err := CreateUserSubscriptionFromPlanTx(tx, userId, &plan, PaymentMethodBalance)
 		if err != nil {
 			return err
 		}

@@ -1,6 +1,8 @@
 package controller
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"net/http"
 	"strconv"
@@ -12,9 +14,11 @@ import (
 	"github.com/QuantumNous/new-api/setting/operation_setting"
 
 	"github.com/gin-gonic/gin"
+	"gorm.io/gorm"
 )
 
 func GetAllRedemptions(c *gin.Context) {
+	if c.Query("kind") != "" || c.Query("subscription_plan_id") != "" { SearchRedemptions(c); return }
 	pageInfo := common.GetPageQuery(c)
 	redemptions, total, err := model.GetAllRedemptions(pageInfo.GetStartIdx(), pageInfo.GetPageSize())
 	if err != nil {
@@ -30,8 +34,15 @@ func GetAllRedemptions(c *gin.Context) {
 func SearchRedemptions(c *gin.Context) {
 	keyword := c.Query("keyword")
 	status := c.Query("status")
+	filter := model.CodeExportFilter{Kind: c.Query("kind")}
+	if filter.Kind != "" && filter.Kind != model.RedemptionKindQuota && filter.Kind != model.RedemptionKindSubscription { common.ApiErrorT(c, "Invalid redemption code type"); return }
+	if value := c.Query("subscription_plan_id"); value != "" {
+		id, err := strconv.Atoi(value)
+		if err != nil || id <= 0 { common.ApiErrorT(c, "Invalid parameters"); return }
+		filter.SubscriptionPlanId = id
+	}
 	pageInfo := common.GetPageQuery(c)
-	redemptions, total, err := model.SearchRedemptions(keyword, status, pageInfo.GetStartIdx(), pageInfo.GetPageSize())
+	redemptions, total, err := model.SearchRedemptions(keyword, status, pageInfo.GetStartIdx(), pageInfo.GetPageSize(), filter)
 	if err != nil {
 		common.ApiError(c, err)
 		return
@@ -85,20 +96,24 @@ func AddRedemption(c *gin.Context) {
 		common.ApiErrorT(c, "Maximum 100 redemption codes can be generated at once")
 		return
 	}
-	if redemption.Quota <= 0 {
-		common.ApiErrorT(c, "Redemption quota must be positive")
-		return
-	}
-	if err := common.ValidateWalletQuota(redemption.Quota); err != nil {
-		common.ApiError(c, err)
-		return
-	}
+	if err := redemption.ValidateReward(); err != nil { common.ApiError(c, err); return }
+	// Fresh subscription rows validate their live plan in BeforeCreate on the
+	// batch transaction. Committed replays recover keys even after disabling
+	// the plan, without creating any new codes.
 	batchId := ""
 	if redemption.LimitPerUser {
 		batchId = common.GetUUID()
+		// Sequential bounded operations for one generation share one allowance.
+		if redemption.IsSubscription() && redemption.GenerationId != "" {
+			if len(redemption.GenerationId) > 64 { common.ApiErrorT(c, "Invalid create operation request"); return }
+			sum := sha256.Sum256([]byte(strconv.Itoa(c.GetInt("id"))+":"+redemption.GenerationId))
+			batchId = hex.EncodeToString(sum[:16])
+		}
 	}
 	snapshot := snapshotAuditActor(c)
 	params := map[string]any{
+		"kind": redemption.Kind,
+		"subscription_plan_id": redemption.SubscriptionPlanId,
 		"name":           redemption.Name,
 		"count":          redemption.Count,
 		"quota":          logger.FormatQuota(redemption.Quota),
@@ -108,13 +123,24 @@ func AddRedemption(c *gin.Context) {
 	// The digest covers every business create field. Generated keys, the
 	// operation identity, the timestamp, and the actor identity are excluded so a
 	// faithful client retry digests identically.
-	digest := model.CodeRequestDigest(model.CodeOperationRedemption, map[string]string{
+	digestFields := map[string]string{
 		"name":           redemption.Name,
 		"count":          strconv.Itoa(redemption.Count),
 		"quota":          strconv.FormatInt(int64(redemption.Quota), 10),
 		"expired_time":   strconv.FormatInt(redemption.ExpiredTime, 10),
 		"limit_per_user": strconv.FormatBool(redemption.LimitPerUser),
-	})
+	}
+	// Released quota digests remain replayable across an upgrade.
+	if redemption.IsSubscription() {
+		digestFields["kind"] = redemption.Kind
+		digestFields["subscription_plan_id"] = strconv.Itoa(redemption.SubscriptionPlanId)
+		digestFields["generation_id"] = redemption.GenerationId
+	}
+	digest := model.CodeRequestDigest(model.CodeOperationRedemption, digestFields)
+	var rowModel any
+	if redemption.IsSubscription() {
+		rowModel = &model.Redemption{}
+	}
 	result, err := model.CreateCodeBatch(model.CodeBatchRequest{
 		OperationId:     c.Query("operation_id"),
 		OperationType:   model.CodeOperationRedemption,
@@ -123,23 +149,42 @@ func AddRedemption(c *gin.Context) {
 		ActorRole:       snapshot.Role,
 		RequestId:       snapshot.RequestId,
 		CreationBatchId: batchId,
+		RowModel:        rowModel,
+		Validate: func(tx *gorm.DB) error {
+			if !redemption.IsSubscription() {
+				return nil
+			}
+			if err := model.ValidateSubscriptionRedemptionPlanTx(tx, redemption.SubscriptionPlanId); err != nil {
+				return model.ErrCodeBatchPlanUnavailable
+			}
+			return nil
+		},
 		BuildRows: func() (any, []string, error) {
 			if err := validateExpiredTime(redemption.ExpiredTime); err != nil {
 				return nil, nil, model.ErrCodeBatchRejected
 			}
 			createdTime := common.GetTimestamp()
-			rows := make([]model.Redemption, redemption.Count)
 			createdKeys := make([]string, redemption.Count)
+			if redemption.IsSubscription() {
+				rows := make([]map[string]any, redemption.Count)
+				for i := range redemption.Count {
+					createdKeys[i] = common.GetUUID()
+					rows[i] = map[string]any{
+						"user_id": snapshot.UserId, "name": redemption.Name, "key": createdKeys[i],
+						"status": common.RedemptionCodeStatusEnabled, "quota": 0, "kind": redemption.Kind,
+						"subscription_plan_id": redemption.SubscriptionPlanId, "created_time": createdTime,
+						"expired_time": redemption.ExpiredTime, "batch_id": batchId,
+					}
+				}
+				return rows, createdKeys, nil
+			}
+			rows := make([]model.Redemption, redemption.Count)
 			for i := range redemption.Count {
 				createdKeys[i] = common.GetUUID()
 				rows[i] = model.Redemption{
-					UserId:      snapshot.UserId,
-					Name:        redemption.Name,
-					Key:         createdKeys[i],
-					CreatedTime: createdTime,
-					Quota:       redemption.Quota,
-					ExpiredTime: redemption.ExpiredTime,
-					BatchId:     batchId,
+					UserId: snapshot.UserId, Name: redemption.Name, Key: createdKeys[i], CreatedTime: createdTime,
+					Kind: redemption.Kind, SubscriptionPlanId: redemption.SubscriptionPlanId,
+					Quota: redemption.Quota, ExpiredTime: redemption.ExpiredTime, BatchId: batchId,
 				}
 			}
 			return rows, createdKeys, nil
@@ -154,6 +199,8 @@ func AddRedemption(c *gin.Context) {
 			common.ApiErrorT(c, "Invalid create operation request")
 		case errors.Is(err, model.ErrCodeBatchRejected):
 			common.ApiErrorT(c, "Expiration time cannot be earlier than current time")
+		case errors.Is(err, model.ErrCodeBatchPlanUnavailable):
+			common.ApiErrorT(c, "Subscription plan is not enabled")
 		default:
 			// The storage error may embed SQL and generated keys; only the opaque
 			// sentinel is reported.
@@ -202,13 +249,9 @@ func UpdateRedemption(c *gin.Context) {
 		return
 	}
 	if statusOnly == "" {
-		if redemption.Quota <= 0 {
-			common.ApiErrorT(c, "Redemption quota must be positive")
-			return
-		}
-		if err := common.ValidateWalletQuota(redemption.Quota); err != nil {
-			common.ApiError(c, err)
-			return
+		if !cleanRedemption.IsSubscription() {
+			if redemption.Quota <= 0 { common.ApiErrorT(c, "Redemption quota must be positive"); return }
+			if err := common.ValidateWalletQuota(redemption.Quota); err != nil { common.ApiError(c, err); return }
 		}
 		if err := validateExpiredTime(redemption.ExpiredTime); err != nil {
 			common.ApiError(c, err)
@@ -216,7 +259,7 @@ func UpdateRedemption(c *gin.Context) {
 		}
 		// If you add more fields, please also update redemption.Update()
 		cleanRedemption.Name = redemption.Name
-		cleanRedemption.Quota = redemption.Quota
+		if !cleanRedemption.IsSubscription() { cleanRedemption.Quota = redemption.Quota }
 		cleanRedemption.ExpiredTime = redemption.ExpiredTime
 	}
 	if statusOnly != "" {

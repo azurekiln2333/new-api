@@ -48,9 +48,12 @@ var (
 	ErrCodeBatchConflict = errors.New("management create operation conflicts with the committed request")
 	// ErrCodeBatchInvalid rejects malformed operation identities.
 	ErrCodeBatchInvalid = errors.New("management create operation request is invalid")
-	// ErrCodeBatchRejected reports a rejected fresh create without exposing the
-	// builder's error text, which may contain operator-supplied data.
+	// ErrCodeBatchRejected reports an invalid fresh request without exposing
+	// operator-supplied data. It is never used for a committed replay.
 	ErrCodeBatchRejected = errors.New("management create request rejected")
+	// ErrCodeBatchPlanUnavailable rejects fresh subscription-code creation when
+	// its plan is missing or disabled. A committed replay does not revalidate it.
+	ErrCodeBatchPlanUnavailable = errors.New("subscription code plan is unavailable")
 )
 
 // ManagementOperationBatch is the durable create-batch identity. The single
@@ -88,8 +91,14 @@ type CodeBatchRequest struct {
 	CreationBatchId string
 	// Timeout bounds the whole create. Zero uses CodeOperationTimeout.
 	Timeout time.Duration
+	// Validate runs once after the retry identity is claimed and before row
+	// construction, on the same transaction used for insertion and audit.
+	Validate func(*gorm.DB) error
 	// BuildRows materializes the business rows. It runs only after the identity
 	// row has been claimed in the same transaction.
+	// RowModel identifies the model table when BuildRows returns explicit map
+	// values, preserving zeros without changing the model's released defaults.
+	RowModel any
 	BuildRows func() (rows any, keys []string, err error)
 	Audit     AuditEventDraft
 }
@@ -230,12 +239,21 @@ func CreateCodeBatch(req CodeBatchRequest) (*CodeBatchResult, error) {
 		}).Error; err != nil {
 			return err
 		}
+		if req.Validate != nil {
+			if err := req.Validate(tx); err != nil {
+				return sanitizeCodeBatchError(err)
+			}
+		}
 		rows, keys, err := req.BuildRows()
 		if err != nil {
 			return ErrCodeBatchRejected
 		}
 		if rows != nil {
-			if err := tx.Create(rows).Error; err != nil {
+			writer := tx
+			if req.RowModel != nil {
+				writer = writer.Model(req.RowModel)
+			}
+			if err := writer.Create(rows).Error; err != nil {
 				return err
 			}
 		}
@@ -282,7 +300,8 @@ func isCodeBatchRecoverable(err error) bool {
 	return !errors.Is(err, ErrCodeBatchActorMismatch) &&
 		!errors.Is(err, ErrCodeBatchConflict) &&
 		!errors.Is(err, ErrCodeBatchInvalid) &&
-		!errors.Is(err, ErrCodeBatchRejected)
+		!errors.Is(err, ErrCodeBatchRejected) &&
+		!errors.Is(err, ErrCodeBatchPlanUnavailable)
 }
 
 // resolveCodeBatchRace re-reads the committed identity in a fresh transaction
@@ -311,7 +330,8 @@ func sanitizeCodeBatchError(err error) error {
 	case errors.Is(err, ErrCodeBatchActorMismatch),
 		errors.Is(err, ErrCodeBatchConflict),
 		errors.Is(err, ErrCodeBatchInvalid),
-		errors.Is(err, ErrCodeBatchRejected):
+		errors.Is(err, ErrCodeBatchRejected),
+		errors.Is(err, ErrCodeBatchPlanUnavailable):
 		return err
 	default:
 		return ErrCodeBatchStorage

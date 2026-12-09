@@ -35,8 +35,17 @@ export type CodeExportScope = 'invitation' | 'redemption'
 
 export type CodeExportFormat = 'txt' | 'md'
 
+export type CodeExportFilters = {
+  keyword: string
+  status: string
+  redemptionKind?: 'quota' | 'subscription'
+  subscriptionPlanId?: number
+}
+
 export type CodeExportRequest = {
   scope: CodeExportScope
+  redemptionKind?: 'quota' | 'subscription'
+  subscriptionPlanId?: number
   ids?: number[]
   operationId?: string
   keyword?: string
@@ -85,6 +94,10 @@ export async function fetchCodeExport(
   }
   if (request.status) {
     params.set('status', request.status)
+  }
+  if (request.scope === 'redemption') {
+    if (request.redemptionKind) params.set('kind', request.redemptionKind)
+    if (request.subscriptionPlanId) params.set('subscription_plan_id', String(request.subscriptionPlanId))
   }
   params.set('format', request.format ?? 'txt')
   if (request.includeName === false) {

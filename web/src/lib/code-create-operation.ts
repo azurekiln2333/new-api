@@ -26,6 +26,8 @@ type CodeCreateInput = {
   expired_time: number
   quota?: number
   limit_per_user?: boolean
+  kind?: 'quota' | 'subscription'
+  subscription_plan_id?: number
 }
 
 export type CodeCreateOperation = {
@@ -59,7 +61,11 @@ export function getCodeCreateOperation(
     count: input.count ?? 1,
     expired_time: input.expired_time,
     ...(kind === 'redemption'
-      ? { quota: input.quota, limit_per_user: input.limit_per_user ?? false }
+      ? {
+          quota: input.quota,
+          limit_per_user: input.limit_per_user ?? false,
+          ...(input.kind === 'subscription' ? { kind: input.kind, subscription_plan_id: input.subscription_plan_id } : {}),
+        }
       : {}),
   })
   const storageKey = `new-api:code-create:v1:${actor.id}:${actor.role}:${kind}`

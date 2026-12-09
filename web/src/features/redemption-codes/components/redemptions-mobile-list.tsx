@@ -168,9 +168,15 @@ export function RedemptionsMobileList(props: RedemptionsMobileListProps) {
             </div>
 
             <div className='flex items-center justify-between gap-2 text-xs'>
-              <span className='text-muted-foreground'>{t('Quota')}</span>
-              <span className='font-medium tabular-nums'>
-                {formatQuota(redemption.quota)}
+              <span className='text-muted-foreground'>{t('Type')}</span>
+              <span>{t(redemption.kind === 'subscription' ? 'Subscription' : 'Quota')}</span>
+            </div>
+            <div className='flex items-center justify-between gap-2 text-xs'>
+              <span className='text-muted-foreground'>{t(redemption.kind === 'subscription' ? 'Subscription plan' : 'Quota')}</span>
+              <span className='min-w-0 break-words font-medium tabular-nums'>
+                {redemption.kind === 'subscription'
+                  ? redemption.subscription_plan_title || `#${redemption.subscription_plan_id}`
+                  : formatQuota(redemption.quota)}
               </span>
             </div>
           </div>

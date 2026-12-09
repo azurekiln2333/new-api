@@ -29,6 +29,8 @@ const redemptionsSearchSchema = z.object({
   pageSize: z.number().optional().catch(10),
   filter: z.string().optional().catch(''),
   status: z.array(z.enum(REDEMPTION_FILTER_VALUES)).optional().catch([]),
+  kind: z.array(z.enum(['quota', 'subscription'])).optional().catch([]),
+  subscription_plan_id: z.array(z.string().regex(/^[1-9]\d*$/)).optional().catch([]),
 })
 
 export const Route = createFileRoute('/_authenticated/redemption-codes/')({

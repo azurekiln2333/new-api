@@ -28,10 +28,12 @@ import {
   DataTableRow,
   useDataTable,
 } from '@/components/data-table'
+import { getAdminPlans } from '@/features/subscriptions/api'
+import { useAuthStore } from '@/stores/auth-store'
+import { requireServerSuccess, createServerError } from '@/lib/server-error-message'
 import { useMediaQuery } from '@/hooks'
 import { useRowDetails } from '@/hooks/use-row-details'
 import { useTableUrlState } from '@/hooks/use-table-url-state'
-import { createServerError } from '@/lib/server-error-message'
 import { cn } from '@/lib/utils'
 
 import { getRedemptions, searchRedemptions } from '../api'
@@ -60,6 +62,12 @@ function isDisabledRedemptionRow(redemption: Redemption) {
 export function RedemptionsTable() {
   const { t } = useTranslation()
   const columns = useRedemptionsColumns()
+  const actor = useAuthStore((state) => state.auth.user)
+  const { data: plans = [] } = useQuery({
+    queryKey: ['redemption-filter-plans', actor?.id, actor?.role],
+    queryFn: async () => requireServerSuccess(await getAdminPlans()).data ?? [],
+    enabled: (actor?.role ?? 0) >= 10,
+  })
   const { refreshTrigger } = useRedemptions()
   const isMobile = useMediaQuery('(max-width: 640px)')
 
@@ -76,13 +84,22 @@ export function RedemptionsTable() {
     navigate: route.useNavigate(),
     pagination: { defaultPage: 1, defaultPageSize: isMobile ? 10 : 20 },
     globalFilter: { enabled: true, key: 'filter' },
-    columnFilters: [{ columnId: 'status', searchKey: 'status', type: 'array' }],
+    columnFilters: [
+      { columnId: 'status', searchKey: 'status', type: 'array' },
+      { columnId: 'kind', searchKey: 'kind', type: 'array' },
+      { columnId: 'subscription_plan_id', searchKey: 'subscription_plan_id', type: 'array' },
+    ],
   })
   const statusFilter =
     (columnFilters.find((filter) => filter.id === 'status')?.value as
       | string[]
       | undefined) ?? []
   const statusFilterValue = statusFilter[0] ?? ''
+  const kind = (columnFilters.find((filter) => filter.id === 'kind')?.value as string[] | undefined)?.[0]
+  const planId = (columnFilters.find((filter) => filter.id === 'subscription_plan_id')?.value as string[] | undefined)?.[0]
+  const kindFilter = kind === 'quota' || kind === 'subscription' ? kind : undefined
+  const planFilter = planId ? Number(planId) : undefined
+  const planOptions = useMemo(() => plans.map((entry) => ({ value: String(entry.plan.id), label: entry.plan.title })), [plans])
 
   // Fetch data with React Query
   const { data, isLoading, isFetching } = useQuery({
@@ -92,6 +109,8 @@ export function RedemptionsTable() {
       pagination.pageSize,
       globalFilter,
       statusFilterValue,
+      kindFilter,
+      planFilter,
       refreshTrigger,
     ],
     queryFn: async () => {
@@ -100,6 +119,8 @@ export function RedemptionsTable() {
       const params = {
         p: pagination.pageIndex + 1,
         page_size: pagination.pageSize,
+        kind: kindFilter,
+        subscription_plan_id: planFilter,
       }
 
       const result =
@@ -133,7 +154,7 @@ export function RedemptionsTable() {
   const redemptions = data?.items || []
   const details = useRowDetails(
     redemptions,
-    JSON.stringify([pagination, globalFilter, statusFilterValue])
+    JSON.stringify([pagination, globalFilter, statusFilterValue, kindFilter, planFilter])
   )
 
   const { table } = useDataTable({
@@ -191,6 +212,18 @@ export function RedemptionsTable() {
                 columnId: 'status',
                 title: t('Status'),
                 options: redemptionStatusOptions,
+                singleSelect: true,
+              },
+              {
+                columnId: 'kind',
+                title: t('Type'),
+                options: [{ value: 'quota', label: t('Quota') }, { value: 'subscription', label: t('Subscription') }],
+                singleSelect: true,
+              },
+              {
+                columnId: 'subscription_plan_id',
+                title: t('Subscription plan'),
+                options: planOptions,
                 singleSelect: true,
               },
             ],

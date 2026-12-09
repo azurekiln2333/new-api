@@ -36,6 +36,7 @@ func SubscriptionRequestStripePay(c *gin.Context) {
 		common.ApiError(c, err)
 		return
 	}
+	if plan.RedeemOnly { common.ApiErrorT(c, "This plan is available only through redemption codes"); return }
 	if !plan.Enabled {
 		common.ApiErrorT(c, "Subscription plan is not enabled")
 		return
