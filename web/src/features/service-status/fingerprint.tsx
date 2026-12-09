@@ -444,7 +444,7 @@ function FingerprintConsole({ identity }: { identity: string }) {
   const channelsQuery = useInfiniteQuery({
     // Each search has its own page snapshot; obsolete pages cannot append to
     // another search. Selection hydration stays bounded to the chosen id.
-    queryKey: ['fingerprint-channels', identity, channelId, debouncedKeyword],
+    queryKey: ['fingerprint-channels', identity, debouncedKeyword],
     initialPageParam: 1,
     queryFn: async ({ signal, pageParam }) =>
       requireServerSuccess(
@@ -452,23 +452,17 @@ function FingerprintConsole({ identity }: { identity: string }) {
           {
             p: pageParam,
             page_size: 30,
+            include_models: false,
             ...(debouncedKeyword.trim()
               ? { keyword: debouncedKeyword.trim() }
               : {}),
-            ...(channelId ? { ids: channelId } : {}),
           },
           signal
         )
       ),
     getNextPageParam: (lastPage) =>
       lastPage.data?.has_more ? lastPage.data.page + 1 : undefined,
-    enabled: !searchPending,
-    // Only an id hydration within the same search may retain its old snapshot.
-    placeholderData: (previousData, previousQuery) =>
-      previousQuery?.queryKey[1] === identity &&
-      previousQuery.queryKey[3] === debouncedKeyword
-        ? previousData
-        : undefined,
+    enabled: channelOpen && !searchPending,
     staleTime: 60_000,
     meta: { errorToast: false },
   })
@@ -481,46 +475,65 @@ function FingerprintConsole({ identity }: { identity: string }) {
     }
     return [...byId.values()]
   }, [channelsQuery.data])
-  const selectedChannel = channels.find(
-    (channel) => String(channel.id) === channelId
-  )
+  const selectedChannelQuery = useQuery({
+    queryKey: ['fingerprint-channel-selected', identity, channelId],
+    queryFn: async ({ signal }) =>
+      requireServerSuccess(
+        await getChannelOptions(
+          {
+            p: 1,
+            page_size: 1,
+            ids: channelId,
+            keyword: channelId,
+            include_models: false,
+          },
+          signal
+        )
+      ),
+    enabled: !!channelId,
+    staleTime: 60_000,
+    retry: false,
+    meta: { errorToast: false },
+  })
+  const selectedChannel = selectedChannelQuery.isSuccess
+    ? selectedChannelQuery.data?.data?.items.find(
+        (channel) => String(channel.id) === channelId
+      )
+    : undefined
+  const selectedChannelReady = !!selectedChannel
   const selectedChannelUnavailable =
     !!channelId &&
-    !searchPending &&
-    channelsQuery.isSuccess &&
-    !channelsQuery.isFetching &&
-    !channelsQuery.isPlaceholderData &&
-    !selectedChannel
-  const [chosenChannel, setChosenChannel] = useState<ChannelOption | null>(null)
-  useEffect(() => {
-    if (selectedChannelUnavailable) {
-      setChosenChannel(null)
-      return
-    }
-    if (selectedChannel) setChosenChannel(selectedChannel)
-  }, [selectedChannel, selectedChannelUnavailable])
-  const selectedChannelLabel = selectedChannelUnavailable
-    ? `#${channelId} ${t('Unavailable')}`
-    : `#${channelId} ${selectedChannel?.name ?? chosenChannel?.name ?? ''}`
-  const channelItems = useMemo(() => {
-    const items = (searchPending ? [] : channels).map((channel) => ({
-      value: String(channel.id),
-      label: `#${channel.id} ${channel.name}`,
-    }))
-    if (channelId && !items.some((item) => item.value === channelId)) {
-      items.unshift({ value: channelId, label: selectedChannelLabel })
-    }
-    return items
-  }, [channelId, channels, searchPending, selectedChannelLabel])
+    (selectedChannelQuery.isError ||
+      (selectedChannelQuery.isSuccess && !selectedChannel))
+  let selectedChannelLabel = `#${channelId}`
+  if (selectedChannel) {
+    selectedChannelLabel = `#${channelId} ${selectedChannel.name}`
+  } else if (selectedChannelUnavailable) {
+    selectedChannelLabel = `#${channelId} ${t('Unavailable')}`
+  }
+  const channelItems = useMemo(
+    () =>
+      (searchPending || channelsQuery.isError ? [] : channels).map(
+        (channel) => ({
+          value: String(channel.id),
+          label: `#${channel.id} ${channel.name}`,
+        })
+      ),
+    [channels, channelsQuery.isError, searchPending]
+  )
   const channelQuery = useQuery({
     queryKey: ['fingerprint-channel', identity, channelId],
     queryFn: ({ signal }) => getFingerprintChannel(Number(channelId), signal),
-    enabled: !!channelId && !selectedChannelUnavailable,
+    enabled: !!channelId && selectedChannelReady,
     retry: false,
     meta: { errorToast: false },
   })
   const channel =
-    channelQuery.data?.id === Number(channelId) ? channelQuery.data : undefined
+    selectedChannelReady &&
+    !channelQuery.isError &&
+    channelQuery.data?.id === Number(channelId)
+      ? channelQuery.data
+      : undefined
   const isMultiKey = channel?.is_multi_key === true
   const keysQuery = useInfiniteQuery({
     queryKey: ['fingerprint-keys', identity, channelId],
@@ -529,11 +542,22 @@ function FingerprintConsole({ identity }: { identity: string }) {
       getFingerprintKeys(Number(channelId), pageParam, signal),
     getNextPageParam: (lastPage) =>
       lastPage.page < lastPage.total_pages ? lastPage.page + 1 : undefined,
-    enabled: isMultiKey && !selectedChannelUnavailable,
+    enabled: isMultiKey && selectedChannelReady,
     retry: false,
     meta: { errorToast: false },
   })
-  const keyPages = keysQuery.data?.pages ?? []
+  const keyPages = selectedChannelReady ? (keysQuery.data?.pages ?? []) : []
+  useEffect(() => {
+    if (selectedChannelReady) return
+    void queryClient.cancelQueries({
+      queryKey: ['fingerprint-channel', identity, channelId],
+      exact: true,
+    })
+    void queryClient.cancelQueries({
+      queryKey: ['fingerprint-keys', identity, channelId],
+      exact: true,
+    })
+  }, [channelId, identity, queryClient, selectedChannelReady])
   const keyRevision = keyPages[0]?.revision
   const consistentKeys =
     keyRevision !== undefined &&
@@ -573,7 +597,7 @@ function FingerprintConsole({ identity }: { identity: string }) {
     })),
   ]
   const channelModels = useMemo(() => {
-    if (selectedChannelUnavailable || keyUnavailable) return []
+    if (!selectedChannelReady || keyUnavailable) return []
     // For multi-Key channels the server's automatic projection is the
     // authoritative union of models currently served by eligible Keys. A
     // missing projection must fail closed instead of silently offering a model
@@ -598,7 +622,7 @@ function FingerprintConsole({ identity }: { identity: string }) {
   }, [
     channel,
     isMultiKey,
-    selectedChannelUnavailable,
+    selectedChannelReady,
     keyUnavailable,
     selectedKey,
     selectedTestKey,
@@ -606,10 +630,10 @@ function FingerprintConsole({ identity }: { identity: string }) {
   // A channel switch replaces the candidates, so a model the new channel does
   // not serve must not stay selected and be submitted against it.
   useEffect(() => {
-    if (!channelId) return
+    if (!channelId || !selectedChannelReady) return
     if (channelModels.some((option) => option.value === model)) return
     setModel(channelModels[0]?.value ?? '')
-  }, [channelId, channelModels, model])
+  }, [channelId, channelModels, model, selectedChannelReady])
   // The effect that repairs a stale model runs after render, so the submit path
   // must reject a model the current channel cannot serve instead of relying on
   // it having caught up.
@@ -621,7 +645,8 @@ function FingerprintConsole({ identity }: { identity: string }) {
     !!channel &&
     !channelQuery.isError &&
     !channelQuery.isFetching &&
-    !selectedChannelUnavailable &&
+    selectedChannelReady &&
+    !selectedChannelQuery.isFetching &&
     modelServable &&
     !keyUnavailable &&
     (!isMultiKey ||
@@ -654,13 +679,27 @@ function FingerprintConsole({ identity }: { identity: string }) {
   )
   useEffect(() => {
     currentContext.current = contextReady ? contextKey : null
+    if (!contextReady) {
+      void queryClient.cancelQueries({
+        queryKey: ['fingerprint-job', identity, contextKey],
+      })
+      void queryClient.cancelQueries({
+        queryKey: ['fingerprint-preview', identity, contextKey],
+      })
+    }
     return () => {
       currentContext.current = null
       startController.current?.abort()
       cancelController.current?.abort()
       retryController.current?.abort()
+      void queryClient.cancelQueries({
+        queryKey: ['fingerprint-job', identity, contextKey],
+      })
+      void queryClient.cancelQueries({
+        queryKey: ['fingerprint-preview', identity, contextKey],
+      })
     }
-  }, [contextKey, contextReady])
+  }, [contextKey, contextReady, identity, queryClient])
   const job = contextReady && run?.context === contextKey ? run.job : null
   const submitted =
     submittedPreview?.context === contextKey ? submittedPreview : null
@@ -1062,8 +1101,9 @@ function FingerprintConsole({ identity }: { identity: string }) {
                   <Combobox
                     items={channelItems}
                     value={
-                      channelItems.find((item) => item.value === channelId) ??
-                      null
+                      channelId
+                        ? { value: channelId, label: selectedChannelLabel }
+                        : null
                     }
                     inputValue={channelId || channelOpen ? channelInput : ''}
                     open={channelOpen && !controlsDisabled}
@@ -1073,10 +1113,19 @@ function FingerprintConsole({ identity }: { identity: string }) {
                     }
                     onOpenChange={(open) => {
                       setChannelOpen(open)
-                      if (!open) setKeyword('')
+                      if (!open) {
+                        setKeyword('')
+                        void queryClient.cancelQueries({
+                          queryKey: ['fingerprint-channels', identity],
+                        })
+                      }
                     }}
                     onInputValueChange={(value, details) => {
-                      if (details.reason === 'input-change') setKeyword(value)
+                      if (details.reason !== 'input-change') return
+                      setKeyword(value)
+                      void queryClient.cancelQueries({
+                        queryKey: ['fingerprint-channels', identity],
+                      })
                     }}
                     onValueChange={(item) => {
                       if (!item || item.value === channelId) return
@@ -1084,11 +1133,6 @@ function FingerprintConsole({ identity }: { identity: string }) {
                       setModel('')
                       setSelectedTestKey(null)
                       resetFingerprintRun()
-                      setChosenChannel(
-                        channels.find(
-                          (channel) => String(channel.id) === item.value
-                        ) ?? null
-                      )
                     }}
                     disabled={controlsDisabled}
                   >
@@ -1105,38 +1149,45 @@ function FingerprintConsole({ identity }: { identity: string }) {
                       anchor={channelAnchor}
                       className='max-w-[calc(100vw-2rem)]'
                     >
-                      <ComboboxEmpty>
-                        {t(
-                          searchPending || channelsQuery.isFetching
-                            ? 'Loading'
-                            : 'No results found'
-                        )}
-                      </ComboboxEmpty>
-                      <ComboboxList>
-                        <ComboboxGroup>
-                          <ComboboxCollection>
-                            {(item: { value: string; label: string }) => (
-                              <ComboboxItem key={item.value} value={item}>
-                                <span className='min-w-0 [overflow-wrap:anywhere] whitespace-normal'>
-                                  {item.label}
-                                </span>
-                              </ComboboxItem>
+                      {!channelsQuery.isError && (
+                        <>
+                          <ComboboxEmpty>
+                            {t(
+                              searchPending || channelsQuery.isFetching
+                                ? 'Loading'
+                                : 'No results found'
                             )}
-                          </ComboboxCollection>
-                        </ComboboxGroup>
-                      </ComboboxList>
-                      {channelsQuery.hasNextPage && (
+                          </ComboboxEmpty>
+                          <ComboboxList>
+                            <ComboboxGroup>
+                              <ComboboxCollection>
+                                {(item: { value: string; label: string }) => (
+                                  <ComboboxItem key={item.value} value={item}>
+                                    <span className='min-w-0 [overflow-wrap:anywhere] whitespace-normal'>
+                                      {item.label}
+                                    </span>
+                                  </ComboboxItem>
+                                )}
+                              </ComboboxCollection>
+                            </ComboboxGroup>
+                          </ComboboxList>
+                        </>
+                      )}
+                      {channelsQuery.hasNextPage && !channelsQuery.isError && (
                         <div className='border-t p-2'>
                           <Button
                             variant='outline'
                             size='sm'
                             className='w-full'
-                            onClick={() => void channelsQuery.fetchNextPage()}
+                            onClick={() => {
+                              if (!searchPending && !channelsQuery.isFetching) {
+                                void channelsQuery.fetchNextPage()
+                              }
+                            }}
                             disabled={
                               controlsDisabled ||
                               searchPending ||
-                              channelsQuery.isFetching ||
-                              channelsQuery.isPlaceholderData
+                              channelsQuery.isFetching
                             }
                           >
                             {channelsQuery.isFetchingNextPage && (
@@ -1169,11 +1220,7 @@ function FingerprintConsole({ identity }: { identity: string }) {
                       setModel(value)
                       resetFingerprintRun()
                     }}
-                    disabled={
-                      controlsDisabled ||
-                      !channelId ||
-                      selectedChannelUnavailable
-                    }
+                    disabled={controlsDisabled || !channelId || !selectedChannelReady}
                   />
                   {!channelId && (
                     <p className='text-muted-foreground text-xs'>
@@ -1181,7 +1228,8 @@ function FingerprintConsole({ identity }: { identity: string }) {
                     </p>
                   )}
                   {!!channelId &&
-                    !selectedChannelUnavailable &&
+                    selectedChannelReady &&
+                    channelQuery.isSuccess &&
                     !channelModels.length && (
                       <p className='text-muted-foreground text-xs'>
                         {t('This channel declares no models')}
@@ -1512,6 +1560,15 @@ function FingerprintConsole({ identity }: { identity: string }) {
                 t
               )}
               onRetry={() => void keysQuery.refetch()}
+            />
+          )}
+          {selectedChannelQuery.isError && (
+            <ErrorState
+              description={translateRunMessage(
+                getServerErrorMessage(selectedChannelQuery.error),
+                t
+              )}
+              onRetry={() => void selectedChannelQuery.refetch()}
             />
           )}
           {channelsQuery.isError && (

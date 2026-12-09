@@ -36,6 +36,146 @@ export type PlaygroundChannelOption = {
   models: string[]
 }
 
+export type PlaygroundChannelCandidate = {
+  id: number
+  name: string
+}
+
+export type PlaygroundChannelOptionsPage = {
+  items: PlaygroundChannelCandidate[]
+  next_cursor: number | null
+  has_more: boolean
+}
+
+function isPositiveInteger(value: unknown): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value > 0
+}
+
+function decodePlaygroundChannelOptions(
+  value: unknown,
+  pageSize: number,
+  cursor?: number
+): PlaygroundChannelOptionsPage {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) {
+    throw createServerError({ message: 'Failed to load playground channels' })
+  }
+  const data = value as Record<string, unknown>
+  if (
+    !Array.isArray(data.items) ||
+    data.items.length > pageSize ||
+    typeof data.has_more !== 'boolean'
+  ) {
+    throw createServerError({ message: 'Failed to load playground channels' })
+  }
+  let previousId = cursor
+  const items = data.items.map((item) => {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) {
+      throw createServerError({ message: 'Failed to load playground channels' })
+    }
+    const candidate = item as Record<string, unknown>
+    if (
+      !isPositiveInteger(candidate.id) ||
+      typeof candidate.name !== 'string' ||
+      (previousId !== undefined && candidate.id >= previousId)
+    ) {
+      throw createServerError({ message: 'Failed to load playground channels' })
+    }
+    previousId = candidate.id
+    return { id: candidate.id, name: candidate.name }
+  })
+  const nextCursor = data.next_cursor
+  if (
+    (nextCursor !== null && !isPositiveInteger(nextCursor)) ||
+    data.has_more !== (nextCursor !== null) ||
+    (cursor !== undefined && nextCursor !== null && nextCursor >= cursor) ||
+    (items.length > 0 &&
+      nextCursor !== null &&
+      nextCursor > items[items.length - 1].id)
+  ) {
+    throw createServerError({ message: 'Failed to load playground channels' })
+  }
+  return {
+    items,
+    next_cursor: nextCursor as number | null,
+    has_more: data.has_more,
+  }
+}
+
+function decodeSelectedPlaygroundChannel(
+  value: unknown
+): PlaygroundChannelOption | null {
+  if (value === null) return null
+  if (!value || typeof value !== 'object' || Array.isArray(value)) {
+    throw createServerError({ message: 'Failed to load playground channels' })
+  }
+  const channel = value as Record<string, unknown>
+  if (
+    !isPositiveInteger(channel.id) ||
+    typeof channel.name !== 'string' ||
+    !Array.isArray(channel.models) ||
+    !channel.models.every((model) => typeof model === 'string')
+  ) {
+    throw createServerError({ message: 'Failed to load playground channels' })
+  }
+  return {
+    id: channel.id,
+    name: channel.name,
+    models: channel.models,
+  }
+}
+
+export async function getPlaygroundChannelOptions(
+  group: string,
+  params: { page_size?: number; cursor?: number; keyword?: string } = {},
+  signal?: AbortSignal
+): Promise<PlaygroundChannelOptionsPage> {
+  if (
+    (params.page_size !== undefined &&
+      (!Number.isSafeInteger(params.page_size) ||
+        params.page_size < 1 ||
+        params.page_size > 100)) ||
+    (params.cursor !== undefined && !isPositiveInteger(params.cursor))
+  ) {
+    throw createServerError({ message: 'Failed to load playground channels' })
+  }
+  const { data } = await api.get<{ success?: boolean; data?: unknown }>(
+    '/pg/channels/options',
+    { params: { group, ...params }, signal }
+  )
+  requireServerSuccess(data)
+  if (data?.success !== true) {
+    throw createServerError({ message: 'Failed to load playground channels' })
+  }
+  return decodePlaygroundChannelOptions(
+    data.data,
+    params.page_size ?? 30,
+    params.cursor
+  )
+}
+
+export async function getSelectedPlaygroundChannel(
+  group: string,
+  channelId: number,
+  signal?: AbortSignal
+): Promise<PlaygroundChannelOption | null> {
+  if (!isPositiveInteger(channelId)) {
+    throw createServerError({ message: 'Failed to load playground channels' })
+  }
+  const { data } = await api.get<{ success?: boolean; data?: unknown }>(
+    '/pg/channels/selected',
+    { params: { group, channel_id: channelId }, signal }
+  )
+  requireServerSuccess(data)
+  if (data?.success !== true) {
+    throw createServerError({ message: 'Failed to load playground channels' })
+  }
+  const selected = decodeSelectedPlaygroundChannel(data.data)
+  if (selected !== null && selected.id !== channelId) {
+    throw createServerError({ message: 'Failed to load playground channels' })
+  }
+  return selected
+}
+
 export async function getPlaygroundChannels(
   group: string,
   signal?: AbortSignal

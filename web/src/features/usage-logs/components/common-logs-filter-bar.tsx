@@ -167,6 +167,7 @@ function ChannelNameFilter({
           {
             p: pageParam,
             page_size: 30,
+            include_models: false,
             ...(debouncedKeyword.trim()
               ? { keyword: debouncedKeyword.trim() }
               : {}),
@@ -193,7 +194,7 @@ function ChannelNameFilter({
     queryFn: async ({ signal }) =>
       requireServerSuccess(
         await getChannelOptions(
-          { p: 1, page_size: 1, keyword: value, ids: value },
+          { p: 1, page_size: 1, keyword: value, ids: value, include_models: false },
           signal
         )
       ),
@@ -213,17 +214,17 @@ function ChannelNameFilter({
     }
     return [...byId.values()]
   }, [canReadChannels, channelsQuery.data, sensitiveVisible])
-  let selected = options.find((option) => option.value === value) ?? null
-  if (!selected && value) {
-    selected = { value, label: `#${value}` }
-    const channel = canReadChannels
+  const selected = value ? { value, label: `#${value}` } : null
+  const selectedChannel =
+    canReadChannels &&
+    selectedChannelQuery.isSuccess &&
+    !selectedChannelQuery.isFetching
       ? selectedChannelQuery.data?.data?.items.find(
           (item) => String(item.id) === value
         )
       : undefined
-    if (channel) {
-      selected.label = `${sensitiveVisible ? channel.name : '••••'} (#${value})`
-    }
+  if (selected && selectedChannel) {
+    selected.label = `${sensitiveVisible ? selectedChannel.name : '••••'} (#${value})`
   }
 
   return (

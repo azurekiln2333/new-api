@@ -535,6 +535,8 @@ export interface ChannelOptionsParams {
   page_size?: number
   /** Narrows by channel id, name or model. */
   keyword?: string
+  /** False omits model catalogs while retaining the models:[] response shape. */
+  include_models?: boolean
   /**
    * Channel ids outside the current page that must still resolve, so an
    * off-page selection keeps its label. Deduplicated and capped at 100 by the
