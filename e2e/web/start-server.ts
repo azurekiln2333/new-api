@@ -29,6 +29,8 @@ const child = spawn(binary, ['--port', process.env.PORT ?? '3000'], {
     // Fixture writes, reloads and both viewports share one /api loopback bucket.
     // Routing specs still enforce the production-sized per-page read budget.
     GLOBAL_API_RATE_LIMIT: '2000',
+    // SPA navigations share that loopback across every browser context too.
+    GLOBAL_WEB_RATE_LIMIT: '2000',
     BATCH_UPDATE_ENABLED: 'false',
     DEBUG: 'false',
   },
