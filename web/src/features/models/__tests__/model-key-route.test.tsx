@@ -340,10 +340,11 @@ function renderModelsPage(
       if (catalogFailure !== undefined) {
         const failure = catalogFailure
         catalogFailure = undefined
-        if (failure !== null)
+        if (failure !== null) {
           throw Object.assign(new Error('Forbidden'), {
             response: { status: failure },
           })
+        }
         return { data: { success: false, message: 'Catalog refresh failed' } }
       }
       await catalogGate
@@ -351,8 +352,9 @@ function renderModelsPage(
     }
     if (url === '/api/channel/model_priority/order') {
       const params = config?.params as { model: string; group: string }
-      if (params.model === 'model-alpha' && params.group === 'default')
+      if (params.model === 'model-alpha' && params.group === 'default') {
         await priorityReadGate
+      }
       const scope = JSON.stringify([params.model, params.group])
       const model = serverModels.find((item) => item.model === params.model)
       const order = priorityOrders.get(scope) ?? {
@@ -522,13 +524,14 @@ function renderModelsPage(
           },
         }
       }
-      if (options.failPrioritySave && !request.preview && !request.restore)
+      if (options.failPrioritySave && !request.preview && !request.restore) {
         return {
           data: {
             success: false,
             message: 'Model priorities could not be saved.',
           },
         }
+      }
       const scope = JSON.stringify([request.model, request.group])
       const previous = priorityOrders.get(scope)
       if (!previous) throw new Error('Priority scope was not loaded')
@@ -570,8 +573,9 @@ function renderModelsPage(
           : [{ id: 30, previous: null, priority: 40 }],
       }
       if (!request.preview) {
-        if (options.keyOrderAfterPriority)
+        if (options.keyOrderAfterPriority) {
           serverOrder = options.keyOrderAfterPriority
+        }
         priorityOrders.set(scope, result)
         serverModels = serverModels.map((item) =>
           item.model === request.model
