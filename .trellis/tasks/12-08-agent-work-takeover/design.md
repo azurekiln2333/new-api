@@ -17,6 +17,13 @@ switch only the affected Pi to `newapi/deepseek-v4.1-flash`; the next new task
 starts on sol again. A submitted prompt is not proof of execution: inspect live
 state and actual tool/output progress. Root retains Git and CI coordination.
 
+Turn count alone is insufficient: p2 reached 422,674 input/cache tokens in one
+request at only 60 assistant turns. Inspect the latest successful request's
+`input + cacheRead`, preserve a concise checkpoint before it approaches 200k,
+and reset excessive contexts even below 100 turns. Use targeted log searches
+and bounded excerpts rather than loading whole CI logs or old transcripts;
+mandatory full guideline reads still apply.
+
 ## Ownership and dependency flow
 
 `research/handoff.md` is the ownership and evidence index. The original queue files remain the detailed source requirements. The next implementation dispatch includes the exact active task, worktree, owned files, acceptance tests and the instruction to preserve other agents' edits.

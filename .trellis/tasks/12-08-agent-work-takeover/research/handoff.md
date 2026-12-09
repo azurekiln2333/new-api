@@ -37,6 +37,20 @@ Homepage release `48215159273` succeeded at `f96d4a213`. Manager release
 new live deployment probe. Source-only queues and untracked tokenizer research
 remain preserved.
 
+Further recovery: p2's last successful request used 409,984 input plus 12,690
+cache-read tokens at 60 turns. Its session was preserved and reset; p5 was also
+preserved/reset after 503 CPU overload and temporary-upstream failures. p4's
+socket interruption was recovered in the same way. Complete tasks were
+redispatched with sol/max and bounded-log/context-volume instructions. PR73's
+actual backend blocker is `model/log_request_capacity.go:373 undefined: strings`;
+p2 owns the missing import and one source-bound Go formatting correction before
+returning to the PR70 audit. The formatter source is tested merge `439f4468`.
+
+Clean, fully merged PR72/75 worktrees were detached and moved with
+`git worktree move` into `E:/MyNewProjects/Temp/ARecyclerBin/`. Both local and
+remote feature branches were removed after successful ancestor checks. No
+unmerged worktree or branch was removed.
+
 ## Supervisor pD recovery and priority integration — 2026-12-09
 
 Coordinator `wAC:pD`, session `01a25876-0eb7-7553-9e5f-1a0d85c73b0a`,
