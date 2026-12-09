@@ -16,7 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { render, screen } from '@testing-library/react'
+import { render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 
@@ -204,6 +204,91 @@ describe.each([
     expect(trigger).toHaveTextContent('gpt-10')
     expect(onModelChange).not.toHaveBeenCalled()
   })
+})
+
+test.each([
+  { viewport: 'desktop', width: 1024 },
+  { viewport: 'mobile', width: 375 },
+])('lazy channel navigation on $viewport reports only interactions and keeps independent selected labels out of candidates', async ({ width }) => {
+  vi.stubGlobal('innerWidth', width)
+  const user = userEvent.setup()
+  const onOpen = vi.fn()
+  const onClose = vi.fn()
+  const onSearch = vi.fn()
+  const onLoadMore = vi.fn()
+  const onChannelChange = vi.fn()
+  const channelOptions = {
+    channels: [],
+    isPending: false,
+    onRetry: vi.fn(),
+    onOpen,
+    onClose,
+    search: '',
+    onSearch,
+    hasNextPage: true,
+    isFetchingNextPage: false,
+    onLoadMore,
+    selectedChannelLabel: 'Selected outside search',
+  }
+  const props = {
+    models: [{ label: 'model-2', value: 'model-2' }],
+    selectedModel: 'model-2',
+    onModelChange: vi.fn(),
+    groups: [{ label: 'Default', value: 'default' }],
+    selectedGroup: 'default',
+    onGroupChange: vi.fn(),
+    selectedChannel: 12,
+    onChannelChange,
+    channelOptions,
+  }
+  const view = render(<ModelGroupSelector {...props} />)
+  expect(onOpen).not.toHaveBeenCalled()
+  expect(onClose).not.toHaveBeenCalled()
+  const trigger = screen.getByRole('combobox')
+  expect(trigger).toHaveTextContent('Selected outside search')
+  await user.click(trigger)
+  expect(onOpen).toHaveBeenCalledTimes(1)
+  expect(screen.queryByRole('button', { name: 'Selected outside search' })).not.toBeInTheDocument()
+  expect(screen.queryByText('No channels available')).not.toBeInTheDocument()
+  await user.type(screen.getByRole('textbox', { name: 'Search channels' }), 'b')
+  expect(onSearch).toHaveBeenCalledWith('b')
+  await user.click(screen.getByRole('button', { name: 'Load more' }))
+  expect(onLoadMore).toHaveBeenCalledTimes(1)
+  const emptyOptions = { ...channelOptions, hasNextPage: false }
+  view.rerender(<ModelGroupSelector {...props} channelOptions={emptyOptions} />)
+  expect(await screen.findByText('No channels available')).toBeVisible()
+  await user.click(screen.getByRole('button', { name: 'Groups' }))
+  expect(onClose).toHaveBeenCalledTimes(1)
+  expect(onChannelChange).toHaveBeenLastCalledWith(undefined)
+  expect(props.onModelChange).not.toHaveBeenCalled()
+})
+
+test.each([
+  { label: 'Chinese', name: '渠'.repeat(255) },
+  { label: 'Latin', name: 'Long channel name '.repeat(15).slice(0, 255) },
+  { label: 'unbroken', name: 'C'.repeat(255) },
+])('selected $label channel labels stay truncatable and expose their full value without widening the trigger', async ({ name }) => {
+  const user = userEvent.setup()
+  render(
+    <ModelGroupSelector
+      models={[{ label: 'model-2', value: 'model-2' }]}
+      selectedModel='model-2'
+      onModelChange={vi.fn()}
+      groups={[{ label: 'Default', value: 'default' }]}
+      selectedGroup='default'
+      onGroupChange={vi.fn()}
+      channels={[{ label: name, value: 12 }]}
+      selectedChannel={12}
+      onChannelChange={vi.fn()}
+    />
+  )
+  const trigger = screen.getByRole('combobox')
+  const label = within(trigger).getByText(name)
+  expect(trigger).toHaveClass('min-w-0', 'max-w-[15rem]')
+  expect(label).toHaveClass('truncate')
+  expect(label).toHaveAttribute('title', name)
+  await user.click(trigger)
+  expect(screen.getByRole('button', { name })).toHaveAttribute('title', name)
 })
 
 test('string model choices use the same natural ordering and raw-ID ties without mutating the catalog', () => {

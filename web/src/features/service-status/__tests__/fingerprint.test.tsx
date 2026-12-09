@@ -33,6 +33,8 @@ import { I18nextProvider } from 'react-i18next'
 import { toast } from 'sonner'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
+import { handleToggleChannelHidden } from '@/features/channels/lib/channel-actions'
+import type { ChannelOptionsParams } from '@/features/channels/types'
 import { ROLE } from '@/lib/roles'
 import { useAuthStore, type AuthUser } from '@/stores/auth-store'
 
@@ -46,6 +48,7 @@ import type {
 
 const {
   getChannelOptions,
+  updateChannelHidden,
   getFingerprintChannel,
   getFingerprintKeys,
   previewChannelFingerprint,
@@ -55,6 +58,7 @@ const {
   cancelChannelFingerprint,
 } = vi.hoisted(() => ({
   getChannelOptions: vi.fn(),
+  updateChannelHidden: vi.fn(),
   getFingerprintChannel: vi.fn(),
   getFingerprintKeys: vi.fn(),
   previewChannelFingerprint: vi.fn(),
@@ -73,7 +77,11 @@ const adminUser: AuthUser = {
   },
 }
 
-vi.mock('@/features/channels/api', () => ({ getChannelOptions }))
+vi.mock('@/features/channels/api', async (importOriginal) => ({
+  ...await importOriginal<typeof import('@/features/channels/api')>(),
+  getChannelOptions,
+  updateChannelHidden,
+}))
 
 vi.mock('../fingerprint-api', () => ({
   getFingerprintChannel,
@@ -115,6 +123,7 @@ const preview: FingerprintPreview = {
 beforeEach(() => {
   useAuthStore.setState({ auth: { ...originalAuth, user: adminUser } })
   vi.resetAllMocks()
+  updateChannelHidden.mockResolvedValue({ success: true })
   getFingerprintChannel.mockImplementation(async (channelId: number) => {
     if (channelId === 8) {
       return { ...fingerprintChannel, id: 8, models: ['claude-sonnet-4'] }
@@ -244,6 +253,104 @@ function retryableJob(overrides: Partial<FingerprintJob> = {}): FingerprintJob {
     ...overrides,
   })
 }
+
+it('closed fingerprint navigation performs no candidate read and fetches metadata-only options on interaction', async () => {
+  getChannelOptions.mockResolvedValue(channels)
+  renderPage()
+  const input = screen.getByRole('combobox', { name: /^channel$/i })
+  expect(input).toHaveAttribute('aria-expanded', 'false')
+  expect(getChannelOptions).not.toHaveBeenCalled()
+  expect(getFingerprintChannel).not.toHaveBeenCalled()
+  await userEvent.click(input)
+  expect(await screen.findByRole('option', { name: '#7 channel-seven' })).toBeVisible()
+  expect(getChannelOptions).toHaveBeenCalledExactlyOnceWith(
+    { p: 1, page_size: 30, include_models: false }, expect.any(AbortSignal)
+  )
+})
+
+it('fingerprint keyword results exclude the independently hydrated selected channel and never turn a candidate error into selection loss', async () => {
+  getChannelOptions.mockImplementation(async (params: ChannelOptionsParams) => {
+    if (params.ids) return channels
+    if (params.keyword === 'broken') throw new Error('Candidate search failed')
+    if (params.keyword) {
+      return { ...channels, data: { ...channels.data, items: [{ id: 8, name: 'channel-eight', models: [] }] } }
+    }
+    return channels
+  })
+  const user = userEvent.setup()
+  renderPage()
+  const input = screen.getByRole('combobox', { name: /^channel$/i })
+  await user.click(input)
+  await user.click(await screen.findByRole('option', { name: '#7 channel-seven' }))
+  await waitFor(() => expect(screen.getByRole('button', { name: /start check/i })).toBeEnabled())
+  const selectedReads = getChannelOptions.mock.calls.filter(([params]) => params.ids).length
+  expect(selectedReads).toBe(1)
+  expect(getChannelOptions).toHaveBeenCalledWith(
+    { p: 1, page_size: 1, ids: '7', keyword: '7', include_models: false }, expect.any(AbortSignal)
+  )
+  await user.click(input)
+  await user.type(input, 'eight')
+  expect(await screen.findByRole('option', { name: '#8 channel-eight' })).toBeVisible()
+  expect(screen.queryByRole('option', { name: '#7 channel-seven' })).not.toBeInTheDocument()
+  expect(screen.getByRole('button', { name: /start check/i })).toBeEnabled()
+  await user.clear(input)
+  await user.type(input, 'broken')
+  expect(await screen.findByText('Candidate search failed')).toBeVisible()
+  const emptyState = screen.queryByText('No results found')
+  if (emptyState) expect(emptyState).not.toBeVisible()
+  expect(screen.getByRole('button', { name: /start check/i })).toBeEnabled()
+  expect(getChannelOptions.mock.calls.filter(([params]) => params.ids)).toHaveLength(selectedReads)
+  await user.keyboard('{Escape}')
+  await waitFor(() => expect(input).toHaveValue('#7 channel-seven'))
+  expect(input).toHaveAttribute('title', '#7 channel-seven')
+  expect(screen.getByRole('combobox', { name: /^model$/i })).toHaveTextContent('gpt-4.1')
+  expect(startChannelFingerprint).not.toHaveBeenCalled()
+})
+
+it('Hide masks the fingerprint chosen label before replacement hydration and rejects a late obsolete label', async () => {
+  getChannelOptions.mockResolvedValue(channels)
+  const user = userEvent.setup()
+  renderPage()
+  const input = screen.getByRole('combobox', { name: /^channel$/i })
+  await user.click(input)
+  await user.click(await screen.findByRole('option', { name: '#7 channel-seven' }))
+  await waitFor(() => expect(input).toHaveValue('#7 channel-seven'))
+  await waitFor(() => expect(screen.getByRole('button', { name: /start check/i })).toBeEnabled())
+  let completeOld!: (value: typeof channels) => void
+  getChannelOptions.mockImplementationOnce(
+    () => new Promise((resolve) => { completeOld = resolve })
+  )
+  let refresh: Promise<void> | undefined
+  act(() => { refresh = client.refetchQueries({ queryKey: ['fingerprint-channel-selected'] }) })
+  await waitFor(() => expect(completeOld).toBeTypeOf('function'))
+  const oldSignal = getChannelOptions.mock.calls.at(-1)?.[1] as AbortSignal
+  const pending: Array<() => void> = []
+  getChannelOptions.mockImplementation(async () => {
+    await new Promise<void>((resolve) => pending.push(resolve))
+    return { ...channels, data: { ...channels.data, items: [] } }
+  })
+  let hide: Promise<void> | undefined
+  try {
+    act(() => { hide = handleToggleChannelHidden(7, false, client) })
+    await waitFor(() => expect(input).not.toHaveValue('#7 channel-seven'))
+    expect(input).not.toHaveAttribute('title', '#7 channel-seven')
+    expect(input).toHaveValue(expect.stringMatching(/^#7/))
+    expect(oldSignal.aborted).toBe(true)
+    expect(screen.getByRole('button', { name: /start check/i })).toBeDisabled()
+    await act(async () => { completeOld(channels); await refresh })
+    expect(input).not.toHaveValue('#7 channel-seven')
+    for (const finish of pending.splice(0)) finish()
+    await act(async () => { await hide })
+    await waitFor(() => expect(input).toHaveValue('#7 Unavailable'))
+    expect(startChannelFingerprint).not.toHaveBeenCalled()
+  } finally {
+    cleanup()
+    client.clear()
+    completeOld?.(channels)
+    for (const finish of pending) finish()
+    await Promise.all([refresh, hide])
+  }
+})
 
 it('shows elapsed request time and timeout while queued samples wait without claiming streamed output', async () => {
   getChannelOptions.mockResolvedValue(channels)
@@ -1100,7 +1207,7 @@ it('appends bounded channel pages inside the selector and retains the selected I
   await user.click(await screen.findByRole('button', { name: /^load more$/i }))
   await waitFor(() =>
     expect(getChannelOptions).toHaveBeenLastCalledWith(
-      expect.objectContaining({ p: 2, ids: '7', page_size: 30 }),
+      expect.objectContaining({ p: 2, page_size: 30, include_models: false }),
       expect.any(AbortSignal)
     )
   )
@@ -1113,6 +1220,7 @@ it('appends bounded channel pages inside the selector and retains the selected I
         ...channels.data,
         items: [{ id: 8, name: 'channel-eight', models: ['claude-sonnet-4'] }],
         page: 2,
+        has_more: false,
       },
     })
   })
@@ -1135,7 +1243,7 @@ it('appends bounded channel pages inside the selector and retains the selected I
   ).not.toBeInTheDocument()
 })
 
-it('keeps the selected models during refetch and fails closed when channel hydration removes its ID', async () => {
+it('keeps selected models during independent hydration refetch and fails closed when it removes the chosen ID', async () => {
   getChannelOptions.mockResolvedValue(channels)
   const user = userEvent.setup()
   renderPage()
@@ -1153,7 +1261,7 @@ it('keeps the selected models during refetch and fails closed when channel hydra
     })
   )
   act(() => {
-    void client.invalidateQueries({ queryKey: ['fingerprint-channels'] })
+    void client.invalidateQueries({ queryKey: ['fingerprint-channel-selected'] })
   })
   await waitFor(() => expect(completeOptions).toBeTypeOf('function'))
   expect(screen.getByRole('combobox', { name: /^model$/i })).toHaveTextContent(
@@ -1280,15 +1388,6 @@ it.each([
 )
 
 it('clears a completed run and model selection when another administrator signs in', async () => {
-  getChannelOptions
-    .mockResolvedValueOnce(channels)
-    .mockResolvedValueOnce(channels)
-  let completeSearch!: (result: typeof channels) => void
-  getChannelOptions.mockReturnValueOnce(
-    new Promise<typeof channels>((resolve) => {
-      completeSearch = resolve
-    })
-  )
   getChannelOptions.mockResolvedValue(channels)
   const { startChannelFingerprint } = await import('../fingerprint-api')
   vi.mocked(startChannelFingerprint).mockResolvedValue(
@@ -1307,6 +1406,7 @@ it('clears a completed run and model selection when another administrator signs 
   await user.click(screen.getByRole('button', { name: /start check/i }))
   await screen.findByText('detector-digest')
 
+  const oldIdentityReads = getChannelOptions.mock.calls.length
   visibleCommits.length = 0
   act(() => {
     useAuthStore
@@ -1322,10 +1422,7 @@ it('clears a completed run and model selection when another administrator signs 
   ).not.toBeInTheDocument()
   expect(screen.getByRole('combobox', { name: /^model$/i })).toBeDisabled()
   expect(screen.getByRole('button', { name: /start check/i })).toBeDisabled()
-  expect(getChannelOptions).toHaveBeenCalledTimes(3)
-  await act(async () => {
-    completeSearch(channels)
-  })
+  expect(getChannelOptions).toHaveBeenCalledTimes(oldIdentityReads)
   await user.click(screen.getByRole('combobox', { name: /^channel$/i }))
   await user.click(
     await screen.findByRole('option', { name: '#7 channel-seven' })
@@ -1437,6 +1534,7 @@ it('cancels the previous account channel search and ignores its late results', a
   })
   const user = userEvent.setup()
   renderPage()
+  await user.click(screen.getByRole('combobox', { name: /^channel$/i }))
   await waitFor(() => expect(getChannelOptions).toHaveBeenCalledTimes(1))
   const searchSignal = getChannelOptions.mock.calls[0][1] as AbortSignal
   expect(searchSignal.aborted).toBe(false)
@@ -1462,10 +1560,13 @@ it('cancels the previous account channel search and ignores its late results', a
 it('debounces channel search and follows has_more instead of fetching everything', async () => {
   getChannelOptions.mockResolvedValue(channels)
   renderPage()
+  expect(getChannelOptions).not.toHaveBeenCalled()
+  await userEvent.click(screen.getByRole('combobox', { name: /^channel$/i }))
   await waitFor(() => expect(getChannelOptions).toHaveBeenCalledTimes(1))
-  expect(getChannelOptions.mock.calls[0][0]).toMatchObject({
+  expect(getChannelOptions.mock.calls[0][0]).toEqual({
     p: 1,
     page_size: 30,
+    include_models: false,
   })
 
   vi.useFakeTimers()
@@ -1503,7 +1604,7 @@ it('shows a channel options business failure and retries the load', async () => 
     .mockResolvedValue(channels)
   const user = userEvent.setup()
   renderPage()
-
+  await user.click(screen.getByRole('combobox', { name: /^channel$/i }))
   expect(
     await screen.findByText('Channel options are temporarily unavailable')
   ).toBeVisible()
@@ -1513,7 +1614,6 @@ it('shows a channel options business failure and retries the load', async () => 
       screen.queryByText('Channel options are temporarily unavailable')
     ).not.toBeInTheDocument()
   )
-  await user.click(screen.getByRole('combobox', { name: /^channel$/i }))
   expect(
     await screen.findByRole('option', { name: '#7 channel-seven' })
   ).toBeVisible()
@@ -2435,16 +2535,13 @@ it('keeps long channel names readable and prevents obsolete search pages appendi
     ...channels,
     data: {
       ...channels.data,
-      items: [
-        { ...channels.data.items[0], name: longName },
-        { id: 9, name: 'fresh-search', models: [] },
-      ],
+      items: [{ id: 9, name: 'fresh-search', models: [] }],
     },
   })
   await user.type(channel, 'fresh')
   await waitFor(() =>
     expect(getChannelOptions).toHaveBeenLastCalledWith(
-      expect.objectContaining({ p: 1, keyword: 'fresh', ids: '7' }),
+      { p: 1, page_size: 30, keyword: 'fresh', include_models: false },
       expect.any(AbortSignal)
     )
   )
@@ -2465,6 +2562,7 @@ it('keeps long channel names readable and prevents obsolete search pages appendi
   expect(
     screen.queryByRole('option', { name: '#8 obsolete-page' })
   ).not.toBeInTheDocument()
+  expect(screen.queryByRole('option', { name: `#7 ${longName}` })).not.toBeInTheDocument()
   await user.keyboard('{Escape}')
   expect(channel).toHaveValue(`#7 ${longName}`)
   expect(screen.getByRole('combobox', { name: /^model$/i })).toHaveTextContent(
