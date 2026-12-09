@@ -330,10 +330,13 @@ func reclaimLogRequestStore(ctx context.Context, now int64) (string, error) {
 			// Do not move a shared/general table out of its configured space.
 			return "reusable", nil
 		}
-		// Explicit TABLESPACE preserves this table's private file even if the
-		// server default changed after creation. FORCE rebuilds it, just as
-		// InnoDB OPTIMIZE does, without relying on that global default.
-		if err := db.Exec("ALTER TABLE log_request_details TABLESPACE=innodb_file_per_table, FORCE").Error; err != nil {
+		// TABLESPACE=innodb_file_per_table, FORCE works on supported MySQL
+		// versions; MySQL 5.7.8 requires the legacy OPTIMIZE TABLE spelling.
+		maintenanceSQL := "ALTER TABLE log_request_details TABLESPACE=innodb_file_per_table, FORCE"
+		if logRequestMySQLVersion57(db) {
+			maintenanceSQL = "OPTIMIZE TABLE log_request_details"
+		}
+		if err := db.Exec(maintenanceSQL).Error; err != nil {
 			return "failed", errors.New("request content MySQL maintenance failed")
 		}
 		if !logRequestMySQLPrivateTablespace(db) {
@@ -358,6 +361,16 @@ func reclaimLogRequestStore(ctx context.Context, now int64) (string, error) {
 	default:
 		return "unsupported", nil
 	}
+}
+
+// logRequestMySQLVersion57 selects the supported syntax on minimum-server
+// installations without executing unsupported DDL as a feature probe.
+func logRequestMySQLVersion57(db *gorm.DB) bool {
+	var version string
+	if db.Raw("SELECT VERSION()").Scan(&version).Error != nil {
+		return false
+	}
+	return strings.HasPrefix(version, "5.7.")
 }
 
 // A global creation default says nothing about an existing table. MySQL 8

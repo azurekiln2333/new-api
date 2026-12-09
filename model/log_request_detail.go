@@ -248,7 +248,7 @@ func ValidLogRequestContentRef(ref string) bool {
 }
 
 func findRequestContentDetail(db *gorm.DB, ref string) *gorm.DB {
-	return db.Where("ref = ?", ref).Order("created_at")
+	return db.Model(&LogRequestDetail{}).Table("log_request_details").Where("ref = ?", ref).Order("created_at")
 }
 
 // ensureRequestContentDetail runs with the coordination row locked. A metadata-

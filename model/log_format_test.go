@@ -576,7 +576,7 @@ func TestLogRequestDetailCapacityReclamationDatabaseMatrix(t *testing.T) {
 		// row counts alone are never the physical reclamation assertion.
 		var payload strings.Builder
 		payload.WriteString(`{"prompt":"`)
-		for i := range 32768 {
+		for i := range 131072 {
 			block := sha256.Sum256([]byte(fmt.Sprintf("capacity-fixture-%d", i)))
 			payload.WriteString(base64.RawStdEncoding.EncodeToString(block[:]))
 		}
@@ -588,8 +588,21 @@ func TestLogRequestDetailCapacityReclamationDatabaseMatrix(t *testing.T) {
 			require.NoError(t, db.Exec("ANALYZE TABLE log_request_details").Error)
 		}
 		var before, after int64
+		readMySQLTablespaceBytes := func() int64 {
+			metadataTable := "information_schema.INNODB_TABLESPACES"
+			if strings.HasPrefix(version, "5.7.") {
+				metadataTable = "information_schema.INNODB_SYS_TABLESPACES"
+			}
+			var allocatedBytes sql.NullInt64
+			err := db.Raw("SELECT ALLOCATED_SIZE FROM " + metadataTable + " WHERE NAME = CONCAT(DATABASE(), '/log_request_details')").Scan(&allocatedBytes).Error
+			require.NoError(t, err)
+			require.True(t, allocatedBytes.Valid, "private InnoDB tablespace allocation must be available")
+			return allocatedBytes.Int64
+		}
 		if common.UsingLogDatabase(common.DatabaseTypeSQLite) {
 			require.NoError(t, db.Raw("PRAGMA page_count").Scan(&before).Error)
+		} else if common.UsingLogDatabase(common.DatabaseTypeMySQL) {
+			before = readMySQLTablespaceBytes()
 		} else if common.UsingLogDatabase(common.DatabaseTypeClickHouse) {
 			require.NoError(t, db.Raw("SELECT coalesce(sum(bytes_on_disk), 0) FROM system.parts WHERE database = currentDatabase() AND table = 'log_request_details' AND active").Scan(&before).Error)
 		} else {
@@ -638,7 +651,9 @@ func TestLogRequestDetailCapacityReclamationDatabaseMatrix(t *testing.T) {
 			assert.Zero(t, freePages, "incremental vacuum must finish rather than stopping after one page")
 			return
 		}
-		if common.UsingLogDatabase(common.DatabaseTypeClickHouse) {
+		if common.UsingLogDatabase(common.DatabaseTypeMySQL) {
+			after = readMySQLTablespaceBytes()
+		} else if common.UsingLogDatabase(common.DatabaseTypeClickHouse) {
 			require.NoError(t, db.Raw("SELECT coalesce(sum(bytes_on_disk), 0) FROM system.parts WHERE database = currentDatabase() AND table = 'log_request_details' AND active").Scan(&after).Error)
 		} else {
 			for _, table := range GetLogStorageTables(t.Context()) {
@@ -675,32 +690,44 @@ func TestLogRequestDetailCapacityReclamationDatabaseMatrix(t *testing.T) {
 			assert.Equal(t, "reusable", state, "a shared MySQL tablespace is not reported as physically reclaimed")
 		}
 		if common.UsingLogDatabase(common.DatabaseTypeMySQL) {
-			// This fixture owns an isolated database. A general tablespace
-			// remains shared even when the server's file-per-table default is on.
+			// The minimum-version CI engine remains 5.7.8. General tablespaces
+			// are exercised on current MySQL; on 5.7 verify that an existing
+			// private table remains reclaimable when the global creation default
+			// is toggled, without relying on post-5.7 ALTER TABLE syntax.
 			var globalDefault int
 			require.NoError(t, db.Raw("SELECT @@GLOBAL.innodb_file_per_table").Scan(&globalDefault).Error)
 			t.Cleanup(func() {
 				assert.NoError(t, db.Exec("SET GLOBAL innodb_file_per_table = "+strconv.Itoa(globalDefault)).Error)
 			})
 			require.NoError(t, db.Exec("SET GLOBAL innodb_file_per_table = 1").Error)
-			space := "capacity_" + common.GetUUID()
-			require.NoError(t, db.Exec("CREATE TABLESPACE ? ADD DATAFILE ? ENGINE=InnoDB", clause.Table{Name: space}, clause.Expr{SQL: "'" + space + ".ibd'"}).Error)
-			t.Cleanup(func() {
-				assert.NoError(t, db.Exec("ALTER TABLE log_request_details TABLESPACE=innodb_file_per_table").Error)
-				assert.NoError(t, db.Exec("DROP TABLESPACE ? ENGINE=InnoDB", clause.Table{Name: space}).Error)
-			})
-			require.NoError(t, db.Exec("ALTER TABLE log_request_details TABLESPACE=?", clause.Table{Name: space}).Error)
-			state, err = reclaimLogRequestStore(t.Context(), common.GetTimestamp())
-			require.NoError(t, err)
-			assert.Equal(t, "reusable", state, "a shared table never claims OS reclamation based on the global default")
-			require.NoError(t, db.Exec("ALTER TABLE log_request_details TABLESPACE=innodb_file_per_table").Error)
-			require.NoError(t, requestContentStore(db, t.Context()).Create(&detail).Error)
-			require.NoError(t, deleteRequestContentDetail(requestContentStore(db, t.Context()), detail.Ref))
-			require.NoError(t, db.Exec("SET GLOBAL innodb_file_per_table = 0").Error)
-			state, err = reclaimLogRequestStore(t.Context(), common.GetTimestamp())
-			require.NoError(t, err)
-			assert.Equal(t, "reclaimed", state, "an existing private table stays independently reclaimable when the global default changes")
-			require.NoError(t, db.Exec("SET GLOBAL innodb_file_per_table = 1").Error)
+			if strings.HasPrefix(version, "5.7.") {
+				require.NoError(t, db.Exec("SET GLOBAL innodb_file_per_table = 0").Error)
+				state, err = reclaimLogRequestStore(t.Context(), common.GetTimestamp())
+				require.NoError(t, err)
+				assert.Equal(t, "reclaimed", state, "a private table remains reclaimable when the minimum-version default changes")
+				require.NoError(t, db.Exec("SET GLOBAL innodb_file_per_table = 1").Error)
+			} else {
+				// Exercise a real general tablespace and prove that the production
+				// state never claims OS-level reclamation for shared storage.
+				space := "capacity_" + common.GetUUID()
+				require.NoError(t, db.Exec("CREATE TABLESPACE ? ADD DATAFILE ? ENGINE=InnoDB", clause.Table{Name: space}, clause.Expr{SQL: "'" + space + ".ibd'"}).Error)
+				t.Cleanup(func() {
+					assert.NoError(t, db.Exec("ALTER TABLE log_request_details TABLESPACE=innodb_file_per_table").Error)
+					assert.NoError(t, db.Exec("DROP TABLESPACE " + space).Error)
+				})
+				require.NoError(t, db.Exec("ALTER TABLE log_request_details TABLESPACE=?", clause.Table{Name: space}).Error)
+				state, err = reclaimLogRequestStore(t.Context(), common.GetTimestamp())
+				require.NoError(t, err)
+				assert.Equal(t, "reusable", state, "a shared table never claims OS reclamation based on the global default")
+				require.NoError(t, db.Exec("ALTER TABLE log_request_details TABLESPACE=innodb_file_per_table").Error)
+				require.NoError(t, requestContentStore(db, t.Context()).Create(&detail).Error)
+				require.NoError(t, deleteRequestContentDetail(requestContentStore(db, t.Context()), detail.Ref))
+				require.NoError(t, db.Exec("SET GLOBAL innodb_file_per_table = 0").Error)
+				state, err = reclaimLogRequestStore(t.Context(), common.GetTimestamp())
+				require.NoError(t, err)
+				assert.Equal(t, "reclaimed", state, "an existing private table stays independently reclaimable when the global default changes")
+				require.NoError(t, db.Exec("SET GLOBAL innodb_file_per_table = 1").Error)
+			}
 		}
 		t.Logf("engine=%s maintenance=%s bytes_before=%d bytes_after=%d", common.LogDatabaseType(), state, before, after)
 	})
@@ -766,6 +793,7 @@ func TestLogRequestDetailCapacityDeletePublicationDatabaseMatrix(t *testing.T) {
 		require.NoError(t, logs.Callback().Raw().Before("gorm:raw").Register(maintenanceCallback, func(tx *gorm.DB) {
 			query := tx.Statement.SQL.String()
 			if query == `VACUUM (ANALYZE) "log_request_details"` ||
+				query == "OPTIMIZE TABLE log_request_details" ||
 				query == "OPTIMIZE TABLE log_request_details FINAL" || query == "ALTER TABLE log_request_details TABLESPACE=innodb_file_per_table, FORCE" {
 				maintenanceCalls++
 			}
