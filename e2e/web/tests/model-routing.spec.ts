@@ -385,24 +385,27 @@ export function login(ctx, input) {
 }
 
 for (const mobile of [false, true]) {
-  test(`Model routing ${mobile ? 'mobile' : 'desktop'} saves weighted peers in All Groups and redirects priority links`, async ({ page }) => {
+  test(`Model routing ${mobile ? 'mobile' : 'desktop'} saves weighted peers in All Groups and redirects priority links`, async ({ page }, testInfo) => {
     if (mobile) await page.setViewportSize({ width: 390, height: 844 })
     await page.emulateMedia({ reducedMotion: 'reduce' })
     await loginAsRoot(page)
-    const model = `e2e-routing-${randomUUID()}`
+    const modelPrefix = `e2e-routing-${randomUUID()}`
+    const model = modelPrefix.padEnd(255, 'm')
+    const channelNames = [`${modelPrefix}-Primary`.padEnd(255, 'C'), `${modelPrefix}-Backup`.padEnd(255, '渠')]
+    const keyNames = ['K'.repeat(255), '键'.repeat(255)]
     const ids: number[] = []
     try {
-      for (const channel of [
+      for (const [index, channel] of [
         { name: 'Primary', priority: 30, weight: 1 },
         { name: 'Backup', priority: 10, weight: 3 },
-      ]) {
+      ].entries()) {
         const created = await apiRequest<{ id: number }>(page, '/api/channel/', {
           method: 'POST',
           data: {
             mode: 'single',
             channel: {
               type: 1,
-              name: `${model}-${channel.name}`,
+              name: channelNames[index],
               key: `sk-e2e-routing-${channel.name}`,
               base_url: 'https://routing-fixture.invalid',
               models: model,
@@ -414,7 +417,19 @@ for (const mobile of [false, true]) {
           },
         })
         expect(created.data?.id).toBeGreaterThan(0)
-        ids.push(created.data!.id)
+        if (!created.data) throw new Error('Routing channel fixture was not created')
+        const channelId = created.data.id
+        ids.push(channelId)
+        const status = await apiRequest<{ keys: Array<{ id: string; rev: number }> }>(page, '/api/channel/multi_key/manage', {
+          method: 'POST',
+          data: { channel_id: channelId, action: 'get_key_status' },
+        })
+        const key = status.data?.keys[0]
+        if (!key) throw new Error('Routing channel fixture has no stable Key')
+        await apiRequest(page, '/api/channel/multi_key/manage', {
+          method: 'POST',
+          data: { channel_id: channelId, action: 'set_key_name', key_entry_id: key.id, expected_rev: key.rev, name: keyNames[index] },
+        })
       }
 
       await page.goto('/models/')
@@ -474,6 +489,34 @@ for (const mobile of [false, true]) {
       }
       await expect(card.getByText('Equal-priority channels are weighted peers, not a serial order', { exact: true })).toBeVisible()
       await expect(card.getByText('Model priority override', { exact: true })).toBeVisible()
+
+      // Exercise real persisted maximum-length labels in the existing scenario.
+      // Screenshots and geometry assertions cover the page and both editor panels.
+      const keys = card.getByRole('list', { name: `Keys for ${model}`, exact: true })
+      const priorityPanel = card.getByRole('region', { name: 'Channel priority', exact: true })
+      for (const width of mobile ? [390, 375, 320] : [1440]) {
+        await page.setViewportSize({ width, height: mobile ? 844 : 1000 })
+        for (const label of [...channelNames, ...keyNames]) {
+          await expect(keys.getByText(label, { exact: true })).toBeVisible()
+        }
+        for (const label of channelNames) {
+          await expect(priorities.getByText(label, { exact: true })).toBeVisible()
+        }
+        await expect(card.getByRole('heading', { name: model, exact: true })).toBeVisible()
+        await expect(priorityPanel.getByRole('button', { name: 'Refresh', exact: true })).toBeEnabled()
+        await expect(priorityPanel.getByRole('button', { name: 'Reset this scope', exact: true })).toBeEnabled()
+        await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true)
+        for (const panel of [card, keys, priorityPanel, priorities]) {
+          await expect.poll(() => panel.evaluate((element) => {
+            const bounds = element.getBoundingClientRect()
+            return element.scrollWidth <= element.clientWidth + 1 && bounds.left >= -1 && bounds.right <= window.innerWidth + 1
+          })).toBe(true)
+        }
+        await card.getByRole('button', { name: `Collapse Keys for ${model}`, exact: true }).scrollIntoViewIfNeeded()
+        await page.screenshot({ path: testInfo.outputPath(`routing-long-labels-${width}.png`), fullPage: true })
+        await priorityPanel.screenshot({ path: testInfo.outputPath(`routing-priority-long-labels-${width}.png`) })
+      }
+      if (mobile) await page.setViewportSize({ width: 390, height: 844 })
 
       for (const url of ['/models/?section=priority', '/models/priority']) {
         await page.goto(url)
