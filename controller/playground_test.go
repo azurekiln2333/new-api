@@ -549,7 +549,7 @@ func TestPlaygroundChannelNavigationBoundedOptionsAndSelectedModels(t *testing.T
 		channelQueries, allocationQueries, channelRows, allocationRows := observer.snapshot()
 		assert.LessOrEqual(t, channelQueries, 1, "one page cannot scan the whole catalog")
 		assert.LessOrEqual(t, channelRows, 201)
-		assert.LessOrEqual(t, allocationQueries, 1)
+		assert.LessOrEqual(t, allocationQueries, 2)
 		assert.LessOrEqual(t, allocationRows, 200)
 		return body
 	}
@@ -601,6 +601,117 @@ func TestPlaygroundChannelNavigationBoundedOptionsAndSelectedModels(t *testing.T
 		{ID: newest.Id, Name: newest.Name, Models: []string{"model-a", "model-b"}},
 		{ID: oldest.Id, Name: oldest.Name, Models: []string{"model-a", "model-b"}},
 	}, legacyBody.Data, "legacy remains an array with full eligible models")
+
+	// Reuse this scan-boundary fixture for a dense catalog: the first page
+	// needs allocations only for its returned channels, not the raw lookahead.
+	require.NoError(t, model.DB.Model(&model.Channel{}).Where("id != ?", hidden.Id).Update("group", "default").Error)
+	denseIDs := []int{newest.Id}
+	for i := len(denied) - 1; i >= 0; i-- {
+		denseIDs = append(denseIDs, denied[i].Id)
+	}
+	denseIDs = append(denseIDs, oldest.Id)
+	for _, pageSize := range []int{1, 30, 100} {
+		page := readPage(fmt.Sprintf("/pg/channels/options?group=default&page_size=%d", pageSize))
+		require.Len(t, page.Data.Items, pageSize)
+		for i, item := range page.Data.Items {
+			assert.EqualValues(t, denseIDs[i], item["id"])
+		}
+		require.NotNil(t, page.Data.NextCursor)
+		assert.Equal(t, denseIDs[pageSize-1], *page.Data.NextCursor)
+		_, _, _, allocationRows := observer.snapshot()
+		assert.LessOrEqual(t, allocationRows, pageSize, "dense options hydrate only the requested page")
+	}
+	totalAllocationRows, cursor, found := 0, 0, []int{}
+	for {
+		target := "/pg/channels/options?group=default&page_size=30"
+		if cursor > 0 {
+			target += fmt.Sprintf("&cursor=%d", cursor)
+		}
+		page := readPage(target)
+		_, _, _, allocationRows := observer.snapshot()
+		totalAllocationRows += allocationRows
+		for _, item := range page.Data.Items {
+			found = append(found, int(item["id"].(float64)))
+		}
+		if !page.Data.HasMore {
+			require.Nil(t, page.Data.NextCursor)
+			break
+		}
+		require.NotNil(t, page.Data.NextCursor)
+		if cursor > 0 {
+			require.Less(t, *page.Data.NextCursor, cursor)
+		}
+		cursor = *page.Data.NextCursor
+	}
+	assert.Equal(t, denseIDs, found, "every eligible channel remains reachable in its original order")
+	assert.Equal(t, len(denseIDs), totalAllocationRows, "dense traversal never hydrates an off-page allocation twice")
+	last := readPage(fmt.Sprintf("/pg/channels/options?group=default&page_size=30&cursor=%d", denseIDs[len(denseIDs)-5]))
+	require.Len(t, last.Data.Items, 4)
+	assert.False(t, last.Data.HasMore)
+	assert.Nil(t, last.Data.NextCursor)
+
+	// Fifteen denied candidates in the first thirty force one bounded
+	// second hydration, while its unexamined tail must remain after the cursor.
+	deniedIDs := make([]int, 0, 15)
+	for i := 1; i < 30; i += 2 {
+		deniedIDs = append(deniedIDs, denseIDs[i])
+	}
+	require.NoError(t, model.DB.Model(&model.Channel{}).Where("id IN ?", deniedIDs).Update("group", "private").Error)
+	sparse := readPage("/pg/channels/options?group=default&page_size=30")
+	require.Len(t, sparse.Data.Items, 30)
+	require.NotNil(t, sparse.Data.NextCursor)
+	assert.Equal(t, denseIDs[44], *sparse.Data.NextCursor, "the cursor names the last examined channel, not the hydrated tail")
+	assert.True(t, sparse.Data.HasMore)
+	for _, item := range sparse.Data.Items {
+		assert.NotContains(t, deniedIDs, int(item["id"].(float64)))
+	}
+
+	previousBatch := common.BatchUpdateEnabled
+	common.BatchUpdateEnabled = false
+	t.Cleanup(func() { common.BatchUpdateEnabled = previousBatch })
+	t.Setenv("CHANNEL_BUDGET_ENABLED", "true")
+	t.Setenv("BATCH_UPDATE_ENABLED", "false")
+	require.NoError(t, model.InitializeChannelBudgets())
+	for _, failure := range []struct {
+		name, table string
+		at          int
+		cancel      bool
+	}{
+		{name: "second allocation read", table: "channel_key_entries", at: 2},
+		{name: "second window channel budgets", table: "channel_budget_accounts", at: 3},
+		{name: "cancelled second allocation read", table: "channel_key_entries", at: 2, cancel: true},
+	} {
+		t.Run(failure.name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			reads, injected := 0, false
+			const callback = "test:pg-options-second-window-failure"
+			database := model.DB
+			require.NoError(t, database.Callback().Query().Before("gorm:query").Register(callback, func(tx *gorm.DB) {
+				if tx.Statement.Table != failure.table {
+					return
+				}
+				reads++
+				if reads == failure.at {
+					injected = true
+					if failure.cancel {
+						cancel()
+					} else {
+						tx.AddError(errors.New("second hydration unavailable"))
+					}
+				}
+			}))
+			t.Cleanup(func() { require.NoError(t, database.Callback().Query().Remove(callback)) })
+			response := runPlaygroundChannelRead(t, ctx, rootID, common.RoleRootUser, false, "/pg/channels/options?group=default&page_size=30")
+			assert.True(t, injected, "the fixture must reach the second hydration window")
+			var body struct {
+				Success bool `json:"success"`
+			}
+			require.NoError(t, common.Unmarshal(response.Body.Bytes(), &body))
+			assert.False(t, body.Success, "a later window failure cannot expose the earlier partial page")
+			assert.NotContains(t, response.Body.String(), `"data"`)
+		})
+	}
 }
 
 func TestPlaygroundChannelNavigationOptionValidationAndFailures(t *testing.T) {
