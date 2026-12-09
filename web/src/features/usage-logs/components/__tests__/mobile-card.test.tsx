@@ -757,8 +757,9 @@ it.each([
       normalizer: (value) => value,
     })
     const trigger = key.closest<HTMLElement>('[data-slot="tooltip-trigger"]')
-    if (!trigger)
+    if (!trigger) {
       throw new Error('The channel must expose its existing full-value tooltip')
+    }
     act(() => trigger.focus())
     expect(trigger).toHaveFocus()
     const channelText = await screen.findByText(`${longName} #372`)
