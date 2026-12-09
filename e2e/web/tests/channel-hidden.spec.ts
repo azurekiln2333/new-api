@@ -6,6 +6,124 @@ import { apiRequest } from './helpers/api'
 import { loginAsRoot } from './helpers/auth'
 
 for (const mobile of [false, true]) {
+  test(`${mobile ? 'card' : 'row'} optional channel models create empty, save, clear and reopen without wildcard routes`, async ({ page }, testInfo) => {
+    await page.setViewportSize(mobile
+      ? { width: 390, height: 844 }
+      : { width: 1440, height: 1000 })
+    await loginAsRoot(page)
+    const prefix = `optional-models-${randomUUID().slice(0, 8)}`
+    const model = `${prefix}-model`
+    const name = `${prefix}-channel`
+    const ids: number[] = []
+    try {
+      await page.evaluate((mode) => {
+        localStorage.setItem('channels:view-mode', mode)
+        localStorage.setItem('channel-status-filter', 'all')
+        localStorage.setItem('enable-tag-mode', 'false')
+      }, mobile ? 'card' : 'table')
+      await page.goto(`/channels/?filter=${prefix}`)
+      await page.getByRole('button', {
+        name: mobile ? 'Create' : 'Create Channel', exact: true,
+      }).click()
+      const create = page.getByRole('dialog', { name: 'Create Channel', exact: true })
+      await create.getByRole('option', { name: 'OpenAI Built-in #1', exact: true }).click()
+      await create.getByRole('textbox', { name: 'Name *', exact: true }).fill(name)
+      await create.getByRole('textbox', { name: 'API Key *', exact: true }).fill(`sk-${prefix}`)
+      const models = create.getByRole('group', { name: 'Models', exact: true })
+      await expect(models.getByRole('combobox', { name: 'Select models or add custom ones', exact: true })).toHaveValue('')
+      const createResponse = page.waitForResponse((response) =>
+        /^\/api\/channel\/?$/.test(new URL(response.url()).pathname) &&
+        response.request().method() === 'POST'
+      )
+      await create.getByRole('button', { name: 'Create Channel', exact: true }).click()
+      const created = await createResponse
+      const createdBody = await created.json() as { success: boolean; data?: { ids?: number[] } }
+      if (createdBody.data?.ids) ids.push(...createdBody.data.ids)
+      expect(created.ok()).toBe(true)
+      expect(createdBody.success).toBe(true)
+      expect(ids).toHaveLength(1)
+      const id = ids[0]
+      expect(created.request().postDataJSON().channel.models).toBe('')
+      await expect(create).toHaveCount(0)
+      const row = page.locator(`[data-sortable-id="channel:${id}"]`)
+      await expect(row).toBeVisible()
+      const editor = page.getByRole('dialog', { name: 'Edit Channel', exact: true })
+      for (const phase of ['empty create', 'configured', 'cleared', 'omitted after clear'] as const) {
+        if (phase === 'omitted after clear') {
+          await apiRequest(page, '/api/channel/', {
+            method: 'PUT', data: { id, name },
+          })
+          await page.reload()
+        }
+        if (mobile) {
+          await row.getByRole('button', { name: 'Open menu', exact: true }).click()
+          await page.getByRole('menuitem', { name: 'Edit', exact: true }).click()
+        } else {
+          await row.getByRole('button', { name: 'Edit', exact: true }).click()
+        }
+        await expect(editor.getByRole('textbox', { name: 'Name *', exact: true })).toHaveValue(name)
+        const group = editor.getByRole('group', { name: 'Models', exact: true })
+        const picker = group.getByRole('combobox', { name: 'Select models or add custom ones', exact: true })
+        if (phase === 'configured') {
+          await expect(group.getByRole('button', { name: model, exact: true })).toBeVisible()
+          await editor.getByRole('button', { name: 'Clear All', exact: true }).click()
+          await expect(group.getByRole('button', { name: model, exact: true })).toHaveCount(0)
+        } else {
+          await expect(picker).toHaveValue('')
+          await expect(group.locator('[data-slot="combobox-chip"]')).toHaveCount(0)
+          await expect(editor.getByRole('button', { name: 'Clear All', exact: true })).toBeDisabled()
+          if (phase === 'empty create') {
+            // A current catalog suggestion must never be selected implicitly;
+            // adding an explicit name still saves through the same form.
+            await picker.fill(`${model},`)
+            if (await picker.getAttribute('aria-expanded') === 'true') {
+              await page.keyboard.press('Escape')
+            }
+            await expect(group.getByRole('button', { name: model, exact: true })).toBeVisible()
+          } else {
+            await page.screenshot({
+              path: testInfo.outputPath(`optional-models-${mobile ? 'mobile' : 'desktop'}-${phase}.png`),
+              fullPage: true,
+            })
+            await editor.getByRole('button', { name: 'Cancel', exact: true }).click()
+            await expect(editor).toHaveCount(0)
+            continue
+          }
+        }
+        const savedResponse = page.waitForResponse((response) =>
+          new URL(response.url()).pathname === '/api/channel/' &&
+          response.request().method() === 'PUT'
+        )
+        await editor.getByRole('button', { name: 'Update Channel', exact: true }).click()
+        const saved = await savedResponse
+        expect(saved.ok()).toBe(true)
+        expect((await saved.json() as { success: boolean }).success).toBe(true)
+        expect(saved.request().postDataJSON().models).toBe(phase === 'empty create' ? model : '')
+        await expect(editor).toHaveCount(0)
+        const stored = await apiRequest<{ models: string }>(page, `/api/channel/${id}`)
+        expect(stored.data?.models).toBe(phase === 'empty create' ? model : '')
+        if (phase === 'empty create') {
+          await apiRequest(page, '/api/channel/', { method: 'PUT', data: { id, name } })
+          const omitted = await apiRequest<{ models: string }>(page, `/api/channel/${id}`)
+          expect(omitted.data?.models).toBe(model)
+        }
+        await page.reload()
+      }
+      const catalog = await apiRequest<Array<{ model: string }>>(
+        page, '/api/channel/model_priority/models'
+      )
+      expect(catalog.data).toBeDefined()
+      expect(catalog.data?.some((entry) => entry.model === model)).toBe(false)
+      await page.goto('/models/routing')
+      await page.getByRole('searchbox', { name: 'Search models...', exact: true }).fill(prefix)
+      await expect(page.getByRole('article', { name: model, exact: true })).toHaveCount(0)
+    } finally {
+      for (const id of ids) {
+        await apiRequest(page, `/api/channel/${id}`, { method: 'DELETE' })
+      }
+    }
+  })
+
   test(`${mobile ? 'card' : 'row'} visibility persists and filters without disabling the channel`, async ({ page }) => {
     if (mobile) await page.setViewportSize({ width: 390, height: 844 })
     await loginAsRoot(page)
