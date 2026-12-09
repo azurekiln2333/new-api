@@ -325,6 +325,13 @@ func TestEffectiveSubscriptionListDatabaseMatrix(t *testing.T) {
 				common.SetMainDatabaseType(previousType)
 			})
 			require.NoError(t, db.AutoMigrate(&User{}, &SubscriptionPlan{}, &UserSubscription{}))
+			versionQuery := "SELECT version()"
+			if engine.kind == "sqlite" {
+				versionQuery = "SELECT sqlite_version()"
+			}
+			var version string
+			require.NoError(t, db.Raw(versionQuery).Scan(&version).Error)
+			t.Logf("effective subscription store: %s %s", engine.kind, version)
 
 			const now = int64(1_800_000_000)
 			user := &User{
@@ -336,6 +343,8 @@ func TestEffectiveSubscriptionListDatabaseMatrix(t *testing.T) {
 				Status:      common.UserStatusEnabled,
 				Group:       "default",
 				AffCode:     "effective-owner-aff",
+				Quota:       2300,
+				UsedQuota:   19,
 			}
 			disabledUser := &User{
 				Username:    "effective-disabled",
@@ -355,7 +364,7 @@ func TestEffectiveSubscriptionListDatabaseMatrix(t *testing.T) {
 			require.NoError(t, db.Create(otherPlan).Error)
 
 			eligible := []*UserSubscription{
-				{UserId: user.Id, PlanId: plan.Id, StartTime: now + 300, EndTime: now + 900, Status: "active"},
+				{UserId: user.Id, PlanId: plan.Id, StartTime: now + 300, EndTime: now + 900, Status: "active", Source: "admin", AmountTotal: 100, AmountUsed: 37, LastResetTime: now - 300, NextResetTime: now + 600, AllowWalletOverflow: false},
 				{UserId: user.Id, PlanId: otherPlan.Id, StartTime: now - 100, EndTime: now + 900, Status: "active"},
 				{UserId: disabledUser.Id, PlanId: plan.Id, StartTime: now + 200, EndTime: now + 1200, Status: "active"},
 			}
@@ -399,6 +408,58 @@ func TestEffectiveSubscriptionListDatabaseMatrix(t *testing.T) {
 			assert.Error(t, err)
 			_, _, err = ListEffectiveUserSubscriptions(t.Context(), now, 0, 0)
 			assert.Error(t, err)
+
+			historyBefore, err := GetAllUserSubscriptions(user.Id)
+			require.NoError(t, err)
+			require.Len(t, historyBefore, 2+len(ineligible))
+			storedBefore := make(map[int]UserSubscription, len(historyBefore))
+			for _, record := range historyBefore {
+				require.NotNil(t, record.Subscription)
+				storedBefore[record.Subscription.Id] = *record.Subscription
+			}
+			ownerBefore, err := GetUserById(user.Id, true)
+			require.NoError(t, err)
+
+			beforeCancel := common.GetTimestamp()
+			notice, err := AdminInvalidateUserSubscription(eligible[0].Id)
+			afterCancel := common.GetTimestamp()
+			require.NoError(t, err)
+			assert.Nil(t, notice, "cancelling a plan without a group transition needs no downgrade notice")
+
+			historyAfter, err := GetAllUserSubscriptions(user.Id)
+			require.NoError(t, err)
+			require.Len(t, historyAfter, len(historyBefore), "invalidate retains every historical subscription; it is not DELETE")
+			for _, record := range historyAfter {
+				require.NotNil(t, record.Subscription)
+				saved := record.Subscription
+				expected, exists := storedBefore[saved.Id]
+				require.True(t, exists, "cancellation cannot replace a historical identity")
+				if saved.Id == eligible[0].Id {
+					assert.Equal(t, "cancelled", saved.Status)
+					assert.GreaterOrEqual(t, saved.EndTime, beforeCancel)
+					assert.LessOrEqual(t, saved.EndTime, afterCancel)
+					assert.GreaterOrEqual(t, saved.UpdatedAt, beforeCancel)
+					assert.LessOrEqual(t, saved.UpdatedAt, afterCancel)
+					expected.Status = "cancelled"
+					expected.EndTime = saved.EndTime
+					expected.UpdatedAt = saved.UpdatedAt
+				}
+				assert.Equal(t, expected, *saved, "quota, reset schedule, source, start and sibling history remain unchanged")
+			}
+			remaining, remainingTotal, err := ListEffectiveUserSubscriptions(t.Context(), now, 0, 20)
+			require.NoError(t, err)
+			assert.EqualValues(t, 2, remainingTotal)
+			require.Len(t, remaining, 2)
+			assert.Equal(t, []int{eligible[1].Id, eligible[2].Id}, []int{remaining[0].SubscriptionId, remaining[1].SubscriptionId})
+			activeAfter, err := GetAllActiveUserSubscriptions(user.Id)
+			require.NoError(t, err)
+			for _, record := range activeAfter {
+				require.NotNil(t, record.Subscription)
+				assert.NotEqual(t, eligible[0].Id, record.Subscription.Id, "the public active read excludes the retained cancelled row")
+			}
+			ownerAfter, err := GetUserById(user.Id, true)
+			require.NoError(t, err)
+			assert.Equal(t, ownerBefore, ownerAfter, "cancellation does not refund the wallet, add inference usage or change this user's group")
 
 			cancelled, cancel := context.WithCancel(t.Context())
 			cancel()
