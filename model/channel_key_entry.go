@@ -93,6 +93,7 @@ type ChannelKeyEntry struct {
 	Models                string `json:"-" gorm:"type:text;not null"`
 	ModelMapping          string `json:"-" gorm:"type:text"`
 	ModelMappingMode      string `json:"model_mapping_mode" gorm:"type:varchar(16)"`
+	Name                  string `json:"name" gorm:"type:text"`
 	Remark                string `json:"remark" gorm:"type:text"`
 	MaxConcurrentRequests *int   `json:"max_concurrent_requests"`
 	Status                int    `json:"status" gorm:"not null;default:1"`
@@ -115,6 +116,16 @@ var (
 	ErrChannelKeyEntryRevisionStale = errors.New("channel key allocation revision is stale")
 	ErrChannelAllocationsInactive   = errors.New("channel allocation budgets are not activated")
 )
+
+// SetName preserves an independent display name under the same portable text
+// constraints as Remark, including intentional whitespace and empty strings.
+func (entry *ChannelKeyEntry) SetName(name string) error {
+	if !utf8.ValidString(name) || utf8.RuneCountInString(name) > 255 || strings.ContainsRune(name, '\x00') {
+		return common.NewMessage("Invalid parameters")
+	}
+	entry.Name = name
+	return nil
+}
 
 // SetRemark uses the channel memo's 255-character limit without trimming away
 // intentional whitespace. NUL is not portable to PostgreSQL text columns.
@@ -332,6 +343,7 @@ func ChannelKeyEntryByID(channelID int, id int64) (*ChannelKeyEntry, error) {
 // applyKeyEntryProjection never changes a revision or writes the database.
 func (channel *Channel) applyKeyEntryProjection(entries []ChannelKeyEntry) error {
 	keys := make([]string, 0, len(entries))
+	channel.KeyEntryNames = make(map[int64]string, len(entries))
 	channel.KeyEntryRemarks = make(map[int64]string, len(entries))
 	channel.KeyEntryConcurrentRequests = make(map[int64]*int, len(entries))
 	info := &channel.ChannelInfo
@@ -347,6 +359,7 @@ func (channel *Channel) applyKeyEntryProjection(entries []ChannelKeyEntry) error
 	for i := range entries {
 		entry := &entries[i]
 		if entry.Id > 0 {
+			channel.KeyEntryNames[entry.Id] = entry.Name
 			channel.KeyEntryRemarks[entry.Id] = entry.Remark
 			if entry.MaxConcurrentRequests != nil {
 				limit := *entry.MaxConcurrentRequests
@@ -472,8 +485,8 @@ func syncKeyEntryAttributesFromProjection(entries []ChannelKeyEntry, channel *Ch
 	for i := range entries {
 		entry := &entries[i]
 		before := *entry
-		// Mapping and its mode stay on the stable row, like protocol and
-		// Remark; legacy index projections cannot overwrite those policies.
+		// Mapping and its mode stay on the stable row, like protocol, Name
+		// and Remark; legacy index projections cannot overwrite those policies.
 		entry.BoundUserId = channel.ChannelInfo.MultiKeyUsers[i]
 		_ = entry.SetKeyModels(channel.ChannelInfo.MultiKeyModels[i])
 		if mode := channel.ChannelInfo.MultiKeyScopeModes[i]; mode != "" {
@@ -537,6 +550,9 @@ func persistKeyEntries(tx *gorm.DB, channel *Channel, entries, retired []Channel
 		if _, err := NormalizeKeyModelMappingMode(entry.ModelMappingMode, normalizedMapping); err != nil {
 			return err
 		}
+		if err := entry.SetName(entry.Name); err != nil {
+			return err
+		}
 		if err := entry.SetRemark(entry.Remark); err != nil {
 			return err
 		}
@@ -560,7 +576,7 @@ func persistKeyEntries(tx *gorm.DB, channel *Channel, entries, retired []Channel
 				return err
 			}
 		} else {
-			if err := tx.Model(&ChannelKeyEntry{}).Where("id = ? AND channel_id = ? AND retired_at = 0", entry.Id, channel.Id).Select("position", "key", "credential_ref", "bound_user_id", "scope_mode", "upstream_protocol", "models", "model_mapping", "model_mapping_mode", "remark", "max_concurrent_requests", "status", "disabled_reason", "disabled_time", "config_revision", "updated_time").Updates(entry).Error; err != nil {
+			if err := tx.Model(&ChannelKeyEntry{}).Where("id = ? AND channel_id = ? AND retired_at = 0", entry.Id, channel.Id).Select("position", "key", "credential_ref", "bound_user_id", "scope_mode", "upstream_protocol", "models", "model_mapping", "model_mapping_mode", "name", "remark", "max_concurrent_requests", "status", "disabled_reason", "disabled_time", "config_revision", "updated_time").Updates(entry).Error; err != nil {
 				return err
 			}
 		}
@@ -688,6 +704,9 @@ func CreateChannelKeyEntries(tx *gorm.DB, channel *Channel) error {
 			status = value
 		}
 		entry := ChannelKeyEntry{Key: key, BoundUserId: channel.ChannelInfo.MultiKeyUsers[i], ModelMapping: channel.ChannelInfo.MultiKeyModelMappings[i], ModelMappingMode: channel.ChannelInfo.MultiKeyModelMappingModes[i], Status: status, DisabledReason: channel.ChannelInfo.MultiKeyDisabledReason[i], DisabledTime: channel.ChannelInfo.MultiKeyDisabledTime[i], UpstreamProtocol: channel.KeyUpstreamProtocol(i)}
+		// Internal channel copies retain source IDs until new rows are created.
+		// Legacy rows have no Name projection and therefore start empty.
+		entry.Name = channel.KeyEntryNames[channel.ChannelKeyEntryID(i)]
 		if limit := channel.KeyEntryConcurrentRequests[channel.ChannelKeyEntryID(i)]; limit != nil {
 			value := *limit
 			entry.MaxConcurrentRequests = &value

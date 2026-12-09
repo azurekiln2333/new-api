@@ -108,6 +108,7 @@ export const channelSchema = z.object({
   openai_organization: z.string().nullish(),
   test_model: z.string().nullish(),
   status: z.number(), // 1: enabled, 0: manual disabled, 2: auto disabled
+  hidden: z.boolean().optional(),
   name: z.string(),
   weight: z.number().nullish(),
   created_time: z.number(),
@@ -402,6 +403,8 @@ export interface KeyStatus {
   effective_model_mapping?: string
   /** Null inherits the channel pool; zero is unlimited; positive is independent. */
   max_concurrent_requests?: number | null
+  /** Stable display name for this allocation; independent from the remark. */
+  name?: string
   /** Stable operator note for this allocation; an empty string clears it. */
   remark?: string
   upstream_protocol?: ChannelUpstreamProtocol
@@ -566,6 +569,7 @@ export interface CopyChannelParams {
 }
 
 export type MultiKeyManageAction =
+  | 'append_keys'
   | 'get_key_status'
   | 'disable_key'
   | 'enable_key'
@@ -575,6 +579,7 @@ export type MultiKeyManageAction =
   | 'delete_disabled_keys'
   | 'set_key_models'
   | 'set_key_model_mapping'
+  | 'set_key_name'
   | 'set_key_remark'
   | 'set_key_protocol'
   | 'set_key_concurrency'
@@ -587,6 +592,7 @@ export type MultiKeyManageAction =
   | 'sync_key_models'
 
 export interface MultiKeyManageParams {
+  append_keys?: { key: string; name?: string; remark?: string }[]
   channel_id: number
   action: MultiKeyManageAction
   key_index?: number
@@ -610,6 +616,7 @@ export interface MultiKeyManageParams {
   expected_rev?: number
   remark?: string // set_key_remark: empty clears the note
   max_concurrent_requests?: number | null // set_key_concurrency: explicit null restores inheritance
+  name?: string // set_key_name: empty clears the name; the remark is untouched
   expected_config_version?: number
   enabled?: boolean
   limit_quota?: number

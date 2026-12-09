@@ -2756,6 +2756,139 @@ for (const [locale, translations] of Object.entries(
   Object.assign(newKeys[locale], translations)
 }
 
+const userStatisticsTranslations = {
+  en: {
+    'Total users': 'Total users',
+    Normal: 'Normal',
+    Banned: 'Banned',
+    Filtered: 'Filtered',
+    'Filtered users': 'Filtered users',
+    'User statistics': 'User statistics',
+    'User filters': 'User filters',
+    '{{userCount}} users': '{{userCount}} users',
+  },
+  zh: {
+    'Total users': '总用户量',
+    Normal: '正常用户',
+    Banned: '封禁用户',
+    Filtered: '筛选用户',
+    'Filtered users': '筛选用户数',
+    'User statistics': '用户统计',
+    'User filters': '用户筛选',
+    '{{userCount}} users': '{{userCount}} 位用户',
+  },
+  'zh-TW': {
+    'Total users': '總使用者數',
+    Normal: '正常使用者',
+    Banned: '已封鎖使用者',
+    Filtered: '篩選使用者',
+    'Filtered users': '篩選使用者數',
+    'User statistics': '使用者統計',
+    'User filters': '使用者篩選',
+    '{{userCount}} users': '{{userCount}} 位使用者',
+  },
+  fr: {
+    'Total users': 'Total des utilisateurs',
+    Normal: 'Actifs',
+    Banned: 'Bannis',
+    Filtered: 'Filtrés',
+    'Filtered users': 'Utilisateurs filtrés',
+    'User statistics': 'Statistiques des utilisateurs',
+    'User filters': 'Filtres des utilisateurs',
+    '{{userCount}} users': '{{userCount}} utilisateurs',
+  },
+  ja: {
+    'Total users': '総ユーザー数',
+    Normal: '通常ユーザー',
+    Banned: '利用停止ユーザー',
+    Filtered: '絞り込み結果',
+    'Filtered users': '絞り込みユーザー数',
+    'User statistics': 'ユーザー統計',
+    'User filters': 'ユーザーフィルター',
+    '{{userCount}} users': '{{userCount}} 人のユーザー',
+  },
+  ru: {
+    'Total users': 'Всего пользователей',
+    Normal: 'Активные',
+    Banned: 'Заблокированные',
+    Filtered: 'По фильтру',
+    'Filtered users': 'Пользователи по фильтру',
+    'User statistics': 'Статистика пользователей',
+    'User filters': 'Фильтры пользователей',
+    '{{userCount}} users': 'Пользователей: {{userCount}}',
+  },
+  vi: {
+    'Total users': 'Tổng người dùng',
+    Normal: 'Bình thường',
+    Banned: 'Bị cấm',
+    Filtered: 'Đã lọc',
+    'Filtered users': 'Người dùng đã lọc',
+    'User statistics': 'Thống kê người dùng',
+    'User filters': 'Bộ lọc người dùng',
+    '{{userCount}} users': '{{userCount}} người dùng',
+  },
+}
+
+for (const locale of followUpTranslationLocales) {
+  Object.assign(newKeys[locale], userStatisticsTranslations[locale])
+}
+
+const channelHiddenTranslations = {
+  en: {
+    Hidden_channel: 'Hidden',
+    'Not hidden': 'Not hidden',
+    Unhide: 'Unhide',
+    'Channel hidden': 'Channel hidden',
+    'Channel unhidden': 'Channel unhidden',
+  },
+  zh: {
+    Hidden_channel: '已隐藏',
+    'Not hidden': '未隐藏',
+    Unhide: '取消隐藏',
+    'Channel hidden': '渠道已隐藏',
+    'Channel unhidden': '渠道已取消隐藏',
+  },
+  'zh-TW': {
+    Hidden_channel: '已隱藏',
+    'Not hidden': '未隱藏',
+    Unhide: '取消隱藏',
+    'Channel hidden': '頻道已隱藏',
+    'Channel unhidden': '頻道已取消隱藏',
+  },
+  fr: {
+    Hidden_channel: 'Masqué',
+    'Not hidden': 'Non masqué',
+    Unhide: 'Afficher',
+    'Channel hidden': 'Canal masqué',
+    'Channel unhidden': 'Canal affiché',
+  },
+  ja: {
+    Hidden_channel: '非表示',
+    'Not hidden': '非表示ではない',
+    Unhide: '表示する',
+    'Channel hidden': 'チャネルを非表示にしました',
+    'Channel unhidden': 'チャネルを表示しました',
+  },
+  ru: {
+    Hidden_channel: 'Скрытые',
+    'Not hidden': 'Не скрытые',
+    Unhide: 'Показать',
+    'Channel hidden': 'Канал скрыт',
+    'Channel unhidden': 'Канал снова отображается',
+  },
+  vi: {
+    Hidden_channel: 'Đã ẩn',
+    'Not hidden': 'Chưa ẩn',
+    Unhide: 'Bỏ ẩn',
+    'Channel hidden': 'Đã ẩn kênh',
+    'Channel unhidden': 'Đã bỏ ẩn kênh',
+  },
+}
+
+for (const locale of followUpTranslationLocales) {
+  Object.assign(newKeys[locale], channelHiddenTranslations[locale])
+}
+
 const homepageTranslations = {
   en: {
     'The Azure Kiln': 'The Azure Kiln',
@@ -2886,15 +3019,137 @@ for (const [locale, translations] of Object.entries(homepageTranslations)) {
   Object.assign(newKeys[locale], translations)
 }
 
+const keyManagerPaginationTranslations = {
+  en: { 'Keys per page': 'Keys per page' },
+  zh: { 'Keys per page': '每页密钥数' },
+  'zh-TW': { 'Keys per page': '每頁金鑰數' },
+  fr: { 'Keys per page': 'Clés par page' },
+  ja: { 'Keys per page': 'ページあたりのキー数' },
+  ru: { 'Keys per page': 'Ключей на странице' },
+  vi: { 'Keys per page': 'Số khóa mỗi trang' },
+}
+for (const [locale, translations] of Object.entries(
+  keyManagerPaginationTranslations
+)) {
+  Object.assign(newKeys[locale], translations)
+}
+
+const homepageGlazeTranslations = {
+  en: {
+    Months: 'Months',
+    'KILN TEMP': 'KILN TEMP',
+    'Kiln temperature': 'Kiln temperature',
+    'Glaze stable · STABLE': 'Glaze stable · STABLE',
+    'Warming · HEATING': 'Warming · HEATING',
+    'Kiln transformation · TRANSMUTING': 'Kiln transformation · TRANSMUTING',
+    'Move to warm the glaze · click to stoke the kiln':
+      'Move to warm the glaze · click to stoke the kiln',
+    'We fire intelligence the way the old kilns fired porcelain —':
+      'We fire intelligence the way the old kilns fired porcelain —',
+    'patiently, at 1280°C.': 'patiently, at 1280°C.',
+  },
+  zh: {
+    Months: '个月',
+    'KILN TEMP': '窑温 · KILN TEMP',
+    'Kiln temperature': '窑温',
+    'Glaze stable · STABLE': '釉面平稳 · STABLE',
+    'Warming · HEATING': '升温中 · HEATING',
+    'Kiln transformation · TRANSMUTING': '窑变进行中 · TRANSMUTING',
+    'Move to warm the glaze · click to stoke the kiln':
+      '移动鼠标为釉面加温 · 点击，投一把火',
+    'We fire intelligence the way the old kilns fired porcelain —':
+      '我们烧造智能，如古窑烧造瓷器——',
+    'patiently, at 1280°C.': '耐心守候，直至 1280°C。',
+  },
+  'zh-TW': {
+    Months: '個月',
+    'KILN TEMP': '窯溫 · KILN TEMP',
+    'Kiln temperature': '窯溫',
+    'Glaze stable · STABLE': '釉面平穩 · STABLE',
+    'Warming · HEATING': '升溫中 · HEATING',
+    'Kiln transformation · TRANSMUTING': '窯變進行中 · TRANSMUTING',
+    'Move to warm the glaze · click to stoke the kiln':
+      '移動滑鼠為釉面加溫 · 點擊，投一把火',
+    'We fire intelligence the way the old kilns fired porcelain —':
+      '我們燒造智慧，如古窯燒造瓷器——',
+    'patiently, at 1280°C.': '耐心守候，直至 1280°C。',
+  },
+  fr: {
+    Months: 'Mois',
+    'KILN TEMP': 'TEMP. DU FOUR',
+    'Kiln temperature': 'Température du four',
+    'Glaze stable · STABLE': 'Émail stable · STABLE',
+    'Warming · HEATING': 'En chauffe · HEATING',
+    'Kiln transformation · TRANSMUTING':
+      'Transformation de l’émail · TRANSMUTING',
+    'Move to warm the glaze · click to stoke the kiln':
+      'Bougez pour chauffer l’émail · cliquez pour attiser le four',
+    'We fire intelligence the way the old kilns fired porcelain —':
+      'Nous façonnons l’intelligence comme les anciens fours cuisaient la porcelaine —',
+    'patiently, at 1280°C.': 'patiemment, à 1280°C.',
+  },
+  ja: {
+    Months: 'か月',
+    'KILN TEMP': '窯の温度',
+    'Kiln temperature': '窯の温度',
+    'Glaze stable · STABLE': '釉面は安定 · STABLE',
+    'Warming · HEATING': '昇温中 · HEATING',
+    'Kiln transformation · TRANSMUTING': '窯変中 · TRANSMUTING',
+    'Move to warm the glaze · click to stoke the kiln':
+      'マウスで釉面を温める · クリックして火をくべる',
+    'We fire intelligence the way the old kilns fired porcelain —':
+      '古い窯が磁器を焼いたように、私たちは知性を焼き上げます——',
+    'patiently, at 1280°C.': '1280°Cで、じっくりと。',
+  },
+  ru: {
+    Months: 'Месяцы',
+    'KILN TEMP': 'ТЕМПЕРАТУРА ПЕЧИ',
+    'Kiln temperature': 'Температура печи',
+    'Glaze stable · STABLE': 'Глазурь стабильна · STABLE',
+    'Warming · HEATING': 'Нагрев · HEATING',
+    'Kiln transformation · TRANSMUTING': 'Преображение глазури · TRANSMUTING',
+    'Move to warm the glaze · click to stoke the kiln':
+      'Двигайте мышью, чтобы нагреть глазурь · нажмите, чтобы разжечь огонь',
+    'We fire intelligence the way the old kilns fired porcelain —':
+      'Мы создаём интеллект так, как старые печи обжигали фарфор —',
+    'patiently, at 1280°C.': 'терпеливо, при 1280°C.',
+  },
+  vi: {
+    Months: 'Tháng',
+    'KILN TEMP': 'NHIỆT ĐỘ LÒ',
+    'Kiln temperature': 'Nhiệt độ lò',
+    'Glaze stable · STABLE': 'Men ổn định · STABLE',
+    'Warming · HEATING': 'Đang tăng nhiệt · HEATING',
+    'Kiln transformation · TRANSMUTING': 'Men đang biến đổi · TRANSMUTING',
+    'Move to warm the glaze · click to stoke the kiln':
+      'Di chuột để làm ấm men · nhấp để tiếp lửa cho lò',
+    'We fire intelligence the way the old kilns fired porcelain —':
+      'Chúng tôi nung trí tuệ như những lò xưa nung đồ sứ —',
+    'patiently, at 1280°C.': 'kiên nhẫn, ở 1280°C.',
+  },
+}
+
+for (const [locale, translations] of Object.entries(
+  homepageGlazeTranslations
+)) {
+  Object.assign(newKeys[locale], translations)
+}
+
 async function main() {
   let totalAdded = 0
+  const translationsToApply =
+    process.env.CHANNEL_HIDDEN_ONLY === '1'
+      ? channelHiddenTranslations
+      : newKeys
 
-  for (const [locale, trans] of Object.entries(newKeys)) {
+  for (const [locale, trans] of Object.entries(translationsToApply)) {
     const filePath = path.join(LOCALES_DIR, `${locale}.json`)
     const json = JSON.parse(await fs.readFile(filePath, 'utf8'))
 
     let count = 0
-    for (const key of retiredWordingKeys) {
+    for (const key of process.env.CHANNEL_HIDDEN_ONLY === '1'
+      ? []
+      : retiredWordingKeys) {
       if (Object.prototype.hasOwnProperty.call(json.translation, key)) {
         delete json.translation[key]
         count++

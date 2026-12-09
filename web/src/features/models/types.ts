@@ -387,6 +387,11 @@ export type ModelChannelPriorityModel = {
   channel_count: number
   groups: string[]
   override_scopes: string[]
+  /**
+   * Catalog vendor of the model (0 when the model has no metadata), so the
+   * routing page can filter cards by supplier.
+   */
+  vendor_id: number
 }
 
 export type ModelChannelPriorityReset = {

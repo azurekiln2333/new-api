@@ -25,6 +25,7 @@ import {
   DataTableMobileFilterPanel,
   DataTableViewOptions,
 } from '@/components/data-table'
+import { FilterCard } from '@/components/stat-badge'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import {
@@ -243,12 +244,7 @@ export function LogsFilterToolbar<TData>(props: LogsFilterToolbarProps<TData>) {
   }
 
   return (
-    <div
-      className={cn(
-        'bg-card/50 rounded-lg border p-2.5 sm:p-3',
-        props.className
-      )}
-    >
+    <FilterCard className={props.className}>
       <div className='flex flex-wrap items-start gap-2'>
         <div className='grid min-w-0 flex-1 grid-cols-1 gap-2 sm:grid-cols-[repeat(auto-fit,minmax(10rem,1fr))]'>
           {props.primaryFilters}
@@ -290,6 +286,6 @@ export function LogsFilterToolbar<TData>(props: LogsFilterToolbarProps<TData>) {
           <DataTableViewOptions table={props.table} />
         </div>
       </div>
-    </div>
+    </FilterCard>
   )
 }

@@ -547,7 +547,11 @@ test.each([
 
 test('the compact table preview respects masked channel names', async () => {
   await mount('table')
-  await userEvent.setup().click(screen.getByRole('button', { name: /^Hide$/ }))
+  const privacyToggle = screen.getByRole('button', {
+    name: (name, element) =>
+      name === 'Hide' && !element.closest('[data-sortable-id]'),
+  })
+  await userEvent.setup().click(privacyToggle)
   pointerGeometry()
   const scope = screen.getByRole('region', { name: 'Channels' })
   fireEvent.pointerDown(
@@ -959,7 +963,12 @@ test('the header places reorder before batch mode while shared display controls 
   expect(
     toolbar.queryByRole('button', { name: 'Drag mode' })
   ).not.toBeInTheDocument()
-  expect(toolbar.getByRole('button', { name: 'Hide' })).toBeVisible()
+  expect(
+    toolbar.getByRole('button', {
+      name: (name, element) =>
+        name === 'Hide' && !element.closest('[data-sortable-id]'),
+    })
+  ).toBeVisible()
   expect(toolbar.getByRole('group', { name: 'View mode' })).toBeVisible()
 })
 

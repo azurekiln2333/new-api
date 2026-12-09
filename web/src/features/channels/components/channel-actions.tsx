@@ -23,6 +23,8 @@ import {
   DollarSign,
   Download,
   ExternalLink,
+  Eye,
+  EyeOff,
   Gauge,
   Key,
   Loader2,
@@ -67,11 +69,11 @@ import {
   useChannelModelFetchable,
 } from '../hooks/use-task-plugin-option'
 import {
-  canAppendStaticAllocation,
   channelsQueryKeys,
   handleDeleteChannel,
   handleTestChannel,
   handleToggleChannelStatus,
+  handleToggleChannelHidden,
   isChannelEnabled,
   isMultiKeyChannel,
   resolveChannelAddressUrl,
@@ -117,6 +119,7 @@ export function ChannelActions(props: {
   const [deleteConfirmOpen, setDeleteConfirmOpen] = useState(false)
   const [isTesting, setIsTesting] = useState(false)
   const [isTogglingStatus, setIsTogglingStatus] = useState(false)
+  const [isTogglingHidden, setIsTogglingHidden] = useState(false)
   const mounted = useRef(true)
   useEffect(() => {
     mounted.current = true
@@ -151,15 +154,8 @@ export function ChannelActions(props: {
     ADMIN_PERMISSION_RESOURCES.CHANNEL,
     ADMIN_PERMISSION_ACTIONS.OPERATE
   )
-  const canAddAllocation =
-    canEditSensitive &&
-    canOperate &&
-    hasPermission(
-      currentUser,
-      ADMIN_PERMISSION_RESOURCES.CHANNEL,
-      ADMIN_PERMISSION_ACTIONS.WRITE
-    ) &&
-    canAppendStaticAllocation(channel)
+  const canManageKeys =
+    canOperate && (isMultiKey || poolSupported || canEditSensitive)
 
   const actions: ChannelAction[] = [
     {
@@ -255,6 +251,33 @@ export function ChannelActions(props: {
       },
     },
     {
+      id: 'hidden',
+      label: channel.hidden ? t('Unhide') : t('Hide'),
+      icon: channel.hidden ? Eye : EyeOff,
+      primary: true,
+      menu: true,
+      disabled: isTogglingHidden || !canOperate,
+      pending: isTogglingHidden,
+      onAction: async () => {
+        if (!canOperate) return
+        setIsTogglingHidden(true)
+        try {
+          await handleToggleChannelHidden(
+            channel.id,
+            channel.hidden === true,
+            queryClient,
+            () => {
+              if (details && mounted.current) {
+                setCurrentRow({ ...channel, hidden: !channel.hidden })
+              }
+            }
+          )
+        } finally {
+          setIsTogglingHidden(false)
+        }
+      },
+    },
+    {
       id: 'balance',
       label: t('Query Balance'),
       icon: DollarSign,
@@ -322,20 +345,12 @@ export function ChannelActions(props: {
     },
     {
       id: 'keys',
-      label:
-        isMultiKey ||
-        poolSupported ||
-        !canAppendStaticAllocation(channel)
-          ? t('Manage Keys')
-          : t('Add allocation'),
+      label: t('Manage Keys'),
       icon: Key,
       menu: true,
-      hidden: !(
-        (canOperate &&
-          (isMultiKey || poolSupported || !canAppendStaticAllocation(channel))) ||
-        (!isMultiKey && canAddAllocation)
-      ),
+      hidden: !canManageKeys,
       onAction: () => {
+        if (!canManageKeys) return
         setCurrentRow(channel)
         setOpen('multi-key-manage')
       },

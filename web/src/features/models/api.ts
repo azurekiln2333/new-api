@@ -131,12 +131,13 @@ export async function deleteModel(
 /**
  * Get paginated list of vendors
  */
-export async function getVendors(params?: {
-  p?: number
-  page_size?: number
-}): Promise<GetVendorsResponse> {
+export async function getVendors(
+  params?: { p?: number; page_size?: number },
+  signal?: AbortSignal
+): Promise<GetVendorsResponse> {
   const res = await api.get('/api/vendors/', {
     params: params || { page_size: 1000 },
+    ...(signal ? { signal } : {}),
   })
   return res.data
 }

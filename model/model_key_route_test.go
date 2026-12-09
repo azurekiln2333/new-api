@@ -202,6 +202,102 @@ func TestModelKeyRouteDatabaseMatrix(t *testing.T) {
 				assert.Zero(t, count)
 			})
 
+			t.Run("keys added after a saved order are appended by priority then position", func(t *testing.T) {
+				a := newModelKeyRouteTestChannel(t, "remainder-a", "remainder-model", "default", 100, 1, 1)
+				b := newModelKeyRouteTestChannel(t, "remainder-b", "remainder-model", "default", 90, 1, 1)
+				initial, err := GetModelKeyRouteOrder("remainder-model", "default")
+				require.NoError(t, err)
+				// A save must order every current candidate.
+				savedIDs := []int64{b.KeyEntryIDs[0], a.KeyEntryIDs[0]}
+				saved, err := SaveModelKeyRouteOrder("remainder-model", "default", initial.Revision, savedIDs)
+				require.NoError(t, err)
+				assert.True(t, saved.Custom)
+				// A channel that gains the model after the save is appended.
+				c := newModelKeyRouteTestChannel(t, "remainder-c", "remainder-model", "default", 95, 2, 2)
+				order, err := GetModelKeyRouteOrder("remainder-model", "default")
+				require.NoError(t, err)
+				require.Len(t, order.Items, 4)
+				assert.Equal(t, append(slices.Clone(savedIDs), c.KeyEntryIDs[0], c.KeyEntryIDs[1]), modelKeyRouteTestEntryIDs(order))
+				assert.False(t, order.Items[0].New)
+				assert.False(t, order.Items[1].New)
+				assert.True(t, order.Items[2].New)
+				// Routing keeps the saved order and appends exactly the New Keys, without storing rows.
+				for _, memory := range []bool{false, true} {
+					common.MemoryCacheEnabled = memory
+					if memory {
+						require.NoError(t, ReloadChannelCache(context.Background()))
+					}
+					assert.Equal(t, []KeyRouteRef{{ChannelID: b.Id, EntryID: savedIDs[0]}, {ChannelID: a.Id, EntryID: savedIDs[1]}}, ModelKeyRouteFor("default", "remainder-model"))
+					assert.Equal(t, []KeyRouteRef{{ChannelID: c.Id, EntryID: c.KeyEntryIDs[0]}, {ChannelID: c.Id, EntryID: c.KeyEntryIDs[1]}}, ModelKeyRouteRemainderFor("default", "remainder-model"))
+				}
+				common.MemoryCacheEnabled = false
+				var count int64
+				require.NoError(t, db.Model(&ModelKeyRoute{}).Where("scope_key = ?", modelChannelPriorityScopeKey("remainder-model", "default")).Count(&count).Error)
+				assert.Equal(t, int64(len(savedIDs)), count, "appended Keys are not stored")
+				// A disabled Key and a Key outside the model scope are not appended.
+				updated, err := UpdateChannelKeyAllocations(c.Id, c.ChannelInfo.KeyEntryRevision, func(entries []ChannelKeyEntry) ([]ChannelKeyEntry, []ChannelKeyEntry, error) {
+					entries[1].Status = common.ChannelStatusManuallyDisabled
+					require.NoError(t, entries[0].SetKeyModels([]string{"other-model"}))
+					return entries, nil, nil
+				})
+				require.NoError(t, err)
+				assert.Len(t, updated.KeyEntryIDs, 2)
+				assert.Empty(t, ModelKeyRouteRemainderFor("default", "remainder-model"))
+				// Resetting the scope removes the saved order, so there is nothing to append.
+				current, err := GetModelKeyRouteOrder("remainder-model", "default")
+				require.NoError(t, err)
+				reset, err := ResetModelKeyRouteOrder("remainder-model", "default", current.Revision)
+				require.NoError(t, err)
+				assert.False(t, reset.Custom)
+				assert.Empty(t, ModelKeyRouteRemainderFor("default", "remainder-model"))
+			})
+
+			t.Run("new Keys retain replacement mapping in console and routing", func(t *testing.T) {
+				savedChannel := newModelKeyRouteTestChannel(t, "mapping-saved", "mapping-route-model", "default", 100, 1, 1)
+				initial, err := GetModelKeyRouteOrder("mapping-route-model", "default")
+				require.NoError(t, err)
+				_, err = SaveModelKeyRouteOrder("mapping-route-model", "default", initial.Revision, savedChannel.KeyEntryIDs)
+				require.NoError(t, err)
+
+				replacement := newModelKeyRouteTestChannel(t, "mapping-replacement", "mapping-route-model", "default", 300, 1, 2)
+				// These two maps are individually valid. Only an incorrect overlay
+				// creates a cycle; replacement must never follow the inherited edge.
+				require.NoError(t, db.Model(&Channel{}).Where("id = ?", replacement.Id).
+					Update("model_mapping", `{"Upstream-Route":"mapping-route-model"}`).Error)
+				updated, err := MutateChannelKeyEntries(t.Context(), replacement.Id, replacement.ChannelInfo.KeyEntryRevision,
+					func(_ *gorm.DB, current *Channel, entries []ChannelKeyEntry) ([]ChannelKeyEntry, []ChannelKeyEntry, error) {
+						require.NoError(t, entries[0].SetModelMapping(`{"mapping-route-model":"Upstream-Route"}`, current, KeyModelMappingReplace))
+						require.NoError(t, entries[0].SetKeyModels([]string{"Upstream-Route"}))
+						entries[1].ScopeMode, entries[1].Models = "allowlist", "[]"
+						return entries, nil, nil
+					})
+				require.NoError(t, err)
+				lower := newModelKeyRouteTestChannel(t, "mapping-lower", "mapping-route-model", "default", 200, 1, 1)
+				defer func() { common.MemoryCacheEnabled = false }()
+				for _, memory := range []bool{false, true} {
+					common.MemoryCacheEnabled = memory
+					if memory {
+						require.NoError(t, ReloadChannelCache(t.Context()))
+					}
+					assert.Equal(t, []KeyRouteRef{
+						{ChannelID: replacement.Id, EntryID: updated.KeyEntryIDs[0]},
+						{ChannelID: lower.Id, EntryID: lower.KeyEntryIDs[0]},
+					}, ModelKeyRouteRemainderFor("default", "mapping-route-model"), "replacement Key precedes lower-priority New Keys, cache=%t", memory)
+					order, err := GetModelKeyRouteOrder("mapping-route-model", "default")
+					require.NoError(t, err)
+					assert.Equal(t, []int64{savedChannel.KeyEntryIDs[0], updated.KeyEntryIDs[0], lower.KeyEntryIDs[0]}, modelKeyRouteTestEntryIDs(order))
+					assert.True(t, order.Items[1].New)
+					loaded, err := CacheGetChannel(replacement.Id)
+					require.NoError(t, err)
+					upstream, ok := loaded.RoutingUpstreamModelNameForKey(0, "mapping-route-model")
+					require.True(t, ok)
+					assert.Equal(t, "Upstream-Route", upstream)
+				}
+				var count int64
+				require.NoError(t, db.Model(&ModelKeyRoute{}).Where("model = ?", "mapping-route-model").Count(&count).Error)
+				assert.Equal(t, int64(1), count, "New Keys remain unstored")
+			})
+
 			t.Run("group scope wins and reset restores all groups in both routing modes", func(t *testing.T) {
 				a := newModelKeyRouteTestChannel(t, "scope-a", "scope-model", "default,second", 100, 1, 1)
 				b := newModelKeyRouteTestChannel(t, "scope-b", "scope-model", "default,second", 90, 1, 1)

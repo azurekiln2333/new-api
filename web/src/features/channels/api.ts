@@ -369,6 +369,18 @@ export async function updateChannelStatus(
   return res.data
 }
 
+export async function updateChannelHidden(
+  id: number,
+  hidden: boolean
+): Promise<{ success: boolean; message?: string; data?: boolean }> {
+  const res = await api.post(
+    `/api/channel/${id}/hidden`,
+    { hidden },
+    channelActionConfig()
+  )
+  return res.data
+}
+
 /**
  * Batch update channel enabled/disabled status.
  */
@@ -1015,6 +1027,40 @@ export async function setMultiKeyConcurrency(params: {
       key_entry_id: string
       rev: number
       max_concurrent_requests: number | null
+    }
+  }>
+}
+
+/** Save or clear the independent name for one allocation; the remark is untouched. */
+export async function setMultiKeyName(params: {
+  channelId: number
+  keyEntryId: string
+  expectedRev: number
+  name: string
+}): Promise<{
+  success: boolean
+  message?: string
+  data?: {
+    revision: number
+    key_entry_id: string
+    rev: number
+    name: string
+  }
+}> {
+  return manageMultiKeys({
+    channel_id: params.channelId,
+    action: 'set_key_name',
+    key_entry_id: params.keyEntryId,
+    expected_rev: params.expectedRev,
+    name: params.name,
+  }) as Promise<{
+    success: boolean
+    message?: string
+    data?: {
+      revision: number
+      key_entry_id: string
+      rev: number
+      name: string
     }
   }>
 }
