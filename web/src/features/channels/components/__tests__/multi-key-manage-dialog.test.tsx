@@ -3277,8 +3277,9 @@ test.each([1, 57])(
           await user.click(inherit)
         }
       } else {
-        if (inherit.getAttribute('aria-checked') === 'true')
+        if (inherit.getAttribute('aria-checked') === 'true') {
           await user.click(inherit)
+        }
         const input = within(editor).getByRole('textbox', {
           name: 'Concurrency limit',
         })
