@@ -38,8 +38,8 @@ import { api } from '@/lib/api'
 import { ROLE } from '@/lib/roles'
 import { useAuthStore } from '@/stores/auth-store'
 
-import { handleToggleChannelHidden } from '../../lib/channel-actions'
 import type { TaskPluginOption } from '../../api'
+import { handleToggleChannelHidden } from '../../lib/channel-actions'
 import { channelSchema, type Channel, type KeyStatus } from '../../types'
 import { ChannelActions } from '../channel-actions'
 import { ChannelsProvider, useChannels } from '../channels-provider'
@@ -153,7 +153,17 @@ const visibilityQueryKeys = [
   ['fingerprint-channel-selected', '1:100', '3'],
   ['fingerprint-channel', '1:100', '3'],
   ['models', 'channel-priority', 'models', 1, 100, true, true],
-  ['models', 'channel-priority', 'order', 'model', 'default', 1, 100, true, true],
+  [
+    'models',
+    'channel-priority',
+    'order',
+    'model',
+    'default',
+    1,
+    100,
+    true,
+    true,
+  ],
   ['models', 'key-route', 'order', 'model', 'default', 1, 100, true, true],
   ['upstream-channels'],
 ] as const
@@ -168,13 +178,19 @@ function VisibilityCacheConsumer(props: {
     staleTime: Infinity,
     retry: false,
   })
-  return <output aria-label='Visible channel snapshot'>{query.data?.join(',') ?? ''}</output>
+  return (
+    <output aria-label='Visible channel snapshot'>
+      {query.data?.join(',') ?? ''}
+    </output>
+  )
 }
 
 test.each([false, true])(
   'successful visibility toggle from hidden=%s cancels and clears every cached display projection before reuse',
   async (hidden) => {
-    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    })
     const pending: Promise<unknown>[] = []
     const signals: AbortSignal[] = []
     const completeOld: Array<(value: string[]) => void> = []
@@ -183,24 +199,35 @@ test.each([false, true])(
     try {
       for (const queryKey of visibilityQueryKeys) {
         client.setQueryData(queryKey, ['hidden-channel-label'])
-        pending.push(client.fetchQuery({
-          queryKey,
-          staleTime: 0,
-          queryFn: ({ signal }) => {
-            signals.push(signal)
-            return new Promise<string[]>((resolve) => completeOld.push(resolve))
-          },
-        }).catch(() => undefined))
+        pending.push(
+          client
+            .fetchQuery({
+              queryKey,
+              staleTime: 0,
+              queryFn: ({ signal }) => {
+                signals.push(signal)
+                return new Promise<string[]>((resolve) =>
+                  completeOld.push(resolve)
+                )
+              },
+            })
+            .catch(() => undefined)
+        )
       }
       expect(signals).toHaveLength(visibilityQueryKeys.length)
       await handleToggleChannelHidden(3, hidden, client, onSuccess)
       expect(onSuccess).toHaveBeenCalledTimes(1)
-      expect(api.post).toHaveBeenCalledWith('/api/channel/3/hidden', { hidden: !hidden }, expect.anything())
+      expect(api.post).toHaveBeenCalledWith(
+        '/api/channel/3/hidden',
+        { hidden: !hidden },
+        expect.anything()
+      )
       for (const signal of signals) expect(signal.aborted).toBe(true)
       for (const queryKey of visibilityQueryKeys) {
         expect(client.getQueryData(queryKey)).toBeUndefined()
       }
-      for (const complete of completeOld) complete(['late-hidden-channel-label'])
+      for (const complete of completeOld)
+        complete(['late-hidden-channel-label'])
       await Promise.all(pending)
       for (const queryKey of visibilityQueryKeys) {
         expect(client.getQueryData(queryKey)).toBeUndefined()
@@ -214,16 +241,29 @@ test.each([false, true])(
 )
 
 test('Hide clears a mounted selected label before the active refetch resolves and ignores the cancelled old response', async () => {
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  })
   const queryKey = ['usage-log-channel-label', 1, 100, true, '3'] as const
   const unrelated = ['playground-models', 1, 100, true, 'default'] as const
   client.setQueryData(unrelated, ['ordinary-user-model'])
   client.setQueryData(queryKey, ['hidden-channel-label'])
   let completeOld!: (value: string[]) => void
   let completeFresh!: (value: string[]) => void
-  const read = vi.fn<(signal: AbortSignal) => Promise<string[]>>()
-    .mockImplementationOnce(() => new Promise((resolve) => { completeOld = resolve }))
-    .mockImplementationOnce(() => new Promise((resolve) => { completeFresh = resolve }))
+  const read = vi
+    .fn<(signal: AbortSignal) => Promise<string[]>>()
+    .mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          completeOld = resolve
+        })
+    )
+    .mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          completeFresh = resolve
+        })
+    )
   vi.spyOn(api, 'post').mockResolvedValue({ data: { success: true } })
   let refresh: Promise<void> | undefined
   let hide: Promise<void> | undefined
@@ -233,18 +273,34 @@ test('Hide clears a mounted selected label before the active refetch resolves an
     </QueryClientProvider>
   )
   try {
-    expect(screen.getByLabelText('Visible channel snapshot')).toHaveTextContent('hidden-channel-label')
-    act(() => { refresh = client.refetchQueries({ queryKey, exact: true }) })
+    expect(screen.getByLabelText('Visible channel snapshot')).toHaveTextContent(
+      'hidden-channel-label'
+    )
+    act(() => {
+      refresh = client.refetchQueries({ queryKey, exact: true })
+    })
     await waitFor(() => expect(completeOld).toBeTypeOf('function'))
     const signal = read.mock.calls[0][0]
-    act(() => { hide = handleToggleChannelHidden(3, false, client) })
+    act(() => {
+      hide = handleToggleChannelHidden(3, false, client)
+    })
     await waitFor(() => expect(completeFresh).toBeTypeOf('function'))
     expect(signal.aborted).toBe(true)
-    expect(screen.getByLabelText('Visible channel snapshot')).toBeEmptyDOMElement()
+    expect(
+      screen.getByLabelText('Visible channel snapshot')
+    ).toBeEmptyDOMElement()
     expect(client.getQueryData(unrelated)).toEqual(['ordinary-user-model'])
-    await act(async () => { completeOld(['late-hidden-channel-label']); await refresh })
-    expect(screen.getByLabelText('Visible channel snapshot')).toBeEmptyDOMElement()
-    await act(async () => { completeFresh(['visible-channel-label']); await hide })
+    await act(async () => {
+      completeOld(['late-hidden-channel-label'])
+      await refresh
+    })
+    expect(
+      screen.getByLabelText('Visible channel snapshot')
+    ).toBeEmptyDOMElement()
+    await act(async () => {
+      completeFresh(['visible-channel-label'])
+      await hide
+    })
     expect(await screen.findByText('visible-channel-label')).toBeVisible()
   } finally {
     view.unmount()
@@ -258,9 +314,12 @@ test('Hide clears a mounted selected label before the active refetch resolves an
 test('a rejected Hide preserves every successful channel display snapshot and does not invoke success', async () => {
   const client = new QueryClient()
   const onSuccess = vi.fn()
-  vi.spyOn(api, 'post').mockResolvedValue({ data: { success: false, message: 'Visibility change rejected' } })
+  vi.spyOn(api, 'post').mockResolvedValue({
+    data: { success: false, message: 'Visibility change rejected' },
+  })
   try {
-    for (const queryKey of visibilityQueryKeys) client.setQueryData(queryKey, ['visible-channel-label'])
+    for (const queryKey of visibilityQueryKeys)
+      client.setQueryData(queryKey, ['visible-channel-label'])
     await handleToggleChannelHidden(3, false, client, onSuccess)
     expect(onSuccess).not.toHaveBeenCalled()
     for (const queryKey of visibilityQueryKeys) {

@@ -36,8 +36,8 @@ import { useAuthStore } from '@/stores/auth-store'
 
 import * as api from '../../api'
 import { PlaygroundInput } from '../../components/input/playground-input'
-import { Playground } from '../../index'
 import { DEFAULT_PARAMETER_ENABLED, STORAGE_KEYS } from '../../constants'
+import { Playground } from '../../index'
 import type { Message } from '../../types'
 import { usePlaygroundOptions } from '../use-playground-options'
 import { usePlaygroundState } from '../use-playground-state'
@@ -55,9 +55,21 @@ type ChannelOptionsPage = {
 
 const channelNavigationApi = vi.hoisted(() => ({
   getPlaygroundChannelOptions:
-    vi.fn<(group: string, params: { page_size: number; cursor?: number; keyword?: string }, signal?: AbortSignal) => Promise<ChannelOptionsPage>>(),
+    vi.fn<
+      (
+        group: string,
+        params: { page_size: number; cursor?: number; keyword?: string },
+        signal?: AbortSignal
+      ) => Promise<ChannelOptionsPage>
+    >(),
   getSelectedPlaygroundChannel:
-    vi.fn<(group: string, channelId: number, signal?: AbortSignal) => Promise<{ id: number; name: string; models: string[] } | null>>(),
+    vi.fn<
+      (
+        group: string,
+        channelId: number,
+        signal?: AbortSignal
+      ) => Promise<{ id: number; name: string; models: string[] } | null>
+    >(),
 }))
 
 vi.mock('../../api', () => ({
@@ -76,16 +88,20 @@ beforeEach(() => {
     configurable: true,
     value: () => undefined,
   })
-  channelNavigationApi.getPlaygroundChannelOptions.mockReset().mockResolvedValue({
-    items: [{ id: 12, name: 'Scoped channel' }],
-    next_cursor: null,
-    has_more: false,
-  })
-  channelNavigationApi.getSelectedPlaygroundChannel.mockReset().mockResolvedValue({
-    id: 12,
-    name: 'Scoped channel',
-    models: ['model-b'],
-  })
+  channelNavigationApi.getPlaygroundChannelOptions
+    .mockReset()
+    .mockResolvedValue({
+      items: [{ id: 12, name: 'Scoped channel' }],
+      next_cursor: null,
+      has_more: false,
+    })
+  channelNavigationApi.getSelectedPlaygroundChannel
+    .mockReset()
+    .mockResolvedValue({
+      id: 12,
+      name: 'Scoped channel',
+      models: ['model-b'],
+    })
   useAuthStore.getState().auth.setUser({ id: 1, username: 'admin', role: 100 })
   vi.mocked(api.getUserGroups).mockResolvedValue([
     { value: 'default', label: 'Default', ratio: 1 },
@@ -108,7 +124,11 @@ afterEach(() => {
   vi.useRealTimers()
   vi.unstubAllGlobals()
   if (pointerCapture) {
-    Object.defineProperty(HTMLElement.prototype, 'setPointerCapture', pointerCapture)
+    Object.defineProperty(
+      HTMLElement.prototype,
+      'setPointerCapture',
+      pointerCapture
+    )
   } else {
     Reflect.deleteProperty(HTMLElement.prototype, 'setPointerCapture')
   }
@@ -149,7 +169,9 @@ test('filters models to the selected channel and preserves a valid selection', a
   ])
   expect(view.updateConfig).not.toHaveBeenCalled()
   expect(view.result.current.channels).toEqual([])
-  expect(channelNavigationApi.getPlaygroundChannelOptions).not.toHaveBeenCalled()
+  expect(
+    channelNavigationApi.getPlaygroundChannelOptions
+  ).not.toHaveBeenCalled()
 })
 
 test('keeps an unavailable explicit pin and blocks sending instead of routing elsewhere', async () => {
@@ -172,8 +194,12 @@ test('does not query channel metadata for regular users and rejects forged local
   const view = setup(12)
   await waitFor(() => expect(api.getUserModels).toHaveBeenCalled())
   expect(api.getPlaygroundChannels).not.toHaveBeenCalled()
-  expect(channelNavigationApi.getPlaygroundChannelOptions).not.toHaveBeenCalled()
-  expect(channelNavigationApi.getSelectedPlaygroundChannel).not.toHaveBeenCalled()
+  expect(
+    channelNavigationApi.getPlaygroundChannelOptions
+  ).not.toHaveBeenCalled()
+  expect(
+    channelNavigationApi.getSelectedPlaygroundChannel
+  ).not.toHaveBeenCalled()
   expect(view.result.current.channels).toBeUndefined()
   expect(view.result.current.channelUnavailable).toBe(true)
   expect(view.result.current.canSend).toBe(false)
@@ -266,13 +292,13 @@ test('a pending or failed selected read blocks a pin without choosing a fallback
   await act(async () => {
     rejectChannels(new Error('Failed to load playground channels'))
   })
-  await waitFor(() =>
-    expect(view.result.current.channelUnavailable).toBe(true)
-  )
+  await waitFor(() => expect(view.result.current.channelUnavailable).toBe(true))
   expect(view.result.current.canSend).toBe(false)
   expect(view.result.current.models).toEqual([])
   expect(view.updateConfig).not.toHaveBeenCalled()
-  expect(channelNavigationApi.getPlaygroundChannelOptions).not.toHaveBeenCalled()
+  expect(
+    channelNavigationApi.getPlaygroundChannelOptions
+  ).not.toHaveBeenCalled()
 })
 
 test('hydrates the current pin for a new group and ignores the cancelled previous-group response', async () => {
@@ -281,14 +307,20 @@ test('hydrates the current pin for a new group and ignores the cancelled previou
     { value: 'auto', label: 'Auto', ratio: 'auto' },
   ])
   let resolveDefault!: (channel: api.PlaygroundChannelOption) => void
-  channelNavigationApi.getSelectedPlaygroundChannel.mockImplementation((group) => {
-    if (group === 'default') {
-      return new Promise((resolve) => {
-        resolveDefault = resolve
+  channelNavigationApi.getSelectedPlaygroundChannel.mockImplementation(
+    (group) => {
+      if (group === 'default') {
+        return new Promise((resolve) => {
+          resolveDefault = resolve
+        })
+      }
+      return Promise.resolve({
+        id: 12,
+        name: 'Auto channel',
+        models: ['model-a'],
       })
     }
-    return Promise.resolve({ id: 12, name: 'Auto channel', models: ['model-a'] })
-  })
+  )
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   })
@@ -314,22 +346,31 @@ test('hydrates the current pin for a new group and ignores the cancelled previou
     }
   )
   await waitFor(() => expect(resolveDefault).toBeTypeOf('function'))
-  const defaultSignal = channelNavigationApi.getSelectedPlaygroundChannel.mock.calls[0][2]
+  const defaultSignal =
+    channelNavigationApi.getSelectedPlaygroundChannel.mock.calls[0][2]
   expect(defaultSignal).toBeInstanceOf(AbortSignal)
   view.rerender({ group: 'auto' })
   expect(view.result.current.models).toEqual([])
   expect(view.result.current.canSend).toBe(false)
   await waitFor(() => expect(view.result.current.canSend).toBe(true))
   expect(defaultSignal?.aborted).toBe(true)
-  expect(channelNavigationApi.getSelectedPlaygroundChannel).toHaveBeenLastCalledWith(
-    'auto', 12, expect.any(AbortSignal)
-  )
+  expect(
+    channelNavigationApi.getSelectedPlaygroundChannel
+  ).toHaveBeenLastCalledWith('auto', 12, expect.any(AbortSignal))
   await act(async () => {
-    resolveDefault({ id: 12, name: 'Previous group channel', models: ['model-b'] })
+    resolveDefault({
+      id: 12,
+      name: 'Previous group channel',
+      models: ['model-b'],
+    })
   })
-  expect(view.result.current.models).toEqual([{ label: 'model-a', value: 'model-a' }])
+  expect(view.result.current.models).toEqual([
+    { label: 'model-a', value: 'model-a' },
+  ])
   expect(updateConfig).not.toHaveBeenCalled()
-  expect(channelNavigationApi.getPlaygroundChannelOptions).not.toHaveBeenCalled()
+  expect(
+    channelNavigationApi.getPlaygroundChannelOptions
+  ).not.toHaveBeenCalled()
 })
 
 test.each(['account', 'role', 'permission', 'group'] as const)(
@@ -351,7 +392,9 @@ test.each(['account', 'role', 'permission', 'group'] as const)(
       has_more: false,
     })
     channelNavigationApi.getSelectedPlaygroundChannel.mockResolvedValue({
-      id: 12, name: 'Private channel', models: ['private-bound-model'],
+      id: 12,
+      name: 'Private channel',
+      models: ['private-bound-model'],
     })
     const client = new QueryClient({
       defaultOptions: { queries: { retry: false } },
@@ -405,8 +448,10 @@ test.each(['account', 'role', 'permission', 'group'] as const)(
     )
     const modelCalls = vi.mocked(api.getUserModels).mock.calls.length
     const groupCalls = vi.mocked(api.getUserGroups).mock.calls.length
-    const channelCalls = channelNavigationApi.getPlaygroundChannelOptions.mock.calls.length
-    const selectedCalls = channelNavigationApi.getSelectedPlaygroundChannel.mock.calls.length
+    const channelCalls =
+      channelNavigationApi.getPlaygroundChannelOptions.mock.calls.length
+    const selectedCalls =
+      channelNavigationApi.getSelectedPlaygroundChannel.mock.calls.length
     if (change === 'group') {
       await user.click(trigger)
       commits.length = 0
@@ -459,8 +504,12 @@ test.each(['account', 'role', 'permission', 'group'] as const)(
       if (change !== 'group') expect(text).not.toContain('Original group')
     }
     if (change === 'role' || change === 'permission') {
-      expect(channelNavigationApi.getPlaygroundChannelOptions).toHaveBeenCalledTimes(channelCalls)
-      expect(channelNavigationApi.getSelectedPlaygroundChannel).toHaveBeenCalledTimes(selectedCalls)
+      expect(
+        channelNavigationApi.getPlaygroundChannelOptions
+      ).toHaveBeenCalledTimes(channelCalls)
+      expect(
+        channelNavigationApi.getSelectedPlaygroundChannel
+      ).toHaveBeenCalledTimes(selectedCalls)
     }
   }
 )
@@ -550,35 +599,54 @@ test('channel API consumes the successful wire envelope and rejects malformed da
 
 test('additive channel APIs preserve the bounded wire contract, independent selected hydration and cancellation', async () => {
   const actual = await vi.importActual<Record<string, unknown>>('../../api')
-  expect(actual.getPlaygroundChannelOptions, 'bounded candidate reader').toBeTypeOf('function')
-  expect(actual.getSelectedPlaygroundChannel, 'independent selected reader').toBeTypeOf('function')
+  expect(
+    actual.getPlaygroundChannelOptions,
+    'bounded candidate reader'
+  ).toBeTypeOf('function')
+  expect(
+    actual.getSelectedPlaygroundChannel,
+    'independent selected reader'
+  ).toBeTypeOf('function')
   const options = actual.getPlaygroundChannelOptions as (
     group: string,
     params: { page_size: number; cursor?: number; keyword?: string },
     signal: AbortSignal
   ) => Promise<ChannelOptionsPage>
   const selected = actual.getSelectedPlaygroundChannel as (
-    group: string, channelId: number, signal: AbortSignal
+    group: string,
+    channelId: number,
+    signal: AbortSignal
   ) => Promise<api.PlaygroundChannelOption | null>
   const get = vi.spyOn(httpClient, 'get')
   const signal = new AbortController().signal
   const continuation = { items: [], next_cursor: 250, has_more: true }
   get.mockResolvedValueOnce({ data: { success: true, data: continuation } })
-  await expect(options('auto', { page_size: 30, keyword: 'backup' }, signal)).resolves.toEqual(continuation)
+  await expect(
+    options('auto', { page_size: 30, keyword: 'backup' }, signal)
+  ).resolves.toEqual(continuation)
   expect(get).toHaveBeenLastCalledWith('/pg/channels/options', {
-    params: { group: 'auto', page_size: 30, keyword: 'backup' }, signal,
+    params: { group: 'auto', page_size: 30, keyword: 'backup' },
+    signal,
   })
-  const final = { items: [{ id: 12, name: 'Scoped channel' }], next_cursor: null, has_more: false }
+  const final = {
+    items: [{ id: 12, name: 'Scoped channel' }],
+    next_cursor: null,
+    has_more: false,
+  }
   get.mockResolvedValueOnce({ data: { success: true, data: final } })
-  await expect(options('auto', { page_size: 30, cursor: 250 }, signal)).resolves.toEqual(final)
+  await expect(
+    options('auto', { page_size: 30, cursor: 250 }, signal)
+  ).resolves.toEqual(final)
   expect(get).toHaveBeenLastCalledWith('/pg/channels/options', {
-    params: { group: 'auto', page_size: 30, cursor: 250 }, signal,
+    params: { group: 'auto', page_size: 30, cursor: 250 },
+    signal,
   })
   const channel = { id: 12, name: 'Scoped channel', models: ['model-b'] }
   get.mockResolvedValueOnce({ data: { success: true, data: channel } })
   await expect(selected('auto', 12, signal)).resolves.toEqual(channel)
   expect(get).toHaveBeenLastCalledWith('/pg/channels/selected', {
-    params: { group: 'auto', channel_id: 12 }, signal,
+    params: { group: 'auto', channel_id: 12 },
+    signal,
   })
   get.mockResolvedValueOnce({ data: { success: true, data: null } })
   await expect(selected('auto', 12, signal)).resolves.toBeNull()
@@ -586,13 +654,23 @@ test('additive channel APIs preserve the bounded wire contract, independent sele
 
 test('additive channel decoders reject malformed successes and nondecreasing cursors rather than accepting partial navigation', async () => {
   const actual = await vi.importActual<Record<string, unknown>>('../../api')
-  expect(actual.getPlaygroundChannelOptions, 'bounded candidate reader').toBeTypeOf('function')
-  expect(actual.getSelectedPlaygroundChannel, 'independent selected reader').toBeTypeOf('function')
+  expect(
+    actual.getPlaygroundChannelOptions,
+    'bounded candidate reader'
+  ).toBeTypeOf('function')
+  expect(
+    actual.getSelectedPlaygroundChannel,
+    'independent selected reader'
+  ).toBeTypeOf('function')
   const options = actual.getPlaygroundChannelOptions as (
-    group: string, params: { page_size: number; cursor: number }, signal: AbortSignal
+    group: string,
+    params: { page_size: number; cursor: number },
+    signal: AbortSignal
   ) => Promise<ChannelOptionsPage>
   const selected = actual.getSelectedPlaygroundChannel as (
-    group: string, channelId: number, signal: AbortSignal
+    group: string,
+    channelId: number,
+    signal: AbortSignal
   ) => Promise<api.PlaygroundChannelOption | null>
   const get = vi.spyOn(httpClient, 'get')
   const signal = new AbortController().signal
@@ -601,24 +679,49 @@ test('additive channel decoders reject malformed successes and nondecreasing cur
     { data: { items: [], next_cursor: null, has_more: false } },
     { success: true },
     { success: true, data: [] },
-    { success: true, data: { items: null, next_cursor: null, has_more: false } },
-    { success: true, data: { items: [{ id: 0, name: 'Invalid' }], next_cursor: null, has_more: false } },
-    { success: true, data: { items: [{ id: 12, name: null }], next_cursor: null, has_more: false } },
-    ...[0, -1, 1.5, '12', Number.MAX_SAFE_INTEGER + 1, 250, 251].map((cursor) => ({
-      success: true, data: { items: [], next_cursor: cursor, has_more: true },
-    })),
+    {
+      success: true,
+      data: { items: null, next_cursor: null, has_more: false },
+    },
+    {
+      success: true,
+      data: {
+        items: [{ id: 0, name: 'Invalid' }],
+        next_cursor: null,
+        has_more: false,
+      },
+    },
+    {
+      success: true,
+      data: {
+        items: [{ id: 12, name: null }],
+        next_cursor: null,
+        has_more: false,
+      },
+    },
+    ...[0, -1, 1.5, '12', Number.MAX_SAFE_INTEGER + 1, 250, 251].map(
+      (cursor) => ({
+        success: true,
+        data: { items: [], next_cursor: cursor, has_more: true },
+      })
+    ),
     { success: true, data: { items: [], next_cursor: null, has_more: true } },
     { success: true, data: { items: [], next_cursor: 12, has_more: false } },
     { success: true, data: { items: [], next_cursor: 12, has_more: 'true' } },
   ]) {
     get.mockResolvedValueOnce({ data })
-    await expect(options('default', { page_size: 30, cursor: 250 }, signal)).rejects.toThrow()
+    await expect(
+      options('default', { page_size: 30, cursor: 250 }, signal)
+    ).rejects.toThrow()
   }
   for (const data of [
     { success: false, message: 'Selected read rejected' },
     { success: true },
     { success: true, data: [] },
-    { success: true, data: { id: 13, name: 'Wrong channel', models: ['model-b'] } },
+    {
+      success: true,
+      data: { id: 13, name: 'Wrong channel', models: ['model-b'] },
+    },
     { success: true, data: { id: 12, name: 'Invalid models', models: null } },
     { success: true, data: { id: 12, name: 'Invalid model', models: [false] } },
   ]) {
@@ -664,13 +767,27 @@ test('a regular user with channel permissions sees only groups even with cached 
     [{ id: 99, name: 'Private channel outside group', models: ['model-b'] }]
   )
   for (const [key, data] of [
-    [['playground-channel-options', 2, 1, false, 'default', ''], {
-      pages: [{ items: [{ id: 99, name: 'Private channel outside group' }], next_cursor: null, has_more: false }],
-      pageParams: [undefined],
-    }],
-    [['playground-channel-selected', 2, 1, false, 'default', 99], {
-      id: 99, name: 'Private channel outside group', models: ['private-model'],
-    }],
+    [
+      ['playground-channel-options', 2, 1, false, 'default', ''],
+      {
+        pages: [
+          {
+            items: [{ id: 99, name: 'Private channel outside group' }],
+            next_cursor: null,
+            has_more: false,
+          },
+        ],
+        pageParams: [undefined],
+      },
+    ],
+    [
+      ['playground-channel-selected', 2, 1, false, 'default', 99],
+      {
+        id: 99,
+        name: 'Private channel outside group',
+        models: ['private-model'],
+      },
+    ],
   ] as const) {
     client.setQueryData(key, data)
   }
@@ -695,8 +812,12 @@ test('a regular user with channel permissions sees only groups even with cached 
     screen.queryByText(/Private channel|Channel #99/)
   ).not.toBeInTheDocument()
   expect(api.getPlaygroundChannels).not.toHaveBeenCalled()
-  expect(channelNavigationApi.getPlaygroundChannelOptions).not.toHaveBeenCalled()
-  expect(channelNavigationApi.getSelectedPlaygroundChannel).not.toHaveBeenCalled()
+  expect(
+    channelNavigationApi.getPlaygroundChannelOptions
+  ).not.toHaveBeenCalled()
+  expect(
+    channelNavigationApi.getSelectedPlaygroundChannel
+  ).not.toHaveBeenCalled()
 })
 
 test('removes the selected channel and navigation immediately after an administrator is demoted', async () => {
@@ -717,8 +838,10 @@ test('removes the selected channel and navigation immediately after an administr
     await screen.findByRole('button', { name: 'Scoped channel' })
   )
   await waitFor(() => expect(trigger).toHaveTextContent('Scoped channel'))
-  const requestCount = channelNavigationApi.getPlaygroundChannelOptions.mock.calls.length
-  const selectedCount = channelNavigationApi.getSelectedPlaygroundChannel.mock.calls.length
+  const requestCount =
+    channelNavigationApi.getPlaygroundChannelOptions.mock.calls.length
+  const selectedCount =
+    channelNavigationApi.getSelectedPlaygroundChannel.mock.calls.length
 
   act(() =>
     useAuthStore.getState().auth.setUser({
@@ -735,8 +858,12 @@ test('removes the selected channel and navigation immediately after an administr
   expect(
     screen.queryByRole('button', { name: 'Channels' })
   ).not.toBeInTheDocument()
-  expect(channelNavigationApi.getPlaygroundChannelOptions).toHaveBeenCalledTimes(requestCount)
-  expect(channelNavigationApi.getSelectedPlaygroundChannel).toHaveBeenCalledTimes(selectedCount)
+  expect(
+    channelNavigationApi.getPlaygroundChannelOptions
+  ).toHaveBeenCalledTimes(requestCount)
+  expect(
+    channelNavigationApi.getSelectedPlaygroundChannel
+  ).toHaveBeenCalledTimes(selectedCount)
   await waitFor(() => expect(trigger).toHaveTextContent('Default'))
 })
 
@@ -752,7 +879,9 @@ function ChannelNavigationInputHarness() {
   })
   return (
     <>
-      <output aria-label='Pinned channel'>{state.config.channel_id ?? ''}</output>
+      <output aria-label='Pinned channel'>
+        {state.config.channel_id ?? ''}
+      </output>
       <output aria-label='Can send'>{String(options.canSend)}</output>
       <PlaygroundInput
         config={state.config}
@@ -793,23 +922,31 @@ function renderChannelNavigationInput() {
 
 test('closed Playground channel navigation loads no full catalog or candidate page', async () => {
   renderChannelNavigationInput()
-  await waitFor(() => expect(screen.getByLabelText('Can send')).toHaveTextContent('true'))
+  await waitFor(() =>
+    expect(screen.getByLabelText('Can send')).toHaveTextContent('true')
+  )
   expect(api.getPlaygroundChannels).not.toHaveBeenCalled()
-  expect(channelNavigationApi.getPlaygroundChannelOptions).not.toHaveBeenCalled()
-  expect(channelNavigationApi.getSelectedPlaygroundChannel).not.toHaveBeenCalled()
+  expect(
+    channelNavigationApi.getPlaygroundChannelOptions
+  ).not.toHaveBeenCalled()
+  expect(
+    channelNavigationApi.getSelectedPlaygroundChannel
+  ).not.toHaveBeenCalled()
 })
 
 test('a numeric Playground pin hydrates while closed without fetching candidates', async () => {
   const view = setup(12)
   await waitFor(() => expect(view.result.current.canSend).toBe(true))
-  expect(channelNavigationApi.getSelectedPlaygroundChannel).toHaveBeenCalledExactlyOnceWith(
-    'default',
-    12,
-    expect.any(AbortSignal)
-  )
-  expect(channelNavigationApi.getPlaygroundChannelOptions).not.toHaveBeenCalled()
+  expect(
+    channelNavigationApi.getSelectedPlaygroundChannel
+  ).toHaveBeenCalledExactlyOnceWith('default', 12, expect.any(AbortSignal))
+  expect(
+    channelNavigationApi.getPlaygroundChannelOptions
+  ).not.toHaveBeenCalled()
   expect(api.getPlaygroundChannels).not.toHaveBeenCalled()
-  expect(view.result.current.models).toEqual([{ label: 'model-b', value: 'model-b' }])
+  expect(view.result.current.models).toEqual([
+    { label: 'model-b', value: 'model-b' },
+  ])
   expect(view.updateConfig).not.toHaveBeenCalled()
 })
 
@@ -817,18 +954,28 @@ test.each(['pending', 'error', 'unavailable'] as const)(
   'an independent %s pin hydration keeps the numeric pin blocked without an Auto fallback',
   async (outcome) => {
     if (outcome === 'pending') {
-      channelNavigationApi.getSelectedPlaygroundChannel.mockReturnValue(new Promise(() => {}))
+      channelNavigationApi.getSelectedPlaygroundChannel.mockReturnValue(
+        new Promise(() => {})
+      )
     } else if (outcome === 'error') {
-      channelNavigationApi.getSelectedPlaygroundChannel.mockRejectedValue(new Error('Selected channel read failed'))
+      channelNavigationApi.getSelectedPlaygroundChannel.mockRejectedValue(
+        new Error('Selected channel read failed')
+      )
     } else {
       channelNavigationApi.getSelectedPlaygroundChannel.mockResolvedValue(null)
     }
     const view = setup(12)
-    await waitFor(() => expect(channelNavigationApi.getSelectedPlaygroundChannel).toHaveBeenCalled())
+    await waitFor(() =>
+      expect(
+        channelNavigationApi.getSelectedPlaygroundChannel
+      ).toHaveBeenCalled()
+    )
     expect(view.result.current.canSend).toBe(false)
     expect(view.result.current.models).toEqual([])
     expect(view.updateConfig).not.toHaveBeenCalled()
-    expect(channelNavigationApi.getPlaygroundChannelOptions).not.toHaveBeenCalled()
+    expect(
+      channelNavigationApi.getPlaygroundChannelOptions
+    ).not.toHaveBeenCalled()
   }
 )
 
@@ -840,7 +987,9 @@ test.each([
   async ({ width, triggerIndex }) => {
     vi.stubGlobal('innerWidth', width)
     channelNavigationApi.getPlaygroundChannelOptions.mockResolvedValueOnce({
-      items: [], next_cursor: 250, has_more: true,
+      items: [],
+      next_cursor: 250,
+      has_more: true,
     })
     let completeNextPage!: (page: {
       items: { id: number; name: string }[]
@@ -848,38 +997,65 @@ test.each([
       has_more: boolean
     }) => void
     channelNavigationApi.getPlaygroundChannelOptions.mockImplementationOnce(
-      () => new Promise((resolve) => { completeNextPage = resolve })
+      () =>
+        new Promise((resolve) => {
+          completeNextPage = resolve
+        })
     )
     renderChannelNavigationInput()
     const user = userEvent.setup()
-    await waitFor(() => expect(screen.getByLabelText('Can send')).toHaveTextContent('true'))
+    await waitFor(() =>
+      expect(screen.getByLabelText('Can send')).toHaveTextContent('true')
+    )
     const triggers = screen.getAllByRole('combobox')
     expect(triggers).toHaveLength(2)
     await user.click(triggers[triggerIndex])
     await user.click(screen.getByRole('button', { name: 'Channels' }))
     const loadMore = await screen.findByRole('button', { name: 'Load more' })
     expect(screen.queryByText('No channels available')).not.toBeInTheDocument()
-    expect(channelNavigationApi.getPlaygroundChannelOptions).toHaveBeenCalledExactlyOnceWith(
-      'default', { page_size: 30 }, expect.any(AbortSignal)
+    expect(
+      channelNavigationApi.getPlaygroundChannelOptions
+    ).toHaveBeenCalledExactlyOnceWith(
+      'default',
+      { page_size: 30 },
+      expect.any(AbortSignal)
     )
     await user.click(loadMore)
     await waitFor(() => expect(completeNextPage).toBeTypeOf('function'))
-    expect(channelNavigationApi.getPlaygroundChannelOptions).toHaveBeenLastCalledWith(
-      'default', { page_size: 30, cursor: 250 }, expect.any(AbortSignal)
+    expect(
+      channelNavigationApi.getPlaygroundChannelOptions
+    ).toHaveBeenLastCalledWith(
+      'default',
+      { page_size: 30, cursor: 250 },
+      expect.any(AbortSignal)
     )
     expect(loadMore).toBeDisabled()
     await user.click(loadMore)
-    expect(channelNavigationApi.getPlaygroundChannelOptions).toHaveBeenCalledTimes(2)
-    await act(async () => completeNextPage({
-      items: [{ id: 12, name: 'Scoped channel' }], next_cursor: null, has_more: false,
-    }))
-    await user.click(await screen.findByRole('button', { name: 'Scoped channel' }))
-    await waitFor(() => expect(screen.getByLabelText('Pinned channel')).toHaveTextContent('12'))
-    await waitFor(() => expect(screen.getByLabelText('Can send')).toHaveTextContent('true'))
-    expect(channelNavigationApi.getSelectedPlaygroundChannel).toHaveBeenCalledWith(
-      'default', 12, expect.any(AbortSignal)
+    expect(
+      channelNavigationApi.getPlaygroundChannelOptions
+    ).toHaveBeenCalledTimes(2)
+    await act(async () =>
+      completeNextPage({
+        items: [{ id: 12, name: 'Scoped channel' }],
+        next_cursor: null,
+        has_more: false,
+      })
     )
-    expect(screen.queryByRole('button', { name: 'Load more' })).not.toBeInTheDocument()
+    await user.click(
+      await screen.findByRole('button', { name: 'Scoped channel' })
+    )
+    await waitFor(() =>
+      expect(screen.getByLabelText('Pinned channel')).toHaveTextContent('12')
+    )
+    await waitFor(() =>
+      expect(screen.getByLabelText('Can send')).toHaveTextContent('true')
+    )
+    expect(
+      channelNavigationApi.getSelectedPlaygroundChannel
+    ).toHaveBeenCalledWith('default', 12, expect.any(AbortSignal))
+    expect(
+      screen.queryByRole('button', { name: 'Load more' })
+    ).not.toBeInTheDocument()
     expect(api.getPlaygroundChannels).not.toHaveBeenCalled()
   }
 )
@@ -890,127 +1066,256 @@ test('a failed selected hydration offers Retry without clearing the pin or reloa
     .mockResolvedValue({ id: 12, name: 'Scoped channel', models: ['model-b'] })
   const user = userEvent.setup()
   renderChannelNavigationInput()
-  await waitFor(() => expect(screen.getByLabelText('Can send')).toHaveTextContent('true'))
+  await waitFor(() =>
+    expect(screen.getByLabelText('Can send')).toHaveTextContent('true')
+  )
   await user.click(screen.getAllByRole('combobox')[1])
   await user.click(screen.getByRole('button', { name: 'Channels' }))
-  await user.click(await screen.findByRole('button', { name: 'Scoped channel' }))
-  expect(await screen.findByText('Selected hydration unavailable')).toBeVisible()
+  await user.click(
+    await screen.findByRole('button', { name: 'Scoped channel' })
+  )
+  expect(
+    await screen.findByText('Selected hydration unavailable')
+  ).toBeVisible()
   expect(screen.getByLabelText('Pinned channel')).toHaveTextContent('12')
   expect(screen.getByLabelText('Can send')).toHaveTextContent('false')
   await user.click(screen.getByRole('button', { name: 'Retry' }))
-  await waitFor(() => expect(screen.getByLabelText('Can send')).toHaveTextContent('true'))
+  await waitFor(() =>
+    expect(screen.getByLabelText('Can send')).toHaveTextContent('true')
+  )
   expect(screen.getByLabelText('Pinned channel')).toHaveTextContent('12')
-  expect(channelNavigationApi.getSelectedPlaygroundChannel).toHaveBeenCalledTimes(2)
-  expect(channelNavigationApi.getPlaygroundChannelOptions).toHaveBeenCalledTimes(1)
+  expect(
+    channelNavigationApi.getSelectedPlaygroundChannel
+  ).toHaveBeenCalledTimes(2)
+  expect(
+    channelNavigationApi.getPlaygroundChannelOptions
+  ).toHaveBeenCalledTimes(1)
 })
 
 test('Playground channel search waits 300ms and replaces candidates without changing a hydrated pin', async () => {
   renderChannelNavigationInput()
   const user = userEvent.setup()
-  await waitFor(() => expect(screen.getByLabelText('Can send')).toHaveTextContent('true'))
+  await waitFor(() =>
+    expect(screen.getByLabelText('Can send')).toHaveTextContent('true')
+  )
   await user.click(screen.getAllByRole('combobox')[1])
   await user.click(screen.getByRole('button', { name: 'Channels' }))
-  await user.click(await screen.findByRole('button', { name: 'Scoped channel' }))
-  await waitFor(() => expect(screen.getByLabelText('Pinned channel')).toHaveTextContent('12'))
+  await user.click(
+    await screen.findByRole('button', { name: 'Scoped channel' })
+  )
+  await waitFor(() =>
+    expect(screen.getByLabelText('Pinned channel')).toHaveTextContent('12')
+  )
   const search = screen.getByRole('textbox', { name: 'Search channels' })
   channelNavigationApi.getPlaygroundChannelOptions.mockResolvedValueOnce({
-    items: [{ id: 8, name: 'Backup channel' }], next_cursor: null, has_more: false,
+    items: [{ id: 8, name: 'Backup channel' }],
+    next_cursor: null,
+    has_more: false,
   })
   vi.useFakeTimers()
   fireEvent.change(search, { target: { value: 'back' } })
   fireEvent.change(search, { target: { value: 'backup' } })
-  await act(async () => { await vi.advanceTimersByTimeAsync(299) })
-  expect(channelNavigationApi.getPlaygroundChannelOptions).toHaveBeenCalledTimes(1)
-  await act(async () => { await vi.advanceTimersByTimeAsync(1) })
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(299)
+  })
+  expect(
+    channelNavigationApi.getPlaygroundChannelOptions
+  ).toHaveBeenCalledTimes(1)
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(1)
+  })
   vi.useRealTimers()
-  expect(await screen.findByRole('button', { name: 'Backup channel' })).toBeVisible()
-  expect(channelNavigationApi.getPlaygroundChannelOptions).toHaveBeenLastCalledWith(
-    'default', { page_size: 30, keyword: 'backup' }, expect.any(AbortSignal)
+  expect(
+    await screen.findByRole('button', { name: 'Backup channel' })
+  ).toBeVisible()
+  expect(
+    channelNavigationApi.getPlaygroundChannelOptions
+  ).toHaveBeenLastCalledWith(
+    'default',
+    { page_size: 30, keyword: 'backup' },
+    expect.any(AbortSignal)
   )
-  expect(screen.queryByRole('button', { name: 'Scoped channel' })).not.toBeInTheDocument()
+  expect(
+    screen.queryByRole('button', { name: 'Scoped channel' })
+  ).not.toBeInTheDocument()
   expect(screen.getByLabelText('Pinned channel')).toHaveTextContent('12')
   expect(screen.getByLabelText('Can send')).toHaveTextContent('true')
-  expect(channelNavigationApi.getSelectedPlaygroundChannel).toHaveBeenCalledTimes(1)
+  expect(
+    channelNavigationApi.getSelectedPlaygroundChannel
+  ).toHaveBeenCalledTimes(1)
 })
 
 test('closing the interacted Playground selector aborts its candidate read without discarding a successful pin', async () => {
   const user = userEvent.setup()
   renderChannelNavigationInput()
-  await waitFor(() => expect(screen.getByLabelText('Can send')).toHaveTextContent('true'))
+  await waitFor(() =>
+    expect(screen.getByLabelText('Can send')).toHaveTextContent('true')
+  )
   const trigger = screen.getAllByRole('combobox')[1]
   await user.click(trigger)
   await user.click(screen.getByRole('button', { name: 'Channels' }))
-  await user.click(await screen.findByRole('button', { name: 'Scoped channel' }))
-  await waitFor(() => expect(screen.getByLabelText('Pinned channel')).toHaveTextContent('12'))
-  await waitFor(() => expect(screen.getByLabelText('Can send')).toHaveTextContent('true'))
+  await user.click(
+    await screen.findByRole('button', { name: 'Scoped channel' })
+  )
+  await waitFor(() =>
+    expect(screen.getByLabelText('Pinned channel')).toHaveTextContent('12')
+  )
+  await waitFor(() =>
+    expect(screen.getByLabelText('Can send')).toHaveTextContent('true')
+  )
   let completeSearch!: (page: ChannelOptionsPage) => void
   channelNavigationApi.getPlaygroundChannelOptions.mockImplementationOnce(
-    () => new Promise((resolve) => { completeSearch = resolve })
+    () =>
+      new Promise((resolve) => {
+        completeSearch = resolve
+      })
   )
-  await user.type(screen.getByRole('textbox', { name: 'Search channels' }), 'pending')
+  await user.type(
+    screen.getByRole('textbox', { name: 'Search channels' }),
+    'pending'
+  )
   await waitFor(() => expect(completeSearch).toBeTypeOf('function'))
-  const signal = channelNavigationApi.getPlaygroundChannelOptions.mock.calls.at(-1)?.[2]
+  const signal =
+    channelNavigationApi.getPlaygroundChannelOptions.mock.calls.at(-1)?.[2]
   expect(signal).toBeInstanceOf(AbortSignal)
   await user.keyboard('{Escape}')
   await waitFor(() => expect(trigger).toHaveAttribute('aria-expanded', 'false'))
   expect(signal?.aborted).toBe(true)
-  await act(async () => completeSearch({
-    items: [{ id: 8, name: 'Obsolete candidate' }], next_cursor: null, has_more: false,
-  }))
+  await act(async () =>
+    completeSearch({
+      items: [{ id: 8, name: 'Obsolete candidate' }],
+      next_cursor: null,
+      has_more: false,
+    })
+  )
   expect(screen.getByLabelText('Pinned channel')).toHaveTextContent('12')
   expect(screen.getByLabelText('Can send')).toHaveTextContent('true')
-  expect(channelNavigationApi.getSelectedPlaygroundChannel).toHaveBeenCalledTimes(1)
+  expect(
+    channelNavigationApi.getSelectedPlaygroundChannel
+  ).toHaveBeenCalledTimes(1)
   expect(screen.queryByText('Obsolete candidate')).not.toBeInTheDocument()
 })
 
 test('a pending selected hydration is cancelled on identity replacement and cannot restore old privileged models', async () => {
   let completeSelected!: (channel: api.PlaygroundChannelOption) => void
   channelNavigationApi.getSelectedPlaygroundChannel.mockImplementationOnce(
-    () => new Promise((resolve) => { completeSelected = resolve })
+    () =>
+      new Promise((resolve) => {
+        completeSelected = resolve
+      })
   )
   const view = setup(12)
   await waitFor(() => expect(completeSelected).toBeTypeOf('function'))
-  const signal = channelNavigationApi.getSelectedPlaygroundChannel.mock.calls[0][2]
-  act(() => useAuthStore.getState().auth.setUser({ id: 2, username: 'ordinary', role: 1 }))
+  const signal =
+    channelNavigationApi.getSelectedPlaygroundChannel.mock.calls[0][2]
+  act(() =>
+    useAuthStore
+      .getState()
+      .auth.setUser({ id: 2, username: 'ordinary', role: 1 })
+  )
   expect(view.result.current.models).toEqual([])
   expect(view.result.current.channels).toBeUndefined()
   expect(view.result.current.canSend).toBe(false)
   expect(signal?.aborted).toBe(true)
-  await act(async () => completeSelected({ id: 12, name: 'Old private channel', models: ['old-private-model'] }))
+  await act(async () =>
+    completeSelected({
+      id: 12,
+      name: 'Old private channel',
+      models: ['old-private-model'],
+    })
+  )
   expect(view.result.current.models).toEqual([])
   expect(view.result.current.canSend).toBe(false)
-  expect(channelNavigationApi.getSelectedPlaygroundChannel).toHaveBeenCalledTimes(1)
+  expect(
+    channelNavigationApi.getSelectedPlaygroundChannel
+  ).toHaveBeenCalledTimes(1)
   expect(view.updateConfig).not.toHaveBeenCalled()
 })
 
 test('a hidden Playground pin blocks composer Send, regeneration and edit-submit while preserving explicit selection', async () => {
   vi.mocked(api.sendChatCompletion).mockResolvedValue({
-    id: 'reply', object: 'chat.completion', created: 1, model: 'model-b',
-    choices: [{ index: 0, message: { role: 'assistant', content: 'Reply' }, finish_reason: 'stop' }],
+    id: 'reply',
+    object: 'chat.completion',
+    created: 1,
+    model: 'model-b',
+    choices: [
+      {
+        index: 0,
+        message: { role: 'assistant', content: 'Reply' },
+        finish_reason: 'stop',
+      },
+    ],
   })
   const history: Message[] = [
-    { key: 'question', from: 'user', versions: [{ id: 'q1', content: 'Saved question' }] },
-    { key: 'answer', from: 'assistant', versions: [{ id: 'a1', content: 'Saved answer' }], status: 'complete' },
+    {
+      key: 'question',
+      from: 'user',
+      versions: [{ id: 'q1', content: 'Saved question' }],
+    },
+    {
+      key: 'answer',
+      from: 'assistant',
+      versions: [{ id: 'a1', content: 'Saved answer' }],
+      status: 'complete',
+    },
   ]
-  localStorage.setItem(`${STORAGE_KEYS.CONFIG}:1`, JSON.stringify({ version: 1, data: { stream: false, model: 'model-b' } }))
-  localStorage.setItem(`${STORAGE_KEYS.CONVERSATIONS}:1`, JSON.stringify({ version: 1, data: {
-    conversations: [{ id: 'selection-chat', title: 'Selection chat', createdAt: 1, updatedAt: 1 }], activeId: 'selection-chat',
-  } }))
-  localStorage.setItem(`${STORAGE_KEYS.CONVERSATION_MESSAGES}:selection-chat:1`, JSON.stringify({ version: 1, data: history }))
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  localStorage.setItem(
+    `${STORAGE_KEYS.CONFIG}:1`,
+    JSON.stringify({ version: 1, data: { stream: false, model: 'model-b' } })
+  )
+  localStorage.setItem(
+    `${STORAGE_KEYS.CONVERSATIONS}:1`,
+    JSON.stringify({
+      version: 1,
+      data: {
+        conversations: [
+          {
+            id: 'selection-chat',
+            title: 'Selection chat',
+            createdAt: 1,
+            updatedAt: 1,
+          },
+        ],
+        activeId: 'selection-chat',
+      },
+    })
+  )
+  localStorage.setItem(
+    `${STORAGE_KEYS.CONVERSATION_MESSAGES}:selection-chat:1`,
+    JSON.stringify({ version: 1, data: history })
+  )
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  })
   clients.push(client)
   const user = userEvent.setup()
-  render(<QueryClientProvider client={client}><Playground /></QueryClientProvider>)
+  render(
+    <QueryClientProvider client={client}>
+      <Playground />
+    </QueryClientProvider>
+  )
   await screen.findByText('Saved answer')
   await user.click(screen.getAllByRole('combobox')[1])
   await user.click(screen.getByRole('button', { name: 'Channels' }))
-  await user.click(await screen.findByRole('button', { name: 'Scoped channel' }))
+  await user.click(
+    await screen.findByRole('button', { name: 'Scoped channel' })
+  )
   await user.click(await screen.findByRole('option', { name: 'model-b' }))
-  await waitFor(() => expect(screen.getAllByRole('combobox')[1]).toHaveAttribute('aria-expanded', 'false'))
+  await waitFor(() =>
+    expect(screen.getAllByRole('combobox')[1]).toHaveAttribute(
+      'aria-expanded',
+      'false'
+    )
+  )
   await act(async () => {
-    client.setQueryData(['playground-channel-selected', 1, 100, true, 'default', 12], null)
+    client.setQueryData(
+      ['playground-channel-selected', 1, 100, true, 'default', 12],
+      null
+    )
   })
-  expect(await screen.findByRole('alert')).toHaveTextContent('Selected channel is unavailable')
+  expect(await screen.findByRole('alert')).toHaveTextContent(
+    'Selected channel is unavailable'
+  )
   expect(screen.getAllByRole('combobox')[1]).toHaveTextContent('Channel #12')
   const composer = screen.getByPlaceholderText('Ask anything')
   await user.type(composer, 'Keep this draft')
@@ -1019,7 +1324,9 @@ test('a hidden Playground pin blocks composer Send, regeneration and edit-submit
   for (const send of screen.getAllByRole('button', { name: /^Send/ })) {
     expect(send).toBeDisabled()
   }
-  await act(async () => { fireEvent.submit(form) })
+  await act(async () => {
+    fireEvent.submit(form)
+  })
   await user.click(screen.getAllByRole('button', { name: 'Regenerate' })[0])
   await user.click(screen.getAllByRole('button', { name: 'Edit' })[0])
   const editor = await screen.findByRole('textbox', { name: 'Edit' })
@@ -1027,7 +1334,9 @@ test('a hidden Playground pin blocks composer Send, regeneration and edit-submit
   if (!editable) throw new Error('Expected the message editor content')
   await user.click(editable)
   await user.paste(' edited')
-  const editSubmit = await screen.findByRole('button', { name: 'Save & Submit' })
+  const editSubmit = await screen.findByRole('button', {
+    name: 'Save & Submit',
+  })
   await waitFor(() => expect(editSubmit).toBeEnabled())
   await user.click(editSubmit)
   expect(api.sendChatCompletion).not.toHaveBeenCalled()
@@ -1038,20 +1347,37 @@ test('a hidden Playground pin blocks composer Send, regeneration and edit-submit
 test('a candidate search failure preserves a successful pin and offers Retry rather than falling back', async () => {
   renderChannelNavigationInput()
   const user = userEvent.setup()
-  await waitFor(() => expect(screen.getByLabelText('Can send')).toHaveTextContent('true'))
+  await waitFor(() =>
+    expect(screen.getByLabelText('Can send')).toHaveTextContent('true')
+  )
   await user.click(screen.getAllByRole('combobox')[1])
   await user.click(screen.getByRole('button', { name: 'Channels' }))
-  await user.click(await screen.findByRole('button', { name: 'Scoped channel' }))
-  await waitFor(() => expect(screen.getByLabelText('Pinned channel')).toHaveTextContent('12'))
-  channelNavigationApi.getPlaygroundChannelOptions.mockRejectedValueOnce(new Error('Candidate search unavailable'))
-  await user.type(screen.getByRole('textbox', { name: 'Search channels' }), 'other')
-  expect(await screen.findByRole('alert')).toHaveTextContent('Candidate search unavailable')
+  await user.click(
+    await screen.findByRole('button', { name: 'Scoped channel' })
+  )
+  await waitFor(() =>
+    expect(screen.getByLabelText('Pinned channel')).toHaveTextContent('12')
+  )
+  channelNavigationApi.getPlaygroundChannelOptions.mockRejectedValueOnce(
+    new Error('Candidate search unavailable')
+  )
+  await user.type(
+    screen.getByRole('textbox', { name: 'Search channels' }),
+    'other'
+  )
+  expect(await screen.findByRole('alert')).toHaveTextContent(
+    'Candidate search unavailable'
+  )
   expect(screen.getByLabelText('Pinned channel')).toHaveTextContent('12')
   expect(screen.getByLabelText('Can send')).toHaveTextContent('true')
   expect(screen.getByRole('option', { name: 'model-b' })).toBeVisible()
   expect(screen.queryByText('No channels available')).not.toBeInTheDocument()
   await user.click(screen.getByRole('button', { name: 'Retry' }))
-  await waitFor(() => expect(screen.queryByRole('alert')).not.toBeInTheDocument())
+  await waitFor(() =>
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+  )
   expect(screen.getByLabelText('Pinned channel')).toHaveTextContent('12')
-  expect(channelNavigationApi.getSelectedPlaygroundChannel).toHaveBeenCalledTimes(1)
+  expect(
+    channelNavigationApi.getSelectedPlaygroundChannel
+  ).toHaveBeenCalledTimes(1)
 })
