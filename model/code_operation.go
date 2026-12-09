@@ -98,7 +98,7 @@ type CodeBatchRequest struct {
 	// row has been claimed in the same transaction.
 	// RowModel identifies the model table when BuildRows returns explicit map
 	// values, preserving zeros without changing the model's released defaults.
-	RowModel any
+	RowModel  any
 	BuildRows func() (rows any, keys []string, err error)
 	Audit     AuditEventDraft
 }

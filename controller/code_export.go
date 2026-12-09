@@ -118,7 +118,7 @@ func ExportRedemptions(c *gin.Context) {
 	filter := model.CodeExportFilter{
 		Keyword: strings.TrimSpace(c.Query("keyword")),
 		Status:  strings.TrimSpace(c.Query("status")),
-		Kind: c.Query("kind"),
+		Kind:    c.Query("kind"),
 	}
 	if filter.Kind != "" && filter.Kind != model.RedemptionKindQuota && filter.Kind != model.RedemptionKindSubscription {
 		common.ApiErrorT(c, "Invalid redemption code type")
@@ -126,7 +126,10 @@ func ExportRedemptions(c *gin.Context) {
 	}
 	if value := c.Query("subscription_plan_id"); value != "" {
 		id, err := strconv.Atoi(value)
-		if err != nil || id <= 0 { common.ApiErrorT(c, "Invalid parameters"); return }
+		if err != nil || id <= 0 {
+			common.ApiErrorT(c, "Invalid parameters")
+			return
+		}
 		filter.SubscriptionPlanId = id
 	}
 	ids, ok := parseCodeExportIds(c)
@@ -158,7 +161,9 @@ func ExportRedemptions(c *gin.Context) {
 	if includeQuota {
 		headers = append(headers, "Quota")
 	}
-	if hasSubscriptions { headers = append(headers, "Type", "Subscription plan") }
+	if hasSubscriptions {
+		headers = append(headers, "Type", "Subscription plan")
+	}
 	cells := make([][]string, 0, len(rows))
 	for _, row := range rows {
 		line := make([]string, 0, 3)
@@ -168,7 +173,9 @@ func ExportRedemptions(c *gin.Context) {
 		line = append(line, sanitizeCodeExportCell(row.Key))
 		if includeQuota {
 			quota := strconv.Itoa(row.Quota)
-			if row.Kind == model.RedemptionKindSubscription { quota = "" }
+			if row.Kind == model.RedemptionKindSubscription {
+				quota = ""
+			}
 			line = append(line, quota)
 		}
 		if hasSubscriptions {
@@ -176,7 +183,9 @@ func ExportRedemptions(c *gin.Context) {
 			if row.Kind == model.RedemptionKindSubscription {
 				kind = "Subscription"
 				plan = row.SubscriptionPlanTitle
-				if plan == "" { plan = "#" + strconv.Itoa(row.SubscriptionPlanId) }
+				if plan == "" {
+					plan = "#" + strconv.Itoa(row.SubscriptionPlanId)
+				}
 			}
 			line = append(line, kind, sanitizeCodeExportCell(plan))
 		}

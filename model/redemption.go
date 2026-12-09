@@ -12,7 +12,7 @@ import (
 )
 
 const (
-	RedemptionKindQuota = "quota"
+	RedemptionKindQuota        = "quota"
 	RedemptionKindSubscription = "subscription"
 )
 
@@ -22,36 +22,44 @@ func (redemption *Redemption) IsSubscription() bool {
 }
 
 func (redemption *Redemption) ValidateReward() error {
-	if redemption.Kind == "" { redemption.Kind = RedemptionKindQuota }
+	if redemption.Kind == "" {
+		redemption.Kind = RedemptionKindQuota
+	}
 	if redemption.IsSubscription() {
-		if redemption.SubscriptionPlanId <= 0 { return common.NewMessage("Select a subscription plan") }
+		if redemption.SubscriptionPlanId <= 0 {
+			return common.NewMessage("Select a subscription plan")
+		}
 		redemption.Quota = 0
 		return nil
 	}
-	if redemption.Kind != RedemptionKindQuota || redemption.SubscriptionPlanId != 0 { return common.NewMessage("Invalid redemption code type") }
-	if redemption.Quota <= 0 { return common.NewMessage("Redemption quota must be positive") }
+	if redemption.Kind != RedemptionKindQuota || redemption.SubscriptionPlanId != 0 {
+		return common.NewMessage("Invalid redemption code type")
+	}
+	if redemption.Quota <= 0 {
+		return common.NewMessage("Redemption quota must be positive")
+	}
 	return common.ValidateWalletQuota(redemption.Quota)
 }
 
 type Redemption struct {
-	Id           int            `json:"id"`
-	UserId       int            `json:"user_id"`
-	Key          string         `json:"key" gorm:"type:char(32);uniqueIndex"`
-	Status       int            `json:"status" gorm:"default:1"`
-	Name         string         `json:"name" gorm:"index"`
-	Quota        int            `json:"quota" gorm:"default:100"`
-	Kind         string         `json:"kind" gorm:"type:varchar(16);<-:create"`
-	SubscriptionPlanId int      `json:"subscription_plan_id" gorm:"<-:create"`
-	SubscriptionPlanTitle string `json:"subscription_plan_title,omitempty" gorm:"-:all"`
-	GenerationId string         `json:"generation_id,omitempty" gorm:"-:all"`
-	CreatedTime  int64          `json:"created_time" gorm:"bigint"`
-	RedeemedTime int64          `json:"redeemed_time" gorm:"bigint"`
-	Count        int            `json:"count" gorm:"-:all"` // only for api request
-	UsedUserId   int            `json:"used_user_id"`
-	DeletedAt    gorm.DeletedAt `gorm:"index"`
-	ExpiredTime  int64          `json:"expired_time" gorm:"bigint"` // 过期时间，0 表示不过期
-	BatchId      string         `json:"batch_id" gorm:"type:varchar(32);default:'';<-:create"`
-	LimitPerUser bool           `json:"limit_per_user,omitempty" gorm:"-:all"` // creation request only
+	Id                    int            `json:"id"`
+	UserId                int            `json:"user_id"`
+	Key                   string         `json:"key" gorm:"type:char(32);uniqueIndex"`
+	Status                int            `json:"status" gorm:"default:1"`
+	Name                  string         `json:"name" gorm:"index"`
+	Quota                 int            `json:"quota" gorm:"default:100"`
+	Kind                  string         `json:"kind" gorm:"type:varchar(16);<-:create"`
+	SubscriptionPlanId    int            `json:"subscription_plan_id" gorm:"<-:create"`
+	SubscriptionPlanTitle string         `json:"subscription_plan_title,omitempty" gorm:"-:all"`
+	GenerationId          string         `json:"generation_id,omitempty" gorm:"-:all"`
+	CreatedTime           int64          `json:"created_time" gorm:"bigint"`
+	RedeemedTime          int64          `json:"redeemed_time" gorm:"bigint"`
+	Count                 int            `json:"count" gorm:"-:all"` // only for api request
+	UsedUserId            int            `json:"used_user_id"`
+	DeletedAt             gorm.DeletedAt `gorm:"index"`
+	ExpiredTime           int64          `json:"expired_time" gorm:"bigint"` // 过期时间，0 表示不过期
+	BatchId               string         `json:"batch_id" gorm:"type:varchar(32);default:'';<-:create"`
+	LimitPerUser          bool           `json:"limit_per_user,omitempty" gorm:"-:all"` // creation request only
 }
 
 // RedemptionBatchClaim survives code deletion so a user's batch allowance
@@ -114,7 +122,9 @@ func SearchRedemptions(keyword string, status string, startIdx int, num int, fil
 	}()
 
 	query := tx.Model(&Redemption{})
-	if len(filters) > 0 { query = applyRedemptionRewardFilter(query, filters[0]) }
+	if len(filters) > 0 {
+		query = applyRedemptionRewardFilter(query, filters[0])
+	}
 
 	if keyword != "" {
 		if id, err := strconv.Atoi(keyword); err == nil {
@@ -176,14 +186,24 @@ func SearchRedemptions(keyword string, status string, startIdx int, num int, fil
 func populateRedemptionPlanTitles(tx *gorm.DB, rows []*Redemption) error {
 	ids := make([]int, 0, len(rows))
 	for _, row := range rows {
-		if row.IsSubscription() { ids = append(ids, row.SubscriptionPlanId) }
+		if row.IsSubscription() {
+			ids = append(ids, row.SubscriptionPlanId)
+		}
 	}
-	if len(ids) == 0 { return nil }
+	if len(ids) == 0 {
+		return nil
+	}
 	var plans []SubscriptionPlan
-	if err := tx.Select("id", "title").Where("id IN ?", ids).Find(&plans).Error; err != nil { return err }
+	if err := tx.Select("id", "title").Where("id IN ?", ids).Find(&plans).Error; err != nil {
+		return err
+	}
 	titles := make(map[int]string, len(plans))
-	for _, plan := range plans { titles[plan.Id] = plan.Title }
-	for _, row := range rows { row.SubscriptionPlanTitle = titles[row.SubscriptionPlanId] }
+	for _, plan := range plans {
+		titles[plan.Id] = plan.Title
+	}
+	for _, row := range rows {
+		row.SubscriptionPlanTitle = titles[row.SubscriptionPlanId]
+	}
 	return nil
 }
 
@@ -194,20 +214,24 @@ func GetRedemptionById(id int) (*Redemption, error) {
 	redemption := Redemption{Id: id}
 	var err error = nil
 	err = DB.First(&redemption, "id = ?", id).Error
-	if err == nil { err = populateRedemptionPlanTitles(DB, []*Redemption{&redemption}) }
+	if err == nil {
+		err = populateRedemptionPlanTitles(DB, []*Redemption{&redemption})
+	}
 	return &redemption, err
 }
 
 type RedemptionResult struct {
-	Quota int
-	Kind string
+	Quota              int
+	Kind               string
 	SubscriptionPlanId int
 }
 
 // Redeem preserves the numeric quota return contract for existing callers.
 func Redeem(key string, userId int) (int, error) {
 	result, err := RedeemCode(key, userId)
-	if err != nil { return 0, err }
+	if err != nil {
+		return 0, err
+	}
 	return result.Quota, nil
 }
 
@@ -232,10 +256,14 @@ func RedeemCode(key string, userId int) (*RedemptionResult, error) {
 		// SQLite takes its writer lock before the first read to avoid a stale
 		// deferred read snapshot on concurrent redemptions.
 		if common.UsingMainDatabase(common.DatabaseTypeSQLite) {
-			if err := tx.Model(&User{}).Where("id = ?", userId).UpdateColumn("id", gorm.Expr("id")).Error; err != nil { return err }
+			if err := tx.Model(&User{}).Where("id = ?", userId).UpdateColumn("id", gorm.Expr("id")).Error; err != nil {
+				return err
+			}
 		}
 		var user User
-		if err := lockForUpdate(tx).Select("id").First(&user, userId).Error; err != nil { return err }
+		if err := lockForUpdate(tx).Select("id").First(&user, userId).Error; err != nil {
+			return err
+		}
 		err := lockForUpdate(tx).Where(keyCol+" = ?", key).First(redemption).Error
 		if err != nil {
 			return errors.New("invalid redemption code")
@@ -294,7 +322,9 @@ func RedeemCode(key string, userId int) (*RedemptionResult, error) {
 			planTitle = plan.Title
 			return err
 		}
-		if redemption.Kind != "" && redemption.Kind != RedemptionKindQuota { return ErrRedeemFailed }
+		if redemption.Kind != "" && redemption.Kind != RedemptionKindQuota {
+			return ErrRedeemFailed
+		}
 		return creditTopUpQuota(tx, userId, redemption.Quota, nil)
 	})
 	if err != nil {
@@ -302,7 +332,9 @@ func RedeemCode(key string, userId int) (*RedemptionResult, error) {
 		return nil, ErrRedeemFailed
 	}
 	if subscription != nil {
-		if subscription.PrevUserGroup != "" { refreshSubscriptionUserGroupCache(userId, "subscription redemption") }
+		if subscription.PrevUserGroup != "" {
+			refreshSubscriptionUserGroupCache(userId, "subscription redemption")
+		}
 		// Code and sensitive state are server-only; the user-facing log stores
 		// only the plan identity, not the usable credential.
 		RecordLog(userId, LogTypeTopup, common.NewMessage("Subscription redeemed, plan: {{plan}}, code ID {{id}}", map[string]any{"plan": planTitle, "id": redemption.Id}))
@@ -343,7 +375,9 @@ func (redemption *Redemption) BeforeCreate(tx *gorm.DB) error {
 }
 
 func (redemption *Redemption) Insert() error {
-	if err := redemption.ValidateReward(); err != nil { return err }
+	if err := redemption.ValidateReward(); err != nil {
+		return err
+	}
 	return DB.Create(redemption).Error
 }
 
@@ -357,7 +391,9 @@ func (redemption *Redemption) SelectUpdate() error {
 
 // Update Make sure your token's fields is completed, because this will update non-zero values
 func (redemption *Redemption) Update() error {
-	if err := redemption.ValidateReward(); err != nil { return err }
+	if err := redemption.ValidateReward(); err != nil {
+		return err
+	}
 	if redemption.IsSubscription() {
 		return redemption.updateSubscriptionCode("name", "status", "quota", "expired_time")
 	}

@@ -265,13 +265,20 @@ func TestSubscriptionCodeManagement(t *testing.T) {
 		require.NoError(t, err)
 		path := fmt.Sprintf("/api/redemption/?operation_id=launch:%d", i)
 		response := securityEnrollmentRequest(http.MethodPost, path, string(payload), "", identity, AddRedemption)
-		var result struct { Success bool; Data []string }
+		var result struct {
+			Success bool
+			Data    []string
+		}
 		require.NoError(t, common.Unmarshal(response.Body.Bytes(), &result))
 		require.True(t, result.Success, response.Body.String())
 		require.Len(t, result.Data, count)
 		generated = append(generated, result.Data...)
 		replay := securityEnrollmentRequest(http.MethodPost, path, string(payload), "", identity, AddRedemption)
-		var replayed struct { Success bool; Data []string; Replayed bool }
+		var replayed struct {
+			Success  bool
+			Data     []string
+			Replayed bool
+		}
 		require.NoError(t, common.Unmarshal(replay.Body.Bytes(), &replayed))
 		require.True(t, replayed.Success)
 		assert.True(t, replayed.Replayed)
@@ -281,7 +288,9 @@ func TestSubscriptionCodeManagement(t *testing.T) {
 		assert.Zero(t, row.Quota)
 		assert.Equal(t, plan.Id, row.SubscriptionPlanId)
 		require.NotEmpty(t, row.BatchId)
-		if i == 0 { firstBatch = row.BatchId }
+		if i == 0 {
+			firstBatch = row.BatchId
+		}
 		assert.Equal(t, firstBatch, row.BatchId, "bounded chunks retain one per-generation allowance")
 	}
 	var count int64
@@ -292,7 +301,11 @@ func TestSubscriptionCodeManagement(t *testing.T) {
 	require.NoError(t, model.DB.Model(&plan).Update("enabled", false).Error)
 	replayBody := fmt.Sprintf(`{"name":"launch","count":100,"kind":"subscription","subscription_plan_id":%d,"limit_per_user":true,"generation_id":"launch-generation"}`, plan.Id)
 	replay := securityEnrollmentRequest(http.MethodPost, "/api/redemption/?operation_id=launch:0", replayBody, "", identity, AddRedemption)
-	var recovered struct { Success bool; Replayed bool; Data []string }
+	var recovered struct {
+		Success  bool
+		Replayed bool
+		Data     []string
+	}
 	require.NoError(t, common.Unmarshal(replay.Body.Bytes(), &recovered))
 	require.True(t, recovered.Success, replay.Body.String())
 	assert.True(t, recovered.Replayed)
@@ -341,13 +354,22 @@ func TestSubscriptionCodeManagement(t *testing.T) {
 	assert.Equal(t, plan.Id, updated.SubscriptionPlanId)
 	assert.Zero(t, updated.Quota)
 
-	for _, selection := range []struct { query string; want int }{
+	for _, selection := range []struct {
+		query string
+		want  int
+	}{
 		{query: "kind=quota", want: 1},
 		{query: "kind=subscription&subscription_plan_id=" + fmt.Sprint(plan.Id), want: 101},
 		{query: "kind=subscription&subscription_plan_id=" + fmt.Sprint(otherPlan.Id), want: 1},
 	} {
 		response := securityEnrollmentRequest(http.MethodGet, "/api/redemption/?page_size=100&"+selection.query, "", "", identity, GetAllRedemptions)
-		var result struct { Success bool; Data struct { Total int; Items []model.Redemption } }
+		var result struct {
+			Success bool
+			Data    struct {
+				Total int
+				Items []model.Redemption
+			}
+		}
 		require.NoError(t, common.Unmarshal(response.Body.Bytes(), &result))
 		require.True(t, result.Success, response.Body.String())
 		assert.Equal(t, selection.want, result.Data.Total)
@@ -363,7 +385,10 @@ func TestSubscriptionCodeManagement(t *testing.T) {
 		}
 	}
 	for _, query := range []string{"kind=unknown", "subscription_plan_id=0", "subscription_plan_id=invalid"} {
-		for _, endpoint := range []struct { path string; handler gin.HandlerFunc }{
+		for _, endpoint := range []struct {
+			path    string
+			handler gin.HandlerFunc
+		}{
 			{path: "/api/redemption/export?", handler: ExportRedemptions},
 			{path: "/api/redemption/?", handler: GetAllRedemptions},
 		} {
@@ -373,14 +398,24 @@ func TestSubscriptionCodeManagement(t *testing.T) {
 	}
 	// The public wallet endpoint preserves the numeric quota contract and
 	// adds reward metadata for subscription callers, including zero quota.
-	for _, reward := range []struct { key string; kind string; quota int; planID int }{
+	for _, reward := range []struct {
+		key    string
+		kind   string
+		quota  int
+		planID int
+	}{
 		{key: quota.Key, kind: model.RedemptionKindQuota, quota: 50},
 		{key: generated[0], kind: model.RedemptionKindSubscription, planID: plan.Id},
 	} {
 		payload, err := common.Marshal(map[string]any{"key": reward.key})
 		require.NoError(t, err)
 		response := securityEnrollmentRequest(http.MethodPost, "/api/user/topup", string(payload), "", identity, TopUp)
-		var result struct { Success bool; Data int; Kind string; SubscriptionPlanID int `json:"subscription_plan_id"` }
+		var result struct {
+			Success            bool
+			Data               int
+			Kind               string
+			SubscriptionPlanID int `json:"subscription_plan_id"`
+		}
 		require.NoError(t, common.Unmarshal(response.Body.Bytes(), &result))
 		require.True(t, result.Success, response.Body.String())
 		assert.Equal(t, reward.quota, result.Data)
@@ -412,7 +447,9 @@ func TestSubscriptionCodeManagement(t *testing.T) {
 	require.NoError(t, model.DB.Find(&audits).Error)
 	encoded, err := common.Marshal(audits)
 	require.NoError(t, err)
-	for _, key := range generated { assert.NotContains(t, string(encoded), key) }
+	for _, key := range generated {
+		assert.NotContains(t, string(encoded), key)
+	}
 }
 
 func TestDeleteRedemptionBatch(t *testing.T) {

@@ -170,10 +170,10 @@ type SubscriptionPlan struct {
 	DurationValue int    `json:"duration_value" gorm:"type:int;not null;default:1"`
 	CustomSeconds int64  `json:"custom_seconds" gorm:"type:bigint;not null;default:0"`
 
-	Enabled   bool `json:"enabled" gorm:"default:true"`
+	Enabled bool `json:"enabled" gorm:"default:true"`
 	// SQL NULL on released rows retains ordinary purchasing.
 	RedeemOnly bool `json:"redeem_only"`
-	SortOrder int  `json:"sort_order" gorm:"type:int;default:0"`
+	SortOrder  int  `json:"sort_order" gorm:"type:int;default:0"`
 
 	AllowBalancePay *bool `json:"allow_balance_pay"`
 
@@ -500,7 +500,9 @@ func getSubscriptionPlanByIdTx(tx *gorm.DB, id int) (*SubscriptionPlan, error) {
 		return nil, err
 	}
 	plan.NormalizeDefaults()
-	if tx == nil { _ = getSubscriptionPlanCache().SetWithTTL(key, plan, subscriptionPlanCacheTTL()) }
+	if tx == nil {
+		_ = getSubscriptionPlanCache().SetWithTTL(key, plan, subscriptionPlanCacheTTL())
+	}
 	return &plan, nil
 }
 
@@ -696,7 +698,9 @@ func CompleteSubscriptionOrder(tradeNo string, providerPayload string, expectedP
 			return err
 		}
 		plan, err := getSubscriptionPlanByIdTx(tx, order.PlanId)
-		if err != nil { return err }
+		if err != nil {
+			return err
+		}
 		subscription, err := CreateUserSubscriptionFromPlanTx(tx, order.UserId, plan, "order")
 		if err != nil {
 			return err
@@ -946,10 +950,14 @@ func PurchaseSubscriptionWithBalance(userId int, planId int) error {
 		// Lock before a plain plan read establishes a MySQL repeatable-read
 		// snapshot, so a concurrent redemption's committed grant is visible.
 		if common.UsingMainDatabase(common.DatabaseTypeSQLite) {
-			if err := tx.Model(&User{}).Where("id = ?", userId).UpdateColumn("id", gorm.Expr("id")).Error; err != nil { return err }
+			if err := tx.Model(&User{}).Where("id = ?", userId).UpdateColumn("id", gorm.Expr("id")).Error; err != nil {
+				return err
+			}
 		}
 		var userRow User
-		if err := lockForUpdate(tx).Select("id").First(&userRow, userId).Error; err != nil { return err }
+		if err := lockForUpdate(tx).Select("id").First(&userRow, userId).Error; err != nil {
+			return err
+		}
 		if common.UsingMainDatabase(common.DatabaseTypeSQLite) {
 			if err := tx.Model(&SubscriptionPlan{}).Where("id = ?", planId).UpdateColumn("id", gorm.Expr("id")).Error; err != nil {
 				return err

@@ -362,7 +362,9 @@ func TestSubscriptionRedemptionDatabaseMatrix(t *testing.T) {
 				for i := range codes {
 					require.NoError(t, codes[i].Insert())
 				}
-				if dialect != "sqlite" { pool.SetMaxOpenConns(4) }
+				if dialect != "sqlite" {
+					pool.SetMaxOpenConns(4)
+				}
 				start := make(chan struct{})
 				results := make(chan error, 2)
 				var workers sync.WaitGroup
@@ -370,7 +372,9 @@ func TestSubscriptionRedemptionDatabaseMatrix(t *testing.T) {
 					workers.Go(func() {
 						<-start
 						index := i
-						if sameCode { index = 0 }
+						if sameCode {
+							index = 0
+						}
 						_, redeemErr := Redeem(codes[index].Key, user.Id)
 						results <- redeemErr
 					})
@@ -379,7 +383,11 @@ func TestSubscriptionRedemptionDatabaseMatrix(t *testing.T) {
 				workers.Wait()
 				close(results)
 				successes := 0
-				for redeemErr := range results { if redeemErr == nil { successes++ } }
+				for redeemErr := range results {
+					if redeemErr == nil {
+						successes++
+					}
+				}
 				assert.Equal(t, 1, successes)
 				var count int64
 				require.NoError(t, db.Model(&UserSubscription{}).Where("user_id = ?", user.Id).Count(&count).Error)
@@ -401,7 +409,13 @@ func TestSubscriptionRedemptionDatabaseMatrix(t *testing.T) {
 			workers.Wait()
 			close(results)
 			successes := 0
-			for err := range results { if err == nil { successes++ } else { assert.ErrorIs(t, err, ErrRedeemFailed) } }
+			for err := range results {
+				if err == nil {
+					successes++
+				} else {
+					assert.ErrorIs(t, err, ErrRedeemFailed)
+				}
+			}
 			assert.Equal(t, 1, successes)
 
 			// A simultaneous balance purchase and redemption share the same
@@ -419,13 +433,19 @@ func TestSubscriptionRedemptionDatabaseMatrix(t *testing.T) {
 			workers.Wait()
 			close(results)
 			successes = 0
-			for err := range results { if err == nil { successes++ } }
+			for err := range results {
+				if err == nil {
+					successes++
+				}
+			}
 			assert.Equal(t, 1, successes)
 			var mixedCount int64
 			require.NoError(t, db.Model(&UserSubscription{}).Where("user_id = ?", mixedUser.Id).Count(&mixedCount).Error)
 			assert.EqualValues(t, 1, mixedCount)
 
-			if dialect != "sqlite" { pool.SetMaxOpenConns(1) }
+			if dialect != "sqlite" {
+				pool.SetMaxOpenConns(1)
+			}
 			// NULL/empty released values remain quota and are included only in
 			// the quota filter, never in a plan-selected export.
 			require.NoError(t, db.Table("redemptions").Where("id = ?", legacy.Id).UpdateColumn("kind", nil).Error)
@@ -436,7 +456,9 @@ func TestSubscriptionRedemptionDatabaseMatrix(t *testing.T) {
 				exported, err := ExportRedemptions(nil, "", 1, filter, 100)
 				require.NoError(t, err)
 				assert.Len(t, exported, len(rows))
-				for i := range rows { assert.Equal(t, rows[i].Id, exported[i].Id) }
+				for i := range rows {
+					assert.Equal(t, rows[i].Id, exported[i].Id)
+				}
 			}
 			// Invalid/expired/disabled entitlements never consume their code or
 			// batch, and reenabling a plan allows the original code to succeed.
@@ -466,7 +488,9 @@ func TestSubscriptionRedemptionDatabaseMatrix(t *testing.T) {
 			require.NoError(t, rollback.Insert())
 			const callback = "test:reject_redeemed_subscription"
 			require.NoError(t, db.Callback().Create().Before("gorm:create").Register(callback, func(tx *gorm.DB) {
-				if _, ok := tx.Statement.Dest.(*UserSubscription); ok { tx.AddError(fmt.Errorf("subscription insert rejected")) }
+				if _, ok := tx.Statement.Dest.(*UserSubscription); ok {
+					tx.AddError(fmt.Errorf("subscription insert rejected"))
+				}
 			}))
 			_, err = Redeem(rollback.Key, rollbackUser.Id)
 			assert.ErrorIs(t, err, ErrRedeemFailed)

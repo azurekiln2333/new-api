@@ -1398,10 +1398,10 @@ func TopUp(c *gin.Context) {
 		return
 	}
 	c.JSON(http.StatusOK, gin.H{
-		"success": true,
-		"message": "",
-		"data":    result.Quota,
-		"kind": result.Kind,
+		"success":              true,
+		"message":              "",
+		"data":                 result.Quota,
+		"kind":                 result.Kind,
 		"subscription_plan_id": result.SubscriptionPlanId,
 	})
 }

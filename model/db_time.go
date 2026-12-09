@@ -10,7 +10,9 @@ import (
 // to avoid opening a second connection while holding the pool's only one.
 func GetDBTimestamp(databases ...*gorm.DB) int64 {
 	db := DB
-	if len(databases) > 0 && databases[0] != nil { db = databases[0] }
+	if len(databases) > 0 && databases[0] != nil {
+		db = databases[0]
+	}
 	var ts int64
 	var err error
 	switch {

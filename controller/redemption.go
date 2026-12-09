@@ -18,7 +18,10 @@ import (
 )
 
 func GetAllRedemptions(c *gin.Context) {
-	if c.Query("kind") != "" || c.Query("subscription_plan_id") != "" { SearchRedemptions(c); return }
+	if c.Query("kind") != "" || c.Query("subscription_plan_id") != "" {
+		SearchRedemptions(c)
+		return
+	}
 	pageInfo := common.GetPageQuery(c)
 	redemptions, total, err := model.GetAllRedemptions(pageInfo.GetStartIdx(), pageInfo.GetPageSize())
 	if err != nil {
@@ -35,10 +38,16 @@ func SearchRedemptions(c *gin.Context) {
 	keyword := c.Query("keyword")
 	status := c.Query("status")
 	filter := model.CodeExportFilter{Kind: c.Query("kind")}
-	if filter.Kind != "" && filter.Kind != model.RedemptionKindQuota && filter.Kind != model.RedemptionKindSubscription { common.ApiErrorT(c, "Invalid redemption code type"); return }
+	if filter.Kind != "" && filter.Kind != model.RedemptionKindQuota && filter.Kind != model.RedemptionKindSubscription {
+		common.ApiErrorT(c, "Invalid redemption code type")
+		return
+	}
 	if value := c.Query("subscription_plan_id"); value != "" {
 		id, err := strconv.Atoi(value)
-		if err != nil || id <= 0 { common.ApiErrorT(c, "Invalid parameters"); return }
+		if err != nil || id <= 0 {
+			common.ApiErrorT(c, "Invalid parameters")
+			return
+		}
 		filter.SubscriptionPlanId = id
 	}
 	pageInfo := common.GetPageQuery(c)
@@ -96,7 +105,10 @@ func AddRedemption(c *gin.Context) {
 		common.ApiErrorT(c, "Maximum 100 redemption codes can be generated at once")
 		return
 	}
-	if err := redemption.ValidateReward(); err != nil { common.ApiError(c, err); return }
+	if err := redemption.ValidateReward(); err != nil {
+		common.ApiError(c, err)
+		return
+	}
 	// Fresh subscription rows validate their live plan in BeforeCreate on the
 	// batch transaction. Committed replays recover keys even after disabling
 	// the plan, without creating any new codes.
@@ -105,20 +117,23 @@ func AddRedemption(c *gin.Context) {
 		batchId = common.GetUUID()
 		// Sequential bounded operations for one generation share one allowance.
 		if redemption.IsSubscription() && redemption.GenerationId != "" {
-			if len(redemption.GenerationId) > 64 { common.ApiErrorT(c, "Invalid create operation request"); return }
-			sum := sha256.Sum256([]byte(strconv.Itoa(c.GetInt("id"))+":"+redemption.GenerationId))
+			if len(redemption.GenerationId) > 64 {
+				common.ApiErrorT(c, "Invalid create operation request")
+				return
+			}
+			sum := sha256.Sum256([]byte(strconv.Itoa(c.GetInt("id")) + ":" + redemption.GenerationId))
 			batchId = hex.EncodeToString(sum[:16])
 		}
 	}
 	snapshot := snapshotAuditActor(c)
 	params := map[string]any{
-		"kind": redemption.Kind,
+		"kind":                 redemption.Kind,
 		"subscription_plan_id": redemption.SubscriptionPlanId,
-		"name":           redemption.Name,
-		"count":          redemption.Count,
-		"quota":          logger.FormatQuota(redemption.Quota),
-		"batch_id":       batchId,
-		"limit_per_user": redemption.LimitPerUser,
+		"name":                 redemption.Name,
+		"count":                redemption.Count,
+		"quota":                logger.FormatQuota(redemption.Quota),
+		"batch_id":             batchId,
+		"limit_per_user":       redemption.LimitPerUser,
 	}
 	// The digest covers every business create field. Generated keys, the
 	// operation identity, the timestamp, and the actor identity are excluded so a
@@ -250,8 +265,14 @@ func UpdateRedemption(c *gin.Context) {
 	}
 	if statusOnly == "" {
 		if !cleanRedemption.IsSubscription() {
-			if redemption.Quota <= 0 { common.ApiErrorT(c, "Redemption quota must be positive"); return }
-			if err := common.ValidateWalletQuota(redemption.Quota); err != nil { common.ApiError(c, err); return }
+			if redemption.Quota <= 0 {
+				common.ApiErrorT(c, "Redemption quota must be positive")
+				return
+			}
+			if err := common.ValidateWalletQuota(redemption.Quota); err != nil {
+				common.ApiError(c, err)
+				return
+			}
 		}
 		if err := validateExpiredTime(redemption.ExpiredTime); err != nil {
 			common.ApiError(c, err)
@@ -259,7 +280,9 @@ func UpdateRedemption(c *gin.Context) {
 		}
 		// If you add more fields, please also update redemption.Update()
 		cleanRedemption.Name = redemption.Name
-		if !cleanRedemption.IsSubscription() { cleanRedemption.Quota = redemption.Quota }
+		if !cleanRedemption.IsSubscription() {
+			cleanRedemption.Quota = redemption.Quota
+		}
 		cleanRedemption.ExpiredTime = redemption.ExpiredTime
 	}
 	if statusOnly != "" {
