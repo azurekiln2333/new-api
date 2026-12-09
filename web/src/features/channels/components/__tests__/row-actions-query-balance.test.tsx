@@ -385,9 +385,7 @@ test.each([
         ([, body]) => (body as { action: string }).action !== 'get_key_status'
       )
     ).toHaveLength(1)
-    await user.click(
-      within(manager).getByRole('button', { name: /^Close$/ })
-    )
+    await user.click(within(manager).getByRole('button', { name: /^Close$/ }))
     await waitFor(() => expect(manager).not.toBeInTheDocument())
     post.mockClear()
     await user.click(screen.getByRole('button', { name: 'Open menu' }))
