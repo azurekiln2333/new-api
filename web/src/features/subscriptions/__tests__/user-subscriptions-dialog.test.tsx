@@ -25,13 +25,20 @@ import {
   within,
 } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
+import {
+  AxiosError,
+  type AxiosAdapter,
+  type InternalAxiosRequestConfig,
+  type AxiosRequestTransformer,
+} from 'axios'
 import { createInstance } from 'i18next'
+import { StrictMode } from 'react'
 import { I18nextProvider } from 'react-i18next'
 import { Toaster, toast } from 'sonner'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 
 import { toIntlLocale } from '@/i18n/languages'
-import { api } from '@/lib/api'
+import { api, applyAuthBundle } from '@/lib/api'
 import { formatBillingCurrencyFromUSD } from '@/lib/currency'
 import { ROLE } from '@/lib/roles'
 import { useAuthStore, type AuthBundle } from '@/stores/auth-store'
@@ -40,6 +47,11 @@ import {
   useSystemConfigStore,
 } from '@/stores/system-config-store'
 
+import {
+  createUserSubscription,
+  getSubscriptionAdminIdentity,
+  invalidateUserSubscription,
+} from '../api'
 import { UserSubscriptionsDialog } from '../components/dialogs/user-subscriptions-dialog'
 import type { ApiResponse, PlanRecord, UserSubscriptionRecord } from '../types'
 
@@ -113,6 +125,40 @@ const plans: PlanRecord[] = [
 
 let savedConfig: ReturnType<typeof useSystemConfigStore.getState>['config']
 let savedStorage: string | null
+const originalAdapter = api.defaults.adapter
+
+function expectSingleUseSubscriptionMutation(config: unknown) {
+  expect(config).toEqual(
+    expect.objectContaining({
+      signal: expect.any(AbortSignal),
+      singleUseAuthorization: true,
+      skipErrorHandler: true,
+      transformRequest: expect.any(Array),
+    })
+  )
+}
+
+function assertAdminIdentity(identity: string): () => void {
+  return () => {
+    const auth = useAuthStore.getState().auth
+    if (getSubscriptionAdminIdentity(auth.user, auth.session?.sid) !== identity) {
+      throw new DOMException('Aborted', 'AbortError')
+    }
+  }
+}
+
+function completeAuthRefresh(xhr: XMLHttpRequest, bundle: AuthBundle): void {
+  Object.defineProperties(xhr, {
+    status: { value: 200, configurable: true },
+    statusText: { value: 'OK', configurable: true },
+    responseText: {
+      value: JSON.stringify({ success: true, data: bundle }),
+      configurable: true,
+    },
+    readyState: { value: 4, configurable: true },
+  })
+  xhr.onloadend?.(new ProgressEvent('loadend'))
+}
 
 beforeEach(() => {
   useAuthStore.getState().auth.reset()
@@ -140,6 +186,7 @@ afterEach(() => {
   if (savedStorage === null) localStorage.removeItem('system-config-storage')
   else localStorage.setItem('system-config-storage', savedStorage)
   useAuthStore.getState().auth.reset()
+  api.defaults.adapter = originalAdapter
   vi.restoreAllMocks()
 })
 
@@ -205,8 +252,10 @@ test.each([false, true])(
       : { plan_id: 3 }
     expect(post).toHaveBeenCalledWith(
       '/api/subscription/admin/users/7/subscriptions',
-      expectedBody
+      expectedBody,
+      expect.anything()
     )
+    expectSingleUseSubscriptionMutation(post.mock.calls[0][2])
     await waitFor(() => expect(screen.getByRole('combobox')).toHaveValue(''))
   }
 )
@@ -346,10 +395,12 @@ test.each(['account', 'session'] as const)(
   'a live %s change clears the grant and invalidate drafts before a different actor can submit',
   async (change) => {
     vi.mocked(api.get).mockImplementation(async (url) => {
-      if (url === '/api/subscription/admin/plans')
+      if (url === '/api/subscription/admin/plans') {
         return { data: { success: true, data: plans } }
-      if (url === '/api/subscription/admin/users/7/subscriptions')
+      }
+      if (url === '/api/subscription/admin/users/7/subscriptions') {
         return { data: { success: true, data: [subscription] } }
+      }
       throw new Error(`Unexpected GET ${url}`)
     })
     const post = vi
@@ -408,20 +459,28 @@ test.each(['account', 'session'] as const)(
     await user.click(screen.getByRole('button', { name: 'Add subscription' }))
     await waitFor(() =>
       expect(post.mock.calls).toEqual([
-        ['/api/subscription/admin/users/7/subscriptions', { plan_id: 4 }],
+        [
+          '/api/subscription/admin/users/7/subscriptions',
+          { plan_id: 4 },
+          expect.anything(),
+        ],
       ])
     )
+    expectSingleUseSubscriptionMutation(post.mock.calls[0][2])
   }
 )
 
 test('changing the managed user clears the old grant and invalidate targets', async () => {
   vi.mocked(api.get).mockImplementation(async (url) => {
-    if (url === '/api/subscription/admin/plans')
+    if (url === '/api/subscription/admin/plans') {
       return { data: { success: true, data: plans } }
-    if (url === '/api/subscription/admin/users/7/subscriptions')
+    }
+    if (url === '/api/subscription/admin/users/7/subscriptions') {
       return { data: { success: true, data: [subscription] } }
-    if (url === '/api/subscription/admin/users/8/subscriptions')
+    }
+    if (url === '/api/subscription/admin/users/8/subscriptions') {
       return { data: { success: true, data: [] } }
+    }
     throw new Error(`Unexpected GET ${url}`)
   })
   const post = vi
@@ -459,6 +518,101 @@ test('changing the managed user clears the old grant and invalidate targets', as
   expect(post).not.toHaveBeenCalled()
 })
 
+test('StrictMode aborts its first history load and renders the current load', async () => {
+  const reads: Array<{
+    signal?: AbortSignal
+    finish: (value: { data: ApiResponse<UserSubscriptionRecord[]> }) => void
+  }> = []
+  vi.mocked(api.get).mockImplementation(async (url, config) => {
+    if (url === '/api/subscription/admin/plans') {
+      return { data: { success: true, data: plans } }
+    }
+    if (url !== '/api/subscription/admin/users/7/subscriptions') {
+      throw new Error(`Unexpected GET ${url}`)
+    }
+    return new Promise<{ data: ApiResponse<UserSubscriptionRecord[]> }>(
+      (resolve) => {
+        reads.push({ signal: config?.signal, finish: resolve })
+      }
+    )
+  })
+  render(
+    <StrictMode>
+      <UserSubscriptionsDialog
+        open
+        onOpenChange={() => undefined}
+        user={{ id: 7, username: 'alice' }}
+      />
+    </StrictMode>
+  )
+  await waitFor(() => expect(reads).toHaveLength(2))
+  expect(reads[0].signal?.aborted).toBe(true)
+  expect(reads[1].signal?.aborted).toBe(false)
+  await act(async () => {
+    reads[1].finish({ data: { success: true, data: [] } })
+  })
+  expect(await screen.findByText('No subscription records')).toBeVisible()
+  await act(async () => {
+    reads[0].finish({ data: { success: true, data: [subscription] } })
+  })
+  expect(screen.queryByRole('row', { name: /701.*Pro/ })).toBeNull()
+  expect(screen.getByText('No subscription records')).toBeVisible()
+  expect(screen.getByRole('combobox', { name: 'Select subscription plan' })).toBeEnabled()
+})
+
+test('a late failed history load after a language retry cannot replace current history', async () => {
+  const language = createInstance()
+  await language.init({
+    lng: 'en',
+    fallbackLng: false,
+    resources: {
+      en: { translation: {} },
+      fr: { translation: {} },
+    },
+  })
+  const reads: Array<{
+    finish: (value: { data: ApiResponse<UserSubscriptionRecord[]> }) => void
+    fail: (reason: Error) => void
+  }> = []
+  vi.mocked(api.get).mockImplementation(async (url) => {
+    if (url === '/api/subscription/admin/plans') {
+      return { data: { success: true, data: plans } }
+    }
+    if (url !== '/api/subscription/admin/users/7/subscriptions') {
+      throw new Error(`Unexpected GET ${url}`)
+    }
+    return new Promise<{ data: ApiResponse<UserSubscriptionRecord[]> }>(
+      (resolve, reject) => {
+        reads.push({ finish: resolve, fail: reject })
+      }
+    )
+  })
+  render(
+    <I18nextProvider i18n={language}>
+      <UserSubscriptionsDialog
+        open
+        onOpenChange={() => undefined}
+        user={{ id: 7, username: 'alice' }}
+      />
+    </I18nextProvider>
+  )
+  await waitFor(() => expect(reads).toHaveLength(1))
+  await act(async () => {
+    await language.changeLanguage('fr')
+  })
+  await waitFor(() => expect(reads).toHaveLength(2))
+  await act(async () => {
+    reads[1].finish({ data: { success: true, data: [] } })
+  })
+  expect(await screen.findByText('No subscription records')).toBeVisible()
+  await act(async () => {
+    reads[0].fail(new Error('Superseded history read failed'))
+  })
+  expect(screen.queryByText('Superseded history read failed')).toBeNull()
+  expect(screen.getByText('No subscription records')).toBeVisible()
+  expect(screen.getByRole('combobox', { name: 'Select subscription plan' })).toBeEnabled()
+})
+
 test.each(['account', 'session'] as const)(
   'a late history read cannot populate the replacement %s or release its pending grant controls',
   async (change) => {
@@ -480,10 +634,12 @@ test.each(['account', 'session'] as const)(
     })
     let reads = 0
     vi.mocked(api.get).mockImplementation(async (url) => {
-      if (url === '/api/subscription/admin/plans')
+      if (url === '/api/subscription/admin/plans') {
         return { data: { success: true, data: plans } }
-      if (url !== '/api/subscription/admin/users/7/subscriptions')
+      }
+      if (url !== '/api/subscription/admin/users/7/subscriptions') {
         throw new Error(`Unexpected GET ${url}`)
+      }
       reads++
       return reads === 1 ? previous : current
     })
@@ -595,8 +751,10 @@ test.each(['account', 'session'] as const)(
       [
         '/api/subscription/admin/users/7/subscriptions',
         { plan_id: 3, deduct_balance: true },
+        expect.anything(),
       ],
     ])
+    expectSingleUseSubscriptionMutation(post.mock.calls[0][2])
   }
 )
 
@@ -604,10 +762,12 @@ test.each(['account', 'session'] as const)(
   'a late invalidate result cannot dismiss the replacement %s confirmation or report its success',
   async (change) => {
     vi.mocked(api.get).mockImplementation(async (url) => {
-      if (url === '/api/subscription/admin/plans')
+      if (url === '/api/subscription/admin/plans') {
         return { data: { success: true, data: plans } }
-      if (url === '/api/subscription/admin/users/7/subscriptions')
+      }
+      if (url === '/api/subscription/admin/users/7/subscriptions') {
         return { data: { success: true, data: [subscription] } }
+      }
       throw new Error(`Unexpected GET ${url}`)
     })
     let finish!: (value: { data: ApiResponse }) => void
@@ -685,8 +845,13 @@ test.each(['account', 'session'] as const)(
     expect(success).not.toHaveBeenCalled()
     expect(api.get).toHaveBeenCalledTimes(readsBeforeCompletion)
     expect(post.mock.calls).toEqual([
-      ['/api/subscription/admin/user_subscriptions/701/invalidate'],
+      [
+        '/api/subscription/admin/user_subscriptions/701/invalidate',
+        undefined,
+        expect.anything(),
+      ],
     ])
+    expectSingleUseSubscriptionMutation(post.mock.calls[0][2])
   }
 )
 
@@ -705,10 +870,12 @@ test.each(['business', 'transport'] as const)(
     })
     let reads = 0
     vi.mocked(api.get).mockImplementation(async (url) => {
-      if (url === '/api/subscription/admin/plans')
+      if (url === '/api/subscription/admin/plans') {
         return { data: { success: true, data: plans } }
-      if (url !== '/api/subscription/admin/users/7/subscriptions')
+      }
+      if (url !== '/api/subscription/admin/users/7/subscriptions') {
         throw new Error(`Unexpected GET ${url}`)
+      }
       reads++
       return reads === 1 ? pending : { data: { success: true, data: [] } }
     })
@@ -721,10 +888,11 @@ test.each(['business', 'transport'] as const)(
     expect(screen.queryByText('No subscription records')).toBeNull()
     expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull()
     await act(async () => {
-      if (failure === 'business')
+      if (failure === 'business') {
         finish({
           data: { success: false, message: 'Subscription history unavailable' },
         })
+      }
       else reject(new Error('Subscription history unavailable'))
       await pending.catch(() => undefined)
     })
@@ -741,3 +909,206 @@ test.each(['business', 'transport'] as const)(
     expect(post).not.toHaveBeenCalled()
   }
 )
+
+test('a refresh completed for a replacement actor cannot dispatch the original grant', async () => {
+  const expired: AuthBundle = { ...adminBundle, access_expires_at: 1 }
+  const replacement: AuthBundle = {
+    ...adminBundle,
+    access_token: 'replacement-actor-token',
+    user: { ...adminBundle.user, id: 92, username: 'replacement-admin' },
+    session: { ...adminBundle.session, sid: 'replacement-actor-session' },
+  }
+  applyAuthBundle(expired)
+  const owner = getSubscriptionAdminIdentity(expired.user, expired.session.sid)
+  if (!owner) {
+    throw new Error('Expected the original authenticated administrator')
+  }
+  let refreshRequest: XMLHttpRequest | null = null
+  const open = vi.spyOn(XMLHttpRequest.prototype, 'open')
+  const send = vi.spyOn(XMLHttpRequest.prototype, 'send').mockImplementation(function () {
+    refreshRequest = this
+  })
+  const adapter = vi.fn<AxiosAdapter>(async (config) => ({
+    data: { success: true },
+    status: 200,
+    statusText: 'OK',
+    headers: {},
+    config,
+  }))
+  api.defaults.adapter = adapter
+  const request = createUserSubscription(
+    7,
+    { plan_id: 3 },
+    assertAdminIdentity(owner)
+  )
+  try {
+    await waitFor(() => expect(refreshRequest).toBeInstanceOf(XMLHttpRequest))
+    expect(open).toHaveBeenCalledTimes(1)
+    expect(open.mock.calls[0][0]).toBe('POST')
+    expect(open.mock.calls[0][1]).toBe('/api/user/auth/refresh')
+
+    applyAuthBundle(replacement)
+    await expect(request).rejects.toMatchObject({ code: 'ERR_CANCELED' })
+    completeAuthRefresh(refreshRequest!, {
+      ...expired,
+      access_token: 'late-original-actor-token',
+      access_expires_at: 9_999_999_999,
+    })
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(adapter).not.toHaveBeenCalled()
+    expect(useAuthStore.getState().auth.accessToken).toBe(
+      replacement.access_token
+    )
+  } finally {
+    if (refreshRequest && refreshRequest.readyState !== 4) {
+      completeAuthRefresh(refreshRequest, expired)
+    }
+    await request.catch(() => undefined)
+    useAuthStore.getState().auth.setBundle(adminBundle)
+  }
+})
+
+test('same-session refresh dispatches the grant with its refreshed bearer token', async () => {
+  const expired: AuthBundle = { ...adminBundle, access_expires_at: 1 }
+  const refreshed: AuthBundle = {
+    ...adminBundle,
+    access_token: 'refreshed-original-actor-token',
+    access_expires_at: 9_999_999_999,
+  }
+  applyAuthBundle(expired)
+  const owner = getSubscriptionAdminIdentity(expired.user, expired.session.sid)
+  if (!owner) {
+    throw new Error('Expected the original authenticated administrator')
+  }
+  const send = vi.spyOn(XMLHttpRequest.prototype, 'send').mockImplementation(function () {
+    completeAuthRefresh(this, refreshed)
+  })
+  const adapter = vi.fn<AxiosAdapter>(async (config) => ({
+    data: { success: true },
+    status: 200,
+    statusText: 'OK',
+    headers: {},
+    config,
+  }))
+  api.defaults.adapter = adapter
+  try {
+    await expect(
+      createUserSubscription(
+        7,
+        { plan_id: 3 },
+        assertAdminIdentity(owner)
+      )
+    ).resolves.toEqual({ success: true })
+    expect(send).toHaveBeenCalledOnce()
+    expect(adapter).toHaveBeenCalledOnce()
+    expect(adapter.mock.calls[0][0].url).toBe(
+      '/api/subscription/admin/users/7/subscriptions'
+    )
+    expect(adapter.mock.calls[0][0].data).toBe('{"plan_id":3}')
+    expect(adapter.mock.calls[0][0].headers.get('Authorization')).toBe(
+      'Bearer ' + refreshed.access_token
+    )
+    expect(useAuthStore.getState().auth.accessToken).toBe(
+      refreshed.access_token
+    )
+  } finally {
+    useAuthStore.getState().auth.setBundle(adminBundle)
+  }
+})
+
+test('a single-use invalidation adapter does not refresh or replay after 401', async () => {
+  const owner = getSubscriptionAdminIdentity(
+    adminBundle.user,
+    adminBundle.session.sid
+  )
+  if (!owner) {
+    throw new Error('Expected the original authenticated administrator')
+  }
+  let refreshRequests = 0
+  vi.spyOn(XMLHttpRequest.prototype, 'send').mockImplementation(() => {
+    refreshRequests++
+  })
+  const adapter = vi.fn<AxiosAdapter>(async (config) => {
+    throw new AxiosError('Unauthorized', 'ERR_BAD_REQUEST', config, undefined, {
+      data: { message: 'Invalidation rejected' },
+      status: 401,
+      statusText: 'Unauthorized',
+      headers: {},
+      config,
+    })
+  })
+  api.defaults.adapter = adapter
+  try {
+    await expect(
+      invalidateUserSubscription(701, assertAdminIdentity(owner))
+    ).rejects.toMatchObject({
+      response: { status: 401 },
+      config: { singleUseAuthorization: true, skipAuthRefresh: true },
+    })
+    expect(adapter).toHaveBeenCalledOnce()
+    expect(adapter.mock.calls[0][0].method).toBe('post')
+    expect(adapter.mock.calls[0][0].url).toBe(
+      '/api/subscription/admin/user_subscriptions/701/invalidate'
+    )
+    expect(adapter.mock.calls[0][0].data).toBeUndefined()
+    expect(adapter.mock.calls[0][0].headers.get('Authorization')).toBe(
+      'Bearer ' + adminBundle.access_token
+    )
+    expect(refreshRequests).toBe(0)
+  } finally {
+    useAuthStore.getState().auth.setBundle(adminBundle)
+  }
+})
+
+test('rechecks the captured owner after authorization resolves and before adapter dispatch', async () => {
+  const auth = useAuthStore.getState().auth
+  const owner = getSubscriptionAdminIdentity(auth.user, auth.session?.sid)
+  if (!owner) {
+    throw new Error('Expected the original authenticated administrator')
+  }
+  const replacement: AuthBundle = {
+    ...adminBundle,
+    access_token: 'serialization-replacement-token',
+    user: { ...adminBundle.user, id: 93, username: 'serialization-replacement' },
+    session: { ...adminBundle.session, sid: 'serialization-replacement-session' },
+  }
+  const originalTransforms = api.defaults.transformRequest
+  let transforms: AxiosRequestTransformer[] = []
+  if (Array.isArray(originalTransforms)) {
+    transforms = originalTransforms
+  } else if (originalTransforms) {
+    transforms = [originalTransforms]
+  }
+  let serializedAuthorization: string | undefined
+  const switchActorDuringSerialization: AxiosRequestTransformer = function (
+    this: InternalAxiosRequestConfig,
+    data
+  ) {
+    serializedAuthorization = String(this.headers.get('Authorization'))
+    applyAuthBundle(replacement)
+    return data
+  }
+  api.defaults.transformRequest = [...transforms, switchActorDuringSerialization]
+  const adapter = vi.fn<AxiosAdapter>(async (config) => ({
+    data: { success: true },
+    status: 200,
+    statusText: 'OK',
+    headers: {},
+    config,
+  }))
+  api.defaults.adapter = adapter
+  try {
+    await expect(
+      createUserSubscription(7, { plan_id: 3 }, assertAdminIdentity(owner))
+    ).rejects.toMatchObject({ code: 'ERR_CANCELED' })
+    expect(serializedAuthorization).toBe('Bearer ' + adminBundle.access_token)
+    expect(serializedAuthorization).not.toBe(
+      'Bearer ' + replacement.access_token
+    )
+    expect(adapter).not.toHaveBeenCalled()
+  } finally {
+    api.defaults.transformRequest = originalTransforms
+    useAuthStore.getState().auth.setBundle(adminBundle)
+  }
+})

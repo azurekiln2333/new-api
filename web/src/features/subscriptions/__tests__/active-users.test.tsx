@@ -48,6 +48,17 @@ import type {
 
 const clients: QueryClient[] = []
 
+function expectSingleUseSubscriptionMutation(config: unknown) {
+  expect(config).toEqual(
+    expect.objectContaining({
+      signal: expect.any(AbortSignal),
+      singleUseAuthorization: true,
+      skipErrorHandler: true,
+      transformRequest: expect.any(Array),
+    })
+  )
+}
+
 const adminBundle: AuthBundle = {
   access_token: 'subscriptions-admin-token',
   token_type: 'Bearer',
@@ -459,8 +470,9 @@ describe('effective subscription users table', () => {
       const pending = pendingSubscriptionResponse()
       const get = vi.mocked(api.get)
       get.mockImplementation(async (url) => {
-        if (url === '/api/subscription/admin/active-users')
+        if (url === '/api/subscription/admin/active-users') {
           return pending.promise
+        }
         if (url === '/api/subscription/admin/plans') {
           return { data: { success: true, data: [] } }
         }
@@ -668,9 +680,11 @@ describe('effective subscription users table', () => {
             deductBalance
               ? { plan_id: 3, deduct_balance: true }
               : { plan_id: 3 },
+            expect.anything(),
           ],
         ])
       )
+      expectSingleUseSubscriptionMutation(post.mock.calls[0][2])
       await waitFor(() =>
         expect(
           screen.queryByRole('dialog', { name: 'Grant subscription' })
@@ -706,16 +720,18 @@ describe('effective subscription users table', () => {
         return { data: { success: true, data: [grantPlan, teamPlan] } }
       }
       if (url === '/api/option/') return { data: { success: true, data: [] } }
-      if (url !== '/api/subscription/admin/active-users')
+      if (url !== '/api/subscription/admin/active-users') {
         throw new Error(`Unexpected GET ${url}`)
+      }
       const params = config?.params as {
         p: number
         page_size: number
         plan_id?: number
       }
       let items = params.p === 1 ? rows : [nextPageRow]
-      if (params.plan_id)
+      if (params.plan_id) {
         items = rows.filter((row) => row.plan_id === params.plan_id)
+      }
       return {
         data: {
           success: true,
@@ -774,10 +790,12 @@ describe('effective subscription users table', () => {
       .spyOn(api, 'delete')
       .mockResolvedValue({ data: { success: true } })
     vi.mocked(api.get).mockImplementation(async (url) => {
-      if (url === '/api/subscription/admin/plans')
+      if (url === '/api/subscription/admin/plans') {
         return { data: { success: true, data: [grantPlan, teamPlan] } }
-      if (url !== '/api/subscription/admin/active-users')
+      }
+      if (url !== '/api/subscription/admin/active-users') {
         throw new Error(`Unexpected GET ${url}`)
+      }
       const items = post.mock.calls.length ? [rows[1]] : rows
       return {
         data: {
@@ -811,9 +829,14 @@ describe('effective subscription users table', () => {
     )
     await waitFor(() =>
       expect(post.mock.calls).toEqual([
-        ['/api/subscription/admin/user_subscriptions/101/invalidate'],
+        [
+          '/api/subscription/admin/user_subscriptions/101/invalidate',
+          undefined,
+          expect.anything(),
+        ],
       ])
     )
+    expectSingleUseSubscriptionMutation(post.mock.calls[0][2])
     await waitFor(() =>
       expect(screen.queryByRole('row', { name: /alice.*Pro/ })).toBeNull()
     )
@@ -832,10 +855,12 @@ describe('effective subscription users table', () => {
     }))
     const completed = new Set<number>()
     vi.mocked(api.get).mockImplementation(async (url) => {
-      if (url === '/api/subscription/admin/plans')
+      if (url === '/api/subscription/admin/plans') {
         return { data: { success: true, data: [grantPlan] } }
-      if (url !== '/api/subscription/admin/active-users')
+      }
+      if (url !== '/api/subscription/admin/active-users') {
         throw new Error(`Unexpected GET ${url}`)
+      }
       const remaining = bulkRows.filter(
         (row) => !completed.has(row.subscription_id)
       )
@@ -912,6 +937,9 @@ describe('effective subscription users table', () => {
           `/api/subscription/admin/user_subscriptions/${row.subscription_id}/invalidate`
       )
     )
+    for (const [, , config] of post.mock.calls) {
+      expectSingleUseSubscriptionMutation(config)
+    }
     post.mockImplementation(async (url) => {
       expect(url).toBe(
         '/api/subscription/admin/user_subscriptions/211/invalidate'
@@ -927,7 +955,86 @@ describe('effective subscription users table', () => {
     )
     await waitFor(() => expect(screen.queryByText('bulk-11')).toBeNull())
     expect(post).toHaveBeenCalledTimes(13)
+    expectSingleUseSubscriptionMutation(post.mock.calls[12][2])
     expect(screen.getAllByText('No subscription records')).toHaveLength(2)
+    expect(screen.queryByRole('button', { name: 'Cancel selected' })).toBeNull()
+  })
+
+  it('stops bulk cancellation before dispatching subscriptions eleven and twelve after the first ten settle', async () => {
+    const user = userEvent.setup()
+    const bulkRows = Array.from({ length: 12 }, (_, index) => ({
+      ...rows[0],
+      subscription_id: 300 + index,
+      username: `switch-${index}`,
+      display_name: '',
+    }))
+    const completed = new Set<number>()
+    let replacementActor = false
+    vi.mocked(api.get).mockImplementation(async (url) => {
+      if (url === '/api/subscription/admin/plans') {
+        return { data: { success: true, data: [grantPlan] } }
+      }
+      if (url !== '/api/subscription/admin/active-users') {
+        throw new Error(`Unexpected GET ${url}`)
+      }
+      const items = replacementActor
+        ? bulkRows.slice(10)
+        : bulkRows.filter((row) => !completed.has(row.subscription_id))
+      return {
+        data: {
+          success: true,
+          data: { items, total: items.length, page: 1, page_size: 20 },
+        },
+      }
+    })
+    const finish = new Map<number, (response: { data: ApiResponse }) => void>()
+    const post = vi.spyOn(api, 'post').mockImplementation((url) => {
+      if (replacementActor) {
+        throw new Error(`Unexpected replacement-actor POST ${url}`)
+      }
+      const id = Number(url.split('/').at(-2))
+      return new Promise<{ data: ApiResponse }>((resolve) => {
+        finish.set(id, resolve)
+      })
+    })
+    renderWithClient(<ActiveUsersTable />)
+    await screen.findByText('switch-0')
+    await user.click(screen.getByRole('checkbox', { name: 'Select all' }))
+    await user.click(screen.getByRole('button', { name: 'Cancel selected' }))
+    await user.click(
+      within(await screen.findByRole('alertdialog')).getByRole('button', {
+        name: 'Confirm cancel',
+      })
+    )
+    await waitFor(() => expect(post).toHaveBeenCalledTimes(10))
+    await act(async () => {
+      for (const row of bulkRows.slice(0, 10)) {
+        completed.add(row.subscription_id)
+        finish.get(row.subscription_id)?.({ data: { success: true } })
+      }
+      replacementActor = true
+      useAuthStore.getState().auth.setBundle({
+        ...adminBundle,
+        access_token: 'replacement-admin-token',
+        user: { ...adminBundle.user, id: 92, username: 'replacement-admin' },
+        session: {
+          ...adminBundle.session,
+          sid: 'replacement-admin-session',
+        },
+      })
+    })
+    await screen.findByText('switch-10')
+    expect(screen.getByText('switch-11')).toBeVisible()
+    expect(post).toHaveBeenCalledTimes(10)
+    expect(post.mock.calls.map(([url]) => url)).toEqual(
+      bulkRows.slice(0, 10).map(
+        (row) =>
+          `/api/subscription/admin/user_subscriptions/${row.subscription_id}/invalidate`
+      )
+    )
+    for (const [, , config] of post.mock.calls) {
+      expectSingleUseSubscriptionMutation(config)
+    }
     expect(screen.queryByRole('button', { name: 'Cancel selected' })).toBeNull()
   })
 
@@ -935,18 +1042,22 @@ describe('effective subscription users table', () => {
     const user = userEvent.setup()
     let cancelled = false
     const post = vi.spyOn(api, 'post').mockImplementation(async (url) => {
-      if (url === '/api/subscription/admin/user_subscriptions/101/invalidate')
+      if (url === '/api/subscription/admin/user_subscriptions/101/invalidate') {
         throw new Error('network failure')
-      if (url !== '/api/subscription/admin/user_subscriptions/102/invalidate')
+      }
+      if (url !== '/api/subscription/admin/user_subscriptions/102/invalidate') {
         throw new Error(`Unexpected POST ${url}`)
+      }
       cancelled = true
       return { data: { success: true } }
     })
     vi.mocked(api.get).mockImplementation(async (url) => {
-      if (url === '/api/subscription/admin/plans')
+      if (url === '/api/subscription/admin/plans') {
         return { data: { success: true, data: [] } }
-      if (url !== '/api/subscription/admin/active-users')
+      }
+      if (url !== '/api/subscription/admin/active-users') {
         throw new Error(`Unexpected GET ${url}`)
+      }
       const items = cancelled ? [rows[0]] : rows
       return {
         data: {
@@ -978,9 +1089,20 @@ describe('effective subscription users table', () => {
     expect(screen.getByRole('row', { name: /alice.*Pro/ })).toBeVisible()
     expect(screen.getByRole('checkbox', { name: 'Select row 1' })).toBeChecked()
     expect(post.mock.calls).toEqual([
-      ['/api/subscription/admin/user_subscriptions/101/invalidate'],
-      ['/api/subscription/admin/user_subscriptions/102/invalidate'],
+      [
+        '/api/subscription/admin/user_subscriptions/101/invalidate',
+        undefined,
+        expect.anything(),
+      ],
+      [
+        '/api/subscription/admin/user_subscriptions/102/invalidate',
+        undefined,
+        expect.anything(),
+      ],
     ])
+    for (const [, , config] of post.mock.calls) {
+      expectSingleUseSubscriptionMutation(config)
+    }
   })
 
   it.each(['account', 'session'] as const)(
@@ -991,10 +1113,12 @@ describe('effective subscription users table', () => {
         .spyOn(api, 'post')
         .mockResolvedValue({ data: { success: true } })
       vi.mocked(api.get).mockImplementation(async (url) => {
-        if (url === '/api/subscription/admin/plans')
+        if (url === '/api/subscription/admin/plans') {
           return { data: { success: true, data: [] } }
-        if (url !== '/api/subscription/admin/active-users')
+        }
+        if (url !== '/api/subscription/admin/active-users') {
           throw new Error(`Unexpected GET ${url}`)
+        }
         return activeReads().length === 1
           ? {
               data: {
@@ -1044,9 +1168,14 @@ describe('effective subscription users table', () => {
       )
       await waitFor(() =>
         expect(post.mock.calls).toEqual([
-          ['/api/subscription/admin/user_subscriptions/103/invalidate'],
+          [
+            '/api/subscription/admin/user_subscriptions/103/invalidate',
+            undefined,
+            expect.anything(),
+          ],
         ])
       )
+      expectSingleUseSubscriptionMutation(post.mock.calls[0][2])
     }
   )
 
@@ -1062,10 +1191,12 @@ describe('effective subscription users table', () => {
       const success = vi.spyOn(toast, 'success')
       const info = vi.spyOn(toast, 'info')
       vi.mocked(api.get).mockImplementation(async (url) => {
-        if (url === '/api/subscription/admin/plans')
+        if (url === '/api/subscription/admin/plans') {
           return { data: { success: true, data: [] } }
-        if (url !== '/api/subscription/admin/active-users')
+        }
+        if (url !== '/api/subscription/admin/active-users') {
           throw new Error(`Unexpected GET ${url}`)
+        }
         return activeReads().length === 1
           ? {
               data: {
@@ -1153,8 +1284,9 @@ describe('effective subscription users table', () => {
             },
           }
         }
-        if (url === '/api/subscription/admin/plans')
+        if (url === '/api/subscription/admin/plans') {
           return { data: { success: true, data: [grantPlan, teamPlan] } }
+        }
         if (url.startsWith('/api/user/search?')) {
           return {
             data: {
@@ -1215,10 +1347,11 @@ describe('effective subscription users table', () => {
         })
       })
       const live = screen.queryByRole('dialog', { name: 'Grant subscription' })
-      if (!live)
+      if (!live) {
         await user.click(
           screen.getByRole('button', { name: 'Grant subscription' })
         )
+      }
       const fresh = await screen.findByRole('dialog', {
         name: 'Grant subscription',
       })
@@ -1266,8 +1399,9 @@ describe('effective subscription users table', () => {
             },
           }
         }
-        if (url === '/api/subscription/admin/plans')
+        if (url === '/api/subscription/admin/plans') {
           return { data: { success: true, data: [grantPlan, teamPlan] } }
+        }
         if (url.startsWith('/api/user/search?')) {
           const keyword = new URL(url, 'http://localhost').searchParams.get(
             'keyword'
@@ -1365,8 +1499,13 @@ describe('effective subscription users table', () => {
       ).toBeEnabled()
       expect(success).not.toHaveBeenCalled()
       expect(post.mock.calls).toEqual([
-        ['/api/subscription/admin/users/7/subscriptions', { plan_id: 3 }],
+        [
+          '/api/subscription/admin/users/7/subscriptions',
+          { plan_id: 3 },
+          expect.anything(),
+        ],
       ])
+      expectSingleUseSubscriptionMutation(post.mock.calls[0][2])
     }
   )
 
@@ -1395,13 +1534,14 @@ describe('effective subscription users table', () => {
         if (url === '/api/subscription/admin/plans') {
           // The page and the grant both read plans. Finish the page read
           // before opening the grant, then control its pending/retry response.
-          if (source !== 'plans' || !grantOpened)
+          if (source !== 'plans' || !grantOpened) {
             return {
               data: {
                 success: true,
                 data: source === 'plans' ? [] : [grantPlan],
               },
             }
+          }
           attempts++
           return attempts === 1
             ? pending.promise
@@ -1424,8 +1564,9 @@ describe('effective subscription users table', () => {
         .spyOn(api, 'post')
         .mockResolvedValue({ data: { success: true } })
       renderWithClient(<Subscriptions />)
-      if (source === 'plans')
+      if (source === 'plans') {
         await screen.findByText('No subscription plans yet')
+      }
       else await screen.findByText('Pro')
       const open = screen.getByRole('button', { name: 'Grant subscription' })
       await waitFor(() => expect(open).toBeEnabled())
@@ -1434,11 +1575,12 @@ describe('effective subscription users table', () => {
       const dialog = await screen.findByRole('dialog', {
         name: 'Grant subscription',
       })
-      if (source === 'users')
+      if (source === 'users') {
         await user.type(
           within(dialog).getByRole('combobox', { name: 'Select user' }),
           'absent'
         )
+      }
       await waitFor(() => expect(attempts).toBe(1))
       expect(
         within(dialog).getByRole('button', { name: 'Grant subscription' })
@@ -1482,8 +1624,9 @@ describe('effective subscription users table', () => {
   it('exposes a retryable error state when the read fails', async () => {
     const get = vi.mocked(api.get)
     get.mockImplementation(async (url) => {
-      if (url === '/api/subscription/admin/active-users')
+      if (url === '/api/subscription/admin/active-users') {
         throw new Error('read failed')
+      }
       if (url === '/api/subscription/admin/plans') {
         return { data: { success: true, data: [] } }
       }
