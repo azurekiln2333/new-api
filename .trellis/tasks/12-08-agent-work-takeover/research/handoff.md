@@ -1,5 +1,47 @@
 # Verified takeover evidence — 2026-12-08
 
+## Delivery checkpoint — 2026-12-09 14:30 +08:00
+
+- PR74 passed independent p2 acceptance and root visual review at head
+  `e83a6fe78`; CI `48220852477` and locale `48220852481` succeeded.
+  Browser 27/27 passed with no retries or skipped cases; frontend 4562 tests
+  passed. The actual three relational engines and all 35 migration stages
+  were checked. Merged as `a340d002c45358911a8969946c89b53a7ce6094e`.
+  Release `48243829304` is running; worktree recycling follows release success.
+- PR73's model-bound query correction was independently reviewed and pushed
+  as `929f38868`. CI `48242167748` backend/frontend and performance run
+  `48242167736` passed; browser and database checks are still running.
+- PR77's browser alignment expectation now matches Chrome's `flex-start`;
+  only that assertion changed, with 3/2/1 column, overflow and behavior
+  assertions retained. Head `1f4924d73`, CI `48242800727` running.
+- PR78 is open as a draft. Source `d88515089`, reviewed main integration
+  `31a9fabf5`, exact hosted Go formatting `4e9a7aad6`, and nine generated
+  subscription keys across seven locales `0b0675e32` are pushed. Source-bound
+  locale generation succeeded. CI `48241929027` exposed actual backend,
+  frontend and database failures; p2 owns the original 49-path slice and
+  is fixing these after releasing PR74.
+- PR78 database evidence includes a PostgreSQL parameter type failure when
+  renaming a consumed subscription code, the disabled-plan fixture failure
+  on SQLite/MySQL, and the first controller subscription batch failure.
+  Complete logs are preserved externally; no database compatibility claim.
+- p3 retains PR67's 16-path in-progress merge; its narrow existing Name E2E
+  role correction is authorized. After release, root must commit that merge,
+  then integrate current main's R19 candidate fix and recheck both features.
+- p4 retains PR76 routing repair ownership. Its explicit rate-limit recovery
+  count is one; later successful calls followed the displayed socket error.
+- p5 retains PR70 baseline acceptance. Its old green head has not integrated
+  PR72/75/74; root must merge current main after the report is released and
+  rerun final integrated checks before merging.
+
+All four Pi were observed executing tools on sol/max, with latest session
+requests between 147k and 346k input plus cache at 9–42 assistant turns.
+The 600k–900k context contract remains; no token-count reset cap is reinstated.
+Root owns Git, CI and release, and continues supervision beyond dispatch.
+Evidence is under `E:/MyNewProjects/Temp/new-api-codex-takeover-20261209/`,
+including `candidate-integrated-acceptance.md`, `raw-log-table-binding-fix.md`
+and `api-address-alignment-fix.md`. Remaining original source queues and root
+untracked `.trellis/tasks/12-08-long-context-cpu/research/` are preserved.
+
 ## Active supervision and context correction — 2026-12-09 14:00 +08:00
 
 The original `pi-rules.md` section 0 explicitly requests very long context
