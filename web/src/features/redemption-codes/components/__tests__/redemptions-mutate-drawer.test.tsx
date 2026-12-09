@@ -179,15 +179,13 @@ test('a plan Generate codes draft uses the shared drawer and sends subscription 
       data: [{ plan: { id: 7, title: 'Code-only Pro', enabled: true } }],
     },
   })
-  const post = vi
-    .spyOn(api, 'post')
-    .mockResolvedValue({
-      data: {
-        success: true,
-        data: ['issued-code'],
-        operation_id: 'subscription-create',
-      },
-    })
+  const post = vi.spyOn(api, 'post').mockResolvedValue({
+    data: {
+      success: true,
+      data: ['issued-code'],
+      operation_id: 'subscription-create',
+    },
+  })
   renderedDrawer = { result: render(drawerTree(undefined, true, 7)) }
   await screen.findByRole('combobox', { name: 'Subscription plan' })
   await waitFor(() =>
@@ -286,15 +284,13 @@ test('the existing Type control switches between quota and subscription validati
       data: [{ plan: { id: 7, title: 'Code-only Pro', enabled: true } }],
     },
   })
-  const post = vi
-    .spyOn(api, 'post')
-    .mockResolvedValue({
-      data: {
-        success: true,
-        data: ['issued-code'],
-        operation_id: 'type-choice',
-      },
-    })
+  const post = vi.spyOn(api, 'post').mockResolvedValue({
+    data: {
+      success: true,
+      data: ['issued-code'],
+      operation_id: 'type-choice',
+    },
+  })
   await renderDrawer()
   const user = userEvent.setup()
   await user.click(screen.getByRole('combobox', { name: 'Type' }))
