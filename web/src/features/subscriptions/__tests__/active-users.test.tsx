@@ -118,7 +118,9 @@ const teamPlan: PlanRecord = {
   plan: { ...grantPlan.plan, id: 4, title: 'Team' },
 }
 
-type SubscriptionResponse<T = EffectiveSubscriptionPage> = { data: ApiResponse<T> }
+type SubscriptionResponse<T = EffectiveSubscriptionPage> = {
+  data: ApiResponse<T>
+}
 
 const replacementResponse: SubscriptionResponse = {
   data: {
@@ -148,9 +150,11 @@ function pendingSubscriptionResponse<T = EffectiveSubscriptionPage>() {
 }
 
 function activeReads() {
-  return vi.mocked(api.get).mock.calls.filter(
-    ([url]) => url === '/api/subscription/admin/active-users'
-  )
+  return vi
+    .mocked(api.get)
+    .mock.calls.filter(
+      ([url]) => url === '/api/subscription/admin/active-users'
+    )
 }
 
 function renderWithClient(ui: ReactNode) {
@@ -455,7 +459,8 @@ describe('effective subscription users table', () => {
       const pending = pendingSubscriptionResponse()
       const get = vi.mocked(api.get)
       get.mockImplementation(async (url) => {
-        if (url === '/api/subscription/admin/active-users') return pending.promise
+        if (url === '/api/subscription/admin/active-users')
+          return pending.promise
         if (url === '/api/subscription/admin/plans') {
           return { data: { success: true, data: [] } }
         }
@@ -497,7 +502,9 @@ describe('effective subscription users table', () => {
       const get = vi.mocked(api.get)
       get.mockImplementation(async (url) => {
         if (url === '/api/subscription/admin/active-users') {
-          return activeReads().length === 1 ? pending.promise : replacementResponse
+          return activeReads().length === 1
+            ? pending.promise
+            : replacementResponse
         }
         if (url === '/api/subscription/admin/plans') {
           return { data: { success: true, data: [] } }
@@ -567,24 +574,43 @@ describe('effective subscription users table', () => {
     'grants from the active-users tab after searching a user, with deduct_balance=%s',
     async (deductBalance) => {
       const user = userEvent.setup()
-      const post = vi.spyOn(api, 'post').mockResolvedValue({ data: { success: true } })
+      const post = vi
+        .spyOn(api, 'post')
+        .mockResolvedValue({ data: { success: true } })
       const originalGet = vi.mocked(api.get).getMockImplementation()
       if (!originalGet) throw new Error('Missing GET fixture')
       vi.mocked(api.get).mockImplementation(async (url, config) => {
         if (url === '/api/option/') {
-          return { data: { success: true, data: [
-            { key: 'payment_setting.compliance_confirmed', value: 'true' },
-            { key: 'payment_setting.compliance_terms_version', value: 'v1' },
-          ] } }
+          return {
+            data: {
+              success: true,
+              data: [
+                { key: 'payment_setting.compliance_confirmed', value: 'true' },
+                {
+                  key: 'payment_setting.compliance_terms_version',
+                  value: 'v1',
+                },
+              ],
+            },
+          }
         }
         if (url === '/api/subscription/admin/plans') {
           return { data: { success: true, data: [grantPlan] } }
         }
         if (url.startsWith('/api/user/search?')) {
-          return { data: { success: true, data: {
-            items: [{ id: 7, username: 'alice', display_name: 'Alice Example' }],
-            total: 1, page: 1, page_size: 20,
-          } } }
+          return {
+            data: {
+              success: true,
+              data: {
+                items: [
+                  { id: 7, username: 'alice', display_name: 'Alice Example' },
+                ],
+                total: 1,
+                page: 1,
+                page_size: 20,
+              },
+            },
+          }
         }
         return originalGet(url, config)
       })
@@ -594,39 +620,80 @@ describe('effective subscription users table', () => {
       const open = screen.getByRole('button', { name: 'Grant subscription' })
       await waitFor(() => expect(open).toBeEnabled())
       await user.click(open)
-      const dialog = await screen.findByRole('dialog', { name: 'Grant subscription' })
-      const confirm = within(dialog).getByRole('button', { name: 'Grant subscription' })
+      const dialog = await screen.findByRole('dialog', {
+        name: 'Grant subscription',
+      })
+      const confirm = within(dialog).getByRole('button', {
+        name: 'Grant subscription',
+      })
       expect(confirm).toBeDisabled()
-      const userPicker = within(dialog).getByRole('combobox', { name: 'Select user' })
+      const userPicker = within(dialog).getByRole('combobox', {
+        name: 'Select user',
+      })
       await user.type(userPicker, 'alice')
-      await user.click(await screen.findByRole('option', { name: /alice.*Alice Example/ }))
-      expect(api.get).toHaveBeenCalledWith('/api/user/search?keyword=alice&group=&p=1&page_size=20')
-      const planPicker = within(dialog).getByRole('combobox', { name: 'Select subscription plan' })
+      await user.click(
+        await screen.findByRole('option', { name: /alice.*Alice Example/ })
+      )
+      expect(api.get).toHaveBeenCalledWith(
+        '/api/user/search?keyword=alice&group=&p=1&page_size=20'
+      )
+      const planPicker = within(dialog).getByRole('combobox', {
+        name: 'Select subscription plan',
+      })
       await waitFor(() => expect(planPicker).toBeEnabled())
       await user.click(planPicker)
       await user.click(await screen.findByRole('option', { name: /Pro/ }))
-      const toggle = within(dialog).getByRole('switch', { name: 'Deduct from user balance' })
+      const toggle = within(dialog).getByRole('switch', {
+        name: 'Deduct from user balance',
+      })
       expect(toggle).not.toBeChecked()
       if (deductBalance) {
         await user.click(toggle)
         const amount = formatBillingCurrencyFromUSD(12.5, {
-          digitsLarge: 2, digitsSmall: 2, abbreviate: false, locale: 'en',
+          digitsLarge: 2,
+          digitsSmall: 2,
+          abbreviate: false,
+          locale: 'en',
         })
-        expect(within(dialog).getByRole('status')).toHaveTextContent(`Will charge ${amount}`)
+        expect(within(dialog).getByRole('status')).toHaveTextContent(
+          `Will charge ${amount}`
+        )
       }
       const readsBeforeGrant = activeReads().length
       await user.click(confirm)
-      await waitFor(() => expect(post.mock.calls).toEqual([[
-        '/api/subscription/admin/users/7/subscriptions',
-        deductBalance ? { plan_id: 3, deduct_balance: true } : { plan_id: 3 },
-      ]]))
-      await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Grant subscription' })).toBeNull())
+      await waitFor(() =>
+        expect(post.mock.calls).toEqual([
+          [
+            '/api/subscription/admin/users/7/subscriptions',
+            deductBalance
+              ? { plan_id: 3, deduct_balance: true }
+              : { plan_id: 3 },
+          ],
+        ])
+      )
+      await waitFor(() =>
+        expect(
+          screen.queryByRole('dialog', { name: 'Grant subscription' })
+        ).toBeNull()
+      )
       expect(activeReads().length).toBeGreaterThan(readsBeforeGrant)
       await user.click(open)
-      const reopened = await screen.findByRole('dialog', { name: 'Grant subscription' })
-      expect(within(reopened).getByRole('combobox', { name: 'Select user' })).toHaveValue('')
-      expect(within(reopened).getByRole('combobox', { name: 'Select subscription plan' })).toHaveValue('')
-      expect(within(reopened).getByRole('switch', { name: 'Deduct from user balance' })).not.toBeChecked()
+      const reopened = await screen.findByRole('dialog', {
+        name: 'Grant subscription',
+      })
+      expect(
+        within(reopened).getByRole('combobox', { name: 'Select user' })
+      ).toHaveValue('')
+      expect(
+        within(reopened).getByRole('combobox', {
+          name: 'Select subscription plan',
+        })
+      ).toHaveValue('')
+      expect(
+        within(reopened).getByRole('switch', {
+          name: 'Deduct from user balance',
+        })
+      ).not.toBeChecked()
       await user.click(within(reopened).getByRole('button', { name: 'Cancel' }))
       expect(post).toHaveBeenCalledOnce()
     }
@@ -639,13 +706,27 @@ describe('effective subscription users table', () => {
         return { data: { success: true, data: [grantPlan, teamPlan] } }
       }
       if (url === '/api/option/') return { data: { success: true, data: [] } }
-      if (url !== '/api/subscription/admin/active-users') throw new Error(`Unexpected GET ${url}`)
-      const params = config?.params as { p: number; page_size: number; plan_id?: number }
+      if (url !== '/api/subscription/admin/active-users')
+        throw new Error(`Unexpected GET ${url}`)
+      const params = config?.params as {
+        p: number
+        page_size: number
+        plan_id?: number
+      }
       let items = params.p === 1 ? rows : [nextPageRow]
-      if (params.plan_id) items = rows.filter((row) => row.plan_id === params.plan_id)
-      return { data: { success: true, data: {
-        items, total: params.plan_id ? 1 : 21, page: params.p, page_size: params.page_size,
-      } } }
+      if (params.plan_id)
+        items = rows.filter((row) => row.plan_id === params.plan_id)
+      return {
+        data: {
+          success: true,
+          data: {
+            items,
+            total: params.plan_id ? 1 : 21,
+            page: params.p,
+            page_size: params.page_size,
+          },
+        },
+      }
     })
     renderWithClient(<Subscriptions />)
     await user.click(screen.getByRole('tab', { name: 'active users' }))
@@ -653,43 +734,89 @@ describe('effective subscription users table', () => {
     await within(panel).findAllByText('alice')
     await user.click(screen.getByRole('button', { name: 'Go to next page' }))
     await within(panel).findByText('bob')
-    await user.click(within(panel).getByRole('checkbox', { name: 'Select row 1' }))
-    expect(screen.getByRole('button', { name: 'Cancel selected' })).toBeVisible()
+    await user.click(
+      within(panel).getByRole('checkbox', { name: 'Select row 1' })
+    )
+    expect(
+      screen.getByRole('button', { name: 'Cancel selected' })
+    ).toBeVisible()
     await user.click(within(panel).getByRole('button', { name: 'Plan' }))
     await user.click(await screen.findByRole('option', { name: 'Pro' }))
     await user.keyboard('{Escape}')
-    await waitFor(() => expect(activeReads().at(-1)?.[1]?.params).toEqual({ p: 1, page_size: 20, plan_id: 3 }))
+    await waitFor(() =>
+      expect(activeReads().at(-1)?.[1]?.params).toEqual({
+        p: 1,
+        page_size: 20,
+        plan_id: 3,
+      })
+    )
     expect(await within(panel).findByText('alice')).toBeVisible()
     expect(within(panel).queryByText('Team')).not.toBeInTheDocument()
     expect(within(panel).queryByText('bob')).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Cancel selected' })).toBeNull()
-    expect(screen.getByRole('button', { name: 'Go to previous page' })).toBeDisabled()
-    expect(screen.getByRole('button', { name: 'Go to next page' })).toBeDisabled()
-    expect(screen.getByRole('main').lastElementChild).toHaveTextContent(/Total:\s*1/)
+    expect(
+      screen.getByRole('button', { name: 'Go to previous page' })
+    ).toBeDisabled()
+    expect(
+      screen.getByRole('button', { name: 'Go to next page' })
+    ).toBeDisabled()
+    expect(screen.getByRole('main').lastElementChild).toHaveTextContent(
+      /Total:\s*1/
+    )
   })
 
   it('requires confirmation for a single cancel and invalidates only that subscription without deleting its sibling', async () => {
     const user = userEvent.setup()
-    const post = vi.spyOn(api, 'post').mockResolvedValue({ data: { success: true } })
-    const remove = vi.spyOn(api, 'delete').mockResolvedValue({ data: { success: true } })
+    const post = vi
+      .spyOn(api, 'post')
+      .mockResolvedValue({ data: { success: true } })
+    const remove = vi
+      .spyOn(api, 'delete')
+      .mockResolvedValue({ data: { success: true } })
     vi.mocked(api.get).mockImplementation(async (url) => {
-      if (url === '/api/subscription/admin/plans') return { data: { success: true, data: [grantPlan, teamPlan] } }
-      if (url !== '/api/subscription/admin/active-users') throw new Error(`Unexpected GET ${url}`)
+      if (url === '/api/subscription/admin/plans')
+        return { data: { success: true, data: [grantPlan, teamPlan] } }
+      if (url !== '/api/subscription/admin/active-users')
+        throw new Error(`Unexpected GET ${url}`)
       const items = post.mock.calls.length ? [rows[1]] : rows
-      return { data: { success: true, data: { items, total: items.length, page: 1, page_size: 20 } } }
+      return {
+        data: {
+          success: true,
+          data: { items, total: items.length, page: 1, page_size: 20 },
+        },
+      }
     })
     renderWithClient(<ActiveUsersTable />)
     const proRow = await screen.findByRole('row', { name: /alice.*Pro/ })
-    await user.click(within(proRow).getByRole('button', { name: 'Cancel subscription of alice' }))
+    await user.click(
+      within(proRow).getByRole('button', {
+        name: 'Cancel subscription of alice',
+      })
+    )
     const confirm = await screen.findByRole('alertdialog')
     expect(post).not.toHaveBeenCalled()
     await user.click(within(confirm).getByRole('button', { name: 'Cancel' }))
     await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull())
     expect(post).not.toHaveBeenCalled()
-    await user.click(within(screen.getByRole('row', { name: /alice.*Pro/ })).getByRole('button', { name: 'Cancel subscription of alice' }))
-    await user.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'Confirm cancel' }))
-    await waitFor(() => expect(post.mock.calls).toEqual([['/api/subscription/admin/user_subscriptions/101/invalidate']]))
-    await waitFor(() => expect(screen.queryByRole('row', { name: /alice.*Pro/ })).toBeNull())
+    await user.click(
+      within(screen.getByRole('row', { name: /alice.*Pro/ })).getByRole(
+        'button',
+        { name: 'Cancel subscription of alice' }
+      )
+    )
+    await user.click(
+      within(await screen.findByRole('alertdialog')).getByRole('button', {
+        name: 'Confirm cancel',
+      })
+    )
+    await waitFor(() =>
+      expect(post.mock.calls).toEqual([
+        ['/api/subscription/admin/user_subscriptions/101/invalidate'],
+      ])
+    )
+    await waitFor(() =>
+      expect(screen.queryByRole('row', { name: /alice.*Pro/ })).toBeNull()
+    )
     expect(screen.getByRole('row', { name: /alice.*Team/ })).toBeVisible()
     expect(activeReads()).toHaveLength(2)
     expect(remove).not.toHaveBeenCalled()
@@ -698,28 +825,58 @@ describe('effective subscription users table', () => {
   it('cancels a page selection in batches of ten and retries only the failed subscription', async () => {
     const user = userEvent.setup()
     const bulkRows = Array.from({ length: 12 }, (_, index) => ({
-      ...rows[0], subscription_id: 200 + index, username: `bulk-${index}`, display_name: '',
+      ...rows[0],
+      subscription_id: 200 + index,
+      username: `bulk-${index}`,
+      display_name: '',
     }))
     const completed = new Set<number>()
     vi.mocked(api.get).mockImplementation(async (url) => {
-      if (url === '/api/subscription/admin/plans') return { data: { success: true, data: [grantPlan] } }
-      if (url !== '/api/subscription/admin/active-users') throw new Error(`Unexpected GET ${url}`)
-      const remaining = bulkRows.filter((row) => !completed.has(row.subscription_id))
-      return { data: { success: true, data: { items: remaining, total: remaining.length, page: 1, page_size: 20 } } }
+      if (url === '/api/subscription/admin/plans')
+        return { data: { success: true, data: [grantPlan] } }
+      if (url !== '/api/subscription/admin/active-users')
+        throw new Error(`Unexpected GET ${url}`)
+      const remaining = bulkRows.filter(
+        (row) => !completed.has(row.subscription_id)
+      )
+      return {
+        data: {
+          success: true,
+          data: {
+            items: remaining,
+            total: remaining.length,
+            page: 1,
+            page_size: 20,
+          },
+        },
+      }
     })
     const finish = new Map<number, (response: { data: ApiResponse }) => void>()
     const post = vi.spyOn(api, 'post').mockImplementation((url) => {
       const id = Number(url.split('/').at(-2))
-      return new Promise<{ data: ApiResponse }>((resolve) => { finish.set(id, resolve) })
+      return new Promise<{ data: ApiResponse }>((resolve) => {
+        finish.set(id, resolve)
+      })
     })
-    renderWithClient(<><ActiveUsersTable /><Toaster /></>)
+    renderWithClient(
+      <>
+        <ActiveUsersTable />
+        <Toaster />
+      </>
+    )
     await screen.findByText('bulk-0')
     await user.click(screen.getByRole('checkbox', { name: 'Select all' }))
     await user.click(screen.getByRole('button', { name: 'Cancel selected' }))
     expect(post).not.toHaveBeenCalled()
-    await user.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'Confirm cancel' }))
+    await user.click(
+      within(await screen.findByRole('alertdialog')).getByRole('button', {
+        name: 'Confirm cancel',
+      })
+    )
     await waitFor(() => expect(post).toHaveBeenCalledTimes(10))
-    expect(screen.getByRole('button', { name: 'Confirm cancel' })).toBeDisabled()
+    expect(
+      screen.getByRole('button', { name: 'Confirm cancel' })
+    ).toBeDisabled()
     await user.click(screen.getByRole('button', { name: 'Confirm cancel' }))
     await act(async () => {
       for (const row of bulkRows.slice(0, 9)) {
@@ -736,21 +893,38 @@ describe('effective subscription users table', () => {
     await act(async () => {
       completed.add(210)
       finish.get(210)?.({ data: { success: true } })
-      finish.get(211)?.({ data: { success: false, message: 'cancel rejected' } })
+      finish.get(211)?.({
+        data: { success: false, message: 'cancel rejected' },
+      })
     })
-    expect(await screen.findByText('Subscriptions not cancelled: 1: cancel rejected')).toBeVisible()
+    expect(
+      await screen.findByText('Subscriptions not cancelled: 1: cancel rejected')
+    ).toBeVisible()
     await waitFor(() => expect(screen.queryByText('bulk-0')).toBeNull())
     expect(screen.getByText('bulk-11')).toBeVisible()
     expect(screen.getByRole('checkbox', { name: 'Select row 1' })).toBeChecked()
-    expect(screen.getByRole('button', { name: 'Cancel selected' })).toBeEnabled()
-    expect(post.mock.calls.map(([url]) => url)).toEqual(bulkRows.map((row) => `/api/subscription/admin/user_subscriptions/${row.subscription_id}/invalidate`))
+    expect(
+      screen.getByRole('button', { name: 'Cancel selected' })
+    ).toBeEnabled()
+    expect(post.mock.calls.map(([url]) => url)).toEqual(
+      bulkRows.map(
+        (row) =>
+          `/api/subscription/admin/user_subscriptions/${row.subscription_id}/invalidate`
+      )
+    )
     post.mockImplementation(async (url) => {
-      expect(url).toBe('/api/subscription/admin/user_subscriptions/211/invalidate')
+      expect(url).toBe(
+        '/api/subscription/admin/user_subscriptions/211/invalidate'
+      )
       completed.add(211)
       return { data: { success: true } }
     })
     await user.click(screen.getByRole('button', { name: 'Cancel selected' }))
-    await user.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'Confirm cancel' }))
+    await user.click(
+      within(await screen.findByRole('alertdialog')).getByRole('button', {
+        name: 'Confirm cancel',
+      })
+    )
     await waitFor(() => expect(screen.queryByText('bulk-11')).toBeNull())
     expect(post).toHaveBeenCalledTimes(13)
     expect(screen.getAllByText('No subscription records')).toHaveLength(2)
@@ -761,24 +935,46 @@ describe('effective subscription users table', () => {
     const user = userEvent.setup()
     let cancelled = false
     const post = vi.spyOn(api, 'post').mockImplementation(async (url) => {
-      if (url === '/api/subscription/admin/user_subscriptions/101/invalidate') throw new Error('network failure')
-      if (url !== '/api/subscription/admin/user_subscriptions/102/invalidate') throw new Error(`Unexpected POST ${url}`)
+      if (url === '/api/subscription/admin/user_subscriptions/101/invalidate')
+        throw new Error('network failure')
+      if (url !== '/api/subscription/admin/user_subscriptions/102/invalidate')
+        throw new Error(`Unexpected POST ${url}`)
       cancelled = true
       return { data: { success: true } }
     })
     vi.mocked(api.get).mockImplementation(async (url) => {
-      if (url === '/api/subscription/admin/plans') return { data: { success: true, data: [] } }
-      if (url !== '/api/subscription/admin/active-users') throw new Error(`Unexpected GET ${url}`)
+      if (url === '/api/subscription/admin/plans')
+        return { data: { success: true, data: [] } }
+      if (url !== '/api/subscription/admin/active-users')
+        throw new Error(`Unexpected GET ${url}`)
       const items = cancelled ? [rows[0]] : rows
-      return { data: { success: true, data: { items, total: items.length, page: 1, page_size: 20 } } }
+      return {
+        data: {
+          success: true,
+          data: { items, total: items.length, page: 1, page_size: 20 },
+        },
+      }
     })
-    renderWithClient(<><ActiveUsersTable /><Toaster /></>)
+    renderWithClient(
+      <>
+        <ActiveUsersTable />
+        <Toaster />
+      </>
+    )
     await screen.findAllByText('alice')
     await user.click(screen.getByRole('checkbox', { name: 'Select all' }))
     await user.click(screen.getByRole('button', { name: 'Cancel selected' }))
-    await user.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'Confirm cancel' }))
-    expect(await screen.findByText('Subscriptions not cancelled: 1: network failure')).toBeVisible()
-    await waitFor(() => expect(screen.queryByRole('row', { name: /alice.*Team/ })).toBeNull())
+    await user.click(
+      within(await screen.findByRole('alertdialog')).getByRole('button', {
+        name: 'Confirm cancel',
+      })
+    )
+    expect(
+      await screen.findByText('Subscriptions not cancelled: 1: network failure')
+    ).toBeVisible()
+    await waitFor(() =>
+      expect(screen.queryByRole('row', { name: /alice.*Team/ })).toBeNull()
+    )
     expect(screen.getByRole('row', { name: /alice.*Pro/ })).toBeVisible()
     expect(screen.getByRole('checkbox', { name: 'Select row 1' })).toBeChecked()
     expect(post.mock.calls).toEqual([
@@ -791,12 +987,21 @@ describe('effective subscription users table', () => {
     'discards the cancellation draft after a live %s change before confirmation',
     async (change) => {
       const user = userEvent.setup()
-      const post = vi.spyOn(api, 'post').mockResolvedValue({ data: { success: true } })
+      const post = vi
+        .spyOn(api, 'post')
+        .mockResolvedValue({ data: { success: true } })
       vi.mocked(api.get).mockImplementation(async (url) => {
-        if (url === '/api/subscription/admin/plans') return { data: { success: true, data: [] } }
-        if (url !== '/api/subscription/admin/active-users') throw new Error(`Unexpected GET ${url}`)
+        if (url === '/api/subscription/admin/plans')
+          return { data: { success: true, data: [] } }
+        if (url !== '/api/subscription/admin/active-users')
+          throw new Error(`Unexpected GET ${url}`)
         return activeReads().length === 1
-          ? { data: { success: true, data: { items: rows, total: 2, page: 1, page_size: 20 } } }
+          ? {
+              data: {
+                success: true,
+                data: { items: rows, total: 2, page: 1, page_size: 20 },
+              },
+            }
           : replacementResponse
       })
       renderWithClient(<ActiveUsersTable />)
@@ -807,18 +1012,41 @@ describe('effective subscription users table', () => {
       await act(async () => {
         useAuthStore.getState().auth.setBundle({
           ...adminBundle,
-          user: { ...adminBundle.user, id: change === 'account' ? 92 : adminBundle.user.id },
-          session: { ...adminBundle.session, sid: change === 'session' ? 'replacement-session' : adminBundle.session.sid },
+          user: {
+            ...adminBundle.user,
+            id: change === 'account' ? 92 : adminBundle.user.id,
+          },
+          session: {
+            ...adminBundle.session,
+            sid:
+              change === 'session'
+                ? 'replacement-session'
+                : adminBundle.session.sid,
+          },
         })
       })
       await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull())
       expect(await screen.findByText('bob')).toBeVisible()
-      expect(screen.queryByRole('button', { name: 'Cancel selected' })).toBeNull()
-      expect(screen.getByRole('checkbox', { name: 'Select row 1' })).not.toBeChecked()
+      expect(
+        screen.queryByRole('button', { name: 'Cancel selected' })
+      ).toBeNull()
+      expect(
+        screen.getByRole('checkbox', { name: 'Select row 1' })
+      ).not.toBeChecked()
       expect(post).not.toHaveBeenCalled()
-      await user.click(screen.getByRole('button', { name: 'Cancel subscription of bob' }))
-      await user.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'Confirm cancel' }))
-      await waitFor(() => expect(post.mock.calls).toEqual([['/api/subscription/admin/user_subscriptions/103/invalidate']]))
+      await user.click(
+        screen.getByRole('button', { name: 'Cancel subscription of bob' })
+      )
+      await user.click(
+        within(await screen.findByRole('alertdialog')).getByRole('button', {
+          name: 'Confirm cancel',
+        })
+      )
+      await waitFor(() =>
+        expect(post.mock.calls).toEqual([
+          ['/api/subscription/admin/user_subscriptions/103/invalidate'],
+        ])
+      )
     }
   )
 
@@ -827,26 +1055,52 @@ describe('effective subscription users table', () => {
     async (change) => {
       const user = userEvent.setup()
       let finish!: (response: { data: ApiResponse }) => void
-      const pending = new Promise<{ data: ApiResponse }>((resolve) => { finish = resolve })
+      const pending = new Promise<{ data: ApiResponse }>((resolve) => {
+        finish = resolve
+      })
       const post = vi.spyOn(api, 'post').mockReturnValue(pending)
       const success = vi.spyOn(toast, 'success')
       const info = vi.spyOn(toast, 'info')
       vi.mocked(api.get).mockImplementation(async (url) => {
-        if (url === '/api/subscription/admin/plans') return { data: { success: true, data: [] } }
-        if (url !== '/api/subscription/admin/active-users') throw new Error(`Unexpected GET ${url}`)
+        if (url === '/api/subscription/admin/plans')
+          return { data: { success: true, data: [] } }
+        if (url !== '/api/subscription/admin/active-users')
+          throw new Error(`Unexpected GET ${url}`)
         return activeReads().length === 1
-          ? { data: { success: true, data: { items: rows, total: 2, page: 1, page_size: 20 } } }
+          ? {
+              data: {
+                success: true,
+                data: { items: rows, total: 2, page: 1, page_size: 20 },
+              },
+            }
           : replacementResponse
       })
       renderWithClient(<ActiveUsersTable />)
-      await user.click(within(await screen.findByRole('row', { name: /alice.*Pro/ })).getByRole('button', { name: 'Cancel subscription of alice' }))
-      await user.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'Confirm cancel' }))
+      await user.click(
+        within(
+          await screen.findByRole('row', { name: /alice.*Pro/ })
+        ).getByRole('button', { name: 'Cancel subscription of alice' })
+      )
+      await user.click(
+        within(await screen.findByRole('alertdialog')).getByRole('button', {
+          name: 'Confirm cancel',
+        })
+      )
       await waitFor(() => expect(post).toHaveBeenCalledOnce())
       await act(async () => {
         useAuthStore.getState().auth.setBundle({
           ...adminBundle,
-          user: { ...adminBundle.user, id: change === 'account' ? 92 : adminBundle.user.id },
-          session: { ...adminBundle.session, sid: change === 'session' ? 'replacement-session' : adminBundle.session.sid },
+          user: {
+            ...adminBundle.user,
+            id: change === 'account' ? 92 : adminBundle.user.id,
+          },
+          session: {
+            ...adminBundle.session,
+            sid:
+              change === 'session'
+                ? 'replacement-session'
+                : adminBundle.session.sid,
+          },
         })
       })
       await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull())
@@ -855,17 +1109,25 @@ describe('effective subscription users table', () => {
       await user.click(screen.getByRole('button', { name: 'Cancel selected' }))
       const replacement = await screen.findByRole('alertdialog')
       await act(async () => {
-        finish({ data: { success: true, data: { message: 'Old group reverted' } } })
+        finish({
+          data: { success: true, data: { message: 'Old group reverted' } },
+        })
         await pending
       })
       expect(replacement).toBeVisible()
-      expect(within(replacement).getByRole('button', { name: 'Confirm cancel' })).toBeEnabled()
+      expect(
+        within(replacement).getByRole('button', { name: 'Confirm cancel' })
+      ).toBeEnabled()
       expect(success).not.toHaveBeenCalled()
       expect(info).not.toHaveBeenCalled()
       expect(post).toHaveBeenCalledOnce()
       expect(activeReads()).toHaveLength(2)
-      await user.click(within(replacement).getByRole('button', { name: 'Cancel' }))
-      expect(screen.getByRole('checkbox', { name: 'Select row 1' })).toBeChecked()
+      await user.click(
+        within(replacement).getByRole('button', { name: 'Cancel' })
+      )
+      expect(
+        screen.getByRole('checkbox', { name: 'Select row 1' })
+      ).toBeChecked()
     }
   )
 
@@ -873,43 +1135,107 @@ describe('effective subscription users table', () => {
     'clears the open grant choices after a live %s change',
     async (change) => {
       const user = userEvent.setup()
-      const post = vi.spyOn(api, 'post').mockResolvedValue({ data: { success: true } })
+      const post = vi
+        .spyOn(api, 'post')
+        .mockResolvedValue({ data: { success: true } })
       vi.mocked(api.get).mockImplementation(async (url) => {
-        if (url === '/api/option/') return { data: { success: true, data: [
-          { key: 'payment_setting.compliance_confirmed', value: 'true' },
-          { key: 'payment_setting.compliance_terms_version', value: 'v1' },
-        ] } }
-        if (url === '/api/subscription/admin/plans') return { data: { success: true, data: [grantPlan, teamPlan] } }
-        if (url.startsWith('/api/user/search?')) return { data: { success: true, data: {
-          items: [{ id: 7, username: 'alice', display_name: 'Alice Example' }], total: 1, page: 1, page_size: 20,
-        } } }
+        if (url === '/api/option/') {
+          return {
+            data: {
+              success: true,
+              data: [
+                { key: 'payment_setting.compliance_confirmed', value: 'true' },
+                {
+                  key: 'payment_setting.compliance_terms_version',
+                  value: 'v1',
+                },
+              ],
+            },
+          }
+        }
+        if (url === '/api/subscription/admin/plans')
+          return { data: { success: true, data: [grantPlan, teamPlan] } }
+        if (url.startsWith('/api/user/search?')) {
+          return {
+            data: {
+              success: true,
+              data: {
+                items: [
+                  { id: 7, username: 'alice', display_name: 'Alice Example' },
+                ],
+                total: 1,
+                page: 1,
+                page_size: 20,
+              },
+            },
+          }
+        }
         throw new Error(`Unexpected GET ${url}`)
       })
       renderWithClient(<Subscriptions />)
       const open = screen.getByRole('button', { name: 'Grant subscription' })
       await waitFor(() => expect(open).toBeEnabled())
       await user.click(open)
-      const dialog = await screen.findByRole('dialog', { name: 'Grant subscription' })
-      await user.type(within(dialog).getByRole('combobox', { name: 'Select user' }), 'alice')
-      await user.click(await screen.findByRole('option', { name: /alice.*ID: 7/ }))
-      await user.click(within(dialog).getByRole('combobox', { name: 'Select subscription plan' }))
+      const dialog = await screen.findByRole('dialog', {
+        name: 'Grant subscription',
+      })
+      await user.type(
+        within(dialog).getByRole('combobox', { name: 'Select user' }),
+        'alice'
+      )
+      await user.click(
+        await screen.findByRole('option', { name: /alice.*ID: 7/ })
+      )
+      await user.click(
+        within(dialog).getByRole('combobox', {
+          name: 'Select subscription plan',
+        })
+      )
       await user.click(await screen.findByRole('option', { name: /Pro/ }))
-      await user.click(within(dialog).getByRole('switch', { name: 'Deduct from user balance' }))
-      expect(within(dialog).getByRole('button', { name: 'Grant subscription' })).toBeEnabled()
+      await user.click(
+        within(dialog).getByRole('switch', { name: 'Deduct from user balance' })
+      )
+      expect(
+        within(dialog).getByRole('button', { name: 'Grant subscription' })
+      ).toBeEnabled()
       await act(async () => {
         useAuthStore.getState().auth.setBundle({
           ...adminBundle,
-          user: { ...adminBundle.user, id: change === 'account' ? 92 : adminBundle.user.id },
-          session: { ...adminBundle.session, sid: change === 'session' ? 'replacement-session' : adminBundle.session.sid },
+          user: {
+            ...adminBundle.user,
+            id: change === 'account' ? 92 : adminBundle.user.id,
+          },
+          session: {
+            ...adminBundle.session,
+            sid:
+              change === 'session'
+                ? 'replacement-session'
+                : adminBundle.session.sid,
+          },
         })
       })
       const live = screen.queryByRole('dialog', { name: 'Grant subscription' })
-      if (!live) await user.click(screen.getByRole('button', { name: 'Grant subscription' }))
-      const fresh = await screen.findByRole('dialog', { name: 'Grant subscription' })
-      expect(within(fresh).getByRole('combobox', { name: 'Select user' })).toHaveValue('')
-      expect(within(fresh).getByRole('combobox', { name: 'Select subscription plan' })).toHaveValue('')
-      expect(within(fresh).getByRole('switch', { name: 'Deduct from user balance' })).not.toBeChecked()
-      expect(within(fresh).getByRole('button', { name: 'Grant subscription' })).toBeDisabled()
+      if (!live)
+        await user.click(
+          screen.getByRole('button', { name: 'Grant subscription' })
+        )
+      const fresh = await screen.findByRole('dialog', {
+        name: 'Grant subscription',
+      })
+      expect(
+        within(fresh).getByRole('combobox', { name: 'Select user' })
+      ).toHaveValue('')
+      expect(
+        within(fresh).getByRole('combobox', {
+          name: 'Select subscription plan',
+        })
+      ).toHaveValue('')
+      expect(
+        within(fresh).getByRole('switch', { name: 'Deduct from user balance' })
+      ).not.toBeChecked()
+      expect(
+        within(fresh).getByRole('button', { name: 'Grant subscription' })
+      ).toBeDisabled()
       expect(within(fresh).queryByText(/^Will charge/)).toBeNull()
       expect(post).not.toHaveBeenCalled()
     }
@@ -920,21 +1246,42 @@ describe('effective subscription users table', () => {
     async (change) => {
       const user = userEvent.setup()
       let finish!: (response: SubscriptionResponse<unknown>) => void
-      const pending = new Promise<SubscriptionResponse<unknown>>((resolve) => { finish = resolve })
+      const pending = new Promise<SubscriptionResponse<unknown>>((resolve) => {
+        finish = resolve
+      })
       const post = vi.spyOn(api, 'post').mockReturnValue(pending)
       const success = vi.spyOn(toast, 'success')
       vi.mocked(api.get).mockImplementation(async (url) => {
-        if (url === '/api/option/') return { data: { success: true, data: [
-          { key: 'payment_setting.compliance_confirmed', value: 'true' },
-          { key: 'payment_setting.compliance_terms_version', value: 'v1' },
-        ] } }
-        if (url === '/api/subscription/admin/plans') return { data: { success: true, data: [grantPlan, teamPlan] } }
+        if (url === '/api/option/') {
+          return {
+            data: {
+              success: true,
+              data: [
+                { key: 'payment_setting.compliance_confirmed', value: 'true' },
+                {
+                  key: 'payment_setting.compliance_terms_version',
+                  value: 'v1',
+                },
+              ],
+            },
+          }
+        }
+        if (url === '/api/subscription/admin/plans')
+          return { data: { success: true, data: [grantPlan, teamPlan] } }
         if (url.startsWith('/api/user/search?')) {
-          const keyword = new URL(url, 'http://localhost').searchParams.get('keyword')
-          const items = keyword === 'alice'
-            ? [{ id: 7, username: 'alice', display_name: 'Alice Example' }]
-            : [{ id: 8, username: 'bob', display_name: 'Bob Example' }]
-          return { data: { success: true, data: { items, total: 1, page: 1, page_size: 20 } } }
+          const keyword = new URL(url, 'http://localhost').searchParams.get(
+            'keyword'
+          )
+          const items =
+            keyword === 'alice'
+              ? [{ id: 7, username: 'alice', display_name: 'Alice Example' }]
+              : [{ id: 8, username: 'bob', display_name: 'Bob Example' }]
+          return {
+            data: {
+              success: true,
+              data: { items, total: 1, page: 1, page_size: 20 },
+            },
+          }
         }
         throw new Error(`Unexpected GET ${url}`)
       })
@@ -942,43 +1289,84 @@ describe('effective subscription users table', () => {
       const open = screen.getByRole('button', { name: 'Grant subscription' })
       await waitFor(() => expect(open).toBeEnabled())
       await user.click(open)
-      const dialog = await screen.findByRole('dialog', { name: 'Grant subscription' })
-      await user.type(within(dialog).getByRole('combobox', { name: 'Select user' }), 'alice')
-      await user.click(await screen.findByRole('option', { name: /alice.*ID: 7/ }))
-      await user.click(within(dialog).getByRole('combobox', { name: 'Select subscription plan' }))
+      const dialog = await screen.findByRole('dialog', {
+        name: 'Grant subscription',
+      })
+      await user.type(
+        within(dialog).getByRole('combobox', { name: 'Select user' }),
+        'alice'
+      )
+      await user.click(
+        await screen.findByRole('option', { name: /alice.*ID: 7/ })
+      )
+      await user.click(
+        within(dialog).getByRole('combobox', {
+          name: 'Select subscription plan',
+        })
+      )
       await user.click(await screen.findByRole('option', { name: /Pro/ }))
-      await user.click(within(dialog).getByRole('button', { name: 'Grant subscription' }))
+      await user.click(
+        within(dialog).getByRole('button', { name: 'Grant subscription' })
+      )
       await waitFor(() => expect(post).toHaveBeenCalledOnce())
       await act(async () => {
         useAuthStore.getState().auth.setBundle({
           ...adminBundle,
-          user: { ...adminBundle.user, id: change === 'account' ? 92 : adminBundle.user.id },
-          session: { ...adminBundle.session, sid: change === 'session' ? 'replacement-session' : adminBundle.session.sid },
+          user: {
+            ...adminBundle.user,
+            id: change === 'account' ? 92 : adminBundle.user.id,
+          },
+          session: {
+            ...adminBundle.session,
+            sid:
+              change === 'session'
+                ? 'replacement-session'
+                : adminBundle.session.sid,
+          },
         })
       })
       if (!screen.queryByRole('dialog', { name: 'Grant subscription' })) {
-        await user.click(screen.getByRole('button', { name: 'Grant subscription' }))
+        await user.click(
+          screen.getByRole('button', { name: 'Grant subscription' })
+        )
       }
-      const fresh = await screen.findByRole('dialog', { name: 'Grant subscription' })
-      const picker = within(fresh).getByRole('combobox', { name: 'Select user' })
+      const fresh = await screen.findByRole('dialog', {
+        name: 'Grant subscription',
+      })
+      const picker = within(fresh).getByRole('combobox', {
+        name: 'Select user',
+      })
       await waitFor(() => expect(picker).toBeEnabled())
       expect(picker).toHaveValue('')
       await user.type(picker, 'bob')
-      await user.click(await screen.findByRole('option', { name: /bob.*ID: 8/ }))
-      const planPicker = within(fresh).getByRole('combobox', { name: 'Select subscription plan' })
+      await user.click(
+        await screen.findByRole('option', { name: /bob.*ID: 8/ })
+      )
+      const planPicker = within(fresh).getByRole('combobox', {
+        name: 'Select subscription plan',
+      })
       await waitFor(() => expect(planPicker).toBeEnabled())
       await user.click(planPicker)
       await user.click(await screen.findByRole('option', { name: /Team/ }))
       await act(async () => {
-        finish({ data: { success: true, data: { message: 'Previous actor grant completed' } } })
+        finish({
+          data: {
+            success: true,
+            data: { message: 'Previous actor grant completed' },
+          },
+        })
         await pending
       })
       expect(fresh).toBeVisible()
       expect(picker).toHaveValue('bob')
       expect(planPicker).toHaveValue('Team ($12.5)')
-      expect(within(fresh).getByRole('button', { name: 'Grant subscription' })).toBeEnabled()
+      expect(
+        within(fresh).getByRole('button', { name: 'Grant subscription' })
+      ).toBeEnabled()
       expect(success).not.toHaveBeenCalled()
-      expect(post.mock.calls).toEqual([['/api/subscription/admin/users/7/subscriptions', { plan_id: 3 }]])
+      expect(post.mock.calls).toEqual([
+        ['/api/subscription/admin/users/7/subscriptions', { plan_id: 3 }],
+      ])
     }
   )
 
@@ -990,51 +1378,101 @@ describe('effective subscription users table', () => {
       let attempts = 0
       let grantOpened = false
       vi.mocked(api.get).mockImplementation(async (url) => {
-        if (url === '/api/option/') return { data: { success: true, data: [
-          { key: 'payment_setting.compliance_confirmed', value: 'true' },
-          { key: 'payment_setting.compliance_terms_version', value: 'v1' },
-        ] } }
+        if (url === '/api/option/') {
+          return {
+            data: {
+              success: true,
+              data: [
+                { key: 'payment_setting.compliance_confirmed', value: 'true' },
+                {
+                  key: 'payment_setting.compliance_terms_version',
+                  value: 'v1',
+                },
+              ],
+            },
+          }
+        }
         if (url === '/api/subscription/admin/plans') {
           // The page and the grant both read plans. Finish the page read
           // before opening the grant, then control its pending/retry response.
-          if (source !== 'plans' || !grantOpened) return { data: { success: true, data: source === 'plans' ? [] : [grantPlan] } }
+          if (source !== 'plans' || !grantOpened)
+            return {
+              data: {
+                success: true,
+                data: source === 'plans' ? [] : [grantPlan],
+              },
+            }
           attempts++
-          return attempts === 1 ? pending.promise : { data: { success: true, data: [] } }
+          return attempts === 1
+            ? pending.promise
+            : { data: { success: true, data: [] } }
         }
         if (url.startsWith('/api/user/search?')) {
           attempts++
-          return attempts === 1 ? pending.promise : { data: { success: true, data: { items: [], total: 0, page: 1, page_size: 20 } } }
+          return attempts === 1
+            ? pending.promise
+            : {
+                data: {
+                  success: true,
+                  data: { items: [], total: 0, page: 1, page_size: 20 },
+                },
+              }
         }
         throw new Error(`Unexpected GET ${url}`)
       })
-      const post = vi.spyOn(api, 'post').mockResolvedValue({ data: { success: true } })
+      const post = vi
+        .spyOn(api, 'post')
+        .mockResolvedValue({ data: { success: true } })
       renderWithClient(<Subscriptions />)
-      if (source === 'plans') await screen.findByText('No subscription plans yet')
+      if (source === 'plans')
+        await screen.findByText('No subscription plans yet')
       else await screen.findByText('Pro')
       const open = screen.getByRole('button', { name: 'Grant subscription' })
       await waitFor(() => expect(open).toBeEnabled())
       grantOpened = true
       await user.click(open)
-      const dialog = await screen.findByRole('dialog', { name: 'Grant subscription' })
-      if (source === 'users') await user.type(within(dialog).getByRole('combobox', { name: 'Select user' }), 'absent')
+      const dialog = await screen.findByRole('dialog', {
+        name: 'Grant subscription',
+      })
+      if (source === 'users')
+        await user.type(
+          within(dialog).getByRole('combobox', { name: 'Select user' }),
+          'absent'
+        )
       await waitFor(() => expect(attempts).toBe(1))
-      expect(within(dialog).getByRole('button', { name: 'Grant subscription' })).toBeDisabled()
+      expect(
+        within(dialog).getByRole('button', { name: 'Grant subscription' })
+      ).toBeDisabled()
       expect(screen.queryByText('No Users Found')).toBeNull()
       expect(within(dialog).queryByRole('button', { name: 'Retry' })).toBeNull()
       await act(async () => {
-        pending.resolve({ data: { success: false, message: 'Grant choices unavailable' } })
+        pending.resolve({
+          data: { success: false, message: 'Grant choices unavailable' },
+        })
         await pending.promise
       })
-      expect(await within(dialog).findByText('Grant choices unavailable')).toBeVisible()
+      expect(
+        await within(dialog).findByText('Grant choices unavailable')
+      ).toBeVisible()
       expect(screen.queryByText('No Users Found')).toBeNull()
       await user.click(within(dialog).getByRole('button', { name: 'Retry' }))
       await waitFor(() => expect(attempts).toBe(2))
-      await waitFor(() => expect(within(dialog).queryByText('Grant choices unavailable')).toBeNull())
+      await waitFor(() =>
+        expect(
+          within(dialog).queryByText('Grant choices unavailable')
+        ).toBeNull()
+      )
       if (source === 'users') {
-        await user.click(within(dialog).getByRole('combobox', { name: 'Select user' }))
+        await user.click(
+          within(dialog).getByRole('combobox', { name: 'Select user' })
+        )
         expect(await screen.findByText('No Users Found')).toBeVisible()
       } else {
-        await user.click(within(dialog).getByRole('combobox', { name: 'Select subscription plan' }))
+        await user.click(
+          within(dialog).getByRole('combobox', {
+            name: 'Select subscription plan',
+          })
+        )
         expect(await screen.findByText('No results found')).toBeVisible()
       }
       expect(post).not.toHaveBeenCalled()
@@ -1044,7 +1482,8 @@ describe('effective subscription users table', () => {
   it('exposes a retryable error state when the read fails', async () => {
     const get = vi.mocked(api.get)
     get.mockImplementation(async (url) => {
-      if (url === '/api/subscription/admin/active-users') throw new Error('read failed')
+      if (url === '/api/subscription/admin/active-users')
+        throw new Error('read failed')
       if (url === '/api/subscription/admin/plans') {
         return { data: { success: true, data: [] } }
       }

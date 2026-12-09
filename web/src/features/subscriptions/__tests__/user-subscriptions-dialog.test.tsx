@@ -16,7 +16,14 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { act, cleanup, render, screen, waitFor, within } from '@testing-library/react'
+import {
+  act,
+  cleanup,
+  render,
+  screen,
+  waitFor,
+  within,
+} from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { createInstance } from 'i18next'
 import { I18nextProvider } from 'react-i18next'
@@ -339,60 +346,115 @@ test.each(['account', 'session'] as const)(
   'a live %s change clears the grant and invalidate drafts before a different actor can submit',
   async (change) => {
     vi.mocked(api.get).mockImplementation(async (url) => {
-      if (url === '/api/subscription/admin/plans') return { data: { success: true, data: plans } }
-      if (url === '/api/subscription/admin/users/7/subscriptions') return { data: { success: true, data: [subscription] } }
+      if (url === '/api/subscription/admin/plans')
+        return { data: { success: true, data: plans } }
+      if (url === '/api/subscription/admin/users/7/subscriptions')
+        return { data: { success: true, data: [subscription] } }
       throw new Error(`Unexpected GET ${url}`)
     })
-    const post = vi.spyOn(api, 'post').mockResolvedValue({ data: { success: true } })
+    const post = vi
+      .spyOn(api, 'post')
+      .mockResolvedValue({ data: { success: true } })
     const user = userEvent.setup()
     renderDialog()
     await choosePlan(user, 'Pro')
-    await user.click(screen.getByRole('switch', { name: 'Deduct from user balance' }))
-    await user.click(within(screen.getByRole('row', { name: /701.*Pro/ })).getByRole('button', { name: 'Actions' }))
-    await user.click(await screen.findByRole('menuitem', { name: 'Invalidate' }))
-    expect(await screen.findByRole('alertdialog', { name: 'Confirm invalidate' })).toBeVisible()
+    await user.click(
+      screen.getByRole('switch', { name: 'Deduct from user balance' })
+    )
+    await user.click(
+      within(screen.getByRole('row', { name: /701.*Pro/ })).getByRole(
+        'button',
+        { name: 'Actions' }
+      )
+    )
+    await user.click(
+      await screen.findByRole('menuitem', { name: 'Invalidate' })
+    )
+    expect(
+      await screen.findByRole('alertdialog', { name: 'Confirm invalidate' })
+    ).toBeVisible()
     await act(async () => {
       useAuthStore.getState().auth.setBundle({
         ...adminBundle,
-        user: { ...adminBundle.user, id: change === 'account' ? 92 : adminBundle.user.id },
-        session: { ...adminBundle.session, sid: change === 'session' ? 'replacement-session' : adminBundle.session.sid },
+        user: {
+          ...adminBundle.user,
+          id: change === 'account' ? 92 : adminBundle.user.id,
+        },
+        session: {
+          ...adminBundle.session,
+          sid:
+            change === 'session'
+              ? 'replacement-session'
+              : adminBundle.session.sid,
+        },
       })
     })
     await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull())
-    const dialog = await screen.findByRole('dialog', { name: 'User Subscription Management' })
-    expect(within(dialog).getByRole('combobox', { name: 'Select subscription plan' })).toHaveValue('')
-    expect(within(dialog).getByRole('switch', { name: 'Deduct from user balance' })).not.toBeChecked()
+    const dialog = await screen.findByRole('dialog', {
+      name: 'User Subscription Management',
+    })
+    expect(
+      within(dialog).getByRole('combobox', { name: 'Select subscription plan' })
+    ).toHaveValue('')
+    expect(
+      within(dialog).getByRole('switch', { name: 'Deduct from user balance' })
+    ).not.toBeChecked()
     expect(within(dialog).queryByText(/^Will charge/)).toBeNull()
-    expect(within(dialog).getByRole('button', { name: 'Add subscription' })).toBeDisabled()
+    expect(
+      within(dialog).getByRole('button', { name: 'Add subscription' })
+    ).toBeDisabled()
     expect(post).not.toHaveBeenCalled()
     await choosePlan(user, 'Team')
     await user.click(screen.getByRole('button', { name: 'Add subscription' }))
-    await waitFor(() => expect(post.mock.calls).toEqual([[
-      '/api/subscription/admin/users/7/subscriptions', { plan_id: 4 },
-    ]]))
+    await waitFor(() =>
+      expect(post.mock.calls).toEqual([
+        ['/api/subscription/admin/users/7/subscriptions', { plan_id: 4 }],
+      ])
+    )
   }
 )
 
 test('changing the managed user clears the old grant and invalidate targets', async () => {
   vi.mocked(api.get).mockImplementation(async (url) => {
-    if (url === '/api/subscription/admin/plans') return { data: { success: true, data: plans } }
-    if (url === '/api/subscription/admin/users/7/subscriptions') return { data: { success: true, data: [subscription] } }
-    if (url === '/api/subscription/admin/users/8/subscriptions') return { data: { success: true, data: [] } }
+    if (url === '/api/subscription/admin/plans')
+      return { data: { success: true, data: plans } }
+    if (url === '/api/subscription/admin/users/7/subscriptions')
+      return { data: { success: true, data: [subscription] } }
+    if (url === '/api/subscription/admin/users/8/subscriptions')
+      return { data: { success: true, data: [] } }
     throw new Error(`Unexpected GET ${url}`)
   })
-  const post = vi.spyOn(api, 'post').mockResolvedValue({ data: { success: true } })
+  const post = vi
+    .spyOn(api, 'post')
+    .mockResolvedValue({ data: { success: true } })
   const user = userEvent.setup()
   const view = renderDialog()
   await choosePlan(user, 'Pro')
-  await user.click(screen.getByRole('switch', { name: 'Deduct from user balance' }))
-  await user.click(within(screen.getByRole('row', { name: /701.*Pro/ })).getByRole('button', { name: 'Actions' }))
+  await user.click(
+    screen.getByRole('switch', { name: 'Deduct from user balance' })
+  )
+  await user.click(
+    within(screen.getByRole('row', { name: /701.*Pro/ })).getByRole('button', {
+      name: 'Actions',
+    })
+  )
   await user.click(await screen.findByRole('menuitem', { name: 'Invalidate' }))
   expect(await screen.findByRole('alertdialog')).toBeVisible()
-  view.rerender(<UserSubscriptionsDialog open onOpenChange={() => undefined} user={{ id: 8, username: 'bob' }} />)
+  view.rerender(
+    <UserSubscriptionsDialog
+      open
+      onOpenChange={() => undefined}
+      user={{ id: 8, username: 'bob' }}
+    />
+  )
   await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull())
   expect(await screen.findByText('bob (ID: 8)')).toBeVisible()
-  expect(screen.getByRole('combobox', { name: 'Select subscription plan' })).toHaveValue('')
-  expect(screen.getByRole('switch', { name: 'Deduct from user balance' })).not.toBeChecked()
+  expect(
+    screen.getByRole('combobox', { name: 'Select subscription plan' })
+  ).toHaveValue('')
+  expect(
+    screen.getByRole('switch', { name: 'Deduct from user balance' })
+  ).not.toBeChecked()
   expect(screen.queryByRole('row', { name: /701.*Pro/ })).toBeNull()
   expect(post).not.toHaveBeenCalled()
 })
@@ -400,14 +462,28 @@ test('changing the managed user clears the old grant and invalidate targets', as
 test.each(['account', 'session'] as const)(
   'a late history read cannot populate the replacement %s or release its pending grant controls',
   async (change) => {
-    let finishPrevious!: (value: { data: ApiResponse<UserSubscriptionRecord[]> }) => void
-    let finishCurrent!: (value: { data: ApiResponse<UserSubscriptionRecord[]> }) => void
-    const previous = new Promise<{ data: ApiResponse<UserSubscriptionRecord[]> }>((resolve) => { finishPrevious = resolve })
-    const current = new Promise<{ data: ApiResponse<UserSubscriptionRecord[]> }>((resolve) => { finishCurrent = resolve })
+    let finishPrevious!: (value: {
+      data: ApiResponse<UserSubscriptionRecord[]>
+    }) => void
+    let finishCurrent!: (value: {
+      data: ApiResponse<UserSubscriptionRecord[]>
+    }) => void
+    const previous = new Promise<{
+      data: ApiResponse<UserSubscriptionRecord[]>
+    }>((resolve) => {
+      finishPrevious = resolve
+    })
+    const current = new Promise<{
+      data: ApiResponse<UserSubscriptionRecord[]>
+    }>((resolve) => {
+      finishCurrent = resolve
+    })
     let reads = 0
     vi.mocked(api.get).mockImplementation(async (url) => {
-      if (url === '/api/subscription/admin/plans') return { data: { success: true, data: plans } }
-      if (url !== '/api/subscription/admin/users/7/subscriptions') throw new Error(`Unexpected GET ${url}`)
+      if (url === '/api/subscription/admin/plans')
+        return { data: { success: true, data: plans } }
+      if (url !== '/api/subscription/admin/users/7/subscriptions')
+        throw new Error(`Unexpected GET ${url}`)
       reads++
       return reads === 1 ? previous : current
     })
@@ -416,8 +492,17 @@ test.each(['account', 'session'] as const)(
     await act(async () => {
       useAuthStore.getState().auth.setBundle({
         ...adminBundle,
-        user: { ...adminBundle.user, id: change === 'account' ? 92 : adminBundle.user.id },
-        session: { ...adminBundle.session, sid: change === 'session' ? 'replacement-session' : adminBundle.session.sid },
+        user: {
+          ...adminBundle.user,
+          id: change === 'account' ? 92 : adminBundle.user.id,
+        },
+        session: {
+          ...adminBundle.session,
+          sid:
+            change === 'session'
+              ? 'replacement-session'
+              : adminBundle.session.sid,
+        },
       })
     })
     await waitFor(() => expect(reads).toBe(2))
@@ -426,7 +511,9 @@ test.each(['account', 'session'] as const)(
       await previous
     })
     expect(screen.queryByRole('row', { name: /701.*Pro/ })).toBeNull()
-    expect(screen.getByRole('combobox', { name: 'Select subscription plan' })).toBeDisabled()
+    expect(
+      screen.getByRole('combobox', { name: 'Select subscription plan' })
+    ).toBeDisabled()
     expect(screen.getByText('Loading...')).toBeVisible()
     expect(screen.queryByText('No subscription records')).toBeNull()
     await act(async () => {
@@ -434,7 +521,9 @@ test.each(['account', 'session'] as const)(
       await current
     })
     expect(await screen.findByText('No subscription records')).toBeVisible()
-    expect(screen.getByRole('combobox', { name: 'Select subscription plan' })).toBeEnabled()
+    expect(
+      screen.getByRole('combobox', { name: 'Select subscription plan' })
+    ).toBeEnabled()
     expect(screen.queryByRole('row', { name: /701.*Pro/ })).toBeNull()
   }
 )
@@ -443,38 +532,71 @@ test.each(['account', 'session'] as const)(
   'a late grant result cannot clear the replacement %s draft, refresh its history or invoke success',
   async (change) => {
     let finish!: (value: { data: ApiResponse }) => void
-    const pending = new Promise<{ data: ApiResponse }>((resolve) => { finish = resolve })
+    const pending = new Promise<{ data: ApiResponse }>((resolve) => {
+      finish = resolve
+    })
     const post = vi.spyOn(api, 'post').mockReturnValue(pending)
     const onSuccess = vi.fn()
     const success = vi.spyOn(toast, 'success')
     const user = userEvent.setup()
-    render(<UserSubscriptionsDialog open onOpenChange={() => undefined} user={{ id: 7, username: 'alice' }} onSuccess={onSuccess} />)
+    render(
+      <UserSubscriptionsDialog
+        open
+        onOpenChange={() => undefined}
+        user={{ id: 7, username: 'alice' }}
+        onSuccess={onSuccess}
+      />
+    )
     await choosePlan(user, 'Pro')
-    await user.click(screen.getByRole('switch', { name: 'Deduct from user balance' }))
+    await user.click(
+      screen.getByRole('switch', { name: 'Deduct from user balance' })
+    )
     await user.click(screen.getByRole('button', { name: 'Add subscription' }))
     await waitFor(() => expect(post).toHaveBeenCalledOnce())
     await act(async () => {
       useAuthStore.getState().auth.setBundle({
         ...adminBundle,
-        user: { ...adminBundle.user, id: change === 'account' ? 92 : adminBundle.user.id },
-        session: { ...adminBundle.session, sid: change === 'session' ? 'replacement-session' : adminBundle.session.sid },
+        user: {
+          ...adminBundle.user,
+          id: change === 'account' ? 92 : adminBundle.user.id,
+        },
+        session: {
+          ...adminBundle.session,
+          sid:
+            change === 'session'
+              ? 'replacement-session'
+              : adminBundle.session.sid,
+        },
       })
     })
     await choosePlan(user, 'Team')
-    await user.click(screen.getByRole('switch', { name: 'Deduct from user balance' }))
+    await user.click(
+      screen.getByRole('switch', { name: 'Deduct from user balance' })
+    )
     const readsBeforeCompletion = vi.mocked(api.get).mock.calls.length
     await act(async () => {
       finish({ data: { success: true } })
       await pending
     })
-    expect(screen.getByRole('combobox', { name: 'Select subscription plan' })).toHaveValue('Team ($20.75)')
-    expect(screen.getByRole('switch', { name: 'Deduct from user balance' })).toBeChecked()
+    expect(
+      screen.getByRole('combobox', { name: 'Select subscription plan' })
+    ).toHaveValue('Team ($20.75)')
+    expect(
+      screen.getByRole('switch', { name: 'Deduct from user balance' })
+    ).toBeChecked()
     expect(screen.getByText('Will charge $20.75')).toBeVisible()
-    expect(screen.getByRole('button', { name: 'Add subscription' })).toBeEnabled()
+    expect(
+      screen.getByRole('button', { name: 'Add subscription' })
+    ).toBeEnabled()
     expect(onSuccess).not.toHaveBeenCalled()
     expect(success).not.toHaveBeenCalled()
     expect(api.get).toHaveBeenCalledTimes(readsBeforeCompletion)
-    expect(post.mock.calls).toEqual([['/api/subscription/admin/users/7/subscriptions', { plan_id: 3, deduct_balance: true }]])
+    expect(post.mock.calls).toEqual([
+      [
+        '/api/subscription/admin/users/7/subscriptions',
+        { plan_id: 3, deduct_balance: true },
+      ],
+    ])
   }
 )
 
@@ -482,74 +604,133 @@ test.each(['account', 'session'] as const)(
   'a late invalidate result cannot dismiss the replacement %s confirmation or report its success',
   async (change) => {
     vi.mocked(api.get).mockImplementation(async (url) => {
-      if (url === '/api/subscription/admin/plans') return { data: { success: true, data: plans } }
-      if (url === '/api/subscription/admin/users/7/subscriptions') return { data: { success: true, data: [subscription] } }
+      if (url === '/api/subscription/admin/plans')
+        return { data: { success: true, data: plans } }
+      if (url === '/api/subscription/admin/users/7/subscriptions')
+        return { data: { success: true, data: [subscription] } }
       throw new Error(`Unexpected GET ${url}`)
     })
     let finish!: (value: { data: ApiResponse }) => void
-    const pending = new Promise<{ data: ApiResponse }>((resolve) => { finish = resolve })
+    const pending = new Promise<{ data: ApiResponse }>((resolve) => {
+      finish = resolve
+    })
     const post = vi.spyOn(api, 'post').mockReturnValue(pending)
     const onSuccess = vi.fn()
     const success = vi.spyOn(toast, 'success')
     const user = userEvent.setup()
-    render(<UserSubscriptionsDialog open onOpenChange={() => undefined} user={{ id: 7, username: 'alice' }} onSuccess={onSuccess} />)
-    await user.click(within(await screen.findByRole('row', { name: /701.*Pro/ })).getByRole('button', { name: 'Actions' }))
-    await user.click(await screen.findByRole('menuitem', { name: 'Invalidate' }))
-    await user.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'Continue' }))
+    render(
+      <UserSubscriptionsDialog
+        open
+        onOpenChange={() => undefined}
+        user={{ id: 7, username: 'alice' }}
+        onSuccess={onSuccess}
+      />
+    )
+    await user.click(
+      within(await screen.findByRole('row', { name: /701.*Pro/ })).getByRole(
+        'button',
+        { name: 'Actions' }
+      )
+    )
+    await user.click(
+      await screen.findByRole('menuitem', { name: 'Invalidate' })
+    )
+    await user.click(
+      within(await screen.findByRole('alertdialog')).getByRole('button', {
+        name: 'Continue',
+      })
+    )
     await waitFor(() => expect(post).toHaveBeenCalledOnce())
     await act(async () => {
       useAuthStore.getState().auth.setBundle({
         ...adminBundle,
-        user: { ...adminBundle.user, id: change === 'account' ? 92 : adminBundle.user.id },
-        session: { ...adminBundle.session, sid: change === 'session' ? 'replacement-session' : adminBundle.session.sid },
+        user: {
+          ...adminBundle.user,
+          id: change === 'account' ? 92 : adminBundle.user.id,
+        },
+        session: {
+          ...adminBundle.session,
+          sid:
+            change === 'session'
+              ? 'replacement-session'
+              : adminBundle.session.sid,
+        },
       })
     })
     await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull())
-    await user.click(within(await screen.findByRole('row', { name: /701.*Pro/ })).getByRole('button', { name: 'Actions' }))
-    await user.click(await screen.findByRole('menuitem', { name: 'Invalidate' }))
-    const replacement = await screen.findByRole('alertdialog', { name: 'Confirm invalidate' })
+    await user.click(
+      within(await screen.findByRole('row', { name: /701.*Pro/ })).getByRole(
+        'button',
+        { name: 'Actions' }
+      )
+    )
+    await user.click(
+      await screen.findByRole('menuitem', { name: 'Invalidate' })
+    )
+    const replacement = await screen.findByRole('alertdialog', {
+      name: 'Confirm invalidate',
+    })
     const readsBeforeCompletion = vi.mocked(api.get).mock.calls.length
     await act(async () => {
-      finish({ data: { success: true, data: { message: 'Old group reverted' } } })
+      finish({
+        data: { success: true, data: { message: 'Old group reverted' } },
+      })
       await pending
     })
     expect(replacement).toBeVisible()
-    expect(within(replacement).getByRole('button', { name: 'Continue' })).toBeEnabled()
+    expect(
+      within(replacement).getByRole('button', { name: 'Continue' })
+    ).toBeEnabled()
     expect(onSuccess).not.toHaveBeenCalled()
     expect(success).not.toHaveBeenCalled()
     expect(api.get).toHaveBeenCalledTimes(readsBeforeCompletion)
-    expect(post.mock.calls).toEqual([['/api/subscription/admin/user_subscriptions/701/invalidate']])
+    expect(post.mock.calls).toEqual([
+      ['/api/subscription/admin/user_subscriptions/701/invalidate'],
+    ])
   }
 )
 
 test.each(['business', 'transport'] as const)(
   'a %s history failure remains retryable and never masquerades as pending or successful empty history',
   async (failure) => {
-    let finish!: (value: { data: ApiResponse<UserSubscriptionRecord[]> }) => void
+    let finish!: (value: {
+      data: ApiResponse<UserSubscriptionRecord[]>
+    }) => void
     let reject!: (reason: Error) => void
-    const pending = new Promise<{ data: ApiResponse<UserSubscriptionRecord[]> }>((resolve, fail) => {
+    const pending = new Promise<{
+      data: ApiResponse<UserSubscriptionRecord[]>
+    }>((resolve, fail) => {
       finish = resolve
       reject = fail
     })
     let reads = 0
     vi.mocked(api.get).mockImplementation(async (url) => {
-      if (url === '/api/subscription/admin/plans') return { data: { success: true, data: plans } }
-      if (url !== '/api/subscription/admin/users/7/subscriptions') throw new Error(`Unexpected GET ${url}`)
+      if (url === '/api/subscription/admin/plans')
+        return { data: { success: true, data: plans } }
+      if (url !== '/api/subscription/admin/users/7/subscriptions')
+        throw new Error(`Unexpected GET ${url}`)
       reads++
       return reads === 1 ? pending : { data: { success: true, data: [] } }
     })
-    const post = vi.spyOn(api, 'post').mockResolvedValue({ data: { success: true } })
+    const post = vi
+      .spyOn(api, 'post')
+      .mockResolvedValue({ data: { success: true } })
     const user = userEvent.setup()
     renderDialog()
     expect(await screen.findByText('Loading...')).toBeVisible()
     expect(screen.queryByText('No subscription records')).toBeNull()
     expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull()
     await act(async () => {
-      if (failure === 'business') finish({ data: { success: false, message: 'Subscription history unavailable' } })
+      if (failure === 'business')
+        finish({
+          data: { success: false, message: 'Subscription history unavailable' },
+        })
       else reject(new Error('Subscription history unavailable'))
       await pending.catch(() => undefined)
     })
-    expect(await screen.findByText('Subscription history unavailable')).toBeVisible()
+    expect(
+      await screen.findByText('Subscription history unavailable')
+    ).toBeVisible()
     expect(screen.queryByText('No subscription records')).toBeNull()
     expect(screen.queryByText('Loading...')).toBeNull()
     await user.click(screen.getByRole('button', { name: 'Retry' }))
