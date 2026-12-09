@@ -5,6 +5,8 @@
 - [x] Recover pC and all four Pi, preserve eight dirty worktrees, reactivate the existing approved task.
 - [x] Finish final hosted/visual acceptance and merge PR72 and PR75 without dropping either feature.
 - [x] Restore four Pi ownership for raw logs, API cards, routing and subscription source.
+- [x] Close retired pC after explicit user request; fully redispatch and verify four Pi, with long-context recovery instructions.
+- [x] Verify homepage release success; push PR74 and PR73 current-main integrations and PR67 reviewed source.
 - [ ] Track homepage and manager publication to success.
 - [ ] Integrate PR70 / PR74 and verify the resulting heads; resolve PR67 concrete single-Key defects.
 - [ ] Complete PR73 / PR76 / PR77 hosted gates and the remaining original queues.

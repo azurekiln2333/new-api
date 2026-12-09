@@ -6,6 +6,17 @@ This is the parent coordination task for inherited deliverables. Its direct work
 
 Current user instructions and the active Trellis workflow take precedence over historical session notes. In particular, the old session's refusal to create Trellis tasks was superseded by the user's explicit 2026-12-08 approval. Closed supervisors receive no continuation messages. Existing Pi assignments are preserved; this task does not reset their sessions or change their models merely to acknowledge the handoff.
 
+The user's 2026-12-09 follow-up explicitly requires implementation and review to
+run in the four existing Pi panes, active dispatch verification, closing the
+retired Codex pane after handoff, and attention to long contexts. Preserve a
+checkpoint around 80 assistant turns. On more than 100 turns, interruption,
+connection failure or 429, preserve the session and worktree, issue `/new`,
+restore `newapi/gpt-6.1-sol` with thinking `max`, and redispatch the complete
+owned task. After three failed redispatches caused by concurrency/rate limits,
+switch only the affected Pi to `newapi/deepseek-v4.1-flash`; the next new task
+starts on sol again. A submitted prompt is not proof of execution: inspect live
+state and actual tool/output progress. Root retains Git and CI coordination.
+
 ## Ownership and dependency flow
 
 `research/handoff.md` is the ownership and evidence index. The original queue files remain the detailed source requirements. The next implementation dispatch includes the exact active task, worktree, owned files, acceptance tests and the instruction to preserve other agents' edits.

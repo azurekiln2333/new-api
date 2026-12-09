@@ -1,5 +1,42 @@
 # Verified takeover evidence — 2026-12-08
 
+## Immediate Pi redispatch and integration — 2026-12-09
+
+The user explicitly requested closing the retired Codex pane and dispatching
+the four Pi, with special attention to excessive context. This supersedes the
+earlier statement that pC closure was not requested. Saved pC's final screen to
+`wAC-pC-before-close.txt` in the takeover snapshot directory, then closed
+`wAC:pC`; Herdr returned `type: ok`, and the fresh workspace inventory contains
+only coordinator pD and Pi p2/p3/p4/p5.
+
+All four Pi received complete assignments and were observed `working` on
+`newapi/gpt-6.1-sol` / `max`. p2 had 56 assistant turns at dispatch; p3/p4/p5
+used fresh sessions. Prompts require checkpoints around 80 turns and preserved
+`/new` recovery beyond 100. Current ownership:
+
+- p2 released the PR73 minimum-MySQL SQL observer correction, then started the
+  independent PR70 final source/actual CI/database/browser acceptance audit.
+- p3 owns PR77 API-card failures and source-bound hosted formatting. A new 524
+  interrupted its first request; the session and complete prompt were saved,
+  `/new` issued, sol/max restored, and the whole task redispatched.
+- p4 owns PR76 visibility/polling, six unit failures and TypeScript corrections.
+- p5 owns subscription-code completion and verification of the GORM NULL claim.
+
+Root integrated PR74 with current main after verifying the generator equals
+the exact main parent plus the exact candidate translation block. Pushed
+`e83a6fe78`; CI `48220852477` is running and locale `48220852481` succeeded.
+Raw-log fixes were reviewed and pushed as `acf3c7322`, then current-main
+integration as `cf4d89279`; CI `48221036373` has a failed backend job whose
+source-bound logs were downloaded for diagnosis; remaining jobs are running.
+PR67's nine released paths were committed/pushed as `fdbbb6eca`; current-main
+merge is in progress with 16 conflicted paths. Preserve both concurrency and
+Name/manager features; no merge completion or hosted acceptance is claimed.
+
+Homepage release `48215159273` succeeded at `f96d4a213`. Manager release
+`48215804279` is running at `1b00bfcbe`; this is publication evidence, not a
+new live deployment probe. Source-only queues and untracked tokenizer research
+remain preserved.
+
 ## Supervisor pD recovery and priority integration — 2026-12-09
 
 Coordinator `wAC:pD`, session `01a25876-0eb7-7553-9e5f-1a0d85c73b0a`,
