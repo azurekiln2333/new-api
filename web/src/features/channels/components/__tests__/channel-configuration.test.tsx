@@ -202,7 +202,7 @@ test('optional channel models create an empty catalog and reopen it without sele
   const reopened = within(screen.getByRole('group', { name: 'Models' }))
   expect(reopened.getByRole('combobox')).toHaveValue('')
   expect(
-    reopened.queryByRole('button', { name: 'custom-model', exact: true })
+    reopened.queryByRole('button', { name: /^custom-model$/ })
   ).not.toBeInTheDocument()
   expect(screen.getByRole('button', { name: 'Clear All' })).toBeDisabled()
 })
@@ -230,9 +230,12 @@ test.each(['root', 'routing operator'])(
       })
     }
     const put = vi.spyOn(api, 'put').mockImplementation(async (_url, payload) => {
+      const update = payload as Partial<Channel>
       editingChannel = channelSchema.parse({
         ...editingChannel,
-        ...(payload as Partial<Channel>),
+        ...update,
+        // The server keeps an existing scalar when its wire value is null.
+        other: update.other ?? editingChannel.other,
       })
       return { data: { success: true } }
     })
@@ -244,7 +247,7 @@ test.each(['root', 'routing operator'])(
     expect(
       within(screen.getByRole('group', { name: 'Models' })).queryByRole(
         'button',
-        { name: 'custom-model', exact: true }
+        { name: /^custom-model$/ }
       )
     ).not.toBeInTheDocument()
     await user.click(screen.getByRole('button', { name: 'Update Channel' }))

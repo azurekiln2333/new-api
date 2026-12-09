@@ -1680,7 +1680,7 @@ func UpdateChannel(c *gin.Context) {
 				return err
 			}
 			mergedSetting := stored.Setting
-			applyChannelConfigEdit(&channel, stored)
+			applyChannelConfigEdit(&channel, stored, requestData["models"] != nil)
 			stored.Setting = mergedSetting
 			// The audit baseline is the locked row before this edit, so a field
 			// another writer changed in the meantime is not misreported as ours.
@@ -1728,14 +1728,15 @@ func UpdateChannel(c *gin.Context) {
 }
 
 // applyChannelConfigEdit merges the requested configuration onto the freshly read
-// row. Empty scalar fields and omitted/null pointers keep the stored value;
+// row. Omitted/null models keep the stored catalog; a provided empty string clears
+// it. Other empty scalar fields and omitted/null pointers keep the stored value;
 // explicitly empty strings in pointer fields clear the stored configuration.
-func applyChannelConfigEdit(request *PatchChannel, stored *model.Channel) {
+func applyChannelConfigEdit(request *PatchChannel, stored *model.Channel, modelsProvided bool) {
 	candidate := request.Channel
 	if candidate.Name != "" {
 		stored.Name = candidate.Name
 	}
-	if candidate.Models != "" {
+	if modelsProvided || candidate.Models != "" {
 		stored.Models = candidate.Models
 	}
 	if candidate.Group != "" {

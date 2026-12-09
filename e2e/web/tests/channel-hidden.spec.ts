@@ -115,7 +115,11 @@ for (const mobile of [false, true]) {
       expect(catalog.data).toBeDefined()
       expect(catalog.data?.some((entry) => entry.model === model)).toBe(false)
       await page.goto('/models/routing')
-      await page.getByRole('searchbox', { name: 'Search models...', exact: true }).fill(prefix)
+      if (catalog.data?.length) {
+        await page.getByRole('searchbox', { name: 'Search models...', exact: true }).fill(prefix)
+      } else {
+        await expect(page.getByText('No models available', { exact: true })).toBeVisible()
+      }
       await expect(page.getByRole('article', { name: model, exact: true })).toHaveCount(0)
     } finally {
       for (const id of ids) {

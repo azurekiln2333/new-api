@@ -253,7 +253,6 @@ export function getChannelConfigurationState(
     !connectionInvalid &&
     values.name.trim() &&
     values.type > 0 &&
-    values.models.trim() &&
     (keyOptional || values.key?.trim())
   ) {
     sections.connection = 'ready'

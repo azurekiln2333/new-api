@@ -230,7 +230,7 @@ export const channelFormSchema = z
     request_plugins: z.array(z.string()).optional(),
     key: z.string(),
     openai_organization: z.string().optional(),
-    models: z.string().min(1, ERROR_MESSAGES.REQUIRED_MODELS),
+    models: z.string(),
     group: z.array(z.string()).min(1, ERROR_MESSAGES.REQUIRED_GROUP),
     model_mapping: z
       .string()
@@ -1190,9 +1190,9 @@ export function transformFormDataToCreatePayload(formData: ChannelFormValues): {
     other: formData.other || '',
   }
 
-  // Clean up empty strings to null for optional fields
+  // Keep an explicit empty model catalog; other optional strings use null.
   Object.keys(channel).forEach((key) => {
-    if (channel[key as keyof typeof channel] === '') {
+    if (key !== 'models' && channel[key as keyof typeof channel] === '') {
       ;(channel as Record<string, unknown>)[key] = null
     }
   })
@@ -1242,9 +1242,9 @@ export function transformFormDataToUpdatePayload(
     payload.key = formData.key
   }
 
-  // Clean up empty strings to null for optional fields
+  // Keep an explicit empty model catalog; other optional strings use null.
   Object.keys(payload).forEach((key) => {
-    if (payload[key as keyof typeof payload] === '') {
+    if (key !== 'models' && payload[key as keyof typeof payload] === '') {
       ;(payload as Record<string, unknown>)[key] = null
     }
   })
