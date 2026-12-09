@@ -1,5 +1,46 @@
 # Verified takeover evidence — 2026-12-08
 
+## Active supervision and context correction — 2026-12-09 14:00 +08:00
+
+The original `pi-rules.md` section 0 explicitly requests very long context
+(600k–900k). The supervisor's later 150k/200k reset rule was not a user request
+and is withdrawn. All four Pi received this correction: retain complete relevant
+source and continue; checkpoint around 80 turns without stopping; preserve and
+reset on an actual connection/rate failure or more than 100 turns. Do not reset
+solely because input/cache tokens exceed 200k. The user repeatedly requested
+continuous supervision and delivery, not a final reply at dispatch.
+
+- p2: PR74 final integrated acceptance at `e83a6fe78`, CI `48220852477`
+  and locale `48220852481` success. Root inspected both actual candidate
+  screenshots and the manager desktop/mobile artifacts. p2 was reset after
+  a real 524 and also owns two pointer-argument corrections in the released
+  subscription worktree before returning to acceptance.
+- p3: PR67's existing 16-file merge, preserving concurrency and main manager
+  Name/Remark, metadata, batching, paging and preferences. Ownership retained;
+  its report is explicitly IN PROGRESS.
+- p4: PR76 routing source and regression corrections, resuming preserved WIP.
+- p5: PR70 independent final acceptance at `60028ea6a`. The prior context-only
+  reset is recorded as a supervisor mistake; its complete task and artifacts
+  were preserved and redispatched, and the context-limit instruction withdrawn.
+
+PR77's released keyboard regression and hosted formatter changes were committed
+as `e14f9ddb6`, then main integrated as `401bd2fda`. CI `48238872534` is running;
+backend passed. PR73's missing import and exact hosted-format change were pushed
+as `9b27bd34e`; CI `48238965810` backend now fails the actual regression
+`TestLedgerTaskSubmissionSnapshotStates/recorded` (`storage_failed` instead of
+`recorded`). Full completed-job logs were obtained directly through the Actions
+job API while the database/frontend jobs continue. This failure remains open.
+
+Subscription codes' 49-path source was released without product execution.
+The independent GORM NULL claims were disproved; no pointer-schema or NULL
+backfill change is justified. Root found two value-versus-pointer call arguments
+in `PurchaseSubscriptionWithBalance` and assigned the narrow correction to p2.
+Source integration, PR, generated locales and hosted acceptance remain pending.
+
+Manager release `48215804279` completed successfully with all 13 jobs. Existing
+merged-worktree recycling remains as recorded below. All new recovery files and
+reports are under `E:/MyNewProjects/Temp/new-api-codex-takeover-20261209/`.
+
 ## Immediate Pi redispatch and integration — 2026-12-09
 
 The user explicitly requested closing the retired Codex pane and dispatching
