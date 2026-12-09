@@ -537,10 +537,18 @@ it.each(['desktop', 'compact', 'card'] as const)(
   'R25 uses Name then Remark then the recorded index in the %s view',
   async (view) => {
     for (const testCase of [
-      { keyName: 'Selected account', remark: 'Do not replace Name', expected: 'Selected account' },
+      {
+        keyName: 'Selected account',
+        remark: 'Do not replace Name',
+        expected: 'Selected account',
+      },
       { keyName: '', remark: 'Selected remark', expected: 'Selected remark' },
       { keyName: '', remark: '', expected: '3' },
-      { keyName: ' \t ', remark: 'Whitespace is intentional', expected: ' \t ' },
+      {
+        keyName: ' \t ',
+        remark: 'Whitespace is intentional',
+        expected: ' \t ',
+      },
       { keyName: '', remark: ' \t ', expected: ' \t ' },
       { expected: '3' },
     ]) {
@@ -581,8 +589,16 @@ it.each(['desktop', 'compact', 'card'] as const)(
   'R25 shows metadata for a single Key and keeps an unnamed single Key unchanged in %s',
   async (view) => {
     for (const metadata of [
-      { key_name: 'Single account', key_remark: 'Unused single remark', expected: 'Single account' },
-      { key_name: '', key_remark: 'Single fallback note', expected: 'Single fallback note' },
+      {
+        key_name: 'Single account',
+        key_remark: 'Unused single remark',
+        expected: 'Single account',
+      },
+      {
+        key_name: '',
+        key_remark: 'Single fallback note',
+        expected: 'Single fallback note',
+      },
       { key_name: '', key_remark: '', expected: null },
     ]) {
       const { row } = await renderLogTable(view, [
@@ -598,7 +614,9 @@ it.each(['desktop', 'compact', 'card'] as const)(
         },
       ])
       if (metadata.expected !== null) {
-        expect(within(row).getByLabelText(`Key ${metadata.expected}`)).toBeVisible()
+        expect(
+          within(row).getByLabelText(`Key ${metadata.expected}`)
+        ).toBeVisible()
       } else {
         expect(within(row).queryByLabelText(/^Key /)).not.toBeInTheDocument()
         expect(row).not.toHaveTextContent(/Key[: ]+0/)
@@ -626,7 +644,9 @@ it.each(['desktop', 'compact', 'card'] as const)(
         }),
       },
     ])
-    expect(within(row).getByLabelText('Key Private allocation name')).toBeVisible()
+    expect(
+      within(row).getByLabelText('Key Private allocation name')
+    ).toBeVisible()
 
     await user.click(screen.getByRole('button', { name: 'Hide', exact: true }))
 
@@ -641,9 +661,13 @@ it.each(['desktop', 'compact', 'card'] as const)(
       await user.click(within(row).getByRole('button', { expanded: false }))
       await user.click(within(row).getByText('Full details'))
       expect(row.outerHTML).not.toMatch(/Private allocation (?:name|note)/)
-      expect(within(row).queryByRole('button', { name: /^Channel:/ })).not.toBeInTheDocument()
+      expect(
+        within(row).queryByRole('button', { name: /^Channel:/ })
+      ).not.toBeInTheDocument()
     } else {
-      expect(within(row).queryByRole('button', { name: /^Channel:/ })).not.toBeInTheDocument()
+      expect(
+        within(row).queryByRole('button', { name: /^Channel:/ })
+      ).not.toBeInTheDocument()
     }
   }
 )
@@ -677,15 +701,27 @@ it.each([MOBILE_LOG_VIEW_MODES.CARD, MOBILE_LOG_VIEW_MODES.COMPACT])(
       await user.click(screen.getByText('Full details'))
     }
     expect(screen.queryByLabelText(/^Key /)).not.toBeInTheDocument()
-    expect(document.body.outerHTML).not.toMatch(/Administrator-only|9007199254740993/)
-    expect(screen.queryByRole('button', { name: /^Channel:/ })).not.toBeInTheDocument()
+    expect(document.body.outerHTML).not.toMatch(
+      /Administrator-only|9007199254740993/
+    )
+    expect(
+      screen.queryByRole('button', { name: /^Channel:/ })
+    ).not.toBeInTheDocument()
   }
 )
 
 it.each([
   { name: 'Chinese', value: '界'.repeat(255), field: 'key_name' },
-  { name: 'Latin words', value: 'long account '.repeat(20).slice(0, 255), field: 'key_name' },
-  { name: 'unbroken Latin remark', value: 'X'.repeat(255), field: 'key_remark' },
+  {
+    name: 'Latin words',
+    value: 'long account '.repeat(20).slice(0, 255),
+    field: 'key_name',
+  },
+  {
+    name: 'unbroken Latin remark',
+    value: 'X'.repeat(255),
+    field: 'key_remark',
+  },
 ])(
   'R25 keeps the complete 255-character $name value inspectable on desktop and copyable in both mobile views',
   async (testCase) => {
@@ -711,17 +747,27 @@ it.each([
       normalizer: (value) => value,
     })
     const trigger = key.closest<HTMLElement>('[data-slot="tooltip-trigger"]')
-    if (!trigger) throw new Error('The channel must expose its existing full-value tooltip')
+    if (!trigger)
+      throw new Error('The channel must expose its existing full-value tooltip')
     act(() => trigger.focus())
     expect(trigger).toHaveFocus()
     const tooltip = await screen.findByRole('tooltip')
     expect(tooltip.textContent).toContain(testCase.value)
     cleanup()
 
-    for (const view of [MOBILE_LOG_VIEW_MODES.CARD, MOBILE_LOG_VIEW_MODES.COMPACT]) {
-      const copy = vi.spyOn(navigator.clipboard, 'writeText').mockResolvedValue()
+    for (const view of [
+      MOBILE_LOG_VIEW_MODES.CARD,
+      MOBILE_LOG_VIEW_MODES.COMPACT,
+    ]) {
+      const copy = vi
+        .spyOn(navigator.clipboard, 'writeText')
+        .mockResolvedValue()
       renderWithViewMode({ logs: [record] }, view)
-      expect(screen.getByLabelText(`Key ${testCase.value}`, { normalizer: (value) => value })).toBeVisible()
+      expect(
+        screen.getByLabelText(`Key ${testCase.value}`, {
+          normalizer: (value) => value,
+        })
+      ).toBeVisible()
       if (view === MOBILE_LOG_VIEW_MODES.COMPACT) {
         await user.click(screen.getByRole('button', { expanded: false }))
         await user.click(screen.getByText('Full details'))
@@ -731,7 +777,9 @@ it.each([
       const dialog = await screen.findByRole('dialog', { name: 'Channel' })
       expect(dialog.textContent).toContain(testCase.value)
       expect(dialog.textContent).toContain(`${longName} #372`)
-      await user.click(within(dialog).getByRole('button', { name: 'Copy to clipboard' }))
+      await user.click(
+        within(dialog).getByRole('button', { name: 'Copy to clipboard' })
+      )
       expect(copy).toHaveBeenCalled()
       const copied = copy.mock.calls.at(-1)?.[0]
       expect(copied).toContain(testCase.value)
@@ -739,7 +787,9 @@ it.each([
       await user.keyboard('{Escape}')
       await waitFor(() => expect(dialog).not.toBeInTheDocument())
       expect(channel).toHaveFocus()
-      const card = channel.closest('[data-slot="mobile-log-card"]') as HTMLElement
+      const card = channel.closest(
+        '[data-slot="mobile-log-card"]'
+      ) as HTMLElement
       expect(within(card).getByText('Input')).toBeVisible()
       expect(within(card).getByText('Output')).toBeVisible()
       expect(within(card).getByText('processor-us')).toBeVisible()
@@ -776,7 +826,9 @@ it('R25 retains desktop channel copying, retry inspection and log-row details wi
   expect(copy).toHaveBeenCalledWith('372')
   await user.click(within(row).getByRole('button', { name: 'Retry Chain' }))
   expect(await screen.findByText('118 → 82 → 372')).toBeVisible()
-  expect(screen.queryByRole('dialog', { name: /^Log Details/ })).not.toBeInTheDocument()
+  expect(
+    screen.queryByRole('dialog', { name: /^Log Details/ })
+  ).not.toBeInTheDocument()
   await user.keyboard('{Escape}')
   act(() => row.focus())
   await user.keyboard('{Enter}')
