@@ -18,6 +18,7 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -26,9 +27,10 @@ import {
   within,
 } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { useEffect } from 'react'
+import { useEffect, useState } from 'react'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 
+import { Button } from '@/components/ui/button'
 import { api } from '@/lib/api'
 import { ROLE } from '@/lib/roles'
 import { useAuthStore } from '@/stores/auth-store'
@@ -58,19 +60,32 @@ const pluginOptions: TaskPluginOption[] = [
   },
 ]
 
-function OpenDialog(props: { channel: Channel }) {
+function OpenDialog(props: { channel: Channel; reopen?: boolean }) {
   const { setCurrentRow } = useChannels()
+  const [open, setOpen] = useState(true)
   useEffect(() => {
     setCurrentRow(props.channel)
   }, [props.channel, setCurrentRow])
-  return <ChannelTestDialog open onOpenChange={() => {}} />
+  return (
+    <>
+      {props.reopen && !open && (
+        <Button onClick={() => setOpen(true)}>Reopen test dialog</Button>
+      )}
+      <ChannelTestDialog
+        open={open}
+        onOpenChange={(nextOpen) => {
+          if (props.reopen) setOpen(nextOpen)
+        }}
+      />
+    </>
+  )
 }
 
-function DialogHarness(props: { channel: Channel }) {
+function DialogHarness(props: { channel: Channel; reopen?: boolean }) {
   return (
     <QueryClientProvider client={queryClient}>
       <ChannelsProvider>
-        <OpenDialog channel={props.channel} />
+        <OpenDialog channel={props.channel} reopen={props.reopen} />
       </ChannelsProvider>
     </QueryClientProvider>
   )
@@ -177,6 +192,217 @@ async function probeDefaultModel(user: ReturnType<typeof userEvent.setup>) {
   await waitFor(() => expect(testAll).toBeEnabled())
   await user.click(screen.getByRole('button', { name: 'Test Connection' }))
 }
+
+test.each([
+  { name: 'prefilled', value: undefined, count: 2 },
+  { name: 'empty', value: '', count: 0 },
+  { name: 'whitespace-only', value: ' \n\t ', count: 4 },
+  { name: 'unchanged after trimming', value: ' \n hi \t ', count: 8 },
+])(
+  'a $name test prompt preserves the default diagnostic query',
+  async ({ value, count }) => {
+    const user = userEvent.setup()
+    render(<DialogHarness channel={channel(1)} />)
+    const prompt = await screen.findByRole('textbox', { name: 'Test prompt' })
+    expect(prompt).toHaveValue('hi')
+    if (value !== undefined) fireEvent.change(prompt, { target: { value } })
+    expect(
+      screen.getByText(`${count}/4000 characters`, { exact: false })
+    ).toBeVisible()
+
+    await probeDefaultModel(user)
+
+    await waitFor(() =>
+      expect(api.get).toHaveBeenCalledWith(
+        '/api/channel/test/9',
+        expect.objectContaining({ params: { model: 'model-a', stream: true } })
+      )
+    )
+  }
+)
+
+test('an edited test prompt is trimmed in the diagnostic query', async () => {
+  const user = userEvent.setup()
+  render(<DialogHarness channel={channel(1)} />)
+  fireEvent.change(await screen.findByRole('textbox', { name: 'Test prompt' }), {
+    target: { value: ' \n Reply with "OK"\n测试 👋 + & = # ? \t ' },
+  })
+
+  await probeDefaultModel(user)
+
+  await waitFor(() =>
+    expect(api.get).toHaveBeenCalledWith(
+      '/api/channel/test/9',
+      expect.objectContaining({
+        params: {
+          model: 'model-a',
+          stream: true,
+          prompt: 'Reply with "OK"\n测试 👋 + & = # ?',
+        },
+      })
+    )
+  )
+})
+
+test.each([
+  { name: 'at the limit', overflow: '' },
+  { name: 'over the limit', overflow: '🚀' },
+])(
+  'test prompts $name keep 4000 Unicode code points without splitting astral characters',
+  async ({ overflow }) => {
+    const user = userEvent.setup()
+    const boundary = `${'a'.repeat(3999)}😀`
+    render(<DialogHarness channel={channel(1)} />)
+    const prompt = await screen.findByRole('textbox', { name: 'Test prompt' })
+    fireEvent.change(prompt, { target: { value: boundary + overflow } })
+    expect(prompt).toHaveValue(boundary)
+    expect(
+      screen.getByText('4000/4000 characters', { exact: false })
+    ).toBeVisible()
+
+    await probeDefaultModel(user)
+
+    await waitFor(() =>
+      expect(api.get).toHaveBeenCalledWith(
+        '/api/channel/test/9',
+        expect.objectContaining({
+          params: { model: 'model-a', stream: true, prompt: boundary },
+        })
+      )
+    )
+  }
+)
+
+test('batch model tests send the trimmed custom prompt for every model', async () => {
+  const user = userEvent.setup()
+  render(
+    <DialogHarness channel={{ ...channel(1), models: 'model-a,model-b' }} />
+  )
+  fireEvent.change(await screen.findByRole('textbox', { name: 'Test prompt' }), {
+    target: { value: ' \n Batch instruction \t ' },
+  })
+  const testAll = await screen.findByRole('button', {
+    name: 'Test all 2 models',
+  })
+  await waitFor(() => expect(testAll).toBeEnabled())
+  await user.click(testAll)
+
+  await waitFor(() => {
+    for (const model of ['model-a', 'model-b']) {
+      expect(api.get).toHaveBeenCalledWith(
+        '/api/channel/test/9',
+        expect.objectContaining({
+          params: { model, stream: true, prompt: 'Batch instruction' },
+        })
+      )
+    }
+  })
+  await waitFor(() =>
+    expect(
+      screen.getByRole('button', { name: 'Test all 2 models' })
+    ).toBeEnabled()
+  )
+  expect(api.get).toHaveBeenCalledTimes(2)
+})
+
+test('reopening or changing the channel resets the test prompt to hi', async () => {
+  const user = userEvent.setup()
+  const firstChannel = channel(1)
+  const view = render(<DialogHarness channel={firstChannel} reopen />)
+  fireEvent.change(await screen.findByRole('textbox', { name: 'Test prompt' }), {
+    target: { value: 'Previous prompt' },
+  })
+  const footer = screen.getByRole('dialog').querySelector('[data-slot="dialog-footer"]')
+  if (!(footer instanceof HTMLElement)) throw new Error('Missing dialog footer')
+  await user.click(within(footer).getByRole('button', { name: 'Close' }))
+  expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+  await user.click(screen.getByRole('button', { name: 'Reopen test dialog' }))
+  expect(
+    await screen.findByRole('textbox', { name: 'Test prompt' })
+  ).toHaveValue('hi')
+  await probeDefaultModel(user)
+  await waitFor(() =>
+    expect(api.get).toHaveBeenCalledWith(
+      '/api/channel/test/9',
+      expect.objectContaining({ params: { model: 'model-a', stream: true } })
+    )
+  )
+
+  fireEvent.change(screen.getByRole('textbox', { name: 'Test prompt' }), {
+    target: { value: 'Another channel prompt' },
+  })
+  view.rerender(<DialogHarness channel={channel(1, '', 10)} reopen />)
+  await waitFor(() =>
+    expect(screen.getByRole('textbox', { name: 'Test prompt' })).toHaveValue('hi')
+  )
+  await probeDefaultModel(user)
+  await waitFor(() =>
+    expect(api.get).toHaveBeenCalledWith(
+      '/api/channel/test/10',
+      expect.objectContaining({ params: { model: 'model-a', stream: true } })
+    )
+  )
+})
+
+test('effective prompt changes clear diagnostics without clearing equivalent defaults', async () => {
+  const user = userEvent.setup()
+  testResponse = { ...testResponse, upstream_status: 200 }
+  render(<DialogHarness channel={channel(1)} />)
+  await probeDefaultModel(user)
+  expect(await screen.findByText('HTTP 200')).toBeVisible()
+  const prompt = screen.getByRole('textbox', { name: 'Test prompt' })
+
+  for (const value of [' \n hi ', ' \n ']) {
+    fireEvent.change(prompt, { target: { value } })
+    expect(screen.getByText('HTTP 200')).toBeVisible()
+    expect(screen.getByRole('button', { name: 'Details' })).toBeVisible()
+  }
+  fireEvent.change(prompt, { target: { value: 'New instruction' } })
+  expect(screen.queryByText('HTTP 200')).not.toBeInTheDocument()
+  expect(screen.queryByRole('button', { name: 'Details' })).not.toBeInTheDocument()
+  expect(screen.getByText('Not tested')).toBeVisible()
+
+  fireEvent.change(prompt, { target: { value: 'hi' } })
+  expect(screen.queryByText('HTTP 200')).not.toBeInTheDocument()
+  expect(screen.getByText('Not tested')).toBeVisible()
+  expect(api.get).toHaveBeenCalledTimes(1)
+})
+
+test.each(['Test Connection', 'Test all 1 models'])(
+  'the prompt stays disabled while %s has an unresolved API request',
+  async (buttonName) => {
+    const user = userEvent.setup()
+    let finish!: (response: { data: ChannelTestResponse }) => void
+    const pending = new Promise<{ data: ChannelTestResponse }>((resolve) => {
+      finish = resolve
+    })
+    vi.mocked(api.get).mockReturnValueOnce(pending)
+    render(<DialogHarness channel={channel(1)} />)
+    const prompt = await screen.findByRole('textbox', { name: 'Test prompt' })
+    fireEvent.change(prompt, { target: { value: 'In-flight instruction' } })
+    const testAll = await screen.findByRole('button', { name: 'Test all 1 models' })
+    await waitFor(() => expect(testAll).toBeEnabled())
+    await user.click(screen.getByRole('button', { name: buttonName }))
+    await waitFor(() =>
+      expect(api.get).toHaveBeenCalledWith(
+        '/api/channel/test/9',
+        expect.objectContaining({
+          params: { model: 'model-a', stream: true, prompt: 'In-flight instruction' },
+        })
+      )
+    )
+    expect(prompt).toBeDisabled()
+    await user.type(prompt, 'ignored')
+    expect(prompt).toHaveValue('In-flight instruction')
+
+    await act(async () => {
+      finish({ data: testResponse })
+      await pending
+    })
+    await waitFor(() => expect(prompt).toBeEnabled())
+    expect(screen.getByText('Success')).toBeVisible()
+  }
+)
 
 test('channel-test success shows the captured upstream status and sanitized response details', async () => {
   const user = userEvent.setup()
@@ -592,6 +818,9 @@ test('only the model list scrolls while test controls and the footer stay outsid
   expect(scroller).toContainElement(within(region).getByRole('table'))
   expect(region.querySelector('[data-slot="table-container"]')).toBeNull()
   expect(dialog).toHaveClass('[&>div.overscroll-contain]:flex-1')
+  const prompt = within(dialog).getByRole('textbox', { name: 'Test prompt' })
+  expect(prompt).toHaveClass('field-sizing-fixed', 'resize-none', 'overflow-y-auto')
+  expect(scroller).not.toContainElement(prompt)
   expect(scroller).not.toContainElement(
     within(dialog).getByRole('button', { name: 'Settings' })
   )
