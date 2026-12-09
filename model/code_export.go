@@ -146,7 +146,7 @@ func ExportRedemptions(ids []int, creationBatchId string, actorUserId int, filte
 	var rows []RedemptionExportRow
 	// Query one row past the bound so an oversized filtered export is reported
 	// instead of silently returning a truncated file.
-	err := query.Select("id", "name", commonKeyCol+" AS "+commonKeyCol, "quota", "kind", "subscription_plan_id", "status", "expired_time").
+	err := query.Select("id", "name", "key", "quota", "kind", "subscription_plan_id", "status", "expired_time").
 		Order("id desc").Limit(limit + 1).Find(&rows).Error
 	if err != nil {
 		return nil, err
