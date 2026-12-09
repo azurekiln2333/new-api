@@ -298,10 +298,10 @@ func modelChannelVisibilityFor(channel *Channel) (modelChannelVisibility, error)
 
 type modelChannelPriorityRevisionRow struct {
 	Visibility      modelChannelVisibility `json:"visibility"`
-	ID              int    `json:"id"`
-	ChannelPriority *int64 `json:"channel_priority"`
-	AllGroups       *int64 `json:"all_groups_priority"`
-	Group           *int64 `json:"group_priority"`
+	ID              int                    `json:"id"`
+	ChannelPriority *int64                 `json:"channel_priority"`
+	AllGroups       *int64                 `json:"all_groups_priority"`
+	Group           *int64                 `json:"group_priority"`
 }
 
 type modelChannelPriorityRevisionScopeRow struct {
