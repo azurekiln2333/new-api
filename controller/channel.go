@@ -1871,7 +1871,7 @@ type ChannelHiddenRequest struct {
 	Hidden *bool `json:"hidden"`
 }
 
-// UpdateChannelHidden changes management-list visibility only. It does not
+// UpdateChannelHidden changes console-list visibility only. It does not
 // affect channel status, routing, forwarding, testing or billing.
 func UpdateChannelHidden(c *gin.Context) {
 	id, err := strconv.Atoi(c.Param("id"))
@@ -1884,21 +1884,10 @@ func UpdateChannelHidden(c *gin.Context) {
 		common.ApiErrorT(c, "Invalid parameters")
 		return
 	}
-	var count int64
-	if err := model.DB.WithContext(c.Request.Context()).Model(&model.Channel{}).Where("id = ?", id).Count(&count).Error; err != nil {
+	if err := model.UpdateChannelHiddenAtomic(c.Request.Context(), id, *req.Hidden); err != nil {
 		common.ApiError(c, err)
 		return
 	}
-	if count == 0 {
-		common.ApiError(c, gorm.ErrRecordNotFound)
-		return
-	}
-	result := model.DB.WithContext(c.Request.Context()).Model(&model.Channel{}).Where("id = ?", id).Update("hidden", *req.Hidden)
-	if result.Error != nil {
-		common.ApiError(c, result.Error)
-		return
-	}
-	model.BumpSyncTopic(model.SyncTopicChannels)
 	recordManageAudit(c, "channel.hidden_update", map[string]any{
 		"id": id, "hidden": *req.Hidden,
 	})

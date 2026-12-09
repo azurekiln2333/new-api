@@ -75,6 +75,7 @@ type modelKeyRouteSnapshot struct {
 	Model            string                   `json:"model"`
 	Group            string                   `json:"group"`
 	PriorityRevision string                   `json:"priority_revision"`
+	Visibility       []modelChannelVisibility `json:"visibility"`
 	Candidates       []modelKeyRouteCandidate `json:"candidates"`
 	AllGroups        []ModelKeyRoute          `json:"all_groups"`
 	GroupRows        []ModelKeyRoute          `json:"group_rows"`
@@ -401,7 +402,7 @@ func ModelKeyRouteRemainderFor(group, modelName string) []KeyRouteRef {
 	return refs
 }
 
-func readModelKeyRouteSnapshot(db *gorm.DB, modelName, group string, locking bool) (modelKeyRouteSnapshot, error) {
+func readModelKeyRouteSnapshot(db *gorm.DB, modelName, group string, locking, allowEmpty bool) (modelKeyRouteSnapshot, error) {
 	if modelName == "" || group == "auto" || !utf8.ValidString(modelName) || !utf8.ValidString(group) ||
 		utf8.RuneCountInString(modelName) > 255 || utf8.RuneCountInString(group) > 64 ||
 		strings.ContainsRune(modelName, '\x00') || strings.ContainsRune(group, '\x00') {
@@ -411,15 +412,27 @@ func readModelKeyRouteSnapshot(db *gorm.DB, modelName, group string, locking boo
 	if err != nil {
 		return modelKeyRouteSnapshot{}, err
 	}
-	channels := make([]*Channel, 0, len(ids))
+	discoveredAll, discoveredGroup, err := loadModelKeyRouteScopes(db, routedModel, group, false)
+	if err != nil {
+		return modelKeyRouteSnapshot{}, err
+	}
+	ownerIDs := slices.Clone(ids)
+	for _, rows := range [][]ModelKeyRoute{discoveredAll, discoveredGroup} {
+		for _, row := range rows {
+			ownerIDs = append(ownerIDs, row.ChannelId)
+		}
+	}
+	slices.Sort(ownerIDs)
+	ownerIDs = slices.Compact(ownerIDs)
+	channels := make([]*Channel, 0, len(ownerIDs))
 	entriesByChannel := make(map[int][]ChannelKeyEntry, len(ids))
 	ctx := db.Statement.Context
 	if ctx == nil {
 		ctx = context.Background()
 	}
 	projectionDB := db.WithContext(WithBatchedChannelKeyEntries(ctx))
-	for chunk := range slices.Chunk(ids, channelKeyEntryProjectionChunk) {
-		query := projectionDB.Select("id", "name", "type", "status", "weight", "priority", "models", "model_mapping", "channel_info").Where("id IN ?", chunk).Order("id")
+	for chunk := range slices.Chunk(ownerIDs, channelKeyEntryProjectionChunk) {
+		query := projectionDB.Select("id", "name", "type", "status", "hidden", "other_info", "weight", "priority", "models", "model_mapping", "channel_info").Where("id IN ?", chunk).Order("id")
 		if locking {
 			query = lockForUpdate(query)
 		}
@@ -429,8 +442,14 @@ func readModelKeyRouteSnapshot(db *gorm.DB, modelName, group string, locking boo
 		}
 		channels = append(channels, batch...)
 	}
-	if len(channels) != len(ids) {
-		return modelKeyRouteSnapshot{}, ErrModelKeyRouteConflict
+	channelSet := make(map[int]struct{}, len(channels))
+	for _, channel := range channels {
+		channelSet[channel.Id] = struct{}{}
+	}
+	for _, id := range ids {
+		if _, exists := channelSet[id]; !exists {
+			return modelKeyRouteSnapshot{}, ErrModelKeyRouteConflict
+		}
 	}
 	if locking {
 		// The initial discovery can predate a channel edit while waiting for
@@ -467,10 +486,26 @@ func readModelKeyRouteSnapshot(db *gorm.DB, modelName, group string, locking boo
 	if err != nil {
 		return modelKeyRouteSnapshot{}, err
 	}
-	if len(ids) == 0 && len(snapshot.AllGroups) == 0 && len(snapshot.GroupRows) == 0 {
+	if !allowEmpty && len(ids) == 0 && len(snapshot.AllGroups) == 0 && len(snapshot.GroupRows) == 0 {
 		return modelKeyRouteSnapshot{}, ErrModelKeyRouteInvalid
 	}
-	snapshot.PriorityRevision, err = modelChannelPriorityRevision(routedModel, group, channels, allPriorities, groupPriorities)
+	if locking {
+		for _, rows := range [][]ModelKeyRoute{snapshot.AllGroups, snapshot.GroupRows} {
+			for _, row := range rows {
+				if !slices.Contains(ownerIDs, row.ChannelId) {
+					return modelKeyRouteSnapshot{}, ErrModelKeyRouteConflict
+				}
+			}
+		}
+	}
+	for _, channel := range channels {
+		visibility, err := modelChannelVisibilityFor(channel)
+		if err != nil {
+			return modelKeyRouteSnapshot{}, err
+		}
+		snapshot.Visibility = append(snapshot.Visibility, visibility)
+	}
+	snapshot.PriorityRevision, err = modelChannelPriorityRevision(routedModel, group, channels, allPriorities, groupPriorities, ids)
 	if err != nil {
 		return modelKeyRouteSnapshot{}, err
 	}
@@ -538,9 +573,15 @@ func buildModelKeyRouteOrder(snapshot modelKeyRouteSnapshot) (ModelKeyRouteOrder
 		order.CustomScope = "group"
 	}
 	order.Custom = len(rows) > 0
+	hidden := make(map[int]bool, len(snapshot.Visibility))
+	for _, channel := range snapshot.Visibility {
+		hidden[channel.ID] = channel.Hidden
+	}
 	byID := make(map[int64]ModelKeyRouteItem, len(snapshot.Candidates))
 	for _, candidate := range snapshot.Candidates {
-		byID[candidate.Item.EntryID] = candidate.Item
+		if !hidden[candidate.Item.ChannelID] {
+			byID[candidate.Item.EntryID] = candidate.Item
+		}
 	}
 	seen := make(map[int64]struct{}, len(rows))
 	for _, row := range rows {
@@ -555,6 +596,9 @@ func buildModelKeyRouteOrder(snapshot modelKeyRouteSnapshot) (ModelKeyRouteOrder
 		order.Items = append(order.Items, item)
 	}
 	for _, candidate := range snapshot.Candidates {
+		if hidden[candidate.Item.ChannelID] {
+			continue
+		}
 		if _, exists := seen[candidate.Item.EntryID]; exists {
 			continue
 		}
@@ -573,7 +617,7 @@ func buildModelKeyRouteOrder(snapshot modelKeyRouteSnapshot) (ModelKeyRouteOrder
 func GetModelKeyRouteOrder(modelName, group string) (ModelKeyRouteOrder, error) {
 	var result ModelKeyRouteOrder
 	err := DB.Transaction(func(tx *gorm.DB) error {
-		snapshot, err := readModelKeyRouteSnapshot(tx, modelName, group, false)
+		snapshot, err := readModelKeyRouteSnapshot(tx, modelName, group, false, false)
 		if err != nil {
 			return err
 		}
@@ -605,7 +649,7 @@ func mutateModelKeyRouteOrder(modelName, group, revision string, entryIDs []int6
 				return err
 			}
 		}
-		snapshot, err := readModelKeyRouteSnapshot(tx, modelName, group, true)
+		snapshot, err := readModelKeyRouteSnapshot(tx, modelName, group, true, false)
 		if err != nil {
 			return err
 		}
@@ -616,40 +660,119 @@ func mutateModelKeyRouteOrder(modelName, group, revision string, entryIDs []int6
 		if revision == "" || revision != current.Revision {
 			return ErrModelKeyRouteConflict
 		}
-		rows := []ModelKeyRoute{}
-		if !reset {
-			if len(entryIDs) != len(snapshot.Candidates) {
+		hidden := make(map[int]bool, len(snapshot.Visibility))
+		for _, channel := range snapshot.Visibility {
+			hidden[channel.ID] = channel.Hidden
+		}
+		targetRows := snapshot.AllGroups
+		if group != "" {
+			targetRows = snapshot.GroupRows
+		}
+		rows := make([]ModelKeyRoute, 0, len(snapshot.Candidates)+len(targetRows))
+		scopeKey := modelChannelPriorityScopeKey(snapshot.Model, group)
+		if reset {
+			for _, row := range targetRows {
+				if hidden[row.ChannelId] {
+					rows = append(rows, row)
+				}
+			}
+		} else {
+			if len(entryIDs) != len(current.Items) {
 				return ErrModelKeyRouteInvalid
+			}
+			visible := make(map[int64]int, len(current.Items))
+			for _, item := range current.Items {
+				visible[item.EntryID] = item.ChannelID
+			}
+			for _, entryID := range entryIDs {
+				if _, exists := visible[entryID]; !exists {
+					return ErrModelKeyRouteInvalid
+				}
+				delete(visible, entryID)
 			}
 			candidates := make(map[int64]int, len(snapshot.Candidates))
 			for _, candidate := range snapshot.Candidates {
 				candidates[candidate.Item.EntryID] = candidate.Item.ChannelID
 			}
-			for position, entryID := range entryIDs {
-				channelID, exists := candidates[entryID]
-				if !exists {
-					return ErrModelKeyRouteInvalid
+			baseRows := targetRows
+			if group != "" && len(baseRows) == 0 {
+				baseRows = snapshot.AllGroups
+			}
+			seen := make(map[int64]struct{}, len(baseRows))
+			nextPosition := 0
+			for _, row := range baseRows {
+				nextPosition = max(nextPosition, row.Position+1)
+				if !hidden[row.ChannelId] && candidates[row.KeyEntryId] != row.ChannelId {
+					continue
 				}
-				delete(candidates, entryID)
-				rows = append(rows, ModelKeyRoute{
-					ScopeKey: modelChannelPriorityScopeKey(snapshot.Model, group), Model: snapshot.Model, GroupName: group,
-					KeyEntryId: entryID, ChannelId: channelID, Position: position, UpdatedAt: common.GetTimestamp(),
-				})
-				published = append(published, KeyRouteRef{ChannelID: channelID, EntryID: entryID})
+				row.ScopeKey, row.GroupName = scopeKey, group
+				rows = append(rows, row)
+				seen[row.KeyEntryId] = struct{}{}
+			}
+			for _, candidate := range snapshot.Candidates {
+				item := candidate.Item
+				if _, exists := seen[item.EntryID]; exists {
+					continue
+				}
+				rows = append(rows, ModelKeyRoute{ScopeKey: scopeKey, Model: snapshot.Model, GroupName: group,
+					KeyEntryId: item.EntryID, ChannelId: item.ChannelID, Position: nextPosition, UpdatedAt: common.GetTimestamp()})
+				nextPosition++
+			}
+			position := 0
+			for i := range rows {
+				if hidden[rows[i].ChannelId] {
+					continue
+				}
+				entryID := entryIDs[position]
+				rows[i].KeyEntryId, rows[i].ChannelId = entryID, candidates[entryID]
+				rows[i].UpdatedAt = common.GetTimestamp()
+				position++
 			}
 		}
-		if err := tx.Where("scope_key = ?", modelChannelPriorityScopeKey(snapshot.Model, group)).Delete(&ModelKeyRoute{}).Error; err != nil {
+		hiddenIDs := make([]int, 0)
+		for _, channel := range snapshot.Visibility {
+			if channel.Hidden {
+				hiddenIDs = append(hiddenIDs, channel.ID)
+			}
+		}
+		deletion := tx.Where("scope_key = ?", scopeKey)
+		if len(hiddenIDs) > 0 {
+			deletion = deletion.Where("channel_id NOT IN ?", hiddenIDs)
+		}
+		if err := deletion.Delete(&ModelKeyRoute{}).Error; err != nil {
 			return err
 		}
-		for chunk := range slices.Chunk(rows, 50) {
+		existingHidden := make(map[int64]struct{}, len(targetRows))
+		for _, row := range targetRows {
+			if hidden[row.ChannelId] {
+				existingHidden[row.KeyEntryId] = struct{}{}
+			}
+		}
+		inserts := make([]ModelKeyRoute, 0, len(rows))
+		for _, row := range rows {
+			if _, exists := existingHidden[row.KeyEntryId]; !exists {
+				inserts = append(inserts, row)
+			}
+		}
+		for chunk := range slices.Chunk(inserts, 50) {
 			if err := tx.Create(&chunk).Error; err != nil {
 				return err
 			}
 		}
-		if group == "" {
-			snapshot.AllGroups = rows
-		} else {
-			snapshot.GroupRows = rows
+		slices.SortFunc(rows, func(left, right ModelKeyRoute) int {
+			if position := cmp.Compare(left.Position, right.Position); position != 0 {
+				return position
+			}
+			return cmp.Compare(left.KeyEntryId, right.KeyEntryId)
+		})
+		for _, row := range rows {
+			published = append(published, KeyRouteRef{ChannelID: row.ChannelId, EntryID: row.KeyEntryId})
+		}
+		// Clearing the last persisted-only scope is valid even after its last
+		// ability disappeared. Only this post-mutation read accepts no scope.
+		snapshot, err = readModelKeyRouteSnapshot(tx, modelName, group, true, true)
+		if err != nil {
+			return err
 		}
 		result, err = buildModelKeyRouteOrder(snapshot)
 		return err

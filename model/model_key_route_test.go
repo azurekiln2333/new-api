@@ -494,6 +494,29 @@ func TestModelKeyRouteDatabaseMatrix(t *testing.T) {
 				common.MemoryCacheEnabled = false
 			})
 
+			t.Run("reset clears a persisted group scope after its abilities disappear", func(t *testing.T) {
+				modelName := "stale-route-scope"
+				channel := newModelKeyRouteTestChannel(t, "stale-route-channel", modelName, "default", 100, 1, 1)
+				initial, err := GetModelKeyRouteOrder(modelName, "default")
+				require.NoError(t, err)
+				_, err = SaveModelKeyRouteOrder(modelName, "default", initial.Revision, channel.KeyEntryIDs)
+				require.NoError(t, err)
+				require.NoError(t, db.Where("model = ? AND "+commonGroupCol+" = ?", modelName, "default").Delete(&Ability{}).Error)
+
+				stale, err := GetModelKeyRouteOrder(modelName, "default")
+				require.NoError(t, err, "a persisted scope remains addressable after its ability disappears")
+				assert.Empty(t, stale.Items)
+				assert.True(t, stale.Custom)
+				reset, err := ResetModelKeyRouteOrder(modelName, "default", stale.Revision)
+				require.NoError(t, err, "reset must remove the now-visible stale scope")
+				assert.Empty(t, reset.Items)
+				var count int64
+				require.NoError(t, db.Model(&ModelKeyRoute{}).Where("scope_key = ?", modelChannelPriorityScopeKey(modelName, "default")).Count(&count).Error)
+				assert.Zero(t, count)
+				_, err = GetModelKeyRouteOrder(modelName, "default")
+				assert.ErrorIs(t, err, ErrModelKeyRouteInvalid, "an unknown scope remains rejected after reset")
+			})
+
 			t.Run("hide committed while save waits for a row rejects its old revision", func(t *testing.T) {
 				if dialect == "sqlite" {
 					t.Skip("SQLite writer serialization is covered by the public hidden API fixture")
