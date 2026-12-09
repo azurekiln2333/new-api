@@ -262,6 +262,7 @@ test('a pending or failed selected read blocks a pin without choosing a fallback
   const view = setup(12)
   expect(view.result.current.models).toEqual([])
   expect(view.result.current.canSend).toBe(false)
+  await waitFor(() => expect(rejectChannels).toBeTypeOf('function'))
   await act(async () => {
     rejectChannels(new Error('Failed to load playground channels'))
   })
@@ -327,7 +328,7 @@ test('hydrates the current pin for a new group and ignores the cancelled previou
     resolveDefault({ id: 12, name: 'Previous group channel', models: ['model-b'] })
   })
   expect(view.result.current.models).toEqual([{ label: 'model-a', value: 'model-a' }])
-  expect(view.updateConfig).not.toHaveBeenCalled()
+  expect(updateConfig).not.toHaveBeenCalled()
   expect(channelNavigationApi.getPlaygroundChannelOptions).not.toHaveBeenCalled()
 })
 
