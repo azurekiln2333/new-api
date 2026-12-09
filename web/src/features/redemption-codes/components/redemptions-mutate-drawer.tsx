@@ -33,6 +33,7 @@ import {
   sideDrawerSwitchItemClassName,
 } from '@/components/drawer-layout'
 import { Button } from '@/components/ui/button'
+import { Combobox } from '@/components/ui/combobox'
 import {
   Form,
   FormControl,
@@ -43,9 +44,6 @@ import {
   FormMessage,
 } from '@/components/ui/form'
 import { Input } from '@/components/ui/input'
-import { Combobox } from '@/components/ui/combobox'
-import { getAdminPlans } from '@/features/subscriptions/api'
-import type { PlanRecord } from '@/features/subscriptions/types'
 import {
   Sheet,
   SheetClose,
@@ -56,6 +54,8 @@ import {
   SheetTitle,
 } from '@/components/ui/sheet'
 import { Switch } from '@/components/ui/switch'
+import { getAdminPlans } from '@/features/subscriptions/api'
+import type { PlanRecord } from '@/features/subscriptions/types'
 import {
   completeCodeCreateOperation,
   getCodeCreateOperation,
@@ -115,7 +115,13 @@ export function RedemptionsMutateDrawer({
     resolver: zodResolver(getRedemptionFormSchema(t)),
     defaultValues: {
       ...REDEMPTION_FORM_DEFAULT_VALUES,
-      ...(initialPlanId ? { kind: 'subscription' as const, subscription_plan_id: initialPlanId, quota_dollars: 0 } : {}),
+      ...(initialPlanId
+        ? {
+            kind: 'subscription' as const,
+            subscription_plan_id: initialPlanId,
+            quota_dollars: 0,
+          }
+        : {}),
     },
   })
 
@@ -126,7 +132,13 @@ export function RedemptionsMutateDrawer({
     if (!open) {
       form.reset({
         ...REDEMPTION_FORM_DEFAULT_VALUES,
-        ...(initialPlanId ? { kind: 'subscription' as const, subscription_plan_id: initialPlanId, quota_dollars: 0 } : {}),
+        ...(initialPlanId
+          ? {
+              kind: 'subscription' as const,
+              subscription_plan_id: initialPlanId,
+              quota_dollars: 0,
+            }
+          : {}),
       })
       setRedemptionLoadState('idle')
       setLoadedRedemption(null)
@@ -136,7 +148,13 @@ export function RedemptionsMutateDrawer({
     if (!isUpdate || redemptionId === undefined) {
       form.reset({
         ...REDEMPTION_FORM_DEFAULT_VALUES,
-        ...(initialPlanId ? { kind: 'subscription' as const, subscription_plan_id: initialPlanId, quota_dollars: 0 } : {}),
+        ...(initialPlanId
+          ? {
+              kind: 'subscription' as const,
+              subscription_plan_id: initialPlanId,
+              quota_dollars: 0,
+            }
+          : {}),
       })
       setRedemptionLoadState('ready')
       setLoadedRedemption(null)
@@ -147,7 +165,13 @@ export function RedemptionsMutateDrawer({
 
     form.reset({
       ...REDEMPTION_FORM_DEFAULT_VALUES,
-      ...(initialPlanId ? { kind: 'subscription' as const, subscription_plan_id: initialPlanId, quota_dollars: 0 } : {}),
+      ...(initialPlanId
+        ? {
+            kind: 'subscription' as const,
+            subscription_plan_id: initialPlanId,
+            quota_dollars: 0,
+          }
+        : {}),
     })
     setRedemptionLoadState('loading')
     setLoadedRedemption(null)
@@ -186,19 +210,24 @@ export function RedemptionsMutateDrawer({
     if (!open || !isSubscription) return
     let active = true
     setPlansLoading(true)
-    void getAdminPlans().then((result) => {
-      if (!active) return
-      if (!result.success) {
-        handleServerError(result, t('Failed to load'))
-        return
-      }
-      setPlans(Array.isArray(result.data) ? result.data : [])
-    }).catch((error: unknown) => {
-      if (active) handleServerError(error)
-    }).finally(() => {
-      if (active) setPlansLoading(false)
-    })
-    return () => { active = false }
+    void getAdminPlans()
+      .then((result) => {
+        if (!active) return
+        if (!result.success) {
+          handleServerError(result, t('Failed to load'))
+          return
+        }
+        setPlans(Array.isArray(result.data) ? result.data : [])
+      })
+      .catch((error: unknown) => {
+        if (active) handleServerError(error)
+      })
+      .finally(() => {
+        if (active) setPlansLoading(false)
+      })
+    return () => {
+      active = false
+    }
   }, [open, isSubscription, t])
 
   const isUpdateReady =
@@ -245,14 +274,20 @@ export function RedemptionsMutateDrawer({
         let lastOperationId: string | undefined
         for (let offset = 0; offset < total; offset += 100) {
           const currentActor = useAuthStore.getState().auth.user
-          if (currentActor?.id !== actor?.id || currentActor?.role !== actor?.role) return
+          if (
+            currentActor?.id !== actor?.id ||
+            currentActor?.role !== actor?.role
+          )
+            return
           const chunked = basePayload.kind === 'subscription'
           const result = await createRedemption(
-            chunked ? {
-              ...basePayload,
-              count: Math.min(100, total - offset),
-              generation_id: operation.id,
-            } : basePayload,
+            chunked
+              ? {
+                  ...basePayload,
+                  count: Math.min(100, total - offset),
+                  generation_id: operation.id,
+                }
+              : basePayload,
             chunked ? `${operation.id}:${offset}` : operation.id
           )
           if (!result.success) {
@@ -264,10 +299,18 @@ export function RedemptionsMutateDrawer({
         }
         completeCodeCreateOperation(operation)
         const currentActor = useAuthStore.getState().auth.user
-        if (currentActor?.id !== actor?.id || currentActor?.role !== actor?.role) return
-        toast.success(total > 1
-          ? t('Successfully created {{count}} redemption codes', { count: total })
-          : t(SUCCESS_MESSAGES.REDEMPTION_CREATED))
+        if (
+          currentActor?.id !== actor?.id ||
+          currentActor?.role !== actor?.role
+        )
+          return
+        toast.success(
+          total > 1
+            ? t('Successfully created {{count}} redemption codes', {
+                count: total,
+              })
+            : t(SUCCESS_MESSAGES.REDEMPTION_CREATED)
+        )
         if (total > 100) openHistory()
         else if (lastOperationId) exportBatch(lastOperationId)
         onOpenChange(false)
@@ -284,9 +327,13 @@ export function RedemptionsMutateDrawer({
     if (!isUpdate) {
       const name = form.getValues('name')
       if (!name?.trim()) {
-        const plan = plans.find((entry) => entry.plan.id === form.getValues('subscription_plan_id'))
+        const plan = plans.find(
+          (entry) => entry.plan.id === form.getValues('subscription_plan_id')
+        )
         const quota = parseQuotaFromDollars(form.getValues('quota_dollars'))
-        const generatedName = isSubscription ? (plan?.plan.title ?? t('Subscription')).slice(0, 20) : formatQuota(quota)
+        const generatedName = isSubscription
+          ? (plan?.plan.title ?? t('Subscription')).slice(0, 20)
+          : formatQuota(quota)
         form.setValue('name', generatedName, { shouldValidate: true })
       }
     }
@@ -356,9 +403,14 @@ export function RedemptionsMutateDrawer({
                       <FormControl>
                         <Combobox
                           aria-label={t('Type')}
-                          options={[{ value: 'quota', label: t('Quota') }, { value: 'subscription', label: t('Subscription') }]}
+                          options={[
+                            { value: 'quota', label: t('Quota') },
+                            { value: 'subscription', label: t('Subscription') },
+                          ]}
                           value={field.value}
-          onValueChange={(value) => { if (value) field.onChange(value) }}
+                          onValueChange={(value) => {
+                            if (value) field.onChange(value)
+                          }}
                           disabled={isUpdate}
                         />
                       </FormControl>
@@ -376,9 +428,20 @@ export function RedemptionsMutateDrawer({
                         <FormControl>
                           <Combobox
                             aria-label={t('Subscription plan')}
-                            options={plans.filter((entry) => entry.plan.enabled || entry.plan.id === field.value).map((entry) => ({ value: String(entry.plan.id), label: entry.plan.title }))}
+                            options={plans
+                              .filter(
+                                (entry) =>
+                                  entry.plan.enabled ||
+                                  entry.plan.id === field.value
+                              )
+                              .map((entry) => ({
+                                value: String(entry.plan.id),
+                                label: entry.plan.title,
+                              }))}
                             value={field.value ? String(field.value) : ''}
-                            onValueChange={(value) => field.onChange(value ? Number(value) : undefined)}
+                            onValueChange={(value) =>
+                              field.onChange(value ? Number(value) : undefined)
+                            }
                             disabled={isUpdate || plansLoading}
                             placeholder={t('Select a subscription plan')}
                           />
@@ -412,36 +475,38 @@ export function RedemptionsMutateDrawer({
                   )}
                 />
 
-                {!isSubscription && <FormField
-                  control={form.control}
-                  name='quota_dollars'
-                  render={({ field }) => (
-                    <FormItem>
-                      <FormLabel>{quotaLabel}</FormLabel>
-                      <FormControl>
-                        <Input
-                          {...field}
-                          type='number'
-                          step={quotaStep}
-                          placeholder={quotaPlaceholder}
-                          onChange={(e) =>
-                            field.onChange(
-                              Number.parseFloat(e.target.value) || 0
-                            )
-                          }
-                        />
-                      </FormControl>
-                      <FormDescription>
-                        {tokensOnly
-                          ? t('Enter the quota amount in tokens')
-                          : t('Enter the quota amount in {{currency}}', {
-                              currency: currencyLabel,
-                            })}
-                      </FormDescription>
-                      <FormMessage />
-                    </FormItem>
-                  )}
-                />}
+                {!isSubscription && (
+                  <FormField
+                    control={form.control}
+                    name='quota_dollars'
+                    render={({ field }) => (
+                      <FormItem>
+                        <FormLabel>{quotaLabel}</FormLabel>
+                        <FormControl>
+                          <Input
+                            {...field}
+                            type='number'
+                            step={quotaStep}
+                            placeholder={quotaPlaceholder}
+                            onChange={(e) =>
+                              field.onChange(
+                                Number.parseFloat(e.target.value) || 0
+                              )
+                            }
+                          />
+                        </FormControl>
+                        <FormDescription>
+                          {tokensOnly
+                            ? t('Enter the quota amount in tokens')
+                            : t('Enter the quota amount in {{currency}}', {
+                                currency: currencyLabel,
+                              })}
+                        </FormDescription>
+                        <FormMessage />
+                      </FormItem>
+                    )}
+                  />
+                )}
 
                 <FormField
                   control={form.control}
@@ -515,16 +580,18 @@ export function RedemptionsMutateDrawer({
                             max={isSubscription ? undefined : 100}
                             placeholder={t('Number of codes to create')}
                             onChange={(e) =>
-                              field.onChange(
-                                Number(e.target.value)
-                              )
+                              field.onChange(Number(e.target.value))
                             }
                           />
                         </FormControl>
                         <FormDescription>
                           {isSubscription
-                            ? t('Generated in batches of up to 100. Completed batches remain available in create history.')
-                            : t('Create multiple redemption codes at once (1-100)')}
+                            ? t(
+                                'Generated in batches of up to 100. Completed batches remain available in create history.'
+                              )
+                            : t(
+                                'Create multiple redemption codes at once (1-100)'
+                              )}
                         </FormDescription>
                         <FormMessage />
                       </FormItem>

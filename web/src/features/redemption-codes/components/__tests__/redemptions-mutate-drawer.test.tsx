@@ -74,7 +74,9 @@ const originalGet = apiClient.get
 const originalPut = apiClient.put
 const originalConsoleLog = Reflect.get(console, 'log')
 let renderedDrawer: RenderedDrawer | null = null
-const drawerClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+const drawerClient = new QueryClient({
+  defaultOptions: { queries: { retry: false } },
+})
 
 function operationIdFromRequestConfig(config: unknown) {
   return (config as { params?: { operation_id?: string } } | undefined)?.params
@@ -118,19 +120,19 @@ function drawerTree(
 ) {
   return (
     <QueryClientProvider client={drawerClient}>
-    <I18nextProvider i18n={i18n}>
-      <CodeExportProvider scope='redemption'>
-        <RedemptionsProvider>
-          <RedemptionsMutateDrawer
-            open={open}
-            currentRow={currentRow}
-            initialPlanId={initialPlanId}
-            onOpenChange={() => undefined}
-          />
-        </RedemptionsProvider>
-      </CodeExportProvider>
-      <Toaster duration={60_000} />
-    </I18nextProvider>
+      <I18nextProvider i18n={i18n}>
+        <CodeExportProvider scope='redemption'>
+          <RedemptionsProvider>
+            <RedemptionsMutateDrawer
+              open={open}
+              currentRow={currentRow}
+              initialPlanId={initialPlanId}
+              onOpenChange={() => undefined}
+            />
+          </RedemptionsProvider>
+        </CodeExportProvider>
+        <Toaster duration={60_000} />
+      </I18nextProvider>
     </QueryClientProvider>
   )
 }
@@ -171,69 +173,147 @@ function getSaveButton(): HTMLButtonElement {
 }
 
 test('a plan Generate codes draft uses the shared drawer and sends subscription metadata instead of wallet quota', async () => {
-  apiClient.get = async () => ({ data: { success: true, data: [{ plan: { id: 7, title: 'Code-only Pro', enabled: true } }] } })
-  const post = vi.spyOn(api, 'post').mockResolvedValue({ data: { success: true, data: ['issued-code'], operation_id: 'subscription-create' } })
+  apiClient.get = async () => ({
+    data: {
+      success: true,
+      data: [{ plan: { id: 7, title: 'Code-only Pro', enabled: true } }],
+    },
+  })
+  const post = vi
+    .spyOn(api, 'post')
+    .mockResolvedValue({
+      data: {
+        success: true,
+        data: ['issued-code'],
+        operation_id: 'subscription-create',
+      },
+    })
   renderedDrawer = { result: render(drawerTree(undefined, true, 7)) }
   await screen.findByRole('combobox', { name: 'Subscription plan' })
-  await waitFor(() => expect(screen.getByRole('combobox', { name: 'Subscription plan' })).toHaveValue('Code-only Pro'))
-  expect(screen.queryByRole('spinbutton', { name: 'Quota (USD)' })).not.toBeInTheDocument()
+  await waitFor(() =>
+    expect(
+      screen.getByRole('combobox', { name: 'Subscription plan' })
+    ).toHaveValue('Code-only Pro')
+  )
+  expect(
+    screen.queryByRole('spinbutton', { name: 'Quota (USD)' })
+  ).not.toBeInTheDocument()
   changeInput(getControlByLabel('Name'), 'Launch')
   submitForm()
   await waitFor(() => expect(post).toHaveBeenCalled())
-  expect(post.mock.calls[0][1]).toMatchObject({ kind: 'subscription', subscription_plan_id: 7, quota: 0, count: 1 })
+  expect(post.mock.calls[0][1]).toMatchObject({
+    kind: 'subscription',
+    subscription_plan_id: 7,
+    quota: 0,
+    count: 1,
+  })
 })
 
 test('subscription quantities above 100 use replayable bounded requests and retain the generation after a partial failure', async () => {
-  apiClient.get = async (url) => ({ data: { success: true, data: url.startsWith('/api/redemption/batches') ? { items: [], total: 0 } : [{ plan: { id: 7, title: 'Code-only Pro', enabled: true } }] } })
-  const post = vi.spyOn(api, 'post')
-    .mockResolvedValueOnce({ data: { success: true, data: ['first'], operation_id: 'first' } })
+  apiClient.get = async (url) => ({
+    data: {
+      success: true,
+      data: url.startsWith('/api/redemption/batches')
+        ? { items: [], total: 0 }
+        : [{ plan: { id: 7, title: 'Code-only Pro', enabled: true } }],
+    },
+  })
+  const post = vi
+    .spyOn(api, 'post')
+    .mockResolvedValueOnce({
+      data: { success: true, data: ['first'], operation_id: 'first' },
+    })
     .mockRejectedValueOnce(new Error('Connection interrupted'))
-    .mockResolvedValue({ data: { success: true, data: ['retry'], operation_id: 'retry' } })
+    .mockResolvedValue({
+      data: { success: true, data: ['retry'], operation_id: 'retry' },
+    })
   renderedDrawer = { result: render(drawerTree(undefined, true, 7)) }
-  await waitFor(() => expect(screen.getByRole('combobox', { name: 'Subscription plan' })).toHaveValue('Code-only Pro'))
+  await waitFor(() =>
+    expect(
+      screen.getByRole('combobox', { name: 'Subscription plan' })
+    ).toHaveValue('Code-only Pro')
+  )
   changeInput(getControlByLabel('Name'), 'Launch')
-  fireEvent.change(screen.getByRole('spinbutton', { name: 'Quantity' }), { target: { value: '201' } })
+  fireEvent.change(screen.getByRole('spinbutton', { name: 'Quantity' }), {
+    target: { value: '201' },
+  })
   submitForm()
   await waitFor(() => expect(post).toHaveBeenCalledTimes(2))
   await waitFor(() => expect(getSaveButton()).toBeEnabled())
-  expect(post.mock.calls[0][1]).toMatchObject({ count: 100, kind: 'subscription' })
+  expect(post.mock.calls[0][1]).toMatchObject({
+    count: 100,
+    kind: 'subscription',
+  })
   const firstIdentity = operationIdFromRequestConfig(post.mock.calls[0][2])
-  const generation = (post.mock.calls[0][1] as { generation_id: string }).generation_id
+  const generation = (post.mock.calls[0][1] as { generation_id: string })
+    .generation_id
   expect(generation).toBeTruthy()
   submitForm()
   await waitFor(() => expect(post).toHaveBeenCalledTimes(5))
-  expect(operationIdFromRequestConfig(post.mock.calls[2][2])).toBe(firstIdentity)
-  expect(post.mock.calls.slice(2).map((call) => (call[1] as { count: number }).count)).toEqual([100, 100, 1])
-  for (const call of post.mock.calls) expect(call[1]).toMatchObject({ generation_id: generation })
-  expect(await screen.findByRole('dialog', { name: 'Create history' })).toBeVisible()
+  expect(operationIdFromRequestConfig(post.mock.calls[2][2])).toBe(
+    firstIdentity
+  )
+  expect(
+    post.mock.calls.slice(2).map((call) => (call[1] as { count: number }).count)
+  ).toEqual([100, 100, 1])
+  for (const call of post.mock.calls)
+    expect(call[1]).toMatchObject({ generation_id: generation })
+  expect(
+    await screen.findByRole('dialog', { name: 'Create history' })
+  ).toBeVisible()
 })
 
 test('ordinary quota generation retains its 100-code limit', async () => {
-  const post = vi.spyOn(api, 'post').mockResolvedValue({ data: { success: true } })
+  const post = vi
+    .spyOn(api, 'post')
+    .mockResolvedValue({ data: { success: true } })
   await renderDrawer()
   changeInput(getControlByLabel('Name'), 'Quota batch')
-  fireEvent.change(screen.getByRole('spinbutton', { name: 'Quantity' }), { target: { value: '101' } })
+  fireEvent.change(screen.getByRole('spinbutton', { name: 'Quantity' }), {
+    target: { value: '101' },
+  })
   submitForm()
-  expect(await screen.findByText('Count must be between 1 and 100')).toBeVisible()
+  expect(
+    await screen.findByText('Count must be between 1 and 100')
+  ).toBeVisible()
   expect(post).not.toHaveBeenCalled()
 })
 
 test('the existing Type control switches between quota and subscription validation without leaking plan metadata', async () => {
-  apiClient.get = async () => ({ data: { success: true, data: [{ plan: { id: 7, title: 'Code-only Pro', enabled: true } }] } })
-  const post = vi.spyOn(api, 'post').mockResolvedValue({ data: { success: true, data: ['issued-code'], operation_id: 'type-choice' } })
+  apiClient.get = async () => ({
+    data: {
+      success: true,
+      data: [{ plan: { id: 7, title: 'Code-only Pro', enabled: true } }],
+    },
+  })
+  const post = vi
+    .spyOn(api, 'post')
+    .mockResolvedValue({
+      data: {
+        success: true,
+        data: ['issued-code'],
+        operation_id: 'type-choice',
+      },
+    })
   await renderDrawer()
   const user = userEvent.setup()
   await user.click(screen.getByRole('combobox', { name: 'Type' }))
   await user.click(await screen.findByRole('option', { name: 'Subscription' }))
   changeInput(getControlByLabel('Name'), 'Selected plan')
   submitForm()
-  expect(await screen.findByText('Select a subscription plan', { selector: '[data-slot="form-message"]' })).toBeVisible()
+  expect(
+    await screen.findByText('Select a subscription plan', {
+      selector: '[data-slot="form-message"]',
+    })
+  ).toBeVisible()
   expect(post).not.toHaveBeenCalled()
   await user.click(screen.getByRole('combobox', { name: 'Subscription plan' }))
   await user.click(await screen.findByRole('option', { name: 'Code-only Pro' }))
   await user.click(screen.getByRole('combobox', { name: 'Type' }))
   await user.click(await screen.findByRole('option', { name: 'Quota' }))
-  expect(screen.queryByRole('combobox', { name: 'Subscription plan' })).not.toBeInTheDocument()
+  expect(
+    screen.queryByRole('combobox', { name: 'Subscription plan' })
+  ).not.toBeInTheDocument()
   expect(getControlByLabel('Quota (USD)')).toBeVisible()
   submitForm()
   await waitFor(() => expect(post).toHaveBeenCalled())
@@ -244,12 +324,25 @@ test('the existing Type control switches between quota and subscription validati
 test.each(['1.5', '0', '9007199254740992'])(
   'subscription quantity %s is rejected before dispatch',
   async (count) => {
-    apiClient.get = async () => ({ data: { success: true, data: [{ plan: { id: 7, title: 'Code-only Pro', enabled: true } }] } })
-    const post = vi.spyOn(api, 'post').mockResolvedValue({ data: { success: true } })
+    apiClient.get = async () => ({
+      data: {
+        success: true,
+        data: [{ plan: { id: 7, title: 'Code-only Pro', enabled: true } }],
+      },
+    })
+    const post = vi
+      .spyOn(api, 'post')
+      .mockResolvedValue({ data: { success: true } })
     renderedDrawer = { result: render(drawerTree(undefined, true, 7)) }
-    await waitFor(() => expect(screen.getByRole('combobox', { name: 'Subscription plan' })).toHaveValue('Code-only Pro'))
+    await waitFor(() =>
+      expect(
+        screen.getByRole('combobox', { name: 'Subscription plan' })
+      ).toHaveValue('Code-only Pro')
+    )
     changeInput(getControlByLabel('Name'), 'Launch')
-    fireEvent.change(screen.getByRole('spinbutton', { name: 'Quantity' }), { target: { value: count } })
+    fireEvent.change(screen.getByRole('spinbutton', { name: 'Quantity' }), {
+      target: { value: count },
+    })
     submitForm()
     expect(await screen.findByText('Enter a positive integer')).toBeVisible()
     expect(post).not.toHaveBeenCalled()
@@ -257,18 +350,41 @@ test.each(['1.5', '0', '9007199254740992'])(
 )
 
 test('an existing subscription code keeps its type and plan immutable without showing a quota editor', async () => {
-  const code = { ...redemption(82), kind: 'subscription' as const, subscription_plan_id: 7, quota: 0 }
-  apiClient.get = async (url) => ({ data: { success: true, data: url === '/api/subscription/admin/plans' ? [{ plan: { id: 7, title: 'Code-only Pro', enabled: true } }] : code } })
-  const put = vi.spyOn(api, 'put').mockResolvedValue({ data: { success: true, data: code } })
+  const code = {
+    ...redemption(82),
+    kind: 'subscription' as const,
+    subscription_plan_id: 7,
+    quota: 0,
+  }
+  apiClient.get = async (url) => ({
+    data: {
+      success: true,
+      data:
+        url === '/api/subscription/admin/plans'
+          ? [{ plan: { id: 7, title: 'Code-only Pro', enabled: true } }]
+          : code,
+    },
+  })
+  const put = vi
+    .spyOn(api, 'put')
+    .mockResolvedValue({ data: { success: true, data: code } })
   await renderDrawer(code)
   await waitFor(() => expect(getSaveButton()).toBeEnabled())
   expect(screen.getByRole('combobox', { name: 'Type' })).toBeDisabled()
-  expect(screen.getByRole('combobox', { name: 'Subscription plan' })).toBeDisabled()
-  expect(screen.queryByRole('spinbutton', { name: 'Quota (USD)' })).not.toBeInTheDocument()
+  expect(
+    screen.getByRole('combobox', { name: 'Subscription plan' })
+  ).toBeDisabled()
+  expect(
+    screen.queryByRole('spinbutton', { name: 'Quota (USD)' })
+  ).not.toBeInTheDocument()
   changeInput(getControlByLabel('Name'), 'Renamed')
   submitForm()
   await waitFor(() => expect(put).toHaveBeenCalled())
-  expect(put.mock.calls[0][1]).toMatchObject({ kind: 'subscription', subscription_plan_id: 7, quota: 0 })
+  expect(put.mock.calls[0][1]).toMatchObject({
+    kind: 'subscription',
+    subscription_plan_id: 7,
+    quota: 0,
+  })
 })
 
 test('existing batch membership is visible and cannot be changed', async () => {

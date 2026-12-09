@@ -16,8 +16,8 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { useTranslation } from 'react-i18next'
 import { useState, useCallback } from 'react'
+import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 
 import { getSelf } from '@/lib/api'
@@ -34,37 +34,45 @@ export function useRedemption() {
   const { t } = useTranslation()
   const [redeeming, setRedeeming] = useState(false)
 
-  const redeemCode = useCallback(async (code: string): Promise<boolean> => {
-    if (!code || code.trim() === '') {
-      toast.error(t('Please enter a redemption code'))
-      return false
-    }
-
-    try {
-      setRedeeming(true)
-      const response = await redeemTopupCode({ key: code })
-
-      if (response.success && (response.kind === 'subscription' || !!response.data)) {
-        if (response.kind === 'subscription') {
-          toast.success(t('Subscription redeemed successfully'))
-        } else {
-          toast.success(t('Redemption successful! Added: {{quota}}', {
-            quota: formatQuota(response.data ?? 0),
-          }))
-        }
-        await getSelf()
-        return true
+  const redeemCode = useCallback(
+    async (code: string): Promise<boolean> => {
+      if (!code || code.trim() === '') {
+        toast.error(t('Please enter a redemption code'))
+        return false
       }
 
-      handleServerError(response, t('Redemption failed'))
-      return false
-    } catch (_error) {
-      handleServerError(_error, t('Redemption failed'))
-      return false
-    } finally {
-      setRedeeming(false)
-    }
-  }, [t])
+      try {
+        setRedeeming(true)
+        const response = await redeemTopupCode({ key: code })
+
+        if (
+          response.success &&
+          (response.kind === 'subscription' || !!response.data)
+        ) {
+          if (response.kind === 'subscription') {
+            toast.success(t('Subscription redeemed successfully'))
+          } else {
+            toast.success(
+              t('Redemption successful! Added: {{quota}}', {
+                quota: formatQuota(response.data ?? 0),
+              })
+            )
+          }
+          await getSelf()
+          return true
+        }
+
+        handleServerError(response, t('Redemption failed'))
+        return false
+      } catch (_error) {
+        handleServerError(_error, t('Redemption failed'))
+        return false
+      } finally {
+        setRedeeming(false)
+      }
+    },
+    [t]
+  )
 
   return {
     redeeming,

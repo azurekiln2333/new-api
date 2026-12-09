@@ -58,13 +58,20 @@ export function DataTableRowActions({ row }: DataTableRowActionsProps) {
   return (
     <div className='-ml-1.5 flex items-center gap-1'>
       <Tooltip>
-        <TooltipTrigger render={<Button
-          variant='ghost'
-          size='icon-sm'
-          disabled={!complianceConfirmed || !isEnabled}
-          aria-label={t('Generate codes')}
-          onClick={() => { setCurrentRow(row.original); setOpen('generate-codes') }}
-        />}>
+        <TooltipTrigger
+          render={
+            <Button
+              variant='ghost'
+              size='icon-sm'
+              disabled={!complianceConfirmed || !isEnabled}
+              aria-label={t('Generate codes')}
+              onClick={() => {
+                setCurrentRow(row.original)
+                setOpen('generate-codes')
+              }}
+            />
+          }
+        >
           <Ticket />
         </TooltipTrigger>
         <TooltipContent>{t('Generate codes')}</TooltipContent>

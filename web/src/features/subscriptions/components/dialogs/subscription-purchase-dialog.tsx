@@ -226,7 +226,11 @@ export function SubscriptionPurchaseDialog(props: Props) {
 
   if (plan.redeem_only) {
     return (
-      <Dialog open={props.open} onOpenChange={props.onOpenChange} title={plan.title}>
+      <Dialog
+        open={props.open}
+        onOpenChange={props.onOpenChange}
+        title={plan.title}
+      >
         <p>{t('This plan is available only through redemption codes')}</p>
       </Dialog>
     )

@@ -538,9 +538,14 @@ export function SubscriptionsMutateDrawer({
                   name='redeem_only'
                   render={({ field }) => (
                     <FormItem className={sideDrawerSwitchItemClassName()}>
-                      <FormLabel className='!mt-0'>{t('Redeem-code only')}</FormLabel>
+                      <FormLabel className='!mt-0'>
+                        {t('Redeem-code only')}
+                      </FormLabel>
                       <FormControl>
-                        <Switch checked={field.value} onCheckedChange={field.onChange} />
+                        <Switch
+                          checked={field.value}
+                          onCheckedChange={field.onChange}
+                        />
                       </FormControl>
                     </FormItem>
                   )}

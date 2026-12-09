@@ -156,17 +156,21 @@ export function useRedemptionsColumns(): ColumnDef<Redemption>[] {
     },
     {
       id: 'kind',
-      accessorFn: (row) => row.kind === 'subscription' ? 'subscription' : 'quota',
+      accessorFn: (row) =>
+        row.kind === 'subscription' ? 'subscription' : 'quota',
       header: t('Type'),
-      cell: ({ row }) => t(row.original.kind === 'subscription' ? 'Subscription' : 'Quota'),
+      cell: ({ row }) =>
+        t(row.original.kind === 'subscription' ? 'Subscription' : 'Quota'),
       size: 140,
     },
     {
       accessorKey: 'subscription_plan_id',
       header: t('Subscription plan'),
-      cell: ({ row }) => row.original.kind === 'subscription'
-        ? row.original.subscription_plan_title || `#${row.original.subscription_plan_id}`
-        : '-',
+      cell: ({ row }) =>
+        row.original.kind === 'subscription'
+          ? row.original.subscription_plan_title ||
+            `#${row.original.subscription_plan_id}`
+          : '-',
       size: 180,
     },
     {

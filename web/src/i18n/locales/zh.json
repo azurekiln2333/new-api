@@ -3145,6 +3145,7 @@
     "Fetch": "拉取",
     "Fetch available models for:": "获取可用模型：",
     "Fetch available models from upstream": "从上游获取可用模型",
+    "Fetch from channel": "从渠道拉取",
     "Fetch from upstream": "从上游拉取",
     "Fetch from Upstream": "从上游获取",
     "Fetch mode": "拉取模式",

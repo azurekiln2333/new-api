@@ -64,7 +64,12 @@ export function getCodeCreateOperation(
       ? {
           quota: input.quota,
           limit_per_user: input.limit_per_user ?? false,
-          ...(input.kind === 'subscription' ? { kind: input.kind, subscription_plan_id: input.subscription_plan_id } : {}),
+          ...(input.kind === 'subscription'
+            ? {
+                kind: input.kind,
+                subscription_plan_id: input.subscription_plan_id,
+              }
+            : {}),
         }
       : {}),
   })

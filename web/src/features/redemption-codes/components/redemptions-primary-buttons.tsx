@@ -78,7 +78,9 @@ export function RedemptionsPrimaryButtons() {
               keyword: search.filter ?? '',
               status: search.status?.[0] ?? '',
               redemptionKind: search.kind?.[0],
-              subscriptionPlanId: search.subscription_plan_id?.[0] ? Number(search.subscription_plan_id[0]) : undefined,
+              subscriptionPlanId: search.subscription_plan_id?.[0]
+                ? Number(search.subscription_plan_id[0])
+                : undefined,
             })
           }
         >

@@ -144,7 +144,11 @@ function renderExports(scope: CodeExportScope = 'redemption') {
   )
 }
 
-async function renderRedemptionsPage(mobile: boolean, item: Redemption, search = '') {
+async function renderRedemptionsPage(
+  mobile: boolean,
+  item: Redemption,
+  search = ''
+) {
   const matchMedia = window.matchMedia.bind(window)
   vi.spyOn(window, 'matchMedia').mockImplementation((query) => ({
     ...matchMedia(query),
@@ -154,7 +158,8 @@ async function renderRedemptionsPage(mobile: boolean, item: Redemption, search =
   vi.spyOn(window, 'scrollTo').mockImplementation(() => undefined)
   vi.spyOn(api, 'get').mockImplementation(async (url) => {
     let data: unknown = { items: [item], total: 1 }
-    if (url === '/api/subscription/admin/plans') data = [{ plan: { id: 7, title: 'Launch Pro', enabled: true } }]
+    if (url === '/api/subscription/admin/plans')
+      data = [{ plan: { id: 7, title: 'Launch Pro', enabled: true } }]
     if (url === `/api/redemption/${item.id}`) data = item
     return { data: { success: true, data } }
   })
@@ -171,7 +176,9 @@ async function renderRedemptionsPage(mobile: boolean, item: Redemption, search =
   })
   const router = createRouter({
     routeTree: root.addChildren([authenticated.addChildren([redemptions])]),
-    history: createMemoryHistory({ initialEntries: [`/redemption-codes${search}`] }),
+    history: createMemoryHistory({
+      initialEntries: [`/redemption-codes${search}`],
+    }),
   })
   await router.load()
   const client = new QueryClient({
@@ -316,39 +323,89 @@ test.each([false, true])(
   }
 )
 
-test.each([false, true])('subscription codes display Type and plan instead of wallet quota (mobile=%s)', async (mobile) => {
-  const row = await renderRedemptionsPage(mobile, { ...detailCode, kind: 'subscription', subscription_plan_id: 7, subscription_plan_title: 'Launch Pro', quota: 0 })
-  expect(within(row).getByText('Subscription', { exact: true })).toBeVisible()
-  expect(within(row).getByText('Launch Pro', { exact: true })).toBeVisible()
-  expect(within(row).queryByText(formatQuota(0))).not.toBeInTheDocument()
-  await userEvent.setup().click(row)
-  const dialog = await screen.findByRole('dialog', { name: 'Redemption code details' })
-  expect(within(dialog).getByText('Subscription', { exact: true })).toBeVisible()
-  expect(within(dialog).getByText('Launch Pro', { exact: true })).toBeVisible()
-})
+test.each([false, true])(
+  'subscription codes display Type and plan instead of wallet quota (mobile=%s)',
+  async (mobile) => {
+    const row = await renderRedemptionsPage(mobile, {
+      ...detailCode,
+      kind: 'subscription',
+      subscription_plan_id: 7,
+      subscription_plan_title: 'Launch Pro',
+      quota: 0,
+    })
+    expect(within(row).getByText('Subscription', { exact: true })).toBeVisible()
+    expect(within(row).getByText('Launch Pro', { exact: true })).toBeVisible()
+    expect(within(row).queryByText(formatQuota(0))).not.toBeInTheDocument()
+    await userEvent.setup().click(row)
+    const dialog = await screen.findByRole('dialog', {
+      name: 'Redemption code details',
+    })
+    expect(
+      within(dialog).getByText('Subscription', { exact: true })
+    ).toBeVisible()
+    expect(
+      within(dialog).getByText('Launch Pro', { exact: true })
+    ).toBeVisible()
+  }
+)
 
 test('changing Type and plan in the existing toolbar updates the server-side selection', async () => {
   const user = userEvent.setup()
-  await renderRedemptionsPage(false, { ...detailCode, kind: 'subscription', subscription_plan_id: 7 })
+  await renderRedemptionsPage(false, {
+    ...detailCode,
+    kind: 'subscription',
+    subscription_plan_id: 7,
+  })
   await user.click(screen.getByRole('button', { name: 'Type' }))
   await user.click(await screen.findByRole('option', { name: 'Subscription' }))
-  await waitFor(() => expect(api.get).toHaveBeenCalledWith(expect.stringMatching(/kind=subscription/)))
+  await waitFor(() =>
+    expect(api.get).toHaveBeenCalledWith(
+      expect.stringMatching(/kind=subscription/)
+    )
+  )
   await user.keyboard('{Escape}')
   await user.click(screen.getByRole('button', { name: 'Subscription plan' }))
   await user.click(await screen.findByRole('option', { name: 'Launch Pro' }))
-  await waitFor(() => expect(api.get).toHaveBeenCalledWith(expect.stringMatching(/kind=subscription.*subscription_plan_id=7/)))
+  await waitFor(() =>
+    expect(api.get).toHaveBeenCalledWith(
+      expect.stringMatching(/kind=subscription.*subscription_plan_id=7/)
+    )
+  )
 })
 
 test('Type and plan filters survive navigation and reach the matching filtered export', async () => {
   captureDownloads()
-  await renderRedemptionsPage(false, { ...detailCode, kind: 'subscription', subscription_plan_id: 7 }, '?kind=%5B%22subscription%22%5D&subscription_plan_id=%5B%227%22%5D')
-  await waitFor(() => expect(api.get).toHaveBeenCalledWith(expect.stringMatching(/kind=subscription.*subscription_plan_id=7/)))
+  await renderRedemptionsPage(
+    false,
+    { ...detailCode, kind: 'subscription', subscription_plan_id: 7 },
+    '?kind=%5B%22subscription%22%5D&subscription_plan_id=%5B%227%22%5D'
+  )
+  await waitFor(() =>
+    expect(api.get).toHaveBeenCalledWith(
+      expect.stringMatching(/kind=subscription.*subscription_plan_id=7/)
+    )
+  )
   expect(screen.getByRole('button', { name: /Type/ })).toBeVisible()
-  expect(screen.getByRole('button', { name: /Subscription plan/ })).toBeVisible()
-  await userEvent.setup().click(screen.getByRole('button', { name: 'Export filtered' }))
-  vi.mocked(api.get).mockResolvedValueOnce(exportResponse('subscription export'))
-  await userEvent.setup().click(screen.getByRole('button', { name: 'Download' }))
-  await waitFor(() => expect(api.get).toHaveBeenCalledWith(expect.stringMatching(/\/api\/redemption\/export\?.*kind=subscription.*subscription_plan_id=7/), expect.anything()))
+  expect(
+    screen.getByRole('button', { name: /Subscription plan/ })
+  ).toBeVisible()
+  await userEvent
+    .setup()
+    .click(screen.getByRole('button', { name: 'Export filtered' }))
+  vi.mocked(api.get).mockResolvedValueOnce(
+    exportResponse('subscription export')
+  )
+  await userEvent
+    .setup()
+    .click(screen.getByRole('button', { name: 'Download' }))
+  await waitFor(() =>
+    expect(api.get).toHaveBeenCalledWith(
+      expect.stringMatching(
+        /\/api\/redemption\/export\?.*kind=subscription.*subscription_plan_id=7/
+      ),
+      expect.anything()
+    )
+  )
 })
 
 test('redemption details shows never/unredeemed fields without inventing values', async () => {

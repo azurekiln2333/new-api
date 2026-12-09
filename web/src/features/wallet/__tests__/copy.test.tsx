@@ -63,25 +63,62 @@ afterEach(() => {
 
 function RedemptionAction() {
   const { redeemCode, redeeming } = useRedemption()
-  return <Button disabled={redeeming} onClick={() => void redeemCode('issued-code')}>Redeem test code</Button>
+  return (
+    <Button disabled={redeeming} onClick={() => void redeemCode('issued-code')}>
+      Redeem test code
+    </Button>
+  )
 }
 
 it.each([
-  { response: { success: true, data: 0, kind: 'subscription', subscription_plan_id: 7 }, expected: 'Subscription redeemed successfully' },
-  { response: { success: true, data: 500000 }, expected: 'Redemption successful! Added: $1' },
-])('a successful redemption shows its reward without treating a subscription as wallet quota: $expected', async ({ response, expected }) => {
-  await i18n.init({ lng: 'en', fallbackLng: false, resources: { en: { translation: {} } } })
-  vi.spyOn(api, 'post').mockResolvedValue({ data: response })
-  vi.spyOn(api, 'get').mockResolvedValue({ data: { success: true, data: walletUser } })
-  render(<I18nextProvider i18n={i18n}><RedemptionAction /><Toaster /></I18nextProvider>)
-  await userEvent.setup().click(screen.getByRole('button', { name: 'Redeem test code' }))
-  const message = response.kind === 'subscription'
-    ? expected
-    : `Redemption successful! Added: ${formatQuota(response.data)}`
-  expect(await screen.findByText(message)).toBeVisible()
-  if (response.kind === 'subscription') expect(screen.queryByText(/Redemption successful! Added:/)).not.toBeInTheDocument()
-  expect(api.get).toHaveBeenCalledWith('/api/user/self', { skipErrorHandler: true })
-})
+  {
+    response: {
+      success: true,
+      data: 0,
+      kind: 'subscription',
+      subscription_plan_id: 7,
+    },
+    expected: 'Subscription redeemed successfully',
+  },
+  {
+    response: { success: true, data: 500000 },
+    expected: 'Redemption successful! Added: $1',
+  },
+])(
+  'a successful redemption shows its reward without treating a subscription as wallet quota: $expected',
+  async ({ response, expected }) => {
+    await i18n.init({
+      lng: 'en',
+      fallbackLng: false,
+      resources: { en: { translation: {} } },
+    })
+    vi.spyOn(api, 'post').mockResolvedValue({ data: response })
+    vi.spyOn(api, 'get').mockResolvedValue({
+      data: { success: true, data: walletUser },
+    })
+    render(
+      <I18nextProvider i18n={i18n}>
+        <RedemptionAction />
+        <Toaster />
+      </I18nextProvider>
+    )
+    await userEvent
+      .setup()
+      .click(screen.getByRole('button', { name: 'Redeem test code' }))
+    const message =
+      response.kind === 'subscription'
+        ? expected
+        : `Redemption successful! Added: ${formatQuota(response.data)}`
+    expect(await screen.findByText(message)).toBeVisible()
+    if (response.kind === 'subscription')
+      expect(
+        screen.queryByText(/Redemption successful! Added:/)
+      ).not.toBeInTheDocument()
+    expect(api.get).toHaveBeenCalledWith('/api/user/self', {
+      skipErrorHandler: true,
+    })
+  }
+)
 
 function renderCheckinWallet(
   enabled: boolean,

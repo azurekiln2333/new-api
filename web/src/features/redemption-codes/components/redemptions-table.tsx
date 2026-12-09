@@ -29,12 +29,15 @@ import {
   useDataTable,
 } from '@/components/data-table'
 import { getAdminPlans } from '@/features/subscriptions/api'
-import { useAuthStore } from '@/stores/auth-store'
-import { requireServerSuccess, createServerError } from '@/lib/server-error-message'
 import { useMediaQuery } from '@/hooks'
 import { useRowDetails } from '@/hooks/use-row-details'
 import { useTableUrlState } from '@/hooks/use-table-url-state'
+import {
+  requireServerSuccess,
+  createServerError,
+} from '@/lib/server-error-message'
 import { cn } from '@/lib/utils'
+import { useAuthStore } from '@/stores/auth-store'
 
 import { getRedemptions, searchRedemptions } from '../api'
 import {
@@ -87,7 +90,11 @@ export function RedemptionsTable() {
     columnFilters: [
       { columnId: 'status', searchKey: 'status', type: 'array' },
       { columnId: 'kind', searchKey: 'kind', type: 'array' },
-      { columnId: 'subscription_plan_id', searchKey: 'subscription_plan_id', type: 'array' },
+      {
+        columnId: 'subscription_plan_id',
+        searchKey: 'subscription_plan_id',
+        type: 'array',
+      },
     ],
   })
   const statusFilter =
@@ -95,11 +102,26 @@ export function RedemptionsTable() {
       | string[]
       | undefined) ?? []
   const statusFilterValue = statusFilter[0] ?? ''
-  const kind = (columnFilters.find((filter) => filter.id === 'kind')?.value as string[] | undefined)?.[0]
-  const planId = (columnFilters.find((filter) => filter.id === 'subscription_plan_id')?.value as string[] | undefined)?.[0]
-  const kindFilter = kind === 'quota' || kind === 'subscription' ? kind : undefined
+  const kind = (
+    columnFilters.find((filter) => filter.id === 'kind')?.value as
+      | string[]
+      | undefined
+  )?.[0]
+  const planId = (
+    columnFilters.find((filter) => filter.id === 'subscription_plan_id')
+      ?.value as string[] | undefined
+  )?.[0]
+  const kindFilter =
+    kind === 'quota' || kind === 'subscription' ? kind : undefined
   const planFilter = planId ? Number(planId) : undefined
-  const planOptions = useMemo(() => plans.map((entry) => ({ value: String(entry.plan.id), label: entry.plan.title })), [plans])
+  const planOptions = useMemo(
+    () =>
+      plans.map((entry) => ({
+        value: String(entry.plan.id),
+        label: entry.plan.title,
+      })),
+    [plans]
+  )
 
   // Fetch data with React Query
   const { data, isLoading, isFetching } = useQuery({
@@ -154,7 +176,13 @@ export function RedemptionsTable() {
   const redemptions = data?.items || []
   const details = useRowDetails(
     redemptions,
-    JSON.stringify([pagination, globalFilter, statusFilterValue, kindFilter, planFilter])
+    JSON.stringify([
+      pagination,
+      globalFilter,
+      statusFilterValue,
+      kindFilter,
+      planFilter,
+    ])
   )
 
   const { table } = useDataTable({
@@ -217,7 +245,10 @@ export function RedemptionsTable() {
               {
                 columnId: 'kind',
                 title: t('Type'),
-                options: [{ value: 'quota', label: t('Quota') }, { value: 'subscription', label: t('Subscription') }],
+                options: [
+                  { value: 'quota', label: t('Quota') },
+                  { value: 'subscription', label: t('Subscription') },
+                ],
                 singleSelect: true,
               },
               {

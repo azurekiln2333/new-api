@@ -38,13 +38,25 @@ export function getRedemptionFormSchema(t: TFunction) {
       quota_dollars: z.number().min(0, t('Quota must be a positive number')),
       expired_time: z.date().nullable(),
       limit_per_user: z.boolean(),
-      count: z.number().int(t('Enter a positive integer')).min(REDEMPTION_VALIDATION.COUNT_MIN, t('Enter a positive integer')).max(Number.MAX_SAFE_INTEGER, t('Enter a positive integer')).optional(),
+      count: z
+        .number()
+        .int(t('Enter a positive integer'))
+        .min(REDEMPTION_VALIDATION.COUNT_MIN, t('Enter a positive integer'))
+        .max(Number.MAX_SAFE_INTEGER, t('Enter a positive integer'))
+        .optional(),
       kind: z.enum(['quota', 'subscription']),
       subscription_plan_id: z.number().int().positive().optional(),
     })
     .superRefine((value, ctx) => {
-      if (value.kind === 'quota' && (value.count ?? 1) > REDEMPTION_VALIDATION.COUNT_MAX) {
-        ctx.addIssue({ code: 'custom', path: ['count'], message: msg.COUNT_INVALID })
+      if (
+        value.kind === 'quota' &&
+        (value.count ?? 1) > REDEMPTION_VALIDATION.COUNT_MAX
+      ) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['count'],
+          message: msg.COUNT_INVALID,
+        })
       }
       if (value.kind === 'subscription' && !value.subscription_plan_id) {
         ctx.addIssue({
@@ -81,14 +93,18 @@ export function transformFormDataToPayload(
 ): RedemptionFormData {
   return {
     name: data.name,
-    quota: data.kind === 'subscription' ? 0 : parseQuotaFromDollars(data.quota_dollars),
+    quota:
+      data.kind === 'subscription'
+        ? 0
+        : parseQuotaFromDollars(data.quota_dollars),
     expired_time: data.expired_time
       ? Math.floor(data.expired_time.getTime() / 1000)
       : 0,
     count: data.count || 1,
     limit_per_user: data.limit_per_user,
     kind: data.kind,
-    subscription_plan_id: data.kind === 'subscription' ? data.subscription_plan_id : undefined,
+    subscription_plan_id:
+      data.kind === 'subscription' ? data.subscription_plan_id : undefined,
   }
 }
 

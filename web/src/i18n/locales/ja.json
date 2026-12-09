@@ -3145,6 +3145,7 @@
     "Fetch": "取得",
     "Fetch available models for:": "利用可能なモデルを取得:",
     "Fetch available models from upstream": "アップストリームから利用可能なモデルを取得する",
+    "Fetch from channel": "チャネルから取得",
     "Fetch from upstream": "上流から取得",
     "Fetch from Upstream": "Upstreamからフェッチ",
     "Fetch mode": "取得モード",

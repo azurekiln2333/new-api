@@ -607,7 +607,9 @@ export function SubscriptionPlansCard({
 
                     {plan.redeem_only && (
                       <p className='text-muted-foreground text-center text-xs'>
-                        {t('This plan is available only through redemption codes')}
+                        {t(
+                          'This plan is available only through redemption codes'
+                        )}
                       </p>
                     )}
                     {!plan.redeem_only && reached && (
