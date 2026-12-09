@@ -357,6 +357,12 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 		if relayFormat != types.RelayFormatOpenAIRealtime && !c.Writer.Written() && c.Request.Context().Err() == nil &&
 			service.ClassifyUpstreamRejection(newAPIError) == service.UpstreamRejectionConcurrency {
 			state := service.RequestPolicy(c)
+			var snapshotErr *types.NewAPIError
+			channel, snapshotErr = channelCapacitySnapshot(c, channel)
+			if snapshotErr != nil {
+				newAPIError = snapshotErr
+				break
+			}
 			selected, _ := common.GetContextKeyType[model.ChannelAllocation](c, constant.ContextKeyChannelAllocation)
 			if selected.EntryID > 0 {
 				for _, id := range channel.KeyEntryIDs {
@@ -478,7 +484,7 @@ func getChannel(c *gin.Context, info *relaycommon.RelayInfo, retryParam *service
 	// Preparation can fail before ChannelMeta is initialized. Preserve the
 	// selected middleware snapshot on those retries; only the final capacity
 	// recheck explicitly requires a fresh selection after clearing exclusions.
-	if !recheckCapacity && info.ChannelMeta == nil && len(state.SaturatedChannelIDs) == 0 && len(state.CapacityRejectedChannelIDs) == 0 && len(state.UpstreamBusyChannelIDs) == 0 && len(state.BudgetRejectedChannelIDs) == 0 {
+	if !recheckCapacity && info.ChannelMeta == nil && len(state.SaturatedChannelIDs) == 0 && len(state.CapacityRejectedChannelIDs) == 0 && len(state.UpstreamBusyChannelIDs) == 0 && len(state.UpstreamBusyKeyEntryIDs) == 0 && len(state.BudgetRejectedChannelIDs) == 0 {
 		autoBan := c.GetBool("auto_ban")
 		autoBanInt := 1
 		if !autoBan {
@@ -516,6 +522,24 @@ func processChannelError(c *gin.Context, channelError types.ChannelError, err *t
 	service.ProcessChannelError(c, channelError, err, relayInfo)
 }
 
+// The first attempt reuses middleware context and can carry only a channel
+// identity. Load allocations only when a refusal requires traversing its pools.
+func channelCapacitySnapshot(c *gin.Context, channel *model.Channel) (*model.Channel, *types.NewAPIError) {
+	selected, _ := common.GetContextKeyType[model.ChannelAllocation](c, constant.ContextKeyChannelAllocation)
+	if selected.ChannelID != channel.Id || selected.EntryID <= 0 || selected.Revision <= 0 || slices.Contains(channel.KeyEntryIDs, selected.EntryID) {
+		return channel, nil
+	}
+	snapshot, err := model.ReadChannelKeyEntriesSnapshot(c.Request.Context(), channel.Id)
+	if err != nil {
+		return nil, types.NewError(err, types.ErrorCodeGetChannelFailed, types.ErrOptionWithSkipRetry())
+	}
+	current, exists := snapshot.ChannelAllocationByPosition(slices.Index(snapshot.KeyEntryIDs, selected.EntryID))
+	if !exists || current.Revision != selected.Revision || current.Key != selected.Key {
+		return nil, types.NewError(model.ErrChannelKeyEntryRevisionStale, types.ErrorCodeChannelKeyScopeUnsatisfied, types.ErrOptionWithSkipRetry())
+	}
+	return snapshot, nil
+}
+
 // Capacity traversal does not advance RetryParam: no upstream attempt has run
 // yet. Busy channels remain excluded even when failed-channel avoidance is off.
 func getChannelWithCapacity(c *gin.Context, info *relaycommon.RelayInfo, retry *service.RetryParam) (*model.Channel, *service.ChannelCapacityLease, *types.NewAPIError) {
@@ -531,7 +555,7 @@ func getChannelWithCapacity(c *gin.Context, info *relaycommon.RelayInfo, retry *
 	for {
 		_, pinned, _ := service.GetChannelConstraints(c).ResolvedPin()
 		fixedChannel := pinned || state.SessionMode == "strict" || service.ShouldSkipRetryAfterChannelAffinityFailure(c)
-		if len(state.UpstreamBusyChannelIDs) == 0 || !fixedChannel {
+		if len(state.UpstreamBusyChannelIDs) == 0 && len(state.UpstreamBusyKeyEntryIDs) == 0 || !fixedChannel {
 			channel, err := getChannel(c, info, retry, waitFailure != nil)
 			if err == nil {
 				var capacityErr *types.NewAPIError
@@ -553,6 +577,12 @@ func getChannelWithCapacity(c *gin.Context, info *relaycommon.RelayInfo, retry *
 					if selected.EntryID <= 0 {
 						break
 					}
+					snapshot, snapshotErr := channelCapacitySnapshot(c, channel)
+					if snapshotErr != nil {
+						capacityErr = snapshotErr
+						break
+					}
+					channel = snapshot
 					for _, id := range channel.KeyEntryIDs {
 						if id == selected.EntryID || selected.MaxConcurrentRequests == nil && channel.KeyEntryConcurrentRequests[id] == nil {
 							if !slices.Contains(excluded, id) {
@@ -574,6 +604,12 @@ func getChannelWithCapacity(c *gin.Context, info *relaycommon.RelayInfo, retry *
 					}
 					return nil, nil, capacityErr
 				}
+			} else if !fixedChannel && len(state.UpstreamBusyKeyEntryIDs) > 0 && err.GetErrorCode() == types.ErrorCodeChannelKeyScopeUnsatisfied && !slices.Contains(state.UpstreamBusyChannelIDs, c.GetInt("channel_id")) {
+				// Key exclusions can exhaust one channel before other channels are
+				// tried. Preserve independent siblings until key selection rejects
+				// them all, then traverse the remaining channels before waiting.
+				state.UpstreamBusyChannelIDs = append(state.UpstreamBusyChannelIDs, c.GetInt("channel_id"))
+				continue
 			} else if len(state.SaturatedChannelIDs) == 0 && len(state.UpstreamBusyChannelIDs) == 0 && len(state.UpstreamBusyKeyEntryIDs) == 0 {
 				if waitFailure != nil {
 					return nil, nil, waitFailure

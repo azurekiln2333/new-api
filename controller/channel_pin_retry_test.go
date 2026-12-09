@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"reflect"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -52,17 +53,18 @@ func channelCapacityAllocationForTest(t *testing.T, channelID, position int) mod
 // changing channel policy. No recorder is read concurrently with a writer.
 func TestChannelWaitRouting(t *testing.T) {
 	for _, tc := range []struct {
-		name       string
-		local      bool
-		pinned     bool
-		strict     bool
-		cancel     bool
-		revoke     string
-		upstream   string
-		two        bool
-		wantA      int32
-		wantB      int32
-		wantCharge int
+		name        string
+		local       bool
+		pinned      bool
+		strict      bool
+		cancel      bool
+		revoke      string
+		upstream    string
+		two         bool
+		independent *int
+		wantA       int32
+		wantB       int32
+		wantCharge  int
 	}{
 		{name: "pinned local capacity waits before billing", local: true, pinned: true, wantA: 1, wantCharge: 1},
 		{name: "cancel removes local waiter without billing", local: true, pinned: true, cancel: true},
@@ -71,6 +73,8 @@ func TestChannelWaitRouting(t *testing.T) {
 		{name: "disabled keys select next grant", local: true, two: true, revoke: "key", wantB: 1, wantCharge: 1},
 		{name: "unlimited upstream busy waits with zero retry budget", upstream: "busy", wantA: 2, wantCharge: 1},
 		{name: "all upstream candidates busy wait with zero retry budget", upstream: "busy", two: true, wantA: -1, wantB: -1, wantCharge: 1},
+		{name: "upstream busy inherited Key selects independent sibling", upstream: "busy", independent: common.GetPointer(1), wantA: 2, wantCharge: 1},
+		{name: "upstream busy inherited Key selects unlimited sibling", upstream: "busy", independent: common.GetPointer(0), wantA: 2, wantCharge: 1},
 		{name: "pinned upstream busy stays pinned", upstream: "busy", pinned: true, two: true, wantA: 2, wantCharge: 1},
 		{name: "strict upstream busy stays bound", upstream: "busy", strict: true, two: true, wantA: 2, wantCharge: 1},
 		{name: "generic 429 does not queue", upstream: "rate_limit", wantA: 1},
@@ -119,13 +123,15 @@ func TestChannelWaitRouting(t *testing.T) {
 			service.InitHttpClient()
 			var calls [2]atomic.Int32
 			reserved := make(chan int, 8)
+			credentials := make(chan string, 8)
 			channels := make([]model.Channel, 1)
 			if tc.two {
 				channels = make([]model.Channel, 2)
 			}
 			for i := range channels {
-				upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 					attempt := calls[i].Add(1)
+					credentials <- r.Header.Get("Authorization")
 					var quota int
 					err := db.Model(user).Select("quota").Scan(&quota).Error
 					assert.NoError(t, err)
@@ -154,7 +160,22 @@ func TestChannelWaitRouting(t *testing.T) {
 				if tc.revoke == "key" && i == 0 {
 					channels[i].ChannelInfo = model.ChannelInfo{IsMultiKey: true, MultiKeySize: 1, MultiKeyStatusList: map[int]int{0: common.ChannelStatusEnabled}}
 				}
+				if tc.independent != nil {
+					channels[i].Key += "\nindependent-wait-key"
+					channels[i].ChannelInfo = model.ChannelInfo{IsMultiKey: true, MultiKeyMode: constant.MultiKeyModePolling}
+				}
 				require.NoError(t, channels[i].Insert())
+				if tc.independent != nil {
+					updated, err := model.MutateChannelKeyEntries(t.Context(), channels[i].Id, channels[i].ChannelInfo.KeyEntryRevision,
+						func(_ *gorm.DB, _ *model.Channel, entries []model.ChannelKeyEntry) ([]model.ChannelKeyEntry, []model.ChannelKeyEntry, error) {
+							require.Len(t, entries, 2)
+							entries[1].MaxConcurrentRequests = tc.independent
+							entries[1].ConfigRevision++
+							return entries, nil, nil
+						})
+					require.NoError(t, err)
+					channels[i] = *updated
+				}
 				t.Cleanup(func() {
 					require.NoError(t, db.Where("channel_id = ?", channels[i].Id).Delete(&model.ChannelKeyEntry{}).Error)
 					require.NoError(t, db.Where("channel_id = ?", channels[i].Id).Delete(&model.Ability{}).Error)
@@ -309,6 +330,11 @@ func TestChannelWaitRouting(t *testing.T) {
 				assert.Equal(t, http.StatusTooManyRequests, response.StatusCode, string(result))
 				assert.NotContains(t, string(result), ": keepalive")
 			}
+			if tc.independent != nil {
+				require.Len(t, credentials, 2)
+				assert.Equal(t, "Bearer test-only-channel-wait", <-credentials)
+				assert.Equal(t, "Bearer independent-wait-key", <-credentials, "busy shared capacity must not exclude an independent sibling")
+			}
 			close(reserved)
 			for quota := range reserved {
 				assert.Equal(t, user.Quota-1, quota, "every upstream attempt must share one reservation")
@@ -346,7 +372,7 @@ func TestChannelWaitRouting(t *testing.T) {
 func TestRequestPolicyUpstreamHTTPFailover(t *testing.T) {
 	require.NoError(t, i18n.Init())
 	user, token := setupResponsesWSRequestTest(t)
-	require.NoError(t, model.DB.AutoMigrate(&model.Channel{}, &model.Ability{}, &model.QuotaData{}))
+	require.NoError(t, model.DB.AutoMigrate(&model.Channel{}, &model.Ability{}, &model.ChannelKeyEntry{}, &model.QuotaData{}))
 	previousRetries, previousLogs, previousErrors := common.RetryTimes, common.LogConsumeEnabled, constant.ErrorLogEnabled
 	previousCount, previousBatch := constant.CountToken, common.BatchUpdateEnabled
 	previousStreamingTimeout := constant.StreamingTimeout
@@ -606,6 +632,52 @@ func TestChannelCapacityFixtureDrainsBeforePoolClose(t *testing.T) {
 }
 
 func TestChannelCapacityFailover(t *testing.T) {
+	t.Run("first admitted allocation keeps its middleware snapshot without a reload", func(t *testing.T) {
+		setupResponsesWSRequestTest(t)
+		require.NoError(t, model.DB.AutoMigrate(&model.Channel{}, &model.Ability{}, &model.ChannelKeyEntry{}))
+		channel := model.Channel{Name: t.Name(), Type: constant.ChannelTypeOpenAI, Key: "first-admission-key", Status: common.ChannelStatusEnabled, Models: "first-admission", Group: "default"}
+		require.NoError(t, channel.Insert())
+		t.Cleanup(func() { require.NoError(t, channel.Delete()) })
+		c, _ := gin.CreateTestContext(httptest.NewRecorder())
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
+		require.Nil(t, middleware.SetupContextForSelectedChannel(c, &channel, "first-admission"))
+		selected, ok := common.GetContextKeyType[model.ChannelAllocation](c, constant.ContextKeyChannelAllocation)
+		require.True(t, ok)
+		var channelReads atomic.Int32
+		const callback = "test:first_capacity_admission_channel_reads"
+		require.NoError(t, model.DB.Callback().Query().Before("gorm:query").Register(callback, func(tx *gorm.DB) {
+			if tx.Statement.Context == c.Request.Context() && tx.Statement.Schema != nil && tx.Statement.Schema.ModelType == reflect.TypeFor[model.Channel]() {
+				channelReads.Add(1)
+			}
+		}))
+		t.Cleanup(func() { require.NoError(t, model.DB.Callback().Query().Remove(callback)) })
+		info := &relaycommon.RelayInfo{TokenGroup: "default", UsingGroup: "default", UserGroup: "default", OriginModelName: "first-admission"}
+		retry := &service.RetryParam{Ctx: c, TokenGroup: "default", ModelName: info.OriginModelName, Retry: common.GetPointer(0)}
+		got, lease, apiErr := getChannelWithCapacity(c, info, retry)
+		require.Nil(t, apiErr)
+		require.NotNil(t, lease)
+		defer lease.Release()
+		assert.Equal(t, channel.Id, got.Id)
+		assert.Equal(t, int32(1), channelReads.Load(), "only admission's authoritative policy read is needed")
+		current, _ := common.GetContextKeyType[model.ChannelAllocation](c, constant.ContextKeyChannelAllocation)
+		assert.Equal(t, selected, current)
+		for _, changed := range []string{"revision", "credential"} {
+			t.Run(changed, func(t *testing.T) {
+				stale := selected
+				if changed == "revision" {
+					stale.Revision++
+				} else {
+					stale.Key = "a-different-credential"
+				}
+				common.SetContextKey(c, constant.ContextKeyChannelAllocation, stale)
+				snapshot, apiErr := channelCapacitySnapshot(c, got)
+				require.NotNil(t, apiErr)
+				assert.ErrorIs(t, apiErr, model.ErrChannelKeyEntryRevisionStale)
+				assert.Equal(t, types.ErrorCodeChannelKeyScopeUnsatisfied, apiErr.GetErrorCode())
+				assert.Nil(t, snapshot)
+			})
+		}
+	})
 	t.Run("preparation retry preserves selected middleware snapshot", func(t *testing.T) {
 		setupResponsesWSRequestTest(t)
 		c, _ := gin.CreateTestContext(httptest.NewRecorder())
@@ -642,11 +714,14 @@ func TestChannelCapacityFailover(t *testing.T) {
 			budget      bool
 			failed      bool
 			avoidFailed bool
+			independent *int
 			waitExpired bool
 			keepBusy    bool
 			wantError   bool
 		}{
 			{name: "saturated selects eligible alternate at zero retry budget"},
+			{name: "saturated shared pool selects independent sibling", independent: common.GetPointer(1)},
+			{name: "saturated shared pool selects unlimited sibling", independent: common.GetPointer(0)},
 			{name: "coordinator unavailable selects unlimited alternate", unavailable: true},
 			{name: "all limited retain coordination error", unavailable: true, allLimited: true, wantError: true},
 			{name: "pin cannot escape coordination failure", unavailable: true, pinned: true, wantError: true},
@@ -685,7 +760,22 @@ func TestChannelCapacityFailover(t *testing.T) {
 					channels[1].SetSetting(kitdto.ChannelSettings{DenyGoal: true})
 				}
 				for i := range channels {
+					if i == 0 && tc.independent != nil {
+						channels[i].Key += "\ncapacity-independent-key"
+						channels[i].ChannelInfo = model.ChannelInfo{IsMultiKey: true}
+					}
 					require.NoError(t, channels[i].Insert())
+					if i == 0 && tc.independent != nil {
+						updated, err := model.MutateChannelKeyEntries(t.Context(), channels[i].Id, channels[i].ChannelInfo.KeyEntryRevision,
+							func(_ *gorm.DB, _ *model.Channel, entries []model.ChannelKeyEntry) ([]model.ChannelKeyEntry, []model.ChannelKeyEntry, error) {
+								require.Len(t, entries, 2)
+								entries[1].MaxConcurrentRequests = tc.independent
+								entries[1].ConfigRevision++
+								return entries, nil, nil
+							})
+						require.NoError(t, err)
+						channels[i] = *updated
+					}
 					t.Cleanup(func() {
 						require.NoError(t, model.DB.Where("channel_id = ?", channels[i].Id).Delete(&model.ChannelKeyEntry{}).Error)
 						require.NoError(t, model.DB.Where("channel_id = ?", channels[i].Id).Delete(&model.Ability{}).Error)
@@ -724,7 +814,11 @@ func TestChannelCapacityFailover(t *testing.T) {
 				c.Set("id", user.Id)
 				common.SetContextKey(c, constant.ContextKeyUserGroup, "default")
 				common.SetContextKey(c, constant.ContextKeyUsingGroup, "default")
-				require.Nil(t, middleware.SetupContextForSelectedChannel(c, &channels[0], modelName))
+				var initiallyExcluded []int64
+				if tc.independent != nil {
+					initiallyExcluded = []int64{channels[0].KeyEntryIDs[1]}
+				}
+				require.Nil(t, middleware.SetupContextForSelectedChannelExcluding(c, &channels[0], modelName, initiallyExcluded))
 				state := service.RequestPolicy(c)
 				if tc.waitExpired {
 					state.BeginAttempt(&channels[0], "default")
@@ -777,9 +871,18 @@ func TestChannelCapacityFailover(t *testing.T) {
 					if tc.waitExpired {
 						wantChannelID = channels[0].Id
 					}
+					if tc.independent != nil {
+						wantChannelID = channels[0].Id
+						selectedAllocation, ok := common.GetContextKeyType[model.ChannelAllocation](c, constant.ContextKeyChannelAllocation)
+						require.True(t, ok)
+						assert.Equal(t, channels[0].KeyEntryIDs[1], selectedAllocation.EntryID)
+						assert.Equal(t, tc.independent, selectedAllocation.MaxConcurrentRequests)
+						assert.NotContains(t, state.ChannelSelectionExclusions(), channels[0].Id)
+					} else {
+						assert.Contains(t, state.ChannelSelectionExclusions(), channels[0].Id, "rejected A stays excluded with ordinary failed-channel avoidance off")
+					}
 					assert.Equal(t, wantChannelID, selected.Id)
 					assert.Equal(t, wantChannelID, c.GetInt("channel_id"))
-					assert.Contains(t, state.ChannelSelectionExclusions(), channels[0].Id, "rejected A stays excluded with ordinary failed-channel avoidance off")
 				}
 				assert.Zero(t, retry.GetRetry())
 				if tc.failed {
