@@ -43,13 +43,13 @@ import { I18nextProvider } from 'react-i18next'
 import { Toaster, toast } from 'sonner'
 import { afterEach, expect, test, vi } from 'vitest'
 
-import { ChannelPriorityGuide } from '@/features/channels/components/channel-priority-guide'
 import type { TaskPluginOption } from '@/features/channels/api'
+import { ChannelPriorityGuide } from '@/features/channels/components/channel-priority-guide'
 import { invalidateChannelRoutingQueries } from '@/features/channels/lib/channel-route-invalidation'
 import type { Channel } from '@/features/channels/types'
 import { Models } from '@/features/models'
-import { modelChannelPriorityQueryKeys } from '@/features/models/lib/query-keys'
 import { MODEL_KEY_ROUTE_REFRESH_MS } from '@/features/models/hooks/use-model-key-route-order'
+import { modelChannelPriorityQueryKeys } from '@/features/models/lib/query-keys'
 import type {
   ModelChannelPriorityItem,
   ModelChannelPriorityModel,
@@ -157,10 +157,54 @@ const priorityOrder: ModelChannelPriorityOrder = {
   group: 'default',
   revision: 'alpha-default-priority-v1',
   items: [
-    { id: 10, name: 'Channel 10', type: 1, status: 1, weight: 1, channel_priority: 30, all_groups_priority: null, group_priority: null, effective_priority: 30, source: 'channel' },
-    { id: 20, name: 'Channel 20', type: 1, status: 1, weight: 3, channel_priority: 30, all_groups_priority: null, group_priority: null, effective_priority: 30, source: 'channel' },
-    { id: 30, name: 'Channel 30', type: 1, status: 1, weight: 1, channel_priority: 10, all_groups_priority: null, group_priority: null, effective_priority: 10, source: 'channel' },
-    { id: 40, name: 'Channel 40', type: 1, status: 2, weight: 1, channel_priority: 100, all_groups_priority: null, group_priority: null, effective_priority: 100, source: 'channel' },
+    {
+      id: 10,
+      name: 'Channel 10',
+      type: 1,
+      status: 1,
+      weight: 1,
+      channel_priority: 30,
+      all_groups_priority: null,
+      group_priority: null,
+      effective_priority: 30,
+      source: 'channel',
+    },
+    {
+      id: 20,
+      name: 'Channel 20',
+      type: 1,
+      status: 1,
+      weight: 3,
+      channel_priority: 30,
+      all_groups_priority: null,
+      group_priority: null,
+      effective_priority: 30,
+      source: 'channel',
+    },
+    {
+      id: 30,
+      name: 'Channel 30',
+      type: 1,
+      status: 1,
+      weight: 1,
+      channel_priority: 10,
+      all_groups_priority: null,
+      group_priority: null,
+      effective_priority: 10,
+      source: 'channel',
+    },
+    {
+      id: 40,
+      name: 'Channel 40',
+      type: 1,
+      status: 2,
+      weight: 1,
+      channel_priority: 100,
+      all_groups_priority: null,
+      group_priority: null,
+      effective_priority: 100,
+      source: 'channel',
+    },
   ],
   changes: [],
 }
@@ -245,7 +289,13 @@ function renderModelsPage(
   let serverModels = options.models ?? catalog
   const priorityOrders = new Map<string, ModelChannelPriorityOrder>()
   if (options.priorityOrder) {
-    priorityOrders.set(JSON.stringify([options.priorityOrder.model, options.priorityOrder.group]), options.priorityOrder)
+    priorityOrders.set(
+      JSON.stringify([
+        options.priorityOrder.model,
+        options.priorityOrder.group,
+      ]),
+      options.priorityOrder
+    )
   }
   for (const fixture of options.priorityFixtures ?? []) {
     priorityOrders.set(JSON.stringify([fixture.model, fixture.group]), fixture)
@@ -255,11 +305,15 @@ function renderModelsPage(
   let holdPrioritySave = options.holdPrioritySave ?? false
   let releasePrioritySave: (() => void) | undefined
   const prioritySaveGate = holdPrioritySave
-    ? new Promise<void>((resolve) => { releasePrioritySave = resolve })
+    ? new Promise<void>((resolve) => {
+        releasePrioritySave = resolve
+      })
     : undefined
   let releasePriorityReset: (() => void) | undefined
   const priorityResetGate = options.holdPriorityReset
-    ? new Promise<void>((resolve) => { releasePriorityReset = resolve })
+    ? new Promise<void>((resolve) => {
+        releasePriorityReset = resolve
+      })
     : undefined
   let catalogFailure: number | null | undefined
   let catalogGate: Promise<void> | undefined
@@ -286,7 +340,10 @@ function renderModelsPage(
       if (catalogFailure !== undefined) {
         const failure = catalogFailure
         catalogFailure = undefined
-        if (failure !== null) throw Object.assign(new Error('Forbidden'), { response: { status: failure } })
+        if (failure !== null)
+          throw Object.assign(new Error('Forbidden'), {
+            response: { status: failure },
+          })
         return { data: { success: false, message: 'Catalog refresh failed' } }
       }
       await catalogGate
@@ -294,7 +351,8 @@ function renderModelsPage(
     }
     if (url === '/api/channel/model_priority/order') {
       const params = config?.params as { model: string; group: string }
-      if (params.model === 'model-alpha' && params.group === 'default') await priorityReadGate
+      if (params.model === 'model-alpha' && params.group === 'default')
+        await priorityReadGate
       const scope = JSON.stringify([params.model, params.group])
       const model = serverModels.find((item) => item.model === params.model)
       const order = priorityOrders.get(scope) ?? {
@@ -306,12 +364,43 @@ function renderModelsPage(
       return { data: { success: true, data: order } }
     }
     if (url === '/api/channel/concurrency') {
-      return { data: { success: true, data: { items: [
-        { id: 10, current: 2, limit: 5, scope: 'cluster', sample_time: 1 },
-        { id: 20, current: null, limit: 8, scope: 'instance', sample_time: 1 },
-        { id: 30, current: 4, limit: null, scope: 'cluster', sample_time: 1 },
-        { id: 40, current: 0, limit: 8, scope: 'cluster', sample_time: 1 },
-      ] } } }
+      return {
+        data: {
+          success: true,
+          data: {
+            items: [
+              {
+                id: 10,
+                current: 2,
+                limit: 5,
+                scope: 'cluster',
+                sample_time: 1,
+              },
+              {
+                id: 20,
+                current: null,
+                limit: 8,
+                scope: 'instance',
+                sample_time: 1,
+              },
+              {
+                id: 30,
+                current: 4,
+                limit: null,
+                scope: 'cluster',
+                sample_time: 1,
+              },
+              {
+                id: 40,
+                current: 0,
+                limit: 8,
+                scope: 'cluster',
+                sample_time: 1,
+              },
+            ],
+          },
+        },
+      }
     }
     if (url === '/api/channel/model_key_route/order') {
       await readGate
@@ -420,28 +509,82 @@ function renderModelsPage(
   const post = vi.spyOn(api, 'post').mockImplementation(async (url, body) => {
     if (url === '/api/channel/model_priority/reorder') {
       const request = body as ModelChannelPriorityMove
-      if (!request.preview && holdPrioritySave) { holdPrioritySave = false; await prioritySaveGate }
+      if (!request.preview && holdPrioritySave) {
+        holdPrioritySave = false
+        await prioritySaveGate
+      }
       if (conflictPriority && !request.preview) {
         conflictPriority = false
-        return { data: { success: false, message: 'Model priorities changed. Refresh and try again.' } }
+        return {
+          data: {
+            success: false,
+            message: 'Model priorities changed. Refresh and try again.',
+          },
+        }
       }
-      if (options.failPrioritySave && !request.preview && !request.restore) return { data: { success: false, message: 'Model priorities could not be saved.' } }
+      if (options.failPrioritySave && !request.preview && !request.restore)
+        return {
+          data: {
+            success: false,
+            message: 'Model priorities could not be saved.',
+          },
+        }
       const scope = JSON.stringify([request.model, request.group])
       const previous = priorityOrders.get(scope)
       if (!previous) throw new Error('Priority scope was not loaded')
       const priorityItem = previous.items.find((item) => item.id === 30)
       if (!priorityItem) throw new Error('Priority channel was not loaded')
       const items: ModelChannelPriorityItem[] = request.restore
-        ? previous.items.map((item) => request.restore?.some((change) => change.id === item.id)
-            ? { ...item, all_groups_priority: null, group_priority: null, effective_priority: item.channel_priority, source: 'channel' }
-            : item)
-        : [{ ...priorityItem, all_groups_priority: request.group === '' ? 40 : null, group_priority: request.group === '' ? null : 40, effective_priority: 40, source: request.group === '' ? 'all_groups' : 'group' }, ...previous.items.filter((item) => item.id !== 30)]
-      items.sort((left, right) => right.effective_priority - left.effective_priority)
-      const result: ModelChannelPriorityOrder = (request.preview ? priorityMoves[0] : priorityMoves.shift()) ?? { ...previous, revision: `${request.revision}-saved`, items, changes: request.restore ? [] : [{ id: 30, previous: null, priority: 40 }] }
+        ? previous.items.map((item) =>
+            request.restore?.some((change) => change.id === item.id)
+              ? {
+                  ...item,
+                  all_groups_priority: null,
+                  group_priority: null,
+                  effective_priority: item.channel_priority,
+                  source: 'channel',
+                }
+              : item
+          )
+        : [
+            {
+              ...priorityItem,
+              all_groups_priority: request.group === '' ? 40 : null,
+              group_priority: request.group === '' ? null : 40,
+              effective_priority: 40,
+              source: request.group === '' ? 'all_groups' : 'group',
+            },
+            ...previous.items.filter((item) => item.id !== 30),
+          ]
+      items.sort(
+        (left, right) => right.effective_priority - left.effective_priority
+      )
+      const result: ModelChannelPriorityOrder = (request.preview
+        ? priorityMoves[0]
+        : priorityMoves.shift()) ?? {
+        ...previous,
+        revision: `${request.revision}-saved`,
+        items,
+        changes: request.restore
+          ? []
+          : [{ id: 30, previous: null, priority: 40 }],
+      }
       if (!request.preview) {
-        if (options.keyOrderAfterPriority) serverOrder = options.keyOrderAfterPriority
+        if (options.keyOrderAfterPriority)
+          serverOrder = options.keyOrderAfterPriority
         priorityOrders.set(scope, result)
-        serverModels = serverModels.map((item) => item.model === request.model ? { ...item, override_scopes: request.restore ? item.override_scopes.filter((value) => value !== request.group) : [...new Set([...item.override_scopes, request.group])] } : item)
+        serverModels = serverModels.map((item) =>
+          item.model === request.model
+            ? {
+                ...item,
+                override_scopes: request.restore
+                  ? item.override_scopes.filter(
+                      (value) => value !== request.group
+                    )
+                  : [...new Set([...item.override_scopes, request.group])],
+              }
+            : item
+        )
       }
       return { data: { success: true, data: result } }
     }
@@ -451,12 +594,33 @@ function renderModelsPage(
       const scope = JSON.stringify([request.model, request.group])
       const previous = priorityOrders.get(scope)
       if (!previous) throw new Error('Priority scope was not loaded')
-      const result: ModelChannelPriorityOrder = { ...previous, revision: `${request.revision}-reset`, items: previous.items.map((item) => {
-        const inherited = request.group === '' ? null : item.all_groups_priority
-        return { ...item, all_groups_priority: inherited, group_priority: null, effective_priority: inherited ?? item.channel_priority, source: inherited === null ? 'channel' : 'all_groups' }
-      }), changes: [] }
+      const result: ModelChannelPriorityOrder = {
+        ...previous,
+        revision: `${request.revision}-reset`,
+        items: previous.items.map((item) => {
+          const inherited =
+            request.group === '' ? null : item.all_groups_priority
+          return {
+            ...item,
+            all_groups_priority: inherited,
+            group_priority: null,
+            effective_priority: inherited ?? item.channel_priority,
+            source: inherited === null ? 'channel' : 'all_groups',
+          }
+        }),
+        changes: [],
+      }
       priorityOrders.set(scope, result)
-      serverModels = serverModels.map((item) => item.model === request.model ? { ...item, override_scopes: item.override_scopes.filter((value) => value !== request.group) } : item)
+      serverModels = serverModels.map((item) =>
+        item.model === request.model
+          ? {
+              ...item,
+              override_scopes: item.override_scopes.filter(
+                (value) => value !== request.group
+              ),
+            }
+          : item
+      )
       return { data: { success: true, data: result } }
     }
     if (url === '/api/channel/multi_key/manage') {
@@ -586,11 +750,23 @@ function renderModelsPage(
     releasePrioritySave: () => releasePrioritySave?.(),
     releasePriorityReset: () => releasePriorityReset?.(),
     releasePriorityRead: () => releasePriorityRead?.(),
-    holdPriorityReads: () => { priorityReadGate = new Promise<void>((resolve) => { releasePriorityRead = resolve }) },
-    failCatalog: (status: number | null = null) => { catalogFailure = status },
-    holdCatalog: () => { catalogGate = new Promise<void>((resolve) => { releaseCatalog = resolve }) },
+    holdPriorityReads: () => {
+      priorityReadGate = new Promise<void>((resolve) => {
+        releasePriorityRead = resolve
+      })
+    },
+    failCatalog: (status: number | null = null) => {
+      catalogFailure = status
+    },
+    holdCatalog: () => {
+      catalogGate = new Promise<void>((resolve) => {
+        releaseCatalog = resolve
+      })
+    },
     releaseCatalog: () => releaseCatalog?.(),
-    allowReads: () => { rejectRead = false },
+    allowReads: () => {
+      rejectRead = false
+    },
     allowVendorPages: () => {
       failVendorPage = undefined
     },
@@ -1710,11 +1886,11 @@ test('offscreen priority cards pause distinct channel concurrency samples until 
       .map(([, config]) =>
         String((config?.params as { ids?: string } | undefined)?.ids)
       )
-  await waitFor(() =>
-    expect(concurrencyIds()).toEqual(['10,30', '20', '40'])
-  )
+  await waitFor(() => expect(concurrencyIds()).toEqual(['10,30', '20', '40']))
   const firstCard = within(articles[0])
-  const priorityRegion = firstCard.getByRole('region', { name: 'Model priority' })
+  const priorityRegion = firstCard.getByRole('region', {
+    name: 'Model priority',
+  })
   fireEvent.keyDown(
     within(priorityRegion).getByRole('button', { name: 'Reorder channel 30' }),
     { key: 'ArrowUp' }
@@ -1745,7 +1921,9 @@ test('offscreen priority cards pause distinct channel concurrency samples until 
   )
   expect(firstCard.getByRole('button', { name: 'Undo' })).toBe(undo)
   expect(undo).toBeEnabled()
-  expect(firstCard.getByRole('button', { name: 'Reset this scope' })).toBeEnabled()
+  expect(
+    firstCard.getByRole('button', { name: 'Reset this scope' })
+  ).toBeEnabled()
   expect(within(priorityRegion).getByText('Channel 30')).toBeVisible()
   expect(within(priorityRegion).getByText('2/5')).toBeVisible()
   expect(
@@ -1842,8 +2020,7 @@ test('61 expanded cards stay below the three-minute API budget and can still sav
       get.mock.calls
         .filter(([url]) => url === '/api/channel/concurrency')
         .map(
-          ([, config]) =>
-            (config?.params as { ids?: string } | undefined)?.ids
+          ([, config]) => (config?.params as { ids?: string } | undefined)?.ids
         )
     )
   ).toEqual(new Set(['10', '20', '30']))
@@ -1935,9 +2112,7 @@ test('All Groups lists every model and keeps the empty configuration scope in bo
         | { model: string; group: string }
         | undefined
       return (
-        path === url &&
-        params?.model === 'model-alpha' &&
-        params.group === ''
+        path === url && params?.model === 'model-alpha' && params.group === ''
       )
     })
     expect(request).toBeDefined()
@@ -2277,7 +2452,9 @@ test('read-only routing exposes saved priorities without enabling channel reorde
     name: 'Reorder channel 30',
   })
   expect(handle).toBeDisabled()
-  expect(screen.getByRole('button', { name: 'Reset this scope' })).toBeDisabled()
+  expect(
+    screen.getByRole('button', { name: 'Reset this scope' })
+  ).toBeDisabled()
   fireEvent.keyDown(handle, { key: 'ArrowUp' })
   expect(post).not.toHaveBeenCalled()
 })
@@ -2287,49 +2464,81 @@ test.each([
   '/models/?section=priority&filter=retained',
   '/models/priority?filter=retained',
   '/models/metadata?section=priority&filter=retained',
-])('legacy priority URL %s redirects to routing with no priority tab', async (initialPath) => {
-  const { router, get } = renderModelsPage({ initialPath })
-  expect(await screen.findByRole('tab', { name: 'Model routing' })).toHaveAttribute(
-    'aria-selected',
-    'true'
-  )
-  await waitFor(() => {
-    expect(router.state.location.pathname).toBe('/models/routing')
-    expect(new URL(router.state.location.href, 'https://gateway.test').searchParams.has('section')).toBe(false)
-    if (initialPath.includes('filter=')) {
-      expect(router.state.location.search).toMatchObject({ filter: 'retained' })
-    }
-  })
-  expect(screen.queryByRole('tab', { name: 'Model priority' })).not.toBeInTheDocument()
-  expect(await screen.findByRole('button', { name: 'Expand Keys for model-alpha' })).toHaveAttribute(
-    'aria-expanded',
-    'false'
-  )
-  expect(get.mock.calls.some(([url]) => url === '/api/channel/model_priority/order')).toBe(false)
-})
+])(
+  'legacy priority URL %s redirects to routing with no priority tab',
+  async (initialPath) => {
+    const { router, get } = renderModelsPage({ initialPath })
+    expect(
+      await screen.findByRole('tab', { name: 'Model routing' })
+    ).toHaveAttribute('aria-selected', 'true')
+    await waitFor(() => {
+      expect(router.state.location.pathname).toBe('/models/routing')
+      expect(
+        new URL(
+          router.state.location.href,
+          'https://gateway.test'
+        ).searchParams.has('section')
+      ).toBe(false)
+      if (initialPath.includes('filter=')) {
+        expect(router.state.location.search).toMatchObject({
+          filter: 'retained',
+        })
+      }
+    })
+    expect(
+      screen.queryByRole('tab', { name: 'Model priority' })
+    ).not.toBeInTheDocument()
+    expect(
+      await screen.findByRole('button', { name: 'Expand Keys for model-alpha' })
+    ).toHaveAttribute('aria-expanded', 'false')
+    expect(
+      get.mock.calls.some(
+        ([url]) => url === '/api/channel/model_priority/order'
+      )
+    ).toBe(false)
+  }
+)
 
 test('custom Key routing still exposes weighted channel tiers when no override exists yet', async () => {
   const user = userEvent.setup()
   const { post } = renderModelsPage({
     order: { ...initialOrder, custom: true, custom_scope: 'group' },
   })
-  await user.click(await screen.findByRole('button', { name: 'Expand Keys for model-alpha' }))
+  await user.click(
+    await screen.findByRole('button', { name: 'Expand Keys for model-alpha' })
+  )
   const region = await screen.findByRole('region', { name: 'Model priority' })
-  const handle = await within(region).findByRole('button', { name: 'Reorder channel 30' })
+  const handle = await within(region).findByRole('button', {
+    name: 'Reorder channel 30',
+  })
   expect(within(region).getByText('Weighted peers')).toBeVisible()
   fireEvent.keyDown(handle, { key: 'ArrowUp' })
-  await waitFor(() => expect(post).toHaveBeenCalledWith(
-    '/api/channel/model_priority/reorder',
-    {
-      model: 'model-alpha', group: 'default', revision: 'alpha-default-priority-v1',
-      id: 30, target_id: 20, position: 'before',
-    },
-    expect.anything()
-  ))
-  const header = screen.getByRole('button', { name: 'Collapse Keys for model-alpha' })
+  await waitFor(() =>
+    expect(post).toHaveBeenCalledWith(
+      '/api/channel/model_priority/reorder',
+      {
+        model: 'model-alpha',
+        group: 'default',
+        revision: 'alpha-default-priority-v1',
+        id: 30,
+        target_id: 20,
+        position: 'before',
+      },
+      expect.anything()
+    )
+  )
+  const header = screen.getByRole('button', {
+    name: 'Collapse Keys for model-alpha',
+  })
   expect(within(header).getByText('Custom order')).toBeVisible()
-  expect(await within(header).findByText('Model priority override')).toBeVisible()
-  expect(post.mock.calls.some(([url]) => url === '/api/channel/model_key_route/order')).toBe(false)
+  expect(
+    await within(header).findByText('Model priority override')
+  ).toBeVisible()
+  expect(
+    post.mock.calls.some(
+      ([url]) => url === '/api/channel/model_key_route/order'
+    )
+  ).toBe(false)
 })
 
 test('saved channel tiers refresh inherited Keys and the revision used for the next Key edit', async () => {
@@ -2345,29 +2554,43 @@ test('saved channel tiers refresh inherited Keys and the revision used for the n
     await screen.findByRole('button', { name: 'Expand Keys for model-alpha' })
   )
   const keys = await screen.findByRole('list', { name: 'Keys for model-alpha' })
-  expect(within(within(keys).getAllByRole('listitem')[0]).getByText('Primary')).toBeVisible()
+  expect(
+    within(within(keys).getAllByRole('listitem')[0]).getByText('Primary')
+  ).toBeVisible()
   fireEvent.keyDown(
     await screen.findByRole('button', { name: 'Reorder channel 30' }),
     { key: 'ArrowUp' }
   )
   await waitFor(() => {
-    expect(get.mock.calls.filter(([url, config]) =>
-      url === '/api/channel/model_key_route/order' &&
-      (config?.params as { model?: string })?.model === 'model-alpha'
-    )).toHaveLength(2)
-    expect(within(within(keys).getAllByRole('listitem')[0]).getByText('Backup')).toBeVisible()
+    expect(
+      get.mock.calls.filter(
+        ([url, config]) =>
+          url === '/api/channel/model_key_route/order' &&
+          (config?.params as { model?: string })?.model === 'model-alpha'
+      )
+    ).toHaveLength(2)
+    expect(
+      within(within(keys).getAllByRole('listitem')[0]).getByText('Backup')
+    ).toBeVisible()
   })
-  fireEvent.keyDown(screen.getByRole('button', { name: 'Reorder Key Primary' }), {
-    key: 'ArrowUp',
-  })
-  await waitFor(() => expect(post).toHaveBeenCalledWith(
-    '/api/channel/model_key_route/order',
+  fireEvent.keyDown(
+    screen.getByRole('button', { name: 'Reorder Key Primary' }),
     {
-      model: 'model-alpha', group: 'default', revision: 'keys-after-priority',
-      entry_ids: ['9007199254740993', '9007199254740995'],
-    },
-    expect.anything()
-  ))
+      key: 'ArrowUp',
+    }
+  )
+  await waitFor(() =>
+    expect(post).toHaveBeenCalledWith(
+      '/api/channel/model_key_route/order',
+      {
+        model: 'model-alpha',
+        group: 'default',
+        revision: 'keys-after-priority',
+        entry_ids: ['9007199254740993', '9007199254740995'],
+      },
+      expect.anything()
+    )
+  )
 })
 
 test('a Key routing read failure leaves saved channel priority overrides visible and resettable', async () => {
@@ -2376,15 +2599,29 @@ test('a Key routing read failure leaves saved channel priority overrides visible
     failRead: true,
     models: [{ ...catalog[0], override_scopes: ['default'] }],
   })
-  await user.click(await screen.findByRole('button', { name: 'Expand Keys for model-alpha' }))
+  await user.click(
+    await screen.findByRole('button', { name: 'Expand Keys for model-alpha' })
+  )
   expect(await screen.findByText('Route read failed')).toBeVisible()
-  await user.click(await screen.findByRole('button', { name: 'Reset this scope' }))
-  await user.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'Reset this scope' }))
-  await waitFor(() => expect(post).toHaveBeenCalledWith(
-    '/api/channel/model_priority/reset',
-    { model: 'model-alpha', group: 'default', revision: 'alpha-default-priority-v1' },
-    expect.anything()
-  ))
+  await user.click(
+    await screen.findByRole('button', { name: 'Reset this scope' })
+  )
+  await user.click(
+    within(await screen.findByRole('alertdialog')).getByRole('button', {
+      name: 'Reset this scope',
+    })
+  )
+  await waitFor(() =>
+    expect(post).toHaveBeenCalledWith(
+      '/api/channel/model_priority/reset',
+      {
+        model: 'model-alpha',
+        group: 'default',
+        revision: 'alpha-default-priority-v1',
+      },
+      expect.anything()
+    )
+  )
   expect(screen.getByText('Route read failed')).toBeVisible()
 })
 
@@ -2393,49 +2630,96 @@ test('resetting a group override preserves the inherited All Groups weighted tie
   const { post } = renderModelsPage({
     models: [{ ...catalog[0], override_scopes: ['', 'premium'] }],
     priorityOrder: {
-      ...priorityOrder, group: 'premium', revision: 'premium-with-inheritance',
+      ...priorityOrder,
+      group: 'premium',
+      revision: 'premium-with-inheritance',
       items: [
-        { ...priorityOrder.items[0], all_groups_priority: 30, group_priority: 40, effective_priority: 40, source: 'group' },
-        { ...priorityOrder.items[1], all_groups_priority: 30, source: 'all_groups' },
+        {
+          ...priorityOrder.items[0],
+          all_groups_priority: 30,
+          group_priority: 40,
+          effective_priority: 40,
+          source: 'group',
+        },
+        {
+          ...priorityOrder.items[1],
+          all_groups_priority: 30,
+          source: 'all_groups',
+        },
         priorityOrder.items[2],
       ],
     },
   })
   await user.click(await screen.findByRole('combobox', { name: 'Group' }))
   await user.click(screen.getByRole('option', { name: 'premium' }))
-  await user.click(screen.getByRole('button', { name: 'Expand Keys for model-alpha' }))
+  await user.click(
+    screen.getByRole('button', { name: 'Expand Keys for model-alpha' })
+  )
   const region = await screen.findByRole('region', { name: 'Model priority' })
   expect(await within(region).findByText('Model + group')).toBeVisible()
   expect(within(region).getByText('Model + all groups')).toBeVisible()
   await user.click(screen.getByRole('button', { name: 'Reset this scope' }))
-  await user.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'Reset this scope' }))
-  await waitFor(() => expect(post).toHaveBeenCalledWith(
-    '/api/channel/model_priority/reset',
-    { model: 'model-alpha', group: 'premium', revision: 'premium-with-inheritance' },
-    expect.anything()
-  ))
-  await waitFor(() => expect(within(region).getAllByText('Model + all groups')).toHaveLength(2))
+  await user.click(
+    within(await screen.findByRole('alertdialog')).getByRole('button', {
+      name: 'Reset this scope',
+    })
+  )
+  await waitFor(() =>
+    expect(post).toHaveBeenCalledWith(
+      '/api/channel/model_priority/reset',
+      {
+        model: 'model-alpha',
+        group: 'premium',
+        revision: 'premium-with-inheritance',
+      },
+      expect.anything()
+    )
+  )
+  await waitFor(() =>
+    expect(within(region).getAllByText('Model + all groups')).toHaveLength(2)
+  )
   expect(within(region).queryByText('Model + group')).not.toBeInTheDocument()
   expect(within(region).getByText('Weighted peers')).toBeVisible()
-  await waitFor(() => expect(screen.getByRole('button', { name: 'Reset this scope' })).toBeDisabled())
-  expect(within(screen.getByRole('button', { name: 'Collapse Keys for model-alpha' })).getByText('Model priority override')).toBeVisible()
+  await waitFor(() =>
+    expect(
+      screen.getByRole('button', { name: 'Reset this scope' })
+    ).toBeDisabled()
+  )
+  expect(
+    within(
+      screen.getByRole('button', { name: 'Collapse Keys for model-alpha' })
+    ).getByText('Model priority override')
+  ).toBeVisible()
 })
 
 test('joining a channel to a weighted tier in All Groups saves the same-priority move', async () => {
   const user = userEvent.setup()
   const joined: ModelChannelPriorityOrder = {
-    ...priorityOrder, group: '', revision: 'all-joined',
-    items: priorityOrder.items.map((item) => item.id === 30
-      ? { ...item, all_groups_priority: 30, effective_priority: 30, source: 'all_groups' as const }
-      : item),
+    ...priorityOrder,
+    group: '',
+    revision: 'all-joined',
+    items: priorityOrder.items.map((item) =>
+      item.id === 30
+        ? {
+            ...item,
+            all_groups_priority: 30,
+            effective_priority: 30,
+            source: 'all_groups' as const,
+          }
+        : item
+    ),
     changes: [{ id: 30, previous: null, priority: 30 }],
   }
   const { post } = renderModelsPage({ priorityMoves: [joined] })
   await user.click(await screen.findByRole('combobox', { name: 'Group' }))
   await user.click(screen.getByRole('option', { name: 'All Groups' }))
-  await user.click(screen.getByRole('button', { name: 'Expand Keys for model-alpha' }))
+  await user.click(
+    screen.getByRole('button', { name: 'Expand Keys for model-alpha' })
+  )
   const region = await screen.findByRole('region', { name: 'Model priority' })
-  const handle = await within(region).findByRole('button', { name: 'Reorder channel 30' })
+  const handle = await within(region).findByRole('button', {
+    name: 'Reorder channel 30',
+  })
   class TestPointerEvent extends MouseEvent {
     pointerId: number
     constructor(type: string, init: PointerEventInit) {
@@ -2444,43 +2728,77 @@ test('joining a channel to a weighted tier in All Groups saves the same-priority
     }
   }
   vi.stubGlobal('PointerEvent', TestPointerEvent)
-  for (const name of ['setPointerCapture', 'releasePointerCapture', 'hasPointerCapture']) {
-    Object.defineProperty(region, name, { configurable: true, value: () => false })
+  for (const name of [
+    'setPointerCapture',
+    'releasePointerCapture',
+    'hasPointerCapture',
+  ]) {
+    Object.defineProperty(region, name, {
+      configurable: true,
+      value: () => false,
+    })
   }
-  vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
-    const cards = [...region.querySelectorAll('[data-sortable-id^="channel:"]')]
-    const index = cards.indexOf(this)
-    if (index !== -1) return new DOMRect(0, 100 + index * 120, 800, 100)
-    return new DOMRect(0, 0, 1000, 800)
+  vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(
+    function (this: HTMLElement) {
+      const cards = [
+        ...region.querySelectorAll('[data-sortable-id^="channel:"]'),
+      ]
+      const index = cards.indexOf(this)
+      if (index !== -1) return new DOMRect(0, 100 + index * 120, 800, 100)
+      return new DOMRect(0, 0, 1000, 800)
+    }
+  )
+  fireEvent.pointerDown(handle, {
+    pointerId: 1,
+    button: 0,
+    clientX: 20,
+    clientY: 350,
   })
-  fireEvent.pointerDown(handle, { pointerId: 1, button: 0, clientX: 20, clientY: 350 })
   fireEvent.pointerMove(region, { pointerId: 1, clientX: 20, clientY: 270 })
   fireEvent.pointerUp(region, { pointerId: 1, clientX: 20, clientY: 270 })
   await waitFor(() => {
     expect(post).toHaveBeenCalledWith(
       '/api/channel/model_priority/reorder',
       {
-        model: 'model-alpha', group: '', revision: 'alpha-default-priority-v1',
-        id: 30, target_id: 20, position: 'same',
+        model: 'model-alpha',
+        group: '',
+        revision: 'alpha-default-priority-v1',
+        id: 30,
+        target_id: 20,
+        position: 'same',
       },
       expect.anything()
     )
-    expect(within(region).getByText('Channel 30').closest('[data-sortable-id]')?.querySelector('[data-column-id="priority"]')).toHaveTextContent('30')
+    expect(
+      within(region)
+        .getByText('Channel 30')
+        .closest('[data-sortable-id]')
+        ?.querySelector('[data-column-id="priority"]')
+    ).toHaveTextContent('30')
   })
-  const channel = within(region).getByText('Channel 30').closest('[data-sortable-id]')
+  const channel = within(region)
+    .getByText('Channel 30')
+    .closest('[data-sortable-id]')
   expect(channel).toHaveTextContent('Model + all groups')
-  expect(channel?.querySelector('[data-column-id="priority"]')).toHaveTextContent('30')
+  expect(
+    channel?.querySelector('[data-column-id="priority"]')
+  ).toHaveTextContent('30')
   expect(within(region).getByText('Weighted peers')).toBeVisible()
 })
 
 test('a failed priority keyboard save rolls back order and focus without overlapping writes', async () => {
   const user = userEvent.setup()
   const { post, releasePrioritySave } = renderModelsPage({
-    failPrioritySave: true, holdPrioritySave: true,
+    failPrioritySave: true,
+    holdPrioritySave: true,
   })
-  await user.click(await screen.findByRole('button', { name: 'Expand Keys for model-alpha' }))
+  await user.click(
+    await screen.findByRole('button', { name: 'Expand Keys for model-alpha' })
+  )
   const region = await screen.findByRole('region', { name: 'Model priority' })
-  const handle = await within(region).findByRole('button', { name: 'Reorder channel 30' })
+  const handle = await within(region).findByRole('button', {
+    name: 'Reorder channel 30',
+  })
   act(() => handle.focus())
   await user.keyboard('{ArrowUp}')
   await waitFor(() => expect(handle).toBeDisabled())
@@ -2490,11 +2808,23 @@ test('a failed priority keyboard save rolls back order and focus without overlap
     )
   ).toEqual(['channel:30', 'channel:10', 'channel:20'])
   fireEvent.keyDown(handle, { key: 'ArrowDown' })
-  await waitFor(() => expect(post.mock.calls.filter(([url]) => url === '/api/channel/model_priority/reorder')).toHaveLength(1))
+  await waitFor(() =>
+    expect(
+      post.mock.calls.filter(
+        ([url]) => url === '/api/channel/model_priority/reorder'
+      )
+    ).toHaveLength(1)
+  )
   await act(async () => releasePrioritySave())
-  expect(await screen.findByText('Model priorities could not be saved.')).toBeVisible()
+  expect(
+    await screen.findByText('Model priorities could not be saved.')
+  ).toBeVisible()
   await waitFor(() => {
-    expect([...region.querySelectorAll('[data-sortable-id]')].map((item) => item.getAttribute('data-sortable-id'))).toEqual(['channel:10', 'channel:20', 'channel:30'])
+    expect(
+      [...region.querySelectorAll('[data-sortable-id]')].map((item) =>
+        item.getAttribute('data-sortable-id')
+      )
+    ).toEqual(['channel:10', 'channel:20', 'channel:30'])
     expect(handle).toBeEnabled()
     expect(handle).toHaveFocus()
   })
@@ -2504,112 +2834,199 @@ test('a failed priority keyboard save rolls back order and focus without overlap
 test('successive keyboard moves from a shared channel tier preserve focus and exact revisions', async () => {
   const user = userEvent.setup()
   const firstSaved: ModelChannelPriorityOrder = {
-    ...priorityOrder, revision: 'keyboard-up',
+    ...priorityOrder,
+    revision: 'keyboard-up',
     items: [
-      { ...priorityOrder.items[1], group_priority: 40, effective_priority: 40, source: 'group' },
-      priorityOrder.items[0], priorityOrder.items[2],
+      {
+        ...priorityOrder.items[1],
+        group_priority: 40,
+        effective_priority: 40,
+        source: 'group',
+      },
+      priorityOrder.items[0],
+      priorityOrder.items[2],
     ],
     changes: [{ id: 20, previous: null, priority: 40 }],
   }
   const secondSaved: ModelChannelPriorityOrder = {
-    ...firstSaved, revision: 'keyboard-down',
-    items: [priorityOrder.items[0], { ...firstSaved.items[0], group_priority: 20, effective_priority: 20 }, priorityOrder.items[2]],
+    ...firstSaved,
+    revision: 'keyboard-down',
+    items: [
+      priorityOrder.items[0],
+      { ...firstSaved.items[0], group_priority: 20, effective_priority: 20 },
+      priorityOrder.items[2],
+    ],
     changes: [{ id: 20, previous: 40, priority: 20 }],
   }
   const { post, releasePrioritySave } = renderModelsPage({
-    priorityMoves: [firstSaved, secondSaved], holdPrioritySave: true,
+    priorityMoves: [firstSaved, secondSaved],
+    holdPrioritySave: true,
   })
-  await user.click(await screen.findByRole('button', { name: 'Expand Keys for model-alpha' }))
+  await user.click(
+    await screen.findByRole('button', { name: 'Expand Keys for model-alpha' })
+  )
   const region = await screen.findByRole('region', { name: 'Model priority' })
-  const handle = await within(region).findByRole('button', { name: 'Reorder channel 20' })
+  const handle = await within(region).findByRole('button', {
+    name: 'Reorder channel 20',
+  })
   act(() => handle.focus())
   await user.keyboard('{ArrowUp}')
   await waitFor(() => {
     expect(handle).toBeDisabled()
     expect(post).toHaveBeenCalledWith(
       '/api/channel/model_priority/reorder',
-      { model: 'model-alpha', group: 'default', revision: 'alpha-default-priority-v1', id: 20, target_id: 10, position: 'before' },
+      {
+        model: 'model-alpha',
+        group: 'default',
+        revision: 'alpha-default-priority-v1',
+        id: 20,
+        target_id: 10,
+        position: 'before',
+      },
       expect.anything()
     )
   })
   await act(async () => releasePrioritySave())
-  await waitFor(() => { expect(handle).toBeEnabled(); expect(handle).toHaveFocus() })
-  expect([...region.querySelectorAll('[data-sortable-id]')].map((item) => item.getAttribute('data-sortable-id'))).toEqual(['channel:20', 'channel:10', 'channel:30'])
-  await user.keyboard('{ArrowDown}')
-  await waitFor(() => expect(post).toHaveBeenLastCalledWith(
-    '/api/channel/model_priority/reorder',
-    { model: 'model-alpha', group: 'default', revision: 'keyboard-up', id: 20, target_id: 10, position: 'after' },
-    expect.anything()
-  ))
   await waitFor(() => {
-    expect([...region.querySelectorAll('[data-sortable-id]')].map((item) => item.getAttribute('data-sortable-id'))).toEqual(['channel:10', 'channel:20', 'channel:30'])
+    expect(handle).toBeEnabled()
+    expect(handle).toHaveFocus()
+  })
+  expect(
+    [...region.querySelectorAll('[data-sortable-id]')].map((item) =>
+      item.getAttribute('data-sortable-id')
+    )
+  ).toEqual(['channel:20', 'channel:10', 'channel:30'])
+  await user.keyboard('{ArrowDown}')
+  await waitFor(() =>
+    expect(post).toHaveBeenLastCalledWith(
+      '/api/channel/model_priority/reorder',
+      {
+        model: 'model-alpha',
+        group: 'default',
+        revision: 'keyboard-up',
+        id: 20,
+        target_id: 10,
+        position: 'after',
+      },
+      expect.anything()
+    )
+  )
+  await waitFor(() => {
+    expect(
+      [...region.querySelectorAll('[data-sortable-id]')].map((item) =>
+        item.getAttribute('data-sortable-id')
+      )
+    ).toEqual(['channel:10', 'channel:20', 'channel:30'])
     expect(handle).toBeEnabled()
     expect(handle).toHaveFocus()
   })
 })
 
-test.each(['read', 'reorder'] as const)('switching routing groups cancels the old priority %s and ignores its late response', async (operation) => {
-  const user = userEvent.setup()
-  const fixture = renderModelsPage({ holdPrioritySave: operation === 'reorder' })
-  await user.click(await screen.findByRole('button', { name: 'Expand Keys for model-alpha' }))
-  const region = await screen.findByRole('region', { name: 'Model priority' })
-  const handle = await within(region).findByRole('button', { name: 'Reorder channel 30' })
-  const readCount = fixture.get.mock.calls.filter(([url]) => url === '/api/channel/model_priority/order').length
-  if (operation === 'read') {
-    fixture.holdPriorityReads()
-    await user.click(screen.getByRole('button', { name: 'Refresh' }))
-  } else {
-    fireEvent.keyDown(handle, { key: 'ArrowUp' })
-  }
-  let signal: AbortSignal | undefined
-  await waitFor(() => {
+test.each(['read', 'reorder'] as const)(
+  'switching routing groups cancels the old priority %s and ignores its late response',
+  async (operation) => {
+    const user = userEvent.setup()
+    const fixture = renderModelsPage({
+      holdPrioritySave: operation === 'reorder',
+    })
+    await user.click(
+      await screen.findByRole('button', { name: 'Expand Keys for model-alpha' })
+    )
+    const region = await screen.findByRole('region', { name: 'Model priority' })
+    const handle = await within(region).findByRole('button', {
+      name: 'Reorder channel 30',
+    })
+    const readCount = fixture.get.mock.calls.filter(
+      ([url]) => url === '/api/channel/model_priority/order'
+    ).length
     if (operation === 'read') {
-      const requests = fixture.get.mock.calls.filter(([url]) => url === '/api/channel/model_priority/order')
-      expect(requests.length).toBeGreaterThan(readCount)
-      signal = requests.at(-1)?.[1]?.signal as AbortSignal | undefined
+      fixture.holdPriorityReads()
+      await user.click(screen.getByRole('button', { name: 'Refresh' }))
     } else {
-      const request = fixture.post.mock.calls.find(([url]) => url === '/api/channel/model_priority/reorder')
-      signal = request?.[2]?.signal as AbortSignal | undefined
+      fireEvent.keyDown(handle, { key: 'ArrowUp' })
     }
-    expect(signal).toBeDefined()
-    expect(signal?.aborted).toBe(false)
-  })
-  await user.click(screen.getByRole('combobox', { name: 'Group' }))
-  await user.click(screen.getByRole('option', { name: 'premium' }))
-  await waitFor(() => expect(signal?.aborted).toBe(true))
-  await user.click(screen.getByRole('button', { name: 'Expand Keys for model-alpha' }))
-  const current = await screen.findByRole('region', { name: 'Model priority' })
-  expect(await within(current).findByRole('button', { name: 'Reorder channel 30' })).toBeEnabled()
-  await act(async () => {
-    fixture.releasePriorityRead()
-    fixture.releasePrioritySave()
-  })
-  await waitFor(() => expect(fixture.client.isMutating()).toBe(0))
-  expect(screen.getByRole('combobox', { name: 'Group' })).toHaveTextContent('premium')
-  expect(within(current).getByText('Weighted peers')).toBeVisible()
-  expect(screen.queryByRole('button', { name: 'Undo' })).not.toBeInTheDocument()
-  expect(screen.queryByText('Model priorities saved')).not.toBeInTheDocument()
-})
+    let signal: AbortSignal | undefined
+    await waitFor(() => {
+      if (operation === 'read') {
+        const requests = fixture.get.mock.calls.filter(
+          ([url]) => url === '/api/channel/model_priority/order'
+        )
+        expect(requests.length).toBeGreaterThan(readCount)
+        signal = requests.at(-1)?.[1]?.signal as AbortSignal | undefined
+      } else {
+        const request = fixture.post.mock.calls.find(
+          ([url]) => url === '/api/channel/model_priority/reorder'
+        )
+        signal = request?.[2]?.signal as AbortSignal | undefined
+      }
+      expect(signal).toBeDefined()
+      expect(signal?.aborted).toBe(false)
+    })
+    await user.click(screen.getByRole('combobox', { name: 'Group' }))
+    await user.click(screen.getByRole('option', { name: 'premium' }))
+    await waitFor(() => expect(signal?.aborted).toBe(true))
+    await user.click(
+      screen.getByRole('button', { name: 'Expand Keys for model-alpha' })
+    )
+    const current = await screen.findByRole('region', {
+      name: 'Model priority',
+    })
+    expect(
+      await within(current).findByRole('button', { name: 'Reorder channel 30' })
+    ).toBeEnabled()
+    await act(async () => {
+      fixture.releasePriorityRead()
+      fixture.releasePrioritySave()
+    })
+    await waitFor(() => expect(fixture.client.isMutating()).toBe(0))
+    expect(screen.getByRole('combobox', { name: 'Group' })).toHaveTextContent(
+      'premium'
+    )
+    expect(within(current).getByText('Weighted peers')).toBeVisible()
+    expect(
+      screen.queryByRole('button', { name: 'Undo' })
+    ).not.toBeInTheDocument()
+    expect(screen.queryByText('Model priorities saved')).not.toBeInTheDocument()
+  }
+)
 
 test('priority reset confirmation disables Undo without announcing Saving before confirmation', async () => {
   const user = userEvent.setup()
-  const { post, releasePriorityReset } = renderModelsPage({ holdPriorityReset: true })
-  await user.click(await screen.findByRole('button', { name: 'Expand Keys for model-alpha' }))
-  const handle = await screen.findByRole('button', { name: 'Reorder channel 30' })
+  const { post, releasePriorityReset } = renderModelsPage({
+    holdPriorityReset: true,
+  })
+  await user.click(
+    await screen.findByRole('button', { name: 'Expand Keys for model-alpha' })
+  )
+  const handle = await screen.findByRole('button', {
+    name: 'Reorder channel 30',
+  })
   fireEvent.keyDown(handle, { key: 'ArrowUp' })
   const undo = await screen.findByRole('button', { name: 'Undo' })
   await user.click(screen.getByRole('button', { name: 'Reset this scope' }))
   expect(undo).toBeDisabled()
   expect(screen.queryByText('Saving...')).not.toBeInTheDocument()
-  await user.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'Reset this scope' }))
-  await waitFor(() => expect(post).toHaveBeenCalledWith(
-    '/api/channel/model_priority/reset',
-    { model: 'model-alpha', group: 'default', revision: 'alpha-default-priority-v1-saved' },
-    expect.anything()
-  ))
+  await user.click(
+    within(await screen.findByRole('alertdialog')).getByRole('button', {
+      name: 'Reset this scope',
+    })
+  )
+  await waitFor(() =>
+    expect(post).toHaveBeenCalledWith(
+      '/api/channel/model_priority/reset',
+      {
+        model: 'model-alpha',
+        group: 'default',
+        revision: 'alpha-default-priority-v1-saved',
+      },
+      expect.anything()
+    )
+  )
   expect((await screen.findAllByText('Saving...'))[0]).toBeVisible()
   await act(async () => releasePriorityReset())
-  await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument())
+  await waitFor(() =>
+    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument()
+  )
 })
 
 test('a transient routing catalog failure masks rows and retry preserves the selected scope and priority Undo', async () => {
@@ -2617,57 +3034,111 @@ test('a transient routing catalog failure masks rows and retry preserves the sel
   const fixture = renderModelsPage()
   await user.click(await screen.findByRole('combobox', { name: 'Group' }))
   await user.click(screen.getByRole('option', { name: 'premium' }))
-  await user.click(screen.getByRole('button', { name: 'Expand Keys for model-alpha' }))
-  fireEvent.keyDown(await screen.findByRole('button', { name: 'Reorder channel 30' }), { key: 'ArrowUp' })
+  await user.click(
+    screen.getByRole('button', { name: 'Expand Keys for model-alpha' })
+  )
+  fireEvent.keyDown(
+    await screen.findByRole('button', { name: 'Reorder channel 30' }),
+    { key: 'ArrowUp' }
+  )
   await screen.findByRole('button', { name: 'Undo' })
   await waitFor(() => expect(fixture.client.isFetching()).toBe(0))
   fixture.failCatalog()
   await act(async () => {
-    await fixture.client.invalidateQueries({ queryKey: modelChannelPriorityQueryKeys.models({ userId: 7, role: 10, canRead: true, canWrite: true }) })
+    await fixture.client.invalidateQueries({
+      queryKey: modelChannelPriorityQueryKeys.models({
+        userId: 7,
+        role: 10,
+        canRead: true,
+        canWrite: true,
+      }),
+    })
   })
   expect(await screen.findByText('Catalog refresh failed')).toBeVisible()
   expect(screen.queryByRole('article')).not.toBeInTheDocument()
-  expect(screen.queryByRole('combobox', { name: 'Group' })).not.toBeInTheDocument()
+  expect(
+    screen.queryByRole('combobox', { name: 'Group' })
+  ).not.toBeInTheDocument()
   expect(screen.queryByRole('button', { name: 'Undo' })).not.toBeInTheDocument()
   await user.click(screen.getByRole('button', { name: 'Retry' }))
   const undo = await screen.findByRole('button', { name: 'Undo' })
-  expect(screen.getByRole('combobox', { name: 'Group' })).toHaveTextContent('premium')
-  expect(screen.getByRole('button', { name: 'Collapse Keys for model-alpha' })).toHaveAttribute('aria-expanded', 'true')
+  expect(screen.getByRole('combobox', { name: 'Group' })).toHaveTextContent(
+    'premium'
+  )
+  expect(
+    screen.getByRole('button', { name: 'Collapse Keys for model-alpha' })
+  ).toHaveAttribute('aria-expanded', 'true')
   expect(undo).toBeEnabled()
   await user.click(undo)
-  await waitFor(() => expect(fixture.post).toHaveBeenLastCalledWith(
-    '/api/channel/model_priority/reorder',
-    { model: 'model-alpha', group: 'premium', revision: 'alpha-default-priority-v1-saved', restore: [{ id: 30, previous: 40, priority: null }] },
-    expect.anything()
-  ))
+  await waitFor(() =>
+    expect(fixture.post).toHaveBeenLastCalledWith(
+      '/api/channel/model_priority/reorder',
+      {
+        model: 'model-alpha',
+        group: 'premium',
+        revision: 'alpha-default-priority-v1-saved',
+        restore: [{ id: 30, previous: 40, priority: null }],
+      },
+      expect.anything()
+    )
+  )
 })
 
 test('routing identity changes, forbidden catalog reads and read revocation mask privileged content', async () => {
   const user = userEvent.setup()
   const fixture = renderModelsPage()
-  await user.click(await screen.findByRole('button', { name: 'Expand Keys for model-alpha' }))
+  await user.click(
+    await screen.findByRole('button', { name: 'Expand Keys for model-alpha' })
+  )
   await screen.findByRole('button', { name: 'Reorder channel 30' })
   fixture.holdCatalog()
-  await act(async () => useAuthStore.getState().auth.setUser({
-    id: 8, username: 'other-admin', role: 10,
-    permissions: { admin_permissions: { channel: { read: true, write: true } } },
-  }))
+  await act(async () =>
+    useAuthStore.getState().auth.setUser({
+      id: 8,
+      username: 'other-admin',
+      role: 10,
+      permissions: {
+        admin_permissions: { channel: { read: true, write: true } },
+      },
+    })
+  )
   expect(screen.queryByRole('article')).not.toBeInTheDocument()
   await act(async () => fixture.releaseCatalog())
-  await user.click(await screen.findByRole('button', { name: 'Expand Keys for model-alpha' }))
+  await user.click(
+    await screen.findByRole('button', { name: 'Expand Keys for model-alpha' })
+  )
   await screen.findByRole('button', { name: 'Reorder channel 30' })
   fixture.failCatalog(403)
   await act(async () => {
-    await fixture.client.invalidateQueries({ queryKey: modelChannelPriorityQueryKeys.models({ userId: 8, role: 10, canRead: true, canWrite: true }) })
+    await fixture.client.invalidateQueries({
+      queryKey: modelChannelPriorityQueryKeys.models({
+        userId: 8,
+        role: 10,
+        canRead: true,
+        canWrite: true,
+      }),
+    })
   })
   expect(await screen.findByRole('button', { name: 'Retry' })).toBeVisible()
-  expect(screen.queryByRole('article', { hidden: true })).not.toBeInTheDocument()
-  await act(async () => useAuthStore.getState().auth.setUser({
-    id: 8, username: 'other-admin', role: 10,
-    permissions: { admin_permissions: { channel: { read: false } } },
-  }))
-  await waitFor(() => expect(screen.queryByRole('tab', { name: 'Model routing' })).not.toBeInTheDocument())
-  expect(screen.queryByRole('button', { name: /Reorder channel/ })).not.toBeInTheDocument()
+  expect(
+    screen.queryByRole('article', { hidden: true })
+  ).not.toBeInTheDocument()
+  await act(async () =>
+    useAuthStore.getState().auth.setUser({
+      id: 8,
+      username: 'other-admin',
+      role: 10,
+      permissions: { admin_permissions: { channel: { read: false } } },
+    })
+  )
+  await waitFor(() =>
+    expect(
+      screen.queryByRole('tab', { name: 'Model routing' })
+    ).not.toBeInTheDocument()
+  )
+  expect(
+    screen.queryByRole('button', { name: /Reorder channel/ })
+  ).not.toBeInTheDocument()
 })
 
 test('a new session for the same routing administrator reloads priorities and discards the old Undo', async () => {
@@ -2690,25 +3161,41 @@ test('a new session for the same routing administrator reloads priorities and di
       auth: {
         ...state.auth,
         session: {
-          sid: 'replacement-routing-session', current: true, login_method: 'password',
-          ip: '', user_agent: '', created_at: 1, last_active_at: 1, expires_at: 2,
+          sid: 'replacement-routing-session',
+          current: true,
+          login_method: 'password',
+          ip: '',
+          user_agent: '',
+          created_at: 1,
+          last_active_at: 1,
+          expires_at: 2,
         },
       },
     }))
   })
   expect(screen.queryByRole('button', { name: 'Undo' })).not.toBeInTheDocument()
-  expect(screen.queryByRole('region', { name: 'Model priority' })).not.toBeInTheDocument()
+  expect(
+    screen.queryByRole('region', { name: 'Model priority' })
+  ).not.toBeInTheDocument()
   await user.click(
     await screen.findByRole('button', { name: 'Expand Keys for model-alpha' })
   )
   await screen.findByRole('button', { name: 'Reorder channel 30' })
-  expect(get.mock.calls.filter(([url]) => url === '/api/channel/model_priority/order')).toHaveLength(reads + 1)
+  expect(
+    get.mock.calls.filter(
+      ([url]) => url === '/api/channel/model_priority/order'
+    )
+  ).toHaveLength(reads + 1)
   expect(screen.queryByRole('button', { name: 'Undo' })).not.toBeInTheDocument()
 })
 
 test('the channel priority guide retains the model-priority precedence explanation', () => {
   render(<ChannelPriorityGuide open viewMode='table' onOpenChange={() => {}} />)
-  expect(screen.getByText('Model priority overrides channel priority for models with a saved model order.')).toBeVisible()
+  expect(
+    screen.getByText(
+      'Model priority overrides channel priority for models with a saved model order.'
+    )
+  ).toBeVisible()
 })
 
 test('channel-read denial falls back to metadata once', async () => {

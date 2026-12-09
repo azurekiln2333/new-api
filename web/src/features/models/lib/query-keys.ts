@@ -70,7 +70,8 @@ export const modelChannelPriorityQueryKeys = {
 /** Exact Key orders never share cache entries across scopes or sessions. */
 export const modelKeyRouteQueryKeys = {
   all: ['models', 'key-route'] as const,
-  model: (model: string) => [...modelKeyRouteQueryKeys.all, 'order', model] as const,
+  model: (model: string) =>
+    [...modelKeyRouteQueryKeys.all, 'order', model] as const,
   order: (
     model: string,
     group: string,

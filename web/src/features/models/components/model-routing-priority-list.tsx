@@ -346,7 +346,9 @@ export function ModelRoutingPriorityList(props: {
           'Remove overrides for this model and scope? Inherited priorities will apply.'
         )}
         confirmText={t('Reset this scope')}
-        disabled={!props.available || !props.identity.canWrite || !order.snapshot}
+        disabled={
+          !props.available || !props.identity.canWrite || !order.snapshot
+        }
         isLoading={order.saving}
         handleConfirm={() => {
           if (resetRevision === null) return

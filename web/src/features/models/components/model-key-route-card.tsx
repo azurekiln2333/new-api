@@ -73,9 +73,13 @@ export function ModelKeyRouteCard(props: {
     () => typeof IntersectionObserver === 'undefined'
   )
   const [expanded, setExpanded] = useState(false)
-  const [selectedPriorityScope, setSelectedPriorityScope] = useState(props.group)
+  const [selectedPriorityScope, setSelectedPriorityScope] = useState(
+    props.group
+  )
   const [resetRevision, setResetRevision] = useState<string | null>(null)
-  const priorityScopes = [...new Set(['', ...props.groups, ...props.overrideScopes])]
+  const priorityScopes = [
+    ...new Set(['', ...props.groups, ...props.overrideScopes]),
+  ]
     .filter((value) => value !== 'auto')
     .sort((left, right) => {
       if (left === '') return -1
@@ -85,7 +89,9 @@ export function ModelKeyRouteCard(props: {
   const priorityScope = priorityScopes.includes(selectedPriorityScope)
     ? selectedPriorityScope
     : props.group
-  const hasPriorityOverrides = props.overrideScopes.some((scope) => scope !== 'auto')
+  const hasPriorityOverrides = props.overrideScopes.some(
+    (scope) => scope !== 'auto'
+  )
   const priorityScopeOptions = priorityScopes.map((value) => ({
     value,
     label: value === '' ? t('All Groups') : value,
@@ -253,38 +259,43 @@ export function ModelKeyRouteCard(props: {
                 className='min-w-0 space-y-3 border-t pt-4'
               >
                 <h3 className='text-sm font-medium'>{t('Channel priority')}</h3>
-                {props.available && props.group === '' && priorityScopeOptions.length > 1 && (
-                  <div className='flex max-w-xs flex-col gap-2'>
-                    <Label htmlFor={priorityScopeId}>{t('Scope')}</Label>
-                    <Select
-                      value={priorityScope}
-                      items={priorityScopeOptions}
-                      onValueChange={(value) => {
-                        if (value !== null) setSelectedPriorityScope(value)
-                      }}
-                    >
-                      <SelectTrigger id={priorityScopeId} className='w-full'>
-                        <SelectValue>
-                          {priorityScope === '' ? t('All Groups') : priorityScope}
-                        </SelectValue>
-                      </SelectTrigger>
-                      <SelectContent>
-                        <SelectGroup>
-                          {priorityScopes.map((value) => (
-                            <SelectItem key={value} value={value}>
-                              {value === '' ? t('All Groups') : value}
-                            </SelectItem>
-                          ))}
-                        </SelectGroup>
-                      </SelectContent>
-                    </Select>
-                  </div>
-                )}
-                {priorityScope !== '' && !props.groups.includes(priorityScope) && (
-                  <p className='text-muted-foreground text-xs'>
-                    {t('This saved scope has no current model channels')}
-                  </p>
-                )}
+                {props.available &&
+                  props.group === '' &&
+                  priorityScopeOptions.length > 1 && (
+                    <div className='flex max-w-xs flex-col gap-2'>
+                      <Label htmlFor={priorityScopeId}>{t('Scope')}</Label>
+                      <Select
+                        value={priorityScope}
+                        items={priorityScopeOptions}
+                        onValueChange={(value) => {
+                          if (value !== null) setSelectedPriorityScope(value)
+                        }}
+                      >
+                        <SelectTrigger id={priorityScopeId} className='w-full'>
+                          <SelectValue>
+                            {priorityScope === ''
+                              ? t('All Groups')
+                              : priorityScope}
+                          </SelectValue>
+                        </SelectTrigger>
+                        <SelectContent>
+                          <SelectGroup>
+                            {priorityScopes.map((value) => (
+                              <SelectItem key={value} value={value}>
+                                {value === '' ? t('All Groups') : value}
+                              </SelectItem>
+                            ))}
+                          </SelectGroup>
+                        </SelectContent>
+                      </Select>
+                    </div>
+                  )}
+                {priorityScope !== '' &&
+                  !props.groups.includes(priorityScope) && (
+                    <p className='text-muted-foreground text-xs'>
+                      {t('This saved scope has no current model channels')}
+                    </p>
+                  )}
                 <ModelRoutingPriorityList
                   key={JSON.stringify([props.model, priorityScope])}
                   model={props.model}
