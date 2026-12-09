@@ -410,7 +410,7 @@ func TestChannelUpdateOptionalModelsPersistsAndPublishesRouting(t *testing.T) {
 			channel := &model.Channel{
 				Name: t.Name(), Type: constant.ChannelTypeOpenAI, Status: common.ChannelStatusEnabled,
 				Key: "sk-optional-public\nsk-optional-bound\nsk-optional-denied", Models: originalModels, Group: "default",
-				ModelMapping: common.GetPointer(`{"optional-model-b":"Optional-Upstream"}`),
+				ModelMapping:  common.GetPointer(`{"optional-model-b":"Optional-Upstream"}`),
 				OtherSettings: `{"group_models":{"default":["optional-model-a","optional-model-b"]}}`,
 				ChannelInfo: model.ChannelInfo{
 					IsMultiKey: true, MultiKeySize: 3,

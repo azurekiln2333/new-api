@@ -138,9 +138,9 @@ test('optional channel models show Ready for a valid empty catalog while missing
     key: 'optional-create-key',
     models: '',
   }
-  expect(getChannelConfigurationState(values, {}, false).sections.connection).toBe(
-    'ready'
-  )
+  expect(
+    getChannelConfigurationState(values, {}, false).sections.connection
+  ).toBe('ready')
   expect(
     getChannelConfigurationState({ ...values, key: '' }, {}, true).sections
       .connection
@@ -157,17 +157,19 @@ test('optional channel models show Ready for a valid empty catalog while missing
 
 test('optional channel models create an empty catalog and reopen it without selecting suggested models', async () => {
   pluginOptions = []
-  const post = vi.spyOn(api, 'post').mockImplementation(async (url, payload) => {
-    expect(url).toBe('/api/channel')
-    const channel = (payload as { channel: { name: string; models: string } })
-      .channel
-    editingChannel = {
-      ...editingChannel,
-      name: channel.name,
-      models: channel.models,
-    }
-    return { data: { success: true, data: { ids: [editingChannel.id] } } }
-  })
+  const post = vi
+    .spyOn(api, 'post')
+    .mockImplementation(async (url, payload) => {
+      expect(url).toBe('/api/channel')
+      const channel = (payload as { channel: { name: string; models: string } })
+        .channel
+      editingChannel = {
+        ...editingChannel,
+        name: channel.name,
+        models: channel.models,
+      }
+      return { data: { success: true, data: { ids: [editingChannel.id] } } }
+    })
   const user = userEvent.setup()
   const view = render(<ConfigurationHarness />)
   await user.click(screen.getByRole('option', { name: 'OpenAI Built-in #1' }))
@@ -229,16 +231,18 @@ test.each(['root', 'routing operator'])(
         },
       })
     }
-    const put = vi.spyOn(api, 'put').mockImplementation(async (_url, payload) => {
-      const update = payload as Partial<Channel>
-      editingChannel = channelSchema.parse({
-        ...editingChannel,
-        ...update,
-        // The server keeps an existing scalar when its wire value is null.
-        other: update.other ?? editingChannel.other,
+    const put = vi
+      .spyOn(api, 'put')
+      .mockImplementation(async (_url, payload) => {
+        const update = payload as Partial<Channel>
+        editingChannel = channelSchema.parse({
+          ...editingChannel,
+          ...update,
+          // The server keeps an existing scalar when its wire value is null.
+          other: update.other ?? editingChannel.other,
+        })
+        return { data: { success: true } }
       })
-      return { data: { success: true } }
-    })
     const user = userEvent.setup()
     render(<ConfigurationHarness currentRow={editingChannel} />)
     await screen.findByDisplayValue('Existing channel')
@@ -281,7 +285,9 @@ test.each(['root', 'routing operator'])(
     expect(reopened.getByRole('combobox')).toHaveValue('')
     expect(reopened.queryByRole('button', { name: 'custom-model' })).toBeNull()
     expect(screen.getByRole('button', { name: 'Clear All' })).toBeDisabled()
-    expect(editingChannel.model_mapping).toBe('{"custom-model":"Exact-Upstream"}')
+    expect(editingChannel.model_mapping).toBe(
+      '{"custom-model":"Exact-Upstream"}'
+    )
     expect(editingChannel.base_url).toBe('https://saved.example')
   }
 )
@@ -301,11 +307,15 @@ test.each(['cancel', 'failed save'])(
       await user.click(screen.getByRole('button', { name: 'Update Channel' }))
       await waitFor(() => expect(put).toHaveBeenCalledTimes(1))
       await waitFor(() =>
-        expect(screen.getByRole('button', { name: 'Update Channel' })).toBeEnabled()
+        expect(
+          screen.getByRole('button', { name: 'Update Channel' })
+        ).toBeEnabled()
       )
       expect(screen.getByRole('dialog', { name: 'Edit Channel' })).toBeVisible()
       expect(
-        within(screen.getByRole('group', { name: 'Models' })).getByRole('combobox')
+        within(screen.getByRole('group', { name: 'Models' })).getByRole(
+          'combobox'
+        )
       ).toHaveValue('')
     }
     await user.click(screen.getByRole('button', { name: 'Cancel' }))
