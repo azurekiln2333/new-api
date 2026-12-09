@@ -170,13 +170,18 @@ describe('effective subscription users table', () => {
   it('Generate codes opens the existing redemption drawer with the selected plan and code-only policy survives editing', async () => {
     const plan = { id: 7, title: 'Launch Pro', price_amount: 5, currency: 'USD', duration_unit: 'day', duration_value: 7, quota_reset_period: 'never', enabled: true, redeem_only: true, sort_order: 0, max_purchase_per_user: 1, total_amount: 5000 }
     vi.mocked(api.get).mockImplementation(async (url) => {
-      if (url === '/api/subscription/admin/plans') return { data: { success: true, data: [{ plan }] } }
-      if (url === '/api/option/') return { data: { success: true, data: [
-        { key: 'payment_setting.compliance_confirmed', value: 'true' },
-        { key: 'payment_setting.compliance_terms_version', value: 'v1' },
-      ] } }
+      if (url === '/api/subscription/admin/plans') {
+        return { data: { success: true, data: [{ plan }] } }
+      }
+      if (url === '/api/option/') {
+        return { data: { success: true, data: [
+          { key: 'payment_setting.compliance_confirmed', value: 'true' },
+          { key: 'payment_setting.compliance_terms_version', value: 'v1' },
+        ] } }
+      }
       return { data: { success: true, data: [] } }
     })
+    const post = vi.spyOn(api, 'post').mockResolvedValue({ data: { success: true } })
     const put = vi.spyOn(api, 'put').mockResolvedValue({ data: { success: true } })
     const user = userEvent.setup()
     renderWithClient(<Subscriptions />)
@@ -184,9 +189,12 @@ describe('effective subscription users table', () => {
     const drawer = await screen.findByRole('dialog', { name: 'Create Redemption Code' })
     await waitFor(() => expect(within(drawer).getByRole('combobox', { name: 'Subscription plan' })).toHaveValue('Launch Pro'))
     expect(within(drawer).getByRole('combobox', { name: 'Type' })).toHaveValue('Subscription')
+    await waitFor(() => expect(within(drawer).getByRole('textbox', { name: 'Name' })).toHaveFocus())
     await user.keyboard('{Escape}')
     await waitFor(() => expect(drawer).not.toBeInTheDocument())
-    await user.click(screen.getByRole('button', { name: 'Edit', exact: true }))
+    expect(post).not.toHaveBeenCalled()
+    expect(put).not.toHaveBeenCalled()
+    await user.click(screen.getByRole('button', { name: 'Edit' }))
     const edit = await screen.findByRole('dialog', { name: 'Update plan info' })
     const policy = within(edit).getByRole('switch', { name: 'Redeem-code only' })
     expect(policy).toBeChecked()

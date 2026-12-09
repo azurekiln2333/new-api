@@ -277,7 +277,7 @@ test.each([false, true])(
     const copy = vi.spyOn(navigator.clipboard, 'writeText').mockResolvedValue()
     const row = await renderRedemptionsPage(mobile, detailCode)
     if (!mobile) {
-      expect(screen.getByRole('columnheader', { name: 'Type', exact: true })).toBeVisible()
+      expect(screen.getByRole('columnheader', { name: 'Type' })).toBeVisible()
     }
     await user.click(
       within(row).getByRole('button', { name: 'Copy redemption code' })
@@ -330,12 +330,12 @@ test.each([false, true])('subscription codes display Type and plan instead of wa
 test('changing Type and plan in the existing toolbar updates the server-side selection', async () => {
   const user = userEvent.setup()
   await renderRedemptionsPage(false, { ...detailCode, kind: 'subscription', subscription_plan_id: 7 })
-  await user.click(screen.getByRole('button', { name: 'Type', exact: true }))
-  await user.click(await screen.findByRole('option', { name: 'Subscription', exact: true }))
+  await user.click(screen.getByRole('button', { name: 'Type' }))
+  await user.click(await screen.findByRole('option', { name: 'Subscription' }))
   await waitFor(() => expect(api.get).toHaveBeenCalledWith(expect.stringMatching(/kind=subscription/)))
   await user.keyboard('{Escape}')
-  await user.click(screen.getByRole('button', { name: 'Subscription plan', exact: true }))
-  await user.click(await screen.findByRole('option', { name: 'Launch Pro', exact: true }))
+  await user.click(screen.getByRole('button', { name: 'Subscription plan' }))
+  await user.click(await screen.findByRole('option', { name: 'Launch Pro' }))
   await waitFor(() => expect(api.get).toHaveBeenCalledWith(expect.stringMatching(/kind=subscription.*subscription_plan_id=7/)))
 })
 

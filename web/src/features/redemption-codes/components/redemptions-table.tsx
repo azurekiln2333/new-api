@@ -43,7 +43,7 @@ import {
   getRedemptionStatusOptions,
 } from '../constants'
 import { isRedemptionExpired } from '../lib'
-import type { Redemption } from '../types'
+import type { GetRedemptionsParams, Redemption } from '../types'
 import { DataTableBulkActions } from './data-table-bulk-actions'
 import { useRedemptionsColumns } from './redemptions-columns'
 import { RedemptionsDetailsDialog } from './redemptions-details-dialog'
@@ -116,7 +116,7 @@ export function RedemptionsTable() {
     queryFn: async () => {
       const hasFilter = globalFilter?.trim()
       const hasStatusFilter = statusFilterValue !== ''
-      const params = {
+      const params: GetRedemptionsParams = {
         p: pagination.pageIndex + 1,
         page_size: pagination.pageSize,
         kind: kindFilter,

@@ -17,7 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { zodResolver } from '@hookform/resolvers/zod'
-import { type FormEvent, useEffect, useState } from 'react'
+import { type FormEvent, useEffect, useRef, useState } from 'react'
 import { useForm } from 'react-hook-form'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
@@ -98,6 +98,7 @@ export function RedemptionsMutateDrawer({
   const { t } = useTranslation()
   const isUpdate = !!currentRow
   const redemptionId = currentRow?.id
+  const nameInputRef = useRef<HTMLInputElement>(null)
   const { triggerRefresh } = useRedemptions()
   const { exportBatch, openHistory } = useCodeExport()
   const [plans, setPlans] = useState<PlanRecord[]>([])
@@ -315,7 +316,10 @@ export function RedemptionsMutateDrawer({
 
   return (
     <Sheet open={open} onOpenChange={onOpenChange}>
-      <SheetContent className={sideDrawerContentClassName('sm:max-w-[600px]')}>
+      <SheetContent
+        className={sideDrawerContentClassName('sm:max-w-[600px]')}
+        initialFocus={initialPlanId && !isUpdate ? nameInputRef : undefined}
+      >
         <SheetHeader className={sideDrawerHeaderClassName()}>
           <SheetTitle>
             {isUpdate
@@ -391,7 +395,14 @@ export function RedemptionsMutateDrawer({
                     <FormItem>
                       <FormLabel>{t('Name')}</FormLabel>
                       <FormControl>
-                        <Input {...field} placeholder={t('Enter a name')} />
+                        <Input
+                          {...field}
+                          ref={(element) => {
+                            field.ref(element)
+                            nameInputRef.current = element
+                          }}
+                          placeholder={t('Enter a name')}
+                        />
                       </FormControl>
                       <FormDescription>
                         {t('Name for this redemption code (1-20 characters)')}

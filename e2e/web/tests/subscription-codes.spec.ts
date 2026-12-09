@@ -43,6 +43,17 @@ test('admin generates subscription codes in the shared drawer and a user redeems
     const drawer = page.getByRole('dialog', { name: 'Create Redemption Code', exact: true })
     await expect(drawer.getByRole('combobox', { name: 'Type', exact: true })).toHaveValue('Subscription')
     await expect(drawer.getByRole('combobox', { name: 'Subscription plan', exact: true })).toHaveValue(title)
+    await expect(drawer.getByRole('textbox', { name: 'Name', exact: true })).toBeFocused()
+    await page.keyboard.press('Escape')
+    await expect(drawer).not.toBeVisible()
+    const cancelled = await apiRequest<{ items: Code[]; total: number }>(page, '/api/redemption/', {
+      params: { kind: 'subscription', subscription_plan_id: plan!.id, page_size: 100 },
+    })
+    expect(cancelled.data?.total).toBe(0)
+    expect(cancelled.data?.items).toEqual([])
+    await row.getByRole('button', { name: 'Generate codes', exact: true }).click()
+    await expect(drawer.getByRole('combobox', { name: 'Subscription plan', exact: true })).toHaveValue(title)
+    await expect(drawer.getByRole('textbox', { name: 'Name', exact: true })).toBeFocused()
     await drawer.getByRole('textbox', { name: 'Name', exact: true }).fill(`batch-${suffix}`)
     await drawer.getByRole('spinbutton', { name: 'Quantity', exact: true }).fill('2')
     await drawer.getByRole('button', { name: 'Save changes', exact: true }).click()
