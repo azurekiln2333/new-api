@@ -51,6 +51,15 @@ validation/failure/cancel and atomic addition metadata semantics.
 - R21. Remove the hero kicker containing The Azure Kiln and its orange indicator above the main heading. Remove the visible KILN TEMP label while retaining the temperature value, gauge, state and accessible labels.
 - R22. Make the public header site title and the Model Square, Rankings and About links bold in desktop and mobile navigation. Scope the three links by their existing route identities; preserve dynamic visibility, destinations and every other control.
 
+## Channel visibility, loading and log metadata additions — 2026-12-09
+
+- R23. Exclude hidden channels from the channel/model routing page and channel dropdowns, including general usage logs and Playground. Models supplied only by hidden channels are absent from the routing page; a model also supplied by a visible channel remains with that visible source. This extends R6's display scope while preserving automatic relay eligibility, status and billing. Channel management retains its explicit Hidden filter and Unhide operation.
+- R24. Optimize channel dropdown and Playground loading with many channels. Preserve search, pagination, selected-channel identity, current authorization, model/Key eligibility, cancellation and failure/retry behavior. Measure before/after latency, query/request counts and payload size on the same deterministic dataset in Actions; report the measured factor against the user's requested 100000x target rather than claiming an unmeasured speedup.
+- R25. General usage-log cards display a selected Key's nonempty Name first, otherwise its nonempty Remark, otherwise the existing numeric Key indicator. Match stable allocation identity and preserve administrator-only metadata boundaries. Long Chinese, Latin and unbroken names/remarks must remain inside desktop/mobile card boundaries; preserve the layout and access to the full value.
+- R26. Make channel model configuration optional on both create and edit. Empty models must save; explicitly clearing a saved list must persist, while an omitted models field keeps the saved list. Preserve the existing empty-catalog behavior (no automatic model route), never interpret empty as a wildcard, and retain mapping/Key configuration and all unrelated validation.
+
+Acceptance for R23–R26 requires focused backend/frontend regressions and real browser evidence, including hidden/visible shared models, selected hidden IDs, hide/unhide refresh, empty create/clear/omitted update, name/remark/index precedence and narrow cards with maximum-length metadata. Database-affecting paths require the real SQLite/MySQL/PostgreSQL matrix. Existing takeover deliveries remain active in parallel.
+
 ## Original background
 
 The main checkout was clean at `0029006ec`, 51 commits behind the fetched remote. It has been fast-forwarded to released source `3daac17130ddb2e1d271b14395dcd5181324064f`. Release run `47905580324` succeeded for that source. Twenty-five older Trellis tasks exist, but no task was active before this takeover; their statuses alone do not determine what remains unfinished.

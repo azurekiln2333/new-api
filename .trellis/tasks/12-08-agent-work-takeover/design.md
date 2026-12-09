@@ -60,6 +60,16 @@ The candidate slice owns only the leaf editor, its two existing regression suite
 
 ## Known integration risks
 
+### Current channel additions
+
+R23–R26 use separate feature worktrees from current main. The display predicate belongs in routing/catalog/option reads, including selected-ID hydration; it must not silently change the shared relay eligibility contract. Existing general-log dropdown search is already bounded and must be reused. Playground currently materializes every channel/model at mount, so investigate bounded lazy reads and selected-channel hydration with current identity/group/permissions and AbortSignal before adding any cache. Preserve authoritative eligibility errors and avoid partial successful catalogs.
+
+For log Key labels, use the selected stable allocation snapshot, never reconstruct a Key from a reordered index or add one database request per log/card. Name/Remark remain non-secret administrator metadata; old logs without metadata retain their numeric indicator. Reuse the current card and bounded text/tooltip composition.
+
+For optional models, remove the form's minimum-length rule and distinguish omitted update data from an explicit empty string in the channel update request. The atomic update, abilities refresh, audit and cache path must persist the empty list together; unrelated fields retain their existing patch semantics. No new wildcard routing mode or database schema is required.
+
+Independent implementers own disjoint feature trees. Root integrates reviewed slices, runs source-bound hosted checks, and records measured performance rather than substituting pagination bounds for latency evidence.
+
 The old notes report GitHub artifact-download TLS failures; diagnose the actual download when needed and use available CI evidence without changing system proxy configuration. Pi panes show upstream connection failures; distinguish a stopped request from completed work before recovery. The old watcher can repeatedly send continuation prompts, so establish one named owner before starting any replacement monitor.
 
 The raw-log work has two separate blockers: absent browser helpers and an old locale-authoring instruction conflict. Resolve it against the current i18n skill and session authorization when that slice is scheduled; do not silently omit translations or widen into unrelated locale changes.
