@@ -87,13 +87,14 @@ test('R25 selected Key snapshots keep Name, Remark and numeric fallbacks inside 
     if (!selected || !sibling) throw new Error('Two distinct stable allocations are required')
     expect(selected.id).not.toBe(sibling.id)
     const fixtures = [
-      { name: '界'.repeat(255), remark: 'Name wins over this independent note', label: '界'.repeat(255) },
-      { name: '', remark: 'long account '.repeat(20).slice(0, 255), label: 'long account '.repeat(20).slice(0, 255) },
-      { name: '', remark: 'X'.repeat(255), label: 'X'.repeat(255) },
-      { name: '', remark: '', label: '1' },
-      { name: ' \t ', remark: 'Whitespace remains a name', label: ' \t ' },
+      { caseName: 'chinese', name: '界'.repeat(255), remark: 'Name wins over this independent note', label: '界'.repeat(255) },
+      { caseName: 'latin-name', name: 'N'.repeat(255), remark: 'The Latin Name wins over this note', label: 'N'.repeat(255) },
+      { caseName: 'latin-words', name: '', remark: 'long account '.repeat(20).slice(0, 255), label: 'long account '.repeat(20).slice(0, 255) },
+      { caseName: 'latin-remark', name: '', remark: 'X'.repeat(255), label: 'X'.repeat(255) },
+      { caseName: 'index', name: '', remark: '', label: '1' },
+      { caseName: 'whitespace', name: ' \t ', remark: 'Whitespace remains a name', label: ' \t ' },
     ]
-    const snapshots: Array<{ log: R25ConsumeLog; label: string; name: string; remark: string }> = []
+    const snapshots: Array<{ log: R25ConsumeLog; caseName: string; label: string; name: string; remark: string }> = []
     const seen = new Set<number>()
     let revision = selected.rev
     for (const fixture of fixtures) {
@@ -128,7 +129,7 @@ test('R25 selected Key snapshots keep Name, Remark and numeric fallbacks inside 
       expect(other.cache_tokens).toBe(4)
       expect(logged.other).not.toContain(credential)
       seen.add(logged.id)
-      snapshots.push({ log: logged, label: fixture.label, name: fixture.name, remark: fixture.remark })
+      snapshots.push({ log: logged, ...fixture })
     }
     const status = await apiRequest<{ revision: number; keys: KeyStatus[] }>(page, '/api/channel/multi_key/manage', {
       method: 'POST', data: { channel_id: channelId, action: 'get_key_status' },
@@ -177,19 +178,59 @@ test('R25 selected Key snapshots keep Name, Remark and numeric fallbacks inside 
     await page.setViewportSize({ width: 1440, height: 1000 })
     await page.goto(target)
     const first = snapshots[0]
-    const desktop = page.getByRole('row', { name: `Log Details #${first.log.id}`, exact: true })
-    const desktopKey = desktop.getByLabel(`Key ${first.label}`, { exact: true })
-    await expect(desktopKey).toBeVisible()
-    const channelCell = desktop.locator('[data-column-id="channel"]')
-    await expect.poll(() => channelCell.evaluate((element) => element.scrollWidth - element.clientWidth)).toBeLessThanOrEqual(1)
-    const tooltipTrigger = desktopKey.locator('xpath=ancestor-or-self::*[@data-slot="tooltip-trigger"][1]')
-    await tooltipTrigger.focus()
-    await expect(tooltipTrigger).toBeFocused()
-    const tooltip = page.getByRole('tooltip')
-    await expect(tooltip).toBeVisible()
-    expect(await tooltip.textContent()).toContain(first.label)
-    await expect.poll(() => tooltip.evaluate((element) => element.scrollWidth - element.clientWidth)).toBeLessThanOrEqual(1)
-    await page.screenshot({ path: testInfo.outputPath('r25-key-label-desktop.png'), fullPage: true })
+    const geometrySnapshots = snapshots.filter((snapshot) =>
+      ['chinese', 'latin-name', 'latin-remark'].includes(snapshot.caseName)
+    )
+    const rawMetadata = snapshots.flatMap((snapshot) => [snapshot.name, snapshot.remark]).filter((value) => value.trim() !== '')
+    for (const snapshot of geometrySnapshots) {
+      const desktop = page.getByRole('row', { name: `Log Details #${snapshot.log.id}`, exact: true })
+      const desktopKey = desktop.getByLabel(`Key ${snapshot.label}`, { exact: true })
+      await expect(desktopKey).toBeVisible()
+      const channelCell = desktop.locator('[data-column-id="channel"]')
+      await expect.poll(() => channelCell.evaluate((element) => element.scrollWidth - element.clientWidth)).toBeLessThanOrEqual(1)
+      const tooltipTrigger = desktopKey.locator('xpath=ancestor-or-self::*[@data-slot="tooltip-trigger"][1]')
+      await tooltipTrigger.focus()
+      await expect(tooltipTrigger).toBeFocused()
+      const tooltip = page.locator('[data-slot="tooltip-content"]').filter({
+        has: page.getByText(`${channelName} #${channelId}`, { exact: true }),
+      })
+      await expect(tooltip).toHaveCount(1)
+      await expect(tooltip).toBeVisible()
+      expect(await tooltip.textContent()).toContain(snapshot.label)
+      await expect.poll(() => tooltip.evaluate((element) => element.scrollWidth - element.clientWidth)).toBeLessThanOrEqual(1)
+      const tooltipBounds = await tooltip.boundingBox()
+      if (!tooltipBounds) throw new Error('The full-value tooltip needs visible viewport bounds')
+      expect(tooltipBounds.x).toBeGreaterThanOrEqual(0)
+      expect(tooltipBounds.x + tooltipBounds.width).toBeLessThanOrEqual(1441)
+      const screenshotSuffix = snapshot === first ? '' : `-${snapshot.caseName}`
+      await page.screenshot({ path: testInfo.outputPath(`r25-key-label-desktop${screenshotSuffix}.png`), fullPage: true })
+      await page.keyboard.press('Escape')
+      await expect(tooltip).toHaveCount(0)
+    }
+    await page.getByRole('button', { name: 'Hide', exact: true }).click()
+    const hiddenDesktop = page.getByRole('row', { name: `Log Details #${first.log.id}`, exact: true })
+    await hiddenDesktop.locator('[data-column-id="channel"] [data-slot="tooltip-trigger"]').focus()
+    const hiddenTooltip = page.locator('[data-slot="tooltip-content"]').filter({
+      has: page.getByText(`#${channelId}`, { exact: true }),
+    })
+    await expect(hiddenTooltip).toHaveCount(1)
+    await expect(hiddenTooltip).toBeVisible()
+    const hiddenDesktopHTML = await page.locator('body').evaluate((element) => element.outerHTML)
+    const hiddenDesktopAttributes = await page.locator('[title], [aria-label]').evaluateAll((elements) => elements.flatMap((element) => [element.getAttribute('title'), element.getAttribute('aria-label')]))
+    for (const value of rawMetadata) {
+      expect(hiddenDesktopHTML).not.toContain(value)
+      expect(hiddenDesktopAttributes.join('\n')).not.toContain(value)
+      await expect(page.getByTitle(`Click to copy: ${value}`, { exact: true })).toHaveCount(0)
+    }
+    for (const snapshot of snapshots) {
+      expect(hiddenDesktopAttributes).not.toContain(`Key ${snapshot.label}`)
+    }
+    await expect(hiddenTooltip.getByRole('button', { name: 'Copy to clipboard', exact: true })).toHaveCount(0)
+    await expect(page.getByRole('button', { name: /^Channel:/ })).toHaveCount(0)
+    await page.keyboard.press('Escape')
+    await expect(hiddenTooltip).toHaveCount(0)
+    await page.getByRole('button', { name: 'Show', exact: true }).click()
+    await expect(hiddenDesktop.getByLabel(`Key ${first.label}`, { exact: true })).toBeVisible()
 
     for (const width of [320, 375]) {
       await page.setViewportSize({ width, height: 844 })
@@ -197,6 +238,7 @@ test('R25 selected Key snapshots keep Name, Remark and numeric fallbacks inside 
       await expect(page.getByRole('button', { name: 'Card view', exact: true })).toHaveAttribute('aria-pressed', 'true')
       for (const snapshot of snapshots) {
         const row = page.getByRole('group', { name: `Log Details #${snapshot.log.id}`, exact: true })
+        await expect(row).toBeVisible()
         const key = row.locator('[aria-label]').filter({ hasText: snapshot.label })
         // Attribute equality preserves tabs and deliberate spaces; accessible
         // name matching intentionally normalizes those whitespace characters.
@@ -225,7 +267,10 @@ test('R25 selected Key snapshots keep Name, Remark and numeric fallbacks inside 
           const copied = await page.evaluate(() => navigator.clipboard.readText())
           return copied.includes(snapshot.label) && copied.includes(`${channelName} #${channelId}`)
         }).toBe(true)
-        if (snapshot === first) await page.screenshot({ path: testInfo.outputPath(`r25-key-label-${width}-full.png`), fullPage: true })
+        if (geometrySnapshots.includes(snapshot)) {
+          const screenshotSuffix = snapshot === first ? '' : `-${snapshot.caseName}`
+          await page.screenshot({ path: testInfo.outputPath(`r25-key-label-${width}-full${screenshotSuffix}.png`), fullPage: true })
+        }
         await page.keyboard.press('Escape')
         await expect(dialog).toHaveCount(0)
         await expect(channel).toBeFocused()
@@ -233,29 +278,77 @@ test('R25 selected Key snapshots keep Name, Remark and numeric fallbacks inside 
       }
       await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBeLessThanOrEqual(1)
       await page.screenshot({ path: testInfo.outputPath(`r25-key-label-${width}-card.png`), fullPage: true })
-      await page.getByRole('button', { name: 'Compact view', exact: true }).click()
-      const compact = page.getByRole('group', { name: `Log Details #${first.log.id}`, exact: true })
-      await expect(compact.getByLabel(`Key ${first.label}`, { exact: true })).toBeVisible()
-      const expand = compact.getByRole('button', { expanded: false })
-      await expand.click()
-      await expect(expand).toHaveAttribute('aria-expanded', 'true')
-      const facts = compact.locator('[data-slot="mobile-log-expanded"]')
-      expect(await facts.textContent()).toContain(first.label)
-      await expect.poll(() => facts.evaluate((element) => element.scrollWidth - element.clientWidth)).toBeLessThanOrEqual(1)
-      await compact.getByText('Full details', { exact: true }).click()
-      await compact.getByRole('button', { name: /^Channel:/ }).click()
-      const compactDialog = page.getByRole('dialog', { name: 'Channel', exact: true })
-      expect(await compactDialog.textContent()).toContain(first.label)
-      await compactDialog.getByRole('button', { name: 'Copy to clipboard', exact: true }).click()
-      await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toContain(first.label)
-      await page.keyboard.press('Escape')
-      await expect(compactDialog).toHaveCount(0)
       await page.getByRole('button', { name: 'Hide', exact: true }).click()
-      expect(await compact.evaluate((element) => element.outerHTML)).not.toContain(first.label)
-      await expect(compact.getByRole('button', { name: /^Channel:/ })).toHaveCount(0)
+      const hiddenCardHTML = await page.locator('body').evaluate((element) => element.outerHTML)
+      const hiddenCardAttributes = await page.locator('[title], [aria-label]').evaluateAll((elements) => elements.flatMap((element) => [element.getAttribute('title'), element.getAttribute('aria-label')]))
+      for (const value of rawMetadata) {
+        expect(hiddenCardHTML).not.toContain(value)
+        expect(hiddenCardAttributes.join('\n')).not.toContain(value)
+        await expect(page.getByTitle(`Click to copy: ${value}`, { exact: true })).toHaveCount(0)
+      }
+      for (const snapshot of snapshots) {
+        expect(hiddenCardAttributes).not.toContain(`Key ${snapshot.label}`)
+      }
+      await expect(page.getByRole('button', { name: /^Channel:/ })).toHaveCount(0)
+      await expect(page.getByRole('dialog', { name: 'Channel', exact: true })).toHaveCount(0)
       await page.getByRole('button', { name: 'Show', exact: true }).click()
-      await expect.poll(() => compact.evaluate((element) => element.scrollWidth - element.clientWidth)).toBeLessThanOrEqual(1)
-      await page.screenshot({ path: testInfo.outputPath(`r25-key-label-${width}-compact.png`), fullPage: true })
+      await expect(page.getByRole('group', { name: `Log Details #${first.log.id}`, exact: true }).getByLabel(`Key ${first.label}`, { exact: true })).toBeVisible()
+      await page.getByRole('button', { name: 'Compact view', exact: true }).click()
+      for (const snapshot of geometrySnapshots) {
+        const compact = page.getByRole('group', { name: `Log Details #${snapshot.log.id}`, exact: true })
+        await expect(compact.getByLabel(`Key ${snapshot.label}`, { exact: true })).toBeVisible()
+        await expect.poll(() => compact.evaluate((element) => element.scrollWidth - element.clientWidth)).toBeLessThanOrEqual(1)
+        const expand = compact.getByRole('button').and(compact.locator('[aria-expanded]'))
+        await expect(expand).toHaveAttribute('aria-expanded', 'false')
+        await expand.click()
+        await expect(expand).toHaveAttribute('aria-expanded', 'true')
+        const facts = compact.locator('[data-slot="mobile-log-expanded"]')
+        expect(await facts.textContent()).toContain(snapshot.label)
+        await expect.poll(() => facts.evaluate((element) => element.scrollWidth - element.clientWidth)).toBeLessThanOrEqual(1)
+        await compact.getByText('Full details', { exact: true }).click()
+        const compactChannel = compact.getByRole('button', { name: /^Channel:/ })
+        await compactChannel.click()
+        const compactDialog = page.getByRole('dialog', { name: 'Channel', exact: true })
+        await expect(compactDialog).toBeVisible()
+        expect(await compactDialog.textContent()).toContain(snapshot.label)
+        expect(await compactDialog.textContent()).toContain(`${channelName} #${channelId}`)
+        await expect.poll(() => compactDialog.evaluate((element) => element.scrollWidth - element.clientWidth)).toBeLessThanOrEqual(1)
+        const compactBounds = await compactDialog.boundingBox()
+        if (!compactBounds) throw new Error('The compact full-value dialog needs visible viewport bounds')
+        expect(compactBounds.x).toBeGreaterThanOrEqual(0)
+        expect(compactBounds.x + compactBounds.width).toBeLessThanOrEqual(width + 1)
+        await compactDialog.getByRole('button', { name: 'Copy to clipboard', exact: true }).click()
+        await expect.poll(async () => {
+          const copied = await page.evaluate(() => navigator.clipboard.readText())
+          return copied.includes(snapshot.label) && copied.includes(`${channelName} #${channelId}`)
+        }).toBe(true)
+        await page.keyboard.press('Escape')
+        await expect(compactDialog).toHaveCount(0)
+        await expect(compactChannel).toBeFocused()
+        await page.getByRole('button', { name: 'Hide', exact: true }).click()
+        expect(await compact.evaluate((element) => element.outerHTML)).not.toContain(snapshot.label)
+        await expect(compact.getByRole('button', { name: /^Channel:/ })).toHaveCount(0)
+        const hiddenCompactHTML = await page.locator('body').evaluate((element) => element.outerHTML)
+        const hiddenCompactAttributes = await page.locator('[title], [aria-label]').evaluateAll((elements) => elements.flatMap((element) => [element.getAttribute('title'), element.getAttribute('aria-label')]))
+        for (const value of rawMetadata) {
+          expect(hiddenCompactHTML).not.toContain(value)
+          expect(hiddenCompactAttributes.join('\n')).not.toContain(value)
+          await expect(page.getByTitle(`Click to copy: ${value}`, { exact: true })).toHaveCount(0)
+        }
+        for (const recorded of snapshots) {
+          expect(hiddenCompactAttributes).not.toContain(`Key ${recorded.label}`)
+        }
+        await expect(page.getByRole('button', { name: /^Channel:/ })).toHaveCount(0)
+        await expect(page.getByRole('dialog', { name: 'Channel', exact: true })).toHaveCount(0)
+        await page.getByRole('button', { name: 'Show', exact: true }).click()
+        await expect(compact.getByRole('button', { name: /^Channel:/ })).toBeVisible()
+        await expect.poll(() => compact.evaluate((element) => element.scrollWidth - element.clientWidth)).toBeLessThanOrEqual(1)
+        await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBeLessThanOrEqual(1)
+        const screenshotSuffix = snapshot === first ? '' : `-${snapshot.caseName}`
+        await page.screenshot({ path: testInfo.outputPath(`r25-key-label-${width}-compact${screenshotSuffix}.png`), fullPage: true })
+        await expand.click()
+        await expect(expand).toHaveAttribute('aria-expanded', 'false')
+      }
     }
   } finally {
     const cleanupErrors: unknown[] = []
