@@ -1039,14 +1039,20 @@ describe('ChannelDetailsDrawer', () => {
     {
       name: 'all equal effective sets share All despite whitelist order and duplicates',
       group: 'vip,default,trial',
-      groupModels: { vip: ['gpt-4o-mini', 'gpt-4o', 'gpt-4o-mini'], trial: ['gpt-4o', 'gpt-4o-mini'] },
+      groupModels: {
+        vip: ['gpt-4o-mini', 'gpt-4o', 'gpt-4o-mini'],
+        trial: ['gpt-4o', 'gpt-4o-mini'],
+      },
       labels: [['All']],
       models: [['gpt-4o-mini', 'gpt-4o']],
     },
     {
       name: 'partly equal sets share their group names in first appearance order',
       group: 'vip,trial,default',
-      groupModels: { trial: ['gpt-4o'], default: ['gpt-4o', 'gpt-4o-mini', 'gpt-4o'] },
+      groupModels: {
+        trial: ['gpt-4o'],
+        default: ['gpt-4o', 'gpt-4o-mini', 'gpt-4o'],
+      },
       labels: [['vip', 'default'], ['trial']],
       models: [['gpt-4o-mini', 'gpt-4o'], ['gpt-4o']],
     },
@@ -1073,19 +1079,29 @@ describe('ChannelDetailsDrawer', () => {
     },
   ])('$name', async (fixture) => {
     mockDetailApi(usageWithModels)
-    renderDrawer({ channel: {
-      ...channel, group: fixture.group, models: 'gpt-4o-mini,gpt-4o,gpt-4o-mini',
-      settings: JSON.stringify({ group_models: fixture.groupModels }),
-    } })
+    renderDrawer({
+      channel: {
+        ...channel,
+        group: fixture.group,
+        models: 'gpt-4o-mini,gpt-4o,gpt-4o-mini',
+        settings: JSON.stringify({ group_models: fixture.groupModels }),
+      },
+    })
     const groups = await screen.findByRole('region', { name: 'Groups' })
     const labels = within(groups).getAllByRole('term')
     const lists = within(groups).getAllByRole('definition')
     expect(labels).toHaveLength(fixture.labels.length)
     for (const [index, names] of fixture.labels.entries()) {
       for (const name of names) {
-        expect(within(labels[index]).getByText(name, { exact: true })).toBeVisible()
+        expect(
+          within(labels[index]).getByText(name, { exact: true })
+        ).toBeVisible()
       }
-      expect(within(lists[index]).queryAllByRole('listitem').map((item) => item.textContent)).toEqual(fixture.models[index])
+      expect(
+        within(lists[index])
+          .queryAllByRole('listitem')
+          .map((item) => item.textContent)
+      ).toEqual(fixture.models[index])
       if (!fixture.models[index].length) {
         expect(within(lists[index]).getByText('-')).toBeVisible()
       }
@@ -1097,22 +1113,40 @@ describe('ChannelDetailsDrawer', () => {
     const longModel = 'm'.repeat(255)
     const chineseModel = '模'.repeat(255)
     useAuthStore.getState().auth.setUser({
-      id: 8, username: 'reader', role: ROLE.ADMIN,
+      id: 8,
+      username: 'reader',
+      role: ROLE.ADMIN,
       permissions: { admin_permissions: { channel: { read: true } } },
     })
     mockDetailApi(usageWithModels)
-    renderDrawer({ channel: {
-      ...channel, group: `${longGroup},vip,private`, models: `${longModel},${chineseModel},private-model`,
-      settings: JSON.stringify({ group_models: { private: ['private-model'] } }),
-      channel_info: { ...channel.channel_info, is_multi_key: true, multi_key_size: 2,
-        multi_key_models: { '0': [longModel, chineseModel], '1': ['private-model'] }, multi_key_users: { '1': 8 } },
-    } })
+    renderDrawer({
+      channel: {
+        ...channel,
+        group: `${longGroup},vip,private`,
+        models: `${longModel},${chineseModel},private-model`,
+        settings: JSON.stringify({
+          group_models: { private: ['private-model'] },
+        }),
+        channel_info: {
+          ...channel.channel_info,
+          is_multi_key: true,
+          multi_key_size: 2,
+          multi_key_models: {
+            '0': [longModel, chineseModel],
+            '1': ['private-model'],
+          },
+          multi_key_users: { '1': 8 },
+        },
+      },
+    })
     const groups = await screen.findByRole('region', { name: 'Groups' })
     expect(within(groups).getAllByRole('definition')).toHaveLength(2)
     expect(within(groups).getByText(longGroup, { exact: true })).toBeVisible()
     expect(within(groups).getByText('vip', { exact: true })).toBeVisible()
     expect(within(groups).getByText(longModel, { exact: true })).toBeVisible()
-    expect(within(groups).getByText(chineseModel, { exact: true })).toBeVisible()
+    expect(
+      within(groups).getByText(chineseModel, { exact: true })
+    ).toBeVisible()
     expect(within(groups).queryByText('private-model')).not.toBeInTheDocument()
     expect(within(groups).queryByRole('button')).not.toBeInTheDocument()
   })
