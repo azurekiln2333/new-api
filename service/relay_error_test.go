@@ -250,6 +250,120 @@ func TestDecideRelayRetryReasons(t *testing.T) {
 	}
 }
 
+func TestRelayLogKeyLabelUsesSelectedAllocationSnapshot(t *testing.T) {
+	previousDB, previousLogDB := model.DB, model.LOG_DB
+	model.DB, model.LOG_DB = nil, nil
+	t.Cleanup(func() { model.DB, model.LOG_DB = previousDB, previousLogDB })
+
+	const selectedID int64 = 9007199254740993
+	const siblingID int64 = 9007199254740995
+	const credential = "r25-duplicate-credential-never-log"
+	for _, tc := range []struct {
+		name     string
+		keyName  string
+		remark   string
+		multiKey bool
+	}{
+		{name: "named allocation", keyName: "Primary account", remark: "Independent note", multiKey: true},
+		{name: "remark fallback", remark: "Fallback account", multiKey: true},
+		{name: "numeric fallback", multiKey: true},
+		{name: "intentional whitespace", keyName: " \t ", remark: "  note\nkept  ", multiKey: true},
+		{name: "single named allocation", keyName: "Single account"},
+		{name: "single remark allocation", remark: "Single note"},
+		{name: "single allocation without metadata"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			channel := &model.Channel{
+				Id: 68, Key: credential,
+				KeyEntryIDs:       []int64{selectedID},
+				KeyEntryRevisions: []int64{7},
+				KeyEntryNames:     map[int64]string{selectedID: tc.keyName, siblingID: "Unselected account"},
+				KeyEntryRemarks:   map[int64]string{selectedID: tc.remark, siblingID: "Unselected note"},
+			}
+			position := 0
+			if tc.multiKey {
+				channel.Key += "\n" + credential
+				channel.KeyEntryIDs = []int64{siblingID, selectedID}
+				channel.KeyEntryRevisions = []int64{3, 7}
+				channel.ChannelInfo = model.ChannelInfo{IsMultiKey: true, MultiKeySize: 2}
+				position = 1
+			}
+			selected, ok := channel.ChannelAllocationByPosition(position)
+			require.True(t, ok)
+			require.Equal(t, selectedID, selected.EntryID)
+			allocations := []model.ChannelAllocation{selected}
+			if tc.multiKey {
+				channel.KeyEntryIDs = []int64{selectedID, siblingID}
+				channel.KeyEntryRevisions = []int64{7, 3}
+				reordered, ok := channel.ChannelAllocationByPosition(0)
+				require.True(t, ok)
+				require.Equal(t, selectedID, reordered.EntryID)
+				allocations = append(allocations, reordered)
+			}
+			// The chosen allocation outlives a rename, reorder or deletion.
+			// Both credentials are equal, so credential text cannot identify it.
+			channel.KeyEntryNames[selectedID] = "Renamed after selection"
+			channel.KeyEntryRemarks[selectedID] = "Changed after selection"
+			delete(channel.KeyEntryNames, selectedID)
+			delete(channel.KeyEntryRemarks, selectedID)
+			channel.KeyEntryIDs = []int64{siblingID}
+			channel.KeyEntryRevisions = []int64{3}
+			channel.Key = credential
+
+			for _, allocation := range allocations {
+				c, _ := gin.CreateTestContext(httptest.NewRecorder())
+				c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+				common.SetContextKey(c, constant.ContextKeyChannelAllocation, allocation)
+				common.SetContextKey(c, constant.ContextKeyChannelId, channel.Id)
+				common.SetContextKey(c, constant.ContextKeyChannelKey, credential)
+				common.SetContextKey(c, constant.ContextKeyChannelIsMultiKey, tc.multiKey)
+				common.SetContextKey(c, constant.ContextKeyChannelMultiKeyIndex, allocation.Position)
+				failed := model.NewLogOther()
+				AppendRelayLogAdminInfo(c, nil, failed)
+				consumed := GenerateTextOtherInfo(c, &relaycommon.RelayInfo{}, 1, 1, 1, 0, 0, 0, 1)
+				for _, other := range []*model.LogOther{failed, consumed} {
+					values := other.Snapshot()
+					admin, ok := values["admin_info"].(map[string]any)
+					require.True(t, ok)
+					assert.Equal(t, "9007199254740993", admin["key_entry_id"], "stable IDs must remain exact strings beyond the JavaScript integer range")
+					assert.Equal(t, tc.keyName, admin["key_name"], "the selected snapshot keeps the original Name, including whitespace and empty strings")
+					assert.Equal(t, tc.remark, admin["key_remark"], "the selected snapshot keeps the original Remark independently of Name")
+					if tc.multiKey {
+						assert.Equal(t, true, admin["is_multi_key"])
+						assert.Equal(t, allocation.Position, admin["multi_key_index"])
+					} else {
+						assert.NotContains(t, admin, "multi_key_index", "an unnamed single Key must not acquire a numeric indicator")
+					}
+					for _, key := range []string{"key_entry_id", "key_name", "key_remark"} {
+						assert.NotContains(t, values, key, "Key metadata belongs only to admin_info")
+					}
+					stored := other.JSONString()
+					for _, unwanted := range []string{credential, "Unselected account", "Unselected note", "Renamed after selection", "Changed after selection"} {
+						assert.NotContains(t, stored, unwanted)
+					}
+				}
+			}
+		})
+	}
+}
+
+func TestRelayLogKeyLabelKeepsLegacyIndexWithoutAllocation(t *testing.T) {
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	common.SetContextKey(c, constant.ContextKeyChannelIsMultiKey, true)
+	common.SetContextKey(c, constant.ContextKeyChannelMultiKeyIndex, 3)
+	other := model.NewLogOther()
+
+	AppendRelayLogAdminInfo(c, nil, other)
+
+	admin, ok := other.Snapshot()["admin_info"].(map[string]any)
+	require.True(t, ok)
+	assert.Equal(t, true, admin["is_multi_key"])
+	assert.Equal(t, 3, admin["multi_key_index"])
+	for _, key := range []string{"key_entry_id", "key_name", "key_remark"} {
+		assert.NotContains(t, admin, key, "an index alone is not evidence of an allocation identity")
+	}
+}
+
 func TestRequestPolicyEventsReachLogAdminInfo(t *testing.T) {
 	previousAutoDisable := common.AutomaticDisableChannelEnabled
 	common.AutomaticDisableChannelEnabled = true

@@ -880,6 +880,62 @@ func TestFormatUserLogsStripsQuotaSaturation(t *testing.T) {
 	require.Contains(t, parsed, "model_price")
 }
 
+func TestLogKeyLabelSnapshotVisibility(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		admin map[string]any
+	}{
+		{
+			name: "selected allocation snapshot",
+			admin: map[string]any{
+				"is_multi_key": true, "multi_key_index": float64(3),
+				"key_entry_id": "9007199254740993", "key_name": "  Primary\naccount  ", "key_remark": "Independent note",
+			},
+		},
+		{
+			name:  "legacy index only",
+			admin: map[string]any{"is_multi_key": true, "multi_key_index": float64(3)},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			other := NewLogOther()
+			other.SetPublic("request_path", "/v1/chat/completions")
+			other.MergeAdmin(tc.admin)
+			stored := other.JSONString()
+			for _, viewer := range []struct {
+				name   string
+				format func([]*Log)
+				admin  bool
+			}{
+				{name: "ordinary self or token", format: func(logs []*Log) { formatUserLogs(logs, 0) }},
+				{name: "administrator including self row scope", format: FormatAdminLogs, admin: true},
+				{name: "root", format: FormatRootLogs, admin: true},
+			} {
+				t.Run(viewer.name, func(t *testing.T) {
+					logs := []*Log{{ChannelName: "Administrative channel", Other: stored}}
+					viewer.format(logs)
+					var projected map[string]any
+					require.NoError(t, common.UnmarshalJsonStr(logs[0].Other, &projected))
+					assert.Equal(t, "/v1/chat/completions", projected["request_path"])
+					if viewer.admin {
+						assert.Equal(t, tc.admin, projected["admin_info"], "projection must not rename, backfill or reinterpret historical Key metadata")
+					} else {
+						assert.NotContains(t, projected, "admin_info")
+						assert.Empty(t, logs[0].ChannelName)
+						for _, value := range []string{"9007199254740993", "Primary", "Independent note", "multi_key_index"} {
+							assert.NotContains(t, logs[0].Other, value)
+						}
+					}
+					for _, key := range []string{"key_entry_id", "key_name", "key_remark"} {
+						assert.NotContains(t, projected, key)
+					}
+					assert.Equal(t, stored, other.JSONString(), "a viewer projection cannot rewrite the stored snapshot")
+				})
+			}
+		})
+	}
+}
+
 func TestTaskPluginLogVisibilityIsRoleSeparated(t *testing.T) {
 	other := common.MapToJsonStr(map[string]any{
 		"model_price": 1.25,
