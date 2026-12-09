@@ -872,3 +872,47 @@ Original model JSON, subscription administration, channel test prompt, fingerpri
 Key groups/cost and deferred queues remain required. Keep unrelated untracked
 `.trellis/tasks/12-08-long-context-cpu/research/` intact. Recycle only after actual
 merge and successful publication; final global branch/PR cleanup remains pending.
+
+## Live delivery checkpoint — observed 2026-12-09 16:10 UTC
+
+- PR80 frontend baseline94ef produced actual behavioral failures in closed-page
+  loading, selected hydration, hide cancellation, log metadata-only requests and
+  fingerprint/selector behavior. Native fixed two test fixtures in9e293b61c and
+  applied source-bound hosted formatting in dabe5460d. Production is p4-owned
+  after its new-session600k source gate; only the frozen plan's feature/API/hook
+  and compatible selector composition is authorized. Report
+  pr80-94ef-frontend-red-review.md identifies real assertions separately from
+  missing exports and fixture errors.
+- PR67 dcfba0e3f reserves the SQLite writer before policy snapshot reads. Native
+  independent review accepted exact sourceCB8740A0; CI48340984018 is pending.
+  A separate MySQL-selected inference test panics from uninitialized i18n. Its
+  existing-file fixture initialization is released and awaiting root commit;
+  it is not solved by the SQLite production fix.
+- PR78 cbdfb01d5 now passed all four jobs in48330686054. Actual checkout09fbcfea
+  has31 browser cases with zero retries/failures/skips, accepted1440/375 screenshots
+  and real two-code download assertions. SQLite3.50.4/MySQL8.4.13/PostgreSQL16.16
+  redemption and management tests passed. Official migration output binds35
+  completed stages to current09fbcfea and released34eee3955; old released9117
+  evidence was not reused. Merge and publication are the next root steps.
+- PR84 subscription-admin tests were committed bf9fae06e after independent review.
+  Its dedicated subscription step completed with27 named behavioral failures
+  before the run was cancelled by a later push; build/typecheck passed. Head
+  d887b1015 retains needs:frontend but permits independently built browser checks
+  after frontend assertions fail. CI48343325169 is running. P5 is authorized for
+  the feature-local frontend grant/cancel/identity/error fixes; server plan filter
+  still awaits actual browser count failure. Native owns test curly/hosted format
+  fixes. Production/old23WIP ownership is not shared.
+- Current other heads: PR70 f431aef23, PR76 8192c8ec5, PR81 29bffd0e7,
+  PR82 4e5edd56f, PR83 a32effb56. PR70 browser passed; final two preview PNGs
+  still need inspection. PR82 browser failed at hiddenTooltip count before all17
+  images, under native diagnosis. PR83 new grouping case passed but unrelated
+  referral/smoke failures still prevent acceptance. Each final database result
+  and all required job results remain separately tracked.
+
+Pi sessions remain p2=01a25b29, p3=01a25b60, p4=01a25b70, p5=01a25b59, all
+newapi/gpt-6.1-sol/max. P3/P4 were fully preserved and reset after socket/101turns
+respectively. P2 is retrying temporary upstream-unavailable responses; this is
+not a429 and does not justify a flash switch. P5 sourcegate608337 and four test
+hashes were verified; no repeat context loading is needed. Full prompts, session
+backups, source releases and CI evidence remain in the existing Temp handoff
+directory. Keep supervision active through implementation and delivery.
