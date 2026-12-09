@@ -293,6 +293,7 @@ export function ModelKeyRouteCard(props: {
                   sessionId={props.sessionId}
                   hasOverrides={props.overrideScopes.includes(priorityScope)}
                   available={props.available}
+                  active={visible}
                 />
               </section>
             </div>

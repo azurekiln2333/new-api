@@ -26,7 +26,6 @@ import {
   createRootRoute,
   createRoute,
   createRouter,
-  redirect,
   RouterProvider,
 } from '@tanstack/react-router'
 import {
@@ -51,13 +50,11 @@ import type { Channel } from '@/features/channels/types'
 import { Models } from '@/features/models'
 import { modelChannelPriorityQueryKeys } from '@/features/models/lib/query-keys'
 import { MODEL_KEY_ROUTE_REFRESH_MS } from '@/features/models/hooks/use-model-key-route-order'
-import { MODELS_DEFAULT_SECTION } from '@/features/models/section-registry'
 import type {
   ModelChannelPriorityItem,
   ModelChannelPriorityModel,
   ModelChannelPriorityMove,
   ModelChannelPriorityOrder,
-  ModelChannelPriorityQueryIdentity,
   ModelChannelPriorityReset,
   ModelKeyRouteItem,
   ModelKeyRouteOrder,
@@ -78,6 +75,10 @@ import { useAuthStore } from '@/stores/auth-store'
 
 type ModelsBeforeLoad = (context: {
   params: { section: string }
+  search: { section?: 'priority'; filter?: string }
+}) => void
+
+type ModelsIndexBeforeLoad = (context: {
   search: { section?: 'priority'; filter?: string }
 }) => void
 
@@ -213,6 +214,7 @@ function renderModelsPage(
     holdReads?: boolean
     failRead?: boolean
     priorityOrder?: ModelChannelPriorityOrder
+    priorityFixtures?: ModelChannelPriorityOrder[]
     priorityConflict?: boolean
     failPrioritySave?: boolean
     holdPrioritySave?: boolean
@@ -244,6 +246,9 @@ function renderModelsPage(
   const priorityOrders = new Map<string, ModelChannelPriorityOrder>()
   if (options.priorityOrder) {
     priorityOrders.set(JSON.stringify([options.priorityOrder.model, options.priorityOrder.group]), options.priorityOrder)
+  }
+  for (const fixture of options.priorityFixtures ?? []) {
+    priorityOrders.set(JSON.stringify([fixture.model, fixture.group]), fixture)
   }
   let conflictPriority = options.priorityConflict ?? false
   const priorityMoves = [...(options.priorityMoves ?? [])]
@@ -412,7 +417,7 @@ function renderModelsPage(
     }
     return { data: { success: true, data: [] } }
   })
-  const post = vi.spyOn(api, 'post').mockImplementation(async (url, body, config) => {
+  const post = vi.spyOn(api, 'post').mockImplementation(async (url, body) => {
     if (url === '/api/channel/model_priority/reorder') {
       const request = body as ModelChannelPriorityMove
       if (!request.preview && holdPrioritySave) { holdPrioritySave = false; await prioritySaveGate }
@@ -424,13 +429,15 @@ function renderModelsPage(
       const scope = JSON.stringify([request.model, request.group])
       const previous = priorityOrders.get(scope)
       if (!previous) throw new Error('Priority scope was not loaded')
+      const priorityItem = previous.items.find((item) => item.id === 30)
+      if (!priorityItem) throw new Error('Priority channel was not loaded')
       const items: ModelChannelPriorityItem[] = request.restore
         ? previous.items.map((item) => request.restore?.some((change) => change.id === item.id)
             ? { ...item, all_groups_priority: null, group_priority: null, effective_priority: item.channel_priority, source: 'channel' }
             : item)
-        : [{ ...previous.items.find((item) => item.id === 30)!, all_groups_priority: request.group === '' ? 40 : null, group_priority: request.group === '' ? null : 40, effective_priority: 40, source: request.group === '' ? 'all_groups' : 'group' }, ...previous.items.filter((item) => item.id !== 30)]
+        : [{ ...priorityItem, all_groups_priority: request.group === '' ? 40 : null, group_priority: request.group === '' ? null : 40, effective_priority: 40, source: request.group === '' ? 'all_groups' : 'group' }, ...previous.items.filter((item) => item.id !== 30)]
       items.sort((left, right) => right.effective_priority - left.effective_priority)
-      const result = (request.preview ? priorityMoves[0] : priorityMoves.shift()) ?? { ...previous, revision: `${request.revision}-saved`, items, changes: request.restore ? [] : [{ id: 30, previous: null, priority: 40 }] }
+      const result: ModelChannelPriorityOrder = (request.preview ? priorityMoves[0] : priorityMoves.shift()) ?? { ...previous, revision: `${request.revision}-saved`, items, changes: request.restore ? [] : [{ id: 30, previous: null, priority: 40 }] }
       if (!request.preview) {
         if (options.keyOrderAfterPriority) serverOrder = options.keyOrderAfterPriority
         priorityOrders.set(scope, result)
@@ -444,7 +451,7 @@ function renderModelsPage(
       const scope = JSON.stringify([request.model, request.group])
       const previous = priorityOrders.get(scope)
       if (!previous) throw new Error('Priority scope was not loaded')
-      const result = { ...previous, revision: `${request.revision}-reset`, items: previous.items.map((item) => {
+      const result: ModelChannelPriorityOrder = { ...previous, revision: `${request.revision}-reset`, items: previous.items.map((item) => {
         const inherited = request.group === '' ? null : item.all_groups_priority
         return { ...item, all_groups_priority: inherited, group_priority: null, effective_priority: inherited ?? item.channel_priority, source: inherited === null ? 'channel' : 'all_groups' }
       }), changes: [] }
@@ -538,23 +545,23 @@ function renderModelsPage(
   const modelsRoute = createRoute({
     getParentRoute: () => authenticated,
     path: 'models/$section',
+    beforeLoad: ModelsSectionRoute.options.beforeLoad as ModelsBeforeLoad,
+    validateSearch: ModelsSectionRoute.options.validateSearch,
     component: Models,
   })
   const indexRoute = createRoute({
     getParentRoute: () => authenticated,
     path: 'models/',
-    beforeLoad: () => {
-      throw redirect({
-        to: '/models/$section',
-        params: { section: MODELS_DEFAULT_SECTION },
-      })
-    },
+    beforeLoad: ModelsIndexRoute.options.beforeLoad as ModelsIndexBeforeLoad,
+    validateSearch: ModelsIndexRoute.options.validateSearch,
   })
   const router = createRouter({
     routeTree: root.addChildren([
       authenticated.addChildren([indexRoute, modelsRoute]),
     ]),
-    history: createMemoryHistory({ initialEntries: ['/models/'] }),
+    history: createMemoryHistory({
+      initialEntries: [options.initialPath ?? '/models/'],
+    }),
   })
   const page = (
     <QueryClientProvider client={client}>
@@ -1256,7 +1263,7 @@ test('search and concrete group selection update filtered and total model counts
   await user.click(screen.getByRole('combobox', { name: 'Group' }))
   expect(
     screen.getAllByRole('option').map((option) => option.textContent?.trim())
-  ).toEqual(['default', 'premium'])
+  ).toEqual(['All Groups', 'default', 'premium'])
   await user.click(screen.getByRole('option', { name: 'premium' }))
   expect(count).toHaveTextContent('1 / 2 models')
   expect(screen.getByRole('heading', { name: 'model-alpha' })).toBeVisible()
@@ -1427,8 +1434,9 @@ test('read-only cards preserve status and concurrency', async () => {
     await screen.findByRole('button', { name: 'Expand Keys for model-alpha' })
   )
   expect(await screen.findByText('Key #1')).toBeVisible()
-  expect(screen.getByText('Disabled')).toBeVisible()
-  expect(screen.getByText('Auto Disabled')).toBeVisible()
+  const keys = screen.getByRole('list', { name: 'Keys for model-alpha' })
+  expect(within(keys).getByText('Disabled')).toBeVisible()
+  expect(within(keys).getByText('Auto Disabled')).toBeVisible()
   expect(screen.getByText('New')).toBeVisible()
   expect(screen.getByText('-/5')).toBeVisible()
   expect(screen.getByText('0/∞')).toBeVisible()
@@ -1655,6 +1663,134 @@ test('expanded offscreen cards retain their order but pause reads until visible 
   ).toHaveLength(2)
 })
 
+test('offscreen priority cards pause distinct channel concurrency samples until visible', async () => {
+  vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
+  const observed = new Map<Element, IntersectionObserverCallback>()
+  vi.stubGlobal(
+    'IntersectionObserver',
+    class {
+      constructor(private callback: IntersectionObserverCallback) {}
+      observe(target: Element) {
+        observed.set(target, this.callback)
+      }
+      disconnect() {}
+    }
+  )
+  const models = ['visible-route', 'offscreen-route', 'other-route'].map(
+    (model) => ({ ...catalog[0], model, override_scopes: ['default'] })
+  )
+  const priorityFixtures = [[10, 30], [20], [40]].map((channelIds, index) => ({
+    ...priorityOrder,
+    model: models[index].model,
+    items: priorityOrder.items.filter((item) => channelIds.includes(item.id)),
+  }))
+  const user = userEvent.setup()
+  const { get, post, client } = renderModelsPage({ models, priorityFixtures })
+  await screen.findByRole('article', { name: models[0].model })
+  const articles = models.map((item) =>
+    screen.getByRole('article', { name: item.model })
+  )
+  act(() => {
+    for (const article of articles) {
+      observed.get(article)?.(
+        [intersectionEntry(article, true)],
+        {} as IntersectionObserver
+      )
+    }
+  })
+  for (const item of models) {
+    await user.click(
+      screen.getByRole('button', { name: `Expand Keys for ${item.model}` })
+    )
+  }
+  await waitFor(() => expect(client.isFetching()).toBe(0))
+  const concurrencyIds = () =>
+    get.mock.calls
+      .filter(([url]) => url === '/api/channel/concurrency')
+      .map(([, config]) =>
+        String((config?.params as { ids?: string } | undefined)?.ids)
+      )
+  await waitFor(() =>
+    expect(concurrencyIds()).toEqual(['10,30', '20', '40'])
+  )
+  const firstCard = within(articles[0])
+  const priorityRegion = firstCard.getByRole('region', { name: 'Model priority' })
+  fireEvent.keyDown(
+    within(priorityRegion).getByRole('button', { name: 'Reorder channel 30' }),
+    { key: 'ArrowUp' }
+  )
+  const undo = await firstCard.findByRole('button', { name: 'Undo' })
+  await waitFor(() => {
+    expect(undo).toBeEnabled()
+    expect(client.isFetching()).toBe(0)
+  })
+  act(() => {
+    for (const article of [articles[0], articles[2]]) {
+      observed.get(article)?.(
+        [intersectionEntry(article, false)],
+        {} as IntersectionObserver
+      )
+    }
+  })
+  const before = concurrencyIds()
+
+  // Distinct query sets expose offscreen polling instead of deduplicating it away.
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(10_000)
+  })
+  await waitFor(() => expect(client.isFetching()).toBe(0))
+  expect(concurrencyIds()).toEqual([...before, '20', '20'])
+  expect(firstCard.getByRole('region', { name: 'Model priority' })).toBe(
+    priorityRegion
+  )
+  expect(firstCard.getByRole('button', { name: 'Undo' })).toBe(undo)
+  expect(undo).toBeEnabled()
+  expect(firstCard.getByRole('button', { name: 'Reset this scope' })).toBeEnabled()
+  expect(within(priorityRegion).getByText('Channel 30')).toBeVisible()
+  expect(within(priorityRegion).getByText('2/5')).toBeVisible()
+  expect(
+    firstCard.getByRole('button', { name: 'Collapse Keys for visible-route' })
+  ).toHaveAttribute('aria-expanded', 'true')
+
+  act(() => {
+    const article = articles[0]
+    observed.get(article)?.(
+      [intersectionEntry(article, true)],
+      {} as IntersectionObserver
+    )
+  })
+  await waitFor(() =>
+    expect(concurrencyIds()).toEqual([...before, '20', '20', '10,30'])
+  )
+  await waitFor(() => expect(client.isFetching()).toBe(0))
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(5_000)
+  })
+  await waitFor(() => expect(client.isFetching()).toBe(0))
+  expect(concurrencyIds().filter((ids) => ids === '10,30')).toHaveLength(
+    before.filter((ids) => ids === '10,30').length + 2
+  )
+  expect(concurrencyIds().filter((ids) => ids === '20')).toHaveLength(
+    before.filter((ids) => ids === '20').length + 3
+  )
+  expect(concurrencyIds().filter((ids) => ids === '40')).toHaveLength(
+    before.filter((ids) => ids === '40').length
+  )
+  await user.click(undo)
+  await waitFor(() =>
+    expect(post).toHaveBeenLastCalledWith(
+      '/api/channel/model_priority/reorder',
+      {
+        model: 'visible-route',
+        group: 'default',
+        revision: 'alpha-default-priority-v1-saved',
+        restore: [{ id: 30, previous: 40, priority: null }],
+      },
+      expect.anything()
+    )
+  )
+})
+
 test('61 expanded cards stay below the three-minute API budget and can still save', async () => {
   notifyManager.setNotifyFunction((callback) => {
     act(callback)
@@ -1677,7 +1813,14 @@ test('61 expanded cards stay below the three-minute API budget and can still sav
     ...catalog[0],
     model: `budget-model-${index + 1}`,
   }))
-  const { get, post, client } = renderModelsPage({ models })
+  const priorityFixtures = models.map((item, index) => ({
+    ...priorityOrder,
+    model: item.model,
+    items: priorityOrder.items.filter(
+      (priority) => priority.id === [10, 20, 30][index % 3]
+    ),
+  }))
+  const { get, post, client } = renderModelsPage({ models, priorityFixtures })
   await screen.findByRole('button', {
     name: 'Expand Keys for budget-model-61',
   })
@@ -1694,10 +1837,23 @@ test('61 expanded cards stay below the three-minute API budget and can still sav
       ([url]) => url === '/api/channel/model_key_route/order'
     )
   ).toHaveLength(61)
-  await act(async () => {
-    await vi.advanceTimersByTimeAsync(180_000)
-  })
-  await waitFor(() => expect(client.isFetching()).toBe(0))
+  expect(
+    new Set(
+      get.mock.calls
+        .filter(([url]) => url === '/api/channel/concurrency')
+        .map(
+          ([, config]) =>
+            (config?.params as { ids?: string } | undefined)?.ids
+        )
+    )
+  ).toEqual(new Set(['10', '20', '30']))
+  // Flush each shared sampling tick together before resolving its network reads.
+  for (let round = 0; round < 36; round += 1) {
+    await act(async () => {
+      vi.advanceTimersByTime(5_000)
+    })
+    await waitFor(() => expect(client.isFetching()).toBe(0))
+  }
   expect(get.mock.calls.length).toBeLessThan(360)
   expect(
     get.mock.calls.filter(
@@ -1724,7 +1880,7 @@ test('61 expanded cards stay below the three-minute API budget and can still sav
       screen.getByRole('article', { name: 'budget-model-1' })
     ).findByText('Custom order')
   ).toBeVisible()
-})
+}, 60_000)
 
 test('All Groups lists every model and keeps the empty configuration scope in both APIs', async () => {
   const user = userEvent.setup()
@@ -1787,7 +1943,7 @@ test('All Groups lists every model and keeps the empty configuration scope in bo
     expect(request).toBeDefined()
     expect(request?.[1]?.params).toEqual({ model: 'model-alpha', group: '' })
     const uri = api.getUri({
-      ...(request?.[1] ?? {}),
+      ...request?.[1],
       url,
     })
     expect(new URL(uri, 'https://gateway.test').search).toContain('group=')
@@ -2140,10 +2296,10 @@ test.each([
   await waitFor(() => {
     expect(router.state.location.pathname).toBe('/models/routing')
     expect(new URL(router.state.location.href, 'https://gateway.test').searchParams.has('section')).toBe(false)
+    if (initialPath.includes('filter=')) {
+      expect(router.state.location.search).toMatchObject({ filter: 'retained' })
+    }
   })
-  if (initialPath.includes('filter=')) {
-    expect(router.state.location.search).toMatchObject({ filter: 'retained' })
-  }
   expect(screen.queryByRole('tab', { name: 'Model priority' })).not.toBeInTheDocument()
   expect(await screen.findByRole('button', { name: 'Expand Keys for model-alpha' })).toHaveAttribute(
     'aria-expanded',

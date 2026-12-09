@@ -69,6 +69,7 @@ export function ModelRoutingPriorityList(props: {
   sessionId?: string
   hasOverrides: boolean
   available: boolean
+  active: boolean
 }) {
   const { t, i18n } = useTranslation()
   const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
@@ -88,7 +89,7 @@ export function ModelRoutingPriorityList(props: {
     () => (props.available ? order.items.map((item) => item.id) : []),
     [order.items, props.available]
   )
-  const concurrency = useChannelConcurrency(channelIds)
+  const concurrency = useChannelConcurrency(channelIds, props.active)
   const concurrencyContext = useMemo(
     () => ({
       entriesById: concurrency.entriesById,

@@ -255,30 +255,48 @@ export function login(ctx, input) {
       const models = Array.from({ length: 61 }, (_, index) =>
         `${prefix}-${String(index + 1).padStart(2, '0')}`
       )
-      await apiRequest(page, '/api/channel/', {
-        method: 'POST',
-        data: {
-          mode: 'multi_to_single',
-          multi_key_mode: 'random',
-          channel: {
-            name: `PR53 budget channel ${viewport.name} ${testInfo.retry}`,
-            type: 1,
-            status: 1,
-            key: 'pr53-budget-fixture-one\npr53-budget-fixture-two',
-            models: models.join(','),
-            group: 'default',
+      // Three disjoint channel sets keep offscreen observers from sharing the
+      // visible card's concurrency query and hiding continued background reads.
+      const channelIds: number[] = []
+      for (let set = 0; set < 3; set += 1) {
+        const created = await apiRequest<{ id: number }>(page, '/api/channel/', {
+          method: 'POST',
+          data: {
+            mode: 'multi_to_single',
+            multi_key_mode: 'random',
+            channel: {
+              name: `PR53 budget channel ${viewport.name} ${testInfo.retry} set ${set + 1}`,
+              type: 1,
+              status: 1,
+              key: 'pr53-budget-fixture-one\npr53-budget-fixture-two',
+              models: models
+                .filter((_, index) => Math.min(2, Math.floor(index / 20)) === set)
+                .join(','),
+              group: 'default',
+            },
           },
-        },
-      })
+        })
+        expect(created.data?.id).toBeGreaterThan(0)
+        if (created.data === undefined) {
+          throw new Error('Budget channel fixture was not created')
+        }
+        channelIds.push(created.data.id)
+      }
+      expect(new Set(channelIds).size).toBe(3)
       await page.clock.install()
       let apiReads = 0
       let firstModelReads = 0
+      const concurrencyReads = new Map<string, number>()
       page.on('request', (request) => {
         const url = new URL(request.url())
         if (url.pathname.startsWith('/api/') && request.method() === 'GET') apiReads += 1
         if (url.pathname === '/api/channel/model_key_route/order' &&
           request.method() === 'GET' && url.searchParams.get('model') === models[0]) {
           firstModelReads += 1
+        }
+        if (url.pathname === '/api/channel/concurrency' && request.method() === 'GET') {
+          const ids = url.searchParams.get('ids') ?? ''
+          concurrencyReads.set(ids, (concurrencyReads.get(ids) ?? 0) + 1)
         }
       })
       const catalogRead = page.waitForResponse((response) =>
@@ -295,7 +313,10 @@ export function login(ctx, input) {
         if (viewport.touch) await expand.tap()
         else await expand.click()
         await expect(page.getByRole('list', { name: `Keys for ${model}`, exact: true })).toBeVisible()
+        await expect(page.getByRole('article', { name: model, exact: true })
+          .getByRole('region', { name: 'Model priority', exact: true })).toBeVisible()
       }
+      await expect.poll(() => channelIds.every((id) => concurrencyReads.has(String(id)))).toBe(true)
       const firstArticle = page.getByRole('article', { name: models[0], exact: true })
       const lastArticle = page.getByRole('article', { name: models[60], exact: true })
       await expect(firstArticle).not.toBeInViewport()
@@ -307,6 +328,7 @@ export function login(ctx, input) {
       )).reverse()
       await page.clock.pauseAt(new Date(Date.now() + 1000))
       const before = firstModelReads
+      const beforeConcurrency = channelIds.map((id) => concurrencyReads.get(String(id)) ?? 0)
       // Advance actual browser timers, not wall-clock sleeps or a mocked query hook.
       for (let round = 0; round < 6; round += 1) {
         const sampled = page.waitForResponse((response) => {
@@ -315,10 +337,21 @@ export function login(ctx, input) {
             response.request().method() === 'GET' &&
             url.searchParams.get('model') === models[60]
         })
+        const concurrencySampled = page.waitForResponse((response) => {
+          const url = new URL(response.url())
+          return url.pathname === '/api/channel/concurrency' &&
+            response.request().method() === 'GET' &&
+            url.searchParams.get('ids') === String(channelIds[2])
+        })
         await page.clock.runFor(30_000)
         expect((await sampled).ok()).toBe(true)
+        expect((await concurrencySampled).ok()).toBe(true)
       }
       expect(firstModelReads).toBe(before)
+      for (const index of [0, 1]) {
+        expect(concurrencyReads.get(String(channelIds[index])) ?? 0).toBe(beforeConcurrency[index])
+      }
+      expect(concurrencyReads.get(String(channelIds[2])) ?? 0).toBeGreaterThan(beforeConcurrency[2])
       // The shared suite's server budget is separate from this page contract.
       expect(apiReads).toBeLessThan(360)
       const saved = page.waitForResponse((response) =>
@@ -333,6 +366,20 @@ export function login(ctx, input) {
       expect(savedOrder.success).toBe(true)
       expect(savedOrder.data.items.map((item: { entry_id: string }) => item.entry_id)).toEqual(expectedIds)
       await expect(lastArticle.getByText('Custom order', { exact: true })).toBeVisible()
+      const resumedSample = page.waitForResponse((response) => {
+        const url = new URL(response.url())
+        return url.pathname === '/api/channel/concurrency' &&
+          response.request().method() === 'GET' &&
+          url.searchParams.get('ids') === String(channelIds[0])
+      })
+      const firstHeader = firstArticle.getByRole('button', {
+        name: `Collapse Keys for ${models[0]}`,
+        exact: true,
+      })
+      await firstHeader.scrollIntoViewIfNeeded()
+      expect((await resumedSample).ok()).toBe(true)
+      await expect(firstHeader).toHaveAttribute('aria-expanded', 'true')
+      await expect(firstArticle.getByRole('list', { name: `Keys for ${models[0]}`, exact: true })).toBeVisible()
     })
   })
 }
