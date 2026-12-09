@@ -2925,8 +2925,9 @@ test('Key concurrency blocks edits, cancel and repeated saves while a write is p
     screen.getByRole('textbox', { name: 'Concurrency limit' }),
     screen.getByRole('button', { name: 'Save' }),
     screen.getByRole('button', { name: 'Cancel' }),
-  ])
+  ]) {
     expect(control).toBeDisabled()
+  }
   await user.click(inherit)
   expect(inherit).toHaveAttribute('aria-checked', 'false')
   await user.click(screen.getByRole('button', { name: 'Save' }))
@@ -2958,8 +2959,9 @@ test.each([0, 3, null])(
           action: string
           max_concurrent_requests: number | null
         }
-        if (request.action === 'get_key_status')
+        if (request.action === 'get_key_status') {
           return keyStatusResponse([sibling, selected])
+        }
         selected = {
           ...selected,
           max_concurrent_requests: request.max_concurrent_requests,
@@ -3030,10 +3032,11 @@ test.each([0, 3, null])(
         name: 'Inherit channel concurrency',
       })
     ).toHaveAttribute('aria-checked', String(limit === null))
-    if (limit !== null)
+    if (limit !== null) {
       expect(
         within(reopened).getByRole('textbox', { name: 'Concurrency limit' })
       ).toHaveValue(String(limit))
+    }
   }
 )
 
@@ -3070,7 +3073,9 @@ test('Key concurrency rejects invalid drafts and cancel leaves the inherited pol
   })
   for (const invalid of ['', '-1', '1.5', '1000001', 'not a number']) {
     await user.clear(input)
-    if (invalid) await user.type(input, invalid)
+    if (invalid) {
+      await user.type(input, invalid)
+    }
     expect(input).toHaveAttribute('aria-invalid', 'true')
     expect(within(editor).getByRole('button', { name: 'Save' })).toBeDisabled()
   }
@@ -3094,7 +3099,7 @@ test('a stale Key concurrency write closes the draft and reloads the authoritati
     .auth.setUser({ id: 1, username: 'root', role: ROLE.SUPER_ADMIN })
   let conflicted = false
   const post = vi.spyOn(api, 'post').mockImplementation(async (_url, body) => {
-    if ((body as { action: string }).action === 'get_key_status')
+    if ((body as { action: string }).action === 'get_key_status') {
       return keyStatusResponse([
         {
           ...editableAllocation,
@@ -3102,6 +3107,7 @@ test('a stale Key concurrency write closes the draft and reloads the authoritati
           max_concurrent_requests: conflicted ? 9 : null,
         },
       ])
+    }
     conflicted = true
     return {
       data: {
@@ -3211,12 +3217,12 @@ test.each([1, 57])(
 
     expect(await screen.findByText(selected.id)).toBeVisible()
     if (type === 1) {
-      expect(screen.getByRole('button', { name: 'Add', exact: true })).toBeVisible()
+      expect(screen.getByRole('button', { name: /^Add$/ })).toBeVisible()
       expect(
         screen.getByRole('combobox', { name: /Upstream protocol for Key/ })
       ).toBeVisible()
     } else {
-      expect(screen.queryByRole('button', { name: 'Add', exact: true })).not.toBeInTheDocument()
+      expect(screen.queryByRole('button', { name: /^Add$/ })).not.toBeInTheDocument()
       expect(screen.queryByRole('combobox', { name: /Upstream protocol for Key/ })).not.toBeInTheDocument()
     }
     const openEditor = async () => {

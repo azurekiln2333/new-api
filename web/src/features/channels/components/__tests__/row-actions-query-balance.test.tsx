@@ -351,7 +351,7 @@ test.each([
     expect(within(manager).queryByLabelText('Upstream Key')).toBeNull()
     expect(within(manager).queryByRole('combobox')).toBeNull()
     expect(
-      within(manager).queryByRole('button', { name: 'Add', exact: true })
+      within(manager).queryByRole('button', { name: /^Add$/ })
     ).not.toBeInTheDocument()
     await user.click(within(manager).getByRole('button', { name: 'Edit' }))
     const editor = await screen.findByRole('dialog', { name: 'Name' })
@@ -386,7 +386,7 @@ test.each([
       )
     ).toHaveLength(1)
     await user.click(
-      within(manager).getByRole('button', { name: 'Close', exact: true })
+      within(manager).getByRole('button', { name: /^Close$/ })
     )
     await waitFor(() => expect(manager).not.toBeInTheDocument())
     post.mockClear()
@@ -489,7 +489,7 @@ test.each([
     expect(within(manager).getByRole('combobox')).toBeDisabled()
     expect(within(manager).queryByLabelText('Upstream Key')).toBeNull()
     expect(
-      within(manager).queryByRole('button', { name: 'Add', exact: true })
+      within(manager).queryByRole('button', { name: /^Add$/ })
     ).not.toBeInTheDocument()
     await user.click(edit)
     expect(screen.queryByRole('dialog', { name: 'Name' })).toBeNull()
