@@ -6,6 +6,31 @@ This is the parent coordination task for inherited deliverables. Its direct work
 
 Current user instructions and the active Trellis workflow take precedence over historical session notes. In particular, the old session's refusal to create Trellis tasks was superseded by the user's explicit 2026-12-08 approval. Closed supervisors receive no continuation messages. Existing Pi assignments are preserved; this task does not reset their sessions or change their models merely to acknowledge the handoff.
 
+The user's 2026-12-09 follow-up explicitly requires implementation and review to
+run in the four existing Pi panes, active dispatch verification, closing the
+retired Codex pane after handoff, and attention to long contexts. Preserve a
+checkpoint around 80 assistant turns. On more than 100 turns, interruption,
+connection failure or 429, preserve the session and worktree, issue `/new`,
+restore `newapi/gpt-6.1-sol` with thinking `max`, and redispatch the complete
+owned task. After three failed redispatches caused by concurrency/rate limits,
+switch only the affected Pi to `newapi/deepseek-v4.1-flash`; the next new task
+starts on sol again. A submitted prompt is not proof of execution: inspect live
+state and actual tool/output progress. Root retains Git and CI coordination.
+
+The user's original Pi rules explicitly request very long context (600k–900k)
+and complete relevant source, callers, interfaces and tests. Preserve that
+context; do not impose a supervisor-invented 200k reset threshold. Measure
+turns and actual errors, retain useful checkpoints, and recover under the
+failure/100-turn rules above. Avoid unrelated log dumps and repeated content
+that do not improve task understanding.
+
+Section 0 of the original rules also requires at least 600,000 actual input
+plus cache-read tokens before editing, with complete relevant source reloaded
+after recovery. Apply that minimum before further edits or final source-review
+conclusions. Read complete source in bounded consecutive tool chunks as needed;
+do not use cumulative terminal counters, repeated logs, generated output or
+dependencies to stand in for the requested source context.
+
 ## Ownership and dependency flow
 
 `research/handoff.md` is the ownership and evidence index. The original queue files remain the detailed source requirements. The next implementation dispatch includes the exact active task, worktree, owned files, acceptance tests and the instruction to preserve other agents' edits.
@@ -34,6 +59,16 @@ The candidate slice owns only the leaf editor, its two existing regression suite
 - A passing PR does not establish a successful release or deployed version. Record all three observations separately.
 
 ## Known integration risks
+
+### Current channel additions
+
+R23–R26 use separate feature worktrees from current main. The display predicate belongs in routing/catalog/option reads, including selected-ID hydration; it must not silently change the shared relay eligibility contract. Existing general-log dropdown search is already bounded and must be reused. Playground currently materializes every channel/model at mount, so investigate bounded lazy reads and selected-channel hydration with current identity/group/permissions and AbortSignal before adding any cache. Preserve authoritative eligibility errors and avoid partial successful catalogs.
+
+For log Key labels, use the selected stable allocation snapshot, never reconstruct a Key from a reordered index or add one database request per log/card. Name/Remark remain non-secret administrator metadata; old logs without metadata retain their numeric indicator. Reuse the current card and bounded text/tooltip composition.
+
+For optional models, remove the form's minimum-length rule and distinguish omitted update data from an explicit empty string in the channel update request. The atomic update, abilities refresh, audit and cache path must persist the empty list together; unrelated fields retain their existing patch semantics. No new wildcard routing mode or database schema is required.
+
+Independent implementers own disjoint feature trees. Root integrates reviewed slices, runs source-bound hosted checks, and records measured performance rather than substituting pagination bounds for latency evidence.
 
 The old notes report GitHub artifact-download TLS failures; diagnose the actual download when needed and use available CI evidence without changing system proxy configuration. Pi panes show upstream connection failures; distinguish a stopped request from completed work before recovery. The old watcher can repeatedly send continuation prompts, so establish one named owner before starting any replacement monitor.
 

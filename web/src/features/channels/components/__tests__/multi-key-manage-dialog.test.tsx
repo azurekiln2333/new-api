@@ -1616,7 +1616,7 @@ test('saving a mapping from a list-free all-model draft keeps all channel models
 })
 
 test.each(['all', 'allowlist'] as const)(
-  'adding channel models preserves the unsaved %s draft and saves one deduplicated explicit list',
+  'fetching channel candidates preserves the unsaved %s draft until Add all and Save',
   async (scopeMode) => {
     const onSave = vi.fn()
     const user = userEvent.setup()
@@ -1635,6 +1635,7 @@ test.each(['all', 'allowlist'] as const)(
         onSave={onSave}
       />
     )
+    await user.click(screen.getByRole('button', { name: 'Fetch from channel' }))
     const input = screen.getByRole('combobox', { name: 'Select models' })
     await user.click(input)
     await user.click(await screen.findByRole('option', { name: 'draft-only' }))
@@ -1644,19 +1645,30 @@ test.each(['all', 'allowlist'] as const)(
     if (scopeMode === 'all') {
       await user.click(screen.getByRole('switch', { name: 'All models' }))
     }
-    const add = screen.getByRole('button', { name: 'Add channel models' })
+    const chips = () =>
+      [...document.querySelectorAll('[data-slot="combobox-chip"]')].map(
+        (chip) => chip.textContent
+      )
+    await user.click(screen.getByRole('button', { name: 'Fetch from channel' }))
+    expect(chips()).toEqual(['key-only', 'draft-only'])
+    expect(screen.getByRole('switch', { name: 'All models' })).toHaveAttribute(
+      'aria-checked',
+      String(scopeMode === 'all')
+    )
+    const add = screen.getByRole('button', { name: 'Add all' })
     await user.click(add)
     expect(screen.getByRole('switch', { name: 'All models' })).not.toBeChecked()
-    for (const name of ['key-only', 'draft-only', 'shared', 'channel-only']) {
-      expect(screen.getAllByRole('button', { name })).toHaveLength(1)
-    }
+    expect(chips()).toEqual([
+      'key-only',
+      'draft-only',
+      'shared',
+      'channel-only',
+    ])
     expect(add).toBeDisabled()
     expect(onSave).not.toHaveBeenCalled()
     await user.click(screen.getByRole('button', { name: 'Save' }))
     expect(onSave).toHaveBeenCalledWith(
-      scopeMode === 'all'
-        ? ['shared', 'channel-only', 'draft-only', 'key-only']
-        : ['key-only', 'draft-only', 'shared', 'channel-only'],
+      ['key-only', 'draft-only', 'shared', 'channel-only'],
       'allowlist'
     )
   }
@@ -1708,8 +1720,8 @@ test.each([
 )
 
 test.each(['', '{invalid', '{"alias":5}', '{"shared":"target"}'])(
-  'model addition actions are disabled when the channel is exhausted and the effective mapping has no applicable sources (%s)',
-  (mapping) => {
+  'an empty channel produces no candidates and the effective mapping has no applicable sources (%s)',
+  async (mapping) => {
     render(
       <MultiKeyModelsEditor
         channelId={7}
@@ -1725,11 +1737,21 @@ test.each(['', '{invalid', '{"alias":5}', '{"shared":"target"}'])(
       />
     )
     expect(
-      screen.getByRole('button', { name: 'Add channel models' })
-    ).toBeDisabled()
+      screen.getByRole('button', { name: 'Fetch from channel' })
+    ).toBeEnabled()
+    expect(
+      screen.queryByRole('button', { name: 'Add all' })
+    ).not.toBeInTheDocument()
     expect(
       screen.getByRole('button', { name: 'Add missing models' })
     ).toBeDisabled()
+    await userEvent
+      .setup()
+      .click(screen.getByRole('button', { name: 'Fetch from channel' }))
+    expect(screen.getByText('No channel models yet')).toBeVisible()
+    expect(
+      screen.queryByRole('button', { name: 'Add all' })
+    ).not.toBeInTheDocument()
   }
 )
 
@@ -1755,19 +1777,19 @@ test('model addition actions stay disabled while saving or discovering upstream 
     onSave: vi.fn(),
   }
   const { rerender } = render(<MultiKeyModelsEditor {...props} isSaving />)
-  for (const name of ['Add channel models', 'Add missing models']) {
+  for (const name of ['Fetch from channel', 'Add missing models']) {
     expect(screen.getByRole('button', { name })).toBeDisabled()
   }
   rerender(<MultiKeyModelsEditor {...props} isSaving={false} />)
   await user.click(screen.getByRole('button', { name: 'Fetch from upstream' }))
-  for (const name of ['Add channel models', 'Add missing models']) {
+  for (const name of ['Fetch from channel', 'Add missing models']) {
     expect(screen.getByRole('button', { name })).toBeDisabled()
   }
   await act(async () => {
     resolveDiscovery({ data: { success: true, data: { models: [] } } })
     await discovery
   })
-  for (const name of ['Add channel models', 'Add missing models']) {
+  for (const name of ['Fetch from channel', 'Add missing models']) {
     expect(screen.getByRole('button', { name })).toBeEnabled()
   }
 })
@@ -1810,8 +1832,9 @@ test('canceling channel and mapping model additions discards the draft and a lat
   await selectKeyMenuAction(user, 'Set Models', row)
   let editor = await screen.findByRole('dialog', { name: 'Allowed Models' })
   await user.click(
-    within(editor).getByRole('button', { name: 'Add channel models' })
+    within(editor).getByRole('button', { name: 'Fetch from channel' })
   )
+  await user.click(within(editor).getByRole('button', { name: 'Add all' }))
   await user.click(
     within(editor).getByRole('button', { name: 'Add missing models' })
   )
@@ -1908,6 +1931,9 @@ test.each(['all', 'allowlist'] as const)(
     )
     if (!remove) throw new Error('kept model remove action missing')
     await user.click(remove)
+    await user.click(
+      within(scope).getByRole('button', { name: 'Fetch from channel' })
+    )
     const input = within(scope).getByRole('combobox', { name: 'Select models' })
     await user.click(input)
     await user.click(await screen.findByRole('option', { name: 'draft-only' }))
@@ -1946,14 +1972,10 @@ test.each(['all', 'allowlist'] as const)(
     await user.click(within(mapping).getByRole('button', { name: 'Cancel' }))
     const returned = screen.getByRole('dialog', { name: 'Allowed Models' })
     expect(
-      within(returned).getByRole('button', { name: 'alias' })
-    ).toBeVisible()
-    expect(
-      within(returned).getByRole('button', { name: 'draft-only' })
-    ).toBeVisible()
-    expect(
-      within(returned).queryByRole('button', { name: 'kept' })
-    ).not.toBeInTheDocument()
+      [...returned.querySelectorAll('[data-slot="combobox-chip"]')].map(
+        (chip) => chip.textContent
+      )
+    ).toEqual(['alias', 'draft-only'])
     expect(
       within(returned).getByRole('switch', { name: 'All models' })
     ).toHaveAttribute('aria-checked', String(scopeMode === 'all'))
@@ -2078,6 +2100,9 @@ test('editing an inherited mapping hint merges new aliases once without restorin
   )
   if (!remove) throw new Error('shared model chip remove action missing')
   await user.click(remove)
+  await user.click(
+    within(scopeEditor).getByRole('button', { name: 'Fetch from channel' })
+  )
   const scopeInput = within(scopeEditor).getByRole('combobox', {
     name: 'Select models',
   })
@@ -2258,6 +2283,9 @@ test.each(['all', 'allowlist'] as const)(
     expect(
       within(scope).queryByRole('button', { name: 'Vendor-ID' })
     ).not.toBeInTheDocument()
+    await user.click(
+      within(scope).getByRole('button', { name: 'Fetch from channel' })
+    )
     const input = within(scope).getByRole('combobox', {
       name: 'Select models',
     })

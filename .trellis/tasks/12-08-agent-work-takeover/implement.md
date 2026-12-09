@@ -1,11 +1,24 @@
 # Execution and verification plan
 
+## Current additions — coordinator pF, 2026-12-09
+
+- [x] Read and preserve pD conversation, four Pi sessions and released source reports; close only pD on explicit user request and verify all four Pi continue.
+- [x] Push the released PR73 minimum-MySQL packet fix as 26ba6eb05; final CI 48288388019 is pending.
+- [ ] Implement R26 optional channel models in an isolated branch, preserving omitted/empty update semantics and atomic routing/cache updates.
+- [ ] Implement R23/R24 hidden display filtering and bounded/lazy channel loading after source research, retaining existing selection, eligibility and error contracts.
+- [ ] Implement R25 Key label precedence and long-text bounds in the existing general-log card; verify actual desktop/mobile screenshots.
+- [ ] Collect tests-first hosted evidence, independent review, complete final-head CI, merge and publication for each slice; retain the previously owned PR67/70/73/76/78/79 and other queues.
+
+Do not end supervision after dispatch. Recover actual Pi transport failures from preserved state, and distinguish live activity from source release and final acceptance.
+
 ## Current checkpoint — supervisor pD, 2026-12-09
 
 - [x] Recover pC and all four Pi, preserve eight dirty worktrees, reactivate the existing approved task.
 - [x] Finish final hosted/visual acceptance and merge PR72 and PR75 without dropping either feature.
 - [x] Restore four Pi ownership for raw logs, API cards, routing and subscription source.
-- [ ] Track homepage and manager publication to success.
+- [x] Close retired pC after explicit user request; fully redispatch and verify four Pi, with long-context recovery instructions.
+- [x] Verify homepage release success; push PR74 and PR73 current-main integrations and PR67 reviewed source.
+- [x] Track homepage and manager publication to success (48215159273 and 48215804279).
 - [ ] Integrate PR70 / PR74 and verify the resulting heads; resolve PR67 concrete single-Key defects.
 - [ ] Complete PR73 / PR76 / PR77 hosted gates and the remaining original queues.
 - [ ] Retire only merged, clean worktrees and branches after preservation checks.

@@ -23,6 +23,6 @@
   ],
   "parent": null,
   "relatedFiles": [],
-  "notes": "Existing execution approval retained. Coordinator wAC:pD, session 01a25876-0eb7-7553-9e5f-1a0d85c73b0a, recovered idle pC and four Pi on 2026-12-09 and preserved eight dirty worktrees. PR72 homepage and PR75 manager passed final hosted and visual acceptance and merged as f96d4a213 and 1b00bfcbe. Releases remain in progress. Four Pi resumed raw-log review, API-card fixes, routing repairs and subscription source; native checker repairs confirmed PR67 residual defects. PR70/74 and remaining queues still pending. See latest pD section in research/handoff.md.",
+  "notes": "Existing execution approval retained. Coordinator wAC:pD; retired pC is closed and preserved WIP remains. PR72/74/75 are merged and released. PR77 merged as a274c626c; release48248654187 succeeded and custom-20261209-a274c62 assets are published. PR79 includes R20-R22 at649002c1b, final CI48260983338 pending. PR76 source repairc1451a709 and current-main integratione7502cfb7 are pushed. PR78 released backend fixes0d3a3a6ee are pushed; p2 retains frontend/E2E fixes. p3 releases PR67 resolved merge; p4 independently checks homepage then model JSON; p5 handles PR70 integration then PR73 minimum-MySQL packet configuration. Root continuously collects handoffs, commits, runs CI, merges and follows releases; worker idle/error triggers inspection and recovery, not coordinator completion. Original queues and untracked research remain preserved. See latest checkpoint in research/handoff.md.",
   "meta": {}
 }

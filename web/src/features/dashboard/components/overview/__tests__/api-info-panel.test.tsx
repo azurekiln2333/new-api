@@ -118,7 +118,7 @@ function renderPanel() {
 }
 
 describe('ApiInfoPanel', () => {
-  it('groups bound routes and separates unbound routes', async () => {
+  it('groups instance lines and collects unbound entries in one compact Other card', async () => {
     const user = userEvent.setup()
     const copy = vi.spyOn(navigator.clipboard, 'writeText').mockResolvedValue()
     const fetch = vi
@@ -160,17 +160,36 @@ describe('ApiInfoPanel', () => {
     const cards = screen.getAllByRole('article')
     expect(cards.map((card) => card.getAttribute('aria-label'))).toEqual([
       'CN2 GIA',
-      'Independent',
-      'Another unbound',
+      'Other',
     ])
+    expect(cards[0].parentElement).toHaveClass(
+      'grid-cols-1',
+      'items-start',
+      'md:grid-cols-2',
+      'xl:grid-cols-3'
+    )
     const grouped = within(cards[0])
-    expect(grouped.getByText(apiInfoEntries[0].url)).toBeVisible()
-    expect(grouped.getByText(apiInfoEntries[1].url)).toBeVisible()
-    expect(grouped.getAllByRole('group', { name: 'CPU' })).toHaveLength(1)
-    expect(grouped.getAllByRole('button', { name: 'Copy URL' })).toHaveLength(2)
+    expect(grouped.queryByText(apiInfoEntries[0].url)).not.toBeInTheDocument()
+    expect(grouped.queryByText(apiInfoEntries[1].url)).not.toBeInTheDocument()
+    expect(grouped.queryByText('Primary route')).not.toBeInTheDocument()
+    expect(grouped.queryByText('Standby route')).not.toBeInTheDocument()
+    for (const label of ['CPU', 'Memory', 'Storage']) {
+      expect(grouped.getAllByRole('group', { name: label })).toHaveLength(1)
+    }
     expect(
-      within(cards[1]).queryByRole('group', { name: 'CPU' })
-    ).not.toBeInTheDocument()
+      grouped.getByRole('group', { name: 'CPU' }).parentElement
+    ).toHaveClass('grid-cols-3')
+    const line = grouped.getByRole('group', { name: 'Backup' })
+    expect(line).toHaveClass('flex', 'items-center', 'min-w-0')
+    expect(line).not.toHaveClass('flex-wrap')
+    expect(
+      within(line).getByRole('button', { name: 'Backup' })
+    ).toHaveAttribute('title', 'View details')
+    expect(grouped.getAllByRole('button', { name: 'Copy URL' })).toHaveLength(2)
+    const other = within(cards[1])
+    expect(other.getByRole('group', { name: 'Independent' })).toBeVisible()
+    expect(other.getByRole('group', { name: 'Another unbound' })).toBeVisible()
+    expect(other.queryByRole('group', { name: 'CPU' })).not.toBeInTheDocument()
     await user.click(grouped.getAllByRole('button', { name: 'Copy URL' })[1])
     await waitFor(() =>
       expect(copy).toHaveBeenCalledWith(apiInfoEntries[1].url)
@@ -196,6 +215,177 @@ describe('ApiInfoPanel', () => {
     expect(detail.getByText(apiInfoEntries[1].url)).toBeVisible()
     expect(detail.getByText('Standby route')).toBeVisible()
     expect(detail.getByText('12%')).toBeVisible()
+  })
+
+  it('starts only cards with more than three lines collapsed and toggles each card independently', async () => {
+    const user = userEvent.setup()
+    const entries = Array.from({ length: 7 }, (_, index) => ({
+      ...apiInfoEntries[0],
+      id: index + 1,
+      route: `Line ${index + 1}`,
+      url: `https://api${index + 1}.example.com`,
+    }))
+    entries[0].route = 'Four-line instance'
+    entries[4].route = 'Three-line instance'
+    mockStatusAndInstances(
+      {
+        instances: [
+          {
+            key: 'api-1',
+            name: 'Four-line instance',
+            entry_ids: [1, 2, 3, 4],
+            resources: {
+              cpu_percent: 12,
+              memory_percent: 34,
+              storage_percent: 56,
+            },
+            observed_at: 1000,
+            stale: false,
+            status: 'healthy',
+          },
+          {
+            key: 'api-5',
+            name: 'Three-line instance',
+            entry_ids: [5, 6, 7],
+            resources: {
+              cpu_percent: null,
+              memory_percent: null,
+              storage_percent: null,
+            },
+            observed_at: null,
+            status: 'unknown',
+          },
+        ],
+      },
+      false,
+      entries
+    )
+    renderPanel()
+
+    const large = within(
+      await screen.findByRole('article', { name: 'Four-line instance' })
+    )
+    const small = within(
+      screen.getByRole('article', { name: 'Three-line instance' })
+    )
+    const toggle = large.getByRole('button', { name: /^Routes:/ })
+    expect(toggle).toHaveAttribute('aria-expanded', 'false')
+    expect(toggle).toHaveAttribute('aria-label', 'Routes: Expand')
+    expect(
+      large.queryByRole('button', { name: entries[0].route })
+    ).not.toBeInTheDocument()
+    expect(large.getByRole('group', { name: 'CPU' })).toHaveTextContent('12%')
+    expect(small.getByRole('button', { name: /^Routes:/ })).toHaveAttribute(
+      'aria-expanded',
+      'true'
+    )
+    for (const entry of entries.slice(4)) {
+      expect(small.getByRole('button', { name: entry.route })).toBeVisible()
+    }
+
+    toggle.focus()
+    await user.keyboard('{Enter}')
+    expect(toggle).toHaveAttribute('aria-expanded', 'true')
+    expect(toggle).toHaveAttribute('aria-label', 'Routes: Collapse')
+    for (const entry of entries.slice(0, 4)) {
+      expect(large.getByRole('button', { name: entry.route })).toBeVisible()
+    }
+    await user.keyboard(' ')
+    await waitFor(() =>
+      expect(toggle).toHaveAttribute('aria-expanded', 'false')
+    )
+    await waitFor(() =>
+      expect(
+        large.queryByRole('button', { name: entries[0].route })
+      ).not.toBeInTheDocument()
+    )
+    expect(large.getByText('12%')).toBeVisible()
+    expect(small.getByRole('button', { name: entries[4].route })).toBeVisible()
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+  })
+
+  it('keeps long line names on one compact row and shows the full address and description only in details', async () => {
+    const user = userEvent.setup()
+    const route = 'Long public route '.repeat(5).trim()
+    mockStatusAndInstances({ instances: [] }, false, [
+      { ...apiInfoEntries[0], route },
+    ])
+    renderPanel()
+
+    const card = await screen.findByRole('article', { name: 'Other' })
+    const line = within(card).getByRole('group', { name: route })
+    const trigger = within(line).getByRole('button', { name: route })
+    expect(within(trigger).getByText(route)).toHaveClass('truncate')
+    expect(line).not.toHaveClass('flex-wrap')
+    expect(
+      within(line).getByRole('button', { name: 'Test Latency' })
+    ).toBeEnabled()
+    expect(
+      within(line).getByRole('button', { name: 'External Speed Test' })
+    ).toBeEnabled()
+    expect(within(line).getByRole('button', { name: 'Copy URL' })).toBeEnabled()
+    expect(
+      within(card).queryByText(apiInfoEntries[0].url)
+    ).not.toBeInTheDocument()
+    expect(
+      within(card).queryByText(apiInfoEntries[0].description)
+    ).not.toBeInTheDocument()
+    await user.click(trigger)
+    const dialog = within(await screen.findByRole('dialog', { name: route }))
+    expect(dialog.getByText(apiInfoEntries[0].url)).toBeVisible()
+    expect(dialog.getByText(apiInfoEntries[0].description)).toBeVisible()
+  })
+
+  it('keeps instance identity, resources and detail privacy in the responsive card layout', async () => {
+    const user = userEvent.setup()
+    const entries = Array.from({ length: 3 }, (_, index) => ({
+      ...apiInfoEntries[0],
+      id: index + 1,
+      route: `Line ${index + 1}`,
+      url: `https://api${index + 1}.example.com`,
+    }))
+    entries[0].route = 'Edge instance'
+    mockStatusAndInstances(
+      {
+        instances: [
+          {
+            key: 'api-1',
+            name: 'Edge instance',
+            entry_ids: [1, 2, 3],
+            domains: entries.map((entry) => entry.url),
+            status: 'healthy',
+            resources: {
+              cpu_percent: 12,
+              memory_percent: 34,
+              storage_percent: 56,
+            },
+            observed_at: 1000,
+            stale: false,
+            disabled: false,
+          },
+        ],
+      },
+      false,
+      entries
+    )
+    renderPanel()
+
+    const card = await screen.findByRole('article', { name: 'Edge instance' })
+    for (const label of ['CPU', 'Memory', 'Storage']) {
+      expect(within(card).getByRole('group', { name: label })).toBeVisible()
+    }
+    const toggle = within(card).getByRole('button', { name: /^Routes:/ })
+    expect(toggle).toHaveAttribute('aria-expanded', 'true')
+    await user.click(within(card).getByRole('button', { name: 'Line 2' }))
+    const dialog = within(await screen.findByRole('dialog', { name: 'Line 2' }))
+    expect(dialog.getByText(entries[1].url)).toBeVisible()
+    expect(dialog.getByText(entries[1].description)).toBeVisible()
+    expect(dialog.getByText('12%')).toBeVisible()
+    expect(dialog.getByText('34%')).toBeVisible()
+    expect(dialog.getByText('56%')).toBeVisible()
+    expect(dialog.getByText('Domains').nextElementSibling).toHaveTextContent(
+      entries.map((entry) => entry.url).join(' ')
+    )
   })
 
   it('drops hidden domains from a cached resource summary', async () => {
@@ -242,6 +432,28 @@ describe('ApiInfoPanel', () => {
     const card = screen.getByRole('article', { name: 'CN2 GIA' })
     expect(within(card).queryByText('Backup')).not.toBeInTheDocument()
     expect(within(card).getByRole('button', { name: 'Copy URL' })).toBeEnabled()
+
+    // The summary still names the first route after it becomes hidden. Neither
+    // that cached label nor its domain may reappear in the remaining card.
+    act(() => {
+      client.setQueryData(STATUS_QUERY_KEY, {
+        api_info_enabled: true,
+        api_info: [apiInfoEntries[1]],
+      })
+    })
+    const remaining = await screen.findByRole('article', { name: 'Backup' })
+    expect(within(remaining).queryByText('CN2 GIA')).not.toBeInTheDocument()
+    expect(within(remaining).getByText('12%')).toBeVisible()
+    await user.click(within(remaining).getByRole('button', { name: 'Backup' }))
+    const remainingDetail = within(
+      await screen.findByRole('dialog', { name: 'Backup' })
+    )
+    expect(
+      remainingDetail.getByText('Domains').nextElementSibling
+    ).toHaveTextContent(apiInfoEntries[1].url)
+    expect(
+      remainingDetail.queryByText(apiInfoEntries[0].url)
+    ).not.toBeInTheDocument()
   })
 
   it('closes removed details when public addresses change', async () => {
@@ -259,8 +471,9 @@ describe('ApiInfoPanel', () => {
     })
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
     expect(screen.queryByText(apiInfoEntries[0].url)).not.toBeInTheDocument()
-    expect(screen.queryByRole('article', { name: 'CN2 GIA' })).toBeNull()
-    expect(screen.getByRole('article', { name: 'Backup' })).toBeVisible()
+    expect(screen.queryByRole('button', { name: 'CN2 GIA' })).toBeNull()
+    expect(screen.getByRole('article', { name: 'Other' })).toBeVisible()
+    expect(screen.getByRole('button', { name: 'Backup' })).toBeVisible()
 
     act(() => {
       client.setQueryData(STATUS_QUERY_KEY, {
@@ -272,7 +485,7 @@ describe('ApiInfoPanel', () => {
     expect(screen.queryByRole('article')).not.toBeInTheDocument()
   })
 
-  it('renders distinct API cards in configured order while the instance summary is still loading', async () => {
+  it('keeps configured line order and controls while the instance summary is still loading', async () => {
     // Resource loading must never block the API cards: the routes are the
     // primary content and their controls stay usable.
     mockStatusAndInstances([], true)
@@ -281,14 +494,19 @@ describe('ApiInfoPanel', () => {
 
     expect(await screen.findByText('CN2 GIA')).toBeVisible()
     expect(screen.getByText('Backup')).toBeVisible()
-    expect(screen.getByText('https://api.example.com')).toBeVisible()
+    expect(
+      screen.queryByText('https://api.example.com')
+    ).not.toBeInTheDocument()
     const cards = screen.getAllByRole('article')
-    expect(cards).toHaveLength(2)
-    expect(cards.map((card) => card.getAttribute('aria-label'))).toEqual([
-      'CN2 GIA',
-      'Backup',
-    ])
-    expect(within(cards[0]).queryByText('Backup')).not.toBeInTheDocument()
+    expect(cards).toHaveLength(1)
+    expect(cards[0]).toHaveAccessibleName('Other')
+    const lines = within(cards[0]).getAllByRole('button', {
+      name: /CN2 GIA|Backup/,
+    })
+    expect(lines.map((line) => line.textContent)).toEqual(['CN2 GIA', 'Backup'])
+    expect(
+      within(cards[0]).getAllByRole('button', { name: 'Copy URL' })
+    ).toHaveLength(2)
     expect(within(cards[0]).queryByRole('link')).not.toBeInTheDocument()
     // No instance summary yet: keep the status without inventing metric rows.
     expect(within(cards[0]).getAllByText('Unknown')).toHaveLength(1)
@@ -310,9 +528,13 @@ describe('ApiInfoPanel', () => {
 
     renderPanel()
 
-    const card = await screen.findByRole('article', { name: 'CN2 GIA' })
-    expect(within(card).getByText('https://api.example.com')).toBeVisible()
-    expect(within(card).getByRole('button', { name: 'Copy URL' })).toBeEnabled()
+    const card = await screen.findByRole('article', { name: 'Other' })
+    expect(
+      within(card).queryByText('https://api.example.com')
+    ).not.toBeInTheDocument()
+    expect(
+      within(card).getAllByRole('button', { name: 'Copy URL' })
+    ).toHaveLength(2)
     for (const label of ['CPU', 'Memory', 'Storage']) {
       expect(within(card).queryByText(label)).not.toBeInTheDocument()
     }
@@ -367,7 +589,7 @@ describe('ApiInfoPanel', () => {
       renderPanel()
 
       expect(await screen.findByText('12%')).toBeVisible()
-      const card = within(screen.getByRole('article', { name: 'Backup' }))
+      const card = within(screen.getByRole('article', { name: 'Other' }))
       for (const label of ['CPU', 'Memory', 'Storage']) {
         expect(
           card.queryByRole('group', { name: label })
@@ -486,7 +708,7 @@ describe('ApiInfoPanel', () => {
 
     renderPanel()
 
-    const card = within(await screen.findByRole('article', { name: 'CN2 GIA' }))
+    const card = within(await screen.findByRole('article', { name: 'Other' }))
     await user.click(card.getByRole('button', { name: 'CN2 GIA' }))
     const detail = within(
       await screen.findByRole('dialog', { name: 'CN2 GIA' })
@@ -550,7 +772,7 @@ describe('ApiInfoPanel', () => {
     expect(detail.queryByText('0%')).not.toBeInTheDocument()
   })
 
-  it('keeps fractional resources readable under the transparent card hover and in its dialog', async () => {
+  it('keeps fractional resources readable when hovering a compact line and in its dialog', async () => {
     const user = userEvent.setup()
     mockStatusAndInstances({
       instances: [
@@ -581,18 +803,10 @@ describe('ApiInfoPanel', () => {
     expect(screen.getByText('56%')).toBeVisible()
     const card = screen.getByRole('article', { name: 'CN2 GIA' })
     const trigger = within(card).getByRole('button', { name: 'CN2 GIA' })
-    // jsdom cannot paint hover layers; protect the transparent overlay contract
-    // in both themes as well as the visible labels under real hover events.
-    expect(card).toHaveClass('hover:bg-muted/40')
-    expect(trigger).toHaveClass(
-      'bg-transparent',
-      'hover:bg-transparent',
-      'dark:hover:bg-transparent'
-    )
-    expect(trigger).not.toHaveClass('hover:bg-muted')
-    expect(trigger).not.toHaveClass('dark:hover:bg-muted/50')
     await user.hover(trigger)
-    expect(within(card).getByText('https://api.example.com')).toBeVisible()
+    expect(
+      within(card).queryByText('https://api.example.com')
+    ).not.toBeInTheDocument()
     expect(within(card).getByText('12.3%')).toBeVisible()
     expect(within(card).getByText('34%')).toBeVisible()
     expect(within(card).getByText('56%')).toBeVisible()
@@ -603,7 +817,7 @@ describe('ApiInfoPanel', () => {
     }
     const knownValue = within(card).getByText('12.3%')
     expect(knownValue).toHaveClass('text-[11px]')
-    const backup = within(screen.getByRole('article', { name: 'Backup' }))
+    const backup = within(screen.getByRole('article', { name: 'Other' }))
     expect(backup.getByText('Unknown')).toBeVisible()
     expect(backup.queryByRole('group', { name: 'CPU' })).not.toBeInTheDocument()
 
@@ -655,7 +869,7 @@ describe('ApiInfoPanel', () => {
     expect(detail.getByText('0%')).toBeVisible()
   })
 
-  it('opens a centered dialog from the whole API card and returns keyboard focus on close', async () => {
+  it('opens View details from a line with Enter and Space and returns focus on close', async () => {
     const user = userEvent.setup()
     mockStatusAndInstances({
       instances: [
@@ -681,14 +895,21 @@ describe('ApiInfoPanel', () => {
 
     renderPanel()
 
+    // The resource summary can finish after the initial status list. Wait for
+    // that replacement render before capturing a button to focus.
+    await screen.findByText('12%')
     const trigger = await screen.findByRole('button', { name: 'CN2 GIA' })
     expect(trigger).toHaveAttribute('aria-haspopup', 'dialog')
-    expect(trigger).toHaveClass('absolute', 'inset-0')
-    trigger.focus()
+    expect(trigger).toHaveAttribute('title', 'View details')
+    expect(trigger).toHaveClass('min-w-0', 'flex-1')
+    expect(within(trigger).getByText('CN2 GIA')).toHaveClass('truncate')
+    await user.tab()
+    await user.tab()
+    expect(trigger).toHaveFocus()
     await user.keyboard('{Enter}')
 
     // The detail surface states only the approved fields for this entry.
-    const dialog = screen.getByRole('dialog', { name: 'CN2 GIA' })
+    const dialog = await screen.findByRole('dialog', { name: 'CN2 GIA' })
     expect(dialog).toHaveAttribute('data-slot', 'dialog-content')
     expect(dialog).toHaveClass('left-1/2')
     expect(dialog).not.toHaveAttribute('data-slot', 'sheet-content')
@@ -706,7 +927,7 @@ describe('ApiInfoPanel', () => {
     expect(await screen.findByRole('dialog', { name: 'CN2 GIA' })).toBeVisible()
   })
 
-  it('keeps copy and latency controls independent of the whole-card dialog trigger', async () => {
+  it('keeps copy, latency and external-test controls independent of View details', async () => {
     mockStatusAndInstances([], true)
     const user = userEvent.setup()
     const copy = vi.spyOn(navigator.clipboard, 'writeText').mockResolvedValue()
@@ -716,8 +937,9 @@ describe('ApiInfoPanel', () => {
     const external = vi.spyOn(window, 'open').mockReturnValue(null)
     renderPanel()
 
-    const card = await screen.findByRole('article', { name: 'CN2 GIA' })
-    const copyButton = within(card).getByRole('button', { name: 'Copy URL' })
+    const card = await screen.findByRole('article', { name: 'Other' })
+    const line = within(card).getByRole('group', { name: 'CN2 GIA' })
+    const copyButton = within(line).getByRole('button', { name: 'Copy URL' })
     copyButton.focus()
     await user.keyboard('{Enter}')
     await waitFor(() =>
@@ -725,16 +947,54 @@ describe('ApiInfoPanel', () => {
     )
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
 
-    await user.click(within(card).getByRole('button', { name: 'Test Latency' }))
+    await user.click(within(line).getByRole('button', { name: 'Test Latency' }))
     await waitFor(() => expect(fetch).toHaveBeenCalled())
+    await waitFor(() =>
+      expect(
+        within(line).getByRole('button', { name: 'Test Latency' })
+      ).toBeEnabled()
+    )
+    expect(within(line).getByText(/^\d+ms$/)).toBeVisible()
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
     await user.click(
-      within(card).getByRole('button', { name: 'External Speed Test' })
+      within(line).getByRole('button', { name: 'External Speed Test' })
     )
     expect(external).toHaveBeenCalledWith(
       'https://www.tcptest.cn/http/https%3A%2F%2Fapi.example.com',
       '_blank',
       'noopener,noreferrer'
+    )
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+  })
+
+  it('keeps a failed latency result compact and allows retry without losing copy or external-test controls', async () => {
+    const user = userEvent.setup()
+    const fetch = vi
+      .spyOn(globalThis, 'fetch')
+      .mockRejectedValueOnce(new Error('Network unavailable'))
+      .mockResolvedValue({} as Response)
+    mockStatusAndInstances({ instances: [] }, false, [apiInfoEntries[0]])
+    renderPanel()
+    const line = within(await screen.findByRole('group', { name: 'CN2 GIA' }))
+    const testButton = line.getByRole('button', { name: 'Test Latency' })
+
+    await user.click(testButton)
+    const failure = await line.findByText('Unable to measure')
+    expect(failure.closest('[data-slot=status-badge]')).toHaveAttribute(
+      'title',
+      'Unable to measure'
+    )
+    expect(testButton).toBeEnabled()
+    expect(line.getByRole('button', { name: 'Copy URL' })).toBeEnabled()
+    expect(
+      line.getByRole('button', { name: 'External Speed Test' })
+    ).toBeEnabled()
+    await user.click(testButton)
+    expect(await line.findByText(/^\d+ms$/)).toBeVisible()
+    expect(line.queryByText('Unable to measure')).not.toBeInTheDocument()
+    expect(fetch).toHaveBeenCalledWith(
+      apiInfoEntries[0].url,
+      expect.any(Object)
     )
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
   })
@@ -946,7 +1206,7 @@ describe('ApiInfoPanel', () => {
       vi
         .mocked(api.get)
         .mock.calls.filter(([url]) => url === '/api/status/instances').length
-    await screen.findByRole('article', { name: 'CN2 GIA' })
+    await screen.findByRole('article', { name: 'Other' })
     await act(async () => {
       await vi.advanceTimersByTimeAsync(60_000)
     })
