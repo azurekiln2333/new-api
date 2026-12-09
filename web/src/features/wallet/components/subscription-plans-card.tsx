@@ -64,6 +64,7 @@ import { cn } from '@/lib/utils'
 import type { PaymentMethod, TopupInfo } from '../types'
 
 interface SubscriptionPlansCardProps {
+  refreshTrigger?: number
   topupInfo: TopupInfo | null
   onAvailabilityChange?: (available: boolean) => void
   userQuota?: number
@@ -95,6 +96,7 @@ function getBillingPreferenceLabel(
 }
 
 export function SubscriptionPlansCard({
+  refreshTrigger = 0,
   topupInfo,
   onAvailabilityChange,
   userQuota,
@@ -161,6 +163,10 @@ export function SubscriptionPlansCard({
     }
     init()
   }, [fetchPlans, fetchSelfSubscription])
+
+  useEffect(() => {
+    if (refreshTrigger > 0) void fetchSelfSubscription()
+  }, [refreshTrigger, fetchSelfSubscription])
 
   const handleRefresh = async () => {
     setRefreshing(true)
@@ -599,7 +605,14 @@ export function SubscriptionPlansCard({
 
                     <Separator className='mb-3' />
 
-                    {reached ? (
+                    {plan.redeem_only && (
+                      <p className='text-muted-foreground text-center text-xs'>
+                        {t(
+                          'This plan is available only through redemption codes'
+                        )}
+                      </p>
+                    )}
+                    {!plan.redeem_only && reached && (
                       <Tooltip>
                         <TooltipTrigger render={<div />}>
                           <Button variant='outline' className='w-full' disabled>
@@ -610,7 +623,8 @@ export function SubscriptionPlansCard({
                           {t('Purchase limit reached')} ({count}/{limit})
                         </TooltipContent>
                       </Tooltip>
-                    ) : (
+                    )}
+                    {!plan.redeem_only && !reached && (
                       <Button
                         variant='outline'
                         className='w-full'

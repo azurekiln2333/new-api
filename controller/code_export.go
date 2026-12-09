@@ -3,6 +3,7 @@ package controller
 import (
 	"errors"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -117,6 +118,19 @@ func ExportRedemptions(c *gin.Context) {
 	filter := model.CodeExportFilter{
 		Keyword: strings.TrimSpace(c.Query("keyword")),
 		Status:  strings.TrimSpace(c.Query("status")),
+		Kind:    c.Query("kind"),
+	}
+	if filter.Kind != "" && filter.Kind != model.RedemptionKindQuota && filter.Kind != model.RedemptionKindSubscription {
+		common.ApiErrorT(c, "Invalid redemption code type")
+		return
+	}
+	if value := c.Query("subscription_plan_id"); value != "" {
+		id, err := strconv.Atoi(value)
+		if err != nil || id <= 0 {
+			common.ApiErrorT(c, "Invalid parameters")
+			return
+		}
+		filter.SubscriptionPlanId = id
 	}
 	ids, ok := parseCodeExportIds(c)
 	if !ok {
@@ -136,13 +150,19 @@ func ExportRedemptions(c *gin.Context) {
 	}
 	includeName := c.DefaultQuery("include_name", "true") != "false"
 	includeQuota := c.DefaultQuery("include_quota", "true") != "false"
-	headers := make([]string, 0, 3)
+	// Quota-only downloads keep their released columns. A selection containing
+	// subscriptions additionally identifies its type and plan.
+	hasSubscriptions := slices.ContainsFunc(rows, func(row model.RedemptionExportRow) bool { return row.Kind == model.RedemptionKindSubscription })
+	headers := make([]string, 0, 5)
 	if includeName {
 		headers = append(headers, "Name")
 	}
 	headers = append(headers, "Code")
 	if includeQuota {
 		headers = append(headers, "Quota")
+	}
+	if hasSubscriptions {
+		headers = append(headers, "Type", "Subscription plan")
 	}
 	cells := make([][]string, 0, len(rows))
 	for _, row := range rows {
@@ -152,7 +172,22 @@ func ExportRedemptions(c *gin.Context) {
 		}
 		line = append(line, sanitizeCodeExportCell(row.Key))
 		if includeQuota {
-			line = append(line, strconv.Itoa(row.Quota))
+			quota := strconv.Itoa(row.Quota)
+			if row.Kind == model.RedemptionKindSubscription {
+				quota = ""
+			}
+			line = append(line, quota)
+		}
+		if hasSubscriptions {
+			kind, plan := "Quota", ""
+			if row.Kind == model.RedemptionKindSubscription {
+				kind = "Subscription"
+				plan = row.SubscriptionPlanTitle
+				if plan == "" {
+					plan = "#" + strconv.Itoa(row.SubscriptionPlanId)
+				}
+			}
+			line = append(line, kind, sanitizeCodeExportCell(plan))
 		}
 		cells = append(cells, line)
 	}
