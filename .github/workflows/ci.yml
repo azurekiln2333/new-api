@@ -280,12 +280,14 @@ jobs:
             "docker-archive:$RUNNER_TEMP/mysql-5.7.8-v2.tar:mysql:5.7.8"
           docker load --input "$RUNNER_TEMP/mysql-5.7.8-v2.tar"
           docker image inspect mysql:5.7.8 > "$OUTPUT_DIR/loaded-image.json"
+          # Keep the physical-reclamation fixture intact: its >5 MiB payload
+          # exceeds this historical server image's default packet allowance.
           docker run --detach --pull=never --name raw-log-mysql57 \
             --env MYSQL_ROOT_PASSWORD=integration --env MYSQL_DATABASE=relay_policy \
             --publish 3307:3306 \
             --health-cmd="mysqladmin ping -h 127.0.0.1 -pintegration" \
             --health-interval=5s --health-timeout=5s --health-retries=24 \
-            mysql:5.7.8
+            mysql:5.7.8 mysqld --max-allowed-packet=64M
           for attempt in {1..60}; do
             STATUS=$(docker inspect --format '{{.State.Health.Status}}' raw-log-mysql57)
             if [ "$STATUS" = healthy ]; then
@@ -305,6 +307,10 @@ jobs:
             *) printf 'Expected MySQL 5.7.8, got %s\n' "$MYSQL57_VERSION" >&2; exit 1 ;;
           esac
           printf '::notice title=Minimum MySQL version::%s\n' "$MYSQL57_VERSION"
+          MYSQL57_MAX_ALLOWED_PACKET=$(docker exec raw-log-mysql57 mysql -uroot -pintegration -N -e 'SELECT @@SESSION.max_allowed_packet')
+          printf '%s\n' "$MYSQL57_MAX_ALLOWED_PACKET" | tee "$OUTPUT_DIR/max-allowed-packet.txt"
+          test "$MYSQL57_MAX_ALLOWED_PACKET" -eq 67108864
+          printf '::notice title=Minimum MySQL max_allowed_packet::%s bytes\n' "$MYSQL57_MAX_ALLOWED_PACKET"
 
       - name: Record database and Redis versions
         run: |
