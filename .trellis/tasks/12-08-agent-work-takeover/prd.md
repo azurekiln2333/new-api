@@ -46,6 +46,8 @@ validation/failure/cancel and atomic addition metadata semantics.
 
 - R19. In the same manager's Set models editor, Fetch from upstream or Fetch from channel populates the candidate model list. Add all adds exactly that current candidate list to the explicit Key model draft; it must not silently add every channel model. Fetching itself does not select/save models, and saving is still explicit. Preserve existing selected draft entries, deduplicate exact IDs, preserve mapping-source assistance, and prevent failed/empty/stale/cancelled fetches from exposing unrelated candidates. This user correction supersedes the earlier R8 direct-add behavior for the channel-model action.
 
+- R20. Remove the default homepage's bottom interaction hint, including “Move to warm the glaze · click to stoke the kiln” and its non-pointer fallback in the same paragraph. Preserve the site-age display, temperature readout, glaze animation, pointer/click behavior and all other homepage content. This is a narrowly scoped correction requested on 2026-12-09.
+
 ## Original background
 
 The main checkout was clean at `0029006ec`, 51 commits behind the fetched remote. It has been fast-forwarded to released source `3daac17130ddb2e1d271b14395dcd5181324064f`. Release run `47905580324` succeeded for that source. Twenty-five older Trellis tasks exist, but no task was active before this takeover; their statuses alone do not determine what remains unfinished.

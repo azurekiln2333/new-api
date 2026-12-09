@@ -701,6 +701,12 @@ Claude session: `bdac5e4a-3d33-4e91-aaf8-24f390a426f7`, recovered through `trell
 
 ## Supervisors and Git baseline
 
+### Delivery checkpoint — 2026-12-09 15:03 +08:00
+
+- PR77 final head1f4924d736ec698d0f265623cc6599b0e62a4810 passed every job in CI48242800727. The independently reviewed source and three actual desktop/tablet/mobile screenshots were accepted. Frontend4562 tests and Playwright27/27 passed, with no skipped/flaky/retried browser cases. PR77 merged as a274c626cbbe6963c65745f688ff41eb66342d22; release48248654187 is pending behind PR74 release48243829304. Neither release is claimed successful here.
+- User addition R20 removes the homepage's bottom pointer hint and its non-pointer fallback only. p5 owns web/src/features/home/components/kiln-home.tsx in E:/MyNewProjects/Temp/new-api-homepage-hint-20261209, branch fix/homepage-interaction-hint-20261209. Source handoff is homepage-hint-removal.md in the external takeover snapshot. p5 then resumes PR70 integration review and PR73's minimum-MySQL packet configuration fix.
+- p2/p3/p4 retain PR78 CI repairs, PR67 merge integration and PR76 routing fixes respectively. All four Pi are working in the preserved sessions on newapi/gpt-6.1-sol with max thinking. At15:02 the last successful actual contexts were p2 94469, p3 61424, p4 91756 and p5 557937 tokens; they are still loading toward the600000-token edit gate. Terminal cumulative counters are not used as current context evidence.
+
 - Codex is `wAC:p9`. The inherited environment pointed to an obsolete `w9P` ID; live discovery established workspace `wAC` and the actual pane IDs.
 - User explicitly requested closing Claude `wAC:p7` and Kiro `wAC:p8` after handoff. Both close commands returned `type: ok`; a fresh inventory contains only Codex and p2/p3/p4/p5 in this workspace.
 - Kiro's last response explicitly releases supervision and reports no remaining monitor. Claude was interrupted at an empty prompt.
