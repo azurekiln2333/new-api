@@ -602,3 +602,50 @@ func TestGetChannelOptionsRejectsOverflowingPageOffset(t *testing.T) {
 	assert.True(t, body.Success, "a huge page must return an empty page, not fail")
 	assert.Empty(t, body.Data.Items, "an out-of-range page must not wrap back to the first page")
 }
+
+func TestGetChannelOptionsHidesCandidatesAndSelectedIds(t *testing.T) {
+	setupChannelCreateTest(t)
+	visible := insertListedChannel(t, "options-visible", 1, "visible-model")
+	legacy := insertListedChannel(t, "options-legacy", 1, "legacy-model")
+	hidden := insertListedChannel(t, "options-hidden", 1, "hidden-model")
+	require.NoError(t, model.DB.Model(&model.Channel{}).Where("id = ?", legacy.Id).UpdateColumn("hidden", nil).Error)
+	require.NoError(t, model.DB.Model(&model.Channel{}).Where("id = ?", hidden.Id).UpdateColumn("hidden", true).Error)
+	observer := observeChannelQueries(t)
+
+	for _, metadataOnly := range []bool{false, true} {
+		t.Run(fmt.Sprintf("metadata_only=%t", metadataOnly), func(t *testing.T) {
+			observer.reset()
+			target := fmt.Sprintf("/api/channel/options?page_size=1&ids=%d,%d&include_models=%t", hidden.Id, visible.Id, !metadataOnly)
+			response := runChannelHandler(t, GetChannelOptions, target)
+			var body struct {
+				Success bool `json:"success"`
+				Data    struct {
+					Items   []channelOption `json:"items"`
+					Total   int64           `json:"total"`
+					HasMore bool            `json:"has_more"`
+				} `json:"data"`
+			}
+			require.NoError(t, common.Unmarshal(response.Body.Bytes(), &body))
+			require.True(t, body.Success, response.Body.String())
+			assert.EqualValues(t, 2, body.Data.Total)
+			assert.True(t, body.Data.HasMore, "hydration does not change candidate pagination")
+			require.Len(t, body.Data.Items, 2)
+			assert.Equal(t, legacy.Id, body.Data.Items[0].Id, "legacy NULL visibility remains visible")
+			assert.Equal(t, visible.Id, body.Data.Items[1].Id)
+			assert.NotContains(t, response.Body.String(), hidden.Name)
+			assert.NotContains(t, response.Body.String(), "sk-options-")
+			if metadataOnly {
+				for _, item := range body.Data.Items {
+					assert.Equal(t, []string{}, item.Models)
+				}
+				assert.NotContains(t, response.Body.String(), "visible-model")
+			} else {
+				assert.Equal(t, []string{"visible-model"}, body.Data.Items[1].Models)
+			}
+			_, allocationQueries, _, _ := observer.snapshot()
+			assert.Zero(t, allocationQueries, "metadata options do not read allocation credentials")
+		})
+	}
+	response := runChannelHandler(t, GetChannelOptions, "/api/channel/options?keyword=options-hidden")
+	assert.NotContains(t, response.Body.String(), hidden.Name, "search cannot restore a hidden candidate")
+}

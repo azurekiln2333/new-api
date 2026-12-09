@@ -318,6 +318,40 @@ export const meta = {apiVersion: 1, key: "pg-navigation-provider", name: "Playgr
 					}
 					assert.NotContains(t, response.Body.String(), "Upstream-Case")
 					assert.Equal(t, "no-store", response.Header().Get("Cache-Control"))
+					optionsResponse := runPlaygroundChannelRead(t, t.Context(), rootID, common.RoleRootUser, false, "/pg/channels/options?group="+group)
+					var page struct {
+						Success bool `json:"success"`
+						Data    struct {
+							Items []struct {
+								ID int `json:"id"`
+							} `json:"items"`
+						} `json:"data"`
+					}
+					require.NoError(t, common.Unmarshal(optionsResponse.Body.Bytes(), &page))
+					require.True(t, page.Success, optionsResponse.Body.String())
+					want := make(map[int]model.ChannelModelOption, len(body.Data))
+					for _, item := range body.Data {
+						want[item.ID] = item
+					}
+					require.Len(t, page.Data.Items, len(want))
+					for _, item := range page.Data.Items {
+						assert.Contains(t, want, item.ID, "options preserve all legacy eligibility constraints")
+					}
+					for _, channel := range channels {
+						selectedResponse := runPlaygroundChannelRead(t, t.Context(), rootID, common.RoleRootUser, false, fmt.Sprintf("/pg/channels/selected?group=%s&channel_id=%d", group, channel.Id))
+						var selected struct {
+							Success bool                      `json:"success"`
+							Data    *model.ChannelModelOption `json:"data"`
+						}
+						require.NoError(t, common.Unmarshal(selectedResponse.Body.Bytes(), &selected))
+						require.True(t, selected.Success, selectedResponse.Body.String())
+						if expected, ok := want[channel.Id]; ok {
+							require.NotNil(t, selected.Data)
+							assert.Equal(t, expected, *selected.Data)
+						} else {
+							assert.Nil(t, selected.Data, "selected hydration cannot bypass budget, mapping, ownership or path constraints")
+						}
+					}
 				})
 			}
 		})
@@ -449,6 +483,180 @@ func TestPlaygroundChannelNavigationProjectionUsesPerKeyMapping(t *testing.T) {
 	options, err = service.ListPlaygroundChannels(t.Context(), rootID, "default", "default")
 	require.NoError(t, err)
 	assert.Empty(t, options, "another user's Key and an explicit empty allowlist cannot rescue unavailable public Keys")
+}
+
+func runPlaygroundChannelRead(t *testing.T, ctx context.Context, userID, role int, pat bool, target string) *httptest.ResponseRecorder {
+	t.Helper()
+	router := gin.New()
+	router.Use(func(c *gin.Context) {
+		c.Set("id", userID)
+		c.Set("role", role)
+		c.Set("group", "default")
+		c.Set("use_access_token", pat)
+		c.Next()
+	})
+	for _, path := range []string{"/pg/channels", "/pg/channels/options", "/pg/channels/selected"} {
+		router.GET(path, PlaygroundChannels)
+	}
+	response := httptest.NewRecorder()
+	router.ServeHTTP(response, httptest.NewRequest(http.MethodGet, target, nil).WithContext(ctx))
+	return response
+}
+
+func TestPlaygroundChannelNavigationBoundedOptionsAndSelectedModels(t *testing.T) {
+	rootID := setupChannelCreateTest(t)
+	previousGroups := setting.UserUsableGroups2JSONString()
+	t.Cleanup(func() { require.NoError(t, setting.UpdateUserUsableGroupsByJSONString(previousGroups)) })
+	require.NoError(t, setting.UpdateUserUsableGroupsByJSONString(`{"default":"Default"}`))
+	oldest := insertListedChannel(t, "pg-page-oldest", constant.ChannelTypeOpenAI, "model-a,model-b")
+	denied := make([]*model.Channel, 0, 201)
+	for i := range 201 {
+		channel := &model.Channel{
+			Name: fmt.Sprintf("pg-page-denied-%03d", i), Type: constant.ChannelTypeOpenAI,
+			Group: "private", Models: "private-model", Key: "private-credential", Status: common.ChannelStatusEnabled,
+		}
+		require.NoError(t, channel.Insert())
+		denied = append(denied, channel)
+	}
+	newest := insertListedChannel(t, "pg-page-newest", constant.ChannelTypeOpenAI, "model-a,model-b")
+	hidden := insertListedChannel(t, "pg-page-hidden", constant.ChannelTypeOpenAI, "hidden-model")
+	require.NoError(t, model.DB.Model(&model.Channel{}).Where("id = ?", hidden.Id).UpdateColumn("hidden", true).Error)
+	observer := observeChannelQueries(t)
+	type pageBody struct {
+		Success bool `json:"success"`
+		Data    struct {
+			Items      []map[string]any `json:"items"`
+			NextCursor *int            `json:"next_cursor"`
+			HasMore    bool            `json:"has_more"`
+		} `json:"data"`
+	}
+	readPage := func(target string) pageBody {
+		observer.reset()
+		response := runPlaygroundChannelRead(t, t.Context(), rootID, common.RoleRootUser, false, target)
+		require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+		var body pageBody
+		require.NoError(t, common.Unmarshal(response.Body.Bytes(), &body))
+		require.True(t, body.Success, response.Body.String())
+		assert.Equal(t, "no-store", response.Header().Get("Cache-Control"))
+		assert.NotContains(t, response.Body.String(), hidden.Name)
+		assert.NotContains(t, response.Body.String(), "credential")
+		for _, item := range body.Data.Items {
+			assert.Len(t, item, 2, "the option page contains only id and name")
+		}
+		channelQueries, allocationQueries, channelRows, allocationRows := observer.snapshot()
+		assert.LessOrEqual(t, channelQueries, 1, "one page cannot scan the whole catalog")
+		assert.LessOrEqual(t, channelRows, 201)
+		assert.LessOrEqual(t, allocationQueries, 1)
+		assert.LessOrEqual(t, allocationRows, 200)
+		return body
+	}
+	first := readPage("/pg/channels/options?group=default&page_size=1")
+	require.Len(t, first.Data.Items, 1)
+	assert.EqualValues(t, newest.Id, first.Data.Items[0]["id"])
+	require.NotNil(t, first.Data.NextCursor)
+	assert.Equal(t, newest.Id, *first.Data.NextCursor, "cursor follows the examined channel, not the fetched batch")
+	assert.True(t, first.Data.HasMore)
+	second := readPage(fmt.Sprintf("/pg/channels/options?group=default&page_size=1&cursor=%d", *first.Data.NextCursor))
+	assert.Equal(t, []map[string]any{}, second.Data.Items, "a denied scan window is a continuation, not a true-empty catalog")
+	require.NotNil(t, second.Data.NextCursor)
+	assert.Equal(t, denied[1].Id, *second.Data.NextCursor)
+	assert.True(t, second.Data.HasMore)
+	third := readPage(fmt.Sprintf("/pg/channels/options?group=default&page_size=1&cursor=%d", *second.Data.NextCursor))
+	require.Len(t, third.Data.Items, 1)
+	assert.EqualValues(t, oldest.Id, third.Data.Items[0]["id"])
+	assert.Nil(t, third.Data.NextCursor)
+	assert.False(t, third.Data.HasMore)
+	search := readPage("/pg/channels/options?group=default&keyword=pg-page-oldest")
+	require.Len(t, search.Data.Items, 1)
+	assert.EqualValues(t, oldest.Id, search.Data.Items[0]["id"])
+	assert.False(t, search.Data.HasMore)
+
+	for _, channelID := range []int{oldest.Id, hidden.Id, denied[0].Id, hidden.Id + 10000} {
+		observer.reset()
+		response := runPlaygroundChannelRead(t, t.Context(), rootID, common.RoleRootUser, false, fmt.Sprintf("/pg/channels/selected?group=default&channel_id=%d", channelID))
+		var body struct {
+			Success bool                      `json:"success"`
+			Data    *model.ChannelModelOption `json:"data"`
+		}
+		require.NoError(t, common.Unmarshal(response.Body.Bytes(), &body))
+		require.True(t, body.Success, response.Body.String())
+		if channelID == oldest.Id {
+			require.NotNil(t, body.Data)
+			assert.Equal(t, model.ChannelModelOption{ID: oldest.Id, Name: oldest.Name, Models: []string{"model-a", "model-b"}}, *body.Data)
+		} else {
+			assert.Nil(t, body.Data, "hidden, denied and missing pins have no exposed label or models")
+		}
+		_, _, rows, _ := observer.snapshot()
+		assert.LessOrEqual(t, rows, 1, "hydration reads the exact selected ID")
+	}
+	legacy := runPlaygroundChannelRead(t, t.Context(), rootID, common.RoleRootUser, false, "/pg/channels?group=default")
+	var legacyBody struct {
+		Data []model.ChannelModelOption `json:"data"`
+	}
+	require.NoError(t, common.Unmarshal(legacy.Body.Bytes(), &legacyBody))
+	assert.Equal(t, []model.ChannelModelOption{
+		{ID: newest.Id, Name: newest.Name, Models: []string{"model-a", "model-b"}},
+		{ID: oldest.Id, Name: oldest.Name, Models: []string{"model-a", "model-b"}},
+	}, legacyBody.Data, "legacy remains an array with full eligible models")
+}
+
+func TestPlaygroundChannelNavigationOptionValidationAndFailures(t *testing.T) {
+	rootID := setupChannelCreateTest(t)
+	channel := insertListedChannel(t, "pg-options-errors", constant.ChannelTypeOpenAI, "model-a")
+	for _, target := range []string{
+		"/pg/channels/options?cursor=0", "/pg/channels/options?cursor=-1",
+		"/pg/channels/options?cursor=bad", "/pg/channels/options?cursor=1&cursor=2",
+		"/pg/channels/options?page_size=0", "/pg/channels/options?page_size=101",
+		"/pg/channels/options?page_size=bad", "/pg/channels/options?group=default&group=auto",
+		"/pg/channels/options?ids=1", "/pg/channels/options?unexpected=1",
+		"/pg/channels/selected", "/pg/channels/selected?channel_id=0",
+		"/pg/channels/selected?channel_id=1&channel_id=2",
+	} {
+		t.Run(target, func(t *testing.T) {
+			response := runPlaygroundChannelRead(t, t.Context(), rootID, common.RoleRootUser, false, target)
+			assert.Equal(t, http.StatusBadRequest, response.Code, response.Body.String())
+			assert.NotContains(t, response.Body.String(), `"data"`)
+		})
+	}
+	for _, target := range []string{"/pg/channels/options", fmt.Sprintf("/pg/channels/selected?channel_id=%d", channel.Id)} {
+		for _, identity := range []struct {
+			role int
+			pat  bool
+		}{{common.RoleCommonUser, false}, {common.RoleRootUser, true}} {
+			response := runPlaygroundChannelRead(t, t.Context(), rootID, identity.role, identity.pat, target)
+			assert.Equal(t, http.StatusForbidden, response.Code)
+			assert.NotContains(t, response.Body.String(), channel.Name)
+		}
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+		response := runPlaygroundChannelRead(t, ctx, rootID, common.RoleRootUser, false, target)
+		var body struct {
+			Success bool `json:"success"`
+		}
+		require.NoError(t, common.Unmarshal(response.Body.Bytes(), &body))
+		assert.False(t, body.Success, "cancelled eligibility cannot become a successful empty list")
+		assert.NotContains(t, response.Body.String(), `"data"`)
+	}
+	for _, table := range []string{"channels", "channel_key_entries"} {
+		t.Run(table, func(t *testing.T) {
+			const callback = "test:pg-bounded-options-failure"
+			require.NoError(t, model.DB.Callback().Query().Before("gorm:query").Register(callback, func(tx *gorm.DB) {
+				if tx.Statement.Table == table {
+					tx.AddError(errors.New("options read failed"))
+				}
+			}))
+			t.Cleanup(func() { require.NoError(t, model.DB.Callback().Query().Remove(callback)) })
+			for _, target := range []string{"/pg/channels/options", fmt.Sprintf("/pg/channels/selected?channel_id=%d", channel.Id)} {
+				response := runPlaygroundChannelRead(t, t.Context(), rootID, common.RoleRootUser, false, target)
+				var body struct {
+					Success bool `json:"success"`
+				}
+				require.NoError(t, common.Unmarshal(response.Body.Bytes(), &body))
+				assert.False(t, body.Success, "storage errors cannot publish partial options or hydration")
+				assert.NotContains(t, response.Body.String(), `"data"`)
+			}
+		})
+	}
 }
 
 func TestPlaygroundAttachmentAdmission(t *testing.T) {
