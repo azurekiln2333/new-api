@@ -159,6 +159,9 @@ async function renderLogTable(
   view: 'desktop' | 'compact' | 'card',
   records: UsageLog[] = [{ ...log, request_id: 'req-row-one' }]
 ) {
+  if (vi.isMockFunction(window.matchMedia)) {
+    vi.mocked(window.matchMedia).mockRestore()
+  }
   const matchMedia = window.matchMedia.bind(window)
   vi.spyOn(window, 'matchMedia').mockImplementation((query) => ({
     ...matchMedia(query),
@@ -648,14 +651,21 @@ it.each(['desktop', 'compact', 'card'] as const)(
       within(row).getByLabelText('Key Private allocation name')
     ).toBeVisible()
 
-    await user.click(screen.getByRole('button', { name: 'Hide', exact: true }))
+    await user.click(screen.getByRole('button', { name: /^Hide$/ }))
 
     expect(row.outerHTML).not.toMatch(/Private allocation (?:name|note)/)
     expect(within(row).queryByLabelText(/Key Private/)).not.toBeInTheDocument()
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
     if (view === 'desktop') {
       await user.hover(within(row).getByText('#372'))
-      const tooltip = await screen.findByRole('tooltip')
+      const channel = await screen.findByText('#372', {
+        selector: '[data-slot="tooltip-content"] p',
+      })
+      const tooltip = channel.closest('[data-slot="tooltip-content"]')
+      if (!tooltip) {
+        throw new Error('The hovered channel must expose its tooltip')
+      }
+      expect(tooltip).toBeVisible()
       expect(tooltip.outerHTML).not.toMatch(/Private allocation (?:name|note)/)
     } else if (view === 'compact') {
       await user.click(within(row).getByRole('button', { expanded: false }))
@@ -751,7 +761,12 @@ it.each([
       throw new Error('The channel must expose its existing full-value tooltip')
     act(() => trigger.focus())
     expect(trigger).toHaveFocus()
-    const tooltip = await screen.findByRole('tooltip')
+    const channelText = await screen.findByText(`${longName} #372`)
+    const tooltip = channelText.closest('[data-slot="tooltip-content"]')
+    if (!tooltip) {
+      throw new Error('The focused channel must expose its full-value tooltip')
+    }
+    expect(tooltip).toBeVisible()
     expect(tooltip.textContent).toContain(testCase.value)
     cleanup()
 
