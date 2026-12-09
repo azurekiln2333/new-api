@@ -53,6 +53,7 @@ test('R25 selected Key snapshots keep Name, Remark and numeric fallbacks inside 
     provider.once('error', reject)
     provider.listen(0, '127.0.0.1', resolve)
   })
+  let channelId: number | undefined
   try {
     const address = provider.address()
     if (!address || typeof address === 'string') throw new Error('The fixture upstream needs a loopback port')
@@ -76,7 +77,7 @@ test('R25 selected Key snapshots keep Name, Remark and numeric fallbacks inside 
         },
       },
     })
-    const channelId = created.data?.ids[0]
+    channelId = created.data?.ids[0]
     if (!channelId) throw new Error('The log fixture channel was not created')
     const initial = await apiRequest<{ revision: number; keys: KeyStatus[] }>(page, '/api/channel/multi_key/manage', {
       method: 'POST', data: { channel_id: channelId, action: 'get_key_status' },
@@ -171,7 +172,7 @@ test('R25 selected Key snapshots keep Name, Remark and numeric fallbacks inside 
       window.localStorage.setItem('usage-logs:mobile-view-mode', 'card')
       window.localStorage.setItem('usage-logs:common:root:column-visibility', '{}')
     })
-    const query = new URLSearchParams({ channel: String(channelId), type: JSON.stringify(['2']), match: 'exact' })
+    const query = new URLSearchParams({ channel: String(channelId), type: '2', match: 'exact' })
     const target = `/usage-logs/common?${query}`
     await page.setViewportSize({ width: 1440, height: 1000 })
     await page.goto(target)
@@ -257,7 +258,22 @@ test('R25 selected Key snapshots keep Name, Remark and numeric fallbacks inside 
       await page.screenshot({ path: testInfo.outputPath(`r25-key-label-${width}-compact.png`), fullPage: true })
     }
   } finally {
-    await new Promise<void>((resolve, reject) => provider.close((error) => error ? reject(error) : resolve()))
+    const cleanupErrors: unknown[] = []
+    try {
+      if (channelId !== undefined) {
+        await apiRequest(page, '/api/channel/' + channelId, { method: 'DELETE' })
+      }
+    } catch (error) {
+      cleanupErrors.push(error)
+    }
+    try {
+      await new Promise<void>((resolve, reject) => provider.close((error) => error ? reject(error) : resolve()))
+    } catch (error) {
+      cleanupErrors.push(error)
+    }
+    if (cleanupErrors.length > 0) {
+      throw new AggregateError(cleanupErrors, 'Failed to clean up the R25 channel and upstream fixture')
+    }
   }
 })
 

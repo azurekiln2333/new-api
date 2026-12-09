@@ -320,7 +320,7 @@ func TestRelayLogKeyLabelUsesSelectedAllocationSnapshot(t *testing.T) {
 				common.SetContextKey(c, constant.ContextKeyChannelMultiKeyIndex, allocation.Position)
 				failed := model.NewLogOther()
 				AppendRelayLogAdminInfo(c, nil, failed)
-				consumed := GenerateTextOtherInfo(c, &relaycommon.RelayInfo{}, 1, 1, 1, 0, 0, 0, 1)
+				consumed := GenerateTextOtherInfo(c, &relaycommon.RelayInfo{ChannelMeta: &relaycommon.ChannelMeta{ChannelId: channel.Id}}, 1, 1, 1, 0, 0, 0, 1)
 				for _, other := range []*model.LogOther{failed, consumed} {
 					values := other.Snapshot()
 					admin, ok := values["admin_info"].(map[string]any)
