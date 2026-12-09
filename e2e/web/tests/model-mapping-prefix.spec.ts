@@ -36,7 +36,7 @@ async function saveChannel(page: Page, drawer: Locator): Promise<void> {
   await expect(drawer).toHaveCount(0)
 }
 
-test('channel prefix preview, conflict decisions, normal Save and model removal retain aliases after reload', async ({ page }) => {
+test('channel prefix preview, conflict decisions, normal Save and model removal retain aliases after reload', async ({ page }, testInfo) => {
   await loginAsRoot(page)
   const name = `e2e-prefix-${randomUUID()}`
   const created = await apiRequest<{ id: number }>(page, '/api/channel/', {
@@ -62,6 +62,8 @@ test('channel prefix preview, conflict decisions, normal Save and model removal 
     await preview.getByRole('combobox', { name: 'Conflict resolution for existing', exact: true }).click()
     await page.getByRole('option', { name: 'Keep existing mapping', exact: true }).click()
     await expect(preview.getByText('1 mapping(s) added; 1 model ID(s) replaced', { exact: true })).toBeVisible()
+    await expect.poll(() => preview.evaluate((element) => element.scrollWidth - element.clientWidth)).toBeLessThanOrEqual(1)
+    await preview.screenshot({ path: testInfo.outputPath('channel-prefix-preview.png') })
     await preview.getByRole('button', { name: 'Apply to draft', exact: true }).click()
     await expect(editor.getByRole('combobox', { name: 'Request Model Name', exact: true }).last()).toHaveValue('gemma-3-12b-it')
     stored = await apiRequest<ChannelRecord>(page, `/api/channel/${id}`)
@@ -94,7 +96,7 @@ test('channel prefix preview, conflict decisions, normal Save and model removal 
   }
 })
 
-test('per-Key prefix Save replaces only its list and sorting survives mapping normalization and a later list edit', async ({ page }) => {
+test('per-Key prefix Save replaces only its list and sorting survives mapping normalization and a later list edit', async ({ page }, testInfo) => {
   await loginAsRoot(page)
   const name = `e2e-key-prefix-${randomUUID()}`
   const created = await apiRequest<{ id: number }>(page, '/api/channel/', {
@@ -119,7 +121,12 @@ test('per-Key prefix Save replaces only its list and sorting survives mapping no
     await page.getByRole('menuitem', { name: 'Model Mapping', exact: true }).click()
     const editor = page.getByRole('dialog', { name: 'Model Mapping', exact: true })
     await editor.getByRole('button', { name: 'Map without vendor prefix', exact: true }).click()
-    await page.getByRole('alertdialog', { name: 'Preview vendor prefix mappings', exact: true }).getByRole('button', { name: 'Apply to draft', exact: true }).click()
+    const preview = page.getByRole('alertdialog', { name: 'Preview vendor prefix mappings', exact: true })
+    await expect(preview.getByRole('button', { name: 'Apply to draft', exact: true })).toBeEnabled()
+    await expect(preview.getByText('1 mapping(s) added; 1 model ID(s) replaced', { exact: true })).toBeVisible()
+    await expect.poll(() => preview.evaluate((element) => element.scrollWidth - element.clientWidth)).toBeLessThanOrEqual(1)
+    await preview.screenshot({ path: testInfo.outputPath('key-prefix-preview.png') })
+    await preview.getByRole('button', { name: 'Apply to draft', exact: true }).click()
     await editor.getByRole('button', { name: 'Sort A-Z', exact: true }).click()
     const before = await apiRequest<{ keys: KeyRecord[] }>(page, '/api/channel/multi_key/manage', { method: 'POST', data: { channel_id: id, action: 'get_key_status' } })
     expect(before.data!.keys[0].model_mapping).toBe('')
