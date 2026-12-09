@@ -5,6 +5,9 @@ import { GlazeCanvas } from './glaze-canvas'
 export default function KilnEffects(props: {
   heroRef: RefObject<HTMLElement | null>
   pointer: boolean
+  temperatureRef: RefObject<HTMLSpanElement | null>
+  gaugeRef: RefObject<HTMLSpanElement | null>
+  stateRef: RefObject<HTMLDivElement | null>
 }) {
   const cursorRef = useRef<HTMLDivElement>(null)
   const ringRef = useRef<HTMLSpanElement>(null)
@@ -91,7 +94,13 @@ export default function KilnEffects(props: {
 
   return (
     <>
-      <GlazeCanvas heroRef={props.heroRef} />
+      <GlazeCanvas
+        heroRef={props.heroRef}
+        pointer={props.pointer}
+        temperatureRef={props.temperatureRef}
+        gaugeRef={props.gaugeRef}
+        stateRef={props.stateRef}
+      />
       {props.pointer && (
         <div
           ref={cursorRef}
