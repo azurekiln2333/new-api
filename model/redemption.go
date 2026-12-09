@@ -407,9 +407,11 @@ func (redemption *Redemption) updateSubscriptionCode(columns ...string) error {
 	if redemption.Id <= 0 {
 		return common.NewMessage("ID is empty")
 	}
-	result := DB.Model(redemption).
-		Where("kind = ? AND (status <> ? OR ? = ?)", RedemptionKindSubscription, common.RedemptionCodeStatusUsed, redemption.Status, common.RedemptionCodeStatusUsed).
-		Select(columns).Updates(redemption)
+	writer := DB.Model(redemption).Where("kind = ?", RedemptionKindSubscription)
+	if redemption.Status != common.RedemptionCodeStatusUsed {
+		writer = writer.Where("status <> ?", common.RedemptionCodeStatusUsed)
+	}
+	result := writer.Select(columns).Updates(redemption)
 	if result.Error != nil || result.RowsAffected > 0 {
 		return result.Error
 	}

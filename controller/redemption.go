@@ -191,7 +191,8 @@ func AddRedemption(c *gin.Context) {
 						"expired_time": redemption.ExpiredTime, "batch_id": batchId,
 					}
 				}
-				return rows, createdKeys, nil
+				// SQLite/PostgreSQL RETURNING scans map batches through a slice pointer.
+				return &rows, createdKeys, nil
 			}
 			rows := make([]model.Redemption, redemption.Count)
 			for i := range redemption.Count {

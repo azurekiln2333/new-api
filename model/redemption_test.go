@@ -323,8 +323,12 @@ func TestSubscriptionRedemptionDatabaseMatrix(t *testing.T) {
 			assert.Error(t, freshOrder.Insert(), "cached purchase checks cannot bypass the persisted plan policy")
 			premiumUser := User{Username: "paid-plan-disabled", AffCode: "paid-plan-disabled", Group: "default", Quota: 1000}
 			require.NoError(t, db.Create(&premiumUser).Error)
-			ordinaryDisabled := SubscriptionPlan{Title: "Disabled ordinary plan", PriceAmount: 0.001, Enabled: false, DurationUnit: SubscriptionDurationDay, DurationValue: 7}
+			ordinaryDisabled := SubscriptionPlan{Title: "Disabled ordinary plan", PriceAmount: 0.001, Enabled: true, DurationUnit: SubscriptionDurationDay, DurationValue: 7}
 			require.NoError(t, db.Create(&ordinaryDisabled).Error)
+			// The released default:true tag replaces a false struct value on Create.
+			require.NoError(t, db.Model(&ordinaryDisabled).Update("enabled", false).Error)
+			require.NoError(t, db.First(&ordinaryDisabled, ordinaryDisabled.Id).Error)
+			require.False(t, ordinaryDisabled.Enabled)
 			assert.Error(t, PurchaseSubscriptionWithBalance(premiumUser.Id, ordinaryDisabled.Id), "ordinary disabled plans were already rejected and stay rejected")
 			legacy := Redemption{Name: "legacy-quota", Key: common.GetUUID(), Quota: 50}
 			require.NoError(t, legacy.Insert())
