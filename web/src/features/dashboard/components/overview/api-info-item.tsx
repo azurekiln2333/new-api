@@ -69,7 +69,7 @@ export function ApiInfoItemComponent(props: ApiInfoItemProps) {
   // Until the user toggles, derive the default from current membership. Groups
   // can arrive after the public entries, or lose a hidden entry while mounted.
   const [openOverride, setOpenOverride] = useState<boolean | null>(null)
-  const open = openOverride ?? (props.entries.length <= 3)
+  const open = openOverride ?? props.entries.length <= 3
   const first = props.entries[0]
   if (!first) return null
   const name = props.instance

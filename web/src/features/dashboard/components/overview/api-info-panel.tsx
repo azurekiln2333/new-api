@@ -187,7 +187,9 @@ export function ApiInfoPanel() {
         grouped.set(key, {
           key,
           entries: [entry],
-          instance: instance ? { ...instance, name: visibleInstanceName } : undefined,
+          instance: instance
+            ? { ...instance, name: visibleInstanceName }
+            : undefined,
         })
       }
     }

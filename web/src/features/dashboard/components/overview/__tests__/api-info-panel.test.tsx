@@ -176,16 +176,15 @@ describe('ApiInfoPanel', () => {
     for (const label of ['CPU', 'Memory', 'Storage']) {
       expect(grouped.getAllByRole('group', { name: label })).toHaveLength(1)
     }
-    expect(grouped.getByRole('group', { name: 'CPU' }).parentElement).toHaveClass(
-      'grid-cols-3'
-    )
+    expect(
+      grouped.getByRole('group', { name: 'CPU' }).parentElement
+    ).toHaveClass('grid-cols-3')
     const line = grouped.getByRole('group', { name: 'Backup' })
     expect(line).toHaveClass('flex', 'items-center', 'min-w-0')
     expect(line).not.toHaveClass('flex-wrap')
-    expect(within(line).getByRole('button', { name: 'Backup' })).toHaveAttribute(
-      'title',
-      'View details'
-    )
+    expect(
+      within(line).getByRole('button', { name: 'Backup' })
+    ).toHaveAttribute('title', 'View details')
     expect(grouped.getAllByRole('button', { name: 'Copy URL' })).toHaveLength(2)
     const other = within(cards[1])
     expect(other.getByRole('group', { name: 'Independent' })).toBeVisible()
@@ -235,7 +234,11 @@ describe('ApiInfoPanel', () => {
             key: 'api-1',
             name: 'Four-line instance',
             entry_ids: [1, 2, 3, 4],
-            resources: { cpu_percent: 12, memory_percent: 34, storage_percent: 56 },
+            resources: {
+              cpu_percent: 12,
+              memory_percent: 34,
+              storage_percent: 56,
+            },
             observed_at: 1000,
             stale: false,
             status: 'healthy',
@@ -244,7 +247,11 @@ describe('ApiInfoPanel', () => {
             key: 'api-5',
             name: 'Three-line instance',
             entry_ids: [5, 6, 7],
-            resources: { cpu_percent: null, memory_percent: null, storage_percent: null },
+            resources: {
+              cpu_percent: null,
+              memory_percent: null,
+              storage_percent: null,
+            },
             observed_at: null,
             status: 'unknown',
           },
@@ -255,12 +262,18 @@ describe('ApiInfoPanel', () => {
     )
     renderPanel()
 
-    const large = within(await screen.findByRole('article', { name: 'Four-line instance' }))
-    const small = within(screen.getByRole('article', { name: 'Three-line instance' }))
+    const large = within(
+      await screen.findByRole('article', { name: 'Four-line instance' })
+    )
+    const small = within(
+      screen.getByRole('article', { name: 'Three-line instance' })
+    )
     const toggle = large.getByRole('button', { name: /^Routes:/ })
     expect(toggle).toHaveAttribute('aria-expanded', 'false')
     expect(toggle).toHaveAttribute('aria-label', 'Routes: Expand')
-    expect(large.queryByRole('button', { name: entries[0].route })).not.toBeInTheDocument()
+    expect(
+      large.queryByRole('button', { name: entries[0].route })
+    ).not.toBeInTheDocument()
     expect(large.getByRole('group', { name: 'CPU' })).toHaveTextContent('12%')
     expect(small.getByRole('button', { name: /^Routes:/ })).toHaveAttribute(
       'aria-expanded',
@@ -278,9 +291,13 @@ describe('ApiInfoPanel', () => {
       expect(large.getByRole('button', { name: entry.route })).toBeVisible()
     }
     await user.keyboard(' ')
-    await waitFor(() => expect(toggle).toHaveAttribute('aria-expanded', 'false'))
     await waitFor(() =>
-      expect(large.queryByRole('button', { name: entries[0].route })).not.toBeInTheDocument()
+      expect(toggle).toHaveAttribute('aria-expanded', 'false')
+    )
+    await waitFor(() =>
+      expect(
+        large.queryByRole('button', { name: entries[0].route })
+      ).not.toBeInTheDocument()
     )
     expect(large.getByText('12%')).toBeVisible()
     expect(small.getByRole('button', { name: entries[4].route })).toBeVisible()
@@ -300,11 +317,19 @@ describe('ApiInfoPanel', () => {
     const trigger = within(line).getByRole('button', { name: route })
     expect(within(trigger).getByText(route)).toHaveClass('truncate')
     expect(line).not.toHaveClass('flex-wrap')
-    expect(within(line).getByRole('button', { name: 'Test Latency' })).toBeEnabled()
-    expect(within(line).getByRole('button', { name: 'External Speed Test' })).toBeEnabled()
+    expect(
+      within(line).getByRole('button', { name: 'Test Latency' })
+    ).toBeEnabled()
+    expect(
+      within(line).getByRole('button', { name: 'External Speed Test' })
+    ).toBeEnabled()
     expect(within(line).getByRole('button', { name: 'Copy URL' })).toBeEnabled()
-    expect(within(card).queryByText(apiInfoEntries[0].url)).not.toBeInTheDocument()
-    expect(within(card).queryByText(apiInfoEntries[0].description)).not.toBeInTheDocument()
+    expect(
+      within(card).queryByText(apiInfoEntries[0].url)
+    ).not.toBeInTheDocument()
+    expect(
+      within(card).queryByText(apiInfoEntries[0].description)
+    ).not.toBeInTheDocument()
     await user.click(trigger)
     const dialog = within(await screen.findByRole('dialog', { name: route }))
     expect(dialog.getByText(apiInfoEntries[0].url)).toBeVisible()
@@ -329,7 +354,11 @@ describe('ApiInfoPanel', () => {
             entry_ids: [1, 2, 3],
             domains: entries.map((entry) => entry.url),
             status: 'healthy',
-            resources: { cpu_percent: 12, memory_percent: 34, storage_percent: 56 },
+            resources: {
+              cpu_percent: 12,
+              memory_percent: 34,
+              storage_percent: 56,
+            },
             observed_at: 1000,
             stale: false,
             disabled: false,
@@ -416,9 +445,15 @@ describe('ApiInfoPanel', () => {
     expect(within(remaining).queryByText('CN2 GIA')).not.toBeInTheDocument()
     expect(within(remaining).getByText('12%')).toBeVisible()
     await user.click(within(remaining).getByRole('button', { name: 'Backup' }))
-    const remainingDetail = within(await screen.findByRole('dialog', { name: 'Backup' }))
-    expect(remainingDetail.getByText('Domains').nextElementSibling).toHaveTextContent(apiInfoEntries[1].url)
-    expect(remainingDetail.queryByText(apiInfoEntries[0].url)).not.toBeInTheDocument()
+    const remainingDetail = within(
+      await screen.findByRole('dialog', { name: 'Backup' })
+    )
+    expect(
+      remainingDetail.getByText('Domains').nextElementSibling
+    ).toHaveTextContent(apiInfoEntries[1].url)
+    expect(
+      remainingDetail.queryByText(apiInfoEntries[0].url)
+    ).not.toBeInTheDocument()
   })
 
   it('closes removed details when public addresses change', async () => {
@@ -459,13 +494,19 @@ describe('ApiInfoPanel', () => {
 
     expect(await screen.findByText('CN2 GIA')).toBeVisible()
     expect(screen.getByText('Backup')).toBeVisible()
-    expect(screen.queryByText('https://api.example.com')).not.toBeInTheDocument()
+    expect(
+      screen.queryByText('https://api.example.com')
+    ).not.toBeInTheDocument()
     const cards = screen.getAllByRole('article')
     expect(cards).toHaveLength(1)
     expect(cards[0]).toHaveAccessibleName('Other')
-    const lines = within(cards[0]).getAllByRole('button', { name: /CN2 GIA|Backup/ })
+    const lines = within(cards[0]).getAllByRole('button', {
+      name: /CN2 GIA|Backup/,
+    })
     expect(lines.map((line) => line.textContent)).toEqual(['CN2 GIA', 'Backup'])
-    expect(within(cards[0]).getAllByRole('button', { name: 'Copy URL' })).toHaveLength(2)
+    expect(
+      within(cards[0]).getAllByRole('button', { name: 'Copy URL' })
+    ).toHaveLength(2)
     expect(within(cards[0]).queryByRole('link')).not.toBeInTheDocument()
     // No instance summary yet: keep the status without inventing metric rows.
     expect(within(cards[0]).getAllByText('Unknown')).toHaveLength(1)
@@ -488,8 +529,12 @@ describe('ApiInfoPanel', () => {
     renderPanel()
 
     const card = await screen.findByRole('article', { name: 'Other' })
-    expect(within(card).queryByText('https://api.example.com')).not.toBeInTheDocument()
-    expect(within(card).getAllByRole('button', { name: 'Copy URL' })).toHaveLength(2)
+    expect(
+      within(card).queryByText('https://api.example.com')
+    ).not.toBeInTheDocument()
+    expect(
+      within(card).getAllByRole('button', { name: 'Copy URL' })
+    ).toHaveLength(2)
     for (const label of ['CPU', 'Memory', 'Storage']) {
       expect(within(card).queryByText(label)).not.toBeInTheDocument()
     }
@@ -759,7 +804,9 @@ describe('ApiInfoPanel', () => {
     const card = screen.getByRole('article', { name: 'CN2 GIA' })
     const trigger = within(card).getByRole('button', { name: 'CN2 GIA' })
     await user.hover(trigger)
-    expect(within(card).queryByText('https://api.example.com')).not.toBeInTheDocument()
+    expect(
+      within(card).queryByText('https://api.example.com')
+    ).not.toBeInTheDocument()
     expect(within(card).getByText('12.3%')).toBeVisible()
     expect(within(card).getByText('34%')).toBeVisible()
     expect(within(card).getByText('56%')).toBeVisible()
@@ -848,16 +895,21 @@ describe('ApiInfoPanel', () => {
 
     renderPanel()
 
+    // The resource summary can finish after the initial status list. Wait for
+    // that replacement render before capturing a button to focus.
+    await screen.findByText('12%')
     const trigger = await screen.findByRole('button', { name: 'CN2 GIA' })
     expect(trigger).toHaveAttribute('aria-haspopup', 'dialog')
     expect(trigger).toHaveAttribute('title', 'View details')
     expect(trigger).toHaveClass('min-w-0', 'flex-1')
     expect(within(trigger).getByText('CN2 GIA')).toHaveClass('truncate')
-    trigger.focus()
+    await user.tab()
+    await user.tab()
+    expect(trigger).toHaveFocus()
     await user.keyboard('{Enter}')
 
     // The detail surface states only the approved fields for this entry.
-    const dialog = screen.getByRole('dialog', { name: 'CN2 GIA' })
+    const dialog = await screen.findByRole('dialog', { name: 'CN2 GIA' })
     expect(dialog).toHaveAttribute('data-slot', 'dialog-content')
     expect(dialog).toHaveClass('left-1/2')
     expect(dialog).not.toHaveAttribute('data-slot', 'sheet-content')
@@ -898,7 +950,9 @@ describe('ApiInfoPanel', () => {
     await user.click(within(line).getByRole('button', { name: 'Test Latency' }))
     await waitFor(() => expect(fetch).toHaveBeenCalled())
     await waitFor(() =>
-      expect(within(line).getByRole('button', { name: 'Test Latency' })).toBeEnabled()
+      expect(
+        within(line).getByRole('button', { name: 'Test Latency' })
+      ).toBeEnabled()
     )
     expect(within(line).getByText(/^\d+ms$/)).toBeVisible()
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
@@ -915,7 +969,8 @@ describe('ApiInfoPanel', () => {
 
   it('keeps a failed latency result compact and allows retry without losing copy or external-test controls', async () => {
     const user = userEvent.setup()
-    const fetch = vi.spyOn(globalThis, 'fetch')
+    const fetch = vi
+      .spyOn(globalThis, 'fetch')
       .mockRejectedValueOnce(new Error('Network unavailable'))
       .mockResolvedValue({} as Response)
     mockStatusAndInstances({ instances: [] }, false, [apiInfoEntries[0]])
@@ -925,14 +980,22 @@ describe('ApiInfoPanel', () => {
 
     await user.click(testButton)
     const failure = await line.findByText('Unable to measure')
-    expect(failure.closest('[data-slot=status-badge]')).toHaveAttribute('title', 'Unable to measure')
+    expect(failure.closest('[data-slot=status-badge]')).toHaveAttribute(
+      'title',
+      'Unable to measure'
+    )
     expect(testButton).toBeEnabled()
     expect(line.getByRole('button', { name: 'Copy URL' })).toBeEnabled()
-    expect(line.getByRole('button', { name: 'External Speed Test' })).toBeEnabled()
+    expect(
+      line.getByRole('button', { name: 'External Speed Test' })
+    ).toBeEnabled()
     await user.click(testButton)
     expect(await line.findByText(/^\d+ms$/)).toBeVisible()
     expect(line.queryByText('Unable to measure')).not.toBeInTheDocument()
-    expect(fetch).toHaveBeenCalledWith(apiInfoEntries[0].url, expect.any(Object))
+    expect(fetch).toHaveBeenCalledWith(
+      apiInfoEntries[0].url,
+      expect.any(Object)
+    )
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
   })
 
