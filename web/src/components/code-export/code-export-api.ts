@@ -97,8 +97,9 @@ export async function fetchCodeExport(
   }
   if (request.scope === 'redemption') {
     if (request.redemptionKind) params.set('kind', request.redemptionKind)
-    if (request.subscriptionPlanId)
+    if (request.subscriptionPlanId) {
       params.set('subscription_plan_id', String(request.subscriptionPlanId))
+    }
   }
   params.set('format', request.format ?? 'txt')
   if (request.includeName === false) {

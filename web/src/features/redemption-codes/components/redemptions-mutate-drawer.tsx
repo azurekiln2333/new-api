@@ -277,8 +277,9 @@ export function RedemptionsMutateDrawer({
           if (
             currentActor?.id !== actor?.id ||
             currentActor?.role !== actor?.role
-          )
+          ) {
             return
+          }
           const chunked = basePayload.kind === 'subscription'
           const result = await createRedemption(
             chunked
@@ -302,8 +303,9 @@ export function RedemptionsMutateDrawer({
         if (
           currentActor?.id !== actor?.id ||
           currentActor?.role !== actor?.role
-        )
+        ) {
           return
+        }
         toast.success(
           total > 1
             ? t('Successfully created {{count}} redemption codes', {

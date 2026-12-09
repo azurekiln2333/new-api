@@ -110,10 +110,11 @@ it.each([
         ? expected
         : `Redemption successful! Added: ${formatQuota(response.data)}`
     expect(await screen.findByText(message)).toBeVisible()
-    if (response.kind === 'subscription')
+    if (response.kind === 'subscription') {
       expect(
         screen.queryByText(/Redemption successful! Added:/)
       ).not.toBeInTheDocument()
+    }
     expect(api.get).toHaveBeenCalledWith('/api/user/self', {
       skipErrorHandler: true,
     })

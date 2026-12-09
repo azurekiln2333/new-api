@@ -41,8 +41,9 @@ export async function getRedemptions(
     page_size: String(page_size),
   })
   if (params.kind) queryParams.set('kind', params.kind)
-  if (params.subscription_plan_id)
+  if (params.subscription_plan_id) {
     queryParams.set('subscription_plan_id', String(params.subscription_plan_id))
+  }
   const res = await api.get(`/api/redemption/?${queryParams.toString()}`)
   return res.data
 }
@@ -56,8 +57,9 @@ export async function searchRedemptions(
   queryParams.set('keyword', keyword)
   if (status) queryParams.set('status', status)
   if (params.kind) queryParams.set('kind', params.kind)
-  if (params.subscription_plan_id)
+  if (params.subscription_plan_id) {
     queryParams.set('subscription_plan_id', String(params.subscription_plan_id))
+  }
   queryParams.set('p', String(p))
   queryParams.set('page_size', String(page_size))
   const res = await api.get(`/api/redemption/search?${queryParams.toString()}`)

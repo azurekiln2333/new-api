@@ -254,8 +254,9 @@ test('subscription quantities above 100 use replayable bounded requests and reta
   expect(
     post.mock.calls.slice(2).map((call) => (call[1] as { count: number }).count)
   ).toEqual([100, 100, 1])
-  for (const call of post.mock.calls)
+  for (const call of post.mock.calls) {
     expect(call[1]).toMatchObject({ generation_id: generation })
+  }
   expect(
     await screen.findByRole('dialog', { name: 'Create history' })
   ).toBeVisible()

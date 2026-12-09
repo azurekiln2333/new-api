@@ -158,8 +158,9 @@ async function renderRedemptionsPage(
   vi.spyOn(window, 'scrollTo').mockImplementation(() => undefined)
   vi.spyOn(api, 'get').mockImplementation(async (url) => {
     let data: unknown = { items: [item], total: 1 }
-    if (url === '/api/subscription/admin/plans')
+    if (url === '/api/subscription/admin/plans') {
       data = [{ plan: { id: 7, title: 'Launch Pro', enabled: true } }]
+    }
     if (url === `/api/redemption/${item.id}`) data = item
     return { data: { success: true, data } }
   })
