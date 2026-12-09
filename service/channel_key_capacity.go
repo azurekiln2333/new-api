@@ -161,7 +161,7 @@ func acquireAllocationChannelCapacity(ctx context.Context, allocation model.Chan
 	current, exists := policy.allocation(allocation.EntryID)
 	if !exists || current.Revision != allocation.Revision || current.Key != allocation.Key {
 		releasePolicy()
-		return nil, channelCapacityError(types.ErrorCodeChannelCapacityUnavailable)
+		return nil, types.NewError(model.ErrChannelKeyEntryRevisionStale, types.ErrorCodeChannelKeyScopeUnsatisfied, types.ErrOptionWithSkipRetry())
 	}
 	poolEntryID, limit, generation, mayInitialize := policy.target(allocation.EntryID)
 	if generation == 0 {
