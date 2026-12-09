@@ -1,5 +1,50 @@
 # Verified takeover evidence — 2026-12-08
 
+## Supervisor pD recovery and priority integration — 2026-12-09
+
+Coordinator `wAC:pD`, session `01a25876-0eb7-7553-9e5f-1a0d85c73b0a`,
+resumed this existing approved task after the user requested takeover from idle
+Codex pC. The previous supervisor stopped after repeated upstream-rejected
+errors. All four Pi were idle at intake; their screens alone did not establish
+delivery. No new task was created. The current request does not ask to close pC.
+
+Snapshots, eight dirty-worktree manifests, tracked patches and untracked files
+are preserved under `E:/MyNewProjects/Temp/new-api-codex-takeover-20261209/`.
+The root tokenizer research remains untracked and outside this change.
+
+- PR72 homepage head `c022b9397` passed CI `48165411256`, locale
+  `48165411214`, Playwright 25/25, all seven final screenshots, and 35 migration
+  phases. It merged as `f96d4a213ca6fd0b6baef71b1780fce5c0aadb8c`.
+- PR75 manager head `2e5b11948` passed CI `48168255835`, locale
+  `48168255614`, 304 frontend files / 4558 tests, and Playwright 26/26 with
+  zero flaky/skipped. Final database logs now recovered: Atomic/Guards pass on
+  SQLite 3.50.4, MySQL 8.4.13 and PostgreSQL 16.16. Actual tested merge
+  `bac065086` has parents `76d1dc1de` and `2e5b11948`; this corrects the prior
+  report's parent attribution. It merged as `1b00bfcbe2565a2f3f456eb786d1ad6878c50349`.
+- Full independent acceptance is in `ui-acceptance/final-acceptance.md` under
+  the snapshot directory. Both product trees were clean before merge.
+- Homepage release `48215159273` is running; manager release `48215804279`
+  is queued. Published-source and live-node state remain separate observations.
+- Earlier user-statistics release `48152410300` succeeded at `b0aa9ee2a`.
+  Historical Key-name release `48146474374` remains failed; the later successful
+  statistics release includes that source.
+
+Current owners after recovery (all four Pi were verified working):
+
+| Owner | Scope | State / next gate |
+| --- | --- | --- |
+| Pi p2 | PR73 raw-log three-file fix, read-only independent review | Existing source released; review before commit and real DB rerun |
+| Pi p3 | PR77 API instance cards | Repair actual frontend failures and apply source-bound hosted format; root owns Git |
+| Pi p4 | PR76 routing/priority | Finish partial visibility/polling changes, six failing tests and TypeScript errors |
+| Pi p5 | Subscription-code WIP | Verify GORM NULL-scan review claims against implementation, fix only demonstrated defects |
+| Native key_concurrency_review | PR67 released residual source | Fix confirmed single-Key form/test/lint defects; add missing hosted DB selectors |
+| Root | Git, integration, final acceptance and release | PR74 needs current-main conflict resolution; PR70 all-green source still awaits integration |
+
+p4/p5 prior sessions exceeded 100 assistant turns; their sessions and WIP were
+preserved, `/new` issued, and `newapi/gpt-6.1-sol` / `max` restored before complete
+redispatch. All product execution remains hosted in Actions. Source-only queues
+still include model JSON, editable channel-test prompt and subscription admin.
+
 ## Supervisor pC recovery — 2026-12-09
 
 This checkpoint supersedes prior intake snapshots. The user requested a careful

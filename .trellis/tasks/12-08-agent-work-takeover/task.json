@@ -23,6 +23,6 @@
   ],
   "parent": null,
   "relatedFiles": [],
-  "notes": "Existing execution approval retained. On 2026-12-08 the user requested handoff from idle Codex wAC:pA to wAC:pB, reading Trellis and closing the old pane after recovery. Session 01a25552-653e-7b40-9370-6e745c73f4c0 reactivated this existing task. Current handoff records merged PRs #64/#65/#62/#56/#61, open #53/#63/#66/#67, eight dirty worktrees, retained Pi ownership and failed native workers. See research/handoff.md current pB section; older snapshots are historical.",
+  "notes": "Existing execution approval retained. Coordinator wAC:pD, session 01a25876-0eb7-7553-9e5f-1a0d85c73b0a, recovered idle pC and four Pi on 2026-12-09 and preserved eight dirty worktrees. PR72 homepage and PR75 manager passed final hosted and visual acceptance and merged as f96d4a213 and 1b00bfcbe. Releases remain in progress. Four Pi resumed raw-log review, API-card fixes, routing repairs and subscription source; native checker repairs confirmed PR67 residual defects. PR70/74 and remaining queues still pending. See latest pD section in research/handoff.md.",
   "meta": {}
 }
