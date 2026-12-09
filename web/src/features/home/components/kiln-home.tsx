@@ -117,11 +117,6 @@ export function KilnHome(props: { isAuthenticated: boolean }) {
 
         <div className='kiln-hero-bottom'>
           <SiteAge startedAt={siteStartedAt} />
-          <p className='kiln-pointer-hint'>
-            {motion.pointer
-              ? t('Move to warm the glaze · click to stoke the kiln')
-              : t('The Azure Kiln')}
-          </p>
         </div>
         {painted && motion.animate && (
           <Suspense fallback={null}>
