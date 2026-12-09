@@ -699,7 +699,7 @@ func TestPlaygroundChannelNavigationPerformanceEvidence(t *testing.T) {
 				channel := &model.Channel{
 					Name: fmt.Sprintf("selection-channel-%04d", i), Type: constant.ChannelTypeOpenAI,
 					Status: common.ChannelStatusEnabled, Group: "default", Models: strings.Join(models, ","),
-					Key: strings.TrimSuffix(strings.Repeat("selection-fixture-key\n", fixture.keys), "\n"),
+					Key:         strings.TrimSuffix(strings.Repeat("selection-fixture-key\n", fixture.keys), "\n"),
 					ChannelInfo: model.ChannelInfo{IsMultiKey: fixture.keys > 1, MultiKeySize: fixture.keys},
 				}
 				require.NoError(t, channel.Insert())
