@@ -515,6 +515,17 @@ for (const mobile of [false, true]) {
         await card.getByRole('button', { name: `Collapse Keys for ${model}`, exact: true }).scrollIntoViewIfNeeded()
         await page.screenshot({ path: testInfo.outputPath(`routing-long-labels-${width}.png`), fullPage: true })
         await priorityPanel.screenshot({ path: testInfo.outputPath(`routing-priority-long-labels-${width}.png`) })
+        for (const [index, name] of keyNames.entries()) {
+          const label = keys.getByText(name, { exact: true })
+          await label.scrollIntoViewIfNeeded()
+          await expect(label).toBeInViewport({ ratio: 1 })
+          await page.screenshot({ path: testInfo.outputPath(`routing-key-name-${index === 0 ? 'latin' : 'chinese'}-${width}.png`) })
+        }
+        const resetPriority = priorityPanel.getByRole('button', { name: 'Reset this scope', exact: true })
+        await resetPriority.scrollIntoViewIfNeeded()
+        await expect(resetPriority).toBeInViewport({ ratio: 1 })
+        await expect(priorityPanel.getByRole('button', { name: 'Refresh', exact: true })).toBeInViewport({ ratio: 1 })
+        await page.screenshot({ path: testInfo.outputPath(`routing-priority-controls-${width}.png`) })
       }
       if (mobile) await page.setViewportSize({ width: 390, height: 844 })
 
