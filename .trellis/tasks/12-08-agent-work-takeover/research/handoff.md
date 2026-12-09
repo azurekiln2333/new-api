@@ -1,5 +1,117 @@
 # Verified takeover evidence — 2026-12-08
 
+## Immediate Pi redispatch and integration — 2026-12-09
+
+The user explicitly requested closing the retired Codex pane and dispatching
+the four Pi, with special attention to excessive context. This supersedes the
+earlier statement that pC closure was not requested. Saved pC's final screen to
+`wAC-pC-before-close.txt` in the takeover snapshot directory, then closed
+`wAC:pC`; Herdr returned `type: ok`, and the fresh workspace inventory contains
+only coordinator pD and Pi p2/p3/p4/p5.
+
+All four Pi received complete assignments and were observed `working` on
+`newapi/gpt-6.1-sol` / `max`. p2 had 56 assistant turns at dispatch; p3/p4/p5
+used fresh sessions. Prompts require checkpoints around 80 turns and preserved
+`/new` recovery beyond 100. Current ownership:
+
+- p2 released the PR73 minimum-MySQL SQL observer correction, then started the
+  independent PR70 final source/actual CI/database/browser acceptance audit.
+- p3 owns PR77 API-card failures and source-bound hosted formatting. A new 524
+  interrupted its first request; the session and complete prompt were saved,
+  `/new` issued, sol/max restored, and the whole task redispatched.
+- p4 owns PR76 visibility/polling, six unit failures and TypeScript corrections.
+- p5 owns subscription-code completion and verification of the GORM NULL claim.
+
+Root integrated PR74 with current main after verifying the generator equals
+the exact main parent plus the exact candidate translation block. Pushed
+`e83a6fe78`; CI `48220852477` is running and locale `48220852481` succeeded.
+Raw-log fixes were reviewed and pushed as `acf3c7322`, then current-main
+integration as `cf4d89279`; CI `48221036373` has a failed backend job whose
+source-bound logs were downloaded for diagnosis; remaining jobs are running.
+PR67's nine released paths were committed/pushed as `fdbbb6eca`; current-main
+merge is in progress with 16 conflicted paths. Preserve both concurrency and
+Name/manager features; no merge completion or hosted acceptance is claimed.
+
+Homepage release `48215159273` succeeded at `f96d4a213`. Manager release
+`48215804279` is running at `1b00bfcbe`; this is publication evidence, not a
+new live deployment probe. Source-only queues and untracked tokenizer research
+remain preserved.
+
+Further recovery: p2's last successful request used 409,984 input plus 12,690
+cache-read tokens at 60 turns. Its session was preserved and reset; p5 was also
+preserved/reset after 503 CPU overload and temporary-upstream failures. p4's
+socket interruption was recovered in the same way. Complete tasks were
+redispatched with sol/max and bounded-log/context-volume instructions. PR73's
+actual backend blocker is `model/log_request_capacity.go:373 undefined: strings`;
+p2 owns the missing import and one source-bound Go formatting correction before
+returning to the PR70 audit. The formatter source is tested merge `439f4468`.
+
+Clean, fully merged PR72/75 worktrees were detached and moved with
+`git worktree move` into `E:/MyNewProjects/Temp/ARecyclerBin/`. Both local and
+remote feature branches were removed after successful ancestor checks. No
+unmerged worktree or branch was removed.
+
+Latest dispatch checkpoint (2026-12-09 11:45 +08:00): upstream socket/524/503
+failures recurred; preserved sessions/screens precede each `/new`. Fresh Herdr
+inventory again shows all four Pi working. Current p2 owns only the two-path
+PR73 import/hosted-format fix, then needs redispatch to the pending PR70 audit.
+p3 owns PR77's three dirty formatter paths and final source release; PR67's
+16-path integration task is saved externally in
+`pi-p3-next-concurrency-merge.txt` for dispatch after that release. It is not
+being edited by root. p4 continues PR76 and p5 the subscription NULL review.
+Do not infer delivery from working status. Complete prompts and live sessions
+are in the takeover snapshot directory; preserve unfinished trees.
+
+Also retired 23 already-clean worktrees' branch refs in ARecyclerBin after
+rechecking every head is an ancestor of main. Three corresponding remote refs
+still existed and were removed; the worktree files remain detached in place.
+The exact manifest is `merged-recycler-branches.json` in the snapshot directory.
+
+## Supervisor pD recovery and priority integration — 2026-12-09
+
+Coordinator `wAC:pD`, session `01a25876-0eb7-7553-9e5f-1a0d85c73b0a`,
+resumed this existing approved task after the user requested takeover from idle
+Codex pC. The previous supervisor stopped after repeated upstream-rejected
+errors. All four Pi were idle at intake; their screens alone did not establish
+delivery. No new task was created. The current request does not ask to close pC.
+
+Snapshots, eight dirty-worktree manifests, tracked patches and untracked files
+are preserved under `E:/MyNewProjects/Temp/new-api-codex-takeover-20261209/`.
+The root tokenizer research remains untracked and outside this change.
+
+- PR72 homepage head `c022b9397` passed CI `48165411256`, locale
+  `48165411214`, Playwright 25/25, all seven final screenshots, and 35 migration
+  phases. It merged as `f96d4a213ca6fd0b6baef71b1780fce5c0aadb8c`.
+- PR75 manager head `2e5b11948` passed CI `48168255835`, locale
+  `48168255614`, 304 frontend files / 4558 tests, and Playwright 26/26 with
+  zero flaky/skipped. Final database logs now recovered: Atomic/Guards pass on
+  SQLite 3.50.4, MySQL 8.4.13 and PostgreSQL 16.16. Actual tested merge
+  `bac065086` has parents `76d1dc1de` and `2e5b11948`; this corrects the prior
+  report's parent attribution. It merged as `1b00bfcbe2565a2f3f456eb786d1ad6878c50349`.
+- Full independent acceptance is in `ui-acceptance/final-acceptance.md` under
+  the snapshot directory. Both product trees were clean before merge.
+- Homepage release `48215159273` is running; manager release `48215804279`
+  is queued. Published-source and live-node state remain separate observations.
+- Earlier user-statistics release `48152410300` succeeded at `b0aa9ee2a`.
+  Historical Key-name release `48146474374` remains failed; the later successful
+  statistics release includes that source.
+
+Current owners after recovery (all four Pi were verified working):
+
+| Owner | Scope | State / next gate |
+| --- | --- | --- |
+| Pi p2 | PR73 raw-log three-file fix, read-only independent review | Existing source released; review before commit and real DB rerun |
+| Pi p3 | PR77 API instance cards | Repair actual frontend failures and apply source-bound hosted format; root owns Git |
+| Pi p4 | PR76 routing/priority | Finish partial visibility/polling changes, six failing tests and TypeScript errors |
+| Pi p5 | Subscription-code WIP | Verify GORM NULL-scan review claims against implementation, fix only demonstrated defects |
+| Native key_concurrency_review | PR67 released residual source | Fix confirmed single-Key form/test/lint defects; add missing hosted DB selectors |
+| Root | Git, integration, final acceptance and release | PR74 needs current-main conflict resolution; PR70 all-green source still awaits integration |
+
+p4/p5 prior sessions exceeded 100 assistant turns; their sessions and WIP were
+preserved, `/new` issued, and `newapi/gpt-6.1-sol` / `max` restored before complete
+redispatch. All product execution remains hosted in Actions. Source-only queues
+still include model JSON, editable channel-test prompt and subscription admin.
+
 ## Supervisor pC recovery — 2026-12-09
 
 This checkpoint supersedes prior intake snapshots. The user requested a careful
