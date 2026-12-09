@@ -787,3 +787,88 @@ The user explicitly prioritized the corrected default homepage and existing mult
 - PR67 p3 retains current no-commit merge: source marker scan found zero markers among sixteen unresolved-index paths; semantic RELEASED report is still required before root stages the merge. PR70 p5 retains no-commit main integration and must release its final review before root commits. PR73 waits on its narrow MySQL5.7.8 test-container packet-limit correction after p5's mapping handoff; the failed run48242167748 must rerun without weakening fixtures or physical-reclamation assertions.
 - After homepage independent review, p4 proceeds directly to preserved model-list JSON WIP. Channel test prompt, subscription administration, fingerprint UI, Key groups, Key cost ratio and original deferred queues remain incomplete. Source-DONE reports are not CI or publication acceptance.
 - Current external reports, recovery sessions and prompts live under E:/MyNewProjects/Temp/new-api-codex-takeover-20261209. Preserve root untracked .trellis/tasks/12-08-long-context-cpu/research/. Pi workspaces are not closed while they own work.
+
+## Live delivery checkpoint — 2026-12-09 15:10 UTC
+
+This section supersedes historical status above. The task remains in progress;
+dispatch, RELEASED reports and progress replies do not complete the inherited queue.
+Root owns Git/PR/Actions and must continue through exact-head checks, independent
+review, real screenshots, three-database evidence, merge and release. All product
+execution remains hosted. Current reports and session backups are in
+`E:/MyNewProjects/Temp/new-api-codex-pf-handoff-20261209/`.
+
+- Main is `34eee3955fbb0a1317a45dc251b6ef0213caef5f`; release48317683745 now has
+  all validation, architecture images and download publication jobs successful.
+  PR79 homepage and PR73 raw-log work were accepted, merged and released; their
+  clean retired worktrees were moved to ARecyclerBin and merged branches removed.
+- PR80 R23/R24 head `ce6ce1dac08ded342122429b64196487ff948b6a`: route visibility,
+  ABA fence and two-batch eligibility hydration are committed. CI48326009683
+  backend/frontend/browser passed; database job148381475670 is still running.
+  Performance48326009613 passed; p3 is independently reading exact measured
+  rows/SQL/bytes/timing. No 100000x speed claim. p4 owns uncommitted frontend
+  behavior tests; two earlier production files remain frozen and must not be
+  staged until committed tests yield named hosted behavioral red.
+- PR81 R26 head `72b928e3578119f1f2bb9fb4578e3253086469d8`, CI48331421126 running.
+  Empty models persist through atomic publication; omitted/null preserve stored
+  models. Prior134138fd6 failed only hosted test formatting; root applied exact
+  source-bound Go/frontend diffs without running local formatters.
+- PR82 R25 head `f2875549bbcdf3a624ee9998bd119ce80c0a9173`, CI48331595291 running.
+  Seven production paths preserve selected stable allocation Name/Remark and
+  admin-only log projection. Actual unit failures were matchMedia spy recursion,
+  an unsupported RTL query option and popup-role selectors; native review fixed
+  only the existing unit test. Independently reviewed E2E now authors17 success
+  screenshots across desktop/320/375 card/compact, full values/copy/privacy and
+  bounds. Authored screenshots are not observed acceptance; collect this head's
+  browser artifact. Reports log-key-label-frontend-red-fix.md and
+  log-key-label-e2e-independent.md include exact release hashes.
+- PR83 R27 head `1e2543ea4bcc2fae06b20bb638661f3d409aedfa`, CI48330206284 running.
+  Same effective model sets collapse into one bucket; all-equivalent multiple
+  groups show All, mixed buckets retain member names, single groups retain names.
+  Original CSV group order/model order and narrow-screen bounds are preserved.
+  Root applied the one-line hosted Tailwind ordering correction after3ba914337.
+- PR76 head `118e9ca429c128f48e709bc5c57cb63f90287fe4`, CI48328850046: backend and
+  frontend passed; browser and database pending. The actual route reader dropped
+  Key Name despite successful metadata writes; it now selects Name and applies
+  original Name then Remark. Preserve this console-reader change when merging
+  PR80's independent changes to model/model_key_route.go.
+- PR67 head `6a156f7863e96fc3f80d02e9fd459c614d8c587b`, CI48329100924: backend
+  passed; frontend lint found one unbraced conditional in the existing multi-Key
+  test. Native final_acceptance owns that exact correction. Database running;
+  browser skipped. Do not mistake earlier formatter repair for final acceptance.
+- PR70 head `5b8100a986de7a52df3151111237dc340f3e3a95`, CI48327014118: backend,
+  frontend and browser passed; database148384791885 running. Native
+  visibility_auxiliary checks actual source-bound report/screenshots and zero
+  retries after removal of two unnecessary cleanup navigations.
+- PR78 previous85950ebbd passed all four jobs in48318875803,31 browser cases
+  without retries and35 migration stages. New `cbdfb01d57aeac9f2f82fbef8a5a8dba0f406611`
+  adds real download assertions and pre-generation1440/375 drawer screenshots;
+  CI48330686054 must validate this exact head before merge.
+
+### Active Pi ownership
+
+- p2 session01a25b29, sol/max, prior single-request gate passed: tests only in new
+  `new-api-channel-test-prompt-20261209`, base6a156f786/branch
+  fix/channel-test-prompt-20261209. Owns existing controller request test,
+  endpoints/Key-selection UI tests and imported historical prompt browser spec.
+  Preserve PR67 admission, main saved-Key scope and all old20261208 WIP. Report
+  channel-test-prompt-recovery.md defines G1–G5 and exact narrow scope.
+- p3 session01a25b14, sol/max, gate passed: read-only ce6 performance acceptance,
+  then model-JSON integration preparation. At73 turns last report; checkpoint80
+  and reset after100/actual transport failure. No PR76/80 source ownership.
+- p4 session01a25b3e, sol/max: finish R23/R24 frontend tests after new-session
+  gate; release channel-visibility-frontend-tests.md before root tests-only
+  commit. Earlier API/hook production stays unstaged. Preserve other owners.
+- p5 old01a25b0c reached100; root copied the entire session with matching SHA
+  A9385A8A424448A0440D70E1C5830E0791BCAF3064F4B9CD1D506AE26F1DF585 and reset.
+  New01a25b59 is explicitly restored to newapi/gpt-6.1-sol/max and fully
+  redispatched via dispatch-p5-subscription-recovery-01a25b59.txt. New clean
+  `new-api-subscription-admin-20261209` starts85950ebbd. Only existing model reset,
+  active-users and user-subscriptions tests plus historical subscription-admin
+  E2E are writable. Old23WIP, all production and locales remain preserved.
+  Baseline model list has four arguments and no cancelUserSubscriptions helper;
+  author observable API/UI red without missing-symbol compilation failures.
+
+Original model JSON, subscription administration, channel test prompt, fingerprint,
+Key groups/cost and deferred queues remain required. Keep unrelated untracked
+`.trellis/tasks/12-08-long-context-cpu/research/` intact. Recycle only after actual
+merge and successful publication; final global branch/PR cleanup remains pending.
