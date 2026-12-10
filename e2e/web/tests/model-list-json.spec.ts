@@ -499,8 +499,13 @@ test('Key JSON keeps stable identity, distinguishes All from explicit empty, and
       scope_mode: 'allowlist',
       models: ['channel-only', 'shared', 'upstream-only'],
     })
+    // Persisted sibling configuration and revisions stay unchanged; an all-mode
+    // Key's diagnostic candidates inherit the expanded channel catalog.
     expect(afterCandidates.filter((key) => key.id !== selected.id)).toEqual(
-      initialKeys.filter((key) => key.id !== selected.id)
+      initialKeys.filter((key) => key.id !== selected.id).map((key) => ({
+        ...key,
+        testable_models: ['channel-only', 'shared', 'upstream-only'],
+      }))
     )
     if (!savedKey) throw new Error('The saved candidate Key disappeared')
     const failed = await openKeyEditor(page, channel.name, selected.id)
