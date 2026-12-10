@@ -2368,38 +2368,38 @@ type ChannelKeyAppend struct {
 
 // MultiKeyManageRequest represents the request for multi-key management operations.
 type MultiKeyManageRequest struct {
-	AppendKeys            []ChannelKeyAppend       `json:"append_keys,omitempty"`
-	ChannelId             int                      `json:"channel_id"`
-	Action                string                   `json:"action"`              // "disable_key", "enable_key", "delete_key", "delete_disabled_keys", "get_key_status", "set_key_models", "set_key_user", "fetch_key_models", "sync_key_models"
-	KeyIndex              *int                     `json:"key_index,omitempty"` // for disable_key, enable_key, delete_key, fetch_key_models, set_key_models and set_key_user actions
-	Models                []string                 `json:"models,omitempty"`    // for set_key_models: the models this key may serve, empty clears the limit
-	ModelMapping          *string                  `json:"model_mapping,omitempty"`
-	PreserveModels        *bool                    `json:"preserve_models,omitempty"` // Explicit row sorting leaves model scope untouched.
-	ModelMappingMode      *string                  `json:"mode,omitempty"`
-	Name                  *string                  `json:"name,omitempty"`
-	Remark                *string                  `json:"remark,omitempty"`
+	AppendKeys                 []ChannelKeyAppend       `json:"append_keys,omitempty"`
+	ChannelId                  int                      `json:"channel_id"`
+	Action                     string                   `json:"action"`              // "disable_key", "enable_key", "delete_key", "delete_disabled_keys", "get_key_status", "set_key_models", "set_key_user", "fetch_key_models", "sync_key_models"
+	KeyIndex                   *int                     `json:"key_index,omitempty"` // for disable_key, enable_key, delete_key, fetch_key_models, set_key_models and set_key_user actions
+	Models                     []string                 `json:"models,omitempty"`    // for set_key_models: the models this key may serve, empty clears the limit
+	ModelMapping               *string                  `json:"model_mapping,omitempty"`
+	PreserveModels             *bool                    `json:"preserve_models,omitempty"` // Explicit row sorting leaves model scope untouched.
+	ModelMappingMode           *string                  `json:"mode,omitempty"`
+	Name                       *string                  `json:"name,omitempty"`
+	Remark                     *string                  `json:"remark,omitempty"`
 	MaxConcurrentRequests      json.RawMessage          `json:"max_concurrent_requests,omitempty"`
 	CapacityBootID             string                   `json:"capacity_boot_id,omitempty"`
 	ExpectedCapacityGeneration *int64                   `json:"expected_capacity_generation,omitempty"`
 	ConfirmBootStopped         bool                     `json:"confirm_boot_stopped,omitempty"`
-	UserId                *int                     `json:"user_id,omitempty"`   // for set_key_user: the user this key is bound to, 0 unbinds
-	Apply                 bool                     `json:"apply,omitempty"`     // for sync_key_models: persist the discovered models and key scopes instead of previewing them
-	Page                  int                      `json:"page,omitempty"`      // for get_key_status pagination
-	PageSize              int                      `json:"page_size,omitempty"` // for get_key_status pagination
-	Status                *int                     `json:"status,omitempty"`    // for get_key_status filtering: 1=enabled, 2=manual_disabled, 3=auto_disabled, nil=all
-	KeyEntryID            string                   `json:"key_entry_id,omitempty"`
-	ExpectedRev           *int64                   `json:"expected_rev,omitempty"`
-	ExpectedRevision      *int64                   `json:"expected_revision,omitempty"`
-	KeyEntryIDs           []string                 `json:"key_entry_ids,omitempty"`
-	ScopeMode             *string                  `json:"scope_mode,omitempty"`
-	UpstreamProtocol      *string                  `json:"upstream_protocol,omitempty"`
-	ExpectedConfigVersion *int64                   `json:"expected_config_version,omitempty"`
-	Enabled               *bool                    `json:"enabled,omitempty"`
-	LimitQuota            *int64                   `json:"limit_quota,omitempty"`
-	OperationID           string                   `json:"operation_id,omitempty"`
-	PreviewToken          string                   `json:"preview_token,omitempty"`
-	AddModels             bool                     `json:"add_models,omitempty"`
-	ModelSelections       []MultiKeyModelSelection `json:"model_selections,omitempty"`
+	UserId                     *int                     `json:"user_id,omitempty"`   // for set_key_user: the user this key is bound to, 0 unbinds
+	Apply                      bool                     `json:"apply,omitempty"`     // for sync_key_models: persist the discovered models and key scopes instead of previewing them
+	Page                       int                      `json:"page,omitempty"`      // for get_key_status pagination
+	PageSize                   int                      `json:"page_size,omitempty"` // for get_key_status pagination
+	Status                     *int                     `json:"status,omitempty"`    // for get_key_status filtering: 1=enabled, 2=manual_disabled, 3=auto_disabled, nil=all
+	KeyEntryID                 string                   `json:"key_entry_id,omitempty"`
+	ExpectedRev                *int64                   `json:"expected_rev,omitempty"`
+	ExpectedRevision           *int64                   `json:"expected_revision,omitempty"`
+	KeyEntryIDs                []string                 `json:"key_entry_ids,omitempty"`
+	ScopeMode                  *string                  `json:"scope_mode,omitempty"`
+	UpstreamProtocol           *string                  `json:"upstream_protocol,omitempty"`
+	ExpectedConfigVersion      *int64                   `json:"expected_config_version,omitempty"`
+	Enabled                    *bool                    `json:"enabled,omitempty"`
+	LimitQuota                 *int64                   `json:"limit_quota,omitempty"`
+	OperationID                string                   `json:"operation_id,omitempty"`
+	PreviewToken               string                   `json:"preview_token,omitempty"`
+	AddModels                  bool                     `json:"add_models,omitempty"`
+	ModelSelections            []MultiKeyModelSelection `json:"model_selections,omitempty"`
 }
 
 // MultiKeyModelsResult reports the upstream models discovered with one key of a
