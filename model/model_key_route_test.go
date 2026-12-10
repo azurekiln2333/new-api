@@ -364,6 +364,44 @@ func TestModelKeyRouteDatabaseMatrix(t *testing.T) {
 				assert.Equal(t, common.ChannelStatusManuallyDisabled, disabled.Items[0].ChannelStatus)
 			})
 
+			t.Run("Key labels prefer Name with exact Remark and empty fallbacks", func(t *testing.T) {
+				latin, chinese := strings.Repeat("K", 255), strings.Repeat("键", 255)
+				cases := []struct {
+					label, name, remark, want string
+				}{
+					{"Name wins", "  Preferred 名称  ", "different remark", "  Preferred 名称  "},
+					{"empty Name uses Remark", "", "  Fallback 备注  ", "  Fallback 备注  "},
+					{"both empty for UI index", "", "", ""},
+					{"255 Latin characters", latin, "not the fallback", latin},
+					{"255 Chinese characters", chinese, "not the fallback", chinese},
+					{"whitespace Name is nonempty", " \t ", "not the fallback", " \t "},
+					{"whitespace Remark is nonempty", "", " \t ", " \t "},
+				}
+				channel := newModelKeyRouteTestChannel(t, "label-precedence", "label-precedence-model", "default", 100, 1, len(cases))
+				updated, err := MutateChannelKeyEntries(t.Context(), channel.Id, channel.ChannelInfo.KeyEntryRevision,
+					func(_ *gorm.DB, _ *Channel, entries []ChannelKeyEntry) ([]ChannelKeyEntry, []ChannelKeyEntry, error) {
+						require.Len(t, entries, len(cases))
+						for i, tc := range cases {
+							require.NoError(t, entries[i].SetName(tc.name))
+							require.NoError(t, entries[i].SetRemark(tc.remark))
+						}
+						return entries, nil, nil
+					})
+				require.NoError(t, err)
+				order, err := GetModelKeyRouteOrder("label-precedence-model", "default")
+				require.NoError(t, err)
+				require.Len(t, order.Items, len(cases))
+				assert.Equal(t, updated.KeyEntryIDs, modelKeyRouteTestEntryIDs(order))
+				for i, tc := range cases {
+					assert.Equal(t, tc.want, order.Items[i].KeyName, tc.label)
+				}
+				encoded, err := common.Marshal(order)
+				require.NoError(t, err)
+				for _, secret := range channel.GetKeys() {
+					assert.NotContains(t, string(encoded), secret, "routing labels never expose a credential")
+				}
+			})
+
 			t.Run("exact model precedes normalized fallback and case scopes stay separate", func(t *testing.T) {
 				a := newModelKeyRouteTestChannel(t, "fallback-a", "fallback-model", "default", 100, 1, 1)
 				b := newModelKeyRouteTestChannel(t, "fallback-b", "fallback-model", "default", 90, 1, 1)

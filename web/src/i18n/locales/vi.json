@@ -4431,6 +4431,7 @@
     "Model priorities changed. Refresh and try again.": "Độ ưu tiên mô hình đã thay đổi. Hãy làm mới trang rồi thử lại.",
     "Model priorities saved": "Đã lưu độ ưu tiên mô hình",
     "Model priority": "Độ ưu tiên mô hình",
+    "Model priority override": "Ghi đè độ ưu tiên mô hình",
     "Model priority overrides channel priority for models with a saved model order.": "Với mô hình đã lưu thứ tự, độ ưu tiên của mô hình thay thế độ ưu tiên của kênh.",
     "Model priority scope reset": "Đã đặt lại phạm vi ưu tiên mô hình",
     "Model pull failed: {{msg}}": "Tải mô hình thất bại: {{msg}}",
