@@ -179,6 +179,12 @@ func channelKeyDedupPreview(tx *gorm.DB, ch *model.Channel, entries []model.Chan
 		if err != nil {
 			return plan, nil, err
 		}
+		var mapping map[string]string
+		if entry.ModelMapping != "" {
+			if err := common.UnmarshalJsonStr(entry.ModelMapping, &mapping); err != nil {
+				return plan, nil, err
+			}
+		}
 		policy := struct {
 			Protocol    string
 			MappingMode string
@@ -186,7 +192,7 @@ func channelKeyDedupPreview(tx *gorm.DB, ch *model.Channel, entries []model.Chan
 			Owner       int
 			Scope       string
 			Models      []string
-			Mapping     string
+			Mapping     map[string]string
 			Name        string
 			Remark      string
 			Concurrency *int
@@ -194,7 +200,7 @@ func channelKeyDedupPreview(tx *gorm.DB, ch *model.Channel, entries []model.Chan
 			Reason      string
 			Enabled     bool
 			Limit       int64
-		}{protocol, mappingMode, entry.Key, entry.BoundUserId, entry.ScopeMode, models, entry.ModelMapping, entry.Name, entry.Remark, entry.MaxConcurrentRequests, entry.Status, entry.DisabledReason, account.Enabled, account.LimitQuota}
+		}{protocol, mappingMode, entry.Key, entry.BoundUserId, entry.ScopeMode, models, mapping, entry.Name, entry.Remark, entry.MaxConcurrentRequests, entry.Status, entry.DisabledReason, account.Enabled, account.LimitQuota}
 		data, err := common.Marshal(policy)
 		if err != nil {
 			return plan, nil, err
@@ -574,7 +580,19 @@ func handleChannelKeyAllocationAction(c *gin.Context, channel *model.Channel, re
 			if err := entry.SetModelMapping(*request.ModelMapping, current, modes...); err != nil {
 				return nil, nil, err
 			}
-			if entry.ModelMapping != "" {
+			if request.Models != nil {
+				// An explicit prefix-conversion draft replaces only this Key's
+				// allowlist in the same transaction as its mapping. Shared
+				// catalog IDs stay available to sibling allocations.
+				models := normalizeModelNames(request.Models)
+				encoded, err := common.Marshal(models)
+				if err != nil {
+					return nil, nil, err
+				}
+				entry.Models = string(encoded)
+				entry.ScopeMode = "allowlist"
+				current.Models = strings.Join(mergeModelNames(current.GetModels(), models), ",")
+			} else if entry.ModelMapping != "" && (request.PreserveModels == nil || !*request.PreserveModels) {
 				var mapping map[string]string
 				if err := common.UnmarshalJsonStr(entry.ModelMapping, &mapping); err != nil {
 					return nil, nil, err
@@ -664,6 +682,9 @@ func handleChannelKeyAllocationAction(c *gin.Context, channel *model.Channel, re
 			if request.Action == "set_key_model_mapping" {
 				params["fields"] = []string{"model_mapping", "model_mapping_mode"}
 				params["mode"] = entry.ModelMappingMode
+				if request.Models != nil {
+					params["fields"] = []string{"model_mapping", "model_mapping_mode", "models", "scope_mode"}
+				}
 			}
 			if request.Action == "set_key_protocol" {
 				params["upstream_protocol"] = entry.UpstreamProtocol

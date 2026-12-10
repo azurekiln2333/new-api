@@ -610,6 +610,7 @@ export interface MultiKeyManageParams {
   upstream_protocol?: ChannelUpstreamProtocol // set_key_protocol: explicitly present
   models?: string[] // set_key_models: empty array clears the restriction
   model_mapping?: string // Empty replaces with no mapping in replace mode.
+  preserve_models?: boolean // Explicit mapping-row ordering leaves model scope untouched.
   mode?: KeyModelMappingMode // Omission retains legacy overlay/clear semantics.
   add_models?: boolean // merge additions without replacing the current scope
   model_selections?: MultiKeyModelSelection[] // explicit per-Key discovery additions
