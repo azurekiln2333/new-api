@@ -31,6 +31,7 @@ import { useTranslation } from 'react-i18next'
 import { JsonCodeEditor } from '@/components/json-code-editor'
 import { MultiSelect } from '@/components/multi-select'
 import { Alert, AlertDescription } from '@/components/ui/alert'
+import { FieldSet } from '@/components/ui/field'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { cn } from '@/lib/utils'
 
@@ -87,7 +88,7 @@ export function ModelListEditor(props: ModelListEditorProps) {
   const inputId = props.id ?? `${editorId}-models`
   const errorId = `${editorId}-error`
   const dataFormRoot = props['data-form-root']
-  const rootRef = useRef<HTMLDivElement>(null)
+  const rootRef = useRef<HTMLFieldSetElement>(null)
   const [mode, setMode] = useState<'picker' | 'json'>('picker')
   const [draft, setDraft] = useState<{
     selection: string
@@ -194,16 +195,17 @@ export function ModelListEditor(props: ModelListEditorProps) {
   }
 
   return (
-    <div
+    <FieldSet
       ref={rootRef}
+      disabled={props.disabled}
       data-form-root={dataFormRoot}
       data-slot={props['data-slot']}
-      className='min-w-0 max-w-full'
+      className='block max-w-full min-w-0'
     >
       <Tabs
         value={mode}
         onValueChange={handleModeChange}
-        className='min-w-0 max-w-full'
+        className='max-w-full min-w-0'
       >
         <TabsList aria-label={label} className='max-w-full'>
           <TabsTrigger value='picker' disabled={props.disabled}>
@@ -213,7 +215,7 @@ export function ModelListEditor(props: ModelListEditorProps) {
             {t('JSON')}
           </TabsTrigger>
         </TabsList>
-        <TabsContent value='picker' className='min-w-0 max-w-full'>
+        <TabsContent value='picker' className='max-w-full min-w-0'>
           <MultiSelect
             {...props}
             id={inputId}
@@ -225,7 +227,7 @@ export function ModelListEditor(props: ModelListEditorProps) {
             )}
           />
         </TabsContent>
-        <TabsContent value='json' className='min-w-0 max-w-full'>
+        <TabsContent value='json' className='max-w-full min-w-0'>
           <JsonCodeEditor
             id={inputId}
             value={jsonValue}
@@ -235,19 +237,19 @@ export function ModelListEditor(props: ModelListEditorProps) {
             aria-invalid={ariaInvalid}
             data-form-root={dataFormRoot}
             disabled={props.disabled}
-            className='min-w-0 max-w-full [&>div:first-child]:h-auto [&>div:first-child]:min-h-8 [&>div:first-child]:flex-wrap [&>div:first-child]:gap-1 [&>div:first-child]:py-1 [&>div:first-child>div:last-child]:min-w-0 [&>div:first-child>div:last-child]:flex-wrap'
+            className='max-w-full min-w-0 [&>div:first-child]:h-auto [&>div:first-child]:min-h-8 [&>div:first-child]:flex-wrap [&>div:first-child]:gap-1 [&>div:first-child]:py-1 [&>div:first-child>div:last-child]:min-w-0 [&>div:first-child>div:last-child]:flex-wrap'
           />
         </TabsContent>
         {errorMessage && (
           <Alert
             id={errorId}
             variant='destructive'
-            className='min-w-0 max-w-full'
+            className='max-w-full min-w-0'
           >
             <AlertDescription>{errorMessage}</AlertDescription>
           </Alert>
         )}
       </Tabs>
-    </div>
+    </FieldSet>
   )
 }

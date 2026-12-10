@@ -243,6 +243,7 @@ import {
 } from '../dialogs/passthrough-warning-dialog'
 import { PluginLoginDialog } from '../dialogs/plugin-login-dialog'
 import { StatusCodeRiskDialog } from '../dialogs/status-code-risk-dialog'
+import { ModelListEditor } from '../model-list-editor'
 import {
   ModelMappingBatchDialog,
   type ModelMappingBatchResult,
@@ -252,7 +253,6 @@ import {
   ModelMappingEditor,
   type ModelMappingDraftRequest,
 } from '../model-mapping-editor'
-import { ModelListEditor } from '../model-list-editor'
 import { ModelRedirectPanel } from '../model-redirect-panel'
 import { ResponsesWebSocketSetting } from '../responses-websocket-setting'
 import { UpstreamModelSelection } from '../upstream-model-selection'

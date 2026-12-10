@@ -3471,8 +3471,7 @@ const modelListJsonTranslations = {
     Picker: 'モデル選択',
     'Models must be a JSON array of unique non-empty strings':
       'モデルは、空でない文字列を重複なく含む JSON 配列にしてください',
-    'Model names must not contain commas':
-      'モデル名にカンマは使用できません',
+    'Model names must not contain commas': 'モデル名にカンマは使用できません',
   },
   ru: {
     Picker: 'Выбор моделей',
