@@ -2,6 +2,7 @@ package controller
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -23,12 +24,16 @@ import (
 func TestScopedAccessTokenRequiresSensitiveChannelPermission(t *testing.T) {
 	user, _ := setupAccessTokenAudit(t)
 	require.NoError(t, model.DB.Model(user).Update("role", common.RoleRootUser).Error)
-	require.NoError(t, model.DB.AutoMigrate(&model.Channel{}, &model.ModelChannelPriority{}, &model.ModelKeyRoute{}, &model.Ability{}, &model.ChannelKeyEntry{}, &model.SystemTask{}))
+	require.NoError(t, model.DB.AutoMigrate(&model.Channel{}, &model.ModelChannelPriority{}, &model.ModelKeyRoute{}, &model.Ability{}, &model.ChannelKeyEntry{}, &model.ChannelCapacityPolicy{}, &model.ChannelCapacityParticipant{}, &model.SystemTask{}))
 	channel := &model.Channel{
 		Type: constant.ChannelTypeOpenAI, Name: "scoped channel", Key: "first\nsecond", Group: "default", Models: "gpt-4o-mini",
 		ChannelInfo: model.ChannelInfo{IsMultiKey: true, MultiKeySize: 2},
 	}
 	require.NoError(t, channel.Insert())
+	t.Cleanup(func() {
+		require.NoError(t, channel.Delete())
+		assert.NoError(t, service.FlushChannelCapacityDrains(context.Background()))
+	})
 	router := gin.New()
 	router.Use(middleware.AccessTokenAudit())
 	const updatePath = "/api/channel/"

@@ -61,31 +61,36 @@ func setupResponsesWSRequestTest(t *testing.T) (*model.User, *model.Token) {
 	previousGroups := setting.ModelRequestRateLimitGroup
 	setting.ModelRequestRateLimitGroup = nil
 	setting.ModelRequestRateLimitMutex.Unlock()
+	var ownedDB, ownedLogDB *gorm.DB
 	t.Cleanup(func() {
-		currentDB, currentLogDB := model.DB, model.LOG_DB
-		model.DB, model.LOG_DB = previousDB, previousLogDB
-		common.SetDatabaseTypes(previousType, previousLogType)
-		common.RedisEnabled, common.RDB = previousRedis, previousRDB
-		common.IsMasterNode, common.MemoryCacheEnabled, common.SQLitePath = previousMaster, previousMemory, previousSQLite
-		setting.ModelRequestRateLimitEnabled = previousEnabled
-		setting.ModelRequestRateLimitDurationMinutes = previousDuration
-		setting.ModelRequestRateLimitCount = previousTotal
-		setting.ModelRequestRateLimitSuccessCount = previousSuccess
-		setting.ModelRequestRateLimitMutex.Lock()
-		setting.ModelRequestRateLimitGroup = previousGroups
-		setting.ModelRequestRateLimitMutex.Unlock()
-		if currentLogDB != nil && currentLogDB != currentDB && currentLogDB != previousDB && currentLogDB != previousLogDB {
-			pool, err := currentLogDB.DB()
-			if assert.NoError(t, err) {
-				assert.NoError(t, pool.Close())
+		// Drains retain the pool that registered the owner. Keep restoration
+		// and closure reachable even when the asserted drain fails.
+		defer func() {
+			model.DB, model.LOG_DB = previousDB, previousLogDB
+			common.SetDatabaseTypes(previousType, previousLogType)
+			common.RedisEnabled, common.RDB = previousRedis, previousRDB
+			common.IsMasterNode, common.MemoryCacheEnabled, common.SQLitePath = previousMaster, previousMemory, previousSQLite
+			setting.ModelRequestRateLimitEnabled = previousEnabled
+			setting.ModelRequestRateLimitDurationMinutes = previousDuration
+			setting.ModelRequestRateLimitCount = previousTotal
+			setting.ModelRequestRateLimitSuccessCount = previousSuccess
+			setting.ModelRequestRateLimitMutex.Lock()
+			setting.ModelRequestRateLimitGroup = previousGroups
+			setting.ModelRequestRateLimitMutex.Unlock()
+			if ownedLogDB != nil && ownedLogDB != ownedDB && ownedLogDB != previousDB && ownedLogDB != previousLogDB {
+				pool, err := ownedLogDB.DB()
+				if assert.NoError(t, err) {
+					assert.NoError(t, pool.Close())
+				}
 			}
-		}
-		if currentDB != nil && currentDB != previousDB && currentDB != previousLogDB {
-			pool, err := currentDB.DB()
-			if assert.NoError(t, err) {
-				assert.NoError(t, pool.Close())
+			if ownedDB != nil && ownedDB != previousDB && ownedDB != previousLogDB {
+				pool, err := ownedDB.DB()
+				if assert.NoError(t, err) {
+					assert.NoError(t, pool.Close())
+				}
 			}
-		}
+		}()
+		require.NoError(t, service.FlushChannelCapacityDrains(context.Background()))
 	})
 	dsn := os.Getenv("TEST_RESPONSES_SQL_DSN")
 	t.Setenv("SQL_DSN", dsn)
@@ -114,17 +119,19 @@ func setupResponsesWSRequestTest(t *testing.T) (*model.User, *model.Token) {
 	require.NoError(t, seedSQL.Close())
 	require.NoError(t, model.InitDB())
 	db := model.DB
+	ownedDB = db
 	sqlDB, err := db.DB()
 	require.NoError(t, err)
 	sqlDB.SetMaxOpenConns(1)
 	require.NoError(t, model.InitLogDB())
-	if model.LOG_DB != db {
-		logSQL, err := model.LOG_DB.DB()
+	ownedLogDB = model.LOG_DB
+	if ownedLogDB != db {
+		logSQL, err := ownedLogDB.DB()
 		require.NoError(t, err)
 		logSQL.SetMaxOpenConns(1)
 	}
 	setting.ModelRequestRateLimitEnabled = false
-	require.NoError(t, db.AutoMigrate(&model.User{}, &model.Token{}))
+	require.NoError(t, db.AutoMigrate(&model.User{}, &model.Token{}, &model.ModelChannelPriority{}, &model.ModelKeyRoute{}, &model.ChannelCapacityPolicy{}, &model.ChannelCapacityParticipant{}))
 	// The shared in-memory limiter outlives each database fixture. Give every
 	// user a separate quota bucket, including when the tests run with -count.
 	user := &model.User{Id: 5062000 + int(responsesWSTestUserSequence.Add(1)), Username: "responses-ws-user", Status: common.UserStatusEnabled, Group: "default", Quota: 1000, AuthVersion: 1}
@@ -398,7 +405,7 @@ func newResponsesWSBillingTestWithHeaders(t *testing.T, expression string, handl
 		"group_ratio_setting.group_ratio": `{"default":1}`,
 		"perf_metrics_setting.enabled":    "true",
 	}))
-	require.NoError(t, model.DB.AutoMigrate(&model.Channel{}, &model.ModelChannelPriority{}, &model.ModelKeyRoute{}, &model.Ability{}, &model.ChannelKeyEntry{}, &model.QuotaData{}))
+	require.NoError(t, model.DB.AutoMigrate(&model.Channel{}, &model.ModelChannelPriority{}, &model.ModelKeyRoute{}, &model.Ability{}, &model.ChannelKeyEntry{}, &model.ChannelCapacityPolicy{}, &model.ChannelCapacityParticipant{}, &model.QuotaData{}))
 	require.NoError(t, model.LOG_DB.AutoMigrate(&model.Log{}))
 	require.NoError(t, model.DB.Model(user).Updates(map[string]any{"quota": 100000, "setting": `{"billing_preference":"wallet_only"}`}).Error)
 	require.NoError(t, model.DB.Model(token).Update("remain_quota", 3000).Error)
@@ -635,7 +642,8 @@ func TestResponsesWebSocketReusesConnectionAndSettlesEachRequest(t *testing.T) {
 		require.Equal(t, "response.completed", terminal.Type, "unexpected response: %s", data)
 		assert.Equal(t, fmt.Sprintf("resp_%d", index+1), terminal.Response.ID)
 		observed := <-received
-		_, capacityErr := service.AcquireChannelCapacity(context.Background(), fixture.channel.Id, capacitySettings)
+		probe, capacityErr := service.AcquireAllocationChannelCapacity(context.Background(), channelCapacityAllocationForTest(t, fixture.channel.Id, 0))
+		probe.Release()
 		require.NotNil(t, capacityErr, "an idle reusable upstream socket continues to own one channel slot")
 		assert.Equal(t, "Bearer upstream-first", observed.Authorization)
 		assert.Equal(t, "gpt-4o", observed.Model)
@@ -700,7 +708,7 @@ func TestResponsesWebSocketReusesConnectionAndSettlesEachRequest(t *testing.T) {
 	assert.Equal(t, 97000, user.Quota)
 	assert.Equal(t, 3000, user.UsedQuota)
 	fixture.closeAndWait(t)
-	replacement, capacityErr := service.AcquireChannelCapacity(context.Background(), fixture.channel.Id, capacitySettings)
+	replacement, capacityErr := service.AcquireAllocationChannelCapacity(context.Background(), channelCapacityAllocationForTest(t, fixture.channel.Id, 0))
 	require.Nil(t, capacityErr, "closing the reusable connection releases its slot")
 	replacement.Release()
 }
@@ -810,7 +818,12 @@ func TestResponsesWebSocketDialsNativeResponsesChannelTypes(t *testing.T) {
 
 			require.NoError(t, fixture.client.WriteMessage(websocket.TextMessage, []byte(`{"type":"response.create","model":"ws-billing","input":"hi"}`)))
 			assert.Equal(t, "response.completed", readResponsesWSTestEvent(t, fixture.client)["type"])
-			assert.Equal(t, tc.want("upstream-first"), <-targets)
+			select {
+			case target := <-targets:
+				assert.Equal(t, tc.want("upstream-first"), target)
+			case <-time.After(3 * time.Second):
+				require.FailNow(t, "WebSocket request did not reach the expected upstream")
+			}
 
 			request, err := http.NewRequest(http.MethodPost, fixture.gatewayURL+"/v1/responses", strings.NewReader(`{"model":"ws-billing","input":"hi","stream":true}`))
 			require.NoError(t, err)
@@ -829,7 +842,12 @@ func TestResponsesWebSocketDialsNativeResponsesChannelTypes(t *testing.T) {
 				t.Fatal("HTTP request did not finish")
 			}
 			// The polling multi-key channel rotates to its second key for the HTTP request.
-			assert.Equal(t, tc.want("upstream-second"), <-targets)
+			select {
+			case target := <-targets:
+				assert.Equal(t, tc.want("upstream-second"), target)
+			case <-time.After(3 * time.Second):
+				require.FailNow(t, "HTTP request did not reach the expected upstream")
+			}
 			fixture.closeAndWait(t)
 			assertResponsesWSAccounting(t, fixture, []int{1000, 1000})
 		})

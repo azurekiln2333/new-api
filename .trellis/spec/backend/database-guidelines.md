@@ -678,6 +678,67 @@ compare every remark cell against an explicit expected snapshot.
 
 ---
 
+## Optional channel model catalogs
+
+### 1. Scope / Trigger
+
+R26 allows creating a channel without configured models and clearing its catalog.
+This contract applies to channel patches, atomic publication and derived routing.
+
+### 2. Signatures
+
+- `PUT /api/channel` accepts `models` as an optional string or null.
+- `applyChannelConfigEdit(request *PatchChannel, stored *model.Channel, modelsProvided bool)`
+  receives presence from `requestData["models"] != nil`.
+- `UpdateChannelConfigAtomic(channelID int, edit ChannelConfigEdit) (*Channel, error)`
+  persists the locked configuration, abilities, audit and synchronization together.
+
+### 3. Contracts
+
+Explicit `models: ""` clears the stored catalog. Omission or null preserves the
+fresh locked value. An empty catalog supplies no wildcard model eligibility.
+Keep mappings, group policies, allocation identities/scopes and unrelated patch
+semantics. Both frontend payload transformers must preserve the empty string.
+
+GORM struct `Updates(&stored)` omits zero strings. When the locked baseline had
+models and the resulting row is empty, explicitly update the models column in
+that same transaction before deriving abilities and publishing committed routing.
+Do not broaden this exception to unrelated scalar fields or publish before commit.
+
+### 4. Validation & Error Matrix
+
+| Request / outcome | Required result |
+| --- | --- |
+| Valid create with empty catalog | Save empty catalog; no eligible model |
+| Update with omitted or null models | Preserve current stored catalog |
+| Update with explicit empty string | Clear SQL catalog and derived routes together |
+| Authorization, audit or transaction rejection | Preserve catalog, abilities and published cache |
+
+### 5. Good / Base / Bad Cases
+
+Good: clearing a two-model channel removes both cached and uncached candidates.
+Base: an older editor omitting models retains the catalog. Bad: returning an
+empty response while SQL still contains the old models and cache has diverged.
+
+### 6. Tests Required
+
+Run existing `TestChannelCreateOptionalModelsPublishesEmptyCatalog`,
+`TestChannelUpdateOptionalModelsPersistsAndPublishesRouting`,
+`TestChannelUpdateOptionalModelsRollsBackOnRejectedSave` and
+`TestChannelUpdateOptionalModelsAuthorization` on real SQLite, MySQL and
+PostgreSQL. Assert readback, abilities, public/bound-Key routes, both cache modes,
+empty/omitted/null semantics and rollback. Frontend/browser cases cover create,
+clear, reopen, cancellation and failed saves with no synthesized suggestion.
+Source release alone does not establish these hosted checks passed.
+
+### 7. Wrong vs Correct
+
+Wrong: remove only the form-required rule or rely on GORM struct updates to save
+the empty string. Correct: preserve wire presence and explicitly persist the
+cleared column within the established locked publication transaction.
+
+---
+
 ## Common Mistakes
 
 <!-- Database-related mistakes your team has made -->

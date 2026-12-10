@@ -248,7 +248,7 @@ func ValidLogRequestContentRef(ref string) bool {
 }
 
 func findRequestContentDetail(db *gorm.DB, ref string) *gorm.DB {
-	return db.Where("ref = ?", ref).Order("created_at")
+	return db.Model(&LogRequestDetail{}).Where("ref = ?", ref).Order("created_at")
 }
 
 // ensureRequestContentDetail runs with the coordination row locked. A metadata-
@@ -738,10 +738,29 @@ func hasActiveTaskContentReference(tx *gorm.DB, protection *LogRequestContentPro
 }
 
 func deleteRequestContentDetail(db *gorm.DB, ref string) error {
-	if common.UsingLogDatabase(common.DatabaseTypeClickHouse) {
-		return db.Exec("ALTER TABLE log_request_details DELETE WHERE ref = ? SETTINGS mutations_sync = 1", ref).Error
+	deleted, err := deleteRequestContentDetailRows(db, ref)
+	if err == nil && deleted {
+		markLogRequestCapacityDirty()
 	}
-	return db.Where("ref = ?", ref).Delete(&LogRequestDetail{}).Error
+	return err
+}
+
+// The same-store owner publishes deletion only after its enclosing transaction
+// commits. An independent log-store DELETE commits before primary confirmation.
+func deleteRequestContentDetailRows(db *gorm.DB, ref string) (bool, error) {
+	if common.UsingLogDatabase(common.DatabaseTypeClickHouse) {
+		var detail struct{ Ref string }
+		if err := findRequestContentDetail(db, ref).Select("ref").Take(&detail).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return false, nil
+			}
+			return false, err
+		}
+		err := db.Exec("ALTER TABLE log_request_details DELETE WHERE ref = ? SETTINGS mutations_sync = 1", ref).Error
+		return err == nil, err
+	}
+	result := db.Where("ref = ?", ref).Delete(&LogRequestDetail{})
+	return result.RowsAffected > 0, result.Error
 }
 
 // CleanupLogRequestDetails inspects a bounded, rotating set of candidates. A
@@ -828,6 +847,7 @@ func reclaimRequestContent(ctx context.Context, candidate *LogRequestContentProt
 	primary := requestContentStore(DB, ctx)
 	sameStore := requestContentSameStore()
 	var pending *LogRequestContentProtection
+	deleted := false
 	if err := primary.Transaction(func(tx *gorm.DB) error {
 		locked, err := lockRequestContentProtection(tx, candidate.Ref)
 		if errors.Is(err, gorm.ErrRecordNotFound) {
@@ -880,7 +900,8 @@ func reclaimRequestContent(ctx context.Context, candidate *LogRequestContentProt
 			return tx.Model(locked).Update("checked_at", time.Now().UnixNano()).Error
 		}
 		if sameStore {
-			if err := deleteRequestContentDetail(logs, locked.Ref); err != nil {
+			deleted, err = deleteRequestContentDetailRows(logs, locked.Ref)
+			if err != nil {
 				return err
 			}
 			if expiring {
@@ -919,6 +940,9 @@ func reclaimRequestContent(ctx context.Context, candidate *LogRequestContentProt
 		return nil
 	}); err != nil {
 		return errors.New("request content cleanup lookup failed")
+	}
+	if deleted {
+		markLogRequestCapacityDirty()
 	}
 	if pending == nil {
 		return nil
