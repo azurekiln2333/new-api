@@ -1400,6 +1400,189 @@ test.each([false, true])(
   }
 )
 
+test.each([
+  { entryPoint: 'menu', scopeMode: 'allowlist' },
+  { entryPoint: 'menu', scopeMode: 'all' },
+  { entryPoint: 'unsaved model draft', scopeMode: 'allowlist' },
+] as const)(
+  'prefix preview from $entryPoint with $scopeMode scope writes the current selected stable Key drafts only on normal Save',
+  async ({ entryPoint, scopeMode }) => {
+    useAuthStore
+      .getState()
+      .auth.setUser({ id: 1, username: 'root', role: ROLE.SUPER_ADMIN })
+    vi.spyOn(api, 'get').mockResolvedValue({
+      data: { success: true, data: [] },
+    })
+    let allocation: KeyStatus = {
+      ...editableAllocation,
+      models: ['google/gemma-3-12b-it', 'manual'],
+      scope_mode: scopeMode,
+      model_mapping: '',
+      model_mapping_mode: 'inherit',
+    }
+    const post = vi
+      .spyOn(api, 'post')
+      .mockImplementation(async (_url, body) => {
+        const request = body as {
+          action: string
+          models?: string[]
+          model_mapping?: string
+        }
+        if (request.action === 'get_key_status') {
+          return keyStatusResponse([allocation])
+        }
+        allocation = {
+          ...allocation,
+          rev: 5,
+          models: [
+            'gemma-3-12b-it',
+            entryPoint === 'menu' ? 'manual' : 'draft-only',
+          ],
+          scope_mode: 'allowlist',
+          model_mapping: request.model_mapping,
+          model_mapping_mode: 'replace',
+          effective_model_mapping: request.model_mapping,
+        }
+        return {
+          data: {
+            success: true,
+            data: {
+              revision: 11,
+              key_entry_id: editableAllocation.id,
+              rev: 5,
+              model_mapping: request.model_mapping,
+              model_mapping_mode: 'replace',
+              effective_model_mapping: request.model_mapping,
+              models: allocation.models,
+              scope_mode: 'allowlist',
+              channel_models: [
+                'google/gemma-3-12b-it',
+                'manual',
+                'gemma-3-12b-it',
+              ],
+            },
+          },
+        }
+      })
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <ChannelsProvider>
+          <OpenDialog
+            channel={channelSchema.parse({
+              ...multiKeyChannel,
+              type: 1,
+              models: 'google/gemma-3-12b-it,manual,draft-only',
+            })}
+          />
+        </ChannelsProvider>
+      </QueryClientProvider>
+    )
+    const user = userEvent.setup()
+    if (entryPoint === 'menu') {
+      await selectKeyMenuAction(user, 'Model Mapping')
+    } else {
+      await selectKeyMenuAction(user, 'Set Models')
+      const scope = within(
+        await screen.findByRole('dialog', { name: 'Allowed Models' })
+      )
+      const chip = scope
+        .getByRole('button', { name: 'manual' })
+        .closest('[data-slot="combobox-chip"]')
+      const remove = chip?.querySelector<HTMLButtonElement>(
+        '[data-slot="combobox-chip-remove"]'
+      )
+      if (!remove) throw new Error('Manual model removal is unavailable')
+      await user.click(remove)
+      await user.click(
+        scope.getByRole('button', { name: 'Fetch from channel' })
+      )
+      const input = scope.getByRole('combobox', { name: 'Select models' })
+      await user.click(input)
+      await user.click(
+        await screen.findByRole('option', { name: 'draft-only' })
+      )
+      if (input.getAttribute('aria-expanded') === 'true') {
+        await user.keyboard('{Escape}')
+      }
+      await user.click(scope.getByRole('button', { name: 'Model Mapping' }))
+    }
+    let editor = within(
+      await screen.findByRole('dialog', { name: 'Model Mapping' })
+    )
+    await user.click(
+      editor.getByRole('button', { name: 'Map without vendor prefix' })
+    )
+    await user.click(
+      within(screen.getByRole('alertdialog')).getByRole('button', {
+        name: 'Apply to draft',
+      })
+    )
+    expect(
+      post.mock.calls.filter(
+        ([, body]) =>
+          (body as { action: string }).action === 'set_key_model_mapping'
+      )
+    ).toHaveLength(0)
+    if (entryPoint === 'menu') {
+      await user.click(editor.getByRole('button', { name: 'Cancel' }))
+      await selectKeyMenuAction(user, 'Model Mapping')
+      editor = within(
+        await screen.findByRole('dialog', { name: 'Model Mapping' })
+      )
+      expect(
+        editor.queryByDisplayValue('gemma-3-12b-it')
+      ).not.toBeInTheDocument()
+      await user.click(
+        editor.getByRole('button', { name: 'Map without vendor prefix' })
+      )
+      await user.click(
+        within(screen.getByRole('alertdialog')).getByRole('button', {
+          name: 'Apply to draft',
+        })
+      )
+    }
+    await user.click(editor.getByRole('button', { name: 'Save' }))
+    await waitFor(() =>
+      expect(post).toHaveBeenCalledWith(
+        '/api/channel/multi_key/manage',
+        {
+          channel_id: 7,
+          action: 'set_key_model_mapping',
+          key_entry_id: editableAllocation.id,
+          expected_rev: 4,
+          model_mapping: '{\n  "gemma-3-12b-it": "google/gemma-3-12b-it"\n}',
+          mode: 'replace',
+          models: [
+            'gemma-3-12b-it',
+            entryPoint === 'menu' ? 'manual' : 'draft-only',
+          ],
+        },
+        expect.objectContaining({ singleUseAuthorization: true })
+      )
+    )
+    expect(
+      post.mock.calls.some(
+        ([, body]) => (body as { action: string }).action === 'set_key_models'
+      )
+    ).toBe(false)
+    if (entryPoint !== 'menu') {
+      const scope = within(
+        await screen.findByRole('dialog', { name: 'Allowed Models' })
+      )
+      expect(
+        scope.getByRole('button', { name: 'gemma-3-12b-it' })
+      ).toBeVisible()
+      expect(scope.getByRole('button', { name: 'draft-only' })).toBeVisible()
+      expect(
+        scope.queryByRole('button', { name: 'google/gemma-3-12b-it' })
+      ).not.toBeInTheDocument()
+      expect(
+        scope.queryByRole('button', { name: 'manual' })
+      ).not.toBeInTheDocument()
+    }
+  }
+)
+
 test.each(['conflict', 'success'] as const)(
   'switching channels discards a mapping draft and ignores its late %s',
   async (outcome) => {

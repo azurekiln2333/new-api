@@ -4076,6 +4076,146 @@ test('identity replacement and unmount abort pending site catalogs and ignore la
   ).not.toBeInTheDocument()
 })
 
+test('prefix confirmation updates only the channel draft and normal Save sends both alias mapping and replaced models', async () => {
+  editingChannel.models = 'google/gemma-3-12b-it,manual'
+  editingChannel.model_mapping = '{"old-alias":"Old-Upstream"}'
+  const put = vi
+    .spyOn(api, 'put')
+    .mockResolvedValue({ data: { success: true } })
+  const user = userEvent.setup()
+  render(<ConfigurationHarness currentRow={editingChannel} />)
+  await screen.findByDisplayValue('Existing channel')
+  await user.click(screen.getByRole('tab', { name: /Routing & Mapping/ }))
+  const editor = within(screen.getByRole('group', { name: 'Model Mapping' }))
+  await user.click(
+    editor.getByRole('button', { name: 'Map without vendor prefix' })
+  )
+  let preview = within(
+    screen.getByRole('alertdialog', { name: 'Preview vendor prefix mappings' })
+  )
+  await user.click(preview.getByRole('button', { name: 'Cancel' }))
+  expect(editor.queryByDisplayValue('gemma-3-12b-it')).not.toBeInTheDocument()
+  expect(put).not.toHaveBeenCalled()
+  await user.click(
+    editor.getByRole('button', { name: 'Map without vendor prefix' })
+  )
+  preview = within(
+    screen.getByRole('alertdialog', { name: 'Preview vendor prefix mappings' })
+  )
+  await user.click(preview.getByRole('button', { name: 'Apply to draft' }))
+  expect(editor.getByDisplayValue('gemma-3-12b-it')).toBeVisible()
+  expect(editor.getByDisplayValue('google/gemma-3-12b-it')).toBeVisible()
+  expect(editor.getByDisplayValue('old-alias')).toBeVisible()
+  expect(put).not.toHaveBeenCalled()
+  await user.click(screen.getByRole('button', { name: 'Update Channel' }))
+  await user.click(
+    await screen.findByRole('button', { name: 'Submit directly' })
+  )
+  await waitFor(() => expect(put).toHaveBeenCalledTimes(1))
+  expect(put.mock.calls[0][1]).toMatchObject({
+    models: 'gemma-3-12b-it,manual',
+  })
+  expect(
+    JSON.parse(
+      (put.mock.calls[0][1] as { model_mapping: string }).model_mapping
+    )
+  ).toEqual({
+    'old-alias': 'Old-Upstream',
+    'gemma-3-12b-it': 'google/gemma-3-12b-it',
+  })
+})
+
+test('the floating mapping workbench sorts without publishing unrelated rules and prefix confirmation replaces only previewed models', async () => {
+  useWideScreen()
+  editingChannel.models = 'google/gemma-3-12b-it,manual'
+  editingChannel.model_mapping =
+    '{"z-unused":"Z-Upstream","a-unused":"A-Upstream"}'
+  const put = vi
+    .spyOn(api, 'put')
+    .mockResolvedValue({ data: { success: true } })
+  const user = userEvent.setup()
+  render(<ConfigurationHarness currentRow={editingChannel} />)
+  await screen.findByDisplayValue('Existing channel')
+  await user.click(screen.getByRole('button', { name: 'Fetch from Upstream' }))
+  await screen.findByRole('checkbox', { name: 'upstream-model' })
+  await user.click(screen.getByRole('button', { name: 'Redirect panel' }))
+  const panel = within(
+    await screen.findByRole('complementary', { name: 'Model redirects' })
+  )
+  await user.click(panel.getByRole('button', { name: 'Sort A-Z' }))
+  await user.click(screen.getByRole('tab', { name: /Routing & Mapping/ }))
+  await user.click(screen.getByRole('tab', { name: /Connection & Models/ }))
+  const picker = within(screen.getByRole('group', { name: 'Models' }))
+  expect(
+    picker.queryByRole('button', { name: 'a-unused' })
+  ).not.toBeInTheDocument()
+  expect(
+    picker.queryByRole('button', { name: 'z-unused' })
+  ).not.toBeInTheDocument()
+  await user.click(
+    panel.getByRole('button', { name: 'Map without vendor prefix' })
+  )
+  await user.click(
+    within(screen.getByRole('alertdialog')).getByRole('button', {
+      name: 'Apply to draft',
+    })
+  )
+  expect(picker.getByRole('button', { name: 'gemma-3-12b-it' })).toBeVisible()
+  expect(
+    picker.queryByRole('button', { name: 'google/gemma-3-12b-it' })
+  ).not.toBeInTheDocument()
+  expect(
+    picker.queryByRole('button', { name: 'a-unused' })
+  ).not.toBeInTheDocument()
+  expect(put).not.toHaveBeenCalled()
+  await user.click(screen.getByRole('button', { name: 'Update Channel' }))
+  await user.click(
+    await screen.findByRole('button', { name: 'Submit directly' })
+  )
+  await waitFor(() => expect(put).toHaveBeenCalledTimes(1))
+  expect(put.mock.calls[0][1]).toMatchObject({
+    models: 'gemma-3-12b-it,manual',
+  })
+})
+
+test('removing then renaming a channel model keeps every mapping in the normal saved payload', async () => {
+  editingChannel.models = 'gemma-3-12b-it,manual'
+  editingChannel.model_mapping =
+    '{"gemma-3-12b-it":"google/gemma-3-12b-it","unused":"Keep-Upstream"}'
+  const put = vi
+    .spyOn(api, 'put')
+    .mockResolvedValue({ data: { success: true } })
+  const user = userEvent.setup()
+  render(<ConfigurationHarness currentRow={editingChannel} />)
+  await screen.findByDisplayValue('Existing channel')
+  await user.click(screen.getByRole('button', { name: 'Configure Models' }))
+  const dialog = within(
+    screen.getByRole('dialog', { name: 'Configure Models' })
+  )
+  await user.click(dialog.getByRole('checkbox', { name: 'gemma-3-12b-it' }))
+  await user.click(dialog.getByRole('button', { name: /Apply/ }))
+  await user.click(screen.getByRole('tab', { name: /Routing & Mapping/ }))
+  expect(screen.getByDisplayValue('gemma-3-12b-it')).toBeVisible()
+  expect(screen.getByDisplayValue('unused')).toBeVisible()
+  await user.click(screen.getByRole('button', { name: 'Update Channel' }))
+  await user.click(
+    await screen.findByRole('button', { name: 'Submit directly' })
+  )
+  await waitFor(() => expect(put).toHaveBeenCalledTimes(1))
+  expect(put.mock.calls[0][1]).toMatchObject({
+    models: 'manual',
+    model_mapping: editingChannel.model_mapping,
+  })
+  const renamed = transformFormDataToUpdatePayload(
+    {
+      ...transformChannelToFormDefaults(editingChannel),
+      models: 'renamed,manual',
+    },
+    editingChannel.id
+  )
+  expect(renamed.model_mapping).toBe(editingChannel.model_mapping)
+})
+
 test('redirecting a model from the model picker publishes it, adds a mapping row, and focuses its upstream field', async () => {
   const user = userEvent.setup()
   render(<ConfigurationHarness currentRow={editingChannel} />)

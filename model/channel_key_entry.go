@@ -14,6 +14,7 @@ import (
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/pkg/jsplugin"
 	"github.com/QuantumNous/new-api/relaykit/dto"
+	"github.com/tidwall/gjson"
 	"gorm.io/gorm"
 	"gorm.io/gorm/logger"
 )
@@ -216,8 +217,43 @@ func normalizeKeyModelMapping(raw string) (string, error) {
 	if len(mapping) == 0 {
 		return "", nil
 	}
-	encoded, err := common.Marshal(mapping)
-	return string(encoded), err
+	// Mapping row order is administrator-authored (including explicit A-Z).
+	// Validate with the shared codec above, then retain that order while using
+	// common.Marshal for JSON string encoding and canonical values. Duplicate
+	// object keys collapse to the same last value as the decoded mapping.
+	var encoded strings.Builder
+	encoded.WriteByte('{')
+	seen := make(map[string]bool, len(mapping))
+	var encodeErr error
+	gjson.Parse(raw).ForEach(func(key, _ gjson.Result) bool {
+		source := key.String()
+		if seen[source] {
+			return true
+		}
+		keyJSON, err := common.Marshal(source)
+		if err != nil {
+			encodeErr = err
+			return false
+		}
+		valueJSON, err := common.Marshal(mapping[source])
+		if err != nil {
+			encodeErr = err
+			return false
+		}
+		if len(seen) > 0 {
+			encoded.WriteByte(',')
+		}
+		seen[source] = true
+		encoded.Write(keyJSON)
+		encoded.WriteByte(':')
+		encoded.Write(valueJSON)
+		return true
+	})
+	if encodeErr != nil {
+		return "", encodeErr
+	}
+	encoded.WriteByte('}')
+	return encoded.String(), nil
 }
 
 // SetModelMapping validates the map actually used. Omitting mode preserves the
