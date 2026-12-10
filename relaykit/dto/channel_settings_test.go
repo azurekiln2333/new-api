@@ -11,6 +11,53 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestChannelSettingsAvoidAfter429Contract(t *testing.T) {
+	for _, tc := range []struct {
+		name, body string
+		invalid    bool
+	}{
+		{name: "legacy", body: `{"proxy":"","force_format":true}`},
+		{name: "disabled", body: `{"avoid_after_429_enabled":false}`},
+		{name: "enabled defaults", body: `{"avoid_after_429_enabled":true}`},
+		{name: "one and minimum cooldown", body: `{"avoid_after_429_enabled":true,"avoid_after_429_threshold":1,"avoid_after_429_cooldown_seconds":1}`},
+		{name: "two and maximum cooldown", body: `{"avoid_after_429_enabled":true,"avoid_after_429_threshold":2,"avoid_after_429_cooldown_seconds":86400}`},
+		{name: "explicit zero threshold", body: `{"avoid_after_429_enabled":true,"avoid_after_429_threshold":0}`, invalid: true},
+		{name: "unsupported threshold", body: `{"avoid_after_429_enabled":true,"avoid_after_429_threshold":3}`, invalid: true},
+		{name: "fractional threshold", body: `{"avoid_after_429_enabled":true,"avoid_after_429_threshold":1.5}`, invalid: true},
+		{name: "explicit zero cooldown", body: `{"avoid_after_429_enabled":true,"avoid_after_429_cooldown_seconds":0}`, invalid: true},
+		{name: "negative cooldown", body: `{"avoid_after_429_enabled":true,"avoid_after_429_cooldown_seconds":-1}`, invalid: true},
+		{name: "excessive cooldown", body: `{"avoid_after_429_enabled":true,"avoid_after_429_cooldown_seconds":86401}`, invalid: true},
+		{name: "fractional cooldown", body: `{"avoid_after_429_enabled":true,"avoid_after_429_cooldown_seconds":1.5}`, invalid: true},
+		{name: "wrong switch type", body: `{"avoid_after_429_enabled":"true"}`, invalid: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var settings ChannelSettings
+			err := kitutil.Unmarshal([]byte(tc.body), &settings)
+			if err == nil {
+				err = settings.ValidateRequestLimits()
+			}
+			if tc.invalid {
+				require.Error(t, err)
+				return
+			}
+			require.NoError(t, err)
+			encoded, err := kitutil.Marshal(settings)
+			require.NoError(t, err)
+			var source, restored map[string]any
+			require.NoError(t, kitutil.Unmarshal([]byte(tc.body), &source))
+			require.NoError(t, kitutil.Unmarshal(encoded, &restored))
+			for _, field := range []string{"avoid_after_429_enabled", "avoid_after_429_threshold", "avoid_after_429_cooldown_seconds"} {
+				value, provided := source[field]
+				if !provided || field == "avoid_after_429_enabled" && value == false {
+					assert.NotContains(t, restored, field, "legacy/default-off settings acquire no opt-in fields")
+					continue
+				}
+				assert.Equal(t, value, restored[field], "a saved setting must survive the independent DTO codec")
+			}
+		})
+	}
+}
+
 func TestChannelSettingsSupportedEndpoints(t *testing.T) {
 	for _, tc := range []struct {
 		name, body, wantError string

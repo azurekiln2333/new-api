@@ -67,6 +67,138 @@ import { ChannelMutateDrawer } from '../drawers/channel-mutate-drawer'
 
 const originalAuth = useAuthStore.getState().auth
 
+test.each([1, 2])(
+  '429 avoidance threshold %s persists through create, update and reopen',
+  (threshold) => {
+    const values = channelFormSchema.parse({
+      ...transformChannelToFormDefaults(editingChannel),
+      avoid_after_429_enabled: true,
+      avoid_after_429_threshold: threshold,
+      avoid_after_429_cooldown_seconds: 86400,
+    })
+    for (const payload of [
+      transformFormDataToCreatePayload(values).channel,
+      transformFormDataToUpdatePayload(values, editingChannel.id),
+    ]) {
+      const saved = JSON.parse(payload.setting ?? '{}')
+      expect(saved).toMatchObject({
+        avoid_after_429_enabled: true,
+        avoid_after_429_threshold: threshold,
+        avoid_after_429_cooldown_seconds: 86400,
+      })
+      expect(
+        transformChannelToFormDefaults({
+          ...editingChannel,
+          setting: payload.setting,
+        })
+      ).toMatchObject({
+        avoid_after_429_enabled: true,
+        avoid_after_429_threshold: threshold,
+        avoid_after_429_cooldown_seconds: 86400,
+      })
+    }
+  }
+)
+
+test.each([
+  ['avoid_after_429_threshold', 0],
+  ['avoid_after_429_threshold', 3],
+  ['avoid_after_429_threshold', 1.5],
+  ['avoid_after_429_cooldown_seconds', 0],
+  ['avoid_after_429_cooldown_seconds', -1],
+  ['avoid_after_429_cooldown_seconds', 86401],
+  ['avoid_after_429_cooldown_seconds', 1.5],
+])('429 avoidance rejects %s=%s on its routing tab', (field, value) => {
+  const result = channelFormSchema.safeParse({
+    ...transformChannelToFormDefaults(editingChannel),
+    avoid_after_429_enabled: true,
+    avoid_after_429_threshold: 1,
+    avoid_after_429_cooldown_seconds: 60,
+    [field]: value,
+  })
+  expect(result.success).toBe(false)
+  if (!result.success) {
+    expect(result.error.issues).toContainEqual(
+      expect.objectContaining({ path: [field] })
+    )
+  }
+  expect(getChannelConfigurationSection(String(field))).toBe('routing')
+})
+
+test('429 avoidance defaults off, reveals only enabled controls, validates and round-trips through the existing drawer', async () => {
+  const put = vi.spyOn(api, 'put').mockImplementation(async (_url, payload) => {
+    editingChannel = { ...editingChannel, ...(payload as Partial<Channel>) }
+    return { data: { success: true } }
+  })
+  const user = userEvent.setup()
+  render(<ConfigurationHarness currentRow={editingChannel} />)
+  await screen.findByDisplayValue('Existing channel')
+  await user.click(screen.getByRole('tab', { name: /Routing & Mapping/ }))
+  const toggle = screen.getByRole('switch', { name: 'Avoid after 429' })
+  expect(toggle).not.toBeChecked()
+  expect(screen.queryByRole('combobox', { name: 'Upstream 429 threshold' })).not.toBeInTheDocument()
+  expect(screen.queryByRole('spinbutton', { name: '429 cooldown (seconds)' })).not.toBeInTheDocument()
+  expect(screen.getByText('Only upstream HTTP 429 responses count. Gateway capacity saturation does not count.')).toBeVisible()
+  toggle.focus()
+  await user.keyboard(' ')
+  const threshold = screen.getByRole('combobox', { name: 'Upstream 429 threshold' })
+  const cooldown = screen.getByRole('spinbutton', { name: '429 cooldown (seconds)' })
+  expect(threshold).toHaveTextContent('1')
+  expect(cooldown).toHaveValue(60)
+  await user.click(threshold)
+  expect(screen.getAllByRole('option').map((option) => option.textContent)).toEqual(['1', '2'])
+  await user.click(screen.getByRole('option', { name: '2', exact: true }))
+  fireEvent.change(cooldown, { target: { value: '0' } })
+  await user.click(screen.getByRole('button', { name: 'Update Channel' }))
+  await waitFor(() => expect(cooldown).toHaveAttribute('aria-invalid', 'true'))
+  expect(put).not.toHaveBeenCalled()
+  fireEvent.change(cooldown, { target: { value: '90' } })
+  await user.click(screen.getByRole('button', { name: 'Update Channel' }))
+  await waitFor(() => expect(put).toHaveBeenCalledTimes(1))
+  expect(JSON.parse(editingChannel.setting ?? '{}')).toMatchObject({
+    avoid_after_429_enabled: true,
+    avoid_after_429_threshold: 2,
+    avoid_after_429_cooldown_seconds: 90,
+  })
+  await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Edit Channel' })).not.toBeInTheDocument())
+  await user.click(screen.getByRole('button', { name: 'Open channel' }))
+  await screen.findByDisplayValue('Existing channel')
+  await user.click(screen.getByRole('tab', { name: /Routing & Mapping/ }))
+  expect(screen.getByRole('switch', { name: 'Avoid after 429' })).toBeChecked()
+  expect(screen.getByRole('combobox', { name: 'Upstream 429 threshold' })).toHaveTextContent('2')
+  expect(screen.getByRole('spinbutton', { name: '429 cooldown (seconds)' })).toHaveValue(90)
+  await user.click(screen.getByRole('switch', { name: 'Avoid after 429' }))
+  expect(screen.queryByRole('spinbutton', { name: '429 cooldown (seconds)' })).not.toBeInTheDocument()
+  await user.click(screen.getByRole('button', { name: 'Update Channel' }))
+  await waitFor(() => expect(put).toHaveBeenCalledTimes(2))
+  expect(JSON.parse(editingChannel.setting ?? '{}').avoid_after_429_enabled).not.toBe(true)
+})
+
+test('429 avoidance cancellation and failed save preserve the stored policy and editable draft', async () => {
+  const put = vi.spyOn(api, 'put').mockResolvedValue({ data: { success: false, message: 'Update failed' } })
+  const originalSetting = editingChannel.setting
+  const user = userEvent.setup()
+  render(<ConfigurationHarness currentRow={editingChannel} />)
+  await screen.findByDisplayValue('Existing channel')
+  await user.click(screen.getByRole('tab', { name: /Routing & Mapping/ }))
+  await user.click(screen.getByRole('switch', { name: 'Avoid after 429' }))
+  await user.click(screen.getByRole('button', { name: 'Cancel', exact: true }))
+  await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Edit Channel' })).not.toBeInTheDocument())
+  expect(put).not.toHaveBeenCalled()
+  await user.click(screen.getByRole('button', { name: 'Open channel' }))
+  await screen.findByDisplayValue('Existing channel')
+  await user.click(screen.getByRole('tab', { name: /Routing & Mapping/ }))
+  expect(screen.getByRole('switch', { name: 'Avoid after 429' })).not.toBeChecked()
+  await user.click(screen.getByRole('switch', { name: 'Avoid after 429' }))
+  fireEvent.change(screen.getByRole('spinbutton', { name: '429 cooldown (seconds)' }), { target: { value: '120' } })
+  await user.click(screen.getByRole('button', { name: 'Update Channel' }))
+  await waitFor(() => expect(put).toHaveBeenCalledTimes(1))
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Update Channel' })).toBeEnabled())
+  expect(screen.getByRole('switch', { name: 'Avoid after 429' })).toBeChecked()
+  expect(screen.getByRole('spinbutton', { name: '429 cooldown (seconds)' })).toHaveValue(120)
+  expect(editingChannel.setting).toBe(originalSetting)
+})
+
 test.each([1, 14])(
   'type %s round-trips address fields while replacing unsupported raw settings',
   (type) => {
