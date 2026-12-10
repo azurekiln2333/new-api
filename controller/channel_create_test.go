@@ -1,6 +1,7 @@
 package controller
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"net/http"
@@ -73,6 +74,7 @@ func setupChannelCreateTest(t *testing.T) int {
 	require.NoError(t, seedSQL.Close())
 	t.Cleanup(func() {
 		if model.DB != nil && model.DB != previousDB && model.DB != previousLogDB {
+			assert.NoError(t, service.FlushChannelCapacityDrains(context.Background()))
 			pool, err := model.DB.DB()
 			if assert.NoError(t, err) {
 				assert.NoError(t, pool.Close())
@@ -83,7 +85,7 @@ func setupChannelCreateTest(t *testing.T) int {
 	database := model.DB
 	model.LOG_DB = database
 	common.SetLogDatabaseType(common.MainDatabaseType())
-	require.NoError(t, database.AutoMigrate(&model.Channel{}, &model.ModelChannelPriority{}, &model.ModelKeyRoute{}, &model.Ability{}, &model.User{}, &model.Log{}, &model.QuotaData{}, &model.AuditLog{}, &model.ChannelKeyEntry{}, &model.AuditEventOutbox{}, &model.ChannelBudgetAccount{}, &model.ChannelBudgetReservation{}, &model.ChannelBudgetReservationItem{}, &model.ChannelBudgetOperation{}, &model.Task{}, &model.SystemTask{}, &model.SystemTaskLock{}))
+	require.NoError(t, database.AutoMigrate(&model.Channel{}, &model.ModelChannelPriority{}, &model.ModelKeyRoute{}, &model.Ability{}, &model.User{}, &model.Log{}, &model.QuotaData{}, &model.AuditLog{}, &model.ChannelKeyEntry{}, &model.ChannelCapacityPolicy{}, &model.ChannelCapacityParticipant{}, &model.AuditEventOutbox{}, &model.ChannelBudgetAccount{}, &model.ChannelBudgetReservation{}, &model.ChannelBudgetReservationItem{}, &model.ChannelBudgetOperation{}, &model.Task{}, &model.SystemTask{}, &model.SystemTaskLock{}))
 	root := &model.User{Username: "channel-create-review-root", Role: common.RoleRootUser, Status: common.UserStatusEnabled}
 	require.NoError(t, database.Create(root).Error)
 	t.Cleanup(func() { require.NoError(t, database.Unscoped().Delete(root).Error) })

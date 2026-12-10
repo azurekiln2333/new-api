@@ -218,11 +218,18 @@ func TestCodexWhamChannelManagementRefreshPreservesConcurrentReplacement(t *test
 			admission := service.NewChannelDiagnosticAdmission(t.Context(), 0)
 			defer admission.Close()
 			dispatch := codexWhamDispatch{channel: channel, admission: admission}
+			before, err := model.ReadChannelKeyEntriesSnapshot(t.Context(), channel.Id)
+			require.NoError(t, err)
+			allocationBefore, ok := before.ChannelAllocationByPosition(0)
+			require.True(t, ok)
 			// The refresh has captured source A; the following committed edit
 			// represents an administrator update before the OAuth response.
 			if tc.replacementKey != "" {
-				require.NoError(t, model.DB.Model(&model.Channel{}).Where("id = ?", channel.Id).
-					Update("key", tc.replacementKey).Error)
+				_, err := model.UpdateChannelLocked(channel.Id, func(current *model.Channel) error {
+					current.Key = tc.replacementKey
+					return nil
+				})
+				require.NoError(t, err)
 			}
 			if tc.replaceType {
 				require.NoError(t, model.DB.Model(&model.Channel{}).Where("id = ?", channel.Id).
@@ -237,6 +244,13 @@ func TestCodexWhamChannelManagementRefreshPreservesConcurrentReplacement(t *test
 			assert.Equal(t, tc.replacementKey == "" && !tc.replaceType, stored)
 			current, err := model.GetChannelById(channel.Id, true)
 			require.NoError(t, err)
+			allocationAfter, ok := current.ChannelAllocationByPosition(0)
+			require.True(t, ok)
+			assert.Equal(t, allocationBefore.EntryID, allocationAfter.EntryID)
+			assert.Equal(t, current.Key, allocationAfter.Key)
+			if !tc.replaceType {
+				assert.Equal(t, allocationBefore.Revision+1, allocationAfter.Revision, "only the surviving credential update advances the Key revision")
+			}
 			if tc.replacementKey != "" {
 				assert.Equal(t, tc.replacementKey, current.Key, "replacement bytes, including case and trailing whitespace, must survive")
 			}
