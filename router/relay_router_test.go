@@ -1,6 +1,7 @@
 package router
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -13,6 +14,7 @@ import (
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/pkg/jsplugin"
 	"github.com/QuantumNous/new-api/plugins"
+	"github.com/QuantumNous/new-api/service"
 	"github.com/gin-gonic/gin"
 	"github.com/glebarez/sqlite"
 	"github.com/stretchr/testify/assert"
@@ -174,6 +176,7 @@ func setupRelayRouterTestDB(t *testing.T) {
 	testutil.MigrateUsageStatisticsForTestDatabase(t, seed)
 	// Register before startup so failures also close the fixture's new handle.
 	t.Cleanup(func() {
+		require.NoError(t, service.FlushChannelCapacityDrains(context.Background()))
 		if model.DB != nil && model.DB != originalDB {
 			if sqlDB, err := model.DB.DB(); err == nil {
 				require.NoError(t, sqlDB.Close())
@@ -187,5 +190,5 @@ func setupRelayRouterTestDB(t *testing.T) {
 	})
 	require.NoError(t, model.InitDB())
 	model.LOG_DB = model.DB
-	require.NoError(t, model.DB.AutoMigrate(&model.User{}, &model.Token{}, &model.Ability{}, &model.Channel{}, &model.ChannelKeyEntry{}, &model.Task{}))
+	require.NoError(t, model.DB.AutoMigrate(&model.User{}, &model.Token{}, &model.Ability{}, &model.Channel{}, &model.ChannelKeyEntry{}, &model.ChannelCapacityPolicy{}, &model.ChannelCapacityParticipant{}, &model.Task{}))
 }

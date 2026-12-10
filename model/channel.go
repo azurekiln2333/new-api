@@ -87,7 +87,8 @@ type Channel struct {
 	KeyEntryNames map[int64]string `json:"-" gorm:"-"`
 	// KeyEntryRemarks is a read-only, ID-keyed management snapshot, never a
 	// positional configuration input or part of the public channel response.
-	KeyEntryRemarks map[int64]string `json:"-" gorm:"-"`
+	KeyEntryRemarks            map[int64]string `json:"-" gorm:"-"`
+	KeyEntryConcurrentRequests map[int64]*int   `json:"-" gorm:"-"`
 	// BalanceDetail is the last balance query in channel responses; see
 	// GetBalanceDetail.
 	BalanceDetail *ChannelBalanceDetail `json:"balance_detail,omitempty" gorm:"-"`
@@ -1649,7 +1650,20 @@ func (channel *Channel) UpdateConfig() error {
 
 func (channel *Channel) saveConfiguration(omit ...string) error {
 	omit = append(omit, "hidden")
-	if err := DB.Model(channel).Omit(omit...).Updates(channel).Error; err != nil {
+	if err := DB.Transaction(func(tx *gorm.DB) error {
+		var current Channel
+		if err := lockForUpdate(tx).First(&current, "id = ?", channel.Id).Error; err != nil {
+			return err
+		}
+		if err := tx.Model(channel).Omit(omit...).Updates(channel).Error; err != nil {
+			return err
+		}
+		var updated Channel
+		if err := tx.First(&updated, "id = ?", channel.Id).Error; err != nil {
+			return err
+		}
+		return markChannelCapacityPolicyPendingTx(tx, &updated)
+	}); err != nil {
 		return err
 	}
 	defer BumpSyncTopic(SyncTopicChannels)

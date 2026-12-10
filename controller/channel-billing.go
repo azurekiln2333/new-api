@@ -639,12 +639,25 @@ func updateChannelBalanceContext(ctx context.Context, channel *model.Channel) (r
 	return updateBuiltinChannelBalance(ctx, channel, false)
 }
 
-// acquireBalanceChannel reserves the fixed channel for a complete balance
-// operation, then reloads its current configuration before any upstream work.
-func acquireBalanceChannel(ctx context.Context, channel *model.Channel, admission *service.ChannelDiagnosticAdmission) (*model.Channel, *service.ChannelCapacityLease, error) {
+// acquireBalanceChannel admits against one authoritative initial snapshot. The
+// caller resolves that snapshot and validates any operation-specific source
+// before entering the wait queue. After every grant this revalidates the same
+// allocation ID, revision and credential; it never follows a replacement.
+func acquireBalanceChannel(ctx context.Context, channel *model.Channel, admission *service.ChannelDiagnosticAdmission, position int) (*model.Channel, *service.ChannelCapacityLease, error) {
+	return acquireBalanceChannelSnapshot(ctx, channel, admission, position)
+}
+
+func acquireBalanceChannelSnapshot(ctx context.Context, channel *model.Channel, admission *service.ChannelDiagnosticAdmission, position int) (*model.Channel, *service.ChannelCapacityLease, error) {
+	if channel == nil {
+		return nil, nil, errors.New("channel not found")
+	}
+	allocation, err := service.DiagnosticChannelAllocation(channel, position, ctx)
+	if err != nil {
+		return nil, nil, err
+	}
 	settings := channel.GetSetting()
 	for attempt := 0; ; attempt++ {
-		lease, apiErr := admission.Acquire(ctx, channel.Id, settings)
+		lease, apiErr := admission.AcquireAllocation(ctx, allocation, settings)
 		if apiErr != nil {
 			return nil, nil, apiErr
 		}
@@ -656,6 +669,11 @@ func acquireBalanceChannel(ctx context.Context, channel *model.Channel, admissio
 			}
 		} else {
 			*current = *channel
+		}
+		freshAllocation, err := service.DiagnosticChannelAllocation(current, position, ctx)
+		if err != nil || !service.SameDiagnosticAllocation(allocation, freshAllocation) {
+			lease.Release()
+			return nil, nil, errors.New("channel balance key changed during admission")
 		}
 		previousLimit, currentLimit := 0, 0
 		if settings.MaxConcurrentRequests != nil {
@@ -684,7 +702,17 @@ func updateBuiltinChannelBalance(ctx context.Context, channel *model.Channel, en
 	defer cancel()
 	admission := service.NewChannelDiagnosticAdmission(ctx, 0)
 	defer admission.Close()
-	current, lease, err := acquireBalanceChannel(ctx, channel, admission)
+	current := channel
+	if channel != nil && channel.Id > 0 {
+		current, err = model.ReadChannelKeyEntriesSnapshot(ctx, channel.Id)
+		if err != nil {
+			return result, err
+		}
+	}
+	if enabledOnly && current.Status != common.ChannelStatusEnabled {
+		return result, errors.New("channel is no longer enabled")
+	}
+	current, lease, err := acquireBalanceChannel(ctx, current, admission, 0)
 	if err != nil {
 		return result, err
 	}

@@ -2527,6 +2527,7 @@ const modelPriorityGuideTranslations = {
     'Model priority overrides channel priority for models with a saved model order.':
       'Model priority overrides channel priority for models with a saved model order.',
     'Model priority': 'Model priority',
+    'Model priority override': 'Model priority override',
     'Model + group': 'Model + group',
     'Model + all groups': 'Model + all groups',
     'Channel priority': 'Channel priority',
@@ -2545,6 +2546,7 @@ const modelPriorityGuideTranslations = {
     'Model priority overrides channel priority for models with a saved model order.':
       '已设置模型优先级的模型会优先使用模型优先级，而不是渠道优先级。',
     'Model priority': '模型优先级',
+    'Model priority override': '模型优先级覆盖',
     'Model + group': '模型 + 分组',
     'Model + all groups': '模型 + 所有分组',
     'Channel priority': '渠道优先级',
@@ -2563,6 +2565,7 @@ const modelPriorityGuideTranslations = {
     'Model priority overrides channel priority for models with a saved model order.':
       '已設定模型優先級的模型會優先使用模型優先級，而不是通道優先級。',
     'Model priority': '模型優先級',
+    'Model priority override': '模型優先級覆寫',
     'Model + group': '模型 + 群組',
     'Model + all groups': '模型 + 所有群組',
     'Channel priority': '通道優先級',
@@ -2581,6 +2584,7 @@ const modelPriorityGuideTranslations = {
     'Model priority overrides channel priority for models with a saved model order.':
       'Pour les modèles avec un ordre enregistré, la priorité du modèle remplace celle du canal.',
     'Model priority': 'Priorité du modèle',
+    'Model priority override': 'Priorité du modèle personnalisée',
     'Model + group': 'Modèle + groupe',
     'Model + all groups': 'Modèle + tous les groupes',
     'Channel priority': 'Priorité du canal',
@@ -2600,6 +2604,7 @@ const modelPriorityGuideTranslations = {
     'Model priority overrides channel priority for models with a saved model order.':
       '優先順位を設定したモデルでは、モデルの優先順位がチャンネルの優先順位より優先されます。',
     'Model priority': 'モデルの優先順位',
+    'Model priority override': 'モデル優先順位の上書き',
     'Model + group': 'モデル + グループ',
     'Model + all groups': 'モデル + 全グループ',
     'Channel priority': 'チャンネルの優先順位',
@@ -2618,6 +2623,7 @@ const modelPriorityGuideTranslations = {
     'Model priority overrides channel priority for models with a saved model order.':
       'Для моделей с сохранённым порядком приоритет модели заменяет приоритет канала.',
     'Model priority': 'Приоритет модели',
+    'Model priority override': 'Приоритет модели переопределён',
     'Model + group': 'Модель + группа',
     'Model + all groups': 'Модель + все группы',
     'Channel priority': 'Приоритет канала',
@@ -2637,6 +2643,7 @@ const modelPriorityGuideTranslations = {
     'Model priority overrides channel priority for models with a saved model order.':
       'Với mô hình đã lưu thứ tự, độ ưu tiên của mô hình thay thế độ ưu tiên của kênh.',
     'Model priority': 'Độ ưu tiên mô hình',
+    'Model priority override': 'Ghi đè độ ưu tiên mô hình',
     'Model + group': 'Mô hình + nhóm',
     'Model + all groups': 'Mô hình + tất cả nhóm',
     'Channel priority': 'Độ ưu tiên kênh',
@@ -2940,6 +2947,186 @@ for (const locale of followUpTranslationLocales) {
   Object.assign(newKeys[locale], keyModelSyncTranslations[locale])
 }
 
+const vendorPrefixTranslations = {
+  en: {
+    'Map without vendor prefix': 'Map without vendor prefix',
+    'Sort A-Z': 'Sort A-Z',
+    'Preview vendor prefix mappings': 'Preview vendor prefix mappings',
+    'Changes stay in this draft until you save.':
+      'Changes stay in this draft until you save.',
+    'Apply to draft': 'Apply to draft',
+    '{{added}} mapping(s) added; {{replaced}} model ID(s) replaced':
+      '{{added}} mapping(s) added; {{replaced}} model ID(s) replaced',
+    'Model ID replacements': 'Model ID replacements',
+    'Conflict resolution for {{model}}': 'Conflict resolution for {{model}}',
+    'Choose conflict resolution': 'Choose conflict resolution',
+    'Keep existing mapping': 'Keep existing mapping',
+    'Replace existing mapping': 'Replace existing mapping',
+    'Skipped duplicate short names': 'Skipped duplicate short names',
+    'The draft changed. Close this preview and try again.':
+      'The draft changed. Close this preview and try again.',
+  },
+  zh: {
+    'Map without vendor prefix': '一键去除厂商前缀映射',
+    'Sort A-Z': '按 A-Z 排序',
+    'Preview vendor prefix mappings': '预览去前缀映射',
+    'Changes stay in this draft until you save.':
+      '更改仅保留在草稿中，保存后生效。',
+    'Apply to draft': '应用到草稿',
+    '{{added}} mapping(s) added; {{replaced}} model ID(s) replaced':
+      '新增 {{added}} 条映射，替换 {{replaced}} 个模型 ID',
+    'Model ID replacements': '模型 ID 替换列表',
+    'Conflict resolution for {{model}}': '{{model}} 的冲突处理',
+    'Choose conflict resolution': '选择冲突处理方式',
+    'Keep existing mapping': '保留已有映射',
+    'Replace existing mapping': '替换已有映射',
+    'Skipped duplicate short names': '已跳过的重复短名',
+    'The draft changed. Close this preview and try again.':
+      '草稿已更改，请关闭预览后重试。',
+  },
+  'zh-TW': {
+    'Map without vendor prefix': '一鍵移除廠商前綴對應',
+    'Sort A-Z': '依 A-Z 排序',
+    'Preview vendor prefix mappings': '預覽移除前綴對應',
+    'Changes stay in this draft until you save.':
+      '變更僅保留在草稿中，儲存後生效。',
+    'Apply to draft': '套用至草稿',
+    '{{added}} mapping(s) added; {{replaced}} model ID(s) replaced':
+      '新增 {{added}} 筆對應，取代 {{replaced}} 個模型 ID',
+    'Model ID replacements': '模型 ID 取代清單',
+    'Conflict resolution for {{model}}': '{{model}} 的衝突處理',
+    'Choose conflict resolution': '選擇衝突處理方式',
+    'Keep existing mapping': '保留既有對應',
+    'Replace existing mapping': '取代既有對應',
+    'Skipped duplicate short names': '已略過的重複短名',
+    'The draft changed. Close this preview and try again.':
+      '草稿已變更，請關閉預覽後重試。',
+  },
+  fr: {
+    'Map without vendor prefix': 'Créer des alias sans préfixe',
+    'Sort A-Z': 'Trier de A à Z',
+    'Preview vendor prefix mappings': 'Aperçu des alias sans préfixe',
+    'Changes stay in this draft until you save.':
+      'Les modifications restent dans ce brouillon jusqu’à l’enregistrement.',
+    'Apply to draft': 'Appliquer au brouillon',
+    '{{added}} mapping(s) added; {{replaced}} model ID(s) replaced':
+      '{{added}} correspondance(s) ajoutée(s) ; {{replaced}} ID de modèle remplacé(s)',
+    'Model ID replacements': 'Remplacements des ID de modèle',
+    'Conflict resolution for {{model}}': 'Résolution du conflit pour {{model}}',
+    'Choose conflict resolution': 'Choisir une résolution',
+    'Keep existing mapping': 'Conserver la correspondance',
+    'Replace existing mapping': 'Remplacer la correspondance',
+    'Skipped duplicate short names': 'Noms courts en double ignorés',
+    'The draft changed. Close this preview and try again.':
+      'Le brouillon a changé. Fermez cet aperçu et réessayez.',
+  },
+  ja: {
+    'Map without vendor prefix': 'ベンダー接頭辞なしでマッピング',
+    'Sort A-Z': 'A-Z 順に並べ替え',
+    'Preview vendor prefix mappings': '接頭辞を除いたマッピングのプレビュー',
+    'Changes stay in this draft until you save.':
+      '保存するまで変更は下書きにのみ保持されます。',
+    'Apply to draft': '下書きに適用',
+    '{{added}} mapping(s) added; {{replaced}} model ID(s) replaced':
+      'マッピング {{added}} 件を追加、モデル ID {{replaced}} 件を置換',
+    'Model ID replacements': 'モデル ID の置換一覧',
+    'Conflict resolution for {{model}}': '{{model}} の競合の処理',
+    'Choose conflict resolution': '競合の処理方法を選択',
+    'Keep existing mapping': '既存のマッピングを保持',
+    'Replace existing mapping': '既存のマッピングを置換',
+    'Skipped duplicate short names': '重複した短縮名をスキップ',
+    'The draft changed. Close this preview and try again.':
+      '下書きが変更されました。プレビューを閉じて再試行してください。',
+  },
+  ru: {
+    'Map without vendor prefix': 'Создать псевдонимы без префикса',
+    'Sort A-Z': 'Сортировать A–Z',
+    'Preview vendor prefix mappings': 'Просмотр сопоставлений без префикса',
+    'Changes stay in this draft until you save.':
+      'Изменения остаются в черновике до сохранения.',
+    'Apply to draft': 'Применить к черновику',
+    '{{added}} mapping(s) added; {{replaced}} model ID(s) replaced':
+      'Добавлено сопоставлений: {{added}}; заменено ID моделей: {{replaced}}',
+    'Model ID replacements': 'Замены ID моделей',
+    'Conflict resolution for {{model}}': 'Разрешение конфликта для {{model}}',
+    'Choose conflict resolution': 'Выберите решение конфликта',
+    'Keep existing mapping': 'Сохранить текущее сопоставление',
+    'Replace existing mapping': 'Заменить текущее сопоставление',
+    'Skipped duplicate short names': 'Пропущенные одинаковые короткие имена',
+    'The draft changed. Close this preview and try again.':
+      'Черновик изменён. Закройте просмотр и повторите попытку.',
+  },
+  vi: {
+    'Map without vendor prefix': 'Ánh xạ bỏ tiền tố nhà cung cấp',
+    'Sort A-Z': 'Sắp xếp A-Z',
+    'Preview vendor prefix mappings': 'Xem trước ánh xạ bỏ tiền tố',
+    'Changes stay in this draft until you save.':
+      'Thay đổi chỉ nằm trong bản nháp cho đến khi bạn lưu.',
+    'Apply to draft': 'Áp dụng vào bản nháp',
+    '{{added}} mapping(s) added; {{replaced}} model ID(s) replaced':
+      'Thêm {{added}} ánh xạ; thay {{replaced}} ID mô hình',
+    'Model ID replacements': 'Danh sách thay thế ID mô hình',
+    'Conflict resolution for {{model}}': 'Xử lý xung đột cho {{model}}',
+    'Choose conflict resolution': 'Chọn cách xử lý xung đột',
+    'Keep existing mapping': 'Giữ ánh xạ hiện có',
+    'Replace existing mapping': 'Thay ánh xạ hiện có',
+    'Skipped duplicate short names': 'Tên ngắn trùng lặp đã bỏ qua',
+    'The draft changed. Close this preview and try again.':
+      'Bản nháp đã thay đổi. Đóng bản xem trước rồi thử lại.',
+  },
+}
+
+const keyConcurrencyTranslations = {
+  en: {
+    'Key concurrency limit': 'Key concurrency limit',
+    'Inherit channel concurrency': 'Inherit channel concurrency',
+    'Inherited Keys share the channel limit. An independent Key limit adds capacity; 0 is unlimited.':
+      'Inherited Keys share the channel limit. An independent Key limit adds capacity; 0 is unlimited.',
+  },
+  zh: {
+    'Key concurrency limit': 'Key 并发上限',
+    'Inherit channel concurrency': '继承渠道并发',
+    'Inherited Keys share the channel limit. An independent Key limit adds capacity; 0 is unlimited.':
+      '继承的 Key 共用渠道并发上限。独立 Key 上限叠加容量；0 表示不限。',
+  },
+  'zh-TW': {
+    'Key concurrency limit': 'Key 並行上限',
+    'Inherit channel concurrency': '繼承渠道並行上限',
+    'Inherited Keys share the channel limit. An independent Key limit adds capacity; 0 is unlimited.':
+      '繼承的 Key 共用渠道並行上限。獨立 Key 上限疊加容量；0 表示不限。',
+  },
+  fr: {
+    'Key concurrency limit': 'Requêtes simultanées par clé',
+    'Inherit channel concurrency': 'Hériter de la limite du canal',
+    'Inherited Keys share the channel limit. An independent Key limit adds capacity; 0 is unlimited.':
+      'Les clés héritées partagent la limite du canal. Une limite indépendante ajoute de la capacité ; 0 signifie illimité.',
+  },
+  ja: {
+    'Key concurrency limit': 'キーの同時実行上限',
+    'Inherit channel concurrency': 'チャネルの同時実行上限を継承',
+    'Inherited Keys share the channel limit. An independent Key limit adds capacity; 0 is unlimited.':
+      '継承するキーはチャネルの上限を共有します。独立したキーの上限は同時実行枠を追加し、0は無制限を表します。',
+  },
+  ru: {
+    'Key concurrency limit': 'Лимит параллельных запросов ключа',
+    'Inherit channel concurrency': 'Наследовать лимит канала',
+    'Inherited Keys share the channel limit. An independent Key limit adds capacity; 0 is unlimited.':
+      'Ключи с наследованием делят лимит канала. Независимый лимит ключа добавляет ёмкость; 0 означает без ограничений.',
+  },
+  vi: {
+    'Key concurrency limit': 'Giới hạn đồng thời của khóa',
+    'Inherit channel concurrency': 'Kế thừa giới hạn đồng thời của kênh',
+    'Inherited Keys share the channel limit. An independent Key limit adds capacity; 0 is unlimited.':
+      'Các khóa kế thừa dùng chung giới hạn của kênh. Giới hạn khóa độc lập bổ sung công suất; 0 là không giới hạn.',
+  },
+}
+
+for (const [locale, translations] of Object.entries(
+  keyConcurrencyTranslations
+)) {
+  Object.assign(newKeys[locale], translations)
+}
+
 const userStatisticsTranslations = {
   en: {
     'Total users': 'Total users',
@@ -3014,6 +3201,7 @@ const userStatisticsTranslations = {
 }
 
 for (const locale of followUpTranslationLocales) {
+  Object.assign(newKeys[locale], vendorPrefixTranslations[locale])
   Object.assign(newKeys[locale], userStatisticsTranslations[locale])
 }
 

@@ -30,6 +30,15 @@ import {
   CollapsibleContent,
   CollapsibleTrigger,
 } from '@/components/ui/collapsible'
+import { Label } from '@/components/ui/label'
+import {
+  Select,
+  SelectContent,
+  SelectGroup,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '@/components/ui/select'
 import { toIntlLocale } from '@/i18n/languages'
 import { formatNumber } from '@/lib/format'
 import { getLobeIcon } from '@/lib/lobe-icon'
@@ -40,10 +49,13 @@ import { cn } from '@/lib/utils'
 import { useModelKeyRouteOrder } from '../hooks/use-model-key-route-order'
 import type { ModelChannelPriorityQueryIdentity } from '../types'
 import { ModelKeyRouteList } from './model-key-route-list'
+import { ModelRoutingPriorityList } from './model-routing-priority-list'
 
 export function ModelKeyRouteCard(props: {
   model: string
   group: string
+  groups: string[]
+  overrideScopes: string[]
   identity: ModelChannelPriorityQueryIdentity
   sessionId?: string
   available: boolean
@@ -55,12 +67,35 @@ export function ModelKeyRouteCard(props: {
   const { t, i18n } = useTranslation()
   const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
   const headingId = useId()
+  const priorityScopeId = useId()
   const article = useRef<HTMLElement>(null)
   const [visible, setVisible] = useState(
     () => typeof IntersectionObserver === 'undefined'
   )
   const [expanded, setExpanded] = useState(false)
+  const [selectedPriorityScope, setSelectedPriorityScope] = useState(
+    props.group
+  )
   const [resetRevision, setResetRevision] = useState<string | null>(null)
+  const priorityScopes = [
+    ...new Set(['', ...props.groups, ...props.overrideScopes]),
+  ]
+    .filter((value) => value !== 'auto')
+    .sort((left, right) => {
+      if (left === '') return -1
+      if (right === '') return 1
+      return left.localeCompare(right)
+    })
+  const priorityScope = priorityScopes.includes(selectedPriorityScope)
+    ? selectedPriorityScope
+    : props.group
+  const hasPriorityOverrides = props.overrideScopes.some(
+    (scope) => scope !== 'auto'
+  )
+  const priorityScopeOptions = priorityScopes.map((value) => ({
+    value,
+    label: value === '' ? t('All Groups') : value,
+  }))
   const order = useModelKeyRouteOrder({ ...props, expanded, visible })
   useEffect(() => {
     const target = article.current
@@ -186,6 +221,13 @@ export function ModelKeyRouteCard(props: {
                   copyable={false}
                 />
               )}
+              {hasPriorityOverrides && (
+                <StatusBadge
+                  label={t('Model priority override')}
+                  variant='info'
+                  copyable={false}
+                />
+              )}
               <ChevronDown
                 aria-hidden='true'
                 className={cn(
@@ -209,11 +251,68 @@ export function ModelKeyRouteCard(props: {
           )}
         </div>
         <CollapsibleContent>
-          {expanded && <div className='min-w-0 border-t p-4'>{body}</div>}
+          {expanded && (
+            <div className='min-w-0 space-y-4 border-t p-4'>
+              {body}
+              <section
+                aria-label={t('Channel priority')}
+                className='min-w-0 space-y-3 border-t pt-4'
+              >
+                <h3 className='text-sm font-medium'>{t('Channel priority')}</h3>
+                {props.available &&
+                  props.group === '' &&
+                  priorityScopeOptions.length > 1 && (
+                    <div className='flex max-w-xs flex-col gap-2'>
+                      <Label htmlFor={priorityScopeId}>{t('Scope')}</Label>
+                      <Select
+                        value={priorityScope}
+                        items={priorityScopeOptions}
+                        onValueChange={(value) => {
+                          if (value !== null) setSelectedPriorityScope(value)
+                        }}
+                      >
+                        <SelectTrigger id={priorityScopeId} className='w-full'>
+                          <SelectValue>
+                            {priorityScope === ''
+                              ? t('All Groups')
+                              : priorityScope}
+                          </SelectValue>
+                        </SelectTrigger>
+                        <SelectContent>
+                          <SelectGroup>
+                            {priorityScopes.map((value) => (
+                              <SelectItem key={value} value={value}>
+                                {value === '' ? t('All Groups') : value}
+                              </SelectItem>
+                            ))}
+                          </SelectGroup>
+                        </SelectContent>
+                      </Select>
+                    </div>
+                  )}
+                {priorityScope !== '' &&
+                  !props.groups.includes(priorityScope) && (
+                    <p className='text-muted-foreground text-xs'>
+                      {t('This saved scope has no current model channels')}
+                    </p>
+                  )}
+                <ModelRoutingPriorityList
+                  key={JSON.stringify([props.model, priorityScope])}
+                  model={props.model}
+                  group={priorityScope}
+                  identity={props.identity}
+                  sessionId={props.sessionId}
+                  hasOverrides={props.overrideScopes.includes(priorityScope)}
+                  available={props.available}
+                  active={visible}
+                />
+              </section>
+            </div>
+          )}
         </CollapsibleContent>
       </Collapsible>
       <ConfirmDialog
-        open={resetRevision !== null}
+        open={props.available && resetRevision !== null}
         onOpenChange={(open) => {
           if (!open && !order.saving) setResetRevision(null)
         }}
