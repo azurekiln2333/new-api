@@ -3440,6 +3440,60 @@ for (const locale of followUpTranslationLocales) {
   Object.assign(newKeys[locale], subscriptionCodeTranslations[locale])
 }
 
+const modelListJsonTranslations = {
+  en: {
+    Picker: 'Picker',
+    'Models must be a JSON array of unique non-empty strings':
+      'Models must be a JSON array of unique non-empty strings',
+    'Model names must not contain commas':
+      'Model names must not contain commas',
+  },
+  zh: {
+    Picker: '模型选择器',
+    'Models must be a JSON array of unique non-empty strings':
+      '模型须为 JSON 数组，且包含不重复的非空字符串',
+    'Model names must not contain commas': '模型名称不能包含逗号',
+  },
+  'zh-TW': {
+    Picker: '模型選擇器',
+    'Models must be a JSON array of unique non-empty strings':
+      '模型須為 JSON 陣列，且包含不重複的非空字串',
+    'Model names must not contain commas': '模型名稱不能包含逗號',
+  },
+  fr: {
+    Picker: 'Sélecteur',
+    'Models must be a JSON array of unique non-empty strings':
+      'Les modèles doivent être un tableau JSON de chaînes uniques et non vides',
+    'Model names must not contain commas':
+      'Les noms de modèles ne doivent pas contenir de virgules',
+  },
+  ja: {
+    Picker: 'モデル選択',
+    'Models must be a JSON array of unique non-empty strings':
+      'モデルは、空でない文字列を重複なく含む JSON 配列にしてください',
+    'Model names must not contain commas':
+      'モデル名にカンマは使用できません',
+  },
+  ru: {
+    Picker: 'Выбор моделей',
+    'Models must be a JSON array of unique non-empty strings':
+      'Модели должны быть JSON-массивом уникальных непустых строк',
+    'Model names must not contain commas':
+      'Названия моделей не должны содержать запятые',
+  },
+  vi: {
+    Picker: 'Bộ chọn mô hình',
+    'Models must be a JSON array of unique non-empty strings':
+      'Mô hình phải là mảng JSON gồm các chuỗi không rỗng và không trùng lặp',
+    'Model names must not contain commas':
+      'Tên mô hình không được chứa dấu phẩy',
+  },
+}
+
+for (const locale of followUpTranslationLocales) {
+  Object.assign(newKeys[locale], modelListJsonTranslations[locale])
+}
+
 async function main() {
   let totalAdded = 0
   let translationsToApply = newKeys
