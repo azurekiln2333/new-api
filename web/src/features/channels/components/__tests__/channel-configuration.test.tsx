@@ -1948,7 +1948,9 @@ test.each(['stacked', 'inline'] as const)(
     await user.click(toggle)
     await user.click(screen.getByRole('button', { name: 'Update Channel' }))
     await waitFor(() => expect(put).toHaveBeenCalledTimes(1))
-    expect(JSON.parse(editingChannel.setting ?? '{}').no_health_probes).toBe(true)
+    expect(JSON.parse(editingChannel.setting ?? '{}').no_health_probes).toBe(
+      true
+    )
     expect(put.mock.calls[0][1]).not.toHaveProperty('status')
     expect(put.mock.calls[0][1]).not.toHaveProperty('key')
     await waitFor(() =>
@@ -1972,14 +1974,18 @@ test.each(['stacked', 'inline'] as const)(
     await user.click(restored)
     await user.click(screen.getByRole('button', { name: 'Update Channel' }))
     await waitFor(() => expect(put).toHaveBeenCalledTimes(2))
-    expect(JSON.parse(editingChannel.setting ?? '{}').no_health_probes).toBe(false)
+    expect(JSON.parse(editingChannel.setting ?? '{}').no_health_probes).toBe(
+      false
+    )
     expect(editingChannel.status).toBe(1)
     expect(editingChannel.models).toBe('custom-model')
   }
 )
 
 test('a rejected no health probes save retains the draft and disables the toggle while pending', async () => {
-  const reply = deferredResponse<{ data: { success: boolean; message: string } }>()
+  const reply = deferredResponse<{
+    data: { success: boolean; message: string }
+  }>()
   const put = vi.spyOn(api, 'put').mockReturnValue(reply.promise)
   const user = userEvent.setup()
   render(<ConfigurationHarness currentRow={editingChannel} />)
