@@ -329,6 +329,7 @@ export async function handleTestChannel(
     keyEntryId?: string
     expectedRev?: number
     modelScope?: 'all'
+    prompt?: string
     silent?: boolean
     signal?: AbortSignal
   },
@@ -349,7 +350,8 @@ export async function handleTestChannel(
       options.endpointType ||
       options.stream ||
       hasKeyIndex ||
-      options.keyEntryId)
+      options.keyEntryId ||
+      options.prompt)
       ? {
           ...(options.testModel ? { model: options.testModel } : {}),
           ...(options.endpointType
@@ -358,6 +360,7 @@ export async function handleTestChannel(
           ...(options.stream ? { stream: true } : {}),
           ...(hasKeyIndex ? { key_index: options.keyIndex } : {}),
           ...(options.modelScope ? { model_scope: options.modelScope } : {}),
+          ...(options.prompt ? { prompt: options.prompt } : {}),
           ...(options.keyEntryId
             ? {
                 key_entry_id: options.keyEntryId,

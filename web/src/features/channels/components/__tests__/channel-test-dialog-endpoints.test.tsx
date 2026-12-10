@@ -224,9 +224,12 @@ test.each([
 test('an edited test prompt is trimmed in the diagnostic query', async () => {
   const user = userEvent.setup()
   render(<DialogHarness channel={channel(1)} />)
-  fireEvent.change(await screen.findByRole('textbox', { name: 'Test prompt' }), {
-    target: { value: ' \n Reply with "OK"\n测试 👋 + & = # ? \t ' },
-  })
+  fireEvent.change(
+    await screen.findByRole('textbox', { name: 'Test prompt' }),
+    {
+      target: { value: ' \n Reply with "OK"\n测试 👋 + & = # ? \t ' },
+    }
+  )
 
   await probeDefaultModel(user)
 
@@ -278,9 +281,12 @@ test('batch model tests send the trimmed custom prompt for every model', async (
   render(
     <DialogHarness channel={{ ...channel(1), models: 'model-a,model-b' }} />
   )
-  fireEvent.change(await screen.findByRole('textbox', { name: 'Test prompt' }), {
-    target: { value: ' \n Batch instruction \t ' },
-  })
+  fireEvent.change(
+    await screen.findByRole('textbox', { name: 'Test prompt' }),
+    {
+      target: { value: ' \n Batch instruction \t ' },
+    }
+  )
   const testAll = await screen.findByRole('button', {
     name: 'Test all 2 models',
   })
@@ -309,10 +315,15 @@ test('reopening or changing the channel resets the test prompt to hi', async () 
   const user = userEvent.setup()
   const firstChannel = channel(1)
   const view = render(<DialogHarness channel={firstChannel} reopen />)
-  fireEvent.change(await screen.findByRole('textbox', { name: 'Test prompt' }), {
-    target: { value: 'Previous prompt' },
-  })
-  const footer = screen.getByRole('dialog').querySelector('[data-slot="dialog-footer"]')
+  fireEvent.change(
+    await screen.findByRole('textbox', { name: 'Test prompt' }),
+    {
+      target: { value: 'Previous prompt' },
+    }
+  )
+  const footer = screen
+    .getByRole('dialog')
+    .querySelector('[data-slot="dialog-footer"]')
   if (!(footer instanceof HTMLElement)) throw new Error('Missing dialog footer')
   await user.click(within(footer).getByRole('button', { name: 'Close' }))
   expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
@@ -333,7 +344,9 @@ test('reopening or changing the channel resets the test prompt to hi', async () 
   })
   view.rerender(<DialogHarness channel={channel(1, '', 10)} reopen />)
   await waitFor(() =>
-    expect(screen.getByRole('textbox', { name: 'Test prompt' })).toHaveValue('hi')
+    expect(screen.getByRole('textbox', { name: 'Test prompt' })).toHaveValue(
+      'hi'
+    )
   )
   await probeDefaultModel(user)
   await waitFor(() =>
@@ -359,7 +372,9 @@ test('effective prompt changes clear diagnostics without clearing equivalent def
   }
   fireEvent.change(prompt, { target: { value: 'New instruction' } })
   expect(screen.queryByText('HTTP 200')).not.toBeInTheDocument()
-  expect(screen.queryByRole('button', { name: 'Details' })).not.toBeInTheDocument()
+  expect(
+    screen.queryByRole('button', { name: 'Details' })
+  ).not.toBeInTheDocument()
   expect(screen.getByText('Not tested')).toBeVisible()
 
   fireEvent.change(prompt, { target: { value: 'hi' } })
@@ -380,14 +395,20 @@ test.each(['Test Connection', 'Test all 1 models'])(
     render(<DialogHarness channel={channel(1)} />)
     const prompt = await screen.findByRole('textbox', { name: 'Test prompt' })
     fireEvent.change(prompt, { target: { value: 'In-flight instruction' } })
-    const testAll = await screen.findByRole('button', { name: 'Test all 1 models' })
+    const testAll = await screen.findByRole('button', {
+      name: 'Test all 1 models',
+    })
     await waitFor(() => expect(testAll).toBeEnabled())
     await user.click(screen.getByRole('button', { name: buttonName }))
     await waitFor(() =>
       expect(api.get).toHaveBeenCalledWith(
         '/api/channel/test/9',
         expect.objectContaining({
-          params: { model: 'model-a', stream: true, prompt: 'In-flight instruction' },
+          params: {
+            model: 'model-a',
+            stream: true,
+            prompt: 'In-flight instruction',
+          },
         })
       )
     )
@@ -819,7 +840,11 @@ test('only the model list scrolls while test controls and the footer stay outsid
   expect(region.querySelector('[data-slot="table-container"]')).toBeNull()
   expect(dialog).toHaveClass('[&>div.overscroll-contain]:flex-1')
   const prompt = within(dialog).getByRole('textbox', { name: 'Test prompt' })
-  expect(prompt).toHaveClass('field-sizing-fixed', 'resize-none', 'overflow-y-auto')
+  expect(prompt).toHaveClass(
+    'field-sizing-fixed',
+    'resize-none',
+    'overflow-y-auto'
+  )
   expect(scroller).not.toContainElement(prompt)
   expect(scroller).not.toContainElement(
     within(dialog).getByRole('button', { name: 'Settings' })

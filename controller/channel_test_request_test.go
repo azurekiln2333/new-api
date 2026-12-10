@@ -1817,10 +1817,10 @@ func TestChannelTestPromptResponsesRetainsManualPolicy(t *testing.T) {
 			selected := &model.Channel{
 				Type: constant.ChannelTypeOpenAI, Name: "prompt-responses-policy", Key: "unselected-prompt-key\nselected-prompt-key",
 				Models: "gpt-4.1", Group: "default", Status: common.ChannelStatusEnabled, BaseURL: &upstream.URL,
-				Setting: lo.ToPtr(`{"supported_endpoints":["responses"],"system_prompt":"retained channel instruction"}`),
+				Setting:      lo.ToPtr(`{"supported_endpoints":["responses"],"system_prompt":"retained channel instruction"}`),
 				ModelMapping: lo.ToPtr(`{"gpt-4.1":"gpt-5.1"}`), ParamOverride: &tc.override,
 				HeaderOverride: lo.ToPtr(`{"X-Prompt-Policy":"retained:{api_key}"}`),
-				ChannelInfo: model.ChannelInfo{IsMultiKey: true, MultiKeySize: 2},
+				ChannelInfo:    model.ChannelInfo{IsMultiKey: true, MultiKeySize: 2},
 			}
 			require.NoError(t, selected.Insert())
 			t.Cleanup(func() { require.NoError(t, selected.Delete()) })
@@ -1956,7 +1956,7 @@ func TestChannelTestPromptQueuedSelectionRetainsIdentity(t *testing.T) {
 			selected := &model.Channel{
 				Type: constant.ChannelTypeOpenAI, Name: "queued-prompt-" + mutation, Key: "queued-sibling\nqueued-selected",
 				Models: "gpt-4.1", Group: "default", Status: common.ChannelStatusEnabled, BaseURL: &upstream.URL,
-				Setting: lo.ToPtr(`{"max_concurrent_requests":1,"supported_endpoints":["chat"]}`),
+				Setting:     lo.ToPtr(`{"max_concurrent_requests":1,"supported_endpoints":["chat"]}`),
 				ChannelInfo: model.ChannelInfo{IsMultiKey: true, MultiKeySize: 2},
 			}
 			require.NoError(t, selected.Insert())
@@ -2015,7 +2015,7 @@ func TestChannelTestPromptQueuedSelectionRetainsIdentity(t *testing.T) {
 			}
 			require.Equal(t, http.StatusOK, w.Code)
 			var response struct {
-				Success bool `json:"success"`
+				Success   bool            `json:"success"`
 				ErrorCode types.ErrorCode `json:"error_code"`
 			}
 			require.NoError(t, common.Unmarshal(w.Body.Bytes(), &response))
