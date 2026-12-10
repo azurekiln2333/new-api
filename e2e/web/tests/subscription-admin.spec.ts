@@ -223,9 +223,13 @@ for (const entryPoint of ['page', 'server'] as const) {
           }
         )
         try {
-          expect(invalid.status()).toBe(400)
+          // Console validation failures use HTTP 200 with a failed envelope.
+          expect(invalid.status()).toBe(200)
           const body = await invalid.json()
-          expect(body.success).toBe(false)
+          expect(body).toMatchObject({
+            success: false,
+            message_key: 'Invalid parameters',
+          })
           expect(body).not.toHaveProperty('data')
         } finally {
           await invalid.dispose()

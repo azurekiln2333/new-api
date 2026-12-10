@@ -37,7 +37,11 @@ import {
 import type { User } from '@/features/users/types'
 import { useDebounce } from '@/hooks/use-debounce'
 import { handleServerError } from '@/lib/handle-server-error'
-import { createServerError, getServerErrorMessage, getServerMessage } from '@/lib/server-error-message'
+import {
+  createServerError,
+  getServerErrorMessage,
+  getServerMessage,
+} from '@/lib/server-error-message'
 import { useAuthStore } from '@/stores/auth-store'
 
 import {
@@ -80,10 +84,13 @@ function GrantSubscriptionForm(props: Props & { identity: string }) {
   const anchor = useComboboxAnchor()
   useLayoutEffect(() => {
     mounted.current = true
-    return () => { mounted.current = false }
+    return () => {
+      mounted.current = false
+    }
   }, [])
 
-  const isCurrentOwner = () => mounted.current && isSubscriptionAdminIdentityCurrent(props.identity)
+  const isCurrentOwner = () =>
+    mounted.current && isSubscriptionAdminIdentityCurrent(props.identity)
   const assertCurrentOwner = () => {
     if (!mounted.current) {
       throw new DOMException('Aborted', 'AbortError')
@@ -115,7 +122,11 @@ function GrantSubscriptionForm(props: Props & { identity: string }) {
       const response = await searchSubscriptionGrantUsers(keyword, signal)
       signal.throwIfAborted()
       assertCurrentOwner()
-      if (!response.success || !response.data || !Array.isArray(response.data.items)) {
+      if (
+        !response.success ||
+        !response.data ||
+        !Array.isArray(response.data.items)
+      ) {
         throw createServerError(response, t('Loading failed'))
       }
       return response.data.items
@@ -123,28 +134,51 @@ function GrantSubscriptionForm(props: Props & { identity: string }) {
     retry: false,
     meta: { errorToast: false },
   })
-  const selectedPlan = plans.data?.find((record) => String(record.plan.id) === selectedPlanId)?.plan
+  const selectedPlan = plans.data?.find(
+    (record) => String(record.plan.id) === selectedPlanId
+  )?.plan
   const searching = keyword !== userKeyword.trim() || users.isFetching
-  const userOptions = keyword === userKeyword.trim() && !users.isError ? users.data ?? [] : []
-  const canGrant = !pending && plans.isSuccess && !plans.isFetching && users.isSuccess && !searching && !!selectedUser && userOptions.some((user) => user.id === selectedUser.id) && !!selectedPlan
+  const userOptions =
+    keyword === userKeyword.trim() && !users.isError ? (users.data ?? []) : []
+  const canGrant =
+    !pending &&
+    plans.isSuccess &&
+    !plans.isFetching &&
+    users.isSuccess &&
+    !searching &&
+    !!selectedUser &&
+    userOptions.some((user) => user.id === selectedUser.id) &&
+    !!selectedPlan
 
   const handleGrant = async () => {
-    if (submitting.current || !canGrant || !selectedUser || !selectedPlan || !isCurrentOwner()) {
+    if (
+      submitting.current ||
+      !canGrant ||
+      !selectedUser ||
+      !selectedPlan ||
+      !isCurrentOwner()
+    ) {
       return
     }
     assertCurrentOwner()
     submitting.current = true
     setPending(true)
     try {
-      const response = await createUserSubscription(selectedUser.id, {
-        plan_id: selectedPlan.id,
-        ...(deductBalance ? { deduct_balance: true } : {}),
-      }, assertCurrentOwner)
+      const response = await createUserSubscription(
+        selectedUser.id,
+        {
+          plan_id: selectedPlan.id,
+          ...(deductBalance ? { deduct_balance: true } : {}),
+        },
+        assertCurrentOwner
+      )
       assertCurrentOwner()
       if (!response.success) {
         throw createServerError(response, t('Request failed'))
       }
-      await queryClient.invalidateQueries({ queryKey: ['admin-effective-subscriptions'] })
+      await queryClient.invalidateQueries({
+        queryKey: ['admin-effective-subscriptions'],
+      })
       assertCurrentOwner()
       toast.success(getServerMessage(response.data) || t('Added successfully'))
       props.onSuccess?.()
@@ -171,17 +205,29 @@ function GrantSubscriptionForm(props: Props & { identity: string }) {
         }
       }}
       title={t('Grant subscription')}
-      description={t('Choose a user and a plan. The grant is free unless you deduct the plan price from the user balance.')}
+      description={t(
+        'Choose a user and a plan. The grant is free unless you deduct the plan price from the user balance.'
+      )}
       contentClassName='sm:max-w-lg'
       showCloseButton={!pending}
       footer={
         <>
-          <Button variant='outline' onClick={() => {
-            if (isCurrentOwner()) {
-              props.onOpenChange(false)
-            }
-          }} disabled={pending}>{t('Cancel')}</Button>
-          <Button onClick={() => void handleGrant()} disabled={!canGrant} aria-busy={pending}>
+          <Button
+            variant='outline'
+            onClick={() => {
+              if (isCurrentOwner()) {
+                props.onOpenChange(false)
+              }
+            }}
+            disabled={pending}
+          >
+            {t('Cancel')}
+          </Button>
+          <Button
+            onClick={() => void handleGrant()}
+            disabled={!canGrant}
+            aria-busy={pending}
+          >
             <Plus className='h-4 w-4' aria-hidden='true' />
             {t('Grant subscription')}
           </Button>
@@ -190,7 +236,12 @@ function GrantSubscriptionForm(props: Props & { identity: string }) {
     >
       <div className='space-y-4'>
         <div className='space-y-2'>
-          <label className='text-sm font-medium' htmlFor='grant-subscription-user'>{t('User')}</label>
+          <label
+            className='text-sm font-medium'
+            htmlFor='grant-subscription-user'
+          >
+            {t('User')}
+          </label>
           <Combobox<User>
             items={userOptions}
             value={selectedUser}
@@ -209,7 +260,14 @@ function GrantSubscriptionForm(props: Props & { identity: string }) {
             isItemEqualToValue={(item, value) => item.id === value.id}
           >
             <div ref={anchor} className='min-w-0'>
-              <ComboboxInput id='grant-subscription-user' placeholder={t('Search user by name or ID')} aria-label={t('Select user')} aria-busy={searching} disabled={pending} className='h-full min-h-8 w-full' />
+              <ComboboxInput
+                id='grant-subscription-user'
+                placeholder={t('Search user by name or ID')}
+                aria-label={t('Select user')}
+                aria-busy={searching}
+                disabled={pending}
+                className='h-full min-h-8 w-full'
+              />
             </div>
             <ComboboxContent anchor={anchor}>
               <ComboboxEmpty>
@@ -220,8 +278,12 @@ function GrantSubscriptionForm(props: Props & { identity: string }) {
                 {(user: User) => (
                   <ComboboxItem key={user.id} value={user}>
                     <span className='min-w-0 [overflow-wrap:anywhere]'>
-                      {user.display_name ? `${user.username} (${user.display_name})` : user.username}
-                      <span className='text-muted-foreground block text-xs'>{t('ID')}: {user.id}</span>
+                      {user.display_name
+                        ? `${user.username} (${user.display_name})`
+                        : user.username}
+                      <span className='text-muted-foreground block text-xs'>
+                        {t('ID')}: {user.id}
+                      </span>
                     </span>
                   </ComboboxItem>
                 )}
@@ -229,14 +291,28 @@ function GrantSubscriptionForm(props: Props & { identity: string }) {
             </ComboboxContent>
           </Combobox>
           {users.isError && !searching && (
-            <ErrorState description={getServerErrorMessage(users.error, t('Loading failed'))} onRetry={() => void users.refetch()} className='min-h-24' />
+            <ErrorState
+              description={getServerErrorMessage(
+                users.error,
+                t('Loading failed')
+              )}
+              onRetry={() => void users.refetch()}
+              className='min-h-24'
+            />
           )}
         </div>
         {plans.isError && (
-          <ErrorState description={getServerErrorMessage(plans.error, t('Loading failed'))} onRetry={() => void plans.refetch()} className='min-h-24' />
+          <ErrorState
+            description={getServerErrorMessage(
+              plans.error,
+              t('Loading failed')
+            )}
+            onRetry={() => void plans.refetch()}
+            className='min-h-24'
+          />
         )}
         <SubscriptionGrantFields
-          plans={plans.isError ? [] : plans.data ?? []}
+          plans={plans.isError ? [] : (plans.data ?? [])}
           selectedPlanId={selectedPlanId}
           onPlanChange={setSelectedPlanId}
           deductBalance={deductBalance}

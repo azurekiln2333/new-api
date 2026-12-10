@@ -3120,7 +3120,8 @@ const subscriptionAdminTranslations = {
   },
   zh: {
     'Cancel selected': '取消所选订阅',
-    'Cancel selected subscriptions ({{count}})?': '取消所选的 {{count}} 个订阅？',
+    'Cancel selected subscriptions ({{count}})?':
+      '取消所选的 {{count}} 个订阅？',
     'Cancel subscription of {{name}}': '取消 {{name}} 的订阅',
     'Cancelling ends these subscriptions immediately and reverts any applicable group upgrade. Historical records are kept. Continue?':
       '取消后这些订阅将立即结束，并按规则恢复用户分组。历史记录会保留。是否继续？',
@@ -3135,7 +3136,8 @@ const subscriptionAdminTranslations = {
   },
   'zh-TW': {
     'Cancel selected': '取消所選訂閱',
-    'Cancel selected subscriptions ({{count}})?': '取消所選的 {{count}} 個訂閱？',
+    'Cancel selected subscriptions ({{count}})?':
+      '取消所選的 {{count}} 個訂閱？',
     'Cancel subscription of {{name}}': '取消 {{name}} 的訂閱',
     'Cancelling ends these subscriptions immediately and reverts any applicable group upgrade. Historical records are kept. Continue?':
       '取消後這些訂閱將立即結束，並按規則恢復使用者群組。歷史記錄會保留。是否繼續？',
@@ -3161,8 +3163,7 @@ const subscriptionAdminTranslations = {
     'Grant subscription': 'Attribuer un abonnement',
     'Search user by name or ID': 'Rechercher par nom ou ID',
     'Select user': 'Choisir un utilisateur',
-    'Subscriptions cancelled: {{count}}':
-      'Abonnements annulés : {{count}}',
+    'Subscriptions cancelled: {{count}}': 'Abonnements annulés : {{count}}',
     'Subscriptions not cancelled: {{count}}':
       'Abonnements non annulés : {{count}}',
   },
@@ -3179,10 +3180,8 @@ const subscriptionAdminTranslations = {
     'Grant subscription': '契約を付与',
     'Search user by name or ID': '名前またはIDでユーザーを検索',
     'Select user': 'ユーザーを選択',
-    'Subscriptions cancelled: {{count}}':
-      '解約済みの契約：{{count}}',
-    'Subscriptions not cancelled: {{count}}':
-      '解約できなかった契約：{{count}}',
+    'Subscriptions cancelled: {{count}}': '解約済みの契約：{{count}}',
+    'Subscriptions not cancelled: {{count}}': '解約できなかった契約：{{count}}',
   },
   ru: {
     'Cancel selected': 'Отменить выбранные',
@@ -3197,10 +3196,8 @@ const subscriptionAdminTranslations = {
     'Grant subscription': 'Выдать подписку',
     'Search user by name or ID': 'Найти пользователя по имени или ID',
     'Select user': 'Выберите пользователя',
-    'Subscriptions cancelled: {{count}}':
-      'Отменено подписок: {{count}}',
-    'Subscriptions not cancelled: {{count}}':
-      'Не отменено подписок: {{count}}',
+    'Subscriptions cancelled: {{count}}': 'Отменено подписок: {{count}}',
+    'Subscriptions not cancelled: {{count}}': 'Не отменено подписок: {{count}}',
   },
   vi: {
     'Cancel selected': 'Hủy mục đã chọn',
@@ -3215,10 +3212,8 @@ const subscriptionAdminTranslations = {
     'Grant subscription': 'Cấp gói đăng ký',
     'Search user by name or ID': 'Tìm người dùng theo tên hoặc ID',
     'Select user': 'Chọn người dùng',
-    'Subscriptions cancelled: {{count}}':
-      'Đã hủy gói đăng ký: {{count}}',
-    'Subscriptions not cancelled: {{count}}':
-      'Chưa hủy gói đăng ký: {{count}}',
+    'Subscriptions cancelled: {{count}}': 'Đã hủy gói đăng ký: {{count}}',
+    'Subscriptions not cancelled: {{count}}': 'Chưa hủy gói đăng ký: {{count}}',
   },
 }
 

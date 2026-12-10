@@ -39,8 +39,15 @@ interface Props {
 export function SubscriptionGrantFields(props: Props) {
   const { t, i18n } = useTranslation()
   const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
-  const selectedPlan = props.plans.find((record) => String(record.plan.id) === props.selectedPlanId)?.plan
-  const priceOptions = { digitsLarge: 2, digitsSmall: 2, abbreviate: false, locale }
+  const selectedPlan = props.plans.find(
+    (record) => String(record.plan.id) === props.selectedPlanId
+  )?.plan
+  const priceOptions = {
+    digitsLarge: 2,
+    digitsSmall: 2,
+    abbreviate: false,
+    locale,
+  }
 
   return (
     <div className='space-y-3'>
@@ -63,12 +70,24 @@ export function SubscriptionGrantFields(props: Props) {
       </div>
       <div className='flex flex-wrap items-center justify-between gap-2 text-sm'>
         <label className='flex items-center gap-2'>
-          <Switch checked={props.deductBalance} onCheckedChange={props.onDeductBalanceChange} disabled={props.disabled} />
+          <Switch
+            checked={props.deductBalance}
+            onCheckedChange={props.onDeductBalanceChange}
+            disabled={props.disabled}
+          />
           <span>{t('Deduct from user balance')}</span>
         </label>
         {props.deductBalance && selectedPlan && (
-          <p className='text-muted-foreground min-w-0 [overflow-wrap:anywhere]' role='status'>
-            {t('Will charge {{amount}}', { amount: formatBillingCurrencyFromUSD(selectedPlan.price_amount || 0, priceOptions) })}
+          <p
+            className='text-muted-foreground min-w-0 [overflow-wrap:anywhere]'
+            role='status'
+          >
+            {t('Will charge {{amount}}', {
+              amount: formatBillingCurrencyFromUSD(
+                selectedPlan.price_amount || 0,
+                priceOptions
+              ),
+            })}
           </p>
         )}
       </div>

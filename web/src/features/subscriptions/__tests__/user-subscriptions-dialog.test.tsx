@@ -38,7 +38,7 @@ import { Toaster, toast } from 'sonner'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 
 import { toIntlLocale } from '@/i18n/languages'
-import { api, applyAuthBundle } from '@/lib/api'
+import { api, applyAuthBundle, type ApiRequestConfig } from '@/lib/api'
 import { formatBillingCurrencyFromUSD } from '@/lib/currency'
 import { ROLE } from '@/lib/roles'
 import { useAuthStore, type AuthBundle } from '@/stores/auth-store'
@@ -141,7 +141,9 @@ function expectSingleUseSubscriptionMutation(config: unknown) {
 function assertAdminIdentity(identity: string): () => void {
   return () => {
     const auth = useAuthStore.getState().auth
-    if (getSubscriptionAdminIdentity(auth.user, auth.session?.sid) !== identity) {
+    if (
+      getSubscriptionAdminIdentity(auth.user, auth.session?.sid) !== identity
+    ) {
       throw new DOMException('Aborted', 'AbortError')
     }
   }
@@ -520,7 +522,7 @@ test('changing the managed user clears the old grant and invalidate targets', as
 
 test('StrictMode aborts its first history load and renders the current load', async () => {
   const reads: Array<{
-    signal?: AbortSignal
+    signal?: ApiRequestConfig['signal']
     finish: (value: { data: ApiResponse<UserSubscriptionRecord[]> }) => void
   }> = []
   vi.mocked(api.get).mockImplementation(async (url, config) => {
@@ -557,7 +559,9 @@ test('StrictMode aborts its first history load and renders the current load', as
   })
   expect(screen.queryByRole('row', { name: /701.*Pro/ })).toBeNull()
   expect(screen.getByText('No subscription records')).toBeVisible()
-  expect(screen.getByRole('combobox', { name: 'Select subscription plan' })).toBeEnabled()
+  expect(
+    screen.getByRole('combobox', { name: 'Select subscription plan' })
+  ).toBeEnabled()
 })
 
 test('a late failed history load after a language retry cannot replace current history', async () => {
@@ -610,7 +614,9 @@ test('a late failed history load after a language retry cannot replace current h
   })
   expect(screen.queryByText('Superseded history read failed')).toBeNull()
   expect(screen.getByText('No subscription records')).toBeVisible()
-  expect(screen.getByRole('combobox', { name: 'Select subscription plan' })).toBeEnabled()
+  expect(
+    screen.getByRole('combobox', { name: 'Select subscription plan' })
+  ).toBeEnabled()
 })
 
 test.each(['account', 'session'] as const)(
@@ -892,8 +898,7 @@ test.each(['business', 'transport'] as const)(
         finish({
           data: { success: false, message: 'Subscription history unavailable' },
         })
-      }
-      else reject(new Error('Subscription history unavailable'))
+      } else reject(new Error('Subscription history unavailable'))
       await pending.catch(() => undefined)
     })
     expect(
@@ -923,11 +928,13 @@ test('a refresh completed for a replacement actor cannot dispatch the original g
   if (!owner) {
     throw new Error('Expected the original authenticated administrator')
   }
-  let refreshRequest: XMLHttpRequest | null = null
+  const refreshRequests: XMLHttpRequest[] = []
   const open = vi.spyOn(XMLHttpRequest.prototype, 'open')
-  const send = vi.spyOn(XMLHttpRequest.prototype, 'send').mockImplementation(function () {
-    refreshRequest = this
-  })
+  const send = vi
+    .spyOn(XMLHttpRequest.prototype, 'send')
+    .mockImplementation(function (this: XMLHttpRequest) {
+      refreshRequests.push(this)
+    })
   const adapter = vi.fn<AxiosAdapter>(async (config) => ({
     data: { success: true },
     status: 200,
@@ -942,14 +949,19 @@ test('a refresh completed for a replacement actor cannot dispatch the original g
     assertAdminIdentity(owner)
   )
   try {
-    await waitFor(() => expect(refreshRequest).toBeInstanceOf(XMLHttpRequest))
+    await waitFor(() => expect(send).toHaveBeenCalledOnce())
+    const refreshRequest = refreshRequests[0]
+    if (!refreshRequest) {
+      throw new Error('Expected the authentication refresh request')
+    }
+    expect(refreshRequest).toBeInstanceOf(XMLHttpRequest)
     expect(open).toHaveBeenCalledTimes(1)
     expect(open.mock.calls[0][0]).toBe('POST')
     expect(open.mock.calls[0][1]).toBe('/api/user/auth/refresh')
 
     applyAuthBundle(replacement)
-    await expect(request).rejects.toMatchObject({ code: 'ERR_CANCELED' })
-    completeAuthRefresh(refreshRequest!, {
+    await expect(request).rejects.toMatchObject({ name: 'AbortError' })
+    completeAuthRefresh(refreshRequest, {
       ...expired,
       access_token: 'late-original-actor-token',
       access_expires_at: 9_999_999_999,
@@ -961,6 +973,7 @@ test('a refresh completed for a replacement actor cannot dispatch the original g
       replacement.access_token
     )
   } finally {
+    const refreshRequest = refreshRequests[0]
     if (refreshRequest && refreshRequest.readyState !== 4) {
       completeAuthRefresh(refreshRequest, expired)
     }
@@ -981,9 +994,11 @@ test('same-session refresh dispatches the grant with its refreshed bearer token'
   if (!owner) {
     throw new Error('Expected the original authenticated administrator')
   }
-  const send = vi.spyOn(XMLHttpRequest.prototype, 'send').mockImplementation(function () {
-    completeAuthRefresh(this, refreshed)
-  })
+  const send = vi
+    .spyOn(XMLHttpRequest.prototype, 'send')
+    .mockImplementation(function (this: XMLHttpRequest) {
+      completeAuthRefresh(this, refreshed)
+    })
   const adapter = vi.fn<AxiosAdapter>(async (config) => ({
     data: { success: true },
     status: 200,
@@ -994,11 +1009,7 @@ test('same-session refresh dispatches the grant with its refreshed bearer token'
   api.defaults.adapter = adapter
   try {
     await expect(
-      createUserSubscription(
-        7,
-        { plan_id: 3 },
-        assertAdminIdentity(owner)
-      )
+      createUserSubscription(7, { plan_id: 3 }, assertAdminIdentity(owner))
     ).resolves.toEqual({ success: true })
     expect(send).toHaveBeenCalledOnce()
     expect(adapter).toHaveBeenCalledOnce()
@@ -1070,8 +1081,15 @@ test('rechecks the captured owner after authorization resolves and before adapte
   const replacement: AuthBundle = {
     ...adminBundle,
     access_token: 'serialization-replacement-token',
-    user: { ...adminBundle.user, id: 93, username: 'serialization-replacement' },
-    session: { ...adminBundle.session, sid: 'serialization-replacement-session' },
+    user: {
+      ...adminBundle.user,
+      id: 93,
+      username: 'serialization-replacement',
+    },
+    session: {
+      ...adminBundle.session,
+      sid: 'serialization-replacement-session',
+    },
   }
   const originalTransforms = api.defaults.transformRequest
   let transforms: AxiosRequestTransformer[] = []
@@ -1089,7 +1107,10 @@ test('rechecks the captured owner after authorization resolves and before adapte
     applyAuthBundle(replacement)
     return data
   }
-  api.defaults.transformRequest = [...transforms, switchActorDuringSerialization]
+  api.defaults.transformRequest = [
+    ...transforms,
+    switchActorDuringSerialization,
+  ]
   const adapter = vi.fn<AxiosAdapter>(async (config) => ({
     data: { success: true },
     status: 200,
@@ -1101,7 +1122,7 @@ test('rechecks the captured owner after authorization resolves and before adapte
   try {
     await expect(
       createUserSubscription(7, { plan_id: 3 }, assertAdminIdentity(owner))
-    ).rejects.toMatchObject({ code: 'ERR_CANCELED' })
+    ).rejects.toMatchObject({ name: 'AbortError' })
     expect(serializedAuthorization).toBe('Bearer ' + adminBundle.access_token)
     expect(serializedAuthorization).not.toBe(
       'Bearer ' + replacement.access_token

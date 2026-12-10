@@ -17,20 +17,32 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { useQuery } from '@tanstack/react-query'
-import type { ColumnDef, ColumnFiltersState, PaginationState, RowSelectionState } from '@tanstack/react-table'
+import type {
+  ColumnDef,
+  ColumnFiltersState,
+  PaginationState,
+  RowSelectionState,
+} from '@tanstack/react-table'
 import { Ban } from 'lucide-react'
 import { useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 
 import { ConfirmDialog } from '@/components/confirm-dialog'
-import { DataTableBulkActions, DataTablePage, useDataTable } from '@/components/data-table'
+import {
+  DataTableBulkActions,
+  DataTablePage,
+  useDataTable,
+} from '@/components/data-table'
 import { ErrorState } from '@/components/error-state'
 import { TableId } from '@/components/table-id'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
 import { handleServerError } from '@/lib/handle-server-error'
-import { createServerError, getServerErrorMessage } from '@/lib/server-error-message'
+import {
+  createServerError,
+  getServerErrorMessage,
+} from '@/lib/server-error-message'
 import { useAuthStore } from '@/stores/auth-store'
 
 import {
@@ -51,29 +63,55 @@ export function ActiveUsersTable() {
   if (!actor || !identity) {
     return null
   }
-  return <ActiveUsersHost key={identity} identity={identity} userID={actor.id} role={actor.role} sessionID={sessionID} />
+  return (
+    <ActiveUsersHost
+      key={identity}
+      identity={identity}
+      userID={actor.id}
+      role={actor.role}
+      sessionID={sessionID}
+    />
+  )
 }
 
-function ActiveUsersHost(props: { identity: string; userID: number; role: number; sessionID?: string }) {
+function ActiveUsersHost(props: {
+  identity: string
+  userID: number
+  role: number
+  sessionID?: string
+}) {
   const { t } = useTranslation()
   const mounted = useRef(true)
   const submitting = useRef(false)
   const [cancelling, setCancelling] = useState(false)
-  const [pagination, setPagination] = useState<PaginationState>({ pageIndex: 0, pageSize: 20 })
+  const [pagination, setPagination] = useState<PaginationState>({
+    pageIndex: 0,
+    pageSize: 20,
+  })
   const [columnFilters, setColumnFilters] = useState<ColumnFiltersState>([])
   const [rowSelection, setRowSelection] = useState<RowSelectionState>({})
-  const [cancelTargets, setCancelTargets] = useState<EffectiveSubscriptionUser[] | null>(null)
+  const [cancelTargets, setCancelTargets] = useState<
+    EffectiveSubscriptionUser[] | null
+  >(null)
   const [cancelFailure, setCancelFailure] = useState<{
     targets: EffectiveSubscriptionUser[]
     message: string
   } | null>(null)
-  const planFilter = (columnFilters.find((filter) => filter.id === 'plan_id')?.value as string[] | undefined)?.[0] ?? ''
+  const planFilter =
+    (
+      columnFilters.find((filter) => filter.id === 'plan_id')?.value as
+        | string[]
+        | undefined
+    )?.[0] ?? ''
   useLayoutEffect(() => {
     mounted.current = true
-    return () => { mounted.current = false }
+    return () => {
+      mounted.current = false
+    }
   }, [])
 
-  const isCurrentOwner = () => mounted.current && isSubscriptionAdminIdentityCurrent(props.identity)
+  const isCurrentOwner = () =>
+    mounted.current && isSubscriptionAdminIdentityCurrent(props.identity)
   const assertCurrentOwner = () => {
     if (!mounted.current) {
       throw new DOMException('Aborted', 'AbortError')
@@ -83,15 +121,26 @@ function ActiveUsersHost(props: { identity: string; userID: number; role: number
   // Partition the payload by the live viewer. No previous-data placeholders
   // cross an actor boundary; fence transports that ignore cancellation too.
   const query = useQuery({
-    queryKey: ['admin-effective-subscriptions', props.userID, props.sessionID, props.role, pagination.pageIndex, pagination.pageSize, planFilter],
+    queryKey: [
+      'admin-effective-subscriptions',
+      props.userID,
+      props.sessionID,
+      props.role,
+      pagination.pageIndex,
+      pagination.pageSize,
+      planFilter,
+    ],
     queryFn: async ({ signal }) => {
       signal.throwIfAborted()
       assertCurrentOwner()
-      const response = await getEffectiveSubscriptionUsers({
-        p: pagination.pageIndex + 1,
-        page_size: pagination.pageSize,
-        ...(planFilter ? { plan_id: Number(planFilter) } : {}),
-      }, signal)
+      const response = await getEffectiveSubscriptionUsers(
+        {
+          p: pagination.pageIndex + 1,
+          page_size: pagination.pageSize,
+          ...(planFilter ? { plan_id: Number(planFilter) } : {}),
+        },
+        signal
+      )
       signal.throwIfAborted()
       assertCurrentOwner()
       if (!response.success || !response.data) {
@@ -128,11 +177,19 @@ function ActiveUsersHost(props: { identity: string; userID: number; role: number
         known.set(row.plan_id, row.plan_title || `#${row.plan_id}`)
       }
     }
-    return [...known].map(([id, title]) => ({ value: String(id), label: title }))
+    return [...known].map(([id, title]) => ({
+      value: String(id),
+      label: title,
+    }))
   }, [page?.items, plans.data])
 
   const handleCancel = async () => {
-    if (submitting.current || !cancelTargets?.length || query.isFetching || !isCurrentOwner()) {
+    if (
+      submitting.current ||
+      !cancelTargets?.length ||
+      query.isFetching ||
+      !isCurrentOwner()
+    ) {
       return
     }
     assertCurrentOwner()
@@ -140,13 +197,24 @@ function ActiveUsersHost(props: { identity: string; userID: number; role: number
     submitting.current = true
     setCancelling(true)
     try {
-      const outcome = await cancelUserSubscriptions(targets.map((row) => row.subscription_id), assertCurrentOwner)
+      const outcome = await cancelUserSubscriptions(
+        targets.map((row) => row.subscription_id),
+        assertCurrentOwner
+      )
       assertCurrentOwner()
-      const failedIDs = new Set(outcome.failed.map((failure) => failure.subscriptionId))
-      setCancelFailure(outcome.failed.length ? {
-        targets: targets.filter((row) => failedIDs.has(row.subscription_id)),
-        message: outcome.failed[0]?.message ?? '',
-      } : null)
+      const failedIDs = new Set(
+        outcome.failed.map((failure) => failure.subscriptionId)
+      )
+      setCancelFailure(
+        outcome.failed.length
+          ? {
+              targets: targets.filter((row) =>
+                failedIDs.has(row.subscription_id)
+              ),
+              message: outcome.failed[0]?.message ?? '',
+            }
+          : null
+      )
       if (outcome.cancelled.length) {
         setRowSelection((previous) => {
           const next = { ...previous }
@@ -157,14 +225,22 @@ function ActiveUsersHost(props: { identity: string; userID: number; role: number
         })
         await query.refetch()
         assertCurrentOwner()
-        toast.success(t('Subscriptions cancelled: {{count}}', { count: outcome.cancelled.length }))
+        toast.success(
+          t('Subscriptions cancelled: {{count}}', {
+            count: outcome.cancelled.length,
+          })
+        )
         for (const notice of outcome.notices) {
           toast.info(notice)
         }
       }
       if (outcome.failed.length) {
         const reason = outcome.failed[0]?.message
-        toast.error(t('Subscriptions not cancelled: {{count}}', { count: outcome.failed.length }) + (reason ? `: ${reason}` : ''))
+        toast.error(
+          t('Subscriptions not cancelled: {{count}}', {
+            count: outcome.failed.length,
+          }) + (reason ? `: ${reason}` : '')
+        )
       }
       setCancelTargets(null)
     } catch (error) {
@@ -179,69 +255,122 @@ function ActiveUsersHost(props: { identity: string; userID: number; role: number
     }
   }
 
-  const columns = useMemo<ColumnDef<EffectiveSubscriptionUser>[]>(() => [
-    {
-      id: 'select',
-      header: ({ table }) => (
-        <Checkbox checked={table.getIsAllPageRowsSelected()} indeterminate={table.getIsSomePageRowsSelected()} onCheckedChange={(value) => table.toggleAllPageRowsSelected(!!value)} disabled={cancelling} aria-label={t('Select all')} />
-      ),
-      cell: ({ row }) => (
-        <Checkbox checked={row.getIsSelected()} onCheckedChange={(value) => row.toggleSelected(!!value)} disabled={cancelling} aria-label={t('Select row {{number}}', { number: row.index + 1 })} />
-      ),
-      enableSorting: false,
-      enableHiding: false,
-      size: 40,
-    },
-    {
-      accessorKey: 'user_id',
-      header: t('User'),
-      cell: ({ row }) => (
-        <div className='min-w-0'>
-          <div className='truncate font-medium'>{row.original.username || `#${row.original.user_id}`}</div>
-          {row.original.display_name && row.original.display_name !== row.original.username && (
-            <div className='text-muted-foreground truncate text-xs'>{row.original.display_name}</div>
-          )}
-        </div>
-      ),
-      size: 220,
-      meta: { mobileTitle: true },
-    },
-    {
-      accessorKey: 'plan_id',
-      header: t('Plan'),
-      cell: ({ row }) => (
-        <div className='min-w-0'>
-          <div className='truncate font-medium'>{row.original.plan_title || `#${row.original.plan_id}`}</div>
-          <div className='text-muted-foreground text-xs'>{t('ID')}: {row.original.plan_id}</div>
-        </div>
-      ),
-      size: 220,
-    },
-    {
-      accessorKey: 'start_time', header: t('Start'), size: 180,
-      cell: ({ row }) => <span className='text-sm whitespace-nowrap'>{formatTimestamp(row.original.start_time)}</span>,
-    },
-    {
-      accessorKey: 'end_time', header: t('End'), size: 180,
-      cell: ({ row }) => <span className='text-sm whitespace-nowrap'>{formatTimestamp(row.original.end_time)}</span>,
-    },
-    {
-      accessorKey: 'subscription_id', header: t('ID'), size: 80,
-      cell: ({ row }) => <TableId value={row.original.subscription_id} />,
-      meta: { mobileHidden: true },
-    },
-    {
-      id: 'actions', header: t('Actions'), enableSorting: false, enableHiding: false,
-      cell: ({ row }) => (
-        <Button variant='outline' size='sm' disabled={cancelling} onClick={() => setCancelTargets([row.original])} aria-label={t('Cancel subscription of {{name}}', { name: row.original.username || `#${row.original.user_id}` })}>
-          <Ban className='h-4 w-4' aria-hidden='true' />{t('Cancel')}
-        </Button>
-      ),
-    },
-  ], [cancelling, t])
+  const columns = useMemo<ColumnDef<EffectiveSubscriptionUser>[]>(
+    () => [
+      {
+        id: 'select',
+        header: ({ table }) => (
+          <Checkbox
+            checked={table.getIsAllPageRowsSelected()}
+            indeterminate={table.getIsSomePageRowsSelected()}
+            onCheckedChange={(value) =>
+              table.toggleAllPageRowsSelected(!!value)
+            }
+            disabled={cancelling}
+            aria-label={t('Select all')}
+          />
+        ),
+        cell: ({ row }) => (
+          <Checkbox
+            checked={row.getIsSelected()}
+            onCheckedChange={(value) => row.toggleSelected(!!value)}
+            disabled={cancelling}
+            aria-label={t('Select row {{number}}', { number: row.index + 1 })}
+          />
+        ),
+        enableSorting: false,
+        enableHiding: false,
+        size: 40,
+      },
+      {
+        accessorKey: 'user_id',
+        header: t('User'),
+        cell: ({ row }) => (
+          <div className='min-w-0'>
+            <div className='truncate font-medium'>
+              {row.original.username || `#${row.original.user_id}`}
+            </div>
+            {row.original.display_name &&
+              row.original.display_name !== row.original.username && (
+                <div className='text-muted-foreground truncate text-xs'>
+                  {row.original.display_name}
+                </div>
+              )}
+          </div>
+        ),
+        size: 220,
+        meta: { mobileTitle: true },
+      },
+      {
+        accessorKey: 'plan_id',
+        header: t('Plan'),
+        cell: ({ row }) => (
+          <div className='min-w-0'>
+            <div className='truncate font-medium'>
+              {row.original.plan_title || `#${row.original.plan_id}`}
+            </div>
+            <div className='text-muted-foreground text-xs'>
+              {t('ID')}: {row.original.plan_id}
+            </div>
+          </div>
+        ),
+        size: 220,
+      },
+      {
+        accessorKey: 'start_time',
+        header: t('Start'),
+        size: 180,
+        cell: ({ row }) => (
+          <span className='text-sm whitespace-nowrap'>
+            {formatTimestamp(row.original.start_time)}
+          </span>
+        ),
+      },
+      {
+        accessorKey: 'end_time',
+        header: t('End'),
+        size: 180,
+        cell: ({ row }) => (
+          <span className='text-sm whitespace-nowrap'>
+            {formatTimestamp(row.original.end_time)}
+          </span>
+        ),
+      },
+      {
+        accessorKey: 'subscription_id',
+        header: t('ID'),
+        size: 80,
+        cell: ({ row }) => <TableId value={row.original.subscription_id} />,
+        meta: { mobileHidden: true },
+      },
+      {
+        id: 'actions',
+        header: t('Actions'),
+        enableSorting: false,
+        enableHiding: false,
+        cell: ({ row }) => (
+          <Button
+            variant='outline'
+            size='sm'
+            disabled={cancelling}
+            onClick={() => setCancelTargets([row.original])}
+            aria-label={t('Cancel subscription of {{name}}', {
+              name: row.original.username || `#${row.original.user_id}`,
+            })}
+          >
+            <Ban className='h-4 w-4' aria-hidden='true' />
+            {t('Cancel')}
+          </Button>
+        ),
+      },
+    ],
+    [cancelling, t]
+  )
 
   const { table } = useDataTable({
-    data: page?.items ?? [], columns, totalCount: page?.total ?? 0,
+    data: page?.items ?? [],
+    columns,
+    totalCount: page?.total ?? 0,
     getRowId: (row) => String(row.subscription_id),
     enableRowSelection: !cancelling,
     rowSelection,
@@ -260,7 +389,8 @@ function ActiveUsersHost(props: { identity: string; userID: number; role: number
       setCancelFailure(null)
       setRowSelection({})
     },
-    manualPagination: true, manualFiltering: true,
+    manualPagination: true,
+    manualFiltering: true,
     columnFilters,
     onColumnFiltersChange: (update) => {
       if (submitting.current) {
@@ -272,39 +402,77 @@ function ActiveUsersHost(props: { identity: string; userID: number; role: number
       setCancelFailure(null)
       setRowSelection({})
     },
-    columnVisibilityStorageKey: false, columnSizingStorageKey: false,
+    columnVisibilityStorageKey: false,
+    columnSizingStorageKey: false,
     ensurePageInRange: (pageCount) => {
-      if (!submitting.current && query.isSuccess && !query.isFetching && pagination.pageIndex >= Math.max(1, pageCount)) {
-        setPagination((previous) => ({ ...previous, pageIndex: Math.max(0, pageCount - 1) }))
+      if (
+        !submitting.current &&
+        query.isSuccess &&
+        !query.isFetching &&
+        pagination.pageIndex >= Math.max(1, pageCount)
+      ) {
+        setPagination((previous) => ({
+          ...previous,
+          pageIndex: Math.max(0, pageCount - 1),
+        }))
       }
     },
   })
 
   if (query.isError) {
-    const description = query.error instanceof Error ? query.error.message : getServerErrorMessage(query.error, t('Operation failed'))
-    return <ErrorState description={description} onRetry={() => void query.refetch()} />
+    const description =
+      query.error instanceof Error
+        ? query.error.message
+        : getServerErrorMessage(query.error, t('Operation failed'))
+    return (
+      <ErrorState
+        description={description}
+        onRetry={() => void query.refetch()}
+      />
+    )
   }
 
   return (
     <>
       <DataTablePage
-        table={table} columns={columns} isLoading={query.isLoading} isFetching={query.isFetching}
-        emptyTitle={t('No subscription records')} emptyDescription={t('No subscription records')}
-        skeletonKeyPrefix='effective-subscriptions-skeleton' applyHeaderSize
-        toolbarProps={{ customSearch: null, filters: [{ columnId: 'plan_id', title: t('Plan'), singleSelect: true, options: planOptions }] }}
-        mobileProps={{ enableRowSelection: !cancelling }} showMobileBulkActions
+        table={table}
+        columns={columns}
+        isLoading={query.isLoading}
+        isFetching={query.isFetching}
+        emptyTitle={t('No subscription records')}
+        emptyDescription={t('No subscription records')}
+        skeletonKeyPrefix='effective-subscriptions-skeleton'
+        applyHeaderSize
+        toolbarProps={{
+          customSearch: null,
+          filters: [
+            {
+              columnId: 'plan_id',
+              title: t('Plan'),
+              singleSelect: true,
+              options: planOptions,
+            },
+          ],
+        }}
+        mobileProps={{ enableRowSelection: !cancelling }}
+        showMobileBulkActions
         afterTable={
           <>
             {plans.isError && (
               <ErrorState
-                description={getServerErrorMessage(plans.error, t('Loading failed'))}
+                description={getServerErrorMessage(
+                  plans.error,
+                  t('Loading failed')
+                )}
                 onRetry={() => void plans.refetch()}
                 className='min-h-24'
               />
             )}
             {cancelFailure && !cancelling && (
               <ErrorState
-                title={t('Subscriptions not cancelled: {{count}}', { count: cancelFailure.targets.length })}
+                title={t('Subscriptions not cancelled: {{count}}', {
+                  count: cancelFailure.targets.length,
+                })}
                 description={cancelFailure.message}
                 onRetry={() => {
                   if (!submitting.current && isCurrentOwner()) {
@@ -318,8 +486,20 @@ function ActiveUsersHost(props: { identity: string; userID: number; role: number
         }
         bulkActions={
           <DataTableBulkActions table={table} entityName={t('Subscription')}>
-            <Button variant='destructive' size='sm' disabled={cancelling} onClick={() => setCancelTargets(table.getFilteredSelectedRowModel().rows.map((row) => row.original))}>
-              <Ban className='h-4 w-4' aria-hidden='true' />{t('Cancel selected')}
+            <Button
+              variant='destructive'
+              size='sm'
+              disabled={cancelling}
+              onClick={() =>
+                setCancelTargets(
+                  table
+                    .getFilteredSelectedRowModel()
+                    .rows.map((row) => row.original)
+                )
+              }
+            >
+              <Ban className='h-4 w-4' aria-hidden='true' />
+              {t('Cancel selected')}
             </Button>
           </DataTableBulkActions>
         }
@@ -332,9 +512,15 @@ function ActiveUsersHost(props: { identity: string; userID: number; role: number
           }
         }}
         destructive
-        title={t('Cancel selected subscriptions ({{count}})?', { count: cancelTargets?.length ?? 0 })}
-        desc={t('Cancelling ends these subscriptions immediately and reverts any applicable group upgrade. Historical records are kept. Continue?')}
-        confirmText={t('Confirm cancel')} isLoading={cancelling} disabled={!cancelTargets?.length || query.isFetching}
+        title={t('Cancel selected subscriptions ({{count}})?', {
+          count: cancelTargets?.length ?? 0,
+        })}
+        desc={t(
+          'Cancelling ends these subscriptions immediately and reverts any applicable group upgrade. Historical records are kept. Continue?'
+        )}
+        confirmText={t('Confirm cancel')}
+        isLoading={cancelling}
+        disabled={!cancelTargets?.length || query.isFetching}
         handleConfirm={() => void handleCancel()}
       />
     </>

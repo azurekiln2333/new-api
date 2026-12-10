@@ -21,7 +21,11 @@ import type { AxiosResponse } from 'axios'
 import type { GetUsersResponse } from '@/features/users/types'
 import { api, type ApiRequestConfig } from '@/lib/api'
 import { ROLE } from '@/lib/roles'
-import { createServerError, getServerErrorMessage, getServerMessage } from '@/lib/server-error-message'
+import {
+  createServerError,
+  getServerErrorMessage,
+  getServerMessage,
+} from '@/lib/server-error-message'
 import { useAuthStore, type AuthUser } from '@/stores/auth-store'
 
 import type {
@@ -46,7 +50,14 @@ export function getSubscriptionAdminIdentity(
   user: Pick<AuthUser, 'id' | 'role'> | null,
   sessionID?: string
 ): string | null {
-  if (!user || !Number.isSafeInteger(user.id) || user.id <= 0 || !Number.isSafeInteger(user.role) || user.role < ROLE.ADMIN || !sessionID) {
+  if (
+    !user ||
+    !Number.isSafeInteger(user.id) ||
+    user.id <= 0 ||
+    !Number.isSafeInteger(user.role) ||
+    user.role < ROLE.ADMIN ||
+    !sessionID
+  ) {
     return null
   }
   return JSON.stringify([user.id, sessionID, user.role])
@@ -106,7 +117,9 @@ async function subscriptionAdminMutation<T>(
 // Admin Plan Management
 // ============================================================================
 
-export async function getAdminPlans(signal?: AbortSignal): Promise<ApiResponse<PlanRecord[]>> {
+export async function getAdminPlans(
+  signal?: AbortSignal
+): Promise<ApiResponse<PlanRecord[]>> {
   const res = signal
     ? await api.get('/api/subscription/admin/plans', { signal })
     : await api.get('/api/subscription/admin/plans')
@@ -157,8 +170,16 @@ export async function searchSubscriptionGrantUsers(
   keyword: string,
   signal: AbortSignal
 ): Promise<GetUsersResponse> {
-  const params = new URLSearchParams({ keyword, group: '', p: '1', page_size: '20' })
-  const res = await api.get<GetUsersResponse>(`/api/user/search?${params.toString()}`, { signal })
+  const params = new URLSearchParams({
+    keyword,
+    group: '',
+    p: '1',
+    page_size: '20',
+  })
+  const res = await api.get<GetUsersResponse>(
+    `/api/user/search?${params.toString()}`,
+    { signal }
+  )
   return res.data
 }
 
@@ -178,7 +199,10 @@ export async function createUserSubscription(
 ): Promise<ApiResponse<{ message?: string }>> {
   const path = `/api/subscription/admin/users/${userId}/subscriptions`
   const res = assertCurrentOwner
-    ? await subscriptionAdminMutation<ApiResponse<{ message?: string }>>(assertCurrentOwner, (config) => api.post(path, data, config))
+    ? await subscriptionAdminMutation<ApiResponse<{ message?: string }>>(
+        assertCurrentOwner,
+        (config) => api.post(path, data, config)
+      )
     : await api.post(path, data)
   return res.data
 }
@@ -189,7 +213,10 @@ export async function invalidateUserSubscription(
 ): Promise<ApiResponse<{ message?: string }>> {
   const path = `/api/subscription/admin/user_subscriptions/${subId}/invalidate`
   const res = assertCurrentOwner
-    ? await subscriptionAdminMutation<ApiResponse<{ message?: string }>>(assertCurrentOwner, (config) => api.post(path, undefined, config))
+    ? await subscriptionAdminMutation<ApiResponse<{ message?: string }>>(
+        assertCurrentOwner,
+        (config) => api.post(path, undefined, config)
+      )
     : await api.post(path)
   return res.data
 }
@@ -200,24 +227,36 @@ export async function cancelUserSubscriptions(
   subscriptionIds: number[],
   assertCurrentOwner: () => void
 ): Promise<UserSubscriptionCancelResult> {
-  const result: UserSubscriptionCancelResult = { cancelled: [], failed: [], notices: [] }
+  const result: UserSubscriptionCancelResult = {
+    cancelled: [],
+    failed: [],
+    notices: [],
+  }
   for (let start = 0; start < subscriptionIds.length; start += 10) {
     assertCurrentOwner()
     const batch = subscriptionIds.slice(start, start + 10)
-    const settled = await Promise.allSettled(batch.map(async (id) => {
-      assertCurrentOwner()
-      const response = await invalidateUserSubscription(id, assertCurrentOwner)
-      assertCurrentOwner()
-      if (!response.success) {
-        throw createServerError(response)
-      }
-      return getServerMessage(response.data)
-    }))
+    const settled = await Promise.allSettled(
+      batch.map(async (id) => {
+        assertCurrentOwner()
+        const response = await invalidateUserSubscription(
+          id,
+          assertCurrentOwner
+        )
+        assertCurrentOwner()
+        if (!response.success) {
+          throw createServerError(response)
+        }
+        return getServerMessage(response.data)
+      })
+    )
     assertCurrentOwner()
     for (const [index, subscriptionId] of batch.entries()) {
       const item = settled[index]
       if (item.status === 'rejected') {
-        result.failed.push({ subscriptionId, message: getServerErrorMessage(item.reason) })
+        result.failed.push({
+          subscriptionId,
+          message: getServerErrorMessage(item.reason),
+        })
       } else {
         result.cancelled.push(subscriptionId)
         if (item.value && !result.notices.includes(item.value)) {
@@ -235,7 +274,10 @@ export async function deleteUserSubscription(
 ): Promise<ApiResponse> {
   const path = `/api/subscription/admin/user_subscriptions/${subId}`
   const res = assertCurrentOwner
-    ? await subscriptionAdminMutation<ApiResponse>(assertCurrentOwner, (config) => api.delete(path, config))
+    ? await subscriptionAdminMutation<ApiResponse>(
+        assertCurrentOwner,
+        (config) => api.delete(path, config)
+      )
     : await api.delete(path)
   return res.data
 }
@@ -247,7 +289,10 @@ export async function resetUserSubscriptionsByPlan(
 ): Promise<ApiResponse<SubscriptionResetResult>> {
   const path = `/api/subscription/admin/users/${userId}/subscriptions/reset`
   const res = assertCurrentOwner
-    ? await subscriptionAdminMutation<ApiResponse<SubscriptionResetResult>>(assertCurrentOwner, (config) => api.post(path, data, config))
+    ? await subscriptionAdminMutation<ApiResponse<SubscriptionResetResult>>(
+        assertCurrentOwner,
+        (config) => api.post(path, data, config)
+      )
     : await api.post(path, data)
   return res.data
 }

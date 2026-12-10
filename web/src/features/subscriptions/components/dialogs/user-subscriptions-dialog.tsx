@@ -17,7 +17,14 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { Ban, Plus, RotateCcw, Trash2 } from 'lucide-react'
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 
@@ -50,7 +57,11 @@ import {
 import { Switch } from '@/components/ui/switch'
 import { formatQuota } from '@/lib/format'
 import { handleServerError } from '@/lib/handle-server-error'
-import { createServerError, getServerErrorMessage, getServerMessage } from '@/lib/server-error-message'
+import {
+  createServerError,
+  getServerErrorMessage,
+  getServerMessage,
+} from '@/lib/server-error-message'
 import { useAuthStore } from '@/stores/auth-store'
 
 import {
@@ -117,7 +128,13 @@ export function UserSubscriptionsDialog(props: Props) {
   if (!props.open || !props.user?.id || !identity) {
     return null
   }
-  return <UserSubscriptionsHost key={JSON.stringify([identity, props.user.id])} {...props} identity={identity} />
+  return (
+    <UserSubscriptionsHost
+      key={JSON.stringify([identity, props.user.id])}
+      {...props}
+      identity={identity}
+    />
+  )
 }
 
 function UserSubscriptionsHost(props: Props & { identity: string }) {
@@ -148,7 +165,10 @@ function UserSubscriptionsHost(props: Props & { identity: string }) {
     (record) => String(record.plan.id) === selectedPlanId
   )?.plan
   const busy = creating || resetting || actionPending
-  const isCurrentOwner = useCallback(() => mounted.current && isSubscriptionAdminIdentityCurrent(props.identity), [props.identity])
+  const isCurrentOwner = useCallback(
+    () => mounted.current && isSubscriptionAdminIdentityCurrent(props.identity),
+    [props.identity]
+  )
   const assertCurrentOwner = useCallback(() => {
     if (!mounted.current) {
       throw new DOMException('Aborted', 'AbortError')
@@ -200,7 +220,11 @@ function UserSubscriptionsHost(props: Props & { identity: string }) {
       setPlans(plansRes.data)
       setSubs(subsRes.data)
     } catch (error) {
-      if (!isCurrentOwner() || controller.signal.aborted || activeRead.current !== controller) {
+      if (
+        !isCurrentOwner() ||
+        controller.signal.aborted ||
+        activeRead.current !== controller
+      ) {
         return
       }
       setLoadError(getServerErrorMessage(error, t('Loading failed')))
@@ -231,10 +255,14 @@ function UserSubscriptionsHost(props: Props & { identity: string }) {
     writePending.current = true
     setCreating(true)
     try {
-      const res = await createUserSubscription(props.user.id, {
-        plan_id: selectedPlan.id,
-        ...(deductBalance ? { deduct_balance: true } : {}),
-      }, assertCurrentOwner)
+      const res = await createUserSubscription(
+        props.user.id,
+        {
+          plan_id: selectedPlan.id,
+          ...(deductBalance ? { deduct_balance: true } : {}),
+        },
+        assertCurrentOwner
+      )
       assertCurrentOwner()
       if (res.success) {
         toast.success(getServerMessage(res.data) || t('Added successfully'))
@@ -258,19 +286,35 @@ function UserSubscriptionsHost(props: Props & { identity: string }) {
   }
 
   const handleConfirmAction = async () => {
-    if (!confirmAction || writePending.current || loading || loadError || !isCurrentOwner()) {
+    if (
+      !confirmAction ||
+      writePending.current ||
+      loading ||
+      loadError ||
+      !isCurrentOwner()
+    ) {
       return
     }
     assertCurrentOwner()
     writePending.current = true
     setActionPending(true)
     try {
-      const res = confirmAction.type === 'invalidate'
-        ? await invalidateUserSubscription(confirmAction.subId, assertCurrentOwner)
-        : await deleteUserSubscription(confirmAction.subId, assertCurrentOwner)
+      const res =
+        confirmAction.type === 'invalidate'
+          ? await invalidateUserSubscription(
+              confirmAction.subId,
+              assertCurrentOwner
+            )
+          : await deleteUserSubscription(
+              confirmAction.subId,
+              assertCurrentOwner
+            )
       assertCurrentOwner()
       if (res.success) {
-        const fallback = confirmAction.type === 'invalidate' ? t('Has been invalidated') : t('Deleted')
+        const fallback =
+          confirmAction.type === 'invalidate'
+            ? t('Has been invalidated')
+            : t('Deleted')
         toast.success(getServerMessage(res.data) || fallback)
         await loadData()
         assertCurrentOwner()
@@ -292,17 +336,28 @@ function UserSubscriptionsHost(props: Props & { identity: string }) {
   }
 
   const handleResetConfirm = async () => {
-    if (!props.user?.id || !resetAction || writePending.current || loading || loadError || !isCurrentOwner()) {
+    if (
+      !props.user?.id ||
+      !resetAction ||
+      writePending.current ||
+      loading ||
+      loadError ||
+      !isCurrentOwner()
+    ) {
       return
     }
     assertCurrentOwner()
     writePending.current = true
     setResetting(true)
     try {
-      const res = await resetUserSubscriptionsByPlan(props.user.id, {
-        plan_id: resetAction.planId,
-        advance_reset_time: advanceResetTime,
-      }, assertCurrentOwner)
+      const res = await resetUserSubscriptionsByPlan(
+        props.user.id,
+        {
+          plan_id: resetAction.planId,
+          advance_reset_time: advanceResetTime,
+        },
+        assertCurrentOwner
+      )
       assertCurrentOwner()
       if (res.success) {
         toast.success(
@@ -331,11 +386,14 @@ function UserSubscriptionsHost(props: Props & { identity: string }) {
 
   return (
     <>
-      <Sheet open={props.open} onOpenChange={(open) => {
-        if (isCurrentOwner()) {
-          props.onOpenChange(open)
-        }
-      }}>
+      <Sheet
+        open={props.open}
+        onOpenChange={(open) => {
+          if (isCurrentOwner()) {
+            props.onOpenChange(open)
+          }
+        }}
+      >
         <SheetContent className={sideDrawerContentClassName('sm:max-w-2xl')}>
           <SheetHeader className={sideDrawerHeaderClassName()}>
             <SheetTitle>{t('User Subscription Management')}</SheetTitle>
@@ -353,7 +411,12 @@ function UserSubscriptionsHost(props: Props & { identity: string }) {
               onDeductBalanceChange={setDeductBalance}
               disabled={loading || busy || loadError !== null}
               action={
-                <Button onClick={handleCreate} disabled={loading || busy || loadError !== null || !selectedPlan}>
+                <Button
+                  onClick={handleCreate}
+                  disabled={
+                    loading || busy || loadError !== null || !selectedPlan
+                  }
+                >
                   <Plus className='mr-1 h-4 w-4' />
                   {t('Add subscription')}
                 </Button>
@@ -361,143 +424,161 @@ function UserSubscriptionsHost(props: Props & { identity: string }) {
             />
 
             {loadError ? (
-              <ErrorState description={loadError} onRetry={() => void loadData()} />
+              <ErrorState
+                description={loadError}
+                onRetry={() => void loadData()}
+              />
             ) : (
-            <StaticDataTable
-              data={loading ? [] : subs}
-              getRowKey={(record) => record.subscription.id}
-              emptyClassName={loading ? 'py-8' : 'text-muted-foreground py-8'}
-              emptyContent={
-                loading ? t('Loading...') : t('No subscription records')
-              }
-              columns={[
-                {
-                  id: 'id',
-                  header: t('ID'),
-                  cell: (record) => <TableId value={record.subscription.id} />,
-                },
-                {
-                  id: 'plan',
-                  header: t('Plan'),
-                  cell: (record) => {
-                    const sub = record.subscription
+              <StaticDataTable
+                data={loading ? [] : subs}
+                getRowKey={(record) => record.subscription.id}
+                emptyClassName={loading ? 'py-8' : 'text-muted-foreground py-8'}
+                emptyContent={
+                  loading ? t('Loading...') : t('No subscription records')
+                }
+                columns={[
+                  {
+                    id: 'id',
+                    header: t('ID'),
+                    cell: (record) => (
+                      <TableId value={record.subscription.id} />
+                    ),
+                  },
+                  {
+                    id: 'plan',
+                    header: t('Plan'),
+                    cell: (record) => {
+                      const sub = record.subscription
 
-                    return (
-                      <div className='min-w-0'>
-                        <div className='font-medium [overflow-wrap:anywhere]'>
-                          {planTitleMap.get(sub.plan_id) || `#${sub.plan_id}`}
+                      return (
+                        <div className='min-w-0'>
+                          <div className='font-medium [overflow-wrap:anywhere]'>
+                            {planTitleMap.get(sub.plan_id) || `#${sub.plan_id}`}
+                          </div>
+                          <div className='text-muted-foreground text-sm'>
+                            {t('Source')}: {sub.source || '-'}
+                          </div>
                         </div>
-                        <div className='text-muted-foreground text-sm'>
-                          {t('Source')}: {sub.source || '-'}
-                        </div>
-                      </div>
-                    )
+                      )
+                    },
                   },
-                },
-                {
-                  id: 'status',
-                  header: t('Status'),
-                  cell: (record) => (
-                    <SubscriptionStatusBadge sub={record.subscription} t={t} />
-                  ),
-                },
-                {
-                  id: 'validity',
-                  header: t('Validity'),
-                  cell: (record) => {
-                    const sub = record.subscription
+                  {
+                    id: 'status',
+                    header: t('Status'),
+                    cell: (record) => (
+                      <SubscriptionStatusBadge
+                        sub={record.subscription}
+                        t={t}
+                      />
+                    ),
+                  },
+                  {
+                    id: 'validity',
+                    header: t('Validity'),
+                    cell: (record) => {
+                      const sub = record.subscription
 
-                    return (
-                      <div className='text-sm'>
-                        <div>
-                          {t('Start')}: {formatTimestamp(sub.start_time)}
+                      return (
+                        <div className='text-sm'>
+                          <div>
+                            {t('Start')}: {formatTimestamp(sub.start_time)}
+                          </div>
+                          <div>
+                            {t('End')}: {formatTimestamp(sub.end_time)}
+                          </div>
                         </div>
-                        <div>
-                          {t('End')}: {formatTimestamp(sub.end_time)}
-                        </div>
-                      </div>
-                    )
+                      )
+                    },
                   },
-                },
-                {
-                  id: 'quota',
-                  header: t('Total Quota'),
-                  cell: (record) => {
-                    const sub = record.subscription
-                    const total = Number(sub.amount_total || 0)
-                    const used = Number(sub.amount_used || 0)
-                    return total > 0
-                      ? `${formatQuota(used)}/${formatQuota(total)}`
-                      : t('Unlimited')
+                  {
+                    id: 'quota',
+                    header: t('Total Quota'),
+                    cell: (record) => {
+                      const sub = record.subscription
+                      const total = Number(sub.amount_total || 0)
+                      const used = Number(sub.amount_used || 0)
+                      return total > 0
+                        ? `${formatQuota(used)}/${formatQuota(total)}`
+                        : t('Unlimited')
+                    },
                   },
-                },
-                {
-                  id: 'actions',
-                  header: t('Actions'),
-                  className: 'text-right',
-                  cellClassName: 'text-right',
-                  cell: (record) => {
-                    const sub = record.subscription
-                    const now = Date.now() / 1000
-                    const isExpired =
-                      (sub.end_time || 0) > 0 && sub.end_time < now
-                    const isActive = sub.status === 'active' && !isExpired
+                  {
+                    id: 'actions',
+                    header: t('Actions'),
+                    className: 'text-right',
+                    cellClassName: 'text-right',
+                    cell: (record) => {
+                      const sub = record.subscription
+                      const now = Date.now() / 1000
+                      const isExpired =
+                        (sub.end_time || 0) > 0 && sub.end_time < now
+                      const isActive = sub.status === 'active' && !isExpired
 
-                    return (
-                      <DataTableRowActionMenu ariaLabel={t('Actions')}>
-                        <DropdownMenuItem
-                          disabled={!isActive || creating || resetting || actionPending}
-                          onClick={() => {
-                            setAdvanceResetTime(true)
-                            setResetAction({
-                              planId: sub.plan_id,
-                              planTitle:
-                                planTitleMap.get(sub.plan_id) ||
-                                `#${sub.plan_id}`,
-                            })
-                          }}
-                        >
-                          {t('Reset quota')}
-                          <DropdownMenuShortcut>
-                            <RotateCcw size={16} />
-                          </DropdownMenuShortcut>
-                        </DropdownMenuItem>
-                        <DropdownMenuItem
-                          disabled={!isActive || creating || resetting || actionPending}
-                          onClick={() =>
-                            setConfirmAction({
-                              type: 'invalidate',
-                              subId: sub.id,
-                            })
-                          }
-                        >
-                          {t('Invalidate')}
-                          <DropdownMenuShortcut>
-                            <Ban size={16} />
-                          </DropdownMenuShortcut>
-                        </DropdownMenuItem>
-                        <DropdownMenuSeparator />
-                        <DropdownMenuItem
-                          variant='destructive'
-                          disabled={creating || resetting || actionPending}
-                          onClick={() =>
-                            setConfirmAction({
-                              type: 'delete',
-                              subId: sub.id,
-                            })
-                          }
-                        >
-                          {t('Delete')}
-                          <DropdownMenuShortcut>
-                            <Trash2 size={16} />
-                          </DropdownMenuShortcut>
-                        </DropdownMenuItem>
-                      </DataTableRowActionMenu>
-                    )
+                      return (
+                        <DataTableRowActionMenu ariaLabel={t('Actions')}>
+                          <DropdownMenuItem
+                            disabled={
+                              !isActive ||
+                              creating ||
+                              resetting ||
+                              actionPending
+                            }
+                            onClick={() => {
+                              setAdvanceResetTime(true)
+                              setResetAction({
+                                planId: sub.plan_id,
+                                planTitle:
+                                  planTitleMap.get(sub.plan_id) ||
+                                  `#${sub.plan_id}`,
+                              })
+                            }}
+                          >
+                            {t('Reset quota')}
+                            <DropdownMenuShortcut>
+                              <RotateCcw size={16} />
+                            </DropdownMenuShortcut>
+                          </DropdownMenuItem>
+                          <DropdownMenuItem
+                            disabled={
+                              !isActive ||
+                              creating ||
+                              resetting ||
+                              actionPending
+                            }
+                            onClick={() =>
+                              setConfirmAction({
+                                type: 'invalidate',
+                                subId: sub.id,
+                              })
+                            }
+                          >
+                            {t('Invalidate')}
+                            <DropdownMenuShortcut>
+                              <Ban size={16} />
+                            </DropdownMenuShortcut>
+                          </DropdownMenuItem>
+                          <DropdownMenuSeparator />
+                          <DropdownMenuItem
+                            variant='destructive'
+                            disabled={creating || resetting || actionPending}
+                            onClick={() =>
+                              setConfirmAction({
+                                type: 'delete',
+                                subId: sub.id,
+                              })
+                            }
+                          >
+                            {t('Delete')}
+                            <DropdownMenuShortcut>
+                              <Trash2 size={16} />
+                            </DropdownMenuShortcut>
+                          </DropdownMenuItem>
+                        </DataTableRowActionMenu>
+                      )
+                    },
                   },
-                },
-              ]}
-            />
+                ]}
+              />
             )}
           </div>
         </SheetContent>

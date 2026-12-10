@@ -23,7 +23,6 @@ import { Button } from '@/components/ui/button'
 import { useAuthStore } from '@/stores/auth-store'
 
 import { getSubscriptionAdminIdentity } from '../api'
-
 import { useSubscriptions } from './subscriptions-provider'
 
 export function SubscriptionsPrimaryButtons() {
@@ -35,7 +34,12 @@ export function SubscriptionsPrimaryButtons() {
   return (
     <div className='flex flex-wrap gap-2'>
       {canGrant && (
-        <Button size='sm' variant='outline' onClick={() => setOpen('grant-subscription')} disabled={!complianceConfirmed}>
+        <Button
+          size='sm'
+          variant='outline'
+          onClick={() => setOpen('grant-subscription')}
+          disabled={!complianceConfirmed}
+        >
           <UserPlus className='h-4 w-4' aria-hidden='true' />
           {t('Grant subscription')}
         </Button>

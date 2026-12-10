@@ -26,7 +26,9 @@ import {
   within,
 } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
+import { createInstance } from 'i18next'
 import type { ReactNode } from 'react'
+import { I18nextProvider } from 'react-i18next'
 import { Toaster, toast } from 'sonner'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -647,7 +649,8 @@ describe('effective subscription users table', () => {
         await screen.findByRole('option', { name: /alice.*Alice Example/ })
       )
       expect(api.get).toHaveBeenCalledWith(
-        '/api/user/search?keyword=alice&group=&p=1&page_size=20'
+        '/api/user/search?keyword=alice&group=&p=1&page_size=20',
+        { signal: expect.any(AbortSignal) }
       )
       const planPicker = within(dialog).getByRole('combobox', {
         name: 'Select subscription plan',
@@ -714,6 +717,13 @@ describe('effective subscription users table', () => {
   )
 
   it('filters the whole result by plan, resets to page one, and clears the previous selection', async () => {
+    const language = createInstance()
+    await language.init({
+      lng: 'en',
+      fallbackLng: 'en',
+      nsSeparator: false,
+      resources: { en: { translation: {} } },
+    })
     const user = userEvent.setup()
     vi.mocked(api.get).mockImplementation(async (url, config) => {
       if (url === '/api/subscription/admin/plans') {
@@ -744,7 +754,11 @@ describe('effective subscription users table', () => {
         },
       }
     })
-    renderWithClient(<Subscriptions />)
+    renderWithClient(
+      <I18nextProvider i18n={language}>
+        <Subscriptions />
+      </I18nextProvider>
+    )
     await user.click(screen.getByRole('tab', { name: 'active users' }))
     const panel = screen.getByRole('tabpanel', { name: 'active users' })
     await within(panel).findAllByText('alice')
@@ -1027,10 +1041,12 @@ describe('effective subscription users table', () => {
     expect(screen.getByText('switch-11')).toBeVisible()
     expect(post).toHaveBeenCalledTimes(10)
     expect(post.mock.calls.map(([url]) => url)).toEqual(
-      bulkRows.slice(0, 10).map(
-        (row) =>
-          `/api/subscription/admin/user_subscriptions/${row.subscription_id}/invalidate`
-      )
+      bulkRows
+        .slice(0, 10)
+        .map(
+          (row) =>
+            `/api/subscription/admin/user_subscriptions/${row.subscription_id}/invalidate`
+        )
     )
     for (const [, , config] of post.mock.calls) {
       expectSingleUseSubscriptionMutation(config)
@@ -1566,13 +1582,15 @@ describe('effective subscription users table', () => {
       renderWithClient(<Subscriptions />)
       if (source === 'plans') {
         await screen.findByText('No subscription plans yet')
-      }
-      else await screen.findByText('Pro')
+      } else await screen.findByText('Pro')
       const open = screen.getByRole('button', { name: 'Grant subscription' })
       await waitFor(() => expect(open).toBeEnabled())
       grantOpened = true
       await user.click(open)
       const dialog = await screen.findByRole('dialog', {
+        name: 'Grant subscription',
+      })
+      const confirm = within(dialog).getByRole('button', {
         name: 'Grant subscription',
       })
       if (source === 'users') {
@@ -1582,11 +1600,16 @@ describe('effective subscription users table', () => {
         )
       }
       await waitFor(() => expect(attempts).toBe(1))
-      expect(
-        within(dialog).getByRole('button', { name: 'Grant subscription' })
-      ).toBeDisabled()
+      expect(confirm).toBeDisabled()
+      if (source === 'users') {
+        expect(
+          within(dialog).getByRole('combobox', { name: 'Select user' })
+        ).toHaveAttribute('aria-expanded', 'true')
+        expect(await screen.findByText('Loading...')).toBeVisible()
+      }
       expect(screen.queryByText('No Users Found')).toBeNull()
       expect(within(dialog).queryByRole('button', { name: 'Retry' })).toBeNull()
+      expect(within(dialog).queryByText('Retry')).toBeNull()
       await act(async () => {
         pending.resolve({
           data: { success: false, message: 'Grant choices unavailable' },
@@ -1596,7 +1619,17 @@ describe('effective subscription users table', () => {
       expect(
         await within(dialog).findByText('Grant choices unavailable')
       ).toBeVisible()
+      if (source === 'users') {
+        expect(
+          within(dialog).getByRole('combobox', { name: 'Select user' })
+        ).toHaveAttribute('aria-expanded', 'true')
+        expect(screen.queryByText('Loading...')).toBeNull()
+      }
       expect(screen.queryByText('No Users Found')).toBeNull()
+      if (source === 'users') {
+        await user.keyboard('{Escape}')
+      }
+      expect(confirm).toBeDisabled()
       await user.click(within(dialog).getByRole('button', { name: 'Retry' }))
       await waitFor(() => expect(attempts).toBe(2))
       await waitFor(() =>
