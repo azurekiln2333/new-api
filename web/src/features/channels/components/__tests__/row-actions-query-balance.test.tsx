@@ -410,15 +410,16 @@ test.each([
       screen.queryByRole('menuitem', { name: 'Add allocation' })
     ).not.toBeInTheDocument()
     await user.click(screen.getByRole('menuitem', { name: 'Manage Keys' }))
-    let manager = await screen.findByRole('alertdialog', {
+    let manager = await screen.findByRole('dialog', {
       name: 'Multi-Key Management',
     })
     expect(await within(manager).findByText('Original account')).toBeVisible()
     expect(manager).not.toHaveTextContent(singleKeyChannel.key)
     expect(within(manager).queryByLabelText('Upstream Key')).toBeNull()
     expect(within(manager).queryByRole('combobox')).toBeNull()
-    expect(within(manager).getByRole('button', { name: 'Add' })).toBeDisabled()
-    await user.click(within(manager).getByRole('button', { name: 'Add' }))
+    expect(
+      within(manager).queryByRole('button', { name: /^Add$/ })
+    ).not.toBeInTheDocument()
     await user.click(within(manager).getByRole('button', { name: 'Edit' }))
     const editor = await screen.findByRole('dialog', { name: 'Name' })
     await user.clear(within(editor).getByRole('textbox', { name: 'Name' }))
@@ -451,14 +452,12 @@ test.each([
         ([, body]) => (body as { action: string }).action !== 'get_key_status'
       )
     ).toHaveLength(1)
-    await user.click(within(manager).getByRole('button', { name: 'Cancel' }))
-    await waitFor(() =>
-      expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument()
-    )
+    await user.click(within(manager).getByRole('button', { name: /^Close$/ }))
+    await waitFor(() => expect(manager).not.toBeInTheDocument())
     post.mockClear()
     await user.click(screen.getByRole('button', { name: 'Open menu' }))
     await user.click(screen.getByRole('menuitem', { name: 'Manage Keys' }))
-    manager = await screen.findByRole('alertdialog', {
+    manager = await screen.findByRole('dialog', {
       name: 'Multi-Key Management',
     })
     expect(await within(manager).findByText('Renamed account')).toBeVisible()
@@ -546,7 +545,7 @@ test.each([
       return
     }
     await user.click(screen.getByRole('menuitem', { name: 'Manage Keys' }))
-    const manager = await screen.findByRole('alertdialog', {
+    const manager = await screen.findByRole('dialog', {
       name: 'Multi-Key Management',
     })
     expect(await within(manager).findByText('Read-only name')).toBeVisible()
@@ -554,7 +553,9 @@ test.each([
     expect(edit).toBeDisabled()
     expect(within(manager).getByRole('combobox')).toBeDisabled()
     expect(within(manager).queryByLabelText('Upstream Key')).toBeNull()
-    expect(within(manager).getByRole('button', { name: 'Add' })).toBeDisabled()
+    expect(
+      within(manager).queryByRole('button', { name: /^Add$/ })
+    ).not.toBeInTheDocument()
     await user.click(edit)
     expect(screen.queryByRole('dialog', { name: 'Name' })).toBeNull()
     expect(

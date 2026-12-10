@@ -154,10 +154,15 @@ func TestOllamaChannelManagementReloadsPolicyAndPropagatesCancellation(t *testin
 	admission := service.NewChannelDiagnosticAdmission(ctx, 0)
 	defer admission.Close()
 	options := ollamaManagementOptions(ctx, channel, admission)
+	_, err := model.UpdateChannelLocked(channel.Id, func(current *model.Channel) error {
+		current.Key = "current-key"
+		return nil
+	})
+	require.NoError(t, err)
 	setting, err := common.Marshal(dto.ChannelSettings{Proxy: proxy.URL, MaxConcurrentRequests: common.GetPointer(2)})
 	require.NoError(t, err)
 	require.NoError(t, model.DB.Model(&model.Channel{}).Where("id = ?", channel.Id).Updates(map[string]any{
-		"base_url": "http://new.ollama.internal/new", "key": "current-key", "setting": string(setting),
+		"base_url": "http://new.ollama.internal/new", "setting": string(setting),
 		"header_override": `{"X-Static-Key":"{api_key}","Host":"current.ollama.internal"}`,
 	}).Error)
 	done := make(chan error, 1)
