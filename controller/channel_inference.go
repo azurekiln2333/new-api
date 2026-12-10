@@ -7,6 +7,7 @@ import (
 	"math"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -110,6 +111,16 @@ func fetchInferenceStatus(ctx context.Context, channel *model.Channel) (*inferen
 	if channel.Type != constant.ChannelTypeVLLM && channel.Type != constant.ChannelTypeSGLang {
 		return nil, errors.New("This operation is only supported for vLLM or SGLang channels")
 	}
+	if channel.Id > 0 && len(channel.KeyEntryIDs) == 0 {
+		current, err := model.ReadChannelKeyEntriesSnapshot(ctx, channel.Id)
+		if err != nil {
+			return nil, err
+		}
+		if current.Type != channel.Type {
+			return nil, errors.New("Channel not found")
+		}
+		channel = current
+	}
 	baseURL, err := inferenceStatusBaseURL(channel)
 	if err != nil {
 		return nil, err
@@ -139,6 +150,20 @@ func fetchInferenceStatus(ctx context.Context, channel *model.Channel) (*inferen
 	for i, path := range paths {
 		wg.Go(func() {
 			result := &results[i]
+			selected := channel
+			if channel.Id > 0 {
+				key, position, keyErr := channel.GetNextEnabledKey()
+				if keyErr != nil {
+					result.Error = "request_failed"
+					return
+				}
+				selected = newSingleKeyChannel(channel, key, position)
+			}
+			allocation, err := service.DiagnosticChannelAllocation(selected, 0, ctx)
+			if err != nil {
+				result.Error = "request_failed"
+				return
+			}
 			req, err := http.NewRequestWithContext(ctx, http.MethodGet, baseURL+path, nil)
 			if err != nil {
 				result.Error = "request_failed"
@@ -152,8 +177,12 @@ func fetchInferenceStatus(ctx context.Context, channel *model.Channel) (*inferen
 			call := service.ChannelManagementCall{
 				Request: req, Settings: settings, ChannelID: channel.Id,
 				Admission: admission, NoRedirect: true,
+				Allocation: allocation,
 			}
 			if channel.Id > 0 {
+				call.ReloadAllocation = func() (model.ChannelAllocation, error) {
+					return service.DiagnosticChannelAllocation(selected, 0, ctx)
+				}
 				call.Reload = func() (*http.Request, dto.ChannelSettings, error) {
 					var current model.Channel
 					if err := model.DB.WithContext(ctx).First(&current, channel.Id).Error; err != nil || current.Type != channel.Type {
@@ -167,7 +196,12 @@ func fetchInferenceStatus(ctx context.Context, channel *model.Channel) (*inferen
 					if err != nil {
 						return nil, dto.ChannelSettings{}, err
 					}
-					fresh.Header, err = inferenceStatusHeaders(&current)
+					position := slices.Index(current.KeyEntryIDs, allocation.EntryID)
+					if position < 0 {
+						return nil, dto.ChannelSettings{}, errors.New("channel key configuration changed during admission")
+					}
+					selected = newSingleKeyChannel(&current, current.GetKeys()[position], position)
+					fresh.Header, err = inferenceStatusHeaders(selected)
 					return fresh, current.GetSetting(), err
 				}
 			}

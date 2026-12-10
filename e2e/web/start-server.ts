@@ -26,9 +26,12 @@ const child = spawn(binary, ['--port', process.env.PORT ?? '3000'], {
     // All browser contexts share loopback. Give this isolated application a
     // suite-sized authentication budget while retaining rate-limit checks.
     CRITICAL_RATE_LIMIT: '1000',
-    // Fixture writes, reloads and both viewports share one /api loopback bucket.
+    // The full suite made 2,091 API calls before its first 429 at limit 2,000.
+    // Keep the isolated test bucket finite while allowing that measured suite.
     // Routing specs still enforce the production-sized per-page read budget.
-    GLOBAL_API_RATE_LIMIT: '2000',
+    GLOBAL_API_RATE_LIMIT: '5000',
+    // SPA navigations share that loopback across every browser context too.
+    GLOBAL_WEB_RATE_LIMIT: '2000',
     BATCH_UPDATE_ENABLED: 'false',
     DEBUG: 'false',
   },

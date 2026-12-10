@@ -48,6 +48,78 @@ export type ModelMappingDerivation = {
   conflicts: string[]
 }
 
+export type VendorPrefixPreview = {
+  pairs: ModelMappingPair[]
+  conflicts: Array<ModelMappingPair & { existingTarget: string }>
+  duplicates: Array<{ from: string; models: string[] }>
+  models: string[]
+  added: number
+  replaced: number
+}
+
+/** Preview explicit aliases; every ambiguous short name is skipped, not first-wins. */
+export function previewVendorPrefixMappings(
+  models: readonly string[],
+  current: string,
+  resolutions: Readonly<Record<string, 'keep' | 'replace'>>
+): VendorPrefixPreview | null {
+  let mapping: unknown
+  try {
+    mapping = JSON.parse(current.trim() || '{}')
+  } catch {
+    return null
+  }
+  if (!mapping || typeof mapping !== 'object' || Array.isArray(mapping)) {
+    return null
+  }
+  const entries = Object.entries(mapping)
+  if (entries.some(([, target]) => typeof target !== 'string')) return null
+  const existing = new Map(entries as Array<[string, string]>)
+  const grouped = new Map<string, string[]>()
+  for (const model of new Set(models)) {
+    const slash = model.lastIndexOf('/')
+    if (slash <= 0 || slash === model.length - 1) continue
+    const from = model.slice(slash + 1)
+    const group = grouped.get(from) ?? []
+    group.push(model)
+    grouped.set(from, group)
+  }
+  const preview: VendorPrefixPreview = {
+    pairs: [],
+    conflicts: [],
+    duplicates: [],
+    models: [],
+    added: 0,
+    replaced: 0,
+  }
+  const replacements = new Map<string, string>()
+  for (const [from, targets] of grouped) {
+    if (targets.length > 1) {
+      preview.duplicates.push({ from, models: targets })
+      continue
+    }
+    const to = targets[0]
+    const existingTarget = existing.get(from)
+    if (existingTarget !== undefined && existingTarget !== to) {
+      preview.conflicts.push({ from, to, existingTarget })
+      if (
+        !Object.hasOwn(resolutions, from) ||
+        resolutions[from] !== 'replace'
+      ) {
+        continue
+      }
+    }
+    preview.pairs.push({ from, to })
+    if (!existing.has(from)) preview.added += 1
+    replacements.set(to, from)
+  }
+  preview.replaced = models.filter((model) => replacements.has(model)).length
+  preview.models = [
+    ...new Set(models.map((model) => replacements.get(model) ?? model)),
+  ]
+  return preview
+}
+
 export function deriveModelMappingPairs(
   models: readonly string[],
   direction: ModelMappingDirection,
@@ -113,7 +185,7 @@ export function mergeModelMappingPairs(
   current: string,
   pairs: readonly ModelMappingPair[]
 ): string | null {
-  const mapping: Record<string, string> = {}
+  const mapping: Record<string, string> = Object.create(null)
   const trimmed = current.trim()
   if (trimmed) {
     let parsed: unknown

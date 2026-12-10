@@ -262,6 +262,56 @@ jobs:
             relaykit/go.sum
             tokenkit/go.sum
 
+      - name: Start exact minimum MySQL with a compatible image manifest
+        id: integration_mysql57
+        run: |
+          OUTPUT_DIR="$RUNNER_TEMP/raw-log-mysql57"
+          mkdir -p "$OUTPUT_DIR"
+          # The official 5.7.8 tag is schema 1, which containerd 2.1 refuses
+          # before workflow steps start. Convert its manifest, keeping the
+          # original filesystem/configuration and exact MySQL version.
+          if ! command -v skopeo >/dev/null; then
+            sudo apt-get update
+            sudo apt-get install --no-install-recommends -y skopeo
+          fi
+          skopeo inspect docker://docker.io/library/mysql:5.7.8 > "$OUTPUT_DIR/source-image.json"
+          skopeo copy --format v2s2 --retry-times 3 \
+            docker://docker.io/library/mysql:5.7.8 \
+            "docker-archive:$RUNNER_TEMP/mysql-5.7.8-v2.tar:mysql:5.7.8"
+          docker load --input "$RUNNER_TEMP/mysql-5.7.8-v2.tar"
+          docker image inspect mysql:5.7.8 > "$OUTPUT_DIR/loaded-image.json"
+          # Keep the physical-reclamation fixture intact: its >5 MiB payload
+          # exceeds this historical server image's default packet allowance.
+          docker run --detach --pull=never --name raw-log-mysql57 \
+            --env MYSQL_ROOT_PASSWORD=integration --env MYSQL_DATABASE=relay_policy \
+            --publish 3307:3306 \
+            --health-cmd="mysqladmin ping -h 127.0.0.1 -pintegration" \
+            --health-interval=5s --health-timeout=5s --health-retries=24 \
+            mysql:5.7.8 mysqld --max-allowed-packet=64M
+          for attempt in {1..60}; do
+            STATUS=$(docker inspect --format '{{.State.Health.Status}}' raw-log-mysql57)
+            if [ "$STATUS" = healthy ]; then
+              break
+            fi
+            if [ "$STATUS" = unhealthy ]; then
+              docker logs raw-log-mysql57
+              exit 1
+            fi
+            sleep 2
+          done
+          test "$STATUS" = healthy
+          MYSQL57_VERSION=$(docker exec raw-log-mysql57 mysql -uroot -pintegration -N -e 'SELECT VERSION()')
+          printf '%s\n' "$MYSQL57_VERSION" | tee "$OUTPUT_DIR/server-version.txt"
+          case "$MYSQL57_VERSION" in
+            5.7.8|5.7.8-*) ;;
+            *) printf 'Expected MySQL 5.7.8, got %s\n' "$MYSQL57_VERSION" >&2; exit 1 ;;
+          esac
+          printf '::notice title=Minimum MySQL version::%s\n' "$MYSQL57_VERSION"
+          MYSQL57_MAX_ALLOWED_PACKET=$(docker exec raw-log-mysql57 mysql -uroot -pintegration -N -e 'SELECT @@SESSION.max_allowed_packet')
+          printf '%s\n' "$MYSQL57_MAX_ALLOWED_PACKET" | tee "$OUTPUT_DIR/max-allowed-packet.txt"
+          test "$MYSQL57_MAX_ALLOWED_PACKET" -eq 67108864
+          printf '::notice title=Minimum MySQL max_allowed_packet::%s bytes\n' "$MYSQL57_MAX_ALLOWED_PACKET"
+
       - name: Record database and Redis versions
         run: |
           CI_MYSQL_VERSION=$(docker exec ${{ job.services.mysql.id }} mysql -uroot -pintegration -N -e 'SELECT VERSION()')
@@ -282,7 +332,7 @@ jobs:
             fi
           done
 
-      - name: Verify fresh and released statistics and allocation startup twice
+      - name: Verify fresh and released statistics, allocation and subscription code startup twice
         env:
           GH_TOKEN: ${{ github.token }}
           NODE_TYPE: master
@@ -411,7 +461,7 @@ jobs:
           actual = [tuple(line.split("\t")) for line in (output / "completed.tsv").read_text().splitlines()]
           if len(actual) != len(expected) or set(actual) != expected:
               raise SystemExit(f"Incomplete startup matrix: missing={expected - set(actual)}, unexpected={set(actual) - expected}")
-          report = {"scope": "usage physical schema across all topologies and stable allocation/mapping/ledger/audit preservation on shared relational stores; behavioral gates remain separate", "current_sha": current_sha, "released_sha": released_sha, "completed": sorted(actual)}
+          report = {"scope": "usage physical schema across all topologies, additive subscription codes and redeem-only policy with legacy quota/default preservation, and stable allocation/mapping/ledger/audit preservation on shared relational stores; behavioral gates remain separate", "current_sha": current_sha, "released_sha": released_sha, "completed": sorted(actual)}
           (output / "matrix-report.json").write_text(json.dumps(report, indent=2) + "\n")
           print(f"Verified {len(actual)} startup invocations, including both current startups in every fresh/upgrade topology")
           PY
@@ -539,7 +589,7 @@ jobs:
         run: |
           go test -p 1 -count=1 -v ./service -run '^TestDropPluginCredentials$'
           for CHANNEL_TEST_DSN in "" "$TEST_MYSQL_DSN" "$TEST_POSTGRES_DSN"; do
-            TEST_CHANNEL_SQL_DSN="$CHANNEL_TEST_DSN" go test -p 1 -count=1 -v ./controller -run '^(TestMultiKeyModelMappingFollowsStableKeyAndInheritsChannelRules|TestPinnedChannelTestKeyUsesKeyMappingForUnavailableEvidence|TestSingleKeyDiscoveryKeepsSelectedMappingAndChannelInheritance|TestDuplicateKeyModelUnavailabilityUsesSelectedAllocation|TestSingleKeyDiagnosticBusyRetryPreservesMappingAndAllocation|TestRecordChannelTestUsagePersistsCanonicalCacheUsage|TestMultiKeyNameFollowsStableAllocation|TestMultiKeyRemarkFollowsStableAllocation|TestMultiKeyRemarkRejectsInvalidAndRollsBack)$'
+            TEST_CHANNEL_SQL_DSN="$CHANNEL_TEST_DSN" go test -p 1 -count=1 -v ./controller -run '^(TestMultiKeyModelMappingFollowsStableKeyAndInheritsChannelRules|TestPinnedChannelTestKeyUsesKeyMappingForUnavailableEvidence|TestSingleKeyDiscoveryKeepsSelectedMappingAndChannelInheritance|TestDuplicateKeyModelUnavailabilityUsesSelectedAllocation|TestSingleKeyDiagnosticBusyRetryPreservesMappingAndAllocation|TestRecordChannelTestUsagePersistsCanonicalCacheUsage|TestMultiKeyNameFollowsStableAllocation|TestMultiKeyRemarkFollowsStableAllocation|TestMultiKeyRemarkRejectsInvalidAndRollsBack|TestMultiKeyConcurrencyFollowsStableAllocation|TestMultiKeyConcurrencyRejectsInvalidAndRollsBack)$'
           done
           go test -p 1 -count=1 -v ./model -run '^TestMigrationSchemaStability$/(sqlite|mysql|postgres)/channel_key_model_mapping$'
 
@@ -743,7 +793,7 @@ jobs:
           run_stats_tests process-restart ./model -run '^TestUsageEventRecoveryAfterProcessRestart$'
           run_stats_tests retained-log-api ./controller -run '^TestLogExportDatabaseMatrix$'
           run_stats_tests retention-service ./service -run '^(TestSystemTaskLogRetentionStopsWhenUsageStatisticsAreNotReady|TestSystemTaskLogRetentionDeletesOnlyAfterLegacyImportAndPreservesUsageTotals)$'
-          run_stats_tests retention-model ./model -run '^TestLogRequestDetailRetentionDatabaseMatrix$'
+          run_stats_tests retention-model ./model -run '^(TestLogRequestDetailRetentionDatabaseMatrix|TestLogRequestDetailCapacityDatabaseMatrix|TestLogRequestDetailCapacityReclamationDatabaseMatrix|TestLogRequestDetailCapacityDeletePublicationDatabaseMatrix)$'
           run_stats_tests retained-verification ./model -run '^(TestRetainedUsageLogVerificationDatabaseMatrix|TestRetainedUsageLogVerificationClickHouseMetadata)$'
           run_stats_tests verification-task ./service -run '^TestSystemTaskUsageStatisticsVerificationProgressAndHistory$'
           run_stats_tests error-monitor -race ./model -run '^TestRequestErrorMonitorDatabaseMatrix$'
@@ -773,7 +823,7 @@ jobs:
               }),
               "retained-log-api": ("github.com/QuantumNous/new-api/controller", {"TestLogExportDatabaseMatrix"}),
               "retention-service": ("github.com/QuantumNous/new-api/service", {"TestSystemTaskLogRetentionStopsWhenUsageStatisticsAreNotReady", "TestSystemTaskLogRetentionDeletesOnlyAfterLegacyImportAndPreservesUsageTotals"}),
-              "retention-model": ("github.com/QuantumNous/new-api/model", {"TestLogRequestDetailRetentionDatabaseMatrix"}),
+              "retention-model": ("github.com/QuantumNous/new-api/model", {"TestLogRequestDetailRetentionDatabaseMatrix", "TestLogRequestDetailCapacityDatabaseMatrix", "TestLogRequestDetailCapacityReclamationDatabaseMatrix", "TestLogRequestDetailCapacityDeletePublicationDatabaseMatrix"}),
               "retained-verification": ("github.com/QuantumNous/new-api/model", {
                   "TestRetainedUsageLogVerificationDatabaseMatrix", "TestRetainedUsageLogVerificationDatabaseMatrix/sqlite", "TestRetainedUsageLogVerificationDatabaseMatrix/mysql", "TestRetainedUsageLogVerificationDatabaseMatrix/postgres", "TestRetainedUsageLogVerificationClickHouseMetadata",
               }),
@@ -847,9 +897,19 @@ jobs:
       - name: Verify option batch writes and management settings on SQLite, MySQL and PostgreSQL
         if: ${{ !cancelled() && steps.integration_checkout.outcome == 'success' && steps.integration_setup_go.outcome == 'success' }}
         run: |
-          go test -p 1 -count=1 -v ./model -run 'TestUpdateOptionPersistsAcrossDialects|TestUpdateOptionReportsWriteFailure|TestUpdateOptionsBulkIsAtomic|TestOrdinaryOptionsBatch|TestAnnouncement'
+          go test -p 1 -count=1 -v ./model -run 'TestUpdateOptionPersistsAcrossDialects|TestUpdateOptionRequestContentCapacity|TestUpdateOptionReportsWriteFailure|TestUpdateOptionsBulkIsAtomic|TestOrdinaryOptionsBatch|TestAnnouncement'
           for DIALECT in sqlite mysql postgres; do
             TEST_SECURITY_DIALECT=$DIALECT go test -p 1 -count=1 -v ./controller -run 'TestUpdateOptionRejectsNegativeClaudeDefaultMaxTokens|TestUpdateOptionRejectsInvalidGeminiSafetyThreshold|TestUpdateOptionsBatch|TestUpdateOptionAnnouncement'
+          done
+
+      - name: Verify subscription redemption grants, legacy quota and payment policy
+        if: ${{ !cancelled() && steps.integration_checkout.outcome == 'success' && steps.integration_setup_go.outcome == 'success' }}
+        run: |
+          : "${TEST_MYSQL_DSN:?Required subscription MySQL fixture DSN is missing}"
+          : "${TEST_POSTGRES_DSN:?Required subscription PostgreSQL fixture DSN is missing}"
+          go test -p 1 -count=1 -v ./model -run '^(TestSubscriptionRedemptionDatabaseMatrix|TestRedeem.*|TestSearchRedemptionsFiltersAndPaginates|TestRedemptionQuotaRejectsWalletOverflow)$'
+          for DIALECT in sqlite mysql postgres; do
+            TEST_SECURITY_DIALECT=$DIALECT go test -p 1 -count=1 -v ./controller -run '^TestSubscriptionCodeManagement$'
           done
 
       - name: Verify recorded subscription balance spending on SQLite, MySQL and PostgreSQL
@@ -862,11 +922,52 @@ jobs:
 
       - name: Verify channel priority transactions and local routing on SQLite, MySQL and PostgreSQL
         if: ${{ !cancelled() && steps.integration_checkout.outcome == 'success' && steps.integration_setup_go.outcome == 'success' }}
-        run: go test -p 1 -count=1 -v ./model -run '^(TestChannelPriorityDatabaseMatrix|TestModelChannelPriorityDatabaseMatrix)$'
+        run: |
+          go test -p 1 -count=1 -v ./model -run '^(TestChannelPriorityDatabaseMatrix|TestModelChannelPriorityDatabaseMatrix|TestModelKeyRouteDatabaseMatrix)$'
+          go test -p 1 -count=1 -v ./controller -run '^TestModelManagementDatabaseMatrix$'
 
       - name: Verify log retention across relational and ClickHouse log stores
         if: ${{ !cancelled() && steps.integration_checkout.outcome == 'success' && steps.integration_setup_go.outcome == 'success' }}
-        run: go test -p 1 -count=1 -v ./model -run '^TestLogRequestDetailRetentionDatabaseMatrix$'
+        run: go test -p 1 -count=1 -v ./model -run '^(TestLogRequestDetailRetentionDatabaseMatrix|TestLogRequestDetailCapacityDatabaseMatrix|TestLogRequestDetailCapacityReclamationDatabaseMatrix|TestLogRequestDetailCapacityDeletePublicationDatabaseMatrix)$'
+
+      - name: Verify raw request capacity on minimum MySQL 5.7.8
+        if: ${{ !cancelled() && steps.integration_checkout.outcome == 'success' && steps.integration_setup_go.outcome == 'success' }}
+        env:
+          TEST_MYSQL_DSN: 'root:integration@tcp(127.0.0.1:3307)/relay_policy?charset=utf8mb4&parseTime=True&loc=Local'
+        run: |
+          OUTPUT_DIR="$RUNNER_TEMP/raw-log-mysql57"
+          mkdir -p "$OUTPUT_DIR"
+          go test -json -p 1 -count=1 ./model -run '^(TestLogRequestDetailCapacityDatabaseMatrix|TestLogRequestDetailCapacityReclamationDatabaseMatrix|TestLogRequestDetailCapacityDeletePublicationDatabaseMatrix|TestUpdateOptionRequestContentCapacityPublicationDatabaseMatrix)$/^mysql$' | tee "$OUTPUT_DIR/results.jsonl"
+          python3 - "$OUTPUT_DIR" "$GITHUB_SHA" <<'PY'
+          import collections, json, pathlib, sys
+          output, sha = pathlib.Path(sys.argv[1]), sys.argv[2]
+          required = set()
+          for suite in ("TestLogRequestDetailCapacityDatabaseMatrix", "TestLogRequestDetailCapacityReclamationDatabaseMatrix", "TestLogRequestDetailCapacityDeletePublicationDatabaseMatrix"):
+              required.update(f"{suite}/mysql/{topology}/{schema}" for topology in ("shared", "independent") for schema in ("fresh", "released_upgrade"))
+          required.update(f"TestUpdateOptionRequestContentCapacityPublicationDatabaseMatrix/mysql/{writer}" for writer in ("single", "bulk", "batch", "reload"))
+          passed = collections.Counter()
+          for line in (output / "results.jsonl").read_text().splitlines():
+              event = json.loads(line)
+              if event.get("Action") in ("skip", "fail"): raise SystemExit(f"Required minimum-version case did not pass: {event.get('Test')}")
+              if event.get("Action") == "pass": passed[event.get("Test", "")] += 1
+          missing = sorted(name for name in required if passed[name] != 1)
+          if missing: raise SystemExit(f"Missing or repeated MySQL 5.7.8 branches: {missing}")
+          (output / "required-branches.json").write_text(json.dumps({"source_sha": sha, "required": sorted(required)}, indent=2) + "\n")
+          PY
+
+      - name: Upload minimum MySQL raw request capacity evidence
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: raw-log-mysql57-${{ github.sha }}
+          path: ${{ runner.temp }}/raw-log-mysql57/
+          if-no-files-found: warn
+
+      - name: Stop minimum MySQL container
+        if: always()
+        run: |
+          docker logs raw-log-mysql57 || true
+          docker rm --force raw-log-mysql57 || true
 
       - name: Check request-content settings, retention scheduling and storage access races
         if: ${{ !cancelled() && steps.integration_checkout.outcome == 'success' && steps.integration_setup_go.outcome == 'success' }}
@@ -878,7 +979,7 @@ jobs:
         if: ${{ !cancelled() && steps.integration_checkout.outcome == 'success' && steps.integration_setup_go.outcome == 'success' }}
         env:
           CGO_ENABLED: '1'
-        run: go test -race -p 1 -count=1 ./model -run 'TestChannelBudget|TestLogRequestDetail|TestLogRequestPayloadIsAStringDriverValue'
+        run: go test -race -p 1 -count=1 ./model -run 'TestChannelBudget|TestLogRequestDetail|TestLogRequestPayloadIsAStringDriverValue|TestUpdateOptionRequestContentCapacity'
 
       - name: Check panel critical rate-limit isolation races
         if: ${{ !cancelled() && steps.integration_checkout.outcome == 'success' && steps.integration_setup_go.outcome == 'success' }}
@@ -987,6 +1088,10 @@ jobs:
             TEST_RESPONSES_SQL_DSN="$RESPONSES_TEST_DSN" TEST_RESPONSES_LOG_SQL_DSN="$RESPONSES_TEST_DSN" go test -p 1 -count=1 -v ./controller -run 'TestResponsesWebSocketGoalPolicyIsPerTurn|TestGoalTurnPolicyRouting|TestRequestPolicyUpstreamHTTPFailover|TestChannelWaitRouting|TestChannelCapacityFailover|TestChannelBudget'
           done
 
+      - name: Verify independent Key pools on SQLite, MySQL, PostgreSQL and Redis
+        if: ${{ !cancelled() && steps.integration_checkout.outcome == 'success' && steps.integration_setup_go.outcome == 'success' }}
+        run: go test -p 1 -count=1 -v ./service -run '^TestChannelCapacityPoolsDatabaseMatrix$'
+
       - name: Check admission, waiting, streaming and timeout races
         if: ${{ !cancelled() && steps.integration_checkout.outcome == 'success' && steps.integration_setup_go.outcome == 'success' }}
         env:
@@ -1010,7 +1115,7 @@ jobs:
     name: Frontend typecheck, test, and build
     if: github.event.action != 'closed' || github.event.pull_request.merged == true
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 30
     defaults:
       run:
         working-directory: web
@@ -1188,6 +1293,16 @@ jobs:
           src/features/system-settings/maintenance/log-storage-summary.tsx
           src/features/system-settings/maintenance/__tests__/log-settings.test.tsx
 
+      - name: Test subscription code composition and filtered export
+        if: ${{ !cancelled() }}
+        run: >-
+          bun run test
+          src/features/redemption-codes/components/__tests__/redemptions-mutate-drawer.test.tsx
+          src/features/redemption-codes/components/__tests__/redemptions-export.test.tsx
+          src/features/subscriptions/__tests__/active-users.test.tsx
+          src/features/subscriptions/__tests__/user-subscriptions-dialog.test.tsx
+          src/features/wallet/__tests__/copy.test.tsx
+
       - name: Test
         if: ${{ !cancelled() }}
         run: |
@@ -1330,7 +1445,13 @@ jobs:
         working-directory: e2e/web
         run: bunx playwright install --with-deps chromium
 
+      - name: Run subscription codes real-browser acceptance
+        if: ${{ !cancelled() }}
+        working-directory: e2e/web
+        run: bun run test tests/subscription-codes.spec.ts
+
       - name: Run Playwright smoke suite
+        if: ${{ !cancelled() }}
         working-directory: e2e/web
         run: bun run test
 

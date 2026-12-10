@@ -7,12 +7,14 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/service/authz"
 	"github.com/gin-gonic/gin"
 	"github.com/glebarez/sqlite"
@@ -240,6 +242,213 @@ func TestRedemptionBatchLimit(t *testing.T) {
 				require.Error(t, db.Create(&duplicateClaim).Error, "unique claim must be enforced by the database")
 			})
 		}
+	}
+}
+
+func TestSubscriptionCodeManagement(t *testing.T) {
+	setupInvitationTest(t)
+	confirmPaymentComplianceForTest(t)
+	require.NoError(t, model.DB.AutoMigrate(&model.Redemption{}, &model.RedemptionBatchClaim{}, &model.SubscriptionPlan{}, &model.UserSubscription{}, &model.SubscriptionOrder{}))
+	require.NoError(t, model.LOG_DB.AutoMigrate(&model.Log{}))
+	plan := model.SubscriptionPlan{Title: "Launch Pro", Enabled: true, RedeemOnly: true, DurationUnit: model.SubscriptionDurationDay, DurationValue: 7, TotalAmount: 5000}
+	otherPlan := plan
+	otherPlan.Title = "Other plan"
+	require.NoError(t, model.DB.Create(&plan).Error)
+	require.NoError(t, model.DB.Create(&otherPlan).Error)
+	require.NoError(t, model.PurgeSubscriptionPlanCache())
+	t.Cleanup(func() { assert.NoError(t, model.PurgeSubscriptionPlanCache()) })
+	identity := service.AuthIdentity{UserID: 1}
+	var generated []string
+	var firstBatch string
+	for i, count := range []int{100, 1} {
+		payload, err := common.Marshal(map[string]any{"name": "launch", "count": count, "kind": "subscription", "subscription_plan_id": plan.Id, "limit_per_user": true, "generation_id": "launch-generation"})
+		require.NoError(t, err)
+		path := fmt.Sprintf("/api/redemption/?operation_id=launch:%d", i)
+		response := securityEnrollmentRequest(http.MethodPost, path, string(payload), "", identity, AddRedemption)
+		var result struct {
+			Success bool
+			Data    []string
+		}
+		require.NoError(t, common.Unmarshal(response.Body.Bytes(), &result))
+		require.True(t, result.Success, response.Body.String())
+		require.Len(t, result.Data, count)
+		generated = append(generated, result.Data...)
+		replay := securityEnrollmentRequest(http.MethodPost, path, string(payload), "", identity, AddRedemption)
+		var replayed struct {
+			Success  bool
+			Data     []string
+			Replayed bool
+		}
+		require.NoError(t, common.Unmarshal(replay.Body.Bytes(), &replayed))
+		require.True(t, replayed.Success)
+		assert.True(t, replayed.Replayed)
+		assert.Equal(t, result.Data, replayed.Data, "a retry recovers the same committed keys")
+		var row model.Redemption
+		require.NoError(t, model.DB.Where("name = ?", "launch").Order("id desc").First(&row).Error)
+		assert.Zero(t, row.Quota)
+		assert.Equal(t, plan.Id, row.SubscriptionPlanId)
+		require.NotEmpty(t, row.BatchId)
+		if i == 0 {
+			firstBatch = row.BatchId
+		}
+		assert.Equal(t, firstBatch, row.BatchId, "bounded chunks retain one per-generation allowance")
+	}
+	var count int64
+	require.NoError(t, model.DB.Model(&model.Redemption{}).Count(&count).Error)
+	assert.EqualValues(t, 101, count)
+	// Disabling a plan rejects a fresh chunk, but cannot strand keys from a
+	// previously committed chunk whose response was lost.
+	require.NoError(t, model.DB.Model(&plan).Update("enabled", false).Error)
+	replayBody := fmt.Sprintf(`{"name":"launch","count":100,"kind":"subscription","subscription_plan_id":%d,"limit_per_user":true,"generation_id":"launch-generation"}`, plan.Id)
+	replay := securityEnrollmentRequest(http.MethodPost, "/api/redemption/?operation_id=launch:0", replayBody, "", identity, AddRedemption)
+	var recovered struct {
+		Success  bool
+		Replayed bool
+		Data     []string
+	}
+	require.NoError(t, common.Unmarshal(replay.Body.Bytes(), &recovered))
+	require.True(t, recovered.Success, replay.Body.String())
+	assert.True(t, recovered.Replayed)
+	assert.Equal(t, generated[:100], recovered.Data)
+	fresh := securityEnrollmentRequest(http.MethodPost, "/api/redemption/?operation_id=disabled-plan", replayBody, "", identity, AddRedemption)
+	assert.False(t, decodeSecurityEnrollmentResponse(t, fresh).Success)
+	require.NoError(t, model.DB.Model(&model.Redemption{}).Count(&count).Error)
+	assert.EqualValues(t, 101, count, "a rejected fresh chunk creates no code")
+	require.NoError(t, model.DB.Model(&model.ManagementOperationBatch{}).Count(&count).Error)
+	assert.EqualValues(t, 2, count, "replay and failed generation create no extra operation")
+	require.NoError(t, model.DB.Model(&plan).Update("enabled", true).Error)
+	// Every create request stays bounded, even when the UI's total spans
+	// multiple operations. Reject invalid rewards without a batch or audit.
+	for _, payload := range []string{
+		fmt.Sprintf(`{"name":"oversized","count":101,"kind":"subscription","subscription_plan_id":%d}`, plan.Id),
+		`{"name":"missing","count":1,"kind":"subscription"}`,
+		fmt.Sprintf(`{"name":"wrong-kind","count":1,"kind":"quota","subscription_plan_id":%d,"quota":100}`, plan.Id),
+	} {
+		response := securityEnrollmentRequest(http.MethodPost, "/api/redemption/?operation_id=invalid-subscription", payload, "", identity, AddRedemption)
+		assert.False(t, decodeSecurityEnrollmentResponse(t, response).Success)
+	}
+	require.NoError(t, model.DB.Model(&model.Redemption{}).Count(&count).Error)
+	assert.EqualValues(t, 101, count)
+	// A changed plan or actor cannot reuse one committed chunk's identity.
+	conflict := fmt.Sprintf(`{"name":"launch","count":100,"kind":"subscription","subscription_plan_id":%d,"limit_per_user":true,"generation_id":"launch-generation"}`, otherPlan.Id)
+	response := securityEnrollmentRequest(http.MethodPost, "/api/redemption/?operation_id=launch:0", conflict, "", identity, AddRedemption)
+	assert.Equal(t, http.StatusConflict, response.Code)
+	assert.False(t, decodeSecurityEnrollmentResponse(t, response).Success)
+	conflict = fmt.Sprintf(`{"name":"launch","count":100,"kind":"subscription","subscription_plan_id":%d,"limit_per_user":true,"generation_id":"launch-generation"}`, plan.Id)
+	response = securityEnrollmentRequest(http.MethodPost, "/api/redemption/?operation_id=launch:0", conflict, "", service.AuthIdentity{UserID: 2}, AddRedemption)
+	assert.Equal(t, http.StatusConflict, response.Code)
+	assert.False(t, decodeSecurityEnrollmentResponse(t, response).Success)
+	quota := model.Redemption{Name: "legacy", Key: common.GetUUID(), Quota: 50}
+	require.NoError(t, quota.Insert())
+	other := model.Redemption{Name: "other", Key: common.GetUUID(), Kind: "subscription", SubscriptionPlanId: otherPlan.Id}
+	require.NoError(t, other.Insert())
+	var row model.Redemption
+	require.NoError(t, model.DB.Where("name = ?", "launch").First(&row).Error)
+	update, err := common.Marshal(map[string]any{"id": row.Id, "name": "renamed", "quota": 999, "kind": "quota", "subscription_plan_id": otherPlan.Id})
+	require.NoError(t, err)
+	response = securityEnrollmentRequest(http.MethodPut, "/api/redemption/", string(update), "", identity, UpdateRedemption)
+	require.True(t, decodeSecurityEnrollmentResponse(t, response).Success)
+	var updated model.Redemption
+	require.NoError(t, model.DB.First(&updated, row.Id).Error)
+	assert.Equal(t, "subscription", updated.Kind)
+	assert.Equal(t, plan.Id, updated.SubscriptionPlanId)
+	assert.Zero(t, updated.Quota)
+
+	for _, selection := range []struct {
+		query string
+		want  int
+	}{
+		{query: "kind=quota", want: 1},
+		{query: "kind=subscription&subscription_plan_id=" + fmt.Sprint(plan.Id), want: 101},
+		{query: "kind=subscription&subscription_plan_id=" + fmt.Sprint(otherPlan.Id), want: 1},
+	} {
+		response := securityEnrollmentRequest(http.MethodGet, "/api/redemption/?page_size=100&"+selection.query, "", "", identity, GetAllRedemptions)
+		var result struct {
+			Success bool
+			Data    struct {
+				Total int
+				Items []model.Redemption
+			}
+		}
+		require.NoError(t, common.Unmarshal(response.Body.Bytes(), &result))
+		require.True(t, result.Success, response.Body.String())
+		assert.Equal(t, selection.want, result.Data.Total)
+		export := securityEnrollmentRequest(http.MethodGet, "/api/redemption/export?format=md&"+selection.query, "", "", identity, ExportRedemptions)
+		assert.Contains(t, export.Header().Get("Content-Type"), "text/markdown")
+		assert.Len(t, strings.Split(strings.TrimSpace(export.Body.String()), "\n"), selection.want+2)
+		if selection.want == 101 {
+			assert.Contains(t, export.Body.String(), "Subscription")
+			assert.Contains(t, export.Body.String(), plan.Title)
+			assert.Contains(t, export.Body.String(), generated[0])
+			assert.NotContains(t, export.Body.String(), quota.Key)
+			assert.NotContains(t, export.Body.String(), other.Key)
+		}
+	}
+	for _, query := range []string{"kind=unknown", "subscription_plan_id=0", "subscription_plan_id=invalid"} {
+		for _, endpoint := range []struct {
+			path    string
+			handler gin.HandlerFunc
+		}{
+			{path: "/api/redemption/export?", handler: ExportRedemptions},
+			{path: "/api/redemption/?", handler: GetAllRedemptions},
+		} {
+			response := securityEnrollmentRequest(http.MethodGet, endpoint.path+query, "", "", identity, endpoint.handler)
+			assert.False(t, decodeSecurityEnrollmentResponse(t, response).Success, "invalid filters never widen a selection")
+		}
+	}
+	// The public wallet endpoint preserves the numeric quota contract and
+	// adds reward metadata for subscription callers, including zero quota.
+	for _, reward := range []struct {
+		key    string
+		kind   string
+		quota  int
+		planID int
+	}{
+		{key: quota.Key, kind: model.RedemptionKindQuota, quota: 50},
+		{key: generated[0], kind: model.RedemptionKindSubscription, planID: plan.Id},
+	} {
+		payload, err := common.Marshal(map[string]any{"key": reward.key})
+		require.NoError(t, err)
+		response := securityEnrollmentRequest(http.MethodPost, "/api/user/topup", string(payload), "", identity, TopUp)
+		var result struct {
+			Success            bool
+			Data               int
+			Kind               string
+			SubscriptionPlanID int `json:"subscription_plan_id"`
+		}
+		require.NoError(t, common.Unmarshal(response.Body.Bytes(), &result))
+		require.True(t, result.Success, response.Body.String())
+		assert.Equal(t, reward.quota, result.Data)
+		assert.Equal(t, reward.kind, result.Kind)
+		assert.Equal(t, reward.planID, result.SubscriptionPlanID)
+	}
+	_, err = model.Redeem(generated[100], identity.UserID)
+	assert.ErrorIs(t, err, model.ErrRedeemFailed, "one allowance spans every bounded generation chunk")
+	var unclaimed model.Redemption
+	require.NoError(t, model.DB.Where(map[string]any{"key": generated[100]}).First(&unclaimed).Error)
+	assert.Equal(t, common.RedemptionCodeStatusEnabled, unclaimed.Status)
+	var rewardLogs []model.Log
+	require.NoError(t, model.LOG_DB.Where("user_id = ?", identity.UserID).Find(&rewardLogs).Error)
+	require.Len(t, rewardLogs, 2, "quota and subscription each record one successful reward; failures record no reward")
+	for _, entry := range rewardLogs {
+		for _, key := range append(generated, quota.Key) {
+			assert.NotContains(t, entry.Content+entry.Other, key)
+		}
+	}
+	for _, handler := range []gin.HandlerFunc{SubscriptionRequestBalancePay, SubscriptionRequestStripePay, SubscriptionRequestCreemPay, SubscriptionRequestEpay, SubscriptionRequestWaffoPancakePay} {
+		payload := fmt.Sprintf(`{"plan_id":%d}`, plan.Id)
+		response := securityEnrollmentRequest(http.MethodPost, "/api/subscription/pay", payload, "", identity, handler)
+		assert.False(t, decodeSecurityEnrollmentResponse(t, response).Success)
+		assert.Contains(t, response.Body.String(), "This plan is available only through redemption codes")
+	}
+	require.NoError(t, model.DB.Model(&model.SubscriptionOrder{}).Count(&count).Error)
+	assert.Zero(t, count, "code-only plans create no payment orders")
+	var audits []model.AuditEventOutbox
+	require.NoError(t, model.DB.Find(&audits).Error)
+	encoded, err := common.Marshal(audits)
+	require.NoError(t, err)
+	for _, key := range generated {
+		assert.NotContains(t, string(encoded), key)
 	}
 }
 

@@ -52,6 +52,13 @@ type releasedMigrationManifest struct {
 	QuotaDataID       int      `json:"quota_data_id"`
 }
 
+type subscriptionCodeMigrationManifest struct {
+	Database string                                                  `json:"database"`
+	Stage    string                                                  `json:"stage"`
+	Tables   []migrationTableSnapshot                                `json:"tables"`
+	Columns  map[string][]requestErrorMonitorMigrationColumnSnapshot `json:"columns"`
+}
+
 type usageMigrationTable struct {
 	name    string
 	values  map[string]any
@@ -192,12 +199,14 @@ func main() {
 	}
 	fmt.Printf("database=%s version=%s log_database=%s shared=%t phase=%s\n", common.MainDatabaseType(), version, expectedLogDialect, shared, phase)
 	verifyRequestErrorMonitorMigration(phase, shared, logTables)
+	verifyChannelCapacityMigration(phase, shared, logTables)
 
 	if phase == "seed" {
 		if _, err := os.Stat(allocationManifestPath()); !os.IsNotExist(err) {
 			fail("allocation seed requires a new manifest: %v", err)
 		}
 		seedReleasedRows()
+		verifySubscriptionCodeMigration(phase, shared, logTables)
 		if shared {
 			seedReleasedAllocations()
 		}
@@ -206,6 +215,7 @@ func main() {
 	if strings.HasPrefix(phase, "upgrade-") {
 		verifyCurrentMigration()
 	}
+	verifySubscriptionCodeMigration(phase, shared, logTables)
 	verifyUsageMigration(strings.HasSuffix(phase, "-first"), shared, logTables)
 	// Allocation/audit preservation uses each shared relational topology.
 	// Separate LOG_DB scenarios retain the independent statistics matrix.
@@ -215,6 +225,240 @@ func main() {
 		}
 		verifyAllocationMigration()
 	}
+}
+
+// Use physical tables so this same probe compiles against releases predating
+// durable capacity policies. The seeded boot state must survive both startups.
+func verifyChannelCapacityMigration(phase string, shared bool, logTables []string) {
+	manifestPath := os.Getenv("REDEMPTION_INDEX_MANIFEST") + ".channel-capacity.json"
+	var previous []migrationTableSnapshot
+	if phase != "seed" && phase != "fresh-first" {
+		encoded, err := os.ReadFile(manifestPath)
+		if err != nil {
+			fail("read channel capacity migration manifest: %v", err)
+		}
+		if err := common.Unmarshal(encoded, &previous); err != nil {
+			fail("decode channel capacity migration manifest: %v", err)
+		}
+	}
+	tables := []string{"channel_capacity_policies", "channel_capacity_participants"}
+	policyExists := model.DB.Migrator().HasTable(tables[0])
+	participantExists := model.DB.Migrator().HasTable(tables[1])
+	if policyExists != participantExists || phase != "seed" && !policyExists {
+		fail("channel capacity startup must create both primary tables")
+	}
+	current := make([]migrationTableSnapshot, 0, len(tables))
+	for i, table := range tables {
+		if !shared && slices.Contains(logTables, table) {
+			fail("primary-only channel capacity table %s was created in LOG_DB", table)
+		}
+		if !policyExists {
+			continue
+		}
+		primary := []string{"channel_id"}
+		required := []string{"channel_id", "generation", "fingerprint", "pending_fingerprint"}
+		if i == 1 {
+			primary = []string{"boot_id", "channel_id"}
+			required = []string{"channel_id", "boot_id", "active", "retired"}
+		}
+		snapshot := readMigrationTable(table, primary...)
+		if !slices.Equal(snapshot.PrimaryKeys, primary) {
+			fail("channel capacity table %s changed primary identity: %v", table, snapshot.PrimaryKeys)
+		}
+		for _, column := range required {
+			if !slices.Contains(snapshot.Columns, column) {
+				fail("channel capacity table %s is missing %s", table, column)
+			}
+		}
+		if len(previous) == 0 {
+			if len(snapshot.Rows) != 0 {
+				fail("first channel capacity startup must not invent active boots or policy rows")
+			}
+			// No foreign key is imposed: a retained retired boot can outlive its
+			// channel. Preserve this durable fence and a distinct active epoch.
+			rows := []map[string]any{{"channel_id": 2000000001, "generation": 7, "fingerprint": strings.Repeat("a", 64), "pending_fingerprint": strings.Repeat("b", 64)}}
+			if i == 1 {
+				rows = []map[string]any{
+					{"channel_id": 2000000001, "boot_id": "11111111-1111-4111-8111-111111111111", "active": true, "retired": false},
+					{"channel_id": 2000000001, "boot_id": "22222222-2222-4222-8222-222222222222", "active": false, "retired": true},
+				}
+			}
+			for _, row := range rows {
+				if err := model.DB.Table(table).Create(&row).Error; err != nil {
+					fail("seed durable channel capacity state: %v", err)
+				}
+			}
+			snapshot = readMigrationTable(table, primary...)
+		} else {
+			if len(previous) != len(tables) || previous[i].Table != table {
+				fail("incomplete channel capacity migration manifest")
+			}
+			if !slices.Equal(previous[i].Columns, snapshot.Columns) || !reflect.DeepEqual(previous[i].Indexes, snapshot.Indexes) {
+				fail("channel capacity schema changed across startup: %s", table)
+			}
+			assertMigrationTable(previous[i], snapshot, 0)
+		}
+		assertMigrationConstraints(snapshot)
+		assertMigrationTable(snapshot, readMigrationTable(table, primary...), 0)
+		current = append(current, snapshot)
+	}
+	encoded, err := common.Marshal(current)
+	if err != nil {
+		fail("encode channel capacity migration manifest: %v", err)
+	}
+	if err := os.WriteFile(manifestPath, encoded, 0600); err != nil {
+		fail("write channel capacity migration manifest: %v", err)
+	}
+	fmt.Printf("verified durable channel capacity migration phase=%s tables=%d active_and_retired_preserved=%t\n", phase, len(current), len(current) == 2)
+}
+
+// The same probe runs in the actual latest release. Maps/physical columns
+// deliberately avoid every newly added Go field so that checkout still builds.
+func verifySubscriptionCodeMigration(phase string, shared bool, logTables []string) {
+	path := os.Getenv("REDEMPTION_INDEX_MANIFEST") + ".subscription-codes.json"
+	previous := subscriptionCodeMigrationManifest{}
+	first := strings.HasSuffix(phase, "-first")
+	initial := phase == "seed" || phase == "fresh-first"
+	if !initial {
+		data, err := os.ReadFile(path)
+		if err != nil {
+			fail("read subscription code migration manifest: %v", err)
+		}
+		if err := common.Unmarshal(data, &previous); err != nil {
+			fail("decode subscription code migration manifest: %v", err)
+		}
+		expected := "first_verified"
+		if phase == "upgrade-first" {
+			expected = "released_seeded"
+		}
+		if previous.Database != string(common.MainDatabaseType()) || previous.Stage != expected || len(previous.Tables) != 2 {
+			fail("invalid subscription code migration manifest identity or phase")
+		}
+	} else {
+		if _, err := os.Stat(path); !os.IsNotExist(err) {
+			fail("subscription code first phase requires a new manifest: %v", err)
+		}
+		// Use only fields present before this feature, including a real plan
+		// whose pre-existing balance policy and duration must survive startup.
+		plan := map[string]any{"title": "migration-legacy-plan", "subtitle": "retained plan", "price_amount": 2.5, "currency": "USD", "duration_unit": "day", "duration_value": 7, "enabled": true, "allow_balance_pay": true, "max_purchase_per_user": 2, "total_amount": int64(5000), "upgrade_group": "vip", "quota_reset_period": "daily", "created_at": int64(1700000000), "updated_at": int64(1700000000)}
+		if err := model.DB.Table("subscription_plans").Create(&plan).Error; err != nil {
+			fail("seed legacy subscription plan: %v", err)
+		}
+		if phase == "fresh-first" {
+			row := map[string]any{"user_id": 41, "key": strings.Repeat("3", 32), "name": "migration-quota-code", "status": 1, "quota": 275, "created_time": int64(1700000001)}
+			if err := model.DB.Table("redemptions").Create(&row).Error; err != nil {
+				fail("seed fresh quota compatibility row: %v", err)
+			}
+		}
+	}
+	current := subscriptionCodeMigrationManifest{Database: string(common.MainDatabaseType()), Stage: "first_verified", Columns: map[string][]requestErrorMonitorMigrationColumnSnapshot{}}
+	for i, table := range []string{"redemptions", "subscription_plans"} {
+		if !shared && slices.Contains(logTables, table) {
+			fail("primary-only subscription code table %s exists in LOG_DB", table)
+		}
+		snapshot := readMigrationTable(table)
+		columns := readRequestErrorMonitorMigrationColumns(table)
+		if !initial {
+			assertMigrationTable(previous.Tables[i], snapshot, 0)
+			for _, old := range previous.Columns[table] {
+				if !slices.Contains(columns, old) {
+					fail("subscription code migration changed existing column metadata: %s.%s", table, old.Name)
+				}
+			}
+			if !first && (!reflect.DeepEqual(previous.Tables[i], snapshot) || !slices.Equal(previous.Columns[table], columns)) {
+				fail("second startup changed subscription code rows, schema, defaults or indexes in %s", table)
+			}
+		}
+		if phase != "seed" {
+			required := []string{"redeem_only"}
+			if table == "redemptions" {
+				required = []string{"kind", "subscription_plan_id"}
+			}
+			for _, column := range required {
+				if !slices.Contains(snapshot.Columns, column) {
+					fail("subscription code migration is missing %s.%s", table, column)
+				}
+			}
+			for _, row := range snapshot.Rows {
+				if table == "redemptions" {
+					kind := row["kind"]
+					legacyDefault := phase == "fresh-first" || phase == "upgrade-first" && !slices.Contains(previous.Tables[i].Columns, "kind")
+					if legacyDefault && kind != nil && *kind != "" && *kind != "quota" {
+						fail("a pre-feature redemption stopped being a quota code")
+					}
+					if kind != nil && *kind != "" && *kind != "quota" && *kind != "subscription" {
+						fail("invalid migrated redemption kind")
+					}
+					if kind == nil || *kind == "" || *kind == "quota" {
+						if plan := row["subscription_plan_id"]; plan != nil && *plan != "0" {
+							fail("legacy quota code acquired a plan")
+						}
+					}
+				} else if row["title"] != nil && *row["title"] == "migration-legacy-plan" {
+					if value := row["redeem_only"]; value != nil && *value != "0" && *value != "false" {
+						fail("legacy plan stopped allowing ordinary purchasing")
+					}
+				}
+			}
+		}
+		assertMigrationConstraints(snapshot)
+		current.Tables = append(current.Tables, snapshot)
+		current.Columns[table] = columns
+	}
+	if first {
+		// Exercise new values after the first startup. Their retention and full
+		// physical metadata are checked by the second real InitDB/InitLogDB.
+		var planID int
+		if err := model.DB.Table("subscription_plans").Select("id").Where("title = ?", "migration-legacy-plan").Scan(&planID).Error; err != nil || planID <= 0 {
+			fail("read legacy subscription plan identity: %v", err)
+		}
+		plan := map[string]any{"title": "migration-code-only-plan", "price_amount": 3, "currency": "USD", "duration_unit": "day", "duration_value": 7, "enabled": true, "redeem_only": true, "total_amount": int64(9000)}
+		if err := model.DB.Table("subscription_plans").Create(&plan).Error; err != nil {
+			fail("seed code-only subscription policy: %v", err)
+		}
+		if err := model.DB.Table("subscription_plans").Select("id").Where("title = ?", "migration-code-only-plan").Scan(&planID).Error; err != nil || planID <= 0 {
+			fail("read code-only subscription plan identity: %v", err)
+		}
+		row := map[string]any{"user_id": 41, "key": strings.Repeat("4", 32), "name": "migration-subscription", "status": 1, "quota": 0, "kind": "subscription", "subscription_plan_id": planID, "created_time": int64(1700000002)}
+		if err := model.DB.Table("redemptions").Create(&row).Error; err != nil {
+			fail("seed subscription code: %v", err)
+		}
+		for i, table := range []string{"redemptions", "subscription_plans"} {
+			current.Tables[i] = readMigrationTable(table)
+			assertMigrationConstraints(current.Tables[i])
+		}
+		var stored struct {
+			Kind               string
+			SubscriptionPlanId int
+			Quota              int
+		}
+		if err := model.DB.Table("redemptions").Where(map[string]any{"key": strings.Repeat("4", 32)}).Take(&stored).Error; err != nil {
+			fail("read new subscription code: %v", err)
+		}
+		if stored.Kind != "subscription" || stored.SubscriptionPlanId != planID || stored.Quota != 0 {
+			fail("subscription code fields did not persist exactly")
+		}
+		var policy struct{ RedeemOnly bool }
+		if err := model.DB.Table("subscription_plans").Where("id = ?", planID).Take(&policy).Error; err != nil || !policy.RedeemOnly {
+			fail("code-only policy did not persist: %v", err)
+		}
+		if kind := current.Tables[0].Rows[len(current.Tables[0].Rows)-1]["kind"]; kind == nil || *kind != "subscription" {
+			fail("subscription code kind did not survive the first startup write")
+		}
+	}
+	if phase == "seed" {
+		current.Stage = "released_seeded"
+	}
+	if initial || first {
+		data, err := common.Marshal(current)
+		if err != nil {
+			fail("encode subscription code migration manifest: %v", err)
+		}
+		if err := os.WriteFile(path, data, 0o600); err != nil {
+			fail("write subscription code migration manifest: %v", err)
+		}
+	}
+	fmt.Printf("verified subscription codes phase=%s additive_schema=true legacy_quota=true ordinary_purchase_default=true rows_indexes_constraints_preserved=true primary_only=%t\n", phase, !shared)
 }
 
 // Maps and physical table names keep this probe buildable in the released
@@ -1310,6 +1554,18 @@ func seedReleasedAllocations() {
 					fail("seed allocation %s: %v", column.Name(), result.Error)
 				}
 			}
+		case "max_concurrent_requests":
+			for i, entry := range entries {
+				var value any
+				if i == 1 {
+					value = 0
+				} else if i == 2 {
+					value = 3
+				}
+				if err := model.DB.Table("channel_key_entries").Where("id = ?", entry.Id).Update("max_concurrent_requests", value).Error; err != nil {
+					fail("seed allocation concurrency: %v", err)
+				}
+			}
 		case "upstream_protocol":
 			assertSeededUpstreamProtocolValues(channel.Id)
 		}
@@ -1445,7 +1701,10 @@ func writeAllocationManifest(manifest allocationMigrationManifest) {
 	}
 }
 
-func readMigrationTable(table string) migrationTableSnapshot {
+func readMigrationTable(table string, expectedPrimary ...string) migrationTableSnapshot {
+	if len(expectedPrimary) == 0 {
+		expectedPrimary = []string{"id"}
+	}
 	columns, err := model.DB.Migrator().ColumnTypes(table)
 	if err != nil {
 		fail("inspect %s columns: %v", table, err)
@@ -1459,8 +1718,8 @@ func readMigrationTable(table string) migrationTableSnapshot {
 	}
 	slices.Sort(result.Columns)
 	slices.Sort(result.PrimaryKeys)
-	if !slices.Equal(result.PrimaryKeys, []string{"id"}) {
-		fail("%s must retain its id primary key; got %v", table, result.PrimaryKeys)
+	if !slices.Equal(result.PrimaryKeys, expectedPrimary) {
+		fail("%s must retain primary key %v; got %v", table, expectedPrimary, result.PrimaryKeys)
 	}
 	indexes, err := model.DB.Migrator().GetIndexes(table)
 	if err != nil {
@@ -1535,7 +1794,11 @@ ORDER BY index_class.relname`, table).Scan(&catalog).Error; err != nil {
 
 	// Read raw stored columns, including optional future fields. String/NULL
 	// cells avoid float64 ID/quota loss when a JSON manifest crosses binaries.
-	rows, err := model.DB.Table(table).Order("id").Rows()
+	query := model.DB.Table(table)
+	for _, column := range expectedPrimary {
+		query = query.Order(column)
+	}
+	rows, err := query.Rows()
 	if err != nil {
 		fail("read %s rows: %v", table, err)
 	}
@@ -1742,6 +2005,92 @@ func assertAndExerciseAllocationText(manifest allocationMigrationManifest, colum
 		}
 	}
 	fmt.Printf("verified allocation %s: nullable_TEXT=true unicode_characters=%d unicode_bytes=%d representative_updates=%d\n", column, utf8.RuneCountInString(unicodeText), len(unicodeText), updates)
+}
+
+func assertAndExerciseAllocationConcurrency(manifest allocationMigrationManifest) {
+	var released migrationTableSnapshot
+	for _, table := range manifest.Released {
+		if table.Table == "channel_key_entries" {
+			released = table
+			break
+		}
+	}
+	before := readMigrationTable("channel_key_entries")
+	if !slices.Contains(before.Columns, "max_concurrent_requests") {
+		fail("current startup did not add allocation concurrency")
+	}
+	columns, err := model.DB.Migrator().ColumnTypes("channel_key_entries")
+	if err != nil {
+		fail("inspect concurrency schema: %v", err)
+	}
+	for _, column := range columns {
+		if column.Name() == "max_concurrent_requests" {
+			nullable, known := column.Nullable()
+			if !known || !nullable {
+				fail("allocation concurrency must be nullable")
+			}
+		}
+	}
+	expected := before
+	expected.Rows = make([]map[string]*string, len(before.Rows))
+	seed := manifest.Stage == "seeded" && !slices.Contains(released.Columns, "max_concurrent_requests")
+	updates := 0
+	for i, row := range before.Rows {
+		expected.Rows[i] = maps.Clone(row)
+		if !seed || row["channel_id"] == nil || *row["channel_id"] != strconv.Itoa(manifest.ChannelID) {
+			continue
+		}
+		if row["max_concurrent_requests"] != nil {
+			fail("legacy allocation concurrency must start as SQL NULL")
+		}
+		if row["retired_at"] == nil || *row["retired_at"] != "0" || row["position"] == nil {
+			continue
+		}
+		value := ""
+		switch *row["position"] {
+		case "1":
+			value = "0"
+		case "2":
+			value = "3"
+		default:
+			continue
+		}
+		if row["id"] == nil {
+			fail("concurrency fixture lost stable allocation ID")
+		}
+		result := model.DB.Table("channel_key_entries").Where("id = ? AND channel_id = ?", *row["id"], manifest.ChannelID).Update("max_concurrent_requests", value)
+		if result.Error != nil || result.RowsAffected != 1 {
+			fail("save allocation concurrency: rows=%d error=%v", result.RowsAffected, result.Error)
+		}
+		expected.Rows[i]["max_concurrent_requests"] = &value
+		updates++
+	}
+	if seed && updates != 2 {
+		fail("expected exactly two current concurrency writes, got %d", updates)
+	}
+	current := readMigrationTable("channel_key_entries")
+	assertMigrationTable(expected, current, 0)
+	var nulls, zero, positive int
+	for _, row := range current.Rows {
+		if row["channel_id"] == nil || *row["channel_id"] != strconv.Itoa(manifest.ChannelID) {
+			continue
+		}
+		value := row["max_concurrent_requests"]
+		switch {
+		case value == nil:
+			nulls++
+		case *value == "0":
+			zero++
+		case *value == "3":
+			positive++
+		default:
+			fail("unexpected allocation concurrency %s", *value)
+		}
+	}
+	if nulls == 0 || zero != 1 || positive != 1 {
+		fail("concurrency fixture lost inheritance/zero/positive: null=%d zero=%d positive=%d", nulls, zero, positive)
+	}
+	fmt.Printf("verified allocation concurrency: nullable=true inherited=%d unlimited=%d finite=%d writes=%d\n", nulls, zero, positive, updates)
 }
 
 func assertSeededUpstreamProtocolValues(channelID int) {
@@ -1984,6 +2333,7 @@ func verifyAllocationMigration() {
 		assertAndExerciseUpstreamProtocols(manifest)
 		assertAndExerciseAllocationText(manifest, "name", allocationUnicodeName())
 		assertAndExerciseAllocationText(manifest, "remark", allocationUnicodeRemark())
+		assertAndExerciseAllocationConcurrency(manifest)
 		beforeMapping := readMigrationTable("channel_key_entries")
 		// Table maps update exactly one column and cannot accidentally rewrite
 		// a current struct's default fields, protocol, revision or timestamps.
@@ -2006,6 +2356,7 @@ func verifyAllocationMigration() {
 		// No writes after first-current verification.
 		assertAndExerciseAllocationText(manifest, "name", allocationUnicodeName())
 		assertAndExerciseAllocationText(manifest, "remark", allocationUnicodeRemark())
+		assertAndExerciseAllocationConcurrency(manifest)
 		for _, first := range manifest.AfterFirst {
 			current := readMigrationTable(first.Table)
 			if first.Table == "channel_key_entries" {

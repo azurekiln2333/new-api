@@ -19,8 +19,6 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
-	"gorm.io/gorm/clause"
-	"gorm.io/gorm/logger"
 )
 
 func GetCodexChannelUsage(c *gin.Context) {
@@ -70,6 +68,17 @@ type codexWhamDispatch struct {
 }
 
 func (dispatch *codexWhamDispatch) send(request *http.Request) (*http.Response, error) {
+	current, err := model.ReadChannelKeyEntriesSnapshot(request.Context(), dispatch.channel.Id)
+	if err != nil {
+		return nil, errors.New("channel not found")
+	}
+	if current.Type != constant.ChannelTypeCodex {
+		return nil, errors.New("channel type is not Codex")
+	}
+	if current.ChannelInfo.IsMultiKey {
+		return nil, errors.New("multi-key channel is not supported")
+	}
+	dispatch.channel = current
 	return service.DoChannelManagementRequest(service.ChannelManagementCall{
 		Request:    request,
 		Settings:   dispatch.channel.GetSetting(),
@@ -80,6 +89,9 @@ func (dispatch *codexWhamDispatch) send(request *http.Request) (*http.Response, 
 		Reload: func() (*http.Request, dto.ChannelSettings, error) {
 			return dispatch.reload(request)
 		},
+		ReloadAllocation: func() (model.ChannelAllocation, error) {
+			return service.DiagnosticChannelAllocation(dispatch.channel, 0, request.Context())
+		},
 	})
 }
 
@@ -88,8 +100,8 @@ func (dispatch *codexWhamDispatch) send(request *http.Request) (*http.Response, 
 // expanded against an older access token. Disabled channels remain usable for
 // explicit administrator recovery; deletion/type/multi-key changes do not.
 func (dispatch *codexWhamDispatch) reload(template *http.Request) (*http.Request, dto.ChannelSettings, error) {
-	var current model.Channel
-	if err := model.DB.WithContext(template.Context()).First(&current, "id = ?", dispatch.channel.Id).Error; err != nil {
+	current, err := model.ReadChannelKeyEntriesSnapshot(template.Context(), dispatch.channel.Id)
+	if err != nil {
 		return nil, dto.ChannelSettings{}, errors.New("channel not found")
 	}
 	if current.Type != constant.ChannelTypeCodex {
@@ -134,13 +146,13 @@ func (dispatch *codexWhamDispatch) reload(template *http.Request) (*http.Request
 	}
 	fresh.Header.Set("Authorization", "Bearer "+accessToken)
 	fresh.Header.Set("ChatGPT-Account-Id", accountID)
-	if err := applyFetchModelsHeaderOverrides(&current, accessToken, fresh.Header); err != nil {
+	if err := applyFetchModelsHeaderOverrides(current, accessToken, fresh.Header); err != nil {
 		if fresh.Body != nil {
 			_ = fresh.Body.Close()
 		}
 		return nil, dto.ChannelSettings{}, errors.New("Invalid channel header override")
 	}
-	dispatch.channel, dispatch.oauthKey = &current, credential
+	dispatch.channel, dispatch.oauthKey = current, credential
 	return fresh, current.GetSetting(), nil
 }
 
@@ -155,36 +167,19 @@ func (dispatch *codexWhamDispatch) persistRefreshedCredential(ctx context.Contex
 	if err != nil {
 		return false
 	}
-	// Credential identity is byte-exact, independent of the column collation.
-	// MySQL text equality can fold case and ignore trailing spaces; use binary
-	// strings there, with explicit bytewise collations on the other dialects.
-	keyMatch := clause.Expr{
-		SQL:  "? = ?",
-		Vars: []any{clause.Column{Name: "key"}, dispatch.refreshedSourceKey},
-	}
-	switch {
-	case common.UsingMainDatabase(common.DatabaseTypeMySQL):
-		keyMatch.SQL = "CAST(? AS BINARY) = CAST(? AS BINARY)"
-	case common.UsingMainDatabase(common.DatabaseTypePostgreSQL):
-		keyMatch.SQL = `? COLLATE "C" = ?`
-	case common.UsingMainDatabase(common.DatabaseTypeSQLite):
-		keyMatch.SQL = "? COLLATE BINARY = ?"
-	}
-	// Both predicates and the update contain usable credentials. Discard SQL
-	// logging even when the shared database was put into debug mode. The key
-	// identifier is dialect-quoted by GORM; the source value stays parameterized.
-	result := model.DB.WithContext(ctx).Session(&gorm.Session{Logger: logger.Discard}).
-		Model(&model.Channel{}).
-		Where(map[string]any{
-			"id":   dispatch.channel.Id,
-			"type": constant.ChannelTypeCodex,
-		}).Where(keyMatch).Update("key", string(encoded))
-	stored := result.Error == nil && result.RowsAffected > 0
-	if stored {
-		model.BumpSyncTopic(model.SyncTopicChannels)
-	}
+	// The locked allocation mutation keeps channels.key and its authoritative
+	// allocation in sync. Byte-exact comparison in Go is independent of SQL
+	// collations, and the shared mutation suppresses credential SQL logging.
+	_, err = model.MutateChannelKeyEntries(ctx, dispatch.channel.Id, 0, func(_ *gorm.DB, current *model.Channel, entries []model.ChannelKeyEntry) ([]model.ChannelKeyEntry, []model.ChannelKeyEntry, error) {
+		if current.Type != constant.ChannelTypeCodex || current.ChannelInfo.IsMultiKey || current.Key != dispatch.refreshedSourceKey || len(entries) != 1 || entries[0].Key != dispatch.refreshedSourceKey {
+			return nil, nil, service.ErrCodexCredentialSourceChanged
+		}
+		entries[0].Key = string(encoded)
+		entries[0].ConfigRevision++
+		return entries, nil, nil
+	})
 	model.InitChannelCache()
-	return stored
+	return err == nil
 }
 
 func fetchCodexChannelWhamData(

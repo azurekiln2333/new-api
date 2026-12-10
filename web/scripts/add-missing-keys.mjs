@@ -2527,6 +2527,7 @@ const modelPriorityGuideTranslations = {
     'Model priority overrides channel priority for models with a saved model order.':
       'Model priority overrides channel priority for models with a saved model order.',
     'Model priority': 'Model priority',
+    'Model priority override': 'Model priority override',
     'Model + group': 'Model + group',
     'Model + all groups': 'Model + all groups',
     'Channel priority': 'Channel priority',
@@ -2545,6 +2546,7 @@ const modelPriorityGuideTranslations = {
     'Model priority overrides channel priority for models with a saved model order.':
       '已设置模型优先级的模型会优先使用模型优先级，而不是渠道优先级。',
     'Model priority': '模型优先级',
+    'Model priority override': '模型优先级覆盖',
     'Model + group': '模型 + 分组',
     'Model + all groups': '模型 + 所有分组',
     'Channel priority': '渠道优先级',
@@ -2563,6 +2565,7 @@ const modelPriorityGuideTranslations = {
     'Model priority overrides channel priority for models with a saved model order.':
       '已設定模型優先級的模型會優先使用模型優先級，而不是通道優先級。',
     'Model priority': '模型優先級',
+    'Model priority override': '模型優先級覆寫',
     'Model + group': '模型 + 群組',
     'Model + all groups': '模型 + 所有群組',
     'Channel priority': '通道優先級',
@@ -2581,6 +2584,7 @@ const modelPriorityGuideTranslations = {
     'Model priority overrides channel priority for models with a saved model order.':
       'Pour les modèles avec un ordre enregistré, la priorité du modèle remplace celle du canal.',
     'Model priority': 'Priorité du modèle',
+    'Model priority override': 'Priorité du modèle personnalisée',
     'Model + group': 'Modèle + groupe',
     'Model + all groups': 'Modèle + tous les groupes',
     'Channel priority': 'Priorité du canal',
@@ -2600,6 +2604,7 @@ const modelPriorityGuideTranslations = {
     'Model priority overrides channel priority for models with a saved model order.':
       '優先順位を設定したモデルでは、モデルの優先順位がチャンネルの優先順位より優先されます。',
     'Model priority': 'モデルの優先順位',
+    'Model priority override': 'モデル優先順位の上書き',
     'Model + group': 'モデル + グループ',
     'Model + all groups': 'モデル + 全グループ',
     'Channel priority': 'チャンネルの優先順位',
@@ -2618,6 +2623,7 @@ const modelPriorityGuideTranslations = {
     'Model priority overrides channel priority for models with a saved model order.':
       'Для моделей с сохранённым порядком приоритет модели заменяет приоритет канала.',
     'Model priority': 'Приоритет модели',
+    'Model priority override': 'Приоритет модели переопределён',
     'Model + group': 'Модель + группа',
     'Model + all groups': 'Модель + все группы',
     'Channel priority': 'Приоритет канала',
@@ -2637,6 +2643,7 @@ const modelPriorityGuideTranslations = {
     'Model priority overrides channel priority for models with a saved model order.':
       'Với mô hình đã lưu thứ tự, độ ưu tiên của mô hình thay thế độ ưu tiên của kênh.',
     'Model priority': 'Độ ưu tiên mô hình',
+    'Model priority override': 'Ghi đè độ ưu tiên mô hình',
     'Model + group': 'Mô hình + nhóm',
     'Model + all groups': 'Mô hình + tất cả nhóm',
     'Channel priority': 'Độ ưu tiên kênh',
@@ -2657,6 +2664,241 @@ const modelPriorityGuideTranslations = {
 for (const locale of followUpTranslationLocales) {
   Object.assign(newKeys[locale], modelPriorityGuideTranslations[locale])
 }
+
+const rawLogCapacityTranslations = {
+  en: {
+    'Request content capacity (GB)': 'Request content capacity (GB)',
+    'Zero disables the capacity limit. 1 GB is 1,000,000,000 captured bytes. Capacity and day retention remove the oldest eligible content independently.':
+      'Zero disables the capacity limit. 1 GB is 1,000,000,000 captured bytes. Capacity and day retention remove the oldest eligible content independently.',
+    'Captured request content: {{used}}, measured {{time}}':
+      'Captured request content: {{used}}, measured {{time}}',
+    'Request content capacity: {{limit}}':
+      'Request content capacity: {{limit}}',
+    'Request content usage has not been measured on this node':
+      'Request content usage has not been measured on this node',
+    'Capacity counts original captured JSON bytes. Database allocation is shown separately below.':
+      'Capacity counts original captured JSON bytes. Database allocation is shown separately below.',
+    'Request content maintenance is pending':
+      'Request content maintenance is pending',
+    'Request content maintenance completed at {{time}}':
+      'Request content maintenance completed at {{time}}',
+    'Request content maintenance is deferred while writers are active':
+      'Request content maintenance is deferred while writers are active',
+    'Deleted request content space is reusable inside the database':
+      'Deleted request content space is reusable inside the database',
+    'ClickHouse is waiting to remove inactive request content parts':
+      'ClickHouse is waiting to remove inactive request content parts',
+    'Request content maintenance failed; the next scheduled attempt will retry':
+      'Request content maintenance failed; the next scheduled attempt will retry',
+    'Request content capacity must be a whole number of bytes between 0 and 9007199254740991':
+      'Request content capacity must be a whole number of bytes between 0 and 9007199254740991',
+  },
+  zh: {
+    'Request content capacity (GB)': '原始请求日志容量上限（GB）',
+    'Zero disables the capacity limit. 1 GB is 1,000,000,000 captured bytes. Capacity and day retention remove the oldest eligible content independently.':
+      '0 表示不限制容量。1 GB 为 1,000,000,000 字节的采集内容。容量限制与按天保留各自清理符合条件的最旧内容。',
+    'Captured request content: {{used}}, measured {{time}}':
+      '已采集请求内容：{{used}}，统计时间 {{time}}',
+    'Request content capacity: {{limit}}': '原始请求日志容量上限：{{limit}}',
+    'Request content usage has not been measured on this node':
+      '此节点尚未统计请求内容用量',
+    'Capacity counts original captured JSON bytes. Database allocation is shown separately below.':
+      '容量按原始采集 JSON 的字节数统计。数据库实际分配空间单独列于下方。',
+    'Request content maintenance is pending': '原始请求日志维护待执行',
+    'Request content maintenance completed at {{time}}':
+      '原始请求日志维护完成于 {{time}}',
+    'Request content maintenance is deferred while writers are active':
+      '存在活跃写入，原始请求日志维护已延后',
+    'Deleted request content space is reusable inside the database':
+      '已删除请求内容的空间可在数据库内部复用',
+    'ClickHouse is waiting to remove inactive request content parts':
+      'ClickHouse 正等待移除不活跃的请求内容数据分片',
+    'Request content maintenance failed; the next scheduled attempt will retry':
+      '原始请求日志维护失败，将在下次计划执行时重试',
+    'Request content capacity must be a whole number of bytes between 0 and 9007199254740991':
+      '原始请求日志容量必须为 0 到 9007199254740991 之间的整数字节数',
+  },
+  'zh-TW': {
+    'Request content capacity (GB)': '原始請求日誌容量上限（GB）',
+    'Zero disables the capacity limit. 1 GB is 1,000,000,000 captured bytes. Capacity and day retention remove the oldest eligible content independently.':
+      '0 表示不限制容量。1 GB 為 1,000,000,000 位元組的擷取內容。容量限制與按天保留各自清理符合條件的最舊內容。',
+    'Captured request content: {{used}}, measured {{time}}':
+      '已擷取請求內容：{{used}}，統計時間 {{time}}',
+    'Request content capacity: {{limit}}': '原始請求日誌容量上限：{{limit}}',
+    'Request content usage has not been measured on this node':
+      '此節點尚未統計請求內容用量',
+    'Capacity counts original captured JSON bytes. Database allocation is shown separately below.':
+      '容量依原始擷取 JSON 的位元組數統計。資料庫實際配置空間另列於下方。',
+    'Request content maintenance is pending': '原始請求日誌維護待執行',
+    'Request content maintenance completed at {{time}}':
+      '原始請求日誌維護完成於 {{time}}',
+    'Request content maintenance is deferred while writers are active':
+      '存在活躍寫入，原始請求日誌維護已延後',
+    'Deleted request content space is reusable inside the database':
+      '已刪除請求內容的空間可在資料庫內部重複使用',
+    'ClickHouse is waiting to remove inactive request content parts':
+      'ClickHouse 正等待移除非活躍的請求內容資料分片',
+    'Request content maintenance failed; the next scheduled attempt will retry':
+      '原始請求日誌維護失敗，將於下次排程執行時重試',
+    'Request content capacity must be a whole number of bytes between 0 and 9007199254740991':
+      '原始請求日誌容量必須為 0 到 9007199254740991 之間的整數位元組數',
+  },
+  fr: {
+    'Request content capacity (GB)': 'Capacité du contenu des requêtes (Go)',
+    'Zero disables the capacity limit. 1 GB is 1,000,000,000 captured bytes. Capacity and day retention remove the oldest eligible content independently.':
+      'Zéro désactive la limite. 1 Go vaut 1 000 000 000 octets capturés. La capacité et la durée de conservation suppriment indépendamment le contenu admissible le plus ancien.',
+    'Captured request content: {{used}}, measured {{time}}':
+      'Contenu capturé : {{used}}, mesuré le {{time}}',
+    'Request content capacity: {{limit}}':
+      'Capacité du contenu des requêtes : {{limit}}',
+    'Request content usage has not been measured on this node':
+      'Le volume du contenu des requêtes n’a pas encore été mesuré sur ce nœud',
+    'Capacity counts original captured JSON bytes. Database allocation is shown separately below.':
+      'La capacité compte les octets JSON capturés d’origine. L’espace alloué par la base est indiqué séparément ci-dessous.',
+    'Request content maintenance is pending':
+      'Maintenance du contenu des requêtes en attente',
+    'Request content maintenance completed at {{time}}':
+      'Maintenance du contenu des requêtes terminée le {{time}}',
+    'Request content maintenance is deferred while writers are active':
+      'Maintenance du contenu reportée pendant les écritures actives',
+    'Deleted request content space is reusable inside the database':
+      'L’espace du contenu supprimé est réutilisable dans la base de données',
+    'ClickHouse is waiting to remove inactive request content parts':
+      'ClickHouse attend la suppression des parties inactives du contenu des requêtes',
+    'Request content maintenance failed; the next scheduled attempt will retry':
+      'Échec de la maintenance du contenu ; nouvelle tentative à la prochaine exécution planifiée',
+    'Request content capacity must be a whole number of bytes between 0 and 9007199254740991':
+      'La capacité du contenu doit être un nombre entier d’octets entre 0 et 9007199254740991',
+  },
+  ja: {
+    'Request content capacity (GB)': '元のリクエストログの容量上限（GB）',
+    'Zero disables the capacity limit. 1 GB is 1,000,000,000 captured bytes. Capacity and day retention remove the oldest eligible content independently.':
+      '0 は容量制限なしです。1 GB は記録した内容の 1,000,000,000 バイトです。容量制限と保存日数は、それぞれ条件を満たす最も古い内容を削除します。',
+    'Captured request content: {{used}}, measured {{time}}':
+      '記録したリクエスト内容：{{used}}、計測日時 {{time}}',
+    'Request content capacity: {{limit}}':
+      'リクエスト内容の容量上限：{{limit}}',
+    'Request content usage has not been measured on this node':
+      'このノードではリクエスト内容の使用量がまだ計測されていません',
+    'Capacity counts original captured JSON bytes. Database allocation is shown separately below.':
+      '容量は元の記録済み JSON のバイト数です。データベースの割り当て容量は下に別途表示します。',
+    'Request content maintenance is pending':
+      'リクエスト内容のメンテナンス待ち',
+    'Request content maintenance completed at {{time}}':
+      'リクエスト内容のメンテナンス完了日時：{{time}}',
+    'Request content maintenance is deferred while writers are active':
+      '書き込み処理中のためリクエスト内容のメンテナンスを延期しています',
+    'Deleted request content space is reusable inside the database':
+      '削除したリクエスト内容の領域はデータベース内部で再利用できます',
+    'ClickHouse is waiting to remove inactive request content parts':
+      'ClickHouse は非アクティブなリクエスト内容パーツの削除を待っています',
+    'Request content maintenance failed; the next scheduled attempt will retry':
+      'リクエスト内容のメンテナンスに失敗しました。次回の定期実行で再試行します',
+    'Request content capacity must be a whole number of bytes between 0 and 9007199254740991':
+      'リクエスト内容の容量は 0 から 9007199254740991 までの整数バイトで指定してください',
+  },
+  ru: {
+    'Request content capacity (GB)': 'Лимит объёма содержимого запросов (ГБ)',
+    'Zero disables the capacity limit. 1 GB is 1,000,000,000 captured bytes. Capacity and day retention remove the oldest eligible content independently.':
+      'Ноль отключает лимит. 1 ГБ — это 1 000 000 000 записанных байт. Лимит объёма и срок хранения независимо удаляют самое старое допустимое содержимое.',
+    'Captured request content: {{used}}, measured {{time}}':
+      'Записанное содержимое запросов: {{used}}, измерено {{time}}',
+    'Request content capacity: {{limit}}':
+      'Лимит объёма содержимого запросов: {{limit}}',
+    'Request content usage has not been measured on this node':
+      'Объём содержимого запросов на этом узле ещё не измерен',
+    'Capacity counts original captured JSON bytes. Database allocation is shown separately below.':
+      'Объём считается по исходным записанным байтам JSON. Место, выделенное базой данных, показано отдельно ниже.',
+    'Request content maintenance is pending':
+      'Обслуживание содержимого запросов ожидает выполнения',
+    'Request content maintenance completed at {{time}}':
+      'Обслуживание содержимого запросов завершено {{time}}',
+    'Request content maintenance is deferred while writers are active':
+      'Обслуживание содержимого отложено до завершения активных записей',
+    'Deleted request content space is reusable inside the database':
+      'Место удалённого содержимого можно повторно использовать внутри базы данных',
+    'ClickHouse is waiting to remove inactive request content parts':
+      'ClickHouse ожидает удаления неактивных частей содержимого запросов',
+    'Request content maintenance failed; the next scheduled attempt will retry':
+      'Ошибка обслуживания содержимого; повтор при следующем запуске по расписанию',
+    'Request content capacity must be a whole number of bytes between 0 and 9007199254740991':
+      'Лимит содержимого запросов должен быть целым числом байт от 0 до 9007199254740991',
+  },
+  vi: {
+    'Request content capacity (GB)':
+      'Giới hạn dung lượng nội dung yêu cầu (GB)',
+    'Zero disables the capacity limit. 1 GB is 1,000,000,000 captured bytes. Capacity and day retention remove the oldest eligible content independently.':
+      '0 tắt giới hạn dung lượng. 1 GB là 1.000.000.000 byte đã ghi. Giới hạn dung lượng và số ngày lưu giữ độc lập xóa nội dung cũ nhất đủ điều kiện.',
+    'Captured request content: {{used}}, measured {{time}}':
+      'Nội dung yêu cầu đã ghi: {{used}}, đo lúc {{time}}',
+    'Request content capacity: {{limit}}':
+      'Giới hạn dung lượng nội dung yêu cầu: {{limit}}',
+    'Request content usage has not been measured on this node':
+      'Chưa đo dung lượng nội dung yêu cầu trên nút này',
+    'Capacity counts original captured JSON bytes. Database allocation is shown separately below.':
+      'Dung lượng được tính theo byte JSON gốc đã ghi. Dung lượng cơ sở dữ liệu cấp phát được hiển thị riêng bên dưới.',
+    'Request content maintenance is pending':
+      'Đang chờ bảo trì nội dung yêu cầu',
+    'Request content maintenance completed at {{time}}':
+      'Đã hoàn tất bảo trì nội dung yêu cầu lúc {{time}}',
+    'Request content maintenance is deferred while writers are active':
+      'Hoãn bảo trì nội dung yêu cầu khi vẫn có tác vụ ghi đang hoạt động',
+    'Deleted request content space is reusable inside the database':
+      'Không gian nội dung đã xóa có thể tái sử dụng trong cơ sở dữ liệu',
+    'ClickHouse is waiting to remove inactive request content parts':
+      'ClickHouse đang chờ xóa các phần nội dung yêu cầu không còn hoạt động',
+    'Request content maintenance failed; the next scheduled attempt will retry':
+      'Bảo trì nội dung yêu cầu thất bại; sẽ thử lại vào lần chạy theo lịch tiếp theo',
+    'Request content capacity must be a whole number of bytes between 0 and 9007199254740991':
+      'Dung lượng nội dung yêu cầu phải là số byte nguyên từ 0 đến 9007199254740991',
+  },
+}
+
+// Validate the reviewed capacity batch before touching any locale file. The
+// hosted artifact must contain the same keys and interpolation in all seven
+// languages, including backend validation messages not discovered by t().
+const rawLogCapacityKeys = Object.keys(rawLogCapacityTranslations.en)
+for (const locale of followUpTranslationLocales) {
+  const translations = rawLogCapacityTranslations[locale]
+  if (
+    !translations ||
+    Object.keys(translations).length !== rawLogCapacityKeys.length
+  ) {
+    throw new Error(
+      `Incomplete raw request log capacity translations: ${locale}`
+    )
+  }
+  for (const key of rawLogCapacityKeys) {
+    const value = translations[key]
+    if (typeof value !== 'string' || value.trim().length === 0) {
+      throw new Error(
+        `Missing raw request log capacity translation: ${locale}: ${key}`
+      )
+    }
+    if (
+      (locale === 'en' && value !== key) ||
+      (locale !== 'en' && value === key)
+    ) {
+      throw new Error(
+        `Untranslated raw request log capacity copy: ${locale}: ${key}`
+      )
+    }
+    const placeholders = key.match(/{{[^{}]+}}/g)?.sort() ?? []
+    const translatedPlaceholders = value.match(/{{[^{}]+}}/g)?.sort() ?? []
+    if (
+      JSON.stringify(placeholders) !== JSON.stringify(translatedPlaceholders)
+    ) {
+      throw new Error(
+        `Invalid raw request log capacity interpolation: ${locale}: ${key}`
+      )
+    }
+  }
+  Object.assign(newKeys[locale], translations)
+}
+
+// Keep every other reviewed batch in newKeys. The optional focused mode only
+// selects what is applied; it never removes or replaces the other inputs.
+const rawLogCapacityOnly = process.argv.includes('--raw-log-capacity')
 
 const keyModelSyncTranslations = {
   en: {
@@ -2703,6 +2945,186 @@ const keyModelSyncTranslations = {
 
 for (const locale of followUpTranslationLocales) {
   Object.assign(newKeys[locale], keyModelSyncTranslations[locale])
+}
+
+const vendorPrefixTranslations = {
+  en: {
+    'Map without vendor prefix': 'Map without vendor prefix',
+    'Sort A-Z': 'Sort A-Z',
+    'Preview vendor prefix mappings': 'Preview vendor prefix mappings',
+    'Changes stay in this draft until you save.':
+      'Changes stay in this draft until you save.',
+    'Apply to draft': 'Apply to draft',
+    '{{added}} mapping(s) added; {{replaced}} model ID(s) replaced':
+      '{{added}} mapping(s) added; {{replaced}} model ID(s) replaced',
+    'Model ID replacements': 'Model ID replacements',
+    'Conflict resolution for {{model}}': 'Conflict resolution for {{model}}',
+    'Choose conflict resolution': 'Choose conflict resolution',
+    'Keep existing mapping': 'Keep existing mapping',
+    'Replace existing mapping': 'Replace existing mapping',
+    'Skipped duplicate short names': 'Skipped duplicate short names',
+    'The draft changed. Close this preview and try again.':
+      'The draft changed. Close this preview and try again.',
+  },
+  zh: {
+    'Map without vendor prefix': '一键去除厂商前缀映射',
+    'Sort A-Z': '按 A-Z 排序',
+    'Preview vendor prefix mappings': '预览去前缀映射',
+    'Changes stay in this draft until you save.':
+      '更改仅保留在草稿中，保存后生效。',
+    'Apply to draft': '应用到草稿',
+    '{{added}} mapping(s) added; {{replaced}} model ID(s) replaced':
+      '新增 {{added}} 条映射，替换 {{replaced}} 个模型 ID',
+    'Model ID replacements': '模型 ID 替换列表',
+    'Conflict resolution for {{model}}': '{{model}} 的冲突处理',
+    'Choose conflict resolution': '选择冲突处理方式',
+    'Keep existing mapping': '保留已有映射',
+    'Replace existing mapping': '替换已有映射',
+    'Skipped duplicate short names': '已跳过的重复短名',
+    'The draft changed. Close this preview and try again.':
+      '草稿已更改，请关闭预览后重试。',
+  },
+  'zh-TW': {
+    'Map without vendor prefix': '一鍵移除廠商前綴對應',
+    'Sort A-Z': '依 A-Z 排序',
+    'Preview vendor prefix mappings': '預覽移除前綴對應',
+    'Changes stay in this draft until you save.':
+      '變更僅保留在草稿中，儲存後生效。',
+    'Apply to draft': '套用至草稿',
+    '{{added}} mapping(s) added; {{replaced}} model ID(s) replaced':
+      '新增 {{added}} 筆對應，取代 {{replaced}} 個模型 ID',
+    'Model ID replacements': '模型 ID 取代清單',
+    'Conflict resolution for {{model}}': '{{model}} 的衝突處理',
+    'Choose conflict resolution': '選擇衝突處理方式',
+    'Keep existing mapping': '保留既有對應',
+    'Replace existing mapping': '取代既有對應',
+    'Skipped duplicate short names': '已略過的重複短名',
+    'The draft changed. Close this preview and try again.':
+      '草稿已變更，請關閉預覽後重試。',
+  },
+  fr: {
+    'Map without vendor prefix': 'Créer des alias sans préfixe',
+    'Sort A-Z': 'Trier de A à Z',
+    'Preview vendor prefix mappings': 'Aperçu des alias sans préfixe',
+    'Changes stay in this draft until you save.':
+      'Les modifications restent dans ce brouillon jusqu’à l’enregistrement.',
+    'Apply to draft': 'Appliquer au brouillon',
+    '{{added}} mapping(s) added; {{replaced}} model ID(s) replaced':
+      '{{added}} correspondance(s) ajoutée(s) ; {{replaced}} ID de modèle remplacé(s)',
+    'Model ID replacements': 'Remplacements des ID de modèle',
+    'Conflict resolution for {{model}}': 'Résolution du conflit pour {{model}}',
+    'Choose conflict resolution': 'Choisir une résolution',
+    'Keep existing mapping': 'Conserver la correspondance',
+    'Replace existing mapping': 'Remplacer la correspondance',
+    'Skipped duplicate short names': 'Noms courts en double ignorés',
+    'The draft changed. Close this preview and try again.':
+      'Le brouillon a changé. Fermez cet aperçu et réessayez.',
+  },
+  ja: {
+    'Map without vendor prefix': 'ベンダー接頭辞なしでマッピング',
+    'Sort A-Z': 'A-Z 順に並べ替え',
+    'Preview vendor prefix mappings': '接頭辞を除いたマッピングのプレビュー',
+    'Changes stay in this draft until you save.':
+      '保存するまで変更は下書きにのみ保持されます。',
+    'Apply to draft': '下書きに適用',
+    '{{added}} mapping(s) added; {{replaced}} model ID(s) replaced':
+      'マッピング {{added}} 件を追加、モデル ID {{replaced}} 件を置換',
+    'Model ID replacements': 'モデル ID の置換一覧',
+    'Conflict resolution for {{model}}': '{{model}} の競合の処理',
+    'Choose conflict resolution': '競合の処理方法を選択',
+    'Keep existing mapping': '既存のマッピングを保持',
+    'Replace existing mapping': '既存のマッピングを置換',
+    'Skipped duplicate short names': '重複した短縮名をスキップ',
+    'The draft changed. Close this preview and try again.':
+      '下書きが変更されました。プレビューを閉じて再試行してください。',
+  },
+  ru: {
+    'Map without vendor prefix': 'Создать псевдонимы без префикса',
+    'Sort A-Z': 'Сортировать A–Z',
+    'Preview vendor prefix mappings': 'Просмотр сопоставлений без префикса',
+    'Changes stay in this draft until you save.':
+      'Изменения остаются в черновике до сохранения.',
+    'Apply to draft': 'Применить к черновику',
+    '{{added}} mapping(s) added; {{replaced}} model ID(s) replaced':
+      'Добавлено сопоставлений: {{added}}; заменено ID моделей: {{replaced}}',
+    'Model ID replacements': 'Замены ID моделей',
+    'Conflict resolution for {{model}}': 'Разрешение конфликта для {{model}}',
+    'Choose conflict resolution': 'Выберите решение конфликта',
+    'Keep existing mapping': 'Сохранить текущее сопоставление',
+    'Replace existing mapping': 'Заменить текущее сопоставление',
+    'Skipped duplicate short names': 'Пропущенные одинаковые короткие имена',
+    'The draft changed. Close this preview and try again.':
+      'Черновик изменён. Закройте просмотр и повторите попытку.',
+  },
+  vi: {
+    'Map without vendor prefix': 'Ánh xạ bỏ tiền tố nhà cung cấp',
+    'Sort A-Z': 'Sắp xếp A-Z',
+    'Preview vendor prefix mappings': 'Xem trước ánh xạ bỏ tiền tố',
+    'Changes stay in this draft until you save.':
+      'Thay đổi chỉ nằm trong bản nháp cho đến khi bạn lưu.',
+    'Apply to draft': 'Áp dụng vào bản nháp',
+    '{{added}} mapping(s) added; {{replaced}} model ID(s) replaced':
+      'Thêm {{added}} ánh xạ; thay {{replaced}} ID mô hình',
+    'Model ID replacements': 'Danh sách thay thế ID mô hình',
+    'Conflict resolution for {{model}}': 'Xử lý xung đột cho {{model}}',
+    'Choose conflict resolution': 'Chọn cách xử lý xung đột',
+    'Keep existing mapping': 'Giữ ánh xạ hiện có',
+    'Replace existing mapping': 'Thay ánh xạ hiện có',
+    'Skipped duplicate short names': 'Tên ngắn trùng lặp đã bỏ qua',
+    'The draft changed. Close this preview and try again.':
+      'Bản nháp đã thay đổi. Đóng bản xem trước rồi thử lại.',
+  },
+}
+
+const keyConcurrencyTranslations = {
+  en: {
+    'Key concurrency limit': 'Key concurrency limit',
+    'Inherit channel concurrency': 'Inherit channel concurrency',
+    'Inherited Keys share the channel limit. An independent Key limit adds capacity; 0 is unlimited.':
+      'Inherited Keys share the channel limit. An independent Key limit adds capacity; 0 is unlimited.',
+  },
+  zh: {
+    'Key concurrency limit': 'Key 并发上限',
+    'Inherit channel concurrency': '继承渠道并发',
+    'Inherited Keys share the channel limit. An independent Key limit adds capacity; 0 is unlimited.':
+      '继承的 Key 共用渠道并发上限。独立 Key 上限叠加容量；0 表示不限。',
+  },
+  'zh-TW': {
+    'Key concurrency limit': 'Key 並行上限',
+    'Inherit channel concurrency': '繼承渠道並行上限',
+    'Inherited Keys share the channel limit. An independent Key limit adds capacity; 0 is unlimited.':
+      '繼承的 Key 共用渠道並行上限。獨立 Key 上限疊加容量；0 表示不限。',
+  },
+  fr: {
+    'Key concurrency limit': 'Requêtes simultanées par clé',
+    'Inherit channel concurrency': 'Hériter de la limite du canal',
+    'Inherited Keys share the channel limit. An independent Key limit adds capacity; 0 is unlimited.':
+      'Les clés héritées partagent la limite du canal. Une limite indépendante ajoute de la capacité ; 0 signifie illimité.',
+  },
+  ja: {
+    'Key concurrency limit': 'キーの同時実行上限',
+    'Inherit channel concurrency': 'チャネルの同時実行上限を継承',
+    'Inherited Keys share the channel limit. An independent Key limit adds capacity; 0 is unlimited.':
+      '継承するキーはチャネルの上限を共有します。独立したキーの上限は同時実行枠を追加し、0は無制限を表します。',
+  },
+  ru: {
+    'Key concurrency limit': 'Лимит параллельных запросов ключа',
+    'Inherit channel concurrency': 'Наследовать лимит канала',
+    'Inherited Keys share the channel limit. An independent Key limit adds capacity; 0 is unlimited.':
+      'Ключи с наследованием делят лимит канала. Независимый лимит ключа добавляет ёмкость; 0 означает без ограничений.',
+  },
+  vi: {
+    'Key concurrency limit': 'Giới hạn đồng thời của khóa',
+    'Inherit channel concurrency': 'Kế thừa giới hạn đồng thời của kênh',
+    'Inherited Keys share the channel limit. An independent Key limit adds capacity; 0 is unlimited.':
+      'Các khóa kế thừa dùng chung giới hạn của kênh. Giới hạn khóa độc lập bổ sung công suất; 0 là không giới hạn.',
+  },
+}
+
+for (const [locale, translations] of Object.entries(
+  keyConcurrencyTranslations
+)) {
+  Object.assign(newKeys[locale], translations)
 }
 
 const userStatisticsTranslations = {
@@ -2779,6 +3201,7 @@ const userStatisticsTranslations = {
 }
 
 for (const locale of followUpTranslationLocales) {
+  Object.assign(newKeys[locale], vendorPrefixTranslations[locale])
   Object.assign(newKeys[locale], userStatisticsTranslations[locale])
 }
 
@@ -3100,19 +3523,126 @@ for (const [locale, translations] of Object.entries(
   Object.assign(newKeys[locale], translations)
 }
 
+const subscriptionCodeTranslations = {
+  en: {
+    'Subscription plan': 'Subscription plan',
+    'Select a subscription plan': 'Select a subscription plan',
+    'Generate codes': 'Generate codes',
+    'Redeem-code only': 'Redeem-code only',
+    'This plan is available only through redemption codes':
+      'This plan is available only through redemption codes',
+    'Subscription redeemed successfully': 'Subscription redeemed successfully',
+    'Subscription redeemed, plan: {{plan}}, code ID {{id}}':
+      'Subscription redeemed, plan: {{plan}}, code ID {{id}}',
+    'Invalid redemption code type': 'Invalid redemption code type',
+    'Generated in batches of up to 100. Completed batches remain available in create history.':
+      'Generated in batches of up to 100. Completed batches remain available in create history.',
+  },
+  zh: {
+    'Subscription plan': '订阅套餐',
+    'Select a subscription plan': '选择订阅套餐',
+    'Generate codes': '生成兑换码',
+    'Redeem-code only': '仅限兑换码兑换',
+    'This plan is available only through redemption codes':
+      '此套餐仅可通过兑换码获取',
+    'Subscription redeemed successfully': '订阅兑换成功',
+    'Subscription redeemed, plan: {{plan}}, code ID {{id}}':
+      '订阅兑换成功，套餐：{{plan}}，兑换码 ID {{id}}',
+    'Invalid redemption code type': '兑换码类型无效',
+    'Generated in batches of up to 100. Completed batches remain available in create history.':
+      '每批最多生成 100 个，已完成的批次可在创建历史中查看。',
+  },
+  'zh-TW': {
+    'Subscription plan': '訂閱方案',
+    'Select a subscription plan': '選擇訂閱方案',
+    'Generate codes': '產生兌換碼',
+    'Redeem-code only': '僅限兌換碼兌換',
+    'This plan is available only through redemption codes':
+      '此方案僅可透過兌換碼取得',
+    'Subscription redeemed successfully': '訂閱兌換成功',
+    'Subscription redeemed, plan: {{plan}}, code ID {{id}}':
+      '訂閱兌換成功，方案：{{plan}}，兌換碼 ID {{id}}',
+    'Invalid redemption code type': '兌換碼類型無效',
+    'Generated in batches of up to 100. Completed batches remain available in create history.':
+      '每批最多產生 100 個，已完成的批次可在建立歷史中查看。',
+  },
+  fr: {
+    'Subscription plan': 'Offre d’abonnement',
+    'Select a subscription plan': 'Choisir une offre d’abonnement',
+    'Generate codes': 'Générer des codes',
+    'Redeem-code only': 'Par code uniquement',
+    'This plan is available only through redemption codes':
+      'Cette offre est disponible uniquement par code',
+    'Subscription redeemed successfully': 'Abonnement activé par code',
+    'Subscription redeemed, plan: {{plan}}, code ID {{id}}':
+      'Abonnement activé, offre : {{plan}}, ID du code {{id}}',
+    'Invalid redemption code type': 'Type de code invalide',
+    'Generated in batches of up to 100. Completed batches remain available in create history.':
+      'Générés par lots de 100 au maximum. Les lots terminés restent disponibles dans l’historique de création.',
+  },
+  ja: {
+    'Subscription plan': 'サブスクリプションプラン',
+    'Select a subscription plan': 'サブスクリプションプランを選択',
+    'Generate codes': 'コードを生成',
+    'Redeem-code only': '引き換えコード専用',
+    'This plan is available only through redemption codes':
+      'このプランは引き換えコードでのみ利用できます',
+    'Subscription redeemed successfully': 'サブスクリプションを引き換えました',
+    'Subscription redeemed, plan: {{plan}}, code ID {{id}}':
+      'サブスクリプションを引き換えました。プラン：{{plan}}、コード ID {{id}}',
+    'Invalid redemption code type': '引き換えコードの種類が無効です',
+    'Generated in batches of up to 100. Completed batches remain available in create history.':
+      '1 回に最大 100 個ずつ生成します。完了したバッチは作成履歴から確認できます。',
+  },
+  ru: {
+    'Subscription plan': 'План подписки',
+    'Select a subscription plan': 'Выберите план подписки',
+    'Generate codes': 'Создать коды',
+    'Redeem-code only': 'Только по коду',
+    'This plan is available only through redemption codes':
+      'Этот план доступен только по коду активации',
+    'Subscription redeemed successfully': 'Подписка активирована по коду',
+    'Subscription redeemed, plan: {{plan}}, code ID {{id}}':
+      'Подписка активирована, план: {{plan}}, ID кода {{id}}',
+    'Invalid redemption code type': 'Недопустимый тип кода активации',
+    'Generated in batches of up to 100. Completed batches remain available in create history.':
+      'Коды создаются партиями до 100 штук. Готовые партии доступны в истории создания.',
+  },
+  vi: {
+    'Subscription plan': 'Gói đăng ký',
+    'Select a subscription plan': 'Chọn gói đăng ký',
+    'Generate codes': 'Tạo mã',
+    'Redeem-code only': 'Chỉ nhận qua mã đổi',
+    'This plan is available only through redemption codes':
+      'Gói này chỉ có thể nhận qua mã đổi',
+    'Subscription redeemed successfully': 'Đổi mã đăng ký thành công',
+    'Subscription redeemed, plan: {{plan}}, code ID {{id}}':
+      'Đã đổi mã đăng ký, gói: {{plan}}, ID mã {{id}}',
+    'Invalid redemption code type': 'Loại mã đổi không hợp lệ',
+    'Generated in batches of up to 100. Completed batches remain available in create history.':
+      'Mỗi đợt tạo tối đa 100 mã. Các đợt đã hoàn tất vẫn có trong lịch sử tạo.',
+  },
+}
+
+for (const locale of followUpTranslationLocales) {
+  Object.assign(newKeys[locale], subscriptionCodeTranslations[locale])
+}
+
 async function main() {
   let totalAdded = 0
-  const translationsToApply =
-    process.env.CHANNEL_HIDDEN_ONLY === '1'
-      ? channelHiddenTranslations
-      : newKeys
+  let translationsToApply = newKeys
+  if (rawLogCapacityOnly) translationsToApply = rawLogCapacityTranslations
+  if (process.env.CHANNEL_HIDDEN_ONLY === '1') {
+    translationsToApply = channelHiddenTranslations
+  }
 
   for (const [locale, trans] of Object.entries(translationsToApply)) {
     const filePath = path.join(LOCALES_DIR, `${locale}.json`)
     const json = JSON.parse(await fs.readFile(filePath, 'utf8'))
 
     let count = 0
-    for (const key of process.env.CHANNEL_HIDDEN_ONLY === '1'
+    for (const key of rawLogCapacityOnly ||
+    process.env.CHANNEL_HIDDEN_ONLY === '1'
       ? []
       : retiredWordingKeys) {
       if (Object.prototype.hasOwnProperty.call(json.translation, key)) {

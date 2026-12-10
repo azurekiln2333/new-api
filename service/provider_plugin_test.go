@@ -86,7 +86,7 @@ func useProviderPluginDatabase(t *testing.T) *gorm.DB {
 		sqlDB.SetMaxOpenConns(1)
 	}
 	t.Cleanup(func() { _ = sqlDB.Close() })
-	require.NoError(t, database.AutoMigrate(&model.Channel{}, &model.Ability{}, &model.AuthFlow{}, &model.User{}, &model.Option{}, &model.ChannelKeyEntry{}, &model.SystemTask{}))
+	require.NoError(t, database.AutoMigrate(&model.Channel{}, &model.Ability{}, &model.AuthFlow{}, &model.User{}, &model.Option{}, &model.ChannelKeyEntry{}, &model.ChannelCapacityPolicy{}, &model.ChannelCapacityParticipant{}, &model.SystemTask{}))
 	var version string
 	if dialect == common.DatabaseTypeSQLite {
 		require.NoError(t, database.Raw("SELECT sqlite_version()").Scan(&version).Error)
@@ -103,6 +103,7 @@ func useProviderPluginDatabase(t *testing.T) *gorm.DB {
 	common.MemoryCacheEnabled, common.RedisEnabled = false, false
 	InitHttpClient()
 	t.Cleanup(func() {
+		require.NoError(t, FlushChannelCapacityDrains(context.Background()))
 		model.DB, model.LOG_DB = previousDB, previousLogDB
 		common.SetDatabaseTypes(previousMain, previousLog)
 		common.MemoryCacheEnabled, common.RedisEnabled = previousMemory, previousRedis
