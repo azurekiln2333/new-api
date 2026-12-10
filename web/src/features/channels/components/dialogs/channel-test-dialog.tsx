@@ -1783,7 +1783,7 @@ function ChannelTestDialogContent({
                     .join('')
                 )
               }
-              className='h-12 max-h-12 min-h-9 field-sizing-fixed resize-none font-mono text-xs'
+              className='field-sizing-fixed h-12 max-h-12 min-h-9 resize-none font-mono text-xs'
             />
             <p
               id='channel-test-prompt-hint'
