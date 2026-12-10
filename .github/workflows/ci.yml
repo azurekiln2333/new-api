@@ -589,7 +589,7 @@ jobs:
         run: |
           go test -p 1 -count=1 -v ./service -run '^TestDropPluginCredentials$'
           for CHANNEL_TEST_DSN in "" "$TEST_MYSQL_DSN" "$TEST_POSTGRES_DSN"; do
-            TEST_CHANNEL_SQL_DSN="$CHANNEL_TEST_DSN" go test -p 1 -count=1 -v ./controller -run '^(TestMultiKeyModelMappingFollowsStableKeyAndInheritsChannelRules|TestPinnedChannelTestKeyUsesKeyMappingForUnavailableEvidence|TestSingleKeyDiscoveryKeepsSelectedMappingAndChannelInheritance|TestDuplicateKeyModelUnavailabilityUsesSelectedAllocation|TestSingleKeyDiagnosticBusyRetryPreservesMappingAndAllocation|TestRecordChannelTestUsagePersistsCanonicalCacheUsage|TestMultiKeyNameFollowsStableAllocation|TestMultiKeyRemarkFollowsStableAllocation|TestMultiKeyRemarkRejectsInvalidAndRollsBack)$'
+            TEST_CHANNEL_SQL_DSN="$CHANNEL_TEST_DSN" go test -p 1 -count=1 -v ./controller -run '^(TestMultiKeyModelMappingFollowsStableKeyAndInheritsChannelRules|TestPinnedChannelTestKeyUsesKeyMappingForUnavailableEvidence|TestSingleKeyDiscoveryKeepsSelectedMappingAndChannelInheritance|TestDuplicateKeyModelUnavailabilityUsesSelectedAllocation|TestSingleKeyDiagnosticBusyRetryPreservesMappingAndAllocation|TestRecordChannelTestUsagePersistsCanonicalCacheUsage|TestMultiKeyNameFollowsStableAllocation|TestMultiKeyRemarkFollowsStableAllocation|TestMultiKeyRemarkRejectsInvalidAndRollsBack|TestMultiKeyConcurrencyFollowsStableAllocation|TestMultiKeyConcurrencyRejectsInvalidAndRollsBack)$'
           done
           go test -p 1 -count=1 -v ./model -run '^TestMigrationSchemaStability$/(sqlite|mysql|postgres)/channel_key_model_mapping$'
 
@@ -922,7 +922,9 @@ jobs:
 
       - name: Verify channel priority transactions and local routing on SQLite, MySQL and PostgreSQL
         if: ${{ !cancelled() && steps.integration_checkout.outcome == 'success' && steps.integration_setup_go.outcome == 'success' }}
-        run: go test -p 1 -count=1 -v ./model -run '^(TestChannelPriorityDatabaseMatrix|TestModelChannelPriorityDatabaseMatrix)$'
+        run: |
+          go test -p 1 -count=1 -v ./model -run '^(TestChannelPriorityDatabaseMatrix|TestModelChannelPriorityDatabaseMatrix|TestModelKeyRouteDatabaseMatrix)$'
+          go test -p 1 -count=1 -v ./controller -run '^TestModelManagementDatabaseMatrix$'
 
       - name: Verify log retention across relational and ClickHouse log stores
         if: ${{ !cancelled() && steps.integration_checkout.outcome == 'success' && steps.integration_setup_go.outcome == 'success' }}
@@ -1085,6 +1087,10 @@ jobs:
           for RESPONSES_TEST_DSN in "" "$TEST_MYSQL_DSN" "$TEST_POSTGRES_DSN"; do
             TEST_RESPONSES_SQL_DSN="$RESPONSES_TEST_DSN" TEST_RESPONSES_LOG_SQL_DSN="$RESPONSES_TEST_DSN" go test -p 1 -count=1 -v ./controller -run 'TestResponsesWebSocketGoalPolicyIsPerTurn|TestGoalTurnPolicyRouting|TestRequestPolicyUpstreamHTTPFailover|TestChannelWaitRouting|TestChannelCapacityFailover|TestChannelBudget'
           done
+
+      - name: Verify independent Key pools on SQLite, MySQL, PostgreSQL and Redis
+        if: ${{ !cancelled() && steps.integration_checkout.outcome == 'success' && steps.integration_setup_go.outcome == 'success' }}
+        run: go test -p 1 -count=1 -v ./service -run '^TestChannelCapacityPoolsDatabaseMatrix$'
 
       - name: Check admission, waiting, streaming and timeout races
         if: ${{ !cancelled() && steps.integration_checkout.outcome == 'success' && steps.integration_setup_go.outcome == 'success' }}

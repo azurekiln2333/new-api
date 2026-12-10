@@ -3076,6 +3076,57 @@ const vendorPrefixTranslations = {
   },
 }
 
+const keyConcurrencyTranslations = {
+  en: {
+    'Key concurrency limit': 'Key concurrency limit',
+    'Inherit channel concurrency': 'Inherit channel concurrency',
+    'Inherited Keys share the channel limit. An independent Key limit adds capacity; 0 is unlimited.':
+      'Inherited Keys share the channel limit. An independent Key limit adds capacity; 0 is unlimited.',
+  },
+  zh: {
+    'Key concurrency limit': 'Key 并发上限',
+    'Inherit channel concurrency': '继承渠道并发',
+    'Inherited Keys share the channel limit. An independent Key limit adds capacity; 0 is unlimited.':
+      '继承的 Key 共用渠道并发上限。独立 Key 上限叠加容量；0 表示不限。',
+  },
+  'zh-TW': {
+    'Key concurrency limit': 'Key 並行上限',
+    'Inherit channel concurrency': '繼承渠道並行上限',
+    'Inherited Keys share the channel limit. An independent Key limit adds capacity; 0 is unlimited.':
+      '繼承的 Key 共用渠道並行上限。獨立 Key 上限疊加容量；0 表示不限。',
+  },
+  fr: {
+    'Key concurrency limit': 'Requêtes simultanées par clé',
+    'Inherit channel concurrency': 'Hériter de la limite du canal',
+    'Inherited Keys share the channel limit. An independent Key limit adds capacity; 0 is unlimited.':
+      'Les clés héritées partagent la limite du canal. Une limite indépendante ajoute de la capacité ; 0 signifie illimité.',
+  },
+  ja: {
+    'Key concurrency limit': 'キーの同時実行上限',
+    'Inherit channel concurrency': 'チャネルの同時実行上限を継承',
+    'Inherited Keys share the channel limit. An independent Key limit adds capacity; 0 is unlimited.':
+      '継承するキーはチャネルの上限を共有します。独立したキーの上限は同時実行枠を追加し、0は無制限を表します。',
+  },
+  ru: {
+    'Key concurrency limit': 'Лимит параллельных запросов ключа',
+    'Inherit channel concurrency': 'Наследовать лимит канала',
+    'Inherited Keys share the channel limit. An independent Key limit adds capacity; 0 is unlimited.':
+      'Ключи с наследованием делят лимит канала. Независимый лимит ключа добавляет ёмкость; 0 означает без ограничений.',
+  },
+  vi: {
+    'Key concurrency limit': 'Giới hạn đồng thời của khóa',
+    'Inherit channel concurrency': 'Kế thừa giới hạn đồng thời của kênh',
+    'Inherited Keys share the channel limit. An independent Key limit adds capacity; 0 is unlimited.':
+      'Các khóa kế thừa dùng chung giới hạn của kênh. Giới hạn khóa độc lập bổ sung công suất; 0 là không giới hạn.',
+  },
+}
+
+for (const [locale, translations] of Object.entries(
+  keyConcurrencyTranslations
+)) {
+  Object.assign(newKeys[locale], translations)
+}
+
 const userStatisticsTranslations = {
   en: {
     'Total users': 'Total users',

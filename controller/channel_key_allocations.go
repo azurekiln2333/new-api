@@ -17,8 +17,44 @@ import (
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/service/authz"
 	"github.com/gin-gonic/gin"
+	"github.com/google/uuid"
 	"gorm.io/gorm"
 )
+
+func handleRetireChannelCapacityBoot(c *gin.Context, request MultiKeyManageRequest) {
+	if c.GetInt("role") != common.RoleRootUser {
+		common.ApiErrorT(c, "Unauthorized, insufficient privileges")
+		return
+	}
+	boot, err := uuid.Parse(request.CapacityBootID)
+	if err != nil || boot.String() != request.CapacityBootID || request.ExpectedCapacityGeneration == nil ||
+		*request.ExpectedCapacityGeneration <= 0 || !request.ConfirmBootStopped {
+		common.ApiErrorT(c, "Invalid parameters")
+		return
+	}
+	actor := snapshotAuditActor(c)
+	err = model.ChannelBudgetTransaction(c.Request.Context(), request.ChannelId, func(tx *gorm.DB) error {
+		if err := model.RetireChannelCapacityParticipantTx(tx, request.ChannelId, request.CapacityBootID, *request.ExpectedCapacityGeneration); err != nil {
+			return err
+		}
+		draft := buildAuditDraft(actor, "channel.multi_key_manage", map[string]any{
+			"id": request.ChannelId, "action": request.Action, "boot_id": request.CapacityBootID,
+			"capacity_generation": *request.ExpectedCapacityGeneration, "confirmed_stopped": true,
+		})
+		_, err := model.EnqueueAuditEventTx(tx, draft)
+		return err
+	})
+	if err != nil {
+		channelKeyManageError(c, err)
+		return
+	}
+	markAuditLogged(c)
+	if err := service.FenceRetiredChannelCapacityBoot(c.Request.Context(), request.ChannelId, request.CapacityBootID); err != nil {
+		common.ApiError(c, err)
+		return
+	}
+	common.ApiSuccess(c, gin.H{"capacity_boot_id": request.CapacityBootID, "retired": true})
+}
 
 func channelKeyManageError(c *gin.Context, err error) {
 	switch {
@@ -159,11 +195,12 @@ func channelKeyDedupPreview(tx *gorm.DB, ch *model.Channel, entries []model.Chan
 			Mapping     map[string]string
 			Name        string
 			Remark      string
+			Concurrency *int
 			Status      int
 			Reason      string
 			Enabled     bool
 			Limit       int64
-		}{protocol, mappingMode, entry.Key, entry.BoundUserId, entry.ScopeMode, models, mapping, entry.Name, entry.Remark, entry.Status, entry.DisabledReason, account.Enabled, account.LimitQuota}
+		}{protocol, mappingMode, entry.Key, entry.BoundUserId, entry.ScopeMode, models, mapping, entry.Name, entry.Remark, entry.MaxConcurrentRequests, entry.Status, entry.DisabledReason, account.Enabled, account.LimitQuota}
 		data, err := common.Marshal(policy)
 		if err != nil {
 			return plan, nil, err
@@ -246,7 +283,7 @@ func isChannelKeyAllocationAction(action string) bool {
 	switch action {
 	case "append_keys":
 		return true
-	case "disable_key", "enable_key", "enable_all_keys", "disable_all_keys", "delete_key", "delete_disabled_keys", "set_key_models", "set_key_model_mapping", "set_key_name", "set_key_remark", "set_key_protocol", "set_key_user", "set_key_quota", "reset_key_quota", "deduplicate_keys", "reorder_keys":
+	case "disable_key", "enable_key", "enable_all_keys", "disable_all_keys", "delete_key", "delete_disabled_keys", "set_key_models", "set_key_model_mapping", "set_key_name", "set_key_remark", "set_key_protocol", "set_key_concurrency", "set_key_user", "set_key_quota", "reset_key_quota", "deduplicate_keys", "reorder_keys":
 		return true
 	default:
 		return false
@@ -283,6 +320,16 @@ func handleChannelKeyAllocationAction(c *gin.Context, channel *model.Channel, re
 		(request.ExpectedRevision != nil && *request.ExpectedRevision <= 0)) {
 		common.ApiErrorT(c, "Invalid parameters")
 		return true
+	}
+	var concurrency *int
+	if request.Action == "set_key_concurrency" {
+		if request.KeyEntryID == "" || request.ExpectedRev == nil || *request.ExpectedRev <= 0 ||
+			(request.ExpectedRevision != nil && *request.ExpectedRevision <= 0) || len(request.MaxConcurrentRequests) == 0 ||
+			common.Unmarshal(request.MaxConcurrentRequests, &concurrency) != nil ||
+			(concurrency != nil && (*concurrency < 0 || *concurrency > dto.MaxChannelConcurrentRequests)) {
+			common.ApiErrorT(c, "Invalid parameters")
+			return true
+		}
 	}
 	gated := request.Action == "set_key_quota" || request.Action == "reset_key_quota" || request.Action == "deduplicate_keys"
 	if gated && !model.ChannelBudgetsEnabled() {
@@ -326,6 +373,7 @@ func handleChannelKeyAllocationAction(c *gin.Context, channel *model.Channel, re
 	var protocolResult gin.H
 	var nameResult gin.H
 	var remarkResult gin.H
+	var concurrencyResult gin.H
 	auditActor := snapshotAuditActor(c)
 	updated, err := model.MutateChannelKeyEntries(c.Request.Context(), channel.Id, expected, func(tx *gorm.DB, current *model.Channel, entries []model.ChannelKeyEntry) ([]model.ChannelKeyEntry, []model.ChannelKeyEntry, error) {
 		if request.Action == "append_keys" {
@@ -472,7 +520,7 @@ func handleChannelKeyAllocationAction(c *gin.Context, channel *model.Channel, re
 		if err != nil {
 			return nil, nil, err
 		}
-		if (request.Action == "set_key_protocol" || request.Action == "set_key_name" || request.Action == "set_key_remark") && request.KeyIndex != nil && *request.KeyIndex != index {
+		if (request.Action == "set_key_protocol" || request.Action == "set_key_name" || request.Action == "set_key_remark" || request.Action == "set_key_concurrency") && request.KeyIndex != nil && *request.KeyIndex != index {
 			return nil, nil, model.ErrChannelKeyEntryRevisionStale
 		}
 		entry := &entries[index]
@@ -571,6 +619,8 @@ func handleChannelKeyAllocationAction(c *gin.Context, channel *model.Channel, re
 				}
 				current.Models = strings.Join(mergeModelNames(current.GetModels(), sources), ",")
 			}
+		case "set_key_concurrency":
+			entry.MaxConcurrentRequests = concurrency
 		case "set_key_name":
 			if err := entry.SetName(*request.Name); err != nil {
 				return nil, nil, err
@@ -619,7 +669,7 @@ func handleChannelKeyAllocationAction(c *gin.Context, channel *model.Channel, re
 			return nil, nil, nil
 		}
 		entry.ConfigRevision++
-		if request.Action == "set_key_models" || request.Action == "set_key_model_mapping" || request.Action == "set_key_protocol" || request.Action == "set_key_name" || request.Action == "set_key_remark" {
+		if request.Action == "set_key_models" || request.Action == "set_key_model_mapping" || request.Action == "set_key_protocol" || request.Action == "set_key_name" || request.Action == "set_key_remark" || request.Action == "set_key_concurrency" {
 			// persistKeyEntries advances the list revision once after this callback.
 			// The audit, catalog, scope and abilities share its transaction, so any
 			// later persistence failure also removes this audit obligation.
@@ -651,6 +701,11 @@ func handleChannelKeyAllocationAction(c *gin.Context, channel *model.Channel, re
 				params["rev"] = entry.ConfigRevision
 				remarkResult = gin.H{"revision": current.ChannelInfo.KeyEntryRevision + 1, "key_entry_id": request.KeyEntryID, "rev": entry.ConfigRevision, "remark": entry.Remark}
 			}
+			if request.Action == "set_key_concurrency" {
+				params["fields"] = []string{"max_concurrent_requests"}
+				params["rev"] = entry.ConfigRevision
+				concurrencyResult = gin.H{"revision": current.ChannelInfo.KeyEntryRevision + 1, "key_entry_id": request.KeyEntryID, "rev": entry.ConfigRevision, "max_concurrent_requests": entry.MaxConcurrentRequests}
+			}
 			draft := buildAuditDraft(auditActor, "channel.multi_key_manage", params)
 			if _, err := model.EnqueueAuditEventTx(tx, draft); err != nil {
 				return nil, nil, err
@@ -667,7 +722,7 @@ func handleChannelKeyAllocationAction(c *gin.Context, channel *model.Channel, re
 		common.ApiSuccess(c, preview)
 		return true
 	}
-	if request.Action == "append_keys" || request.Action == "set_key_models" || request.Action == "set_key_model_mapping" || request.Action == "set_key_protocol" || request.Action == "set_key_name" || request.Action == "set_key_remark" {
+	if request.Action == "append_keys" || request.Action == "set_key_models" || request.Action == "set_key_model_mapping" || request.Action == "set_key_protocol" || request.Action == "set_key_name" || request.Action == "set_key_remark" || request.Action == "set_key_concurrency" {
 		markAuditLogged(c)
 	} else {
 		recordManageAudit(c, "channel.multi_key_manage", map[string]any{"id": channel.Id, "action": request.Action, "entry_id": request.KeyEntryID, "revision": updated.ChannelInfo.KeyEntryRevision})
@@ -702,6 +757,8 @@ func handleChannelKeyAllocationAction(c *gin.Context, channel *model.Channel, re
 				return true
 			}
 		}
+	} else if request.Action == "set_key_concurrency" {
+		common.ApiSuccess(c, concurrencyResult)
 	} else if request.Action == "set_key_name" {
 		common.ApiSuccess(c, nameResult)
 	} else if request.Action == "set_key_remark" {
