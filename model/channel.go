@@ -1097,9 +1097,28 @@ func GetAllChannels(startIdx int, num int, selectAll bool, idSort bool, sortOpti
 	return channels, nil
 }
 
+// ApplyChannelListStatusFilter applies management visibility before counts and
+// pagination. Only Hidden includes hidden channels, regardless of enabled state.
+// All (including the retired NotHidden sentinel) keeps legacy NULL rows visible.
+// Relay and other internal unfiltered readers must not use this list filter.
+func ApplyChannelListStatusFilter(query *gorm.DB, statusFilter int) *gorm.DB {
+	if statusFilter == ChannelListFilterHidden {
+		return query.Where("hidden = ?", true)
+	}
+	query = query.Where("(hidden = ? OR hidden IS NULL)", false)
+	switch statusFilter {
+	case common.ChannelStatusEnabled:
+		return query.Where("status = ?", common.ChannelStatusEnabled)
+	case 0:
+		return query.Where("status != ?", common.ChannelStatusEnabled)
+	default:
+		return query
+	}
+}
+
 // ChannelSearchQueryFiltered builds the base filtered query behind
 // /api/channel/search supports: keyword (id/name/key/base_url plus model), group,
-// status (enabled / disabled / all) and type. The caller adds pagination,
+// status (enabled / disabled / all / hidden) and type. The caller adds pagination,
 // ordering or aggregate projection, so the total and type counts are SQL
 // aggregates over the same filter instead of the in-memory result set.
 func ChannelSearchQueryFiltered(ctx context.Context, keyword, group, modelKeyword string, statusFilter int, typeFilter int) *gorm.DB {
@@ -1116,15 +1135,7 @@ func ChannelSearchQueryFiltered(ctx context.Context, keyword, group, modelKeywor
 	whereClause := "(id = ? OR name LIKE ? OR " + commonKeyCol + " = ? OR " + baseURLCol + " LIKE ?) AND " + modelsCol + " LIKE ?"
 	args := []any{common.String2Int(keyword), "%" + keyword + "%", keyword, "%" + keyword + "%", "%" + modelKeyword + "%"}
 	query = ApplyChannelGroupFilter(query.Where(whereClause, args...), group)
-	if statusFilter == common.ChannelStatusEnabled {
-		query = query.Where("status = ?", common.ChannelStatusEnabled)
-	} else if statusFilter == 0 {
-		query = query.Where("status != ?", common.ChannelStatusEnabled)
-	} else if statusFilter == ChannelListFilterHidden {
-		query = query.Where("hidden = ?", true)
-	} else if statusFilter == ChannelListFilterNotHidden {
-		query = query.Where("(hidden = ? OR hidden IS NULL)", false)
-	}
+	query = ApplyChannelListStatusFilter(query, statusFilter)
 	if typeFilter >= 0 {
 		query = query.Where("type = ?", typeFilter)
 	}
@@ -1215,15 +1226,7 @@ func ChannelTagSearchQuery(ctx context.Context, keyword, group, model string, st
 	// The original tag mode filtered the per-tag channel fetch by group as well as
 	// the tag search, so the outer query carries the same group filter.
 	query = ApplyChannelGroupFilter(query, group)
-	if statusFilter == common.ChannelStatusEnabled {
-		query = query.Where("status = ?", common.ChannelStatusEnabled)
-	} else if statusFilter == 0 {
-		query = query.Where("status != ?", common.ChannelStatusEnabled)
-	} else if statusFilter == ChannelListFilterHidden {
-		query = query.Where("hidden = ?", true)
-	} else if statusFilter == ChannelListFilterNotHidden {
-		query = query.Where("(hidden = ? OR hidden IS NULL)", false)
-	}
+	query = ApplyChannelListStatusFilter(query, statusFilter)
 	if typeFilter >= 0 {
 		query = query.Where("type = ?", typeFilter)
 	}

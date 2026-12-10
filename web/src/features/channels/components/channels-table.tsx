@@ -183,13 +183,17 @@ export function ChannelsTable() {
         searchKey: 'status',
         type: 'array',
         deserialize: (value) => {
-          if (value !== undefined) return value
-          const stored = localStorage.getItem(
-            CHANNELS_STATUS_FILTER_STORAGE_KEY
-          )
-          return stored &&
-            CHANNEL_STATUS_OPTIONS.some((option) => option.value === stored)
-            ? [stored]
+          const rawStatus =
+            value === undefined
+              ? localStorage.getItem(CHANNELS_STATUS_FILTER_STORAGE_KEY)
+              : value
+          const status = Array.isArray(rawStatus) ? rawStatus[0] : rawStatus
+          if (status === 'not-hidden' || status === 'not_hidden') {
+            return ['all']
+          }
+          return typeof status === 'string' &&
+            CHANNEL_STATUS_OPTIONS.some((option) => option.value === status)
+            ? [status]
             : []
         },
       },
