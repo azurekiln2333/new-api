@@ -997,6 +997,40 @@ export async function setMultiKeyModelMapping(params: {
   }>
 }
 
+/** Set the stable allocation's independent concurrency or restore inheritance. */
+export async function setMultiKeyConcurrency(params: {
+  channelId: number
+  keyEntryId: string
+  expectedRev: number
+  maxConcurrentRequests: number | null
+}): Promise<{
+  success: boolean
+  message?: string
+  data?: {
+    revision: number
+    key_entry_id: string
+    rev: number
+    max_concurrent_requests: number | null
+  }
+}> {
+  return manageMultiKeys({
+    channel_id: params.channelId,
+    action: 'set_key_concurrency',
+    key_entry_id: params.keyEntryId,
+    expected_rev: params.expectedRev,
+    max_concurrent_requests: params.maxConcurrentRequests,
+  }) as Promise<{
+    success: boolean
+    message?: string
+    data?: {
+      revision: number
+      key_entry_id: string
+      rev: number
+      max_concurrent_requests: number | null
+    }
+  }>
+}
+
 /** Save or clear the independent name for one allocation; the remark is untouched. */
 export async function setMultiKeyName(params: {
   channelId: number
