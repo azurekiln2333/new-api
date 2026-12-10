@@ -1712,7 +1712,7 @@ func TestMessagesEndpointRejectsResponsesWebSocketBeforeUpstreamDial(t *testing.
 			supported := tc.supported
 			testutil.UseInactiveChannelBudget(t)
 			db := model.DB
-			require.NoError(t, db.AutoMigrate(&model.User{}, &model.Token{}, &model.Channel{}, &model.ChannelKeyEntry{}, &model.Log{}))
+			require.NoError(t, db.AutoMigrate(&model.User{}, &model.Token{}, &model.Channel{}, &model.ChannelKeyEntry{}, &model.ChannelCapacityPolicy{}, &model.ChannelCapacityParticipant{}, &model.Log{}))
 			const startingQuota = 1000000
 			user := model.User{Username: "ws-user", Quota: startingQuota, Status: common.UserStatusEnabled, Group: "default"}
 			require.NoError(t, db.Create(&user).Error)
