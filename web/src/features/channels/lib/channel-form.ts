@@ -324,6 +324,7 @@ export const channelFormSchema = z
     model_id_case_insensitive: z
       .enum(['inherit', 'enabled', 'disabled'])
       .optional(),
+    no_health_probes: z.boolean().optional(),
     deny_goal: z.boolean().optional(),
     system_prompt: z.string().optional(),
     system_prompt_override: z.boolean().optional(),
@@ -631,6 +632,7 @@ export const CHANNEL_FORM_DEFAULT_VALUES: ChannelFormValues = {
   pass_through_body_enabled: false,
   responses_websocket_enabled: false,
   model_id_case_insensitive: 'inherit',
+  no_health_probes: false,
   deny_goal: false,
   system_prompt: '',
   system_prompt_override: false,
@@ -692,6 +694,7 @@ export function transformChannelToFormDefaults(
     pass_through_body_enabled: false,
     responses_websocket_enabled: false,
     model_id_case_insensitive: 'inherit' as 'inherit' | 'enabled' | 'disabled',
+    no_health_probes: false,
     deny_goal: false,
     system_prompt: '',
     system_prompt_override: false,
@@ -735,6 +738,7 @@ export function transformChannelToFormDefaults(
         responses_websocket_enabled:
           parsed.responses_websocket_enabled === true,
         model_id_case_insensitive: 'inherit',
+        no_health_probes: parsed.no_health_probes === true,
         deny_goal: parsed.deny_goal === true,
         system_prompt: parsed.system_prompt || '',
         system_prompt_override: parsed.system_prompt_override || false,
@@ -919,6 +923,7 @@ export function buildSettingJSON(formData: ChannelFormValues): string {
     thinking_to_content: formData.thinking_to_content || false,
     proxy: formData.proxy?.trim() || '',
     pass_through_body_enabled: formData.pass_through_body_enabled === true,
+    no_health_probes: formData.no_health_probes === true,
     deny_goal: formData.deny_goal === true,
     // A plugin channel shows the switch only when its plugin can serve it.
     responses_websocket_enabled:

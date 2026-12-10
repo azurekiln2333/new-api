@@ -384,7 +384,7 @@ func runAdmittedChannelTest(ctx context.Context, lease *service.ChannelCapacityL
 	if err := lease.Context().Err(); err != nil {
 		return testResult{localErr: err}
 	}
-	if spec.healthCheck && channel.Status == common.ChannelStatusManuallyDisabled {
+	if spec.healthCheck && (channel.Status == common.ChannelStatusManuallyDisabled || channel.GetSetting().NoHealthProbes) {
 		return testResult{}
 	}
 	testModel := channelTestModel(channel, spec.model)
@@ -1904,7 +1904,7 @@ func runChannelTestTask(ctx context.Context, mode string, notify bool, report fu
 func selectChannelsForAutomaticTest(channels []*model.Channel, mode string) []*model.Channel {
 	selected := make([]*model.Channel, 0, len(channels))
 	for _, channel := range channels {
-		if channel.Status == common.ChannelStatusManuallyDisabled {
+		if channel.Status == common.ChannelStatusManuallyDisabled || channel.GetSetting().NoHealthProbes {
 			continue
 		}
 		if mode == operation_setting.ChannelTestModeAutoBanOnly && !channel.GetAutoBan() {

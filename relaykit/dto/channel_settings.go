@@ -55,6 +55,8 @@ type ChannelSettings struct {
 	// RequestPlugins lists the request plugin instances the channel binds,
 	// by instance id, in run order.
 	RequestPlugins []string `json:"request_plugins,omitempty"`
+	// NoHealthProbes excludes this channel from automatic and all-channel health tests.
+	NoHealthProbes bool `json:"no_health_probes,omitempty"`
 	// DenyGoal refuses recognized goal-triggered turns, such as Codex automatic
 	// goal continuations. Only a turn that carries the canonical turn_trigger
 	// signal is recognized; older clients, manual steering, subagents and

@@ -414,6 +414,7 @@ const SENSITIVE_FORM_FIELDS = [
   'model_id_case_insensitive',
   'pass_through_body_enabled',
   'responses_websocket_enabled',
+  'no_health_probes',
   'system_prompt',
   'system_prompt_override',
   'allow_service_tier',

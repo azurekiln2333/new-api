@@ -3440,6 +3440,48 @@ for (const locale of followUpTranslationLocales) {
   Object.assign(newKeys[locale], subscriptionCodeTranslations[locale])
 }
 
+const channelProbeTranslations = {
+  en: {
+    'No health probes': 'No health probes',
+    'Skip automatic and all-channel health tests and hide connection test actions':
+      'Skip automatic and all-channel health tests and hide connection test actions',
+  },
+  zh: {
+    'No health probes': '禁止测活',
+    'Skip automatic and all-channel health tests and hide connection test actions':
+      '跳过自动测活和全部渠道测试，并隐藏测试连接入口',
+  },
+  'zh-TW': {
+    'No health probes': '禁止測活',
+    'Skip automatic and all-channel health tests and hide connection test actions':
+      '略過自動測活與全部渠道測試，並隱藏測試連線入口',
+  },
+  fr: {
+    'No health probes': 'Désactiver les sondes de santé',
+    'Skip automatic and all-channel health tests and hide connection test actions':
+      'Ignorer les tests de santé automatiques et globaux et masquer les actions de test de connexion',
+  },
+  ja: {
+    'No health probes': 'ヘルスチェックを禁止',
+    'Skip automatic and all-channel health tests and hide connection test actions':
+      '自動・全チャネルのヘルスチェックをスキップし、接続テストの操作を非表示にします',
+  },
+  ru: {
+    'No health probes': 'Отключить проверки работоспособности',
+    'Skip automatic and all-channel health tests and hide connection test actions':
+      'Пропускать автоматические и общие проверки работоспособности и скрывать действия проверки подключения',
+  },
+  vi: {
+    'No health probes': 'Tắt kiểm tra hoạt động',
+    'Skip automatic and all-channel health tests and hide connection test actions':
+      'Bỏ qua kiểm tra hoạt động tự động và toàn bộ kênh, đồng thời ẩn các thao tác kiểm tra kết nối',
+  },
+}
+
+for (const locale of followUpTranslationLocales) {
+  Object.assign(newKeys[locale], channelProbeTranslations[locale])
+}
+
 async function main() {
   let totalAdded = 0
   let translationsToApply = newKeys
