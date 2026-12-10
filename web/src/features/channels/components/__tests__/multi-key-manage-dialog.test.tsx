@@ -19,13 +19,22 @@ For commercial licensing, please contact support@quantumnous.com
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { act, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import i18next from 'i18next'
+import i18next, { createInstance } from 'i18next'
 import { useEffect, useState } from 'react'
+import { I18nextProvider } from 'react-i18next'
+import { toast } from 'sonner'
 import { afterEach, expect, test, vi } from 'vitest'
 
 import { Dialog } from '@/components/dialog'
 import { Button } from '@/components/ui/button'
 import { Sheet, SheetContent, SheetTitle } from '@/components/ui/sheet'
+import enLocale from '@/i18n/locales/en.json'
+import frLocale from '@/i18n/locales/fr.json'
+import jaLocale from '@/i18n/locales/ja.json'
+import ruLocale from '@/i18n/locales/ru.json'
+import viLocale from '@/i18n/locales/vi.json'
+import zhLocale from '@/i18n/locales/zh.json'
+import zhTWLocale from '@/i18n/locales/zh-TW.json'
 import { api } from '@/lib/api'
 import { ROLE } from '@/lib/roles'
 import { useAuthStore } from '@/stores/auth-store'
@@ -122,22 +131,30 @@ test.each([
   { status: 2, label: 'Enable', action: 'enable_key', color: 'text-success' },
   { status: 3, label: 'Enable', action: 'enable_key', color: 'text-success' },
 ])(
-  'the $label power action confirms and targets its stable Key at status $status',
+  'R35 the $label power action immediately targets its stable Key and is disabled while status $status is pending',
   async ({ status, label, action, color }) => {
     useAuthStore
       .getState()
       .auth.setUser({ id: 1, username: 'root', role: ROLE.SUPER_ADMIN })
+    let currentKey = { ...editableAllocation, status }
+    let finish!: (value: { data: { success: boolean } }) => void
+    const pending = new Promise<{ data: { success: boolean } }>((resolve) => {
+      finish = resolve
+    })
     const post = vi
       .spyOn(api, 'post')
       .mockImplementation(async (_url, body) => {
         if ((body as { action: string }).action === 'get_key_status') {
-          return keyStatusResponse([{ ...editableAllocation, status }])
+          return keyStatusResponse([currentKey])
         }
-        return { data: { success: true } }
+        return pending
       })
+    const success = vi.spyOn(toast, 'success')
     const user = userEvent.setup()
+    const client = new QueryClient()
+    const invalidate = vi.spyOn(client, 'invalidateQueries')
     render(
-      <QueryClientProvider client={new QueryClient()}>
+      <QueryClientProvider client={client}>
         <ChannelsProvider>
           <OpenDialog channel={channelSchema.parse(multiKeyChannel)} />
         </ChannelsProvider>
@@ -149,14 +166,9 @@ test.each([
     const power = within(row).getByRole('button', { name: label })
     expect(power).toHaveClass(color)
     expect(power.textContent).toBe('')
-    await user.click(power)
-    const confirmation = await screen.findByRole('alertdialog', {
-      name: 'Confirm Action',
-    })
-    expect(post).toHaveBeenCalledTimes(1)
-    await user.click(
-      within(confirmation).getByRole('button', { name: 'Continue' })
-    )
+    power.focus()
+    await user.keyboard('{Enter}')
+    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument()
     await waitFor(() =>
       expect(post).toHaveBeenCalledWith(
         '/api/channel/multi_key/manage',
@@ -170,6 +182,283 @@ test.each([
         expect.objectContaining({ singleUseAuthorization: true })
       )
     )
+    expect(power).toBeDisabled()
+    expect(power).toHaveAttribute('aria-busy', 'true')
+    await user.click(power)
+    expect(post).toHaveBeenCalledTimes(2)
+    expect(success).not.toHaveBeenCalled()
+    currentKey = { ...currentKey, status: status === 1 ? 2 : 1, rev: 5 }
+    await act(async () => {
+      finish({ data: { success: true } })
+      await pending
+    })
+    const nextLabel = status === 1 ? 'Enable' : 'Disable'
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: nextLabel })).toBeEnabled()
+    )
+    expect(success).toHaveBeenCalled()
+    expect(screen.getByRole('dialog').contains(document.activeElement)).toBe(true)
+    expect(post).toHaveBeenCalledTimes(3)
+    expect(invalidate).toHaveBeenCalledWith({
+      queryKey: channelsQueryKeys.lists(),
+    })
+    expect(invalidate).toHaveBeenCalledWith({
+      queryKey: channelsQueryKeys.pluginCredentials(7),
+    })
+  }
+)
+
+test.each([
+  { outcome: 'rejection', status: 1, label: 'Disable', action: 'disable_key' },
+  { outcome: 'conflict', status: 2, label: 'Enable', action: 'enable_key' },
+] as const)(
+  'R35 immediate $label handles $outcome without replaying its mutation',
+  async ({ outcome, status, label, action }) => {
+    useAuthStore
+      .getState()
+      .auth.setUser({ id: 1, username: 'root', role: ROLE.SUPER_ADMIN })
+    let rejected = false
+    const error = vi.spyOn(toast, 'error')
+    const post = vi.spyOn(api, 'post').mockImplementation(async (_url, body) => {
+      if ((body as { action: string }).action === 'get_key_status') {
+        return keyStatusResponse([
+          {
+            ...editableAllocation,
+            status: rejected && outcome === 'conflict' ? 3 : status,
+            rev: rejected ? 6 : 4,
+            reason:
+              rejected && outcome === 'conflict'
+                ? 'Server-disabled account'
+                : '',
+          },
+        ])
+      }
+      rejected = true
+      if (outcome === 'rejection') throw new Error('Power change rejected')
+      return {
+        data: {
+          success: false,
+          error_code: 'channel_key_revision_conflict',
+          message: 'Channel key configuration changed, reload and retry',
+        },
+      }
+    })
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <ChannelsProvider>
+          <OpenDialog channel={channelSchema.parse(multiKeyChannel)} />
+        </ChannelsProvider>
+      </QueryClientProvider>
+    )
+    await userEvent
+      .setup()
+      .click(await screen.findByRole('button', { name: label }))
+    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument()
+    await waitFor(() => expect(error).toHaveBeenCalled())
+    if (outcome === 'conflict') {
+      expect(await screen.findByText('Server-disabled account')).toBeVisible()
+    }
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: label })).toBeEnabled()
+    )
+    expect(screen.getByRole('button', { name: label })).not.toHaveAttribute(
+      'aria-busy'
+    )
+    expect(
+      post.mock.calls.filter(
+        ([, body]) => (body as { action: string }).action === action
+      )
+    ).toHaveLength(1)
+    expect(
+      post.mock.calls.filter(
+        ([, body]) => (body as { action: string }).action === 'get_key_status'
+      )
+    ).toHaveLength(outcome === 'conflict' ? 2 : 1)
+  }
+)
+
+test.each(['success', 'conflict'] as const)(
+  'R35 a previous channel power result ignores its late %s without reloading the current manager',
+  async (outcome) => {
+    useAuthStore
+      .getState()
+      .auth.setUser({ id: 1, username: 'root', role: ROLE.SUPER_ADMIN })
+    let finish!: (value: {
+      data: { success: boolean; error_code?: string }
+    }) => void
+    const pending = new Promise<Parameters<typeof finish>[0]>((resolve) => {
+      finish = resolve
+    })
+    const post = vi.spyOn(api, 'post').mockImplementation(async (_url, body) => {
+      const request = body as { action: string; channel_id: number }
+      if (request.action === 'get_key_status') {
+        return keyStatusResponse([
+          {
+            ...editableAllocation,
+            id: request.channel_id === 7 ? '1001' : '2001',
+            name: request.channel_id === 7 ? 'Old account' : 'Current account',
+          },
+        ])
+      }
+      return pending
+    })
+    const success = vi.spyOn(toast, 'success')
+    const error = vi.spyOn(toast, 'error')
+    const client = new QueryClient()
+    const first = channelSchema.parse(multiKeyChannel)
+    const second = channelSchema.parse({
+      ...multiKeyChannel,
+      id: 8,
+      name: 'Current Channel',
+    })
+    const view = (channel: Channel) => (
+      <QueryClientProvider client={client}>
+        <ChannelsProvider>
+          <OpenDialog channel={channel} />
+        </ChannelsProvider>
+      </QueryClientProvider>
+    )
+    const { rerender } = render(view(first))
+    const user = userEvent.setup()
+    await user.click(await screen.findByRole('button', { name: 'Disable' }))
+    await waitFor(() => expect(post).toHaveBeenCalledTimes(2))
+    rerender(view(second))
+    expect(await screen.findByText('Current account')).toBeVisible()
+    await act(async () => {
+      finish({
+        data: {
+          success: outcome === 'success',
+          error_code:
+            outcome === 'conflict' ? 'channel_key_revision_conflict' : undefined,
+        },
+      })
+      await pending
+    })
+    expect(screen.getByText('Current account')).toBeVisible()
+    expect(screen.getByRole('button', { name: 'Disable' })).toBeEnabled()
+    expect(success).not.toHaveBeenCalled()
+    expect(error).not.toHaveBeenCalled()
+    expect(post).toHaveBeenCalledTimes(3)
+  }
+)
+
+test.each([
+  { label: 'Delete', action: 'delete_key', bulk: false },
+  { label: 'Enable All', action: 'enable_all_keys', bulk: true },
+  { label: 'Disable All', action: 'disable_all_keys', bulk: true },
+  { label: 'Delete Auto-Disabled', action: 'delete_disabled_keys', bulk: true },
+])(
+  'R35 $label still requires confirmation before its existing request',
+  async ({ label, action, bulk }) => {
+    useAuthStore
+      .getState()
+      .auth.setUser({ id: 1, username: 'root', role: ROLE.SUPER_ADMIN })
+    const keys = [
+      editableAllocation,
+      { ...editableAllocation, id: '9007199254740997', index: 2, status: 3 },
+    ]
+    const post = vi.spyOn(api, 'post').mockImplementation(async (_url, body) => {
+      if ((body as { action: string }).action === 'get_key_status') {
+        return keyStatusResponse(keys)
+      }
+      return { data: { success: true } }
+    })
+    const user = userEvent.setup()
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <ChannelsProvider>
+          <OpenDialog channel={channelSchema.parse(multiKeyChannel)} />
+        </ChannelsProvider>
+      </QueryClientProvider>
+    )
+    const row = await screen.findByRole('row', { name: /^9007199254740995 / })
+    const trigger = bulk
+      ? screen.getByRole('button', { name: label })
+      : within(row).getByRole('button', { name: label })
+    await user.click(trigger)
+    let confirmation = await screen.findByRole('alertdialog', {
+      name: 'Confirm Action',
+    })
+    expect(post).toHaveBeenCalledTimes(1)
+    await user.click(within(confirmation).getByRole('button', { name: 'Cancel' }))
+    await waitFor(() =>
+      expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument()
+    )
+    expect(post).toHaveBeenCalledTimes(1)
+    await user.click(trigger)
+    confirmation = await screen.findByRole('alertdialog', { name: 'Confirm Action' })
+    await user.click(within(confirmation).getByRole('button', { name: 'Continue' }))
+    await waitFor(() =>
+      expect(post).toHaveBeenCalledWith(
+        '/api/channel/multi_key/manage',
+        expect.objectContaining(
+          bulk
+            ? { channel_id: 7, action, expected_revision: 10 }
+            : {
+                channel_id: 7,
+                action,
+                key_entry_id: editableAllocation.id,
+                expected_rev: 4,
+              }
+        ),
+        expect.objectContaining({ singleUseAuthorization: true })
+      )
+    )
+  }
+)
+
+test.each([
+  { language: 'en', addLabel: 'Add key', idLabel: 'Key ID' },
+  { language: 'zh', addLabel: '添加密钥', idLabel: /^密钥\s*ID$/ },
+  { language: 'zh-TW', addLabel: '新增金鑰', idLabel: '金鑰 ID' },
+  { language: 'fr', addLabel: 'Ajouter une clé', idLabel: 'ID de clé' },
+  { language: 'ja', addLabel: 'キーを追加', idLabel: 'キー ID' },
+  { language: 'ru', addLabel: 'Добавить ключ', idLabel: 'ID ключа' },
+  { language: 'vi', addLabel: 'Thêm khóa', idLabel: 'ID khóa' },
+])(
+  'R35 $language uses Key wording for the add action, title, confirm and ID header',
+  async ({ language, addLabel, idLabel }) => {
+    const translated = createInstance()
+    await translated.init({
+      lng: language,
+      fallbackLng: 'en',
+      resources: {
+        en: { translation: enLocale.translation },
+        zh: { translation: zhLocale.translation },
+        'zh-TW': { translation: zhTWLocale.translation },
+        fr: { translation: frLocale.translation },
+        ja: { translation: jaLocale.translation },
+        ru: { translation: ruLocale.translation },
+        vi: { translation: viLocale.translation },
+      },
+      initAsync: false,
+    })
+    useAuthStore
+      .getState()
+      .auth.setUser({ id: 1, username: 'root', role: ROLE.SUPER_ADMIN })
+    vi.spyOn(api, 'post').mockResolvedValue(keyStatusResponse([editableAllocation]))
+    render(
+      <I18nextProvider i18n={translated}>
+        <QueryClientProvider client={new QueryClient()}>
+          <ChannelsProvider>
+            <OpenDialog
+              channel={channelSchema.parse({ ...multiKeyChannel, type: 1 })}
+            />
+          </ChannelsProvider>
+        </QueryClientProvider>
+      </I18nextProvider>
+    )
+    expect(await screen.findByRole('columnheader', { name: idLabel })).toBeVisible()
+    const manager = screen.getByRole('dialog')
+    expect(manager).not.toHaveTextContent(/allocation|分配条目/i)
+    const user = userEvent.setup()
+    await user.click(screen.getByRole('button', { name: addLabel }))
+    const addition = await screen.findByRole('alertdialog', { name: addLabel })
+    expect(within(addition).getByRole('button', { name: addLabel })).toBeDisabled()
+    expect(addition).not.toHaveTextContent(/allocation|分配条目/i)
+    expect(
+      within(addition).getByLabelText(translated.t('Upstream Key'))
+    ).toHaveValue('')
   }
 )
 
@@ -544,7 +833,7 @@ test.each([1, 14, 3])(
     expect(await within(manager).findByText('Single account')).toBeVisible()
     expect(manager).not.toHaveTextContent('single-key-secret-not-for-display')
     expect(within(manager).getByLabelText('Upstream Key')).toHaveValue('')
-    expect(within(manager).getByRole('button', { name: 'Add' })).toBeDisabled()
+    expect(within(manager).getByRole('button', { name: 'Add key' })).toBeDisabled()
 
     await user.click(within(manager).getByRole('button', { name: 'Edit' }))
     let editor = await screen.findByRole('dialog', { name: 'Name' })
@@ -647,7 +936,7 @@ test.each([1, 14, 3])(
       within(manager).getByLabelText('Upstream Key'),
       'new-allocation'
     )
-    await user.click(within(manager).getByRole('button', { name: 'Add' }))
+    await user.click(within(manager).getByRole('button', { name: 'Add key' }))
     await waitFor(() =>
       expect(put).toHaveBeenCalledWith(
         '/api/channel/',
@@ -874,10 +1163,10 @@ test('protocol controls require sensitive permission and canonical stable identi
 })
 
 test('translates the disabled reasons the server writes and shows upstream text as written', async () => {
-  i18next.addResourceBundle('zhCN', 'translation', {
+  i18next.addResourceBundle('zh', 'translation', {
     'Plugin credential needs a new login': '插件凭证需要重新登录',
   })
-  await i18next.changeLanguage('zhCN')
+  await i18next.changeLanguage('zh')
   const upstream = 'upstream said {{bad}}'
   vi.spyOn(api, 'post').mockResolvedValue({
     data: {
@@ -1578,6 +1867,7 @@ test('saving a mapping from a list-free all-model draft keeps all channel models
   expect(
     within(scope).getByRole('switch', { name: 'All models' })
   ).toBeChecked()
+  expect(within(scope).getByText('This key can use every channel model.')).toBeVisible()
   await user.click(within(scope).getByRole('button', { name: 'Model Mapping' }))
   const mapping = await screen.findByRole('dialog', { name: 'Model Mapping' })
   const target = await within(mapping).findByRole('combobox', {
@@ -3130,6 +3420,7 @@ test('remark save, clear, and cancel use the stable allocation identity and revi
       key_entry_id?: string
       expected_rev?: number
       remark?: string
+      reason?: string
     }
     if (request.action === 'get_key_status') {
       return keyStatusResponse([currentKey])
@@ -3148,6 +3439,7 @@ test('remark save, clear, and cancel use the stable allocation identity and revi
             key_entry_id: request.key_entry_id,
             rev: currentKey.rev,
             remark: currentKey.remark,
+            reason: request.reason ?? '',
           },
         },
       }
@@ -3169,6 +3461,8 @@ test('remark save, clear, and cancel use the stable allocation identity and revi
   let editor = await screen.findByRole('dialog', { name: 'Remark' })
   const remarkInput = within(editor).getByRole('textbox', { name: 'Remark' })
   expect(remarkInput).toHaveValue('Initial note')
+  expect(within(editor).getByRole('textbox', { name: 'Disabled Reason' })).toBeDisabled()
+  expect(within(editor).getByText('Disable this key before editing its disabled reason.')).toBeVisible()
   await user.clear(remarkInput)
   await user.type(remarkInput, 'Discarded note')
   await user.click(within(editor).getByRole('button', { name: 'Cancel' }))
@@ -3200,6 +3494,7 @@ test('remark save, clear, and cancel use the stable allocation identity and revi
         key_entry_id: '1001',
         expected_rev: 4,
         remark: 'Saved note',
+        reason: '',
       },
       expect.objectContaining({ singleUseAuthorization: true })
     )
@@ -3223,6 +3518,7 @@ test('remark save, clear, and cancel use the stable allocation identity and revi
         key_entry_id: '1001',
         expected_rev: 5,
         remark: '',
+        reason: '',
       },
       expect.objectContaining({ singleUseAuthorization: true })
     )
@@ -3233,6 +3529,233 @@ test('remark save, clear, and cancel use the stable allocation identity and revi
     )
   ).toHaveLength(2)
 })
+
+test.each([2, 3])(
+  'R35 remark editing saves and clears a disable reason at status %s without enabling the selected Key or touching its sibling',
+  async (status) => {
+    useAuthStore
+      .getState()
+      .auth.setUser({ id: 1, username: 'root', role: ROLE.SUPER_ADMIN })
+    const sibling: KeyStatus = {
+      ...editableAllocation,
+      id: '1000',
+      index: 0,
+      remark: 'Sibling note',
+      reason: 'Sibling reason',
+      status: 3,
+    }
+    let currentKey: KeyStatus = {
+      ...editableAllocation,
+      id: '1001',
+      status,
+      remark: 'Initial note',
+      reason: 'Paused for review',
+    }
+    const post = vi.spyOn(api, 'post').mockImplementation(async (_url, body) => {
+      const request = body as { action: string; remark: string; reason: string }
+      if (request.action === 'get_key_status') {
+        return keyStatusResponse([sibling, currentKey])
+      }
+      currentKey = {
+        ...currentKey,
+        remark: request.remark,
+        reason: request.reason,
+        rev: (currentKey.rev ?? 4) + 1,
+      }
+      return {
+        data: {
+          success: true,
+          data: {
+            revision: 11,
+            key_entry_id: currentKey.id,
+            rev: currentKey.rev,
+            remark: currentKey.remark,
+            reason: currentKey.reason,
+          },
+        },
+      }
+    })
+    const user = userEvent.setup()
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <ChannelsProvider>
+          <OpenDialog channel={channelSchema.parse(multiKeyChannel)} />
+        </ChannelsProvider>
+      </QueryClientProvider>
+    )
+    let row = await screen.findByRole('row', { name: /^1001 / })
+    await selectKeyMenuAction(user, 'Remark', row)
+    let editor = await screen.findByRole('dialog', { name: 'Remark' })
+    const discardedReason = within(editor).getByRole('textbox', {
+      name: 'Disabled Reason',
+    })
+    expect(discardedReason).toHaveValue('Paused for review')
+    await user.clear(discardedReason)
+    await user.type(discardedReason, 'Discarded reason')
+    await user.click(within(editor).getByRole('button', { name: 'Cancel' }))
+    await waitFor(() =>
+      expect(screen.queryByRole('dialog', { name: 'Remark' })).not.toBeInTheDocument()
+    )
+    expect(post).toHaveBeenCalledTimes(1)
+    await selectKeyMenuAction(user, 'Remark', row)
+    editor = await screen.findByRole('dialog', { name: 'Remark' })
+    const note = within(editor).getByRole('textbox', { name: 'Remark' })
+    await user.clear(note)
+    await user.type(note, 'Updated note')
+    const reason = within(editor).getByRole('textbox', { name: 'Disabled Reason' })
+    expect(reason).toHaveValue('Paused for review')
+    expect(reason).toBeEnabled()
+    await user.clear(reason)
+    await user.click(reason)
+    await user.paste('\0')
+    expect(reason).toHaveAttribute('aria-invalid', 'true')
+    expect(within(editor).getByRole('button', { name: 'Save' })).toBeDisabled()
+    await user.clear(reason)
+    await user.click(reason)
+    await user.paste('界'.repeat(21845))
+    expect(reason).toHaveValue('界'.repeat(21845))
+    expect(within(editor).getByRole('button', { name: 'Save' })).toBeEnabled()
+    await user.paste('a')
+    expect(reason).toHaveValue('界'.repeat(21845) + 'a')
+    expect(reason).toHaveAttribute('aria-invalid', 'true')
+    expect(within(editor).getByRole('button', { name: 'Save' })).toBeDisabled()
+    await user.clear(reason)
+    await user.type(reason, 'Awaiting manual review')
+    await user.click(within(editor).getByRole('button', { name: 'Save' }))
+    await waitFor(() =>
+      expect(post).toHaveBeenCalledWith(
+        '/api/channel/multi_key/manage',
+        {
+          channel_id: 7,
+          action: 'set_key_remark',
+          key_entry_id: '1001',
+          expected_rev: 4,
+          remark: 'Updated note',
+          reason: 'Awaiting manual review',
+        },
+        expect.objectContaining({ singleUseAuthorization: true })
+      )
+    )
+    await waitFor(() =>
+      expect(screen.queryByRole('dialog', { name: 'Remark' })).not.toBeInTheDocument()
+    )
+    row = await screen.findByRole('row', { name: /^1001 / })
+    expect(within(row).getByText('Awaiting manual review')).toBeVisible()
+    expect(within(row).getByRole('button', { name: 'Enable' })).toBeEnabled()
+    expect(screen.getByRole('row', { name: /^1000 / })).toHaveTextContent('Sibling reason')
+    await selectKeyMenuAction(user, 'Remark', row)
+    editor = await screen.findByRole('dialog', { name: 'Remark' })
+    await user.clear(within(editor).getByRole('textbox', { name: 'Disabled Reason' }))
+    await user.click(within(editor).getByRole('button', { name: 'Save' }))
+    await waitFor(() =>
+      expect(post).toHaveBeenCalledWith(
+        '/api/channel/multi_key/manage',
+        {
+          channel_id: 7,
+          action: 'set_key_remark',
+          key_entry_id: '1001',
+          expected_rev: 5,
+          remark: 'Updated note',
+          reason: '',
+        },
+        expect.objectContaining({ singleUseAuthorization: true })
+      )
+    )
+    await waitFor(() =>
+      expect(screen.queryByRole('dialog', { name: 'Remark' })).not.toBeInTheDocument()
+    )
+    row = await screen.findByRole('row', { name: /^1001 / })
+    expect(within(row).queryByText('Awaiting manual review')).not.toBeInTheDocument()
+    expect(within(row).getByText('Updated note')).toBeVisible()
+    expect(within(row).getByRole('button', { name: 'Enable' })).toBeEnabled()
+    expect(
+      post.mock.calls.filter(
+        ([, body]) => (body as { action: string }).action !== 'get_key_status'
+      )
+    ).toHaveLength(2)
+  }
+)
+
+test.each(['failure', 'conflict'] as const)(
+  'R35 a %s remark/reason save never changes status or replays the stale metadata',
+  async (outcome) => {
+    useAuthStore
+      .getState()
+      .auth.setUser({ id: 1, username: 'root', role: ROLE.SUPER_ADMIN })
+    let rejected = false
+    const post = vi.spyOn(api, 'post').mockImplementation(async (_url, body) => {
+      if ((body as { action: string }).action === 'get_key_status') {
+        return keyStatusResponse([
+          {
+            ...editableAllocation,
+            id: '1001',
+            status: 3,
+            rev: rejected ? 6 : 4,
+            remark: 'Server note',
+            reason: rejected ? 'Authoritative reason' : 'Initial reason',
+          },
+        ])
+      }
+      rejected = true
+      return {
+        data: {
+          success: false,
+          message: 'Metadata rejected',
+          error_code:
+            outcome === 'conflict' ? 'channel_key_revision_conflict' : undefined,
+        },
+      }
+    })
+    const user = userEvent.setup()
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <ChannelsProvider>
+          <OpenDialog channel={channelSchema.parse(multiKeyChannel)} />
+        </ChannelsProvider>
+      </QueryClientProvider>
+    )
+    const row = await screen.findByRole('row', { name: /^1001 / })
+    await selectKeyMenuAction(user, 'Remark', row)
+    const editor = await screen.findByRole('dialog', { name: 'Remark' })
+    const reason = within(editor).getByRole('textbox', { name: 'Disabled Reason' })
+    await user.clear(reason)
+    await user.type(reason, 'Rejected reason')
+    await user.click(within(editor).getByRole('button', { name: 'Save' }))
+    await waitFor(() =>
+      expect(post).toHaveBeenCalledWith(
+        '/api/channel/multi_key/manage',
+        expect.objectContaining({
+          action: 'set_key_remark',
+          key_entry_id: '1001',
+          expected_rev: 4,
+          reason: 'Rejected reason',
+        }),
+        expect.objectContaining({ singleUseAuthorization: true })
+      )
+    )
+    if (outcome === 'conflict') {
+      await waitFor(() =>
+        expect(screen.queryByRole('dialog', { name: 'Remark' })).not.toBeInTheDocument()
+      )
+      expect(await screen.findByText('Authoritative reason')).toBeVisible()
+    } else {
+      await waitFor(() =>
+        expect(within(editor).getByRole('button', { name: 'Save' })).toBeEnabled()
+      )
+      expect(reason).toHaveValue('Rejected reason')
+      await user.click(within(editor).getByRole('button', { name: 'Cancel' }))
+      await waitFor(() =>
+        expect(screen.queryByRole('dialog', { name: 'Remark' })).not.toBeInTheDocument()
+      )
+    }
+    expect(screen.getByRole('button', { name: 'Enable' })).toBeEnabled()
+    expect(
+      post.mock.calls.filter(
+        ([, body]) => (body as { action: string }).action !== 'get_key_status'
+      )
+    ).toHaveLength(1)
+  }
+)
 
 test('a late remark result from a previous channel does not update the new channel', async () => {
   useAuthStore
@@ -3466,9 +3989,9 @@ test('adding a named Key on a full second page preserves page, size and the reme
   await user.click(await screen.findByRole('option', { name: 'Enabled' }))
   await user.click(screen.getByRole('button', { name: 'Next page' }))
   await screen.findByText('Account 11')
-  await user.click(screen.getByRole('button', { name: 'Add allocation' }))
+  await user.click(screen.getByRole('button', { name: 'Add key' }))
   const addition = await screen.findByRole('alertdialog', {
-    name: 'Add allocation',
+    name: 'Add key',
   })
   await user.type(
     within(addition).getByLabelText('Upstream Key'),
@@ -3476,10 +3999,10 @@ test('adding a named Key on a full second page preserves page, size and the reme
   )
   await user.type(within(addition).getByLabelText(/Name/), 'New account')
   await user.type(within(addition).getByLabelText(/Remark/), 'New note')
-  await user.click(within(addition).getByRole('button', { name: 'Add' }))
+  await user.click(within(addition).getByRole('button', { name: 'Add key' }))
   await waitFor(() =>
     expect(
-      screen.queryByRole('alertdialog', { name: 'Add allocation' })
+      screen.queryByRole('alertdialog', { name: 'Add key' })
     ).not.toBeInTheDocument()
   )
   expect(screen.getByText('Page 2 of 3')).toBeVisible()
@@ -3696,13 +4219,13 @@ test('a late append result cannot close the new channel addition or reload its p
   const { rerender } = render(view(7))
   const user = userEvent.setup()
   await screen.findByText('9007199254740995')
-  await user.click(screen.getByRole('button', { name: 'Add allocation' }))
+  await user.click(screen.getByRole('button', { name: 'Add key' }))
   let addition = await screen.findByRole('alertdialog', {
-    name: 'Add allocation',
+    name: 'Add key',
   })
   await user.type(within(addition).getByLabelText('Upstream Key'), 'old-secret')
   await user.type(within(addition).getByLabelText(/Name/), 'Old account')
-  await user.click(within(addition).getByRole('button', { name: 'Add' }))
+  await user.click(within(addition).getByRole('button', { name: 'Add key' }))
   await waitFor(() =>
     expect(post).toHaveBeenCalledWith(
       '/api/channel/multi_key/manage',
@@ -3714,11 +4237,11 @@ test('a late append result cannot close the new channel addition or reload its p
   await screen.findByRole('dialog', { name: /Channel 8/ })
   await waitFor(() =>
     expect(
-      screen.queryByRole('alertdialog', { name: 'Add allocation' })
+      screen.queryByRole('alertdialog', { name: 'Add key' })
     ).not.toBeInTheDocument()
   )
-  await user.click(screen.getByRole('button', { name: 'Add allocation' }))
-  addition = await screen.findByRole('alertdialog', { name: 'Add allocation' })
+  await user.click(screen.getByRole('button', { name: 'Add key' }))
+  addition = await screen.findByRole('alertdialog', { name: 'Add key' })
   await user.type(within(addition).getByLabelText('Upstream Key'), 'new-secret')
   const callsBeforeCompletion = post.mock.calls.length
   await act(async () =>
@@ -3794,9 +4317,9 @@ test.each(['rejected', 'conflict'] as const)(
     await screen.findByText('Account 1')
     await user.click(screen.getByRole('button', { name: 'Next page' }))
     await screen.findByText('Account 11')
-    await user.click(screen.getByRole('button', { name: 'Add allocation' }))
+    await user.click(screen.getByRole('button', { name: 'Add key' }))
     const addition = await screen.findByRole('alertdialog', {
-      name: 'Add allocation',
+      name: 'Add key',
     })
     await user.type(
       within(addition).getByLabelText('Upstream Key'),
@@ -3805,7 +4328,7 @@ test.each(['rejected', 'conflict'] as const)(
     await user.click(within(addition).getByLabelText(/Name/))
     await user.paste('a'.repeat(256))
     expect(within(addition).getByLabelText(/Name/)).toHaveValue('a'.repeat(256))
-    expect(within(addition).getByRole('button', { name: 'Add' })).toBeDisabled()
+    expect(within(addition).getByRole('button', { name: 'Add key' })).toBeDisabled()
     expect(
       post.mock.calls.every(
         ([, body]) => (body as { action: string }).action === 'get_key_status'
@@ -3814,10 +4337,10 @@ test.each(['rejected', 'conflict'] as const)(
     await user.clear(within(addition).getByLabelText(/Name/))
     await user.type(within(addition).getByLabelText(/Name/), 'Valid name')
     await user.type(within(addition).getByLabelText(/Remark/), 'Kept note')
-    await user.click(within(addition).getByRole('button', { name: 'Add' }))
+    await user.click(within(addition).getByRole('button', { name: 'Add key' }))
     await waitFor(() =>
       expect(
-        within(addition).getByRole('button', { name: 'Add' })
+        within(addition).getByRole('button', { name: 'Add key' })
       ).toBeEnabled()
     )
     expect(addition).toBeVisible()
