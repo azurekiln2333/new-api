@@ -136,17 +136,31 @@ test('429 avoidance defaults off, reveals only enabled controls, validates and r
   await user.click(screen.getByRole('tab', { name: /Routing & Mapping/ }))
   const toggle = screen.getByRole('switch', { name: 'Avoid after 429' })
   expect(toggle).not.toBeChecked()
-  expect(screen.queryByRole('combobox', { name: 'Upstream 429 threshold' })).not.toBeInTheDocument()
-  expect(screen.queryByRole('spinbutton', { name: '429 cooldown (seconds)' })).not.toBeInTheDocument()
-  expect(screen.getByText('Only upstream HTTP 429 responses count. Gateway capacity saturation does not count.')).toBeVisible()
+  expect(
+    screen.queryByRole('combobox', { name: 'Upstream 429 threshold' })
+  ).not.toBeInTheDocument()
+  expect(
+    screen.queryByRole('spinbutton', { name: '429 cooldown (seconds)' })
+  ).not.toBeInTheDocument()
+  expect(
+    screen.getByText(
+      'Only upstream HTTP 429 responses count. Gateway capacity saturation does not count.'
+    )
+  ).toBeVisible()
   toggle.focus()
   await user.keyboard(' ')
-  const threshold = screen.getByRole('combobox', { name: 'Upstream 429 threshold' })
-  const cooldown = screen.getByRole('spinbutton', { name: '429 cooldown (seconds)' })
+  const threshold = screen.getByRole('combobox', {
+    name: 'Upstream 429 threshold',
+  })
+  const cooldown = screen.getByRole('spinbutton', {
+    name: '429 cooldown (seconds)',
+  })
   expect(threshold).toHaveTextContent('1')
   expect(cooldown).toHaveValue(60)
   await user.click(threshold)
-  expect(screen.getAllByRole('option').map((option) => option.textContent)).toEqual(['1', '2'])
+  expect(
+    screen.getAllByRole('option').map((option) => option.textContent)
+  ).toEqual(['1', '2'])
   await user.click(screen.getByRole('option', { name: '2' }))
   fireEvent.change(cooldown, { target: { value: '0' } })
   await user.click(screen.getByRole('button', { name: 'Update Channel' }))
@@ -160,22 +174,36 @@ test('429 avoidance defaults off, reveals only enabled controls, validates and r
     avoid_after_429_threshold: 2,
     avoid_after_429_cooldown_seconds: 90,
   })
-  await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Edit Channel' })).not.toBeInTheDocument())
+  await waitFor(() =>
+    expect(
+      screen.queryByRole('dialog', { name: 'Edit Channel' })
+    ).not.toBeInTheDocument()
+  )
   await user.click(screen.getByRole('button', { name: 'Open channel' }))
   await screen.findByDisplayValue('Existing channel')
   await user.click(screen.getByRole('tab', { name: /Routing & Mapping/ }))
   expect(screen.getByRole('switch', { name: 'Avoid after 429' })).toBeChecked()
-  expect(screen.getByRole('combobox', { name: 'Upstream 429 threshold' })).toHaveTextContent('2')
-  expect(screen.getByRole('spinbutton', { name: '429 cooldown (seconds)' })).toHaveValue(90)
+  expect(
+    screen.getByRole('combobox', { name: 'Upstream 429 threshold' })
+  ).toHaveTextContent('2')
+  expect(
+    screen.getByRole('spinbutton', { name: '429 cooldown (seconds)' })
+  ).toHaveValue(90)
   await user.click(screen.getByRole('switch', { name: 'Avoid after 429' }))
-  expect(screen.queryByRole('spinbutton', { name: '429 cooldown (seconds)' })).not.toBeInTheDocument()
+  expect(
+    screen.queryByRole('spinbutton', { name: '429 cooldown (seconds)' })
+  ).not.toBeInTheDocument()
   await user.click(screen.getByRole('button', { name: 'Update Channel' }))
   await waitFor(() => expect(put).toHaveBeenCalledTimes(2))
-  expect(JSON.parse(editingChannel.setting ?? '{}').avoid_after_429_enabled).not.toBe(true)
+  expect(
+    JSON.parse(editingChannel.setting ?? '{}').avoid_after_429_enabled
+  ).not.toBe(true)
 })
 
 test('429 avoidance cancellation and failed save preserve the stored policy and editable draft', async () => {
-  const put = vi.spyOn(api, 'put').mockResolvedValue({ data: { success: false, message: 'Update failed' } })
+  const put = vi
+    .spyOn(api, 'put')
+    .mockResolvedValue({ data: { success: false, message: 'Update failed' } })
   const originalSetting = editingChannel.setting
   const user = userEvent.setup()
   render(<ConfigurationHarness currentRow={editingChannel} />)
@@ -183,19 +211,32 @@ test('429 avoidance cancellation and failed save preserve the stored policy and 
   await user.click(screen.getByRole('tab', { name: /Routing & Mapping/ }))
   await user.click(screen.getByRole('switch', { name: 'Avoid after 429' }))
   await user.click(screen.getByRole('button', { name: 'Cancel' }))
-  await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Edit Channel' })).not.toBeInTheDocument())
+  await waitFor(() =>
+    expect(
+      screen.queryByRole('dialog', { name: 'Edit Channel' })
+    ).not.toBeInTheDocument()
+  )
   expect(put).not.toHaveBeenCalled()
   await user.click(screen.getByRole('button', { name: 'Open channel' }))
   await screen.findByDisplayValue('Existing channel')
   await user.click(screen.getByRole('tab', { name: /Routing & Mapping/ }))
-  expect(screen.getByRole('switch', { name: 'Avoid after 429' })).not.toBeChecked()
+  expect(
+    screen.getByRole('switch', { name: 'Avoid after 429' })
+  ).not.toBeChecked()
   await user.click(screen.getByRole('switch', { name: 'Avoid after 429' }))
-  fireEvent.change(screen.getByRole('spinbutton', { name: '429 cooldown (seconds)' }), { target: { value: '120' } })
+  fireEvent.change(
+    screen.getByRole('spinbutton', { name: '429 cooldown (seconds)' }),
+    { target: { value: '120' } }
+  )
   await user.click(screen.getByRole('button', { name: 'Update Channel' }))
   await waitFor(() => expect(put).toHaveBeenCalledTimes(1))
-  await waitFor(() => expect(screen.getByRole('button', { name: 'Update Channel' })).toBeEnabled())
+  await waitFor(() =>
+    expect(screen.getByRole('button', { name: 'Update Channel' })).toBeEnabled()
+  )
   expect(screen.getByRole('switch', { name: 'Avoid after 429' })).toBeChecked()
-  expect(screen.getByRole('spinbutton', { name: '429 cooldown (seconds)' })).toHaveValue(120)
+  expect(
+    screen.getByRole('spinbutton', { name: '429 cooldown (seconds)' })
+  ).toHaveValue(120)
   expect(editingChannel.setting).toBe(originalSetting)
 })
 

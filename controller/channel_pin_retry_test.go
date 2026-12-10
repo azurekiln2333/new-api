@@ -54,14 +54,14 @@ func channelCapacityAllocationForTest(t *testing.T, channelID, position int) mod
 func TestChannel429AvoidHTTPRoutingAcrossRequests(t *testing.T) {
 	for _, cached := range []bool{false, true} {
 		for _, tc := range []struct {
-			name          string
-			threshold     int
-			disabled      bool
-			capacity      bool
-			retries       int
-			mapping       string
+			name           string
+			threshold      int
+			disabled       bool
+			capacity       bool
+			retries        int
+			mapping        string
 			wantPerRequest []string
-			wantA, wantB  int32
+			wantA, wantB   int32
 		}{
 			{name: "threshold one avoids highest priority on the next request", threshold: 1, wantPerRequest: []string{"A-error", "B"}, wantA: 1, wantB: 1},
 			{name: "threshold two needs two real upstream attempts", threshold: 2, wantPerRequest: []string{"A-error", "A-error", "B"}, wantA: 2, wantB: 1},

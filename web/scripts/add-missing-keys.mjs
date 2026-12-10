@@ -3503,127 +3503,202 @@ const channel429AvoidTranslations = {
     'Avoid after 429': 'Avoid after 429',
     'Upstream 429 threshold': 'Upstream 429 threshold',
     '429 cooldown (seconds)': '429 cooldown (seconds)',
-    'Only upstream HTTP 429 responses count. Gateway capacity saturation does not count.': 'Only upstream HTTP 429 responses count. Gateway capacity saturation does not count.',
-    'Shared Redis coordinates cooldowns across nodes. Without Redis, cooldowns apply to this process. If every eligible channel is cooling, routing probes the earliest expiry. Fixed and strict routes keep their channel.': 'Shared Redis coordinates cooldowns across nodes. Without Redis, cooldowns apply to this process. If every eligible channel is cooling, routing probes the earliest expiry. Fixed and strict routes keep their channel.',
-    'Upstream 429 threshold must be 1 or 2': 'Upstream 429 threshold must be 1 or 2',
-    '429 cooldown must be an integer between 1 and 86400 seconds': '429 cooldown must be an integer between 1 and 86400 seconds',
-    'Skipped a channel cooling down after upstream 429': 'Skipped a channel cooling down after upstream 429',
-    'All channels cooling: probe the earliest expiry': 'All channels cooling: probe the earliest expiry',
-    'Fixed channel overrides upstream 429 cooldown': 'Fixed channel overrides upstream 429 cooldown',
-    'Recorded upstream 429 for channel cooldown': 'Recorded upstream 429 for channel cooldown',
-    '429 cooldown: {{count}}/{{threshold}} observations · {{seconds}} seconds · {{store}}': '429 cooldown: {{count}}/{{threshold}} observations · {{seconds}} seconds · {{store}}',
+    'Only upstream HTTP 429 responses count. Gateway capacity saturation does not count.':
+      'Only upstream HTTP 429 responses count. Gateway capacity saturation does not count.',
+    'Shared Redis coordinates cooldowns across nodes. Without Redis, cooldowns apply to this process. If every eligible channel is cooling, routing probes the earliest expiry. Fixed and strict routes keep their channel.':
+      'Shared Redis coordinates cooldowns across nodes. Without Redis, cooldowns apply to this process. If every eligible channel is cooling, routing probes the earliest expiry. Fixed and strict routes keep their channel.',
+    'Upstream 429 threshold must be 1 or 2':
+      'Upstream 429 threshold must be 1 or 2',
+    '429 cooldown must be an integer between 1 and 86400 seconds':
+      '429 cooldown must be an integer between 1 and 86400 seconds',
+    'Skipped a channel cooling down after upstream 429':
+      'Skipped a channel cooling down after upstream 429',
+    'All channels cooling: probe the earliest expiry':
+      'All channels cooling: probe the earliest expiry',
+    'Fixed channel overrides upstream 429 cooldown':
+      'Fixed channel overrides upstream 429 cooldown',
+    'Recorded upstream 429 for channel cooldown':
+      'Recorded upstream 429 for channel cooldown',
+    '429 cooldown: {{count}}/{{threshold}} observations · {{seconds}} seconds · {{store}}':
+      '429 cooldown: {{count}}/{{threshold}} observations · {{seconds}} seconds · {{store}}',
     'Cooldown ends at {{time}}': 'Cooldown ends at {{time}}',
     'This process': 'This process',
-    'avoid_after_429_threshold must be 1 or 2': 'Upstream 429 threshold must be 1 or 2',
-    'avoid_after_429_cooldown_seconds must be an integer between 1 and 86400': '429 cooldown must be an integer between 1 and 86400 seconds',
+    'avoid_after_429_threshold must be 1 or 2':
+      'Upstream 429 threshold must be 1 or 2',
+    'avoid_after_429_cooldown_seconds must be an integer between 1 and 86400':
+      '429 cooldown must be an integer between 1 and 86400 seconds',
   },
   zh: {
     'Avoid after 429': '429 后避开渠道',
     'Upstream 429 threshold': '上游 429 次数阈值',
     '429 cooldown (seconds)': '429 冷却时间（秒）',
-    'Only upstream HTTP 429 responses count. Gateway capacity saturation does not count.': '仅统计上游 HTTP 429 响应，网关自身并发容量饱和不计入。',
-    'Shared Redis coordinates cooldowns across nodes. Without Redis, cooldowns apply to this process. If every eligible channel is cooling, routing probes the earliest expiry. Fixed and strict routes keep their channel.': '共享 Redis 在节点间协调冷却状态；未启用 Redis 时仅对当前进程生效。所有可用渠道都在冷却时，尝试最早到期的渠道。固定渠道和严格会话仍使用原渠道。',
+    'Only upstream HTTP 429 responses count. Gateway capacity saturation does not count.':
+      '仅统计上游 HTTP 429 响应，网关自身并发容量饱和不计入。',
+    'Shared Redis coordinates cooldowns across nodes. Without Redis, cooldowns apply to this process. If every eligible channel is cooling, routing probes the earliest expiry. Fixed and strict routes keep their channel.':
+      '共享 Redis 在节点间协调冷却状态；未启用 Redis 时仅对当前进程生效。所有可用渠道都在冷却时，尝试最早到期的渠道。固定渠道和严格会话仍使用原渠道。',
     'Upstream 429 threshold must be 1 or 2': '上游 429 次数阈值必须为 1 或 2',
-    '429 cooldown must be an integer between 1 and 86400 seconds': '429 冷却时间必须为 1 到 86400 秒的整数',
-    'Skipped a channel cooling down after upstream 429': '已避开上游 429 后冷却中的渠道',
-    'All channels cooling: probe the earliest expiry': '所有渠道都在冷却：尝试最早到期的渠道',
-    'Fixed channel overrides upstream 429 cooldown': '固定渠道规则优先于上游 429 冷却',
-    'Recorded upstream 429 for channel cooldown': '已记录用于渠道冷却的上游 429',
-    '429 cooldown: {{count}}/{{threshold}} observations · {{seconds}} seconds · {{store}}': '429 冷却：已记录 {{count}}/{{threshold}} 次 · {{seconds}} 秒 · {{store}}',
+    '429 cooldown must be an integer between 1 and 86400 seconds':
+      '429 冷却时间必须为 1 到 86400 秒的整数',
+    'Skipped a channel cooling down after upstream 429':
+      '已避开上游 429 后冷却中的渠道',
+    'All channels cooling: probe the earliest expiry':
+      '所有渠道都在冷却：尝试最早到期的渠道',
+    'Fixed channel overrides upstream 429 cooldown':
+      '固定渠道规则优先于上游 429 冷却',
+    'Recorded upstream 429 for channel cooldown':
+      '已记录用于渠道冷却的上游 429',
+    '429 cooldown: {{count}}/{{threshold}} observations · {{seconds}} seconds · {{store}}':
+      '429 冷却：已记录 {{count}}/{{threshold}} 次 · {{seconds}} 秒 · {{store}}',
     'Cooldown ends at {{time}}': '冷却结束时间：{{time}}',
     'This process': '当前进程',
-    'avoid_after_429_threshold must be 1 or 2': '上游 429 次数阈值必须为 1 或 2',
-    'avoid_after_429_cooldown_seconds must be an integer between 1 and 86400': '429 冷却时间必须为 1 到 86400 秒的整数',
+    'avoid_after_429_threshold must be 1 or 2':
+      '上游 429 次数阈值必须为 1 或 2',
+    'avoid_after_429_cooldown_seconds must be an integer between 1 and 86400':
+      '429 冷却时间必须为 1 到 86400 秒的整数',
   },
   'zh-TW': {
     'Avoid after 429': '429 後避開通道',
     'Upstream 429 threshold': '上游 429 次數門檻',
     '429 cooldown (seconds)': '429 冷卻時間（秒）',
-    'Only upstream HTTP 429 responses count. Gateway capacity saturation does not count.': '僅統計上游 HTTP 429 回應，閘道自身並行容量飽和不計入。',
-    'Shared Redis coordinates cooldowns across nodes. Without Redis, cooldowns apply to this process. If every eligible channel is cooling, routing probes the earliest expiry. Fixed and strict routes keep their channel.': '共用 Redis 在節點間協調冷卻狀態；未啟用 Redis 時僅對目前程序生效。所有可用通道都在冷卻時，嘗試最早到期的通道。固定通道與嚴格工作階段仍使用原通道。',
+    'Only upstream HTTP 429 responses count. Gateway capacity saturation does not count.':
+      '僅統計上游 HTTP 429 回應，閘道自身並行容量飽和不計入。',
+    'Shared Redis coordinates cooldowns across nodes. Without Redis, cooldowns apply to this process. If every eligible channel is cooling, routing probes the earliest expiry. Fixed and strict routes keep their channel.':
+      '共用 Redis 在節點間協調冷卻狀態；未啟用 Redis 時僅對目前程序生效。所有可用通道都在冷卻時，嘗試最早到期的通道。固定通道與嚴格工作階段仍使用原通道。',
     'Upstream 429 threshold must be 1 or 2': '上游 429 次數門檻必須為 1 或 2',
-    '429 cooldown must be an integer between 1 and 86400 seconds': '429 冷卻時間必須為 1 到 86400 秒的整數',
-    'Skipped a channel cooling down after upstream 429': '已避開上游 429 後冷卻中的通道',
-    'All channels cooling: probe the earliest expiry': '所有通道都在冷卻：嘗試最早到期的通道',
-    'Fixed channel overrides upstream 429 cooldown': '固定通道規則優先於上游 429 冷卻',
-    'Recorded upstream 429 for channel cooldown': '已記錄用於通道冷卻的上游 429',
-    '429 cooldown: {{count}}/{{threshold}} observations · {{seconds}} seconds · {{store}}': '429 冷卻：已記錄 {{count}}/{{threshold}} 次 · {{seconds}} 秒 · {{store}}',
+    '429 cooldown must be an integer between 1 and 86400 seconds':
+      '429 冷卻時間必須為 1 到 86400 秒的整數',
+    'Skipped a channel cooling down after upstream 429':
+      '已避開上游 429 後冷卻中的通道',
+    'All channels cooling: probe the earliest expiry':
+      '所有通道都在冷卻：嘗試最早到期的通道',
+    'Fixed channel overrides upstream 429 cooldown':
+      '固定通道規則優先於上游 429 冷卻',
+    'Recorded upstream 429 for channel cooldown':
+      '已記錄用於通道冷卻的上游 429',
+    '429 cooldown: {{count}}/{{threshold}} observations · {{seconds}} seconds · {{store}}':
+      '429 冷卻：已記錄 {{count}}/{{threshold}} 次 · {{seconds}} 秒 · {{store}}',
     'Cooldown ends at {{time}}': '冷卻結束時間：{{time}}',
     'This process': '目前程序',
-    'avoid_after_429_threshold must be 1 or 2': '上游 429 次數門檻必須為 1 或 2',
-    'avoid_after_429_cooldown_seconds must be an integer between 1 and 86400': '429 冷卻時間必須為 1 到 86400 秒的整數',
+    'avoid_after_429_threshold must be 1 or 2':
+      '上游 429 次數門檻必須為 1 或 2',
+    'avoid_after_429_cooldown_seconds must be an integer between 1 and 86400':
+      '429 冷卻時間必須為 1 到 86400 秒的整數',
   },
   fr: {
     'Avoid after 429': 'Éviter après une erreur 429',
     'Upstream 429 threshold': 'Seuil de réponses 429 en amont',
     '429 cooldown (seconds)': 'Délai après 429 (secondes)',
-    'Only upstream HTTP 429 responses count. Gateway capacity saturation does not count.': 'Seules les réponses HTTP 429 en amont comptent. La saturation de capacité de la passerelle ne compte pas.',
-    'Shared Redis coordinates cooldowns across nodes. Without Redis, cooldowns apply to this process. If every eligible channel is cooling, routing probes the earliest expiry. Fixed and strict routes keep their channel.': 'Redis partagé coordonne les délais entre les nœuds. Sans Redis, ils sont propres à ce processus. Si tous les canaux admissibles attendent, le routage essaie celui dont le délai expire en premier. Les routes fixes et strictes conservent leur canal.',
-    'Upstream 429 threshold must be 1 or 2': 'Le seuil de réponses 429 en amont doit être 1 ou 2',
-    '429 cooldown must be an integer between 1 and 86400 seconds': 'Le délai après 429 doit être un entier entre 1 et 86400 secondes',
-    'Skipped a channel cooling down after upstream 429': 'Canal en attente après une réponse 429 en amont ignoré',
-    'All channels cooling: probe the earliest expiry': 'Tous les canaux attendent : essai du premier délai expirant',
-    'Fixed channel overrides upstream 429 cooldown': 'Le canal fixe prime sur le délai après 429 en amont',
-    'Recorded upstream 429 for channel cooldown': 'Réponse 429 en amont enregistrée pour le délai du canal',
-    '429 cooldown: {{count}}/{{threshold}} observations · {{seconds}} seconds · {{store}}': 'Délai après 429 : {{count}}/{{threshold}} observations · {{seconds}} secondes · {{store}}',
+    'Only upstream HTTP 429 responses count. Gateway capacity saturation does not count.':
+      'Seules les réponses HTTP 429 en amont comptent. La saturation de capacité de la passerelle ne compte pas.',
+    'Shared Redis coordinates cooldowns across nodes. Without Redis, cooldowns apply to this process. If every eligible channel is cooling, routing probes the earliest expiry. Fixed and strict routes keep their channel.':
+      'Redis partagé coordonne les délais entre les nœuds. Sans Redis, ils sont propres à ce processus. Si tous les canaux admissibles attendent, le routage essaie celui dont le délai expire en premier. Les routes fixes et strictes conservent leur canal.',
+    'Upstream 429 threshold must be 1 or 2':
+      'Le seuil de réponses 429 en amont doit être 1 ou 2',
+    '429 cooldown must be an integer between 1 and 86400 seconds':
+      'Le délai après 429 doit être un entier entre 1 et 86400 secondes',
+    'Skipped a channel cooling down after upstream 429':
+      'Canal en attente après une réponse 429 en amont ignoré',
+    'All channels cooling: probe the earliest expiry':
+      'Tous les canaux attendent : essai du premier délai expirant',
+    'Fixed channel overrides upstream 429 cooldown':
+      'Le canal fixe prime sur le délai après 429 en amont',
+    'Recorded upstream 429 for channel cooldown':
+      'Réponse 429 en amont enregistrée pour le délai du canal',
+    '429 cooldown: {{count}}/{{threshold}} observations · {{seconds}} seconds · {{store}}':
+      'Délai après 429 : {{count}}/{{threshold}} observations · {{seconds}} secondes · {{store}}',
     'Cooldown ends at {{time}}': 'Fin du délai : {{time}}',
     'This process': 'Ce processus',
-    'avoid_after_429_threshold must be 1 or 2': 'Le seuil de réponses 429 en amont doit être 1 ou 2',
-    'avoid_after_429_cooldown_seconds must be an integer between 1 and 86400': 'Le délai après 429 doit être un entier entre 1 et 86400 secondes',
+    'avoid_after_429_threshold must be 1 or 2':
+      'Le seuil de réponses 429 en amont doit être 1 ou 2',
+    'avoid_after_429_cooldown_seconds must be an integer between 1 and 86400':
+      'Le délai après 429 doit être un entier entre 1 et 86400 secondes',
   },
   ja: {
     'Avoid after 429': '429 応答後にチャネルを回避',
     'Upstream 429 threshold': '上流 429 応答の回数しきい値',
     '429 cooldown (seconds)': '429 クールダウン（秒）',
-    'Only upstream HTTP 429 responses count. Gateway capacity saturation does not count.': '上流の HTTP 429 応答のみを数えます。ゲートウェイ自体の同時実行容量の飽和は数えません。',
-    'Shared Redis coordinates cooldowns across nodes. Without Redis, cooldowns apply to this process. If every eligible channel is cooling, routing probes the earliest expiry. Fixed and strict routes keep their channel.': '共有 Redis がノード間のクールダウンを管理します。Redis がなければ、このプロセス内のみで有効です。利用可能なチャネルがすべてクールダウン中の場合、終了時刻が最も早いチャネルを試します。固定ルートと厳密なセッションは元のチャネルを維持します。',
-    'Upstream 429 threshold must be 1 or 2': '上流 429 応答の回数しきい値は 1 または 2 にしてください',
-    '429 cooldown must be an integer between 1 and 86400 seconds': '429 クールダウンは 1～86400 秒の整数にしてください',
-    'Skipped a channel cooling down after upstream 429': '上流 429 応答後のクールダウン中のチャネルを回避しました',
-    'All channels cooling: probe the earliest expiry': '全チャネルがクールダウン中：最も早く終了するチャネルを試行',
-    'Fixed channel overrides upstream 429 cooldown': '固定チャネルを上流 429 クールダウンより優先',
-    'Recorded upstream 429 for channel cooldown': 'チャネルのクールダウン用に上流 429 応答を記録しました',
-    '429 cooldown: {{count}}/{{threshold}} observations · {{seconds}} seconds · {{store}}': '429 クールダウン：{{count}}/{{threshold}} 回を記録 · {{seconds}} 秒 · {{store}}',
+    'Only upstream HTTP 429 responses count. Gateway capacity saturation does not count.':
+      '上流の HTTP 429 応答のみを数えます。ゲートウェイ自体の同時実行容量の飽和は数えません。',
+    'Shared Redis coordinates cooldowns across nodes. Without Redis, cooldowns apply to this process. If every eligible channel is cooling, routing probes the earliest expiry. Fixed and strict routes keep their channel.':
+      '共有 Redis がノード間のクールダウンを管理します。Redis がなければ、このプロセス内のみで有効です。利用可能なチャネルがすべてクールダウン中の場合、終了時刻が最も早いチャネルを試します。固定ルートと厳密なセッションは元のチャネルを維持します。',
+    'Upstream 429 threshold must be 1 or 2':
+      '上流 429 応答の回数しきい値は 1 または 2 にしてください',
+    '429 cooldown must be an integer between 1 and 86400 seconds':
+      '429 クールダウンは 1～86400 秒の整数にしてください',
+    'Skipped a channel cooling down after upstream 429':
+      '上流 429 応答後のクールダウン中のチャネルを回避しました',
+    'All channels cooling: probe the earliest expiry':
+      '全チャネルがクールダウン中：最も早く終了するチャネルを試行',
+    'Fixed channel overrides upstream 429 cooldown':
+      '固定チャネルを上流 429 クールダウンより優先',
+    'Recorded upstream 429 for channel cooldown':
+      'チャネルのクールダウン用に上流 429 応答を記録しました',
+    '429 cooldown: {{count}}/{{threshold}} observations · {{seconds}} seconds · {{store}}':
+      '429 クールダウン：{{count}}/{{threshold}} 回を記録 · {{seconds}} 秒 · {{store}}',
     'Cooldown ends at {{time}}': 'クールダウン終了時刻：{{time}}',
     'This process': 'このプロセス',
-    'avoid_after_429_threshold must be 1 or 2': '上流 429 応答の回数しきい値は 1 または 2 にしてください',
-    'avoid_after_429_cooldown_seconds must be an integer between 1 and 86400': '429 クールダウンは 1～86400 秒の整数にしてください',
+    'avoid_after_429_threshold must be 1 or 2':
+      '上流 429 応答の回数しきい値は 1 または 2 にしてください',
+    'avoid_after_429_cooldown_seconds must be an integer between 1 and 86400':
+      '429 クールダウンは 1～86400 秒の整数にしてください',
   },
   ru: {
     'Avoid after 429': 'Обходить канал после 429',
     'Upstream 429 threshold': 'Порог ответов 429 провайдера',
     '429 cooldown (seconds)': 'Пауза после 429 (секунды)',
-    'Only upstream HTTP 429 responses count. Gateway capacity saturation does not count.': 'Учитываются только HTTP-ответы 429 провайдера. Нехватка пропускной способности шлюза не учитывается.',
-    'Shared Redis coordinates cooldowns across nodes. Without Redis, cooldowns apply to this process. If every eligible channel is cooling, routing probes the earliest expiry. Fixed and strict routes keep their channel.': 'Общий Redis согласует паузы между узлами. Без Redis они действуют только в этом процессе. Если все подходящие каналы на паузе, проверяется канал с ближайшим окончанием паузы. Фиксированные и строгие маршруты сохраняют свой канал.',
-    'Upstream 429 threshold must be 1 or 2': 'Порог ответов 429 провайдера должен быть равен 1 или 2',
-    '429 cooldown must be an integer between 1 and 86400 seconds': 'Пауза после 429 должна быть целым числом от 1 до 86400 секунд',
-    'Skipped a channel cooling down after upstream 429': 'Пропущен канал на паузе после ответа 429 провайдера',
-    'All channels cooling: probe the earliest expiry': 'Все каналы на паузе: проверка ближайшего к возобновлению',
-    'Fixed channel overrides upstream 429 cooldown': 'Фиксированный канал имеет приоритет над паузой после 429',
-    'Recorded upstream 429 for channel cooldown': 'Ответ 429 провайдера учтён для паузы канала',
-    '429 cooldown: {{count}}/{{threshold}} observations · {{seconds}} seconds · {{store}}': 'Пауза после 429: {{count}}/{{threshold}} ответов · {{seconds}} секунд · {{store}}',
+    'Only upstream HTTP 429 responses count. Gateway capacity saturation does not count.':
+      'Учитываются только HTTP-ответы 429 провайдера. Нехватка пропускной способности шлюза не учитывается.',
+    'Shared Redis coordinates cooldowns across nodes. Without Redis, cooldowns apply to this process. If every eligible channel is cooling, routing probes the earliest expiry. Fixed and strict routes keep their channel.':
+      'Общий Redis согласует паузы между узлами. Без Redis они действуют только в этом процессе. Если все подходящие каналы на паузе, проверяется канал с ближайшим окончанием паузы. Фиксированные и строгие маршруты сохраняют свой канал.',
+    'Upstream 429 threshold must be 1 or 2':
+      'Порог ответов 429 провайдера должен быть равен 1 или 2',
+    '429 cooldown must be an integer between 1 and 86400 seconds':
+      'Пауза после 429 должна быть целым числом от 1 до 86400 секунд',
+    'Skipped a channel cooling down after upstream 429':
+      'Пропущен канал на паузе после ответа 429 провайдера',
+    'All channels cooling: probe the earliest expiry':
+      'Все каналы на паузе: проверка ближайшего к возобновлению',
+    'Fixed channel overrides upstream 429 cooldown':
+      'Фиксированный канал имеет приоритет над паузой после 429',
+    'Recorded upstream 429 for channel cooldown':
+      'Ответ 429 провайдера учтён для паузы канала',
+    '429 cooldown: {{count}}/{{threshold}} observations · {{seconds}} seconds · {{store}}':
+      'Пауза после 429: {{count}}/{{threshold}} ответов · {{seconds}} секунд · {{store}}',
     'Cooldown ends at {{time}}': 'Пауза закончится в {{time}}',
     'This process': 'Этот процесс',
-    'avoid_after_429_threshold must be 1 or 2': 'Порог ответов 429 провайдера должен быть равен 1 или 2',
-    'avoid_after_429_cooldown_seconds must be an integer between 1 and 86400': 'Пауза после 429 должна быть целым числом от 1 до 86400 секунд',
+    'avoid_after_429_threshold must be 1 or 2':
+      'Порог ответов 429 провайдера должен быть равен 1 или 2',
+    'avoid_after_429_cooldown_seconds must be an integer between 1 and 86400':
+      'Пауза после 429 должна быть целым числом от 1 до 86400 секунд',
   },
   vi: {
     'Avoid after 429': 'Tránh kênh sau lỗi 429',
     'Upstream 429 threshold': 'Ngưỡng phản hồi 429 từ thượng nguồn',
     '429 cooldown (seconds)': 'Thời gian chờ sau 429 (giây)',
-    'Only upstream HTTP 429 responses count. Gateway capacity saturation does not count.': 'Chỉ tính phản hồi HTTP 429 từ thượng nguồn. Không tính tình trạng hết công suất đồng thời của cổng.',
-    'Shared Redis coordinates cooldowns across nodes. Without Redis, cooldowns apply to this process. If every eligible channel is cooling, routing probes the earliest expiry. Fixed and strict routes keep their channel.': 'Redis dùng chung phối hợp thời gian chờ giữa các nút. Không có Redis, thời gian chờ chỉ áp dụng trong tiến trình này. Khi mọi kênh đủ điều kiện đều đang chờ, hệ thống thử kênh hết hạn sớm nhất. Tuyến cố định và phiên nghiêm ngặt vẫn giữ nguyên kênh.',
-    'Upstream 429 threshold must be 1 or 2': 'Ngưỡng phản hồi 429 từ thượng nguồn phải là 1 hoặc 2',
-    '429 cooldown must be an integer between 1 and 86400 seconds': 'Thời gian chờ sau 429 phải là số nguyên từ 1 đến 86400 giây',
-    'Skipped a channel cooling down after upstream 429': 'Đã bỏ qua kênh đang chờ sau phản hồi 429 từ thượng nguồn',
-    'All channels cooling: probe the earliest expiry': 'Mọi kênh đang chờ: thử kênh hết hạn sớm nhất',
-    'Fixed channel overrides upstream 429 cooldown': 'Kênh cố định được ưu tiên hơn thời gian chờ sau 429',
-    'Recorded upstream 429 for channel cooldown': 'Đã ghi nhận phản hồi 429 để tính thời gian chờ của kênh',
-    '429 cooldown: {{count}}/{{threshold}} observations · {{seconds}} seconds · {{store}}': 'Chờ sau 429: {{count}}/{{threshold}} lần ghi nhận · {{seconds}} giây · {{store}}',
+    'Only upstream HTTP 429 responses count. Gateway capacity saturation does not count.':
+      'Chỉ tính phản hồi HTTP 429 từ thượng nguồn. Không tính tình trạng hết công suất đồng thời của cổng.',
+    'Shared Redis coordinates cooldowns across nodes. Without Redis, cooldowns apply to this process. If every eligible channel is cooling, routing probes the earliest expiry. Fixed and strict routes keep their channel.':
+      'Redis dùng chung phối hợp thời gian chờ giữa các nút. Không có Redis, thời gian chờ chỉ áp dụng trong tiến trình này. Khi mọi kênh đủ điều kiện đều đang chờ, hệ thống thử kênh hết hạn sớm nhất. Tuyến cố định và phiên nghiêm ngặt vẫn giữ nguyên kênh.',
+    'Upstream 429 threshold must be 1 or 2':
+      'Ngưỡng phản hồi 429 từ thượng nguồn phải là 1 hoặc 2',
+    '429 cooldown must be an integer between 1 and 86400 seconds':
+      'Thời gian chờ sau 429 phải là số nguyên từ 1 đến 86400 giây',
+    'Skipped a channel cooling down after upstream 429':
+      'Đã bỏ qua kênh đang chờ sau phản hồi 429 từ thượng nguồn',
+    'All channels cooling: probe the earliest expiry':
+      'Mọi kênh đang chờ: thử kênh hết hạn sớm nhất',
+    'Fixed channel overrides upstream 429 cooldown':
+      'Kênh cố định được ưu tiên hơn thời gian chờ sau 429',
+    'Recorded upstream 429 for channel cooldown':
+      'Đã ghi nhận phản hồi 429 để tính thời gian chờ của kênh',
+    '429 cooldown: {{count}}/{{threshold}} observations · {{seconds}} seconds · {{store}}':
+      'Chờ sau 429: {{count}}/{{threshold}} lần ghi nhận · {{seconds}} giây · {{store}}',
     'Cooldown ends at {{time}}': 'Kết thúc thời gian chờ lúc {{time}}',
     'This process': 'Tiến trình này',
-    'avoid_after_429_threshold must be 1 or 2': 'Ngưỡng phản hồi 429 từ thượng nguồn phải là 1 hoặc 2',
-    'avoid_after_429_cooldown_seconds must be an integer between 1 and 86400': 'Thời gian chờ sau 429 phải là số nguyên từ 1 đến 86400 giây',
+    'avoid_after_429_threshold must be 1 or 2':
+      'Ngưỡng phản hồi 429 từ thượng nguồn phải là 1 hoặc 2',
+    'avoid_after_429_cooldown_seconds must be an integer between 1 and 86400':
+      'Thời gian chờ sau 429 phải là số nguyên từ 1 đến 86400 giây',
   },
 }
 
@@ -3648,7 +3723,8 @@ async function main() {
 
     let count = 0
     for (const key of rawLogCapacityOnly ||
-    process.env.CHANNEL_HIDDEN_ONLY === '1' || process.env.CHANNEL_429_AVOID_ONLY === '1'
+    process.env.CHANNEL_HIDDEN_ONLY === '1' ||
+    process.env.CHANNEL_429_AVOID_ONLY === '1'
       ? []
       : retiredWordingKeys) {
       if (Object.prototype.hasOwnProperty.call(json.translation, key)) {

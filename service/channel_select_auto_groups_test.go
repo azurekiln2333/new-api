@@ -81,7 +81,7 @@ func newChannel429RoutingFixture(t *testing.T, cached bool, threshold int) *chan
 		setting := fmt.Sprintf(`{"responses_websocket_enabled":%t,"avoid_after_429_enabled":true,"avoid_after_429_threshold":%d,"avoid_after_429_cooldown_seconds":60}`, index != 3, threshold)
 		channel := &model.Channel{
 			Id: baseID + index, Name: fmt.Sprintf("429-candidate-%d", index), Type: constant.ChannelTypeOpenAI,
-			Key: fmt.Sprintf("429-private-key-%d-first\n429-private-key-%d-second", baseID+index, baseID+index),
+			Key:    fmt.Sprintf("429-private-key-%d-first\n429-private-key-%d-second", baseID+index, baseID+index),
 			Status: common.ChannelStatusEnabled, Group: "default", Models: "cooldown-model",
 			Priority: &priority, Weight: common.GetPointer(uint(100)), Setting: &setting,
 			ChannelInfo: model.ChannelInfo{IsMultiKey: true, MultiKeySize: 2},
