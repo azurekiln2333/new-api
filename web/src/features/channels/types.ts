@@ -170,6 +170,9 @@ export interface ChannelSettings {
    * recognized, so this is not complete coverage of goal-associated traffic.
    */
   deny_goal?: boolean
+  avoid_after_429_enabled?: boolean
+  avoid_after_429_threshold?: number
+  avoid_after_429_cooldown_seconds?: number
   system_prompt?: string
   system_prompt_override?: boolean
   http_protocol?: 'auto' | 'http1' | string

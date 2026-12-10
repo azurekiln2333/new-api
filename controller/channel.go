@@ -1708,6 +1708,9 @@ func UpdateChannel(c *gin.Context) {
 		return
 	}
 	channel.Channel = *updated
+	if settingProvided && !updated.GetSetting().AvoidAfter429Enabled {
+		service.ClearChannel429Avoid(c.Request.Context(), updated.Id)
+	}
 	if proxyChanged {
 		service.InvalidateProxyClient(originProxy)
 	}
