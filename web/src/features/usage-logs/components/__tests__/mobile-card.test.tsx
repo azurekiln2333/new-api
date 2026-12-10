@@ -539,7 +539,7 @@ it('hovering a desktop channel keeps the channel name and retry chain readable',
 it.each(['desktop', 'compact', 'card'] as const)(
   'R25 uses Name then Remark then the recorded index in the %s view',
   async (view) => {
-    for (const testCase of [
+    const testCases = [
       {
         keyName: 'Selected account',
         remark: 'Do not replace Name',
@@ -554,25 +554,36 @@ it.each(['desktop', 'compact', 'card'] as const)(
       },
       { keyName: '', remark: ' \t ', expected: ' \t ' },
       { expected: '3' },
-    ]) {
-      const { row } = await renderLogTable(view, [
-        {
-          ...log,
-          other: JSON.stringify({
-            admin_info: {
-              is_multi_key: true,
-              multi_key_index: 3,
-              ...(testCase.keyName !== undefined
-                ? {
-                    key_entry_id: '9007199254740993',
-                    key_name: testCase.keyName,
-                    key_remark: testCase.remark,
-                  }
-                : {}),
-            },
-          }),
-        },
-      ])
+    ]
+    // These independent records share one real table so each precedence case
+    // does not repeat router, query, filter and column-sizing initialization.
+    await renderLogTable(
+      view,
+      testCases.map((testCase, index) => ({
+        ...log,
+        id: index + 1,
+        other: JSON.stringify({
+          admin_info: {
+            is_multi_key: true,
+            multi_key_index: 3,
+            ...(testCase.keyName !== undefined
+              ? {
+                  key_entry_id: '9007199254740993',
+                  key_name: testCase.keyName,
+                  key_remark: testCase.remark,
+                }
+              : {}),
+          },
+        }),
+      }))
+    )
+    const rows = screen.getAllByRole(view === 'desktop' ? 'row' : 'group', {
+      name: /^Log Details #/,
+    })
+    expect(rows).toHaveLength(testCases.length)
+    for (const [index, testCase] of testCases.entries()) {
+      const row = rows[index]
+      expect(row).toHaveAttribute('aria-label', `Log Details #${index + 1}`)
       const key = within(row).getByLabelText(`Key ${testCase.expected}`, {
         normalizer: (value) => value,
       })
@@ -583,7 +594,6 @@ it.each(['desktop', 'compact', 'card'] as const)(
       }
       // A stable ID is an attribution fence, not an alternative display label.
       expect(row).not.toHaveTextContent('9007199254740993')
-      cleanup()
     }
   }
 )
