@@ -32,7 +32,10 @@ import { ROLE } from '@/lib/roles'
 import { isServerErrorCancelled } from '@/lib/server-error-message'
 import { useAuthStore } from '@/stores/auth-store'
 
-import { modelChannelPriorityQueryKeys } from '../lib/query-keys'
+import {
+  modelChannelPriorityQueryKeys,
+  modelKeyRouteQueryKeys,
+} from '../lib/query-keys'
 import {
   getModelChannelPriorityOrder,
   reorderModelChannelPriority,
@@ -55,10 +58,11 @@ type PrioritySession = {
   serial: number
 }
 
-export function useModelPriorityOrder(props: {
+export function useModelRoutingPriority(props: {
   model: string
   group: string
   identity: ModelChannelPriorityQueryIdentity
+  sessionId?: string
   available: boolean
 }) {
   const { t } = useTranslation()
@@ -66,7 +70,6 @@ export function useModelPriorityOrder(props: {
   const mounted = useRef(true)
   const available = useRef(props.available)
   available.current = props.available
-  const sessionId = useRef(useAuthStore.getState().auth.session?.sid)
   const busy = useRef(false)
   const session = useRef<PrioritySession | null>(null)
   const previewController = useRef<AbortController | null>(null)
@@ -104,7 +107,8 @@ export function useModelPriorityOrder(props: {
   const queryKey = modelChannelPriorityQueryKeys.order(
     props.model,
     props.group,
-    props.identity
+    props.identity,
+    props.sessionId
   )
   const query = useQuery({
     queryKey,
@@ -136,7 +140,7 @@ export function useModelPriorityOrder(props: {
     const user = auth.user
     if (!mounted.current || !available.current || !user) return false
     return (
-      auth.session?.sid === sessionId.current &&
+      auth.session?.sid === props.sessionId &&
       user.id === props.identity.userId &&
       user.role === props.identity.role &&
       user.role >= ROLE.ADMIN &&
@@ -161,6 +165,10 @@ export function useModelPriorityOrder(props: {
     })
     void client.invalidateQueries({
       queryKey: modelChannelPriorityQueryKeys.models(props.identity),
+    })
+    // Inherited Key order and its revision resolve these channel priorities.
+    void client.invalidateQueries({
+      queryKey: modelKeyRouteQueryKeys.model(props.model),
     })
   }
 

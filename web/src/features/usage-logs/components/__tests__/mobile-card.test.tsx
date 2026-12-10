@@ -159,6 +159,9 @@ async function renderLogTable(
   view: 'desktop' | 'compact' | 'card',
   records: UsageLog[] = [{ ...log, request_id: 'req-row-one' }]
 ) {
+  if (vi.isMockFunction(window.matchMedia)) {
+    vi.mocked(window.matchMedia).mockRestore()
+  }
   const matchMedia = window.matchMedia.bind(window)
   vi.spyOn(window, 'matchMedia').mockImplementation((query) => ({
     ...matchMedia(query),
@@ -531,6 +534,322 @@ it('hovering a desktop channel keeps the channel name and retry chain readable',
   expect(
     within(tooltip as HTMLElement).getByText('Chain: 118 → 82 → 38')
   ).toBeVisible()
+})
+
+it.each(['desktop', 'compact', 'card'] as const)(
+  'R25 uses Name then Remark then the recorded index in the %s view',
+  async (view) => {
+    for (const testCase of [
+      {
+        keyName: 'Selected account',
+        remark: 'Do not replace Name',
+        expected: 'Selected account',
+      },
+      { keyName: '', remark: 'Selected remark', expected: 'Selected remark' },
+      { keyName: '', remark: '', expected: '3' },
+      {
+        keyName: ' \t ',
+        remark: 'Whitespace is intentional',
+        expected: ' \t ',
+      },
+      { keyName: '', remark: ' \t ', expected: ' \t ' },
+      { expected: '3' },
+    ]) {
+      const { row } = await renderLogTable(view, [
+        {
+          ...log,
+          other: JSON.stringify({
+            admin_info: {
+              is_multi_key: true,
+              multi_key_index: 3,
+              ...(testCase.keyName !== undefined
+                ? {
+                    key_entry_id: '9007199254740993',
+                    key_name: testCase.keyName,
+                    key_remark: testCase.remark,
+                  }
+                : {}),
+            },
+          }),
+        },
+      ])
+      const key = within(row).getByLabelText(`Key ${testCase.expected}`, {
+        normalizer: (value) => value,
+      })
+      expect(key).toBeVisible()
+      expect(key.textContent).toContain(testCase.expected)
+      if (testCase.keyName !== undefined && testCase.keyName !== '') {
+        expect(row).not.toHaveTextContent(testCase.remark ?? '')
+      }
+      // A stable ID is an attribution fence, not an alternative display label.
+      expect(row).not.toHaveTextContent('9007199254740993')
+      cleanup()
+    }
+  }
+)
+
+it.each(['desktop', 'compact', 'card'] as const)(
+  'R25 shows metadata for a single Key and keeps an unnamed single Key unchanged in %s',
+  async (view) => {
+    for (const metadata of [
+      {
+        key_name: 'Single account',
+        key_remark: 'Unused single remark',
+        expected: 'Single account',
+      },
+      {
+        key_name: '',
+        key_remark: 'Single fallback note',
+        expected: 'Single fallback note',
+      },
+      { key_name: '', key_remark: '', expected: null },
+    ]) {
+      const { row } = await renderLogTable(view, [
+        {
+          ...log,
+          other: JSON.stringify({
+            admin_info: {
+              key_entry_id: '9007199254740993',
+              key_name: metadata.key_name,
+              key_remark: metadata.key_remark,
+            },
+          }),
+        },
+      ])
+      if (metadata.expected !== null) {
+        expect(
+          within(row).getByLabelText(`Key ${metadata.expected}`)
+        ).toBeVisible()
+      } else {
+        expect(within(row).queryByLabelText(/^Key /)).not.toBeInTheDocument()
+        expect(row).not.toHaveTextContent(/Key[: ]+0/)
+      }
+      cleanup()
+    }
+  }
+)
+
+it.each(['desktop', 'compact', 'card'] as const)(
+  'R25 masks Key labels and full-value inspection together with channel names in %s',
+  async (view) => {
+    const user = userEvent.setup()
+    const { row } = await renderLogTable(view, [
+      {
+        ...log,
+        other: JSON.stringify({
+          admin_info: {
+            is_multi_key: true,
+            multi_key_index: 3,
+            key_entry_id: '9007199254740993',
+            key_name: 'Private allocation name',
+            key_remark: 'Private allocation note',
+          },
+        }),
+      },
+    ])
+    expect(
+      within(row).getByLabelText('Key Private allocation name')
+    ).toBeVisible()
+
+    await user.click(screen.getByRole('button', { name: /^Hide$/ }))
+
+    expect(row.outerHTML).not.toMatch(/Private allocation (?:name|note)/)
+    expect(within(row).queryByLabelText(/Key Private/)).not.toBeInTheDocument()
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    if (view === 'desktop') {
+      await user.hover(within(row).getByText('#372'))
+      const channel = await screen.findByText('#372', {
+        selector: '[data-slot="tooltip-content"] p',
+      })
+      const tooltip = channel.closest('[data-slot="tooltip-content"]')
+      if (!tooltip) {
+        throw new Error('The hovered channel must expose its tooltip')
+      }
+      expect(tooltip).toBeVisible()
+      expect(tooltip.outerHTML).not.toMatch(/Private allocation (?:name|note)/)
+    } else if (view === 'compact') {
+      await user.click(within(row).getByRole('button', { expanded: false }))
+      await user.click(within(row).getByText('Full details'))
+      expect(row.outerHTML).not.toMatch(/Private allocation (?:name|note)/)
+      expect(
+        within(row).queryByRole('button', { name: /^Channel:/ })
+      ).not.toBeInTheDocument()
+    } else {
+      expect(
+        within(row).queryByRole('button', { name: /^Channel:/ })
+      ).not.toBeInTheDocument()
+    }
+  }
+)
+
+it.each([MOBILE_LOG_VIEW_MODES.CARD, MOBILE_LOG_VIEW_MODES.COMPACT])(
+  'R25 hides injected administrator Key metadata from the ordinary %s view',
+  async (viewMode) => {
+    renderWithViewMode(
+      {
+        admin: false,
+        logs: [
+          {
+            ...log,
+            other: JSON.stringify({
+              admin_info: {
+                key_entry_id: '9007199254740993',
+                key_name: 'Administrator-only allocation',
+                key_remark: 'Administrator-only note',
+                is_multi_key: true,
+                multi_key_index: 3,
+              },
+            }),
+          },
+        ],
+      },
+      viewMode
+    )
+    if (viewMode === MOBILE_LOG_VIEW_MODES.COMPACT) {
+      const user = userEvent.setup()
+      await user.click(screen.getByRole('button', { expanded: false }))
+      await user.click(screen.getByText('Full details'))
+    }
+    expect(screen.queryByLabelText(/^Key /)).not.toBeInTheDocument()
+    expect(document.body.outerHTML).not.toMatch(
+      /Administrator-only|9007199254740993/
+    )
+    expect(
+      screen.queryByRole('button', { name: /^Channel:/ })
+    ).not.toBeInTheDocument()
+  }
+)
+
+it.each([
+  { name: 'Chinese', value: '界'.repeat(255), field: 'key_name' },
+  {
+    name: 'Latin words',
+    value: 'long account '.repeat(20).slice(0, 255),
+    field: 'key_name',
+  },
+  {
+    name: 'unbroken Latin remark',
+    value: 'X'.repeat(255),
+    field: 'key_remark',
+  },
+])(
+  'R25 keeps the complete 255-character $name value inspectable on desktop and copyable in both mobile views',
+  async (testCase) => {
+    const record = {
+      ...log,
+      other: JSON.stringify({
+        admin_info: {
+          is_multi_key: true,
+          multi_key_index: 3,
+          key_entry_id: '9007199254740993',
+          key_name: '',
+          key_remark: '',
+          [testCase.field]: testCase.value,
+          node_name: 'processor-us',
+        },
+        cache_tokens: 300,
+        model_ratio: 1,
+      }),
+    }
+    const user = userEvent.setup()
+    const { row } = await renderLogTable('desktop', [record])
+    const key = within(row).getByLabelText(`Key ${testCase.value}`, {
+      normalizer: (value) => value,
+    })
+    const trigger = key.closest<HTMLElement>('[data-slot="tooltip-trigger"]')
+    if (!trigger) {
+      throw new Error('The channel must expose its existing full-value tooltip')
+    }
+    act(() => trigger.focus())
+    expect(trigger).toHaveFocus()
+    const channelText = await screen.findByText(`${longName} #372`)
+    const tooltip = channelText.closest('[data-slot="tooltip-content"]')
+    if (!tooltip) {
+      throw new Error('The focused channel must expose its full-value tooltip')
+    }
+    expect(tooltip).toBeVisible()
+    expect(tooltip.textContent).toContain(testCase.value)
+    cleanup()
+
+    for (const view of [
+      MOBILE_LOG_VIEW_MODES.CARD,
+      MOBILE_LOG_VIEW_MODES.COMPACT,
+    ]) {
+      const copy = vi
+        .spyOn(navigator.clipboard, 'writeText')
+        .mockResolvedValue()
+      renderWithViewMode({ logs: [record] }, view)
+      expect(
+        screen.getByLabelText(`Key ${testCase.value}`, {
+          normalizer: (value) => value,
+        })
+      ).toBeVisible()
+      if (view === MOBILE_LOG_VIEW_MODES.COMPACT) {
+        await user.click(screen.getByRole('button', { expanded: false }))
+        await user.click(screen.getByText('Full details'))
+      }
+      const channel = screen.getByRole('button', { name: /^Channel:/ })
+      await user.click(channel)
+      const dialog = await screen.findByRole('dialog', { name: 'Channel' })
+      expect(dialog.textContent).toContain(testCase.value)
+      expect(dialog.textContent).toContain(`${longName} #372`)
+      await user.click(
+        within(dialog).getByRole('button', { name: 'Copy to clipboard' })
+      )
+      expect(copy).toHaveBeenCalled()
+      const copied = copy.mock.calls.at(-1)?.[0]
+      expect(copied).toContain(testCase.value)
+      expect(copied).toContain(`${longName} #372`)
+      await user.keyboard('{Escape}')
+      await waitFor(() => expect(dialog).not.toBeInTheDocument())
+      expect(channel).toHaveFocus()
+      const card = channel.closest(
+        '[data-slot="mobile-log-card"]'
+      ) as HTMLElement
+      expect(within(card).getByText('Input')).toBeVisible()
+      expect(within(card).getByText('Output')).toBeVisible()
+      expect(within(card).getByText('processor-us')).toBeVisible()
+      expect(within(card).getByText('production-admin')).toBeVisible()
+      expect(within(card).getByText('backend-production-token')).toBeVisible()
+      expect(within(card).getByText('enterprise-production')).toBeVisible()
+      expect(within(card).getByRole('button', { name: /^Time:/ })).toBeVisible()
+      cleanup()
+      copy.mockRestore()
+    }
+  }
+)
+
+it('R25 retains desktop channel copying, retry inspection and log-row details with a named Key', async () => {
+  const user = userEvent.setup()
+  const copy = vi.spyOn(navigator.clipboard, 'writeText').mockResolvedValue()
+  const { row } = await renderLogTable('desktop', [
+    {
+      ...log,
+      request_id: 'r25-retained-actions',
+      other: JSON.stringify({
+        admin_info: {
+          use_channel: [118, 82, 372],
+          is_multi_key: true,
+          multi_key_index: 3,
+          key_entry_id: '9007199254740993',
+          key_name: 'Named final attempt',
+        },
+      }),
+    },
+  ])
+  expect(within(row).getByLabelText('Key Named final attempt')).toBeVisible()
+  await user.click(within(row).getByTitle('Click to copy: 372'))
+  expect(copy).toHaveBeenCalledWith('372')
+  await user.click(within(row).getByRole('button', { name: 'Retry Chain' }))
+  expect(await screen.findByText('118 → 82 → 372')).toBeVisible()
+  expect(
+    screen.queryByRole('dialog', { name: /^Log Details/ })
+  ).not.toBeInTheDocument()
+  await user.keyboard('{Escape}')
+  act(() => row.focus())
+  await user.keyboard('{Enter}')
+  const dialog = await screen.findByRole('dialog', { name: /^Log Details/ })
+  expect(within(dialog).getByText('r25-retained-actions')).toBeVisible()
 })
 
 it('opens long channel text on tap and copies the complete value', async () => {
