@@ -459,7 +459,6 @@ export type ModelTabCategory =
   | 'metadata'
   | 'vendors'
   | 'deployments'
-  | 'priority'
 
 /**
  * Deployment entity from API

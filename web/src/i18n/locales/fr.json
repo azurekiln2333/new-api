@@ -4435,6 +4435,7 @@
     "Model priorities changed. Refresh and try again.": "Les priorités des modèles ont changé. Actualisez la page et réessayez.",
     "Model priorities saved": "Priorités des modèles enregistrées",
     "Model priority": "Priorité du modèle",
+    "Model priority override": "Priorité du modèle personnalisée",
     "Model priority overrides channel priority for models with a saved model order.": "Pour les modèles avec un ordre enregistré, la priorité du modèle remplace celle du canal.",
     "Model priority scope reset": "Priorité du modèle réinitialisée",
     "Model pull failed: {{msg}}": "Échec du téléchargement du modèle : {{msg}}",
