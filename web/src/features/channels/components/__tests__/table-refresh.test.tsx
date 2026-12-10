@@ -44,12 +44,7 @@ await i18n.init({
 })
 const clients: QueryClient[] = []
 
-function channel(
-  name: string,
-  id = 3,
-  status = 1,
-  hidden?: boolean
-): Channel {
+function channel(name: string, id = 3, status = 1, hidden?: boolean): Channel {
   return {
     id,
     type: 1,
@@ -173,7 +168,10 @@ async function renderChannelsPage(
       </QueryClientProvider>
     </I18nextProvider>
   )
-  expect((await screen.findAllByText(options.readyName ?? 'prod', { exact: true })).length).toBeGreaterThan(0)
+  expect(
+    (await screen.findAllByText(options.readyName ?? 'prod', { exact: true }))
+      .length
+  ).toBeGreaterThan(0)
   return get
 }
 
@@ -243,7 +241,11 @@ it('refetches the channel list with the current filters and marks Refresh busy w
 })
 
 it.each([
-  { source: 'saved list preference', initialEntry: '/channels/', endpoint: '/api/channel' },
+  {
+    source: 'saved list preference',
+    initialEntry: '/channels/',
+    endpoint: '/api/channel',
+  },
   {
     source: 'legacy list URL value',
     initialEntry: '/channels/?status=%5B%22not-hidden%22%5D',
@@ -259,88 +261,113 @@ it.each([
     initialEntry: '/channels/?filter=prod&status=%5B%22not-hidden%22%5D',
     endpoint: '/api/channel/search',
   },
-])('maps the retired Not hidden $source to All', async ({ initialEntry, endpoint }) => {
-  localStorage.setItem('channel-status-filter', 'not-hidden')
-  const rows = [
-    channel('enabled-visible', 13, 1, false),
-    channel('disabled-visible', 14, 2, false),
-    channel('legacy-null-visible', 15, 1),
-  ]
-  const get = await renderChannelsPage(
-    () => Promise.resolve(),
-    false,
-    false,
-    { initialEntry, itemsByStatus: { all: rows }, readyName: rows[0].name }
-  )
-  const listCalls = get.mock.calls.filter(([url]) => url === endpoint)
-  expect(listCalls.length).toBeGreaterThan(0)
-  for (const [, config] of listCalls) {
-    expect((config?.params as { status?: string } | undefined)?.status).toBeUndefined()
+])(
+  'maps the retired Not hidden $source to All',
+  async ({ initialEntry, endpoint }) => {
+    localStorage.setItem('channel-status-filter', 'not-hidden')
+    const rows = [
+      channel('enabled-visible', 13, 1, false),
+      channel('disabled-visible', 14, 2, false),
+      channel('legacy-null-visible', 15, 1),
+    ]
+    const get = await renderChannelsPage(
+      () => Promise.resolve(),
+      false,
+      false,
+      { initialEntry, itemsByStatus: { all: rows }, readyName: rows[0].name }
+    )
+    const listCalls = get.mock.calls.filter(([url]) => url === endpoint)
+    expect(listCalls.length).toBeGreaterThan(0)
+    for (const [, config] of listCalls) {
+      expect(
+        (config?.params as { status?: string } | undefined)?.status
+      ).toBeUndefined()
+    }
+    for (const row of rows) {
+      expect(screen.getByText(row.name, { exact: true })).toBeVisible()
+    }
+    const user = userEvent.setup()
+    await user.click(screen.getByRole('button', { name: /^Status/ }))
+    for (const option of ['All', 'Enabled', 'Disabled', 'Hidden']) {
+      expect(screen.getByRole('option', { name: option })).toBeVisible()
+    }
+    expect(
+      screen.queryByRole('option', { name: 'Not hidden' })
+    ).not.toBeInTheDocument()
+    await user.keyboard('{Escape}')
   }
-  for (const row of rows) {
-    expect(screen.getByText(row.name, { exact: true })).toBeVisible()
-  }
-  const user = userEvent.setup()
-  await user.click(screen.getByRole('button', { name: /^Status/ }))
-  for (const option of ['All', 'Enabled', 'Disabled', 'Hidden']) {
-    expect(screen.getByRole('option', { name: option })).toBeVisible()
-  }
-  expect(
-    screen.queryByRole('option', { name: 'Not hidden' })
-  ).not.toBeInTheDocument()
-  await user.keyboard('{Escape}')
-})
+)
 
 it.each([
-  { status: 'all', label: 'All', expected: ['enabled-visible', 'disabled-visible', 'legacy-null-visible'] },
-  { status: 'enabled', label: 'Enabled', expected: ['enabled-visible', 'legacy-null-visible'] },
+  {
+    status: 'all',
+    label: 'All',
+    expected: ['enabled-visible', 'disabled-visible', 'legacy-null-visible'],
+  },
+  {
+    status: 'enabled',
+    label: 'Enabled',
+    expected: ['enabled-visible', 'legacy-null-visible'],
+  },
   { status: 'disabled', label: 'Disabled', expected: ['disabled-visible'] },
-  { status: 'hidden', label: 'Hidden', expected: ['enabled-hidden', 'disabled-hidden'] },
-])('selects $label and shows the server-filtered result including legacy NULL visibility', async ({ status, label, expected }) => {
-  const rows = [
-    channel('enabled-hidden', 11, 1, true),
-    channel('disabled-hidden', 12, 2, true),
-    channel('enabled-visible', 13, 1, false),
-    channel('disabled-visible', 14, 2, false),
-    channel('legacy-null-visible', 15, 1),
-  ]
-  const resultPages: Record<string, Channel[]> = {
-    all: [rows[2], rows[3], rows[4]],
-    enabled: [rows[2], rows[4]],
-    disabled: [rows[3]],
-    hidden: [rows[0], rows[1]],
-  }
-  const get = await renderChannelsPage(
-    () => Promise.resolve(),
-    false,
-    false,
-    {
-      initialEntry: '/channels/',
-      itemsByStatus: resultPages,
-      readyName: 'enabled-visible',
+  {
+    status: 'hidden',
+    label: 'Hidden',
+    expected: ['enabled-hidden', 'disabled-hidden'],
+  },
+])(
+  'selects $label and shows the server-filtered result including legacy NULL visibility',
+  async ({ status, label, expected }) => {
+    const rows = [
+      channel('enabled-hidden', 11, 1, true),
+      channel('disabled-hidden', 12, 2, true),
+      channel('enabled-visible', 13, 1, false),
+      channel('disabled-visible', 14, 2, false),
+      channel('legacy-null-visible', 15, 1),
+    ]
+    const resultPages: Record<string, Channel[]> = {
+      all: [rows[2], rows[3], rows[4]],
+      enabled: [rows[2], rows[4]],
+      disabled: [rows[3]],
+      hidden: [rows[0], rows[1]],
     }
-  )
-  const user = userEvent.setup()
-  await user.click(screen.getByRole('button', { name: /^Status/ }))
-  await user.click(screen.getByRole('option', { name: label }))
-  await user.keyboard('{Escape}')
-  await waitFor(() => {
-    const request = [...get.mock.calls].reverse().find(([url, config]) =>
-      (url === '/api/channel' || url === '/api/channel/search') &&
-      (config?.params as { status?: string } | undefined)?.status ===
-        (status === 'all' ? undefined : status)
+    const get = await renderChannelsPage(
+      () => Promise.resolve(),
+      false,
+      false,
+      {
+        initialEntry: '/channels/',
+        itemsByStatus: resultPages,
+        readyName: 'enabled-visible',
+      }
     )
-    expect(request).toBeDefined()
-  })
-  for (const name of expected) {
-    expect(await screen.findByText(name, { exact: true })).toBeVisible()
+    const user = userEvent.setup()
+    await user.click(screen.getByRole('button', { name: /^Status/ }))
+    await user.click(screen.getByRole('option', { name: label }))
+    await user.keyboard('{Escape}')
+    await waitFor(() => {
+      const request = [...get.mock.calls]
+        .reverse()
+        .find(
+          ([url, config]) =>
+            (url === '/api/channel' || url === '/api/channel/search') &&
+            (config?.params as { status?: string } | undefined)?.status ===
+              (status === 'all' ? undefined : status)
+        )
+      expect(request).toBeDefined()
+    })
+    for (const name of expected) {
+      expect(await screen.findByText(name, { exact: true })).toBeVisible()
+    }
+    for (const row of rows.filter((item) => !expected.includes(item.name))) {
+      await waitFor(() =>
+        expect(
+          screen.queryByText(row.name, { exact: true })
+        ).not.toBeInTheDocument()
+      )
+    }
   }
-  for (const row of rows.filter((item) => !expected.includes(item.name))) {
-    await waitFor(() =>
-      expect(screen.queryByText(row.name, { exact: true })).not.toBeInTheDocument()
-    )
-  }
-})
+)
 
 it.each([
   { status: 'hidden', label: 'Hidden' },
