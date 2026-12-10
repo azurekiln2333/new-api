@@ -84,13 +84,12 @@ function decodePlaygroundChannelOptions(
     return { id: candidate.id, name: candidate.name }
   })
   const nextCursor = data.next_cursor
+  const lastItem = items.at(-1)
   if (
     (nextCursor !== null && !isPositiveInteger(nextCursor)) ||
     data.has_more !== (nextCursor !== null) ||
     (cursor !== undefined && nextCursor !== null && nextCursor >= cursor) ||
-    (items.length > 0 &&
-      nextCursor !== null &&
-      nextCursor > items[items.length - 1].id)
+    (lastItem !== undefined && nextCursor !== null && nextCursor > lastItem.id)
   ) {
     throw createServerError({ message: 'Failed to load playground channels' })
   }

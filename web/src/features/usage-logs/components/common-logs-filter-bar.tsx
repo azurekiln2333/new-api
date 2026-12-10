@@ -194,7 +194,13 @@ function ChannelNameFilter({
     queryFn: async ({ signal }) =>
       requireServerSuccess(
         await getChannelOptions(
-          { p: 1, page_size: 1, keyword: value, ids: value, include_models: false },
+          {
+            p: 1,
+            page_size: 1,
+            keyword: value,
+            ids: value,
+            include_models: false,
+          },
           signal
         )
       ),

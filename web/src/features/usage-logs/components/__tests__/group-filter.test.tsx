@@ -726,10 +726,16 @@ it('keeps channel candidate reads closed until interaction and debounces metadat
   await act(async () => {
     await vi.advanceTimersByTimeAsync(1)
   })
-  vi.useRealTimers()
   expect(
-    await screen.findByRole('option', { name: 'Backup (#77)' })
-  ).toBeVisible()
+    vi
+      .mocked(api.get)
+      .mock.calls.filter(([url]) => url === '/api/channel/options')
+  ).toHaveLength(2)
+  // Let queued observer renders finish before discarding the fake clock.
+  await vi.waitFor(() =>
+    expect(screen.getByRole('option', { name: 'Backup (#77)' })).toBeVisible()
+  )
+  vi.useRealTimers()
   expect(api.get).toHaveBeenLastCalledWith('/api/channel/options', {
     params: { p: 1, page_size: 30, keyword: 'backup', include_models: false },
     signal: expect.any(AbortSignal),
@@ -802,7 +808,9 @@ it('Hide clears a cached selected channel name and retains its numeric log filte
       })
     )
     holdRefetch = false
-    for (const finish of pending.splice(0)) finish()
+    for (const finish of pending.splice(0)) {
+      finish()
+    }
     await act(async () => {
       await hide
     })
@@ -817,12 +825,22 @@ it('Hide clears a cached selected channel name and retains its numeric log filte
     await act(async () =>
       router.history.push('/usage-logs/common?channel=9&user_scope=self')
     )
+    await waitFor(() =>
+      expect(router.state.matches.at(-1)?.search).toMatchObject({
+        channel: '9',
+        user_scope: 'self',
+      })
+    )
     await waitFor(() => expect(input).toHaveValue('#9'))
-    expect(router.state.location.search).toHaveProperty('channel', '9')
+    expect(
+      new URLSearchParams(router.state.location.searchStr).get('channel')
+    ).toBe('9')
   } finally {
     cleanup()
     client.clear()
-    for (const finish of pending) finish()
+    for (const finish of pending) {
+      finish()
+    }
     await hide
   }
 })

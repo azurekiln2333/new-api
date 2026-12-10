@@ -14,7 +14,11 @@ GNU Affero General Public License for more details.
 You should have received a copy of the GNU Affero General Public License
 along with this program. If not, see <https://www.gnu.org/licenses/>.
 */
-import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query'
+import {
+  useInfiniteQuery,
+  useQuery,
+  useQueryClient,
+} from '@tanstack/react-query'
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
@@ -117,17 +121,16 @@ export function usePlaygroundOptions({
         {
           page_size: CHANNEL_PAGE_SIZE,
           ...(pageParam === undefined ? {} : { cursor: pageParam }),
-          ...(debouncedChannelSearch ? { keyword: debouncedChannelSearch } : {}),
+          ...(debouncedChannelSearch
+            ? { keyword: debouncedChannelSearch }
+            : {}),
         },
         signal
       ),
     getNextPageParam: (page) =>
       page.has_more && page.next_cursor !== null ? page.next_cursor : undefined,
     enabled:
-      canSelectChannel &&
-      currentGroup !== '' &&
-      channelsOpen &&
-      !searchPending,
+      canSelectChannel && currentGroup !== '' && channelsOpen && !searchPending,
     staleTime: 30_000,
     meta: { errorToast: false },
   })
@@ -142,7 +145,11 @@ export function usePlaygroundOptions({
       currentChannel,
     ],
     queryFn: ({ signal }) =>
-      getSelectedPlaygroundChannel(currentGroup, currentChannel as number, signal),
+      getSelectedPlaygroundChannel(
+        currentGroup,
+        currentChannel as number,
+        signal
+      ),
     enabled:
       canSelectChannel && currentGroup !== '' && currentChannel !== undefined,
     staleTime: 30_000,
@@ -165,8 +172,8 @@ export function usePlaygroundOptions({
   const hasPin = currentChannel !== undefined
   const selectedChannelPending = Boolean(
     hasPin &&
-      canSelectChannel &&
-      (selectedChannelQuery.isPending || selectedChannelQuery.isFetching)
+    canSelectChannel &&
+    (selectedChannelQuery.isPending || selectedChannelQuery.isFetching)
   )
   const selectedChannel =
     hasPin &&
@@ -179,10 +186,10 @@ export function usePlaygroundOptions({
       : undefined
   const selectedChannelUnavailable = Boolean(
     hasPin &&
-      (!canSelectChannel ||
-        (!selectedChannelPending &&
-          (selectedChannelQuery.isError ||
-            (selectedChannelQuery.isSuccess && !selectedChannel))))
+    (!canSelectChannel ||
+      (!selectedChannelPending &&
+        (selectedChannelQuery.isError ||
+          (selectedChannelQuery.isSuccess && !selectedChannel))))
   )
   const selectedChannelError = selectedChannelQuery.isError
     ? getServerErrorMessage(
@@ -240,54 +247,56 @@ export function usePlaygroundOptions({
     ]
   )
 
-  const channelOptions: PlaygroundChannelOptionsState | undefined = canSelectChannel
-    ? {
-        channels,
-        isPending:
-          currentGroup === '' ||
-          searchPending ||
-          (channelsOpen && channelsQuery.isPending),
-        error: !searchPending && channelsQuery.isError
-          ? getServerErrorMessage(
-              channelsQuery.error,
-              t('Failed to load playground channels')
-            )
-          : undefined,
-        onRetry: () => {
-          if (channelsOpen && currentGroup !== '' && !searchPending) {
-            void channelsQuery.refetch()
-          }
-        },
-        hasNextPage: !searchPending && Boolean(channelsQuery.hasNextPage),
-        isFetchingNextPage: channelsQuery.isFetchingNextPage,
-        onLoadMore: () => {
-          if (
-            channelsOpen &&
-            currentGroup !== '' &&
-            !searchPending &&
-            channelsQuery.hasNextPage &&
-            !channelsQuery.isFetching
-          ) {
-            void channelsQuery.fetchNextPage()
-          }
-        },
-        search: channelSearch,
-        onSearch: handleChannelSearch,
-        onOpen: onChannelsOpen,
-        onClose: onChannelsClose,
-        selectedChannelLabel:
-          selectedChannel?.name ??
-          (hasPin ? `${t('Channel')} #${currentChannel}` : undefined),
-        selectedChannelPending,
-        selectedChannelError:
-          hasPin && canSelectChannel ? selectedChannelError : undefined,
-        onRetrySelectedChannel: () => {
-          if (hasPin && currentGroup !== '') {
-            void selectedChannelQuery.refetch()
-          }
-        },
-      }
-    : undefined
+  const channelOptions: PlaygroundChannelOptionsState | undefined =
+    canSelectChannel
+      ? {
+          channels,
+          isPending:
+            currentGroup === '' ||
+            searchPending ||
+            (channelsOpen && channelsQuery.isPending),
+          error:
+            !searchPending && channelsQuery.isError
+              ? getServerErrorMessage(
+                  channelsQuery.error,
+                  t('Failed to load playground channels')
+                )
+              : undefined,
+          onRetry: () => {
+            if (channelsOpen && currentGroup !== '' && !searchPending) {
+              void channelsQuery.refetch()
+            }
+          },
+          hasNextPage: !searchPending && Boolean(channelsQuery.hasNextPage),
+          isFetchingNextPage: channelsQuery.isFetchingNextPage,
+          onLoadMore: () => {
+            if (
+              channelsOpen &&
+              currentGroup !== '' &&
+              !searchPending &&
+              channelsQuery.hasNextPage &&
+              !channelsQuery.isFetching
+            ) {
+              void channelsQuery.fetchNextPage()
+            }
+          },
+          search: channelSearch,
+          onSearch: handleChannelSearch,
+          onOpen: onChannelsOpen,
+          onClose: onChannelsClose,
+          selectedChannelLabel:
+            selectedChannel?.name ??
+            (hasPin ? `${t('Channel')} #${currentChannel}` : undefined),
+          selectedChannelPending,
+          selectedChannelError:
+            hasPin && canSelectChannel ? selectedChannelError : undefined,
+          onRetrySelectedChannel: () => {
+            if (hasPin && currentGroup !== '') {
+              void selectedChannelQuery.refetch()
+            }
+          },
+        }
+      : undefined
 
   const {
     data: modelsData,
@@ -325,7 +334,11 @@ export function usePlaygroundOptions({
     if (currentChannel === undefined) {
       return isModelsError ? EMPTY_MODELS : (modelsData ?? EMPTY_MODELS)
     }
-    if (selectedChannelPending || selectedChannelUnavailable || !selectedChannel) {
+    if (
+      selectedChannelPending ||
+      selectedChannelUnavailable ||
+      !selectedChannel
+    ) {
       return EMPTY_MODELS
     }
     return selectedChannel.models.map((model) => ({
@@ -414,9 +427,9 @@ export function usePlaygroundOptions({
 
   const canSend = Boolean(
     !isLoadingModels &&
-      !selectedChannelPending &&
-      !selectedChannelUnavailable &&
-      availableModels.some((model) => model.value === currentModel)
+    !selectedChannelPending &&
+    !selectedChannelUnavailable &&
+    availableModels.some((model) => model.value === currentModel)
   )
 
   return {

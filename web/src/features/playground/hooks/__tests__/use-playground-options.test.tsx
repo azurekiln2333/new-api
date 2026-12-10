@@ -1124,10 +1124,14 @@ test('Playground channel search waits 300ms and replaces candidates without chan
   await act(async () => {
     await vi.advanceTimersByTimeAsync(1)
   })
-  vi.useRealTimers()
   expect(
-    await screen.findByRole('button', { name: 'Backup channel' })
-  ).toBeVisible()
+    channelNavigationApi.getPlaygroundChannelOptions
+  ).toHaveBeenCalledTimes(2)
+  // Let queued observer renders finish before discarding the fake clock.
+  await vi.waitFor(() =>
+    expect(screen.getByRole('button', { name: 'Backup channel' })).toBeVisible()
+  )
+  vi.useRealTimers()
   expect(
     channelNavigationApi.getPlaygroundChannelOptions
   ).toHaveBeenLastCalledWith(

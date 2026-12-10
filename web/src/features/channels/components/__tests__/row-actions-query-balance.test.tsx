@@ -226,8 +226,9 @@ test.each([false, true])(
       for (const queryKey of visibilityQueryKeys) {
         expect(client.getQueryData(queryKey)).toBeUndefined()
       }
-      for (const complete of completeOld)
+      for (const complete of completeOld) {
         complete(['late-hidden-channel-label'])
+      }
       await Promise.all(pending)
       for (const queryKey of visibilityQueryKeys) {
         expect(client.getQueryData(queryKey)).toBeUndefined()
@@ -318,8 +319,9 @@ test('a rejected Hide preserves every successful channel display snapshot and do
     data: { success: false, message: 'Visibility change rejected' },
   })
   try {
-    for (const queryKey of visibilityQueryKeys)
+    for (const queryKey of visibilityQueryKeys) {
       client.setQueryData(queryKey, ['visible-channel-label'])
+    }
     await handleToggleChannelHidden(3, false, client, onSuccess)
     expect(onSuccess).not.toHaveBeenCalled()
     for (const queryKey of visibilityQueryKeys) {

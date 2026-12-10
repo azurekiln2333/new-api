@@ -293,9 +293,8 @@ it('fingerprint keyword results exclude the independently hydrated selected chan
   await user.click(
     await screen.findByRole('option', { name: '#7 channel-seven' })
   )
-  await waitFor(() =>
-    expect(screen.getByRole('button', { name: /start check/i })).toBeEnabled()
-  )
+  const start = await screen.findByRole('button', { name: /start check/i })
+  await waitFor(() => expect(start).toBeEnabled())
   const selectedReads = getChannelOptions.mock.calls.filter(
     ([params]) => params.ids
   ).length
@@ -312,22 +311,23 @@ it('fingerprint keyword results exclude the independently hydrated selected chan
   expect(
     screen.queryByRole('option', { name: '#7 channel-seven' })
   ).not.toBeInTheDocument()
-  expect(screen.getByRole('button', { name: /start check/i })).toBeEnabled()
+  expect(start).toBeEnabled()
   await user.clear(input)
   await user.type(input, 'broken')
   expect(await screen.findByText('Candidate search failed')).toBeVisible()
   const emptyState = screen.queryByText('No results found')
   if (emptyState) expect(emptyState).not.toBeVisible()
-  expect(screen.getByRole('button', { name: /start check/i })).toBeEnabled()
+  expect(start).toBeEnabled()
   expect(
     getChannelOptions.mock.calls.filter(([params]) => params.ids)
   ).toHaveLength(selectedReads)
   await user.keyboard('{Escape}')
   await waitFor(() => expect(input).toHaveValue('#7 channel-seven'))
   expect(input).toHaveAttribute('title', '#7 channel-seven')
-  expect(screen.getByRole('combobox', { name: /^model$/i })).toHaveTextContent(
-    'gpt-4.1'
-  )
+  expect(
+    await screen.findByRole('combobox', { name: /^model$/i })
+  ).toHaveTextContent('gpt-4.1')
+  expect(start).toBeEnabled()
   expect(startChannelFingerprint).not.toHaveBeenCalled()
 })
 
@@ -371,15 +371,17 @@ it('Hide masks the fingerprint chosen label before replacement hydration and rej
     })
     await waitFor(() => expect(input).not.toHaveValue('#7 channel-seven'))
     expect(input).not.toHaveAttribute('title', '#7 channel-seven')
-    expect(input).toHaveValue(expect.stringMatching(/^#7/))
-    expect(oldSignal.aborted).toBe(true)
+    expect(input).toHaveValue('#7')
+    await waitFor(() => expect(oldSignal.aborted).toBe(true))
     expect(screen.getByRole('button', { name: /start check/i })).toBeDisabled()
     await act(async () => {
       completeOld(channels)
       await refresh
     })
     expect(input).not.toHaveValue('#7 channel-seven')
-    for (const finish of pending.splice(0)) finish()
+    for (const finish of pending.splice(0)) {
+      finish()
+    }
     await act(async () => {
       await hide
     })
@@ -389,7 +391,9 @@ it('Hide masks the fingerprint chosen label before replacement hydration and rej
     cleanup()
     client.clear()
     completeOld?.(channels)
-    for (const finish of pending) finish()
+    for (const finish of pending) {
+      finish()
+    }
     await Promise.all([refresh, hide])
   }
 })
@@ -1285,7 +1289,7 @@ it('appends bounded channel pages inside the selector and retains the selected I
   ).not.toBeInTheDocument()
 })
 
-it('keeps selected models during independent hydration refetch and fails closed when it removes the chosen ID', async () => {
+it('masks selected models during independent hydration refetch and stays blocked when it removes the chosen ID', async () => {
   getChannelOptions.mockResolvedValue(channels)
   const user = userEvent.setup()
   renderPage()
@@ -1308,18 +1312,23 @@ it('keeps selected models during independent hydration refetch and fails closed 
     })
   })
   await waitFor(() => expect(completeOptions).toBeTypeOf('function'))
-  expect(screen.getByRole('combobox', { name: /^model$/i })).toHaveTextContent(
-    'gpt-4.1'
-  )
+  const channel = screen.getByRole('combobox', { name: /^channel$/i })
+  const modelSelector = screen.getByRole('combobox', { name: /^model$/i })
+  expect(channel).toHaveValue('#7')
+  expect(channel).not.toHaveAttribute('title', '#7 channel-seven')
+  expect(modelSelector).toHaveTextContent(/^Model$/)
+  expect(modelSelector).toBeDisabled()
+  const start = screen.getByRole('button', { name: /start check/i })
+  expect(start).toBeDisabled()
+  await user.click(start)
+  expect(startChannelFingerprint).not.toHaveBeenCalled()
   await act(async () => {
     completeOptions({ ...channels, data: { ...channels.data, items: [] } })
   })
   expect(await screen.findByText('Unavailable')).toBeVisible()
-  expect(screen.getByRole('combobox', { name: /^channel$/i })).toHaveValue(
-    '#7 Unavailable'
-  )
-  expect(screen.getByRole('combobox', { name: /^model$/i })).toBeDisabled()
-  const start = screen.getByRole('button', { name: /start check/i })
+  expect(channel).toHaveValue('#7 Unavailable')
+  expect(modelSelector).toHaveTextContent(/^Model$/)
+  expect(modelSelector).toBeDisabled()
   expect(start).toBeDisabled()
   await user.click(start)
   expect(startChannelFingerprint).not.toHaveBeenCalled()
@@ -1648,7 +1657,8 @@ it('shows a channel options business failure and retries the load', async () => 
     .mockResolvedValue(channels)
   const user = userEvent.setup()
   renderPage()
-  await user.click(screen.getByRole('combobox', { name: /^channel$/i }))
+  const input = screen.getByRole('combobox', { name: /^channel$/i })
+  await user.click(input)
   expect(
     await screen.findByText('Channel options are temporarily unavailable')
   ).toBeVisible()
@@ -1661,6 +1671,17 @@ it('shows a channel options business failure and retries the load', async () => 
   expect(
     await screen.findByRole('option', { name: '#7 channel-seven' })
   ).toBeVisible()
+  expect(input).toHaveAttribute('aria-expanded', 'true')
+  expect(getChannelOptions).toHaveBeenCalledTimes(2)
+  expect(getChannelOptions).toHaveBeenLastCalledWith(
+    { p: 1, page_size: 30, include_models: false },
+    expect.any(AbortSignal)
+  )
+  await user.click(screen.getByRole('option', { name: '#7 channel-seven' }))
+  await waitFor(() =>
+    expect(screen.getByRole('button', { name: /start check/i })).toBeEnabled()
+  )
+  expect(startChannelFingerprint).not.toHaveBeenCalled()
 })
 
 it('shows the actual prompt and reply of every probe in its own card', async () => {

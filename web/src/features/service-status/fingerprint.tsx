@@ -1151,6 +1151,16 @@ function FingerprintConsole({ identity }: { identity: string }) {
                       anchor={channelAnchor}
                       className='max-w-[calc(100vw-2rem)]'
                     >
+                      {channelsQuery.isError && (
+                        <ErrorState
+                          className='min-h-0 p-3'
+                          description={translateRunMessage(
+                            getServerErrorMessage(channelsQuery.error),
+                            t
+                          )}
+                          onRetry={() => void channelsQuery.refetch()}
+                        />
+                      )}
                       {!channelsQuery.isError && (
                         <>
                           <ComboboxEmpty>
@@ -1222,7 +1232,9 @@ function FingerprintConsole({ identity }: { identity: string }) {
                       setModel(value)
                       resetFingerprintRun()
                     }}
-                    disabled={controlsDisabled || !channelId || !selectedChannelReady}
+                    disabled={
+                      controlsDisabled || !channelId || !selectedChannelReady
+                    }
                   />
                   {!channelId && (
                     <p className='text-muted-foreground text-xs'>
@@ -1571,15 +1583,6 @@ function FingerprintConsole({ identity }: { identity: string }) {
                 t
               )}
               onRetry={() => void selectedChannelQuery.refetch()}
-            />
-          )}
-          {channelsQuery.isError && (
-            <ErrorState
-              description={translateRunMessage(
-                getServerErrorMessage(channelsQuery.error),
-                t
-              )}
-              onRetry={() => void channelsQuery.refetch()}
             />
           )}
         </div>

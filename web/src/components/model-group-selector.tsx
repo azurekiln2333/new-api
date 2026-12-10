@@ -41,7 +41,6 @@ import { useTranslation } from 'react-i18next'
 import { ErrorState } from '@/components/error-state'
 import { LoadingState } from '@/components/loading-state'
 import { Button } from '@/components/ui/button'
-import { Input } from '@/components/ui/input'
 import {
   Command,
   CommandEmpty,
@@ -57,6 +56,7 @@ import {
   DrawerTitle,
   DrawerTrigger,
 } from '@/components/ui/drawer'
+import { Input } from '@/components/ui/input'
 import {
   Popover,
   PopoverContent,
@@ -777,7 +777,7 @@ export const ModelGroupSelector: React.FC<ModelGroupSelectorProps> = ({
       <span className='min-w-0 truncate text-xs'>
         {currentModel?.label || t('Model')}
       </span>
-      <span className='bg-muted text-muted-foreground hidden min-w-0 max-w-20 rounded px-1.5 py-0.5 text-[10px] sm:inline-flex'>
+      <span className='bg-muted text-muted-foreground hidden max-w-20 min-w-0 rounded px-1.5 py-0.5 text-[10px] sm:inline-flex'>
         <span className='min-w-0 truncate' title={currentChannelLabel}>
           {currentChannelLabel}
         </span>
@@ -831,7 +831,9 @@ export const ModelGroupSelector: React.FC<ModelGroupSelectorProps> = ({
           isMobile
             ? 'max-h-[30dvh] overflow-y-auto overscroll-contain'
             : modelGroupSelectorLayoutClasses.groupScroll,
-          showChannels && channelOptions?.error !== undefined && 'auto-rows-auto'
+          showChannels &&
+            channelOptions?.error !== undefined &&
+            'auto-rows-auto'
         )}
         ref={groupScrollContainerRef}
       >
@@ -1027,7 +1029,8 @@ export const ModelGroupSelector: React.FC<ModelGroupSelectorProps> = ({
           !isMobile && modelGroupSelectorLayoutClasses.modelColumn
         )}
       >
-        {selectedChannel !== undefined && channelOptions?.selectedChannelError ? (
+        {selectedChannel !== undefined &&
+        channelOptions?.selectedChannelError ? (
           <div role='alert'>
             <ErrorState
               className='min-h-0 gap-2 p-2'
