@@ -1,0 +1,414 @@
+package controller
+
+import (
+	"encoding/csv"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"strconv"
+	"strings"
+	"testing"
+
+	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/middleware"
+	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/service"
+	"github.com/QuantumNous/new-api/service/authz"
+	"github.com/gin-gonic/gin"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
+)
+
+// newSecurityAuditRouter mounts the security audit endpoints on the production
+// paths and auth stack, so authorization and proof contracts are exercised the
+// way the console reaches them.
+func newSecurityAuditRouter() *gin.Engine {
+	router := gin.New()
+	router.Use(middleware.RequestId(), middleware.AccessTokenAudit())
+	router.POST("/api/verify", middleware.UserAuth(), UniversalVerify)
+	api := router.Group("/api/security-audit", middleware.DisableCache(), middleware.AdminAuth())
+	api.GET("/logs", middleware.RequirePermission(authz.AuditRead), ListSecurityAuditLogs)
+	api.GET("/logs/:event_id", middleware.RequirePermission(authz.AuditRead), GetSecurityAuditLogDetail)
+	api.GET("/settings", middleware.RequirePermission(authz.AuditRead), GetSecurityAuditSettingsState)
+	api.GET("/chain", middleware.RequirePermission(authz.AuditRead), GetSecurityAuditChainStateHandler)
+	api.GET("/summary", middleware.RequirePermission(authz.AuditRead), GetSecurityAuditSummaryState)
+	api.POST("/export", middleware.RequirePermission(authz.AuditRead), ExportSecurityAuditLogs)
+	api.POST("/clear", middleware.RequirePermission(authz.AuditRead), ClearSecurityAuditLogsHandler)
+	api.PUT("/settings/retention", middleware.RequirePermission(authz.AuditRead), UpdateSecurityAuditRetention)
+	return router
+}
+
+func securityAuditCall(router http.Handler, method, path, credential, proof, body string) *httptest.ResponseRecorder {
+	request := httptest.NewRequest(method, path, strings.NewReader(body))
+	request.Header.Set("Authorization", "Bearer "+credential)
+	request.Header.Set("Content-Type", "application/json")
+	if proof != "" {
+		request.Header.Set("X-Security-Proof", proof)
+	}
+	request.RemoteAddr = "192.0.2.42:4567"
+	response := httptest.NewRecorder()
+	router.ServeHTTP(response, request)
+	return response
+}
+
+type securityAuditEnvelope struct {
+	Success bool           `json:"success"`
+	Message string         `json:"message"`
+	Data    map[string]any `json:"data"`
+}
+
+func decodeSecurityAuditEnvelope(t *testing.T, response *httptest.ResponseRecorder) securityAuditEnvelope {
+	t.Helper()
+	var envelope securityAuditEnvelope
+	require.NoError(t, common.Unmarshal(response.Body.Bytes(), &envelope), response.Body.String())
+	return envelope
+}
+
+// securityAuditReportProof issues a real single-use proof through the public
+// verification endpoint, which is the only way the console can obtain one.
+func securityAuditReportProof(t *testing.T, router http.Handler, browserJWT string, operation service.VerificationOperation) string {
+	t.Helper()
+	context, err := common.Marshal(operation.Context)
+	require.NoError(t, err)
+	body := fmt.Sprintf(`{"method":%q,"scope":%q,"context":%s,"password":"%s"}`,
+		service.VerificationMethodPassword, operation.Scope, context, securityAuditProofPassword)
+	response := securityAuditCall(router, http.MethodPost, "/api/verify", browserJWT, "", body)
+	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+	envelope := decodeSecurityAuditEnvelope(t, response)
+	require.True(t, envelope.Success, response.Body.String())
+	proof, _ := envelope.Data["proof_token"].(string)
+	require.NotEmpty(t, proof, "the verification endpoint must return a usable proof")
+	return proof
+}
+
+const securityAuditProofPassword = "security-audit-password-123"
+
+// grantSecurityAuditRead gives an admin the audit read permission through the
+// real policy store instead of bypassing RequirePermission.
+func grantSecurityAuditRead(t *testing.T, userID int, granted bool) {
+	t.Helper()
+	require.NoError(t, model.DB.Transaction(func(tx *gorm.DB) error {
+		return authz.SetUserPermissionsInTx(tx, userID, authz.PermissionsMap{authz.ResourceAudit: {authz.ActionRead: granted}})
+	}))
+	require.NoError(t, authz.ReloadPolicy())
+}
+
+// promoteSecurityAuditRoot makes the operator a root account so the root-only
+// clear and retention paths are reachable.
+func promoteSecurityAuditRoot(t *testing.T, userID int) {
+	t.Helper()
+	require.NoError(t, model.DB.Model(&model.User{}).Where("id = ?", userID).Update("role", common.RoleRootUser).Error)
+}
+
+func seedSecurityAuditRows(t *testing.T) int64 {
+	t.Helper()
+	start := common.GetTimestamp() - 600
+	for i := range 6 {
+		entry := model.AuditLog{
+			EventId: fmt.Sprintf("api-evt-%d", i), UserId: 20 + i, Username: fmt.Sprintf("user%d", i),
+			ActorEmail: fmt.Sprintf("user%d@example.com", i), ActorRole: common.RoleAdminUser,
+			CreatedAt: start + int64(i)*10, Category: model.AuditCategoryOperation,
+			Action: "channel.update", Method: "PUT", Route: "/api/channel/", AuthMethod: "session",
+			Ip: "198.51.100.7", Success: i%2 == 0, Status: 200, Content: fmt.Sprintf("Updated channel %d", i),
+		}
+		_, err := model.AppendAuditChainEntry(model.LOG_DB, entry)
+		require.NoError(t, err)
+	}
+	return start
+}
+
+// setupSecurityAuditController prepares the access token audit fixture and a
+// root operator with a browser session and the audit read permission.
+func setupSecurityAuditController(t *testing.T) (string, service.AuthIdentity) {
+	t.Helper()
+	user, _ := setupAccessTokenAudit(t)
+	require.NoError(t, model.DB.Model(&model.User{}).Where("id = ?", user.Id).
+		Update("password", mustSecurityAuditPassword(t)).Error)
+	promoteSecurityAuditRoot(t, user.Id)
+	grantSecurityAuditRead(t, user.Id, true)
+	identity, jwt := createAccessTokenTestSession(t, user.Id, "security-audit-session")
+	return jwt, identity
+}
+
+func mustSecurityAuditPassword(t *testing.T) string {
+	t.Helper()
+	hash, err := common.Password2Hash(securityAuditProofPassword)
+	require.NoError(t, err)
+	return hash
+}
+
+func TestSecurityAuditListRequiresAuditRead(t *testing.T) {
+	user, _ := setupAccessTokenAudit(t)
+	seedSecurityAuditRows(t)
+	router := newSecurityAuditRouter()
+	_, browserJWT := createAccessTokenTestSession(t, user.Id, "audit-read-session")
+
+	response := securityAuditCall(router, http.MethodGet, "/api/security-audit/logs", browserJWT, "", "")
+	require.Equal(t, http.StatusForbidden, response.Code, "an admin without AuditRead is rejected by the server")
+
+	grantSecurityAuditRead(t, user.Id, true)
+	response = securityAuditCall(router, http.MethodGet, "/api/security-audit/logs?page_size=3", browserJWT, "", "")
+	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+	envelope := decodeSecurityAuditEnvelope(t, response)
+	require.True(t, envelope.Success)
+	assert.EqualValues(t, 6, envelope.Data["total"])
+	items, ok := envelope.Data["items"].([]any)
+	require.True(t, ok)
+	assert.Len(t, items, 3)
+	first, ok := items[0].(map[string]any)
+	require.True(t, ok)
+	assert.Equal(t, "api-evt-5", first["event_id"])
+	assert.Nil(t, first["raw_request"], "the list never resolves raw request bodies")
+
+	grantSecurityAuditRead(t, user.Id, false)
+	response = securityAuditCall(router, http.MethodGet, "/api/security-audit/logs", browserJWT, "", "")
+	require.Equal(t, http.StatusForbidden, response.Code, "revoking AuditRead takes effect without a restart")
+}
+
+func TestSecurityAuditListRejectsInvalidFilters(t *testing.T) {
+	browserJWT, _ := setupSecurityAuditController(t)
+	router := newSecurityAuditRouter()
+	for _, query := range []string{
+		"?actor_user_id=abc", "?success=yes", "?start_timestamp=-5",
+		"?start_timestamp=200&end_timestamp=100", "?category=unknown", "?include_raw=maybe",
+	} {
+		response := securityAuditCall(router, http.MethodGet, "/api/security-audit/logs"+query, browserJWT, "", "")
+		require.Equal(t, http.StatusBadRequest, response.Code, query)
+		assert.False(t, decodeSecurityAuditEnvelope(t, response).Success, query)
+	}
+}
+
+func TestSecurityAuditDetailNotFoundAndRawLink(t *testing.T) {
+	browserJWT, _ := setupSecurityAuditController(t)
+	seedSecurityAuditRows(t)
+	router := newSecurityAuditRouter()
+
+	response := securityAuditCall(router, http.MethodGet, "/api/security-audit/logs/unknown-event", browserJWT, "", "")
+	require.Equal(t, http.StatusNotFound, response.Code, response.Body.String())
+	assert.Equal(t, "AUDIT_ROW_NOT_FOUND", errorCodeOf(t, response))
+
+	response = securityAuditCall(router, http.MethodGet, "/api/security-audit/logs/api-evt-1", browserJWT, "", "")
+	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+	envelope := decodeSecurityAuditEnvelope(t, response)
+	require.True(t, envelope.Success)
+	assert.Equal(t, "api-evt-1", envelope.Data["event_id"])
+	assert.Nil(t, envelope.Data["raw_request"], "no raw log exists for a synthetic audit row")
+}
+
+func errorCodeOf(t *testing.T, response *httptest.ResponseRecorder) string {
+	t.Helper()
+	var envelope struct {
+		Code string `json:"code"`
+	}
+	require.NoError(t, common.Unmarshal(response.Body.Bytes(), &envelope), response.Body.String())
+	return envelope.Code
+}
+
+func TestSecurityAuditClearRequiresRootAndFreshProof(t *testing.T) {
+	browserJWT, identity := setupSecurityAuditController(t)
+	seedSecurityAuditRows(t)
+	router := newSecurityAuditRouter()
+	clearPath := "/api/security-audit/clear"
+
+	// A missing proof is rejected before anything is deleted.
+	response := securityAuditCall(router, http.MethodPost, clearPath, browserJWT, "", "")
+	require.Equal(t, http.StatusForbidden, response.Code, response.Body.String())
+	assert.Equal(t, "SECURITY_PROOF_REQUIRED", errorCodeOf(t, response))
+	var survivors int64
+	require.NoError(t, model.LOG_DB.Model(&model.AuditLog{}).Where("event_id LIKE 'api-evt-%'").Count(&survivors).Error)
+	assert.EqualValues(t, 6, survivors, "an unproven attempt deletes nothing")
+
+	// A proof issued for another scope must not authorize the clear.
+	foreignProof := securityAuditReportProof(t, router, browserJWT, service.VerificationOperation{
+		Scope: service.VerificationScopeAccessTokenRevoke, Context: []byte(`{"token_id":1}`),
+	})
+	response = securityAuditCall(router, http.MethodPost, clearPath, browserJWT, foreignProof, "")
+	require.Equal(t, http.StatusForbidden, response.Code, response.Body.String())
+	assert.Equal(t, "SECURITY_PROOF_SCOPE_MISMATCH", errorCodeOf(t, response))
+	require.NoError(t, model.LOG_DB.Model(&model.AuditLog{}).Where("event_id LIKE 'api-evt-%'").Count(&survivors).Error)
+	assert.EqualValues(t, 6, survivors, "a wrong-scope proof deletes nothing")
+
+	// A proof for the clear scope is single use: the replay is refused.
+	proof := securityAuditReportProof(t, router, browserJWT, service.VerificationOperation{Scope: service.VerificationScopeAuditClear})
+	response = securityAuditCall(router, http.MethodPost, clearPath, browserJWT, proof, "")
+	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+	envelope := decodeSecurityAuditEnvelope(t, response)
+	require.True(t, envelope.Success, response.Body.String())
+	assert.EqualValues(t, 6, envelope.Data["deleted"])
+	assert.NotEmpty(t, envelope.Data["tombstone_event_id"])
+
+	response = securityAuditCall(router, http.MethodPost, clearPath, browserJWT, proof, "")
+	require.Equal(t, http.StatusForbidden, response.Code)
+	assert.Equal(t, "SECURITY_PROOF_CONSUMED", errorCodeOf(t, response))
+
+	// The tombstone survives and belongs to the operator.
+	var tombstone model.AuditLog
+	require.NoError(t, model.LOG_DB.Where("action = ?", model.SecurityAuditActionClear).Take(&tombstone).Error)
+	assert.Equal(t, identity.UserID, tombstone.UserId)
+}
+
+func TestSecurityAuditClearIsRootOnly(t *testing.T) {
+	user, _ := setupAccessTokenAudit(t)
+	require.NoError(t, model.DB.Model(&model.User{}).Where("id = ?", user.Id).
+		Update("password", mustSecurityAuditPassword(t)).Error)
+	grantSecurityAuditRead(t, user.Id, true)
+	seedSecurityAuditRows(t)
+	router := newSecurityAuditRouter()
+	_, adminJWT := createAccessTokenTestSession(t, user.Id, "security-audit-admin-session")
+
+	proof := securityAuditReportProof(t, router, adminJWT, service.VerificationOperation{Scope: service.VerificationScopeAuditClear})
+	response := securityAuditCall(router, http.MethodPost, "/api/security-audit/clear", adminJWT, proof, "")
+	require.NotEqual(t, http.StatusOK, response.Code, "clear is root only")
+	assert.Equal(t, "SECURITY_ACTION_FORBIDDEN", errorCodeOf(t, response))
+	var survivors int64
+	require.NoError(t, model.LOG_DB.Model(&model.AuditLog{}).Where("event_id LIKE 'api-evt-%'").Count(&survivors).Error)
+	assert.EqualValues(t, 6, survivors, "a non-root operator deletes nothing")
+}
+
+func TestSecurityAuditCSVExportNeutralizesFormulaCells(t *testing.T) {
+	browserJWT, _ := setupSecurityAuditController(t)
+	seedSecurityAuditRows(t)
+	require.NoError(t, model.LOG_DB.Model(&model.AuditLog{}).Where("event_id = ?", "api-evt-0").
+		Updates(map[string]any{"username": "=cmd|'/C calc'!A0", "content": "+1+1"}).Error)
+	router := newSecurityAuditRouter()
+	proof := securityAuditReportProof(t, router, browserJWT, service.VerificationOperation{Scope: service.VerificationScopeAuditExport})
+
+	response := securityAuditCall(router, http.MethodPost, "/api/security-audit/export", browserJWT, proof, `{"format":"csv"}`)
+	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+	assert.Contains(t, response.Header().Get("Content-Type"), "text/csv")
+	assert.Contains(t, response.Header().Get("Content-Disposition"), "attachment")
+	assert.Equal(t, "no-store", response.Header().Get("Cache-Control"))
+
+	records, err := csv.NewReader(strings.NewReader(response.Body.String())).ReadAll()
+	require.NoError(t, err)
+	require.GreaterOrEqual(t, len(records), 2)
+	header := records[0]
+	index := map[string]int{}
+	for i, name := range header {
+		index[name] = i
+	}
+	var exported []string
+	for _, record := range records[1:] {
+		if record[index["event_id"]] == "api-evt-0" {
+			exported = record
+		}
+	}
+	require.NotNil(t, exported, "the exported row must be present")
+	assert.Equal(t, "'=cmd|'/C calc'!A0", exported[index["username"]])
+	assert.Equal(t, "'+1+1", exported[index["content"]])
+
+	// The export is audited.
+	var exported auditExportMarker
+	require.NoError(t, model.LOG_DB.Model(&model.AuditLog{}).Where("action = ?", model.SecurityAuditActionExport).Take(&exported).Error)
+}
+
+// auditExportMarker keeps the assertion on the audit action instead of private
+// controller constants.
+type auditExportMarker struct {
+	Action string
+}
+
+func (m auditExportMarker) TableName() string { return "audit_logs" }
+
+func TestSecurityAuditExportRejectsUnsupportedFormat(t *testing.T) {
+	browserJWT, _ := setupSecurityAuditController(t)
+	router := newSecurityAuditRouter()
+	proof := securityAuditReportProof(t, router, browserJWT, service.VerificationOperation{Scope: service.VerificationScopeAuditExport})
+
+	response := securityAuditCall(router, http.MethodPost, "/api/security-audit/export", browserJWT, proof, `{"format":"pdf"}`)
+	require.Equal(t, http.StatusBadRequest, response.Code, response.Body.String())
+	assert.False(t, decodeSecurityAuditEnvelope(t, response).Success)
+
+	response = securityAuditCall(router, http.MethodPost, "/api/security-audit/export", browserJWT, "", `{"format":"csv"}`)
+	require.Equal(t, http.StatusForbidden, response.Code, "the export needs its own proof")
+	assert.Equal(t, "SECURITY_PROOF_REQUIRED", errorCodeOf(t, response))
+}
+
+func TestSecurityAuditRetentionValidatesAndRequiresProof(t *testing.T) {
+	browserJWT, _ := setupSecurityAuditController(t)
+	router := newSecurityAuditRouter()
+	path := "/api/security-audit/settings/retention"
+
+	response := securityAuditCall(router, http.MethodPut, path, browserJWT, "", `{"retention_days":30}`)
+	require.Equal(t, http.StatusForbidden, response.Code, response.Body.String())
+	assert.Equal(t, "SECURITY_PROOF_REQUIRED", errorCodeOf(t, response))
+
+	for _, body := range []string{`{"retention_days":-1}`, `{"retention_days":40000}`, `{"retention_days":"x"}`} {
+		proof := securityAuditReportProof(t, router, browserJWT, service.VerificationOperation{
+			Scope: service.VerificationScopeAuditRetention, Context: []byte(body),
+		})
+		response := securityAuditCall(router, http.MethodPut, path, browserJWT, proof, body)
+		require.Equal(t, http.StatusBadRequest, response.Code, body)
+		assert.Equal(t, "AUDIT_RETENTION_INVALID", errorCodeOf(t, response), body)
+	}
+
+	proof := securityAuditReportProof(t, router, browserJWT, service.VerificationOperation{
+		Scope: service.VerificationScopeAuditRetention, Context: []byte(`{"retention_days":30}`),
+	})
+	response = securityAuditCall(router, http.MethodPut, path, browserJWT, proof, `{"retention_days":30}`)
+	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+	envelope := decodeSecurityAuditEnvelope(t, response)
+	require.True(t, envelope.Success)
+	assert.EqualValues(t, 30, envelope.Data["retention_days"])
+}
+
+func TestSecurityAuditSettingsAreReadableWithoutProof(t *testing.T) {
+	browserJWT, _ := setupSecurityAuditController(t)
+	router := newSecurityAuditRouter()
+
+	response := securityAuditCall(router, http.MethodGet, "/api/security-audit/settings", browserJWT, "", "")
+	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+	envelope := decodeSecurityAuditEnvelope(t, response)
+	require.True(t, envelope.Success)
+	assert.Contains(t, envelope.Data, "retention_days")
+	assert.Contains(t, envelope.Data, "chain")
+	chain, ok := envelope.Data["chain"].(map[string]any)
+	require.True(t, ok)
+	assert.Contains(t, chain, "verified_rows")
+	assert.Contains(t, chain, "total_rows")
+	assert.Contains(t, chain, "partial")
+
+	response = securityAuditCall(router, http.MethodGet, "/api/security-audit/chain", browserJWT, "", "")
+	require.Equal(t, http.StatusOK, response.Code, "the chain alias stays available")
+	assert.True(t, decodeSecurityAuditEnvelope(t, response).Success)
+
+	response = securityAuditCall(router, http.MethodGet, "/api/security-audit/summary", browserJWT, "", "")
+	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+	summary := decodeSecurityAuditEnvelope(t, response)
+	require.True(t, summary.Success)
+	assert.Contains(t, summary.Data, "last_24h")
+}
+
+func TestSecurityAuditExportWritesRedactedNDJSON(t *testing.T) {
+	browserJWT, _ := setupSecurityAuditController(t)
+	seedSecurityAuditRows(t)
+	require.NoError(t, model.LOG_DB.Model(&model.AuditLog{}).Where("event_id = ?", "api-evt-2").
+		Updates(map[string]any{"content": "changed password=hunter2"}).Error)
+	router := newSecurityAuditRouter()
+	proof := securityAuditReportProof(t, router, browserJWT, service.VerificationOperation{Scope: service.VerificationScopeAuditExport})
+
+	response := securityAuditCall(router, http.MethodPost, "/api/security-audit/export", browserJWT, proof, `{"format":"json"}`)
+	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+	lines := strings.Split(strings.TrimSpace(response.Body.String()), "\n")
+	require.GreaterOrEqual(t, len(lines), 2)
+	assert.NotContains(t, response.Body.String(), "hunter2", "the export re-redacts stored content")
+	last := len(lines) - 1
+	var tail struct {
+		Success bool `json:"success"`
+		Data    struct {
+			Count int `json:"count"`
+		} `json:"data"`
+	}
+	require.NoError(t, common.UnmarshalJsonStr(lines[last], &tail))
+	assert.True(t, tail.Success)
+	assert.Equal(t, 6, tail.Data.Count)
+	for _, line := range lines[:last] {
+		var row map[string]any
+		require.NoError(t, common.UnmarshalJsonStr(line, &row), line)
+		_, hasEvent := row["event_id"]
+		assert.True(t, hasEvent, line)
+	}
+}
+
+var _ = strconv.Itoa
