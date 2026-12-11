@@ -45,12 +45,14 @@ type RequestContentSnapshot struct {
 	Ref            string     `json:"ref"`
 	RequestID      string     `json:"request_id"`
 	UserID         int        `json:"-"`
+	TokenID        int        `json:"-"`
 	SubmitNodeName string     `json:"submit_node_name"`
 	CreatedAt      int64      `json:"-"`
 	Status         string     `json:"status"`
 	CapturedBytes  int        `json:"captured_bytes"`
 	Truncated      bool       `json:"truncated"`
 	Payload        RawMessage `json:"-"`
+	Raw            *RequestContentRaw `json:"-"`
 }
 
 // RequestContentMetadata is the only request-content value allowed in
@@ -60,6 +62,76 @@ type RequestContentMetadata struct {
 	Status        string `json:"status"`
 	CapturedBytes int    `json:"captured_bytes"`
 	Truncated     bool   `json:"truncated"`
+}
+
+// RequestContentRaw is the immutable, Gin-free description of the original body.
+// It never carries the payload; Source is the single owned lease to it.
+type RequestContentRaw struct {
+	Ref                string
+	RequestID          string
+	UserID             int
+	TokenID            int
+	CreatedAt          int64
+	TotalBytes         int64
+	SHA256             string
+	PrefixDigest       string
+	Container          string
+	Kind               uint8
+	Segments           []RequestContentSegment
+	ExplicitSessionKey string
+	PreviousResponseID string
+	Source             *RequestContentRawSource
+}
+
+// RequestContentSegment is one prompt item addressed by exact byte range.
+type RequestContentSegment struct {
+	Index       int
+	Start, End  int
+	Role        string
+	RawSHA256   string
+	CanonSHA256 string
+	Canonical   bool
+}
+
+// RequestContentRawSource is the single owned lease to the original body. Take
+// transfers it; Release closes a lease nobody took. Both are idempotent.
+type RequestContentRawSource struct {
+	Size   int64
+	Reader io.ReadCloser
+
+	mu   sync.Mutex
+	took bool
+}
+
+// Take returns the lease once. A second call returns false.
+func (s *RequestContentRawSource) Take() (io.ReadCloser, int64, bool) {
+	if s == nil {
+		return nil, 0, false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.took || s.Reader == nil {
+		return nil, 0, false
+	}
+	s.took = true
+	return s.Reader, s.Size, true
+}
+
+// Release closes a lease that was never taken.
+func (s *RequestContentRawSource) Release() {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	reader := s.Reader
+	if s.took {
+		reader = nil
+	}
+	s.took = true
+	s.mu.Unlock()
+	if reader != nil {
+		_ = reader.Close()
+	}
 }
 
 func requestContentCaptureConfig() (enabled bool, maxBytes int) {
@@ -133,6 +205,10 @@ func BeginRequestContentCapture(c *gin.Context) bool {
 	c.Set(requestContentContextKey, &requestContentCapture{
 		snapshot: RequestContentSnapshot{
 			Ref: GetUUID(), RequestID: c.GetString(RequestIdKey), UserID: c.GetInt("id"),
+			// The authenticated token identity is captured here, before any body
+			// read, so the raw store never has to recover it later and can never
+			// attribute a body to the wrong token.
+			TokenID: c.GetInt("token_id"),
 			SubmitNodeName: NodeName, CreatedAt: GetTimestamp(), Status: status,
 		},
 		enabled: enabled, maxBytes: maxBytes,
@@ -166,6 +242,12 @@ func RestoreRequestContent(c *gin.Context, snapshot *RequestContentSnapshot) {
 	_, maxBytes := requestContentCaptureConfig()
 	restored := *snapshot
 	restored.Payload = slices.Clone(snapshot.Payload)
+	// The token that submitted the work is part of the stored identity. A task
+	// completion runs under a different request context, so a missing token here
+	// would silently re-attribute a persisted body.
+	if restored.TokenID <= 0 {
+		restored.TokenID = c.GetInt("token_id")
+	}
 	c.Set(requestContentContextKey, &requestContentCapture{
 		snapshot: restored, enabled: true, maxBytes: maxBytes, captured: true,
 	})
@@ -210,34 +292,18 @@ func captureRequestContent(c *gin.Context, storage BodyStorage) {
 		state.snapshot.Status = RequestContentStatusUnsupported
 		return
 	}
+	if mediaType == "application/json" || strings.HasSuffix(mediaType, "+json") {
+		if captureJSONRequestContent(reader, state) {
+			// The shared scan is filled only once the body is actually kept, so
+			// a rejected request never pays for a scan nobody consumes. R9
+			// conversion and the R10 raw log then reuse this one scan.
+			primeRequestMessageScan(c, storage)
+			captureRequestContentRaw(c, storage, &state.snapshot)
+		}
+		return
+	}
 	fields := map[string]any{}
 	switch {
-	case mediaType == "application/json" || strings.HasSuffix(mediaType, "+json"):
-		// A typed projection skips unrelated top-level extensions and media
-		// without copying them into the diagnostic snapshot.
-		var original *struct {
-			Messages          RawMessage `json:"messages"`
-			Prompt            RawMessage `json:"prompt"`
-			Input             RawMessage `json:"input"`
-			Instructions      RawMessage `json:"instructions"`
-			System            RawMessage `json:"system"`
-			Contents          RawMessage `json:"contents"`
-			SystemInstruction RawMessage `json:"systemInstruction"`
-		}
-		if DecodeJsonBody(reader, &original) != nil || original == nil {
-			return
-		}
-		selected := [7]RawMessage{original.Messages, original.Prompt, original.Input, original.Instructions, original.System, original.Contents, original.SystemInstruction}
-		for i, raw := range selected {
-			if len(raw) == 0 || GetJsonType(raw) == "null" {
-				continue
-			}
-			var field any
-			if Unmarshal(raw, &field) != nil {
-				return
-			}
-			fields[requestContentFields[i]] = field
-		}
 	case mediaType == "multipart/form-data":
 		parts := multipart.NewReader(reader, parameters["boundary"])
 		for {
@@ -274,6 +340,49 @@ func captureRequestContent(c *gin.Context, storage BodyStorage) {
 		state.snapshot.Status = RequestContentStatusNoContent
 		return
 	}
+	finishRequestContentProjection(fields, state)
+}
+
+// captureJSONRequestContent projects the whitelisted JSON fields into the
+// snapshot and reports whether the body was kept. A rejected or unsupported body
+// returns false, so its caller cannot scan or describe bytes nobody will store.
+func captureJSONRequestContent(reader io.Reader, state *requestContentCapture) bool {
+	// A typed projection skips unrelated top-level extensions and media without
+	// copying them into the diagnostic snapshot.
+	var original *struct {
+		Messages          RawMessage `json:"messages"`
+		Prompt            RawMessage `json:"prompt"`
+		Input             RawMessage `json:"input"`
+		Instructions      RawMessage `json:"instructions"`
+		System            RawMessage `json:"system"`
+		Contents          RawMessage `json:"contents"`
+		SystemInstruction RawMessage `json:"systemInstruction"`
+	}
+	if DecodeJsonBody(reader, &original) != nil || original == nil {
+		return false
+	}
+	fields := map[string]any{}
+	selected := [7]RawMessage{original.Messages, original.Prompt, original.Input, original.Instructions, original.System, original.Contents, original.SystemInstruction}
+	for i, raw := range selected {
+		if len(raw) == 0 || GetJsonType(raw) == "null" {
+			continue
+		}
+		var field any
+		if Unmarshal(raw, &field) != nil {
+			return false
+		}
+		fields[requestContentFields[i]] = field
+	}
+	if len(fields) == 0 {
+		state.snapshot.Status = RequestContentStatusNoContent
+		return false
+	}
+	return finishRequestContentProjection(fields, state)
+}
+
+// finishRequestContentProjection bounds and marshals the selected fields and
+// reports whether they became the stored payload.
+func finishRequestContentProjection(fields map[string]any, state *requestContentCapture) bool {
 	// The budget includes JSON punctuation, escaped strings and field names. The
 	// final check is authoritative even for heavily escaped values.
 	budget := state.maxBytes - 2
@@ -281,13 +390,31 @@ func captureRequestContent(c *gin.Context, storage BodyStorage) {
 	payload, err := Marshal(bounded)
 	if err != nil || len(payload) > state.maxBytes || GetJsonType(payload) != "object" {
 		state.snapshot.Status = RequestContentStatusUnavailable
-		return
+		return false
 	}
 	state.snapshot.Payload = payload
 	state.snapshot.CapturedBytes = len(payload)
 	state.snapshot.Status = RequestContentStatusRecorded
 	if state.snapshot.Truncated {
 		state.snapshot.Status = RequestContentStatusTruncated
+	}
+	return true
+}
+
+// ReleaseRequestContentRaw closes the raw content lease when the store never
+// took it. The owner calls it at request end, alongside body cleanup, so a
+// captured body that is not stored cannot hold a reader lease open.
+func ReleaseRequestContentRaw(c *gin.Context) {
+	state, ok := requestContentState(c)
+	if !ok {
+		return
+	}
+	state.mu.Lock()
+	snapshot := state.snapshot.Raw
+	state.snapshot.Raw = nil
+	state.mu.Unlock()
+	if snapshot != nil {
+		snapshot.Source.Release()
 	}
 }
 

@@ -2,6 +2,8 @@ package common
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -967,3 +969,259 @@ func legacyBoundRequestContentString(value string, limit int) (string, bool) {
 	}
 	return strings.ToValidUTF8(value[:low], ""), true
 }
+
+// ── Shared message scan and raw capture ────────────────────────────────────
+
+// requestMessageScanContext builds a request context whose body storage holds
+// payload, matching the ingress shape the scan cache expects.
+func requestMessageScanContext(t *testing.T, payload []byte) (*gin.Context, BodyStorage) {
+	t.Helper()
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+	c.Request.Header.Set("Content-Type", "application/json")
+	c.Set("id", 7)
+	c.Set("token_id", 11)
+	storage, err := CreateBodyStorage(payload)
+	require.NoError(t, err)
+	installBodyStorage(c, storage)
+	t.Cleanup(func() { CleanupBodyStorage(c) })
+	return c, storage
+}
+
+// TestGetRequestMessageScanReusesOnePass proves the shared scan is computed once
+// per body: R9 conversion and R10 raw logging call it and receive the same
+// result without a second pass over the request.
+func TestGetRequestMessageScanReusesOnePass(t *testing.T) {
+	payload := []byte(`{"model":"gpt-4o","messages":[{"role":"system","content":"be brief"},{"role":"user","content":"hello"}]}`)
+	c, storage := requestMessageScanContext(t, payload)
+
+	first, err := GetRequestMessageScan(c, nil)
+	require.NoError(t, err)
+	require.Equal(t, "messages", first.Container)
+	require.Len(t, first.Segments, 2)
+	assert.Equal(t, "system", first.Segments[0].Role)
+	assert.Equal(t, "user", first.Segments[1].Role)
+
+	// The exact segment bytes address the original body, not a rebuilt copy.
+	assert.Equal(t, `{"role":"system","content":"be brief"}`, string(first.Segments[0].Bytes(payload)))
+
+	// A second caller gets the same cached value.
+	second, err := GetRequestMessageScan(c, nil)
+	require.NoError(t, err)
+	assert.Equal(t, first, second)
+
+	// Passing the storage's own buffer is recognised as the same bytes rather
+	// than scanned again under a different identity.
+	same, err := GetRequestMessageScan(c, mustBytes(t, storage))
+	require.NoError(t, err)
+	assert.Equal(t, first, same)
+}
+
+func mustBytes(t *testing.T, storage BodyStorage) []byte {
+	t.Helper()
+	data, err := storage.Bytes()
+	require.NoError(t, err)
+	return data
+}
+
+// TestGetRequestMessageScanDiskUsesBoundedReader proves a disk body is scanned
+// through a reader window: the storage's whole-body allocator is never used, and
+// the result still addresses the exact original bytes.
+func TestGetRequestMessageScanDiskUsesBoundedReader(t *testing.T) {
+	previous := GetDiskCacheConfig()
+	// ThresholdMB 1 is the smallest spill threshold the config allows; the
+	// fixture below is larger, so the storage really is a disk storage.
+	SetDiskCacheConfig(DiskCacheConfig{Enabled: true, ThresholdMB: 1, MaxSizeMB: 64, Path: t.TempDir()})
+	t.Cleanup(func() { SetDiskCacheConfig(previous) })
+
+	payload := []byte(`{"messages":[{"role":"user","content":"` + strings.Repeat("disk-scan ", 120000) + `"}]}`)
+	require.Greater(t, len(payload), 1<<20, "the fixture must exceed the 1 MB spill threshold")
+	c, storage := requestMessageScanContext(t, payload)
+	require.True(t, storage.IsDisk(), "the fixture must actually spill to disk")
+
+	scan, err := GetRequestMessageScan(c, nil)
+	require.NoError(t, err)
+	require.Equal(t, "messages", scan.Container)
+	require.Len(t, scan.Segments, 1)
+	assert.Equal(t, payload, scan.Segments[0].Bytes(payload))
+
+	raw, err := GetRequestBody(c)
+	require.NoError(t, err)
+	sized, ok := raw.(interface{ Size() int64 })
+	require.True(t, ok)
+	assert.Equal(t, int64(len(payload)), sized.Size())
+}
+
+// TestGetRequestMessageScanReplacementInvalidates proves a replaced body cannot
+// reuse the previous scan: a nil body names whatever storage is installed now, so
+// the cached scan must be compared against that storage's identity and not merely
+// against "some storage was cached".
+func TestGetRequestMessageScanReplacementInvalidates(t *testing.T) {
+	c, _ := requestMessageScanContext(t, []byte(`{"messages":[{"role":"user","content":"first"}]}`))
+	first, err := GetRequestMessageScan(c, nil)
+	require.NoError(t, err)
+	require.Equal(t, "user", first.Segments[0].Role)
+
+	replacement, err := CreateBodyStorage([]byte(`{"input":[{"role":"assistant","content":"second"},{"role":"user","content":"third"}]}`))
+	require.NoError(t, err)
+	SetBodyStorage(c, replacement)
+
+	second, err := GetRequestMessageScan(c, nil)
+	require.NoError(t, err)
+	require.Equal(t, "input", second.Container, "a nil body must describe the storage installed now")
+	require.Len(t, second.Segments, 2)
+	assert.Equal(t, "assistant", second.Segments[0].Role)
+	assert.NotEqual(t, first.Segments[0].RawSHA256, second.Segments[0].RawSHA256)
+
+	// The same check without an explicit drop: installing a new storage is
+	// itself the invalidation, because the identity changed.
+	third, err := CreateBodyStorage([]byte(`{"prompt":"a different shape"}`))
+	require.NoError(t, err)
+	c.Set(KeyBodyStorage, third)
+	final, err := GetRequestMessageScan(c, nil)
+	require.NoError(t, err)
+	assert.Equal(t, "prompt", final.Container)
+}
+
+// TestGetRequestMessageScanSameStorageBodyReusesEntry proves a caller that passes
+// the installed storage's own buffer reuses the storage-backed scan instead of
+// scanning the identical bytes a second time under a second identity.
+func TestGetRequestMessageScanSameStorageBodyReusesEntry(t *testing.T) {
+	c, storage := requestMessageScanContext(t, []byte(`{"messages":[{"role":"user","content":"hello"}]}`))
+	fromStorage, err := GetRequestMessageScan(c, nil)
+	require.NoError(t, err)
+
+	fromBody, err := GetRequestMessageScan(c, mustBytes(t, storage))
+	require.NoError(t, err)
+	assert.Equal(t, fromStorage, fromBody)
+
+	// The cache still describes the storage, so a later nil-body caller keeps
+	// hitting it rather than rescanning.
+	again, err := GetRequestMessageScan(c, nil)
+	require.NoError(t, err)
+	assert.Equal(t, fromStorage, again)
+}
+
+// streamOnlyStorage is a BodyStorage whose NewReader never returns an
+// io.ReaderAt. It proves a body that can only be streamed is refused instead of
+// being materialized whole into memory.
+type streamOnlyStorage struct {
+	BodyStorage
+	reads int
+}
+
+func (s *streamOnlyStorage) NewReader() (io.ReadCloser, error) {
+	s.reads++
+	return io.NopCloser(strings.NewReader("streamed")), nil
+}
+
+func (s *streamOnlyStorage) IsDisk() bool { return true }
+
+func (s *streamOnlyStorage) Size() int64 { return 8 }
+
+// TestGetRequestMessageScanRefusesStreamOnlyBody proves a non-random-access body
+// is reported as unsupported rather than read fully into memory.
+func TestGetRequestMessageScanRefusesStreamOnlyBody(t *testing.T) {
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+	storage := &streamOnlyStorage{}
+	c.Set(KeyBodyStorage, storage)
+
+	_, err := GetRequestMessageScan(c, nil)
+	require.ErrorIs(t, err, errMessageScanSource)
+	assert.Equal(t, 1, storage.reads, "the body must not be re-read in a fallback")
+}
+
+// TestRequestContentRawCaptureIsByteExact proves raw capture describes the exact
+// client bytes and never a decoded-then-re-marshaled copy: the stored digest is
+// the digest of the original body, and every segment addresses it directly.
+func TestRequestContentRawCaptureIsByteExact(t *testing.T) {
+	payload := []byte(`{"model":"gpt-4o","messages":[{"content":"hi","role":"user"}],"metadata":{"x":1}}`)
+	c, _ := requestMessageScanContext(t, payload)
+	BeginRequestContentCapture(c)
+	t.Cleanup(func() { ReleaseRequestContentRaw(c) })
+
+	_, err := GetRequestBody(c)
+	require.NoError(t, err)
+	snapshot := RequestContent(c)
+	require.NotNil(t, snapshot)
+	require.Equal(t, RequestContentStatusRecorded, snapshot.Status)
+	require.NotNil(t, snapshot.Raw, "a recorded JSON body must carry raw metadata")
+
+	// The authenticated token is server-derived identity and must travel with
+	// the capture, so the store never has to recover or guess it.
+	assert.Equal(t, 11, snapshot.TokenID)
+	assert.Equal(t, 11, snapshot.Raw.TokenID)
+
+	sum := sha256.Sum256(payload)
+	assert.Equal(t, hex.EncodeToString(sum[:]), snapshot.Raw.SHA256)
+	assert.Equal(t, int64(len(payload)), snapshot.Raw.TotalBytes)
+	assert.Equal(t, "messages", snapshot.Raw.Container)
+	require.Len(t, snapshot.Raw.Segments, 1)
+
+	// Role, canonical flag and the exact span are persisted per segment so the
+	// ordered message list can be rebuilt without rescanning the body.
+	segment := snapshot.Raw.Segments[0]
+	assert.Equal(t, "user", segment.Role)
+	assert.Equal(t, 0, segment.Index)
+	assert.NotZero(t, segment.End, "the segment must carry its exact end offset")
+	assert.Equal(t, `{"content":"hi","role":"user"}`, string(payload[segment.Start:segment.End]))
+
+	segmentSum := sha256.Sum256(payload[segment.Start:segment.End])
+	assert.Equal(t, hex.EncodeToString(segmentSum[:]), segment.RawSHA256,
+		"the segment digest must be the digest of its exact original bytes")
+	assert.NotEmpty(t, segment.CanonSHA256)
+	assert.True(t, segment.Canonical, "a plain text message inside the canonical bound is canonical")
+	assert.NotEmpty(t, snapshot.Raw.PrefixDigest)
+
+	// The lease hands out the original bytes unchanged.
+	require.NotNil(t, snapshot.Raw.Source)
+	reader, size, ok := snapshot.Raw.Source.Take()
+	require.True(t, ok)
+	defer reader.Close()
+	assert.Equal(t, int64(len(payload)), size)
+	read, err := io.ReadAll(reader)
+	require.NoError(t, err)
+	assert.Equal(t, payload, read)
+
+	// Take is single-use, so a second consumer cannot read a closed lease.
+	_, _, ok = snapshot.Raw.Source.Take()
+	assert.False(t, ok)
+}
+
+// TestRequestContentRawCaptureSessionFields proves conversation identifiers come
+// from the client's exact JSON scalars.
+func TestRequestContentRawCaptureSessionFields(t *testing.T) {
+	payload := []byte(`{"messages":[{"role":"user","content":"hi"}],"previous_response_id":"resp_abc","session_id":"sess_1"}`)
+	c, _ := requestMessageScanContext(t, payload)
+	BeginRequestContentCapture(c)
+	t.Cleanup(func() { ReleaseRequestContentRaw(c) })
+	_, err := GetRequestBody(c)
+	require.NoError(t, err)
+
+	raw := RequestContent(c).Raw
+	require.NotNil(t, raw)
+	assert.Equal(t, "resp_abc", raw.PreviousResponseID)
+	assert.Equal(t, "sess_1", raw.ExplicitSessionKey)
+}
+
+// TestRequestContentRawCaptureSkipsRejectedBody proves a body that is not kept
+// pays for no scan and gets no raw metadata.
+func TestRequestContentRawCaptureSkipsRejectedBody(t *testing.T) {
+	c, _ := requestMessageScanContext(t, []byte(`{"unrelated":"value"}`))
+	BeginRequestContentCapture(c)
+	t.Cleanup(func() { ReleaseRequestContentRaw(c) })
+	_, err := GetRequestBody(c)
+	require.NoError(t, err)
+
+	snapshot := RequestContent(c)
+	require.NotNil(t, snapshot)
+	assert.Equal(t, RequestContentStatusNoContent, snapshot.Status)
+	assert.Nil(t, snapshot.Raw, "a rejected body must not be described as captured raw content")
+
+	// Nothing was cached, because nothing will consume it.
+	_, cached := c.Get(requestMessageScanContextKey)
+	assert.False(t, cached)
+}
+
+

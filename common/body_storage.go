@@ -64,6 +64,15 @@ func ReadBodyJSONFields(storage BodyStorage, paths ...string) ([]ojson.Result, e
 // ErrStorageClosed 存储已关闭错误
 var ErrStorageClosed = fmt.Errorf("body storage is closed")
 
+// bodySnapshotIDs issues the process-local identity of each immutable body
+// buffer. Two storages never share an identity, so a cached scan can never be
+// attributed to different bytes, and no hashing is needed to prove it.
+var bodySnapshotIDs atomic.Uint64
+
+func nextBodySnapshotID() uint64 {
+	return bodySnapshotIDs.Add(1)
+}
+
 // memoryStorage 内存存储实现
 type memoryStorage struct {
 	data   []byte
@@ -71,15 +80,20 @@ type memoryStorage struct {
 	size   int64
 	closed int32
 	mu     sync.Mutex
+	// snapshotID names this immutable buffer. It is assigned at construction,
+	// so a cached scan can be reused without reading or hashing the bytes, and
+	// a replacement buffer is automatically a different identity.
+	snapshotID uint64
 }
 
 func newMemoryStorage(data []byte) *memoryStorage {
 	size := int64(len(data))
 	IncrementMemoryBuffers(size)
 	return &memoryStorage{
-		data:   data,
-		reader: bytes.NewReader(data),
-		size:   size,
+		data:       data,
+		reader:     bytes.NewReader(data),
+		size:       size,
+		snapshotID: nextBodySnapshotID(),
 	}
 }
 
@@ -136,7 +150,6 @@ func (m *memoryStorage) NewReader() (io.ReadCloser, error) {
 func (m *memoryStorage) Size() int64 {
 	return m.size
 }
-
 func (m *memoryStorage) IsDisk() bool {
 	return false
 }
@@ -149,6 +162,10 @@ type diskStorage struct {
 	closed   int32
 	readers  int
 	mu       sync.Mutex
+	// snapshotID names this immutable file, assigned at construction so a
+	// cached scan is reused without re-reading the file and a new storage is
+	// automatically a different identity.
+	snapshotID uint64
 }
 
 func newDiskStorage(data []byte, cachePath string) (*diskStorage, error) {
@@ -175,9 +192,10 @@ func newDiskStorage(data []byte, cachePath string) (*diskStorage, error) {
 	size := int64(n)
 
 	return &diskStorage{
-		file:     file,
-		filePath: filePath,
-		size:     size,
+		file:       file,
+		filePath:   filePath,
+		size:       size,
+		snapshotID: nextBodySnapshotID(),
 	}, nil
 }
 
@@ -215,9 +233,10 @@ func newDiskStorageFromReader(reader io.Reader, maxBytes int64, cachePath string
 	}
 
 	return &diskStorage{
-		file:     file,
-		filePath: filePath,
-		size:     written,
+		file:       file,
+		filePath:   filePath,
+		size:       written,
+		snapshotID: nextBodySnapshotID(),
 	}, nil
 }
 

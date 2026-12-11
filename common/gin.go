@@ -57,7 +57,7 @@ func GetRequestBody(c *gin.Context) (io.Seeker, error) {
 			if err != nil {
 				return nil, err
 			}
-			c.Set(KeyBodyStorage, bs)
+			installBodyStorage(c, bs)
 			captureRequestContent(c, bs)
 			return bs, nil
 		}
@@ -117,6 +117,26 @@ func CleanupBodyStorage(c *gin.Context) {
 		}
 		c.Set(KeyBodyStorage, nil)
 	}
+	dropRequestMessageScan(c)
+	ReleaseRequestContentRaw(c)
+}
+
+// SetBodyStorage replaces the request body storage. A replacement is a different
+// storage and therefore a different identity, so any cached message scan of the
+// previous body is dropped here rather than served for the new bytes.
+func SetBodyStorage(c *gin.Context, storage BodyStorage) {
+	if c == nil {
+		return
+	}
+	c.Set(KeyBodyStorage, storage)
+	dropRequestMessageScan(c)
+}
+
+// InstallBodyStorage stores a body storage without invalidating a cached scan.
+// It is for the first install of this request's body, where no scan of different
+// bytes can exist yet.
+func installBodyStorage(c *gin.Context, storage BodyStorage) {
+	c.Set(KeyBodyStorage, storage)
 }
 
 func UnmarshalBodyReusable(c *gin.Context, v any) error {
