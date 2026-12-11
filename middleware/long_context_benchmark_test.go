@@ -2,6 +2,7 @@ package middleware
 
 import (
 	"bytes"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -18,9 +19,9 @@ import (
 // BenchmarkLongContextChannelSelect measures the real channel-selection entry
 // point: the distributor's JSON body scan followed by the goal-turn
 // classification that decides channel eligibility. Agent clients resend the
-// whole conversation on every turn, so the long fixture is ordinary prose at
-// long-context size with no goal-turn descriptor, and it reports the exact
-// tokenkit count so the work is described in tokens, not bytes alone.
+// whole conversation on every turn, so the long fixture is agent-shaped tool
+// history at long-context size with no goal-turn descriptor, and it reports the
+// exact tokenkit count so the work is described in tokens, not bytes alone.
 //
 // It calls only getModelFromJSONBody and
 // service.ApplyGoalTurnConstraintFromRequest, which both exist on the baseline
@@ -62,8 +63,9 @@ func BenchmarkLongContextChannelSelect(b *testing.B) {
 }
 
 // TestLongContextChannelSelectFixture keeps the benchmark honest: the short
-// fixture stays near 512 bytes and the long one is real prose whose tokenkit
-// count reaches the long-context band, not a run of one repeated byte.
+// fixture stays near 512 bytes and the long one is real agent traffic whose
+// tokenkit count reaches the long-context band production sees, not a run of
+// one repeated paragraph that BPE compresses below that band.
 func TestLongContextChannelSelectFixture(t *testing.T) {
 	shortBody, shortText := longContextChannelSelectBody(t, 512)
 	require.LessOrEqual(t, len(shortBody), 1024)
@@ -77,18 +79,31 @@ func TestLongContextChannelSelectFixture(t *testing.T) {
 	t.Logf("LONG_CONTEXT_FIXTURE bytes=%d tokens=%d", len(longBody), tokens)
 }
 
-// longContextChannelSelectBody returns an OpenAI chat body whose conversation
-// text reaches targetBytes, plus the text for token counting. The prose avoids
-// goal wording so the classification always falls through to the header.
+// longContextChannelSelectBody builds an OpenAI chat body whose conversation
+// text reaches targetBytes, plus the text for token counting. The long fixture
+// alternates operator prose with distinct tool history: a single repeated
+// paragraph compresses under BPE and understates the prompt a real agent turn
+// carries, while records that change every value, including Unicode, keep the
+// token count at the long-context size the relay actually serves. The text
+// avoids goal wording so the classification always falls through to the header.
 func longContextChannelSelectBody(tb testing.TB, targetBytes int) ([]byte, string) {
 	tb.Helper()
 	const paragraph = "The relay node accepted the connection and forwarded the request upstream. " +
 		"The operator reviewed the incident timeline and confirmed the queue drained normally. " +
 		"A short note follows the summary so the model has context for the next step. "
 	var content strings.Builder
-	content.Grow(targetBytes + len(paragraph))
-	for content.Len() < targetBytes {
-		content.WriteString(paragraph)
+	content.Grow(targetBytes + 512)
+	if targetBytes <= 1024 {
+		for content.Len() < targetBytes {
+			content.WriteString(paragraph)
+		}
+	} else {
+		for record := 0; content.Len() < targetBytes; record++ {
+			content.WriteString(paragraph)
+			fmt.Fprintf(&content, "tool_call_%d: read service/handler_%d.go\n", record, record%97)
+			fmt.Fprintf(&content, "func handle_%d(ctx context.Context) error { return process(ctx, %d) }\n", record, record)
+			fmt.Fprintf(&content, "tool_result: {\"row\":%d,\"status\":\"ok\",\"message\":\"审查通过 — café naïve 🙂 日本語 한국어\",\"path\":\"/api/models/%d\"}\n", record, record)
+		}
 	}
 	text := content.String()
 	body, err := common.Marshal(map[string]any{
