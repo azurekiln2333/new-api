@@ -131,7 +131,7 @@ func beginAdminAudit(c *gin.Context) *auditResponseWriter {
 			// Snapshot the display email and the masked credential while the
 			// authenticated context is still available; the handler may change
 			// identity or the writer may be replaced downstream.
-			ActorEmail:       c.GetString(constant.ContextKeyUserEmail),
+			ActorEmail:       common.GetContextKeyString(c, constant.ContextKeyUserEmail),
 			CredentialMasked: common.MaskCredential(c.GetHeader("Authorization")),
 		},
 	}

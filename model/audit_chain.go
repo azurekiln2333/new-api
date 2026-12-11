@@ -64,6 +64,9 @@ type AuditChainHead struct {
 	MetadataValid     bool
 	MACFingerprint    string
 	KeyChanged        bool
+	// OutboxFenceSeq excludes outbox entries at or below a completed clear.
+	// It is monotonic across chain generations and authenticated by the MAC.
+	OutboxFenceSeq    int64
 }
 
 // AuditChainVerification is the honest result of one verification pass. Every
@@ -106,6 +109,7 @@ type AuditChainMetadata struct {
 	MAC         string `json:"mac,omitempty"`
 	MACFingerprint string `json:"mac_fingerprint,omitempty"`
 	KeyChanged bool `json:"key_changed,omitempty"`
+	OutboxFenceSeq int64 `json:"outbox_fence_seq,omitempty"`
 }
 
 // AuditChainStatusSnapshot is the compact result overview readers consume. It is
@@ -390,6 +394,7 @@ func loadAuditChainHead(tx *gorm.DB, lock bool) (*AuditChainHead, error) {
 		head.CheckpointMAC = metadata.MAC
 		head.MACFingerprint = metadata.MACFingerprint
 		head.KeyChanged = metadata.KeyChanged
+		head.OutboxFenceSeq = metadata.OutboxFenceSeq
 		head.SecretFingerprint = checkpoint.Other.Chain.Fingerprint
 		head.SealedHash = checkpoint.Other.Chain.PriorHash
 		head.SealedSeq = checkpoint.Other.Chain.PriorSeq
@@ -459,6 +464,30 @@ func LockAuditChain(tx *gorm.DB) (*AuditChainHead, error) {
 	return loadAuditChainHead(tx, true)
 }
 
+// RaiseAuditChainOutboxFence raises the authenticated delivery boundary in the
+// caller's transaction. head must be the checkpoint returned by LockAuditChain
+// in that transaction. Reuse this same head for a following seal or advance.
+// Older/equal boundaries are no-ops; a negative sequence is invalid. A head from
+// a rolled-back transaction must be discarded and loaded again.
+func RaiseAuditChainOutboxFence(tx *gorm.DB, head *AuditChainHead, seq int64) error {
+	if head == nil || head.CheckpointId == 0 {
+		return fmt.Errorf("audit chain checkpoint is missing")
+	}
+	if seq < 0 {
+		return fmt.Errorf("audit chain outbox fence is negative")
+	}
+	if seq <= head.OutboxFenceSeq {
+		return nil
+	}
+	updated := *head
+	updated.OutboxFenceSeq = seq
+	if err := AdvanceAuditChainHead(tx, &updated, updated.Seq, updated.Hash); err != nil {
+		return err
+	}
+	*head = updated
+	return nil
+}
+
 // AdvanceAuditChainHead moves the head to seq/hash on the caller's transaction.
 func AdvanceAuditChainHead(tx *gorm.DB, head *AuditChainHead, seq int64, hash string) error {
 	metadata := AuditChainMetadata{
@@ -472,15 +501,25 @@ func AdvanceAuditChainHead(tx *gorm.DB, head *AuditChainHead, seq int64, hash st
 		Reason:      head.SealReason,
 		MACFingerprint: AuditChainSecretFingerprint(),
 		KeyChanged: head.KeyChanged || head.SecretFingerprint != AuditChainSecretFingerprint() || head.MACFingerprint != AuditChainSecretFingerprint(),
+		OutboxFenceSeq: head.OutboxFenceSeq,
 	}
 	metadata.MAC = auditChainCheckpointMAC(metadata)
-	return tx.Model(&AuditLog{}).Where("id = ?", head.CheckpointId).Updates(map[string]any{
+	if err := tx.Model(&AuditLog{}).Where("id = ?", head.CheckpointId).Updates(map[string]any{
 		"chain_generation": head.Generation,
 		"chain_seq":        seq,
 		"chain_prev":       "",
 		"chain_hash":       hash,
 		"other":            AuditOther{Chain: &metadata},
-	}).Error
+	}).Error; err != nil {
+		return err
+	}
+	head.Seq = seq
+	head.Hash = hash
+	head.CheckpointMAC = metadata.MAC
+	head.MetadataValid = true
+	head.MACFingerprint = metadata.MACFingerprint
+	head.KeyChanged = metadata.KeyChanged
+	return nil
 }
 
 // SealAuditChainGeneration closes the current generation. The new generation
@@ -496,6 +535,7 @@ func SealAuditChainGeneration(tx *gorm.DB, head *AuditChainHead, reason string) 
 		SealedAt:    sealedAt,
 		Reason:      reason,
 		MACFingerprint: AuditChainSecretFingerprint(),
+		OutboxFenceSeq: head.OutboxFenceSeq,
 	}
 	metadata.MAC = auditChainCheckpointMAC(metadata)
 	if err := tx.Model(&AuditLog{}).Where("id = ?", head.CheckpointId).Updates(map[string]any{
@@ -832,7 +872,7 @@ func auditChainCheckpointFault(head *AuditChainHead) string {
 		return AuditChainStatusCheckpointInvalid
 	case head.Generation < 1:
 		return AuditChainStatusCheckpointInvalid
-	case head.Seq < 0:
+	case head.Seq < 0 || head.OutboxFenceSeq < 0:
 		return AuditChainStatusCheckpointInvalid
 	case head.Seq == 0 && head.Hash != "":
 		// A generation with no chained rows has no head hash.
@@ -844,7 +884,7 @@ func auditChainCheckpointFault(head *AuditChainHead) string {
 	if head.MACFingerprint == AuditChainSecretFingerprint() {
 		metadata := AuditChainMetadata{Generation: head.Generation, Seq: head.Seq, Hash: head.Hash,
 			Fingerprint: head.SecretFingerprint, PriorHash: head.SealedHash, PriorSeq: head.SealedSeq,
-			SealedAt: head.SealedAt, Reason: head.SealReason, MACFingerprint: head.MACFingerprint, KeyChanged: head.KeyChanged}
+			SealedAt: head.SealedAt, Reason: head.SealReason, MACFingerprint: head.MACFingerprint, KeyChanged: head.KeyChanged, OutboxFenceSeq: head.OutboxFenceSeq}
 		if !hmac.Equal([]byte(auditChainCheckpointMAC(metadata)), []byte(head.CheckpointMAC)) {
 			return AuditChainStatusCheckpointInvalid
 		}
