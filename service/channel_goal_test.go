@@ -11,6 +11,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/dto"
 	"github.com/QuantumNous/new-api/model"
 )
@@ -264,4 +265,125 @@ func TestGoalTurnFilterMatchesChannelSetting(t *testing.T) {
 	// The same filters never exclude a channel for ordinary traffic.
 	ok, _ = model.ChannelSatisfiesFilters(denied, "gpt-5", nil)
 	assert.True(t, ok)
+}
+
+// TestGoalTurnMetadataScanMatchesFullDecode is the behaviour golden for the
+// distributor's single scan. Channel selection must reach the same
+// goal-turn filter whether it decodes the whole body, reuses the descriptor the
+// distributor already located, or falls back because the scan saw a body it
+// cannot stand in for.
+func TestGoalTurnMetadataScanMatchesFullDecode(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	// The header only decides the turn when the body carries no descriptor; want
+	// is the resulting goal-turn filter state; ambiguous marks a body the
+	// top-level scan cannot stand in for, such as a duplicated member.
+	for _, tc := range []struct {
+		name      string
+		body      string
+		header    string
+		want      bool
+		ambiguous bool
+	}{
+		{
+			name: "goal descriptor in the body",
+			body: `{"model":"gpt-5","client_metadata":{"x-codex-turn-metadata":"{\"turn_trigger\":\"goal\"}"}}`,
+			want: true,
+		},
+		{
+			name: "ordinary descriptor in the body",
+			body: `{"model":"gpt-5","client_metadata":{"x-codex-turn-metadata":"{\"turn_trigger\":\"user\"}"}}`,
+		},
+		{
+			name: "metadata without the canonical key",
+			body: `{"model":"gpt-5","client_metadata":{"x-other":"{\"turn_trigger\":\"goal\"}"}}`,
+		},
+		{
+			name: "no metadata at all",
+			body: `{"model":"gpt-5","input":[{"role":"user","content":"/goal ship it"}]}`,
+		},
+		{
+			name:   "header applies when the body carries no descriptor",
+			body:   `{"model":"gpt-5"}`,
+			header: `{"turn_trigger":"goal"}`,
+			want:   true,
+		},
+		{
+			name:   "body metadata outranks a goal header",
+			body:   `{"model":"gpt-5","client_metadata":{"x-codex-turn-metadata":"{\"turn_trigger\":\"user\"}"}}`,
+			header: `{"turn_trigger":"goal"}`,
+		},
+		{
+			name:   "malformed descriptor does not fall back to the header",
+			body:   `{"model":"gpt-5","client_metadata":{"x-codex-turn-metadata":"{not json"}}`,
+			header: `{"turn_trigger":"goal"}`,
+		},
+		{
+			name:      "duplicate client_metadata stays a decode decision",
+			body:      `{"model":"gpt-5","client_metadata":{"a":1},"client_metadata":{"x-codex-turn-metadata":"{\"turn_trigger\":\"goal\"}"}}`,
+			want:      true,
+			ambiguous: true,
+		},
+		{
+			// The field lookup ignores case, so the full decode reads this
+			// descriptor and the scan must report it too.
+			name: "client_Metadata reaches the same field",
+			body: `{"model":"gpt-5","client_Metadata":{"x-codex-turn-metadata":"{\"turn_trigger\":\"goal\"}"}}`,
+			want: true,
+			ambiguous: true,
+		},
+		{
+			// client_metadata holds a map, whose keys are matched exactly, so a
+			// re-cased descriptor is absent for the full decode and for the scan.
+			name: "a re-cased descriptor inside the metadata object is absent",
+			body: `{"model":"gpt-5","client_metadata":{"X-Codex-Turn-Metadata":"{\"turn_trigger\":\"goal\"}"}}`,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			// Legacy path: decode the whole body, as channel selection did before
+			// the distributor shared its scan.
+			legacy := goalTurnTestContext(t, tc.body, tc.header)
+			ApplyGoalTurnConstraintFromRequest(legacy)
+
+			// Distributor path: the same body, classified from the descriptor the
+			// routing scan already located.
+			scanned := goalTurnTestContext(t, tc.body, tc.header)
+			values, err := common.ReadBodyJSONFields(mustGoalTurnStorage(t, scanned), GoalTurnMetadataJSONPath())
+			require.NoError(t, err)
+			scan := ReadGoalTurnMetadata([]byte(values[0].Raw))
+			if tc.ambiguous {
+				scan = AmbiguousGoalTurnMetadataScan()
+			}
+			RecordGoalTurnMetadataScan(scanned, scan)
+			ApplyGoalTurnConstraintFromRequest(scanned)
+
+			require.Equal(t, tc.want, hasGoalTurnFilter(legacy), "the full decode classifies this body")
+			require.Equal(t, tc.want, hasGoalTurnFilter(scanned), "the shared scan classifies this body identically")
+		})
+	}
+}
+
+func goalTurnTestContext(t *testing.T, body, header string) *gin.Context {
+	t.Helper()
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", strings.NewReader(body))
+	c.Request.Header.Set("Content-Type", "application/json")
+	t.Cleanup(func() { common.CleanupBodyStorage(c) })
+	if header != "" {
+		c.Request.Header.Set(codexTurnMetadataKey, header)
+	}
+	return c
+}
+
+func hasGoalTurnFilter(c *gin.Context) bool {
+	return slices.ContainsFunc(GetChannelConstraints(c).Filters, func(filter dto.ChannelFilter) bool {
+		return filter.Kind == dto.FilterGoalTurn
+	})
+}
+
+func mustGoalTurnStorage(tb testing.TB, c *gin.Context) common.BodyStorage {
+	tb.Helper()
+	storage, err := common.GetBodyStorage(c)
+	require.NoError(tb, err)
+	tb.Cleanup(func() { common.CleanupBodyStorage(c) })
+	return storage
 }
