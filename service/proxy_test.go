@@ -19,6 +19,7 @@ import (
 	"github.com/QuantumNous/new-api/model"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"gopkg.in/yaml.v3"
 	"gorm.io/gorm"
 	"gorm.io/gorm/logger"
 )
@@ -368,6 +369,156 @@ func TestManagedProxyClashImportRollsBackTheWholeSourceOnStorageFailure(t *testi
 	afterNodes, _, err := model.ListProxyNodes(t.Context(), result.SubscriptionID, 0, 10)
 	require.NoError(t, err)
 	assert.Equal(t, nodes, afterNodes, "re-sealed earlier nodes and source metadata roll back with the failing node")
+}
+
+func TestManagedProxyMihomoDisabledImportsNormallyAndNeverCallsController(t *testing.T) {
+	managedProxyStoreFixture(t)
+	result, err := ImportClashSubscription(t.Context(), ClashSubscriptionImport{Name: "Disabled sidecar", Source: "file", Data: []byte("proxies: [{name: Node, type: ss, server: node.invalid, port: 443, cipher: aes-256-gcm, password: synthetic-node}]")})
+	require.NoError(t, err)
+	nodes, _, err := model.ListProxyNodes(t.Context(), result.SubscriptionID, 0, 10)
+	require.NoError(t, err)
+	require.Len(t, nodes, 1)
+	_, err = model.SetProxyNodeEnabled(t.Context(), nodes[0].Id, true)
+	assert.ErrorIs(t, err, model.ErrProxyMihomoDisabled)
+	var calls atomic.Int32
+	client := MihomoClient{Client: &http.Client{Transport: firstByteTestTransport(func(*http.Request) (*http.Response, error) {
+		calls.Add(1)
+		return nil, errors.New("synthetic controller must not be contacted")
+	})}}
+	synced, err := client.Sync(t.Context())
+	require.NoError(t, err)
+	assert.False(t, synced.Enabled)
+	assert.Zero(t, calls.Load())
+	stored, err := model.GetProxyNode(t.Context(), nodes[0].Id)
+	require.NoError(t, err)
+	assert.False(t, stored.Enabled)
+	assert.Nil(t, stored.ListenerPort)
+	_, total, err := model.ListProxies(t.Context(), model.ProxyFilter{}, 0, 10)
+	require.NoError(t, err)
+	assert.Zero(t, total)
+}
+
+func TestManagedProxyMihomoSyncUsesAuthenticatedListenersAndRetainsFailureForRetry(t *testing.T) {
+	db := managedProxyStoreFixture(t)
+	var calls atomic.Int32
+	var fail atomic.Bool
+	fail.Store(true)
+	var received []byte
+	controller := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
+		calls.Add(1)
+		assert.Equal(t, http.MethodPut, request.Method)
+		assert.Equal(t, "/configs", request.URL.Path)
+		assert.Equal(t, "true", request.URL.Query().Get("force"))
+		assert.Equal(t, "Bearer synthetic-mihomo-controller-key", request.Header.Get("Authorization"))
+		assert.Empty(t, request.Header.Get("Cookie"))
+		var body struct {
+			Payload string `json:"payload"`
+		}
+		assert.NoError(t, common.DecodeJson(request.Body, &body))
+		received = []byte(body.Payload)
+		if fail.Load() {
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = io.WriteString(w, "synthetic-secret-controller-parser-body")
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	t.Cleanup(controller.Close)
+	settings, err := model.UpdateProxyMihomoSettings(t.Context(), model.ProxyMihomoSettingsInput{
+		ControllerURL: &controller.URL, Secret: common.GetPointer("synthetic-mihomo-controller-key"), ListenHost: common.GetPointer("mihomo"), PortBase: common.GetPointer(17890),
+	})
+	require.NoError(t, err)
+	assert.True(t, settings.Enabled())
+	assert.True(t, settings.SecretConfigured)
+	encoded, err := common.Marshal(settings)
+	require.NoError(t, err)
+	assert.NotContains(t, string(encoded), "synthetic-mihomo-controller-key")
+	var option model.Option
+	require.NoError(t, db.Where(&model.Option{Key: "proxy.mihomo_secret"}).First(&option).Error)
+	assert.True(t, strings.HasPrefix(option.Value, "v1:"))
+	assert.NotContains(t, option.Value, "synthetic-mihomo-controller-key")
+	result, err := ImportClashSubscription(t.Context(), ClashSubscriptionImport{Name: "Managed sidecar", Source: "file", Data: []byte("proxies: [{name: Node, type: vmess, server: node.invalid, port: 443, uuid: 00000000-0000-4000-8000-000000000001, alterId: 0, cipher: auto, network: ws, tls: true, ws-opts: {path: /synthetic, headers: {Host: cdn.invalid}}}]")})
+	require.NoError(t, err)
+	nodes, _, err := model.ListProxyNodes(t.Context(), result.SubscriptionID, 0, 10)
+	require.NoError(t, err)
+	require.Len(t, nodes, 1)
+	node, err := model.SetProxyNodeEnabled(t.Context(), nodes[0].Id, true)
+	require.NoError(t, err)
+	require.NotNil(t, node.ListenerPort)
+	assert.Equal(t, 17890, *node.ListenerPort)
+	client := MihomoClient{Client: controller.Client(), CheckListener: func(context.Context, *model.Proxy) error { return nil }}
+	_, err = client.Sync(t.Context())
+	require.Error(t, err)
+	assert.NotContains(t, err.Error(), "synthetic-secret")
+	node, err = model.GetProxyNode(t.Context(), node.Id)
+	require.NoError(t, err)
+	assert.True(t, node.Enabled)
+	assert.Equal(t, "failed", node.SyncStatus)
+	proxies, _, err := model.ListProxies(t.Context(), model.ProxyFilter{}, 0, 10)
+	require.NoError(t, err)
+	require.Len(t, proxies, 1)
+	assert.Equal(t, "disabled", proxies[0].Status, "a failed push cannot authorize proxy selection")
+	fail.Store(false)
+	synced, err := client.Sync(t.Context())
+	require.NoError(t, err)
+	assert.Equal(t, 1, synced.Applied)
+	assert.EqualValues(t, 2, calls.Load())
+	var config struct {
+		Proxies []map[string]any `yaml:"proxies"`
+		Listeners []struct {
+			Name string `yaml:"name"`
+			Type string `yaml:"type"`
+			Port int `yaml:"port"`
+			Proxy string `yaml:"proxy"`
+			Users []struct {
+				Username string `yaml:"username"`
+				Password string `yaml:"password"`
+			} `yaml:"users"`
+		} `yaml:"listeners"`
+	}
+	require.NoError(t, yaml.Unmarshal(received, &config))
+	require.Len(t, config.Proxies, 1)
+	require.Len(t, config.Listeners, 1)
+	assert.Equal(t, "socks", config.Listeners[0].Type)
+	assert.Equal(t, *node.ListenerPort, config.Listeners[0].Port)
+	assert.Equal(t, config.Proxies[0]["name"], config.Listeners[0].Proxy)
+	require.Len(t, config.Listeners[0].Users, 1)
+	assert.NotEmpty(t, config.Listeners[0].Users[0].Password)
+	saved, err := model.GetProxy(t.Context(), proxies[0].Id)
+	require.NoError(t, err)
+	assert.Equal(t, "active", saved.Status)
+	assert.Equal(t, "mihomo", saved.Host)
+	assert.Equal(t, "socks5", saved.Protocol)
+	password, err := saved.OpenPassword()
+	require.NoError(t, err)
+	assert.Equal(t, config.Listeners[0].Users[0].Password, string(password))
+	clear(password)
+	_, err = model.SetProxyNodeEnabled(t.Context(), node.Id, false)
+	require.NoError(t, err)
+	_, err = client.Sync(t.Context())
+	require.NoError(t, err)
+	_, total, err := model.ListProxies(t.Context(), model.ProxyFilter{}, 0, 10)
+	require.NoError(t, err)
+	assert.Zero(t, total, "disable retires the managed listener proxy")
+	clear(received)
+}
+
+func TestManagedProxyMihomoControllerRedirectDoesNotForwardSecrets(t *testing.T) {
+	managedProxyStoreFixture(t)
+	var redirected atomic.Int32
+	target := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { redirected.Add(1) }))
+	t.Cleanup(target.Close)
+	controller := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
+		w.Header().Set("Location", target.URL)
+		w.WriteHeader(http.StatusTemporaryRedirect)
+	}))
+	t.Cleanup(controller.Close)
+	_, err := model.UpdateProxyMihomoSettings(t.Context(), model.ProxyMihomoSettingsInput{ControllerURL: &controller.URL, Secret: common.GetPointer("synthetic-redirect-key"), ListenHost: common.GetPointer("mihomo")})
+	require.NoError(t, err)
+	_, err = (MihomoClient{Client: controller.Client()}).Sync(t.Context())
+	require.Error(t, err)
+	assert.Zero(t, redirected.Load())
+	assert.NotContains(t, err.Error(), "synthetic-redirect-key")
 }
 
 func TestManagedProxyFallbackResolvesOnlyUsableTargetsAndKeepsCycles(t *testing.T) {
