@@ -119,7 +119,7 @@ func seedSecurityAuditRows(t *testing.T) int64 {
 			Ip: "198.51.100.7", Success: i%2 == 0, Status: 200, Content: fmt.Sprintf("Updated channel %d", i),
 		}
 		require.NoError(t, model.LOG_DB.Transaction(func(tx *gorm.DB) error {
-			_, err := model.AppendAuditChainEntry(tx, entry)
+			_, err := model.AppendAuditChainEntry(tx, &entry)
 			return err
 		}))
 	}
@@ -225,6 +225,112 @@ func TestSecurityAuditDetailNotFoundAndRawLink(t *testing.T) {
 	require.True(t, envelope.Success)
 	assert.Equal(t, "api-evt-1", envelope.Data["event_id"])
 	assert.Nil(t, envelope.Data["raw_request"], "no raw log exists for a synthetic audit row")
+}
+
+// The raw snapshot is the same request body the existing log viewer serves only
+// to log:read holders. audit:read alone must not become a way to read request
+// bodies, so include_raw needs the second capability while the metadata link
+// stays available without it.
+func TestSecurityAuditRawDetailRequiresLogRead(t *testing.T) {
+	user := setupSecurityAuditOperator(t)
+	grantSecurityAuditRead(t, user.Id, true)
+	identity, browserJWT := createAccessTokenTestSession(t, user.Id, "raw-detail-admin")
+	seedSecurityAuditRows(t)
+	require.NoError(t, model.DB.AutoMigrate(&model.Log{}))
+	require.NoError(t, model.MigrateLogRequestDetails())
+	insertSecurityAuditRawRequestForController(t, "api-raw-1", identity.UserID)
+	require.NoError(t, model.LOG_DB.Model(&model.AuditLog{}).Where("event_id = ?", "api-evt-1").
+		Update("request_id", "api-raw-1").Error)
+	router := newSecurityAuditRouter()
+	detailPath := "/api/security-audit/logs/api-evt-1"
+
+	// With audit:read only, the metadata link is served but the body is refused.
+	setSecurityAuditControllerPermission(t, identity.UserID, authz.LogRead, false)
+	response := securityAuditCall(router, http.MethodGet, detailPath+"?include_raw=true", browserJWT, "", "")
+	require.Equal(t, http.StatusForbidden, response.Code, response.Body.String())
+	assert.Equal(t, "AUDIT_RAW_FORBIDDEN", errorCodeOf(t, response))
+
+	response = securityAuditCall(router, http.MethodGet, detailPath, browserJWT, "", "")
+	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+	envelope := decodeSecurityAuditEnvelope(t, response)
+	rawRequest, _ := envelope.Data["raw_request"].(map[string]any)
+	require.NotNil(t, rawRequest, "the metadata link does not need log:read")
+	assert.Nil(t, rawRequest["payload"], "the default detail path never ships the body")
+
+	// With log:read the same request returns the body, still redacted.
+	setSecurityAuditControllerPermission(t, identity.UserID, authz.LogRead, true)
+	response = securityAuditCall(router, http.MethodGet, detailPath+"?include_raw=true", browserJWT, "", "")
+	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+	envelope = decodeSecurityAuditEnvelope(t, response)
+	rawRequest, _ = envelope.Data["raw_request"].(map[string]any)
+	require.NotNil(t, rawRequest)
+	payload, _ := rawRequest["payload"].(map[string]any)
+	require.NotNil(t, payload, "log:read holder receives the redacted snapshot")
+	encoded, err := common.Marshal(payload)
+	require.NoError(t, err)
+	assert.NotContains(t, string(encoded), "sk-hidden", "the raw payload is redacted again on read")
+	assert.Contains(t, string(encoded), "hello")
+}
+
+func TestSecurityAuditRawDetailRequiresLogReadForRootScopedToken(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	router := gin.New()
+	router.Use(func(c *gin.Context) {
+		c.Set("id", 1)
+		c.Set("role", common.RoleRootUser)
+		c.Set("access_token_id", 9)
+		c.Set("access_token_scopes", []string{service.AccessTokenScopeOf(authz.AuditRead)})
+		c.Next()
+	})
+	router.GET("/api/security-audit/logs/:event_id", GetSecurityAuditLogDetail)
+	request := httptest.NewRequest(http.MethodGet, "/api/security-audit/logs/api-evt-1?include_raw=true", nil)
+	response := httptest.NewRecorder()
+	router.ServeHTTP(response, request)
+
+	require.Equal(t, http.StatusForbidden, response.Code, response.Body.String())
+	assert.Equal(t, "ACCESS_TOKEN_SCOPE_DENIED", errorCodeOf(t, response))
+}
+
+func setSecurityAuditControllerPermission(t *testing.T, userID int, permission authz.Permission, granted bool) {
+	t.Helper()
+	require.NoError(t, model.DB.Transaction(func(tx *gorm.DB) error {
+		return authz.SetUserPermissionsInTx(tx, userID, authz.PermissionsMap{
+			permission.Resource: {permission.Action: granted},
+		})
+	}))
+	require.NoError(t, authz.ReloadPolicy())
+}
+
+// insertSecurityAuditRawRequestForController stores one raw snapshot and the
+// surviving usage-log link that authorizes reading it, using the same three
+// tables the real capture path writes.
+func insertSecurityAuditRawRequestForController(t *testing.T, requestId string, ownerId int) {
+	t.Helper()
+	payload := `{"model":"gpt-4o","messages":[{"role":"user","content":"hello"}],"authorization":"Bearer sk-hidden"}`
+	ref := strings.Repeat("c", 32)
+	require.NoError(t, model.LOG_DB.AutoMigrate(&model.LogRequestContentProtection{}, &model.LogRequestDetail{}))
+	// The protection row must be in the ready phase (the stored literal) for the
+	// reader to resolve the ref; that constant is unexported in model, so the
+	// controller fixture writes the same stored value directly.
+	require.NoError(t, model.LOG_DB.Create(&model.LogRequestContentProtection{
+		Ref: ref, RequestID: requestId, UserID: ownerId, CreatedAt: common.GetTimestamp(),
+		Phase: "ready",
+	}).Error)
+	require.NoError(t, model.LOG_DB.Create(&model.LogRequestDetail{
+		Ref: ref, RequestID: requestId, UserID: ownerId, CreatedAt: common.GetTimestamp(),
+		Status: common.RequestContentStatusRecorded, CapturedBytes: len(payload),
+		Payload: model.LogRequestPayload(payload),
+	}).Error)
+	other, err := common.Marshal(map[string]any{
+		"admin_info": map[string]any{"request_content": map[string]any{
+			"ref": ref, "status": common.RequestContentStatusRecorded, "captured_bytes": len(payload),
+		}},
+	})
+	require.NoError(t, err)
+	require.NoError(t, model.LOG_DB.Create(&model.Log{
+		UserId: ownerId, CreatedAt: common.GetTimestamp(), Type: model.LogTypeConsume,
+		RequestId: requestId, Other: string(other),
+	}).Error)
 }
 
 func errorCodeOf(t *testing.T, response *httptest.ResponseRecorder) string {

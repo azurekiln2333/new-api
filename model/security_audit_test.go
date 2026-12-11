@@ -162,18 +162,25 @@ func appendSecurityAuditRow(t *testing.T, entry AuditLog) *AuditLog {
 	if entry.CreatedAt == 0 {
 		entry.CreatedAt = common.GetTimestamp()
 	}
-	var inserted *AuditLog
 	require.NoError(t, LOG_DB.Transaction(func(tx *gorm.DB) error {
-		var err error
-		inserted, err = AppendAuditChainEntry(tx, entry)
+		_, err := AppendAuditChainEntry(tx, &entry)
 		return err
 	}))
-	return inserted
+	return &entry
 }
 
 func securityAuditQueryPage(t *testing.T, filter SecurityAuditQuery, page, pageSize int) SecurityAuditPage {
 	t.Helper()
-	result, err := QuerySecurityAuditLogs(context.Background(), filter, page, pageSize)
+	result, err := QuerySecurityAuditLogs(context.Background(), filter, page, pageSize, common.RoleRootUser)
+	require.NoError(t, err)
+	return result
+}
+
+// securityAuditQueryPageForAdmin reads the same filter as a non-root viewer, so
+// the projection tests exercise the narrow path explicitly.
+func securityAuditQueryPageForAdmin(t *testing.T, filter SecurityAuditQuery, page, pageSize int) SecurityAuditPage {
+	t.Helper()
+	result, err := QuerySecurityAuditLogs(context.Background(), filter, page, pageSize, common.RoleAdminUser)
 	require.NoError(t, err)
 	return result
 }
@@ -278,7 +285,7 @@ func TestSecurityAuditRedactsOnRead(t *testing.T) {
 	}
 	require.NoError(t, LOG_DB.Create(&entry).Error, "seed an unsanitized legacy row without the new writer")
 
-	detail, err := GetSecurityAuditDetail(context.Background(), "evt-legacy-secret", false)
+	detail, err := GetSecurityAuditDetail(context.Background(), "evt-legacy-secret", false, common.RoleRootUser)
 	require.NoError(t, err)
 	require.NotNil(t, detail)
 	assert.NotContains(t, detail.Content, "sk-live-123456")
@@ -311,7 +318,7 @@ func TestSecurityAuditDetailLinksRawRequest(t *testing.T) {
 	})
 
 	t.Run("missing raw log returns the audit detail with a null link", func(t *testing.T) {
-		detail, err := GetSecurityAuditDetail(context.Background(), "evt-with-raw", true)
+		detail, err := GetSecurityAuditDetail(context.Background(), "evt-with-raw", true, common.RoleRootUser)
 		require.NoError(t, err)
 		require.NotNil(t, detail)
 		assert.Nil(t, detail.RawRequest)
@@ -323,14 +330,14 @@ func TestSecurityAuditDetailLinksRawRequest(t *testing.T) {
 	insertSecurityAuditRawRequest(t, LOG_DB, "req-raw-2", 4, payload)
 
 	t.Run("include_raw returns metadata only unless requested", func(t *testing.T) {
-		withoutPayload, err := GetSecurityAuditDetail(context.Background(), "evt-raw-linked", false)
+		withoutPayload, err := GetSecurityAuditDetail(context.Background(), "evt-raw-linked", false, common.RoleRootUser)
 		require.NoError(t, err)
 		require.NotNil(t, withoutPayload.RawRequest)
 		assert.NotEmpty(t, withoutPayload.RawRequest.Ref)
 		assert.Equal(t, common.RequestContentStatusRecorded, withoutPayload.RawRequest.Status)
 		assert.Empty(t, withoutPayload.RawRequest.Payload, "the default detail path never ships the body")
 
-		withPayload, err := GetSecurityAuditDetail(context.Background(), "evt-raw-linked", true)
+		withPayload, err := GetSecurityAuditDetail(context.Background(), "evt-raw-linked", true, common.RoleRootUser)
 		require.NoError(t, err)
 		require.NotNil(t, withPayload.RawRequest)
 		assert.Contains(t, string(withPayload.RawRequest.Payload), "hello")
@@ -628,7 +635,7 @@ func TestSecurityAuditSummaryAndChainState(t *testing.T) {
 			appendSecurityAuditRow(t, AuditLog{EventId: "evt-old", CreatedAt: now - 3*86400, Category: AuditCategoryOperation, Action: "channel.update", Success: true})
 			appendSecurityAuditRow(t, AuditLog{EventId: "evt-recent", CreatedAt: now - 60, Category: AuditCategoryOperation, Action: "channel.update", Success: false})
 
-			summary, err := GetSecurityAuditSummary(context.Background())
+			summary, err := GetSecurityAuditSummary(context.Background(), common.RoleRootUser)
 			require.NoError(t, err)
 			assert.EqualValues(t, 2, summary.Total, "internal checkpoint rows never inflate the business total")
 			assert.EqualValues(t, 1, summary.Last24h)
