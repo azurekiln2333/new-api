@@ -454,10 +454,10 @@ test.each([
     useAuthStore
       .getState()
       .auth.setUser({ id: 1, username: 'root', role: ROLE.SUPER_ADMIN })
-    vi.spyOn(api, 'post').mockResolvedValue(
-      keyStatusResponse([editableAllocation])
-    )
-    render(
+    const post = vi
+      .spyOn(api, 'post')
+      .mockResolvedValue(keyStatusResponse([editableAllocation]))
+    const { unmount } = render(
       <I18nextProvider i18n={translated}>
         <QueryClientProvider client={new QueryClient()}>
           <ChannelsProvider>
@@ -483,6 +483,52 @@ test.each([
     expect(
       within(addition).getByLabelText(translated.t('Upstream Key'))
     ).toHaveValue('')
+
+    unmount()
+    post.mockResolvedValue(
+      keyStatusResponse([{ ...editableAllocation, index: 0 }])
+    )
+    render(
+      <I18nextProvider i18n={translated}>
+        <QueryClientProvider client={new QueryClient()}>
+          <ChannelsProvider>
+            <OpenDialog
+              channel={channelSchema.parse({
+                ...multiKeyChannel,
+                type: 1,
+                channel_info: {
+                  ...multiKeyChannel.channel_info,
+                  is_multi_key: false,
+                  multi_key_size: 1,
+                },
+              })}
+            />
+          </ChannelsProvider>
+        </QueryClientProvider>
+      </I18nextProvider>
+    )
+    const singleManager = await screen.findByRole('alertdialog', {
+      name: translated.t('Multi-Key Management'),
+    })
+    expect(within(singleManager).getByText(idLabel)).toBeVisible()
+    expect(singleManager).not.toHaveTextContent(translated.t('Allocation ID'))
+    await user.click(
+      within(singleManager).getByRole('button', {
+        name: translated.t('Key concurrency limit'),
+      })
+    )
+    const concurrency = await screen.findByRole('dialog', {
+      name: translated.t('Key concurrency limit'),
+    })
+    const description = `${translated.t('Key ID')}: ${editableAllocation.id}`
+    expect(concurrency).toHaveAccessibleDescription(description)
+    expect(within(concurrency).getByText(description)).toBeVisible()
+    expect(concurrency).not.toHaveTextContent(translated.t('Allocation ID'))
+    expect(
+      post.mock.calls.every(
+        ([, body]) => (body as { action: string }).action === 'get_key_status'
+      )
+    ).toBe(true)
   }
 )
 
