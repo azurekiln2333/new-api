@@ -180,7 +180,7 @@ for (const viewport of [
           await page.screenshot({ path: testInfo.outputPath(`r47-affinity-${viewport.width}-${index}.png`), fullPage: true })
           if (!viewport.touch) {
             await key.locator('xpath=ancestor::*[@data-slot="tooltip-trigger"][1]').focus()
-            const tooltip = page.locator('[data-slot="tooltip-content"]').filter({ hasText: `${channelName} #${channelId}` })
+            const tooltip = page.locator('[data-slot="tooltip-content"]').filter({ hasText: `${channelName} #${channelId}` }).filter({ hasText: snapshot.label })
             await expect(tooltip).toBeVisible()
             expect(await tooltip.textContent()).toContain(snapshot.label)
             await page.keyboard.press('Escape')
@@ -199,6 +199,10 @@ for (const viewport of [
           await page.keyboard.press('Escape')
           await expect(stats).toHaveCount(0)
           if (viewport.touch) {
+            await expect(display).toBeVisible()
+            const closeChannel = display.getByRole('button', { name: 'Close', exact: true })
+            await closeChannel.focus()
+            await expect(closeChannel).toBeFocused()
             await page.keyboard.press('Escape')
             await expect(display).toHaveCount(0)
           }
