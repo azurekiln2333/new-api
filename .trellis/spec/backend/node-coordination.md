@@ -184,8 +184,39 @@ pins, auto groups, actual HTTP calls, accounting and admin/self projection.
 Settings/save tests cover defaults, validation, raw omission and disable/clear.
 Run independent relaykit build/DTO tests; real SQLite/MySQL/PostgreSQL save and
 HTTP matrix, latest-release repeated startup, Linux race and real Redis remain
-required hosted gates. Windows `responses.db` TempDir file-in-use cleanup does not
-establish a product assertion failure or authorize editing the frozen helper.
+required hosted gates. `.github/workflows/ci.yml` must add
+`TestChannel429AvoidHTTPRoutingAcrossRequests` to the existing three-database
+HTTP selector with both `TEST_RESPONSES_SQL_DSN` and
+`TEST_RESPONSES_LOG_SQL_DSN`, retain the three-database `TestChannelUpdate`
+selector (which includes `TestChannelUpdate429AvoidSettingsAndDisabledStatePublication`),
+and include `Channel429Avoid|ChannelUpdate429Avoid` in the existing admission race
+selector with `CGO_ENABLED=1`. Extend the existing real-Redis selector additively
+with `TestChannel429Avoid` over `./service ./controller`; preserve its capacity,
+diagnostics and waiting selectors and the shared fixtures.
+
+Selector membership is not real-Redis evidence. The current R33 service Redis
+cases construct miniredis clients directly, and the HTTP fixture explicitly
+disables Redis; neither consumes `TEST_REDIS_ADDR`. Their execution in the job
+with the `redis:7.4` service proves only those existing test paths. Real R33 Redis
+acceptance remains open until a hosted regression actually connects to
+`TEST_REDIS_ADDR`, verifies received-429 threshold/cooldown and cross-client
+selection against that server, and records its version with named passing cases.
+Do not relabel miniredis or the local HTTP path as that proof.
+
+`TestChannel429AvoidRealRedisSharesCooldownAcrossClients` adds the separate
+real-server path in the existing service auto-group suite. It reads
+`TEST_REDIS_ADDR`, verifies PING/INFO and distinct Redis CLIENT IDs, and alternates
+the two independent clients through production error recording and candidate
+selection for thresholds 1/2 with cache off/on. It checks shared record/skip
+metadata and unchanged active cooldown expiry; cleanup removes only its own
+channel state and index member. The original miniredis cases above remain intact.
+The Redis workflow step explicitly supplies and requires `TEST_REDIS_ADDR`; its
+existing `TestChannel429Avoid` selector includes this named test. Authored source
+is not server execution: keep the real-Redis gate open until hosted named PASS
+results and the actual server version are recorded.
+
+Windows `responses.db` TempDir file-in-use cleanup does not establish a product
+assertion failure or authorize editing the frozen helper.
 The existing channel-configuration suite plus the dedicated Playwright spec
 verify keyboard controls, bounds, saved reload, cancel/failure, mobile and themes.
 

@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"slices"
 	"strings"
 	"sync"
@@ -514,6 +515,105 @@ func TestChannel429AvoidAutoGroupsExhaustHealthyCandidatesBeforeProbing(t *testi
 		return event.Decision.Reason == "channel_429_cooldown_probe"
 	}), "a current-group cooldown probe cannot precede a healthy permitted later group")
 	assert.Zero(t, retry.GetRetry())
+}
+
+func TestChannel429AvoidRealRedisSharesCooldownAcrossClients(t *testing.T) {
+	address := os.Getenv("TEST_REDIS_ADDR")
+	if address == "" {
+		t.Skip("TEST_REDIS_ADDR is required for real Redis 429 cooldown verification")
+	}
+	first := redis.NewClient(&redis.Options{Addr: address, MaxRetries: -1, PoolSize: 1})
+	peer := redis.NewClient(&redis.Options{Addr: address, MaxRetries: -1, PoolSize: 1})
+	t.Cleanup(func() { assert.NoError(t, first.Close()); assert.NoError(t, peer.Close()) })
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	require.NoError(t, first.Ping(ctx).Err(), "configured real Redis must be reachable")
+	require.NoError(t, peer.Ping(ctx).Err())
+	serverInfo, err := first.Info(ctx, "server").Result()
+	require.NoError(t, err)
+	var version string
+	for line := range strings.SplitSeq(serverInfo, "\n") {
+		if value, found := strings.CutPrefix(line, "redis_version:"); found {
+			version = strings.TrimSpace(value)
+			break
+		}
+	}
+	require.NotEmpty(t, version, "real Redis must report its server version")
+	firstID, err := first.Do(ctx, "CLIENT", "ID").Int64()
+	require.NoError(t, err)
+	peerID, err := peer.Do(ctx, "CLIENT", "ID").Int64()
+	require.NoError(t, err)
+	require.NotEqual(t, firstID, peerID, "the two callers use independent Redis connections")
+	t.Logf("redis_version=%s independent_client_ids=%d,%d", version, firstID, peerID)
+
+	clients := []*redis.Client{first, peer}
+	for _, tc := range []struct {
+		cached    bool
+		threshold int
+	}{{false, 1}, {false, 2}, {true, 1}, {true, 2}} {
+		t.Run(fmt.Sprintf("cache=%t/threshold=%d", tc.cached, tc.threshold), func(t *testing.T) {
+			fixture := newChannel429RoutingFixture(t, tc.cached, tc.threshold)
+			common.RedisEnabled, common.RDB = true, first
+			channelID := fmt.Sprint(fixture.channels[0].Id)
+			stateKey := channel429AvoidPrefix + "state:" + channelID
+			t.Cleanup(func() {
+				cleanupCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+				defer cancel()
+				// Retire only this fixture's state and index member, never a shared DB/index.
+				assert.NoError(t, peer.Del(cleanupCtx, stateKey).Err())
+				assert.NoError(t, peer.ZRem(cleanupCtx, channel429AvoidIndex, channelID).Err())
+			})
+			require.NoError(t, peer.Del(ctx, stateKey).Err())
+			require.NoError(t, peer.ZRem(ctx, channel429AvoidIndex, channelID).Err())
+			var cooldownUntil int64
+			// Separate request contexts alternate writers. Both clients select after
+			// every observation, including an extra probe during the active cooldown.
+			for observed := range tc.threshold + 2 {
+				if observed > 0 {
+					common.RDB = clients[(observed-1)%len(clients)]
+					recorded := fixture.record(0, channel429HTTPError(http.StatusTooManyRequests))
+					events := RequestPolicy(recorded).Events()
+					index := slices.IndexFunc(events, func(event PolicyEvent) bool {
+						return event.ChannelID == fixture.channels[0].Id && event.Decision.Reason == "channel_429_recorded"
+					})
+					require.GreaterOrEqual(t, index, 0, "each received upstream 429 must reach the shared store")
+					metadata := events[index].Channel429Avoid
+					require.NotNil(t, metadata)
+					assert.Equal(t, "redis", metadata.SharedStore)
+					assert.Equal(t, min(observed, tc.threshold), metadata.Count)
+					assert.Equal(t, tc.threshold, metadata.Threshold)
+					if observed < tc.threshold {
+						assert.Zero(t, metadata.CooldownUntil)
+					} else if observed == tc.threshold {
+						require.Positive(t, metadata.CooldownUntil)
+						cooldownUntil = metadata.CooldownUntil
+						storedUntil, err := peer.ZScore(ctx, channel429AvoidIndex, channelID).Result()
+						require.NoError(t, err, "the independent peer must observe the actual Redis cooldown")
+						assert.Equal(t, float64(cooldownUntil), storedUntil)
+					} else {
+						assert.Equal(t, cooldownUntil, metadata.CooldownUntil, "an active probe never extends the shared cooldown")
+					}
+				}
+				for _, client := range clients {
+					common.RDB = client
+					c := fixture.context()
+					selected, group, selectErr := SelectChannelForRequest(c, "cooldown-model", &RetryParam{Ctx: c, TokenGroup: "default", ModelName: "cooldown-model"})
+					require.Nil(t, selectErr)
+					require.NotNil(t, selected)
+					wantID := fixture.channels[0].Id
+					if observed >= tc.threshold {
+						wantID = fixture.channels[1].Id
+						assert.True(t, slices.ContainsFunc(RequestPolicy(c).Events(), func(event PolicyEvent) bool {
+							return event.ChannelID == fixture.channels[0].Id && event.Decision.Reason == "channel_429_cooldown" &&
+								event.Channel429Avoid != nil && event.Channel429Avoid.SharedStore == "redis" && event.Channel429Avoid.CooldownUntil == cooldownUntil
+						}))
+					}
+					assert.Equal(t, wantID, selected.Id, "both independent clients must route from the same threshold/cooldown state after %d observations", observed)
+					assert.Equal(t, "default", group)
+				}
+			}
+		})
+	}
 }
 
 func setupChannelSelectAutoGroupsTest(t *testing.T) *gorm.DB {
