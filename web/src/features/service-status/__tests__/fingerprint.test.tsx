@@ -3279,7 +3279,9 @@ it.each(['unstarted', 'terminal', 'running sibling'] as const)(
     expect(input).toHaveValue(text)
     await waitFor(() => expect(input).toBeEnabled())
     if (round === 'running sibling') {
-      await waitFor(() => expect(getChannelFingerprint).toHaveBeenCalledTimes(2))
+      await waitFor(() =>
+        expect(getChannelFingerprint).toHaveBeenCalledTimes(2)
+      )
       const oldSignal = getChannelFingerprint.mock.calls[0][2] as AbortSignal
       expect(oldSignal.aborted).toBe(true)
       await act(async () => {
@@ -3369,7 +3371,9 @@ it.each(['cancel dialog', 'account', 'selection'] as const)(
     if (boundary === 'account') {
       act(() => useAuthStore.getState().auth.setUser({ ...adminUser, id: 2 }))
     } else {
-      await user.click(within(dialog).getByRole('button', { name: /^cancel$/i }))
+      await user.click(
+        within(dialog).getByRole('button', { name: /^cancel$/i })
+      )
       await waitFor(() => expect(dialog).not.toBeInTheDocument())
       if (boundary === 'selection') {
         await user.click(screen.getByRole('combobox', { name: /^model$/i }))
@@ -3378,10 +3382,9 @@ it.each(['cancel dialog', 'account', 'selection'] as const)(
         )
       }
       await user.click(
-        within(screen.getByRole('region', { name: /^challenge 2$/i })).getByRole(
-          'button',
-          { name: /^paste reply$/i }
-        )
+        within(
+          screen.getByRole('region', { name: /^challenge 2$/i })
+        ).getByRole('button', { name: /^paste reply$/i })
       )
       await user.type(
         within(await screen.findByRole('dialog')).getByRole('textbox', {
@@ -3397,10 +3400,14 @@ it.each(['cancel dialog', 'account', 'selection'] as const)(
         job: retryableJob({ detector_sha256: 'obsolete-lost-ack-evidence' }),
       })
     })
-    expect(screen.queryByText('obsolete-lost-ack-evidence')).not.toBeInTheDocument()
+    expect(
+      screen.queryByText('obsolete-lost-ack-evidence')
+    ).not.toBeInTheDocument()
     if (boundary !== 'account') {
       expect(
-        within(screen.getByRole('dialog')).getByRole('textbox', { name: /^reply$/i })
+        within(screen.getByRole('dialog')).getByRole('textbox', {
+          name: /^reply$/i,
+        })
       ).toHaveValue('new sample draft')
     }
     expect(submitChannelFingerprintReply).toHaveBeenCalledTimes(1)
@@ -3822,7 +3829,9 @@ it.each(['success', 'failure'] as const)(
     expect(previewChannelFingerprint).toHaveBeenCalledTimes(previewCalls)
     expect(retryChannelFingerprintProbe).not.toHaveBeenCalled()
     expect(submitChannelFingerprintReply).not.toHaveBeenCalled()
-    const restoredSample = screen.getByRole('region', { name: /^challenge 1$/i })
+    const restoredSample = screen.getByRole('region', {
+      name: /^challenge 1$/i,
+    })
     expect(within(restoredSample).getByText('actual prompt one')).toBeVisible()
     await user.click(
       within(restoredSample).getByRole('button', { name: /^paste reply$/i })

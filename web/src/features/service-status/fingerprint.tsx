@@ -1333,7 +1333,8 @@ function FingerprintConsole({
           latest.channel_id !== submission.channelId ||
           latest.model !== original.model ||
           !Number.isSafeInteger(latest.revision) ||
-          (latest.revision ?? 0) < Math.max(1, submission.payload.expected_revision)
+          (latest.revision ?? 0) <
+            Math.max(1, submission.payload.expected_revision)
         ) {
           return
         }
