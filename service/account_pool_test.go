@@ -129,6 +129,193 @@ func TestAccountPoolRefreshBeforeExpiryAndAfter401(t *testing.T) {
 	}
 }
 
+func TestAccountPoolRefreshResealingCannotReplaceRejectedToken(t *testing.T) {
+	for _, platform := range []string{"anthropic", "openai"} {
+		for _, when := range []string{"before refresh", "after Redis grant", "while Redis is held"} {
+			t.Run(platform+"/"+when, func(t *testing.T) {
+				accountPoolFixture(t)
+				account := accountPoolTestAccount(t, platform, time.Now().Add(2*time.Hour))
+				server := miniredis.RunT(t)
+				client := redis.NewClient(&redis.Options{Addr: server.Addr(), MaxRetries: -1})
+				t.Cleanup(func() { assert.NoError(t, client.Close()) })
+				key := "new-api:account-refresh:" + strconv.Itoa(account.Id)
+				if when == "while Redis is held" {
+					require.NoError(t, client.Set(t.Context(), key, "synthetic-other-refresh-owner", time.Minute).Err())
+				}
+				var edited atomic.Bool
+				var editErr error
+				reseal := func(ctx context.Context) {
+					if !edited.CompareAndSwap(false, true) {
+						return
+					}
+					_, editErr = model.UpdateAccount(ctx, account.Id, model.AccountInput{Credentials: map[string]common.RawMessage{
+						"retained": common.RawMessage(`{"large":9007199254740993,"enabled":false,"note":"same token"}`),
+					}})
+				}
+				if when == "before refresh" {
+					reseal(t.Context())
+				} else {
+					client.AddHook(&accountPoolRedisHook{after: func(ctx context.Context, command redis.Cmder) error {
+						if command.Name() != "set" || command.Err() != nil || edited.Load() {
+							return nil
+						}
+						reseal(ctx)
+						if when == "while Redis is held" {
+							return client.Del(ctx, key).Err()
+						}
+						return nil
+					}})
+				}
+				var calls atomic.Int32
+				refresher := &AccountCredentialRefresher{redisClient: client, client: &http.Client{Transport: firstByteTestTransport(func(*http.Request) (*http.Response, error) {
+					calls.Add(1)
+					return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"access_token":"synthetic-reseal-new-access","refresh_token":"synthetic-reseal-new-refresh","expires_in":7200}`))}, nil
+				})}}
+				updated, err := refresher.Refresh(t.Context(), account, http.StatusUnauthorized)
+				require.NoError(t, editErr)
+				require.True(t, edited.Load())
+				require.NoError(t, err)
+				require.NotNil(t, updated)
+				assert.EqualValues(t, 1, calls.Load(), "changing encrypted metadata is not a replacement for a rejected access token")
+				opened, err := updated.OpenCredentials()
+				require.NoError(t, err)
+				assert.Equal(t, `"synthetic-reseal-new-access"`, string(opened["access_token"]))
+				assert.Equal(t, `{"large":9007199254740993,"enabled":false,"note":"same token"}`, string(opened["retained"]))
+				_, err = refresher.Refresh(t.Context(), account, http.StatusUnauthorized)
+				require.NoError(t, err)
+				assert.EqualValues(t, 1, calls.Load(), "the actual rotated replacement still prevents replay by a stale caller")
+			})
+		}
+	}
+}
+
+func TestAccountPoolRefreshForcedWaiterCannotAcceptUnforcedReseal(t *testing.T) {
+	db := accountPoolFixture(t)
+	account := accountPoolTestAccount(t, "openai", time.Now().Add(2*time.Hour))
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	entered, release := make(chan struct{}), make(chan struct{})
+	releaseRead := sync.OnceFunc(func() { close(release) })
+	var held atomic.Bool
+	const callback = "test:account_pool_held_healthy_read"
+	require.NoError(t, db.Callback().Query().After("gorm:query").Register(callback, func(tx *gorm.DB) {
+		if tx.Statement.Schema != nil && tx.Statement.Schema.Name == "Account" && held.CompareAndSwap(false, true) {
+			close(entered)
+			select {
+			case <-release:
+			case <-ctx.Done():
+			}
+		}
+	}))
+	t.Cleanup(func() { assert.NoError(t, db.Callback().Query().Remove(callback)) })
+	var calls atomic.Int32
+	refresher := &AccountCredentialRefresher{client: &http.Client{Transport: firstByteTestTransport(func(*http.Request) (*http.Response, error) {
+		calls.Add(1)
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"access_token":"synthetic-waiter-new-access","refresh_token":"synthetic-waiter-new-refresh","expires_in":7200}`))}, nil
+	})}}
+	var callers sync.WaitGroup
+	defer func() {
+		releaseRead()
+		callers.Wait()
+		_, _, _ = refresher.group.Do(strconv.Itoa(account.Id), func() (any, error) { return nil, nil })
+	}()
+	type outcome struct {
+		account *model.Account
+		err     error
+		forced  bool
+	}
+	results := make(chan outcome, 2)
+	callers.Go(func() { current, err := refresher.Refresh(ctx, account, 0); results <- outcome{account: current, err: err} })
+	select {
+	case <-entered:
+	case <-ctx.Done():
+		t.Fatal("the healthy unforced read did not enter its held flight")
+	}
+	_, err := model.UpdateAccount(ctx, account.Id, model.AccountInput{Credentials: map[string]common.RawMessage{"access_token": common.RawMessage(`"synthetic-pool-old-access"`)}})
+	require.NoError(t, err)
+	joined := &accountPoolWaiterContext{Context: ctx, waiting: make(chan struct{})}
+	callers.Go(func() { current, err := refresher.Refresh(joined, account, 401); results <- outcome{account: current, err: err, forced: true} })
+	select {
+	case <-joined.waiting:
+	case <-ctx.Done():
+		t.Fatal("the forced waiter did not join the unforced flight")
+	}
+	releaseRead()
+	for range 2 {
+		result := <-results
+		if result.forced {
+			require.NoError(t, result.err)
+			require.NotNil(t, result.account)
+		}
+	}
+	assert.EqualValues(t, 1, calls.Load(), "the 401 waiter requires a real refresh after an unforced same-token reseal")
+	current, err := model.GetAccount(t.Context(), account.Id)
+	require.NoError(t, err)
+	opened, err := current.OpenCredentials()
+	require.NoError(t, err)
+	assert.Equal(t, `"synthetic-waiter-new-access"`, string(opened["access_token"]))
+}
+
+func TestAccountPoolRefreshRetainsMaximumPublicCredentialDocument(t *testing.T) {
+	for _, oversized := range []bool{false, true} {
+		t.Run(fmt.Sprintf("provider replacement exceeds public limit=%t", oversized), func(t *testing.T) {
+			accountPoolFixture(t)
+			credentials := map[string]common.RawMessage{
+				"access_token":  common.RawMessage(fmt.Sprintf("%q", "synthetic-"+strings.Repeat("a", 256))),
+				"refresh_token": common.RawMessage(fmt.Sprintf("%q", "synthetic-"+strings.Repeat("r", 256))),
+				"expires_at":    common.RawMessage(`"1"`),
+				"retained":      common.RawMessage(`{"large":9007199254740993,"enabled":false}`),
+				"padding":       common.RawMessage(`""`),
+			}
+			raw, err := common.Marshal(credentials)
+			require.NoError(t, err)
+			credentials["padding"] = common.RawMessage(fmt.Sprintf("%q", strings.Repeat("x", 24000-len(raw))))
+			raw, err = common.Marshal(credentials)
+			require.NoError(t, err)
+			require.Len(t, raw, 24000, "the complete public import document is legal at its existing boundary")
+			account, err := model.CreateAccount(t.Context(), model.AccountInput{
+				Name: common.GetPointer("synthetic full credential"), Platform: common.GetPointer("anthropic"), Type: common.GetPointer("oauth"), Credentials: credentials,
+			})
+			require.NoError(t, err)
+			var calls atomic.Int32
+			refresher := &AccountCredentialRefresher{client: &http.Client{Transport: firstByteTestTransport(func(request *http.Request) (*http.Response, error) {
+				calls.Add(1)
+				var body map[string]string
+				if err := common.DecodeJson(request.Body, &body); err != nil {
+					return nil, err
+				}
+				assert.Equal(t, "synthetic-"+strings.Repeat("r", 256), body["refresh_token"])
+				access := "synthetic-budget-access"
+				if oversized {
+					access += strings.Repeat("y", 1024)
+				}
+				response := fmt.Sprintf(`{"access_token":%q,"refresh_token":"synthetic-budget-refresh","expires_in":7200}`, access)
+				return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(response))}, nil
+			})}}
+			updated, err := refresher.Refresh(t.Context(), account, 401)
+			assert.EqualValues(t, 1, calls.Load(), "the bounded internal intent cannot consume the accepted public credential budget")
+			if oversized {
+				require.Error(t, err, "an oversized provider replacement is rejected, never trimmed to make it fit")
+				assert.Nil(t, updated)
+			} else {
+				require.NoError(t, err)
+				require.NotNil(t, updated)
+			}
+			stored, err := model.GetAccount(t.Context(), account.Id)
+			require.NoError(t, err)
+			opened, err := stored.OpenCredentials()
+			require.NoError(t, err)
+			assert.Equal(t, string(credentials["padding"]), string(opened["padding"]))
+			assert.Equal(t, string(credentials["retained"]), string(opened["retained"]))
+			if oversized {
+				_, err = (&AccountCredentialRefresher{client: refresher.client}).Refresh(t.Context(), stored, 401)
+				require.Error(t, err)
+				assert.EqualValues(t, 1, calls.Load(), "a final size rejection still cannot replay a consumed refresh token")
+			}
+		})
+	}
+}
+
 func TestAccountPoolRefreshSingleFlightAndCanceledWaiter(t *testing.T) {
 	accountPoolFixture(t)
 	account := accountPoolTestAccount(t, "openai", time.Now().Add(-time.Minute))
@@ -671,7 +858,7 @@ func TestAccountPoolRefreshBeforeDispatchFailureDoesNotPoisonCredential(t *testi
 	for _, cause := range []string{"coordinator error", "administrative disable", "new credential wins"} {
 		t.Run(cause, func(t *testing.T) {
 			db := accountPoolFixture(t)
-			account := accountPoolTestAccount(t, "openai", time.Now())
+			account := accountPoolTestAccount(t, "openai", time.Now().Add(2*time.Hour))
 			server := miniredis.RunT(t)
 			client := redis.NewClient(&redis.Options{Addr: server.Addr(), MaxRetries: -1})
 			t.Cleanup(func() { assert.NoError(t, client.Close()) })
@@ -822,6 +1009,9 @@ func TestAccountPoolRefreshImportedCredentialBoundaries(t *testing.T) {
 		{name: "malformed expiry", platform: "openai", kind: "oauth", expiry: common.RawMessage(`"synthetic-invalid-time"`), wantError: true},
 		{name: "negative expiry", platform: "anthropic", kind: "oauth", expiry: common.RawMessage(`-1`), wantError: true},
 		{name: "setup token healthy without refresh", platform: "anthropic", kind: "setup-token", refresh: common.RawMessage(`null`)},
+		{name: "setup token inside final hour without refresh", platform: "anthropic", kind: "setup-token", expiry: common.RawMessage(fmt.Sprintf("%q", time.Now().Add(30*time.Minute).Format(time.RFC3339))), refresh: common.RawMessage(`null`)},
+		{name: "setup token expired without refresh", platform: "anthropic", kind: "setup-token", expiry: common.RawMessage(`1`), refresh: common.RawMessage(`null`), wantError: true},
+		{name: "setup token unauthorized inside final hour", platform: "anthropic", kind: "setup-token", expiry: common.RawMessage(fmt.Sprintf("%q", time.Now().Add(30*time.Minute).Format(time.RFC3339))), refresh: common.RawMessage(`null`), status: 401, wantError: true},
 		{name: "setup token unauthorized without refresh", platform: "anthropic", kind: "setup-token", refresh: common.RawMessage(`null`), status: 401, wantError: true},
 		{name: "Claude omits optional rotated token", platform: "anthropic", kind: "oauth", expiry: common.RawMessage(`1`), body: `{"access_token":"synthetic-import-new-access","expires_in":7200}`, wantCalls: 1, wantRetain: true},
 		{name: "Codex requires rotated token", platform: "openai", kind: "oauth", expiry: common.RawMessage(`1`), body: `{"access_token":"synthetic-import-new-access","expires_in":7200}`, wantCalls: 1, wantError: true},
