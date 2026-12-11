@@ -15,8 +15,9 @@ All importers validate per item (partial-success report so one bad entry never a
    - Import CNB account/org JSON records (`id`, `name`, `org`, `repo`, `endpoint`, `apiKey`, `cnbToken`, `registrationToken`, `upstreamMode` [`inherit`/`auto`/`ide`/`classic`], `group`, `enabled`).
 2. **`codearts2api` (`D:/My2KProjects/codearts2api/internal/auth/auth.go`)**
    - Import single/batch `codearts-*.json` or `.zip` archive (`user_id`, `user_name`, `domain_id`, `cloud_dragon_token`, `access_key_id`, `secret_access_key`, `expiration`, `refresh_token`, `code_verifier`, `client_id`, `dpop_private_key` ES256 JWK). Preserve `client_id`, `code_verifier`, and `dpop_private_key` verbatim so STS token refresh never fails with `InvalidDPoPHeader` / `invalid client id`.
-3. **`codebuddy2api` (`D:/My2KProjects/codebuddy2api-main/codebuddy2api/app/credential_io.py`)**
-   - Import single/batch `*.info` credential files or `.zip` archive (rejecting symlinks, non-regular files, path separators, >1 MiB per file), mapping tokens and credits/cooldown metadata cleanly into `accounts`.
+3. **`codebuddy2api` — CodeBuddy & WorkBuddy (`D:/My2KProjects/codebuddy2api-main/codebuddy2api/app/{credential_io,credits,auth_oauth}.py`)**
+   - Support all 4 product/region profiles: **CodeBuddy CN (`cn-cli`, `codebuddy.cn`)**, **WorkBuddy CN (`cn-work`, `workbuddy.cn`)**, **CodeBuddy INTL (`intl-cli`, `codebuddy.ai`)**, and **WorkBuddy INTL (`intl-work`, `workbuddy.ai`)**.
+   - Import single/batch `*.info` credential files or `.zip` archive (rejecting symlinks, non-regular files, path separators, >1 MiB per file), mapping tokens and credits/cooldown/check-in metadata cleanly into `accounts`.
 4. **`zcode2api` (`D:/My2KProjects/zcode2api/ZCode2api/zcgw-coding.mjs`)**
    - Import `accounts.json` batch payload or single token payload (`jwt`, `oauthProvider`, `bigmodelAccessToken` / `zaiAccessToken`, `codingPlanProvider`, `realm`, manual `weight`, per-account device fingerprint seed), preserving normalized GLM-5.3 / Flash quota metadata.
 5. **`platform2api` (`D:/My2KProjects/platform2api/src/{accounts,adapters/README}.md`)**
@@ -47,15 +48,29 @@ Plug all 4 `*2api` interactive authorization flows directly into `new-api`'s uni
 
 1. **CodeArts (`codearts2api` — `D:/My2KProjects/codearts2api/internal/server/oauth.go` & `internal/upstream/dpop.go`)**
    - **Mode**: Ticket + PKCE + ES256 DPoP keypair generated server-side (15-min single-use TTL); return browser authorize URL; backend polls `snap-manager` AND supports manual paste-authorization-code fallback (`complete`); persist `client_id`, `code_verifier`, and `dpop_private_key` encrypted with the issued STS credentials.
-2. **CodeBuddy (`codebuddy2api` — `D:/My2KProjects/codebuddy2api-main/codebuddy2api/app/auth_oauth.py` & `platform2api/src/adapters/codebuddy.mjs:265-297`)**
-   - **Mode**: Supports both **CN (`cn`)** and **International (`intl`)** sites: ① Browser/Device OAuth (`start` returns `verification_uri` + `flowId` -> `poll` exchanges and saves credentials), ② direct **Refresh Token exchange** (`X-Refresh-Token` -> full access/refresh token payload).
+2. **CodeBuddy & WorkBuddy (`codebuddy2api` — `D:/My2KProjects/codebuddy2api-main/codebuddy2api/app/{auth_oauth,credits}.py` & `platform2api/src/adapters/codebuddy.mjs:265-297`)**
+   - **Mode**: Supports all 4 profiles (**CodeBuddy CN/INTL** & **WorkBuddy CN/INTL**): ① Browser/Device OAuth (`start` returns `verification_uri` + `flowId` -> `poll` exchanges and saves credentials), ② direct **Refresh Token exchange** (`X-Refresh-Token` -> full access/refresh token payload).
 3. **ZCode (`zcode2api` — `D:/My2KProjects/zcode2api/ZCode2api/{zcgw-oidc,zcgw-coding,zcgw-fingerprint}.mjs` & `platform2api/src/adapters/zcode.mjs:238-324`)**
    - **Mode**: Supports both **BigModel (`cn`)** and **Z.AI (`intl`)**: ① Browser OAuth (`start` returns `authorizeUrl` + `flowId` -> auto `poll` + manual paste-callback-URL `complete`/redeem fallback), ② direct **JWT / OAuth access token paste** with automatic upstream customer profile & plan discovery and per-account isolated device fingerprint derivation.
 4. **CNB (`cnb2api` — `D:/My2KProjects/cnb2api-panel/src/app.mjs:401-431` & `platform2api/src/adapters/cnb.mjs:263-375`)**
    - **Mode**: Guided workspace enrollment wizard: collect org/repo/proxyKey/cnbToken -> create CNB account & issue one-time `registrationToken` -> display workspace env snippet pointing to `POST /api/account/cnb/register` & poll until the CNB workspace calls back (M3) -> run probe to confirm healthy.
 
-### M5. Native Quota Sync, Check-in & Pool Relay Integration
-- Connect imported and OAuth-enrolled `cnb`, `codearts`, `codebuddy`, and `zcode` credentials to their native Go quota/refresh/checkin/wake adapters and `account_pool` channel routing (reading `.agents/rules/billing.md` before any relay billing/usage changes), allowing all standalone `*2api` containers (`cnb2api-panel`, `codearts2api`, `codebuddy2api`, `zcode2api`, `platform2api`) to be shut down cleanly to free 2C2G RAM & CPU.
+### M5. Unified Polymorphic Multi-Unit Quota Display Contract (All Platforms & Cards)
+Normalize every platform's native quota into a shared typed `quota_buckets[]` presentation model (reused across `AccountUsageCell`, Account Details dialog, and CNB Organization Cards — **never blending incompatible units** and **explicitly distinguishing missing/failed fetch from a known zero**):
+- **Rolling Time-Window % Buckets**:
+  - **Claude**: `5h` window, `7d` weekly limit, `7d Opus` (utilization % + reset countdown).
+  - **Codex (OpenAI)**: primary / secondary rolling windows (`used_percent`, window duration, `reset_at`).
+  - **Gemini / Antigravity / Grok**: per-model/request window remaining % + `reset_at` (plus Antigravity overage `credits`).
+- **Credits / Balance Buckets**:
+  - **CNB (Org Card)**: `credits` (`total / used / remaining / frozen` from `credit_in_milli / 1000`) + `core_hours` (`*_in_sec / 3600`).
+  - **CodeBuddy & WorkBuddy (`cn-cli`, `cn-work`, `intl-cli`, `intl-work`)**: segmented `credits` balance (slice/cycle remaining & total, expiry timestamps, daily check-in status).
+  - **CodeArts**: `credits` (`total / used / remaining`, reset/refresh time, daily check-in status).
+- **Multi-Bucket Mixed Units**:
+  - **ZCode**: separate native buckets per plan/model (`GLM-5.3`, `GLM-5.3-Flash`, `tokens`, `credits`, `tool_usage`), each with its own remaining/total, %, and reset/expiry date.
+- **Formatting**: compact primary-bucket bars in table rows/cards with full per-bucket breakdown in tooltip/details dialog; all numbers and dates formatted via `@/lib/format` + `toIntlLocale`.
+
+### M6. Native Quota Sync, Check-in & Pool Relay Integration
+- Connect imported and OAuth-enrolled `cnb`, `codearts`, `codebuddy`/`workbuddy`, and `zcode` credentials to their native Go quota/refresh/checkin/wake adapters and `account_pool` channel routing (reading `.agents/rules/billing.md` before any relay billing/usage changes), allowing all standalone `*2api` containers (`cnb2api-panel`, `codearts2api`, `codebuddy2api`, `zcode2api`, `platform2api`) to be shut down cleanly to free 2C2G RAM & CPU.
 
 ## Hard Constraints
 
@@ -71,4 +86,5 @@ Plug all 4 `*2api` interactive authorization flows directly into `new-api`'s uni
 - [ ] M2: CNB Credentials view renders **one card per organization (1 org = 1 card = 1 live workspace API endpoint)** with org credits/core-hours quota, copyable callback URL + rotatable `registrationToken`, and quick probe/wake actions (desktop + 375px, light + dark).
 - [ ] M3: Single canonical endpoint `POST /api/account/cnb/register` (no legacy `/register` or `/ops/register*` aliases) authenticates `X-Reg-Token` in constant time, rejects invalid/SSRF URIs, atomically updates that org's live workspace API `endpoint`, invalidates old tokens on rotation, and never leaks tokens in logs/responses.
 - [ ] M4: Native OAuth/interactive enrollment works in-app for CodeArts (Ticket+PKCE+DPoP poll/code), CodeBuddy (CN/INTL OAuth poll + Refresh Token), ZCode (BigModel/ZAI OAuth poll/redeem + Token paste), and CNB (registration-token wizard + live callback poll), with OWASP ASVS single-use short-TTL state/verifier enforcement and zero secret leaks.
-- [ ] M5: Native quota/refresh/checkin/probe/wake and `account_pool` relay hooks work cleanly in Go with zero regressions in GitHub Actions so standalone `*2api` services can be retired on 2C2G.
+- [ ] M5: Unified `quota_buckets[]` UI cleanly renders rolling windows (5h/7d/primary/secondary), credits (CNB org credits+core-hours, CodeBuddy/WorkBuddy 4-profile credits+check-in, CodeArts credits+check-in), and ZCode multi-bucket quotas without mixing units or confusing errors with zero.
+- [ ] M6: Native quota/refresh/checkin/probe/wake and `account_pool` relay hooks work cleanly in Go with zero regressions in GitHub Actions so standalone `*2api` services can be retired on 2C2G.

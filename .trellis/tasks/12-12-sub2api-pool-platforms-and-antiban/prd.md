@@ -63,6 +63,7 @@ Extend the `account_pool` channel architecture (`12-10-account-store` + `12-10-a
   1. **Step 1 — Platform**: clean categorized platform picker (Claude, Codex, Gemini, Antigravity, Grok, CNB Org, CodeArts, CodeBuddy, ZCode, Other).
   2. **Step 2 — Connection Method**: show ONLY the methods supported by the chosen platform (defaulting to the primary one: Online OAuth / Paste Token or Cookie / Batch File Import); OAuth auto-fills account label, email, and plan.
   3. **Step 3 — Essentials + Collapsible Advanced**: only Name, optional Proxy, and Notes visible by default; tuck concurrency, priority, rate multiplier, TLS fingerprint, and expiry/auto-pause into a collapsed **Advanced** disclosure so common additions take two clicks.
+- **Unified multi-unit quota display**: share the typed `quota_buckets[]` presentation contract defined in `12-12-multi-2api-credentials-and-cnb-org` M5 across all platforms (Claude 5h/7d/Opus, Codex primary/secondary windows, Gemini/Antigravity/Grok model windows + overage credits, CNB/CodeBuddy/WorkBuddy/CodeArts credits, ZCode multi-bucket), preserving native units and reset times and distinguishing failed fetches from zero.
 - **Zero regression on existing channels**: non-pool channels remain byte-for-byte unchanged.
 - **Billing gate**: read `.agents/rules/billing.md` in full before editing any relay usage extraction or billing path.
 - **OWASP ASVS compliance**: all OAuth tokens/cookies/keys encrypted at rest, root-only access, masked in UI, never logged; all SSRF checks enforced on custom probe/OAuth URLs.
