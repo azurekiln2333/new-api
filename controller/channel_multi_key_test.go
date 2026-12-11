@@ -4458,15 +4458,16 @@ func TestMultiKeyModelSyncPreviewAndApply(t *testing.T) {
 	assert.Equal(t, "model-a,model-shared,model-b", loaded.Models, "existing models keep their order and new ones are appended once")
 	assert.Equal(t, map[int][]string{
 		1: {"model-a"},
+		2: {"model-b"},
 		3: {"model-shared"},
-	}, loaded.ChannelInfo.MultiKeyModels, "discovery must not manufacture an owned list for a list-free all-mode Key")
-	assert.Empty(t, loaded.ChannelInfo.MultiKeyModels[2])
-	assert.True(t, loaded.KeyServesModel(2, "model-a"), "the selected Key still serves unrelated channel models")
-	assert.True(t, loaded.KeyServesModel(2, "model-b"), "the new candidate is served through the expanded channel catalog")
+	}, loaded.ChannelInfo.MultiKeyModels, "explicit Apply scopes the selected Key without copying the channel union")
+	assert.False(t, loaded.KeyServesModel(2, "model-a"), "the selected Key does not inherit unrelated channel models")
+	assert.False(t, loaded.KeyServesModel(2, "model-shared"), "an unselected fetched model is not granted")
+	assert.True(t, loaded.KeyServesModel(2, "model-b"))
 	entry, err := model.ChannelKeyEntryByID(channel.Id, loaded.KeyEntryIDs[2])
 	require.NoError(t, err)
-	assert.Equal(t, "all", entry.ScopeMode)
-	assert.Empty(t, entry.KeyModels(), "the persisted row must remain list-free, not just its response")
+	assert.Equal(t, "allowlist", entry.ScopeMode)
+	assert.Equal(t, []string{"model-b"}, entry.KeyModels())
 
 	for _, tc := range []struct {
 		name  string
@@ -4605,8 +4606,9 @@ func TestMultiKeyModelSyncPreviewAndApply(t *testing.T) {
 			require.NoError(t, err)
 			if schedulingEdit {
 				assert.Equal(t, "model-original,model-new", stored.Models)
-				assert.Empty(t, stored.ChannelInfo.MultiKeyModels[0], "a concurrent scheduling edit must not manufacture an owned model list")
-				assert.True(t, stored.KeyServesModel(0, "model-original"))
+				assert.Equal(t, []string{"model-new"}, stored.ChannelInfo.MultiKeyModels[0], "explicit selection is independent from scheduling metadata")
+				assert.Equal(t, "allowlist", stored.ChannelInfo.MultiKeyScopeModes[0])
+				assert.False(t, stored.KeyServesModel(0, "model-original"))
 				assert.True(t, stored.KeyServesModel(0, "model-new"))
 				assert.Equal(t, constant.MultiKeyModePolling, stored.ChannelInfo.MultiKeyMode)
 				assert.Equal(t, 1, stored.ChannelInfo.MultiKeyPollingIndex)
