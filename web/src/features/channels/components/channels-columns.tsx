@@ -114,7 +114,10 @@ export const ChannelConfiguredGroupsContext = createContext<
   ReadonlySet<string> | undefined
 >(undefined)
 
-function ChannelGroupWarning(props: { group: string; sensitiveVisible: boolean }) {
+function ChannelGroupWarning(props: {
+  group: string
+  sensitiveVisible: boolean
+}) {
   const { t } = useTranslation()
   const configuredGroups = useContext(ChannelConfiguredGroupsContext)
   if (!configuredGroups) return null
