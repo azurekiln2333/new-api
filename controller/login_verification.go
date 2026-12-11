@@ -3,6 +3,7 @@ package controller
 import (
 	"encoding/json"
 	"errors"
+	"net/http"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
@@ -35,6 +36,10 @@ func VerifyLogin(c *gin.Context) {
 	}
 	bundle, migration, err := service.VerifyLoginCode(c.Request.Context(), request.FlowToken, request.Code, c.ClientIP(), c.Request.UserAgent())
 	if err != nil {
+		// The submitted code and flow token are credentials: neither enters the
+		// event, only the fact that the verification failed.
+		recordSecurityAuditAuthFailure(c, "auth.mfa.failure", "2fa", "", 0,
+			securityAuditVerificationFailureReason(err), http.StatusUnauthorized)
 		writeSecurityOperationError(c, err)
 		return
 	}
@@ -98,17 +103,23 @@ func LoginPasskeyFinish(c *gin.Context) {
 	}
 	verification, err := service.RequireLoginVerification(request.FlowToken, service.VerificationMethodPasskey)
 	if err != nil {
+		recordSecurityAuditAuthFailure(c, "auth.passkey.failure", "passkey", "", 0,
+			securityAuditVerificationFailureReason(err), http.StatusUnauthorized)
 		writeSecurityOperationError(c, err)
 		return
 	}
 	parsed, err := protocol.ParseCredentialRequestResponseBytes(request.Credential)
 	if err != nil {
+		recordSecurityAuditAuthFailure(c, "auth.passkey.failure", "passkey", "", verification.State.UserID,
+			"invalid_credential", http.StatusUnauthorized)
 		writeSecurityOperationError(c, err)
 		return
 	}
 	identity := model.AuthSessionIdentity{UserID: verification.State.UserID, UserAuthVersion: verification.State.AuthVersion}
 	sessionData, security, err := passkeysvc.PopSessionDataFlow(request.PasskeyFlowToken, model.AuthFlowPurposeLoginPasskey, identity)
 	if err != nil {
+		recordSecurityAuditAuthFailure(c, "auth.passkey.failure", "passkey", "", identity.UserID,
+			"invalid_flow", http.StatusUnauthorized)
 		writeSecurityOperationError(c, err)
 		return
 	}
@@ -124,6 +135,8 @@ func LoginPasskeyFinish(c *gin.Context) {
 	}
 	wa, err := passkeysvc.BuildWebAuthnForRPID(c.Request, sessionData.RelyingPartyID)
 	if err != nil {
+		recordSecurityAuditAuthFailure(c, "auth.passkey.failure", "passkey", "", identity.UserID,
+			"rp_id_unavailable", http.StatusUnauthorized)
 		writeSecurityOperationError(c, err)
 		return
 	}
@@ -133,6 +146,8 @@ func LoginPasskeyFinish(c *gin.Context) {
 	}
 	validated, err := wa.ValidateLogin(passkeysvc.NewWebAuthnUser(&model.User{Id: identity.UserID}, credential), *sessionData, parsed)
 	if err != nil {
+		recordSecurityAuditAuthFailure(c, "auth.passkey.failure", "passkey", "", identity.UserID,
+			"assertion_rejected", http.StatusUnauthorized)
 		writeSecurityOperationError(c, err)
 		return
 	}
