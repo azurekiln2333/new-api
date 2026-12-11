@@ -4162,7 +4162,6 @@ const fingerprintReplyTranslations = {
     'Show fewer matches': 'Show fewer matches',
     'Show all {{count}} matches': 'Show all {{count}} matches',
     'Confidence unavailable': 'Confidence unavailable',
-    Samples: 'Samples',
     'fingerprint evidence changed, reload and retry': 'fingerprint evidence changed, reload and retry',
   },
   zh: {
@@ -4175,7 +4174,6 @@ const fingerprintReplyTranslations = {
     'Show fewer matches': '收起候选',
     'Show all {{count}} matches': '显示全部 {{count}} 个候选',
     'Confidence unavailable': '暂无置信度',
-    Samples: '样本',
     'fingerprint evidence changed, reload and retry': '指纹样本已更改，请刷新后重试',
   },
   'zh-TW': {
@@ -4188,7 +4186,6 @@ const fingerprintReplyTranslations = {
     'Show fewer matches': '收合候選',
     'Show all {{count}} matches': '顯示全部 {{count}} 個候選',
     'Confidence unavailable': '暫無信賴度',
-    Samples: '樣本',
     'fingerprint evidence changed, reload and retry': '指紋樣本已變更，請重新整理後重試',
   },
   fr: {
@@ -4201,7 +4198,6 @@ const fingerprintReplyTranslations = {
     'Show fewer matches': 'Réduire la liste',
     'Show all {{count}} matches': 'Afficher les {{count}} correspondances',
     'Confidence unavailable': 'Confiance indisponible',
-    Samples: 'Échantillons',
     'fingerprint evidence changed, reload and retry': 'Les échantillons ont changé. Actualisez et réessayez',
   },
   ja: {
@@ -4214,7 +4210,6 @@ const fingerprintReplyTranslations = {
     'Show fewer matches': '候補を折りたたむ',
     'Show all {{count}} matches': '{{count}} 件の候補をすべて表示',
     'Confidence unavailable': '信頼度を取得できません',
-    Samples: 'サンプル',
     'fingerprint evidence changed, reload and retry': 'サンプルが変更されました。再読み込みして再試行してください',
   },
   ru: {
@@ -4227,7 +4222,6 @@ const fingerprintReplyTranslations = {
     'Show fewer matches': 'Свернуть список',
     'Show all {{count}} matches': 'Показать все совпадения: {{count}}',
     'Confidence unavailable': 'Достоверность недоступна',
-    Samples: 'Образцы',
     'fingerprint evidence changed, reload and retry': 'Образцы изменились. Обновите страницу и повторите попытку',
   },
   vi: {
@@ -4240,7 +4234,6 @@ const fingerprintReplyTranslations = {
     'Show fewer matches': 'Thu gọn danh sách',
     'Show all {{count}} matches': 'Hiện tất cả {{count}} kết quả khớp',
     'Confidence unavailable': 'Chưa có độ tin cậy',
-    Samples: 'Mẫu',
     'fingerprint evidence changed, reload and retry': 'Mẫu đã thay đổi. Hãy tải lại rồi thử lại',
   },
 }
