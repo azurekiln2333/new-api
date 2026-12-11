@@ -1,0 +1,557 @@
+package model
+
+import (
+	"encoding/hex"
+	"fmt"
+	"net"
+	"os"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/QuantumNous/new-api/common"
+	"github.com/glebarez/sqlite"
+	mysqldriver "github.com/go-sql-driver/mysql"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/stdlib"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"gorm.io/driver/mysql"
+	"gorm.io/driver/postgres"
+	"gorm.io/gorm"
+)
+
+// D8: when SESSION_SECRET changes, the access JWT, the refresh HMAC and the
+// session cache key all change with it, so every existing user_sessions row
+// becomes an unusable zombie that the session list still shows. The cleanup
+// revokes exactly those rows and never touches audit_logs.
+//
+// OWASP references for this control:
+//   - ASVS 5.0 V7.4.1: a terminated session must be unusable at the backend.
+//   - Session Management Cheat Sheet: invalidate the server-side session, not
+//     only the cookie, and never log session identifiers.
+
+const d8SessionTableName = "user_sessions"
+
+func setupSigningKeyTest(t *testing.T) {
+	t.Helper()
+	db := openSessionSigningKeyDatabase(t, sessionSigningKeyDatabase{name: "sqlite", databaseType: common.DatabaseTypeSQLite})
+	useSigningKeyDatabase(t, db, common.DatabaseTypeSQLite)
+	require.NoError(t, DB.AutoMigrate(&User{}, &UserSession{}, &AuditLog{}, &SystemInstance{}, &SessionSigningKeyEpoch{}))
+}
+
+func useSigningKeyDatabase(t *testing.T, db *gorm.DB, databaseType common.DatabaseType) {
+	t.Helper()
+	previousDB, previousLogDB := DB, LOG_DB
+	previousMainType, previousLogType := common.MainDatabaseType(), common.LogDatabaseType()
+	previousRedis, previousNode, previousStart := common.RedisEnabled, common.NodeName, common.StartTime
+	DB, LOG_DB = db, db
+	common.SetDatabaseTypes(databaseType, databaseType)
+	common.RedisEnabled, common.NodeName = false, "d8-test-node"
+	common.StartTime = common.GetTimestamp()
+	initCol()
+	t.Cleanup(func() {
+		DB, LOG_DB = previousDB, previousLogDB
+		common.SetDatabaseTypes(previousMainType, previousLogType)
+		common.RedisEnabled, common.NodeName, common.StartTime = previousRedis, previousNode, previousStart
+		initCol()
+	})
+}
+
+// withSessionSecret runs fn with a chosen SessionSecret and always restores the
+// process value, because the cache key and refresh HMAC read it directly.
+func withSessionSecret(t *testing.T, secret string, fn func()) {
+	t.Helper()
+	previous := common.SessionSecret
+	common.SessionSecret = secret
+	defer func() { common.SessionSecret = previous }()
+	fn()
+}
+
+func sessionRowWithFingerprint(sid string, userID int, now int64, fingerprint string) UserSession {
+	session := newTestUserSession(sid, userID, now)
+	session.SigningKey = fingerprint
+	return *session
+}
+
+func findSessionBySID(t *testing.T, sessions []UserSession, sid string) UserSession {
+	t.Helper()
+	for _, session := range sessions {
+		if session.SID == sid {
+			return session
+		}
+	}
+	t.Fatalf("session %s not found", sid)
+	return UserSession{}
+}
+
+func TestUserSessionSigningKeyFingerprintIsDomainSeparatedAndNotTheSecret(t *testing.T) {
+	setupSigningKeyTest(t)
+	const secret = "d8-signing-key-secret-value"
+	var fingerprint string
+	withSessionSecret(t, secret, func() {
+		fingerprint = UserSessionSigningKeyFingerprint()
+		assert.Len(t, fingerprint, 64)
+		_, err := hex.DecodeString(fingerprint)
+		require.NoError(t, err)
+		assert.NotContains(t, fingerprint, secret)
+		assert.Equal(t, fingerprint, UserSessionSigningKeyFingerprint(), "the fingerprint is stable for one key")
+	})
+	withSessionSecret(t, secret+"-rotated", func() {
+		rotated := UserSessionSigningKeyFingerprint()
+		assert.Len(t, rotated, 64)
+		assert.NotEqual(t, fingerprint, rotated, "a rotated key must not keep the old fingerprint")
+		assert.NotContains(t, rotated, secret)
+	})
+	withSessionSecret(t, secret, func() {
+		// Domain separation: the same secret under another label must not yield
+		// this value, so the fingerprint cannot double as another credential.
+		other := common.GenerateHMACWithKey([]byte(common.SessionSecret), "unrelated_credential_domain_v1")
+		assert.NotEqual(t, other, UserSessionSigningKeyFingerprint())
+	})
+}
+
+func TestUserSessionSigningKeyStampOnIssue(t *testing.T) {
+	setupSigningKeyTest(t)
+	now := time.Now().Unix()
+	createUserSessionTestUser(t, 2101, 1)
+	var issued *UserSession
+	var expectedFingerprint string
+	withSessionSecret(t, "d8-issue-secret", func() {
+		expectedFingerprint = UserSessionSigningKeyFingerprint()
+		issued = newTestUserSession("stamp-issued", 2101, now)
+		require.NoError(t, CreateUserSession(issued))
+	})
+	var stored UserSession
+	require.NoError(t, DB.Where("sid = ?", issued.SID).Take(&stored).Error)
+	assert.Equal(t, issued.SigningKey, stored.SigningKey)
+	assert.Equal(t, expectedFingerprint, stored.SigningKey)
+	assert.NotEmpty(t, stored.SigningKey, "issuance stamps the active key fingerprint")
+	assert.Len(t, stored.SigningKey, 64, "the stamp is the full fingerprint")
+}
+
+// TestRevokeStaleSigningKeyUserSessionsDatabaseMatrix covers real SQLite, MySQL
+// and PostgreSQL, each with a fresh schema and a schema created by the previous
+// release, both migrated twice.
+func TestRevokeStaleSigningKeyUserSessionsDatabaseMatrix(t *testing.T) {
+	for _, test := range sessionSigningKeyMatrix() {
+		t.Run(test.name, func(t *testing.T) {
+			db := openSessionSigningKeyDatabase(t, test)
+			useSigningKeyDatabase(t, db, test.databaseType)
+			for _, upgrade := range []bool{false, true} {
+				t.Run(fmt.Sprintf("upgrade=%v", upgrade), func(t *testing.T) {
+					cleanup := resetSessionSigningKeyTables(t, db, upgrade)
+					t.Cleanup(cleanup)
+					now := time.Now().Unix()
+					const oldSecret = "d8-old-signing-secret"
+					const newSecret = "d8-new-signing-secret"
+
+					var oldFingerprint string
+					withSessionSecret(t, oldSecret, func() {
+						oldFingerprint = UserSessionSigningKeyFingerprint()
+						current := sessionRowWithFingerprint("d8-old-issued", 2201, now, oldFingerprint)
+						require.NoError(t, CreateUserSession(&current))
+						// (a) A restart with the same key keeps every session.
+						revoked, err := RevokeStaleUserSessions(now)
+						require.NoError(t, err)
+						if upgrade {
+							assert.EqualValues(t, 1, revoked, "only the pre-feature legacy session needs re-login")
+						} else {
+							assert.Zero(t, revoked, "an unchanged SESSION_SECRET revokes nothing")
+						}
+					})
+					var active int64
+					require.NoError(t, DB.Model(&UserSession{}).Where("sid = ? AND status = ?", "d8-old-issued", UserSessionStatusActive).Count(&active).Error)
+					assert.EqualValues(t, 1, active, "an unchanged key preserves the active session")
+
+					for i := range 2 {
+						stale := sessionRowWithFingerprint(fmt.Sprintf("d8-stale-%d", i), 2201, now, oldFingerprint)
+						require.NoError(t, DB.Create(&stale).Error)
+					}
+					// A row written by the previous release carries no
+					// fingerprint, so its key cannot be proven.
+					if !upgrade {
+						legacy := sessionRowWithFingerprint("d8-legacy", 2202, now, "")
+						require.NoError(t, DB.Create(&legacy).Error)
+					}
+					audit := AuditLog{EventId: "d8-audit", CreatedAt: now - 10, UserId: 2201, ActorRole: common.RoleCommonUser,
+						Category: AuditCategoryLogin, Action: "auth.login.success", Success: true}
+					require.NoError(t, DB.Create(&audit).Error)
+
+					// (b) A restart with a different key revokes exactly the
+					// zombie rows and leaves the audit trail alone.
+					var newFingerprint string
+					var revoked int64
+					withSessionSecret(t, newSecret, func() {
+						newFingerprint = UserSessionSigningKeyFingerprint()
+						current := newTestUserSession("d8-current", 2201, now)
+						require.NoError(t, CreateUserSession(current))
+						var err error
+						revoked, err = RevokeStaleUserSessions(now)
+						require.NoError(t, err)
+					})
+					if upgrade {
+						assert.EqualValues(t, 3, revoked, "the legacy row was already retired on the first startup")
+					} else {
+						assert.EqualValues(t, 4, revoked, "three rows of the old key plus one row of unknowable key")
+					}
+
+					var sessions []UserSession
+					require.NoError(t, DB.Order("sid").Find(&sessions).Error)
+					require.Len(t, sessions, 5, "the sweep revokes, never deletes")
+					survivor := findSessionBySID(t, sessions, "d8-current")
+					assert.Equal(t, UserSessionStatusActive, survivor.Status, "a session of the active key stays active")
+					assert.Equal(t, newFingerprint, survivor.SigningKey)
+					for _, session := range sessions {
+						if session.SID == "d8-current" {
+							continue
+						}
+						assert.Equal(t, UserSessionStatusRevoked, session.Status, session.SID)
+						assert.NotZero(t, session.RevokedAt, session.SID)
+						if session.SID == "d8-legacy" {
+							assert.Equal(t, UserSessionSigningKeyLegacyReason, session.RevokedReason)
+						} else {
+							assert.Equal(t, UserSessionSigningKeyRotatedReason, session.RevokedReason, session.SID)
+						}
+						assert.Equal(t, now, session.RevokedAt)
+					}
+					assert.Equal(t, UserSessionSigningKeyLegacyReason, findSessionBySID(t, sessions, "d8-legacy").RevokedReason,
+						"an unknowable legacy key is recorded distinctly from a rotation")
+
+					withSessionSecret(t, newSecret, func() {
+						revoked, err := RevokeStaleUserSessions(now)
+						require.NoError(t, err)
+						assert.Zero(t, revoked, "a repeated startup finds nothing stale")
+					})
+
+					// (c) audit_logs keeps the row untouched.
+					var auditAfter []AuditLog
+					require.NoError(t, DB.Order("event_id").Find(&auditAfter).Error)
+					require.Len(t, auditAfter, 1, "audit_logs must keep the row")
+					assert.Equal(t, audit, auditAfter[0], "audit_logs must be untouched")
+				})
+			}
+			t.Run("concurrent-first-cleanup", func(t *testing.T) {
+				cleanup := resetSessionSigningKeyTables(t, db, false)
+				t.Cleanup(cleanup)
+				now := common.GetTimestamp()
+				fingerprint := strings.Repeat("a", 64)
+				live := sessionRowWithFingerprint("d8-concurrent-live", 2201, now, fingerprint)
+				stale := sessionRowWithFingerprint("d8-concurrent-stale", 2201, now, strings.Repeat("b", 64))
+				require.NoError(t, db.Create(&live).Error)
+				require.NoError(t, db.Create(&stale).Error)
+				start := make(chan struct{})
+				type result struct {
+					revoked int64
+					err     error
+				}
+				results := make(chan result, 2)
+				var workers sync.WaitGroup
+				for i := range 2 {
+					workers.Add(1)
+					go func() {
+						defer workers.Done()
+						<-start
+						revoked, err := revokeStaleUserSessionsForKey(db, fingerprint, fmt.Sprintf("d8-concurrent-%d", i), now)
+						results <- result{revoked, err}
+					}()
+				}
+				close(start)
+				workers.Wait()
+				close(results)
+				var revoked int64
+				for result := range results {
+					require.NoError(t, result.err)
+					revoked += result.revoked
+				}
+				assert.EqualValues(t, 1, revoked, "concurrent first cleanup revokes each stale session exactly once")
+				var stored UserSession
+				require.NoError(t, db.Where("sid = ?", live.SID).Take(&stored).Error)
+				assert.Equal(t, live, stored)
+				stored = UserSession{}
+				require.NoError(t, db.Where("sid = ?", stale.SID).Take(&stored).Error)
+				assert.Equal(t, UserSessionStatusRevoked, stored.Status)
+			})
+		})
+	}
+}
+
+// TestRevokeStaleSigningKeyUserSessionsKeepsExplicitRevocation proves the sweep
+// revokes instead of deleting, so the online session list stops offering
+// zombies while the existing retention policy stays in charge of deletion.
+func TestRevokeStaleSigningKeyUserSessionsKeepsExplicitRevocation(t *testing.T) {
+	setupSigningKeyTest(t)
+	now := time.Now().Unix()
+	createUserSessionTestUser(t, 2202, 1)
+	staleFingerprint := strings.Repeat("2", 64)
+	stale := sessionRowWithFingerprint("d8-revoked-stale", 2202, now, staleFingerprint)
+	require.NoError(t, DB.Create(&stale).Error)
+	alreadyRevoked := sessionRowWithFingerprint("d8-already-revoked", 2202, now, staleFingerprint)
+	alreadyRevoked.Status = UserSessionStatusRevoked
+	alreadyRevoked.RevokedAt = now - 100
+	alreadyRevoked.RevokedReason = "logout"
+	require.NoError(t, DB.Create(&alreadyRevoked).Error)
+	expired := sessionRowWithFingerprint("d8-expired-stale", 2202, now, staleFingerprint)
+	expired.ExpiresAt = now - 10
+	require.NoError(t, DB.Create(&expired).Error)
+
+	withSessionSecret(t, "d8-newer-secret", func() {
+		revoked, err := RevokeStaleUserSessions(now)
+		require.NoError(t, err)
+		assert.EqualValues(t, 1, revoked, "only an unexpired active session needs key revocation")
+	})
+	var sessions []UserSession
+	require.NoError(t, DB.Where("user_id = ?", 2202).Order("sid").Find(&sessions).Error)
+	require.Len(t, sessions, 3, "zombies are revoked, never deleted by the sweep")
+	for _, session := range sessions {
+		if session.SID == alreadyRevoked.SID {
+			assert.Equal(t, "logout", session.RevokedReason, "an existing revocation reason is preserved")
+			assert.EqualValues(t, alreadyRevoked.RevokedAt, session.RevokedAt)
+			continue
+		}
+		if session.SID == expired.SID {
+			assert.Equal(t, expired, session, "expiry cleanup retains ownership of expired rows")
+			continue
+		}
+		assert.Equal(t, UserSessionStatusRevoked, session.Status)
+		assert.Equal(t, UserSessionSigningKeyRotatedReason, session.RevokedReason)
+	}
+	// The session list is what the user sees, so no zombie may remain in it.
+	listed, err := ListActiveUserSessions(2202, "", now)
+	require.NoError(t, err)
+	assert.Empty(t, listed, "no active zombie remains in the session list")
+}
+
+// TestRevokeStaleSigningKeyUserSessionsNeedsClusterAgreement covers a multi-node
+// deployment: a forgotten instance still running the previous SESSION_SECRET
+// must not be able to log the whole cluster out, and the rotated nodes must not
+// log out that instance's users before it is updated either. Every node reports
+// its key; the sweep only runs once they agree.
+func TestRevokeStaleSigningKeyUserSessionsNeedsClusterAgreement(t *testing.T) {
+	setupSigningKeyTest(t)
+	now := time.Now().Unix()
+	createUserSessionTestUser(t, 2203, 1)
+	const rotatedSecret = "d8-rotated-cluster-secret"
+	const staleSecret = "d8-stale-cluster-secret"
+	var rotatedFingerprint, staleFingerprint string
+	withSessionSecret(t, rotatedSecret, func() { rotatedFingerprint = UserSessionSigningKeyFingerprint() })
+	withSessionSecret(t, staleSecret, func() { staleFingerprint = UserSessionSigningKeyFingerprint() })
+	common.NodeName = "d8-old-node"
+	withSessionSecret(t, staleSecret, func() {
+		revoked, err := RevokeStaleUserSessions(now)
+		require.NoError(t, err)
+		assert.Zero(t, revoked)
+	})
+	for _, node := range []SystemInstance{
+		{NodeName: "d8-new-node", SessionSigningKey: rotatedFingerprint, StartedAt: now - 60, LastSeenAt: now},
+	} {
+		require.NoError(t, DB.Create(&node).Error)
+	}
+	live := sessionRowWithFingerprint("d8-live-new-key", 2203, now, rotatedFingerprint)
+	stale := sessionRowWithFingerprint("d8-live-old-key", 2203, now, staleFingerprint)
+	require.NoError(t, DB.Create(&live).Error)
+	require.NoError(t, DB.Create(&stale).Error)
+
+	// A forgotten node is still live under the previous secret.
+	common.NodeName, common.StartTime = "d8-old-node", now-3600
+	withSessionSecret(t, staleSecret, func() {
+		revoked, err := RevokeStaleUserSessions(now)
+		require.NoError(t, err)
+		assert.Zero(t, revoked, "an old-key node cannot revoke the live new-key session")
+		assert.Equal(t, staleFingerprint, UserSessionSigningKeyFingerprint(), "the local identity cannot adopt a fingerprint as a signing key")
+	})
+
+	// A rotated node now sees the disagreement and must not sweep.
+	common.NodeName, common.StartTime = "d8-new-node", now-60
+	withSessionSecret(t, rotatedSecret, func() {
+		revoked, err := RevokeStaleUserSessions(now)
+		require.NoError(t, err)
+		assert.Zero(t, revoked, "an inconsistent cluster must not destroy sessions")
+	})
+	var stored UserSession
+	require.NoError(t, DB.Where("sid = ?", live.SID).Take(&stored).Error)
+	assert.Equal(t, live, stored, "the live session is neither relabeled nor revoked while instances disagree")
+
+	// The stale node is updated and restarted: it can no longer be live under
+	// its old key, so it stops having an opinion.
+	require.NoError(t, DB.Model(&SystemInstance{}).Where("node_name = ?", "d8-old-node").
+		Update("last_seen_at", now-SystemInstanceStaleAfterSeconds-1).Error)
+	withSessionSecret(t, rotatedSecret, func() {
+		revoked, err := RevokeStaleUserSessions(now)
+		require.NoError(t, err)
+		assert.EqualValues(t, 1, revoked, "the old-key session is retired after cluster agreement")
+	})
+	require.NoError(t, DB.Where("sid = ?", live.SID).Take(&stored).Error)
+	assert.Equal(t, live, stored)
+	stored = UserSession{}
+	require.NoError(t, DB.Where("sid = ?", stale.SID).Take(&stored).Error)
+	assert.Equal(t, UserSessionStatusRevoked, stored.Status)
+	assert.Equal(t, UserSessionSigningKeyRotatedReason, stored.RevokedReason)
+	// A forgotten retired-key node later restarts alone. Liveness cannot make
+	// an already-superseded signing identity authoritative again.
+	require.NoError(t, DB.Model(&SystemInstance{}).Where("node_name = ?", "d8-new-node").
+		Update("last_seen_at", now-SystemInstanceStaleAfterSeconds-1).Error)
+	common.NodeName = "d8-old-node"
+	withSessionSecret(t, staleSecret, func() {
+		revoked, err := RevokeStaleUserSessions(now)
+		require.NoError(t, err)
+		assert.Zero(t, revoked, "a retired signing key cannot regain destructive authority")
+	})
+	stored = UserSession{}
+	require.NoError(t, DB.Where("sid = ?", live.SID).Take(&stored).Error)
+	assert.Equal(t, live, stored)
+}
+
+func TestUserSessionSigningKeyLegacyRowsRequireReLogin(t *testing.T) {
+	setupSigningKeyTest(t)
+	now := time.Now().Unix()
+	createUserSessionTestUser(t, 2204, 1)
+	// First deployment of this feature: rows issued by the previous release
+	// carry no fingerprint and the old key is not knowable.
+	legacy := sessionRowWithFingerprint("d8-first-deploy", 2204, now, "")
+	require.NoError(t, DB.Create(&legacy).Error)
+	withSessionSecret(t, "d8-first-deploy-secret", func() {
+		revoked, err := RevokeStaleUserSessions(now)
+		require.NoError(t, err)
+		assert.EqualValues(t, 1, revoked, "an unknown key cannot be proven valid")
+	})
+	var stored UserSession
+	require.NoError(t, DB.Where("sid = ?", legacy.SID).Take(&stored).Error)
+	assert.Equal(t, UserSessionStatusRevoked, stored.Status)
+	assert.Equal(t, UserSessionSigningKeyLegacyReason, stored.RevokedReason)
+}
+
+// legacyUserSessionWithoutSigningKey is the released user_sessions schema. It
+// exists only to prove the additive column migrates an existing table.
+type legacyUserSessionWithoutSigningKey struct {
+	SID                 string `gorm:"column:sid;type:varchar(64);primaryKey"`
+	UserID              int    `gorm:"column:user_id;not null"`
+	Version             int64  `gorm:"column:version;type:bigint;not null;default:1"`
+	UserAuthVersion     int64  `gorm:"column:user_auth_version;type:bigint;not null"`
+	Status              string `gorm:"column:status;type:varchar(16);not null"`
+	RefreshHash         string `gorm:"column:refresh_hash;type:char(64);not null"`
+	PreviousRefreshHash string `gorm:"column:previous_refresh_hash;type:varchar(64)"`
+	PreviousValidUntil  int64  `gorm:"column:previous_valid_until;type:bigint;not null;default:0"`
+	LoginMethod         string `gorm:"column:login_method;type:varchar(32);not null"`
+	IP                  string `gorm:"column:ip;type:varchar(64)"`
+	UserAgent           string `gorm:"column:user_agent;type:text"`
+	CreatedAt           int64  `gorm:"column:created_at"`
+	LastActiveAt        int64  `gorm:"column:last_active_at;type:bigint;not null"`
+	ExpiresAt           int64  `gorm:"column:expires_at;type:bigint;not null"`
+	RevokedAt           int64  `gorm:"column:revoked_at;type:bigint;not null;default:0"`
+	RevokedReason       string `gorm:"column:revoked_reason;type:varchar(64)"`
+}
+
+func (legacyUserSessionWithoutSigningKey) TableName() string { return d8SessionTableName }
+
+type sessionSigningKeyDatabase struct {
+	name         string
+	env          string
+	databaseType common.DatabaseType
+}
+
+func sessionSigningKeyMatrix() []sessionSigningKeyDatabase {
+	return []sessionSigningKeyDatabase{
+		{name: "sqlite", databaseType: common.DatabaseTypeSQLite},
+		{name: "mysql", env: "TEST_MYSQL_DSN", databaseType: common.DatabaseTypeMySQL},
+		{name: "postgres", env: "TEST_POSTGRES_DSN", databaseType: common.DatabaseTypePostgreSQL},
+	}
+}
+
+func openSessionSigningKeyDatabase(t *testing.T, test sessionSigningKeyDatabase) *gorm.DB {
+	t.Helper()
+	var driver gorm.Dialector
+	switch test.name {
+	case "sqlite":
+		driver = sqlite.Open(":memory:")
+	default:
+		dsn := strings.TrimSpace(os.Getenv(test.env))
+		if dsn == "" {
+			t.Skip(test.env + " is not configured")
+		}
+		name := "d8_signing_" + strings.ReplaceAll(common.GetUUID(), "-", "")
+		if test.name == "mysql" {
+			config, err := mysqldriver.ParseDSN(dsn)
+			require.NoError(t, err)
+			host, _, err := net.SplitHostPort(config.Addr)
+			require.NoError(t, err)
+			require.True(t, host == "localhost" || net.ParseIP(host).IsLoopback(), "D8 matrix accepts loopback test databases only")
+			admin, err := gorm.Open(mysql.Open(dsn), &gorm.Config{})
+			require.NoError(t, err)
+			adminSQL, err := admin.DB()
+			require.NoError(t, err)
+			t.Cleanup(func() { require.NoError(t, adminSQL.Close()) })
+			require.NoError(t, admin.Exec("CREATE DATABASE " + name).Error)
+			t.Cleanup(func() { require.NoError(t, admin.Exec("DROP DATABASE " + name).Error) })
+			config.DBName = name
+			driver = mysql.Open(config.FormatDSN())
+		} else {
+			config, err := pgx.ParseConfig(dsn)
+			require.NoError(t, err)
+			require.True(t, config.Host == "localhost" || net.ParseIP(config.Host).IsLoopback(), "D8 matrix accepts loopback test databases only")
+			admin, err := gorm.Open(postgres.New(postgres.Config{DSN: dsn, PreferSimpleProtocol: true}), &gorm.Config{})
+			require.NoError(t, err)
+			adminSQL, err := admin.DB()
+			require.NoError(t, err)
+			t.Cleanup(func() { require.NoError(t, adminSQL.Close()) })
+			require.NoError(t, admin.Exec("CREATE SCHEMA " + name).Error)
+			t.Cleanup(func() { require.NoError(t, admin.Exec("DROP SCHEMA " + name + " CASCADE").Error) })
+			config.RuntimeParams["search_path"] = name
+			config.DefaultQueryExecMode = pgx.QueryExecModeSimpleProtocol
+			connection := stdlib.OpenDB(*config)
+			driver = postgres.New(postgres.Config{Conn: connection, PreferSimpleProtocol: true})
+		}
+	}
+	db, err := gorm.Open(driver, &gorm.Config{})
+	require.NoError(t, err)
+	sqlDB, err := db.DB()
+	require.NoError(t, err)
+	if test.name == "sqlite" {
+		sqlDB.SetMaxOpenConns(1)
+	}
+	t.Cleanup(func() { _ = sqlDB.Close() })
+	versionSQL := "SELECT version()"
+	if test.databaseType == common.DatabaseTypeSQLite {
+		versionSQL = "SELECT sqlite_version()"
+	}
+	var version string
+	require.NoError(t, db.Raw(versionSQL).Scan(&version).Error)
+	t.Logf("D8 session store: %s %s", test.name, version)
+	return db
+}
+
+// resetSessionSigningKeyTables prepares one real table set. upgrade=true first
+// creates the released schema without the signing-key column, so the new column
+// is added to an existing table rather than created with it.
+func resetSessionSigningKeyTables(t *testing.T, db *gorm.DB, upgrade bool) func() {
+	t.Helper()
+	drop := func() {
+		for _, model := range []any{&UserSession{}, &User{}, &AuditLog{}, &legacyUserSessionWithoutSigningKey{}, &SystemInstance{}, &SessionSigningKeyEpoch{}} {
+			assert.NoError(t, db.Migrator().DropTable(model))
+		}
+	}
+	drop()
+	require.NoError(t, db.AutoMigrate(&User{}, &AuditLog{}, &SystemInstance{}, &SessionSigningKeyEpoch{}))
+	if upgrade {
+		require.NoError(t, db.AutoMigrate(&legacyUserSessionWithoutSigningKey{}))
+		require.False(t, db.Migrator().HasColumn(&legacyUserSessionWithoutSigningKey{}, "signing_key"))
+		now := common.GetTimestamp()
+		legacy := legacyUserSessionWithoutSigningKey{
+			SID: "d8-legacy", UserID: 2202, Version: 1, UserAuthVersion: 1,
+			Status: UserSessionStatusActive, RefreshHash: strings.Repeat("a", 64), LoginMethod: "password",
+			CreatedAt: now - 30, LastActiveAt: now - 30, ExpiresAt: now + 3600,
+		}
+		require.NoError(t, db.Create(&legacy).Error)
+	}
+	require.NoError(t, db.AutoMigrate(&UserSession{}))
+	require.NoError(t, db.AutoMigrate(&UserSession{}), "migration must be idempotent")
+	require.True(t, db.Migrator().HasColumn(&UserSession{}, "signing_key"))
+	if upgrade {
+		var legacy UserSession
+		require.NoError(t, db.Where("sid = ?", "d8-legacy").Take(&legacy).Error)
+		assert.Equal(t, UserSessionStatusActive, legacy.Status, "migration preserves the existing session before cleanup")
+		assert.Empty(t, legacy.SigningKey)
+	}
+	return drop
+}
