@@ -52,6 +52,7 @@ for (const viewport of [
       const prefix = `r30-${randomUUID()}`
       const primaryGroup = `${prefix}-primary`
       const otherGroup = `${prefix}-other`
+      const supplierRoute = '**/api/vendors/**'
       const vendorIds: number[] = []
       const modelIds: number[] = []
       const channelIds: number[] = []
@@ -153,7 +154,71 @@ for (const viewport of [
         for (const model of modelNames.slice(0, 2)) {
           await expect(page.getByRole('heading', { name: model, exact: true })).toHaveCount(0)
         }
+
+        await test.step('a supplier invalidated during a cached refresh failure stays All after returning to its group', async () => {
+          await supplier.click()
+          await page.getByRole('option', { name: `${prefix} Acme`, exact: true }).click()
+          await expect(page.getByRole('heading', { name: modelNames[1], exact: true })).toBeVisible()
+          await expect(page.getByRole('heading', { name: modelNames[0], exact: true })).toHaveCount(0)
+          // Keep real setup, pagination and model reads. Only the later supplier
+          // refresh fails; the initial complete catalog is already cached.
+          await page.route(supplierRoute, async (route) => {
+            if (route.request().method() !== 'GET' ||
+              new URL(route.request().url()).pathname !== '/api/vendors/') {
+              await route.continue()
+              return
+            }
+            await route.fulfill({
+              status: 503,
+              contentType: 'application/json',
+              body: JSON.stringify({ success: false, message: 'Supplier refresh failed' }),
+            })
+          })
+          await page.clock.install()
+          await page.clock.fastForward(5 * 60 * 1000 + 1)
+          const failedRefresh = page.waitForResponse((response) =>
+            new URL(response.url()).pathname === '/api/vendors/' &&
+            response.request().method() === 'GET' && response.status() === 503
+          )
+          await page.context().setOffline(true)
+          await expect.poll(() => page.evaluate(() => navigator.onLine)).toBe(false)
+          await page.context().setOffline(false)
+          await expect.poll(() => page.evaluate(() => navigator.onLine)).toBe(true)
+          await failedRefresh
+          await expect(page.getByText('Supplier refresh failed', { exact: true })).toBeVisible({ timeout: 30_000 })
+          await expect(supplier).toBeDisabled()
+          await expect(supplier).toHaveText(`${prefix} Acme`)
+          await expect(group).toHaveText(primaryGroup)
+          await group.click()
+          await page.getByRole('option', { name: otherGroup, exact: true }).click()
+          await expect(supplier).toHaveText('All')
+          for (const model of modelNames.slice(2)) {
+            await expect(page.getByRole('heading', { name: model, exact: true })).toBeVisible()
+          }
+          await group.click()
+          await page.getByRole('option', { name: primaryGroup, exact: true }).click()
+          await expect(supplier).toHaveText('All')
+          await expect(supplier).toBeDisabled()
+          for (const model of modelNames) {
+            await expect(page.getByRole('heading', { name: model, exact: true })).toBeVisible()
+          }
+          await page.unroute(supplierRoute)
+          await page.getByRole('button', { name: 'Retry', exact: true }).click()
+          await expect(supplier).toBeEnabled()
+          await expect(supplier).toHaveText('All')
+          await expect(page.getByText('Supplier refresh failed', { exact: true })).toHaveCount(0)
+          await supplier.click()
+          await expect(page.getByRole('option')).toHaveText([
+            'All', `${prefix} Acme`, `${prefix} Zulu`, 'Other',
+          ])
+          await page.getByRole('option', { name: `${prefix} Acme`, exact: true }).click()
+          await expect(page.getByRole('heading', { name: modelNames[1], exact: true })).toBeVisible()
+          for (const model of [modelNames[0], ...modelNames.slice(2)]) {
+            await expect(page.getByRole('heading', { name: model, exact: true })).toHaveCount(0)
+          }
+        })
       } finally {
+        await page.unroute(supplierRoute)
         for (const id of channelIds) {
           await apiRequest(page, `/api/channel/${id}`, { method: 'DELETE' })
         }
