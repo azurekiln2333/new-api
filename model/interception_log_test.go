@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
+	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/glebarez/sqlite"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -66,7 +67,7 @@ func TestInterceptionClassifiesHitsFromAdministratorSteps(t *testing.T) {
 	// Hard block: the instance rejected at ingress.
 	createC5Log(t, db, "req-reject", []any{
 		map[string]any{"instance": "rp_blocked_words_preset_v1", "name": "Blocked words", "plugin": "request-filter",
-			"stage": "ingress", "action": "reject", "hit_action": "reject", "rule_id": "keywords",
+			"stage": "ingress", "action": "reject", "hit_action": "reject", "rule": "keywords",
 			"findings": []any{map[string]any{"rule": "keywords", "category": "banned-word", "count": 1}}},
 	}, now-300)
 	// Observe: the same instance found a hit and let the request through.
@@ -112,7 +113,7 @@ func TestInterceptionAuthorizationFollowsAdministratorProjection(t *testing.T) {
 	now := time.Now().Unix()
 	steps := []any{map[string]any{
 		"instance": "rp_blocked_words_preset_v1", "name": "Blocked words", "plugin": "request-filter",
-		"stage": "ingress", "action": "continue", "hit_action": "observe", "rule_id": "keywords",
+		"stage": "ingress", "action": "continue", "hit_action": "observe", "rule": "keywords",
 		"findings": []any{map[string]any{"rule": "keywords", "category": "very-private-word", "count": 1}},
 	}}
 	createC5Log(t, db, "req-secret-category", steps, now-60)
@@ -168,7 +169,7 @@ func TestInterceptionKindsStayDistinct(t *testing.T) {
 		{"keyword blocked", map[string]any{"plugin": "request-filter", "action": "reject", "hit_action": "reject", "stage": "ingress"}, InterceptionKindKeywordBlocked, InterceptionOutcomeBlocked},
 		{"keyword observed", map[string]any{"plugin": "request-filter", "action": "continue", "hit_action": "observe", "stage": "ingress"}, InterceptionKindKeywordObserved, InterceptionOutcomeObserved},
 		{"review rejected", map[string]any{"plugin": "content-moderation", "action": "reject", "hit_action": "reject", "stage": "ingress"}, InterceptionKindReviewRejected, InterceptionOutcomeBlocked},
-		{"prehash blocked", map[string]any{"plugin": "request-filter", "action": "reject", "hit_action": "reject", "stage": "ingress", "rule_id": "prehash"}, InterceptionKindPrehashBlocked, InterceptionOutcomeBlocked},
+		{"prehash blocked", map[string]any{"plugin": "request-filter", "action": "reject", "hit_action": "reject", "stage": "ingress", "rule": "prehash"}, InterceptionKindPrehashBlocked, InterceptionOutcomeBlocked},
 		{"review failed", map[string]any{"plugin": "content-moderation", "action": "fail", "stage": "ingress", "error_class": "timeout"}, InterceptionKindReviewError, InterceptionOutcomeError},
 	}
 	for i, tc := range cases {
@@ -191,6 +192,21 @@ func TestInterceptionKindsStayDistinct(t *testing.T) {
 		assert.Equal(t, tc.expected, item.Kind, tc.name)
 		assert.Equal(t, tc.outcome, item.Outcome, tc.name)
 	}
+}
+
+func TestInterceptionReadsRuleFromStoredRequestPluginStep(t *testing.T) {
+	db := interceptionLogStore(t)
+	const now int64 = 1800000000
+	createC5Log(t, db, "req-prehash-schema", []relaycommon.RequestPluginStep{{
+		Instance: "filter", Plugin: "request-filter", Stage: "ingress",
+		Action: "reject", RuleID: "prehash",
+	}}, now-1)
+	page, err := QueryInterceptionLog(t.Context(), InterceptionQuery{ViewerRole: common.RoleAdminUser, Now: now})
+	require.NoError(t, err)
+	require.Len(t, page.Items, 1)
+	assert.Equal(t, InterceptionKindPrehashBlocked, page.Items[0].Kind)
+	assert.Equal(t, InterceptionOutcomeBlocked, page.Items[0].Outcome)
+	assert.Equal(t, int64(1), page.Counts[InterceptionKindPrehashBlocked])
 }
 
 // TestInterceptionCountsAndRequestLink covers the tab summary and the link to the
@@ -238,4 +254,116 @@ func TestInterceptionKindFilterAndTimeWindow(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, page.Items, 1)
 	assert.Equal(t, "req-window-old", page.Items[0].RequestID)
+}
+
+// TestInterceptionTotalAndCountsCoverTheWholeFilteredSet pins the pagination
+// semantics: Total and Counts describe every entry the filters matched, so they
+// must be identical on page 1 and page 2 and must include hits from logs that
+// carry several steps. A log holding one hit and a log holding three both count.
+func TestInterceptionTotalAndCountsCoverTheWholeFilteredSet(t *testing.T) {
+	db := interceptionLogStore(t)
+	now := time.Now().Unix()
+	rejectStep := func(instance string) map[string]any {
+		return map[string]any{"instance": instance, "name": "Blocked words", "plugin": "request-filter",
+			"stage": "ingress", "action": "reject", "hit_action": "reject",
+			"findings": []any{map[string]any{"rule": "keywords", "category": "banned-word", "count": 1}}}
+	}
+	observeStep := func(instance string) map[string]any {
+		return map[string]any{"instance": instance, "name": "Blocked words", "plugin": "request-filter",
+			"stage": "ingress", "action": "continue", "hit_action": "observe",
+			"findings": []any{map[string]any{"rule": "keywords", "category": "watch-word", "count": 2}}}
+	}
+	// One log with three steps: a retry that was blocked, observed, then blocked
+	// again. It is a single usage log but three interceptions.
+	createC5Log(t, db, "req-multi-step", []any{rejectStep("a"), observeStep("b"), rejectStep("c")}, now-10)
+	// One log with a single observe hit.
+	createC5Log(t, db, "req-observe", []any{observeStep("d")}, now-20)
+	// A log whose only step is a clean continue: no interception.
+	createC5Log(t, db, "req-clean", []any{map[string]any{
+		"instance": "e", "name": "Blocked words", "plugin": "request-filter", "stage": "ingress", "action": "continue"}}, now-5)
+
+	first, err := QueryInterceptionLog(t.Context(), InterceptionQuery{
+		ViewerRole: common.RoleAdminUser, Now: now, Page: 1, PageSize: 2})
+	require.NoError(t, err)
+	second, err := QueryInterceptionLog(t.Context(), InterceptionQuery{
+		ViewerRole: common.RoleAdminUser, Now: now, Page: 2, PageSize: 2})
+	require.NoError(t, err)
+
+	assert.Equal(t, int64(4), first.Total, "Total counts entries across all matching logs, not the page")
+	assert.Equal(t, first.Total, second.Total, "Total must not depend on which page is requested")
+	assert.Equal(t, int64(2), first.Counts[InterceptionKindKeywordBlocked])
+	assert.Equal(t, int64(2), first.Counts[InterceptionKindKeywordObserved])
+	assert.Equal(t, first.Counts, second.Counts, "Counts must not be limited to the page's logs")
+	assert.Equal(t, int64(3), first.ScannedLogs, "the candidate scan includes the clean log")
+	assert.False(t, first.Truncated)
+	require.Len(t, first.Items, 2)
+	require.Len(t, second.Items, 2)
+	assert.Equal(t, "a", first.Items[0].Instance)
+	assert.Equal(t, "b", first.Items[1].Instance)
+	assert.Equal(t, "c", second.Items[0].Instance)
+	assert.Equal(t, "d", second.Items[1].Instance)
+	assert.Equal(t, "gpt-x", second.Items[1].ModelName)
+	assert.Equal(t, "d9-user", second.Items[1].Username)
+	assert.Equal(t, now-20, second.Items[1].CreatedAt)
+	last, err := QueryInterceptionLog(t.Context(), InterceptionQuery{
+		ViewerRole: common.RoleAdminUser, Now: now, Page: 3, PageSize: 2})
+	require.NoError(t, err)
+	assert.Empty(t, last.Items)
+	assert.Equal(t, first.Total, last.Total)
+	assert.Equal(t, first.Counts, last.Counts)
+
+	// The pages together hold every entry exactly once.
+	seen := map[string]int{}
+	for _, page := range []InterceptionPage{first, second} {
+		for _, item := range page.Items {
+			seen[item.RequestID+"|"+item.Instance]++
+		}
+	}
+	assert.Len(t, seen, 4, "every interception appears once across the pages")
+	for key, count := range seen {
+		assert.Equal(t, 1, count, key)
+	}
+}
+
+// TestInterceptionTotalUnaffectedByKindFilter pins that a kind filter narrows
+// Total and Counts to that kind, and still does so over the whole set rather than
+// the page.
+func TestInterceptionTotalUnaffectedByKindFilter(t *testing.T) {
+	db := interceptionLogStore(t)
+	now := time.Now().Unix()
+	for i := range 5 {
+		createC5Log(t, db, "req-blocked-"+string(rune('a'+i)), []any{map[string]any{
+			"instance": "same", "name": "Blocked words", "plugin": "request-filter",
+			"stage": "ingress", "action": "reject", "hit_action": "reject"}}, now-int64(i)-10)
+	}
+	createC5Log(t, db, "req-observed", []any{map[string]any{
+		"instance": "same", "name": "Blocked words", "plugin": "request-filter",
+		"stage": "ingress", "action": "continue", "hit_action": "observe"}}, now-1)
+
+	page, err := QueryInterceptionLog(t.Context(), InterceptionQuery{
+		ViewerRole: common.RoleAdminUser, Now: now, Kind: InterceptionKindKeywordBlocked, PageSize: 2})
+	require.NoError(t, err)
+	assert.Len(t, page.Items, 2, "the page still holds its own entries")
+	assert.Equal(t, int64(5), page.Total, "Total follows the kind filter over the whole set")
+	assert.Equal(t, map[string]int64{InterceptionKindKeywordBlocked: 5}, page.Counts)
+	assert.Equal(t, int64(6), page.ScannedLogs, "ScannedLogs counts the logs the time and identity filters selected")
+	second, err := QueryInterceptionLog(t.Context(), InterceptionQuery{
+		ViewerRole: common.RoleAdminUser, Now: now, Kind: InterceptionKindKeywordBlocked, Page: 2, PageSize: 2})
+	require.NoError(t, err)
+	require.Len(t, second.Items, 2)
+	assert.Equal(t, "req-blocked-c", second.Items[0].RequestID)
+	assert.Equal(t, "req-blocked-d", second.Items[1].RequestID)
+	assert.Equal(t, page.Total, second.Total)
+	assert.Equal(t, page.Counts, second.Counts)
+}
+
+// TestInterceptionRejectsUnknownKind pins the closed kind set, so a typo cannot
+// silently return an unfiltered page.
+func TestInterceptionRejectsUnknownKind(t *testing.T) {
+	for _, kind := range []string{"", InterceptionKindKeywordBlocked, InterceptionKindReviewError} {
+		assert.True(t, ValidInterceptionKind(kind), kind)
+	}
+	for _, kind := range []string{"keyword", "blocked", "hit_action", "reject", "async"} {
+		assert.False(t, ValidInterceptionKind(kind), kind)
+	}
 }
