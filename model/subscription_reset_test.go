@@ -479,6 +479,75 @@ func TestEffectiveSubscriptionListDatabaseMatrix(t *testing.T) {
 			require.NoError(t, err)
 			assert.Equal(t, ownerBefore, ownerAfter, "cancellation does not refund the wallet, add inference usage or change this user's group")
 
+			for index, tc := range []struct {
+				name, currentGroup, downgradeGroup, wantGroup string
+				deleteAlternating                            bool
+			}{
+				{name: "cancel eleven restores the original group", currentGroup: "vip", wantGroup: "default"},
+				{name: "mixed delete and cancel preserves the original group", currentGroup: "vip", wantGroup: "default", deleteAlternating: true},
+				{name: "manual group override survives cancellation", currentGroup: "staff", wantGroup: "staff"},
+				{name: "explicit downgrade still wins", currentGroup: "vip", downgradeGroup: "basic", wantGroup: "basic"},
+			} {
+				t.Run(tc.name, func(t *testing.T) {
+					owner := &User{
+						Username: fmt.Sprintf("cancel-%d", index), AffCode: fmt.Sprintf("cancel-aff-%d", index),
+						Role: common.RoleCommonUser, Status: common.UserStatusEnabled,
+						Group: tc.currentGroup, Quota: 2300, UsedQuota: 19, AuthVersion: 3,
+					}
+					require.NoError(t, db.Create(owner).Error)
+					upgraded := make([]UserSubscription, 11)
+					started := common.GetTimestamp() - 60
+					for i := range upgraded {
+						upgraded[i] = UserSubscription{
+							UserId: owner.Id, PlanId: plan.Id, StartTime: started, EndTime: started + 86400,
+							Status: "active", Source: "admin", AmountTotal: 100, AmountUsed: 37,
+							UpgradeGroup: "vip", DowngradeGroup: tc.downgradeGroup,
+						}
+						if i == 0 {
+							upgraded[i].PrevUserGroup = "default"
+						}
+						require.NoError(t, db.Create(&upgraded[i]).Error)
+					}
+					// The UI waits for the first ten requests before sending number
+					// eleven. A surviving entitlement must keep the upgraded group.
+					for i := range 10 {
+						var notice *common.Message
+						var err error
+						if tc.deleteAlternating && i%2 == 0 {
+							notice, err = AdminDeleteUserSubscription(upgraded[i].Id)
+						} else {
+							notice, err = AdminInvalidateUserSubscription(upgraded[i].Id)
+						}
+						require.NoError(t, err)
+						assert.Nil(t, notice, "a remaining upgraded subscription prevents early downgrade")
+						var savedOwner User
+						require.NoError(t, db.First(&savedOwner, owner.Id).Error)
+						assert.Equal(t, tc.currentGroup, savedOwner.Group)
+					}
+					_, err := AdminInvalidateUserSubscription(upgraded[10].Id)
+					require.NoError(t, err)
+					var savedOwner User
+					require.NoError(t, db.First(&savedOwner, owner.Id).Error)
+					assert.Equal(t, tc.wantGroup, savedOwner.Group, "ending the final entitlement must retain the original downgrade snapshot")
+					assert.Equal(t, owner.Quota, savedOwner.Quota)
+					assert.Equal(t, owner.UsedQuota, savedOwner.UsedQuota)
+					assert.Equal(t, owner.AuthVersion, savedOwner.AuthVersion)
+					history, err := GetAllUserSubscriptions(owner.Id)
+					require.NoError(t, err)
+					wantHistory := 11
+					if tc.deleteAlternating {
+						wantHistory -= 5
+					}
+					require.Len(t, history, wantHistory)
+					for _, record := range history {
+						assert.Equal(t, "cancelled", record.Subscription.Status)
+						assert.Equal(t, "admin", record.Subscription.Source)
+						assert.EqualValues(t, 100, record.Subscription.AmountTotal)
+						assert.EqualValues(t, 37, record.Subscription.AmountUsed)
+					}
+				})
+			}
+
 			cancelled, cancel := context.WithCancel(t.Context())
 			cancel()
 			_, _, err = ListEffectiveUserSubscriptions(cancelled, now, 0, 2)
