@@ -993,7 +993,7 @@ func TestAccountPoolRefreshLostCommitAcknowledgementReloadsDurableState(t *testi
 }
 
 func TestAccountPoolRefreshBeforeDispatchFailureDoesNotPoisonCredential(t *testing.T) {
-	for _, cause := range []string{"coordinator error", "administrative disable", "new credential wins"} {
+	for _, cause := range []string{"coordinator error", "administrative disable", "same-token reseal", "credential metadata reseal", "new owner wins", "new credential wins"} {
 		t.Run(cause, func(t *testing.T) {
 			db := accountPoolFixture(t)
 			account := accountPoolTestAccount(t, "openai", time.Now().Add(2*time.Hour))
@@ -1016,6 +1016,53 @@ func TestAccountPoolRefreshBeforeDispatchFailureDoesNotPoisonCredential(t *testi
 				switch cause {
 				case "administrative disable":
 					injectedError = tx.Session(&gorm.Session{NewDB: true}).Model(&model.Account{}).Where("id = ?", account.Id).Update("status", "disabled").Error
+				case "same-token reseal", "credential metadata reseal", "new owner wins":
+					sealed, ok := values["credentials"].(string)
+					if !ok {
+						injectedError = errors.New("fixture: missing claimed envelope")
+						return
+					}
+					plain, err := common.OpenSecret(sealed, "accounts/credentials/"+strconv.Itoa(account.Id))
+					if err != nil {
+						injectedError = err
+						return
+					}
+					defer clear(plain)
+					var document map[string]common.RawMessage
+					if err := common.Unmarshal(plain, &document); err != nil {
+						injectedError = err
+						return
+					}
+					defer clearAccountCredentialValues(document)
+					if cause == "credential metadata reseal" {
+						document["retained"] = common.RawMessage(`{"large":9007199254740993,"edited":"before POST"}`)
+					}
+					if cause == "new owner wins" {
+						var intent map[string]common.RawMessage
+						if err := common.Unmarshal(document["_new_api_refresh"], &intent); err != nil {
+							injectedError = err
+							return
+						}
+						defer clearAccountCredentialValues(intent)
+						intent["owner"] = common.RawMessage(`"synthetic-pre-send-new-owner"`)
+						document["_new_api_refresh"], err = common.Marshal(intent)
+						if err != nil {
+							injectedError = err
+							return
+						}
+					}
+					raw, err := common.Marshal(document)
+					if err != nil {
+						injectedError = err
+						return
+					}
+					defer clear(raw)
+					sealed, err = common.SealSecret(raw, "accounts/credentials/"+strconv.Itoa(account.Id))
+					if err != nil {
+						injectedError = err
+						return
+					}
+					injectedError = tx.Session(&gorm.Session{NewDB: true}).Model(&model.Account{}).Where("id = ?", account.Id).Update("credentials", sealed).Error
 				case "new credential wins":
 					replacement := map[string]common.RawMessage{
 						"access_token": common.RawMessage(`"synthetic-pre-send-admin-access"`),
@@ -1044,8 +1091,12 @@ func TestAccountPoolRefreshBeforeDispatchFailureDoesNotPoisonCredential(t *testi
 				return nil
 			}})
 			var calls atomic.Int32
-			refresher := &AccountCredentialRefresher{redisClient: client, client: &http.Client{Transport: firstByteTestTransport(func(*http.Request) (*http.Response, error) {
+			refresher := &AccountCredentialRefresher{redisClient: client, client: &http.Client{Transport: firstByteTestTransport(func(request *http.Request) (*http.Response, error) {
 				calls.Add(1)
+				if err := request.ParseForm(); err != nil {
+					return nil, err
+				}
+				assert.Equal(t, "synthetic-pool-old-refresh", request.PostForm.Get("refresh_token"))
 				return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"access_token":"synthetic-pre-send-new-access","refresh_token":"synthetic-pre-send-new-refresh","expires_in":7200}`))}, nil
 			})}}
 			_, firstErr := refresher.Refresh(t.Context(), account, 401)
@@ -1067,9 +1118,27 @@ func TestAccountPoolRefreshBeforeDispatchFailureDoesNotPoisonCredential(t *testi
 				assert.Equal(t, `"synthetic-pre-send-admin-refresh"`, string(opened["refresh_token"]), "cleanup cannot erase a newer credential or owner")
 				return
 			}
+			if cause == "new owner wins" {
+				opened, err := current.OpenCredentials()
+				require.NoError(t, err)
+				var intent struct {
+					Owner string `json:"owner"`
+				}
+				require.NoError(t, common.Unmarshal(opened["_new_api_refresh"], &intent))
+				assert.Equal(t, "synthetic-pre-send-new-owner", intent.Owner)
+				_, err = refresher.Refresh(t.Context(), current, 401)
+				require.Error(t, err)
+				assert.Zero(t, calls.Load(), "a different owner's pending intent is never cleared")
+				return
+			}
 			updated, err := refresher.Refresh(t.Context(), current, 401)
 			require.NoError(t, err, "a proved zero-dispatch attempt must not permanently poison its refresh token")
 			require.NotNil(t, updated)
+			if cause == "credential metadata reseal" {
+				opened, err := updated.OpenCredentials()
+				require.NoError(t, err)
+				assert.Equal(t, `{"large":9007199254740993,"edited":"before POST"}`, string(opened["retained"]))
+			}
 			assert.EqualValues(t, 1, calls.Load(), "only the recovered attempt sends one token POST")
 		})
 	}
