@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/glebarez/sqlite"
@@ -281,9 +282,11 @@ func TestAuditChainDatabaseMatrix(t *testing.T) {
 			assert.False(t, missing.Verifiable)
 			assert.EqualValues(t, head.ChainSeq, missing.MissingToSeq)
 
-			// Reinsert the deleted row verbatim with its original chain
-			// columns; a fresh append would take a larger sequence and prove
-			// nothing about the stored chain.
+			// Reinsert the deleted row verbatim with its original chain columns; a
+			// fresh append would take a larger sequence and prove nothing about the
+			// stored chain. The primary key is cleared so every supported dialect
+			// accepts the reinsert without a conflicting explicit identity.
+			head.Id = 0
 			require.NoError(t, db.Create(&head).Error)
 			restoredTail, err := VerifyAuditChain(context.Background())
 			require.NoError(t, err)
@@ -323,6 +326,55 @@ func TestAuditChainDatabaseMatrix(t *testing.T) {
 	}
 }
 
+// TestAuditChainConcurrentFirstWrite proves several processes appending to an
+// empty chain bootstrap exactly one checkpoint row and still produce a gapless
+// sequence. PostgreSQL aborts a transaction after a failed statement, so this
+// also proves the savepoint-based bootstrap keeps the losing transaction usable.
+func TestAuditChainConcurrentFirstWrite(t *testing.T) {
+	for _, dialect := range []string{"sqlite", "mysql", "postgres"} {
+		t.Run(dialect, func(t *testing.T) {
+			if dialect != "sqlite" && auditChainDSN(t, dialect) == "" {
+				t.Skipf("neither AUDIT_%s_DSN nor TEST_%s_DSN is configured", strings.ToUpper(dialect), strings.ToUpper(dialect))
+			}
+			db := useAuditChainStore(t, dialect)
+			require.NoError(t, MigrateAuditLogs())
+			assert.Zero(t, auditChainCheckpointCount(t, db), "an empty chain has no checkpoint yet")
+
+			const writers = 6
+			errs := make([]error, writers)
+			var wg sync.WaitGroup
+			for i := range writers {
+				wg.Add(1)
+				go func(i int) {
+					defer wg.Done()
+					errs[i] = WriteAuditLogEntry(context.Background(), AuditLog{
+						EventId: fmt.Sprintf("chain-bootstrap-%d", i), CreatedAt: 300 + int64(i),
+						UserId: 1, ActorRole: common.RoleAdminUser, Category: AuditCategoryOperation, Content: "bootstrap",
+					})
+				}(i)
+			}
+			wg.Wait()
+			for i, err := range errs {
+				require.NoErrorf(t, err, "concurrent first write %d", i)
+			}
+			assert.EqualValues(t, 1, auditChainCheckpointCount(t, db), "concurrent bootstrap must create exactly one checkpoint row")
+
+			var chained []AuditLog
+			require.NoError(t, db.Where("event_id LIKE ? AND event_id <> ?", "chain-bootstrap-%", AuditChainCheckpointEventId).
+				Order("chain_seq ASC").Find(&chained).Error)
+			require.Len(t, chained, writers)
+			for index, row := range chained {
+				assert.EqualValues(t, index+1, row.ChainSeq, "the first generation starts at sequence 1 with no gap")
+				assert.EqualValues(t, 1, row.ChainGeneration)
+			}
+			verification, err := VerifyAuditChain(context.Background())
+			require.NoError(t, err)
+			assert.True(t, verification.Verifiable, verification.Reason)
+			assert.EqualValues(t, writers, verification.VerifiedRows)
+		})
+	}
+}
+
 // TestAuditChainUnstableSecret proves the chain never claims verification while
 // the key source is process-local, matching root's requirement that an
 // unconfigured secret reports unverifiable instead of a silent key swap.
@@ -340,6 +392,214 @@ func TestAuditChainUnstableSecret(t *testing.T) {
 	var stored int64
 	require.NoError(t, db.Model(&AuditLog{}).Where("event_id = ?", "volatile").Count(&stored).Error)
 	assert.EqualValues(t, 1, stored)
+}
+
+// TestAuditChainEmptyStoreHonorsUnstableSecret proves an empty chain with an
+// unconfigured secret is still not reported as verified: a key that cannot be
+// checked after a restart must not produce false assurance even with no rows.
+func TestAuditChainEmptyStoreHonorsUnstableSecret(t *testing.T) {
+	useAuditChainStore(t, "sqlite")
+	require.NoError(t, MigrateAuditLogs())
+	common.CryptoSecretStable = false
+	verification, err := VerifyAuditChain(context.Background())
+	require.NoError(t, err)
+	require.True(t, verification.Supported)
+	assert.False(t, verification.Verifiable)
+	assert.Equal(t, AuditChainStatusUnstableSecret, verification.Reason)
+}
+
+// TestAppendAuditChainEntryContract proves the public append redacts the row,
+// inserts a new event, and reports a redelivered event_id as a no-op without
+// moving the head.
+func TestAppendAuditChainEntryContract(t *testing.T) {
+	db := useAuditChainStore(t, "sqlite")
+	require.NoError(t, MigrateAuditLogs())
+	secret := "sup3r-s3cret-value"
+	entry := AuditLog{EventId: "append-public", CreatedAt: 1, Category: AuditCategoryOperation, Content: "set password=" + secret,
+		Other: AuditOther{Op: &AuditOperation{Action: "channel.update", Params: AuditFields{"api_key": secret}}}}
+
+	var inserted bool
+	require.NoError(t, db.Transaction(func(tx *gorm.DB) error {
+		var err error
+		inserted, err = AppendAuditChainEntry(tx, &entry)
+		return err
+	}))
+	assert.True(t, inserted, "a new event must report insertion")
+
+	var stored AuditLog
+	require.NoError(t, db.Where("event_id = ?", "append-public").Take(&stored).Error)
+	assert.EqualValues(t, 1, stored.ChainSeq)
+	assert.NotContains(t, stored.Content, secret, "the public append must redact the row")
+	require.NotNil(t, stored.Other.Op)
+	encodedParams, err := common.Marshal(stored.Other.Op.Params)
+	require.NoError(t, err)
+	assert.JSONEq(t, `{"api_key":"***"}`, string(encodedParams))
+
+	duplicate := AuditLog{EventId: "append-public", CreatedAt: 2, Category: AuditCategoryOperation, Content: "again"}
+	require.NoError(t, db.Transaction(func(tx *gorm.DB) error {
+		var err error
+		inserted, err = AppendAuditChainEntry(tx, &duplicate)
+		return err
+	}))
+	assert.False(t, inserted, "a redelivered event must report a no-op")
+
+	head, err := loadAuditChainHead(LOG_DB, false)
+	require.NoError(t, err)
+	require.NotNil(t, head)
+	assert.EqualValues(t, 1, head.Seq, "a duplicate must not advance the head")
+}
+
+// TestAuditChainPartialScanAtCap proves the verification scan cap is reported as
+// Partial and never as a verified end-to-end result, while the retained range
+// still comes from the table. The cap is lowered for this test only.
+func TestAuditChainPartialScanAtCap(t *testing.T) {
+	db := useAuditChainStore(t, "sqlite")
+	require.NoError(t, MigrateAuditLogs())
+	previousCap := auditChainVerifyMaxRows
+	auditChainVerifyMaxRows = 1
+	t.Cleanup(func() { auditChainVerifyMaxRows = previousCap })
+
+	for i := range 2 {
+		require.NoError(t, WriteAuditLogEntry(context.Background(), AuditLog{
+			EventId: fmt.Sprintf("cap-%d", i), CreatedAt: int64(i + 1), Category: AuditCategoryOperation, Content: "c"}))
+	}
+	verification, err := VerifyAuditChain(context.Background())
+	require.NoError(t, err)
+	assert.True(t, verification.Supported)
+	assert.True(t, verification.Partial, "a bounded scan must be marked partial")
+	assert.False(t, verification.Verifiable, "a partial scan must never be reported as verified")
+	assert.Equal(t, AuditChainStatusPartial, verification.Reason)
+	assert.EqualValues(t, 1, verification.RetainedFromSeq)
+	assert.EqualValues(t, 2, verification.RetainedToSeq, "the retained range comes from the table, not the scan")
+	assert.EqualValues(t, 1, verification.VerifiedRows, "only scanned valid rows were verified")
+	assert.EqualValues(t, 2, verification.TotalRows, "the total includes the unscanned tail")
+	var stored int64
+	require.NoError(t, db.Model(&AuditLog{}).Where("chain_seq > 0 AND event_id <> ?", AuditChainCheckpointEventId).Count(&stored).Error)
+	assert.EqualValues(t, 2, stored)
+}
+
+// TestNormalizeAuditChainJSONPrecision proves canonical signing output sorts keys
+// and keeps a uint64 above 2^53 at full precision.
+func TestNormalizeAuditChainJSONPrecision(t *testing.T) {
+	canonical := normalizeAuditChainJSON(`{"z":1,"a":9007199254740993,"nested":{"b":2,"a":1}}`)
+	assert.Equal(t, `{"a":9007199254740993,"nested":{"a":1,"b":2},"z":1}`, canonical)
+	assert.Contains(t, canonical, "9007199254740993", "a value above 2^53 must not be rounded through float64")
+	assert.Equal(t, `"not json`, normalizeAuditChainJSON(`"not json`), "undecodable input is returned verbatim for signing")
+	assert.Equal(t, "", normalizeAuditChainJSON("   "))
+	for _, tc := range []struct{ input, expected string }{
+		{`5.0`, `5`}, {`5e0`, `5`}, {`-0.0`, `0`}, {`0e100`, `0`},
+		{`9007199254740993.0`, `9007199254740993`},
+		{`9007199254740993e0`, `9007199254740993`},
+		{`123.4500e-2`, `1.2345`}, {`1e30`, `1e30`},
+		{`0.0000001`, `1e-7`}, {`1.2300e30`, `1.23e30`},
+	} {
+		assert.Equal(t, tc.expected, normalizeAuditChainJSON(tc.input), tc.input)
+	}
+}
+
+func TestAuditChainCheckpointAndVerificationCounts(t *testing.T) {
+	for _, scenario := range []string{"healthy", "missing", "forged generation", "forged metadata", "broken second row", "legacy and signed", "secret changed"} {
+		t.Run(scenario, func(t *testing.T) {
+			db := useAuditChainStore(t, "sqlite")
+			require.NoError(t, MigrateAuditLogs())
+			for i := range 3 {
+				require.NoError(t, WriteAuditLogEntry(context.Background(), AuditLog{EventId: fmt.Sprintf("verified-%d", i), CreatedAt: int64(i+1), Category: AuditCategoryOperation, Content: "original"}))
+			}
+			switch scenario {
+			case "missing":
+				require.NoError(t, db.Where("event_id = ?", AuditChainCheckpointEventId).Delete(&AuditLog{}).Error)
+			case "forged generation":
+				require.NoError(t, db.Model(&AuditLog{}).Where("event_id = ?", AuditChainCheckpointEventId).Updates(map[string]any{"chain_generation": 999, "chain_seq": 0, "chain_hash": ""}).Error)
+			case "forged metadata":
+				var checkpoint AuditLog
+				require.NoError(t, db.Where("event_id = ?", AuditChainCheckpointEventId).Take(&checkpoint).Error)
+				checkpoint.Other.Chain.Generation = 999
+				checkpoint.Other.Chain.Seq = 0
+				checkpoint.Other.Chain.Hash = ""
+				require.NoError(t, db.Model(&checkpoint).Updates(map[string]any{"chain_generation": 999, "chain_seq": 0, "chain_hash": "", "other": checkpoint.Other}).Error)
+			case "broken second row":
+				require.NoError(t, db.Model(&AuditLog{}).Where("event_id = ?", "verified-1").Update("content", "tampered").Error)
+			case "legacy and signed":
+				require.NoError(t, db.Create(&AuditLog{EventId: "legacy-unsigned", Category: AuditCategoryOperation, Content: "historical"}).Error)
+			case "secret changed":
+				common.CryptoSecret = "replacement-audit-secret"
+				require.NoError(t, WriteAuditLogEntry(context.Background(), AuditLog{EventId: "rotated-key-event", Category: AuditCategoryOperation}))
+			}
+			verification, err := VerifyAuditChain(context.Background())
+			require.NoError(t, err)
+			if scenario == "healthy" || scenario == "legacy and signed" {
+				assert.True(t, verification.Verifiable, verification.Reason)
+				assert.Equal(t, "ok", verification.Reason)
+				assert.EqualValues(t, 3, verification.VerifiedRows)
+			} else {
+				assert.False(t, verification.Verifiable, scenario)
+				if scenario == "broken second row" {
+					assert.EqualValues(t, 1, verification.VerifiedRows)
+					assert.EqualValues(t, 2, verification.FirstBrokenSeq)
+				} else {
+					assert.Zero(t, verification.VerifiedRows)
+				}
+			}
+			expectedTotal := 3
+			if scenario == "legacy and signed" {
+				expectedTotal++
+				assert.EqualValues(t, 1, verification.LegacyRows)
+			}
+			if scenario == "secret changed" {
+				expectedTotal++
+				assert.Equal(t, AuditChainStatusSecretChanged, verification.Reason)
+			}
+			assert.EqualValues(t, expectedTotal, verification.TotalRows)
+			if scenario == "missing" || scenario == "forged generation" || scenario == "forged metadata" {
+				assert.Error(t, WriteAuditLogEntry(context.Background(), AuditLog{EventId: "after-damaged-anchor", Category: AuditCategoryOperation}))
+			}
+		})
+	}
+}
+
+func TestAuditChainVerificationUsesOneSnapshot(t *testing.T) {
+	db := useAuditChainStore(t, "sqlite")
+	require.NoError(t, MigrateAuditLogs())
+	require.NoError(t, WriteAuditLogEntry(context.Background(), AuditLog{EventId: "snapshot-first", Category: AuditCategoryOperation, Content: "first"}))
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	var once sync.Once
+	const callback = "test:audit-chain-verification-snapshot"
+	require.NoError(t, db.Callback().Query().After("gorm:query").Register(callback, func(tx *gorm.DB) {
+		if tx.Statement.Table != "audit_logs" {
+			return
+		}
+		if _, ok := tx.Statement.Dest.(*AuditLog); !ok {
+			return
+		}
+		once.Do(func() { close(entered); select { case <-release: case <-ctx.Done(): } })
+	}))
+	t.Cleanup(func() { assert.NoError(t, db.Callback().Query().Remove(callback)) })
+	type outcome struct { value AuditChainVerification; err error }
+	verified := make(chan outcome, 1)
+	go func() { value, err := VerifyAuditChain(ctx); verified <- outcome{value, err} }()
+	select {
+	case <-entered:
+	case result := <-verified:
+		t.Fatalf("verification returned before the checkpoint read: %v", result.err)
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	appended := make(chan error, 1)
+	go func() { appended <- WriteAuditLogEntry(ctx, AuditLog{EventId: "snapshot-second", Category: AuditCategoryOperation, Content: "second"}) }()
+	close(release)
+	result := <-verified
+	require.NoError(t, result.err)
+	assert.True(t, result.value.Verifiable, result.value.Reason)
+	assert.Equal(t, "ok", result.value.Reason)
+	assert.EqualValues(t, 1, result.value.TotalRows, "the verification keeps its locked snapshot")
+	require.NoError(t, <-appended)
+	final, err := VerifyAuditChain(context.Background())
+	require.NoError(t, err)
+	assert.EqualValues(t, 2, final.TotalRows)
+	assert.True(t, final.Verifiable, final.Reason)
 }
 
 // TestAuditSecretMasking is the A6 contract: no password, code, token, key or
@@ -409,6 +669,105 @@ func deepSecret(depth int) any {
 		value = map[string]any{"wrapper": value}
 	}
 	return value
+}
+
+// TestAuditSecretMaskingInline covers the leak channels that an exact key match
+// alone misses: `key=value` with no spaces, a value rendered bare into content,
+// a credential embedded in the route query, and typed map/slice metadata.
+func TestAuditSecretMaskingInline(t *testing.T) {
+	const secret = "sup3r-s3cret-value"
+	entry := AuditLog{
+		EventId:   "mask-inline",
+		Category:  AuditCategoryOperation,
+		Content:   fmt.Sprintf("changed password=%s and access-key=%s", secret, secret),
+		Route:     "/api/channel/?api-key=" + secret + "&access-key=" + secret,
+		UserAgent: "curl/8 api-key=" + secret,
+		Other: AuditOther{Op: &AuditOperation{Action: "channel.update", Params: AuditFields{
+			"credential":      secret,
+			"typed_map":       map[string]string{"api_key": secret, "kept": "plain"},
+			"typed_slice":     []string{secret, "plain"},
+			"any_slice":       []any{map[string]any{"password": secret}},
+			"bare_in_content": secret,
+		}}},
+	}
+	RedactAuditSecrets(&entry)
+	encoded, err := common.Marshal(entry)
+	require.NoError(t, err)
+	assert.NotContains(t, string(encoded), secret, "no inline or typed channel may leak the secret")
+	// The route keeps the path template and drops the query entirely.
+	assert.Equal(t, "/api/channel/", entry.Route)
+	assert.NotContains(t, entry.Content, secret)
+	assert.NotContains(t, entry.UserAgent, secret)
+	assert.Equal(t, "***", entry.Other.Op.Params["credential"])
+	assert.Equal(t, map[string]string{"api_key": "***", "kept": "plain"}, entry.Other.Op.Params["typed_map"])
+	assert.Equal(t, []any{"***", "plain"}, entry.Other.Op.Params["typed_slice"])
+}
+
+// TestAuditSecretMaskingDoesNotMutateCaller guards the shared-metadata contract:
+// redaction writes a masked copy and never rewrites the caller's maps in place.
+func TestAuditSecretMaskingDoesNotMutateCaller(t *testing.T) {
+	const secret = "sup3r-s3cret-value"
+	shared := AuditFields{"api_key": secret, "ordinary": "kept"}
+	op := &AuditOperation{Action: "channel.update", Params: shared}
+	entry := AuditLog{EventId: "mask-share", Category: AuditCategoryOperation, Other: AuditOther{Op: op}}
+
+	RedactAuditSecrets(&entry)
+
+	require.NotSame(t, op, entry.Other.Op, "redaction must not rewrite the shared operation")
+	assert.Equal(t, secret, shared["api_key"], "the caller's shared map must stay untouched")
+	assert.Equal(t, "***", entry.Other.Op.Params["api_key"])
+	assert.Equal(t, "kept", entry.Other.Op.Params["ordinary"])
+
+	// Repeated redaction is idempotent and never re-expands a mask.
+	RedactAuditSecrets(&entry)
+	assert.Equal(t, "***", entry.Other.Op.Params["api_key"])
+	assert.Equal(t, "kept", entry.Other.Op.Params["ordinary"])
+}
+
+// TestAuditSecretDraftMasking proves a credential that reached a queued draft is
+// masked in both the legacy params-only JSON and the versioned envelope form,
+// because the outbox row itself is durable storage.
+func TestAuditSecretDraftMasking(t *testing.T) {
+	const secret = "sup3r-s3cret-value"
+
+	t.Run("legacy-params", func(t *testing.T) {
+		draft := AuditEventDraft{EventId: "draft-legacy", Category: AuditCategoryOperation, Action: "channel.update",
+			ParamsJson: fmt.Sprintf(`{"password":%q}`, secret)}
+		redactAuditDraftSecrets(&draft)
+		assert.NotContains(t, draft.ParamsJson, secret)
+		assert.Contains(t, draft.ParamsJson, auditSecretMask)
+	})
+
+	t.Run("versioned-envelope", func(t *testing.T) {
+		metadata, err := common.Marshal(auditOutboxMetadata{Format: auditOutboxMetadataFormat, Other: &AuditOther{
+			Op: &AuditOperation{Action: "channel.update", Params: AuditFields{"api_key": secret}},
+		}})
+		require.NoError(t, err)
+		draft := AuditEventDraft{EventId: "draft-versioned", Category: AuditCategoryOperation, Action: "channel.update", ParamsJson: string(metadata)}
+		redactAuditDraftSecrets(&draft)
+		require.NotNil(t, draft.Other)
+		assert.NotContains(t, draft.ParamsJson, secret)
+		require.NotNil(t, draft.Other.Op)
+		assert.Equal(t, auditSecretMask, draft.Other.Op.Params["api_key"])
+	})
+
+	t.Run("invalid-json", func(t *testing.T) {
+		draft := AuditEventDraft{EventId: "draft-invalid", Category: AuditCategoryOperation, ParamsJson: `{"password":` + secret}
+		redactAuditDraftSecrets(&draft)
+		assert.NotContains(t, draft.ParamsJson, secret, "undecodable metadata must be replaced, never passed through")
+	})
+}
+
+// TestMaskCredentialUnifiedMask proves a scheme-qualified credential keeps only
+// its scheme and is masked whole, and that an already-masked header is accepted
+// unchanged (idempotent) so a repeated pass cannot resurrect a partial secret.
+func TestMaskCredentialUnifiedMask(t *testing.T) {
+	assert.Equal(t, "Bearer ***", common.MaskCredential("Bearer sk-live-abcdefghijklmnop"))
+	assert.Equal(t, "Bearer ***", common.MaskCredential("Bearer ***"))
+	assert.Equal(t, "Basic ***", common.MaskCredential("Basic dXNlcjpwYXNz"))
+	assert.Equal(t, "***", common.MaskCredential(""))
+	assert.Equal(t, "***", common.MaskCredential("x"))
+	assert.LessOrEqual(t, len(common.MaskCredential("Bearer sk-live-abcdefghijklmnop")), 128)
 }
 
 func currentAuditChainGeneration(ctx context.Context) (int64, error) {
