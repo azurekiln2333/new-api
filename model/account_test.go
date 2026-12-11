@@ -116,9 +116,9 @@ func TestAccountStoreDatabaseMatrix(t *testing.T) {
 				_, err = UpdateAccount(t.Context(), zero.Id, AccountInput{Notes: common.GetPointer("keep concurrent notes"), Priority: common.GetPointer(7)})
 				require.NoError(t, err)
 				replacement := map[string]common.RawMessage{
-					"access_token": common.RawMessage(`"synthetic-CAS-access"`),
+					"access_token":  common.RawMessage(`"synthetic-CAS-access"`),
 					"refresh_token": common.RawMessage(`"synthetic-CAS-refresh"`),
-					"custom": common.RawMessage(`{"large":9007199254740993,"enabled":false}`),
+					"custom":        common.RawMessage(`{"large":9007199254740993,"enabled":false}`),
 				}
 				updated, err := CompareAndSwapAccountCredentials(t.Context(), expected, replacement)
 				require.NoError(t, err)

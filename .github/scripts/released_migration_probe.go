@@ -2702,7 +2702,7 @@ func verifyAccountStoreMigration(phase string, shared bool, logTables []string) 
 			"credentials": "v1:c3ludGhldGljLW1pZ3JhdGlvbi1jaXBoZXJ0ZXh0", "extra": "{\"large\":9007199254740993}",
 			"import_data": "v1:c3ludGhldGljLWltcG9ydA==", "concurrency": 0, "priority": 0, "rate_multiplier": 0,
 			"status": "disabled", "schedulable": false, "auto_pause_on_expired": false, "expires_at": int64(1900000000),
-			"usage_snapshot": "{\"error_class\":\"auth\",\"message\":\"Access token expired\"}",
+			"usage_snapshot":   "{\"error_class\":\"auth\",\"message\":\"Access token expired\"}",
 			"usage_fetched_at": int64(1700000000), "created_time": int64(1700000000), "updated_time": int64(1700000001),
 		}
 		if err := model.DB.Table(table).Create(&row).Error; err != nil {

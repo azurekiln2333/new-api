@@ -70,7 +70,7 @@ func TestAccountDataImportExportPreservesSub2APIPayload(t *testing.T) {
 	require.NoError(t, err)
 	assert.JSONEq(t, string(want), string(actual))
 	exported.Type = "sub2api-bundle"
-	reimported, err := ImportAccountData(t.Context(), exported)
+	reimported, err := ImportAccountData(t.Context(), *exported)
 	require.NoError(t, err)
 	assert.Equal(t, 1, reimported.AccountCreated)
 	assert.Equal(t, 2, reimported.ProxyReused)
@@ -85,34 +85,34 @@ func TestAccountDataImportExportPreservesSub2APIPayload(t *testing.T) {
 
 func TestAccountUsagePureParsersKeepOnlyValidProviderWindows(t *testing.T) {
 	for _, scenario := range []struct {
-		name string
+		name  string
 		parse func([]byte, int64) (*AccountUsageSnapshot, error)
-		body string
-		want string
+		body  string
+		want  string
 	}{
 		{
-			name: "Claude drops null utilization and unknown fields",
+			name:  "Claude drops null utilization and unknown fields",
 			parse: ParseClaudeAccountUsage,
-			body: `{"five_hour":{"utilization":0,"resets_at":"2030-01-02T03:04:05Z"},"seven_day":{"utilization":null,"resets_at":"synthetic-reflected-secret"},"seven_day_opus":{"resets_at":"synthetic-reflected-secret"},"rate_limit":{"primary_window":{"used_percent":77}},"error_class":"synthetic-reflected-secret","message":"synthetic-reflected-secret","fetched_at":999}`,
-			want: `{"five_hour":{"utilization":0,"resets_at":"2030-01-02T03:04:05Z"},"fetched_at":100}`,
+			body:  `{"five_hour":{"utilization":0,"resets_at":"2030-01-02T03:04:05Z"},"seven_day":{"utilization":null,"resets_at":"synthetic-reflected-secret"},"seven_day_opus":{"resets_at":"synthetic-reflected-secret"},"rate_limit":{"primary_window":{"used_percent":77}},"error_class":"synthetic-reflected-secret","message":"synthetic-reflected-secret","fetched_at":999}`,
+			want:  `{"five_hour":{"utilization":0,"resets_at":"2030-01-02T03:04:05Z"},"fetched_at":100}`,
 		},
 		{
-			name: "Claude retains valid siblings and clears invalid reset text",
+			name:  "Claude retains valid siblings and clears invalid reset text",
 			parse: ParseClaudeAccountUsage,
-			body: `{"five_hour":{"utilization":-1},"seven_day":{"utilization":77.5,"resets_at":"synthetic-reflected-secret"},"seven_day_opus":null}`,
-			want: `{"seven_day":{"utilization":77.5},"fetched_at":100}`,
+			body:  `{"five_hour":{"utilization":-1},"seven_day":{"utilization":77.5,"resets_at":"synthetic-reflected-secret"},"seven_day_opus":null}`,
+			want:  `{"seven_day":{"utilization":77.5},"fetched_at":100}`,
 		},
 		{
-			name: "Codex drops null percent and foreign provider data",
+			name:  "Codex drops null percent and foreign provider data",
 			parse: ParseCodexAccountUsage,
-			body: `{"rate_limit":{"primary_window":{"used_percent":0,"limit_window_seconds":18000,"reset_at":1900000000},"secondary_window":{"used_percent":null,"limit_window_seconds":-1,"reset_at":-1}},"five_hour":{"utilization":55},"message":"synthetic-reflected-secret","fetched_at":999}`,
-			want: `{"rate_limit":{"primary_window":{"used_percent":0,"limit_window_seconds":18000,"reset_at":1900000000}},"fetched_at":100}`,
+			body:  `{"rate_limit":{"primary_window":{"used_percent":0,"limit_window_seconds":18000,"reset_at":1900000000},"secondary_window":{"used_percent":null,"limit_window_seconds":-1,"reset_at":-1}},"five_hour":{"utilization":55},"message":"synthetic-reflected-secret","fetched_at":999}`,
+			want:  `{"rate_limit":{"primary_window":{"used_percent":0,"limit_window_seconds":18000,"reset_at":1900000000}},"fetched_at":100}`,
 		},
 		{
-			name: "Codex retains valid secondary when primary metadata is invalid",
+			name:  "Codex retains valid secondary when primary metadata is invalid",
 			parse: ParseCodexAccountUsage,
-			body: `{"rate_limit":{"primary_window":{"used_percent":5,"limit_window_seconds":-1},"secondary_window":{"used_percent":12.5,"limit_window_seconds":604800,"reset_at":1900000000}}}`,
-			want: `{"rate_limit":{"secondary_window":{"used_percent":12.5,"limit_window_seconds":604800,"reset_at":1900000000}},"fetched_at":100}`,
+			body:  `{"rate_limit":{"primary_window":{"used_percent":5,"limit_window_seconds":-1},"secondary_window":{"used_percent":12.5,"limit_window_seconds":604800,"reset_at":1900000000}}}`,
+			want:  `{"rate_limit":{"secondary_window":{"used_percent":12.5,"limit_window_seconds":604800,"reset_at":1900000000}},"fetched_at":100}`,
 		},
 	} {
 		t.Run(scenario.name, func(t *testing.T) {
