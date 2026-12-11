@@ -841,8 +841,18 @@ test('disabled Keys are hidden by default and the browser preference reveals eac
   }
   expect(JSON.parse(localStorage.getItem('model-routing-preferences') ?? '{}'))
     .toMatchObject({ state: { showDisabledKeys: true } })
-  await act(async () => { await fixture.router.navigate({ to: '/models/metadata' }) })
-  await act(async () => { await fixture.router.navigate({ to: '/models/routing' }) })
+  await act(async () => {
+    await fixture.router.navigate({
+      to: '/models/$section',
+      params: { section: 'metadata' },
+    })
+  })
+  await act(async () => {
+    await fixture.router.navigate({
+      to: '/models/$section',
+      params: { section: 'routing' },
+    })
+  })
   const restored = await screen.findByRole('switch', { name: 'Show disabled Keys' })
   expect(restored).toBeChecked()
   await user.click(screen.getByRole('button', { name: 'Expand Keys for model-alpha' }))
@@ -986,12 +996,21 @@ test.each([
 })
 
 test('blocked browser storage keeps the disabled-Key filter usable without writing routing data', async () => {
-  const read = vi.spyOn(localStorage, 'getItem').mockImplementation(() => {
+  const read = vi.fn<Storage['getItem']>(() => {
     throw new DOMException('Storage is blocked', 'SecurityError')
   })
-  const write = vi.spyOn(localStorage, 'setItem').mockImplementation(() => {
+  const write = vi.fn<Storage['setItem']>(() => {
     throw new DOMException('Storage is blocked', 'QuotaExceededError')
   })
+  const storage: Storage = {
+    length: 0,
+    clear: vi.fn(),
+    getItem: read,
+    setItem: write,
+    key: () => null,
+    removeItem: vi.fn(),
+  }
+  vi.stubGlobal('localStorage', storage)
   await useModelRoutingPreferencesStore.persist.rehydrate()
   const fixture = renderModelsPage({
     order: { ...initialOrder, items: [visibilityRouteKeys.H0, visibilityRouteKeys.A] },
