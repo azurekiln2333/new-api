@@ -476,6 +476,16 @@ jobs:
 
       # These packages use process-wide fixtures. Keep them sequential against
       # the isolated service databases, and require configured external engines.
+      - name: Verify managed proxy stores on real SQLite, MySQL and PostgreSQL
+        if: ${{ !cancelled() && steps.integration_checkout.outcome == 'success' && steps.integration_setup_go.outcome == 'success' }}
+        shell: bash
+        run: |
+          : "${TEST_MYSQL_DSN:?Required proxy MySQL fixture DSN is missing}"
+          : "${TEST_POSTGRES_DSN:?Required proxy PostgreSQL fixture DSN is missing}"
+          # The suite explicitly visits sqlite/mysql/postgres and records each
+          # server version. Configured connection failures are fatal, not skips.
+          go test -p 1 -count=1 -v ./model -run '^TestProxyStoreDatabaseMatrix$'
+
       - name: Verify database contracts, channel settings and relay policies
         if: ${{ !cancelled() && steps.integration_checkout.outcome == 'success' && steps.integration_setup_go.outcome == 'success' }}
         env:
