@@ -26,18 +26,23 @@
 }
 
 .kiln-shell {
-  --kiln-paper: #09121d;
-  --kiln-ink: #eef0ea;
-  --kiln-soft: #bccbcb;
-  --kiln-celadon: #b4d2ca;
-  --kiln-line: rgb(224 238 232 / 19%);
-  --kiln-ember: #ffb35c;
+  --kiln-paper: #e9eef4;
+  --kiln-ink: #1a2330;
+  --kiln-soft: #465b70;
+  --kiln-celadon: #9fc6d8;
+  --kiln-line: rgb(39 65 88 / 20%);
+  --kiln-ember: #963d59;
+  --kiln-sky: #c4d7e3;
+  --kiln-glaze-opacity: 0.5;
+  --kiln-readout-surface: rgb(233 238 244 / 86%);
+  --kiln-action: #26455e;
+  --kiln-action-ink: #f0f5f8;
   --kiln-serif: 'Noto Serif SC', 'Songti SC', serif;
-  --kiln-latin: 'Instrument Serif', Georgia, serif;
-  --kiln-mono: 'JetBrains Mono', ui-monospace, monospace;
-  --foreground: #eef0ea;
-  --muted-foreground: #bccbcb;
-  --border: rgb(224 238 232 / 19%);
+  --kiln-latin: 'DM Serif Display', Georgia, serif;
+  --kiln-mono: 'IBM Plex Mono', ui-monospace, monospace;
+  --foreground: var(--kiln-ink);
+  --muted-foreground: var(--kiln-soft);
+  --border: var(--kiln-line);
   color: var(--kiln-ink);
   position: relative;
   isolation: isolate;
@@ -51,19 +56,39 @@
   inset: 0;
   pointer-events: none;
   content: '';
+  /* One viewport-anchored surface continues beneath hero and footer, even
+     when a configured footer changes the shell's total height. */
   background:
     radial-gradient(
-      ellipse at 76% 17%,
-      rgb(164 203 191 / 25%),
-      transparent 28%
+      ellipse 80vw 65svh at 78% 22svh,
+      rgb(159 198 216 / 32%),
+      transparent 75%
     ),
-    radial-gradient(ellipse at 32% 22%, rgb(61 119 184 / 90%), transparent 46%),
-    linear-gradient(180deg, #173d78 0%, #0c1c31 48rem, var(--kiln-paper) 76rem);
-  isolation: isolate;
+    radial-gradient(
+      ellipse 70vw 60svh at 14% 48svh,
+      rgb(185 79 108 / 14%),
+      transparent 75%
+    ),
+    linear-gradient(
+      180deg,
+      #233c56 0,
+      var(--kiln-sky) 42svh,
+      var(--kiln-paper) 100svh
+    );
 }
 
 .dark .kiln-shell {
-  --kiln-paper: #06090f;
+  --kiln-paper: #07101a;
+  --kiln-ink: #edf3f7;
+  --kiln-soft: #afc2d2;
+  --kiln-celadon: #8abbd0;
+  --kiln-line: rgb(210 229 241 / 20%);
+  --kiln-ember: #e3a1b7;
+  --kiln-sky: #243c50;
+  --kiln-glaze-opacity: 0.95;
+  --kiln-readout-surface: rgb(12 23 35 / 86%);
+  --kiln-action: #dcebf2;
+  --kiln-action-ink: #101c24;
 }
 
 .kiln-home {
@@ -73,12 +98,13 @@
 .kiln-hero {
   position: relative;
   display: flex;
-  min-height: max(800px, 100svh);
+  min-height: 0;
+  height: 100svh;
   flex-direction: column;
   justify-content: flex-end;
   isolation: isolate;
   overflow: hidden;
-  padding: 150px clamp(24px, 5vw, 88px) 36px;
+  padding: 88px clamp(24px, 5vw, 88px) 32px;
   background: transparent;
 }
 
@@ -90,10 +116,18 @@
   height: 100%;
   pointer-events: none;
   opacity: 0;
+  /* Fade the canvas itself, not into a second flat-colour overlay. Both sides
+     of the hero/footer join then expose the same shell at every x position. */
+  mask-image: linear-gradient(
+    180deg,
+    #000 12%,
+    rgb(0 0 0 / 60%) 48%,
+    transparent 96%
+  );
 }
 
 .kiln-glaze[data-ready='true'] {
-  opacity: 1;
+  opacity: var(--kiln-glaze-opacity);
 }
 
 .kiln-hero-shade {
@@ -103,17 +137,18 @@
   pointer-events: none;
   background:
     radial-gradient(
-      ellipse at 72% 48%,
-      rgb(255 106 43 / calc(var(--kiln-warmth, 0) * 16%)),
-      transparent 65%
+      ellipse at 70% 42%,
+      rgb(216 90 118 / calc(var(--kiln-warmth, 0) * 18%)),
+      transparent 62%
     ),
     linear-gradient(
       180deg,
-      rgb(6 9 15 / 36%),
-      transparent 30%,
-      rgb(6 9 15 / 12%) 56%,
-      var(--kiln-paper)
+      rgb(7 16 26 / 28%),
+      transparent 34%,
+      rgb(7 16 26 / 8%) 68%,
+      transparent
     );
+  mask-image: linear-gradient(180deg, #000 60%, transparent 100%);
 }
 
 .kiln-hero-content {
@@ -124,52 +159,48 @@
   width: 100%;
   max-width: 1600px;
   margin-inline: auto;
-  padding-block: 40px 78px;
+  flex: none;
 }
 
 .kiln-copy {
   min-width: 0;
 }
 
-.kiln-kicker,
 .kiln-eyebrow,
-.kiln-pointer-hint,
-.kiln-state,
-.kiln-readout-label,
-.kiln-age-unit {
+.kiln-state {
   font-family: var(--kiln-mono);
   font-weight: 400;
-  letter-spacing: 0.12em;
+  letter-spacing: 0.08em;
 }
 
-.kiln-kicker {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  margin: 0 0 26px;
-  color: var(--kiln-soft);
-  font-size: 10px;
-}
-
-.kiln-temperature-indicator,
 .kiln-status-dot {
   width: 6px;
   height: 6px;
   flex: none;
   border-radius: 50%;
   background: var(--kiln-ember);
-  box-shadow: 0 0 16px rgb(255 179 92 / 60%);
 }
 
 .kiln-title {
   margin: 0;
-  font-family: var(--kiln-serif);
-  font-size: clamp(60px, 7.8vw, 132px);
-  font-weight: 900;
-  letter-spacing: -0.045em;
-  line-height: 1.13;
-  text-shadow: 0 10px 60px rgb(6 9 15 / 30%);
+  font-family: var(--kiln-latin);
+  font-size: clamp(36px, 4.4vw, 72px);
+  font-weight: 400;
+  letter-spacing: -0.035em;
+  line-height: 1.1;
   text-wrap: balance;
+  overflow-wrap: anywhere;
+}
+
+.kiln-title:lang(zh),
+.kiln-title:lang(ja) {
+  font-family: var(--kiln-serif);
+  font-weight: 900;
+  line-height: 1.15;
+}
+
+.kiln-title:lang(zh) {
+  font-size: clamp(48px, 7vw, 104px);
 }
 
 .kiln-title > span {
@@ -177,9 +208,13 @@
 }
 
 .kiln-title-accent {
-  background: linear-gradient(100deg, #e8f0e8, #a9c7bf 55%, #88b9e4);
+  background: linear-gradient(100deg, #253f59, #2e4c66 55%, #6b304f);
   background-clip: text;
   color: transparent;
+}
+
+.dark .kiln-title-accent {
+  background-image: linear-gradient(100deg, #deedf6, #91b9d3 55%, #e9b4cd);
 }
 
 .kiln-description {
@@ -189,7 +224,7 @@
   font-size: clamp(19px, 2vw, 29px);
   line-height: 1.35;
   text-wrap: pretty;
-  color: #e0e7e4;
+  color: var(--kiln-soft);
 }
 
 .kiln-description em {
@@ -205,8 +240,8 @@
 }
 
 .kiln-actions .kiln-primary-action {
-  --primary: #e5eee8;
-  --primary-foreground: #101c24;
+  --primary: var(--kiln-action);
+  --primary-foreground: var(--kiln-action-ink);
   height: 46px;
   gap: 24px;
   padding-inline: 22px;
@@ -215,8 +250,8 @@
 }
 
 .kiln-actions .kiln-secondary-action {
-  --accent: rgb(224 238 232 / 14%);
-  --accent-foreground: #eef0ea;
+  --muted: var(--kiln-readout-surface);
+  --foreground: var(--kiln-ink);
   height: 46px;
   gap: 12px;
   padding-inline: 20px;
@@ -242,26 +277,24 @@
 
 .kiln-readout {
   display: grid;
-  gap: 12px;
-  padding: 22px;
+  gap: 14px;
+  min-width: 0;
+  padding: 20px;
   border: 1px solid var(--kiln-line);
-  border-radius: 14px;
-  background: rgb(6 9 15 / 24%);
-  backdrop-filter: blur(14px);
-}
-
-.kiln-readout-label {
-  color: var(--kiln-soft);
-  font-size: 9px;
+  border-inline-start: 3px solid var(--kiln-ember);
+  border-radius: 2px 20px 2px 20px;
+  background: var(--kiln-readout-surface);
+  backdrop-filter: blur(12px);
 }
 
 .kiln-temperature {
   display: flex;
   align-items: baseline;
   gap: 4px;
-  font-family: var(--kiln-latin);
+  font-family: var(--kiln-mono);
   font-variant-numeric: tabular-nums;
-  font-size: 64px;
+  font-size: 50px;
+  font-weight: 500;
   line-height: 1;
 }
 
@@ -271,39 +304,30 @@
 }
 
 .kiln-gauge {
-  height: 3px;
+  height: 8px;
   overflow: hidden;
-  border-radius: 999px;
+  border-radius: 1px;
   background: var(--kiln-line);
+  mask-image: repeating-linear-gradient(90deg, #000 0 8px, transparent 8px 12px);
 }
 
 .kiln-gauge > span {
   display: block;
   width: 60%;
   height: 100%;
-  background: linear-gradient(90deg, #3d77b8, var(--kiln-ember), #fff1db);
+  background: linear-gradient(90deg, #6d9fc0, var(--kiln-ember), #f1d4dd);
 }
 
 .kiln-state {
   font-size: 9px;
-  line-height: 1.7;
+  line-height: 1.6;
   color: var(--kiln-soft);
+  letter-spacing: 0.04em;
+  overflow-wrap: anywhere;
 }
 
 .kiln-state[data-hot='true'] {
   color: var(--kiln-ember);
-}
-
-.kiln-hero-bottom {
-  display: flex;
-  align-items: flex-end;
-  justify-content: space-between;
-  gap: 28px;
-  width: 100%;
-  max-width: 1600px;
-  margin-inline: auto;
-  padding-top: 26px;
-  border-top: 1px solid var(--kiln-line);
 }
 
 .kiln-eyebrow {
@@ -316,38 +340,23 @@
 }
 
 .kiln-age-timer {
-  display: flex;
-  gap: 14px;
-  margin-top: 12px;
+  display: block;
+  margin-top: 6px;
   font-family: var(--kiln-mono);
   font-variant-numeric: tabular-nums;
-}
-
-.kiln-age-part {
-  position: relative;
-  display: grid;
-  min-width: 42px;
-}
-
-.kiln-age-digits {
-  font-size: 22px;
-  line-height: 1.2;
-}
-
-.kiln-age-colon {
-  position: absolute;
-  top: 0;
-  left: -10px;
   color: var(--kiln-soft);
-  font-size: 18px;
-  opacity: 0.5;
+  font-size: 11px;
+  letter-spacing: 0.04em;
 }
 
-.kiln-age-unit {
-  margin-top: 5px;
-  color: var(--kiln-soft);
-  font-size: 8px;
-  letter-spacing: 0.03em;
+.kiln-age--compact .kiln-age-timer,
+.kiln-age--compact .kiln-age-unavailable {
+  margin: 0;
+  font-family: inherit;
+  font-size: clamp(10px, 2.8vw, 11px);
+  line-height: 1.6;
+  letter-spacing: 0;
+  white-space: nowrap;
 }
 
 .kiln-age-unavailable {
@@ -357,17 +366,9 @@
   font-size: 12px;
 }
 
-.kiln-pointer-hint {
-  max-width: 25em;
-  margin: 0;
-  color: var(--kiln-soft);
-  font-size: 9px;
-  line-height: 1.8;
-  text-align: right;
-}
-
 .kiln-footer {
   border-top: 0;
+  padding-top: 0;
   color: var(--kiln-ink);
   background: transparent;
 }
@@ -377,6 +378,7 @@
   padding-inline: clamp(24px, 5vw, 88px);
 }
 
+.kiln-footer .text-muted-foreground,
 .kiln-footer [class*='text-muted-foreground/'] {
   color: var(--kiln-soft);
 }
@@ -442,7 +444,7 @@
   height: 110px;
   margin: -55px;
   border-radius: 50%;
-  background: radial-gradient(circle, rgb(235 161 100 / 38%), transparent 68%);
+  background: radial-gradient(circle, rgb(216 90 118 / 38%), transparent 68%);
   opacity: 0;
 }
 
@@ -466,44 +468,36 @@
     grid-template-columns: minmax(0, 1fr) 180px;
     gap: 28px;
   }
-  .kiln-title {
-    font-size: clamp(54px, 7.3vw, 90px);
-  }
   .kiln-readout {
-    padding: 18px;
-  }
-  .kiln-readout-label {
-    font-size: 8px;
+    padding: 16px;
   }
   .kiln-temperature {
-    font-size: 55px;
+    font-size: 46px;
   }
 }
 
 @media (max-width: 640px) {
   .kiln-hero {
-    min-height: max(820px, 100svh);
-    padding: 125px 24px 30px;
+    padding: 88px 24px 24px;
   }
   .kiln-hero-content {
     grid-template-columns: minmax(0, 1fr);
-    gap: 30px;
-    padding-block: 38px;
-  }
-  .kiln-kicker {
-    margin-bottom: 22px;
+    gap: 24px;
   }
   .kiln-title {
-    font-size: clamp(42px, 12vw, 72px);
+    font-size: clamp(28px, min(8.4vw, 4.5svh), 38px);
+  }
+  .kiln-title:lang(zh) {
+    font-size: clamp(30px, min(10vw, 5.4svh), 48px);
   }
   .kiln-description {
     max-width: 24em;
-    font-size: 21px;
-    margin-top: 22px;
+    font-size: clamp(15px, 2.6svh, 19px);
+    margin-top: 18px;
   }
   .kiln-actions {
     gap: 10px;
-    margin-top: 26px;
+    margin-top: 20px;
   }
   .kiln-actions .kiln-primary-action,
   .kiln-actions .kiln-secondary-action {
@@ -518,14 +512,11 @@
     align-items: center;
     gap: 10px 18px;
     width: 100%;
-    padding: 16px 18px;
-  }
-  .kiln-readout-label {
-    grid-column: 1 / -1;
+    padding: 14px 18px;
   }
   .kiln-temperature {
     grid-row: span 2;
-    font-size: 48px;
+    font-size: 40px;
   }
   .kiln-temperature small {
     font-size: 18px;
@@ -534,22 +525,23 @@
     font-size: 8px;
     letter-spacing: 0.04em;
   }
-  .kiln-hero-bottom {
-    flex-direction: column;
-    align-items: flex-start;
-    gap: 22px;
+}
+
+@media (max-height: 560px) and (min-width: 641px) {
+  .kiln-hero {
+    padding-top: 80px;
+    padding-bottom: 20px;
   }
-  .kiln-age-timer {
-    gap: 12px;
+  .kiln-title,
+  .kiln-title:lang(zh) {
+    font-size: clamp(28px, 5.6svh, 40px);
   }
-  .kiln-age-part {
-    min-width: 40px;
+  .kiln-description {
+    margin-top: 14px;
+    font-size: 17px;
   }
-  .kiln-age-digits {
-    font-size: 21px;
-  }
-  .kiln-pointer-hint {
-    text-align: left;
+  .kiln-actions {
+    margin-top: 16px;
   }
 }
 

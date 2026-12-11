@@ -17,7 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { Link } from '@tanstack/react-router'
-import { Fragment, useMemo } from 'react'
+import { Fragment, useMemo, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { useStatus } from '@/hooks/use-status'
@@ -40,6 +40,7 @@ interface FooterProps {
   columns?: FooterColumnProps[]
   copyright?: string
   className?: string
+  footerAddon?: ReactNode
 }
 
 const NEW_API_FOOTER_ATTRIBUTION_KEY = [
@@ -241,6 +242,11 @@ export function Footer(props: FooterProps) {
               <ProjectAttribution currentYear={currentYear} inline />
             </div>
           </div>
+          {props.footerAddon && (
+            <div className='text-muted-foreground mt-3 text-center text-xs'>
+              {props.footerAddon}
+            </div>
+          )}
         </div>
       </footer>
     )
@@ -302,6 +308,11 @@ export function Footer(props: FooterProps) {
           </div>
           <ProjectAttribution currentYear={currentYear} />
         </div>
+        {props.footerAddon && (
+          <div className='text-muted-foreground mt-3 text-center text-xs'>
+            {props.footerAddon}
+          </div>
+        )}
       </div>
     </footer>
   )
