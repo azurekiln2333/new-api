@@ -76,6 +76,7 @@ import {
   handleToggleChannelHidden,
   isChannelEnabled,
   isMultiKeyChannel,
+  parseChannelSettings,
   resolveChannelAddressUrl,
   supportsChannelUpstreamPool,
 } from '../lib'
@@ -130,6 +131,8 @@ export function ChannelActions(props: {
 
   const isEnabled = isChannelEnabled(channel)
   const isMultiKey = isMultiKeyChannel(channel)
+  const noHealthProbes =
+    parseChannelSettings(channel.setting).no_health_probes === true
   const poolSupported = supportsChannelUpstreamPool(channel.type)
   const configuredAddress = resolveChannelAddressUrl(channel)
   const { data: defaultBaseURLs } = useQuery({
@@ -174,6 +177,7 @@ export function ChannelActions(props: {
       label: t('Test Connection'),
       icon: Gauge,
       primary: true,
+      hidden: noHealthProbes,
       disabled: isTesting,
       pending: isTesting,
       onAction: async () => {
@@ -200,6 +204,7 @@ export function ChannelActions(props: {
       icon: PlugZap,
       primary: card,
       menu: true,
+      hidden: noHealthProbes,
       onAction: () => {
         setCurrentRow(channel)
         setOpen('test-channel')

@@ -164,6 +164,8 @@ export interface ChannelSettings {
   proxy?: string
   pass_through_body_enabled?: boolean
   responses_websocket_enabled?: boolean
+  /** Skips automatic/all-channel health tests; normal traffic is unchanged. */
+  no_health_probes?: boolean
   /**
    * Refuses recognized goal-triggered turns, such as Codex automatic goal
    * continuations. Only turns carrying the canonical turn_trigger signal are

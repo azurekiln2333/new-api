@@ -325,6 +325,7 @@ export const channelFormSchema = z
     model_id_case_insensitive: z
       .enum(['inherit', 'enabled', 'disabled'])
       .optional(),
+    no_health_probes: z.boolean().optional(),
     deny_goal: z.boolean().optional(),
     avoid_after_429_enabled: z.boolean().optional(),
     avoid_after_429_threshold: z.number().optional(),
@@ -665,6 +666,7 @@ export const CHANNEL_FORM_DEFAULT_VALUES: ChannelFormValues = {
   pass_through_body_enabled: false,
   responses_websocket_enabled: false,
   model_id_case_insensitive: 'inherit',
+  no_health_probes: false,
   deny_goal: false,
   avoid_after_429_enabled: false,
   avoid_after_429_threshold: channel429AvoidLimits.threshold_default,
@@ -729,6 +731,7 @@ export function transformChannelToFormDefaults(
     pass_through_body_enabled: false,
     responses_websocket_enabled: false,
     model_id_case_insensitive: 'inherit' as 'inherit' | 'enabled' | 'disabled',
+    no_health_probes: false,
     deny_goal: false,
     avoid_after_429_enabled: false,
     avoid_after_429_threshold: channel429AvoidLimits.threshold_default,
@@ -775,6 +778,7 @@ export function transformChannelToFormDefaults(
         responses_websocket_enabled:
           parsed.responses_websocket_enabled === true,
         model_id_case_insensitive: 'inherit',
+        no_health_probes: parsed.no_health_probes === true,
         deny_goal: parsed.deny_goal === true,
         avoid_after_429_enabled: parsed.avoid_after_429_enabled === true,
         avoid_after_429_threshold:
@@ -966,6 +970,7 @@ export function buildSettingJSON(formData: ChannelFormValues): string {
     thinking_to_content: formData.thinking_to_content || false,
     proxy: formData.proxy?.trim() || '',
     pass_through_body_enabled: formData.pass_through_body_enabled === true,
+    no_health_probes: formData.no_health_probes === true,
     deny_goal: formData.deny_goal === true,
     // Legacy settings acquire no new opt-in fields.
     avoid_after_429_enabled:
