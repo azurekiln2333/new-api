@@ -554,6 +554,13 @@ func UpdateChannelConfigAtomic(channelID int, edit ChannelConfigEdit) (*Channel,
 			if err := tx.Model(&Channel{}).Where("id = ?", channelID).Omit("hidden").Updates(&stored).Error; err != nil {
 				return err
 			}
+			// Struct updates omit zero strings. Persist a cleared catalog before
+			// deriving abilities and publishing the committed row in this transaction.
+			if stored.Models == "" && baseline.Models != "" {
+				if err := tx.Model(&Channel{}).Where("id = ?", channelID).Update("models", "").Error; err != nil {
+					return err
+				}
+			}
 		} else if len(updates) > 0 {
 			if err := tx.Model(&Channel{}).Where("id = ?", channelID).Updates(updates).Error; err != nil {
 				return err

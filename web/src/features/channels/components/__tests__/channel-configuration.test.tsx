@@ -67,6 +67,271 @@ import { ChannelMutateDrawer } from '../drawers/channel-mutate-drawer'
 
 const originalAuth = useAuthStore.getState().auth
 
+test.each(['create', 'edit'])(
+  'optional channel models accept an empty %s form without weakening other validation',
+  (mode) => {
+    const values = {
+      ...transformChannelToFormDefaults(editingChannel),
+      key: mode === 'create' ? 'optional-create-key' : '',
+      models: '',
+    }
+    const parsed = channelFormSchema.safeParse(values)
+    expect(parsed.success).toBe(true)
+    if (parsed.success) expect(parsed.data.models).toBe('')
+    for (const invalid of [
+      { name: '', field: 'name' },
+      { group: [], field: 'group' },
+      { model_mapping: '{', field: 'model_mapping' },
+      { proxy: 'invalid-proxy', field: 'proxy' },
+    ]) {
+      const result = channelFormSchema.safeParse({ ...values, ...invalid })
+      expect(result.success).toBe(false)
+      if (!result.success) {
+        expect(result.error.issues).toContainEqual(
+          expect.objectContaining({ path: [invalid.field] })
+        )
+      }
+    }
+    for (const models of [null, [], 0]) {
+      expect(channelFormSchema.safeParse({ ...values, models }).success).toBe(
+        false
+      )
+    }
+  }
+)
+
+test.each(['', 'custom-model,second-model'])(
+  'optional channel models serialize %j as an explicit string on create and update',
+  (models) => {
+    const values = {
+      ...transformChannelToFormDefaults(editingChannel),
+      key: 'optional-create-key',
+      models,
+      model_mapping: '{"custom-model":"Exact-Upstream"}',
+    }
+    const payloads = [
+      transformFormDataToCreatePayload(values).channel,
+      transformFormDataToUpdatePayload(values, editingChannel.id),
+    ]
+    for (const payload of payloads) {
+      expect(payload).toHaveProperty('models', models)
+      expect(JSON.parse(JSON.stringify(payload))).toHaveProperty(
+        'models',
+        models
+      )
+      expect(payload.group).toBe('default')
+      expect(payload.model_mapping).toBe(values.model_mapping)
+      expect(
+        transformChannelToFormDefaults({
+          ...editingChannel,
+          ...payload,
+          models,
+        }).models
+      ).toBe(models)
+    }
+  }
+)
+
+test('optional channel models show Ready for a valid empty catalog while missing credentials remain incomplete', () => {
+  const values = {
+    ...transformChannelToFormDefaults(editingChannel),
+    key: 'optional-create-key',
+    models: '',
+  }
+  expect(
+    getChannelConfigurationState(values, {}, false).sections.connection
+  ).toBe('ready')
+  expect(
+    getChannelConfigurationState({ ...values, key: '' }, {}, true).sections
+      .connection
+  ).toBe('ready')
+  expect(
+    getChannelConfigurationState({ ...values, key: '' }, {}, false).sections
+      .connection
+  ).toBe('idle')
+  expect(
+    getChannelConfigurationState(values, { models: { type: 'server' } }, true)
+      .sections.connection
+  ).toBe('error')
+})
+
+test('optional channel models create an empty catalog and reopen it without selecting suggested models', async () => {
+  pluginOptions = []
+  const post = vi
+    .spyOn(api, 'post')
+    .mockImplementation(async (url, payload) => {
+      expect(url).toBe('/api/channel')
+      const channel = (payload as { channel: { name: string; models: string } })
+        .channel
+      editingChannel = {
+        ...editingChannel,
+        name: channel.name,
+        models: channel.models,
+      }
+      return { data: { success: true, data: { ids: [editingChannel.id] } } }
+    })
+  const user = userEvent.setup()
+  const view = render(<ConfigurationHarness />)
+  await user.click(screen.getByRole('option', { name: 'OpenAI Built-in #1' }))
+  fireEvent.change(screen.getByLabelText('Name *'), {
+    target: { value: 'Optional catalog' },
+  })
+  fireEvent.change(screen.getByLabelText('API Key *'), {
+    target: { value: 'optional-create-key' },
+  })
+  const models = screen.getByRole('group', { name: 'Models' })
+  expect(within(models).getByText('Models', { exact: true })).toHaveTextContent(
+    /^Models$/
+  )
+  const picker = within(models).getByRole('combobox', {
+    name: 'Select models or add custom ones',
+  })
+  expect(picker).toHaveValue('')
+  await user.click(screen.getByRole('button', { name: 'Create Channel' }))
+  await waitFor(() => expect(post).toHaveBeenCalledTimes(1))
+  expect(post.mock.calls[0]?.[1]).toMatchObject({
+    mode: 'single',
+    channel: { name: 'Optional catalog', models: '', group: 'default' },
+  })
+  await waitFor(() =>
+    expect(
+      screen.queryByRole('dialog', { name: 'Create Channel' })
+    ).not.toBeInTheDocument()
+  )
+  view.rerender(<ConfigurationHarness currentRow={editingChannel} />)
+  await user.click(screen.getByRole('button', { name: 'Open channel' }))
+  await screen.findByDisplayValue('Optional catalog')
+  const reopened = within(screen.getByRole('group', { name: 'Models' }))
+  expect(reopened.getByRole('combobox')).toHaveValue('')
+  expect(
+    reopened.queryByRole('button', { name: /^custom-model$/ })
+  ).not.toBeInTheDocument()
+  expect(screen.getByRole('button', { name: 'Clear All' })).toBeDisabled()
+})
+
+test.each(['root', 'routing operator'])(
+  'optional channel models clear and reopen for %s without changing saved mapping or credentials',
+  async (actor) => {
+    pluginOptions = []
+    editingChannel.model_mapping = '{"custom-model":"Exact-Upstream"}'
+    if (actor === 'routing operator') {
+      useAuthStore.setState({
+        auth: {
+          ...originalAuth,
+          user: {
+            id: 10,
+            username: 'operator',
+            role: ROLE.ADMIN,
+            permissions: {
+              admin_permissions: {
+                channel: { read: true, write: true, operate: true },
+              },
+            },
+          },
+        },
+      })
+    }
+    const put = vi
+      .spyOn(api, 'put')
+      .mockImplementation(async (_url, payload) => {
+        const update = payload as Partial<Channel>
+        editingChannel = channelSchema.parse({
+          ...editingChannel,
+          ...update,
+          // The server keeps an existing scalar when its wire value is null.
+          other: update.other ?? editingChannel.other,
+        })
+        return { data: { success: true } }
+      })
+    const user = userEvent.setup()
+    render(<ConfigurationHarness currentRow={editingChannel} />)
+    await screen.findByDisplayValue('Existing channel')
+    expect(screen.getByRole('button', { name: 'custom-model' })).toBeVisible()
+    await user.click(screen.getByRole('button', { name: 'Clear All' }))
+    expect(
+      within(screen.getByRole('group', { name: 'Models' })).queryByRole(
+        'button',
+        { name: /^custom-model$/ }
+      )
+    ).not.toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Update Channel' }))
+    const confirmation = await screen.findByRole('alertdialog', {
+      name: 'Models not in list, may fail to invoke',
+    })
+    await user.click(
+      within(confirmation).getByRole('button', { name: 'Submit directly' })
+    )
+    await waitFor(() => expect(put).toHaveBeenCalledTimes(1))
+    expect(put.mock.calls[0]?.[1]).toMatchObject({
+      id: 42,
+      models: '',
+      group: 'default',
+      model_mapping: '{"custom-model":"Exact-Upstream"}',
+    })
+    expect(put.mock.calls[0]?.[1]).not.toHaveProperty('key')
+    if (actor === 'routing operator') {
+      expect(put.mock.calls[0]?.[1]).not.toHaveProperty('setting')
+      expect(put.mock.calls[0]?.[1]).not.toHaveProperty('settings')
+      expect(put.mock.calls[0]?.[1]).not.toHaveProperty('base_url')
+    }
+    await waitFor(() =>
+      expect(
+        screen.queryByRole('dialog', { name: 'Edit Channel' })
+      ).not.toBeInTheDocument()
+    )
+    await user.click(screen.getByRole('button', { name: 'Open channel' }))
+    await screen.findByDisplayValue('Existing channel')
+    const reopened = within(screen.getByRole('group', { name: 'Models' }))
+    expect(reopened.getByRole('combobox')).toHaveValue('')
+    expect(reopened.queryByRole('button', { name: 'custom-model' })).toBeNull()
+    expect(screen.getByRole('button', { name: 'Clear All' })).toBeDisabled()
+    expect(editingChannel.model_mapping).toBe(
+      '{"custom-model":"Exact-Upstream"}'
+    )
+    expect(editingChannel.base_url).toBe('https://saved.example')
+  }
+)
+
+test.each(['cancel', 'failed save'])(
+  'optional channel models preserve saved data after %s of a clear',
+  async (outcome) => {
+    pluginOptions = []
+    const put = vi.spyOn(api, 'put').mockResolvedValue({
+      data: { success: false, message: 'Update failed' },
+    })
+    const user = userEvent.setup()
+    render(<ConfigurationHarness currentRow={editingChannel} />)
+    await screen.findByDisplayValue('Existing channel')
+    await user.click(screen.getByRole('button', { name: 'Clear All' }))
+    if (outcome === 'failed save') {
+      await user.click(screen.getByRole('button', { name: 'Update Channel' }))
+      await waitFor(() => expect(put).toHaveBeenCalledTimes(1))
+      await waitFor(() =>
+        expect(
+          screen.getByRole('button', { name: 'Update Channel' })
+        ).toBeEnabled()
+      )
+      expect(screen.getByRole('dialog', { name: 'Edit Channel' })).toBeVisible()
+      expect(
+        within(screen.getByRole('group', { name: 'Models' })).getByRole(
+          'combobox'
+        )
+      ).toHaveValue('')
+    }
+    await user.click(screen.getByRole('button', { name: 'Cancel' }))
+    await waitFor(() =>
+      expect(
+        screen.queryByRole('dialog', { name: 'Edit Channel' })
+      ).not.toBeInTheDocument()
+    )
+    await user.click(screen.getByRole('button', { name: 'Open channel' }))
+    await screen.findByDisplayValue('Existing channel')
+    expect(screen.getByRole('button', { name: 'custom-model' })).toBeVisible()
+    expect(editingChannel.models).toBe('custom-model')
+    if (outcome === 'cancel') expect(put).not.toHaveBeenCalled()
+  }
+)
+
 test.each([1, 2])(
   '429 avoidance threshold %s persists through create, update and reopen',
   (threshold) => {
