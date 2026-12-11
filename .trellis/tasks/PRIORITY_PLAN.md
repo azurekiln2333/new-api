@@ -2,6 +2,12 @@
 
 Unified priority queue across all 5 teams in workspace `wAC`. All builds, unit tests, `GOMAXPROCS=2` benchmarks, Playwright E2E, and 3-DB (SQLite/MySQL/PostgreSQL) verifications run in **GitHub Actions only**.
 
+> **MANDATORY ACCESS-CONTROL RED LINE (OWASP ASVS)**:
+> - **Credential Management (`/api/account/*`, `/api/account/oauth/*`, `/api/cpa/*`, CNB org/config APIs)** AND **IP/Proxy Management (`/api/proxy/*`, Clash subscriptions, mihomo settings)** MUST be **strictly Root-only (`middleware.RootAuth()` + `middleware.DisableCache()`)** on the backend — NEVER accessible to regular users or non-root admins.
+> - Frontend routes and sidebar menu items for Credentials/Accounts and IP/Proxies MUST be hidden from non-root users AND guarded at the route level (never relying on UI hiding alone).
+> - Every PR adding or extending credential or proxy routes MUST include server-side negative authorization tests proving unauthenticated requests return `401` and normal users / non-root admins receive `403 Forbidden` with zero secret leakage.
+> - Reuse shared infrastructure across all consolidated platforms (`common/secret_box.go`, `accounts`, `proxies`, `/api/account/oauth/{start,poll,complete}`, `account_pool`) so one `new-api` binary replaces all standalone `*2api` / `sub2api` / `CPA` services.
+
 ---
 
 ## P0 — Immediate Production Relief (2C2G CPU Overload)
