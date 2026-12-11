@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -82,16 +83,43 @@ func ImportAccountData(ctx context.Context, payload AccountDataPayload) (Account
 	result := AccountDataImportResult{}
 	if payload.Type != "" && payload.Type != "sub2api-data" && payload.Type != "sub2api-bundle" ||
 		payload.Version != 0 && payload.Version != 1 || payload.Proxies == nil || payload.Accounts == nil ||
-		len(payload.Proxies) > 1000 || len(payload.Accounts) == 0 || len(payload.Accounts) > 1000 {
+		len(payload.Proxies) > 1000 || len(payload.Accounts) > 1000 {
 		return result, ErrAccountDataInvalid
 	}
 	if _, err := common.SealSecret(nil, "accounts/import-check"); err != nil {
 		return result, err
 	}
-	// Reuse is measured against existing encrypted import escrow. No proxy
-	// clients or runtime routing are introduced by this child.
+	// Independent encrypted inventory survives failed or deleted accounts. Keep
+	// reading legacy per-account escrow so imports made before this table exists
+	// remain reusable; no proxy clients or runtime routing are introduced here.
 	known := make(map[string]bool)
 	storedProxies := make(map[string]AccountDataProxy)
+	persisted := make(map[string]AccountDataProxy)
+	for afterID := 0; ; {
+		rows, err := model.ListAccountProxyEscrows(ctx, afterID, 1000)
+		if err != nil {
+			return result, err
+		}
+		for i := range rows {
+			raw, err := rows[i].OpenPayload()
+			if err != nil {
+				return result, err
+			}
+			var proxy AccountDataProxy
+			if common.Unmarshal(raw, &proxy) != nil || proxy.ProxyKey == "" {
+				clear(raw)
+				return result, common.ErrSecretBoxInvalid
+			}
+			clear(raw)
+			known[proxy.ProxyKey] = true
+			storedProxies[proxy.ProxyKey] = proxy
+			persisted[proxy.ProxyKey] = proxy
+			afterID = rows[i].Id
+		}
+		if len(rows) < 1000 {
+			break
+		}
+	}
 	for offset := 0; ; offset += 1000 {
 		rows, total, err := model.ListAccounts(ctx, model.AccountFilter{}, offset, 1000)
 		if err != nil {
@@ -109,8 +137,10 @@ func ImportAccountData(ctx context.Context, payload AccountDataPayload) (Account
 			}
 			clear(raw)
 			for _, proxy := range state.Proxies {
-				known[proxy.ProxyKey] = true
-				storedProxies[proxy.ProxyKey] = proxy
+				if _, exists := storedProxies[proxy.ProxyKey]; !exists {
+					known[proxy.ProxyKey] = true
+					storedProxies[proxy.ProxyKey] = proxy
+				}
 			}
 		}
 		if offset+len(rows) >= int(total) || len(rows) == 0 {
@@ -119,6 +149,9 @@ func ImportAccountData(ctx context.Context, payload AccountDataPayload) (Account
 	}
 	available := make(map[string]bool, len(payload.Proxies))
 	for _, item := range payload.Proxies {
+		if err := ctx.Err(); err != nil {
+			return result, err
+		}
 		if strings.TrimSpace(item.Host) == "" || strings.ContainsRune(item.Host, '\x00') || item.Port < 1 || item.Port > 65535 ||
 			!slices.Contains([]string{"http", "https", "socks5", "socks5h"}, item.Protocol) ||
 			!slices.Contains([]string{"", "active", "inactive", "disabled", "expired"}, item.Status) {
@@ -129,19 +162,46 @@ func ImportAccountData(ctx context.Context, payload AccountDataPayload) (Account
 		if item.ProxyKey == "" {
 			item.ProxyKey = fmt.Sprintf("%s|%s|%d|%s|%s", strings.TrimSpace(item.Protocol), strings.TrimSpace(item.Host), item.Port, strings.TrimSpace(item.Username), strings.TrimSpace(item.Password))
 		}
-		if known[item.ProxyKey] || available[item.ProxyKey] {
+		raw, err := common.Marshal(item)
+		if err != nil {
+			result.ProxyFailed++
+			result.Errors = append(result.Errors, AccountDataImportError{Kind: "proxy", Message: "Invalid proxy data"})
+			continue
+		}
+		previous, saved := persisted[item.ProxyKey]
+		previousRaw, _ := common.Marshal(previous)
+		unchanged := saved && string(previousRaw) == string(raw)
+		clear(previousRaw)
+		created := false
+		if !unchanged {
+			_, created, err = model.StoreAccountProxyEscrow(ctx, item.ProxyKey, raw)
+		}
+		clear(raw)
+		if err != nil {
+			result.ProxyFailed++
+			result.Errors = append(result.Errors, AccountDataImportError{Kind: "proxy", Message: "Account storage is unavailable"})
+			continue
+		}
+		if known[item.ProxyKey] || available[item.ProxyKey] || !created {
 			result.ProxyReused++
 		} else {
 			result.ProxyCreated++
 		}
 		available[item.ProxyKey] = true
 		storedProxies[item.ProxyKey] = item
+		persisted[item.ProxyKey] = item
 	}
 	proxiesByName := make(map[string]AccountDataProxy, len(storedProxies))
-	for _, proxy := range storedProxies {
-		if proxy.Name != "" {
-			proxiesByName[proxy.Name] = proxy
+	ambiguousNames := make(map[string]bool)
+	for _, key := range slices.Sorted(maps.Keys(storedProxies)) {
+		proxy := storedProxies[key]
+		if proxy.Name == "" {
+			continue
 		}
+		if previous, exists := proxiesByName[proxy.Name]; exists && previous.ProxyKey != proxy.ProxyKey {
+			ambiguousNames[proxy.Name] = true
+		}
+		proxiesByName[proxy.Name] = proxy
 	}
 	for _, item := range payload.Accounts {
 		if err := ctx.Err(); err != nil {
@@ -161,13 +221,31 @@ func ImportAccountData(ctx context.Context, payload AccountDataPayload) (Account
 		if item.ProxyKey != nil {
 			proxy = storedProxies[*item.ProxyKey]
 		}
-		for proxy.ProxyKey != "" && !seen[proxy.ProxyKey] {
+		invalidChain := false
+		for proxy.ProxyKey != "" {
+			if seen[proxy.ProxyKey] {
+				invalidChain = true
+				break
+			}
 			seen[proxy.ProxyKey] = true
 			accountProxies = append(accountProxies, proxy)
 			if proxy.BackupProxyName == "" {
 				break
 			}
-			proxy = proxiesByName[proxy.BackupProxyName]
+			// A display name is not a credential identity. Reject a referenced
+			// ambiguous/missing backup rather than selecting one by map order,
+			// lexical key, import arrival or a changed stored account's priority.
+			backup, exists := proxiesByName[proxy.BackupProxyName]
+			if !exists || ambiguousNames[proxy.BackupProxyName] {
+				invalidChain = true
+				break
+			}
+			proxy = backup
+		}
+		if invalidChain {
+			result.AccountFailed++
+			result.Errors = append(result.Errors, AccountDataImportError{Kind: "account", Message: "Invalid proxy data"})
+			continue
 		}
 		original := item
 		original.Credentials, original.Extra = nil, nil

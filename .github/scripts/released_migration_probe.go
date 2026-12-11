@@ -207,6 +207,7 @@ func main() {
 	verifyChannelCapacityMigration(phase, shared, logTables)
 	verifyAccountStoreMigration(phase, shared, logTables)
 	verifyCPASettingsMigration(phase, shared, logTables)
+	verifyAccountProxyEscrowMigration(phase, shared, logTables)
 
 	if phase == "seed" {
 		if _, err := os.Stat(allocationManifestPath()); !os.IsNotExist(err) {
@@ -2817,6 +2818,78 @@ func verifyCPASettingsMigration(phase string, shared bool, logTables []string) {
 		}
 	}
 	fmt.Printf("verified CPA settings phase=%s sealed_value_and_pending_rejected_gate_preserved=true primary_only=true\n", phase)
+}
+
+// Keep this additive inventory probe buildable in releases before account
+// imports existed. All secret-bearing rows are synthetic physical fixtures.
+func verifyAccountProxyEscrowMigration(phase string, shared bool, logTables []string) {
+	const table = "account_proxy_escrows"
+	path := os.Getenv("REDEMPTION_INDEX_MANIFEST") + ".account-proxy-escrows.json"
+	if !shared && slices.Contains(logTables, table) {
+		fail("account proxy escrow must exist only in the primary database")
+	}
+	exists := model.DB.Migrator().HasTable(table)
+	if phase == "seed" {
+		var snapshot *migrationTableSnapshot
+		if exists {
+			current := readMigrationTable(table)
+			snapshot = &current
+		}
+		encoded, err := common.Marshal(snapshot)
+		if err != nil || os.WriteFile(path, encoded, 0o600) != nil {
+			fail("write released account proxy escrow manifest")
+		}
+		return
+	}
+	if !exists {
+		fail("current startup did not create account proxy escrow")
+	}
+	first := strings.HasSuffix(phase, "-first")
+	before := readMigrationTable(table)
+	var previous *migrationTableSnapshot
+	if phase != "fresh-first" {
+		encoded, err := os.ReadFile(path)
+		if err != nil || common.Unmarshal(encoded, &previous) != nil {
+			fail("read prior account proxy escrow manifest")
+		}
+	}
+	if previous != nil {
+		assertMigrationTable(*previous, before, 0)
+		if !first && !reflect.DeepEqual(*previous, before) {
+			fail("second startup changed account proxy escrow rows, schema or indexes")
+		}
+	}
+	for _, name := range []string{"key_fingerprint", "payload", "created_time"} {
+		if !slices.Contains(before.Columns, name) {
+			fail("account proxy escrow is missing %s", name)
+		}
+	}
+	for _, column := range readRequestErrorMonitorMigrationColumns(table) {
+		if column.Name == "payload" && !strings.EqualFold(column.DatabaseType, "text") {
+			fail("account proxy escrow payload must use TEXT")
+		}
+	}
+	if !slices.ContainsFunc(before.Indexes, func(index migrationIndexSnapshot) bool {
+		return index.UniqueKnown && index.Unique && slices.Equal(index.Columns, []string{"key_fingerprint"})
+	}) {
+		fail("account proxy escrow must retain unique keyed identity")
+	}
+	if first {
+		row := map[string]any{"key_fingerprint": strings.Repeat("a", 64), "payload": "v1:" + strings.Repeat("b", 60000), "created_time": int64(1700000000)}
+		if model.DB.Table(table).Create(&row).Error != nil {
+			fail("seed synthetic account proxy escrow migration row")
+		}
+		current := readMigrationTable(table)
+		assertMigrationConstraints(current)
+		if !reflect.DeepEqual(current, readMigrationTable(table)) {
+			fail("account proxy escrow constraint probe changed the stored row")
+		}
+		encoded, err := common.Marshal(current)
+		if err != nil || os.WriteFile(path, encoded, 0o600) != nil {
+			fail("write first account proxy escrow manifest")
+		}
+	}
+	fmt.Printf("verified account proxy escrow phase=%s primary_only=true ciphertext_identity_preserved=true\n", phase)
 }
 
 func fail(format string, args ...any) {
