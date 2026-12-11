@@ -28,7 +28,7 @@ for (const viewport of [
 
     test('keeps affinity before long Key names and preserves full-value inspection and its cache action', async ({ page }, testInfo) => {
       test.setTimeout(120_000)
-      const credential = 'r47-fictional-loopback-upstream-key'
+      const credential = 'r47fictionalloopbackupstreamkey'
       let upstreamCalls = 0
       const provider = createServer((request, response) => {
         request.resume()

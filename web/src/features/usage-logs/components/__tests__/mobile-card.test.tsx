@@ -971,7 +971,7 @@ it.each([
     expect(
       Boolean(
         indicator.compareDocumentPosition(key) &
-          Node.DOCUMENT_POSITION_FOLLOWING
+        Node.DOCUMENT_POSITION_FOLLOWING
       ),
       'The affinity action must precede the Key name, including long-name and fallback labels'
     ).toBe(true)
@@ -986,7 +986,7 @@ it.each([
     const stats = await screen.findByRole('dialog', {
       name: 'Channel Affinity: Upstream Cache Hit',
     })
-    expect(within(stats).getByText(affinity.rule_name)).toBeVisible()
+    expect(await within(stats).findByText(affinity.rule_name)).toBeVisible()
     expect(within(stats).getByText(affinity.selected_group)).toBeVisible()
     expect(within(stats).getByText(affinity.key_fp)).toBeVisible()
     expect(api.get).toHaveBeenCalledWith(
@@ -1026,13 +1026,15 @@ it('R47 keeps affinity keyboard activation, channel copying and retry inspection
       }),
     },
   ])
-  const indicator = within(row).getByRole('button', { name: 'Channel Affinity' })
+  const indicator = within(row).getByRole('button', {
+    name: 'Channel Affinity',
+  })
   act(() => indicator.focus())
   await user.keyboard('{Enter}')
   const stats = await screen.findByRole('dialog', {
     name: 'Channel Affinity: Upstream Cache Hit',
   })
-  expect(within(stats).getByText('Keyboard rule')).toBeVisible()
+  expect(await within(stats).findByText('Keyboard rule')).toBeVisible()
   expect(
     screen.queryByRole('dialog', { name: /^Log Details/ })
   ).not.toBeInTheDocument()
