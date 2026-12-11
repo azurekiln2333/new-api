@@ -1818,7 +1818,7 @@ export function MultiKeyManageDialog({
     const singleKeyContent = (
       <div ref={bodyRef} tabIndex={-1} className='grid gap-4 outline-none'>
         <div className='grid gap-1'>
-          <Label>{t('Allocation ID')}</Label>
+          <Label>{t('Key ID')}</Label>
           <span className='font-mono text-sm'>{singleKeyStatus.id || '-'}</span>
         </div>
         <div className='grid gap-2'>
@@ -1961,7 +1961,7 @@ export function MultiKeyManageDialog({
             if (!next && open) bodyRef.current?.focus()
           }}
           title={t('Key concurrency limit')}
-          description={`${t('Allocation ID')}: ${singleKeyStatus.id || '-'}`}
+          description={`${t('Key ID')}: ${singleKeyStatus.id || '-'}`}
         >
           <MultiKeyConcurrencyEditor
             key={`${currentRow.id}:${singleKeyStatus.id}:${singleKeyStatus.rev}`}
