@@ -2262,7 +2262,11 @@ test('editing opens the shared configuration and omits an unchanged key on updat
   expect(await screen.findByDisplayValue('Existing channel')).toBeVisible()
   expect(screen.queryByLabelText('Type *')).not.toBeInTheDocument()
   expect(screen.getByRole('button', { name: 'Change provider' })).toBeVisible()
-  expect(screen.getAllByRole('tab')).toHaveLength(4)
+  expect(
+    within(
+      screen.getByRole('tablist', { name: 'Channel configuration' })
+    ).getAllByRole('tab')
+  ).toHaveLength(4)
   expect(
     screen.getByRole('tab', { name: /Connection & Models/ })
   ).toHaveAccessibleName(/Ready/)
@@ -3015,6 +3019,265 @@ test('ordinary edits discover models with saved settings and keep removed draft 
   expect(screen.getByRole('checkbox', { name: 'manual-draft' })).toBeChecked()
   expect(screen.getAllByRole('dialog')).toHaveLength(1)
   expect(post).not.toHaveBeenCalled()
+  expect(put).not.toHaveBeenCalled()
+})
+
+test('channel model JSON edits round-trip through the picker and save the identical comma-separated payload', async () => {
+  const user = userEvent.setup()
+  const put = vi
+    .spyOn(api, 'put')
+    .mockResolvedValue({ data: { success: true } })
+  const payloads: unknown[] = []
+
+  for (const mode of ['picker', 'json']) {
+    render(<ConfigurationHarness currentRow={editingChannel} />)
+    await screen.findByDisplayValue('Existing channel')
+    const models = within(screen.getByRole('group', { name: 'Models' }))
+    if (mode === 'picker') {
+      const input = models.getByRole('combobox', {
+        name: 'Select models or add custom ones',
+      })
+      await user.type(input, 'manual-model,')
+      if (input.getAttribute('aria-expanded') === 'true') {
+        await user.keyboard('{Escape}')
+      }
+    } else {
+      const jsonTab = models.getByRole('tab', { name: 'JSON' })
+      jsonTab.focus()
+      await user.keyboard('{Enter}')
+      expect(jsonTab).toHaveAttribute('aria-selected', 'true')
+      const json = models.getByRole('textbox', { name: 'Models' })
+      expect(json).toHaveValue('[\n  "custom-model"\n]')
+      fireEvent.input(json, {
+        target: { value: '["custom-model", "manual-model"]' },
+      })
+      await user.click(models.getByRole('tab', { name: 'Picker' }))
+      expect(models.getByRole('button', { name: 'manual-model' })).toBeVisible()
+      await user.click(jsonTab)
+      expect(models.getByRole('textbox', { name: 'Models' })).toHaveValue(
+        '[\n  "custom-model",\n  "manual-model"\n]'
+      )
+    }
+    await user.click(screen.getByRole('button', { name: 'Update Channel' }))
+    await waitFor(() => expect(put).toHaveBeenCalledTimes(payloads.length + 1))
+    payloads.push(put.mock.calls.at(-1)?.[1])
+    cleanup()
+    client.clear()
+  }
+
+  expect(payloads[1]).toEqual(payloads[0])
+  expect(JSON.stringify(payloads[1])).toBe(JSON.stringify(payloads[0]))
+  expect(payloads[1]).toMatchObject({
+    id: 42,
+    models: 'custom-model,manual-model',
+  })
+  expect(editingChannel.models).toBe('custom-model')
+})
+
+test('switching channel model modes without editing leaves the complete update payload unchanged', async () => {
+  editingChannel.models = 'model-b,custom-model'
+  const put = vi.spyOn(api, 'put').mockResolvedValue({
+    data: { success: true },
+  })
+  const user = userEvent.setup()
+  const payloads: unknown[] = []
+  for (const switchModes of [false, true]) {
+    render(<ConfigurationHarness currentRow={editingChannel} />)
+    await screen.findByDisplayValue('Existing channel')
+    const models = within(screen.getByRole('group', { name: 'Models' }))
+    expect(models.getByRole('tab', { name: 'Picker' })).toHaveAttribute(
+      'aria-selected',
+      'true'
+    )
+    if (switchModes) {
+      await user.click(models.getByRole('tab', { name: 'JSON' }))
+      expect(models.getByRole('textbox', { name: 'Models' })).toHaveValue(
+        '[\n  "model-b",\n  "custom-model"\n]'
+      )
+      await user.click(models.getByRole('tab', { name: 'Picker' }))
+      for (const name of ['model-b', 'custom-model']) {
+        expect(models.getByRole('button', { name })).toBeVisible()
+      }
+      await user.click(models.getByRole('tab', { name: 'JSON' }))
+    }
+    expect(put).toHaveBeenCalledTimes(payloads.length)
+    await user.click(screen.getByRole('button', { name: 'Update Channel' }))
+    await waitFor(() => expect(put).toHaveBeenCalledTimes(payloads.length + 1))
+    payloads.push(put.mock.calls.at(-1)?.[1])
+    cleanup()
+    client.clear()
+  }
+  expect(JSON.stringify(payloads[1])).toBe(JSON.stringify(payloads[0]))
+  expect(payloads[1]).toMatchObject({
+    id: 42,
+    models: 'model-b,custom-model',
+  })
+  expect(editingChannel.models).toBe('model-b,custom-model')
+})
+
+test('invalid channel model JSON stays visible and blocks both Save and form submission until repaired', async () => {
+  const user = userEvent.setup()
+  const put = vi
+    .spyOn(api, 'put')
+    .mockResolvedValue({ data: { success: true } })
+  render(<ConfigurationHarness currentRow={editingChannel} />)
+  await screen.findByDisplayValue('Existing channel')
+  const models = within(screen.getByRole('group', { name: 'Models' }))
+  await user.click(models.getByRole('tab', { name: 'JSON' }))
+  let json = models.getByRole('textbox', { name: 'Models' })
+  const save = screen.getByRole('button', { name: 'Update Channel' })
+
+  for (const value of [
+    '[',
+    '["custom-model",]',
+    '{"model":"custom-model"}',
+    '[1]',
+    '["custom-model", null]',
+    '[""]',
+    '["   "]',
+    '["custom-model", "custom-model"]',
+    '["custom-model", " custom-model "]',
+    '["model,a"]',
+  ]) {
+    fireEvent.input(json, { target: { value } })
+    expect(json).toHaveValue(value)
+    expect(json).toHaveAttribute('aria-invalid', 'true')
+    expect(models.getByRole('alert')).toBeVisible()
+    expect(json.getAttribute('aria-describedby')?.split(' ')).toContain(
+      models.getByRole('alert').id
+    )
+    expect(save).toBeDisabled()
+    const form = json.closest('form')
+    if (!form) throw new Error('Channel form missing')
+    await act(async () => {
+      fireEvent.submit(form)
+    })
+    expect(put).not.toHaveBeenCalled()
+    const picker = models.getByRole('tab', { name: 'Picker' })
+    expect(picker).toBeEnabled()
+    await user.click(picker)
+    expect(picker).toHaveAttribute('aria-selected', 'true')
+    expect(models.getByRole('button', { name: 'custom-model' })).toBeVisible()
+    expect(save).toBeDisabled()
+    await act(async () => {
+      fireEvent.submit(form)
+    })
+    expect(put).not.toHaveBeenCalled()
+    await user.click(models.getByRole('tab', { name: 'JSON' }))
+    json = models.getByRole('textbox', { name: 'Models' })
+    expect(json).toHaveValue(value)
+    expect(json).toHaveAttribute('aria-invalid', 'true')
+    expect(models.getByRole('alert')).toBeVisible()
+  }
+
+  fireEvent.input(json, { target: { value: '["custom-model"]' } })
+  expect(models.queryByRole('alert')).not.toBeInTheDocument()
+  expect(json).not.toHaveAttribute('aria-invalid', 'true')
+  expect(save).toBeEnabled()
+  await user.click(save)
+  await waitFor(() => expect(put).toHaveBeenCalledTimes(1))
+  expect(put.mock.calls[0][1]).toMatchObject({ models: 'custom-model' })
+})
+
+test.each(['[', '["unsaved-channel-model"]'])(
+  'canceling model JSON draft %s starts the next drawer opening in the saved picker state',
+  async (draft) => {
+    const user = userEvent.setup()
+    render(<ConfigurationHarness currentRow={editingChannel} />)
+    await screen.findByDisplayValue('Existing channel')
+    const models = within(screen.getByRole('group', { name: 'Models' }))
+    await user.click(models.getByRole('tab', { name: 'JSON' }))
+    fireEvent.input(models.getByRole('textbox', { name: 'Models' }), {
+      target: { value: draft },
+    })
+    await user.click(screen.getByRole('button', { name: 'Cancel' }))
+    await waitFor(() =>
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    )
+    await user.click(screen.getByRole('button', { name: 'Open channel' }))
+    await screen.findByDisplayValue('Existing channel')
+    const reopened = within(screen.getByRole('group', { name: 'Models' }))
+    expect(reopened.getByRole('tab', { name: 'Picker' })).toHaveAttribute(
+      'aria-selected',
+      'true'
+    )
+    expect(reopened.queryByRole('alert')).not.toBeInTheDocument()
+    expect(reopened.getByRole('button', { name: 'custom-model' })).toBeVisible()
+    expect(screen.getByRole('button', { name: 'Update Channel' })).toBeEnabled()
+  }
+)
+
+test('a failed model update keeps the JSON draft and saved payload unchanged', async () => {
+  const user = userEvent.setup()
+  const response = deferredResponse<{
+    data: { success: boolean; message: string }
+  }>()
+  const put = vi.spyOn(api, 'put').mockReturnValue(response.promise)
+  render(<ConfigurationHarness currentRow={editingChannel} />)
+  await screen.findByDisplayValue('Existing channel')
+  const models = within(screen.getByRole('group', { name: 'Models' }))
+  await user.click(models.getByRole('tab', { name: 'JSON' }))
+  const json = models.getByRole('textbox', { name: 'Models' })
+  await user.clear(json)
+  fireEvent.input(json, { target: { value: '["failed-save-model"]' } })
+  await user.click(screen.getByRole('button', { name: 'Update Channel' }))
+  await waitFor(() => expect(put).toHaveBeenCalledTimes(1))
+  expect(json).toBeDisabled()
+  expect(screen.getByRole('button', { name: 'Update Channel' })).toBeDisabled()
+  for (const name of ['Picker', 'JSON']) {
+    expect(models.getByRole('tab', { name })).toBeDisabled()
+  }
+  await act(async () => {
+    response.resolve({ data: { success: false, message: 'Update failed' } })
+    await response.promise
+  })
+  await waitFor(() =>
+    expect(screen.getByRole('button', { name: 'Update Channel' })).toBeEnabled()
+  )
+  expect(json).toHaveValue('["failed-save-model"]')
+  expect(editingChannel.models).toBe('custom-model')
+  await user.click(screen.getByRole('button', { name: 'Cancel' }))
+  await waitFor(() =>
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+  )
+  await user.click(screen.getByRole('button', { name: 'Open channel' }))
+  await screen.findByDisplayValue('Existing channel')
+  const reopened = within(screen.getByRole('group', { name: 'Models' }))
+  expect(reopened.getByRole('button', { name: 'custom-model' })).toBeVisible()
+  expect(
+    reopened.queryByRole('button', { name: 'failed-save-model' })
+  ).not.toBeInTheDocument()
+})
+
+test('a background detail refresh retains invalid model JSON and its save guard across mode switches', async () => {
+  const user = userEvent.setup()
+  const put = vi.spyOn(api, 'put').mockResolvedValue({
+    data: { success: true },
+  })
+  render(<ConfigurationHarness currentRow={editingChannel} />)
+  await screen.findByDisplayValue('Existing channel')
+  const models = within(screen.getByRole('group', { name: 'Models' }))
+  await user.click(models.getByRole('tab', { name: 'JSON' }))
+  fireEvent.input(models.getByRole('textbox', { name: 'Models' }), {
+    target: { value: '["unfinished-model",' },
+  })
+  await act(async () => {
+    await client.refetchQueries({ queryKey: ['channels', 'detail'] })
+  })
+  expect(models.getByRole('textbox', { name: 'Models' })).toHaveValue(
+    '["unfinished-model",'
+  )
+  await user.click(models.getByRole('tab', { name: 'Picker' }))
+  expect(models.getByRole('button', { name: 'custom-model' })).toBeVisible()
+  expect(screen.getByRole('button', { name: 'Update Channel' })).toBeDisabled()
+  await user.click(models.getByRole('tab', { name: 'JSON' }))
+  expect(models.getByRole('textbox', { name: 'Models' })).toHaveValue(
+    '["unfinished-model",'
+  )
+  expect(models.getByRole('textbox', { name: 'Models' })).toHaveAttribute(
+    'aria-invalid',
+    'true'
+  )
   expect(put).not.toHaveBeenCalled()
 })
 
