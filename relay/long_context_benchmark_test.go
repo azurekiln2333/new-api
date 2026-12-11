@@ -69,6 +69,9 @@ func promptBillingFixture(t testing.TB, body []byte, request dto.Request) (*gin.
 
 func configurePromptBillingFixture(t testing.TB) {
 	t.Helper()
+	previousMode := gin.Mode()
+	gin.SetMode(gin.TestMode)
+	t.Cleanup(func() { gin.SetMode(previousMode) })
 	saved := map[string]string{}
 	require.NoError(t, config.GlobalConfig.SaveToDB(func(key, value string) error {
 		saved[key] = value
