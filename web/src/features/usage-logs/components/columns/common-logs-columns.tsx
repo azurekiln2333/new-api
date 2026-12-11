@@ -460,7 +460,7 @@ export function useCommonLogsColumns(
                           type='button'
                           variant='ghost'
                           size='icon-xs'
-                          className='size-5 shrink-0 text-amber-500'
+                          className='size-5 shrink-0 text-amber-500 hover:text-amber-500'
                           aria-label={t('Channel Affinity')}
                           onClick={(e) => {
                             e.stopPropagation()
