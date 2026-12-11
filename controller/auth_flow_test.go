@@ -1152,7 +1152,7 @@ func setupAuthFlowControllerTest(t *testing.T) *authFlowTestOAuthProvider {
 	if dialect != "sqlite" {
 		logDB, _ = newAuditTestDatabase(t, dialect, os.Getenv("TEST_"+strings.ToUpper(dialect)+"_DSN"))
 	}
-	require.NoError(t, db.AutoMigrate(&model.AuthFlow{}, &model.User{}, &model.UserSession{}, &model.AuditLog{}, &model.TwoFA{}, &model.PasskeyCredential{}))
+	require.NoError(t, db.AutoMigrate(&model.AuthFlow{}, &model.User{}, &model.UserSession{}, &model.SessionSigningKeyEpoch{}, &model.AuditLog{}, &model.TwoFA{}, &model.PasskeyCredential{}))
 	if logDB != db {
 		require.NoError(t, logDB.AutoMigrate(&model.AuditLog{}))
 	}

@@ -62,7 +62,7 @@ func setupAnnouncementAPI(t *testing.T) announcementAPIFixture {
 	require.NoError(t, err)
 	pool.SetMaxOpenConns(1)
 	t.Cleanup(func() { assert.NoError(t, pool.Close()) })
-	require.NoError(t, db.AutoMigrate(&model.User{}, &model.UserSession{}, &model.AnnouncementInteraction{}))
+	require.NoError(t, db.AutoMigrate(&model.User{}, &model.UserSession{}, &model.SessionSigningKeyEpoch{}, &model.AnnouncementInteraction{}))
 	model.DB = db
 	common.SetMainDatabaseType(common.DatabaseTypeSQLite)
 	common.RedisEnabled = false

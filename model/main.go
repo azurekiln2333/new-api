@@ -385,6 +385,7 @@ func migrateDB() error {
 		&UserOAuthBinding{},
 		&PerfMetric{},
 		&SystemInstance{},
+		&SessionSigningKeyEpoch{},
 		&SystemTask{},
 		&SystemTaskLock{},
 		&CasbinRule{},

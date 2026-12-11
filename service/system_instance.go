@@ -165,5 +165,11 @@ func ReportCurrentSystemInstance() error {
 func reportSystemInstanceWithLog() {
 	if err := ReportCurrentSystemInstance(); err != nil {
 		logger.LogWarn(context.Background(), common.LogText("system instance report failed: %v", err))
+		return
+	}
+	// A rotation can initially be deferred while an old instance's heartbeat
+	// remains live. Retry on this existing schedule once the cluster converges.
+	if _, err := model.RevokeStaleUserSessions(common.GetTimestamp()); err != nil {
+		logger.LogWarn(context.Background(), common.LogText("session signing-key cleanup failed: %v", err))
 	}
 }

@@ -56,6 +56,11 @@ type UserSession struct {
 	ExpiresAt           int64  `json:"expires_at" gorm:"type:bigint;not null;column:expires_at;index:idx_user_sessions_user_status_expiry,priority:3;index:idx_user_sessions_expires_at"`
 	RevokedAt           int64  `json:"revoked_at,omitempty" gorm:"type:bigint;not null;default:0;column:revoked_at;index:idx_user_sessions_status_revoked,priority:2"`
 	RevokedReason       string `json:"revoked_reason,omitempty" gorm:"type:varchar(64);column:revoked_reason"`
+	// SigningKey is the domain-separated fingerprint of the SESSION_SECRET that
+	// issued this row (see user_session_signing_key.go). It is nullable because
+	// rows written before the feature existed carry no value; the rotation
+	// cleanup revokes those rather than guessing their key.
+	SigningKey string `json:"-" gorm:"type:varchar(64);column:signing_key;index:idx_user_sessions_signing_key"`
 }
 
 func (UserSession) TableName() string {
@@ -154,12 +159,19 @@ func createUserSessionWithTx(tx *gorm.DB, session *UserSession) error {
 	if session.Status != UserSessionStatusActive || session.RevokedAt != 0 {
 		return ErrUserSessionInvalid
 	}
+	if err := ensureUserSessionSigningKeyActive(tx); err != nil {
+		return err
+	}
 	if session.LastActiveAt == 0 {
 		session.LastActiveAt = now
 	}
 	if session.CreatedAt == 0 {
 		session.CreatedAt = now
 	}
+	// Stamp the key that actually issued this refresh digest. A session created
+	// by another code path still gets the active fingerprint, so no new row can
+	// look like a legacy one.
+	session.SigningKey = UserSessionSigningKeyFingerprint()
 	return tx.Create(session).Error
 }
 
@@ -223,6 +235,9 @@ func GetUserSessionBySID(sid string) (*UserSession, error) {
 func GetUserSessionCached(sid string) (*UserSession, error) {
 	if sid == "" {
 		return nil, ErrUserSessionInvalid
+	}
+	if err := ensureUserSessionSigningKeyActive(DB); err != nil {
+		return nil, err
 	}
 	if common.RedisEnabled {
 		entry, err := getUserSessionCache(sid)

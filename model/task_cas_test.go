@@ -40,6 +40,7 @@ func TestMain(m *testing.M) {
 		&Task{},
 		&User{},
 		&UserSession{},
+		&SessionSigningKeyEpoch{},
 		&AuthFlow{},
 		&ExternalIdentityClaim{},
 		&Token{},
