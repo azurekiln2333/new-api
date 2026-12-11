@@ -84,16 +84,43 @@ func IsCPAOption(key string) bool {
 }
 
 // writeNonCPAOption keeps ordinary writers out of the CPA secret/control plane.
-// The upsert holds the actual matched row's write lock until the caller commits;
-// checking its persisted key afterward closes the first-insert/check race too.
-// Select only the key: neither CPA ciphertext nor other option values are read.
-// This uses the column's own equality/collation on every supported database,
-// instead of attempting to reproduce every MySQL Unicode collation in Go.
+// MySQL compares reserved identities using options.key's actual character set
+// and collation even before any CPA row exists. The subsequent upsert and key
+// read also hold the matched row lock until the caller commits or rolls back.
+// Neither check reads existing values/ciphertext or changes non-CPA key names.
 func writeNonCPAOption(tx *gorm.DB, key, value string) error {
 	if IsCPAOption(key) {
 		return common.NewMessage("Invalid parameters")
 	}
 	store := tx.Session(&gorm.Session{Logger: logger.Discard})
+	if store.Dialector.Name() == "mysql" {
+		statement := &gorm.Statement{DB: store}
+		if err := statement.Parse(&Option{}); err != nil {
+			return common.NewMessage("Failed to update settings")
+		}
+		var column struct {
+			CharacterSetName string
+			CollationName string
+		}
+		if err := store.Table("information_schema.columns").Select("CHARACTER_SET_NAME AS character_set_name, COLLATION_NAME AS collation_name").
+			Where("table_schema = DATABASE() AND table_name = ? AND column_name = ?", statement.Schema.Table, "key").Take(&column).Error; err != nil ||
+			!optionSafeIdent(column.CharacterSetName) || !optionSafeIdent(column.CollationName) {
+			return common.NewMessage("Failed to update settings")
+		}
+		// Metadata identifiers are validated ASCII names, never request text.
+		// Explicit CONVERT/COLLATE prevents the connection's default collation
+		// from deciding equality differently from the actual unique key.
+		operand := "CONVERT(? USING " + column.CharacterSetName + ") COLLATE " + column.CollationName
+		for _, reserved := range []string{"cpa.base_url", "cpa.management_key", "cpa.auth_failed_at", "cpa.dispatch_state", "cpa.management_key_configured"} {
+			var equivalent bool
+			if err := store.Raw("SELECT "+operand+" = "+operand, key, reserved).Scan(&equivalent).Error; err != nil {
+				return common.NewMessage("Failed to update settings")
+			}
+			if equivalent {
+				return common.NewMessage("Invalid parameters")
+			}
+		}
+	}
 	if err := store.Clauses(clause.OnConflict{
 		Columns: []clause.Column{{Name: "key"}}, DoUpdates: clause.AssignmentColumns([]string{"value"}),
 	}).Create(&Option{Key: key, Value: value}).Error; err != nil {
