@@ -69,7 +69,7 @@ func parseStatusFilter(statusParam string) int {
 	case "hidden":
 		return model.ChannelListFilterHidden
 	case "not-hidden", "not_hidden":
-		return model.ChannelListFilterNotHidden
+		return -1 // Retired visibility choices now mean All.
 	default:
 		return -1
 	}
@@ -174,26 +174,10 @@ func saveManagedKeyStatus(channelID int, change func(stored *model.Channel) erro
 	return model.RefreshChannelRouting(channelID)
 }
 
-func applyChannelStatusFilter(query *gorm.DB, statusFilter int) *gorm.DB {
-	if statusFilter == common.ChannelStatusEnabled {
-		return query.Where("status = ?", common.ChannelStatusEnabled)
-	}
-	if statusFilter == 0 {
-		return query.Where("status != ?", common.ChannelStatusEnabled)
-	}
-	if statusFilter == model.ChannelListFilterHidden {
-		return query.Where("hidden = ?", true)
-	}
-	if statusFilter == model.ChannelListFilterNotHidden {
-		return query.Where("(hidden = ? OR hidden IS NULL)", false)
-	}
-	return query
-}
-
 func buildChannelListQuery(group string, statusFilter int, typeFilter int) *gorm.DB {
 	query := model.DB.Model(&model.Channel{})
 	query = model.ApplyChannelGroupFilter(query, group)
-	query = applyChannelStatusFilter(query, statusFilter)
+	query = model.ApplyChannelListStatusFilter(query, statusFilter)
 	if typeFilter >= 0 {
 		query = query.Where("type = ?", typeFilter)
 	}
@@ -386,7 +370,7 @@ func GetAllChannels(c *gin.Context) {
 	enableTagMode, _ := strconv.ParseBool(c.Query("tag_mode"))
 	groupFilter := model.NormalizeChannelGroupFilter(c.Query("group"))
 	statusParam := c.Query("status")
-	// Status and visibility are independent choices in the same list filter.
+	// Only the Hidden filter includes hidden channels.
 	statusFilter := parseStatusFilter(statusParam)
 	// type filter
 	typeStr := c.Query("type")
@@ -1708,6 +1692,9 @@ func UpdateChannel(c *gin.Context) {
 		return
 	}
 	channel.Channel = *updated
+	if settingProvided && !updated.GetSetting().AvoidAfter429Enabled {
+		service.ClearChannel429Avoid(c.Request.Context(), updated.Id)
+	}
 	if proxyChanged {
 		service.InvalidateProxyClient(originProxy)
 	}
@@ -2369,16 +2356,18 @@ type ChannelKeyAppend struct {
 
 // MultiKeyManageRequest represents the request for multi-key management operations.
 type MultiKeyManageRequest struct {
-	AppendKeys                 []ChannelKeyAppend       `json:"append_keys,omitempty"`
-	ChannelId                  int                      `json:"channel_id"`
-	Action                     string                   `json:"action"`              // "disable_key", "enable_key", "delete_key", "delete_disabled_keys", "get_key_status", "set_key_models", "set_key_user", "fetch_key_models", "sync_key_models"
-	KeyIndex                   *int                     `json:"key_index,omitempty"` // for disable_key, enable_key, delete_key, fetch_key_models, set_key_models and set_key_user actions
-	Models                     []string                 `json:"models,omitempty"`    // for set_key_models: the models this key may serve, empty clears the limit
-	ModelMapping               *string                  `json:"model_mapping,omitempty"`
-	PreserveModels             *bool                    `json:"preserve_models,omitempty"` // Explicit row sorting leaves model scope untouched.
-	ModelMappingMode           *string                  `json:"mode,omitempty"`
-	Name                       *string                  `json:"name,omitempty"`
-	Remark                     *string                  `json:"remark,omitempty"`
+	AppendKeys       []ChannelKeyAppend `json:"append_keys,omitempty"`
+	ChannelId        int                `json:"channel_id"`
+	Action           string             `json:"action"`              // "disable_key", "enable_key", "delete_key", "delete_disabled_keys", "get_key_status", "set_key_models", "set_key_user", "fetch_key_models", "sync_key_models"
+	KeyIndex         *int               `json:"key_index,omitempty"` // for disable_key, enable_key, delete_key, fetch_key_models, set_key_models and set_key_user actions
+	Models           []string           `json:"models,omitempty"`    // for set_key_models: the models this key may serve, empty clears the limit
+	ModelMapping     *string            `json:"model_mapping,omitempty"`
+	PreserveModels   *bool              `json:"preserve_models,omitempty"` // Explicit row sorting leaves model scope untouched.
+	ModelMappingMode *string            `json:"mode,omitempty"`
+	Name             *string            `json:"name,omitempty"`
+	Remark           *string            `json:"remark,omitempty"`
+	// set_key_remark: omitted preserves, empty clears; nonempty requires a disabled Key.
+	Reason                     *string                  `json:"reason,omitempty"`
 	MaxConcurrentRequests      json.RawMessage          `json:"max_concurrent_requests,omitempty"`
 	CapacityBootID             string                   `json:"capacity_boot_id,omitempty"`
 	ExpectedCapacityGeneration *int64                   `json:"expected_capacity_generation,omitempty"`

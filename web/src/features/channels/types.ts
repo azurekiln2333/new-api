@@ -164,12 +164,17 @@ export interface ChannelSettings {
   proxy?: string
   pass_through_body_enabled?: boolean
   responses_websocket_enabled?: boolean
+  /** Skips automatic/all-channel health tests; normal traffic is unchanged. */
+  no_health_probes?: boolean
   /**
    * Refuses recognized goal-triggered turns, such as Codex automatic goal
    * continuations. Only turns carrying the canonical turn_trigger signal are
    * recognized, so this is not complete coverage of goal-associated traffic.
    */
   deny_goal?: boolean
+  avoid_after_429_enabled?: boolean
+  avoid_after_429_threshold?: number
+  avoid_after_429_cooldown_seconds?: number
   system_prompt?: string
   system_prompt_override?: boolean
   http_protocol?: 'auto' | 'http1' | string
@@ -616,6 +621,7 @@ export interface MultiKeyManageParams {
   // set_key_quota / reset_key_quota
   expected_rev?: number
   remark?: string // set_key_remark: empty clears the note
+  reason?: string // set_key_remark: omitted preserves, empty clears; nonempty requires a disabled Key
   max_concurrent_requests?: number | null // set_key_concurrency: explicit null restores inheritance
   name?: string // set_key_name: empty clears the name; the remark is untouched
   expected_config_version?: number

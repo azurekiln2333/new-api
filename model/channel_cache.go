@@ -435,10 +435,11 @@ func GetRandomSatisfiedChannel(
 	model string,
 	retry int,
 	filters []dto.ChannelFilter,
+	policies ...ChannelSelectionPolicy,
 ) (*Channel, error) {
 	// if memory cache is disabled, get channel directly from database
 	if !common.MemoryCacheEnabled {
-		return GetChannel(group, model, retry, filters)
+		return GetChannel(group, model, retry, filters, policies...)
 	}
 
 	channelSyncLock.RLock()
@@ -454,6 +455,21 @@ func GetRandomSatisfiedChannel(
 		channels, _ = filterCandidateIDs(group2model2channels[group][routedModel], model, filters)
 	}
 
+	if len(policies) > 0 {
+		candidates := make([]*Channel, 0, len(channels))
+		for _, id := range channels {
+			if channel := channelsIDM[id]; channel != nil {
+				candidates = append(candidates, channel)
+			}
+		}
+		for _, policy := range policies {
+			candidates = policy(candidates)
+		}
+		channels = make([]int, 0, len(candidates))
+		for _, channel := range candidates {
+			channels = append(channels, channel.Id)
+		}
+	}
 	if len(channels) == 0 {
 		return nil, nil
 	}

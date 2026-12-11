@@ -157,6 +157,73 @@ afterEach(() => {
   vi.restoreAllMocks()
 })
 
+test.each(['table', 'card', 'details'] as const)(
+  '%s hides both connection test actions for opted-out channels and restores them when disabled',
+  async (presentation) => {
+    const channel = channelSchema.parse({
+      ...singleKeyChannel,
+      type: 1,
+      setting: JSON.stringify({ no_health_probes: true }),
+    })
+    const client = new QueryClient()
+    const view = (setting: string | null | undefined) => (
+      <QueryClientProvider client={client}>
+        <ChannelsProvider>
+          <TooltipProvider>
+            <ChannelActions
+              channel={{ ...channel, setting }}
+              presentation={presentation}
+            />
+          </TooltipProvider>
+        </ChannelsProvider>
+      </QueryClientProvider>
+    )
+    const user = userEvent.setup()
+    const rendered = render(view(channel.setting))
+    expect(
+      screen.queryByRole('button', { name: 'Test Connection' })
+    ).not.toBeInTheDocument()
+    expect(
+      screen.queryByRole('button', { name: 'Test Channel Connection' })
+    ).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Disable' })).toBeVisible()
+    if (presentation !== 'details') {
+      await user.click(screen.getByRole('button', { name: 'Open menu' }))
+      expect(screen.getByRole('menu')).toBeVisible()
+      expect(
+        screen.queryByRole('menuitem', { name: 'Test Connection' })
+      ).not.toBeInTheDocument()
+      await user.keyboard('{Escape}')
+      await waitFor(() =>
+        expect(screen.queryByRole('menu')).not.toBeInTheDocument()
+      )
+    }
+
+    for (const setting of ['{"no_health_probes":false}', undefined]) {
+      rendered.rerender(view(setting))
+      expect(
+        screen.getByRole('button', { name: 'Test Connection' })
+      ).toBeVisible()
+      if (presentation !== 'table') {
+        expect(
+          screen.getByRole('button', { name: 'Test Channel Connection' })
+        ).toBeVisible()
+      }
+      if (presentation !== 'details') {
+        await user.click(screen.getByRole('button', { name: 'Open menu' }))
+        expect(
+          await screen.findByRole('menuitem', { name: 'Test Connection' })
+        ).toBeVisible()
+        await user.keyboard('{Escape}')
+        await waitFor(() =>
+          expect(screen.queryByRole('menu')).not.toBeInTheDocument()
+        )
+      }
+    }
+    client.clear()
+  }
+)
+
 test.each([
   { name: 'a built-in channel', type: 1, plugin: '', shown: true },
   {

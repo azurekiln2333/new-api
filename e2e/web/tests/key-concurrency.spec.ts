@@ -147,9 +147,9 @@ for (const type of [1, 57]) {
       await page.getByRole('menuitem', { name: 'Manage Keys', exact: true }).click()
       await expect(manager.getByText(selected.id, { exact: true })).toBeVisible()
       if (type === 57) {
-        await expect(manager.getByRole('button', { name: 'Add', exact: true })).toHaveCount(0)
+        await expect(manager.getByRole('button', { name: 'Add key', exact: true })).toHaveCount(0)
       } else {
-        await expect(manager.getByRole('button', { name: 'Add', exact: true })).toBeVisible()
+        await expect(manager.getByRole('button', { name: 'Add key', exact: true })).toBeVisible()
       }
       await manager.getByRole('button', { name: 'Key concurrency limit', exact: true }).click()
       await inherit.click()

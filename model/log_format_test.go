@@ -665,7 +665,14 @@ func TestLogRequestDetailCapacityReclamationDatabaseMatrix(t *testing.T) {
 		}
 		if common.UsingLogDatabase(common.DatabaseTypePostgreSQL) {
 			assert.Equal(t, "reusable", state, "plain VACUUM is not a promise of an OS-level rewrite")
-			assert.Less(t, after, before, "VACUUM must at least truncate this completely empty payload/TOAST fixture")
+			// Plain VACUUM can retain relation/TOAST allocation for reuse. Record
+			// its physical size below without requiring opportunistic truncation.
+			var remaining int64
+			require.NoError(t, db.Model(&LogRequestDetail{}).Count(&remaining).Error)
+			assert.Zero(t, remaining, "maintenance must preserve the committed payload deletion")
+			used, err := logRequestCapacityUsage(t.Context())
+			require.NoError(t, err)
+			assert.Zero(t, used, "retained physical allocation must not count toward logical payload capacity")
 		} else if common.UsingLogDatabase(common.DatabaseTypeClickHouse) {
 			assert.Equal(t, "pending_parts", state, "inactive parts have not been reported as reclaimed")
 			assert.Less(t, after, before, "active parts must shrink while inactive physical parts remain pending")

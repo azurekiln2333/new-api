@@ -332,6 +332,179 @@ test.each(['cancel', 'failed save'])(
   }
 )
 
+test.each([1, 2])(
+  '429 avoidance threshold %s persists through create, update and reopen',
+  (threshold) => {
+    const values = channelFormSchema.parse({
+      ...transformChannelToFormDefaults(editingChannel),
+      avoid_after_429_enabled: true,
+      avoid_after_429_threshold: threshold,
+      avoid_after_429_cooldown_seconds: 86400,
+    })
+    for (const payload of [
+      transformFormDataToCreatePayload(values).channel,
+      transformFormDataToUpdatePayload(values, editingChannel.id),
+    ]) {
+      const saved = JSON.parse(payload.setting ?? '{}')
+      expect(saved).toMatchObject({
+        avoid_after_429_enabled: true,
+        avoid_after_429_threshold: threshold,
+        avoid_after_429_cooldown_seconds: 86400,
+      })
+      expect(
+        transformChannelToFormDefaults({
+          ...editingChannel,
+          setting: payload.setting,
+        })
+      ).toMatchObject({
+        avoid_after_429_enabled: true,
+        avoid_after_429_threshold: threshold,
+        avoid_after_429_cooldown_seconds: 86400,
+      })
+    }
+  }
+)
+
+test.each([
+  ['avoid_after_429_threshold', 0],
+  ['avoid_after_429_threshold', 3],
+  ['avoid_after_429_threshold', 1.5],
+  ['avoid_after_429_cooldown_seconds', 0],
+  ['avoid_after_429_cooldown_seconds', -1],
+  ['avoid_after_429_cooldown_seconds', 86401],
+  ['avoid_after_429_cooldown_seconds', 1.5],
+])('429 avoidance rejects %s=%s on its routing tab', (field, value) => {
+  const result = channelFormSchema.safeParse({
+    ...transformChannelToFormDefaults(editingChannel),
+    avoid_after_429_enabled: true,
+    avoid_after_429_threshold: 1,
+    avoid_after_429_cooldown_seconds: 60,
+    [field]: value,
+  })
+  expect(result.success).toBe(false)
+  if (!result.success) {
+    expect(result.error.issues).toContainEqual(
+      expect.objectContaining({ path: [field] })
+    )
+  }
+  expect(getChannelConfigurationSection(String(field))).toBe('routing')
+})
+
+test('429 avoidance defaults off, reveals only enabled controls, validates and round-trips through the existing drawer', async () => {
+  const put = vi.spyOn(api, 'put').mockImplementation(async (_url, payload) => {
+    editingChannel = { ...editingChannel, ...(payload as Partial<Channel>) }
+    return { data: { success: true } }
+  })
+  const user = userEvent.setup()
+  render(<ConfigurationHarness currentRow={editingChannel} />)
+  await screen.findByDisplayValue('Existing channel')
+  await user.click(screen.getByRole('tab', { name: /Routing & Mapping/ }))
+  const toggle = screen.getByRole('switch', { name: 'Avoid after 429' })
+  expect(toggle).not.toBeChecked()
+  expect(
+    screen.queryByRole('combobox', { name: 'Upstream 429 threshold' })
+  ).not.toBeInTheDocument()
+  expect(
+    screen.queryByRole('spinbutton', { name: '429 cooldown (seconds)' })
+  ).not.toBeInTheDocument()
+  expect(
+    screen.getByText(
+      'Only upstream HTTP 429 responses count. Gateway capacity saturation does not count.'
+    )
+  ).toBeVisible()
+  toggle.focus()
+  await user.keyboard(' ')
+  const threshold = screen.getByRole('combobox', {
+    name: 'Upstream 429 threshold',
+  })
+  const cooldown = screen.getByRole('spinbutton', {
+    name: '429 cooldown (seconds)',
+  })
+  expect(threshold).toHaveTextContent('1')
+  expect(cooldown).toHaveValue(60)
+  await user.click(threshold)
+  expect(
+    screen.getAllByRole('option').map((option) => option.textContent)
+  ).toEqual(['1', '2'])
+  await user.click(screen.getByRole('option', { name: '2' }))
+  fireEvent.change(cooldown, { target: { value: '0' } })
+  await user.click(screen.getByRole('button', { name: 'Update Channel' }))
+  await waitFor(() => expect(cooldown).toHaveAttribute('aria-invalid', 'true'))
+  expect(put).not.toHaveBeenCalled()
+  fireEvent.change(cooldown, { target: { value: '90' } })
+  await user.click(screen.getByRole('button', { name: 'Update Channel' }))
+  await waitFor(() => expect(put).toHaveBeenCalledTimes(1))
+  expect(JSON.parse(editingChannel.setting ?? '{}')).toMatchObject({
+    avoid_after_429_enabled: true,
+    avoid_after_429_threshold: 2,
+    avoid_after_429_cooldown_seconds: 90,
+  })
+  await waitFor(() =>
+    expect(
+      screen.queryByRole('dialog', { name: 'Edit Channel' })
+    ).not.toBeInTheDocument()
+  )
+  await user.click(screen.getByRole('button', { name: 'Open channel' }))
+  await screen.findByDisplayValue('Existing channel')
+  await user.click(screen.getByRole('tab', { name: /Routing & Mapping/ }))
+  expect(screen.getByRole('switch', { name: 'Avoid after 429' })).toBeChecked()
+  expect(
+    screen.getByRole('combobox', { name: 'Upstream 429 threshold' })
+  ).toHaveTextContent('2')
+  expect(
+    screen.getByRole('spinbutton', { name: '429 cooldown (seconds)' })
+  ).toHaveValue(90)
+  await user.click(screen.getByRole('switch', { name: 'Avoid after 429' }))
+  expect(
+    screen.queryByRole('spinbutton', { name: '429 cooldown (seconds)' })
+  ).not.toBeInTheDocument()
+  await user.click(screen.getByRole('button', { name: 'Update Channel' }))
+  await waitFor(() => expect(put).toHaveBeenCalledTimes(2))
+  expect(
+    JSON.parse(editingChannel.setting ?? '{}').avoid_after_429_enabled
+  ).not.toBe(true)
+})
+
+test('429 avoidance cancellation and failed save preserve the stored policy and editable draft', async () => {
+  const put = vi
+    .spyOn(api, 'put')
+    .mockResolvedValue({ data: { success: false, message: 'Update failed' } })
+  const originalSetting = editingChannel.setting
+  const user = userEvent.setup()
+  render(<ConfigurationHarness currentRow={editingChannel} />)
+  await screen.findByDisplayValue('Existing channel')
+  await user.click(screen.getByRole('tab', { name: /Routing & Mapping/ }))
+  await user.click(screen.getByRole('switch', { name: 'Avoid after 429' }))
+  await user.click(screen.getByRole('button', { name: 'Cancel' }))
+  await waitFor(() =>
+    expect(
+      screen.queryByRole('dialog', { name: 'Edit Channel' })
+    ).not.toBeInTheDocument()
+  )
+  expect(put).not.toHaveBeenCalled()
+  await user.click(screen.getByRole('button', { name: 'Open channel' }))
+  await screen.findByDisplayValue('Existing channel')
+  await user.click(screen.getByRole('tab', { name: /Routing & Mapping/ }))
+  expect(
+    screen.getByRole('switch', { name: 'Avoid after 429' })
+  ).not.toBeChecked()
+  await user.click(screen.getByRole('switch', { name: 'Avoid after 429' }))
+  fireEvent.change(
+    screen.getByRole('spinbutton', { name: '429 cooldown (seconds)' }),
+    { target: { value: '120' } }
+  )
+  await user.click(screen.getByRole('button', { name: 'Update Channel' }))
+  await waitFor(() => expect(put).toHaveBeenCalledTimes(1))
+  await waitFor(() =>
+    expect(screen.getByRole('button', { name: 'Update Channel' })).toBeEnabled()
+  )
+  expect(screen.getByRole('switch', { name: 'Avoid after 429' })).toBeChecked()
+  expect(
+    screen.getByRole('spinbutton', { name: '429 cooldown (seconds)' })
+  ).toHaveValue(120)
+  expect(editingChannel.setting).toBe(originalSetting)
+})
+
 test.each([1, 14])(
   'type %s round-trips address fields while replacing unsupported raw settings',
   (type) => {
@@ -2195,12 +2368,89 @@ test.each(['stacked', 'inline'])(
   }
 )
 
+test.each(['stacked', 'inline'] as const)(
+  '%s no health probes saves, survives reopening and discards canceled changes',
+  async (layout) => {
+    if (layout === 'inline') useWideScreen()
+    const put = vi
+      .spyOn(api, 'put')
+      .mockImplementation(async (_url, payload) => {
+        editingChannel = { ...editingChannel, ...(payload as Partial<Channel>) }
+        return { data: { success: true } }
+      })
+    const user = userEvent.setup()
+    render(<ConfigurationHarness currentRow={editingChannel} />)
+    await screen.findByDisplayValue('Existing channel')
+    const toggle = screen.getByRole('switch', { name: 'No health probes' })
+    expect(toggle).not.toBeChecked()
+    await user.click(toggle)
+    await user.click(screen.getByRole('button', { name: 'Update Channel' }))
+    await waitFor(() => expect(put).toHaveBeenCalledTimes(1))
+    expect(JSON.parse(editingChannel.setting ?? '{}').no_health_probes).toBe(
+      true
+    )
+    expect(put.mock.calls[0][1]).not.toHaveProperty('status')
+    expect(put.mock.calls[0][1]).not.toHaveProperty('key')
+    await waitFor(() =>
+      expect(screen.queryByRole('dialog', { name: 'Edit Channel' })).toBeNull()
+    )
+
+    await user.click(screen.getByRole('button', { name: 'Open channel' }))
+    await screen.findByDisplayValue('Existing channel')
+    const canceled = screen.getByRole('switch', { name: 'No health probes' })
+    expect(canceled).toBeChecked()
+    await user.click(canceled)
+    await user.click(screen.getByRole('button', { name: 'Cancel' }))
+    await waitFor(() =>
+      expect(screen.queryByRole('dialog', { name: 'Edit Channel' })).toBeNull()
+    )
+    expect(put).toHaveBeenCalledTimes(1)
+    await user.click(screen.getByRole('button', { name: 'Open channel' }))
+    await screen.findByDisplayValue('Existing channel')
+    const restored = screen.getByRole('switch', { name: 'No health probes' })
+    expect(restored).toBeChecked()
+    await user.click(restored)
+    await user.click(screen.getByRole('button', { name: 'Update Channel' }))
+    await waitFor(() => expect(put).toHaveBeenCalledTimes(2))
+    expect(JSON.parse(editingChannel.setting ?? '{}').no_health_probes).toBe(
+      false
+    )
+    expect(editingChannel.status).toBe(1)
+    expect(editingChannel.models).toBe('custom-model')
+  }
+)
+
+test('a rejected no health probes save retains the draft and disables the toggle while pending', async () => {
+  const reply = deferredResponse<{
+    data: { success: boolean; message: string }
+  }>()
+  const put = vi.spyOn(api, 'put').mockReturnValue(reply.promise)
+  const user = userEvent.setup()
+  render(<ConfigurationHarness currentRow={editingChannel} />)
+  await screen.findByDisplayValue('Existing channel')
+  const toggle = screen.getByRole('switch', { name: 'No health probes' })
+  await user.click(toggle)
+  await user.click(screen.getByRole('button', { name: 'Update Channel' }))
+  await waitFor(() => expect(put).toHaveBeenCalledTimes(1))
+  expect(toggle).toHaveAttribute('aria-disabled', 'true')
+  await act(async () => {
+    reply.resolve({ data: { success: false, message: 'Update failed' } })
+    await reply.promise
+  })
+  await waitFor(() =>
+    expect(screen.getByRole('button', { name: 'Update Channel' })).toBeEnabled()
+  )
+  expect(toggle).toBeChecked()
+  expect(screen.getByRole('dialog', { name: 'Edit Channel' })).toBeVisible()
+  expect(editingChannel.setting).toBeUndefined()
+})
+
 test('quick options show only applicable shortcuts when the provider changes', async () => {
   const user = userEvent.setup()
   render(<ConfigurationHarness />)
   await user.click(screen.getByRole('option', { name: 'OpenAI Built-in #1' }))
   let quick = within(screen.getByRole('group', { name: 'Quick options' }))
-  expect(quick.getAllByRole('switch')).toHaveLength(5)
+  expect(quick.getAllByRole('switch')).toHaveLength(6)
   expect(
     quick.queryByRole('switch', { name: 'Force Format' })
   ).not.toBeInTheDocument()
@@ -2218,7 +2468,7 @@ test('quick options show only applicable shortcuts when the provider changes', a
   await user.click(screen.getByRole('button', { name: 'Change provider' }))
   await user.click(screen.getByRole('option', { name: /^DeepSeek / }))
   quick = within(screen.getByRole('group', { name: 'Quick options' }))
-  expect(quick.getAllByRole('switch')).toHaveLength(4)
+  expect(quick.getAllByRole('switch')).toHaveLength(5)
   expect(
     quick.queryByRole('switch', { name: 'Responses WebSocket' })
   ).not.toBeInTheDocument()
@@ -2227,7 +2477,7 @@ test('quick options show only applicable shortcuts when the provider changes', a
   await user.click(screen.getByRole('button', { name: 'Change provider' }))
   await user.click(screen.getByRole('option', { name: /Video A/ }))
   quick = within(screen.getByRole('group', { name: 'Quick options' }))
-  expect(quick.getAllByRole('switch')).toHaveLength(1)
+  expect(quick.getAllByRole('switch')).toHaveLength(2)
   expect(
     quick.getByRole('switch', { name: 'Auto-disable channel' })
   ).toBeChecked()
@@ -3617,6 +3867,7 @@ test('an operator without sensitive write permission can discover saved models a
     'Pass Through Body',
     'Detect model updates',
     'Responses WebSocket',
+    'No health probes',
   ]) {
     const toggle = quick.getByRole('switch', { name })
     expect(toggle).toHaveAttribute('aria-disabled', 'true')
@@ -4920,7 +5171,7 @@ test('on wide screens the quick options move into the header as a compact toggle
   await screen.findByDisplayValue('Existing channel')
   const quick = screen.getByRole('group', { name: 'Quick options' })
   expect(quick.closest('[data-slot="sheet-header"]')).not.toBeNull()
-  expect(within(quick).getAllByRole('switch')).toHaveLength(5)
+  expect(within(quick).getAllByRole('switch')).toHaveLength(6)
   // Second header row: status badge and description on the left, toggles right.
   const statusRow = quick.parentElement
   if (!statusRow) throw new Error('status row missing')

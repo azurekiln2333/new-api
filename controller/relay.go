@@ -258,6 +258,7 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 				// Report the upstream state before releasing the slot: a release
 				// wakes the next queued probe, so a late backoff would let that
 				// probe race ahead of the recorded busy state.
+				service.RecordChannel429Avoid(c, channel.Id, attemptErr, relayInfo)
 				if attemptErr != nil && service.ClassifyUpstreamRejection(attemptErr) == service.UpstreamRejectionConcurrency {
 					retryAfter := service.ParseChannelRetryAfter(helper.UpstreamRetryAfter(c), time.Now())
 					if coordinationErr := service.ReportChannelUpstreamBusy(lease.Context(), channel.Id, retryAfter); coordinationErr != nil {
