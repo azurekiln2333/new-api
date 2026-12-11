@@ -1289,11 +1289,98 @@ function FingerprintConsole({
       setManualError('')
       setRetryError(null)
     },
-    onError: (error, submission) => {
+    onError: async (error, submission) => {
       if (submission.signal.aborted || !isCurrentContext(submission.context)) {
         return
       }
       setManualError(getServerErrorMessage(error))
+      // A failed return transport does not establish whether local scoring
+      // saved. Read the original owner-bound preview rather than replaying a
+      // mutation or authorizing another paid request with an old revision.
+      try {
+        const restored = await getChannelFingerprintPreview(
+          submission.channelId,
+          submission.preview.preview_id,
+          submission.signal
+        )
+        submission.signal.throwIfAborted()
+        if (!isCurrentContext(submission.context)) return
+        const saved = restored.preview
+        const latest = restored.job
+        const original = submission.preview
+        if (
+          !saved ||
+          saved.preview_id !== original.preview_id ||
+          saved.channel_id !== original.channel_id ||
+          saved.model !== original.model ||
+          saved.count !== original.count ||
+          !!saved.endpoint_type ||
+          saved.key_entry_id !== original.key_entry_id ||
+          saved.expected_rev !== original.expected_rev ||
+          saved.key_index !== original.key_index ||
+          !Array.isArray(saved.probes) ||
+          saved.probes.length !== original.probes.length ||
+          saved.probes.some((sample, index) => {
+            const expected = original.probes[index]
+            return (
+              sample.id !== expected.id ||
+              sample.prompt !== expected.prompt ||
+              sample.expected_count !== expected.expected_count
+            )
+          }) ||
+          !latest ||
+          latest.channel_id !== submission.channelId ||
+          latest.model !== original.model ||
+          !Number.isSafeInteger(latest.revision) ||
+          (latest.revision ?? 0) < Math.max(1, submission.payload.expected_revision)
+        ) {
+          return
+        }
+        void queryClient.cancelQueries({
+          queryKey: ['fingerprint-job', identity, submission.context],
+          exact: false,
+        })
+        setRun((current) => {
+          if (current?.context === submission.context) {
+            if (
+              current.job.id !== latest.id ||
+              (current.job.revision ?? 0) > (latest.revision ?? 0) ||
+              ((current.job.revision ?? 0) === (latest.revision ?? 0) &&
+                current.job.state !== 'running' &&
+                latest.state === 'running')
+            ) {
+              return current
+            }
+          }
+          return { context: submission.context, job: latest }
+        })
+        setManual((current) =>
+          current?.context === submission.context &&
+          current.probeId === submission.payload.probe_id &&
+          current.revision === submission.payload.expected_revision
+            ? { ...current, revision: latest.revision ?? current.revision }
+            : current
+        )
+        setPollAttempt((attempt) => attempt + 1)
+        setPollError('')
+        setPollStopped(false)
+        if (
+          latest.probes.some(
+            (sample) =>
+              sample.id === submission.payload.probe_id &&
+              sample.source === 'manual' &&
+              sample.output === submission.payload.text
+          )
+        ) {
+          setManualError('')
+          setSampleDetails((current) => ({
+            ...current,
+            [submission.payload.probe_id]: true,
+          }))
+        }
+      } catch {
+        // Keep the original failure and text draft when the safe read fails.
+      }
     },
   })
   const scoring =
