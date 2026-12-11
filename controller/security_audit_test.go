@@ -118,19 +118,44 @@ func seedSecurityAuditRows(t *testing.T) int64 {
 			Action: "channel.update", Method: "PUT", Route: "/api/channel/", AuthMethod: "session",
 			Ip: "198.51.100.7", Success: i%2 == 0, Status: 200, Content: fmt.Sprintf("Updated channel %d", i),
 		}
-		_, err := model.AppendAuditChainEntry(model.LOG_DB, entry)
-		require.NoError(t, err)
+		require.NoError(t, model.LOG_DB.Transaction(func(tx *gorm.DB) error {
+			_, err := model.AppendAuditChainEntry(tx, entry)
+			return err
+		}))
 	}
 	return start
+}
+
+// setupSecurityAuditOperator reuses the security suite's real dialect selection,
+// isolated primary/log stores and browser authentication fixture.
+func setupSecurityAuditOperator(t *testing.T) *model.User {
+	t.Helper()
+	user, _ := setupSecurityEnrollmentTest(t)
+	previousMaster := common.IsMasterNode
+	previousSecret, previousStable := common.CryptoSecret, common.CryptoSecretStable
+	common.IsMasterNode = true
+	common.CryptoSecret, common.CryptoSecretStable = "security-audit-controller-secret", true
+	t.Cleanup(func() {
+		common.IsMasterNode = previousMaster
+		common.CryptoSecret, common.CryptoSecretStable = previousSecret, previousStable
+	})
+	require.NoError(t, model.DB.AutoMigrate(&model.CasbinRule{}, &model.AuthzRole{}))
+	require.NoError(t, authz.Init(model.DB))
+	require.NoError(t, model.MigrateAuditLogs())
+	require.NoError(t, model.LOG_DB.AutoMigrate(&model.Log{}))
+	require.NoError(t, model.DB.Model(user).Updates(map[string]any{
+		"role": common.RoleAdminUser, "password": mustSecurityAuditPassword(t),
+	}).Error)
+	user.Role = common.RoleAdminUser
+	require.NoError(t, model.PublishUserAuthCache(user.Id))
+	return user
 }
 
 // setupSecurityAuditController prepares the access token audit fixture and a
 // root operator with a browser session and the audit read permission.
 func setupSecurityAuditController(t *testing.T) (string, service.AuthIdentity) {
 	t.Helper()
-	user, _ := setupAccessTokenAudit(t)
-	require.NoError(t, model.DB.Model(&model.User{}).Where("id = ?", user.Id).
-		Update("password", mustSecurityAuditPassword(t)).Error)
+	user := setupSecurityAuditOperator(t)
 	promoteSecurityAuditRoot(t, user.Id)
 	grantSecurityAuditRead(t, user.Id, true)
 	identity, jwt := createAccessTokenTestSession(t, user.Id, "security-audit-session")
@@ -145,7 +170,7 @@ func mustSecurityAuditPassword(t *testing.T) string {
 }
 
 func TestSecurityAuditListRequiresAuditRead(t *testing.T) {
-	user, _ := setupAccessTokenAudit(t)
+	user := setupSecurityAuditOperator(t)
 	seedSecurityAuditRows(t)
 	router := newSecurityAuditRouter()
 	_, browserJWT := createAccessTokenTestSession(t, user.Id, "audit-read-session")
@@ -255,9 +280,7 @@ func TestSecurityAuditClearRequiresRootAndFreshProof(t *testing.T) {
 }
 
 func TestSecurityAuditClearIsRootOnly(t *testing.T) {
-	user, _ := setupAccessTokenAudit(t)
-	require.NoError(t, model.DB.Model(&model.User{}).Where("id = ?", user.Id).
-		Update("password", mustSecurityAuditPassword(t)).Error)
+	user := setupSecurityAuditOperator(t)
 	grantSecurityAuditRead(t, user.Id, true)
 	seedSecurityAuditRows(t)
 	router := newSecurityAuditRouter()

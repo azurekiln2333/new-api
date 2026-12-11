@@ -31,20 +31,26 @@ func newSecurityAuditDatabase(t *testing.T, dialect string) *gorm.DB {
 	case "mysql":
 		dsn := firstEnv("AUDIT_MYSQL_DSN", "TEST_MYSQL_DSN")
 		if dsn == "" {
+			require.NotEqual(t, "mysql", os.Getenv("TEST_SECURITY_DIALECT"), "the selected MySQL fixture requires a DSN")
 			t.Skip("AUDIT_MYSQL_DSN and TEST_MYSQL_DSN are not configured")
 		}
 		driver = mysql.Open(isolatedSecurityAuditDSN(t, "mysql", dsn))
 	case "postgres":
 		dsn := firstEnv("AUDIT_POSTGRES_DSN", "TEST_POSTGRES_DSN")
 		if dsn == "" {
+			require.NotEqual(t, "postgres", os.Getenv("TEST_SECURITY_DIALECT"), "the selected PostgreSQL fixture requires a DSN")
 			t.Skip("AUDIT_POSTGRES_DSN and TEST_POSTGRES_DSN are not configured")
 		}
 		driver = postgres.Open(isolatedSecurityAuditDSN(t, "postgres", dsn))
-	default:
+	case "sqlite":
 		driver = sqlite.Open(":memory:")
+	default:
+		t.Fatalf("unsupported security audit test dialect %q", dialect)
 	}
 	db, err := gorm.Open(driver, &gorm.Config{})
 	require.NoError(t, err)
+	require.Equal(t, dialect, db.Dialector.Name())
+	t.Logf("security audit model database: %s", db.Dialector.Name())
 	sqlDB, err := db.DB()
 	require.NoError(t, err)
 	sqlDB.SetMaxOpenConns(1)
@@ -67,7 +73,7 @@ func isolatedSecurityAuditDSN(t *testing.T, dialect, dsn string) string {
 	t.Helper()
 	name := fmt.Sprintf("newapi_secaudit_%d", time.Now().UnixNano())
 	var newDSN string
-	var adminDriver, isolatedDriver gorm.Dialector
+	var adminDriver gorm.Dialector
 	if dialect == "mysql" {
 		config, err := gomysql.ParseDSN(dsn)
 		require.NoError(t, err)
@@ -76,14 +82,14 @@ func isolatedSecurityAuditDSN(t *testing.T, dialect, dsn string) string {
 		require.True(t, net.ParseIP(host).IsLoopback(), "database tests only permit loopback instances")
 		config.DBName = name
 		newDSN = config.FormatDSN()
-		adminDriver, isolatedDriver = mysql.Open(dsn), mysql.Open(newDSN)
+		adminDriver = mysql.Open(dsn)
 	} else {
 		parsed, err := url.Parse(dsn)
 		require.NoError(t, err)
 		require.True(t, net.ParseIP(parsed.Hostname()).IsLoopback(), "database tests only permit loopback instances")
 		parsed.Path = "/" + name
 		newDSN = parsed.String()
-		adminDriver, isolatedDriver = postgres.Open(dsn), postgres.Open(newDSN)
+		adminDriver = postgres.Open(dsn)
 	}
 	admin, err := gorm.Open(adminDriver, &gorm.Config{})
 	require.NoError(t, err)
@@ -95,21 +101,13 @@ func isolatedSecurityAuditDSN(t *testing.T, dialect, dsn string) string {
 	adminSQL, err := admin.DB()
 	require.NoError(t, err)
 	require.NoError(t, adminSQL.Close())
-	isolated, err := gorm.Open(isolatedDriver, &gorm.Config{})
-	require.NoError(t, err)
 	t.Cleanup(func() {
-		connection, err := isolated.DB()
-		if err == nil {
-			_ = connection.Close()
-		}
 		cleanup, adminErr := gorm.Open(adminDriver, &gorm.Config{})
-		if adminErr != nil {
-			return
-		}
-		_ = cleanup.Exec("DROP DATABASE IF EXISTS " + name).Error
-		if connection, adminErr := cleanup.DB(); adminErr == nil {
-			_ = connection.Close()
-		}
+		require.NoError(t, adminErr)
+		connection, adminErr := cleanup.DB()
+		require.NoError(t, adminErr)
+		defer func() { assert.NoError(t, connection.Close()) }()
+		assert.NoError(t, cleanup.Exec("DROP DATABASE "+name).Error)
 	})
 	return newDSN
 }
@@ -118,6 +116,9 @@ func isolatedSecurityAuditDSN(t *testing.T, dialect, dsn string) string {
 // stable key, otherwise verification correctly reports unstable_secret.
 func securityAuditFixture(t *testing.T, dialect string) *gorm.DB {
 	t.Helper()
+	if selected := strings.TrimSpace(os.Getenv("TEST_SECURITY_DIALECT")); selected != "" {
+		dialect = selected
+	}
 	db := newSecurityAuditDatabase(t, dialect)
 	previousDB, previousLogDB := DB, LOG_DB
 	previousMain, previousLog := common.MainDatabaseType(), common.LogDatabaseType()
@@ -125,6 +126,7 @@ func securityAuditFixture(t *testing.T, dialect string) *gorm.DB {
 	t.Cleanup(func() {
 		DB, LOG_DB = previousDB, previousLogDB
 		common.SetDatabaseTypes(previousMain, previousLog)
+		initCol()
 		common.CryptoSecret, common.CryptoSecretStable = previousSecret, previousStable
 	})
 	DB, LOG_DB = db, db
@@ -136,13 +138,19 @@ func securityAuditFixture(t *testing.T, dialect string) *gorm.DB {
 	default:
 		common.SetDatabaseTypes(common.DatabaseTypeSQLite, common.DatabaseTypeSQLite)
 	}
+	initCol()
 	common.CryptoSecret = "security-audit-test-secret"
 	common.CryptoSecretStable = true
 	require.NoError(t, MigrateAuditLogs())
 	return db
 }
 
-func securityAuditDialects() []string { return []string{"sqlite", "mysql", "postgres"} }
+func securityAuditDialects() []string {
+	if selected := strings.TrimSpace(os.Getenv("TEST_SECURITY_DIALECT")); selected != "" {
+		return []string{selected}
+	}
+	return []string{"sqlite", "mysql", "postgres"}
+}
 
 // appendSecurityAuditRow writes one business audit row through the real append
 // path so the row carries a chain position.
