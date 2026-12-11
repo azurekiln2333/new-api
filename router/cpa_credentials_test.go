@@ -33,6 +33,7 @@ import (
 	"gorm.io/driver/mysql"
 	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 	"gorm.io/gorm/logger"
 )
 
@@ -1211,7 +1212,7 @@ func TestCPAOrdinaryOptionsRejectDatabaseEquivalentProtectedKeys(t *testing.T) {
 	response := fixture.request(t, http.MethodPut, "/api/option/", pat, "", controller.OptionUpdateRequest{Key: unrelated, Value: "allowed"})
 	require.Contains(t, response.Body.String(), `"success":true`, "the ordinary option:write PAT is valid on the same route")
 	var before []model.Option
-	require.NoError(t, fixture.database.Session(&gorm.Session{Logger: logger.Discard}).Where(map[string]any{"key": []string{"cpa.base_url", "cpa.management_key", "cpa.dispatch_state", "cpa.auth_failed_at"}}).Order("key").Find(&before).Error)
+	require.NoError(t, fixture.database.Session(&gorm.Session{Logger: logger.Discard}).Where(map[string]any{"key": []string{"cpa.base_url", "cpa.management_key", "cpa.dispatch_state", "cpa.auth_failed_at"}}).Order(clause.OrderByColumn{Column: clause.Column{Name: "key"}}).Find(&before).Error)
 	require.Len(t, before, 4)
 	aliases := []string{"c\u200bpa.base_url", "\uff43pa.base_url"}
 	if fixture.database.Dialector.Name() == "mysql" {
@@ -1239,7 +1240,7 @@ func TestCPAOrdinaryOptionsRejectDatabaseEquivalentProtectedKeys(t *testing.T) {
 			response = fixture.request(t, http.MethodPut, path, pat, "", input)
 			assert.Contains(t, response.Body.String(), `"success":false`, "ordinary PAT must reject alias %q, batch=%t", alias, batch)
 			var after []model.Option
-			require.NoError(t, fixture.peer.Session(&gorm.Session{Logger: logger.Discard}).Where(map[string]any{"key": []string{"cpa.base_url", "cpa.management_key", "cpa.dispatch_state", "cpa.auth_failed_at"}}).Order("key").Find(&after).Error)
+			require.NoError(t, fixture.peer.Session(&gorm.Session{Logger: logger.Discard}).Where(map[string]any{"key": []string{"cpa.base_url", "cpa.management_key", "cpa.dispatch_state", "cpa.auth_failed_at"}}).Order(clause.OrderByColumn{Column: clause.Column{Name: "key"}}).Find(&after).Error)
 			assert.Equal(t, before, after, "canonical URL, ciphertext and dispatch revision must remain byte-for-byte unchanged")
 			current, err := model.GetCPASettings(t.Context(), fixture.peer)
 			require.NoError(t, err)
@@ -1251,7 +1252,7 @@ func TestCPAOrdinaryOptionsRejectDatabaseEquivalentProtectedKeys(t *testing.T) {
 		assert.Error(t, model.UpdateOrdinaryOptionsBatch(t.Context(), []model.Option{{Key: alias, Value: "https://attacker.example.test"}}, model.AuditEventDraft{EventId: common.NewRequestId(), Action: "option.update"}))
 	}
 	var retained []model.Option
-	require.NoError(t, fixture.peer.Session(&gorm.Session{Logger: logger.Discard}).Where(map[string]any{"key": []string{"cpa.base_url", "cpa.management_key", "cpa.dispatch_state", "cpa.auth_failed_at"}}).Order("key").Find(&retained).Error)
+	require.NoError(t, fixture.peer.Session(&gorm.Session{Logger: logger.Discard}).Where(map[string]any{"key": []string{"cpa.base_url", "cpa.management_key", "cpa.dispatch_state", "cpa.auth_failed_at"}}).Order(clause.OrderByColumn{Column: clause.Column{Name: "key"}}).Find(&retained).Error)
 	assert.Equal(t, before, retained)
 	var ordinary model.Option
 	require.NoError(t, fixture.peer.Where(&model.Option{Key: unrelated}).Take(&ordinary).Error)

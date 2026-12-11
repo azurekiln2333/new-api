@@ -24,6 +24,7 @@ import (
 	"github.com/QuantumNous/new-api/model"
 	"github.com/go-sql-driver/mysql"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 	"gorm.io/gorm/logger"
 )
 
@@ -1804,7 +1805,7 @@ ORDER BY index_class.relname`, table).Scan(&catalog).Error; err != nil {
 	// cells avoid float64 ID/quota loss when a JSON manifest crosses binaries.
 	query := model.DB.Table(table)
 	for _, column := range expectedPrimary {
-		query = query.Order(column)
+		query = query.Order(clause.OrderByColumn{Column: clause.Column{Name: column}})
 	}
 	rows, err := query.Rows()
 	if err != nil {
