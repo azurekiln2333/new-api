@@ -60,7 +60,7 @@ type proxyMihomoState struct {
 func proxyMihomoTransaction(ctx context.Context, apply func(*gorm.DB, *proxyMihomoState) error) error {
 	return ProxyTransaction(ctx, func(tx *gorm.DB) error {
 		if tx.Clauses(clause.OnConflict{Columns: []clause.Column{{Name: "key"}}, DoNothing: true}).
-			Create(&Option{Key: proxyMihomoStateKey, Value: `{"generation":1}`}).Error != nil {
+			Create(&Option{Key: proxyMihomoStateKey, Value: `{"generation":1,"lease":"","lease_until":0,"error_class":""}`}).Error != nil {
 			return ErrProxyStorage
 		}
 		var option Option
@@ -88,7 +88,7 @@ func proxyMihomoTransaction(ctx context.Context, apply func(*gorm.DB, *proxyMiho
 			seen[name] = true
 			return true
 		})
-		if !valid {
+		if !valid || len(seen) != 4 {
 			return ErrProxyStorage
 		}
 		if err := apply(tx, &state); err != nil {

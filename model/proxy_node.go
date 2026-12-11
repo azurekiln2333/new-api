@@ -125,6 +125,9 @@ func UpsertProxyNodeTx(tx *gorm.DB, input ProxyNodeInput) (*ProxyNode, bool, err
 	node.Config, node.Supported, node.UnsupportedReason = config, input.Supported, input.UnsupportedReason
 	if node.Enabled {
 		node.SyncStatus, node.SyncError = "pending", ""
+		if tx.Model(&Proxy{}).Where("node_id = ?", node.Id).Update("status", "disabled").Error != nil {
+			return nil, false, ErrProxyStorage
+		}
 	}
 	node.UpdatedTime = time.Now().Unix()
 	if tx.Save(&node).Error != nil {

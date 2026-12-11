@@ -95,8 +95,16 @@ type ProxyProber struct {
 // credential-bearing proxy URL, or an environment proxy. Caller closes idle
 // connections after the bounded operation. A missing proxy is never direct.
 func NewManagedProxyHTTPClient(proxy *model.Proxy) (*http.Client, error) {
-	if proxy == nil || proxy.Id <= 0 || proxy.Status != "active" || proxy.IsExpired(time.Now().Unix()) || proxy.NodeId != nil {
+	if proxy == nil || proxy.Id <= 0 || proxy.Status != "active" || proxy.IsExpired(time.Now().Unix()) {
 		return nil, ErrManagedProxyUnavailable
+	}
+	if proxy.NodeId != nil {
+		if model.ReadyManagedProxy(context.Background(), proxy) != nil { return nil, ErrManagedProxyUnavailable }
+		transport := &http.Transport{Proxy: nil, TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS12},
+			TLSHandshakeTimeout: 5*time.Second, ResponseHeaderTimeout: 10*time.Second, DisableKeepAlives: true, ForceAttemptHTTP2: false}
+		owner := &managedListenerTransport{transport: transport, proxy: *proxy}
+		transport.DialContext = owner.dial
+		return &http.Client{Transport: owner, Timeout: 15*time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}, nil
 	}
 	password, err := proxy.OpenPassword()
 	if err != nil {

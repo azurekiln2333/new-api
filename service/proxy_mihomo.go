@@ -98,7 +98,8 @@ func (client MihomoClient) Sync(ctx context.Context) (*MihomoSyncResult, error) 
 		if decodeErr != nil || mapping == nil || ClashNodeUnsupportedReason(mapping) != "" {
 			return nil, ErrMihomoSync
 		}
-		name := "managed-node-" + strconv.Itoa(node.Id)
+		generationSuffix := strconv.FormatInt(snapshot.Generation, 10) + "-" + snapshot.Lease[:16]
+		name := "managed-node-" + strconv.Itoa(node.Id) + "-" + generationSuffix
 		mapping["name"] = name
 		mapping["server"], mapping["port"], mapping["type"] = node.Server, node.Port, node.Type
 		config.Proxies = append(config.Proxies, mapping)
@@ -107,7 +108,7 @@ func (client MihomoClient) Sync(ctx context.Context) (*MihomoSyncResult, error) 
 			clear(password)
 			return nil, ErrMihomoSync
 		}
-		config.Listeners = append(config.Listeners, mihomoListener{Name: "managed-listener-" + strconv.Itoa(node.Id),
+		config.Listeners = append(config.Listeners, mihomoListener{Name: "managed-listener-" + strconv.Itoa(node.Id) + "-" + generationSuffix,
 			Type: "socks", Listen: "0.0.0.0", Port: *node.ListenerPort, Proxy: name,
 			Users: []mihomoListenerUser{{Username: proxy.Username, Password: string(password)}}})
 		clear(password)
