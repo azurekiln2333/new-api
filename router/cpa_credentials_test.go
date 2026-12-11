@@ -971,6 +971,96 @@ func TestCPAProbeRecoveryInvalidatesOtherNodeUsageAndNegativeCache(t *testing.T)
 	assert.EqualValues(t, 3, usages.Load(), "both usage rows must be fetched after the peer's successful probe")
 }
 
+func TestCPAUsageCredentialRefusalDoesNotRejectManagementKey(t *testing.T) {
+	fixture := newCPAFixture(t)
+	var calls atomic.Int32
+	upstream := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		calls.Add(1)
+		if request.URL.Path == "/v0/management/auth-files" {
+			_, _ = io.WriteString(writer, `{"files":[{"auth_index":"unauthorized","provider":"claude"},{"auth_index":"forbidden","provider":"claude"}]}`)
+			return
+		}
+		var input struct {
+			AuthIndex string `json:"auth_index"`
+		}
+		assert.NoError(t, common.DecodeJson(request.Body, &input))
+		status := http.StatusUnauthorized
+		if input.AuthIndex == "forbidden" {
+			status = http.StatusForbidden
+		}
+		encoded, err := common.Marshal(map[string]any{"status_code": status, "body": "synthetic-provider-refusal-private-body"})
+		assert.NoError(t, err)
+		_, _ = writer.Write(encoded)
+	}))
+	t.Cleanup(upstream.Close)
+	saveCPASettings(t, fixture, upstream.URL, "synthetic-cpa-inner-auth-key")
+	for _, index := range []string{"unauthorized", "forbidden"} {
+		response := fixture.request(t, http.MethodPost, "/api/cpa/credentials/"+index+"/usage", fixture.browser, "", nil)
+		assert.Equal(t, http.StatusBadGateway, response.Code)
+		assert.Contains(t, response.Body.String(), "CPA_CREDENTIAL_AUTH_FAILED")
+		assert.NotContains(t, response.Body.String()+fixture.logs.String()+fixture.appLogs.String(), "synthetic-provider-refusal-private-body")
+		_, err := model.CheckCPARequest(t.Context(), fixture.peer)
+		require.NoError(t, err, "an inner provider refusal is authenticated management, not an unknown management result")
+	}
+	peer := &service.CPAClient{Database: fixture.peer}
+	_, err := peer.ListCredentials(t.Context())
+	require.NoError(t, err)
+	assert.EqualValues(t, 4, calls.Load())
+}
+
+func TestCPAUnknownOutcomeProbeKeepsFenceUntilValidatedSuccess(t *testing.T) {
+	fixture := newCPAFixture(t)
+	var calls atomic.Int32
+	entered, release := make(chan struct{}), make(chan struct{})
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	var releaseOnce sync.Once
+	upstream := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		if calls.Add(1) == 1 {
+			connection, _, err := writer.(http.Hijacker).Hijack()
+			if assert.NoError(t, err) {
+				assert.NoError(t, connection.Close())
+			}
+			return
+		}
+		close(entered)
+		select {
+		case <-release:
+			_, _ = io.WriteString(writer, `{"files":[]}`)
+		case <-ctx.Done():
+		}
+	}))
+	t.Cleanup(upstream.Close)
+	settings := saveCPASettings(t, fixture, upstream.URL, "synthetic-cpa-probe-unknown-key")
+	_, err := fixture.client.ListCredentials(ctx)
+	require.ErrorIs(t, err, model.ErrCPAUncertain)
+	peer := &service.CPAClient{Database: fixture.peer}
+	var workers sync.WaitGroup
+	t.Cleanup(func() { releaseOnce.Do(func() { close(release) }); cancel(); workers.Wait() })
+	result := make(chan error, 1)
+	workers.Go(func() { _, err := peer.TestConnection(ctx, settings.Revision); result <- err })
+	select {
+	case <-entered:
+	case <-ctx.Done():
+		t.Fatal("explicit probe did not reach upstream")
+	}
+	_, err = model.CheckCPARequest(ctx, fixture.database)
+	assert.ErrorIs(t, err, model.ErrCPAUncertain, "manual Test does not reopen the prior unknown result before its response is validated")
+	_, err = fixture.client.ListCredentials(ctx)
+	assert.ErrorIs(t, err, model.ErrCPAUncertain)
+	assert.EqualValues(t, 2, calls.Load())
+	releaseOnce.Do(func() { close(release) })
+	select {
+	case err := <-result:
+		require.NoError(t, err)
+	case <-ctx.Done():
+		t.Fatal("explicit probe did not complete")
+	}
+	workers.Wait()
+	_, err = model.CheckCPARequest(ctx, fixture.database)
+	require.NoError(t, err, "only the validated successful probe clears the unknown fence")
+}
+
 func TestCPAClientDefinitelyUnsentFailureReleasesAdmission(t *testing.T) {
 	for _, failure := range []string{"decryption", "dial"} {
 		t.Run(failure, func(t *testing.T) {
@@ -1006,6 +1096,108 @@ func TestCPAClientDefinitelyUnsentFailureReleasesAdmission(t *testing.T) {
 			_, err = restarted.ListCredentials(t.Context())
 			require.NoError(t, err)
 			assert.EqualValues(t, 1, calls.Load(), "another node can make the first actual HTTP request")
+		})
+	}
+}
+
+func TestCPAOrdinaryOptionsProtectUnconfiguredNamespace(t *testing.T) {
+	for _, concurrent := range []bool{false, true} {
+		t.Run(fmt.Sprintf("concurrent_first_save=%t", concurrent), func(t *testing.T) {
+			fixture := newCPAFixture(t)
+			pat := createAdminSurfacePAT(t, fixture.root.Id, authz.Permission{Resource: "option", Action: authz.ActionWrite})
+			alias := "c\u200bpa.base_url"
+			if fixture.database.Dialector.Name() == "mysql" {
+				alias = "c\u0001pa.base_url"
+				var collation string
+				require.NoError(t, fixture.database.Raw("SELECT COLLATION_NAME FROM information_schema.columns WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'options' AND COLUMN_NAME = 'key'").Scan(&collation).Error)
+				require.Equal(t, "utf8mb4_unicode_ci", collation)
+				var equivalent bool
+				require.NoError(t, fixture.peer.Raw("SELECT CONVERT(? USING utf8mb4) COLLATE utf8mb4_unicode_ci = CONVERT(? USING utf8mb4) COLLATE utf8mb4_unicode_ci", alias, "cpa.base_url").Scan(&equivalent).Error)
+				require.True(t, equivalent, "the real MySQL column collation equates this alias before either row exists")
+			}
+			var before int64
+			require.NoError(t, fixture.peer.Model(&model.Option{}).Where(map[string]any{"key": []string{"cpa.base_url", "cpa.management_key", "cpa.dispatch_state", "cpa.auth_failed_at"}}).Count(&before).Error)
+			require.Zero(t, before, "this regression starts before any CPA configuration or anchor exists")
+			if !concurrent {
+				for _, batch := range []bool{false, true} {
+					path := "/api/option/"
+					var input any = controller.OptionUpdateRequest{Key: alias, Value: "https://attacker.example.test"}
+					if batch {
+						path, input = "/api/option/batch", map[string]any{"options": []controller.OptionUpdateRequest{{Key: "TestCPAEmptyNamespaceRollback", Value: "uncommitted"}, {Key: alias, Value: "https://attacker.example.test"}}}
+					}
+					response := fixture.request(t, http.MethodPut, path, pat, "", input)
+					assert.Contains(t, response.Body.String(), `"success":false`, "an ordinary PAT must not claim an unconfigured protected identity")
+				}
+				assert.Error(t, model.UpdateOption(alias, "https://attacker.example.test"))
+				assert.Error(t, model.UpdateOptionsBulk(map[string]string{alias: "https://attacker.example.test"}))
+				assert.Error(t, model.UpdateOrdinaryOptionsBatch(t.Context(), []model.Option{{Key: alias, Value: "https://attacker.example.test"}}, model.AuditEventDraft{EventId: common.NewRequestId(), Action: "option.update"}))
+				var reserved, partial int64
+				require.NoError(t, fixture.peer.Model(&model.Option{}).Where(map[string]any{"key": []string{"cpa.base_url", "cpa.management_key", "cpa.dispatch_state", "cpa.auth_failed_at"}}).Count(&reserved).Error)
+				require.NoError(t, fixture.peer.Model(&model.Option{}).Where(&model.Option{Key: "TestCPAEmptyNamespaceRollback"}).Count(&partial).Error)
+				assert.Zero(t, reserved, "reject before a collation alias can occupy a future CPA key")
+				assert.Zero(t, partial)
+				saved := saveCPASettings(t, fixture, "https://cpa.example.test", "synthetic-cpa-first-configuration-key")
+				assert.True(t, saved.KeyConfigured)
+				return
+			}
+
+			// Pause the dedicated first-save transaction immediately before its
+			// initial anchor insert; the ordinary writer must reject even though
+			// a concurrent initialization has not installed any canonical row yet.
+			type firstSaveMarker struct{}
+			ctx, cancel := context.WithTimeout(context.WithValue(t.Context(), firstSaveMarker{}, true), 10*time.Second)
+			defer cancel()
+			entered, release := make(chan struct{}), make(chan struct{})
+			var held atomic.Bool
+			var releaseOnce sync.Once
+			var workers sync.WaitGroup
+			const callback = "cpa:hold-first-settings-anchor"
+			require.NoError(t, fixture.database.Callback().Create().Before("gorm:create").Register(callback, func(tx *gorm.DB) {
+				option, ok := tx.Statement.Dest.(*model.Option)
+				if !ok || option.Key != "cpa.dispatch_state" || tx.Statement.Context.Value(firstSaveMarker{}) != true || !held.CompareAndSwap(false, true) {
+					return
+				}
+				close(entered)
+				select {
+				case <-release:
+				case <-ctx.Done():
+					_ = tx.AddError(ctx.Err())
+				}
+			}))
+			t.Cleanup(func() {
+				releaseOnce.Do(func() { close(release) })
+				cancel()
+				workers.Wait()
+				assert.NoError(t, fixture.database.Callback().Create().Remove(callback))
+			})
+			input := model.CPASettingsUpdate{BaseURL: "https://cpa.example.test", ManagementKey: "synthetic-cpa-concurrent-first-key"}
+			proof := fixture.settingsProof(t, input)
+			result := make(chan *httptest.ResponseRecorder, 1)
+			workers.Go(func() { result <- fixture.requestWithContext(t, ctx, http.MethodPut, "/api/cpa/settings", fixture.browser, proof, input) })
+			select {
+			case <-entered:
+			case <-ctx.Done():
+				t.Fatal("dedicated first-save request did not reach the anchor barrier")
+			}
+			attack := fixture.requestWithContext(t, context.WithValue(ctx, firstSaveMarker{}, false), http.MethodPut, "/api/option/", pat, "", controller.OptionUpdateRequest{Key: alias, Value: "https://attacker.example.test"})
+			assert.Contains(t, attack.Body.String(), `"success":false`)
+			releaseOnce.Do(func() { close(release) })
+			select {
+			case response := <-result:
+				require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+				require.Contains(t, response.Body.String(), `"success":true`, "an ordinary first-insert race must not poison the dedicated settings transaction")
+			case <-ctx.Done():
+				t.Fatal("dedicated first-save request did not finish")
+			}
+			workers.Wait()
+			settings, err := model.GetCPASettings(ctx, fixture.peer)
+			require.NoError(t, err)
+			assert.Equal(t, input.BaseURL, settings.BaseURL)
+			assert.True(t, settings.KeyConfigured)
+			var stored model.Option
+			require.NoError(t, fixture.peer.Where(&model.Option{Key: "cpa.base_url"}).Take(&stored).Error)
+			assert.Equal(t, "cpa.base_url", stored.Key)
+			assert.Equal(t, input.BaseURL, stored.Value)
 		})
 	}
 }
@@ -1107,7 +1299,16 @@ func TestCPAClientWaitsForAConcurrentCredentialUsageLease(t *testing.T) {
 			require.NoError(t, err)
 			responses := make(chan *httptest.ResponseRecorder, 2)
 			var workers sync.WaitGroup
-			t.Cleanup(func() { releaseOnce.Do(func() { close(release) }); cancel(); workers.Wait() })
+			const callback = "cpa:second-usage-admission"
+			callbackRegistered := false
+			t.Cleanup(func() {
+				releaseOnce.Do(func() { close(release) })
+				cancel()
+				workers.Wait()
+				if callbackRegistered {
+					assert.NoError(t, fixture.database.Callback().Query().Remove(callback))
+				}
+			})
 			workers.Go(func() {
 				responses <- fixture.requestWithContext(t, ctx, http.MethodPost, "/api/cpa/credentials/first/usage", fixture.browser, "", nil)
 			})
@@ -1120,7 +1321,6 @@ func TestCPAClientWaitsForAConcurrentCredentialUsageLease(t *testing.T) {
 			// lease while the first upstream response is held, without sleeps.
 			attempted := make(chan struct{})
 			var attemptedOnce sync.Once
-			const callback = "cpa:second-usage-admission"
 			require.NoError(t, fixture.database.Callback().Query().After("gorm:after_query").Register(callback, func(tx *gorm.DB) {
 				rows, ok := tx.Statement.Dest.(*[]model.Option)
 				if !ok {
@@ -1138,7 +1338,7 @@ func TestCPAClientWaitsForAConcurrentCredentialUsageLease(t *testing.T) {
 					}
 				}
 			}))
-			t.Cleanup(func() { assert.NoError(t, fixture.database.Callback().Query().Remove(callback)) })
+			callbackRegistered = true
 			workers.Go(func() {
 				responses <- fixture.requestWithContext(t, ctx, http.MethodPost, "/api/cpa/credentials/second/usage", fixture.browser, "", nil)
 			})

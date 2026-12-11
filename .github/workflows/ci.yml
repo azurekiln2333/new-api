@@ -565,7 +565,10 @@ jobs:
               "TestCPAClientKeepAliveDisconnectNeverReplaysManagementRequest",
               "TestCPAProbeRecoveryInvalidatesOtherNodeUsageAndNegativeCache",
               "TestCPAClientDefinitelyUnsentFailureReleasesAdmission",
+              "TestCPAUsageCredentialRefusalDoesNotRejectManagementKey",
+              "TestCPAUnknownOutcomeProbeKeepsFenceUntilValidatedSuccess",
               "TestCPAOrdinaryOptionsRejectDatabaseEquivalentProtectedKeys",
+              "TestCPAOrdinaryOptionsProtectUnconfiguredNamespace",
               "TestCPAClientWaitsForAConcurrentCredentialUsageLease",
               "TestCPACacheRejectsStaleSharedResultsAndHonoursTTL",
           }
