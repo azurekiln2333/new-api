@@ -5,6 +5,14 @@ import type { TFunction } from 'i18next'
 // sources reported by the channel operations summary.
 export function policyLabel(t: TFunction, value: string): string {
   switch (value) {
+    case 'channel_429_cooldown':
+      return t('Skipped a channel cooling down after upstream 429')
+    case 'channel_429_cooldown_probe':
+      return t('All channels cooling: probe the earliest expiry')
+    case 'channel_429_cooldown_pinned':
+      return t('Fixed channel overrides upstream 429 cooldown')
+    case 'channel_429_recorded':
+      return t('Recorded upstream 429 for channel cooldown')
     case 'response_started':
       return t('Response output already started')
     case 'session_failure_threshold':
