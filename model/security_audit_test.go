@@ -154,8 +154,12 @@ func appendSecurityAuditRow(t *testing.T, entry AuditLog) *AuditLog {
 	if entry.CreatedAt == 0 {
 		entry.CreatedAt = common.GetTimestamp()
 	}
-	inserted, err := AppendAuditChainEntry(LOG_DB, entry)
-	require.NoError(t, err)
+	var inserted *AuditLog
+	require.NoError(t, LOG_DB.Transaction(func(tx *gorm.DB) error {
+		var err error
+		inserted, err = AppendAuditChainEntry(tx, entry)
+		return err
+	}))
 	return inserted
 }
 
@@ -264,7 +268,7 @@ func TestSecurityAuditRedactsOnRead(t *testing.T) {
 			AdminInfo: &AuditAdminInfo{AdminID: 3, AdminUsername: "legacy", AdminRole: common.RoleAdminUser},
 		},
 	}
-	appendSecurityAuditRow(t, entry)
+	require.NoError(t, LOG_DB.Create(&entry).Error, "seed an unsanitized legacy row without the new writer")
 
 	detail, err := GetSecurityAuditDetail(context.Background(), "evt-legacy-secret", false)
 	require.NoError(t, err)
@@ -285,6 +289,8 @@ func TestSecurityAuditRedactsOnRead(t *testing.T) {
 
 func TestSecurityAuditDetailLinksRawRequest(t *testing.T) {
 	securityAuditFixture(t, "sqlite")
+	require.NoError(t, MigrateLogRequestDetails())
+	require.NoError(t, LOG_DB.AutoMigrate(&Log{}))
 	appendSecurityAuditRow(t, AuditLog{
 		EventId: "evt-with-raw", UserId: 4, Username: "raw-owner", ActorRole: common.RoleAdminUser,
 		Category: AuditCategoryOperation, Action: "channel.update", RequestId: "req-raw-1",
@@ -372,7 +378,9 @@ func TestSecurityAuditRedactSecretsDropsCredentialValues(t *testing.T) {
 	}
 	assert.Contains(t, text, "site")
 	assert.Contains(t, text, "plain")
-	require.NotNil(t, fields["apiKey"], "redaction returns a copy and never mutates the stored map")
+	assert.Equal(t, "sk-0123456789", fields["apiKey"], "redaction must not mutate the stored map")
+	assert.Equal(t, map[string]any{"client_secret": "abc", "name": "site"}, fields["nested"],
+		"redaction must not mutate nested stored values")
 }
 
 func TestSecurityAuditCSVExportEscapesFormulaAndQuotes(t *testing.T) {
@@ -381,6 +389,7 @@ func TestSecurityAuditCSVExportEscapesFormulaAndQuotes(t *testing.T) {
 		{EventId: "evt-2", Username: "@SUM(A1)", Content: "\tTabbed", Route: "\rCarriage"},
 		{EventId: "evt-3", Username: "plain", Content: "quote \" and comma , and newline\ncheck", Route: "/api/ok"},
 		{EventId: "evt-4", Username: "nul\x00byte", Content: "normal", Route: "/api/x"},
+		{EventId: "evt-5", Username: "\x00=cmd", Content: "\nFormula", Route: "/api/x"},
 	}
 	collected := make([]byte, 0, 4096)
 	require.NoError(t, WriteSecurityAuditCSV(rows, func(chunk []byte) error {
@@ -409,7 +418,8 @@ func TestSecurityAuditCSVExportEscapesFormulaAndQuotes(t *testing.T) {
 		"evt-1": {"username": "'=cmd|' /C calc'!A0", "content": "'+1+1", "route": "'-2-2"},
 		"evt-2": {"username": "'@SUM(A1)", "content": "'\tTabbed", "route": "'\rCarriage"},
 		"evt-3": {"username": "plain", "content": "quote \" and comma , and newline\ncheck", "route": "/api/ok"},
-		"evt-4": {"username": "'nulbyte", "content": "normal", "route": "/api/x"},
+		"evt-4": {"username": "nulbyte", "content": "normal", "route": "/api/x"},
+		"evt-5": {"username": "'=cmd", "content": "'\nFormula", "route": "/api/x"},
 	} {
 		record := byEvent[event]
 		require.NotNil(t, record, event)

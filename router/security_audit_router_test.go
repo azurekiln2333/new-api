@@ -8,6 +8,8 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/middleware"
+	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/service/authz"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
@@ -21,17 +23,16 @@ import (
 var securityAuditRoutes = []struct {
 	method     string
 	path       string
-	permission authz.Permission
 	scope      string
 }{
-	{http.MethodGet, "/api/security-audit/logs", authz.AuditRead, "scope"},
-	{http.MethodGet, "/api/security-audit/logs/:event_id", authz.AuditRead, "scope"},
-	{http.MethodGet, "/api/security-audit/settings", authz.AuditRead, "scope"},
-	{http.MethodGet, "/api/security-audit/chain", authz.AuditRead, "scope"},
-	{http.MethodGet, "/api/security-audit/summary", authz.AuditRead, "scope"},
-	{http.MethodPost, "/api/security-audit/export", authz.AuditRead, "scope"},
-	{http.MethodPost, "/api/security-audit/clear", authz.AuditRead, "scope"},
-	{http.MethodPut, "/api/security-audit/settings/retention", authz.AuditRead, "scope"},
+	{http.MethodGet, "/api/security-audit/logs", "scope"},
+	{http.MethodGet, "/api/security-audit/logs/:event_id", "scope"},
+	{http.MethodGet, "/api/security-audit/settings", "scope"},
+	{http.MethodGet, "/api/security-audit/chain", "scope"},
+	{http.MethodGet, "/api/security-audit/summary", "scope"},
+	{http.MethodPost, "/api/security-audit/export", "session"},
+	{http.MethodPost, "/api/security-audit/clear", "session"},
+	{http.MethodPut, "/api/security-audit/settings/retention", "session"},
 }
 
 func TestSecurityAuditRoutesAreRegisteredWithAuditRead(t *testing.T) {
@@ -47,7 +48,57 @@ func TestSecurityAuditRoutesAreRegisteredWithAuditRead(t *testing.T) {
 		rule, ok := middleware.AccessTokenRouteRule(key)
 		require.True(t, ok, "%s needs an access-token scope rule", key)
 		assert.Equal(t, route.scope, rule.Kind(), key)
-		assert.Equal(t, authz.AuditRead, route.permission, key)
+		if route.scope == "scope" {
+			assert.Equal(t, service.AccessTokenScopeOf(authz.AuditRead), rule.Scope(), key)
+		} else {
+			assert.Empty(t, rule.Scope(), key)
+		}
+	}
+}
+
+func TestSecurityAuditProductionRoutesEnforcePermissionChanges(t *testing.T) {
+	fixture := setupAdminChannelSurfaceFixture(t)
+	require.NoError(t, fixture.database.Create(&model.AuditLog{
+		EventId: "production-audit-event", UserId: fixture.adminId, Username: "surface-admin",
+		ActorRole: common.RoleAdminUser, CreatedAt: common.GetTimestamp(),
+		Category: model.AuditCategoryOperation, Action: "channel.update", Success: true,
+	}).Error)
+	for _, granted := range []bool{false, true, false} {
+		require.NoError(t, authz.SetUserPermissions(fixture.adminId,
+			authz.PermissionsMap{authz.ResourceAudit: {authz.ActionRead: granted}}))
+		require.NoError(t, authz.ReloadPolicy())
+		for _, route := range securityAuditRoutes {
+			if route.method != http.MethodGet {
+				continue
+			}
+			path := strings.ReplaceAll(route.path, ":event_id", "production-audit-event")
+			response := fixture.request(route.method, path, fixture.adminSession, "")
+			if granted {
+				require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+				assert.Contains(t, response.Body.String(), `"success":true`)
+			} else {
+				assert.Equal(t, http.StatusForbidden, response.Code, response.Body.String())
+			}
+		}
+	}
+}
+
+func TestSecurityAuditProductionWritesRequireBrowserSession(t *testing.T) {
+	fixture := setupAdminChannelSurfaceFixture(t)
+	require.NoError(t, fixture.database.Model(&model.User{}).Where("id = ?", fixture.adminId).
+		Update("role", common.RoleRootUser).Error)
+	rootPAT := createAdminSurfacePAT(t, fixture.adminId, authz.AuditRead)
+	for _, route := range securityAuditRoutes {
+		if route.method == http.MethodGet {
+			continue
+		}
+		response := fixture.request(route.method, route.path, rootPAT, `{}`)
+		require.Equal(t, http.StatusForbidden, response.Code, response.Body.String())
+		var result struct {
+			Code string `json:"code"`
+		}
+		require.NoError(t, common.Unmarshal(response.Body.Bytes(), &result))
+		assert.Equal(t, "AUTH_SESSION_REQUIRED", result.Code, route.path)
 	}
 }
 

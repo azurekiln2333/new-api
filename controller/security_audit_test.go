@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"strconv"
 	"strings"
 	"testing"
 
@@ -69,11 +68,18 @@ func decodeSecurityAuditEnvelope(t *testing.T, response *httptest.ResponseRecord
 // verification endpoint, which is the only way the console can obtain one.
 func securityAuditReportProof(t *testing.T, router http.Handler, browserJWT string, operation service.VerificationOperation) string {
 	t.Helper()
-	context, err := common.Marshal(operation.Context)
+	context := operation.Context
+	if len(context) == 0 {
+		// The verification endpoint requires an object context; an empty
+		// operation sends the empty object so the binding stays well-formed.
+		context = []byte("{}")
+	}
+	encoded, err := common.Marshal(service.VerificationInput{
+		Method: service.VerificationMethodPassword, Scope: operation.Scope,
+		Context: context, Password: securityAuditProofPassword,
+	})
 	require.NoError(t, err)
-	body := fmt.Sprintf(`{"method":%q,"scope":%q,"context":%s,"password":"%s"}`,
-		service.VerificationMethodPassword, operation.Scope, context, securityAuditProofPassword)
-	response := securityAuditCall(router, http.MethodPost, "/api/verify", browserJWT, "", body)
+	response := securityAuditCall(router, http.MethodPost, "/api/verify", browserJWT, "", string(encoded))
 	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
 	envelope := decodeSecurityAuditEnvelope(t, response)
 	require.True(t, envelope.Success, response.Body.String())
@@ -257,7 +263,19 @@ func TestSecurityAuditClearIsRootOnly(t *testing.T) {
 	router := newSecurityAuditRouter()
 	_, adminJWT := createAccessTokenTestSession(t, user.Id, "security-audit-admin-session")
 
+	// The server refuses to issue the clear proof to a non-root operator: the
+	// scope itself is root-only, so the action can never be pre-authorized.
+	verifyBody := fmt.Sprintf(`{"method":%q,"scope":%q,"context":{},"password":"%s"}`,
+		service.VerificationMethodPassword, service.VerificationScopeAuditClear, securityAuditProofPassword)
+	verify := securityAuditCall(router, http.MethodPost, "/api/verify", adminJWT, "", verifyBody)
+	require.Equal(t, http.StatusForbidden, verify.Code, "clear must not be proofable by a non-root operator")
+	assert.Equal(t, "SECURITY_ACTION_FORBIDDEN", errorCodeOf(t, verify))
+
+	// A root-issued proof does not survive a demotion: the operator check runs
+	// again when the proof is consumed, so the clear is refused as forbidden.
+	promoteSecurityAuditRoot(t, user.Id)
 	proof := securityAuditReportProof(t, router, adminJWT, service.VerificationOperation{Scope: service.VerificationScopeAuditClear})
+	require.NoError(t, model.DB.Model(&model.User{}).Where("id = ?", user.Id).Update("role", common.RoleAdminUser).Error)
 	response := securityAuditCall(router, http.MethodPost, "/api/security-audit/clear", adminJWT, proof, "")
 	require.NotEqual(t, http.StatusOK, response.Code, "clear is root only")
 	assert.Equal(t, "SECURITY_ACTION_FORBIDDEN", errorCodeOf(t, response))
@@ -299,8 +317,8 @@ func TestSecurityAuditCSVExportNeutralizesFormulaCells(t *testing.T) {
 	assert.Equal(t, "'+1+1", exported[index["content"]])
 
 	// The export is audited.
-	var exported auditExportMarker
-	require.NoError(t, model.LOG_DB.Model(&model.AuditLog{}).Where("action = ?", model.SecurityAuditActionExport).Take(&exported).Error)
+	var exportedAudit auditExportMarker
+	require.NoError(t, model.LOG_DB.Model(&model.AuditLog{}).Where("action = ?", model.SecurityAuditActionExport).Take(&exportedAudit).Error)
 }
 
 // auditExportMarker keeps the assertion on the audit action instead of private
@@ -335,8 +353,14 @@ func TestSecurityAuditRetentionValidatesAndRequiresProof(t *testing.T) {
 	assert.Equal(t, "SECURITY_PROOF_REQUIRED", errorCodeOf(t, response))
 
 	for _, body := range []string{`{"retention_days":-1}`, `{"retention_days":40000}`, `{"retention_days":"x"}`} {
+		verifyBody := fmt.Sprintf(`{"method":%q,"scope":%q,"context":%s,"password":%q}`,
+			service.VerificationMethodPassword, service.VerificationScopeAuditRetention, body, securityAuditProofPassword)
+		verify := securityAuditCall(router, http.MethodPost, "/api/verify", browserJWT, "", verifyBody)
+		require.Equal(t, http.StatusBadRequest, verify.Code, verify.Body.String())
+		assert.Equal(t, "SECURITY_CONTEXT_INVALID", errorCodeOf(t, verify))
+
 		proof := securityAuditReportProof(t, router, browserJWT, service.VerificationOperation{
-			Scope: service.VerificationScopeAuditRetention, Context: []byte(body),
+			Scope: service.VerificationScopeAuditRetention, Context: []byte(`{"retention_days":30}`),
 		})
 		response := securityAuditCall(router, http.MethodPut, path, browserJWT, proof, body)
 		require.Equal(t, http.StatusBadRequest, response.Code, body)
@@ -410,5 +434,3 @@ func TestSecurityAuditExportWritesRedactedNDJSON(t *testing.T) {
 		assert.True(t, hasEvent, line)
 	}
 }
-
-var _ = strconv.Itoa
