@@ -1192,17 +1192,97 @@ func TestRequestContentRawCaptureIsByteExact(t *testing.T) {
 // TestRequestContentRawCaptureSessionFields proves conversation identifiers come
 // from the client's exact JSON scalars.
 func TestRequestContentRawCaptureSessionFields(t *testing.T) {
-	payload := []byte(`{"messages":[{"role":"user","content":"hi"}],"previous_response_id":"resp_abc","session_id":"sess_1"}`)
-	c, _ := requestMessageScanContext(t, payload)
-	BeginRequestContentCapture(c)
-	t.Cleanup(func() { ReleaseRequestContentRaw(c) })
-	_, err := GetRequestBody(c)
-	require.NoError(t, err)
-
-	raw := RequestContent(c).Raw
-	require.NotNil(t, raw)
-	assert.Equal(t, "resp_abc", raw.PreviousResponseID)
-	assert.Equal(t, "sess_1", raw.ExplicitSessionKey)
+	previous := GetDiskCacheConfig()
+	t.Cleanup(func() { SetDiskCacheConfig(previous) })
+	t.Setenv(requestContentEnabledEnv, "true")
+	for _, disk := range []bool{false, true} {
+		t.Run(map[bool]string{false: "memory", true: "file"}[disk], func(t *testing.T) {
+			SetDiskCacheConfig(DiskCacheConfig{Enabled: disk, ThresholdMB: 0, MaxSizeMB: 16, Path: t.TempDir()})
+			for _, tc := range []struct {
+				name, fields, session, response string
+				headers                         map[string]string
+			}{
+				{
+					name: "legacy fields and response are normalized",
+					fields: `,"previous_response_id":" resp_abc ","session_id":" sess_1 ","conversation_id":"other"`,
+					session: "sess_1", response: "resp_abc",
+				},
+				{
+					name: "prompt cache key wins over headers and legacy fields",
+					fields: `,"prompt_cache_key":" cache-key ","previous_response_id":"resp_abc","session_id":"legacy"`,
+					headers: map[string]string{"X-Session-Id": "header", "Session-Id": "second-header"},
+					session: "cache-key", response: "resp_abc",
+				},
+				{
+					name: "case insensitive X session header wins over legacy",
+					fields: `,"session_id":"legacy"`,
+					headers: map[string]string{"x-session-ID": " header ", "Session-Id": "second-header"},
+					session: "header",
+				},
+				{
+					name: "invalid prompt and header fall through to second header",
+					fields: `,"prompt_cache_key":42,"session_id":"legacy"`,
+					headers: map[string]string{"X-Session-Id": "bad\x7fkey", "Session-Id": " second-header "},
+					session: "second-header",
+				},
+				{
+					name: "conversation fallback",
+					fields: `,"prompt_cache_key":null,"session_id":"  ","conversation_id":" conversation "`,
+					session: "conversation",
+				},
+				{
+					name: "response id is not an explicit session key",
+					fields: `,"previous_response_id":"resp_only"`, response: "resp_only",
+				},
+				{
+					name: "191 byte key accepted",
+					fields: `,"prompt_cache_key":"` + strings.Repeat("a", 191) + `","session_id":"fallback"`,
+					session: strings.Repeat("a", 191),
+				},
+				{
+					name: "192 byte key rejected without truncating",
+					fields: `,"prompt_cache_key":"` + strings.Repeat("a", 192) + `","session_id":"fallback"`,
+					session: "fallback",
+				},
+				{
+					name: "unicode bound counts bytes",
+					fields: `,"prompt_cache_key":"` + strings.Repeat("é", 96) + `","conversation_id":"` + strings.Repeat("é", 95) + `a"`,
+					session: strings.Repeat("é", 95) + "a",
+				},
+				{
+					name: "embedded controls rejected from every body source",
+					fields: `,"prompt_cache_key":"bad\u0000key","session_id":"bad\u001fkey","conversation_id":"bad\u007fkey","previous_response_id":"bad\nresponse"`,
+				},
+				{
+					name: "oversized response does not suppress explicit session",
+					fields: `,"previous_response_id":"` + strings.Repeat("r", 192) + `","session_id":"session"`,
+					session: "session",
+				},
+				{
+					name: "structured identifiers are ignored",
+					fields: `,"prompt_cache_key":{},"previous_response_id":[],"session_id":false,"conversation_id":23`,
+				},
+			} {
+				t.Run(tc.name, func(t *testing.T) {
+					payload := []byte(`{"messages":[{"role":"user","content":"hi"}]` + tc.fields + `}`)
+					c, storage := requestMessageScanContext(t, payload)
+					require.Equal(t, disk, storage.IsDisk())
+					for name, value := range tc.headers {
+						c.Request.Header.Set(name, value)
+					}
+					require.True(t, BeginRequestContentCapture(c))
+					t.Cleanup(func() { ReleaseRequestContentRaw(c) })
+					_, err := GetRequestBody(c)
+					require.NoError(t, err)
+					snapshot := RequestContent(c)
+					require.NotNil(t, snapshot)
+					require.NotNil(t, snapshot.Raw)
+					assert.Equal(t, tc.response, snapshot.Raw.PreviousResponseID)
+					assert.Equal(t, tc.session, snapshot.Raw.ExplicitSessionKey)
+				})
+			}
+		})
+	}
 }
 
 // TestRequestContentRawCaptureSkipsRejectedBody proves a body that is not kept
