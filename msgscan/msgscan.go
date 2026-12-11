@@ -24,10 +24,10 @@ const MaxCanonicalBytes = 64 << 10
 
 type Segment struct {
 	Index, Start, End int
-	Role             string
-	RawSHA256        [32]byte
-	CanonSHA256      [32]byte
-	Canonical        bool
+	Role              string
+	RawSHA256         [32]byte
+	CanonSHA256       [32]byte
+	Canonical         bool
 }
 
 // Bytes returns a view into body; an invalid range returns nil.

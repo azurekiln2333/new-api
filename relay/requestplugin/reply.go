@@ -455,6 +455,10 @@ func (r *replyCheck) steps() []Step {
 			DurationMS: target.duration.Milliseconds(),
 			Error:      target.errClass,
 		}, Detail: target.detail})
+		if target.instance.Plugin == "request-filter" && len(target.findings) > 0 && target.action == "stop" {
+			step := &steps[len(steps)-1]
+			step.HitAction = "reject"
+		}
 	}
 	return steps
 }
@@ -466,6 +470,9 @@ func (r *replyCheck) record() []relaycommon.RequestPluginRecord {
 	for _, target := range r.targets {
 		entry := relaycommon.RequestPluginRecord{Plugin: target.instance.Plugin, Name: pluginName(target.plugin.Meta), Stage: StageReply, Masked: target.masked, Unchecked: target.unchecked}
 		for _, finding := range target.findings {
+			if target.instance.Plugin == "request-filter" {
+				continue
+			}
 			public := publicFinding(target.instance.Plugin, finding.Rule, finding.Category, finding.Count)
 			index := slices.IndexFunc(entry.Findings, func(count relaycommon.RequestPluginCount) bool {
 				return count.Rule == public.Rule && count.Category == public.Category

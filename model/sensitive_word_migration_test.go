@@ -77,7 +77,7 @@ func TestMigrateSensitiveWords(t *testing.T) {
 			require.NoError(t, err)
 			assert.JSONEq(t, `{"name":"`+tc.name+`","plugin":"request-filter","enabled":`+map[bool]string{true: "true", false: "false"}[tc.enabled]+`,
 				"global":true,"groups":[],"models":[],
-				"config":{"rules":[],"keywords":"Bad\nworse","keywordsCaseSensitive":false,"message":"","replies":false}}`, withoutID)
+				"config":{"rules":[],"keywords":"Bad\nworse","keywordsCaseSensitive":false,"message":"","replies":false,"scope":"all"}}`, withoutID)
 			revision := optionsRevision(t)
 			assert.NotZero(t, revision, "the other nodes reload the options")
 

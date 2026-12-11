@@ -15,6 +15,7 @@ import (
 
 	"github.com/MoeForge/moego/regexp"
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/msgscan"
 	"github.com/QuantumNous/new-api/pkg/jsplugin"
 	"github.com/QuantumNous/new-api/pkg/requestpatch"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
@@ -97,6 +98,9 @@ type Plan struct {
 	// for a plugin scope instance to run: the confirmed one and the one its
 	// plugin declares now.
 	scopes map[string][]*request_plugin_setting.Scope
+	// filterScan belongs to this request, never to a shared plugin instance.
+	filterScan *filterBodyScan
+	filterParts map[[32]byte]filterVerdict
 }
 
 // NewPlan takes the plan of a new request: nil when no enabled instance has
@@ -296,6 +300,9 @@ type Call struct {
 	// (not JSON, or sent unchanged): every instance in scope is then
 	// recorded as unchecked and does not run.
 	Body []byte
+	// MessageScan is the shared scan for this exact immutable Body version.
+	// Capture and request filtering can reuse its spans without a second scan.
+	MessageScan *msgscan.Scan
 	// Headers are the header.patch effects earlier outbound steps of this
 	// attempt queued.
 	Headers []requestpatch.Effect
@@ -387,6 +394,7 @@ func (p *Plan) Run(ctx context.Context, call Call) Outcome {
 		for _, finding := range next.findings {
 			step.Findings = append(step.Findings, relaycommon.RequestPluginFinding{Rule: finding.Rule, Category: finding.Category, Count: finding.Count})
 		}
+		step.HitAction = next.hitAction
 		if err != nil {
 			step.Action, step.Error, step.Detail = "fail", class, class+": "+err.Error()
 			var transformErr *jsplugin.TransformError
@@ -435,6 +443,7 @@ type change struct {
 	reasoning *requestpatch.Effect
 	effects   int
 	findings  []jsplugin.TransformFinding
+	hitAction string
 	reject    *jsplugin.TransformResult
 	record    relaycommon.RequestPluginRecord
 }
@@ -442,6 +451,15 @@ type change struct {
 // runInstance calls one instance on body and checks its effects. The error
 // class names the failure for the audit.
 func (p *Plan) runInstance(ctx context.Context, call Call, instance *request_plugin_setting.Instance, plugin *jsplugin.LoadedPlugin, body []byte, headers []requestpatch.Effect) (change, string, error) {
+	if result, ok := p.filterInstance(ctx, call, instance, plugin, body); ok {
+		next := change{body: body, findings: result.Findings}
+		if result.Action == "reject" {
+			next.reject, next.hitAction = &result, "reject"
+		} else if len(result.Findings) > 0 {
+			next.hitAction = "observe"
+		}
+		return next, "", nil
+	}
 	view, media := body, []inlineMedia(nil)
 	if call.form == nil {
 		view, media = scanMedia(body)
@@ -489,8 +507,16 @@ func (p *Plan) runInstance(ctx context.Context, call Call, instance *request_plu
 	}
 
 	next := change{body: body, findings: result.Findings}
-	for _, finding := range result.Findings {
-		next.record.Findings = append(next.record.Findings, publicFinding(instance.Plugin, finding.Rule, finding.Category, finding.Count))
+	if instance.Plugin == "request-filter" {
+		if result.Action == "reject" {
+			next.hitAction = "reject"
+		} else if gjson.GetBytes(instance.Config, "hitAction").Str == "observe" && len(result.Findings) > 0 {
+			next.hitAction = "observe"
+		}
+	} else {
+		for _, finding := range result.Findings {
+			next.record.Findings = append(next.record.Findings, publicFinding(instance.Plugin, finding.Rule, finding.Category, finding.Count))
+		}
 	}
 	next.record.Attachments, next.record.MoreAttachments = attachments.record()
 	if len(result.Notice) > 0 {

@@ -2,6 +2,7 @@ package jsplugin
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"strings"
@@ -140,6 +141,48 @@ func TestKeywordsSearchStopsAtTheLimit(t *testing.T) {
 
 	spanning := newKeywordList("abcd", [32]byte{}).matcher(false)
 	assert.Equal(t, []string{"abcd"}, spanning.find(strings.Repeat("x", keywordSearchChunk-2)+"ABCD", maxKeywordMatches))
+}
+
+// MatchKeywords runs the matchers utils.keywords runs, so a Go caller and a
+// hook see the same matches; it reads only the config it is given.
+func TestMatchKeywords(t *testing.T) {
+	plugin, err := CompilePlugin(keywordPlugin, Options{})
+	require.NoError(t, err)
+	config, err := plugin.ValidateConfig(json.RawMessage(`{"words":"Foo\nbar\n  \nfoo\n中文\nbar"}`))
+	require.NoError(t, err)
+	tctx := TransformContext{Instance: TransformInstance{ID: "rp_go_match"}, Config: config}
+	assert.Equal(t, []string{"Foo", "bar", "中文"}, plugin.MatchKeywords(tctx, "words", "FOO, Bar and 中文", false))
+	assert.Equal(t, []string{"中文"}, plugin.MatchKeywords(tctx, "words", "FOO, Bar and 中文", true))
+	assert.Empty(t, plugin.MatchKeywords(tctx, "words", "nothing here", false))
+	// Only a keywords property of the schema is read; other fields and
+	// plugins without one return nothing.
+	assert.Empty(t, plugin.MatchKeywords(tctx, "other", "Foo", false))
+	plain, err := CompilePlugin(`export const meta = {apiVersion: 1, key: "rp-plain-match", name: "Plain", version: "1.0.0", author: {name: "Test"}};
+export function ingress() { return {action: "continue"}; }`, Options{})
+	require.NoError(t, err)
+	assert.Empty(t, plain.MatchKeywords(TransformContext{Config: []byte(`{}`)}, "words", "Foo", false))
+}
+
+// SourceSHA256 identifies the source an engine compiled: the built-in source
+// and an uploaded one of the same key and version differ.
+func TestSourceSHA256(t *testing.T) {
+	const source = `export const meta = {apiVersion: 1, key: "rp-source", name: "Source", version: "1.0.0", author: {name: "Test"}};
+export function ingress() { return {action: "continue"}; }`
+	first, err := CompilePlugin(source, Options{})
+	require.NoError(t, err)
+	second, err := CompilePlugin(source, Options{})
+	require.NoError(t, err)
+	assert.Equal(t, first.Engine.SourceSHA256(), second.Engine.SourceSHA256())
+	assert.Equal(t, sha256.Sum256([]byte(source)), first.Engine.SourceSHA256())
+
+	uploaded, err := CompilePlugin(source+"\n", Options{})
+	require.NoError(t, err)
+	assert.Equal(t, first.Meta.Key, uploaded.Meta.Key)
+	assert.Equal(t, first.Meta.Version, uploaded.Meta.Version)
+	assert.NotEqual(t, first.Engine.SourceSHA256(), uploaded.Engine.SourceSHA256())
+
+	var nilEngine *Engine
+	assert.Equal(t, [sha256.Size]byte{}, nilEngine.SourceSHA256())
 }
 
 // A hook that never matches costs no matcher, and a plugin without a

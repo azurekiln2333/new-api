@@ -223,6 +223,24 @@ func (p *LoadedPlugin) hookConfig(tctx *TransformContext) json.RawMessage {
 	return instanceKeywordsOf(p.Engine.key, tctx).view
 }
 
+// MatchKeywords returns the distinct keywords of tctx's instance config for
+// field that text contains, in the order they first end in it, at most the
+// same limit utils.keywords keeps. It runs the matchers utils.keywords runs,
+// so a Go caller and a hook see the same matches; field must be one of the
+// plugin's keywords format properties. A plugin without matchers, a field that
+// is not a keywords property and an empty config return nil.
+func (p *LoadedPlugin) MatchKeywords(tctx TransformContext, field, text string, caseSensitive bool) []string {
+	if p == nil || text == "" || !slices.Contains(p.Meta.ConfigSchema.KeywordFields(), field) {
+		return nil
+	}
+	tctx.keywordFields = p.Meta.ConfigSchema.KeywordFields()
+	list := instanceKeywordsOf(p.Engine.key, &tctx).lists[field]
+	if list == nil {
+		return nil
+	}
+	return list.matcher(caseSensitive).find(text, maxKeywordMatches)
+}
+
 // keywords is utils.keywords(field, text, {caseSensitive?}): the distinct
 // keywords of the instance config's keywords field that text contains.
 func (c *runtimeCall) keywords(r *moejs.Realm, fieldArgument, textArgument, optionsArgument moejs.Value) (moejs.Value, error) {

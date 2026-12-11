@@ -77,6 +77,34 @@ export const meta = {
         title: { en: "Keywords are case sensitive", zh: "关键词区分大小写" },
         default: false,
       },
+      hitAction: {
+        type: "string",
+        title: { en: "When a rule matches", zh: "命中规则时" },
+        description: {
+          en: "Reject the request, or allow it and flag it for administrators",
+          zh: "拒绝请求，或放行并标记给管理员",
+        },
+        enum: ["reject", "observe"],
+        enumTitles: [
+          { en: "Reject", zh: "拦截" },
+          { en: "Allow and flag", zh: "放行并标记" },
+        ],
+        default: "reject",
+      },
+      scope: {
+        type: "string",
+        title: { en: "Checked messages", zh: "检查的消息" },
+        description: {
+          en: "Whether the rules check user messages or every request text",
+          zh: "规则检查用户消息，或检查全部请求文本",
+        },
+        enum: ["user", "all"],
+        enumTitles: [
+          { en: "User messages", zh: "用户消息" },
+          { en: "All request text", zh: "全部请求文本" },
+        ],
+        default: "user",
+      },
       message: {
         type: "string",
         title: { en: "Rejection message", zh: "拒绝提示" },
@@ -145,7 +173,11 @@ function pushJSON(texts, value) {
 // Gemini shape. Claude tool calls and results and Gemini function calls and
 // responses count too; a tool result block other than text or a file counts
 // as its JSON. A Claude document may carry its text in the body.
-function collectContent(texts, content, inToolResult) {
+//
+// userOnly leaves out what a tool or the model wrote: tool calls, tool
+// results, function responses and anything inside them. The text of a user
+// message or of a document it carries still counts.
+function collectContent(texts, content, inToolResult, userOnly) {
   if (typeof content === "string") {
     pushText(texts, content);
     return;
@@ -162,22 +194,27 @@ function collectContent(texts, content, inToolResult) {
     if (typeof part.text === "string" && (part.type === undefined || TEXT_PART_TYPES.includes(part.type))) {
       pushText(texts, part.text);
     } else if (part.type === "tool_use") {
+      if (userOnly) continue;
       pushText(texts, part.name);
       pushJSON(texts, part.input);
     } else if (part.type === "tool_result") {
-      collectContent(texts, part.content, true);
+      if (userOnly) continue;
+      collectContent(texts, part.content, true, false);
     } else if (part.type === "document" && isObject(part.source)) {
       if (part.source.type === "text") pushText(texts, part.source.data);
-      else if (part.source.type === "content") collectContent(texts, part.source.content);
+      else if (part.source.type === "content") collectContent(texts, part.source.content, false, userOnly);
     } else if (isObject(call)) {
+      if (userOnly) continue;
       pushText(texts, call.name);
       pushJSON(texts, call.args);
     } else if (isObject(response)) {
+      if (userOnly) continue;
       pushText(texts, response.name);
       if (isObject(response.response)) {
         for (const value of Object.values(response.response)) pushJSON(texts, value);
       }
     } else if (inToolResult && part.type !== "image") {
+      if (userOnly) continue;
       pushJSON(texts, part);
     }
   }
@@ -186,21 +223,37 @@ function collectContent(texts, content, inToolResult) {
 // Responses input items: messages, tool calls with their names, arguments or
 // input, and tool outputs.
 const OUTPUT_ITEM_TYPES = ["function_call_output", "custom_tool_call_output", "local_shell_call_output"];
+// Items of a Responses input that carry text a user wrote rather than shaped.
+const USER_ITEM_TYPES = ["input_text", "text", "message"];
+// Roles the machine writes in a request: the model's own turn, and a tool's
+// answer. A user scope leaves them out.
+const MACHINE_ROLES = ["assistant", "tool"];
 
-function collectInputItems(texts, items) {
+function collectInputItems(texts, items, userOnly) {
   for (const item of items) {
     if (typeof item === "string") {
       pushText(texts, item);
       continue;
     }
     if (!isObject(item)) continue;
+    if (userOnly && !isUserInputItem(item)) continue;
     pushText(texts, item.name);
-    if (item.content !== undefined) collectContent(texts, item.content);
+    if (item.content !== undefined) collectContent(texts, item.content, false, userOnly);
     else if (item.type === "function_call") pushJSON(texts, item.arguments);
     else if (item.type === "custom_tool_call") pushJSON(texts, item.input);
-    else if (OUTPUT_ITEM_TYPES.includes(item.type)) collectContent(texts, item.output);
+    else if (OUTPUT_ITEM_TYPES.includes(item.type)) collectContent(texts, item.output, false, userOnly);
     else if (TEXT_PART_TYPES.includes(item.type)) pushText(texts, item.text);
   }
+}
+
+// isUserInputItem reports an input item the user wrote: their message, their
+// instructions, or an input text without a role. The model's own items stay
+// out: an assistant message, a reasoning summary, a tool call and a tool
+// output.
+function isUserInputItem(item) {
+  if (item.role !== undefined) return item.role !== "assistant";
+  if (item.type === undefined) return true;
+  return USER_ITEM_TYPES.includes(item.type);
 }
 
 // Task text fields beside prompt: negative prompts, and song lyrics and
@@ -219,7 +272,12 @@ const WHOLE_BODY_FORMATS = ["openai_alpha_search", "deepseek_tools"];
 // documents. A Responses compaction is checked as the JSON of its
 // instructions and input. Task submissions add their prompts: at the top
 // level, under input or parameters, in instances and in content parts.
-function collectTexts(body, format) {
+//
+// userOnly keeps the messages the user wrote and leaves out tool calls and
+// tool outputs, which the agent wrote and which the model reads as data. The
+// system prompt, instructions, tools and task prompts stay in: they are the
+// request's own surfaces, not a tool's output.
+function collectTexts(body, format, userOnly) {
   const texts = [];
   if (!isObject(body)) return texts;
   if (WHOLE_BODY_FORMATS.includes(format)) {
@@ -234,7 +292,12 @@ function collectTexts(body, format) {
   if (Array.isArray(body.messages)) {
     for (const message of body.messages) {
       if (!isObject(message)) continue;
-      collectContent(texts, message.content);
+      // What the machine wrote is left out of a user scope: the tool's
+      // output and the model's own turn. A user, system or developer message
+      // is the client's text and stays in, as a fabricated history would
+      // otherwise hide a word from the filter.
+      if (userOnly && MACHINE_ROLES.includes(message.role)) continue;
+      collectContent(texts, message.content, false, userOnly);
       pushText(texts, message.name);
       // Tools a message declares count as top-level tools do.
       pushJSON(texts, message.tools);
@@ -242,28 +305,36 @@ function collectTexts(body, format) {
       for (const call of message.tool_calls) {
         if (!isObject(call)) continue;
         if (call.custom !== undefined) {
+          if (userOnly) continue;
           pushJSON(texts, call.custom);
         } else if (isObject(call.function)) {
+          if (userOnly) continue;
           pushText(texts, call.function.name);
           pushJSON(texts, call.function.arguments);
         }
       }
     }
   }
-  collectContent(texts, body.system);
-  if (Array.isArray(body.instructions)) collectInputItems(texts, body.instructions);
+  // The system surface stays whole in either scope: an instruction is the
+  // request's own text, never a tool's output.
+  collectContent(texts, body.system, false, false);
+  if (Array.isArray(body.instructions)) collectInputItems(texts, body.instructions, false);
   else pushText(texts, body.instructions);
   if (isObject(body.prompt)) pushJSON(texts, body.prompt);
-  else collectContent(texts, body.prompt);
+  else collectContent(texts, body.prompt, false, userOnly);
   if (typeof body.input === "string") pushText(texts, body.input);
-  else if (Array.isArray(body.input)) collectInputItems(texts, body.input);
+  else if (Array.isArray(body.input)) collectInputItems(texts, body.input, userOnly);
   if (Array.isArray(body.contents)) {
     for (const content of body.contents) {
-      if (isObject(content)) collectContent(texts, content.parts);
+      if (!isObject(content)) continue;
+      // Gemini marks the model's turns as model; a tool's result comes back
+      // in a functionResponse part, which collectContent leaves out.
+      if (userOnly && content.role === "model") continue;
+      collectContent(texts, content.parts, false, userOnly);
     }
   }
   for (const instruction of [body.systemInstruction, body.system_instruction]) {
-    if (isObject(instruction)) collectContent(texts, instruction.parts);
+    if (isObject(instruction)) collectContent(texts, instruction.parts, false, false);
   }
   // Tool names, descriptions and parameter schemas, in every format.
   pushJSON(texts, body.tools);
@@ -271,23 +342,25 @@ function collectTexts(body, format) {
     for (const key of RESPONSES_JSON_KEYS) pushJSON(texts, body[key]);
   }
   // Gemini embedding requests: one content, or a batch of requests.
-  if (isObject(body.content)) collectContent(texts, body.content.parts);
+  if (isObject(body.content)) collectContent(texts, body.content.parts, false, userOnly);
   if (Array.isArray(body.requests)) {
     for (const request of body.requests) {
-      if (isObject(request) && isObject(request.content)) collectContent(texts, request.content.parts);
+      if (isObject(request) && isObject(request.content)) collectContent(texts, request.content.parts, false, userOnly);
     }
   }
   pushText(texts, body.query);
   if (Array.isArray(body.documents)) {
     for (const document of body.documents) pushJSON(texts, document);
   }
-  for (const key of TASK_TEXT_KEYS) collectContent(texts, body[key]);
+  for (const key of TASK_TEXT_KEYS) collectContent(texts, body[key], false, userOnly);
   if (isObject(body.input)) {
-    collectContent(texts, body.input.prompt);
+    collectContent(texts, body.input.prompt, false, userOnly);
     pushText(texts, body.input.negative_prompt);
     if (Array.isArray(body.input.messages)) {
       for (const message of body.input.messages) {
-        if (isObject(message)) collectContent(texts, message.content);
+        if (!isObject(message)) continue;
+        if (userOnly && MACHINE_ROLES.includes(message.role)) continue;
+        collectContent(texts, message.content, false, userOnly);
       }
     }
   }
@@ -297,7 +370,7 @@ function collectTexts(body, format) {
       if (isObject(instance)) pushText(texts, instance.prompt);
     }
   }
-  if (Array.isArray(body.content)) collectContent(texts, body.content);
+  if (Array.isArray(body.content)) collectContent(texts, body.content, false, userOnly);
   return texts;
 }
 
@@ -396,15 +469,28 @@ function attachmentTexts() {
   return texts;
 }
 
+// scopeAll checks every text of the request, as the plugin did before a
+// scope existed; the default checks the messages the user wrote.
+function scopeAll(config) {
+  return config.scope === "all";
+}
+
 // check reads the attachments only when the text passed, and only when
 // asked: at ingress.
 function check(ctx, req, attachments) {
   const config = ctx.config || {};
   const rules = compileRules(config);
   if (rules.length === 0 && !hasKeywords(config)) return { action: "continue" };
-  let match = firstMatch(config, rules, collectTexts(req.body, ctx.format));
+  const userOnly = !scopeAll(config);
+  let match = firstMatch(config, rules, collectTexts(req.body, ctx.format, userOnly));
   if (match.ruleId === "" && attachments) match = firstMatch(config, rules, attachmentTexts());
   if (match.ruleId === "") return { action: "continue" };
+  // Allow and flag: the request goes upstream, and the finding records the
+  // hit for administrators. The rejection message stays out of the answer.
+  if (config.hitAction === "observe") {
+    const findings = keywordFindings(match.words) || [{ rule: match.ruleId, count: 1 }];
+    return { action: "continue", findings: findings };
+  }
   const result = { action: "reject", code: "request_filtered", ruleId: match.ruleId };
   const findings = keywordFindings(match.words);
   if (findings) result.findings = findings;
@@ -441,7 +527,8 @@ function replyHold(config, rules) {
 }
 
 // With replies checked, a reply that matches a rule or the keyword list is
-// stopped.
+// stopped. hitAction applies to requests only: a reply is the model's output,
+// and observe still stops it when replies is on.
 export function reply(ctx, res) {
   const config = ctx.config || {};
   if (config.replies !== true) return { action: "pass" };

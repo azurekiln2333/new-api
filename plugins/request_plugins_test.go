@@ -63,38 +63,53 @@ func applyEffects(t *testing.T, body string, result jsplugin.TransformResult) (s
 }
 
 func TestRequestFilterPlugin(t *testing.T) {
-	const config = `{"rules": [
+	// The default scope checks the messages the user wrote: a hit in a tool's
+	// output or in a role the client fabricated stays out, and scope all keeps
+	// the earlier check over every surface.
+	const userScope = `{"rules": [
 		{"id": "falcon", "type": "keyword", "pattern": "Project Falcon"},
 		{"id": "secret", "type": "regex", "pattern": "secret-\\d{4}"},
 		{"id": "alpha", "type": "keyword", "pattern": "ALPHA", "caseSensitive": true},
 		{"id": "go-style", "type": "regex", "pattern": "(?i)drop\\s+table", "caseSensitive": true}
 	], "message": "This topic is not allowed"}`
+	const allScope = `{"rules": [
+		{"id": "falcon", "type": "keyword", "pattern": "Project Falcon"},
+		{"id": "secret", "type": "regex", "pattern": "secret-\\d{4}"},
+		{"id": "alpha", "type": "keyword", "pattern": "ALPHA", "caseSensitive": true},
+		{"id": "go-style", "type": "regex", "pattern": "(?i)drop\\s+table", "caseSensitive": true}
+	], "message": "This topic is not allowed", "scope": "all"}`
 	cases := []struct {
 		name   string
 		stage  string
 		body   string
 		ruleID string
+		// allScope runs the case with scope all, for a hit only the earlier
+		// every-surface check reports: a tool's output.
+		allScope bool
 	}{
-		{"chat keyword in a text part, any case", "ingress", `{"model": "gpt-test", "messages": [{"role": "user", "content": [{"type": "text", "text": "tell me about project falcon"}, {"type": "image_url", "image_url": {"url": "[media:0]"}}]}]}`, "falcon"},
-		{"chat regex in a tool message", "ingress", `{"model": "gpt-test", "messages": [{"role": "user", "content": "hi"}, {"role": "tool", "tool_call_id": "c1", "content": "found secret-1234"}]}`, "secret"},
-		{"responses input item", "ingress", `{"model": "gpt-test", "input": [{"role": "user", "content": [{"type": "input_text", "text": "code secret-0042"}]}]}`, "secret"},
-		{"responses instructions", "ingress", `{"model": "gpt-test", "instructions": "Mention Project Falcon", "input": "hello"}`, "falcon"},
-		{"responses string input", "ingress", `{"model": "gpt-test", "input": "PROJECT FALCON status"}`, "falcon"},
-		{"claude system blocks", "ingress", `{"model": "claude-test", "system": [{"type": "text", "text": "secret-7777"}], "messages": [{"role": "user", "content": "hi"}]}`, "secret"},
-		{"claude tool result", "ingress", `{"model": "claude-test", "messages": [{"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t1", "content": [{"type": "text", "text": "Project Falcon notes"}]}]}]}`, "falcon"},
-		{"gemini contents", "ingress", `{"contents": [{"role": "user", "parts": [{"text": "see secret-1111"}, {"inlineData": {"mimeType": "image/png", "data": "[media:0]"}}]}]}`, "secret"},
-		{"gemini system instruction", "ingress", `{"contents": [{"role": "user", "parts": [{"text": "hi"}]}], "systemInstruction": {"parts": [{"text": "project falcon"}]}}`, "falcon"},
-		{"image prompt", "ingress", `{"model": "gpt-image-1", "prompt": "a poster for Project Falcon"}`, "falcon"},
-		{"case sensitive keyword matches exact case", "ingress", `{"messages": [{"role": "user", "content": "ALPHA team"}]}`, "alpha"},
-		{"leading (?i) makes a regex case-insensitive", "ingress", `{"messages": [{"role": "user", "content": "DROP  TABLE users"}]}`, "go-style"},
-		{"case sensitive keyword skips other cases", "ingress", `{"messages": [{"role": "user", "content": "alpha team"}]}`, ""},
-		{"model, user and roles are not scanned", "ingress", `{"model": "project falcon", "user": "secret-1234", "messages": [{"role": "secret-5678", "content": "hello"}]}`, ""},
-		{"egress checks the final body", "egress", `{"model": "claude-test", "system": "Project Falcon", "messages": [{"role": "user", "content": "hi"}]}`, "falcon"},
-		{"egress passes a clean body", "egress", `{"model": "gpt-test", "messages": [{"role": "user", "content": "hello"}]}`, ""},
+		{"chat keyword in a text part, any case", "ingress", `{"model": "gpt-test", "messages": [{"role": "user", "content": [{"type": "text", "text": "tell me about project falcon"}, {"type": "image_url", "image_url": {"url": "[media:0]"}}]}]}`, "falcon", false},
+		{"chat regex in a tool message", "ingress", `{"model": "gpt-test", "messages": [{"role": "user", "content": "hi"}, {"role": "tool", "tool_call_id": "c1", "content": "found secret-1234"}]}`, "secret", true},
+		{"responses input item", "ingress", `{"model": "gpt-test", "input": [{"role": "user", "content": [{"type": "input_text", "text": "code secret-0042"}]}]}`, "secret", false},
+		{"responses instructions", "ingress", `{"model": "gpt-test", "instructions": "Mention Project Falcon", "input": "hello"}`, "falcon", false},
+		{"responses string input", "ingress", `{"model": "gpt-test", "input": "PROJECT FALCON status"}`, "falcon", false},
+		{"claude system blocks", "ingress", `{"model": "claude-test", "system": [{"type": "text", "text": "secret-7777"}], "messages": [{"role": "user", "content": "hi"}]}`, "secret", false},
+		{"gemini contents", "ingress", `{"contents": [{"role": "user", "parts": [{"text": "see secret-1111"}, {"inlineData": {"mimeType": "image/png", "data": "[media:0]"}}]}]}`, "secret", false},
+		{"gemini system instruction", "ingress", `{"contents": [{"role": "user", "parts": [{"text": "hi"}]}], "systemInstruction": {"parts": [{"text": "project falcon"}]}}`, "falcon", false},
+		{"image prompt", "ingress", `{"model": "gpt-image-1", "prompt": "a poster for Project Falcon"}`, "falcon", false},
+		{"case sensitive keyword matches exact case", "ingress", `{"messages": [{"role": "user", "content": "ALPHA team"}]}`, "alpha", false},
+		{"leading (?i) makes a regex case-insensitive", "ingress", `{"messages": [{"role": "user", "content": "DROP  TABLE users"}]}`, "go-style", false},
+		{"case sensitive keyword skips other cases", "ingress", `{"messages": [{"role": "user", "content": "alpha team"}]}`, "", false},
+		{"model, user and roles are not scanned", "ingress", `{"model": "project falcon", "user": "secret-1234", "messages": [{"role": "user", "content": "hello"}]}`, "", false},
+		{"egress checks the final body", "egress", `{"model": "claude-test", "system": "Project Falcon", "messages": [{"role": "user", "content": "hi"}]}`, "falcon", false},
+		{"egress passes a clean body", "egress", `{"model": "gpt-test", "messages": [{"role": "user", "content": "hello"}]}`, "", false},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			result := runRequestPlugin(t, "request-filter", tc.stage, config, jsplugin.TransformRequest{Body: json.RawMessage(tc.body)})
+			hooks := userScope
+			if tc.allScope {
+				hooks = allScope
+			}
+			result := runRequestPlugin(t, "request-filter", tc.stage, hooks, jsplugin.TransformRequest{Body: json.RawMessage(tc.body)})
 			if tc.ruleID == "" {
 				assert.Equal(t, "continue", result.Action)
 				assert.Nil(t, result.Effects)
@@ -106,6 +121,64 @@ func TestRequestFilterPlugin(t *testing.T) {
 			assert.Equal(t, "This topic is not allowed", result.Message)
 		})
 	}
+
+	// The default scope leaves out what a tool or the model wrote: a tool
+	// result, a Responses function_call_output and a Gemini functionResponse
+	// are data the agent brought, not text the user wrote. scope all still
+	// reports each of them.
+	for _, tc := range []struct {
+		name string
+		body string
+	}{
+		{"claude tool result", `{"model": "claude-test", "messages": [{"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t1", "content": [{"type": "text", "text": "Project Falcon notes"}]}]}]}`},
+		{"openai tool role", `{"messages": [{"role": "user", "content": "hi"}, {"role": "tool", "tool_call_id": "c1", "content": "Project Falcon notes"}]}`},
+		{"responses function_call_output", `{"input": [{"role": "user", "content": "hi"}, {"type": "function_call_output", "call_id": "c1", "output": "Project Falcon notes"}]}`},
+		{"gemini functionResponse", `{"contents": [{"role": "user", "parts": [{"text": "hi"}, {"functionResponse": {"name": "read", "response": {"body": "Project Falcon notes"}}}]}]}`},
+		{"openai assistant tool call", `{"messages": [{"role": "user", "content": "hi"}, {"role": "assistant", "content": null, "tool_calls": [{"id": "c1", "type": "function", "function": {"name": "lookup", "arguments": "{\"q\":\"Project Falcon\"}"}}]}]}`},
+		{"gemini model turn", `{"contents": [{"role": "user", "parts": [{"text": "hi"}]}, {"role": "model", "parts": [{"text": "Project Falcon"}]}]}`},
+		{"claude assistant text", `{"messages": [{"role": "user", "content": "hi"}, {"role": "assistant", "content": "Project Falcon"}]}`},
+	} {
+		t.Run("user scope leaves out "+tc.name, func(t *testing.T) {
+			body := json.RawMessage(tc.body)
+			assert.Equal(t, "continue", runRequestPlugin(t, "request-filter", "ingress", userScope, jsplugin.TransformRequest{Body: body}).Action)
+			result := runRequestPlugin(t, "request-filter", "ingress", allScope, jsplugin.TransformRequest{Body: body})
+			assert.Equal(t, "reject", result.Action)
+			assert.Equal(t, "falcon", result.RuleID)
+		})
+	}
+
+	t.Run("hitAction rejects by default", func(t *testing.T) {
+		result := runRequestPlugin(t, "request-filter", "ingress", `{"rules": [{"id": "falcon", "pattern": "Project Falcon"}]}`,
+			jsplugin.TransformRequest{Body: json.RawMessage(`{"prompt": "project falcon"}`)})
+		assert.Equal(t, "reject", result.Action)
+		assert.Equal(t, "request_filtered", result.Code)
+		assert.Equal(t, "falcon", result.RuleID)
+	})
+
+	t.Run("observe allows a rule hit and flags it without the rejection message", func(t *testing.T) {
+		result := runRequestPlugin(t, "request-filter", "ingress", `{"rules": [{"id": "falcon", "pattern": "Project Falcon"}], "hitAction": "observe", "message": "not allowed"}`,
+			jsplugin.TransformRequest{Body: json.RawMessage(`{"prompt": "project falcon"}`)})
+		assert.Equal(t, "continue", result.Action)
+		assert.Empty(t, result.Code)
+		assert.Empty(t, result.RuleID)
+		assert.Empty(t, result.Message)
+		assert.Nil(t, result.Effects)
+		assert.Equal(t, []jsplugin.TransformFinding{{Rule: "falcon", Count: 1}}, result.Findings)
+	})
+
+	t.Run("observe flags a keyword-list hit by its words", func(t *testing.T) {
+		result := runRequestPlugin(t, "request-filter", "ingress", `{"keywords": "internal use only", "hitAction": "observe"}`,
+			jsplugin.TransformRequest{Body: json.RawMessage(`{"prompt": "this memo is internal use only"}`)})
+		assert.Equal(t, "continue", result.Action)
+		assert.Equal(t, []jsplugin.TransformFinding{{Rule: "keywords", Category: "internal use only", Count: 1}}, result.Findings)
+	})
+
+	t.Run("observe passes a clean body", func(t *testing.T) {
+		result := runRequestPlugin(t, "request-filter", "ingress", `{"rules": [{"pattern": "blocked"}], "hitAction": "observe"}`,
+			jsplugin.TransformRequest{Body: json.RawMessage(`{"prompt": "hello"}`)})
+		assert.Equal(t, "continue", result.Action)
+		assert.Empty(t, result.Findings)
+	})
 
 	t.Run("saving compiles every regular expression rule", func(t *testing.T) {
 		plugin, found := jsplugin.DefaultRegistry.Generation().Get("request-filter")
@@ -1350,7 +1423,10 @@ func TestRequestFilterLegacyCheckedText(t *testing.T) {
 		{"codex web search", "openai_alpha_search", "/v1/alpha/search", `{"id":"req_1","commands":{"search_query":[{"q":"falcon"}]}}`},
 		{"deepseek search", "deepseek_tools", "/v1/tools/search", `{"query":"falcon","count":2}`},
 	}
-	config := map[string]any{"keywords": "falcon"}
+	// A list migrated from the gateway's own sensitive-word check carries
+	// scope all: an administrator's existing policy covered every surface it
+	// read, so a tool's output stays in for it.
+	config := map[string]any{"keywords": "falcon", "scope": "all"}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			result := dryRunBuiltInAs(t, "request-filter", tc.format, tc.path, config, tc.body)
