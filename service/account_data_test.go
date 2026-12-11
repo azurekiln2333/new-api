@@ -2,8 +2,10 @@ package service
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -21,9 +23,16 @@ import (
 func accountStoreFixture(t *testing.T) *gorm.DB {
 	t.Helper()
 	t.Setenv("CRYPTO_SECRET", "synthetic-service-account-key")
+	if dialect := os.Getenv("TEST_ACCOUNT_DIALECT"); dialect != "" && dialect != "sqlite" {
+		t.Setenv("TEST_TASK_DB_DIALECT", dialect)
+		db := useProviderPluginDatabase(t)
+		db.Logger = logger.Discard
+		require.NoError(t, db.AutoMigrate(&model.Account{}, &model.AccountProxyEscrow{}))
+		return db
+	}
 	db, err := gorm.Open(sqlite.Open(t.TempDir()+"/accounts.db"), &gorm.Config{Logger: logger.Discard})
 	require.NoError(t, err)
-	require.NoError(t, db.AutoMigrate(&model.Account{}))
+	require.NoError(t, db.AutoMigrate(&model.Account{}, &model.AccountProxyEscrow{}))
 	previous, previousType := model.DB, common.MainDatabaseType()
 	model.DB = db
 	common.SetMainDatabaseType(common.DatabaseTypeSQLite)
@@ -171,6 +180,188 @@ func TestAccountDataEscrowDoesNotCopyUnrelatedProxyBundlePerAccount(t *testing.T
 	require.NoError(t, common.Unmarshal(raw, &state))
 	assert.Equal(t, []AccountDataProxy{primary}, state.Proxies)
 	assert.NotContains(t, string(raw), "unrelated.invalid")
+}
+
+func TestAccountDataUnreferencedProxiesSurviveAccountDeletionAndLaterReuse(t *testing.T) {
+	db := accountStoreFixture(t)
+	proxy := AccountDataProxy{ProxyKey: "synthetic-unassigned-key", Name: "unassigned", Protocol: "http", Host: "unassigned.invalid", Port: 8080, Password: "synthetic-unassigned-password", Status: "active"}
+	account := AccountDataAccount{Name: "no proxy seed", Platform: "anthropic", Type: "oauth", Credentials: map[string]common.RawMessage{"access_token": common.RawMessage(`"synthetic-unassigned-access"`)}, Concurrency: 3, Priority: 50}
+	result, err := ImportAccountData(t.Context(), AccountDataPayload{Proxies: []AccountDataProxy{proxy}, Accounts: []AccountDataAccount{account}})
+	require.NoError(t, err)
+	assert.Equal(t, 1, result.ProxyCreated)
+	rows, _, err := model.ListAccounts(t.Context(), model.AccountFilter{}, 0, 10)
+	require.NoError(t, err)
+	require.Len(t, rows, 1)
+	_, err = model.DeleteAccounts(t.Context(), []int{rows[0].Id})
+	require.NoError(t, err)
+	var escrows []model.AccountProxyEscrow
+	require.NoError(t, db.Find(&escrows).Error)
+	require.Len(t, escrows, 1, "a successful proxy import must not depend on a surviving account")
+	assert.NotContains(t, escrows[0].Payload, proxy.Password)
+	account.Name, account.ProxyKey = "later proxy assignment", &proxy.ProxyKey
+	result, err = ImportAccountData(t.Context(), AccountDataPayload{Proxies: []AccountDataProxy{}, Accounts: []AccountDataAccount{account}})
+	require.NoError(t, err)
+	require.Equal(t, 1, result.AccountCreated)
+	rows, _, err = model.ListAccounts(t.Context(), model.AccountFilter{}, 0, 10)
+	require.NoError(t, err)
+	require.Len(t, rows, 1)
+	exported, err := ExportAccountData(t.Context(), []int{rows[0].Id})
+	require.NoError(t, err)
+	assert.Equal(t, []AccountDataProxy{proxy}, exported.Proxies)
+	result, err = ImportAccountData(t.Context(), AccountDataPayload{Proxies: []AccountDataProxy{proxy}, Accounts: []AccountDataAccount{}})
+	require.NoError(t, err, "a proxy-only sub2api bundle retains the independent inventory")
+	assert.Equal(t, 1, result.ProxyReused)
+	require.NoError(t, db.Find(&escrows).Error)
+	assert.Len(t, escrows, 1, "identical imports reuse the durable escrow")
+}
+
+func TestAccountDataProxyRetentionFailureIsNotReportedAsCreated(t *testing.T) {
+	db := accountStoreFixture(t)
+	proxy := AccountDataProxy{ProxyKey: "synthetic-failed-proxy", Protocol: "http", Host: "failed.invalid", Port: 8080, Password: "synthetic-failed-password"}
+	require.NoError(t, db.Callback().Create().Before("gorm:create").Register("account-proxy-retention-failure", func(tx *gorm.DB) {
+		if tx.Statement.Table == "account_proxy_escrows" {
+			_ = tx.AddError(fmt.Errorf("synthetic-failed-password"))
+		}
+	}))
+	t.Cleanup(func() { assert.NoError(t, db.Callback().Create().Remove("account-proxy-retention-failure")) })
+	account := AccountDataAccount{Name: "unretained reference", Platform: "anthropic", Type: "oauth", Credentials: map[string]common.RawMessage{"access_token": common.RawMessage(`"synthetic-failed-access"`)}, ProxyKey: &proxy.ProxyKey}
+	result, err := ImportAccountData(t.Context(), AccountDataPayload{Proxies: []AccountDataProxy{proxy}, Accounts: []AccountDataAccount{account}})
+	require.NoError(t, err)
+	assert.Zero(t, result.ProxyCreated)
+	assert.Zero(t, result.ProxyReused)
+	assert.Equal(t, 1, result.ProxyFailed)
+	assert.Equal(t, 1, result.AccountFailed)
+	assert.Zero(t, result.AccountCreated)
+	raw, err := common.Marshal(result)
+	require.NoError(t, err)
+	assert.NotContains(t, string(raw), proxy.Password)
+	assert.NotContains(t, string(raw), proxy.ProxyKey)
+}
+
+func TestAccountDataRejectsAmbiguousBackupNamesWithoutChoosingCredentials(t *testing.T) {
+	for _, scenario := range []string{"stored and incoming share a name", "legacy escrow and incoming share a name", "two incoming proxies share a name", "same key reused is unambiguous"} {
+		t.Run(scenario, func(t *testing.T) {
+			accountStoreFixture(t)
+			primary := AccountDataProxy{ProxyKey: "synthetic-ambiguous-primary", Name: "primary", Protocol: "http", Host: "primary.invalid", Port: 8080, BackupProxyName: "backup", FallbackMode: "proxy"}
+			backup := AccountDataProxy{ProxyKey: "synthetic-backup-one", Name: "backup", Protocol: "http", Host: "backup-one.invalid", Port: 8081, Password: "synthetic-backup-one-password"}
+			replacement := backup
+			replacement.ProxyKey, replacement.Host, replacement.Password = "synthetic-backup-two", "backup-two.invalid", "synthetic-backup-two-password"
+			proxies := []AccountDataProxy{primary, backup, replacement}
+			if scenario != "two incoming proxies share a name" {
+				if scenario == "legacy escrow and incoming share a name" {
+					state, err := common.Marshal(AccountImportState{Proxies: []AccountDataProxy{backup}})
+					require.NoError(t, err)
+					_, err = model.CreateAccount(t.Context(), model.AccountInput{
+						Name: common.GetPointer("legacy proxy escrow"), Platform: common.GetPointer("anthropic"), Type: common.GetPointer("oauth"),
+						Credentials: map[string]common.RawMessage{"access_token": common.RawMessage(`"synthetic-legacy-access"`)}, ImportData: state,
+					})
+					clear(state)
+					require.NoError(t, err)
+				} else {
+					result, err := ImportAccountData(t.Context(), AccountDataPayload{Proxies: []AccountDataProxy{backup}, Accounts: []AccountDataAccount{}})
+					require.NoError(t, err)
+					require.Equal(t, 1, result.ProxyCreated)
+				}
+				proxies = []AccountDataProxy{primary, replacement}
+			}
+			if scenario == "same key reused is unambiguous" {
+				proxies = []AccountDataProxy{primary, backup}
+			}
+			account := AccountDataAccount{Name: "ambiguous backup", Platform: "anthropic", Type: "oauth", Credentials: map[string]common.RawMessage{"access_token": common.RawMessage(`"synthetic-ambiguity-access"`)}, ProxyKey: &primary.ProxyKey}
+			result, err := ImportAccountData(t.Context(), AccountDataPayload{Proxies: proxies, Accounts: []AccountDataAccount{account}})
+			require.NoError(t, err)
+			if scenario == "same key reused is unambiguous" {
+				require.Equal(t, 1, result.AccountCreated)
+				rows, _, err := model.ListAccounts(t.Context(), model.AccountFilter{}, 0, 10)
+				require.NoError(t, err)
+				require.Len(t, rows, 1)
+				exported, err := ExportAccountData(t.Context(), []int{rows[0].Id})
+				require.NoError(t, err)
+				assert.Equal(t, []AccountDataProxy{primary, backup}, exported.Proxies)
+				return
+			}
+			assert.Zero(t, result.AccountCreated)
+			assert.Equal(t, 1, result.AccountFailed)
+			require.Len(t, result.Errors, 1)
+			assert.Equal(t, "Invalid proxy data", result.Errors[0].Message)
+			raw, err := common.Marshal(result)
+			require.NoError(t, err)
+			assert.NotContains(t, string(raw), backup.Password)
+			assert.NotContains(t, string(raw), replacement.Password)
+		})
+	}
+}
+
+func TestAccountManagementViewDropsUnsafeCachedUsageAndMasksMetadata(t *testing.T) {
+	accountStoreFixture(t)
+	account, err := model.CreateAccount(t.Context(), model.AccountInput{
+		Name: common.GetPointer("view"), Platform: common.GetPointer("anthropic"), Type: common.GetPointer("oauth"),
+		Credentials: map[string]common.RawMessage{"access_token": common.RawMessage(`"synthetic-view-secret"`)},
+		Extra: map[string]common.RawMessage{"nested": common.RawMessage(`{"client_secret":"synthetic-extra-secret","echo":"synthetic-view-secret","large":9007199254740993}`)},
+	})
+	require.NoError(t, err)
+	account.UsageSnapshot = `{"five_hour":{"utilization":2},"seven_day":{"utilization":null,"resets_at":"synthetic-view-secret"},"error_class":"response","message":"synthetic-extra-secret","fetched_at":123}`
+	view, err := AccountManagementView(account)
+	require.NoError(t, err)
+	raw, err := common.Marshal(view)
+	require.NoError(t, err)
+	for _, secret := range []string{"synthetic-view-secret", "synthetic-extra-secret", account.Credentials} {
+		assert.NotContains(t, string(raw), secret)
+	}
+	assert.NotContains(t, string(raw), `"seven_day"`)
+	assert.Contains(t, string(raw), `9007199254740993`)
+	account.UsageSnapshot = `{"error_class":"auth","message":"synthetic-extra-secret","fetched_at":124}`
+	view, err = AccountManagementView(account)
+	require.NoError(t, err)
+	require.NotNil(t, view.UsageSnapshot)
+	assert.Equal(t, "Access token expired", view.UsageSnapshot.Message)
+	for _, cached := range []string{
+		`{"five_hour":{"utilization":2,"resets_at":"synthetic-view-secret"},"rate_limit":{"primary_window":{"used_percent":9}},"message":"synthetic-extra-secret","fetched_at":999}`,
+		`{"error_class":"synthetic-view-secret","message":"synthetic-extra-secret","fetched_at":999}`,
+		`{"message":"synthetic-extra-secret"}`,
+		strings.Repeat(" ", (1<<20)+1),
+	} {
+		account.UsageSnapshot, account.UsageFetchedAt = cached, 125
+		view, err := AccountManagementView(account)
+		require.NoError(t, err)
+		require.NotNil(t, view.UsageSnapshot)
+		assert.EqualValues(t, 125, view.UsageSnapshot.FetchedAt)
+		assert.Nil(t, view.UsageSnapshot.RateLimit, "Claude cached usage cannot project another provider's fields")
+		raw, err := common.Marshal(view)
+		require.NoError(t, err)
+		assert.NotContains(t, string(raw), "synthetic-view-secret")
+		assert.NotContains(t, string(raw), "synthetic-extra-secret")
+	}
+}
+
+func TestAccountManagementViewRedactsCredentialEchoesInEveryMetadataPosition(t *testing.T) {
+	accountStoreFixture(t)
+	account, err := model.CreateAccount(t.Context(), model.AccountInput{
+		Name: common.GetPointer("synthetic-echo-secret 8642097531"), Notes: common.GetPointer("5928374601 4892763150 9007199254740995"),
+		Platform: common.GetPointer("anthropic"), Type: common.GetPointer("oauth"),
+		Credentials: map[string]common.RawMessage{
+			"access_token": common.RawMessage(`"synthetic-echo-secret"`),
+			"pin": common.RawMessage(`7319462058`),
+			"nested": common.RawMessage(`{"pin":8642097531,"values":[9007199254740995]}`),
+			"array": common.RawMessage(`[5928374601,{"pin":4892763150}]`),
+		},
+		Extra: map[string]common.RawMessage{
+			"synthetic-echo-secret": common.RawMessage(`{"synthetic-echo-secret":"synthetic-echo-secret","number":7319462058,"large":9007199254740993}`),
+			"8642097531": common.RawMessage(`{"5928374601":"echo 4892763150","number":8642097531,"values":[5928374601,4892763150,9007199254740995],"large":9007199254740993}`),
+		},
+	})
+	require.NoError(t, err)
+	view, err := AccountManagementView(account)
+	require.NoError(t, err)
+	raw, err := common.Marshal(view)
+	require.NoError(t, err)
+	assert.NotContains(t, string(raw), "synthetic-echo-secret")
+	assert.NotContains(t, string(raw), "7319462058")
+	for _, secret := range []string{"8642097531", "5928374601", "4892763150", "9007199254740995"} {
+		assert.NotContains(t, string(raw), secret, "nested numeric credentials stay write-only in keys, text and numbers")
+	}
+	assert.Contains(t, string(raw), "9007199254740993")
+	assert.Contains(t, view.ExtraJSON, "9007199254740993", "metadata editing must not round through JavaScript numbers")
 }
 
 func TestAccountUsageFetchAndStoredFailures(t *testing.T) {

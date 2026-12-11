@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"math"
+	"os"
 	"slices"
 	"strconv"
 	"strings"
@@ -15,6 +16,7 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 	"gorm.io/gorm/logger"
 )
 
@@ -57,6 +59,81 @@ type Account struct {
 	DeletedAt               gorm.DeletedAt `gorm:"index" json:"-"`
 }
 
+// AccountProxyEscrow retains unlinked imported proxies independently of account
+// lifetime until proxy management consumes them. The payload is never API JSON.
+type AccountProxyEscrow struct {
+	Id             int    `gorm:"primaryKey" json:"id"`
+	KeyFingerprint string `gorm:"type:char(64);not null;uniqueIndex" json:"-"`
+	Payload        string `gorm:"type:text" json:"-"`
+	CreatedTime    int64  `json:"created_time"`
+}
+
+func (escrow *AccountProxyEscrow) OpenPayload() ([]byte, error) {
+	return common.OpenSecret(escrow.Payload, "account_proxy_escrows/payload/"+strconv.Itoa(escrow.Id))
+}
+
+func StoreAccountProxyEscrow(ctx context.Context, proxyKey string, payload []byte) (*AccountProxyEscrow, bool, error) {
+	// Base64 plus GCM overhead must remain within MySQL's TEXT byte capacity.
+	if proxyKey == "" || len(payload) == 0 || len(payload) > 48000 {
+		return nil, false, ErrAccountInvalid
+	}
+	secret := os.Getenv("CRYPTO_SECRET")
+	if secret == "" {
+		secret = os.Getenv("SESSION_SECRET")
+	}
+	if secret == "" {
+		return nil, false, common.ErrSecretBoxUnconfigured
+	}
+	fingerprint := common.GenerateHMACWithKey([]byte(secret), "new-api/account-proxy-escrow/key-fingerprint/v1/"+proxyKey)
+	var escrow AccountProxyEscrow
+	created := false
+	err := DB.WithContext(ctx).Session(&gorm.Session{Logger: logger.Discard}).Transaction(func(tx *gorm.DB) error {
+		escrow = AccountProxyEscrow{KeyFingerprint: fingerprint, CreatedTime: time.Now().Unix()}
+		if common.UsingMainDatabase(common.DatabaseTypeSQLite) {
+			if tx.Model(&AccountProxyEscrow{}).Where("key_fingerprint = ?", fingerprint).
+				UpdateColumn("created_time", gorm.Expr("created_time")).Error != nil {
+				return ErrAccountStorage
+			}
+		}
+		result := tx.Clauses(clause.OnConflict{
+			Columns:   []clause.Column{{Name: "key_fingerprint"}},
+			DoNothing: true,
+		}).Create(&escrow)
+		if result.Error != nil {
+			return ErrAccountStorage
+		}
+		// The insert establishes a write lock even for SQLite. Read the actual
+		// row instead of interpreting MySQL affected-row/clientFoundRows rules.
+		escrow = AccountProxyEscrow{}
+		if lockForUpdate(tx).Where("key_fingerprint = ?", fingerprint).First(&escrow).Error != nil {
+			return ErrAccountStorage
+		}
+		created = escrow.Payload == ""
+		sealed, err := common.SealSecret(payload, "account_proxy_escrows/payload/"+strconv.Itoa(escrow.Id))
+		if err != nil {
+			return err
+		}
+		if tx.Model(&escrow).Update("payload", sealed).Error != nil {
+			return ErrAccountStorage
+		}
+		escrow.Payload = sealed
+		return nil
+	})
+	if err != nil {
+		return nil, false, err
+	}
+	return &escrow, created, nil
+}
+
+func ListAccountProxyEscrows(ctx context.Context, afterID, limit int) ([]AccountProxyEscrow, error) {
+	rows := make([]AccountProxyEscrow, 0)
+	if DB.WithContext(ctx).Session(&gorm.Session{Logger: logger.Discard}).Where("id > ?", max(0, afterID)).
+		Order("id").Limit(max(1, min(limit, 1000))).Find(&rows).Error != nil {
+		return nil, ErrAccountStorage
+	}
+	return rows, nil
+}
+
 // AccountInput uses pointers for optional settings so explicit zero and false
 // survive create/import/update. Credentials and Extra retain raw JSON numbers.
 type AccountInput struct {
@@ -67,6 +144,7 @@ type AccountInput struct {
 	Credentials        map[string]common.RawMessage `json:"credentials"`
 	ClearCredentials   []string                     `json:"clear_credentials"`
 	Extra              map[string]common.RawMessage `json:"extra"`
+	ExtraJSON          *string                      `json:"extra_json"`
 	ProxyId            *int                         `json:"proxy_id"`
 	Concurrency        *int                         `json:"concurrency"`
 	Priority           *int                         `json:"priority"`
@@ -148,6 +226,20 @@ func (account *Account) applyInput(input AccountInput) error {
 	}
 	if input.ProxyId != nil {
 		account.ProxyId = nil
+	}
+	if input.ExtraJSON != nil {
+		if input.Extra != nil || len(*input.ExtraJSON) > 24000 {
+			return ErrAccountInvalid
+		}
+		var extra map[string]common.RawMessage
+		if common.UnmarshalJsonStr(*input.ExtraJSON, &extra) != nil || extra == nil {
+			return ErrAccountInvalid
+		}
+		raw, err := common.Marshal(extra)
+		if err != nil || len(raw) > 24000 {
+			return ErrAccountInvalid
+		}
+		account.Extra = string(raw)
 	}
 	if input.Extra != nil {
 		raw, err := common.Marshal(input.Extra)
