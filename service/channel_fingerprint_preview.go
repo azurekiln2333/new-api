@@ -385,7 +385,7 @@ func SubmitChannelFingerprintReply(ctx context.Context, ownerID int, previewID, 
 		job = &FingerprintJob{
 			ID: common.GetUUID(), ChannelID: preview.request.ChannelID,
 			ChannelName: preview.request.ChannelName, Model: preview.request.Model, Endpoint: preview.request.Endpoint,
-			Probes: make([]FingerprintProbe, len(preview.challenges)),
+			Probes:        make([]FingerprintProbe, len(preview.challenges)),
 			RequestBudget: len(preview.challenges), TokenBudget: fingerprintDefaultTokenBudget,
 			DetectorVer: detector.Version(), BankSHA256: firstChecksum(detector), DetectorSHA256: secondChecksum(detector),
 			Attribution: lmfp.AttributionNotice, Limitation: lmfp.LimitationNotice,
