@@ -32,16 +32,18 @@ type EmbeddingRequest struct {
 }
 
 func (r *EmbeddingRequest) GetTokenCountMeta() *types.TokenCountMeta {
-return r.tokenCountMeta(true)
+	return r.tokenCountMeta(true)
 }
 
 func (r *EmbeddingRequest) GetTokenCountMetaForEstimation() *types.TokenCountMeta {
-return r.tokenCountMeta(false)
+	return r.tokenCountMeta(false)
 }
 
 func (r *EmbeddingRequest) tokenCountMeta(exact bool) *types.TokenCountMeta {
 	texts := tokenCountTexts{exact: exact}
-if exact { texts.append(r.ParseInput()...) }
+	if exact {
+		texts.append(r.ParseInput()...)
+	}
 	var files []*types.FileMeta
 	// Chat-style parts count like chat message content: text parts as text,
 	// image and video parts as files.

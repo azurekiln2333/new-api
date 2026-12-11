@@ -82,9 +82,9 @@ type ChannelMeta struct {
 
 type TokenCountMeta struct {
 	//promptTokens int
-	estimatePromptTokens int
+	estimatePromptTokens    int
 	reservationPromptTokens int
-	exactPromptTokens func() int
+	exactPromptTokens       func() int
 }
 
 type RelayInfo struct {

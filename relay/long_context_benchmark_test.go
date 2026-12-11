@@ -61,7 +61,7 @@ func promptBillingFixture(t testing.TB, body []byte, request dto.Request) (*gin.
 	return c, &relaycommon.RelayInfo{
 		Request: request, RelayFormat: types.RelayFormatOpenAI, OriginModelName: "r7-fixture",
 		ChannelMeta: &relaycommon.ChannelMeta{UpstreamModelName: "gpt-4o"},
-		UserGroup: "default", UsingGroup: "default",
+		UserGroup:   "default", UsingGroup: "default",
 		UserSetting: dto.UserSetting{AcceptUnsetRatioModel: true}, Billing: &promptReservation{},
 		StreamStatus: relaycommon.NewStreamStatus(),
 	}
@@ -79,9 +79,9 @@ func configurePromptBillingFixture(t testing.TB) {
 	}))
 	t.Cleanup(func() { require.NoError(t, config.GlobalConfig.LoadFromDB(saved)) })
 	require.NoError(t, config.GlobalConfig.LoadFromDB(map[string]string{
-		"billing_setting.billing_mode": `{"r7-fixture":"tiered_expr"}`,
-		"billing_setting.billing_expr": `{"r7-fixture":"tier(\"base\", p * 2)"}`,
-		"group_ratio_setting.group_ratio": `{"default":1}`,
+		"billing_setting.billing_mode":         `{"r7-fixture":"tiered_expr"}`,
+		"billing_setting.billing_expr":         `{"r7-fixture":"tier(\"base\", p * 2)"}`,
+		"group_ratio_setting.group_ratio":      `{"default":1}`,
 		"quota_setting.pre_consume_multiplier": "1",
 	}))
 }

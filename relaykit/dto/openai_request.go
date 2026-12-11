@@ -181,11 +181,11 @@ func (r GeneralOpenAIRequest) MarshalJSON() ([]byte, error) {
 }
 
 func (r *GeneralOpenAIRequest) GetTokenCountMeta() *types.TokenCountMeta {
-return r.tokenCountMeta(true)
+	return r.tokenCountMeta(true)
 }
 
 func (r *GeneralOpenAIRequest) GetTokenCountMetaForEstimation() *types.TokenCountMeta {
-return r.tokenCountMeta(false)
+	return r.tokenCountMeta(false)
 }
 
 func (r *GeneralOpenAIRequest) tokenCountMeta(exact bool) *types.TokenCountMeta {
@@ -264,13 +264,13 @@ func (r *GeneralOpenAIRequest) tokenCountMeta(exact bool) *types.TokenCountMeta 
 		}
 		// Assistant tool calls replayed in agent loops are part of the prompt.
 		if exact {
-		for _, toolCall := range message.ParseToolCalls() {
-			if len(toolCall.Custom) > 0 {
-				texts.append(string(toolCall.Custom))
-				continue
+			for _, toolCall := range message.ParseToolCalls() {
+				if len(toolCall.Custom) > 0 {
+					texts.append(string(toolCall.Custom))
+					continue
+				}
+				texts.append(toolCall.Function.Name, toolCall.Function.Arguments)
 			}
-			texts.append(toolCall.Function.Name, toolCall.Function.Arguments)
-		}
 		}
 	}
 
@@ -1144,11 +1144,11 @@ func (r OpenAIResponsesRequest) MarshalJSON() ([]byte, error) {
 }
 
 func (r *OpenAIResponsesRequest) GetTokenCountMeta() *types.TokenCountMeta {
-return r.tokenCountMeta(true)
+	return r.tokenCountMeta(true)
 }
 
 func (r *OpenAIResponsesRequest) GetTokenCountMetaForEstimation() *types.TokenCountMeta {
-return r.tokenCountMeta(false)
+	return r.tokenCountMeta(false)
 }
 
 func (r *OpenAIResponsesRequest) tokenCountMeta(exact bool) *types.TokenCountMeta {

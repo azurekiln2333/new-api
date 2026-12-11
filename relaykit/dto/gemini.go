@@ -72,11 +72,11 @@ type LatLng struct {
 }
 
 func (r *GeminiChatRequest) GetTokenCountMeta() *types.TokenCountMeta {
-return r.tokenCountMeta(true)
+	return r.tokenCountMeta(true)
 }
 
 func (r *GeminiChatRequest) GetTokenCountMetaForEstimation() *types.TokenCountMeta {
-return r.tokenCountMeta(false)
+	return r.tokenCountMeta(false)
 }
 
 func (r *GeminiChatRequest) tokenCountMeta(exact bool) *types.TokenCountMeta {
@@ -111,14 +111,14 @@ func (r *GeminiChatRequest) tokenCountMeta(exact bool) *types.TokenCountMeta {
 				inputTexts.append(part.FunctionResponse.Name)
 				// Count tool output as the text the model reads, not JSON-escaped.
 				if exact {
-				for _, key := range slices.Sorted(maps.Keys(part.FunctionResponse.Response)) {
-					if text, ok := part.FunctionResponse.Response[key].(string); ok {
-						inputTexts.append(text)
-						continue
+					for _, key := range slices.Sorted(maps.Keys(part.FunctionResponse.Response)) {
+						if text, ok := part.FunctionResponse.Response[key].(string); ok {
+							inputTexts.append(text)
+							continue
+						}
+						value, _ := kitutil.Marshal(part.FunctionResponse.Response[key])
+						inputTexts.append(string(value))
 					}
-					value, _ := kitutil.Marshal(part.FunctionResponse.Response[key])
-					inputTexts.append(string(value))
-				}
 				}
 				// Multimodal function responses carry media such as agent screenshots.
 				var responseParts []GeminiPart

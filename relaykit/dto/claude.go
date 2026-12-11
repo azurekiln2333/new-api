@@ -286,11 +286,11 @@ type OutputConfigForEffort struct {
 }
 
 func (c *ClaudeRequest) GetTokenCountMeta() *types.TokenCountMeta {
-return c.tokenCountMeta(true)
+	return c.tokenCountMeta(true)
 }
 
 func (c *ClaudeRequest) GetTokenCountMetaForEstimation() *types.TokenCountMeta {
-return c.tokenCountMeta(false)
+	return c.tokenCountMeta(false)
 }
 
 func (c *ClaudeRequest) tokenCountMeta(exact bool) *types.TokenCountMeta {

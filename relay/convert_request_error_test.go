@@ -4,8 +4,8 @@ import (
 	"cmp"
 	"errors"
 	"fmt"
-	"math"
 	"io"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -432,10 +432,10 @@ func TestPrepareRequestBillingProtocolFallbackPreservesExactUsage(t *testing.T) 
 	constant.CountToken, constant.GetMediaToken = true, false
 	t.Cleanup(func() { constant.CountToken, constant.GetMediaToken = previousCount, previousMedia })
 	for _, tc := range []struct {
-		name string
-		body string
+		name    string
+		body    string
 		request dto.Request
-		format types.RelayFormat
+		format  types.RelayFormat
 	}{
 		{"chat tools unicode", `{"model":"gpt-4o","messages":[{"role":"user","content":"你好\nhello"},{"role":"assistant","tool_calls":[{"type":"function","function":{"name":"shell","arguments":"{}"}}]}],"tools":[{"type":"function","function":{"name":"shell","parameters":{"type":"object"}}}]}`, &dto.GeneralOpenAIRequest{}, types.RelayFormatOpenAI},
 		{"chat media", `{"model":"gpt-4o","messages":[{"role":"user","content":[{"type":"text","text":"inspect"},{"type":"image_url","image_url":{"url":"data:image/png;base64,aGVsbG8=","detail":"low"}},{"type":"input_audio","input_audio":{"data":"aGVsbG8=","format":"wav"}}]}]}`, &dto.GeneralOpenAIRequest{}, types.RelayFormatOpenAI},
