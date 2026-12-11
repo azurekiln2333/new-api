@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net"
 	"net/http"
@@ -11,6 +12,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
@@ -19,6 +21,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
+	"gorm.io/gorm/logger"
 )
 
 func managedProxyFixture(t *testing.T, server *httptest.Server) *model.Proxy {
@@ -170,9 +173,10 @@ func TestManagedProxyProbeDoesNotFollowRedirectOrDialWhenUnavailable(t *testing.
 	assert.EqualValues(t, 1, calls.Load(), "unavailable and cancelled operations never use a direct fallback")
 }
 
-func TestManagedProxyClashImportRetainsNodesGroupsAndExactReimport(t *testing.T) {
+func managedProxyStoreFixture(t *testing.T) *gorm.DB {
+	t.Helper()
 	t.Setenv("CRYPTO_SECRET", "synthetic-clash-store-key")
-	db, err := gorm.Open(sqlite.Open(t.TempDir()+"/clash.db"), &gorm.Config{})
+	db, err := gorm.Open(sqlite.Open(t.TempDir()+"/clash.db"), &gorm.Config{Logger: logger.Discard})
 	require.NoError(t, err)
 	pool, err := db.DB()
 	require.NoError(t, err)
@@ -186,6 +190,11 @@ func TestManagedProxyClashImportRetainsNodesGroupsAndExactReimport(t *testing.T)
 		assert.NoError(t, pool.Close())
 	})
 	require.NoError(t, db.AutoMigrate(&model.Proxy{}, &model.ProxySubscription{}, &model.ProxyNode{}))
+	return db
+}
+
+func TestManagedProxyClashImportRetainsNodesGroupsAndExactReimport(t *testing.T) {
+	managedProxyStoreFixture(t)
 	const syntheticYAML = `proxies:
   - {name: SS-1, type: ss, server: ss-1.invalid, port: 443, cipher: aes-256-gcm, password: synthetic-ss-1}
   - {name: SS-2, type: ss, server: ss-2.invalid, port: 443, cipher: aes-256-gcm, password: synthetic-ss-2, udp: false}
@@ -262,6 +271,109 @@ func TestManagedProxyClashParserRejectsMalformedAndSecretBearingErrors(t *testin
 		require.Error(t, err)
 		assert.NotContains(t, err.Error(), "synthetic-secret")
 	}
+}
+
+func TestManagedProxyQualityCancellationNeverPublishesAPartialGrade(t *testing.T) {
+	t.Setenv("CRYPTO_SECRET", "synthetic-managed-proxy-service-key")
+	password, err := common.SealSecret(nil, "proxies/password/17")
+	require.NoError(t, err)
+	proxy := &model.Proxy{Id: 17, Protocol: "http", Host: "unused.invalid", Port: 8080, Password: password, Status: "active"}
+	for _, operation := range []string{"probe", "quality"} {
+		t.Run(operation, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				prober := ProxyProber{ClientFactory: func(*model.Proxy) (*http.Client, error) {
+					return &http.Client{Transport: firstByteTestTransport(func(request *http.Request) (*http.Response, error) {
+						if request.URL.Path == "/exit" {
+							return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"ip":"203.0.113.7"}`))}, nil
+						}
+						cancel()
+						return nil, context.Canceled
+					})}, nil
+				}, ExitTargets: []ProxyExitTarget{{URL: "http://synthetic.invalid/exit", Parser: "ipify"}}, QualityTargets: []ProxyQualityTarget{{Name: "last", URL: "http://synthetic.invalid/last", AllowedStatuses: []int{200}}}}
+				if operation == "probe" {
+					prober.ExitTargets[0].URL = "http://synthetic.invalid/last"
+					result, err := prober.Probe(ctx, proxy)
+					require.ErrorIs(t, err, context.Canceled)
+					assert.Nil(t, result)
+					return
+				}
+				result, err := prober.CheckQuality(ctx, proxy)
+				require.ErrorIs(t, err, context.Canceled)
+				assert.Nil(t, result, "cancelling the last target cannot be a completed quality report")
+			})
+		})
+	}
+}
+
+func TestManagedProxyProbeDeadlineBoundsStalledResponse(t *testing.T) {
+	t.Setenv("CRYPTO_SECRET", "synthetic-managed-proxy-service-key")
+	password, err := common.SealSecret(nil, "proxies/password/17")
+	require.NoError(t, err)
+	proxy := &model.Proxy{Id: 17, Protocol: "http", Host: "unused.invalid", Port: 8080, Password: password, Status: "active"}
+	synctest.Test(t, func(t *testing.T) {
+		prober := ProxyProber{ClientFactory: func(*model.Proxy) (*http.Client, error) {
+			return &http.Client{Transport: firstByteTestTransport(func(request *http.Request) (*http.Response, error) {
+				<-request.Context().Done()
+				return nil, request.Context().Err()
+			})}, nil
+		}}
+		started := time.Now()
+		result, err := prober.Probe(t.Context(), proxy)
+		require.ErrorIs(t, err, context.DeadlineExceeded)
+		assert.Nil(t, result)
+		assert.Equal(t, 15*time.Second, time.Since(started), "virtual time verifies the whole operation bound")
+	})
+}
+
+func TestManagedProxyClashUnsupportedConfigurationIsRetainedButNotSelectable(t *testing.T) {
+	for _, mapping := range []string{
+		"{name: Node, type: ss, server: a.invalid, port: 443, cipher: aes-256-gcm}",
+		"{name: Node, type: vmess, server: a.invalid, port: 443, uuid: synthetic-not-a-uuid}",
+		"{name: Node, type: trojan, server: a.invalid, port: 443}",
+		"{name: Node, type: ss, server: a.invalid, port: 443, cipher: aes-256-gcm, password: synthetic-secret, dialer-proxy: Other}",
+		"{name: Node, type: ss, server: a.invalid, port: 443, cipher: aes-256-gcm, password: synthetic-secret, ca: /etc/private.pem}",
+		"{name: Node, type: socks5, server: a.invalid, port: 1080, username: synthetic, password: synthetic-secret, skip-cert-verify: true}",
+	} {
+		parsed, err := ParseClashSubscription([]byte("proxies: [" + mapping + "]"))
+		require.NoError(t, err)
+		require.Len(t, parsed.Nodes, 1)
+		assert.False(t, parsed.Nodes[0].Supported)
+		assert.NotEmpty(t, parsed.Nodes[0].UnsupportedReason)
+		assert.NotContains(t, parsed.Nodes[0].UnsupportedReason, "synthetic-secret")
+		assert.NotEmpty(t, parsed.Nodes[0].Config, "retain the full encrypted-source input for explicit backup")
+		clear(parsed.Nodes[0].Config)
+	}
+}
+
+func TestManagedProxyClashImportRollsBackTheWholeSourceOnStorageFailure(t *testing.T) {
+	db := managedProxyStoreFixture(t)
+	const original = "proxies: [{name: Node, type: ss, server: node.invalid, port: 443, cipher: aes-256-gcm, password: synthetic-original}]"
+	result, err := ImportClashSubscription(t.Context(), ClashSubscriptionImport{Name: "Original", Source: "file", Data: []byte(original)})
+	require.NoError(t, err)
+	before, err := model.GetProxySubscription(t.Context(), result.SubscriptionID)
+	require.NoError(t, err)
+	nodes, _, err := model.ListProxyNodes(t.Context(), result.SubscriptionID, 0, 10)
+	require.NoError(t, err)
+	const callback = "managed-proxy:fail-last-node"
+	require.NoError(t, db.Callback().Create().Before("gorm:create").Register(callback, func(tx *gorm.DB) {
+		if node, ok := tx.Statement.Dest.(*model.ProxyNode); ok && node.Name == "Failure" {
+			tx.AddError(errors.New("synthetic-secret-bearing-driver-error"))
+		}
+	}))
+	t.Cleanup(func() { _ = db.Callback().Create().Remove(callback) })
+	const replacement = "proxies: [{name: Node, type: ss, server: new.invalid, port: 8443, cipher: aes-256-gcm, password: synthetic-replacement}, {name: Failure, type: trojan, server: fail.invalid, port: 443, password: synthetic-failure}]"
+	failed, err := ImportClashSubscription(t.Context(), ClashSubscriptionImport{SubscriptionID: result.SubscriptionID, Name: "Replacement", Source: "file", Data: []byte(replacement)})
+	require.ErrorIs(t, err, model.ErrProxyStorage)
+	assert.Nil(t, failed)
+	assert.NotContains(t, err.Error(), "synthetic-secret")
+	after, err := model.GetProxySubscription(t.Context(), result.SubscriptionID)
+	require.NoError(t, err)
+	assert.Equal(t, *before, *after)
+	afterNodes, _, err := model.ListProxyNodes(t.Context(), result.SubscriptionID, 0, 10)
+	require.NoError(t, err)
+	assert.Equal(t, nodes, afterNodes, "re-sealed earlier nodes and source metadata roll back with the failing node")
 }
 
 func TestManagedProxyFallbackResolvesOnlyUsableTargetsAndKeepsCycles(t *testing.T) {
