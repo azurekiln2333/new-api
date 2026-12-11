@@ -400,10 +400,22 @@ func TestSecurityAuditAnomaliesLinkRealEvidence(t *testing.T) {
 	items := payload.Data["items"].([]any)
 	require.NotEmpty(t, items, body)
 	kinds := map[string]map[string]any{}
+	var newIP map[string]any
+	firstObservedIP := false
 	for _, item := range items {
 		anomaly := item.(map[string]any)
 		kind := anomaly["kind"].(string)
 		kinds[kind] = anomaly
+		if kind == "new_ip_login" {
+			for _, eventID := range anomaly["evidence_event_ids"].([]any) {
+				if eventID == "evt-new-ip" {
+					newIP = anomaly
+				}
+				if eventID == "evt-old-ip" {
+					firstObservedIP = true
+				}
+			}
+		}
 		assert.Equal(t, "open", anomaly["status"])
 		assert.Contains(t, []string{"low", "medium", "high", "critical"}, anomaly["severity"])
 		assert.LessOrEqual(t, anomaly["last_seen"].(float64), payload.Data["generated_at"].(float64))
@@ -420,8 +432,8 @@ func TestSecurityAuditAnomaliesLinkRealEvidence(t *testing.T) {
 		assert.NotEmpty(t, anomaly["subject"])
 		assert.NotEmpty(t, anomaly["summary"])
 	}
-	newIP, ok := kinds["new_ip_login"]
-	require.True(t, ok, "unseen-address admin login must be reported: %s", body)
+	require.NotNil(t, newIP, "unseen-address admin login must be reported: %s", body)
+	assert.True(t, firstObservedIP, "the first observed administrator address is unseen and is reported")
 	assert.EqualValues(t, "erin", newIP["username"])
 	assert.Contains(t, newIP["evidence_event_ids"], "evt-new-ip")
 	assert.NotContains(t, newIP["evidence_event_ids"], "evt-old-ip")
