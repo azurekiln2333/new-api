@@ -337,9 +337,18 @@ func TestAccountManagementViewDropsUnsafeCachedUsageAndMasksMetadata(t *testing.
 func TestAccountManagementViewRedactsCredentialEchoesInEveryMetadataPosition(t *testing.T) {
 	accountStoreFixture(t)
 	account, err := model.CreateAccount(t.Context(), model.AccountInput{
-		Name: common.GetPointer("synthetic-echo-secret"), Platform: common.GetPointer("anthropic"), Type: common.GetPointer("oauth"),
-		Credentials: map[string]common.RawMessage{"access_token": common.RawMessage(`"synthetic-echo-secret"`), "pin": common.RawMessage(`7319462058`)},
-		Extra: map[string]common.RawMessage{"synthetic-echo-secret": common.RawMessage(`{"synthetic-echo-secret":"synthetic-echo-secret","number":7319462058,"large":9007199254740993}`)},
+		Name: common.GetPointer("synthetic-echo-secret 8642097531"), Notes: common.GetPointer("5928374601 4892763150 9007199254740995"),
+		Platform: common.GetPointer("anthropic"), Type: common.GetPointer("oauth"),
+		Credentials: map[string]common.RawMessage{
+			"access_token": common.RawMessage(`"synthetic-echo-secret"`),
+			"pin": common.RawMessage(`7319462058`),
+			"nested": common.RawMessage(`{"pin":8642097531,"values":[9007199254740995]}`),
+			"array": common.RawMessage(`[5928374601,{"pin":4892763150}]`),
+		},
+		Extra: map[string]common.RawMessage{
+			"synthetic-echo-secret": common.RawMessage(`{"synthetic-echo-secret":"synthetic-echo-secret","number":7319462058,"large":9007199254740993}`),
+			"8642097531": common.RawMessage(`{"5928374601":"echo 4892763150","number":8642097531,"values":[5928374601,4892763150,9007199254740995],"large":9007199254740993}`),
+		},
 	})
 	require.NoError(t, err)
 	view, err := AccountManagementView(account)
@@ -348,6 +357,9 @@ func TestAccountManagementViewRedactsCredentialEchoesInEveryMetadataPosition(t *
 	require.NoError(t, err)
 	assert.NotContains(t, string(raw), "synthetic-echo-secret")
 	assert.NotContains(t, string(raw), "7319462058")
+	for _, secret := range []string{"8642097531", "5928374601", "4892763150", "9007199254740995"} {
+		assert.NotContains(t, string(raw), secret, "nested numeric credentials stay write-only in keys, text and numbers")
+	}
 	assert.Contains(t, string(raw), "9007199254740993")
 	assert.Contains(t, view.ExtraJSON, "9007199254740993", "metadata editing must not round through JavaScript numbers")
 }
