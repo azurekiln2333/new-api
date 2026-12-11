@@ -197,7 +197,9 @@ func TestAdmissionClaudeAndOpenAIErrorShapes(t *testing.T) {
 
 	response := admissionRequest(t, engine, "/v1/messages", giant, int64(len(giant)))
 	require.Equal(t, http.StatusServiceUnavailable, response.Code)
-	assert.Contains(t, response.Body.String(), `"type":"error"`)
+	// Preserve the existing relay error envelope: Claude errors are nested under
+	// "error" and ToClaudeError supplies the protocol error type in that object.
+	assert.Contains(t, response.Body.String(), `"error":{"type":"new_api_error"`)
 
 	response = admissionRequest(t, engine, "/v1/chat/completions", giant, int64(len(giant)))
 	require.Equal(t, http.StatusServiceUnavailable, response.Code)
