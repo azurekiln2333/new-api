@@ -301,11 +301,12 @@ test('R38 off-page Key recovery exposes the failed read and retries without new 
   }
 })
 
-test('R38 SPA return revalidates cached terminal evidence and recovers a failed read without paid work', async ({ page }, testInfo) => {
+for (const viewport of [{ width: 1440, height: 1000 }, { width: 375, height: 900 }]) {
+test(`R38 SPA return revalidates cached terminal evidence and manual actions at ${viewport.width}x${viewport.height}`, async ({ page }, testInfo) => {
   test.setTimeout(120_000)
-  await page.setViewportSize({ width: 1440, height: 1000 })
+  await page.setViewportSize(viewport)
   await loginAsRoot(page)
-  const name = `e2e-fingerprint-cache-recovery-${testInfo.retry}`
+  const name = `e2e-fingerprint-cache-recovery-${viewport.width}-${testInfo.retry}`
   const channelId = await createChannel(page, name, 'http://127.0.0.1:1')
   let paidRequests = 0
   let previews = 0
@@ -313,6 +314,7 @@ test('R38 SPA return revalidates cached terminal evidence and recovers a failed 
   let failRecovery = true
   let recoveryReads = 0
   let recoveryPattern = ''
+  let releaseRecoveryRead: (() => void) | undefined
   page.on('request', (request) => {
     if (request.method() !== 'POST') return
     const path = new URL(request.url()).pathname
@@ -341,7 +343,11 @@ test('R38 SPA return revalidates cached terminal evidence and recovers a failed 
       await expect(dialog).toHaveCount(0)
       await expect(region.getByText(text, { exact: true })).toBeVisible()
       if (round === 0) {
-        await page.reload()
+        // Preserve both the generated-preview cache and the first recovered
+        // snapshot in the same QueryClient before advancing the saved revision.
+        await page.locator('a[href="/dashboard/overview"]').first().click()
+        await expect(page.getByRole('heading', { name: 'Overview', exact: true })).toBeVisible()
+        await page.goBack()
         await expect(region.getByText(text, { exact: true })).toBeVisible()
       }
     }
@@ -354,6 +360,7 @@ test('R38 SPA return revalidates cached terminal evidence and recovers a failed 
         await route.continue()
         return
       }
+      await new Promise<void>((resolve) => { releaseRecoveryRead = resolve })
       await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ success: false, message: 'Current fingerprint recovery read failed' }) })
     })
     // Exercise client-side navigation: the app and its QueryClient remain alive.
@@ -361,7 +368,18 @@ test('R38 SPA return revalidates cached terminal evidence and recovers a failed 
     await expect(page.getByRole('heading', { name: 'Overview', exact: true })).toBeVisible()
     await page.goBack()
     await expect(page.getByRole('heading', { name: 'Channel fingerprint', exact: true })).toBeVisible()
+    await expect.poll(() => recoveryReads).toBe(1)
+    await expect(page.getByText(sample.prompt, { exact: true })).toHaveCount(0)
+    await expect(page.getByRole('button', { name: 'Paste reply', exact: true })).toHaveCount(0)
+    await expect(page.getByRole('button', { name: 'Score reply', exact: true })).toHaveCount(0)
+    await expect(page.getByRole('button', { name: 'Start check', exact: true })).toBeDisabled()
+    expect(replies).toBe(2)
+    await testInfo.attach(`R38-cached-manual-pending-${viewport.width}`, { body: await page.screenshot(), contentType: 'image/png' })
+    releaseRecoveryRead?.()
     await expect(page.getByText('Current fingerprint recovery read failed', { exact: true })).toBeVisible()
+    await expect(page.getByText(sample.prompt, { exact: true })).toHaveCount(0)
+    await expect(page.getByRole('button', { name: 'Paste reply', exact: true })).toHaveCount(0)
+    await expect(page.getByRole('button', { name: 'Score reply', exact: true })).toHaveCount(0)
     await expect(page.getByRole('button', { name: 'Start check', exact: true })).toBeDisabled()
     await expect(page.getByText(replyText(sample.expected_count, 0), { exact: true })).toHaveCount(0)
     await expect(page.getByText(replyText(sample.expected_count, 1), { exact: true })).toHaveCount(0)
@@ -376,11 +394,34 @@ test('R38 SPA return revalidates cached terminal evidence and recovers a failed 
     expect(previews).toBe(previewCount)
     expect(replies).toBe(2)
     expect(paidRequests).toBe(0)
+    await region.getByRole('button', { name: 'Paste reply', exact: true }).click()
+    const dialog = page.getByRole('dialog', { name: 'Paste reply', exact: true })
+    const replacement = replyText(sample.expected_count, 3)
+    await dialog.getByRole('textbox', { name: 'Reply', exact: true }).fill(replacement)
+    const submitted = page.waitForResponse((response) =>
+      new URL(response.url()).pathname === `/api/channel/${channelId}/fingerprint/reply` && response.request().method() === 'POST'
+    )
+    await dialog.getByRole('button', { name: 'Score reply', exact: true }).click()
+    const response = await submitted
+    const body = await response.json() as { success: boolean; data: Job }
+    expect(body.success).toBe(true)
+    expect(response.request().postDataJSON().expected_revision).toBe(2)
+    expect(body.data.revision).toBe(3)
+    expect(body.data.requests_used).toBe(0)
+    expect(body.data.tokens_used).toBe(0)
+    await expect(dialog).toHaveCount(0)
+    await expect(region.getByText(replacement, { exact: true })).toBeVisible()
+    expect(previews).toBe(previewCount)
+    expect(replies).toBe(3)
+    expect(paidRequests).toBe(0)
+    await testInfo.attach(`R38-cached-manual-recovered-${viewport.width}`, { body: await page.screenshot(), contentType: 'image/png' })
   } finally {
+    releaseRecoveryRead?.()
     if (recoveryPattern) await page.unroute(recoveryPattern)
     await apiRequest(page, `/api/channel/${channelId}`, { method: 'DELETE' })
   }
 })
+}
 
 for (const viewport of [{ width: 1440, height: 1000 }, { width: 375, height: 900 }]) {
   test(`R39 recovers a lost successful manual response on the same page at ${viewport.width}x${viewport.height}`, async ({ page }, testInfo) => {

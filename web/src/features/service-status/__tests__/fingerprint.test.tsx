@@ -3781,9 +3781,17 @@ it.each(['success', 'failure'] as const)(
     )
     for (const text of committedText) {
       expect(text).not.toContain('preserved answer 1')
+      expect(text).not.toContain('actual prompt one')
     }
     expect(screen.queryByText('preserved answer 1')).not.toBeInTheDocument()
     expect(screen.getByRole('button', { name: /start check/i })).toBeDisabled()
+    expect(screen.queryByText('actual prompt one')).not.toBeInTheDocument()
+    expect(
+      screen.queryByRole('button', { name: /^paste reply$/i })
+    ).not.toBeInTheDocument()
+    expect(
+      screen.queryByRole('button', { name: /^score reply$/i })
+    ).not.toBeInTheDocument()
     if (outcome === 'failure') {
       await act(async () =>
         rejectRecovery(new Error('Current recovery read failed'))
@@ -3795,6 +3803,13 @@ it.each(['success', 'failure'] as const)(
       expect(
         screen.getByRole('button', { name: /start check/i })
       ).toBeDisabled()
+      expect(screen.queryByText('actual prompt one')).not.toBeInTheDocument()
+      expect(
+        screen.queryByRole('button', { name: /^paste reply$/i })
+      ).not.toBeInTheDocument()
+      expect(
+        screen.queryByRole('button', { name: /^score reply$/i })
+      ).not.toBeInTheDocument()
       await user.click(screen.getByRole('button', { name: /^retry$/i }))
     } else {
       await act(async () =>
@@ -3807,6 +3822,46 @@ it.each(['success', 'failure'] as const)(
     expect(previewChannelFingerprint).toHaveBeenCalledTimes(previewCalls)
     expect(retryChannelFingerprintProbe).not.toHaveBeenCalled()
     expect(submitChannelFingerprintReply).not.toHaveBeenCalled()
+    const restoredSample = screen.getByRole('region', { name: /^challenge 1$/i })
+    expect(within(restoredSample).getByText('actual prompt one')).toBeVisible()
+    await user.click(
+      within(restoredSample).getByRole('button', { name: /^paste reply$/i })
+    )
+    const dialog = await screen.findByRole('dialog', { name: /^paste reply$/i })
+    const input = within(dialog).getByRole('textbox', { name: /^reply$/i })
+    expect(input).toHaveValue('current mount evidence')
+    const replacement = '300 7 298 9'
+    submitChannelFingerprintReply.mockResolvedValue({
+      ...authoritative,
+      revision: 3,
+      probes: authoritative.probes.map((sample, index) =>
+        index === 0
+          ? { ...sample, source: 'manual', output: replacement }
+          : sample
+      ),
+    })
+    await user.clear(input)
+    await user.type(input, replacement)
+    await user.click(
+      within(dialog).getByRole('button', { name: /^score reply$/i })
+    )
+    await waitFor(() => expect(dialog).not.toBeInTheDocument())
+    expect(submitChannelFingerprintReply).toHaveBeenCalledWith(
+      7,
+      {
+        preview_id: saved.preview_id,
+        model: saved.model,
+        count: 3,
+        probe_id: saved.probes[0].id,
+        text: replacement,
+        expected_revision: 2,
+      },
+      expect.any(AbortSignal)
+    )
+    expect(within(restoredSample).getByText(replacement)).toBeVisible()
+    expect(startChannelFingerprint).toHaveBeenCalledTimes(1)
+    expect(retryChannelFingerprintProbe).not.toHaveBeenCalled()
+    expect(previewChannelFingerprint).toHaveBeenCalledTimes(previewCalls)
   }
 )
 
