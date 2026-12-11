@@ -88,7 +88,7 @@ for (const viewport of [
         })
         const created = await apiRequest<{ ids: number[] }>(page, '/api/channel/', {
           method: 'POST',
-          data: { mode: 'single', channel: {
+          data: { mode: 'multi_to_single', multi_key_mode: 'random', channel: {
             name: channelName, type: 1, status: 1, key: credential, models: 'gpt-4o-mini', group: 'default', priority: 32760,
             base_url: `http://127.0.0.1:${address.port}`,
             setting: JSON.stringify({ supported_endpoints: ['chat'], no_health_probes: true }),
