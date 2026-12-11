@@ -1,0 +1,34 @@
+# Misc — Console UX Improvements (Key Import, API Address Toggle & Usage Auto-Refresh)
+
+Category: **Misc** (frontend-only, single PR) | Priority: **P2** (queued for Team 3 `wAC:pY`). All checks run in GitHub Actions only.
+
+## Requirements
+
+### 1. API Keys unified Import Configuration dialog (`web/src/features/keys/`)
+- **K1. Consolidate all imports into the outer Import button (`data-table-row-actions.tsx`).** Repurpose the outer `ArrowRightLeft` icon button into the unified **Import configuration** dialog trigger and remove the buried `… -> Chat` submenu (moving CherryStudio, FluentRead, NextChat, and all configured presets into the unified dialog alongside CC Switch).
+- **K2. Clean non-duplicate hierarchy (`dialogs/cc-switch-dialog.tsx` -> unified import dialog).**
+  - Top dropdown labeled **Import target** (`导入目标`) — lists `CC Switch` plus every configured client preset (e.g., `CherryStudio`, `FluentRead`). Never repeat "Client / Client" (`客户端 / 客户端`).
+  - When **CC Switch** is selected: show a second dropdown labeled **Target application** (`目标应用`) covering all 14 apps supported by CC Switch's `ccswitch://v1/import?resource=provider` (`D:/MyNewProjects/MyAgentManager/.tmp/cc-switch-src/cc-switch/src-tauri/src/deeplink/parser.rs` & `provider.rs`): `Claude Code` (`claude`), `Codex` (`codex`), `Gemini CLI` (`gemini`), `Claude Desktop` (`claude-desktop`), `Antigravity CLI` (`agy`), `Grok Build` (`grokbuild`), `OpenCode` (`opencode`), `OpenClaw` (`openclaw`), `Hermes` (`hermes`), `Pi` (`pi`), `MiniMax Code` (`mcode`), `Kimi` (`kimi`), `DeepSeek Harness` (`dsh`), `OMP` (`omp`). Follow each app's exact `endpoint`, `apiFormat`, and required-model rules from `provider.rs`.
+  - Default provider name: **`{siteName}_{keyName}`** (`system_name` + `apiKey.name`, clean fallback if either is empty) — remove hardcoded `My Claude` / `My Codex` / `My Gemini`.
+  - Note: CC Switch deeplink currently supports single `model` and no `resource=universal` yet; keep structure extensible for future universal/multi-model support.
+  - When any other configured client (`CherryStudio`, `FluentRead`, etc.) is selected: show only the single **Import target** dropdown with 1-click import/open action.
+
+### 2. API Addresses 1-click hide/show & dialog cleanup (`web/src/features/system-settings/content/api-info-section.tsx`)
+- **A1. Single inline Hide / Show toggle button — NO confirmation dialog (`:550-560`).** Add one `EyeOff`/`Eye` icon button directly beside the Edit pencil button; click to hide, click again to show, persisting immediately with loading guard and toast feedback (never open a confirmation dialog).
+- **A2. Add/Edit dialog cleanup (`:595-758`).**
+  - Move the visibility switch to **row 1** and rename its label from "屏蔽"/"Hidden" to clear **Show / Hide** wording while preserving `hidden` boolean semantics.
+  - Place **API URL** on **row 2**.
+  - Remove `<FormDescription>` `'Visual indicator color for the API card'` (`:751-753`, `"API 卡的可视指示器颜色"`).
+  - Remove `<FormDescription>` `'Bind this API domain to a system instance. One instance can serve multiple domains.'` (`:691-695`, `"将此 API 域名绑定到一个系统实例。一个实例可服务多个域名。"`).
+
+### 3. Usage Logs optional auto-refresh (`web/src/features/usage-logs/`)
+- **L1. Optional interval selector (`common-logs-header-actions.tsx`, `usage-logs/index.tsx`).** Add compact auto-refresh dropdown beside manual refresh: **Off (default)** / **1 min** / **5 min** (persisted in `localStorage`, subtle active indicator).
+- **L2. Strict performance guards.** Default **Off**; immediately pause in background tabs (`refetchIntervalInBackground: false`); pause on `page > 1` or when a details dialog is open; silent background refetch (`keepPreviousData`, no skeleton flash or scroll jump, `AbortSignal` cancellation, never stack polls).
+- **L3. Lightweight CSS-only new-row transition.** Animate only newly arrived rows on page-1 refresh (capped at ~20 rows; never on initial load, page switch, or filter change) with GPU-composited opacity/subtle highlight fade respecting `prefers-reduced-motion: reduce`, in both desktop table and mobile card/row views.
+
+## Acceptance Criteria
+
+- [ ] API Keys row drops `… -> Chat` submenu; unified Import dialog has distinct labels (`Import target` / `Target application`), all 14 CC Switch apps with `{siteName}_{keyName}` default, and single-dropdown 1-click import for CherryStudio and other presets.
+- [ ] API Addresses table has a 1-click no-confirm Hide/Show button; dialog has Show/Hide on row 1, API URL on row 2, and removes both redundant description lines.
+- [ ] Usage Logs supports optional auto-refresh (`Off` / `1 min` / `5 min`) with background-tab/pagination/dialog pause guards and CSS-only new-row transitions.
+- [ ] All 7 locales updated; Vitest + Playwright (1440 + 375, light + dark) pass in GitHub Actions.
