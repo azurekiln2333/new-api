@@ -3244,7 +3244,7 @@ const homepageGlazeTranslations = {
     'Kiln warming · HEATING': 'Kiln warming · HEATING',
     'Kiln transformation · FORGING': 'Kiln transformation · FORGING',
     'Route intelligence through the kiln.':
-      'Route intelligence through the kiln.',,
+      'Route intelligence through the kiln.',
     'Forge every request with intent.': 'Forge every request with intent.',
     'We shape each request like a fresh vessel —':
       'We shape each request like a fresh vessel —',
@@ -3293,7 +3293,7 @@ const homepageGlazeTranslations = {
     'Kiln warming · HEATING': 'Four en chauffe · HEATING',
     'Kiln transformation · FORGING': 'Forge en transformation · FORGING',
     'Route intelligence through the kiln.':
-      'Acheminez l’intelligence par le four.',,
+      'Acheminez l’intelligence par le four.',
     'Forge every request with intent.': 'Forgez chaque requête avec intention.',
     'We shape each request like a fresh vessel —':
       'Nous façonnons chaque requête comme une pièce neuve —',
@@ -3311,7 +3311,7 @@ const homepageGlazeTranslations = {
     'Kiln transformation · FORGING': '窯変鍛造中 · FORGING',
     'Route intelligence through the kiln.': 'ルーティングを窯の火で鍛える。',
     'Forge every request with intent.':
-      '一つ一つのリクエストに意志を込める。',,
+      '一つ一つのリクエストに意志を込める。',
     'We shape each request like a fresh vessel —':
       '新しい器を成形するように、各リクエストを整えます——',
     'steady hands, at 1278°C.': '確かな手つきで、1278°Cへ。',
@@ -3327,7 +3327,7 @@ const homepageGlazeTranslations = {
     'Kiln warming · HEATING': 'Печь нагревается · HEATING',
     'Kiln transformation · FORGING': 'Преображение печи · FORGING',
     'Route intelligence through the kiln.':
-      'Маршрутизируйте интеллект через печь.',,
+      'Маршрутизируйте интеллект через печь.',
     'Forge every request with intent.': 'Куйте каждый запрос с замыслом.',
     'We shape each request like a fresh vessel —':
       'Мы формируем каждый запрос как новый сосуд —',
