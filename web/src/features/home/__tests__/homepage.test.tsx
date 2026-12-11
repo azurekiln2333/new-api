@@ -6,7 +6,7 @@ import {
   renderHook,
   screen,
 } from '@testing-library/react'
-import { createInstance } from 'i18next'
+import i18next, { createInstance } from 'i18next'
 import type { AnchorHTMLAttributes, ReactNode } from 'react'
 import { I18nextProvider } from 'react-i18next'
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
@@ -31,6 +31,7 @@ const state = vi.hoisted(() => ({
   isUrl: false,
   authenticated: false,
   siteStartedAt: 1_700_000_000,
+  footerHtml: '',
 }))
 
 vi.mock('@tanstack/react-router', () => ({
@@ -41,11 +42,6 @@ vi.mock('@tanstack/react-router', () => ({
 }))
 vi.mock('@/components/layout', () => ({
   PublicLayout: (props: { children: ReactNode }) => props.children,
-}))
-vi.mock('@/components/layout/components/footer', () => ({
-  Footer: (props: { className?: string }) => (
-    <footer className={props.className}>New API · QuantumNous</footer>
-  ),
 }))
 vi.mock('@/components/rich-content', () => ({
   RichContent: (props: { mode: string; content: string }) => (
@@ -64,7 +60,11 @@ vi.mock('@/hooks/use-status', () => ({
   useStatus: () => ({ status: { docs_link: 'https://docs.example.test' } }),
 }))
 vi.mock('@/hooks/use-system-config', () => ({
-  useSystemConfig: () => ({ siteStartedAt: state.siteStartedAt }),
+  useSystemConfig: () => ({
+    siteStartedAt: state.siteStartedAt,
+    footerHtml: state.footerHtml,
+    demoSiteEnabled: false,
+  }),
 }))
 vi.mock('../hooks', () => ({
   useHomePageContent: () => ({
@@ -74,13 +74,21 @@ vi.mock('../hooks', () => ({
   }),
 }))
 
-beforeEach(() => {
+beforeEach(async () => {
   Object.assign(state, {
     content: '',
     isLoaded: true,
     isUrl: false,
     authenticated: false,
     siteStartedAt: 1_700_000_000,
+    footerHtml: '',
+  })
+  await i18next.init({
+    lng: 'en',
+    fallbackLng: 'en',
+    nsSeparator: false,
+    resources: { en },
+    interpolation: { escapeValue: false },
   })
 })
 
@@ -94,7 +102,10 @@ describe('kiln homepage', () => {
   test('default homepage shows the glaze readout and retains console, model catalog, registration and blended attribution', () => {
     render(<Home />)
     expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent(
-      'Computation is the fire.'
+      'Route intelligence through the kiln.'
+    )
+    expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent(
+      'Forge every request with intent.'
     )
     expect(
       screen.queryByText('Unified API Gateway for')
@@ -123,16 +134,67 @@ describe('kiln homepage', () => {
       screen.getByRole('meter', { name: 'Kiln temperature' })
     ).toHaveAttribute('aria-valuenow', '1180')
     expect(
+      screen.getByRole('complementary', { name: 'Kiln temperature' })
+    ).toHaveTextContent('Kiln steady · READY')
+    expect(screen.queryByText('Glaze stable · STABLE')).not.toBeInTheDocument()
+    expect(
       screen.getByRole('link', { name: 'Create account' })
     ).toHaveAttribute('href', '/sign-up')
-    expect(screen.getByRole('contentinfo')).toHaveTextContent('QuantumNous')
-    expect(screen.getByRole('contentinfo')).toHaveClass('kiln-footer')
+    const footer = screen.getByRole('contentinfo')
+    expect(
+      footer.querySelector('a[href="https://github.com/QuantumNous/new-api"]')
+    ).toHaveAccessibleName('New API')
+    expect(footer).toHaveClass('kiln-footer')
     expect(screen.getByRole('contentinfo').parentElement).toHaveClass(
       'kiln-shell'
     )
     expect(
       screen.getByRole('heading', { level: 1 }).closest('.kiln-public-home')
     ).not.toBeNull()
+  })
+
+  test.each([
+    { footer: 'default footer', footerHtml: '' },
+    { footer: 'configured HTML footer', footerHtml: '<p>Custom kiln footer</p>' },
+  ])('the $footer contains the live site age as one quiet line outside the hero', (scenario) => {
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date('2026-12-10T07:18:11'))
+    state.siteStartedAt = new Date('2026-05-26T00:00:00').getTime() / 1000
+    state.footerHtml = scenario.footerHtml
+    render(<Home />)
+
+    const timer = screen.getByRole('timer', { name: 'Site age' })
+    const footer = screen.getByRole('contentinfo')
+    expect(footer).toContainElement(timer)
+    expect(footer).not.toHaveTextContent('Site age')
+    expect(timer).toHaveTextContent(
+      /^Since opening: 6 Months 14 Days · 07:18:11$/
+    )
+    expect(
+      screen.getByRole('heading', { level: 1 }).closest('main')
+    ).not.toContainElement(timer)
+    expect(
+      footer.querySelector('a[href="https://github.com/QuantumNous/new-api"]')
+    ).toHaveAccessibleName('New API')
+    if (scenario.footerHtml) {
+      expect(screen.getByText('Custom kiln footer')).toBeVisible()
+    }
+  })
+
+  test.each([
+    { footer: 'default footer', footerHtml: '' },
+    { footer: 'configured HTML footer', footerHtml: '<p>Custom kiln footer</p>' },
+  ])('the $footer keeps the unavailable start message without inventing a timer', (scenario) => {
+    state.siteStartedAt = 0
+    state.footerHtml = scenario.footerHtml
+    render(<Home />)
+
+    const message = screen.getByText('Site start date unavailable')
+    const footer = screen.getByRole('contentinfo')
+    expect(message).toBeVisible()
+    expect(footer).toContainElement(message)
+    expect(footer).not.toHaveTextContent('Site age')
+    expect(screen.queryByRole('timer')).not.toBeInTheDocument()
   })
 
   test('signed-in visitors enter the existing dashboard', () => {
@@ -196,6 +258,7 @@ describe('site age', () => {
       await languageInstance.init({
         lng: language,
         fallbackLng: 'en',
+        nsSeparator: false,
         resources: { [language]: resource, en },
       })
       vi.useFakeTimers()
@@ -208,13 +271,63 @@ describe('site age', () => {
         </I18nextProvider>
       )
       expect(screen.getByRole('timer')).toHaveTextContent(monthLabel)
-      expect(screen.getByRole('timer')).toHaveTextContent('02')
+      expect(screen.getByRole('timer')).toHaveTextContent('2')
+      expect(screen.getByRole('timer')).toHaveTextContent('00:00:00')
       await act(async () => {
         await languageInstance.changeLanguage('en')
       })
       expect(screen.getByRole('timer')).toHaveTextContent('Months')
     }
   )
+
+  test('generated Chinese site-age copy reads naturally without padded month or day counts', async () => {
+    const languageInstance = createInstance()
+    await languageInstance.init({
+      lng: 'zhCN',
+      fallbackLng: 'en',
+      nsSeparator: false,
+      resources: { zhCN, en },
+      interpolation: { escapeValue: false },
+    })
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date('2026-12-10T07:18:11'))
+    render(
+      <I18nextProvider i18n={languageInstance}>
+        <SiteAge
+          startedAt={new Date('2026-05-26T00:00:00').getTime() / 1000}
+        />
+      </I18nextProvider>
+    )
+    expect(screen.getByRole('timer')).toHaveTextContent(
+      /^自开窑以来 6\s*个月 14\s*天 · 07:18:11$/
+    )
+  })
+
+  test.each([
+    {
+      name: 'zero months and days',
+      start: '2026-01-01T00:00:00',
+      current: '2026-01-01T01:02:03',
+      expected: /^Since opening: 0 Months 0 Days · 01:02:03$/,
+    },
+    {
+      name: 'complete months and remaining days',
+      start: '2026-05-26T10:00:00',
+      current: '2026-12-09T16:25:25',
+      expected: /^Since opening: 6 Months 13 Days · 06:25:25$/,
+    },
+    {
+      name: 'a clamped month-end anniversary',
+      start: '2026-01-31T12:00:00',
+      current: '2026-03-01T13:02:03',
+      expected: /^Since opening: 1 Months? 1 Days? · 01:02:03$/,
+    },
+  ])('natural site age with $name pads only the clock', (scenario) => {
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date(scenario.current))
+    render(<SiteAge startedAt={new Date(scenario.start).getTime() / 1000} />)
+    expect(screen.getByRole('timer')).toHaveTextContent(scenario.expected)
+  })
 
   test.each([
     ['2026-01-31T12:00:00', '2026-02-28T12:00:00', [1, 0, 0, 0, 0]],
@@ -240,13 +353,9 @@ describe('site age', () => {
     vi.setSystemTime(new Date((1_700_000_000 + 90_061) * 1000))
     render(<SiteAge startedAt={1_700_000_000} />)
     const timer = screen.getByRole('timer')
-    expect(timer).toHaveTextContent(
-      /00.*Months.*01.*Days.*01.*Hours.*01.*Minutes.*01.*Seconds/
-    )
+    expect(timer).toHaveTextContent(/^Since opening: 0 Months 1 Days? · 01:01:01$/)
     act(() => vi.advanceTimersByTime(2000))
-    expect(timer).toHaveTextContent(
-      /00.*Months.*01.*Days.*01.*Hours.*01.*Minutes.*03.*Seconds/
-    )
+    expect(timer).toHaveTextContent(/^Since opening: 0 Months 1 Days? · 01:01:03$/)
   })
 
   test('a creation timestamp received after initial loading starts the timer', () => {
@@ -259,7 +368,7 @@ describe('site age', () => {
     act(() => vi.advanceTimersByTime(1000))
 
     expect(screen.getByRole('timer')).toHaveTextContent(
-      /00.*Months.*00.*Days.*00.*Hours.*00.*Minutes.*02.*Seconds/
+      /^Since opening: 0 Months 0 Days · 00:00:02$/
     )
   })
 
@@ -349,7 +458,7 @@ describe('homepage motion preferences', () => {
       meter.setAttribute('aria-valuenow', '1180')
       meter.append(gauge)
       const stateElement = document.createElement('div')
-      stateElement.textContent = 'Glaze stable · STABLE'
+      stateElement.textContent = 'Kiln steady · READY'
       const view = render(
         <GlazeCanvas
           heroRef={{ current: hero }}
@@ -362,7 +471,7 @@ describe('homepage motion preferences', () => {
       if (!available) {
         expect(frames.size).toBe(0)
         expect(temperature).toHaveTextContent('1180')
-        expect(stateElement).toHaveTextContent('Glaze stable · STABLE')
+        expect(stateElement).toHaveTextContent('Kiln steady · READY')
         view.unmount()
         return
       }
@@ -392,9 +501,7 @@ describe('homepage motion preferences', () => {
       })
       fireEvent(hero, click)
       advanceFrame()
-      expect(stateElement).toHaveTextContent(
-        'Kiln transformation · TRANSMUTING'
-      )
+      expect(stateElement).toHaveTextContent('Kiln transformation · FORGING')
       expect(Number(meter.getAttribute('aria-valuenow'))).toBeGreaterThan(1250)
       act(() =>
         observers[0]?.callback(
@@ -416,11 +523,11 @@ describe('homepage motion preferences', () => {
       expect(frames.size).toBe(0)
       expect(canvas).not.toHaveAttribute('data-ready')
       expect(temperature).toHaveTextContent('1180')
-      expect(stateElement).toHaveTextContent('Glaze stable · STABLE')
+      expect(stateElement).toHaveTextContent('Kiln steady · READY')
       view.unmount()
       expect(temperature).toHaveTextContent('1180')
       expect(gauge.style.width).toBe('')
-      expect(stateElement).toHaveTextContent('Glaze stable · STABLE')
+      expect(stateElement).toHaveTextContent('Kiln steady · READY')
       expect(gl.deleteBuffer).toHaveBeenCalled()
       expect(gl.deleteProgram).toHaveBeenCalled()
     }
