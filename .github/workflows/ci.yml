@@ -535,6 +535,67 @@ jobs:
           : "${TEST_POSTGRES_DSN:?Required account PostgreSQL fixture DSN is missing}"
           go test -p 1 -count=1 -v ./model -run '^TestAccountStoreDatabaseMatrix$'
 
+      - name: Verify CPA credentials on SQLite, MySQL and PostgreSQL
+        if: ${{ !cancelled() && steps.integration_checkout.outcome == 'success' && steps.integration_setup_go.outcome == 'success' }}
+        shell: bash
+        run: |
+          : "${TEST_MYSQL_DSN:?Required CPA MySQL fixture DSN is missing}"
+          : "${TEST_POSTGRES_DSN:?Required CPA PostgreSQL fixture DSN is missing}"
+          OUTPUT_DIR="$RUNNER_TEMP/cpa-database-tests"
+          mkdir -p "$OUTPUT_DIR"
+          for DIALECT in sqlite mysql postgres; do
+            LOG_FILE="$OUTPUT_DIR/$DIALECT.jsonl"
+            TEST_CPA_DIALECT="$DIALECT" go test -json -p 1 -count=1 ./router -run '^TestCPA' 2>&1 | tee "$LOG_FILE"
+          done
+          python3 - "$OUTPUT_DIR" "$GITHUB_SHA" <<'PY'
+          import collections
+          import json
+          import pathlib
+          import sys
+
+          output, source_sha = pathlib.Path(sys.argv[1]), sys.argv[2]
+          required = {
+              "TestCPASettingsSecretStorageAndOrdinaryOptionsIsolation",
+              "TestCPASettingsRequireRootBrowserAndScopedSingleUseProof",
+              "TestCPASettingsValidationAndAtomicAuditFailure",
+              "TestCPARequestGateUsesDatabaseAndKeepsUncertainOutcomesClosed",
+              "TestCPAClientListsSafeCredentialsAndUsesExactUsageRequests",
+              "TestCPAClientStopsAcrossConnectionsAfterManagement401Or403",
+              "TestCPAClientWaitsForAConcurrentCredentialUsageLease",
+              "TestCPACacheRejectsStaleSharedResultsAndHonoursTTL",
+          }
+          report = {"source_sha": source_sha, "scope": "CPA security, cross-node dispatch, cache and protocol contracts", "passed": {}}
+          for dialect in ("sqlite", "mysql", "postgres"):
+              passed = collections.Counter()
+              rejected = []
+              for line in (output / f"{dialect}.jsonl").read_text().splitlines():
+                  try:
+                      event = json.loads(line)
+                  except json.JSONDecodeError:
+                      continue
+                  if event.get("Package") != "github.com/QuantumNous/new-api/router":
+                      continue
+                  name, action = event.get("Test", ""), event.get("Action")
+                  if action == "pass":
+                      passed[name] += 1
+                  elif action in ("skip", "fail"):
+                      rejected.append((name, action))
+              missing = sorted(name for name in required if passed[name] != 1)
+              if missing or rejected:
+                  raise SystemExit(f"{dialect}: missing/repeated required passes={missing}; skipped/failed={rejected}")
+              report["passed"][dialect] = sorted(required)
+          (output / "required-branches.json").write_text(json.dumps(report, indent=2) + "\n")
+          print("Every required CPA SQLite/MySQL/PostgreSQL route and cross-node regression passed")
+          PY
+
+      - name: Upload CPA database integration evidence
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: cpa-database-tests-${{ github.sha }}
+          path: ${{ runner.temp }}/cpa-database-tests/
+          if-no-files-found: warn
+
       - name: Verify user list statistics on SQLite, MySQL and PostgreSQL
         if: ${{ !cancelled() && steps.integration_checkout.outcome == 'success' && steps.integration_setup_go.outcome == 'success' }}
         shell: bash
