@@ -1,9 +1,10 @@
 import { readFile } from 'node:fs/promises'
+import { createServer } from 'node:http'
 
 import { expect, test, type Page } from '@playwright/test'
 
 import { apiRequest } from './helpers/api'
-import { loginAsRoot } from './helpers/auth'
+import { loginAsRoot, sessionHeaders } from './helpers/auth'
 
 const BASE = '/api/security-audit'
 const TABS = [
@@ -66,6 +67,15 @@ async function expectEveryTab(page: Page) {
       page.getByRole('tab', { name: tab, exact: true })
     ).toHaveAttribute('aria-selected', 'true')
     await expect(page.getByRole('tabpanel')).toBeVisible()
+    await expect(page.getByRole('tabpanel').locator('[data-slot="skeleton"]')).toHaveCount(0)
+    await expect.poll(() => page.evaluate(() =>
+      document.documentElement.scrollWidth - document.documentElement.clientWidth
+    ), { message: `${tab} must keep horizontal scrolling inside its own controls` })
+      .toBeLessThanOrEqual(1)
+    const bounds = await page.getByRole('tabpanel').boundingBox()
+    expect(bounds).not.toBeNull()
+    expect(bounds!.x).toBeGreaterThanOrEqual(-1)
+    expect(bounds!.x + bounds!.width).toBeLessThanOrEqual(page.viewportSize()!.width + 1)
   }
 }
 
@@ -364,8 +374,196 @@ test.describe('security audit console', () => {
     ).toBeVisible()
   })
 
-  // Runs last: a full clear removes every business audit row and keeps exactly
-  // one tombstone, so this test re-seeds afterwards to leave the store usable.
+  test('views a retained 2.5 MB request in both themes at desktop and phone widths', async ({ page }, testInfo) => {
+    test.setTimeout(180_000)
+    await loginAsRoot(page)
+    await page.context().grantPermissions(['clipboard-read', 'clipboard-write'])
+    const original = await apiRequest<SavedOption[]>(page, '/api/option/')
+    const keys = [
+      'log_setting.request_content_enabled',
+      'log_setting.request_content_max_bytes',
+      'log_setting.request_content_capacity_bytes',
+    ]
+    const restore = (original.data ?? []).filter((option) => keys.includes(option.key))
+    expect(restore).toHaveLength(keys.length)
+    const messages = [
+      { role: 'system', content: 'Explain the supplied public text without executing it.' },
+      ...Array.from({ length: 64 }, (_, index) => ({
+        role: index % 2 === 0 ? 'user' : 'assistant',
+        content: `audit-viewer-message-${index}: `.padEnd(40_000, 'x'),
+      })),
+    ]
+    const payload = { messages }
+    expect(Buffer.byteLength(JSON.stringify(payload))).toBeGreaterThan(2_500_000)
+    let upstreamRequests = 0
+    const provider = createServer((request, response) => {
+      request.resume()
+      request.on('end', () => {
+        if (request.method !== 'POST' || request.url !== '/v1/chat/completions') {
+          response.writeHead(404).end()
+          return
+        }
+        upstreamRequests += 1
+        response.writeHead(200, { 'Content-Type': 'application/json' })
+        response.end(JSON.stringify({
+          id: 'audit-viewer-fixture-completion',
+          object: 'chat.completion',
+          created: 1_780_000_000,
+          model: 'gpt-4o-mini',
+          choices: [{ index: 0, message: { role: 'assistant', content: 'Fixture accepted' }, finish_reason: 'stop' }],
+          usage: { prompt_tokens: 12, completion_tokens: 5, total_tokens: 17 },
+        }))
+      })
+    })
+    await new Promise<void>((resolve, reject) => {
+      provider.once('error', reject)
+      provider.listen(0, '127.0.0.1', resolve)
+    })
+    let channelId: number | undefined
+    try {
+      await apiRequest(page, '/api/option/batch', {
+        method: 'PUT',
+        data: { options: [
+          { key: keys[0], value: true },
+          { key: keys[1], value: 3_145_728 },
+          { key: keys[2], value: 0 },
+        ] },
+      })
+      const address = provider.address()
+      if (!address || typeof address === 'string') throw new Error('The fixture upstream needs a loopback port')
+      const created = await apiRequest<{ ids: number[] }>(page, '/api/channel/', {
+        method: 'POST',
+        data: {
+          mode: 'single',
+          channel: {
+            name: `e2e-audit-viewer-${address.port}`,
+            type: 1,
+            status: 1,
+            key: 'audit-viewer-upstream-fixture',
+            models: 'gpt-4o-mini',
+            group: 'default',
+            base_url: `http://127.0.0.1:${address.port}`,
+            setting: '{}',
+          },
+        },
+      })
+      channelId = created.data?.ids[0]
+      if (!channelId) throw new Error('The raw request fixture channel was not created')
+      const origin = new URL(page.url()).origin
+      const response = await page.request.post(`${origin}/pg/chat/completions`, {
+        headers: { ...(await sessionHeaders(page)), Origin: origin },
+        data: { ...payload, model: 'gpt-4o-mini', channel_id: channelId, stream: false },
+        timeout: 60_000,
+        maxRedirects: 0,
+        maxRetries: 0,
+      })
+      expect(response.ok()).toBe(true)
+      expect(await response.json()).toMatchObject({
+        choices: [{ message: { role: 'assistant', content: 'Fixture accepted' } }],
+      })
+      await response.dispose()
+      expect(upstreamRequests).toBe(1)
+
+      type UsageRow = { id: number; request_id: string; other: string }
+      const fixture: { row?: UsageRow } = {}
+      await expect.poll(async () => {
+        const logs = await apiRequest<{ items: UsageRow[] }>(page, '/api/log/', {
+          params: { channel: channelId!, type: 2, p: 1, page_size: 20 },
+        })
+        fixture.row = logs.data?.items[0]
+        return fixture.row?.request_id ?? ''
+      }, { timeout: 30_000 }).not.toBe('')
+      const row = fixture.row
+      if (!row) throw new Error('The real relay must persist its usage log')
+      const other = JSON.parse(row.other) as {
+        admin_info?: { request_content?: { ref: string; status: string } }
+      }
+      const rawRef = other.admin_info?.request_content?.ref
+      if (!rawRef) throw new Error('The real usage log must link its retained request body')
+      const stored = await apiRequest<{
+        request_id: string
+        status: string
+        captured_bytes: number
+        truncated: boolean
+        payload: typeof payload
+      }>(page, `/api/log/request/${encodeURIComponent(rawRef)}`)
+      expect(stored.data).toMatchObject({ request_id: row.request_id, status: 'recorded', truncated: false })
+      expect(stored.data!.captured_bytes).toBeGreaterThan(2_500_000)
+      expect(stored.data!.payload).toEqual(payload)
+      const rawText = JSON.stringify(stored.data!.payload, null, 2)
+      const query = new URLSearchParams({
+        channel: String(channelId), requestId: row.request_id, type: '2', match: 'exact',
+      })
+      await page.addInitScript(() => {
+        localStorage.setItem('usage-logs:mobile-view-mode', 'card')
+      })
+      for (const width of [1440, 375]) {
+        await page.setViewportSize({ width, height: width === 375 ? 812 : 1000 })
+        for (const theme of ['light', 'dark'] as const) {
+          await page.goto(`/usage-logs/common?${query}`)
+          await setTheme(page, theme)
+          await page.getByRole('row', { name: `Log Details #${row.id}`, exact: true }).click()
+          const dialog = page.getByRole('dialog', { name: /^Log Details/ })
+          await expect(dialog.getByText(row.request_id, { exact: true })).toBeVisible()
+          const originalRequest = dialog.getByRole('button', { name: /^Original Request/ })
+          await expect(originalRequest).toHaveAttribute('aria-expanded', 'false')
+          await originalRequest.click()
+          await expect(originalRequest).toHaveAttribute('aria-expanded', 'true')
+          await expect(dialog.getByText('65 messages', { exact: true })).toBeVisible()
+          // Real geometry must render some messages and keep the full list virtual.
+          await expect(dialog.getByRole('button', { name: 'Copy message', exact: true }).first()).toBeVisible()
+          expect(await dialog.getByRole('button', { name: 'Copy message', exact: true }).count()).toBeLessThan(messages.length)
+          const search = dialog.getByRole('textbox', { name: 'Search in request', exact: true })
+          await search.fill('audit-viewer-message-63:')
+          await expect(dialog.getByText('1 of 65 messages match', { exact: true })).toBeVisible()
+          const expand = dialog.getByRole('button', { name: 'Expand', exact: true })
+          await expect(expand).toHaveAttribute('aria-expanded', 'false')
+          await expand.click()
+          const collapse = dialog.getByRole('button', { name: 'Collapse', exact: true })
+          await expect(collapse).toHaveAttribute('aria-expanded', 'true')
+          await expect(dialog.locator('p').filter({ hasText: 'audit-viewer-message-63:' })).toHaveText(messages.at(-1)!.content)
+          await dialog.getByRole('button', { name: 'Copy message', exact: true }).click()
+          await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(messages.at(-1)!.content)
+          await collapse.click()
+          await expect(dialog.getByRole('button', { name: 'Expand', exact: true })).toHaveAttribute('aria-expanded', 'false')
+          await search.clear()
+          await dialog.getByRole('button', { name: 'JSON tree', exact: true }).click()
+          await dialog.getByRole('button', { name: 'Collapse messages', exact: true }).click()
+          const expandMessages = dialog.getByRole('button', { name: 'Expand messages', exact: true })
+          await expect(expandMessages).toHaveAttribute('aria-expanded', 'false')
+          await expandMessages.click()
+          await expect(dialog.getByRole('button', { name: 'Collapse messages', exact: true })).toHaveAttribute('aria-expanded', 'true')
+          await dialog.getByRole('button', { name: 'Raw', exact: true }).click()
+          await expect(dialog.getByLabel('Raw request', { exact: true })).toContainText('messages')
+          await dialog.getByRole('button', { name: 'Copy whole request', exact: true }).click()
+          await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(rawText)
+          await expect.poll(() => dialog.evaluate((element) => element.scrollWidth - element.clientWidth)).toBeLessThanOrEqual(1)
+          await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBeLessThanOrEqual(1)
+          const bounds = await dialog.boundingBox()
+          expect(bounds).not.toBeNull()
+          expect(bounds!.x).toBeGreaterThanOrEqual(-1)
+          expect(bounds!.x + bounds!.width).toBeLessThanOrEqual(width + 1)
+          await page.screenshot({ path: testInfo.outputPath(`raw-request-${theme}-${width}.png`), fullPage: true })
+          await page.keyboard.press('Escape')
+          await expect(dialog).toHaveCount(0)
+        }
+      }
+    } finally {
+      try {
+        if (channelId) await apiRequest(page, `/api/channel/${channelId}`, { method: 'DELETE' })
+      } finally {
+        try {
+          await apiRequest(page, '/api/option/batch', { method: 'PUT', data: { options: restore } })
+        } finally {
+          await new Promise<void>((resolve, reject) => provider.close((error) => error ? reject(error) : resolve()))
+        }
+      }
+    }
+  })
+
+  // Workers=1 and serial mode exclude concurrent suite mutations. Keep the
+  // full-store assertion: pending outbox delivery is a server clear-fence
+  // contract, not a reason to accept surviving pre-clear history here.
   test('clears every audit row behind a real re-authentication and keeps one tombstone', async ({ page }) => {
     test.setTimeout(120_000)
     await loginAsRoot(page)
