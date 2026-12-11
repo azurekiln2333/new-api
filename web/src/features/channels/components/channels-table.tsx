@@ -726,6 +726,19 @@ export function ChannelsTable() {
               }}
               cardGridClassName='flex flex-wrap gap-3 sm:gap-4 [&>*]:min-w-0 [&>*]:grow [&>*]:basis-full md:[&>*]:basis-[calc((100%_-_1rem)/2)] lg:[&>*]:basis-[calc((100%_-_2rem)/3)]'
               applyHeaderSize
+              pinnedColumns={
+                // Let the narrow table scroll horizontally without actions
+                // covering the channel name.
+                isMobile
+                  ? [
+                      {
+                        columnId: 'actions',
+                        side: 'right',
+                        className: 'static right-auto shadow-none',
+                      },
+                    ]
+                  : undefined
+              }
               afterTable={<ChannelPriorityStatus order={priorityOrder} />}
               toolbarProps={{
                 collapsibleOnMobile: true,
