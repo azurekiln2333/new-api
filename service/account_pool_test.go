@@ -667,6 +667,89 @@ func TestAccountPoolRefreshLostCommitAcknowledgementReloadsDurableState(t *testi
 	}
 }
 
+func TestAccountPoolRefreshBeforeDispatchFailureDoesNotPoisonCredential(t *testing.T) {
+	for _, cause := range []string{"coordinator error", "administrative disable", "new credential wins"} {
+		t.Run(cause, func(t *testing.T) {
+			db := accountPoolFixture(t)
+			account := accountPoolTestAccount(t, "openai", time.Now())
+			server := miniredis.RunT(t)
+			client := redis.NewClient(&redis.Options{Addr: server.Addr(), MaxRetries: -1})
+			t.Cleanup(func() { assert.NoError(t, client.Close()) })
+			previousRDB := common.RDB
+			common.RedisEnabled, common.RDB = true, client
+			t.Cleanup(func() { common.RDB = previousRDB })
+			var injected atomic.Bool
+			var injectedError error
+			const callback = "test:account_pool_before_dispatch"
+			require.NoError(t, db.Callback().Update().After("gorm:update").Register(callback, func(tx *gorm.DB) {
+				values, ok := tx.Statement.Dest.(map[string]any)
+				if !ok || values["credentials"] == nil || cause == "coordinator error" || !injected.CompareAndSwap(false, true) {
+					return
+				}
+				// Runs in the intent transaction: edit scheduling or replace the
+				// actual row before its final pre-dispatch reload, without HTTP.
+				switch cause {
+				case "administrative disable":
+					injectedError = tx.Session(&gorm.Session{NewDB: true}).Model(&model.Account{}).Where("id = ?", account.Id).Update("status", "disabled").Error
+				case "new credential wins":
+					replacement := map[string]common.RawMessage{
+						"access_token": common.RawMessage(`"synthetic-pre-send-admin-access"`),
+						"refresh_token": common.RawMessage(`"synthetic-pre-send-admin-refresh"`),
+						"expires_at": common.RawMessage(fmt.Sprintf("%q", time.Now().Add(2*time.Hour).Format(time.RFC3339))),
+					}
+					raw, err := common.Marshal(replacement)
+					if err != nil {
+						injectedError = err
+						return
+					}
+					defer clear(raw)
+					sealed, err := common.SealSecret(raw, "accounts/credentials/"+strconv.Itoa(account.Id))
+					if err != nil {
+						injectedError = err
+						return
+					}
+					injectedError = tx.Session(&gorm.Session{NewDB: true}).Model(&model.Account{}).Where("id = ?", account.Id).Update("credentials", sealed).Error
+				}
+			}))
+			t.Cleanup(func() { assert.NoError(t, db.Callback().Update().Remove(callback)) })
+			client.AddHook(&accountPoolRedisHook{before: func(_ context.Context, command redis.Cmder) error {
+				if cause == "coordinator error" && (command.Name() == "eval" || command.Name() == "evalsha") && injected.CompareAndSwap(false, true) {
+					return errors.New("fixture: transient pre-dispatch coordinator error")
+				}
+				return nil
+			}})
+			var calls atomic.Int32
+			refresher := &AccountCredentialRefresher{redisClient: client, client: &http.Client{Transport: firstByteTestTransport(func(*http.Request) (*http.Response, error) {
+				calls.Add(1)
+				return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"access_token":"synthetic-pre-send-new-access","refresh_token":"synthetic-pre-send-new-refresh","expires_in":7200}`))}, nil
+			})}}
+			_, firstErr := refresher.Refresh(t.Context(), account, 401)
+			require.True(t, injected.Load(), "the failure happened after intent persistence but before any token POST")
+			require.NoError(t, injectedError)
+			assert.Zero(t, calls.Load())
+			if cause != "new credential wins" {
+				require.Error(t, firstErr)
+			}
+			if cause == "administrative disable" {
+				_, err := model.UpdateAccount(t.Context(), account.Id, model.AccountInput{Status: common.GetPointer("active")})
+				require.NoError(t, err)
+			}
+			current, err := model.GetAccount(t.Context(), account.Id)
+			require.NoError(t, err)
+			if cause == "new credential wins" {
+				opened, err := current.OpenCredentials()
+				require.NoError(t, err)
+				assert.Equal(t, `"synthetic-pre-send-admin-refresh"`, string(opened["refresh_token"]), "cleanup cannot erase a newer credential or owner")
+				return
+			}
+			updated, err := refresher.Refresh(t.Context(), current, 401)
+			require.NoError(t, err, "a proved zero-dispatch attempt must not permanently poison its refresh token")
+			require.NotNil(t, updated)
+			assert.EqualValues(t, 1, calls.Load(), "only the recovered attempt sends one token POST")
+		})
+	}
+}
+
 func TestAccountPoolRefreshKeepsAdministrativeEligibility(t *testing.T) {
 	for _, change := range []string{"disabled", "unschedulable", "account expired", "proxy assigned", "proxy import assigned", "provider changed", "type changed", "deleted"} {
 		t.Run(change, func(t *testing.T) {
