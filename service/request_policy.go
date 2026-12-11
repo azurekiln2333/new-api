@@ -37,7 +37,8 @@ type PolicyEvent struct {
 	Health      string         `json:"health,omitempty"`
 
 	// SkippedAffinityChannelID identifies a binding displaced by a saved Key route.
-	SkippedAffinityChannelID int `json:"skipped_affinity_channel_id,omitempty"`
+	SkippedAffinityChannelID int                   `json:"skipped_affinity_channel_id,omitempty"`
+	Channel429Avoid          *Channel429AvoidEvent `json:"channel_429_avoid,omitempty"`
 }
 
 // RequestPolicyState keeps request-local channel exclusions and Key choices
@@ -57,6 +58,7 @@ type RequestPolicyState struct {
 	CurrentChannelID           int
 	FailedChannelIDs           []int
 	TriedKeyEntryIDs           []int64
+	UpstreamBusyKeyEntryIDs    []int64
 	KeyRouteEntryID            int64
 	SaturatedChannelIDs        []int
 	CapacityRejectedChannelIDs []int
@@ -64,6 +66,7 @@ type RequestPolicyState struct {
 	BudgetRejectedChannelIDs   []int
 	AffinityReleased           bool
 	selectedAutoGroupRetry     *autoGroupAdmissionRetry
+	channel429Recorded         bool
 	mu                         sync.Mutex
 	events                     []PolicyEvent
 }
@@ -126,6 +129,7 @@ func (s *RequestPolicyState) BeginAttempt(channel *model.Channel, group string) 
 	s.Successful = false
 	s.OutcomeRecorded = false
 	s.FailureRecorded = false
+	s.channel429Recorded = false
 	s.CurrentChannelID = channel.Id
 	s.SelectedGroup = group
 	s.AddEvent(PolicyEvent{ChannelID: channel.Id, Decision: PolicyDecision{Action: "attempt", Reason: "channel_selected", Source: "routing"}})

@@ -170,6 +170,9 @@ export interface ChannelSettings {
    * recognized, so this is not complete coverage of goal-associated traffic.
    */
   deny_goal?: boolean
+  avoid_after_429_enabled?: boolean
+  avoid_after_429_threshold?: number
+  avoid_after_429_cooldown_seconds?: number
   system_prompt?: string
   system_prompt_override?: boolean
   http_protocol?: 'auto' | 'http1' | string
@@ -401,6 +404,8 @@ export interface KeyStatus {
   model_mapping?: string
   model_mapping_mode?: KeyModelMappingMode
   effective_model_mapping?: string
+  /** Null inherits the channel pool; zero is unlimited; positive is independent. */
+  max_concurrent_requests?: number | null
   /** Stable display name for this allocation; independent from the remark. */
   name?: string
   /** Stable operator note for this allocation; an empty string clears it. */
@@ -580,6 +585,7 @@ export type MultiKeyManageAction =
   | 'set_key_name'
   | 'set_key_remark'
   | 'set_key_protocol'
+  | 'set_key_concurrency'
   | 'set_key_user'
   | 'set_key_quota'
   | 'reset_key_quota'
@@ -604,6 +610,7 @@ export interface MultiKeyManageParams {
   upstream_protocol?: ChannelUpstreamProtocol // set_key_protocol: explicitly present
   models?: string[] // set_key_models: empty array clears the restriction
   model_mapping?: string // Empty replaces with no mapping in replace mode.
+  preserve_models?: boolean // Explicit mapping-row ordering leaves model scope untouched.
   mode?: KeyModelMappingMode // Omission retains legacy overlay/clear semantics.
   add_models?: boolean // merge additions without replacing the current scope
   model_selections?: MultiKeyModelSelection[] // explicit per-Key discovery additions
@@ -612,6 +619,8 @@ export interface MultiKeyManageParams {
   // set_key_quota / reset_key_quota
   expected_rev?: number
   remark?: string // set_key_remark: empty clears the note
+  reason?: string // set_key_remark: omitted preserves, empty clears; nonempty requires a disabled Key
+  max_concurrent_requests?: number | null // set_key_concurrency: explicit null restores inheritance
   name?: string // set_key_name: empty clears the name; the remark is untouched
   expected_config_version?: number
   enabled?: boolean

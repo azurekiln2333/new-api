@@ -2527,6 +2527,7 @@ const modelPriorityGuideTranslations = {
     'Model priority overrides channel priority for models with a saved model order.':
       'Model priority overrides channel priority for models with a saved model order.',
     'Model priority': 'Model priority',
+    'Model priority override': 'Model priority override',
     'Model + group': 'Model + group',
     'Model + all groups': 'Model + all groups',
     'Channel priority': 'Channel priority',
@@ -2545,6 +2546,7 @@ const modelPriorityGuideTranslations = {
     'Model priority overrides channel priority for models with a saved model order.':
       '已设置模型优先级的模型会优先使用模型优先级，而不是渠道优先级。',
     'Model priority': '模型优先级',
+    'Model priority override': '模型优先级覆盖',
     'Model + group': '模型 + 分组',
     'Model + all groups': '模型 + 所有分组',
     'Channel priority': '渠道优先级',
@@ -2563,6 +2565,7 @@ const modelPriorityGuideTranslations = {
     'Model priority overrides channel priority for models with a saved model order.':
       '已設定模型優先級的模型會優先使用模型優先級，而不是通道優先級。',
     'Model priority': '模型優先級',
+    'Model priority override': '模型優先級覆寫',
     'Model + group': '模型 + 群組',
     'Model + all groups': '模型 + 所有群組',
     'Channel priority': '通道優先級',
@@ -2581,6 +2584,7 @@ const modelPriorityGuideTranslations = {
     'Model priority overrides channel priority for models with a saved model order.':
       'Pour les modèles avec un ordre enregistré, la priorité du modèle remplace celle du canal.',
     'Model priority': 'Priorité du modèle',
+    'Model priority override': 'Priorité du modèle personnalisée',
     'Model + group': 'Modèle + groupe',
     'Model + all groups': 'Modèle + tous les groupes',
     'Channel priority': 'Priorité du canal',
@@ -2600,6 +2604,7 @@ const modelPriorityGuideTranslations = {
     'Model priority overrides channel priority for models with a saved model order.':
       '優先順位を設定したモデルでは、モデルの優先順位がチャンネルの優先順位より優先されます。',
     'Model priority': 'モデルの優先順位',
+    'Model priority override': 'モデル優先順位の上書き',
     'Model + group': 'モデル + グループ',
     'Model + all groups': 'モデル + 全グループ',
     'Channel priority': 'チャンネルの優先順位',
@@ -2618,6 +2623,7 @@ const modelPriorityGuideTranslations = {
     'Model priority overrides channel priority for models with a saved model order.':
       'Для моделей с сохранённым порядком приоритет модели заменяет приоритет канала.',
     'Model priority': 'Приоритет модели',
+    'Model priority override': 'Приоритет модели переопределён',
     'Model + group': 'Модель + группа',
     'Model + all groups': 'Модель + все группы',
     'Channel priority': 'Приоритет канала',
@@ -2637,6 +2643,7 @@ const modelPriorityGuideTranslations = {
     'Model priority overrides channel priority for models with a saved model order.':
       'Với mô hình đã lưu thứ tự, độ ưu tiên của mô hình thay thế độ ưu tiên của kênh.',
     'Model priority': 'Độ ưu tiên mô hình',
+    'Model priority override': 'Ghi đè độ ưu tiên mô hình',
     'Model + group': 'Mô hình + nhóm',
     'Model + all groups': 'Mô hình + tất cả nhóm',
     'Channel priority': 'Độ ưu tiên kênh',
@@ -2940,6 +2947,186 @@ for (const locale of followUpTranslationLocales) {
   Object.assign(newKeys[locale], keyModelSyncTranslations[locale])
 }
 
+const vendorPrefixTranslations = {
+  en: {
+    'Map without vendor prefix': 'Map without vendor prefix',
+    'Sort A-Z': 'Sort A-Z',
+    'Preview vendor prefix mappings': 'Preview vendor prefix mappings',
+    'Changes stay in this draft until you save.':
+      'Changes stay in this draft until you save.',
+    'Apply to draft': 'Apply to draft',
+    '{{added}} mapping(s) added; {{replaced}} model ID(s) replaced':
+      '{{added}} mapping(s) added; {{replaced}} model ID(s) replaced',
+    'Model ID replacements': 'Model ID replacements',
+    'Conflict resolution for {{model}}': 'Conflict resolution for {{model}}',
+    'Choose conflict resolution': 'Choose conflict resolution',
+    'Keep existing mapping': 'Keep existing mapping',
+    'Replace existing mapping': 'Replace existing mapping',
+    'Skipped duplicate short names': 'Skipped duplicate short names',
+    'The draft changed. Close this preview and try again.':
+      'The draft changed. Close this preview and try again.',
+  },
+  zh: {
+    'Map without vendor prefix': '一键去除厂商前缀映射',
+    'Sort A-Z': '按 A-Z 排序',
+    'Preview vendor prefix mappings': '预览去前缀映射',
+    'Changes stay in this draft until you save.':
+      '更改仅保留在草稿中，保存后生效。',
+    'Apply to draft': '应用到草稿',
+    '{{added}} mapping(s) added; {{replaced}} model ID(s) replaced':
+      '新增 {{added}} 条映射，替换 {{replaced}} 个模型 ID',
+    'Model ID replacements': '模型 ID 替换列表',
+    'Conflict resolution for {{model}}': '{{model}} 的冲突处理',
+    'Choose conflict resolution': '选择冲突处理方式',
+    'Keep existing mapping': '保留已有映射',
+    'Replace existing mapping': '替换已有映射',
+    'Skipped duplicate short names': '已跳过的重复短名',
+    'The draft changed. Close this preview and try again.':
+      '草稿已更改，请关闭预览后重试。',
+  },
+  'zh-TW': {
+    'Map without vendor prefix': '一鍵移除廠商前綴對應',
+    'Sort A-Z': '依 A-Z 排序',
+    'Preview vendor prefix mappings': '預覽移除前綴對應',
+    'Changes stay in this draft until you save.':
+      '變更僅保留在草稿中，儲存後生效。',
+    'Apply to draft': '套用至草稿',
+    '{{added}} mapping(s) added; {{replaced}} model ID(s) replaced':
+      '新增 {{added}} 筆對應，取代 {{replaced}} 個模型 ID',
+    'Model ID replacements': '模型 ID 取代清單',
+    'Conflict resolution for {{model}}': '{{model}} 的衝突處理',
+    'Choose conflict resolution': '選擇衝突處理方式',
+    'Keep existing mapping': '保留既有對應',
+    'Replace existing mapping': '取代既有對應',
+    'Skipped duplicate short names': '已略過的重複短名',
+    'The draft changed. Close this preview and try again.':
+      '草稿已變更，請關閉預覽後重試。',
+  },
+  fr: {
+    'Map without vendor prefix': 'Créer des alias sans préfixe',
+    'Sort A-Z': 'Trier de A à Z',
+    'Preview vendor prefix mappings': 'Aperçu des alias sans préfixe',
+    'Changes stay in this draft until you save.':
+      'Les modifications restent dans ce brouillon jusqu’à l’enregistrement.',
+    'Apply to draft': 'Appliquer au brouillon',
+    '{{added}} mapping(s) added; {{replaced}} model ID(s) replaced':
+      '{{added}} correspondance(s) ajoutée(s) ; {{replaced}} ID de modèle remplacé(s)',
+    'Model ID replacements': 'Remplacements des ID de modèle',
+    'Conflict resolution for {{model}}': 'Résolution du conflit pour {{model}}',
+    'Choose conflict resolution': 'Choisir une résolution',
+    'Keep existing mapping': 'Conserver la correspondance',
+    'Replace existing mapping': 'Remplacer la correspondance',
+    'Skipped duplicate short names': 'Noms courts en double ignorés',
+    'The draft changed. Close this preview and try again.':
+      'Le brouillon a changé. Fermez cet aperçu et réessayez.',
+  },
+  ja: {
+    'Map without vendor prefix': 'ベンダー接頭辞なしでマッピング',
+    'Sort A-Z': 'A-Z 順に並べ替え',
+    'Preview vendor prefix mappings': '接頭辞を除いたマッピングのプレビュー',
+    'Changes stay in this draft until you save.':
+      '保存するまで変更は下書きにのみ保持されます。',
+    'Apply to draft': '下書きに適用',
+    '{{added}} mapping(s) added; {{replaced}} model ID(s) replaced':
+      'マッピング {{added}} 件を追加、モデル ID {{replaced}} 件を置換',
+    'Model ID replacements': 'モデル ID の置換一覧',
+    'Conflict resolution for {{model}}': '{{model}} の競合の処理',
+    'Choose conflict resolution': '競合の処理方法を選択',
+    'Keep existing mapping': '既存のマッピングを保持',
+    'Replace existing mapping': '既存のマッピングを置換',
+    'Skipped duplicate short names': '重複した短縮名をスキップ',
+    'The draft changed. Close this preview and try again.':
+      '下書きが変更されました。プレビューを閉じて再試行してください。',
+  },
+  ru: {
+    'Map without vendor prefix': 'Создать псевдонимы без префикса',
+    'Sort A-Z': 'Сортировать A–Z',
+    'Preview vendor prefix mappings': 'Просмотр сопоставлений без префикса',
+    'Changes stay in this draft until you save.':
+      'Изменения остаются в черновике до сохранения.',
+    'Apply to draft': 'Применить к черновику',
+    '{{added}} mapping(s) added; {{replaced}} model ID(s) replaced':
+      'Добавлено сопоставлений: {{added}}; заменено ID моделей: {{replaced}}',
+    'Model ID replacements': 'Замены ID моделей',
+    'Conflict resolution for {{model}}': 'Разрешение конфликта для {{model}}',
+    'Choose conflict resolution': 'Выберите решение конфликта',
+    'Keep existing mapping': 'Сохранить текущее сопоставление',
+    'Replace existing mapping': 'Заменить текущее сопоставление',
+    'Skipped duplicate short names': 'Пропущенные одинаковые короткие имена',
+    'The draft changed. Close this preview and try again.':
+      'Черновик изменён. Закройте просмотр и повторите попытку.',
+  },
+  vi: {
+    'Map without vendor prefix': 'Ánh xạ bỏ tiền tố nhà cung cấp',
+    'Sort A-Z': 'Sắp xếp A-Z',
+    'Preview vendor prefix mappings': 'Xem trước ánh xạ bỏ tiền tố',
+    'Changes stay in this draft until you save.':
+      'Thay đổi chỉ nằm trong bản nháp cho đến khi bạn lưu.',
+    'Apply to draft': 'Áp dụng vào bản nháp',
+    '{{added}} mapping(s) added; {{replaced}} model ID(s) replaced':
+      'Thêm {{added}} ánh xạ; thay {{replaced}} ID mô hình',
+    'Model ID replacements': 'Danh sách thay thế ID mô hình',
+    'Conflict resolution for {{model}}': 'Xử lý xung đột cho {{model}}',
+    'Choose conflict resolution': 'Chọn cách xử lý xung đột',
+    'Keep existing mapping': 'Giữ ánh xạ hiện có',
+    'Replace existing mapping': 'Thay ánh xạ hiện có',
+    'Skipped duplicate short names': 'Tên ngắn trùng lặp đã bỏ qua',
+    'The draft changed. Close this preview and try again.':
+      'Bản nháp đã thay đổi. Đóng bản xem trước rồi thử lại.',
+  },
+}
+
+const keyConcurrencyTranslations = {
+  en: {
+    'Key concurrency limit': 'Key concurrency limit',
+    'Inherit channel concurrency': 'Inherit channel concurrency',
+    'Inherited Keys share the channel limit. An independent Key limit adds capacity; 0 is unlimited.':
+      'Inherited Keys share the channel limit. An independent Key limit adds capacity; 0 is unlimited.',
+  },
+  zh: {
+    'Key concurrency limit': 'Key 并发上限',
+    'Inherit channel concurrency': '继承渠道并发',
+    'Inherited Keys share the channel limit. An independent Key limit adds capacity; 0 is unlimited.':
+      '继承的 Key 共用渠道并发上限。独立 Key 上限叠加容量；0 表示不限。',
+  },
+  'zh-TW': {
+    'Key concurrency limit': 'Key 並行上限',
+    'Inherit channel concurrency': '繼承渠道並行上限',
+    'Inherited Keys share the channel limit. An independent Key limit adds capacity; 0 is unlimited.':
+      '繼承的 Key 共用渠道並行上限。獨立 Key 上限疊加容量；0 表示不限。',
+  },
+  fr: {
+    'Key concurrency limit': 'Requêtes simultanées par clé',
+    'Inherit channel concurrency': 'Hériter de la limite du canal',
+    'Inherited Keys share the channel limit. An independent Key limit adds capacity; 0 is unlimited.':
+      'Les clés héritées partagent la limite du canal. Une limite indépendante ajoute de la capacité ; 0 signifie illimité.',
+  },
+  ja: {
+    'Key concurrency limit': 'キーの同時実行上限',
+    'Inherit channel concurrency': 'チャネルの同時実行上限を継承',
+    'Inherited Keys share the channel limit. An independent Key limit adds capacity; 0 is unlimited.':
+      '継承するキーはチャネルの上限を共有します。独立したキーの上限は同時実行枠を追加し、0は無制限を表します。',
+  },
+  ru: {
+    'Key concurrency limit': 'Лимит параллельных запросов ключа',
+    'Inherit channel concurrency': 'Наследовать лимит канала',
+    'Inherited Keys share the channel limit. An independent Key limit adds capacity; 0 is unlimited.':
+      'Ключи с наследованием делят лимит канала. Независимый лимит ключа добавляет ёмкость; 0 означает без ограничений.',
+  },
+  vi: {
+    'Key concurrency limit': 'Giới hạn đồng thời của khóa',
+    'Inherit channel concurrency': 'Kế thừa giới hạn đồng thời của kênh',
+    'Inherited Keys share the channel limit. An independent Key limit adds capacity; 0 is unlimited.':
+      'Các khóa kế thừa dùng chung giới hạn của kênh. Giới hạn khóa độc lập bổ sung công suất; 0 là không giới hạn.',
+  },
+}
+
+for (const [locale, translations] of Object.entries(
+  keyConcurrencyTranslations
+)) {
+  Object.assign(newKeys[locale], translations)
+}
+
 const userStatisticsTranslations = {
   en: {
     'Total users': 'Total users',
@@ -3014,6 +3201,7 @@ const userStatisticsTranslations = {
 }
 
 for (const locale of followUpTranslationLocales) {
+  Object.assign(newKeys[locale], vendorPrefixTranslations[locale])
   Object.assign(newKeys[locale], userStatisticsTranslations[locale])
 }
 
@@ -3463,12 +3651,514 @@ for (const locale of followUpTranslationLocales) {
   Object.assign(newKeys[locale], subscriptionCodeTranslations[locale])
 }
 
+// Presentation wording only; API action names and stable allocation IDs stay unchanged.
+const keyManagerR35Translations = {
+  en: {
+    'Add key': 'Add key',
+    'Key ID': 'Key ID',
+    'This key can use every channel model.':
+      'This key can use every channel model.',
+    'Key added. Set its user, models and quota below.':
+      'Key added. Set its user, models and quota below.',
+    'The same credential can be added as separate keys. Each new key starts in the public pool with all channel models.':
+      'The same credential can be added as separate keys. Each new key starts in the public pool with all channel models.',
+    'Preview and merge equivalent keys': 'Preview and merge equivalent keys',
+    'Merged {{merged}} group(s), retired {{retired}} key(s), skipped {{skipped}}.':
+      'Merged {{merged}} group(s), retired {{retired}} key(s), skipped {{skipped}}.',
+    'No equivalent keys found': 'No equivalent keys found',
+    'channel key entries are ambiguous for this edit':
+      'The key for this edit is ambiguous; reload and select it by Key ID',
+    'Keep key': 'Keep key',
+    'Merging keys: {{count}}': 'Merging keys: {{count}}',
+    'Equivalent keys are merged into one stable key. Used and lifetime usage are conserved, and keys with live requests or tasks are skipped.':
+      'Equivalent keys are merged into one stable key. Used and lifetime usage are conserved, and keys with live requests or tasks are skipped.',
+    'Merge equivalent keys': 'Merge equivalent keys',
+    'Disable this key before editing its disabled reason.':
+      'Disable this key before editing its disabled reason.',
+    'Key allocation has active requests or tasks':
+      'Key has active requests or tasks',
+    'Invalid channel key allocation ID': 'Invalid channel key ID',
+    'channel key allocation not found': 'Channel key not found',
+    'channel key allocation revision is stale': 'Channel key revision is stale',
+    'channel allocation budgets are not activated':
+      'Channel key budgets are not activated',
+    'channel allocation schema is unavailable':
+      'Channel key storage is unavailable',
+    'managed credential allocations must be unique':
+      'Managed credential keys must be unique',
+  },
+  zh: {
+    'Add key': '添加密钥',
+    'Key ID': '密钥 ID',
+    'This key can use every channel model.': '此密钥可以使用渠道的全部模型。',
+    'Key added. Set its user, models and quota below.':
+      '已添加密钥，请在下方设置用户、模型及额度。',
+    'The same credential can be added as separate keys. Each new key starts in the public pool with all channel models.':
+      '同一凭据可添加为多个独立密钥。新密钥默认位于公共池，可使用渠道的所有模型。',
+    'Preview and merge equivalent keys': '预览并合并等价密钥',
+    'Merged {{merged}} group(s), retired {{retired}} key(s), skipped {{skipped}}.':
+      '已合并 {{merged}} 组，移除 {{retired}} 个密钥，跳过 {{skipped}} 个。',
+    'No equivalent keys found': '未找到等价密钥',
+    'channel key entries are ambiguous for this edit':
+      '无法确定要编辑的密钥，请刷新后按密钥 ID 操作',
+    'Keep key': '保留密钥',
+    'Merging keys: {{count}}': '将合并 {{count}} 个密钥',
+    'Equivalent keys are merged into one stable key. Used and lifetime usage are conserved, and keys with live requests or tasks are skipped.':
+      '等价密钥将合并为一个保留原有 ID 的密钥，保留已用及累计用量，并跳过仍有请求或任务的密钥。',
+    'Merge equivalent keys': '合并等价密钥',
+    'Disable this key before editing its disabled reason.':
+      '禁用此密钥后可编辑禁用原因。',
+    'Key allocation has active requests or tasks': '密钥仍有进行中的请求或任务',
+    'Invalid channel key allocation ID': '渠道密钥 ID 无效',
+    'channel key allocation not found': '渠道密钥不存在',
+    'channel key allocation revision is stale': '渠道密钥版本已过期',
+    'channel allocation budgets are not activated': '渠道密钥额度尚未启用',
+    'channel allocation schema is unavailable': '渠道密钥存储不可用',
+    'managed credential allocations must be unique': '托管凭据密钥不能重复',
+  },
+  'zh-TW': {
+    'Add key': '新增金鑰',
+    'Key ID': '金鑰 ID',
+    'This key can use every channel model.': '此金鑰可以使用通道的全部模型。',
+    'Key added. Set its user, models and quota below.':
+      '已新增金鑰，請於下方設定使用者、模型及額度。',
+    'The same credential can be added as separate keys. Each new key starts in the public pool with all channel models.':
+      '同一憑證可新增為多個獨立金鑰。新金鑰預設位於共用池，可使用通道的所有模型。',
+    'Preview and merge equivalent keys': '預覽並合併等價金鑰',
+    'Merged {{merged}} group(s), retired {{retired}} key(s), skipped {{skipped}}.':
+      '已合併 {{merged}} 組，移除 {{retired}} 個金鑰，略過 {{skipped}} 個。',
+    'No equivalent keys found': '找不到等價金鑰',
+    'channel key entries are ambiguous for this edit':
+      '無法確定要編輯的金鑰，請重新載入後按金鑰 ID 操作',
+    'Keep key': '保留金鑰',
+    'Merging keys: {{count}}': '將合併 {{count}} 個金鑰',
+    'Equivalent keys are merged into one stable key. Used and lifetime usage are conserved, and keys with live requests or tasks are skipped.':
+      '等價金鑰將合併為一個保留原有 ID 的金鑰，保留已用及累計用量，並略過仍有請求或任務的金鑰。',
+    'Merge equivalent keys': '合併等價金鑰',
+    'Disable this key before editing its disabled reason.':
+      '停用此金鑰後可編輯停用原因。',
+    'Key allocation has active requests or tasks': '金鑰仍有進行中的請求或任務',
+    'Invalid channel key allocation ID': '通道金鑰 ID 無效',
+    'channel key allocation not found': '通道金鑰不存在',
+    'channel key allocation revision is stale': '通道金鑰版本已過期',
+    'channel allocation budgets are not activated': '通道金鑰額度尚未啟用',
+    'channel allocation schema is unavailable': '通道金鑰儲存空間無法使用',
+    'managed credential allocations must be unique': '受管憑證金鑰不可重複',
+  },
+  fr: {
+    'Add key': 'Ajouter une clé',
+    'Key ID': 'ID de clé',
+    'This key can use every channel model.':
+      'Cette clé peut utiliser tous les modèles du canal.',
+    'Key added. Set its user, models and quota below.':
+      'Clé ajoutée. Définissez son utilisateur, ses modèles et son quota ci-dessous.',
+    'The same credential can be added as separate keys. Each new key starts in the public pool with all channel models.':
+      'Un même identifiant peut être ajouté comme plusieurs clés distinctes. Chaque nouvelle clé rejoint le pool public avec tous les modèles du canal.',
+    'Preview and merge equivalent keys':
+      'Prévisualiser et fusionner les clés équivalentes',
+    'Merged {{merged}} group(s), retired {{retired}} key(s), skipped {{skipped}}.':
+      '{{merged}} groupe(s) fusionné(s), {{retired}} clé(s) retirée(s), {{skipped}} ignorée(s).',
+    'No equivalent keys found': 'Aucune clé équivalente trouvée',
+    'channel key entries are ambiguous for this edit':
+      'La clé à modifier est ambiguë ; rechargez et sélectionnez-la par son ID',
+    'Keep key': 'Conserver la clé',
+    'Merging keys: {{count}}': 'Clés à fusionner : {{count}}',
+    'Equivalent keys are merged into one stable key. Used and lifetime usage are conserved, and keys with live requests or tasks are skipped.':
+      'Les clés équivalentes sont fusionnées en une clé conservant son ID. Les usages courant et cumulé sont préservés. Les clés avec des requêtes ou tâches en cours sont ignorées.',
+    'Merge equivalent keys': 'Fusionner les clés équivalentes',
+    'Disable this key before editing its disabled reason.':
+      'Désactivez cette clé avant de modifier sa raison de désactivation.',
+    'Key allocation has active requests or tasks':
+      'La clé a des requêtes ou tâches en cours',
+    'Invalid channel key allocation ID': 'ID de clé du canal invalide',
+    'channel key allocation not found': 'Clé du canal introuvable',
+    'channel key allocation revision is stale':
+      'La révision de la clé du canal est obsolète',
+    'channel allocation budgets are not activated':
+      'Les quotas des clés du canal ne sont pas activés',
+    'channel allocation schema is unavailable':
+      'Le stockage des clés du canal est indisponible',
+    'managed credential allocations must be unique':
+      'Les clés à identifiants gérés doivent être uniques',
+  },
+  ja: {
+    'Add key': 'キーを追加',
+    'Key ID': 'キー ID',
+    'This key can use every channel model.':
+      'このキーはチャネルのすべてのモデルを使用できます。',
+    'Key added. Set its user, models and quota below.':
+      'キーを追加しました。以下でユーザー、モデル、上限を設定してください。',
+    'The same credential can be added as separate keys. Each new key starts in the public pool with all channel models.':
+      '同じ認証情報を複数の独立したキーとして追加できます。新しいキーは公開プールに入り、チャネルのすべてのモデルを使用できます。',
+    'Preview and merge equivalent keys': '同等のキーを確認して統合',
+    'Merged {{merged}} group(s), retired {{retired}} key(s), skipped {{skipped}}.':
+      '{{merged}} グループを統合し、{{retired}} 個のキーを削除、{{skipped}} 個をスキップしました。',
+    'No equivalent keys found': '同等のキーが見つかりません',
+    'channel key entries are ambiguous for this edit':
+      '編集対象のキーを特定できません。再読み込みしてキー ID で選択してください',
+    'Keep key': '残すキー',
+    'Merging keys: {{count}}': '統合対象のキー：{{count}} 個',
+    'Equivalent keys are merged into one stable key. Used and lifetime usage are conserved, and keys with live requests or tasks are skipped.':
+      '同等のキーを元の ID を保つ 1 つのキーに統合します。使用済み量と累計使用量は保持し、実行中のリクエストやタスクがあるキーはスキップします。',
+    'Merge equivalent keys': '同等のキーを統合',
+    'Disable this key before editing its disabled reason.':
+      '無効化の理由を編集するには、このキーを無効にしてください。',
+    'Key allocation has active requests or tasks':
+      'キーに実行中のリクエストまたはタスクがあります',
+    'Invalid channel key allocation ID': 'チャネルキー ID が無効です',
+    'channel key allocation not found': 'チャネルキーが見つかりません',
+    'channel key allocation revision is stale':
+      'チャネルキーのリビジョンが古くなっています',
+    'channel allocation budgets are not activated':
+      'チャネルキーの上限管理が有効になっていません',
+    'channel allocation schema is unavailable':
+      'チャネルキーの保存先を利用できません',
+    'managed credential allocations must be unique':
+      '管理対象の認証情報キーは重複できません',
+  },
+  ru: {
+    'Add key': 'Добавить ключ',
+    'Key ID': 'ID ключа',
+    'This key can use every channel model.':
+      'Этот ключ может использовать все модели канала.',
+    'Key added. Set its user, models and quota below.':
+      'Ключ добавлен. Ниже задайте пользователя, модели и лимит.',
+    'The same credential can be added as separate keys. Each new key starts in the public pool with all channel models.':
+      'Одни учётные данные можно добавить как отдельные ключи. Каждый новый ключ попадает в общий пул со всеми моделями канала.',
+    'Preview and merge equivalent keys':
+      'Просмотреть и объединить эквивалентные ключи',
+    'Merged {{merged}} group(s), retired {{retired}} key(s), skipped {{skipped}}.':
+      'Объединено групп: {{merged}}, удалено ключей: {{retired}}, пропущено: {{skipped}}.',
+    'No equivalent keys found': 'Эквивалентные ключи не найдены',
+    'channel key entries are ambiguous for this edit':
+      'Невозможно определить ключ для изменения; обновите список и выберите ключ по ID',
+    'Keep key': 'Сохранить ключ',
+    'Merging keys: {{count}}': 'Ключей к объединению: {{count}}',
+    'Equivalent keys are merged into one stable key. Used and lifetime usage are conserved, and keys with live requests or tasks are skipped.':
+      'Эквивалентные ключи объединяются в один с сохранением его ID. Текущее и суммарное использование сохраняется, ключи с активными запросами или задачами пропускаются.',
+    'Merge equivalent keys': 'Объединить эквивалентные ключи',
+    'Disable this key before editing its disabled reason.':
+      'Отключите этот ключ перед изменением причины отключения.',
+    'Key allocation has active requests or tasks':
+      'У ключа есть активные запросы или задачи',
+    'Invalid channel key allocation ID': 'Недопустимый ID ключа канала',
+    'channel key allocation not found': 'Ключ канала не найден',
+    'channel key allocation revision is stale': 'Версия ключа канала устарела',
+    'channel allocation budgets are not activated':
+      'Лимиты ключей канала не активированы',
+    'channel allocation schema is unavailable':
+      'Хранилище ключей канала недоступно',
+    'managed credential allocations must be unique':
+      'Ключи управляемых учётных данных должны быть уникальными',
+  },
+  vi: {
+    'Add key': 'Thêm khóa',
+    'Key ID': 'ID khóa',
+    'This key can use every channel model.':
+      'Khóa này có thể dùng mọi mô hình của kênh.',
+    'Key added. Set its user, models and quota below.':
+      'Đã thêm khóa. Đặt người dùng, mô hình và hạn mức bên dưới.',
+    'The same credential can be added as separate keys. Each new key starts in the public pool with all channel models.':
+      'Có thể thêm cùng một thông tin xác thực thành các khóa riêng. Mỗi khóa mới thuộc nhóm chung và dùng được mọi mô hình của kênh.',
+    'Preview and merge equivalent keys':
+      'Xem trước và gộp các khóa tương đương',
+    'Merged {{merged}} group(s), retired {{retired}} key(s), skipped {{skipped}}.':
+      'Đã gộp {{merged}} nhóm, loại bỏ {{retired}} khóa, bỏ qua {{skipped}} khóa.',
+    'No equivalent keys found': 'Không tìm thấy khóa tương đương',
+    'channel key entries are ambiguous for this edit':
+      'Không xác định được khóa cần sửa; hãy tải lại và chọn theo ID khóa',
+    'Keep key': 'Giữ khóa',
+    'Merging keys: {{count}}': 'Số khóa sẽ gộp: {{count}}',
+    'Equivalent keys are merged into one stable key. Used and lifetime usage are conserved, and keys with live requests or tasks are skipped.':
+      'Các khóa tương đương được gộp thành một khóa giữ nguyên ID. Mức dùng hiện tại và tích lũy được giữ lại; các khóa có yêu cầu hoặc tác vụ đang chạy sẽ được bỏ qua.',
+    'Merge equivalent keys': 'Gộp các khóa tương đương',
+    'Disable this key before editing its disabled reason.':
+      'Tắt khóa này trước khi chỉnh sửa lý do vô hiệu hóa.',
+    'Key allocation has active requests or tasks':
+      'Khóa có yêu cầu hoặc tác vụ đang chạy',
+    'Invalid channel key allocation ID': 'ID khóa kênh không hợp lệ',
+    'channel key allocation not found': 'Không tìm thấy khóa kênh',
+    'channel key allocation revision is stale': 'Phiên bản khóa kênh đã cũ',
+    'channel allocation budgets are not activated':
+      'Hạn mức khóa kênh chưa được kích hoạt',
+    'channel allocation schema is unavailable':
+      'Không thể truy cập nơi lưu khóa kênh',
+    'managed credential allocations must be unique':
+      'Khóa thông tin xác thực được quản lý phải là duy nhất',
+  },
+}
+
+const channel429AvoidTranslations = {
+  en: {
+    'Avoid after 429': 'Avoid after 429',
+    'Upstream 429 threshold': 'Upstream 429 threshold',
+    '429 cooldown (seconds)': '429 cooldown (seconds)',
+    'Only upstream HTTP 429 responses count. Gateway capacity saturation does not count.':
+      'Only upstream HTTP 429 responses count. Gateway capacity saturation does not count.',
+    'Shared Redis coordinates cooldowns across nodes. Without Redis, cooldowns apply to this process. If every eligible channel is cooling, routing probes the earliest expiry. Fixed and strict routes keep their channel.':
+      'Shared Redis coordinates cooldowns across nodes. Without Redis, cooldowns apply to this process. If every eligible channel is cooling, routing probes the earliest expiry. Fixed and strict routes keep their channel.',
+    'Upstream 429 threshold must be 1 or 2':
+      'Upstream 429 threshold must be 1 or 2',
+    '429 cooldown must be an integer between 1 and 86400 seconds':
+      '429 cooldown must be an integer between 1 and 86400 seconds',
+    'Skipped a channel cooling down after upstream 429':
+      'Skipped a channel cooling down after upstream 429',
+    'All channels cooling: probe the earliest expiry':
+      'All channels cooling: probe the earliest expiry',
+    'Fixed channel overrides upstream 429 cooldown':
+      'Fixed channel overrides upstream 429 cooldown',
+    'Recorded upstream 429 for channel cooldown':
+      'Recorded upstream 429 for channel cooldown',
+    '429 cooldown: {{count}}/{{threshold}} observations · {{seconds}} seconds · {{store}}':
+      '429 cooldown: {{count}}/{{threshold}} observations · {{seconds}} seconds · {{store}}',
+    'Cooldown ends at {{time}}': 'Cooldown ends at {{time}}',
+    'This process': 'This process',
+    'avoid_after_429_threshold must be 1 or 2':
+      'Upstream 429 threshold must be 1 or 2',
+    'avoid_after_429_cooldown_seconds must be an integer between 1 and 86400':
+      '429 cooldown must be an integer between 1 and 86400 seconds',
+  },
+  zh: {
+    'Avoid after 429': '429 后避开渠道',
+    'Upstream 429 threshold': '上游 429 次数阈值',
+    '429 cooldown (seconds)': '429 冷却时间（秒）',
+    'Only upstream HTTP 429 responses count. Gateway capacity saturation does not count.':
+      '仅统计上游 HTTP 429 响应，网关自身并发容量饱和不计入。',
+    'Shared Redis coordinates cooldowns across nodes. Without Redis, cooldowns apply to this process. If every eligible channel is cooling, routing probes the earliest expiry. Fixed and strict routes keep their channel.':
+      '共享 Redis 在节点间协调冷却状态；未启用 Redis 时仅对当前进程生效。所有可用渠道都在冷却时，尝试最早到期的渠道。固定渠道和严格会话仍使用原渠道。',
+    'Upstream 429 threshold must be 1 or 2': '上游 429 次数阈值必须为 1 或 2',
+    '429 cooldown must be an integer between 1 and 86400 seconds':
+      '429 冷却时间必须为 1 到 86400 秒的整数',
+    'Skipped a channel cooling down after upstream 429':
+      '已避开上游 429 后冷却中的渠道',
+    'All channels cooling: probe the earliest expiry':
+      '所有渠道都在冷却：尝试最早到期的渠道',
+    'Fixed channel overrides upstream 429 cooldown':
+      '固定渠道规则优先于上游 429 冷却',
+    'Recorded upstream 429 for channel cooldown':
+      '已记录用于渠道冷却的上游 429',
+    '429 cooldown: {{count}}/{{threshold}} observations · {{seconds}} seconds · {{store}}':
+      '429 冷却：已记录 {{count}}/{{threshold}} 次 · {{seconds}} 秒 · {{store}}',
+    'Cooldown ends at {{time}}': '冷却结束时间：{{time}}',
+    'This process': '当前进程',
+    'avoid_after_429_threshold must be 1 or 2':
+      '上游 429 次数阈值必须为 1 或 2',
+    'avoid_after_429_cooldown_seconds must be an integer between 1 and 86400':
+      '429 冷却时间必须为 1 到 86400 秒的整数',
+  },
+  'zh-TW': {
+    'Avoid after 429': '429 後避開通道',
+    'Upstream 429 threshold': '上游 429 次數門檻',
+    '429 cooldown (seconds)': '429 冷卻時間（秒）',
+    'Only upstream HTTP 429 responses count. Gateway capacity saturation does not count.':
+      '僅統計上游 HTTP 429 回應，閘道自身並行容量飽和不計入。',
+    'Shared Redis coordinates cooldowns across nodes. Without Redis, cooldowns apply to this process. If every eligible channel is cooling, routing probes the earliest expiry. Fixed and strict routes keep their channel.':
+      '共用 Redis 在節點間協調冷卻狀態；未啟用 Redis 時僅對目前程序生效。所有可用通道都在冷卻時，嘗試最早到期的通道。固定通道與嚴格工作階段仍使用原通道。',
+    'Upstream 429 threshold must be 1 or 2': '上游 429 次數門檻必須為 1 或 2',
+    '429 cooldown must be an integer between 1 and 86400 seconds':
+      '429 冷卻時間必須為 1 到 86400 秒的整數',
+    'Skipped a channel cooling down after upstream 429':
+      '已避開上游 429 後冷卻中的通道',
+    'All channels cooling: probe the earliest expiry':
+      '所有通道都在冷卻：嘗試最早到期的通道',
+    'Fixed channel overrides upstream 429 cooldown':
+      '固定通道規則優先於上游 429 冷卻',
+    'Recorded upstream 429 for channel cooldown':
+      '已記錄用於通道冷卻的上游 429',
+    '429 cooldown: {{count}}/{{threshold}} observations · {{seconds}} seconds · {{store}}':
+      '429 冷卻：已記錄 {{count}}/{{threshold}} 次 · {{seconds}} 秒 · {{store}}',
+    'Cooldown ends at {{time}}': '冷卻結束時間：{{time}}',
+    'This process': '目前程序',
+    'avoid_after_429_threshold must be 1 or 2':
+      '上游 429 次數門檻必須為 1 或 2',
+    'avoid_after_429_cooldown_seconds must be an integer between 1 and 86400':
+      '429 冷卻時間必須為 1 到 86400 秒的整數',
+  },
+  fr: {
+    'Avoid after 429': 'Éviter après une erreur 429',
+    'Upstream 429 threshold': 'Seuil de réponses 429 en amont',
+    '429 cooldown (seconds)': 'Délai après 429 (secondes)',
+    'Only upstream HTTP 429 responses count. Gateway capacity saturation does not count.':
+      'Seules les réponses HTTP 429 en amont comptent. La saturation de capacité de la passerelle ne compte pas.',
+    'Shared Redis coordinates cooldowns across nodes. Without Redis, cooldowns apply to this process. If every eligible channel is cooling, routing probes the earliest expiry. Fixed and strict routes keep their channel.':
+      'Redis partagé coordonne les délais entre les nœuds. Sans Redis, ils sont propres à ce processus. Si tous les canaux admissibles attendent, le routage essaie celui dont le délai expire en premier. Les routes fixes et strictes conservent leur canal.',
+    'Upstream 429 threshold must be 1 or 2':
+      'Le seuil de réponses 429 en amont doit être 1 ou 2',
+    '429 cooldown must be an integer between 1 and 86400 seconds':
+      'Le délai après 429 doit être un entier entre 1 et 86400 secondes',
+    'Skipped a channel cooling down after upstream 429':
+      'Canal en attente après une réponse 429 en amont ignoré',
+    'All channels cooling: probe the earliest expiry':
+      'Tous les canaux attendent : essai du premier délai expirant',
+    'Fixed channel overrides upstream 429 cooldown':
+      'Le canal fixe prime sur le délai après 429 en amont',
+    'Recorded upstream 429 for channel cooldown':
+      'Réponse 429 en amont enregistrée pour le délai du canal',
+    '429 cooldown: {{count}}/{{threshold}} observations · {{seconds}} seconds · {{store}}':
+      'Délai après 429 : {{count}}/{{threshold}} observations · {{seconds}} secondes · {{store}}',
+    'Cooldown ends at {{time}}': 'Fin du délai : {{time}}',
+    'This process': 'Ce processus',
+    'avoid_after_429_threshold must be 1 or 2':
+      'Le seuil de réponses 429 en amont doit être 1 ou 2',
+    'avoid_after_429_cooldown_seconds must be an integer between 1 and 86400':
+      'Le délai après 429 doit être un entier entre 1 et 86400 secondes',
+  },
+  ja: {
+    'Avoid after 429': '429 応答後にチャネルを回避',
+    'Upstream 429 threshold': '上流 429 応答の回数しきい値',
+    '429 cooldown (seconds)': '429 クールダウン（秒）',
+    'Only upstream HTTP 429 responses count. Gateway capacity saturation does not count.':
+      '上流の HTTP 429 応答のみを数えます。ゲートウェイ自体の同時実行容量の飽和は数えません。',
+    'Shared Redis coordinates cooldowns across nodes. Without Redis, cooldowns apply to this process. If every eligible channel is cooling, routing probes the earliest expiry. Fixed and strict routes keep their channel.':
+      '共有 Redis がノード間のクールダウンを管理します。Redis がなければ、このプロセス内のみで有効です。利用可能なチャネルがすべてクールダウン中の場合、終了時刻が最も早いチャネルを試します。固定ルートと厳密なセッションは元のチャネルを維持します。',
+    'Upstream 429 threshold must be 1 or 2':
+      '上流 429 応答の回数しきい値は 1 または 2 にしてください',
+    '429 cooldown must be an integer between 1 and 86400 seconds':
+      '429 クールダウンは 1～86400 秒の整数にしてください',
+    'Skipped a channel cooling down after upstream 429':
+      '上流 429 応答後のクールダウン中のチャネルを回避しました',
+    'All channels cooling: probe the earliest expiry':
+      '全チャネルがクールダウン中：最も早く終了するチャネルを試行',
+    'Fixed channel overrides upstream 429 cooldown':
+      '固定チャネルを上流 429 クールダウンより優先',
+    'Recorded upstream 429 for channel cooldown':
+      'チャネルのクールダウン用に上流 429 応答を記録しました',
+    '429 cooldown: {{count}}/{{threshold}} observations · {{seconds}} seconds · {{store}}':
+      '429 クールダウン：{{count}}/{{threshold}} 回を記録 · {{seconds}} 秒 · {{store}}',
+    'Cooldown ends at {{time}}': 'クールダウン終了時刻：{{time}}',
+    'This process': 'このプロセス',
+    'avoid_after_429_threshold must be 1 or 2':
+      '上流 429 応答の回数しきい値は 1 または 2 にしてください',
+    'avoid_after_429_cooldown_seconds must be an integer between 1 and 86400':
+      '429 クールダウンは 1～86400 秒の整数にしてください',
+  },
+  ru: {
+    'Avoid after 429': 'Обходить канал после 429',
+    'Upstream 429 threshold': 'Порог ответов 429 провайдера',
+    '429 cooldown (seconds)': 'Пауза после 429 (секунды)',
+    'Only upstream HTTP 429 responses count. Gateway capacity saturation does not count.':
+      'Учитываются только HTTP-ответы 429 провайдера. Нехватка пропускной способности шлюза не учитывается.',
+    'Shared Redis coordinates cooldowns across nodes. Without Redis, cooldowns apply to this process. If every eligible channel is cooling, routing probes the earliest expiry. Fixed and strict routes keep their channel.':
+      'Общий Redis согласует паузы между узлами. Без Redis они действуют только в этом процессе. Если все подходящие каналы на паузе, проверяется канал с ближайшим окончанием паузы. Фиксированные и строгие маршруты сохраняют свой канал.',
+    'Upstream 429 threshold must be 1 or 2':
+      'Порог ответов 429 провайдера должен быть равен 1 или 2',
+    '429 cooldown must be an integer between 1 and 86400 seconds':
+      'Пауза после 429 должна быть целым числом от 1 до 86400 секунд',
+    'Skipped a channel cooling down after upstream 429':
+      'Пропущен канал на паузе после ответа 429 провайдера',
+    'All channels cooling: probe the earliest expiry':
+      'Все каналы на паузе: проверка ближайшего к возобновлению',
+    'Fixed channel overrides upstream 429 cooldown':
+      'Фиксированный канал имеет приоритет над паузой после 429',
+    'Recorded upstream 429 for channel cooldown':
+      'Ответ 429 провайдера учтён для паузы канала',
+    '429 cooldown: {{count}}/{{threshold}} observations · {{seconds}} seconds · {{store}}':
+      'Пауза после 429: {{count}}/{{threshold}} ответов · {{seconds}} секунд · {{store}}',
+    'Cooldown ends at {{time}}': 'Пауза закончится в {{time}}',
+    'This process': 'Этот процесс',
+    'avoid_after_429_threshold must be 1 or 2':
+      'Порог ответов 429 провайдера должен быть равен 1 или 2',
+    'avoid_after_429_cooldown_seconds must be an integer between 1 and 86400':
+      'Пауза после 429 должна быть целым числом от 1 до 86400 секунд',
+  },
+  vi: {
+    'Avoid after 429': 'Tránh kênh sau lỗi 429',
+    'Upstream 429 threshold': 'Ngưỡng phản hồi 429 từ thượng nguồn',
+    '429 cooldown (seconds)': 'Thời gian chờ sau 429 (giây)',
+    'Only upstream HTTP 429 responses count. Gateway capacity saturation does not count.':
+      'Chỉ tính phản hồi HTTP 429 từ thượng nguồn. Không tính tình trạng hết công suất đồng thời của cổng.',
+    'Shared Redis coordinates cooldowns across nodes. Without Redis, cooldowns apply to this process. If every eligible channel is cooling, routing probes the earliest expiry. Fixed and strict routes keep their channel.':
+      'Redis dùng chung phối hợp thời gian chờ giữa các nút. Không có Redis, thời gian chờ chỉ áp dụng trong tiến trình này. Khi mọi kênh đủ điều kiện đều đang chờ, hệ thống thử kênh hết hạn sớm nhất. Tuyến cố định và phiên nghiêm ngặt vẫn giữ nguyên kênh.',
+    'Upstream 429 threshold must be 1 or 2':
+      'Ngưỡng phản hồi 429 từ thượng nguồn phải là 1 hoặc 2',
+    '429 cooldown must be an integer between 1 and 86400 seconds':
+      'Thời gian chờ sau 429 phải là số nguyên từ 1 đến 86400 giây',
+    'Skipped a channel cooling down after upstream 429':
+      'Đã bỏ qua kênh đang chờ sau phản hồi 429 từ thượng nguồn',
+    'All channels cooling: probe the earliest expiry':
+      'Mọi kênh đang chờ: thử kênh hết hạn sớm nhất',
+    'Fixed channel overrides upstream 429 cooldown':
+      'Kênh cố định được ưu tiên hơn thời gian chờ sau 429',
+    'Recorded upstream 429 for channel cooldown':
+      'Đã ghi nhận phản hồi 429 để tính thời gian chờ của kênh',
+    '429 cooldown: {{count}}/{{threshold}} observations · {{seconds}} seconds · {{store}}':
+      'Chờ sau 429: {{count}}/{{threshold}} lần ghi nhận · {{seconds}} giây · {{store}}',
+    'Cooldown ends at {{time}}': 'Kết thúc thời gian chờ lúc {{time}}',
+    'This process': 'Tiến trình này',
+    'avoid_after_429_threshold must be 1 or 2':
+      'Ngưỡng phản hồi 429 từ thượng nguồn phải là 1 hoặc 2',
+    'avoid_after_429_cooldown_seconds must be an integer between 1 and 86400':
+      'Thời gian chờ sau 429 phải là số nguyên từ 1 đến 86400 giây',
+  },
+}
+
+const modelListJsonTranslations = {
+  en: {
+    Picker: 'Picker',
+    'Models must be a JSON array of unique non-empty strings':
+      'Models must be a JSON array of unique non-empty strings',
+    'Model names must not contain commas':
+      'Model names must not contain commas',
+  },
+  zh: {
+    Picker: '模型选择器',
+    'Models must be a JSON array of unique non-empty strings':
+      '模型须为 JSON 数组，且包含不重复的非空字符串',
+    'Model names must not contain commas': '模型名称不能包含逗号',
+  },
+  'zh-TW': {
+    Picker: '模型選擇器',
+    'Models must be a JSON array of unique non-empty strings':
+      '模型須為 JSON 陣列，且包含不重複的非空字串',
+    'Model names must not contain commas': '模型名稱不能包含逗號',
+  },
+  fr: {
+    Picker: 'Sélecteur',
+    'Models must be a JSON array of unique non-empty strings':
+      'Les modèles doivent être un tableau JSON de chaînes uniques et non vides',
+    'Model names must not contain commas':
+      'Les noms de modèles ne doivent pas contenir de virgules',
+  },
+  ja: {
+    Picker: 'モデル選択',
+    'Models must be a JSON array of unique non-empty strings':
+      'モデルは、空でない文字列を重複なく含む JSON 配列にしてください',
+    'Model names must not contain commas': 'モデル名にカンマは使用できません',
+  },
+  ru: {
+    Picker: 'Выбор моделей',
+    'Models must be a JSON array of unique non-empty strings':
+      'Модели должны быть JSON-массивом уникальных непустых строк',
+    'Model names must not contain commas':
+      'Названия моделей не должны содержать запятые',
+  },
+  vi: {
+    Picker: 'Bộ chọn mô hình',
+    'Models must be a JSON array of unique non-empty strings':
+      'Mô hình phải là mảng JSON gồm các chuỗi không rỗng và không trùng lặp',
+    'Model names must not contain commas':
+      'Tên mô hình không được chứa dấu phẩy',
+  },
+}
+
+for (const locale of followUpTranslationLocales) {
+  Object.assign(newKeys[locale], keyManagerR35Translations[locale])
+  Object.assign(newKeys[locale], channel429AvoidTranslations[locale])
+  Object.assign(newKeys[locale], modelListJsonTranslations[locale])
+}
+
+const keyManagerR35Only = process.env.KEY_MANAGER_R35_ONLY === '1'
+
 async function main() {
   let totalAdded = 0
   let translationsToApply = newKeys
   if (rawLogCapacityOnly) translationsToApply = rawLogCapacityTranslations
   if (process.env.CHANNEL_HIDDEN_ONLY === '1') {
     translationsToApply = channelHiddenTranslations
+  }
+  if (keyManagerR35Only) translationsToApply = keyManagerR35Translations
+  if (process.env.CHANNEL_429_AVOID_ONLY === '1') {
+    translationsToApply = channel429AvoidTranslations
   }
 
   for (const [locale, trans] of Object.entries(translationsToApply)) {
@@ -3477,7 +4167,9 @@ async function main() {
 
     let count = 0
     for (const key of rawLogCapacityOnly ||
-    process.env.CHANNEL_HIDDEN_ONLY === '1'
+    process.env.CHANNEL_HIDDEN_ONLY === '1' ||
+    process.env.CHANNEL_429_AVOID_ONLY === '1' ||
+    keyManagerR35Only
       ? []
       : retiredWordingKeys) {
       if (Object.prototype.hasOwnProperty.call(json.translation, key)) {

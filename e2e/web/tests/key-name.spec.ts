@@ -578,16 +578,17 @@ for (const provider of [
     await expect(channelRow).toHaveCount(1)
     await channelRow.getByRole('button', { name: 'Open menu', exact: true }).click()
     await page.getByRole('menuitem', { name: 'Manage Keys', exact: true }).click()
-    const manager = page.getByRole('alertdialog', {
+    const manager = page.getByRole(provider.canAppend ? 'alertdialog' : 'dialog', {
       name: 'Multi-Key Management',
       exact: true,
     })
     await expect(manager.getByText('-', { exact: true })).toBeVisible()
-    await expect(manager.getByRole('button', { name: 'Add', exact: true })).toBeDisabled()
     await expect(manager).not.toContainText('e2e-single-name-key')
     if (provider.canAppend) {
+      await expect(manager.getByRole('button', { name: 'Add key', exact: true })).toBeDisabled()
       await expect(manager.getByLabel('Upstream Key', { exact: true })).toHaveValue('')
     } else {
+      await expect(manager.getByRole('button', { name: 'Add key', exact: true })).toHaveCount(0)
       await expect(manager.getByLabel('Upstream Key', { exact: true })).toHaveCount(0)
       await expect(manager.getByRole('combobox')).toHaveCount(0)
     }

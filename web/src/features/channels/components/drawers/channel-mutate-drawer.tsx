@@ -135,6 +135,8 @@ import {
 import { cn } from '@/lib/utils'
 import { useAuthStore } from '@/stores/auth-store'
 
+import channel429AvoidLimits from '../../../../../../relaykit/dto/channel_429_avoid.json'
+import { safeNumberFieldProps } from '../../../system-settings/utils/numeric-field'
 import {
   getAllModels,
   getChannel,
@@ -243,6 +245,7 @@ import {
 } from '../dialogs/passthrough-warning-dialog'
 import { PluginLoginDialog } from '../dialogs/plugin-login-dialog'
 import { StatusCodeRiskDialog } from '../dialogs/status-code-risk-dialog'
+import { ModelListEditor } from '../model-list-editor'
 import {
   ModelMappingBatchDialog,
   type ModelMappingBatchResult,
@@ -412,6 +415,9 @@ const SENSITIVE_FORM_FIELDS = [
   'http2_connection_shards',
   'tls_insecure_skip_verify',
   'model_id_case_insensitive',
+  'avoid_after_429_enabled',
+  'avoid_after_429_threshold',
+  'avoid_after_429_cooldown_seconds',
   'pass_through_body_enabled',
   'responses_websocket_enabled',
   'system_prompt',
@@ -548,6 +554,12 @@ export function ChannelMutateDrawer({
   const [isCodexCredentialRefreshing, setIsCodexCredentialRefreshing] =
     useState(false)
   const initialModelsRef = useRef<string[]>([])
+  const [modelListInvalid, setModelListInvalid] = useState(false)
+  const modelListInvalidRef = useRef(false)
+  const handleModelListInvalidChange = useCallback((invalid: boolean) => {
+    modelListInvalidRef.current = invalid
+    setModelListInvalid(invalid)
+  }, [])
   const initialModelMappingRef = useRef<string>('')
   const initialStatusCodeMappingRef = useRef<string>('')
   const [statusCodeRiskOpen, setStatusCodeRiskOpen] = useState(false)
@@ -1344,6 +1356,7 @@ export function ChannelMutateDrawer({
   // Initialize only from this opening's matching detail, before enabling Save.
   useLayoutEffect(() => {
     if (!open) {
+      handleModelListInvalidChange(false)
       setModelConfiguration(null)
       form.reset(CHANNEL_FORM_DEFAULT_VALUES)
       loadedForm.current = null
@@ -1362,6 +1375,7 @@ export function ChannelMutateDrawer({
       isEditing &&
       loadedForm.current?.generation !== detailOpening.generation
     ) {
+      handleModelListInvalidChange(false)
       form.reset(CHANNEL_FORM_DEFAULT_VALUES)
       loadedForm.current = null
       initialModelsRef.current = []
@@ -1387,7 +1401,8 @@ export function ChannelMutateDrawer({
       // Refresh untouched forms, while retaining every kind of unsaved input.
       if (
         !isNewChannel &&
-        loadedForm.current?.snapshot !== JSON.stringify(form.getValues())
+        (modelListInvalidRef.current ||
+          loadedForm.current?.snapshot !== JSON.stringify(form.getValues()))
       ) {
         return
       }
@@ -1436,6 +1451,7 @@ export function ChannelMutateDrawer({
     form,
     open,
     resetModelMappingSync,
+    handleModelListInvalidChange,
   ])
 
   // Handle type change - set default values for specific types
@@ -2064,6 +2080,7 @@ export function ChannelMutateDrawer({
   // Submit handler
   const onSubmit = useCallback(
     async (data: ChannelFormValues) => {
+      if (modelListInvalidRef.current) return
       if (isEditing && !isChannelDetailReady) return
       if (!isEditing && (!providerTarget || !canEditSensitive)) return
       // Validate key is required when creating
@@ -2212,6 +2229,7 @@ export function ChannelMutateDrawer({
       ) {
         return
       }
+      if (modelListInvalidRef.current) return
       try {
         const result = await channelMutation.mutateAsync(data)
         if (!isEditing && loginPlugin && result.channelId) {
@@ -2923,6 +2941,94 @@ export function ChannelMutateDrawer({
 
       <FormField
         control={form.control}
+        name='avoid_after_429_enabled'
+        render={({ field }) => (
+          <FormItem className='flex items-center justify-between gap-3 border-t pt-4'>
+            <div className='min-w-0 space-y-0.5'>
+              <FormLabel>{t('Avoid after 429')}</FormLabel>
+              <FormDescription>
+                {t(
+                  'Only upstream HTTP 429 responses count. Gateway capacity saturation does not count.'
+                )}
+              </FormDescription>
+            </div>
+            <FormControl>
+              <Switch
+                disabled={sensitiveLocked || isSubmitting}
+                checked={field.value === true}
+                onCheckedChange={field.onChange}
+              />
+            </FormControl>
+          </FormItem>
+        )}
+      />
+      {formValues.avoid_after_429_enabled && (
+        <div className='grid min-w-0 gap-4 sm:grid-cols-2'>
+          <FormField
+            control={form.control}
+            name='avoid_after_429_threshold'
+            render={({ field }) => (
+              <FormItem>
+                <FormLabel>{t('Upstream 429 threshold')}</FormLabel>
+                <Select
+                  disabled={sensitiveLocked || isSubmitting}
+                  value={String(
+                    field.value ?? channel429AvoidLimits.threshold_default
+                  )}
+                  onValueChange={(value) => field.onChange(Number(value))}
+                  items={[
+                    { value: '1', label: '1' },
+                    { value: '2', label: '2' },
+                  ]}
+                >
+                  <FormControl>
+                    <SelectTrigger>
+                      <SelectValue />
+                    </SelectTrigger>
+                  </FormControl>
+                  <SelectContent alignItemWithTrigger={false}>
+                    <SelectGroup>
+                      <SelectItem value='1'>1</SelectItem>
+                      <SelectItem value='2'>2</SelectItem>
+                    </SelectGroup>
+                  </SelectContent>
+                </Select>
+                <FormMessage />
+              </FormItem>
+            )}
+          />
+          <FormField
+            control={form.control}
+            name='avoid_after_429_cooldown_seconds'
+            render={({ field }) => (
+              <FormItem>
+                <FormLabel>{t('429 cooldown (seconds)')}</FormLabel>
+                <FormControl>
+                  <Input
+                    type='number'
+                    min={channel429AvoidLimits.cooldown_min}
+                    max={channel429AvoidLimits.cooldown_max}
+                    step={1}
+                    disabled={sensitiveLocked || isSubmitting}
+                    {...safeNumberFieldProps(field)}
+                    onInvalid={() => {
+                      void form.trigger('avoid_after_429_cooldown_seconds')
+                    }}
+                  />
+                </FormControl>
+                <FormMessage />
+              </FormItem>
+            )}
+          />
+          <p className='text-muted-foreground text-sm sm:col-span-2'>
+            {t(
+              'Shared Redis coordinates cooldowns across nodes. Without Redis, cooldowns apply to this process. If every eligible channel is cooling, routing probes the earliest expiry. Fixed and strict routes keep their channel.'
+            )}
+          </p>
+        </div>
+      )}
+      <FormField
+        control={form.control}
         name='auto_ban'
         render={({ field }) => (
           <FormItem className='flex items-center justify-between'>
@@ -3146,6 +3252,13 @@ export function ChannelMutateDrawer({
               <ModelMappingEditor
                 value={field.value || ''}
                 onChange={field.onChange}
+                models={currentModelsArray}
+                onModelsChange={(models) => {
+                  const value = formatModelsArray(models)
+                  form.setValue('models', value, { shouldDirty: true })
+                  resetModelMappingSync(form.getValues('model_mapping'), value)
+                }}
+                allowSort
                 disabled={isSubmitting}
                 sourceModelOptions={allModelsList}
                 targetModelOptions={upstreamMappingModelOptions}
@@ -3905,11 +4018,15 @@ export function ChannelMutateDrawer({
                   </div>
                   {siteModelCatalogStatus}
                   <FormControl>
-                    <MultiSelect
+                    <ModelListEditor
+                      key={`${channelId ?? 'new'}:${detailOpening.generation}`}
                       options={modelOptions}
                       compareOptions={compareModelOptions}
                       selected={currentModelsArray}
                       onChange={handleModelsChange}
+                      onInvalidChange={handleModelListInvalidChange}
+                      rejectCommas
+                      disabled={isSubmitting}
                       placeholder={t('Select models or add custom ones')}
                       allowCreate
                       createLabel='Add custom model "{{value}}"'
@@ -6035,6 +6152,7 @@ export function ChannelMutateDrawer({
                 type='submit'
                 disabled={
                   isSubmitting ||
+                  modelListInvalid ||
                   (!isEditing && !canEditSensitive) ||
                   (isEditing && !isChannelDetailReady)
                 }
@@ -6058,6 +6176,16 @@ export function ChannelMutateDrawer({
                 onClose={closeRedirectPanel}
                 mappingCount={mappingCount}
                 mappingValue={formValues.model_mapping || ''}
+                models={currentModelsArray}
+                onModelsChange={(models) => {
+                  form.setValue('models', formatModelsArray(models), {
+                    shouldDirty: true,
+                  })
+                  resetModelMappingSync(
+                    form.getValues('model_mapping'),
+                    formatModelsArray(models)
+                  )
+                }}
                 onMappingChange={handlePanelMappingChange}
                 onMappingCommit={handlePanelMappingCommit}
                 onBatchAdd={() =>

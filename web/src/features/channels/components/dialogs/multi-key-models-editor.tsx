@@ -20,7 +20,6 @@ import { Loader2, RefreshCw } from 'lucide-react'
 import { useLayoutEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
-import { MultiSelect } from '@/components/multi-select'
 import { Button } from '@/components/ui/button'
 import { Label } from '@/components/ui/label'
 import { ScrollArea } from '@/components/ui/scroll-area'
@@ -38,6 +37,7 @@ import {
 } from '../../lib/model-mapping-validation'
 import { isQuotaConflict } from '../../lib/quota-operation'
 import type { KeyModelMappingMode } from '../../types'
+import { ModelListEditor } from '../model-list-editor'
 
 type MultiKeyModelsEditorProps = {
   channelId: number
@@ -58,8 +58,8 @@ type MultiKeyModelsEditorProps = {
   onCancel: () => void
   onConflict: () => void
   onUpstreamModelsChange?: (models: string[]) => void
-  onEditMapping?: () => void
-  onHintClick?: (value: string, target: string) => void
+  onEditMapping?: (models: string[]) => void
+  onHintClick?: (value: string, target: string, models: string[]) => void
   onSave: (models: string[], scopeMode: 'all' | 'allowlist') => void
 }
 
@@ -70,6 +70,7 @@ export function MultiKeyModelsEditor(props: MultiKeyModelsEditorProps) {
     props.initialModels.length === 0 && props.initialScopeMode === 'all'
   )
   const [models, setModels] = useState<string[]>(props.initialModels)
+  const [modelListInvalid, setModelListInvalid] = useState(false)
   const [candidates, setCandidates] = useState<{
     source: 'upstream' | 'channel'
     models: string[]
@@ -203,7 +204,7 @@ export function MultiKeyModelsEditor(props: MultiKeyModelsEditorProps) {
               variant='outline'
               size='sm'
               disabled={props.isSaving || isFetching}
-              onClick={props.onEditMapping}
+              onClick={() => props.onEditMapping?.([...scopeModels])}
             >
               {t('Model Mapping')}
             </Button>
@@ -301,13 +302,14 @@ export function MultiKeyModelsEditor(props: MultiKeyModelsEditorProps) {
           <Button
             type='button'
             size='sm'
-            disabled={props.isSaving || isFetching}
-            onClick={() =>
+            disabled={props.isSaving || isFetching || modelListInvalid}
+            onClick={() => {
+              if (props.isSaving || isFetching || modelListInvalid) return
               props.onSave(
                 allModels ? [] : models,
                 allModels ? 'all' : 'allowlist'
               )
-            }
+            }}
           >
             {props.isSaving && (
               <Loader2 className='mr-2 h-4 w-4 animate-spin' aria-hidden />
@@ -328,10 +330,12 @@ export function MultiKeyModelsEditor(props: MultiKeyModelsEditorProps) {
             />
             <Label htmlFor='allocation-all-models'>{t('All models')}</Label>
           </div>
-          <MultiSelect
+          <ModelListEditor
             options={options}
             compareOptions={compareModelOptions}
             selected={models}
+            onInvalidChange={setModelListInvalid}
+            rejectCommas
             onChange={(next) => {
               setAllModels(false)
               setModels(next)
@@ -340,7 +344,9 @@ export function MultiKeyModelsEditor(props: MultiKeyModelsEditorProps) {
               props.onHintClick
                 ? (value) => {
                     const target = mappingHints.get(value)
-                    if (target) props.onHintClick?.(value, target)
+                    if (target) {
+                      props.onHintClick?.(value, target, [...scopeModels])
+                    }
                   }
                 : undefined
             }
@@ -432,7 +438,7 @@ export function MultiKeyModelsEditor(props: MultiKeyModelsEditorProps) {
 
           <p className='text-muted-foreground text-xs'>
             {allModels
-              ? t('This allocation can use every channel model.')
+              ? t('This key can use every channel model.')
               : t(
                   'Only selected models are allowed. An empty selection blocks all models.'
                 )}

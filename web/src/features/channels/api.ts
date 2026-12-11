@@ -958,6 +958,9 @@ export async function setMultiKeyModelMapping(params: {
   expectedRev: number
   modelMapping: string
   mode?: KeyModelMappingMode
+  /** Explicit prefix-conversion model draft; omitted ordinary saves remain additive. */
+  models?: string[]
+  preserveModels?: boolean
 }): Promise<{
   success: boolean
   message?: string
@@ -980,6 +983,8 @@ export async function setMultiKeyModelMapping(params: {
     expected_rev: params.expectedRev,
     model_mapping: params.modelMapping,
     mode: params.mode,
+    ...(params.models !== undefined ? { models: params.models } : {}),
+    ...(params.preserveModels ? { preserve_models: true } : {}),
   }) as Promise<{
     success: boolean
     message?: string
@@ -993,6 +998,40 @@ export async function setMultiKeyModelMapping(params: {
       models: string[]
       scope_mode: 'all' | 'allowlist'
       channel_models: string[]
+    }
+  }>
+}
+
+/** Set the stable allocation's independent concurrency or restore inheritance. */
+export async function setMultiKeyConcurrency(params: {
+  channelId: number
+  keyEntryId: string
+  expectedRev: number
+  maxConcurrentRequests: number | null
+}): Promise<{
+  success: boolean
+  message?: string
+  data?: {
+    revision: number
+    key_entry_id: string
+    rev: number
+    max_concurrent_requests: number | null
+  }
+}> {
+  return manageMultiKeys({
+    channel_id: params.channelId,
+    action: 'set_key_concurrency',
+    key_entry_id: params.keyEntryId,
+    expected_rev: params.expectedRev,
+    max_concurrent_requests: params.maxConcurrentRequests,
+  }) as Promise<{
+    success: boolean
+    message?: string
+    data?: {
+      revision: number
+      key_entry_id: string
+      rev: number
+      max_concurrent_requests: number | null
     }
   }>
 }
@@ -1031,12 +1070,13 @@ export async function setMultiKeyName(params: {
   }>
 }
 
-/** Save or clear the stable remark for one allocation. */
+/** Save the stable remark and optional disabled reason without changing status. */
 export async function setMultiKeyRemark(params: {
   channelId: number
   keyEntryId: string
   expectedRev: number
   remark: string
+  reason?: string
 }): Promise<{
   success: boolean
   message?: string
@@ -1045,6 +1085,7 @@ export async function setMultiKeyRemark(params: {
     key_entry_id: string
     rev: number
     remark: string
+    reason?: string
   }
 }> {
   return manageMultiKeys({
@@ -1053,6 +1094,7 @@ export async function setMultiKeyRemark(params: {
     key_entry_id: params.keyEntryId,
     expected_rev: params.expectedRev,
     remark: params.remark,
+    ...(params.reason !== undefined ? { reason: params.reason } : {}),
   }) as Promise<{
     success: boolean
     message?: string
@@ -1061,6 +1103,7 @@ export async function setMultiKeyRemark(params: {
       key_entry_id: string
       rev: number
       remark: string
+      reason?: string
     }
   }>
 }

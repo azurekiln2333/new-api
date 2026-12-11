@@ -170,12 +170,12 @@ func RetryChannelBudgetAdmission(c *gin.Context, channelID int, err *types.NewAP
 //	Retry=3: GroupB, priority1 (startRetryIndex=2, priorityRetry=1)
 //	         分组B, 优先级1
 func CacheGetRandomSatisfiedChannel(param *RetryParam) (*model.Channel, string, error) {
-	return selectSatisfiedChannel(param, false)
+	return selectChannelWith429Policy(param, newChannel429Selection(param.Ctx))
 }
 
 // selectSatisfiedChannel can probe only saved routes before affinity without
 // changing their Auto-group state transitions or using ordinary routing on a miss.
-func selectSatisfiedChannel(param *RetryParam, savedRouteOnly bool) (*model.Channel, string, error) {
+func selectSatisfiedChannel(param *RetryParam, savedRouteOnly bool, selection *channel429Selection) (*model.Channel, string, error) {
 	state := RequestPolicy(param.Ctx)
 	state.KeyRouteEntryID = 0
 	var channel *model.Channel
@@ -204,7 +204,7 @@ func selectSatisfiedChannel(param *RetryParam, savedRouteOnly bool) (*model.Chan
 		// Saved Key orders are resolved across the permitted groups before
 		// ordinary routing, keeping the token's group order for route matches.
 		for i := startGroupIndex; i < len(autoGroups); i++ {
-			channel = selectModelKeyRoute(param.Ctx, autoGroups[i], param.ModelName, filters)
+			channel = selectModelKeyRoute(param.Ctx, autoGroups[i], param.ModelName, filters, selection)
 			if channel == nil {
 				continue
 			}
@@ -224,7 +224,7 @@ func selectSatisfiedChannel(param *RetryParam, savedRouteOnly bool) (*model.Chan
 		excluded := state.ChannelSelectionExclusions()
 		if channel == nil && crossGroupRetry && len(excluded) > 0 {
 			for i := startGroupIndex; i < len(autoGroups); i++ {
-				candidate, candidateErr := model.GetUntriedSatisfiedChannel(autoGroups[i], param.ModelName, excluded, filters)
+				candidate, candidateErr := model.GetUntriedSatisfiedChannel(autoGroups[i], param.ModelName, excluded, filters, selection.policy()...)
 				if candidateErr != nil {
 					return nil, autoGroups[i], candidateErr
 				}
@@ -264,6 +264,7 @@ func selectSatisfiedChannel(param *RetryParam, savedRouteOnly bool) (*model.Chan
 					param.ModelName,
 					priorityRetry,
 					filters,
+					selection,
 				)
 			}
 			if err != nil {
@@ -313,13 +314,14 @@ func selectSatisfiedChannel(param *RetryParam, savedRouteOnly bool) (*model.Chan
 			break
 		}
 	} else {
-		channel = selectModelKeyRoute(param.Ctx, param.TokenGroup, param.ModelName, filters)
+		channel = selectModelKeyRoute(param.Ctx, param.TokenGroup, param.ModelName, filters, selection)
 		if channel == nil && !savedRouteOnly {
 			channel, err = selectRetryChannel(param.Ctx,
 				param.TokenGroup,
 				param.ModelName,
 				max(param.GetRetry()-affinityRetryOffset, 0),
 				filters,
+				selection,
 			)
 		}
 		if err != nil {
@@ -331,7 +333,10 @@ func selectSatisfiedChannel(param *RetryParam, savedRouteOnly bool) (*model.Chan
 
 // selectModelKeyRoute resolves a saved allocation order without redrawing a Key
 // or mutating polling state. Setup still rechecks the selected allocation.
-func selectModelKeyRoute(c *gin.Context, group, modelName string, filters []dto.ChannelFilter) *model.Channel {
+func selectModelKeyRoute(c *gin.Context, group, modelName string, filters []dto.ChannelFilter, selection *channel429Selection) *model.Channel {
+	if selection.probe && selection.probeChannelID == 0 {
+		return nil
+	}
 	state := RequestPolicy(c)
 	state.KeyRouteEntryID = 0
 	_, pinned, _ := GetChannelConstraints(c).ResolvedPin()
@@ -349,6 +354,9 @@ func selectModelKeyRoute(c *gin.Context, group, modelName string, filters []dto.
 		routeRefs = append(routeRefs, model.ModelKeyRouteRemainderFor(group, modelName)...)
 	}
 	for _, ref := range routeRefs {
+		if selection.probe && ref.ChannelID != selection.probeChannelID {
+			continue
+		}
 		if ref.EntryID <= 0 || slices.Contains(state.TriedKeyEntryIDs, ref.EntryID) || slices.Contains(excluded, ref.ChannelID) {
 			continue
 		}
@@ -403,6 +411,9 @@ func selectModelKeyRoute(c *gin.Context, group, modelName string, filters []dto.
 				continue
 			}
 		}
+		if !selection.accepts(channel) {
+			continue
+		}
 		state.KeyRouteEntryID = ref.EntryID
 		state.AddEvent(PolicyEvent{ChannelID: channel.Id, Group: group, Decision: PolicyDecision{Action: "select", Reason: "model_key_route", Source: "routing"}})
 		return channel
@@ -410,10 +421,10 @@ func selectModelKeyRoute(c *gin.Context, group, modelName string, filters []dto.
 	return nil
 }
 
-func selectRetryChannel(c *gin.Context, group, modelName string, retry int, filters []dto.ChannelFilter) (*model.Channel, error) {
+func selectRetryChannel(c *gin.Context, group, modelName string, retry int, filters []dto.ChannelFilter, selection *channel429Selection) (*model.Channel, error) {
 	state := RequestPolicy(c)
 	if excluded := state.ChannelSelectionExclusions(); len(excluded) > 0 {
-		channel, err := model.GetUntriedSatisfiedChannel(group, modelName, excluded, filters)
+		channel, err := model.GetUntriedSatisfiedChannel(group, modelName, excluded, filters, selection.policy()...)
 		if err != nil {
 			return nil, err
 		}
@@ -423,7 +434,10 @@ func selectRetryChannel(c *gin.Context, group, modelName string, retry int, filt
 		}
 		return nil, nil
 	}
-	return model.GetRandomSatisfiedChannel(group, modelName, retry, filters)
+	if selection.probe {
+		retry = 0
+	}
+	return model.GetRandomSatisfiedChannel(group, modelName, retry, filters, selection.policy()...)
 }
 
 func pinnedTaskPluginIdentities(c *gin.Context, expected string) ([]int, []string) {
@@ -517,6 +531,7 @@ type ChannelSelectError struct {
 // is returned for auto-group callers. The caller still applies
 // SetupContextForSelectedChannel.
 func SelectChannelForRequest(c *gin.Context, modelName string, retry *RetryParam) (*model.Channel, string, *ChannelSelectError) {
+	selection := newChannel429Selection(c)
 	state := RequestPolicy(c)
 	state.KeyRouteEntryID = 0
 	constraints := GetChannelConstraints(c)
@@ -541,6 +556,7 @@ func SelectChannelForRequest(c *gin.Context, modelName string, retry *RetryParam
 				FilterKind: kind, Channel: channel,
 			}
 		}
+		selection.event(channel, "channel_429_cooldown_pinned")
 		return channel, "", nil
 	}
 
@@ -554,6 +570,7 @@ func SelectChannelForRequest(c *gin.Context, modelName string, retry *RetryParam
 		if bound := model.GetUserBoundChannel(c.GetInt("id"), modelName, constraints.Filters...); bound != nil {
 			if ok, _ := model.ChannelSatisfiesFilters(bound, modelName, constraints.Filters, c.GetInt("id")); ok {
 				c.Set(ginKeyUserBoundChannel, true)
+				selection.event(bound, "channel_429_cooldown_pinned")
 				return bound, "", nil
 			}
 		}
@@ -562,7 +579,7 @@ func SelectChannelForRequest(c *gin.Context, modelName string, retry *RetryParam
 		// it does not select the affinity channel. Strict sessions must retain
 		// their binding, while a preferred binding yields to a saved Key order.
 		if affinityFound && state.SessionMode != "strict" {
-			channel, selectGroup, _ = selectSatisfiedChannel(retry, true)
+			channel, selectGroup, _ = selectSatisfiedChannel(retry, true, selection)
 			if channel != nil {
 				state.AddEvent(PolicyEvent{
 					ChannelID: channel.Id, Group: selectGroup, SkippedAffinityChannelID: preferredChannelID,
@@ -577,7 +594,25 @@ func SelectChannelForRequest(c *gin.Context, modelName string, retry *RetryParam
 			if err == nil && preferred != nil && preferred.Status == common.ChannelStatusEnabled {
 				affinitySatisfied, _ = model.ChannelSatisfiesFilters(preferred, modelName, constraints.Filters, c.GetInt("id"))
 			}
-			if affinitySatisfied {
+			affinityEligible := affinitySatisfied
+			if affinityEligible && usingGroup == "auto" {
+				userGroup := common.GetContextKeyString(c, constant.ContextKeyUserGroup)
+				affinityEligible = slices.ContainsFunc(GetRequestAutoGroups(c, userGroup), func(group string) bool {
+					return model.IsChannelEnabledForGroupModel(group, modelName, preferred.Id)
+				})
+			} else if affinityEligible {
+				affinityEligible = model.IsChannelEnabledForGroupModel(usingGroup, modelName, preferred.Id)
+			}
+			coolingPreferred := false
+			if affinityEligible && selection.unavailableUntil(preferred) > 0 {
+				if state.SessionMode == "strict" || ShouldSkipRetryAfterChannelAffinityFailure(c) {
+					selection.event(preferred, "channel_429_cooldown_pinned")
+				} else {
+					coolingPreferred = true
+					selection.accepts(preferred)
+				}
+			}
+			if affinitySatisfied && !coolingPreferred {
 				if usingGroup == "auto" {
 					userGroup := common.GetContextKeyString(c, constant.ContextKeyUserGroup)
 					for _, g := range GetRequestAutoGroups(c, userGroup) {
@@ -597,7 +632,7 @@ func SelectChannelForRequest(c *gin.Context, modelName string, retry *RetryParam
 					MarkChannelAffinityUsed(c, usingGroup, preferred.Id)
 				}
 			}
-			if !affinityUsable && !ShouldKeepChannelAffinityOnChannelDisabled() {
+			if !affinityUsable && !coolingPreferred && !ShouldKeepChannelAffinityOnChannelDisabled() {
 				ClearCurrentChannelAffinityCache(c)
 			}
 			if !affinityUsable && RequestPolicy(c).SessionMode == "strict" {
@@ -608,7 +643,7 @@ func SelectChannelForRequest(c *gin.Context, modelName string, retry *RetryParam
 
 	if channel == nil {
 		var err error
-		channel, selectGroup, err = CacheGetRandomSatisfiedChannel(retry)
+		channel, selectGroup, err = selectChannelWith429Policy(retry, selection)
 		if err != nil {
 			showGroup := usingGroup
 			if usingGroup == "auto" {
