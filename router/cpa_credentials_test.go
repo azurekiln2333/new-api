@@ -434,25 +434,42 @@ func TestCPASettingsRequireRootBrowserAndScopedSingleUseProof(t *testing.T) {
 	require.NoError(t, fixture.database.Create(admin).Error)
 	bundle, err := service.CreateLoginSession(admin.Id, "password", "127.0.0.1", "cpa-admin")
 	require.NoError(t, err)
+	ordinary := &model.User{Username: "cpa-ordinary", Role: common.RoleCommonUser, Status: common.UserStatusEnabled,
+		Group: "default", AuthVersion: 1, AffCode: "cpa-ordinary"}
+	require.NoError(t, fixture.database.Create(ordinary).Error)
+	ordinaryBundle, err := service.CreateLoginSession(ordinary.Id, "password", "127.0.0.1", "cpa-ordinary")
+	require.NoError(t, err)
 	rootPAT := createAdminSurfacePAT(t, fixture.root.Id, authz.Permission{Resource: "option", Action: authz.ActionRead}, authz.Permission{Resource: "option", Action: authz.ActionWrite})
 	const legacy = "synthetic-cpa-legacy-root"
 	require.NoError(t, fixture.database.Session(&gorm.Session{Logger: logger.Discard}).Model(fixture.root).Update("access_token", legacy).Error)
 	input := model.CPASettingsUpdate{BaseURL: "https://cpa.example.test", ManagementKey: "synthetic-cpa-proof-key"}
 	proof := fixture.settingsProof(t, input)
+	var upstreamCalls atomic.Int32
+	fixture.client.HTTPClient = &http.Client{Transport: cpaTestTransport(func(request *http.Request) (*http.Response, error) {
+		upstreamCalls.Add(1)
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(`{"files":[]}`)), Request: request}, nil
+	})}
 	for _, test := range []struct {
 		credential string
 		status     int
 	}{
-		{"", http.StatusUnauthorized}, {bundle.AccessToken, http.StatusForbidden},
+		{"", http.StatusUnauthorized}, {ordinaryBundle.AccessToken, http.StatusForbidden}, {bundle.AccessToken, http.StatusForbidden},
 		{rootPAT, http.StatusForbidden}, {legacy, http.StatusForbidden},
 	} {
-		for _, method := range []string{http.MethodGet, http.MethodPut} {
-			response := fixture.request(t, method, "/api/cpa/settings", test.credential, proof, input)
-			assert.Equal(t, test.status, response.Code, response.Body.String())
+		for _, route := range []struct{ method, path string }{
+			{http.MethodGet, "/api/cpa/settings"}, {http.MethodPut, "/api/cpa/settings"},
+			{http.MethodPost, "/api/cpa/test"}, {http.MethodGet, "/api/cpa/credentials"},
+			{http.MethodPost, "/api/cpa/credentials/row/usage"},
+		} {
+			response := fixture.request(t, route.method, route.path, test.credential, proof, input)
+			assert.Equal(t, test.status, response.Code, route.method+" "+route.path+": "+response.Body.String())
 			assert.NotContains(t, response.Body.String(), input.ManagementKey)
+			assert.NotContains(t, response.Body.String(), "key_configured")
+			assert.NotContains(t, response.Body.String(), "auth_index")
 			assert.Contains(t, response.Header().Get("Cache-Control"), "no-store")
 		}
 	}
+	assert.Zero(t, upstreamCalls.Load(), "all five CPA routes reject unauthorized identities before dispatch")
 	response := fixture.request(t, http.MethodPut, "/api/cpa/settings", fixture.browser, "", input)
 	assert.Equal(t, http.StatusForbidden, response.Code)
 	assert.Contains(t, response.Body.String(), "SECURITY_PROOF_REQUIRED")
@@ -1546,4 +1563,245 @@ func TestCPAClientTimeoutUsesBoundedRequestContext(t *testing.T) {
 	assert.ErrorIs(t, err, model.ErrCPAUncertain)
 	_, err = model.CheckCPARequest(t.Context(), fixture.peer)
 	assert.ErrorIs(t, err, model.ErrCPAUncertain, "an unknown-send timeout preserves admission without claiming authentication rejection")
+}
+
+func TestCPAUsageProviderFailuresKeepManagementAdmissionOpen(t *testing.T) {
+	for _, provider := range []string{"claude", "codex"} {
+		for _, test := range []struct {
+			name, body, code, class string
+			status                  int
+		}{
+			{"provider_500", `{"error":"synthetic-private-provider-failure"}`, "CPA_INVALID_RESPONSE", "response", http.StatusInternalServerError},
+			{"provider_503", `{"error":"synthetic-private-provider-failure"}`, "CPA_INVALID_RESPONSE", "response", http.StatusServiceUnavailable},
+			{"provider_404", `{"error":"synthetic-private-provider-failure"}`, "CPA_INVALID_RESPONSE", "response", http.StatusNotFound},
+			{"provider_200_empty_usage", `{}`, "CPA_INVALID_RESPONSE", "response", http.StatusOK},
+			{"provider_200_malformed_usage", `{"synthetic-private-provider-failure":`, "CPA_INVALID_RESPONSE", "response", http.StatusOK},
+			{"provider_401", "synthetic-private-provider-failure", "CPA_CREDENTIAL_AUTH_FAILED", "credential_auth", http.StatusUnauthorized},
+			{"provider_403", "synthetic-private-provider-failure", "CPA_CREDENTIAL_AUTH_FAILED", "credential_auth", http.StatusForbidden},
+			{"provider_429", "synthetic-private-provider-failure", "CPA_RATE_LIMITED", "rate_limit", http.StatusTooManyRequests},
+		} {
+			t.Run(provider+"/"+test.name, func(t *testing.T) {
+				fixture := newCPAFixture(t)
+				const key = "synthetic-cpa-provider-envelope-key"
+				var lists, failedUsages, healthyUsages atomic.Int32
+				var recovered atomic.Bool
+				var clock atomic.Int64
+				clock.Store(1900000000)
+				fixture.client.Now = func() time.Time { return time.Unix(clock.Load(), 0) }
+				validUsage := `{"five_hour":{"utilization":37}}`
+				if provider == "codex" {
+					validUsage = `{"rate_limit":{"primary_window":{"used_percent":37}}}`
+				}
+				upstream := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+					assert.Equal(t, "Bearer "+key, request.Header.Get("Authorization"))
+					writer.Header().Set("Content-Type", "application/json")
+					if request.URL.Path == "/v0/management/auth-files" {
+						lists.Add(1)
+						_, _ = fmt.Fprintf(writer, `{"files":[{"auth_index":"failed","provider":%q},{"auth_index":"healthy","provider":%q}]}`, provider, provider)
+						return
+					}
+					assert.Equal(t, "/v0/management/api-call", request.URL.Path)
+					var input struct {
+						AuthIndex string `json:"auth_index"`
+					}
+					if !assert.NoError(t, common.DecodeJson(request.Body, &input)) {
+						writer.WriteHeader(http.StatusBadRequest)
+						return
+					}
+					status, body := http.StatusOK, validUsage
+					if input.AuthIndex == "failed" {
+						failedUsages.Add(1)
+						if !recovered.Load() {
+							status, body = test.status, test.body
+						}
+					} else {
+						assert.Equal(t, "healthy", input.AuthIndex)
+						healthyUsages.Add(1)
+					}
+					// CPA's APICall returns HTTP200 after management authentication,
+					// independently of the provider status or quota-body validity.
+					encoded, err := common.Marshal(map[string]any{"status_code": status, "header": map[string][]string{"Authorization": {key}}, "body": body})
+					if assert.NoError(t, err) {
+						_, _ = writer.Write(encoded)
+					}
+				}))
+				t.Cleanup(upstream.Close)
+				settings := saveCPASettings(t, fixture, upstream.URL, key)
+				response := fixture.request(t, http.MethodPost, "/api/cpa/credentials/failed/usage", fixture.browser, "", nil)
+				assert.Equal(t, http.StatusBadGateway, response.Code, response.Body.String())
+				var failure cpaHTTPResult[any]
+				require.NoError(t, common.Unmarshal(response.Body.Bytes(), &failure))
+				assert.False(t, failure.Success)
+				assert.Equal(t, test.code, failure.Code)
+				assert.Equal(t, test.class, failure.ErrorClass)
+				assert.NotContains(t, response.Body.String(), key)
+				assert.NotContains(t, response.Body.String(), "synthetic-private-provider-failure")
+				current, err := model.CheckCPARequest(t.Context(), fixture.peer)
+				require.NoError(t, err, "a validated management envelope must not fence unrelated credentials")
+				assert.Equal(t, settings.Revision, current.Revision)
+				assert.Zero(t, current.AuthFailedAt)
+				response = fixture.request(t, http.MethodGet, "/api/cpa/credentials", fixture.browser, "", nil)
+				require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+				assert.EqualValues(t, 1, lists.Load(), "the original successful list cache remains usable")
+				peer := &service.CPAClient{Database: fixture.peer}
+				_, err = peer.ListCredentials(t.Context())
+				require.NoError(t, err, "an independent node may still read CPA")
+				healthy, err := peer.CredentialUsage(t.Context(), "healthy")
+				require.NoError(t, err, "the provider failure is confined to its credential row")
+				require.NotNil(t, healthy.Usage)
+				assert.EqualValues(t, 2, lists.Load())
+				assert.EqualValues(t, 1, healthyUsages.Load())
+				assert.EqualValues(t, 1, failedUsages.Load(), "no automatic provider retry")
+				recovered.Store(true)
+				clock.Add(29)
+				response = fixture.request(t, http.MethodPost, "/api/cpa/credentials/failed/usage", fixture.browser, "", nil)
+				assert.Contains(t, response.Body.String(), test.code)
+				assert.EqualValues(t, 1, failedUsages.Load(), "the row's negative-cache TTL still bounds requests")
+				clock.Add(1)
+				response = fixture.request(t, http.MethodPost, "/api/cpa/credentials/failed/usage", fixture.browser, "", nil)
+				require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+				assert.Contains(t, response.Body.String(), `"success":true`)
+				assert.EqualValues(t, 2, failedUsages.Load(), "ordinary row recovery needs no root probe or key replacement")
+				assert.NotContains(t, fixture.logs.String()+fixture.appLogs.String(), key)
+				assert.NotContains(t, fixture.logs.String()+fixture.appLogs.String(), "synthetic-private-provider-failure")
+			})
+		}
+	}
+}
+
+func TestCPAUsageUnknownManagementEnvelopeKeepsAdmissionClosed(t *testing.T) {
+	for _, test := range []struct {
+		name, body string
+		status     int
+	}{
+		{"outer_502_with_wrapper", `{"status_code":500,"header":{},"body":"provider failed"}`, http.StatusBadGateway},
+		{"outer_202_with_wrapper", `{"status_code":500,"header":{},"body":"provider failed"}`, http.StatusAccepted},
+		{"socket_closed", "", http.StatusOK},
+		{"truncated_response", `{"status_code":500,"header":{},"body":"provider failed"}`, http.StatusOK},
+		{"malformed_wrapper", `{"status_code":500,`, http.StatusOK},
+		{"missing_status", `{"header":{},"body":"provider failed"}`, http.StatusOK},
+		{"null_status", `{"status_code":null,"body":"provider failed"}`, http.StatusOK},
+		{"invalid_status", `{"status_code":0,"body":"provider failed"}`, http.StatusOK},
+		{"missing_body_on_inner_401", `{"status_code":401,"header":{}}`, http.StatusOK},
+		{"null_body_on_inner_403", `{"status_code":403,"header":{},"body":null}`, http.StatusOK},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			fixture := newCPAFixture(t)
+			const key = "synthetic-cpa-unrecognized-envelope-key"
+			var calls atomic.Int32
+			upstream := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+				calls.Add(1)
+				assert.Equal(t, "Bearer "+key, request.Header.Get("Authorization"))
+				if request.URL.Path == "/v0/management/auth-files" {
+					_, _ = io.WriteString(writer, `{"files":[{"auth_index":"failed","provider":"claude"},{"auth_index":"healthy","provider":"claude"}]}`)
+					return
+				}
+				assert.Equal(t, "/v0/management/api-call", request.URL.Path)
+				var input struct {
+					AuthIndex string `json:"auth_index"`
+				}
+				if !assert.NoError(t, common.DecodeJson(request.Body, &input)) {
+					writer.WriteHeader(http.StatusBadRequest)
+					return
+				}
+				if input.AuthIndex == "healthy" {
+					_, _ = io.WriteString(writer, `{"status_code":200,"body":"{\"five_hour\":{\"utilization\":12}}"}`)
+					return
+				}
+				assert.Equal(t, "failed", input.AuthIndex)
+				if test.name == "socket_closed" || test.name == "truncated_response" {
+					connection, buffered, err := writer.(http.Hijacker).Hijack()
+					if !assert.NoError(t, err) {
+						return
+					}
+					defer connection.Close()
+					if test.name == "truncated_response" {
+						_, err = buffered.WriteString("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 1000\r\nConnection: close\r\n\r\n" + test.body)
+						assert.NoError(t, err)
+						assert.NoError(t, buffered.Flush())
+					}
+					return
+				}
+				writer.Header().Set("Content-Type", "application/json")
+				writer.WriteHeader(test.status)
+				_, _ = io.WriteString(writer, test.body)
+			}))
+			t.Cleanup(upstream.Close)
+			saveCPASettings(t, fixture, upstream.URL, key)
+			_, err := fixture.client.CredentialUsage(t.Context(), "healthy")
+			require.NoError(t, err, "warm both successful list and usage caches before the uncertain response")
+			response := fixture.request(t, http.MethodPost, "/api/cpa/credentials/failed/usage", fixture.browser, "", nil)
+			assert.Equal(t, http.StatusServiceUnavailable, response.Code, response.Body.String())
+			assert.Contains(t, response.Body.String(), "CPA_OUTCOME_UNKNOWN")
+			assert.EqualValues(t, 3, calls.Load(), "one list and exactly one attempt for each usage row")
+			settings, err := model.GetCPASettings(t.Context(), fixture.peer)
+			require.NoError(t, err)
+			assert.Zero(t, settings.AuthFailedAt, "unknown management is not a recorded key rejection")
+			_, err = model.CheckCPARequest(t.Context(), fixture.peer)
+			assert.ErrorIs(t, err, model.ErrCPAUncertain)
+			for _, client := range []*service.CPAClient{fixture.client, {Database: fixture.peer, Now: func() time.Time { return time.Now().Add(time.Hour) }}} {
+				_, err = client.ListCredentials(t.Context())
+				assert.ErrorIs(t, err, model.ErrCPAUncertain)
+				_, err = client.CredentialUsage(t.Context(), "healthy")
+				assert.ErrorIs(t, err, model.ErrCPAUncertain, "a warm usage cache cannot bypass an unknown management outcome")
+			}
+			assert.EqualValues(t, 3, calls.Load(), "no new node or cache hit may dispatch behind the durable fence")
+			assert.NotContains(t, response.Body.String()+fixture.logs.String()+fixture.appLogs.String(), key)
+		})
+	}
+}
+
+func TestCPACredentialDisplayRedactsControlObfuscatedManagementKey(t *testing.T) {
+	fixture := newCPAFixture(t)
+	const key = "synthetic-cpa-projection-secret"
+	control := "synthetic-cpa-proj\x01ection-secret"
+	lineBreak := "synthetic-cpa-proj\r\nection-secret"
+	payload, err := common.Marshal(map[string]any{"files": []map[string]any{
+		{"auth_index": "reflected", "name": "Primary Claude", "provider": "claude", "status": "active",
+			"label": "Label " + control + " retained", "status_message": "Status " + lineBreak + " retained",
+			"account_type": "oauth", "account": "owner@example.test", "id_token": map[string]string{"chatgpt_account_id": control},
+			"model_quotas": map[string]any{control: map[string]any{"signals": map[string]string{"retry-after": "60"}}}},
+		{"auth_index": "plain", "name": "Ordinary Codex", "provider": "codex", "status": "active",
+			"label": "Plain label remains readable", "status_message": "Ordinary status remains readable"},
+	}})
+	require.NoError(t, err)
+	var calls atomic.Int32
+	upstream := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		calls.Add(1)
+		assert.Equal(t, "/v0/management/auth-files", request.URL.Path)
+		assert.Equal(t, "Bearer "+key, request.Header.Get("Authorization"))
+		writer.Header().Set("Content-Type", "application/json")
+		_, _ = writer.Write(payload)
+	}))
+	t.Cleanup(upstream.Close)
+	settings := saveCPASettings(t, fixture, upstream.URL, key)
+	responses := []*httptest.ResponseRecorder{fixture.request(t, http.MethodGet, "/api/cpa/credentials", fixture.browser, "", nil)}
+	assert.EqualValues(t, 1, calls.Load())
+	responses = append(responses, fixture.request(t, http.MethodGet, "/api/cpa/credentials", fixture.browser, "", nil))
+	assert.EqualValues(t, 1, calls.Load(), "the second response is the encoded display cache")
+	probeJSON, err := common.Marshal(service.CPAProbeContext{Revision: settings.Revision})
+	require.NoError(t, err)
+	proof := fixture.proof(t, service.VerificationOperation{Scope: service.VerificationScopeCPAProbe, Context: probeJSON})
+	responses = append(responses, fixture.request(t, http.MethodPost, "/api/cpa/test", fixture.browser, proof, service.CPAProbeContext{Revision: settings.Revision}))
+	assert.EqualValues(t, 2, calls.Load(), "the root-authorized probe returns the same safe typed projection")
+	for index, response := range responses {
+		require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+		assert.Contains(t, response.Header().Get("Cache-Control"), "no-store")
+		assert.NotContains(t, response.Body.String(), key, "live/cache/probe response %d cannot reconstruct the management key", index)
+		var result cpaHTTPResult[service.CPACredentialsResult]
+		require.NoError(t, common.Unmarshal(response.Body.Bytes(), &result))
+		require.True(t, result.Success)
+		require.Len(t, result.Data.Items, 2)
+		reflected, plain := result.Data.Items[0], result.Data.Items[1]
+		assert.Equal(t, "Label [redacted] retained", reflected.Label)
+		assert.Equal(t, "Status [redacted] retained", reflected.StatusMessage)
+		assert.Equal(t, "[redacted]", reflected.AccountID)
+		assert.Contains(t, reflected.ModelQuotas, "[redacted]")
+		assert.NotContains(t, reflected.ModelQuotas, key)
+		assert.Equal(t, "owner@example.test", reflected.Account)
+		assert.Equal(t, "Primary Claude", reflected.Name)
+		assert.Equal(t, "Plain label remains readable", plain.Label)
+		assert.Equal(t, "Ordinary status remains readable", plain.StatusMessage)
+	}
+	assert.NotContains(t, fixture.logs.String()+fixture.appLogs.String(), key)
 }

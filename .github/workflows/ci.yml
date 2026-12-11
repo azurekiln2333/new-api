@@ -548,6 +548,8 @@ jobs:
       - name: Verify CPA credentials on SQLite, MySQL and PostgreSQL
         if: ${{ !cancelled() && steps.integration_checkout.outcome == 'success' && steps.integration_setup_go.outcome == 'success' }}
         shell: bash
+        env:
+          CGO_ENABLED: '1'
         run: |
           : "${TEST_MYSQL_DSN:?Required CPA MySQL fixture DSN is missing}"
           : "${TEST_POSTGRES_DSN:?Required CPA PostgreSQL fixture DSN is missing}"
@@ -555,7 +557,7 @@ jobs:
           mkdir -p "$OUTPUT_DIR"
           for DIALECT in sqlite mysql postgres; do
             LOG_FILE="$OUTPUT_DIR/$DIALECT.jsonl"
-            TEST_CPA_DIALECT="$DIALECT" go test -json -p 1 -count=1 ./router -run '^TestCPA' 2>&1 | tee "$LOG_FILE"
+            TEST_CPA_DIALECT="$DIALECT" go test -race -json -p 1 -count=1 ./router -run '^TestCPA' 2>&1 | tee "$LOG_FILE"
           done
           python3 - "$OUTPUT_DIR" "$GITHUB_SHA" <<'PY'
           import collections
@@ -576,13 +578,16 @@ jobs:
               "TestCPAProbeRecoveryInvalidatesOtherNodeUsageAndNegativeCache",
               "TestCPAClientDefinitelyUnsentFailureReleasesAdmission",
               "TestCPAUsageCredentialRefusalDoesNotRejectManagementKey",
+              "TestCPAUsageProviderFailuresKeepManagementAdmissionOpen",
+              "TestCPAUsageUnknownManagementEnvelopeKeepsAdmissionClosed",
+              "TestCPACredentialDisplayRedactsControlObfuscatedManagementKey",
               "TestCPAUnknownOutcomeProbeKeepsFenceUntilValidatedSuccess",
               "TestCPAOrdinaryOptionsRejectDatabaseEquivalentProtectedKeys",
               "TestCPAOrdinaryOptionsProtectUnconfiguredNamespace",
               "TestCPAClientWaitsForAConcurrentCredentialUsageLease",
               "TestCPACacheRejectsStaleSharedResultsAndHonoursTTL",
           }
-          report = {"source_sha": source_sha, "scope": "CPA security, cross-node dispatch, cache and protocol contracts", "passed": {}}
+          report = {"source_sha": source_sha, "scope": "CPA security, cross-node dispatch, cache and protocol contracts with race detection", "passed": {}}
           for dialect in ("sqlite", "mysql", "postgres"):
               passed = collections.Counter()
               rejected = []
