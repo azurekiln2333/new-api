@@ -4400,6 +4400,32 @@ func TestMultiKeyModelSyncPreviewAndApply(t *testing.T) {
 	require.False(t, missingSelection.Success, "a legacy apply cannot implicitly select all discoveries")
 	selected := preview.Data.Results[2]
 	selection := MultiKeyModelSelection{KeyEntryID: selected.KeyEntryID, Rev: selected.Rev, Models: []string{"model-b"}}
+	t.Run("preview belongs to its owner and expires before any write", func(t *testing.T) {
+		request := MultiKeyManageRequest{ChannelId: channel.Id, Action: "sync_key_models", Apply: true,
+			ExpectedRevision: &preview.Data.Revision, PreviewToken: preview.Data.PreviewToken, ModelSelections: []MultiKeyModelSelection{selection}}
+		wrongOwner := postMultiKeyManage(t, rootID+100, request)
+		assert.Equal(t, http.StatusConflict, wrongOwner.Code)
+		channelModelSyncPreviews.Lock()
+		original := channelModelSyncPreviews.items[preview.Data.PreviewToken]
+		expired := original
+		expired.expires = time.Unix(1, 0)
+		channelModelSyncPreviews.items[preview.Data.PreviewToken] = expired
+		channelModelSyncPreviews.Unlock()
+		t.Cleanup(func() {
+			channelModelSyncPreviews.Lock()
+			channelModelSyncPreviews.items[preview.Data.PreviewToken] = original
+			channelModelSyncPreviews.Unlock()
+		})
+		response := postMultiKeyManage(t, rootID, request)
+		assert.Equal(t, http.StatusConflict, response.Code)
+		stored, err := model.GetChannelById(channel.Id, true)
+		require.NoError(t, err)
+		assert.Equal(t, loaded.ChannelInfo, stored.ChannelInfo)
+		assert.Equal(t, loaded.Models, stored.Models)
+		var auditCount int64
+		require.NoError(t, model.DB.Model(&model.AuditEventOutbox{}).Where("action = ?", "channel.multi_key_manage").Count(&auditCount).Error)
+		assert.Zero(t, auditCount)
+	})
 	for _, tc := range []struct {
 		name      string
 		selection MultiKeyModelSelection
@@ -4408,6 +4434,9 @@ func TestMultiKeyModelSyncPreviewAndApply(t *testing.T) {
 		{name: "stale allocation", selection: MultiKeyModelSelection{KeyEntryID: selected.KeyEntryID, Rev: selected.Rev + 1, Models: []string{"model-b"}}},
 		{name: "unfetched model", selection: MultiKeyModelSelection{KeyEntryID: selected.KeyEntryID, Rev: selected.Rev, Models: []string{"not-discovered"}}},
 		{name: "failed allocation", selection: MultiKeyModelSelection{KeyEntryID: preview.Data.Results[3].KeyEntryID, Rev: preview.Data.Results[3].Rev, Models: []string{"model-b"}}},
+		{name: "skipped allocation", selection: MultiKeyModelSelection{KeyEntryID: preview.Data.Results[1].KeyEntryID, Rev: preview.Data.Results[1].Rev, Models: []string{"model-a"}}},
+		{name: "empty selection", selection: MultiKeyModelSelection{KeyEntryID: selected.KeyEntryID, Rev: selected.Rev, Models: []string{}}},
+		{name: "another Key candidate", selection: MultiKeyModelSelection{KeyEntryID: selected.KeyEntryID, Rev: selected.Rev, Models: []string{"model-a"}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			rejected := postMultiKeyManage(t, rootID, MultiKeyManageRequest{ChannelId: channel.Id, Action: "sync_key_models", Apply: true,

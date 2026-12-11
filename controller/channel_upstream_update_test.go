@@ -860,7 +860,7 @@ func TestFetchModelsDraftMultiKeyReportsFailuresAndKeepsSuccessfulUnionCandidate
 	t.Run("structured draft credentials use the same boundaries as creation", func(t *testing.T) {
 		for _, tc := range []struct {
 			name string
-			key string
+			key  string
 			want []string
 		}{
 			{name: "Vertex object array", key: `[ {"project_id":"one","private_key":"first-secret"}, {"project_id":"two","private_key":"second-secret"} ]`, want: []string{`{"private_key":"first-secret","project_id":"one"}`, `{"private_key":"second-secret","project_id":"two"}`}},
@@ -906,9 +906,9 @@ func TestFetchModelsDraftMultiKeyReportsFailuresAndKeepsSuccessfulUnionCandidate
 func TestFetchModelsDraftCredentialParsingMatchesCreatedAllocations(t *testing.T) {
 	rootID := setupChannelCreateTest(t)
 	for _, tc := range []struct {
-		name string
+		name        string
 		channelType int
-		key string
+		key         string
 	}{
 		{name: "empty middle line", channelType: constant.ChannelTypeOpenAI, key: "alpha\n\nbeta"},
 		{name: "trimmed blank disabled allocation", channelType: constant.ChannelTypeOpenAI, key: "alpha\n \nbeta"},
@@ -933,7 +933,9 @@ func TestFetchModelsDraftCredentialParsingMatchesCreatedAllocations(t *testing.T
 			created := postAddChannel(t, rootID, common.RoleRootUser, string(create))
 			var creation struct {
 				Success bool `json:"success"`
-				Data struct { ID int `json:"id"` } `json:"data"`
+				Data    struct {
+					ID int `json:"id"`
+				} `json:"data"`
 			}
 			require.NoError(t, common.Unmarshal(created.Body.Bytes(), &creation))
 			require.True(t, creation.Success, created.Body.String())
@@ -952,7 +954,7 @@ func TestFetchModelsDraftCredentialParsingMatchesCreatedAllocations(t *testing.T
 			ctx.Request.Header.Set("Content-Type", "application/json")
 			FetchModels(ctx)
 			var preview struct {
-				Success bool `json:"success"`
+				Success bool                   `json:"success"`
 				Results []MultiKeyModelsResult `json:"results"`
 			}
 			require.NoError(t, common.Unmarshal(recorder.Body.Bytes(), &preview))
@@ -972,7 +974,9 @@ func TestFetchModelsDraftCredentialParsingMatchesCreatedAllocations(t *testing.T
 			}
 			require.Len(t, calls, len(wantCalls), "blank allocations never send an unauthenticated request")
 			actual := make([]string, 0, len(wantCalls))
-			for range wantCalls { actual = append(actual, <-calls) }
+			for range wantCalls {
+				actual = append(actual, <-calls)
+			}
 			assert.ElementsMatch(t, wantCalls, actual)
 		})
 	}

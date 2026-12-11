@@ -272,7 +272,7 @@ for (const width of [1440, 375]) {
       channelId = creation.data?.ids?.[0]
       expect(channelId).toBeGreaterThan(0)
       await expect(drawer).toHaveCount(0)
-      await page.getByPlaceholder('Filter by name, ID, or key...').fill(name)
+      await page.goto(`/channels/?filter=${encodeURIComponent(name)}`)
       const channelRow = page.getByRole('row').filter({ hasText: name })
       await expect(channelRow).toHaveCount(1)
       await channelRow.getByRole('button', { name: 'Open menu', exact: true }).click()
@@ -314,7 +314,7 @@ for (const width of [1440, 375]) {
       for (const [index, model] of ['alpha-model', 'beta-model'].entries()) {
         expect(saved.data?.keys[index]).toMatchObject({ id: keys[index].id, scope_mode: 'allowlist', models: [model] })
       }
-      await page.getByPlaceholder('Filter by name, ID, or key...').fill(name)
+      await page.goto(`/channels/?filter=${encodeURIComponent(name)}`)
       await channelRow.getByRole('button', { name: 'Open menu', exact: true }).click()
       await page.getByRole('menuitem', { name: 'Manage Keys', exact: true }).click()
       for (const [index, model] of ['alpha-model', 'beta-model'].entries()) {
