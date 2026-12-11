@@ -4468,6 +4468,56 @@ func TestMultiKeyModelSyncPreviewAndApply(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "allowlist", entry.ScopeMode)
 	assert.Equal(t, []string{"model-b"}, entry.KeyModels())
+	replay := postMultiKeyManage(t, rootID, MultiKeyManageRequest{ChannelId: channel.Id, Action: "sync_key_models", Apply: true,
+		ExpectedRevision: &preview.Data.Revision, PreviewToken: preview.Data.PreviewToken, ModelSelections: []MultiKeyModelSelection{selection}})
+	assert.Equal(t, http.StatusConflict, replay.Code, "a consumed preview cannot be applied twice")
+	afterReplay, err := model.GetChannelById(channel.Id, true)
+	require.NoError(t, err)
+	assert.Equal(t, loaded.ChannelInfo, afterReplay.ChannelInfo)
+	assert.Equal(t, loaded.KeyEntryRevisions, afterReplay.KeyEntryRevisions)
+
+	t.Run("one batch scopes distinct stable allocations and leaves unselected policies untouched", func(t *testing.T) {
+		mapping := `{"request-alias":"model-a"}`
+		source := &model.Channel{Name: t.Name(), Type: constant.ChannelTypeOpenAI, Key: "sk-alpha\nsk-beta\nsk-alpha\nsk-broken", Models: "manual,model-a,model-shared", Group: "default", BaseURL: &baseURL, ModelMapping: &mapping,
+			ChannelInfo: model.ChannelInfo{IsMultiKey: true, MultiKeySize: 4,
+				MultiKeyModels: map[int][]string{0: {"manual"}, 3: {"model-shared"}}, MultiKeyUsers: map[int]int{2: rootID}}}
+		require.NoError(t, source.Insert())
+		t.Cleanup(func() { require.NoError(t, source.Delete()) })
+		before, err := model.GetChannelById(source.Id, true)
+		require.NoError(t, err)
+		response := postMultiKeyManage(t, rootID, MultiKeyManageRequest{ChannelId: source.Id, Action: "sync_key_models"})
+		var sampled syncResponse
+		require.NoError(t, common.Unmarshal(response.Body.Bytes(), &sampled))
+		require.True(t, sampled.Success, response.Body.String())
+		require.Len(t, sampled.Data.Results, 4)
+		selections := []MultiKeyModelSelection{
+			{KeyEntryID: sampled.Data.Results[0].KeyEntryID, Rev: sampled.Data.Results[0].Rev, Models: []string{"model-a"}},
+			{KeyEntryID: sampled.Data.Results[1].KeyEntryID, Rev: sampled.Data.Results[1].Rev, Models: []string{"model-b"}},
+			{KeyEntryID: sampled.Data.Results[2].KeyEntryID, Rev: sampled.Data.Results[2].Rev, Models: []string{"model-shared"}},
+		}
+		response = postMultiKeyManage(t, rootID, MultiKeyManageRequest{ChannelId: source.Id, Action: "sync_key_models", Apply: true,
+			ExpectedRevision: &sampled.Data.Revision, PreviewToken: sampled.Data.PreviewToken, ModelSelections: selections})
+		var applied syncResponse
+		require.NoError(t, common.Unmarshal(response.Body.Bytes(), &applied))
+		require.True(t, applied.Success, response.Body.String())
+		stored, err := model.GetChannelById(source.Id, true)
+		require.NoError(t, err)
+		assert.Equal(t, before.KeyEntryIDs, stored.KeyEntryIDs, "equal credentials retain distinct allocation IDs")
+		assert.Equal(t, map[int][]string{0: {"manual", "model-a"}, 1: {"model-b"}, 2: {"model-shared"}, 3: {"model-shared"}}, stored.ChannelInfo.MultiKeyModels)
+		for _, index := range []int{0, 1, 2} {
+			entry, err := model.ChannelKeyEntryByID(source.Id, stored.KeyEntryIDs[index])
+			require.NoError(t, err)
+			assert.Equal(t, "allowlist", entry.ScopeMode)
+			assert.Equal(t, before.KeyEntryRevisions[index]+1, entry.ConfigRevision)
+		}
+		assert.Equal(t, before.KeyEntryRevisions[3], stored.KeyEntryRevisions[3], "the failed unselected Key's scope and revision stay unchanged")
+		assert.Equal(t, before.ChannelInfo.MultiKeyUsers, stored.ChannelInfo.MultiKeyUsers)
+		assert.Equal(t, mapping, stored.GetModelMapping())
+		assert.True(t, stored.KeyServesModel(0, "request-alias"), "mapping source assistance still follows the selected Key's capability")
+		assert.False(t, stored.KeyServesModel(1, "model-a"))
+		assert.False(t, stored.KeyServesModel(2, "model-a"), "equal credential text cannot merge two different selections")
+		assert.False(t, stored.KeyServesModel(3, "model-b"), "partial success does not grant the failed Key another Key's models")
+	})
 
 	for _, tc := range []struct {
 		name  string

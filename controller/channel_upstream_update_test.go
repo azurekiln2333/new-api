@@ -770,10 +770,36 @@ func TestFetchModelsDiscoversEveryDraftMultiKeyAndReturnsPerKeyCandidates(t *tes
 		assert.NotContains(t, recorder.Body.String(), credentials[i])
 	}
 	callsMu.Lock()
-	defer callsMu.Unlock()
 	assert.Equal(t, map[string]int{
 		credentials[0]: 1, credentials[1]: 1, credentials[2]: 2,
 	}, calls, "every supplied allocation is queried exactly once, even equal credentials")
+	callsMu.Unlock()
+	t.Run("draft positions match creation after empty lines", func(t *testing.T) {
+		payload, err := common.Marshal(map[string]any{
+			"base_url": server.URL, "type": constant.ChannelTypeOpenAI,
+			"key": "\n draft-alpha-credential \n\ndraft-beta-credential\n", "multi_key": true,
+		})
+		require.NoError(t, err)
+		recorder := httptest.NewRecorder()
+		ctx, _ := gin.CreateTestContext(recorder)
+		ctx.Request = httptest.NewRequest(http.MethodPost, "/api/channel/fetch_models", bytes.NewReader(payload))
+		ctx.Request.Header.Set("Content-Type", "application/json")
+		FetchModels(ctx)
+
+		var result struct {
+			Success bool                   `json:"success"`
+			Data    []string               `json:"data"`
+			Results []MultiKeyModelsResult `json:"results"`
+		}
+		require.NoError(t, common.Unmarshal(recorder.Body.Bytes(), &result))
+		require.True(t, result.Success, recorder.Body.String())
+		assert.Equal(t, []string{"model-alpha", "model-shared", "model-beta"}, result.Data)
+		require.Len(t, result.Results, 2, "creation drops empty input lines before assigning Key positions")
+		assert.Equal(t, 0, result.Results[0].KeyIndex)
+		assert.Equal(t, []string{"model-alpha", "model-shared"}, result.Results[0].Models)
+		assert.Equal(t, 1, result.Results[1].KeyIndex)
+		assert.Equal(t, []string{"model-beta", "model-shared"}, result.Results[1].Models)
+	})
 }
 
 func TestFetchModelsDraftMultiKeyReportsFailuresAndKeepsSuccessfulUnionCandidateOnly(t *testing.T) {
@@ -829,6 +855,125 @@ func TestFetchModelsDraftMultiKeyReportsFailuresAndKeepsSuccessfulUnionCandidate
 					assert.Equal(t, "Failed to fetch models", result.Results[i].Error)
 				}
 			}
+		})
+	}
+	t.Run("structured draft credentials use the same boundaries as creation", func(t *testing.T) {
+		for _, tc := range []struct {
+			name string
+			key string
+			want []string
+		}{
+			{name: "Vertex object array", key: `[ {"project_id":"one","private_key":"first-secret"}, {"project_id":"two","private_key":"second-secret"} ]`, want: []string{`{"private_key":"first-secret","project_id":"one"}`, `{"private_key":"second-secret","project_id":"two"}`}},
+			{name: "Vertex string and object array", key: `[" {\"project_id\":\"one\"} ", {"project_id":"two"}]`, want: []string{`{"project_id":"one"}`, `{"project_id":"two"}`}},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				seen := make(chan string, len(tc.want))
+				upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					seen <- strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
+					_, _ = w.Write([]byte(`{"data":[{"id":"vertex-candidate"}]}`))
+				}))
+				t.Cleanup(upstream.Close)
+				payload, err := common.Marshal(map[string]any{
+					"base_url": upstream.URL, "type": constant.ChannelTypeVertexAi,
+					"key": tc.key, "multi_key": true,
+				})
+				require.NoError(t, err)
+				recorder := httptest.NewRecorder()
+				ctx, _ := gin.CreateTestContext(recorder)
+				ctx.Request = httptest.NewRequest(http.MethodPost, "/api/channel/fetch_models", bytes.NewReader(payload))
+				ctx.Request.Header.Set("Content-Type", "application/json")
+				FetchModels(ctx)
+				var result struct {
+					Success bool                   `json:"success"`
+					Results []MultiKeyModelsResult `json:"results"`
+				}
+				require.NoError(t, common.Unmarshal(recorder.Body.Bytes(), &result))
+				require.True(t, result.Success, recorder.Body.String())
+				require.Len(t, result.Results, len(tc.want))
+				require.Len(t, seen, len(tc.want))
+				actual := make([]string, 0, len(tc.want))
+				for range tc.want {
+					actual = append(actual, <-seen)
+				}
+				assert.ElementsMatch(t, tc.want, actual, "JSON strings are unquoted and JSON objects are kept intact")
+				assert.NotContains(t, recorder.Body.String(), "first-secret")
+				assert.NotContains(t, recorder.Body.String(), "second-secret")
+			})
+		}
+	})
+}
+
+func TestFetchModelsDraftCredentialParsingMatchesCreatedAllocations(t *testing.T) {
+	rootID := setupChannelCreateTest(t)
+	for _, tc := range []struct {
+		name string
+		channelType int
+		key string
+	}{
+		{name: "empty middle line", channelType: constant.ChannelTypeOpenAI, key: "alpha\n\nbeta"},
+		{name: "trimmed blank disabled allocation", channelType: constant.ChannelTypeOpenAI, key: "alpha\n \nbeta"},
+		{name: "ordinary JSON array preserves legacy parsing", channelType: constant.ChannelTypeOpenAI, key: `["alpha","beta"]`},
+		{name: "Vertex JSON strings are unquoted", channelType: constant.ChannelTypeVertexAi, key: `[" {\"project_id\":\"one\"} ", {"project_id":"two"}]`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			calls := make(chan string, 8)
+			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				key := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
+				calls <- key
+				body, err := common.Marshal(map[string]any{"data": []map[string]string{{"id": "model:" + key}}})
+				require.NoError(t, err)
+				_, _ = w.Write(body)
+			}))
+			t.Cleanup(upstream.Close)
+			create, err := common.Marshal(AddChannelRequest{Mode: "multi_to_single", Channel: &model.Channel{
+				Name: t.Name(), Type: tc.channelType, Key: tc.key, BaseURL: &upstream.URL,
+				Other: `{"default":"us-central1"}`, Models: "manual", Group: "default", Status: common.ChannelStatusEnabled,
+			}})
+			require.NoError(t, err)
+			created := postAddChannel(t, rootID, common.RoleRootUser, string(create))
+			var creation struct {
+				Success bool `json:"success"`
+				Data struct { ID int `json:"id"` } `json:"data"`
+			}
+			require.NoError(t, common.Unmarshal(created.Body.Bytes(), &creation))
+			require.True(t, creation.Success, created.Body.String())
+			stored, err := model.GetChannelById(creation.Data.ID, true)
+			require.NoError(t, err)
+			t.Cleanup(func() { require.NoError(t, stored.Delete()) })
+			var entries []model.ChannelKeyEntry
+			require.NoError(t, model.DB.Where("channel_id = ? AND retired_at = 0", stored.Id).Order("position").Find(&entries).Error)
+			payload, err := common.Marshal(map[string]any{
+				"base_url": upstream.URL, "type": tc.channelType, "key": tc.key, "multi_key": true,
+			})
+			require.NoError(t, err)
+			recorder := httptest.NewRecorder()
+			ctx, _ := gin.CreateTestContext(recorder)
+			ctx.Request = httptest.NewRequest(http.MethodPost, "/api/channel/fetch_models", bytes.NewReader(payload))
+			ctx.Request.Header.Set("Content-Type", "application/json")
+			FetchModels(ctx)
+			var preview struct {
+				Success bool `json:"success"`
+				Results []MultiKeyModelsResult `json:"results"`
+			}
+			require.NoError(t, common.Unmarshal(recorder.Body.Bytes(), &preview))
+			require.True(t, preview.Success, recorder.Body.String())
+			require.Len(t, preview.Results, len(entries), "draft positions must describe the exact allocations creation will persist")
+			var wantCalls []string
+			for i, entry := range entries {
+				assert.Equal(t, i, preview.Results[i].KeyIndex)
+				if strings.TrimSpace(entry.Key) == "" {
+					assert.True(t, preview.Results[i].Skipped)
+					assert.Empty(t, preview.Results[i].Error)
+					continue
+				}
+				wantCalls = append(wantCalls, entry.Key)
+				assert.Equal(t, []string{"model:" + entry.Key}, preview.Results[i].Models)
+				assert.Empty(t, preview.Results[i].Error)
+			}
+			require.Len(t, calls, len(wantCalls), "blank allocations never send an unauthenticated request")
+			actual := make([]string, 0, len(wantCalls))
+			for range wantCalls { actual = append(actual, <-calls) }
+			assert.ElementsMatch(t, wantCalls, actual)
 		})
 	}
 }
