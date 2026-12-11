@@ -52,6 +52,24 @@ const auditRow = {
   other: null,
 } satisfies AuditRow
 
+const authenticationEvent = {
+  event_id: 'evt-auth-91',
+  user_id: 1,
+  username: 'root',
+  actor_role: 100,
+  created_at: 1788600600,
+  category: 'login',
+  action: 'auth.login',
+  auth_method: 'password',
+  ip: '198.51.100.7',
+  status: 401,
+  success: false,
+  outcome: 'failure',
+  request_id: 'req-auth-91',
+  content: 'Sign-in failed',
+  other: {},
+}
+
 const chainVerified = {
   supported: true,
   verifiable: true,
@@ -88,26 +106,35 @@ const payloads: Record<string, unknown> = {
     password_encryption_enabled: false,
   },
   '/api/security-audit/overview': {
+    range: '24h',
+    generated_at: 1788600600,
     total: 12,
-    last_24h: 3,
+    last_24h: { total: 3, success: 2, failure: 1 },
     high_risk: 1,
     chain_ok: true,
     chain_status: 'verified',
-    categories: [{ category: 'operation', count: 12 }],
+    categories: [
+      { category: 'operation', count: 12, success_count: 11, failure_count: 1 },
+    ],
+    failed_logins: 1,
     top_ips: [
       { ip: '198.51.100.7', count: 4, success_count: 3, failure_count: 1 },
     ],
-    recent_high_risk: [auditRow],
+    recent_high_risk: [authenticationEvent],
     coverage: {
       audit_window_start: 1788000000,
       audit_window_end: 1788600600,
       failed_logins_source: 'audit_logs',
       blocked_burst_source: 'request_error_logs',
+      country_source: '',
       coverage_started_at: 1788000000,
     },
   },
   '/api/security-audit/authentication': {
-    events: [auditRow],
+    events: [authenticationEvent],
+    total: 1,
+    page: 1,
+    page_size: 20,
     bursts: [
       {
         actor_user_id: 1,
@@ -116,11 +143,14 @@ const payloads: Record<string, unknown> = {
         count: 5,
         window_start: 1788600000,
         window_end: 1788600600,
-        event_ids: ['evt-91'],
+        event_ids: ['evt-auth-91'],
       },
     ],
   },
   '/api/security-audit/sensitive-changes': {
+    total: 1,
+    page: 1,
+    page_size: 20,
     changes: [
       {
         event_id: 'evt-91',
@@ -140,9 +170,10 @@ const payloads: Record<string, unknown> = {
     ],
   },
   '/api/security-audit/anomalies': {
+    generated_at: 1788600600,
     items: [
       {
-        id: 7,
+        id: 'new_ip_login:evt-auth-91',
         kind: 'new_ip_login',
         severity: 'high',
         first_seen: 1788600000,
@@ -150,9 +181,11 @@ const payloads: Record<string, unknown> = {
         username: 'root',
         ip: '198.51.100.7',
         count: 3,
+        subject: 'root',
         summary: 'Sign-in from an unseen IP address',
         status: 'open',
-        evidence_event_ids: ['evt-91'],
+        evidence_event_ids: ['evt-auth-91'],
+        request_ids: ['req-auth-91'],
       },
     ],
   },
@@ -164,9 +197,14 @@ function mockApi(overrides: Record<string, unknown> = {}) {
     if (value === undefined) throw new Error(`Unexpected GET ${url}`)
     if (value instanceof Error) throw value
     if (url === '/api/verify/methods') {
+      const params = config?.params
+      const scope =
+        typeof params === 'object' && params !== null && 'scope' in params
+          ? params.scope
+          : undefined
       return envelope({
         ...(value as Record<string, unknown>),
-        scope: config?.params?.scope,
+        scope,
       })
     }
     return envelope(value)
