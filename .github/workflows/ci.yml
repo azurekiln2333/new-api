@@ -1445,9 +1445,9 @@ jobs:
         working-directory: e2e/web
         run: bun run typecheck
 
-      - name: Install Chromium
+      - name: Install Chromium and mobile homepage WebKit
         working-directory: e2e/web
-        run: bunx playwright install --with-deps chromium
+        run: bunx playwright install --with-deps chromium webkit
 
       - name: Run subscription codes real-browser acceptance
         if: ${{ !cancelled() }}

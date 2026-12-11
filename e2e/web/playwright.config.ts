@@ -37,5 +37,11 @@ export default defineConfig({
       name: 'chromium',
       use: { browserName: 'chromium' },
     },
+    {
+      name: 'webkit-homepage-touch',
+      testMatch: 'homepage.spec.ts',
+      grep: /touch homepage/,
+      use: { browserName: 'webkit' },
+    },
   ],
 })
