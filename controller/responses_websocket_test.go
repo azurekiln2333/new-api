@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -326,8 +327,35 @@ type responsesWSBillingTest struct {
 	client       *websocket.Conn
 	done         chan struct{}
 	upstreamDone chan struct{}
+	downstreamClosed chan struct{}
 	connections  atomic.Int32
 	gatewayURL   string
+}
+
+// The first accepted connection is the fixture's actual WebSocket client.
+// Its physical close is an ordering barrier independent of close-frame writes.
+type responsesWSClientListener struct {
+	net.Listener
+	first atomic.Bool
+	closed chan struct{}
+}
+
+func (l *responsesWSClientListener) Accept() (net.Conn, error) {
+	connection, err := l.Listener.Accept()
+	if err != nil || !l.first.CompareAndSwap(false, true) { return connection, err }
+	return &responsesWSClientConnection{Conn: connection, closed: l.closed}, nil
+}
+
+type responsesWSClientConnection struct {
+	net.Conn
+	closed chan struct{}
+	once sync.Once
+}
+
+func (c *responsesWSClientConnection) Close() error {
+	err := c.Conn.Close()
+	c.once.Do(func() { close(c.closed) })
+	return err
 }
 
 func (fixture *responsesWSBillingTest) closeAndWait(t *testing.T) {
@@ -466,7 +494,10 @@ func newResponsesWSBillingTestWithHeaders(t *testing.T, expression string, handl
 		c.Set(common.RequestIdKey, "responses-http-billing")
 		Relay(c, types.RelayFormatOpenAIResponses)
 	})
-	gateway := httptest.NewServer(engine)
+	fixture.downstreamClosed = make(chan struct{})
+	gateway := httptest.NewUnstartedServer(engine)
+	gateway.Listener = &responsesWSClientListener{Listener: gateway.Listener, closed: fixture.downstreamClosed}
+	gateway.Start()
 	fixture.gatewayURL = gateway.URL
 	t.Cleanup(gateway.Close)
 	handshakeHeaders := headers.Clone()
@@ -879,6 +910,54 @@ func TestResponsesWebSocketDisconnectSettlesDeliveredOutputOnce(t *testing.T) {
 	keys, err := common.RDB.Keys(context.Background(), "perf:ws-billing:*").Result()
 	require.NoError(t, err)
 	assert.Empty(t, keys, "client cancellation must not affect model health")
+}
+
+// A21: network shutdown is immediate, but the owner survives until the real
+// response worker has left its terminal log/settlement boundary and cleaned up.
+func TestResponsesWebSocketCloseKeepsCapacityUntilTerminalWorkerCleanup(t *testing.T) {
+	fixture := newResponsesWSBillingTest(t, `tier("request", fixed(0.002))`, func(ws *websocket.Conn, _ *http.Request) {
+		if _, _, err := ws.ReadMessage(); err != nil { return }
+		terminal := `{"type":"response.completed","response":{"id":"worker-cleanup","status":"completed","usage":{"input_tokens":1000,"output_tokens":10,"total_tokens":1010}}}`
+		if err := ws.WriteMessage(websocket.TextMessage, []byte(terminal)); err != nil { return }
+		_, _, _ = ws.ReadMessage()
+	})
+	settings := fixture.channel.GetSetting()
+	settings.MaxConcurrentRequests = common.GetPointer(1)
+	fixture.channel.SetSetting(settings)
+	require.NoError(t, model.DB.Model(fixture.channel).Update("setting", fixture.channel.Setting).Error)
+	entered, release := make(chan struct{}), make(chan struct{})
+	var releaseOnce sync.Once
+	t.Cleanup(func() { releaseOnce.Do(func() { close(release) }); fixture.closeAndWait(t) })
+	var intercepted atomic.Bool
+	require.NoError(t, model.LOG_DB.Callback().Create().After("gorm:commit_or_rollback_transaction").Register("test:responses-worker-cleanup", func(tx *gorm.DB) {
+		if tx.Error == nil && tx.Statement.Table == "logs" && intercepted.CompareAndSwap(false, true) {
+			close(entered)
+			<-release
+		}
+	}))
+	t.Cleanup(func() { assert.NoError(t, model.LOG_DB.Callback().Create().Remove("test:responses-worker-cleanup")) })
+	require.NoError(t, fixture.client.WriteMessage(websocket.TextMessage, []byte(`{"type":"response.create","model":"ws-billing","input":"hi"}`)))
+	select { case <-entered: case <-time.After(3*time.Second): require.FailNow(t, "terminal worker never reached the real consume-log boundary") }
+	require.NoError(t, fixture.client.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.CloseNormalClosure, ""), time.Now().Add(time.Second)))
+	select { case <-fixture.upstreamDone: case <-time.After(3*time.Second): require.FailNow(t, "client close did not physically close upstream before worker join") }
+	select { case <-fixture.downstreamClosed: case <-time.After(3*time.Second): require.FailNow(t, "network shutdown waited for terminal worker cleanup") }
+	sample := service.ReadChannelConcurrency(context.Background(), []int{fixture.channel.Id})[fixture.channel.Id]
+	require.NotNil(t, sample.Current)
+	assert.Equal(t, 1, *sample.Current, "physical socket close must not release while terminal worker still owns settlement/context")
+	select { case <-fixture.done: require.FailNow(t, "session returned before terminal worker cleanup"); default: }
+	releaseOnce.Do(func() { close(release) })
+	fixture.closeAndWait(t)
+	sample = service.ReadChannelConcurrency(context.Background(), []int{fixture.channel.Id})[fixture.channel.Id]
+	require.NotNil(t, sample.Current)
+	assert.Zero(t, *sample.Current)
+	assertResponsesWSAccounting(t, fixture, []int{1000})
+	successor, apiErr := service.AcquireAllocationChannelCapacity(context.Background(), channelCapacityAllocationForTest(t, fixture.channel.Id, 0))
+	require.Nil(t, apiErr)
+	t.Cleanup(successor.Release)
+	fixture.closeAndWait(t)
+	sample = service.ReadChannelConcurrency(context.Background(), []int{fixture.channel.Id})[fixture.channel.Id]
+	require.NotNil(t, sample.Current)
+	assert.Equal(t, 1, *sample.Current, "repeated old-session cleanup cannot remove its successor")
 }
 
 func TestResponsesWebSocketCancelErrorDoesNotFinishActiveRequest(t *testing.T) {
