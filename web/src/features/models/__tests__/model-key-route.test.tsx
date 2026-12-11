@@ -1264,7 +1264,9 @@ test('the supplier filter lists only current-model suppliers by name and uses Ot
   ).not.toBeInTheDocument()
   await user.click(screen.getByRole('option', { name: 'Other' }))
   expect(screen.getByText('2 / 4 models')).toBeVisible()
-  expect(screen.getByRole('heading', { name: 'model-unassigned' })).toBeVisible()
+  expect(
+    screen.getByRole('heading', { name: 'model-unassigned' })
+  ).toBeVisible()
   expect(
     screen.getByRole('heading', { name: 'model-stale-vendor' })
   ).toBeVisible()
