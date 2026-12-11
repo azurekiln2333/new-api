@@ -20,17 +20,21 @@ import (
 	"github.com/QuantumNous/new-api/internal/testutil"
 	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/pkg/jsplugin"
 	relaychannel "github.com/QuantumNous/new-api/relay/channel"
 	openaichannel "github.com/QuantumNous/new-api/relay/channel/openai"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	relayconstant "github.com/QuantumNous/new-api/relay/constant"
 	"github.com/QuantumNous/new-api/relay/helper"
+	"github.com/QuantumNous/new-api/relay/requestplugin"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/relayconvert"
 	relaytypes "github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/service"
+	"github.com/QuantumNous/new-api/setting/config"
 	"github.com/QuantumNous/new-api/setting/model_setting"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
+	"github.com/QuantumNous/new-api/setting/request_plugin_setting"
 	hosttypes "github.com/QuantumNous/new-api/types"
 	"github.com/gin-gonic/gin"
 	"github.com/gorilla/websocket"
@@ -538,6 +542,250 @@ func TestKeyProtocolPassthroughKeepsOnlyNativeWireFormat(t *testing.T) {
 				})
 			}
 		}
+	}
+}
+
+func TestPassthroughHandlersPreserveWireAndRetryIsolation(t *testing.T) {
+	require.NoError(t, i18n.Init())
+	service.InitHttpClient()
+	testutil.UseInactiveChannelBudget(t)
+	settings := model_setting.GetGlobalSettings()
+	previous := *settings
+	settings.ChatCompletionsToResponsesPolicy.Enabled = false
+	t.Cleanup(func() { *settings = previous })
+	for _, tc := range []struct {
+		name, path, body string
+		channelType int
+	}{
+		{"chat", "/v1/chat/completions", `{ "model" : "m", "messages" : [{"role":"user","content":"line\n你好"}], "stream":false, "temperature":0, "vendor":{"keep":true} }`, constant.ChannelTypeOpenAI},
+		{"responses", "/v1/responses", `{ "model" : "m", "input" : "line\n你好", "stream":false, "store":false, "temperature":0, "vendor":{"keep":true} }`, constant.ChannelTypeOpenAI},
+		{"claude", "/v1/messages", `{ "model" : "m", "system":[{"type":"text","text":"client prompt"}], "messages":[{"role":"user","content":"line\n你好"}], "max_tokens":64, "stream":false, "temperature":0, "vendor":{"keep":true} }`, constant.ChannelTypeAnthropic},
+		{"gemini", "/v1beta/models/m:generateContent", `{ "systemInstruction":{"parts":[{"text":"client prompt"}]}, "contents":[{"role":"user","parts":[{"text":"line\n你好"}]}], "generationConfig":{"temperature":0}, "vendor":{"keep":true} }`, constant.ChannelTypeGemini},
+	} {
+		for _, global := range []bool{false, true} {
+			for _, canonical := range []bool{false, true} {
+				t.Run(tc.name+"/global="+strconv.FormatBool(global)+"/canonical="+strconv.FormatBool(canonical), func(t *testing.T) {
+					settings.PassThroughRequestEnabled = global
+					type capturedRequest struct {
+						body []byte
+						header http.Header
+					}
+					captured := make(chan capturedRequest, 2)
+					server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+						body, err := io.ReadAll(r.Body)
+						if err != nil {
+							http.Error(w, err.Error(), http.StatusBadRequest)
+							return
+						}
+						captured <- capturedRequest{body: body, header: r.Header.Clone()}
+						w.Header().Set("Content-Type", "application/json")
+						w.WriteHeader(http.StatusTeapot)
+						_, _ = io.WriteString(w, `{"error":{"message":"golden upstream reached","type":"test"}}`)
+					}))
+					defer server.Close()
+					c, _ := gin.CreateTestContext(httptest.NewRecorder())
+					c.Request = httptest.NewRequest(http.MethodPost, tc.path, strings.NewReader(tc.body))
+					c.Request.Header.Set("Content-Type", "application/json")
+					c.Request.Header.Set("X-Client-Golden", "client")
+					t.Cleanup(func() { common.CleanupBodyStorage(c) })
+					origin, wantBody := "m", tc.body
+					if canonical {
+						origin = "M"
+                        wantBody = strings.Replace(tc.body, `"m"`, `"M"`, 1)
+						common.SetContextKey(c, constant.ContextKeyRequestedModel, "m")
+					}
+					common.SetContextKey(c, constant.ContextKeyOriginalModel, origin)
+					common.SetContextKey(c, constant.ContextKeyChannelType, tc.channelType)
+					common.SetContextKey(c, constant.ContextKeyChannelBaseUrl, server.URL)
+					common.SetContextKey(c, constant.ContextKeyChannelKey, "upstream-key")
+					var request dto.Request
+					var run func(*gin.Context, *relaycommon.RelayInfo) *relaytypes.NewAPIError
+					var info *relaycommon.RelayInfo
+					switch tc.name {
+					case "responses":
+						req := &dto.OpenAIResponsesRequest{}
+						require.NoError(t, common.UnmarshalJsonStr(tc.body, req))
+						request, run, info = req, ResponsesHelper, relaycommon.GenRelayInfoResponses(c, req)
+					case "claude":
+						req := &dto.ClaudeRequest{}
+						require.NoError(t, common.UnmarshalJsonStr(tc.body, req))
+						request, run, info = req, ClaudeHelper, relaycommon.GenRelayInfoClaude(c, req)
+					case "gemini":
+						req := &dto.GeminiChatRequest{}
+						require.NoError(t, common.UnmarshalJsonStr(tc.body, req))
+						request, run, info = req, GeminiHelper, relaycommon.GenRelayInfoGemini(c, req)
+					default:
+						req := &dto.GeneralOpenAIRequest{}
+						require.NoError(t, common.UnmarshalJsonStr(tc.body, req))
+						request, run, info = req, TextHelper, relaycommon.GenRelayInfoOpenAI(c, req)
+					}
+					original, err := common.Marshal(request)
+					require.NoError(t, err)
+					for attempt := range 2 {
+						info.RetryIndex = attempt
+						channelSettings := dto.ChannelSettings{PassThroughBodyEnabled: !global}
+						if attempt == 0 {
+							channelSettings.SystemPrompt, channelSettings.SystemPromptOverride = "admin prompt", true
+							c.Set("model_mapping", `{"m":"mapped","M":"mapped"}`)
+							common.SetContextKey(c, constant.ContextKeyChannelParamOverride, map[string]any{"temperature": 0.9, "vendor": nil})
+							common.SetContextKey(c, constant.ContextKeyChannelHeaderOverride, map[string]any{"X-Golden": "configured", "X-Client-Golden": "{client_header:X-Client-Golden}"})
+						} else {
+							c.Set("model_mapping", "{}")
+							common.SetContextKey(c, constant.ContextKeyChannelParamOverride, map[string]any{})
+							common.SetContextKey(c, constant.ContextKeyChannelHeaderOverride, map[string]any{"X-Golden": "retry"})
+						}
+						common.SetContextKey(c, constant.ContextKeyChannelSetting, channelSettings)
+						apiErr := run(c, info)
+						require.NotNil(t, apiErr)
+						require.Equal(t, http.StatusTeapot, apiErr.StatusCode, apiErr.Error())
+						require.Len(t, captured, 1)
+						sent := <-captured
+						assert.Equal(t, wantBody, string(sent.body))
+						wantHeader := "configured"
+						if attempt == 1 {
+							wantHeader = "retry"
+						}
+						assert.Equal(t, wantHeader, sent.header.Get("X-Golden"))
+						if attempt == 0 {
+							assert.Equal(t, "client", sent.header.Get("X-Client-Golden"))
+						}
+						unchanged, err := common.Marshal(request)
+						require.NoError(t, err)
+						assert.Equal(t, original, unchanged, "attempt must not mutate parsed input")
+						storage, err := common.GetBodyStorage(c)
+						require.NoError(t, err)
+						stored, err := storage.Bytes()
+						require.NoError(t, err)
+						assert.Equal(t, tc.body, string(stored), "canonical patch must not leak into retry storage")
+					}
+				})
+			}
+		}
+	}
+}
+
+func TestTextHandlerPluginAndOverrideOrder(t *testing.T) {
+	require.NoError(t, i18n.Init())
+	service.InitHttpClient()
+	testutil.UseInactiveChannelBudget(t)
+	settings := model_setting.GetGlobalSettings()
+	previous := *settings
+	settings.PassThroughRequestEnabled = false
+	settings.ChatCompletionsToResponsesPolicy.Enabled = false
+	t.Cleanup(func() { *settings = previous })
+	source := `export const meta={apiVersion:1,key:"rp-r8-golden",name:"Relay golden",version:"1.0.0",author:{name:"Test"}};
+export function ingress(){return {action:"continue",effects:[{type:"json.patch",ops:[{op:"add",path:"/temperature",value:0}]}]};}
+export function outbound(){return {action:"continue",effects:[{type:"json.patch",ops:[{op:"add",path:"/outbound_tag",value:"plugin"}]},{type:"header.patch",set:{"X-Plugin-Golden":"plugin"}}]};}`
+	registered, err := jsplugin.DefaultRegistry.Register(source, jsplugin.Options{})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = jsplugin.DefaultRegistry.Unregister(registered.Meta.Key) })
+	saved := map[string]string{}
+	require.NoError(t, config.GlobalConfig.SaveToDB(func(key, value string) error { saved[key] = value; return nil }))
+	t.Cleanup(func() { require.NoError(t, config.GlobalConfig.LoadFromDB(saved)) })
+	require.NoError(t, config.GlobalConfig.LoadFromDB(map[string]string{request_plugin_setting.InstancesOption: `[{"id":"r8","name":"Relay golden","plugin":"rp-r8-golden","enabled":true,"global":true}]`}))
+	for _, passthrough := range []bool{false, true} {
+		t.Run(strconv.FormatBool(passthrough), func(t *testing.T) {
+			type capturedRequest struct { body []byte; header http.Header }
+			captured := make(chan capturedRequest, 1)
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				body, readErr := io.ReadAll(r.Body)
+				if readErr != nil { http.Error(w, readErr.Error(), http.StatusBadRequest); return }
+				captured <- capturedRequest{body: body, header: r.Header.Clone()}
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusTeapot)
+				_, _ = io.WriteString(w, `{"error":{"type":"test","message":"golden"}}`)
+			}))
+			defer server.Close()
+			const modelName = "gpt-4o@temperature:0.2"
+			const raw = `{"model":"`+modelName+`","messages":[{"role":"user","content":"hello"}],"service_tier":"auto","store":false}`
+			c, _ := gin.CreateTestContext(httptest.NewRecorder())
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(raw))
+			c.Request.Header.Set("Content-Type", "application/json")
+			t.Cleanup(func() { common.CleanupBodyStorage(c) })
+			common.SetContextKey(c, constant.ContextKeyOriginalModel, modelName)
+			common.SetContextKey(c, constant.ContextKeyChannelType, constant.ChannelTypeOpenAI)
+			common.SetContextKey(c, constant.ContextKeyChannelBaseUrl, server.URL)
+			common.SetContextKey(c, constant.ContextKeyChannelKey, "test-key")
+			common.SetContextKey(c, constant.ContextKeyChannelSetting, dto.ChannelSettings{PassThroughBodyEnabled: passthrough})
+			common.SetContextKey(c, constant.ContextKeyChannelOtherSetting, dto.ChannelOtherSettings{DisableStore: true})
+			common.SetContextKey(c, constant.ContextKeyChannelHeaderOverride, map[string]any{"X-Configured-Golden":"configured"})
+			common.SetContextKey(c, constant.ContextKeyChannelParamOverride, map[string]any{"operations": []any{map[string]any{"path":"outbound_tag","mode":"set","value":"channel"}}})
+			_, _, apiErr := requestplugin.Ingress(c, relaytypes.RelayFormatOpenAI)
+			require.Nil(t, apiErr)
+			storage, err := common.GetBodyStorage(c)
+			require.NoError(t, err)
+			patched, err := storage.Bytes()
+			require.NoError(t, err)
+			request := &dto.GeneralOpenAIRequest{}
+			require.NoError(t, common.Unmarshal(patched, request))
+			apiErr = TextHelper(c, relaycommon.GenRelayInfoOpenAI(c, request))
+			require.NotNil(t, apiErr)
+			require.Equal(t, http.StatusTeapot, apiErr.StatusCode, apiErr.Error())
+			require.Len(t, captured, 1)
+			sent := <-captured
+			assert.Equal(t, "configured", sent.header.Get("X-Configured-Golden"))
+			if passthrough {
+				assert.Equal(t, patched, sent.body)
+				assert.Empty(t, sent.header.Get("X-Plugin-Golden"))
+				return
+			}
+			var payload map[string]any
+			require.NoError(t, common.Unmarshal(sent.body, &payload))
+			assert.Equal(t, "gpt-4o", payload["model"])
+			assert.Equal(t, 0.2, payload["temperature"])
+			assert.Equal(t, "channel", payload["outbound_tag"], "channel override follows plugin body patch")
+			assert.NotContains(t, payload, "service_tier")
+			assert.NotContains(t, payload, "store")
+			assert.Equal(t, "plugin", sent.header.Get("X-Plugin-Golden"))
+		})
+	}
+}
+
+func BenchmarkPassthroughPrepareResponsesRequest(b *testing.B) {
+	settings := model_setting.GetGlobalSettings()
+	previous := *settings
+	settings.PassThroughRequestEnabled = false
+	b.Cleanup(func() { *settings = previous })
+	for _, size := range []int{256, 2500000} {
+		b.Run(strconv.Itoa(size)+"_bytes", func(b *testing.B) {
+			contexts := make([]*gin.Context, 10)
+			infos := make([]*relaycommon.RelayInfo, 10)
+			requests := make([]*dto.OpenAIResponsesRequest, 10)
+			for i := range contexts {
+				prefix := `{"model":"m","input":"` + string(rune('A'+i))
+				suffix := `","temperature":0,"store":false}`
+				body := prefix + strings.Repeat("x", size-len(prefix)-len(suffix)) + suffix
+				c, _ := gin.CreateTestContext(httptest.NewRecorder())
+				c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", strings.NewReader(body))
+				c.Request.Header.Set("Content-Type", "application/json")
+				common.SetContextKey(c, constant.ContextKeyOriginalModel, "m")
+				common.SetContextKey(c, constant.ContextKeyChannelType, constant.ChannelTypeOpenAI)
+				common.SetContextKey(c, constant.ContextKeyChannelSetting, dto.ChannelSettings{PassThroughBodyEnabled: true})
+				request := &dto.OpenAIResponsesRequest{}
+				require.NoError(b, common.UnmarshalJsonStr(body, request))
+				_, err := common.GetBodyStorage(c)
+				require.NoError(b, err)
+				b.Cleanup(func() { common.CleanupBodyStorage(c) })
+				contexts[i], requests[i], infos[i] = c, request, relaycommon.GenRelayInfoResponses(c, request)
+			}
+			b.ReportAllocs()
+			b.SetBytes(int64(size))
+			b.ResetTimer()
+			for i := range b.N {
+				index := i % len(contexts)
+				info := *infos[index]
+				_, body, closer, apiErr := PrepareResponsesRequest(contexts[index], &info, requests[index])
+				if apiErr != nil {
+					b.Fatal(apiErr)
+				}
+				if body.Size() != int64(size) {
+					b.Fatal("passthrough changed body size")
+				}
+				if err := closer.Close(); err != nil {
+					b.Fatal(err)
+				}
+			}
+		})
 	}
 }
 
