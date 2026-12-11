@@ -4,7 +4,23 @@ Category: **Account Pool Parity** (queued after `12-10-account-pool-channel` lan
 
 ## Goal
 
-Close the remaining account-pool platform and anti-ban gaps between `sub2api` and `new-api` (beyond `12-10-account-pool-channel`, which covers Claude and Codex OAuth first) so the user can retire `sub2api` completely.
+Close the remaining credential-import, account-pool platform, and anti-ban gaps between `sub2api` / `CLIProxyAPI (CPA)` and `new-api` (beyond `12-10-account-store`, `12-10-cpa-credentials`, and `12-10-account-pool-channel`) so the user can import all existing credentials and retire `sub2api` / migrate off CPA seamlessly.
+
+## Phase 0 — CPA Credential Import Compatibility (can land immediately after PR #97 & PR #101 merge)
+
+Reference source: `E:/MyNewProjects/OriginalProjects/CLIProxyAPI` (`internal/auth/{claude,codex,antigravity,kimi,xai}/token.go`, `internal/api/handlers/management/auth_files_crud.go:32`).
+
+1. **Offline CPA Auth-File Import (same Account Import dialog alongside sub2api JSON)**
+   - Accept single CPA auth `.json`, multi-file `.json` batch upload, or a `.zip` archive of CPA auth `.json` files (auto-detecting CPA format vs sub2api `DataPayload` by JSON shape, or explicit format selector).
+   - Map each CPA `type` cleanly into `accounts`:
+     - `claude` (`ClaudeTokenStorage`): `platform: "anthropic"`, `type: "oauth"`, mapping `access_token`, `refresh_token`, `id_token`, `expired` -> `expires_at`, and preserving `email`, `account_uuid`, `organization_uuid`, `organization_name`, `organization_type`, `rate_limit_tier`, `claude_device_ids` in `name` / `extra`.
+     - `codex` (`CodexTokenStorage`): `platform: "openai"`, `type: "oauth"`, mapping `access_token`, `refresh_token`, `id_token`, `account_id`, `expired` -> `expires_at`, and preserving `email`, `plan_type`, `siwc`, `use_siwc` in `name` / `extra`.
+     - `gemini` / `gemini-cli` / `antigravity` / `kimi` / `xai` and other CPA auth JSONs: map into corresponding platform + encrypted `credentials` + preserved `extra` metadata (without rejecting unknown platforms; ready for Phase 1 relay).
+   - Per-file validation & partial-success reporting (`DataImportResult`-style `account_created`, `account_failed`, `errors[]`) so one malformed file never aborts the batch; strict ZIP bomb / file-size / path-traversal guards.
+2. **One-Click Server-Side Import from Connected CPA Management API**
+   - In the Accounts page's **CPA** source tab (from `12-10-cpa-credentials`), let root select one or multiple CPA credentials and click **Import to Local Accounts**.
+   - Backend fetches raw JSON via CPA's `GET /v0/management/auth-files/download?name=<fileName>` using the encrypted server-side CPA key and feeds it directly into the same CPA importer.
+   - **OWASP ASVS security red line**: root-only, audited (`audit_logs` without credential values), strict filename traversal rejection, plaintext tokens NEVER returned to the browser or written to logs, requires fixed `CRYPTO_SECRET` / `SESSION_SECRET`.
 
 ## Phase 1 — Additional Subscription Account-Pool Platforms
 
@@ -48,6 +64,7 @@ Extend the `account_pool` channel architecture (`12-10-account-store` + `12-10-a
 
 ## Acceptance Criteria
 
+- [ ] Phase 0: CPA single/batch `.json` and `.zip` auth files (Claude, Codex, Gemini, Antigravity, Kimi, xAI, etc.) import cleanly into the Account Store alongside sub2api JSON; root can 1-click import selected CPA credentials server-side via `/v0/management/auth-files/download` with zero plaintext token exposure to browser/logs.
 - [ ] Phase 1 platforms (Gemini OAuth/CLI, Antigravity, Grok, Coding subscriptions) import, refresh tokens, display quotas on the Accounts page, and relay cleanly via `account_pool` channels.
 - [ ] Phase 2 TLS fingerprint profiles, client version sync, per-account session limits / message queue / window-aware scheduling / temp-unsched / 403-500 breakers / scheduled probes work with full unit + 3-DB + Playwright coverage.
 - [ ] Zero regressions on existing channels, billing, and tests in GitHub Actions.
