@@ -44,6 +44,7 @@ import { createInstance } from 'i18next'
 import { I18nextProvider } from 'react-i18next'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
+import { CacheStatsDialog } from '@/features/system-settings/general/channel-affinity/cache-stats-dialog'
 import { api } from '@/lib/api'
 import { formatLogQuota, formatNumber } from '@/lib/format'
 import { useAuthStore } from '@/stores/auth-store'
@@ -155,6 +156,31 @@ function renderCompactLogs(props: Parameters<typeof Fixture>[0] = {}) {
 
 const tableClients: QueryClient[] = []
 
+function AffinityLogTableFixture() {
+  const context = useUsageLogsContext()
+  const affinity = context.affinityTarget
+  return (
+    <>
+      <UsageLogsTable logCategory='common' />
+      <CacheStatsDialog
+        open={context.affinityDialogOpen}
+        onOpenChange={context.setAffinityDialogOpen}
+        target={
+          affinity
+            ? {
+                rule_name: affinity.rule_name || '',
+                using_group:
+                  affinity.using_group || affinity.selected_group || '',
+                key_hint: affinity.key_hint || '',
+                key_fp: affinity.key_fp || '',
+              }
+            : null
+        }
+      />
+    </>
+  )
+}
+
 async function renderLogTable(
   view: 'desktop' | 'compact' | 'card',
   records: UsageLog[] = [{ ...log, request_id: 'req-row-one' }]
@@ -179,8 +205,12 @@ async function renderLogTable(
     username: 'production-admin',
     role: 10,
   })
-  vi.spyOn(api, 'get').mockImplementation(async (url) => {
+  vi.spyOn(api, 'get').mockImplementation(async (url, config) => {
     let data: unknown = { quota: 0, rpm: 0, tpm: 0 }
+    if (url === '/api/log/channel_affinity_usage_cache') {
+      const params = (config?.params ?? {}) as Record<string, string>
+      data = { ...params, hit: 1, total: 2, window_seconds: 300 }
+    }
     if (url.startsWith('/api/log?')) {
       data = {
         items: records.map((record) => ({ ...record })),
@@ -204,7 +234,7 @@ async function renderLogTable(
   const logs = createRoute({
     getParentRoute: () => auth,
     path: '/usage-logs/$section',
-    component: () => <UsageLogsTable logCategory='common' />,
+    component: AffinityLogTableFixture,
     validateSearch: (search: Record<string, unknown>) => search,
   })
   const router = createRouter({
@@ -706,6 +736,10 @@ it.each([MOBILE_LOG_VIEW_MODES.CARD, MOBILE_LOG_VIEW_MODES.COMPACT])(
                 key_entry_id: '9007199254740993',
                 key_name: 'Administrator-only allocation',
                 key_remark: 'Administrator-only note',
+                channel_affinity: {
+                  rule_name: 'Administrator-only rule',
+                  key_fp: 'private-fp',
+                },
                 is_multi_key: true,
                 multi_key_index: 3,
               },
@@ -861,6 +895,186 @@ it('R25 retains desktop channel copying, retry inspection and log-row details wi
   const dialog = await screen.findByRole('dialog', { name: /^Log Details/ })
   expect(within(dialog).getByText('r25-retained-actions')).toBeVisible()
 })
+
+it.each([
+  {
+    view: 'desktop',
+    field: 'Chinese Name',
+    name: '界'.repeat(255),
+    remark: 'Unused note',
+    label: '界'.repeat(255),
+  },
+  {
+    view: 'desktop',
+    field: 'Latin Remark',
+    name: '',
+    remark: 'X'.repeat(255),
+    label: 'X'.repeat(255),
+  },
+  { view: 'desktop', field: 'index', name: '', remark: '', label: '3' },
+  {
+    view: 'compact',
+    field: 'Chinese Name',
+    name: '界'.repeat(255),
+    remark: '',
+    label: '界'.repeat(255),
+  },
+  {
+    view: 'card',
+    field: 'Chinese Name',
+    name: '界'.repeat(255),
+    remark: '',
+    label: '界'.repeat(255),
+  },
+] as const)(
+  'R47 places affinity before the recorded $field label in $view',
+  async (testCase) => {
+    const user = userEvent.setup()
+    const affinity = {
+      rule_name: 'R47 session rule',
+      selected_group: 'enterprise-production',
+      key_hint: 'safe-hint',
+      key_fp: 'r47-fingerprint',
+    }
+    const { row } = await renderLogTable(testCase.view, [
+      {
+        ...log,
+        other: JSON.stringify({
+          admin_info: {
+            key_entry_id: '9007199254740993',
+            key_name: testCase.name,
+            key_remark: testCase.remark,
+            is_multi_key: true,
+            multi_key_index: 3,
+            channel_affinity: affinity,
+            use_channel: [118, 82, 372],
+          },
+        }),
+      },
+    ])
+    let display = row
+    if (testCase.view === 'compact') {
+      await user.click(within(row).getByRole('button', { expanded: false }))
+      await user.click(within(row).getByText('Full details'))
+    }
+    if (testCase.view !== 'desktop') {
+      await user.click(within(row).getByRole('button', { name: /^Channel:/ }))
+      display = await screen.findByRole('dialog', { name: 'Channel' })
+      expect(display.textContent).toContain(testCase.label)
+    }
+    const key = within(display).getByLabelText(`Key ${testCase.label}`)
+    const icon = display.querySelector('svg.lucide-sparkles')
+    const indicator = icon?.closest('button')
+    if (!indicator) {
+      throw new Error('The recorded affinity must expose its action')
+    }
+    expect(
+      Boolean(
+        indicator.compareDocumentPosition(key) &
+          Node.DOCUMENT_POSITION_FOLLOWING
+      ),
+      'The affinity action must precede the Key name, including long-name and fallback labels'
+    ).toBe(true)
+    expect(indicator).toHaveClass('shrink-0')
+    expect(indicator).not.toHaveClass('absolute')
+    expect(indicator).toHaveAccessibleName('Channel Affinity')
+    expect(key).toBeVisible()
+    expect(within(key).getByText(testCase.label)).toHaveClass('truncate')
+    expect(key).toHaveAttribute('title', testCase.label)
+
+    await user.click(indicator)
+    const stats = await screen.findByRole('dialog', {
+      name: 'Channel Affinity: Upstream Cache Hit',
+    })
+    expect(within(stats).getByText(affinity.rule_name)).toBeVisible()
+    expect(within(stats).getByText(affinity.selected_group)).toBeVisible()
+    expect(within(stats).getByText(affinity.key_fp)).toBeVisible()
+    expect(api.get).toHaveBeenCalledWith(
+      '/api/log/channel_affinity_usage_cache',
+      {
+        params: {
+          rule_name: affinity.rule_name,
+          using_group: affinity.selected_group,
+          key_hint: affinity.key_hint,
+          key_fp: affinity.key_fp,
+        },
+        disableDuplicate: true,
+      }
+    )
+    expect(
+      screen.queryByRole('dialog', { name: /^Log Details/ })
+    ).not.toBeInTheDocument()
+  }
+)
+
+it('R47 keeps affinity keyboard activation, channel copying and retry inspection independent of row details', async () => {
+  const user = userEvent.setup()
+  const copy = vi.spyOn(navigator.clipboard, 'writeText').mockResolvedValue()
+  const { row } = await renderLogTable('desktop', [
+    {
+      ...log,
+      other: JSON.stringify({
+        admin_info: {
+          key_name: 'Named account',
+          channel_affinity: {
+            rule_name: 'Keyboard rule',
+            using_group: 'default',
+            key_fp: 'keyboard-fp',
+          },
+          use_channel: [118, 82, 372],
+        },
+      }),
+    },
+  ])
+  const indicator = within(row).getByRole('button', { name: 'Channel Affinity' })
+  act(() => indicator.focus())
+  await user.keyboard('{Enter}')
+  const stats = await screen.findByRole('dialog', {
+    name: 'Channel Affinity: Upstream Cache Hit',
+  })
+  expect(within(stats).getByText('Keyboard rule')).toBeVisible()
+  expect(
+    screen.queryByRole('dialog', { name: /^Log Details/ })
+  ).not.toBeInTheDocument()
+  await user.keyboard('{Escape}')
+  await waitFor(() => expect(stats).not.toBeInTheDocument())
+  await user.click(within(row).getByTitle('Click to copy: 372'))
+  expect(copy).toHaveBeenCalledWith('372')
+  await user.click(within(row).getByRole('button', { name: 'Retry Chain' }))
+  expect(await screen.findByText('118 → 82 → 372')).toBeVisible()
+  expect(
+    screen.queryByRole('dialog', { name: /^Log Details/ })
+  ).not.toBeInTheDocument()
+})
+
+it.each([false, true])(
+  'R47 retains a channel affinity action without inventing an unnamed single-Key label (affinity=%s)',
+  (hasAffinity) => {
+    renderLogs({
+      columnId: 'channel',
+      logs: [
+        {
+          ...log,
+          other: JSON.stringify({
+            admin_info: hasAffinity
+              ? {
+                  channel_affinity: {
+                    rule_name: 'Single-Key rule',
+                    key_fp: 'single-fp',
+                  },
+                }
+              : {},
+          }),
+        },
+      ],
+    })
+    expect(screen.queryByLabelText(/^Key /)).not.toBeInTheDocument()
+    expect(document.querySelectorAll('svg.lucide-sparkles')).toHaveLength(
+      hasAffinity ? 1 : 0
+    )
+    expect(screen.getByText('#372')).toBeVisible()
+  }
+)
 
 it('opens long channel text on tap and copies the complete value', async () => {
   const user = userEvent.setup()
