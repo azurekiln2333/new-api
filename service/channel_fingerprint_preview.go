@@ -7,6 +7,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/pkg/lmfp"
@@ -268,6 +269,7 @@ func RetryChannelFingerprintProbe(parent context.Context, ownerID int, previewID
 	job.retryAccepted[key] = true
 	job.Revision++
 	job.RequestBudget++
+	job.scoring = false
 	job.State, job.Error, job.Analysis, job.FinishedAt = "running", "", nil, 0
 	// Retain successful samples and all prior spend. Only this slot is reset.
 	old := job.Probes[index]
@@ -275,9 +277,205 @@ func RetryChannelFingerprintProbe(parent context.Context, ownerID int, previewID
 		ID: old.ID, Prompt: old.Prompt, PromptTruncated: old.PromptTruncated,
 		ExpectedCount: old.ExpectedCount, Attempt: old.Attempt, State: "queued",
 	}
+	// A retried failed sample cannot retain scoring evidence from an earlier
+	// manual replacement; successful sibling evidence remains unchanged.
+	if index < len(job.replies) {
+		job.replies[index] = lmfp.Reply{}
+	}
 	detector, timeout := job.detector, job.probeTimeout
 	job.mu.Unlock()
 	go runFingerprintProbes(runCtx, job, preview.challenges, []int{index}, detector, probe, timeout)
+	return job.snapshot(), nil
+}
+
+// GetChannelFingerprintPreview restores only the authenticated owner's retained
+// preview and accepted evidence. It never starts or retries upstream work.
+func GetChannelFingerprintPreview(ownerID, channelID int, previewID string) (*FingerprintPreview, *FingerprintJob, error) {
+	registry := &fingerprintPreviews
+	registry.mu.Lock()
+	defer registry.mu.Unlock()
+	registry.expireLocked()
+	preview := registry.previews[previewID]
+	if preview == nil || ownerID <= 0 || preview.ownerID != ownerID || preview.request.ChannelID != channelID {
+		return nil, nil, ErrFingerprintPreviewUnavailable
+	}
+	var job *FingerprintJob
+	if preview.jobID != "" {
+		var err error
+		job, err = GetChannelFingerprint(preview.jobID)
+		if err != nil {
+			return nil, nil, ErrFingerprintPreviewUnavailable
+		}
+	}
+	return preview.snapshot(previewID), job, nil
+}
+
+// SubmitChannelFingerprintReply publishes bounded local scoring evidence only.
+// No prober, admission lease, usage report or settlement exists on this path.
+func SubmitChannelFingerprintReply(ctx context.Context, ownerID int, previewID, probeID string, expectedRevision int, request FingerprintRequest, selection FingerprintKeySelection, reply FingerprintProbeResult) (*FingerprintJob, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if expectedRevision < 0 || !utf8.ValidString(reply.Text) || strings.TrimSpace(reply.Text) == "" ||
+		utf8.RuneCountInString(reply.Text) > fingerprintProbeTextMaxRunes || strings.ContainsRune(reply.Text, '\x00') {
+		return nil, errors.New("Invalid parameters")
+	}
+	registry := &fingerprintPreviews
+	registry.mu.Lock()
+	defer registry.mu.Unlock()
+	registry.expireLocked()
+	preview := registry.previews[previewID]
+	if preview == nil || ownerID <= 0 || preview.ownerID != ownerID ||
+		!sameFingerprintPreviewContext(preview.request, preview.selection, request, selection) {
+		return nil, ErrFingerprintPreviewUnavailable
+	}
+	index := -1
+	for i, challenge := range preview.challenges {
+		if challenge.ID == probeID {
+			index = i
+			break
+		}
+	}
+	if index < 0 {
+		return nil, errors.New("Invalid parameters")
+	}
+	jobs := &fingerprintJobs
+	jobs.mu.Lock()
+	jobs.expireLocked()
+	job := jobs.jobs[preview.jobID]
+	jobs.mu.Unlock()
+	if preview.jobID != "" && job == nil {
+		return nil, ErrFingerprintPreviewUnavailable
+	}
+	if job == nil && expectedRevision != 0 {
+		return nil, errors.New("fingerprint evidence changed, reload and retry")
+	}
+	if job != nil {
+		job.mu.Lock()
+		if job.Revision != expectedRevision || index >= len(job.Probes) || (job.scoring || job.cancelled) && job.FinishedAt == 0 ||
+			job.FinishedAt == 0 && (job.Probes[index].State == "running" || job.Probes[index].State == "queued") {
+			job.mu.Unlock()
+			return nil, errors.New("fingerprint evidence changed, reload and retry")
+		}
+		if job.FinishedAt != 0 {
+			select {
+			case <-job.done:
+			default:
+				job.mu.Unlock()
+				return nil, errors.New("fingerprint evidence changed, reload and retry")
+			}
+		}
+		job.mu.Unlock()
+	}
+	var detector *lmfp.Detector
+	if job != nil {
+		detector = job.detector
+	} else {
+		var err error
+		detector, err = loadFingerprintDetector(ctx)
+		if err != nil {
+			return nil, ErrFingerprintDataNotConfigured
+		}
+	}
+	if detector == nil {
+		return nil, ErrFingerprintDataNotConfigured
+	}
+	fresh := job == nil
+	if fresh {
+		job = &FingerprintJob{
+			ID: common.GetUUID(), ChannelID: preview.request.ChannelID,
+			ChannelName: preview.request.ChannelName, Model: preview.request.Model, Endpoint: preview.request.Endpoint,
+			Probes: make([]FingerprintProbe, len(preview.challenges)),
+			RequestBudget: len(preview.challenges), TokenBudget: fingerprintDefaultTokenBudget,
+			DetectorVer: detector.Version(), BankSHA256: firstChecksum(detector), DetectorSHA256: secondChecksum(detector),
+			Attribution: lmfp.AttributionNotice, Limitation: lmfp.LimitationNotice,
+			StartedAt: jobs.now().UnixMilli(), cancel: func() {}, done: make(chan struct{}),
+			replies: make([]lmfp.Reply, len(preview.challenges)), detector: detector,
+			probeTimeout: time.Duration(min(max(common.GetEnvOrDefault("FINGERPRINT_PROBE_TIMEOUT_SECONDS", fingerprintDefaultProbeTimeoutSeconds), 1), fingerprintMaxProbeTimeoutSeconds)) * time.Second,
+		}
+		for i, challenge := range preview.challenges {
+			job.Probes[i] = FingerprintProbe{ID: challenge.ID, Prompt: challenge.Prompt, ExpectedCount: challenge.ExpectedCount, State: "queued"}
+		}
+	}
+	job.mu.Lock()
+	// The worker can advance a queued sample or begin final scoring while the
+	// detector loads; take a bounded evidence snapshot before scoring.
+	if !fresh && (job.Revision != expectedRevision || (job.scoring || job.cancelled) && job.FinishedAt == 0 ||
+		job.FinishedAt == 0 && (job.Probes[index].State == "running" || job.Probes[index].State == "queued")) {
+		job.mu.Unlock()
+		return nil, errors.New("fingerprint evidence changed, reload and retry")
+	}
+	previousReplies := append([]lmfp.Reply(nil), job.replies...)
+	nextReplies := append([]lmfp.Reply(nil), previousReplies...)
+	if len(nextReplies) != len(job.Probes) {
+		nextReplies = make([]lmfp.Reply, len(job.Probes))
+		copy(nextReplies, job.replies)
+	}
+	nextReplies[index] = lmfp.Reply{Text: reply.Text, ExpectedCount: preview.challenges[index].ExpectedCount}
+	evidence := make([]lmfp.Reply, 0, len(nextReplies))
+	for _, sample := range nextReplies {
+		if sample.Text != "" {
+			evidence = append(evidence, sample)
+		}
+	}
+	expectedJobRevision, expectedFinishedAt, expectedCancelled := job.Revision, job.FinishedAt, job.cancelled
+	job.mu.Unlock()
+	analysis, err := detector.Analyze(evidence)
+	if err != nil {
+		return nil, ErrFingerprintDataNotConfigured
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	jobs.mu.Lock()
+	defer jobs.mu.Unlock()
+	if !fresh && jobs.jobs[preview.jobID] != job {
+		return nil, ErrFingerprintPreviewUnavailable
+	}
+	job.mu.Lock()
+	if !fresh && (job.Revision != expectedJobRevision || job.FinishedAt != expectedFinishedAt || job.cancelled != expectedCancelled ||
+		(job.scoring || job.cancelled) && job.FinishedAt == 0 ||
+		job.FinishedAt == 0 && (job.Probes[index].State == "running" || job.Probes[index].State == "queued") ||
+		len(job.replies) != len(previousReplies)) {
+		job.mu.Unlock()
+		return nil, errors.New("fingerprint evidence changed, reload and retry")
+	}
+	for i := range previousReplies {
+		if i >= len(job.replies) || job.replies[i] != previousReplies[i] {
+			job.mu.Unlock()
+			return nil, errors.New("fingerprint evidence changed, reload and retry")
+		}
+	}
+	// Preserve all spend, per-sample usage, attempts and accepted retry keys.
+	// Manual text replaces evidence, never an upstream accounting fact.
+	sample := &job.Probes[index]
+	sample.Output, sample.OutputTruncated = reply.Text, false
+	sample.ParsedCount, sample.State, sample.Error, sample.Source = reply.ParsedCount, "complete", "", "manual"
+	job.replies, job.Analysis = nextReplies, analysis
+	job.Revision++
+	// Replacing evidence does not replenish paid retry grants. In particular,
+	// preserve the private cancellation fence even when local scoring completes.
+	if fresh || job.FinishedAt != 0 {
+		if !strings.HasPrefix(job.Error, "Stopped before reaching ") {
+			job.Error = ""
+		}
+		job.State = "inconclusive"
+		if len(analysis.Results) > 0 {
+			job.State = "completed"
+		}
+		job.FinishedAt = jobs.now().UnixMilli()
+	}
+	if fresh {
+		close(job.done)
+		jobs.jobs[job.ID] = job
+		preview.jobID = job.ID
+	}
+	finishedAt := job.FinishedAt
+	job.mu.Unlock()
+	if finishedAt != 0 {
+		preview.expiresAt = time.UnixMilli(finishedAt).Add(fingerprintJobTTL)
+	}
+	jobs.trimLocked()
 	return job.snapshot(), nil
 }
 

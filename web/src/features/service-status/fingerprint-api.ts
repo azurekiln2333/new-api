@@ -41,7 +41,10 @@ export interface FingerprintProbe {
   started_at?: number
   finished_at?: number
   timeout_seconds?: number
+  /** True only when the server permits another paid attempt for this failed sample. */
   retry_allowed?: boolean
+  retry_reason?: string
+  source?: 'manual'
 }
 
 export interface FingerprintCandidate {
@@ -112,7 +115,48 @@ export interface StartFingerprintPayload extends FingerprintContext {
 
 export interface RetryFingerprintPayload extends StartFingerprintPayload {
   probe_id: string
+  /** The existing retry endpoint accepts the original dispatched attempt (1). */
   expected_attempt: number
+}
+
+export interface FingerprintReplyPayload extends StartFingerprintPayload {
+  probe_id: string
+  text: string
+  expected_revision: number
+}
+
+export async function getChannelFingerprintPreview(
+  channelId: number,
+  previewId: string,
+  signal?: AbortSignal
+): Promise<{ preview: FingerprintPreview; job: FingerprintJob | null }> {
+  const response = await api.get<{
+    success: boolean
+    data: { preview: FingerprintPreview; job: FingerprintJob | null }
+  }>(`/api/channel/${channelId}/fingerprint/preview/${encodeURIComponent(previewId)}`, { signal })
+  const restored = requireServerSuccess(response.data).data
+  if (!restored?.preview || restored.preview.channel_id !== channelId || restored.preview.preview_id !== previewId ||
+    !Array.isArray(restored.preview.probes) || restored.preview.probes.length !== 3) {
+    throw new Error('fingerprint preview is unavailable or expired')
+  }
+  return restored
+}
+
+export async function submitChannelFingerprintReply(
+  channelId: number,
+  payload: FingerprintReplyPayload,
+  signal?: AbortSignal
+): Promise<FingerprintJob> {
+  const response = await api.post<{ success: boolean; data: FingerprintJob }>(
+    `/api/channel/${channelId}/fingerprint/reply`, payload, { signal }
+  )
+  const scored = requireServerSuccess(response.data).data
+  if (!scored || scored.channel_id !== channelId || scored.model !== payload.model ||
+    scored.revision !== payload.expected_revision + 1 || !Array.isArray(scored.probes) ||
+    !scored.probes.some((sample) => sample.id === payload.probe_id && sample.source === 'manual' && sample.output === payload.text)) {
+    throw new Error('Invalid response')
+  }
+  return scored
 }
 
 export interface FingerprintChannel {
