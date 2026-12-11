@@ -24,6 +24,140 @@ import { apiRequest } from './helpers/api'
 import { loginAsRoot } from './helpers/auth'
 
 for (const width of [1440, 375]) {
+  test(`disabled-Key visibility keeps the full saved route when dragging at ${width}px`, async ({ page }, testInfo) => {
+    test.setTimeout(120_000)
+    await page.setViewportSize({ width, height: 1000 })
+    await loginAsRoot(page)
+    const model = `r49-routing-${randomUUID().slice(0, 8)}`
+    const channels: number[] = []
+    type RouteOrder = {
+      model: string
+      group: string
+      custom: boolean
+      revision: string
+      items: Array<{ entry_id: string; key_name: string; key_status: number; channel_status: number }>
+    }
+    try {
+      const primary = await apiRequest<{ ids: number[] }>(page, '/api/channel/', {
+        method: 'POST',
+        data: {
+          mode: 'multi_to_single', multi_key_mode: 'random',
+          channel: {
+            type: 1, name: `${model}-primary`, status: 1, group: 'default', models: model, priority: 100,
+            key: 'r49-h0\nr49-a\nr49-h1\nr49-b\nr49-c',
+            channel_info: { multi_key_status_list: { '0': 2, '2': 3 } },
+          },
+        },
+      })
+      const primaryID = primary.data?.ids[0]
+      if (!primaryID) throw new Error('The R49 primary channel was not created')
+      channels.push(primaryID)
+      const secondary = await apiRequest<{ ids: number[] }>(page, '/api/channel/', {
+        method: 'POST',
+        data: { mode: 'single', channel: {
+          type: 1, name: `${model}-disabled`, status: 2, group: 'default', models: model, priority: 10, key: 'r49-h2',
+        } },
+      })
+      const secondaryID = secondary.data?.ids[0]
+      if (!secondaryID) throw new Error('The R49 disabled channel was not created')
+      channels.push(secondaryID)
+      for (const [channelID, names] of [[primaryID, ['H0', 'A', 'H1', 'B', 'C']], [secondaryID, ['H2']]] as const) {
+        const keys = await apiRequest<{ keys: Array<{ id: string; rev: number }> }>(page, '/api/channel/multi_key/manage', {
+          method: 'POST', data: { channel_id: channelID, action: 'get_key_status', page_size: 100 },
+        })
+        expect(keys.data?.keys).toHaveLength(names.length)
+        if (!keys.data) throw new Error('The R49 stable allocations were not returned')
+        for (const [index, key] of keys.data.keys.entries()) {
+          await apiRequest(page, '/api/channel/multi_key/manage', {
+            method: 'POST', data: { channel_id: channelID, action: 'set_key_name', key_entry_id: key.id, expected_rev: key.rev, name: names[index] },
+          })
+        }
+      }
+      const initial = await apiRequest<RouteOrder>(page, '/api/channel/model_key_route/order', { params: { model, group: 'default' } })
+      if (!initial.data) throw new Error('The R49 route was not returned')
+      expect(initial.data.items.map((item) => item.key_name)).toEqual(['H0', 'A', 'H1', 'B', 'C', 'H2'])
+      expect(initial.data.items.map((item) => [item.channel_status, item.key_status]))
+        .toEqual([[1, 2], [1, 1], [1, 3], [1, 1], [1, 1], [2, 1]])
+      const allIDs = initial.data.items.map((item) => item.entry_id)
+      const [h0, a, h1, b, c, h2] = allIDs
+      const saved = await apiRequest<RouteOrder>(page, '/api/channel/model_key_route/order', {
+        method: 'POST', data: { model, group: 'default', revision: initial.data.revision, entry_ids: allIDs },
+      })
+      if (!saved.data) throw new Error('The R49 custom route was not saved')
+      let routeWrites = 0
+      page.on('request', (request) => {
+        if (new URL(request.url()).pathname === '/api/channel/model_key_route/order' && request.method() === 'POST') routeWrites++
+      })
+      await page.goto('/models/routing')
+      const visibility = page.getByRole('switch', { name: 'Show disabled Keys', exact: true })
+      await expect(visibility).not.toBeChecked()
+      await page.getByRole('searchbox', { name: 'Search models...', exact: true }).fill(model)
+      const card = page.getByRole('article', { name: model, exact: true })
+      await card.getByRole('button', { name: `Expand Keys for ${model}`, exact: true }).click()
+      const list = card.getByRole('list', { name: `Keys for ${model}`, exact: true })
+      await expect(list.getByRole('listitem')).toHaveCount(3)
+      expect(await list.getByRole('listitem').evaluateAll((items) => items.map((item) => item.getAttribute('data-route-entry-id'))))
+        .toEqual([a, b, c])
+      await visibility.click()
+      await expect(list.getByRole('listitem')).toHaveCount(6)
+      for (const [id, reason] of [[h0, 'Key disabled (manual)'], [h1, 'Key auto-disabled'], [h2, 'Channel disabled']]) {
+        const disabled = list.locator(`[data-route-entry-id="${id}"]`)
+        await expect(disabled.getByText(reason, { exact: true })).toBeVisible()
+        const enabled = list.locator(`[data-route-entry-id="${a}"]`)
+        expect(await disabled.evaluate((element) => getComputedStyle(element).backgroundColor))
+          .not.toBe(await enabled.evaluate((element) => getComputedStyle(element).backgroundColor))
+      }
+      expect(await list.getByRole('listitem').evaluateAll((items) => items.map((item) => item.getAttribute('data-route-entry-id')))).toEqual(allIDs)
+      const unchanged = await apiRequest<RouteOrder>(page, '/api/channel/model_key_route/order', { params: { model, group: 'default' } })
+      expect(unchanged.data).toEqual(saved.data)
+      expect(routeWrites).toBe(0)
+      await page.reload()
+      await expect(visibility).toBeChecked()
+      await page.getByRole('searchbox', { name: 'Search models...', exact: true }).fill(model)
+      await card.getByRole('button', { name: `Expand Keys for ${model}`, exact: true }).click()
+      await expect(list.getByRole('listitem')).toHaveCount(6)
+      await visibility.click()
+      await expect(list.getByRole('listitem')).toHaveCount(3)
+      const source = list.getByRole('button', { name: 'Reorder Key A', exact: true })
+      const target = list.locator(`[data-route-entry-id="${c}"]`)
+      await source.scrollIntoViewIfNeeded()
+      const from = await source.boundingBox()
+      if (!from) throw new Error('The R49 drag handle has no geometry')
+      const saveResponse = page.waitForResponse((response) => new URL(response.url()).pathname === '/api/channel/model_key_route/order' && response.request().method() === 'POST')
+      await page.mouse.move(from.x + from.width / 2, from.y + from.height / 2)
+      await page.mouse.down()
+      await target.scrollIntoViewIfNeeded()
+      const to = await target.boundingBox()
+      if (!to) throw new Error('The R49 drop target has no geometry')
+      await page.mouse.move(to.x + to.width * 0.75, to.y + to.height / 2, { steps: 8 })
+      await page.mouse.up()
+      const response = await saveResponse
+      expect(response.ok()).toBe(true)
+      // [H0,A,H1,B,C,H2] -> [H0,H1,B,C,A,H2], not visible-slot swapping.
+      const expected = [h0, h1, b, c, a, h2]
+      expect(response.request().postDataJSON()).toEqual({ model, group: 'default', revision: saved.data.revision, entry_ids: expected })
+      const result = await response.json() as { success: boolean; data: RouteOrder }
+      expect(result.success).toBe(true)
+      expect(result.data.items.map((item) => item.entry_id)).toEqual(expected)
+      expect(expected.filter((id) => id !== a)).toEqual(allIDs.filter((id) => id !== a))
+      await expect(source).toBeEnabled()
+      await visibility.click()
+      await expect(list.getByRole('listitem')).toHaveCount(6)
+      expect(await list.getByRole('listitem').evaluateAll((items) => items.map((item) => item.getAttribute('data-route-entry-id')))).toEqual(expected)
+      const retained = await apiRequest<RouteOrder>(page, '/api/channel/model_key_route/order', { params: { model, group: 'default' } })
+      expect(retained.data?.items.map((item) => item.entry_id)).toEqual(expected)
+      expect(retained.data?.custom).toBe(true)
+      await expect(card.getByText('Custom order', { exact: true })).toBeVisible()
+      await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true)
+      await page.screenshot({ path: testInfo.outputPath(`disabled-keys-route-${width}.png`), fullPage: true })
+      expect(routeWrites).toBe(1)
+    } finally {
+      for (const id of channels) await apiRequest(page, `/api/channel/${id}`, { method: 'DELETE' })
+    }
+  })
+}
+
+for (const width of [1440, 375]) {
   test(`routing removes deleted configured groups from its API and selectors at ${width}px without rewriting saved routes`, async ({ page }, testInfo) => {
     await page.setViewportSize({ width, height: 1000 })
     await loginAsRoot(page)
