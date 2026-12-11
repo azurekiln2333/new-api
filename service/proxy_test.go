@@ -515,6 +515,42 @@ func TestManagedProxyMihomoDedicatedSettingsRejectGenericOptionWrites(t *testing
 	}
 }
 
+func TestManagedProxyMihomoOrdinaryOptionsRejectRealCollationAliasesBeforeFirstSave(t *testing.T) {
+	db := managedProxyStoreFixture(t)
+	require.NoError(t, db.AutoMigrate(&model.SystemTaskLock{}, &model.AuditEventOutbox{}))
+	if !common.UsingMainDatabase(common.DatabaseTypeMySQL) {
+		return // the actual collation boundary is exercised by the MySQL invocation
+	}
+	require.NoError(t, db.Exec("ALTER TABLE options MODIFY `key` varchar(191) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL").Error)
+	const canonical = "proxy.mihomo_secret"
+	for _, alias := range []string{"próxy.mihomo_secret", "proxy.\u200bmihomo_secret", "ｐroxy.mihomo_secret", "proxy.mihomo_secret ", "proxy.\u0001mihomo_secret"} {
+		var equivalent int
+		require.NoError(t, db.Raw("SELECT CONVERT(? USING utf8mb4) COLLATE utf8mb4_unicode_ci = CONVERT(? USING utf8mb4) COLLATE utf8mb4_unicode_ci", alias, canonical).Scan(&equivalent).Error)
+		require.Equal(t, 1, equivalent, "the real engine must prove this input addresses the protected PK identity")
+		for _, writer := range []string{"single", "bulk", "batch", "specialized mixed"} {
+			var err error
+			switch writer {
+			case "single":
+				err = model.UpdateOption(alias, "synthetic-alias-secret")
+			case "bulk":
+				err = model.UpdateOptionsBulk(map[string]string{alias: "synthetic-alias-secret"})
+			case "batch":
+				err = model.UpdateOrdinaryOptionsBatch(t.Context(), []model.Option{{Key: "TestMihomoUnrelated", Value: "must-rollback"}, {Key: alias, Value: "synthetic-alias-secret"}}, model.AuditEventDraft{EventId: common.NewRequestId(), Action: "proxy.settings.test"})
+			case "specialized mixed":
+				err = model.UpdateOptionsBulk(map[string]string{"ServerAddress": "", alias: "synthetic-alias-secret"})
+			}
+			require.Error(t, err, "%s must reject a protected identity even when its canonical row is absent", writer)
+			assert.NotContains(t, err.Error(), "synthetic-alias-secret")
+			var count int64
+			require.NoError(t, db.Model(&model.Option{}).Where(&model.Option{Key: canonical}).Count(&count).Error)
+			assert.Zero(t, count, "rejection cannot leave a first alias row behind")
+			require.NoError(t, db.Model(&model.Option{}).Where(&model.Option{Key: "TestMihomoUnrelated"}).Count(&count).Error)
+			assert.Zero(t, count, "a blocked section cannot commit an earlier unrelated option")
+		}
+	}
+	require.NoError(t, model.UpdateOption("TestUnrelatedUnicode代理", "retained"), "ordinary unrelated Unicode keys stay supported")
+}
+
 func TestManagedProxyMihomoReimportCannotPublishThePreviousNodeConfig(t *testing.T) {
 	managedProxyStoreFixture(t)
 	controller := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
