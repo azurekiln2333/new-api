@@ -1031,8 +1031,6 @@ const channelTranslations = {
     'invalid channel id': 'invalid channel id',
     'the challenge count must be between 1 and 3':
       'the challenge count must be between 1 and 3',
-    'Replies are not streamed. Status and elapsed request time refresh while each sample runs; output appears when its request finishes.':
-      'Replies are not streamed. Status and elapsed request time refresh while each sample runs; output appears when its request finishes.',
     'Waiting for reply: {{seconds}}s elapsed; request timeout {{timeout}}s.':
       'Waiting for reply: {{seconds}}s elapsed; request timeout {{timeout}}s.',
     'Retries only this failed sample using the same prompt. This sends one additional paid request within the remaining run budget.':
@@ -1076,8 +1074,6 @@ const channelTranslations = {
     'invalid channel id': '渠道 ID 无效',
     'the challenge count must be between 1 and 3':
       '挑战数量必须介于 1 和 3 之间',
-    'Replies are not streamed. Status and elapsed request time refresh while each sample runs; output appears when its request finishes.':
-      '回复不使用流式输出。每个样本运行时会刷新状态和已用时间，请求结束后显示输出。',
     'Waiting for reply: {{seconds}}s elapsed; request timeout {{timeout}}s.':
       '等待回复：已用 {{seconds}} 秒，请求超时为 {{timeout}} 秒。',
     'Retries only this failed sample using the same prompt. This sends one additional paid request within the remaining run budget.':
@@ -1121,8 +1117,6 @@ const channelTranslations = {
     'invalid channel id': '渠道 ID 無效',
     'the challenge count must be between 1 and 3':
       '挑戰數量必須介於 1 和 3 之間',
-    'Replies are not streamed. Status and elapsed request time refresh while each sample runs; output appears when its request finishes.':
-      '回覆不使用串流輸出。每個樣本執行時會更新狀態和經過時間，請求結束後顯示輸出。',
     'Waiting for reply: {{seconds}}s elapsed; request timeout {{timeout}}s.':
       '等待回覆：已經過 {{seconds}} 秒，請求逾時為 {{timeout}} 秒。',
     'Retries only this failed sample using the same prompt. This sends one additional paid request within the remaining run budget.':
@@ -1173,8 +1167,6 @@ const channelTranslations = {
     'invalid channel id': 'identifiant de canal invalide',
     'the challenge count must be between 1 and 3':
       'le nombre de défis doit être compris entre 1 et 3',
-    'Replies are not streamed. Status and elapsed request time refresh while each sample runs; output appears when its request finishes.':
-      'Les réponses ne sont pas diffusées en continu. L’état et le temps écoulé sont actualisés pendant chaque échantillon ; le résultat apparaît à la fin de sa requête.',
     'Waiting for reply: {{seconds}}s elapsed; request timeout {{timeout}}s.':
       'En attente : {{seconds}} s écoulées ; délai de la requête : {{timeout}} s.',
     'Retries only this failed sample using the same prompt. This sends one additional paid request within the remaining run budget.':
@@ -1225,8 +1217,6 @@ const channelTranslations = {
     'invalid channel id': 'チャネル ID が無効です',
     'the challenge count must be between 1 and 3':
       'チャレンジ数は 1 から 3 の間で指定してください',
-    'Replies are not streamed. Status and elapsed request time refresh while each sample runs; output appears when its request finishes.':
-      '応答はストリーミングされません。各サンプルの実行中は状態と経過時間が更新され、リクエストの終了後に出力が表示されます。',
     'Waiting for reply: {{seconds}}s elapsed; request timeout {{timeout}}s.':
       '応答待ち：{{seconds}} 秒経過、リクエストのタイムアウトは {{timeout}} 秒です。',
     'Retries only this failed sample using the same prompt. This sends one additional paid request within the remaining run budget.':
@@ -1275,8 +1265,6 @@ const channelTranslations = {
     'invalid channel id': 'недопустимый ID канала',
     'the challenge count must be between 1 and 3':
       'количество заданий должно быть от 1 до 3',
-    'Replies are not streamed. Status and elapsed request time refresh while each sample runs; output appears when its request finishes.':
-      'Ответы не передаются потоком. Во время выполнения каждого образца обновляются статус и прошедшее время; результат появляется после завершения запроса.',
     'Waiting for reply: {{seconds}}s elapsed; request timeout {{timeout}}s.':
       'Ожидание ответа: прошло {{seconds}} с; тайм-аут запроса — {{timeout}} с.',
     'Retries only this failed sample using the same prompt. This sends one additional paid request within the remaining run budget.':
@@ -1328,8 +1316,6 @@ const channelTranslations = {
     'invalid channel id': 'ID kênh không hợp lệ',
     'the challenge count must be between 1 and 3':
       'số thử thách phải từ 1 đến 3',
-    'Replies are not streamed. Status and elapsed request time refresh while each sample runs; output appears when its request finishes.':
-      'Phản hồi không được truyền theo luồng. Trạng thái và thời gian đã trôi qua được cập nhật khi mỗi mẫu chạy; kết quả xuất hiện khi yêu cầu kết thúc.',
     'Waiting for reply: {{seconds}}s elapsed; request timeout {{timeout}}s.':
       'Đang chờ phản hồi: đã qua {{seconds}} giây; thời gian chờ tối đa {{timeout}} giây.',
     'Retries only this failed sample using the same prompt. This sends one additional paid request within the remaining run budget.':
@@ -2349,6 +2335,8 @@ for (const locale of followUpTranslationLocales) {
 // Kept only to strip the exact entries from all seven locales and to block
 // re-adding them through this script.
 const retiredWordingKeys = [
+  'A fingerprint check sends paid requests to the selected channel. A match is a ranking against a reference bank and does not prove model identity, quality, or authenticity.',
+  'Replies are not streamed. Status and elapsed request time refresh while each sample runs; output appears when its request finishes.',
   'Usage is aggregated from hourly export buckets and may lag behind live traffic.',
   'New requests count cached tokens once in totals. Historical totals may exclude cached tokens.',
   'Storage sizes may be unavailable or estimated. PostgreSQL deletion makes space reusable; returning it to the OS requires a separate VACUUM FULL or pg_repack operation, never run automatically.',
@@ -4069,6 +4057,44 @@ const channel429AvoidTranslations = {
   },
 }
 
+const channelProbeTranslations = {
+  en: {
+    'No health probes': 'No health probes',
+    'Skip automatic and all-channel health tests and hide connection test actions':
+      'Skip automatic and all-channel health tests and hide connection test actions',
+  },
+  zh: {
+    'No health probes': '禁止测活',
+    'Skip automatic and all-channel health tests and hide connection test actions':
+      '跳过自动测活和全部渠道测试，并隐藏测试连接入口',
+  },
+  'zh-TW': {
+    'No health probes': '禁止測活',
+    'Skip automatic and all-channel health tests and hide connection test actions':
+      '略過自動測活與全部渠道測試，並隱藏測試連線入口',
+  },
+  fr: {
+    'No health probes': 'Désactiver les sondes de santé',
+    'Skip automatic and all-channel health tests and hide connection test actions':
+      'Ignorer les tests de santé automatiques et globaux et masquer les actions de test de connexion',
+  },
+  ja: {
+    'No health probes': 'ヘルスチェックを禁止',
+    'Skip automatic and all-channel health tests and hide connection test actions':
+      '自動・全チャネルのヘルスチェックをスキップし、接続テストの操作を非表示にします',
+  },
+  ru: {
+    'No health probes': 'Отключить проверки работоспособности',
+    'Skip automatic and all-channel health tests and hide connection test actions':
+      'Пропускать автоматические и общие проверки работоспособности и скрывать действия проверки подключения',
+  },
+  vi: {
+    'No health probes': 'Tắt kiểm tra hoạt động',
+    'Skip automatic and all-channel health tests and hide connection test actions':
+      'Bỏ qua kiểm tra hoạt động tự động và toàn bộ kênh, đồng thời ẩn các thao tác kiểm tra kết nối',
+  },
+}
+
 const modelListJsonTranslations = {
   en: {
     Picker: 'Picker',
@@ -4121,6 +4147,7 @@ const modelListJsonTranslations = {
 for (const locale of followUpTranslationLocales) {
   Object.assign(newKeys[locale], keyManagerR35Translations[locale])
   Object.assign(newKeys[locale], channel429AvoidTranslations[locale])
+  Object.assign(newKeys[locale], channelProbeTranslations[locale])
   Object.assign(newKeys[locale], modelListJsonTranslations[locale])
 }
 

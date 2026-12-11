@@ -31,7 +31,6 @@ import { ErrorState } from '@/components/error-state'
 import { SectionPageLayout } from '@/components/layout'
 import { ModelSelector } from '@/components/model-group-selector'
 import { StatusBadge, type StatusVariant } from '@/components/status-badge'
-import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import {
@@ -1037,20 +1036,6 @@ function FingerprintConsole({ identity }: { identity: string }) {
       </SectionPageLayout.Title>
       <SectionPageLayout.Content>
         <div className='space-y-4'>
-          <Alert>
-            <AlertDescription>
-              {t(
-                'A fingerprint check sends paid requests to the selected channel. A match is a ranking against a reference bank and does not prove model identity, quality, or authenticity.'
-              )}
-            </AlertDescription>
-          </Alert>
-
-          <p className='text-muted-foreground text-xs'>
-            {running && !pollStopped && `${t('Polling')} · `}
-            {t(
-              'Replies are not streamed. Status and elapsed request time refresh while each sample runs; output appears when its request finishes.'
-            )}
-          </p>
           <Card>
             <CardHeader>
               <CardTitle>{t('Run a check')}</CardTitle>

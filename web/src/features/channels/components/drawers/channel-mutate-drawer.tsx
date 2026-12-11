@@ -420,6 +420,7 @@ const SENSITIVE_FORM_FIELDS = [
   'avoid_after_429_cooldown_seconds',
   'pass_through_body_enabled',
   'responses_websocket_enabled',
+  'no_health_probes',
   'system_prompt',
   'system_prompt_override',
   'allow_service_tier',

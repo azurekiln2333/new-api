@@ -69,7 +69,7 @@ func parseStatusFilter(statusParam string) int {
 	case "hidden":
 		return model.ChannelListFilterHidden
 	case "not-hidden", "not_hidden":
-		return model.ChannelListFilterNotHidden
+		return -1 // Retired visibility choices now mean All.
 	default:
 		return -1
 	}
@@ -174,26 +174,10 @@ func saveManagedKeyStatus(channelID int, change func(stored *model.Channel) erro
 	return model.RefreshChannelRouting(channelID)
 }
 
-func applyChannelStatusFilter(query *gorm.DB, statusFilter int) *gorm.DB {
-	if statusFilter == common.ChannelStatusEnabled {
-		return query.Where("status = ?", common.ChannelStatusEnabled)
-	}
-	if statusFilter == 0 {
-		return query.Where("status != ?", common.ChannelStatusEnabled)
-	}
-	if statusFilter == model.ChannelListFilterHidden {
-		return query.Where("hidden = ?", true)
-	}
-	if statusFilter == model.ChannelListFilterNotHidden {
-		return query.Where("(hidden = ? OR hidden IS NULL)", false)
-	}
-	return query
-}
-
 func buildChannelListQuery(group string, statusFilter int, typeFilter int) *gorm.DB {
 	query := model.DB.Model(&model.Channel{})
 	query = model.ApplyChannelGroupFilter(query, group)
-	query = applyChannelStatusFilter(query, statusFilter)
+	query = model.ApplyChannelListStatusFilter(query, statusFilter)
 	if typeFilter >= 0 {
 		query = query.Where("type = ?", typeFilter)
 	}
@@ -386,7 +370,7 @@ func GetAllChannels(c *gin.Context) {
 	enableTagMode, _ := strconv.ParseBool(c.Query("tag_mode"))
 	groupFilter := model.NormalizeChannelGroupFilter(c.Query("group"))
 	statusParam := c.Query("status")
-	// Status and visibility are independent choices in the same list filter.
+	// Only the Hidden filter includes hidden channels.
 	statusFilter := parseStatusFilter(statusParam)
 	// type filter
 	typeStr := c.Query("type")

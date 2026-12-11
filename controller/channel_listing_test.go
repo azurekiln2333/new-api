@@ -62,8 +62,8 @@ func TestChannelSearchHiddenPersistenceAndFiltering(t *testing.T) {
 			status string
 			ids    []int
 		}{
-			{"all", []int{hidden.Id, visible.Id}},
-			{"enabled", []int{hidden.Id, visible.Id}},
+			{"all", []int{visible.Id}},
+			{"enabled", []int{visible.Id}},
 			{"disabled", nil},
 			{"hidden", []int{hidden.Id}},
 			{"not-hidden", []int{visible.Id}},
@@ -114,6 +114,128 @@ func TestChannelSearchHiddenPersistenceAndFiltering(t *testing.T) {
 	stored, err = model.GetChannelById(hidden.Id, true)
 	require.NoError(t, err)
 	assert.False(t, stored.Hidden)
+}
+
+func TestChannelSearchVisibilityFiltersAgreeAcrossListsCountsAndPages(t *testing.T) {
+	setupChannelCreateTest(t)
+	hiddenEnabled := insertListedChannel(t, "visibility-filter-hidden-enabled", 1, "visibility-filter-model")
+	hiddenDisabled := insertListedChannel(t, "visibility-filter-hidden-disabled", 2, "visibility-filter-model")
+	visibleEnabled := insertListedChannel(t, "visibility-filter-visible-enabled", 1, "visibility-filter-model")
+	visibleDisabled := insertListedChannel(t, "visibility-filter-visible-disabled", 2, "visibility-filter-model")
+	legacyEnabled := insertListedChannel(t, "visibility-filter-legacy-enabled", 1, "visibility-filter-model")
+	legacyDisabled := insertListedChannel(t, "visibility-filter-legacy-disabled", 2, "visibility-filter-model")
+
+	for index, channel := range []*model.Channel{hiddenEnabled, hiddenDisabled, visibleEnabled, visibleDisabled, legacyEnabled, legacyDisabled} {
+		status := common.ChannelStatusEnabled
+		if index == 1 || index == 5 {
+			status = common.ChannelStatusAutoDisabled
+		} else if index == 3 {
+			status = common.ChannelStatusManuallyDisabled
+		}
+		tag := fmt.Sprintf("visibility-filter-tag-%d", index)
+		updates := map[string]any{"tag": tag, "status": status}
+		if index < 2 {
+			updates["hidden"] = true
+		}
+		require.NoError(t, model.DB.Model(&model.Channel{}).Where("id = ?", channel.Id).Updates(updates).Error)
+	}
+	// Old rows can have NULL in the nullable visibility column after an upgrade.
+	require.NoError(t, model.DB.Model(&model.Channel{}).Where("id IN ?", []int{legacyEnabled.Id, legacyDisabled.Id}).Update("hidden", gorm.Expr("NULL")).Error)
+	var nullableRows int64
+	require.NoError(t, model.DB.Model(&model.Channel{}).Where("hidden IS NULL").Count(&nullableRows).Error)
+	require.EqualValues(t, 2, nullableRows, "the fixture must include actual SQL NULL visibility")
+
+	allVisible := []int{visibleEnabled.Id, visibleDisabled.Id, legacyEnabled.Id, legacyDisabled.Id}
+	cases := []struct {
+		status     string
+		ids        []int
+		typeCounts map[string]int64
+	}{
+		{status: "", ids: allVisible, typeCounts: map[string]int64{"1": 2, "2": 2}},
+		{status: "all", ids: allVisible, typeCounts: map[string]int64{"1": 2, "2": 2}},
+		{status: "enabled", ids: []int{visibleEnabled.Id, legacyEnabled.Id}, typeCounts: map[string]int64{"1": 2}},
+		{status: "disabled", ids: []int{visibleDisabled.Id, legacyDisabled.Id}, typeCounts: map[string]int64{"2": 2}},
+		{status: "hidden", ids: []int{hiddenEnabled.Id, hiddenDisabled.Id}, typeCounts: map[string]int64{"1": 1, "2": 1}},
+		{status: "not-hidden", ids: allVisible, typeCounts: map[string]int64{"1": 2, "2": 2}},
+		{status: "not_hidden", ids: allVisible, typeCounts: map[string]int64{"1": 2, "2": 2}},
+	}
+	endpoints := []struct {
+		name    string
+		handler gin.HandlerFunc
+		path    string
+	}{
+		{name: "list", handler: GetAllChannels, path: "/api/channel/?"},
+		{name: "tag list", handler: GetAllChannels, path: "/api/channel/?tag_mode=true&"},
+		{name: "search", handler: SearchChannels, path: "/api/channel/search?keyword=visibility-filter-&"},
+		{name: "tag search", handler: SearchChannels, path: "/api/channel/search?keyword=visibility-filter-&tag_mode=true&"},
+	}
+	for _, endpoint := range endpoints {
+		for _, filter := range cases {
+			t.Run(endpoint.name+"/"+filter.status, func(t *testing.T) {
+				var actualIDs []int
+				// Each fixture has a distinct tag, so both channel- and tag-paged
+				// listings have one result per page and the same total.
+				for page := 1; page <= len(filter.ids)+1; page++ {
+					target := endpoint.path + "status=" + filter.status + "&id_sort=true&page_size=1&p=" + strconv.Itoa(page)
+					response := runChannelHandler(t, endpoint.handler, target)
+					var body struct {
+						Success bool `json:"success"`
+						Data    struct {
+							Total      int64            `json:"total"`
+							Items      []model.Channel  `json:"items"`
+							TypeCounts map[string]int64 `json:"type_counts"`
+						} `json:"data"`
+					}
+					require.NoError(t, common.Unmarshal(response.Body.Bytes(), &body))
+					require.True(t, body.Success, response.Body.String())
+					assert.EqualValues(t, len(filter.ids), body.Data.Total, "page totals must agree")
+					assert.Equal(t, filter.typeCounts, body.Data.TypeCounts, "type counts must use the same filtered set")
+					if page <= len(filter.ids) {
+						require.Len(t, body.Data.Items, 1, "visibility must be applied before pagination")
+					} else {
+						assert.Empty(t, body.Data.Items, "the page after the filtered set must be empty")
+					}
+					for _, item := range body.Data.Items {
+						actualIDs = append(actualIDs, item.Id)
+					}
+				}
+				assert.ElementsMatch(t, filter.ids, actualIDs, "all pages must return exactly the filtered channels")
+			})
+		}
+	}
+
+	for _, channel := range []*model.Channel{hiddenEnabled, hiddenDisabled} {
+		before, err := model.GetChannelById(channel.Id, true)
+		require.NoError(t, err)
+		response, raw := callChannelAPI(t, UpdateChannelHidden, http.MethodPost, "/api/channel/hidden", `{"hidden":false}`, idParam(channel.Id))
+		require.True(t, response.Success, raw)
+		after, err := model.GetChannelById(channel.Id, true)
+		require.NoError(t, err)
+		assert.False(t, after.Hidden)
+		assert.Equal(t, before.Status, after.Status, "Unhide must not change enabled state")
+	}
+	for _, endpoint := range endpoints {
+		for _, filter := range []struct {
+			status string
+			total  int64
+		}{
+			{status: "all", total: 6},
+			{status: "enabled", total: 3},
+			{status: "disabled", total: 3},
+			{status: "hidden", total: 0},
+		} {
+			result := runChannelHandler(t, endpoint.handler, endpoint.path+"status="+filter.status+"&page_size=100")
+			var body struct {
+				Success bool `json:"success"`
+				Data    struct {
+					Total int64 `json:"total"`
+				} `json:"data"`
+			}
+			require.NoError(t, common.Unmarshal(result.Body.Bytes(), &body))
+			require.True(t, body.Success, result.Body.String())
+			assert.Equal(t, filter.total, body.Data.Total, "Unhide must update filtered counts")
+		}
+	}
 }
 
 func TestChannelSearchHiddenMigrationKeepsExistingChannelsVisible(t *testing.T) {
