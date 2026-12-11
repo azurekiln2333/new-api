@@ -94,8 +94,9 @@ export function useChannelModelDiscovery(props: ChannelModelDiscoveryProps) {
         results: response.results,
       })
     } catch (error) {
-      if (requestSequence !== sequence.current || controller.signal.aborted)
+      if (requestSequence !== sequence.current || controller.signal.aborted) {
         return
+      }
       setState((previous) => ({
         status: 'error',
         models: previous.models,
