@@ -212,15 +212,19 @@ func TestModelKeyRouteDatabaseMatrix(t *testing.T) {
 				saved, err := SaveModelKeyRouteOrder("remainder-model", "default", initial.Revision, savedIDs)
 				require.NoError(t, err)
 				assert.True(t, saved.Custom)
-				// A channel that gains the model after the save is appended.
+				// New channels are ordered by priority only after the complete saved
+				// order, even when a new channel outranks every saved channel.
 				c := newModelKeyRouteTestChannel(t, "remainder-c", "remainder-model", "default", 95, 2, 2)
+				d := newModelKeyRouteTestChannel(t, "remainder-d", "remainder-model", "default", 300, 1, 1)
 				order, err := GetModelKeyRouteOrder("remainder-model", "default")
 				require.NoError(t, err)
-				require.Len(t, order.Items, 4)
-				assert.Equal(t, append(slices.Clone(savedIDs), c.KeyEntryIDs[0], c.KeyEntryIDs[1]), modelKeyRouteTestEntryIDs(order))
+				require.Len(t, order.Items, 5)
+				assert.Equal(t, append(slices.Clone(savedIDs), d.KeyEntryIDs[0], c.KeyEntryIDs[0], c.KeyEntryIDs[1]), modelKeyRouteTestEntryIDs(order))
 				assert.False(t, order.Items[0].New)
 				assert.False(t, order.Items[1].New)
 				assert.True(t, order.Items[2].New)
+				assert.True(t, order.Items[3].New)
+				assert.True(t, order.Items[4].New)
 				// Routing keeps the saved order and appends exactly the New Keys, without storing rows.
 				for _, memory := range []bool{false, true} {
 					common.MemoryCacheEnabled = memory
@@ -228,7 +232,7 @@ func TestModelKeyRouteDatabaseMatrix(t *testing.T) {
 						require.NoError(t, ReloadChannelCache(context.Background()))
 					}
 					assert.Equal(t, []KeyRouteRef{{ChannelID: b.Id, EntryID: savedIDs[0]}, {ChannelID: a.Id, EntryID: savedIDs[1]}}, ModelKeyRouteFor("default", "remainder-model"))
-					assert.Equal(t, []KeyRouteRef{{ChannelID: c.Id, EntryID: c.KeyEntryIDs[0]}, {ChannelID: c.Id, EntryID: c.KeyEntryIDs[1]}}, ModelKeyRouteRemainderFor("default", "remainder-model"))
+					assert.Equal(t, []KeyRouteRef{{ChannelID: d.Id, EntryID: d.KeyEntryIDs[0]}, {ChannelID: c.Id, EntryID: c.KeyEntryIDs[0]}, {ChannelID: c.Id, EntryID: c.KeyEntryIDs[1]}}, ModelKeyRouteRemainderFor("default", "remainder-model"))
 				}
 				common.MemoryCacheEnabled = false
 				var count int64
@@ -242,6 +246,12 @@ func TestModelKeyRouteDatabaseMatrix(t *testing.T) {
 				})
 				require.NoError(t, err)
 				assert.Len(t, updated.KeyEntryIDs, 2)
+				assert.Equal(t, []KeyRouteRef{{ChannelID: d.Id, EntryID: d.KeyEntryIDs[0]}}, ModelKeyRouteRemainderFor("default", "remainder-model"), "disabled and out-of-scope Keys are skipped without changing the remaining priority order")
+				_, err = UpdateChannelKeyAllocations(d.Id, d.ChannelInfo.KeyEntryRevision, func(entries []ChannelKeyEntry) ([]ChannelKeyEntry, []ChannelKeyEntry, error) {
+					entries[0].Status = common.ChannelStatusManuallyDisabled
+					return entries, nil, nil
+				})
+				require.NoError(t, err)
 				assert.Empty(t, ModelKeyRouteRemainderFor("default", "remainder-model"))
 				// Resetting the scope removes the saved order, so there is nothing to append.
 				current, err := GetModelKeyRouteOrder("remainder-model", "default")

@@ -68,7 +68,11 @@ for (const width of [1440, 375]) {
         params: { model: modelName, group: groupName },
       })
       if (!before.data) throw new Error('The R43 Key route fixture was not returned')
-      const saved = await apiRequest(page, '/api/channel/model_key_route/order', {
+      const saved = await apiRequest<{
+        custom: boolean
+        revision: string
+        items: Array<{ entry_id: string }>
+      }>(page, '/api/channel/model_key_route/order', {
         method: 'POST',
         data: {
           model: modelName, group: groupName, revision: before.data.revision,
@@ -106,9 +110,17 @@ for (const width of [1440, 375]) {
       const listed = catalog.data?.find((item) => item.model === modelName)
       expect(listed?.groups).toEqual(['default'])
       expect(listed?.override_scopes).not.toContain(groupName)
-      const retained = await apiRequest(page, '/api/channel/model_key_route/order', {
+      const retained = await apiRequest<{
+        custom: boolean
+        revision: string
+        items: Array<{ entry_id: string }>
+      }>(page, '/api/channel/model_key_route/order', {
         params: { model: modelName, group: groupName },
       })
+      expect(retained.data?.custom).toBe(true)
+      expect(retained.data?.revision).toBe(saved.data?.revision)
+      expect(retained.data?.items.map((item) => item.entry_id))
+        .toEqual(saved.data?.items.map((item) => item.entry_id))
       expect(retained.data).toEqual(saved.data)
       await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true)
       await page.screenshot({ path: testInfo.outputPath(`configured-routing-groups-${width}.png`), fullPage: true })

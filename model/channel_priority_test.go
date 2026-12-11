@@ -786,7 +786,7 @@ func TestModelChannelPriorityDatabaseMatrix(t *testing.T) {
 				before, err := GetModelChannelPriorityOrder("configured-group-model", "deleted")
 				require.NoError(t, err)
 				var originalAbilities []Ability
-				require.NoError(t, db.Where("model = ?", "configured-group-model").Order("channel_id, model").Find(&originalAbilities).Error)
+				require.NoError(t, db.Where("model = ?", "configured-group-model").Order("channel_id, model, " + commonGroupCol).Find(&originalAbilities).Error)
 
 				for _, tc := range []struct {
 					name, configured string
@@ -819,7 +819,7 @@ func TestModelChannelPriorityDatabaseMatrix(t *testing.T) {
 				require.NoError(t, err)
 				assert.Equal(t, before, after, "saved scopes remain addressable and unchanged")
 				var afterAbilities []Ability
-				require.NoError(t, db.Where("model = ?", "configured-group-model").Order("channel_id, model").Find(&afterAbilities).Error)
+				require.NoError(t, db.Where("model = ?", "configured-group-model").Order("channel_id, model, " + commonGroupCol).Find(&afterAbilities).Error)
 				assert.Equal(t, originalAbilities, afterAbilities, "catalog reads never change forwarding abilities")
 				for _, scope := range scopes {
 					assert.Equal(t, []ModelChannelPriority{scope}, storedRows(scope.Model, scope.GroupName))
