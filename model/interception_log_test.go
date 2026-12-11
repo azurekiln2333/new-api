@@ -179,6 +179,9 @@ func TestInterceptionKindsStayDistinct(t *testing.T) {
 		}
 		createC5Log(t, db, "req-kind-"+tc.name, []any{step}, now-int64(10*i)-10)
 	}
+	createC5Log(t, db, "req-fail-without-error-class", []any{map[string]any{
+		"instance": "content-review", "plugin": "content-moderation", "stage": "ingress", "action": "fail",
+	}}, now-100)
 	page, err := QueryInterceptionLog(t.Context(), InterceptionQuery{ViewerRole: common.RoleAdminUser, Now: now})
 	require.NoError(t, err)
 	require.Len(t, page.Items, len(cases))
