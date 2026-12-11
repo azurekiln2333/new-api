@@ -561,6 +561,11 @@ jobs:
               "TestCPARequestGateUsesDatabaseAndKeepsUncertainOutcomesClosed",
               "TestCPAClientListsSafeCredentialsAndUsesExactUsageRequests",
               "TestCPAClientStopsAcrossConnectionsAfterManagement401Or403",
+              "TestCPAClientUnknownManagementOutcomeStopsAcrossConnections",
+              "TestCPAClientKeepAliveDisconnectNeverReplaysManagementRequest",
+              "TestCPAProbeRecoveryInvalidatesOtherNodeUsageAndNegativeCache",
+              "TestCPAClientDefinitelyUnsentFailureReleasesAdmission",
+              "TestCPAOrdinaryOptionsRejectDatabaseEquivalentProtectedKeys",
               "TestCPAClientWaitsForAConcurrentCredentialUsageLease",
               "TestCPACacheRejectsStaleSharedResultsAndHonoursTTL",
           }

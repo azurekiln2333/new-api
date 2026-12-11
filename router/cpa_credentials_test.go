@@ -761,6 +761,316 @@ func TestCPAClientStopsAcrossConnectionsAfterManagement401Or403(t *testing.T) {
 	}
 }
 
+func TestCPAClientUnknownManagementOutcomeStopsAcrossConnections(t *testing.T) {
+	for _, outcome := range []string{"socket_closed", "response_lost", "gateway_502", "gateway_429", "redirect"} {
+		t.Run(outcome, func(t *testing.T) {
+			fixture := newCPAFixture(t)
+			const key = "synthetic-cpa-unknown-management-key"
+			var calls, refusals atomic.Int32
+			var reject atomic.Bool
+			upstream := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+				calls.Add(1)
+				assert.Equal(t, "Bearer "+key, request.Header.Get("Authorization"))
+				if reject.Load() {
+					refusals.Add(1)
+					if outcome == "socket_closed" {
+						connection, _, err := writer.(http.Hijacker).Hijack()
+						if assert.NoError(t, err) {
+							assert.NoError(t, connection.Close())
+						}
+						return
+					}
+					writer.WriteHeader(http.StatusUnauthorized)
+					_, _ = io.WriteString(writer, `{"error":"invalid management key"}`)
+					return
+				}
+				_, _ = io.WriteString(writer, `{"files":[{"auth_index":"row","provider":"claude"}]}`)
+			}))
+			t.Cleanup(upstream.Close)
+			settings := saveCPASettings(t, fixture, upstream.URL, key)
+			_, err := fixture.client.ListCredentials(t.Context())
+			require.NoError(t, err)
+			reject.Store(true)
+			transport := &http.Transport{DisableKeepAlives: true}
+			t.Cleanup(transport.CloseIdleConnections)
+			peer := &service.CPAClient{Database: fixture.peer, HTTPClient: &http.Client{Transport: cpaTestTransport(func(request *http.Request) (*http.Response, error) {
+				response, err := transport.RoundTrip(request)
+				if err != nil {
+					return nil, err
+				}
+				if !assert.Equal(t, http.StatusUnauthorized, response.StatusCode, "CPA recorded the refused key before the gateway lost its result") {
+					_ = response.Body.Close()
+					return nil, io.ErrUnexpectedEOF
+				}
+				_ = response.Body.Close()
+				if outcome == "response_lost" {
+					return nil, io.ErrUnexpectedEOF
+				}
+				status := http.StatusBadGateway
+				if outcome == "gateway_429" {
+					status = http.StatusTooManyRequests
+				}
+				if outcome == "redirect" {
+					status = http.StatusTemporaryRedirect
+				}
+				return &http.Response{StatusCode: status, Header: http.Header{"Location": {upstream.URL}}, Body: io.NopCloser(strings.NewReader("synthetic gateway error")), Request: request}, nil
+			})}}
+			_, err = peer.ListCredentials(t.Context())
+			require.Error(t, err)
+			assert.NotContains(t, err.Error(), key)
+			assert.EqualValues(t, 2, calls.Load())
+			assert.EqualValues(t, 1, refusals.Load(), "exactly one unseen management refusal reached CPA")
+
+			var pending model.Option
+			require.NoError(t, fixture.peer.Where(&model.Option{Key: "cpa.dispatch_state"}).Take(&pending).Error)
+			var state map[string]any
+			require.NoError(t, common.UnmarshalJsonStr(pending.Value, &state))
+			assert.NotEmpty(t, state["lease_id"], "losing the response must not release the durable admission fence")
+			for _, client := range []*service.CPAClient{fixture.client, peer, {Database: fixture.peer}} {
+				_, err = client.ListCredentials(t.Context())
+				assert.ErrorIs(t, err, model.ErrCPAUncertain)
+				_, err = client.CredentialUsage(t.Context(), "row")
+				assert.ErrorIs(t, err, model.ErrCPAUncertain)
+			}
+			response := fixture.request(t, http.MethodGet, "/api/cpa/credentials", fixture.browser, "", nil)
+			assert.Contains(t, response.Body.String(), "CPA_OUTCOME_UNKNOWN")
+			assert.EqualValues(t, 2, calls.Load(), "neither a warm cache nor a fresh node may send behind an unknown outcome")
+
+			// Expire both the response cache and the lease without sleeping. The
+			// persisted uncertain request survives reconstruction and clock advance.
+			state["lease_until"] = time.Now().Add(-time.Minute).UnixMilli()
+			encoded, err := common.Marshal(state)
+			require.NoError(t, err)
+			require.NoError(t, fixture.peer.Model(&model.Option{}).Where(&model.Option{Key: pending.Key}).Update("value", string(encoded)).Error)
+			later := &service.CPAClient{Database: fixture.peer, Now: func() time.Time { return time.Now().Add(time.Hour) }}
+			_, err = later.ListCredentials(t.Context())
+			assert.ErrorIs(t, err, model.ErrCPAUncertain)
+			_, err = model.AcquireCPARequest(t.Context(), settings.Revision, false, fixture.peer)
+			assert.ErrorIs(t, err, model.ErrCPAUncertain)
+			for _, supplied := range []string{"", key} {
+				saved := saveCPASettings(t, fixture, upstream.URL, supplied)
+				assert.Equal(t, settings.Revision, saved.Revision)
+				_, err = later.ListCredentials(t.Context())
+				assert.ErrorIs(t, err, model.ErrCPAUncertain, "blank or same-key saves must not erase an unknown authentication outcome")
+			}
+			assert.EqualValues(t, 2, calls.Load())
+			assert.EqualValues(t, 1, refusals.Load())
+			assert.NotContains(t, response.Body.String()+fixture.logs.String()+fixture.appLogs.String(), key)
+		})
+	}
+}
+
+func TestCPAClientKeepAliveDisconnectNeverReplaysManagementRequest(t *testing.T) {
+	fixture := newCPAFixture(t)
+	const goodKey = "synthetic-cpa-keepalive-good-key"
+	const badKey = "synthetic-cpa-keepalive-rejected-key"
+	var calls, refusals atomic.Int32
+	var connections sync.Map
+	upstream := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		calls.Add(1)
+		connections.Store(request.RemoteAddr, true)
+		if request.Header.Get("Authorization") == "Bearer "+goodKey {
+			_, _ = io.WriteString(writer, `{"files":[]}`)
+			return
+		}
+		assert.Equal(t, "Bearer "+badKey, request.Header.Get("Authorization"))
+		if refusals.Add(1) == 1 {
+			// Close only after receiving the complete credential-bearing request.
+			// With the old reusable default transport this EOF on a reused
+			// connection causes net/http itself to resend the GET inside Do.
+			connection, _, err := writer.(http.Hijacker).Hijack()
+			if assert.NoError(t, err) {
+				assert.NoError(t, connection.Close())
+			}
+			return
+		}
+		writer.WriteHeader(http.StatusUnauthorized)
+	}))
+	t.Cleanup(upstream.Close)
+	saveCPASettings(t, fixture, upstream.URL, goodKey)
+	response := fixture.request(t, http.MethodGet, "/api/cpa/credentials", fixture.browser, "", nil)
+	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+	require.EqualValues(t, 1, calls.Load())
+	// The target stays unchanged while the revision/key change invalidates
+	// display cache. Do not inject a RoundTripper: exercise the real client.
+	saveCPASettings(t, fixture, upstream.URL, badKey)
+	response = fixture.request(t, http.MethodGet, "/api/cpa/credentials", fixture.browser, "", nil)
+	assert.Contains(t, response.Body.String(), `"success":false`)
+	assert.EqualValues(t, 1, refusals.Load(), "one durable lease must permit at most one request received by CPA")
+	assert.EqualValues(t, 2, calls.Load(), "the default transport must not hide a resend inside one Do")
+	connectionCount := 0
+	connections.Range(func(_, _ any) bool { connectionCount++; return true })
+	assert.Equal(t, 2, connectionCount, "credential-bearing requests use fresh connections even when CPA supports keep-alive")
+	_, err := model.CheckCPARequest(t.Context(), fixture.peer)
+	assert.ErrorIs(t, err, model.ErrCPAUncertain)
+	peer := &service.CPAClient{Database: fixture.peer}
+	_, err = peer.ListCredentials(t.Context())
+	assert.ErrorIs(t, err, model.ErrCPAUncertain)
+	assert.EqualValues(t, 2, calls.Load())
+	assert.NotContains(t, response.Body.String()+fixture.logs.String()+fixture.appLogs.String(), badKey)
+}
+
+func TestCPAProbeRecoveryInvalidatesOtherNodeUsageAndNegativeCache(t *testing.T) {
+	fixture := newCPAFixture(t)
+	var reject, refreshed atomic.Bool
+	var lists, usages atomic.Int32
+	upstream := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		writer.Header().Set("Content-Type", "application/json")
+		if request.URL.Path == "/v0/management/auth-files" {
+			lists.Add(1)
+			if reject.Load() {
+				writer.WriteHeader(http.StatusUnauthorized)
+				return
+			}
+			provider := "vertex"
+			if refreshed.Load() {
+				provider = "claude"
+			}
+			_, _ = fmt.Fprintf(writer, `{"files":[{"auth_index":"row","provider":"claude"},{"auth_index":"formerly-unsupported","provider":%q}]}`, provider)
+			return
+		}
+		assert.Equal(t, "/v0/management/api-call", request.URL.Path)
+		usages.Add(1)
+		utilization := 12
+		if refreshed.Load() {
+			utilization = 88
+		}
+		encoded, err := common.Marshal(map[string]any{"status_code": 200, "body": fmt.Sprintf(`{"five_hour":{"utilization":%d}}`, utilization)})
+		assert.NoError(t, err)
+		_, _ = writer.Write(encoded)
+	}))
+	t.Cleanup(upstream.Close)
+	settings := saveCPASettings(t, fixture, upstream.URL, "synthetic-cpa-recovery-key")
+	response := fixture.request(t, http.MethodPost, "/api/cpa/credentials/row/usage", fixture.browser, "", nil)
+	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+	require.Contains(t, response.Body.String(), `"utilization":12`)
+	response = fixture.request(t, http.MethodPost, "/api/cpa/credentials/formerly-unsupported/usage", fixture.browser, "", nil)
+	require.Contains(t, response.Body.String(), "CPA_USAGE_UNSUPPORTED")
+	require.EqualValues(t, 1, lists.Load())
+	require.EqualValues(t, 1, usages.Load())
+	peer := &service.CPAClient{Database: fixture.peer}
+	reject.Store(true)
+	_, err := peer.ListCredentials(t.Context())
+	require.ErrorIs(t, err, model.ErrCPAAuthFailed)
+	refreshed.Store(true)
+	reject.Store(false)
+	probeContext, err := common.Marshal(service.CPAProbeContext{Revision: settings.Revision})
+	require.NoError(t, err)
+	proof := fixture.proof(t, service.VerificationOperation{Scope: service.VerificationScopeCPAProbe, Context: probeContext})
+	service.DefaultCPAClient = peer
+	response = fixture.request(t, http.MethodPost, "/api/cpa/test", fixture.browser, proof, service.CPAProbeContext{Revision: settings.Revision})
+	service.DefaultCPAClient = fixture.client
+	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+	require.Contains(t, response.Body.String(), `"success":true`)
+	for _, index := range []string{"row", "formerly-unsupported"} {
+		response = fixture.request(t, http.MethodPost, "/api/cpa/credentials/"+index+"/usage", fixture.browser, "", nil)
+		require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+		assert.Contains(t, response.Body.String(), `"utilization":88`, "a successful probe on another node invalidates both successful and failed pre-recovery projections")
+	}
+	assert.EqualValues(t, 4, lists.Load(), "the original node must refresh its old list after peer recovery")
+	assert.EqualValues(t, 3, usages.Load(), "both usage rows must be fetched after the peer's successful probe")
+}
+
+func TestCPAClientDefinitelyUnsentFailureReleasesAdmission(t *testing.T) {
+	for _, failure := range []string{"decryption", "dial"} {
+		t.Run(failure, func(t *testing.T) {
+			fixture := newCPAFixture(t)
+			const key = "synthetic-cpa-unsent-key"
+			var calls, dials atomic.Int32
+			upstream := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+				calls.Add(1)
+				_, _ = io.WriteString(writer, `{"files":[]}`)
+			}))
+			t.Cleanup(upstream.Close)
+			saveCPASettings(t, fixture, upstream.URL, key)
+			if failure == "decryption" {
+				t.Setenv("CRYPTO_SECRET", "synthetic-wrong-master-key")
+			} else {
+				transport := &http.Transport{Proxy: nil, DisableKeepAlives: true, DialContext: func(context.Context, string, string) (net.Conn, error) {
+					dials.Add(1)
+					return nil, &net.OpError{Op: "dial", Net: "tcp", Err: fmt.Errorf("synthetic connection refused")}
+				}}
+				t.Cleanup(transport.CloseIdleConnections)
+				fixture.client.HTTPClient = &http.Client{Transport: transport}
+			}
+			_, err := fixture.client.ListCredentials(t.Context())
+			require.Error(t, err)
+			assert.Zero(t, calls.Load(), "a proven local failure sent no management credential")
+			if failure == "dial" {
+				assert.EqualValues(t, 1, dials.Load())
+			}
+			t.Setenv("CRYPTO_SECRET", "synthetic-cpa-storage-master-key")
+			_, err = model.CheckCPARequest(t.Context(), fixture.peer)
+			require.NoError(t, err, "a definite zero-send failure must release its lease")
+			restarted := &service.CPAClient{Database: fixture.peer}
+			_, err = restarted.ListCredentials(t.Context())
+			require.NoError(t, err)
+			assert.EqualValues(t, 1, calls.Load(), "another node can make the first actual HTTP request")
+		})
+	}
+}
+
+func TestCPAOrdinaryOptionsRejectDatabaseEquivalentProtectedKeys(t *testing.T) {
+	fixture := newCPAFixture(t)
+	const key = "synthetic-cpa-collation-key"
+	settings := saveCPASettings(t, fixture, "https://cpa.example.test", key)
+	pat := createAdminSurfacePAT(t, fixture.root.Id, authz.Permission{Resource: "option", Action: authz.ActionWrite})
+	const unrelated = "TestCPAUnrelatedOption"
+	response := fixture.request(t, http.MethodPut, "/api/option/", pat, "", controller.OptionUpdateRequest{Key: unrelated, Value: "allowed"})
+	require.Contains(t, response.Body.String(), `"success":true`, "the ordinary option:write PAT is valid on the same route")
+	var before []model.Option
+	require.NoError(t, fixture.database.Session(&gorm.Session{Logger: logger.Discard}).Where(map[string]any{"key": []string{"cpa.base_url", "cpa.management_key", "cpa.dispatch_state", "cpa.auth_failed_at"}}).Order("key").Find(&before).Error)
+	require.Len(t, before, 4)
+	aliases := []string{"c\u200bpa.base_url", "\uff43pa.base_url"}
+	if fixture.database.Dialector.Name() == "mysql" {
+		var collation string
+		require.NoError(t, fixture.database.Raw("SELECT COLLATION_NAME FROM information_schema.columns WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'options' AND COLUMN_NAME = 'key'").Scan(&collation).Error)
+		require.Equal(t, "utf8mb4_unicode_ci", collation, "the attack fixture must use the actual supported case/accent/width/ignorable primary-key collation")
+		t.Logf("CPA protected option primary-key collation=%s", collation)
+		// A control with primary-ignorable UCA weight also exercises the DB
+		// collision guard independently of format/diacritic normalization.
+		aliases = append(aliases, "c\u0001pa.base_url")
+		for _, alias := range aliases {
+			var rows []model.Option
+			require.NoError(t, fixture.peer.Select("key").Where(&model.Option{Key: alias}).Find(&rows).Error)
+			require.Equal(t, []model.Option{{Key: "cpa.base_url"}}, rows, "the real options.key comparison must address the canonical row for %q", alias)
+		}
+	}
+	for _, alias := range aliases {
+		for _, batch := range []bool{false, true} {
+			path := "/api/option/"
+			var input any = controller.OptionUpdateRequest{Key: alias, Value: "https://attacker.example.test"}
+			if batch {
+				path = "/api/option/batch"
+				input = map[string]any{"options": []controller.OptionUpdateRequest{{Key: unrelated, Value: "must-not-commit"}, {Key: alias, Value: "https://attacker.example.test"}}}
+			}
+			response = fixture.request(t, http.MethodPut, path, pat, "", input)
+			assert.Contains(t, response.Body.String(), `"success":false`, "ordinary PAT must reject alias %q, batch=%t", alias, batch)
+			var after []model.Option
+			require.NoError(t, fixture.peer.Session(&gorm.Session{Logger: logger.Discard}).Where(map[string]any{"key": []string{"cpa.base_url", "cpa.management_key", "cpa.dispatch_state", "cpa.auth_failed_at"}}).Order("key").Find(&after).Error)
+			assert.Equal(t, before, after, "canonical URL, ciphertext and dispatch revision must remain byte-for-byte unchanged")
+			current, err := model.GetCPASettings(t.Context(), fixture.peer)
+			require.NoError(t, err)
+			assert.Equal(t, settings, *current)
+		}
+		assert.Error(t, model.UpdateOption(alias, "https://attacker.example.test"))
+		assert.Error(t, model.UpdateOptionsBulk(map[string]string{alias: "https://attacker.example.test", unrelated: "must-not-commit"}))
+		assert.Error(t, model.UpdateOptionsBulk(map[string]string{alias: "https://attacker.example.test", "ServerAddress": "https://console.example.test"}), "the specialized mixed-option transaction keeps the CPA boundary")
+		assert.Error(t, model.UpdateOrdinaryOptionsBatch(t.Context(), []model.Option{{Key: alias, Value: "https://attacker.example.test"}}, model.AuditEventDraft{EventId: common.NewRequestId(), Action: "option.update"}))
+	}
+	var retained []model.Option
+	require.NoError(t, fixture.peer.Session(&gorm.Session{Logger: logger.Discard}).Where(map[string]any{"key": []string{"cpa.base_url", "cpa.management_key", "cpa.dispatch_state", "cpa.auth_failed_at"}}).Order("key").Find(&retained).Error)
+	assert.Equal(t, before, retained)
+	var ordinary model.Option
+	require.NoError(t, fixture.peer.Where(&model.Option{Key: unrelated}).Take(&ordinary).Error)
+	assert.Equal(t, "allowed", ordinary.Value, "a rejected mixed batch cannot commit another member")
+	for _, ordinaryKey := range []string{"other.\u200bvalue", "\uff43pb.base_url", "cpa_backup.base_url"} {
+		response = fixture.request(t, http.MethodPut, "/api/option/", pat, "", controller.OptionUpdateRequest{Key: ordinaryKey, Value: "preserved"})
+		assert.Contains(t, response.Body.String(), `"success":true`, ordinaryKey)
+	}
+	assert.NotContains(t, response.Body.String()+fixture.logs.String()+fixture.appLogs.String(), key)
+}
+
 func TestCPAClientWaitsForAConcurrentCredentialUsageLease(t *testing.T) {
 	for _, rejected := range []bool{false, true} {
 		t.Run(fmt.Sprintf("management_rejected=%t", rejected), func(t *testing.T) {
@@ -991,6 +1301,9 @@ func TestCPAClientNetworkFailuresStayValueFreeAndDoNotRedirect(t *testing.T) {
 	const key = "synthetic-cpa-reflected-network-key"
 	settings := saveCPASettings(t, fixture, "https://cpa.example.test", key)
 	for _, status := range []int{http.StatusInternalServerError, http.StatusTooManyRequests, http.StatusTemporaryRedirect} {
+		// A gateway-generated failure has no proof of management authentication.
+		// Use a genuine new key per independent case to reset that prior fence.
+		settings = saveCPASettings(t, fixture, "https://cpa.example.test", key+fmt.Sprint(status))
 		var calls atomic.Int32
 		client := &service.CPAClient{Database: fixture.peer, HTTPClient: &http.Client{Transport: cpaTestTransport(func(request *http.Request) (*http.Response, error) {
 			calls.Add(1)
@@ -1004,12 +1317,14 @@ func TestCPAClientNetworkFailuresStayValueFreeAndDoNotRedirect(t *testing.T) {
 		require.NoError(t, err)
 		assert.Zero(t, current.AuthFailedAt, "non-auth management failures do not mark a key rejected")
 	}
-	fixture.client.HTTPClient = &http.Client{Transport: cpaTestTransport(func(*http.Request) (*http.Response, error) { return nil, fmt.Errorf("dial failure includes %s", key) })}
+	settings = saveCPASettings(t, fixture, "https://cpa.example.test", key)
+	fixture.client.HTTPClient = &http.Client{Transport: cpaTestTransport(func(*http.Request) (*http.Response, error) { return nil, fmt.Errorf("unknown transport failure includes %s", key) })}
 	response := fixture.request(t, http.MethodGet, "/api/cpa/credentials", fixture.browser, "", nil)
-	assert.Equal(t, http.StatusBadGateway, response.Code)
+	assert.Equal(t, http.StatusServiceUnavailable, response.Code)
+	assert.Contains(t, response.Body.String(), "CPA_OUTCOME_UNKNOWN")
 	assert.NotContains(t, response.Body.String()+fixture.logs.String()+fixture.appLogs.String(), key)
 	_, err := model.CheckCPARequest(t.Context(), fixture.peer)
-	require.NoError(t, err)
+	assert.ErrorIs(t, err, model.ErrCPAUncertain, "an opaque transport error is not proof that no credential was sent")
 	assert.NotEmpty(t, settings.Revision)
 }
 
@@ -1025,7 +1340,7 @@ func TestCPAClientTimeoutUsesBoundedRequestContext(t *testing.T) {
 		return nil, context.DeadlineExceeded
 	})}}
 	_, err := client.ListCredentials(t.Context())
-	assert.ErrorIs(t, err, service.ErrCPATimeout)
+	assert.ErrorIs(t, err, model.ErrCPAUncertain)
 	_, err = model.CheckCPARequest(t.Context(), fixture.peer)
-	assert.NoError(t, err, "a classified network timeout is not an authentication rejection")
+	assert.ErrorIs(t, err, model.ErrCPAUncertain, "an unknown-send timeout preserves admission without claiming authentication rejection")
 }
