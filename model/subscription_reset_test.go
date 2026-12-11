@@ -481,7 +481,7 @@ func TestEffectiveSubscriptionListDatabaseMatrix(t *testing.T) {
 
 			for index, tc := range []struct {
 				name, currentGroup, downgradeGroup, wantGroup string
-				deleteAlternating                            bool
+				deleteAlternating                             bool
 			}{
 				{name: "cancel eleven restores the original group", currentGroup: "vip", wantGroup: "default"},
 				{name: "mixed delete and cancel preserves the original group", currentGroup: "vip", wantGroup: "default", deleteAlternating: true},
