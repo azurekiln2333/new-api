@@ -93,7 +93,10 @@ import {
 import { ChannelPriorityDropHint } from './channel-priority-drop-hint'
 import { ChannelTypeLogo } from './channel-type-badge'
 import { ChannelUsageContext } from './channel-usage-context-value'
-import { useChannelsColumns } from './channels-columns'
+import {
+  ChannelConfiguredGroupsContext,
+  useChannelsColumns,
+} from './channels-columns'
 import { useChannels } from './channels-provider'
 import { DataTableBulkActions } from './data-table-bulk-actions'
 
@@ -267,10 +270,22 @@ export function ChannelsTable() {
   }
 
   // Fetch groups for filter
-  const { data: groupsData } = useQuery({
+  const groupsQuery = useQuery({
     queryKey: ['groups'],
     queryFn: async () => requireServerSuccess(await getGroups()),
   })
+  const groupsData = groupsQuery.data
+  // Only a successful configured catalog proves that a channel group is gone.
+  // Keep this projection on the existing filter query, not per-row reads.
+  const configuredGroups = useMemo(
+    () =>
+      groupsQuery.isSuccess &&
+      Array.isArray(groupsData?.data) &&
+      groupsData.data.every((group) => typeof group === 'string')
+        ? new Set(groupsData.data)
+        : undefined,
+    [groupsData, groupsQuery.isSuccess]
+  )
 
   const groupOptions = useMemo(
     () =>
@@ -679,6 +694,7 @@ export function ChannelsTable() {
     <ChannelPriorityContext.Provider value={dragControls}>
       <ChannelBudgetContext.Provider value={budgetContext}>
         <ChannelUsageContext.Provider value={usageContext}>
+          <ChannelConfiguredGroupsContext.Provider value={configuredGroups}>
           {priorityActionContainer &&
             createPortal(
               <ChannelPriorityModeToggle
@@ -823,6 +839,7 @@ export function ChannelsTable() {
                             size='icon'
                             onClick={() => {
                               void refetch()
+                              void groupsQuery.refetch()
                               void refetchUsage()
                               void budgetQuery.refetch()
                             }}
@@ -856,6 +873,7 @@ export function ChannelsTable() {
               }
             />
           </div>
+          </ChannelConfiguredGroupsContext.Provider>
         </ChannelUsageContext.Provider>
       </ChannelBudgetContext.Provider>
     </ChannelPriorityContext.Provider>

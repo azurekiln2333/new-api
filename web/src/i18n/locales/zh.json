@@ -3499,6 +3499,7 @@
     "Group name already exists": "组名称已存在",
     "Group name and type cannot be empty": "组名称和类型不能为空",
     "Group name cannot be changed when editing.": "编辑时无法更改组名称。",
+    "Group no longer exists": "分组已不存在",
     "Group prices cannot be expanded because this expression is not a standard tiered pricing expression.": "该表达式不是标准分档计费表达式，无法展开分组价格。",
     "Group Pricing": "分组定价",
     "Group pricing usage guide": "分组定价使用教程",
