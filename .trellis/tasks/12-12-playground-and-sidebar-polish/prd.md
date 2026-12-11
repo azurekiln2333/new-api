@@ -17,6 +17,7 @@ User, 2026-12-12:
 - "概览页 4个卡片（近24小时消耗/近24小时Token/历史使用情况/请求计数）同时把全站的显示出来，个人对比全站带百分比，全站小一点 UI协调性做好别改丑了，还有那个曲线也要个人对比全站"
 - "性能健康卡片在宽屏和API信息卡片摆在一行"
 - "一个实例可以添加多个API地址，所有路由默认不展开显示，不然一个卡片大一个卡片小看着难受"
+- "绘图日志为什么和任务日志是在同一页 能不能拆出来？把顶部tab绘图日志/任务日志删掉 一致性不对"
 
 Priority: **P2** (queued for Team 3 `wAC:pY` after existing PR slots clear; must not displace P0 `12-08-long-context-cpu`). Frontend-only single PR; all builds/tests/Playwright run in GitHub Actions only (no local execution).
 
@@ -64,6 +65,8 @@ Priority: **P2** (queued for Team 3 `wAC:pY` after existing PR slots clear; must
 - **L3. Lightweight new-entry transition animation.**
   - Track the previously seen top row IDs on the same page-1 filter view and animate **only newly arrived entries** (capped at ~20 rows per refresh; never animate on initial load, page switch, or filter change).
   - Use GPU-composited CSS-only enter/subtle highlight fade (zero JS layout thrashing, works in both desktop table rows and mobile card/row views, respects `prefers-reduced-motion: reduce`).
+- **L4. Split Drawing Logs and Task Logs into independent views (remove redundant top tabs, `usage-logs/index.tsx:124-162`).**
+  - Sidebar already exposes `/usage-logs/drawing` (`Drawing Logs`) and `/usage-logs/task` (`Task Logs`) as separate menu items, matching `Usage Logs`, `Error Monitor`, and `Audit Logs`. Remove the redundant in-page `showTaskSwitcher` top tab bar (`Drawing Logs` / `Task Logs`) and set the page title from `SECTION_META[activeCategory]` so `/usage-logs/drawing` renders with title `Drawing Logs` and `/usage-logs/task` renders with title `Task Logs`, completely consistent with the other log pages.
 
 ### Part 6 — Overview Dashboard polish (`web/src/features/dashboard/components/overview/` + cached site summary endpoint)
 - **O1. Personal vs Site-wide comparison & dual sparkline on the 4 Summary Cards (`summary-cards.tsx`, `stat-card.tsx`).**
