@@ -30,16 +30,16 @@ import (
 )
 
 const (
-	longContextBenchmarkUserID = 7
-	longContextBenchmarkTokenID = 11
-	longContextBenchmarkModel = "gpt-4o"
+	longContextBenchmarkUserID      = 7
+	longContextBenchmarkTokenID     = 11
+	longContextBenchmarkModel       = "gpt-4o"
 	longContextBenchmarkTargetBytes = 2_500_000
-	longContextBenchmarkMessages = 240
+	longContextBenchmarkMessages    = 240
 )
 
 type longContextLogFixture struct {
-	name string
-	body []byte
+	name   string
+	body   []byte
 	tokens int
 }
 
@@ -50,7 +50,7 @@ var longContextLogFixtures = sync.OnceValue(func() []longContextLogFixture {
 	const shortSuffix = `"}]}`
 	shortText := strings.Repeat("summarize the failing test ", 32)[:512-len(shortPrefix)-len(shortSuffix)]
 	short := longContextLogFixture{
-		name: "short", body: []byte(shortPrefix+shortText+shortSuffix),
+		name: "short", body: []byte(shortPrefix + shortText + shortSuffix),
 		tokens: tokenkit.Count(longContextBenchmarkModel, shortText),
 	}
 	var body, text strings.Builder
@@ -68,7 +68,7 @@ var longContextLogFixtures = sync.OnceValue(func() []longContextLogFixture {
 		}
 		turn := "turn " + strconv.Itoa(index) + ": read the request path and confirm the answer. "
 		content := strings.Repeat(turn, perMessage/len(turn)+1)[:perMessage]
-		body.WriteString(`{"role":"`+role+`","content":"`)
+		body.WriteString(`{"role":"` + role + `","content":"`)
 		body.WriteString(content)
 		body.WriteString(`"}`)
 		text.WriteString(content)
@@ -104,7 +104,7 @@ func TestLongContextBenchmarkDurableFixture(t *testing.T) {
 			require.NoError(t, err)
 			var original, restored struct {
 				Messages []struct {
-					Role string `json:"role"`
+					Role    string `json:"role"`
 					Content string `json:"content"`
 				} `json:"messages"`
 			}
