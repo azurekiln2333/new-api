@@ -3347,6 +3347,42 @@ it('R38 recovery read failure keeps Start blocked and allows an explicit retry w
   expect(stored).not.toMatch(/actual prompt|preserved answer|access_token|refresh_token/)
 })
 
+it.each(['model', 'Key binding', 'prompt', 'job channel'] as const)(
+  'R38 rejects a recovered preview with a different %s and offers Retry without paid Start',
+  async (mismatch) => {
+    getChannelOptions.mockResolvedValue(channels)
+    const initial = retryableJob()
+    startChannelFingerprint.mockResolvedValue(initial)
+    const user = userEvent.setup()
+    renderPage()
+    await user.click(screen.getByRole('combobox', { name: /^channel$/i }))
+    await user.click(await screen.findByRole('option', { name: '#7 channel-seven' }))
+    await waitFor(() => expect(screen.getByRole('button', { name: /start check/i })).toBeEnabled())
+    await user.click(screen.getByRole('button', { name: /start check/i }))
+    await screen.findByText('preserved answer 1')
+    const previewCalls = previewChannelFingerprint.mock.calls.length
+    const saved = { ...preview, expires_at: Date.now() + 60_000 }
+    let restoredPreview: FingerprintPreview = saved
+    let restoredJob = initial
+    if (mismatch === 'model') restoredPreview = { ...saved, model: 'other-model' }
+    if (mismatch === 'Key binding') restoredPreview = { ...saved, key_entry_id: '41', expected_rev: 1, key_index: 0 }
+    if (mismatch === 'prompt') restoredPreview = { ...saved, probes: saved.probes.map((sample, index) => index === 0 ? { ...sample, prompt: '' } : sample) }
+    if (mismatch === 'job channel') restoredJob = { ...initial, channel_id: 8 }
+    getChannelFingerprintPreview.mockResolvedValueOnce({ preview: restoredPreview, job: restoredJob })
+      .mockResolvedValue({ preview: saved, job: initial })
+    cleanup()
+    client.clear()
+    renderPage()
+    expect(await screen.findByText('fingerprint preview is unavailable or expired')).toBeVisible()
+    expect(screen.queryByText('preserved answer 1')).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /start check/i })).toBeDisabled()
+    await user.click(screen.getByRole('button', { name: /^retry$/i }))
+    expect(await screen.findByText('preserved answer 1')).toBeVisible()
+    expect(startChannelFingerprint).toHaveBeenCalledTimes(1)
+    expect(previewChannelFingerprint).toHaveBeenCalledTimes(previewCalls)
+  }
+)
+
 it('R38 restores an off-page Key without losing earlier Key picker pages', async () => {
   getChannelOptions.mockResolvedValue(channels)
   getFingerprintChannel.mockResolvedValue({ ...fingerprintChannel, is_multi_key: true, auto_models: fingerprintChannel.models })
