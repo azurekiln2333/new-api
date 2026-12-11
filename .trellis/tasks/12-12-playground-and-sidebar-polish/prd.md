@@ -18,6 +18,7 @@ User, 2026-12-12:
 - "性能健康卡片在宽屏和API信息卡片摆在一行"
 - "一个实例可以添加多个API地址，所有路由默认不展开显示，不然一个卡片大一个卡片小看着难受"
 - "绘图日志为什么和任务日志是在同一页 能不能拆出来？把顶部tab绘图日志/任务日志删掉 一致性不对"
+- "钱包页也是一样 添加资金和签到卡片放在一行一致性不好一个高一个矮；每日签到可获得随机额度奖励 / 奖励将直接添加到您的余额 / 请勿重复签到；每天仅一次这些也删掉；日历现在看起来有点被压扁的感觉，放在同一行按一下比例，确保日历的每一格都是正方形"
 
 Priority: **P2** (queued for Team 3 `wAC:pY` after existing PR slots clear; must not displace P0 `12-08-long-context-cpu`). Frontend-only single PR; all builds/tests/Playwright run in GitHub Actions only (no local execution).
 
@@ -80,6 +81,11 @@ Priority: **P2** (queued for Team 3 `wAC:pY` after existing PR slots clear; must
 - **O4. Highlight Online vs Offline status clearly on API Info cards (`api-info-item.tsx:252-288`).**
   - Currently `Offline` (`失联`, `instance.stale === true`) uses `variant='warning'` (muted amber). Change `Offline` to high-visibility **red** (`error`/`destructive` badge variant, matching `StatusBadge`'s red token, plus subtle red status dot / card border accent when offline) and crisp **green** (`success` with subtle green dot) for `Online`, so offline nodes stand out immediately in both light and dark themes.
 
+### Part 7 — Wallet Add-Funds & Check-in Calendar polish (`web/src/features/wallet/index.tsx`, `web/src/features/profile/components/checkin-calendar-card.tsx`)
+- **W1. Remove redundant check-in rule copy (`checkin-calendar-card.tsx:469-484`).** Remove the bottom footer/bullet list (`You can only check in once per day`, `Check in daily to receive random quota rewards`, `Rewards will be added directly to your balance`, `Do not repeat check-in; only once per day`).
+- **W2. True square calendar cells (`checkin-calendar-card.tsx:429-444`).** Replace the fixed-height rectangular day buttons (`h-9 w-full sm:h-10`, which look squished wide on desktop) with `aspect-square w-full h-auto` (with sensible max calendar width so cells stay crisp 1:1 squares across desktop and 375px mobile).
+- **W3. Balanced same-row alignment with Add Funds (`wallet/index.tsx:307+`).** Tune the desktop grid column proportion between `RechargeFormCard` (Add Funds) and `CheckinCalendarCard` so both cards sit cleanly matched in height on the same row (`items-stretch`, proportional column width that keeps the 7-column square calendar un-squished and visually balanced next to Add Funds).
+
 ## Acceptance Criteria
 
 - [ ] Sidebar hides `/access`, removes the redundant `Access configuration` group, places `Playground` in `General`, and renders `Service status` as a flat top-level group (`Official status`, `Channel fingerprint`).
@@ -89,7 +95,8 @@ Priority: **P2** (queued for Team 3 `wAC:pY` after existing PR slots clear; must
 - [ ] Web Search toggle shows clear, immediate active visual feedback in both light and dark themes (including while hovered).
 - [ ] API Keys row removes the buried `Chat` submenu and opens the unified Import dialog with distinct labels (`Import target` / `Target application`), all 14 CC Switch apps with `{siteName}_{keyName}` default name, and single-dropdown 1-click import for CherryStudio and other configured clients.
 - [ ] API Addresses settings table has a single 1-click inline Hide / Show toggle button with **no confirmation dialog** that immediately persists `hidden` state; the Add/Edit dialog places the Show/Hide switch on row 1, API URL on row 2, and removes both redundant `<FormDescription>` lines (`Visual indicator color for the API card` and `Bind this API domain to a system instance...`).
-- [ ] Usage Logs supports optional auto-refresh (`Off` default / `1 min` / `5 min`), pauses in background tabs / `page > 1` / open details dialog without overlapping requests or skeleton flashes, and smoothly highlights only newly arrived rows with CSS-only transitions (`prefers-reduced-motion` safe).
-- [ ] Overview 4 Summary Cards display Personal (primary) vs Site-wide (smaller muted comparison + percentage share) with a clean dual-series sparkline backed by a 60s cached durable-usage endpoint; Performance Health and API Info sit side-by-side on wide screens; multi-route API Info instance cards default-collapse to uniform height with on-demand expand.
+- [ ] Usage Logs supports optional auto-refresh (`Off` default / `1 min` / `5 min`), pauses in background tabs / `page > 1` / open details dialog without overlapping requests or skeleton flashes, and smoothly highlights only newly arrived rows with CSS-only transitions (`prefers-reduced-motion` safe); Drawing Logs and Task Logs render without the redundant in-page top tab bar and show their own page titles.
+- [ ] Overview 4 Summary Cards display Personal (primary) vs Site-wide (smaller muted comparison + percentage share) with a clean dual-series sparkline backed by a 60s cached durable-usage endpoint; Performance Health and API Info sit side-by-side on wide screens; multi-route API Info instance cards default-collapse to uniform height with on-demand expand; Offline status uses high-visibility red and Online uses clear green.
+- [ ] Wallet Check-in card removes the redundant rules footer/bullets, renders every calendar day cell as a true 1:1 square (`aspect-square`, verified in Playwright bounding-box check), and aligns cleanly in height/proportion beside the Add Funds card on desktop.
 - [ ] All new/modified UI strings are added across all 7 frontend locales (`en`, `zh`, `zh-TW`, `fr`, `ja`, `ru`, `vi`) using `useTranslation()` and existing shared components (`web/AGENTS.md` + `shadcn-ui` skill).
 - [ ] Vitest unit/component tests and Playwright coverage (desktop 1440 + mobile 375, light + dark) pass in GitHub Actions.

@@ -37,7 +37,9 @@
     "web/src/features/dashboard/components/overview/overview-dashboard.tsx",
     "web/src/features/dashboard/components/overview/api-info-panel.tsx",
     "web/src/features/dashboard/components/overview/api-info-item.tsx",
-    "web/src/features/dashboard/components/ui/stat-card.tsx"
+    "web/src/features/dashboard/components/ui/stat-card.tsx",
+    "web/src/features/wallet/index.tsx",
+    "web/src/features/profile/components/checkin-calendar-card.tsx"
   ],
   "notes": "Queued for Team 3 (wAC:pY) once an existing PR slot frees up; must not delay P0 gateway CPU optimization (12-08-long-context-cpu).",
   "meta": {}
