@@ -535,6 +535,19 @@ jobs:
           : "${TEST_POSTGRES_DSN:?Required account PostgreSQL fixture DSN is missing}"
           go test -p 1 -count=1 -v ./model -run '^TestAccountStoreDatabaseMatrix$'
 
+      - name: Verify account pool refresh and selection on SQLite, MySQL and PostgreSQL
+        if: ${{ !cancelled() && steps.integration_checkout.outcome == 'success' && steps.integration_setup_go.outcome == 'success' }}
+        env:
+          CGO_ENABLED: '1'
+        run: |
+          : "${TEST_MYSQL_DSN:?Required account pool MySQL fixture DSN is missing}"
+          : "${TEST_POSTGRES_DSN:?Required account pool PostgreSQL fixture DSN is missing}"
+          : "${TEST_REDIS_ADDR:?Required account pool real Redis fixture address is missing}"
+          for DIALECT in sqlite mysql postgres; do
+            TEST_TASK_DB_DIALECT=$DIALECT go test -p 1 -count=1 -v ./service -run '^TestAccountPool'
+          done
+          TEST_TASK_DB_DIALECT=sqlite go test -race -p 1 -count=1 -v ./service -run '^TestAccountPool'
+
       - name: Verify user list statistics on SQLite, MySQL and PostgreSQL
         if: ${{ !cancelled() && steps.integration_checkout.outcome == 'success' && steps.integration_setup_go.outcome == 'success' }}
         shell: bash
