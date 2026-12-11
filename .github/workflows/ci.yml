@@ -971,6 +971,50 @@ jobs:
             TEST_SECURITY_DIALECT=$DIALECT go test -p 1 -count=1 -v ./controller -run 'TestUpdateOptionRejectsNegativeClaudeDefaultMaxTokens|TestUpdateOptionRejectsInvalidGeminiSafetyThreshold|TestUpdateOptionsBatch|TestUpdateOptionAnnouncement'
           done
 
+      - name: Verify managed proxy option alias cleanup on SQLite, MySQL and PostgreSQL
+        if: ${{ !cancelled() && steps.integration_checkout.outcome == 'success' && steps.integration_setup_go.outcome == 'success' }}
+        shell: bash
+        run: |
+          : "${TEST_MYSQL_DSN:?Required managed proxy alias MySQL fixture DSN is missing}"
+          : "${TEST_POSTGRES_DSN:?Required managed proxy alias PostgreSQL fixture DSN is missing}"
+          OUTPUT_DIR="$RUNNER_TEMP/proxy-option-alias-tests"
+          mkdir -p "$OUTPUT_DIR"
+          git rev-parse HEAD > "$OUTPUT_DIR/source-sha.txt"
+          STATUS=0
+          for DIALECT in sqlite mysql postgres; do
+            set +e
+            TEST_SECURITY_DIALECT="$DIALECT" go test -json -p 1 -count=1 ./controller -run '^TestManagedProxyMihomoRestoredAliasesNeverHydrateOrAppearInOrdinarySettings$' 2>&1 | tee "$OUTPUT_DIR/$DIALECT.jsonl"
+            COMMAND_STATUS=("${PIPESTATUS[@]}")
+            set -e
+            if [ "${COMMAND_STATUS[0]}" -ne 0 ] || [ "${COMMAND_STATUS[1]}" -ne 0 ]; then
+              STATUS=1
+            fi
+          done
+          python3 - "$OUTPUT_DIR" <<'PY'
+          import json
+          import pathlib
+          import sys
+
+          root = pathlib.Path(sys.argv[1])
+          required = "TestManagedProxyMihomoRestoredAliasesNeverHydrateOrAppearInOrdinarySettings"
+          for dialect in ("sqlite", "mysql", "postgres"):
+              records = [json.loads(line) for line in (root / f"{dialect}.jsonl").read_text().splitlines() if line.startswith("{")]
+              passed = [row for row in records if row.get("Action") == "pass" and row.get("Test") == required]
+              failed = [row for row in records if row.get("Action") in ("skip", "fail")]
+              if len(passed) != 1 or failed:
+                  raise SystemExit(f"{dialect}: alias test missing, skipped or failed; pass_count={len(passed)} failures={failed}")
+          (root / "required-branches.json").write_text(json.dumps({"source_sha": (root / "source-sha.txt").read_text().strip(), "required": required, "dialects": ["sqlite", "mysql", "postgres"]}, indent=2) + "\n")
+          PY
+          exit "$STATUS"
+
+      - name: Upload managed proxy option alias evidence
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: proxy-option-alias-tests-${{ github.sha }}
+          path: ${{ runner.temp }}/proxy-option-alias-tests/
+          if-no-files-found: error
+
       - name: Verify subscription redemption grants, legacy quota and payment policy
         if: ${{ !cancelled() && steps.integration_checkout.outcome == 'success' && steps.integration_setup_go.outcome == 'success' }}
         run: |

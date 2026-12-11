@@ -21,6 +21,62 @@ import (
 	"gorm.io/gorm"
 )
 
+func TestManagedProxyMihomoRestoredAliasesNeverHydrateOrAppearInOrdinarySettings(t *testing.T) {
+	setupSecurityEnrollmentTest(t)
+	db := model.DB
+	common.OptionMapRWMutex.Lock()
+	previousOptions := common.OptionMap
+	common.OptionMap = map[string]string{}
+	common.OptionMapRWMutex.Unlock()
+	t.Cleanup(func() {
+		common.OptionMapRWMutex.Lock()
+		common.OptionMap = previousOptions
+		common.OptionMapRWMutex.Unlock()
+	})
+	const canonical = "proxy.mihomo_controller_url"
+	aliases := []string{canonical, "proxy.mihomo_unknown_secret"}
+	if common.UsingMainDatabase(common.DatabaseTypeMySQL) {
+		require.NoError(t, db.Exec("ALTER TABLE options MODIFY `key` varchar(191) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL").Error)
+		aliases = []string{"próxy.mihomo_controller_url", "proxy.\u200bmihomo_controller_url", "ｐroxy.mihomo_controller_url"}
+	}
+	for _, alias := range aliases {
+		t.Run(alias, func(t *testing.T) {
+			require.NoError(t, db.Where("1 = 1").Delete(&model.Option{}).Error)
+			if common.UsingMainDatabase(common.DatabaseTypeMySQL) {
+				var equivalent int
+				require.NoError(t, db.Raw("SELECT CONVERT(? USING utf8mb4) COLLATE utf8mb4_unicode_ci = CONVERT(? USING utf8mb4) COLLATE utf8mb4_unicode_ci", alias, canonical).Scan(&equivalent).Error)
+				require.Equal(t, 1, equivalent, "the engine, not a Unicode approximation, establishes the reserved identity")
+			}
+			const privateURL = "https://synthetic-private-controller.invalid"
+			require.NoError(t, db.Create(&model.Option{Key: alias, Value: privateURL}).Error)
+			require.NoError(t, db.Create(&model.Option{Key: "TestUnrelatedUnicode代理", Value: "retained"}).Error)
+			options, err := model.AllOption()
+			require.NoError(t, err)
+			encoded, err := common.Marshal(options)
+			require.NoError(t, err)
+			assert.NotContains(t, string(encoded), privateURL, "stored aliases stay outside hydration input")
+			// A running older build or restored process snapshot can already have
+			// published the alias. Reload must remove it, not merely omit new writes.
+			common.OptionMapRWMutex.Lock()
+			common.OptionMap = map[string]string{alias: privateURL}
+			common.OptionMapRWMutex.Unlock()
+			require.NoError(t, model.LoadOptionsFromDatabase())
+			common.OptionMapRWMutex.RLock()
+			_, exposed := common.OptionMap[alias]
+			ordinary := common.OptionMap["TestUnrelatedUnicode代理"]
+			common.OptionMapRWMutex.RUnlock()
+			assert.False(t, exposed)
+			assert.Equal(t, "retained", ordinary)
+			response := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(response)
+			c.Request = httptest.NewRequest(http.MethodGet, "/api/option/", nil)
+			GetOptions(c)
+			assert.NotContains(t, response.Body.String(), privateURL)
+			assert.Contains(t, response.Body.String(), "TestUnrelatedUnicode代理")
+		})
+	}
+}
+
 func TestUpdateOptionRejectsNegativeClaudeDefaultMaxTokens(t *testing.T) {
 	response := httptest.NewRecorder()
 	context, _ := gin.CreateTestContext(response)
