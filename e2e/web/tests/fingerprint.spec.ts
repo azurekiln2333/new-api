@@ -383,6 +383,88 @@ test('R38 SPA return revalidates cached terminal evidence and recovers a failed 
 })
 
 for (const viewport of [{ width: 1440, height: 1000 }, { width: 375, height: 900 }]) {
+  test(`R39 recovers a lost successful manual response on the same page at ${viewport.width}x${viewport.height}`, async ({ page }, testInfo) => {
+    test.setTimeout(120_000)
+    await page.setViewportSize(viewport)
+    await loginAsRoot(page)
+    const name = `e2e-fingerprint-lost-ack-${viewport.width}-${testInfo.retry}`
+    const channelId = await createChannel(page, name, 'http://127.0.0.1:1')
+    const replyPattern = `**/api/channel/${channelId}/fingerprint/reply`
+    let paidRequests = 0
+    let previews = 0
+    let replies = 0
+    let recoveryReads = 0
+    let loseResponse = true
+    let saved: Job | undefined
+    page.on('request', (request) => {
+      const path = new URL(request.url()).pathname
+      if (request.method() === 'GET' && path.includes(`/api/channel/${channelId}/fingerprint/preview/`)) recoveryReads++
+      if (request.method() !== 'POST') return
+      if (path === `/api/channel/${channelId}/fingerprint` || path.endsWith('/retry')) paidRequests++
+      if (path === `/api/channel/${channelId}/fingerprint/preview`) previews++
+      if (path === `/api/channel/${channelId}/fingerprint/reply`) replies++
+    })
+    try {
+      const preview = await selectChannel(page, channelId, name)
+      const previewCount = previews
+      await page.route(replyPattern, async (route) => {
+        if (!loseResponse) {
+          await route.continue()
+          return
+        }
+        loseResponse = false
+        // The real owner-bound POST saves and scores first. Only its return
+        // transport fails; no response or server mutation is fabricated.
+        const response = await route.fetch({ maxRetries: 0 })
+        const body = await response.json() as { success: boolean; data: Job }
+        expect(body.success).toBe(true)
+        saved = body.data
+        await route.abort('failed')
+      })
+      for (const index of [0, 1]) {
+        loseResponse = true
+        const sample = preview.probes[index]
+        const region = page.getByRole('region', { name: `Challenge ${index + 1}`, exact: true, includeHidden: true })
+        await region.getByRole('button', { name: 'Paste reply', exact: true }).click()
+        const dialog = page.getByRole('dialog', { name: 'Paste reply', exact: true })
+        const input = dialog.getByRole('textbox', { name: 'Reply', exact: true })
+        const text = replyText(sample.expected_count, index)
+        await input.fill(text)
+        await dialog.getByRole('button', { name: 'Score reply', exact: true }).click()
+        await expect(region.getByText('Manually entered', { exact: true })).toBeVisible()
+        await expect(region.getByText(text, { exact: true })).toBeVisible()
+        await expect(input).toHaveValue(text)
+        await expect(input).toBeEnabled()
+        expect(saved?.revision).toBe(index * 2 + 1)
+        const replacement = replyText(sample.expected_count, index + 3)
+        await input.fill(replacement)
+        const submitted = page.waitForResponse((response) =>
+          new URL(response.url()).pathname === `/api/channel/${channelId}/fingerprint/reply` && response.request().method() === 'POST'
+        )
+        await dialog.getByRole('button', { name: 'Score reply', exact: true }).click()
+        const response = await submitted
+        const body = await response.json() as { success: boolean; data: Job }
+        expect(body.success).toBe(true)
+        expect(response.request().postDataJSON().expected_revision).toBe(index * 2 + 1)
+        expect(body.data.revision).toBe(index * 2 + 2)
+        expect(body.data.requests_used).toBe(0)
+        expect(body.data.tokens_used).toBe(0)
+        await expect(dialog).toHaveCount(0)
+        await expect(region.getByText(replacement, { exact: true })).toBeVisible()
+        const retained = await apiRequest<Job>(page, `/api/channel/${channelId}/fingerprint/${body.data.id}`)
+        expect(retained.data).toEqual(body.data)
+      }
+      expect(recoveryReads).toBe(2)
+      expect(previews).toBe(previewCount)
+      expect(replies).toBe(4)
+      expect(paidRequests).toBe(0)
+      await testInfo.attach(`R39-lost-ack-recovered-${viewport.width}`, { body: await page.screenshot(), contentType: 'image/png' })
+    } finally {
+      await page.unroute(replyPattern)
+      await apiRequest(page, `/api/channel/${channelId}`, { method: 'DELETE' })
+    }
+  })
+
   test(`R39 offline manual replies and R40 reference result proportions at ${viewport.width}x${viewport.height}`, async ({ page, browser }, testInfo) => {
     test.setTimeout(180_000)
     await page.setViewportSize(viewport)

@@ -3185,6 +3185,230 @@ it('R39 scores a pasted reply for its exact preview sample before Start and labe
   expect(retryChannelFingerprintProbe).not.toHaveBeenCalled()
 })
 
+it.each(['unstarted', 'terminal', 'running sibling'] as const)(
+  'R39 recovers a lost manual acknowledgement for an %s round and advances the retained draft without paid replay',
+  async (round) => {
+    getChannelOptions.mockResolvedValue(channels)
+    const text = '300 7 298 9'
+    const initial = retryableJob({
+      state: round === 'running sibling' ? 'running' : 'inconclusive',
+      finished_at: round === 'running sibling' ? undefined : Date.now(),
+    })
+    if (round === 'running sibling') {
+      initial.probes[2] = {
+        ...initial.probes[2],
+        state: 'running',
+        output: undefined,
+      }
+    }
+    const revision = round === 'unstarted' ? 0 : 1
+    const saved = {
+      ...initial,
+      revision: revision + 1,
+      requests_used: round === 'unstarted' ? 0 : initial.requests_used,
+      tokens_used: round === 'unstarted' ? 0 : initial.tokens_used,
+      probes: initial.probes.map((sample, index) =>
+        index === 0
+          ? { ...sample, source: 'manual' as const, output: text }
+          : sample
+      ),
+    }
+    startChannelFingerprint.mockResolvedValue(initial)
+    getChannelFingerprint.mockReturnValue(new Promise(() => {}))
+    let finishPoll!: (job: FingerprintJob) => void
+    if (round === 'running sibling') {
+      getChannelFingerprint
+        .mockReturnValueOnce(new Promise(() => {}))
+        .mockReturnValueOnce(
+          new Promise<FingerprintJob>((resolve) => {
+            finishPoll = resolve
+          })
+        )
+    }
+    getChannelFingerprintPreview.mockResolvedValue({
+      preview: { ...preview, expires_at: Date.now() + 60_000 },
+      job: saved,
+    })
+    const nextText = '299 8 297 10'
+    const next = {
+      ...saved,
+      revision: saved.revision + 1,
+      state: 'inconclusive' as const,
+      probes: saved.probes.map((sample, index) =>
+        index === 0 ? { ...sample, output: nextText } : sample
+      ),
+    }
+    submitChannelFingerprintReply
+      .mockRejectedValueOnce(new Error('manual response lost after save'))
+      .mockResolvedValueOnce(next)
+    const user = userEvent.setup()
+    renderPage()
+    await user.click(screen.getByRole('combobox', { name: /^channel$/i }))
+    await user.click(
+      await screen.findByRole('option', { name: '#7 channel-seven' })
+    )
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: /start check/i })).toBeEnabled()
+    )
+    if (round !== 'unstarted') {
+      await user.click(screen.getByRole('button', { name: /start check/i }))
+      await screen.findByText('preserved answer 1')
+    }
+    const sample = screen.getByRole('region', { name: /^challenge 1$/i })
+    const sibling = screen.getByRole('region', { name: /^challenge 3$/i })
+    await user.click(
+      within(sample).getByRole('button', { name: /^paste reply$/i })
+    )
+    const dialog = await screen.findByRole('dialog', { name: /^paste reply$/i })
+    const input = within(dialog).getByRole('textbox', { name: /^reply$/i })
+    await user.clear(input)
+    await user.type(input, text)
+    await user.click(
+      within(dialog).getByRole('button', { name: /^score reply$/i })
+    )
+    await waitFor(() =>
+      expect(getChannelFingerprintPreview).toHaveBeenCalledWith(
+        7,
+        preview.preview_id,
+        expect.any(AbortSignal)
+      )
+    )
+    await waitFor(() =>
+      expect(within(sample).getByText('Manually entered')).toBeVisible()
+    )
+    expect(input).toHaveValue(text)
+    await waitFor(() => expect(input).toBeEnabled())
+    if (round === 'running sibling') {
+      await waitFor(() => expect(getChannelFingerprint).toHaveBeenCalledTimes(2))
+      const oldSignal = getChannelFingerprint.mock.calls[0][2] as AbortSignal
+      expect(oldSignal.aborted).toBe(true)
+      await act(async () => {
+        finishPoll({
+          ...saved,
+          state: 'inconclusive',
+          probes: saved.probes.map((sample, index) =>
+            index === 2
+              ? { ...sample, state: 'complete', output: 'sibling completed' }
+              : sample
+          ),
+        })
+      })
+      await waitFor(() =>
+        expect(within(sibling).getByText('sibling completed')).toBeVisible()
+      )
+      expect(input).toHaveValue(text)
+    }
+    await user.clear(input)
+    await user.type(input, nextText)
+    await user.click(
+      within(dialog).getByRole('button', { name: /^score reply$/i })
+    )
+    await waitFor(() => expect(dialog).not.toBeInTheDocument())
+    expect(submitChannelFingerprintReply).toHaveBeenLastCalledWith(
+      7,
+      expect.objectContaining({
+        preview_id: preview.preview_id,
+        probe_id: preview.probes[0].id,
+        text: nextText,
+        expected_revision: saved.revision,
+      }),
+      expect.any(AbortSignal)
+    )
+    expect(within(sample).getByText(nextText)).toBeVisible()
+    expect(startChannelFingerprint).toHaveBeenCalledTimes(
+      round === 'unstarted' ? 0 : 1
+    )
+    expect(submitChannelFingerprintReply).toHaveBeenCalledTimes(2)
+    expect(retryChannelFingerprintProbe).not.toHaveBeenCalled()
+  }
+)
+
+it.each(['cancel dialog', 'account', 'selection'] as const)(
+  'R39 ignores a lost-ack recovery after changing %s and preserves a new sample draft',
+  async (boundary) => {
+    getChannelOptions.mockResolvedValue(channels)
+    getFingerprintChannel.mockResolvedValue({
+      ...fingerprintChannel,
+      models: ['gpt-4.1', 'gpt-4.1-mini'],
+    })
+    submitChannelFingerprintReply.mockRejectedValueOnce(
+      new Error('manual response lost after save')
+    )
+    let resolveRecovery!: (value: {
+      preview: FingerprintPreview
+      job: FingerprintJob
+    }) => void
+    getChannelFingerprintPreview.mockReturnValueOnce(
+      new Promise((resolve) => {
+        resolveRecovery = resolve
+      })
+    )
+    const user = userEvent.setup()
+    renderPage()
+    await user.click(screen.getByRole('combobox', { name: /^channel$/i }))
+    await user.click(
+      await screen.findByRole('option', { name: '#7 channel-seven' })
+    )
+    await screen.findByText('actual prompt one')
+    await user.click(
+      within(screen.getByRole('region', { name: /^challenge 1$/i })).getByRole(
+        'button',
+        { name: /^paste reply$/i }
+      )
+    )
+    const dialog = await screen.findByRole('dialog', { name: /^paste reply$/i })
+    await user.type(
+      within(dialog).getByRole('textbox', { name: /^reply$/i }),
+      '300 7 298 9'
+    )
+    await user.click(
+      within(dialog).getByRole('button', { name: /^score reply$/i })
+    )
+    await waitFor(() => expect(resolveRecovery).toBeTypeOf('function'))
+    const signal = getChannelFingerprintPreview.mock.calls[0][2] as AbortSignal
+    if (boundary === 'account') {
+      act(() => useAuthStore.getState().auth.setUser({ ...adminUser, id: 2 }))
+    } else {
+      await user.click(within(dialog).getByRole('button', { name: /^cancel$/i }))
+      await waitFor(() => expect(dialog).not.toBeInTheDocument())
+      if (boundary === 'selection') {
+        await user.click(screen.getByRole('combobox', { name: /^model$/i }))
+        await user.click(
+          await screen.findByRole('option', { name: 'gpt-4.1-mini' })
+        )
+      }
+      await user.click(
+        within(screen.getByRole('region', { name: /^challenge 2$/i })).getByRole(
+          'button',
+          { name: /^paste reply$/i }
+        )
+      )
+      await user.type(
+        within(await screen.findByRole('dialog')).getByRole('textbox', {
+          name: /^reply$/i,
+        }),
+        'new sample draft'
+      )
+    }
+    expect(signal.aborted).toBe(true)
+    await act(async () => {
+      resolveRecovery({
+        preview: { ...preview, expires_at: Date.now() + 60_000 },
+        job: retryableJob({ detector_sha256: 'obsolete-lost-ack-evidence' }),
+      })
+    })
+    expect(screen.queryByText('obsolete-lost-ack-evidence')).not.toBeInTheDocument()
+    if (boundary !== 'account') {
+      expect(
+        within(screen.getByRole('dialog')).getByRole('textbox', { name: /^reply$/i })
+      ).toHaveValue('new sample draft')
+    }
+    expect(submitChannelFingerprintReply).toHaveBeenCalledTimes(1)
+    expect(startChannelFingerprint).not.toHaveBeenCalled()
+    expect(retryChannelFingerprintProbe).not.toHaveBeenCalled()
+  }
+)
+
 it('R39 retains a rejected manual draft and lets Cancel leave the previous paid reply unchanged', async () => {
   getChannelOptions.mockResolvedValue(channels)
   const initial = retryableJob()
