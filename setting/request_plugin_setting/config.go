@@ -36,6 +36,10 @@ type Instance struct {
 	// PluginScope is the confirmed scope of a plugin scope instance; nil for
 	// an instance placed by hand.
 	PluginScope *Scope `json:"plugin_scope,omitempty"`
+	// These are API-only inputs/projections, never persisted credentials.
+	ReviewKeyConfigured bool `json:"review_key_configured,omitempty"`
+	ClearReviewKey bool `json:"clear_review_key,omitempty"`
+	ReviewSecret string `json:"-"`
 }
 
 // Scope is a plugin's scope as an administrator confirmed it: its models

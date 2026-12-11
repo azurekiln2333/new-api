@@ -511,6 +511,14 @@ export function RequestPluginAdminSteps(props: {
               />
             )}
             {error && <DetailRow label={t('Error')} value={error} mono />}
+            {step.review && (
+              <>
+                <DetailRow label={t('Review model')} value={step.review.model} mono />
+                {step.review.verdict && <DetailRow label={t('Review verdict')} value={step.review.verdict} mono />}
+                {step.review.category && <DetailRow label={t('Review category')} value={step.review.category} mono />}
+                {step.review.failure && <DetailRow label={t('Review failure')} value={step.review.failure} mono />}
+              </>
+            )}
             {rules.length > 0 && (
               <DetailRow label={t('Rules')} value={rules.join(', ')} mono />
             )}

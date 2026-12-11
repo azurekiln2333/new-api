@@ -11,6 +11,8 @@ import (
 	"testing"
 	"testing/synctest"
 
+	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/internal/testutil"
 	"github.com/QuantumNous/new-api/pkg/requestpatch"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
@@ -21,6 +23,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/tidwall/gjson"
 )
 
 type contextRequestAdaptor struct{ Adaptor }
@@ -37,6 +40,75 @@ type contextRequestTransport func(*http.Request) (*http.Response, error)
 
 func (f contextRequestTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	return f(req)
+}
+
+func TestSiteReviewFinalOutboundControlsAndOrdinaryIsolation(t *testing.T) {
+	testutil.UseInactiveChannelBudget(t)
+	for _, tc := range []struct {
+		name string
+		channelType int
+		format types.RelayFormat
+		model, body string
+		want map[string]any
+		absent []string
+		refused bool
+	}{
+		{name: "DeepSeek after thinking suffix and overrides", channelType: constant.ChannelTypeDeepSeek, model: "deepseek-v4-flash", body: `{"model":"deepseek-v4-flash","messages":[],"max_tokens":8192,"max_completion_tokens":4096,"temperature":1,"stream":true,"n":8,"thinking":{"type":"enabled"},"reasoning_effort":"max","tools":[{"type":"web_search"}]}`, want: map[string]any{"max_tokens": float64(32), "temperature": float64(0), "stream": false, "thinking.type": "disabled", "response_format.type": "json_object"}, absent: []string{"max_completion_tokens", "reasoning_effort", "tools", "n"}},
+		{name: "Volcengine final thinking override", channelType: constant.ChannelTypeVolcEngine, model: "deepseek-v4-flash", body: `{"model":"deepseek-v4-flash","messages":[],"max_tokens":4096,"thinking":{"type":"enabled"}}`, want: map[string]any{"max_tokens": float64(32), "temperature": float64(0), "thinking.type": "disabled", "stream": false}},
+		{name: "OpenAI reasoning cap respects model sampling", channelType: constant.ChannelTypeOpenAI, model: "o3", body: `{"model":"o3","messages":[],"max_tokens":4096,"max_completion_tokens":8192,"temperature":1}`, want: map[string]any{"max_completion_tokens": float64(32), "stream": false}, absent: []string{"max_tokens", "temperature", "reasoning_effort"}},
+		{name: "Responses has its own cap and format", channelType: constant.ChannelTypeOpenAI, format: types.RelayFormatOpenAIResponses, model: "gpt-4.1-mini", body: `{"model":"gpt-4.1-mini","input":[],"max_output_tokens":8192,"stream":true,"background":true,"text":{"format":{"type":"text"}}}`, want: map[string]any{"max_output_tokens": float64(32), "temperature": float64(0), "stream": false, "background": false, "text.format.type": "json_object"}, absent: []string{"max_tokens", "response_format"}},
+		{name: "Claude uses provider disable capability", channelType: constant.ChannelTypeAnthropic, format: types.RelayFormatClaude, model: "claude-sonnet-4-6", body: `{"model":"claude-sonnet-4-6","messages":[],"max_tokens":8192,"thinking":{"type":"enabled","budget_tokens":4096}}`, want: map[string]any{"max_tokens": float64(32), "temperature": float64(0), "thinking.type": "disabled", "stream": false}, absent: []string{"thinking.budget_tokens", "response_format"}},
+		{name: "mandatory-thinking Claude receives supported lowest mode", channelType: constant.ChannelTypeAnthropic, format: types.RelayFormatClaude, model: "claude-opus-5-5", body: `{"model":"claude-opus-5-5","messages":[],"max_tokens":8192,"temperature":1,"thinking":{"type":"enabled","budget_tokens":4096}}`, want: map[string]any{"max_tokens": float64(32), "thinking.type": "adaptive", "thinking.display": "omitted", "output_config.effort": "low", "stream": false}, absent: []string{"thinking.budget_tokens", "temperature"}},
+		{name: "Gemini budget form", channelType: constant.ChannelTypeGemini, format: types.RelayFormatGemini, model: "gemini-2.5-flash", body: `{"contents":[],"generationConfig":{"maxOutputTokens":8192,"temperature":1,"candidateCount":8,"thinkingConfig":{"thinkingBudget":4096}}}`, want: map[string]any{"generationConfig.maxOutputTokens": float64(32), "generationConfig.temperature": float64(0), "generationConfig.candidateCount": float64(1), "generationConfig.responseMimeType": "application/json", "generationConfig.thinkingConfig.thinkingBudget": float64(0)}, absent: []string{"stream", "temperature", "max_tokens"}},
+		{name: "Gemini mandatory thinking uses level not budget", channelType: constant.ChannelTypeGemini, format: types.RelayFormatGemini, model: "gemini-3.1-pro-preview", body: `{"contents":[],"generationConfig":{"thinkingConfig":{"thinkingBudget":8192}}}`, want: map[string]any{"generationConfig.maxOutputTokens": float64(32), "generationConfig.thinkingConfig.thinkingLevel": "low"}, absent: []string{"generationConfig.thinkingConfig.thinkingBudget", "thinking"}},
+		{name: "native Ollama options", channelType: constant.ChannelTypeOllama, model: "qwen3", body: `{"model":"qwen3","messages":[],"options":{"num_predict":8192,"temperature":1},"think":true,"stream":true}`, want: map[string]any{"options.num_predict": float64(32), "options.temperature": float64(0), "stream": false, "think": false, "format": "json"}, absent: []string{"max_tokens", "temperature", "response_format"}},
+		{name: "Bedrock Nova inference config", channelType: constant.ChannelTypeAws, model: "amazon.nova-pro-v1:0", body: `{"schemaVersion":"messages-v1","messages":[],"inferenceConfig":{"maxTokens":8192,"temperature":1}}`, want: map[string]any{"inferenceConfig.maxTokens": float64(32), "inferenceConfig.temperature": float64(0)}, absent: []string{"max_tokens", "stream", "thinking"}},
+		{name: "Codex cannot honor a fixed output cap", channelType: constant.ChannelTypeCodex, format: types.RelayFormatOpenAIResponses, model: "gpt-5.1-codex", body: `{"model":"gpt-5.1-codex","input":[],"stream":true}`, refused: true},
+		{name: "unrecognized vendor schema fails before charging", channelType: constant.ChannelTypeCohere, model: "command", body: `{"model":"command","message":"policy"}`, refused: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			zero := 0
+			settings := dto.ChannelSettings{HTTPProtocol: dto.HTTPProtocolHTTP1, UpstreamFirstByteTimeoutSeconds: &zero}
+			client, err := service.GetRelayHttpClientWithProxySettings("", settings)
+			require.NoError(t, err)
+			previous := client.Transport
+			t.Cleanup(func() { client.Transport = previous })
+			calls := 0
+			var sent []byte
+			client.Transport = contextRequestTransport(func(req *http.Request) (*http.Response, error) {
+				calls++
+				sent, err = io.ReadAll(req.Body)
+				return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(`{}`))}, err
+			})
+			c, _ := gin.CreateTestContext(httptest.NewRecorder())
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil).WithContext(common.WithSiteReviewCall(t.Context(), "review-source", tc.model))
+			info := &relaycommon.RelayInfo{IsStream: true, RelayFormat: types.RelayFormatOpenAI, FinalRequestRelayFormat: tc.format,
+				ChannelMeta: &relaycommon.ChannelMeta{ChannelType: tc.channelType, UpstreamModelName: tc.model, ChannelSetting: settings}}
+			response, err := DoApiRequest(contextRequestAdaptor{}, c, info, strings.NewReader(tc.body))
+			if tc.refused {
+				require.Error(t, err)
+				assert.Zero(t, calls)
+				return
+			}
+			require.NoError(t, err)
+			require.NoError(t, response.Body.Close())
+			assert.Equal(t, 1, calls)
+			assert.False(t, info.IsStream)
+			for path, expected := range tc.want {
+				assert.Equal(t, expected, gjson.GetBytes(sent, path).Value(), path)
+			}
+			for _, path := range tc.absent {
+				assert.False(t, gjson.GetBytes(sent, path).Exists(), path)
+			}
+			// The same ordinary request keeps its exact body and transport behavior.
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+			info.FinalRequestRelayFormat = ""
+			response, err = DoApiRequest(contextRequestAdaptor{}, c, info, strings.NewReader(tc.body))
+			require.NoError(t, err)
+			require.NoError(t, response.Body.Close())
+			assert.Equal(t, tc.body, string(sent))
+		})
+	}
 }
 
 func TestAPIAndFormRequestsInheritClientCancellation(t *testing.T) {

@@ -20,7 +20,7 @@
       {"type": "object", "additionalProperties": false, "required": ["name"], "properties": {"name": {"enum": ["openai_video", "openai_image"]}, "models": {"type": "array", "minItems": 1, "uniqueItems": true, "items": {"type": "string", "minLength": 1}}}}
     ]}},
     "submitResponseTypes": {"type": "array", "minItems": 1, "uniqueItems": true, "items": {"enum": ["json", "sse"]}},
-    "requiredCapabilities": {"type": "array", "uniqueItems": true, "items": {"enum": ["json-clone@1", "submit-sse-delta@1", "json-order@1", "duration-auto@1"]}},
+    "requiredCapabilities": {"type": "array", "uniqueItems": true, "items": {"enum": ["json-clone@1", "submit-sse-delta@1", "json-order@1", "duration-auto@1", "site-model-review@1"]}},
     "routes": {"type": "array", "items": {"$ref": "#/$defs/route"}}, "usageSchema": {"type": "object", "additionalProperties": {"$ref": "#/$defs/usageField"}}, "usageExamples": {"type": "array", "items": {"type": "object", "additionalProperties": false, "required": ["label", "facts"], "properties": {"label": {"type": "string"}, "facts": {"type": "object"}}}}, "usageProfiles": {"type": "array", "items": {"$ref": "#/$defs/usageProfile"}}, "auth": {},
     "relay": {"type": "array", "items": {"$ref": "#/$defs/relayRoute"}, "description": "The provider part: routes a type-61 channel bound to the plugin relays. A plugin without an exported buildSubmitRequest needs it or an exported stage hook, and must not declare the task fields; the host checks this at load."},
     "configSchema": {"$ref": "#/$defs/configSchema"},
@@ -37,6 +37,30 @@
   ],
   "allOf": [{"if": {"required": ["requiredCapabilities"], "properties": {"requiredCapabilities": {"contains": {"const": "submit-sse-delta@1"}}}}, "then": {"required": ["submitResponseTypes"], "properties": {"submitResponseTypes": {"contains": {"const": "sse"}}}}}],
   "$defs": {
+    "reviewModelRequest": {
+      "type": "object", "additionalProperties": false,
+      "required": ["endpoint", "model", "systemPrompt", "text", "maxTokens", "temperature", "timeoutMs"],
+      "properties": {
+        "endpoint": {"const": "/v1/chat/completions"},
+        "model": {"type": "string", "minLength": 1, "maxLength": 128},
+        "systemPrompt": {"type": "string", "minLength": 1, "maxLength": 16384},
+        "text": {"type": "string", "minLength": 1, "maxLength": 131072},
+        "maxTokens": {"const": 32}, "temperature": {"const": 0},
+        "timeoutMs": {"type": "integer", "minimum": 1000, "maximum": 15000}
+      },
+      "description": "Optional site-model-review@1 utility in ingress/egress only. Host additionally enforces UTF-8 byte bounds, nonblank strings, a saved host-only credential and one actual billed upstream dispatch. Dry runs return dry_run without dispatch or charge."
+    },
+    "reviewModelResult": {
+      "type": "object", "additionalProperties": false,
+      "required": ["verdict", "category", "failure"],
+      "properties": {"verdict": {"type": "string"}, "category": {"type": "string"}, "failure": {"type": "string"}},
+      "oneOf": [
+        {"properties": {"verdict": {"const": "allowed"}, "category": {"const": "none"}, "failure": {"const": ""}}},
+        {"properties": {"verdict": {"const": "violates"}, "category": {"enum": ["malware", "exploitation", "intrusion", "credential_theft", "ddos", "jailbreak", "other_cyber_abuse"]}, "failure": {"const": ""}}},
+        {"properties": {"verdict": {"const": ""}, "category": {"const": ""}, "failure": {"enum": ["timeout", "transport", "http", "quota", "invalid_request", "too_long", "invalid_verdict", "rate_limited", "dry_run", "unavailable"]}}}
+      ],
+      "description": "Fixed result only; no key, selected text, policy, raw output or provider error. Audit review fields are administrator-only and are not transform results or public report metadata."
+    },
     "sample": {
       "type": "object", "additionalProperties": false, "required": ["name", "format", "body"],
       "properties": {

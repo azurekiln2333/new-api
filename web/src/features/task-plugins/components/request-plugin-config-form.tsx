@@ -34,6 +34,7 @@ import type { RequestPluginConfigSchema } from '../types'
 import { RequestPluginConfigField } from './request-plugin-config-field'
 import { RequestPluginConfigModelValues } from './request-plugin-config-model-values'
 import { RequestPluginConfigRows } from './request-plugin-config-rows'
+import { StatusBadge } from '@/components/status-badge'
 
 type RequestPluginConfigFormProps = {
   pluginKey: string
@@ -47,6 +48,10 @@ type RequestPluginConfigFormProps = {
   /** The models a value-per-model field offers. */
   models?: string[]
   onChange: (draft: RequestPluginConfigDraft) => void
+  reviewKeyConfigured?: boolean
+  clearReviewKey?: boolean
+  onClearReviewKey?: () => void
+  onKeepReviewKey?: () => void
 }
 
 /** The config form of an instance, generated from the plugin's configSchema. */
@@ -123,8 +128,23 @@ export function RequestPluginConfigForm(props: RequestPluginConfigFormProps) {
               disabled={props.disabled}
               onChange={(value) => update(name, value)}
               action={
-                props.pluginKey === 'param-override' &&
-                name === 'override' && (
+                name === 'reviewApiKey' && props.pluginKey === 'request-filter' ? (
+                  <div className='flex flex-wrap items-center gap-2'>
+                    {props.reviewKeyConfigured && !props.clearReviewKey && (
+                      <>
+                        <StatusBadge label={t('Review key configured')} variant='info' size='sm' copyable={false} />
+                        <Button type='button' variant='outline' size='sm' disabled={props.disabled} onClick={props.onClearReviewKey}>
+                          {t('Clear review key')}
+                        </Button>
+                      </>
+                    )}
+                    {props.clearReviewKey && (
+                      <Button type='button' variant='outline' size='sm' disabled={props.disabled} onClick={props.onKeepReviewKey}>
+                        {t('Keep saved review key')}
+                      </Button>
+                    )}
+                  </div>
+                ) : props.pluginKey === 'param-override' && name === 'override' ? (
                   <Button
                     type='button'
                     variant='outline'
@@ -135,9 +155,14 @@ export function RequestPluginConfigForm(props: RequestPluginConfigFormProps) {
                     <Wand2 aria-hidden='true' />
                     {t('Visual edit')}
                   </Button>
-                )
+                ) : undefined
               }
             />
+            {name === 'reviewApiKey' && props.clearReviewKey && (
+              <p role='status' className='text-muted-foreground mt-2 text-xs'>
+                {t('Review key will be cleared when saved')}
+              </p>
+            )}
           </div>
         )
       })}

@@ -47,6 +47,23 @@ func TextHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *types
 		return newConvertRequestFailedError(c, info, err)
 	}
 
+	if common.IsSiteReview(c) {
+		switch info.ChannelType {
+		case constant.ChannelTypeDeepSeek, constant.ChannelTypeVolcEngine, constant.ChannelTypeZhipu_v4:
+			request.THINKING = []byte(`{"type":"disabled"}`)
+		case constant.ChannelTypeAli, constant.ChannelTypeSiliconFlow:
+			request.EnableThinking = []byte(`false`)
+		case constant.ChannelTypeOllama:
+			request.Think = []byte(`false`)
+		case constant.ChannelTypeOpenRouter:
+			request.Reasoning = []byte(`{"enabled":false}`)
+		}
+		switch info.ChannelType {
+		case constant.ChannelTypeOpenAI, constant.ChannelTypeAzure, constant.ChannelTypeDeepSeek,
+			constant.ChannelTypeAli, constant.ChannelTypeSiliconFlow, constant.ChannelTypeOpenRouter:
+			request.ResponseFormat = &dto.ResponseFormat{Type: "json_object"}
+		}
+	}
 	prepareChatStreamOptions(info, request)
 
 	adaptor := GetAdaptor(info.ApiType)
@@ -79,7 +96,7 @@ func TextHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *types
 
 	var requestBody io.Reader
 
-	if passThroughGlobal || info.ChannelSetting.PassThroughBodyEnabled {
+	if !common.IsSiteReview(c) && (passThroughGlobal || info.ChannelSetting.PassThroughBodyEnabled) {
 		storage, owned, apiErr := requestplugin.PreparePassthroughBody(c, info)
 		if apiErr != nil {
 			return apiErr

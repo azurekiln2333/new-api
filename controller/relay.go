@@ -349,6 +349,12 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 
 		newAPIError = service.NormalizeViolationFeeError(newAPIError)
 		relayInfo.LastError = newAPIError
+		if common.IsSiteReview(c) {
+			// One actual upstream attempt is the review contract, including a
+			// recognized busy refusal that ordinary requests wait and retry.
+			service.DeferRelayErrorLog(c, channel.Id, newAPIError, relayInfo)
+			break
+		}
 		if ws == nil && service.RetryChannelBudgetAdmission(c, channel.Id, newAPIError, retryParam) {
 			// This candidate did not reach the upstream. Keep the request's funding
 			// reservation while choosing the next channel, but release its local hold.

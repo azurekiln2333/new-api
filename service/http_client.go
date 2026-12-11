@@ -411,6 +411,22 @@ func GetRelayHttpClientWithProxySettings(rawProxyURL string, settings dto.Channe
 	return getHttpClientWithProxyPolicy(rawProxyURL, policy)
 }
 
+// GetRelayHttpClientForContext keeps the ordinary cached client unchanged and
+// wraps only server-owned review requests, including provider SDK dispatches.
+func GetRelayHttpClientForContext(ctx context.Context, settings dto.ChannelSettings) (*http.Client, error) {
+	if !common.IsSiteReview(ctx) {
+		return GetRelayHttpClientWithProxySettings(settings.Proxy, settings)
+	}
+	settings.HTTPProtocol = dto.HTTPProtocolHTTP1
+	settings.HTTP2ConnectionShards = 1
+	client, err := GetRelayHttpClientWithProxySettings(settings.Proxy, settings)
+	if err != nil { return nil, err }
+	reviewClient := *client
+	reviewClient.Transport = common.SiteReviewTransport(client.Transport)
+	reviewClient.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	return &reviewClient, nil
+}
+
 func getHttpClientWithProxyPolicy(rawProxyURL string, policy HTTPTransportPolicy) (*http.Client, error) {
 	trimmedProxyURL := strings.TrimSpace(rawProxyURL)
 

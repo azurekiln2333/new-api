@@ -45,6 +45,9 @@ func IsChannelFailure(err *types.NewAPIError) bool {
 // DecideRelayRetry is the single retry decision for relay attempts. The reason
 // is recorded in the request policy decision events of the log details.
 func DecideRelayRetry(c *gin.Context, err *types.NewAPIError, retryTimes int) PolicyDecision {
+	if common.IsSiteReview(c) {
+		return PolicyDecision{Action: "stop", Reason: "review_attempt_limit", Source: "system"}
+	}
 	if err == nil {
 		return PolicyDecision{Action: "stop", Reason: "request_completed", Source: "system"}
 	}
@@ -338,6 +341,9 @@ func RecordRelayErrorLog(c *gin.Context, channelId int, err *types.NewAPIError, 
 		other.SetPublic("request_path", c.Request.URL.Path)
 	}
 	publicError := prepareSafeClientError(err, i18n.LangEn, c.GetString(common.RequestIdKey))
+	if call := common.SiteReviewFrom(c); call != nil {
+		publicError = types.NewErrorWithStatusCode(errors.New("site model review failed"), types.ErrorCodeBadResponseStatusCode, err.StatusCode, types.ErrOptionWithSkipRetry())
+	}
 	if RelayErrorSource(err) == "upstream" {
 		clientError := publicError.ToOpenAIError()
 		other.SetPublic("error_type", clientError.Type)
@@ -351,6 +357,9 @@ func RecordRelayErrorLog(c *gin.Context, channelId int, err *types.NewAPIError, 
 		other.SetPublic("upstream_status", upstreamStatus)
 	}
 	AppendRelayLogAdminInfo(c, relayInfo, other)
+	if call := common.SiteReviewFrom(c); call != nil {
+		other.SetAdmin("review_call", map[string]string{"review_model": call.Model, "source_request_id": call.SourceRequestID, "outcome": "failed"})
+	}
 	// Keep the bounded retry evidence without archiving arbitrary provider
 	// codes. The internal policy still holds the original decision inputs.
 	if events := RequestPolicy(c).Events(); len(events) > 0 {

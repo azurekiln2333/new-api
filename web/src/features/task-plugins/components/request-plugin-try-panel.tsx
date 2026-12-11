@@ -36,7 +36,10 @@ import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { Textarea } from '@/components/ui/textarea'
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
 import type { TaskPluginOption } from '@/features/channels/api'
-import { RequestPluginRecord } from '@/features/usage-logs/components/request-plugin-record'
+import {
+  RequestPluginAdminSteps,
+  RequestPluginRecord,
+} from '@/features/usage-logs/components/request-plugin-record'
 import type { RequestPluginRecordEntry } from '@/features/usage-logs/types'
 import { toIntlLocale } from '@/i18n/languages'
 import { formatBytes, formatNumber } from '@/lib/format'
@@ -56,6 +59,7 @@ import {
   REQUEST_PLUGIN_DRY_RUN_FORMATS,
   REQUEST_PLUGIN_EFFORT_LABELS,
   requestPluginDryRunExample,
+  requestPluginDryRunInstance,
   requestPluginDryRunPath,
 } from '../lib/request-plugins'
 import { diffText } from '../lib/text-diff'
@@ -527,6 +531,9 @@ function TryResult(props: {
           </div>
         </div>
       )}
+      {(result.steps ?? []).some((step) => step.review) && (
+        <RequestPluginAdminSteps steps={(result.steps ?? []).filter((step) => step.review)} />
+      )}
       <p className='text-muted-foreground pt-1 text-[11px]'>
         {t('Took {{ms}} ms', {
           ms: formatNumber(duration, locale),
@@ -614,7 +621,10 @@ export function RequestPluginTryPanel(props: RequestPluginTryPanelProps) {
     mutationFn: dryRunRequestPlugins,
     meta: { errorToast: false },
   })
-  const instanceKey = props.instance ? JSON.stringify(props.instance) : ''
+  const previewInstance = props.instance
+    ? requestPluginDryRunInstance(props.instance)
+    : null
+  const instanceKey = previewInstance ? JSON.stringify(previewInstance) : ''
   const stale = Boolean(mutation.data && run && run.instance !== instanceKey)
 
   const chooseSample = (index: number) => {
@@ -625,7 +635,7 @@ export function RequestPluginTryPanel(props: RequestPluginTryPanelProps) {
   }
 
   const start = () => {
-    if (!props.instance) return
+    if (!previewInstance) return
     let body: unknown = sampleBody
     let runFormat: string = sample.format
     let reply = sampleReply
@@ -656,7 +666,7 @@ export function RequestPluginTryPanel(props: RequestPluginTryPanelProps) {
       path: requestPluginDryRunPath(runFormat, model),
       model,
       body,
-      instance: props.instance,
+      instance: previewInstance,
       reply,
     })
   }
@@ -687,6 +697,11 @@ export function RequestPluginTryPanel(props: RequestPluginTryPanelProps) {
           {t('Run')}
         </Button>
       </div>
+      {previewInstance?.plugin === 'request-filter' && previewInstance.config.reviewEnabled === true && (
+        <p className='text-muted-foreground text-xs'>
+          {t('Dry runs do not call or charge the review model.')}
+        </p>
+      )}
       <Tabs
         value={mode}
         onValueChange={(value) =>

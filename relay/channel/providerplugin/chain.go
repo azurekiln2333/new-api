@@ -55,7 +55,7 @@ func (a *Adaptor) runChain(c *gin.Context, info *relaycommon.RelayInfo, first js
 		if err != nil {
 			return nil, err
 		}
-		canRenew := a.canRenew()
+		canRenew := !common2.IsSiteReview(c) && a.canRenew()
 		rejected := canRenew && a.rejected(c, info, resp)
 		outcome, err := a.readStep(c, info, resp, step, state, followUps == 0)
 		if err != nil {
@@ -73,6 +73,10 @@ func (a *Adaptor) runChain(c *gin.Context, info *relaycommon.RelayInfo, first js
 		a.addTools(outcome.tools)
 		if outcome.next == nil {
 			return outcome.response, nil
+		}
+		if common2.IsSiteReview(c) {
+			outcome.close()
+			return nil, common2.ErrSiteReviewAttemptLimit
 		}
 		if followUps++; followUps > MaxFollowUps {
 			return nil, types.NewError(fmt.Errorf("plugin %s chained more than %d requests", a.plugin.Meta.Key, MaxFollowUps), types.ErrorCodeBadResponse)
@@ -126,6 +130,12 @@ func (a *Adaptor) sendStep(c *gin.Context, info *relaycommon.RelayInfo, step jsp
 		method = http.MethodPost
 	default:
 		method = http.MethodGet
+	}
+	if common2.IsSiteReview(c) {
+		bounded, err := channel.PrepareSiteReviewBody(c, info, bytes.NewReader(body))
+		if err != nil { return nil, err }
+		body, err = io.ReadAll(bounded)
+		if err != nil { return nil, err }
 	}
 	a.bodySHA256 = bodyHash(body)
 	// A credential line is no API key, so {api_key} in header overrides is
@@ -277,6 +287,9 @@ func streamedResponse(resp *http.Response, step jsplugin.ConvertedRequest, info 
 // auth, header overrides and signRequest apply, through the channel proxy and
 // TLS setting. A rejected handshake renews the credential or token once.
 func (a *Adaptor) openWebSocket(c *gin.Context, info *relaycommon.RelayInfo, converted jsplugin.ConvertedRequest) (any, error) {
+	if common2.IsSiteReview(c) {
+		return nil, errors.New("site review does not support upstream WebSocket conversion")
+	}
 	request := converted.WebSocket
 	session, err := a.dialWebSocket(c, info, request)
 	var dialErr *types.NewAPIError

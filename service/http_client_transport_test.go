@@ -55,6 +55,71 @@ func (b *firstByteTestBody) Close() error {
 	return nil
 }
 
+func TestSiteReviewTransportCapsActualSDKDispatchAndResponse(t *testing.T) {
+	initDefaultHTTPClientFixture(t)
+	zero := 0
+	settings := dto.ChannelSettings{HTTPProtocol: dto.HTTPProtocolHTTP1, UpstreamFirstByteTimeoutSeconds: &zero}
+	cached, err := GetRelayHttpClientWithProxySettings("", settings)
+	require.NoError(t, err)
+	originalTransport := cached.Transport
+	t.Cleanup(func() { cached.Transport = originalTransport })
+	for _, tc := range []struct { name string; status, size int }{
+		{"SDK retryable error", http.StatusServiceUnavailable, 2},
+		{"response at byte bound", http.StatusOK, 64 << 10},
+		{"response exceeds byte bound", http.StatusOK, (64 << 10) + 1},
+		{"redirect returned without follow-up", http.StatusTemporaryRedirect, 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			calls := 0
+			cached.Transport = firstByteTestTransport(func(request *http.Request) (*http.Response, error) {
+				calls++
+				assert.Nil(t, request.GetBody, "the underlying HTTP1 transport cannot replay review POSTs")
+				assert.Empty(t, request.Header.Get("Idempotency-Key"))
+				assert.Empty(t, request.Header.Get("X-Idempotency-Key"))
+				return &http.Response{StatusCode: tc.status, Request: request, Header: http.Header{"Content-Type": {"application/json"}, "Location": {"https://other.example/leak"}}, Body: io.NopCloser(strings.NewReader(strings.Repeat("x", tc.size)))}, nil
+			})
+			admissions := 0
+			ctx := common.WithSiteReviewAdmission(t.Context(), func() error { admissions++; return nil })
+			ctx = common.WithSiteReviewCall(ctx, "review-source", "review-model")
+			client, err := GetRelayHttpClientForContext(ctx, settings)
+			require.NoError(t, err)
+			assert.NotSame(t, cached, client)
+			request, err := http.NewRequestWithContext(ctx, http.MethodPost, "https://bedrock.example/model", strings.NewReader(`{}`))
+			require.NoError(t, err)
+			request.Header.Set("Idempotency-Key", "retry-is-forbidden")
+			request.Header.Set("X-Idempotency-Key", "retry-is-forbidden")
+			if tc.status == http.StatusServiceUnavailable {
+				sdk := bedrockruntime.New(bedrockruntime.Options{Region: "us-east-1", BaseEndpoint: aws.String("https://bedrock.example"),
+					Credentials: credentials.NewStaticCredentialsProvider("access", "secret", ""), HTTPClient: client,
+					Retryer: retry.NewStandard(func(options *retry.StandardOptions) { options.Backoff = retry.BackoffDelayerFunc(func(int, error) (time.Duration, error) { return 0, nil }) }),
+				})
+				_, err = sdk.InvokeModel(ctx, &bedrockruntime.InvokeModelInput{ModelId: aws.String("model"), Body: []byte(`{}`), ContentType: aws.String("application/json")})
+				require.Error(t, err)
+			} else {
+				response, err := client.Do(request)
+				require.NoError(t, err)
+				assert.Equal(t, tc.status, response.StatusCode)
+				body, readErr := io.ReadAll(response.Body)
+				require.NoError(t, response.Body.Close())
+				if tc.size > 64 << 10 {
+					assert.ErrorIs(t, readErr, common.ErrSiteReviewResponseTooLarge)
+					assert.Equal(t, "too_long", common.SiteReviewFrom(ctx).Failure())
+				} else {
+					require.NoError(t, readErr)
+					assert.Len(t, body, tc.size)
+				}
+			}
+			assert.Equal(t, 1, calls, "SDK retries, redirects and a later client share one actual dispatch claim")
+			assert.Equal(t, 1, admissions)
+			second, err := GetRelayHttpClientForContext(ctx, settings)
+			require.NoError(t, err)
+			_, err = second.Do(request)
+			assert.ErrorIs(t, err, common.ErrSiteReviewAttemptLimit)
+			assert.Equal(t, 1, calls)
+		})
+	}
+}
+
 func TestChannelManagementRequestReacquiresCapacityAndKeepsItUntilBodyClose(t *testing.T) {
 	coordinator := setupChannelWaitLocal(t)
 	previousClient := httpClient

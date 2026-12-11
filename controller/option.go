@@ -89,7 +89,7 @@ func GetOptions(c *gin.Context) {
 		if model.IsLoginVerificationUserOption(k) {
 			continue
 		}
-		if k == "theme.frontend" || k == "billing_setting.billing_mode" || k == "billing_setting.billing_expr" || k == "ResendKeyConfigured" {
+		if k == request_plugin_setting.InstancesOption || k == "theme.frontend" || k == "billing_setting.billing_mode" || k == "billing_setting.billing_expr" || k == "ResendKeyConfigured" {
 			continue
 		}
 		value := common.Interface2String(v)

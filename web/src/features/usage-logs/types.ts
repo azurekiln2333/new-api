@@ -214,7 +214,9 @@ export type RequestPluginAdminStep = {
   error?: string
   error_class?: string
   rule?: string
-  findings?: { rule: string; category?: string; count: number }[]
+  findings?: { rule: string; category?: string; count: number }[] | null
+  /** Fixed server-owned review data, present only in administrator steps. */
+  review?: { model: string; verdict?: string; category?: string; failure?: string }
 }
 
 /**
@@ -260,6 +262,7 @@ export interface LogOtherData {
   admin_info?: {
     request_policy?: PolicyEvent[]
     request_plugins?: RequestPluginAdminStep[]
+    review_call?: { review_model: string; source_request_id: string; outcome: string }
     is_multi_key?: boolean
     multi_key_index?: number
     /** Selected allocation snapshot; old logs retain only their recorded index. */
