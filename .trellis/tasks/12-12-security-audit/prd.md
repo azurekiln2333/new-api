@@ -66,3 +66,9 @@ User: "把安全审计中心的东西整合到一块 同时不丢失原来通用
 - D4. Reuse the Request processing modules. Blocking and review rules are the existing request plugins: `plugins/tasks/request-filter` (the 违禁词 instance), `plugins/tasks/content-moderation`, `plugins/tasks/request-redact`, and the site-model review added in #107, managed on the existing Request processing page (`web/src/features/request-processing/`). The Security audit center does not get its own rule or reviewer config. Its Risk control tab shows those plugin instances' status and links to their settings.
 - D5. The async review from Part C is an additional capability of the same plugin instances: a background stage fed from the raw request store with the CPU-idle scheduler. It is not a separate moderation system, and its records use the existing request-plugin record format (`relay/common/request_plugin.go`) so the Interception log reads one format.
 - D6. Before adding any new table, endpoint or component, the PR states which existing one was checked and why it cannot be extended. Duplicates are review blockers.
+
+## Session context for review and viewing (user, 2026-12-12)
+
+- C2/D5 async review works per session, not per isolated message. It keeps a review cursor per session_id (last reviewed turn and message). Each run sends the new messages plus the necessary earlier context of the same session, or a rolling session summary, to the reviewer. This catches multi-turn assembly and context-induced abuse without re-reviewing turns already reviewed. Findings record session_id together with user, token and request_id.
+- D3 the shared raw-request viewer offers two modes: the reconstructed single request (by request_id), and the whole session (by session_id) with its turns in order and the hits and suspicion records attached to each turn.
+- The session binding and the message hashes come from `12-08-long-context-cpu` R10. Neither task builds its own.
