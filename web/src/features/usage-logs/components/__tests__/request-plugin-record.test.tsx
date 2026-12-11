@@ -183,23 +183,65 @@ function ModelCell(props: { other?: LogOtherData }) {
   return <>{flexRender(cell.column.columnDef.cell, cell.getContext())}</>
 }
 
-test.each([true, false])('review verdict and operational failures are visible only to administrators: %s', (isAdmin) => {
-  const logOther = {
-    request_plugins: [{ plugin: 'request-filter', name: 'Request filter', stage: 'ingress', findings: [{ rule: 'keywords', category: 'malware', count: 1 }] }],
-    admin_info: { request_plugins: [{ instance: 'rp_review', plugin: 'request-filter', stage: 'ingress', review: { model: 'deepseek-v4.1-flash', verdict: 'violates', category: 'malware', failure: 'rate_limited' } }] },
+test.each([true, false])(
+  'review verdict and operational failures are visible only to administrators: %s',
+  (isAdmin) => {
+    const logOther = {
+      request_plugins: [
+        {
+          plugin: 'request-filter',
+          name: 'Request filter',
+          stage: 'ingress',
+          findings: [{ rule: 'keywords', category: 'malware', count: 1 }],
+        },
+      ],
+      admin_info: {
+        request_plugins: [
+          {
+            instance: 'rp_review',
+            plugin: 'request-filter',
+            stage: 'ingress',
+            review: {
+              model: 'deepseek-v4.1-flash',
+              verdict: 'violates',
+              category: 'malware',
+              failure: 'rate_limited',
+            },
+          },
+        ],
+      },
+    }
+    render(
+      withClient(
+        <DetailsDialog
+          log={makeLog(logOther)}
+          isAdmin={isAdmin}
+          isRoot={false}
+          open
+          onOpenChange={() => undefined}
+        />
+      )
+    )
+    expect(screen.getByText('Matched').parentElement).toHaveTextContent(
+      'malware'
+    )
+    if (isAdmin) {
+      expect(screen.getByText('Review model').parentElement).toHaveTextContent(
+        'deepseek-v4.1-flash'
+      )
+      expect(
+        screen.getByText('Review verdict').parentElement
+      ).toHaveTextContent('violates')
+      expect(
+        screen.getByText('Review failure').parentElement
+      ).toHaveTextContent('rate_limited')
+    } else {
+      expect(screen.queryByText('Review model')).toBeNull()
+      expect(screen.queryByText('deepseek-v4.1-flash')).toBeNull()
+      expect(screen.queryByText('rate_limited')).toBeNull()
+    }
   }
-  render(withClient(<DetailsDialog log={makeLog(logOther)} isAdmin={isAdmin} isRoot={false} open onOpenChange={() => undefined} />))
-  expect(screen.getByText('Matched').parentElement).toHaveTextContent('malware')
-  if (isAdmin) {
-    expect(screen.getByText('Review model').parentElement).toHaveTextContent('deepseek-v4.1-flash')
-    expect(screen.getByText('Review verdict').parentElement).toHaveTextContent('violates')
-    expect(screen.getByText('Review failure').parentElement).toHaveTextContent('rate_limited')
-  } else {
-    expect(screen.queryByText('Review model')).toBeNull()
-    expect(screen.queryByText('deepseek-v4.1-flash')).toBeNull()
-    expect(screen.queryByText('rate_limited')).toBeNull()
-  }
-})
+)
 
 describe('request processing in the log details', () => {
   test('each plugin shows its stage, notice, changes, headers, effort, media and findings', () => {
