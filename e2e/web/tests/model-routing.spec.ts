@@ -23,6 +23,106 @@ import { expect, test } from '@playwright/test'
 import { apiRequest } from './helpers/api'
 import { loginAsRoot } from './helpers/auth'
 
+for (const width of [1440, 375]) {
+  test(`routing removes deleted configured groups from its API and selectors at ${width}px without rewriting saved routes`, async ({ page }, testInfo) => {
+    await page.setViewportSize({ width, height: 1000 })
+    await loginAsRoot(page)
+    const suffix = randomUUID().slice(0, 8)
+    const groupName = `r43-${suffix}`
+    const modelName = `r43-model-${suffix}`
+    const initialOptions = await apiRequest<Array<{ key: string; value: string }>>(page, '/api/option/')
+    const originalGroups = initialOptions.data?.find((option) => option.key === 'GroupRatio')?.value
+    if (originalGroups === undefined) throw new Error('The configured group list was not returned')
+    const configured = JSON.parse(originalGroups) as Record<string, number>
+    const ids: number[] = []
+    try {
+      await apiRequest(page, '/api/option/', {
+        method: 'PUT', data: { key: 'GroupRatio', value: JSON.stringify({ ...configured, [groupName]: 0 }) },
+      })
+      for (const priority of [100, 10]) {
+        const created = await apiRequest<{ ids: number[] }>(page, '/api/channel/', {
+          method: 'POST',
+          data: {
+            mode: 'single',
+            channel: {
+              name: `${modelName}-${priority}`, type: 1, key: `r43-fixture-${priority}`,
+              models: modelName, group: `default,${groupName}`, status: 1, priority,
+            },
+          },
+        })
+        const id = created.data?.ids[0]
+        if (!id) throw new Error('The R43 routing channel was not created')
+        ids.push(id)
+      }
+      const priorityOrder = await apiRequest<{ revision: string }>(page, '/api/channel/model_priority/order', {
+        params: { model: modelName, group: groupName },
+      })
+      await apiRequest(page, '/api/channel/model_priority/reorder', {
+        method: 'POST',
+        data: {
+          model: modelName, group: groupName, revision: priorityOrder.data?.revision,
+          id: ids[1], target_id: ids[0], position: 'before',
+        },
+      })
+      const before = await apiRequest<{ revision: string; items: Array<{ entry_id: string }> }>(page, '/api/channel/model_key_route/order', {
+        params: { model: modelName, group: groupName },
+      })
+      if (!before.data) throw new Error('The R43 Key route fixture was not returned')
+      const saved = await apiRequest(page, '/api/channel/model_key_route/order', {
+        method: 'POST',
+        data: {
+          model: modelName, group: groupName, revision: before.data.revision,
+          entry_ids: before.data.items.map((item) => item.entry_id).reverse(),
+        },
+      })
+      await page.goto('/models/routing')
+      await page.getByRole('searchbox', { name: 'Search models...', exact: true }).fill(modelName)
+      const group = page.getByRole('combobox', { name: 'Group', exact: true })
+      await group.click()
+      await page.getByRole('option', { name: groupName, exact: true }).click()
+      await expect(group).toHaveText(groupName)
+
+      await apiRequest(page, '/api/option/', {
+        method: 'PUT', data: { key: 'GroupRatio', value: originalGroups },
+      })
+      // Channels still hold the deleted group. The list is a projection, not a migration.
+      for (const id of ids) {
+        const channel = await apiRequest<{ group: string }>(page, `/api/channel/${id}`)
+        expect(channel.data?.group).toBe(`default,${groupName}`)
+      }
+      await page.reload()
+      await page.getByRole('searchbox', { name: 'Search models...', exact: true }).fill(modelName)
+      await group.click()
+      await expect(page.getByRole('option', { name: groupName, exact: true })).toHaveCount(0)
+      await expect(page.getByRole('option', { name: 'default', exact: true })).toBeVisible()
+      await page.getByRole('option', { name: 'All Groups', exact: true }).click()
+      const card = page.getByRole('article', { name: modelName, exact: true })
+      await card.getByRole('button', { name: `Expand Keys for ${modelName}`, exact: true }).click()
+      const scope = card.getByRole('combobox', { name: 'Scope', exact: true })
+      await scope.click()
+      await expect(page.getByRole('option', { name: groupName, exact: true })).toHaveCount(0)
+      await page.getByRole('option', { name: 'default', exact: true }).click()
+      const catalog = await apiRequest<Array<{ model: string; groups: string[]; override_scopes: string[] }>>(page, '/api/channel/model_priority/models')
+      const listed = catalog.data?.find((item) => item.model === modelName)
+      expect(listed?.groups).toEqual(['default'])
+      expect(listed?.override_scopes).not.toContain(groupName)
+      const retained = await apiRequest(page, '/api/channel/model_key_route/order', {
+        params: { model: modelName, group: groupName },
+      })
+      expect(retained.data).toEqual(saved.data)
+      await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true)
+      await page.screenshot({ path: testInfo.outputPath(`configured-routing-groups-${width}.png`), fullPage: true })
+    } finally {
+      await apiRequest(page, '/api/option/', {
+        method: 'PUT', data: { key: 'GroupRatio', value: originalGroups },
+      })
+      for (const id of ids) {
+        await apiRequest(page, `/api/channel/${id}`, { method: 'DELETE' })
+      }
+    }
+  })
+}
+
 for (const viewport of [
   { name: 'desktop', width: 1440, height: 1000, touch: false },
   { name: 'mobile', width: 390, height: 844, touch: true },

@@ -774,6 +774,9 @@ function renderModelsPage(
     allowVendorPages: () => {
       failVendorPage = undefined
     },
+    setCatalog: (models: ModelChannelPriorityModel[]) => {
+      serverModels = models
+    },
   }
 }
 
@@ -1460,6 +1463,53 @@ test('search and concrete group selection update filtered and total model counts
       params: { model: 'model-alpha', group: 'premium' },
     })
   )
+})
+
+test('a refreshed catalog removes a deleted group from both routing selectors and cancels its pending read', async () => {
+  const user = userEvent.setup()
+  const fixture = renderModelsPage({
+    models: [
+      { ...catalog[0], groups: ['default', 'premium'], override_scopes: ['premium', ''] },
+    ],
+    holdReads: true,
+  })
+  const group = await screen.findByRole('combobox', { name: 'Group' })
+  await user.click(group)
+  await user.click(screen.getByRole('option', { name: 'premium' }))
+  await user.click(screen.getByRole('button', { name: 'Expand Keys for model-alpha' }))
+  let obsoleteSignal: AbortSignal | undefined
+  await waitFor(() => {
+    const request = fixture.get.mock.calls.find(([url, config]) =>
+      url === '/api/channel/model_key_route/order' &&
+      (config?.params as { group?: string })?.group === 'premium'
+    )
+    obsoleteSignal = request?.[1]?.signal as AbortSignal | undefined
+    expect(obsoleteSignal).toBeDefined()
+  })
+  fixture.setCatalog([
+    { ...catalog[0], groups: ['default'], override_scopes: [''] },
+  ])
+  await act(async () => {
+    await fixture.client.invalidateQueries({
+      queryKey: modelChannelPriorityQueryKeys.models({
+        userId: 7, role: 10, canRead: true, canWrite: true,
+      }),
+    })
+  })
+  await waitFor(() => expect(group).toHaveTextContent('default'))
+  expect(obsoleteSignal?.aborted).toBe(true)
+  await act(async () => fixture.releaseReads())
+  await user.click(group)
+  expect(screen.getAllByRole('option').map((option) => option.textContent?.trim()))
+    .toEqual(['All Groups', 'default'])
+  await user.click(screen.getByRole('option', { name: 'All Groups' }))
+  await user.click(screen.getByRole('button', { name: 'Expand Keys for model-alpha' }))
+  const scope = await screen.findByRole('combobox', { name: 'Scope' })
+  await user.click(scope)
+  expect(screen.getAllByRole('option').map((option) => option.textContent?.trim()))
+    .toEqual(['All Groups', 'default'])
+  await user.click(screen.getByRole('option', { name: 'default' }))
+  expect(fixture.post).not.toHaveBeenCalled()
 })
 
 test.each([

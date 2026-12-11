@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/setting/ratio_setting"
 	"github.com/glebarez/sqlite"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -451,11 +452,14 @@ func TestModelChannelPriorityDatabaseMatrix(t *testing.T) {
 			require.NoError(t, err)
 			sqlDB.SetMaxOpenConns(1)
 			previousDB, previousType, previousMemory := DB, common.MainDatabaseType(), common.MemoryCacheEnabled
+			previousGroups := ratio_setting.GroupRatio2JSONString()
+			require.NoError(t, ratio_setting.UpdateGroupRatioByJSONString(`{"default":1,"old-group":1,"new-group":1}`))
 			DB = db
 			common.SetMainDatabaseType(common.DatabaseType(dialect))
 			common.MemoryCacheEnabled = false
 			initCol()
 			t.Cleanup(func() {
+				require.NoError(t, ratio_setting.UpdateGroupRatioByJSONString(previousGroups))
 				require.NoError(t, db.Migrator().DropTable(&ModelKeyRoute{}, &ModelChannelPriority{}, &Ability{}, &Channel{}, &Option{}, &Model{}))
 				channelSyncLock.Lock()
 				modelChannelPriorityIndex = nil
@@ -766,6 +770,60 @@ func TestModelChannelPriorityDatabaseMatrix(t *testing.T) {
 				var countAfter int64
 				require.NoError(t, DB.Model(&ModelChannelPriority{}).Count(&countAfter).Error)
 				assert.Equal(t, count, countAfter, "rejecting an unknown scope writes nothing")
+			})
+
+			t.Run("routing catalog hides deleted groups without changing saved scopes", func(t *testing.T) {
+				previousGroups := ratio_setting.GroupRatio2JSONString()
+				t.Cleanup(func() { require.NoError(t, ratio_setting.UpdateGroupRatioByJSONString(previousGroups)) })
+				require.NoError(t, ratio_setting.UpdateGroupRatioByJSONString(`{"default":1,"vip":0,"":1,"auto":1}`))
+				channels := addCandidates("configured-group-model", "default,vip,deleted,VIP,auto", 100, 90)
+				scopes := []ModelChannelPriority{
+					{ScopeKey: modelChannelPriorityScopeKey("configured-group-model", ""), Model: "configured-group-model", ChannelId: channels[0].Id, Priority: 200},
+					{ScopeKey: modelChannelPriorityScopeKey("configured-group-model", "vip"), Model: "configured-group-model", GroupName: "vip", ChannelId: channels[1].Id, Priority: 300},
+					{ScopeKey: modelChannelPriorityScopeKey("configured-group-model", "deleted"), Model: "configured-group-model", GroupName: "deleted", ChannelId: channels[1].Id, Priority: 400},
+				}
+				require.NoError(t, db.Create(&scopes).Error)
+				before, err := GetModelChannelPriorityOrder("configured-group-model", "deleted")
+				require.NoError(t, err)
+				var originalAbilities []Ability
+				require.NoError(t, db.Where("model = ?", "configured-group-model").Order("channel_id, model").Find(&originalAbilities).Error)
+
+				for _, tc := range []struct {
+					name, configured string
+					groups, scopes   []string
+				}{
+					{"zero-price group remains configured", `{"default":1,"vip":0,"":1,"auto":1}`, []string{"default", "vip"}, []string{"", "vip"}},
+					{"deletion takes effect on next read", `{"default":1}`, []string{"default"}, []string{""}},
+					{"empty settings expose no concrete groups", `{}`, []string{}, []string{""}},
+					{"restored group becomes visible again", `{"default":1,"vip":0,"deleted":1}`, []string{"default", "deleted", "vip"}, []string{"", "deleted", "vip"}},
+				} {
+					t.Run(tc.name, func(t *testing.T) {
+						require.NoError(t, ratio_setting.UpdateGroupRatioByJSONString(tc.configured))
+						catalog, err := GetModelChannelPriorityModels()
+						require.NoError(t, err)
+						var found *ModelChannelPriorityModel
+						for i := range catalog {
+							if catalog[i].Model == "configured-group-model" {
+								found = &catalog[i]
+								break
+							}
+						}
+						require.NotNil(t, found)
+						assert.Equal(t, tc.groups, found.Groups)
+						assert.Equal(t, tc.scopes, found.OverrideScopes)
+						assert.Equal(t, 2, found.ChannelCount, "group projection does not change model/channel identity")
+					})
+				}
+
+				after, err := GetModelChannelPriorityOrder("configured-group-model", "deleted")
+				require.NoError(t, err)
+				assert.Equal(t, before, after, "saved scopes remain addressable and unchanged")
+				var afterAbilities []Ability
+				require.NoError(t, db.Where("model = ?", "configured-group-model").Order("channel_id, model").Find(&afterAbilities).Error)
+				assert.Equal(t, originalAbilities, afterAbilities, "catalog reads never change forwarding abilities")
+				for _, scope := range scopes {
+					assert.Equal(t, []ModelChannelPriority{scope}, storedRows(scope.Model, scope.GroupName))
+				}
 			})
 
 			t.Run("supplier metadata uses exact prefix suffix and contains precedence", func(t *testing.T) {
