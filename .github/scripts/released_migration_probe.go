@@ -59,6 +59,14 @@ type subscriptionCodeMigrationManifest struct {
 	Columns  map[string][]requestErrorMonitorMigrationColumnSnapshot `json:"columns"`
 }
 
+type proxyStoreMigrationManifest struct {
+	Version  int                                                      `json:"version"`
+	Database string                                                   `json:"database"`
+	Stage    string                                                   `json:"stage"`
+	Tables   []migrationTableSnapshot                                 `json:"tables"`
+	Columns  map[string][]requestErrorMonitorMigrationColumnSnapshot `json:"columns"`
+}
+
 type usageMigrationTable struct {
 	name    string
 	values  map[string]any
@@ -200,6 +208,7 @@ func main() {
 	fmt.Printf("database=%s version=%s log_database=%s shared=%t phase=%s\n", common.MainDatabaseType(), version, expectedLogDialect, shared, phase)
 	verifyRequestErrorMonitorMigration(phase, shared, logTables)
 	verifyChannelCapacityMigration(phase, shared, logTables)
+	verifyProxyStoreMigration(phase, shared, logTables)
 
 	if phase == "seed" {
 		if _, err := os.Stat(allocationManifestPath()); !os.IsNotExist(err) {
@@ -2643,6 +2652,163 @@ func assertMigrationConstraints(snapshot migrationTableSnapshot) {
 			fail("%s duplicate did not exercise constraint %s: %v", snapshot.Table, constraint.Name, err)
 		}
 	}
+}
+
+// This probe also builds against the previous released checkout. Use physical
+// names/maps only; encryption behavior is verified separately by the real
+// ProxyStore matrix. These opaque synthetic v1 cells assert exact preservation,
+// not that a schema probe itself has authenticated or decrypted their contents.
+func verifyProxyStoreMigration(phase string, shared bool, logTables []string) {
+	path := os.Getenv("REDEMPTION_INDEX_MANIFEST") + ".proxy-store.json"
+	tables := []string{"proxies", "proxy_subscriptions", "proxy_nodes"}
+	previous := proxyStoreMigrationManifest{}
+	first := strings.HasSuffix(phase, "-first")
+	initial := phase == "seed" || phase == "fresh-first"
+	if initial {
+		if _, err := os.Stat(path); !os.IsNotExist(err) {
+			fail("proxy first phase requires a new manifest")
+		}
+	} else {
+		encoded, err := os.ReadFile(path)
+		if err != nil || common.Unmarshal(encoded, &previous) != nil {
+			fail("read previous proxy store manifest")
+		}
+		expectedStage := "first_verified"
+		if phase == "upgrade-first" {
+			expectedStage = "released_seeded"
+		}
+		if previous.Version != 1 || previous.Database != string(common.MainDatabaseType()) || previous.Stage != expectedStage ||
+			(len(previous.Tables) != 0 && len(previous.Tables) != len(tables)) || len(previous.Columns) != len(previous.Tables) ||
+			!first && len(previous.Tables) != len(tables) {
+			fail("invalid proxy store manifest identity or phase")
+		}
+	}
+	current := proxyStoreMigrationManifest{Version: 1, Database: string(common.MainDatabaseType()), Stage: "first_verified", Columns: map[string][]requestErrorMonitorMigrationColumnSnapshot{}}
+	for i, table := range tables {
+		if !shared && slices.Contains(logTables, table) {
+			fail("proxy store table must exist only in primary database: %s", table)
+		}
+		if !model.DB.Migrator().HasTable(table) {
+			if phase != "seed" {
+				fail("current startup did not create %s", table)
+			}
+			continue
+		}
+		snapshot := readMigrationTable(table)
+		columns := readRequestErrorMonitorMigrationColumns(table)
+		if len(previous.Tables) != 0 {
+			before := previous.Tables[i]
+			if before.Table != table || len(previous.Columns[table]) != len(before.Columns) {
+				fail("incomplete proxy store manifest")
+			}
+			assertMigrationTable(before, snapshot, 0)
+			for _, column := range previous.Columns[table] {
+				if !slices.Contains(columns, column) {
+					fail("proxy migration changed existing column metadata: %s.%s", table, column.Name)
+				}
+			}
+			if !first && (!reflect.DeepEqual(before, snapshot) || !slices.Equal(previous.Columns[table], columns)) {
+				fail("second proxy startup changed rows, schema, defaults or indexes in %s", table)
+			}
+		}
+		if phase != "seed" {
+			required := []string{"name", "name_key", "protocol", "host", "port", "username", "password", "status", "expires_at", "fallback_mode", "backup_proxy_id", "expiry_warn_days", "node_id", "deleted_at"}
+			secretColumn := "password"
+			if table == "proxy_subscriptions" {
+				required = []string{"name", "source", "url", "groups", "node_count", "last_fetched_at", "deleted_at"}
+				secretColumn = "url"
+			} else if table == "proxy_nodes" {
+				required = []string{"subscription_id", "name", "name_key", "type", "server", "port", "config", "supported", "listener_port", "enabled", "sync_status", "sync_error", "deleted_at"}
+				secretColumn = "config"
+			}
+			for _, name := range required {
+				if !slices.Contains(snapshot.Columns, name) {
+					fail("proxy migration is missing %s.%s", table, name)
+				}
+			}
+			for _, column := range columns {
+				if column.Name == secretColumn && !strings.EqualFold(column.DatabaseType, "text") {
+					fail("proxy secret column must retain TEXT storage: %s.%s", table, column.Name)
+				}
+				if table == "proxies" && column.Name == "name_key" && (!column.NullableKnown || !column.Nullable) {
+					fail("deleted proxy names must release nullable exact-name identity")
+				}
+			}
+			uniqueColumns := []string{"name_key"}
+			if table == "proxy_nodes" {
+				uniqueColumns = []string{"subscription_id", "name_key"}
+			}
+			if table != "proxy_subscriptions" && !slices.ContainsFunc(snapshot.Indexes, func(index migrationIndexSnapshot) bool {
+				return index.UniqueKnown && index.Unique && slices.Equal(index.Columns, uniqueColumns)
+			}) {
+				fail("proxy exact-name identity must retain its unique index: %s", table)
+			}
+		}
+		current.Tables = append(current.Tables, snapshot)
+		current.Columns[table] = columns
+	}
+	if len(current.Tables) != 0 && len(current.Tables) != len(tables) {
+		fail("proxy startup must create the complete three-table store")
+	}
+	seed := len(current.Tables) == len(tables) && (phase == "seed" || first && len(previous.Tables) == 0)
+	if seed {
+		for _, snapshot := range current.Tables {
+			if len(snapshot.Rows) != 0 {
+				fail("first proxy startup must not invent proxy inventory")
+			}
+		}
+		// GORM allocates every primary ID before its cross-table references are
+		// stored. Opaque synthetic envelopes exercise byte preservation only.
+		subscription := map[string]any{"name": "migration subscription", "source": "url", "url": "v1:c3ludGhldGljLXNvdXJjZS1lbnZlbG9wZQ==", "node_count": 1, "groups": `[{"name":"select","proxies":["migration node"]}]`, "created_time": int64(1700000000), "updated_time": int64(1700000000)}
+		if model.DB.Table("proxy_subscriptions").Create(&subscription).Error != nil {
+			fail("seed proxy subscription migration state")
+		}
+		var subscriptionID int
+		if model.DB.Table("proxy_subscriptions").Select("id").Where("name = ?", "migration subscription").Scan(&subscriptionID).Error != nil || subscriptionID <= 0 {
+			fail("read generated proxy subscription identity")
+		}
+		nodeNameKey := fmt.Sprintf("%x", sha256.Sum256([]byte("migration node")))
+		node := map[string]any{"subscription_id": subscriptionID, "name": "migration node", "name_key": nodeNameKey, "type": "vmess", "server": "synthetic.invalid", "port": 443, "config": "v1:c3ludGhldGljLW5vZGUtZW52ZWxvcGU=", "supported": true, "enabled": false, "sync_status": "disabled", "created_time": int64(1700000000), "updated_time": int64(1700000001)}
+		if model.DB.Table("proxy_nodes").Create(&node).Error != nil {
+			fail("seed proxy node migration state")
+		}
+		var nodeID int
+		if model.DB.Table("proxy_nodes").Select("id").Where("subscription_id = ? AND name_key = ?", subscriptionID, nodeNameKey).Scan(&nodeID).Error != nil || nodeID <= 0 {
+			fail("read generated proxy node identity")
+		}
+		for _, name := range []string{"migration backup", "migration primary"} {
+			row := map[string]any{"name": name, "name_key": fmt.Sprintf("%x", sha256.Sum256([]byte(name))), "protocol": "socks5", "host": "synthetic.invalid", "port": 1080, "username": "synthetic-user", "password": "v1:c3ludGhldGljLXBhc3N3b3JkLWVudmVsb3Bl", "status": "disabled", "expires_at": int64(1900000000), "fallback_mode": "none", "expiry_warn_days": 0, "created_time": int64(1700000000), "updated_time": int64(1700000001)}
+			if name == "migration primary" {
+				var backupID int
+				if model.DB.Table("proxies").Select("id").Where("name = ?", "migration backup").Scan(&backupID).Error != nil || backupID <= 0 {
+					fail("read generated backup proxy identity")
+				}
+				row["backup_proxy_id"], row["fallback_mode"], row["node_id"] = backupID, "proxy", nodeID
+			}
+			if model.DB.Table("proxies").Create(&row).Error != nil {
+				fail("seed proxy migration state")
+			}
+		}
+		for i, table := range tables {
+			current.Tables[i] = readMigrationTable(table)
+		}
+	}
+	for _, snapshot := range current.Tables {
+		assertMigrationConstraints(snapshot)
+		if !reflect.DeepEqual(snapshot, readMigrationTable(snapshot.Table)) || !slices.Equal(current.Columns[snapshot.Table], readRequestErrorMonitorMigrationColumns(snapshot.Table)) {
+			fail("proxy constraint probe changed rows or schema: %s", snapshot.Table)
+		}
+	}
+	if phase == "seed" {
+		current.Stage = "released_seeded"
+	}
+	if initial || first {
+		encoded, err := common.Marshal(current)
+		if err != nil || os.WriteFile(path+".tmp", encoded, 0o600) != nil || os.Rename(path+".tmp", path) != nil {
+			fail("write proxy migration manifest")
+		}
+	}
+	fmt.Printf("verified proxy store phase=%s tables=%d primary_only=true exact_envelopes_references_indexes_preserved=true\n", phase, len(current.Tables))
 }
 
 func fail(format string, args ...any) {
