@@ -1,18 +1,25 @@
 package relay
 
 import (
+	"context"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
+	relaychannel "github.com/QuantumNous/new-api/relay/channel"
 	"github.com/QuantumNous/new-api/relay/channel/claude"
+	"github.com/QuantumNous/new-api/relay/channel/cohere"
 	"github.com/QuantumNous/new-api/relay/channel/gemini"
 	"github.com/QuantumNous/new-api/relay/channel/openai"
+	"github.com/QuantumNous/new-api/relay/channel/palm"
+	"github.com/QuantumNous/new-api/relay/channel/zhipu"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	relayconstant "github.com/QuantumNous/new-api/relay/constant"
 	"github.com/QuantumNous/new-api/relaykit/dto"
@@ -248,6 +255,131 @@ func TestResponseModelSharedResponsesAccumulator(t *testing.T) {
 	require.NotNil(t, info.ResponseModel)
 	assert.True(t, info.ResponseModel.Mismatch())
 	assert.Equal(t, "returned", info.ResponseModel.ReturnedModel)
+}
+
+// The network body is real; its final Read stays at a deterministic cleanup
+// barrier after Close. A handler must close first and cannot return until that
+// read/producer has completely unwound.
+type providerStreamCleanupBody struct {
+	io.ReadCloser
+	readStarted chan struct{}
+	closed chan struct{}
+	allowReadExit chan struct{}
+	readOnce sync.Once
+	closeOnce sync.Once
+}
+
+func (b *providerStreamCleanupBody) Read(data []byte) (int, error) {
+	b.readOnce.Do(func() { close(b.readStarted) })
+	n, err := b.ReadCloser.Read(data)
+	if err != nil { <-b.allowReadExit }
+	return n, err
+}
+
+func (b *providerStreamCleanupBody) Close() error {
+	var err error
+	b.closeOnce.Do(func() { err = b.ReadCloser.Close(); close(b.closed) })
+	return err
+}
+
+type providerStreamExitWriter struct {
+	gin.ResponseWriter
+	gone chan bool
+	exit string
+	once sync.Once
+}
+
+func (w *providerStreamExitWriter) CloseNotify() <-chan bool { return w.gone }
+func (w *providerStreamExitWriter) Write(data []byte) (int, error) {
+	if w.exit == "panic" { panic("test stream writer panic") }
+	if w.exit == "consumer_left" {
+		w.once.Do(func() { close(w.gone) })
+		return 0, errors.New("test consumer left")
+	}
+	return w.ResponseWriter.Write(data)
+}
+
+func TestIndependentProviderStreamsCloseAndJoinBeforeReturn(t *testing.T) {
+	for _, provider := range []struct {
+		name string
+		body string
+		adaptor func() relaychannel.Adaptor
+	}{
+		{name: "cohere", body: "{\"text\":\"hello\"}\n{\"is_finished\":true,\"finish_reason\":\"COMPLETE\",\"response\":{\"meta\":{\"billed_units\":{\"input_tokens\":2,\"output_tokens\":3}}}}\n", adaptor: func() relaychannel.Adaptor { return &cohere.Adaptor{} }},
+		{name: "palm", body: `{"candidates":[{"content":"hello"}]}`, adaptor: func() relaychannel.Adaptor { return &palm.Adaptor{} }},
+		{name: "zhipu_v3", body: "data:hello\nmeta:{\"request_id\":\"one\",\"usage\":{\"prompt_tokens\":2,\"completion_tokens\":3,\"total_tokens\":5}}\n", adaptor: func() relaychannel.Adaptor { return &zhipu.Adaptor{} }},
+	} {
+		for _, exit := range []string{"client_abort", "lease_loss", "consumer_left", "panic", "complete"} {
+			t.Run(provider.name+"/"+exit, func(t *testing.T) {
+				upstreamDone := make(chan struct{})
+				upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					defer close(upstreamDone)
+					w.Header().Set("Content-Type", "text/event-stream")
+					w.WriteHeader(http.StatusOK)
+					w.(http.Flusher).Flush()
+					if exit == "client_abort" || exit == "lease_loss" { <-r.Context().Done(); return }
+					_, _ = io.WriteString(w, provider.body)
+				}))
+				t.Cleanup(upstream.Close)
+				response, err := http.Get(upstream.URL)
+				require.NoError(t, err)
+				body := &providerStreamCleanupBody{ReadCloser: response.Body, readStarted: make(chan struct{}), closed: make(chan struct{}), allowReadExit: make(chan struct{})}
+				var readExitOnce sync.Once
+				response.Body = body
+				// Normal complete bodies need EOF before their terminal framing;
+				// the cleanup barrier protects only canceled outstanding reads.
+				if exit != "client_abort" && exit != "lease_loss" { readExitOnce.Do(func() { close(body.allowReadExit) }) }
+				ctx, cancel := context.WithCancelCause(context.Background())
+				recorder := httptest.NewRecorder()
+				c, _ := gin.CreateTestContext(recorder)
+				c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil).WithContext(ctx)
+				writer := &providerStreamExitWriter{ResponseWriter: c.Writer, gone: make(chan bool), exit: exit}
+				c.Writer = writer
+				info := &relaycommon.RelayInfo{IsStream: true, RelayMode: relayconstant.RelayModeChatCompletions, ChannelMeta: &relaycommon.ChannelMeta{UpstreamModelName: "lifecycle-test"}}
+				adaptor := provider.adaptor()
+				adaptor.Init(info)
+				done := make(chan struct{})
+				var panicValue any
+				var usage any
+				var apiErr *types.NewAPIError
+				go func() {
+					defer close(done)
+					defer func() { panicValue = recover() }()
+					usage, apiErr = adaptor.DoResponse(c, response, info)
+				}()
+				t.Cleanup(func() {
+					cancel(context.Canceled)
+					_ = body.Close()
+					readExitOnce.Do(func() { close(body.allowReadExit) })
+					select { case <-done: case <-time.After(3*time.Second): t.Error("provider handler did not exit after fixture cleanup") }
+				})
+				if exit == "client_abort" || exit == "lease_loss" {
+					select { case <-body.readStarted: case <-time.After(3*time.Second): require.FailNow(t, "provider never started its actual body read") }
+					if exit == "lease_loss" { cancel(types.NewError(context.Canceled, types.ErrorCodeChannelCapacityUnavailable)) } else { cancel(context.Canceled) }
+					select { case <-body.closed: case <-time.After(3*time.Second): require.FailNow(t, "cancellation did not close the actual upstream body") }
+					select { case <-upstreamDone: case <-time.After(3*time.Second): require.FailNow(t, "upstream did not observe physical body close") }
+					select { case <-done: require.FailNow(t, "handler returned before outstanding body read/producer cleanup"); default: }
+					readExitOnce.Do(func() { close(body.allowReadExit) })
+				}
+				select { case <-done: case <-time.After(3*time.Second): require.FailNow(t, "provider left an unjoined worker") }
+				select { case <-body.closed: default: require.FailNow(t, "provider returned or panicked without closing its body") }
+				if exit == "panic" { assert.Equal(t, "test stream writer panic", panicValue); return }
+				assert.Nil(t, panicValue)
+				assert.Nil(t, apiErr)
+				if exit == "complete" {
+					require.NotNil(t, usage)
+					if provider.name != "palm" {
+						got, ok := usage.(*dto.Usage)
+						require.True(t, ok)
+						assert.Equal(t, 2, got.PromptTokens)
+						assert.Equal(t, 3, got.CompletionTokens)
+					}
+					assert.Contains(t, recorder.Body.String(), "hello")
+					assert.True(t, strings.HasSuffix(recorder.Body.String(), "data: [DONE]\n\n"), "successful framing stays unchanged")
+				}
+			})
+		}
+	}
 }
 
 func TestResponseModelDoesNotRecordSynthesizedModel(t *testing.T) {
