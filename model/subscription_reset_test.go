@@ -548,6 +548,131 @@ func TestEffectiveSubscriptionListDatabaseMatrix(t *testing.T) {
 				})
 			}
 
+			t.Run("cancel expiry and delete retain the remaining entitlement", func(t *testing.T) {
+				owner := &User{
+					Username: "cancel-expiry", AffCode: "cancel-expiry-aff", Role: common.RoleCommonUser,
+					Status: common.UserStatusEnabled, Group: "vip", Quota: 2300, UsedQuota: 19,
+				}
+				require.NoError(t, db.Create(owner).Error)
+				started := common.GetTimestamp() - 60
+				upgraded := []UserSubscription{
+					{UserId: owner.Id, PlanId: plan.Id, StartTime: started, EndTime: started + 86400, Status: "active", UpgradeGroup: "vip", PrevUserGroup: "default"},
+					{UserId: owner.Id, PlanId: plan.Id, StartTime: started, EndTime: started + 86400, Status: "active", UpgradeGroup: "vip"},
+					{UserId: owner.Id, PlanId: plan.Id, StartTime: started, EndTime: started + 1, Status: "active", UpgradeGroup: "vip"},
+				}
+				require.NoError(t, db.Create(&upgraded).Error)
+				notice, err := AdminInvalidateUserSubscription(upgraded[0].Id)
+				require.NoError(t, err)
+				assert.Nil(t, notice)
+				_, err = ExpireDueSubscriptions(200)
+				require.NoError(t, err)
+				var savedOwner User
+				require.NoError(t, db.First(&savedOwner, owner.Id).Error)
+				assert.Equal(t, "vip", savedOwner.Group, "expiry must not revoke the remaining entitlement")
+				_, err = AdminDeleteUserSubscription(upgraded[1].Id)
+				require.NoError(t, err)
+				require.NoError(t, db.First(&savedOwner, owner.Id).Error)
+				assert.Equal(t, "default", savedOwner.Group)
+				assert.Equal(t, owner.Quota, savedOwner.Quota)
+				assert.Equal(t, owner.UsedQuota, savedOwner.UsedQuota)
+				history, err := GetAllUserSubscriptions(owner.Id)
+				require.NoError(t, err)
+				require.Len(t, history, 2, "only the explicitly deleted row is removed")
+				assert.Equal(t, "cancelled", history[0].Subscription.Status)
+				assert.Equal(t, "expired", history[1].Subscription.Status)
+			})
+
+			for _, allNatural := range []bool{false, true} {
+				name := "expiry first then cancel and delete restores the original group"
+				if allNatural {
+					name = "all natural expiry restores the original group"
+				}
+				t.Run(name, func(t *testing.T) {
+					owner := &User{
+						Username: fmt.Sprintf("expiry-first-%t", allNatural), AffCode: fmt.Sprintf("expiry-first-aff-%t", allNatural),
+						Role: common.RoleCommonUser, Status: common.UserStatusEnabled, Group: "vip",
+						Quota: 2300, UsedQuota: 19, AuthVersion: 3,
+					}
+					require.NoError(t, db.Create(owner).Error)
+					started := common.GetTimestamp() - 60
+					upgraded := []UserSubscription{
+						{UserId: owner.Id, PlanId: plan.Id, StartTime: started, EndTime: started + 1, Status: "active", UpgradeGroup: "vip", PrevUserGroup: "default"},
+						{UserId: owner.Id, PlanId: plan.Id, StartTime: started, EndTime: started + 86400, Status: "active", UpgradeGroup: "vip"},
+						{UserId: owner.Id, PlanId: plan.Id, StartTime: started, EndTime: started + 86401, Status: "active", UpgradeGroup: "vip"},
+					}
+					if allNatural {
+						upgraded[1].EndTime = started + 2
+						upgraded[2].EndTime = started + 3
+					}
+					require.NoError(t, db.Create(&upgraded).Error)
+					_, err := ExpireDueSubscriptions(200)
+					require.NoError(t, err)
+					var savedOwner User
+					require.NoError(t, db.First(&savedOwner, owner.Id).Error)
+					wantHistory := 3
+					if !allNatural {
+						assert.Equal(t, "vip", savedOwner.Group, "expiry must retain both surviving entitlements")
+						_, err = AdminInvalidateUserSubscription(upgraded[1].Id)
+						require.NoError(t, err)
+						require.NoError(t, db.First(&savedOwner, owner.Id).Error)
+						assert.Equal(t, "vip", savedOwner.Group, "cancellation must retain the final entitlement")
+						_, err = AdminDeleteUserSubscription(upgraded[2].Id)
+						require.NoError(t, err)
+						wantHistory = 2
+					}
+					require.NoError(t, db.First(&savedOwner, owner.Id).Error)
+					assert.Equal(t, "default", savedOwner.Group)
+					assert.Equal(t, owner.Quota, savedOwner.Quota)
+					assert.Equal(t, owner.UsedQuota, savedOwner.UsedQuota)
+					assert.Equal(t, owner.AuthVersion, savedOwner.AuthVersion)
+					history, err := GetAllUserSubscriptions(owner.Id)
+					require.NoError(t, err)
+					require.Len(t, history, wantHistory)
+					active, err := GetAllActiveUserSubscriptions(owner.Id)
+					require.NoError(t, err)
+					assert.Empty(t, active)
+				})
+			}
+
+			t.Run("deleting cancelled history cannot transfer its snapshot into a new grant", func(t *testing.T) {
+				owner := &User{
+					Username: "history-cleanup", AffCode: "history-cleanup-aff", Role: common.RoleCommonUser,
+					Status: common.UserStatusEnabled, Group: "vip", Quota: 2300, UsedQuota: 19, AuthVersion: 3,
+				}
+				require.NoError(t, db.Create(owner).Error)
+				started := common.GetTimestamp() - 60
+				old := &UserSubscription{
+					UserId: owner.Id, PlanId: plan.Id, StartTime: started, EndTime: started + 86400,
+					Status: "active", UpgradeGroup: "vip", PrevUserGroup: "default",
+				}
+				require.NoError(t, db.Create(old).Error)
+				_, err := AdminInvalidateUserSubscription(old.Id)
+				require.NoError(t, err)
+				var savedOwner User
+				require.NoError(t, db.First(&savedOwner, owner.Id).Error)
+				require.Equal(t, "default", savedOwner.Group)
+				require.NoError(t, db.Model(&User{}).Where("id = ?", owner.Id).UpdateColumn("group", "vip").Error)
+				current := &UserSubscription{
+					UserId: owner.Id, PlanId: plan.Id, StartTime: common.GetTimestamp(), EndTime: started + 86400,
+					Status: "active", UpgradeGroup: "vip",
+				}
+				require.NoError(t, db.Create(current).Error)
+				_, err = AdminDeleteUserSubscription(old.Id)
+				require.NoError(t, err)
+				_, err = AdminInvalidateUserSubscription(current.Id)
+				require.NoError(t, err)
+				require.NoError(t, db.First(&savedOwner, owner.Id).Error)
+				assert.Equal(t, "vip", savedOwner.Group, "historical cleanup must preserve the administrator's later manual group")
+				assert.Equal(t, owner.Quota, savedOwner.Quota)
+				assert.Equal(t, owner.UsedQuota, savedOwner.UsedQuota)
+				assert.Equal(t, owner.AuthVersion, savedOwner.AuthVersion)
+				history, err := GetAllUserSubscriptions(owner.Id)
+				require.NoError(t, err)
+				require.Len(t, history, 1)
+				assert.Equal(t, current.Id, history[0].Subscription.Id)
+				assert.Equal(t, "cancelled", history[0].Subscription.Status)
+			})
+
 			cancelled, cancel := context.WithCancel(t.Context())
 			cancel()
 			_, _, err = ListEffectiveUserSubscriptions(cancelled, now, 0, 2)
