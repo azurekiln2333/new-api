@@ -68,56 +68,69 @@ func proxyNodeNameKey(name string) string {
 }
 
 func UpsertProxyNode(ctx context.Context, input ProxyNodeInput) (*ProxyNode, bool, error) {
+	var node *ProxyNode
+	var created bool
+	err := ProxyTransaction(ctx, func(tx *gorm.DB) error {
+		var err error
+		node, created, err = UpsertProxyNodeTx(tx, input)
+		return err
+	})
+	if err != nil {
+		return nil, false, err
+	}
+	return node, created, nil
+}
+
+// UpsertProxyNodeTx lets one subscription import commit its entire inventory,
+// groups and sealed source in one short transaction. It performs no network I/O.
+func UpsertProxyNodeTx(tx *gorm.DB, input ProxyNodeInput) (*ProxyNode, bool, error) {
+	if tx == nil {
+		return nil, false, ErrProxyStorage
+	}
+	tx = tx.Session(&gorm.Session{Logger: logger.Discard})
 	if err := validateProxyNodeInput(input); err != nil {
 		return nil, false, err
 	}
 	if _, err := common.SealSecret(nil, "proxy_nodes/configuration-check"); err != nil {
 		return nil, false, err
 	}
+	var subscription ProxySubscription
+	if err := lockForUpdate(tx).First(&subscription, input.SubscriptionId).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, false, ErrProxyInvalid
+		}
+		return nil, false, ErrProxyStorage
+	}
 	var node ProxyNode
 	created := false
-	err := ProxyTransaction(ctx, func(tx *gorm.DB) error {
-		// The subscription lock serializes imports of the same source even
-		// before its first node exists. It also validates the owning source.
-		var subscription ProxySubscription
-		if err := lockForUpdate(tx).First(&subscription, input.SubscriptionId).Error; err != nil {
-			if errors.Is(err, gorm.ErrRecordNotFound) {
-				return ErrProxyInvalid
-			}
-			return ErrProxyStorage
+	err := lockForUpdate(tx).Where("subscription_id = ? AND name_key = ?", input.SubscriptionId, proxyNodeNameKey(input.Name)).First(&node).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		node = ProxyNode{
+			SubscriptionId: input.SubscriptionId, Name: input.Name, NameKey: proxyNodeNameKey(input.Name),
+			Type: input.Type, Server: input.Server, Port: input.Port, Config: "", Supported: input.Supported,
+			SyncStatus: "disabled", CreatedTime: time.Now().Unix(),
 		}
-		err := lockForUpdate(tx).Where("subscription_id = ? AND name_key = ?", input.SubscriptionId, proxyNodeNameKey(input.Name)).First(&node).Error
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			node = ProxyNode{
-				SubscriptionId: input.SubscriptionId, Name: input.Name, NameKey: proxyNodeNameKey(input.Name),
-				Type: input.Type, Server: input.Server, Port: input.Port, Config: "", Supported: input.Supported,
-				SyncStatus: "disabled", CreatedTime: time.Now().Unix(),
-			}
-			if tx.Create(&node).Error != nil {
-				return ErrProxyStorage
-			}
-			created = true
-		} else if err != nil {
-			return ErrProxyStorage
+		if tx.Create(&node).Error != nil {
+			return nil, false, ErrProxyStorage
 		}
-		config, err := common.SealSecret(input.Config, "proxy_nodes/config/"+strconv.Itoa(node.Id))
-		if err != nil {
-			return err
-		}
-		node.Name, node.Type, node.Server, node.Port = input.Name, input.Type, input.Server, input.Port
-		node.Config, node.Supported, node.UnsupportedReason = config, input.Supported, input.UnsupportedReason
-		// A reimport keeps its existing listener identity. A subsequent mihomo
-		// sync applies the replacement mapping before marking it usable.
-		if node.Enabled {
-			node.SyncStatus, node.SyncError = "pending", ""
-		}
-		node.UpdatedTime = time.Now().Unix()
-		if err := tx.Save(&node).Error; err != nil {
-			return ErrProxyStorage
-		}
-		return refreshProxySubscriptionNodeCount(tx, input.SubscriptionId)
-	})
+		created = true
+	} else if err != nil {
+		return nil, false, ErrProxyStorage
+	}
+	config, err := common.SealSecret(input.Config, "proxy_nodes/config/"+strconv.Itoa(node.Id))
 	if err != nil {
+		return nil, false, err
+	}
+	node.Name, node.Type, node.Server, node.Port = input.Name, input.Type, input.Server, input.Port
+	node.Config, node.Supported, node.UnsupportedReason = config, input.Supported, input.UnsupportedReason
+	if node.Enabled {
+		node.SyncStatus, node.SyncError = "pending", ""
+	}
+	node.UpdatedTime = time.Now().Unix()
+	if tx.Save(&node).Error != nil {
+		return nil, false, ErrProxyStorage
+	}
+	if err := refreshProxySubscriptionNodeCount(tx, input.SubscriptionId); err != nil {
 		return nil, false, err
 	}
 	return &node, created, nil

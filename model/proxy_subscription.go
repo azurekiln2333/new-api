@@ -48,6 +48,25 @@ func (subscription *ProxySubscription) OpenURL() ([]byte, error) {
 }
 
 func CreateProxySubscription(ctx context.Context, input ProxySubscriptionInput) (*ProxySubscription, error) {
+	var subscription *ProxySubscription
+	err := ProxyTransaction(ctx, func(tx *gorm.DB) error {
+		var err error
+		subscription, err = SaveProxySubscriptionTx(tx, 0, input)
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+	return subscription, nil
+}
+
+// SaveProxySubscriptionTx updates a source and its display groups on the same
+// transaction as the imported nodes. Zero creates; positive IDs lock/reload.
+func SaveProxySubscriptionTx(tx *gorm.DB, id int, input ProxySubscriptionInput) (*ProxySubscription, error) {
+	if tx == nil || id < 0 {
+		return nil, ErrProxyInvalid
+	}
+	tx = tx.Session(&gorm.Session{Logger: logger.Discard})
 	input.Name = strings.TrimSpace(input.Name)
 	if input.Name == "" || utf8.RuneCountInString(input.Name) > 100 || !utf8.ValidString(input.Name) || strings.ContainsRune(input.Name, '\x00') ||
 		(input.Source != "file" && input.Source != "url") || len(input.URL) > 8192 || strings.ContainsFunc(input.URL, unicode.IsControl) {
@@ -77,27 +96,32 @@ func CreateProxySubscription(ctx context.Context, input ProxySubscriptionInput) 
 	if _, err := common.SealSecret(nil, "proxy_subscriptions/configuration-check"); err != nil {
 		return nil, err
 	}
-	subscription := &ProxySubscription{Name: input.Name, Source: input.Source, Groups: input.Groups, CreatedTime: time.Now().Unix(), UpdatedTime: time.Now().Unix()}
-	err := ProxyTransaction(ctx, func(tx *gorm.DB) error {
-		if tx.Create(subscription).Error != nil {
-			return ErrProxyStorage
-		}
-		if input.Source == "url" {
-			plain := []byte(input.URL)
-			defer clear(plain)
-			var err error
-			subscription.URL, err = common.SealSecret(plain, "proxy_subscriptions/url/"+strconv.Itoa(subscription.Id))
-			if err != nil {
-				return err
+	subscription := &ProxySubscription{CreatedTime: time.Now().Unix()}
+	if id > 0 {
+		if err := lockForUpdate(tx).First(subscription, id).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return nil, err
 			}
-			if tx.Model(subscription).Update("url", subscription.URL).Error != nil {
-				return ErrProxyStorage
-			}
+			return nil, ErrProxyStorage
 		}
-		return nil
-	})
-	if err != nil {
-		return nil, err
+	}
+	subscription.Name, subscription.Source, subscription.Groups = input.Name, input.Source, input.Groups
+	subscription.UpdatedTime = time.Now().Unix()
+	if id == 0 && tx.Create(subscription).Error != nil {
+		return nil, ErrProxyStorage
+	}
+	subscription.URL = ""
+	if input.Source == "url" {
+		plain := []byte(input.URL)
+		defer clear(plain)
+		var err error
+		subscription.URL, err = common.SealSecret(plain, "proxy_subscriptions/url/"+strconv.Itoa(subscription.Id))
+		if err != nil {
+			return nil, err
+		}
+	}
+	if tx.Save(subscription).Error != nil {
+		return nil, ErrProxyStorage
 	}
 	return subscription, nil
 }
