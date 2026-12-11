@@ -1708,6 +1708,9 @@ func UpdateChannel(c *gin.Context) {
 		return
 	}
 	channel.Channel = *updated
+	if settingProvided && !updated.GetSetting().AvoidAfter429Enabled {
+		service.ClearChannel429Avoid(c.Request.Context(), updated.Id)
+	}
 	if proxyChanged {
 		service.InvalidateProxyClient(originProxy)
 	}
@@ -2368,16 +2371,18 @@ type ChannelKeyAppend struct {
 
 // MultiKeyManageRequest represents the request for multi-key management operations.
 type MultiKeyManageRequest struct {
-	AppendKeys                 []ChannelKeyAppend       `json:"append_keys,omitempty"`
-	ChannelId                  int                      `json:"channel_id"`
-	Action                     string                   `json:"action"`              // "disable_key", "enable_key", "delete_key", "delete_disabled_keys", "get_key_status", "set_key_models", "set_key_user", "fetch_key_models", "sync_key_models"
-	KeyIndex                   *int                     `json:"key_index,omitempty"` // for disable_key, enable_key, delete_key, fetch_key_models, set_key_models and set_key_user actions
-	Models                     []string                 `json:"models,omitempty"`    // for set_key_models: the models this key may serve, empty clears the limit
-	ModelMapping               *string                  `json:"model_mapping,omitempty"`
-	PreserveModels             *bool                    `json:"preserve_models,omitempty"` // Explicit row sorting leaves model scope untouched.
-	ModelMappingMode           *string                  `json:"mode,omitempty"`
-	Name                       *string                  `json:"name,omitempty"`
-	Remark                     *string                  `json:"remark,omitempty"`
+	AppendKeys       []ChannelKeyAppend `json:"append_keys,omitempty"`
+	ChannelId        int                `json:"channel_id"`
+	Action           string             `json:"action"`              // "disable_key", "enable_key", "delete_key", "delete_disabled_keys", "get_key_status", "set_key_models", "set_key_user", "fetch_key_models", "sync_key_models"
+	KeyIndex         *int               `json:"key_index,omitempty"` // for disable_key, enable_key, delete_key, fetch_key_models, set_key_models and set_key_user actions
+	Models           []string           `json:"models,omitempty"`    // for set_key_models: the models this key may serve, empty clears the limit
+	ModelMapping     *string            `json:"model_mapping,omitempty"`
+	PreserveModels   *bool              `json:"preserve_models,omitempty"` // Explicit row sorting leaves model scope untouched.
+	ModelMappingMode *string            `json:"mode,omitempty"`
+	Name             *string            `json:"name,omitempty"`
+	Remark           *string            `json:"remark,omitempty"`
+	// set_key_remark: omitted preserves, empty clears; nonempty requires a disabled Key.
+	Reason                     *string                  `json:"reason,omitempty"`
 	MaxConcurrentRequests      json.RawMessage          `json:"max_concurrent_requests,omitempty"`
 	CapacityBootID             string                   `json:"capacity_boot_id,omitempty"`
 	ExpectedCapacityGeneration *int64                   `json:"expected_capacity_generation,omitempty"`

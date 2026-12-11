@@ -193,21 +193,23 @@ test('statistics, toolbar and pagination stay outside the scrolling key list', a
   expect(keyList).not.toContainElement(screen.getByText('Page 1 of 4'))
 })
 
-test('leading columns use allocation identity, masked Key, status, protocol and models before the independent name and remark', async () => {
+test('R35 displays Key ID, Name and Key first, preserves the other columns and keeps Status immediately before pinned Actions', async () => {
   await findKeyList()
   expect(
-    screen
-      .getAllByRole('columnheader')
-      .slice(0, 7)
-      .map((header) => header.textContent)
+    screen.getAllByRole('columnheader').map((header) => header.textContent)
   ).toEqual([
-    'Allocation ID',
+    'Key ID',
+    'Name',
     'Key',
-    'Status',
     'Upstream protocol',
     'Allowed Models',
-    'Name',
     'Remark',
+    'Quota',
+    'Bound User',
+    'Disabled Reason',
+    'Disabled Time',
+    'Status',
+    'Actions',
   ])
 })
 

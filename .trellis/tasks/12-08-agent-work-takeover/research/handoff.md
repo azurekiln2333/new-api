@@ -1,5 +1,16 @@
 # Verified takeover evidence — 2026-12-08
 
+## Coordinator change — Claude wAC:pG takes over from Codex wAC:pF (2026-12-10 03:00 +08:00)
+
+- User ordered (2026-12-10): hand over the Codex pane in the same herdr workspace, read its session and progress, close it, and dispatch the four Pi immediately on gpt-6.1-sol with very long context.
+- Codex main session `01a25a69-13dc-7000-a03c-87d91c06604d` (last record 2026-12-09T18:32Z) copied to `E:/MyNewProjects/Temp/new-api-claude-pg-takeover-20261210/codex-pF-main-session-01a25a69.jsonl` (SHA256 0afe0016868ef112823b5bcd7e1b9a83268e04325943149123314a2b1ceab8f9); its last complete state summary (18:11Z) is `codex-final-summary-1811.md` and the final pane is `codex-pF-final-pane.txt` in the same folder. That summary supersedes the 16:10 UTC checkpoint below for PR heads and CI runs.
+- Codex stopped on an upstream 503 at ~18:25Z right after saving all four Pi sessions and WIP (`new-api-codex-pf-handoff-20261209/pX-reset-20261209-1819-socket/`) and opening fresh sol/max sessions; no redispatch had been sent. The new root redispatches them.
+- Codex native agents finished before closure, with releases not yet committed by root:
+  - final_acceptance: PR84 tests `web/src/features/subscriptions/__tests__/active-users.test.tsx` SHA256 900CE6331A64102BF31C9755AA6FDFB581779589220F802C6147415203F2BCE8 and `user-subscriptions-dialog.test.tsx` 92D5C60841D5BEBED501ACA4C8BD47625DD075BABC6FF573175B288F1A77CF82 (34 curly fixes, actor-switch, StrictMode, language retry, real adapter cases) in `new-api-subscription-admin-20261209`. Root must verify hashes and commit.
+  - route_visibility_check: `pr76-bdf-browser-diagnosis.md` — PR76 browser failure is E2E API quota exhaustion plus the 15-minute frontend job limit; no routing assertion failed. Port the reviewed 5000 E2E API bucket and 30-minute frontend timeout to PR76.
+  - visibility_auxiliary: `pr84-76e-locale-artifact-review.md` — artifact verified; 11 approved keys match in 7 locales, plus 5 keys already in main's generator (16 net new). Root decides and applies.
+- New user task created: `.trellis/tasks/12-10-site-model-moderation` (AI review of blocked-word hits with a site model). Planning only; design by a Pi, user confirmation before implementation.
+
 ## Active continuation — 2026-12-09 14:55 +08:00
 
 - Root merged latest main `48a0c54fe` into PR70's worktree with no commit.

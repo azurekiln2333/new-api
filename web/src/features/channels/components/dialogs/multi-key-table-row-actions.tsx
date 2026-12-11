@@ -17,6 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import {
+  Loader2,
   MoreHorizontal,
   Power,
   PowerOff,
@@ -46,6 +47,7 @@ type MultiKeyTableRowActionsProps = {
   /** Only an active ledger and current allocation identity allow mutations. */
   quotaAvailable: boolean
   onAction: (action: MultiKeyConfirmAction) => void
+  isPowerPending?: boolean
   onEditModels: (keyStatus: KeyStatus) => void
   onEditMapping?: (keyStatus: KeyStatus) => void
   onEditConcurrency?: (keyStatus: KeyStatus) => void
@@ -61,6 +63,14 @@ export function MultiKeyTableRowActions(props: MultiKeyTableRowActionsProps) {
   const { t } = useTranslation()
   const keyStatus = props.keyStatus
   const isEnabled = keyStatus.status === 1
+  let powerIcon = isEnabled ? (
+    <PowerOff className='size-4' aria-hidden />
+  ) : (
+    <Power className='size-4' aria-hidden />
+  )
+  if (props.isPowerPending) {
+    powerIcon = <Loader2 className='size-4 animate-spin' aria-hidden />
+  }
   const noPermissionTitle = props.canManage
     ? undefined
     : t('No permission to perform this action')
@@ -91,7 +101,8 @@ export function MultiKeyTableRowActions(props: MultiKeyTableRowActionsProps) {
             <Button
               variant='ghost'
               size='icon-sm'
-              disabled={!props.canOperate}
+              disabled={!props.canOperate || props.isPowerPending}
+              aria-busy={props.isPowerPending || undefined}
               aria-label={isEnabled ? t('Disable') : t('Enable')}
               className={
                 isEnabled
@@ -99,7 +110,7 @@ export function MultiKeyTableRowActions(props: MultiKeyTableRowActionsProps) {
                   : 'text-success hover:text-success'
               }
               onClick={() => {
-                if (!props.canOperate) return
+                if (!props.canOperate || props.isPowerPending) return
                 props.onAction({
                   type: isEnabled ? 'disable' : 'enable',
                   keyIndex: keyStatus.index,
@@ -110,11 +121,7 @@ export function MultiKeyTableRowActions(props: MultiKeyTableRowActionsProps) {
             />
           }
         >
-          {isEnabled ? (
-            <PowerOff className='size-4' aria-hidden />
-          ) : (
-            <Power className='size-4' aria-hidden />
-          )}
+          {powerIcon}
         </TooltipTrigger>
         <TooltipContent>
           {isEnabled ? t('Disable') : t('Enable')}

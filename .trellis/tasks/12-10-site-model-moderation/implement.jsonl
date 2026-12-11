@@ -1,0 +1,138 @@
+{"file":"AGENTS.md","reason":"Repository-wide security, database, JSON, billing, Go and test requirements for the approved implementation phase."}
+{"file":"web/AGENTS.md","reason":"Mandatory frontend UI reuse, i18n, form, accessibility and test requirements; relevant to secret editing and usage-log rendering."}
+{"file":".agents/rules/billing.md","reason":"Full mandatory billing rules already read; review calls use normal relay ownership/settlement and must preserve no-negative-charge invariants."}
+{"file":".agents/skills/i18n-translate/SKILL.md","reason":"Required locale-addition workflow for seven locales if UI labels/help are added."}
+{"file":".agents/skills/shadcn-ui/SKILL.md","reason":"Required shared UI/component discovery context for any settings/log UI changes."}
+{"file":".trellis/spec/backend/index.md","reason":"Backend spec index for relay, plugin, option persistence, logs and tests."}
+{"file":".trellis/spec/backend/error-handling.md","reason":"Fixed error classes and safe client/log error behavior for review timeout, parsing and relay failures."}
+{"file":".trellis/spec/backend/quality-guidelines.md","reason":"Focused regression and test fixture quality requirements."}
+{"file":".trellis/spec/backend/database-guidelines.md","reason":"Option persistence compatibility and required real SQLite/MySQL/PostgreSQL verification."}
+{"file":".trellis/spec/backend/logging-guidelines.md","reason":"Request-content/log secrecy, admin projections, retention and safe diagnostic payload constraints."}
+{"file":".trellis/spec/backend/secure-verification.md","reason":"Security boundaries, cancellation, secret-safe logs and non-replayable operation guidance."}
+{"file":".trellis/spec/backend/log-user-scopes.md","reason":"Role-specific user/admin log projections for fixed review-call audit metadata."}
+{"file":".trellis/spec/frontend/index.md","reason":"Frontend feature guidance index for request-processing and usage-log changes."}
+{"file":".trellis/spec/frontend/model-selection.md","reason":"Frontend authorization/cache identity conventions if model-scoped request-plugin editor behavior is touched."}
+{"file":".trellis/spec/guides/index.md","reason":"Cross-layer thinking guides index."}
+{"file":".trellis/spec/guides/cross-layer-thinking-guide.md","reason":"Trace request config/secret, relay, billing, logging, API and UI contracts across layers."}
+{"file":".trellis/spec/guides/code-reuse-thinking-guide.md","reason":"Reuse existing request-plugin host callbacks, config form, PasswordInput, record component and fixtures."}
+{"file":".trellis/tasks/12-10-site-model-moderation/prd.md","reason":"Authoritative requirements, acceptance criteria, out-of-scope rules and resolved product choices."}
+{"file":".trellis/tasks/12-10-site-model-moderation/design.md","reason":"Technical contract for the host-only encrypted key, review callback, source selection, recursion gate, separate billing and bounded verdicts; apply the latest dispatch resolutions recorded in the handoff."}
+{"file":".trellis/tasks/12-10-site-model-moderation/implement.md","reason":"Tests-first execution order, existing regression fixtures, production boundaries and root-owned hosted/database validation; Phase 1.4 approval and an isolated worktree remain required."}
+{"file":"docs/plugin-api/v1.md","reason":"Full public Task Plugin API v1 contract; add the review utility and security/bounds/compatibility rules consistently only after implementation approval."}
+{"file":"docs/plugin-api/v1.d.ts","reason":"Public TypeScript declaration companion for the additive host utility and request-processing capability."}
+{"file":"docs/plugin-api/v1.schema.json","reason":"Check whether strict manifest/config schemas need additive consistency for the host utility or capability."}
+{"file":"plugins/tasks/request-filter/plugin.js","reason":"Target built-in filter: preserve current text extraction/order/findings and add opt-in source-tagged second-stage review."}
+{"file":"plugins/tasks/content-moderation/plugin.js","reason":"Existing moderation protocol is explicitly out of scope; use as compatibility comparison only."}
+{"file":"setting/request_plugin_setting/config.go","reason":"Persisted request-plugin instance fields/order and shared config source of truth."}
+{"file":"setting/request_plugin_setting/blocked_words_preset.go","reason":"Verify seeded filter defaults and preserve existing preset behavior."}
+{"file":"setting/request_plugin_setting/blocked_words_preset.txt","reason":"Verify installed word list remains unchanged; no preset edits are in scope."}
+{"file":"model/sensitive_word_migration.go","reason":"One-time seed/migration must remain unchanged and review-disabled behavior must preserve it."}
+{"file":"plugins/request_plugins_test.go","reason":"Existing built-in plugin regression file; first red tests extend TestRequestFilterPlugin, TestRequestFilterKeywords, TestRequestFilterLegacyCheckedText and preserve TestContentModerationPlugin/LongText."}
+{"file":"pkg/jsplugin/engine.go","reason":"Pooled JS runtime, host-function call slots, cancellation and host-wait timing behavior."}
+{"file":"pkg/jsplugin/engine_test.go","reason":"Extend TestEngineFetchContract/FetchWaitDoesNotCountTowardCallTimeout and add review utility stage/bounds regressions."}
+{"file":"pkg/jsplugin/fetch.go","reason":"Existing bounded network host function, paused JS watchdog and fetch error conventions."}
+{"file":"pkg/jsplugin/request.go","reason":"Existing exact service-host allowlist/header validation patterns for a constrained site-local review endpoint."}
+{"file":"pkg/jsplugin/utils.go","reason":"Single host utilities injection point for utils.reviewModel and capability probing."}
+{"file":"pkg/jsplugin/transform.go","reason":"Stage-specific host-call context, callback registration, error classification and invocation boundary."}
+{"file":"pkg/jsplugin/config_schema.go","reason":"Schema defaults/validation and config values passed to JS; secret must be stripped before hook config."}
+{"file":"pkg/jsplugin/registry.go","reason":"Factory generation publication and fallback behavior for compatible rollout/rollback."}
+{"file":"pkg/jsplugin/registry_test.go","reason":"Existing plugin generation/factory behavior tests to extend only if the additive host capability affects loading."}
+{"file":"pkg/jsplugin/provider_test.go","reason":"Existing root callback-registration and provider host-function tests as patterns; do not alter provider behavior."}
+{"file":"service/provider_plugin.go","reason":"RequestPluginFetcher, host client, transport timeouts, response bounds and logger-safe HTTP errors."}
+{"file":"service/provider_plugin_test.go","reason":"Existing fetch/credential transport fixture patterns for bounded review callback tests."}
+{"file":"relay/requestplugin/plan.go","reason":"Plan creation and all stages; install a nonforgeable server-only recursion gate before any instance snapshot/run."}
+{"file":"relay/requestplugin/relay.go","reason":"Ingress/egress placement, plan context, billing-neutral stop behavior and fixed error projection."}
+{"file":"relay/requestplugin/record.go","reason":"Public finding projection and record caps must keep existing matched-word behavior while excluding the new administrator-only review metadata and every sensitive review payload."}
+{"file":"relay/requestplugin/reply.go","reason":"Reply stage runs after upstream starts; verify it is never used to delay or review accepted requests."}
+{"file":"relay/requestplugin/report.go","reason":"Off-path reporting queue and request/response body data; ensure synthetic review calls cannot report or leak review text."}
+{"file":"relay/requestplugin/socket.go","reason":"Responses WebSocket and Realtime boundaries; preserve their current review feature scope and skip internal synthetic calls."}
+{"file":"relay/requestplugin/task_report.go","reason":"Task report ownership and sensitive result projection; ensure no internal review task/provenance leaks."}
+{"file":"relay/requestplugin/attachments.go","reason":"Attachment API, text extraction/cache/budgets and per-instance redaction-safe attachment audit."}
+{"file":"relay/requestplugin/attachments_test.go","reason":"Existing attachment extraction/cache/budget tests for user-attached documents and source classification."}
+{"file":"relay/requestplugin/extract.go","reason":"Text/document extraction behavior and limits used by current request-filter checks."}
+{"file":"relay/requestplugin/form.go","reason":"Multipart ingress extraction/writeback boundary; preserve existing form request filtering behavior."}
+{"file":"relay/requestplugin/param_override.go","reason":"Existing host callback registration pattern and request-plugin context conventions."}
+{"file":"relay/requestplugin/requestplugin_test.go","reason":"Single existing plan/relay/report/reply/form regression file; extend TestPlanScopeOrder, TestStageGuardsAndFailures, TestPublicRecord, TestReportResponses and new recursion/redaction cases."}
+{"file":"relay/common/request_plugin.go","reason":"Shared public record and administrator step DTOs, caps and stable rejection projection; new fixed review metadata belongs only in the administrator projection under the latest dispatch."}
+{"file":"relay/common/relay_info.go","reason":"Request start/first-response timing and request/plugin accounting state used by frt measurement."}
+{"file":"relay/request_billing.go","reason":"Normal request billing preparation and ownership trace for separate review-key settlement."}
+{"file":"controller/relay.go","reason":"Text relay lifecycle, middleware-visible context, billing, error handling and existing synthetic-adjacent relay call entry points."}
+{"file":"controller/request_plugin.go","reason":"Root/admin instance read/write normalization, non-root redaction, validation and current option persistence boundary."}
+{"file":"controller/task_plugin_test.go","reason":"Existing TestRequestPluginInstancesAPI fixtures for root/non-root projection and secret preserve/clear regressions."}
+{"file":"controller/plugin_native_e2e_test.go","reason":"Existing full relay/request-plugin integration tests and fake upstream/token billing fixtures."}
+{"file":"controller/relay_error_log_test.go","reason":"Existing request content capture and relay error logging boundary tests."}
+{"file":"middleware/auth.go","reason":"Real API token validation, owner/group/token identity setup and trusted synthetic invocation constraints."}
+{"file":"middleware/distributor.go","reason":"Model authorization, channel selection and key setup for normal relay billing/owner routing."}
+{"file":"middleware/request_log.go","reason":"Pre-plugin diagnostic capture and generic error fallback; server review request text must not be captured or logged."}
+{"file":"router/relay-router.go","reason":"Public relay route and middleware order; verify internal marker is never caller-settable and no endpoint bypass is introduced."}
+{"file":"router/api-router.go","reason":"Root management route registration and security middleware if a dedicated instance secret write boundary is needed."}
+{"file":"relay/compatible_handler.go","reason":"OpenAI text relay, debug request-body logging, upstream response and quota flow; suppress body diagnostics for synthetic review requests."}
+{"file":"service/text_quota.go","reason":"Normal usage extraction, quota calculation, pre-consume/settlement and consume-log lifecycle for review token owner."}
+{"file":"service/text_quota_test.go","reason":"Existing billing invariants and database-matrix test coverage; do not duplicate billing tests across layers."}
+{"file":"service/billing_session.go","reason":"Separate review-token billing session lifecycle and refund/settlement ownership."}
+{"file":"service/log_info_generate.go","reason":"frt, public request-plugin records and admin-only relay metadata projection."}
+{"file":"service/log_request_content_cleanup.go","reason":"Existing request detail retention path; review synthetic bodies must be excluded at capture boundary."}
+{"file":"common/request_content.go","reason":"Original request-content capture whitelist and persistence snapshot; internal moderation prompts/text must never be captured as a client request."}
+{"file":"common/crypto.go","reason":"Existing crypto helpers and stable CryptoSecret usage; derive authenticated secret envelope without logging inputs."}
+{"file":"common/init.go","reason":"CRYPTO_SECRET environment initialization and random fallback; fail closed if stable secret material is absent."}
+{"file":"common/constants.go","reason":"Crypto secret/runtime constants and avoid introducing a second untracked secret setting."}
+{"file":"common/password_crypto.go","reason":"Existing authenticated AES-GCM envelope pattern, key validation and value-free errors."}
+{"file":"model/password_crypto.go","reason":"Existing durable sensitive-key lifecycle and startup key load as a pattern; no schema reuse without explicit decision."}
+{"file":"model/token.go","reason":"API-token owner lookup and SQL logger-discard secret handling; review key must resolve as a normal bearer token."}
+{"file":"model/option.go","reason":"Option transactions, discard-logger ordinary batch writer, sync publication and cross-dialect semantics."}
+{"file":"model/option_upsert_test.go","reason":"Extend existing real-dialect option transaction tests for encrypted instance-option persistence and reload."}
+{"file":"model/log.go","reason":"RecordConsumeLog structured parameter logging and createRequestLog/writeRequestLog projection/secret leakage risk."}
+{"file":"model/log_other.go","reason":"Public/admin/root log projection guarantees for internal review-call markers."}
+{"file":"model/log_other_test.go","reason":"Existing role-scope LogOther unit tests to extend with review marker/projection redaction."}
+{"file":"model/log_format_test.go","reason":"Existing user/admin/root log projection and database-matrix coverage for review-call admin metadata."}
+{"file":"model/main.go","reason":"Confirm model/migration registration and database setup; design asserts no table/column migration, only option JSON."}
+{"file":"web/src/features/task-plugins/components/request-plugin-config-field.tsx","reason":"Existing PasswordInput and schema-based field renderer; reuse for the write-only review-key control."}
+{"file":"web/src/features/task-plugins/components/request-plugin-config-form.tsx","reason":"Existing dynamic config form, conditional visibility and callback wiring for review settings."}
+{"file":"web/src/features/task-plugins/components/request-plugin-instance-editor.tsx","reason":"Instance draft/save lifecycle; preserve configured key state and blank-save semantics."}
+{"file":"web/src/features/task-plugins/components/request-plugin-try-panel.tsx","reason":"Dry-run UI can send network calls; ensure review secret is not passed/displayed and decide safe behavior for unsaved review config."}
+{"file":"web/src/features/task-plugins/lib/request-plugins.ts","reason":"Config draft parsing/serialization and field validation; add write-only key preserve/clear behavior without duplicate parsing."}
+{"file":"web/src/features/task-plugins/types.ts","reason":"Request-plugin config schema/instance and TaskPluginOption types for secret-configured and review metadata projection."}
+{"file":"web/src/features/task-plugins/__tests__/request-plugin-config-form.test.tsx","reason":"Existing password/config editor tests; extend for enabled review fields and blank-preserve/clear UI behavior."}
+{"file":"web/src/features/request-processing/index.tsx","reason":"Request-processing page data/save flow and list/editor integration; avoid introducing duplicate settings UI."}
+{"file":"web/src/features/request-processing/__tests__/request-processing.test.tsx","reason":"Existing request processing API/editor interaction tests for secret projection/save behavior."}
+{"file":"web/src/features/usage-logs/types.ts","reason":"Keep public request-plugin entries unchanged and type only fixed administrator review-step/review-call metadata, with no secret, prompt, selected text, raw verdict output or provider error."}
+{"file":"web/src/features/usage-logs/components/request-plugin-record.tsx","reason":"Reuse RequestPluginAdminSteps for fixed reviewer model/verdict/category/failure display while RequestPluginRecord retains its existing public matched-word projection."}
+{"file":"web/src/features/usage-logs/components/__tests__/request-plugin-record.test.tsx","reason":"Existing DetailsDialog regression fixture for administrator-only fixed review model/verdict/category, unchanged ordinary matched-word rendering, and no key/prompt/selected-text/raw-output/provider-error exposure."}
+{"file":"e2e/web/tests/helpers/api.ts","reason":"Same-origin authenticated API fixture helper for the single Playwright settings regression."}
+{"file":"e2e/web/tests/helpers/auth.ts","reason":"Browser-root session helper for secret settings E2E; do not persist credentials."}
+{"file":"e2e/web/playwright.config.ts","reason":"Playwright discovery and browser setup for the planned settings regression; trace-on-first-retry and failure screenshots require disabling capture for every credential-bearing test flow."}
+{"file":"e2e/web/package.json","reason":"Exact E2E test and typecheck command definitions."}
+{"file":".github/workflows/ci.yml","reason":"Required backend, relay-policy/database, frontend and Playwright job names/commands; root owns execution."}
+{"file":".agents/skills/vercel-react-best-practices/SKILL.md","reason":"React guidance entry point for keyed editor resets, derived configured-secret state and event-driven saves without retaining credentials in redundant state."}
+{"file":".trellis/spec/backend/model-identity.md","reason":"Review-token model authorization must use its own permitted catalog/group/allocation identity, preserving exact mapped spelling rather than the reviewed user's access."}
+{"file":".trellis/spec/backend/usage-statistics-foundation.md","reason":"Normal review settlement must emit its own durable numeric usage occurrence under the review owner without duplicating the original request or copying sensitive review content into facts."}
+{"file":"pkg/jsplugin/json_state.go","reason":"HasCapability and the current capability constants are defined here; add the optional site-model-review feature probe consistently with the declaration/schema companions."}
+{"file":"pkg/jsplugin/keywords.go","reason":"hookConfig rewrites keyword fields and caches views across calls; strip host review secrets before this JS-visible config/cache boundary without changing keyword summaries or matching order."}
+{"file":"pkg/jsplugin/keywords_test.go","reason":"Existing TestKeywordsField and cached-config regressions protect keyword summaries, validation views and matcher reuse when the review secret is separated from JS config."}
+{"file":"pkg/jsplugin/media.go","reason":"runtimeCall.offSlot owns paused watchdog and execution-slot lending used by synchronous host work; reuse it for the bounded review wait and preserve attachment utility restrictions."}
+{"file":"pkg/jsplugin/routing.go","reason":"Routing generation incumbent-retention and host route identities underpin the documented disabled rollout/rollback and constrain any synthetic review route selection."}
+{"file":"relay/requestplugin/media.go","reason":"scanMedia builds the hook body with inline bytes replaced by placeholders; source-tagged review selection must not reintroduce media bytes, filenames or signed URLs."}
+{"file":"relay/requestplugin/socket_test.go","reason":"Existing Responses/Realtime and task-report tests cover the additional NewPlan callers, per-turn state, record caps and no reply/report execution on a server-marked synthetic call."}
+{"file":"controller/option.go","reason":"GetOptions enumerates the raw request-plugin instance option despite dedicated write rejection; close this alternate read surface for the host-only review secret/envelope."}
+{"file":"controller/log.go","reason":"Administrator, self, token and export handlers select distinct log projections; verify fixed review metadata is administrator-only and original request-detail endpoints cannot expose synthetic review payloads."}
+{"file":"service/relay_error.go","reason":"DecideRelayRetry prioritizes channel errors over retryTimes=0, while ProcessChannelError logs provider prose and RecordRelayErrorLog captures diagnostics; synthetic calls need a hard single-attempt and fixed-error boundary."}
+{"file":"service/relay_error_test.go","reason":"TestDecideRelayRetryReasons explicitly permits channel-error retry at zero numeric budget; extend the existing observable retry/error fixture only as needed to prove review calls never dispatch a second attempt or leak provider prose."}
+{"file":"service/request_error_monitor.go","reason":"RecordRelayErrorLog reaches this independent compact diagnostic writer; retain only its fixed dimensions and prevent any synthetic review text, raw output or provider message from entering monitoring."}
+{"file":"service/node_sync.go","reason":"Option reload failures and revision publication reach node status and process logs; encrypted review settings must propagate only after commit with value-free failures."}
+{"file":"service/node_sync_test.go","reason":"TestNodeSyncAppliesAnOptionAnotherNodeWrote is the existing request-plugin option reload fixture; use it to check encrypted-shape propagation and publication without repeating persistence fixtures."}
+{"file":"model/log_request_detail.go","reason":"WithLogRequestDetail and writeProtectedRequestContent persist captured prompt payloads separately from log metadata; synthetic review contexts must carry no snapshot into either shared or independent LOG_DB."}
+{"file":"model/sensitive_word_migration_test.go","reason":"TestMigrateBlockedWordsPreset pins the current 869-word seed, enabled/global defaults and administrator-edit preservation; keep these compatibility tests and the preset/migration source unchanged."}
+{"file":"relay/diagnostic_text.go","reason":"prepareConvertedTextBody is the shared conversion/outbound/egress path and prints request bodies outside channel tests; synthetic review calls need targeted diagnostic exclusion without reusing unbilled test mode."}
+{"file":"relay/chat_completions_via_responses.go","reason":"A normally selected review channel can route Chat Completions through Responses conversion, parameter overrides and egress; preserve fixed review sampling, secrecy and normal usage settlement on this caller path."}
+{"file":"web/components.json","reason":"Local Base UI style, aliases and installed registry configuration are the project component ground truth; inspect without running installation or generation."}
+{"file":"web/src/components/password-input.tsx","reason":"Existing PasswordInput implements masking and accessible visibility controls; compose it with configured-state and explicit-clear behavior rather than duplicating password interaction."}
+{"file":"web/src/components/confirm-dialog.tsx","reason":"Existing ConfirmDialog supplies shared destructive confirmation, loading and focus behavior if clearing the stored review key requires confirmation."}
+{"file":"web/src/components/status-badge.tsx","reason":"Existing StatusBadge provides fixed-status display and defaults to copyable content; reuse with deliberate copy semantics for safe review metadata only."}
+{"file":"web/src/features/task-plugins/api.ts","reason":"list/saveRequestPluginInstances and dryRunRequestPlugins are the real transport callers; save responses/cache updates must receive only blank secret fields and configured state."}
+{"file":"web/src/features/task-plugins/components/request-plugin-dry-run-dialog.tsx","reason":"Saved-instance dry runs are a second UI entry into review-capable hooks; preserve their safe no-secret response and avoid misleading no-charge claims if root approves billed review during a dry run."}
+{"file":"web/src/features/task-plugins/__tests__/request-plugin-try-panel.test.tsx","reason":"Existing sample/pasted-request tests assert unsaved settings are submitted; cover the review-key draft and response redaction boundary without exposing credentials in rendered results."}
+{"file":"web/src/features/task-plugins/__tests__/request-plugin-dry-run.test.tsx","reason":"Existing saved-instance dry-run tests distinguish administrator steps from the public record; verify review metadata stays out of the public preview and errors remain fixed."}
+{"file":"web/src/features/usage-logs/components/dialogs/details-dialog.tsx","reason":"This caller gates RequestPluginAdminSteps and root diagnostics by viewer role and separately renders the public record; place review-call/step display only behind the existing administrator branch."}
+{"file":"web/src/features/usage-logs/components/dialogs/log-detail-layout.tsx","reason":"Existing DetailRow and DetailSection supply responsive log-detail layout for fixed review metadata; compose them instead of introducing duplicate presentation primitives."}
+{"file":"e2e/web/global-setup.ts","reason":"Browser acceptance initializes the isolated root account here; preserve setup ownership and ensure the review settings regression adds no credential output or persistent storage state."}
+{"file":"e2e/web/start-server.ts","reason":"The isolated browser server supplies a stable test CRYPTO_SECRET and disables debug/batching; use this existing fixture rather than changing deployment secrets or launching local product validation."}

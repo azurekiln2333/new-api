@@ -340,7 +340,7 @@ test('dedup apply submits only the explicitly confirmed server preview token', a
     )
   ).toHaveLength(0)
   await user.click(
-    screen.getByRole('button', { name: 'Merge equivalent allocations' })
+    screen.getByRole('button', { name: 'Merge equivalent keys' })
   )
   await waitFor(() =>
     expect(post).toHaveBeenCalledWith(
@@ -376,7 +376,7 @@ test('inactive allocation ledger permits append and budget inspection but keeps 
   expect(
     screen.getByRole('button', { name: 'Reset used amount' })
   ).toHaveAttribute('aria-disabled', 'true')
-  expect(screen.getByRole('button', { name: 'Add allocation' })).toBeEnabled()
+  expect(screen.getByRole('button', { name: 'Add key' })).toBeEnabled()
   expect(
     screen.getByRole('button', { name: 'Deduplicate Keys' })
   ).toBeDisabled()
@@ -429,20 +429,22 @@ test('a permitted administrator can append a distinct static credential with the
     },
   })
   const user = userEvent.setup()
-  await user.click(screen.getByRole('button', { name: 'Add allocation' }))
+  await user.click(screen.getByRole('button', { name: 'Add key' }))
   const confirm = await screen.findByRole('alertdialog', {
-    name: 'Add allocation',
+    name: 'Add key',
   })
   const input = within(confirm).getByLabelText('Upstream Key')
   expect(input).toHaveAttribute('type', 'password')
-  expect(within(confirm).getByRole('button', { name: 'Add' })).toBeDisabled()
+  expect(
+    within(confirm).getByRole('button', { name: 'Add key' })
+  ).toBeDisabled()
   await user.type(input, '  distinct-static-key  ')
   expect(put).not.toHaveBeenCalled()
-  await user.click(within(confirm).getByRole('button', { name: 'Add' }))
+  await user.click(within(confirm).getByRole('button', { name: 'Add key' }))
 
   await waitFor(() =>
     expect(
-      screen.queryByRole('alertdialog', { name: 'Add allocation' })
+      screen.queryByRole('alertdialog', { name: 'Add key' })
     ).not.toBeInTheDocument()
   )
   const manager = screen.getByRole('dialog', {
@@ -489,7 +491,7 @@ test.each(['operate', 'write', 'sensitive_write'] as const)(
     })
     await renderDialog([keyStatus({ id: '1001', rev: 1 })], channel, 10)
     expect(
-      screen.queryByRole('button', { name: 'Add allocation' })
+      screen.queryByRole('button', { name: 'Add key' })
     ).not.toBeInTheDocument()
     expect(screen.queryByLabelText('Upstream Key')).not.toBeInTheDocument()
     expect(put).not.toHaveBeenCalled()
@@ -516,7 +518,7 @@ test.each([
       10
     )
     expect(
-      screen.queryByRole('button', { name: 'Add allocation' })
+      screen.queryByRole('button', { name: 'Add key' })
     ).not.toBeInTheDocument()
     expect(screen.queryByLabelText('Upstream Key')).not.toBeInTheDocument()
     expect(put).not.toHaveBeenCalled()
@@ -546,13 +548,13 @@ test.each(['application failure', 'request rejection'])(
       10
     )
     const user = userEvent.setup()
-    await user.click(screen.getByRole('button', { name: 'Add allocation' }))
+    await user.click(screen.getByRole('button', { name: 'Add key' }))
     const confirm = await screen.findByRole('alertdialog', {
-      name: 'Add allocation',
+      name: 'Add key',
     })
     const input = within(confirm).getByLabelText('Upstream Key')
     await user.type(input, 'distinct-static-key')
-    await user.click(within(confirm).getByRole('button', { name: 'Add' }))
+    await user.click(within(confirm).getByRole('button', { name: 'Add key' }))
 
     await waitFor(() => {
       expect(put).toHaveBeenCalledExactlyOnceWith(
@@ -566,7 +568,9 @@ test.each(['application failure', 'request rejection'])(
         },
         expect.objectContaining({ singleUseAuthorization: true })
       )
-      expect(within(confirm).getByRole('button', { name: 'Add' })).toBeEnabled()
+      expect(
+        within(confirm).getByRole('button', { name: 'Add key' })
+      ).toBeEnabled()
     })
     expect(confirm).toBeVisible()
     expect(input).toHaveAttribute('type', 'password')
@@ -589,24 +593,24 @@ test('an append revision conflict closes confirmation and reloads without replay
     10
   )
   const user = userEvent.setup()
-  await user.click(screen.getByRole('button', { name: 'Add allocation' }))
+  await user.click(screen.getByRole('button', { name: 'Add key' }))
   const confirm = await screen.findByRole('alertdialog', {
-    name: 'Add allocation',
+    name: 'Add key',
   })
   await user.type(within(confirm).getByLabelText('Upstream Key'), 'new-key')
-  await user.click(within(confirm).getByRole('button', { name: 'Add' }))
+  await user.click(within(confirm).getByRole('button', { name: 'Add key' }))
 
   await waitFor(() =>
     expect(
-      screen.queryByRole('alertdialog', { name: 'Add allocation' })
+      screen.queryByRole('alertdialog', { name: 'Add key' })
     ).not.toBeInTheDocument()
   )
   expect(await screen.findByText('1001')).toBeVisible()
   expect(post).toHaveBeenCalledTimes(2)
   expect(put).toHaveBeenCalledTimes(1)
-  await user.click(screen.getByRole('button', { name: 'Add allocation' }))
+  await user.click(screen.getByRole('button', { name: 'Add key' }))
   expect(await screen.findByLabelText('Upstream Key')).toHaveValue('')
-  expect(screen.getByRole('button', { name: 'Add' })).toBeDisabled()
+  expect(screen.getByRole('button', { name: 'Add key' })).toBeDisabled()
   expect(put).toHaveBeenCalledTimes(1)
 })
 
@@ -664,7 +668,7 @@ test('appending the original key to a single static channel preserves both alloc
     expect.anything()
   )
   await user.type(input, 'test-static-key')
-  await user.click(screen.getByRole('button', { name: 'Add' }))
+  await user.click(screen.getByRole('button', { name: 'Add key' }))
   const manager = await screen.findByRole('dialog', {
     name: /Multi-Key Management.*multi/,
   })
@@ -753,7 +757,7 @@ test('a single static channel converts to multiple allocations without requestin
     expect.anything()
   )
   await user.type(input, 'distinct-static-key')
-  await user.click(screen.getByRole('button', { name: 'Add' }))
+  await user.click(screen.getByRole('button', { name: 'Add key' }))
 
   const manager = await screen.findByRole('dialog', {
     name: /Multi-Key Management.*multi/,
