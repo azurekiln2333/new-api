@@ -2,6 +2,7 @@ package controller
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -493,6 +494,86 @@ func TestSecurityAuditReadAuthorizationAndReadOnly(t *testing.T) {
 	}
 }
 
+func TestSecurityAuditHistoricalProjectionAndAuthenticationChanges(t *testing.T) {
+	for _, role := range []int{common.RoleAdminUser, common.RoleRootUser} {
+		t.Run(fmt.Sprintf("role=%d", role), func(t *testing.T) {
+			router, _, credential := securityAuditFixture(t, role)
+			now := common.GetTimestamp()
+			for _, action := range []string{"user.password_change", "user.2fa_enable", "user.passkey_register"} {
+				entry := model.AuditLog{EventId: "legacy-" + action, UserId: 8, Username: "legacy-user", ActorRole: common.RoleCommonUser, Category: model.AuditCategorySecurity, Action: action, Success: false, CreatedAt: now - 60,
+					Content: "password=legacy-password-canary", Other: model.AuditOther{Op: &model.AuditOperation{Action: action, Params: model.AuditFields{"password": "legacy-password-canary"}}, RootInfo: model.AuditFields{"internal_note": "root-only-canary"}}}
+				// Direct creation represents rows predating write-time redaction.
+				require.NoError(t, model.LOG_DB.Create(&entry).Error)
+			}
+			payload, body := securityAuditQuery(t, router, "/api/security-audit/authentication?range=24h", credential)
+			require.True(t, payload.Success, body)
+			assert.EqualValues(t, 3, payload.Data["total"])
+			assert.NotContains(t, body, "legacy-password-canary")
+			if role < common.RoleRootUser {
+				assert.NotContains(t, body, "root-only-canary")
+			}
+			payload, body = securityAuditQuery(t, router, "/api/security-audit/overview", credential)
+			require.True(t, payload.Success, body)
+			assert.NotContains(t, body, "legacy-password-canary")
+			if role < common.RoleRootUser {
+				assert.NotContains(t, body, "root-only-canary")
+			}
+		})
+	}
+	
+	t.Run("current and legacy settings diff", func(t *testing.T) {
+		router, _, credential := securityAuditFixture(t)
+		for _, tc := range []struct {
+			eventID string
+			params model.AuditFields
+		}{
+			{"legacy-diff", model.AuditFields{"changed_fields": []string{"max_limit"}, "before": map[string]any{"max_limit": json.Number("9007199254740993")}, "after": map[string]any{"max_limit": json.Number("9007199254740995")}}},
+			{"current-diff", model.AuditFields{"changed_settings": []map[string]any{{"key": "max_limit", "before": "9007199254740993", "after": "9007199254740995", "secret": false}, {"key": "proxy_key", "before": "old-secret-canary", "after": "new-secret-canary", "secret": true}}}},
+		} {
+			entry := model.AuditLog{EventId: tc.eventID, ActorRole: common.RoleAdminUser, Category: model.AuditCategoryOperation, Action: "option.update", Success: true, CreatedAt: common.GetTimestamp() - 60, Other: model.AuditOther{Op: &model.AuditOperation{Action: "option.update", Params: tc.params}}}
+			require.NoError(t, model.LOG_DB.Create(&entry).Error)
+		}
+		payload, body := securityAuditQuery(t, router, "/api/security-audit/sensitive-changes", credential)
+		require.True(t, payload.Success, body)
+		assert.NotContains(t, body, "old-secret-canary")
+		assert.NotContains(t, body, "new-secret-canary")
+		items := payload.Data["changes"].([]any)
+		require.Len(t, items, 2)
+		for _, item := range items {
+			changes := item.(map[string]any)["changed_settings"].([]any)
+			var large map[string]any
+			for _, change := range changes {
+				value := change.(map[string]any)
+				if value["key"] == "max_limit" { large = value }
+				if value["key"] == "proxy_key" { assert.Nil(t, value["before"]); assert.Nil(t, value["after"]) }
+			}
+			require.NotNil(t, large)
+			assert.Equal(t, "9007199254740993", large["before"])
+			assert.Equal(t, "9007199254740995", large["after"])
+		}
+	})
+}
+
+func TestSecurityAuditDiagnosticBurstsRespectViewer(t *testing.T) {
+	router, user, credential := securityAuditFixture(t, common.RoleAdminUser)
+	for i := range 6 {
+		requestID := common.NewRequestId()
+		role := common.RoleRootUser
+		if i == 0 { role = common.RoleAdminUser }
+		seedSecurityAuditLog(t, model.AuditLog{EventId: fmt.Sprintf("diagnostic-%d", i), ActorRole: role, Category: model.AuditCategoryAccessToken, RequestId: requestID, CreatedAt: common.GetTimestamp() - 60})
+		_, err := model.RecordRequestErrorMonitor(context.Background(), model.DB, model.RequestErrorMonitorInput{Correlation: fmt.Sprintf("mon-%032d", i+700), RequestID: requestID, Category: "rate_limit", Code: "rate_limit", StatusCode: http.StatusTooManyRequests, Protocol: "openai", Phase: "ingress"})
+		require.NoError(t, err)
+	}
+	payload, body := securityAuditQuery(t, router, "/api/security-audit/anomalies", credential)
+	require.True(t, payload.Success, body)
+	assert.Empty(t, payload.Data["items"], "one visible request is below the burst threshold; hidden root requests cannot create a burst")
+	require.NoError(t, model.DB.Model(user).Update("role", common.RoleRootUser).Error)
+	payload, body = securityAuditQuery(t, router, "/api/security-audit/anomalies", credential)
+	require.True(t, payload.Success, body)
+	require.Len(t, payload.Data["items"].([]any), 1)
+	assert.EqualValues(t, 6, payload.Data["items"].([]any)[0].(map[string]any)["count"])
+}
+
 func TestSecurityAuditDatabaseMatrix(t *testing.T) {
 	cases := []struct{ name, env string }{
 		{"sqlite", ""}, {"mysql", "AUDIT_MYSQL_DSN"}, {"postgres", "AUDIT_POSTGRES_DSN"},
@@ -608,6 +689,7 @@ func TestSecurityAuditAuthWritersCoverMissingEvents(t *testing.T) {
 	require.Len(t, rows, 1)
 	assert.Equal(t, "198.51.100.31", rows[0].Ip)
 	assert.False(t, rows[0].Success)
+	assert.Equal(t, model.AuditCategoryLogin, rows[0].Category, "failed password sign-ins contribute to the login overview")
 	assert.Equal(t, 0, rows[0].ActorRole, "an unauthenticated failure is never attributed the victim's role")
 	encoded, err := common.Marshal(rows[0])
 	require.NoError(t, err)
