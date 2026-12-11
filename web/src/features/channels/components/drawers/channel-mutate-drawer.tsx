@@ -1081,10 +1081,7 @@ export function ChannelMutateDrawer({
     currentType === CHANNEL_TYPE_TASK_PLUGIN
       ? boundTaskPlugin?.responsesWebsocket === true
       : undefined
-  // Batch mode makes one channel per key line, and a login plugin has none.
-  const keyAddModeOptions = pluginLogin
-    ? addModeOptions.filter((option) => option.value !== 'batch')
-    : addModeOptions
+  const keyAddModeOptions = addModeOptions
 
   const selectProvider = useCallback(
     (target: ChannelProviderTarget) => {
@@ -1597,6 +1594,7 @@ export function ChannelMutateDrawer({
       data: {
         type: currentType,
         key: previewKey,
+        multi_key: !isEditing && multiKeyMode === 'multi_to_single',
         channel_id: isEditing ? channelId || undefined : undefined,
         task_plugin_key:
           currentType === CHANNEL_TYPE_TASK_PLUGIN
@@ -1611,6 +1609,7 @@ export function ChannelMutateDrawer({
     [
       currentType,
       previewKey,
+      multiKeyMode,
       channelId,
       currentTaskPluginKey,
       currentBaseUrl,
@@ -4280,13 +4279,6 @@ export function ChannelMutateDrawer({
                     )}
                   </p>
                 )}
-                {!isEditing && isBatchMode && (
-                  <p className='text-muted-foreground text-xs'>
-                    {t(
-                      'Model discovery uses the first key; other keys are not tested.'
-                    )}
-                  </p>
-                )}
               </div>
             )}
 
@@ -5411,9 +5403,9 @@ export function ChannelMutateDrawer({
                         'Enter key, format: AccessKey|SecretAccessKey|Region'
                       )
                     } else if (isBatchMode) {
-                      keyPlaceholder = t(
-                        'Enter one key per line for batch creation'
-                      )
+                      keyPlaceholder = t('Enter one key per line, format: {{format}}', {
+                        format: t('API Key'),
+                      })
                     }
 
                     let keyDescription: ReactNode = t(FIELD_DESCRIPTIONS.KEY)
@@ -5439,9 +5431,7 @@ export function ChannelMutateDrawer({
                         </>
                       )
                     } else if (isBatchMode) {
-                      keyDescription = t(
-                        'Enter one API key per line for batch creation'
-                      )
+                      keyDescription = t('Multi-Key Mode (multiple keys, one channel)')
                     }
                     return (
                       <FormItem>

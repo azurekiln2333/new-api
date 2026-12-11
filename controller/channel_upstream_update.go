@@ -483,6 +483,7 @@ type channelModelDiscoveryOptions struct {
 	KeyIndex        *int
 	RequireEnabled  bool
 	IncludeDisabled bool // explicit channel-edit discovery visits every allocation
+	Results         *[]MultiKeyModelsResult // browser previews retain each inventory, including complete successes
 }
 
 // Partial discovery is useful to a human choosing additions, but is still an
@@ -869,9 +870,16 @@ func fetchEnabledMultiKeyModelUnion(ctx context.Context, channel *model.Channel,
 	results := make([]MultiKeyModelsResult, len(keys))
 	jobs := make(chan int, len(keys))
 	for index := range keys {
-		results[index] = MultiKeyModelsResult{KeyIndex: index, KeyEntryID: strconv.FormatInt(channel.ChannelKeyEntryID(index), 10)}
+		results[index] = MultiKeyModelsResult{KeyIndex: index}
+		if entryID := channel.ChannelKeyEntryID(index); entryID > 0 {
+			results[index].KeyEntryID = strconv.FormatInt(entryID, 10)
+		}
 		if index < len(channel.KeyEntryRevisions) {
 			results[index].Rev = channel.KeyEntryRevisions[index]
+		}
+		if channel.Id <= 0 && strings.TrimSpace(keys[index]) == "" {
+			results[index].Skipped = true
+			continue
 		}
 		if status, ok := channel.ChannelInfo.MultiKeyStatusList[index]; !options.IncludeDisabled && ok && status != common.ChannelStatusEnabled {
 			results[index].Skipped = true
@@ -896,7 +904,7 @@ func fetchEnabledMultiKeyModelUnion(ctx context.Context, channel *model.Channel,
 				models, err := fetchChannelUpstreamModelIDsWithAdmission(ctx, channel, keyAdmission, choice)
 				keyAdmission.Close()
 				if err != nil {
-					results[index].Error = err.Error()
+					results[index].Error = "Failed to fetch models"
 					continue
 				}
 				results[index].Models = models
@@ -906,6 +914,9 @@ func fetchEnabledMultiKeyModelUnion(ctx context.Context, channel *model.Channel,
 	workers.Wait()
 	if err := ctx.Err(); err != nil {
 		return nil, err
+	}
+	if options.Results != nil {
+		*options.Results = results
 	}
 	union := make([]string, 0)
 	failed, enabled := false, 0

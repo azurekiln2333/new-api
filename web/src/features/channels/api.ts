@@ -474,11 +474,12 @@ export async function updateChannelBalance(
  * Fetch available models from upstream provider
  */
 export async function fetchUpstreamModels(
-  id: number
+  id: number,
+  signal?: AbortSignal
 ): Promise<FetchModelsResponse> {
   const res = await api.get(
     `/api/channel/fetch_models/${id}`,
-    channelActionConfig()
+    channelActionConfig({ signal })
   )
   return res.data
 }
@@ -1339,16 +1340,18 @@ export async function fetchModels(data: {
   base_url?: string
   type: number
   key?: string
+  /** Explicit intent keeps multiline scalar credentials separate from a draft pool. */
+  multi_key?: boolean
   channel_id?: number
   task_plugin_key?: string
   advanced_custom?: string
   header_override?: string
   proxy?: string
-}): Promise<FetchModelsResponse> {
+}, signal?: AbortSignal): Promise<FetchModelsResponse> {
   const res = await api.post(
     '/api/channel/fetch_models',
     data,
-    channelActionConfig()
+    channelActionConfig({ signal })
   )
   return res.data
 }
