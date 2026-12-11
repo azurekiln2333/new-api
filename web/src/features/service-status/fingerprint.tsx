@@ -667,6 +667,9 @@ function FingerprintConsole({
   const restoredKeyPage = selectedTestKey
     ? Math.floor(selectedTestKey.index / 50) + 1
     : 1
+  const needsRestoredKeyPage =
+    restoredKeyPage > 1 &&
+    !keysQuery.data?.pages.some((page) => page.page === restoredKeyPage)
   const restoredKeyQuery = useQuery({
     queryKey: [
       'fingerprint-restored-key',
@@ -676,11 +679,7 @@ function FingerprintConsole({
     ],
     queryFn: ({ signal }) =>
       getFingerprintKeys(Number(channelId), restoredKeyPage, signal),
-    enabled:
-      isMultiKey &&
-      !selectedChannelUnavailable &&
-      restoredKeyPage > 1 &&
-      !keysQuery.data?.pages.some((page) => page.page === restoredKeyPage),
+    enabled: isMultiKey && !selectedChannelUnavailable && needsRestoredKeyPage,
     retry: false,
     meta: { errorToast: false },
   })
@@ -789,8 +788,8 @@ function FingerprintConsole({
       (keysQuery.isSuccess &&
         !keysQuery.isError &&
         !keysQuery.isFetching &&
-        !restoredKeyQuery.isError &&
-        !restoredKeyQuery.isFetching &&
+        (!needsRestoredKeyPage ||
+          (!restoredKeyQuery.isError && !restoredKeyQuery.isFetching)) &&
         consistentKeys))
   const requestContext: FingerprintContext = {
     model: model.trim(),
@@ -853,6 +852,10 @@ function FingerprintConsole({
       return restored
     },
     enabled: !!recovery,
+    // Each mount must revalidate the owner-bound handle before consuming
+    // cached evidence; terminal cached jobs do not poll themselves forward.
+    staleTime: 0,
+    refetchOnMount: 'always',
     retry: false,
     refetchOnWindowFocus: false,
     meta: { errorToast: false },
@@ -939,6 +942,9 @@ function FingerprintConsole({
     if (
       !recovery ||
       !restored ||
+      !recoveryQuery.isSuccess ||
+      !recoveryQuery.isFetchedAfterMount ||
+      recoveryQuery.isFetching ||
       !contextReady ||
       !isCurrentContext(contextKey) ||
       !selectedChannel ||
@@ -954,6 +960,9 @@ function FingerprintConsole({
   }, [
     recovery,
     recoveryQuery.data,
+    recoveryQuery.isSuccess,
+    recoveryQuery.isFetchedAfterMount,
+    recoveryQuery.isFetching,
     contextReady,
     contextKey,
     isCurrentContext,
@@ -1662,14 +1671,14 @@ function FingerprintConsole({
                           size='sm'
                           onClick={() => {
                             void keysQuery.refetch()
-                            if (restoredKeyPage > 1) {
+                            if (needsRestoredKeyPage) {
                               void restoredKeyQuery.refetch()
                             }
                           }}
                           disabled={
                             controlsDisabled ||
                             keysQuery.isFetching ||
-                            restoredKeyQuery.isFetching
+                            (needsRestoredKeyPage && restoredKeyQuery.isFetching)
                           }
                         >
                           {t('Retry')}
@@ -2280,6 +2289,15 @@ function FingerprintConsole({
                 t
               )}
               onRetry={() => void keysQuery.refetch()}
+            />
+          )}
+          {isMultiKey && needsRestoredKeyPage && restoredKeyQuery.isError && (
+            <ErrorState
+              description={translateRunMessage(
+                getServerErrorMessage(restoredKeyQuery.error),
+                t
+              )}
+              onRetry={() => void restoredKeyQuery.refetch()}
             />
           )}
           {channelsQuery.isError && (

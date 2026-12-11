@@ -94,6 +94,16 @@ old operations. Both new endpoints retain AdminAuth/ChannelOperate/PAT intersect
 no-store responses and process-local master affinity, including no local fallback
 after a proven pre-send master dial failure.
 
+Recovery evidence is restored only after a successful GET completed for the
+current mount. SPA navigation retains QueryClient, so cached terminal snapshots
+cannot initialize the run while revalidation is pending or failed. Retry remains
+a safe read of the original owner-bound preview, never an implicit new Start.
+
+After a failed off-page Key refresh, surface that query's ErrorState and safe
+read-only Retry even when its cached allocation still matches. Once ordinary
+picker paging has loaded the same page successfully, the disabled recovery
+query's old error must not keep the recovered run blocked.
+
 Result presentation follows the reference block order: compact three-sample
 navigation, Result heading, prominent two-column top match/logo/confidence surface,
 actual scoring reason, numbered candidates, limitations/provenance and retained
