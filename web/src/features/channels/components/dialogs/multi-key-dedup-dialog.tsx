@@ -85,9 +85,7 @@ export function MultiKeyDedupDialog(props: MultiKeyDedupDialogProps) {
             >
               {group.entry_ids.length > 1 && (
                 <div className='flex flex-wrap items-center gap-2'>
-                  <span className='text-xs font-medium'>
-                    {t('Keep allocation')}
-                  </span>
+                  <span className='text-xs font-medium'>{t('Keep key')}</span>
                   <StatusBadge
                     label={survivor}
                     variant='success'
@@ -96,7 +94,7 @@ export function MultiKeyDedupDialog(props: MultiKeyDedupDialogProps) {
                     className='font-mono'
                   />
                   <span className='text-muted-foreground text-xs'>
-                    {t('Merging allocations: {{count}}', {
+                    {t('Merging keys: {{count}}', {
                       count: group.entry_ids.length,
                     })}
                   </span>
@@ -179,10 +177,10 @@ export function MultiKeyDedupDialog(props: MultiKeyDedupDialogProps) {
       }}
       title={t('Deduplicate Keys')}
       desc={t(
-        'Equivalent allocations are merged into one stable entry. Used and lifetime usage are conserved, and entries with live requests or tasks are skipped.'
+        'Equivalent keys are merged into one stable key. Used and lifetime usage are conserved, and keys with live requests or tasks are skipped.'
       )}
       className='sm:max-w-2xl'
-      confirmText={t('Merge equivalent allocations')}
+      confirmText={t('Merge equivalent keys')}
       handleConfirm={props.onApply}
       isLoading={props.isApplying}
       disabled={!canApply || props.isFetching || !!props.error}

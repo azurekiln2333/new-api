@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
@@ -561,6 +562,19 @@ func handleChannelKeyAllocationAction(c *gin.Context, channel *model.Channel, re
 			if err := entry.SetRemark(*request.Remark); err != nil {
 				return nil, nil, err
 			}
+			if request.Reason != nil {
+				// MySQL TEXT is limited to 65,535 bytes; never accept a value
+				// that one supported database would truncate or reject.
+				if len(*request.Reason) > 65535 || !utf8.ValidString(*request.Reason) || strings.ContainsRune(*request.Reason, '\x00') {
+					return nil, nil, common.NewMessage("Invalid parameters")
+				}
+				// Enabled allocations clear disabled metadata when projected back
+				// into legacy channel edits. Reject rather than silently lose input.
+				if entry.Status == common.ChannelStatusEnabled && *request.Reason != "" {
+					return nil, nil, common.NewMessage("Disable this key before editing its disabled reason.")
+				}
+				entry.DisabledReason = *request.Reason
+			}
 		case "set_key_protocol":
 			if current.Type != constant.ChannelTypeOpenAI && current.Type != constant.ChannelTypeAnthropic {
 				return nil, nil, common.NewMessage("Invalid parameters")
@@ -626,9 +640,13 @@ func handleChannelKeyAllocationAction(c *gin.Context, channel *model.Channel, re
 				nameResult = gin.H{"revision": current.ChannelInfo.KeyEntryRevision + 1, "key_entry_id": request.KeyEntryID, "rev": entry.ConfigRevision, "name": entry.Name}
 			}
 			if request.Action == "set_key_remark" {
-				params["fields"] = []string{"remark"}
+				fields := []string{"remark"}
+				if request.Reason != nil {
+					fields = append(fields, "reason")
+				}
+				params["fields"] = fields
 				params["rev"] = entry.ConfigRevision
-				remarkResult = gin.H{"revision": current.ChannelInfo.KeyEntryRevision + 1, "key_entry_id": request.KeyEntryID, "rev": entry.ConfigRevision, "remark": entry.Remark}
+				remarkResult = gin.H{"revision": current.ChannelInfo.KeyEntryRevision + 1, "key_entry_id": request.KeyEntryID, "rev": entry.ConfigRevision, "remark": entry.Remark, "reason": entry.DisabledReason}
 			}
 			draft := buildAuditDraft(auditActor, "channel.multi_key_manage", params)
 			if _, err := model.EnqueueAuditEventTx(tx, draft); err != nil {

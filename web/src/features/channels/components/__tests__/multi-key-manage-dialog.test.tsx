@@ -33,8 +33,8 @@ import frLocale from '@/i18n/locales/fr.json'
 import jaLocale from '@/i18n/locales/ja.json'
 import ruLocale from '@/i18n/locales/ru.json'
 import viLocale from '@/i18n/locales/vi.json'
-import zhLocale from '@/i18n/locales/zh.json'
 import zhTWLocale from '@/i18n/locales/zh-TW.json'
+import zhLocale from '@/i18n/locales/zh.json'
 import { api } from '@/lib/api'
 import { ROLE } from '@/lib/roles'
 import { useAuthStore } from '@/stores/auth-store'
@@ -197,7 +197,9 @@ test.each([
       expect(screen.getByRole('button', { name: nextLabel })).toBeEnabled()
     )
     expect(success).toHaveBeenCalled()
-    expect(screen.getByRole('dialog').contains(document.activeElement)).toBe(true)
+    expect(screen.getByRole('dialog').contains(document.activeElement)).toBe(
+      true
+    )
     expect(post).toHaveBeenCalledTimes(3)
     expect(invalidate).toHaveBeenCalledWith({
       queryKey: channelsQueryKeys.lists(),
@@ -219,30 +221,32 @@ test.each([
       .auth.setUser({ id: 1, username: 'root', role: ROLE.SUPER_ADMIN })
     let rejected = false
     const error = vi.spyOn(toast, 'error')
-    const post = vi.spyOn(api, 'post').mockImplementation(async (_url, body) => {
-      if ((body as { action: string }).action === 'get_key_status') {
-        return keyStatusResponse([
-          {
-            ...editableAllocation,
-            status: rejected && outcome === 'conflict' ? 3 : status,
-            rev: rejected ? 6 : 4,
-            reason:
-              rejected && outcome === 'conflict'
-                ? 'Server-disabled account'
-                : '',
+    const post = vi
+      .spyOn(api, 'post')
+      .mockImplementation(async (_url, body) => {
+        if ((body as { action: string }).action === 'get_key_status') {
+          return keyStatusResponse([
+            {
+              ...editableAllocation,
+              status: rejected && outcome === 'conflict' ? 3 : status,
+              rev: rejected ? 6 : 4,
+              reason:
+                rejected && outcome === 'conflict'
+                  ? 'Server-disabled account'
+                  : '',
+            },
+          ])
+        }
+        rejected = true
+        if (outcome === 'rejection') throw new Error('Power change rejected')
+        return {
+          data: {
+            success: false,
+            error_code: 'channel_key_revision_conflict',
+            message: 'Channel key configuration changed, reload and retry',
           },
-        ])
-      }
-      rejected = true
-      if (outcome === 'rejection') throw new Error('Power change rejected')
-      return {
-        data: {
-          success: false,
-          error_code: 'channel_key_revision_conflict',
-          message: 'Channel key configuration changed, reload and retry',
-        },
-      }
-    })
+        }
+      })
     render(
       <QueryClientProvider client={new QueryClient()}>
         <ChannelsProvider>
@@ -289,19 +293,22 @@ test.each(['success', 'conflict'] as const)(
     const pending = new Promise<Parameters<typeof finish>[0]>((resolve) => {
       finish = resolve
     })
-    const post = vi.spyOn(api, 'post').mockImplementation(async (_url, body) => {
-      const request = body as { action: string; channel_id: number }
-      if (request.action === 'get_key_status') {
-        return keyStatusResponse([
-          {
-            ...editableAllocation,
-            id: request.channel_id === 7 ? '1001' : '2001',
-            name: request.channel_id === 7 ? 'Old account' : 'Current account',
-          },
-        ])
-      }
-      return pending
-    })
+    const post = vi
+      .spyOn(api, 'post')
+      .mockImplementation(async (_url, body) => {
+        const request = body as { action: string; channel_id: number }
+        if (request.action === 'get_key_status') {
+          return keyStatusResponse([
+            {
+              ...editableAllocation,
+              id: request.channel_id === 7 ? '1001' : '2001',
+              name:
+                request.channel_id === 7 ? 'Old account' : 'Current account',
+            },
+          ])
+        }
+        return pending
+      })
     const success = vi.spyOn(toast, 'success')
     const error = vi.spyOn(toast, 'error')
     const client = new QueryClient()
@@ -329,7 +336,9 @@ test.each(['success', 'conflict'] as const)(
         data: {
           success: outcome === 'success',
           error_code:
-            outcome === 'conflict' ? 'channel_key_revision_conflict' : undefined,
+            outcome === 'conflict'
+              ? 'channel_key_revision_conflict'
+              : undefined,
         },
       })
       await pending
@@ -357,12 +366,14 @@ test.each([
       editableAllocation,
       { ...editableAllocation, id: '9007199254740997', index: 2, status: 3 },
     ]
-    const post = vi.spyOn(api, 'post').mockImplementation(async (_url, body) => {
-      if ((body as { action: string }).action === 'get_key_status') {
-        return keyStatusResponse(keys)
-      }
-      return { data: { success: true } }
-    })
+    const post = vi
+      .spyOn(api, 'post')
+      .mockImplementation(async (_url, body) => {
+        if ((body as { action: string }).action === 'get_key_status') {
+          return keyStatusResponse(keys)
+        }
+        return { data: { success: true } }
+      })
     const user = userEvent.setup()
     render(
       <QueryClientProvider client={new QueryClient()}>
@@ -380,14 +391,20 @@ test.each([
       name: 'Confirm Action',
     })
     expect(post).toHaveBeenCalledTimes(1)
-    await user.click(within(confirmation).getByRole('button', { name: 'Cancel' }))
+    await user.click(
+      within(confirmation).getByRole('button', { name: 'Cancel' })
+    )
     await waitFor(() =>
       expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument()
     )
     expect(post).toHaveBeenCalledTimes(1)
     await user.click(trigger)
-    confirmation = await screen.findByRole('alertdialog', { name: 'Confirm Action' })
-    await user.click(within(confirmation).getByRole('button', { name: 'Continue' }))
+    confirmation = await screen.findByRole('alertdialog', {
+      name: 'Confirm Action',
+    })
+    await user.click(
+      within(confirmation).getByRole('button', { name: 'Continue' })
+    )
     await waitFor(() =>
       expect(post).toHaveBeenCalledWith(
         '/api/channel/multi_key/manage',
@@ -436,7 +453,9 @@ test.each([
     useAuthStore
       .getState()
       .auth.setUser({ id: 1, username: 'root', role: ROLE.SUPER_ADMIN })
-    vi.spyOn(api, 'post').mockResolvedValue(keyStatusResponse([editableAllocation]))
+    vi.spyOn(api, 'post').mockResolvedValue(
+      keyStatusResponse([editableAllocation])
+    )
     render(
       <I18nextProvider i18n={translated}>
         <QueryClientProvider client={new QueryClient()}>
@@ -448,13 +467,17 @@ test.each([
         </QueryClientProvider>
       </I18nextProvider>
     )
-    expect(await screen.findByRole('columnheader', { name: idLabel })).toBeVisible()
+    expect(
+      await screen.findByRole('columnheader', { name: idLabel })
+    ).toBeVisible()
     const manager = screen.getByRole('dialog')
     expect(manager).not.toHaveTextContent(/allocation|分配条目/i)
     const user = userEvent.setup()
     await user.click(screen.getByRole('button', { name: addLabel }))
     const addition = await screen.findByRole('alertdialog', { name: addLabel })
-    expect(within(addition).getByRole('button', { name: addLabel })).toBeDisabled()
+    expect(
+      within(addition).getByRole('button', { name: addLabel })
+    ).toBeDisabled()
     expect(addition).not.toHaveTextContent(/allocation|分配条目/i)
     expect(
       within(addition).getByLabelText(translated.t('Upstream Key'))
@@ -833,7 +856,9 @@ test.each([1, 14, 3])(
     expect(await within(manager).findByText('Single account')).toBeVisible()
     expect(manager).not.toHaveTextContent('single-key-secret-not-for-display')
     expect(within(manager).getByLabelText('Upstream Key')).toHaveValue('')
-    expect(within(manager).getByRole('button', { name: 'Add key' })).toBeDisabled()
+    expect(
+      within(manager).getByRole('button', { name: 'Add key' })
+    ).toBeDisabled()
 
     await user.click(within(manager).getByRole('button', { name: 'Edit' }))
     let editor = await screen.findByRole('dialog', { name: 'Name' })
@@ -1867,7 +1892,9 @@ test('saving a mapping from a list-free all-model draft keeps all channel models
   expect(
     within(scope).getByRole('switch', { name: 'All models' })
   ).toBeChecked()
-  expect(within(scope).getByText('This key can use every channel model.')).toBeVisible()
+  expect(
+    within(scope).getByText('This key can use every channel model.')
+  ).toBeVisible()
   await user.click(within(scope).getByRole('button', { name: 'Model Mapping' }))
   const mapping = await screen.findByRole('dialog', { name: 'Model Mapping' })
   const target = await within(mapping).findByRole('combobox', {
@@ -3461,8 +3488,14 @@ test('remark save, clear, and cancel use the stable allocation identity and revi
   let editor = await screen.findByRole('dialog', { name: 'Remark' })
   const remarkInput = within(editor).getByRole('textbox', { name: 'Remark' })
   expect(remarkInput).toHaveValue('Initial note')
-  expect(within(editor).getByRole('textbox', { name: 'Disabled Reason' })).toBeDisabled()
-  expect(within(editor).getByText('Disable this key before editing its disabled reason.')).toBeVisible()
+  expect(
+    within(editor).getByRole('textbox', { name: 'Disabled Reason' })
+  ).toBeDisabled()
+  expect(
+    within(editor).getByText(
+      'Disable this key before editing its disabled reason.'
+    )
+  ).toBeVisible()
   await user.clear(remarkInput)
   await user.type(remarkInput, 'Discarded note')
   await user.click(within(editor).getByRole('button', { name: 'Cancel' }))
@@ -3551,30 +3584,36 @@ test.each([2, 3])(
       remark: 'Initial note',
       reason: 'Paused for review',
     }
-    const post = vi.spyOn(api, 'post').mockImplementation(async (_url, body) => {
-      const request = body as { action: string; remark: string; reason: string }
-      if (request.action === 'get_key_status') {
-        return keyStatusResponse([sibling, currentKey])
-      }
-      currentKey = {
-        ...currentKey,
-        remark: request.remark,
-        reason: request.reason,
-        rev: (currentKey.rev ?? 4) + 1,
-      }
-      return {
-        data: {
-          success: true,
+    const post = vi
+      .spyOn(api, 'post')
+      .mockImplementation(async (_url, body) => {
+        const request = body as {
+          action: string
+          remark: string
+          reason: string
+        }
+        if (request.action === 'get_key_status') {
+          return keyStatusResponse([sibling, currentKey])
+        }
+        currentKey = {
+          ...currentKey,
+          remark: request.remark,
+          reason: request.reason,
+          rev: (currentKey.rev ?? 4) + 1,
+        }
+        return {
           data: {
-            revision: 11,
-            key_entry_id: currentKey.id,
-            rev: currentKey.rev,
-            remark: currentKey.remark,
-            reason: currentKey.reason,
+            success: true,
+            data: {
+              revision: 11,
+              key_entry_id: currentKey.id,
+              rev: currentKey.rev,
+              remark: currentKey.remark,
+              reason: currentKey.reason,
+            },
           },
-        },
-      }
-    })
+        }
+      })
     const user = userEvent.setup()
     render(
       <QueryClientProvider client={new QueryClient()}>
@@ -3594,7 +3633,9 @@ test.each([2, 3])(
     await user.type(discardedReason, 'Discarded reason')
     await user.click(within(editor).getByRole('button', { name: 'Cancel' }))
     await waitFor(() =>
-      expect(screen.queryByRole('dialog', { name: 'Remark' })).not.toBeInTheDocument()
+      expect(
+        screen.queryByRole('dialog', { name: 'Remark' })
+      ).not.toBeInTheDocument()
     )
     expect(post).toHaveBeenCalledTimes(1)
     await selectKeyMenuAction(user, 'Remark', row)
@@ -3602,7 +3643,9 @@ test.each([2, 3])(
     const note = within(editor).getByRole('textbox', { name: 'Remark' })
     await user.clear(note)
     await user.type(note, 'Updated note')
-    const reason = within(editor).getByRole('textbox', { name: 'Disabled Reason' })
+    const reason = within(editor).getByRole('textbox', {
+      name: 'Disabled Reason',
+    })
     expect(reason).toHaveValue('Paused for review')
     expect(reason).toBeEnabled()
     await user.clear(reason)
@@ -3637,15 +3680,21 @@ test.each([2, 3])(
       )
     )
     await waitFor(() =>
-      expect(screen.queryByRole('dialog', { name: 'Remark' })).not.toBeInTheDocument()
+      expect(
+        screen.queryByRole('dialog', { name: 'Remark' })
+      ).not.toBeInTheDocument()
     )
     row = await screen.findByRole('row', { name: /^1001 / })
     expect(within(row).getByText('Awaiting manual review')).toBeVisible()
     expect(within(row).getByRole('button', { name: 'Enable' })).toBeEnabled()
-    expect(screen.getByRole('row', { name: /^1000 / })).toHaveTextContent('Sibling reason')
+    expect(screen.getByRole('row', { name: /^1000 / })).toHaveTextContent(
+      'Sibling reason'
+    )
     await selectKeyMenuAction(user, 'Remark', row)
     editor = await screen.findByRole('dialog', { name: 'Remark' })
-    await user.clear(within(editor).getByRole('textbox', { name: 'Disabled Reason' }))
+    await user.clear(
+      within(editor).getByRole('textbox', { name: 'Disabled Reason' })
+    )
     await user.click(within(editor).getByRole('button', { name: 'Save' }))
     await waitFor(() =>
       expect(post).toHaveBeenCalledWith(
@@ -3662,10 +3711,14 @@ test.each([2, 3])(
       )
     )
     await waitFor(() =>
-      expect(screen.queryByRole('dialog', { name: 'Remark' })).not.toBeInTheDocument()
+      expect(
+        screen.queryByRole('dialog', { name: 'Remark' })
+      ).not.toBeInTheDocument()
     )
     row = await screen.findByRole('row', { name: /^1001 / })
-    expect(within(row).queryByText('Awaiting manual review')).not.toBeInTheDocument()
+    expect(
+      within(row).queryByText('Awaiting manual review')
+    ).not.toBeInTheDocument()
     expect(within(row).getByText('Updated note')).toBeVisible()
     expect(within(row).getByRole('button', { name: 'Enable' })).toBeEnabled()
     expect(
@@ -3683,29 +3736,33 @@ test.each(['failure', 'conflict'] as const)(
       .getState()
       .auth.setUser({ id: 1, username: 'root', role: ROLE.SUPER_ADMIN })
     let rejected = false
-    const post = vi.spyOn(api, 'post').mockImplementation(async (_url, body) => {
-      if ((body as { action: string }).action === 'get_key_status') {
-        return keyStatusResponse([
-          {
-            ...editableAllocation,
-            id: '1001',
-            status: 3,
-            rev: rejected ? 6 : 4,
-            remark: 'Server note',
-            reason: rejected ? 'Authoritative reason' : 'Initial reason',
+    const post = vi
+      .spyOn(api, 'post')
+      .mockImplementation(async (_url, body) => {
+        if ((body as { action: string }).action === 'get_key_status') {
+          return keyStatusResponse([
+            {
+              ...editableAllocation,
+              id: '1001',
+              status: 3,
+              rev: rejected ? 6 : 4,
+              remark: 'Server note',
+              reason: rejected ? 'Authoritative reason' : 'Initial reason',
+            },
+          ])
+        }
+        rejected = true
+        return {
+          data: {
+            success: false,
+            message: 'Metadata rejected',
+            error_code:
+              outcome === 'conflict'
+                ? 'channel_key_revision_conflict'
+                : undefined,
           },
-        ])
-      }
-      rejected = true
-      return {
-        data: {
-          success: false,
-          message: 'Metadata rejected',
-          error_code:
-            outcome === 'conflict' ? 'channel_key_revision_conflict' : undefined,
-        },
-      }
-    })
+        }
+      })
     const user = userEvent.setup()
     render(
       <QueryClientProvider client={new QueryClient()}>
@@ -3717,7 +3774,9 @@ test.each(['failure', 'conflict'] as const)(
     const row = await screen.findByRole('row', { name: /^1001 / })
     await selectKeyMenuAction(user, 'Remark', row)
     const editor = await screen.findByRole('dialog', { name: 'Remark' })
-    const reason = within(editor).getByRole('textbox', { name: 'Disabled Reason' })
+    const reason = within(editor).getByRole('textbox', {
+      name: 'Disabled Reason',
+    })
     await user.clear(reason)
     await user.type(reason, 'Rejected reason')
     await user.click(within(editor).getByRole('button', { name: 'Save' }))
@@ -3735,17 +3794,23 @@ test.each(['failure', 'conflict'] as const)(
     )
     if (outcome === 'conflict') {
       await waitFor(() =>
-        expect(screen.queryByRole('dialog', { name: 'Remark' })).not.toBeInTheDocument()
+        expect(
+          screen.queryByRole('dialog', { name: 'Remark' })
+        ).not.toBeInTheDocument()
       )
       expect(await screen.findByText('Authoritative reason')).toBeVisible()
     } else {
       await waitFor(() =>
-        expect(within(editor).getByRole('button', { name: 'Save' })).toBeEnabled()
+        expect(
+          within(editor).getByRole('button', { name: 'Save' })
+        ).toBeEnabled()
       )
       expect(reason).toHaveValue('Rejected reason')
       await user.click(within(editor).getByRole('button', { name: 'Cancel' }))
       await waitFor(() =>
-        expect(screen.queryByRole('dialog', { name: 'Remark' })).not.toBeInTheDocument()
+        expect(
+          screen.queryByRole('dialog', { name: 'Remark' })
+        ).not.toBeInTheDocument()
       )
     }
     expect(screen.getByRole('button', { name: 'Enable' })).toBeEnabled()
@@ -4328,7 +4393,9 @@ test.each(['rejected', 'conflict'] as const)(
     await user.click(within(addition).getByLabelText(/Name/))
     await user.paste('a'.repeat(256))
     expect(within(addition).getByLabelText(/Name/)).toHaveValue('a'.repeat(256))
-    expect(within(addition).getByRole('button', { name: 'Add key' })).toBeDisabled()
+    expect(
+      within(addition).getByRole('button', { name: 'Add key' })
+    ).toBeDisabled()
     expect(
       post.mock.calls.every(
         ([, body]) => (body as { action: string }).action === 'get_key_status'

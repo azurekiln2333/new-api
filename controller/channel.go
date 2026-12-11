@@ -2368,15 +2368,17 @@ type ChannelKeyAppend struct {
 
 // MultiKeyManageRequest represents the request for multi-key management operations.
 type MultiKeyManageRequest struct {
-	AppendKeys            []ChannelKeyAppend       `json:"append_keys,omitempty"`
-	ChannelId             int                      `json:"channel_id"`
-	Action                string                   `json:"action"`              // "disable_key", "enable_key", "delete_key", "delete_disabled_keys", "get_key_status", "set_key_models", "set_key_user", "fetch_key_models", "sync_key_models"
-	KeyIndex              *int                     `json:"key_index,omitempty"` // for disable_key, enable_key, delete_key, fetch_key_models, set_key_models and set_key_user actions
-	Models                []string                 `json:"models,omitempty"`    // for set_key_models: the models this key may serve, empty clears the limit
-	ModelMapping          *string                  `json:"model_mapping,omitempty"`
-	ModelMappingMode      *string                  `json:"mode,omitempty"`
-	Name                  *string                  `json:"name,omitempty"`
-	Remark                *string                  `json:"remark,omitempty"`
+	AppendKeys       []ChannelKeyAppend `json:"append_keys,omitempty"`
+	ChannelId        int                `json:"channel_id"`
+	Action           string             `json:"action"`              // "disable_key", "enable_key", "delete_key", "delete_disabled_keys", "get_key_status", "set_key_models", "set_key_user", "fetch_key_models", "sync_key_models"
+	KeyIndex         *int               `json:"key_index,omitempty"` // for disable_key, enable_key, delete_key, fetch_key_models, set_key_models and set_key_user actions
+	Models           []string           `json:"models,omitempty"`    // for set_key_models: the models this key may serve, empty clears the limit
+	ModelMapping     *string            `json:"model_mapping,omitempty"`
+	ModelMappingMode *string            `json:"mode,omitempty"`
+	Name             *string            `json:"name,omitempty"`
+	Remark           *string            `json:"remark,omitempty"`
+	// set_key_remark: omitted preserves, empty clears; nonempty requires a disabled Key.
+	Reason                *string                  `json:"reason,omitempty"`
 	UserId                *int                     `json:"user_id,omitempty"`   // for set_key_user: the user this key is bound to, 0 unbinds
 	Apply                 bool                     `json:"apply,omitempty"`     // for sync_key_models: persist the discovered models and key scopes instead of previewing them
 	Page                  int                      `json:"page,omitempty"`      // for get_key_status pagination

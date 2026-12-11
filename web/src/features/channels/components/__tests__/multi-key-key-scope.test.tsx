@@ -434,7 +434,9 @@ test('a permitted administrator can append a distinct static credential with the
   })
   const input = within(confirm).getByLabelText('Upstream Key')
   expect(input).toHaveAttribute('type', 'password')
-  expect(within(confirm).getByRole('button', { name: 'Add key' })).toBeDisabled()
+  expect(
+    within(confirm).getByRole('button', { name: 'Add key' })
+  ).toBeDisabled()
   await user.type(input, '  distinct-static-key  ')
   expect(put).not.toHaveBeenCalled()
   await user.click(within(confirm).getByRole('button', { name: 'Add key' }))
@@ -565,7 +567,9 @@ test.each(['application failure', 'request rejection'])(
         },
         expect.objectContaining({ singleUseAuthorization: true })
       )
-      expect(within(confirm).getByRole('button', { name: 'Add key' })).toBeEnabled()
+      expect(
+        within(confirm).getByRole('button', { name: 'Add key' })
+      ).toBeEnabled()
     })
     expect(confirm).toBeVisible()
     expect(input).toHaveAttribute('type', 'password')

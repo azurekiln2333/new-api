@@ -612,6 +612,7 @@ export interface MultiKeyManageParams {
   // set_key_quota / reset_key_quota
   expected_rev?: number
   remark?: string // set_key_remark: empty clears the note
+  reason?: string // set_key_remark: omitted preserves, empty clears; nonempty requires a disabled Key
   name?: string // set_key_name: empty clears the name; the remark is untouched
   expected_config_version?: number
   enabled?: boolean
