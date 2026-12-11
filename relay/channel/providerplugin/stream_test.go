@@ -107,7 +107,7 @@ export function convertStreamEvent() { return {}; }
 			t.Cleanup(func() { cancel(context.Canceled) })
 			c, _ := gin.CreateTestContext(httptest.NewRecorder())
 			c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil).WithContext(ctx)
-			info := &relaycommon.RelayInfo{OriginModelName: "socket-model", IsStream: true, ChannelMeta: &relaycommon.ChannelMeta{
+			info := &relaycommon.RelayInfo{OriginModelName: "socket-model", RequestURLPath: "/v1/chat/completions", IsStream: true, ChannelMeta: &relaycommon.ChannelMeta{
 				ChannelBaseUrl: upstream.URL, UpstreamModelName: "socket-model",
 			}}
 			info.ChannelOtherSettings.AdvancedCustom = plugin.Meta.ChannelRelayConfig(nil)
