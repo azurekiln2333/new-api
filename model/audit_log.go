@@ -45,6 +45,19 @@ type AuditLog struct {
 	RequestId  string     `json:"request_id" gorm:"type:varchar(64);index"`
 	Content    string     `json:"content" gorm:"type:text"`
 	Other      AuditOther `json:"other" gorm:"type:json"`
+
+	// Additive A1 columns. They default to zero/empty so a released row keeps
+	// its meaning after the upgrade.
+	LatencyMs        int64  `json:"latency_ms" gorm:"not null;default:0"`
+	CredentialMasked string `json:"credential_masked" gorm:"type:varchar(128);not null;default:''"`
+	ActorEmail       string `json:"actor_email" gorm:"type:varchar(255);not null;default:'';index"`
+
+	// B7 chain columns. They stay zero on any sink that does not support
+	// tamper evidence (ClickHouse) and on rows written before B7.
+	ChainGeneration int64  `json:"chain_generation" gorm:"not null;default:0;index:idx_audit_chain,priority:1"`
+	ChainSeq        int64  `json:"chain_seq" gorm:"not null;default:0;index:idx_audit_chain,priority:2"`
+	ChainPrev       string `json:"chain_prev" gorm:"type:varchar(64);not null;default:''"`
+	ChainHash       string `json:"chain_hash" gorm:"type:varchar(64);not null;default:''"`
 }
 
 type AuditLogFilter struct {
@@ -94,26 +107,32 @@ func RecordAuditLog(c *gin.Context, entry AuditLog) {
 // caller. This post-handler path retains the documented post-commit crash gap.
 func RecordAuditLogDurable(c *gin.Context, entry AuditLog) error {
 	ctx, entry := snapshotAuditLog(c, entry)
-	_, err := RecordManagementAuditDurable(ctx, AuditEventDraft{
-		EventId:       entry.EventId,
-		Category:      entry.Category,
-		Action:        entry.Action,
-		ActorUserId:   entry.UserId,
-		ActorUsername: entry.Username,
-		ActorRole:     entry.ActorRole,
-		AuthMethod:    entry.AuthMethod,
-		TokenRef:      entry.TokenRef,
-		Ip:            entry.Ip,
-		UserAgent:     entry.UserAgent,
-		Method:        entry.Method,
-		Route:         entry.Route,
-		Status:        entry.Status,
-		Success:       entry.Success,
-		RequestId:     entry.RequestId,
-		Content:       entry.Content,
-		Other:         &entry.Other,
-		CreatedAt:     entry.CreatedAt,
-	})
+	// Redact before the draft is encoded: the outbox row is durable storage too.
+	RedactAuditSecrets(&entry)
+	draft := &AuditEventDraft{
+		EventId:          entry.EventId,
+		Category:         entry.Category,
+		Action:           entry.Action,
+		ActorUserId:      entry.UserId,
+		ActorUsername:    entry.Username,
+		ActorRole:        entry.ActorRole,
+		AuthMethod:       entry.AuthMethod,
+		TokenRef:         entry.TokenRef,
+		Ip:               entry.Ip,
+		UserAgent:        entry.UserAgent,
+		Method:           entry.Method,
+		Route:            entry.Route,
+		Status:           entry.Status,
+		Success:          entry.Success,
+		RequestId:        entry.RequestId,
+		Content:          entry.Content,
+		Other:            &entry.Other,
+		CreatedAt:        entry.CreatedAt,
+		LatencyMs:        entry.LatencyMs,
+		CredentialMasked: entry.CredentialMasked,
+		ActorEmail:       entry.ActorEmail,
+	}
+	_, err := RecordManagementAuditDurable(ctx, *draft)
 	return err
 }
 
@@ -164,10 +183,14 @@ func snapshotAuditLog(c *gin.Context, entry AuditLog) (context.Context, AuditLog
 // WriteAuditLogEntry persists one prepared audit row. Callers own the actor
 // enrichment; the outbox delivery path uses this directly so it never repeats the
 // user lookup that slows the request critical path.
+//
+// Every sink receives a redacted row, and a relational sink additionally appends
+// the row to the tamper-evident chain in the same transaction as the insert.
 func WriteAuditLogEntry(ctx context.Context, entry AuditLog) error {
 	if LOG_DB == nil {
 		return fmt.Errorf("log database unavailable")
 	}
+	RedactAuditSecrets(&entry)
 	var row any = &entry
 	if common.UsingLogDatabase(common.DatabaseTypeClickHouse) {
 		encoded, err := common.Marshal(entry.Other)
@@ -189,7 +212,10 @@ func WriteAuditLogEntry(ctx context.Context, entry AuditLog) error {
 	// that the sink already accepted (a lost acknowledgement, or a reclaimed
 	// lease) must count as success, otherwise the outbox row would stay pending
 	// forever and the drain would retry it indefinitely.
-	err := LOG_DB.WithContext(ctx).Table("audit_logs").Create(row).Error
+	err := LOG_DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		_, appendErr := AppendAuditChainEntry(tx, &entry)
+		return appendErr
+	})
 	if err != nil && IsAuditEventDuplicate(ctx, err, entry.EventId) {
 		return nil
 	}
@@ -238,7 +264,7 @@ func isDuplicateKeyError(err error) bool {
 }
 
 func GetAuditLogs(filter AuditLogFilter, start, limit, viewerRole int) ([]*AuditLog, int64, error) {
-	query := LOG_DB.Model(&AuditLog{})
+	query := LOG_DB.Model(&AuditLog{}).Where("event_id <> ?", AuditChainCheckpointEventId)
 	if common.UsingLogDatabase(common.DatabaseTypeClickHouse) {
 		// Decode native JSON through database/sql as text for AuditOther.Scan.
 		// Preserve numeric metadata instead of returning quoted Int64 values.
@@ -331,7 +357,8 @@ func GetUserAccessTokenStatus(userId int) (*UserAccessTokenStatus, error) {
 	status.TokenHint = AccessTokenHint(user.GetAccessToken())
 	status.CreatedAt = user.AccessTokenCreatedAt
 	var latest AuditLog
-	query := LOG_DB.Select("created_at", "ip").Where("user_id = ? AND token_ref = ? AND category = ?", userId, status.TokenRef, AuditCategoryAccessToken)
+	query := LOG_DB.Select("created_at", "ip").
+		Where("user_id = ? AND token_ref = ? AND category = ? AND event_id <> ?", userId, status.TokenRef, AuditCategoryAccessToken, AuditChainCheckpointEventId)
 	if user.Role < common.RoleRootUser {
 		query = query.Where("actor_role IN ?", []int{common.RoleCommonUser, common.RoleAdminUser})
 	}
@@ -353,14 +380,35 @@ func MigrateAuditLogs() error {
 	if !common.UsingLogDatabase(common.DatabaseTypeClickHouse) {
 		return LOG_DB.AutoMigrate(&AuditLog{})
 	}
-	return LOG_DB.Exec(`CREATE TABLE IF NOT EXISTS audit_logs (
+	if err := LOG_DB.Exec(`CREATE TABLE IF NOT EXISTS audit_logs (
 		id Int64 DEFAULT 0, event_id String, user_id Int64, username String, actor_role Int32,
 		created_at Int64, category String, action String, token_ref String,
 		auth_method String, ip String, user_agent String, method String, route String,
-		status Int32, success UInt8, request_id String, content String, other JSON
+		status Int32, success UInt8, request_id String, content String, other JSON,
+		latency_ms Int64 DEFAULT 0, credential_masked String DEFAULT '', actor_email String DEFAULT '',
+		chain_generation Int64 DEFAULT 0, chain_seq Int64 DEFAULT 0,
+		chain_prev String DEFAULT '', chain_hash String DEFAULT ''
 	) ENGINE = MergeTree()
 	PARTITION BY toYYYYMM(toDateTime(created_at))
-	ORDER BY (created_at, event_id)`).Error
+	ORDER BY (created_at, event_id)`).Error; err != nil {
+		return err
+	}
+	// A released ClickHouse store predates the additive columns: add them without
+	// touching existing rows or the engine definition.
+	for _, column := range []struct{ name, kind string }{
+		{"latency_ms", "Int64 DEFAULT 0"},
+		{"credential_masked", "String DEFAULT ''"},
+		{"actor_email", "String DEFAULT ''"},
+		{"chain_generation", "Int64 DEFAULT 0"},
+		{"chain_seq", "Int64 DEFAULT 0"},
+		{"chain_prev", "String DEFAULT ''"},
+		{"chain_hash", "String DEFAULT ''"},
+	} {
+		if err := LOG_DB.Exec("ALTER TABLE audit_logs ADD COLUMN IF NOT EXISTS " + column.name + " " + column.kind).Error; err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func ValidAuditCategory(category string) bool {
