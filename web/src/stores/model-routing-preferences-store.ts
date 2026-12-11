@@ -24,46 +24,47 @@ type ModelRoutingPreferences = {
   setShowDisabledKeys: (show: boolean) => void
 }
 
-export const useModelRoutingPreferencesStore = create<ModelRoutingPreferences>()(
-  persist(
-    (set) => ({
-      showDisabledKeys: false,
-      setShowDisabledKeys: (showDisabledKeys) => set({ showDisabledKeys }),
-    }),
-    {
-      name: 'model-routing-preferences',
-      storage: createJSONStorage(() => ({
-        getItem: (key) => {
-          try {
-            return localStorage.getItem(key)
-          } catch {
-            return null
-          }
-        },
-        setItem: (key, value) => {
-          try {
-            localStorage.setItem(key, value)
-          } catch {
-            // A blocked write must not prevent filtering the current page.
-          }
-        },
-        removeItem: (key) => {
-          try {
-            localStorage.removeItem(key)
-          } catch {
-            // Storage can be unavailable; the in-memory preference still works.
-          }
-        },
-      })),
-      partialize: (state) => ({ showDisabledKeys: state.showDisabledKeys }),
-      merge: (persisted, current) => ({
-        ...current,
-        showDisabledKeys:
-          typeof persisted === 'object' &&
-          persisted !== null &&
-          'showDisabledKeys' in persisted &&
-          persisted.showDisabledKeys === true,
+export const useModelRoutingPreferencesStore =
+  create<ModelRoutingPreferences>()(
+    persist(
+      (set) => ({
+        showDisabledKeys: false,
+        setShowDisabledKeys: (showDisabledKeys) => set({ showDisabledKeys }),
       }),
-    }
+      {
+        name: 'model-routing-preferences',
+        storage: createJSONStorage(() => ({
+          getItem: (key) => {
+            try {
+              return localStorage.getItem(key)
+            } catch {
+              return null
+            }
+          },
+          setItem: (key, value) => {
+            try {
+              localStorage.setItem(key, value)
+            } catch {
+              // A blocked write must not prevent filtering the current page.
+            }
+          },
+          removeItem: (key) => {
+            try {
+              localStorage.removeItem(key)
+            } catch {
+              // Storage can be unavailable; the in-memory preference still works.
+            }
+          },
+        })),
+        partialize: (state) => ({ showDisabledKeys: state.showDisabledKeys }),
+        merge: (persisted, current) => ({
+          ...current,
+          showDisabledKeys:
+            typeof persisted === 'object' &&
+            persisted !== null &&
+            'showDisabledKeys' in persisted &&
+            persisted.showDisabledKeys === true,
+        }),
+      }
+    )
   )
-)

@@ -809,21 +809,27 @@ const visibilityRouteKeys: Record<string, ModelKeyRouteItem> = {
 }
 
 function routeListIDs(list: HTMLElement): string[] {
-  return within(list).getAllByRole('listitem').map((item) =>
-    item.getAttribute('data-route-entry-id') ?? ''
-  )
+  return within(list)
+    .getAllByRole('listitem')
+    .map((item) => item.getAttribute('data-route-entry-id') ?? '')
 }
 
 test('disabled Keys are hidden by default and the browser preference reveals each reason without writing the route', async () => {
   const user = userEvent.setup()
-  const items = ['H0', 'A', 'H1', 'B', 'H2'].map((name) => visibilityRouteKeys[name])
+  const items = ['H0', 'A', 'H1', 'B', 'H2'].map(
+    (name) => visibilityRouteKeys[name]
+  )
   const original = items.map((item) => ({ ...item }))
   const fixture = renderModelsPage({
     order: { ...initialOrder, custom: true, custom_scope: 'group', items },
   })
-  const visibility = await screen.findByRole('switch', { name: 'Show disabled Keys' })
+  const visibility = await screen.findByRole('switch', {
+    name: 'Show disabled Keys',
+  })
   expect(visibility).not.toBeChecked()
-  await user.click(screen.getByRole('button', { name: 'Expand Keys for model-alpha' }))
+  await user.click(
+    screen.getByRole('button', { name: 'Expand Keys for model-alpha' })
+  )
   const list = await screen.findByRole('list', { name: 'Keys for model-alpha' })
   expect(routeListIDs(list)).toEqual(['102', '104'])
   expect(screen.getByText('Custom order')).toBeVisible()
@@ -839,8 +845,9 @@ test('disabled Keys are hidden by default and the browser preference reveals eac
     expect(card).toHaveClass('bg-muted/50', 'text-muted-foreground')
     expect(within(card as HTMLElement).getByText(reason)).toBeVisible()
   }
-  expect(JSON.parse(localStorage.getItem('model-routing-preferences') ?? '{}'))
-    .toMatchObject({ state: { showDisabledKeys: true } })
+  expect(
+    JSON.parse(localStorage.getItem('model-routing-preferences') ?? '{}')
+  ).toMatchObject({ state: { showDisabledKeys: true } })
   await act(async () => {
     await fixture.router.navigate({
       to: '/models/$section',
@@ -853,14 +860,22 @@ test('disabled Keys are hidden by default and the browser preference reveals eac
       params: { section: 'routing' },
     })
   })
-  const restored = await screen.findByRole('switch', { name: 'Show disabled Keys' })
+  const restored = await screen.findByRole('switch', {
+    name: 'Show disabled Keys',
+  })
   expect(restored).toBeChecked()
-  await user.click(screen.getByRole('button', { name: 'Expand Keys for model-alpha' }))
-  expect(routeListIDs(await screen.findByRole('list', { name: 'Keys for model-alpha' })))
-    .toEqual(['101', '102', '103', '104', '106'])
+  await user.click(
+    screen.getByRole('button', { name: 'Expand Keys for model-alpha' })
+  )
+  expect(
+    routeListIDs(
+      await screen.findByRole('list', { name: 'Keys for model-alpha' })
+    )
+  ).toEqual(['101', '102', '103', '104', '106'])
   await user.click(restored)
-  expect(JSON.parse(localStorage.getItem('model-routing-preferences') ?? '{}'))
-    .toMatchObject({ state: { showDisabledKeys: false } })
+  expect(
+    JSON.parse(localStorage.getItem('model-routing-preferences') ?? '{}')
+  ).toMatchObject({ state: { showDisabledKeys: false } })
   expect(fixture.post).not.toHaveBeenCalled()
   expect(items).toEqual(original)
 })
@@ -868,72 +883,145 @@ test('disabled Keys are hidden by default and the browser preference reveals eac
 test('hiding every disabled Key shows the shared empty state and can reveal the saved route again', async () => {
   const user = userEvent.setup()
   const fixture = renderModelsPage({
-    order: { ...initialOrder, items: [visibilityRouteKeys.H0, visibilityRouteKeys.H1, visibilityRouteKeys.H2] },
+    order: {
+      ...initialOrder,
+      items: [
+        visibilityRouteKeys.H0,
+        visibilityRouteKeys.H1,
+        visibilityRouteKeys.H2,
+      ],
+    },
   })
-  await user.click(await screen.findByRole('button', { name: 'Expand Keys for model-alpha' }))
+  await user.click(
+    await screen.findByRole('button', { name: 'Expand Keys for model-alpha' })
+  )
   expect(await screen.findByText('No Keys available')).toBeVisible()
-  expect(screen.queryByRole('list', { name: 'Keys for model-alpha' })).not.toBeInTheDocument()
+  expect(
+    screen.queryByRole('list', { name: 'Keys for model-alpha' })
+  ).not.toBeInTheDocument()
   await user.click(screen.getByRole('switch', { name: 'Show disabled Keys' }))
-  expect(routeListIDs(await screen.findByRole('list', { name: 'Keys for model-alpha' })))
-    .toEqual(['101', '103', '106'])
+  expect(
+    routeListIDs(
+      await screen.findByRole('list', { name: 'Keys for model-alpha' })
+    )
+  ).toEqual(['101', '103', '106'])
   expect(fixture.post).not.toHaveBeenCalled()
 })
 
 test.each([
-  { name: 'first visible to last with hidden head middle and tail', source: 'A', target: 'C', side: 'after', expected: ['101', '103', '104', '105', '102', '106'] },
-  { name: 'forward across a hidden middle Key', source: 'A', target: 'B', side: 'after', expected: ['101', '103', '104', '102', '105', '106'] },
-  { name: 'backward across a hidden middle Key', source: 'B', target: 'A', side: 'before', expected: ['101', '104', '102', '103', '105', '106'] },
-])('hidden-Key pointer reorder preserves the full untouched subsequence: $name', async (scenario) => {
-  const user = userEvent.setup()
-  // R49-ORDER: [H0,A,H1,B,C,H2]; only the dragged Key may be removed/inserted.
-  // Hidden numeric indices may shift; swapping only the visible slots is wrong.
-  const items = ['H0', 'A', 'H1', 'B', 'C', 'H2'].map((name) => visibilityRouteKeys[name])
-  const fixture = renderModelsPage({ order: { ...initialOrder, items } })
-  await user.click(await screen.findByRole('button', { name: 'Expand Keys for model-alpha' }))
-  const list = await screen.findByRole('list', { name: 'Keys for model-alpha' })
-  expect(routeListIDs(list)).toEqual(['102', '104', '105'])
-  class KeyRoutePointerEvent extends MouseEvent {
-    pointerId: number
-    constructor(type: string, init: PointerEventInit) {
-      super(type, init)
-      this.pointerId = init.pointerId ?? 1
+  {
+    name: 'first visible to last with hidden head middle and tail',
+    source: 'A',
+    target: 'C',
+    side: 'after',
+    expected: ['101', '103', '104', '105', '102', '106'],
+  },
+  {
+    name: 'forward across a hidden middle Key',
+    source: 'A',
+    target: 'B',
+    side: 'after',
+    expected: ['101', '103', '104', '102', '105', '106'],
+  },
+  {
+    name: 'backward across a hidden middle Key',
+    source: 'B',
+    target: 'A',
+    side: 'before',
+    expected: ['101', '104', '102', '103', '105', '106'],
+  },
+])(
+  'hidden-Key pointer reorder preserves the full untouched subsequence: $name',
+  async (scenario) => {
+    const user = userEvent.setup()
+    // R49-ORDER: [H0,A,H1,B,C,H2]; only the dragged Key may be removed/inserted.
+    // Hidden numeric indices may shift; swapping only the visible slots is wrong.
+    const items = ['H0', 'A', 'H1', 'B', 'C', 'H2'].map(
+      (name) => visibilityRouteKeys[name]
+    )
+    const fixture = renderModelsPage({ order: { ...initialOrder, items } })
+    await user.click(
+      await screen.findByRole('button', { name: 'Expand Keys for model-alpha' })
+    )
+    const list = await screen.findByRole('list', {
+      name: 'Keys for model-alpha',
+    })
+    expect(routeListIDs(list)).toEqual(['102', '104', '105'])
+    class KeyRoutePointerEvent extends MouseEvent {
+      pointerId: number
+      constructor(type: string, init: PointerEventInit) {
+        super(type, init)
+        this.pointerId = init.pointerId ?? 1
+      }
     }
+    vi.stubGlobal('PointerEvent', KeyRoutePointerEvent)
+    for (const method of [
+      'setPointerCapture',
+      'releasePointerCapture',
+      'hasPointerCapture',
+    ]) {
+      Object.defineProperty(list, method, {
+        configurable: true,
+        value: () => false,
+      })
+    }
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(
+      function (this: HTMLElement) {
+        const index = [
+          ...list.querySelectorAll('[data-route-entry-id]'),
+        ].indexOf(this)
+        return index < 0
+          ? new DOMRect(0, 0, 1000, 500)
+          : new DOMRect(index * 240, 100, 200, 100)
+      }
+    )
+    const sourceIndex = ['A', 'B', 'C'].indexOf(scenario.source)
+    const targetIndex = ['A', 'B', 'C'].indexOf(scenario.target)
+    const x = targetIndex * 240 + (scenario.side === 'before' ? 20 : 180)
+    const handle = within(list).getByRole('button', {
+      name: `Reorder Key ${scenario.source}`,
+    })
+    fireEvent.pointerDown(handle, {
+      pointerId: 1,
+      button: 0,
+      clientX: sourceIndex * 240 + 100,
+      clientY: 150,
+    })
+    fireEvent.pointerMove(list, { pointerId: 1, clientX: x, clientY: 150 })
+    fireEvent.pointerUp(list, { pointerId: 1, clientX: x, clientY: 150 })
+    await waitFor(() =>
+      expect(fixture.post).toHaveBeenCalledWith(
+        '/api/channel/model_key_route/order',
+        {
+          model: 'model-alpha',
+          group: 'default',
+          revision: 'alpha-default-v1',
+          entry_ids: scenario.expected,
+        },
+        expect.anything()
+      )
+    )
+    expect(fixture.post).toHaveBeenCalledTimes(1)
+    const moved = visibilityRouteKeys[scenario.source].entry_id
+    expect(scenario.expected.filter((id) => id !== moved)).toEqual(
+      items.map((item) => item.entry_id).filter((id) => id !== moved)
+    )
+    await waitFor(() => expect(handle).toBeEnabled())
+    await user.click(screen.getByRole('switch', { name: 'Show disabled Keys' }))
+    expect(routeListIDs(list)).toEqual(scenario.expected)
+    expect(screen.getByText('Custom order')).toBeVisible()
   }
-  vi.stubGlobal('PointerEvent', KeyRoutePointerEvent)
-  for (const method of ['setPointerCapture', 'releasePointerCapture', 'hasPointerCapture']) {
-    Object.defineProperty(list, method, { configurable: true, value: () => false })
-  }
-  vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
-    const index = [...list.querySelectorAll('[data-route-entry-id]')].indexOf(this)
-    return index < 0 ? new DOMRect(0, 0, 1000, 500) : new DOMRect(index * 240, 100, 200, 100)
-  })
-  const sourceIndex = ['A', 'B', 'C'].indexOf(scenario.source)
-  const targetIndex = ['A', 'B', 'C'].indexOf(scenario.target)
-  const x = targetIndex * 240 + (scenario.side === 'before' ? 20 : 180)
-  const handle = within(list).getByRole('button', { name: `Reorder Key ${scenario.source}` })
-  fireEvent.pointerDown(handle, { pointerId: 1, button: 0, clientX: sourceIndex * 240 + 100, clientY: 150 })
-  fireEvent.pointerMove(list, { pointerId: 1, clientX: x, clientY: 150 })
-  fireEvent.pointerUp(list, { pointerId: 1, clientX: x, clientY: 150 })
-  await waitFor(() => expect(fixture.post).toHaveBeenCalledWith(
-    '/api/channel/model_key_route/order',
-    { model: 'model-alpha', group: 'default', revision: 'alpha-default-v1', entry_ids: scenario.expected },
-    expect.anything()
-  ))
-  expect(fixture.post).toHaveBeenCalledTimes(1)
-  const moved = visibilityRouteKeys[scenario.source].entry_id
-  expect(scenario.expected.filter((id) => id !== moved))
-    .toEqual(items.map((item) => item.entry_id).filter((id) => id !== moved))
-  await waitFor(() => expect(handle).toBeEnabled())
-  await user.click(screen.getByRole('switch', { name: 'Show disabled Keys' }))
-  expect(routeListIDs(list)).toEqual(scenario.expected)
-  expect(screen.getByText('Custom order')).toBeVisible()
-})
+)
 
 test('keyboard reorder skips hidden neighbours and never moves the first visible Key before the hidden head', async () => {
   const user = userEvent.setup()
-  const items = ['H0', 'A', 'H1', 'B', 'C', 'H2'].map((name) => visibilityRouteKeys[name])
+  const items = ['H0', 'A', 'H1', 'B', 'C', 'H2'].map(
+    (name) => visibilityRouteKeys[name]
+  )
   const fixture = renderModelsPage({ order: { ...initialOrder, items } })
-  await user.click(await screen.findByRole('button', { name: 'Expand Keys for model-alpha' }))
+  await user.click(
+    await screen.findByRole('button', { name: 'Expand Keys for model-alpha' })
+  )
   const list = await screen.findByRole('list', { name: 'Keys for model-alpha' })
   const handle = within(list).getByRole('button', { name: 'Reorder Key A' })
   act(() => handle.focus())
@@ -941,33 +1029,65 @@ test('keyboard reorder skips hidden neighbours and never moves the first visible
   expect(fixture.post).not.toHaveBeenCalled()
   await user.keyboard('{ArrowRight}')
   const expected = ['101', '103', '104', '102', '105', '106']
-  await waitFor(() => expect(fixture.post).toHaveBeenCalledWith(
-    '/api/channel/model_key_route/order',
-    { model: 'model-alpha', group: 'default', revision: 'alpha-default-v1', entry_ids: expected },
-    expect.anything()
-  ))
-  await waitFor(() => { expect(handle).toBeEnabled(); expect(handle).toHaveFocus() })
+  await waitFor(() =>
+    expect(fixture.post).toHaveBeenCalledWith(
+      '/api/channel/model_key_route/order',
+      {
+        model: 'model-alpha',
+        group: 'default',
+        revision: 'alpha-default-v1',
+        entry_ids: expected,
+      },
+      expect.anything()
+    )
+  )
+  await waitFor(() => {
+    expect(handle).toBeEnabled()
+    expect(handle).toHaveFocus()
+  })
   await user.click(screen.getByRole('switch', { name: 'Show disabled Keys' }))
   expect(routeListIDs(list)).toEqual(expected)
-  expect(expected.filter((id) => id !== '102'))
-    .toEqual(['101', '103', '104', '105', '106'])
+  expect(expected.filter((id) => id !== '102')).toEqual([
+    '101',
+    '103',
+    '104',
+    '105',
+    '106',
+  ])
 })
 
 test('a rejected hidden-Key reorder restores every saved Key instead of a filtered permutation', async () => {
   const user = userEvent.setup()
-  const items = ['H0', 'A', 'H1', 'B', 'C', 'H2'].map((name) => visibilityRouteKeys[name])
-  const fixture = renderModelsPage({ failSave: true, order: { ...initialOrder, items } })
-  await user.click(await screen.findByRole('button', { name: 'Expand Keys for model-alpha' }))
+  const items = ['H0', 'A', 'H1', 'B', 'C', 'H2'].map(
+    (name) => visibilityRouteKeys[name]
+  )
+  const fixture = renderModelsPage({
+    failSave: true,
+    order: { ...initialOrder, items },
+  })
+  await user.click(
+    await screen.findByRole('button', { name: 'Expand Keys for model-alpha' })
+  )
   const list = await screen.findByRole('list', { name: 'Keys for model-alpha' })
-  fireEvent.keyDown(within(list).getByRole('button', { name: 'Reorder Key A' }), { key: 'ArrowRight' })
-  expect(await screen.findByText('Key route changed. Refresh and try again.')).toBeVisible()
+  fireEvent.keyDown(
+    within(list).getByRole('button', { name: 'Reorder Key A' }),
+    { key: 'ArrowRight' }
+  )
+  expect(
+    await screen.findByText('Key route changed. Refresh and try again.')
+  ).toBeVisible()
   await waitFor(() => expect(fixture.client.isFetching()).toBe(0))
   expect(routeListIDs(list)).toEqual(['102', '104', '105'])
   await user.click(screen.getByRole('switch', { name: 'Show disabled Keys' }))
   expect(routeListIDs(list)).toEqual(['101', '102', '103', '104', '105', '106'])
   expect(fixture.post).toHaveBeenCalledWith(
     '/api/channel/model_key_route/order',
-    { model: 'model-alpha', group: 'default', revision: 'alpha-default-v1', entry_ids: ['101', '103', '104', '102', '105', '106'] },
+    {
+      model: 'model-alpha',
+      group: 'default',
+      revision: 'alpha-default-v1',
+      entry_ids: ['101', '103', '104', '102', '105', '106'],
+    },
     expect.anything()
   )
 })
@@ -980,20 +1100,36 @@ test.each([
   { name: 'missing', state: {}, expected: false },
   { name: 'null', state: null, expected: false },
   { name: 'corrupt JSON', state: undefined, expected: false },
-])('routing restores only a boolean disabled-Key preference: $name', async ({ state, expected }) => {
-  const saved = state === undefined ? '{bad json' : JSON.stringify({ state, version: 0 })
-  localStorage.setItem('model-routing-preferences', saved)
-  await useModelRoutingPreferencesStore.persist.rehydrate()
-  const fixture = renderModelsPage({
-    order: { ...initialOrder, items: [visibilityRouteKeys.H0, visibilityRouteKeys.A] },
-  })
-  const visibility = await screen.findByRole('switch', { name: 'Show disabled Keys' })
-  expect(visibility).toHaveAttribute('aria-checked', String(expected))
-  await userEvent.setup().click(screen.getByRole('button', { name: 'Expand Keys for model-alpha' }))
-  expect(routeListIDs(await screen.findByRole('list', { name: 'Keys for model-alpha' })))
-    .toEqual(expected ? ['101', '102'] : ['102'])
-  expect(fixture.post).not.toHaveBeenCalled()
-})
+])(
+  'routing restores only a boolean disabled-Key preference: $name',
+  async ({ state, expected }) => {
+    const saved =
+      state === undefined ? '{bad json' : JSON.stringify({ state, version: 0 })
+    localStorage.setItem('model-routing-preferences', saved)
+    await useModelRoutingPreferencesStore.persist.rehydrate()
+    const fixture = renderModelsPage({
+      order: {
+        ...initialOrder,
+        items: [visibilityRouteKeys.H0, visibilityRouteKeys.A],
+      },
+    })
+    const visibility = await screen.findByRole('switch', {
+      name: 'Show disabled Keys',
+    })
+    expect(visibility).toHaveAttribute('aria-checked', String(expected))
+    await userEvent
+      .setup()
+      .click(
+        screen.getByRole('button', { name: 'Expand Keys for model-alpha' })
+      )
+    expect(
+      routeListIDs(
+        await screen.findByRole('list', { name: 'Keys for model-alpha' })
+      )
+    ).toEqual(expected ? ['101', '102'] : ['102'])
+    expect(fixture.post).not.toHaveBeenCalled()
+  }
+)
 
 test('blocked browser storage keeps the disabled-Key filter usable without writing routing data', async () => {
   const read = vi.fn<Storage['getItem']>(() => {
@@ -1013,12 +1149,19 @@ test('blocked browser storage keeps the disabled-Key filter usable without writi
   vi.stubGlobal('localStorage', storage)
   await useModelRoutingPreferencesStore.persist.rehydrate()
   const fixture = renderModelsPage({
-    order: { ...initialOrder, items: [visibilityRouteKeys.H0, visibilityRouteKeys.A] },
+    order: {
+      ...initialOrder,
+      items: [visibilityRouteKeys.H0, visibilityRouteKeys.A],
+    },
   })
   const user = userEvent.setup()
-  const visibility = await screen.findByRole('switch', { name: 'Show disabled Keys' })
+  const visibility = await screen.findByRole('switch', {
+    name: 'Show disabled Keys',
+  })
   expect(visibility).not.toBeChecked()
-  await user.click(screen.getByRole('button', { name: 'Expand Keys for model-alpha' }))
+  await user.click(
+    screen.getByRole('button', { name: 'Expand Keys for model-alpha' })
+  )
   const list = await screen.findByRole('list', { name: 'Keys for model-alpha' })
   expect(routeListIDs(list)).toEqual(['102'])
   await user.click(visibility)
@@ -1028,7 +1171,10 @@ test('blocked browser storage keeps the disabled-Key filter usable without writi
   expect(visibility).not.toBeChecked()
   expect(routeListIDs(list)).toEqual(['102'])
   expect(read).toHaveBeenCalledWith('model-routing-preferences')
-  expect(write).toHaveBeenCalledWith('model-routing-preferences', expect.any(String))
+  expect(write).toHaveBeenCalledWith(
+    'model-routing-preferences',
+    expect.any(String)
+  )
   expect(fixture.post).not.toHaveBeenCalled()
 })
 
@@ -1043,18 +1189,37 @@ test('disabled-Key labels respond to language changes without changing the brows
   })
   const fixture = renderModelsPage({
     i18n,
-    order: { ...initialOrder, items: [visibilityRouteKeys.H0, visibilityRouteKeys.H1, visibilityRouteKeys.H2] },
+    order: {
+      ...initialOrder,
+      items: [
+        visibilityRouteKeys.H0,
+        visibilityRouteKeys.H1,
+        visibilityRouteKeys.H2,
+      ],
+    },
   })
   const user = userEvent.setup()
-  const visibility = await screen.findByRole('switch', { name: 'Show disabled Keys' })
+  const visibility = await screen.findByRole('switch', {
+    name: 'Show disabled Keys',
+  })
   await user.click(visibility)
-  await user.click(screen.getByRole('button', { name: 'Expand Keys for model-alpha' }))
+  await user.click(
+    screen.getByRole('button', { name: 'Expand Keys for model-alpha' })
+  )
   const list = await screen.findByRole('list', { name: 'Keys for model-alpha' })
-  for (const key of ['Key disabled (manual)', 'Key auto-disabled', 'Channel disabled']) {
+  for (const key of [
+    'Key disabled (manual)',
+    'Key auto-disabled',
+    'Channel disabled',
+  ]) {
     expect(within(list).getByText(key)).toBeVisible()
   }
-  await act(async () => { await i18n.changeLanguage('zhCN') })
-  expect(screen.getByRole('switch', { name: '显示已禁用的密钥' })).toBe(visibility)
+  await act(async () => {
+    await i18n.changeLanguage('zhCN')
+  })
+  expect(screen.getByRole('switch', { name: '显示已禁用的密钥' })).toBe(
+    visibility
+  )
   expect(visibility).toBeChecked()
   for (const reason of ['密钥已手动禁用', '密钥已自动禁用', '渠道已禁用']) {
     expect(within(list).getByText(reason)).toBeVisible()
@@ -1065,47 +1230,106 @@ test('disabled-Key labels respond to language changes without changing the brows
 
 test.each([
   { name: 'revealing hidden Keys', show: false, source: 'A', target: 'C' },
-  { name: 'hiding the disabled drag source', show: true, source: 'H0', target: 'C' },
-])('changing disabled-Key visibility cancels the pointer gesture when $name', async (scenario) => {
-  const user = userEvent.setup()
-  const items = ['H0', 'A', 'H1', 'B', 'C', 'H2'].map((name) => visibilityRouteKeys[name])
-  const fixture = renderModelsPage({ order: { ...initialOrder, items } })
-  const visibility = await screen.findByRole('switch', { name: 'Show disabled Keys' })
-  if (scenario.show) await user.click(visibility)
-  await user.click(screen.getByRole('button', { name: 'Expand Keys for model-alpha' }))
-  const list = await screen.findByRole('list', { name: 'Keys for model-alpha' })
-  class KeyRoutePointerEvent extends MouseEvent {
-    pointerId: number
-    constructor(type: string, init: PointerEventInit) {
-      super(type, init)
-      this.pointerId = init.pointerId ?? 1
+  {
+    name: 'hiding the disabled drag source',
+    show: true,
+    source: 'H0',
+    target: 'C',
+  },
+])(
+  'changing disabled-Key visibility cancels the pointer gesture when $name',
+  async (scenario) => {
+    const user = userEvent.setup()
+    const items = ['H0', 'A', 'H1', 'B', 'C', 'H2'].map(
+      (name) => visibilityRouteKeys[name]
+    )
+    const fixture = renderModelsPage({ order: { ...initialOrder, items } })
+    const visibility = await screen.findByRole('switch', {
+      name: 'Show disabled Keys',
+    })
+    if (scenario.show) await user.click(visibility)
+    await user.click(
+      screen.getByRole('button', { name: 'Expand Keys for model-alpha' })
+    )
+    const list = await screen.findByRole('list', {
+      name: 'Keys for model-alpha',
+    })
+    class KeyRoutePointerEvent extends MouseEvent {
+      pointerId: number
+      constructor(type: string, init: PointerEventInit) {
+        super(type, init)
+        this.pointerId = init.pointerId ?? 1
+      }
     }
+    vi.stubGlobal('PointerEvent', KeyRoutePointerEvent)
+    for (const method of [
+      'setPointerCapture',
+      'releasePointerCapture',
+      'hasPointerCapture',
+    ]) {
+      Object.defineProperty(list, method, {
+        configurable: true,
+        value: () => false,
+      })
+    }
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(
+      function (this: HTMLElement) {
+        const index = [
+          ...list.querySelectorAll('[data-route-entry-id]'),
+        ].indexOf(this)
+        return index < 0
+          ? new DOMRect(0, 0, 1600, 500)
+          : new DOMRect(index * 240, 100, 200, 100)
+      }
+    )
+    const before = routeListIDs(list)
+    const sourceIndex = before.indexOf(
+      visibilityRouteKeys[scenario.source].entry_id
+    )
+    const targetIndex = before.indexOf(
+      visibilityRouteKeys[scenario.target].entry_id
+    )
+    const source = within(list).getByRole('button', {
+      name: `Reorder Key ${scenario.source}`,
+    })
+    fireEvent.pointerDown(source, {
+      pointerId: 1,
+      button: 0,
+      clientX: sourceIndex * 240 + 100,
+      clientY: 150,
+    })
+    fireEvent.pointerMove(list, {
+      pointerId: 1,
+      clientX: targetIndex * 240 + 180,
+      clientY: 150,
+    })
+    expect(source.closest('li')).toHaveClass('opacity-50')
+    // Keyboard activation changes the controlled projection during the captured gesture.
+    fireEvent.click(visibility)
+    expect(visibility).toHaveAttribute('aria-checked', String(!scenario.show))
+    expect(list.querySelector('.opacity-50')).toBeNull()
+    fireEvent.pointerUp(list, {
+      pointerId: 1,
+      clientX: targetIndex * 240 + 180,
+      clientY: 150,
+    })
+    expect(fixture.post).not.toHaveBeenCalled()
+    expect(routeListIDs(list)).toEqual(
+      scenario.show
+        ? ['102', '104', '105']
+        : ['101', '102', '103', '104', '105', '106']
+    )
+    if (scenario.show) await user.click(visibility)
+    expect(routeListIDs(list)).toEqual([
+      '101',
+      '102',
+      '103',
+      '104',
+      '105',
+      '106',
+    ])
   }
-  vi.stubGlobal('PointerEvent', KeyRoutePointerEvent)
-  for (const method of ['setPointerCapture', 'releasePointerCapture', 'hasPointerCapture']) {
-    Object.defineProperty(list, method, { configurable: true, value: () => false })
-  }
-  vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
-    const index = [...list.querySelectorAll('[data-route-entry-id]')].indexOf(this)
-    return index < 0 ? new DOMRect(0, 0, 1600, 500) : new DOMRect(index * 240, 100, 200, 100)
-  })
-  const before = routeListIDs(list)
-  const sourceIndex = before.indexOf(visibilityRouteKeys[scenario.source].entry_id)
-  const targetIndex = before.indexOf(visibilityRouteKeys[scenario.target].entry_id)
-  const source = within(list).getByRole('button', { name: `Reorder Key ${scenario.source}` })
-  fireEvent.pointerDown(source, { pointerId: 1, button: 0, clientX: sourceIndex * 240 + 100, clientY: 150 })
-  fireEvent.pointerMove(list, { pointerId: 1, clientX: targetIndex * 240 + 180, clientY: 150 })
-  expect(source.closest('li')).toHaveClass('opacity-50')
-  // Keyboard activation changes the controlled projection during the captured gesture.
-  fireEvent.click(visibility)
-  expect(visibility).toHaveAttribute('aria-checked', String(!scenario.show))
-  expect(list.querySelector('.opacity-50')).toBeNull()
-  fireEvent.pointerUp(list, { pointerId: 1, clientX: targetIndex * 240 + 180, clientY: 150 })
-  expect(fixture.post).not.toHaveBeenCalled()
-  expect(routeListIDs(list)).toEqual(scenario.show ? ['102', '104', '105'] : ['101', '102', '103', '104', '105', '106'])
-  if (scenario.show) await user.click(visibility)
-  expect(routeListIDs(list)).toEqual(['101', '102', '103', '104', '105', '106'])
-})
+)
 
 test('a collapsed routing card requests no Key order and shows the expand hint', async () => {
   const { get, client } = renderModelsPage()
