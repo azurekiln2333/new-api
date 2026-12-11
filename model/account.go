@@ -5,6 +5,7 @@ package model
 
 import (
 	"context"
+	"encoding/hex"
 	"errors"
 	"math"
 	"os"
@@ -433,10 +434,39 @@ func CompareAndSwapAccountCredentials(ctx context.Context, expected *Account, cr
 		return nil, ErrAccountInvalid
 	}
 	raw, err := common.Marshal(credentials)
-	if err != nil || len(raw) > 24000 {
+	if err != nil {
 		return nil, ErrAccountInvalid
 	}
 	defer clear(raw)
+	if len(raw) > 24000 {
+		// Internal refresh ownership is not user credential capacity. Reserve a
+		// small typed intent budget while retaining every public credential byte.
+		intentRaw := credentials["_new_api_refresh"]
+		var fields map[string]common.RawMessage
+		var intent struct {
+			Owner string `json:"owner"`
+			Fingerprint string `json:"token_fingerprint"`
+		}
+		if len(raw) > 24576 || len(intentRaw) == 0 || len(intentRaw) > 512 ||
+			common.Unmarshal(intentRaw, &fields) != nil || len(fields) != 2 || fields["owner"] == nil || fields["token_fingerprint"] == nil ||
+			common.Unmarshal(intentRaw, &intent) != nil || intent.Owner == "" || len(intent.Owner) > 128 || len(intent.Fingerprint) != 64 {
+			return nil, ErrAccountInvalid
+		}
+		fingerprint, decodeErr := hex.DecodeString(intent.Fingerprint)
+		if decodeErr != nil || len(fingerprint) != 32 {
+			return nil, ErrAccountInvalid
+		}
+		public := make(map[string]common.RawMessage, len(credentials)-1)
+		for key, value := range credentials {
+			if key != "_new_api_refresh" { public[key] = value }
+		}
+		publicRaw, marshalErr := common.Marshal(public)
+		publicSize := len(publicRaw)
+		clear(publicRaw)
+		if marshalErr != nil || publicSize > 24000 {
+			return nil, ErrAccountInvalid
+		}
+	}
 	var current Account
 	err = DB.WithContext(ctx).Session(&gorm.Session{Logger: logger.Discard}).Transaction(func(tx *gorm.DB) error {
 		if common.UsingMainDatabase(common.DatabaseTypeSQLite) {

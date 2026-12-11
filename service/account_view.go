@@ -2,6 +2,9 @@ package service
 
 import (
 	"bytes"
+	"maps"
+	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/QuantumNous/new-api/common"
@@ -29,17 +32,20 @@ func AccountManagementView(account *model.Account) (*AccountView, error) {
 	for _, value := range credentials {
 		secrets = append(secrets, accountCredentialStrings(value)...)
 	}
+	// Overlapping secrets must redact in a stable order, longest first.
+	slices.SortFunc(secrets, func(left, right string) int {
+		if len(left) != len(right) {
+			return len(right) - len(left)
+		}
+		return strings.Compare(left, right)
+	})
 	for key := range credentials {
 		view.CredentialsMasked[redactAccountText(key, secrets)] = "set"
 	}
 	if common.UnmarshalJsonStr(account.Extra, &view.Extra) != nil {
 		return nil, common.ErrSecretBoxInvalid
 	}
-	redactedExtra := make(map[string]common.RawMessage, len(view.Extra))
-	for key, raw := range view.Extra {
-		redactedExtra[redactAccountText(key, secrets)] = maskAccountMetadata(key, raw, secrets)
-	}
-	view.Extra = redactedExtra
+	view.Extra = maskAccountMetadataObject(view.Extra, secrets)
 	extraJSON, err := common.Marshal(view.Extra)
 	if err != nil {
 		return nil, common.ErrSecretBoxInvalid
@@ -126,6 +132,27 @@ func redactAccountText(value string, secrets []string) string {
 	return value
 }
 
+// Redacted names are not identities: distinct secret-bearing keys can project
+// to the same label. Preserve every masked value under a stable unique label,
+// reserving original names so a synthetic suffix cannot overwrite a safe key.
+func maskAccountMetadataObject(object map[string]common.RawMessage, secrets []string) map[string]common.RawMessage {
+	redacted := make(map[string]common.RawMessage, len(object))
+	for _, key := range slices.Sorted(maps.Keys(object)) {
+		base := redactAccountText(key, secrets)
+		name := base
+		for suffix := 2; ; suffix++ {
+			_, used := redacted[name]
+			_, reserved := object[name]
+			if !used && (!reserved || name == key) {
+				break
+			}
+			name = base + " (" + strconv.Itoa(suffix) + ")"
+		}
+		redacted[name] = maskAccountMetadata(key, object[key], secrets)
+	}
+	return redacted
+}
+
 func maskAccountMetadata(key string, raw common.RawMessage, secrets []string) common.RawMessage {
 	normalized := strings.ToLower(key)
 	for _, fragment := range []string{"token", "password", "secret", "credential", "authorization", "cookie", "proxy_key", "api_key", "private_key"} {
@@ -153,11 +180,7 @@ func maskAccountMetadata(key string, raw common.RawMessage, secrets []string) co
 	}
 	var object map[string]common.RawMessage
 	if common.GetJsonType(raw) == "object" && common.Unmarshal(raw, &object) == nil {
-		redacted := make(map[string]common.RawMessage, len(object))
-		for name, value := range object {
-			redacted[redactAccountText(name, secrets)] = maskAccountMetadata(name, value, secrets)
-		}
-		encoded, _ := common.Marshal(redacted)
+		encoded, _ := common.Marshal(maskAccountMetadataObject(object, secrets))
 		return encoded
 	}
 	var items []common.RawMessage
