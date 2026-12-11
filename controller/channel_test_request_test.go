@@ -7,6 +7,7 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -1588,6 +1589,453 @@ func takeChannelDiagnostic(t *testing.T, requests <-chan channelDiagnosticWire) 
 	}
 }
 
+func TestChannelTestPromptOverridesOnlyTheUserMessage(t *testing.T) {
+	userID := setupChannelDiagnosticRequests(t)
+	requests := make(chan channelDiagnosticWire, 1)
+	var calls atomic.Int32
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		requests <- captureChannelDiagnostic(r)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, channelDiagnosticChatReply)
+	}))
+	t.Cleanup(upstream.Close)
+	selected := &model.Channel{
+		Type: constant.ChannelTypeOpenAI, Name: "diagnostic-test-prompt", Key: "unselected-prompt-key\nselected-prompt-key",
+		Models: "gpt-4.1", Group: "default", Status: common.ChannelStatusEnabled, BaseURL: &upstream.URL,
+		ChannelInfo: model.ChannelInfo{IsMultiKey: true, MultiKeySize: 2, MultiKeyMode: constant.MultiKeyModePolling},
+	}
+	require.NoError(t, selected.Insert())
+	t.Cleanup(func() { require.NoError(t, selected.Delete()) })
+	for _, tc := range []struct {
+		name        string
+		prompt      *string
+		wantMessage string
+		rejected    bool
+	}{
+		{name: "custom prompt reaches the upstream body", prompt: lo.ToPtr(" \n reply with 42 \t "), wantMessage: "reply with 42"},
+		{name: "prompt preserves quotes newlines reserved characters and Unicode", prompt: lo.ToPtr("Say \"hello\"\n测试 👋 + & = # ?"), wantMessage: "Say \"hello\"\n测试 👋 + & = # ?"},
+		{name: "absent prompt keeps the built-in message", wantMessage: "hi"},
+		{name: "empty prompt keeps the built-in message", prompt: lo.ToPtr(""), wantMessage: "hi"},
+		{name: "blank prompt keeps the built-in message", prompt: lo.ToPtr(" \n\t "), wantMessage: "hi"},
+		{name: "unchanged prompt keeps the built-in message", prompt: lo.ToPtr(" \n hi \t "), wantMessage: "hi"},
+		{name: "prompt at the length limit is accepted", prompt: lo.ToPtr(strings.Repeat("a", 4000)), wantMessage: strings.Repeat("a", 4000)},
+		{name: "length limit counts characters not bytes", prompt: lo.ToPtr(strings.Repeat("测", 4000)), wantMessage: strings.Repeat("测", 4000)},
+		{name: "length limit counts astral characters once after trimming", prompt: lo.ToPtr(" \n" + strings.Repeat("😀", 4000) + "\t "), wantMessage: strings.Repeat("😀", 4000)},
+		{name: "too long ASCII prompt is rejected before dispatch", prompt: lo.ToPtr(strings.Repeat("a", 4001)), rejected: true},
+		{name: "too long Unicode prompt is rejected before dispatch", prompt: lo.ToPtr(strings.Repeat("😀", 4001)), rejected: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			before := calls.Load()
+			query := url.Values{"model": {"gpt-4.1"}, "endpoint_type": {"openai"}, "key_index": {"1"}}
+			if tc.prompt != nil {
+				query.Set("prompt", *tc.prompt)
+			}
+			w := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(w)
+			c.Request = httptest.NewRequestWithContext(t.Context(), http.MethodGet,
+				fmt.Sprintf("/api/channel/test/%d?%s", selected.Id, query.Encode()), nil)
+			c.Request.Header.Set("Accept-Language", i18n.LangZhCN)
+			c.Params = gin.Params{{Key: "id", Value: fmt.Sprint(selected.Id)}}
+			c.Set("id", userID)
+			TestChannel(c)
+			require.Equal(t, http.StatusOK, w.Code)
+			var response struct {
+				Success       bool           `json:"success"`
+				Message       string         `json:"message"`
+				MessageKey    string         `json:"message_key"`
+				MessageParams map[string]int `json:"message_params"`
+			}
+			require.NoError(t, common.Unmarshal(w.Body.Bytes(), &response))
+			if tc.rejected {
+				assert.False(t, response.Success)
+				assert.Equal(t, "The test prompt must be at most 4000 characters", response.Message)
+				assert.Equal(t, "The test prompt must be at most {{max}} characters", response.MessageKey)
+				assert.Equal(t, map[string]int{"max": 4000}, response.MessageParams)
+				assert.Equal(t, before, calls.Load(), "a rejected prompt must not dispatch")
+				assert.Empty(t, requests)
+				// Drain baseline's unexpected request too, so later named cases do
+				// not hang behind the behavior that this assertion identifies.
+				select {
+				case <-requests:
+				default:
+				}
+				return
+			}
+			require.True(t, response.Success, w.Body.String())
+			assert.Equal(t, before+1, calls.Load())
+			wire := takeChannelDiagnostic(t, requests)
+			assert.Equal(t, "/v1/chat/completions", wire.path)
+			assert.Equal(t, "Bearer selected-prompt-key", wire.headers.Get("Authorization"))
+			want, err := common.Marshal(map[string]any{
+				"model": "gpt-4.1", "messages": []dto.Message{{Role: "user", Content: tc.wantMessage}},
+				"stream": false, "max_tokens": 16,
+			})
+			require.NoError(t, err)
+			assert.JSONEq(t, string(want), string(wire.body), "only the user message may differ")
+			assert.Empty(t, requests)
+		})
+	}
+}
+
+func TestChannelTestPromptPreservesEndpointDefaults(t *testing.T) {
+	const custom = "Custom diagnostic instruction 👋"
+	customJSON, err := common.Marshal(custom)
+	require.NoError(t, err)
+	for _, tc := range []struct {
+		name        string
+		model       string
+		endpoint    constant.EndpointType
+		automatic   bool
+		stream      bool
+		defaultText string
+		defaultJSON string
+	}{
+		{name: "Chat", model: "gpt-4.1", endpoint: constant.EndpointTypeOpenAI, automatic: true, defaultText: "hi", defaultJSON: `{"model":"gpt-4.1","messages":[{"role":"user","content":"hi"}],"stream":false,"max_tokens":16}`},
+		{name: "stream Chat", model: "gpt-4.1", endpoint: constant.EndpointTypeOpenAI, stream: true, defaultText: "hi", defaultJSON: `{"model":"gpt-4.1","messages":[{"role":"user","content":"hi"}],"stream":true,"max_tokens":16,"stream_options":{"include_usage":true}}`},
+		{name: "automatic reasoning", model: "o3-mini", endpoint: constant.EndpointTypeOpenAI, automatic: true, defaultText: "hi", defaultJSON: `{"model":"o3-mini","messages":[{"role":"user","content":"hi"}],"stream":false,"max_completion_tokens":16}`},
+		{name: "automatic thinking Claude", model: "claude-thinking", endpoint: constant.EndpointTypeOpenAI, automatic: true, defaultText: "hi", defaultJSON: `{"model":"claude-thinking","messages":[{"role":"user","content":"hi"}],"stream":false}`},
+		{name: "automatic thinking", model: "model-thinking", endpoint: constant.EndpointTypeOpenAI, automatic: true, defaultText: "hi", defaultJSON: `{"model":"model-thinking","messages":[{"role":"user","content":"hi"}],"stream":false,"max_tokens":50}`},
+		{name: "automatic Gemini chat", model: "gemini-model", endpoint: constant.EndpointTypeOpenAI, automatic: true, defaultText: "hi", defaultJSON: `{"model":"gemini-model","messages":[{"role":"user","content":"hi"}],"stream":false,"max_tokens":3000}`},
+		{name: "Responses", model: "gpt-4.1", endpoint: constant.EndpointTypeOpenAIResponse, defaultText: "hi", defaultJSON: `{"model":"gpt-4.1","input":[{"role":"user","content":"hi"}],"stream":false}`},
+		{name: "stream Responses", model: "gpt-4.1", endpoint: constant.EndpointTypeOpenAIResponse, stream: true, defaultText: "hi", defaultJSON: `{"model":"gpt-4.1","input":[{"role":"user","content":"hi"}],"stream":true}`},
+		{name: "Responses compaction", model: "gpt-4.1", endpoint: constant.EndpointTypeOpenAIResponseCompact, defaultText: "hi", defaultJSON: `{"model":"gpt-4.1","input":[{"role":"user","content":"hi"}]}`},
+		{name: "Messages", model: "test-model", endpoint: constant.EndpointTypeAnthropic, defaultText: "hi", defaultJSON: `{"model":"test-model","messages":[{"role":"user","content":"hi"}],"stream":false,"max_tokens":16}`},
+		{name: "Gemini", model: "test-model", endpoint: constant.EndpointTypeGemini, defaultText: "hi", defaultJSON: `{"contents":[{"role":"user","parts":[{"text":"hi"}]}],"generationConfig":{"maxOutputTokens":3000}}`},
+		{name: "embeddings", model: "test-model", endpoint: constant.EndpointTypeEmbeddings, defaultText: "hello world", defaultJSON: `{"model":"test-model","input":["hello world"]}`},
+		{name: "image generation", model: "test-model", endpoint: constant.EndpointTypeImageGeneration, defaultText: "a cute cat", defaultJSON: `{"model":"test-model","prompt":"a cute cat","n":1,"size":"1024x1024"}`},
+		{name: "rerank", model: "test-model", endpoint: constant.EndpointTypeJinaRerank, defaultText: "What is Deep Learning?", defaultJSON: `{"model":"test-model","query":"What is Deep Learning?","documents":["Deep Learning is a subset of machine learning.","Machine learning is a field of artificial intelligence."],"top_n":2}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			// These use the existing builder signature; no new feature symbol
+			// is required to compile and observe the baseline's behavior.
+			for _, prompt := range []*testPrompt{nil, {Prompt: custom}} {
+				request := buildTestRequest(tc.model, tc.endpoint, tc.automatic, tc.stream, prompt)
+				require.NotNil(t, request)
+				encoded, err := common.Marshal(request)
+				require.NoError(t, err)
+				want := tc.defaultJSON
+				if prompt != nil {
+					defaultJSON, err := common.Marshal(tc.defaultText)
+					require.NoError(t, err)
+					want = strings.Replace(tc.defaultJSON, string(defaultJSON), string(customJSON), 1)
+				}
+				assert.JSONEq(t, want, string(encoded), "compare the entire envelope, including every role, message, part and sibling field")
+			}
+		})
+	}
+}
+
+func TestChannelTestPromptDefaultEquivalentsKeepEndpointInput(t *testing.T) {
+	userID := setupChannelDiagnosticRequests(t)
+	requests := make(chan channelDiagnosticWire, 1)
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests <- captureChannelDiagnostic(r)
+		// The dispatch envelope is the subject here; stop before response
+		// conversion or settlement on every endpoint, with the same refusal.
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = io.WriteString(w, `{"error":{"message":"prompt envelope reached","type":"fixture_refusal","code":"fixture_refusal"}}`)
+	}))
+	t.Cleanup(upstream.Close)
+	selected := &model.Channel{
+		Type: constant.ChannelTypeOpenAI, Name: "prompt-endpoint-defaults", Key: "prompt-first\nprompt-selected",
+		Models: "gpt-4.1", Group: "default", Status: common.ChannelStatusEnabled, BaseURL: &upstream.URL,
+		ChannelInfo: model.ChannelInfo{IsMultiKey: true, MultiKeySize: 2},
+	}
+	require.NoError(t, selected.Insert())
+	t.Cleanup(func() { require.NoError(t, selected.Delete()) })
+	for _, tc := range []struct {
+		endpoint, path, body string
+	}{
+		{endpoint: "openai", path: "/v1/chat/completions", body: `{"model":"gpt-4.1","messages":[{"role":"user","content":"hi"}],"stream":false,"max_tokens":16}`},
+		{endpoint: "openai-response", path: "/v1/responses", body: `{"model":"gpt-4.1","input":[{"role":"user","content":"hi"}],"stream":false}`},
+		{endpoint: "openai-response-compact", path: "/v1/responses/compact", body: `{"model":"gpt-4.1","input":[{"role":"user","content":"hi"}]}`},
+		{endpoint: "embeddings", path: "/v1/embeddings", body: `{"model":"gpt-4.1","input":["hello world"]}`},
+		{endpoint: "image-generation", path: "/v1/images/generations", body: `{"model":"gpt-4.1","prompt":"a cute cat","n":1,"size":"1024x1024"}`},
+		{endpoint: "jina-rerank", path: "/v1/rerank", body: `{"model":"gpt-4.1","query":"What is Deep Learning?","documents":["Deep Learning is a subset of machine learning.","Machine learning is a field of artificial intelligence."],"top_n":2}`},
+	} {
+		for _, value := range []*string{nil, lo.ToPtr(""), lo.ToPtr(" \n\t "), lo.ToPtr(" \n hi \t "), lo.ToPtr("Replacement input 👋")} {
+			name := "omitted"
+			if value != nil {
+				name = fmt.Sprintf("%q", *value)
+			}
+			t.Run(tc.endpoint+"/"+name, func(t *testing.T) {
+				query := url.Values{"model": {"gpt-4.1"}, "endpoint_type": {tc.endpoint}, "key_index": {"1"}}
+				if value != nil {
+					query.Set("prompt", *value)
+				}
+				w := httptest.NewRecorder()
+				c, _ := gin.CreateTestContext(w)
+				c.Request = httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/channel/test/"+fmt.Sprint(selected.Id)+"?"+query.Encode(), nil)
+				c.Params = gin.Params{{Key: "id", Value: fmt.Sprint(selected.Id)}}
+				c.Set("id", userID)
+				TestChannel(c)
+				require.Equal(t, http.StatusOK, w.Code)
+				assert.False(t, gjson.Get(w.Body.String(), "success").Bool(), "the upstream refusal remains a failed diagnostic")
+				wire := takeChannelDiagnostic(t, requests)
+				assert.Equal(t, tc.path, wire.path)
+				assert.Equal(t, "Bearer prompt-selected", wire.headers.Get("Authorization"))
+				want := tc.body
+				if value != nil && *value == "Replacement input 👋" {
+					for _, original := range []string{`"hi"`, `"hello world"`, `"a cute cat"`, `"What is Deep Learning?"`} {
+						if strings.Contains(want, original) {
+							want = strings.Replace(want, original, `"Replacement input 👋"`, 1)
+							break
+						}
+					}
+				}
+				assert.JSONEq(t, want, string(wire.body))
+				assert.Empty(t, requests, "prompt input adds no retries")
+			})
+		}
+	}
+}
+
+func TestChannelTestPromptResponsesRetainsManualPolicy(t *testing.T) {
+	userID := setupChannelDiagnosticRequests(t)
+	const custom = "Reply with \"OK\"\n测试 👋 + & = # ?"
+	// A successful manual reply just beyond the fingerprint-only 64 KiB
+	// envelope bound must retain the existing manual diagnostic behavior.
+	largeReply := strings.Replace(channelDiagnosticResponsesReply, "12 34 56", strings.Repeat("x", (64<<10)+1), 1)
+	for _, tc := range []struct {
+		name, endpoint, override, wantLimit string
+	}{
+		{name: "native manual Responses has no new cap", endpoint: "openai-response"},
+		{name: "native manual Responses keeps an administrator cap", endpoint: "openai-response", override: `{"max_output_tokens":9000}`, wantLimit: `,"max_output_tokens":9000`},
+		{name: "automatic Chat converts to declared Responses with its existing cap", wantLimit: `,"max_output_tokens":16`},
+		{name: "automatic Chat keeps the pre-conversion override", override: `{"max_tokens":37}`, wantLimit: `,"max_output_tokens":37`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			requests := make(chan channelDiagnosticWire, 1)
+			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				requests <- captureChannelDiagnostic(r)
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = io.WriteString(w, largeReply)
+			}))
+			t.Cleanup(upstream.Close)
+			selected := &model.Channel{
+				Type: constant.ChannelTypeOpenAI, Name: "prompt-responses-policy", Key: "unselected-prompt-key\nselected-prompt-key",
+				Models: "gpt-4.1", Group: "default", Status: common.ChannelStatusEnabled, BaseURL: &upstream.URL,
+				Setting:      lo.ToPtr(`{"supported_endpoints":["responses"],"system_prompt":"retained channel instruction"}`),
+				ModelMapping: lo.ToPtr(`{"gpt-4.1":"gpt-5.1"}`), ParamOverride: &tc.override,
+				HeaderOverride: lo.ToPtr(`{"X-Prompt-Policy":"retained:{api_key}"}`),
+				ChannelInfo:    model.ChannelInfo{IsMultiKey: true, MultiKeySize: 2},
+			}
+			require.NoError(t, selected.Insert())
+			t.Cleanup(func() { require.NoError(t, selected.Delete()) })
+			for _, value := range []*string{nil, lo.ToPtr(" \n " + custom + " \t ")} {
+				query := url.Values{"model": {"gpt-4.1"}, "key_index": {"1"}}
+				if tc.endpoint != "" {
+					query.Set("endpoint_type", tc.endpoint)
+				}
+				message := "hi"
+				if value != nil {
+					query.Set("prompt", *value)
+					message = custom
+				}
+				w := httptest.NewRecorder()
+				c, _ := gin.CreateTestContext(w)
+				c.Request = httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/channel/test/"+fmt.Sprint(selected.Id)+"?"+query.Encode(), nil)
+				c.Params = gin.Params{{Key: "id", Value: fmt.Sprint(selected.Id)}}
+				c.Set("id", userID)
+				TestChannel(c)
+				require.Equal(t, http.StatusOK, w.Code)
+				require.True(t, gjson.Get(w.Body.String(), "success").Bool(), w.Body.String())
+				assert.True(t, gjson.Get(w.Body.String(), "response_body_truncated").Bool(), "only the retained 16 KiB detail is bounded; the manual request still succeeds")
+				wire := takeChannelDiagnostic(t, requests)
+				assert.Equal(t, "/v1/responses", wire.path)
+				assert.Equal(t, "Bearer selected-prompt-key", wire.headers.Get("Authorization"))
+				assert.Equal(t, "retained:selected-prompt-key", wire.headers.Get("X-Prompt-Policy"))
+				messageJSON, err := common.Marshal(message)
+				require.NoError(t, err)
+				want := `{"model":"gpt-5.1","input":[{"role":"user","content":` + string(messageJSON) + `}],"instructions":"retained channel instruction","stream":false` + tc.wantLimit + `}`
+				assert.JSONEq(t, want, string(wire.body), "manual text is not a trusted fingerprint instruction or output-budget marker")
+				assert.Empty(t, requests)
+			}
+			var logs []model.Log
+			require.NoError(t, model.LOG_DB.Where("channel_id = ? AND type = ?", selected.Id, model.LogTypeConsume).Find(&logs).Error)
+			require.Len(t, logs, 2, "each completed manual run retains exactly one diagnostic usage record")
+			for _, log := range logs {
+				assert.Equal(t, "gpt-4.1", log.ModelName)
+				assert.Equal(t, 10, log.PromptTokens)
+				assert.Equal(t, 5, log.CompletionTokens)
+			}
+		})
+	}
+}
+
+func TestChannelTestPromptStableKeyScope(t *testing.T) {
+	userID := setupChannelDiagnosticRequests(t)
+	require.NoError(t, ratio_setting.UpdateModelRatioByJSONString(`{"gpt-4.1":1,"gpt-5.1":1,"key-only":1}`))
+	const custom = "Use only the selected allocation 👋"
+	requests := make(chan channelDiagnosticWire, 1)
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests <- captureChannelDiagnostic(r)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, channelDiagnosticChatReply)
+	}))
+	t.Cleanup(upstream.Close)
+	selected := &model.Channel{
+		Type: constant.ChannelTypeOpenAI, Name: "prompt-stable-Key", Key: "prompt-sibling\nprompt-selected",
+		Models: "gpt-4.1", Group: "default", Status: common.ChannelStatusEnabled, BaseURL: &upstream.URL,
+		Setting: lo.ToPtr(`{"supported_endpoints":["chat"]}`),
+		ChannelInfo: model.ChannelInfo{IsMultiKey: true, MultiKeySize: 2,
+			MultiKeyScopeModes: map[int]string{1: "allowlist"}, MultiKeyModels: map[int][]string{1: {"key-only"}},
+			MultiKeyModelMappings: map[int]string{1: `{"key-only":"gpt-5.1"}`}},
+	}
+	require.NoError(t, selected.Insert())
+	t.Cleanup(func() { require.NoError(t, selected.Delete()) })
+	allocation, ok := selected.ChannelAllocationByPosition(1)
+	require.True(t, ok)
+	for _, tc := range []struct {
+		name, model, scope string
+		index              int
+		revision           int64
+		wantSuccess        bool
+	}{
+		{name: "Key-only saved model", model: "key-only", scope: "key", index: 1, revision: allocation.Revision, wantSuccess: true},
+		{name: "stale revision", model: "key-only", scope: "key", index: 1, revision: allocation.Revision + 1},
+		{name: "wrong index", model: "key-only", scope: "key", index: 0, revision: allocation.Revision},
+		{name: "custom prompt cannot bypass Key scope", model: "gpt-4.1", scope: "key", index: 1, revision: allocation.Revision},
+		{name: "explicit all-channel scope retains the named allocation", model: "gpt-4.1", scope: "all", index: 1, revision: allocation.Revision, wantSuccess: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			query := url.Values{"model": {tc.model}, "endpoint_type": {"openai"}, "model_scope": {tc.scope},
+				"key_index": {fmt.Sprint(tc.index)}, "key_entry_id": {fmt.Sprint(allocation.EntryID)}, "expected_rev": {fmt.Sprint(tc.revision)}, "prompt": {" \n " + custom + " \t "}}
+			w := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(w)
+			c.Request = httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/channel/test/"+fmt.Sprint(selected.Id)+"?"+query.Encode(), nil)
+			c.Params = gin.Params{{Key: "id", Value: fmt.Sprint(selected.Id)}}
+			c.Set("id", userID)
+			c.Set("role", common.RoleRootUser)
+			TestChannel(c)
+			require.Equal(t, http.StatusOK, w.Code)
+			require.Equal(t, tc.wantSuccess, gjson.Get(w.Body.String(), "success").Bool(), w.Body.String())
+			if tc.wantSuccess {
+				wire := takeChannelDiagnostic(t, requests)
+				assert.Equal(t, "/v1/chat/completions", wire.path)
+				assert.Equal(t, "Bearer prompt-selected", wire.headers.Get("Authorization"))
+				upstreamModel := "gpt-5.1"
+				if tc.scope == "all" {
+					upstreamModel = "gpt-4.1"
+				}
+				wantLimit := "max_completion_tokens"
+				if tc.scope == "all" {
+					wantLimit = "max_tokens"
+				}
+				want, err := common.Marshal(map[string]any{"model": upstreamModel, "messages": []dto.Message{{Role: "user", Content: custom}}, "stream": false, wantLimit: 16})
+				require.NoError(t, err)
+				assert.JSONEq(t, string(want), string(wire.body))
+			}
+			assert.Empty(t, requests, "rejected/stale selections cannot dispatch or fall back")
+			stored, err := model.GetChannelById(selected.Id, true)
+			require.NoError(t, err)
+			assert.Equal(t, selected.Models, stored.Models)
+			assert.Equal(t, selected.KeyEntryIDs, stored.KeyEntryIDs)
+			assert.Equal(t, selected.KeyEntryRevisions, stored.KeyEntryRevisions)
+			assert.Equal(t, selected.ChannelInfo, stored.ChannelInfo, "a per-run prompt never saves model scope or health")
+		})
+	}
+}
+
+func TestChannelTestPromptQueuedSelectionRetainsIdentity(t *testing.T) {
+	userID := setupChannelDiagnosticRequests(t)
+	type queuedPromptRequest struct{}
+	const custom = "Queued instruction 👋"
+	const callback = "test:channel_prompt_queued_identity"
+	for _, mutation := range []string{"none", "credential", "revision"} {
+		t.Run(mutation, func(t *testing.T) {
+			requests := make(chan channelDiagnosticWire, 2)
+			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				requests <- captureChannelDiagnostic(r)
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = io.WriteString(w, channelDiagnosticChatReply)
+			}))
+			t.Cleanup(upstream.Close)
+			selected := &model.Channel{
+				Type: constant.ChannelTypeOpenAI, Name: "queued-prompt-" + mutation, Key: "queued-sibling\nqueued-selected",
+				Models: "gpt-4.1", Group: "default", Status: common.ChannelStatusEnabled, BaseURL: &upstream.URL,
+				Setting:     lo.ToPtr(`{"max_concurrent_requests":1,"supported_endpoints":["chat"]}`),
+				ChannelInfo: model.ChannelInfo{IsMultiKey: true, MultiKeySize: 2},
+			}
+			require.NoError(t, selected.Insert())
+			t.Cleanup(func() { require.NoError(t, selected.Delete()) })
+			allocation, ok := selected.ChannelAllocationByPosition(1)
+			require.True(t, ok)
+			held, apiErr := service.AcquireAllocationChannelCapacity(t.Context(), allocation)
+			require.Nil(t, apiErr)
+			t.Cleanup(held.Release)
+			read := make(chan struct{}, 1)
+			queries := model.DB.Callback().Query()
+			require.NoError(t, queries.After("gorm:query").Register(callback, func(tx *gorm.DB) {
+				if row, ok := tx.Statement.Dest.(*model.Channel); ok && row.Id == selected.Id && tx.Statement.Context.Value(queuedPromptRequest{}) != nil {
+					select {
+					case read <- struct{}{}:
+					default:
+					}
+				}
+			}))
+			t.Cleanup(func() { require.NoError(t, queries.Remove(callback)) })
+			ctx, cancel := context.WithTimeout(context.WithValue(t.Context(), queuedPromptRequest{}, true), 10*time.Second)
+			query := url.Values{"model": {"gpt-4.1"}, "endpoint_type": {"openai"}, "key_index": {"1"},
+				"key_entry_id": {fmt.Sprint(allocation.EntryID)}, "expected_rev": {fmt.Sprint(allocation.Revision)}, "prompt": {" \n " + custom + " \t "}}
+			w := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(w)
+			c.Request = httptest.NewRequestWithContext(ctx, http.MethodGet, "/api/channel/test/"+fmt.Sprint(selected.Id)+"?"+query.Encode(), nil)
+			c.Params = gin.Params{{Key: "id", Value: fmt.Sprint(selected.Id)}}
+			c.Set("id", userID)
+			finished := make(chan struct{})
+			t.Cleanup(func() { cancel(); <-finished })
+			go func() {
+				defer close(finished)
+				TestChannel(c)
+			}()
+			select {
+			case <-read:
+			case <-ctx.Done():
+				t.Fatal("custom-prompt diagnostic did not attempt admission into the held pool")
+			}
+			if mutation != "none" {
+				_, err := model.UpdateChannelKeyAllocations(selected.Id, 0, func(entries []model.ChannelKeyEntry) ([]model.ChannelKeyEntry, []model.ChannelKeyEntry, error) {
+					if mutation == "credential" {
+						entries[1].Key = "queued-replacement"
+					}
+					entries[1].ConfigRevision++
+					return entries, nil, nil
+				})
+				require.NoError(t, err)
+			}
+			assert.Empty(t, requests, "a full selected pool dispatches nothing before release")
+			held.Release()
+			select {
+			case <-finished:
+			case <-ctx.Done():
+				t.Fatal("custom-prompt diagnostic did not finish after the held pool released")
+			}
+			require.Equal(t, http.StatusOK, w.Code)
+			var response struct {
+				Success   bool            `json:"success"`
+				ErrorCode types.ErrorCode `json:"error_code"`
+			}
+			require.NoError(t, common.Unmarshal(w.Body.Bytes(), &response))
+			assert.Equal(t, mutation == "none", response.Success, w.Body.String())
+			if mutation == "none" {
+				wire := takeChannelDiagnostic(t, requests)
+				assert.Equal(t, "/v1/chat/completions", wire.path)
+				assert.Equal(t, "Bearer queued-selected", wire.headers.Get("Authorization"))
+				assert.JSONEq(t, `{"model":"gpt-4.1","messages":[{"role":"user","content":"Queued instruction 👋"}],"stream":false,"max_tokens":16}`, string(wire.body))
+			} else {
+				assert.Equal(t, types.ErrorCodeChannelKeyScopeUnsatisfied, response.ErrorCode)
+			}
+			assert.Empty(t, requests, "queued credential/revision changes never select a sibling or replacement")
+			sample := service.ReadChannelConcurrency(t.Context(), []int{selected.Id})[selected.Id]
+			require.NotNil(t, sample.Current)
+			assert.Zero(t, *sample.Current)
+		})
+	}
+}
+
 func TestChannelTestStableKeyIdentityAdmissionFence(t *testing.T) {
 	userID := setupChannelDiagnosticRequests(t)
 	const firstKey, secondKey = "test-identity-first", "test-identity-second"
@@ -1900,10 +2348,13 @@ func TestChannelDiagnosticBusyRetryAndProductiveFailure(t *testing.T) {
 	const truncated = "data: {\"type\":\"response.in_progress\",\"response\":{\"id\":\"partial\",\"status\":\"in_progress\",\"usage\":{\"input_tokens\":10,\"output_tokens\":5,\"total_tokens\":15}}}\n\n" + partialAnswer
 	for _, tc := range []struct {
 		name, endpoint, failure           string
+		prompt                            string
 		stream, upstreamSSE, retry, usage bool
 	}{
 		{name: "Chat converted to Responses retries an HTTP refusal", failure: busy, retry: true, usage: true},
 		{name: "native Responses retries an HTTP refusal", endpoint: "openai-response", failure: busy, retry: true, usage: true},
+		{name: "custom prompt survives the single converted busy replay", failure: busy, prompt: "Replay this instruction 👋", retry: true, usage: true},
+		{name: "custom prompt survives the single native Responses busy replay", endpoint: "openai-response", failure: busy, prompt: "Replay this instruction 👋", retry: true, usage: true},
 		{name: "generic 429 is not retried", failure: `{"error":{"message":"Too many requests"}}`},
 		{name: "quota refusal is not retried", failure: `{"error":{"code":"insufficient_quota","message":"Out of quota"}}`},
 		// Raw non-2xx envelope usage blocks replay but is not trusted for settlement.
@@ -1944,7 +2395,26 @@ func TestChannelDiagnosticBusyRetryAndProductiveFailure(t *testing.T) {
 			t.Cleanup(func() { require.NoError(t, selected.Delete()) })
 			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 			defer cancel()
-			result := testChannel(ctx, selected, userID, "gpt-4.1", tc.endpoint, tc.stream, -1)
+			var result testResult
+			if tc.prompt == "" {
+				result = testChannel(ctx, selected, userID, "gpt-4.1", tc.endpoint, tc.stream, -1)
+			} else {
+				allocation, ok := selected.ChannelAllocationByPosition(0)
+				require.True(t, ok)
+				query := url.Values{"model": {"gpt-4.1"}, "key_index": {"0"}, "key_entry_id": {fmt.Sprint(allocation.EntryID)},
+					"expected_rev": {fmt.Sprint(allocation.Revision)}, "prompt": {" \n " + tc.prompt + " \t "}}
+				if tc.endpoint != "" {
+					query.Set("endpoint_type", tc.endpoint)
+				}
+				w := httptest.NewRecorder()
+				c, _ := gin.CreateTestContext(w)
+				c.Request = httptest.NewRequestWithContext(ctx, http.MethodGet, "/api/channel/test/"+fmt.Sprint(selected.Id)+"?"+query.Encode(), nil)
+				c.Params = gin.Params{{Key: "id", Value: fmt.Sprint(selected.Id)}}
+				c.Set("id", userID)
+				TestChannel(c)
+				require.Equal(t, http.StatusOK, w.Code)
+				require.True(t, gjson.Get(w.Body.String(), "success").Bool(), w.Body.String())
+			}
 			if tc.retry {
 				require.NoError(t, result.localErr)
 				assert.Equal(t, int32(2), calls.Load())
@@ -1953,6 +2423,19 @@ func TestChannelDiagnosticBusyRetryAndProductiveFailure(t *testing.T) {
 				assert.Equal(t, "/v1/responses", first.path)
 				assert.Equal(t, first.path, second.path)
 				assert.Equal(t, first.headers.Get("Authorization"), second.headers.Get("Authorization"), "the retry stays on its original key")
+				if tc.prompt != "" {
+					promptJSON, err := common.Marshal(tc.prompt)
+					require.NoError(t, err)
+					limit := ""
+					if tc.endpoint == "" {
+						limit = `,"max_output_tokens":16`
+					}
+					want := `{"model":"gpt-4.1","input":[{"role":"user","content":` + string(promptJSON) + `}],"stream":false` + limit + `}`
+					assert.Equal(t, "Bearer test-key-one", first.headers.Get("Authorization"))
+					assert.JSONEq(t, want, string(first.body))
+					assert.JSONEq(t, want, string(second.body), "the one safe replay retains its exact prompt and budget")
+					assert.Empty(t, requests)
+				}
 			} else {
 				require.Error(t, result.localErr)
 				assert.Equal(t, int32(1), calls.Load(), "never replay a productive or unclassified refusal")
@@ -1965,8 +2448,10 @@ func TestChannelDiagnosticBusyRetryAndProductiveFailure(t *testing.T) {
 			var logs []model.Log
 			require.NoError(t, model.LOG_DB.Where("channel_id = ? AND type = ?", selected.Id, model.LogTypeConsume).Find(&logs).Error)
 			if tc.usage {
-				assert.Equal(t, 10, result.promptTokens)
-				assert.Equal(t, 5, result.completionTokens)
+				if tc.prompt == "" {
+					assert.Equal(t, 10, result.promptTokens)
+					assert.Equal(t, 5, result.completionTokens)
+				}
 				require.Len(t, logs, 1)
 				assert.Equal(t, 10, logs[0].PromptTokens)
 				assert.Equal(t, 5, logs[0].CompletionTokens)

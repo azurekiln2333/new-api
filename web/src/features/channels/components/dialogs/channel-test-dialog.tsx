@@ -81,6 +81,7 @@ import {
   SheetTitle,
 } from '@/components/ui/sheet'
 import { Switch } from '@/components/ui/switch'
+import { Textarea } from '@/components/ui/textarea'
 import {
   Tooltip,
   TooltipContent,
@@ -270,6 +271,9 @@ const KEY_PAGE_SIZE = 100
 const BATCH_TEST_CONCURRENCY = 5
 const BATCH_TEST_DELAY_MS = 100
 const AUTO_TEST_KEY = 'auto'
+// Mirrors channelTestPromptMaxLength in controller/channel-test.go.
+const TEST_PROMPT_MAX_LENGTH = 4000
+const DEFAULT_TEST_PROMPT = 'hi'
 const KEY_CONFIGURATION_CHANGED =
   'Channel key configuration changed, reload and retry'
 
@@ -414,6 +418,7 @@ function ChannelTestDialogContent({
   >({})
   const [endpointType, setEndpointType] = useState('auto')
   const [isStreamTest, setIsStreamTest] = useState(true)
+  const [testPrompt, setTestPrompt] = useState(DEFAULT_TEST_PROMPT)
   const [selectedTestKey, setSelectedTestKey] = useState<KeyStatus | null>(null)
   const [testAllChannelModels, setTestAllChannelModels] = useState(false)
   const currentUser = useAuthStore((state) => state.auth.user)
@@ -673,6 +678,7 @@ function ChannelTestDialogContent({
     batchStopRequestedRef.current = true
     setEndpointType('auto')
     setIsStreamTest(true)
+    setTestPrompt(DEFAULT_TEST_PROMPT)
     setSelectedTestKey(null)
     setSelectedKeyPage(1)
     setLoadedKeyPages({})
@@ -696,6 +702,10 @@ function ChannelTestDialogContent({
     effectiveEndpointType
   )
   const effectiveStreamTest = !streamDisabled && isStreamTest
+  // Blank and unchanged input retain the server's endpoint-specific defaults.
+  const trimmedTestPrompt = testPrompt.trim()
+  const effectiveTestPrompt =
+    trimmedTestPrompt === DEFAULT_TEST_PROMPT ? '' : trimmedTestPrompt
   const diagnosticIdentity = useMemo(
     () =>
       JSON.stringify([
@@ -714,6 +724,7 @@ function ChannelTestDialogContent({
         selectedKeyStale,
         effectiveEndpointType,
         effectiveStreamTest,
+        effectiveTestPrompt,
         testAllChannelModels,
       ]),
     [
@@ -732,6 +743,7 @@ function ChannelTestDialogContent({
       selectedKeyStale,
       effectiveEndpointType,
       effectiveStreamTest,
+      effectiveTestPrompt,
       testAllChannelModels,
     ]
   )
@@ -1090,6 +1102,7 @@ function ChannelTestDialogContent({
             keyEntryId: testedKey?.id,
             expectedRev: testedKey?.rev,
             modelScope: testedKey && testAllChannelModels ? 'all' : undefined,
+            prompt: effectiveTestPrompt || undefined,
             silent,
             signal: controller.signal,
           },
@@ -1162,6 +1175,7 @@ function ChannelTestDialogContent({
       endpointSelectItems.length,
       effectiveEndpointType,
       effectiveStreamTest,
+      effectiveTestPrompt,
       markModelTesting,
       refreshChannelLists,
       t,
@@ -1753,6 +1767,38 @@ function ChannelTestDialogContent({
             </Popover>
           </div>
 
+          <div className='shrink-0 space-y-1'>
+            <Label htmlFor='channel-test-prompt'>{t('Test prompt')}</Label>
+            <Textarea
+              id='channel-test-prompt'
+              rows={2}
+              value={testPrompt}
+              disabled={isAnyTesting}
+              aria-describedby='channel-test-prompt-hint'
+              placeholder={t('Leave empty to send the default test message')}
+              onChange={(event) =>
+                setTestPrompt(
+                  [...event.target.value]
+                    .slice(0, TEST_PROMPT_MAX_LENGTH)
+                    .join('')
+                )
+              }
+              className='field-sizing-fixed h-12 max-h-12 min-h-9 resize-none font-mono text-xs'
+            />
+            <p
+              id='channel-test-prompt-hint'
+              className='text-muted-foreground text-xs'
+            >
+              {t('Default test message: {{prompt}}', {
+                prompt: DEFAULT_TEST_PROMPT,
+              })}
+              {' · '}
+              {t('{{count}}/{{max}} characters', {
+                count: [...testPrompt].length,
+                max: TEST_PROMPT_MAX_LENGTH,
+              })}
+            </p>
+          </div>
           <div className='flex min-h-0 flex-1 flex-col gap-2'>
             <div className='flex shrink-0 flex-wrap items-center gap-2'>
               {isBatchTesting ? (

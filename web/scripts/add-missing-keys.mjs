@@ -2947,6 +2947,78 @@ for (const locale of followUpTranslationLocales) {
   Object.assign(newKeys[locale], keyModelSyncTranslations[locale])
 }
 
+const channelTestPromptTranslations = {
+  en: {
+    'Test prompt': 'Test prompt',
+    'Default test message: {{prompt}}': 'Default test message: {{prompt}}',
+    'Leave empty to send the default test message':
+      'Leave empty to send the default test message',
+    '{{count}}/{{max}} characters': '{{count}}/{{max}} characters',
+    'The test prompt must be at most {{max}} characters':
+      'The test prompt must be at most {{max}} characters',
+  },
+  zh: {
+    'Test prompt': '测试提示词',
+    'Default test message: {{prompt}}': '默认测试消息：{{prompt}}',
+    'Leave empty to send the default test message': '留空则发送默认测试消息',
+    '{{count}}/{{max}} characters': '{{count}}/{{max}} 个字符',
+    'The test prompt must be at most {{max}} characters':
+      '测试提示词最多 {{max}} 个字符',
+  },
+  'zh-TW': {
+    'Test prompt': '測試提示詞',
+    'Default test message: {{prompt}}': '預設測試訊息：{{prompt}}',
+    'Leave empty to send the default test message': '留空則傳送預設測試訊息',
+    '{{count}}/{{max}} characters': '{{count}}/{{max}} 個字元',
+    'The test prompt must be at most {{max}} characters':
+      '測試提示詞最多 {{max}} 個字元',
+  },
+  fr: {
+    'Test prompt': 'Prompt de test',
+    'Default test message: {{prompt}}':
+      'Message de test par défaut : {{prompt}}',
+    'Leave empty to send the default test message':
+      'Laisser vide pour envoyer le message de test par défaut',
+    '{{count}}/{{max}} characters': '{{count}}/{{max}} caractères',
+    'The test prompt must be at most {{max}} characters':
+      'Le prompt de test est limité à {{max}} caractères',
+  },
+  ja: {
+    'Test prompt': 'テストプロンプト',
+    'Default test message: {{prompt}}':
+      'デフォルトのテストメッセージ: {{prompt}}',
+    'Leave empty to send the default test message':
+      '空欄の場合はデフォルトのテストメッセージを送信',
+    '{{count}}/{{max}} characters': '{{count}}/{{max}} 文字',
+    'The test prompt must be at most {{max}} characters':
+      'テストプロンプトは {{max}} 文字以内で入力してください',
+  },
+  ru: {
+    'Test prompt': 'Тестовый промпт',
+    'Default test message: {{prompt}}':
+      'Тестовое сообщение по умолчанию: {{prompt}}',
+    'Leave empty to send the default test message':
+      'Оставьте пустым для тестового сообщения по умолчанию',
+    '{{count}}/{{max}} characters': '{{count}}/{{max}} символов',
+    'The test prompt must be at most {{max}} characters':
+      'Длина тестового промпта не должна превышать {{max}} символов',
+  },
+  vi: {
+    'Test prompt': 'Prompt kiểm thử',
+    'Default test message: {{prompt}}':
+      'Tin nhắn kiểm thử mặc định: {{prompt}}',
+    'Leave empty to send the default test message':
+      'Để trống để gửi tin nhắn kiểm thử mặc định',
+    '{{count}}/{{max}} characters': '{{count}}/{{max}} ký tự',
+    'The test prompt must be at most {{max}} characters':
+      'Prompt kiểm thử chỉ được dài tối đa {{max}} ký tự',
+  },
+}
+
+for (const locale of followUpTranslationLocales) {
+  Object.assign(newKeys[locale], channelTestPromptTranslations[locale])
+}
+
 const keyConcurrencyTranslations = {
   en: {
     'Key concurrency limit': 'Key concurrency limit',

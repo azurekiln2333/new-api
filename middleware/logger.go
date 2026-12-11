@@ -37,8 +37,13 @@ func SetUpLogger(server *gin.Engine) {
 			if strings.HasPrefix(path, "/api/oauth/") || strings.HasPrefix(path, "/oauth/") {
 				path, _, _ = strings.Cut(path, "?")
 			} else if param.Request.URL.RawQuery != "" {
-				query := param.Request.URL.Query().Encode()
-				path = param.Request.URL.EscapedPath() + relaycommon.SanitizeURLForLog("?"+query)
+				query := param.Request.URL.Query()
+				if channelID, channelTest := strings.CutPrefix(param.Request.URL.Path, "/api/channel/test/"); channelTest && channelID != "" && !strings.Contains(channelID, "/") && query.Has("prompt") {
+					// Manual prompts are per-run input, including requests rejected
+					// before route handling. Redact the log copy, not the request.
+					query.Set("prompt", "***masked***")
+				}
+				path = param.Request.URL.EscapedPath() + relaycommon.SanitizeURLForLog("?"+query.Encode())
 			} else {
 				// param.Path keeps the query the request arrived with, including a
 				// credential a handler took out of it, as the Gemini API routes do
