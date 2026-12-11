@@ -73,23 +73,31 @@ export function ChannelQuickOptions(props: ChannelQuickOptionsProps) {
   const id = useId()
   const formContext = useFormContext<ChannelFormValues>()
   const form = props.form ?? formContext
-  const [passthrough, headerOverride, autoBan, modelCheck, websocket] =
-    useWatch({
-      control: form.control,
-      name: [
-        'pass_through_body_enabled',
-        'header_override',
-        'auto_ban',
-        'upstream_model_update_check_enabled',
-        'responses_websocket_enabled',
-      ],
-    })
+  const [
+    passthrough,
+    headerOverride,
+    autoBan,
+    modelCheck,
+    websocket,
+    noHealthProbes,
+  ] = useWatch({
+    control: form.control,
+    name: [
+      'pass_through_body_enabled',
+      'header_override',
+      'auto_ban',
+      'upstream_model_update_check_enabled',
+      'responses_websocket_enabled',
+      'no_health_probes',
+    ],
+  })
   const sensitiveDisabled = props.sensitiveLocked || props.disabled
   const setOption = (
     name:
       | 'pass_through_body_enabled'
       | 'upstream_model_update_check_enabled'
-      | 'responses_websocket_enabled',
+      | 'responses_websocket_enabled'
+      | 'no_health_probes',
     value: boolean
   ) => form.setValue(name, value, { shouldDirty: true, shouldValidate: true })
   // The header switch is a shortcut for the "*" rule in Request Header
@@ -155,6 +163,16 @@ export function ChannelQuickOptions(props: ChannelQuickOptionsProps) {
         shouldValidate: true,
       }),
     disabled: props.disabled,
+  })
+  options.push({
+    key: 'no-health-probes',
+    label: t('No health probes'),
+    description: t(
+      'Skip automatic and all-channel health tests and hide connection test actions'
+    ),
+    checked: noHealthProbes === true,
+    onCheckedChange: (value) => setOption('no_health_probes', value),
+    disabled: sensitiveDisabled,
   })
   if (props.modelFetchable ?? MODEL_FETCHABLE_TYPES.has(props.channelType)) {
     options.push({

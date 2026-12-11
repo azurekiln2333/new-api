@@ -253,6 +253,47 @@ func TestModelKeyRouteDatabaseMatrix(t *testing.T) {
 				assert.Empty(t, ModelKeyRouteRemainderFor("default", "remainder-model"))
 			})
 
+			t.Run("custom order precedes higher priority channels after priority changes", func(t *testing.T) {
+				const modelName = "custom-priority-model"
+				a := newModelKeyRouteTestChannel(t, "custom-priority-a", modelName, "default", 20, 1, 1)
+				b := newModelKeyRouteTestChannel(t, "custom-priority-b", modelName, "default", 10, 1, 1)
+				initial, err := GetModelKeyRouteOrder(modelName, "default")
+				require.NoError(t, err)
+				savedIDs := []int64{b.KeyEntryIDs[0], a.KeyEntryIDs[0]}
+				_, err = SaveModelKeyRouteOrder(modelName, "default", initial.Revision, savedIDs)
+				require.NoError(t, err)
+				c := newModelKeyRouteTestChannel(t, "custom-priority-c", modelName, "default", 200, 1, 1)
+				d := newModelKeyRouteTestChannel(t, "custom-priority-d", modelName, "default", 100, 1, 1)
+				defer func() { common.MemoryCacheEnabled = false }()
+				for _, changed := range []bool{false, true} {
+					newRefs := []KeyRouteRef{{ChannelID: c.Id, EntryID: c.KeyEntryIDs[0]}, {ChannelID: d.Id, EntryID: d.KeyEntryIDs[0]}}
+					if changed {
+						common.MemoryCacheEnabled = false
+						// Change priorities on saved and unsaved channels. Only the
+						// unsaved tail may reorder; the explicit b,a prefix is fixed.
+						for _, item := range []struct {
+							id       int
+							priority int64
+						}{{a.Id, 500}, {b.Id, -100}, {c.Id, 1000}, {d.Id, 2000}} {
+							require.NoError(t, db.Model(&Channel{}).Where("id = ?", item.id).Update("priority", item.priority).Error)
+						}
+						slices.Reverse(newRefs)
+					}
+					for _, memory := range []bool{false, true} {
+						common.MemoryCacheEnabled = memory
+						if memory {
+							require.NoError(t, ReloadChannelCache(t.Context()))
+						}
+						savedRefs := []KeyRouteRef{{ChannelID: b.Id, EntryID: savedIDs[0]}, {ChannelID: a.Id, EntryID: savedIDs[1]}}
+						assert.Equal(t, savedRefs, ModelKeyRouteFor("default", modelName), "custom order, changed=%t cache=%t", changed, memory)
+						assert.Equal(t, newRefs, ModelKeyRouteRemainderFor("default", modelName), "only unsaved channels use priority, changed=%t cache=%t", changed, memory)
+						order, err := GetModelKeyRouteOrder(modelName, "default")
+						require.NoError(t, err)
+						assert.Equal(t, []int64{savedIDs[0], savedIDs[1], newRefs[0].EntryID, newRefs[1].EntryID}, modelKeyRouteTestEntryIDs(order), "console matches routing, changed=%t cache=%t", changed, memory)
+					}
+				}
+			})
+
 			t.Run("new Keys retain replacement mapping in console and routing", func(t *testing.T) {
 				savedChannel := newModelKeyRouteTestChannel(t, "mapping-saved", "mapping-route-model", "default", 100, 1, 1)
 				initial, err := GetModelKeyRouteOrder("mapping-route-model", "default")

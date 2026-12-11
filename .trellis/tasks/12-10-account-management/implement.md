@@ -1,0 +1,57 @@
+# Implement — account management parent (dispatch plan for root)
+
+The children are planned: each has `prd.md`, `design.md` and `implement.md`. Root dispatches each child to a Pi as Pis free up, with the brief = `pi-rules.md` + the child's three files + the parent `prd.md` + the research file. Root does not wait for user approval. Root asks the user only for the two open decisions below, when the child reaches them.
+
+| Order | Child | Can start | Pi |
+|---|---|---|---|
+| 1 | `12-10-account-store` | in progress; `feat/account-store-20261211` | p2, coordinated by `wAC:pJ` |
+| 2 | `12-10-proxy-management` | now, branch on child 1 until it merges | `wAC:pS`, coordinated by `wAC:pR` |
+| 3 | `12-10-cpa-credentials` | backend steps 1–4 now; frontend after child 1 merges | `wAC:pT`, coordinated by `wAC:pR` |
+| 4 | `12-10-account-pool-channel` | steps 1–3 now; wiring after child 1 merges | `wAC:pW`, coordinated by `wAC:pR` |
+| 5 | `12-10-cpa-channel-binding` | after child 3 merges | `wAC:pT`, coordinated by `wAC:pR` |
+
+Merge order: child 1 → 2 → 3 → 4 → 5. Each merge triggers a release. Batch merges when several are green.
+
+Shared contract owned by child 1: `common/secret_box.go` (`SealSecret`/`OpenSecret`, requires stable `CRYPTO_SECRET`). Children 2–5 and `12-10-site-model-moderation` import it and never re-implement it.
+
+Open decisions (ask the user once, when reached; work continues meanwhile):
+- Child 4: platforms beyond Claude and Codex (default: none).
+- Child 5: turning on `routing.force-model-prefix` on production CPA (binding works without it, but exclusivity does not).
+
+Navigation (default, no question needed): Admin → Accounts and Admin → Proxies, root only, after Channels.
+
+Production precondition: the server must have a stable `CRYPTO_SECRET` (or `SESSION_SECRET`) set before accounts are created. Root checks the deployment env and tells the user if it is missing.
+
+## Dispatch checkpoint — 2026-12-11
+
+- User assigned children 2–5 to root `wAC:pR`; child 1 and R42 remain owned by root `wAC:pJ`. R45 moved to `wAC:pX`: report only, no product edits. After R45, pX reviews this line's PRs in fresh sessions.
+- Dedicated worktrees: `E:/MyNewProjects/Temp/new-api-proxy-management-20261211`, `new-api-cpa-credentials-20261211`, and `new-api-account-pool-20261211` under the same Temp directory. They started from child 1's branch at `8a72f842d`. Integrate the committed secret-box dependency when pJ releases its exact SHA; until then write independent tests and implementation. Never copy p2's uncommitted files.
+- Full briefs and preserved recovery sessions are outside the repository in `E:/MyNewProjects/Temp/new-api-account-root-20261211/`. Every brief includes pi-rules, parent requirements, child requirements/design/steps, and the research handoff.
+- Root owns Git writes, PRs, Actions, merge and release. Open each PR with its tests commit so Actions records the failing baseline before pushing implementation; feature-branch pushes alone do not trigger the existing CI workflow.
+- All product commands and verification run in GitHub Actions. New database tests must exercise real SQLite, MySQL and PostgreSQL, including released-schema upgrade and repeated migration. New UI specs explicitly cover desktop/375px and both themes.
+- Keep a herdr status wait active for each Pi. On wait return/timeout inspect all owned panes; handle idle, blocked, done, unknown, missing panes or upstream errors within five minutes. Preserve session and WIP before resets; restore sol/max and the complete brief.
+- Report to `wAC:pN` only when a PR merges, a release finishes, a user decision is needed, or a task has been blocked for over one hour; use one line with the outcome and PR/run ID.
+- Account-pool capacity must consume pJ's R42 shared Redis lease contract. It must not restore the old database drain gate or introduce another admission counter.
+
+## Session rotation and recovery — 2026-12-12
+
+- Root `wAC:pR` restored state from live panes, current task artifacts and RELEASED reports. All four owned Pi sessions were checkpointed, copied for preservation, reset with `/new`, restored to `newapi/gpt-6.1-sol` / `max`, and given the complete brief plus their checkpoint. Existing worktrees and product WIP remain in place. Checkpoints and full briefs are in `E:/MyNewProjects/Temp/new-api-reset-20261212/`, named `pS`, `pT`, `pW` and `pX`. Old session files are not used to resume work.
+- Rotate each Pi after two hours or 80 turns, whichever comes first. Save task, worktree, file hashes, SHA, RELEASED slices and next action before resetting; if the Pi cannot write, root writes the checkpoint from the pane and Git state. A 401 triggers immediate rotation; for 503/socket errors wait 60 seconds before continuing, and rotate after three consecutive instances. Resume the existing work rather than starting over.
+- Current hosted baselines: child 2 PR #102 (`a3c82b6f6`, run `48830569353`) and child 3 PR #101 (`32a5a2b41`, run `48829892888`) have the expected missing-implementation compile failures. Child 4's RELEASED Codex contract tests were pushed as `65ee071a2` in draft PR #104; run `48844768690` records its baseline. Existing frontend/Playwright passes on backend-only test commits are not acceptance evidence for the unfinished new pages.
+- Child 1 remains pJ/p2-owned. Shared secret-box implementation `b94f2d154` is already integrated; pJ commits the frozen account/CAS/parser priority slice before downstream integration. Child 4 requires p4's formal global account-pool identity and lease API, with p5 reviewing the same account shared across channels and gateways.
+
+## Hosted integration checkpoint — 2026-12-12 02:35 +08:00
+
+- Child 1's committed priority implementation is `20909b587`, following tests `7f6f7b7e3`. Root integrated it into child 3 (`eed7a843a`, PR #101) and child 4 (`154d1af82`, PR #104), preserving their unreleased WIP. Child 2 will integrate after its overlapping model registration and migration probe are released. Follow-up escrow/UI work remains owned by pJ/p2.
+- Child 4's tests `65ee071a2` produced the expected missing `CredentialProvider` / `RefreshCodexCredential` errors in completed backend job `150194029663` of run `48844768690`; later pushes canceled the other unfinished jobs. The four RELEASED implementation files were checked against their hashes and pushed as `6f1547b00`. Step 3 refresh files remain unreleased.
+- Child 4 run `48846939181` passes the Codex package tests but fails service compilation at child 1's `service/account_data_test.go:73` (pointer passed to a value parameter), and flags formatting in four child 1 files. pJ owns both fixes; root has supplied the actual job log and Actions formatter patch and will integrate the formal fix SHA. No local product commands were run.
+- Child 2's added regression for zero/negative proxy mutation IDs was released, reviewed, and pushed separately as `96baf7c7d` in PR #102; five model/migration implementation paths remain WIP.
+- All four current Pi sessions have individually measured requests above 600,000 input plus cache-read tokens. This evidence comes from the current session usage records, not cumulative terminal counters or old sessions. All four remain active; R45 is still a read-only report in progress.
+
+## Formal dependency and lease contract checkpoint — 2026-12-12 02:53 +08:00
+
+- Child 1's formal fix `c540733cc` corrects the import test value argument and applies the Actions formatter patch; its production API is unchanged. Root merged and pushed it into child 3 as `3ee4414eb` (PR #101, run `48850661250`) and child 4 as `072b78a99` (PR #104, run `48850764334`), preserving all unreleased work. Both new runs are still pending; no green result is claimed.
+- Child 2's `96baf7c7d` test increment has actual missing-implementation red in run `48847921640`, backend job `150205305723`. The log is preserved outside the repository as `new-api-reset-20261212/pr102-96baf-backend.log`; model and migration implementation remains unreleased.
+- p4 released the global-account addendum in external `r42-lease-contract.md`. One canonical Redis ZSET `new-api:capacity:{leases}:owners:v3` owns each attempt's channel/pool/entry/account vector. `account:<Account.Id>` is global across channel bindings and gateways. pW uses either `WithAccountCapacitySelection` before the existing acquisition or the explicit `AcquireAllocationAccountCapacity` alternative, never both; samples use `ReadAccountConcurrency` over the same owners. p4 still owns implementation; pJ integrates the formal Account dependency into R42.
+- Root prepared child 4's explicit three-dialect `TestAccountPool` selector with real Redis and race coverage in its dedicated worktree. It will be committed with the released tests before implementation. Child 3 adds its explicit `TEST_CPA_DIALECT` loop and same-router concurrency regression: distinct auth indexes can wait for the shared send permit, and transient busy does not enter the negative cache.
+- After another upstream error, pX was checkpointed and reset at 02:39:48, restored to sol/max, and given the full brief plus checkpoint. Its new session is `01a26667-7d93-7183-84ff-64eb9a764407`; old session token measurements do not apply. R45 retains its draft evidence and remains unreleased. All four owned panes are working; their background herdr waits remain active.

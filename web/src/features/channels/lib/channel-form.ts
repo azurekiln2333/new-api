@@ -18,6 +18,7 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { z } from 'zod'
 
+import channel429AvoidLimits from '../../../../../relaykit/dto/channel_429_avoid.json'
 import {
   CLAUDE_FIELD_PASSTHROUGH_TYPES,
   CHANNEL_TYPE_NEW_API,
@@ -324,7 +325,11 @@ export const channelFormSchema = z
     model_id_case_insensitive: z
       .enum(['inherit', 'enabled', 'disabled'])
       .optional(),
+    no_health_probes: z.boolean().optional(),
     deny_goal: z.boolean().optional(),
+    avoid_after_429_enabled: z.boolean().optional(),
+    avoid_after_429_threshold: z.number().optional(),
+    avoid_after_429_cooldown_seconds: z.number().optional(),
     system_prompt: z.string().optional(),
     system_prompt_override: z.boolean().optional(),
     // Type-specific settings (stored in settings JSON)
@@ -358,6 +363,36 @@ export const channelFormSchema = z
       .optional(),
   })
   .superRefine((data, ctx) => {
+    if (data.avoid_after_429_enabled) {
+      const threshold =
+        data.avoid_after_429_threshold ??
+        channel429AvoidLimits.threshold_default
+      if (
+        !Number.isInteger(threshold) ||
+        threshold < channel429AvoidLimits.threshold_min ||
+        threshold > channel429AvoidLimits.threshold_max
+      ) {
+        addRequiredIssue(
+          ctx,
+          'avoid_after_429_threshold',
+          'Upstream 429 threshold must be 1 or 2'
+        )
+      }
+      const seconds =
+        data.avoid_after_429_cooldown_seconds ??
+        channel429AvoidLimits.cooldown_default
+      if (
+        !Number.isInteger(seconds) ||
+        seconds < channel429AvoidLimits.cooldown_min ||
+        seconds > channel429AvoidLimits.cooldown_max
+      ) {
+        addRequiredIssue(
+          ctx,
+          'avoid_after_429_cooldown_seconds',
+          '429 cooldown must be an integer between 1 and 86400 seconds'
+        )
+      }
+    }
     const poolLines = (data.base_urls ?? '')
       .split(/\r?\n/)
       .filter((line) => line.trim())
@@ -631,7 +666,11 @@ export const CHANNEL_FORM_DEFAULT_VALUES: ChannelFormValues = {
   pass_through_body_enabled: false,
   responses_websocket_enabled: false,
   model_id_case_insensitive: 'inherit',
+  no_health_probes: false,
   deny_goal: false,
+  avoid_after_429_enabled: false,
+  avoid_after_429_threshold: channel429AvoidLimits.threshold_default,
+  avoid_after_429_cooldown_seconds: channel429AvoidLimits.cooldown_default,
   system_prompt: '',
   system_prompt_override: false,
   // Type-specific settings
@@ -692,7 +731,11 @@ export function transformChannelToFormDefaults(
     pass_through_body_enabled: false,
     responses_websocket_enabled: false,
     model_id_case_insensitive: 'inherit' as 'inherit' | 'enabled' | 'disabled',
+    no_health_probes: false,
     deny_goal: false,
+    avoid_after_429_enabled: false,
+    avoid_after_429_threshold: channel429AvoidLimits.threshold_default,
+    avoid_after_429_cooldown_seconds: channel429AvoidLimits.cooldown_default,
     system_prompt: '',
     system_prompt_override: false,
   }
@@ -735,7 +778,15 @@ export function transformChannelToFormDefaults(
         responses_websocket_enabled:
           parsed.responses_websocket_enabled === true,
         model_id_case_insensitive: 'inherit',
+        no_health_probes: parsed.no_health_probes === true,
         deny_goal: parsed.deny_goal === true,
+        avoid_after_429_enabled: parsed.avoid_after_429_enabled === true,
+        avoid_after_429_threshold:
+          parsed.avoid_after_429_threshold ??
+          channel429AvoidLimits.threshold_default,
+        avoid_after_429_cooldown_seconds:
+          parsed.avoid_after_429_cooldown_seconds ??
+          channel429AvoidLimits.cooldown_default,
         system_prompt: parsed.system_prompt || '',
         system_prompt_override: parsed.system_prompt_override || false,
       }
@@ -919,7 +970,17 @@ export function buildSettingJSON(formData: ChannelFormValues): string {
     thinking_to_content: formData.thinking_to_content || false,
     proxy: formData.proxy?.trim() || '',
     pass_through_body_enabled: formData.pass_through_body_enabled === true,
+    no_health_probes: formData.no_health_probes === true,
     deny_goal: formData.deny_goal === true,
+    // Legacy settings acquire no new opt-in fields.
+    avoid_after_429_enabled:
+      formData.avoid_after_429_enabled === true ? true : undefined,
+    avoid_after_429_threshold: formData.avoid_after_429_enabled
+      ? formData.avoid_after_429_threshold
+      : undefined,
+    avoid_after_429_cooldown_seconds: formData.avoid_after_429_enabled
+      ? formData.avoid_after_429_cooldown_seconds
+      : undefined,
     // A plugin channel shows the switch only when its plugin can serve it.
     responses_websocket_enabled:
       (supportsResponsesWebSocket(formData.type) ||

@@ -1070,12 +1070,13 @@ export async function setMultiKeyName(params: {
   }>
 }
 
-/** Save or clear the stable remark for one allocation. */
+/** Save the stable remark and optional disabled reason without changing status. */
 export async function setMultiKeyRemark(params: {
   channelId: number
   keyEntryId: string
   expectedRev: number
   remark: string
+  reason?: string
 }): Promise<{
   success: boolean
   message?: string
@@ -1084,6 +1085,7 @@ export async function setMultiKeyRemark(params: {
     key_entry_id: string
     rev: number
     remark: string
+    reason?: string
   }
 }> {
   return manageMultiKeys({
@@ -1092,6 +1094,7 @@ export async function setMultiKeyRemark(params: {
     key_entry_id: params.keyEntryId,
     expected_rev: params.expectedRev,
     remark: params.remark,
+    ...(params.reason !== undefined ? { reason: params.reason } : {}),
   }) as Promise<{
     success: boolean
     message?: string
@@ -1100,6 +1103,7 @@ export async function setMultiKeyRemark(params: {
       key_entry_id: string
       rev: number
       remark: string
+      reason?: string
     }
   }>
 }

@@ -574,6 +574,207 @@ func TestSelectChannelsForAutomaticTestScheduledSkipsManualDisabled(t *testing.T
 	require.Equal(t, 2, selected[1].Id)
 }
 
+func TestSelectChannelsForAutomaticTestSkipsHealthProbeOptOut(t *testing.T) {
+	for _, mode := range []string{
+		operation_setting.ChannelTestModeScheduledAll,
+		operation_setting.ChannelTestModeAutoBanOnly,
+		operation_setting.ChannelTestModePassiveRecovery,
+	} {
+		t.Run(mode, func(t *testing.T) {
+			status := common.ChannelStatusEnabled
+			if mode == operation_setting.ChannelTestModePassiveRecovery {
+				status = common.ChannelStatusAutoDisabled
+			}
+			channels := []*model.Channel{
+				{Id: 1, Status: status, AutoBan: common.GetPointer(1), Setting: common.GetPointer(`{"no_health_probes":true}`)},
+				{Id: 2, Status: status, AutoBan: common.GetPointer(1), Setting: common.GetPointer(`{"no_health_probes":false}`)},
+				{Id: 3, Status: status, AutoBan: common.GetPointer(1)},
+			}
+
+			selected := selectChannelsForAutomaticTest(channels, mode)
+
+			require.Len(t, selected, 2)
+			assert.Equal(t, 2, selected[0].Id)
+			assert.Equal(t, 3, selected[1].Id)
+		})
+	}
+}
+
+func TestChannelUpdateHealthProbeOptOutSkipsScheduledAndManualTasks(t *testing.T) {
+	userID := setupChannelDiagnosticRequests(t)
+	monitor := operation_setting.GetMonitorSetting()
+	previousMonitor := *monitor
+	t.Setenv("CHANNEL_TEST_ENABLED", "true")
+	t.Setenv("CHANNEL_TEST_FREQUENCY", "")
+	previousDisable, previousInterval := common.AutomaticDisableChannelEnabled, common.RequestInterval
+	common.AutomaticDisableChannelEnabled, common.RequestInterval = false, 0
+	t.Cleanup(func() {
+		*monitor = previousMonitor
+		common.AutomaticDisableChannelEnabled, common.RequestInterval = previousDisable, previousInterval
+	})
+	common.MemoryCacheEnabled = true
+	var calls atomic.Int32
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		calls.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, channelDiagnosticChatReply)
+	}))
+	t.Cleanup(upstream.Close)
+	channel := &model.Channel{
+		Type: constant.ChannelTypeOpenAI, Name: t.Name(), Key: "health-probe-key",
+		Models: "gpt-4.1", Group: "default", Status: common.ChannelStatusEnabled,
+		BaseURL: &upstream.URL, AutoBan: common.GetPointer(1),
+		Setting: common.GetPointer(`{"supported_endpoints":["chat"],"max_concurrent_requests":1}`),
+	}
+	require.NoError(t, channel.Insert())
+	t.Cleanup(func() { require.NoError(t, channel.Delete()) })
+	require.NoError(t, model.ReloadChannelCache(t.Context()))
+	initial, err := model.GetChannelById(channel.Id, true)
+	require.NoError(t, err)
+
+	for _, step := range []struct {
+		name   string
+		optOut *bool
+	}{
+		{name: "legacy default"},
+		{name: "opted out", optOut: common.GetPointer(true)},
+		{name: "restored", optOut: common.GetPointer(false)},
+	} {
+		t.Run(step.name, func(t *testing.T) {
+			if step.optOut != nil {
+				setting := fmt.Sprintf(`{"supported_endpoints":["chat"],"max_concurrent_requests":1,"no_health_probes":%t}`, *step.optOut)
+				body, err := common.Marshal(map[string]any{"id": channel.Id, "setting": setting})
+				require.NoError(t, err)
+				response := putUpdateChannel(t, userID, common.RoleRootUser, string(body))
+				var saved struct{ Success bool }
+				require.NoError(t, common.Unmarshal(response.Body.Bytes(), &saved))
+				require.True(t, saved.Success, response.Body.String())
+			}
+			stored, err := model.GetChannelById(channel.Id, true)
+			require.NoError(t, err)
+			cached, err := model.CacheGetChannel(channel.Id)
+			require.NoError(t, err)
+			assert.Equal(t, stored.Setting, cached.Setting, "the saved setting must publish before the response")
+			assert.Equal(t, initial.KeyEntryIDs, stored.KeyEntryIDs)
+			assert.Equal(t, initial.KeyEntryRevisions, stored.KeyEntryRevisions)
+			assert.Equal(t, initial.Key, stored.Key)
+			assert.Equal(t, initial.Status, stored.Status)
+			assert.Equal(t, initial.AutoBan, stored.AutoBan)
+			assert.Equal(t, initial.UsedQuota, stored.UsedQuota)
+			for _, memoryCache := range []bool{true, false} {
+				common.MemoryCacheEnabled = memoryCache
+				selected, err := model.GetRandomSatisfiedChannel("default", "gpt-4.1", 0, nil)
+				require.NoError(t, err)
+				require.NotNil(t, selected, "health opt-out must not remove real routing eligibility")
+				assert.Equal(t, channel.Id, selected.Id)
+			}
+			common.MemoryCacheEnabled = true
+
+			for _, mode := range []string{
+				operation_setting.ChannelTestModeScheduledAll,
+				operation_setting.ChannelTestModeAutoBanOnly,
+				operation_setting.ChannelTestModePassiveRecovery,
+				"manual all",
+			} {
+				t.Run(mode, func(t *testing.T) {
+					status := common.ChannelStatusEnabled
+					if mode == operation_setting.ChannelTestModePassiveRecovery {
+						status = common.ChannelStatusAutoDisabled
+					}
+					_, err := model.UpdateChannelStatusAtomic(channel.Id, status, "health probe fixture")
+					require.NoError(t, err)
+					monitor.ChannelTestMode = mode
+					handler := channelTestHandler{}
+					require.True(t, handler.Enabled(), "global automatic health testing is enabled")
+					var task *model.SystemTask
+					if mode == "manual all" {
+						// Manual Test all must force the full set, independently of the scheduled mode.
+						monitor.ChannelTestMode = operation_setting.ChannelTestModePassiveRecovery
+						recorder := httptest.NewRecorder()
+						c, _ := gin.CreateTestContext(recorder)
+						c.Request = httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/channel/test", nil)
+						TestAllChannels(c)
+						require.Equal(t, http.StatusOK, recorder.Code)
+						task, err = model.GetActiveSystemTask(model.SystemTaskTypeChannelTest)
+					} else {
+						task, err = model.CreateSystemTask(handler.Type(), handler.NewPayload(), nil)
+					}
+					require.NoError(t, err)
+					require.NotNil(t, task)
+					claimed, acquired, err := model.ClaimSystemTask(task.ID, handler.Type(), "probe-opt-out-runner", common.GetTimestamp()+60)
+					require.NoError(t, err)
+					require.True(t, acquired)
+					calls.Store(0)
+					handler.Run(t.Context(), claimed, "probe-opt-out-runner")
+					finished, err := model.GetSystemTaskByTaskID(task.TaskID)
+					require.NoError(t, err)
+					require.NotNil(t, finished)
+					require.Equal(t, model.SystemTaskStatusSucceeded, finished.Status, finished.Error)
+					var summary channelTestSummary
+					require.NoError(t, common.UnmarshalJsonStr(finished.Result, &summary))
+					if step.optOut != nil && *step.optOut {
+						assert.Zero(t, calls.Load(), "an opted-out channel must never reach upstream")
+						assert.Equal(t, channelTestSummary{}, summary)
+					} else {
+						assert.Equal(t, int32(1), calls.Load())
+						assert.Equal(t, channelTestSummary{Tested: 1, Succeeded: 1}, summary)
+					}
+					current, err := model.GetChannelById(channel.Id, true)
+					require.NoError(t, err)
+					assert.Equal(t, status, current.Status)
+					assert.Equal(t, initial.UsedQuota, current.UsedQuota)
+					_, err = model.UpdateChannelStatusAtomic(channel.Id, common.ChannelStatusEnabled, "health probe fixture reset")
+					require.NoError(t, err)
+				})
+			}
+		})
+	}
+}
+
+func TestChannelDiagnosticHealthProbeOptOutRechecksAdmittedPolicy(t *testing.T) {
+	userID := setupChannelDiagnosticRequests(t)
+	var calls atomic.Int32
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		calls.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, channelDiagnosticChatReply)
+	}))
+	t.Cleanup(upstream.Close)
+	channel := &model.Channel{
+		Type: constant.ChannelTypeOpenAI, Name: t.Name(), Key: "admitted-probe-key",
+		Models: "gpt-4.1", Group: "default", Status: common.ChannelStatusEnabled,
+		BaseURL: &upstream.URL, Setting: common.GetPointer(`{"max_concurrent_requests":1,"supported_endpoints":["chat"]}`),
+	}
+	require.NoError(t, channel.Insert())
+	t.Cleanup(func() { require.NoError(t, channel.Delete()) })
+	// The worker selected this pre-edit snapshot, then admission reloads the saved opt-out.
+	snapshot, err := model.GetChannelById(channel.Id, true)
+	require.NoError(t, err)
+	body, err := common.Marshal(map[string]any{
+		"id": channel.Id, "setting": `{"max_concurrent_requests":1,"supported_endpoints":["chat"],"no_health_probes":true}`,
+	})
+	require.NoError(t, err)
+	response := putUpdateChannel(t, userID, common.RoleRootUser, string(body))
+	var saved struct{ Success bool }
+	require.NoError(t, common.Unmarshal(response.Body.Bytes(), &saved))
+	require.True(t, saved.Success, response.Body.String())
+	summary := testChannelForHealthCheck(t.Context(), snapshot, userID, true, 10000)
+	assert.Equal(t, channelTestSummary{}, summary)
+	assert.Zero(t, calls.Load(), "post-admission reload must honor the newer opt-out")
+	current, err := model.GetChannelById(channel.Id, true)
+	require.NoError(t, err)
+	assert.Zero(t, current.TestTime, "skipping must not fabricate a last-tested result")
+	assert.Zero(t, current.ResponseTime)
+	sample := service.ReadChannelConcurrency(t.Context(), []int{channel.Id})[channel.Id]
+	require.NotNil(t, sample.Current)
+	assert.Zero(t, *sample.Current, "a skipped admitted probe must release its capacity")
+	// Deliberate manual diagnostics remain available through their existing server path.
+	result := testChannel(t.Context(), current, userID, "gpt-4.1", "openai", false, -1)
+	require.NoError(t, result.localErr)
+	require.Nil(t, result.newAPIError)
+	assert.Equal(t, int32(1), calls.Load())
+}
+
 func TestSelectChannelsForAutomaticTestAutoBanOnlyUsesEligibleChannels(t *testing.T) {
 	autoBanEnabled := 1
 	autoBanDisabled := 0
