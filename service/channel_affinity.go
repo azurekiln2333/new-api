@@ -58,6 +58,7 @@ type channelAffinityMeta struct {
 	KeySourcePath  string
 	KeyHint        string
 	KeyFingerprint string
+	ProducerScope  []string
 	UsingGroup     string
 	ModelName      string
 	RequestPath    string
@@ -562,21 +563,20 @@ func ApplyChannelAffinityOverrideTemplate(c *gin.Context, paramOverride map[stri
 	return mergedParam, true
 }
 
-func GetPreferredChannelByAffinity(c *gin.Context, modelName string, usingGroup string) (int, bool) {
+// matchChannelAffinityRule resolves the configured scope without consulting the
+// channel-only cache. Durable Responses producer affinity uses the same rule.
+func matchChannelAffinityRule(c *gin.Context, modelName, usingGroup string) (channelAffinityMeta, string, string, bool) {
 	setting := operation_setting.GetChannelAffinitySetting()
-	state := RequestPolicy(c)
 	if setting == nil || !setting.Enabled {
-		return 0, false
+		return channelAffinityMeta{}, "", "", false
 	}
-	path := ""
-	if c != nil && c.Request != nil && c.Request.URL != nil {
-		path = c.Request.URL.Path
-	}
-	userAgent := ""
+	path, userAgent := "", ""
 	if c != nil && c.Request != nil {
 		userAgent = c.Request.UserAgent()
+		if c.Request.URL != nil {
+			path = c.Request.URL.Path
+		}
 	}
-
 	for _, rule := range setting.Rules {
 		if !matchAnyRegexCached(rule.ModelRegex, modelName) {
 			continue
@@ -596,6 +596,20 @@ func GetPreferredChannelByAffinity(c *gin.Context, modelName string, usingGroup 
 				break
 			}
 		}
+		if affinityValue == "" && c != nil && c.Request != nil && path == "/v1/responses" && c.Request.Method == "POST" &&
+			slices.ContainsFunc(rule.KeySources, func(source operation_setting.ChannelAffinityKeySource) bool {
+				return source.Type == "gjson" && source.Path == "prompt_cache_key"
+			}) {
+			// Codex can resume using only its session/thread header. This is a
+			// fallback within the same matched rule, never a new implicit rule
+			// or an override of an administrator's configured source value.
+			for _, header := range []string{"Session_id", "Session-Id", "Thread_id", "Thread-Id"} {
+				if affinityValue = strings.TrimSpace(c.GetHeader(header)); affinityValue != "" {
+					usedSource = operation_setting.ChannelAffinityKeySource{Type: "request_header", Key: header}
+					break
+				}
+			}
+		}
 		if affinityValue == "" {
 			continue
 		}
@@ -609,40 +623,57 @@ func GetPreferredChannelByAffinity(c *gin.Context, modelName string, usingGroup 
 		}
 		cacheKeySuffix := buildChannelAffinityCacheKeySuffix(rule, modelName, usingGroup, affinityValue)
 		cacheKeyFull := channelAffinityCacheNamespace + ":" + cacheKeySuffix
-		state.SessionMode, state.SessionModeSource = EffectiveSessionMode(setting, rule)
-		state.RuleName = rule.Name
-		setChannelAffinityContext(c, channelAffinityMeta{
+		mode, source := EffectiveSessionMode(setting, rule)
+		scope := []string{"responses-producer-v1"}
+		if rule.IncludeRuleName {
+			scope = append(scope, "rule", rule.Name)
+		}
+		if rule.IncludeModelName {
+			scope = append(scope, "model", modelName)
+		}
+		if rule.IncludeUsingGroup {
+			scope = append(scope, "group", usingGroup)
+		}
+		scope = append(scope, "session", affinityValue)
+		return channelAffinityMeta{
 			CacheKey:       cacheKeyFull,
 			TTLSeconds:     ttlSeconds,
 			RuleName:       rule.Name,
-			SkipRetry:      state.SessionMode == "strict",
+			SkipRetry:      mode == "strict",
 			ParamTemplate:  cloneStringAnyMap(rule.ParamOverrideTemplate),
 			KeySourceType:  strings.TrimSpace(usedSource.Type),
 			KeySourceKey:   strings.TrimSpace(usedSource.Key),
 			KeySourcePath:  strings.TrimSpace(usedSource.Path),
 			KeyHint:        buildChannelAffinityKeyHint(affinityValue),
 			KeyFingerprint: affinityFingerprint(affinityValue),
+			ProducerScope:  scope,
 			UsingGroup:     usingGroup,
 			ModelName:      modelName,
 			RequestPath:    path,
-		})
+		}, mode, source, true
+	}
+	return channelAffinityMeta{}, "", "", false
+}
 
-		state.AddEvent(PolicyEvent{Decision: PolicyDecision{Action: "match", Reason: "session_rule_matched", Source: "session_rule"}})
-		if state.SessionMode == "off" {
-			return 0, false
-		}
-		cache := getChannelAffinityCache()
-		channelID, found, err := cache.Get(cacheKeySuffix)
-		if err != nil {
-			common.SysError(common.LogText("channel affinity cache get failed: key=%s, err=%v", cacheKeyFull, err))
-			return 0, false
-		}
-		if found {
-			return channelID, true
-		}
+func GetPreferredChannelByAffinity(c *gin.Context, modelName string, usingGroup string) (int, bool) {
+	meta, mode, source, matched := matchChannelAffinityRule(c, modelName, usingGroup)
+	if !matched {
 		return 0, false
 	}
-	return 0, false
+	state := RequestPolicy(c)
+	state.SessionMode, state.SessionModeSource, state.RuleName = mode, source, meta.RuleName
+	setChannelAffinityContext(c, meta)
+	state.AddEvent(PolicyEvent{Decision: PolicyDecision{Action: "match", Reason: "session_rule_matched", Source: "session_rule"}})
+	if mode == "off" {
+		return 0, false
+	}
+	cache := getChannelAffinityCache()
+	channelID, found, err := cache.Get(meta.CacheKey)
+	if err != nil {
+		common.SysError(common.LogText("channel affinity cache get failed: key=%s, err=%v", meta.CacheKey, err))
+		return 0, false
+	}
+	return channelID, found
 }
 
 func ShouldSkipRetryAfterChannelAffinityFailure(c *gin.Context) bool {

@@ -40,6 +40,7 @@ func OaiResponsesHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http
 	info.ObserveResponseModel(responsesResponse.Model)
 	responseBody = rewriteSGLangResponsesCreatedAt(info, responseBody, "created_at", responsesResponse.CreatedAt)
 
+	service.ObserveResponsesEncryptedOutput(c, responseBody)
 	// 写入新的 response body
 	service.IOCopyBytesGracefully(c, resp, responseBody)
 
@@ -125,6 +126,7 @@ func OaiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 				return
 			}
 		}
+		service.ObserveResponsesEncryptedOutput(c, common.StringToByteSlice(data))
 		// Usage is an upstream fact. Observe before any downstream write can
 		// fail, including releasing held framing. Normalize error aliases for
 		// the accumulator's terminal usage and tool accounting path.
@@ -315,7 +317,12 @@ func responsesStreamFailure(event dto.ResponsesStreamResponse, raw string, upstr
 		message = "upstream stream failed before any output"
 	}
 	rejection := service.ClassifyUpstreamError(code, errorType, message)
-	return types.WithOpenAIError(types.OpenAIError{Code: code, Type: errorType, Message: message}, service.UpstreamRejectionStatusCode(rejection), types.ErrOptionWithUpstreamStatusCode(upstreamStatusCode))
+	status := service.UpstreamRejectionStatusCode(rejection)
+	failure := types.WithOpenAIError(types.OpenAIError{Code: code, Type: errorType, Message: message}, status, types.ErrOptionWithUpstreamStatusCode(upstreamStatusCode))
+	if service.IsResponsesEncryptedContentError(failure) {
+		failure.StatusCode = http.StatusBadRequest
+	}
+	return failure
 }
 
 // responsesStreamTruncation reports a stream that ended without its terminal
