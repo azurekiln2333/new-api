@@ -43,8 +43,20 @@ Reference: `D:/My2KProjects/cnb2api-panel/src/{app,registration-relay,store}.mjs
   - Rotating an account's `registrationToken` immediately invalidates the old token.
   - Audit every workspace exchange and token rotation in `audit_logs` (recording `account_id`, `org`, and sanitized endpoint host — NEVER logging `X-Reg-Token`, `apiKey`, or `cnbToken`).
 
-### M4. Follow-Up Native Quota Sync & Pool Relay Integration
-- Connect imported `cnb`, `codearts`, `codebuddy`, and `zcode` credentials to their native quota/refresh/checkin/wake adapters and `account_pool` channel routing (reading `.agents/rules/billing.md` before any relay billing/usage changes), enabling full retirement of the standalone `*2api` panels.
+### M4. Native OAuth / Interactive Login Flows for All `*2api` Providers (Single-Binary Consolidation for 2C2G)
+Plug all 4 `*2api` interactive authorization flows directly into `new-api`'s unified Go enrollment engine (`/api/account/oauth/{start,poll,complete}` shared with `12-12-sub2api-pool-platforms-and-antiban`), eliminating the need to keep separate Node/Python/Go `*2api` services running on the 2C2G server:
+
+1. **CodeArts (`codearts2api` — `D:/My2KProjects/codearts2api/internal/server/oauth.go` & `internal/upstream/dpop.go`)**
+   - **Mode**: Ticket + PKCE + ES256 DPoP keypair generated server-side (15-min single-use TTL); return browser authorize URL; backend polls `snap-manager` AND supports manual paste-authorization-code fallback (`complete`); persist `client_id`, `code_verifier`, and `dpop_private_key` encrypted with the issued STS credentials.
+2. **CodeBuddy (`codebuddy2api` — `D:/My2KProjects/codebuddy2api-main/codebuddy2api/app/auth_oauth.py` & `platform2api/src/adapters/codebuddy.mjs:265-297`)**
+   - **Mode**: Supports both **CN (`cn`)** and **International (`intl`)** sites: ① Browser/Device OAuth (`start` returns `verification_uri` + `flowId` -> `poll` exchanges and saves credentials), ② direct **Refresh Token exchange** (`X-Refresh-Token` -> full access/refresh token payload).
+3. **ZCode (`zcode2api` — `D:/My2KProjects/zcode2api/ZCode2api/{zcgw-oidc,zcgw-coding,zcgw-fingerprint}.mjs` & `platform2api/src/adapters/zcode.mjs:238-324`)**
+   - **Mode**: Supports both **BigModel (`cn`)** and **Z.AI (`intl`)**: ① Browser OAuth (`start` returns `authorizeUrl` + `flowId` -> auto `poll` + manual paste-callback-URL `complete`/redeem fallback), ② direct **JWT / OAuth access token paste** with automatic upstream customer profile & plan discovery and per-account isolated device fingerprint derivation.
+4. **CNB (`cnb2api` — `D:/My2KProjects/cnb2api-panel/src/app.mjs:401-431` & `platform2api/src/adapters/cnb.mjs:263-375`)**
+   - **Mode**: Guided workspace enrollment wizard: collect org/repo/proxyKey/cnbToken -> create CNB account & issue one-time `registrationToken` -> display workspace env snippet & poll until the CNB workspace calls back `POST /ops/register` (M3) -> run probe to confirm healthy.
+
+### M5. Native Quota Sync, Check-in & Pool Relay Integration
+- Connect imported and OAuth-enrolled `cnb`, `codearts`, `codebuddy`, and `zcode` credentials to their native Go quota/refresh/checkin/wake adapters and `account_pool` channel routing (reading `.agents/rules/billing.md` before any relay billing/usage changes), allowing all standalone `*2api` containers (`cnb2api-panel`, `codearts2api`, `codebuddy2api`, `zcode2api`, `platform2api`) to be shut down cleanly to free 2C2G RAM & CPU.
 
 ## Hard Constraints
 
@@ -58,4 +70,5 @@ Reference: `D:/My2KProjects/cnb2api-panel/src/{app,registration-relay,store}.mjs
 - [ ] M1: Synthetic credential fixtures from `cnb2api-panel`, `codearts2api` (`codearts-*.json`), `codebuddy2api` (`*.info`), `zcode2api` (`accounts.json`), and `platform2api` import cleanly with partial-success reporting, encrypted storage, and masked display.
 - [ ] M2: CNB Credentials view renders **one card per organization** with aggregated org credits/core-hours quota and nested workspace rows + quick actions (desktop + 375px, light + dark).
 - [ ] M3: `POST /ops/register`, `POST /ops/register/:account_id`, and `POST /register` authenticate `X-Reg-Token` in constant time, reject invalid/SSRF URIs, atomically exchange the workspace `endpoint`, invalidate old tokens on rotation, and never leak tokens in logs/responses.
-- [ ] M4: Native quota/probe/wake and `account_pool` relay hooks work cleanly with zero regressions in GitHub Actions.
+- [ ] M4: Native OAuth/interactive enrollment works in-app for CodeArts (Ticket+PKCE+DPoP poll/code), CodeBuddy (CN/INTL OAuth poll + Refresh Token), ZCode (BigModel/ZAI OAuth poll/redeem + Token paste), and CNB (registration-token wizard + live callback poll), with OWASP ASVS single-use short-TTL state/verifier enforcement and zero secret leaks.
+- [ ] M5: Native quota/refresh/checkin/probe/wake and `account_pool` relay hooks work cleanly in Go with zero regressions in GitHub Actions so standalone `*2api` services can be retired on 2C2G.

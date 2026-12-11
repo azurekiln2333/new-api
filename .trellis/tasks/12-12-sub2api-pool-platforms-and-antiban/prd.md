@@ -22,20 +22,23 @@ Reference source: `E:/MyNewProjects/OriginalProjects/CLIProxyAPI` (`internal/aut
    - Backend fetches raw JSON via CPA's `GET /v0/management/auth-files/download?name=<fileName>` using the encrypted server-side CPA key and feeds it directly into the same CPA importer.
    - **OWASP ASVS security red line**: root-only, audited (`audit_logs` without credential values), strict filename traversal rejection, plaintext tokens NEVER returned to the browser or written to logs, requires fixed `CRYPTO_SECRET` / `SESSION_SECRET`.
 
-## Phase 1 — Additional Subscription Account-Pool Platforms
+## Phase 1 — Additional Subscription Account-Pool Platforms & Unified OAuth Login Flows
 
-Extend the `account_pool` channel architecture (`12-10-account-store` + `12-10-account-pool-channel`) without altering any non-pool channel behavior:
+Extend the `account_pool` channel architecture (`12-10-account-store` + `12-10-account-pool-channel`) AND introduce a **shared server-side Go Account OAuth / Enrollment Engine** (`/api/account/oauth/{start,poll,complete}`, root-only, short-TTL 10–15 min single-use `state`/`nonce`/PKCE `code_verifier`, OWASP ASVS compliant, encrypted-at-rest, zero plaintext token return/logging) so admins can authorize accounts directly inside `new-api` without running `sub2api` or external OAuth helpers:
 
-1. **Gemini OAuth & Gemini CLI (Code Assist)**
-   - Reference: `D:/My2KProjects/sub2api/backend/internal/service/{gemini_oauth_service,geminicli_codeassist,gemini_quota,gemini_token_refresher}.go`.
-   - OAuth login/import, encrypted token storage & auto-refresh, quota/usage visibility in Accounts page, and relay through `account_pool` channel.
-2. **Antigravity OAuth**
-   - Reference: `D:/My2KProjects/sub2api/backend/internal/service/{antigravity_oauth_service,antigravity_quota_fetcher,antigravity_credits_overages,antigravity_privacy_service,antigravity_token_refresher}.go`.
-   - OAuth login/import, quota & overage credits display, privacy/identity handling, and Claude/Gemini compatibility relay.
-3. **Grok OAuth**
-   - Reference: `D:/My2KProjects/sub2api/backend/internal/service/{grok_oauth_service,grok_quota_fetcher,grok_media,grok_audio,grok_team_rate_limit,grok_token_refresher}.go`.
-   - OAuth/session import, quota & media eligibility display, media/audio/chat relay, team rate-limit awareness.
-4. **Additional Coding Subscription Providers**
+1. **Claude & Codex Interactive Login (building on `12-10-account-pool-channel`)**
+   - **Claude (`anthropic`)**: ① OAuth PKCE (generate URL -> paste callback code/URL), ② Setup-Token OAuth, ③ **SessionKey Cookie one-click exchange** (auto-discover org UUID -> exchange for OAuth / Setup-Token). Ref: `D:/My2KProjects/sub2api/backend/internal/service/oauth_service.go` & `handler/admin/account_handler.go:2408-2523`.
+   - **Codex (`openai`)**: ① OAuth PKCE (generate URL -> paste callback code/URL), ② Codex PAT / Refresh Token import. Ref: `D:/My2KProjects/sub2api/backend/internal/handler/admin/openai_oauth_handler.go:114-367`.
+2. **Gemini OAuth & Gemini CLI (Code Assist)**
+   - Reference: `D:/My2KProjects/sub2api/backend/internal/service/{gemini_oauth_service,geminicli_codeassist,gemini_quota,gemini_token_refresher}.go` & `handler/admin/gemini_oauth_handler.go:40-93`.
+   - Native PKCE OAuth login + file import, encrypted token storage & auto-refresh, quota/usage visibility in Accounts page, and relay through `account_pool` channel.
+3. **Antigravity OAuth**
+   - Reference: `D:/My2KProjects/sub2api/backend/internal/service/{antigravity_oauth_service,antigravity_quota_fetcher,antigravity_credits_overages,antigravity_privacy_service,antigravity_token_refresher}.go` & `handler/admin/antigravity_oauth_handler.go:23-77`.
+   - Native PKCE OAuth login + import, quota & overage credits display, privacy/identity handling, and Claude/Gemini compatibility relay.
+4. **Grok OAuth**
+   - Reference: `D:/My2KProjects/sub2api/backend/internal/service/{grok_oauth_service,grok_quota_fetcher,grok_media,grok_audio,grok_team_rate_limit,grok_token_refresher}.go` & `handler/admin/grok_oauth_handler.go:54-408`.
+   - Native PKCE OAuth login, **SSO Token batch exchange to OAuth accounts (`CreateAccountsFromSSO`)**, optional password auth, quota & media eligibility display, media/audio/chat relay, team rate-limit awareness.
+5. **Additional Coding Subscription Providers**
    - Reference: `D:/My2KProjects/sub2api/backend/internal/service/{ollama_cloud_usage,opencode_go_usage,cline_usage,command_code_usage,cn_provider_quota_service}.go`.
    - Account storage, usage/quota fetching, and relay support for Ollama Cloud, OpenCode Go, Cline, Command Code, and supported domestic Coding plans.
 
@@ -65,6 +68,6 @@ Extend the `account_pool` channel architecture (`12-10-account-store` + `12-10-a
 ## Acceptance Criteria
 
 - [ ] Phase 0: CPA single/batch `.json` and `.zip` auth files (Claude, Codex, Gemini, Antigravity, Kimi, xAI, etc.) import cleanly into the Account Store alongside sub2api JSON; root can 1-click import selected CPA credentials server-side via `/v0/management/auth-files/download` with zero plaintext token exposure to browser/logs.
-- [ ] Phase 1 platforms (Gemini OAuth/CLI, Antigravity, Grok, Coding subscriptions) import, refresh tokens, display quotas on the Accounts page, and relay cleanly via `account_pool` channels.
+- [ ] Phase 1 platforms (Claude PKCE/Setup-Token/Cookie, Codex PKCE/PAT, Gemini OAuth/CLI, Antigravity, Grok PKCE/SSO-batch, Coding subscriptions) authorize natively via `/api/account/oauth/{start,poll,complete}`, refresh tokens, display quotas on the Accounts page, and relay cleanly via `account_pool` channels.
 - [ ] Phase 2 TLS fingerprint profiles, client version sync, per-account session limits / message queue / window-aware scheduling / temp-unsched / 403-500 breakers / scheduled probes work with full unit + 3-DB + Playwright coverage.
 - [ ] Zero regressions on existing channels, billing, and tests in GitHub Actions.
