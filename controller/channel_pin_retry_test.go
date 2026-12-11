@@ -56,9 +56,9 @@ func TestResponsesEncryptedResume(t *testing.T) {
 	for _, cached := range []bool{false, true} {
 		for _, tc := range []struct {
 			name, failure, unavailable, header string
-			stream, passthrough, secondFails  bool
-			retries, wantStatus, wantTarget   int
-			wantDrop                         bool
+			stream, passthrough, secondFails   bool
+			retries, wantStatus, wantTarget    int
+			wantDrop                           bool
 		}{
 			{name: "same channel and stable Key after reorder", retries: 1, wantStatus: 200},
 			{name: "session header without prompt cache key", header: "Session_id", retries: 1, wantStatus: 200},
@@ -226,6 +226,9 @@ func newResponsesEncryptedResumeFixture(t *testing.T, cached bool, retries int, 
 	require.NoError(t, db.Model(user).Update("setting", `{"billing_preference":"wallet_only","quota_warning_enabled":false}`).Error)
 	oldRetries, oldLogs, oldErrors := common.RetryTimes, common.LogConsumeEnabled, constant.ErrorLogEnabled
 	oldCount, oldBatch, oldMemory := constant.CountToken, common.BatchUpdateEnabled, common.MemoryCacheEnabled
+	oldStreamingTimeout := constant.StreamingTimeout
+	constant.StreamingTimeout = 30
+	t.Cleanup(func() { constant.StreamingTimeout = oldStreamingTimeout })
 	oldPrices, oldGroups := ratio_setting.ModelPrice2JSONString(), ratio_setting.GroupRatio2JSONString()
 	oldUnits := common.QuotaPerUnit
 	quota := operation_setting.GetQuotaSetting()
