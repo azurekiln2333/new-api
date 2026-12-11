@@ -297,7 +297,7 @@ func TestAccountManagementViewDropsUnsafeCachedUsageAndMasksMetadata(t *testing.
 	account, err := model.CreateAccount(t.Context(), model.AccountInput{
 		Name: common.GetPointer("view"), Platform: common.GetPointer("anthropic"), Type: common.GetPointer("oauth"),
 		Credentials: map[string]common.RawMessage{"access_token": common.RawMessage(`"synthetic-view-secret"`)},
-		Extra: map[string]common.RawMessage{"nested": common.RawMessage(`{"client_secret":"synthetic-extra-secret","echo":"synthetic-view-secret","large":9007199254740993}`)},
+		Extra:       map[string]common.RawMessage{"nested": common.RawMessage(`{"client_secret":"synthetic-extra-secret","echo":"synthetic-view-secret","large":9007199254740993}`)},
 	})
 	require.NoError(t, err)
 	account.UsageSnapshot = `{"five_hour":{"utilization":2},"seven_day":{"utilization":null,"resets_at":"synthetic-view-secret"},"error_class":"response","message":"synthetic-extra-secret","fetched_at":123}`
@@ -341,13 +341,13 @@ func TestAccountManagementViewRedactsCredentialEchoesInEveryMetadataPosition(t *
 		Platform: common.GetPointer("anthropic"), Type: common.GetPointer("oauth"),
 		Credentials: map[string]common.RawMessage{
 			"access_token": common.RawMessage(`"synthetic-echo-secret"`),
-			"pin": common.RawMessage(`7319462058`),
-			"nested": common.RawMessage(`{"pin":8642097531,"values":[9007199254740995]}`),
-			"array": common.RawMessage(`[5928374601,{"pin":4892763150}]`),
+			"pin":          common.RawMessage(`7319462058`),
+			"nested":       common.RawMessage(`{"pin":8642097531,"values":[9007199254740995]}`),
+			"array":        common.RawMessage(`[5928374601,{"pin":4892763150}]`),
 		},
 		Extra: map[string]common.RawMessage{
 			"synthetic-echo-secret": common.RawMessage(`{"synthetic-echo-secret":"synthetic-echo-secret","number":7319462058,"large":9007199254740993}`),
-			"8642097531": common.RawMessage(`{"5928374601":"echo 4892763150","number":8642097531,"values":[5928374601,4892763150,9007199254740995],"large":9007199254740993}`),
+			"8642097531":            common.RawMessage(`{"5928374601":"echo 4892763150","number":8642097531,"values":[5928374601,4892763150,9007199254740995],"large":9007199254740993}`),
 		},
 	})
 	require.NoError(t, err)

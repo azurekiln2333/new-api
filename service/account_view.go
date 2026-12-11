@@ -12,9 +12,9 @@ type AccountView struct {
 	model.Account
 	CredentialsMasked map[string]string            `json:"credentials_masked"`
 	Extra             map[string]common.RawMessage `json:"extra"`
-	ExtraJSON         string                        `json:"extra_json"`
-	UsageSnapshot     *AccountUsageSnapshot         `json:"usage_snapshot"`
-	ProxyPending      bool                          `json:"proxy_pending"`
+	ExtraJSON         string                       `json:"extra_json"`
+	UsageSnapshot     *AccountUsageSnapshot        `json:"usage_snapshot"`
+	ProxyPending      bool                         `json:"proxy_pending"`
 }
 
 // AccountManagementView is the only non-export account projection. Each

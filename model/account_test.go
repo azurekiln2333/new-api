@@ -111,11 +111,11 @@ func TestAccountStoreDatabaseMatrix(t *testing.T) {
 				connection.SetMaxOpenConns(2)
 				defer connection.SetMaxOpenConns(1)
 				start := make(chan struct{})
-			type storedResult struct {
-				escrow  *AccountProxyEscrow
-				created bool
-				err     error
-			}
+				type storedResult struct {
+					escrow  *AccountProxyEscrow
+					created bool
+					err     error
+				}
 				results := make(chan storedResult, 2)
 				var workers sync.WaitGroup
 				for range 2 {

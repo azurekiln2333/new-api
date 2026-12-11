@@ -32,10 +32,10 @@ var (
 )
 
 type CPASettings struct {
-	BaseURL       string `json:"base_url"`
-	KeyConfigured bool   `json:"key_configured"`
-	AuthFailedAt  int64  `json:"auth_failed_at"`
-	Revision      string `json:"revision"`
+	BaseURL         string `json:"base_url"`
+	KeyConfigured   bool   `json:"key_configured"`
+	AuthFailedAt    int64  `json:"auth_failed_at"`
+	Revision        string `json:"revision"`
 	CacheGeneration string `json:"-"`
 }
 
@@ -51,23 +51,23 @@ type CPASettingsUpdate struct {
 // No network operation runs in any of the transactions in this file.
 // Millisecond lease deadlines are internal; public failure times use seconds.
 type cpaDispatchState struct {
-	Revision     string `json:"revision"`
-	AuthFailedAt int64  `json:"auth_failed_at"`
-	LeaseID      string `json:"lease_id"`
-	LeaseUntil   int64  `json:"lease_until"`
-	ProbeAfter   int64  `json:"probe_after"`
-	OutcomeUnknown bool `json:"outcome_unknown,omitempty"`
-	ProbeInFlight bool `json:"probe_in_flight,omitempty"`
+	Revision        string `json:"revision"`
+	AuthFailedAt    int64  `json:"auth_failed_at"`
+	LeaseID         string `json:"lease_id"`
+	LeaseUntil      int64  `json:"lease_until"`
+	ProbeAfter      int64  `json:"probe_after"`
+	OutcomeUnknown  bool   `json:"outcome_unknown,omitempty"`
+	ProbeInFlight   bool   `json:"probe_in_flight,omitempty"`
 	CacheGeneration string `json:"cache_generation,omitempty"`
 }
 
 type CPARequestLease struct {
-	BaseURL       string `json:"-"`
-	SealedKey     string `json:"-"`
-	Revision      string `json:"-"`
-	ID            string `json:"-"`
-	Deadline      int64  `json:"-"`
-	Probe         bool   `json:"-"`
+	BaseURL   string `json:"-"`
+	SealedKey string `json:"-"`
+	Revision  string `json:"-"`
+	ID        string `json:"-"`
+	Deadline  int64  `json:"-"`
+	Probe     bool   `json:"-"`
 }
 
 // IsCPAOption recognizes the reserved namespace for validation and display.
@@ -100,7 +100,7 @@ func writeNonCPAOption(tx *gorm.DB, key, value string) error {
 		}
 		var column struct {
 			CharacterSetName string
-			CollationName string
+			CollationName    string
 		}
 		if err := store.Table("information_schema.columns").Select("CHARACTER_SET_NAME AS character_set_name, COLLATION_NAME AS collation_name").
 			Where("table_schema = DATABASE() AND table_name = ? AND column_name = ?", statement.Schema.Table, "key").Take(&column).Error; err != nil ||

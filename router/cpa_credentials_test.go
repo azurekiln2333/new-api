@@ -1191,7 +1191,9 @@ func TestCPAOrdinaryOptionsProtectUnconfiguredNamespace(t *testing.T) {
 			input := model.CPASettingsUpdate{BaseURL: "https://cpa.example.test", ManagementKey: "synthetic-cpa-concurrent-first-key"}
 			proof := fixture.settingsProof(t, input)
 			result := make(chan *httptest.ResponseRecorder, 1)
-			workers.Go(func() { result <- fixture.requestWithContext(t, ctx, http.MethodPut, "/api/cpa/settings", fixture.browser, proof, input) })
+			workers.Go(func() {
+				result <- fixture.requestWithContext(t, ctx, http.MethodPut, "/api/cpa/settings", fixture.browser, proof, input)
+			})
 			select {
 			case <-entered:
 			case <-ctx.Done():
