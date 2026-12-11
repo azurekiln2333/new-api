@@ -266,18 +266,18 @@ func TestManagedProxyClashParserRejectsMalformedAndSecretBearingErrors(t *testin
 
 func TestManagedProxyFallbackResolvesOnlyUsableTargetsAndKeepsCycles(t *testing.T) {
 	const now int64 = 1900000000
-	source := model.Proxy{Id: 1, Status: "active", ExpiresAt: now-1, FallbackMode: "proxy", BackupProxyId: common.GetPointer(2)}
+	source := model.Proxy{Id: 1, Status: "active", ExpiresAt: now - 1, FallbackMode: "proxy", BackupProxyId: common.GetPointer(2)}
 	for _, test := range []struct {
-		name string
-		mode string
+		name    string
+		mode    string
 		backups map[int]model.Proxy
-		want *int
-		change bool
+		want    *int
+		change  bool
 	}{
 		{name: "none", mode: "none"},
 		{name: "direct", mode: "direct", change: true},
 		{name: "healthy backup", mode: "proxy", backups: map[int]model.Proxy{2: {Id: 2, Status: "active"}}, want: common.GetPointer(2), change: true},
-		{name: "disabled backup skips to healthy", mode: "proxy", backups: map[int]model.Proxy{2: {Id: 2, Status: "disabled", FallbackMode: "proxy", BackupProxyId: common.GetPointer(3)}, 3: {Id: 3, Status: "active", ExpiresAt: now+1}}, want: common.GetPointer(3), change: true},
+		{name: "disabled backup skips to healthy", mode: "proxy", backups: map[int]model.Proxy{2: {Id: 2, Status: "disabled", FallbackMode: "proxy", BackupProxyId: common.GetPointer(3)}, 3: {Id: 3, Status: "active", ExpiresAt: now + 1}}, want: common.GetPointer(3), change: true},
 		{name: "expired backup direct", mode: "proxy", backups: map[int]model.Proxy{2: {Id: 2, Status: "active", ExpiresAt: now, FallbackMode: "direct"}}, change: true},
 		{name: "cycle", mode: "proxy", backups: map[int]model.Proxy{2: {Id: 2, Status: "disabled", FallbackMode: "proxy", BackupProxyId: common.GetPointer(1)}}},
 		{name: "missing", mode: "proxy"},

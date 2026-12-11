@@ -60,10 +60,10 @@ type subscriptionCodeMigrationManifest struct {
 }
 
 type proxyStoreMigrationManifest struct {
-	Version  int                                                      `json:"version"`
-	Database string                                                   `json:"database"`
-	Stage    string                                                   `json:"stage"`
-	Tables   []migrationTableSnapshot                                 `json:"tables"`
+	Version  int                                                     `json:"version"`
+	Database string                                                  `json:"database"`
+	Stage    string                                                  `json:"stage"`
+	Tables   []migrationTableSnapshot                                `json:"tables"`
 	Columns  map[string][]requestErrorMonitorMigrationColumnSnapshot `json:"columns"`
 }
 
