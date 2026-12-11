@@ -39,6 +39,71 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestEngineSiteReviewUtilityIsStageRestrictedAndValueFree(t *testing.T) {
+	plugin, err := CompilePlugin(`
+export const meta = {apiVersion:1,key:"review-stage",name:"Review stage",version:"1.0.0",author:{name:"Test"}};
+function check() {
+  try {
+    const result = utils.reviewModel({endpoint:"/v1/chat/completions",model:"review",systemPrompt:"policy",text:"private text",maxTokens:32,temperature:0,timeoutMs:5000});
+    return {action:"continue",effects:[{available:utils.hasCapability("site-model-review@1"),result}]};
+  } catch (error) {
+    return {action:"continue",effects:[{available:utils.hasCapability("site-model-review@1"),error:error.message}]};
+  }
+}
+export function ingress() { return check(); }
+export function request() { return check(); }
+export function outbound() { return check(); }
+export function egress() { return check(); }
+export function reply() { check(); return {action:"pass"}; }
+export function validateConfig() { check(); }
+`, Options{})
+	require.NoError(t, err)
+	for _, stage := range TransformStages {
+		t.Run(stage, func(t *testing.T) {
+			result, err := plugin.CallTransform(t.Context(), TransformContext{Stage: stage}, TransformRequest{Body: json.RawMessage(`{}`)})
+			require.NoError(t, err)
+			var effects []struct {
+				Available bool           `json:"available"`
+				Result    map[string]any `json:"result"`
+				Error     string         `json:"error"`
+			}
+			require.NoError(t, common.Unmarshal(result.Effects, &effects))
+			require.Len(t, effects, 1)
+			assert.True(t, effects[0].Available)
+			if stage == "ingress" || stage == "egress" {
+				assert.Empty(t, effects[0].Error)
+				assert.Equal(t, "unavailable", effects[0].Result["failure"])
+			} else {
+				assert.Equal(t, "utils.reviewModel is not available in "+stage, effects[0].Error)
+			}
+			assert.NotContains(t, string(result.Effects), "private text")
+		})
+	}
+}
+
+func TestEngineSiteReviewNeverExposesCredentialToValidationOrHooks(t *testing.T) {
+	plugin, err := CompilePlugin(`
+export const meta = {apiVersion:1,key:"request-filter",name:"Filter",version:"1.0.0",author:{name:"Test"},
+  configSchema:{type:"object",properties:{reviewApiKey:{type:"string",title:"Key",format:"password"},keywords:{type:"string",title:"Keywords",format:"keywords"}}}};
+export function validateConfig(config) { if(config.reviewApiKey) throw new Error("credential reached validation"); }
+export function ingress(ctx) {
+  if(ctx.config.reviewApiKey || ctx.config._review_secret) throw new Error("credential reached hook");
+  return {action:"continue",findings:[{rule:"keyword-count",count:ctx.config.keywords.count}]};
+}
+`, Options{Concurrency: 1})
+	require.NoError(t, err)
+	raw := json.RawMessage(`{"reviewApiKey":"synthetic-private-credential","keywords":"one"}`)
+	_, err = plugin.ValidateConfig(raw)
+	require.NoError(t, err)
+	for _, words := range []string{"one", "one\ntwo"} {
+		config, err := common.Marshal(map[string]any{"reviewApiKey": "synthetic-private-credential", "_review_secret": "synthetic-envelope", "keywords": words})
+		require.NoError(t, err)
+		result, err := plugin.CallTransform(t.Context(), TransformContext{Stage: "ingress", Instance: TransformInstance{ID: "secret-fixture"}, Config: config}, TransformRequest{Body: json.RawMessage(`{}`)})
+		require.NoError(t, err)
+		assert.Equal(t, strings.Count(words, "\n")+1, result.Findings[0].Count)
+	}
+}
+
 func TestEngineCallsESMExportWithInjectedUtils(t *testing.T) {
 	t.Parallel()
 	logs := make([]string, 0, 1)
