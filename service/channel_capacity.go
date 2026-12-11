@@ -7,6 +7,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"os"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -60,6 +61,10 @@ var channelCapacityRedisErrorLog = struct {
 	sync.Mutex
 	lastByFailure map[channelCapacityRedisFailure]time.Time
 }{lastByFailure: make(map[channelCapacityRedisFailure]time.Time)}
+
+func channelCapacityEnforcementEnabled() bool {
+	return os.Getenv("CHANNEL_CAPACITY_ENFORCEMENT") != "off"
+}
 
 func channelCapacityAdmissionTimeout() time.Duration {
 	milliseconds := common.GetEnvOrDefault(channelCapacityAdmissionTimeoutEnv, channelCapacityAdmissionTimeoutDefault)
@@ -665,7 +670,7 @@ func acquireChannelCapacity(ctx context.Context, channelID int, settings dto.Cha
 	if settings.MaxConcurrentRequests != nil && *settings.MaxConcurrentRequests > 0 {
 		limit = *settings.MaxConcurrentRequests
 	}
-	if limit == 0 {
+	if limit == 0 || !channelCapacityEnforcementEnabled() {
 		return acquireUnlimitedChannelCapacity(ctx, channelID, entryID), nil
 	}
 	if !common.RedisEnabled {
