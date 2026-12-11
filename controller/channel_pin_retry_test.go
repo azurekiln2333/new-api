@@ -195,6 +195,7 @@ func TestResponsesEncryptedResumeIngressUsesPatchedInput(t *testing.T) {
 			require.Equal(t, http.StatusOK, fixture.request(t, false).Code)
 			require.Equal(t, "Bearer r46-A1", (<-fixture.calls).authorization)
 			fixture.assertAccounting(t, 1)
+			service.ClearChannelAffinityCacheAll()
 			input, wantChannel := responsesEncryptedResumePlainInput, 1
 			if adding {
 				input, wantChannel = responsesEncryptedResumeInput, 0
@@ -230,6 +231,7 @@ func TestResponsesEncryptedResumeDuplicateInputUsesEffectiveValue(t *testing.T) 
 			require.Equal(t, http.StatusOK, fixture.request(t, false).Code)
 			require.Equal(t, "Bearer r46-A1", (<-fixture.calls).authorization)
 			fixture.assertAccounting(t, 1)
+			service.ClearChannelAffinityCacheAll()
 			require.NoError(t, fixture.db.Model(&fixture.channels[1]).Update("priority", int64(100)).Error)
 			require.NoError(t, fixture.db.Model(&model.Ability{}).Where("channel_id = ?", fixture.channels[1].Id).Update("priority", int64(100)).Error)
 			require.NoError(t, model.ReloadChannelCache(t.Context()))
@@ -256,7 +258,7 @@ func TestResponsesEncryptedResumeDuplicateInputUsesEffectiveValue(t *testing.T) 
 }
 
 func TestResponsesEncryptedResumeWebSocketProducerBoundary(t *testing.T) {
-	for _, scenario := range []string{"unavailable producer recovers before send", "hard different channel sends nothing", "WebSocket output persists exact producer"} {
+	for _, scenario := range []string{"unavailable producer recovers before send", "hard different channel sends nothing", "WebSocket output persists exact producer", "encrypted refusal recovers once", "encrypted failed framing recovers once", "output forbids recovery", "known usage forbids recovery"} {
 		t.Run(scenario, func(t *testing.T) {
 			fixture := newResponsesEncryptedResumeFixture(t, false, 1, false)
 			firstWS := scenario == "WebSocket output persists exact producer"
@@ -277,6 +279,19 @@ func TestResponsesEncryptedResumeWebSocketProducerBoundary(t *testing.T) {
 					var create struct { Input common.RawMessage `json:"input"` }
 					if !assert.NoError(t, common.Unmarshal(body, &create)) { return }
 					fixture.calls <- responsesEncryptedResumeCall{channel:index, authorization:r.Header.Get("Authorization"), input:create.Input}
+					if index == 0 && (scenario == "encrypted refusal recovers once" || scenario == "encrypted failed framing recovers once" || strings.HasSuffix(scenario, "forbids recovery")) {
+						if scenario != "encrypted refusal recovers once" {
+							created := `{"type":"response.created","response":{"id":"r46-rejected","status":"in_progress"}}`
+							if scenario == "known usage forbids recovery" { created = `{"type":"response.created","response":{"id":"r46-rejected","status":"in_progress","usage":{"input_tokens":1,"output_tokens":1,"total_tokens":2}}}` }
+							assert.NoError(t, ws.WriteMessage(websocket.TextMessage, []byte(created)))
+						}
+						if scenario == "output forbids recovery" { assert.NoError(t, ws.WriteMessage(websocket.TextMessage, []byte(`{"type":"response.output_text.delta","delta":"already delivered"}`))) }
+						failure := `{"type":"error","status":400,"error":{"type":"invalid_request_error","code":"invalid_encrypted_content","message":"Encrypted function output content could not be decrypted or decoded."}}`
+						if scenario == "encrypted failed framing recovers once" { failure = `{"type":"response.failed","response":{"id":"r46-rejected","status":"failed","error":{"type":"invalid_request_error","code":"invalid_encrypted_content","message":"Encrypted function output content could not be decrypted or decoded."}}}` }
+						assert.NoError(t, ws.WriteMessage(websocket.TextMessage, []byte(failure)))
+						_, _, _ = ws.ReadMessage()
+						return
+					}
 					assert.NoError(t, ws.WriteMessage(websocket.TextMessage, []byte(`{"type":"response.completed","response":{"id":"r46-ws","status":"completed","model":"gpt-r46-resume","output":[{"type":"reasoning","summary":[],"encrypted_content":"cipher-produced-by-A1"}],"usage":{"input_tokens":1,"output_tokens":1,"total_tokens":2}}}`)))
 					_, _, _ = ws.ReadMessage()
 				}))
@@ -310,15 +325,29 @@ func TestResponsesEncryptedResumeWebSocketProducerBoundary(t *testing.T) {
 			require.NoError(t, client.WriteMessage(websocket.TextMessage, create))
 			require.NoError(t, client.SetReadDeadline(time.Now().Add(5*time.Second)))
 			result := readResponsesWSTestEvent(t, client)
+			if strings.HasSuffix(scenario, "forbids recovery") {
+				assert.Equal(t, "response.created", result["type"])
+				if scenario == "output forbids recovery" { assert.Equal(t, "response.output_text.delta", readResponsesWSTestEvent(t, client)["type"]) }
+				result = readResponsesWSTestEvent(t, client)
+			}
 			charged := 2
 			if scenario == "hard different channel sends nothing" {
 				assert.Equal(t, "error", result["type"])
 				assert.Equal(t, float64(http.StatusServiceUnavailable), result["status"])
 				assert.Empty(t, fixture.calls)
 				charged = 1
+			} else if strings.HasSuffix(scenario, "forbids recovery") {
+				assert.Equal(t, "error", result["type"])
+				require.Len(t, fixture.calls, 1)
+				assert.Equal(t, 0, (<-fixture.calls).channel)
 			} else {
 				require.Equal(t, "response.completed", result["type"])
-				require.Len(t, fixture.calls, 1)
+				if strings.HasPrefix(scenario, "encrypted") {
+					require.Len(t, fixture.calls, 2)
+					first := <-fixture.calls
+					assert.Equal(t, "Bearer r46-A1", first.authorization)
+					assert.JSONEq(t, responsesEncryptedResumeInput, string(first.input))
+				} else { require.Len(t, fixture.calls, 1) }
 				call := <-fixture.calls
 				if firstWS { assert.Equal(t, "Bearer r46-A1", call.authorization); charged = 1 } else {
 					assert.Equal(t, 1, call.channel)
