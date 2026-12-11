@@ -306,7 +306,7 @@ func (client *CPAClient) TestConnection(ctx context.Context, revision string) (*
 
 func (client *CPAClient) fetchList(ctx context.Context, revision string, probe bool) (*CPACredentialsResult, error) {
 	var result *CPACredentialsResult
-	err := client.dispatch(ctx, revision, probe, "/auth-files", nil, func(body []byte, managementKey string) error {
+	err := client.dispatch(ctx, revision, probe, "/auth-files", nil, func(body []byte, managementKey string) (bool, error) {
 		var payload struct {
 			Files []struct {
 				CPACredential
@@ -317,7 +317,7 @@ func (client *CPAClient) fetchList(ctx context.Context, revision string, probe b
 			} `json:"files"`
 		}
 		if common.Unmarshal(body, &payload) != nil || payload.Files == nil || len(payload.Files) > 2000 {
-			return ErrCPAResponse
+			return false, ErrCPAResponse
 		}
 		result = &CPACredentialsResult{Items: make([]CPACredential, 0, len(payload.Files)), FetchedAt: client.now().Unix()}
 		seen := map[string]bool{}
@@ -325,7 +325,7 @@ func (client *CPAClient) fetchList(ctx context.Context, revision string, probe b
 			credential := file.CPACredential
 			if credential.AuthIndex == "" || len(credential.AuthIndex) > 128 || seen[credential.AuthIndex] ||
 				strings.Contains(credential.AuthIndex, managementKey) || strings.ContainsAny(credential.AuthIndex, "/\\\x00\r\n") {
-				return ErrCPAResponse
+				return false, ErrCPAResponse
 			}
 			seen[credential.AuthIndex] = true
 			if credential.Provider == "" {
@@ -361,20 +361,25 @@ func (client *CPAClient) fetchList(ctx context.Context, revision string, probe b
 			credential.ModelQuotas = quotas
 			result.Items = append(result.Items, credential)
 		}
-		return nil
+		return true, nil
 	})
 	return result, err
 }
 
 func cpaDisplayText(value, managementKey string, limit int) string {
+	// Clean before redaction: deleting controls after replacing a secret can
+	// rejoin its obfuscated pieces. Only truncate the final redacted text.
+	value = strings.Map(func(character rune) rune {
+		if unicode.IsControl(character) {
+			return -1
+		}
+		return character
+	}, value)
 	if managementKey != "" {
 		value = strings.ReplaceAll(value, managementKey, "[redacted]")
 	}
 	var result strings.Builder
 	for _, character := range value {
-		if unicode.IsControl(character) {
-			continue
-		}
 		if result.Len()+len(string(character)) > limit {
 			break
 		}
@@ -439,39 +444,42 @@ func (client *CPAClient) fetchUsage(ctx context.Context, revision string, creden
 		Header    map[string]string `json:"header"`
 	}{AuthIndex: credential.AuthIndex, Method: http.MethodGet, URL: target, Header: headers}
 	result := &CPACredentialUsage{AuthIndex: credential.AuthIndex}
-	err := client.dispatch(ctx, revision, false, "/api-call", request, func(body []byte, _ string) error {
+	err := client.dispatch(ctx, revision, false, "/api-call", request, func(body []byte, _ string) (bool, error) {
 		var payload struct {
-			StatusCode int    `json:"status_code"`
-			Body       string `json:"body"`
+			StatusCode *int    `json:"status_code"`
+			Body       *string `json:"body"`
 		}
-		if common.Unmarshal(body, &payload) != nil {
-			return ErrCPAResponse
+		if common.Unmarshal(body, &payload) != nil || payload.StatusCode == nil || *payload.StatusCode < 100 || *payload.StatusCode > 599 || payload.Body == nil {
+			return false, ErrCPAResponse
 		}
-		switch payload.StatusCode {
+		// A recognized management envelope proves authentication independently
+		// of the provider's status and whether its quota payload is usable.
+		switch *payload.StatusCode {
 		case http.StatusUnauthorized, http.StatusForbidden:
-			// A credential-level refusal is not a management-key refusal.
-			return ErrCPAUsageAuth
+			return true, ErrCPAUsageAuth
 		case http.StatusTooManyRequests:
-			return ErrCPARateLimited
+			return true, ErrCPARateLimited
 		}
-		if payload.StatusCode < 200 || payload.StatusCode >= 300 {
-			return ErrCPAResponse
+		if *payload.StatusCode < 200 || *payload.StatusCode >= 300 {
+			return true, ErrCPAResponse
 		}
 		var err error
 		if strings.EqualFold(credential.Provider, "claude") {
-			result.Usage, err = ParseClaudeAccountUsage([]byte(payload.Body), client.now().Unix())
+			result.Usage, err = ParseClaudeAccountUsage([]byte(*payload.Body), client.now().Unix())
 		} else {
-			result.Usage, err = ParseCodexAccountUsage([]byte(payload.Body), client.now().Unix())
+			result.Usage, err = ParseCodexAccountUsage([]byte(*payload.Body), client.now().Unix())
 		}
 		if err != nil {
-			return ErrCPAResponse
+			return true, ErrCPAResponse
 		}
-		return nil
+		return true, nil
 	})
 	return result, err
 }
 
-func (client *CPAClient) dispatch(ctx context.Context, revision string, probe bool, endpoint string, payload any, consume func([]byte, string) error) (resultErr error) {
+// consume reports a validated management response separately from any provider
+// business error. Unrecognized envelopes and incomplete responses stay unknown.
+func (client *CPAClient) dispatch(ctx context.Context, revision string, probe bool, endpoint string, payload any, consume func([]byte, string) (authenticated bool, err error)) (resultErr error) {
 	// Requests for distinct rows may arrive together from Refresh all. Keep
 	// one management request in flight across the cluster, but queue ordinary
 	// work while that admitted request finishes. Retry only local admission,
@@ -587,7 +595,7 @@ func (client *CPAClient) dispatch(ctx context.Context, revision string, probe bo
 	if response.StatusCode == http.StatusTooManyRequests {
 		return ErrCPARateLimited
 	}
-	if response.StatusCode < 200 || response.StatusCode >= 300 {
+	if response.StatusCode < 200 || response.StatusCode >= 300 || endpoint == "/api-call" && response.StatusCode != http.StatusOK {
 		return ErrCPAResponse
 	}
 	body, err := io.ReadAll(io.LimitReader(response.Body, (4<<20)+1))
@@ -601,15 +609,16 @@ func (client *CPAClient) dispatch(ctx context.Context, revision string, probe bo
 	if len(body) > 4<<20 {
 		return ErrCPAResponse
 	}
-	if err := consume(body, string(key)); err != nil {
-		// A valid api-call wrapper identifies provider-level rejection/rate
-		// limits, distinct from an unobserved management authentication result.
-		if errors.Is(err, ErrCPAUsageAuth) || endpoint == "/api-call" && errors.Is(err, ErrCPARateLimited) {
-			outcome = model.CPARequestAuthenticated
-		}
-		return err
+	authenticated, consumeErr := consume(body, string(key))
+	if authenticated {
+		outcome = model.CPARequestAuthenticated
 	}
-	outcome = model.CPARequestAuthenticated
+	if consumeErr != nil {
+		return consumeErr
+	}
+	if !authenticated {
+		return ErrCPAResponse
+	}
 	if callContext.Err() != nil {
 		return ErrCPATimeout
 	}
