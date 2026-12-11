@@ -216,3 +216,63 @@ func TestPricingSyncChannelManagementUsesSavedOriginProxyAndEnabledKey(t *testin
 	assert.Contains(t, response.Data.Differences, "ratio-sync-test-manual")
 	assert.Zero(t, *service.ReadChannelConcurrency(t.Context(), []int{channelID})[channelID].Current)
 }
+
+func TestPricingSyncChannelManagementExcludesHiddenSources(t *testing.T) {
+	setupChannelCreateTest(t)
+	visibleURL := "https://visible-ratio-sync.example/v1"
+	hiddenURL := "https://hidden-ratio-sync.example/v1"
+	visible := &model.Channel{
+		Name: "visible ratio source", Type: constant.ChannelTypeOpenAI,
+		Key: "visible-ratio-key", Models: "visible-model", Group: "default",
+		Status: common.ChannelStatusEnabled, BaseURL: &visibleURL,
+	}
+	hidden := &model.Channel{
+		Name: "hidden ratio source", Type: constant.ChannelTypeOpenAI,
+		Key: "hidden-ratio-key", Models: "hidden-model", Group: "default",
+		Status: common.ChannelStatusEnabled, Hidden: true, BaseURL: &hiddenURL,
+	}
+	require.NoError(t, visible.Insert())
+	require.NoError(t, hidden.Insert())
+	t.Cleanup(func() {
+		_, err := model.BatchDeleteChannels([]int{visible.Id, hidden.Id})
+		assert.NoError(t, err)
+	})
+	observer := observeChannelQueries(t)
+	readSources := func() []dto.SyncableChannel {
+		t.Helper()
+		recorder := httptest.NewRecorder()
+		ctx, _ := gin.CreateTestContext(recorder)
+		ctx.Request = httptest.NewRequest(http.MethodGet, "/api/ratio_sync/channels", nil)
+		GetSyncableChannels(ctx)
+		var response struct {
+			Success bool                  `json:"success"`
+			Data    []dto.SyncableChannel `json:"data"`
+		}
+		require.NoError(t, common.Unmarshal(recorder.Body.Bytes(), &response))
+		require.True(t, response.Success, recorder.Body.String())
+		return response.Data
+	}
+	sources := readSources()
+	ids := make([]int, 0, len(sources))
+	for _, channel := range sources {
+		ids = append(ids, channel.ID)
+		if channel.ID == visible.Id {
+			assert.Equal(t, visible.Name, channel.Name)
+			assert.Equal(t, visibleURL, channel.BaseURL)
+			assert.Equal(t, common.ChannelStatusEnabled, channel.Status)
+			assert.Equal(t, constant.ChannelTypeOpenAI, channel.Type)
+		}
+	}
+	assert.ElementsMatch(t, []int{visible.Id, officialRatioPresetID, modelsDevPresetID}, ids)
+	_, allocations, _, allocationRows := observer.snapshot()
+	assert.Zero(t, allocations, "price-source names do not require allocation reads")
+	assert.Zero(t, allocationRows)
+
+	require.NoError(t, model.DB.Model(&model.Channel{}).Where("id = ?", hidden.Id).Update("hidden", false).Error)
+	sources = readSources()
+	ids = ids[:0]
+	for _, channel := range sources {
+		ids = append(ids, channel.ID)
+	}
+	assert.Contains(t, ids, hidden.Id, "unhiding restores the existing source")
+}

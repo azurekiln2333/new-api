@@ -4,6 +4,8 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
+	"strconv"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/i18n"
@@ -32,6 +34,58 @@ func PlaygroundChannels(c *gin.Context) {
 	group := c.DefaultQuery("group", userGroup)
 	if !service.GroupInUserUsableGroups(userGroup, group) {
 		common.ApiErrorStatus(c, http.StatusForbidden, common.NewMessage("Unauthorized, insufficient privileges"))
+		return
+	}
+	if path := c.FullPath(); path == "/pg/channels/options" || path == "/pg/channels/selected" {
+		parameters, err := url.ParseQuery(c.Request.URL.RawQuery)
+		if err != nil {
+			common.ApiErrorStatus(c, http.StatusBadRequest, common.NewMessage("Invalid parameters"))
+			return
+		}
+		for key, values := range parameters {
+			allowed := key == "group"
+			if path == "/pg/channels/options" {
+				allowed = allowed || key == "page_size" || key == "cursor" || key == "keyword"
+			} else {
+				allowed = allowed || key == "channel_id"
+			}
+			if !allowed || len(values) != 1 {
+				common.ApiErrorStatus(c, http.StatusBadRequest, common.NewMessage("Invalid parameters"))
+				return
+			}
+		}
+		var data any
+		if path == "/pg/channels/options" {
+			pageSize, cursor := 30, 0
+			if values, present := parameters["page_size"]; present {
+				pageSize, err = strconv.Atoi(values[0])
+				if err != nil || pageSize <= 0 || pageSize > 100 {
+					common.ApiErrorStatus(c, http.StatusBadRequest, common.NewMessage("Invalid parameters"))
+					return
+				}
+			}
+			if values, present := parameters["cursor"]; present {
+				cursor, err = strconv.Atoi(values[0])
+				if err != nil || cursor <= 0 {
+					common.ApiErrorStatus(c, http.StatusBadRequest, common.NewMessage("Invalid parameters"))
+					return
+				}
+			}
+			data, err = service.ListPlaygroundChannelOptions(c.Request.Context(), c.GetInt("id"), userGroup, group, pageSize, cursor, parameters.Get("keyword"))
+		} else {
+			channelID, parseErr := strconv.Atoi(parameters.Get("channel_id"))
+			if parseErr != nil || channelID <= 0 {
+				common.ApiErrorStatus(c, http.StatusBadRequest, common.NewMessage("Invalid parameters"))
+				return
+			}
+			data, err = service.ReadPlaygroundChannelModels(c.Request.Context(), c.GetInt("id"), userGroup, group, channelID)
+		}
+		if err != nil {
+			common.ApiError(c, err)
+			return
+		}
+		c.Header("Cache-Control", "no-store")
+		c.JSON(http.StatusOK, gin.H{"success": true, "data": data})
 		return
 	}
 	options, err := service.ListPlaygroundChannels(c.Request.Context(), c.GetInt("id"), userGroup, group)

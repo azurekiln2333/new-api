@@ -69,7 +69,7 @@ func parseStatusFilter(statusParam string) int {
 	case "hidden":
 		return model.ChannelListFilterHidden
 	case "not-hidden", "not_hidden":
-		return model.ChannelListFilterNotHidden
+		return -1 // Retired visibility choices now mean All.
 	default:
 		return -1
 	}
@@ -174,26 +174,10 @@ func saveManagedKeyStatus(channelID int, change func(stored *model.Channel) erro
 	return model.RefreshChannelRouting(channelID)
 }
 
-func applyChannelStatusFilter(query *gorm.DB, statusFilter int) *gorm.DB {
-	if statusFilter == common.ChannelStatusEnabled {
-		return query.Where("status = ?", common.ChannelStatusEnabled)
-	}
-	if statusFilter == 0 {
-		return query.Where("status != ?", common.ChannelStatusEnabled)
-	}
-	if statusFilter == model.ChannelListFilterHidden {
-		return query.Where("hidden = ?", true)
-	}
-	if statusFilter == model.ChannelListFilterNotHidden {
-		return query.Where("(hidden = ? OR hidden IS NULL)", false)
-	}
-	return query
-}
-
 func buildChannelListQuery(group string, statusFilter int, typeFilter int) *gorm.DB {
 	query := model.DB.Model(&model.Channel{})
 	query = model.ApplyChannelGroupFilter(query, group)
-	query = applyChannelStatusFilter(query, statusFilter)
+	query = model.ApplyChannelListStatusFilter(query, statusFilter)
 	if typeFilter >= 0 {
 		query = query.Where("type = ?", typeFilter)
 	}
@@ -252,6 +236,11 @@ type channelOption struct {
 // capped), so neither a large page request nor a long id list can widen the
 // query. `keyword` narrows by id/name/models for a searchable dropdown.
 func GetChannelOptions(c *gin.Context) {
+	includeModels := c.Query("include_models") != "false"
+	selectedColumns := "id, name, models"
+	if !includeModels {
+		selectedColumns = "id, name"
+	}
 	const (
 		defaultPageSize = 30
 		maxPageSize     = 100
@@ -301,11 +290,12 @@ func GetChannelOptions(c *gin.Context) {
 	rows := make([]optionRow, 0)
 	optionQuery := model.DB.WithContext(c.Request.Context()).
 		Model(&model.Channel{}).
-		Select("id, name, models")
+		Select(selectedColumns).
+		Where("(hidden = ? OR hidden IS NULL)", false)
 	if keyword := strings.TrimSpace(c.Query("keyword")); keyword != "" {
 		// id/name/models is the same searchable surface the console dropdown
 		// exposes; key and base_url stay out of a read-only projection.
-		optionQuery = optionQuery.Where("id = ? OR name LIKE ? OR models LIKE ?",
+		optionQuery = optionQuery.Where("(id = ? OR name LIKE ? OR models LIKE ?)",
 			common.String2Int(keyword), "%"+keyword+"%", "%"+keyword+"%")
 	}
 	var matched int64
@@ -342,7 +332,8 @@ func GetChannelOptions(c *gin.Context) {
 			var extra []optionRow
 			if err := model.DB.WithContext(c.Request.Context()).
 				Model(&model.Channel{}).
-				Select("id, name, models").
+				Select(selectedColumns).
+				Where("(hidden = ? OR hidden IS NULL)", false).
 				Where("id IN ?", missing).
 				Order("id desc").
 				Limit(maxHydratedIds).
@@ -386,7 +377,7 @@ func GetAllChannels(c *gin.Context) {
 	enableTagMode, _ := strconv.ParseBool(c.Query("tag_mode"))
 	groupFilter := model.NormalizeChannelGroupFilter(c.Query("group"))
 	statusParam := c.Query("status")
-	// Status and visibility are independent choices in the same list filter.
+	// Only the Hidden filter includes hidden channels.
 	statusFilter := parseStatusFilter(statusParam)
 	// type filter
 	typeStr := c.Query("type")
@@ -1680,7 +1671,7 @@ func UpdateChannel(c *gin.Context) {
 				return err
 			}
 			mergedSetting := stored.Setting
-			applyChannelConfigEdit(&channel, stored)
+			applyChannelConfigEdit(&channel, stored, requestData["models"] != nil)
 			stored.Setting = mergedSetting
 			// The audit baseline is the locked row before this edit, so a field
 			// another writer changed in the meantime is not misreported as ours.
@@ -1731,14 +1722,15 @@ func UpdateChannel(c *gin.Context) {
 }
 
 // applyChannelConfigEdit merges the requested configuration onto the freshly read
-// row. Empty scalar fields and omitted/null pointers keep the stored value;
+// row. Omitted/null models keep the stored catalog; a provided empty string clears
+// it. Other empty scalar fields and omitted/null pointers keep the stored value;
 // explicitly empty strings in pointer fields clear the stored configuration.
-func applyChannelConfigEdit(request *PatchChannel, stored *model.Channel) {
+func applyChannelConfigEdit(request *PatchChannel, stored *model.Channel, modelsProvided bool) {
 	candidate := request.Channel
 	if candidate.Name != "" {
 		stored.Name = candidate.Name
 	}
-	if candidate.Models != "" {
+	if modelsProvided || candidate.Models != "" {
 		stored.Models = candidate.Models
 	}
 	if candidate.Group != "" {
@@ -1867,7 +1859,7 @@ type ChannelHiddenRequest struct {
 	Hidden *bool `json:"hidden"`
 }
 
-// UpdateChannelHidden changes management-list visibility only. It does not
+// UpdateChannelHidden changes console-list visibility only. It does not
 // affect channel status, routing, forwarding, testing or billing.
 func UpdateChannelHidden(c *gin.Context) {
 	id, err := strconv.Atoi(c.Param("id"))
@@ -1880,21 +1872,10 @@ func UpdateChannelHidden(c *gin.Context) {
 		common.ApiErrorT(c, "Invalid parameters")
 		return
 	}
-	var count int64
-	if err := model.DB.WithContext(c.Request.Context()).Model(&model.Channel{}).Where("id = ?", id).Count(&count).Error; err != nil {
+	if err := model.UpdateChannelHiddenAtomic(c.Request.Context(), id, *req.Hidden); err != nil {
 		common.ApiError(c, err)
 		return
 	}
-	if count == 0 {
-		common.ApiError(c, gorm.ErrRecordNotFound)
-		return
-	}
-	result := model.DB.WithContext(c.Request.Context()).Model(&model.Channel{}).Where("id = ?", id).Update("hidden", *req.Hidden)
-	if result.Error != nil {
-		common.ApiError(c, result.Error)
-		return
-	}
-	model.BumpSyncTopic(model.SyncTopicChannels)
 	recordManageAudit(c, "channel.hidden_update", map[string]any{
 		"id": id, "hidden": *req.Hidden,
 	})
