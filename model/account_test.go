@@ -2,6 +2,7 @@ package model
 
 import (
 	"context"
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
@@ -209,6 +210,81 @@ func TestAccountStoreDatabaseMatrix(t *testing.T) {
 				require.NoError(t, err)
 				_, err = CompareAndSwapAccountCredentials(t.Context(), updated, credentials)
 				assert.ErrorIs(t, err, ErrAccountConflict, "a refresh for the previous provider must not replace the current account")
+			})
+			t.Run("refresh intent has a bounded budget beyond a complete public credential", func(t *testing.T) {
+				values := map[string]common.RawMessage{
+					"access_token": common.RawMessage(`"synthetic-budget-old-access"`),
+					"refresh_token": common.RawMessage(`"synthetic-budget-old-refresh"`),
+					"retained": common.RawMessage(`{"large":9007199254740993,"enabled":false}`),
+					"padding": common.RawMessage(`""`),
+				}
+				raw, err := common.Marshal(values)
+				require.NoError(t, err)
+				values["padding"] = common.RawMessage(`"` + strings.Repeat("x", 24000-len(raw)) + `"`)
+				raw, err = common.Marshal(values)
+				require.NoError(t, err)
+				require.Len(t, raw, 24000, "the public credential limit remains fully usable")
+				publicInput := AccountInput{Name: common.GetPointer("full public budget"), Platform: common.GetPointer("openai"), Type: common.GetPointer("oauth"), Credentials: values}
+				owner, err := CreateAccount(t.Context(), publicInput)
+				require.NoError(t, err)
+				_, err = UpdateAccount(t.Context(), owner.Id, AccountInput{Notes: common.GetPointer("keep concurrent intent notes")})
+				require.NoError(t, err)
+				claimedValues := maps.Clone(values)
+				claimedValues["_new_api_refresh"] = common.RawMessage(`{"owner":"synthetic-refresh-owner","token_fingerprint":"` + strings.Repeat("a", 64) + `"}`)
+				claimed, err := CompareAndSwapAccountCredentials(t.Context(), owner, claimedValues)
+				require.NoError(t, err, "internal refresh intent must not consume the public 24000-byte budget")
+				assert.Equal(t, "keep concurrent intent notes", claimed.Notes)
+				opened, err := claimed.OpenCredentials()
+				require.NoError(t, err)
+				assert.Equal(t, claimedValues, opened, "retain every user credential and exact raw numeric value")
+				assert.NotContains(t, values, "_new_api_refresh", "CAS must not mutate the caller's object")
+				assert.NotContains(t, claimed.Credentials, "synthetic-refresh-owner")
+				_, err = CompareAndSwapAccountCredentials(t.Context(), owner, claimedValues)
+				assert.ErrorIs(t, err, ErrAccountConflict)
+				rotation := maps.Clone(values)
+				rotation["access_token"] = common.RawMessage(`"synthetic-budget-new-access"`)
+				rotation["refresh_token"] = common.RawMessage(`"synthetic-budget-new-refresh"`)
+				rotated, err := CompareAndSwapAccountCredentials(t.Context(), claimed, rotation)
+				require.NoError(t, err)
+				opened, err = rotated.OpenCredentials()
+				require.NoError(t, err)
+				assert.Equal(t, rotation, opened)
+				assert.NotContains(t, opened, "_new_api_refresh")
+
+				for _, intent := range []common.RawMessage{
+					common.RawMessage(`null`),
+					common.RawMessage(`"synthetic-invalid-intent"`),
+					common.RawMessage(`{"owner":"","token_fingerprint":"` + strings.Repeat("a", 64) + `"}`),
+					common.RawMessage(`{"owner":"` + strings.Repeat("x", 129) + `","token_fingerprint":"` + strings.Repeat("a", 64) + `"}`),
+					common.RawMessage(`{"owner":"synthetic-owner","token_fingerprint":"` + strings.Repeat("z", 64) + `"}`),
+					common.RawMessage(`{"owner":"synthetic-owner","token_fingerprint":"` + strings.Repeat("a", 63) + `"}`),
+					common.RawMessage(`{"owner":"synthetic-owner","token_fingerprint":"` + strings.Repeat("a", 64) + `","extra":true}`),
+					common.RawMessage(`{"owner":"synthetic-owner","token_fingerprint":"` + strings.Repeat("a", 64) + `"` + strings.Repeat(" ", 513) + `}`),
+				} {
+					invalid := maps.Clone(values)
+					invalid["_new_api_refresh"] = intent
+					_, err := CompareAndSwapAccountCredentials(t.Context(), rotated, invalid)
+					assert.ErrorIs(t, err, ErrAccountInvalid)
+				}
+				overPublic := maps.Clone(values)
+				overPublic["padding"] = common.RawMessage(`"` + strings.Repeat("x", len(values["padding"])-1) + `"`)
+				// Increase exactly one byte beyond the public credential object.
+				overRaw, err := common.Marshal(overPublic)
+				require.NoError(t, err)
+				require.Len(t, overRaw, 24001)
+				_, err = CompareAndSwapAccountCredentials(t.Context(), rotated, overPublic)
+				assert.ErrorIs(t, err, ErrAccountInvalid)
+				overPublic["_new_api_refresh"] = claimedValues["_new_api_refresh"]
+				_, err = CompareAndSwapAccountCredentials(t.Context(), rotated, overPublic)
+				assert.ErrorIs(t, err, ErrAccountInvalid, "internal allowance cannot enlarge user fields")
+				publicInput.Credentials = claimedValues
+				_, err = CreateAccount(t.Context(), publicInput)
+				assert.ErrorIs(t, err, ErrAccountInvalid, "public create must not gain the internal allowance")
+				_, err = UpdateAccount(t.Context(), rotated.Id, AccountInput{Credentials: claimedValues})
+				assert.ErrorIs(t, err, ErrAccountInvalid, "public update must not gain the internal allowance")
+				stored, err := GetAccount(t.Context(), rotated.Id)
+				require.NoError(t, err)
+				assert.Equal(t, rotated.Credentials, stored.Credentials, "every rejected budget/intent attempt preserves the committed row")
 			})
 			t.Run("usage cache rejects an older response for unchanged credentials", func(t *testing.T) {
 				older, err := GetAccount(t.Context(), zero.Id)
