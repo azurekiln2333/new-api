@@ -28,9 +28,6 @@ func AccountManagementView(account *model.Account) (*AccountView, error) {
 	secrets := make([]string, 0, len(credentials))
 	for _, value := range credentials {
 		secrets = append(secrets, accountCredentialStrings(value)...)
-		if common.GetJsonType(value) == "number" {
-			secrets = append(secrets, string(value))
-		}
 	}
 	for key := range credentials {
 		view.CredentialsMasked[redactAccountText(key, secrets)] = "set"
@@ -94,6 +91,9 @@ func AccountManagementView(account *model.Account) (*AccountView, error) {
 }
 
 func accountCredentialStrings(raw common.RawMessage) []string {
+	if common.GetJsonType(raw) == "number" {
+		return []string{string(bytes.TrimSpace(raw))}
+	}
 	var text string
 	if common.Unmarshal(raw, &text) == nil && text != "" {
 		return []string{text}
