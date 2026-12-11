@@ -133,10 +133,18 @@ export async function getChannelFingerprintPreview(
   const response = await api.get<{
     success: boolean
     data: { preview: FingerprintPreview; job: FingerprintJob | null }
-  }>(`/api/channel/${channelId}/fingerprint/preview/${encodeURIComponent(previewId)}`, { signal })
+  }>(
+    `/api/channel/${channelId}/fingerprint/preview/${encodeURIComponent(previewId)}`,
+    { signal }
+  )
   const restored = requireServerSuccess(response.data).data
-  if (!restored?.preview || restored.preview.channel_id !== channelId || restored.preview.preview_id !== previewId ||
-    !Array.isArray(restored.preview.probes) || restored.preview.probes.length !== 3) {
+  if (
+    !restored?.preview ||
+    restored.preview.channel_id !== channelId ||
+    restored.preview.preview_id !== previewId ||
+    !Array.isArray(restored.preview.probes) ||
+    restored.preview.probes.length !== 3
+  ) {
     throw new Error('fingerprint preview is unavailable or expired')
   }
   return restored
@@ -148,12 +156,24 @@ export async function submitChannelFingerprintReply(
   signal?: AbortSignal
 ): Promise<FingerprintJob> {
   const response = await api.post<{ success: boolean; data: FingerprintJob }>(
-    `/api/channel/${channelId}/fingerprint/reply`, payload, { signal }
+    `/api/channel/${channelId}/fingerprint/reply`,
+    payload,
+    { signal }
   )
   const scored = requireServerSuccess(response.data).data
-  if (!scored || scored.channel_id !== channelId || scored.model !== payload.model ||
-    scored.revision !== payload.expected_revision + 1 || !Array.isArray(scored.probes) ||
-    !scored.probes.some((sample) => sample.id === payload.probe_id && sample.source === 'manual' && sample.output === payload.text)) {
+  if (
+    !scored ||
+    scored.channel_id !== channelId ||
+    scored.model !== payload.model ||
+    scored.revision !== payload.expected_revision + 1 ||
+    !Array.isArray(scored.probes) ||
+    !scored.probes.some(
+      (sample) =>
+        sample.id === payload.probe_id &&
+        sample.source === 'manual' &&
+        sample.output === payload.text
+    )
+  ) {
     throw new Error('Invalid response')
   }
   return scored

@@ -3575,22 +3575,25 @@ it.each(['model', 'Key binding', 'prompt', 'job channel'] as const)(
     const saved = { ...preview, expires_at: Date.now() + 60_000 }
     let restoredPreview: FingerprintPreview = saved
     let restoredJob = initial
-    if (mismatch === 'model')
+    if (mismatch === 'model') {
       restoredPreview = { ...saved, model: 'other-model' }
-    if (mismatch === 'Key binding')
+    }
+    if (mismatch === 'Key binding') {
       restoredPreview = {
         ...saved,
         key_entry_id: '41',
         expected_rev: 1,
         key_index: 0,
       }
-    if (mismatch === 'prompt')
+    }
+    if (mismatch === 'prompt') {
       restoredPreview = {
         ...saved,
         probes: saved.probes.map((sample, index) =>
           index === 0 ? { ...sample, prompt: '' } : sample
         ),
       }
+    }
     if (mismatch === 'job channel') restoredJob = { ...initial, channel_id: 8 }
     getChannelFingerprintPreview
       .mockResolvedValueOnce({ preview: restoredPreview, job: restoredJob })

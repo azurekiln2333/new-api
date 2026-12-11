@@ -94,19 +94,25 @@ const recoverySchema = z.object({
   model: z.string().min(1),
   previewId: z.string().min(1).max(96),
   previewAttempt: z.number().int().nonnegative(),
-  selection: z.object({
-    id: z.string().regex(/^[1-9]\d*$/),
-    rev: z.number().int().positive(),
-    index: z.number().int().nonnegative(),
-  }).nullable(),
+  selection: z
+    .object({
+      id: z.string().regex(/^[1-9]\d*$/),
+      rev: z.number().int().positive(),
+      index: z.number().int().nonnegative(),
+    })
+    .nullable(),
 })
 
 type FingerprintRecovery = z.infer<typeof recoverySchema>
 
 function readFingerprintRecovery(identity: string): FingerprintRecovery | null {
   try {
-    const parsed = recoverySchema.safeParse(JSON.parse(window.sessionStorage.getItem(RECOVERY_STORAGE_KEY) ?? 'null'))
-    return parsed.success && parsed.data.identity === identity ? parsed.data : null
+    const parsed = recoverySchema.safeParse(
+      JSON.parse(window.sessionStorage.getItem(RECOVERY_STORAGE_KEY) ?? 'null')
+    )
+    return parsed.success && parsed.data.identity === identity
+      ? parsed.data
+      : null
   } catch {
     return null
   }
@@ -352,10 +358,23 @@ function FingerprintSampleCard(props: {
         </div>
         <div className='flex min-w-0 flex-col gap-2 border-t pt-4'>
           <div className='flex flex-wrap items-center justify-between gap-2'>
-            <span className='text-muted-foreground text-xs font-medium'>{t('Output')}</span>
-            {probe?.source === 'manual' && <StatusBadge copyable={false} label={t('Manually entered')} variant='info' />}
+            <span className='text-muted-foreground text-xs font-medium'>
+              {t('Output')}
+            </span>
+            {probe?.source === 'manual' && (
+              <StatusBadge
+                copyable={false}
+                label={t('Manually entered')}
+                variant='info'
+              />
+            )}
             {props.onPasteReply && (
-              <Button variant='outline' size='sm' onClick={props.onPasteReply} disabled={props.pasteDisabled}>
+              <Button
+                variant='outline'
+                size='sm'
+                onClick={props.onPasteReply}
+                disabled={props.pasteDisabled}
+              >
                 {t('Paste reply')}
               </Button>
             )}
@@ -405,7 +424,11 @@ function FingerprintSampleCard(props: {
                   'Retries only this failed sample using the same prompt. This sends one additional paid request within the remaining run budget.'
                 )}
               </p>
-              {props.retryReason && <p className='text-destructive text-xs'>{translateRunMessage(props.retryReason, t)}</p>}
+              {props.retryReason && (
+                <p className='text-destructive text-xs'>
+                  {translateRunMessage(props.retryReason, t)}
+                </p>
+              )}
               <Button
                 variant='outline'
                 size='sm'
@@ -445,26 +468,52 @@ export function ChannelFingerprint() {
   const sessionID = useAuthStore((state) => state.auth.session?.sid)
   const accessKey = fingerprintAccessKey(user, sessionID)
   const createdAt = useAuthStore((state) => state.auth.session?.created_at)
-  useEffect(() => useAuthStore.subscribe((state, previous) => {
-    if (fingerprintAccessKey(state.auth.user, state.auth.session?.sid) === fingerprintAccessKey(previous.auth.user, previous.auth.session?.sid)) {
-      return
-    }
-    try {
-      window.sessionStorage.removeItem(RECOVERY_STORAGE_KEY)
-    } catch {
-      // Storage is optional for an in-memory run.
-    }
-  }), [])
+  useEffect(
+    () =>
+      useAuthStore.subscribe((state, previous) => {
+        if (
+          fingerprintAccessKey(state.auth.user, state.auth.session?.sid) ===
+          fingerprintAccessKey(previous.auth.user, previous.auth.session?.sid)
+        ) {
+          return
+        }
+        try {
+          window.sessionStorage.removeItem(RECOVERY_STORAGE_KEY)
+        } catch {
+          // Storage is optional for an in-memory run.
+        }
+      }),
+    []
+  )
   if (!accessKey) return null
-  const recoveryIdentity = JSON.stringify([user?.id, user?.role, user?.permissions?.admin_permissions?.channel, createdAt ?? 0])
-  return <FingerprintConsole key={accessKey} identity={accessKey} recoveryIdentity={recoveryIdentity} />
+  const recoveryIdentity = JSON.stringify([
+    user?.id,
+    user?.role,
+    user?.permissions?.admin_permissions?.channel,
+    createdAt ?? 0,
+  ])
+  return (
+    <FingerprintConsole
+      key={accessKey}
+      identity={accessKey}
+      recoveryIdentity={recoveryIdentity}
+    />
+  )
 }
 
-function FingerprintConsole({ identity, recoveryIdentity }: { identity: string; recoveryIdentity: string }) {
+function FingerprintConsole({
+  identity,
+  recoveryIdentity,
+}: {
+  identity: string
+  recoveryIdentity: string
+}) {
   const { t, i18n } = useTranslation()
   const queryClient = useQueryClient()
   const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
-  const [recovery, setRecovery] = useState(() => readFingerprintRecovery(recoveryIdentity))
+  const [recovery, setRecovery] = useState(() =>
+    readFingerprintRecovery(recoveryIdentity)
+  )
   const [channelId, setChannelId] = useState(recovery?.channelId ?? '')
   const [model, setModel] = useState(recovery?.model ?? '')
   const count = MAX_CHALLENGES
@@ -472,8 +521,12 @@ function FingerprintConsole({ identity, recoveryIdentity }: { identity: string; 
     context: string
     job: FingerprintJob
   } | null>(null)
-  const [selectedTestKey, setSelectedTestKey] = useState<KeyStatus | null>(() => recovery?.selection ? { ...recovery.selection, status: 0 } : null)
-  const [previewAttempt, setPreviewAttempt] = useState(recovery?.previewAttempt ?? 0)
+  const [selectedTestKey, setSelectedTestKey] = useState<KeyStatus | null>(
+    () => (recovery?.selection ? { ...recovery.selection, status: 0 } : null)
+  )
+  const [previewAttempt, setPreviewAttempt] = useState(
+    recovery?.previewAttempt ?? 0
+  )
   // A Start retry must use the submitted opaque handle and exact selection,
   // not mutable query data that a cache refresh can replace after acceptance.
   const [submittedPreview, setSubmittedPreview] = useState<{
@@ -485,11 +538,23 @@ function FingerprintConsole({ identity, recoveryIdentity }: { identity: string; 
   const cancelController = useRef<AbortController | null>(null)
   const retryController = useRef<AbortController | null>(null)
   const manualController = useRef<AbortController | null>(null)
-  const [retryError, setRetryError] = useState<{ context: string; probeId: string; message: string } | null>(null)
-  const [manual, setManual] = useState<{ context: string; probeId: string; prompt: string; text: string; revision: number } | null>(null)
+  const [retryError, setRetryError] = useState<{
+    context: string
+    probeId: string
+    message: string
+  } | null>(null)
+  const [manual, setManual] = useState<{
+    context: string
+    probeId: string
+    prompt: string
+    text: string
+    revision: number
+  } | null>(null)
   const [manualError, setManualError] = useState('')
   const [showAllCandidates, setShowAllCandidates] = useState(false)
-  const [sampleDetails, setSampleDetails] = useState<Record<string, boolean>>({})
+  const [sampleDetails, setSampleDetails] = useState<Record<string, boolean>>(
+    {}
+  )
   const replyInputId = useId()
   const [startError, setStartError] = useState<{
     context: string
@@ -599,11 +664,22 @@ function FingerprintConsole({ identity, recoveryIdentity }: { identity: string; 
     retry: false,
     meta: { errorToast: false },
   })
-  const restoredKeyPage = selectedTestKey ? Math.floor(selectedTestKey.index / 50) + 1 : 1
+  const restoredKeyPage = selectedTestKey
+    ? Math.floor(selectedTestKey.index / 50) + 1
+    : 1
   const restoredKeyQuery = useQuery({
-    queryKey: ['fingerprint-restored-key', identity, channelId, restoredKeyPage],
-    queryFn: ({ signal }) => getFingerprintKeys(Number(channelId), restoredKeyPage, signal),
-    enabled: isMultiKey && !selectedChannelUnavailable && restoredKeyPage > 1 &&
+    queryKey: [
+      'fingerprint-restored-key',
+      identity,
+      channelId,
+      restoredKeyPage,
+    ],
+    queryFn: ({ signal }) =>
+      getFingerprintKeys(Number(channelId), restoredKeyPage, signal),
+    enabled:
+      isMultiKey &&
+      !selectedChannelUnavailable &&
+      restoredKeyPage > 1 &&
       !keysQuery.data?.pages.some((page) => page.page === restoredKeyPage),
     retry: false,
     meta: { errorToast: false },
@@ -611,7 +687,10 @@ function FingerprintConsole({ identity, recoveryIdentity }: { identity: string; 
   const keyPages = useMemo(() => {
     const pages = keysQuery.data?.pages ?? []
     const restoredPage = restoredKeyQuery.data
-    if (!restoredPage || pages.some((page) => page.page === restoredPage.page)) {
+    if (
+      !restoredPage ||
+      pages.some((page) => page.page === restoredPage.page)
+    ) {
       return pages
     }
     return [...pages, restoredPage]
@@ -726,19 +805,49 @@ function FingerprintConsole({ identity, recoveryIdentity }: { identity: string; 
   }
   const contextKey = JSON.stringify([channelId, requestContext, previewAttempt])
   const recoveryQuery = useQuery({
-    queryKey: ['fingerprint-recovery', identity, recovery?.channelId, recovery?.previewId],
+    queryKey: [
+      'fingerprint-recovery',
+      identity,
+      recovery?.channelId,
+      recovery?.previewId,
+    ],
     queryFn: async ({ signal }) => {
-      if (!recovery) throw new Error('fingerprint preview is unavailable or expired')
-      const restored = await getChannelFingerprintPreview(Number(recovery.channelId), recovery.previewId, signal)
+      if (!recovery) {
+        throw new Error('fingerprint preview is unavailable or expired')
+      }
+      const restored = await getChannelFingerprintPreview(
+        Number(recovery.channelId),
+        recovery.previewId,
+        signal
+      )
       signal.throwIfAborted()
       const saved = restored.preview
-      if (!saved || saved.preview_id !== recovery.previewId || saved.channel_id !== Number(recovery.channelId) ||
-        saved.model !== recovery.model || saved.count !== MAX_CHALLENGES || !!saved.endpoint_type || !Number.isFinite(saved.expires_at) ||
-        saved.key_entry_id !== recovery.selection?.id || saved.expected_rev !== recovery.selection?.rev || saved.key_index !== recovery.selection?.index ||
-        !Array.isArray(saved.probes) || saved.probes.length !== MAX_CHALLENGES ||
-        new Set(saved.probes.map((sample) => sample.id)).size !== MAX_CHALLENGES ||
-        saved.probes.some((sample) => typeof sample.id !== 'string' || !sample.id.trim() || typeof sample.prompt !== 'string' || !sample.prompt.trim()) ||
-        restored.job && (restored.job.channel_id !== saved.channel_id || restored.job.model !== saved.model)) {
+      if (
+        !saved ||
+        saved.preview_id !== recovery.previewId ||
+        saved.channel_id !== Number(recovery.channelId) ||
+        saved.model !== recovery.model ||
+        saved.count !== MAX_CHALLENGES ||
+        !!saved.endpoint_type ||
+        !Number.isFinite(saved.expires_at) ||
+        saved.key_entry_id !== recovery.selection?.id ||
+        saved.expected_rev !== recovery.selection?.rev ||
+        saved.key_index !== recovery.selection?.index ||
+        !Array.isArray(saved.probes) ||
+        saved.probes.length !== MAX_CHALLENGES ||
+        new Set(saved.probes.map((sample) => sample.id)).size !==
+          MAX_CHALLENGES ||
+        saved.probes.some(
+          (sample) =>
+            typeof sample.id !== 'string' ||
+            !sample.id.trim() ||
+            typeof sample.prompt !== 'string' ||
+            !sample.prompt.trim()
+        ) ||
+        (restored.job &&
+          (restored.job.channel_id !== saved.channel_id ||
+            restored.job.model !== saved.model))
+      ) {
         throw new Error('fingerprint preview is unavailable or expired')
       }
       return restored
@@ -827,15 +936,35 @@ function FingerprintConsole({ identity, recoveryIdentity }: { identity: string; 
 
   useEffect(() => {
     const restored = recoveryQuery.data
-    if (!recovery || !restored || !contextReady || !isCurrentContext(contextKey) ||
-      !selectedChannel || !channelsQuery.isSuccess || channelsQuery.isFetching || channelsQuery.isPlaceholderData) {
+    if (
+      !recovery ||
+      !restored ||
+      !contextReady ||
+      !isCurrentContext(contextKey) ||
+      !selectedChannel ||
+      !channelsQuery.isSuccess ||
+      channelsQuery.isFetching ||
+      channelsQuery.isPlaceholderData
+    ) {
       return
     }
     setSubmittedPreview({ context: contextKey, preview: restored.preview })
     if (restored.job) setRun({ context: contextKey, job: restored.job })
     setRecovery(null)
-  }, [recovery, recoveryQuery.data, contextReady, contextKey, isCurrentContext, channelId, model, selectedTestKey,
-    selectedChannel, channelsQuery.isSuccess, channelsQuery.isFetching, channelsQuery.isPlaceholderData])
+  }, [
+    recovery,
+    recoveryQuery.data,
+    contextReady,
+    contextKey,
+    isCurrentContext,
+    channelId,
+    model,
+    selectedTestKey,
+    selectedChannel,
+    channelsQuery.isSuccess,
+    channelsQuery.isFetching,
+    channelsQuery.isPlaceholderData,
+  ])
   useEffect(() => {
     if (!submitted || !contextReady || !isCurrentContext(contextKey)) {
       return
@@ -843,16 +972,36 @@ function FingerprintConsole({ identity, recoveryIdentity }: { identity: string; 
     // Persist locators only. Prompts, replies and permissions are revalidated
     // through the owner-bound read; no authentication credential is stored.
     const saved: FingerprintRecovery = {
-      identity: recoveryIdentity, channelId, model,
-      previewId: submitted.preview.preview_id, previewAttempt,
-      selection: selectedTestKey?.id && selectedTestKey.rev ? { id: selectedTestKey.id, rev: selectedTestKey.rev, index: selectedTestKey.index } : null,
+      identity: recoveryIdentity,
+      channelId,
+      model,
+      previewId: submitted.preview.preview_id,
+      previewAttempt,
+      selection:
+        selectedTestKey?.id && selectedTestKey.rev
+          ? {
+              id: selectedTestKey.id,
+              rev: selectedTestKey.rev,
+              index: selectedTestKey.index,
+            }
+          : null,
     }
     try {
       window.sessionStorage.setItem(RECOVERY_STORAGE_KEY, JSON.stringify(saved))
     } catch {
       // Keep the current in-memory evidence available.
     }
-  }, [submitted, contextReady, isCurrentContext, contextKey, recoveryIdentity, channelId, model, previewAttempt, selectedTestKey])
+  }, [
+    submitted,
+    contextReady,
+    isCurrentContext,
+    contextKey,
+    recoveryIdentity,
+    channelId,
+    model,
+    previewAttempt,
+    selectedTestKey,
+  ])
 
   const startMutation = useMutation({
     mutationFn: async (submission: {
@@ -1043,7 +1192,10 @@ function FingerprintConsole({ identity, recoveryIdentity }: { identity: string; 
       setPollStopped(false)
       setStartError(null)
       setRetryError(null)
-      setSampleDetails((current) => ({ ...current, [submission.payload.probe_id]: true }))
+      setSampleDetails((current) => ({
+        ...current,
+        [submission.payload.probe_id]: true,
+      }))
       setRun((current) =>
         current?.context === submission.context &&
         current.job.id === retried.id &&
@@ -1059,30 +1211,68 @@ function FingerprintConsole({ identity, recoveryIdentity }: { identity: string; 
       if (submission.signal.aborted || !isCurrentContext(submission.context)) {
         return
       }
-      setRetryError({ context: submission.context, probeId: submission.payload.probe_id, message: getServerErrorMessage(error) })
+      setRetryError({
+        context: submission.context,
+        probeId: submission.payload.probe_id,
+        message: getServerErrorMessage(error),
+      })
     },
   })
   const manualMutation = useMutation({
-    mutationFn: async (submission: { context: string; channelId: number; payload: FingerprintReplyPayload; preview: FingerprintPreview; signal: AbortSignal }) => {
+    mutationFn: async (submission: {
+      context: string
+      channelId: number
+      payload: FingerprintReplyPayload
+      preview: FingerprintPreview
+      signal: AbortSignal
+    }) => {
       submission.signal.throwIfAborted()
       if (!isCurrentContext(submission.context)) {
         throw new DOMException('Aborted', 'AbortError')
       }
-      const scored = await submitChannelFingerprintReply(submission.channelId, submission.payload, submission.signal)
+      const scored = await submitChannelFingerprintReply(
+        submission.channelId,
+        submission.payload,
+        submission.signal
+      )
       submission.signal.throwIfAborted()
       return scored
     },
     retry: false,
     onSuccess: (scored, submission) => {
-      if (submission.signal.aborted || !isCurrentContext(submission.context) || scored.channel_id !== submission.channelId ||
-        scored.model !== submission.payload.model || (scored.revision ?? 0) !== submission.payload.expected_revision + 1 ||
-        !scored.probes.some((sample) => sample.id === submission.payload.probe_id && sample.source === 'manual' && sample.output === submission.payload.text)) {
+      if (
+        submission.signal.aborted ||
+        !isCurrentContext(submission.context) ||
+        scored.channel_id !== submission.channelId ||
+        scored.model !== submission.payload.model ||
+        (scored.revision ?? 0) !== submission.payload.expected_revision + 1 ||
+        !scored.probes.some(
+          (sample) =>
+            sample.id === submission.payload.probe_id &&
+            sample.source === 'manual' &&
+            sample.output === submission.payload.text
+        )
+      ) {
         return
       }
-      void queryClient.cancelQueries({ queryKey: ['fingerprint-job', identity, submission.context], exact: false })
-      setSubmittedPreview({ context: submission.context, preview: submission.preview })
-      setSampleDetails((current) => ({ ...current, [submission.payload.probe_id]: true }))
-      setRun((current) => current?.context === submission.context && (current.job.revision ?? 0) > (scored.revision ?? 0) ? current : { context: submission.context, job: scored })
+      void queryClient.cancelQueries({
+        queryKey: ['fingerprint-job', identity, submission.context],
+        exact: false,
+      })
+      setSubmittedPreview({
+        context: submission.context,
+        preview: submission.preview,
+      })
+      setSampleDetails((current) => ({
+        ...current,
+        [submission.payload.probe_id]: true,
+      }))
+      setRun((current) =>
+        current?.context === submission.context &&
+        (current.job.revision ?? 0) > (scored.revision ?? 0)
+          ? current
+          : { context: submission.context, job: scored }
+      )
       setPollAttempt((attempt) => attempt + 1)
       setPollError('')
       setPollStopped(false)
@@ -1097,7 +1287,10 @@ function FingerprintConsole({ identity, recoveryIdentity }: { identity: string; 
       setManualError(getServerErrorMessage(error))
     },
   })
-  const scoring = manualMutation.isPending && manualMutation.variables?.context === contextKey && !manualMutation.variables.signal.aborted
+  const scoring =
+    manualMutation.isPending &&
+    manualMutation.variables?.context === contextKey &&
+    !manualMutation.variables.signal.aborted
   const retrying =
     retryMutation.isPending &&
     retryMutation.variables?.context === contextKey &&
@@ -1183,7 +1376,13 @@ function FingerprintConsole({ identity, recoveryIdentity }: { identity: string; 
     total: formatNumber(job?.probes.length ?? 0, locale),
   })
   const canStart =
-    contextReady && !recovery && !!preview && !starting && !retrying && !scoring && (!job || pollStopped)
+    contextReady &&
+    !recovery &&
+    !!preview &&
+    !starting &&
+    !retrying &&
+    !scoring &&
+    (!job || pollStopped)
   const resetFingerprintRun = () => {
     setRun(null)
     setStartError(null)
@@ -1248,13 +1447,16 @@ function FingerprintConsole({ identity, recoveryIdentity }: { identity: string; 
   }
   // Editing is allowed while a stopped run is still shown, so the operator can
   // pick another channel or model and start a fresh check.
-  const controlsDisabled = (running && !pollStopped) || starting || retrying || scoring
+  const controlsDisabled =
+    (running && !pollStopped) || starting || retrying || scoring
   const channelInput = channelOpen ? keyword : selectedChannelLabel
   const analysis = job?.analysis
   const closestCandidate = analysis?.Results?.[0]
-  const sampleVisibility = job?.probes.map((sample) =>
-    ['failed', 'cancelled'].includes(sample.state) ||
-    (sampleDetails[sample.id] ?? (running || !analysis || analysis.UsedOutputs < 3))
+  const sampleVisibility = job?.probes.map(
+    (sample) =>
+      ['failed', 'cancelled'].includes(sample.state) ||
+      (sampleDetails[sample.id] ??
+        (running || !analysis || analysis.UsedOutputs < 3))
   )
   const detectedModel = closestCandidate
     ? analysis?.Prediction.trim() || closestCandidate.Model
@@ -1460,9 +1662,15 @@ function FingerprintConsole({ identity, recoveryIdentity }: { identity: string; 
                           size='sm'
                           onClick={() => {
                             void keysQuery.refetch()
-                            if (restoredKeyPage > 1) void restoredKeyQuery.refetch()
+                            if (restoredKeyPage > 1) {
+                              void restoredKeyQuery.refetch()
+                            }
                           }}
-                          disabled={controlsDisabled || keysQuery.isFetching || restoredKeyQuery.isFetching}
+                          disabled={
+                            controlsDisabled ||
+                            keysQuery.isFetching ||
+                            restoredKeyQuery.isFetching
+                          }
                         >
                           {t('Retry')}
                         </Button>
@@ -1485,7 +1693,11 @@ function FingerprintConsole({ identity, recoveryIdentity }: { identity: string; 
           </Card>
 
           {job && (
-            <div role='group' aria-label={t('Samples')} className='grid grid-cols-3 gap-2'>
+            <div
+              role='group'
+              aria-label={t('Samples')}
+              className='grid grid-cols-3 gap-2'
+            >
               {job.probes.map((sample, index) => (
                 <Button
                   key={sample.id}
@@ -1494,93 +1706,148 @@ function FingerprintConsole({ identity, recoveryIdentity }: { identity: string; 
                   aria-expanded={sampleVisibility?.[index]}
                   aria-controls={`fingerprint-sample-${index}`}
                   onClick={() => {
-                    const open = ['failed', 'cancelled'].includes(sample.state) || !sampleVisibility?.[index]
+                    const open =
+                      ['failed', 'cancelled'].includes(sample.state) ||
+                      !sampleVisibility?.[index]
                     setSampleDetails((current) => {
                       if (analysis && analysis.UsedOutputs >= 3 && !running) {
-                        return Object.fromEntries(job.probes.map((entry) => [entry.id, entry.id === sample.id && open]))
+                        return Object.fromEntries(
+                          job.probes.map((entry) => [
+                            entry.id,
+                            entry.id === sample.id && open,
+                          ])
+                        )
                       }
                       return { ...current, [sample.id]: open }
                     })
                     if (open) {
-                      window.requestAnimationFrame(() => document.getElementById(`fingerprint-sample-${index}`)?.scrollIntoView({ block: 'start' }))
+                      window.requestAnimationFrame(() =>
+                        document
+                          .querySelector(`#fingerprint-sample-${index}`)
+                          ?.scrollIntoView({ block: 'start' })
+                      )
                     }
                   }}
                 >
-                  <span className='min-w-0 truncate'>{t('Challenge {{index}}', { index: index + 1 })}</span>
+                  <span className='min-w-0 truncate'>
+                    {t('Challenge {{index}}', { index: index + 1 })}
+                  </span>
                 </Button>
               ))}
             </div>
           )}
           {job && (
-            <section role='region' aria-label={t('Result')} className='flex min-w-0 flex-col gap-6'>
+            <section
+              role='region'
+              aria-label={t('Result')}
+              className='flex min-w-0 flex-col gap-6'
+            >
               <h2 className='text-base font-semibold'>{t('Result')}</h2>
               <Card className='min-w-0'>
-              <CardHeader className='gap-4'>
-                {detectedModel && (
-                  <div
-                    role='group'
-                    aria-label={t('Top match')}
-                    className='grid min-w-0 grid-cols-[minmax(0,1fr)_minmax(8rem,1fr)] items-center gap-4 sm:grid-cols-[minmax(0,1fr)_auto] sm:gap-6'
-                  >
-                    <div className='flex min-w-0 flex-col-reverse items-start gap-2 sm:flex-row sm:items-center sm:gap-4'>
-                      <div className='flex min-w-0 flex-col gap-1'>
-                        <p className='text-muted-foreground text-xs'>{t('Top match')}</p>
-                        <h2 className='text-2xl font-bold [overflow-wrap:anywhere] sm:text-3xl'>
-                          {detectedName}
-                        </h2>
-                        {analysis?.FamilyName && (
-                          <p className='text-muted-foreground text-sm'>{analysis.FamilyName}</p>
-                        )}
-                      </div>
-                      <span
-                        role='img'
-                        aria-label={detectedName}
-                        className='flex size-12 shrink-0 items-center justify-center sm:size-18 [&>span]:size-full [&_svg]:size-full'
-                      >
-                        <span aria-hidden='true'>{getLobeIcon(detectedProvider?.icon, 48)}</span>
-                      </span>
-                    </div>
-                    <div className='flex min-w-0 flex-col items-end gap-1 text-right'>
-                      {typeof analysis?.Probability === 'number' ? (
-                        <span className='text-4xl font-semibold tabular-nums'>
-                          {(analysis.Probability * 100).toFixed(1)}%
+                <CardHeader className='gap-4'>
+                  {detectedModel && (
+                    <div
+                      role='group'
+                      aria-label={t('Top match')}
+                      className='grid min-w-0 grid-cols-[minmax(0,1fr)_minmax(8rem,1fr)] items-center gap-4 sm:grid-cols-[minmax(0,1fr)_auto] sm:gap-6'
+                    >
+                      <div className='flex min-w-0 flex-col-reverse items-start gap-2 sm:flex-row sm:items-center sm:gap-4'>
+                        <div className='flex min-w-0 flex-col gap-1'>
+                          <p className='text-muted-foreground text-xs'>
+                            {t('Top match')}
+                          </p>
+                          <h2 className='text-2xl font-bold [overflow-wrap:anywhere] sm:text-3xl'>
+                            {detectedName}
+                          </h2>
+                          {analysis?.FamilyName && (
+                            <p className='text-muted-foreground text-sm'>
+                              {analysis.FamilyName}
+                            </p>
+                          )}
+                        </div>
+                        <span
+                          role='img'
+                          aria-label={detectedName}
+                          className='flex size-12 shrink-0 items-center justify-center sm:size-18 [&_svg]:size-full [&>span]:size-full'
+                        >
+                          <span aria-hidden='true'>
+                            {getLobeIcon(detectedProvider?.icon, 48)}
+                          </span>
                         </span>
-                      ) : (
-                        <span className='text-muted-foreground text-sm'>{t('Confidence unavailable')}</span>
-                      )}
-                      <span className='text-muted-foreground text-xs'>{t('Confidence')}</span>
-                      <dl className='mt-2 min-w-0 text-sm'>
-                        <dt className='text-muted-foreground text-xs'>{t('Request Model')}</dt>
-                        <dd className='font-medium [overflow-wrap:anywhere]'>{job.model}</dd>
-                      </dl>
-                      <StatusBadge copyable={false} variant={matchTone} label={t(matchLabel)} />
+                      </div>
+                      <div className='flex min-w-0 flex-col items-end gap-1 text-right'>
+                        {typeof analysis?.Probability === 'number' ? (
+                          <span className='text-4xl font-semibold tabular-nums'>
+                            {(analysis.Probability * 100).toFixed(1)}%
+                          </span>
+                        ) : (
+                          <span className='text-muted-foreground text-sm'>
+                            {t('Confidence unavailable')}
+                          </span>
+                        )}
+                        <span className='text-muted-foreground text-xs'>
+                          {t('Confidence')}
+                        </span>
+                        <dl className='mt-2 min-w-0 text-sm'>
+                          <dt className='text-muted-foreground text-xs'>
+                            {t('Request Model')}
+                          </dt>
+                          <dd className='font-medium [overflow-wrap:anywhere]'>
+                            {job.model}
+                          </dd>
+                        </dl>
+                        <StatusBadge
+                          copyable={false}
+                          variant={matchTone}
+                          label={t(matchLabel)}
+                        />
+                      </div>
                     </div>
-                  </div>
-                )}
-                {!detectedModel && <h3 className='text-2xl font-bold'>{t(STATE_LABELS[job.state] ?? 'Inconclusive')}</h3>}
-              </CardHeader>
+                  )}
+                  {!detectedModel && (
+                    <h3 className='text-2xl font-bold'>
+                      {t(STATE_LABELS[job.state] ?? 'Inconclusive')}
+                    </h3>
+                  )}
+                </CardHeader>
               </Card>
               <div className='flex min-w-0 flex-col gap-4'>
                 {job.error && (
-                  <p role='alert' className='text-warning text-sm'>{translateRunMessage(job.error, t)}</p>
+                  <p role='alert' className='text-warning text-sm'>
+                    {translateRunMessage(job.error, t)}
+                  </p>
                 )}
                 {job.analysis?.Reason && (
-                  <p className='text-muted-foreground text-xs'>{translateRunMessage(job.analysis.Reason, t)}</p>
+                  <p className='text-muted-foreground text-xs'>
+                    {translateRunMessage(job.analysis.Reason, t)}
+                  </p>
                 )}
                 {job.analysis && !!job.analysis.Results?.length && (
                   <div className='flex min-w-0 flex-col gap-2'>
-                    <h3 className='text-sm font-medium'>{t('Closest matches')}</h3>
-                    <ol aria-label={t('Closest matches')} className='divide-border divide-y rounded-lg border px-4'>
-                      {job.analysis.Results.slice(0, showAllCandidates ? undefined : 8).map((candidate, index) => (
+                    <h3 className='text-sm font-medium'>
+                      {t('Closest matches')}
+                    </h3>
+                    <ol
+                      aria-label={t('Closest matches')}
+                      className='divide-border divide-y rounded-lg border px-4'
+                    >
+                      {job.analysis.Results.slice(
+                        0,
+                        showAllCandidates ? undefined : 8
+                      ).map((candidate, index) => (
                         <li
                           key={candidate.Model}
                           className='grid min-h-12 min-w-0 grid-cols-[20px_minmax(0,1fr)_64px] items-center gap-x-4 gap-y-2 py-2 text-sm md:grid-cols-[24px_minmax(0,1fr)_120px_minmax(100px,240px)_64px]'
                         >
-                          <span className='text-muted-foreground'>{formatNumber(index + 1, locale)}</span>
+                          <span className='text-muted-foreground'>
+                            {formatNumber(index + 1, locale)}
+                          </span>
                           <span className='min-w-0 font-medium [overflow-wrap:anywhere]'>
                             {candidate.DisplayName || candidate.Model}
                           </span>
-                          <span className='text-muted-foreground hidden min-w-0 truncate md:block'>{candidate.FamilyName}</span>
+                          <span className='text-muted-foreground hidden min-w-0 truncate md:block'>
+                            {candidate.FamilyName}
+                          </span>
                           <div className='col-span-2 col-start-2 row-start-2 min-w-0 md:col-span-1 md:col-start-auto md:row-start-auto'>
                             {typeof candidate.Probability === 'number' ? (
                               <Progress
@@ -1589,67 +1856,149 @@ function FingerprintConsole({ identity, recoveryIdentity }: { identity: string; 
                               />
                             ) : (
                               <div className='text-muted-foreground flex min-w-0 flex-wrap items-center justify-between gap-2 text-xs'>
-                                {candidate.FamilyName && <span className='min-w-0 [overflow-wrap:anywhere] md:hidden'>{candidate.FamilyName}</span>}
-                                <span>{t('score {{score}} (uncalibrated)', { score: candidate.Score.toFixed(3) })}</span>
+                                {candidate.FamilyName && (
+                                  <span className='min-w-0 [overflow-wrap:anywhere] md:hidden'>
+                                    {candidate.FamilyName}
+                                  </span>
+                                )}
+                                <span>
+                                  {t('score {{score}} (uncalibrated)', {
+                                    score: candidate.Score.toFixed(3),
+                                  })}
+                                </span>
                               </div>
                             )}
                           </div>
                           <span className='text-muted-foreground col-start-3 row-start-1 text-right text-xs tabular-nums md:col-start-auto md:row-start-auto'>
-                            {typeof candidate.Probability === 'number' ? `${(candidate.Probability * 100).toFixed(1)}%` : '—'}
+                            {typeof candidate.Probability === 'number'
+                              ? `${(candidate.Probability * 100).toFixed(1)}%`
+                              : '—'}
                           </span>
                         </li>
                       ))}
                     </ol>
                     {job.analysis.Results.length > 8 && (
-                      <Button variant='ghost' size='sm' className='self-start' aria-expanded={showAllCandidates} onClick={() => setShowAllCandidates((all) => !all)}>
-                        {showAllCandidates ? t('Show fewer matches') : t('Show all {{count}} matches', { count: formatNumber(job.analysis.Results.length, locale) })}
+                      <Button
+                        variant='ghost'
+                        size='sm'
+                        className='self-start'
+                        aria-expanded={showAllCandidates}
+                        onClick={() => setShowAllCandidates((all) => !all)}
+                      >
+                        {showAllCandidates
+                          ? t('Show fewer matches')
+                          : t('Show all {{count}} matches', {
+                              count: formatNumber(
+                                job.analysis.Results.length,
+                                locale
+                              ),
+                            })}
                       </Button>
                     )}
                   </div>
                 )}
                 <div className='text-muted-foreground flex flex-col gap-1 text-xs'>
-                  <p>{t(job.limitation || 'A match is a ranking relative to the reference bank. It does not prove model identity, quality, or authenticity, and a model outside the bank still receives a closest candidate.')}</p>
-                  <p>{t(job.attribution || 'Fingerprint scoring uses the MIT-licensed lm-detector reference bank and detector (Copyright (c) 2026 xqy2006, github.com/Ikaleio/lm-detector).')}</p>
+                  <p>
+                    {t(
+                      job.limitation ||
+                        'A match is a ranking relative to the reference bank. It does not prove model identity, quality, or authenticity, and a model outside the bank still receives a closest candidate.'
+                    )}
+                  </p>
+                  <p>
+                    {t(
+                      job.attribution ||
+                        'Fingerprint scoring uses the MIT-licensed lm-detector reference bank and detector (Copyright (c) 2026 xqy2006, github.com/Ikaleio/lm-detector).'
+                    )}
+                  </p>
                 </div>
                 <div className='flex flex-wrap items-center justify-between gap-2'>
                   <CardTitle className='min-w-0 break-words'>{`#${job.channel_id} ${job.channel_name} · ${job.model}`}</CardTitle>
                   <StatusBadge
                     copyable={false}
                     variant={STATE_TONES[job.state] ?? 'neutral'}
-                    label={t(pollStopped ? 'Status unavailable' : (STATE_LABELS[job.state] ?? 'Unknown'))}
+                    label={t(
+                      pollStopped
+                        ? 'Status unavailable'
+                        : (STATE_LABELS[job.state] ?? 'Unknown')
+                    )}
                   />
                 </div>
                 <div className='flex flex-col gap-1'>
                   <Progress value={progress} aria-label={progressLabel} />
-                  <p className='text-muted-foreground text-xs' aria-live='polite'>{progressLabel}</p>
+                  <p
+                    className='text-muted-foreground text-xs'
+                    aria-live='polite'
+                  >
+                    {progressLabel}
+                  </p>
                 </div>
                 {pollError && (
-                  <div role='alert' className='flex flex-wrap items-center gap-2'>
-                    <p className='text-destructive text-sm'>{translateRunMessage(pollError, t)}</p>
-                    <Button variant='outline' size='sm' onClick={retryPoll}>{t('Retry')}</Button>
+                  <div
+                    role='alert'
+                    className='flex flex-wrap items-center gap-2'
+                  >
+                    <p className='text-destructive text-sm'>
+                      {translateRunMessage(pollError, t)}
+                    </p>
+                    <Button variant='outline' size='sm' onClick={retryPoll}>
+                      {t('Retry')}
+                    </Button>
                   </div>
                 )}
                 <dl className='text-muted-foreground grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1 text-xs'>
                   <dt>{t('Reference bank built')}</dt>
-                  <dd className='break-words'>{job.analysis?.BankVersion || job.detector_version || t('Unknown')}</dd>
-                  {job.bank_sha256 && <><dt>{t('Bank checksum')}</dt><dd className='font-mono break-all'>{job.bank_sha256}</dd></>}
-                  {job.detector_sha256 && <><dt>{t('Detector checksum')}</dt><dd className='font-mono break-all'>{job.detector_sha256}</dd></>}
+                  <dd className='break-words'>
+                    {job.analysis?.BankVersion ||
+                      job.detector_version ||
+                      t('Unknown')}
+                  </dd>
+                  {job.bank_sha256 && (
+                    <>
+                      <dt>{t('Bank checksum')}</dt>
+                      <dd className='font-mono break-all'>{job.bank_sha256}</dd>
+                    </>
+                  )}
+                  {job.detector_sha256 && (
+                    <>
+                      <dt>{t('Detector checksum')}</dt>
+                      <dd className='font-mono break-all'>
+                        {job.detector_sha256}
+                      </dd>
+                    </>
+                  )}
                   <dt>{t('Started')}</dt>
-                  <dd className='break-words'>{new Date(job.started_at).toLocaleString(locale)}</dd>
+                  <dd className='break-words'>
+                    {new Date(job.started_at).toLocaleString(locale)}
+                  </dd>
                 </dl>
               </div>
             </section>
           )}
-          <div className={cn('grid min-w-0 items-start gap-4', (!job || running || !analysis || analysis.UsedOutputs < 3) && 'md:grid-cols-3')}>
+          <div
+            className={cn(
+              'grid min-w-0 items-start gap-4',
+              (!job || running || !analysis || analysis.UsedOutputs < 3) &&
+                'md:grid-cols-3'
+            )}
+          >
             {PROBE_SLOTS.map((slot, index) => {
               const probe = job?.probes[index]
               const previewProbe = preview?.probes[index]
               let retryReason: string | undefined
-              if (retryError?.context === contextKey && retryError.probeId === probe?.id) {
+              if (
+                retryError?.context === contextKey &&
+                retryError.probeId === probe?.id
+              ) {
                 retryReason = retryError.message
               } else if (probe?.retry_reason) {
                 retryReason = probe.retry_reason
-              } else if (!running && !pollStopped && probe && ['failed', 'cancelled'].includes(probe.state) && !probe.retry_allowed) {
+              } else if (
+                !running &&
+                !pollStopped &&
+                probe &&
+                ['failed', 'cancelled'].includes(probe.state) &&
+                !probe.retry_allowed
+              ) {
                 retryReason = 'fingerprint sample cannot be retried'
               }
               return (
@@ -1659,11 +2008,31 @@ function FingerprintConsole({ identity, recoveryIdentity }: { identity: string; 
                   probe={probe}
                   detailsHidden={sampleVisibility?.[index] === false}
                   previewProbe={job ? undefined : previewProbe}
-                  onPasteReply={preview ? () => {
-                    setManual({ context: contextKey, probeId: probe?.id ?? previewProbe?.id ?? '', prompt: probe?.prompt ?? previewProbe?.prompt ?? '', text: probe?.output ?? '', revision: job?.revision ?? 0 })
-                    setManualError('')
-                  } : undefined}
-                  pasteDisabled={starting || retrying || scoring || !contextReady || !!(running && probe && ['running', 'queued'].includes(probe.state))}
+                  onPasteReply={
+                    preview
+                      ? () => {
+                          setManual({
+                            context: contextKey,
+                            probeId: probe?.id ?? previewProbe?.id ?? '',
+                            prompt: probe?.prompt ?? previewProbe?.prompt ?? '',
+                            text: probe?.output ?? '',
+                            revision: job?.revision ?? 0,
+                          })
+                          setManualError('')
+                        }
+                      : undefined
+                  }
+                  pasteDisabled={
+                    starting ||
+                    retrying ||
+                    scoring ||
+                    !contextReady ||
+                    !!(
+                      running &&
+                      probe &&
+                      ['running', 'queued'].includes(probe.state)
+                    )
+                  }
                   retryReason={retryReason}
                   retryPending={retrying}
                   retryDisabled={
@@ -1671,7 +2040,8 @@ function FingerprintConsole({ identity, recoveryIdentity }: { identity: string; 
                     (cancelMutation.isPending &&
                       cancelMutation.variables?.context === contextKey &&
                       !cancelMutation.variables.signal.aborted) ||
-                    scoring || (!running && !pollStopped && !probe?.retry_allowed)
+                    scoring ||
+                    (!running && !pollStopped && !probe?.retry_allowed)
                   }
                   statusUnavailable={pollStopped}
                   onRetry={
@@ -1734,7 +2104,15 @@ function FingerprintConsole({ identity, recoveryIdentity }: { identity: string; 
               onRetry={() => void previewQuery.refetch()}
             />
           )}
-          {recovery && recoveryQuery.isError && <ErrorState description={translateRunMessage(getServerErrorMessage(recoveryQuery.error), t)} onRetry={() => void recoveryQuery.refetch()} />}
+          {recovery && recoveryQuery.isError && (
+            <ErrorState
+              description={translateRunMessage(
+                getServerErrorMessage(recoveryQuery.error),
+                t
+              )}
+              onRetry={() => void recoveryQuery.refetch()}
+            />
+          )}
           <div className='flex flex-wrap justify-end gap-2'>
             <Button
               variant='outline'
@@ -1783,34 +2161,107 @@ function FingerprintConsole({ identity, recoveryIdentity }: { identity: string; 
 
           <Dialog
             open={!!manual && manual.context === contextKey && contextReady}
-            onOpenChange={(open) => { if (!open) { manualController.current?.abort(); setManual(null); setManualError('') } }}
-            title={t('Paste reply')}
-            description={t('Score this reply locally without sending a paid request.')}
-            footer={<>
-              <Button variant='outline' onClick={() => { manualController.current?.abort(); setManual(null); setManualError('') }}>{t('Cancel')}</Button>
-              <Button disabled={!manual || !manual.text.trim() || [...manual.text].length > 4096 || manual.text.includes('\0') || scoring || starting || retrying} onClick={() => {
-                if (!manual || !preview || !isCurrentContext(manual.context) || !manual.text.trim() || [...manual.text].length > 4096 || manual.text.includes('\0')) {
-                  return
-                }
-                setSubmittedPreview({ context: contextKey, preview })
+            onOpenChange={(open) => {
+              if (!open) {
                 manualController.current?.abort()
-                const controller = new AbortController()
-                manualController.current = controller
-                manualMutation.mutate({ context: contextKey, channelId: preview.channel_id, preview, signal: controller.signal,
-                  payload: { preview_id: preview.preview_id, model: preview.model, count: preview.count,
-                    ...(preview.key_entry_id ? { key_entry_id: preview.key_entry_id, expected_rev: preview.expected_rev, key_index: preview.key_index } : {}),
-                    probe_id: manual.probeId, text: manual.text, expected_revision: manual.revision } })
-              }}>{scoring && <Loader2 className='animate-spin' aria-hidden='true' />}{t('Score reply')}</Button>
-            </>}
+                setManual(null)
+                setManualError('')
+              }
+            }}
+            title={t('Paste reply')}
+            description={t(
+              'Score this reply locally without sending a paid request.'
+            )}
+            footer={
+              <>
+                <Button
+                  variant='outline'
+                  onClick={() => {
+                    manualController.current?.abort()
+                    setManual(null)
+                    setManualError('')
+                  }}
+                >
+                  {t('Cancel')}
+                </Button>
+                <Button
+                  disabled={
+                    !manual ||
+                    !manual.text.trim() ||
+                    [...manual.text].length > 4096 ||
+                    manual.text.includes('\0') ||
+                    scoring ||
+                    starting ||
+                    retrying
+                  }
+                  onClick={() => {
+                    if (
+                      !manual ||
+                      !preview ||
+                      !isCurrentContext(manual.context) ||
+                      !manual.text.trim() ||
+                      [...manual.text].length > 4096 ||
+                      manual.text.includes('\0')
+                    ) {
+                      return
+                    }
+                    setSubmittedPreview({ context: contextKey, preview })
+                    manualController.current?.abort()
+                    const controller = new AbortController()
+                    manualController.current = controller
+                    manualMutation.mutate({
+                      context: contextKey,
+                      channelId: preview.channel_id,
+                      preview,
+                      signal: controller.signal,
+                      payload: {
+                        preview_id: preview.preview_id,
+                        model: preview.model,
+                        count: preview.count,
+                        ...(preview.key_entry_id
+                          ? {
+                              key_entry_id: preview.key_entry_id,
+                              expected_rev: preview.expected_rev,
+                              key_index: preview.key_index,
+                            }
+                          : {}),
+                        probe_id: manual.probeId,
+                        text: manual.text,
+                        expected_revision: manual.revision,
+                      },
+                    })
+                  }}
+                >
+                  {scoring && (
+                    <Loader2 className='animate-spin' aria-hidden='true' />
+                  )}
+                  {t('Score reply')}
+                </Button>
+              </>
+            }
           >
             <div className='flex min-w-0 flex-col gap-4'>
-              <p className='text-sm [overflow-wrap:anywhere] whitespace-pre-wrap'>{manual?.prompt}</p>
+              <p className='text-sm [overflow-wrap:anywhere] whitespace-pre-wrap'>
+                {manual?.prompt}
+              </p>
               <Label htmlFor={replyInputId}>{t('Reply')}</Label>
-              <Textarea id={replyInputId} value={manual?.text ?? ''} disabled={scoring} onChange={(event) => {
-                const text = event.target.value
-                setManual((current) => current ? { ...current, text } : current)
-              }} className='min-h-48 [overflow-wrap:anywhere]' />
-              {manualError && <p role='alert' className='text-destructive text-sm'>{translateRunMessage(manualError, t)}</p>}
+              <Textarea
+                id={replyInputId}
+                value={manual?.text ?? ''}
+                disabled={scoring}
+                onChange={(event) => {
+                  const text = event.target.value
+                  setManual((current) =>
+                    current ? { ...current, text } : current
+                  )
+                }}
+                className='min-h-48 [overflow-wrap:anywhere]'
+              />
+              {manualError && (
+                <p role='alert' className='text-destructive text-sm'>
+                  {translateRunMessage(manualError, t)}
+                </p>
+              )}
             </div>
           </Dialog>
           {channelQuery.isError && (
