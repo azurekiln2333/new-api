@@ -135,6 +135,8 @@ import {
 import { cn } from '@/lib/utils'
 import { useAuthStore } from '@/stores/auth-store'
 
+import channel429AvoidLimits from '../../../../../../relaykit/dto/channel_429_avoid.json'
+import { safeNumberFieldProps } from '../../../system-settings/utils/numeric-field'
 import {
   getAllModels,
   getChannel,
@@ -413,6 +415,9 @@ const SENSITIVE_FORM_FIELDS = [
   'http2_connection_shards',
   'tls_insecure_skip_verify',
   'model_id_case_insensitive',
+  'avoid_after_429_enabled',
+  'avoid_after_429_threshold',
+  'avoid_after_429_cooldown_seconds',
   'pass_through_body_enabled',
   'responses_websocket_enabled',
   'system_prompt',
@@ -2934,6 +2939,94 @@ export function ChannelMutateDrawer({
         )}
       />
 
+      <FormField
+        control={form.control}
+        name='avoid_after_429_enabled'
+        render={({ field }) => (
+          <FormItem className='flex items-center justify-between gap-3 border-t pt-4'>
+            <div className='min-w-0 space-y-0.5'>
+              <FormLabel>{t('Avoid after 429')}</FormLabel>
+              <FormDescription>
+                {t(
+                  'Only upstream HTTP 429 responses count. Gateway capacity saturation does not count.'
+                )}
+              </FormDescription>
+            </div>
+            <FormControl>
+              <Switch
+                disabled={sensitiveLocked || isSubmitting}
+                checked={field.value === true}
+                onCheckedChange={field.onChange}
+              />
+            </FormControl>
+          </FormItem>
+        )}
+      />
+      {formValues.avoid_after_429_enabled && (
+        <div className='grid min-w-0 gap-4 sm:grid-cols-2'>
+          <FormField
+            control={form.control}
+            name='avoid_after_429_threshold'
+            render={({ field }) => (
+              <FormItem>
+                <FormLabel>{t('Upstream 429 threshold')}</FormLabel>
+                <Select
+                  disabled={sensitiveLocked || isSubmitting}
+                  value={String(
+                    field.value ?? channel429AvoidLimits.threshold_default
+                  )}
+                  onValueChange={(value) => field.onChange(Number(value))}
+                  items={[
+                    { value: '1', label: '1' },
+                    { value: '2', label: '2' },
+                  ]}
+                >
+                  <FormControl>
+                    <SelectTrigger>
+                      <SelectValue />
+                    </SelectTrigger>
+                  </FormControl>
+                  <SelectContent alignItemWithTrigger={false}>
+                    <SelectGroup>
+                      <SelectItem value='1'>1</SelectItem>
+                      <SelectItem value='2'>2</SelectItem>
+                    </SelectGroup>
+                  </SelectContent>
+                </Select>
+                <FormMessage />
+              </FormItem>
+            )}
+          />
+          <FormField
+            control={form.control}
+            name='avoid_after_429_cooldown_seconds'
+            render={({ field }) => (
+              <FormItem>
+                <FormLabel>{t('429 cooldown (seconds)')}</FormLabel>
+                <FormControl>
+                  <Input
+                    type='number'
+                    min={channel429AvoidLimits.cooldown_min}
+                    max={channel429AvoidLimits.cooldown_max}
+                    step={1}
+                    disabled={sensitiveLocked || isSubmitting}
+                    {...safeNumberFieldProps(field)}
+                    onInvalid={() => {
+                      void form.trigger('avoid_after_429_cooldown_seconds')
+                    }}
+                  />
+                </FormControl>
+                <FormMessage />
+              </FormItem>
+            )}
+          />
+          <p className='text-muted-foreground text-sm sm:col-span-2'>
+            {t(
+              'Shared Redis coordinates cooldowns across nodes. Without Redis, cooldowns apply to this process. If every eligible channel is cooling, routing probes the earliest expiry. Fixed and strict routes keep their channel.'
+            )}
+          </p>
+        </div>
+      )}
       <FormField
         control={form.control}
         name='auto_ban'
