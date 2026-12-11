@@ -10,10 +10,12 @@ import (
 	"maps"
 	"net"
 	"net/http"
+	"net/http/httptrace"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode"
 
@@ -102,7 +104,12 @@ var cpaHTTPClient = sync.OnceValue(func() *http.Client {
 		DialContext: (&net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
 		TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS12},
 		TLSHandshakeTimeout: 10 * time.Second, ResponseHeaderTimeout: 15 * time.Second,
-		IdleConnTimeout: 60 * time.Second, MaxIdleConns: 8, MaxIdleConnsPerHost: 2, ForceAttemptHTTP2: true,
+		IdleConnTimeout: 60 * time.Second, MaxIdleConns: 8, MaxIdleConnsPerHost: 2,
+		// A management GET is not idempotent for CPA's failed-key counter.
+		// Fresh HTTP/1 connections prevent net/http's reused-connection retry
+		// and HTTP/2 stream replay from adding strikes inside a single Do.
+		DisableKeepAlives: true, ForceAttemptHTTP2: false,
+		TLSNextProto: map[string]func(string, *tls.Conn) http.RoundTripper{},
 	}}
 })
 
@@ -164,7 +171,7 @@ func (client *CPAClient) cached(ctx context.Context, key string, ttl time.Durati
 	client.mutex.Lock()
 	epoch := client.epoch
 	client.mutex.Unlock()
-	generation := fmt.Sprintf("%p/%s/%d", client.database(), settings.Revision, epoch)
+	generation := fmt.Sprintf("%p/%s/%s/%d", client.database(), settings.Revision, settings.CacheGeneration, epoch)
 	// Recheck at the delivery boundary too: an existing cache hit or a
 	// single-flight waiter can be delayed across a different node's rejection
 	// or root's settings replacement after its initial admission read.
@@ -178,7 +185,7 @@ func (client *CPAClient) cached(ctx context.Context, key string, ttl time.Durati
 			resultErr = err
 			return
 		}
-		if current.Revision != settings.Revision {
+		if current.Revision != settings.Revision || current.CacheGeneration != settings.CacheGeneration {
 			resultErr = model.ErrCPASettingsChanged
 			return
 		}
@@ -205,7 +212,7 @@ func (client *CPAClient) cached(ctx context.Context, key string, ttl time.Durati
 		if err != nil {
 			return nil, err
 		}
-		if current.Revision != settings.Revision {
+		if current.Revision != settings.Revision || current.CacheGeneration != settings.CacheGeneration {
 			return nil, model.ErrCPASettingsChanged
 		}
 		value, fetchErr := fetch(owner, settings.Revision)
@@ -219,7 +226,7 @@ func (client *CPAClient) cached(ctx context.Context, key string, ttl time.Durati
 		if err != nil {
 			return nil, err
 		}
-		if current.Revision != settings.Revision {
+		if current.Revision != settings.Revision || current.CacheGeneration != settings.CacheGeneration {
 			return nil, model.ErrCPASettingsChanged
 		}
 		cacheTTL := ttl
@@ -278,7 +285,18 @@ func (client *CPAClient) TestConnection(ctx context.Context, revision string) (*
 	if err != nil {
 		return nil, err
 	}
-	// A verified explicit probe also invalidates old status/usage projections.
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	current, err := model.CheckCPARequest(ctx, client.database())
+	if err != nil {
+		return nil, err
+	}
+	if current.Revision != revision {
+		return nil, model.ErrCPASettingsChanged
+	}
+	// The successful completion also advances the database cache generation.
+	// Local epochs additionally fence this client's already-running owners.
 	client.mutex.Lock()
 	client.epoch++
 	client.generation, client.cache = "", nil
@@ -475,12 +493,14 @@ func (client *CPAClient) dispatch(ctx context.Context, revision string, probe bo
 			return err
 		}
 	}
-	authFailed, succeeded := false, false
+	outcome := model.CPARequestNotSent
 	defer func() {
-		// Persist rejection even after caller cancellation; failure keeps the
-		// pending lease and therefore fails closed across nodes and restarts.
-		if err := model.FinishCPARequest(context.WithoutCancel(ctx), lease, authFailed, succeeded, client.database()); err != nil {
+		// Unknown sends and finalization failures stay closed across nodes,
+		// browser cancellation and restarts; absence of401 is not zero-send.
+		if err := model.CompleteCPARequest(context.WithoutCancel(ctx), lease, outcome, client.database()); err != nil {
 			resultErr = err
+		} else if outcome == model.CPARequestUnknown {
+			resultErr = model.ErrCPAUncertain
 		}
 	}()
 	key, err := common.OpenSecret(lease.SealedKey, "options/cpa.management_key")
@@ -523,11 +543,36 @@ func (client *CPAClient) dispatch(ctx context.Context, revision string, probe bo
 	if httpClient == nil {
 		httpClient = cpaHTTPClient()
 	}
+	request.Close, request.GetBody = true, nil
 	isolated := *httpClient
 	isolated.Timeout = 15 * time.Second
 	isolated.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	if isolated.Transport == nil {
+		isolated.Transport = cpaHTTPClient().Transport
+	}
+	if transport, ok := isolated.Transport.(*http.Transport); ok && client.HTTPClient != nil {
+		// Constructor-time injected standard transports retain TLS/dial test
+		// settings, but cannot re-enable credential-bearing implicit retries.
+		transport = transport.Clone()
+		transport.DisableKeepAlives, transport.ForceAttemptHTTP2 = true, false
+		transport.TLSNextProto = map[string]func(string, *tls.Conn) http.RoundTripper{}
+		isolated.Transport = transport
+		defer transport.CloseIdleConnections()
+	}
+	_, standardTransport := isolated.Transport.(*http.Transport)
+	var gotConnection atomic.Bool
+	request = request.WithContext(httptrace.WithClientTrace(request.Context(), &httptrace.ClientTrace{
+		GotConn: func(httptrace.GotConnInfo) { gotConnection.Store(true) },
+	}))
+	outcome = model.CPARequestUnknown
 	response, err := isolated.Do(request)
 	if err != nil {
+		// With the standard transport, no GotConn means dialing/TLS failed
+		// before request headers could be sent. Opaque transports, EOF after
+		// connection assignment and response-read timeouts stay uncertain.
+		if standardTransport && !gotConnection.Load() {
+			outcome = model.CPARequestNotSent
+		}
 		var timeout net.Error
 		if errors.Is(err, context.DeadlineExceeded) || errors.As(err, &timeout) && timeout.Timeout() {
 			return ErrCPATimeout
@@ -536,7 +581,7 @@ func (client *CPAClient) dispatch(ctx context.Context, revision string, probe bo
 	}
 	defer response.Body.Close()
 	if response.StatusCode == http.StatusUnauthorized || response.StatusCode == http.StatusForbidden {
-		authFailed = true
+		outcome = model.CPARequestRejected
 		return model.ErrCPAAuthFailed
 	}
 	if response.StatusCode == http.StatusTooManyRequests {
@@ -557,11 +602,17 @@ func (client *CPAClient) dispatch(ctx context.Context, revision string, probe bo
 		return ErrCPAResponse
 	}
 	if err := consume(body, string(key)); err != nil {
+		// A valid api-call wrapper identifies provider-level rejection/rate
+		// limits, distinct from an unobserved management authentication result.
+		if errors.Is(err, ErrCPAUsageAuth) || endpoint == "/api-call" && errors.Is(err, ErrCPARateLimited) {
+			outcome = model.CPARequestAuthenticated
+		}
 		return err
 	}
+	outcome = model.CPARequestAuthenticated
 	if callContext.Err() != nil {
 		return ErrCPATimeout
 	}
-	succeeded = true
+	outcome = model.CPARequestSucceeded
 	return nil
 }

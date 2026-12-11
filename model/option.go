@@ -18,7 +18,6 @@ import (
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
 	"github.com/QuantumNous/new-api/setting/system_setting"
 	"gorm.io/gorm"
-	"gorm.io/gorm/clause"
 	"gorm.io/gorm/logger"
 )
 
@@ -458,13 +457,10 @@ func UpdateOption(key string, value string) error {
 	// FirstOrCreate and Save results, then announced the new value in the local
 	// map and bumped the sync topic, so a failed write was reported as a success
 	// and the console showed a value the database never stored. One portable
-	// upsert statement keeps this to a single round trip: insert the row, and on
-	// a primary-key conflict update only the value column.
+	// upsert updates only the value column on a primary-key conflict; its
+	// collated row identity is verified before the transaction may commit.
 	if err := DB.Transaction(func(tx *gorm.DB) error {
-		if err := tx.Clauses(clause.OnConflict{
-			Columns:   []clause.Column{{Name: "key"}},
-			DoUpdates: clause.AssignmentColumns([]string{"value"}),
-		}).Create(&Option{Key: key, Value: value}).Error; err != nil {
+		if err := writeNonCPAOption(tx, key, value); err != nil {
 			return err
 		}
 		return bumpSyncTopic(tx, SyncTopicOptions)
@@ -521,10 +517,7 @@ func UpdateOptionsBulk(values map[string]string) error {
 		for k, v := range values {
 			// Same portable checked upsert as UpdateOption: a failed write aborts
 			// the transaction instead of being silently ignored.
-			if err := tx.Clauses(clause.OnConflict{
-				Columns:   []clause.Column{{Name: "key"}},
-				DoUpdates: clause.AssignmentColumns([]string{"value"}),
-			}).Create(&Option{Key: k, Value: v}).Error; err != nil {
+			if err := writeNonCPAOption(tx, k, v); err != nil {
 				return err
 			}
 		}
@@ -593,11 +586,8 @@ func UpdateOrdinaryOptionsBatch(ctx context.Context, options []Option, audit Aud
 	// may expose their bound values.
 	if err := DB.WithContext(ctx).Session(&gorm.Session{Logger: logger.Discard}).Transaction(func(tx *gorm.DB) error {
 		for _, option := range options {
-			if err := tx.Clauses(clause.OnConflict{
-				Columns:   []clause.Column{{Name: "key"}},
-				DoUpdates: clause.AssignmentColumns([]string{"value"}),
-			}).Create(&Option{Key: option.Key, Value: option.Value}).Error; err != nil {
-				return &OptionUpdateError{Key: option.Key, Err: common.NewMessage("Failed to update setting")}
+			if err := writeNonCPAOption(tx, option.Key, option.Value); err != nil {
+				return &OptionUpdateError{Key: option.Key, Err: err}
 			}
 		}
 		if err := bumpSyncTopic(tx, SyncTopicOptions); err != nil {

@@ -36,6 +36,7 @@ type CPASettings struct {
 	KeyConfigured bool   `json:"key_configured"`
 	AuthFailedAt  int64  `json:"auth_failed_at"`
 	Revision      string `json:"revision"`
+	CacheGeneration string `json:"-"`
 }
 
 type CPASettingsUpdate struct {
@@ -55,6 +56,9 @@ type cpaDispatchState struct {
 	LeaseID      string `json:"lease_id"`
 	LeaseUntil   int64  `json:"lease_until"`
 	ProbeAfter   int64  `json:"probe_after"`
+	OutcomeUnknown bool `json:"outcome_unknown,omitempty"`
+	ProbeInFlight bool `json:"probe_in_flight,omitempty"`
+	CacheGeneration string `json:"cache_generation,omitempty"`
 }
 
 type CPARequestLease struct {
@@ -66,17 +70,43 @@ type CPARequestLease struct {
 	Probe         bool   `json:"-"`
 }
 
-// IsCPAOption also covers MySQL's case/accent-insensitive option primary key
-// aliases. Such aliases must not reach an ordinary upsert that could overwrite
-// the protected row. The namespace has no ordinary user-editable members.
+// IsCPAOption recognizes the reserved namespace for validation and display.
+// It is not a substitute for the actual option-primary-key collision guard in
+// writeNonCPAOption: database collation weights are authoritative there.
 func IsCPAOption(key string) bool {
 	var normalized strings.Builder
-	for _, character := range norm.NFD.String(strings.ToLower(strings.TrimSpace(key))) {
-		if !unicode.Is(unicode.Mn, character) {
+	for _, character := range norm.NFKD.String(strings.ToLower(strings.TrimSpace(key))) {
+		if !unicode.In(character, unicode.Mn, unicode.Cf) {
 			normalized.WriteRune(character)
 		}
 	}
 	return strings.HasPrefix(normalized.String(), "cpa.")
+}
+
+// writeNonCPAOption keeps ordinary writers out of the CPA secret/control plane.
+// The upsert holds the actual matched row's write lock until the caller commits;
+// checking its persisted key afterward closes the first-insert/check race too.
+// Select only the key: neither CPA ciphertext nor other option values are read.
+// This uses the column's own equality/collation on every supported database,
+// instead of attempting to reproduce every MySQL Unicode collation in Go.
+func writeNonCPAOption(tx *gorm.DB, key, value string) error {
+	if IsCPAOption(key) {
+		return common.NewMessage("Invalid parameters")
+	}
+	store := tx.Session(&gorm.Session{Logger: logger.Discard})
+	if err := store.Clauses(clause.OnConflict{
+		Columns: []clause.Column{{Name: "key"}}, DoUpdates: clause.AssignmentColumns([]string{"value"}),
+	}).Create(&Option{Key: key, Value: value}).Error; err != nil {
+		return common.NewMessage("Failed to update settings")
+	}
+	var matched []Option
+	if err := store.Select("key").Where(&Option{Key: key}).Find(&matched).Error; err != nil {
+		return common.NewMessage("Failed to update settings")
+	}
+	if len(matched) != 1 || IsCPAOption(matched[0].Key) {
+		return common.NewMessage("Invalid parameters")
+	}
+	return nil
 }
 
 // NormalizeCPABaseURL accepts an operator-selected deployment, not an arbitrary
@@ -168,7 +198,8 @@ func readCPAOptions(tx *gorm.DB) (CPASettings, string, cpaDispatchState, error) 
 		}
 	}
 	settings.KeyConfigured, settings.AuthFailedAt, settings.Revision = sealed != "", state.AuthFailedAt, state.Revision
-	if state.AuthFailedAt < 0 || state.LeaseUntil < 0 || state.ProbeAfter < 0 || (state.LeaseID == "") != (state.LeaseUntil == 0) {
+	settings.CacheGeneration = state.CacheGeneration
+	if state.AuthFailedAt < 0 || state.LeaseUntil < 0 || state.ProbeAfter < 0 || (state.LeaseID == "") != (state.LeaseUntil == 0) || (state.OutcomeUnknown || state.ProbeInFlight) && state.LeaseID == "" {
 		return settings, "", state, ErrCPAStorage
 	}
 	return settings, sealed, state, nil
@@ -207,7 +238,7 @@ func CheckCPARequest(ctx context.Context, databases ...*gorm.DB) (*CPASettings, 
 	if state.AuthFailedAt > 0 {
 		return nil, ErrCPAAuthFailed
 	}
-	if state.LeaseID != "" && state.LeaseUntil <= time.Now().UnixMilli() {
+	if state.OutcomeUnknown || state.LeaseID != "" && state.LeaseUntil <= time.Now().UnixMilli() {
 		return nil, ErrCPAUncertain
 	}
 	return &settings, nil
@@ -241,6 +272,9 @@ func WaitForCPARequest(ctx context.Context, revision string, databases ...*gorm.
 		}
 		if state.AuthFailedAt > 0 {
 			return ErrCPAAuthFailed
+		}
+		if state.OutcomeUnknown {
+			return ErrCPAUncertain
 		}
 		if state.LeaseID == "" {
 			return nil
@@ -322,7 +356,7 @@ func UpdateCPASettings(ctx context.Context, input CPASettingsUpdate, authorizati
 		if err := tx.Select("id", "role").First(&actor, authorization.UserID).Error; err != nil || actor.Role != common.RoleRootUser {
 			return ErrUserSessionInactive
 		}
-		if state.LeaseID != "" && state.LeaseUntil > time.Now().UnixMilli() {
+		if state.LeaseID != "" && (!state.OutcomeUnknown || state.ProbeInFlight) && state.LeaseUntil > time.Now().UnixMilli() {
 			return ErrCPABusy
 		}
 		keyChanged := input.ClearKey && sealed != ""
@@ -350,6 +384,7 @@ func UpdateCPASettings(ctx context.Context, input CPASettingsUpdate, authorizati
 		// rejected key. Only an actual replacement/clear or successful probe can.
 		if keyChanged {
 			state.AuthFailedAt, state.LeaseUntil, state.ProbeAfter, state.LeaseID = 0, 0, 0, ""
+			state.OutcomeUnknown, state.ProbeInFlight = false, false
 		}
 		if err := writeCPAOption(tx, "cpa.base_url", baseURL); err != nil {
 			return err
@@ -366,7 +401,7 @@ func UpdateCPASettings(ctx context.Context, input CPASettingsUpdate, authorizati
 		if _, err := EnqueueAuditEventTx(tx, audit); err != nil {
 			return ErrCPAStorage
 		}
-		saved = CPASettings{BaseURL: baseURL, KeyConfigured: sealed != "", AuthFailedAt: state.AuthFailedAt, Revision: state.Revision}
+		saved = CPASettings{BaseURL: baseURL, KeyConfigured: sealed != "", AuthFailedAt: state.AuthFailedAt, Revision: state.Revision, CacheGeneration: state.CacheGeneration}
 		return nil
 	})
 	if err != nil {
@@ -403,7 +438,7 @@ func AcquireCPARequest(ctx context.Context, revision string, probe bool, databas
 		}
 		now := time.Now().UnixMilli()
 		if state.LeaseID != "" {
-			if state.LeaseUntil > now {
+			if (!state.OutcomeUnknown || state.ProbeInFlight) && state.LeaseUntil > now {
 				return ErrCPABusy
 			}
 			if !probe {
@@ -413,7 +448,9 @@ func AcquireCPARequest(ctx context.Context, revision string, probe bool, databas
 		if probe && state.ProbeAfter > now {
 			return ErrCPABusy
 		}
+		unresolved := state.OutcomeUnknown || state.LeaseID != "" && state.LeaseUntil <= now
 		state.LeaseID, state.LeaseUntil = common.GetUUID(), now+30_000
+		state.OutcomeUnknown, state.ProbeInFlight = unresolved, probe
 		if probe {
 			state.ProbeAfter = now + 60_000
 		}
@@ -435,11 +472,33 @@ func AcquireCPARequest(ctx context.Context, revision string, probe bool, databas
 	return lease, nil
 }
 
-// FinishCPARequest runs after closing the HTTP response, on a fresh bounded
-// context even if the browser disconnected. Failure to persist leaves the lease
-// pending, so every node stays closed rather than repeating an unknown attempt.
+type CPARequestOutcome uint8
+
+const (
+	CPARequestUnknown CPARequestOutcome = iota
+	CPARequestNotSent
+	CPARequestAuthenticated
+	CPARequestRejected
+	CPARequestSucceeded
+)
+
+// FinishCPARequest retains the original explicit refusal/success API. Neither
+// flag is evidence of zero sends: false/false records a durable unknown result.
 func FinishCPARequest(ctx context.Context, lease *CPARequestLease, authFailed, succeeded bool, databases ...*gorm.DB) error {
-	if lease == nil || lease.ID == "" || lease.Revision == "" {
+	outcome := CPARequestUnknown
+	if authFailed {
+		outcome = CPARequestRejected
+	} else if succeeded {
+		outcome = CPARequestSucceeded
+	}
+	return CompleteCPARequest(ctx, lease, outcome, databases...)
+}
+
+// CompleteCPARequest runs after closing the HTTP response, on a fresh bounded
+// context even if the browser disconnected. An unknown result retains its
+// durable fence; only proven zero-send or authenticated results release it.
+func CompleteCPARequest(ctx context.Context, lease *CPARequestLease, outcome CPARequestOutcome, databases ...*gorm.DB) error {
+	if lease == nil || lease.ID == "" || lease.Revision == "" || outcome > CPARequestSucceeded {
 		return ErrCPASettingsInvalid
 	}
 	database := cpaDatabase(databases)
@@ -456,12 +515,19 @@ func FinishCPARequest(ctx context.Context, lease *CPARequestLease, authFailed, s
 		if state.Revision != lease.Revision || state.LeaseID != lease.ID {
 			return nil
 		}
-		if authFailed {
-			state.AuthFailedAt = time.Now().Unix()
-		} else if lease.Probe && succeeded {
-			state.AuthFailedAt = 0
+		if outcome == CPARequestUnknown || lease.Probe && state.OutcomeUnknown && outcome != CPARequestSucceeded && outcome != CPARequestRejected {
+			state.OutcomeUnknown, state.ProbeInFlight = true, false
+			return writeCPADispatchState(tx, state)
 		}
-		state.LeaseID, state.LeaseUntil = "", 0
+		if outcome == CPARequestRejected {
+			state.AuthFailedAt = time.Now().Unix()
+		} else if lease.Probe && outcome == CPARequestSucceeded {
+			state.AuthFailedAt = 0
+			// Recovery invalidates every node's old display/negative caches
+			// without changing the settings revision bound into root proofs.
+			state.CacheGeneration = common.GetUUID()
+		}
+		state.LeaseID, state.LeaseUntil, state.OutcomeUnknown, state.ProbeInFlight = "", 0, false, false
 		if err := writeCPADispatchState(tx, state); err != nil {
 			return err
 		}
