@@ -397,6 +397,46 @@ describe('site age', () => {
 })
 
 describe('homepage motion preferences', () => {
+  test('touch animation follows reduced motion changes without enabling pointer effects', () => {
+    let reduced = false
+    let fine = false
+    const listeners = new Map<string, () => void>()
+    vi.stubGlobal('matchMedia', (query: string) => ({
+      get matches() {
+        return query.includes('prefers-reduced-motion') ? reduced : fine
+      },
+      addEventListener: (_event: string, listener: () => void) => {
+        listeners.set(query, listener)
+      },
+      removeEventListener: vi.fn(),
+    }))
+    const hook = renderHook(() => useHomeMotion())
+    expect(hook.result.current).toEqual({ animate: true, pointer: false })
+
+    act(() => {
+      reduced = true
+      listeners.get('(prefers-reduced-motion: reduce)')?.()
+    })
+    expect(hook.result.current).toEqual({ animate: false, pointer: false })
+
+    act(() => {
+      reduced = false
+      listeners.get('(prefers-reduced-motion: reduce)')?.()
+    })
+    expect(hook.result.current).toEqual({ animate: true, pointer: false })
+
+    act(() => {
+      fine = true
+      listeners.get('(hover: hover) and (pointer: fine)')?.()
+    })
+    expect(hook.result.current).toEqual({ animate: true, pointer: true })
+    act(() => {
+      fine = false
+      listeners.get('(hover: hover) and (pointer: fine)')?.()
+    })
+    expect(hook.result.current).toEqual({ animate: true, pointer: false })
+  })
+
   test.each([true, false])(
     'WebGL available=%s warms interactively or retains the static fallback',
     (available) => {
@@ -549,7 +589,8 @@ describe('homepage motion preferences', () => {
 
   test.each([
     { reduced: true, fine: true, animate: false, pointer: false },
-    { reduced: false, fine: false, animate: false, pointer: false },
+    { reduced: true, fine: false, animate: false, pointer: false },
+    { reduced: false, fine: false, animate: true, pointer: false },
     { reduced: false, fine: true, animate: true, pointer: true },
   ])('reduced=$reduced and fine=$fine gate visual effects', (scenario) => {
     vi.stubGlobal('matchMedia', (query: string) => ({

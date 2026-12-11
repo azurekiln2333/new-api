@@ -291,12 +291,92 @@ test('homepage keeps public navigation, real site age and console access on desk
   await expect(page).toHaveURL(/\/dashboard(?:[/?#]|$)/)
 })
 
-test('coarse touch devices retain the homepage without a custom cursor or click glow', async ({ browser, baseURL }, testInfo) => {
+for (const viewport of [
+  { width: 375, height: 740 },
+  { width: 390, height: 844 },
+]) {
+  for (const theme of ['light', 'dark'] as const) {
+    test(`touch homepage ${viewport.width}x${viewport.height} ${theme} renders the glaze without pointer effects`, async ({ browser, baseURL }, testInfo) => {
+      const context = await browser.newContext({
+        baseURL,
+        viewport,
+        isMobile: true,
+        hasTouch: true,
+        colorScheme: theme,
+        reducedMotion: 'no-preference',
+      })
+      const page = await context.newPage()
+      try {
+        await page.addInitScript(() => {
+          window.localStorage.setItem('i18nextLng', 'en')
+          window.localStorage.setItem('newapi:theme:v1:mode', 'system')
+        })
+        await page.goto('/')
+        await expect(page.locator('html')).toHaveClass(new RegExp(theme))
+        const hero = page.locator('.kiln-hero')
+        const footer = page.locator('.kiln-footer')
+        await expect(hero.getByRole('heading', { level: 1 })).toContainText('Route intelligence through the kiln.')
+        await expect(hero.getByRole('heading', { level: 1 })).toContainText('Forge every request with intent.')
+        await expect(hero.locator('.kiln-glaze')).toHaveAttribute('data-ready', 'true')
+        await expect(page.locator('.kiln-cursor')).toHaveCount(0)
+        await expect(page.locator('.kiln-click-glow')).toHaveCount(0)
+        await expect(hero.getByRole('link', { name: 'Enter console', exact: true })).toHaveAttribute('href', '/sign-in')
+        await expect(hero.getByRole('link', { name: 'View models', exact: true })).toHaveAttribute('href', '/pricing')
+        await expect(hero.getByRole('link', { name: 'Create account', exact: true })).toHaveAttribute('href', '/sign-up')
+        await expect(footer.getByRole('timer', { name: 'Site age' })).toBeAttached()
+        await expect(footer.getByRole('link', { name: 'New API', exact: true })).toBeAttached()
+        await page.evaluate(async () => {
+          await document.fonts.ready
+        })
+        const title = hero.getByRole('heading', { level: 1 })
+        await expect(title).toHaveCSS('font-family', /DM Serif Display/)
+        await hero.tap({ position: { x: 200, y: 100 } })
+        await expect(hero.locator('.kiln-state')).not.toHaveText('Kiln transformation · FORGING')
+        expect(Number(await hero.getByRole('meter', { name: 'Kiln temperature' }).getAttribute('aria-valuenow'))).toBeLessThan(1250)
+        expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true)
+
+        const screenshot = await page.screenshot({
+          path: testInfo.outputPath(`homepage-touch-${viewport.width}-${theme}.png`),
+          fullPage: true,
+          animations: 'disabled',
+          scale: 'css',
+        })
+        const heroBox = await hero.boundingBox()
+        const titleBox = await title.boundingBox()
+        const actionsBox = await hero.locator('.kiln-actions').boundingBox()
+        const readoutBox = await hero.locator('.kiln-readout').boundingBox()
+        const footerBox = await footer.boundingBox()
+        if (!heroBox || !titleBox || !actionsBox || !readoutBox || !footerBox) {
+          throw new Error('Touch homepage geometry is unavailable')
+        }
+        expect(Math.abs(heroBox.height - viewport.height)).toBeLessThanOrEqual(1)
+        expect(titleBox.y).toBeGreaterThanOrEqual(64)
+        expect(titleBox.y + titleBox.height).toBeLessThanOrEqual(heroBox.height)
+        expect(actionsBox.y + actionsBox.height).toBeLessThanOrEqual(heroBox.height)
+        expect(readoutBox.y + readoutBox.height).toBeLessThanOrEqual(heroBox.height)
+        expect(Math.abs(footerBox.y - heroBox.height)).toBeLessThanOrEqual(1)
+        const samples = await readHomepageSeam(page, screenshot, footerBox.y, viewport.width)
+        await testInfo.attach('touch-hero-footer-seam-samples', {
+          body: JSON.stringify({ viewport, theme, samples }, null, 2),
+          contentType: 'application/json',
+        })
+        for (const sample of samples) {
+          expect(sample.distance, `touch hero/footer RGB distance at x=${sample.x}`).toBeLessThan(12)
+        }
+      } finally {
+        await context.close()
+      }
+    })
+  }
+}
+
+test('touch homepage with reduced motion retains the static fallback and navigation', async ({ browser, baseURL }, testInfo) => {
   const context = await browser.newContext({
     baseURL,
     viewport: { width: 390, height: 844 },
     isMobile: true,
     hasTouch: true,
+    reducedMotion: 'reduce',
   })
   const page = await context.newPage()
   try {
@@ -306,14 +386,10 @@ test('coarse touch devices retain the homepage without a custom cursor or click 
     await expect(page.locator('.kiln-cursor')).toHaveCount(0)
     await expect(page.locator('.kiln-click-glow')).toHaveCount(0)
     await expect(page.locator('.kiln-glaze')).toHaveCount(0)
-    await expect(page.getByRole('meter', { name: 'Kiln temperature' })).toBeVisible()
-    await page.locator('.kiln-hero').tap({ position: { x: 200, y: 170 } })
-    await expect(page.locator('.kiln-state')).not.toHaveText('Kiln transformation · FORGING')
     await expect(page.getByRole('meter', { name: 'Kiln temperature' })).toHaveAttribute('aria-valuenow', '1180')
+    await expect(page.getByRole('link', { name: 'Enter console', exact: true })).toHaveAttribute('href', '/sign-in')
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true)
-    await expect(page.locator('.kiln-footer')).toBeAttached()
-
-    await page.screenshot({ path: testInfo.outputPath('homepage-touch.png'), fullPage: true })
+    await page.screenshot({ path: testInfo.outputPath('homepage-touch-reduced-motion.png'), fullPage: true })
   } finally {
     await context.close()
   }
