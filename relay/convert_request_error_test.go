@@ -499,7 +499,7 @@ func TestPrepareRequestBillingRejectsInvalidPromptBounds(t *testing.T) {
 		})
 	}
 	for _, meta := range []*types.TokenCountMeta{{MaxTokens: -1}, {MessagesCount: -1}, {ToolsCount: -1}, {NameCount: -1}} {
-		c, info := promptBillingFixture(t, []byte(`{"messages":[]}`), invalidPromptMetadata{meta: meta})
+		c, info := promptBillingFixture(t, []byte(`{"messages":[]}`), &invalidPromptMetadata{meta: meta})
 		_, _, err := service.PrepareRequestTokenEstimate(c, info)
 		require.Error(t, err)
 		assert.Zero(t, info.GetEstimatePromptTokens())
