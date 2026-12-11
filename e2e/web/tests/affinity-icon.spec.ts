@@ -211,6 +211,9 @@ for (const viewport of [
         const first = snapshots[0]
         const retainedRow = page.getByRole(viewport.touch ? 'group' : 'row', { name: `Log Details #${first.log.id}`, exact: true })
         await expect(retainedRow.getByLabel(`Key ${first.label}`, { exact: true })).toBeVisible()
+        await page.mouse.move(0, 0)
+        await page.keyboard.press('Escape')
+        await expect(page.locator('[data-slot="tooltip-content"]')).toHaveCount(0)
         await page.getByRole('button', { name: 'Hide', exact: true }).click()
         expect(await retainedRow.evaluate((element) => element.outerHTML)).not.toContain(first.label)
         await page.getByRole('button', { name: 'Show', exact: true }).click()
