@@ -232,16 +232,18 @@ for (const width of [1440, 375]) {
       expect(bounds.y).toBeGreaterThanOrEqual(0)
       expect(bounds.y + bounds.height).toBeLessThanOrEqual(1000)
     }
+    let channelId: number | undefined
+    const channelName = `e2e-multikey-discovery-${width}-${Date.now()}`
     try {
       const address = provider.address()
       if (!address || typeof address === 'string') throw new Error('Provider did not start')
       await loginAsRoot(page)
       await page.addInitScript(() => window.localStorage.setItem('channels:view-mode', 'table'))
       await page.goto('/channels')
-      await page.getByRole('button', { name: 'Add Channel', exact: true }).click()
+      await page.getByRole('button', { name: width < 640 ? 'Create' : 'Create Channel', exact: true }).click()
       const drawer = page.getByRole('dialog', { name: 'Create Channel', exact: true })
       await drawer.getByRole('option', { name: 'OpenAI Built-in #1', exact: true }).click()
-      const name = `e2e-multikey-discovery-${width}-${Date.now()}`
+      const name = channelName
       await drawer.getByRole('textbox', { name: /^Name/ }).fill(name)
       await drawer.getByRole('textbox', { name: 'Base URL', exact: true }).fill(`http://127.0.0.1:${address.port}`)
       await drawer.getByRole('combobox', { name: 'Add Mode', exact: true }).click()
@@ -259,7 +261,16 @@ for (const width of [1440, 375]) {
       await drawer.getByRole('checkbox', { name: 'beta-model', exact: true }).check()
       const create = drawer.getByRole('button', { name: 'Create Channel', exact: true })
       await withinViewport(create)
+      const creationResponse = page.waitForResponse((response) => {
+        const url = new URL(response.url())
+        return url.origin === new URL(page.url()).origin &&
+          url.pathname.replace(/\/$/, '') === '/api/channel' &&
+          response.request().method() === 'POST'
+      })
       await create.click()
+      const creation = await (await creationResponse).json() as { data?: { ids?: number[] } }
+      channelId = creation.data?.ids?.[0]
+      expect(channelId).toBeGreaterThan(0)
       await expect(drawer).toHaveCount(0)
       await page.getByPlaceholder('Filter by name, ID, or key...').fill(name)
       const channelRow = page.getByRole('row').filter({ hasText: name })
@@ -270,6 +281,7 @@ for (const width of [1440, 375]) {
       const summary = await apiRequest<{ items: { id: number; name: string }[] }>(page, '/api/channel/search', { params: { keyword: name } })
       const channel = summary.data?.items.find((item) => item.name === name)
       if (!channel) throw new Error('The new channel was not found')
+      expect(channel.id).toBe(channelId)
       type SavedKey = { id: string; rev: number; index: number; scope_mode: string; models?: string[] }
       const initial = await apiRequest<{ keys: SavedKey[] }>(page, '/api/channel/multi_key/manage', {
         method: 'POST', data: { channel_id: channel.id, action: 'get_key_status' },
@@ -317,7 +329,17 @@ for (const width of [1440, 375]) {
       }
       expect([...requests].sort()).toEqual(['creation-alpha-key', 'creation-alpha-key', 'creation-beta-key', 'creation-beta-key'])
     } finally {
-      await new Promise<void>((resolve, reject) => provider.close((error) => error ? reject(error) : resolve()))
+      try {
+        if (!channelId && !page.isClosed()) {
+          const remaining = await apiRequest<{ items: { id: number; name: string }[] }>(page, '/api/channel/search', {
+            params: { keyword: channelName },
+          })
+          channelId = remaining.data?.items.find((item) => item.name === channelName)?.id
+        }
+        if (channelId) await apiRequest(page, `/api/channel/${channelId}`, { method: 'DELETE' })
+      } finally {
+        await new Promise<void>((resolve, reject) => provider.close((error) => error ? reject(error) : resolve()))
+      }
     }
   })
 }
