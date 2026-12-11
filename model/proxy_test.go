@@ -220,6 +220,20 @@ func TestProxyStoreDatabaseMatrix(t *testing.T) {
 				clear(openedConfig)
 			})
 
+			t.Run("invalid_mutation_identity_never_changes_an_existing_proxy", func(t *testing.T) {
+				original, err := CreateProxy(t.Context(), ProxyInput{Name: common.GetPointer("identity guard"), Protocol: common.GetPointer("http"), Host: common.GetPointer("identity.invalid"), Port: common.GetPointer(8080)})
+				require.NoError(t, err)
+				for _, id := range []int{0, -1} {
+					changed, err := UpdateProxy(t.Context(), id, ProxyInput{Name: common.GetPointer("must stay unchanged")})
+					assert.ErrorIs(t, err, ErrProxyInvalid)
+					assert.Nil(t, changed)
+					assert.ErrorIs(t, DeleteProxy(t.Context(), id), ErrProxyInvalid)
+				}
+				saved, err := GetProxy(t.Context(), original.Id)
+				require.NoError(t, err)
+				assert.Equal(t, *original, *saved)
+			})
+
 			t.Run("invalid_data_cancelled_requests_and_failed_secret_write_leave_no_partial_row", func(t *testing.T) {
 				base := ProxyInput{Name: common.GetPointer("invalid data"), Protocol: common.GetPointer("http"), Host: common.GetPointer("proxy.invalid"), Port: common.GetPointer(8080)}
 				for _, change := range []ProxyInput{
