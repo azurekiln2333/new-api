@@ -12,6 +12,8 @@ User, 2026-12-12:
 - "那个服务状态改成独立一类就是 服务状态 -> 官方状态 / 渠道指纹，而不是归类在常规里面折叠起来"
 - "key页面 要导入得到二级菜单 再到聊天 干脆全部都做进外面这个导入的图标按钮弹出来的弹窗 然后在上面一个下拉框选择导入的对象 然后把配置好客户端列出来 导入CCSwitch Claude Codex Gemini没问题 名称默认填充 站点名称_Key名称 不要什么Codex 然后 现在ccswitch有那个统一服务商 还有其他客户端的配置 D:\MyNewProjects\MyAgentManager\.tmp\cc-switch-src\cc-switch 你看看能不能全部做一下在ccswitch下面在放一个下拉菜单 直接选一键导入 ... 两个客户端重复了"
 - "API地址设置页 为什么没有快捷隐藏API的按钮 还要点那支笔进去在点屏蔽再点确认"
+- "隐藏一个按钮 点击隐藏点击显示不要给我二次确认对话框 ... 对话框里面 屏蔽改成显示或隐藏 放在第一行 第二行APIURL ... API 卡的可视指示器颜色 这一行删掉 ... 将此 API 域名绑定到一个系统实例。一个实例可服务多个域名。 这个也删掉"
+- "通用日志 我静止不动他不会自动刷新 能不能跟ccswitch一样 可选择性的 自动刷新 1分钟 5分钟 刷新一次 自动刷新列表 新条目加一加过度动画啥的 性能一定要优化"
 
 Priority: **P2** (queued for Team 3 `wAC:pY` after existing PR slots clear; must not displace P0 `12-08-long-context-cpu`). Frontend-only single PR; all builds/tests/Playwright run in GitHub Actions only (no local execution).
 
@@ -49,6 +51,17 @@ Priority: **P2** (queued for Team 3 `wAC:pY` after existing PR slots clear; must
   - Remove the `<FormDescription>` helper text `'Visual indicator color for the API card'` (`api-info-section.tsx:751-753`, `"API 卡的可视指示器颜色"`).
   - Remove the `<FormDescription>` helper text `'Bind this API domain to a system instance. One instance can serve multiple domains.'` (`api-info-section.tsx:691-695`, `"将此 API 域名绑定到一个系统实例。一个实例可服务多个域名。"`).
 
+### Part 5 — Usage Logs optional auto-refresh with performance-first transitions (`web/src/features/usage-logs/`)
+- **L1. Optional Auto-Refresh selector (`common-logs-header-actions.tsx` & `usage-logs/index.tsx`).** Add a compact auto-refresh interval control beside the manual refresh button with choices: **Off (default)**, **1 min**, **5 min** (persisted in `localStorage`, with a subtle active indicator when enabled).
+- **L2. Strict performance guards (both 2C2G server & browser).**
+  - Default **Off** so idle browsers never poll the server unrequested.
+  - Immediately pause polling when the browser tab is hidden (`refetchIntervalInBackground: false` / `visibilityState !== 'visible'`).
+  - Pause/skip auto-polling while the user is browsing historical pages (`page > 1`) or viewing an open details dialog (resume cleanly on page 1 when closed).
+  - Use silent background updates (`keepPreviousData`, no full-table loading skeleton flash, no scroll jump) with request cancellation (`AbortSignal`) so polls never overlap or queue up.
+- **L3. Lightweight new-entry transition animation.**
+  - Track the previously seen top row IDs on the same page-1 filter view and animate **only newly arrived entries** (capped at ~20 rows per refresh; never animate on initial load, page switch, or filter change).
+  - Use GPU-composited CSS-only enter/subtle highlight fade (zero JS layout thrashing, works in both desktop table rows and mobile card/row views, respects `prefers-reduced-motion: reduce`).
+
 ## Acceptance Criteria
 
 - [ ] Sidebar hides `/access`, removes the redundant `Access configuration` group, places `Playground` in `General`, and renders `Service status` as a flat top-level group (`Official status`, `Channel fingerprint`).
@@ -58,5 +71,6 @@ Priority: **P2** (queued for Team 3 `wAC:pY` after existing PR slots clear; must
 - [ ] Web Search toggle shows clear, immediate active visual feedback in both light and dark themes (including while hovered).
 - [ ] API Keys row removes the buried `Chat` submenu and opens the unified Import dialog with distinct labels (`Import target` / `Target application`), all 14 CC Switch apps with `{siteName}_{keyName}` default name, and single-dropdown 1-click import for CherryStudio and other configured clients.
 - [ ] API Addresses settings table has a single 1-click inline Hide / Show toggle button with **no confirmation dialog** that immediately persists `hidden` state; the Add/Edit dialog places the Show/Hide switch on row 1, API URL on row 2, and removes both redundant `<FormDescription>` lines (`Visual indicator color for the API card` and `Bind this API domain to a system instance...`).
+- [ ] Usage Logs supports optional auto-refresh (`Off` default / `1 min` / `5 min`), pauses in background tabs / `page > 1` / open details dialog without overlapping requests or skeleton flashes, and smoothly highlights only newly arrived rows with CSS-only transitions (`prefers-reduced-motion` safe).
 - [ ] All new/modified UI strings are added across all 7 frontend locales (`en`, `zh`, `zh-TW`, `fr`, `ja`, `ru`, `vi`) using `useTranslation()` and existing shared components (`web/AGENTS.md` + `shadcn-ui` skill).
 - [ ] Vitest unit/component tests and Playwright coverage (desktop 1440 + mobile 375, light + dark) pass in GitHub Actions.

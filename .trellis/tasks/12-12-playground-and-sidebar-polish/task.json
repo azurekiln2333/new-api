@@ -30,7 +30,9 @@
     "web/src/features/playground/components/input/playground-input-tools.tsx",
     "web/src/features/keys/components/data-table-row-actions.tsx",
     "web/src/features/keys/components/dialogs/cc-switch-dialog.tsx",
-    "web/src/features/system-settings/content/api-info-section.tsx"
+    "web/src/features/system-settings/content/api-info-section.tsx",
+    "web/src/features/usage-logs/index.tsx",
+    "web/src/features/usage-logs/components/common-logs-header-actions.tsx"
   ],
   "notes": "Queued for Team 3 (wAC:pY) once an existing PR slot frees up; must not delay P0 gateway CPU optimization (12-08-long-context-cpu).",
   "meta": {}
