@@ -177,7 +177,10 @@ func TestAccountPoolRefreshSingleFlightAndCanceledWaiter(t *testing.T) {
 	cancel()
 	require.ErrorIs(t, <-canceled, context.Canceled)
 	joinedContext := &accountPoolWaiterContext{Context: ctx, waiting: make(chan struct{})}
-	callers.Go(func() { current, err := refresher.Refresh(joinedContext, account, http.StatusUnauthorized); results <- outcome{current, err} })
+	callers.Go(func() {
+		current, err := refresher.Refresh(joinedContext, account, http.StatusUnauthorized)
+		results <- outcome{current, err}
+	})
 	select {
 	case <-joinedContext.waiting: // Registration precedes this select barrier.
 	case <-ctx.Done():
@@ -812,7 +815,11 @@ func TestAccountPoolSelectionFiltersAndSortsWithoutSideEffects(t *testing.T) {
 		{name: "rate limited", modify: func(account *model.Account) { account.RateLimitResetAt = now.Unix() + 1 }},
 		{name: "overloaded", modify: func(account *model.Account) { account.OverloadUntil = now.Unix() + 1 }},
 		{name: "temporarily unschedulable", modify: func(account *model.Account) { account.TempUnschedulableUntil = now.Unix() + 1 }},
-		{name: "cooldown boundary", modify: func(account *model.Account) { account.RateLimitResetAt = now.Unix(); account.OverloadUntil = now.Unix(); account.TempUnschedulableUntil = now.Unix() }, want: true},
+		{name: "cooldown boundary", modify: func(account *model.Account) {
+			account.RateLimitResetAt = now.Unix()
+			account.OverloadUntil = now.Unix()
+			account.TempUnschedulableUntil = now.Unix()
+		}, want: true},
 		{name: "Claude setup token", platform: "anthropic", modify: func(account *model.Account) { account.Platform, account.Type = "anthropic", "setup-token" }, want: true},
 		{name: "soft deleted", modify: func(account *model.Account) { account.DeletedAt = gorm.DeletedAt{Time: now, Valid: true} }},
 		{name: "unlimited capacity remains a candidate", modify: func(account *model.Account) { account.Concurrency = 0 }, want: true},
