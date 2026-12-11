@@ -3310,8 +3310,7 @@ const homepageGlazeTranslations = {
     'Kiln warming · HEATING': '窯を加熱中 · HEATING',
     'Kiln transformation · FORGING': '窯変鍛造中 · FORGING',
     'Route intelligence through the kiln.': 'ルーティングを窯の火で鍛える。',
-    'Forge every request with intent.':
-      '一つ一つのリクエストに意志を込める。',
+    'Forge every request with intent.': '一つ一つのリクエストに意志を込める。',
     'We shape each request like a fresh vessel —':
       '新しい器を成形するように、各リクエストを整えます——',
     'steady hands, at 1278°C.': '確かな手つきで、1278°Cへ。',

@@ -155,47 +155,59 @@ describe('kiln homepage', () => {
 
   test.each([
     { footer: 'default footer', footerHtml: '' },
-    { footer: 'configured HTML footer', footerHtml: '<p>Custom kiln footer</p>' },
-  ])('the $footer contains the live site age as one quiet line outside the hero', (scenario) => {
-    vi.useFakeTimers()
-    vi.setSystemTime(new Date('2026-12-10T07:18:11'))
-    state.siteStartedAt = new Date('2026-05-26T00:00:00').getTime() / 1000
-    state.footerHtml = scenario.footerHtml
-    render(<Home />)
+    {
+      footer: 'configured HTML footer',
+      footerHtml: '<p>Custom kiln footer</p>',
+    },
+  ])(
+    'the $footer contains the live site age as one quiet line outside the hero',
+    (scenario) => {
+      vi.useFakeTimers()
+      vi.setSystemTime(new Date('2026-12-10T07:18:11'))
+      state.siteStartedAt = new Date('2026-05-26T00:00:00').getTime() / 1000
+      state.footerHtml = scenario.footerHtml
+      render(<Home />)
 
-    const timer = screen.getByRole('timer', { name: 'Site age' })
-    const footer = screen.getByRole('contentinfo')
-    expect(footer).toContainElement(timer)
-    expect(footer).not.toHaveTextContent('Site age')
-    expect(timer).toHaveTextContent(
-      /^Since opening: 6 Months 14 Days · 07:18:11$/
-    )
-    expect(
-      screen.getByRole('heading', { level: 1 }).closest('main')
-    ).not.toContainElement(timer)
-    expect(
-      footer.querySelector('a[href="https://github.com/QuantumNous/new-api"]')
-    ).toHaveAccessibleName('New API')
-    if (scenario.footerHtml) {
-      expect(screen.getByText('Custom kiln footer')).toBeVisible()
+      const timer = screen.getByRole('timer', { name: 'Site age' })
+      const footer = screen.getByRole('contentinfo')
+      expect(footer).toContainElement(timer)
+      expect(footer).not.toHaveTextContent('Site age')
+      expect(timer).toHaveTextContent(
+        /^Since opening: 6 Months 14 Days · 07:18:11$/
+      )
+      expect(
+        screen.getByRole('heading', { level: 1 }).closest('main')
+      ).not.toContainElement(timer)
+      expect(
+        footer.querySelector('a[href="https://github.com/QuantumNous/new-api"]')
+      ).toHaveAccessibleName('New API')
+      if (scenario.footerHtml) {
+        expect(screen.getByText('Custom kiln footer')).toBeVisible()
+      }
     }
-  })
+  )
 
   test.each([
     { footer: 'default footer', footerHtml: '' },
-    { footer: 'configured HTML footer', footerHtml: '<p>Custom kiln footer</p>' },
-  ])('the $footer keeps the unavailable start message without inventing a timer', (scenario) => {
-    state.siteStartedAt = 0
-    state.footerHtml = scenario.footerHtml
-    render(<Home />)
+    {
+      footer: 'configured HTML footer',
+      footerHtml: '<p>Custom kiln footer</p>',
+    },
+  ])(
+    'the $footer keeps the unavailable start message without inventing a timer',
+    (scenario) => {
+      state.siteStartedAt = 0
+      state.footerHtml = scenario.footerHtml
+      render(<Home />)
 
-    const message = screen.getByText('Site start date unavailable')
-    const footer = screen.getByRole('contentinfo')
-    expect(message).toBeVisible()
-    expect(footer).toContainElement(message)
-    expect(footer).not.toHaveTextContent('Site age')
-    expect(screen.queryByRole('timer')).not.toBeInTheDocument()
-  })
+      const message = screen.getByText('Site start date unavailable')
+      const footer = screen.getByRole('contentinfo')
+      expect(message).toBeVisible()
+      expect(footer).toContainElement(message)
+      expect(footer).not.toHaveTextContent('Site age')
+      expect(screen.queryByRole('timer')).not.toBeInTheDocument()
+    }
+  )
 
   test('signed-in visitors enter the existing dashboard', () => {
     state.authenticated = true
@@ -293,9 +305,7 @@ describe('site age', () => {
     vi.setSystemTime(new Date('2026-12-10T07:18:11'))
     render(
       <I18nextProvider i18n={languageInstance}>
-        <SiteAge
-          startedAt={new Date('2026-05-26T00:00:00').getTime() / 1000}
-        />
+        <SiteAge startedAt={new Date('2026-05-26T00:00:00').getTime() / 1000} />
       </I18nextProvider>
     )
     expect(screen.getByRole('timer')).toHaveTextContent(
@@ -353,9 +363,13 @@ describe('site age', () => {
     vi.setSystemTime(new Date((1_700_000_000 + 90_061) * 1000))
     render(<SiteAge startedAt={1_700_000_000} />)
     const timer = screen.getByRole('timer')
-    expect(timer).toHaveTextContent(/^Since opening: 0 Months 1 Days? · 01:01:01$/)
+    expect(timer).toHaveTextContent(
+      /^Since opening: 0 Months 1 Days? · 01:01:01$/
+    )
     act(() => vi.advanceTimersByTime(2000))
-    expect(timer).toHaveTextContent(/^Since opening: 0 Months 1 Days? · 01:01:03$/)
+    expect(timer).toHaveTextContent(
+      /^Since opening: 0 Months 1 Days? · 01:01:03$/
+    )
   })
 
   test('a creation timestamp received after initial loading starts the timer', () => {

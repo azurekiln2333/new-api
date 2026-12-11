@@ -26,7 +26,9 @@ export function SiteAge(props: { startedAt?: number; compact?: boolean }) {
   if (!valid) {
     return (
       <div className={cn('kiln-age', props.compact && 'kiln-age--compact')}>
-        {!props.compact && <span className='kiln-eyebrow'>{t('Site age')}</span>}
+        {!props.compact && (
+          <span className='kiln-eyebrow'>{t('Site age')}</span>
+        )}
         <span className='kiln-age-unavailable'>
           {t('Site start date unavailable')}
         </span>
