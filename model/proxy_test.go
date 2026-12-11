@@ -134,6 +134,13 @@ func TestProxyStoreDatabaseMatrix(t *testing.T) {
 				require.NoError(t, db.Unscoped().First(&deleted, primary.Id).Error)
 				assert.True(t, deleted.DeletedAt.Valid)
 				assert.Empty(t, deleted.Password, "soft deletion erases the secret envelope")
+				recreated, err := CreateProxy(t.Context(), ProxyInput{Name: &deleted.Name, Protocol: &deleted.Protocol, Host: &deleted.Host, Port: &deleted.Port})
+				require.NoError(t, err, "a deleted proxy name is available for a new proxy")
+				assert.NotEqual(t, deleted.Id, recreated.Id)
+				for _, name := range []string{"Case proxy", "case proxy"} {
+					_, err := CreateProxy(t.Context(), ProxyInput{Name: &name, Protocol: common.GetPointer("http"), Host: common.GetPointer("case.invalid"), Port: common.GetPointer(8080)})
+					require.NoError(t, err, "backup names have exact-case identity on every engine")
+				}
 			})
 
 			t.Run("ciphertext_is_bound_to_allocated_row_and_column", func(t *testing.T) {
@@ -218,6 +225,12 @@ func TestProxyStoreDatabaseMatrix(t *testing.T) {
 				require.NoError(t, err)
 				assert.JSONEq(t, string(replacement), string(openedConfig))
 				clear(openedConfig)
+				unsupported, created, err := UpsertProxyNode(t.Context(), ProxyNodeInput{SubscriptionId: subscription.Id, Name: "bypass", Type: "direct", Config: []byte(`{"name":"bypass","type":"direct"}`), UnsupportedReason: "Unsupported proxy node type"})
+				require.NoError(t, err, "unsupported nodes without a remote endpoint are retained")
+				assert.True(t, created)
+				assert.False(t, unsupported.Supported)
+				assert.Empty(t, unsupported.Server)
+				assert.Zero(t, unsupported.Port)
 			})
 
 			t.Run("invalid_mutation_identity_never_changes_an_existing_proxy", func(t *testing.T) {
@@ -256,6 +269,18 @@ func TestProxyStoreDatabaseMatrix(t *testing.T) {
 					input.ExpiryWarnDays, input.ExpiresAt, input.FallbackMode, input.BackupProxyId = change.ExpiryWarnDays, change.ExpiresAt, change.FallbackMode, change.BackupProxyId
 					_, err := CreateProxy(t.Context(), input)
 					assert.ErrorIs(t, err, ErrProxyInvalid)
+				}
+				for _, sourceURL := range []string{"https://subscription.invalid:65536/clash", "https://subscription.invalid:0/clash"} {
+					_, err := CreateProxySubscription(t.Context(), ProxySubscriptionInput{Name: "invalid port", Source: "url", URL: sourceURL})
+					assert.ErrorIs(t, err, ErrProxyInvalid)
+				}
+				for _, credentials := range []ProxyInput{
+					{Password: common.GetPointer(strings.Repeat("p", 256))},
+					{Username: common.GetPointer(strings.Repeat("户", 90))},
+				} {
+					input := ProxyInput{Name: common.GetPointer("invalid SOCKS auth"), Protocol: common.GetPointer("socks5"), Host: common.GetPointer("proxy.invalid"), Port: common.GetPointer(1080), Username: credentials.Username, Password: credentials.Password}
+					_, err := CreateProxy(t.Context(), input)
+					assert.ErrorIs(t, err, ErrProxyInvalid, "SOCKS5 authentication fields have a 255-byte wire bound")
 				}
 				ctx, cancel := context.WithCancel(t.Context())
 				cancel()
