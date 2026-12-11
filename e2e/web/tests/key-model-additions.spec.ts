@@ -265,10 +265,14 @@ for (const width of [1440, 375]) {
         const url = new URL(response.url())
         return url.origin === new URL(page.url()).origin &&
           url.pathname.replace(/\/$/, '') === '/api/channel' &&
-          response.request().method() === 'POST'
+          response.request().method() === 'POST' &&
+          (response.status() < 300 || response.status() >= 400)
       })
       await create.click()
-      const creation = await (await creationResponse).json() as { data?: { ids?: number[] } }
+      const response = await creationResponse
+      expect(response.ok()).toBe(true)
+      const creation = await response.json() as { success?: boolean; data?: { ids?: number[] } }
+      expect(creation.success).toBe(true)
       channelId = creation.data?.ids?.[0]
       expect(channelId).toBeGreaterThan(0)
       await expect(drawer).toHaveCount(0)
