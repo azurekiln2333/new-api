@@ -598,6 +598,240 @@ func TestManagedProxyMihomoControllerRedirectDoesNotForwardSecrets(t *testing.T)
 	assert.NotContains(t, err.Error(), "synthetic-redirect-key")
 }
 
+func managedMihomoNodeFixture(t *testing.T, db *gorm.DB, listenHost string, portBase int) (*model.ProxyNode, *httptest.Server) {
+	t.Helper()
+	controller := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) }))
+	t.Cleanup(controller.Close)
+	_, err := model.UpdateProxyMihomoSettings(t.Context(), model.ProxyMihomoSettingsInput{ControllerURL: &controller.URL,
+		Secret: common.GetPointer("synthetic-controller"), ListenHost: &listenHost, PortBase: &portBase})
+	require.NoError(t, err)
+	result, err := ImportClashSubscription(t.Context(), ClashSubscriptionImport{Name: "Synthetic recovery source", Source: "file",
+		Data: []byte("proxies: [{name: Node, type: ss, server: node.invalid, port: 443, cipher: aes-256-gcm, password: synthetic-node}]")})
+	require.NoError(t, err)
+	var node model.ProxyNode
+	require.NoError(t, db.Where("subscription_id = ?", result.SubscriptionID).First(&node).Error)
+	enabled, err := model.SetProxyNodeEnabled(t.Context(), node.Id, true)
+	require.NoError(t, err)
+	return enabled, controller
+}
+
+func TestManagedProxyMihomoExpiredOwnerRecoversWithNewListenerCredentials(t *testing.T) {
+	db := managedProxyStoreFixture(t)
+	_, _ = managedMihomoNodeFixture(t, db, "mihomo", 17890)
+	first, err := model.BeginProxyMihomoSync(t.Context())
+	require.NoError(t, err)
+	require.Len(t, first.Proxies, 1)
+	_, err = model.BeginProxyMihomoSync(t.Context())
+	require.ErrorIs(t, err, model.ErrProxyMihomoBusy)
+	var state model.Option
+	require.NoError(t, db.Where(&model.Option{Key: "internal.proxy_mihomo.state_secret"}).First(&state).Error)
+	var fields map[string]common.RawMessage
+	require.NoError(t, common.UnmarshalJsonStr(state.Value, &fields))
+	fields["lease_until"] = common.RawMessage(strconv.FormatInt(time.Now().Unix()-1, 10))
+	raw, err := common.Marshal(fields)
+	require.NoError(t, err)
+	require.NoError(t, db.Model(&state).Update("value", string(raw)).Error)
+	second, err := model.BeginProxyMihomoSync(t.Context())
+	require.NoError(t, err, "a crashed sender must not permanently block retry")
+	require.Len(t, second.Proxies, 1)
+	assert.NotEqual(t, first.Lease, second.Lease)
+	assert.Greater(t, second.Generation, first.Generation)
+	before, err := first.Proxies[0].OpenPassword()
+	require.NoError(t, err)
+	after, err := second.Proxies[0].OpenPassword()
+	require.NoError(t, err)
+	assert.NotEqual(t, string(before), string(after), "late old sidecar configuration cannot authenticate a current listener client")
+	clear(before)
+	clear(after)
+	assert.ErrorIs(t, model.FinishProxyMihomoSync(t.Context(), first, ""), model.ErrProxyConflict)
+	require.NoError(t, model.FinishProxyMihomoSync(t.Context(), second, ""), "the old owner cannot release the recovered operation")
+	assert.ErrorIs(t, model.FinishProxyMihomoSync(t.Context(), first, "controller"), model.ErrProxyConflict)
+	stored, err := model.GetProxy(t.Context(), second.Proxies[0].Id)
+	require.NoError(t, err)
+	assert.Equal(t, "active", stored.Status)
+}
+
+func TestManagedProxyMihomoFinishRejectsChangedListenerIdentity(t *testing.T) {
+	for _, field := range []string{"host", "username", "password", "port", "protocol"} {
+		t.Run(field, func(t *testing.T) {
+			db := managedProxyStoreFixture(t)
+			_, _ = managedMihomoNodeFixture(t, db, "mihomo", 17890)
+			snapshot, err := model.BeginProxyMihomoSync(t.Context())
+			require.NoError(t, err)
+			require.Len(t, snapshot.Proxies, 1)
+			var value any = "changed.invalid"
+			switch field {
+			case "password":
+				value, err = common.SealSecret([]byte("synthetic-replacement"), "proxies/password/"+strconv.Itoa(snapshot.Proxies[0].Id))
+				require.NoError(t, err)
+			case "port":
+				value = 17891
+			case "protocol":
+				value = "http"
+			}
+			require.NoError(t, db.Model(&model.Proxy{}).Where("id = ?", snapshot.Proxies[0].Id).Update(field, value).Error)
+			assert.ErrorIs(t, model.FinishProxyMihomoSync(t.Context(), snapshot, ""), model.ErrProxyConflict)
+			stored, err := model.GetProxy(t.Context(), snapshot.Proxies[0].Id)
+			require.NoError(t, err)
+			assert.Equal(t, "disabled", stored.Status, "a checked old endpoint never authorizes a changed listener")
+		})
+	}
+}
+
+func TestManagedProxyMihomoSettingsChangeRebuildsTheCurrentListenerEndpoint(t *testing.T) {
+	db := managedProxyStoreFixture(t)
+	_, controller := managedMihomoNodeFixture(t, db, "mihomo", 17890)
+	_, err := model.UpdateProxyMihomoSettings(t.Context(), model.ProxyMihomoSettingsInput{ListenHost: common.GetPointer("replacement-mihomo")})
+	require.NoError(t, err)
+	var checked []string
+	_, err = (MihomoClient{Client: controller.Client(), CheckListener: func(_ context.Context, proxy *model.Proxy) error {
+		checked = append(checked, proxy.Host)
+		return nil
+	}}).Sync(t.Context())
+	require.NoError(t, err)
+	assert.Equal(t, []string{"replacement-mihomo"}, checked)
+	proxies, _, err := model.ListProxies(t.Context(), model.ProxyFilter{}, 0, 10)
+	require.NoError(t, err)
+	require.Len(t, proxies, 1)
+	assert.Equal(t, "replacement-mihomo", proxies[0].Host)
+}
+
+func TestManagedProxyMihomoCorruptStateAndSettingsFailClosed(t *testing.T) {
+	for _, value := range []string{
+		`{"generation":1,"lease":"","lease_until":1,"error_class":""}`,
+		`{"generation":1,"lease":"short","lease_until":1900000000,"error_class":""}`,
+		`{"generation":1,"lease":"","lease_until":0,"error_class":"synthetic-private-error"}`,
+		`{"generation":1,"generation":2}`,
+		`{"generation":1,"unexpected":true}`,
+	} {
+		t.Run(value, func(t *testing.T) {
+			db := managedProxyStoreFixture(t)
+			state := model.Option{Key: "internal.proxy_mihomo.state_secret", Value: value}
+			require.NoError(t, db.Create(&state).Error)
+			_, err := model.UpdateProxyMihomoSettings(t.Context(), model.ProxyMihomoSettingsInput{ListenHost: common.GetPointer("mihomo")})
+			require.ErrorIs(t, err, model.ErrProxyStorage)
+			assert.NotContains(t, err.Error(), "synthetic-private")
+			var stored model.Option
+			require.NoError(t, db.Where(&model.Option{Key: state.Key}).First(&stored).Error)
+			assert.Equal(t, value, stored.Value, "corrupt coordination cannot be silently replaced")
+		})
+	}
+	t.Run("collated stored setting is not an absent canonical setting", func(t *testing.T) {
+		db := managedProxyStoreFixture(t)
+		if !common.UsingMainDatabase(common.DatabaseTypeMySQL) {
+			return
+		}
+		require.NoError(t, db.Exec("ALTER TABLE options MODIFY `key` varchar(191) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL").Error)
+		require.NoError(t, db.Create(&model.Option{Key: "próxy.mihomo_controller_url", Value: "https://synthetic-controller.invalid"}).Error)
+		settings, err := model.GetProxyMihomoSettings(t.Context())
+		assert.ErrorIs(t, err, model.ErrProxyStorage)
+		assert.Nil(t, settings, "invalid configured identity must not be projected as disabled defaults")
+	})
+}
+
+func TestManagedProxyMihomoPrivateOptionsNeverHydrateIntoOrdinarySettings(t *testing.T) {
+	db := managedProxyStoreFixture(t)
+	for _, key := range []string{"proxy.mihomo_secret", "internal.proxy_mihomo.state_secret", "proxy.mihomo_unknown_secret"} {
+		require.NoError(t, db.Create(&model.Option{Key: key, Value: "synthetic-private-option"}).Error)
+	}
+	options, err := model.AllOption()
+	require.NoError(t, err)
+	encoded, err := common.Marshal(options)
+	require.NoError(t, err)
+	assert.NotContains(t, string(encoded), "synthetic-private-option")
+}
+
+func TestManagedProxyMihomoOversizedControllerResponseCannotActivateListeners(t *testing.T) {
+	db := managedProxyStoreFixture(t)
+	_, controller := managedMihomoNodeFixture(t, db, "mihomo", 17890)
+	var checked bool
+	_, err := (MihomoClient{Client: &http.Client{Transport: firstByteTestTransport(func(*http.Request) (*http.Response, error) {
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(strings.Repeat("x", (8<<10)+1)))}, nil
+	})}, CheckListener: func(context.Context, *model.Proxy) error { checked = true; return nil }}).Sync(t.Context())
+	require.ErrorIs(t, err, ErrMihomoSync)
+	assert.False(t, checked)
+	proxies, _, err := model.ListProxies(t.Context(), model.ProxyFilter{}, 0, 10)
+	require.NoError(t, err)
+	require.Len(t, proxies, 1)
+	assert.Equal(t, "disabled", proxies[0].Status)
+	assert.NotEmpty(t, controller.URL)
+}
+
+func TestManagedProxyMihomoListenerRequiresRFC1929AndHonorsCancellation(t *testing.T) {
+	for _, scenario := range []string{"authenticated", "no authentication", "wrong method version", "rejected", "cancelled", "truncated reply"} {
+		t.Run(scenario, func(t *testing.T) {
+			t.Setenv("CRYPTO_SECRET", "synthetic-socks-listener-key")
+			listener, err := net.Listen("tcp", "127.0.0.1:0")
+			require.NoError(t, err)
+			t.Cleanup(func() { _ = listener.Close() })
+			host, portText, err := net.SplitHostPort(listener.Addr().String())
+			require.NoError(t, err)
+			port, err := strconv.Atoi(portText)
+			require.NoError(t, err)
+			password, err := common.SealSecret([]byte("synthetic-socks-password"), "proxies/password/17")
+			require.NoError(t, err)
+			proxy := &model.Proxy{Id: 17, NodeId: common.GetPointer(7), Protocol: "socks5", Host: host, Port: port, Username: "synthetic-user", Password: password}
+			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+			defer cancel()
+			done := make(chan error, 1)
+			go func() {
+				connection, err := listener.Accept()
+				if err != nil {
+					done <- err
+					return
+				}
+				defer connection.Close()
+				_ = connection.SetDeadline(time.Now().Add(10 * time.Second))
+				var greeting [3]byte
+				_, err = io.ReadFull(connection, greeting[:])
+				if err != nil || greeting != [3]byte{5, 1, 2} {
+					done <- errors.New("unexpected SOCKS greeting")
+					return
+				}
+				switch scenario {
+				case "cancelled":
+					cancel()
+					var probe [1]byte
+					_, err = connection.Read(probe[:])
+					if err == nil { done <- errors.New("cancelled checker did not close the connection"); return }
+					done <- nil
+					return
+				case "truncated reply":
+					_, err = connection.Write([]byte{5})
+				case "no authentication":
+					_, err = connection.Write([]byte{5, 0})
+				case "wrong method version":
+					_, err = connection.Write([]byte{4, 2})
+				default:
+					_, err = connection.Write([]byte{5, 2})
+					var header [2]byte
+					if err == nil { _, err = io.ReadFull(connection, header[:]) }
+					username := make([]byte, int(header[1]))
+					if err == nil { _, err = io.ReadFull(connection, username) }
+					var length [1]byte
+					if err == nil { _, err = io.ReadFull(connection, length[:]) }
+					secret := make([]byte, int(length[0]))
+					if err == nil { _, err = io.ReadFull(connection, secret) }
+					if err == nil && (header[0] != 1 || string(username) != proxy.Username || string(secret) != "synthetic-socks-password") { err = errors.New("unexpected SOCKS authentication") }
+					clear(secret)
+					status := byte(0)
+					if scenario == "rejected" { status = 1 }
+					if err == nil { _, err = connection.Write([]byte{1, status}) }
+				}
+				done <- err
+			}()
+			err = CheckMihomoListener(ctx, proxy)
+			if scenario == "authenticated" { assert.NoError(t, err) } else { assert.ErrorIs(t, err, ErrManagedProxyUnavailable) }
+			select {
+			case peerErr := <-done:
+				require.NoError(t, peerErr)
+			case <-t.Context().Done():
+				t.Fatal("SOCKS peer did not finish")
+			}
+		})
+	}
+}
+
 func TestManagedProxyFallbackResolvesOnlyUsableTargetsAndKeepsCycles(t *testing.T) {
 	const now int64 = 1900000000
 	source := model.Proxy{Id: 1, Status: "active", ExpiresAt: now - 1, FallbackMode: "proxy", BackupProxyId: common.GetPointer(2)}
