@@ -1,0 +1,354 @@
+package middleware
+
+import (
+	"bytes"
+	"compress/gzip"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/QuantumNous/new-api/common"
+	"github.com/andybalholm/brotli"
+	"github.com/gin-gonic/gin"
+	"github.com/klauspost/compress/zstd"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+// useAdmissionOverload drives the admission middleware with a fixed overload
+// state and restores the production seam afterwards.
+func useAdmissionOverload(t *testing.T, overload *common.SystemOverload) {
+	t.Helper()
+	previous := systemOverload
+	systemOverload = func() *common.SystemOverload { return overload }
+	t.Cleanup(func() { systemOverload = previous })
+}
+
+func newAdmissionTestEngine() *gin.Engine {
+	gin.SetMode(gin.TestMode)
+	engine := gin.New()
+	engine.Use(SystemPerformanceCheck())
+	handler := func(c *gin.Context) {
+		body, err := io.ReadAll(c.Request.Body)
+		if err != nil {
+			c.Status(http.StatusInternalServerError)
+			return
+		}
+		c.JSON(http.StatusOK, gin.H{"received": len(body)})
+	}
+	engine.POST("/v1/chat/completions", handler)
+	engine.POST("/v1/messages", handler)
+	return engine
+}
+
+// admissionRequest sends body with an explicit Content-Length (>=0) or a chunked
+// encoding (-1), matching what a client can actually do.
+func admissionRequest(t *testing.T, engine *gin.Engine, path string, body []byte, contentLength int64) *httptest.ResponseRecorder {
+	t.Helper()
+	request := httptest.NewRequest(http.MethodPost, path, bytes.NewReader(body))
+	if contentLength >= 0 {
+		request.ContentLength = contentLength
+	} else {
+		request.ContentLength = -1
+		request.TransferEncoding = []string{"chunked"}
+	}
+	response := httptest.NewRecorder()
+	engine.ServeHTTP(response, request)
+	return response
+}
+
+func overloadBytes(size int) []byte {
+	return bytes.Repeat([]byte("a"), size)
+}
+
+// TestAdmissionKeepsContractWithoutOverload proves the middleware stays a no-op
+// when the node is healthy, including for giant bodies.
+func TestAdmissionKeepsContractWithoutOverload(t *testing.T) {
+	useAdmissionOverload(t, nil)
+	engine := newAdmissionTestEngine()
+	giant := overloadBytes(int(admissionGiantRequestBytes) + 1024)
+
+	response := admissionRequest(t, engine, "/v1/chat/completions", giant, int64(len(giant)))
+	require.Equal(t, http.StatusOK, response.Code)
+	assert.Contains(t, response.Body.String(), `"received":`)
+
+	response = admissionRequest(t, engine, "/v1/chat/completions", giant, -1)
+	require.Equal(t, http.StatusOK, response.Code)
+	assert.Contains(t, response.Body.String(), `"received":`+strconv.Itoa(len(giant)))
+}
+
+// TestAdmissionNonCPUOverloadStillRejectsEverything preserves the memory and
+// disk protection contract: those resources have no size-aware bypass.
+func TestAdmissionNonCPUOverloadStillRejectsEverything(t *testing.T) {
+	for _, resource := range []string{"memory", "disk"} {
+		t.Run(resource, func(t *testing.T) {
+			useAdmissionOverload(t, &common.SystemOverload{
+				Code: "system_" + resource + "_overloaded", Resource: resource, Usage: 97, Threshold: 90,
+			})
+			engine := newAdmissionTestEngine()
+			short := []byte(longContextShortBody)
+			response := admissionRequest(t, engine, "/v1/chat/completions", short, int64(len(short)))
+			require.Equal(t, http.StatusServiceUnavailable, response.Code)
+			assert.Contains(t, response.Body.String(), "system_"+resource+"_overloaded")
+			assert.NotContains(t, response.Body.String(), `"received"`)
+		})
+	}
+}
+
+// TestAdmissionCPUOverloadKeepsShortAndRejectsGiant is the R11 contract: under
+// CPU pressure a short interactive request is still served while a new giant
+// long-context request is refused with the existing overload error.
+func TestAdmissionCPUOverloadKeepsShortAndRejectsGiant(t *testing.T) {
+	useAdmissionOverload(t, &common.SystemOverload{
+		Code: "system_cpu_overloaded", Resource: "cpu", Usage: 93.5, Threshold: 90,
+	})
+	engine := newAdmissionTestEngine()
+
+	short := []byte(longContextShortBody)
+	response := admissionRequest(t, engine, "/v1/chat/completions", short, int64(len(short)))
+	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+	assert.Equal(t, `{"received":`+strconv.Itoa(len(short))+`}`, response.Body.String())
+
+	giant := overloadBytes(int(admissionGiantRequestBytes) + 1)
+	response = admissionRequest(t, engine, "/v1/chat/completions", giant, int64(len(giant)))
+	require.Equal(t, http.StatusServiceUnavailable, response.Code)
+	assert.Contains(t, response.Body.String(), "system_cpu_overloaded")
+	assert.NotContains(t, response.Body.String(), `"received"`)
+}
+
+// TestAdmissionThresholdBoundary pins the size boundary so a request exactly at
+// the threshold is already giant and one byte less is not.
+func TestAdmissionThresholdBoundary(t *testing.T) {
+	useAdmissionOverload(t, &common.SystemOverload{
+		Code: "system_cpu_overloaded", Resource: "cpu", Usage: 95, Threshold: 90,
+	})
+	engine := newAdmissionTestEngine()
+
+	atLimit := overloadBytes(int(admissionGiantRequestBytes))
+	response := admissionRequest(t, engine, "/v1/chat/completions", atLimit, admissionGiantRequestBytes)
+	assert.Equal(t, http.StatusServiceUnavailable, response.Code, "exactly at the threshold counts as giant")
+
+	belowLimit := overloadBytes(int(admissionGiantRequestBytes) - 1)
+	response = admissionRequest(t, engine, "/v1/chat/completions", belowLimit, admissionGiantRequestBytes-1)
+	assert.Equal(t, http.StatusOK, response.Code, response.Body.String())
+}
+
+// TestAdmissionUnknownLengthIsMeasured proves a chunked giant body cannot bypass
+// admission by omitting Content-Length, and that a chunked short body still
+// reaches the relay with its bytes intact.
+func TestAdmissionUnknownLengthIsMeasured(t *testing.T) {
+	useAdmissionOverload(t, &common.SystemOverload{
+		Code: "system_cpu_overloaded", Resource: "cpu", Usage: 96, Threshold: 90,
+	})
+	engine := newAdmissionTestEngine()
+
+	giant := overloadBytes(int(admissionGiantRequestBytes) + 4096)
+	response := admissionRequest(t, engine, "/v1/chat/completions", giant, -1)
+	require.Equal(t, http.StatusServiceUnavailable, response.Code)
+	assert.Contains(t, response.Body.String(), "system_cpu_overloaded")
+
+	short := []byte(`{"model":"gpt-5-mini","messages":[{"role":"user","content":"chunked ping"}]}`)
+	response = admissionRequest(t, engine, "/v1/chat/completions", short, -1)
+	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+	assert.Equal(t, `{"received":`+strconv.Itoa(len(short))+`}`, response.Body.String(), "the replayed body must be byte-identical")
+}
+
+// TestAdmissionReplayIsStableAcrossReads checks the replayed body reader keeps
+// working after several partial reads, which the relay's JSON decoder does.
+func TestAdmissionReplayIsStableAcrossReads(t *testing.T) {
+	useAdmissionOverload(t, &common.SystemOverload{
+		Code: "system_cpu_overloaded", Resource: "cpu", Usage: 96, Threshold: 90,
+	})
+	body := []byte(`{"model":"gpt-5-mini","stream":true}`)
+	request := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", bytes.NewReader(body))
+	request.ContentLength = -1
+
+	giant, err := isGiantRequestBody(request, false)
+	require.NoError(t, err)
+	require.False(t, giant)
+
+	var rebuilt []byte
+	buf := make([]byte, 7)
+	for {
+		read, err := request.Body.Read(buf)
+		rebuilt = append(rebuilt, buf[:read]...)
+		if err == io.EOF {
+			break
+		}
+		require.NoError(t, err)
+	}
+	assert.Equal(t, string(body), string(rebuilt))
+	require.NoError(t, request.Body.Close())
+}
+
+// TestAdmissionClaudeAndOpenAIErrorShapes keeps each protocol's existing error
+// envelope for the giant rejection.
+func TestAdmissionClaudeAndOpenAIErrorShapes(t *testing.T) {
+	useAdmissionOverload(t, &common.SystemOverload{
+		Code: "system_cpu_overloaded", Resource: "cpu", Usage: 99, Threshold: 90,
+	})
+	engine := newAdmissionTestEngine()
+	giant := overloadBytes(int(admissionGiantRequestBytes) + 1)
+
+	response := admissionRequest(t, engine, "/v1/messages", giant, int64(len(giant)))
+	require.Equal(t, http.StatusServiceUnavailable, response.Code)
+	assert.Contains(t, response.Body.String(), `"type":"error"`)
+
+	response = admissionRequest(t, engine, "/v1/chat/completions", giant, int64(len(giant)))
+	require.Equal(t, http.StatusServiceUnavailable, response.Code)
+	assert.Contains(t, response.Body.String(), `"error":{`)
+}
+
+// TestAdmissionEmptyBodyIsNotGiant keeps body-less relay calls on the fast path.
+func TestAdmissionEmptyBodyIsNotGiant(t *testing.T) {
+	giant, err := isGiantRequestBody(nil, false)
+	require.NoError(t, err)
+	assert.False(t, giant)
+
+	request := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", http.NoBody)
+	request.ContentLength = 0
+	giant, err = isGiantRequestBody(request, false)
+	require.NoError(t, err)
+	assert.False(t, giant)
+}
+
+// TestAdmissionExpiredSampleDoesNotReject proves the middleware still ignores a
+// stale monitor sample, so a crashed monitor cannot freeze the gateway.
+func TestAdmissionExpiredSampleDoesNotReject(t *testing.T) {
+	previous := systemOverload
+	t.Cleanup(func() { systemOverload = previous })
+	config := common.PerformanceMonitorConfig{Enabled: true, CPUThreshold: 90, MemoryThreshold: 90, DiskThreshold: 95}
+	now := time.Now()
+	stale := common.SystemStatus{CPUUsage: 99, CPUOverloaded: true, SampledAt: now.Add(-2 * time.Minute)}
+	systemOverload = func() *common.SystemOverload {
+		return common.CheckSystemOverload(stale, config, now)
+	}
+	engine := newAdmissionTestEngine()
+	giant := overloadBytes(int(admissionGiantRequestBytes) + 1)
+	response := admissionRequest(t, engine, "/v1/chat/completions", giant, int64(len(giant)))
+	assert.Equal(t, http.StatusOK, response.Code, "an expired sample must not reject traffic")
+}
+
+// TestAdmissionCombinedOverloadRejectsShort drives the real overload function
+// with both CPU and memory over the threshold. Only the CPU breaker has a
+// size-aware bypass, so a short request must still be rejected by the memory
+// breaker instead of slipping through the CPU branch.
+func TestAdmissionCombinedOverloadRejectsShort(t *testing.T) {
+	previous := systemOverload
+	t.Cleanup(func() { systemOverload = previous })
+	config := common.PerformanceMonitorConfig{Enabled: true, CPUThreshold: 90, MemoryThreshold: 90, DiskThreshold: 95}
+	now := time.Now()
+	combined := common.SystemStatus{CPUUsage: 95, CPUOverloaded: true, MemoryUsage: 96, MemoryOverloaded: true, SampledAt: now}
+	systemOverload = func() *common.SystemOverload { return common.CheckSystemOverload(combined, config, now) }
+
+	engine := newAdmissionTestEngine()
+	short := []byte(longContextShortBody)
+	response := admissionRequest(t, engine, "/v1/chat/completions", short, int64(len(short)))
+	require.Equal(t, http.StatusServiceUnavailable, response.Code)
+	assert.Contains(t, response.Body.String(), "system_memory_overloaded")
+	assert.NotContains(t, response.Body.String(), `"received"`)
+}
+
+// compressedAdmissionEngine mirrors the production relay chain: the request body
+// is decompressed before the CPU admission check runs.
+func compressedAdmissionEngine() *gin.Engine {
+	gin.SetMode(gin.TestMode)
+	engine := gin.New()
+	engine.Use(DecompressRequestMiddleware())
+	engine.Use(SystemPerformanceCheck())
+	engine.POST("/v1/chat/completions", func(c *gin.Context) {
+		body, err := io.ReadAll(c.Request.Body)
+		if err != nil {
+			c.Status(http.StatusInternalServerError)
+			return
+		}
+		c.JSON(http.StatusOK, gin.H{"received": len(body)})
+	})
+	return engine
+}
+
+func compressBody(t *testing.T, encoding string, body []byte) []byte {
+	t.Helper()
+	var buffer bytes.Buffer
+	switch encoding {
+	case "gzip":
+		writer := gzip.NewWriter(&buffer)
+		_, err := writer.Write(body)
+		require.NoError(t, err)
+		require.NoError(t, writer.Close())
+	case "br":
+		writer := brotli.NewWriter(&buffer)
+		_, err := writer.Write(body)
+		require.NoError(t, err)
+		require.NoError(t, writer.Close())
+	case "zstd":
+		writer, err := zstd.NewWriter(&buffer)
+		require.NoError(t, err)
+		_, err = writer.Write(body)
+		require.NoError(t, err)
+		require.NoError(t, writer.Close())
+	default:
+		t.Fatalf("unsupported encoding %q", encoding)
+	}
+	return buffer.Bytes()
+}
+
+func encodedAdmissionRequest(t *testing.T, engine *gin.Engine, body []byte, encoding string) *httptest.ResponseRecorder {
+	t.Helper()
+	request := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", bytes.NewReader(body))
+	request.Header.Set("Content-Encoding", encoding)
+	request.Header.Set("Content-Type", "application/json")
+	response := httptest.NewRecorder()
+	engine.ServeHTTP(response, request)
+	return response
+}
+
+// longContextCompressibleBody is a body larger than the admission threshold whose
+// wire form stays far below it under every supported encoding. The size decision
+// must follow the decompressed stream, so the compressed length is the bypass an
+// attacker would use; repetitive text keeps that length deterministic instead of
+// depending on how well a realistic fixture happens to compress.
+var longContextCompressibleBody = sync.OnceValue(func() []byte {
+	var body strings.Builder
+	body.Grow(2<<20 + 1024)
+	body.WriteString(`{"model":"gpt-5","stream":true,"messages":[{"role":"user","content":"`)
+	for body.Len() < 2<<20 {
+		body.WriteString("agent tool output line, cache=miss tok=15000\\n")
+	}
+	body.WriteString(`"}]}`)
+	return []byte(body.String())
+})
+
+// TestAdmissionCompressedGiantBodyCannotBypass proves the wire Content-Length of
+// a compressed request cannot hide a giant decompressed body, and that a short
+// compressed body still reaches the relay with its decompressed bytes intact.
+func TestAdmissionCompressedGiantBodyCannotBypass(t *testing.T) {
+	useAdmissionOverload(t, &common.SystemOverload{
+		Code: "system_cpu_overloaded", Resource: "cpu", Usage: 95, Threshold: 90,
+	})
+	engine := compressedAdmissionEngine()
+	giant := longContextCompressibleBody()
+	require.Greater(t, int64(len(giant)), admissionGiantRequestBytes)
+
+	for _, encoding := range []string{"gzip", "br", "zstd"} {
+		t.Run(encoding, func(t *testing.T) {
+			compressed := compressBody(t, encoding, giant)
+			require.Less(t, int64(len(compressed)), admissionGiantRequestBytes, "the wire body must look admissible")
+
+			response := encodedAdmissionRequest(t, engine, compressed, encoding)
+			require.Equal(t, http.StatusServiceUnavailable, response.Code, "a compressed giant body must not bypass admission")
+			assert.Contains(t, response.Body.String(), "system_cpu_overloaded")
+
+			short := []byte(`{"model":"gpt-5-mini","messages":[{"role":"user","content":"compressed ping"}]}`)
+			shortCompressed := compressBody(t, encoding, short)
+			response = encodedAdmissionRequest(t, engine, shortCompressed, encoding)
+			require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+			assert.Equal(t, `{"received":`+strconv.Itoa(len(short))+`}`, response.Body.String(), "the decompressed short body must be byte-identical")
+		})
+	}
+}

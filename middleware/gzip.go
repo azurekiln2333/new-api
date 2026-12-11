@@ -16,6 +16,12 @@ type readCloser struct {
 	closeFn func() error
 }
 
+// keyRequestDecompressed marks a request whose body DecompressRequestMiddleware
+// replaced with a gzip/br/zstd decoder. The wire ContentLength then describes the
+// compressed bytes, so a downstream body-size check must measure the decompressed
+// stream instead of trusting the header.
+const keyRequestDecompressed = "request_decompressed"
+
 func (rc *readCloser) Close() error {
 	if rc.closeFn != nil {
 		return rc.closeFn()
@@ -99,6 +105,7 @@ func DecompressRequestMiddleware() gin.HandlerFunc {
 
 		if decompressed {
 			c.Request.Header.Del("Content-Encoding")
+			c.Set(keyRequestDecompressed, true)
 		}
 
 		// Continue processing the request

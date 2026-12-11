@@ -64,15 +64,19 @@ func SetRelayRouter(router *gin.Engine) {
 
 	playgroundRouter := router.Group("/pg")
 	playgroundRouter.Use(middleware.RouteTag("relay"))
-	playgroundRouter.Use(middleware.SystemPerformanceCheck())
 	{
-		playgroundRouter.GET("/channels", middleware.AdminAuth(), middleware.RequirePermission(authz.ChannelRead), controller.PlaygroundChannels)
-		playgroundRouter.POST("/chat/completions", middleware.UserAuth(), middleware.RequestLogDiagnostics(), middleware.Distribute(), controller.Playground)
+		playgroundRouter.GET("/channels", middleware.SystemPerformanceCheck(), middleware.AdminAuth(), middleware.RequirePermission(authz.ChannelRead), controller.PlaygroundChannels)
+		// Authenticate before the admission check so the size decision only runs
+		// for a request that already passed UserAuth.
+		playgroundRouter.POST("/chat/completions", middleware.UserAuth(), middleware.SystemPerformanceCheck(), middleware.RequestLogDiagnostics(), middleware.Distribute(), controller.Playground)
 	}
 	relayV1Router := router.Group("/v1")
 	relayV1Router.Use(middleware.RouteTag("relay"))
-	relayV1Router.Use(middleware.SystemPerformanceCheck())
+	// Authenticate before the admission check so an unauthenticated caller can
+	// never make the middleware read a body: the size decision only runs for a
+	// request that has already passed TokenAuth.
 	relayV1Router.Use(middleware.TokenAuth())
+	relayV1Router.Use(middleware.SystemPerformanceCheck())
 	{
 		// Responses WebSocket route. Channel selection happens after the first
 		// response.create event; each event runs the ordinary request limiter.
@@ -182,12 +186,10 @@ func SetRelayRouter(router *gin.Engine) {
 
 	relayMjRouter := router.Group("/mj")
 	relayMjRouter.Use(middleware.RouteTag("relay"))
-	relayMjRouter.Use(middleware.SystemPerformanceCheck())
 	registerMjRouterGroup(relayMjRouter)
 
 	relayMjModeRouter := router.Group("/:mode/mj")
 	relayMjModeRouter.Use(middleware.RouteTag("relay"))
-	relayMjModeRouter.Use(middleware.SystemPerformanceCheck())
 	registerMjRouterGroup(relayMjModeRouter)
 	//relayMjRouter.Use()
 
@@ -210,8 +212,10 @@ func SetRelayRouter(router *gin.Engine) {
 		}
 	})
 	relayGeminiRouter.Use(middleware.RouteTag("relay"))
-	relayGeminiRouter.Use(middleware.SystemPerformanceCheck())
+	// Authenticate before the admission check: only an authenticated request is
+	// allowed to make the middleware read a body for the size decision.
 	relayGeminiRouter.Use(middleware.TokenAuth())
+	relayGeminiRouter.Use(middleware.SystemPerformanceCheck())
 	relayGeminiRouter.Use(middleware.ModelRequestRateLimit())
 	relayGeminiRouter.Use(middleware.Distribute())
 	{
@@ -223,8 +227,11 @@ func SetRelayRouter(router *gin.Engine) {
 }
 
 func registerMjRouterGroup(relayMjRouter *gin.RouterGroup) {
-	relayMjRouter.GET("/image/:id", relay.RelayMidjourneyImage)
-	relayMjRouter.Use(middleware.TokenAuth(), middleware.Distribute())
+	// /image/:id is registered before the group auth: keep its overload guard
+	// here, and put the body-aware check after TokenAuth on the submit routes so
+	// an unauthenticated caller never triggers a body read.
+	relayMjRouter.GET("/image/:id", middleware.SystemPerformanceCheck(), relay.RelayMidjourneyImage)
+	relayMjRouter.Use(middleware.TokenAuth(), middleware.SystemPerformanceCheck(), middleware.Distribute())
 	{
 		relayMjRouter.POST("/submit/action", controller.RelayMidjourney)
 		relayMjRouter.POST("/submit/shorten", controller.RelayMidjourney)

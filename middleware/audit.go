@@ -60,10 +60,14 @@ var auditRouteActions = map[string]string{
 	"PUT /api/custom-oauth-provider/:id":    "custom_oauth.update",
 	"DELETE /api/custom-oauth-provider/:id": "custom_oauth.delete",
 
-	// 性能/缓存（root）
+	// CPU/缓存（root）
 	"DELETE /api/performance/disk_cache": "performance.clear_disk_cache",
 	"POST /api/performance/gc":           "performance.gc",
 	"DELETE /api/performance/logs":       "performance.clear_logs",
+	// 诊断采样：启动、取消、删除都留痕；下载是只读，不在此列。
+	"POST /api/performance/profile":        "performance.profile_start",
+	"POST /api/performance/profile/cancel": "performance.profile_cancel",
+	"DELETE /api/performance/profile/:id": "performance.profile_delete",
 
 	// 兑换码
 	"PUT /api/redemption/":           "redemption.update",
