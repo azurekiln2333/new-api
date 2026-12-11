@@ -24,3 +24,16 @@ Reduce CPU work and memory allocations for the user's current single-node, 2-cor
 Worktree: `E:/MyNewProjects/Temp/new-api-long-context-perf-20261208`; branch: `perf/long-context-cpu-20261208`; base: `7de9ebb39749cc199258fb76f249851d6eb7dd56`.
 
 Existing takeover PRs remain owned separately. Pi retry classification is a parallel tooling repair, not proof that server CPU overhead is fixed. Production sampling awaits an actual connection/profile source; code investigation and hosted verification proceed independently.
+
+## 2026-12-12 — gateway-side optimisation is mandatory (user)
+
+User: "2C2G能承载的并发上限是多少 能不能通过优化1000倍性能突破并发上限 / 我没钱买高性能服务器 / 你是必须要在网关侧进行性能优化 而不是在我本地跑的agent改prompt让他们停下来 我站内1000人你根本无法控制他们用agent做什么". Client behaviour cannot be changed; the site has about 1000 users sending agent traffic, with 600k–900k-token requests (production logs show prompt_tokens 853,712). Production hit `system_cpu_overloaded` at 93–99.9% CPU on 2026-12-11/12.
+
+Required, in this order, each with before/after CI benchmarks at GOMAXPROCS=2 on 2.5 MB / 600k-token fixtures plus short requests:
+- R6. Measure first. Collect a 10-minute production CPU profile (pprof behind root auth, off by default, enabled by env or console switch) during agent load, and publish the top CPU and alloc stacks in `research/`. Every later item cites its share of that profile.
+- R7. Incremental token counting. Agent clients resend the whole conversation every turn. Cache token counts of message prefixes per conversation (`prompt_cache_key` / session header / hash of the leading messages) and count only the new suffix. Pre-consume may use the cached count plus the suffix; settlement keeps using upstream usage exactly as today (billing rules unchanged; read `.agents/rules/billing.md`).
+- R8. Pass-through without full re-marshal. When no conversion or body change is needed, forward the original bytes and patch only the fields the gateway must change (model mapping, injected params) with byte-level edits instead of decode→struct→encode of the full 2.5 MB body.
+- R9. Request-filter scanning. Blocked-word scanning runs in Go on the user-authored segments the filter is configured for (last user message by default). It does not scan tool outputs or the whole history in the JS runtime on every turn, with a configurable scope. Existing filter semantics for the configured scope stay identical.
+- R10. Logging. Raw request capture and debug body logging of huge bodies are capped or summarised by default, keeping a hash and size, and never copy the full body more than once per request.
+- R11. Overload behaviour. Under CPU pressure, short requests and in-flight streams keep priority over admitting new giant requests (admission by body size), instead of rejecting everything at 90%.
+- Acceptance: the profile-backed table "before / after CPU per 600k request, allocations, p50/p99 added latency" is in the PR. Production shows no `system_cpu_overloaded` at the same traffic after release. Byte-level forwarding is proven equal to today's upstream request for every protocol path touched (golden tests).
