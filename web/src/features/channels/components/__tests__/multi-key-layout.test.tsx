@@ -203,6 +203,7 @@ test('R35 displays Key ID, Name and Key first, preserves the other columns and k
     'Key',
     'Upstream protocol',
     'Allowed Models',
+    'Concurrency group',
     'Remark',
     'Quota',
     'Bound User',

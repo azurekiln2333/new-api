@@ -19,6 +19,7 @@ import (
 	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/pkg/jsplugin"
+	"github.com/QuantumNous/new-api/pkg/lmfp"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relay/helper"
 	"github.com/QuantumNous/new-api/relaykit/dto"
@@ -696,6 +697,404 @@ func TestMultiKeyManageKeepsKeyScopesOnTheirKey(t *testing.T) {
 	assert.Equal(t, map[int][]string{0: {"model-a", "model-new"}}, loaded.ChannelInfo.MultiKeyModels)
 	assert.Equal(t, map[int]int{0: rootID}, loaded.ChannelInfo.MultiKeyUsers)
 	assert.Equal(t, "manual-model,model-a,model-b,model-c,model-new", loaded.Models, "clearing a key scope never shrinks the channel catalog")
+}
+
+// Raw JSON keeps the R36 regression executable before the new request fields exist.
+func postKeyConcurrencyGroupAction(t *testing.T, userID int, request map[string]any) *httptest.ResponseRecorder {
+	t.Helper()
+	payload, err := common.Marshal(request)
+	require.NoError(t, err)
+	response := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(response)
+	c.Set("id", userID)
+	c.Set("role", common.RoleRootUser)
+	c.Request = httptest.NewRequest(http.MethodPost, "/api/channel/multi_key/manage", bytes.NewReader(payload))
+	c.Request.Header.Set("Content-Type", "application/json")
+	ManageMultiKeys(c)
+	return response
+}
+
+func TestMultiKeyConcurrencyGroupsManageStableAssignments(t *testing.T) {
+	rootID := setupChannelCreateTest(t)
+	common.MemoryCacheEnabled = true
+	channel := &model.Channel{Name: t.Name(), Type: constant.ChannelTypeOpenAI, Key: "duplicate\nduplicate\nthird\nfourth\nfifth\nsixth", Models: "m", Group: "default", Status: common.ChannelStatusEnabled,
+		ChannelInfo: model.ChannelInfo{IsMultiKey: true, MultiKeySize: 6}}
+	require.NoError(t, channel.Insert())
+	t.Cleanup(func() { require.NoError(t, channel.Delete()) })
+	model.InitChannelCache()
+	type groupView struct {
+		ID string `json:"id"`
+		Name string `json:"name"`
+		Limit int `json:"max_concurrent_requests"`
+		Assigned int `json:"assigned_keys"`
+		Current *int `json:"current"`
+	}
+	type keyView struct {
+		ID string `json:"id"`
+		Rev int64 `json:"rev"`
+		GroupID string `json:"concurrency_group_id"`
+		Limit *int `json:"max_concurrent_requests"`
+	}
+	type snapshot struct {
+		Revision int64 `json:"revision"`
+		Keys []keyView `json:"keys"`
+		Groups []groupView `json:"concurrency_groups"`
+	}
+	read := func() snapshot {
+		t.Helper()
+		response := postKeyConcurrencyGroupAction(t, rootID, map[string]any{"channel_id": channel.Id, "action": "get_key_status"})
+		var result struct { Success bool; Data snapshot }
+		require.NoError(t, common.Unmarshal(response.Body.Bytes(), &result))
+		require.True(t, result.Success, response.Body.String())
+		return result.Data
+	}
+	before := read()
+	for index, limit := range map[int]int{0: 0, 5: 3} {
+		response := postMultiKeyManage(t, rootID, MultiKeyManageRequest{ChannelId: channel.Id, Action: "set_key_concurrency", KeyEntryID: before.Keys[index].ID, ExpectedRev: &before.Keys[index].Rev, MaxConcurrentRequests: []byte(strconv.Itoa(limit))})
+		var result struct { Success bool }
+		require.NoError(t, common.Unmarshal(response.Body.Bytes(), &result))
+		require.True(t, result.Success, response.Body.String())
+	}
+	groupIDs := make([]string, 0, 2)
+	for _, name := range []string{"A", "B"} {
+		current := read()
+		request := map[string]any{"channel_id": channel.Id, "action": "create_concurrency_group", "expected_revision": current.Revision, "name": name, "max_concurrent_requests": 10}
+		response := postKeyConcurrencyGroupAction(t, rootID, request)
+		var result struct { Success bool; Data struct { GroupID string `json:"group_id"` } }
+		require.NoError(t, common.Unmarshal(response.Body.Bytes(), &result))
+		require.True(t, result.Success, response.Body.String())
+		require.NotEmpty(t, result.Data.GroupID)
+		groupIDs = append(groupIDs, result.Data.GroupID)
+		stale := postKeyConcurrencyGroupAction(t, rootID, request)
+		assert.Equal(t, http.StatusConflict, stale.Code, "group creation uses the allocation-set revision")
+	}
+	for index := range 5 {
+		current := read()
+		groupIndex := 0
+		if index >= 2 { groupIndex = 1 }
+		response := postKeyConcurrencyGroupAction(t, rootID, map[string]any{"channel_id": channel.Id, "action": "set_key_concurrency_group", "expected_revision": current.Revision, "key_entry_id": current.Keys[index].ID, "expected_rev": current.Keys[index].Rev, "concurrency_group_id": groupIDs[groupIndex]})
+		var result struct { Success bool }
+		require.NoError(t, common.Unmarshal(response.Body.Bytes(), &result))
+		require.True(t, result.Success, response.Body.String())
+	}
+	assigned := read()
+	require.Len(t, assigned.Groups, 2)
+	assert.Equal(t, 2, assigned.Groups[0].Assigned)
+	assert.Equal(t, 3, assigned.Groups[1].Assigned)
+	assert.Equal(t, common.GetPointer(0), assigned.Keys[0].Limit, "group membership preserves explicit unlimited fallback")
+	assert.Equal(t, common.GetPointer(3), assigned.Keys[5].Limit)
+	assert.Empty(t, assigned.Keys[5].GroupID)
+	loadedForCapacity, err := model.GetChannelById(channel.Id, true)
+	require.NoError(t, err)
+	var held []*service.ChannelCapacityLease
+	t.Cleanup(func() {
+		for _, lease := range held {
+			lease.Release()
+		}
+		require.NoError(t, service.FlushChannelCapacityDrains(context.Background()))
+	})
+	for _, position := range []int{0, 1, 2} {
+		allocation, ok := loadedForCapacity.ChannelAllocationByPosition(position)
+		require.True(t, ok)
+		lease, apiErr := service.AcquireAllocationChannelCapacity(t.Context(), allocation)
+		require.Nil(t, apiErr)
+		held = append(held, lease)
+	}
+	live := read()
+	require.NotNil(t, live.Groups[0].Current)
+	require.NotNil(t, live.Groups[1].Current)
+	assert.Equal(t, 2, *live.Groups[0].Current, "the group sample includes both stable Keys")
+	assert.Equal(t, 1, *live.Groups[1].Current)
+	for _, lease := range held {
+		lease.Release()
+	}
+	require.NoError(t, service.FlushChannelCapacityDrains(t.Context()))
+	for _, group := range assigned.Groups {
+		require.NotNil(t, group.Current)
+		assert.Zero(t, *group.Current)
+	}
+	// Stable membership follows the second equal credential through reordering.
+	order := slices.Clone(channel.KeyEntryIDStrings)
+	order[0], order[1] = order[1], order[0]
+	response := postMultiKeyManage(t, rootID, MultiKeyManageRequest{ChannelId: channel.Id, Action: "reorder_keys", ExpectedRevision: &assigned.Revision, KeyEntryIDs: order})
+	var result struct { Success bool }
+	require.NoError(t, common.Unmarshal(response.Body.Bytes(), &result))
+	require.True(t, result.Success, response.Body.String())
+	current := read()
+	assert.Equal(t, order[0], current.Keys[0].ID)
+	assert.Equal(t, groupIDs[0], current.Keys[0].GroupID)
+	request := map[string]any{"channel_id": channel.Id, "action": "update_concurrency_group", "group_id": groupIDs[0], "expected_revision": current.Revision, "name": "Renamed A", "max_concurrent_requests": 4}
+	response = postKeyConcurrencyGroupAction(t, rootID, request)
+	require.NoError(t, common.Unmarshal(response.Body.Bytes(), &result))
+	require.True(t, result.Success, response.Body.String())
+	assert.Equal(t, http.StatusConflict, postKeyConcurrencyGroupAction(t, rootID, request).Code)
+	current = read()
+	assert.Equal(t, "Renamed A", current.Groups[0].Name)
+	assert.Equal(t, 4, current.Groups[0].Limit)
+	deleteRequest := map[string]any{"channel_id": channel.Id, "action": "delete_concurrency_group", "group_id": groupIDs[0], "expected_revision": current.Revision}
+	response = postKeyConcurrencyGroupAction(t, rootID, deleteRequest)
+	require.NoError(t, common.Unmarshal(response.Body.Bytes(), &result))
+	assert.False(t, result.Success, "assigned Keys require explicit deletion confirmation")
+	assert.Equal(t, current, read())
+	deleteRequest["confirm_assigned"] = true
+	response = postKeyConcurrencyGroupAction(t, rootID, deleteRequest)
+	require.NoError(t, common.Unmarshal(response.Body.Bytes(), &result))
+	require.True(t, result.Success, response.Body.String())
+	after := read()
+	require.Len(t, after.Groups, 1)
+	assert.Equal(t, groupIDs[1], after.Groups[0].ID)
+	assert.Empty(t, after.Keys[0].GroupID)
+	assert.Empty(t, after.Keys[1].GroupID)
+	assert.Greater(t, after.Keys[0].Rev, current.Keys[0].Rev)
+	assert.Equal(t, common.GetPointer(0), after.Keys[1].Limit)
+	assert.Nil(t, after.Keys[0].Limit)
+	assert.Equal(t, 3, after.Groups[0].Assigned)
+	assert.False(t, model.ChannelBudgetsEnabled())
+	stored, err := model.GetChannelById(channel.Id, true)
+	require.NoError(t, err)
+	cached, err := model.CacheGetChannel(channel.Id)
+	require.NoError(t, err)
+	assert.Equal(t, stored.ChannelInfo, cached.ChannelInfo)
+	// An explicit ordinary policy edit leaves the named pool, while retaining
+	// the same allocation identity and the sibling's group.
+	selectedKey := after.Keys[2]
+	ordinary := postMultiKeyManage(t, rootID, MultiKeyManageRequest{ChannelId: channel.Id, Action: "set_key_concurrency", KeyEntryID: selectedKey.ID, ExpectedRev: &selectedKey.Rev, MaxConcurrentRequests: []byte("0")})
+	require.NoError(t, common.Unmarshal(ordinary.Body.Bytes(), &result))
+	require.True(t, result.Success, ordinary.Body.String())
+	after = read()
+	assert.Empty(t, after.Keys[2].GroupID)
+	assert.Equal(t, common.GetPointer(0), after.Keys[2].Limit)
+	assert.Equal(t, groupIDs[1], after.Keys[3].GroupID)
+	assert.Equal(t, 2, after.Groups[0].Assigned)
+	stored, err = model.GetChannelById(channel.Id, true)
+	require.NoError(t, err)
+	// The existing channel copy assigns new stable Key IDs and keeps group
+	// membership with those new allocations, without joining the source pools.
+	copyResponse := httptest.NewRecorder()
+	copyContext, _ := gin.CreateTestContext(copyResponse)
+	copyContext.Set("id", rootID)
+	copyContext.Set("role", common.RoleRootUser)
+	copyContext.Params = gin.Params{{Key: "id", Value: strconv.Itoa(channel.Id)}}
+	copyContext.Request = httptest.NewRequest(http.MethodPost, "/api/channel/copy/"+strconv.Itoa(channel.Id), nil)
+	CopyChannel(copyContext)
+	var copied struct { Success bool; Data struct { ID int `json:"id"` } }
+	require.NoError(t, common.Unmarshal(copyResponse.Body.Bytes(), &copied))
+	require.True(t, copied.Success, copyResponse.Body.String())
+	clone, err := model.GetChannelById(copied.Data.ID, true)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, clone.Delete()) })
+	for position, id := range clone.KeyEntryIDs {
+		assert.NotContains(t, stored.KeyEntryIDs, id)
+		allocation, ok := clone.ChannelAllocationByPosition(position)
+		require.True(t, ok)
+		metadata, err := common.Marshal(clone.ChannelInfo)
+		require.NoError(t, err)
+		var projected struct { Membership map[string]int64 `json:"key_concurrency_groups"` }
+		require.NoError(t, common.Unmarshal(metadata, &projected))
+		wantGroup := after.Keys[position].GroupID
+		actual := projected.Membership[strconv.FormatInt(allocation.EntryID, 10)]
+		if wantGroup == "" {
+			assert.Zero(t, actual)
+		} else {
+			assert.Equal(t, wantGroup, strconv.FormatInt(actual, 10))
+		}
+	}
+	var audits []model.AuditEventOutbox
+	require.NoError(t, model.DB.Find(&audits).Error)
+	for _, audit := range audits {
+		assert.NotContains(t, audit.ParamsJson, "duplicate")
+		assert.NotContains(t, audit.ParamsJson, "Renamed A", "audit records identifiers and changed fields only")
+	}
+}
+
+func TestMultiKeyConcurrencyGroupsEnforceRelayAndDiagnostics(t *testing.T) {
+	rootID := setupChannelDiagnosticRequests(t)
+	common.MemoryCacheEnabled = true
+	var allocations []model.ChannelAllocation
+	requests := make(chan channelDiagnosticWire, 2)
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// Nine owners are held below. The real diagnostic owns the tenth slot;
+		// another Key in that same group must still be refused here.
+		extra, apiErr := service.AcquireAllocationChannelCapacity(r.Context(), allocations[0])
+		if extra != nil {
+			extra.Release()
+		}
+		assert.NotNil(t, apiErr)
+		if apiErr != nil {
+			assert.Equal(t, types.ErrorCodeChannelCapacitySaturated, apiErr.GetErrorCode())
+		}
+		requests <- captureChannelDiagnostic(r)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(channelDiagnosticChatReply))
+	}))
+	t.Cleanup(upstream.Close)
+	channel := &model.Channel{Name: t.Name(), Type: constant.ChannelTypeOpenAI, Key: "group-a-first\ngroup-a-second\ngroup-b-first", Models: "gpt-4.1", Group: "default", Status: common.ChannelStatusEnabled, BaseURL: &upstream.URL,
+		ChannelInfo: model.ChannelInfo{IsMultiKey: true, MultiKeySize: 3}}
+	require.NoError(t, channel.Insert())
+	t.Cleanup(func() { require.NoError(t, channel.Delete()) })
+	for _, name := range []string{"A", "B"} {
+		current, err := model.GetChannelById(channel.Id, true)
+		require.NoError(t, err)
+		response := postKeyConcurrencyGroupAction(t, rootID, map[string]any{"channel_id": channel.Id, "action": "create_concurrency_group", "expected_revision": current.ChannelInfo.KeyEntryRevision, "name": name, "max_concurrent_requests": 10})
+		var result struct { Success bool; Data struct { GroupID string `json:"group_id"` } }
+		require.NoError(t, common.Unmarshal(response.Body.Bytes(), &result))
+		require.True(t, result.Success, response.Body.String())
+		positions := []int{0, 1}
+		if name == "B" {
+			positions = []int{2}
+		}
+		for _, position := range positions {
+			current, err = model.GetChannelById(channel.Id, true)
+			require.NoError(t, err)
+			assigned := postKeyConcurrencyGroupAction(t, rootID, map[string]any{"channel_id": channel.Id, "action": "set_key_concurrency_group", "expected_revision": current.ChannelInfo.KeyEntryRevision, "key_entry_id": current.KeyEntryIDStrings[position], "expected_rev": current.KeyEntryRevisions[position], "concurrency_group_id": result.Data.GroupID})
+			var success struct { Success bool }
+			require.NoError(t, common.Unmarshal(assigned.Body.Bytes(), &success))
+			require.True(t, success.Success, assigned.Body.String())
+		}
+	}
+	current, err := model.GetChannelById(channel.Id, true)
+	require.NoError(t, err)
+	for position := range 3 {
+		allocation, ok := current.ChannelAllocationByPosition(position)
+		require.True(t, ok)
+		allocations = append(allocations, allocation)
+	}
+	var held []*service.ChannelCapacityLease
+	t.Cleanup(func() {
+		for _, lease := range held {
+			lease.Release()
+		}
+		require.NoError(t, service.FlushChannelCapacityDrains(context.Background()))
+	})
+	for index := range 10 {
+		lease, apiErr := service.AcquireAllocationChannelCapacity(t.Context(), allocations[index%2])
+		require.Nil(t, apiErr)
+		held = append(held, lease)
+	}
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
+	c.Set("id", rootID)
+	common.SetContextKey(c, constant.ContextKeyUserGroup, "default")
+	common.SetContextKey(c, constant.ContextKeyUsingGroup, "default")
+	require.Nil(t, middleware.SetupContextForSelectedChannelExcluding(c, current, "gpt-4.1", current.KeyEntryIDs[1:]))
+	_, sessionErr := service.AcquireSelectedChannelCapacity(t.Context(), c, channel.Id, current.GetSetting())
+	require.NotNil(t, sessionErr, "selected WebSocket admission shares the same full group")
+	assert.Equal(t, types.ErrorCodeChannelCapacitySaturated, sessionErr.GetErrorCode())
+	info := &relaycommon.RelayInfo{TokenGroup: "default", UsingGroup: "default", UserGroup: "default", OriginModelName: "gpt-4.1"}
+	retry := &service.RetryParam{Ctx: c, TokenGroup: "default", ModelName: "gpt-4.1", Retry: common.GetPointer(0)}
+	selected, lease, apiErr := getChannelWithCapacity(c, info, retry)
+	require.Nil(t, apiErr)
+	require.NotNil(t, lease)
+	held = append(held, lease)
+	assert.Equal(t, channel.Id, selected.Id)
+	allocation, ok := common.GetContextKeyType[model.ChannelAllocation](c, constant.ContextKeyChannelAllocation)
+	require.True(t, ok)
+	assert.Equal(t, allocations[2].EntryID, allocation.EntryID, "relay tries another group without retrying its full sibling")
+	assert.Zero(t, retry.GetRetry())
+	lease.Release()
+	held[0].Release()
+	result := testChannel(t.Context(), current, rootID, "gpt-4.1", "openai", false, 1)
+	require.NoError(t, result.localErr)
+	require.Nil(t, result.newAPIError)
+	wire := takeChannelDiagnostic(t, requests)
+	assert.Equal(t, "Bearer group-a-second", wire.headers.Get("Authorization"))
+	probe, err := runFingerprintProbe(t.Context(), current, rootID, "gpt-4.1", "openai", lmfp.Challenge{Prompt: "group capacity challenge", ExpectedCount: 3}, 300,
+		service.FingerprintKeySelection{EntryID: allocations[1].EntryID, Revision: allocations[1].Revision})
+	require.NoError(t, err)
+	assert.Equal(t, "12 34 56", probe.Text)
+	wire = takeChannelDiagnostic(t, requests)
+	assert.Equal(t, "Bearer group-a-second", wire.headers.Get("Authorization"))
+	assert.Empty(t, requests)
+	sample := service.ReadChannelConcurrency(t.Context(), []int{channel.Id})[channel.Id]
+	require.NotNil(t, sample.Current)
+	assert.Equal(t, 9, *sample.Current, "both diagnostics release their one group owner")
+}
+
+func TestMultiKeyConcurrencyGroupsRejectInvalidAndRollBack(t *testing.T) {
+	rootID := setupChannelCreateTest(t)
+	channel := &model.Channel{Name: t.Name(), Type: constant.ChannelTypeOpenAI, Key: "one\ntwo", Models: "m", Group: "default", Status: common.ChannelStatusEnabled,
+		ChannelInfo: model.ChannelInfo{IsMultiKey: true, MultiKeySize: 2}}
+	require.NoError(t, channel.Insert())
+	t.Cleanup(func() { require.NoError(t, channel.Delete()) })
+	for _, action := range []string{"create_concurrency_group", "update_concurrency_group", "delete_concurrency_group", "set_key_concurrency_group"} {
+		assert.True(t, multiKeyActionRequiresSensitiveWrite(action), action)
+	}
+	for _, tc := range []struct { name string; limit any; omitLimit bool }{
+		{name: "" , limit: 10}, {name: "   ", limit: 10}, {name: "nul\x00", limit: 10}, {name: strings.Repeat("界", 65), limit: 10},
+		{name: "zero", limit: 0}, {name: "negative", limit: -1}, {name: "oversize", limit: 1000001}, {name: "fraction", limit: 1.5}, {name: "null", limit: nil}, {name: "missing", omitLimit: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			request := map[string]any{"channel_id": channel.Id, "action": "create_concurrency_group", "expected_revision": channel.ChannelInfo.KeyEntryRevision, "name": tc.name}
+			if !tc.omitLimit { request["max_concurrent_requests"] = tc.limit }
+			response := postKeyConcurrencyGroupAction(t, rootID, request)
+			var result struct { Success bool }
+			require.NoError(t, common.Unmarshal(response.Body.Bytes(), &result))
+			assert.False(t, result.Success, response.Body.String())
+			stored, err := model.GetChannelById(channel.Id, true)
+			require.NoError(t, err)
+			assert.Equal(t, channel.ChannelInfo, stored.ChannelInfo)
+		})
+	}
+	const callback = "test:r36-group-audit-failure"
+	require.NoError(t, model.DB.Callback().Create().Before("gorm:create").Register(callback, func(tx *gorm.DB) {
+		if tx.Statement.Table == "audit_event_outbox" { _ = tx.AddError(gorm.ErrInvalidDB) }
+	}))
+	response := postKeyConcurrencyGroupAction(t, rootID, map[string]any{"channel_id": channel.Id, "action": "create_concurrency_group", "expected_revision": channel.ChannelInfo.KeyEntryRevision, "name": "Rollback", "max_concurrent_requests": 10})
+	require.NoError(t, model.DB.Callback().Create().Remove(callback))
+	var result struct { Success bool }
+	require.NoError(t, common.Unmarshal(response.Body.Bytes(), &result))
+	assert.False(t, result.Success)
+	stored, err := model.GetChannelById(channel.Id, true)
+	require.NoError(t, err)
+	assert.Equal(t, channel.ChannelInfo, stored.ChannelInfo)
+	var audits int64
+	require.NoError(t, model.DB.Model(&model.AuditEventOutbox{}).Count(&audits).Error)
+	assert.Zero(t, audits)
+	// Create one real group, then exercise unknown/duplicate/stale identities
+	// and server-side permission enforcement against an unchanged snapshot.
+	created := postKeyConcurrencyGroupAction(t, rootID, map[string]any{"channel_id": channel.Id, "action": "create_concurrency_group", "expected_revision": channel.ChannelInfo.KeyEntryRevision, "name": "A", "max_concurrent_requests": 10})
+	var creation struct { Success bool; Data struct { GroupID string `json:"group_id"` } }
+	require.NoError(t, common.Unmarshal(created.Body.Bytes(), &creation))
+	require.True(t, creation.Success, created.Body.String())
+	baseline, err := model.GetChannelById(channel.Id, true)
+	require.NoError(t, err)
+	for _, request := range []map[string]any{
+		{"action": "create_concurrency_group", "name": "A", "max_concurrent_requests": 10},
+		{"action": "update_concurrency_group", "group_id": "99999", "name": "Unknown", "max_concurrent_requests": 10},
+		{"action": "delete_concurrency_group", "group_id": "01"},
+		{"action": "set_key_concurrency_group", "key_entry_id": baseline.KeyEntryIDStrings[0], "expected_rev": baseline.KeyEntryRevisions[0]},
+		{"action": "set_key_concurrency_group", "key_entry_id": baseline.KeyEntryIDStrings[0], "expected_rev": baseline.KeyEntryRevisions[0], "concurrency_group_id": nil},
+		{"action": "set_key_concurrency_group", "key_entry_id": baseline.KeyEntryIDStrings[0], "expected_rev": baseline.KeyEntryRevisions[0], "concurrency_group_id": "99999"},
+		{"action": "set_key_concurrency_group", "key_entry_id": "0" + baseline.KeyEntryIDStrings[0], "expected_rev": baseline.KeyEntryRevisions[0], "concurrency_group_id": creation.Data.GroupID},
+		{"action": "set_key_concurrency_group", "key_entry_id": baseline.KeyEntryIDStrings[0], "expected_rev": baseline.KeyEntryRevisions[0]+1, "concurrency_group_id": creation.Data.GroupID},
+		{"action": "set_key_concurrency_group", "key_entry_id": baseline.KeyEntryIDStrings[0], "expected_rev": baseline.KeyEntryRevisions[0], "key_index": 1, "concurrency_group_id": creation.Data.GroupID},
+	} {
+		request["channel_id"], request["expected_revision"] = channel.Id, baseline.ChannelInfo.KeyEntryRevision
+		response := postKeyConcurrencyGroupAction(t, rootID, request)
+		require.NoError(t, common.Unmarshal(response.Body.Bytes(), &result))
+		assert.False(t, result.Success, response.Body.String())
+		unchanged, err := model.GetChannelById(channel.Id, true)
+		require.NoError(t, err)
+		assert.Equal(t, baseline.ChannelInfo, unchanged.ChannelInfo)
+		assert.Equal(t, baseline.KeyEntryRevisions, unchanged.KeyEntryRevisions)
+	}
+	for _, action := range []string{"create_concurrency_group", "update_concurrency_group", "delete_concurrency_group", "set_key_concurrency_group"} {
+		payload, err := common.Marshal(map[string]any{"channel_id": channel.Id, "action": action, "expected_revision": baseline.ChannelInfo.KeyEntryRevision, "name": "Forbidden", "max_concurrent_requests": 10, "group_id": creation.Data.GroupID, "concurrency_group_id": creation.Data.GroupID, "key_entry_id": baseline.KeyEntryIDStrings[0], "expected_rev": baseline.KeyEntryRevisions[0], "confirm_assigned": true})
+		require.NoError(t, err)
+		response := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(response)
+		c.Set("id", rootID)
+		c.Set("role", common.RoleRootUser)
+		c.Set("access_token_id", 1)
+		c.Set("access_token_scopes", []string{service.AccessTokenScopeOf(authz.ChannelOperate)})
+		c.Request = httptest.NewRequest(http.MethodPost, "/api/channel/multi_key/manage", bytes.NewReader(payload))
+		c.Request.Header.Set("Content-Type", "application/json")
+		ManageMultiKeys(c)
+		assert.Equal(t, http.StatusForbidden, response.Code)
+		unchanged, err := model.GetChannelById(channel.Id, true)
+		require.NoError(t, err)
+		assert.Equal(t, baseline.ChannelInfo, unchanged.ChannelInfo)
+	}
 }
 
 func TestMultiKeyConcurrencyFollowsStableAllocation(t *testing.T) {

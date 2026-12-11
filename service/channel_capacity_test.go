@@ -24,6 +24,7 @@ import (
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
+	"github.com/alicebob/miniredis/v2"
 	"github.com/gin-gonic/gin"
 	"github.com/glebarez/sqlite"
 	"github.com/go-redis/redis/v8"
@@ -34,6 +35,104 @@ import (
 	"gorm.io/gorm"
 	"gorm.io/gorm/logger"
 )
+
+func TestChannelCapacityR42DeadBootAndImmediatePolicy(t *testing.T) {
+	require.NoError(t, i18n.Init())
+	server := miniredis.RunT(t)
+	client := redis.NewClient(&redis.Options{Addr: server.Addr(), MaxRetries: -1})
+	oldClient, oldEnabled := common.RDB, common.RedisEnabled
+	common.RDB, common.RedisEnabled = client, true
+	t.Cleanup(func() { common.RDB, common.RedisEnabled = oldClient, oldEnabled; assert.NoError(t, client.Close()) })
+	for _, kind := range []string{"channel", "key", "group"} {
+		t.Run(kind, func(t *testing.T) {
+			database, err := gorm.Open(sqlite.Open(t.TempDir()+"/r42.db"), &gorm.Config{Logger: logger.Default.LogMode(logger.Silent)})
+			require.NoError(t, err)
+			connection, err := database.DB()
+			require.NoError(t, err)
+			connection.SetMaxOpenConns(1)
+			oldDB, oldType := model.DB, common.MainDatabaseType()
+			model.DB = database
+			common.SetMainDatabaseType(common.DatabaseTypeSQLite)
+			t.Cleanup(func() { assert.NoError(t, FlushChannelCapacityDrains(context.Background())); model.DB = oldDB; common.SetMainDatabaseType(oldType); assert.NoError(t, connection.Close()) })
+			require.NoError(t, database.AutoMigrate(&model.Channel{}, &model.ChannelKeyEntry{}, &model.ChannelCapacityPolicy{}, &model.ChannelCapacityParticipant{}, &model.Ability{}, &model.Option{}))
+			channel := &model.Channel{Name: kind, Type: constant.ChannelTypeOpenAI, Key: "first\nsecond", Models: "m", Group: "default", Status: common.ChannelStatusEnabled, ChannelInfo: model.ChannelInfo{IsMultiKey: true, MultiKeySize: 2}}
+			channel.SetSetting(dto.ChannelSettings{MaxConcurrentRequests: common.GetPointer(1)})
+			require.NoError(t, channel.Insert())
+			if kind == "key" {
+				require.NoError(t, database.Model(&model.ChannelKeyEntry{}).Where("id = ?", channel.KeyEntryIDs[0]).UpdateColumn("max_concurrent_requests", 1).Error)
+			}
+			if kind == "group" {
+				raw, err := common.Marshal(map[string]any{"is_multi_key": true, "multi_key_size": 2, "key_entry_revision": channel.ChannelInfo.KeyEntryRevision,
+					"concurrency_group_sequence": "1", "concurrency_groups": []map[string]any{{"id": "1", "name": "A", "max_concurrent_requests": 1}}, "key_concurrency_groups": map[string]int{channel.KeyEntryIDStrings[0]: 1, channel.KeyEntryIDStrings[1]: 1}})
+				require.NoError(t, err)
+				require.NoError(t, common.Unmarshal(raw, &channel.ChannelInfo))
+				require.NoError(t, database.Model(channel).UpdateColumn("channel_info", channel.ChannelInfo).Error)
+			}
+			require.NoError(t, database.First(channel, channel.Id).Error)
+			require.NoError(t, database.Create(&model.ChannelCapacityPolicy{ChannelID: channel.Id, Generation: 9, Fingerprint: "old", PendingFingerprint: "never-drained"}).Error)
+			require.NoError(t, database.Create(&model.ChannelCapacityParticipant{ChannelID: channel.Id, BootID: "dead-container", Active: true}).Error)
+			allocation, ok := channel.ChannelAllocationByPosition(0)
+			require.True(t, ok)
+			first, apiErr := AcquireAllocationChannelCapacity(t.Context(), allocation)
+			require.Nil(t, apiErr, "dead SQL participants cannot block an empty Redis pool")
+			t.Cleanup(first.Release)
+			_, apiErr = AcquireAllocationChannelCapacity(t.Context(), allocation)
+			require.NotNil(t, apiErr)
+			assert.Contains(t, apiErr.Error(), "live_count=1")
+			assert.Contains(t, apiErr.Error(), "limit=1")
+			if kind == "channel" { require.NoError(t, database.Model(channel).UpdateColumn("setting", `{"max_concurrent_requests":2}`).Error) }
+			if kind == "key" { require.NoError(t, database.Model(&model.ChannelKeyEntry{}).Where("id = ?", allocation.EntryID).UpdateColumn("max_concurrent_requests", 2).Error) }
+			if kind == "group" {
+				raw, err := common.Marshal(channel.ChannelInfo)
+				require.NoError(t, err)
+				var document map[string]any
+				require.NoError(t, common.Unmarshal(raw, &document))
+				document["concurrency_groups"].([]any)[0].(map[string]any)["max_concurrent_requests"] = 2
+				raw, err = common.Marshal(document)
+				require.NoError(t, err)
+				require.NoError(t, common.Unmarshal(raw, &channel.ChannelInfo))
+				require.NoError(t, database.Model(channel).UpdateColumn("channel_info", channel.ChannelInfo).Error)
+			}
+			second, apiErr := AcquireAllocationChannelCapacity(t.Context(), allocation)
+			require.Nil(t, apiErr, "new policy applies without waiting for an in-flight owner")
+			t.Cleanup(second.Release)
+			assert.NoError(t, first.Context().Err())
+			assert.Equal(t, 2, *ReadChannelConcurrency(t.Context(), []int{channel.Id})[channel.Id].Current)
+			first.Release(); second.Release()
+		})
+	}
+}
+
+func TestChannelCapacityR42CoordinatorMissingAndOff(t *testing.T) {
+	require.NoError(t, i18n.Init())
+	oldClient, oldEnabled := common.RDB, common.RedisEnabled
+	common.RDB, common.RedisEnabled = nil, false
+	t.Cleanup(func() { common.RDB, common.RedisEnabled = oldClient, oldEnabled })
+	settings := dto.ChannelSettings{MaxConcurrentRequests: common.GetPointer(1)}
+	lease, apiErr := AcquireChannelCapacity(t.Context(), 71099, settings)
+	if lease != nil { lease.Release() }
+	require.NotNil(t, apiErr, "finite pools require the shared coordinator even when cache Redis is disabled")
+	assert.Equal(t, types.ErrorCodeChannelCapacityUnavailable, apiErr.GetErrorCode())
+	t.Setenv("CHANNEL_CAPACITY_ENFORCEMENT", "off")
+	lease, apiErr = AcquireChannelCapacity(t.Context(), 71099, settings)
+	require.Nil(t, apiErr)
+	lease.Release()
+}
+
+func TestChannelCapacityR42SavedIdentityMismatchFailsClosed(t *testing.T) {
+	server := miniredis.RunT(t)
+	client := redis.NewClient(&redis.Options{Addr: server.Addr()})
+	oldClient := common.RDB
+	common.RDB = client
+	t.Cleanup(func() { common.RDB = oldClient; assert.NoError(t, client.Close()) })
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	c.Request = httptest.NewRequest(http.MethodPost, "/mj/submit/change", nil)
+	common.SetContextKey(c, constant.ContextKeyChannelAllocation, model.ChannelAllocation{ChannelID: 1, EntryID: 11, Revision: 1, Key: "wrong"})
+	lease, apiErr := AcquireSelectedChannelCapacity(t.Context(), c, 2, dto.ChannelSettings{})
+	if lease != nil { lease.Release() }
+	require.NotNil(t, apiErr, "origin-channel mismatch cannot downgrade to unlimited default admission")
+	assert.Equal(t, types.ErrorCodeChannelKeyScopeUnsatisfied, apiErr.GetErrorCode())
+}
 
 func TestChannelCapacityPoolsDatabaseMatrix(t *testing.T) {
 	require.NoError(t, i18n.Init())
