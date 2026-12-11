@@ -26,6 +26,7 @@ import { LoadingState } from '@/components/loading-state'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { ScrollArea } from '@/components/ui/scroll-area'
+import { Switch } from '@/components/ui/switch'
 import {
   Select,
   SelectContent,
@@ -51,6 +52,7 @@ import {
   requireServerSuccess,
 } from '@/lib/server-error-message'
 import { useAuthStore } from '@/stores/auth-store'
+import { useModelRoutingPreferencesStore } from '@/stores/model-routing-preferences-store'
 
 import { getVendors } from '../api'
 import { MODEL_KEY_ROUTE_REFRESH_MS } from '../hooks/use-model-key-route-order'
@@ -149,6 +151,13 @@ function ModelRoutingCatalogEditor(props: {
   const searchId = useId()
   const groupId = useId()
   const vendorId = useId()
+  const disabledKeysId = useId()
+  const showDisabledKeys = useModelRoutingPreferencesStore(
+    (state) => state.showDisabledKeys
+  )
+  const setShowDisabledKeys = useModelRoutingPreferencesStore(
+    (state) => state.setShowDisabledKeys
+  )
   const [search, setSearch] = useState('')
   const [selectedGroup, setSelectedGroup] = useState<string | null>(null)
   const [selectedVendor, setSelectedVendor] = useState('all')
@@ -311,6 +320,17 @@ function ModelRoutingCatalogEditor(props: {
               </SelectContent>
             </Select>
           </div>
+          <div className='flex min-h-9 items-center gap-2 py-2'>
+            <Switch
+              id={disabledKeysId}
+              size='sm'
+              checked={showDisabledKeys}
+              onCheckedChange={setShowDisabledKeys}
+            />
+            <Label htmlFor={disabledKeysId} className='cursor-pointer text-sm'>
+              {t('Show disabled Keys')}
+            </Label>
+          </div>
           <p className='text-muted-foreground py-2 text-sm' role='status'>
             {t('{{count}} models', {
               replace: { count: `${shown} / ${total}` },
@@ -353,6 +373,7 @@ function ModelRoutingCatalogEditor(props: {
                 identity={props.identity}
                 sessionId={props.sessionId}
                 available={props.available}
+                showDisabledKeys={showDisabledKeys}
                 refreshInterval={refreshInterval}
                 onPollingChange={updatePollingModel}
                 onOpenChannel={canEditChannel ? setEditingChannelId : undefined}
