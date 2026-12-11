@@ -24,7 +24,7 @@ import {
   createRouter,
   RouterProvider,
 } from '@tanstack/react-router'
-import { act, cleanup, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { createInstance } from 'i18next'
 import { I18nextProvider } from 'react-i18next'
@@ -96,6 +96,7 @@ async function renderChannelsPage(
     initialEntry?: string
     itemsByStatus?: Record<string, Channel[]>
     readyName?: string
+    groups?: () => Promise<{ success: boolean; data?: string[]; message?: string }>
   } = {}
 ) {
   const get = vi.spyOn(api, 'get').mockImplementation(async (url, config) => {
@@ -115,6 +116,9 @@ async function renderChannelsPage(
           },
         },
       }
+    }
+    if (url === '/api/group/') {
+      return { data: options.groups ? await options.groups() : { success: true, data: ['vip'] } }
     }
     if (url === '/api/channel/concurrency') {
       return {
@@ -174,6 +178,68 @@ async function renderChannelsPage(
   ).toBeGreaterThan(0)
   return get
 }
+
+it.each([
+  { view: 'card', filtered: false },
+  { view: 'table', filtered: true },
+])('the $view list warns only for missing configured groups and clears the warning after recreation', async ({ view, filtered }) => {
+  localStorage.setItem('channels:view-mode', view)
+  const rows = [
+    { ...channel('prod'), group: ' default, retired, vip, retired, VIP ' },
+    { ...channel('prod-valid', 4), group: 'default,vip' },
+  ]
+  const original = structuredClone(rows)
+  let groups = ['default', 'vip']
+  const put = vi.spyOn(api, 'put')
+  const post = vi.spyOn(api, 'post')
+  const get = await renderChannelsPage(() => Promise.resolve(), filtered, false, {
+    itemsByStatus: { all: rows },
+    groups: async () => ({ success: true, data: groups }),
+  })
+  const warning = await screen.findByRole('note', { name: 'Group no longer exists' })
+  expect(within(warning).getByText('retired', { exact: true })).toBeVisible()
+  expect(within(warning).getByText('VIP', { exact: true })).toBeVisible()
+  expect(within(warning).queryByText('vip', { exact: true })).not.toBeInTheDocument()
+  expect(within(warning).queryByText('default', { exact: true })).not.toBeInTheDocument()
+  expect(screen.getAllByRole('note', { name: 'Group no longer exists' })).toHaveLength(1)
+  expect(get.mock.calls.filter(([url]) => url === '/api/group/')).toHaveLength(1)
+  groups = ['default', 'vip', 'retired', 'VIP']
+  await userEvent.setup().click(screen.getByRole('button', { name: 'Refresh' }))
+  await waitFor(() => expect(screen.queryByRole('note', { name: 'Group no longer exists' })).not.toBeInTheDocument())
+  expect(get.mock.calls.filter(([url]) => url === '/api/group/')).toHaveLength(2)
+  expect(rows).toEqual(original)
+  expect(put).not.toHaveBeenCalled()
+  expect(post).not.toHaveBeenCalled()
+})
+
+it.each(['card', 'table'])('the %s list does not infer group deletion from a pending or failed group read', async (view) => {
+  localStorage.setItem('channels:view-mode', view)
+  let release!: () => void
+  let gate = new Promise<void>((resolve) => { release = resolve })
+  let response: { success: boolean; data?: string[]; message?: string } = {
+    success: false, message: 'Group catalog unavailable',
+  }
+  const rows = [{ ...channel('prod'), group: 'default,retired' }]
+  const get = await renderChannelsPage(() => Promise.resolve(), false, false, {
+    itemsByStatus: { all: rows },
+    groups: async () => { await gate; return response },
+  })
+  expect(screen.queryByRole('note', { name: 'Group no longer exists' })).not.toBeInTheDocument()
+  await act(async () => { release() })
+  await waitFor(() => expect(clients.at(-1)?.isFetching()).toBe(0))
+  expect(screen.queryByRole('note', { name: 'Group no longer exists' })).not.toBeInTheDocument()
+  response = { success: true, data: ['default'] }
+  gate = Promise.resolve()
+  const refresh = screen.getByRole('button', { name: 'Refresh' })
+  await userEvent.setup().click(refresh)
+  const warning = await screen.findByRole('note', { name: 'Group no longer exists' })
+  expect(within(warning).getByText('retired', { exact: true })).toBeVisible()
+  response = { success: false, message: 'Group catalog unavailable' }
+  await userEvent.setup().click(refresh)
+  await waitFor(() => expect(clients.at(-1)?.isFetching()).toBe(0))
+  expect(screen.queryByRole('note', { name: 'Group no longer exists' })).not.toBeInTheDocument()
+  expect(get.mock.calls.filter(([url]) => url === '/api/group/')).toHaveLength(3)
+})
 
 it('the channel page samples its one batched query only while the table is in view', async () => {
   vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval'] })
