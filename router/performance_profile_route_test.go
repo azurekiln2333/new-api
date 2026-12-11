@@ -1,6 +1,7 @@
 package router
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -31,9 +32,11 @@ const (
 
 // profileRouteTestTokens holds the credentials the profile route tests use.
 type profileRouteTestTokens struct {
-	rootOpsRead  string
-	rootOpsWrite string
-	commonUser   string
+	rootOpsRead   string
+	rootOpsWrite  string
+	adminOpsRead  string
+	adminOpsWrite string
+	commonUser    string
 }
 
 func newProfileRouteEngine(t *testing.T) *gin.Engine {
@@ -45,11 +48,18 @@ func newProfileRouteEngine(t *testing.T) *gin.Engine {
 	return engine
 }
 
-// setupProfileRouteAuthTest installs an isolated on-disk SQLite database plus
-// root/admin/common users and the scoped root tokens these tests use. A file
-// database (not :memory:) is required because the router and auth fixtures open
-// their own connections.
 func setupProfileRouteAuthTest(t *testing.T) profileRouteTestTokens {
+	t.Helper()
+	_, tokens := setupProfileRouteAuditTest(t)
+	return tokens
+}
+
+// setupProfileRouteAuditTest installs an isolated on-disk SQLite database plus
+// root/admin/common users and the scoped tokens these tests use, and returns the
+// database so a test can assert the durable audit obligation a mutation left
+// behind. A file database (not :memory:) is required because the router and auth
+// fixtures open their own connections.
+func setupProfileRouteAuditTest(t *testing.T) (*gorm.DB, profileRouteTestTokens) {
 	t.Helper()
 	require.NoError(t, i18n.Init())
 	previousDB, previousLogDB := model.DB, model.LOG_DB
@@ -100,17 +110,19 @@ func setupProfileRouteAuthTest(t *testing.T) profileRouteTestTokens {
 	database := model.DB
 	model.LOG_DB = database
 	require.NoError(t, database.AutoMigrate(&model.User{}, &model.UserSession{}, &model.UserAccessToken{}, &model.Option{},
-		&model.CasbinRule{}, &model.AuthzRole{}, &model.AuditLog{}))
+		&model.CasbinRule{}, &model.AuthzRole{}, &model.AuditLog{}, &model.AuditEventOutbox{}))
 	require.NoError(t, model.EnsureLegacyAccessTokenRetireAt(time.Now().Unix()))
 	require.NoError(t, authz.Init(database))
 
 	root := createProfileRouteUser(t, "profile-root", common.RoleRootUser)
-	createProfileRouteUser(t, "profile-admin", common.RoleAdminUser)
+	admin := createProfileRouteUser(t, "profile-admin", common.RoleAdminUser)
 	ordinary := createProfileRouteUser(t, "profile-common", common.RoleCommonUser)
-	return profileRouteTestTokens{
-		rootOpsRead:  createProfileRouteToken(t, root.Id, profileRouteOpsReadScope),
-		rootOpsWrite: createProfileRouteToken(t, root.Id, profileRouteOpsWriteScope),
-		commonUser:   createProfileRouteToken(t, ordinary.Id, profileRouteOpsReadScope),
+	return database, profileRouteTestTokens{
+		rootOpsRead:   createProfileRouteToken(t, root.Id, profileRouteOpsReadScope),
+		rootOpsWrite:  createProfileRouteToken(t, root.Id, profileRouteOpsWriteScope),
+		adminOpsRead:  createProfileRouteToken(t, admin.Id, profileRouteOpsReadScope),
+		adminOpsWrite: createProfileRouteToken(t, admin.Id, profileRouteOpsWriteScope),
+		commonUser:    createProfileRouteToken(t, ordinary.Id, profileRouteOpsReadScope),
 	}
 }
 
@@ -207,11 +219,16 @@ func TestProfileDiagnosticsRoutesRequireRoot(t *testing.T) {
 		{name: "anonymous start", method: http.MethodPost, path: "/api/performance/profile", body: `{"kind":"cpu","duration_seconds":1}`, want: http.StatusUnauthorized},
 		{name: "anonymous download", method: http.MethodGet, path: "/api/performance/profile/abc/download", want: http.StatusUnauthorized},
 		{name: "common user with ops read", method: http.MethodGet, path: "/api/performance/profile", token: tokens.commonUser, want: http.StatusForbidden},
+		// RootAuth rejects an administrator even when the scoped token carries the
+		// exact scope a root token would need.
+		{name: "admin with ops read", method: http.MethodGet, path: "/api/performance/profile", token: tokens.adminOpsRead, want: http.StatusForbidden},
+		{name: "admin with ops write cannot start", method: http.MethodPost, path: "/api/performance/profile", token: tokens.adminOpsWrite, body: `{"kind":"cpu","duration_seconds":1}`, want: http.StatusForbidden},
+		{name: "admin with ops write cannot delete", method: http.MethodDelete, path: "/api/performance/profile/unknown", token: tokens.adminOpsWrite, want: http.StatusForbidden},
 		{name: "root read scope reads status", method: http.MethodGet, path: "/api/performance/profile", token: tokens.rootOpsRead, want: http.StatusOK},
 		{name: "root read scope cannot start", method: http.MethodPost, path: "/api/performance/profile", token: tokens.rootOpsRead, body: `{"kind":"cpu","duration_seconds":1}`, want: http.StatusForbidden},
 		{name: "root write scope cannot read", method: http.MethodGet, path: "/api/performance/profile", token: tokens.rootOpsWrite, want: http.StatusForbidden},
 	} {
-			t.Run(test.name, func(t *testing.T) {
+		t.Run(test.name, func(t *testing.T) {
 			response := profileRouteRequest(engine, test.method, test.path, test.token, test.body)
 			assert.Equal(t, test.want, response.Code, response.Body.String())
 			// DisableCache is mounted before RootAuth, so a rejection is uncacheable
@@ -311,4 +328,93 @@ func TestProfileDiagnosticsRouteRejectsBadInputAndCancels(t *testing.T) {
 	canceled := profileRouteRequest(engine, http.MethodPost, "/api/performance/profile/cancel", tokens.rootOpsWrite, "")
 	require.Equal(t, http.StatusOK, canceled.Code, canceled.Body.String())
 	assert.Contains(t, canceled.Body.String(), `"status":"canceled"`)
+}
+
+// profileRouteAuditEvent reads the durable outbox obligation a mutation left.
+// Outbox rows are never deleted, only stamped delivered_at, so this lookup cannot
+// flake on a background drain; the delivered audit_logs row is asserted
+// separately by profileRouteDeliveredAudit.
+func profileRouteAuditEvent(t *testing.T, database *gorm.DB, action string) *model.AuditEventOutbox {
+	t.Helper()
+	var events []model.AuditEventOutbox
+	require.NoError(t, database.Where("action = ?", action).Find(&events).Error)
+	require.Len(t, events, 1, "exactly one audit event for %s", action)
+	return &events[0]
+}
+
+// profileRouteDeliveredAudit drains the outbox explicitly and returns the
+// persisted audit_logs row for the action. Waiting on a background drain would
+// race the 15s ticker, so the test drives delivery and then asserts what was
+// actually written to the log database.
+func profileRouteDeliveredAudit(t *testing.T, database *gorm.DB, event *model.AuditEventOutbox) *model.AuditLog {
+	t.Helper()
+	model.DrainAuditOutbox(context.Background())
+
+	var delivered model.AuditEventOutbox
+	require.NoError(t, database.Where("event_id = ?", event.EventId).First(&delivered).Error)
+	assert.NotZero(t, delivered.DeliveredAt, "the outbox row must be marked delivered, not deleted")
+
+	var rows []model.AuditLog
+	require.NoError(t, database.Where("event_id = ?", event.EventId).Find(&rows).Error)
+	require.Len(t, rows, 1, "exactly one audit_logs row for event %s", event.EventId)
+	return &rows[0]
+}
+
+// TestProfileDiagnosticsMutationAudit proves every profile mutation is audited and
+// the download read is not: the recorded action names the operation, and no
+// profile content, path or credential reaches the audit record.
+func TestProfileDiagnosticsMutationAudit(t *testing.T) {
+	database, tokens := setupProfileRouteAuditTest(t)
+	t.Setenv("ENABLE_PPROF_DIAGNOSTICS", "true")
+	engine := newProfileRouteEngine(t)
+
+	started := profileRouteRequest(engine, http.MethodPost, "/api/performance/profile", tokens.rootOpsWrite, `{"kind":"heap","duration_seconds":1}`)
+	require.Equal(t, http.StatusOK, started.Code, started.Body.String())
+	jobID := profileRouteJobID(t, started.Body.Bytes())
+	require.NotEmpty(t, jobID)
+
+	event := profileRouteAuditEvent(t, database, "performance.profile_start")
+	assert.Equal(t, "POST", event.Method)
+	assert.Equal(t, "/api/performance/profile", event.Route)
+	assert.True(t, event.Success)
+	assert.NotEmpty(t, event.ActorUserId)
+	assert.NotContains(t, event.ParamsJson+event.Content, jobID, "a job id is runtime state, not audit metadata")
+	assert.NotContains(t, event.ParamsJson+event.Content, "pprof-diagnostics")
+
+	delivered := profileRouteDeliveredAudit(t, database, event)
+	assert.Equal(t, "performance.profile_start", delivered.Action)
+	assert.Equal(t, "POST", delivered.Method)
+	assert.Equal(t, "/api/performance/profile", delivered.Route)
+	assert.True(t, delivered.Success)
+	assert.NotEmpty(t, delivered.UserId, "the delivered row keeps its actor")
+	assert.NotContains(t, delivered.Content, jobID)
+	assert.NotContains(t, delivered.Content, "pprof-diagnostics")
+
+	waitForProfileRouteStatus(t, engine, tokens.rootOpsRead, jobID, "completed", 25*time.Second)
+	download := profileRouteRequest(engine, http.MethodGet, "/api/performance/profile/"+jobID+"/download", tokens.rootOpsRead, "")
+	require.Equal(t, http.StatusOK, download.Code, download.Body.String())
+
+	deleted := profileRouteRequest(engine, http.MethodDelete, "/api/performance/profile/"+jobID, tokens.rootOpsWrite, "")
+	require.Equal(t, http.StatusOK, deleted.Code, deleted.Body.String())
+	deleteEvent := profileRouteAuditEvent(t, database, "performance.profile_delete")
+	assert.Equal(t, "DELETE", deleteEvent.Method)
+	assert.Equal(t, "/api/performance/profile/:id", deleteEvent.Route)
+	assert.True(t, deleteEvent.Success)
+
+	deleteDelivered := profileRouteDeliveredAudit(t, database, deleteEvent)
+	assert.Equal(t, "performance.profile_delete", deleteDelivered.Action)
+	assert.Equal(t, "/api/performance/profile/:id", deleteDelivered.Route)
+	assert.True(t, deleteDelivered.Success)
+
+	// Every profile mutation carries its own action; the download read is not a
+	// management mutation and never produces one of these actions.
+	var events []model.AuditEventOutbox
+	require.NoError(t, database.Find(&events).Error)
+	actions := make([]string, 0, len(events))
+	for _, row := range events {
+		if strings.HasPrefix(row.Action, "performance.profile") {
+			actions = append(actions, row.Action)
+		}
+	}
+	assert.ElementsMatch(t, []string{"performance.profile_start", "performance.profile_delete"}, actions)
 }
