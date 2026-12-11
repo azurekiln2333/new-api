@@ -252,7 +252,9 @@ func TestAccountPoolRefreshRetainsRotationThroughInFlightReseal(t *testing.T) {
 				require.NoError(t, openErr)
 				assert.Equal(t, "edited while refreshing", current.Notes)
 				if edit == "different intent owner" {
-					var intent struct{ Owner string `json:"owner"` }
+					var intent struct {
+						Owner string `json:"owner"`
+					}
 					require.NoError(t, common.Unmarshal(opened["_new_api_refresh"], &intent))
 					assert.Equal(t, "synthetic-successor-owner", intent.Owner)
 					assert.Equal(t, `"synthetic-pool-old-refresh"`, string(opened["refresh_token"]))
@@ -363,7 +365,10 @@ func TestAccountPoolRefreshForcedWaiterCannotAcceptUnforcedReseal(t *testing.T) 
 		forced  bool
 	}
 	results := make(chan outcome, 2)
-	callers.Go(func() { current, err := refresher.Refresh(ctx, account, 0); results <- outcome{account: current, err: err} })
+	callers.Go(func() {
+		current, err := refresher.Refresh(ctx, account, 0)
+		results <- outcome{account: current, err: err}
+	})
 	select {
 	case <-entered:
 	case <-ctx.Done():
@@ -372,7 +377,10 @@ func TestAccountPoolRefreshForcedWaiterCannotAcceptUnforcedReseal(t *testing.T) 
 	_, err := model.UpdateAccount(ctx, account.Id, model.AccountInput{Credentials: map[string]common.RawMessage{"access_token": common.RawMessage(`"synthetic-pool-old-access"`)}})
 	require.NoError(t, err)
 	joined := &accountPoolWaiterContext{Context: ctx, waiting: make(chan struct{})}
-	callers.Go(func() { current, err := refresher.Refresh(joined, account, 401); results <- outcome{account: current, err: err, forced: true} })
+	callers.Go(func() {
+		current, err := refresher.Refresh(joined, account, 401)
+		results <- outcome{account: current, err: err, forced: true}
+	})
 	select {
 	case <-joined.waiting:
 	case <-ctx.Done():
@@ -1065,9 +1073,9 @@ func TestAccountPoolRefreshBeforeDispatchFailureDoesNotPoisonCredential(t *testi
 					injectedError = tx.Session(&gorm.Session{NewDB: true}).Model(&model.Account{}).Where("id = ?", account.Id).Update("credentials", sealed).Error
 				case "new credential wins":
 					replacement := map[string]common.RawMessage{
-						"access_token": common.RawMessage(`"synthetic-pre-send-admin-access"`),
+						"access_token":  common.RawMessage(`"synthetic-pre-send-admin-access"`),
 						"refresh_token": common.RawMessage(`"synthetic-pre-send-admin-refresh"`),
-						"expires_at": common.RawMessage(fmt.Sprintf("%q", time.Now().Add(2*time.Hour).Format(time.RFC3339))),
+						"expires_at":    common.RawMessage(fmt.Sprintf("%q", time.Now().Add(2*time.Hour).Format(time.RFC3339))),
 					}
 					raw, err := common.Marshal(replacement)
 					if err != nil {
