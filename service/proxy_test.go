@@ -503,6 +503,47 @@ func TestManagedProxyMihomoSyncUsesAuthenticatedListenersAndRetainsFailureForRet
 	clear(received)
 }
 
+func TestManagedProxyMihomoDedicatedSettingsRejectGenericOptionWrites(t *testing.T) {
+	managedProxyStoreFixture(t)
+	for _, key := range []string{"proxy.mihomo_secret", "proxy.mihomo_controller_url", "proxy.mihomo_listen_host", "proxy.mihomo_port_base", "internal.proxy_mihomo.state_secret"} {
+		err := model.UpdateOption(key, "synthetic-plaintext-key")
+		require.Error(t, err)
+		assert.NotContains(t, err.Error(), "synthetic-plaintext-key")
+		var count int64
+		require.NoError(t, model.DB.Model(&model.Option{}).Where(&model.Option{Key: key}).Count(&count).Error)
+		assert.Zero(t, count, "general settings cannot bypass encryption and sync invalidation")
+	}
+}
+
+func TestManagedProxyMihomoReimportCannotPublishThePreviousNodeConfig(t *testing.T) {
+	managedProxyStoreFixture(t)
+	controller := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	t.Cleanup(controller.Close)
+	_, err := model.UpdateProxyMihomoSettings(t.Context(), model.ProxyMihomoSettingsInput{ControllerURL: &controller.URL, Secret: common.GetPointer("synthetic-controller"), ListenHost: common.GetPointer("mihomo")})
+	require.NoError(t, err)
+	const original = "proxies: [{name: Node, type: ss, server: before.invalid, port: 443, cipher: aes-256-gcm, password: synthetic-before}]"
+	result, err := ImportClashSubscription(t.Context(), ClashSubscriptionImport{Name: "Source", Source: "file", Data: []byte(original)})
+	require.NoError(t, err)
+	nodes, _, err := model.ListProxyNodes(t.Context(), result.SubscriptionID, 0, 10)
+	require.NoError(t, err)
+	require.Len(t, nodes, 1)
+	_, err = model.SetProxyNodeEnabled(t.Context(), nodes[0].Id, true)
+	require.NoError(t, err)
+	snapshot, err := model.BeginProxyMihomoSync(t.Context())
+	require.NoError(t, err)
+	_, err = ImportClashSubscription(t.Context(), ClashSubscriptionImport{SubscriptionID: result.SubscriptionID, Name: "Source", Source: "file", Data: []byte(strings.Replace(original, "before.invalid", "after.invalid", 1))})
+	require.NoError(t, err)
+	assert.ErrorIs(t, model.FinishProxyMihomoSync(t.Context(), snapshot, ""), model.ErrProxyConflict)
+	proxies, _, err := model.ListProxies(t.Context(), model.ProxyFilter{}, 0, 10)
+	require.NoError(t, err)
+	require.Len(t, proxies, 1)
+	assert.Equal(t, "disabled", proxies[0].Status)
+	_, err = (MihomoClient{Client: controller.Client(), CheckListener: func(context.Context, *model.Proxy) error { return nil }}).Sync(t.Context())
+	require.NoError(t, err, "a rejected obsolete result releases its own sync operation for an explicit retry")
+}
+
 func TestManagedProxyMihomoControllerRedirectDoesNotForwardSecrets(t *testing.T) {
 	managedProxyStoreFixture(t)
 	var redirected atomic.Int32
