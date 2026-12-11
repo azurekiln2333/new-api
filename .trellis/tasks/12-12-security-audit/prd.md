@@ -40,3 +40,18 @@ New page "Security audit" in the Admin sidebar group, root and audit-permission 
 - [ ] Playwright covers each tab, filtering, details, clear with re-auth, and export at 1440 and 375 in both themes.
 - [ ] No second audit store; the request body comes only from raw request logs.
 - [ ] Existing audit writers, the existing audit page and the auth flows behave as before (regression tests).
+
+## Part C — content risk control and the interception log (user, 2026-12-12)
+
+User: "看看sub2api有没有这个原始日志的记录 都是有的吧不然怎么做审计 / 一套走关键词，关键词命中了再通过ai模型审批一次 … 不通过直接网关拦截 / 第二套是异步随时在CPU资源松弛的情况下将一段时间内的原始请求日志交给ai去审查 查到哪个用户有嫌疑给我记下来 也可以完全命中直接自动封禁用户 疑似违禁特征的都记下来 然后统一呈现在安全审计拦截日志里归类好".
+
+sub2api parity source: `frontend/src/views/admin/RiskControlView.vue` and `backend/internal/service/content_moderation*.go`. Its config (`content_moderation.go:143-170`) covers engine/model/API keys/proxy, timeout, sample rate, group scope, record non-hits, per-category thresholds, worker count, queue size, block status/message, email on hit, auto-ban with ban threshold and violation window, retry count, hit/non-hit retention and pre-hash check. Its pages show sync status, API key load, worker status and records (active/checked/allowed/blocked/errors/latency), plus unban user and flagged-hash deletion. Everything listed is in scope.
+
+- C1. Sync path = `12-10-site-model-moderation` (#107): keyword hit, then site-model review, then allow or block at the gateway. Same engine and config; the security audit page shows its records and does not re-implement it.
+- C2. Async path: background workers review raw request logs (the deduplicated store from `12-08-long-context-cpu`, so each message is reviewed once) in time windows. They run only while gateway CPU is below a configurable threshold, pause immediately above it, and never affect relay latency. Sample rate, group scope, worker count, queue size and the reviewer model are configurable, with the same review engine and prompt hardening as C1.
+- C3. Suspicion and bans: each finding records user, token, request_id, category, model verdict and matched features. Per-user suspicion scores accumulate over a window. Auto-ban, off by default, bans a user when confirmed violations reach the threshold within the window, writes an audit_logs record and notifies by email/console. Unban is root only, requires re-authentication and is audited.
+- C4. Flagged hashes (sub2api pre-hash check): a message hash confirmed as violating blocks the same content synchronously with no AI call. A list view allows deleting single entries or clearing all (re-auth).
+- C5. Interception log tab in the Security audit page, one list categorised as keyword-blocked, AI-rejected (sync), pre-hash blocked, async flagged, auto-banned, review error. Filters cover user, category, time, model and source, and the detail links to the raw request by request_id. It also shows worker/queue/CPU-pause status and per-category counts.
+- C6. Retention for hits and non-hits, and record-non-hits on/off, as in sub2api.
+- Single-source rule holds: the reviewer config and engine come from C1, contents come from the raw request log store, and ban/unban/config changes go to audit_logs. No second copy of request content.
+- Acceptance adds: worker pause when CPU is above the threshold (test), the auto-ban threshold/window (test), the pre-hash block without an AI call (test), unban re-auth (test), and Playwright for the Interception log tab.
