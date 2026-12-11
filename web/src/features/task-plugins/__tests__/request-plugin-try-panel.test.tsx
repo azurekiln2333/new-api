@@ -219,6 +219,7 @@ test('review dry-run omits the unsaved key and shows the fixed unbilled review r
   const payload = post.mock.calls[0][1] as { instance: RequestPluginInstance }
   expect(payload.instance.config).not.toHaveProperty('reviewApiKey')
   expect(payload.instance.config).not.toHaveProperty('_review_secret')
+  expect(JSON.stringify(client.getMutationCache().getAll().map((entry) => entry.state.variables))).not.toContain('sk-UnsavedReviewFixtureOnly1234567890')
   expect(within(panel).getByText('Review failure').parentElement).toHaveTextContent('dry_run')
   expect(panel.textContent).not.toContain('sk-UnsavedReviewFixtureOnly1234567890')
 })
