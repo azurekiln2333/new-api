@@ -202,6 +202,7 @@ func ProxyTransaction(ctx context.Context, apply func(*gorm.DB) error) error {
 	switch {
 	case err == nil, errors.Is(err, ErrProxyInvalid), errors.Is(err, ErrProxyStorage), errors.Is(err, ErrProxyInUse),
 		errors.Is(err, ErrProxyNodeNotFound), errors.Is(err, gorm.ErrRecordNotFound),
+		errors.Is(err, ErrProxyMihomoDisabled), errors.Is(err, ErrProxyMihomoBusy), errors.Is(err, ErrProxyConflict),
 		errors.Is(err, common.ErrSecretBoxInvalid), errors.Is(err, common.ErrSecretBoxUnconfigured),
 		errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
 		return err
