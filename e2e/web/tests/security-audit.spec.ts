@@ -1,10 +1,11 @@
+import { randomUUID } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
 
 import { expect, test, type Page } from '@playwright/test'
 
 import { apiRequest } from './helpers/api'
-import { loginAsRoot, sessionHeaders } from './helpers/auth'
+import { loginAs, loginAsRoot, sessionHeaders } from './helpers/auth'
 
 const BASE = '/api/security-audit'
 const TABS = [
@@ -30,6 +31,7 @@ type AuditList = { items: AuditListRow[]; total: number }
 type SavedOption = { key: string; value: string }
 type AuditSettings = {
   retention_days: number
+  record_ip_enabled: boolean
   chain: {
     supported: boolean
     verifiable: boolean
@@ -359,6 +361,85 @@ test.describe('security audit console', () => {
     })
   })
 
+  test('saves the site IP policy from audit Settings and reloads the real value', async ({ page }) => {
+    await loginAsRoot(page)
+    const before = await apiRequest<AuditSettings>(page, `${BASE}/settings`)
+    expect(typeof before.data?.record_ip_enabled).toBe('boolean')
+    const original = before.data!.record_ip_enabled
+    const target = !original
+    try {
+      await openAuditPage(page)
+      await page.getByRole('tab', { name: 'Settings', exact: true }).click()
+      const toggle = page.getByRole('switch', { name: 'Record client IP address', exact: true })
+      await expect(toggle).toBeChecked({ checked: original })
+      await toggle.click()
+      const saved = page.waitForResponse((response) =>
+        new URL(response.url()).pathname === '/api/option/batch' &&
+        response.request().method() === 'PUT'
+      )
+      await page.getByRole('button', { name: 'Save log settings', exact: true }).click()
+      const response = await saved
+      expect(response.ok()).toBe(true)
+      expect(await response.json()).toMatchObject({ success: true })
+      expect(response.request().postDataJSON()).toEqual({
+        options: [{ key: 'log_setting.record_ip_enabled', value: target }],
+      })
+      const persisted = await apiRequest<AuditSettings>(page, `${BASE}/settings`)
+      expect(persisted.data?.record_ip_enabled).toBe(target)
+      await page.reload()
+      await page.getByRole('tab', { name: 'Settings', exact: true }).click()
+      await expect(toggle).toBeChecked({ checked: target })
+    } finally {
+      await apiRequest(page, '/api/option/batch', {
+        method: 'PUT',
+        data: { options: [{ key: 'log_setting.record_ip_enabled', value: original }] },
+      })
+    }
+  })
+
+  test('a regular user has no personal IP switch and can still save notifications', async ({ page, browser }) => {
+    await loginAsRoot(page)
+    const policy = await apiRequest<AuditSettings>(page, `${BASE}/settings`)
+    const username = `audit-${randomUUID().slice(0, 8)}`
+    const password = 'E2e-Audit-User-Passw0rd!'
+    await apiRequest(page, '/api/user/', { method: 'POST', data: { username, password, role: 1 } })
+    const users = await apiRequest<{ items: { id: number; username: string }[] }>(page, '/api/user/search', { params: { keyword: username } })
+    const user = users.data?.items.find((item) => item.username === username)
+    if (!user) throw new Error('The privacy fixture user must exist')
+    const context = await browser.newContext({ locale: 'en-US', baseURL: new URL(page.url()).origin })
+    try {
+      const userPage = await context.newPage()
+      await loginAs(userPage, username, password)
+      await userPage.goto('/security')
+      await expect(userPage.getByText('Managed by the administrator', { exact: true })).toBeVisible()
+      await expect(userPage.getByRole('switch', { name: 'Record IP Address', exact: true })).toHaveCount(0)
+      await userPage.goto('/profile')
+      await expect(userPage.getByRole('switch', { name: 'Record IP Address', exact: true })).toHaveCount(0)
+      const preference = userPage.getByRole('switch', { name: 'Accept Unpriced Models', exact: true })
+      await preference.click()
+      const target = await preference.isChecked()
+      const saved = userPage.waitForResponse((response) =>
+        new URL(response.url()).pathname === '/api/user/setting' &&
+        response.request().method() === 'PUT'
+      )
+      await userPage.getByRole('button', { name: 'Save Settings', exact: true }).click()
+      expect(await (await saved).json()).toMatchObject({ success: true })
+      await expect(userPage.getByText('Settings updated successfully', { exact: true })).toBeVisible()
+      await userPage.reload()
+      await expect(preference).toBeChecked({ checked: target })
+      const persisted = await apiRequest<AuditSettings>(page, `${BASE}/settings`)
+      expect(persisted.data?.record_ip_enabled).toBe(policy.data!.record_ip_enabled)
+    } finally {
+      await context.close()
+      const proof = await apiRequest<{ proof_token: string }>(page, '/api/verify', {
+        method: 'POST',
+        data: { scope: 'admin.user.delete', context: { user_id: user.id }, method: 'password', password: rootPassword },
+      })
+      expect(proof.data?.proof_token).toBeTruthy()
+      await apiRequest(page, `/api/user/${user.id}`, { method: 'DELETE', headers: { 'X-Security-Proof': proof.data!.proof_token } })
+    }
+  })
+
   test('opens the center from the legacy audit entry', async ({ page }) => {
     await loginAsRoot(page)
     await page.setViewportSize({ width: 1440, height: 1000 })
@@ -383,6 +464,7 @@ test.describe('security audit console', () => {
       'log_setting.request_content_enabled',
       'log_setting.request_content_max_bytes',
       'log_setting.request_content_capacity_bytes',
+      'log_setting.record_ip_enabled',
     ]
     const restore = (original.data ?? []).filter((option) => keys.includes(option.key))
     expect(restore).toHaveLength(keys.length)
@@ -427,6 +509,7 @@ test.describe('security audit console', () => {
           { key: keys[0], value: true },
           { key: keys[1], value: 3_145_728 },
           { key: keys[2], value: 0 },
+          { key: keys[3], value: true },
         ] },
       })
       const address = provider.address()
@@ -464,7 +547,7 @@ test.describe('security audit console', () => {
       await response.dispose()
       expect(upstreamRequests).toBe(1)
 
-      type UsageRow = { id: number; request_id: string; other: string }
+      type UsageRow = { id: number; request_id: string; ip: string; other: string }
       const fixture: { row?: UsageRow } = {}
       await expect.poll(async () => {
         const logs = await apiRequest<{ items: UsageRow[] }>(page, '/api/log/', {
@@ -475,6 +558,7 @@ test.describe('security audit console', () => {
       }, { timeout: 30_000 }).not.toBe('')
       const row = fixture.row
       if (!row) throw new Error('The real relay must persist its usage log')
+      expect(row.ip).not.toBe('')
       const other = JSON.parse(row.other) as {
         admin_info?: { request_content?: { ref: string; status: string } }
       }
@@ -502,7 +586,11 @@ test.describe('security audit console', () => {
         for (const theme of ['light', 'dark'] as const) {
           await page.goto(`/usage-logs/common?${query}`)
           await setTheme(page, theme)
-          await page.getByRole('row', { name: `Log Details #${row.id}`, exact: true }).click()
+          const usageRow = page.getByRole(width === 375 ? 'group' : 'row', {
+            name: `Log Details #${row.id}`, exact: true,
+          })
+          await expect(usageRow.getByText(row.ip, { exact: true })).toBeVisible()
+          await usageRow.click()
           const dialog = page.getByRole('dialog', { name: /^Log Details/ })
           await expect(dialog.getByText(row.request_id, { exact: true })).toBeVisible()
           const originalRequest = dialog.getByRole('button', { name: /^Original Request/ })
