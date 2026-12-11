@@ -913,6 +913,7 @@ function FingerprintConsole({
   let candidatePreview = contextReady ? previewQuery.data : undefined
   if (contextReady && submitted) candidatePreview = submitted.preview
   const preview =
+    !recovery &&
     candidatePreview &&
     typeof candidatePreview.preview_id === 'string' &&
     !!candidatePreview.preview_id.trim() &&
