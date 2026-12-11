@@ -160,6 +160,7 @@ for (const viewport of [
             await row.getByRole('button', { name: /^Channel:/ }).click()
             display = page.getByRole('dialog', { name: 'Channel', exact: true })
             await expect(display).toBeVisible()
+            await expect.poll(() => display.evaluate((element) => element.getAnimations().every((animation) => animation.playState === 'finished'))).toBe(true)
             expect(await display.textContent()).toContain(snapshot.label)
           }
           const key = display.getByLabel(`Key ${snapshot.label}`, { exact: true })
