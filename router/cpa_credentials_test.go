@@ -1318,7 +1318,9 @@ func TestCPAClientNetworkFailuresStayValueFreeAndDoNotRedirect(t *testing.T) {
 		assert.Zero(t, current.AuthFailedAt, "non-auth management failures do not mark a key rejected")
 	}
 	settings = saveCPASettings(t, fixture, "https://cpa.example.test", key)
-	fixture.client.HTTPClient = &http.Client{Transport: cpaTestTransport(func(*http.Request) (*http.Response, error) { return nil, fmt.Errorf("unknown transport failure includes %s", key) })}
+	fixture.client.HTTPClient = &http.Client{Transport: cpaTestTransport(func(*http.Request) (*http.Response, error) {
+		return nil, fmt.Errorf("unknown transport failure includes %s", key)
+	})}
 	response := fixture.request(t, http.MethodGet, "/api/cpa/credentials", fixture.browser, "", nil)
 	assert.Equal(t, http.StatusServiceUnavailable, response.Code)
 	assert.Contains(t, response.Body.String(), "CPA_OUTCOME_UNKNOWN")

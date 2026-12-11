@@ -2753,12 +2753,18 @@ func verifyCPASettingsMigration(phase string, shared bool, logTables []string) {
 		}
 		currentRows := make([]map[string]*string, 0, 4)
 		for _, row := range before.Rows {
-			if row["key"] != nil && strings.HasPrefix(*row["key"], "cpa.") { currentRows = append(currentRows, row) }
+			if row["key"] != nil && strings.HasPrefix(*row["key"], "cpa.") {
+				currentRows = append(currentRows, row)
+			}
 		}
-		if !reflect.DeepEqual(previous.Rows, currentRows) { fail("CPA sealed settings or pending/rejected gate changed across startup") }
+		if !reflect.DeepEqual(previous.Rows, currentRows) {
+			fail("CPA sealed settings or pending/rejected gate changed across startup")
+		}
 	} else {
 		for _, row := range before.Rows {
-			if row["key"] != nil && strings.HasPrefix(*row["key"], "cpa.") { fail("fresh CPA fixture unexpectedly exists") }
+			if row["key"] != nil && strings.HasPrefix(*row["key"], "cpa.") {
+				fail("fresh CPA fixture unexpectedly exists")
+			}
 		}
 		secret := []byte("synthetic-cpa-migration-master-key")
 		defer clear(secret)
@@ -2774,27 +2780,41 @@ func verifyCPASettingsMigration(phase string, shared bool, logTables []string) {
 		key := expand.Sum(nil)
 		defer clear(key)
 		block, err := aes.NewCipher(key)
-		if err != nil { fail("construct synthetic CPA migration cipher") }
+		if err != nil {
+			fail("construct synthetic CPA migration cipher")
+		}
 		box, err := cipher.NewGCM(block)
-		if err != nil { fail("construct synthetic CPA migration AEAD") }
+		if err != nil {
+			fail("construct synthetic CPA migration AEAD")
+		}
 		nonce := make([]byte, box.NonceSize())
-		if _, err := rand.Read(nonce); err != nil { fail("generate synthetic CPA migration nonce") }
+		if _, err := rand.Read(nonce); err != nil {
+			fail("generate synthetic CPA migration nonce")
+		}
 		sealed := "v1:" + base64.StdEncoding.EncodeToString(box.Seal(nonce, nonce, []byte(syntheticKey), []byte(purpose)))
-		for _, option := range []model.Option{{Key:"cpa.base_url", Value:baseURL}, {Key:"cpa.management_key", Value:sealed}, {Key:"cpa.auth_failed_at", Value:"1700000000"}, {Key:"cpa.dispatch_state", Value:stateJSON}} {
-			if model.DB.Session(&gorm.Session{Logger:logger.Discard}).Create(&option).Error != nil { fail("persist synthetic CPA migration option") }
+		for _, option := range []model.Option{{Key: "cpa.base_url", Value: baseURL}, {Key: "cpa.management_key", Value: sealed}, {Key: "cpa.auth_failed_at", Value: "1700000000"}, {Key: "cpa.dispatch_state", Value: stateJSON}} {
+			if model.DB.Session(&gorm.Session{Logger: logger.Discard}).Create(&option).Error != nil {
+				fail("persist synthetic CPA migration option")
+			}
 		}
 		before = readMigrationTable("options", "key")
 		previous = before
 		previous.Rows = make([]map[string]*string, 0, 4)
 		for _, row := range before.Rows {
-			if row["key"] != nil && strings.HasPrefix(*row["key"], "cpa.") { previous.Rows = append(previous.Rows, row) }
+			if row["key"] != nil && strings.HasPrefix(*row["key"], "cpa.") {
+				previous.Rows = append(previous.Rows, row)
+			}
 		}
 		encoded, err := common.Marshal(previous)
-		if err != nil || os.WriteFile(manifestPath, encoded, 0o600) != nil { fail("write CPA migration manifest") }
+		if err != nil || os.WriteFile(manifestPath, encoded, 0o600) != nil {
+			fail("write CPA migration manifest")
+		}
 	}
 	if !shared && slices.Contains(logTables, "options") {
 		var count int64
-		if err := model.LOG_DB.Table("options").Where(map[string]any{"key": []string{"cpa.base_url", "cpa.management_key", "cpa.auth_failed_at", "cpa.dispatch_state"}}).Count(&count).Error; err != nil || count != 0 { fail("CPA settings must never be copied to separate LOG_DB") }
+		if err := model.LOG_DB.Table("options").Where(map[string]any{"key": []string{"cpa.base_url", "cpa.management_key", "cpa.auth_failed_at", "cpa.dispatch_state"}}).Count(&count).Error; err != nil || count != 0 {
+			fail("CPA settings must never be copied to separate LOG_DB")
+		}
 	}
 	fmt.Printf("verified CPA settings phase=%s sealed_value_and_pending_rejected_gate_preserved=true primary_only=true\n", phase)
 }
