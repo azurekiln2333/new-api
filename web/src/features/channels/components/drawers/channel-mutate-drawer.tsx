@@ -243,6 +243,7 @@ import {
 } from '../dialogs/passthrough-warning-dialog'
 import { PluginLoginDialog } from '../dialogs/plugin-login-dialog'
 import { StatusCodeRiskDialog } from '../dialogs/status-code-risk-dialog'
+import { ModelListEditor } from '../model-list-editor'
 import {
   ModelMappingBatchDialog,
   type ModelMappingBatchResult,
@@ -549,6 +550,12 @@ export function ChannelMutateDrawer({
   const [isCodexCredentialRefreshing, setIsCodexCredentialRefreshing] =
     useState(false)
   const initialModelsRef = useRef<string[]>([])
+  const [modelListInvalid, setModelListInvalid] = useState(false)
+  const modelListInvalidRef = useRef(false)
+  const handleModelListInvalidChange = useCallback((invalid: boolean) => {
+    modelListInvalidRef.current = invalid
+    setModelListInvalid(invalid)
+  }, [])
   const initialModelMappingRef = useRef<string>('')
   const initialStatusCodeMappingRef = useRef<string>('')
   const [statusCodeRiskOpen, setStatusCodeRiskOpen] = useState(false)
@@ -1345,6 +1352,7 @@ export function ChannelMutateDrawer({
   // Initialize only from this opening's matching detail, before enabling Save.
   useLayoutEffect(() => {
     if (!open) {
+      handleModelListInvalidChange(false)
       setModelConfiguration(null)
       form.reset(CHANNEL_FORM_DEFAULT_VALUES)
       loadedForm.current = null
@@ -1363,6 +1371,7 @@ export function ChannelMutateDrawer({
       isEditing &&
       loadedForm.current?.generation !== detailOpening.generation
     ) {
+      handleModelListInvalidChange(false)
       form.reset(CHANNEL_FORM_DEFAULT_VALUES)
       loadedForm.current = null
       initialModelsRef.current = []
@@ -1388,7 +1397,8 @@ export function ChannelMutateDrawer({
       // Refresh untouched forms, while retaining every kind of unsaved input.
       if (
         !isNewChannel &&
-        loadedForm.current?.snapshot !== JSON.stringify(form.getValues())
+        (modelListInvalidRef.current ||
+          loadedForm.current?.snapshot !== JSON.stringify(form.getValues()))
       ) {
         return
       }
@@ -1437,6 +1447,7 @@ export function ChannelMutateDrawer({
     form,
     open,
     resetModelMappingSync,
+    handleModelListInvalidChange,
   ])
 
   // Handle type change - set default values for specific types
@@ -2065,6 +2076,7 @@ export function ChannelMutateDrawer({
   // Submit handler
   const onSubmit = useCallback(
     async (data: ChannelFormValues) => {
+      if (modelListInvalidRef.current) return
       if (isEditing && !isChannelDetailReady) return
       if (!isEditing && (!providerTarget || !canEditSensitive)) return
       // Validate key is required when creating
@@ -2213,6 +2225,7 @@ export function ChannelMutateDrawer({
       ) {
         return
       }
+      if (modelListInvalidRef.current) return
       try {
         const result = await channelMutation.mutateAsync(data)
         if (!isEditing && loginPlugin && result.channelId) {
@@ -3913,11 +3926,15 @@ export function ChannelMutateDrawer({
                   </div>
                   {siteModelCatalogStatus}
                   <FormControl>
-                    <MultiSelect
+                    <ModelListEditor
+                      key={`${channelId ?? 'new'}:${detailOpening.generation}`}
                       options={modelOptions}
                       compareOptions={compareModelOptions}
                       selected={currentModelsArray}
                       onChange={handleModelsChange}
+                      onInvalidChange={handleModelListInvalidChange}
+                      rejectCommas
+                      disabled={isSubmitting}
                       placeholder={t('Select models or add custom ones')}
                       allowCreate
                       createLabel='Add custom model "{{value}}"'
@@ -6043,6 +6060,7 @@ export function ChannelMutateDrawer({
                 type='submit'
                 disabled={
                   isSubmitting ||
+                  modelListInvalid ||
                   (!isEditing && !canEditSensitive) ||
                   (isEditing && !isChannelDetailReady)
                 }
