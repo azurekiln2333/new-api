@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"net/http"
 	"strconv"
+	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
@@ -113,6 +114,12 @@ func beginAdminAudit(c *gin.Context) *auditResponseWriter {
 	if method != "POST" && method != "PUT" && method != "PATCH" && method != "DELETE" {
 		return nil
 	}
+	// A nested privileged group (AdminAuth then RootAuth) would otherwise start a
+	// second writer and record the same mutation twice. The outermost middleware
+	// owns the single row for the request.
+	if _, started := c.Get(auditAdminWriterKey); started {
+		return nil
+	}
 	writer := &auditResponseWriter{
 		ResponseWriter: c.Writer,
 		body:           bytes.NewBuffer(nil),
@@ -121,8 +128,15 @@ func beginAdminAudit(c *gin.Context) *auditResponseWriter {
 			EventId: common.NewRequestId(), CreatedAt: common.GetTimestamp(),
 			UserId: c.GetInt("id"), Username: c.GetString("username"), ActorRole: c.GetInt("role"),
 			AuthMethod: auditAuthMethod(c), TokenRef: c.GetString("access_token_ref"),
+			// Snapshot the display email and the masked credential while the
+			// authenticated context is still available; the handler may change
+			// identity or the writer may be replaced downstream.
+			ActorEmail:       c.GetString(constant.ContextKeyUserEmail),
+			CredentialMasked: common.MaskCredential(c.GetHeader("Authorization")),
 		},
 	}
+	c.Set(auditAdminStartKey, time.Now())
+	c.Set(auditAdminWriterKey, writer)
 	c.Writer = writer
 	return writer
 }
@@ -187,7 +201,9 @@ func finishAdminAudit(c *gin.Context, writer *auditResponseWriter) {
 		EventId: writer.adminEntry.EventId, CreatedAt: writer.adminEntry.CreatedAt,
 		AuthMethod: writer.adminEntry.AuthMethod, TokenRef: writer.adminEntry.TokenRef,
 		UserId: operatorId, Username: operatorName, ActorRole: operatorRole,
-		Category: model.AuditCategoryOperation, Action: action, Content: content,
+		ActorEmail: writer.adminEntry.ActorEmail, CredentialMasked: writer.adminEntry.CredentialMasked,
+		LatencyMs: auditLatencyMillis(c),
+		Category:  model.AuditCategoryOperation, Action: action, Content: content,
 		Ip: ip, Status: status, Success: success,
 		Other: model.AuditOther{
 			Op:        &model.AuditOperation{Action: action, Params: opParams},
@@ -204,6 +220,32 @@ func auditAuthMethod(c *gin.Context) string {
 		return "access_token"
 	}
 	return "session"
+}
+
+// auditAdminStartKey stores the request start time so the audited latency is the
+// handler time, not the queue time.
+const auditAdminStartKey = "audit_admin_start"
+
+// auditAdminWriterKey marks that this request already began its fallback audit,
+// so a nested privileged group cannot start a second one.
+const auditAdminWriterKey = "audit_admin_writer"
+
+// auditLatencyMillis reports how long the request spent before the audit row was
+// written. A missing start marker yields zero instead of a misleading value.
+func auditLatencyMillis(c *gin.Context) int64 {
+	stored, exists := c.Get(auditAdminStartKey)
+	if !exists {
+		return 0
+	}
+	started, ok := stored.(time.Time)
+	if !ok {
+		return 0
+	}
+	elapsed := time.Since(started).Milliseconds()
+	if elapsed < 0 {
+		return 0
+	}
+	return elapsed
 }
 
 // auditResponseSuccess 依据 HTTP 状态码与响应体推断操作是否成功。

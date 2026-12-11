@@ -638,7 +638,7 @@ func TestSecurityAccountEmailConfirmationAndAudit(t *testing.T) {
 			legacy := securityEnrollmentRequest("POST", "/api/oauth/email/bind", `{"email":"other@example.com","code":"123456"}`, "", identity, EmailBind)
 			assert.Contains(t, legacy.Body.String(), `"success":false`)
 			var audits []model.AuditLog
-			require.NoError(t, model.LOG_DB.Find(&audits).Error)
+			require.NoError(t, model.LOG_DB.Where("event_id <> ?", model.AuditChainCheckpointEventId).Find(&audits).Error)
 			require.NotEmpty(t, audits)
 			assert.False(t, audits[len(audits)-1].Success, "a rejected legacy request must be recorded as failed")
 			encoded, err := common.Marshal(audits)
