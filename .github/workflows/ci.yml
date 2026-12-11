@@ -486,6 +486,44 @@ jobs:
           # server version. Configured connection failures are fatal, not skips.
           go test -p 1 -count=1 -v ./model -run '^TestProxyStoreDatabaseMatrix$'
 
+      - name: Verify managed proxy imports on SQLite, MySQL and PostgreSQL
+        if: ${{ !cancelled() && steps.integration_checkout.outcome == 'success' && steps.integration_setup_go.outcome == 'success' }}
+        shell: bash
+        run: |
+          : "${TEST_MYSQL_DSN:?Required proxy import MySQL fixture DSN is missing}"
+          : "${TEST_POSTGRES_DSN:?Required proxy import PostgreSQL fixture DSN is missing}"
+          EVIDENCE_DIR="$RUNNER_TEMP/proxy-service-matrix"
+          mkdir -p "$EVIDENCE_DIR"
+          git rev-parse HEAD > "$EVIDENCE_DIR/source-sha.txt"
+          for DIALECT in sqlite mysql postgres; do
+            TEST_TASK_DB_DIALECT="$DIALECT" go test -p 1 -count=1 -json ./service -run '^TestManagedProxy' 2>&1 | tee "$EVIDENCE_DIR/$DIALECT.jsonl"
+          done
+          python3 - "$EVIDENCE_DIR" <<'PY'
+          import json
+          import pathlib
+          import sys
+
+          root = pathlib.Path(sys.argv[1])
+          required = {
+              "TestManagedProxyClashImportRetainsNodesGroupsAndExactReimport",
+              "TestManagedProxyClashImportRollsBackTheWholeSourceOnStorageFailure",
+          }
+          for dialect in ("sqlite", "mysql", "postgres"):
+              records = [json.loads(line) for line in (root / f"{dialect}.jsonl").read_text().splitlines() if line.startswith("{")]
+              passed = {row.get("Test") for row in records if row.get("Action") == "pass"}
+              failed = [row for row in records if row.get("Action") in ("skip", "fail")]
+              if required - passed or failed:
+                  raise SystemExit(f"{dialect}: required import cases missing, skipped or failed: {sorted(required - passed)}")
+          PY
+
+      - name: Upload managed proxy import matrix evidence
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: proxy-service-matrix-${{ github.sha }}
+          path: ${{ runner.temp }}/proxy-service-matrix/
+          if-no-files-found: warn
+
       - name: Verify database contracts, channel settings and relay policies
         if: ${{ !cancelled() && steps.integration_checkout.outcome == 'success' && steps.integration_setup_go.outcome == 'success' }}
         env:
