@@ -1456,6 +1456,111 @@ jobs:
         working-directory: e2e/web
         run: bunx playwright install --with-deps chromium
 
+      - name: Prove R47 browser regression against the old ChannelCell
+        shell: bash
+        run: |
+          set -euo pipefail
+          PROOF_DIR="$RUNNER_TEMP/r47-browser-baseline"
+          CELL=web/src/features/usage-logs/components/columns/common-logs-columns.tsx
+          BASELINE_SHA=431a1613d3148480d514494b5367670b692ba02d
+          CANDIDATE_SHA=$(git rev-parse HEAD)
+          mkdir -p "$PROOF_DIR"
+          cp -a web/dist "$PROOF_DIR/candidate-dist"
+          git show "$CANDIDATE_SHA:$CELL" > "$PROOF_DIR/candidate-cell.tsx"
+          restore_candidate() {
+            cp "$PROOF_DIR/candidate-cell.tsx" "$CELL"
+            if [ -d web/dist ]; then
+              mv web/dist "$PROOF_DIR/baseline-dist"
+            fi
+            cp -a "$PROOF_DIR/candidate-dist" web/dist
+          }
+          trap restore_candidate EXIT
+          git merge-base --is-ancestor "$BASELINE_SHA" "$CANDIDATE_SHA"
+          git show "$BASELINE_SHA:$CELL" > "$CELL"
+          {
+            printf 'candidate=%s\nold_cell_source=%s\n' "$CANDIDATE_SHA" "$BASELINE_SHA"
+            git hash-object "$CELL" e2e/web/tests/affinity-icon.spec.ts
+            sha256sum "$E2E_APP_BINARY"
+          } > "$PROOF_DIR/source.txt"
+          git diff --binary -- "$CELL" > "$PROOF_DIR/old-cell.patch"
+          test -s "$PROOF_DIR/old-cell.patch"
+          (cd web && bun run build)
+          go build -o "$PROOF_DIR/new-api-baseline" .
+          sha256sum "$PROOF_DIR/new-api-baseline" >> "$PROOF_DIR/source.txt"
+          set +e
+          (
+            cd e2e/web
+            E2E_APP_BINARY="$PROOF_DIR/new-api-baseline" \
+            E2E_SQLITE_PATH="$PROOF_DIR/baseline.sqlite" \
+            E2E_BASE_URL=http://127.0.0.1:3001 PORT=3001 \
+            PLAYWRIGHT_JSON_OUTPUT_FILE="$PROOF_DIR/results.json" \
+            PLAYWRIGHT_HTML_OUTPUT_DIR="$PROOF_DIR/html" \
+            PLAYWRIGHT_HTML_OPEN=never \
+            bun run test tests/affinity-icon.spec.ts --retries=0 --reporter=list,json,html --output="$PROOF_DIR/test-results"
+          ) 2>&1 | tee "$PROOF_DIR/playwright.log"
+          PROOF_STATUS=("${PIPESTATUS[@]}")
+          set -e
+          test "${PROOF_STATUS[0]}" -eq 1
+          test "${PROOF_STATUS[1]}" -eq 0
+          python3 - "$PROOF_DIR/results.json" e2e/web/tests/affinity-icon.spec.ts <<'PY'
+          import json
+          import pathlib
+          import re
+          import sys
+
+          report = json.loads(pathlib.Path(sys.argv[1]).read_text())
+          source = pathlib.Path(sys.argv[2]).read_text().splitlines()
+          geometry = 'expect(iconBounds.x + iconBounds.width).toBeLessThanOrEqual(keyBounds.x + 1)'
+          geometry_lines = [i + 1 for i, line in enumerate(source) if line.strip() == geometry]
+          assert len(geometry_lines) == 1, 'Expected one named horizontal geometry assertion'
+          assert not report.get('errors'), 'Global setup or runner errors are not regression evidence'
+          cases = []
+          def collect(suite, parents):
+              titles = parents + [suite.get('title', '')]
+              for spec in suite.get('specs', []):
+                  cases.append((titles, spec))
+              for child in suite.get('suites', []):
+                  collect(child, titles)
+          for suite in report.get('suites', []):
+              collect(suite, [])
+          assert len(cases) == 2, f'Expected exactly two viewport cases, got {len(cases)}'
+          widths = set()
+          for titles, spec in cases:
+              viewport = [title for title in titles if title in ('R47 affinity icon 1440px', 'R47 affinity icon 375px')]
+              assert len(viewport) == 1, f'Unexpected viewport hierarchy: {titles}'
+              widths.add(viewport[0])
+              assert spec['title'] == 'keeps affinity before long Key names and preserves full-value inspection and its cache action'
+              assert len(spec['tests']) == 1, 'Expected only the Chromium project'
+              test = spec['tests'][0]
+              assert test['projectName'] == 'chromium' and test['expectedStatus'] == 'passed'
+              assert test['status'] == 'unexpected' and len(test['results']) == 1, 'Skipped, flaky or retried cases do not prove baseline failure'
+              result = test['results'][0]
+              assert result['status'] == 'failed' and len(result['errors']) == 1, 'Timeout, cleanup or setup failure is not geometry evidence'
+              error = result['errors'][0]
+              location = error.get('location', {})
+              assert location.get('file', '').endswith('/affinity-icon.spec.ts') and location.get('line') == geometry_lines[0], error
+              message = re.sub(r'\x1b\[[0-?]*[ -/]*[@-~]', '', error.get('message', ''))
+              assert 'toBeLessThanOrEqual' in message and 'Received:' in message, message
+              print(f"R47_BASELINE_GEOMETRY_RED {viewport[0]} affinity-icon.spec.ts:{geometry_lines[0]}")
+          assert widths == {'R47 affinity icon 1440px', 'R47 affinity icon 375px'}, widths
+          assert report['stats']['unexpected'] == 2 and report['stats']['expected'] == 0
+          assert report['stats']['flaky'] == 0 and report['stats']['skipped'] == 0
+          PY
+
+      - name: Upload R47 old-implementation browser evidence
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: r47-browser-baseline-${{ github.sha }}
+          path: |
+            ${{ runner.temp }}/r47-browser-baseline/source.txt
+            ${{ runner.temp }}/r47-browser-baseline/old-cell.patch
+            ${{ runner.temp }}/r47-browser-baseline/results.json
+            ${{ runner.temp }}/r47-browser-baseline/playwright.log
+            ${{ runner.temp }}/r47-browser-baseline/html/
+            ${{ runner.temp }}/r47-browser-baseline/test-results/
+          if-no-files-found: error
+
       - name: Run subscription codes real-browser acceptance
         if: ${{ !cancelled() }}
         working-directory: e2e/web
