@@ -4505,6 +4505,111 @@ func TestMultiKeyModelSyncPreviewAndApply(t *testing.T) {
 	assert.Equal(t, loaded.ChannelInfo, afterReplay.ChannelInfo)
 	assert.Equal(t, loaded.KeyEntryRevisions, afterReplay.KeyEntryRevisions)
 
+	t.Run("one preview admits only one concurrent Apply", func(t *testing.T) {
+		source := &model.Channel{Name: t.Name(), Type: constant.ChannelTypeOpenAI, Key: "sk-alpha\nsk-beta", Models: "model-a,model-b", Group: "default", BaseURL: &baseURL, Status: common.ChannelStatusEnabled,
+			ChannelInfo: model.ChannelInfo{IsMultiKey: true, MultiKeySize: 2, MultiKeyModels: map[int][]string{0: {"model-a"}, 1: {"model-b"}}}}
+		require.NoError(t, source.Insert())
+		t.Cleanup(func() { require.NoError(t, source.Delete()) })
+		before, err := model.GetChannelById(source.Id, true)
+		require.NoError(t, err)
+		response := postMultiKeyManage(t, rootID, MultiKeyManageRequest{ChannelId: source.Id, Action: "sync_key_models"})
+		var sampled syncResponse
+		require.NoError(t, common.Unmarshal(response.Body.Bytes(), &sampled))
+		require.True(t, sampled.Success, response.Body.String())
+		require.Len(t, sampled.Data.Results, 2)
+		var auditBefore int64
+		database := model.DB
+		require.NoError(t, database.Model(&model.AuditEventOutbox{}).Where("action = ?", "channel.multi_key_manage").Count(&auditBefore).Error)
+
+		// Hold the first real transaction after its preview check. The second
+		// Apply uses its already-loaded management snapshot, so it reaches the
+		// token claim without waiting on the outer management polling lock.
+		type applyContextKey struct{}
+		entered, release := make(chan struct{}), make(chan struct{})
+		var gated atomic.Bool
+		const callback = "test:model-sync-concurrent-preview"
+		require.NoError(t, database.Callback().Query().Before("gorm:query").Register(callback, func(tx *gorm.DB) {
+			if tx.Statement.Table == "channels" && tx.Statement.Context.Value(applyContextKey{}) == true && gated.CompareAndSwap(false, true) {
+				close(entered)
+				<-release
+			}
+		}))
+		t.Cleanup(func() { require.NoError(t, database.Callback().Query().Remove(callback)) })
+		defer func() {
+			select {
+			case <-release:
+			default:
+				close(release)
+			}
+		}()
+		launch := func(index int, first bool) <-chan *httptest.ResponseRecorder {
+			done := make(chan *httptest.ResponseRecorder, 1)
+			result := sampled.Data.Results[index]
+			request := MultiKeyManageRequest{ChannelId: source.Id, Action: "sync_key_models", Apply: true,
+				ExpectedRevision: &sampled.Data.Revision, PreviewToken: sampled.Data.PreviewToken,
+				ModelSelections: []MultiKeyModelSelection{{KeyEntryID: result.KeyEntryID, Rev: result.Rev, Models: []string{fmt.Sprintf("model-%c", 'a'+index)}}}}
+			snapshot := *before
+			recorder := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(recorder)
+			c.Set("id", rootID)
+			c.Set("role", common.RoleRootUser)
+			c.Request = httptest.NewRequest(http.MethodPost, "/api/channel/multi_key/manage", nil).WithContext(context.WithValue(t.Context(), applyContextKey{}, first))
+			go func() {
+				applyChannelModelSync(c, &snapshot, request)
+				done <- recorder
+			}()
+			return done
+		}
+		first := launch(0, true)
+		watchdog, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		defer cancel()
+		select {
+		case <-entered:
+		case <-watchdog.Done():
+			t.Fatal("first Apply did not enter its transaction")
+		}
+		second := launch(1, false)
+		var secondResponse *httptest.ResponseRecorder
+		select {
+		case secondResponse = <-second:
+		case <-watchdog.Done():
+			// The old implementation queues both token consumers behind the
+			// publication lock. Release it and assert the resulting writes.
+		}
+		close(release)
+		completion, finish := context.WithTimeout(t.Context(), 5*time.Second)
+		defer finish()
+		var firstResponse *httptest.ResponseRecorder
+		select {
+		case firstResponse = <-first:
+		case <-completion.Done():
+			t.Fatal("first Apply did not finish after releasing its transaction")
+		}
+		if secondResponse == nil {
+			select {
+			case secondResponse = <-second:
+			case <-completion.Done():
+				t.Fatal("second Apply did not finish after releasing its transaction")
+			}
+		}
+		var applied syncResponse
+		require.NoError(t, common.Unmarshal(firstResponse.Body.Bytes(), &applied))
+		require.True(t, applied.Success, firstResponse.Body.String())
+		assert.Equal(t, http.StatusConflict, secondResponse.Code, "an in-flight preview cannot admit a second Apply: %s", secondResponse.Body.String())
+		var duplicate syncResponse
+		require.NoError(t, common.Unmarshal(secondResponse.Body.Bytes(), &duplicate))
+		assert.False(t, duplicate.Success, "only one Apply may consume the preview")
+		stored, err := model.GetChannelById(source.Id, true)
+		require.NoError(t, err)
+		assert.Equal(t, before.Models, stored.Models)
+		assert.Equal(t, before.ChannelInfo.MultiKeyModels, stored.ChannelInfo.MultiKeyModels)
+		assert.Equal(t, before.ChannelInfo.KeyEntryRevision+1, stored.ChannelInfo.KeyEntryRevision)
+		assert.Equal(t, []int64{before.KeyEntryRevisions[0] + 1, before.KeyEntryRevisions[1]}, stored.KeyEntryRevisions)
+		var auditAfter int64
+		require.NoError(t, database.Model(&model.AuditEventOutbox{}).Where("action = ?", "channel.multi_key_manage").Count(&auditAfter).Error)
+		assert.Equal(t, auditBefore+1, auditAfter, "the duplicate Apply cannot enqueue a second success audit")
+	})
+
 	t.Run("one batch scopes distinct stable allocations and leaves unselected policies untouched", func(t *testing.T) {
 		mapping := `{"request-alias":"model-a"}`
 		source := &model.Channel{Name: t.Name(), Type: constant.ChannelTypeOpenAI, Key: "sk-alpha\nsk-beta\nsk-alpha\nsk-broken", Models: "manual,model-a,model-shared", Group: "default", BaseURL: &baseURL, ModelMapping: &mapping,
