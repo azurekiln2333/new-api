@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
@@ -50,9 +51,15 @@ type AccountCredentialRefresher struct {
 	redisClient    *redis.Client
 }
 
+type accountCredentialIdentity struct {
+	access  [sha256.Size]byte
+	refresh [sha256.Size]byte
+}
+
 type accountRefreshResult struct {
-	source string
-	forced bool
+	source    accountCredentialIdentity
+	stored    accountCredentialIdentity
+	refreshed bool
 }
 
 // The encrypted intent is committed before consuming a rotating refresh token.
@@ -81,6 +88,12 @@ func (refresher *AccountCredentialRefresher) Refresh(ctx context.Context, expect
 	if source.ProxyId != nil {
 		source.ProxyId = common.GetPointer(*source.ProxyId)
 	}
+	sourceValues, err := source.OpenCredentials()
+	if err != nil {
+		return nil, ErrAccountRefreshUnavailable
+	}
+	sourceIdentity := accountCredentialTokenIdentity(sourceValues, source.Type)
+	clearAccountCredentialValues(sourceValues)
 	force := upstreamStatus == http.StatusUnauthorized
 	for range 3 {
 		flight := refresher.group.DoChan(strconv.Itoa(source.Id), func() (any, error) {
@@ -88,8 +101,9 @@ func (refresher *AccountCredentialRefresher) Refresh(ctx context.Context, expect
 			// All shared work ends before the distributed refresh lock's TTL.
 			sharedContext, cancel := context.WithTimeout(context.Background(), accountRefreshTimeout)
 			defer cancel()
-			err := refresher.refresh(sharedContext, &source, force)
-			return accountRefreshResult{source: source.Credentials, forced: force}, err
+			completed := accountRefreshResult{}
+			err := refresher.refresh(sharedContext, &source, sourceIdentity, force, &completed)
+			return completed, err
 		})
 		select {
 		case <-ctx.Done():
@@ -110,28 +124,24 @@ func (refresher *AccountCredentialRefresher) Refresh(ctx context.Context, expect
 			}
 			pending, intentErr := accountCredentialRefreshPending(values)
 			expiresAt, expiryErr := accountCredentialExpiry(values)
-			var access string
-			_ = common.Unmarshal(values["access_token"], &access)
-			if access == "" && current.Type == "setup-token" {
-				_ = common.Unmarshal(values["token"], &access)
-			}
+			identity := accountCredentialTokenIdentity(values, current.Type)
 			clearAccountCredentialValues(values)
-			if intentErr != nil || pending || expiryErr != nil || strings.TrimSpace(access) == "" || expiresAt > 0 && expiresAt <= time.Now().Unix() {
+			if intentErr != nil || pending || expiryErr != nil || identity.access == [sha256.Size]byte{} || expiresAt > 0 && expiresAt <= time.Now().Unix() {
 				if result.Err != nil {
 					return nil, result.Err
 				}
 				return nil, ErrAccountRefreshUnavailable
 			}
 			if result.Err != nil {
-				// Recover only a complete durable replacement, never the pending
-				// intent written before a failed or ambiguously committed exchange.
-				if current.Credentials != source.Credentials {
+				// A new nonce or metadata edit cannot recover a rejected token.
+				// Only a different usable token pair is a durable replacement.
+				if identity != sourceIdentity {
 					return current, nil
 				}
 				return nil, result.Err
 			}
 			completed := result.Val.(accountRefreshResult)
-			if force && current.Credentials == source.Credentials && (completed.source != source.Credentials || !completed.forced) {
+			if force && identity == sourceIdentity && (!completed.refreshed || completed.source != sourceIdentity || completed.stored != identity) {
 				continue
 			}
 			return current, nil
@@ -140,7 +150,7 @@ func (refresher *AccountCredentialRefresher) Refresh(ctx context.Context, expect
 	return nil, ErrAccountRefreshUnavailable
 }
 
-func (refresher *AccountCredentialRefresher) refresh(ctx context.Context, expected *model.Account, force bool) error {
+func (refresher *AccountCredentialRefresher) refresh(ctx context.Context, expected *model.Account, sourceIdentity accountCredentialIdentity, force bool, completed *accountRefreshResult) error {
 	current, err := model.GetAccount(ctx, expected.Id)
 	if err != nil || !accountPoolRefreshEligible(current, expected) {
 		return ErrAccountRefreshUnavailable
@@ -154,15 +164,17 @@ func (refresher *AccountCredentialRefresher) refresh(ctx context.Context, expect
 	if err != nil {
 		return ErrAccountRefreshUnavailable
 	}
-	if !pending && current.Credentials != expected.Credentials {
+	if !pending && accountCredentialTokenIdentity(values, current.Type) != sourceIdentity {
 		return nil
 	}
-	expiresAt, err := accountCredentialExpiry(values)
-	if err != nil {
-		return ErrAccountRefreshUnavailable
-	}
-	if !pending && !force && (expiresAt == 0 || expiresAt > time.Now().Add(accountRefreshMargin).Unix()) {
-		return nil
+	if !pending {
+		needed, err := accountCredentialNeedsRefresh(values, current.Type, force)
+		if err != nil {
+			return err
+		}
+		if !needed {
+			return nil
+		}
 	}
 	var refreshToken string
 	if common.Unmarshal(values["refresh_token"], &refreshToken) != nil || strings.TrimSpace(refreshToken) == "" {
@@ -204,11 +216,12 @@ func (refresher *AccountCredentialRefresher) refresh(ctx context.Context, expect
 				return ErrAccountRefreshUnavailable
 			}
 			inProgress, intentErr := accountCredentialRefreshPending(opened)
+			identity := accountCredentialTokenIdentity(opened, fresh.Type)
 			clearAccountCredentialValues(opened)
 			if intentErr != nil {
 				return ErrAccountRefreshUnavailable
 			}
-			if !inProgress && fresh.Credentials != expected.Credentials {
+			if !inProgress && identity != sourceIdentity {
 				return nil
 			}
 			timer := time.NewTimer(50 * time.Millisecond)
@@ -235,10 +248,21 @@ func (refresher *AccountCredentialRefresher) refresh(ctx context.Context, expect
 	if err != nil || pending {
 		return ErrAccountRefreshUnavailable
 	}
-	if fresh.Credentials != expected.Credentials {
+	if accountCredentialTokenIdentity(values, fresh.Type) != sourceIdentity {
 		return nil
 	}
+	needed, err := accountCredentialNeedsRefresh(values, fresh.Type, force)
+	if err != nil {
+		return err
+	}
+	if !needed {
+		return nil
+	}
+	if common.Unmarshal(values["refresh_token"], &refreshToken) != nil || strings.TrimSpace(refreshToken) == "" {
+		return ErrAccountRefreshFailed
+	}
 	current = fresh
+	completed.source = accountCredentialTokenIdentity(values, current.Type)
 	fingerprint := sha256.Sum256([]byte(strings.TrimSpace(refreshToken)))
 	fingerprintText := hex.EncodeToString(fingerprint[:])
 	intent, err := common.Marshal(accountRefreshIntent{Owner: owner, Fingerprint: fingerprintText})
@@ -252,19 +276,19 @@ func (refresher *AccountCredentialRefresher) refresh(ctx context.Context, expect
 		// pending intent continues fencing the token after a worker restart.
 		return ErrAccountRefreshUnavailable
 	}
-	dispatched := false
+	var dispatch atomic.Uint32
 	defer func() {
-		if dispatched {
+		// Fence a transport goroutine that has not started yet. If it has
+		// claimed dispatch, only the durable pending intent remains safe.
+		if !dispatch.CompareAndSwap(0, 2) {
 			return
 		}
-		// Only this invocation knows no token POST has started. Restore the
-		// credential document through the exact claimed-envelope CAS, retaining
-		// a disable or unrelated edit and never clearing another owner's intent.
-		clear(values[accountRefreshIntentField])
-		delete(values, accountRefreshIntentField)
+		// Only this invocation knows no token POST has started. A reseal may
+		// have changed the envelope; prove the same intent before clearing it
+		// through the latest exact-envelope CAS, keeping current metadata.
 		cleanup, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 		defer cancel()
-		_, _ = model.CompareAndSwapAccountCredentials(cleanup, claimed, values)
+		clearUnsentAccountCredentialRefresh(cleanup, claimed, values)
 	}()
 	if !accountPoolRefreshEligible(claimed, expected) {
 		return ErrAccountRefreshUnavailable
@@ -285,16 +309,11 @@ func (refresher *AccountCredentialRefresher) refresh(ctx context.Context, expect
 	if readErr != nil || beforeExchange.Credentials != claimed.Credentials || !accountPoolRefreshEligible(beforeExchange, expected) {
 		return ErrAccountRefreshUnavailable
 	}
-	dispatched = true
-	updated, exchangeErr := refresher.exchange(ctx, current.Platform, values, refreshToken)
+	updated, exchangeErr := refresher.exchange(ctx, current.Platform, values, refreshToken, &dispatch)
 	if exchangeErr != nil || ctx.Err() != nil {
 		return ErrAccountRefreshFailed
 	}
 	defer clearAccountCredentialValues(updated)
-	for key, value := range updated {
-		clear(values[key])
-		values[key] = value
-	}
 	if client != nil {
 		commandContext, cancel := context.WithTimeout(ctx, time.Second)
 		owned, lockErr := accountRefreshOwned.Run(commandContext, client, []string{lockKey}, owner).Int()
@@ -303,31 +322,128 @@ func (refresher *AccountCredentialRefresher) refresh(ctx context.Context, expect
 			return ErrAccountRefreshUnavailable
 		}
 	}
-	clear(values[accountRefreshIntentField])
-	delete(values, accountRefreshIntentField)
-	// Persist a completed rotation even if unrelated scheduling or proxy fields
-	// changed during HTTP. The model CAS preserves those fields and rejects a
-	// replaced envelope/provider/type. Returning a usable row is a later check.
-	stored, err := model.CompareAndSwapAccountCredentials(ctx, claimed, values)
+	// The same owner can follow a metadata-only reseal, but every write still
+	// uses the exact freshly loaded envelope. Network exchange is never retried.
+	stored, err := persistAccountCredentialRotation(ctx, claimed, values, updated)
 	if err != nil {
-		// Rotation may have committed just before the driver lost its reply. The
-		// complete encrypted document is the durable decision; never retry HTTP.
-		stored, err = model.GetAccount(ctx, claimed.Id)
-		if err != nil || stored.Platform != claimed.Platform || stored.Type != claimed.Type {
-			return ErrAccountRefreshUnavailable
-		}
-		persisted, openErr := stored.OpenCredentials()
-		if openErr != nil {
-			return ErrAccountRefreshUnavailable
-		}
-		matches := accountCredentialDocumentsEqual(persisted, values)
-		clearAccountCredentialValues(persisted)
-		if !matches {
-			return ErrAccountRefreshUnavailable
-		}
+		return err
 	}
+	completed.stored = stored
+	completed.refreshed = true
 	outcome = "stored"
 	return nil
+}
+
+// A completed external rotation belongs to its encrypted intent and token pair,
+// not the nonce used to store them. Rebase only that owner's result onto a fresh
+// complete document; administrative credential replacements always win.
+func persistAccountCredentialRotation(ctx context.Context, claimed *model.Account, source, updated map[string]common.RawMessage) (accountCredentialIdentity, error) {
+	var noIdentity accountCredentialIdentity
+	for range 3 {
+		current, err := model.GetAccount(ctx, claimed.Id)
+		if err != nil || current.Platform != claimed.Platform || current.Type != claimed.Type {
+			return noIdentity, ErrAccountRefreshUnavailable
+		}
+		values, err := current.OpenCredentials()
+		if err != nil {
+			return noIdentity, ErrAccountRefreshUnavailable
+		}
+		if !accountCredentialRefreshOwned(values, source, current.Type) {
+			clearAccountCredentialValues(values)
+			return noIdentity, ErrAccountRefreshUnavailable
+		}
+		for key, value := range updated {
+			switch key {
+			case "access_token", "refresh_token", "expires_at", "expired", "last_refresh", "token_type", "scope":
+			default:
+				// Copied/derived profile metadata is not permission to erase an
+				// administrator's concurrent change to that same member.
+				if !bytes.Equal(values[key], source[key]) {
+					continue
+				}
+			}
+			clear(values[key])
+			values[key] = bytes.Clone(value)
+		}
+		clear(values[accountRefreshIntentField])
+		delete(values, accountRefreshIntentField)
+		identity := accountCredentialTokenIdentity(values, current.Type)
+		_, err = model.CompareAndSwapAccountCredentials(ctx, current, values)
+		if err == nil {
+			clearAccountCredentialValues(values)
+			return identity, nil
+		}
+		if errors.Is(err, model.ErrAccountConflict) {
+			clearAccountCredentialValues(values)
+			continue
+		}
+		// SQL can commit before its acknowledgement is lost. Recover only the
+		// complete intended document, never repeat the provider exchange.
+		stored, readErr := model.GetAccount(ctx, claimed.Id)
+		if readErr != nil || stored.Platform != claimed.Platform || stored.Type != claimed.Type {
+			clearAccountCredentialValues(values)
+			return noIdentity, ErrAccountRefreshUnavailable
+		}
+		persisted, openErr := stored.OpenCredentials()
+		matches := openErr == nil && accountCredentialDocumentsEqual(persisted, values)
+		clearAccountCredentialValues(persisted)
+		clearAccountCredentialValues(values)
+		if matches {
+			return identity, nil
+		}
+		return noIdentity, ErrAccountRefreshUnavailable
+	}
+	return noIdentity, ErrAccountRefreshUnavailable
+}
+
+// Proven unsent cleanup follows metadata-only reseals without erasing another
+// intent or credential. SQL writes remain exact-envelope CAS operations.
+func clearUnsentAccountCredentialRefresh(ctx context.Context, claimed *model.Account, source map[string]common.RawMessage) {
+	for range 3 {
+		current, err := model.GetAccount(ctx, claimed.Id)
+		if err != nil || current.Platform != claimed.Platform || current.Type != claimed.Type {
+			return
+		}
+		values, err := current.OpenCredentials()
+		if err != nil {
+			return
+		}
+		if !accountCredentialRefreshOwned(values, source, current.Type) {
+			clearAccountCredentialValues(values)
+			return
+		}
+		clear(values[accountRefreshIntentField])
+		delete(values, accountRefreshIntentField)
+		_, err = model.CompareAndSwapAccountCredentials(ctx, current, values)
+		clearAccountCredentialValues(values)
+		if !errors.Is(err, model.ErrAccountConflict) {
+			return
+		}
+	}
+}
+
+func accountCredentialRefreshOwned(values, source map[string]common.RawMessage, kind string) bool {
+	pending, err := accountCredentialRefreshPending(values)
+	if err != nil || !pending || accountCredentialTokenIdentity(values, kind) != accountCredentialTokenIdentity(source, kind) {
+		return false
+	}
+	var currentIntent, sourceIntent accountRefreshIntent
+	if common.Unmarshal(values[accountRefreshIntentField], &currentIntent) != nil ||
+		common.Unmarshal(source[accountRefreshIntentField], &sourceIntent) != nil || currentIntent != sourceIntent {
+		return false
+	}
+	// Account routing identities cannot change under the completed grant.
+	for _, key := range []string{"id_token", "account_id", "chatgpt_account_id", "organization_id"} {
+		if bytes.Equal(values[key], source[key]) {
+			continue
+		}
+		var currentValue, sourceValue string
+		if len(values[key]) > 0 && common.Unmarshal(values[key], &currentValue) != nil ||
+			len(source[key]) > 0 && common.Unmarshal(source[key], &sourceValue) != nil || currentValue != sourceValue {
+			return false
+		}
+	}
+	return true
 }
 
 var accountRefreshUnlock = redis.NewScript(`
@@ -357,6 +473,46 @@ func clearAccountCredentialValues(values map[string]common.RawMessage) {
 		clear(value)
 		delete(values, key)
 	}
+}
+
+// Token-pair identity is separate from the random encrypted storage envelope.
+// Keep only digests while coordinating waiters; they are never logged or stored.
+func accountCredentialTokenIdentity(values map[string]common.RawMessage, kind string) accountCredentialIdentity {
+	var access, refresh string
+	_ = common.Unmarshal(values["access_token"], &access)
+	if access == "" && kind == "setup-token" {
+		_ = common.Unmarshal(values["token"], &access)
+	}
+	_ = common.Unmarshal(values["refresh_token"], &refresh)
+	identity := accountCredentialIdentity{}
+	if access = strings.TrimSpace(access); access != "" {
+		identity.access = sha256.Sum256([]byte(access))
+	}
+	if refresh = strings.TrimSpace(refresh); refresh != "" {
+		identity.refresh = sha256.Sum256([]byte(refresh))
+	}
+	return identity
+}
+
+func accountCredentialNeedsRefresh(values map[string]common.RawMessage, kind string, force bool) (bool, error) {
+	expiresAt, err := accountCredentialExpiry(values)
+	if err != nil {
+		return false, err
+	}
+	now := time.Now()
+	if !force && (expiresAt == 0 || expiresAt > now.Add(accountRefreshMargin).Unix()) {
+		return false, nil
+	}
+	var refresh string
+	if common.Unmarshal(values["refresh_token"], &refresh) != nil || strings.TrimSpace(refresh) == "" {
+		// A nonrefreshable setup-token remains valid until its actual expiry.
+		// The proactive window is not an early revocation or a 401 bypass.
+		if !force && kind == "setup-token" && expiresAt > now.Unix() {
+			return false, nil
+		}
+		return false, ErrAccountRefreshFailed
+	}
+	return true, nil
 }
 
 func accountCredentialRefreshPending(values map[string]common.RawMessage) (bool, error) {
@@ -424,7 +580,22 @@ func accountCredentialExpiry(values map[string]common.RawMessage) (int64, error)
 	return seconds, nil
 }
 
-func (refresher *AccountCredentialRefresher) exchange(ctx context.Context, platform string, credentials map[string]common.RawMessage, refreshToken string) (map[string]common.RawMessage, error) {
+// Mark the uncertain-send boundary only when net/http invokes transport, after
+// local credential/request validation. Even a transport failure can have consumed
+// the grant, so only failures before RoundTrip permit intent cleanup.
+type accountRefreshDispatchTransport struct {
+	base     http.RoundTripper
+	dispatch *atomic.Uint32 // 0 prepared, 1 dispatch claimed, 2 aborted unsent
+}
+
+func (transport accountRefreshDispatchTransport) RoundTrip(request *http.Request) (*http.Response, error) {
+	if !transport.dispatch.CompareAndSwap(0, 1) {
+		return nil, ErrAccountRefreshUnavailable
+	}
+	return transport.base.RoundTrip(request)
+}
+
+func (refresher *AccountCredentialRefresher) exchange(ctx context.Context, platform string, credentials map[string]common.RawMessage, refreshToken string, dispatch ...*atomic.Uint32) (map[string]common.RawMessage, error) {
 	client := refresher.client
 	if client == nil {
 		// Reuse child1's bounded, certificate-validating account transport.
@@ -435,6 +606,13 @@ func (refresher *AccountCredentialRefresher) exchange(ctx context.Context, platf
 	verified.Timeout = accountRefreshHTTPTimeout
 	verified.Jar = nil
 	verified.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	if len(dispatch) > 0 {
+		base := verified.Transport
+		if base == nil {
+			base = http.DefaultTransport
+		}
+		verified.Transport = accountRefreshDispatchTransport{base: base, dispatch: dispatch[0]}
+	}
 	var access, rotated, tokenType, scope string
 	var expires time.Time
 	values := make(map[string]any)
