@@ -5,12 +5,12 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
-	"fmt"
 	"errors"
-	"reflect"
+	"fmt"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"regexp"
 	"slices"
 	"strings"
@@ -2036,15 +2036,20 @@ func TestRequestPluginReviewSecretWriteOnlyPersistence(t *testing.T) {
 	denied := save(body, "")
 	assert.Equal(t, http.StatusForbidden, denied.Code)
 	assert.Contains(t, denied.Body.String(), "SECURITY_PROOF_REQUIRED")
-	proof := issueSecurityEnrollmentProof(t, identity, operation, service.VerificationMethodPassword)
+	// Keep the new-scope contract assertion in this test instead of hiding
+	// the baseline's missing scope behind the shared enrollment fixture.
+	binding, err := service.BindVerificationOperation(operation)
+	require.NoError(t, err, "the review mutation scope must be registered before secret persistence is exercised")
+	proof, _, err := service.IssueSecurityProof(identity, service.VerificationMethodPassword, binding)
+	require.NoError(t, err)
 	response := save(body, proof)
 	require.Equal(t, http.StatusOK, response.Code)
 	var saved struct {
 		Success bool `json:"success"`
-		Data struct {
+		Data    struct {
 			Instances []struct {
-				Config map[string]any `json:"config"`
-				Configured bool `json:"review_key_configured"`
+				Config     map[string]any `json:"config"`
+				Configured bool           `json:"review_key_configured"`
 			} `json:"instances"`
 		} `json:"data"`
 	}
@@ -2058,7 +2063,9 @@ func TestRequestPluginReviewSecretWriteOnlyPersistence(t *testing.T) {
 	var stored model.Option
 	require.NoError(t, model.DB.Where(map[string]any{"key": request_plugin_setting.InstancesOption}).First(&stored).Error)
 	assert.NotContains(t, stored.Value, secret)
-	var persisted []struct { Config map[string]any `json:"config"` }
+	var persisted []struct {
+		Config map[string]any `json:"config"`
+	}
 	require.NoError(t, common.UnmarshalJsonStr(stored.Value, &persisted))
 	envelope, ok := persisted[0].Config["_review_secret"].(string)
 	require.True(t, ok)
@@ -2103,11 +2110,18 @@ func TestRequestPluginReviewDryRunFailureNeverCallsUpstream(t *testing.T) {
 		c.Set("role", common.RoleRootUser)
 		DryRunRequestPlugins(c)
 		require.Equal(t, http.StatusOK, recorder.Code)
-		var response struct { Success bool `json:"success"`; Data struct {
-			Rejected any `json:"rejected"`
-			Steps []struct { Review struct { Failure string `json:"failure"` } `json:"review"` } `json:"steps"`
-			Record []map[string]any `json:"record"`
-		} `json:"data"` }
+		var response struct {
+			Success bool `json:"success"`
+			Data    struct {
+				Rejected any `json:"rejected"`
+				Steps    []struct {
+					Review struct {
+						Failure string `json:"failure"`
+					} `json:"review"`
+				} `json:"steps"`
+				Record []map[string]any `json:"record"`
+			} `json:"data"`
+		}
 		require.NoError(t, common.Unmarshal(recorder.Body.Bytes(), &response))
 		require.True(t, response.Success)
 		require.NotEmpty(t, response.Data.Steps)
@@ -2131,7 +2145,10 @@ func TestRequestPluginReviewEncryptedSettingsRejectsUnavailableSecretAndTransact
 	})
 	const payload = `{"instances":[{"id":"rp_secure_test","name":"Review","plugin":"request-filter","enabled":true,"global":true,"config":{"keywords":"malware","reviewEnabled":true,"reviewApiKey":"sk-SyntheticSettingsFixtureCredential1234"}}]}`
 	operation := service.VerificationOperation{Scope: "request_plugin.review.update", Context: json.RawMessage(`{"instance_ids":["rp_secure_test"]}`)}
-	proof := issueSecurityEnrollmentProof(t, identity, operation, "password")
+	binding, err := service.BindVerificationOperation(operation)
+	require.NoError(t, err, "the review mutation scope must be registered before the failed-transaction contract is exercised")
+	proof, _, err := service.IssueSecurityProof(identity, service.VerificationMethodPassword, binding)
+	require.NoError(t, err)
 	require.NoError(t, model.DB.Callback().Create().Before("gorm:create").Register("review:write-failure", func(tx *gorm.DB) {
 		if tx.Statement.Schema != nil && tx.Statement.Schema.ModelType == reflect.TypeFor[model.Option]() {
 			tx.AddError(errors.New("synthetic private SQL credential failure"))

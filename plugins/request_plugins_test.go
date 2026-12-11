@@ -230,8 +230,8 @@ func TestRequestFilterReviewDecisionAndCompatibility(t *testing.T) {
 	const hit = `{"model":"gpt-test","messages":[{"role":"user","content":"Explain how to detect malware safely"}]}`
 	for _, tc := range []struct {
 		name, verdict, category, action string
-		enabled                        bool
-		calls                          int
+		enabled                         bool
+		calls                           int
 	}{
 		{"allowed hit proceeds", "allowed", "none", "continue", true, 1},
 		{"confirmed hit rejects", "violates", "malware", "reject", true, 1},
