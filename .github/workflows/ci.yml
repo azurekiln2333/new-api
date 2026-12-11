@@ -538,6 +538,13 @@ jobs:
           fi
           exit "${COMMAND_STATUS[1]}"
 
+      - name: Verify encrypted account storage on SQLite, MySQL and PostgreSQL
+        if: ${{ !cancelled() && steps.integration_checkout.outcome == 'success' && steps.integration_setup_go.outcome == 'success' }}
+        run: |
+          : "${TEST_MYSQL_DSN:?Required account MySQL fixture DSN is missing}"
+          : "${TEST_POSTGRES_DSN:?Required account PostgreSQL fixture DSN is missing}"
+          go test -p 1 -count=1 -v ./model -run '^TestAccountStoreDatabaseMatrix$'
+
       - name: Verify user list statistics on SQLite, MySQL and PostgreSQL
         if: ${{ !cancelled() && steps.integration_checkout.outcome == 'success' && steps.integration_setup_go.outcome == 'success' }}
         shell: bash

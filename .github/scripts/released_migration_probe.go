@@ -209,6 +209,7 @@ func main() {
 	verifyRequestErrorMonitorMigration(phase, shared, logTables)
 	verifyChannelCapacityMigration(phase, shared, logTables)
 	verifyProxyStoreMigration(phase, shared, logTables)
+	verifyAccountStoreMigration(phase, shared, logTables)
 
 	if phase == "seed" {
 		if _, err := os.Stat(allocationManifestPath()); !os.IsNotExist(err) {
@@ -2809,6 +2810,79 @@ func verifyProxyStoreMigration(phase string, shared bool, logTables []string) {
 		}
 	}
 	fmt.Printf("verified proxy store phase=%s tables=%d primary_only=true exact_envelopes_references_indexes_preserved=true\n", phase, len(current.Tables))
+
+}
+
+// Physical names/maps keep this probe buildable in the actual previous release.
+// Old binaries ignore the new table; current startup must create it exactly once
+// and preserve complete synthetic rows, ciphertext, indexes and nullable fields.
+func verifyAccountStoreMigration(phase string, shared bool, logTables []string) {
+	const table = "accounts"
+	path := os.Getenv("REDEMPTION_INDEX_MANIFEST") + ".accounts.json"
+	if !shared && slices.Contains(logTables, table) {
+		fail("account store must exist only in the primary database")
+	}
+	exists := model.DB.Migrator().HasTable(table)
+	if phase == "seed" {
+		var snapshot *migrationTableSnapshot
+		if exists {
+			current := readMigrationTable(table)
+			snapshot = &current
+		}
+		encoded, err := common.Marshal(snapshot)
+		if err != nil || os.WriteFile(path, encoded, 0o600) != nil {
+			fail("write released account store manifest")
+		}
+		return
+	}
+	if !exists {
+		fail("current startup did not create accounts")
+	}
+	first := strings.HasSuffix(phase, "-first")
+	before := readMigrationTable(table)
+	var previous *migrationTableSnapshot
+	if phase != "fresh-first" {
+		encoded, err := os.ReadFile(path)
+		if err != nil || common.Unmarshal(encoded, &previous) != nil {
+			fail("read prior account store manifest")
+		}
+	}
+	if previous != nil {
+		assertMigrationTable(*previous, before, 0)
+		if !first && !reflect.DeepEqual(*previous, before) {
+			fail("second account startup changed rows, schema or indexes")
+		}
+	}
+	for _, column := range []string{"credentials", "extra", "import_data", "usage_snapshot"} {
+		if !slices.Contains(before.Columns, column) {
+			fail("account store is missing %s", column)
+		}
+	}
+	for _, column := range readRequestErrorMonitorMigrationColumns(table) {
+		if slices.Contains([]string{"schedulable", "auto_pause_on_expired"}, column.Name) && column.DefaultKnown && column.DefaultValue != "" && !strings.EqualFold(column.DefaultValue, "NULL") {
+			fail("account business booleans must not have database defaults")
+		}
+	}
+	if first {
+		row := map[string]any{
+			"name": "migration-synthetic-account", "notes": "retained", "platform": "anthropic", "type": "oauth",
+			"credentials": "v1:c3ludGhldGljLW1pZ3JhdGlvbi1jaXBoZXJ0ZXh0", "extra": "{\"large\":9007199254740993}",
+			"import_data": "v1:c3ludGhldGljLWltcG9ydA==", "concurrency": 0, "priority": 0, "rate_multiplier": 0,
+			"status": "disabled", "schedulable": false, "auto_pause_on_expired": false, "expires_at": int64(1900000000),
+			"usage_snapshot":   "{\"error_class\":\"auth\",\"message\":\"Access token expired\"}",
+			"usage_fetched_at": int64(1700000000), "created_time": int64(1700000000), "updated_time": int64(1700000001),
+		}
+		if err := model.DB.Table(table).Create(&row).Error; err != nil {
+			fail("seed synthetic account migration row: %v", err)
+		}
+		current := readMigrationTable(table)
+		assertMigrationConstraints(current)
+		encoded, err := common.Marshal(current)
+		if err != nil || os.WriteFile(path, encoded, 0o600) != nil {
+			fail("write first account store manifest")
+		}
+	}
+	fmt.Printf("verified account store phase=%s primary_only=true row_ciphertext_indexes_preserved=true\n", phase)
 }
 
 func fail(format string, args ...any) {
