@@ -438,7 +438,7 @@ export function MultiKeyModelsEditor(props: MultiKeyModelsEditorProps) {
 
           <p className='text-muted-foreground text-xs'>
             {allModels
-              ? t('This allocation can use every channel model.')
+              ? t('This key can use every channel model.')
               : t(
                   'Only selected models are allowed. An empty selection blocks all models.'
                 )}

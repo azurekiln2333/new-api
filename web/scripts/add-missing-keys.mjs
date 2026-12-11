@@ -3628,6 +3628,243 @@ for (const locale of followUpTranslationLocales) {
   Object.assign(newKeys[locale], subscriptionCodeTranslations[locale])
 }
 
+// Presentation wording only; API action names and stable allocation IDs stay unchanged.
+const keyManagerR35Translations = {
+  en: {
+    'Add key': 'Add key',
+    'Key ID': 'Key ID',
+    'This key can use every channel model.':
+      'This key can use every channel model.',
+    'Key added. Set its user, models and quota below.':
+      'Key added. Set its user, models and quota below.',
+    'The same credential can be added as separate keys. Each new key starts in the public pool with all channel models.':
+      'The same credential can be added as separate keys. Each new key starts in the public pool with all channel models.',
+    'Preview and merge equivalent keys': 'Preview and merge equivalent keys',
+    'Merged {{merged}} group(s), retired {{retired}} key(s), skipped {{skipped}}.':
+      'Merged {{merged}} group(s), retired {{retired}} key(s), skipped {{skipped}}.',
+    'No equivalent keys found': 'No equivalent keys found',
+    'channel key entries are ambiguous for this edit':
+      'The key for this edit is ambiguous; reload and select it by Key ID',
+    'Keep key': 'Keep key',
+    'Merging keys: {{count}}': 'Merging keys: {{count}}',
+    'Equivalent keys are merged into one stable key. Used and lifetime usage are conserved, and keys with live requests or tasks are skipped.':
+      'Equivalent keys are merged into one stable key. Used and lifetime usage are conserved, and keys with live requests or tasks are skipped.',
+    'Merge equivalent keys': 'Merge equivalent keys',
+    'Disable this key before editing its disabled reason.':
+      'Disable this key before editing its disabled reason.',
+    'Key allocation has active requests or tasks':
+      'Key has active requests or tasks',
+    'Invalid channel key allocation ID': 'Invalid channel key ID',
+    'channel key allocation not found': 'Channel key not found',
+    'channel key allocation revision is stale': 'Channel key revision is stale',
+    'channel allocation budgets are not activated':
+      'Channel key budgets are not activated',
+    'channel allocation schema is unavailable':
+      'Channel key storage is unavailable',
+    'managed credential allocations must be unique':
+      'Managed credential keys must be unique',
+  },
+  zh: {
+    'Add key': '添加密钥',
+    'Key ID': '密钥 ID',
+    'This key can use every channel model.': '此密钥可以使用渠道的全部模型。',
+    'Key added. Set its user, models and quota below.':
+      '已添加密钥，请在下方设置用户、模型及额度。',
+    'The same credential can be added as separate keys. Each new key starts in the public pool with all channel models.':
+      '同一凭据可添加为多个独立密钥。新密钥默认位于公共池，可使用渠道的所有模型。',
+    'Preview and merge equivalent keys': '预览并合并等价密钥',
+    'Merged {{merged}} group(s), retired {{retired}} key(s), skipped {{skipped}}.':
+      '已合并 {{merged}} 组，移除 {{retired}} 个密钥，跳过 {{skipped}} 个。',
+    'No equivalent keys found': '未找到等价密钥',
+    'channel key entries are ambiguous for this edit':
+      '无法确定要编辑的密钥，请刷新后按密钥 ID 操作',
+    'Keep key': '保留密钥',
+    'Merging keys: {{count}}': '将合并 {{count}} 个密钥',
+    'Equivalent keys are merged into one stable key. Used and lifetime usage are conserved, and keys with live requests or tasks are skipped.':
+      '等价密钥将合并为一个保留原有 ID 的密钥，保留已用及累计用量，并跳过仍有请求或任务的密钥。',
+    'Merge equivalent keys': '合并等价密钥',
+    'Disable this key before editing its disabled reason.':
+      '禁用此密钥后可编辑禁用原因。',
+    'Key allocation has active requests or tasks': '密钥仍有进行中的请求或任务',
+    'Invalid channel key allocation ID': '渠道密钥 ID 无效',
+    'channel key allocation not found': '渠道密钥不存在',
+    'channel key allocation revision is stale': '渠道密钥版本已过期',
+    'channel allocation budgets are not activated': '渠道密钥额度尚未启用',
+    'channel allocation schema is unavailable': '渠道密钥存储不可用',
+    'managed credential allocations must be unique': '托管凭据密钥不能重复',
+  },
+  'zh-TW': {
+    'Add key': '新增金鑰',
+    'Key ID': '金鑰 ID',
+    'This key can use every channel model.': '此金鑰可以使用通道的全部模型。',
+    'Key added. Set its user, models and quota below.':
+      '已新增金鑰，請於下方設定使用者、模型及額度。',
+    'The same credential can be added as separate keys. Each new key starts in the public pool with all channel models.':
+      '同一憑證可新增為多個獨立金鑰。新金鑰預設位於共用池，可使用通道的所有模型。',
+    'Preview and merge equivalent keys': '預覽並合併等價金鑰',
+    'Merged {{merged}} group(s), retired {{retired}} key(s), skipped {{skipped}}.':
+      '已合併 {{merged}} 組，移除 {{retired}} 個金鑰，略過 {{skipped}} 個。',
+    'No equivalent keys found': '找不到等價金鑰',
+    'channel key entries are ambiguous for this edit':
+      '無法確定要編輯的金鑰，請重新載入後按金鑰 ID 操作',
+    'Keep key': '保留金鑰',
+    'Merging keys: {{count}}': '將合併 {{count}} 個金鑰',
+    'Equivalent keys are merged into one stable key. Used and lifetime usage are conserved, and keys with live requests or tasks are skipped.':
+      '等價金鑰將合併為一個保留原有 ID 的金鑰，保留已用及累計用量，並略過仍有請求或任務的金鑰。',
+    'Merge equivalent keys': '合併等價金鑰',
+    'Disable this key before editing its disabled reason.':
+      '停用此金鑰後可編輯停用原因。',
+    'Key allocation has active requests or tasks': '金鑰仍有進行中的請求或任務',
+    'Invalid channel key allocation ID': '通道金鑰 ID 無效',
+    'channel key allocation not found': '通道金鑰不存在',
+    'channel key allocation revision is stale': '通道金鑰版本已過期',
+    'channel allocation budgets are not activated': '通道金鑰額度尚未啟用',
+    'channel allocation schema is unavailable': '通道金鑰儲存空間無法使用',
+    'managed credential allocations must be unique': '受管憑證金鑰不可重複',
+  },
+  fr: {
+    'Add key': 'Ajouter une clé',
+    'Key ID': 'ID de clé',
+    'This key can use every channel model.':
+      'Cette clé peut utiliser tous les modèles du canal.',
+    'Key added. Set its user, models and quota below.':
+      'Clé ajoutée. Définissez son utilisateur, ses modèles et son quota ci-dessous.',
+    'The same credential can be added as separate keys. Each new key starts in the public pool with all channel models.':
+      'Un même identifiant peut être ajouté comme plusieurs clés distinctes. Chaque nouvelle clé rejoint le pool public avec tous les modèles du canal.',
+    'Preview and merge equivalent keys':
+      'Prévisualiser et fusionner les clés équivalentes',
+    'Merged {{merged}} group(s), retired {{retired}} key(s), skipped {{skipped}}.':
+      '{{merged}} groupe(s) fusionné(s), {{retired}} clé(s) retirée(s), {{skipped}} ignorée(s).',
+    'No equivalent keys found': 'Aucune clé équivalente trouvée',
+    'channel key entries are ambiguous for this edit':
+      'La clé à modifier est ambiguë ; rechargez et sélectionnez-la par son ID',
+    'Keep key': 'Conserver la clé',
+    'Merging keys: {{count}}': 'Clés à fusionner : {{count}}',
+    'Equivalent keys are merged into one stable key. Used and lifetime usage are conserved, and keys with live requests or tasks are skipped.':
+      'Les clés équivalentes sont fusionnées en une clé conservant son ID. Les usages courant et cumulé sont préservés. Les clés avec des requêtes ou tâches en cours sont ignorées.',
+    'Merge equivalent keys': 'Fusionner les clés équivalentes',
+    'Disable this key before editing its disabled reason.':
+      'Désactivez cette clé avant de modifier sa raison de désactivation.',
+    'Key allocation has active requests or tasks':
+      'La clé a des requêtes ou tâches en cours',
+    'Invalid channel key allocation ID': 'ID de clé du canal invalide',
+    'channel key allocation not found': 'Clé du canal introuvable',
+    'channel key allocation revision is stale':
+      'La révision de la clé du canal est obsolète',
+    'channel allocation budgets are not activated':
+      'Les quotas des clés du canal ne sont pas activés',
+    'channel allocation schema is unavailable':
+      'Le stockage des clés du canal est indisponible',
+    'managed credential allocations must be unique':
+      'Les clés à identifiants gérés doivent être uniques',
+  },
+  ja: {
+    'Add key': 'キーを追加',
+    'Key ID': 'キー ID',
+    'This key can use every channel model.':
+      'このキーはチャネルのすべてのモデルを使用できます。',
+    'Key added. Set its user, models and quota below.':
+      'キーを追加しました。以下でユーザー、モデル、上限を設定してください。',
+    'The same credential can be added as separate keys. Each new key starts in the public pool with all channel models.':
+      '同じ認証情報を複数の独立したキーとして追加できます。新しいキーは公開プールに入り、チャネルのすべてのモデルを使用できます。',
+    'Preview and merge equivalent keys': '同等のキーを確認して統合',
+    'Merged {{merged}} group(s), retired {{retired}} key(s), skipped {{skipped}}.':
+      '{{merged}} グループを統合し、{{retired}} 個のキーを削除、{{skipped}} 個をスキップしました。',
+    'No equivalent keys found': '同等のキーが見つかりません',
+    'channel key entries are ambiguous for this edit':
+      '編集対象のキーを特定できません。再読み込みしてキー ID で選択してください',
+    'Keep key': '残すキー',
+    'Merging keys: {{count}}': '統合対象のキー：{{count}} 個',
+    'Equivalent keys are merged into one stable key. Used and lifetime usage are conserved, and keys with live requests or tasks are skipped.':
+      '同等のキーを元の ID を保つ 1 つのキーに統合します。使用済み量と累計使用量は保持し、実行中のリクエストやタスクがあるキーはスキップします。',
+    'Merge equivalent keys': '同等のキーを統合',
+    'Disable this key before editing its disabled reason.':
+      '無効化の理由を編集するには、このキーを無効にしてください。',
+    'Key allocation has active requests or tasks':
+      'キーに実行中のリクエストまたはタスクがあります',
+    'Invalid channel key allocation ID': 'チャネルキー ID が無効です',
+    'channel key allocation not found': 'チャネルキーが見つかりません',
+    'channel key allocation revision is stale':
+      'チャネルキーのリビジョンが古くなっています',
+    'channel allocation budgets are not activated':
+      'チャネルキーの上限管理が有効になっていません',
+    'channel allocation schema is unavailable':
+      'チャネルキーの保存先を利用できません',
+    'managed credential allocations must be unique':
+      '管理対象の認証情報キーは重複できません',
+  },
+  ru: {
+    'Add key': 'Добавить ключ',
+    'Key ID': 'ID ключа',
+    'This key can use every channel model.':
+      'Этот ключ может использовать все модели канала.',
+    'Key added. Set its user, models and quota below.':
+      'Ключ добавлен. Ниже задайте пользователя, модели и лимит.',
+    'The same credential can be added as separate keys. Each new key starts in the public pool with all channel models.':
+      'Одни учётные данные можно добавить как отдельные ключи. Каждый новый ключ попадает в общий пул со всеми моделями канала.',
+    'Preview and merge equivalent keys':
+      'Просмотреть и объединить эквивалентные ключи',
+    'Merged {{merged}} group(s), retired {{retired}} key(s), skipped {{skipped}}.':
+      'Объединено групп: {{merged}}, удалено ключей: {{retired}}, пропущено: {{skipped}}.',
+    'No equivalent keys found': 'Эквивалентные ключи не найдены',
+    'channel key entries are ambiguous for this edit':
+      'Невозможно определить ключ для изменения; обновите список и выберите ключ по ID',
+    'Keep key': 'Сохранить ключ',
+    'Merging keys: {{count}}': 'Ключей к объединению: {{count}}',
+    'Equivalent keys are merged into one stable key. Used and lifetime usage are conserved, and keys with live requests or tasks are skipped.':
+      'Эквивалентные ключи объединяются в один с сохранением его ID. Текущее и суммарное использование сохраняется, ключи с активными запросами или задачами пропускаются.',
+    'Merge equivalent keys': 'Объединить эквивалентные ключи',
+    'Disable this key before editing its disabled reason.':
+      'Отключите этот ключ перед изменением причины отключения.',
+    'Key allocation has active requests or tasks':
+      'У ключа есть активные запросы или задачи',
+    'Invalid channel key allocation ID': 'Недопустимый ID ключа канала',
+    'channel key allocation not found': 'Ключ канала не найден',
+    'channel key allocation revision is stale': 'Версия ключа канала устарела',
+    'channel allocation budgets are not activated':
+      'Лимиты ключей канала не активированы',
+    'channel allocation schema is unavailable':
+      'Хранилище ключей канала недоступно',
+    'managed credential allocations must be unique':
+      'Ключи управляемых учётных данных должны быть уникальными',
+  },
+  vi: {
+    'Add key': 'Thêm khóa',
+    'Key ID': 'ID khóa',
+    'This key can use every channel model.':
+      'Khóa này có thể dùng mọi mô hình của kênh.',
+    'Key added. Set its user, models and quota below.':
+      'Đã thêm khóa. Đặt người dùng, mô hình và hạn mức bên dưới.',
+    'The same credential can be added as separate keys. Each new key starts in the public pool with all channel models.':
+      'Có thể thêm cùng một thông tin xác thực thành các khóa riêng. Mỗi khóa mới thuộc nhóm chung và dùng được mọi mô hình của kênh.',
+    'Preview and merge equivalent keys':
+      'Xem trước và gộp các khóa tương đương',
+    'Merged {{merged}} group(s), retired {{retired}} key(s), skipped {{skipped}}.':
+      'Đã gộp {{merged}} nhóm, loại bỏ {{retired}} khóa, bỏ qua {{skipped}} khóa.',
+    'No equivalent keys found': 'Không tìm thấy khóa tương đương',
+    'channel key entries are ambiguous for this edit':
+      'Không xác định được khóa cần sửa; hãy tải lại và chọn theo ID khóa',
+    'Keep key': 'Giữ khóa',
+    'Merging keys: {{count}}': 'Số khóa sẽ gộp: {{count}}',
+    'Equivalent keys are merged into one stable key. Used and lifetime usage are conserved, and keys with live requests or tasks are skipped.':
+      'Các khóa tương đương được gộp thành một khóa giữ nguyên ID. Mức dùng hiện tại và tích lũy được giữ lại; các khóa có yêu cầu hoặc tác vụ đang chạy sẽ được bỏ qua.',
+    'Merge equivalent keys': 'Gộp các khóa tương đương',
+    'Disable this key before editing its disabled reason.':
+      'Tắt khóa này trước khi chỉnh sửa lý do vô hiệu hóa.',
+    'Key allocation has active requests or tasks':
+      'Khóa có yêu cầu hoặc tác vụ đang chạy',
+    'Invalid channel key allocation ID': 'ID khóa kênh không hợp lệ',
+    'channel key allocation not found': 'Không tìm thấy khóa kênh',
+    'channel key allocation revision is stale': 'Phiên bản khóa kênh đã cũ',
+    'channel allocation budgets are not activated':
+      'Hạn mức khóa kênh chưa được kích hoạt',
+    'channel allocation schema is unavailable':
+      'Không thể truy cập nơi lưu khóa kênh',
+    'managed credential allocations must be unique':
+      'Khóa thông tin xác thực được quản lý phải là duy nhất',
+  },
+}
+
 const channel429AvoidTranslations = {
   en: {
     'Avoid after 429': 'Avoid after 429',
@@ -3882,9 +4119,12 @@ const modelListJsonTranslations = {
 }
 
 for (const locale of followUpTranslationLocales) {
+  Object.assign(newKeys[locale], keyManagerR35Translations[locale])
   Object.assign(newKeys[locale], channel429AvoidTranslations[locale])
   Object.assign(newKeys[locale], modelListJsonTranslations[locale])
 }
+
+const keyManagerR35Only = process.env.KEY_MANAGER_R35_ONLY === '1'
 
 async function main() {
   let totalAdded = 0
@@ -3893,6 +4133,7 @@ async function main() {
   if (process.env.CHANNEL_HIDDEN_ONLY === '1') {
     translationsToApply = channelHiddenTranslations
   }
+  if (keyManagerR35Only) translationsToApply = keyManagerR35Translations
   if (process.env.CHANNEL_429_AVOID_ONLY === '1') {
     translationsToApply = channel429AvoidTranslations
   }
@@ -3904,7 +4145,8 @@ async function main() {
     let count = 0
     for (const key of rawLogCapacityOnly ||
     process.env.CHANNEL_HIDDEN_ONLY === '1' ||
-    process.env.CHANNEL_429_AVOID_ONLY === '1'
+    process.env.CHANNEL_429_AVOID_ONLY === '1' ||
+    keyManagerR35Only
       ? []
       : retiredWordingKeys) {
       if (Object.prototype.hasOwnProperty.call(json.translation, key)) {
