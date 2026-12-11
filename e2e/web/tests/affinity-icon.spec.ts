@@ -152,6 +152,16 @@ for (const viewport of [
         })
         const target = `/usage-logs/common?${new URLSearchParams({ channel: String(channelId), type: '2', match: 'exact' })}`
         await page.goto(target)
+        const amber = await page.evaluate(() => {
+          const token = getComputedStyle(document.documentElement).getPropertyValue('--color-amber-500').trim()
+          if (!token) throw new Error('The page must expose its original amber color token')
+          const reference = document.createElement('span')
+          reference.style.color = token
+          document.body.append(reference)
+          const color = getComputedStyle(reference).color
+          reference.remove()
+          return color
+        })
         for (const [index, snapshot] of snapshots.entries()) {
           const row = page.getByRole(viewport.touch ? 'group' : 'row', { name: `Log Details #${snapshot.log.id}`, exact: true })
           await expect(row).toBeVisible()
@@ -177,6 +187,15 @@ for (const viewport of [
           await expect(key.locator('span').first()).toHaveCSS('text-overflow', 'ellipsis')
           await expect(key).toHaveAttribute('title', snapshot.label)
           await expect.poll(() => display.evaluate((element) => element.scrollWidth - element.clientWidth)).toBeLessThanOrEqual(1)
+          const sparkles = indicator.locator('svg.lucide-sparkles')
+          await page.mouse.move(0, 0)
+          await expect.poll(() => indicator.evaluate((element) => !element.matches(':hover') && element.getAnimations().every((animation) => animation.playState === 'finished'))).toBe(true)
+          await expect(sparkles).toHaveCSS('color', amber)
+          await expect(sparkles).toHaveCSS('fill', amber)
+          await indicator.hover()
+          await expect.poll(() => indicator.evaluate((element) => element.matches(':hover') && element.getAnimations().every((animation) => animation.playState === 'finished'))).toBe(true)
+          await expect(sparkles).toHaveCSS('color', amber)
+          await expect(sparkles).toHaveCSS('fill', amber)
           await page.screenshot({ path: testInfo.outputPath(`r47-affinity-${viewport.width}-${index}.png`), fullPage: true })
           if (!viewport.touch) {
             await key.locator('xpath=ancestor::*[@data-slot="tooltip-trigger"][1]').focus()
