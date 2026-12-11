@@ -1,6 +1,6 @@
-# Misc — Console UX Improvements (Key Import, API Address Toggle & Usage Auto-Refresh)
+# Misc — Console UX & Settings Improvements (Key Import, API Address Toggle, Usage Auto-Refresh, Settings Cleanup & Group Levels)
 
-Category: **Misc** (frontend-only, single PR) | Priority: **P2** (queued for Team 3 `wAC:pY`). All checks run in GitHub Actions only.
+Category: **Misc** (mostly frontend + small backend `GroupDescriptions` option in `options` KV table, no schema migration) | Priority: **P2** (queued for Team 3 `wAC:pY`). All checks run in GitHub Actions only.
 
 ## Requirements
 
@@ -30,10 +30,29 @@ Category: **Misc** (frontend-only, single PR) | Priority: **P2** (queued for Tea
 ### 4. Relocate "Show the referral card in Wallet" out of Basic Auth (`basic-auth-section.tsx` -> `billing/` / `quota-settings-section.tsx`)
 - **M1. Move `AffiliateCardEnabled` from Basic Authentication to Billing / Quota settings.** Currently `Show the referral card in Wallet` (`web/src/features/system-settings/auth/basic-auth-section.tsx:211`) sits under Basic Authentication even though it is purely a Wallet/Referral display toggle (not an auth setting). Move it to the Billing / Quota settings section (`web/src/features/system-settings/billing/` & `general/quota-settings-section.tsx`) right alongside the referral reward settings (`QuotaForInviter` / `QuotaForInvitee`), keeping the exact same backend option key `AffiliateCardEnabled` and updating affected tests (`basic-auth-settings.test.tsx`).
 
+### 5. System Settings Auth & Security reorganization (`auth/section-registry.tsx`, `security/section-registry.tsx`)
+- **M2a. Merge all 3 OAuth pages into ONE unified `OAuth` page.** Combine `oauth` (`OAuth Integrations`), `oauth-domains` (`OAuth login domains`), and `custom-oauth` (`Custom OAuth`) in `web/src/features/system-settings/auth/section-registry.tsx` into a single `OAuth` section (clean stacked sections or in-page tabs), keeping route redirects from `/system-settings/auth/oauth-domains` and `/system-settings/auth/custom-oauth` to `/system-settings/auth/oauth` so old bookmarks never 404.
+- **M2b. Move `Bot Protection` (Turnstile) from Authentication to Security.** Move `bot-protection` out of `web/src/features/system-settings/auth/section-registry.tsx` into the existing `web/src/features/system-settings/security/section-registry.tsx` (`Rate Limiting`, `SSRF Protection`, `Token Limits`, `Bot Protection`), keeping a redirect from `/system-settings/auth/bot-protection` to `/system-settings/security/bot-protection`. Authentication (`auth`) then cleanly contains only `Basic Authentication`, unified `OAuth`, and `Passkey Authentication`.
+
+### 6. Group Settings: Decouple Descriptions, Merge Levels into Pricing Groups & Rename Tab (`setting/user_usable_group.go`, `service/group.go`, `model/option.go`, `web/src/features/system-settings/models/`)
+- **M3a. Decouple group descriptions from `UserUsableGroups` (`GroupDescriptions`).**
+  - Backend: add a dedicated `GroupDescriptions` option (`map[string]string` in `setting/user_usable_group.go` & `model/option.go`, matching the `GroupLevels` option lifecycle — no DB schema change needed). In `setting.GetUsableGroupDescription(group)` and `service.ResolveUserUsableGroups`, read `GroupDescriptions[group]` first and fall back to `userUsableGroups[group]` (backward compatible for existing configs), so non-global / level-inherited / special-rule / own groups all display admin-configured descriptions instead of raw group keys.
+  - Frontend (`group-ratio-visual-editor.tsx:731-750`, `:1401-1410`): keep the `Description` input **always editable** regardless of whether `User selectable` is checked, and show non-empty descriptions in the Group Details drawer regardless of `detail.selectable`. Clarify the `User selectable` column label/tooltip so its global-visibility role (`Global default visible` / `全站默认可见`) is unambiguous.
+- **M3b. Merge Group Levels into `Pricing groups` table with `1, 2, 3...` ordering and Up/Down arrows.**
+  - Add a **Level (`等级`)** column immediately **before `Group name`** showing sequential levels `1, 2, 3, 4, 5, 6...` (higher number = higher level, matching `service/group.go:31-35` where `candidateLevel <= level` inherits same and lower levels; `auto` cannot have a level per `ParseGroupLevels` and renders `-`).
+  - Auto-sort pricing group rows by level ascending (`1, 2, 3...`, keeping `auto` outside level numbering).
+  - In the Actions column beside the Details (`Info`) and Delete buttons, add **`ChevronUp` / `ChevronDown`** reorder buttons matching `api-info-section.tsx:534-545`. Clicking up/down moves the group, re-indexes sequential levels `1..N`, and saves `GroupLevels` in the unified group-settings save flow (disable reorder arrows for `auto`, boundary rows, and while search filtering is active; preserve compatibility when loading legacy `GroupLevels` values).
+- **M3c. Rename `Group visibility` tab to `Special usable group rules` and remove redundant blocks.**
+  - Rename the `visibility` tab in `group-ratio-visual-editor.tsx:364` from `Group visibility` to **`Special usable group rules`** (`特殊可用分组规则`).
+  - Remove `GroupLevelsEditor` and the `"Global manual grants: ... Edit User selectable in Pricing groups to change this list."` notice (`group-special-usable-editor.tsx:67-260`) so the tab cleanly holds only `GroupSpecialUsableRulesEditor`.
+
 ## Acceptance Criteria
 
 - [ ] API Keys row drops `… -> Chat` submenu; unified Import dialog has distinct labels (`Import target` / `Target application`), all 14 CC Switch apps with `{siteName}_{keyName}` default, and single-dropdown 1-click import for CherryStudio and other presets.
 - [ ] API Addresses table has a 1-click no-confirm Hide/Show button; dialog has Show/Hide on row 1, API URL on row 2, and removes both redundant description lines.
 - [ ] Usage Logs supports optional auto-refresh (`Off` / `1 min` / `5 min`) with background-tab/pagination/dialog pause guards and CSS-only new-row transitions.
 - [ ] `Show the referral card in Wallet` (`AffiliateCardEnabled`) is moved out of Basic Authentication into Billing / Quota settings alongside `QuotaForInviter`/`QuotaForInvitee` with tests updated.
-- [ ] All 7 locales updated; Vitest + Playwright (1440 + 375, light + dark) pass in GitHub Actions.
+- [ ] OAuth (`oauth`, `oauth-domains`, `custom-oauth`) is merged into one unified page under Authentication with old route redirects; `Bot Protection` is moved into Security with redirect from `/system-settings/auth/bot-protection`.
+- [ ] `GroupDescriptions` is decoupled from `UserUsableGroups` (backend + frontend, backward-compatible fallback); group descriptions stay editable even when `User selectable` is unchecked and render for level-inherited groups.
+- [ ] `Pricing groups` table displays sequential `1..N` level order before `Group name`, auto-sorts by level, and supports `ChevronUp`/`ChevronDown` reordering beside the Details button; `Group visibility` tab is renamed to `Special usable group rules` with the old `GroupLevelsEditor` and global-manual-grants callout removed.
+- [ ] All 7 locales updated; Go backend unit tests + Vitest + Playwright (1440 + 375, light + dark) pass in GitHub Actions.
