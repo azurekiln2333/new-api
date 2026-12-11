@@ -1181,7 +1181,7 @@ func TestAPITokenAuditDatabaseMatrix(t *testing.T) {
 				verifyAPITokenAudit(t)
 				if separateLog {
 					var count int64
-					require.NoError(t, db.Model(&model.AuditLog{}).Count(&count).Error)
+					require.NoError(t, db.Model(&model.AuditLog{}).Where("event_id <> ?", model.AuditChainCheckpointEventId).Count(&count).Error)
 					assert.Zero(t, count, "all audit events must use the configured log database")
 				}
 			})

@@ -2391,7 +2391,7 @@ func legacyGitHubOAuthLogin(t *testing.T, provider *legacyGitHubOAuthProvider) *
 func legacyGitHubBindingAudits(t *testing.T) ([]model.AuditLog, []string) {
 	t.Helper()
 	var audits []model.AuditLog
-	require.NoError(t, model.LOG_DB.Where("action = ?", "user.binding_bind").Order("id").Find(&audits).Error)
+	require.NoError(t, model.LOG_DB.Where("action = ? AND event_id <> ?", "user.binding_bind", model.AuditChainCheckpointEventId).Order("id").Find(&audits).Error)
 	params := make([]string, 0, len(audits))
 	for _, audit := range audits {
 		require.NotNil(t, audit.Other.Op)

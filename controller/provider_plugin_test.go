@@ -375,7 +375,7 @@ func TestPluginLoginAPI(t *testing.T) {
 
 	drainControllerAuditOutbox(t)
 	var audits []model.AuditLog
-	require.NoError(t, model.DB.Find(&audits).Error)
+	require.NoError(t, model.DB.Where("event_id <> ?", model.AuditChainCheckpointEventId).Find(&audits).Error)
 	require.Len(t, audits, 1)
 	assert.Equal(t, "channel.update", audits[0].Other.Op.Action)
 	params, err := json.Marshal(audits[0].Other.Op.Params)
