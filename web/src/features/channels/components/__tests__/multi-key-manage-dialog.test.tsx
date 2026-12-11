@@ -3719,13 +3719,13 @@ test.each([1, 57])(
 
     expect(await screen.findByText(selected.id)).toBeVisible()
     if (type === 1) {
-      expect(screen.getByRole('button', { name: /^Add$/ })).toBeVisible()
+      expect(screen.getByRole('button', { name: /^Add key$/ })).toBeVisible()
       expect(
         screen.getByRole('combobox', { name: /Upstream protocol for Key/ })
       ).toBeVisible()
     } else {
       expect(
-        screen.queryByRole('button', { name: /^Add$/ })
+        screen.queryByRole('button', { name: /^Add key$/ })
       ).not.toBeInTheDocument()
       expect(
         screen.queryByRole('combobox', { name: /Upstream protocol for Key/ })
