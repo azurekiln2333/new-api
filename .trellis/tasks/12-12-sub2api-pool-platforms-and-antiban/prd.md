@@ -50,12 +50,14 @@ Extend the `account_pool` channel architecture (`12-10-account-store` + `12-10-a
 2. **Automatic Client Version Sync & Identity Alignment**
    - Reference: `claude_code_version_sync_service.go`, `openai_codex_version_sync_service.go`, `openai_codex_fingerprint.go`, `openai_codex_turn_metadata.go`.
    - Background sync (with safe fallback/override) of latest Claude Code / Codex client version headers, UA, `turn_metadata`, and OAuth system prompt framing.
-3. **Account-Level Anti-Ban Scheduling & Health Controls**
+3. **Account-Level Anti-Ban Scheduling, Quota Auto-Pause/Resume & Log Attribution**
    - **Per-account concurrency & active session cap** (`session_limit_cache.go`).
    - **Per-account user message serialization queue** (`user_msg_queue_service.go`) to avoid concurrent-turn bursts on a single OAuth account triggering upstream bans.
    - **5h / 7d window quota-aware scheduling** (`account_scheduling_threshold_eval.go`) — proactively shift traffic away from accounts approaching window exhaustion.
+   - **Per-account low-quota auto-pause & refresh auto-resume** (ref `D:/My2KProjects/cnb2api-panel/src/quota-protection.mjs`): each account can configure a low-quota threshold matching its native `quota_buckets[]` unit (remaining `< X%` for rolling 5h/7d windows, or remaining `< N` credits/units for CNB/CodeBuddy/WorkBuddy/CodeArts/ZCode). Dropping below threshold enters a dedicated **`quota_paused` (`低额度暂停`)** state (strictly separate from manual `disabled`). When a window resets (`resets_at`) or quota refresh confirms balance recovered above threshold (with optional resume threshold to prevent flapping), auto-resume ONLY `quota_paused` accounts — **NEVER auto-enable a manually `disabled` account**.
    - **Temporary unschedulable cooldown (`temp_unsched.go`) & 403/500 circuit breakers** (`openai_403_counter.go`, `internal500_counter.go`).
    - **Scheduled account health probes (`scheduled_test_runner_service.go`)** — configurable periodic verification per account/pool with status reporting in the Accounts page.
+   - **Admin-only bound account attribution in Usage Logs & Error Monitor**: whenever an `account_pool` channel handles a request, record non-secret `account_id` and `account_name` in admin-only log metadata (`isAdmin` gated — NEVER leaked to regular non-admin users, NEVER storing credentials). Display the hit account directly in the **Channel** column of Usage Logs (`使用日志`) and Error Monitor (`错误监控`) (desktop table + 375px mobile card + details dialog) with account filter support for instant fault troubleshooting.
 
 ## Hard Constraints
 
@@ -74,5 +76,6 @@ Extend the `account_pool` channel architecture (`12-10-account-store` + `12-10-a
 
 - [ ] Phase 0: CPA single/batch `.json` and `.zip` auth files (Claude, Codex, Gemini, Antigravity, Kimi, xAI, etc.) import cleanly into the Account Store alongside sub2api JSON; root can 1-click import selected CPA credentials server-side via `/v0/management/auth-files/download` with zero plaintext token exposure to browser/logs.
 - [ ] Phase 1 platforms (Claude PKCE/Setup-Token/Cookie, Codex PKCE/PAT, Gemini OAuth/CLI, Antigravity, Grok PKCE/SSO-batch, Coding subscriptions) authorize natively via `/api/account/oauth/{start,poll,complete}`, refresh tokens, display quotas on the Accounts page, and relay cleanly via `account_pool` channels.
-- [ ] Phase 2 TLS fingerprint profiles, client version sync, per-account session limits / message queue / window-aware scheduling / temp-unsched / 403-500 breakers / scheduled probes work with full unit + 3-DB + Playwright coverage.
+- [ ] Phase 2 TLS fingerprint profiles, client version sync, per-account session limits / message queue / window-aware scheduling / low-quota auto-pause & auto-resume (never overriding manual `disabled`) / temp-unsched / 403-500 breakers / scheduled probes work with full unit + 3-DB + Playwright coverage.
+- [ ] Usage Logs & Error Monitor display the hit bound account (`account_name`) beside the channel in the Channel column for admins only (hidden from regular users, desktop + 375px) with zero credential leakage.
 - [ ] Zero regressions on existing channels, billing, and tests in GitHub Actions.
