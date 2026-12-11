@@ -69,9 +69,14 @@ for (const viewport of [
         })
       })
       page.on('request', (request) => {
-        if (request.method() !== 'GET' && new URL(request.url()).pathname.startsWith('/api/channel')) {
-          mutations.push(request.method())
+        const pathname = new URL(request.url()).pathname
+        if (request.method() === 'GET' || !pathname.startsWith('/api/channel')) return
+        if (request.method() === 'POST' && pathname === '/api/channel/multi_key/manage') {
+          const body = request.postDataJSON() as { action?: string; channel_id?: number }
+          // Diagnostics read the stable single-Key snapshot through this POST.
+          if (body.action === 'get_key_status' && body.channel_id === channelId) return
         }
+        mutations.push(request.method())
       })
       await page.goto(`/channels?filter=${encodeURIComponent(channelName)}`)
       const channels = page.getByRole('region', { name: 'Channels', exact: true })
