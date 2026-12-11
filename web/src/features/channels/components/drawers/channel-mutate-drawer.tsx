@@ -5403,9 +5403,12 @@ export function ChannelMutateDrawer({
                         'Enter key, format: AccessKey|SecretAccessKey|Region'
                       )
                     } else if (isBatchMode) {
-                      keyPlaceholder = t('Enter one key per line, format: {{format}}', {
-                        format: t('API Key'),
-                      })
+                      keyPlaceholder = t(
+                        'Enter one key per line, format: {{format}}',
+                        {
+                          format: t('API Key'),
+                        }
+                      )
                     }
 
                     let keyDescription: ReactNode = t(FIELD_DESCRIPTIONS.KEY)
@@ -5431,7 +5434,9 @@ export function ChannelMutateDrawer({
                         </>
                       )
                     } else if (isBatchMode) {
-                      keyDescription = t('Multi-Key Mode (multiple keys, one channel)')
+                      keyDescription = t(
+                        'Multi-Key Mode (multiple keys, one channel)'
+                      )
                     }
                     return (
                       <FormItem>

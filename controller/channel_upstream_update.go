@@ -482,7 +482,7 @@ type channelModelDiscoveryOptions struct {
 	SourceType      int
 	KeyIndex        *int
 	RequireEnabled  bool
-	IncludeDisabled bool // explicit channel-edit discovery visits every allocation
+	IncludeDisabled bool                    // explicit channel-edit discovery visits every allocation
 	Results         *[]MultiKeyModelsResult // browser previews retain each inventory, including complete successes
 }
 

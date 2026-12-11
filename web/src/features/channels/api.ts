@@ -1335,19 +1335,22 @@ export async function getTagModels(
 /**
  * Fetch models from the current unsaved channel form configuration.
  */
-export async function fetchModels(data: {
-  /** Omitted while editing to keep the saved channel address. */
-  base_url?: string
-  type: number
-  key?: string
-  /** Explicit intent keeps multiline scalar credentials separate from a draft pool. */
-  multi_key?: boolean
-  channel_id?: number
-  task_plugin_key?: string
-  advanced_custom?: string
-  header_override?: string
-  proxy?: string
-}, signal?: AbortSignal): Promise<FetchModelsResponse> {
+export async function fetchModels(
+  data: {
+    /** Omitted while editing to keep the saved channel address. */
+    base_url?: string
+    type: number
+    key?: string
+    /** Explicit intent keeps multiline scalar credentials separate from a draft pool. */
+    multi_key?: boolean
+    channel_id?: number
+    task_plugin_key?: string
+    advanced_custom?: string
+    header_override?: string
+    proxy?: string
+  },
+  signal?: AbortSignal
+): Promise<FetchModelsResponse> {
   const res = await api.post(
     '/api/channel/fetch_models',
     data,

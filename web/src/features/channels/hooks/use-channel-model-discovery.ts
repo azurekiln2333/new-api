@@ -74,7 +74,10 @@ export function useChannelModelDiscovery(props: ChannelModelDiscoveryProps) {
     try {
       const response =
         props.request.kind === 'saved'
-          ? await fetchUpstreamModels(props.request.channelId, controller.signal)
+          ? await fetchUpstreamModels(
+              props.request.channelId,
+              controller.signal
+            )
           : await fetchModels(props.request.data, controller.signal)
       if (requestSequence !== sequence.current) return
       if (!response.success) {
@@ -91,7 +94,8 @@ export function useChannelModelDiscovery(props: ChannelModelDiscoveryProps) {
         results: response.results,
       })
     } catch (error) {
-      if (requestSequence !== sequence.current || controller.signal.aborted) return
+      if (requestSequence !== sequence.current || controller.signal.aborted)
+        return
       setState((previous) => ({
         status: 'error',
         models: previous.models,

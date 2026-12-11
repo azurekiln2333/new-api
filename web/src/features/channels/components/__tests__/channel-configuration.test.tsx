@@ -1755,13 +1755,14 @@ test('plugin creation offers one Multi-Key choice and preserves its one-channel 
   render(<ConfigurationHarness />)
   await user.click(await screen.findByRole('option', { name: /Video A/ }))
   await user.click(screen.getByRole('combobox', { name: 'Add Mode' }))
-  expect(screen.getAllByRole('option').map((option) => option.textContent)).toEqual([
-    'Single Key',
-    'Multi-Key Mode (multiple keys, one channel)',
-  ])
-  await user.click(screen.getByRole('option', {
-    name: 'Multi-Key Mode (multiple keys, one channel)',
-  }))
+  expect(
+    screen.getAllByRole('option').map((option) => option.textContent)
+  ).toEqual(['Single Key', 'Multi-Key Mode (multiple keys, one channel)'])
+  await user.click(
+    screen.getByRole('option', {
+      name: 'Multi-Key Mode (multiple keys, one channel)',
+    })
+  )
   fireEvent.change(screen.getByLabelText('API Key *'), {
     target: { value: 'first-key\nsecond-key' },
   })
@@ -1783,12 +1784,14 @@ test('plugin creation offers one Multi-Key choice and preserves its one-channel 
 
 test('legacy batch creation remains an explicit API payload rather than a second Multi-Key form choice', () => {
   const values = transformChannelToFormDefaults(editingChannel)
-  expect(transformFormDataToCreatePayload({
-    ...values,
-    key: 'legacy-one\nlegacy-two',
-    multi_key_mode: 'batch',
-    batch_add_set_key_prefix_2_name: true,
-  })).toMatchObject({
+  expect(
+    transformFormDataToCreatePayload({
+      ...values,
+      key: 'legacy-one\nlegacy-two',
+      multi_key_mode: 'batch',
+      batch_add_set_key_prefix_2_name: true,
+    })
+  ).toMatchObject({
     mode: 'batch',
     batch_add_set_key_prefix_2_name: true,
     channel: { key: 'legacy-one\nlegacy-two' },
@@ -1796,45 +1799,66 @@ test('legacy batch creation remains an explicit API payload rather than a second
 })
 
 test('Multi-Key creation discovery sends the whole credential draft and fetches only channel candidates', async () => {
-  const post = vi.spyOn(api, 'post').mockResolvedValue({ data: {
-    success: true,
-    data: ['alpha-model', 'shared-model', 'beta-model'],
-    results: [
-      { key_index: 0, models: ['alpha-model', 'shared-model'] },
-      { key_index: 1, models: ['beta-model', 'shared-model'] },
-    ],
-  } })
+  const post = vi.spyOn(api, 'post').mockResolvedValue({
+    data: {
+      success: true,
+      data: ['alpha-model', 'shared-model', 'beta-model'],
+      results: [
+        { key_index: 0, models: ['alpha-model', 'shared-model'] },
+        { key_index: 1, models: ['beta-model', 'shared-model'] },
+      ],
+    },
+  })
   const user = userEvent.setup()
   render(<ConfigurationHarness />)
   await user.click(screen.getByRole('option', { name: /^OpenAI / }))
   await user.click(screen.getByRole('combobox', { name: 'Add Mode' }))
-  await user.click(screen.getByRole('option', {
-    name: 'Multi-Key Mode (multiple keys, one channel)',
-  }))
+  await user.click(
+    screen.getByRole('option', {
+      name: 'Multi-Key Mode (multiple keys, one channel)',
+    })
+  )
   fireEvent.change(screen.getByLabelText('API Key *'), {
     target: { value: 'alpha-key\nbeta-key' },
   })
-  await user.type(screen.getByRole('combobox', {
+  await user.type(
+    screen.getByRole('combobox', {
+      name: 'Select models or add custom ones',
+    }),
+    'manual-model,'
+  )
+  const modelPicker = screen.getByRole('combobox', {
     name: 'Select models or add custom ones',
-  }), 'manual-model,')
-  const modelPicker = screen.getByRole('combobox', { name: 'Select models or add custom ones' })
+  })
   if (modelPicker.getAttribute('aria-expanded') === 'true') {
     await user.keyboard('{Escape}')
   }
   await user.click(screen.getByRole('button', { name: 'Fetch from Upstream' }))
   await screen.findByRole('checkbox', { name: 'beta-model' })
-  expect(post).toHaveBeenCalledWith('/api/channel/fetch_models', expect.objectContaining({
-    key: 'alpha-key\nbeta-key',
-    multi_key: true,
-  }), expect.anything())
+  expect(post).toHaveBeenCalledWith(
+    '/api/channel/fetch_models',
+    expect.objectContaining({
+      key: 'alpha-key\nbeta-key',
+      multi_key: true,
+    }),
+    expect.anything()
+  )
   for (const model of ['alpha-model', 'shared-model', 'beta-model']) {
     expect(screen.getByRole('checkbox', { name: model })).not.toBeChecked()
   }
   const models = within(screen.getByRole('group', { name: 'Models' }))
   expect(models.getByRole('button', { name: 'manual-model' })).toBeVisible()
-  expect(models.queryByRole('button', { name: 'alpha-model' })).not.toBeInTheDocument()
-  expect(post.mock.calls.every(([url]) => url === '/api/channel/fetch_models')).toBe(true)
-  expect(screen.queryByText('Model discovery uses the first key; other keys are not tested.')).not.toBeInTheDocument()
+  expect(
+    models.queryByRole('button', { name: 'alpha-model' })
+  ).not.toBeInTheDocument()
+  expect(
+    post.mock.calls.every(([url]) => url === '/api/channel/fetch_models')
+  ).toBe(true)
+  expect(
+    screen.queryByText(
+      'Model discovery uses the first key; other keys are not tested.'
+    )
+  ).not.toBeInTheDocument()
   await user.click(screen.getByRole('checkbox', { name: 'beta-model' }))
   expect(models.getByRole('button', { name: 'beta-model' })).toBeVisible()
   expect(models.getByRole('button', { name: 'manual-model' })).toBeVisible()
@@ -1843,14 +1867,22 @@ test('Multi-Key creation discovery sends the whole credential draft and fetches 
 })
 
 test('changing creation mode cancels pending Multi-Key discovery and never exposes its old candidates', async () => {
-  const pending = deferredResponse<{ data: { success: boolean; data: string[] } }>()
+  const pending = deferredResponse<{
+    data: { success: boolean; data: string[] }
+  }>()
   const post = vi.spyOn(api, 'post').mockReturnValue(pending.promise)
   const user = userEvent.setup()
   render(<ConfigurationHarness />)
   await user.click(screen.getByRole('option', { name: /^OpenAI / }))
   await user.click(screen.getByRole('combobox', { name: 'Add Mode' }))
-  await user.click(screen.getByRole('option', { name: 'Multi-Key Mode (multiple keys, one channel)' }))
-  fireEvent.change(screen.getByLabelText('API Key *'), { target: { value: 'first\nsecond' } })
+  await user.click(
+    screen.getByRole('option', {
+      name: 'Multi-Key Mode (multiple keys, one channel)',
+    })
+  )
+  fireEvent.change(screen.getByLabelText('API Key *'), {
+    target: { value: 'first\nsecond' },
+  })
   await user.click(screen.getByRole('button', { name: 'Fetch from Upstream' }))
   const signal = post.mock.calls[0]?.[2]?.signal
   expect(signal).toBeInstanceOf(AbortSignal)
@@ -1862,8 +1894,14 @@ test('changing creation mode cancels pending Multi-Key discovery and never expos
     pending.resolve({ data: { success: true, data: ['obsolete-pool-model'] } })
     await pending.promise
   })
-  expect(screen.queryByRole('checkbox', { name: 'obsolete-pool-model' })).not.toBeInTheDocument()
-  expect(screen.getByText('Connection settings changed. Fetch models again to refresh the list.')).toBeVisible()
+  expect(
+    screen.queryByRole('checkbox', { name: 'obsolete-pool-model' })
+  ).not.toBeInTheDocument()
+  expect(
+    screen.getByText(
+      'Connection settings changed. Fetch models again to refresh the list.'
+    )
+  ).toBeVisible()
 })
 
 test('a failed creation keeps its draft and prevents duplicate submission while pending', async () => {
