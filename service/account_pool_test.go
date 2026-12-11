@@ -189,6 +189,84 @@ func TestAccountPoolRefreshResealingCannotReplaceRejectedToken(t *testing.T) {
 	}
 }
 
+func TestAccountPoolRefreshRetainsRotationThroughInFlightReseal(t *testing.T) {
+	for _, platform := range []string{"anthropic", "openai"} {
+		for _, edit := range []string{"same token", "credential metadata", "different intent owner"} {
+			t.Run(platform+"/"+edit, func(t *testing.T) {
+				accountPoolFixture(t)
+				account := accountPoolTestAccount(t, platform, time.Now().Add(2*time.Hour))
+				var calls atomic.Int32
+				refresher := &AccountCredentialRefresher{client: &http.Client{Transport: firstByteTestTransport(func(request *http.Request) (*http.Response, error) {
+					calls.Add(1)
+					current, err := model.GetAccount(request.Context(), account.Id)
+					if err != nil {
+						return nil, err
+					}
+					patch := map[string]common.RawMessage{"access_token": common.RawMessage(`"synthetic-pool-old-access"`)}
+					switch edit {
+					case "credential metadata":
+						patch = map[string]common.RawMessage{"retained": common.RawMessage(`{"large":9007199254740993,"enabled":false,"during":"POST"}`)}
+					case "different intent owner":
+						opened, err := current.OpenCredentials()
+						if err != nil {
+							return nil, err
+						}
+						var intent map[string]common.RawMessage
+						err = common.Unmarshal(opened["_new_api_refresh"], &intent)
+						clearAccountCredentialValues(opened)
+						if err != nil {
+							return nil, err
+						}
+						intent["owner"] = common.RawMessage(`"synthetic-successor-owner"`)
+						raw, err := common.Marshal(intent)
+						clearAccountCredentialValues(intent)
+						if err != nil {
+							return nil, err
+						}
+						patch = map[string]common.RawMessage{"_new_api_refresh": raw}
+					}
+					_, err = model.UpdateAccount(request.Context(), account.Id, model.AccountInput{Credentials: patch, Notes: common.GetPointer("edited while refreshing")})
+					if err != nil {
+						return nil, err
+					}
+					return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"access_token":"synthetic-in-flight-access","refresh_token":"synthetic-in-flight-refresh","expires_in":7200}`))}, nil
+				})}}
+				updated, err := refresher.Refresh(t.Context(), account, 401)
+				if edit == "different intent owner" {
+					require.Error(t, err)
+					assert.Nil(t, updated)
+				} else {
+					require.NoError(t, err, "a metadata-only reseal during HTTP must retain the completed rotation")
+					require.NotNil(t, updated)
+				}
+				current, readErr := model.GetAccount(t.Context(), account.Id)
+				require.NoError(t, readErr)
+				opened, openErr := current.OpenCredentials()
+				require.NoError(t, openErr)
+				assert.Equal(t, "edited while refreshing", current.Notes)
+				if edit == "different intent owner" {
+					var intent struct{ Owner string `json:"owner"` }
+					require.NoError(t, common.Unmarshal(opened["_new_api_refresh"], &intent))
+					assert.Equal(t, "synthetic-successor-owner", intent.Owner)
+					assert.Equal(t, `"synthetic-pool-old-refresh"`, string(opened["refresh_token"]))
+				} else {
+					assert.Equal(t, `"synthetic-in-flight-access"`, string(opened["access_token"]))
+					assert.Equal(t, `"synthetic-in-flight-refresh"`, string(opened["refresh_token"]))
+					assert.NotContains(t, opened, "_new_api_refresh")
+					retained := `{"large":9007199254740993,"enabled":false}`
+					if edit == "credential metadata" {
+						retained = `{"large":9007199254740993,"enabled":false,"during":"POST"}`
+					}
+					assert.Equal(t, retained, string(opened["retained"]))
+					_, err = (&AccountCredentialRefresher{client: refresher.client}).Refresh(t.Context(), account, 401)
+					require.NoError(t, err)
+				}
+				assert.EqualValues(t, 1, calls.Load(), "the response is retained without replaying the consumed refresh token")
+			})
+		}
+	}
+}
+
 func TestAccountPoolRefreshForcedWaiterCannotAcceptUnforcedReseal(t *testing.T) {
 	db := accountPoolFixture(t)
 	account := accountPoolTestAccount(t, "openai", time.Now().Add(2*time.Hour))
