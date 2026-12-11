@@ -750,8 +750,8 @@ func TestFetchModelsDiscoversEveryDraftMultiKeyAndReturnsPerKeyCandidates(t *tes
 	FetchModels(ctx)
 
 	var result struct {
-		Success bool `json:"success"`
-		Data    []string `json:"data"`
+		Success bool                   `json:"success"`
+		Data    []string               `json:"data"`
 		Results []MultiKeyModelsResult `json:"results"`
 	}
 	require.NoError(t, common.Unmarshal(recorder.Body.Bytes(), &result))
@@ -791,10 +791,10 @@ func TestFetchModelsDraftMultiKeyReportsFailuresAndKeepsSuccessfulUnionCandidate
 	t.Cleanup(server.Close)
 
 	for _, tc := range []struct {
-		name       string
+		name        string
 		credentials string
-		wantUnion  []string
-		wantErrors []bool
+		wantUnion   []string
+		wantErrors  []bool
 	}{
 		{name: "mixed success and empty inventory", credentials: "valid-key\nempty-key\nbroken-key", wantUnion: []string{"candidate-a"}, wantErrors: []bool{false, false, true}},
 		{name: "every key fails", credentials: "broken-one\nbroken-two", wantUnion: []string{}, wantErrors: []bool{true, true}},
@@ -812,9 +812,9 @@ func TestFetchModelsDraftMultiKeyReportsFailuresAndKeepsSuccessfulUnionCandidate
 			FetchModels(ctx)
 
 			var result struct {
-				Success bool `json:"success"`
-				Partial bool `json:"partial"`
-				Data    []string `json:"data"`
+				Success bool                   `json:"success"`
+				Partial bool                   `json:"partial"`
+				Data    []string               `json:"data"`
 				Results []MultiKeyModelsResult `json:"results"`
 			}
 			require.NoError(t, common.Unmarshal(recorder.Body.Bytes(), &result))
