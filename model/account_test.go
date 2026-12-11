@@ -1,0 +1,219 @@
+package model
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/QuantumNous/new-api/common"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
+)
+
+func TestAccountStoreDatabaseMatrix(t *testing.T) {
+	for _, dialect := range []string{"sqlite", "mysql", "postgres"} {
+		t.Run(dialect, func(t *testing.T) {
+			dsn := os.Getenv("TEST_" + strings.ToUpper(dialect) + "_DSN")
+			if dialect == "sqlite" {
+				dsn = "local"
+				previousPath := common.SQLitePath
+				common.SQLitePath = filepath.Join(t.TempDir(), "accounts.db")
+				t.Cleanup(func() { common.SQLitePath = previousPath })
+			}
+			if dsn == "" {
+				t.Skip("external account database DSN is not configured")
+			}
+			t.Setenv("ACCOUNT_TEST_DSN", dsn)
+			t.Setenv("CRYPTO_SECRET", "synthetic-account-store-encryption-key")
+			db, dbType, err := chooseDB("ACCOUNT_TEST_DSN", false)
+			require.NoError(t, err)
+			connection, err := db.DB()
+			require.NoError(t, err)
+			connection.SetMaxOpenConns(1)
+			previousDB, previousType := DB, common.MainDatabaseType()
+			DB = db
+			common.SetMainDatabaseType(dbType)
+			require.NoError(t, db.Migrator().DropTable(&Account{}))
+			t.Cleanup(func() {
+				assert.NoError(t, db.Migrator().DropTable(&Account{}))
+				DB = previousDB
+				common.SetMainDatabaseType(previousType)
+				assert.NoError(t, connection.Close())
+			})
+			var version string
+			query := "SELECT version()"
+			if dialect == "sqlite" {
+				query = "SELECT sqlite_version()"
+			}
+			require.NoError(t, db.Raw(query).Scan(&version).Error)
+			t.Logf("account store engine=%s version=%s", dialect, version)
+			recorder := &migrationSQLRecorder{}
+			db = db.Session(&gorm.Session{Logger: recorder})
+			require.NoError(t, db.AutoMigrate(&Account{}))
+			recorder.reset()
+			require.NoError(t, db.AutoMigrate(&Account{}))
+			assert.Empty(t, recorder.schemaMutations(), "second fresh migration performs no DDL")
+
+			credentials := map[string]common.RawMessage{
+				"access_token": common.RawMessage(`"synthetic-model-access"`),
+				"custom":       common.RawMessage(`{"large":9007199254740993,"enabled":false}`),
+			}
+			created, err := CreateAccount(t.Context(), AccountInput{
+				Name: common.GetPointer("Claude 合成"), Platform: common.GetPointer("anthropic"),
+				Type: common.GetPointer("oauth"), Credentials: credentials,
+			})
+			require.NoError(t, err)
+			assert.Positive(t, created.Id)
+			assert.Equal(t, 3, created.Concurrency)
+			assert.Equal(t, 50, created.Priority)
+			assert.Equal(t, 1.0, created.RateMultiplier)
+			assert.True(t, created.Schedulable)
+			assert.True(t, created.AutoPauseOnExpired)
+			assert.True(t, strings.HasPrefix(created.Credentials, "v1:"))
+			opened, err := created.OpenCredentials()
+			require.NoError(t, err)
+			assert.JSONEq(t, string(credentials["custom"]), string(opened["custom"]))
+			assert.NotContains(t, created.Credentials, "synthetic-model-access")
+
+			zero, err := CreateAccount(t.Context(), AccountInput{
+				Name: common.GetPointer("Codex zero"), Platform: common.GetPointer("openai"), Type: common.GetPointer("oauth"), Credentials: credentials,
+				Concurrency: common.GetPointer(0), Priority: common.GetPointer(0), RateMultiplier: common.GetPointer(0.0),
+				Schedulable: common.GetPointer(false), AutoPauseOnExpired: common.GetPointer(false),
+			})
+			require.NoError(t, err)
+			assert.Zero(t, zero.Concurrency)
+			assert.Zero(t, zero.Priority)
+			assert.Zero(t, zero.RateMultiplier)
+			assert.False(t, zero.Schedulable)
+			assert.False(t, zero.AutoPauseOnExpired)
+			for _, filter := range []AccountFilter{
+				{Keyword: "合成"}, {Platform: "anthropic"}, {Type: "oauth", Platform: "anthropic"}, {Status: "active", Keyword: "Claude"},
+			} {
+				rows, total, err := ListAccounts(t.Context(), filter, 0, 1)
+				require.NoError(t, err)
+				require.Len(t, rows, 1)
+				assert.EqualValues(t, 1, total)
+				assert.Equal(t, created.Id, rows[0].Id)
+			}
+			changed, err := UpdateAccount(t.Context(), created.Id, AccountInput{Credentials: map[string]common.RawMessage{"access_token": common.RawMessage(`""`)}})
+			require.NoError(t, err)
+			opened, err = changed.OpenCredentials()
+			require.NoError(t, err)
+			assert.Equal(t, `"synthetic-model-access"`, string(opened["access_token"]))
+			changed, err = UpdateAccount(t.Context(), created.Id, AccountInput{ClearCredentials: []string{"access_token"}})
+			require.NoError(t, err)
+			opened, err = changed.OpenCredentials()
+			require.NoError(t, err)
+			assert.NotContains(t, opened, "access_token")
+			assert.Contains(t, opened, "custom")
+			t.Run("credential CAS preserves intervening changes and rejects stale envelopes", func(t *testing.T) {
+				expected, err := GetAccount(t.Context(), zero.Id)
+				require.NoError(t, err)
+				_, err = UpdateAccount(t.Context(), zero.Id, AccountInput{Notes: common.GetPointer("keep concurrent notes"), Priority: common.GetPointer(7)})
+				require.NoError(t, err)
+				replacement := map[string]common.RawMessage{
+					"access_token": common.RawMessage(`"synthetic-CAS-access"`),
+					"refresh_token": common.RawMessage(`"synthetic-CAS-refresh"`),
+					"custom": common.RawMessage(`{"large":9007199254740993,"enabled":false}`),
+				}
+				updated, err := CompareAndSwapAccountCredentials(t.Context(), expected, replacement)
+				require.NoError(t, err)
+				assert.NotEqual(t, expected.Credentials, updated.Credentials)
+				assert.Equal(t, "keep concurrent notes", updated.Notes)
+				assert.Equal(t, 7, updated.Priority)
+				opened, err := updated.OpenCredentials()
+				require.NoError(t, err)
+				assert.Equal(t, replacement, opened)
+				assert.Empty(t, updated.UsageSnapshot)
+				assert.Zero(t, updated.UsageFetchedAt)
+				_, err = CompareAndSwapAccountCredentials(t.Context(), expected, credentials)
+				assert.ErrorIs(t, err, ErrAccountConflict)
+				stored, err := GetAccount(t.Context(), zero.Id)
+				require.NoError(t, err)
+				assert.Equal(t, *updated, *stored)
+				assert.NotContains(t, stored.Credentials, "synthetic-CAS-access")
+
+				_, err = UpdateAccount(t.Context(), zero.Id, AccountInput{Platform: common.GetPointer("anthropic")})
+				require.NoError(t, err)
+				_, err = CompareAndSwapAccountCredentials(t.Context(), updated, credentials)
+				assert.ErrorIs(t, err, ErrAccountConflict, "a refresh for the previous provider must not replace the current account")
+			})
+			t.Run("usage cache rejects an older response for unchanged credentials", func(t *testing.T) {
+				older, err := GetAccount(t.Context(), zero.Id)
+				require.NoError(t, err)
+				newer, err := GetAccount(t.Context(), zero.Id)
+				require.NoError(t, err)
+				const freshSnapshot = `{"five_hour":{"utilization":12},"fetched_at":200}`
+				require.NoError(t, StoreAccountUsage(t.Context(), newer, freshSnapshot, 200))
+				err = StoreAccountUsage(t.Context(), older, `{"five_hour":{"utilization":91},"fetched_at":100}`, 100)
+				assert.ErrorIs(t, err, ErrAccountConflict)
+				// A same-second response is stale too: timestamps alone do not
+				// identify the cache state against which the request was made.
+				err = StoreAccountUsage(t.Context(), older, `{"five_hour":{"utilization":92},"fetched_at":200}`, 200)
+				assert.ErrorIs(t, err, ErrAccountConflict)
+				stored, err := GetAccount(t.Context(), zero.Id)
+				require.NoError(t, err)
+				assert.Equal(t, freshSnapshot, stored.UsageSnapshot)
+				assert.EqualValues(t, 200, stored.UsageFetchedAt)
+				current := *stored
+				require.NoError(t, StoreAccountUsage(t.Context(), &current, freshSnapshot, 200), "identical writes remain valid on MySQL")
+				_, err = CompareAndSwapAccountCredentials(t.Context(), stored, credentials)
+				require.NoError(t, err)
+				assert.ErrorIs(t, StoreAccountUsage(t.Context(), stored, freshSnapshot, 200), ErrAccountConflict)
+			})
+			t.Run("credential CAS has one winner for a shared envelope", func(t *testing.T) {
+				expected, err := GetAccount(t.Context(), zero.Id)
+				require.NoError(t, err)
+				start := make(chan struct{})
+				results := make(chan error, 2)
+				var workers sync.WaitGroup
+				for _, value := range []common.RawMessage{common.RawMessage(`"synthetic-winner-one"`), common.RawMessage(`"synthetic-winner-two"`)} {
+					workers.Go(func() {
+						<-start
+						_, err := CompareAndSwapAccountCredentials(t.Context(), expected, map[string]common.RawMessage{"access_token": value})
+						results <- err
+					})
+				}
+				close(start)
+				workers.Wait()
+				close(results)
+				wins, conflicts := 0, 0
+				for err := range results {
+					if err == nil {
+						wins++
+						continue
+					}
+					require.ErrorIs(t, err, ErrAccountConflict)
+					conflicts++
+				}
+				assert.Equal(t, 1, wins)
+				assert.Equal(t, 1, conflicts)
+			})
+			before := *changed
+			recorder.reset()
+			require.NoError(t, db.AutoMigrate(&Account{}))
+			require.NoError(t, db.AutoMigrate(&Account{}))
+			assert.Empty(t, recorder.schemaMutations(), "migration with existing account data remains idempotent")
+			stored, err := GetAccount(t.Context(), created.Id)
+			require.NoError(t, err)
+			assert.Equal(t, before, *stored)
+			count, err := DeleteAccounts(t.Context(), []int{created.Id, created.Id})
+			require.NoError(t, err)
+			assert.EqualValues(t, 1, count)
+			_, err = GetAccount(t.Context(), created.Id)
+			assert.ErrorIs(t, err, gorm.ErrRecordNotFound)
+			var deleted Account
+			require.NoError(t, DB.Unscoped().First(&deleted, created.Id).Error)
+			assert.True(t, deleted.DeletedAt.Valid)
+			assert.Empty(t, deleted.Credentials, "soft deletion erases the stored credential envelope")
+			ctx, cancel := context.WithCancel(t.Context())
+			cancel()
+			_, _, err = ListAccounts(ctx, AccountFilter{}, 0, 20)
+			assert.Error(t, err, "cancelled reads are not successful empty lists")
+		})
+	}
+}
