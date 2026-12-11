@@ -46,6 +46,12 @@ Category: **Misc** (mostly frontend + small backend `GroupDescriptions` option i
   - Rename the `visibility` tab in `group-ratio-visual-editor.tsx:364` from `Group visibility` to **`Special usable group rules`** (`特殊可用分组规则`).
   - Remove `GroupLevelsEditor` and the `"Global manual grants: ... Edit User selectable in Pricing groups to change this list."` notice (`group-special-usable-editor.tsx:67-260`) so the tab cleanly holds only `GroupSpecialUsableRulesEditor`.
 
+### 7. Close the 2 remaining raw upstream error leaks (`controller/relay.go`)
+- **M4. Sanitize upstream error text on non-plugin Task & Midjourney responses while preserving HTTP status codes.**
+  - **`respondTaskError` (`controller/relay.go:1647-1654`)**: For non-local upstream task errors (`!taskErr.LocalError`), route through `service.PrepareSafeClientError` so raw upstream `taskErr.Message` never leaks to the client while keeping the upstream HTTP status code (and preserving existing local/request-plugin validation messages and admin/internal logs).
+  - **`RelayMidjourney` (`controller/relay.go:946-958`)**: Stop returning raw upstream `mjErr.Description` / `mjErr.Result` prose directly to the client; project upstream errors through `service.PrepareSafeClientError` while keeping the HTTP status code and internal error logging intact.
+  - Add focused Go unit tests verifying raw upstream prose is never leaked to clients on either path while HTTP status codes are preserved.
+
 ## Acceptance Criteria
 
 - [ ] API Keys row drops `… -> Chat` submenu; unified Import dialog has distinct labels (`Import target` / `Target application`), all 14 CC Switch apps with `{siteName}_{keyName}` default, and single-dropdown 1-click import for CherryStudio and other presets.
@@ -55,4 +61,5 @@ Category: **Misc** (mostly frontend + small backend `GroupDescriptions` option i
 - [ ] OAuth (`oauth`, `oauth-domains`, `custom-oauth`) is merged into one unified page under Authentication with old route redirects; `Bot Protection` is moved into Security with redirect from `/system-settings/auth/bot-protection`.
 - [ ] `GroupDescriptions` is decoupled from `UserUsableGroups` (backend + frontend, backward-compatible fallback); group descriptions stay editable even when `User selectable` is unchecked and render for level-inherited groups.
 - [ ] `Pricing groups` table displays sequential `1..N` level order before `Group name`, auto-sorts by level, and supports `ChevronUp`/`ChevronDown` reordering beside the Details button; `Group visibility` tab is renamed to `Special usable group rules` with the old `GroupLevelsEditor` and global-manual-grants callout removed.
+- [ ] Non-plugin `respondTaskError` and `RelayMidjourney` route upstream errors through `service.PrepareSafeClientError` (no raw upstream text leaked to client, HTTP status preserved) with regression tests.
 - [ ] All 7 locales updated; Go backend unit tests + Vitest + Playwright (1440 + 375, light + dark) pass in GitHub Actions.
