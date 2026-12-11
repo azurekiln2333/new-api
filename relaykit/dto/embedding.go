@@ -2,7 +2,6 @@ package dto
 
 import (
 	"net/http"
-	"strings"
 
 	kitutil "github.com/QuantumNous/new-api/relaykit/relayconvert/kitutil"
 	"github.com/QuantumNous/new-api/relaykit/types"
@@ -33,7 +32,16 @@ type EmbeddingRequest struct {
 }
 
 func (r *EmbeddingRequest) GetTokenCountMeta() *types.TokenCountMeta {
-	texts := r.ParseInput()
+return r.tokenCountMeta(true)
+}
+
+func (r *EmbeddingRequest) GetTokenCountMetaForEstimation() *types.TokenCountMeta {
+return r.tokenCountMeta(false)
+}
+
+func (r *EmbeddingRequest) tokenCountMeta(exact bool) *types.TokenCountMeta {
+	texts := tokenCountTexts{exact: exact}
+if exact { texts.append(r.ParseInput()...) }
 	var files []*types.FileMeta
 	// Chat-style parts count like chat message content: text parts as text,
 	// image and video parts as files.
@@ -48,7 +56,7 @@ func (r *EmbeddingRequest) GetTokenCountMeta() *types.TokenCountMeta {
 		}
 		switch part.Type {
 		case ContentTypeText:
-			texts = append(texts, part.Text)
+			texts.append(part.Text)
 		case ContentTypeImageURL:
 			if source := part.ToFileSource(); source != nil {
 				files = append(files, &types.FileMeta{FileType: types.FileTypeImage, Source: source, Detail: part.GetImageMedia().Detail})
@@ -61,7 +69,7 @@ func (r *EmbeddingRequest) GetTokenCountMeta() *types.TokenCountMeta {
 	}
 
 	return &types.TokenCountMeta{
-		CombineText: strings.Join(texts, "\n"),
+		CombineText: texts.join(),
 		Files:       files,
 	}
 }

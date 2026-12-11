@@ -72,6 +72,14 @@ type LatLng struct {
 }
 
 func (r *GeminiChatRequest) GetTokenCountMeta() *types.TokenCountMeta {
+return r.tokenCountMeta(true)
+}
+
+func (r *GeminiChatRequest) GetTokenCountMetaForEstimation() *types.TokenCountMeta {
+return r.tokenCountMeta(false)
+}
+
+func (r *GeminiChatRequest) tokenCountMeta(exact bool) *types.TokenCountMeta {
 	var files []*types.FileMeta = make([]*types.FileMeta, 0)
 
 	var maxTokens int
@@ -80,35 +88,37 @@ func (r *GeminiChatRequest) GetTokenCountMeta() *types.TokenCountMeta {
 		maxTokens = int(*r.GenerationConfig.MaxOutputTokens)
 	}
 
-	var inputTexts []string
+	inputTexts := tokenCountTexts{exact: exact}
 	if r.SystemInstructions != nil {
 		for _, part := range r.SystemInstructions.Parts {
 			if part.Text != "" {
-				inputTexts = append(inputTexts, part.Text)
+				inputTexts.append(part.Text)
 			}
 		}
 	}
 	for _, content := range r.Contents {
 		for _, part := range content.Parts {
 			if part.Text != "" {
-				inputTexts = append(inputTexts, part.Text)
+				inputTexts.append(part.Text)
 			}
 			// Function calls and responses replayed in agent loops are part of the prompt.
-			if part.FunctionCall != nil {
+			if exact && part.FunctionCall != nil {
 				args, _ := kitutil.Marshal(part.FunctionCall.Arguments)
-				inputTexts = append(inputTexts, part.FunctionCall.FunctionName, string(args))
+				inputTexts.append(part.FunctionCall.FunctionName, string(args))
 			}
 			mediaParts := []GeminiPart{part}
 			if part.FunctionResponse != nil {
-				inputTexts = append(inputTexts, part.FunctionResponse.Name)
+				inputTexts.append(part.FunctionResponse.Name)
 				// Count tool output as the text the model reads, not JSON-escaped.
+				if exact {
 				for _, key := range slices.Sorted(maps.Keys(part.FunctionResponse.Response)) {
 					if text, ok := part.FunctionResponse.Response[key].(string); ok {
-						inputTexts = append(inputTexts, text)
+						inputTexts.append(text)
 						continue
 					}
 					value, _ := kitutil.Marshal(part.FunctionResponse.Response[key])
-					inputTexts = append(inputTexts, string(value))
+					inputTexts.append(string(value))
+				}
 				}
 				// Multimodal function responses carry media such as agent screenshots.
 				var responseParts []GeminiPart
@@ -149,11 +159,11 @@ func (r *GeminiChatRequest) GetTokenCountMeta() *types.TokenCountMeta {
 			}
 		}
 	}
-	if len(r.Tools) > 0 {
-		inputTexts = append(inputTexts, string(r.Tools))
+	if exact && len(r.Tools) > 0 {
+		inputTexts.append(string(r.Tools))
 	}
 
-	inputText := strings.Join(inputTexts, "\n")
+	inputText := inputTexts.join()
 	return &types.TokenCountMeta{
 		CombineText: inputText,
 		Files:       files,

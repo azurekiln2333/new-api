@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
@@ -82,6 +83,8 @@ type ChannelMeta struct {
 type TokenCountMeta struct {
 	//promptTokens int
 	estimatePromptTokens int
+	reservationPromptTokens int
+	exactPromptTokens func() int
 }
 
 type RelayInfo struct {
@@ -888,9 +891,44 @@ func (info *RelayInfo) SetEstimatePromptTokens(promptTokens int) {
 		return
 	}
 	info.estimatePromptTokens = promptTokens
+	info.reservationPromptTokens = promptTokens
+	info.exactPromptTokens = nil
+}
+
+// SetPromptTokenEstimate separates the conservative reservation from billable
+// missing-usage input. The exact counter is request-owned and survives retries.
+func (info *RelayInfo) SetPromptTokenEstimate(reservation int, exact func() int) {
+	if info == nil {
+		return
+	}
+	info.reservationPromptTokens = reservation
+	info.estimatePromptTokens = 0
+	info.exactPromptTokens = sync.OnceValue(exact)
+}
+
+func (info *RelayInfo) GetReservationPromptTokens() int {
+	if info == nil {
+		return 0
+	}
+	if info.exactPromptTokens == nil {
+		return info.estimatePromptTokens
+	}
+	return info.reservationPromptTokens
 }
 
 func (info *RelayInfo) GetEstimatePromptTokens() int {
+	if info == nil {
+		return 0
+	}
+	if info.exactPromptTokens != nil {
+		return info.exactPromptTokens()
+	}
+	return info.estimatePromptTokens
+}
+
+// GetKnownPromptTokens supplies stream framing without starting a pending exact
+// count. Final accounting uses GetEstimatePromptTokens only when input is absent.
+func (info *RelayInfo) GetKnownPromptTokens() int {
 	if info == nil {
 		return 0
 	}

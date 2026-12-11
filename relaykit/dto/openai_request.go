@@ -181,28 +181,36 @@ func (r GeneralOpenAIRequest) MarshalJSON() ([]byte, error) {
 }
 
 func (r *GeneralOpenAIRequest) GetTokenCountMeta() *types.TokenCountMeta {
+return r.tokenCountMeta(true)
+}
+
+func (r *GeneralOpenAIRequest) GetTokenCountMetaForEstimation() *types.TokenCountMeta {
+return r.tokenCountMeta(false)
+}
+
+func (r *GeneralOpenAIRequest) tokenCountMeta(exact bool) *types.TokenCountMeta {
 	var tokenCountMeta types.TokenCountMeta
-	var texts = make([]string, 0)
+	texts := tokenCountTexts{exact: exact}
 	var fileMeta = make([]*types.FileMeta, 0)
 
-	if r.Prompt != nil {
+	if exact && r.Prompt != nil {
 		switch v := r.Prompt.(type) {
 		case string:
-			texts = append(texts, v)
+			texts.append(v)
 		case []any:
 			for _, item := range v {
 				if str, ok := item.(string); ok {
-					texts = append(texts, str)
+					texts.append(str)
 				}
 			}
 		default:
-			texts = append(texts, fmt.Sprintf("%v", r.Prompt))
+			texts.append(fmt.Sprintf("%v", r.Prompt))
 		}
 	}
 
-	if r.Input != nil {
+	if exact && r.Input != nil {
 		inputs := r.ParseInput()
-		texts = append(texts, inputs...)
+		texts.append(inputs...)
 	}
 
 	maxTokens := lo.FromPtrOr(r.MaxTokens, uint(0))
@@ -216,7 +224,7 @@ func (r *GeneralOpenAIRequest) GetTokenCountMeta() *types.TokenCountMeta {
 	var dynamicTools []ToolCallRequest
 	for _, message := range r.Messages {
 		tokenCountMeta.MessagesCount++
-		texts = append(texts, message.Role)
+		texts.append(message.Role)
 		if len(message.Tools) > 0 {
 			// Kimi K3 dynamic tool loading: tools declared on a message are
 			// visible to the model and are counted like top-level tools.
@@ -228,7 +236,7 @@ func (r *GeneralOpenAIRequest) GetTokenCountMeta() *types.TokenCountMeta {
 		if message.Content != nil {
 			if message.Name != nil {
 				tokenCountMeta.NameCount++
-				texts = append(texts, *message.Name)
+				texts.append(*message.Name)
 			}
 			arrayContent := message.ParseContent()
 			for _, m := range arrayContent {
@@ -250,17 +258,19 @@ func (r *GeneralOpenAIRequest) GetTokenCountMeta() *types.TokenCountMeta {
 					}
 					fileMeta = append(fileMeta, meta)
 				} else if m.Type == ContentTypeText {
-					texts = append(texts, m.Text)
+					texts.append(m.Text)
 				}
 			}
 		}
 		// Assistant tool calls replayed in agent loops are part of the prompt.
+		if exact {
 		for _, toolCall := range message.ParseToolCalls() {
 			if len(toolCall.Custom) > 0 {
-				texts = append(texts, string(toolCall.Custom))
+				texts.append(string(toolCall.Custom))
 				continue
 			}
-			texts = append(texts, toolCall.Function.Name, toolCall.Function.Arguments)
+			texts.append(toolCall.Function.Name, toolCall.Function.Arguments)
+		}
 		}
 	}
 
@@ -270,23 +280,26 @@ func (r *GeneralOpenAIRequest) GetTokenCountMeta() *types.TokenCountMeta {
 	}
 	for _, tool := range tools {
 		tokenCountMeta.ToolsCount++
-		if len(tool.Custom) > 0 {
-			texts = append(texts, string(tool.Custom))
+		if !exact {
 			continue
 		}
-		texts = append(texts, tool.Function.Name)
+		if len(tool.Custom) > 0 {
+			texts.append(string(tool.Custom))
+			continue
+		}
+		texts.append(tool.Function.Name)
 		if tool.Function.Description != "" {
-			texts = append(texts, tool.Function.Description)
+			texts.append(tool.Function.Description)
 		}
 		if tool.Function.Parameters != nil {
 			parameters, _ := kitutil.Marshal(tool.Function.Parameters)
-			texts = append(texts, string(parameters))
+			texts.append(string(parameters))
 		}
 	}
 	//toolTokens := CountTokenInput(countStr, request.Model)
 	//tkm += 8
 	//tkm += toolTokens
-	tokenCountMeta.CombineText = strings.Join(texts, "\n")
+	tokenCountMeta.CombineText = texts.join()
 	tokenCountMeta.Files = fileMeta
 	return &tokenCountMeta
 }
@@ -1131,11 +1144,19 @@ func (r OpenAIResponsesRequest) MarshalJSON() ([]byte, error) {
 }
 
 func (r *OpenAIResponsesRequest) GetTokenCountMeta() *types.TokenCountMeta {
+return r.tokenCountMeta(true)
+}
+
+func (r *OpenAIResponsesRequest) GetTokenCountMetaForEstimation() *types.TokenCountMeta {
+return r.tokenCountMeta(false)
+}
+
+func (r *OpenAIResponsesRequest) tokenCountMeta(exact bool) *types.TokenCountMeta {
 	var fileMeta = make([]*types.FileMeta, 0)
-	var texts = make([]string, 0)
+	texts := tokenCountTexts{exact: exact}
 
 	if r.Input != nil {
-		inputs := r.ParseInput()
+		inputs := r.parseInput(exact)
 		for _, input := range inputs {
 			if input.Type == "input_image" {
 				if input.ImageUrl != "" {
@@ -1153,42 +1174,42 @@ func (r *OpenAIResponsesRequest) GetTokenCountMeta() *types.TokenCountMeta {
 					})
 				}
 			} else {
-				texts = append(texts, input.Text)
+				texts.append(input.Text)
 			}
 		}
 	}
 
-	if len(r.Instructions) > 0 {
+	if exact && len(r.Instructions) > 0 {
 		var instructions string
 		if kitutil.GetJsonType(r.Instructions) == "string" && kitutil.Unmarshal(r.Instructions, &instructions) == nil {
-			texts = append(texts, instructions)
+			texts.append(instructions)
 		} else {
-			texts = append(texts, string(r.Instructions))
+			texts.append(string(r.Instructions))
 		}
 	}
 
-	if len(r.Metadata) > 0 {
-		texts = append(texts, string(r.Metadata))
+	if exact && len(r.Metadata) > 0 {
+		texts.append(string(r.Metadata))
 	}
 
-	if len(r.Text) > 0 {
-		texts = append(texts, string(r.Text))
+	if exact && len(r.Text) > 0 {
+		texts.append(string(r.Text))
 	}
 
-	if len(r.ToolChoice) > 0 {
-		texts = append(texts, string(r.ToolChoice))
+	if exact && len(r.ToolChoice) > 0 {
+		texts.append(string(r.ToolChoice))
 	}
 
-	if len(r.Prompt) > 0 {
-		texts = append(texts, string(r.Prompt))
+	if exact && len(r.Prompt) > 0 {
+		texts.append(string(r.Prompt))
 	}
 
-	if len(r.Tools) > 0 {
-		texts = append(texts, string(r.Tools))
+	if exact && len(r.Tools) > 0 {
+		texts.append(string(r.Tools))
 	}
 
 	return &types.TokenCountMeta{
-		CombineText: strings.Join(texts, "\n"),
+		CombineText: texts.join(),
 		Files:       fileMeta,
 		MaxTokens:   int(lo.FromPtrOr(r.MaxOutputTokens, uint(0))),
 	}
@@ -1245,6 +1266,10 @@ type MediaInput struct {
 //     supported types: input_text, output_text, input_image, input_file
 //   - tool-call items contribute their name, arguments or input, and output as input_text
 func (r *OpenAIResponsesRequest) ParseInput() []MediaInput {
+	return r.parseInput(true)
+}
+
+func (r *OpenAIResponsesRequest) parseInput(exact bool) []MediaInput {
 	if r.Input == nil {
 		return nil
 	}
@@ -1257,6 +1282,9 @@ func (r *OpenAIResponsesRequest) ParseInput() []MediaInput {
 	// 	return inputs
 	// }
 	if kitutil.GetJsonType(r.Input) == "string" {
+		if !exact {
+			return nil
+		}
 		var str string
 		_ = kitutil.Unmarshal(r.Input, &str)
 		mediaInputs = append(mediaInputs, MediaInput{Type: "input_text", Text: str})
@@ -1277,11 +1305,11 @@ func (r *OpenAIResponsesRequest) ParseInput() []MediaInput {
 			case "function_call_output", "custom_tool_call_output", "local_shell_call_output":
 				content = input.Output
 			}
-			if input.Name != "" {
+			if exact && input.Name != "" {
 				mediaInputs = append(mediaInputs, MediaInput{Type: "input_text", Text: input.Name})
 			}
 
-			if kitutil.GetJsonType(content) == "string" {
+			if exact && kitutil.GetJsonType(content) == "string" {
 				var str string
 				_ = kitutil.Unmarshal(content, &str)
 				mediaInputs = append(mediaInputs, MediaInput{Type: "input_text", Text: str})
@@ -1309,6 +1337,9 @@ func (r *OpenAIResponsesRequest) ParseInput() []MediaInput {
 					}
 					switch typeVal {
 					case "input_text", "output_text":
+						if !exact {
+							continue
+						}
 						text, _ := item["text"].(string)
 						mediaInputs = append(mediaInputs, MediaInput{Type: "input_text", Text: text})
 					case "input_image":
