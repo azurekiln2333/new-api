@@ -3000,9 +3000,13 @@ it('R38 keeps failed-sample Retry actionable while a sibling runs and shows the 
   expect(
     await within(sample).findByText('fingerprint sample cannot be retried')
   ).toBeVisible()
-  expect(within(sample).getByRole('button', { name: /retry sample/i })).toBeVisible()
   expect(
-    within(screen.getByRole('region', { name: /^challenge 3$/i })).getByText('Running')
+    within(sample).getByRole('button', { name: /retry sample/i })
+  ).toBeVisible()
+  expect(
+    within(screen.getByRole('region', { name: /^challenge 3$/i })).getByText(
+      'Running'
+    )
   ).toBeVisible()
   expect(retryChannelFingerprintProbe).toHaveBeenCalledWith(
     7,
@@ -3025,7 +3029,10 @@ it('R38 restores a failed sample after a cold page remount and retries its origi
   const initial = retryableJob()
   startChannelFingerprint.mockResolvedValue(initial)
   getChannelFingerprint.mockResolvedValue(initial)
-  getChannelFingerprintPreview.mockResolvedValue({ preview: { ...preview, expires_at: Date.now() + 60_000 }, job: initial })
+  getChannelFingerprintPreview.mockResolvedValue({
+    preview: { ...preview, expires_at: Date.now() + 60_000 },
+    job: initial,
+  })
   retryChannelFingerprintProbe.mockResolvedValue(initial)
   const user = userEvent.setup()
   renderPage()
@@ -3043,10 +3050,14 @@ it('R38 restores a failed sample after a cold page remount and retries its origi
   client.clear()
   renderPage()
   const sample = await screen.findByRole('region', { name: /^challenge 2$/i })
-  const retry = await within(sample).findByRole('button', { name: /retry sample/i })
+  const retry = await within(sample).findByRole('button', {
+    name: /retry sample/i,
+  })
   expect(retry).toBeVisible()
   await user.click(retry)
-  await waitFor(() => expect(retryChannelFingerprintProbe).toHaveBeenCalledTimes(1))
+  await waitFor(() =>
+    expect(retryChannelFingerprintProbe).toHaveBeenCalledTimes(1)
+  )
   expect(retryChannelFingerprintProbe).toHaveBeenCalledWith(
     7,
     initial.id,
@@ -3066,34 +3077,43 @@ it('R38 restores a failed sample after a cold page remount and retries its origi
 })
 
 it.each([
-  { reason: 'fingerprint retry budget is exhausted', tokens: 24000, attempt: 1 },
+  {
+    reason: 'fingerprint retry budget is exhausted',
+    tokens: 24000,
+    attempt: 1,
+  },
   { reason: 'fingerprint sample cannot be retried', tokens: 600, attempt: 2 },
-])('R38 explains the retained failed-sample Retry refusal: $reason', async ({ reason, tokens, attempt }) => {
-  getChannelOptions.mockResolvedValue(channels)
-  const initial = retryableJob({ tokens_used: tokens })
-  initial.probes[1] = {
-    ...initial.probes[1],
-    attempt,
-    retry_allowed: false,
+])(
+  'R38 explains the retained failed-sample Retry refusal: $reason',
+  async ({ reason, tokens, attempt }) => {
+    getChannelOptions.mockResolvedValue(channels)
+    const initial = retryableJob({ tokens_used: tokens })
+    initial.probes[1] = {
+      ...initial.probes[1],
+      attempt,
+      retry_allowed: false,
+    }
+    Object.assign(initial.probes[1], { retry_reason: reason })
+    startChannelFingerprint.mockResolvedValue(initial)
+    const user = userEvent.setup()
+    renderPage()
+    await user.click(screen.getByRole('combobox', { name: /^channel$/i }))
+    await user.click(
+      await screen.findByRole('option', { name: '#7 channel-seven' })
+    )
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: /start check/i })).toBeEnabled()
+    )
+    await user.click(screen.getByRole('button', { name: /start check/i }))
+    await screen.findByText('preserved answer 1')
+    const sample = screen.getByRole('region', { name: /^challenge 2$/i })
+    expect(
+      within(sample).getByRole('button', { name: /retry sample/i })
+    ).toBeVisible()
+    expect(within(sample).getByText(reason)).toBeVisible()
+    expect(retryChannelFingerprintProbe).not.toHaveBeenCalled()
   }
-  Object.assign(initial.probes[1], { retry_reason: reason })
-  startChannelFingerprint.mockResolvedValue(initial)
-  const user = userEvent.setup()
-  renderPage()
-  await user.click(screen.getByRole('combobox', { name: /^channel$/i }))
-  await user.click(
-    await screen.findByRole('option', { name: '#7 channel-seven' })
-  )
-  await waitFor(() =>
-    expect(screen.getByRole('button', { name: /start check/i })).toBeEnabled()
-  )
-  await user.click(screen.getByRole('button', { name: /start check/i }))
-  await screen.findByText('preserved answer 1')
-  const sample = screen.getByRole('region', { name: /^challenge 2$/i })
-  expect(within(sample).getByRole('button', { name: /retry sample/i })).toBeVisible()
-  expect(within(sample).getByText(reason)).toBeVisible()
-  expect(retryChannelFingerprintProbe).not.toHaveBeenCalled()
-})
+)
 
 it('R39 scores a pasted reply for its exact preview sample before Start and labels its manual source without paid work', async () => {
   getChannelOptions.mockResolvedValue(channels)
@@ -3114,7 +3134,7 @@ it('R39 scores a pasted reply for its exact preview sample before Start and labe
       max_tokens: 0,
       attempt: 0,
       retry_allowed: false,
-      source: index === 1 ? 'manual' as const : undefined,
+      source: index === 1 ? ('manual' as const) : undefined,
       output: index === 1 ? text : undefined,
     })),
   })
@@ -3127,7 +3147,9 @@ it('R39 scores a pasted reply for its exact preview sample before Start and labe
   )
   await screen.findByText('actual prompt two')
   const sample = screen.getByRole('region', { name: /^challenge 2$/i })
-  await user.click(within(sample).getByRole('button', { name: /^paste reply$/i }))
+  await user.click(
+    within(sample).getByRole('button', { name: /^paste reply$/i })
+  )
   const dialog = await screen.findByRole('dialog', { name: /^paste reply$/i })
   expect(within(dialog).getByText('actual prompt two')).toBeVisible()
   const reply = within(dialog).getByRole('textbox', { name: /^reply$/i })
@@ -3136,7 +3158,9 @@ it('R39 scores a pasted reply for its exact preview sample before Start and labe
   await user.click(reply)
   await user.paste(text)
   await user.click(score)
-  await waitFor(() => expect(submitChannelFingerprintReply).toHaveBeenCalledTimes(1))
+  await waitFor(() =>
+    expect(submitChannelFingerprintReply).toHaveBeenCalledTimes(1)
+  )
   expect(submitChannelFingerprintReply).toHaveBeenCalledWith(
     7,
     {
@@ -3150,7 +3174,9 @@ it('R39 scores a pasted reply for its exact preview sample before Start and labe
     expect.any(AbortSignal)
   )
   expect(await within(sample).findByText('Manually entered')).toBeVisible()
-  expect(within(sample).getByText(text, { normalizer: (value) => value })).toBeVisible()
+  expect(
+    within(sample).getByText(text, { normalizer: (value) => value })
+  ).toBeVisible()
   expect(within(sample).getByText('Parsed numbers: 8')).toBeVisible()
   expect(startChannelFingerprint).not.toHaveBeenCalled()
   expect(retryChannelFingerprintProbe).not.toHaveBeenCalled()
@@ -3175,12 +3201,16 @@ it('R39 retains a rejected manual draft and lets Cancel leave the previous paid 
   await user.click(screen.getByRole('button', { name: /start check/i }))
   await screen.findByText('preserved answer 1')
   const sample = screen.getByRole('region', { name: /^challenge 1$/i })
-  await user.click(within(sample).getByRole('button', { name: /^paste reply$/i }))
+  await user.click(
+    within(sample).getByRole('button', { name: /^paste reply$/i })
+  )
   const dialog = await screen.findByRole('dialog', { name: /^paste reply$/i })
   const reply = within(dialog).getByRole('textbox', { name: /^reply$/i })
   await user.clear(reply)
   await user.type(reply, '300 7 298 9')
-  await user.click(within(dialog).getByRole('button', { name: /^score reply$/i }))
+  await user.click(
+    within(dialog).getByRole('button', { name: /^score reply$/i })
+  )
   expect(await within(dialog).findByRole('alert')).toHaveTextContent(
     'fingerprint preview is unavailable or expired'
   )
@@ -3197,40 +3227,72 @@ it('R39 retains a rejected manual draft and lets Cancel leave the previous paid 
 it.each([
   { label: 'blank', text: '   \n  ' },
   { label: 'over the retained text bound', text: '界'.repeat(4097) },
-])('R39 rejects a $label pasted reply without changing a sample or sending work', async ({ text }) => {
-  getChannelOptions.mockResolvedValue(channels)
-  const user = userEvent.setup()
-  renderPage()
-  await user.click(screen.getByRole('combobox', { name: /^channel$/i }))
-  await user.click(
-    await screen.findByRole('option', { name: '#7 channel-seven' })
-  )
-  await screen.findByText('actual prompt one')
-  const sample = screen.getByRole('region', { name: /^challenge 1$/i })
-  await user.click(within(sample).getByRole('button', { name: /^paste reply$/i }))
-  const dialog = await screen.findByRole('dialog', { name: /^paste reply$/i })
-  const reply = within(dialog).getByRole('textbox', { name: /^reply$/i })
-  fireEvent.change(reply, { target: { value: text } })
-  const score = within(dialog).getByRole('button', { name: /^score reply$/i })
-  expect(score).toBeDisabled()
-  await user.click(score)
-  expect(submitChannelFingerprintReply).not.toHaveBeenCalled()
-  expect(startChannelFingerprint).not.toHaveBeenCalled()
-  expect(retryChannelFingerprintProbe).not.toHaveBeenCalled()
-})
+])(
+  'R39 rejects a $label pasted reply without changing a sample or sending work',
+  async ({ text }) => {
+    getChannelOptions.mockResolvedValue(channels)
+    const user = userEvent.setup()
+    renderPage()
+    await user.click(screen.getByRole('combobox', { name: /^channel$/i }))
+    await user.click(
+      await screen.findByRole('option', { name: '#7 channel-seven' })
+    )
+    await screen.findByText('actual prompt one')
+    const sample = screen.getByRole('region', { name: /^challenge 1$/i })
+    await user.click(
+      within(sample).getByRole('button', { name: /^paste reply$/i })
+    )
+    const dialog = await screen.findByRole('dialog', { name: /^paste reply$/i })
+    const reply = within(dialog).getByRole('textbox', { name: /^reply$/i })
+    fireEvent.change(reply, { target: { value: text } })
+    const score = within(dialog).getByRole('button', { name: /^score reply$/i })
+    expect(score).toBeDisabled()
+    await user.click(score)
+    expect(submitChannelFingerprintReply).not.toHaveBeenCalled()
+    expect(startChannelFingerprint).not.toHaveBeenCalled()
+    expect(retryChannelFingerprintProbe).not.toHaveBeenCalled()
+  }
+)
 
 it('R40 separates the top-match summary from numbered candidates without changing the scorer order', async () => {
   getChannelOptions.mockResolvedValue(channels)
   const ranked = retryableJob({
     state: 'completed',
     analysis: {
-      Decision: 'scored', Prediction: 'qwen3.8-27b', PredictionName: 'Qwen 3.8 27B',
-      Family: 'qwen', FamilyName: 'Qwen', Probability: null, UsedOutputs: 3,
-      Reason: 'Confidence requires calibration.', BankVersion: 'pinned-bank',
+      Decision: 'scored',
+      Prediction: 'qwen3.8-27b',
+      PredictionName: 'Qwen 3.8 27B',
+      Family: 'qwen',
+      FamilyName: 'Qwen',
+      Probability: null,
+      UsedOutputs: 3,
+      Reason: 'Confidence requires calibration.',
+      BankVersion: 'pinned-bank',
       Results: [
-        { Model: 'qwen3.8-27b', DisplayName: 'Qwen 3.8 27B', Family: 'qwen', FamilyName: 'Qwen', Score: 0.8, Probability: null },
-        { Model: 'gpt-4.1', DisplayName: 'GPT-4.1', Family: 'openai', FamilyName: 'OpenAI', Score: 0.7, Probability: null },
-        { Model: 'claude-sonnet-4', DisplayName: 'Claude Sonnet 4', Family: 'claude', FamilyName: 'Claude', Score: 0.6, Probability: null },
+        {
+          Model: 'qwen3.8-27b',
+          DisplayName: 'Qwen 3.8 27B',
+          Family: 'qwen',
+          FamilyName: 'Qwen',
+          Score: 0.8,
+          Probability: null,
+        },
+        {
+          Model: 'gpt-4.1',
+          DisplayName: 'GPT-4.1',
+          Family: 'openai',
+          FamilyName: 'OpenAI',
+          Score: 0.7,
+          Probability: null,
+        },
+        {
+          Model: 'claude-sonnet-4',
+          DisplayName: 'Claude Sonnet 4',
+          Family: 'claude',
+          FamilyName: 'Claude',
+          Score: 0.6,
+          Probability: null,
+        },
       ],
     },
   })
@@ -3247,22 +3309,47 @@ it('R40 separates the top-match summary from numbered candidates without changin
   await user.click(screen.getByRole('button', { name: /start check/i }))
   const result = await screen.findByRole('region', { name: /^result$/i })
   const summary = within(result).getByRole('group', { name: /^top match$/i })
-  expect(within(summary).getByRole('heading', { name: 'Qwen 3.8 27B' })).toBeVisible()
-  expect(within(summary).getByRole('img', { name: 'Qwen 3.8 27B' })).toBeVisible()
+  expect(
+    within(summary).getByRole('heading', { name: 'Qwen 3.8 27B' })
+  ).toBeVisible()
+  expect(
+    within(summary).getByRole('img', { name: 'Qwen 3.8 27B' })
+  ).toBeVisible()
   expect(within(summary).getByText('Confidence unavailable')).toBeVisible()
-  expect(within(summary).getByText('Not matched', { exact: true })).toBeVisible()
-  const candidates = within(result).getByRole('list', { name: /^closest matches$/i })
+  expect(
+    within(summary).getByText('Not matched', { exact: true })
+  ).toBeVisible()
+  const candidates = within(result).getByRole('list', {
+    name: /^closest matches$/i,
+  })
   const rows = within(candidates).getAllByRole('listitem')
   expect(rows).toHaveLength(3)
   for (const [index, candidate] of (ranked.analysis?.Results ?? []).entries()) {
-    expect(within(rows[index]).getByText(String(index + 1), { exact: true })).toBeVisible()
-    expect(within(rows[index]).getByText(candidate.DisplayName, { exact: true })).toBeVisible()
-    expect(within(rows[index]).getByText(`score ${candidate.Score.toFixed(3)} (uncalibrated)`)).toBeVisible()
+    expect(
+      within(rows[index]).getByText(String(index + 1), { exact: true })
+    ).toBeVisible()
+    expect(
+      within(rows[index]).getByText(candidate.DisplayName, { exact: true })
+    ).toBeVisible()
+    expect(
+      within(rows[index]).getByText(
+        `score ${candidate.Score.toFixed(3)} (uncalibrated)`
+      )
+    ).toBeVisible()
   }
-  expect(summary.compareDocumentPosition(candidates) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+  expect(
+    summary.compareDocumentPosition(candidates) &
+      Node.DOCUMENT_POSITION_FOLLOWING
+  ).toBeTruthy()
   const strip = screen.getByRole('group', { name: /^samples$/i })
-  expect(strip.compareDocumentPosition(result) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
-  expect(candidates.compareDocumentPosition(screen.getByRole('region', { name: /^challenge 2$/i })) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+  expect(
+    strip.compareDocumentPosition(result) & Node.DOCUMENT_POSITION_FOLLOWING
+  ).toBeTruthy()
+  expect(
+    candidates.compareDocumentPosition(
+      screen.getByRole('region', { name: /^challenge 2$/i })
+    ) & Node.DOCUMENT_POSITION_FOLLOWING
+  ).toBeTruthy()
   expect(screen.getByRole('region', { name: /^challenge 2$/i })).toBeVisible()
   expect(screen.getByRole('button', { name: /retry sample/i })).toBeVisible()
   expect(screen.getByText('bank-digest')).toBeVisible()
@@ -3271,15 +3358,32 @@ it('R40 separates the top-match summary from numbered candidates without changin
 
 it('R40 shows an explicit zero top-match probability instead of replacing it with an unavailable confidence', async () => {
   getChannelOptions.mockResolvedValue(channels)
-  startChannelFingerprint.mockResolvedValue(retryableJob({
-    state: 'completed',
-    analysis: {
-      Decision: 'scored', Prediction: 'gpt-4.1', PredictionName: 'GPT-4.1',
-      Family: 'openai', FamilyName: 'OpenAI', Probability: 0, UsedOutputs: 3,
-      Reason: '', BankVersion: 'pinned-bank',
-      Results: [{ Model: 'gpt-4.1', DisplayName: 'GPT-4.1', Family: 'openai', FamilyName: 'OpenAI', Score: 0.4, Probability: 0 }],
-    },
-  }))
+  startChannelFingerprint.mockResolvedValue(
+    retryableJob({
+      state: 'completed',
+      analysis: {
+        Decision: 'scored',
+        Prediction: 'gpt-4.1',
+        PredictionName: 'GPT-4.1',
+        Family: 'openai',
+        FamilyName: 'OpenAI',
+        Probability: 0,
+        UsedOutputs: 3,
+        Reason: '',
+        BankVersion: 'pinned-bank',
+        Results: [
+          {
+            Model: 'gpt-4.1',
+            DisplayName: 'GPT-4.1',
+            Family: 'openai',
+            FamilyName: 'OpenAI',
+            Score: 0.4,
+            Probability: 0,
+          },
+        ],
+      },
+    })
+  )
   const user = userEvent.setup()
   renderPage()
   await user.click(screen.getByRole('combobox', { name: /^channel$/i }))
@@ -3293,29 +3397,53 @@ it('R40 shows an explicit zero top-match probability instead of replacing it wit
   const result = await screen.findByRole('region', { name: /^result$/i })
   const summary = within(result).getByRole('group', { name: /^top match$/i })
   expect(within(summary).getByText('0.0%')).toBeVisible()
-  expect(within(summary).queryByText('Confidence unavailable')).not.toBeInTheDocument()
+  expect(
+    within(summary).queryByText('Confidence unavailable')
+  ).not.toBeInTheDocument()
 })
 
 it('R39 aborts a pending pasted reply when the account changes and ignores its late scoring result', async () => {
   getChannelOptions.mockResolvedValue(channels)
   let finish!: (job: FingerprintJob) => void
-  submitChannelFingerprintReply.mockReturnValue(new Promise<FingerprintJob>((resolve) => { finish = resolve }))
+  submitChannelFingerprintReply.mockReturnValue(
+    new Promise<FingerprintJob>((resolve) => {
+      finish = resolve
+    })
+  )
   const user = userEvent.setup()
   renderPage()
   await user.click(screen.getByRole('combobox', { name: /^channel$/i }))
-  await user.click(await screen.findByRole('option', { name: '#7 channel-seven' }))
+  await user.click(
+    await screen.findByRole('option', { name: '#7 channel-seven' })
+  )
   await screen.findByText('actual prompt one')
-  await user.click(within(screen.getByRole('region', { name: /^challenge 1$/i })).getByRole('button', { name: /^paste reply$/i }))
+  await user.click(
+    within(screen.getByRole('region', { name: /^challenge 1$/i })).getByRole(
+      'button',
+      { name: /^paste reply$/i }
+    )
+  )
   const dialog = await screen.findByRole('dialog', { name: /^paste reply$/i })
-  await user.type(within(dialog).getByRole('textbox', { name: /^reply$/i }), '300 7 298 9')
-  await user.click(within(dialog).getByRole('button', { name: /^score reply$/i }))
-  await waitFor(() => expect(submitChannelFingerprintReply).toHaveBeenCalledTimes(1))
+  await user.type(
+    within(dialog).getByRole('textbox', { name: /^reply$/i }),
+    '300 7 298 9'
+  )
+  await user.click(
+    within(dialog).getByRole('button', { name: /^score reply$/i })
+  )
+  await waitFor(() =>
+    expect(submitChannelFingerprintReply).toHaveBeenCalledTimes(1)
+  )
   const signal = submitChannelFingerprintReply.mock.calls[0][2] as AbortSignal
   act(() => useAuthStore.getState().auth.setUser({ ...adminUser, id: 2 }))
   expect(signal.aborted).toBe(true)
-  await act(async () => { finish(retryableJob({ id: 'obsolete-manual-result' })) })
+  await act(async () => {
+    finish(retryableJob({ id: 'obsolete-manual-result' }))
+  })
   expect(screen.queryByText('preserved answer 1')).not.toBeInTheDocument()
-  expect(screen.queryByRole('dialog', { name: /^paste reply$/i })).not.toBeInTheDocument()
+  expect(
+    screen.queryByRole('dialog', { name: /^paste reply$/i })
+  ).not.toBeInTheDocument()
   expect(screen.getByRole('button', { name: /start check/i })).toBeDisabled()
   expect(startChannelFingerprint).not.toHaveBeenCalled()
 })
@@ -3327,13 +3455,21 @@ it('R38 recovery read failure keeps Start blocked and allows an explicit retry w
   const user = userEvent.setup()
   renderPage()
   await user.click(screen.getByRole('combobox', { name: /^channel$/i }))
-  await user.click(await screen.findByRole('option', { name: '#7 channel-seven' }))
-  await waitFor(() => expect(screen.getByRole('button', { name: /start check/i })).toBeEnabled())
+  await user.click(
+    await screen.findByRole('option', { name: '#7 channel-seven' })
+  )
+  await waitFor(() =>
+    expect(screen.getByRole('button', { name: /start check/i })).toBeEnabled()
+  )
   await user.click(screen.getByRole('button', { name: /start check/i }))
   await screen.findByText('preserved answer 1')
   const previewCalls = previewChannelFingerprint.mock.calls.length
-  getChannelFingerprintPreview.mockRejectedValueOnce(new Error('recovery unavailable'))
-    .mockResolvedValue({ preview: { ...preview, expires_at: Date.now() + 60_000 }, job: initial })
+  getChannelFingerprintPreview
+    .mockRejectedValueOnce(new Error('recovery unavailable'))
+    .mockResolvedValue({
+      preview: { ...preview, expires_at: Date.now() + 60_000 },
+      job: initial,
+    })
   cleanup()
   client.clear()
   renderPage()
@@ -3343,8 +3479,14 @@ it('R38 recovery read failure keeps Start blocked and allows an explicit retry w
   expect(await screen.findByText('preserved answer 1')).toBeVisible()
   expect(startChannelFingerprint).toHaveBeenCalledTimes(1)
   expect(previewChannelFingerprint).toHaveBeenCalledTimes(previewCalls)
-  const stored = Array.from({ length: window.sessionStorage.length }, (_, index) => window.sessionStorage.getItem(window.sessionStorage.key(index) ?? '')).join('')
-  expect(stored).not.toMatch(/actual prompt|preserved answer|access_token|refresh_token/)
+  const stored = Array.from(
+    { length: window.sessionStorage.length },
+    (_, index) =>
+      window.sessionStorage.getItem(window.sessionStorage.key(index) ?? '')
+  ).join('')
+  expect(stored).not.toMatch(
+    /actual prompt|preserved answer|access_token|refresh_token/
+  )
 })
 
 it.each(['model', 'Key binding', 'prompt', 'job channel'] as const)(
@@ -3356,24 +3498,44 @@ it.each(['model', 'Key binding', 'prompt', 'job channel'] as const)(
     const user = userEvent.setup()
     renderPage()
     await user.click(screen.getByRole('combobox', { name: /^channel$/i }))
-    await user.click(await screen.findByRole('option', { name: '#7 channel-seven' }))
-    await waitFor(() => expect(screen.getByRole('button', { name: /start check/i })).toBeEnabled())
+    await user.click(
+      await screen.findByRole('option', { name: '#7 channel-seven' })
+    )
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: /start check/i })).toBeEnabled()
+    )
     await user.click(screen.getByRole('button', { name: /start check/i }))
     await screen.findByText('preserved answer 1')
     const previewCalls = previewChannelFingerprint.mock.calls.length
     const saved = { ...preview, expires_at: Date.now() + 60_000 }
     let restoredPreview: FingerprintPreview = saved
     let restoredJob = initial
-    if (mismatch === 'model') restoredPreview = { ...saved, model: 'other-model' }
-    if (mismatch === 'Key binding') restoredPreview = { ...saved, key_entry_id: '41', expected_rev: 1, key_index: 0 }
-    if (mismatch === 'prompt') restoredPreview = { ...saved, probes: saved.probes.map((sample, index) => index === 0 ? { ...sample, prompt: '' } : sample) }
+    if (mismatch === 'model')
+      restoredPreview = { ...saved, model: 'other-model' }
+    if (mismatch === 'Key binding')
+      restoredPreview = {
+        ...saved,
+        key_entry_id: '41',
+        expected_rev: 1,
+        key_index: 0,
+      }
+    if (mismatch === 'prompt')
+      restoredPreview = {
+        ...saved,
+        probes: saved.probes.map((sample, index) =>
+          index === 0 ? { ...sample, prompt: '' } : sample
+        ),
+      }
     if (mismatch === 'job channel') restoredJob = { ...initial, channel_id: 8 }
-    getChannelFingerprintPreview.mockResolvedValueOnce({ preview: restoredPreview, job: restoredJob })
+    getChannelFingerprintPreview
+      .mockResolvedValueOnce({ preview: restoredPreview, job: restoredJob })
       .mockResolvedValue({ preview: saved, job: initial })
     cleanup()
     client.clear()
     renderPage()
-    expect(await screen.findByText('fingerprint preview is unavailable or expired')).toBeVisible()
+    expect(
+      await screen.findByText('fingerprint preview is unavailable or expired')
+    ).toBeVisible()
     expect(screen.queryByText('preserved answer 1')).not.toBeInTheDocument()
     expect(screen.getByRole('button', { name: /start check/i })).toBeDisabled()
     await user.click(screen.getByRole('button', { name: /^retry$/i }))
@@ -3385,30 +3547,76 @@ it.each(['model', 'Key binding', 'prompt', 'job channel'] as const)(
 
 it('R38 restores an off-page Key without losing earlier Key picker pages', async () => {
   getChannelOptions.mockResolvedValue(channels)
-  getFingerprintChannel.mockResolvedValue({ ...fingerprintChannel, is_multi_key: true, auto_models: fingerprintChannel.models })
-  const selectedKey = { id: '53', rev: 4, index: 100, status: 1, key_preview: 'sk-…page-three', scope_mode: 'all' as const }
-  getFingerprintKeys.mockImplementation(async (_channel: number, page: number) => ({
-    page, total_pages: 3, revision: 9, keys: page === 3 ? [selectedKey] : [],
-  }))
+  getFingerprintChannel.mockResolvedValue({
+    ...fingerprintChannel,
+    is_multi_key: true,
+    auto_models: fingerprintChannel.models,
+  })
+  const selectedKey = {
+    id: '53',
+    rev: 4,
+    index: 100,
+    status: 1,
+    key_preview: 'sk-…page-three',
+    scope_mode: 'all' as const,
+  }
+  getFingerprintKeys.mockImplementation(
+    async (_channel: number, page: number) => ({
+      page,
+      total_pages: 3,
+      revision: 9,
+      keys: page === 3 ? [selectedKey] : [],
+    })
+  )
   const initial = retryableJob()
   startChannelFingerprint.mockResolvedValue(initial)
   const user = userEvent.setup()
   renderPage()
   await user.click(screen.getByRole('combobox', { name: /^channel$/i }))
-  await user.click(await screen.findByRole('option', { name: '#7 channel-seven' }))
-  await waitFor(() => expect(screen.getByRole('button', { name: /^load more$/i })).toBeEnabled())
+  await user.click(
+    await screen.findByRole('option', { name: '#7 channel-seven' })
+  )
+  await waitFor(() =>
+    expect(screen.getByRole('button', { name: /^load more$/i })).toBeEnabled()
+  )
   await user.click(screen.getByRole('button', { name: /^load more$/i }))
-  await waitFor(() => expect(getFingerprintKeys).toHaveBeenCalledWith(7, 2, expect.any(AbortSignal)))
-  await waitFor(() => expect(screen.getByRole('button', { name: /^load more$/i })).toBeEnabled())
+  await waitFor(() =>
+    expect(getFingerprintKeys).toHaveBeenCalledWith(
+      7,
+      2,
+      expect.any(AbortSignal)
+    )
+  )
+  await waitFor(() =>
+    expect(screen.getByRole('button', { name: /^load more$/i })).toBeEnabled()
+  )
   await user.click(screen.getByRole('button', { name: /^load more$/i }))
-  await waitFor(() => expect(getFingerprintKeys).toHaveBeenCalledWith(7, 3, expect.any(AbortSignal)))
+  await waitFor(() =>
+    expect(getFingerprintKeys).toHaveBeenCalledWith(
+      7,
+      3,
+      expect.any(AbortSignal)
+    )
+  )
   const keyControl = screen.getByRole('combobox', { name: /^tested key$/i })
   await user.click(keyControl)
-  await user.click(await screen.findByRole('option', { name: /101 · sk-…page-three/ }))
-  await waitFor(() => expect(screen.getByRole('button', { name: /start check/i })).toBeEnabled())
+  await user.click(
+    await screen.findByRole('option', { name: /101 · sk-…page-three/ })
+  )
+  await waitFor(() =>
+    expect(screen.getByRole('button', { name: /start check/i })).toBeEnabled()
+  )
   await user.click(screen.getByRole('button', { name: /start check/i }))
   await screen.findByText('preserved answer 1')
-  getChannelFingerprintPreview.mockResolvedValue({ preview: { ...preview, key_entry_id: selectedKey.id, expected_rev: selectedKey.rev, key_index: selectedKey.index }, job: initial })
+  getChannelFingerprintPreview.mockResolvedValue({
+    preview: {
+      ...preview,
+      key_entry_id: selectedKey.id,
+      expected_rev: selectedKey.rev,
+      key_index: selectedKey.index,
+    },
+    job: initial,
+  })
   getFingerprintKeys.mockClear()
   cleanup()
   client.clear()
@@ -3416,9 +3624,17 @@ it('R38 restores an off-page Key without losing earlier Key picker pages', async
   expect(await screen.findByText('preserved answer 1')).toBeVisible()
   expect(getFingerprintKeys).toHaveBeenCalledWith(7, 1, expect.any(AbortSignal))
   expect(getFingerprintKeys).toHaveBeenCalledWith(7, 3, expect.any(AbortSignal))
-  expect(screen.getByRole('combobox', { name: /^tested key$/i })).toHaveValue('101 · sk-…page-three · Enabled')
+  expect(screen.getByRole('combobox', { name: /^tested key$/i })).toHaveValue(
+    '101 · sk-…page-three · Enabled'
+  )
   await user.click(screen.getByRole('button', { name: /^load more$/i }))
-  await waitFor(() => expect(getFingerprintKeys).toHaveBeenCalledWith(7, 2, expect.any(AbortSignal)))
+  await waitFor(() =>
+    expect(getFingerprintKeys).toHaveBeenCalledWith(
+      7,
+      2,
+      expect.any(AbortSignal)
+    )
+  )
   expect(startChannelFingerprint).toHaveBeenCalledTimes(1)
 })
 
