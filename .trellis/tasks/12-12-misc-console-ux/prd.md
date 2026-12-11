@@ -27,9 +27,13 @@ Category: **Misc** (frontend-only, single PR) | Priority: **P2** (queued for Tea
 - **L2. Strict performance guards.** Default **Off**; immediately pause in background tabs (`refetchIntervalInBackground: false`); pause on `page > 1` or when a details dialog is open; silent background refetch (`keepPreviousData`, no skeleton flash or scroll jump, `AbortSignal` cancellation, never stack polls).
 - **L3. Lightweight CSS-only new-row transition.** Animate only newly arrived rows on page-1 refresh (capped at ~20 rows; never on initial load, page switch, or filter change) with GPU-composited opacity/subtle highlight fade respecting `prefers-reduced-motion: reduce`, in both desktop table and mobile card/row views.
 
+### 4. Relocate "Show the referral card in Wallet" out of Basic Auth (`basic-auth-section.tsx` -> `billing/` / `quota-settings-section.tsx`)
+- **M1. Move `AffiliateCardEnabled` from Basic Authentication to Billing / Quota settings.** Currently `Show the referral card in Wallet` (`web/src/features/system-settings/auth/basic-auth-section.tsx:211`) sits under Basic Authentication even though it is purely a Wallet/Referral display toggle (not an auth setting). Move it to the Billing / Quota settings section (`web/src/features/system-settings/billing/` & `general/quota-settings-section.tsx`) right alongside the referral reward settings (`QuotaForInviter` / `QuotaForInvitee`), keeping the exact same backend option key `AffiliateCardEnabled` and updating affected tests (`basic-auth-settings.test.tsx`).
+
 ## Acceptance Criteria
 
 - [ ] API Keys row drops `… -> Chat` submenu; unified Import dialog has distinct labels (`Import target` / `Target application`), all 14 CC Switch apps with `{siteName}_{keyName}` default, and single-dropdown 1-click import for CherryStudio and other presets.
 - [ ] API Addresses table has a 1-click no-confirm Hide/Show button; dialog has Show/Hide on row 1, API URL on row 2, and removes both redundant description lines.
 - [ ] Usage Logs supports optional auto-refresh (`Off` / `1 min` / `5 min`) with background-tab/pagination/dialog pause guards and CSS-only new-row transitions.
+- [ ] `Show the referral card in Wallet` (`AffiliateCardEnabled`) is moved out of Basic Authentication into Billing / Quota settings alongside `QuotaForInviter`/`QuotaForInvitee` with tests updated.
 - [ ] All 7 locales updated; Vitest + Playwright (1440 + 375, light + dark) pass in GitHub Actions.
