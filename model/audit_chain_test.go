@@ -3,6 +3,7 @@ package model
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"net/url"
@@ -786,9 +787,21 @@ func TestAuditChainKeyRotationKeepsWriting(t *testing.T) {
 	db := useAuditChainStore(t, "sqlite")
 	require.NoError(t, MigrateAuditLogs())
 	originalKey := common.CryptoSecret
+	require.NoError(t, db.Transaction(func(tx *gorm.DB) error {
+		head, err := LockAuditChain(tx)
+		if err != nil {
+			return err
+		}
+		return RaiseAuditChainOutboxFence(tx, head, 17)
+	}))
 	for index, key := range []string{originalKey, "rotation-key-b", originalKey} {
 		common.CryptoSecret = key
 		require.NoError(t, WriteAuditLogEntry(context.Background(), AuditLog{EventId: fmt.Sprintf("rotation-%d", index), Category: AuditCategoryOperation}))
+		head, err := loadAuditChainHead(db, false)
+		require.NoError(t, err)
+		require.NotNil(t, head)
+		assert.EqualValues(t, 17, head.OutboxFenceSeq)
+		assert.Empty(t, auditChainCheckpointFault(head))
 		verification, err := VerifyAuditChain(context.Background())
 		require.NoError(t, err)
 		assert.EqualValues(t, index+1, verification.TotalRows)
@@ -805,4 +818,104 @@ func TestAuditChainKeyRotationKeepsWriting(t *testing.T) {
 	require.NoError(t, err)
 	assert.False(t, verification.Verifiable, "changing an authenticated flag cannot restore trust")
 	assert.Equal(t, AuditChainStatusCheckpointInvalid, verification.Reason)
+}
+
+func TestAuditChainOutboxFenceDatabaseMatrix(t *testing.T) {
+	for _, dialect := range []string{"sqlite", "mysql", "postgres"} {
+		t.Run(dialect, func(t *testing.T) {
+			if dialect != "sqlite" && auditChainDSN(t, dialect) == "" {
+				t.Skipf("no %s audit database configured", dialect)
+			}
+			db := useAuditChainStore(t, dialect)
+			require.NoError(t, MigrateAuditLogs())
+			// Fence the primary outbox before the first business append, without
+			// introducing a second checkpoint or audit store.
+			require.NoError(t, db.Transaction(func(tx *gorm.DB) error {
+				head, err := LockAuditChain(tx)
+				if err != nil {
+					return err
+				}
+				if err := RaiseAuditChainOutboxFence(tx, head, 41); err != nil {
+					return err
+				}
+				assert.EqualValues(t, 41, head.OutboxFenceSeq)
+				_, err = AppendAuditChainEntry(tx, &AuditLog{EventId: "fence-first", Category: AuditCategoryOperation})
+				return err
+			}))
+			head, err := loadAuditChainHead(db, false)
+			require.NoError(t, err)
+			require.NotNil(t, head)
+			assert.EqualValues(t, 41, head.OutboxFenceSeq)
+			assert.EqualValues(t, 1, head.Seq)
+			assert.Empty(t, auditChainCheckpointFault(head))
+
+			// Raising, sealing and appending in one transaction must all see the
+			// latest fence; stale deliveries cannot return after a clear.
+			require.NoError(t, db.Transaction(func(tx *gorm.DB) error {
+				head, err := LockAuditChain(tx)
+				if err != nil {
+					return err
+				}
+				for _, seq := range []int64{55, 12, 55} {
+					if err := RaiseAuditChainOutboxFence(tx, head, seq); err != nil {
+						return err
+					}
+					assert.EqualValues(t, 55, head.OutboxFenceSeq)
+				}
+				require.Error(t, RaiseAuditChainOutboxFence(tx, head, -1))
+				if err := SealAuditChainGeneration(tx, head, "audit_clear"); err != nil {
+					return err
+				}
+				assert.EqualValues(t, 55, head.OutboxFenceSeq)
+				if err := tx.Where("event_id = ?", "fence-first").Delete(&AuditLog{}).Error; err != nil {
+					return err
+				}
+				_, err = AppendAuditChainEntry(tx, &AuditLog{EventId: "fence-tombstone", Category: AuditCategoryOperation})
+				return err
+			}))
+			head, err = loadAuditChainHead(db, false)
+			require.NoError(t, err)
+			require.NotNil(t, head)
+			assert.EqualValues(t, 55, head.OutboxFenceSeq)
+			assert.EqualValues(t, 2, head.Generation)
+			assert.EqualValues(t, 1, head.Seq)
+			assert.Empty(t, auditChainCheckpointFault(head))
+
+			rollback := errors.New("rollback fence")
+			err = db.Transaction(func(tx *gorm.DB) error {
+				head, err := LockAuditChain(tx)
+				if err != nil {
+					return err
+				}
+				if err := RaiseAuditChainOutboxFence(tx, head, 99); err != nil {
+					return err
+				}
+				return rollback
+			})
+			require.ErrorIs(t, err, rollback)
+			head, err = loadAuditChainHead(db, false)
+			require.NoError(t, err)
+			require.NotNil(t, head)
+			assert.EqualValues(t, 55, head.OutboxFenceSeq, "rollback preserves the committed fence")
+			verification, err := VerifyAuditChain(t.Context())
+			require.NoError(t, err)
+			assert.True(t, verification.Verifiable, verification.Reason)
+
+			// The fence is authenticated metadata, not an unsigned JSON hint.
+			var checkpoint AuditLog
+			require.NoError(t, db.Where("event_id = ?", AuditChainCheckpointEventId).Take(&checkpoint).Error)
+			require.NotNil(t, checkpoint.Other.Chain)
+			checkpoint.Other.Chain.OutboxFenceSeq--
+			require.NoError(t, db.Model(&checkpoint).Update("other", checkpoint.Other).Error)
+			verification, err = VerifyAuditChain(t.Context())
+			require.NoError(t, err)
+			assert.False(t, verification.Verifiable)
+			assert.Equal(t, AuditChainStatusCheckpointInvalid, verification.Reason)
+			err = db.Transaction(func(tx *gorm.DB) error {
+				_, err := LockAuditChain(tx)
+				return err
+			})
+			assert.Error(t, err, "a forged fence cannot be re-signed by the next writer")
+		})
+	}
 }
