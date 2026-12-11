@@ -72,8 +72,10 @@ Priority: **P2** (queued for Team 3 `wAC:pY` after existing PR slots clear; must
   - **Backend data source & performance**: add one lightweight, read-only cached site summary endpoint (60s cache, backed by the single-source durable usage statistics tables — `usage_hours` / `usage_channels` / existing `readUsageDashboard` — zero repeated full scans under 1,000 concurrent users; verified on SQLite, MySQL, PostgreSQL). Visibility policy: default **Admin-only** for site-wide totals unless user explicitly opts to expose site-wide aggregates to all logged-in users (single policy gate in handler + frontend).
 - **O2. Wide-screen side-by-side layout for Performance Health & API Info (`overview-dashboard.tsx:816-825`).**
   - On wide screens when both `PerformanceHealthPanel` (admin) and `ApiInfoPanel` are visible, place them **side-by-side on one row** instead of stacking both with `lg:col-span-2`. Fall back cleanly to full-width if only one is visible, and stack vertically on narrow/mobile screens; ensure `ApiInfoPanel` node resource bars never clip or squeeze.
-- **O3. Default-collapsed multi-route API Info instance cards (`api-info-panel.tsx`, `api-info-item.tsx`).**
-  - When a single instance binds multiple API addresses (`entries.length > 1`), **collapse extra routes by default** so every instance card has uniform, clean height on initial render (display primary route + compact `+N routes` / expand toggle button; clicking expands/collapses the remaining routes of that instance on demand without changing card alignment aesthetics).
+- **O3. Default-collapsed routes on all API Info instance cards (`api-info-item.tsx:72`).**
+  - Currently `const open = openOverride ?? props.entries.length <= 3` auto-expands cards with 1–3 routes, causing uneven card heights across the row. Change the default to **collapsed (`false`) for all route lists** (showing the route count cleanly on the `Routes` toggle) so every instance card starts at exact uniform height; clicking expands/collapses on demand.
+- **O4. Highlight Online vs Offline status clearly on API Info cards (`api-info-item.tsx:252-288`).**
+  - Currently `Offline` (`失联`, `instance.stale === true`) uses `variant='warning'` (muted amber). Change `Offline` to high-visibility **red** (`error`/`destructive` badge variant, matching `StatusBadge`'s red token, plus subtle red status dot / card border accent when offline) and crisp **green** (`success` with subtle green dot) for `Online`, so offline nodes stand out immediately in both light and dark themes.
 
 ## Acceptance Criteria
 
