@@ -299,7 +299,13 @@ it('shows elapsed request time and timeout while queued samples wait without cla
       'Queued'
     )
   ).toBeVisible()
-  expect(screen.getByText(/Polling · Replies are not streamed\./)).toBeVisible()
+  expect(
+    screen.getByRole('heading', { level: 2, name: 'Channel fingerprint' })
+  ).toBeVisible()
+  expect(
+    screen.queryByText(/Replies are not streamed\./)
+  ).not.toBeInTheDocument()
+  expect(screen.queryByText(/^Polling(?:\s*·)?$/)).not.toBeInTheDocument()
   expect(
     screen.queryByRole('button', { name: /retry sample/i })
   ).not.toBeInTheDocument()
@@ -575,16 +581,25 @@ it.each(['cancelled', 'exhausted', 'already retried'] as const)(
   }
 )
 
-it('states that a match is not proof of identity', async () => {
+it('keeps the page title and controls without the top advisory or polling explanation', () => {
   getChannelOptions.mockResolvedValue(channels)
   renderPage()
 
   expect(
-    await screen.findByText(
-      /does not prove model identity, quality, or authenticity/
+    screen.getByRole('heading', { level: 2, name: 'Channel fingerprint' })
+  ).toBeVisible()
+  expect(
+    screen.queryByText(
+      'A fingerprint check sends paid requests to the selected channel. A match is a ranking against a reference bank and does not prove model identity, quality, or authenticity.'
     )
-  ).toBeTruthy()
-  expect(screen.getByText(/paid requests to the selected channel/)).toBeTruthy()
+  ).not.toBeInTheDocument()
+  expect(
+    screen.queryByText(/Replies are not streamed\./)
+  ).not.toBeInTheDocument()
+  expect(screen.queryByText(/^Polling(?:\s*·)?$/)).not.toBeInTheDocument()
+  expect(screen.getByText('Run a check')).toBeVisible()
+  expect(screen.getByRole('combobox', { name: /^channel$/i })).toBeEnabled()
+  expect(screen.getByRole('combobox', { name: /^model$/i })).toBeDisabled()
 })
 
 it('submits three server-derived challenges with only channel and model controls', async () => {

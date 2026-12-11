@@ -157,6 +157,40 @@ async function renderSidebarMenu(
   }
 }
 
+describe('models sidebar navigation', () => {
+  it('opens Model routing from the Models sidebar entry', async () => {
+    const user = userEvent.setup()
+    const view = await renderSidebarMenu(
+      'admin',
+      '/dashboard/overview',
+      ROLE.ADMIN
+    )
+    try {
+      const models = screen.getByRole('link', { name: 'Models' })
+      expect(models).toHaveAttribute('href', '/models/routing')
+      await user.click(models)
+      await waitFor(() =>
+        expect(view.router.state.location.pathname).toBe('/models/routing')
+      )
+      expect(models).toHaveAttribute('data-active')
+    } finally {
+      view.cleanup()
+    }
+  })
+
+  it.each([
+    [{ admin: { models: false } }, undefined],
+    [undefined, { admin: { models: false } }],
+  ])('keeps the Models module toggle effective (%j, %j)', (admin, user) => {
+    const { result } = sidebarFor(admin, user)
+    expect(
+      result.current
+        .flatMap((group) => group.items)
+        .some((item) => item.title === 'Models')
+    ).toBe(false)
+  })
+})
+
 describe('access configuration navigation', () => {
   it('keeps the chat module identity and Playground alongside the client landing page', () => {
     const { result } = sidebarFor()
