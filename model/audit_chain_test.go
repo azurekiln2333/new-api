@@ -200,7 +200,11 @@ func TestAuditChainDatabaseMatrix(t *testing.T) {
 
 			// The first chained write bootstraps the checkpoint lazily and
 			// starts generation 1 at sequence 1 with an empty previous hash.
-			first := AuditLog{EventId: "chain-first", CreatedAt: 100, UserId: 1, ActorRole: common.RoleAdminUser, Category: AuditCategoryOperation, Content: "first"}
+			first := AuditLog{EventId: "chain-first", CreatedAt: 100, UserId: 1, ActorRole: common.RoleAdminUser, Category: AuditCategoryOperation, Content: "first",
+				Other: AuditOther{Op: &AuditOperation{Action: "change", Params: AuditFields{
+					"decimal": json.RawMessage(`5.0`), "exponent": json.RawMessage(`5e0`),
+					"negative_zero": json.RawMessage(`-0.0`), "large_integral": json.RawMessage(`9007199254740993.0`),
+				}}}}
 			require.NoError(t, WriteAuditLogEntry(context.Background(), first))
 			assert.EqualValues(t, 1, auditChainCheckpointCount(t, db))
 			var storedFirst AuditLog
@@ -765,7 +769,7 @@ func TestMaskCredentialUnifiedMask(t *testing.T) {
 	assert.Equal(t, "Bearer ***", common.MaskCredential("Bearer sk-live-abcdefghijklmnop"))
 	assert.Equal(t, "Bearer ***", common.MaskCredential("Bearer ***"))
 	assert.Equal(t, "Basic ***", common.MaskCredential("Basic dXNlcjpwYXNz"))
-	assert.Equal(t, "***", common.MaskCredential(""))
+	assert.Equal(t, "", common.MaskCredential(""))
 	assert.Equal(t, "***", common.MaskCredential("x"))
 	assert.LessOrEqual(t, len(common.MaskCredential("Bearer sk-live-abcdefghijklmnop")), 128)
 }
@@ -776,4 +780,29 @@ func currentAuditChainGeneration(ctx context.Context) (int64, error) {
 		return 0, err
 	}
 	return checkpoint.ChainGeneration, nil
+}
+
+func TestAuditChainKeyRotationKeepsWriting(t *testing.T) {
+	db := useAuditChainStore(t, "sqlite")
+	require.NoError(t, MigrateAuditLogs())
+	originalKey := common.CryptoSecret
+	for index, key := range []string{originalKey, "rotation-key-b", originalKey} {
+		common.CryptoSecret = key
+		require.NoError(t, WriteAuditLogEntry(context.Background(), AuditLog{EventId: fmt.Sprintf("rotation-%d", index), Category: AuditCategoryOperation}))
+		verification, err := VerifyAuditChain(context.Background())
+		require.NoError(t, err)
+		assert.EqualValues(t, index+1, verification.TotalRows)
+		if index > 0 {
+			assert.False(t, verification.Verifiable)
+			assert.Equal(t, AuditChainStatusSecretChanged, verification.Reason)
+		}
+	}
+	var checkpoint AuditLog
+	require.NoError(t, db.Where("event_id = ?", AuditChainCheckpointEventId).Take(&checkpoint).Error)
+	checkpoint.Other.Chain.KeyChanged = false
+	require.NoError(t, db.Model(&checkpoint).Update("other", checkpoint.Other).Error)
+	verification, err := VerifyAuditChain(context.Background())
+	require.NoError(t, err)
+	assert.False(t, verification.Verifiable, "changing an authenticated flag cannot restore trust")
+	assert.Equal(t, AuditChainStatusCheckpointInvalid, verification.Reason)
 }
