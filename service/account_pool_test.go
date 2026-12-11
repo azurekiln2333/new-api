@@ -191,7 +191,7 @@ func TestAccountPoolRefreshResealingCannotReplaceRejectedToken(t *testing.T) {
 
 func TestAccountPoolRefreshRetainsRotationThroughInFlightReseal(t *testing.T) {
 	for _, platform := range []string{"anthropic", "openai"} {
-		for _, edit := range []string{"same token", "credential metadata", "different intent owner"} {
+		for _, edit := range []string{"same token", "credential metadata", "equivalent JSON token", "equivalent JSON intent", "different intent owner"} {
 			t.Run(platform+"/"+edit, func(t *testing.T) {
 				accountPoolFixture(t)
 				account := accountPoolTestAccount(t, platform, time.Now().Add(2*time.Hour))
@@ -206,7 +206,9 @@ func TestAccountPoolRefreshRetainsRotationThroughInFlightReseal(t *testing.T) {
 					switch edit {
 					case "credential metadata":
 						patch = map[string]common.RawMessage{"retained": common.RawMessage(`{"large":9007199254740993,"enabled":false,"during":"POST"}`)}
-					case "different intent owner":
+					case "equivalent JSON token":
+						patch = map[string]common.RawMessage{"refresh_token": common.RawMessage(`"synthetic-pool-old-\u0072efresh"`)}
+					case "equivalent JSON intent", "different intent owner":
 						opened, err := current.OpenCredentials()
 						if err != nil {
 							return nil, err
@@ -217,8 +219,13 @@ func TestAccountPoolRefreshRetainsRotationThroughInFlightReseal(t *testing.T) {
 						if err != nil {
 							return nil, err
 						}
-						intent["owner"] = common.RawMessage(`"synthetic-successor-owner"`)
+						if edit == "different intent owner" {
+							intent["owner"] = common.RawMessage(`"synthetic-successor-owner"`)
+						}
 						raw, err := common.Marshal(intent)
+						if edit == "equivalent JSON intent" && err == nil {
+							raw = []byte(fmt.Sprintf(`{"token_fingerprint":%s,"owner":%s}`, intent["token_fingerprint"], intent["owner"]))
+						}
 						clearAccountCredentialValues(intent)
 						if err != nil {
 							return nil, err
@@ -264,6 +271,59 @@ func TestAccountPoolRefreshRetainsRotationThroughInFlightReseal(t *testing.T) {
 				assert.EqualValues(t, 1, calls.Load(), "the response is retained without replaying the consumed refresh token")
 			})
 		}
+	}
+}
+
+func TestAccountPoolRefreshLocalCredentialValidationDoesNotConsumeToken(t *testing.T) {
+	accountPoolFixture(t)
+	account := accountPoolTestAccount(t, "openai", time.Now().Add(2*time.Hour))
+	invalid, err := model.UpdateAccount(t.Context(), account.Id, model.AccountInput{Credentials: map[string]common.RawMessage{"email": common.RawMessage(`123`)}})
+	require.NoError(t, err, "generic imported credential metadata accepts a JSON number")
+	var calls atomic.Int32
+	refresher := &AccountCredentialRefresher{client: &http.Client{Transport: firstByteTestTransport(func(request *http.Request) (*http.Response, error) {
+		calls.Add(1)
+		if err := request.ParseForm(); err != nil {
+			return nil, err
+		}
+		assert.Equal(t, "synthetic-pool-old-refresh", request.PostForm.Get("refresh_token"))
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"access_token":"synthetic-local-recovery-access","refresh_token":"synthetic-local-recovery-refresh","expires_in":7200}`))}, nil
+	})}}
+	result, err := refresher.Refresh(t.Context(), invalid, 401)
+	require.Error(t, err)
+	assert.Nil(t, result)
+	assert.Zero(t, calls.Load(), "local credential validation happened before the token POST")
+	fixed, err := model.UpdateAccount(t.Context(), account.Id, model.AccountInput{Credentials: map[string]common.RawMessage{"email": common.RawMessage(`"synthetic-fixed@example.invalid"`)}})
+	require.NoError(t, err)
+	result, err = (&AccountCredentialRefresher{client: refresher.client}).Refresh(t.Context(), fixed, 401)
+	require.NoError(t, err, "fixing only the metadata must recover the proved unsent refresh token")
+	require.NotNil(t, result)
+	opened, err := result.OpenCredentials()
+	require.NoError(t, err)
+	assert.Equal(t, `"synthetic-local-recovery-refresh"`, string(opened["refresh_token"]))
+	assert.Equal(t, `"synthetic-fixed@example.invalid"`, string(opened["email"]))
+	assert.EqualValues(t, 1, calls.Load())
+}
+
+func TestAccountPoolRefreshStaleSnapshotReusesShortLivedRotation(t *testing.T) {
+	for _, status := range []int{0, http.StatusUnauthorized} {
+		t.Run(fmt.Sprintf("status=%d", status), func(t *testing.T) {
+			accountPoolFixture(t)
+			account := accountPoolTestAccount(t, "anthropic", time.Now().Add(-time.Minute))
+			var calls atomic.Int32
+			client := &http.Client{Transport: firstByteTestTransport(func(*http.Request) (*http.Response, error) {
+				calls.Add(1)
+				// A provider may keep its access token while rotating the grant;
+				// the new lifetime is valid but still inside the proactive hour.
+				return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"access_token":"synthetic-pool-old-access","refresh_token":"synthetic-short-lived-rotated-refresh","expires_in":1800}`))}, nil
+			})}
+			first, err := (&AccountCredentialRefresher{client: client}).Refresh(t.Context(), account, status)
+			require.NoError(t, err)
+			second, err := (&AccountCredentialRefresher{client: client}).Refresh(t.Context(), account, status)
+			require.NoError(t, err, "a later independent caller must recognize the saved token rotation")
+			require.NotNil(t, second)
+			assert.Equal(t, first.Credentials, second.Credentials)
+			assert.EqualValues(t, 1, calls.Load(), "a changed refresh token identifies rotation even if access token and proactive window are unchanged")
+		})
 	}
 }
 
