@@ -159,9 +159,10 @@ afterEach(() => {
 
 function renderPage(
   onCommit?: () => void,
-  translation: I18nInstance = i18next
+  translation: I18nInstance = i18next,
+  queryClient?: QueryClient
 ) {
-  client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  client = queryClient ?? new QueryClient({ defaultOptions: { queries: { retry: false } } })
   render(
     <QueryClientProvider client={client}>
       <I18nextProvider i18n={translation}>
@@ -3489,6 +3490,70 @@ it('R38 recovery read failure keeps Start blocked and allows an explicit retry w
   )
 })
 
+it.each(['success', 'failure'] as const)(
+  'R38 ignores cached recovery evidence until the current mount read returns %s',
+  async (outcome) => {
+    getChannelOptions.mockResolvedValue(channels)
+    const initial = retryableJob()
+    const saved = { ...preview, expires_at: Date.now() + 60_000 }
+    const sharedClient = new QueryClient({
+      defaultOptions: { queries: { retry: false, staleTime: 10_000 } },
+    })
+    startChannelFingerprint.mockResolvedValue(initial)
+    getChannelFingerprintPreview.mockResolvedValue({ preview: saved, job: initial })
+    const user = userEvent.setup()
+    renderPage(undefined, i18next, sharedClient)
+    await user.click(screen.getByRole('combobox', { name: /^channel$/i }))
+    await user.click(await screen.findByRole('option', { name: '#7 channel-seven' }))
+    await waitFor(() => expect(screen.getByRole('button', { name: /start check/i })).toBeEnabled())
+    await user.click(screen.getByRole('button', { name: /start check/i }))
+    await screen.findByText('preserved answer 1')
+
+    cleanup()
+    renderPage(undefined, i18next, sharedClient)
+    expect(await screen.findByText('preserved answer 1')).toBeVisible()
+    expect(getChannelFingerprintPreview).toHaveBeenCalledTimes(1)
+    cleanup()
+    const previewCalls = previewChannelFingerprint.mock.calls.length
+    const authoritative = {
+      ...initial,
+      revision: 2,
+      probes: initial.probes.map((sample, index) =>
+        index === 0 ? { ...sample, output: 'current mount evidence' } : sample
+      ),
+    }
+    let resolveRecovery!: (value: { preview: FingerprintPreview; job: FingerprintJob }) => void
+    let rejectRecovery!: (error: Error) => void
+    getChannelFingerprintPreview.mockReturnValueOnce(
+      new Promise<{ preview: FingerprintPreview; job: FingerprintJob }>((resolve, reject) => {
+        resolveRecovery = resolve
+        rejectRecovery = reject
+      })
+    ).mockResolvedValue({ preview: saved, job: authoritative })
+    const committedText: string[] = []
+    renderPage(() => committedText.push(document.body.textContent ?? ''), i18next, sharedClient)
+    await waitFor(() => expect(getChannelFingerprintPreview).toHaveBeenCalledTimes(2))
+    for (const text of committedText) expect(text).not.toContain('preserved answer 1')
+    expect(screen.queryByText('preserved answer 1')).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /start check/i })).toBeDisabled()
+    if (outcome === 'failure') {
+      await act(async () => rejectRecovery(new Error('Current recovery read failed')))
+      expect(await screen.findByText('Current recovery read failed')).toBeVisible()
+      expect(screen.queryByText('preserved answer 1')).not.toBeInTheDocument()
+      expect(screen.getByRole('button', { name: /start check/i })).toBeDisabled()
+      await user.click(screen.getByRole('button', { name: /^retry$/i }))
+    } else {
+      await act(async () => resolveRecovery({ preview: saved, job: authoritative }))
+    }
+    expect(await screen.findByText('current mount evidence')).toBeVisible()
+    expect(screen.queryByText('preserved answer 1')).not.toBeInTheDocument()
+    expect(startChannelFingerprint).toHaveBeenCalledTimes(1)
+    expect(previewChannelFingerprint).toHaveBeenCalledTimes(previewCalls)
+    expect(retryChannelFingerprintProbe).not.toHaveBeenCalled()
+    expect(submitChannelFingerprintReply).not.toHaveBeenCalled()
+  }
+)
+
 it.each(['model', 'Key binding', 'prompt', 'job channel'] as const)(
   'R38 rejects a recovered preview with a different %s and offers Retry without paid Start',
   async (mismatch) => {
@@ -3545,98 +3610,151 @@ it.each(['model', 'Key binding', 'prompt', 'job channel'] as const)(
   }
 )
 
-it('R38 restores an off-page Key without losing earlier Key picker pages', async () => {
-  getChannelOptions.mockResolvedValue(channels)
-  getFingerprintChannel.mockResolvedValue({
-    ...fingerprintChannel,
-    is_multi_key: true,
-    auto_models: fingerprintChannel.models,
-  })
-  const selectedKey = {
-    id: '53',
-    rev: 4,
-    index: 100,
-    status: 1,
-    key_preview: 'sk-…page-three',
-    scope_mode: 'all' as const,
-  }
-  getFingerprintKeys.mockImplementation(
-    async (_channel: number, page: number) => ({
-      page,
-      total_pages: 3,
-      revision: 9,
-      keys: page === 3 ? [selectedKey] : [],
+it.each(['retry the restored page', 'load the page through the picker'] as const)(
+  'R38 restores an off-page Key and recovers a failed refresh by choosing to %s',
+  async (recoveryAction) => {
+    getChannelOptions.mockResolvedValue(channels)
+    getFingerprintChannel.mockResolvedValue({
+      ...fingerprintChannel,
+      is_multi_key: true,
+      auto_models: fingerprintChannel.models,
     })
-  )
-  const initial = retryableJob()
-  startChannelFingerprint.mockResolvedValue(initial)
-  const user = userEvent.setup()
-  renderPage()
-  await user.click(screen.getByRole('combobox', { name: /^channel$/i }))
-  await user.click(
-    await screen.findByRole('option', { name: '#7 channel-seven' })
-  )
-  await waitFor(() =>
-    expect(screen.getByRole('button', { name: /^load more$/i })).toBeEnabled()
-  )
-  await user.click(screen.getByRole('button', { name: /^load more$/i }))
-  await waitFor(() =>
-    expect(getFingerprintKeys).toHaveBeenCalledWith(
-      7,
-      2,
-      expect.any(AbortSignal)
+    const selectedKey = {
+      id: '53',
+      rev: 4,
+      index: 100,
+      status: 1,
+      key_preview: 'sk-…page-three',
+      scope_mode: 'all' as const,
+    }
+    getFingerprintKeys.mockImplementation(
+      async (_channel: number, page: number) => ({
+        page,
+        total_pages: 3,
+        revision: 9,
+        keys: page === 3 ? [selectedKey] : [],
+      })
     )
-  )
-  await waitFor(() =>
-    expect(screen.getByRole('button', { name: /^load more$/i })).toBeEnabled()
-  )
-  await user.click(screen.getByRole('button', { name: /^load more$/i }))
-  await waitFor(() =>
-    expect(getFingerprintKeys).toHaveBeenCalledWith(
-      7,
-      3,
-      expect.any(AbortSignal)
+    const initial = retryableJob()
+    startChannelFingerprint.mockResolvedValue(initial)
+    const user = userEvent.setup()
+    renderPage()
+    await user.click(screen.getByRole('combobox', { name: /^channel$/i }))
+    await user.click(
+      await screen.findByRole('option', { name: '#7 channel-seven' })
     )
-  )
-  const keyControl = screen.getByRole('combobox', { name: /^tested key$/i })
-  await user.click(keyControl)
-  await user.click(
-    await screen.findByRole('option', { name: /101 · sk-…page-three/ })
-  )
-  await waitFor(() =>
-    expect(screen.getByRole('button', { name: /start check/i })).toBeEnabled()
-  )
-  await user.click(screen.getByRole('button', { name: /start check/i }))
-  await screen.findByText('preserved answer 1')
-  getChannelFingerprintPreview.mockResolvedValue({
-    preview: {
-      ...preview,
-      key_entry_id: selectedKey.id,
-      expected_rev: selectedKey.rev,
-      key_index: selectedKey.index,
-    },
-    job: initial,
-  })
-  getFingerprintKeys.mockClear()
-  cleanup()
-  client.clear()
-  renderPage()
-  expect(await screen.findByText('preserved answer 1')).toBeVisible()
-  expect(getFingerprintKeys).toHaveBeenCalledWith(7, 1, expect.any(AbortSignal))
-  expect(getFingerprintKeys).toHaveBeenCalledWith(7, 3, expect.any(AbortSignal))
-  expect(screen.getByRole('combobox', { name: /^tested key$/i })).toHaveValue(
-    '101 · sk-…page-three · Enabled'
-  )
-  await user.click(screen.getByRole('button', { name: /^load more$/i }))
-  await waitFor(() =>
-    expect(getFingerprintKeys).toHaveBeenCalledWith(
-      7,
-      2,
-      expect.any(AbortSignal)
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: /^load more$/i })).toBeEnabled()
     )
-  )
-  expect(startChannelFingerprint).toHaveBeenCalledTimes(1)
-})
+    await user.click(screen.getByRole('button', { name: /^load more$/i }))
+    await waitFor(() =>
+      expect(getFingerprintKeys).toHaveBeenCalledWith(
+        7,
+        2,
+        expect.any(AbortSignal)
+      )
+    )
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: /^load more$/i })).toBeEnabled()
+    )
+    await user.click(screen.getByRole('button', { name: /^load more$/i }))
+    await waitFor(() =>
+      expect(getFingerprintKeys).toHaveBeenCalledWith(
+        7,
+        3,
+        expect.any(AbortSignal)
+      )
+    )
+    let keyControl = screen.getByRole('combobox', { name: /^tested key$/i })
+    await user.click(keyControl)
+    await user.click(
+      await screen.findByRole('option', { name: /101 · sk-…page-three/ })
+    )
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: /start check/i })).toBeEnabled()
+    )
+    await user.click(screen.getByRole('button', { name: /start check/i }))
+    await screen.findByText('preserved answer 1')
+    const previewCalls = previewChannelFingerprint.mock.calls.length
+    getChannelFingerprintPreview.mockResolvedValue({
+      preview: {
+        ...preview,
+        key_entry_id: selectedKey.id,
+        expected_rev: selectedKey.rev,
+        key_index: selectedKey.index,
+      },
+      job: initial,
+    })
+    getFingerprintKeys.mockClear()
+    cleanup()
+    client.clear()
+    renderPage()
+    expect(await screen.findByText('preserved answer 1')).toBeVisible()
+    keyControl = screen.getByRole('combobox', { name: /^tested key$/i })
+    expect(getFingerprintKeys).toHaveBeenCalledWith(7, 1, expect.any(AbortSignal))
+    expect(getFingerprintKeys).toHaveBeenCalledWith(7, 3, expect.any(AbortSignal))
+    expect(keyControl).toHaveValue('101 · sk-…page-three · Enabled')
+
+    let failRestoredPage = true
+    getFingerprintKeys.mockImplementation(
+      async (_channel: number, page: number) => {
+        if (page === 3 && failRestoredPage) {
+          throw new Error('Restored Key page unavailable')
+        }
+        return {
+          page,
+          total_pages: 3,
+          revision: 9,
+          keys: page === 3 ? [selectedKey] : [],
+        }
+      }
+    )
+    await act(async () => {
+      await client.invalidateQueries({
+        queryKey: ['fingerprint-restored-key'],
+      })
+    })
+    expect(await screen.findByText('Restored Key page unavailable')).toBeVisible()
+    expect(screen.getByRole('button', { name: /start check/i })).toBeDisabled()
+    expect(screen.queryByText('preserved answer 1')).not.toBeInTheDocument()
+    expect(keyControl).toHaveValue('101 · sk-…page-three · Enabled')
+    failRestoredPage = false
+    if (recoveryAction === 'retry the restored page') {
+      await user.click(screen.getByRole('button', { name: /^retry$/i }))
+      expect(await screen.findByText('preserved answer 1')).toBeVisible()
+      await user.click(screen.getByRole('button', { name: /^load more$/i }))
+      await waitFor(() =>
+        expect(getFingerprintKeys).toHaveBeenCalledWith(
+          7,
+          2,
+          expect.any(AbortSignal)
+        )
+      )
+    } else {
+      await user.click(screen.getByRole('button', { name: /^load more$/i }))
+      await waitFor(() =>
+        expect(getFingerprintKeys).toHaveBeenCalledWith(
+          7,
+          2,
+          expect.any(AbortSignal)
+        )
+      )
+      await waitFor(() =>
+        expect(screen.getByRole('button', { name: /^load more$/i })).toBeEnabled()
+      )
+      await user.click(screen.getByRole('button', { name: /^load more$/i }))
+      expect(await screen.findByText('preserved answer 1')).toBeVisible()
+    }
+    expect(
+      screen.queryByText('Restored Key page unavailable')
+    ).not.toBeInTheDocument()
+    expect(keyControl).toHaveValue('101 · sk-…page-three · Enabled')
+    expect(startChannelFingerprint).toHaveBeenCalledTimes(1)
+    expect(previewChannelFingerprint).toHaveBeenCalledTimes(previewCalls)
+    expect(retryChannelFingerprintProbe).not.toHaveBeenCalled()
+    expect(submitChannelFingerprintReply).not.toHaveBeenCalled()
+  }
+)
 
 it('marks retained probe text that was cut at the memory cap', async () => {
   getChannelOptions.mockResolvedValue(channels)

@@ -215,6 +215,173 @@ test('R38 failed sample Retry survives an active sibling, refusal and reload wit
   }
 })
 
+test('R38 off-page Key recovery exposes the failed read and retries without new prompts or paid work', async ({ page }, testInfo) => {
+  test.setTimeout(120_000)
+  await page.setViewportSize({ width: 375, height: 900 })
+  await loginAsRoot(page)
+  const name = `e2e-fingerprint-key-recovery-${testInfo.retry}`
+  const created = await apiRequest<{ ids: number[] }>(page, '/api/channel/', {
+    method: 'POST',
+    data: { mode: 'multi_to_single', multi_key_mode: 'random', channel: {
+      name, type: 1, key: Array.from({ length: 51 }, (_, index) => `e2e-fingerprint-recovery-key-${index}`).join('\n'),
+      base_url: 'http://127.0.0.1:1', models: 'gpt-4.1', group: 'default', status: 1,
+      setting: '{"supported_endpoints":["chat"]}',
+    } },
+  })
+  const channelId = created.data?.ids[0]
+  if (!channelId) throw new Error('The recovery fixture channel was not created')
+  let paidRequests = 0
+  let previews = 0
+  let replies = 0
+  let failKeyPage = true
+  const optionsPattern = `**/api/channel/${channelId}/fingerprint/options?*`
+  page.on('request', (request) => {
+    if (request.method() !== 'POST') return
+    const path = new URL(request.url()).pathname
+    if (path === `/api/channel/${channelId}/fingerprint` || path.endsWith('/retry')) paidRequests++
+    if (path === `/api/channel/${channelId}/fingerprint/preview`) previews++
+    if (path === `/api/channel/${channelId}/fingerprint/reply`) replies++
+  })
+  try {
+    await selectChannel(page, channelId, name)
+    await page.getByRole('button', { name: 'Load more', exact: true }).click()
+    const key = page.getByRole('combobox', { name: 'Tested key', exact: true })
+    await expect(key).toBeEnabled()
+    await key.click()
+    const selectedPreviewResponse = page.waitForResponse((response) =>
+      new URL(response.url()).pathname === `/api/channel/${channelId}/fingerprint/preview` &&
+      response.request().method() === 'POST' && response.request().postDataJSON().key_index === 50
+    )
+    await page.getByRole('option', { name: /^51 ·/ }).click()
+    const selectedPreview = await (await selectedPreviewResponse).json() as { success: boolean; data: Preview }
+    expect(selectedPreview.success).toBe(true)
+    const sample = selectedPreview.data.probes[0]
+    const text = replyText(sample.expected_count, 0)
+    const region = page.getByRole('region', { name: 'Challenge 1', exact: true })
+    await region.getByRole('button', { name: 'Paste reply', exact: true }).click()
+    const dialog = page.getByRole('dialog', { name: 'Paste reply', exact: true })
+    await dialog.getByRole('textbox', { name: 'Reply', exact: true }).fill(text)
+    const manualResponse = page.waitForResponse((response) =>
+      new URL(response.url()).pathname === `/api/channel/${channelId}/fingerprint/reply` && response.request().method() === 'POST'
+    )
+    await dialog.getByRole('button', { name: 'Score reply', exact: true }).click()
+    const manual = await (await manualResponse).json() as { success: boolean; data: Job }
+    expect(manual.success).toBe(true)
+    await expect(dialog).toHaveCount(0)
+    await expect(region.getByText('Manually entered', { exact: true })).toBeVisible()
+    const previewCount = previews
+    await page.route(optionsPattern, async (route) => {
+      if (new URL(route.request().url()).searchParams.get('p') !== '2' || !failKeyPage) {
+        await route.continue()
+        return
+      }
+      // Only fail the read boundary. Seeding, recovery, scorer and retry use
+      // the real application and its existing authorization and saved state.
+      await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ success: false, message: 'Fingerprint Key page unavailable' }) })
+    })
+    await page.reload()
+    await expect(page.getByText('Fingerprint Key page unavailable', { exact: true })).toBeVisible()
+    await expect(page.getByRole('button', { name: 'Start check', exact: true })).toBeDisabled()
+    await expect(page.getByText(text, { exact: true })).toHaveCount(0)
+    failKeyPage = false
+    await page.getByRole('button', { name: 'Retry', exact: true }).last().click()
+    await expect(region.getByText('Manually entered', { exact: true })).toBeVisible()
+    await expect(region.getByText(text, { exact: true })).toBeVisible()
+    await expect(key).toHaveValue(/^51 ·/)
+    await expect(page.getByText('Fingerprint Key page unavailable', { exact: true })).toHaveCount(0)
+    expect(previews).toBe(previewCount)
+    expect(replies).toBe(1)
+    expect(paidRequests).toBe(0)
+    const retained = await apiRequest<Job>(page, `/api/channel/${channelId}/fingerprint/${manual.data.id}`)
+    expect(retained.data).toEqual(manual.data)
+    await testInfo.attach('R38-off-page-Key-recovery', { body: await page.screenshot(), contentType: 'image/png' })
+  } finally {
+    await page.unroute(optionsPattern)
+    await apiRequest(page, `/api/channel/${channelId}`, { method: 'DELETE' })
+  }
+})
+
+test('R38 SPA return revalidates cached terminal evidence and recovers a failed read without paid work', async ({ page }, testInfo) => {
+  test.setTimeout(120_000)
+  await page.setViewportSize({ width: 1440, height: 1000 })
+  await loginAsRoot(page)
+  const name = `e2e-fingerprint-cache-recovery-${testInfo.retry}`
+  const channelId = await createChannel(page, name, 'http://127.0.0.1:1')
+  let paidRequests = 0
+  let previews = 0
+  let replies = 0
+  let failRecovery = true
+  let recoveryReads = 0
+  let recoveryPattern = ''
+  page.on('request', (request) => {
+    if (request.method() !== 'POST') return
+    const path = new URL(request.url()).pathname
+    if (path === `/api/channel/${channelId}/fingerprint` || path.endsWith('/retry')) paidRequests++
+    if (path === `/api/channel/${channelId}/fingerprint/preview`) previews++
+    if (path === `/api/channel/${channelId}/fingerprint/reply`) replies++
+  })
+  try {
+    const preview = await selectChannel(page, channelId, name)
+    const sample = preview.probes[0]
+    const region = page.getByRole('region', { name: 'Challenge 1', exact: true })
+    let job: Job | undefined
+    for (const round of [0, 1]) {
+      await region.getByRole('button', { name: 'Paste reply', exact: true }).click()
+      const dialog = page.getByRole('dialog', { name: 'Paste reply', exact: true })
+      const text = replyText(sample.expected_count, round)
+      await dialog.getByRole('textbox', { name: 'Reply', exact: true }).fill(text)
+      const submitted = page.waitForResponse((response) =>
+        new URL(response.url()).pathname === `/api/channel/${channelId}/fingerprint/reply` && response.request().method() === 'POST'
+      )
+      await dialog.getByRole('button', { name: 'Score reply', exact: true }).click()
+      const body = await (await submitted).json() as { success: boolean; data: Job }
+      expect(body.success).toBe(true)
+      job = body.data
+      expect(job.revision).toBe(round + 1)
+      await expect(dialog).toHaveCount(0)
+      await expect(region.getByText(text, { exact: true })).toBeVisible()
+      if (round === 0) {
+        await page.reload()
+        await expect(region.getByText(text, { exact: true })).toBeVisible()
+      }
+    }
+    if (!job) throw new Error('Manual evidence was not saved')
+    const previewCount = previews
+    recoveryPattern = `**/api/channel/${channelId}/fingerprint/preview/${preview.preview_id}`
+    await page.route(recoveryPattern, async (route) => {
+      recoveryReads++
+      if (!failRecovery) {
+        await route.continue()
+        return
+      }
+      await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ success: false, message: 'Current fingerprint recovery read failed' }) })
+    })
+    // Exercise client-side navigation: the app and its QueryClient remain alive.
+    await page.locator('a[href="/dashboard/overview"]').first().click()
+    await expect(page.getByRole('heading', { name: 'Overview', exact: true })).toBeVisible()
+    await page.goBack()
+    await expect(page.getByRole('heading', { name: 'Channel fingerprint', exact: true })).toBeVisible()
+    await expect(page.getByText('Current fingerprint recovery read failed', { exact: true })).toBeVisible()
+    await expect(page.getByRole('button', { name: 'Start check', exact: true })).toBeDisabled()
+    await expect(page.getByText(replyText(sample.expected_count, 0), { exact: true })).toHaveCount(0)
+    await expect(page.getByText(replyText(sample.expected_count, 1), { exact: true })).toHaveCount(0)
+    failRecovery = false
+    await page.getByRole('button', { name: 'Retry', exact: true }).click()
+    await expect(region.getByText(replyText(sample.expected_count, 1), { exact: true })).toBeVisible()
+    await expect(region.getByText('Manually entered', { exact: true })).toBeVisible()
+    await expect(page.getByText('Current fingerprint recovery read failed', { exact: true })).toHaveCount(0)
+    const retained = await apiRequest<Job>(page, `/api/channel/${channelId}/fingerprint/${job.id}`)
+    expect(retained.data).toEqual(job)
+    expect(recoveryReads).toBe(2)
+    expect(previews).toBe(previewCount)
+    expect(replies).toBe(2)
+    expect(paidRequests).toBe(0)
+  } finally {
+    if (recoveryPattern) await page.unroute(recoveryPattern)
+    await apiRequest(page, `/api/channel/${channelId}`, { method: 'DELETE' })
+  }
+})
+
 for (const viewport of [{ width: 1440, height: 1000 }, { width: 375, height: 900 }]) {
   test(`R39 offline manual replies and R40 reference result proportions at ${viewport.width}x${viewport.height}`, async ({ page, browser }, testInfo) => {
     test.setTimeout(180_000)
