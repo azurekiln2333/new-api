@@ -40,12 +40,19 @@ var (
 	ErrProfileInProgress         = errors.New("a profile is already running")
 	ErrProfileNotReady           = errors.New("profile is not ready")
 	ErrProfileNotFound           = errors.New("profile not found")
+	errProfileSizeLimit          = errors.New("profile file exceeded the size limit")
 
 	// Empty uses the configured body-cache directory. Tests override only this
 	// diagnostics subdirectory and restore it after all sampler work has ended.
 	profileStoreDir  string
 	profileRetention = 30 * time.Minute
 )
+
+var profileStartCPU = pprof.StartCPUProfile
+var profileStopCPU = pprof.StopCPUProfile
+var profileWriteSnapshot = func(kind string, writer io.Writer) error {
+	return pprof.Lookup(kind).WriteTo(writer, 0)
+}
 
 func ProfileDiagnosticsEnabled() bool {
 	if _, present := os.LookupEnv(profileEnabledEnv); present {
@@ -76,6 +83,34 @@ type profileJob struct {
 	cancel    chan struct{}
 	completed chan struct{}
 	retention time.Duration
+}
+
+// profileFileWriter bounds disk usage while the sampler is writing. Retain the
+// first error because the CPU profiler does not return its writer's errors.
+type profileFileWriter struct {
+	writer    io.Writer
+	remaining int64
+	err       error
+}
+
+func (w *profileFileWriter) Write(data []byte) (int, error) {
+	if w.err != nil {
+		return 0, w.err
+	}
+	overLimit := int64(len(data)) > w.remaining
+	if overLimit {
+		data = data[:w.remaining]
+	}
+	n, err := w.writer.Write(data)
+	w.remaining -= int64(n)
+	if err == nil && n != len(data) {
+		err = io.ErrShortWrite
+	}
+	if err == nil && overLimit {
+		err = errProfileSizeLimit
+	}
+	w.err = err
+	return n, err
 }
 
 var (
@@ -168,9 +203,10 @@ func StartProfileJob(kind string, durationSeconds int) (ProfileJobView, error) {
 		cancel: make(chan struct{}), completed: make(chan struct{}),
 		retention: profileRetention,
 	}
+	writer := &profileFileWriter{writer: file, remaining: MaxProfileFileBytes}
 	if normalized == ProfileKindCPU {
 		cpuProfileOwner = true
-		if err := pprof.StartCPUProfile(file); err != nil {
+		if err := profileStartCPU(writer); err != nil {
 			cpuProfileOwner = false
 			_ = file.Close()
 			_ = root.Remove(name)
@@ -178,20 +214,17 @@ func StartProfileJob(kind string, durationSeconds int) (ProfileJobView, error) {
 			return ProfileJobView{}, fmt.Errorf("start cpu profile: %w", err)
 		}
 		job.stop = func() error {
-			pprof.StopCPUProfile()
+			profileStopCPU()
 			releaseCPUProfile()
-			return file.Close()
+			return errors.Join(writer.err, file.Close())
 		}
 	} else {
 		job.stop = func() error {
 			if normalized == ProfileKindHeap {
 				runtime.GC()
 			}
-			if err := pprof.Lookup(normalized).WriteTo(file, 0); err != nil {
-				_ = file.Close()
-				return err
-			}
-			return file.Close()
+			err := profileWriteSnapshot(normalized, writer)
+			return errors.Join(err, writer.err, file.Close())
 		}
 	}
 
@@ -237,6 +270,10 @@ func (j *profileJob) run(duration time.Duration) {
 		_ = j.root.Remove(j.name)
 	default:
 		switch {
+		case errors.Is(stopErr, errProfileSizeLimit):
+			view.Status = ProfileStatusFailed
+			view.Error = "profile file exceeded the size limit"
+			_ = j.root.Remove(j.name)
 		case stopErr != nil:
 			view.Status = ProfileStatusFailed
 			view.Error = "failed to finish the profile"

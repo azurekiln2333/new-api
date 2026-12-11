@@ -1,6 +1,7 @@
 package common
 
 import (
+	"bytes"
 	"fmt"
 	"io"
 	"os"
@@ -52,11 +53,11 @@ func waitProfileStatus(t *testing.T, want string, timeout time.Duration) Profile
 // The new setting overrides the legacy alias even when explicitly disabled.
 func TestProfileDiagnosticsDisabledByDefault(t *testing.T) {
 	for _, test := range []struct {
-		name     string
-		present  bool
-		value    string
-		legacy   string
-		want     bool
+		name    string
+		present bool
+		value   string
+		legacy  string
+		want    bool
 	}{
 		{name: "default off"},
 		{name: "legacy enabled", legacy: "true", want: true},
@@ -192,6 +193,95 @@ func TestProfileJobProducesBoundedOutput(t *testing.T) {
 	assert.Empty(t, entries, "deleting a job removes its file")
 	_, ok := CurrentProfileJob()
 	assert.False(t, ok)
+}
+
+func TestProfileFileWriterBoundary(t *testing.T) {
+	var output bytes.Buffer
+	writer := &profileFileWriter{writer: &output, remaining: 4}
+	n, err := writer.Write([]byte("1234"))
+	require.NoError(t, err, "the exact boundary is allowed")
+	assert.Equal(t, 4, n)
+	n, err = writer.Write([]byte("5"))
+	assert.ErrorIs(t, err, errProfileSizeLimit)
+	assert.Zero(t, n)
+	assert.Equal(t, "1234", output.String())
+}
+
+type profileZeroReader struct{}
+
+func (profileZeroReader) Read(data []byte) (int, error) {
+	clear(data)
+	return len(data), nil
+}
+
+func TestProfileSamplersEnforceOutputLimitDuringWrite(t *testing.T) {
+	for _, kind := range []string{ProfileKindCPU, ProfileKindHeap, ProfileKindAllocs} {
+		t.Run(kind, func(t *testing.T) {
+			dir := useProfileTestDir(t)
+			t.Setenv(profileEnabledEnv, "true")
+			previousStart, previousStop, previousSnapshot := profileStartCPU, profileStopCPU, profileWriteSnapshot
+			t.Cleanup(func() {
+				ResetProfileManagerForTest()
+				profileStartCPU, profileStopCPU, profileWriteSnapshot = previousStart, previousStop, previousSnapshot
+			})
+			type writeResult struct {
+				copied      int64
+				copyErr     error
+				overflowN   int
+				overflowErr error
+				retryN      int
+				retryErr    error
+				size        int64
+				statErr     error
+			}
+			results := make(chan writeResult, 1)
+			sample := func(writer io.Writer) error {
+				var result writeResult
+				result.copied, result.copyErr = io.CopyN(writer, profileZeroReader{}, MaxProfileFileBytes-1)
+				result.overflowN, result.overflowErr = writer.Write([]byte{1, 2})
+				result.retryN, result.retryErr = writer.Write([]byte{3})
+				entries, err := os.ReadDir(filepath.Join(dir, profileStoreSubdir))
+				result.statErr = err
+				if err == nil && len(entries) == 1 {
+					info, err := entries[0].Info()
+					result.statErr = err
+					if err == nil {
+						result.size = info.Size()
+					}
+				}
+				results <- result
+				// CPU sampling ignores writer errors; the manager must retain them.
+				return nil
+			}
+			profileStartCPU = sample
+			profileStopCPU = func() {}
+			profileWriteSnapshot = func(_ string, writer io.Writer) error { return sample(writer) }
+
+			job, err := StartProfileJob(kind, 1)
+			require.NoError(t, err)
+			finished := waitProfileStatus(t, ProfileStatusFailed, 15*time.Second)
+			result := <-results
+			require.NoError(t, result.copyErr)
+			assert.Equal(t, int64(MaxProfileFileBytes-1), result.copied)
+			assert.Equal(t, 1, result.overflowN, "only the last permitted byte is written")
+			assert.ErrorIs(t, result.overflowErr, errProfileSizeLimit)
+			assert.Zero(t, result.retryN)
+			assert.ErrorIs(t, result.retryErr, errProfileSizeLimit)
+			require.NoError(t, result.statErr)
+			assert.Equal(t, int64(MaxProfileFileBytes), result.size, "the on-disk file is capped before cleanup")
+			assert.Equal(t, "profile file exceeded the size limit", finished.Error)
+			_, _, err = OpenProfileJob(job.ID)
+			assert.ErrorIs(t, err, ErrProfileNotReady)
+			entries, err := os.ReadDir(filepath.Join(dir, profileStoreSubdir))
+			require.NoError(t, err)
+			assert.Empty(t, entries, "failed profile output is removed")
+			acquired := acquireCPUProfile()
+			assert.True(t, acquired, "failed sampling releases CPU ownership")
+			if acquired {
+				releaseCPUProfile()
+			}
+		})
+	}
 }
 
 // TestProfileJobCancelDropsPartialOutput proves a canceled run leaves no
