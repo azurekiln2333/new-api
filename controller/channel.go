@@ -236,6 +236,11 @@ type channelOption struct {
 // capped), so neither a large page request nor a long id list can widen the
 // query. `keyword` narrows by id/name/models for a searchable dropdown.
 func GetChannelOptions(c *gin.Context) {
+	includeModels := c.Query("include_models") != "false"
+	selectedColumns := "id, name, models"
+	if !includeModels {
+		selectedColumns = "id, name"
+	}
 	const (
 		defaultPageSize = 30
 		maxPageSize     = 100
@@ -285,11 +290,12 @@ func GetChannelOptions(c *gin.Context) {
 	rows := make([]optionRow, 0)
 	optionQuery := model.DB.WithContext(c.Request.Context()).
 		Model(&model.Channel{}).
-		Select("id, name, models")
+		Select(selectedColumns).
+		Where("(hidden = ? OR hidden IS NULL)", false)
 	if keyword := strings.TrimSpace(c.Query("keyword")); keyword != "" {
 		// id/name/models is the same searchable surface the console dropdown
 		// exposes; key and base_url stay out of a read-only projection.
-		optionQuery = optionQuery.Where("id = ? OR name LIKE ? OR models LIKE ?",
+		optionQuery = optionQuery.Where("(id = ? OR name LIKE ? OR models LIKE ?)",
 			common.String2Int(keyword), "%"+keyword+"%", "%"+keyword+"%")
 	}
 	var matched int64
@@ -326,7 +332,8 @@ func GetChannelOptions(c *gin.Context) {
 			var extra []optionRow
 			if err := model.DB.WithContext(c.Request.Context()).
 				Model(&model.Channel{}).
-				Select("id, name, models").
+				Select(selectedColumns).
+				Where("(hidden = ? OR hidden IS NULL)", false).
 				Where("id IN ?", missing).
 				Order("id desc").
 				Limit(maxHydratedIds).
@@ -1852,7 +1859,7 @@ type ChannelHiddenRequest struct {
 	Hidden *bool `json:"hidden"`
 }
 
-// UpdateChannelHidden changes management-list visibility only. It does not
+// UpdateChannelHidden changes console-list visibility only. It does not
 // affect channel status, routing, forwarding, testing or billing.
 func UpdateChannelHidden(c *gin.Context) {
 	id, err := strconv.Atoi(c.Param("id"))
@@ -1865,21 +1872,10 @@ func UpdateChannelHidden(c *gin.Context) {
 		common.ApiErrorT(c, "Invalid parameters")
 		return
 	}
-	var count int64
-	if err := model.DB.WithContext(c.Request.Context()).Model(&model.Channel{}).Where("id = ?", id).Count(&count).Error; err != nil {
+	if err := model.UpdateChannelHiddenAtomic(c.Request.Context(), id, *req.Hidden); err != nil {
 		common.ApiError(c, err)
 		return
 	}
-	if count == 0 {
-		common.ApiError(c, gorm.ErrRecordNotFound)
-		return
-	}
-	result := model.DB.WithContext(c.Request.Context()).Model(&model.Channel{}).Where("id = ?", id).Update("hidden", *req.Hidden)
-	if result.Error != nil {
-		common.ApiError(c, result.Error)
-		return
-	}
-	model.BumpSyncTopic(model.SyncTopicChannels)
 	recordManageAudit(c, "channel.hidden_update", map[string]any{
 		"id": id, "hidden": *req.Hidden,
 	})
