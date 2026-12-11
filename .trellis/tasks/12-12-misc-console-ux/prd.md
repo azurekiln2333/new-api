@@ -12,6 +12,7 @@ Category: **Misc** (frontend-only, single PR) | Priority: **P2** (queued for Tea
   - Default provider name: **`{siteName}_{keyName}`** (`system_name` + `apiKey.name`, clean fallback if either is empty) — remove hardcoded `My Claude` / `My Codex` / `My Gemini`.
   - Note: CC Switch deeplink currently supports single `model` and no `resource=universal` yet; keep structure extensible for future universal/multi-model support.
   - When any other configured client (`CherryStudio`, `FluentRead`, etc.) is selected: show only the single **Import target** dropdown with 1-click import/open action.
+  - **Settings preservation**: keep Admin System Settings -> Content -> Chat Settings (`content/chat-settings-section.tsx`) intact as the single configuration source for these client presets even after `/access` is hidden from the sidebar; update its descriptive copy to reference the API Keys Import dialog instead of the hidden Access page.
 
 ### 2. API Addresses 1-click hide/show & dialog cleanup (`web/src/features/system-settings/content/api-info-section.tsx`)
 - **A1. Single inline Hide / Show toggle button — NO confirmation dialog (`:550-560`).** Add one `EyeOff`/`Eye` icon button directly beside the Edit pencil button; click to hide, click again to show, persisting immediately with loading guard and toast feedback (never open a confirmation dialog).
