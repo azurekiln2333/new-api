@@ -17,7 +17,6 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
-	"github.com/glebarez/sqlite"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
@@ -176,19 +175,14 @@ func TestManagedProxyProbeDoesNotFollowRedirectOrDialWhenUnavailable(t *testing.
 func managedProxyStoreFixture(t *testing.T) *gorm.DB {
 	t.Helper()
 	t.Setenv("CRYPTO_SECRET", "synthetic-clash-store-key")
-	db, err := gorm.Open(sqlite.Open(t.TempDir()+"/clash.db"), &gorm.Config{Logger: logger.Discard})
-	require.NoError(t, err)
+	// The shared fixture creates a disposable real database, records its exact
+	// version and fails when an explicitly selected external DSN is missing.
+	// TEST_TASK_DB_DIALECT selects sqlite/mysql/postgres in hosted CI.
+	db := useProviderPluginDatabase(t).Session(&gorm.Session{Logger: logger.Discard})
+	model.DB = db
 	pool, err := db.DB()
 	require.NoError(t, err)
 	pool.SetMaxOpenConns(1)
-	previousDB, previousType := model.DB, common.MainDatabaseType()
-	model.DB = db
-	common.SetMainDatabaseType(common.DatabaseTypeSQLite)
-	t.Cleanup(func() {
-		model.DB = previousDB
-		common.SetMainDatabaseType(previousType)
-		assert.NoError(t, pool.Close())
-	})
 	require.NoError(t, db.AutoMigrate(&model.Proxy{}, &model.ProxySubscription{}, &model.ProxyNode{}))
 	return db
 }
