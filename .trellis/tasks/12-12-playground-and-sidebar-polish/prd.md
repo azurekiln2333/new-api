@@ -41,8 +41,13 @@ Priority: **P2** (queued for Team 3 `wAC:pY` after existing PR slots clear; must
   - Note: CC Switch's current deeplink protocol supports only `provider`/`prompt`/`mcp`/`skill` with a single `model` param (no `resource=universal` or multi-model list yet); design the target selector cleanly so universal provider / multi-model can be plugged in once CC Switch adds protocol support.
   - When any other configured client (e.g. `CherryStudio`, `FluentRead`) is selected: show only the single **Import target** dropdown (no redundant second dropdown or CC Switch fields), with one-click action to open/send the resolved key.
 
-### Part 4 — API Addresses quick hide/show toggle (`web/src/features/system-settings/content/api-info-section.tsx`)
-- **A1. One-click Hide / Show row button.** On the System Settings -> API Addresses table (`api-info-section.tsx:550-560`), add an inline `EyeOff` / `Eye` quick-toggle icon button directly beside the Edit pencil button so admins can hide or unhide any API address in 1 click (immediately persisting the toggled `hidden` flag with loading guard and toast feedback, instead of Edit -> toggle -> Save).
+### Part 4 — API Addresses quick hide/show toggle & dialog cleanup (`web/src/features/system-settings/content/api-info-section.tsx`)
+- **A1. One-click Hide / Show row button (no confirmation dialog).** On the System Settings -> API Addresses table (`api-info-section.tsx:550-560`), add one single inline `EyeOff` / `Eye` quick-toggle icon button directly beside the Edit pencil button: click to hide, click again to show, **with NO confirmation dialog** (immediately persists the toggled `hidden` flag with loading guard and toast feedback).
+- **A2. Edit/Add API Address dialog cleanup (`api-info-section.tsx:595-758`).**
+  - Move the visibility toggle to the **1st row** of the form and rename its label from "屏蔽"/"Hidden" to a clear **Show / Hide** visibility label (e.g., `Visible` / `显示` when enabled or clear `显示`/`隐藏` state label; keep stored `hidden` boolean semantics intact).
+  - Place **API URL** on the **2nd row** immediately below the visibility switch.
+  - Remove the `<FormDescription>` helper text `'Visual indicator color for the API card'` (`api-info-section.tsx:751-753`, `"API 卡的可视指示器颜色"`).
+  - Remove the `<FormDescription>` helper text `'Bind this API domain to a system instance. One instance can serve multiple domains.'` (`api-info-section.tsx:691-695`, `"将此 API 域名绑定到一个系统实例。一个实例可服务多个域名。"`).
 
 ## Acceptance Criteria
 
@@ -52,6 +57,6 @@ Priority: **P2** (queued for Team 3 `wAC:pY` after existing PR slots clear; must
 - [ ] Project export and multi-select export produce a valid `.zip` archive; importing both `.zip` and legacy `.json` restores conversations, parameters, and project grouping safely without clobbering existing chats.
 - [ ] Web Search toggle shows clear, immediate active visual feedback in both light and dark themes (including while hovered).
 - [ ] API Keys row removes the buried `Chat` submenu and opens the unified Import dialog with distinct labels (`Import target` / `Target application`), all 14 CC Switch apps with `{siteName}_{keyName}` default name, and single-dropdown 1-click import for CherryStudio and other configured clients.
-- [ ] API Addresses settings table has a 1-click inline Hide / Show toggle button that immediately persists `hidden` state.
+- [ ] API Addresses settings table has a single 1-click inline Hide / Show toggle button with **no confirmation dialog** that immediately persists `hidden` state; the Add/Edit dialog places the Show/Hide switch on row 1, API URL on row 2, and removes both redundant `<FormDescription>` lines (`Visual indicator color for the API card` and `Bind this API domain to a system instance...`).
 - [ ] All new/modified UI strings are added across all 7 frontend locales (`en`, `zh`, `zh-TW`, `fr`, `ja`, `ru`, `vi`) using `useTranslation()` and existing shared components (`web/AGENTS.md` + `shadcn-ui` skill).
 - [ ] Vitest unit/component tests and Playwright coverage (desktop 1440 + mobile 375, light + dark) pass in GitHub Actions.
