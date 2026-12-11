@@ -66,6 +66,8 @@ func SetRelayRouter(router *gin.Engine) {
 	playgroundRouter.Use(middleware.RouteTag("relay"))
 	{
 		playgroundRouter.GET("/channels", middleware.SystemPerformanceCheck(), middleware.AdminAuth(), middleware.RequirePermission(authz.ChannelRead), controller.PlaygroundChannels)
+		playgroundRouter.GET("/channels/options", middleware.SystemPerformanceCheck(), middleware.AdminAuth(), middleware.RequirePermission(authz.ChannelRead), controller.PlaygroundChannels)
+		playgroundRouter.GET("/channels/selected", middleware.SystemPerformanceCheck(), middleware.AdminAuth(), middleware.RequirePermission(authz.ChannelRead), controller.PlaygroundChannels)
 		// Authenticate before the admission check so the size decision only runs
 		// for a request that already passed UserAuth.
 		playgroundRouter.POST("/chat/completions", middleware.UserAuth(), middleware.SystemPerformanceCheck(), middleware.RequestLogDiagnostics(), middleware.Distribute(), controller.Playground)
