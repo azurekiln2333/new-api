@@ -1678,7 +1678,8 @@ function FingerprintConsole({
                           disabled={
                             controlsDisabled ||
                             keysQuery.isFetching ||
-                            (needsRestoredKeyPage && restoredKeyQuery.isFetching)
+                            (needsRestoredKeyPage &&
+                              restoredKeyQuery.isFetching)
                           }
                         >
                           {t('Retry')}
