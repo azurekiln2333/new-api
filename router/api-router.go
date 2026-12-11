@@ -368,6 +368,20 @@ func SetApiRouter(router *gin.Engine) {
 		}
 		handlePermissionRoute(apiRouter.Group("", middleware.DisableCache(), middleware.AdminAuth()), http.MethodGet, "/audit", authz.AuditRead, controller.GetAuditLogs)
 		apiRouter.GET("/audit/self", middleware.DisableCache(), middleware.UserAuth(), controller.GetAuditLogs)
+		// Security audit console. Reads reuse authz.AuditRead. Export, clear and
+		// retention are root-only browser actions: they are declared as session
+		// routes so a scoped PAT cannot reach them at all, and the handler then
+		// validates the fresh root proof before consuming it. The list detail
+		// stays keyed by the string event id, never a numeric id.
+		securityAuditReadRoute := apiRouter.Group("/security-audit", middleware.DisableCache(), middleware.AdminAuth())
+		handlePermissionRoute(securityAuditReadRoute, http.MethodGet, "/logs", authz.AuditRead, controller.ListSecurityAuditLogs)
+		handlePermissionRoute(securityAuditReadRoute, http.MethodGet, "/logs/:event_id", authz.AuditRead, controller.GetSecurityAuditLogDetail)
+		handlePermissionRoute(securityAuditReadRoute, http.MethodGet, "/settings", authz.AuditRead, controller.GetSecurityAuditSettingsState)
+		handlePermissionRoute(securityAuditReadRoute, http.MethodGet, "/chain", authz.AuditRead, controller.GetSecurityAuditChainStateHandler)
+		handlePermissionRoute(securityAuditReadRoute, http.MethodGet, "/summary", authz.AuditRead, controller.GetSecurityAuditSummaryState)
+		handleSessionPermissionRoute(securityAuditReadRoute, http.MethodPost, "/export", authz.AuditRead, controller.ExportSecurityAuditLogs)
+		handleSessionPermissionRoute(securityAuditReadRoute, http.MethodPost, "/clear", authz.AuditRead, controller.ClearSecurityAuditLogsHandler)
+		handleSessionPermissionRoute(securityAuditReadRoute, http.MethodPut, "/settings/retention", authz.AuditRead, controller.UpdateSecurityAuditRetention)
 		logRoute := apiRouter.Group("/log")
 		logRoute.GET("/errors", middleware.DisableCache(), middleware.AdminAuth(), middleware.RequirePermission(authz.LogRead), controller.GetRequestErrorMonitorGroups)
 		logRoute.GET("/errors/:fingerprint", middleware.DisableCache(), middleware.AdminAuth(), middleware.RequirePermission(authz.LogRead), controller.GetRequestErrorMonitorSamples)

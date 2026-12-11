@@ -213,6 +213,16 @@ func WriteAuditLogEntry(ctx context.Context, entry AuditLog) error {
 	// lease) must count as success, otherwise the outbox row would stay pending
 	// forever and the drain would retry it indefinitely.
 	err := LOG_DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		// The signed checkpoint serializes delivery with clear. Compare this
+		// obligation under the same lock used by the chain append, so a clear
+		// cannot admit an older event after committing its fence.
+		head, lockErr := LockAuditChain(tx)
+		if lockErr != nil {
+			return lockErr
+		}
+		if outboxId, fenced := AuditOutboxIdFromContext(ctx); fenced && outboxId <= head.OutboxFenceSeq {
+			return ErrAuditEventCleared
+		}
 		_, appendErr := AppendAuditChainEntry(tx, &entry)
 		return appendErr
 	})
