@@ -8,6 +8,7 @@ on:
       - 'service/**'
       - 'relay/**'
       - 'model/log_request*'
+      - 'msgscan/**'
       - 'plugins/tasks/request-filter/**'
       - 'tokenkit/**'
       - '.github/workflows/long-context-performance.yml'
@@ -106,6 +107,8 @@ jobs:
             for fixture in "${gateway_fixtures[@]}"; do
               package=${fixture%/*}
               report=${package//\//-}
+              (cd "$source_dir" && go test "./$package" -v -count=1 -run '^TestLongContext.*Fixture') \
+                | tee "$output/$revision-$report-fixtures.txt"
               (cd "$source_dir" && go test "./$package" -run '^$' -bench '^BenchmarkLongContext' -benchmem -benchtime=500ms -count=5) \
                 | tee "$output/$revision-$report.txt"
               grep -Eq '^BenchmarkLongContext[^[:space:]]*[[:space:]]+[0-9]+' "$output/$revision-$report.txt"
