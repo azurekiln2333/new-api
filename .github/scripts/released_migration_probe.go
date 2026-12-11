@@ -125,6 +125,14 @@ type requestErrorMonitorMigrationManifest struct {
 	ColumnMetadata map[string][]requestErrorMonitorMigrationColumnSnapshot `json:"column_metadata"`
 }
 
+type auditLogMigrationManifest struct {
+	Version  int                                          `json:"version"`
+	Database string                                       `json:"database"`
+	Stage    string                                       `json:"stage"`
+	Table    migrationTableSnapshot                       `json:"table"`
+	Columns  []requestErrorMonitorMigrationColumnSnapshot `json:"columns"`
+}
+
 // A local interface compiles against the old source without referring to an
 // absent model symbol. Only current verification requires the overlay reader.
 type allocationMappingReader interface {
@@ -200,6 +208,7 @@ func main() {
 	fmt.Printf("database=%s version=%s log_database=%s shared=%t phase=%s\n", common.MainDatabaseType(), version, expectedLogDialect, shared, phase)
 	verifyRequestErrorMonitorMigration(phase, shared, logTables)
 	verifyChannelCapacityMigration(phase, shared, logTables)
+	verifyIndependentAuditLogMigration(phase, shared, logTables)
 
 	if phase == "seed" {
 		if _, err := os.Stat(allocationManifestPath()); !os.IsNotExist(err) {
@@ -225,6 +234,135 @@ func main() {
 		}
 		verifyAllocationMigration()
 	}
+}
+
+// Inspect the actual independent log handle. The released binary compiles this
+// same file, so new fields are checked by stored column names rather than Go
+// model symbols. Shared audit preservation is covered by the allocation probe.
+func verifyIndependentAuditLogMigration(phase string, shared bool, logTables []string) {
+	if shared || model.LOG_DB.Dialector.Name() == "clickhouse" {
+		return
+	}
+	const table = "audit_logs"
+	if !slices.Contains(logTables, table) {
+		fail("independent log startup did not create audit_logs")
+	}
+	manifestPath := os.Getenv("REDEMPTION_INDEX_MANIFEST")
+	if manifestPath == "" {
+		fail("REDEMPTION_INDEX_MANIFEST is required")
+	}
+	manifestPath += ".audit-log.json"
+	first := phase == "seed" || phase == "fresh-first"
+	previous := auditLogMigrationManifest{}
+	encoded, err := os.ReadFile(manifestPath)
+	if first {
+		if !os.IsNotExist(err) {
+			fail("audit log first phase requires a new manifest: %v", err)
+		}
+		var count int64
+		if err := model.LOG_DB.Table(table).Count(&count).Error; err != nil || count != 0 {
+			fail("new independent audit log must be empty: rows=%d error=%v", count, err)
+		}
+		row := map[string]any{
+			"event_id": "released-independent-audit", "user_id": 41, "username": "migration-owner",
+			"actor_role": 100, "created_at": int64(1_700_000_020),
+			"category": "operation", "action": "channel.update", "auth_method": "session",
+			"method": "PUT", "route": "/api/channel/", "status": 200, "success": true,
+			"request_id": "released-independent-request", "content": "Independent log migration fixture", "other": "{}",
+		}
+		if err := model.LOG_DB.Table(table).Create(&row).Error; err != nil {
+			fail("seed independent audit log: %v", err)
+		}
+	} else {
+		if err != nil {
+			fail("read audit log migration manifest: %v", err)
+		}
+		if err := common.Unmarshal(encoded, &previous); err != nil {
+			fail("decode audit log migration manifest: %v", err)
+		}
+		expectedStage := "first_verified"
+		if phase == "upgrade-first" {
+			expectedStage = "released_seeded"
+		}
+		if previous.Version != 1 || previous.Database != model.LOG_DB.Dialector.Name() ||
+			previous.Stage != expectedStage || previous.Table.Table != table ||
+			len(previous.Table.Rows) != 1 || len(previous.Columns) != len(previous.Table.Columns) {
+			fail("invalid independent audit log migration manifest identity or stage")
+		}
+	}
+	current := readMigrationTableFrom(model.LOG_DB, table)
+	metadata := readMigrationColumnMetadata(model.LOG_DB, table)
+	if len(current.Rows) != 1 || current.Rows[0]["event_id"] == nil || *current.Rows[0]["event_id"] != "released-independent-audit" {
+		fail("independent audit log fixture was lost or startup inserted extra rows")
+	}
+	if phase != "seed" {
+		for _, column := range []string{"latency_ms", "credential_masked", "actor_email", "chain_generation", "chain_seq", "chain_prev", "chain_hash"} {
+			if !slices.Contains(current.Columns, column) {
+				fail("independent audit log startup did not add %s", column)
+			}
+			want := ""
+			if column == "latency_ms" || column == "chain_generation" || column == "chain_seq" {
+				want = "0"
+			}
+			if value := current.Rows[0][column]; value == nil || *value != want {
+				fail("independent audit log legacy baseline has incorrect %s", column)
+			}
+		}
+		for _, column := range metadata {
+			if slices.Contains([]string{"latency_ms", "credential_masked", "actor_email"}, column.Name) &&
+				(!column.NullableKnown || column.Nullable) {
+				fail("independent audit log %s must be NOT NULL", column.Name)
+			}
+		}
+		if !slices.ContainsFunc(current.Indexes, func(index migrationIndexSnapshot) bool {
+			return slices.Equal(index.Columns, []string{"actor_email"})
+		}) || !slices.ContainsFunc(current.Indexes, func(index migrationIndexSnapshot) bool {
+			return index.Name == "idx_audit_chain" && slices.Equal(index.Columns, []string{"chain_generation", "chain_seq"})
+		}) {
+			fail("independent audit log email or ordered chain index is missing")
+		}
+	}
+	if !slices.ContainsFunc(current.Indexes, func(index migrationIndexSnapshot) bool {
+		return index.UniqueKnown && index.Unique && slices.Equal(index.Columns, []string{"event_id"})
+	}) {
+		fail("independent audit log event_id uniqueness is missing")
+	}
+	if !first {
+		assertMigrationTable(previous.Table, current, 0)
+		for _, column := range previous.Columns {
+			if !slices.Contains(metadata, column) {
+				fail("independent audit log changed released column metadata for %s", column.Name)
+			}
+		}
+		if strings.HasSuffix(phase, "-second") &&
+			(!reflect.DeepEqual(previous.Table, current) || !slices.Equal(previous.Columns, metadata)) {
+			fail("second startup changed independent audit log rows, columns or indexes")
+		}
+	}
+	assertMigrationConstraintsOn(model.LOG_DB, current)
+	if !reflect.DeepEqual(current, readMigrationTableFrom(model.LOG_DB, table)) {
+		fail("independent audit log constraint probes changed stored rows or schema")
+	}
+	if phase == "seed" || strings.HasSuffix(phase, "-first") {
+		stage := "first_verified"
+		if phase == "seed" {
+			stage = "released_seeded"
+		}
+		manifest := auditLogMigrationManifest{
+			Version: 1, Database: model.LOG_DB.Dialector.Name(), Stage: stage, Table: current, Columns: metadata,
+		}
+		encoded, err := common.Marshal(manifest)
+		if err != nil {
+			fail("encode independent audit log migration manifest: %v", err)
+		}
+		if err := os.WriteFile(manifestPath+".tmp", encoded, 0o600); err != nil {
+			fail("write independent audit log migration manifest: %v", err)
+		}
+		if err := os.Rename(manifestPath+".tmp", manifestPath); err != nil {
+			fail("publish independent audit log migration manifest: %v", err)
+		}
+	}
+	fmt.Printf("verified independent audit log phase=%s database=%s legacy_rows=1 additive_columns=%t rows_schema_indexes_and_constraints=true\n", phase, model.LOG_DB.Dialector.Name(), phase != "seed")
 }
 
 // Use physical tables so this same probe compiles against releases predating
@@ -657,9 +795,13 @@ func verifyRequestErrorMonitorMigration(phase string, shared bool, logTables []s
 // Keep monitor metadata out of the shared allocation snapshots and comparisons.
 // All of these ColumnTypes APIs are already used by the released-source probe.
 func readRequestErrorMonitorMigrationColumns(table string) []requestErrorMonitorMigrationColumnSnapshot {
-	columns, err := model.DB.Migrator().ColumnTypes(table)
+	return readMigrationColumnMetadata(model.DB, table)
+}
+
+func readMigrationColumnMetadata(db *gorm.DB, table string) []requestErrorMonitorMigrationColumnSnapshot {
+	columns, err := db.Migrator().ColumnTypes(table)
 	if err != nil {
-		fail("inspect request error monitor column metadata for %s: %v", table, err)
+		fail("inspect migration column metadata for %s: %v", table, err)
 	}
 	result := make([]requestErrorMonitorMigrationColumnSnapshot, 0, len(columns))
 	for _, column := range columns {
@@ -1702,10 +1844,14 @@ func writeAllocationManifest(manifest allocationMigrationManifest) {
 }
 
 func readMigrationTable(table string, expectedPrimary ...string) migrationTableSnapshot {
+	return readMigrationTableFrom(model.DB, table, expectedPrimary...)
+}
+
+func readMigrationTableFrom(db *gorm.DB, table string, expectedPrimary ...string) migrationTableSnapshot {
 	if len(expectedPrimary) == 0 {
 		expectedPrimary = []string{"id"}
 	}
-	columns, err := model.DB.Migrator().ColumnTypes(table)
+	columns, err := db.Migrator().ColumnTypes(table)
 	if err != nil {
 		fail("inspect %s columns: %v", table, err)
 	}
@@ -1721,7 +1867,7 @@ func readMigrationTable(table string, expectedPrimary ...string) migrationTableS
 	if !slices.Equal(result.PrimaryKeys, expectedPrimary) {
 		fail("%s must retain primary key %v; got %v", table, expectedPrimary, result.PrimaryKeys)
 	}
-	indexes, err := model.DB.Migrator().GetIndexes(table)
+	indexes, err := db.Migrator().GetIndexes(table)
 	if err != nil {
 		fail("inspect %s indexes: %v", table, err)
 	}
@@ -1733,7 +1879,7 @@ func readMigrationTable(table string, expectedPrimary ...string) migrationTableS
 			Primary: primary, PrimaryKnown: primaryKnown,
 		})
 	}
-	if common.UsingMainDatabase(common.DatabaseTypeSQLite) {
+	if db.Dialector.Name() == "sqlite" {
 		// GetIndexes omits UNIQUE-constraint autoindexes on this SQLite driver.
 		// PRAGMA table functions retain those real constraints as well.
 		var catalog []struct {
@@ -1741,13 +1887,13 @@ func readMigrationTable(table string, expectedPrimary ...string) migrationTableS
 			IsUnique bool
 			Origin   string
 		}
-		if err := model.DB.Raw(`SELECT name, "unique" AS is_unique, origin FROM pragma_index_list(?) ORDER BY name`, table).Scan(&catalog).Error; err != nil {
+		if err := db.Raw(`SELECT name, "unique" AS is_unique, origin FROM pragma_index_list(?) ORDER BY name`, table).Scan(&catalog).Error; err != nil {
 			fail("inspect SQLite %s constraint/index catalog: %v", table, err)
 		}
 		result.Indexes = nil
 		for _, index := range catalog {
 			var columns []string
-			if err := model.DB.Raw("SELECT name FROM pragma_index_info(?) ORDER BY seqno", index.Name).Scan(&columns).Error; err != nil {
+			if err := db.Raw("SELECT name FROM pragma_index_info(?) ORDER BY seqno", index.Name).Scan(&columns).Error; err != nil {
 				fail("inspect SQLite %s index %s: %v", table, index.Name, err)
 			}
 			result.Indexes = append(result.Indexes, migrationIndexSnapshot{
@@ -1756,7 +1902,7 @@ func readMigrationTable(table string, expectedPrimary ...string) migrationTableS
 			})
 		}
 	}
-	if common.UsingMainDatabase(common.DatabaseTypePostgreSQL) {
+	if db.Dialector.Name() == "postgres" {
 		// This pinned PostgreSQL driver's GetIndexes excludes constraint-backed
 		// indexes and does not order composite columns. Read the real catalog
 		// with ordinality so PK/UNIQUE constraints cannot disappear unnoticed.
@@ -1766,7 +1912,7 @@ func readMigrationTable(table string, expectedPrimary ...string) migrationTableS
 			IsUnique  bool
 			IsPrimary bool
 		}
-		if err := model.DB.Raw(`
+		if err := db.Raw(`
 SELECT index_class.relname AS name, index_meta.indisunique AS is_unique,
        index_meta.indisprimary AS is_primary,
        string_agg(attribute_meta.attname, ',' ORDER BY key_column.ordinality) AS columns
@@ -1794,7 +1940,7 @@ ORDER BY index_class.relname`, table).Scan(&catalog).Error; err != nil {
 
 	// Read raw stored columns, including optional future fields. String/NULL
 	// cells avoid float64 ID/quota loss when a JSON manifest crosses binaries.
-	query := model.DB.Table(table)
+	query := db.Table(table)
 	for _, column := range expectedPrimary {
 		query = query.Order(column)
 	}
@@ -2554,6 +2700,10 @@ func assertAllocationMappings(manifest allocationMigrationManifest, saved bool) 
 }
 
 func assertMigrationConstraints(snapshot migrationTableSnapshot) {
+	assertMigrationConstraintsOn(model.DB, snapshot)
+}
+
+func assertMigrationConstraintsOn(db *gorm.DB, snapshot migrationTableSnapshot) {
 	if len(snapshot.Rows) == 0 {
 		fail("%s has no seeded migration rows", snapshot.Table)
 	}
@@ -2615,7 +2765,7 @@ func assertMigrationConstraints(snapshot migrationTableSnapshot) {
 			}
 		}
 		accepted := fmt.Errorf("unexpected duplicate accepted")
-		err := model.DB.Session(&gorm.Session{Logger: logger.Discard}).Transaction(func(tx *gorm.DB) error {
+		err := db.Session(&gorm.Session{Logger: logger.Discard}).Transaction(func(tx *gorm.DB) error {
 			if err := tx.Table(snapshot.Table).Create(&duplicate).Error; err != nil {
 				return err
 			}
@@ -2628,7 +2778,7 @@ func assertMigrationConstraints(snapshot migrationTableSnapshot) {
 		if !strings.Contains(message, "unique constraint failed") && !strings.Contains(message, "duplicate entry") && !strings.Contains(message, "duplicate key value") {
 			fail("%s duplicate check failed for a non-uniqueness reason: %v", snapshot.Table, err)
 		}
-		if common.UsingMainDatabase(common.DatabaseTypeSQLite) {
+		if db.Dialector.Name() == "sqlite" {
 			for _, column := range constraint.Columns {
 				if !strings.Contains(message, strings.ToLower(snapshot.Table+"."+column)) {
 					fail("%s duplicate was rejected by a different constraint: %v", snapshot.Table, err)
