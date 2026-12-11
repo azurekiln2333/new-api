@@ -1,12 +1,12 @@
 {
   "id": "playground-and-sidebar-polish",
   "name": "playground-and-sidebar-polish",
-  "title": "Sidebar, Playground, Key import dialog, and API address quick-hide polish",
-  "description": "Hide Access configuration, promote Service status to top-level flat group, polish Playground sidebar/projects/zip export+import/web-search active state, unify API Keys import dialog with all 14 CC Switch apps and configured clients, and add 1-click hide/show toggle on API Addresses settings",
+  "title": "Sidebar, Playground, Key import, API address, Usage auto-refresh, and Overview polish",
+  "description": "UI/UX polish bundle: sidebar cleanup, Playground projects/zip export+import/web-search active state, unified API Keys import dialog (14 CC Switch apps + clients), API Addresses 1-click hide/show & dialog cleanup, Usage Logs optional auto-refresh, and Overview personal-vs-site cards/layout/collapsed routes",
   "status": "planning",
-  "dev_type": "frontend",
-  "scope": "web",
-  "package": "web",
+  "dev_type": "fullstack",
+  "scope": null,
+  "package": null,
   "priority": "P2",
   "creator": "lcy",
   "assignee": "lcy",
@@ -32,7 +32,12 @@
     "web/src/features/keys/components/dialogs/cc-switch-dialog.tsx",
     "web/src/features/system-settings/content/api-info-section.tsx",
     "web/src/features/usage-logs/index.tsx",
-    "web/src/features/usage-logs/components/common-logs-header-actions.tsx"
+    "web/src/features/usage-logs/components/common-logs-header-actions.tsx",
+    "web/src/features/dashboard/components/overview/summary-cards.tsx",
+    "web/src/features/dashboard/components/overview/overview-dashboard.tsx",
+    "web/src/features/dashboard/components/overview/api-info-panel.tsx",
+    "web/src/features/dashboard/components/overview/api-info-item.tsx",
+    "web/src/features/dashboard/components/ui/stat-card.tsx"
   ],
   "notes": "Queued for Team 3 (wAC:pY) once an existing PR slot frees up; must not delay P0 gateway CPU optimization (12-08-long-context-cpu).",
   "meta": {}

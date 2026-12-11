@@ -14,6 +14,9 @@ User, 2026-12-12:
 - "API地址设置页 为什么没有快捷隐藏API的按钮 还要点那支笔进去在点屏蔽再点确认"
 - "隐藏一个按钮 点击隐藏点击显示不要给我二次确认对话框 ... 对话框里面 屏蔽改成显示或隐藏 放在第一行 第二行APIURL ... API 卡的可视指示器颜色 这一行删掉 ... 将此 API 域名绑定到一个系统实例。一个实例可服务多个域名。 这个也删掉"
 - "通用日志 我静止不动他不会自动刷新 能不能跟ccswitch一样 可选择性的 自动刷新 1分钟 5分钟 刷新一次 自动刷新列表 新条目加一加过度动画啥的 性能一定要优化"
+- "概览页 4个卡片（近24小时消耗/近24小时Token/历史使用情况/请求计数）同时把全站的显示出来，个人对比全站带百分比，全站小一点 UI协调性做好别改丑了，还有那个曲线也要个人对比全站"
+- "性能健康卡片在宽屏和API信息卡片摆在一行"
+- "一个实例可以添加多个API地址，所有路由默认不展开显示，不然一个卡片大一个卡片小看着难受"
 
 Priority: **P2** (queued for Team 3 `wAC:pY` after existing PR slots clear; must not displace P0 `12-08-long-context-cpu`). Frontend-only single PR; all builds/tests/Playwright run in GitHub Actions only (no local execution).
 
@@ -62,6 +65,16 @@ Priority: **P2** (queued for Team 3 `wAC:pY` after existing PR slots clear; must
   - Track the previously seen top row IDs on the same page-1 filter view and animate **only newly arrived entries** (capped at ~20 rows per refresh; never animate on initial load, page switch, or filter change).
   - Use GPU-composited CSS-only enter/subtle highlight fade (zero JS layout thrashing, works in both desktop table rows and mobile card/row views, respects `prefers-reduced-motion: reduce`).
 
+### Part 6 — Overview Dashboard polish (`web/src/features/dashboard/components/overview/` + cached site summary endpoint)
+- **O1. Personal vs Site-wide comparison & dual sparkline on the 4 Summary Cards (`summary-cards.tsx`, `stat-card.tsx`).**
+  - All 4 Overview cards (`Last 24h usage`, `Last 24h tokens`, `Historical Usage`, `Request Count`) keep the **Personal** value as the primary large focal figure, and show a **smaller, muted, visually balanced secondary row** via `StatCard.details` with the **Site-wide** total plus the user's **percentage share** (e.g., `全站 $5,991.6 · 占比 12.3%`, guarding divide-by-zero cleanly and preserving card height alignment & light/dark visual harmony).
+  - Extend `StatCard` with an optional `comparisonSparkline?: number[]` to render a **dual-series sparkline**: crisp primary curve for **Personal** paired with a subtle, thinner/translucent secondary curve for **Site-wide** (each scaled cleanly with clear legend/aria labels so personal trend isn't crushed to zero when personal << site-wide, maintaining clean aesthetic polish).
+  - **Backend data source & performance**: add one lightweight, read-only cached site summary endpoint (60s cache, backed by the single-source durable usage statistics tables — `usage_hours` / `usage_channels` / existing `readUsageDashboard` — zero repeated full scans under 1,000 concurrent users; verified on SQLite, MySQL, PostgreSQL). Visibility policy: default **Admin-only** for site-wide totals unless user explicitly opts to expose site-wide aggregates to all logged-in users (single policy gate in handler + frontend).
+- **O2. Wide-screen side-by-side layout for Performance Health & API Info (`overview-dashboard.tsx:816-825`).**
+  - On wide screens when both `PerformanceHealthPanel` (admin) and `ApiInfoPanel` are visible, place them **side-by-side on one row** instead of stacking both with `lg:col-span-2`. Fall back cleanly to full-width if only one is visible, and stack vertically on narrow/mobile screens; ensure `ApiInfoPanel` node resource bars never clip or squeeze.
+- **O3. Default-collapsed multi-route API Info instance cards (`api-info-panel.tsx`, `api-info-item.tsx`).**
+  - When a single instance binds multiple API addresses (`entries.length > 1`), **collapse extra routes by default** so every instance card has uniform, clean height on initial render (display primary route + compact `+N routes` / expand toggle button; clicking expands/collapses the remaining routes of that instance on demand without changing card alignment aesthetics).
+
 ## Acceptance Criteria
 
 - [ ] Sidebar hides `/access`, removes the redundant `Access configuration` group, places `Playground` in `General`, and renders `Service status` as a flat top-level group (`Official status`, `Channel fingerprint`).
@@ -72,5 +85,6 @@ Priority: **P2** (queued for Team 3 `wAC:pY` after existing PR slots clear; must
 - [ ] API Keys row removes the buried `Chat` submenu and opens the unified Import dialog with distinct labels (`Import target` / `Target application`), all 14 CC Switch apps with `{siteName}_{keyName}` default name, and single-dropdown 1-click import for CherryStudio and other configured clients.
 - [ ] API Addresses settings table has a single 1-click inline Hide / Show toggle button with **no confirmation dialog** that immediately persists `hidden` state; the Add/Edit dialog places the Show/Hide switch on row 1, API URL on row 2, and removes both redundant `<FormDescription>` lines (`Visual indicator color for the API card` and `Bind this API domain to a system instance...`).
 - [ ] Usage Logs supports optional auto-refresh (`Off` default / `1 min` / `5 min`), pauses in background tabs / `page > 1` / open details dialog without overlapping requests or skeleton flashes, and smoothly highlights only newly arrived rows with CSS-only transitions (`prefers-reduced-motion` safe).
+- [ ] Overview 4 Summary Cards display Personal (primary) vs Site-wide (smaller muted comparison + percentage share) with a clean dual-series sparkline backed by a 60s cached durable-usage endpoint; Performance Health and API Info sit side-by-side on wide screens; multi-route API Info instance cards default-collapse to uniform height with on-demand expand.
 - [ ] All new/modified UI strings are added across all 7 frontend locales (`en`, `zh`, `zh-TW`, `fr`, `ja`, `ru`, `vi`) using `useTranslation()` and existing shared components (`web/AGENTS.md` + `shadcn-ui` skill).
 - [ ] Vitest unit/component tests and Playwright coverage (desktop 1440 + mobile 375, light + dark) pass in GitHub Actions.
