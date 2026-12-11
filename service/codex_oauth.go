@@ -18,7 +18,7 @@ const (
 	codexOAuthClientID    = "app_EMoamEEZ73f0CkXaXp7hrann"
 	codexOAuthTokenURL    = "https://auth.openai.com/oauth/token"
 	codexJWTClaimPath     = "https://api.openai.com/auth"
-	defaultHTTPTimeout   = 20 * time.Second
+	defaultHTTPTimeout    = 20 * time.Second
 	maxCodexOAuthBodySize = 1 << 20
 )
 
