@@ -15,7 +15,7 @@ Goal: a standalone Security audit page with every sub2api audit capability plus 
 
 ## Current priority and follow-on ownership (2026-12-12)
 
-Part D and the session addendum supersede the earlier six-tab and separate risk-control designs. Preserve the existing usage-log detail entry and extend its `request-content-section.tsx`; the old audit route becomes an entry to the center. The seven center views are Overview, Audit log, Authentication, Sensitive changes, Anomalies, Interception log and Risk control. Existing audit retention controls remain available in the center.
+Part D and the session addendum supersede the earlier six-tab and separate risk-control designs. Preserve the existing usage-log detail entry and extend its `request-content-section.tsx`; the old audit route becomes an entry to the center. The eight tabs are Overview, Audit log, Authentication, Sensitive changes, Anomalies, Interception log, Risk control and Settings. Audit retention and D7 IP recording controls remain available in Settings.
 
 Finish and release each A/B slice before starting its follow-on implementation. Root owns Git, PRs, CI, merges and releases; a Pi reports TESTS READY and keeps implementing, then reports RELEASED and continues the next item. Test-only commits precede implementation commits and have an observed Actions failure. Idle/done panes receive their next item within five minutes.
 
@@ -38,3 +38,10 @@ Finish and release each A/B slice before starting its follow-on implementation. 
 - Every new table, endpoint or component must name the existing candidates inspected and explain the specific extension gap in the PR. Duplicate configuration, event storage and request-body copies block review.
 
 Parity inventory: `research/part-c-parity.md`. It describes sub2api capabilities; the latest PRD and reuse constraints determine their implementation here.
+
+## D7 and R10 coordination decisions
+
+- p16 owns the global `log_setting.record_ip_enabled` option, default true; existing personal `record_ip_log` does not override it. Use the existing GET `/api/option/` defaults and PUT `/api/option/batch` mutation path with A4 audit diff. No additional D7 API or config source.
+- p18 hides the personal IP toggle, composes the existing LogSettingsSection IP control in Security audit Settings, and shows IP in the usage-log desktop table and 375px cards. Preserve unrelated settings and add seven-language/browser coverage.
+- R10 primary cursor/claim metadata and C2 completion fencing are recorded in `research/r10-root-contract.md`; results remain existing audit outbox/request-plugin events, content remains the R10 raw store. HTTP context defaults to 0 with maximum 50; C2 explicitly requests 8 metadata turns and bounds review Text to 96KiB under the shared host cap.
+- No implementation SHA for R10 or the extracted #107 public host has been delivered at this checkpoint. Interface proposals do not count as compiled dependencies.
