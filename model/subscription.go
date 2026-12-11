@@ -533,6 +533,35 @@ func getUserGroupByIdTx(tx *gorm.DB, userId int) (string, error) {
 	return group, nil
 }
 
+// lockSubscriptionOwnerTx serializes entitlement changes before any subscription
+// row is locked. SQLite acquires its writer before taking a read snapshot.
+func lockSubscriptionOwnerTx(tx *gorm.DB, userId int) error {
+	if common.UsingMainDatabase(common.DatabaseTypeSQLite) {
+		if err := tx.Model(&User{}).Where("id = ?", userId).
+			UpdateColumn("id", gorm.Expr("id")).Error; err != nil {
+			return err
+		}
+	}
+	var user User
+	return lockForUpdate(tx).Select("id").Where("id = ?", userId).Find(&user).Error
+}
+
+// transferSubscriptionGroupSnapshotTx keeps the original group with overlapping
+// entitlements when the active grant carrying it ends. Ended history cannot
+// transfer a snapshot into a later, independent grant.
+func transferSubscriptionGroupSnapshotTx(tx *gorm.DB, sub *UserSubscription, currentGroup string) error {
+	upgradeGroup := strings.TrimSpace(sub.UpgradeGroup)
+	previousGroup := strings.TrimSpace(sub.PrevUserGroup)
+	if sub.Status != "active" || strings.TrimSpace(sub.DowngradeGroup) != "" ||
+		upgradeGroup == "" || currentGroup != upgradeGroup || previousGroup == "" {
+		return nil
+	}
+	return tx.Model(&UserSubscription{}).
+		Where("user_id = ? AND status = ? AND id <> ? AND upgrade_group = ? AND prev_user_group = ? AND start_time < ? AND end_time > ?",
+			sub.UserId, "active", sub.Id, upgradeGroup, "", sub.EndTime, sub.StartTime).
+		UpdateColumn("prev_user_group", previousGroup).Error
+}
+
 func downgradeUserGroupForSubscriptionTx(tx *gorm.DB, sub *UserSubscription, now int64) (string, error) {
 	if tx == nil || sub == nil {
 		return "", errors.New("invalid downgrade args")
@@ -547,6 +576,9 @@ func downgradeUserGroupForSubscriptionTx(tx *gorm.DB, sub *UserSubscription, now
 	if err != nil {
 		return "", err
 	}
+	if err := transferSubscriptionGroupSnapshotTx(tx, sub, currentGroup); err != nil {
+		return "", err
+	}
 	// If another active upgraded subscription exists, keep the current group.
 	var activeSub UserSubscription
 	activeQuery := tx.Where("user_id = ? AND status = ? AND end_time > ? AND id <> ? AND upgrade_group <> ''",
@@ -554,7 +586,10 @@ func downgradeUserGroupForSubscriptionTx(tx *gorm.DB, sub *UserSubscription, now
 		Order("end_time desc, id desc").
 		Limit(1).
 		Find(&activeSub)
-	if activeQuery.Error == nil && activeQuery.RowsAffected > 0 {
+	if activeQuery.Error != nil {
+		return "", activeQuery.Error
+	}
+	if activeQuery.RowsAffected > 0 {
 		return "", nil
 	}
 	// Determine the downgrade target: an explicit downgrade group takes precedence,
@@ -1178,75 +1213,61 @@ func buildSubscriptionSummaries(subs []UserSubscription) []SubscriptionSummary {
 
 // AdminInvalidateUserSubscription marks a user subscription as cancelled and ends it immediately.
 func AdminInvalidateUserSubscription(userSubscriptionId int) (*common.Message, error) {
-	if userSubscriptionId <= 0 {
-		return nil, errors.New("invalid userSubscriptionId")
-	}
-	now := common.GetTimestamp()
-	cacheGroup := ""
-	downgradeGroup := ""
-	var userId int
-	err := DB.Transaction(func(tx *gorm.DB) error {
-		var sub UserSubscription
-		if err := lockForUpdate(tx).
-			Where("id = ?", userSubscriptionId).First(&sub).Error; err != nil {
-			return err
-		}
-		userId = sub.UserId
-		if err := tx.Model(&sub).Updates(map[string]any{
-			"status":     "cancelled",
-			"end_time":   now,
-			"updated_at": now,
-		}).Error; err != nil {
-			return err
-		}
-		target, err := downgradeUserGroupForSubscriptionTx(tx, &sub, now)
-		if err != nil {
-			return err
-		}
-		if target != "" {
-			cacheGroup = target
-			downgradeGroup = target
-		}
-		return nil
-	})
-	if err != nil {
-		return nil, err
-	}
-	if cacheGroup != "" && userId > 0 {
-		refreshSubscriptionUserGroupCache(userId, common.LogText("admin subscription update"))
-	}
-	if downgradeGroup != "" {
-		return common.NewMessage("User group will be reverted to {{group}}", map[string]any{"group": downgradeGroup}), nil
-	}
-	return nil, nil
+	return adminEndUserSubscription(userSubscriptionId, false)
 }
 
 // AdminDeleteUserSubscription hard-deletes a user subscription.
 func AdminDeleteUserSubscription(userSubscriptionId int) (*common.Message, error) {
+	return adminEndUserSubscription(userSubscriptionId, true)
+}
+
+func adminEndUserSubscription(userSubscriptionId int, deleteRecord bool) (*common.Message, error) {
 	if userSubscriptionId <= 0 {
 		return nil, errors.New("invalid userSubscriptionId")
+	}
+	// Resolve immutable ownership before starting the transaction. A plain
+	// transactional read here would establish a stale MySQL repeatable-read
+	// snapshot before waiting for a concurrent grant/cancellation to commit.
+	var owner UserSubscription
+	if err := DB.Select("user_id").First(&owner, userSubscriptionId).Error; err != nil {
+		return nil, err
 	}
 	now := common.GetTimestamp()
 	cacheGroup := ""
 	downgradeGroup := ""
-	var userId int
+	userId := owner.UserId
 	err := DB.Transaction(func(tx *gorm.DB) error {
+		// Serialize subscription endings with grants before locking any sibling
+		// row. The locked reread below sees a predecessor's transferred snapshot.
+		if err := lockSubscriptionOwnerTx(tx, userId); err != nil {
+			return err
+		}
 		var sub UserSubscription
 		if err := lockForUpdate(tx).
-			Where("id = ?", userSubscriptionId).First(&sub).Error; err != nil {
+			Where("id = ? AND user_id = ?", userSubscriptionId, userId).First(&sub).Error; err != nil {
 			return err
 		}
-		userId = sub.UserId
-		target, err := downgradeUserGroupForSubscriptionTx(tx, &sub, now)
-		if err != nil {
-			return err
+		if sub.Status == "active" {
+			target, err := downgradeUserGroupForSubscriptionTx(tx, &sub, now)
+			if err != nil {
+				return err
+			}
+			if target != "" {
+				cacheGroup = target
+				downgradeGroup = target
+			}
 		}
-		if target != "" {
-			cacheGroup = target
-			downgradeGroup = target
+		if !deleteRecord {
+			if err := tx.Model(&sub).Updates(map[string]any{
+				"status":     "cancelled",
+				"end_time":   now,
+				"updated_at": now,
+			}).Error; err != nil {
+				return err
+			}
 		}
-		if err := tx.Where("id = ?", userSubscriptionId).Delete(&UserSubscription{}).Error; err != nil {
-			return err
+		if deleteRecord {
+			return tx.Where("id = ?", userSubscriptionId).Delete(&UserSubscription{}).Error
 		}
 		return nil
 	})
@@ -1254,7 +1275,11 @@ func AdminDeleteUserSubscription(userSubscriptionId int) (*common.Message, error
 		return nil, err
 	}
 	if cacheGroup != "" && userId > 0 {
-		refreshSubscriptionUserGroupCache(userId, common.LogText("admin subscription deletion"))
+		operation := common.LogText("admin subscription update")
+		if deleteRecord {
+			operation = common.LogText("admin subscription deletion")
+		}
+		refreshSubscriptionUserGroupCache(userId, operation)
 	}
 	if downgradeGroup != "" {
 		return common.NewMessage("User group will be reverted to {{group}}", map[string]any{"group": downgradeGroup}), nil
@@ -1415,6 +1440,35 @@ func ExpireDueSubscriptions(limit int) (int, error) {
 	for userId := range userIds {
 		cacheGroup := ""
 		err := DB.Transaction(func(tx *gorm.DB) error {
+			if err := lockSubscriptionOwnerTx(tx, userId); err != nil {
+				return err
+			}
+			var ending []UserSubscription
+			if err := lockForUpdate(tx).
+				Where("user_id = ? AND status = ? AND end_time > 0 AND end_time <= ?", userId, "active", now).
+				Order("end_time asc, id asc").Find(&ending).Error; err != nil {
+				return err
+			}
+			if len(ending) == 0 {
+				return nil
+			}
+			currentGroup, err := getUserGroupByIdTx(tx, userId)
+			if err != nil {
+				return err
+			}
+			endingIDs := make([]int, 0, len(ending))
+			for _, candidate := range ending {
+				// Earlier expiries can transfer their snapshot into this row.
+				// Reread it under the same owner lock before it too expires.
+				var sub UserSubscription
+				if err := lockForUpdate(tx).First(&sub, candidate.Id).Error; err != nil {
+					return err
+				}
+				if err := transferSubscriptionGroupSnapshotTx(tx, &sub, currentGroup); err != nil {
+					return err
+				}
+				endingIDs = append(endingIDs, sub.Id)
+			}
 			res := tx.Model(&UserSubscription{}).
 				Where("user_id = ? AND status = ? AND end_time > 0 AND end_time <= ?", userId, "active", now).
 				Updates(map[string]any{
@@ -1437,20 +1491,15 @@ func ExpireDueSubscriptions(limit int) (int, error) {
 				return nil
 			}
 
-			// Find the most recently expired subscription that defines a group transition
-			// (an explicit downgrade target or an upgrade snapshot to revert).
+			// Only the entitlements ended by this transaction may determine its
+			// downgrade. Older history belongs to an earlier grant lifecycle.
 			var lastExpired UserSubscription
-			expiredQuery := tx.Where("user_id = ? AND status = ? AND (downgrade_group <> '' OR upgrade_group <> '')",
-				userId, "expired").
+			expiredQuery := tx.Where("id IN ? AND (downgrade_group <> '' OR upgrade_group <> '')", endingIDs).
 				Order("end_time desc, id desc").
 				Limit(1).
 				Find(&lastExpired)
 			if expiredQuery.Error != nil || expiredQuery.RowsAffected == 0 {
 				return nil
-			}
-			currentGroup, err := getUserGroupByIdTx(tx, userId)
-			if err != nil {
-				return err
 			}
 			// An explicit downgrade group takes precedence; otherwise revert to the
 			// group held before purchase (legacy behavior, only when the subscription
