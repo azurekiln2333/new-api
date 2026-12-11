@@ -649,6 +649,191 @@ test.describe('security audit console', () => {
     }
   })
 
+  test('observe hits reach upstream and stay private in desktop and collapsed mobile logs', async ({ page, browser }, testInfo) => {
+    test.setTimeout(180_000)
+    await loginAsRoot(page)
+    const origin = new URL(page.url()).origin
+    const suffix = randomUUID().slice(0, 8)
+    const model = `gpt-4o-mini-audit-${suffix}`
+    const username = `audit-hit-${suffix}`
+    const password = 'E2e-Audit-Observe-Passw0rd!'
+    const privateRule = `private-rule-${suffix}`
+    const privateKeyword = `private-word-${suffix}`
+    const ruleInstance = `rp_rule_${suffix}`
+    const wordInstance = `rp_word_${suffix}`
+    const saved = await apiRequest<{ instances: Record<string, unknown>[] }>(page, '/api/request_plugin/instances')
+    const originalInstances = saved.data?.instances
+    if (!originalInstances) throw new Error('The real request-plugin instance list must exist')
+    const cleanup: (() => Promise<unknown>)[] = []
+    let upstreamRequests = 0
+    const provider = createServer((request, response) => {
+      request.resume()
+      request.on('end', () => {
+        if (request.method !== 'POST' || request.url !== '/v1/chat/completions') {
+          response.writeHead(404).end()
+          return
+        }
+        upstreamRequests += 1
+        response.writeHead(200, { 'Content-Type': 'application/json' })
+        response.end(JSON.stringify({
+          id: `observe-${suffix}`, object: 'chat.completion', created: 1_780_000_000,
+          model: 'gpt-4o-mini',
+          choices: [{ index: 0, message: { role: 'assistant', content: 'Observed request accepted' }, finish_reason: 'stop' }],
+          usage: { prompt_tokens: 12, completion_tokens: 5, total_tokens: 17 },
+        }))
+      })
+    })
+    await new Promise<void>((resolve, reject) => {
+      provider.once('error', reject)
+      provider.listen(0, '127.0.0.1', resolve)
+    })
+    cleanup.push(() => new Promise<void>((resolve, reject) => {
+      provider.close((error) => error ? reject(error) : resolve())
+    }))
+    try {
+      cleanup.push(() => apiRequest(page, '/api/request_plugin/instances', {
+        method: 'PUT', data: { instances: originalInstances },
+      }))
+      await apiRequest(page, '/api/request_plugin/instances', {
+        method: 'PUT',
+        data: { instances: [...originalInstances, ...[ruleInstance, wordInstance].map((id) => ({
+          id, name: id, plugin: 'request-filter', enabled: true, global: false, groups: [], models: [model],
+          config: {
+            rules: id === ruleInstance ? [{ id: privateRule, pattern: privateRule, type: 'keyword' }] : [],
+            keywords: id === wordInstance ? privateKeyword : '',
+            hitAction: 'observe', scope: 'all', replies: false,
+          },
+        }))] },
+      })
+      const address = provider.address()
+      if (!address || typeof address === 'string') throw new Error('The observe upstream needs a loopback port')
+      const created = await apiRequest<{ ids: number[] }>(page, '/api/channel/', {
+        method: 'POST',
+        data: { mode: 'single', channel: {
+          name: `e2e-audit-observe-${suffix}`, type: 1, status: 1,
+          key: 'observe-upstream-fixture', models: model, group: 'default',
+          base_url: `http://127.0.0.1:${address.port}`,
+          model_mapping: JSON.stringify({ [model]: 'gpt-4o-mini' }),
+          setting: JSON.stringify({ request_plugins: [ruleInstance, wordInstance] }),
+        } },
+      })
+      const channelId = created.data?.ids[0]
+      if (!channelId) throw new Error('The observe channel must be created')
+      cleanup.push(() => apiRequest(page, `/api/channel/${channelId}`, { method: 'DELETE' }))
+      await apiRequest(page, '/api/user/', { method: 'POST', data: { username, password, role: 1 } })
+      const users = await apiRequest<{ items: { id: number; username: string }[] }>(page, '/api/user/search', { params: { keyword: username } })
+      const user = users.data?.items.find((item) => item.username === username)
+      if (!user) throw new Error('The observe log owner must exist')
+      cleanup.push(async () => {
+        const proof = await apiRequest<{ proof_token: string }>(page, '/api/verify', {
+          method: 'POST', data: { scope: 'admin.user.delete', context: { user_id: user.id }, method: 'password', password: rootPassword },
+        })
+        expect(proof.data?.proof_token).toBeTruthy()
+        await apiRequest(page, `/api/user/${user.id}`, { method: 'DELETE', headers: { 'X-Security-Proof': proof.data!.proof_token } })
+      })
+      await apiRequest(page, '/api/user/manage', { method: 'POST', data: { id: user.id, action: 'add_quota', mode: 'add', value: 1_000_000 } })
+      const userContext = await browser.newContext({ locale: 'en-US', baseURL: origin })
+      cleanup.push(() => userContext.close())
+      const userPage = await userContext.newPage()
+      await loginAs(userPage, username, password)
+      await apiRequest(userPage, '/api/user/setting', {
+        method: 'PUT', data: { notify_type: 'email', quota_warning_threshold: 0, accept_unset_model_ratio_model: true },
+      })
+      const response = await userPage.request.post(`${origin}/pg/chat/completions`, {
+        headers: { ...(await sessionHeaders(userPage)), Origin: origin },
+        data: { model, messages: [{ role: 'user', content: `Public fixture text ${privateRule} ${privateKeyword}` }], stream: false },
+        maxRedirects: 0, maxRetries: 0, timeout: 60_000,
+      })
+      try {
+        expect(response.ok()).toBe(true)
+        expect(await response.json()).toMatchObject({ choices: [{ message: { content: 'Observed request accepted' } }] })
+      } finally {
+        await response.dispose()
+      }
+      expect(upstreamRequests).toBe(1)
+      type ObserveRow = { id: number; request_id: string; other: string }
+      const fixture: { row?: ObserveRow } = {}
+      await expect.poll(async () => {
+        const logs = await apiRequest<{ items: ObserveRow[] }>(page, '/api/log/', {
+          params: { channel: channelId, username, type: 2, p: 1, page_size: 20 },
+        })
+        fixture.row = logs.data?.items.find((item) => item.request_id !== '')
+        return fixture.row?.request_id ?? ''
+      }, { timeout: 30_000 }).not.toBe('')
+      const row = fixture.row
+      if (!row) throw new Error('The allowed request must persist a real usage row')
+      const other = JSON.parse(row.other) as {
+        admin_info?: { request_plugins?: { instance: string; action: string; hit_action?: string; findings?: { rule: string; category?: string; count: number }[] }[] }
+      }
+      expect(other.admin_info?.request_plugins).toEqual(expect.arrayContaining([
+        expect.objectContaining({ instance: ruleInstance, action: 'continue', hit_action: 'observe', findings: [{ rule: privateRule, count: 1 }] }),
+        expect.objectContaining({ instance: wordInstance, action: 'continue', hit_action: 'observe', findings: [{ rule: 'keywords', category: privateKeyword, count: 1 }] }),
+      ]))
+      const self = await apiRequest<{ items: ObserveRow[] }>(userPage, '/api/log/self', {
+        params: { request_id: row.request_id, type: 2, p: 1, page_size: 20, match: 'exact' },
+      })
+      const selfRow = self.data?.items.find((item) => item.request_id === row.request_id)
+      if (!selfRow) throw new Error('The regular user must see their own observed request')
+      for (const privateValue of ['hit_action', 'keywords', 'category', privateRule, privateKeyword, ruleInstance, wordInstance]) {
+        expect(selfRow.other).not.toContain(privateValue)
+      }
+      const query = new URLSearchParams({ requestId: row.request_id, type: '2', match: 'exact' })
+      for (const currentPage of [page, userPage]) {
+        await currentPage.addInitScript(() => {
+          localStorage.setItem('usage-logs:mobile-view-mode', 'compact')
+        })
+        const admin = currentPage === page
+        for (const width of [1440, 375]) {
+          await currentPage.setViewportSize({ width, height: width === 375 ? 812 : 1000 })
+          for (const theme of ['light', 'dark'] as const) {
+            await currentPage.goto(`/usage-logs/common?${query}`)
+            await setTheme(currentPage, theme)
+            const log = currentPage.getByRole(width === 375 ? 'group' : 'row', { name: `Log Details #${row.id}`, exact: true })
+            await expect(log).toBeVisible()
+            if (width === 375) {
+              await expect(log.locator('[data-slot="mobile-log-row"] button[aria-expanded]')).toHaveAttribute('aria-expanded', 'false')
+            }
+            const badge = log.getByText('Suspect hit', { exact: true })
+            if (admin) {
+              await expect(badge).toBeVisible()
+            } else {
+              await expect(badge).toHaveCount(0)
+              await expect(log).not.toContainText(privateRule)
+              await expect(log).not.toContainText(privateKeyword)
+            }
+            await currentPage.screenshot({ path: testInfo.outputPath(`observe-${admin ? 'admin' : 'user'}-${theme}-${width}.png`), fullPage: true })
+            await log.focus()
+            await log.press('Enter')
+            const dialog = currentPage.getByRole('dialog', { name: /^Log Details/ })
+            await expect(dialog.getByText(row.request_id, { exact: true })).toBeVisible()
+            if (admin) {
+              await expect(dialog.getByText('Request processing steps', { exact: true })).toBeVisible()
+              await expect(dialog.getByText(privateRule, { exact: true }).first()).toBeVisible()
+              await expect(dialog.getByText(privateKeyword, { exact: true }).first()).toBeVisible()
+            } else {
+              await expect(dialog.getByText('Request processing steps', { exact: true })).toHaveCount(0)
+              for (const privateValue of ['hit_action', 'keywords', privateRule, privateKeyword, ruleInstance, wordInstance]) {
+                await expect(dialog).not.toContainText(privateValue)
+              }
+            }
+            await currentPage.keyboard.press('Escape')
+            await expect(dialog).toHaveCount(0)
+          }
+        }
+      }
+    } finally {
+      const failures: unknown[] = []
+      for (const restore of cleanup.reverse()) {
+        try {
+          await restore()
+        } catch (error) {
+          failures.push(error)
+        }
+      }
+      expect(failures, 'restore the instance list and remove every temporary fixture').toEqual([])
+    }
+  })
+
   // Workers=1 and serial mode exclude concurrent suite mutations. Keep the
   // full-store assertion: pending outbox delivery is a server clear-fence
   // contract, not a reason to accept surviving pre-clear history here.
