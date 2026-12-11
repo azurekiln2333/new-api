@@ -1,6 +1,7 @@
 package service
 
 import (
+	"bufio"
 	"context"
 	"errors"
 	"io"
@@ -830,6 +831,145 @@ func TestManagedProxyMihomoListenerRequiresRFC1929AndHonorsCancellation(t *testi
 			}
 		})
 	}
+}
+
+func TestManagedProxyMihomoTransportRejectsPendingReimportAndStaleClients(t *testing.T) {
+	db := managedProxyStoreFixture(t)
+	node, controller := managedMihomoNodeFixture(t, db, "mihomo", 17890)
+	var proxy model.Proxy
+	require.NoError(t, db.Where("node_id = ?", node.Id).First(&proxy).Error)
+	_, err := NewManagedProxyHTTPClient(&proxy)
+	assert.ErrorIs(t, err, ErrManagedProxyUnavailable)
+	_, err = (MihomoClient{Client: controller.Client(), CheckListener: func(context.Context, *model.Proxy) error { return nil }}).Sync(t.Context())
+	require.NoError(t, err)
+	require.NoError(t, db.Where("node_id = ?", node.Id).First(&proxy).Error)
+	client, err := NewManagedProxyHTTPClient(&proxy)
+	require.NoError(t, err, "a successfully synchronized listener must be selectable")
+	t.Cleanup(client.CloseIdleConnections)
+	replacement := []byte("proxies: [{name: Node, type: ss, server: changed.invalid, port: 443, cipher: aes-256-gcm, password: synthetic-changed}]")
+	_, err = ImportClashSubscription(t.Context(), ClashSubscriptionImport{SubscriptionID: node.SubscriptionId, Name: "Changed", Source: "file", Data: replacement})
+	require.NoError(t, err)
+	request, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "https://never-contact.invalid/", nil)
+	require.NoError(t, err)
+	response, err := client.Do(request)
+	require.ErrorIs(t, err, ErrManagedProxyUnavailable, "a previously created client must revalidate before dispatch")
+	assert.Nil(t, response)
+	require.NoError(t, db.Where("node_id = ?", node.Id).First(&proxy).Error)
+	_, err = NewManagedProxyHTTPClient(&proxy)
+	assert.ErrorIs(t, err, ErrManagedProxyUnavailable)
+}
+
+func TestManagedProxyMihomoTransportRequiresAuthOnTheActualForwardingConnection(t *testing.T) {
+	for _, allowAuth := range []bool{true, false} {
+		t.Run(strconv.FormatBool(allowAuth), func(t *testing.T) {
+			db := managedProxyStoreFixture(t)
+			listener, err := net.Listen("tcp", "127.0.0.1:0")
+			require.NoError(t, err)
+			t.Cleanup(func() { _ = listener.Close() })
+			host, portText, err := net.SplitHostPort(listener.Addr().String())
+			require.NoError(t, err)
+			port, err := strconv.Atoi(portText)
+			require.NoError(t, err)
+			node, controller := managedMihomoNodeFixture(t, db, host, port)
+			_, err = (MihomoClient{Client: controller.Client(), CheckListener: func(context.Context, *model.Proxy) error { return nil }}).Sync(t.Context())
+			require.NoError(t, err)
+			var proxy model.Proxy
+			require.NoError(t, db.Where("node_id = ?", node.Id).First(&proxy).Error)
+			password, err := proxy.OpenPassword()
+			require.NoError(t, err)
+			defer clear(password)
+			peer := make(chan error, 1)
+			go func() {
+				connection, err := listener.Accept()
+				if err != nil { peer <- err; return }
+				defer connection.Close()
+				_ = connection.SetDeadline(time.Now().Add(10 * time.Second))
+				var header [2]byte
+				if _, err = io.ReadFull(connection, header[:]); err != nil { peer <- err; return }
+				methods := make([]byte, int(header[1]))
+				if _, err = io.ReadFull(connection, methods); err != nil { peer <- err; return }
+				if header[0] != 5 || string(methods) != string([]byte{2}) { peer <- errors.New("forwarding offered an unauthenticated SOCKS method"); return }
+				if !allowAuth {
+					_, err = connection.Write([]byte{5, 0})
+					peer <- err
+					return
+				}
+				_, err = connection.Write([]byte{5, 2})
+				if err == nil { _, err = io.ReadFull(connection, header[:]) }
+				user := make([]byte, int(header[1]))
+				if err == nil { _, err = io.ReadFull(connection, user) }
+				var length [1]byte
+				if err == nil { _, err = io.ReadFull(connection, length[:]) }
+				secret := make([]byte, int(length[0]))
+				if err == nil { _, err = io.ReadFull(connection, secret) }
+				if err == nil && (header[0] != 1 || string(user) != proxy.Username || string(secret) != string(password)) { err = errors.New("forwarding used wrong SOCKS identity") }
+				clear(secret)
+				if err == nil { _, err = connection.Write([]byte{1, 0}) }
+				var connect [5]byte
+				if err == nil { _, err = io.ReadFull(connection, connect[:]) }
+				if err == nil && (connect[0] != 5 || connect[1] != 1 || connect[2] != 0 || connect[3] != 3) { err = errors.New("unexpected SOCKS CONNECT") }
+				destination := make([]byte, int(connect[4])+2)
+				if err == nil { _, err = io.ReadFull(connection, destination) }
+				if err == nil && string(destination[:len(destination)-2]) != "forward.invalid" { err = errors.New("unexpected forwarding host") }
+				if err == nil { _, err = connection.Write([]byte{5, 0, 0, 1, 127, 0, 0, 1, 0, 1}) }
+				if err == nil {
+					reader := bufio.NewReader(connection)
+					request, readErr := http.ReadRequest(reader)
+					err = readErr
+					if err == nil {
+						_ = request.Body.Close()
+						_, err = io.WriteString(connection, "HTTP/1.1 200 OK\r\nContent-Length: 17\r\nConnection: close\r\n\r\nforwarded-via-node")
+					}
+				}
+				peer <- err
+			}()
+			client, err := NewManagedProxyHTTPClient(&proxy)
+			require.NoError(t, err)
+			t.Cleanup(client.CloseIdleConnections)
+			request, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "http://forward.invalid:8080/resource", nil)
+			require.NoError(t, err)
+			response, err := client.Do(request)
+			if allowAuth {
+				require.NoError(t, err)
+				body, err := io.ReadAll(response.Body)
+				require.NoError(t, err)
+				require.NoError(t, response.Body.Close())
+				assert.Equal(t, "forwarded-via-node", string(body))
+			} else {
+				require.Error(t, err)
+				assert.Nil(t, response)
+			}
+			select {
+			case err := <-peer: require.NoError(t, err)
+			case <-time.After(10 * time.Second): t.Fatal("forwarding peer did not complete")
+			}
+		})
+	}
+}
+
+func TestManagedProxyMihomoEverySyncUsesDistinctRuntimeNames(t *testing.T) {
+	db := managedProxyStoreFixture(t)
+	_, _ = managedMihomoNodeFixture(t, db, "mihomo", 17890)
+	var names, listenerNames []string
+	client := MihomoClient{Client: &http.Client{Transport: firstByteTestTransport(func(request *http.Request) (*http.Response, error) {
+		var envelope struct { Payload string `json:"payload"` }
+		require.NoError(t, common.DecodeJson(request.Body, &envelope))
+		var config struct {
+			Proxies []struct { Name string `yaml:"name"` } `yaml:"proxies"`
+			Listeners []struct { Name string `yaml:"name"`; Proxy string `yaml:"proxy"` } `yaml:"listeners"`
+		}
+		require.NoError(t, yaml.Unmarshal([]byte(envelope.Payload), &config))
+		require.Len(t, config.Proxies, 1)
+		require.Len(t, config.Listeners, 1)
+		assert.Equal(t, config.Proxies[0].Name, config.Listeners[0].Proxy)
+		names = append(names, config.Proxies[0].Name)
+		listenerNames = append(listenerNames, config.Listeners[0].Name)
+		return &http.Response{StatusCode: http.StatusNoContent, Body: http.NoBody}, nil
+	})}, CheckListener: func(context.Context, *model.Proxy) error { return nil }}
+	for range 2 { _, err := client.Sync(t.Context()); require.NoError(t, err) }
+	require.Len(t, names, 2)
+	assert.NotEqual(t, names[0], names[1], "late old config must not reuse the special-proxy name of a currently authenticated connection")
+	assert.NotEqual(t, listenerNames[0], listenerNames[1], "old listener ownership must remain distinct from the new generation")
 }
 
 func TestManagedProxyFallbackResolvesOnlyUsableTargetsAndKeepsCycles(t *testing.T) {
