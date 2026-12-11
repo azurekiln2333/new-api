@@ -1,4 +1,5 @@
 import { expect, test } from '@playwright/test'
+import type { Locator } from '@playwright/test'
 import { createServer } from 'node:http'
 
 import { apiRequest } from './helpers/api'
@@ -192,3 +193,132 @@ test('upstream Add all selects only fetched candidates for inherited and explici
     await new Promise<void>((resolve, reject) => provider.close((error) => error ? reject(error) : resolve()))
   }
 })
+
+for (const width of [1440, 375]) {
+  test(`Multi-Key creation discovers every credential and one batch Apply saves independent scopes at ${width}px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 1000 })
+    const requests: string[] = []
+    const inventories: Record<string, string[]> = {
+      'creation-alpha-key': ['alpha-model', 'shared-model'],
+      'creation-beta-key': ['beta-model', 'shared-model'],
+    }
+    const provider = createServer((request, response) => {
+      if (request.url !== '/v1/models') {
+        response.writeHead(404).end()
+        return
+      }
+      const credential = request.headers.authorization?.replace(/^Bearer /, '') ?? ''
+      requests.push(credential)
+      const models = inventories[credential]
+      if (!models) {
+        response.writeHead(401).end()
+        return
+      }
+      response.writeHead(200, { 'Content-Type': 'application/json' })
+      response.end(JSON.stringify({ data: models.map((id) => ({ id })) }))
+    })
+    await new Promise<void>((resolve, reject) => {
+      provider.once('error', reject)
+      provider.listen(0, '127.0.0.1', resolve)
+    })
+    const withinViewport = async (control: Locator) => {
+      await control.scrollIntoViewIfNeeded()
+      await expect(control).toBeVisible()
+      const bounds = await control.boundingBox()
+      expect(bounds).not.toBeNull()
+      if (!bounds) throw new Error('Visible action has no bounds')
+      expect(bounds.x).toBeGreaterThanOrEqual(0)
+      expect(bounds.x + bounds.width).toBeLessThanOrEqual(width)
+      expect(bounds.y).toBeGreaterThanOrEqual(0)
+      expect(bounds.y + bounds.height).toBeLessThanOrEqual(1000)
+    }
+    try {
+      const address = provider.address()
+      if (!address || typeof address === 'string') throw new Error('Provider did not start')
+      await loginAsRoot(page)
+      await page.addInitScript(() => window.localStorage.setItem('channels:view-mode', 'table'))
+      await page.goto('/channels')
+      await page.getByRole('button', { name: 'Add Channel', exact: true }).click()
+      const drawer = page.getByRole('dialog', { name: 'Create Channel', exact: true })
+      await drawer.getByRole('option', { name: 'OpenAI Built-in #1', exact: true }).click()
+      const name = `e2e-multikey-discovery-${width}-${Date.now()}`
+      await drawer.getByRole('textbox', { name: /^Name/ }).fill(name)
+      await drawer.getByRole('textbox', { name: 'Base URL', exact: true }).fill(`http://127.0.0.1:${address.port}`)
+      await drawer.getByRole('combobox', { name: 'Add Mode', exact: true }).click()
+      await expect(page.getByRole('option', { name: 'Batch Add (one key per line)', exact: true })).toHaveCount(0)
+      await page.getByRole('option', { name: 'Multi-Key Mode (multiple keys, one channel)', exact: true }).click()
+      await drawer.getByRole('textbox', { name: /^API Key/ }).fill('creation-alpha-key\ncreation-beta-key')
+      await drawer.getByRole('button', { name: 'Fetch from Upstream', exact: true }).click()
+      for (const model of ['alpha-model', 'shared-model', 'beta-model']) {
+        await expect(drawer.getByRole('checkbox', { name: model, exact: true })).not.toBeChecked()
+      }
+      expect([...requests].sort()).toEqual(['creation-alpha-key', 'creation-beta-key'])
+      await expect(drawer.locator('[data-slot="combobox-chip"]').filter({ hasText: /alpha-model|beta-model|shared-model/ })).toHaveCount(0)
+      await drawer.getByRole('checkbox', { name: 'alpha-model', exact: true }).check()
+      await drawer.getByRole('checkbox', { name: 'shared-model', exact: true }).check()
+      await drawer.getByRole('checkbox', { name: 'beta-model', exact: true }).check()
+      const create = drawer.getByRole('button', { name: 'Create Channel', exact: true })
+      await withinViewport(create)
+      await create.click()
+      await expect(drawer).toHaveCount(0)
+      await page.getByPlaceholder('Filter by name, ID, or key...').fill(name)
+      const channelRow = page.getByRole('row').filter({ hasText: name })
+      await expect(channelRow).toHaveCount(1)
+      await channelRow.getByRole('button', { name: 'Open menu', exact: true }).click()
+      await page.getByRole('menuitem', { name: 'Manage Keys', exact: true }).click()
+      const manager = page.getByRole('dialog', { name: /Multi-Key Management/ })
+      const summary = await apiRequest<{ items: { id: number; name: string }[] }>(page, '/api/channel/search', { params: { keyword: name } })
+      const channel = summary.data?.items.find((item) => item.name === name)
+      if (!channel) throw new Error('The new channel was not found')
+      type SavedKey = { id: string; rev: number; index: number; scope_mode: string; models?: string[] }
+      const initial = await apiRequest<{ keys: SavedKey[] }>(page, '/api/channel/multi_key/manage', {
+        method: 'POST', data: { channel_id: channel.id, action: 'get_key_status' },
+      })
+      const keys = initial.data?.keys
+      if (!keys || keys.length !== 2) throw new Error('Multi-Key creation did not keep exactly two allocations')
+      await manager.getByRole('button', { name: 'Sync models from upstream', exact: true }).click()
+      const sync = page.getByRole('dialog', { name: 'Sync models from upstream', exact: true })
+      const first = sync.getByRole('group', { name: `Models for Key ${keys[0].id}`, exact: true })
+      const second = sync.getByRole('group', { name: `Models for Key ${keys[1].id}`, exact: true })
+      await expect(first.getByRole('checkbox', { name: 'alpha-model', exact: true })).not.toBeChecked()
+      await expect(first.getByRole('checkbox', { name: 'beta-model', exact: true })).toHaveCount(0)
+      await expect(second.getByRole('checkbox', { name: 'beta-model', exact: true })).not.toBeChecked()
+      await expect(second.getByRole('checkbox', { name: 'alpha-model', exact: true })).toHaveCount(0)
+      const afterFetch = await apiRequest<{ keys: SavedKey[] }>(page, '/api/channel/multi_key/manage', {
+        method: 'POST', data: { channel_id: channel.id, action: 'get_key_status' },
+      })
+      expect(afterFetch.data?.keys).toEqual(keys)
+      await first.getByRole('checkbox', { name: 'alpha-model', exact: true }).check()
+      await second.getByRole('checkbox', { name: 'beta-model', exact: true }).check()
+      const apply = sync.getByRole('button', { name: 'Apply', exact: true })
+      await withinViewport(apply)
+      await page.screenshot({ path: test.info().outputPath(`multi-key-selection-${width}.png`), fullPage: true })
+      await apply.click()
+      await sync.getByRole('button', { name: 'Done', exact: true }).click()
+      await page.reload()
+      const saved = await apiRequest<{ keys: SavedKey[] }>(page, '/api/channel/multi_key/manage', {
+        method: 'POST', data: { channel_id: channel.id, action: 'get_key_status' },
+      })
+      for (const [index, model] of ['alpha-model', 'beta-model'].entries()) {
+        expect(saved.data?.keys[index]).toMatchObject({ id: keys[index].id, scope_mode: 'allowlist', models: [model] })
+      }
+      await page.getByPlaceholder('Filter by name, ID, or key...').fill(name)
+      await channelRow.getByRole('button', { name: 'Open menu', exact: true }).click()
+      await page.getByRole('menuitem', { name: 'Manage Keys', exact: true }).click()
+      for (const [index, model] of ['alpha-model', 'beta-model'].entries()) {
+        const keyRow = manager.getByRole('row').filter({ has: page.getByText(keys[index].id, { exact: true }) })
+        await keyRow.getByRole('button', { name: 'Open menu', exact: true }).click()
+        await page.getByRole('menuitem', { name: 'Set Models', exact: true }).click()
+        const editor = page.getByRole('dialog', { name: 'Allowed Models', exact: true })
+        await expect(editor.getByRole('switch', { name: 'All models', exact: true })).not.toBeChecked()
+        await expect(editor.locator('[data-slot="combobox-chip"]')).toHaveText([model])
+        await withinViewport(editor.getByRole('button', { name: 'Save', exact: true }))
+        await editor.getByRole('button', { name: 'Cancel', exact: true }).click()
+      }
+      expect([...requests].sort()).toEqual(['creation-alpha-key', 'creation-alpha-key', 'creation-beta-key', 'creation-beta-key'])
+    } finally {
+      await new Promise<void>((resolve, reject) => provider.close((error) => error ? reject(error) : resolve()))
+    }
+  })
+}
+

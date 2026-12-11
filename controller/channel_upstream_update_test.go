@@ -8,6 +8,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -700,6 +702,135 @@ func TestFetchModelsUsesSharedChannelFetchBehavior(t *testing.T) {
 
 	require.Equal(t, http.StatusOK, recorder.Code)
 	require.JSONEq(t, `{"success":true,"message":"","data":["claude-sonnet"]}`, recorder.Body.String())
+}
+
+func TestFetchModelsDiscoversEveryDraftMultiKeyAndReturnsPerKeyCandidates(t *testing.T) {
+	setupChannelCreateTest(t)
+	credentials := []string{"draft-alpha-credential", "draft-beta-credential", "draft-duplicate-credential", "draft-duplicate-credential"}
+	modelsByCredential := map[string][]string{
+		credentials[0]: {"model-alpha", "model-shared"},
+		credentials[1]: {"model-beta", "model-shared"},
+		credentials[2]: {"model-duplicate"},
+	}
+	var callsMu sync.Mutex
+	calls := make(map[string]int)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		assert.Equal(t, "/v1/models", r.URL.Path)
+		credential := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
+		callsMu.Lock()
+		calls[credential]++
+		callsMu.Unlock()
+		models, ok := modelsByCredential[credential]
+		if !ok {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		items := make([]map[string]string, 0, len(models))
+		for _, name := range models {
+			items = append(items, map[string]string{"id": name})
+		}
+		body, err := common.Marshal(map[string]any{"data": items})
+		require.NoError(t, err)
+		_, _ = w.Write(body)
+	}))
+	t.Cleanup(server.Close)
+
+	payload, err := common.Marshal(map[string]any{
+		"base_url":  server.URL,
+		"type":      constant.ChannelTypeOpenAI,
+		"key":       strings.Join(credentials, "\n"),
+		"multi_key": true,
+	})
+	require.NoError(t, err)
+	recorder := httptest.NewRecorder()
+	ctx, _ := gin.CreateTestContext(recorder)
+	ctx.Request = httptest.NewRequest(http.MethodPost, "/api/channel/fetch_models", bytes.NewReader(payload))
+	ctx.Request.Header.Set("Content-Type", "application/json")
+
+	FetchModels(ctx)
+
+	var result struct {
+		Success bool `json:"success"`
+		Data    []string `json:"data"`
+		Results []MultiKeyModelsResult `json:"results"`
+	}
+	require.NoError(t, common.Unmarshal(recorder.Body.Bytes(), &result))
+	require.True(t, result.Success, recorder.Body.String())
+	assert.Equal(t, []string{"model-alpha", "model-shared", "model-beta", "model-duplicate"}, result.Data)
+	require.Len(t, result.Results, len(credentials))
+	assert.Equal(t, []string{"model-alpha", "model-shared"}, result.Results[0].Models)
+	assert.Equal(t, []string{"model-beta", "model-shared"}, result.Results[1].Models)
+	assert.Equal(t, []string{"model-duplicate"}, result.Results[2].Models)
+	assert.Equal(t, []string{"model-duplicate"}, result.Results[3].Models,
+		"duplicate credential text remains two independently addressed draft allocations")
+	for i, keyResult := range result.Results {
+		assert.Equal(t, i, keyResult.KeyIndex)
+		assert.Empty(t, keyResult.KeyEntryID, "draft keys have no persisted allocation ID yet")
+		assert.Empty(t, keyResult.Error)
+		assert.NotContains(t, recorder.Body.String(), credentials[i])
+	}
+	callsMu.Lock()
+	defer callsMu.Unlock()
+	assert.Equal(t, map[string]int{
+		credentials[0]: 1, credentials[1]: 1, credentials[2]: 2,
+	}, calls, "every supplied allocation is queried exactly once, even equal credentials")
+}
+
+func TestFetchModelsDraftMultiKeyReportsFailuresAndKeepsSuccessfulUnionCandidateOnly(t *testing.T) {
+	setupChannelCreateTest(t)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.Header.Get("Authorization") {
+		case "Bearer valid-key":
+			_, _ = w.Write([]byte(`{"data":[{"id":"candidate-a"}]}`))
+		case "Bearer empty-key":
+			_, _ = w.Write([]byte(`{"data":[]}`))
+		default:
+			w.WriteHeader(http.StatusUnauthorized)
+		}
+	}))
+	t.Cleanup(server.Close)
+
+	for _, tc := range []struct {
+		name       string
+		credentials string
+		wantUnion  []string
+		wantErrors []bool
+	}{
+		{name: "mixed success and empty inventory", credentials: "valid-key\nempty-key\nbroken-key", wantUnion: []string{"candidate-a"}, wantErrors: []bool{false, false, true}},
+		{name: "every key fails", credentials: "broken-one\nbroken-two", wantUnion: []string{}, wantErrors: []bool{true, true}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			payload, err := common.Marshal(map[string]any{
+				"base_url": server.URL, "type": constant.ChannelTypeOpenAI,
+				"key": tc.credentials, "multi_key": true,
+			})
+			require.NoError(t, err)
+			recorder := httptest.NewRecorder()
+			ctx, _ := gin.CreateTestContext(recorder)
+			ctx.Request = httptest.NewRequest(http.MethodPost, "/api/channel/fetch_models", bytes.NewReader(payload))
+			ctx.Request.Header.Set("Content-Type", "application/json")
+			FetchModels(ctx)
+
+			var result struct {
+				Success bool `json:"success"`
+				Partial bool `json:"partial"`
+				Data    []string `json:"data"`
+				Results []MultiKeyModelsResult `json:"results"`
+			}
+			require.NoError(t, common.Unmarshal(recorder.Body.Bytes(), &result))
+			require.True(t, result.Success, recorder.Body.String())
+			assert.True(t, result.Partial)
+			assert.Equal(t, tc.wantUnion, result.Data)
+			require.Len(t, result.Results, len(tc.wantErrors))
+			for i, wantError := range tc.wantErrors {
+				assert.Equal(t, i, result.Results[i].KeyIndex)
+				assert.Equal(t, wantError, result.Results[i].Error != "")
+				if wantError {
+					assert.Equal(t, "Failed to fetch models", result.Results[i].Error)
+				}
+			}
+		})
+	}
 }
 
 func TestFetchNewAPIModelsUsesOpenAIContract(t *testing.T) {
