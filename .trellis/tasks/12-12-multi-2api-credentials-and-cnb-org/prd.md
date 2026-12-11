@@ -22,25 +22,26 @@ All importers validate per item (partial-success report so one bad entry never a
 5. **`platform2api` (`D:/My2KProjects/platform2api/src/{accounts,adapters/README}.md`)**
    - Import unified `platform2api` channel/account snapshots (and optional server-side pull via configured panel URL + management bearer key with SSRF protection), preserving `system` tags (`cnb`, `codebuddy`, `zcode`), user custom tags, and normalized `quota{total, used, remaining, unit}` display.
 
-### M2. CNB Organization-Card View (`一个组织一个卡片`)
-- Inside the Accounts/Credentials page, provide a dedicated **CNB Organizations** view/tab that groups CNB credentials by **`org` (organization slug)** — rendering **one card per organization** (reusing shared `Card`, `Progress`, `StatusBadge`, `CopyButton`, `ConfirmDialog` per `web/AGENTS.md` and `shadcn-ui` skill).
-- Each organization card displays:
-  - Organization slug/name, status summary, and aggregated CNB charge quota (`GET https://api.cnb.cool/{org}/-/charge/quota` & `volume`: `credit_in_milli / 1000` total/used/frozen credits + `*_in_sec / 3600` core-hours, with manual refresh & cached snapshot).
-  - Nested workspace/repo rows belonging to that organization (`repo`, live `*.cnb.run` endpoint, `upstreamMode`, last registered/probed time, enabled switch).
-  - Quick actions per org/workspace: refresh org quota, probe/wake workspace, copy or rotate `registrationToken` (write-only/masked after creation, with `ConfirmDialog` on rotate), edit/delete.
+### M2. CNB Organization-Card View (`1 个组织 = 1 张卡片 = 1 个工作区 API 地址`)
+- Inside the Accounts/Credentials page, provide a dedicated **CNB Organizations** view/tab where **each CNB organization is rendered as one self-contained card** (1 organization = 1 card = 1 live workspace API endpoint `https://*-<port>.cnb.run`, reusing shared `Card`, `Progress`, `StatusBadge`, `CopyButton`, `ConfirmDialog` per `web/AGENTS.md` and `shadcn-ui` skill).
+- Each CNB organization card displays:
+  - Organization slug/name, bound repo, online/cooldown status badge, and its **live workspace API endpoint (`endpoint`)** + upstream mode (`inherit`/`auto`/`ide`/`classic`) + last registered/probed timestamp.
+  - Aggregated CNB charge quota (`GET https://api.cnb.cool/{org}/-/charge/quota` & `volume`: `credit_in_milli / 1000` total/used/frozen credits + `*_in_sec / 3600` core-hours, with manual refresh & cached snapshot).
+  - Direct **Workspace Integration section** (compact copyable **Callback API URL** `https://<domain>/ops/register/<org_id>`, masked `registrationToken` with one-click copy/rotate + `ConfirmDialog`, and a ready-to-copy env snippet for the CNB workspace).
+  - Quick actions: refresh org quota, probe/wake workspace, enabled toggle, edit, delete.
 
-### M3. CNB Workspace Registration / Exchange API (`与工作区对换 API 接口`)
+### M3. CNB Workspace Callback / Registration API (`与 CNB 工作区对接交换 API 地址`)
 Reference: `D:/My2KProjects/cnb2api-panel/src/{app,registration-relay,store}.mjs`.
-- Expose `cnb2api-panel`-compatible workspace address exchange/registration endpoints on `new-api` (note: `GET /register` remains untouched for the web SPA; backend user registration lives at `/api/user/register`, so zero route conflict):
-  - `POST /ops/register` (matches CNB account by `X-Reg-Token`)
-  - `POST /ops/register/:account_id` (explicit account ID + `X-Reg-Token`)
+- Because each CNB organization has its own dynamic workspace API address (`*.cnb.run`) that changes when the workspace restarts, expose `cnb2api-panel`-compatible workspace callback/exchange endpoints on `new-api` (note: `GET /register` remains untouched for the web SPA; backend user registration lives at `/api/user/register`, so zero route conflict):
+  - `POST /ops/register` (identifies the target CNB organization by constant-time matching `X-Reg-Token`)
+  - `POST /ops/register/:org_id` (explicit CNB organization ID + `X-Reg-Token`)
   - `POST /register` (legacy compatibility alias, admin-toggleable in settings)
 - Behavior:
-  - Authenticate `X-Reg-Token` using constant-time comparison (`subtle.ConstantTimeCompare`) against stored encrypted/hashed per-account `registrationToken`; apply IP + token brute-force rate limiting (OWASP ASVS).
+  - Authenticate `X-Reg-Token` using constant-time comparison (`subtle.ConstantTimeCompare`) against the organization's stored encrypted/hashed `registrationToken`; enforce IP + token brute-force rate limiting (OWASP ASVS).
   - Validate request body `{"uri": "..."}` strictly (max 4 KiB body, HTTPS `^[a-z0-9-]+-\d+\.cnb\.run$` allowlist with no userinfo/path/query/fragment, optional local-dev flag for tests, SSRF-safe).
   - Optional support for `x-cnb2api-registration-relay`, `x-cnb2api-relay-source`, `x-cnb2api-relay-revision` headers for idempotent multi-instance sync.
-  - Atomically swap/update the account's live `endpoint` & `registered_at`, propagate the updated endpoint immediately to any bound `account_pool` / CNB channel routing cache, trigger an async non-blocking probe, and return the exchange acknowledgement JSON (`account_id`, `org`, `endpoint`, `registered_at`, `revision`).
-  - Rotating an account's `registrationToken` immediately invalidates the old token.
+  - Atomically swap/update that **organization's live API `endpoint`** & `registered_at`, propagate the updated endpoint immediately to any bound CNB channel / `account_pool` routing cache, trigger an async non-blocking probe, and return the exchange acknowledgement JSON (`account_id`, `org`, `endpoint`, `registered_at`, `revision`).
+  - Rotating an organization's `registrationToken` immediately invalidates the old token.
   - Audit every workspace exchange and token rotation in `audit_logs` (recording `account_id`, `org`, and sanitized endpoint host — NEVER logging `X-Reg-Token`, `apiKey`, or `cnbToken`).
 
 ### M4. Native OAuth / Interactive Login Flows for All `*2api` Providers (Single-Binary Consolidation for 2C2G)
@@ -60,6 +61,7 @@ Plug all 4 `*2api` interactive authorization flows directly into `new-api`'s uni
 
 ## Hard Constraints
 
+- **Redesigned Add-Account UI UX (DO NOT copy sub2api's add-account modal)**: All `*2api` and CNB org additions plug into the clean 3-step guided drawer/dialog (Step 1 Platform -> Step 2 Platform-specific connection method -> Step 3 Essentials + collapsed Advanced), built strictly with `new-api`'s React 19 + Base UI + Tailwind 4 shared components.
 - **3-Database compatibility**: SQLite, MySQL >= 5.7.8, PostgreSQL >= 9.6 verified fresh + upgrade + idempotent in GitHub Actions.
 - **OWASP ASVS security**: encrypted secrets at rest, root-only admin APIs, constant-time `X-Reg-Token` auth with rate limiting, strict SSRF & upload validation, sanitized audit logs.
 - **Zero regression**: existing channels, auth routes (`/api/user/register`, SPA `/register`), and non-CNB account flows remain unchanged.
@@ -68,7 +70,7 @@ Plug all 4 `*2api` interactive authorization flows directly into `new-api`'s uni
 ## Acceptance Criteria
 
 - [ ] M1: Synthetic credential fixtures from `cnb2api-panel`, `codearts2api` (`codearts-*.json`), `codebuddy2api` (`*.info`), `zcode2api` (`accounts.json`), and `platform2api` import cleanly with partial-success reporting, encrypted storage, and masked display.
-- [ ] M2: CNB Credentials view renders **one card per organization** with aggregated org credits/core-hours quota and nested workspace rows + quick actions (desktop + 375px, light + dark).
-- [ ] M3: `POST /ops/register`, `POST /ops/register/:account_id`, and `POST /register` authenticate `X-Reg-Token` in constant time, reject invalid/SSRF URIs, atomically exchange the workspace `endpoint`, invalidate old tokens on rotation, and never leak tokens in logs/responses.
+- [ ] M2: CNB Credentials view renders **one card per organization (1 org = 1 card = 1 live workspace API endpoint)** with org credits/core-hours quota, copyable callback URL + rotatable `registrationToken`, and quick probe/wake actions (desktop + 375px, light + dark).
+- [ ] M3: `POST /ops/register`, `POST /ops/register/:org_id`, and `POST /register` authenticate `X-Reg-Token` in constant time, reject invalid/SSRF URIs, atomically update that org's live workspace API `endpoint`, invalidate old tokens on rotation, and never leak tokens in logs/responses.
 - [ ] M4: Native OAuth/interactive enrollment works in-app for CodeArts (Ticket+PKCE+DPoP poll/code), CodeBuddy (CN/INTL OAuth poll + Refresh Token), ZCode (BigModel/ZAI OAuth poll/redeem + Token paste), and CNB (registration-token wizard + live callback poll), with OWASP ASVS single-use short-TTL state/verifier enforcement and zero secret leaks.
 - [ ] M5: Native quota/refresh/checkin/probe/wake and `account_pool` relay hooks work cleanly in Go with zero regressions in GitHub Actions so standalone `*2api` services can be retired on 2C2G.

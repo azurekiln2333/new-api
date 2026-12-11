@@ -59,6 +59,10 @@ Extend the `account_pool` channel architecture (`12-10-account-store` + `12-10-a
 
 ## Hard Constraints
 
+- **Redesigned Add-Account UI UX (DO NOT copy sub2api's add-account modal)**: sub2api's add-account UI is cluttered and confusing — do NOT port it 1:1. Build a clean, linear 3-step guided drawer/dialog in `new-api`'s React 19 + Base UI + Tailwind 4 style:
+  1. **Step 1 — Platform**: clean categorized platform picker (Claude, Codex, Gemini, Antigravity, Grok, CNB Org, CodeArts, CodeBuddy, ZCode, Other).
+  2. **Step 2 — Connection Method**: show ONLY the methods supported by the chosen platform (defaulting to the primary one: Online OAuth / Paste Token or Cookie / Batch File Import); OAuth auto-fills account label, email, and plan.
+  3. **Step 3 — Essentials + Collapsible Advanced**: only Name, optional Proxy, and Notes visible by default; tuck concurrency, priority, rate multiplier, TLS fingerprint, and expiry/auto-pause into a collapsed **Advanced** disclosure so common additions take two clicks.
 - **Zero regression on existing channels**: non-pool channels remain byte-for-byte unchanged.
 - **Billing gate**: read `.agents/rules/billing.md` in full before editing any relay usage extraction or billing path.
 - **OWASP ASVS compliance**: all OAuth tokens/cookies/keys encrypted at rest, root-only access, masked in UI, never logged; all SSRF checks enforced on custom probe/OAuth URLs.
