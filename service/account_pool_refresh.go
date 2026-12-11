@@ -252,6 +252,20 @@ func (refresher *AccountCredentialRefresher) refresh(ctx context.Context, expect
 		// pending intent continues fencing the token after a worker restart.
 		return ErrAccountRefreshUnavailable
 	}
+	dispatched := false
+	defer func() {
+		if dispatched {
+			return
+		}
+		// Only this invocation knows no token POST has started. Restore the
+		// credential document through the exact claimed-envelope CAS, retaining
+		// a disable or unrelated edit and never clearing another owner's intent.
+		clear(values[accountRefreshIntentField])
+		delete(values, accountRefreshIntentField)
+		cleanup, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		_, _ = model.CompareAndSwapAccountCredentials(cleanup, claimed, values)
+	}()
 	if !accountPoolRefreshEligible(claimed, expected) {
 		return ErrAccountRefreshUnavailable
 	}
@@ -271,6 +285,7 @@ func (refresher *AccountCredentialRefresher) refresh(ctx context.Context, expect
 	if readErr != nil || beforeExchange.Credentials != claimed.Credentials || !accountPoolRefreshEligible(beforeExchange, expected) {
 		return ErrAccountRefreshUnavailable
 	}
+	dispatched = true
 	updated, exchangeErr := refresher.exchange(ctx, current.Platform, values, refreshToken)
 	if exchangeErr != nil || ctx.Err() != nil {
 		return ErrAccountRefreshFailed
