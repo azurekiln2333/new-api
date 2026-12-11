@@ -220,7 +220,8 @@ func Compile(source string, options Options) (*Engine, error) {
 // SourceSHA256 is the SHA-256 of the exact source string this engine compiled.
 // It identifies the plugin code a registry entry runs, so a caller can tell the
 // built-in source apart from an uploaded one that claims the same key and
-// version.func (e *Engine) SourceSHA256() [sha256.Size]byte {
+// version.
+func (e *Engine) SourceSHA256() [sha256.Size]byte {
 	if e == nil {
 		return [sha256.Size]byte{}
 	}
