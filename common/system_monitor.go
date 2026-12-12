@@ -172,18 +172,21 @@ func GetSystemStatus() SystemStatus {
 // CheckSystemOverload 返回哨兵应据以熔断的过载项。监控关闭、采样缺失或已超过
 // systemStatusMaxAge 时返回 nil。过载标记来自连续采样，阈值按当前配置复核，
 // 运行时关闭或调高阈值后立即放行，不必等待下一次采样。
+//
+// 非 CPU 资源优先：内存/磁盘过载没有按请求体大小放行的通道，一旦命中必须整体
+// 熔断；否则 CPU 与内存同时超阈值时，短请求会被 CPU 分支放行而绕过内存保护。
 func CheckSystemOverload(status SystemStatus, config PerformanceMonitorConfig, now time.Time) *SystemOverload {
 	if !config.Enabled || status.SampledAt.IsZero() || now.Sub(status.SampledAt) > systemStatusMaxAge {
 		return nil
-	}
-	if status.CPUOverloaded && exceedsThreshold(status.CPUUsage, config.CPUThreshold) {
-		return &SystemOverload{Code: "system_cpu_overloaded", Resource: "cpu", Usage: status.CPUUsage, Threshold: config.CPUThreshold}
 	}
 	if status.MemoryOverloaded && exceedsThreshold(status.MemoryUsage, config.MemoryThreshold) {
 		return &SystemOverload{Code: "system_memory_overloaded", Resource: "memory", Usage: status.MemoryUsage, Threshold: config.MemoryThreshold}
 	}
 	if status.DiskOverloaded && exceedsThreshold(status.DiskUsage, config.DiskThreshold) {
 		return &SystemOverload{Code: "system_disk_overloaded", Resource: "disk", Usage: status.DiskUsage, Threshold: config.DiskThreshold}
+	}
+	if status.CPUOverloaded && exceedsThreshold(status.CPUUsage, config.CPUThreshold) {
+		return &SystemOverload{Code: "system_cpu_overloaded", Resource: "cpu", Usage: status.CPUUsage, Threshold: config.CPUThreshold}
 	}
 	return nil
 }

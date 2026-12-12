@@ -252,6 +252,15 @@ func TestCheckSystemOverload(t *testing.T) {
 			wantMessage: "system disk overloaded (current: 97.0%, threshold: 95%)",
 		},
 		{
+			// CPU priority must not let a short request through while memory is
+			// exhausted: only the CPU breaker has a size-aware bypass.
+			name:        "cpu and memory overloaded reports the memory breaker",
+			status:      SystemStatus{CPUUsage: 99.5, CPUOverloaded: true, MemoryUsage: 97, MemoryOverloaded: true, SampledAt: now},
+			config:      enabled,
+			wantCode:    "system_memory_overloaded",
+			wantMessage: "system memory overloaded (current: 97.0%, threshold: 90%)",
+		},
+		{
 			name:        "lowered threshold reports the active threshold",
 			status:      cpuOverloaded,
 			config:      PerformanceMonitorConfig{Enabled: true, CPUThreshold: 80},

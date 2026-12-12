@@ -276,6 +276,19 @@ func SetApiRouter(router *gin.Engine) {
 			performanceRoute.GET("/logs", controller.GetLogFiles)
 			performanceRoute.DELETE("/logs", controller.CleanupLogFiles)
 		}
+		// CPU/allocation sampling for the long-context diagnosis. Off unless
+		// ENABLE_PPROF_DIAGNOSTICS=true, root-only, one job at a time. NoStore runs
+		// before RootAuth so even a rejection (401/403) is uncacheable; profile
+		// data describes the process and must never be replayed from a shared
+		// cache. It is a separate group so no other /performance route changes.
+		profileRoute := apiRouter.Group("/performance/profile", middleware.DisableCache(), middleware.RootAuth())
+		{
+			profileRoute.GET("", controller.GetProfileDiagnostics)
+			profileRoute.POST("", controller.StartProfileDiagnostics)
+			profileRoute.POST("/cancel", controller.CancelProfileDiagnostics)
+			profileRoute.GET("/:id/download", controller.DownloadProfileDiagnostics)
+			profileRoute.DELETE("/:id", controller.DeleteProfileDiagnostics)
+		}
 		ratioSyncRoute := apiRouter.Group("/ratio_sync")
 		ratioSyncRoute.Use(middleware.RootAuth())
 		{
