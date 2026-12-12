@@ -17,6 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import {
+  focusManager,
   notifyManager,
   QueryClient,
   QueryClientProvider,
@@ -210,6 +211,55 @@ const priorityOrder: ModelChannelPriorityOrder = {
 }
 const clients: QueryClient[] = []
 
+// Frozen R44 HTTP fixtures, not a second occupancy/max-flow implementation.
+// The outside-account case deliberately has U=3,L=3,R=2.
+function modelConcurrencyFixture(
+  model: string,
+  group = 'default',
+  overrides: Record<string, unknown> = {}
+): Record<string, unknown> & { model: string; group: string; resource_ids: string[]; membership_ids: string[] } {
+  return {
+    model,
+    group,
+    config_revision: 'capacity-config-v1',
+    current: 3,
+    configured_limit: { kind: 'finite', value: 3 },
+    configured_remaining: { kind: 'finite', value: 2 },
+    effective_limit: { kind: 'finite', value: 3 },
+    effective_remaining: { kind: 'finite', value: 2 },
+    scope: 'cluster',
+    state: 'known',
+    resource_ids: ['channel:1:pool:0', 'account:42'],
+    membership_ids: ['pool-account-edge'],
+    ...overrides,
+  }
+}
+
+function modelConcurrencyBatch(items: ReturnType<typeof modelConcurrencyFixture>[]): {
+  sample_time: number | null
+  enforcement: string
+  resources: Array<Record<string, unknown>>
+  memberships: Array<{ id: string; channel_pool_id: string; account_resource_id: string | null }>
+  items: ReturnType<typeof modelConcurrencyFixture>[]
+} {
+  return {
+    sample_time: 1,
+    enforcement: 'on',
+    resources: [
+      {
+        id: 'channel:1:pool:0', kind: 'channel_pool', channel_id: 1, pool_id: '0',
+        current: 2, configured_limit: { kind: 'finite', value: 10 }, state: 'known',
+      },
+      {
+        id: 'account:42', kind: 'account', account_id: 42,
+        current: 1, configured_limit: { kind: 'finite', value: 3 }, state: 'known',
+      },
+    ],
+    memberships: [{ id: 'pool-account-edge', channel_pool_id: 'channel:1:pool:0', account_resource_id: 'account:42' }],
+    items,
+  }
+}
+
 /** Minimal channel row for the editor's detail read. */
 function channelRow(id: number): Channel {
   return {
@@ -267,6 +317,9 @@ function renderModelsPage(
     keyOrderAfterPriority?: ModelKeyRouteOrder
     initialPath?: string
     i18n?: I18nInstance
+    capacityData?: ReturnType<typeof modelConcurrencyBatch>
+    holdCapacity?: boolean
+    failCapacity?: boolean
   } = {}
 ) {
   useAuthStore.getState().auth.setUser({
@@ -334,6 +387,27 @@ function renderModelsPage(
       })
     : undefined
   const primaryModel = options.models?.[0]?.model ?? initialOrder.model
+  let capacityData = options.capacityData
+  let failCapacity = options.failCapacity ?? false
+  let capacityGate: Promise<void> | undefined
+  let releaseCapacity: (() => void) | undefined
+  if (options.holdCapacity) {
+    capacityGate = new Promise<void>((resolve) => { releaseCapacity = resolve })
+  }
+  let capacitySequence = 0
+  const capacityRead = vi.spyOn(api, 'request').mockImplementation(async (config) => {
+    if (config.url !== '/api/channel/model_key_route/concurrency' || config.method !== 'POST') {
+      throw new Error(`Unexpected capacity request ${config.method} ${config.url}`)
+    }
+    const request = config.data as { group: string; models: string[] }
+    // Capture at dispatch, so a released obsolete read cannot borrow new data.
+    const response = capacityData ?? modelConcurrencyBatch(request.models.map((model) => modelConcurrencyFixture(model, request.group)))
+    if (!capacityData) response.sample_time = 1704067200000 + capacitySequence++ * 86_400_000
+    const failed = failCapacity
+    await capacityGate
+    if (failed) return { data: { success: false, message: 'Capacity refresh failed' } }
+    return { data: { success: true, data: response } }
+  })
   let failVendorPage = options.failVendorPage
   let vendorReadGate: Promise<void> | undefined
   let releaseVendorRead: (() => void) | undefined
@@ -752,6 +826,17 @@ function renderModelsPage(
     post,
     router,
     client,
+    capacityRead,
+    setCapacity: (data: ReturnType<typeof modelConcurrencyBatch>) => { capacityData = data },
+    failCapacity: () => { failCapacity = true },
+    allowCapacity: () => { failCapacity = false },
+    holdCapacity: () => {
+      capacityGate = new Promise<void>((resolve) => { releaseCapacity = resolve })
+    },
+    releaseCapacity: () => {
+      releaseCapacity?.()
+      capacityGate = undefined
+    },
     releaseReads: () => releaseReads?.(),
     releaseSave: () => releaseSave?.(),
     releasePrioritySave: () => releasePrioritySave?.(),
@@ -797,6 +882,7 @@ afterEach(() => {
   clients.splice(0).forEach((client) => client.clear())
   notifyManager.setNotifyFunction((callback) => callback())
   useAuthStore.getState().auth.reset()
+  focusManager.setFocused(true)
   localStorage.clear()
   toast.dismiss()
   vi.restoreAllMocks()
@@ -3557,4 +3643,388 @@ test('failed reads retry into the shared empty Key state', async () => {
   allowReads()
   await user.click(screen.getByRole('button', { name: 'Retry' }))
   expect(await screen.findByText('No Keys available')).toBeVisible()
+})
+
+test('visible collapsed model headers share one capacity batch without reading Key orders', async () => {
+  const fixture = renderModelsPage()
+  const alpha = await screen.findByRole('group', { name: 'Model concurrency for model-alpha' })
+  const beta = screen.getByRole('group', { name: 'Model concurrency for model-beta' })
+  expect(await within(alpha).findByText('3/3')).toBeVisible()
+  expect(within(beta).getByText('3/3')).toBeVisible()
+  await waitFor(() => expect(fixture.client.isFetching()).toBe(0))
+  expect(fixture.capacityRead).toHaveBeenCalledTimes(1)
+  expect(fixture.capacityRead).toHaveBeenCalledWith(expect.objectContaining({
+    method: 'POST', url: '/api/channel/model_key_route/concurrency',
+    data: { group: 'default', models: ['model-alpha', 'model-beta'] },
+    signal: expect.any(AbortSignal),
+  }))
+  expect(fixture.get.mock.calls.filter(([url]) => url === '/api/channel/model_key_route/order')).toHaveLength(0)
+  expect(fixture.post).not.toHaveBeenCalled()
+  expect(screen.getByRole('button', { name: 'Expand Keys for model-alpha' })).toHaveAttribute('aria-expanded', 'false')
+})
+
+test('shared Account outside load preserves U3 L3 R2 without inventing a full state or a summed limit', async () => {
+  const user = userEvent.setup()
+  const fixture = renderModelsPage({ models: [catalog[0]] })
+  const summary = await screen.findByRole('group', { name: 'Model concurrency for model-alpha' })
+  const reading = await within(summary).findByLabelText('Concurrency: 3/3')
+  expect(reading).not.toHaveClass('text-destructive', 'text-warning')
+  expect(summary.querySelector('[role="progressbar"], meter')).toBeNull()
+  expect(within(summary).queryByText(/Full|Saturated/)).not.toBeInTheDocument()
+  act(() => reading.focus())
+  const tooltip = await screen.findByRole('tooltip')
+  expect(tooltip).toHaveTextContent('Remaining concurrency: 2')
+  expect(tooltip).toHaveTextContent('Shared serving-pool occupancy, including other models')
+  expect(tooltip).toHaveTextContent('channel:1:pool:0')
+  expect(tooltip).toHaveTextContent('account:42')
+  await user.keyboard('{Escape}')
+  expect(screen.getByRole('button', { name: 'Expand Keys for model-alpha' })).toHaveAttribute('aria-expanded', 'false')
+  expect(fixture.post).not.toHaveBeenCalled()
+})
+
+test.each([
+  { name: 'known zero', overrides: { current: 0, configured_remaining: { kind: 'finite', value: 3 }, effective_remaining: { kind: 'finite', value: 3 } }, label: '0/3' },
+  { name: 'unlimited', overrides: { current: 2, configured_limit: { kind: 'unlimited' }, configured_remaining: { kind: 'unlimited' }, effective_limit: { kind: 'unlimited' }, effective_remaining: { kind: 'unlimited' } }, label: '2/∞' },
+  { name: 'limit lowered below held work', overrides: { current: 5, configured_limit: { kind: 'finite', value: 1 }, configured_remaining: { kind: 'finite', value: 0 }, effective_limit: { kind: 'finite', value: 1 }, effective_remaining: { kind: 'finite', value: 0 } }, label: '5/1' },
+  { name: 'partial', overrides: { current: null, state: 'partial', error_class: 'incomplete', configured_remaining: { kind: 'unavailable' }, effective_remaining: { kind: 'unavailable' } }, label: 'Unavailable/3' },
+  { name: 'unknown configuration', overrides: { current: null, state: 'unavailable', error_class: 'configuration_unavailable', configured_limit: { kind: 'unavailable' }, configured_remaining: { kind: 'unavailable' }, effective_limit: { kind: 'unavailable' }, effective_remaining: { kind: 'unavailable' } }, label: 'Unavailable/Unavailable' },
+])('model capacity keeps $name distinct from fabricated zero', async ({ overrides, label }) => {
+  const data = modelConcurrencyBatch([modelConcurrencyFixture('model-alpha', 'default', overrides)])
+  // Literal server facts; these tests do not solve occupancy or flow locally.
+  if (label === '0/3') { data.resources[0].current = 0; data.resources[1].current = 0 }
+  if (label === '2/∞') {
+    for (const resource of data.resources) resource.configured_limit = { kind: 'unlimited' }
+  }
+  if (label === '5/1') {
+    data.resources[0].current = 5; data.resources[1].current = 0
+    data.resources[0].configured_limit = { kind: 'finite', value: 1 }
+  }
+  if (label.startsWith('Unavailable')) {
+    data.resources[1] = { ...data.resources[1], current: null, state: 'unavailable', error_class: 'incomplete' }
+    if (label === 'Unavailable/Unavailable') data.resources[1].configured_limit = { kind: 'unavailable' }
+  }
+  const fixture = renderModelsPage({ models: [catalog[0]], capacityData: data })
+  const summary = await screen.findByRole('group', { name: 'Model concurrency for model-alpha' })
+  expect(await within(summary).findByText(label)).toBeVisible()
+  expect(fixture.post).not.toHaveBeenCalled()
+})
+
+test('counting-only keeps configured U/L and shows effective infinity without turning an empty graph into unlimited', async () => {
+  const data = modelConcurrencyBatch([modelConcurrencyFixture('model-alpha', 'default', {
+    effective_limit: { kind: 'unlimited' }, effective_remaining: { kind: 'unlimited' },
+  })])
+  data.enforcement = 'off'
+  const fixture = renderModelsPage({ models: [catalog[0]], capacityData: data })
+  const summary = await screen.findByRole('group', { name: 'Model concurrency for model-alpha' })
+  expect(await within(summary).findByText('3/3')).toBeVisible()
+  expect(within(summary).getByText('Counting only')).toBeVisible()
+  act(() => within(summary).getByLabelText('Concurrency: 3/3').focus())
+  expect(await screen.findByRole('tooltip')).toHaveTextContent('Effective concurrency limit: ∞')
+  fireEvent.blur(within(summary).getByLabelText('Concurrency: 3/3'))
+  const empty = modelConcurrencyBatch([modelConcurrencyFixture('model-alpha', 'default', {
+    current: 0, configured_limit: { kind: 'finite', value: 0 }, configured_remaining: { kind: 'finite', value: 0 },
+    effective_limit: { kind: 'finite', value: 0 }, effective_remaining: { kind: 'finite', value: 0 }, resource_ids: [], membership_ids: [],
+  })])
+  empty.enforcement = 'off'
+  empty.resources = []
+  empty.memberships = []
+  fixture.setCapacity(empty)
+  await act(async () => { await fixture.client.invalidateQueries({ queryKey: ['models', 'key-route'] }) })
+  expect(await within(summary).findByText('No serving pools')).toBeVisible()
+  expect(within(summary).queryByText('0/∞')).not.toBeInTheDocument()
+  expect(within(summary).queryByText('0/0')).not.toBeInTheDocument()
+  expect(fixture.post).not.toHaveBeenCalled()
+})
+
+test('a pending capacity read and an explicit failed read never display zero and Retry restores the header', async () => {
+  const user = userEvent.setup()
+  const fixture = renderModelsPage({ models: [catalog[0]], holdCapacity: true, failCapacity: true })
+  try {
+    const summary = await screen.findByRole('group', { name: 'Model concurrency for model-alpha' })
+    expect(within(summary).getByLabelText('Loading...')).toHaveAttribute('aria-busy', 'true')
+    expect(within(summary).queryByText('0/3')).not.toBeInTheDocument()
+    await act(async () => fixture.releaseCapacity())
+    expect(await screen.findByText('Capacity refresh failed')).toBeVisible()
+    expect(within(summary).getByText('Unavailable')).toBeVisible()
+    fixture.allowCapacity()
+    await user.click(screen.getByRole('button', { name: 'Retry' }))
+    expect(await within(summary).findByText('3/3')).toBeVisible()
+    expect(screen.queryByText('Capacity refresh failed')).not.toBeInTheDocument()
+    expect(fixture.post).not.toHaveBeenCalled()
+  } finally { await act(async () => fixture.releaseCapacity()) }
+})
+
+test('one five-second page timer refreshes collapsed headers and a failed refresh retains only an accessible stale sample', async () => {
+  vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
+  const fixture = renderModelsPage()
+  const summary = await screen.findByRole('group', { name: 'Model concurrency for model-alpha' })
+  expect(await within(summary).findByText('3/3')).toBeVisible()
+  await waitFor(() => expect(fixture.client.isFetching()).toBe(0))
+  await act(async () => { await vi.advanceTimersByTimeAsync(4999) })
+  expect(fixture.capacityRead).toHaveBeenCalledTimes(1)
+  fixture.failCapacity()
+  await act(async () => { await vi.advanceTimersByTimeAsync(1) })
+  expect(await within(summary).findByText('Refresh failed')).toBeVisible()
+  expect(within(summary).getByLabelText('Concurrency: 3/3: Stale')).toHaveClass('text-warning')
+  expect(within(summary).queryByText('Stale')).not.toBeInTheDocument()
+  expect(fixture.capacityRead).toHaveBeenCalledTimes(2)
+  expect(fixture.get.mock.calls.filter(([url]) => url === '/api/channel/model_key_route/order')).toHaveLength(0)
+  fixture.allowCapacity()
+  fixture.setCapacity(modelConcurrencyBatch(catalog.map((item) => modelConcurrencyFixture(item.model, 'default', { current: 1 }))))
+  await act(async () => { await vi.advanceTimersByTimeAsync(5000) })
+  expect(await within(summary).findByText('1/3')).toBeVisible()
+  expect(within(summary).queryByText('Refresh failed')).not.toBeInTheDocument()
+  expect(fixture.post).not.toHaveBeenCalled()
+})
+
+test('switching group aborts capacity HTTP and masks both cached and late samples while preserving explicit All Groups', async () => {
+  const user = userEvent.setup()
+  const fixture = renderModelsPage({ models: [catalog[0]] })
+  expect(await screen.findByText('3/3')).toBeVisible()
+  fixture.holdCapacity()
+  act(() => { void fixture.client.invalidateQueries({ queryKey: ['models', 'key-route'] }) })
+  let obsolete: AbortSignal | undefined
+  await waitFor(() => {
+    expect(fixture.capacityRead).toHaveBeenCalledTimes(2)
+    obsolete = fixture.capacityRead.mock.calls[1][0].signal as AbortSignal
+    expect(obsolete.aborted).toBe(false)
+  })
+  fixture.setCapacity(modelConcurrencyBatch([modelConcurrencyFixture('model-alpha', 'premium', { current: 1 })]))
+  await user.click(screen.getByRole('combobox', { name: 'Group' }))
+  await user.click(screen.getByRole('option', { name: 'premium' }))
+  expect(screen.queryByText('3/3')).not.toBeInTheDocument()
+  await waitFor(() => expect(obsolete?.aborted).toBe(true))
+  await act(async () => fixture.releaseCapacity())
+  expect(await screen.findByText('1/3')).toBeVisible()
+  expect(screen.queryByText('3/3')).not.toBeInTheDocument()
+  fixture.setCapacity(modelConcurrencyBatch([modelConcurrencyFixture('model-alpha', '', { current: 2 })]))
+  await user.click(screen.getByRole('combobox', { name: 'Group' }))
+  await user.click(screen.getByRole('option', { name: 'All Groups' }))
+  expect(await screen.findByText('2/3')).toBeVisible()
+  expect(fixture.capacityRead.mock.calls.at(-1)?.[0].data).toEqual({ group: '', models: ['model-alpha'] })
+  expect(fixture.post).not.toHaveBeenCalled()
+})
+
+test.each(['identity', 'session', 'read permission', 'forbidden response'] as const)(
+  'capacity masks retained data and aborts an obsolete read on %s change', async (change) => {
+    const fixture = renderModelsPage({ models: [catalog[0]] })
+    expect(await screen.findByText('3/3')).toBeVisible()
+    if (change === 'session') {
+      const user = useAuthStore.getState().auth.user
+      if (!user) throw new Error('The capacity administrator was not initialized')
+      await act(async () => useAuthStore.getState().auth.setBundle({ access_token: 'fixture-a', token_type: 'Bearer', access_expires_at: 2, user, session: { sid: 'capacity-sid-a', current: true, login_method: 'password', ip: '', user_agent: '', created_at: 1, last_active_at: 1, expires_at: 2 } }))
+      await waitFor(() => expect(fixture.client.isFetching()).toBe(0))
+    }
+    const initialReadCount = fixture.capacityRead.mock.calls.length
+    fixture.holdCapacity()
+    act(() => { void fixture.client.invalidateQueries({ queryKey: ['models', 'key-route'] }) })
+    await waitFor(() => expect(fixture.capacityRead).toHaveBeenCalledTimes(initialReadCount + 1))
+    const signal = fixture.capacityRead.mock.calls.at(-1)?.[0].signal as AbortSignal
+    try {
+      if (change === 'forbidden response') {
+        fixture.capacityRead.mockRejectedValueOnce(Object.assign(new Error('Forbidden'), { response: { status: 403 } }))
+        await act(async () => { await fixture.client.cancelQueries({ queryKey: ['models', 'key-route'] }); await fixture.client.invalidateQueries({ queryKey: ['models', 'key-route'] }) })
+      } else {
+        await act(async () => {
+          if (change === 'session') {
+            const user = useAuthStore.getState().auth.user
+            if (!user) throw new Error('The capacity administrator was not initialized')
+            useAuthStore.getState().auth.setBundle({ access_token: 'fixture-b', token_type: 'Bearer', access_expires_at: 2, user, session: { sid: 'capacity-sid-b', current: true, login_method: 'password', ip: '', user_agent: '', created_at: 1, last_active_at: 1, expires_at: 2 } })
+          } else {
+            useAuthStore.getState().auth.setUser({ id: change === 'identity' ? 8 : 7, username: 'capacity-admin', role: 10, permissions: { admin_permissions: { channel: { read: change !== 'read permission', write: true } } } })
+          }
+        })
+      }
+      expect(screen.queryByText('3/3')).not.toBeInTheDocument()
+      expect(signal.aborted).toBe(true)
+      await act(async () => fixture.releaseCapacity())
+      if (change === 'read permission' || change === 'forbidden response') expect(screen.queryByText('3/3')).not.toBeInTheDocument()
+      expect(fixture.post).not.toHaveBeenCalled()
+    } finally { await act(async () => fixture.releaseCapacity()) }
+  }
+)
+
+test('offscreen headers leave the page batch and collapse retains only header sampling', async () => {
+  vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
+  const observed = new Map<Element, IntersectionObserverCallback>()
+  vi.stubGlobal('IntersectionObserver', class {
+    constructor(private callback: IntersectionObserverCallback) {}
+    observe(target: Element) { observed.set(target, this.callback) }
+    disconnect() {}
+  })
+  const user = userEvent.setup()
+  const fixture = renderModelsPage()
+  const articles = await screen.findAllByRole('article')
+  expect(fixture.capacityRead).not.toHaveBeenCalled()
+  act(() => { for (const article of articles) observed.get(article)?.([intersectionEntry(article, true)], {} as IntersectionObserver) })
+  await waitFor(() => expect(fixture.capacityRead).toHaveBeenCalledTimes(1))
+  expect(fixture.capacityRead.mock.calls[0][0].data).toEqual({ group: 'default', models: ['model-alpha', 'model-beta'] })
+  await user.click(screen.getByRole('button', { name: 'Expand Keys for model-alpha' }))
+  await screen.findByRole('list', { name: 'Keys for model-alpha' })
+  await waitFor(() => expect(fixture.client.isFetching()).toBe(0))
+  await user.click(screen.getByRole('button', { name: 'Collapse Keys for model-alpha' }))
+  expect(within(screen.getByRole('group', { name: 'Model concurrency for model-alpha' })).getByText('3/3')).toBeVisible()
+  fixture.holdCapacity()
+  act(() => { void fixture.client.invalidateQueries({ queryKey: ['models', 'key-route'] }) })
+  await waitFor(() => expect(fixture.capacityRead).toHaveBeenCalledTimes(2))
+  const obsolete = fixture.capacityRead.mock.calls[1][0].signal as AbortSignal
+  act(() => { observed.get(articles[0])?.([intersectionEntry(articles[0], false)], {} as IntersectionObserver) })
+  await waitFor(() => expect(obsolete.aborted).toBe(true))
+  await waitFor(() => expect(fixture.capacityRead.mock.calls.at(-1)?.[0].data).toEqual({ group: 'default', models: ['model-beta'] }))
+  await act(async () => fixture.releaseCapacity())
+  act(() => { observed.get(articles[1])?.([intersectionEntry(articles[1], false)], {} as IntersectionObserver) })
+  await waitFor(() => expect(fixture.client.isFetching()).toBe(0))
+  const before = fixture.capacityRead.mock.calls.length
+  await act(async () => { await vi.advanceTimersByTimeAsync(15_000) })
+  expect(fixture.capacityRead).toHaveBeenCalledTimes(before)
+  expect(fixture.post).not.toHaveBeenCalled()
+})
+
+test.each([
+  'missing item', 'negative count', 'unsafe count', 'fractional limit', 'wrong group', 'unknown bound', 'missing resource', 'historical enforced fields',
+  'unknown referenced resource', 'zero sample time', 'null sample time', 'positive pool overflow', 'negative pool overflow', 'duplicate item', 'duplicate resource', 'duplicate edge', 'duplicate resource ref',
+])('malformed capacity %s rejects the batch instead of showing a successful zero', async (invalid) => {
+  const data = modelConcurrencyBatch([modelConcurrencyFixture('model-alpha')])
+  if (invalid === 'missing item') data.items = []
+  if (invalid === 'negative count') data.items[0] = modelConcurrencyFixture('model-alpha', 'default', { current: -1 })
+  if (invalid === 'unsafe count') data.items[0] = modelConcurrencyFixture('model-alpha', 'default', { current: Number.MAX_SAFE_INTEGER + 1 })
+  if (invalid === 'fractional limit') data.items[0] = modelConcurrencyFixture('model-alpha', 'default', { configured_limit: { kind: 'finite', value: 1.5 } })
+  if (invalid === 'wrong group') data.items[0].group = 'premium'
+  if (invalid === 'unknown bound') data.items[0] = modelConcurrencyFixture('model-alpha', 'default', { configured_limit: { kind: 'estimated', value: 0 } })
+  if (invalid === 'missing resource') data.resources = []
+  if (invalid === 'historical enforced fields') data.items[0] = modelConcurrencyFixture('model-alpha', 'default', { effective_limit: undefined, effective_remaining: undefined, enforced_limit: { kind: 'unlimited' }, enforced_remaining: { kind: 'unlimited' } })
+  if (invalid === 'unknown referenced resource') data.resources[1] = { ...data.resources[1], current: null, state: 'unavailable', error_class: 'incomplete' }
+  if (invalid === 'zero sample time') data.sample_time = 0
+  if (invalid === 'null sample time') data.sample_time = null
+  if (invalid === 'positive pool overflow' || invalid === 'negative pool overflow') {
+    const pool = invalid === 'positive pool overflow' ? '9223372036854775808' : '-9223372036854775809'
+    const id = `channel:1:pool:${pool}`
+    data.resources[0] = { ...data.resources[0], id, pool_id: pool }
+    data.memberships[0].channel_pool_id = id
+    data.items[0].resource_ids[0] = id
+  }
+  if (invalid === 'duplicate item') data.items.push({ ...data.items[0] })
+  if (invalid === 'duplicate resource') data.resources.push({ ...data.resources[0] })
+  if (invalid === 'duplicate edge') data.memberships.push({ ...data.memberships[0] })
+  if (invalid === 'duplicate resource ref') data.items[0].resource_ids.push(data.items[0].resource_ids[0])
+  renderModelsPage({ models: [catalog[0]], capacityData: data })
+  expect(await screen.findByText('Invalid response')).toBeVisible()
+  const summary = screen.getByRole('group', { name: 'Model concurrency for model-alpha' })
+  expect(within(summary).getByText('Unavailable')).toBeVisible()
+  expect(within(summary).queryByText('0/3')).not.toBeInTheDocument()
+})
+
+test.each([
+  ['en', '1,234/2,000'], ['zhCN', '1,234/2,000'], ['zhTW', '1,234/2,000'],
+  ['fr', '1\u202f234/2\u202f000'], ['ru', '1\u00a0234/2\u00a0000'], ['ja', '1,234/2,000'],
+  ['vi', '1.234/2.000'], ['invalid_locale', '1,234/2,000'],
+])('model concurrency responds to language %s through the shared number formatter', async (language, expected) => {
+  const i18n = createInstance()
+  await i18n.init({ lng: 'en', fallbackLng: 'en', initAsync: false, interpolation: { escapeValue: false }, resources: { en: enLocale, zhCN: zhLocale, zhTW: zhTwLocale, fr: frLocale, ru: ruLocale, ja: jaLocale, vi: viLocale } })
+  const data = modelConcurrencyBatch([modelConcurrencyFixture('model-alpha', 'default', {
+    current: 1234, configured_limit: { kind: 'finite', value: 2000 }, effective_limit: { kind: 'finite', value: 2000 },
+  })])
+  data.resources[0] = { ...data.resources[0], current: 1234, configured_limit: { kind: 'finite', value: 2000 } }
+  data.resources[1] = { ...data.resources[1], current: 0, configured_limit: { kind: 'finite', value: 2000 } }
+  const fixture = renderModelsPage({ i18n, models: [catalog[0]], capacityData: data })
+  const value = await screen.findByText('1,234/2,000')
+  await act(async () => { await i18n.changeLanguage(language) })
+  expect(value.textContent).toBe(expected)
+  expect(fixture.capacityRead).toHaveBeenCalledTimes(1)
+  expect(fixture.post).not.toHaveBeenCalled()
+})
+
+test('a hidden tab aborts and pauses the header batch, then becoming visible immediately refreshes once', async () => {
+  vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
+  const fixture = renderModelsPage({ models: [catalog[0]] })
+  expect(await screen.findByText('3/3')).toBeVisible()
+  fixture.holdCapacity()
+  act(() => { void fixture.client.invalidateQueries({ queryKey: ['models', 'key-route'] }) })
+  await waitFor(() => expect(fixture.capacityRead).toHaveBeenCalledTimes(2))
+  const signal = fixture.capacityRead.mock.calls[1][0].signal as AbortSignal
+  act(() => focusManager.setFocused(false))
+  await waitFor(() => expect(signal.aborted).toBe(true))
+  await act(async () => { fixture.releaseCapacity(); await vi.advanceTimersByTimeAsync(15_000) })
+  expect(fixture.capacityRead).toHaveBeenCalledTimes(2)
+  act(() => focusManager.setFocused(true))
+  await waitFor(() => expect(fixture.capacityRead).toHaveBeenCalledTimes(3))
+  expect(await screen.findByText('3/3')).toBeVisible()
+  expect(fixture.post).not.toHaveBeenCalled()
+})
+
+test('a long pending refresh becomes accessible stale at ten seconds without a failed refresh label', async () => {
+  const fixture = renderModelsPage({ models: [catalog[0]] })
+  const value = await screen.findByLabelText('Concurrency: 3/3')
+  await waitFor(() => expect(fixture.client.isFetching()).toBe(0))
+  vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] })
+  // Receive a fresh complete sample after installing the controllable clock,
+  // so its age-boundary timeout belongs to that clock rather than real time.
+  await act(async () => { await fixture.client.invalidateQueries({ queryKey: ['models', 'key-route'] }) })
+  fixture.holdCapacity()
+  act(() => { void fixture.client.invalidateQueries({ queryKey: ['models', 'key-route'] }) })
+  expect(fixture.capacityRead).toHaveBeenCalledTimes(3)
+  await act(async () => { await vi.advanceTimersByTimeAsync(10_001) })
+  // No input/forced rerender: the page owns the actual freshness boundary.
+  expect(value).toHaveAttribute('aria-label', 'Concurrency: 3/3: Stale')
+  expect(value).toHaveClass('text-warning')
+  expect(screen.queryByText('Refresh failed')).not.toBeInTheDocument()
+  expect(screen.queryByText('Stale')).not.toBeInTheDocument()
+  await act(async () => fixture.releaseCapacity())
+})
+
+test.each([200, 201])('%s visible model scopes use bounded scope batches and keep each sample timestamp', async (count) => {
+  const models = Array.from({ length: count }, (_, index) => ({ ...catalog[1], model: `capacity-model-${String(index + 1).padStart(3, '0')}` }))
+  const fixture = renderModelsPage({ models })
+  await screen.findByRole('group', { name: `Model concurrency for ${models.at(-1)?.model}` })
+  await waitFor(() => expect(fixture.client.isFetching()).toBe(0))
+  expect(fixture.capacityRead).toHaveBeenCalledTimes(Math.ceil(count / 200))
+  const requests = fixture.capacityRead.mock.calls.map(([config]) => config.data as { models: string[]; group: string })
+  expect(requests[0].models).toEqual(models.slice(0, 200).map((item) => item.model))
+  expect(requests.flatMap((request) => request.models)).toEqual(models.map((item) => item.model))
+  expect(requests.every((request) => request.group === 'default' && request.models.length <= 200)).toBe(true)
+  if (count === 201) {
+    const first = screen.getByRole('group', { name: `Model concurrency for ${models[0].model}` })
+    const last = screen.getByRole('group', { name: `Model concurrency for ${models[200].model}` })
+    fireEvent.focus(within(first).getByLabelText('Concurrency: 3/3'))
+    expect(await screen.findByRole('tooltip')).toHaveTextContent('2024-01-01')
+    fireEvent.blur(within(first).getByLabelText('Concurrency: 3/3'))
+    fireEvent.focus(within(last).getByLabelText('Concurrency: 3/3'))
+    await waitFor(() => expect(screen.getByRole('tooltip')).toHaveTextContent('2024-01-02'))
+  }
+  expect(fixture.get.mock.calls.filter(([url]) => url === '/api/channel/model_key_route/order')).toHaveLength(0)
+  expect(fixture.post).not.toHaveBeenCalled()
+}, 60_000)
+
+test('an exact pool identity larger than two to the power of 53 remains a string in the constraint view', async () => {
+  const data = modelConcurrencyBatch([modelConcurrencyFixture('model-alpha')])
+  const id = 'channel:1:pool:9007199254740993'
+  data.resources[0] = { ...data.resources[0], id, pool_id: '9007199254740993' }
+  data.items[0].resource_ids[0] = id
+  data.memberships[0].channel_pool_id = id
+  renderModelsPage({ models: [catalog[0]], capacityData: data })
+  const reading = await screen.findByLabelText('Concurrency: 3/3')
+  fireEvent.focus(reading)
+  const tooltip = await screen.findByRole('tooltip')
+  expect(tooltip).toHaveTextContent(id)
+  expect(tooltip).not.toHaveTextContent('9007199254740992')
+})
+
+test('header polling updates occupancy without replacing a pending full route save or its original revision', async () => {
+  const user = userEvent.setup()
+  const fixture = renderModelsPage({ models: [catalog[0]], holdSave: true })
+  await user.click(await screen.findByRole('button', { name: 'Expand Keys for model-alpha' }))
+  const keys = await screen.findByRole('list', { name: 'Keys for model-alpha' })
+  fireEvent.keyDown(within(keys).getByRole('button', { name: 'Reorder Key Backup' }), { key: 'ArrowLeft' })
+  await waitFor(() => expect(fixture.post).toHaveBeenCalledWith('/api/channel/model_key_route/order', {
+    model: 'model-alpha', group: 'default', revision: 'alpha-default-v1', entry_ids: ['9007199254740995', '9007199254740993'],
+  }, expect.anything()))
+  fixture.setCapacity(modelConcurrencyBatch([modelConcurrencyFixture('model-alpha', 'default', { current: 1, config_revision: 'capacity-remote-v2' })]))
+  await act(async () => { await fixture.client.invalidateQueries({ queryKey: ['models', 'key-route', 'concurrency'] }) })
+  expect(await screen.findByText('1/3')).toBeVisible()
+  expect(within(within(keys).getAllByRole('listitem')[0]).getByText('Backup')).toBeVisible()
+  expect(within(keys).getByRole('button', { name: 'Reorder Key Backup' })).toBeDisabled()
+  expect(fixture.post).toHaveBeenCalledTimes(1)
+  await act(async () => fixture.releaseSave())
+  await waitFor(() => expect(within(keys).getByRole('button', { name: 'Reorder Key Backup' })).toBeEnabled())
+  expect(within(within(keys).getAllByRole('listitem')[0]).getByText('Backup')).toBeVisible()
 })
