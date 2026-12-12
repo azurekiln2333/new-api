@@ -1043,7 +1043,11 @@ func TestGetRequestMessageScanDiskUsesBoundedReader(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "messages", scan.Container)
 	require.Len(t, scan.Segments, 1)
-	assert.Equal(t, payload, scan.Segments[0].Bytes(payload))
+	messageStart := len(`{"messages":[`)
+	messageEnd := len(payload) - len(`]}`)
+	assert.Equal(t, messageStart, scan.Segments[0].Start)
+	assert.Equal(t, messageEnd, scan.Segments[0].End)
+	assert.Equal(t, payload[messageStart:messageEnd], scan.Segments[0].Bytes(payload))
 
 	raw, err := GetRequestBody(c)
 	require.NoError(t, err)
