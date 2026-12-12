@@ -567,6 +567,12 @@ func loadRequestContentManifest(db *gorm.DB, ref string) (*LogRequestManifest, e
 // digest, so a damaged or partially deleted manifest fails instead of returning
 // plausible bytes.
 func reconstructRequestContent(ctx context.Context, db *gorm.DB, manifest *LogRequestManifest, w io.Writer) (int64, error) {
+	if err := ctx.Err(); err != nil {
+		return 0, err
+	}
+	if manifest == nil || manifest.TotalBytes <= 0 || manifest.TotalBytes > common.RequestContentMaxMaxBytes {
+		return 0, errRequestContentStorage
+	}
 	items, err := requestManifestItems(manifest)
 	if err != nil {
 		return 0, err
@@ -577,10 +583,38 @@ func reconstructRequestContent(ctx context.Context, db *gorm.DB, manifest *LogRe
 			return 0, err
 		}
 	}
+	var total int64
+	for _, item := range items {
+		if item.Len <= 0 || int64(item.Len) > manifest.TotalBytes-total {
+			return 0, errRequestContentStorage
+		}
+		switch item.Kind {
+		case "l":
+			if item.Off < 0 || item.Off > int64(len(literals)) || int64(item.Len) > int64(len(literals))-item.Off {
+				return 0, errRequestContentStorage
+			}
+		case "c":
+			if len(item.Hash) != sha256.Size*2 {
+				return 0, errRequestContentStorage
+			}
+		default:
+			return 0, errRequestContentStorage
+		}
+		total += int64(item.Len)
+	}
+	if total != manifest.TotalBytes {
+		return 0, errRequestContentStorage
+	}
+	// Windows bound both decoded bytes and hash count. The maximum chunk size
+	// times the distinct count also bounds rows fetched when storage is corrupt.
+	const windowBytes = 4 << 20
+	const windowHashes = 128
+	windowEnd := 0
+	var chunks map[string][]byte
 	digest := sha256.New()
 	target := io.MultiWriter(w, digest)
 	var written int64
-	for _, item := range items {
+	for index, item := range items {
 		if err := ctx.Err(); err != nil {
 			return written, err
 		}
@@ -595,12 +629,36 @@ func reconstructRequestContent(ctx context.Context, db *gorm.DB, manifest *LogRe
 				return written, err
 			}
 		case "c":
-			var blob LogRequestBlob
-			if err := db.Where("hash = ?", item.Hash).Take(&blob).Error; err != nil {
-				return written, errRequestContentStorage
+			if index >= windowEnd {
+				chunks = nil
+				lengths := make(map[string]int)
+				maxLength := 0
+				windowEnd = index
+				for windowEnd < len(items) {
+					next := items[windowEnd]
+					if next.Kind == "c" {
+						if length, exists := lengths[next.Hash]; exists {
+							if length != next.Len {
+								return written, errRequestContentStorage
+							}
+						} else {
+							maximum := max(maxLength, next.Len)
+							if len(lengths) > 0 && (len(lengths) == windowHashes || maximum > windowBytes/(len(lengths)+1)) {
+								break
+							}
+							lengths[next.Hash] = next.Len
+							maxLength = maximum
+						}
+					}
+					windowEnd++
+				}
+				chunks, err = loadRequestContentChunkWindow(ctx, db, lengths)
+				if err != nil {
+					return written, err
+				}
 			}
-			data, err := decodeRequestBlobPayload(&blob)
-			if err != nil || len(data) != item.Len {
+			data := chunks[item.Hash]
+			if len(data) != item.Len {
 				return written, errRequestContentStorage
 			}
 			n, err := target.Write(data)
@@ -616,6 +674,99 @@ func reconstructRequestContent(ctx context.Context, db *gorm.DB, manifest *LogRe
 		return written, errRequestContentStorage
 	}
 	return written, nil
+}
+
+// loadRequestContentChunkWindow fetches and validates one bounded group of raw chunks.
+func loadRequestContentChunkWindow(ctx context.Context, db *gorm.DB, lengths map[string]int) (map[string][]byte, error) {
+	var decoder *zstd.Decoder
+	defer func() {
+		if decoder != nil {
+			decoder.Close()
+		}
+	}()
+	// Filter actual encoded length in SQL before materializing rows;
+	// claimed raw/stored lengths alone cannot bound a damaged payload.
+	lengthFunction := "LENGTH(?) <= ?"
+	if db.Dialector.Name() == "sqlite" {
+		lengthFunction = "LENGTH(CAST(? AS BLOB)) <= ?"
+	} else if db.Dialector.Name() == "postgres" {
+		lengthFunction = "OCTET_LENGTH(?) <= ?"
+	}
+	groups := make(map[int][]string)
+	for hash, length := range lengths {
+		groups[length] = append(groups[length], hash)
+	}
+	predicate := db.Session(&gorm.Session{NewDB: true})
+	for length, hashes := range groups {
+		maxEncoded := int64(base64.StdEncoding.EncodedLen(length) + len(requestBlobZstdPrefix))
+		group := db.Session(&gorm.Session{NewDB: true}).
+			Where("? IN ? AND ? = ? AND ? > 0 AND ? <= ?",
+				clause.Column{Table: clause.CurrentTable, Name: "hash"}, hashes,
+				clause.Column{Table: clause.CurrentTable, Name: "raw_bytes"}, length,
+				clause.Column{Table: clause.CurrentTable, Name: "stored_bytes"},
+				clause.Column{Table: clause.CurrentTable, Name: "stored_bytes"}, maxEncoded).
+			Where(lengthFunction, clause.Column{Table: clause.CurrentTable, Name: "payload"}, maxEncoded)
+		predicate = predicate.Or(group)
+	}
+	var blobs []LogRequestBlob
+	query := db.WithContext(ctx).Model(&LogRequestBlob{}).Where(predicate)
+	if common.UsingLogDatabase(common.DatabaseTypeClickHouse) {
+		// Qualify input columns so ClickHouse cannot substitute the output
+		// aliases into HAVING and create nested aggregate expressions.
+		codec := clause.Column{Table: clause.CurrentTable, Name: "codec"}
+		rawBytes := clause.Column{Table: clause.CurrentTable, Name: "raw_bytes"}
+		storedBytes := clause.Column{Table: clause.CurrentTable, Name: "stored_bytes"}
+		payload := clause.Column{Table: clause.CurrentTable, Name: "payload"}
+		query = query.Select("hash, any(?) AS codec, any(?) AS raw_bytes, any(?) AS stored_bytes, any(?) AS payload",
+			codec, rawBytes, storedBytes, payload).Group("hash").
+			Having("uniqExact(tuple(?, ?, ?, ?)) = 1", codec, rawBytes, storedBytes, payload)
+	} else {
+		query = query.Distinct("hash", "codec", "raw_bytes", "stored_bytes", "payload")
+	}
+	query = query.Limit(len(lengths) + 1).Find(&blobs)
+	if query.Error != nil {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		return nil, errRequestContentStorage
+	}
+	if len(blobs) != len(lengths) {
+		return nil, errRequestContentStorage
+	}
+	chunks := make(map[string][]byte, len(lengths))
+	for i := range blobs {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		blob := &blobs[i]
+		length, exists := lengths[blob.Hash]
+		if !exists || chunks[blob.Hash] != nil || blob.RawBytes != int64(length) {
+			return nil, errRequestContentStorage
+		}
+		encoded, compressed := strings.CutPrefix(string(blob.Payload), requestBlobZstdPrefix)
+		data, err := base64.StdEncoding.Strict().DecodeString(encoded)
+		blob.Payload = ""
+		if err != nil {
+			return nil, errRequestContentStorage
+		}
+		if blob.Codec == requestBlobCodecZstd && compressed {
+			if decoder == nil {
+				decoder, err = zstd.NewReader(nil, zstd.WithDecoderConcurrency(1),
+					zstd.WithDecoderMaxMemory(uint64(common.RequestContentMaxMaxBytes)*4), zstd.WithDecodeAllCapLimit(true))
+				if err != nil {
+					return nil, errRequestContentStorage
+				}
+			}
+			data, err = decoder.DecodeAll(data, make([]byte, 0, length))
+		} else if blob.Codec != requestBlobCodecRaw || compressed {
+			return nil, errRequestContentStorage
+		}
+		if err != nil || len(data) != length {
+			return nil, errRequestContentStorage
+		}
+		chunks[blob.Hash] = data
+	}
+	return chunks, nil
 }
 
 func loadRequestContentBody(ctx context.Context, db *gorm.DB, manifest *LogRequestManifest) ([]byte, error) {
