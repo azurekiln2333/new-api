@@ -345,7 +345,13 @@ test(`R38 SPA return revalidates cached terminal evidence and manual actions at 
       if (round === 0) {
         // Preserve both the generated-preview cache and the first recovered
         // snapshot in the same QueryClient before advancing the saved revision.
-        await page.locator('a[href="/dashboard/overview"]').first().click()
+        const overviewLink = page.locator('a[href="/dashboard/overview"]').first()
+        if (await overviewLink.count() === 0 || !(await overviewLink.isVisible())) {
+          await page.getByRole('button', { name: 'Toggle Sidebar', exact: true }).click()
+          await page.getByRole('link', { name: 'Overview', exact: true }).click()
+        } else {
+          await overviewLink.click()
+        }
         await expect(page.getByRole('heading', { name: 'Overview', exact: true })).toBeVisible()
         await page.goBack()
         await expect(region.getByText(text, { exact: true })).toBeVisible()
@@ -364,7 +370,13 @@ test(`R38 SPA return revalidates cached terminal evidence and manual actions at 
       await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ success: false, message: 'Current fingerprint recovery read failed' }) })
     })
     // Exercise client-side navigation: the app and its QueryClient remain alive.
-    await page.locator('a[href="/dashboard/overview"]').first().click()
+    const overviewLink = page.locator('a[href="/dashboard/overview"]').first()
+    if (await overviewLink.count() === 0 || !(await overviewLink.isVisible())) {
+      await page.getByRole('button', { name: 'Toggle Sidebar', exact: true }).click()
+      await page.getByRole('link', { name: 'Overview', exact: true }).click()
+    } else {
+      await overviewLink.click()
+    }
     await expect(page.getByRole('heading', { name: 'Overview', exact: true })).toBeVisible()
     await page.goBack()
     await expect(page.getByRole('heading', { name: 'Channel fingerprint', exact: true })).toBeVisible()
@@ -720,6 +732,7 @@ for (const viewport of [{ width: 1440, height: 1000 }, { width: 375, height: 900
         })
         await expect(disclaimer).toBeVisible()
         await disclaimer.click()
+        await expect(disclaimer).toBeHidden()
         const replies = reference.locator('textarea.fp-reply')
         await expect(replies).toHaveCount(3)
         for (const [index, sample] of preview.probes.entries()) {
