@@ -168,7 +168,9 @@ func TestPlaygroundChannelRewritePreservesTokenlessRawCapture(t *testing.T) {
 			c.Status(http.StatusOK)
 		})
 	recorder := httptest.NewRecorder()
-	router.ServeHTTP(recorder, httptest.NewRequest(http.MethodPost, "/pg/chat/completions", strings.NewReader(string(original))))
+	request := httptest.NewRequest(http.MethodPost, "/pg/chat/completions", strings.NewReader(string(original)))
+	request.Header.Set("Content-Type", "application/json")
+	router.ServeHTTP(recorder, request)
 
 	require.Equal(t, http.StatusOK, recorder.Code, recorder.Body.String())
 	require.NotEmpty(t, captured.Ref)
