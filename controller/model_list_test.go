@@ -233,52 +233,52 @@ func TestModelSquareGroupVisibility(t *testing.T) {
 				t.Skip("set " + dialect.env + " to run this database")
 			}
 			db := modelManagementDB(t, dialect.kind, os.Getenv(dialect.env))
-			require.NoError(t, setting.UpdateUserUsableGroupsByJSONString(`{"default":"Public"}`))
-			require.NoError(t, ratio_setting.UpdateGroupRatioByJSONString(`{"default":1,"internal":2}`))
-			channel := &model.Channel{Type: constant.ChannelTypeOpenAI, Name: "group-visibility", Key: "fixture", Group: "default,internal,all", Models: "shared,private-only,wildcard", Status: common.ChannelStatusEnabled}
+			require.NoError(t, setting.UpdateUserUsableGroupsByJSONString(`{"security-plaza-public":"Public"}`))
+			require.NoError(t, ratio_setting.UpdateGroupRatioByJSONString(`{"security-plaza-public":1,"security-plaza-private":2}`))
+			channel := &model.Channel{Type: constant.ChannelTypeOpenAI, Name: "group-visibility", Key: "fixture", Group: "security-plaza-public,security-plaza-private,all", Models: "shared,private-only,wildcard", Status: common.ChannelStatusEnabled}
 			require.NoError(t, channel.Insert())
 			require.NoError(t, db.Where("channel_id = ?", channel.Id).Delete(&model.Ability{}).Error)
 			require.NoError(t, db.Create(&[]model.Ability{
-				{Model: "shared", Group: "default", ChannelId: channel.Id, Enabled: true},
-				{Model: "shared", Group: "internal", ChannelId: channel.Id, Enabled: true},
-				{Model: "private-only", Group: "internal", ChannelId: channel.Id, Enabled: true},
+				{Model: "shared", Group: "security-plaza-public", ChannelId: channel.Id, Enabled: true},
+				{Model: "shared", Group: "security-plaza-private", ChannelId: channel.Id, Enabled: true},
+				{Model: "private-only", Group: "security-plaza-private", ChannelId: channel.Id, Enabled: true},
 				{Model: "wildcard", Group: "all", ChannelId: channel.Id, Enabled: true},
-				{Model: "wildcard", Group: "internal", ChannelId: channel.Id, Enabled: true},
+				{Model: "wildcard", Group: "security-plaza-private", ChannelId: channel.Id, Enabled: true},
 			}).Error)
 			model.InvalidatePricingCache()
 			t.Cleanup(model.InvalidatePricingCache)
 			guest := pricingByModelName(modelSquareData[[]model.Pricing](t, GetPricing, "/api/pricing", ""))
-			assert.Equal(t, []string{"default"}, guest["shared"].EnableGroup)
+			assert.Equal(t, []string{"security-plaza-public"}, guest["shared"].EnableGroup)
 			assert.Equal(t, []string{"all"}, guest["wildcard"].EnableGroup)
 			assert.NotContains(t, guest, "private-only")
-			member := pricingByModelName(modelSquareData[[]model.Pricing](t, GetPricing, "/api/pricing", "internal"))
-			assert.ElementsMatch(t, []string{"default", "internal"}, member["shared"].EnableGroup)
-			assert.Equal(t, []string{"internal"}, member["private-only"].EnableGroup)
+			member := pricingByModelName(modelSquareData[[]model.Pricing](t, GetPricing, "/api/pricing", "security-plaza-private"))
+			assert.ElementsMatch(t, []string{"security-plaza-public", "security-plaza-private"}, member["shared"].EnableGroup)
+			assert.Equal(t, []string{"security-plaza-private"}, member["private-only"].EnableGroup)
 			guestAgain := pricingByModelName(modelSquareData[[]model.Pricing](t, GetPricing, "/api/pricing", ""))
 			assert.Equal(t, guest["shared"].EnableGroup, guestAgain["shared"].EnableGroup, "viewer filtering must not mutate the shared pricing cache")
 
 			require.NoError(t, db.AutoMigrate(&model.PerfMetric{}))
 			ts := time.Now().Add(-time.Hour).Unix()
 			require.NoError(t, db.Create(&[]model.PerfMetric{
-				{ModelName: "shared", Group: "default", BucketTs: ts, RequestCount: 1, SuccessCount: 1},
-				{ModelName: "shared", Group: "internal", BucketTs: ts, RequestCount: 1},
-				{ModelName: "private-only", Group: "internal", BucketTs: ts, RequestCount: 1},
+				{ModelName: "shared", Group: "security-plaza-public", BucketTs: ts, RequestCount: 1, SuccessCount: 1},
+				{ModelName: "shared", Group: "security-plaza-private", BucketTs: ts, RequestCount: 1},
+				{ModelName: "private-only", Group: "security-plaza-private", BucketTs: ts, RequestCount: 1},
 			}).Error)
 			const detailPath = "/api/perf-metrics?model=shared"
 			const summaryPath = "/api/perf-metrics/summary?recent_model=private-only"
 			detail := modelSquareData[perfmetrics.QueryResult](t, GetPerfMetrics, detailPath, "")
 			require.Len(t, detail.Groups, 1)
-			assert.Equal(t, "default", detail.Groups[0].Group)
-			denied := modelSquareData[perfmetrics.QueryResult](t, GetPerfMetrics, detailPath+"&group=internal", "")
+			assert.Equal(t, "security-plaza-public", detail.Groups[0].Group)
+			denied := modelSquareData[perfmetrics.QueryResult](t, GetPerfMetrics, detailPath+"&group=security-plaza-private", "")
 			assert.Empty(t, denied.Groups)
 			summary := modelSquareData[perfmetrics.SummaryAllResult](t, GetPerfMetricsSummary, summaryPath, "")
 			require.Len(t, summary.Models, 1)
 			assert.Equal(t, "shared", summary.Models[0].ModelName)
 			assert.Equal(t, 100.0, summary.Models[0].SuccessRate)
 			assert.NotContains(t, summary.RecentSuccessSeries, "private-only")
-			allowed := modelSquareData[perfmetrics.QueryResult](t, GetPerfMetrics, detailPath+"&group=internal", "internal")
+			allowed := modelSquareData[perfmetrics.QueryResult](t, GetPerfMetrics, detailPath+"&group=security-plaza-private", "security-plaza-private")
 			require.Len(t, allowed.Groups, 1)
-			assert.Equal(t, "internal", allowed.Groups[0].Group)
+			assert.Equal(t, "security-plaza-private", allowed.Groups[0].Group)
 			require.NoError(t, setting.UpdateUserUsableGroupsByJSONString(`{}`))
 			assert.Empty(t, modelSquareData[[]model.Pricing](t, GetPricing, "/api/pricing", ""))
 			assert.Empty(t, modelSquareData[perfmetrics.QueryResult](t, GetPerfMetrics, detailPath, "").Groups)
