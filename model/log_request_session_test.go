@@ -2,7 +2,11 @@ package model
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
+	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/QuantumNous/new-api/common"
@@ -35,6 +39,36 @@ func runRequestSessionDatabaseMatrix(t *testing.T, fn func(*testing.T, bool)) {
 		}
 		fn(t, upgrade)
 	})
+}
+
+func newLinkedRequestSessionCapture(t *testing.T, body []byte, userID, tokenID int, createdAt int64, sessionKey string) *common.RequestContentSnapshot {
+	t.Helper()
+	scan, err := common.GetRequestMessageScan(nil, body)
+	require.NoError(t, err)
+	raw := &common.RequestContentRaw{Ref: common.GetUUID(), RequestID: common.NewRequestId(),
+		UserID: userID, TokenID: tokenID, CreatedAt: createdAt, TotalBytes: int64(len(body)),
+		SHA256: sha256HexString(string(body)), Container: scan.Container, Kind: uint8(scan.ContainerKind), ExplicitSessionKey: sessionKey}
+	for _, segment := range scan.Segments {
+		raw.Segments = append(raw.Segments, common.RequestContentSegment{
+			Index: segment.Index, Start: segment.Start, End: segment.End, Role: segment.Role,
+			RawSHA256: hex.EncodeToString(segment.RawSHA256[:]), CanonSHA256: hex.EncodeToString(segment.CanonSHA256[:]), Canonical: segment.Canonical,
+		})
+	}
+	snapshot := &common.RequestContentSnapshot{Ref: raw.Ref, RequestID: raw.RequestID, UserID: userID, TokenID: tokenID,
+		CreatedAt: createdAt, Status: common.RequestContentStatusRecorded, Payload: body, CapturedBytes: len(body), Raw: raw}
+	require.NoError(t, WithLogRequestDetail(t.Context(), snapshot, func(logDB *gorm.DB, detailErr error) error {
+		if detailErr != nil {
+			return detailErr
+		}
+		linkID, _ := logDB.Statement.Context.Value(requestContentLinkKey{}).(string)
+		other := NewLogOther()
+		other.SetAdmin("request_content", requestContentLogLink{
+			RequestContentMetadata: common.RequestContentMetadata{Ref: raw.Ref, Status: snapshot.Status}, LinkID: linkID,
+		})
+		return logDB.Create(&Log{UserId: userID, TokenId: tokenID, RequestId: raw.RequestID, CreatedAt: createdAt,
+			Type: LogTypeConsume, Other: other.JSONString()}).Error
+	}))
+	return snapshot
 }
 
 func writeRequestSessionTestTurn(t *testing.T, userID, tokenID int) *LogRequestManifest {
@@ -142,6 +176,85 @@ func TestRequestSessionScopingSeparatesTenants(t *testing.T) {
 			require.NoError(t, err)
 			assert.Equal(t, before, after, "denied scopes cannot mutate the cursor")
 			require.NoError(t, ReleaseRequestReview(t.Context(), lease))
+		}
+
+		for _, tc := range []struct {
+			name     string
+			tokenID  int
+			recovery bool
+			previous bool
+		}{
+			{name: "tokenless rejection", tokenID: 0},
+			{name: "tokenless recovery after success", tokenID: 0, recovery: true, previous: true},
+			{name: "token rejection after success", tokenID: 11, previous: true},
+			{name: "token recovery", tokenID: 11, recovery: true},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				body := []byte(`{"messages":[{"role":"user","content":"private dropped request text"}]}`)
+				sessionKey := "dropped-" + tc.name
+				expectedSeq := int64(1)
+				if tc.previous {
+					previous := newLinkedRequestSessionCapture(t, body, 7, tc.tokenID, 1000, sessionKey)
+					require.NoError(t, storeRequestRaw(t.Context(), previous.Raw, bytes.NewReader(body)))
+					expectedSeq++
+				}
+				snapshot := newLinkedRequestSessionCapture(t, body, 7, tc.tokenID, 1001, sessionKey)
+				var before LogRequestDetail
+				require.NoError(t, requestContentStore(LOG_DB, t.Context()).Where("ref = ?", snapshot.Ref).Take(&before).Error)
+				require.Empty(t, before.SessionID, "the real link path has not resolved a session yet")
+				var pending LogRequestRawPending
+				require.NoError(t, DB.Where("ref = ?", snapshot.Ref).Take(&pending).Error)
+				assert.Equal(t, snapshot.RequestID, pending.RequestID)
+				assert.Equal(t, tc.tokenID, pending.TokenID)
+				if tc.recovery {
+					require.NoError(t, DB.Model(&LogRequestRawPending{}).Where("ref = ?", snapshot.Ref).Update("available_at", 0).Error)
+					require.NoError(t, RecoverPendingRequestRaw(t.Context(), 10))
+				} else {
+					require.NoError(t, markRequestRawDropped(t.Context(), snapshot.Raw))
+				}
+				manifest, err := loadRequestContentManifest(requestContentStore(LOG_DB, t.Context()), snapshot.Ref)
+				require.NoError(t, err)
+				require.NotEmpty(t, manifest.SessionID)
+				scope, found, err := GetRequestSessionScope(t.Context(), manifest.SessionID)
+				require.NoError(t, err)
+				assert.True(t, found, "even a session containing only a dropped turn remains visible")
+				assert.Equal(t, RequestSessionScope{SessionID: manifest.SessionID, UserID: 7, TokenID: tc.tokenID}, scope)
+				window, err := ReadRequestSession(t.Context(), manifest.SessionID, SessionReadOptions{
+					UserID: 7, TokenID: tc.tokenID, Direction: "forward", AfterTurnSeq: expectedSeq - 1,
+				})
+				require.NoError(t, err)
+				require.Len(t, window.Turns, 1)
+				turn := window.Turns[0]
+				assert.Equal(t, snapshot.Ref, turn.Ref)
+				assert.Equal(t, snapshot.RequestID, turn.RequestID)
+				assert.Equal(t, expectedSeq, turn.TurnSeq)
+				assert.Equal(t, int(expectedSeq), turn.Turn)
+				assert.Equal(t, "dropped", turn.Status)
+				assert.Equal(t, snapshot.Raw.TotalBytes, turn.TotalBytes)
+				assert.Equal(t, snapshot.Raw.SHA256, turn.BodySHA256)
+				assert.Empty(t, turn.Messages)
+				encoded, err := common.Marshal(window)
+				require.NoError(t, err)
+				assert.NotContains(t, string(encoded), "private dropped request text")
+				reader, _, _, err := OpenLogRequestRaw(t.Context(), snapshot.Ref)
+				assert.ErrorIs(t, err, gorm.ErrRecordNotFound, "a dropped capture has no raw response")
+				if reader != nil {
+					require.NoError(t, reader.Close())
+				}
+				for _, foreign := range []SessionReadOptions{{UserID: 8, TokenID: tc.tokenID}, {UserID: 7, TokenID: tc.tokenID + 1}} {
+					denied, err := ReadRequestSession(t.Context(), manifest.SessionID, foreign)
+					require.NoError(t, err)
+					assert.Empty(t, denied.Turns)
+					_, err = GetRequestSessionTurn(t.Context(), manifest.SessionID, int(expectedSeq), foreign.UserID, foreign.TokenID)
+					assert.ErrorIs(t, err, gorm.ErrRecordNotFound)
+				}
+				require.NoError(t, markRequestRawDropped(t.Context(), snapshot.Raw), "repeated recovery preserves the allocated sequence")
+				var remaining int64
+				require.NoError(t, DB.Model(&LogRequestRawPending{}).Where("ref = ?", snapshot.Ref).Count(&remaining).Error)
+				assert.Zero(t, remaining)
+				require.NoError(t, requestContentStore(LOG_DB, t.Context()).Model(&LogRequestManifest{}).Where("ref = ?", snapshot.Ref).Count(&remaining).Error)
+				assert.EqualValues(t, 1, remaining)
+			})
 		}
 	})
 }
@@ -460,6 +573,77 @@ func TestOrphanChunkGraceKeepsSharedPayload(t *testing.T) {
 func TestCapacityCountsChunksAndGrace(t *testing.T) {
 	runRequestSessionDatabaseMatrix(t, func(t *testing.T, _ bool) {
 		require.NoError(t, MigrateLogRequestDetails())
+		require.NoError(t, DB.AutoMigrate(&Task{}))
+
+		t.Run("recent capacity eviction preserves the newest shared history", func(t *testing.T) {
+			now := common.GetTimestamp()
+			contents := make([]string, 3)
+			for index, label := range []string{"shared", "old-only", "new-only"} {
+				var content strings.Builder
+				for block := range 128 {
+					digest := sha256.Sum256([]byte(fmt.Sprintf("%s-%d", label, block)))
+					content.WriteString(hex.EncodeToString(digest[:]))
+				}
+				contents[index] = content.String()
+			}
+			oldBody := []byte(fmt.Sprintf(" {\"messages\":[{\"role\":\"user\",\"content\":%q},{\"role\":\"assistant\",\"content\":%q}]}\n", contents[0], contents[1]))
+			newBody := []byte(fmt.Sprintf(" {\"messages\":[{\"role\":\"user\",\"content\":%q},{\"role\":\"assistant\",\"content\":%q}]}\n", contents[0], contents[2]))
+			old := newLinkedRequestSessionCapture(t, oldBody, 7, 11, now-2, "recent-capacity")
+			require.NoError(t, storeRequestRaw(t.Context(), old.Raw, bytes.NewReader(oldBody)))
+			latest := newLinkedRequestSessionCapture(t, newBody, 7, 11, now-1, "recent-capacity")
+			require.NoError(t, storeRequestRaw(t.Context(), latest.Raw, bytes.NewReader(newBody)))
+			require.Len(t, old.Raw.Segments, 2)
+			require.Len(t, latest.Raw.Segments, 2)
+			require.Equal(t, old.Raw.Segments[0].RawSHA256, latest.Raw.Segments[0].RawSHA256)
+			require.NotEqual(t, old.Raw.Segments[1].RawSHA256, latest.Raw.Segments[1].RawSHA256)
+			var chunks []LogRequestBlob
+			require.NoError(t, requestContentStore(LOG_DB, t.Context()).Select("hash", "last_seen_at", "stored_bytes").Find(&chunks).Error)
+			require.Len(t, chunks, 3)
+			var newestChunkBytes int64
+			for _, chunk := range chunks {
+				assert.GreaterOrEqual(t, chunk.LastSeenAt, now, "no chunk is aged past the orphan grace")
+				if chunk.Hash != old.Raw.Segments[1].RawSHA256 {
+					newestChunkBytes += chunk.StoredBytes
+				}
+			}
+			manifest, err := loadRequestContentManifest(requestContentStore(LOG_DB, t.Context()), latest.Ref)
+			require.NoError(t, err)
+			maxBytes := manifest.StoredBytes + newestChunkBytes
+			used, err := requestContentPhysicalUsage(t.Context())
+			require.NoError(t, err)
+			require.Greater(t, used, maxBytes, "both complete requests exceed a ceiling that fits the newest one")
+
+			require.NoError(t, MaintainLogRequestCapacity(t.Context(), common.GetTimestamp(), maxBytes, 10))
+			_, err = GetLogRequestDetail(t.Context(), old.Ref)
+			assert.ErrorIs(t, err, gorm.ErrRecordNotFound, "only the oldest ref should be evicted")
+			var reconstructed bytes.Buffer
+			written, digest, err := WriteLogRequestRaw(t.Context(), latest.Ref, &reconstructed)
+			require.NoError(t, err, "recent orphan chunks must be reclaimed before evicting the newest request")
+			assert.Equal(t, newBody, reconstructed.Bytes())
+			assert.EqualValues(t, len(newBody), written)
+			assert.Equal(t, latest.Raw.SHA256, digest)
+			used, err = requestContentPhysicalUsage(t.Context())
+			require.NoError(t, err)
+			assert.LessOrEqual(t, used, maxBytes)
+			status := GetLogRequestCapacityStatus()
+			require.NotNil(t, status.UsedBytes)
+			assert.Equal(t, used, *status.UsedBytes)
+			var retained []string
+			require.NoError(t, requestContentStore(LOG_DB, t.Context()).Model(&LogRequestBlob{}).Order("hash").Pluck("hash", &retained).Error)
+			assert.Len(t, retained, 2)
+			assert.Contains(t, retained, old.Raw.Segments[0].RawSHA256, "the newer manifest still owns the shared chunk")
+			assert.NotContains(t, retained, old.Raw.Segments[1].RawSHA256, "the recent old-only chunk is reclaimed in this pass")
+			require.NoError(t, MaintainLogRequestCapacity(t.Context(), common.GetTimestamp(), maxBytes, 10), "a repeated pass preserves the surviving request")
+			reconstructed.Reset()
+			_, _, err = WriteLogRequestRaw(t.Context(), latest.Ref, &reconstructed)
+			require.NoError(t, err)
+			assert.Equal(t, newBody, reconstructed.Bytes())
+			// Clear this subtest through the same API before the accounting cases.
+			require.NoError(t, MaintainLogRequestCapacity(t.Context(), common.GetTimestamp(), 1, 10))
+			used, err = requestContentPhysicalUsage(t.Context())
+			require.NoError(t, err)
+			assert.Zero(t, used)
+		})
 
 		ctx := t.Context()
 		now := common.GetTimestamp()
