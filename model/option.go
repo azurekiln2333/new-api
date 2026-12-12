@@ -39,15 +39,24 @@ var announcementPublicationMutex sync.Mutex
 var requestContentCapacityPublicationMutex sync.Mutex
 
 func AllOption() ([]*Option, error) {
+	if DB == nil {
+		return nil, ErrProxyStorage
+	}
 	var options []*Option
-	var err error
-	err = DB.Not(map[string]any{"key": proxyMihomoOptionKeys}).Find(&options).Error
+	if DB.Session(&gorm.Session{Logger: logger.Discard}).Not(map[string]any{"key": proxyMihomoOptionKeys}).Find(&options).Error != nil {
+		return nil, ErrProxyStorage
+	}
+	keys := make([]string, 0, len(options))
+	for _, option := range options {
+		keys = append(keys, option.Key)
+	}
+	private, err := proxyMihomoOptionKeysFor(DB, keys)
 	if err != nil {
 		return nil, err
 	}
 	public := options[:0]
 	for _, option := range options {
-		if !IsProxyMihomoOption(option.Key) {
+		if _, excluded := private[option.Key]; !excluded {
 			public = append(public, option)
 		}
 	}
@@ -246,6 +255,15 @@ func LoadOptionsFromDatabase() error {
 	announcementPublicationMutex.Lock()
 	defer announcementPublicationMutex.Unlock()
 	options, err := AllOption()
+	common.OptionMapRWMutex.RLock()
+	previousOptions := maps.Clone(common.OptionMap)
+	common.OptionMapRWMutex.RUnlock()
+	var publicOptions map[string]string
+	if err == nil {
+		// Classify the old publication too: skipping restored private rows does
+		// not remove an alias which an earlier build already hydrated.
+		publicOptions, err = FilterProxyMihomoOptions(previousOptions)
+	}
 	if err != nil {
 		// An uncertain reload cannot authorize capacity eviction.
 		requestContentCapacityPublicationMutex.Lock()
@@ -255,6 +273,13 @@ func LoadOptionsFromDatabase() error {
 		requestContentCapacityPublicationMutex.Unlock()
 		return err
 	}
+	common.OptionMapRWMutex.Lock()
+	for key := range previousOptions {
+		if _, public := publicOptions[key]; !public {
+			delete(common.OptionMap, key)
+		}
+	}
+	common.OptionMapRWMutex.Unlock()
 	defer func() {
 		if err := refreshRequestPolicySnapshot(); err != nil {
 			common.SysError(common.LogText("invalid request policy: %s", err.Error()))
