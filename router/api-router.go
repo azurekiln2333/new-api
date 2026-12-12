@@ -255,6 +255,26 @@ func SetApiRouter(router *gin.Engine) {
 			optionRoute.GET("/waffo-pancake/subscription-product-options", controller.ListWaffoPancakeSubscriptionProductOptions)
 		}
 
+		accountRoute := apiRouter.Group("/account", middleware.DisableCache(), middleware.RootAuth())
+		{
+			accountRoute.GET("/", controller.ListAccounts)
+			accountRoute.GET("/export", middleware.CriticalRateLimit(), controller.ExportAccounts)
+			accountRoute.GET("/:id", controller.GetAccount)
+			accountWriteRoute := accountRoute.Group("", middleware.CriticalRateLimit(), middleware.UserCriticalRateLimit("upstream-accounts"))
+			accountWriteRoute.POST("/", controller.CreateAccount)
+			accountWriteRoute.PUT("/:id", controller.UpdateAccount)
+			accountWriteRoute.DELETE("/:id", controller.DeleteAccount)
+			accountWriteRoute.POST("/import", controller.ImportAccounts)
+			accountWriteRoute.POST("/import/credentials", controller.ImportAccountCredentials)
+			accountWriteRoute.GET("/export/credentials", controller.ExportAccountCredentials)
+			accountWriteRoute.POST("/batch/delete", controller.BatchDeleteAccounts)
+			accountWriteRoute.POST("/batch/clear-error", controller.BatchClearAccountErrors)
+			accountWriteRoute.POST("/batch/update-credentials", controller.BatchUpdateAccountCredentials)
+			accountWriteRoute.POST("/batch/refresh-usage", controller.BatchRefreshAccountUsage)
+			accountWriteRoute.POST("/:id/usage", controller.RefreshAccountUsage)
+			accountWriteRoute.POST("/:id/test", controller.TestAccount)
+		}
+
 		// Custom OAuth provider management (root only)
 		customOAuthRoute := apiRouter.Group("/custom-oauth-provider")
 		customOAuthRoute.Use(middleware.RootAuth())

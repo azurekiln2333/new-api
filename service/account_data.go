@@ -73,8 +73,11 @@ type AccountDataImportResult struct {
 // can resolve it. Original optional-field presence is retained for backup parity.
 // A proxy_key contains a password, so it must never be put in public Extra.
 type AccountImportState struct {
-	Account AccountDataAccount `json:"account"`
-	Proxies []AccountDataProxy `json:"proxies"`
+	Source       string             `json:"source,omitempty"`
+	SourceType   common.RawMessage  `json:"source_type,omitempty"`
+	NativeFields []string           `json:"native_fields,omitempty"`
+	Account      AccountDataAccount `json:"account"`
+	Proxies      []AccountDataProxy `json:"proxies"`
 }
 
 var ErrAccountDataInvalid = errors.New("Invalid sub2api account file")

@@ -134,7 +134,7 @@ func TestAccountCredentialSourceImportsPreserveProviderDocuments(t *testing.T) {
 func TestAccountCredentialCodeBuddyProfilesRejectConflictingIssuerHints(t *testing.T) {
 	for _, scenario := range []struct {
 		name, domain, issuer, want string
-		padding                   int
+		padding                    int
 	}{
 		{"domestic cli issuer only", "", "https://www.codebuddy.cn/issuer", "cn-cli", 0},
 		{"domestic work shared issuer", "www.workbuddy.cn", "https://copilot.tencent.com/issuer", "cn-work", 0},
@@ -194,6 +194,12 @@ func TestAccountCredentialSourceRejectsBadItemsWithoutReplacingAccounts(t *testi
 	}
 	for _, scenario := range []struct{ source, name, body string }{
 		{"cnb2api-panel", "conflict.json", `{"name":"conflict","org":"org","apiKey":"one","secrets":{"proxyKey":"two"}}`},
+		{"cnb2api-panel", "empty-outer.json", `{"org":"org","apiKey":"","secrets":{"proxyKey":"synthetic-workspace"}}`},
+		{"cnb2api-panel", "numeric-outer.json", `{"org":"org","apiKey":123,"secrets":{"proxyKey":"synthetic-workspace"}}`},
+		{"cnb2api-panel", "empty-inner.json", `{"org":"org","apiKey":"synthetic-workspace","secrets":{"proxyKey":""}}`},
+		{"cnb2api-panel", "null-inner.json", `{"org":"org","apiKey":"synthetic-workspace","secrets":{"proxyKey":null}}`},
+		{"cnb2api-panel", "pat-conflict.json", `{"org":"org","apiKey":"synthetic-workspace","cnbToken":"","secrets":{"pat":"synthetic-pat"}}`},
+		{"cnb2api-panel", "registration-conflict.json", `{"org":"org","apiKey":"synthetic-workspace","registrationToken":false,"secrets":{"registrationToken":"synthetic-registration"}}`},
 		{"codebuddy2api", "bad.info", `{"account":{"uid":"uid"},"auth":{"accessToken":"synthetic-token","domain":"https://attacker.invalid"}}`},
 		{"codebuddy2api", "uin.info", `{"account":{"uin":"only-uin"},"auth":{"accessToken":"synthetic-token","domain":"www.codebuddy.cn"}}`},
 		{"codebuddy2api", "placeholder.info", `{"account":{"email":"unknown"},"auth":{"accessToken":"synthetic-token","domain":"www.codebuddy.cn"}}`},
@@ -291,7 +297,11 @@ func TestAccountCredentialCNBArrayAndWrapperAreDistinctFromZCodeWrapper(t *testi
 			}
 			assert.Equal(t, wantCreated, result.Created)
 			ids := make([]int, 0, len(result.Items))
-			for _, item := range result.Items { if item.Success { ids = append(ids, item.AccountID) } }
+			for _, item := range result.Items {
+				if item.Success {
+					ids = append(ids, item.AccountID)
+				}
+			}
 			require.NotEmpty(t, ids)
 			exported, err := ExportAccountCredentialFiles(t.Context(), "cnb2api-panel", ids[:1])
 			require.NoError(t, err)
@@ -328,10 +338,43 @@ func TestAccountCredentialCNBAggregateExportRejectsNonReimportablePayload(t *tes
 	require.NoError(t, err)
 	require.Equal(t, len(files), result.Created)
 	ids := make([]int, 0, len(result.Items))
-	for _, item := range result.Items { ids = append(ids, item.AccountID) }
-	files, err := ExportAccountCredentialFiles(t.Context(), "cnb2api-panel", ids)
+	for _, item := range result.Items {
+		ids = append(ids, item.AccountID)
+	}
+	files, err = ExportAccountCredentialFiles(t.Context(), "cnb2api-panel", ids)
 	assert.ErrorIs(t, err, ErrAccountCredentialFileInvalid)
 	assert.Nil(t, files, "an oversized aggregate must fail before emitting a non-reimportable attachment")
+}
+
+func TestAccountCredentialSourceCardinalityAndArchivePreflight(t *testing.T) {
+	db := accountStoreFixture(t)
+	for _, source := range []string{"native-account-json", "cnb2api-panel", "zcode2api"} {
+		t.Run(source, func(t *testing.T) {
+			body := []byte(`{"name":"native","platform":"anthropic","type":"oauth","credentials":{"access_token":"synthetic-source-secret"}}`)
+			if source == "cnb2api-panel" {
+				body = []byte(`{"org":"org","apiKey":"synthetic-source-secret"}`)
+			}
+			if source == "zcode2api" {
+				body = []byte(`{"jwt":"synthetic-source-secret"}`)
+			}
+			var archive bytes.Buffer
+			writer := zip.NewWriter(&archive)
+			member, err := writer.Create("one.json")
+			require.NoError(t, err)
+			_, err = member.Write(body)
+			require.NoError(t, err)
+			require.NoError(t, writer.Close())
+			_, err = ImportAccountCredentialFiles(t.Context(), source, []AccountCredentialFile{{Name: "credentials.zip", Data: archive.Bytes()}})
+			assert.ErrorIs(t, err, ErrAccountCredentialFileInvalid)
+			if source == "native-account-json" {
+				_, err = ImportAccountCredentialFiles(t.Context(), source, []AccountCredentialFile{{Name: "one.json", Data: body}, {Name: "two.json", Data: body}})
+				assert.ErrorIs(t, err, ErrAccountCredentialFileInvalid)
+			}
+			var count int64
+			require.NoError(t, db.Model(&model.Account{}).Count(&count).Error)
+			assert.Zero(t, count, "format preflight rejects the complete request before persistence")
+		})
+	}
 }
 
 func TestAccountCredentialArchivesRejectTraversalSymlinksAndDuplicateMembers(t *testing.T) {
@@ -340,12 +383,18 @@ func TestAccountCredentialArchivesRejectTraversalSymlinksAndDuplicateMembers(t *
 			var archive bytes.Buffer
 			writer := zip.NewWriter(&archive)
 			header := &zip.FileHeader{Name: "codearts-one.json", Method: zip.Store}
-			if scenario == "traversal" { header.Name = "../codearts-one.json" }
-			if scenario == "symlink" { header.SetMode(os.ModeSymlink | 0600) }
+			if scenario == "traversal" {
+				header.Name = "../codearts-one.json"
+			}
+			if scenario == "symlink" {
+				header.SetMode(os.ModeSymlink | 0600)
+			}
 			item, err := writer.CreateHeader(header)
 			require.NoError(t, err)
 			data := []byte(`{"cloud_dragon_token":"synthetic-archive-token"}`)
-			if scenario == "oversize" { data = bytes.Repeat([]byte(" "), (1<<20)+1) }
+			if scenario == "oversize" {
+				data = bytes.Repeat([]byte(" "), (1<<20)+1)
+			}
 			_, err = item.Write(data)
 			require.NoError(t, err)
 			if scenario == "duplicate" {

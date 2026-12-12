@@ -99,6 +99,21 @@ var auditRouteActions = map[string]string{
 
 	// 日志
 	"POST /api/system-task/log-cleanup": "log.cleanup_start",
+	// Root upstream account management. Parameters are restricted to counts and
+	// target IDs by the handlers; credentials are never copied into audit data.
+	"POST /api/account/":                         "account.create",
+	"PUT /api/account/:id":                       "account.update",
+	"DELETE /api/account/:id":                    "account.delete",
+	"POST /api/account/import":                   "account.import",
+	"POST /api/account/batch/delete":             "account.delete_batch",
+	"POST /api/account/batch/clear-error":        "account.clear_error",
+	"POST /api/account/batch/update-credentials": "account.update_credentials",
+	"POST /api/account/batch/refresh-usage":      "account.refresh_usage_batch",
+	"POST /api/account/:id/usage":                "account.refresh_usage",
+	"POST /api/account/:id/test":                 "account.test",
+	"GET /api/account/export":                    "account.export",
+	"POST /api/account/import/credentials":       "account.import_credentials",
+	"GET /api/account/export/credentials":        "account.export_credentials",
 }
 
 // beginAdminAudit 在管理/root 写操作进入 handler 前包装 ResponseWriter，

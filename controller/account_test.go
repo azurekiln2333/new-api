@@ -32,7 +32,9 @@ func accountManagementFixture(t *testing.T) (*gin.Engine, service.AuthIdentity, 
 	require.NoError(t, model.DB.Model(user).Update("role", common.RoleRootUser).Error)
 	require.NoError(t, model.PublishUserAuthCache(user.Id))
 	require.NoError(t, model.DB.AutoMigrate(&model.Account{}, &model.AccountProxyEscrow{}))
-	t.Cleanup(func() { assert.NoError(t, model.DB.Migrator().DropTable(&model.Account{}, &model.AccountProxyEscrow{})) })
+	t.Cleanup(func() {
+		assert.NoError(t, model.DB.Migrator().DropTable(&model.Account{}, &model.AccountProxyEscrow{}))
+	})
 	bundle, err := service.CreateLoginSession(user.Id, "password", "127.0.0.1", "account-management")
 	require.NoError(t, err)
 	identity, err = service.ParseAccessToken(bundle.AccessToken)
@@ -126,7 +128,6 @@ func TestAccountManagementRejectsRootPATAndRevokedBrowser(t *testing.T) {
 	assert.NotContains(t, response.Body.String(), "credentials_masked")
 }
 
-
 func TestAccountManagementRejectsMalformedProofContextAndTrailingJSON(t *testing.T) {
 	router, identity, token := accountManagementFixture(t)
 	for _, context := range []string{`{"action":"create","ids":null}`, `{"action":"create","ids":[1]}`, `{"action":"update","ids":[]}`, `{"action":"export","ids":[0]}`, `{"action":"export","ids":[1],"extra":true}`, `{"action":"create","unrelated":[]}`} {
@@ -156,7 +157,7 @@ func TestAccountManagementMaskedCRUDImportExportAndLogs(t *testing.T) {
 	input := map[string]any{
 		"name": "Claude synthetic", "platform": "anthropic", "type": "oauth", "notes": "saved note",
 		"credentials": map[string]any{"access_token": "synthetic-controller-access", "refresh_token": "synthetic-controller-refresh", "short": "xy"},
-		"extra": map[string]any{"nested": map[string]any{"password": "synthetic-nested-secret"}, "echo": "synthetic-controller-access"},
+		"extra":       map[string]any{"nested": map[string]any{"password": "synthetic-nested-secret"}, "echo": "synthetic-controller-access"},
 	}
 	proof := accountManagementProof(t, identity, "create", []int{})
 	response := accountManagementRequest(t, router, "POST", "/api/account/", token, proof, input)
@@ -227,7 +228,7 @@ func TestAccountManagementCredentialReplacementKeepsOldEchoesWriteOnly(t *testin
 			account, err := model.CreateAccount(t.Context(), model.AccountInput{
 				Name: common.GetPointer("credential synthetic-retired-secret echo"), Notes: common.GetPointer("keep synthetic-retired-secret note"), Platform: common.GetPointer("anthropic"), Type: common.GetPointer("oauth"),
 				Credentials: map[string]common.RawMessage{"access_token": common.RawMessage(`"synthetic-retired-secret"`), "nested": common.RawMessage(`{"duplicate":"synthetic-retired-secret"}`)},
-				Extra: map[string]common.RawMessage{"echo": common.RawMessage(`"synthetic-retired-secret"`), "nested": common.RawMessage(`{"synthetic-retired-secret":["prefix synthetic-retired-secret suffix",9007199254740993]}`), "retained": common.RawMessage(`{"enabled":false,"value":0}`)},
+				Extra:       map[string]common.RawMessage{"echo": common.RawMessage(`"synthetic-retired-secret"`), "nested": common.RawMessage(`{"synthetic-retired-secret":["prefix synthetic-retired-secret suffix",9007199254740993]}`), "retained": common.RawMessage(`{"enabled":false,"value":0}`)},
 			})
 			require.NoError(t, err)
 			require.NoError(t, model.DB.Model(account).Updates(map[string]any{"error_message": "old synthetic-retired-secret error", "temp_unschedulable_reason": "keep synthetic-retired-secret reason"}).Error)
@@ -325,7 +326,7 @@ func TestAccountManagementListAndBatchContracts(t *testing.T) {
 		var envelope struct {
 			Data struct {
 				Items []service.AccountView `json:"items"`
-				Total int64 `json:"total"`
+				Total int64                 `json:"total"`
 			} `json:"data"`
 		}
 		require.NoError(t, common.Unmarshal(response.Body.Bytes(), &envelope))
@@ -350,7 +351,13 @@ func TestAccountManagementListAndBatchContracts(t *testing.T) {
 		"ids": []int{missingID, ids[0], ids[0]}, "credentials": map[string]common.RawMessage{"large": common.RawMessage(`9007199254740993`)}, "clear_credentials": []string{"access_token"},
 	})
 	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
-	var batch struct { Data []struct { Id int `json:"id"`; Success bool `json:"success"`; Message string `json:"message"` } `json:"data"` }
+	var batch struct {
+		Data []struct {
+			Id      int    `json:"id"`
+			Success bool   `json:"success"`
+			Message string `json:"message"`
+		} `json:"data"`
+	}
 	require.NoError(t, common.Unmarshal(response.Body.Bytes(), &batch))
 	require.Len(t, batch.Data, 2)
 	assert.True(t, batch.Data[0].Success)
@@ -377,14 +384,21 @@ func TestAccountManagementListAndBatchContracts(t *testing.T) {
 
 func TestAccountManagementErrorsAreValueFreeAndConflictIsRetryable(t *testing.T) {
 	router, _, token := accountManagementFixture(t)
-	for _, scenario := range []struct { name string; err error; status int; message string }{
+	for _, scenario := range []struct {
+		name    string
+		err     error
+		status  int
+		message string
+	}{
 		{"stale usage", fmt.Errorf("synthetic-private-driver-secret: %w", model.ErrAccountConflict), http.StatusConflict, model.ErrAccountConflict.Error()},
 		{"missing", gorm.ErrRecordNotFound, http.StatusNotFound, "Account was not found"},
 		{"storage", errors.New("synthetic-private-driver-secret"), http.StatusInternalServerError, "Account storage is unavailable"},
 	} {
 		t.Run(scenario.name, func(t *testing.T) {
 			require.NoError(t, model.DB.Callback().Query().Before("gorm:query").Register("account-http-error", func(tx *gorm.DB) {
-				if tx.Statement.Table == "accounts" { _ = tx.AddError(scenario.err) }
+				if tx.Statement.Table == "accounts" {
+					_ = tx.AddError(scenario.err)
+				}
 			}))
 			defer func() { require.NoError(t, model.DB.Callback().Query().Remove("account-http-error")) }()
 			response := accountManagementRequest(t, router, "GET", "/api/account/1", token, "", nil)
@@ -399,7 +413,9 @@ func TestAccountManagementMutationAuditFailurePreventsWrites(t *testing.T) {
 	router, identity, token := accountManagementFixture(t)
 	proof := accountManagementProof(t, identity, "create", []int{})
 	require.NoError(t, model.DB.Callback().Create().Before("gorm:create").Register("account-write-audit-failure", func(tx *gorm.DB) {
-		if tx.Statement.Table == "audit_event_outbox" { _ = tx.AddError(errors.New("synthetic audit storage failure")) }
+		if tx.Statement.Table == "audit_event_outbox" {
+			_ = tx.AddError(errors.New("synthetic audit storage failure"))
+		}
 	}))
 	require.NoError(t, model.LOG_DB.Callback().Create().Before("gorm:create").Register("account-write-log-failure", func(tx *gorm.DB) { _ = tx.AddError(errors.New("synthetic audit storage failure")) }))
 	defer func() {
@@ -497,7 +513,9 @@ func TestAccountManagementCredentialAttachmentsAndProofBinding(t *testing.T) {
 	response := httptest.NewRecorder()
 	router.ServeHTTP(response, request)
 	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
-	var result struct { Data service.AccountCredentialImportResult `json:"data"` }
+	var result struct {
+		Data service.AccountCredentialImportResult `json:"data"`
+	}
 	require.NoError(t, common.Unmarshal(response.Body.Bytes(), &result))
 	require.Equal(t, 2, result.Data.Created)
 	require.Len(t, result.Data.Items, 2)
@@ -534,7 +552,9 @@ func TestAccountManagementCredentialAttachmentsAndProofBinding(t *testing.T) {
 	for _, scenario := range []string{"wrong action", "other session", "expired", "missing row", "wrong source"} {
 		t.Run(scenario, func(t *testing.T) {
 			action, credential, target := "export-credentials", token, path
-			if scenario == "wrong action" { action = "import-credentials" }
+			if scenario == "wrong action" {
+				action = "import-credentials"
+			}
 			proof := accountManagementProof(t, identity, action, []int{})
 			if scenario == "other session" {
 				bundle, err := service.CreateLoginSession(identity.UserID, "password", "127.0.0.1", "source-export-other")
@@ -542,9 +562,17 @@ func TestAccountManagementCredentialAttachmentsAndProofBinding(t *testing.T) {
 				credential = bundle.AccessToken
 			}
 			status := http.StatusForbidden
-			if scenario == "expired" { require.NoError(t, model.DB.Model(&model.AuthFlow{}).Where("purpose = ?", model.AuthFlowPurposeSecurityProof).Update("expires_at", time.Now().Add(-time.Minute)).Error) }
-			if scenario == "missing row" { target += ",99999999"; status = http.StatusNotFound }
-			if scenario == "wrong source" { target = strings.Replace(target, "cliproxy-auth-files", "codearts2api", 1); status = http.StatusBadRequest }
+			if scenario == "expired" {
+				require.NoError(t, model.DB.Model(&model.AuthFlow{}).Where("purpose = ?", model.AuthFlowPurposeSecurityProof).Update("expires_at", time.Now().Add(-time.Minute)).Error)
+			}
+			if scenario == "missing row" {
+				target += ",99999999"
+				status = http.StatusNotFound
+			}
+			if scenario == "wrong source" {
+				target = strings.Replace(target, "cliproxy-auth-files", "codearts2api", 1)
+				status = http.StatusBadRequest
+			}
 			response := accountManagementRequest(t, router, http.MethodGet, target, credential, proof, nil)
 			assert.Equal(t, status, response.Code, response.Body.String())
 			assert.Empty(t, response.Header().Get("Content-Disposition"))
@@ -565,6 +593,41 @@ func TestAccountManagementCredentialAttachmentsAndProofBinding(t *testing.T) {
 	}
 }
 
+func TestAccountCredentialQueriesRejectMalformedPairsBeforeSelection(t *testing.T) {
+	router, identity, token := accountManagementFixture(t)
+	imported, err := service.ImportAccountCredentialFiles(t.Context(), "cliproxy-auth-files", []service.AccountCredentialFile{{Name: "one.json", Data: []byte(`{"type":"codex","access_token":"synthetic-query-secret"}`)}})
+	require.NoError(t, err)
+	require.Equal(t, 1, imported.Created)
+	for _, suffix := range []string{"&ids=%ZZ", "&source=%ZZ", "&ids=18;ignored=1", "&%ZZ=17", "&other=%ZZ"} {
+		t.Run(suffix, func(t *testing.T) {
+			proof := accountManagementProof(t, identity, "export-credentials", []int{})
+			path := fmt.Sprintf("/api/account/export/credentials?source=cliproxy-auth-files&ids=%d%s", imported.Items[0].AccountID, suffix)
+			response := accountManagementRequest(t, router, http.MethodGet, path, token, proof, nil)
+			assert.Equal(t, http.StatusBadRequest, response.Code, response.Body.String())
+			assert.Empty(t, response.Header().Get("Content-Disposition"))
+			assert.NotContains(t, response.Body.String(), "synthetic-query-secret")
+		})
+	}
+	var body bytes.Buffer
+	writer := multipart.NewWriter(&body)
+	part, err := writer.CreateFormFile("files", "new.json")
+	require.NoError(t, err)
+	_, err = part.Write([]byte(`{"type":"codex","access_token":"synthetic-query-secret"}`))
+	require.NoError(t, err)
+	require.NoError(t, writer.Close())
+	proof := accountManagementProof(t, identity, "import-credentials", []int{})
+	request := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/account/import/credentials?source=cliproxy-auth-files&source=%ZZ", &body)
+	request.Header.Set("Content-Type", writer.FormDataContentType())
+	request.Header.Set("Authorization", "Bearer "+token)
+	request.Header.Set("X-Security-Proof", proof)
+	response := httptest.NewRecorder()
+	router.ServeHTTP(response, request)
+	assert.Equal(t, http.StatusBadRequest, response.Code, response.Body.String())
+	var count int64
+	require.NoError(t, model.DB.Model(&model.Account{}).Count(&count).Error)
+	assert.EqualValues(t, 1, count)
+}
+
 func TestAccountManagementCredentialExportAuditFailureWithholdsAttachment(t *testing.T) {
 	router, identity, token := accountManagementFixture(t)
 	imported, err := service.ImportAccountCredentialFiles(t.Context(), "cliproxy-auth-files", []service.AccountCredentialFile{{Name: "credential.json", Data: []byte(`{"type":"codex","access_token":"synthetic-source-audit-secret"}`)}})
@@ -572,7 +635,9 @@ func TestAccountManagementCredentialExportAuditFailureWithholdsAttachment(t *tes
 	require.Equal(t, 1, imported.Created)
 	proof := accountManagementProof(t, identity, "export-credentials", []int{})
 	require.NoError(t, model.DB.Callback().Create().Before("gorm:create").Register("source-export-audit-failure", func(tx *gorm.DB) {
-		if tx.Statement.Table == "audit_event_outbox" { _ = tx.AddError(errors.New("synthetic audit failure")) }
+		if tx.Statement.Table == "audit_event_outbox" {
+			_ = tx.AddError(errors.New("synthetic audit failure"))
+		}
 	}))
 	require.NoError(t, model.LOG_DB.Callback().Create().Before("gorm:create").Register("source-export-log-failure", func(tx *gorm.DB) { _ = tx.AddError(errors.New("synthetic audit failure")) }))
 	defer func() {

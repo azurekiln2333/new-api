@@ -10,7 +10,7 @@ type AccountManageContext struct {
 }
 
 func (context *AccountManageContext) Normalize() error {
-	if !slices.Contains([]string{"create", "update", "delete", "update-credentials", "import", "export"}, context.Action) || context.IDs == nil || len(context.IDs) > 1000 {
+	if !slices.Contains([]string{"create", "update", "delete", "update-credentials", "import", "export", "import-credentials", "export-credentials"}, context.Action) || context.IDs == nil || len(context.IDs) > 1000 {
 		return ErrVerificationContextInvalid
 	}
 	for _, id := range context.IDs {
@@ -18,7 +18,7 @@ func (context *AccountManageContext) Normalize() error {
 			return ErrVerificationContextInvalid
 		}
 	}
-	if slices.Contains([]string{"create", "import"}, context.Action) != (len(context.IDs) == 0) {
+	if slices.Contains([]string{"create", "import", "import-credentials", "export-credentials"}, context.Action) != (len(context.IDs) == 0) {
 		return ErrVerificationContextInvalid
 	}
 	slices.Sort(context.IDs)
