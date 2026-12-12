@@ -49,7 +49,10 @@ function SecurityAuditRoute() {
     <SecurityAuditPage
       search={search}
       onSearchChange={(patch) => {
-        void navigate({ search: (previous) => ({ ...previous, ...patch }), replace: true })
+        void navigate({
+          search: (previous) => ({ ...previous, ...patch }),
+          replace: true,
+        })
       }}
     />
   )

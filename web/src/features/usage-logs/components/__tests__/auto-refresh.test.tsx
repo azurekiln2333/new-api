@@ -28,7 +28,15 @@ import {
   createRouter,
   RouterProvider,
 } from '@tanstack/react-router'
-import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { toast } from 'sonner'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
@@ -49,27 +57,53 @@ const MINUTE = 60_000
 
 function record(id: number) {
   return usageLogSchema.parse({
-    id, user_id: 1, created_at: 1_788_840_000, type: 2, content: '',
-    request_id: `refresh-request-${id}`, model_name: 'gpt-4o-mini', other: '{}',
+    id,
+    user_id: 1,
+    created_at: 1_788_840_000,
+    type: 2,
+    content: '',
+    request_id: `refresh-request-${id}`,
+    model_name: 'gpt-4o-mini',
+    other: '{}',
   })
 }
 
-async function fixture(options: {
-  view?: 'desktop' | 'compact' | 'card'
-  reducedMotion?: boolean
-  role?: number
-  initialEntry?: string
-} = {}) {
+async function fixture(
+  options: {
+    view?: 'desktop' | 'compact' | 'card'
+    reducedMotion?: boolean
+    role?: number
+    initialEntry?: string
+  } = {}
+) {
   const view = options.view ?? 'desktop'
   const nativeMatchMedia = window.matchMedia.bind(window)
   vi.spyOn(window, 'matchMedia').mockImplementation((query) => {
-    if (query === '(max-width: 640px)') return { ...nativeMatchMedia(query), matches: view !== 'desktop' }
-    if (query.includes('prefers-reduced-motion')) return { ...nativeMatchMedia(query), matches: Boolean(options.reducedMotion) }
+    if (query === '(max-width: 640px)')
+      return { ...nativeMatchMedia(query), matches: view !== 'desktop' }
+    if (query.includes('prefers-reduced-motion'))
+      return {
+        ...nativeMatchMedia(query),
+        matches: Boolean(options.reducedMotion),
+      }
     return nativeMatchMedia(query)
   })
-  useAuthStore.getState().auth.setUser({ id: 1, username: 'tester', role: options.role ?? ROLE.ADMIN })
-  window.localStorage.setItem(MOBILE_LOG_VIEW_STORAGE_KEY, view === 'card' ? 'card' : 'compact')
-  const source = { records: [record(3), record(2)], fail: false, hold: null as Promise<void> | null }
+  useAuthStore
+    .getState()
+    .auth.setUser({
+      id: 1,
+      username: 'tester',
+      role: options.role ?? ROLE.ADMIN,
+    })
+  window.localStorage.setItem(
+    MOBILE_LOG_VIEW_STORAGE_KEY,
+    view === 'card' ? 'card' : 'compact'
+  )
+  const source = {
+    records: [record(3), record(2)],
+    fail: false,
+    hold: null as Promise<void> | null,
+  }
   const requests: string[] = []
   const get = vi.spyOn(api, 'get').mockImplementation(async (url) => {
     let data: unknown = { quota: 0, rpm: 0, tpm: 0 }
@@ -85,7 +119,10 @@ async function fixture(options: {
       data = { subscriptions: [] }
     } else if (url === '/api/user/self/groups') {
       data = {}
-    } else if (url === '/api/group/' || url === '/api/subscription/admin/plans') {
+    } else if (
+      url === '/api/group/' ||
+      url === '/api/subscription/admin/plans'
+    ) {
       data = []
     } else if (url.startsWith('/api/channel/options')) {
       data = { items: [], has_more: false }
@@ -102,16 +139,22 @@ async function fixture(options: {
   })
   const router = createRouter({
     routeTree: root.addChildren([auth.addChildren([logs])]),
-    history: createMemoryHistory({ initialEntries: [options.initialEntry ?? '/usage-logs/common'] }),
+    history: createMemoryHistory({
+      initialEntries: [options.initialEntry ?? '/usage-logs/common'],
+    }),
     defaultPendingMinMs: 0,
   })
   const client = createAppQueryClient()
-  client.setDefaultOptions({ queries: { retry: false, refetchOnWindowFocus: false } })
+  client.setDefaultOptions({
+    queries: { retry: false, refetchOnWindowFocus: false },
+  })
   clients.push(client)
   client.setQueryData(['status'], {}, { updatedAt: Date.now() + MINUTE })
   render(
     <QueryClientProvider client={client}>
-      <UsageLogsProvider><RouterProvider router={router} /></UsageLogsProvider>
+      <UsageLogsProvider>
+        <RouterProvider router={router} />
+      </UsageLogsProvider>
     </QueryClientProvider>
   )
   const rowRole = view === 'desktop' ? 'row' : 'group'
@@ -127,7 +170,9 @@ async function choose(label: 'Off' | '1 minute' | '5 minutes') {
 }
 
 async function tick(ms = MINUTE) {
-  await act(async () => { await vi.advanceTimersByTimeAsync(ms) })
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(ms)
+  })
 }
 
 beforeEach(() => {
@@ -171,12 +216,15 @@ it.each(['desktop', 'compact', 'card'] as const)(
     // The existing manual path still works with the interval disabled.
     source.records.unshift(record(10))
     fireEvent.click(screen.getByRole('button', { name: /^Refresh$/ }))
-    expect(await screen.findByRole(rowRole, { name: 'Log Details #10' })).not.toHaveClass('usage-log-row-arrive')
+    expect(
+      await screen.findByRole(rowRole, { name: 'Log Details #10' })
+    ).not.toHaveClass('usage-log-row-arrive')
   }
 )
 
 it('waits five minutes and preserves the complete applied admin filter and page size', async () => {
-  const initialEntry = '/usage-logs/common?user_scope=others&pageSize=20&model=gpt-4o-mini&group=default&token=fixture-token&username=alice&channel=7&requestId=req-filter&upstreamRequestId=upstream-filter&type=2&match=exact&startTime=1788825600000&endTime=1788912000000'
+  const initialEntry =
+    '/usage-logs/common?user_scope=others&pageSize=20&model=gpt-4o-mini&group=default&token=fixture-token&username=alice&channel=7&requestId=req-filter&upstreamRequestId=upstream-filter&type=2&match=exact&startTime=1788825600000&endTime=1788912000000'
   const { requests } = await fixture({ initialEntry })
   await choose('5 minutes')
   await tick(5 * MINUTE - 1)
@@ -184,10 +232,21 @@ it('waits five minutes and preserves the complete applied admin filter and page 
   await tick(1)
   await waitFor(() => expect(requests).toHaveLength(2))
   expect(requests[1]).toBe(requests[0])
-  expect(Object.fromEntries(new URL(requests[1], 'http://localhost').searchParams)).toMatchObject({
-    p: '1', page_size: '20', user_scope: 'others', model_name: 'gpt-4o-mini',
-    group: 'default', token_name: 'fixture-token', username: 'alice', channel: '7',
-    request_id: 'req-filter', upstream_request_id: 'upstream-filter', type: '2', match_mode: 'exact',
+  expect(
+    Object.fromEntries(new URL(requests[1], 'http://localhost').searchParams)
+  ).toMatchObject({
+    p: '1',
+    page_size: '20',
+    user_scope: 'others',
+    model_name: 'gpt-4o-mini',
+    group: 'default',
+    token_name: 'fixture-token',
+    username: 'alice',
+    channel: '7',
+    request_id: 'req-filter',
+    upstream_request_id: 'upstream-filter',
+    type: '2',
+    match_mode: 'exact',
   })
 })
 
@@ -214,43 +273,65 @@ it('skips an existing request, keeps rows on failure without a global toast, and
   const errorToast = vi.spyOn(toast, 'error')
   await choose('1 minute')
   let release: (() => void) | undefined
-  source.hold = new Promise<void>((resolve) => { release = resolve })
+  source.hold = new Promise<void>((resolve) => {
+    release = resolve
+  })
   fireEvent.click(screen.getByRole('button', { name: /^Refresh$/ }))
   await waitFor(() => expect(requests).toHaveLength(2))
   expect(screen.getByRole('button', { name: /^Refresh$/ })).toBeDisabled()
   await tick(2 * MINUTE)
   expect(requests).toHaveLength(2)
-  await act(async () => { release?.() })
+  await act(async () => {
+    release?.()
+  })
   source.hold = null
   await waitFor(() => expect(client.isFetching()).toBe(0))
   source.fail = true
   await tick()
-  const failure = await screen.findByText('Failed to load logs', { selector: '[role="status"]' })
+  const failure = await screen.findByText('Failed to load logs', {
+    selector: '[role="status"]',
+  })
   expect(failure).toBeVisible()
   expect(errorToast).not.toHaveBeenCalled()
   expect(screen.getByRole('row', { name: 'Log Details #3' })).toBeVisible()
   source.fail = false
   source.records.unshift(record(9))
   await tick()
-  expect(await screen.findByRole('row', { name: 'Log Details #9' })).toBeVisible()
-  await waitFor(() => expect(screen.getByRole('row', { name: 'Log Details #9' })).toHaveClass('usage-log-row-arrive'))
+  expect(
+    await screen.findByRole('row', { name: 'Log Details #9' })
+  ).toBeVisible()
+  await waitFor(() =>
+    expect(screen.getByRole('row', { name: 'Log Details #9' })).toHaveClass(
+      'usage-log-row-arrive'
+    )
+  )
 })
 
 it('does not animate initial or placeholder rows after changing filter and page size', async () => {
   const { router, source, client, requests } = await fixture()
   await choose('1 minute')
   let release: (() => void) | undefined
-  source.hold = new Promise<void>((resolve) => { release = resolve })
+  source.hold = new Promise<void>((resolve) => {
+    release = resolve
+  })
   await tick()
   source.records = [record(20)]
   await act(async () => {
-    void router.navigate({ to: '/usage-logs/$section', params: { section: 'common' }, search: { model: 'different', pageSize: 20 } })
+    void router.navigate({
+      to: '/usage-logs/$section',
+      params: { section: 'common' },
+      search: { model: 'different', pageSize: 20 },
+    })
   })
   await waitFor(() => expect(requests).toHaveLength(3))
-  expect(screen.getByRole('row', { name: 'Log Details #3' })).not.toHaveClass('usage-log-row-arrive')
+  expect(screen.getByRole('row', { name: 'Log Details #3' })).not.toHaveClass(
+    'usage-log-row-arrive'
+  )
   await tick()
   expect(requests).toHaveLength(3)
-  await act(async () => { release?.() })
+  await act(async () => {
+    release?.()
+  })
   source.hold = null
   const fresh = await screen.findByRole('row', { name: 'Log Details #20' })
   await waitFor(() => expect(client.isFetching()).toBe(0))
@@ -266,14 +347,17 @@ it.each(['desktop', 'compact'] as const)(
     await choose('1 minute')
     source.records.unshift(record(9))
     await tick()
-    expect(await screen.findByRole(rowRole, { name: 'Log Details #9' })).not.toHaveClass('usage-log-row-arrive')
+    expect(
+      await screen.findByRole(rowRole, { name: 'Log Details #9' })
+    ).not.toHaveClass('usage-log-row-arrive')
   }
 )
 
 it('keeps ordinary-user refresh on the self endpoint despite forged admin filters', async () => {
   const { requests } = await fixture({
     role: ROLE.USER,
-    initialEntry: '/usage-logs/common?user_scope=others&username=alice&channel=7',
+    initialEntry:
+      '/usage-logs/common?user_scope=others&username=alice&channel=7',
   })
   await choose('1 minute')
   await tick()
@@ -281,6 +365,7 @@ it('keeps ordinary-user refresh on the self endpoint despite forged admin filter
   for (const url of requests) {
     expect(url).toMatch(/^\/api\/log\/self\?/)
     const params = new URL(url, 'http://localhost').searchParams
-    for (const key of ['user_scope', 'username', 'channel']) expect(params.has(key)).toBe(false)
+    for (const key of ['user_scope', 'username', 'channel'])
+      expect(params.has(key)).toBe(false)
   }
 })

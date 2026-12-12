@@ -19,21 +19,21 @@ For commercial licensing, please contact support@quantumnous.com
 import { useQuery } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
 
+import { CodeBlock } from '@/components/ai-elements/code-block'
 import { Dialog } from '@/components/dialog'
 import { ErrorState } from '@/components/error-state'
 import { LoadingState } from '@/components/loading-state'
 import { StatusBadge } from '@/components/status-badge'
-import { CodeBlock } from '@/components/ai-elements/code-block'
-import { hasPermission } from '@/lib/admin-permissions'
-import dayjs from '@/lib/dayjs'
-import { formatTimestamp } from '@/lib/format'
-import { useAuthStore } from '@/stores/auth-store'
-
 import {
   DetailRow,
   DetailSection,
 } from '@/features/usage-logs/components/dialogs/log-detail-layout'
 import { RequestContentSection } from '@/features/usage-logs/components/dialogs/request-content-section'
+import { hasPermission } from '@/lib/admin-permissions'
+import dayjs from '@/lib/dayjs'
+import { formatTimestamp } from '@/lib/format'
+import { useAuthStore } from '@/stores/auth-store'
+
 import { getAuditDetail } from '../api'
 import { categoryLabel } from '../lib/labels'
 import type { AuditDetail } from '../types'
@@ -59,7 +59,8 @@ export function AuditDetailDialog(props: {
   const canReadRawRequest = !!user && hasPermission(user, 'log', 'read')
   const query = useQuery({
     queryKey: ['security-audit-detail', user?.id, eventId, canReadRawRequest],
-    queryFn: ({ signal }) => getAuditDetail(eventId ?? '', { includeRaw: canReadRawRequest, signal }),
+    queryFn: ({ signal }) =>
+      getAuditDetail(eventId ?? '', { includeRaw: canReadRawRequest, signal }),
     enabled: eventId != null,
     retry: false,
     staleTime: 0,
@@ -85,7 +86,10 @@ export function AuditDetailDialog(props: {
         />
       )}
       {detail && (
-        <AuditDetailBody detail={detail} canReadRawRequest={canReadRawRequest} />
+        <AuditDetailBody
+          detail={detail}
+          canReadRawRequest={canReadRawRequest}
+        />
       )}
     </Dialog>
   )
@@ -139,7 +143,10 @@ function AuditDetailBody(props: {
           <DetailRow label={t('Role')} value={detail.actor_role} />
         )}
         {detail.auth_method && (
-          <DetailRow label={t('Authentication Method')} value={detail.auth_method} />
+          <DetailRow
+            label={t('Authentication Method')}
+            value={detail.auth_method}
+          />
         )}
         {detail.credential_masked && (
           <DetailRow

@@ -767,10 +767,7 @@ export function useCommonLogsColumns(
                         copyable={false}
                       />
                     </TooltipTrigger>
-                    <TooltipContent
-                      side='top'
-                      className='max-w-xs break-words'
-                    >
+                    <TooltipContent side='top' className='max-w-xs break-words'>
                       {t(
                         'A request processing rule matched this request and was configured to let it through.'
                       )}
@@ -902,9 +899,7 @@ export function useCommonLogsColumns(
         cell: ({ row }) => {
           const ip = row.original.ip
           if (!ip) {
-            return (
-              <span className='text-muted-foreground/60 text-xs'>—</span>
-            )
+            return <span className='text-muted-foreground/60 text-xs'>—</span>
           }
           return (
             <span

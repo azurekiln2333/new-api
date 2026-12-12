@@ -53,12 +53,8 @@ export function CommonLogsHeaderActions({
   refreshOnly?: boolean
 } = {}) {
   const { t } = useTranslation()
-  const {
-    sensitiveVisible,
-    setSensitiveVisible,
-    autoRefresh,
-    setAutoRefresh,
-  } = useUsageLogsContext()
+  const { sensitiveVisible, setSensitiveVisible, autoRefresh, setAutoRefresh } =
+    useUsageLogsContext()
 
   const refreshControls = (
     <>

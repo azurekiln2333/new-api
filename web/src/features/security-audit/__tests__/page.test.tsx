@@ -17,7 +17,13 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { cleanup, render, screen, waitFor, within } from '@testing-library/react'
+import {
+  cleanup,
+  render,
+  screen,
+  waitFor,
+  within,
+} from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -296,7 +302,9 @@ describe('security audit center', () => {
     renderPage()
     const user = userEvent.setup()
     await waitFor(() =>
-      expect(screen.getByRole('button', { name: 'Go to next page' })).toBeEnabled()
+      expect(
+        screen.getByRole('button', { name: 'Go to next page' })
+      ).toBeEnabled()
     )
     await user.click(screen.getByRole('button', { name: 'Go to next page' }))
     await waitFor(() =>
@@ -322,7 +330,9 @@ describe('security audit center', () => {
     renderPage()
     const user = userEvent.setup()
     await user.click(screen.getByRole('combobox', { name: 'Time range' }))
-    await user.click(await screen.findByRole('option', { name: 'Last 24 hours' }))
+    await user.click(
+      await screen.findByRole('option', { name: 'Last 24 hours' })
+    )
     await user.click(screen.getByRole('button', { name: 'Search' }))
     await waitFor(() =>
       expect(get).toHaveBeenCalledWith(
@@ -337,9 +347,9 @@ describe('security audit center', () => {
     )
     await user.click(screen.getByRole('button', { name: 'Reset' }))
     await waitFor(() => {
-      const last = get.mock.calls.filter(
-        ([url]) => url === '/api/security-audit/logs'
-      ).at(-1)
+      const last = get.mock.calls
+        .filter(([url]) => url === '/api/security-audit/logs')
+        .at(-1)
       expect(last?.[1]?.params).toEqual({ p: 1, page_size: 20 })
     })
   })
@@ -379,7 +389,9 @@ describe('security audit center', () => {
       await within(dialog).findByText('log_setting.audit_retention_days')
     ).toBeVisible()
     expect(
-      within(dialog).getByText('Secret value changed; the value is not recorded')
+      within(dialog).getByText(
+        'Secret value changed; the value is not recorded'
+      )
     ).toBeVisible()
     // The raw body comes from the one shared viewer, not a second copy.
     await user.click(within(dialog).getByText('Original Request'))
@@ -399,7 +411,9 @@ describe('security audit center', () => {
       },
     })
     renderPage()
-    await userEvent.click(await screen.findByRole('button', { name: 'Details' }))
+    await userEvent.click(
+      await screen.findByRole('button', { name: 'Details' })
+    )
     const dialog = await screen.findByRole('dialog')
     expect(
       within(dialog).getByText(
@@ -418,7 +432,10 @@ describe('security audit center', () => {
         chain: { ...chainVerified, verifiable: false, first_broken_seq: 7 },
       },
       '/api/security-audit/overview': {
-        ...(payloads['/api/security-audit/overview'] as Record<string, unknown>),
+        ...(payloads['/api/security-audit/overview'] as Record<
+          string,
+          unknown
+        >),
         chain_ok: false,
         chain_status: 'broken',
         recent_high_risk: [],
@@ -431,9 +448,7 @@ describe('security audit center', () => {
     expect((await screen.findAllByText('Broken')).length).toBeGreaterThan(0)
     expect(screen.queryByText('Verified')).not.toBeInTheDocument()
     expect(screen.getByText(/Totals start from/)).toBeVisible()
-    expect(
-      screen.getByText('No audit records in this period')
-    ).toBeVisible()
+    expect(screen.getByText('No audit records in this period')).toBeVisible()
   })
 
   it.each([
@@ -482,7 +497,9 @@ describe('security audit center', () => {
     mockApi()
     const post = vi
       .spyOn(api, 'post')
-      .mockResolvedValue(envelope({ deleted: 6, tombstone_event_id: 'evt-tomb' }))
+      .mockResolvedValue(
+        envelope({ deleted: 6, tombstone_event_id: 'evt-tomb' })
+      )
     renderPage()
     const user = userEvent.setup()
     await user.click(screen.getByRole('tab', { name: 'Settings' }))
@@ -506,7 +523,9 @@ describe('security audit center', () => {
       await within(verification).findByLabelText('Password', { exact: true })
     ).toBeVisible()
     expect(post).not.toHaveBeenCalled()
-    await user.click(within(verification).getByRole('button', { name: 'Cancel' }))
+    await user.click(
+      within(verification).getByRole('button', { name: 'Cancel' })
+    )
     await waitFor(() =>
       expect(
         screen.queryByRole('dialog', { name: /Clear audit records/ })

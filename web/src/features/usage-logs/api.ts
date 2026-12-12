@@ -247,7 +247,11 @@ export async function getLogRequestSession(
     signal,
   })
   const data = requireServerSuccess(response.data).data
-  if (!data || !Array.isArray(data.turns) || (data.has_more && !data.next_cursor)) {
+  if (
+    !data ||
+    !Array.isArray(data.turns) ||
+    (data.has_more && !data.next_cursor)
+  ) {
     throw new Error('Failed to load session content')
   }
   return data

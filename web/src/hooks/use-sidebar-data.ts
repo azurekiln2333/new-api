@@ -187,13 +187,17 @@ export function useSidebarData(badges: SidebarBadges = {}): SidebarData {
         id: 'admin',
         title: t('Admin'),
         items: [
-          ...(user && user.role >= ROLE.ADMIN && hasPermission(user, 'audit', 'read')
-            ? [{
-                title: t('Security audit'),
-                url: '/security-audit',
-                icon: ShieldCheck,
-                requiredRole: ROLE.ADMIN,
-              }]
+          ...(user &&
+          user.role >= ROLE.ADMIN &&
+          hasPermission(user, 'audit', 'read')
+            ? [
+                {
+                  title: t('Security audit'),
+                  url: '/security-audit',
+                  icon: ShieldCheck,
+                  requiredRole: ROLE.ADMIN,
+                },
+              ]
             : []),
           {
             title: t('Channels'),

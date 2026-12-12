@@ -61,7 +61,10 @@ export function LogAutoRefreshControl(props: {
           className='max-sm:min-h-9'
         >
           {props.option !== LOG_AUTO_REFRESH_OPTIONS.OFF && (
-            <span aria-hidden='true' className='size-1.5 shrink-0 rounded-full bg-primary' />
+            <span
+              aria-hidden='true'
+              className='bg-primary size-1.5 shrink-0 rounded-full'
+            />
           )}
           <span className='text-muted-foreground'>{t('Auto refresh')}</span>
           <SelectValue />

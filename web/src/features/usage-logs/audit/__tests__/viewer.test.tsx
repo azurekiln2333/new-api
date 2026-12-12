@@ -18,6 +18,13 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import {
+  createMemoryHistory,
+  createRootRoute,
+  createRoute,
+  createRouter,
+  RouterProvider,
+} from '@tanstack/react-router'
+import {
   cleanup,
   fireEvent,
   render,
@@ -26,13 +33,6 @@ import {
   within,
 } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import {
-  createMemoryHistory,
-  createRootRoute,
-  createRoute,
-  createRouter,
-  RouterProvider,
-} from '@tanstack/react-router'
 import { createInstance } from 'i18next'
 import { I18nextProvider } from 'react-i18next'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
@@ -591,14 +591,28 @@ it('changing rows per page resets pagination and sends the selected page size', 
 
 async function renderLegacyEntry() {
   const root = createRootRoute()
-  const legacy = createRoute({ getParentRoute: () => root, path: '/usage-logs/audit', component: AuditLogs })
-  const center = createRoute({ getParentRoute: () => root, path: '/security-audit', component: () => <p>Security center destination</p> })
+  const legacy = createRoute({
+    getParentRoute: () => root,
+    path: '/usage-logs/audit',
+    component: AuditLogs,
+  })
+  const center = createRoute({
+    getParentRoute: () => root,
+    path: '/security-audit',
+    component: () => <p>Security center destination</p>,
+  })
   const router = createRouter({
     routeTree: root.addChildren([legacy, center]),
     history: createMemoryHistory({ initialEntries: ['/usage-logs/audit'] }),
   })
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
-  render(<QueryClientProvider client={client}><RouterProvider router={router} /></QueryClientProvider>)
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  })
+  render(
+    <QueryClientProvider client={client}>
+      <RouterProvider router={router} />
+    </QueryClientProvider>
+  )
   await screen.findByRole('heading', { name: /^Audit Logs$/ })
   return { client, router }
 }
@@ -607,13 +621,17 @@ it.each([10, 100])(
   'role %i with audit access enters the one center without fetching a second global list',
   async (role) => {
     useAuthStore.getState().auth.setUser({
-      id: 1, username: 'admin', role,
+      id: 1,
+      username: 'admin',
+      role,
       permissions: { admin_permissions: { audit: { read: true } } },
     })
     const get = vi.spyOn(api, 'get')
     await renderLegacyEntry()
     expect(screen.queryByRole('table')).not.toBeInTheDocument()
-    await userEvent.click(screen.getByRole('link', { name: 'Open security audit' }))
+    await userEvent.click(
+      screen.getByRole('link', { name: 'Open security audit' })
+    )
     expect(await screen.findByText('Security center destination')).toBeVisible()
     expect(get).not.toHaveBeenCalled()
   }
@@ -627,22 +645,43 @@ it.each([1, 10])(
       data: { success: true, data: { items: [], total: 0 } },
     })
     await renderLegacyEntry()
-    await waitFor(() => expect(get).toHaveBeenCalledWith('/api/audit/self', expect.anything()))
+    await waitFor(() =>
+      expect(get).toHaveBeenCalledWith('/api/audit/self', expect.anything())
+    )
     expect(get).not.toHaveBeenCalledWith('/api/audit', expect.anything())
-    expect(screen.queryByRole('link', { name: 'Open security audit' })).not.toBeInTheDocument()
+    expect(
+      screen.queryByRole('link', { name: 'Open security audit' })
+    ).not.toBeInTheDocument()
     expect(screen.queryByRole('tab', { name: 'All' })).not.toBeInTheDocument()
   }
 )
 
 it('falls back to the self viewer when audit access is revoked without querying global records', async () => {
-  useAuthStore.getState().auth.setUser({ id: 2, username: 'admin', role: 10, permissions: { admin_permissions: { audit: { read: true } } } })
-  const get = vi.spyOn(api, 'get').mockResolvedValue({ data: { success: true, data: { items: [], total: 0 } } })
+  useAuthStore
+    .getState()
+    .auth.setUser({
+      id: 2,
+      username: 'admin',
+      role: 10,
+      permissions: { admin_permissions: { audit: { read: true } } },
+    })
+  const get = vi
+    .spyOn(api, 'get')
+    .mockResolvedValue({
+      data: { success: true, data: { items: [], total: 0 } },
+    })
   const { client, router } = await renderLegacyEntry()
-  expect(screen.getByRole('link', { name: 'Open security audit' })).toBeVisible()
+  expect(
+    screen.getByRole('link', { name: 'Open security audit' })
+  ).toBeVisible()
   useAuthStore.getState().auth.setUser({ id: 2, username: 'admin', role: 10 })
   await router.invalidate()
-  await waitFor(() => expect(get).toHaveBeenCalledWith('/api/audit/self', expect.anything()))
-  expect(screen.queryByRole('link', { name: 'Open security audit' })).not.toBeInTheDocument()
+  await waitFor(() =>
+    expect(get).toHaveBeenCalledWith('/api/audit/self', expect.anything())
+  )
+  expect(
+    screen.queryByRole('link', { name: 'Open security audit' })
+  ).not.toBeInTheDocument()
   expect(get).not.toHaveBeenCalledWith('/api/audit', expect.anything())
   client.clear()
 })

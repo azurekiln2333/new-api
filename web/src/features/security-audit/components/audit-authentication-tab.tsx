@@ -17,21 +17,21 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { useQuery } from '@tanstack/react-query'
-import { useTranslation } from 'react-i18next'
 import { useState } from 'react'
+import { useTranslation } from 'react-i18next'
 
 import { ErrorState } from '@/components/error-state'
 import { StatusBadge } from '@/components/status-badge'
-import { Skeleton } from '@/components/ui/skeleton'
 import { Combobox } from '@/components/ui/combobox'
+import { Skeleton } from '@/components/ui/skeleton'
+import { PanelWrapper } from '@/features/dashboard/components/ui/panel-wrapper'
 import { toIntlLocale } from '@/i18n/languages'
 import { formatNumber, formatTimestamp } from '@/lib/format'
 
-import { PanelWrapper } from '@/features/dashboard/components/ui/panel-wrapper'
 import { getAuthenticationData } from '../api'
 import type { AuthenticationBurst } from '../types'
-import { EvidenceLinks } from './audit-primitives'
 import { RecentRows } from './audit-overview-tab'
+import { EvidenceLinks } from './audit-primitives'
 
 const RANGES = ['1h', '24h', '7d', '30d'] as const
 type AuthRange = (typeof RANGES)[number]
@@ -110,7 +110,10 @@ export function AuditAuthenticationTab(props: {
         emptyMessage={t('No authentication events in this period')}
         height='h-40'
       >
-        <RecentRows rows={query.data.events} onOpenDetail={props.onOpenDetail} />
+        <RecentRows
+          rows={query.data.events}
+          onOpenDetail={props.onOpenDetail}
+        />
       </PanelWrapper>
     </div>
   )
@@ -134,7 +137,9 @@ function BurstRow(props: {
             variant='danger'
             copyable={false}
           />
-          {burst.username && <span className='font-medium'>{burst.username}</span>}
+          {burst.username && (
+            <span className='font-medium'>{burst.username}</span>
+          )}
           {burst.ip && <span className='font-mono'>{burst.ip}</span>}
         </div>
         <p className='text-muted-foreground'>
@@ -142,10 +147,7 @@ function BurstRow(props: {
           {formatTimestamp(burst.window_end)}
         </p>
       </div>
-      <EvidenceLinks
-        eventIds={burst.event_ids}
-        onOpen={props.onOpenDetail}
-      />
+      <EvidenceLinks eventIds={burst.event_ids} onOpen={props.onOpenDetail} />
     </li>
   )
 }

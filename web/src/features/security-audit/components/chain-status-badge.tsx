@@ -25,8 +25,9 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from '@/components/ui/tooltip'
-import { chainReasonLabel } from '../lib/labels'
+
 import { resolveChainStatus, type ChainState } from '../lib/chain'
+import { chainReasonLabel } from '../lib/labels'
 import type { AuditChainStatus } from '../types'
 
 const STATE_VARIANTS: Record<

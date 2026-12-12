@@ -4462,7 +4462,8 @@ const securityAuditTranslations = {
     'Audit chain': '审计链',
     'Audit event': '审计事件',
     'Audit log': '审计日志',
-    'Audit logs moved to the security audit center': '审计日志已移至安全审计中心',
+    'Audit logs moved to the security audit center':
+      '审计日志已移至安全审计中心',
     'Audit records': '审计记录',
     'Audit records cleared': '审计记录已清除',
     'Audit records exported': '审计记录已导出',
@@ -4552,7 +4553,8 @@ const securityAuditTranslations = {
     'Not configured: {{plugins}}': '未配置：{{plugins}}',
     'Not verified': '未验证',
     Observed: '观察中',
-    'Only a root administrator can change retention.': '只有根管理员可以修改保留期。',
+    'Only a root administrator can change retention.':
+      '只有根管理员可以修改保留期。',
     'Only a root administrator can change the IP recording policy.':
       '只有根管理员可以修改 IP 记录策略。',
     'Only a root administrator can clear audit records.':
@@ -4573,7 +4575,8 @@ const securityAuditTranslations = {
       '审计日志中记录的角色、凭证和保留期变更',
     'Save retention': '保存保留期',
     'Search in request': '在请求中搜索',
-    'Secret value changed; the value is not recorded': '密钥值已变更；值不被记录',
+    'Secret value changed; the value is not recorded':
+      '密钥值已变更；值不被记录',
     'Security audit': '安全审计',
     'Security audit views': '安全审计视图',
     'Sensitive changes': '敏感变更',
@@ -4582,13 +4585,16 @@ const securityAuditTranslations = {
     'Suspect hit': '疑似命中',
     'The chain is missing rows up to sequence {{missing}}':
       '审计链缺失截至序号 {{missing}} 的记录',
-    'The chain is not verified for the current records.': '当前记录未能通过链验证。',
+    'The chain is not verified for the current records.':
+      '当前记录未能通过链验证。',
     'The complete record of this event': '此事件的完整记录',
     'The first broken sequence is {{first}}': '首个断裂序号为 {{first}}',
     'The security audit center shows the same audit records, with authentication, sensitive change, anomaly and retention views.':
       '安全审计中心展示同一批审计记录，并提供认证、敏感变更、异常行为和保留期视图。',
-    'The stored request body is no longer available': '已存储的请求内容不再可用',
-    'This log database cannot verify the audit chain.': '当前日志数据库无法验证审计链。',
+    'The stored request body is no longer available':
+      '已存储的请求内容不再可用',
+    'This log database cannot verify the audit chain.':
+      '当前日志数据库无法验证审计链。',
     'Top IP addresses': '主要 IP 地址',
     'Totals start from {{date}}': '总计自 {{date}} 起',
     'Unknown model': '未知模型',
@@ -4614,8 +4620,7 @@ const securityAuditTranslations = {
     '{{success}} succeeded · {{failure}} failed':
       '{{success}} 次成功 · {{failure}} 次失败',
     '{{count}} matches': '{{count}} 处匹配',
-    '{{count}} matches in the raw request':
-      '原始请求中有 {{count}} 处匹配',
+    '{{count}} matches in the raw request': '原始请求中有 {{count}} 处匹配',
     '{{count}} usage logs were scanned': '已扫描 {{count}} 条使用日志',
     'Matched category': '匹配类别',
     'No match in the raw request': '原始请求中没有匹配内容',
@@ -4649,7 +4654,8 @@ const securityAuditTranslations = {
     'Audit chain': '審計鏈',
     'Audit event': '審計事件',
     'Audit log': '審計日誌',
-    'Audit logs moved to the security audit center': '審計日誌已移至安全審計中心',
+    'Audit logs moved to the security audit center':
+      '審計日誌已移至安全審計中心',
     'Audit records': '審計記錄',
     'Audit records cleared': '審計記錄已清除',
     'Audit records exported': '審計記錄已匯出',
@@ -4739,7 +4745,8 @@ const securityAuditTranslations = {
     'Not configured: {{plugins}}': '未設定：{{plugins}}',
     'Not verified': '未驗證',
     Observed: '觀察中',
-    'Only a root administrator can change retention.': '只有根管理員可以修改保留期。',
+    'Only a root administrator can change retention.':
+      '只有根管理員可以修改保留期。',
     'Only a root administrator can change the IP recording policy.':
       '只有根管理員可以修改 IP 記錄策略。',
     'Only a root administrator can clear audit records.':
@@ -4760,7 +4767,8 @@ const securityAuditTranslations = {
       '審計日誌中記錄的角色、憑證和保留期變更',
     'Save retention': '儲存保留期',
     'Search in request': '在請求中搜尋',
-    'Secret value changed; the value is not recorded': '密鑰值已變更；值不被記錄',
+    'Secret value changed; the value is not recorded':
+      '密鑰值已變更；值不被記錄',
     'Security audit': '安全審計',
     'Security audit views': '安全審計檢視',
     'Sensitive changes': '敏感變更',
@@ -4769,13 +4777,16 @@ const securityAuditTranslations = {
     'Suspect hit': '疑似命中',
     'The chain is missing rows up to sequence {{missing}}':
       '審計鏈缺失截至序號 {{missing}} 的記錄',
-    'The chain is not verified for the current records.': '目前記錄未能通過鏈驗證。',
+    'The chain is not verified for the current records.':
+      '目前記錄未能通過鏈驗證。',
     'The complete record of this event': '此事件的完整記錄',
     'The first broken sequence is {{first}}': '首個斷裂序號為 {{first}}',
     'The security audit center shows the same audit records, with authentication, sensitive change, anomaly and retention views.':
       '安全審計中心顯示同一批審計記錄，並提供認證、敏感變更、異常行為和保留期檢視。',
-    'The stored request body is no longer available': '已儲存的請求內容不再可用',
-    'This log database cannot verify the audit chain.': '目前日誌資料庫無法驗證審計鏈。',
+    'The stored request body is no longer available':
+      '已儲存的請求內容不再可用',
+    'This log database cannot verify the audit chain.':
+      '目前日誌資料庫無法驗證審計鏈。',
     'Top IP addresses': '主要 IP 位址',
     'Totals start from {{date}}': '總計自 {{date}} 起',
     'Unknown model': '未知模型',
@@ -4801,8 +4812,7 @@ const securityAuditTranslations = {
     '{{success}} succeeded · {{failure}} failed':
       '{{success}} 次成功 · {{failure}} 次失敗',
     '{{count}} matches': '{{count}} 處符合',
-    '{{count}} matches in the raw request':
-      '原始請求中有 {{count}} 處符合',
+    '{{count}} matches in the raw request': '原始請求中有 {{count}} 處符合',
     '{{count}} usage logs were scanned': '已掃描 {{count}} 筆使用記錄',
     'Matched category': '符合類別',
     'No match in the raw request': '原始請求中沒有符合內容',
@@ -4829,7 +4839,8 @@ const securityAuditTranslations = {
     After: 'Après',
     'All audit records': 'Tous les enregistrements d’audit',
     'All change types': 'Tous les types de modification',
-    'Allowed range: {{min}}–{{max}} days': 'Plage autorisée : {{min}}–{{max}} jours',
+    'Allowed range: {{min}}–{{max}} days':
+      'Plage autorisée : {{min}}–{{max}} jours',
     'Anchor sequence': 'Séquence d’ancrage',
     Anomalies: 'Anomalies',
     'Audit access required': 'Accès à l’audit requis',
@@ -4876,19 +4887,25 @@ const securityAuditTranslations = {
     'Expand {{name}}': 'Développer {{name}}',
     'Export audit records': 'Exporter les enregistrements d’audit',
     'Export failed': 'Échec de l’export',
-    'Failed to clear audit records': 'Échec de l’effacement des enregistrements d’audit',
+    'Failed to clear audit records':
+      'Échec de l’effacement des enregistrements d’audit',
     'Failed to load anomalies': 'Échec du chargement des anomalies',
-    'Failed to load audit record': 'Échec du chargement de l’enregistrement d’audit',
-    'Failed to load audit settings': 'Échec du chargement des paramètres d’audit',
+    'Failed to load audit record':
+      'Échec du chargement de l’enregistrement d’audit',
+    'Failed to load audit settings':
+      'Échec du chargement des paramètres d’audit',
     'Failed to load authentication events':
       'Échec du chargement des événements d’authentification',
     'Failed to load interception records': 'Échec du chargement des blocages',
     'Failed to load request processing instances':
       'Échec du chargement des instances de traitement',
-    'Failed to load sensitive changes': 'Échec du chargement des modifications sensibles',
+    'Failed to load sensitive changes':
+      'Échec du chargement des modifications sensibles',
     'Failed to load the audit summary': 'Échec du chargement du résumé d’audit',
-    'Failed to load the security overview': 'Échec du chargement de la vue de sécurité',
-    'Failed to update audit retention': 'Échec de la mise à jour de la rétention d’audit',
+    'Failed to load the security overview':
+      'Échec du chargement de la vue de sécurité',
+    'Failed to update audit retention':
+      'Échec de la mise à jour de la rétention d’audit',
     'Filtered by date range': 'Filtré par période',
     'First broken sequence': 'Première séquence rompue',
     'First broken sequence {{first}}, missing up to {{missing}}':
@@ -4911,21 +4928,28 @@ const securityAuditTranslations = {
     'Missing up to sequence': 'Manquant jusqu’à la séquence',
     'No IP activity in this period': 'Aucune activité IP sur cette période',
     'No additional details recorded': 'Aucun détail supplémentaire enregistré',
-    'No anomalies detected in the last 30 days': 'Aucune anomalie détectée sur 30 jours',
+    'No anomalies detected in the last 30 days':
+      'Aucune anomalie détectée sur 30 jours',
     'No audit records': 'Aucun enregistrement d’audit',
-    'No audit records in this period': 'Aucun enregistrement d’audit sur cette période',
+    'No audit records in this period':
+      'Aucun enregistrement d’audit sur cette période',
     'No authentication events in this period':
       'Aucun événement d’authentification sur cette période',
     'No field matches the search': 'Aucun champ ne correspond à la recherche',
-    'No high-risk events in this period': 'Aucun événement à risque élevé sur cette période',
-    'No interception records in this period': 'Aucune interception sur cette période',
-    'No message matches the search': 'Aucun message ne correspond à la recherche',
+    'No high-risk events in this period':
+      'Aucun événement à risque élevé sur cette période',
+    'No interception records in this period':
+      'Aucune interception sur cette période',
+    'No message matches the search':
+      'Aucun message ne correspond à la recherche',
     'No original request content was retained for this record':
       'Aucun contenu de requête d’origine n’a été conservé pour cet enregistrement',
-    'No repeated authentication failures': 'Aucun échec d’authentification répété',
+    'No repeated authentication failures':
+      'Aucun échec d’authentification répété',
     'No request processing instance for blocking, moderation or redaction is configured':
       'Aucune instance de traitement des requêtes pour le blocage, la modération ou le masquage n’est configurée',
-    'No sensitive changes in this period': 'Aucune modification sensible sur cette période',
+    'No sensitive changes in this period':
+      'Aucune modification sensible sur cette période',
     'No setting values were recorded for this change':
       'Aucune valeur de paramètre n’a été enregistrée pour cette modification',
     'Not configured: {{plugins}}': 'Non configuré : {{plugins}}',
@@ -4965,8 +4989,10 @@ const securityAuditTranslations = {
       'La chaîne manque des lignes jusqu’à la séquence {{missing}}',
     'The chain is not verified for the current records.':
       'La chaîne n’est pas vérifiée pour les enregistrements actuels.',
-    'The complete record of this event': 'L’enregistrement complet de cet événement',
-    'The first broken sequence is {{first}}': 'La première séquence rompue est {{first}}',
+    'The complete record of this event':
+      'L’enregistrement complet de cet événement',
+    'The first broken sequence is {{first}}':
+      'La première séquence rompue est {{first}}',
     'The security audit center shows the same audit records, with authentication, sensitive change, anomaly and retention views.':
       'Le centre d’audit de sécurité affiche les mêmes enregistrements, avec des vues d’authentification, de modifications sensibles, d’anomalies et de rétention.',
     'The stored request body is no longer available':
@@ -5005,7 +5031,8 @@ const securityAuditTranslations = {
     '{{count}} usage logs were scanned':
       '{{count}} journaux d’utilisation analysés',
     'Matched category': 'Catégorie correspondante',
-    'No match in the raw request': 'Aucune correspondance dans la requête brute',
+    'No match in the raw request':
+      'Aucune correspondance dans la requête brute',
     'Rule instance or plugin': 'Instance de règle ou plugin',
     'The scan stopped at its limit, so the counts cover the newest records only.':
       'L’analyse s’est arrêtée à sa limite ; les comptes ne couvrent donc que les enregistrements les plus récents.',
@@ -5080,13 +5107,16 @@ const securityAuditTranslations = {
     'Failed to load anomalies': '異常動作の読み込みに失敗しました',
     'Failed to load audit record': '監査記録の読み込みに失敗しました',
     'Failed to load audit settings': '監査設定の読み込みに失敗しました',
-    'Failed to load authentication events': '認証イベントの読み込みに失敗しました',
-    'Failed to load interception records': 'ブロック記録の読み込みに失敗しました',
+    'Failed to load authentication events':
+      '認証イベントの読み込みに失敗しました',
+    'Failed to load interception records':
+      'ブロック記録の読み込みに失敗しました',
     'Failed to load request processing instances':
       'リクエスト処理インスタンスの読み込みに失敗しました',
     'Failed to load sensitive changes': '重要な変更の読み込みに失敗しました',
     'Failed to load the audit summary': '監査サマリーの読み込みに失敗しました',
-    'Failed to load the security overview': 'セキュリティ概要の読み込みに失敗しました',
+    'Failed to load the security overview':
+      'セキュリティ概要の読み込みに失敗しました',
     'Failed to update audit retention': '監査の保持期間の更新に失敗しました',
     'Filtered by date range': '期間で絞り込み済み',
     'First broken sequence': '最初の途切れたシーケンス',
@@ -5110,13 +5140,17 @@ const securityAuditTranslations = {
     'Missing up to sequence': '欠落範囲の上限シーケンス',
     'No IP activity in this period': 'この期間に IP の活動はありません',
     'No additional details recorded': '追加の詳細は記録されていません',
-    'No anomalies detected in the last 30 days': '直近 30 日で異常は検出されていません',
+    'No anomalies detected in the last 30 days':
+      '直近 30 日で異常は検出されていません',
     'No audit records': '監査記録はありません',
     'No audit records in this period': 'この期間に監査記録はありません',
-    'No authentication events in this period': 'この期間に認証イベントはありません',
+    'No authentication events in this period':
+      'この期間に認証イベントはありません',
     'No field matches the search': '検索に一致する項目はありません',
-    'No high-risk events in this period': 'この期間に高リスクイベントはありません',
-    'No interception records in this period': 'この期間にブロック記録はありません',
+    'No high-risk events in this period':
+      'この期間に高リスクイベントはありません',
+    'No interception records in this period':
+      'この期間にブロック記録はありません',
     'No message matches the search': '検索に一致するメッセージはありません',
     'No original request content was retained for this record':
       'この記録には元のリクエスト内容が保持されていません',
@@ -5164,7 +5198,8 @@ const securityAuditTranslations = {
     'The chain is not verified for the current records.':
       '現在の記録ではチェーンは検証されていません。',
     'The complete record of this event': 'このイベントの完全な記録',
-    'The first broken sequence is {{first}}': '最初の途切れたシーケンスは {{first}} です',
+    'The first broken sequence is {{first}}':
+      '最初の途切れたシーケンスは {{first}} です',
     'The security audit center shows the same audit records, with authentication, sensitive change, anomaly and retention views.':
       'セキュリティ監査センターは同じ監査記録を表示し、認証・重要な変更・異常動作・保持期間のビューを提供します。',
     'The stored request body is no longer available':
@@ -5183,7 +5218,8 @@ const securityAuditTranslations = {
       '{{blocked}} ブロック · {{observed}} 観測中',
     '{{count}} cases': '{{count}} 件',
     '{{count}} events': '{{count}} 件のイベント',
-    '{{count}} events in the selected period': '選択期間中に {{count}} 件のイベント',
+    '{{count}} events in the selected period':
+      '選択期間中に {{count}} 件のイベント',
     '{{count}} failed': '{{count}} 件失敗',
     '{{count}} failures': '{{count}} 件の失敗',
     '{{count}} matching records': '{{count}} 件の一致する記録',
@@ -5199,8 +5235,7 @@ const securityAuditTranslations = {
     '{{count}} matches': '{{count}} 件一致',
     '{{count}} matches in the raw request':
       '生のリクエスト内で {{count}} 件一致',
-    '{{count}} usage logs were scanned':
-      '{{count}} 件の使用ログを走査しました',
+    '{{count}} usage logs were scanned': '{{count}} 件の使用ログを走査しました',
     'Matched category': '一致したカテゴリ',
     'No match in the raw request': '生のリクエストに一致する内容はありません',
     'Rule instance or plugin': 'ルールインスタンスまたはプラグイン',
@@ -5226,7 +5261,8 @@ const securityAuditTranslations = {
     After: 'После',
     'All audit records': 'Все записи аудита',
     'All change types': 'Все типы изменений',
-    'Allowed range: {{min}}–{{max}} days': 'Допустимый диапазон: {{min}}–{{max}} дн.',
+    'Allowed range: {{min}}–{{max}} days':
+      'Допустимый диапазон: {{min}}–{{max}} дн.',
     'Anchor sequence': 'Опорная последовательность',
     Anomalies: 'Аномалии',
     'Audit access required': 'Требуется доступ к аудиту',
@@ -5284,8 +5320,10 @@ const securityAuditTranslations = {
       'Не удалось загрузить экземпляры обработки запросов',
     'Failed to load sensitive changes': 'Не удалось загрузить важные изменения',
     'Failed to load the audit summary': 'Не удалось загрузить сводку аудита',
-    'Failed to load the security overview': 'Не удалось загрузить обзор безопасности',
-    'Failed to update audit retention': 'Не удалось обновить срок хранения аудита',
+    'Failed to load the security overview':
+      'Не удалось загрузить обзор безопасности',
+    'Failed to update audit retention':
+      'Не удалось обновить срок хранения аудита',
     'Filtered by date range': 'Отфильтровано по периоду',
     'First broken sequence': 'Первая разорванная последовательность',
     'First broken sequence {{first}}, missing up to {{missing}}':
@@ -5315,7 +5353,8 @@ const securityAuditTranslations = {
     'No authentication events in this period':
       'За этот период событий аутентификации нет',
     'No field matches the search': 'Нет полей, соответствующих поиску',
-    'No high-risk events in this period': 'За этот период событий высокого риска нет',
+    'No high-risk events in this period':
+      'За этот период событий высокого риска нет',
     'No interception records in this period': 'За этот период блокировок нет',
     'No message matches the search': 'Нет сообщений, соответствующих поиску',
     'No original request content was retained for this record':
@@ -5323,7 +5362,8 @@ const securityAuditTranslations = {
     'No repeated authentication failures': 'Повторных сбоев аутентификации нет',
     'No request processing instance for blocking, moderation or redaction is configured':
       'Не настроен экземпляр обработки запросов для блокировки, модерации или маскирования',
-    'No sensitive changes in this period': 'За этот период важных изменений нет',
+    'No sensitive changes in this period':
+      'За этот период важных изменений нет',
     'No setting values were recorded for this change':
       'Для этого изменения значения настроек не записаны',
     'Not configured: {{plugins}}': 'Не настроено: {{plugins}}',
@@ -5427,7 +5467,8 @@ const securityAuditTranslations = {
     After: 'Sau',
     'All audit records': 'Tất cả bản ghi kiểm toán',
     'All change types': 'Mọi loại thay đổi',
-    'Allowed range: {{min}}–{{max}} days': 'Phạm vi cho phép: {{min}}–{{max}} ngày',
+    'Allowed range: {{min}}–{{max}} days':
+      'Phạm vi cho phép: {{min}}–{{max}} ngày',
     'Anchor sequence': 'Chuỗi neo',
     Anomalies: 'Bất thường',
     'Audit access required': 'Cần quyền truy cập kiểm toán',
@@ -5485,7 +5526,8 @@ const securityAuditTranslations = {
     'Failed to load sensitive changes': 'Tải thay đổi nhạy cảm thất bại',
     'Failed to load the audit summary': 'Tải tóm tắt kiểm toán thất bại',
     'Failed to load the security overview': 'Tải tổng quan bảo mật thất bại',
-    'Failed to update audit retention': 'Cập nhật thời hạn lưu kiểm toán thất bại',
+    'Failed to update audit retention':
+      'Cập nhật thời hạn lưu kiểm toán thất bại',
     'Filtered by date range': 'Đã lọc theo khoảng thời gian',
     'First broken sequence': 'Chuỗi bị đứt đầu tiên',
     'First broken sequence {{first}}, missing up to {{missing}}':
@@ -5508,21 +5550,26 @@ const securityAuditTranslations = {
     'Missing up to sequence': 'Thiếu đến số thứ tự',
     'No IP activity in this period': 'Không có hoạt động IP trong khoảng này',
     'No additional details recorded': 'Không có chi tiết bổ sung nào được ghi',
-    'No anomalies detected in the last 30 days': 'Không phát hiện bất thường trong 30 ngày',
+    'No anomalies detected in the last 30 days':
+      'Không phát hiện bất thường trong 30 ngày',
     'No audit records': 'Không có bản ghi kiểm toán',
-    'No audit records in this period': 'Không có bản ghi kiểm toán trong khoảng này',
+    'No audit records in this period':
+      'Không có bản ghi kiểm toán trong khoảng này',
     'No authentication events in this period':
       'Không có sự kiện xác thực trong khoảng này',
     'No field matches the search': 'Không có trường nào khớp tìm kiếm',
-    'No high-risk events in this period': 'Không có sự kiện rủi ro cao trong khoảng này',
-    'No interception records in this period': 'Không có bản ghi chặn trong khoảng này',
+    'No high-risk events in this period':
+      'Không có sự kiện rủi ro cao trong khoảng này',
+    'No interception records in this period':
+      'Không có bản ghi chặn trong khoảng này',
     'No message matches the search': 'Không có tin nhắn nào khớp tìm kiếm',
     'No original request content was retained for this record':
       'Bản ghi này không giữ nội dung yêu cầu gốc',
     'No repeated authentication failures': 'Không có lỗi xác thực lặp lại',
     'No request processing instance for blocking, moderation or redaction is configured':
       'Chưa cấu hình phiên bản xử lý yêu cầu cho chặn, kiểm duyệt hoặc che dữ liệu',
-    'No sensitive changes in this period': 'Không có thay đổi nhạy cảm trong khoảng này',
+    'No sensitive changes in this period':
+      'Không có thay đổi nhạy cảm trong khoảng này',
     'No setting values were recorded for this change':
       'Không có giá trị cài đặt nào được ghi cho thay đổi này',
     'Not configured: {{plugins}}': 'Chưa cấu hình: {{plugins}}',
@@ -5563,7 +5610,8 @@ const securityAuditTranslations = {
     'The chain is not verified for the current records.':
       'Chuỗi chưa được xác minh cho các bản ghi hiện tại.',
     'The complete record of this event': 'Bản ghi đầy đủ của sự kiện này',
-    'The first broken sequence is {{first}}': 'Chuỗi bị đứt đầu tiên là {{first}}',
+    'The first broken sequence is {{first}}':
+      'Chuỗi bị đứt đầu tiên là {{first}}',
     'The security audit center shows the same audit records, with authentication, sensitive change, anomaly and retention views.':
       'Trung tâm kiểm toán bảo mật hiển thị cùng các bản ghi kiểm toán, kèm chế độ xem xác thực, thay đổi nhạy cảm, bất thường và thời hạn lưu.',
     'The stored request body is no longer available':
@@ -5620,49 +5668,307 @@ const securityAuditTranslations = {
 // Reviewed security-center runtime, shared viewer and refresh copy.
 // Keep the tuple order explicit so every supported locale is populated.
 const auditRuntimeCopy = {
-  'Audit retention': ['审计保留期', '稽核保留期', 'Conservation des audits', '監査保持期間', 'Хранение аудита', 'Thời hạn lưu kiểm toán'],
-  'Automatic ban is off until an operator enables it. Only confirmed violations count toward the threshold; suspicion alone never bans an account.': ['自动封禁由管理员启用后生效。仅已确认的违规计入阈值，疑似行为不会直接封禁账号。', '自動封鎖由管理員啟用後生效。僅已確認的違規計入門檻，疑似行為不會直接封鎖帳號。', 'Le bannissement automatique reste désactivé avant son activation. Seules les infractions confirmées comptent ; un soupçon ne suffit pas.', '自動停止は管理者が有効にするまで無効です。確認済みの違反だけを数え、疑いだけでアカウントを停止しません。', 'Автоблокировка выключена до включения оператором. Учитываются только подтверждённые нарушения; одного подозрения недостаточно.', 'Tự động khóa chỉ hoạt động khi quản trị viên bật. Chỉ vi phạm đã xác nhận được tính; nghi vấn không đủ để khóa tài khoản.'],
-  'Available once the audited unban endpoint is released': ['审计解封接口上线后可用', '稽核解封介面上線後可用', 'Disponible après publication du déblocage audité', '監査付き解除 API の公開後に利用可能', 'Доступно после выпуска API разблокировки с аудитом', 'Khả dụng khi API mở khóa có kiểm toán được phát hành'],
-  'Background review runtime': ['后台审核运行状态', '背景審核執行狀態', 'État de la revue en arrière-plan', 'バックグラウンド審査の稼働状況', 'Состояние фоновой проверки', 'Trạng thái kiểm duyệt nền'],
-  'Banned accounts': ['已封禁账号', '已封鎖帳號', 'Comptes bannis', '停止済みアカウント', 'Заблокированные аккаунты', 'Tài khoản bị khóa'],
-  'CPU below threshold': ['CPU 低于阈值', 'CPU 低於門檻', 'CPU sous le seuil', 'CPU はしきい値未満', 'CPU ниже порога', 'CPU dưới ngưỡng'],
-  'CPU {{usage}}% of {{threshold}}%': ['CPU {{usage}}%，阈值 {{threshold}}%', 'CPU {{usage}}%，門檻 {{threshold}}%', 'CPU {{usage}} %, seuil {{threshold}} %', 'CPU {{usage}}%、しきい値 {{threshold}}%', 'CPU {{usage}} %, порог {{threshold}} %', 'CPU {{usage}}%, ngưỡng {{threshold}}%'],
-  'Failed to load risk control status': ['加载风控状态失败', '載入風控狀態失敗', 'Échec du chargement du contrôle des risques', 'リスク管理状態の読み込みに失敗しました', 'Не удалось загрузить состояние контроля рисков', 'Không tải được trạng thái kiểm soát rủi ro'],
-  'Hit and non-hit retention belong to the request processing instance. Expiring these records never deletes a signed audit row.': ['命中和未命中记录的保留期由请求处理实例管理。清理这些记录不会删除已签名的审计记录。', '命中與未命中記錄的保留期由請求處理實例管理。清理這些記錄不會刪除已簽署的稽核記錄。', 'La conservation des résultats relève de l’instance de traitement. Leur expiration ne supprime aucune ligne d’audit signée.', '一致・不一致記録の保持期間はリクエスト処理インスタンスが管理します。期限切れでも署名済み監査行は削除しません。', 'Срок хранения результатов задаётся экземпляром обработки. Их истечение не удаляет подписанные записи аудита.', 'Phiên bản xử lý yêu cầu quản lý thời hạn lưu kết quả khớp và không khớp. Hết hạn không xóa bản ghi kiểm toán đã ký.'],
-  'Hit retention': ['命中记录保留期', '命中記錄保留期', 'Conservation des correspondances', '一致記録の保持期間', 'Хранение совпадений', 'Lưu kết quả khớp'],
-  'JSON tree': ['JSON 树', 'JSON 樹', 'Arbre JSON', 'JSON ツリー', 'Дерево JSON', 'Cây JSON'],
-  'No account has accumulated suspicion in this window.': ['此时段内没有账号累计疑似分数。', '此時段內沒有帳號累積疑似分數。', 'Aucun compte n’a accumulé de soupçons sur cette période.', 'この期間に疑いスコアが蓄積したアカウントはありません。', 'За этот период ни один аккаунт не набрал баллы подозрений.', 'Không có tài khoản tích lũy điểm nghi vấn trong khoảng này.'],
-  'No account is banned by automatic review.': ['没有账号因自动审核被封禁。', '沒有帳號因自動審核被封鎖。', 'Aucun compte banni par la revue automatique.', '自動審査で停止されたアカウントはありません。', 'Нет аккаунтов, заблокированных автоматической проверкой.', 'Không có tài khoản bị kiểm duyệt tự động khóa.'],
-  'No session turns': ['没有会话轮次', '沒有工作階段輪次', 'Aucun tour de session', 'セッションのターンがありません', 'Нет ходов сессии', 'Không có lượt trong phiên'],
-  'Non-hit retention': ['未命中记录保留期', '未命中記錄保留期', 'Conservation sans correspondance', '不一致記録の保持期間', 'Хранение без совпадений', 'Lưu kết quả không khớp'],
-  'On': ['开启', '開啟', 'Activé', 'オン', 'Вкл.', 'Bật'],
-  'Only confirmed violations count toward the threshold; suspicion alone never bans an account.': ['仅已确认的违规计入阈值，疑似行为不会直接封禁账号。', '僅已確認的違規計入門檻，疑似行為不會直接封鎖帳號。', 'Seules les infractions confirmées comptent ; un soupçon ne suffit pas pour bannir un compte.', '確認済みの違反だけを数え、疑いだけでアカウントを停止しません。', 'Учитываются только подтверждённые нарушения; одного подозрения недостаточно для блокировки.', 'Chỉ vi phạm đã xác nhận được tính; nghi vấn không đủ để khóa tài khoản.'],
-  'Paused: CPU above threshold': ['已暂停：CPU 高于阈值', '已暫停：CPU 高於門檻', 'En pause : CPU au-dessus du seuil', '一時停止：CPU がしきい値超過', 'Приостановлено: CPU выше порога', 'Tạm dừng: CPU vượt ngưỡng'],
-  'Queue': ['队列', '佇列', 'File d’attente', 'キュー', 'Очередь', 'Hàng đợi'],
-  'Raw': ['原文', '原文', 'Brut', '生データ', 'Исходный вид', 'Dạng thô'],
-  'Record non-hits': ['记录未命中请求', '記錄未命中請求', 'Enregistrer les non-correspondances', '不一致も記録', 'Записывать без совпадений', 'Ghi yêu cầu không khớp'],
-  'Reused': ['已复用', '已重用', 'Réutilisé', '再利用', 'Повторное использование', 'Đã tái sử dụng'],
-  'Review record retention': ['审核记录保留期', '審核記錄保留期', 'Conservation des revues', '審査記録の保持期間', 'Хранение записей проверки', 'Lưu bản ghi kiểm duyệt'],
-  'Runtime interface is not supported by this server.': ['此服务器不支持运行状态接口。', '此伺服器不支援執行狀態介面。', 'Ce serveur ne prend pas en charge l’interface d’exécution.', 'このサーバーは稼働状況 API に対応していません。', 'Этот сервер не поддерживает API состояния выполнения.', 'Máy chủ này không hỗ trợ API trạng thái chạy.'],
-  'Score {{score}}': ['分数 {{score}}', '分數 {{score}}', 'Score {{score}}', 'スコア {{score}}', 'Баллы {{score}}', 'Điểm {{score}}'],
-  'Suspicion accumulates from flagged turns over the window. It is evidence for review, not a ban decision.': ['疑似分数根据时段内被标记的轮次累计，用作审核依据，不代表封禁决定。', '疑似分數根據時段內被標記的輪次累積，用作審核依據，不代表封鎖決定。', 'Les soupçons s’accumulent à partir des tours signalés. Ils servent de preuve à examiner, pas de décision de bannissement.', '疑いスコアは期間内のフラグ付きターンから蓄積します。審査の資料であり、停止の決定ではありません。', 'Баллы подозрений накапливаются по отмеченным ходам за период. Это основание для проверки, а не решение о блокировке.', 'Điểm nghi vấn tích lũy từ lượt bị đánh dấu trong khoảng này. Đây là bằng chứng để xem xét, không phải quyết định khóa.'],
-  'Suspicion scores': ['疑似分数', '疑似分數', 'Scores de suspicion', '疑いスコア', 'Баллы подозрений', 'Điểm nghi vấn'],
-  'The background reviewer pauses while gateway CPU is above its threshold and never delays relay requests.': ['网关 CPU 超过阈值时后台审核会暂停，不会延迟转发请求。', '閘道 CPU 超過門檻時背景審核會暫停，不會延遲轉送請求。', 'La revue se suspend lorsque le CPU dépasse le seuil et ne retarde jamais les requêtes relayées.', 'ゲートウェイの CPU がしきい値を超えるとバックグラウンド審査を停止し、リレー要求を遅延させません。', 'Фоновая проверка приостанавливается при превышении порога CPU и не задерживает запросы шлюза.', 'Kiểm duyệt nền tạm dừng khi CPU cổng vượt ngưỡng và không làm chậm yêu cầu chuyển tiếp.'],
-  'Turn': ['轮次', '輪次', 'Tour', 'ターン', 'Ход', 'Lượt'],
-  'Unban': ['解封', '解除封鎖', 'Débannir', '停止解除', 'Разблокировать', 'Mở khóa'],
-  'Unban is a root action and needs re-authentication. It stays disabled until the audited endpoint is available.': ['解封仅限超级管理员且需要重新验证身份。审计接口可用前保持禁用。', '解除封鎖僅限超級管理員且需要重新驗證身分。稽核介面可用前保持停用。', 'Le déblocage est réservé à root et exige une réauthentification. Il reste désactivé tant que l’API auditée est indisponible.', '停止解除は root に限定し、再認証が必要です。監査付き API が利用可能になるまで無効です。', 'Разблокировка доступна только root и требует повторной аутентификации. Действие выключено до готовности API с аудитом.', 'Chỉ root được mở khóa và phải xác thực lại. Chức năng bị tắt cho đến khi API có kiểm toán khả dụng.'],
-  'Workers': ['工作线程', '工作執行緒', 'Workers', 'ワーカー', 'Обработчики', 'Luồng xử lý'],
-  '{{active}} of {{total}}': ['{{active}} / {{total}}', '{{active}} / {{total}}', '{{active}} sur {{total}}', '{{total}} 中 {{active}}', '{{active}} из {{total}}', '{{active}} / {{total}}'],
-  '{{count}} confirmed': ['已确认 {{count}} 次', '已確認 {{count}} 次', '{{count}} confirmés', '確認済み {{count}} 件', 'Подтверждено: {{count}}', '{{count}} đã xác nhận'],
-  '{{count}} confirmed violations': ['{{count}} 次已确认违规', '{{count}} 次已確認違規', '{{count}} infractions confirmées', '確認済み違反 {{count}} 件', 'Подтверждённых нарушений: {{count}}', '{{count}} vi phạm đã xác nhận'],
-  '{{count}} confirmed violations within {{window}}': ['{{window}}内 {{count}} 次已确认违规', '{{window}}內 {{count}} 次已確認違規', '{{count}} infractions confirmées en {{window}}', '{{window}}で確認済み違反 {{count}} 件', '{{count}} подтверждённых нарушений за {{window}}', '{{count}} vi phạm đã xác nhận trong {{window}}'],
-  '{{count}} days': ['{{count}} 天', '{{count}} 天', '{{count}} jours', '{{count}} 日', '{{count}} дн.', '{{count}} ngày'],
-  '{{depth}} of {{capacity}}': ['{{depth}} / {{capacity}}', '{{depth}} / {{capacity}}', '{{depth}} sur {{capacity}}', '{{capacity}} 中 {{depth}}', '{{depth}} из {{capacity}}', '{{depth}} / {{capacity}}'],
-  'Failed to load session content': ['加载会话内容失败', '載入工作階段內容失敗', 'Échec du chargement de la session', 'セッション内容の読み込みに失敗しました', 'Не удалось загрузить содержимое сессии', 'Không tải được nội dung phiên'],
+  'Audit retention': [
+    '审计保留期',
+    '稽核保留期',
+    'Conservation des audits',
+    '監査保持期間',
+    'Хранение аудита',
+    'Thời hạn lưu kiểm toán',
+  ],
+  'Automatic ban is off until an operator enables it. Only confirmed violations count toward the threshold; suspicion alone never bans an account.':
+    [
+      '自动封禁由管理员启用后生效。仅已确认的违规计入阈值，疑似行为不会直接封禁账号。',
+      '自動封鎖由管理員啟用後生效。僅已確認的違規計入門檻，疑似行為不會直接封鎖帳號。',
+      'Le bannissement automatique reste désactivé avant son activation. Seules les infractions confirmées comptent ; un soupçon ne suffit pas.',
+      '自動停止は管理者が有効にするまで無効です。確認済みの違反だけを数え、疑いだけでアカウントを停止しません。',
+      'Автоблокировка выключена до включения оператором. Учитываются только подтверждённые нарушения; одного подозрения недостаточно.',
+      'Tự động khóa chỉ hoạt động khi quản trị viên bật. Chỉ vi phạm đã xác nhận được tính; nghi vấn không đủ để khóa tài khoản.',
+    ],
+  'Available once the audited unban endpoint is released': [
+    '审计解封接口上线后可用',
+    '稽核解封介面上線後可用',
+    'Disponible après publication du déblocage audité',
+    '監査付き解除 API の公開後に利用可能',
+    'Доступно после выпуска API разблокировки с аудитом',
+    'Khả dụng khi API mở khóa có kiểm toán được phát hành',
+  ],
+  'Background review runtime': [
+    '后台审核运行状态',
+    '背景審核執行狀態',
+    'État de la revue en arrière-plan',
+    'バックグラウンド審査の稼働状況',
+    'Состояние фоновой проверки',
+    'Trạng thái kiểm duyệt nền',
+  ],
+  'Banned accounts': [
+    '已封禁账号',
+    '已封鎖帳號',
+    'Comptes bannis',
+    '停止済みアカウント',
+    'Заблокированные аккаунты',
+    'Tài khoản bị khóa',
+  ],
+  'CPU below threshold': [
+    'CPU 低于阈值',
+    'CPU 低於門檻',
+    'CPU sous le seuil',
+    'CPU はしきい値未満',
+    'CPU ниже порога',
+    'CPU dưới ngưỡng',
+  ],
+  'CPU {{usage}}% of {{threshold}}%': [
+    'CPU {{usage}}%，阈值 {{threshold}}%',
+    'CPU {{usage}}%，門檻 {{threshold}}%',
+    'CPU {{usage}} %, seuil {{threshold}} %',
+    'CPU {{usage}}%、しきい値 {{threshold}}%',
+    'CPU {{usage}} %, порог {{threshold}} %',
+    'CPU {{usage}}%, ngưỡng {{threshold}}%',
+  ],
+  'Failed to load risk control status': [
+    '加载风控状态失败',
+    '載入風控狀態失敗',
+    'Échec du chargement du contrôle des risques',
+    'リスク管理状態の読み込みに失敗しました',
+    'Не удалось загрузить состояние контроля рисков',
+    'Không tải được trạng thái kiểm soát rủi ro',
+  ],
+  'Hit and non-hit retention belong to the request processing instance. Expiring these records never deletes a signed audit row.':
+    [
+      '命中和未命中记录的保留期由请求处理实例管理。清理这些记录不会删除已签名的审计记录。',
+      '命中與未命中記錄的保留期由請求處理實例管理。清理這些記錄不會刪除已簽署的稽核記錄。',
+      'La conservation des résultats relève de l’instance de traitement. Leur expiration ne supprime aucune ligne d’audit signée.',
+      '一致・不一致記録の保持期間はリクエスト処理インスタンスが管理します。期限切れでも署名済み監査行は削除しません。',
+      'Срок хранения результатов задаётся экземпляром обработки. Их истечение не удаляет подписанные записи аудита.',
+      'Phiên bản xử lý yêu cầu quản lý thời hạn lưu kết quả khớp và không khớp. Hết hạn không xóa bản ghi kiểm toán đã ký.',
+    ],
+  'Hit retention': [
+    '命中记录保留期',
+    '命中記錄保留期',
+    'Conservation des correspondances',
+    '一致記録の保持期間',
+    'Хранение совпадений',
+    'Lưu kết quả khớp',
+  ],
+  'JSON tree': [
+    'JSON 树',
+    'JSON 樹',
+    'Arbre JSON',
+    'JSON ツリー',
+    'Дерево JSON',
+    'Cây JSON',
+  ],
+  'No account has accumulated suspicion in this window.': [
+    '此时段内没有账号累计疑似分数。',
+    '此時段內沒有帳號累積疑似分數。',
+    'Aucun compte n’a accumulé de soupçons sur cette période.',
+    'この期間に疑いスコアが蓄積したアカウントはありません。',
+    'За этот период ни один аккаунт не набрал баллы подозрений.',
+    'Không có tài khoản tích lũy điểm nghi vấn trong khoảng này.',
+  ],
+  'No account is banned by automatic review.': [
+    '没有账号因自动审核被封禁。',
+    '沒有帳號因自動審核被封鎖。',
+    'Aucun compte banni par la revue automatique.',
+    '自動審査で停止されたアカウントはありません。',
+    'Нет аккаунтов, заблокированных автоматической проверкой.',
+    'Không có tài khoản bị kiểm duyệt tự động khóa.',
+  ],
+  'No session turns': [
+    '没有会话轮次',
+    '沒有工作階段輪次',
+    'Aucun tour de session',
+    'セッションのターンがありません',
+    'Нет ходов сессии',
+    'Không có lượt trong phiên',
+  ],
+  'Non-hit retention': [
+    '未命中记录保留期',
+    '未命中記錄保留期',
+    'Conservation sans correspondance',
+    '不一致記録の保持期間',
+    'Хранение без совпадений',
+    'Lưu kết quả không khớp',
+  ],
+  On: ['开启', '開啟', 'Activé', 'オン', 'Вкл.', 'Bật'],
+  'Only confirmed violations count toward the threshold; suspicion alone never bans an account.':
+    [
+      '仅已确认的违规计入阈值，疑似行为不会直接封禁账号。',
+      '僅已確認的違規計入門檻，疑似行為不會直接封鎖帳號。',
+      'Seules les infractions confirmées comptent ; un soupçon ne suffit pas pour bannir un compte.',
+      '確認済みの違反だけを数え、疑いだけでアカウントを停止しません。',
+      'Учитываются только подтверждённые нарушения; одного подозрения недостаточно для блокировки.',
+      'Chỉ vi phạm đã xác nhận được tính; nghi vấn không đủ để khóa tài khoản.',
+    ],
+  'Paused: CPU above threshold': [
+    '已暂停：CPU 高于阈值',
+    '已暫停：CPU 高於門檻',
+    'En pause : CPU au-dessus du seuil',
+    '一時停止：CPU がしきい値超過',
+    'Приостановлено: CPU выше порога',
+    'Tạm dừng: CPU vượt ngưỡng',
+  ],
+  Queue: ['队列', '佇列', 'File d’attente', 'キュー', 'Очередь', 'Hàng đợi'],
+  Raw: ['原文', '原文', 'Brut', '生データ', 'Исходный вид', 'Dạng thô'],
+  'Record non-hits': [
+    '记录未命中请求',
+    '記錄未命中請求',
+    'Enregistrer les non-correspondances',
+    '不一致も記録',
+    'Записывать без совпадений',
+    'Ghi yêu cầu không khớp',
+  ],
+  Reused: [
+    '已复用',
+    '已重用',
+    'Réutilisé',
+    '再利用',
+    'Повторное использование',
+    'Đã tái sử dụng',
+  ],
+  'Review record retention': [
+    '审核记录保留期',
+    '審核記錄保留期',
+    'Conservation des revues',
+    '審査記録の保持期間',
+    'Хранение записей проверки',
+    'Lưu bản ghi kiểm duyệt',
+  ],
+  'Runtime interface is not supported by this server.': [
+    '此服务器不支持运行状态接口。',
+    '此伺服器不支援執行狀態介面。',
+    'Ce serveur ne prend pas en charge l’interface d’exécution.',
+    'このサーバーは稼働状況 API に対応していません。',
+    'Этот сервер не поддерживает API состояния выполнения.',
+    'Máy chủ này không hỗ trợ API trạng thái chạy.',
+  ],
+  'Score {{score}}': [
+    '分数 {{score}}',
+    '分數 {{score}}',
+    'Score {{score}}',
+    'スコア {{score}}',
+    'Баллы {{score}}',
+    'Điểm {{score}}',
+  ],
+  'Suspicion accumulates from flagged turns over the window. It is evidence for review, not a ban decision.':
+    [
+      '疑似分数根据时段内被标记的轮次累计，用作审核依据，不代表封禁决定。',
+      '疑似分數根據時段內被標記的輪次累積，用作審核依據，不代表封鎖決定。',
+      'Les soupçons s’accumulent à partir des tours signalés. Ils servent de preuve à examiner, pas de décision de bannissement.',
+      '疑いスコアは期間内のフラグ付きターンから蓄積します。審査の資料であり、停止の決定ではありません。',
+      'Баллы подозрений накапливаются по отмеченным ходам за период. Это основание для проверки, а не решение о блокировке.',
+      'Điểm nghi vấn tích lũy từ lượt bị đánh dấu trong khoảng này. Đây là bằng chứng để xem xét, không phải quyết định khóa.',
+    ],
+  'Suspicion scores': [
+    '疑似分数',
+    '疑似分數',
+    'Scores de suspicion',
+    '疑いスコア',
+    'Баллы подозрений',
+    'Điểm nghi vấn',
+  ],
+  'The background reviewer pauses while gateway CPU is above its threshold and never delays relay requests.':
+    [
+      '网关 CPU 超过阈值时后台审核会暂停，不会延迟转发请求。',
+      '閘道 CPU 超過門檻時背景審核會暫停，不會延遲轉送請求。',
+      'La revue se suspend lorsque le CPU dépasse le seuil et ne retarde jamais les requêtes relayées.',
+      'ゲートウェイの CPU がしきい値を超えるとバックグラウンド審査を停止し、リレー要求を遅延させません。',
+      'Фоновая проверка приостанавливается при превышении порога CPU и не задерживает запросы шлюза.',
+      'Kiểm duyệt nền tạm dừng khi CPU cổng vượt ngưỡng và không làm chậm yêu cầu chuyển tiếp.',
+    ],
+  Turn: ['轮次', '輪次', 'Tour', 'ターン', 'Ход', 'Lượt'],
+  Unban: [
+    '解封',
+    '解除封鎖',
+    'Débannir',
+    '停止解除',
+    'Разблокировать',
+    'Mở khóa',
+  ],
+  'Unban is a root action and needs re-authentication. It stays disabled until the audited endpoint is available.':
+    [
+      '解封仅限超级管理员且需要重新验证身份。审计接口可用前保持禁用。',
+      '解除封鎖僅限超級管理員且需要重新驗證身分。稽核介面可用前保持停用。',
+      'Le déblocage est réservé à root et exige une réauthentification. Il reste désactivé tant que l’API auditée est indisponible.',
+      '停止解除は root に限定し、再認証が必要です。監査付き API が利用可能になるまで無効です。',
+      'Разблокировка доступна только root и требует повторной аутентификации. Действие выключено до готовности API с аудитом.',
+      'Chỉ root được mở khóa và phải xác thực lại. Chức năng bị tắt cho đến khi API có kiểm toán khả dụng.',
+    ],
+  Workers: [
+    '工作线程',
+    '工作執行緒',
+    'Workers',
+    'ワーカー',
+    'Обработчики',
+    'Luồng xử lý',
+  ],
+  '{{active}} of {{total}}': [
+    '{{active}} / {{total}}',
+    '{{active}} / {{total}}',
+    '{{active}} sur {{total}}',
+    '{{total}} 中 {{active}}',
+    '{{active}} из {{total}}',
+    '{{active}} / {{total}}',
+  ],
+  '{{count}} confirmed': [
+    '已确认 {{count}} 次',
+    '已確認 {{count}} 次',
+    '{{count}} confirmés',
+    '確認済み {{count}} 件',
+    'Подтверждено: {{count}}',
+    '{{count}} đã xác nhận',
+  ],
+  '{{count}} confirmed violations': [
+    '{{count}} 次已确认违规',
+    '{{count}} 次已確認違規',
+    '{{count}} infractions confirmées',
+    '確認済み違反 {{count}} 件',
+    'Подтверждённых нарушений: {{count}}',
+    '{{count}} vi phạm đã xác nhận',
+  ],
+  '{{count}} confirmed violations within {{window}}': [
+    '{{window}}内 {{count}} 次已确认违规',
+    '{{window}}內 {{count}} 次已確認違規',
+    '{{count}} infractions confirmées en {{window}}',
+    '{{window}}で確認済み違反 {{count}} 件',
+    '{{count}} подтверждённых нарушений за {{window}}',
+    '{{count}} vi phạm đã xác nhận trong {{window}}',
+  ],
+  '{{count}} days': [
+    '{{count}} 天',
+    '{{count}} 天',
+    '{{count}} jours',
+    '{{count}} 日',
+    '{{count}} дн.',
+    '{{count}} ngày',
+  ],
+  '{{depth}} of {{capacity}}': [
+    '{{depth}} / {{capacity}}',
+    '{{depth}} / {{capacity}}',
+    '{{depth}} sur {{capacity}}',
+    '{{capacity}} 中 {{depth}}',
+    '{{depth}} из {{capacity}}',
+    '{{depth}} / {{capacity}}',
+  ],
+  'Failed to load session content': [
+    '加载会话内容失败',
+    '載入工作階段內容失敗',
+    'Échec du chargement de la session',
+    'セッション内容の読み込みに失敗しました',
+    'Не удалось загрузить содержимое сессии',
+    'Không tải được nội dung phiên',
+  ],
 }
 for (const [key, values] of Object.entries(auditRuntimeCopy)) {
   securityAuditTranslations.en[key] = key
-  for (const [index, locale] of ['zh', 'zh-TW', 'fr', 'ja', 'ru', 'vi'].entries()) {
+  for (const [index, locale] of [
+    'zh',
+    'zh-TW',
+    'fr',
+    'ja',
+    'ru',
+    'vi',
+  ].entries()) {
     securityAuditTranslations[locale][key] = values[index]
   }
 }

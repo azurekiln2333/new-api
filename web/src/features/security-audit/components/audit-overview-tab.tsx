@@ -23,15 +23,15 @@ import { useTranslation } from 'react-i18next'
 import { ErrorState } from '@/components/error-state'
 import { StatusBadge } from '@/components/status-badge'
 import { Skeleton } from '@/components/ui/skeleton'
+import { PanelWrapper } from '@/features/dashboard/components/ui/panel-wrapper'
 import { toIntlLocale } from '@/i18n/languages'
 import { formatNumber, formatTimestamp } from '@/lib/format'
 
 import { getAuditOverview } from '../api'
 import { categoryLabel, chainReasonLabel } from '../lib/labels'
 import type { AuditRow } from '../types'
-import { ChainStatusBadge } from './chain-status-badge'
 import { EmptyPanel, EvidenceLinks } from './audit-primitives'
-import { PanelWrapper } from '@/features/dashboard/components/ui/panel-wrapper'
+import { ChainStatusBadge } from './chain-status-badge'
 
 /**
  * Overview: the retained window's totals, category mix, noisiest IPs and the
@@ -90,7 +90,7 @@ export function AuditOverviewTab(props: {
           value={formatNumber(overview.high_risk, locale)}
           tone={overview.high_risk > 0 ? 'danger' : undefined}
         />
-        <div className='rounded-xl border bg-card p-3'>
+        <div className='bg-card rounded-xl border p-3'>
           <div className='text-muted-foreground flex items-center gap-1.5 text-xs font-medium'>
             <Fingerprint className='size-3.5' />
             {t('Audit chain')}
@@ -168,7 +168,9 @@ export function AuditOverviewTab(props: {
                 <span className='font-mono'>{entry.ip}</span>
                 <span className='flex items-center gap-2'>
                   <StatusBadge
-                    label={t('{{count}} failed', { count: entry.failure_count })}
+                    label={t('{{count}} failed', {
+                      count: entry.failure_count,
+                    })}
                     variant={entry.failure_count > 0 ? 'danger' : 'neutral'}
                     copyable={false}
                   />
@@ -205,7 +207,7 @@ function OverviewStat(props: {
   tone?: 'danger'
 }) {
   return (
-    <div className='rounded-xl border bg-card p-3'>
+    <div className='bg-card rounded-xl border p-3'>
       <div className='text-muted-foreground flex items-center gap-1.5 text-xs font-medium'>
         {props.icon}
         {props.label}
@@ -234,9 +236,7 @@ export function RecentRows(props: {
 }) {
   const { t } = useTranslation()
   if (!props.rows.length) {
-    return (
-      <EmptyPanel message={t('No high-risk events in this period')} />
-    )
+    return <EmptyPanel message={t('No high-risk events in this period')} />
   }
   return (
     <ul className='divide-y'>

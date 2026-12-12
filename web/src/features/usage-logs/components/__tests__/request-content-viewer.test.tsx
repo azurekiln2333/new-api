@@ -17,7 +17,13 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { cleanup, render, screen, waitFor, within } from '@testing-library/react'
+import {
+  cleanup,
+  render,
+  screen,
+  waitFor,
+  within,
+} from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import type { ReactNode } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -25,9 +31,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { api } from '@/lib/api'
 import { useAuthStore } from '@/stores/auth-store'
 
-import { RequestContentViewer } from '../dialogs/request-content-viewer'
-import { RequestContentSection } from '../dialogs/request-content-section'
 import { RequestContentDialog } from '../dialogs/request-content-dialog'
+import { RequestContentSection } from '../dialogs/request-content-section'
+import { RequestContentViewer } from '../dialogs/request-content-viewer'
 
 beforeEach(() => {
   useAuthStore.getState().auth.setUser({ id: 1, username: 'root', role: 100 })
@@ -86,7 +92,9 @@ describe('RequestContentViewer', () => {
     const user = userEvent.setup()
     await user.click(screen.getByRole('button', { name: 'Expand' }))
     expect(screen.getByText(long)).toBeVisible()
-    expect(screen.getAllByRole('button', { name: 'Copy message' })).toHaveLength(2)
+    expect(
+      screen.getAllByRole('button', { name: 'Copy message' })
+    ).toHaveLength(2)
     expect(
       screen.getByRole('button', { name: 'Copy whole request' })
     ).toBeVisible()
@@ -142,25 +150,29 @@ describe('RequestContentViewer', () => {
   it('opens nested ancestors and highlights a value beyond its scalar preview', async () => {
     const { rerender } = render(
       <RequestContentViewer
-        payload={{ nested: { child: { text: `${'x'.repeat(300)} hidden-needle` } } }}
+        payload={{
+          nested: { child: { text: `${'x'.repeat(300)} hidden-needle` } },
+        }}
         query=''
         onQueryChange={() => undefined}
       />
     )
     await userEvent.click(screen.getByRole('button', { name: 'JSON tree' }))
-    expect(screen.getByRole('button', { name: 'Expand child' })).toHaveAttribute(
-      'aria-expanded', 'false'
-    )
+    expect(
+      screen.getByRole('button', { name: 'Expand child' })
+    ).toHaveAttribute('aria-expanded', 'false')
     rerender(
       <RequestContentViewer
-        payload={{ nested: { child: { text: `${'x'.repeat(300)} hidden-needle` } } }}
+        payload={{
+          nested: { child: { text: `${'x'.repeat(300)} hidden-needle` } },
+        }}
         query='hidden-needle'
         onQueryChange={() => undefined}
       />
     )
-    expect(screen.getByRole('button', { name: 'Collapse child' })).toHaveAttribute(
-      'aria-expanded', 'true'
-    )
+    expect(
+      screen.getByRole('button', { name: 'Collapse child' })
+    ).toHaveAttribute('aria-expanded', 'true')
     expect(screen.getByText('hidden-needle').tagName).toBe('MARK')
     rerender(
       <RequestContentViewer
@@ -180,12 +192,22 @@ describe('RequestContentViewer', () => {
         onQueryChange={() => undefined}
       />
     )
-    expect(screen.getByRole('button', { name: 'Messages' })).toHaveAttribute('aria-pressed', 'true')
+    expect(screen.getByRole('button', { name: 'Messages' })).toHaveAttribute(
+      'aria-pressed',
+      'true'
+    )
     await userEvent.click(screen.getByRole('button', { name: 'JSON tree' }))
-    expect(screen.getByRole('button', { name: 'JSON tree' })).toHaveAttribute('aria-pressed', 'true')
-    expect(screen.getByRole('button', { name: 'Collapse messages' })).toBeVisible()
+    expect(screen.getByRole('button', { name: 'JSON tree' })).toHaveAttribute(
+      'aria-pressed',
+      'true'
+    )
+    expect(
+      screen.getByRole('button', { name: 'Collapse messages' })
+    ).toBeVisible()
     await userEvent.click(screen.getByRole('button', { name: 'Raw' }))
-    expect(screen.getByLabelText('Raw request')).toHaveTextContent('"content": "alpha"')
+    expect(screen.getByLabelText('Raw request')).toHaveTextContent(
+      '"content": "alpha"'
+    )
     await userEvent.click(screen.getByRole('button', { name: 'Messages' }))
     expect(screen.getByText('alpha')).toBeVisible()
   })
@@ -209,7 +231,10 @@ describe('RequestContentViewer', () => {
   it('highlights a search hit inside the raw view', async () => {
     render(
       <RequestContentViewer
-        payload={{ messages: [{ role: 'user', content: 'alpha' }], note: 'needle' }}
+        payload={{
+          messages: [{ role: 'user', content: 'alpha' }],
+          note: 'needle',
+        }}
         query='needle'
         onQueryChange={() => undefined}
       />
@@ -224,7 +249,10 @@ describe('RequestContentViewer', () => {
     const long = 'z'.repeat(1_500_000)
     render(
       <RequestContentViewer
-        payload={{ messages: [{ role: 'user', content: long }], note: 'needle' }}
+        payload={{
+          messages: [{ role: 'user', content: long }],
+          note: 'needle',
+        }}
         query='needle'
         onQueryChange={() => undefined}
       />
@@ -263,39 +291,93 @@ describe('RequestContentViewer', () => {
 
 describe('RequestContentDialog', () => {
   it('shows an unavailable state when the request has no surviving log link', async () => {
-    const get = vi.spyOn(api, 'get').mockResolvedValue({ data: {
-      success: true, data: { items: [], total: 0 },
-    } })
-    renderSection(<RequestContentDialog requestId='req-cleared' open onOpenChange={() => undefined} />)
-    const dialog = await screen.findByRole('dialog', { name: /^Original Request$/ })
-    expect(await within(dialog).findByText('Original request content is no longer available')).toBeVisible()
+    const get = vi.spyOn(api, 'get').mockResolvedValue({
+      data: {
+        success: true,
+        data: { items: [], total: 0 },
+      },
+    })
+    renderSection(
+      <RequestContentDialog
+        requestId='req-cleared'
+        open
+        onOpenChange={() => undefined}
+      />
+    )
+    const dialog = await screen.findByRole('dialog', {
+      name: /^Original Request$/,
+    })
+    expect(
+      await within(dialog).findByText(
+        'Original request content is no longer available'
+      )
+    ).toBeVisible()
     expect(get).toHaveBeenCalledTimes(1)
   })
 
   it('uses the ordered turn sequence and keeps valid session JSON structured with raw copy', async () => {
     const raw = '{"messages":[{"role":"user","content":"session evidence"}]}'
     const get = vi.spyOn(api, 'get').mockImplementation(async (url) => {
-      if (url === '/api/log/session/session-fixture') return { data: { success: true, data: {
-        turns: [{
-          turn_seq: 7, ref: 'turn-ref', request_id: 'req-turn-7', created_at: 1806451200,
-          status: 'recorded', total_bytes: raw.length, body_sha256: 'body-hash',
-          messages: [{ index: 0, role: 'user', raw_sha256: 'raw-hash', canon_sha256: 'canon-hash', bytes: 16, reused: false }],
-        }], next_cursor: '', has_more: false,
-      } } }
-      if (url === '/api/log/request/turn-ref/raw') return {
-        data: new TextEncoder().encode(raw).buffer, headers: { 'x-content-sha256': 'body-hash' },
-      }
+      if (url === '/api/log/session/session-fixture')
+        return {
+          data: {
+            success: true,
+            data: {
+              turns: [
+                {
+                  turn_seq: 7,
+                  ref: 'turn-ref',
+                  request_id: 'req-turn-7',
+                  created_at: 1806451200,
+                  status: 'recorded',
+                  total_bytes: raw.length,
+                  body_sha256: 'body-hash',
+                  messages: [
+                    {
+                      index: 0,
+                      role: 'user',
+                      raw_sha256: 'raw-hash',
+                      canon_sha256: 'canon-hash',
+                      bytes: 16,
+                      reused: false,
+                    },
+                  ],
+                },
+              ],
+              next_cursor: '',
+              has_more: false,
+            },
+          },
+        }
+      if (url === '/api/log/request/turn-ref/raw')
+        return {
+          data: new TextEncoder().encode(raw).buffer,
+          headers: { 'x-content-sha256': 'body-hash' },
+        }
       throw new Error(`Unexpected GET ${url}`)
     })
-    renderSection(<RequestContentDialog sessionId='session-fixture' open onOpenChange={() => undefined} />)
+    renderSection(
+      <RequestContentDialog
+        sessionId='session-fixture'
+        open
+        onOpenChange={() => undefined}
+      />
+    )
     const user = userEvent.setup()
     await user.click(await screen.findByRole('button', { name: /Turn 7/ }))
     expect(get).toHaveBeenCalledTimes(1)
     await user.click(screen.getByRole('button', { name: /^Original Request/ }))
-    expect(await screen.findByText('session evidence', { exact: true })).toBeVisible()
-    expect(screen.getByRole('button', { name: /^Messages$/ })).toHaveAttribute('aria-pressed', 'true')
+    expect(
+      await screen.findByText('session evidence', { exact: true })
+    ).toBeVisible()
+    expect(screen.getByRole('button', { name: /^Messages$/ })).toHaveAttribute(
+      'aria-pressed',
+      'true'
+    )
     await user.click(screen.getByRole('button', { name: /^JSON tree$/ }))
-    expect(screen.getByRole('button', { name: 'Collapse messages' })).toBeVisible()
+    expect(
+      screen.getByRole('button', { name: 'Collapse messages' })
+    ).toBeVisible()
     await user.click(screen.getByRole('button', { name: /^Raw$/ }))
     expect(screen.getByLabelText('Raw request')).toHaveTextContent(raw)
     expect(get).toHaveBeenCalledTimes(2)
@@ -330,12 +412,16 @@ describe('RequestContentSection', () => {
       )
     )
     expect(await screen.findByText('hello there')).toBeVisible()
-    expect(screen.getByRole('button', { name: 'Copy whole request' })).toBeVisible()
+    expect(
+      screen.getByRole('button', { name: 'Copy whole request' })
+    ).toBeVisible()
   })
 
   it('keeps the collapsed section closed when nothing was retained', () => {
     const get = vi.spyOn(api, 'get')
-    renderSection(<RequestContentSection metadata={{ status: 'not_recorded' }} />)
+    renderSection(
+      <RequestContentSection metadata={{ status: 'not_recorded' }} />
+    )
     expect(screen.getByText('Not recorded')).toBeVisible()
     expect(get).not.toHaveBeenCalled()
   })
@@ -361,9 +447,14 @@ describe('RequestContentSection', () => {
     ).toBeVisible()
     expect(screen.getByRole('button', { name: 'Retry' })).toBeVisible()
     get.mockResolvedValueOnce({
-      data: { success: true, data: {
-        ref: 'raw-2', status: 'recorded', payload: { prompt: 'restored' },
-      } },
+      data: {
+        success: true,
+        data: {
+          ref: 'raw-2',
+          status: 'recorded',
+          payload: { prompt: 'restored' },
+        },
+      },
     })
     await userEvent.click(screen.getByRole('button', { name: 'Retry' }))
     expect(await screen.findByText('restored')).toBeVisible()

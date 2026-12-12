@@ -28,13 +28,16 @@ import {
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { usageLogSchema } from '@/features/usage-logs/data/schema'
 import { api } from '@/lib/api'
 import { useAuthStore } from '@/stores/auth-store'
 
-import { usageLogSchema } from '@/features/usage-logs/data/schema'
-
 import { AuditInterceptionTab } from '../components/audit-interception-tab'
-import type { InterceptionEntry, InterceptionKind, InterceptionsData } from '../types'
+import type {
+  InterceptionEntry,
+  InterceptionKind,
+  InterceptionsData,
+} from '../types'
 
 const clients: QueryClient[] = []
 
@@ -217,9 +220,13 @@ describe('interception log source', () => {
 
   it('keeps filters focused during a pending read without relabelling old rows or counts', async () => {
     const user = userEvent.setup()
-    let resolvePending!: (response: { data: ReturnType<typeof pagePayload> }) => void
+    let resolvePending!: (response: {
+      data: ReturnType<typeof pagePayload>
+    }) => void
     const pending = new Promise<{ data: ReturnType<typeof pagePayload> }>(
-      (resolve) => { resolvePending = resolve }
+      (resolve) => {
+        resolvePending = resolve
+      }
     )
     vi.mocked(api.get).mockImplementation(async (url, config) => {
       if (url !== '/api/security-audit/interceptions') {
@@ -248,7 +255,9 @@ describe('interception log source', () => {
     expect(screen.queryByText('req-blocked')).not.toBeInTheDocument()
     expect(screen.queryByText('120 cases')).not.toBeInTheDocument()
     expect(screen.queryByText('Blocked keyword · 120')).not.toBeInTheDocument()
-    expect(screen.queryByRole('navigation', { name: 'Page' })).not.toBeInTheDocument()
+    expect(
+      screen.queryByRole('navigation', { name: 'Page' })
+    ).not.toBeInTheDocument()
     expect(
       screen.queryByText(
         'The scan stopped at its limit, so the counts cover the newest records only.'
@@ -264,12 +273,16 @@ describe('interception log source', () => {
     })
     expect(await screen.findByText('req-current-filter')).toBeVisible()
     expect(screen.getByText('1 cases')).toBeVisible()
-    expect(screen.queryByRole('status', { name: 'Loading...' })).not.toBeInTheDocument()
+    expect(
+      screen.queryByRole('status', { name: 'Loading...' })
+    ).not.toBeInTheDocument()
   })
 
   it('keeps the filters available when an interception read fails and retries the current query', async () => {
     const user = userEvent.setup()
-    vi.mocked(api.get).mockRejectedValueOnce(new Error('Interception read failed'))
+    vi.mocked(api.get).mockRejectedValueOnce(
+      new Error('Interception read failed')
+    )
     renderTab()
     expect(
       await screen.findByText('Failed to load interception records')
@@ -317,7 +330,9 @@ describe('interception log source', () => {
     await user.click(
       screen.getByRole('button', { name: 'Interception category' })
     )
-    await user.click(await screen.findByRole('option', { name: 'Observed keyword' }))
+    await user.click(
+      await screen.findByRole('option', { name: 'Observed keyword' })
+    )
 
     expect(
       await screen.findByRole('button', {
@@ -397,7 +412,10 @@ describe('interception rendering', () => {
                   request_id: 'req-observed',
                   other: JSON.stringify({
                     admin_info: {
-                      request_content: { ref: 'raw-observed', status: 'recorded' },
+                      request_content: {
+                        ref: 'raw-observed',
+                        status: 'recorded',
+                      },
                     },
                   }),
                 }),
@@ -420,7 +438,9 @@ describe('interception rendering', () => {
               captured_bytes: 80,
               truncated: false,
               payload: {
-                messages: [{ role: 'user', content: 'selected observe request' }],
+                messages: [
+                  { role: 'user', content: 'selected observe request' },
+                ],
               },
             },
           },
@@ -435,7 +455,9 @@ describe('interception rendering', () => {
     const row = request.closest('li')
     expect(request).toHaveAttribute('aria-haspopup', 'dialog')
     expect(
-      within(row as HTMLElement).getByRole('button', { name: 'Copy request ID' })
+      within(row as HTMLElement).getByRole('button', {
+        name: 'Copy request ID',
+      })
     ).toBeVisible()
     expect(vi.mocked(api.get).mock.calls.map(([url]) => url)).toEqual([
       '/api/security-audit/interceptions',
@@ -449,17 +471,19 @@ describe('interception rendering', () => {
     })
     expect(originalRequest).toHaveAttribute('aria-expanded', 'false')
     expect(
-      vi.mocked(api.get).mock.calls.some(([url]) =>
-        url.startsWith('/api/log/request/')
-      )
+      vi
+        .mocked(api.get)
+        .mock.calls.some(([url]) => url.startsWith('/api/log/request/'))
     ).toBe(false)
     await user.click(originalRequest)
     expect(
-      await within(dialog).findByText('selected observe request', { exact: true })
+      await within(dialog).findByText('selected observe request', {
+        exact: true,
+      })
     ).toBeVisible()
-    const lookup = vi.mocked(api.get).mock.calls.find(([url]) =>
-      url.startsWith('/api/log?')
-    )
+    const lookup = vi
+      .mocked(api.get)
+      .mock.calls.find(([url]) => url.startsWith('/api/log?'))
     const params = new URL(lookup?.[0] ?? '', 'http://localhost').searchParams
     expect(params.get('request_id')).toBe('req-observed')
     expect(params.get('match_mode')).toBe('exact')
@@ -488,7 +512,9 @@ describe('interception rendering', () => {
     const dialog = await screen.findByRole('dialog')
 
     expect(
-      within(dialog).getByText('Reading the original request needs log read permission.')
+      within(dialog).getByText(
+        'Reading the original request needs log read permission.'
+      )
     ).toBeVisible()
     expect(
       vi.mocked(api.get).mock.calls.some(([url]) => url.startsWith('/api/log'))
@@ -533,7 +559,9 @@ describe('interception rendering', () => {
     const row = (await screen.findByText('req-error')).closest('li')
     expect(within(row as HTMLElement).getByTitle('Review failed')).toBeVisible()
     expect(within(row as HTMLElement).getByText(/timeout/)).toBeVisible()
-    expect(within(row as HTMLElement).queryByText('Blocked')).not.toBeInTheDocument()
+    expect(
+      within(row as HTMLElement).queryByText('Blocked')
+    ).not.toBeInTheDocument()
     expect(screen.getByText('Review failed · 1')).toBeVisible()
   })
 
@@ -550,9 +578,7 @@ describe('interception rendering', () => {
     await screen.findByText('req-blocked')
 
     expect(screen.getByText('120 cases')).toBeVisible()
-    expect(
-      screen.getByText('118 usage logs were scanned')
-    ).toBeVisible()
+    expect(screen.getByText('118 usage logs were scanned')).toBeVisible()
     expect(screen.getByText('Blocked keyword · 120')).toBeVisible()
   })
 
@@ -566,7 +592,9 @@ describe('interception rendering', () => {
       const page = params?.p === 2 ? 2 : 1
       return {
         data: pagePayload({
-          items: [entry({ request_id: page === 2 ? 'req-page-2' : 'req-page-1' })],
+          items: [
+            entry({ request_id: page === 2 ? 'req-page-2' : 'req-page-1' }),
+          ],
           total: 120,
           page,
           scanned_logs: 118,

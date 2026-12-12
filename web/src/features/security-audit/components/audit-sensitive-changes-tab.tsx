@@ -25,13 +25,11 @@ import { StatusBadge } from '@/components/status-badge'
 import { Button } from '@/components/ui/button'
 import { Combobox } from '@/components/ui/combobox'
 import { Skeleton } from '@/components/ui/skeleton'
+import { PanelWrapper } from '@/features/dashboard/components/ui/panel-wrapper'
 import { formatTimestamp } from '@/lib/format'
 
-import { PanelWrapper } from '@/features/dashboard/components/ui/panel-wrapper'
 import { getSensitiveChanges } from '../api'
-import {
-  sensitiveChangeLabel,
-} from '../lib/labels'
+import { sensitiveChangeLabel } from '../lib/labels'
 import type { SensitiveChangeKind } from '../types'
 import { ChangedSettingsDiff } from './audit-primitives'
 
@@ -78,7 +76,9 @@ export function AuditSensitiveChangesTab(props: {
       options={KINDS.map((value) => ({
         value,
         label:
-          value === 'all' ? t('All change types') : sensitiveChangeLabel(value, t),
+          value === 'all'
+            ? t('All change types')
+            : sensitiveChangeLabel(value, t),
       }))}
     />
   )
@@ -105,7 +105,10 @@ export function AuditSensitiveChangesTab(props: {
     >
       <ul className='divide-y'>
         {changes.map((change) => (
-          <li key={change.event_id} className='min-w-0 space-y-1.5 py-2.5 first:pt-0 last:pb-0'>
+          <li
+            key={change.event_id}
+            className='min-w-0 space-y-1.5 py-2.5 first:pt-0 last:pb-0'
+          >
             <div className='flex min-w-0 flex-wrap items-center justify-between gap-2'>
               <div className='flex min-w-0 flex-wrap items-center gap-2'>
                 <StatusBadge

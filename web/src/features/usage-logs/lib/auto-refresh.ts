@@ -146,7 +146,8 @@ export function newLogRowIds(
   const fresh: number[] = []
   for (const id of currentIds) {
     if (fresh.length >= max || known.has(id)) break
-    if (Number.isSafeInteger(id) && id > 0 && !fresh.includes(id)) fresh.push(id)
+    if (Number.isSafeInteger(id) && id > 0 && !fresh.includes(id))
+      fresh.push(id)
   }
   return fresh
 }

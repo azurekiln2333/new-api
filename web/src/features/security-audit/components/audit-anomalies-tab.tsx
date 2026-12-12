@@ -22,16 +22,12 @@ import { useTranslation } from 'react-i18next'
 import { ErrorState } from '@/components/error-state'
 import { StatusBadge } from '@/components/status-badge'
 import { Skeleton } from '@/components/ui/skeleton'
+import { PanelWrapper } from '@/features/dashboard/components/ui/panel-wrapper'
 import { toIntlLocale } from '@/i18n/languages'
 import { formatNumber, formatTimestamp } from '@/lib/format'
 
-import { PanelWrapper } from '@/features/dashboard/components/ui/panel-wrapper'
 import { getAnomalies } from '../api'
-import {
-  SEVERITY_VARIANTS,
-  anomalyLabel,
-  severityLabel,
-} from '../lib/labels'
+import { SEVERITY_VARIANTS, anomalyLabel, severityLabel } from '../lib/labels'
 import { EvidenceLinks } from './audit-primitives'
 
 /**
@@ -79,7 +75,9 @@ export function AuditAnomaliesTab(props: {
                 variant={SEVERITY_VARIANTS[item.severity] ?? 'neutral'}
                 copyable={false}
               />
-              <span className='text-sm font-medium'>{anomalyLabel(item.kind, t)}</span>
+              <span className='text-sm font-medium'>
+                {anomalyLabel(item.kind, t)}
+              </span>
               <StatusBadge
                 label={t('Open')}
                 variant='warning'
@@ -87,7 +85,8 @@ export function AuditAnomaliesTab(props: {
               />
             </div>
             <p className='text-muted-foreground text-xs'>
-              {formatTimestamp(item.first_seen)} – {formatTimestamp(item.last_seen)}
+              {formatTimestamp(item.first_seen)} –{' '}
+              {formatTimestamp(item.last_seen)}
               {item.username ? ` · ${item.username}` : ''}
               {item.ip ? ` · ${item.ip}` : ''} ·{' '}
               {t('{{count}} events', {

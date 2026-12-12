@@ -36,7 +36,9 @@ describe('audit API contracts', () => {
     const get = vi.spyOn(api, 'get').mockResolvedValue({
       data: { success: true, data: { event_id: 'evt/one' } },
     })
-    await expect(getAuditDetail('evt/one', { includeRaw: true })).resolves.toMatchObject({
+    await expect(
+      getAuditDetail('evt/one', { includeRaw: true })
+    ).resolves.toMatchObject({
       event_id: 'evt/one',
       changed_settings: [],
       raw_request: null,
@@ -68,7 +70,9 @@ describe('audit API contracts', () => {
     const put = vi.spyOn(api, 'put').mockResolvedValue({
       data: { success: true, data: result },
     })
-    await expect(updateAuditRetention(0, 'retention-proof')).resolves.toEqual(result)
+    await expect(updateAuditRetention(0, 'retention-proof')).resolves.toEqual(
+      result
+    )
     expect(put).toHaveBeenCalledExactlyOnceWith(
       '/api/security-audit/settings/retention',
       { retention_days: 0 },
@@ -83,15 +87,23 @@ describe('audit API contracts', () => {
     vi.spyOn(api, 'post').mockResolvedValue({
       data: { success: false, message: 'Verification expired' },
     })
-    await expect(clearAudit('expired-proof')).rejects.toThrow('Verification expired')
+    await expect(clearAudit('expired-proof')).rejects.toThrow(
+      'Verification expired'
+    )
   })
 })
 
 describe('filenameFromDisposition', () => {
   it.each([
-    ['attachment; filename="security-audit-20260904153000.csv"', 'security-audit-20260904153000.csv'],
+    [
+      'attachment; filename="security-audit-20260904153000.csv"',
+      'security-audit-20260904153000.csv',
+    ],
     ["attachment; filename*=UTF-8''security-audit.csv", 'security-audit.csv'],
-    ['attachment; filename=security-audit-20260904153000.ndjson', 'security-audit-20260904153000.ndjson'],
+    [
+      'attachment; filename=security-audit-20260904153000.ndjson',
+      'security-audit-20260904153000.ndjson',
+    ],
   ])('reads %s', (header, expected) => {
     expect(filenameFromDisposition(header)).toBe(expected)
   })

@@ -125,8 +125,8 @@ function splitFindings(plugin: string, findings: RecordedFinding[]) {
   const namesMatchedWords = (finding: RecordedFinding) =>
     Boolean(
       plugin === 'request-filter' &&
-        finding.rule === 'keywords' &&
-        finding.category
+      finding.rule === 'keywords' &&
+      finding.category
     )
   return {
     matchedWords: [
@@ -242,7 +242,9 @@ function RecordEntry(props: {
         <span className='min-w-0 text-xs font-medium break-words'>{name}</span>
         <StatusBadge
           variant='neutral'
-          label={t(REQUEST_PLUGIN_STAGE_LABELS[entry.stage] ?? entry.stage ?? '')}
+          label={t(
+            REQUEST_PLUGIN_STAGE_LABELS[entry.stage] ?? entry.stage ?? ''
+          )}
           size='sm'
           copyable={false}
         />
@@ -534,7 +536,9 @@ export function RequestPluginAdminSteps(props: {
             )}
             <DetailRow
               label={t('Stage')}
-              value={t(REQUEST_PLUGIN_STAGE_LABELS[step.stage] ?? step.stage ?? '')}
+              value={t(
+                REQUEST_PLUGIN_STAGE_LABELS[step.stage] ?? step.stage ?? ''
+              )}
             />
             {step.duration_ms !== undefined && (
               <DetailRow

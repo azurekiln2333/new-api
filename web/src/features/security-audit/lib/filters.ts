@@ -105,7 +105,10 @@ export function buildAuditParams(
   const params: AuditFilters = { ...pagination }
   const timestamps =
     state.range === 'custom'
-      ? { start_timestamp: state.startTimestamp, end_timestamp: state.endTimestamp }
+      ? {
+          start_timestamp: state.startTimestamp,
+          end_timestamp: state.endTimestamp,
+        }
       : resolveRangeTimestamps(state.range, now)
   if (timestamps.start_timestamp !== undefined) {
     params.start_timestamp = timestamps.start_timestamp
@@ -114,7 +117,15 @@ export function buildAuditParams(
     params.end_timestamp = timestamps.end_timestamp
   }
   const text: [
-    'username' | 'actor_email' | 'action' | 'method' | 'category' | 'client_ip' | 'request_id',
+    (
+      | 'username'
+      | 'actor_email'
+      | 'action'
+      | 'method'
+      | 'category'
+      | 'client_ip'
+      | 'request_id'
+    ),
     string | undefined,
   ][] = [
     ['username', state.username],
@@ -148,13 +159,13 @@ export function hasActiveAuditFilters(state: AuditQueryState): boolean {
     state.range !== 'all' ||
     Boolean(
       state.username ||
-        state.actorEmail ||
-        state.action ||
-        state.method ||
-        state.category ||
-        state.success ||
-        state.clientIp ||
-        state.requestId
+      state.actorEmail ||
+      state.action ||
+      state.method ||
+      state.category ||
+      state.success ||
+      state.clientIp ||
+      state.requestId
     )
   )
 }

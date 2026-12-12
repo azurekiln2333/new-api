@@ -105,7 +105,10 @@ describe('flattenJsonTree', () => {
   })
 
   it('walks expanded containers with stable paths', () => {
-    const rows = flattenJsonTree(payload, new Set(['', 'messages', 'messages.0']))
+    const rows = flattenJsonTree(
+      payload,
+      new Set(['', 'messages', 'messages.0'])
+    )
     expect(rows.map((row) => row.path)).toEqual([
       '',
       'model',
@@ -143,7 +146,9 @@ describe('defaultExpandedPaths', () => {
   })
 
   it('opens at most the first 20 array items', () => {
-    const expanded = defaultExpandedPaths(Array.from({ length: 40 }, (_, i) => i))
+    const expanded = defaultExpandedPaths(
+      Array.from({ length: 40 }, (_, i) => i)
+    )
     expect(expanded.size).toBe(21)
   })
 })

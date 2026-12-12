@@ -20,7 +20,10 @@ import { t } from 'i18next'
 
 import { api, getFreshAuthHeaders } from '@/lib/api'
 import { downloadBlob } from '@/lib/download'
-import { createServerError, requireServerSuccess } from '@/lib/server-error-message'
+import {
+  createServerError,
+  requireServerSuccess,
+} from '@/lib/server-error-message'
 
 import type {
   AnomaliesData,
@@ -77,7 +80,8 @@ export async function getAuditDetail(
     }
   )
   const data = requireServerSuccess(response.data).data
-  if (!data) throw createServerError(response.data, t('Failed to load audit record'))
+  if (!data)
+    throw createServerError(response.data, t('Failed to load audit record'))
   return {
     ...data,
     changed_settings: data.changed_settings ?? [],
@@ -136,10 +140,7 @@ export async function getSensitiveChanges(
     `${BASE}/sensitive-changes`,
     { params: options, signal, disableDuplicate: true }
   )
-  const data = unwrap(
-    response.data,
-    t('Failed to load sensitive changes')
-  )
+  const data = unwrap(response.data, t('Failed to load sensitive changes'))
   return {
     changes: data.changes ?? [],
     total: data.total,
@@ -189,10 +190,13 @@ export async function getInterceptions(
 export async function getAuditSettings(
   signal?: AbortSignal
 ): Promise<AuditSettings> {
-  const response = await api.get<ApiEnvelope<AuditSettings>>(`${BASE}/settings`, {
-    signal,
-    disableDuplicate: true,
-  })
+  const response = await api.get<ApiEnvelope<AuditSettings>>(
+    `${BASE}/settings`,
+    {
+      signal,
+      disableDuplicate: true,
+    }
+  )
   return unwrap(response.data, t('Failed to load audit settings'))
 }
 

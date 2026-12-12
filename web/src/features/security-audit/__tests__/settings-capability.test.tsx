@@ -45,7 +45,8 @@ const envelope = (data: unknown) => ({ data: { success: true, data } })
 
 function mockSettings(patch: Partial<typeof settings> = {}) {
   return vi.spyOn(api, 'get').mockImplementation(async (url) => {
-    if (url !== '/api/security-audit/settings') throw new Error(`Unexpected GET ${url}`)
+    if (url !== '/api/security-audit/settings')
+      throw new Error(`Unexpected GET ${url}`)
     return envelope({ ...settings, ...patch })
   })
 }
@@ -85,13 +86,27 @@ describe('settings permissions on the existing controls', () => {
     useAuthStore.getState().auth.setUser({ id: 1, username: 'root', role: 100 })
     const get = mockSettings()
     renderTab()
-    expect(await screen.findByRole('button', { name: 'Save retention' })).toBeEnabled()
-    expect(screen.getByRole('button', { name: 'Clear audit records' })).toBeEnabled()
-    expect(screen.getByRole('spinbutton', { name: 'Retention days' })).toBeEnabled()
-    expect(await screen.findByRole('switch', { name: 'Record client IP address' })).toBeChecked()
-    expect(await screen.findByRole('button', { name: 'Save log settings' })).toBeEnabled()
-    expect(screen.queryByRole('heading', { name: 'Your permissions' })).not.toBeInTheDocument()
-    expect(get.mock.calls.map(([url]) => url)).toEqual(['/api/security-audit/settings'])
+    expect(
+      await screen.findByRole('button', { name: 'Save retention' })
+    ).toBeEnabled()
+    expect(
+      screen.getByRole('button', { name: 'Clear audit records' })
+    ).toBeEnabled()
+    expect(
+      screen.getByRole('spinbutton', { name: 'Retention days' })
+    ).toBeEnabled()
+    expect(
+      await screen.findByRole('switch', { name: 'Record client IP address' })
+    ).toBeChecked()
+    expect(
+      await screen.findByRole('button', { name: 'Save log settings' })
+    ).toBeEnabled()
+    expect(
+      screen.queryByRole('heading', { name: 'Your permissions' })
+    ).not.toBeInTheDocument()
+    expect(get.mock.calls.map(([url]) => url)).toEqual([
+      '/api/security-audit/settings',
+    ])
   })
 
   it('keeps chain and policy readable while disabling root writes for an audit reader', async () => {
@@ -99,16 +114,31 @@ describe('settings permissions on the existing controls', () => {
     const put = vi.spyOn(api, 'put')
     const post = vi.spyOn(api, 'post')
     renderTab()
-    expect(await screen.findByRole('spinbutton', { name: 'Retention days' })).toBeDisabled()
-    expect(screen.getByRole('button', { name: 'Save retention' })).toBeDisabled()
-    expect(screen.getByRole('button', { name: 'Clear audit records' })).toBeDisabled()
+    expect(
+      await screen.findByRole('spinbutton', { name: 'Retention days' })
+    ).toBeDisabled()
+    expect(
+      screen.getByRole('button', { name: 'Save retention' })
+    ).toBeDisabled()
+    expect(
+      screen.getByRole('button', { name: 'Clear audit records' })
+    ).toBeDisabled()
     expect(screen.getByText('10 / 10')).toBeVisible()
-    expect(screen.getByText('Logs do not keep the caller IP. This is a site policy, not a user preference.'))
-      .toBeVisible()
+    expect(
+      screen.getByText(
+        'Logs do not keep the caller IP. This is a site policy, not a user preference.'
+      )
+    ).toBeVisible()
     expect(screen.queryByRole('switch')).not.toBeInTheDocument()
-    expect(screen.queryByRole('heading', { name: 'Your permissions' })).not.toBeInTheDocument()
-    await userEvent.click(screen.getByRole('button', { name: 'Save retention' }))
-    await userEvent.click(screen.getByRole('button', { name: 'Clear audit records' }))
+    expect(
+      screen.queryByRole('heading', { name: 'Your permissions' })
+    ).not.toBeInTheDocument()
+    await userEvent.click(
+      screen.getByRole('button', { name: 'Save retention' })
+    )
+    await userEvent.click(
+      screen.getByRole('button', { name: 'Clear audit records' })
+    )
     expect(put).not.toHaveBeenCalled()
     expect(post).not.toHaveBeenCalled()
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
@@ -118,38 +148,65 @@ describe('settings permissions on the existing controls', () => {
 describe('settings read states', () => {
   it('holds the controls behind an observable loading state until settings arrive', async () => {
     let complete: ((value: ReturnType<typeof envelope>) => void) | undefined
-    vi.spyOn(api, 'get').mockImplementation(() => new Promise<ReturnType<typeof envelope>>((resolve) => {
-      complete = resolve
-    }))
+    vi.spyOn(api, 'get').mockImplementation(
+      () =>
+        new Promise<ReturnType<typeof envelope>>((resolve) => {
+          complete = resolve
+        })
+    )
     renderTab()
-    expect(screen.getByRole('status', { name: 'Settings' })).toHaveAttribute('aria-busy', 'true')
-    expect(screen.queryByRole('button', { name: 'Save retention' })).not.toBeInTheDocument()
+    expect(screen.getByRole('status', { name: 'Settings' })).toHaveAttribute(
+      'aria-busy',
+      'true'
+    )
+    expect(
+      screen.queryByRole('button', { name: 'Save retention' })
+    ).not.toBeInTheDocument()
     await act(async () => complete?.(envelope(settings)))
     expect(await screen.findByText('10 / 10')).toBeVisible()
   })
 
   it.each([
     ['missing chain', { ...settings, chain: undefined }],
-    ['missing chain counts', { ...settings, chain: { ...settings.chain, verified_rows: undefined } }],
-    ['invalid retention range', { ...settings, retention_days: 40, retention_max_days: 30 }],
-  ])('rejects a successful response with %s instead of crashing or showing defaults', async (_name, data) => {
-    vi.spyOn(api, 'get').mockResolvedValue(envelope(data))
-    renderTab()
-    expect(await screen.findByText('Failed to load audit settings')).toBeVisible()
-    expect(screen.queryByRole('spinbutton', { name: 'Retention days' })).not.toBeInTheDocument()
-    expect(screen.queryByText(/Verified/)).not.toBeInTheDocument()
-  })
+    [
+      'missing chain counts',
+      { ...settings, chain: { ...settings.chain, verified_rows: undefined } },
+    ],
+    [
+      'invalid retention range',
+      { ...settings, retention_days: 40, retention_max_days: 30 },
+    ],
+  ])(
+    'rejects a successful response with %s instead of crashing or showing defaults',
+    async (_name, data) => {
+      vi.spyOn(api, 'get').mockResolvedValue(envelope(data))
+      renderTab()
+      expect(
+        await screen.findByText('Failed to load audit settings')
+      ).toBeVisible()
+      expect(
+        screen.queryByRole('spinbutton', { name: 'Retention days' })
+      ).not.toBeInTheDocument()
+      expect(screen.queryByText(/Verified/)).not.toBeInTheDocument()
+    }
+  )
 
   it('retries a failed read instead of substituting default settings', async () => {
     vi.spyOn(api, 'get')
       .mockRejectedValueOnce(new Error('Settings unavailable'))
       .mockResolvedValue(envelope(settings))
     renderTab()
-    expect(await screen.findByText('Failed to load audit settings')).toBeVisible()
+    expect(
+      await screen.findByText('Failed to load audit settings')
+    ).toBeVisible()
     expect(screen.queryByRole('spinbutton')).not.toBeInTheDocument()
     await userEvent.click(screen.getByRole('button', { name: 'Retry' }))
-    expect(await screen.findByRole('spinbutton', { name: 'Retention days' })).toHaveValue(30)
-    expect(screen.queryByText('Failed to load audit settings')).not.toBeInTheDocument()
+    expect(
+      await screen.findByRole('spinbutton', { name: 'Retention days' })
+    ).toHaveValue(30)
+    expect(
+      screen.queryByText('Failed to load audit settings')
+    ).not.toBeInTheDocument()
   })
 })
 
@@ -157,25 +214,35 @@ describe('canonical IP policy composition', () => {
   it('saves only the canonical IP option through the shared log settings form', async () => {
     useAuthStore.getState().auth.setUser({ id: 1, username: 'root', role: 100 })
     let recordIpEnabled = false
-    const get = vi.spyOn(api, 'get').mockImplementation(async () =>
-      envelope({ ...settings, record_ip_enabled: recordIpEnabled })
-    )
+    const get = vi
+      .spyOn(api, 'get')
+      .mockImplementation(async () =>
+        envelope({ ...settings, record_ip_enabled: recordIpEnabled })
+      )
     const put = vi.spyOn(api, 'put').mockImplementation(async () => {
       recordIpEnabled = true
       return envelope(null)
     })
     renderTab()
-    const toggle = await screen.findByRole('switch', { name: 'Record client IP address' })
+    const toggle = await screen.findByRole('switch', {
+      name: 'Record client IP address',
+    })
     expect(toggle).not.toBeChecked()
     await userEvent.click(toggle)
-    await userEvent.click(screen.getByRole('button', { name: 'Save log settings' }))
-    await waitFor(() => expect(put).toHaveBeenCalledExactlyOnceWith(
-      '/api/option/batch',
-      { options: [{ key: 'log_setting.record_ip_enabled', value: true }] }
-    ))
+    await userEvent.click(
+      screen.getByRole('button', { name: 'Save log settings' })
+    )
+    await waitFor(() =>
+      expect(put).toHaveBeenCalledExactlyOnceWith('/api/option/batch', {
+        options: [{ key: 'log_setting.record_ip_enabled', value: true }],
+      })
+    )
     await waitFor(() => expect(get.mock.calls).toHaveLength(2))
-    expect(await screen.findByText('Logs keep the caller IP of each request. This is a site policy, not a user preference.'))
-      .toBeVisible()
+    expect(
+      await screen.findByText(
+        'Logs keep the caller IP of each request. This is a site policy, not a user preference.'
+      )
+    ).toBeVisible()
   })
 
   it('keeps an older response without the IP projection default-on without fetching the root option store', async () => {
@@ -183,8 +250,13 @@ describe('canonical IP policy composition', () => {
     delete older.record_ip_enabled
     const get = vi.spyOn(api, 'get').mockResolvedValue(envelope(older))
     renderTab()
-    expect(await screen.findByText('Logs keep the caller IP of each request. This is a site policy, not a user preference.'))
-      .toBeVisible()
-    expect(get.mock.calls.map(([url]) => url)).toEqual(['/api/security-audit/settings'])
+    expect(
+      await screen.findByText(
+        'Logs keep the caller IP of each request. This is a site policy, not a user preference.'
+      )
+    ).toBeVisible()
+    expect(get.mock.calls.map(([url]) => url)).toEqual([
+      '/api/security-audit/settings',
+    ])
   })
 })

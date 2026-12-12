@@ -33,8 +33,8 @@ import fr from '@/i18n/locales/fr.json'
 import ja from '@/i18n/locales/ja.json'
 import ru from '@/i18n/locales/ru.json'
 import viLocale from '@/i18n/locales/vi.json'
-import zh from '@/i18n/locales/zh.json'
 import zhTW from '@/i18n/locales/zh-TW.json'
+import zh from '@/i18n/locales/zh.json'
 
 import type { UsageLog } from '../../data/schema'
 import type {

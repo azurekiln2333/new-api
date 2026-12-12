@@ -30,8 +30,8 @@ import {
   CollapsibleContent,
   CollapsibleTrigger,
 } from '@/components/ui/collapsible'
-import { hasPermission } from '@/lib/admin-permissions'
 import { toIntlLocale } from '@/i18n/languages'
+import { hasPermission } from '@/lib/admin-permissions'
 import { formatBytes, formatNumber, formatTimestamp } from '@/lib/format'
 import { ROLE } from '@/lib/roles'
 import { requireServerSuccess } from '@/lib/server-error-message'
@@ -39,10 +39,7 @@ import { useAuthStore } from '@/stores/auth-store'
 
 import { getAllLogs, getLogRequestSession } from '../../api'
 import { parseLogOther } from '../../lib/format'
-import type {
-  RequestContentMetadata,
-  RequestSessionTurn,
-} from '../../types'
+import type { RequestContentMetadata, RequestSessionTurn } from '../../types'
 import { RequestPluginAdminSteps } from '../request-plugin-record'
 import { RequestContentSection } from './request-content-section'
 
@@ -52,15 +49,23 @@ interface RequestLogLink {
 }
 
 /** Request IDs resolve through the authorized log projection; they are not refs. */
-async function requestLogLink(requestId: string, signal?: AbortSignal): Promise<RequestLogLink | null> {
-  const response = requireServerSuccess(await getAllLogs({
-    request_id: requestId,
-    match_mode: 'exact',
-    p: 1,
-    page_size: 1,
-  }, signal))
-  const row = response.data?.items.find((item) =>
-    'request_id' in item && item.request_id === requestId
+async function requestLogLink(
+  requestId: string,
+  signal?: AbortSignal
+): Promise<RequestLogLink | null> {
+  const response = requireServerSuccess(
+    await getAllLogs(
+      {
+        request_id: requestId,
+        match_mode: 'exact',
+        p: 1,
+        page_size: 1,
+      },
+      signal
+    )
+  )
+  const row = response.data?.items.find(
+    (item) => 'request_id' in item && item.request_id === requestId
   )
   if (!row || !('other' in row) || !('model_name' in row)) return null
   const other = parseLogOther(row.other)
@@ -85,7 +90,8 @@ export function RequestContentDialog(props: {
 }) {
   const { t } = useTranslation()
   const user = useAuthStore((state) => state.auth.user)
-  const canRead = !!user && user.role >= ROLE.ADMIN && hasPermission(user, 'log', 'read')
+  const canRead =
+    !!user && user.role >= ROLE.ADMIN && hasPermission(user, 'log', 'read')
   const request = useQuery({
     queryKey: ['request-content-link', user?.id, props.requestId],
     queryFn: ({ signal }) => requestLogLink(props.requestId ?? '', signal),
@@ -145,10 +151,15 @@ export function RequestContentDialog(props: {
         />
       )}
       {canRead && !props.sessionId && request.isSuccess && !request.data && (
-        <EmptyState title={t('Original request content is no longer available')} className='min-h-40' />
+        <EmptyState
+          title={t('Original request content is no longer available')}
+          className='min-h-40'
+        />
       )}
-      {canRead && !props.sessionId && request.data && (
-        request.data.metadata.status === 'invalid' ? (
+      {canRead &&
+        !props.sessionId &&
+        request.data &&
+        (request.data.metadata.status === 'invalid' ? (
           <RequestContentSection
             key={`${props.requestId}:${request.data.metadata.ref}`}
             metadata={request.data.metadata}
@@ -161,8 +172,7 @@ export function RequestContentDialog(props: {
             metadata={request.data.metadata}
             summary={request.data.summary}
           />
-        )
-      )}
+        ))}
       {canRead && props.sessionId && !session.isPending && !session.isError && (
         <div className='min-w-0 space-y-2'>
           {contextTurns.length > 0 && (
@@ -175,9 +185,13 @@ export function RequestContentDialog(props: {
               ))}
             </section>
           )}
-          {turns.length ? turns.map((turn) => (
-            <SessionTurn key={`${turn.turn_seq}:${turn.ref}`} turn={turn} />
-          )) : <EmptyState title={t('No session turns')} className='min-h-40' />}
+          {turns.length ? (
+            turns.map((turn) => (
+              <SessionTurn key={`${turn.turn_seq}:${turn.ref}`} turn={turn} />
+            ))
+          ) : (
+            <EmptyState title={t('No session turns')} className='min-h-40' />
+          )}
           {session.hasNextPage && (
             <Button
               type='button'
@@ -213,27 +227,47 @@ function SessionTurn(props: { turn: RequestSessionTurn }) {
     <Collapsible
       open={open}
       onOpenChange={setOpen}
-      className='min-w-0 rounded-lg border bg-card'
+      className='bg-card min-w-0 rounded-lg border'
     >
       <CollapsibleTrigger className='flex w-full min-w-0 flex-wrap items-center gap-2 p-2 text-start text-xs'>
-        <span className='font-medium'>{t('Turn')} {formatNumber(turn.turn_seq, locale)}</span>
-        <span className='text-muted-foreground font-mono'>{turn.request_id}</span>
-        <span className='text-muted-foreground'>{formatTimestamp(turn.created_at)}</span>
-        <span className='text-muted-foreground'>{formatBytes(byteCount, locale)}</span>
+        <span className='font-medium'>
+          {t('Turn')} {formatNumber(turn.turn_seq, locale)}
+        </span>
+        <span className='text-muted-foreground font-mono'>
+          {turn.request_id}
+        </span>
+        <span className='text-muted-foreground'>
+          {formatTimestamp(turn.created_at)}
+        </span>
+        <span className='text-muted-foreground'>
+          {formatBytes(byteCount, locale)}
+        </span>
         <span className='ms-auto'>{open ? t('Collapse') : t('Expand')}</span>
       </CollapsibleTrigger>
       <CollapsibleContent className='min-w-0 space-y-2 border-t p-2'>
         <p className='text-muted-foreground text-xs'>
           {t('{{count}} messages', { count: turn.messages.length })}
-          {' · '}{t('Status')}: {turn.status}
+          {' · '}
+          {t('Status')}: {turn.status}
         </p>
         {!!turn.messages.length && (
           <ul className='space-y-1'>
             {turn.messages.map((message) => (
-              <li key={message.index} className='flex min-w-0 items-center gap-2 text-xs'>
-                <span className='shrink-0 font-mono'>#{message.index} {message.role || t('Unknown role')}</span>
-                <span className='text-muted-foreground min-w-0 truncate font-mono'>{message.canon_sha256}</span>
-                {message.reused && <span className='text-muted-foreground shrink-0'>{t('Reused')}</span>}
+              <li
+                key={message.index}
+                className='flex min-w-0 items-center gap-2 text-xs'
+              >
+                <span className='shrink-0 font-mono'>
+                  #{message.index} {message.role || t('Unknown role')}
+                </span>
+                <span className='text-muted-foreground min-w-0 truncate font-mono'>
+                  {message.canon_sha256}
+                </span>
+                {message.reused && (
+                  <span className='text-muted-foreground shrink-0'>
+                    {t('Reused')}
+                  </span>
+                )}
               </li>
             ))}
           </ul>

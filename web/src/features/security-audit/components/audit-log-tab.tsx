@@ -31,13 +31,13 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
-
 import {
   SecureVerificationDialog,
   useSecureVerification,
 } from '@/features/auth/secure-verification'
-import { buildAuditParams, isValidAuditRange } from '../lib/filters'
+
 import { exportAudit, getAuditList } from '../api'
+import { buildAuditParams, isValidAuditRange } from '../lib/filters'
 import type { AuditQueryState } from '../lib/filters'
 import { AuditDetailDialog } from './audit-detail-dialog'
 import { useAuditColumns } from './audit-log-columns'
@@ -49,7 +49,9 @@ const EMPTY_ROWS: never[] = []
  * The audit log tab: a server-filtered, server-paginated table plus an
  * on-demand detail dialog and a proof-gated export of the current filter.
  */
-export function AuditLogTab(props: { onOpenDetail?: (eventId: string) => void } = {}) {
+export function AuditLogTab(
+  props: { onOpenDetail?: (eventId: string) => void } = {}
+) {
   const { t } = useTranslation()
   const queryClient = useQueryClient()
   const [draft, setDraft] = useState<AuditQueryState>({ range: 'all' })
@@ -73,10 +75,13 @@ export function AuditLogTab(props: { onOpenDetail?: (eventId: string) => void } 
   })
 
   const onOpenDetail = props.onOpenDetail
-  const openDetail = useCallback((eventId: string) => {
-    if (onOpenDetail) onOpenDetail(eventId)
-    else setDetailId(eventId)
-  }, [onOpenDetail])
+  const openDetail = useCallback(
+    (eventId: string) => {
+      if (onOpenDetail) onOpenDetail(eventId)
+      else setDetailId(eventId)
+    },
+    [onOpenDetail]
+  )
   const columns = useAuditColumns(openDetail)
   const rows = query.data?.items ?? EMPTY_ROWS
   const { table } = useDataTable({
@@ -145,7 +150,9 @@ export function AuditLogTab(props: { onOpenDetail?: (eventId: string) => void } 
     <div className='flex h-full min-h-0 flex-col gap-2'>
       <AuditLogFilters
         draft={draft}
-        onChange={(patch) => setDraft((previous) => ({ ...previous, ...patch }))}
+        onChange={(patch) =>
+          setDraft((previous) => ({ ...previous, ...patch }))
+        }
         onSearch={search}
         onReset={reset}
         searching={query.isFetching}
@@ -190,7 +197,11 @@ export function AuditLogTab(props: { onOpenDetail?: (eventId: string) => void } 
         <Alert variant='destructive'>
           <AlertDescription className='flex items-center justify-between gap-2'>
             <span>{t('Failed to load audit records')}</span>
-            <Button size='sm' variant='outline' onClick={() => void query.refetch()}>
+            <Button
+              size='sm'
+              variant='outline'
+              onClick={() => void query.refetch()}
+            >
               {t('Retry')}
             </Button>
           </AlertDescription>
@@ -202,7 +213,9 @@ export function AuditLogTab(props: { onOpenDetail?: (eventId: string) => void } 
         isLoading={query.isPending}
         isFetching={query.isFetching}
         emptyTitle={
-          query.isError ? t('Failed to load audit records') : t('No audit records')
+          query.isError
+            ? t('Failed to load audit records')
+            : t('No audit records')
         }
         className='h-auto min-h-0 flex-1'
         applyHeaderSize

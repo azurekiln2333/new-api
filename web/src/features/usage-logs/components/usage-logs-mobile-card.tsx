@@ -369,7 +369,9 @@ export function UsageLogsMobileList<TData>({
 
         return (
           <div
-            key={logCategory === 'common' ? (row.original as UsageLog).id : row.id}
+            key={
+              logCategory === 'common' ? (row.original as UsageLog).id : row.id
+            }
             className={cn(
               rowClassName,
               logCategory === 'common' &&

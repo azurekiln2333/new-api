@@ -134,8 +134,7 @@ export function LogSettingsSection(props: LogSettingsSectionProps) {
           props.defaultValues['log_setting.request_content_capacity_bytes'],
         request_content_max_bytes:
           props.defaultValues['log_setting.request_content_max_bytes'],
-        record_ip_enabled:
-          props.defaultValues['log_setting.record_ip_enabled'],
+        record_ip_enabled: props.defaultValues['log_setting.record_ip_enabled'],
       },
       system_task_setting: {
         retention_days:
@@ -384,9 +383,7 @@ export function LogSettingsSection(props: LogSettingsSectionProps) {
                     name='log_setting.retention_days'
                     render={({ field }) => (
                       <FormItem>
-                        <FormLabel>
-                          {t('Usage log retention (days)')}
-                        </FormLabel>
+                        <FormLabel>{t('Usage log retention (days)')}</FormLabel>
                         <FormControl>
                           <Input
                             type='number'
@@ -482,9 +479,7 @@ export function LogSettingsSection(props: LogSettingsSectionProps) {
                           onChange={(event) => {
                             const gb = event.target.valueAsNumber
                             if (Number.isFinite(gb)) {
-                              field.onChange(
-                                gb < 0 ? -1 : Math.round(gb * 1e9)
-                              )
+                              field.onChange(gb < 0 ? -1 : Math.round(gb * 1e9))
                             }
                           }}
                         />

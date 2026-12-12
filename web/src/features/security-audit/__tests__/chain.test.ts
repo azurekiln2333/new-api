@@ -57,7 +57,11 @@ describe('resolveChainStatus', () => {
   it('reports a broken chain from a missing tail', () => {
     expect(
       resolveChainStatus(
-        chain({ verifiable: false, missing_to_seq: 12, broken_at_event_id: 'evt-1' })
+        chain({
+          verifiable: false,
+          missing_to_seq: 12,
+          broken_at_event_id: 'evt-1',
+        })
       )
     ).toMatchObject({ state: 'broken', missingToSeq: 12 })
   })

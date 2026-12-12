@@ -18,9 +18,9 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { useTranslation } from 'react-i18next'
 
+import { CopyButton } from '@/components/copy-button'
 import { StatusBadge } from '@/components/status-badge'
 import { Button } from '@/components/ui/button'
-import { CopyButton } from '@/components/copy-button'
 import { toIntlLocale } from '@/i18n/languages'
 import { formatNumber, formatTimestampRelative } from '@/lib/format'
 
@@ -93,13 +93,17 @@ export function RelativeTime(props: { timestamp?: number }) {
   const { i18n } = useTranslation()
   const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
   if (!props.timestamp) return <span>—</span>
-  return <span>{formatTimestampRelative(props.timestamp, 'seconds', locale)}</span>
+  return (
+    <span>{formatTimestampRelative(props.timestamp, 'seconds', locale)}</span>
+  )
 }
 
 export function CountValue(props: { value: number | null | undefined }) {
   const { i18n } = useTranslation()
   const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
-  return <span className='tabular-nums'>{formatNumber(props.value, locale)}</span>
+  return (
+    <span className='tabular-nums'>{formatNumber(props.value, locale)}</span>
+  )
 }
 
 export function EmptyPanel(props: { message: string }) {

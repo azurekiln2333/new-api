@@ -130,7 +130,9 @@ describe('hasActiveAuditFilters', () => {
   it('reports the default state as unfiltered and any set field as filtered', () => {
     expect(hasActiveAuditFilters(DEFAULT_AUDIT_QUERY)).toBe(false)
     expect(hasActiveAuditFilters({ range: '1h' })).toBe(true)
-    expect(hasActiveAuditFilters({ range: 'all', requestId: 'req-1' })).toBe(true)
+    expect(hasActiveAuditFilters({ range: 'all', requestId: 'req-1' })).toBe(
+      true
+    )
     expect(hasActiveAuditFilters({ range: 'all', success: 'false' })).toBe(true)
     expect(hasActiveAuditFilters({ range: 'all', username: '   ' })).toBe(true)
   })

@@ -44,7 +44,9 @@ describe('log auto-refresh policy', () => {
   it('is off by default, so an unattended console never polls', () => {
     expect(DEFAULT_LOG_AUTO_REFRESH).toBe(LOG_AUTO_REFRESH_OPTIONS.OFF)
     expect(logAutoRefreshInterval(LOG_AUTO_REFRESH_OPTIONS.OFF)).toBe(false)
-    expect(readLogAutoRefresh(memoryStorage())).toBe(LOG_AUTO_REFRESH_OPTIONS.OFF)
+    expect(readLogAutoRefresh(memoryStorage())).toBe(
+      LOG_AUTO_REFRESH_OPTIONS.OFF
+    )
     expect(readLogAutoRefresh(null)).toBe(LOG_AUTO_REFRESH_OPTIONS.OFF)
   })
 
@@ -97,11 +99,7 @@ describe('log auto-refresh policy', () => {
     }
     expect(shouldPollLogs(allowed)).toBe(true)
 
-    for (const guard of [
-      'enabled',
-      'visible',
-      'firstPage',
-    ] as const) {
+    for (const guard of ['enabled', 'visible', 'firstPage'] as const) {
       expect(shouldPollLogs({ ...allowed, [guard]: false })).toBe(false)
     }
     expect(shouldPollLogs({ ...allowed, dialogOpen: true })).toBe(false)
@@ -114,8 +112,11 @@ describe('log auto-refresh policy', () => {
     expect(newLogRowIds([5, 4], [7, 6, 5, 4])).toEqual([7, 6])
     // Reordered or older rows at the tail are not newly arrived log entries.
     expect(newLogRowIds([5, 4], [4, 5, 6])).toEqual([])
-    expect(newLogRowIds([1], Array.from({ length: 30 }, (_, i) => 100 - i))).toHaveLength(
-      20
-    )
+    expect(
+      newLogRowIds(
+        [1],
+        Array.from({ length: 30 }, (_, i) => 100 - i)
+      )
+    ).toHaveLength(20)
   })
 })

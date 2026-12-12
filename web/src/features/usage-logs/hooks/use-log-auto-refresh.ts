@@ -16,7 +16,13 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from 'react'
 
 import {
   logAutoRefreshInterval,
@@ -51,7 +57,9 @@ export interface LogAutoRefreshState {
 }
 
 /** Poll only the visible first page; fence results against query/interval changes. */
-export function useLogAutoRefresh(input: LogAutoRefreshInput): LogAutoRefreshState {
+export function useLogAutoRefresh(
+  input: LogAutoRefreshInput
+): LogAutoRefreshState {
   const [state, setState] = useState(() => ({
     viewKey: input.viewKey,
     option: input.option,
@@ -91,7 +99,8 @@ export function useLogAutoRefresh(input: LogAutoRefreshInput): LogAutoRefreshSta
   }, [input.viewKey, input.option])
   // Only an explicitly successful interval poll compares and emits arrivals.
   useEffect(() => {
-    if (baseline.current.viewKey !== input.viewKey || input.rowIds === null) return
+    if (baseline.current.viewKey !== input.viewKey || input.rowIds === null)
+      return
     if (!inFlight.current) baseline.current.ids = input.rowIds
   }, [input.rowIds, input.viewKey])
 
@@ -100,7 +109,13 @@ export function useLogAutoRefresh(input: LogAutoRefreshInput): LogAutoRefreshSta
     if (interval === false) return
     const timer = setInterval(() => {
       const current = latest.current
-      if (!shouldPollLogs(current) || current.fetching || current.rowIds === null || inFlight.current) return
+      if (
+        !shouldPollLogs(current) ||
+        current.fetching ||
+        current.rowIds === null ||
+        inFlight.current
+      )
+        return
       const startedGeneration = generation.current
       // Snapshot the last settled page before the fetch. Manual/focus reads
       // between ticks become the baseline rather than belated arrivals.
@@ -113,10 +128,12 @@ export function useLogAutoRefresh(input: LogAutoRefreshInput): LogAutoRefreshSta
           const returned = await current.refetch()
           if (generation.current !== startedGeneration) return
           const visible = latest.current
-          const fresh = returned && !visible.reducedMotion && shouldPollLogs(visible)
-            ? newLogRowIds(before, returned)
-            : []
-          if (returned) baseline.current = { viewKey: visible.viewKey, ids: returned }
+          const fresh =
+            returned && !visible.reducedMotion && shouldPollLogs(visible)
+              ? newLogRowIds(before, returned)
+              : []
+          if (returned)
+            baseline.current = { viewKey: visible.viewKey, ids: returned }
           setState((previous) => ({
             ...previous,
             failed: false,
@@ -128,7 +145,10 @@ export function useLogAutoRefresh(input: LogAutoRefreshInput): LogAutoRefreshSta
           if (fresh.length > 0) {
             rowTimer.current = setTimeout(() => {
               rowTimer.current = null
-              setState((previous) => ({ ...previous, newRowIds: EMPTY_ROW_IDS }))
+              setState((previous) => ({
+                ...previous,
+                newRowIds: EMPTY_ROW_IDS,
+              }))
             }, LOG_NEW_ROW_HIGHLIGHT_MS)
           }
         } catch {
@@ -153,14 +173,16 @@ export function useLogAutoRefresh(input: LogAutoRefreshInput): LogAutoRefreshSta
   const clearNewRows = useCallback(() => {
     setState((previous) => ({ ...previous, newRowIds: EMPTY_ROW_IDS }))
   }, [])
-  const currentView = state.viewKey === input.viewKey && state.option === input.option
+  const currentView =
+    state.viewKey === input.viewKey && state.option === input.option
   return {
     refreshing: currentView && state.refreshing,
     lastRefreshAt: currentView ? state.lastRefreshAt : 0,
     failed: currentView && state.failed,
-    newRowIds: currentView && !input.reducedMotion && shouldPollLogs(input)
-      ? state.newRowIds
-      : EMPTY_ROW_IDS,
+    newRowIds:
+      currentView && !input.reducedMotion && shouldPollLogs(input)
+        ? state.newRowIds
+        : EMPTY_ROW_IDS,
     clearNewRows,
   }
 }

@@ -24,12 +24,16 @@ import { useTranslation } from 'react-i18next'
 import { SectionPageLayout } from '@/components/layout'
 import { StatusBadge } from '@/components/status-badge'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
-import { ADMIN_PERMISSION_ACTIONS, ADMIN_PERMISSION_RESOURCES, hasPermission } from '@/lib/admin-permissions'
+import { RequestContentDialog } from '@/features/usage-logs/components/dialogs/request-content-dialog'
+import {
+  ADMIN_PERMISSION_ACTIONS,
+  ADMIN_PERMISSION_RESOURCES,
+  hasPermission,
+} from '@/lib/admin-permissions'
 import { ROLE } from '@/lib/roles'
 import { useAuthStore } from '@/stores/auth-store'
 
 import { getAuditSummary } from './api'
-import { RequestContentDialog } from '@/features/usage-logs/components/dialogs/request-content-dialog'
 import { AuditAnomaliesTab } from './components/audit-anomalies-tab'
 import { AuditAuthenticationTab } from './components/audit-authentication-tab'
 import { AuditDetailDialog } from './components/audit-detail-dialog'
@@ -65,10 +69,12 @@ export interface SecurityAuditSearch {
   event_id?: string
 }
 
-export function SecurityAuditPage(props: {
-  search?: SecurityAuditSearch
-  onSearchChange?: (patch: Partial<SecurityAuditSearch>) => void
-} = {}) {
+export function SecurityAuditPage(
+  props: {
+    search?: SecurityAuditSearch
+    onSearchChange?: (patch: Partial<SecurityAuditSearch>) => void
+  } = {}
+) {
   const { t } = useTranslation()
   const user = useAuthStore((state) => state.auth.user)
   const canRead =
@@ -83,10 +89,18 @@ export function SecurityAuditPage(props: {
   const [localDetailId, setLocalDetailId] = useState<string | null>(null)
   const tab = props.search?.tab ?? localTab
   const detailId = props.search?.event_id ?? localDetailId
-  const openDetail = useCallback((eventId: string) => {
-    setLocalDetailId(eventId)
-    props.onSearchChange?.({ tab: 'logs', event_id: eventId, request_id: undefined, session_id: undefined })
-  }, [props.onSearchChange])
+  const openDetail = useCallback(
+    (eventId: string) => {
+      setLocalDetailId(eventId)
+      props.onSearchChange?.({
+        tab: 'logs',
+        event_id: eventId,
+        request_id: undefined,
+        session_id: undefined,
+      })
+    },
+    [props.onSearchChange]
+  )
   const summary = useQuery({
     queryKey: ['security-audit-summary'],
     queryFn: ({ signal }) => getAuditSummary(signal),
@@ -203,7 +217,11 @@ export function SecurityAuditPage(props: {
         sessionId={props.search?.session_id}
         open={!!(props.search?.request_id || props.search?.session_id)}
         onOpenChange={(open) => {
-          if (!open) props.onSearchChange?.({ request_id: undefined, session_id: undefined })
+          if (!open)
+            props.onSearchChange?.({
+              request_id: undefined,
+              session_id: undefined,
+            })
         }}
       />
     </SectionPageLayout>

@@ -24,23 +24,19 @@ import { toast } from 'sonner'
 
 import { ConfirmDialog } from '@/components/confirm-dialog'
 import { ErrorState } from '@/components/error-state'
+import { LoadingState } from '@/components/loading-state'
+import { Button } from '@/components/ui/button'
+import { Input } from '@/components/ui/input'
 import {
   SecureVerificationDialog,
   useSecureVerification,
 } from '@/features/auth/secure-verification'
-import { Button } from '@/components/ui/button'
-import { Input } from '@/components/ui/input'
-import { LoadingState } from '@/components/loading-state'
-import { formatNumber } from '@/lib/format'
 import { toIntlLocale } from '@/i18n/languages'
+import { formatNumber } from '@/lib/format'
 import { ROLE } from '@/lib/roles'
 import { useAuthStore } from '@/stores/auth-store'
 
-import {
-  clearAudit,
-  getAuditSettings,
-  updateAuditRetention,
-} from '../api'
+import { clearAudit, getAuditSettings, updateAuditRetention } from '../api'
 import { resolveChainStatus } from '../lib/chain'
 import { chainReasonLabel } from '../lib/labels'
 import type { AuditSettings } from '../types'
@@ -63,9 +59,7 @@ type ValidatedAuditSettings = Omit<AuditSettings, 'record_ip_enabled'> & {
   record_ip_enabled?: boolean
 }
 
-function isAuditSettings(
-  value: unknown
-): value is ValidatedAuditSettings {
+function isAuditSettings(value: unknown): value is ValidatedAuditSettings {
   if (!isRecord(value) || !isRecord(value.chain)) return false
   const chain = value.chain
   return (
@@ -178,7 +172,9 @@ export function AuditSettingsTab() {
       await queryClient.invalidateQueries({ queryKey: ['security-audit-logs'] })
     } catch (error) {
       toast.error(
-        error instanceof Error ? error.message : t('Failed to update audit retention')
+        error instanceof Error
+          ? error.message
+          : t('Failed to update audit retention')
       )
     } finally {
       setSaving(false)
@@ -203,7 +199,9 @@ export function AuditSettingsTab() {
       await queryClient.invalidateQueries()
     } catch (error) {
       toast.error(
-        error instanceof Error ? error.message : t('Failed to clear audit records')
+        error instanceof Error
+          ? error.message
+          : t('Failed to clear audit records')
       )
     } finally {
       setClearing(false)
@@ -214,9 +212,11 @@ export function AuditSettingsTab() {
     <div className='space-y-3'>
       {/* The projection defaults to ON, so an older response without the
           field keeps the documented default instead of reading as disabled. */}
-      <AuditIpRecordingPolicy recordIpEnabled={settings.record_ip_enabled !== false} />
+      <AuditIpRecordingPolicy
+        recordIpEnabled={settings.record_ip_enabled !== false}
+      />
 
-      <section className='rounded-xl border bg-card p-3 sm:p-4'>
+      <section className='bg-card rounded-xl border p-3 sm:p-4'>
         <h3 className='text-sm font-semibold'>{t('Retention')}</h3>
         <p className='text-muted-foreground mt-1 text-xs'>
           {t(
@@ -264,7 +264,7 @@ export function AuditSettingsTab() {
         )}
       </section>
 
-      <section className='rounded-xl border bg-card p-3 sm:p-4'>
+      <section className='bg-card rounded-xl border p-3 sm:p-4'>
         <h3 className='flex items-center gap-2 text-sm font-semibold'>
           {t('Audit chain')}
           <ChainStatusBadge chain={chain} />
@@ -316,7 +316,7 @@ export function AuditSettingsTab() {
         )}
       </section>
 
-      <section className='border-destructive/40 rounded-xl border bg-card p-3 sm:p-4'>
+      <section className='border-destructive/40 bg-card rounded-xl border p-3 sm:p-4'>
         <h3 className='text-destructive flex items-center gap-1.5 text-sm font-semibold'>
           <ShieldX className='size-4' />
           {t('Clear audit records')}
@@ -386,4 +386,3 @@ function ChainRow(props: { label: string; value: string }) {
     </div>
   )
 }
-

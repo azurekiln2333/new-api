@@ -30,8 +30,8 @@ import {
   CollapsibleTrigger,
 } from '@/components/ui/collapsible'
 import { IconBadge } from '@/components/ui/icon-badge'
-import { hasPermission } from '@/lib/admin-permissions'
 import { toIntlLocale } from '@/i18n/languages'
+import { hasPermission } from '@/lib/admin-permissions'
 import { formatBytes } from '@/lib/format'
 import { ROLE } from '@/lib/roles'
 import { getServerErrorStatus } from '@/lib/server-error-message'
@@ -57,7 +57,8 @@ export function RequestContentSection(props: RequestContentSectionProps) {
   const { t, i18n } = useTranslation()
   const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
   const user = useAuthStore((state) => state.auth.user)
-  const canRead = !!user && user.role >= ROLE.ADMIN && hasPermission(user, 'log', 'read')
+  const canRead =
+    !!user && user.role >= ROLE.ADMIN && hasPermission(user, 'log', 'read')
   const [query, setQuery] = useState('')
   const [open, setOpen] = useState(false)
   const metadata = props.metadata
@@ -75,9 +76,11 @@ export function RequestContentSection(props: RequestContentSectionProps) {
   })
   const detail = !props.rawOnly && request.isSuccess ? request.data : undefined
   const status = detail?.status ?? metadata?.status ?? 'not_recorded'
-  const shouldReadRaw = canRead && open && !!metadata?.ref && (
-    props.rawOnly || status === 'invalid'
-  )
+  const shouldReadRaw =
+    canRead &&
+    open &&
+    !!metadata?.ref &&
+    (props.rawOnly || status === 'invalid')
   const raw = useQuery({
     queryKey: ['log-request-content-raw', user?.id, metadata?.ref],
     queryFn: ({ signal }) => getLogRequestRaw(metadata?.ref ?? '', signal),
@@ -105,16 +108,28 @@ export function RequestContentSection(props: RequestContentSectionProps) {
   const failed = shouldReadRaw ? raw.isError : request.isError
   let body: ReactNode = null
   if (!canRead) {
-    body = <p className='text-muted-foreground py-2 text-xs'>{t('Reading the original request needs log read permission.')}</p>
+    body = (
+      <p className='text-muted-foreground py-2 text-xs'>
+        {t('Reading the original request needs log read permission.')}
+      </p>
+    )
   } else if (loading) {
-    body = <LoadingState inline size='sm' message={t('Loading original request content...')} />
+    body = (
+      <LoadingState
+        inline
+        size='sm'
+        message={t('Loading original request content...')}
+      />
+    )
   } else if (failed) {
     body = (
       <ErrorState
         className='min-h-0 py-3'
-        title={getServerErrorStatus(raw.error ?? request.error) === 404
-          ? t('Original request content is no longer available')
-          : t('Failed to load original request content')}
+        title={
+          getServerErrorStatus(raw.error ?? request.error) === 404
+            ? t('Original request content is no longer available')
+            : t('Failed to load original request content')
+        }
         onRetry={() => void (shouldReadRaw ? raw.refetch() : request.refetch())}
       />
     )
@@ -125,30 +140,58 @@ export function RequestContentSection(props: RequestContentSectionProps) {
         rawText={raw.data?.text}
         rawOnly={payload === null}
         capturedBytes={capturedBytes}
-        truncated={status === 'truncated' || detail?.truncated || metadata?.truncated}
+        truncated={
+          status === 'truncated' || detail?.truncated || metadata?.truncated
+        }
         query={query}
         onQueryChange={setQuery}
         summary={props.summary}
       />
     )
   } else if (detail) {
-    body = <ErrorState className='min-h-0 py-3' title={t('Failed to load original request content')} onRetry={() => void request.refetch()} />
+    body = (
+      <ErrorState
+        className='min-h-0 py-3'
+        title={t('Failed to load original request content')}
+        onRetry={() => void request.refetch()}
+      />
+    )
   }
 
   return (
-    <Collapsible open={open} onOpenChange={setOpen} className='min-w-0 space-y-1.5'>
+    <Collapsible
+      open={open}
+      onOpenChange={setOpen}
+      className='min-w-0 space-y-1.5'
+    >
       <CollapsibleTrigger className='group flex w-full cursor-pointer items-center gap-1.5 text-xs font-semibold'>
-        <IconBadge tone='chart-3' size='xs'><FileText aria-hidden='true' /></IconBadge>
+        <IconBadge tone='chart-3' size='xs'>
+          <FileText aria-hidden='true' />
+        </IconBadge>
         <span className='min-w-0 truncate'>{t('Original Request')}</span>
         <span className='text-muted-foreground text-xs font-normal'>
           {t(getRequestContentStatusLabel(status))}
         </span>
-        <ChevronDown aria-hidden='true' className='text-muted-foreground ms-auto size-3.5 shrink-0 transition-transform group-aria-expanded:rotate-180' />
+        <ChevronDown
+          aria-hidden='true'
+          className='text-muted-foreground ms-auto size-3.5 shrink-0 transition-transform group-aria-expanded:rotate-180'
+        />
       </CollapsibleTrigger>
       <CollapsibleContent className='bg-muted/30 min-w-0 space-y-2 overflow-hidden rounded-md border p-2.5 max-sm:p-2'>
         <div className='flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1'>
-          <StatusBadge label={t(getRequestContentStatusLabel(status))} variant={status === 'recorded' ? 'success' : 'neutral'} size='sm' copyable={false} />
-          {capturedBytes > 0 && <span className='text-muted-foreground text-xs tabular-nums'>{t('{{size}} stored', { size: formatBytes(capturedBytes, locale) })}</span>}
+          <StatusBadge
+            label={t(getRequestContentStatusLabel(status))}
+            variant={status === 'recorded' ? 'success' : 'neutral'}
+            size='sm'
+            copyable={false}
+          />
+          {capturedBytes > 0 && (
+            <span className='text-muted-foreground text-xs tabular-nums'>
+              {t('{{size}} stored', {
+                size: formatBytes(capturedBytes, locale),
+              })}
+            </span>
+          )}
         </div>
         {body}
       </CollapsibleContent>

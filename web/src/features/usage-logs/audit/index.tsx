@@ -36,34 +36,35 @@ import { AuditLogViewer } from './components/audit-log-viewer'
 export function AuditLogs() {
   const { t } = useTranslation()
   const user = useAuthStore((state) => state.auth.user)
-  const canReadAll = !!user && user.role >= ROLE.ADMIN && hasPermission(user, 'audit', 'read')
+  const canReadAll =
+    !!user && user.role >= ROLE.ADMIN && hasPermission(user, 'audit', 'read')
   return (
     <SectionPageLayout fixedContent>
       <SectionPageLayout.Title>{t('Audit Logs')}</SectionPageLayout.Title>
       <SectionPageLayout.Content>
         {canReadAll ? (
-        <div className='flex h-full items-center justify-center'>
-          <div className='max-w-lg space-y-3 text-center'>
-            <IconBadge tone='chart-1' size='lg' className='mx-auto'>
-              <ClipboardList />
-            </IconBadge>
-            <h3 className='text-base font-semibold'>
-              {t('Audit logs moved to the security audit center')}
-            </h3>
-            <p className='text-muted-foreground text-sm'>
-              {t(
-                'The security audit center shows the same audit records, with authentication, sensitive change, anomaly and retention views.'
-              )}
-            </p>
-            <Link
-              to='/security-audit'
-              className='text-primary inline-flex items-center gap-1 text-sm font-medium underline-offset-4 hover:underline'
-            >
-              {t('Open security audit')}
-              <ArrowRight className='size-3.5' />
-            </Link>
+          <div className='flex h-full items-center justify-center'>
+            <div className='max-w-lg space-y-3 text-center'>
+              <IconBadge tone='chart-1' size='lg' className='mx-auto'>
+                <ClipboardList />
+              </IconBadge>
+              <h3 className='text-base font-semibold'>
+                {t('Audit logs moved to the security audit center')}
+              </h3>
+              <p className='text-muted-foreground text-sm'>
+                {t(
+                  'The security audit center shows the same audit records, with authentication, sensitive change, anomaly and retention views.'
+                )}
+              </p>
+              <Link
+                to='/security-audit'
+                className='text-primary inline-flex items-center gap-1 text-sm font-medium underline-offset-4 hover:underline'
+              >
+                {t('Open security audit')}
+                <ArrowRight className='size-3.5' />
+              </Link>
+            </div>
           </div>
-        </div>
         ) : (
           <AuditLogViewer key={user?.id} scope='self' />
         )}

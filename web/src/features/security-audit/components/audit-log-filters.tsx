@@ -189,7 +189,10 @@ export function AuditLogFilters(props: AuditLogFiltersProps) {
         </div>
       )}
       <div className='flex flex-wrap items-center justify-between gap-2'>
-        <p role={props.invalidRange ? 'alert' : undefined} className='text-destructive text-xs'>
+        <p
+          role={props.invalidRange ? 'alert' : undefined}
+          className='text-destructive text-xs'
+        >
           {props.invalidRange ? t('End time must be after start time') : null}
         </p>
         <div className='ms-auto flex items-center gap-1.5'>

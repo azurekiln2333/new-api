@@ -29,7 +29,9 @@ import {
 
 const ONE_MINUTE = 60_000
 
-function input(overrides: Partial<LogAutoRefreshInput> = {}): LogAutoRefreshInput {
+function input(
+  overrides: Partial<LogAutoRefreshInput> = {}
+): LogAutoRefreshInput {
   return {
     enabled: true,
     visible: true,
@@ -44,10 +46,14 @@ function input(overrides: Partial<LogAutoRefreshInput> = {}): LogAutoRefreshInpu
 }
 
 async function tick(ms = ONE_MINUTE) {
-  await act(async () => { await vi.advanceTimersByTimeAsync(ms) })
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(ms)
+  })
 }
 
-beforeEach(() => { vi.useFakeTimers() })
+beforeEach(() => {
+  vi.useFakeTimers()
+})
 afterEach(() => {
   cleanup()
   vi.useRealTimers()
@@ -77,37 +83,52 @@ describe('useLogAutoRefresh', () => {
     { name: 'an open details dialog', guard: { dialogOpen: true } },
     { name: 'a running query fetch', guard: { fetching: true } },
     { name: 'initial or placeholder data', guard: { rowIds: null } },
-  ])('pauses for $name and resumes when the guard clears', async ({ guard }) => {
-    const props = input()
-    const { rerender } = renderHook(useLogAutoRefresh, {
-      initialProps: { ...props, ...guard },
-    })
-    await tick(3 * ONE_MINUTE)
-    expect(props.refetch).not.toHaveBeenCalled()
-    rerender(props)
-    await tick()
-    expect(props.refetch).toHaveBeenCalledTimes(1)
-  })
+  ])(
+    'pauses for $name and resumes when the guard clears',
+    async ({ guard }) => {
+      const props = input()
+      const { rerender } = renderHook(useLogAutoRefresh, {
+        initialProps: { ...props, ...guard },
+      })
+      await tick(3 * ONE_MINUTE)
+      expect(props.refetch).not.toHaveBeenCalled()
+      rerender(props)
+      await tick()
+      expect(props.refetch).toHaveBeenCalledTimes(1)
+    }
+  )
 
   it('does not overlap a slow poll with later timer ticks', async () => {
     let release: ((ids: number[]) => void) | undefined
-    const refetch = vi.fn(() => new Promise<number[]>((resolve) => { release = resolve }))
-    const { result } = renderHook(useLogAutoRefresh, { initialProps: input({ refetch }) })
+    const refetch = vi.fn(
+      () =>
+        new Promise<number[]>((resolve) => {
+          release = resolve
+        })
+    )
+    const { result } = renderHook(useLogAutoRefresh, {
+      initialProps: input({ refetch }),
+    })
     await tick()
     expect(result.current.refreshing).toBe(true)
     await tick(3 * ONE_MINUTE)
     expect(refetch).toHaveBeenCalledTimes(1)
-    await act(async () => { release?.([3, 2, 1]) })
+    await act(async () => {
+      release?.([3, 2, 1])
+    })
     expect(result.current.refreshing).toBe(false)
     await tick()
     expect(refetch).toHaveBeenCalledTimes(2)
   })
 
   it('reports failure briefly, preserves the baseline, and retries successfully', async () => {
-    const refetch = vi.fn<LogAutoRefreshInput['refetch']>()
+    const refetch = vi
+      .fn<LogAutoRefreshInput['refetch']>()
       .mockRejectedValueOnce(new Error('network down'))
       .mockResolvedValue([9, 3, 2, 1])
-    const { result } = renderHook(useLogAutoRefresh, { initialProps: input({ refetch }) })
+    const { result } = renderHook(useLogAutoRefresh, {
+      initialProps: input({ refetch }),
+    })
     await tick()
     expect(result.current.failed).toBe(true)
     expect(result.current.refreshing).toBe(false)
@@ -140,7 +161,9 @@ describe('useLogAutoRefresh', () => {
 
   it('clears the marker immediately when navigating to a different query', async () => {
     const props = input({ refetch: vi.fn(async () => [9, 3, 2, 1]) })
-    const { result, rerender } = renderHook(useLogAutoRefresh, { initialProps: props })
+    const { result, rerender } = renderHook(useLogAutoRefresh, {
+      initialProps: props,
+    })
     await tick()
     expect([...result.current.newRowIds]).toEqual([9])
     rerender({ ...props, viewKey: 'filtered:20', rowIds: [20] })
@@ -148,8 +171,13 @@ describe('useLogAutoRefresh', () => {
   })
 
   it('adopts initial and manually refreshed rows without animating them later', async () => {
-    const props = input({ rowIds: null, refetch: vi.fn(async () => [9, 3, 2, 1]) })
-    const { result, rerender } = renderHook(useLogAutoRefresh, { initialProps: props })
+    const props = input({
+      rowIds: null,
+      refetch: vi.fn(async () => [9, 3, 2, 1]),
+    })
+    const { result, rerender } = renderHook(useLogAutoRefresh, {
+      initialProps: props,
+    })
     rerender({ ...props, rowIds: [3, 2, 1] })
     rerender({ ...props, rowIds: [9, 3, 2, 1] })
     await tick()
@@ -158,13 +186,22 @@ describe('useLogAutoRefresh', () => {
 
   it('does not infer response additions from an unrelated render', async () => {
     let release: (() => void) | undefined
-    const props = input({ refetch: vi.fn(() => new Promise<undefined>((resolve) => {
-      release = () => resolve(undefined)
-    })) })
-    const { result, rerender } = renderHook(useLogAutoRefresh, { initialProps: props })
+    const props = input({
+      refetch: vi.fn(
+        () =>
+          new Promise<undefined>((resolve) => {
+            release = () => resolve(undefined)
+          })
+      ),
+    })
+    const { result, rerender } = renderHook(useLogAutoRefresh, {
+      initialProps: props,
+    })
     await tick()
     rerender({ ...props, rowIds: [9, 3, 2, 1] })
-    await act(async () => { release?.() })
+    await act(async () => {
+      release?.()
+    })
     expect(result.current.newRowIds.size).toBe(0)
   })
 
@@ -172,13 +209,22 @@ describe('useLogAutoRefresh', () => {
     'drops markers and rejects the old response after changing identity to %s',
     async (viewKey) => {
       let release: ((ids: number[]) => void) | undefined
-      const props = input({ refetch: vi.fn(() => new Promise<number[]>((resolve) => {
-        release = resolve
-      })) })
-      const { result, rerender } = renderHook(useLogAutoRefresh, { initialProps: props })
+      const props = input({
+        refetch: vi.fn(
+          () =>
+            new Promise<number[]>((resolve) => {
+              release = resolve
+            })
+        ),
+      })
+      const { result, rerender } = renderHook(useLogAutoRefresh, {
+        initialProps: props,
+      })
       await tick()
       rerender({ ...props, viewKey, rowIds: [20] })
-      await act(async () => { release?.([9, 3, 2, 1]) })
+      await act(async () => {
+        release?.([9, 3, 2, 1])
+      })
       expect(result.current.newRowIds.size).toBe(0)
       expect(result.current.lastRefreshAt).toBe(0)
       expect(result.current.failed).toBe(false)
@@ -187,30 +233,55 @@ describe('useLogAutoRefresh', () => {
 
   it('fences a response even if navigation returns to the original query key', async () => {
     let release: ((ids: number[]) => void) | undefined
-    const props = input({ refetch: vi.fn(() => new Promise<number[]>((resolve) => { release = resolve })) })
-    const { result, rerender } = renderHook(useLogAutoRefresh, { initialProps: props })
+    const props = input({
+      refetch: vi.fn(
+        () =>
+          new Promise<number[]>((resolve) => {
+            release = resolve
+          })
+      ),
+    })
+    const { result, rerender } = renderHook(useLogAutoRefresh, {
+      initialProps: props,
+    })
     await tick()
     rerender({ ...props, viewKey: 'other-filter', rowIds: [20] })
     rerender(props)
-    await act(async () => { release?.([9, 3, 2, 1]) })
+    await act(async () => {
+      release?.([9, 3, 2, 1])
+    })
     expect(result.current.newRowIds.size).toBe(0)
     expect(result.current.lastRefreshAt).toBe(0)
   })
 
   it('does not report an old-query failure or an off-interval result', async () => {
     let reject: ((error: Error) => void) | undefined
-    const props = input({ refetch: vi.fn(() => new Promise<number[]>((_resolve, fail) => { reject = fail })) })
-    const { result, rerender } = renderHook(useLogAutoRefresh, { initialProps: props })
+    const props = input({
+      refetch: vi.fn(
+        () =>
+          new Promise<number[]>((_resolve, fail) => {
+            reject = fail
+          })
+      ),
+    })
+    const { result, rerender } = renderHook(useLogAutoRefresh, {
+      initialProps: props,
+    })
     await tick()
     rerender({ ...props, option: LOG_AUTO_REFRESH_OPTIONS.OFF })
     expect(result.current.refreshing).toBe(false)
-    await act(async () => { reject?.(new Error('old failure')) })
+    await act(async () => {
+      reject?.(new Error('old failure'))
+    })
     expect(result.current.failed).toBe(false)
     expect(result.current.lastRefreshAt).toBe(0)
   })
 
   it('refreshes data without animation when reduced motion is enabled', async () => {
-    const props = input({ reducedMotion: true, refetch: vi.fn(async () => [9, 3, 2, 1]) })
+    const props = input({
+      reducedMotion: true,
+      refetch: vi.fn(async () => [9, 3, 2, 1]),
+    })
     const { result } = renderHook(useLogAutoRefresh, { initialProps: props })
     await tick()
     expect(props.refetch).toHaveBeenCalledTimes(1)
@@ -220,11 +291,20 @@ describe('useLogAutoRefresh', () => {
 
   it('cleans up on unmount, including a response which settles afterwards', async () => {
     let release: ((ids: number[]) => void) | undefined
-    const props = input({ refetch: vi.fn(() => new Promise<number[]>((resolve) => { release = resolve })) })
+    const props = input({
+      refetch: vi.fn(
+        () =>
+          new Promise<number[]>((resolve) => {
+            release = resolve
+          })
+      ),
+    })
     const { unmount } = renderHook(useLogAutoRefresh, { initialProps: props })
     await tick()
     unmount()
-    await act(async () => { release?.([9, 3, 2, 1]) })
+    await act(async () => {
+      release?.([9, 3, 2, 1])
+    })
     await tick(5 * ONE_MINUTE)
     expect(props.refetch).toHaveBeenCalledTimes(1)
     expect(vi.getTimerCount()).toBe(0)

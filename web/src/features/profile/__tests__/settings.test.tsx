@@ -379,12 +379,12 @@ describe('user settings saves across profile and security', () => {
       data: { success: false, message: 'Unavailable' },
     })
     const put = vi.spyOn(api, 'put')
-    expect(
-      await updateUserSettings({ quota_warning_threshold: 2500 })
-    ).toEqual({
-      success: false,
-      message: 'Unavailable',
-    })
+    expect(await updateUserSettings({ quota_warning_threshold: 2500 })).toEqual(
+      {
+        success: false,
+        message: 'Unavailable',
+      }
+    )
     expect(put).not.toHaveBeenCalled()
   })
 
@@ -395,12 +395,12 @@ describe('user settings saves across profile and security', () => {
     vi.spyOn(api, 'put').mockResolvedValue({
       data: { success: false, message: 'Save failed' },
     })
-    expect(
-      await updateUserSettings({ quota_warning_threshold: 2500 })
-    ).toEqual({
-      success: false,
-      message: 'Save failed',
-    })
+    expect(await updateUserSettings({ quota_warning_threshold: 2500 })).toEqual(
+      {
+        success: false,
+        message: 'Save failed',
+      }
+    )
   })
 
   it('saving a stale notification form keeps the notification edits and sends no IP field', async () => {

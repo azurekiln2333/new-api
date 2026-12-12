@@ -213,7 +213,7 @@ export function AuditInterceptionTab() {
         <EmptyPanel message={t('No interception records in this period')} />
       )}
       {query.isSuccess && items.length > 0 && (
-        <ul className='divide-y rounded-xl border bg-card'>
+        <ul className='bg-card divide-y rounded-xl border'>
           {items.map((item, index) => (
             <InterceptionRow
               // One request can hold several hits across retries and stages, so
@@ -375,7 +375,9 @@ function InterceptionRow(props: {
       </dl>
       {item.categories?.length ? (
         <p className='mt-1 flex min-w-0 flex-wrap items-center gap-1 text-xs'>
-          <span className='text-muted-foreground'>{t('Matched category')}:</span>
+          <span className='text-muted-foreground'>
+            {t('Matched category')}:
+          </span>
           {item.categories.map((category) => (
             <StatusBadge
               key={category}
@@ -392,7 +394,7 @@ function InterceptionRow(props: {
         </p>
       ) : null}
       {item.error_class ? (
-        <p className='mt-1 font-mono text-xs break-words text-muted-foreground'>
+        <p className='text-muted-foreground mt-1 font-mono text-xs break-words'>
           {t('Error')}: {item.error_class}
         </p>
       ) : null}

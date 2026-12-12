@@ -45,7 +45,7 @@ export function AuditIpRecordingPolicy(props: { recordIpEnabled: boolean }) {
   const isRoot = role >= ROLE.SUPER_ADMIN
 
   return (
-    <section className='space-y-2 rounded-xl border bg-card p-3 sm:p-4'>
+    <section className='bg-card space-y-2 rounded-xl border p-3 sm:p-4'>
       <div className='flex min-w-0 flex-wrap items-start justify-between gap-2'>
         <div className='min-w-0 space-y-1'>
           <h3 className='flex items-center gap-2 text-sm font-semibold'>

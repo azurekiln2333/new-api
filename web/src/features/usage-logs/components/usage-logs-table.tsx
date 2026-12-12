@@ -67,6 +67,7 @@ import {
   useUsageLogsContext,
   type LogsViewAccess,
 } from './usage-logs-provider'
+
 import '../usage-logs.css'
 
 const route = getRouteApi('/_authenticated/usage-logs/$section')
@@ -261,26 +262,29 @@ export function UsageLogsTable({ logCategory }: UsageLogsTableProps) {
   // Use the existing observer and complete query key. A failed silent poll
   // returns its cached page to React Query (preventing a global error toast),
   // then reports that same failure to the hook's quiet status indicator.
-  const refreshLogs = useCallback(async (silent = false) => {
-    const attempt: { queryHash: string; error?: unknown } = {
-      queryHash: hashKey(logsQueryKey),
-    }
-    if (silent) silentPoll.current = attempt
-    let result
-    try {
-      result = await refetch({ cancelRefetch: false })
-    } finally {
-      if (silent && silentPoll.current === attempt) silentPoll.current = null
-    }
-    if ('error' in attempt) throw attempt.error
-    if (result.isError) {
-      const failure = result.error ?? new Error(t('Failed to load logs'))
-      if (silent) throw failure
-      handleServerError(failure, t('Failed to load logs'))
+  const refreshLogs = useCallback(
+    async (silent = false) => {
+      const attempt: { queryHash: string; error?: unknown } = {
+        queryHash: hashKey(logsQueryKey),
+      }
+      if (silent) silentPoll.current = attempt
+      let result
+      try {
+        result = await refetch({ cancelRefetch: false })
+      } finally {
+        if (silent && silentPoll.current === attempt) silentPoll.current = null
+      }
+      if ('error' in attempt) throw attempt.error
+      if (result.isError) {
+        const failure = result.error ?? new Error(t('Failed to load logs'))
+        if (silent) throw failure
+        handleServerError(failure, t('Failed to load logs'))
+        return result.data?.items?.map((log) => log.id)
+      }
       return result.data?.items?.map((log) => log.id)
-    }
-    return result.data?.items?.map((log) => log.id)
-  }, [logsQueryKey, refetch, t])
+    },
+    [logsQueryKey, refetch, t]
+  )
   const pollLogs = useCallback(() => refreshLogs(true), [refreshLogs])
   const { newRowIds, failed: autoRefreshFailed } = useLogAutoRefresh({
     option: logCategory === 'common' ? autoRefresh : 'off',
@@ -473,7 +477,9 @@ export function UsageLogsTable({ logCategory }: UsageLogsTableProps) {
                   isCommon &&
                     'focus-visible:ring-ring cursor-pointer focus-visible:ring-2 focus-visible:ring-inset focus-visible:outline-none',
                   tintClass,
-                  logId != null && newRowIds.has(logId) && 'usage-log-row-arrive'
+                  logId != null &&
+                    newRowIds.has(logId) &&
+                    'usage-log-row-arrive'
                 )}
                 data-usage-log-id={logId}
                 tabIndex={isCommon ? 0 : undefined}

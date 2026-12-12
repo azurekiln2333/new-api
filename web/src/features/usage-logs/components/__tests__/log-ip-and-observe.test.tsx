@@ -97,7 +97,9 @@ function ColumnFixture(props: {
 function renderColumn(props: Parameters<typeof ColumnFixture>[0]) {
   return render(
     <QueryClientProvider
-      client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}
+      client={
+        new QueryClient({ defaultOptions: { queries: { retry: false } } })
+      }
     >
       <UsageLogsProvider>
         <ColumnFixture {...props} />
@@ -113,7 +115,9 @@ function renderMobileCard(props: {
 }) {
   window.localStorage.setItem(
     MOBILE_LOG_VIEW_STORAGE_KEY,
-    props.view === 'card' ? MOBILE_LOG_VIEW_MODES.CARD : MOBILE_LOG_VIEW_MODES.COMPACT
+    props.view === 'card'
+      ? MOBILE_LOG_VIEW_MODES.CARD
+      : MOBILE_LOG_VIEW_MODES.COMPACT
   )
   function Fixture() {
     const columns = useCommonLogsColumns(props.admin ?? true, false)
@@ -126,7 +130,9 @@ function renderMobileCard(props: {
   }
   return render(
     <QueryClientProvider
-      client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}
+      client={
+        new QueryClient({ defaultOptions: { queries: { retry: false } } })
+      }
     >
       <UsageLogsProvider>
         <Fixture />
@@ -206,7 +212,9 @@ describe('D7 IP in the general usage log list', () => {
     await renderLogTable([{ ...log, ip: '' }])
     const row = screen.getByRole('row', { name: 'Log Details #1' })
     const ipColumn = screen.getByRole('columnheader', { name: /^IP$/ })
-    const cellIndex = Array.from(ipColumn.parentElement!.children).indexOf(ipColumn)
+    const cellIndex = Array.from(ipColumn.parentElement!.children).indexOf(
+      ipColumn
+    )
     expect(within(row).getAllByRole('cell')[cellIndex]).toHaveTextContent('—')
     expect(within(row).queryByText('203.0.113.9')).not.toBeInTheDocument()
   })
@@ -236,9 +244,7 @@ describe('D7 IP in the general usage log list', () => {
   it('keeps the IP column first-class without replacing the details entry', async () => {
     const row = await renderLogTable()
     expect(within(row).getByText('203.0.113.9')).toBeVisible()
-    expect(
-      within(row).getByTitle('Click to view full details')
-    ).toBeVisible()
+    expect(within(row).getByTitle('Click to view full details')).toBeVisible()
   })
 })
 

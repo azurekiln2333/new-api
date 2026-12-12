@@ -60,10 +60,11 @@ export function getRequestContentStatusLabel(status?: string): string {
 export function canLoadRequestContent(
   metadata: RequestContentMetadata | undefined
 ): metadata is RequestContentMetadata & { ref: string } {
-  return !!metadata?.ref && (
-    !metadata.status ||
-    RETRIEVABLE_STATUSES.has(metadata.status) ||
-    metadata.status === 'invalid'
+  return (
+    !!metadata?.ref &&
+    (!metadata.status ||
+      RETRIEVABLE_STATUSES.has(metadata.status) ||
+      metadata.status === 'invalid')
   )
 }
 

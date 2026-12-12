@@ -17,32 +17,34 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { useQuery } from '@tanstack/react-query'
-import { ArrowUpRight, Cpu, ListOrdered, ShieldCheck, ShieldOff } from 'lucide-react'
+import {
+  ArrowUpRight,
+  Cpu,
+  ListOrdered,
+  ShieldCheck,
+  ShieldOff,
+} from 'lucide-react'
 import type { ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { ErrorState } from '@/components/error-state'
 import { StatusBadge } from '@/components/status-badge'
-import {
-  Alert,
-  AlertAction,
-  AlertDescription,
-} from '@/components/ui/alert'
+import { Alert, AlertAction, AlertDescription } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import { Skeleton } from '@/components/ui/skeleton'
-import { PluginIcon } from '@/features/task-plugins/components/plugin-icon'
 import { listRequestPluginInstances } from '@/features/task-plugins/api'
+import { PluginIcon } from '@/features/task-plugins/components/plugin-icon'
 import { REQUEST_PLUGIN_INSTANCES_QUERY_KEY } from '@/features/task-plugins/lib/request-plugins'
 import type { RequestPluginInstance } from '@/features/task-plugins/types'
 import { toIntlLocale } from '@/i18n/languages'
 import { api } from '@/lib/api'
 import { formatNumber } from '@/lib/format'
 import { resolveLocalizedText } from '@/lib/localized-text'
+import { ROLE } from '@/lib/roles'
 import {
   getServerErrorStatus,
   requireServerSuccess,
 } from '@/lib/server-error-message'
-import { ROLE } from '@/lib/roles'
 import { useAuthStore } from '@/stores/auth-store'
 
 import type { ApiEnvelope } from '../types'
@@ -271,7 +273,7 @@ export function AuditRiskControlTab() {
 
   return (
     <div className='space-y-3'>
-      <section className='rounded-xl border bg-card p-3 sm:p-4'>
+      <section className='bg-card rounded-xl border p-3 sm:p-4'>
         <div className='flex min-w-0 flex-wrap items-start justify-between gap-2'>
           <div className='min-w-0 space-y-1'>
             <h3 className='flex items-center gap-1.5 text-sm font-semibold'>
@@ -307,7 +309,11 @@ export function AuditRiskControlTab() {
       </section>
 
       {instancesQuery.isPending && (
-        <div role='status' aria-label={t('Request processing')} aria-busy='true'>
+        <div
+          role='status'
+          aria-label={t('Request processing')}
+          aria-busy='true'
+        >
           <Skeleton className='h-72 w-full rounded-xl' />
         </div>
       )}
@@ -325,7 +331,7 @@ export function AuditRiskControlTab() {
         />
       )}
       {instancesQuery.isSuccess && relevant.length > 0 && (
-        <ul className='divide-y rounded-xl border bg-card'>
+        <ul className='bg-card divide-y rounded-xl border'>
           {relevant.map((instance) => (
             <InstanceRow
               key={instance.id}
@@ -373,13 +379,16 @@ export function AuditRiskControlTab() {
         <section
           role='region'
           aria-label={t('Background review runtime')}
-          className='rounded-xl border bg-card p-3 sm:p-4'
+          className='bg-card rounded-xl border p-3 sm:p-4'
         >
           <h3 className='flex items-center gap-1.5 text-sm font-semibold'>
             <Cpu className='size-4' />
             {t('Background review runtime')}
           </h3>
-          <RuntimePanelState label={t('Background review runtime')} query={runtimeQuery}>
+          <RuntimePanelState
+            label={t('Background review runtime')}
+            query={runtimeQuery}
+          >
             {runtime && (
               <>
                 <div className='mt-2 flex flex-wrap items-center gap-1.5'>
@@ -410,7 +419,10 @@ export function AuditRiskControlTab() {
                   <RuntimeRow
                     label={t('Workers')}
                     value={t('{{active}} of {{total}}', {
-                      active: formatNumber(runtime.queue.workers_active, locale),
+                      active: formatNumber(
+                        runtime.queue.workers_active,
+                        locale
+                      ),
                       total: formatNumber(runtime.queue.workers_total, locale),
                     })}
                   />
@@ -428,7 +440,7 @@ export function AuditRiskControlTab() {
         <section
           role='region'
           aria-label={t('Automatic ban')}
-          className='rounded-xl border bg-card p-3 sm:p-4'
+          className='bg-card rounded-xl border p-3 sm:p-4'
         >
           <h3 className='flex items-center gap-1.5 text-sm font-semibold'>
             <ShieldOff className='size-4' />
@@ -469,12 +481,16 @@ export function AuditRiskControlTab() {
 
       <SuspicionPanel runtime={runtime} locale={locale} query={runtimeQuery} />
 
-      <RecordRetentionPanel runtime={runtime} locale={locale} query={runtimeQuery} />
+      <RecordRetentionPanel
+        runtime={runtime}
+        locale={locale}
+        query={runtimeQuery}
+      />
 
       <section
         role='region'
         aria-label={t('Banned accounts')}
-        className='rounded-xl border bg-card p-3 sm:p-4'
+        className='bg-card rounded-xl border p-3 sm:p-4'
       >
         <h3 className='flex items-center gap-1.5 text-sm font-semibold'>
           <ListOrdered className='size-4' />
@@ -530,7 +546,8 @@ function InstanceRow(props: {
     props.instance.plugin
   let scope = t('Channels only')
   if (props.instance.global) scope = t('All requests')
-  else if (props.instance.groups.length) scope = props.instance.groups.join(', ')
+  else if (props.instance.groups.length)
+    scope = props.instance.groups.join(', ')
   return (
     <li className='flex min-w-0 flex-wrap items-center justify-between gap-2 p-3 first:rounded-t-xl last:rounded-b-xl'>
       <div className='flex min-w-0 items-center gap-2'>
@@ -565,7 +582,7 @@ function SuspicionPanel(props: {
     <section
       role='region'
       aria-label={t('Suspicion scores')}
-      className='rounded-xl border bg-card p-3 sm:p-4'
+      className='bg-card rounded-xl border p-3 sm:p-4'
     >
       <h3 className='text-sm font-semibold'>{t('Suspicion scores')}</h3>
       <RuntimePanelState label={t('Suspicion scores')} query={props.query}>
@@ -639,10 +656,13 @@ function RecordRetentionPanel(props: {
     <section
       role='region'
       aria-label={t('Review record retention')}
-      className='rounded-xl border bg-card p-3 sm:p-4'
+      className='bg-card rounded-xl border p-3 sm:p-4'
     >
       <h3 className='text-sm font-semibold'>{t('Review record retention')}</h3>
-      <RuntimePanelState label={t('Review record retention')} query={props.query}>
+      <RuntimePanelState
+        label={t('Review record retention')}
+        query={props.query}
+      >
         {retention && (
           <>
             <dl className='mt-2 grid gap-x-6 gap-y-1.5 text-xs sm:grid-cols-2'>
@@ -722,7 +742,11 @@ function RuntimePanelState(props: {
   if (props.query.isError) {
     return (
       <div className='mt-2'>
-        <StatusBadge label={t('Not available')} variant='neutral' copyable={false} />
+        <StatusBadge
+          label={t('Not available')}
+          variant='neutral'
+          copyable={false}
+        />
       </div>
     )
   }

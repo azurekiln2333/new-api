@@ -52,7 +52,8 @@ export function splitSearchSegments(
   while (segments.length < maxSegments) {
     const hit = haystack.indexOf(needle, cursor)
     if (hit < 0) break
-    if (hit > cursor) segments.push({ text: text.slice(cursor, hit), match: false })
+    if (hit > cursor)
+      segments.push({ text: text.slice(cursor, hit), match: false })
     segments.push({ text: text.slice(hit, hit + needle.length), match: true })
     cursor = hit + needle.length
   }
@@ -77,7 +78,13 @@ export function countSearchMatches(text: string, query: string): number {
   }
 }
 
-export type JsonNodeKind = 'object' | 'array' | 'string' | 'number' | 'boolean' | 'null'
+export type JsonNodeKind =
+  | 'object'
+  | 'array'
+  | 'string'
+  | 'number'
+  | 'boolean'
+  | 'null'
 
 export interface JsonTreeRow {
   /** Stable structural path, for example `messages.0.content`. */
@@ -122,7 +129,10 @@ function previewOf(value: unknown, kind: JsonNodeKind, query = ''): string {
       const text = value as string
       const hit = query ? text.toLowerCase().indexOf(query.toLowerCase()) : -1
       const start = hit > 80 ? hit - 40 : 0
-      const end = Math.min(text.length, start + Math.max(120, query.length + 80))
+      const end = Math.min(
+        text.length,
+        start + Math.max(120, query.length + 80)
+      )
       return `"${start ? '…' : ''}${text.slice(start, end)}${end < text.length ? '…' : ''}"`
     }
     case 'null':
@@ -170,7 +180,9 @@ export function flattenJsonTree(
         walk(items[index], `${path}.${index}`, `[${index}]`, depth + 1)
       }
     } else if (kind === 'object') {
-      for (const [key, child] of Object.entries(node as Record<string, unknown>)) {
+      for (const [key, child] of Object.entries(
+        node as Record<string, unknown>
+      )) {
         walk(child, path ? `${path}.${key}` : key, key, depth + 1)
       }
     }
@@ -183,21 +195,48 @@ export function flattenJsonTree(
 export function searchJsonTree(value: unknown, query: string): JsonTreeRow[] {
   const needle = query.trim().toLowerCase()
   if (!needle) return []
-  const visit = (node: unknown, path: string, label: string, depth: number): JsonTreeRow[] => {
+  const visit = (
+    node: unknown,
+    path: string,
+    label: string,
+    depth: number
+  ): JsonTreeRow[] => {
     const kind = jsonNodeKind(node)
     const expandable = kind === 'object' || kind === 'array'
-    const entries = expandable ? Object.entries(node as Record<string, unknown>) : []
+    const entries = expandable
+      ? Object.entries(node as Record<string, unknown>)
+      : []
     const children: JsonTreeRow[] = []
     for (const [key, child] of entries) {
-      const found = visit(child, path ? `${path}.${key}` : key,
-        kind === 'array' ? `[${key}]` : key, depth + 1)
-      if (children.length < 2000) children.push(...found.slice(0, 2000 - children.length))
+      const found = visit(
+        child,
+        path ? `${path}.${key}` : key,
+        kind === 'array' ? `[${key}]` : key,
+        depth + 1
+      )
+      if (children.length < 2000)
+        children.push(...found.slice(0, 2000 - children.length))
     }
     const preview = previewOf(node, kind, needle)
     const scalar = expandable ? '' : String(node)
-    if (!children.length && !`${label} ${scalar}`.toLowerCase().includes(needle)) return []
-    return [{ path, depth, label, kind, preview, expandable,
-      expanded: expandable && children.length > 0, childCount: entries.length }, ...children]
+    if (
+      !children.length &&
+      !`${label} ${scalar}`.toLowerCase().includes(needle)
+    )
+      return []
+    return [
+      {
+        path,
+        depth,
+        label,
+        kind,
+        preview,
+        expandable,
+        expanded: expandable && children.length > 0,
+        childCount: entries.length,
+      },
+      ...children,
+    ]
   }
   return visit(value, '', '$', 0)
 }
@@ -214,7 +253,9 @@ export function requestTextRows(text: string, query = ''): string[] {
     if (newline >= start && newline < end) end = newline + 1
     if (needle && end < text.length) {
       const boundaryStart = Math.max(start, end - needle.length + 1)
-      const relativeHit = lower.slice(boundaryStart, end + needle.length).indexOf(needle)
+      const relativeHit = lower
+        .slice(boundaryStart, end + needle.length)
+        .indexOf(needle)
       const hit = relativeHit < 0 ? -1 : boundaryStart + relativeHit
       if (hit >= start && hit < end && hit + needle.length > end) {
         end = hit > start ? hit : hit + needle.length
@@ -234,7 +275,11 @@ export function defaultExpandedPaths(value: unknown): Set<string> {
   if (kind === 'object') {
     for (const key of Object.keys(value as object)) expanded.add(key)
   } else if (kind === 'array') {
-    for (let index = 0; index < Math.min(20, (value as unknown[]).length); index++) {
+    for (
+      let index = 0;
+      index < Math.min(20, (value as unknown[]).length);
+      index++
+    ) {
       expanded.add(String(index))
     }
   }
@@ -242,10 +287,7 @@ export function defaultExpandedPaths(value: unknown): Set<string> {
 }
 
 /** Whether a payload should render through a virtual list. */
-export function shouldVirtualize(
-  byteSize: number,
-  itemCount: number
-): boolean {
+export function shouldVirtualize(byteSize: number, itemCount: number): boolean {
   return byteSize >= VIRTUALIZE_BYTES || itemCount >= VIRTUALIZE_MESSAGES
 }
 
@@ -264,8 +306,11 @@ export interface RequestSummaryField {
  * Read the few payload fields worth showing in the summary strip. Other
  * protocol fields are left to the structured/JSON views.
  */
-export function getRequestSummaryFields(payload: unknown): RequestSummaryField[] {
-  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return []
+export function getRequestSummaryFields(
+  payload: unknown
+): RequestSummaryField[] {
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload))
+    return []
   const record = payload as Record<string, unknown>
   const fields: RequestSummaryField[] = []
   const push = (label: string, value: unknown) => {
