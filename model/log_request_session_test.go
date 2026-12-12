@@ -43,8 +43,7 @@ func runRequestSessionDatabaseMatrix(t *testing.T, fn func(*testing.T, bool)) {
 
 func newLinkedRequestSessionCapture(t *testing.T, body []byte, userID, tokenID int, createdAt int64, sessionKey string) *common.RequestContentSnapshot {
 	t.Helper()
-	scan, err := common.GetRequestMessageScan(nil, body)
-	require.NoError(t, err)
+	scan, scanErr := common.GetRequestMessageScan(nil, body)
 	raw := &common.RequestContentRaw{Ref: common.GetUUID(), RequestID: common.NewRequestId(),
 		UserID: userID, TokenID: tokenID, CreatedAt: createdAt, TotalBytes: int64(len(body)),
 		SHA256: sha256HexString(string(body)), Container: scan.Container, Kind: uint8(scan.ContainerKind), ExplicitSessionKey: sessionKey}
@@ -56,6 +55,10 @@ func newLinkedRequestSessionCapture(t *testing.T, body []byte, userID, tokenID i
 	}
 	snapshot := &common.RequestContentSnapshot{Ref: raw.Ref, RequestID: raw.RequestID, UserID: userID, TokenID: tokenID,
 		CreatedAt: createdAt, Status: common.RequestContentStatusRecorded, Payload: body, CapturedBytes: len(body), Raw: raw}
+	if scanErr != nil {
+		snapshot.Status, snapshot.Payload, snapshot.CapturedBytes = common.RequestContentStatusInvalid, nil, 0
+		raw.Segments = []common.RequestContentSegment{{Start: 0, End: len(body), RawSHA256: raw.SHA256, CanonSHA256: raw.SHA256}}
+	}
 	require.NoError(t, WithLogRequestDetail(t.Context(), snapshot, func(logDB *gorm.DB, detailErr error) error {
 		if detailErr != nil {
 			return detailErr
@@ -183,14 +186,20 @@ func TestRequestSessionScopingSeparatesTenants(t *testing.T) {
 			tokenID  int
 			recovery bool
 			previous bool
+			invalid  bool
 		}{
 			{name: "tokenless rejection", tokenID: 0},
 			{name: "tokenless recovery after success", tokenID: 0, recovery: true, previous: true},
 			{name: "token rejection after success", tokenID: 11, previous: true},
 			{name: "token recovery", tokenID: 11, recovery: true},
+			{name: "invalid tokenless rejection", tokenID: 0, invalid: true},
+			{name: "invalid token recovery", tokenID: 11, recovery: true, invalid: true},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				body := []byte(`{"messages":[{"role":"user","content":"private dropped request text"}]}`)
+				if tc.invalid {
+					body = body[:len(body)-2]
+				}
 				sessionKey := "dropped-" + tc.name
 				expectedSeq := int64(1)
 				if tc.previous {
@@ -240,6 +249,16 @@ func TestRequestSessionScopingSeparatesTenants(t *testing.T) {
 				assert.ErrorIs(t, err, gorm.ErrRecordNotFound, "a dropped capture has no raw response")
 				if reader != nil {
 					require.NoError(t, reader.Close())
+				}
+				legacy, err := GetLogRequestDetail(t.Context(), snapshot.Ref)
+				if tc.invalid {
+					assert.ErrorIs(t, err, gorm.ErrRecordNotFound, "the legacy invalid projection remains unreadable")
+				} else {
+					require.NoError(t, err, "losing raw capture does not erase the already-recorded legacy projection")
+					assert.Equal(t, before.Status, legacy.Status)
+					assert.Equal(t, before.CapturedBytes, legacy.CapturedBytes)
+					assert.Equal(t, before.Truncated, legacy.Truncated)
+					assert.JSONEq(t, string(body), string(legacy.Payload))
 				}
 				for _, foreign := range []SessionReadOptions{{UserID: 8, TokenID: tc.tokenID}, {UserID: 7, TokenID: tc.tokenID + 1}} {
 					denied, err := ReadRequestSession(t.Context(), manifest.SessionID, foreign)
@@ -612,6 +631,19 @@ func TestCapacityCountsChunksAndGrace(t *testing.T) {
 			used, err := requestContentPhysicalUsage(t.Context())
 			require.NoError(t, err)
 			require.Greater(t, used, maxBytes, "both complete requests exceed a ceiling that fits the newest one")
+
+			writerToken, err := acquireRequestBlobGate(t.Context(), false)
+			require.NoError(t, err)
+			t.Cleanup(func() { releaseRequestBlobGate(writerToken, false) })
+			require.NoError(t, MaintainLogRequestCapacity(t.Context(), common.GetTimestamp(), maxBytes, 10))
+			for _, snapshot := range []*common.RequestContentSnapshot{old, latest} {
+				_, err := GetLogRequestDetail(t.Context(), snapshot.Ref)
+				require.NoError(t, err, "a live raw writer defers eviction, not just orphan collection")
+			}
+			unchanged, err := requestContentPhysicalUsage(t.Context())
+			require.NoError(t, err)
+			assert.Equal(t, used, unchanged)
+			releaseRequestBlobGate(writerToken, false)
 
 			require.NoError(t, MaintainLogRequestCapacity(t.Context(), common.GetTimestamp(), maxBytes, 10))
 			_, err = GetLogRequestDetail(t.Context(), old.Ref)
