@@ -403,6 +403,11 @@ func TestProfileDiagnosticsPyroscopeCPUOwnership(t *testing.T) {
 	}
 
 	useProfileTestDir(t)
+	// The collector can defer its first upload by a second interval. Keep the
+	// real upload assertion independent of its production 15-second cadence.
+	previousUploadRate := pyroscopeUploadRate
+	pyroscopeUploadRate = 500 * time.Millisecond
+	t.Cleanup(func() { pyroscopeUploadRate = previousUploadRate })
 	t.Setenv(profileEnabledEnv, "true")
 	t.Setenv("PYROSCOPE_URL", "%")
 	t.Setenv("PYROSCOPE_ADHOC_SERVER_ADDRESS", "")
