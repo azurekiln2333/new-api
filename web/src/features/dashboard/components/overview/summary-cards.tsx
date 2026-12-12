@@ -237,7 +237,8 @@ export function SummaryCards() {
 
   const siteSparklines = useMemo(
     () =>
-      siteSummary
+      siteSummary &&
+      (siteSummary.recent_coverage?.complete === true || siteSummary.trend.length > 0)
         ? buildSummarySparklines(
             siteSummary.trend,
             summaryTimeRange.start_timestamp,

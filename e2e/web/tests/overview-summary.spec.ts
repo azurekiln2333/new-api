@@ -50,7 +50,8 @@ for (const width of [1440, 375]) {
       expect(personal.ok()).toBe(true)
       expect(summary.success).toBe(true)
       expect(personalUsage.success).toBe(true)
-      const hasObservedTrend = personalUsage.coverage?.complete === true || personalUsage.data.length > 0
+      const hasPersonalTrend = personalUsage.coverage?.complete === true || personalUsage.data.length > 0
+      const hasSiteTrend = summary.data.recent_coverage.complete === true || summary.data.trend.length > 0
       const params = new URL(response.url()).searchParams
       const personalParams = new URL(personal.url()).searchParams
       for (const name of ['start_timestamp', 'end_timestamp']) {
@@ -77,9 +78,13 @@ for (const width of [1440, 375]) {
         )
         expect(comparisonIsClipped).toBe(false)
         const trend = card.locator('[data-slot="stat-card-sparkline"]')
-        if (hasObservedTrend) {
-          await expect(trend).toBeVisible()
-          await expect(trend.locator('path[stroke]')).toHaveCount(2)
+        if (hasPersonalTrend) {
+          await expect(trend.locator('path[stroke]')).toHaveCount(hasSiteTrend ? 2 : 1)
+          if (hasSiteTrend || width === 1440) {
+            await expect(trend).toBeVisible()
+          } else {
+            await expect(trend).toBeHidden()
+          }
         } else {
           // Empty, unverified history has no measured curve; do not invent zeros.
           await expect(trend).toHaveCount(0)

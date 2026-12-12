@@ -284,6 +284,44 @@ test('partial site coverage labels observed totals and suppresses an unsupported
   ).toBeVisible()
 })
 
+test.each([
+  { complete: false, observed: false, expectedCurves: 1 },
+  { complete: true, observed: false, expectedCurves: 2 },
+  { complete: false, observed: true, expectedCurves: 2 },
+])(
+  'site trend availability uses its own coverage (complete: $complete, observed: $observed)',
+  async ({ complete, observed, expectedCurves }) => {
+    if (!siteSummary) throw new Error('Missing site fixture')
+    siteSummary.recent_coverage = {
+      ...completeCoverage,
+      complete,
+      coverage: complete ? 'complete' : 'partial',
+    }
+    if (!observed) siteSummary.trend = []
+    renderCards()
+
+    await screen.findByText(complete ? '$2 · 25% share' : '$2')
+    for (const title of [
+      'Last 24h usage',
+      'Last 24h tokens',
+      'Historical Usage',
+      'Request Count',
+    ]) {
+      const card = screen.getByRole('article', { name: title })
+      const trend = card.querySelector('[data-slot="stat-card-sparkline"]')
+      expect(trend?.querySelectorAll('path[stroke]')).toHaveLength(expectedCurves)
+      if (expectedCurves === 1) {
+        expect(trend?.parentElement).toHaveClass('hidden', 'sm:block')
+      } else {
+        expect(trend?.parentElement).not.toHaveClass('hidden')
+      }
+    }
+    expect(
+      within(screen.getByRole('article', { name: 'Last 24h usage' })).getByText('$0.5')
+    ).toBeVisible()
+  }
+)
+
 test('a role or account change hides cached site totals and a late site response cannot restore them', async () => {
   let resolveSummary: (response: unknown) => void = () => {}
   let signal: unknown
