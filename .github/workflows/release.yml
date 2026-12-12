@@ -105,9 +105,20 @@ jobs:
       - name: Generate checksums
         run: sha256sum new-api-* usage-statistics-* > checksums-linux.txt
 
+      - name: Attach downloads to existing draft
+        if: inputs.version_tag != ''
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: bash
+        run: |
+          bash .github/scripts/upload-draft-release.sh \
+            "new-api-$VERSION" "new-api-arm64-$VERSION" \
+            "usage-statistics-$VERSION" "usage-statistics-arm64-$VERSION" \
+            checksums-linux.txt
+
       - name: Release
         uses: softprops/action-gh-release@718ea10b132b3b2eba29c1007bb80653f286566b # v3.0.1
-        if: startsWith(github.ref, 'refs/tags/') || inputs.version_tag != ''
+        if: startsWith(github.ref, 'refs/tags/') && inputs.version_tag == ''
         with:
           tag_name: ${{ env.VERSION }}
           target_commitish: ${{ github.sha }}
@@ -188,9 +199,19 @@ jobs:
       - name: Generate checksums
         run: shasum -a 256 new-api-macos-* usage-statistics-macos-* > checksums-macos.txt
 
+      - name: Attach downloads to existing draft
+        if: inputs.version_tag != ''
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: bash
+        run: |
+          bash .github/scripts/upload-draft-release.sh \
+            "new-api-macos-$VERSION" "usage-statistics-macos-$VERSION" \
+            checksums-macos.txt
+
       - name: Release
         uses: softprops/action-gh-release@718ea10b132b3b2eba29c1007bb80653f286566b # v3.0.1
-        if: startsWith(github.ref, 'refs/tags/') || inputs.version_tag != ''
+        if: startsWith(github.ref, 'refs/tags/') && inputs.version_tag == ''
         with:
           tag_name: ${{ env.VERSION }}
           target_commitish: ${{ github.sha }}
@@ -275,9 +296,19 @@ jobs:
       - name: Generate checksums
         run: sha256sum new-api-*.exe usage-statistics-*.exe > checksums-windows.txt
 
+      - name: Attach downloads to existing draft
+        if: inputs.version_tag != ''
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: bash
+        run: |
+          bash .github/scripts/upload-draft-release.sh \
+            "new-api-$VERSION.exe" "usage-statistics-$VERSION.exe" \
+            checksums-windows.txt
+
       - name: Release
         uses: softprops/action-gh-release@718ea10b132b3b2eba29c1007bb80653f286566b # v3.0.1
-        if: startsWith(github.ref, 'refs/tags/') || inputs.version_tag != ''
+        if: startsWith(github.ref, 'refs/tags/') && inputs.version_tag == ''
         with:
           tag_name: ${{ env.VERSION }}
           target_commitish: ${{ github.sha }}
