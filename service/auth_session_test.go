@@ -2,8 +2,10 @@ package service
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -62,37 +64,144 @@ func setupAuthSessionTestDB(t *testing.T) *model.User {
 	return user
 }
 
-func useIndependentAuthSessionRedis(t *testing.T) (*miniredis.Miniredis, *redis.Client, *miniredis.Miniredis, *redis.Client) {
+type independentAuthSessionRedisFixture struct {
+	serverB       *miniredis.Miniredis
+	clientA       *redis.Client
+	clientB       *redis.Client
+	database      *gorm.DB
+	userID        int
+	userKey       string
+	sessionKey    string
+	sessionSecret string
+}
+
+func useIndependentAuthSessionRedis(t *testing.T, userID int, backend string) *independentAuthSessionRedisFixture {
 	t.Helper()
+	address := os.Getenv("TEST_REDIS_ADDR")
+	if backend == "real" && address == "" {
+		t.Skip("TEST_REDIS_ADDR is required for real Redis session convergence verification")
+	}
 	previousRedisEnabled := common.RedisEnabled
 	previousRDB := common.RDB
 	previousSyncFrequency := common.SyncFrequency
-	serverA := miniredis.RunT(t)
-	serverB := miniredis.RunT(t)
-	clientA := redis.NewClient(&redis.Options{Addr: serverA.Addr()})
-	clientB := redis.NewClient(&redis.Options{Addr: serverB.Addr()})
-	common.RedisEnabled = true
-	common.SyncFrequency = 2
-	common.RDB = clientA
+	fixture := &independentAuthSessionRedisFixture{
+		database: model.DB, userID: userID, userKey: fmt.Sprintf("user:%d", userID), sessionSecret: common.SessionSecret,
+	}
+	if backend == "real" {
+		// Different logical databases model independent node caches, not two
+		// connections sharing the same immediately updated hash.
+		fixture.clientA = redis.NewClient(&redis.Options{
+			Addr: address, DB: 14, MaxRetries: -1,
+			DialTimeout: 5 * time.Second, ReadTimeout: 5 * time.Second, WriteTimeout: 5 * time.Second,
+		})
+		fixture.clientB = redis.NewClient(&redis.Options{
+			Addr: address, DB: 15, MaxRetries: -1,
+			DialTimeout: 5 * time.Second, ReadTimeout: 5 * time.Second, WriteTimeout: 5 * time.Second,
+		})
+	} else {
+		serverA := miniredis.RunT(t)
+		fixture.serverB = miniredis.RunT(t)
+		fixture.clientA = redis.NewClient(&redis.Options{Addr: serverA.Addr()})
+		fixture.clientB = redis.NewClient(&redis.Options{Addr: fixture.serverB.Addr()})
+	}
+	userKeys := []string{fixture.userKey, "auth:user:fence:{" + fixture.userKey + "}", "auth:user:version:{" + fixture.userKey + "}"}
 	t.Cleanup(func() {
-		_ = clientA.Close()
-		_ = clientB.Close()
-		common.RedisEnabled = previousRedisEnabled
-		common.RDB = previousRDB
-		common.SyncFrequency = previousSyncFrequency
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		keys := append([]string{}, userKeys...)
+		if fixture.sessionKey != "" {
+			keys = append(keys, fixture.sessionKey)
+		}
+		// The SQL fixture also identifies a session published before token
+		// issuance failed, so a fatal assertion cannot leave its cache behind.
+		var sessions []model.UserSession
+		if err := fixture.database.WithContext(ctx).Model(&model.UserSession{}).Select("sid").Where("user_id = ?", fixture.userID).Find(&sessions).Error; err != nil {
+			assert.NoError(t, err)
+		} else {
+			for _, session := range sessions {
+				keys = append(keys, "auth:session:"+common.GenerateHMACWithKey(
+					[]byte("user-session-cache-v1:"+fixture.sessionSecret), session.SID,
+				))
+			}
+		}
+		for _, client := range []*redis.Client{fixture.clientA, fixture.clientB} {
+			assert.NoError(t, client.Del(ctx, keys...).Err())
+		}
+		common.RedisEnabled, common.RDB, common.SyncFrequency = previousRedisEnabled, previousRDB, previousSyncFrequency
+		assert.NoError(t, fixture.clientA.Close())
+		assert.NoError(t, fixture.clientB.Close())
 	})
-	return serverA, clientA, serverB, clientB
-}
-
-func cachedLoginSessionKey(t *testing.T, server *miniredis.Miniredis) string {
-	t.Helper()
-	for _, key := range server.Keys() {
-		if strings.HasPrefix(key, "auth:session:") {
-			return key
+	if backend == "real" {
+		for _, client := range []*redis.Client{fixture.clientA, fixture.clientB} {
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			err := client.Ping(ctx).Err()
+			cancel()
+			require.NoError(t, err, "configured real Redis must be available")
+			info, err := client.Info(t.Context(), "server").Result()
+			require.NoError(t, err)
+			version := ""
+			for line := range strings.SplitSeq(info, "\n") {
+				if value, ok := strings.CutPrefix(strings.TrimSpace(line), "redis_version:"); ok {
+					version = value
+				}
+			}
+			require.NotEmpty(t, version)
+			t.Logf("real Redis backend version=%s databases=%d", version, client.Options().DB)
+			require.NoError(t, client.Del(t.Context(), userKeys...).Err())
 		}
 	}
-	require.FailNow(t, "login session was not cached")
-	return ""
+	common.RedisEnabled = true
+	common.SyncFrequency = 2
+	if backend == "real" {
+		common.SyncFrequency = 60
+	}
+	common.RDB = fixture.clientA
+	return fixture
+}
+
+func cachedLoginSessionKey(t *testing.T, fixture *independentAuthSessionRedisFixture) string {
+	t.Helper()
+	if fixture.serverB != nil {
+		if fixture.serverB.Exists(fixture.sessionKey) {
+			return fixture.sessionKey
+		}
+		require.FailNow(t, "login session was not cached")
+		return ""
+	}
+	count, err := fixture.clientB.Exists(t.Context(), fixture.sessionKey, fixture.userKey).Result()
+	require.NoError(t, err)
+	require.EqualValues(t, 2, count, "node B must hold its own session and user cache entries")
+	return fixture.sessionKey
+}
+
+func (fixture *independentAuthSessionRedisFixture) expirePeerCache(t *testing.T) {
+	t.Helper()
+	if fixture.serverB != nil {
+		fixture.serverB.FastForward(3 * time.Second)
+		return
+	}
+	floorKey := "auth:user:version:{" + fixture.userKey + "}"
+	fenceKey := "auth:user:fence:{" + fixture.userKey + "}"
+	floor, err := fixture.clientB.Get(t.Context(), floorKey).Result()
+	require.NoError(t, err)
+	require.Equal(t, "1", floor, "node B retains its old committed auth floor until it reads shared SQL")
+	for _, key := range []string{fixture.sessionKey, fixture.userKey} {
+		ttl, err := fixture.clientB.PTTL(t.Context(), key).Result()
+		require.NoError(t, err)
+		require.Positive(t, ttl, "the real peer hash must be warm with a bounded lifetime")
+		expired, err := fixture.clientB.PExpireAt(t.Context(), key, time.UnixMilli(1)).Result()
+		require.NoError(t, err)
+		require.True(t, expired)
+	}
+	remaining, err := fixture.clientB.Exists(t.Context(), fixture.sessionKey, fixture.userKey).Result()
+	require.NoError(t, err)
+	require.Zero(t, remaining, "expire only the peer's bounded cache observations, without sleeping")
+	retainedFloor, err := fixture.clientB.Get(t.Context(), floorKey).Result()
+	require.NoError(t, err)
+	assert.Equal(t, floor, retainedFloor, "cache expiry must not remove the persistent auth floor")
+	pending, err := fixture.clientB.Exists(t.Context(), fenceKey).Result()
+	require.NoError(t, err)
+	assert.Zero(t, pending, "node A's mutation cannot publish a fence into the independent peer cache")
 }
 
 func TestCreateLoginSessionDefaultUnlimitedSkipsActiveCount(t *testing.T) {
@@ -406,62 +515,91 @@ func TestLoginSessionCreateRefreshAndRevoke(t *testing.T) {
 }
 
 func TestIndependentRedisSessionRevokeConvergesAfterCacheTTL(t *testing.T) {
-	useTestSessionSecret(t)
-	user := setupAuthSessionTestDB(t)
-	_, clientA, serverB, clientB := useIndependentAuthSessionRedis(t)
+	for _, backend := range []string{"mini", "real"} {
+		t.Run("redis="+backend, func(t *testing.T) {
+			useTestSessionSecret(t)
+			user := setupAuthSessionTestDB(t)
+			fixture := useIndependentAuthSessionRedis(t, user.Id, backend)
 
-	common.RDB = clientA
-	bundle, err := CreateLoginSession(user.Id, "password", "127.0.0.1", "node-a")
-	require.NoError(t, err)
-	identity, err := ParseAccessToken(bundle.AccessToken)
-	require.NoError(t, err)
+			common.RDB = fixture.clientA
+			bundle, err := CreateLoginSession(user.Id, "password", "127.0.0.1", "node-a")
+			require.NoError(t, err)
+			fixture.sessionKey = "auth:session:" + common.GenerateHMACWithKey([]byte("user-session-cache-v1:"+common.SessionSecret), bundle.Session.SID)
+			identity, err := ParseAccessToken(bundle.AccessToken)
+			require.NoError(t, err)
 
-	common.RDB = clientB
-	_, _, err = ValidateLoginSession(identity)
-	require.NoError(t, err)
-	assert.NotEmpty(t, cachedLoginSessionKey(t, serverB), "node B must hold its own session cache entry")
+			common.RDB = fixture.clientB
+			_, _, err = ValidateLoginSession(identity)
+			require.NoError(t, err)
+			assert.NotEmpty(t, cachedLoginSessionKey(t, fixture), "node B must hold its own session cache entry")
 
-	common.RDB = clientA
-	require.NoError(t, RevokeByRefreshToken(bundle.RefreshToken, bundle.Session.SID, "logout"))
+			common.RDB = fixture.clientA
+			require.NoError(t, RevokeByRefreshToken(bundle.RefreshToken, bundle.Session.SID, "logout"))
+			if backend == "real" {
+				status, err := fixture.clientB.HGet(t.Context(), fixture.sessionKey, "Status").Result()
+				require.NoError(t, err)
+				assert.Equal(t, model.UserSessionStatusActive, status, "node A cannot directly rewrite node B's cached session")
+			}
 
-	serverB.FastForward(3 * time.Second)
-	common.RDB = clientB
-	_, _, err = ValidateLoginSession(identity)
-	assert.ErrorIs(t, err, ErrLoginSessionRevoked)
+			fixture.expirePeerCache(t)
+			common.RDB = fixture.clientB
+			_, _, err = ValidateLoginSession(identity)
+			assert.ErrorIs(t, err, ErrLoginSessionRevoked)
+		})
+	}
 }
 
 func TestIndependentRedisAuthVersionAdvanceConvergesAfterCacheTTL(t *testing.T) {
-	useTestSessionSecret(t)
-	user := setupAuthSessionTestDB(t)
-	_, clientA, serverB, clientB := useIndependentAuthSessionRedis(t)
+	for _, backend := range []string{"mini", "real"} {
+		t.Run("redis="+backend, func(t *testing.T) {
+			useTestSessionSecret(t)
+			user := setupAuthSessionTestDB(t)
+			fixture := useIndependentAuthSessionRedis(t, user.Id, backend)
 
-	common.RDB = clientA
-	bundle, err := CreateLoginSession(user.Id, "password", "127.0.0.1", "node-a")
-	require.NoError(t, err)
-	oldIdentity, err := ParseAccessToken(bundle.AccessToken)
-	require.NoError(t, err)
+			common.RDB = fixture.clientA
+			bundle, err := CreateLoginSession(user.Id, "password", "127.0.0.1", "node-a")
+			require.NoError(t, err)
+			fixture.sessionKey = "auth:session:" + common.GenerateHMACWithKey([]byte("user-session-cache-v1:"+common.SessionSecret), bundle.Session.SID)
+			oldIdentity, err := ParseAccessToken(bundle.AccessToken)
+			require.NoError(t, err)
 
-	common.RDB = clientB
-	_, _, err = ValidateLoginSession(oldIdentity)
-	require.NoError(t, err)
-	cacheKey := cachedLoginSessionKey(t, serverB)
-	version := serverB.HGet(cacheKey, "Version")
-	assert.Equal(t, "1", version, "node B must hold the pre-rotation session version")
+			common.RDB = fixture.clientB
+			_, _, err = ValidateLoginSession(oldIdentity)
+			require.NoError(t, err)
+			cacheKey := cachedLoginSessionKey(t, fixture)
+			version, err := fixture.clientB.HGet(t.Context(), cacheKey, "Version").Result()
+			require.NoError(t, err)
+			assert.Equal(t, "1", version, "node B must hold the pre-rotation session version")
 
-	common.RDB = clientA
-	rotated, err := AdvanceCurrentSessionSecurity(oldIdentity, "security_update")
-	require.NoError(t, err)
-	newIdentity, err := ParseAccessToken(rotated.AccessToken)
-	require.NoError(t, err)
-	assert.Greater(t, newIdentity.SessionVersion, oldIdentity.SessionVersion)
-	assert.Greater(t, newIdentity.UserAuthVersion, oldIdentity.UserAuthVersion)
+			common.RDB = fixture.clientA
+			rotated, err := AdvanceCurrentSessionSecurity(oldIdentity, "security_update")
+			require.NoError(t, err)
+			newIdentity, err := ParseAccessToken(rotated.AccessToken)
+			require.NoError(t, err)
+			assert.Greater(t, newIdentity.SessionVersion, oldIdentity.SessionVersion)
+			assert.Greater(t, newIdentity.UserAuthVersion, oldIdentity.UserAuthVersion)
+			if backend == "real" {
+				peerVersion, err := fixture.clientB.HGet(t.Context(), cacheKey, "Version").Result()
+				require.NoError(t, err)
+				assert.Equal(t, version, peerVersion, "node A cannot directly rotate node B's cached session")
+				peerAuthVersion, err := fixture.clientB.HGet(t.Context(), fixture.userKey, "AuthVersion").Result()
+				require.NoError(t, err)
+				assert.Equal(t, "1", peerAuthVersion, "node B still holds the old user snapshot")
+			}
 
-	serverB.FastForward(3 * time.Second)
-	common.RDB = clientB
-	_, _, err = ValidateLoginSession(newIdentity)
-	require.NoError(t, err)
-	_, _, err = ValidateLoginSession(oldIdentity)
-	assert.ErrorIs(t, err, ErrLoginSessionRevoked)
+			fixture.expirePeerCache(t)
+			common.RDB = fixture.clientB
+			_, _, err = ValidateLoginSession(newIdentity)
+			require.NoError(t, err)
+			_, _, err = ValidateLoginSession(oldIdentity)
+			assert.ErrorIs(t, err, ErrLoginSessionRevoked)
+			if backend == "real" {
+				floor, err := fixture.clientB.Get(t.Context(), "auth:user:version:{"+fixture.userKey+"}").Result()
+				require.NoError(t, err)
+				assert.Equal(t, "2", floor, "node B must publish the advanced committed floor after revalidation")
+			}
+		})
+	}
 }
 
 func TestUserAuthVersionInvalidatesExistingSession(t *testing.T) {
