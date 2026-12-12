@@ -1303,3 +1303,153 @@ func TestRequestContentRawCaptureSkipsRejectedBody(t *testing.T) {
 	_, cached := c.Get(requestMessageScanContextKey)
 	assert.False(t, cached)
 }
+
+func TestRequestContentRawCaptureFreezesTokenIdentity(t *testing.T) {
+	previous := GetDiskCacheConfig()
+	t.Cleanup(func() { SetDiskCacheConfig(previous) })
+	t.Setenv(requestContentEnabledEnv, "true")
+	for _, disk := range []bool{false, true} {
+		for _, tokenID := range []int{0, 11} {
+			t.Run(fmt.Sprintf("disk=%t/token=%d", disk, tokenID), func(t *testing.T) {
+				SetDiskCacheConfig(DiskCacheConfig{Enabled: disk, ThresholdMB: 0, MaxSizeMB: 16, Path: t.TempDir()})
+				payload := []byte(`{"messages":[{"role":"user","content":"Playground identity"}]}`)
+				c, storage := requestMessageScanContext(t, payload)
+				require.Equal(t, disk, storage.IsDisk())
+				c.Set("token_id", tokenID)
+				require.True(t, BeginRequestContentCapture(c))
+				c.Set("token_id", 29)
+				_, err := GetRequestBody(c)
+				require.NoError(t, err)
+				snapshot := RequestContent(c)
+				require.NotNil(t, snapshot)
+				require.NotNil(t, snapshot.Raw)
+				assert.Equal(t, tokenID, snapshot.TokenID)
+				assert.Equal(t, tokenID, snapshot.Raw.TokenID, "raw capture must use the frozen identity, including zero")
+
+				completion, _ := gin.CreateTestContext(httptest.NewRecorder())
+				completion.Set("token_id", 91)
+				RestoreRequestContent(completion, snapshot)
+				restored := RequestContent(completion)
+				require.NotNil(t, restored)
+				assert.Equal(t, tokenID, restored.TokenID, "completion cannot recover a different token over exact token zero")
+				assert.Equal(t, tokenID, restored.Raw.TokenID)
+
+				reader, size, taken := snapshot.Raw.Source.Take()
+				require.True(t, taken)
+				t.Cleanup(func() { require.NoError(t, reader.Close()) })
+				CleanupBodyStorage(c)
+				actual, err := io.ReadAll(reader)
+				require.NoError(t, err)
+				assert.Equal(t, int64(len(payload)), size)
+				assert.Equal(t, payload, actual, "the writer's taken lease survives request cleanup")
+				ReleaseRequestContentRaw(completion)
+			})
+		}
+	}
+}
+
+func TestRequestContentRawCaptureInvalidJSONKeepsWholeBody(t *testing.T) {
+	previous := GetDiskCacheConfig()
+	t.Cleanup(func() { SetDiskCacheConfig(previous) })
+	t.Setenv(requestContentEnabledEnv, "true")
+	for _, disk := range []bool{false, true} {
+		for _, payload := range []string{
+			` { "messages" : [ `,
+			`{"messages":[{"role":"user","content":"你好"}]} trailing`,
+		} {
+			t.Run(fmt.Sprintf("disk=%t/%s", disk, payload), func(t *testing.T) {
+				SetDiskCacheConfig(DiskCacheConfig{Enabled: disk, ThresholdMB: 0, MaxSizeMB: 16, Path: t.TempDir()})
+				c, storage := requestMessageScanContext(t, []byte(payload))
+				require.Equal(t, disk, storage.IsDisk())
+				c.Set("token_id", 0)
+				require.True(t, BeginRequestContentCapture(c))
+				_, err := GetRequestBody(c)
+				require.NoError(t, err)
+				snapshot := RequestContent(c)
+				require.NotNil(t, snapshot)
+				assert.Equal(t, RequestContentStatusInvalid, snapshot.Status)
+				assert.Empty(t, snapshot.Payload, "legacy projection must not pretend invalid JSON is an object")
+				require.NotNil(t, snapshot.Raw, "readable invalid JSON must retain raw evidence")
+				assert.Zero(t, snapshot.Raw.TokenID)
+				assert.Empty(t, snapshot.Raw.Container)
+				assert.Zero(t, snapshot.Raw.Kind)
+				sum := sha256.Sum256([]byte(payload))
+				digest := hex.EncodeToString(sum[:])
+				assert.Equal(t, digest, snapshot.Raw.SHA256)
+				assert.Equal(t, int64(len(payload)), snapshot.Raw.TotalBytes)
+				require.Len(t, snapshot.Raw.Segments, 1, "fallback is one complete chunk, never partial parsed spans")
+				assert.Equal(t, RequestContentSegment{Index: 0, Start: 0, End: len(payload), RawSHA256: digest, CanonSHA256: digest}, snapshot.Raw.Segments[0])
+				reader, size, taken := snapshot.Raw.Source.Take()
+				require.True(t, taken)
+				t.Cleanup(func() { require.NoError(t, reader.Close()) })
+				CleanupBodyStorage(c)
+				actual, err := io.ReadAll(reader)
+				require.NoError(t, err)
+				assert.Equal(t, int64(len(payload)), size)
+				assert.Equal(t, payload, string(actual))
+				_, _, taken = snapshot.Raw.Source.Take()
+				assert.False(t, taken)
+			})
+		}
+	}
+}
+
+type requestContentReadFailureStorage struct {
+	BodyStorage
+	failFirstRead bool
+	readers       []*requestContentReadFailureReader
+}
+
+func (s *requestContentReadFailureStorage) Bytes() ([]byte, error) {
+	return nil, io.ErrUnexpectedEOF
+}
+
+func (s *requestContentReadFailureStorage) NewReader() (io.ReadCloser, error) {
+	reader, err := s.BodyStorage.NewReader()
+	if err != nil || !s.failFirstRead {
+		return reader, err
+	}
+	s.failFirstRead = false
+	failed := &requestContentReadFailureReader{ReadCloser: reader}
+	s.readers = append(s.readers, failed)
+	return failed, nil
+}
+
+type requestContentReadFailureReader struct {
+	io.ReadCloser
+	closes int
+}
+
+func (r *requestContentReadFailureReader) Read([]byte) (int, error) {
+	return 0, io.ErrUnexpectedEOF
+}
+
+func (r *requestContentReadFailureReader) Close() error {
+	r.closes++
+	return r.ReadCloser.Close()
+}
+
+func TestRequestContentRawCaptureReadFailureDoesNotPublishRaw(t *testing.T) {
+	previous := GetDiskCacheConfig()
+	t.Cleanup(func() { SetDiskCacheConfig(previous) })
+	t.Setenv(requestContentEnabledEnv, "true")
+	for _, disk := range []bool{false, true} {
+		t.Run(fmt.Sprintf("disk=%t", disk), func(t *testing.T) {
+			SetDiskCacheConfig(DiskCacheConfig{Enabled: disk, ThresholdMB: 0, MaxSizeMB: 16, Path: t.TempDir()})
+			c, storage := requestMessageScanContext(t, []byte(`{"messages":[{"role":"user","content":"original"}]}`))
+			require.Equal(t, disk, storage.IsDisk())
+			broken := &requestContentReadFailureStorage{BodyStorage: storage, failFirstRead: true}
+			SetBodyStorage(c, broken)
+			require.True(t, BeginRequestContentCapture(c))
+			_, err := GetRequestBody(c)
+			require.NoError(t, err, "a diagnostic read failure must not replace the relay's stored body")
+			snapshot := RequestContent(c)
+			require.NotNil(t, snapshot)
+			assert.Nil(t, snapshot.Raw, "read errors must not be published as successful raw capture")
+			assert.Empty(t, snapshot.Payload)
+			require.Len(t, broken.readers, 1, "after the transient storage error, a second read could succeed")
+			assert.Equal(t, 1, broken.readers[0].closes, "the failed diagnostic reader must be closed exactly once")
+			CleanupBodyStorage(c)
+		})
+	}
+}

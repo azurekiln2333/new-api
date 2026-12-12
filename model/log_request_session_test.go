@@ -156,6 +156,44 @@ func TestRequestSessionRetryReusesAllocatedTurn(t *testing.T) {
 	require.NoError(t, err)
 	assert.NotEqual(t, first.TurnSeq, third.TurnSeq, "request ids retain exact case-sensitive identity")
 	assert.Equal(t, int64(2), third.TurnSeq)
+
+	// A readable malformed JSON request has no legacy JSON-object projection,
+	// but its protected raw link must reconstruct every original byte.
+	body := []byte(" {\"messages\":[{\"role\":\"user\",\"content\":\"unfinished\"}  ")
+	invalid := &common.RequestContentRaw{Ref: common.GetUUID(), RequestID: common.NewRequestId(), UserID: 7, TokenID: 0,
+		CreatedAt: 1000, TotalBytes: int64(len(body)), SHA256: sha256HexString(string(body)), ExplicitSessionKey: "invalid-raw-only"}
+	invalid.Segments = []common.RequestContentSegment{{Start: 0, End: len(body), RawSHA256: invalid.SHA256, CanonSHA256: invalid.SHA256}}
+	snapshot := &common.RequestContentSnapshot{Ref: invalid.Ref, RequestID: invalid.RequestID, UserID: invalid.UserID, TokenID: invalid.TokenID,
+		CreatedAt: invalid.CreatedAt, Status: common.RequestContentStatusInvalid, Raw: invalid}
+	require.NoError(t, WithLogRequestDetail(t.Context(), snapshot, func(logDB *gorm.DB, detailErr error) error {
+		if detailErr != nil { return detailErr }
+		linkID, _ := logDB.Statement.Context.Value(requestContentLinkKey{}).(string)
+		other := NewLogOther()
+		other.SetAdmin("request_content", requestContentLogLink{
+			RequestContentMetadata: common.RequestContentMetadata{Ref: invalid.Ref, Status: snapshot.Status}, LinkID: linkID,
+		})
+		return logDB.Create(&Log{UserId: invalid.UserID, TokenId: invalid.TokenID, RequestId: invalid.RequestID,
+			CreatedAt: 1001, Type: LogTypeError, Other: other.JSONString()}).Error
+	}))
+	require.NoError(t, storeRequestRaw(t.Context(), invalid, bytes.NewReader(body)))
+	var reconstructed bytes.Buffer
+	written, digest, err := WriteLogRequestRaw(t.Context(), invalid.Ref, &reconstructed)
+	require.NoError(t, err)
+	assert.Equal(t, int64(len(body)), written)
+	assert.Equal(t, invalid.SHA256, digest)
+	assert.Equal(t, body, reconstructed.Bytes())
+	detail, err := getAuthorizedRequestContentRun(t.Context(), invalid.Ref)
+	require.NoError(t, err)
+	assert.Equal(t, common.RequestContentStatusInvalid, detail.Status)
+	assert.Equal(t, 2, detail.StorageVersion)
+	assert.Empty(t, detail.Payload)
+	_, err = GetLogRequestDetail(t.Context(), invalid.Ref)
+	require.ErrorIs(t, err, gorm.ErrRecordNotFound, "raw capture must not turn malformed JSON into a legacy object")
+	var refs []LogRequestChunkRef
+	require.NoError(t, requestContentStore(LOG_DB, t.Context()).Where("ref = ?", invalid.Ref).Order("seq").Find(&refs).Error)
+	require.Len(t, refs, 1)
+	assert.Zero(t, refs[0].Seq, "chunk zero must stay zero instead of using an auto increment")
+	assert.Equal(t, invalid.SHA256, refs[0].Hash)
 	})
 }
 
@@ -164,6 +202,7 @@ func TestRequestReviewFenceBindsOperationTenantAndTarget(t *testing.T) {
 		require.NoError(t, migrateRequestContentBinding())
 	claim := RequestReviewClaim{SessionID: "review-session", Consumer: "plugin@1", UserID: 7, TokenID: 11,
 		TurnSeq: 3, Turn: 3, MessageIndex: 2, MessageHash: sha256HexString("message"), FromTurnSeq: 0}
+	require.NoError(t, DB.Create(&LogRequestSession{SessionID: claim.SessionID, UserID: claim.UserID, TokenID: claim.TokenID, TurnSeq: claim.FromTurnSeq}).Error)
 	lease, claimed, err := ClaimRequestReview(t.Context(), claim)
 	require.NoError(t, err)
 	require.True(t, claimed)
@@ -297,6 +336,7 @@ func TestRequestReviewFenceBindsOperationTenantAndTarget(t *testing.T) {
 	// Claim and renew also compose with the caller's rollback. No nested
 	// transaction or global DB call can use the fixture's sole connection.
 	claim.Consumer = "transactional-plugin@1"
+	claim.FromTurnSeq = 0
 	err = DB.WithContext(t.Context()).Transaction(func(tx *gorm.DB) error {
 		rolledBack, claimed, err := ClaimRequestReviewTx(tx, claim)
 		require.NoError(t, err)
@@ -345,7 +385,7 @@ func TestMultiSessionInterleavingKeepsTurnsSeparate(t *testing.T) {
 				BodySHA256: sha256HexString(common.GetUUID()), TotalBytes: 8,
 				Status: common.RequestContentStatusRecorded, CreatedAt: common.GetTimestamp(),
 			}
-			require.NoError(t, requestContentStore(logs, ctx).Create(&manifest).Error)
+			require.NoError(t, requestContentStore(LOG_DB, ctx).Create(&manifest).Error)
 			require.NoError(t, linkRequestResponseID(ctx, &manifest, "resp-"+sessionID+"-"+string(rune('a'+round))))
 		}
 	}
@@ -394,7 +434,7 @@ func TestOrphanChunkGraceKeepsSharedPayload(t *testing.T) {
 			Payload: LogRequestPayload("AAAA"),
 		}).Error)
 	}
-	require.NoError(t, requestContentStore(logs, ctx).Create(&LogRequestChunkRef{
+	require.NoError(t, requestContentStore(LOG_DB, ctx).Create(&LogRequestChunkRef{
 		Ref: "live-manifest", Hash: shared, Seq: 0,
 	}).Error)
 
@@ -428,5 +468,17 @@ func TestCapacityCountsChunksAndGrace(t *testing.T) {
 	usage, err := requestContentPhysicalUsage(ctx)
 	require.NoError(t, err)
 	assert.Equal(t, int64(460), usage, "capacity must charge chunk bytes plus manifest bytes, including a chunk in its grace window")
+	if !common.UsingLogDatabase(common.DatabaseTypeClickHouse) {
+		// Released detail rows receive NULL when the additive nullable version
+		// column is introduced; those legacy payload bytes still occupy capacity.
+		require.NoError(t, requestContentStore(LOG_DB, ctx).Model(&LogRequestDetail{}).Create(map[string]any{
+			"ref": common.GetUUID(), "request_id": common.NewRequestId(), "user_id": 7,
+			"created_at": now, "status": common.RequestContentStatusRecorded, "captured_bytes": 27,
+			"payload": `{"messages":[]}`, "storage_version": nil,
+		}).Error)
+		usage, err = requestContentPhysicalUsage(ctx)
+		require.NoError(t, err)
+		assert.Equal(t, int64(487), usage, "migrated NULL legacy rows must remain charged")
+	}
 	})
 }
