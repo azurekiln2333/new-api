@@ -1335,7 +1335,7 @@ func useRequestLogTestStores(t *testing.T, main, logs *gorm.DB, mainType, logTyp
 }
 
 func TestRequestFilterHistoricalLogReaders(t *testing.T) {
-	const publicRecord = `[{"plugin":"request-filter","stage":"ingress","findings":[{"rule":"keywords","category":"Project Falcon","count":1}],"rejected":{"code":"request_filtered"}},{"plugin":"request-redact","stage":"ingress","findings":[{"category":"email","count":1}],"changes":[{"op":"replace","path":"messages[0].content","value":"[REDACTED]"}]}]`
+	const publicRecord = `[{"plugin":"request-filter","stage":"ingress","hit_action":"observe","findings":[{"rule":"keywords","category":"Project Falcon","count":1}],"rejected":{"code":"request_filtered"}},{"plugin":"request-redact","stage":"ingress","findings":[{"category":"email","count":1}],"changes":[{"op":"replace","path":"messages[0].content","value":"[REDACTED]"}]}]`
 	const publicWant = `[{"plugin":"request-filter","stage":"ingress","rejected":{"code":"request_filtered"}},{"plugin":"request-redact","stage":"ingress","findings":[{"category":"email","count":1}],"changes":[{"op":"replace","path":"messages[0].content","value":"[REDACTED]"}]}]`
 	const adminSteps = `[{"instance":"rp_filter","stage":"ingress","hit_action":"reject","findings":[{"rule":"keywords","category":"Project Falcon","count":1}]}]`
 	runLogDatabaseMatrix(t, func(t *testing.T, db *gorm.DB) {
