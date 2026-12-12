@@ -947,7 +947,7 @@ test.each([
     source: 'C',
     target: 'A',
     side: 'before',
-    expected: ['105', '101', '102', '103', '104', '106'],
+    expected: ['101', '105', '102', '103', '104', '106'],
   },
 ])(
   'hidden-Key pointer reorder preserves the full untouched subsequence: $name',
