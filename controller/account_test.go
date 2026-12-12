@@ -1,10 +1,12 @@
 package controller
 
 import (
+	"archive/zip"
 	"bytes"
 	"errors"
 	"fmt"
 	"io"
+	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
@@ -36,7 +38,7 @@ func accountManagementFixture(t *testing.T) (*gin.Engine, service.AuthIdentity, 
 	identity, err = service.ParseAccessToken(bundle.AccessToken)
 	require.NoError(t, err)
 	router := gin.New()
-	group := router.Group("/api/account", middleware.RootAuth())
+	group := router.Group("/api/account", middleware.DisableCache(), middleware.RootAuth())
 	group.GET("/", ListAccounts)
 	group.GET("/:id", GetAccount)
 	group.POST("/", CreateAccount)
@@ -50,6 +52,8 @@ func accountManagementFixture(t *testing.T) (*gin.Engine, service.AuthIdentity, 
 	group.POST("/:id/test", TestAccount)
 	group.GET("/export", ExportAccounts)
 	group.POST("/import", ImportAccounts)
+	group.POST("/import/credentials", ImportAccountCredentials)
+	group.GET("/export/credentials", ExportAccountCredentials)
 	router.GET("/api/verify/methods", middleware.UserAuth(), GetVerificationMethods)
 	router.POST("/api/verify", middleware.UserAuth(), UniversalVerify)
 	return router, identity, bundle.AccessToken
@@ -392,4 +396,115 @@ func TestAccountManagementProofExpiryReplayTargetAndAuditFailure(t *testing.T) {
 	assert.NotContains(t, response.Body.String(), "synthetic-proof-access")
 	require.NoError(t, model.DB.Callback().Create().Remove("account-audit-failure"))
 	require.NoError(t, model.LOG_DB.Callback().Create().Remove("account-log-failure"))
+}
+
+func TestAccountManagementCredentialAttachmentsAndProofBinding(t *testing.T) {
+	router, identity, token := accountManagementFixture(t)
+	var output bytes.Buffer
+	previousLogger := model.DB.Logger
+	model.DB.Logger = logger.New(&accountTestLogWriter{output: &output}, logger.Config{LogLevel: logger.Info})
+	t.Cleanup(func() { model.DB.Logger = previousLogger })
+	var body bytes.Buffer
+	writer := multipart.NewWriter(&body)
+	for _, name := range []string{"first.json", "second.json"} {
+		part, err := writer.CreateFormFile("files", name)
+		require.NoError(t, err)
+		_, err = io.WriteString(part, `{"type":"codex","access_token":"synthetic-source-access","unknown":9007199254740993}`)
+		require.NoError(t, err)
+	}
+	require.NoError(t, writer.Close())
+	proof := accountManagementProof(t, identity, "import-credentials", []int{})
+	request := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/account/import/credentials?source=cliproxy-auth-files", &body)
+	request.Header.Set("Authorization", "Bearer "+token)
+	request.Header.Set("X-Security-Proof", proof)
+	request.Header.Set("Content-Type", writer.FormDataContentType())
+	response := httptest.NewRecorder()
+	router.ServeHTTP(response, request)
+	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+	var result struct { Data service.AccountCredentialImportResult `json:"data"` }
+	require.NoError(t, common.Unmarshal(response.Body.Bytes(), &result))
+	require.Equal(t, 2, result.Data.Created)
+	require.Len(t, result.Data.Items, 2)
+	assert.NotContains(t, response.Body.String(), "synthetic-source-access")
+	ids := []int{result.Data.Items[0].AccountID, result.Data.Items[1].AccountID}
+	_, err := model.UpdateAccount(t.Context(), ids[0], model.AccountInput{Credentials: map[string]common.RawMessage{"access_token": common.RawMessage(`"synthetic-source-replacement"`)}})
+	require.NoError(t, err)
+	path := fmt.Sprintf("/api/account/export/credentials?source=cliproxy-auth-files&ids=%d,%d,%d", ids[1], ids[0], ids[0])
+	proof = accountManagementProof(t, identity, "export-credentials", []int{})
+	response = accountManagementRequest(t, router, http.MethodGet, path, token, proof, nil)
+	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+	assert.Equal(t, "application/zip", response.Header().Get("Content-Type"))
+	assert.Contains(t, response.Header().Get("Content-Disposition"), "attachment")
+	assert.Equal(t, "nosniff", response.Header().Get("X-Content-Type-Options"))
+	assert.Contains(t, response.Header().Get("Cache-Control"), "no-store")
+	archive, err := zip.NewReader(bytes.NewReader(response.Body.Bytes()), int64(response.Body.Len()))
+	require.NoError(t, err)
+	require.Len(t, archive.File, 2, "query targets are deduplicated independently of the empty proof target")
+	for i, file := range archive.File {
+		reader, err := file.Open()
+		require.NoError(t, err)
+		data, err := io.ReadAll(reader)
+		require.NoError(t, err)
+		require.NoError(t, reader.Close())
+		assert.Contains(t, string(data), `"unknown":9007199254740993`)
+		if i == 0 {
+			assert.Contains(t, string(data), "synthetic-source-replacement")
+			assert.NotContains(t, string(data), "synthetic-source-access")
+		}
+	}
+	replay := accountManagementRequest(t, router, http.MethodGet, path, token, proof, nil)
+	assert.Equal(t, http.StatusForbidden, replay.Code)
+	assert.NotContains(t, replay.Body.String(), "synthetic-source-access")
+	for _, scenario := range []string{"wrong action", "other session", "expired", "missing row", "wrong source"} {
+		t.Run(scenario, func(t *testing.T) {
+			action, credential, target := "export-credentials", token, path
+			if scenario == "wrong action" { action = "import-credentials" }
+			proof := accountManagementProof(t, identity, action, []int{})
+			if scenario == "other session" {
+				bundle, err := service.CreateLoginSession(identity.UserID, "password", "127.0.0.1", "source-export-other")
+				require.NoError(t, err)
+				credential = bundle.AccessToken
+			}
+			status := http.StatusForbidden
+			if scenario == "expired" { require.NoError(t, model.DB.Model(&model.AuthFlow{}).Where("purpose = ?", model.AuthFlowPurposeSecurityProof).Update("expires_at", time.Now().Add(-time.Minute)).Error) }
+			if scenario == "missing row" { target += ",99999999"; status = http.StatusNotFound }
+			if scenario == "wrong source" { target = strings.Replace(target, "cliproxy-auth-files", "codearts2api", 1); status = http.StatusBadRequest }
+			response := accountManagementRequest(t, router, http.MethodGet, target, credential, proof, nil)
+			assert.Equal(t, status, response.Code, response.Body.String())
+			assert.Empty(t, response.Header().Get("Content-Disposition"))
+			assert.NotContains(t, response.Body.String(), "synthetic-source-access")
+			assert.NotContains(t, response.Body.String(), "synthetic-source-replacement")
+		})
+	}
+	drainControllerAuditOutbox(t)
+	var audits []model.AuditLog
+	require.NoError(t, model.LOG_DB.Find(&audits).Error)
+	audit, err := common.Marshal(audits)
+	require.NoError(t, err)
+	assert.Contains(t, string(audit), "account.export_credentials")
+	assert.Contains(t, string(audit), "cliproxy-auth-files")
+	for _, secret := range []string{"synthetic-source-access", "synthetic-source-replacement", "first.json", "second.json", proof} {
+		assert.NotContains(t, output.String(), secret)
+		assert.NotContains(t, string(audit), secret)
+	}
+}
+
+func TestAccountManagementCredentialExportAuditFailureWithholdsAttachment(t *testing.T) {
+	router, identity, token := accountManagementFixture(t)
+	imported, err := service.ImportAccountCredentialFiles(t.Context(), "cliproxy-auth-files", []service.AccountCredentialFile{{Name: "credential.json", Data: []byte(`{"type":"codex","access_token":"synthetic-source-audit-secret"}`)}})
+	require.NoError(t, err)
+	require.Equal(t, 1, imported.Created)
+	proof := accountManagementProof(t, identity, "export-credentials", []int{})
+	require.NoError(t, model.DB.Callback().Create().Before("gorm:create").Register("source-export-audit-failure", func(tx *gorm.DB) {
+		if tx.Statement.Table == "audit_event_outbox" { _ = tx.AddError(errors.New("synthetic audit failure")) }
+	}))
+	require.NoError(t, model.LOG_DB.Callback().Create().Before("gorm:create").Register("source-export-log-failure", func(tx *gorm.DB) { _ = tx.AddError(errors.New("synthetic audit failure")) }))
+	defer func() {
+		require.NoError(t, model.DB.Callback().Create().Remove("source-export-audit-failure"))
+		require.NoError(t, model.LOG_DB.Callback().Create().Remove("source-export-log-failure"))
+	}()
+	response := accountManagementRequest(t, router, http.MethodGet, fmt.Sprintf("/api/account/export/credentials?source=cliproxy-auth-files&ids=%d", imported.Items[0].AccountID), token, proof, nil)
+	assert.Equal(t, http.StatusInternalServerError, response.Code)
+	assert.Empty(t, response.Header().Get("Content-Disposition"))
+	assert.NotContains(t, response.Body.String(), "synthetic-source-audit-secret")
 }
