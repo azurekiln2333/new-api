@@ -33,6 +33,8 @@ import { useAuthStore } from '@/stores/auth-store'
 import { SecurityAuditPage } from '..'
 import type { AuditRow } from '../types'
 
+const clients: QueryClient[] = []
+
 const auditRow = {
   event_id: 'evt-91',
   created_at: 1788600600,
@@ -217,13 +219,14 @@ function mockApi(overrides: Record<string, unknown> = {}) {
   })
 }
 
-function renderPage() {
+function renderPage(props: Parameters<typeof SecurityAuditPage>[0] = {}) {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
   })
+  clients.push(client)
   render(
     <QueryClientProvider client={client}>
-      <SecurityAuditPage />
+      <SecurityAuditPage {...props} />
     </QueryClientProvider>
   )
   return client
@@ -245,6 +248,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup()
+  for (const client of clients.splice(0)) client.clear()
   useAuthStore.getState().auth.reset()
   vi.restoreAllMocks()
   vi.unstubAllGlobals()
@@ -352,6 +356,42 @@ describe('security audit center', () => {
         .at(-1)
       expect(last?.[1]?.params).toEqual({ p: 1, page_size: 20 })
     })
+  })
+
+  it('mounts the linked session beside the page slots and keeps the audit detail callback connected', async () => {
+    const get = mockApi({
+      '/api/security-audit/logs/evt-91': {
+        ...auditRow,
+        raw_request: { ref: 'raw-session-91', status: 'recorded', captured_bytes: 32, truncated: false },
+      },
+      '/api/log/request/raw-session-91': {
+        ref: 'raw-session-91', request_id: 'req-91', status: 'recorded', session_id: 'server-session-91',
+        payload: { messages: [{ role: 'user', content: 'audit session evidence' }] },
+      },
+      '/api/log/session/server-session-91': {
+        turns: [], context: { turns: [] }, has_more: false, next_cursor: '',
+      },
+    })
+    renderPage()
+    const user = userEvent.setup()
+    await user.click(await screen.findByRole('button', { name: 'Details' }))
+    const detail = await screen.findByRole('dialog', { name: 'Audit event' })
+    await user.click(await within(detail).findByRole('button', { name: /^Original Request/ }))
+    expect(await within(detail).findByText('audit session evidence')).toBeVisible()
+    await user.click(within(detail).getByRole('button', { name: /^Session$/ }))
+    const session = await screen.findByRole('dialog', { name: /^Session$/ })
+    expect(within(session).getByText('No session turns')).toBeVisible()
+    expect(get.mock.calls.some(([url]) => url.includes('/request-id/'))).toBe(false)
+  })
+
+  it('mounts a bookmarked session without treating its session id as a request id', async () => {
+    const get = mockApi({
+      '/api/log/session/bookmarked-session': { turns: [], context: { turns: [] }, has_more: false, next_cursor: '' },
+    })
+    renderPage({ search: { session_id: 'bookmarked-session' } })
+    expect(await screen.findByRole('dialog', { name: /^Session$/ })).toBeVisible()
+    expect(await screen.findByText('No session turns')).toBeVisible()
+    expect(get.mock.calls.some(([url]) => url.startsWith('/api/log?'))).toBe(false)
   })
 
   it('opens the detail by event id and reuses the shared raw request viewer', async () => {
@@ -520,7 +560,9 @@ describe('security audit center', () => {
       name: /Clear audit records/,
     })
     expect(
-      await within(verification).findByLabelText('Password', { selector: 'input' })
+      await within(verification).findByLabelText('Password', {
+        selector: 'input',
+      })
     ).toBeVisible()
     expect(post).not.toHaveBeenCalled()
     await user.click(

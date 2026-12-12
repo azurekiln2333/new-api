@@ -38,6 +38,7 @@ import {
   within,
 } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
+import { useState } from 'react'
 import { toast } from 'sonner'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
@@ -46,11 +47,15 @@ import { createAppQueryClient } from '@/lib/query-client'
 import { ROLE } from '@/lib/roles'
 import { useAuthStore } from '@/stores/auth-store'
 
+import { UsageLogs } from '../..'
+import { RequestContentDialog } from '../dialogs/request-content-dialog'
 import { usageLogSchema } from '../../data/schema'
 import { LOG_AUTO_REFRESH_STORAGE_KEY } from '../../lib/auto-refresh'
 import { MOBILE_LOG_VIEW_STORAGE_KEY } from '../../lib/mobile-log-view'
 import { UsageLogsProvider } from '../usage-logs-provider'
 import { UsageLogsTable } from '../usage-logs-table'
+
+const pointerCapture = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'setPointerCapture')
 
 const clients: QueryClient[] = []
 const MINUTE = 60_000
@@ -68,12 +73,31 @@ function record(id: number) {
   })
 }
 
+function LogsFixtureContent(props: { fullPage?: boolean; sessionDialog?: boolean }) {
+  const [sessionOpen, setSessionOpen] = useState(props.sessionDialog ?? false)
+  if (props.fullPage) return <UsageLogs />
+  return (
+    <>
+      <UsageLogsTable logCategory='common' />
+      {sessionOpen && (
+        <RequestContentDialog
+          sessionId='pause-session'
+          open
+          onOpenChange={setSessionOpen}
+        />
+      )}
+    </>
+  )
+}
+
 async function fixture(
   options: {
     view?: 'desktop' | 'compact' | 'card'
     reducedMotion?: boolean
     role?: number
     initialEntry?: string
+    fullPage?: boolean
+    sessionDialog?: boolean
   } = {}
 ) {
   const view = options.view ?? 'desktop'
@@ -88,13 +112,12 @@ async function fixture(
       }
     return nativeMatchMedia(query)
   })
-  useAuthStore
-    .getState()
-    .auth.setUser({
-      id: 1,
-      username: 'tester',
-      role: options.role ?? ROLE.ADMIN,
-    })
+  useAuthStore.getState().auth.setUser({
+    id: 1,
+    username: 'tester',
+    role: options.role ?? ROLE.ADMIN,
+  })
+  if (options.sessionDialog) window.localStorage.setItem(LOG_AUTO_REFRESH_STORAGE_KEY, '1m')
   window.localStorage.setItem(
     MOBILE_LOG_VIEW_STORAGE_KEY,
     view === 'card' ? 'card' : 'compact'
@@ -115,6 +138,8 @@ async function fixture(
       await source.hold
       if (source.fail) throw new Error('temporary log read failure')
       data = { items, total: 200 }
+    } else if (url === '/api/log/session/pause-session') {
+      data = { turns: [], context: { turns: [] }, has_more: false, next_cursor: '' }
     } else if (url === '/api/subscription/self') {
       data = { subscriptions: [] }
     } else if (url === '/api/user/self/groups') {
@@ -134,7 +159,7 @@ async function fixture(
   const logs = createRoute({
     getParentRoute: () => auth,
     path: '/usage-logs/$section',
-    component: () => <UsageLogsTable logCategory='common' />,
+    component: () => <LogsFixtureContent fullPage={options.fullPage} sessionDialog={options.sessionDialog} />,
     validateSearch: (search: Record<string, unknown>) => ({
       ...search,
       type: search.type == null ? undefined : [String(search.type)],
@@ -161,7 +186,16 @@ async function fixture(
     </QueryClientProvider>
   )
   const rowRole = view === 'desktop' ? 'row' : 'group'
-  const row = await screen.findByRole(rowRole, { name: 'Log Details #3' })
+  let row: HTMLElement
+  if (options.sessionDialog) {
+    row = await screen.findByRole('dialog', { name: /^Session$/ })
+  } else if (options.fullPage && !options.initialEntry?.startsWith('/usage-logs/common')) {
+    row = await screen.findByRole('heading', {
+      name: options.initialEntry?.includes('/drawing') ? 'Drawing Logs' : 'Task Logs',
+    })
+  } else {
+    row = await screen.findByRole(rowRole, { name: 'Log Details #3' })
+  }
   await waitFor(() => expect(client.isFetching()).toBe(0))
   return { row, rowRole, source, requests, get, router, client }
 }
@@ -179,6 +213,8 @@ async function tick(ms = MINUTE) {
 }
 
 beforeEach(() => {
+  Object.defineProperty(HTMLElement.prototype, 'setPointerCapture', { configurable: true, value: () => undefined })
+  vi.spyOn(window, 'scrollTo').mockImplementation(() => undefined)
   localStorage.clear()
   focusManager.setFocused(true)
   // Keep query notifications and Base UI microtasks real; only the actual
@@ -187,12 +223,26 @@ beforeEach(() => {
 })
 afterEach(() => {
   cleanup()
+  if (pointerCapture) Object.defineProperty(HTMLElement.prototype, 'setPointerCapture', pointerCapture)
+  else Reflect.deleteProperty(HTMLElement.prototype, 'setPointerCapture')
   for (const client of clients.splice(0)) client.clear()
   useAuthStore.getState().auth.reset()
   focusManager.setFocused(undefined)
   localStorage.clear()
   vi.useRealTimers()
   vi.restoreAllMocks()
+})
+
+it.each([
+  ['drawing', 'Drawing Logs'],
+  ['task', 'Task Logs'],
+] as const)('N1 keeps the %s page title and scope filter without a redundant log-category tab', async (section, title) => {
+  await fixture({ initialEntry: `/usage-logs/${section}`, fullPage: true })
+  expect(await screen.findByRole('heading', { name: title })).toBeVisible()
+  expect(screen.queryByRole('tab', { name: 'Drawing Logs' })).not.toBeInTheDocument()
+  expect(screen.queryByRole('tab', { name: 'Task Logs' })).not.toBeInTheDocument()
+  expect(screen.getByRole('tab', { name: 'All' })).toBeVisible()
+  expect(screen.getByRole('tab', { name: 'Only Mine' })).toBeVisible()
 })
 
 it.each(['desktop', 'compact', 'card'] as const)(
@@ -251,6 +301,51 @@ it('waits five minutes and preserves the complete applied admin filter and page 
     type: '2',
     match_mode: 'exact',
   })
+})
+
+it.each(['export', 'mobile inspection', 'trend', 'mobile filter'] as const)(
+  'pauses refresh while the existing %s dialog is open and resumes after close',
+  async (kind) => {
+    const mobile = kind === 'mobile inspection' || kind === 'mobile filter'
+    const { row, requests } = await fixture({ view: mobile ? 'card' : 'desktop' })
+    await choose('1 minute')
+    if (kind === 'export') {
+      fireEvent.click(screen.getByRole('button', { name: /^Export$/ }))
+    } else if (kind === 'trend') {
+      fireEvent.click(screen.getByRole('button', { name: /^RPM / }))
+    } else if (kind === 'mobile filter') {
+      fireEvent.click(screen.getByRole('button', { name: /^Filter$/ }))
+    } else {
+      fireEvent.click(within(row).getByRole('button', { name: /^Time:/ }))
+    }
+    let title = 'Export logs'
+    if (kind === 'mobile inspection') title = 'Time'
+    if (kind === 'trend') title = 'RPM / TPM · Trend'
+    if (kind === 'mobile filter') title = 'Filter'
+    const dialog = await screen.findByRole('dialog', { name: title })
+    await tick(2 * MINUTE)
+    expect(requests).toHaveLength(1)
+    if (kind === 'mobile inspection') {
+      expect(within(dialog).getByRole('button', { name: 'Copy to clipboard' })).toBeVisible()
+    } else if (kind === 'export') {
+      expect(within(dialog).getByRole('button', { name: 'Export' })).toBeVisible()
+    }
+    await userEvent.setup().keyboard('{Escape}')
+    await waitFor(() => expect(dialog).not.toBeInTheDocument())
+    await tick()
+    await waitFor(() => expect(requests).toHaveLength(2))
+  }
+)
+
+it('pauses refresh for the shared session dialog even when no log detail is open', async () => {
+  const { requests } = await fixture({ sessionDialog: true, role: ROLE.SUPER_ADMIN })
+  const dialog = await screen.findByRole('dialog', { name: /^Session$/ })
+  await tick(2 * MINUTE)
+  expect(requests).toHaveLength(1)
+  fireEvent.click(within(dialog).getByRole('button', { name: /^Close$/ }))
+  await waitFor(() => expect(dialog).not.toBeInTheDocument())
+  await tick()
+  await waitFor(() => expect(requests).toHaveLength(2))
 })
 
 it('pauses for a hidden page and an open detail dialog while retaining manual actions', async () => {

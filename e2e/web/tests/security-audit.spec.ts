@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
 
@@ -18,6 +18,15 @@ const TABS = [
   'Risk control',
   'Settings',
 ] as const
+const savedThemes = new WeakMap<Page, string>()
+
+test.afterEach(async ({ page }) => {
+  const original = savedThemes.get(page)
+  if (original === undefined) return
+  await apiRequest(page, '/api/option/batch', { method: 'PUT', data: { options: [{ key: 'ThemeSettings', value: original }] } })
+  savedThemes.delete(page)
+})
+
 const rootPassword = process.env.E2E_ROOT_PASSWORD ?? 'E2e-Root-Passw0rd!'
 
 type AuditListRow = {
@@ -50,16 +59,34 @@ async function openAuditPage(page: Page) {
 }
 
 async function setTheme(page: Page, theme: 'light' | 'dark') {
-  await page.getByRole('button', { name: 'Open theme settings', exact: true }).click()
-  const drawer = page.getByRole('dialog', { name: 'Theme Settings', exact: true })
-  await drawer.getByRole('radio', { name: `Select ${theme}`, exact: true }).click()
-  if (theme === 'dark') {
-    await expect(page.locator('html')).toHaveClass(/dark/)
-  } else {
-    await expect(page.locator('html')).not.toHaveClass(/dark/)
+  if (!savedThemes.has(page)) {
+    const options = await apiRequest<SavedOption[]>(page, '/api/option/')
+    savedThemes.set(page, options.data?.find((option) => option.key === 'ThemeSettings')?.value ?? '')
   }
-  await page.keyboard.press('Escape')
-  await expect(drawer).toHaveCount(0)
+  const viewport = page.viewportSize()
+  if (viewport && viewport.width < 768) {
+    await page.setViewportSize({ width: 1440, height: Math.max(viewport.height, 1000) })
+  }
+  try {
+    await page.getByRole('button', { name: 'Open theme settings', exact: true }).click()
+    const drawer = page.getByRole('dialog', { name: 'Theme Settings', exact: true })
+    await drawer.getByRole('radio', { name: `Select ${theme}`, exact: true }).click()
+    if (theme === 'dark') {
+      await expect(page.locator('html')).toHaveClass(/dark/)
+    } else {
+      await expect(page.locator('html')).not.toHaveClass(/dark/)
+    }
+    await expect.poll(async () => {
+      const options = await apiRequest<SavedOption[]>(page, '/api/option/')
+      const raw = options.data?.find((option) => option.key === 'ThemeSettings')?.value ?? '{}'
+      return (JSON.parse(raw || '{}') as { mode?: string }).mode
+    }).toBe(theme)
+    await page.keyboard.press('Escape')
+    await expect(drawer).toHaveCount(0)
+  } finally {
+    if (viewport && viewport.width < 768) await page.setViewportSize(viewport)
+  }
+  await expect(page.locator('html')).toHaveClass(new RegExp(`(^|\\s)${theme}(\\s|$)`))
 }
 
 async function expectEveryTab(page: Page) {
@@ -257,10 +284,10 @@ test.describe('security audit console', () => {
       const exportResponse = await exported
       expect(exportResponse.ok()).toBe(true)
       expect(exportResponse.request().headers()['x-security-proof']).toBeTruthy()
-      expect(exportResponse.request().postDataJSON()).toMatchObject({
-        format: 'csv',
-        filters: { action: 'option.update' },
-      })
+      expect(exportResponse.request().postDataJSON()).toEqual({ format: 'csv' })
+      const exportQuery = new URL(exportResponse.url()).searchParams
+      expect(exportQuery.get('action')).toBe('option.update')
+      expect(exportQuery.get('p')).toBe('1')
       const download = await downloadPromise
       expect(download.suggestedFilename()).toMatch(/^security-audit-\d{14}\.csv$/)
       const path = await download.path()
@@ -564,17 +591,48 @@ test.describe('security audit console', () => {
       }
       const rawRef = other.admin_info?.request_content?.ref
       if (!rawRef) throw new Error('The real usage log must link its retained request body')
-      const stored = await apiRequest<{
+      type StoredRequest = {
         request_id: string
+        session_id?: string
+        body_sha256?: string
         status: string
         captured_bytes: number
         truncated: boolean
-        payload: typeof payload
-      }>(page, `/api/log/request/${encodeURIComponent(rawRef)}`)
+        payload: typeof payload & { model?: string }
+      }
+      const retained: { data?: StoredRequest } = {}
+      await expect.poll(async () => {
+        const detail = await page.request.get(`${origin}/api/log/request/${encodeURIComponent(rawRef)}`, {
+          headers: await sessionHeaders(page), maxRedirects: 0, maxRetries: 0,
+        })
+        try {
+          if (!detail.ok()) return ''
+          const body = await detail.json() as { success: boolean; data?: StoredRequest }
+          retained.data = body.success ? body.data : undefined
+          return retained.data?.body_sha256 ?? ''
+        } finally {
+          await detail.dispose()
+        }
+      }, { timeout: 30_000, message: 'the versioned raw writer must finish before raw-byte assertions' }).toMatch(/^[a-f0-9]{64}$/)
+      const stored = retained
       expect(stored.data).toMatchObject({ request_id: row.request_id, status: 'recorded', truncated: false })
       expect(stored.data!.captured_bytes).toBeGreaterThan(2_500_000)
-      expect(stored.data!.payload).toEqual(payload)
-      const rawText = JSON.stringify(stored.data!.payload, null, 2)
+      expect(stored.data!.payload).toMatchObject(payload)
+      const original = await page.request.get(`${origin}/api/log/request/${encodeURIComponent(rawRef)}/raw`, {
+        headers: await sessionHeaders(page), maxRedirects: 0, maxRetries: 0,
+      })
+      let rawText = ''
+      try {
+        expect(original.ok()).toBe(true)
+        expect(original.headers()['content-type']).toContain('application/octet-stream')
+        expect(original.headers()['cache-control']).toContain('no-store')
+        const bytes = await original.body()
+        expect(createHash('sha256').update(bytes).digest('hex')).toBe(original.headers()['x-content-sha256'])
+        expect(original.headers()['x-content-sha256']).toBe(stored.data!.body_sha256)
+        rawText = bytes.toString('utf8')
+      } finally {
+        await original.dispose()
+      }
       const query = new URLSearchParams({
         channel: String(channelId), requestId: row.request_id, type: '2', match: 'exact',
       })
@@ -625,6 +683,12 @@ test.describe('security audit console', () => {
           await expect(dialog.getByLabel('Raw request', { exact: true })).toContainText('messages')
           await dialog.getByRole('button', { name: 'Copy whole request', exact: true }).click()
           await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(rawText)
+          const downloaded = page.waitForEvent('download')
+          await dialog.getByRole('button', { name: 'Download', exact: true }).click()
+          const download = await downloaded
+          const downloadPath = await download.path()
+          expect(downloadPath).not.toBeNull()
+          expect(createHash('sha256').update(await readFile(downloadPath!)).digest('hex')).toBe(stored.data!.body_sha256)
           await expect.poll(() => dialog.evaluate((element) => element.scrollWidth - element.clientWidth)).toBeLessThanOrEqual(1)
           await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBeLessThanOrEqual(1)
           const bounds = await dialog.boundingBox()
@@ -635,6 +699,165 @@ test.describe('security audit console', () => {
           await page.keyboard.press('Escape')
           await expect(dialog).toHaveCount(0)
         }
+      }
+    } finally {
+      try {
+        if (channelId) await apiRequest(page, `/api/channel/${channelId}`, { method: 'DELETE' })
+      } finally {
+        try {
+          await apiRequest(page, '/api/option/batch', { method: 'PUT', data: { options: restore } })
+        } finally {
+          await new Promise<void>((resolve, reject) => provider.close((error) => error ? reject(error) : resolve()))
+        }
+      }
+    }
+  })
+
+  test('opens a real captured session from single-request details and downloads the returned-ref bytes', async ({ page, browser }, testInfo) => {
+    test.setTimeout(180_000)
+    await loginAsRoot(page)
+    await page.context().grantPermissions(['clipboard-read', 'clipboard-write'])
+    const origin = new URL(page.url()).origin
+    const sessionKey = `audit-session-${randomUUID()}`
+    const saved = await apiRequest<SavedOption[]>(page, '/api/option/')
+    const captureKeys = ['log_setting.request_content_enabled', 'log_setting.request_content_max_bytes', 'log_setting.request_content_capacity_bytes']
+    const restore = (saved.data ?? []).filter((option) => captureKeys.includes(option.key))
+    expect(restore).toHaveLength(captureKeys.length)
+    const provider = createServer((request, response) => {
+      request.resume()
+      request.on('end', () => {
+        if (request.method !== 'POST' || request.url !== '/v1/chat/completions') {
+          response.writeHead(404).end()
+          return
+        }
+        response.writeHead(200, { 'Content-Type': 'application/json' })
+        response.end(JSON.stringify({
+          id: randomUUID(), object: 'chat.completion', created: 1_780_000_000, model: 'gpt-4o-mini',
+          choices: [{ index: 0, message: { role: 'assistant', content: 'Session fixture accepted' }, finish_reason: 'stop' }],
+          usage: { prompt_tokens: 12, completion_tokens: 5, total_tokens: 17 },
+        }))
+      })
+    })
+    await new Promise<void>((resolve, reject) => {
+      provider.once('error', reject)
+      provider.listen(0, '127.0.0.1', resolve)
+    })
+    let channelId: number | undefined
+    try {
+      await apiRequest(page, '/api/option/batch', { method: 'PUT', data: { options: [
+        { key: captureKeys[0], value: true }, { key: captureKeys[1], value: 3_145_728 }, { key: captureKeys[2], value: 0 },
+      ] } })
+      const address = provider.address()
+      if (!address || typeof address === 'string') throw new Error('The session fixture needs its real loopback provider')
+      const channel = await apiRequest<{ ids: number[] }>(page, '/api/channel/', { method: 'POST', data: {
+        mode: 'single', channel: { name: sessionKey, type: 1, status: 1, key: 'session-fixture-upstream',
+          models: 'gpt-4o-mini', group: 'default', base_url: `http://127.0.0.1:${address.port}`, setting: '{}' },
+      } })
+      channelId = channel.data?.ids[0]
+      if (!channelId) throw new Error('The real session fixture channel must exist')
+      type Detail = { ref: string; request_id: string; session_id?: string; body_sha256?: string; captured_bytes: number }
+      type Turn = { turn: number; turn_seq: number; request_id: string; ref: string; total_bytes: number; body_sha256: string; messages: unknown[]; findings: unknown[] }
+      type Window = { turns: Turn[]; context: { turns: Turn[] }; next_cursor: string; has_more: boolean }
+      const captures: { detail: Detail; body: string }[] = []
+      for (const sequence of [1, 2, 3]) {
+        // Whitespace and numeric spelling survive the request; parsed views must
+        // never become the source of the Raw mode or the downloaded evidence.
+        const body = ` {"model":"gpt-4o-mini", "messages":[{"role":"user","content":"real-session-turn-${sequence}"}], "channel_id":${channelId}, "stream":false, "temperature":0.00}\n`
+        const sent = await page.request.post(`${origin}/pg/chat/completions`, {
+          headers: { ...(await sessionHeaders(page)), Origin: origin, 'Content-Type': 'application/json', 'X-Session-Id': sessionKey },
+          data: body, maxRedirects: 0, maxRetries: 0, timeout: 60_000,
+        })
+        let requestId = ''
+        try {
+          expect(sent.ok()).toBe(true)
+          requestId = sent.headers()['x-oneapi-request-id'] ?? ''
+          expect(requestId).not.toBe('')
+        } finally {
+          await sent.dispose()
+        }
+        const retained: { detail?: Detail } = {}
+        await expect.poll(async () => {
+          const logs = await apiRequest<{ items: { request_id: string; other: string }[] }>(page, '/api/log/', {
+            params: { request_id: requestId, match_mode: 'exact', channel: channelId!, p: 1, page_size: 20 },
+          })
+          const row = logs.data?.items.find((item) => item.request_id === requestId)
+          const ref = row ? (JSON.parse(row.other) as { admin_info?: { request_content?: { ref?: string } } }).admin_info?.request_content?.ref : undefined
+          if (!ref) return ''
+          const response = await page.request.get(`${origin}/api/log/request/${encodeURIComponent(ref)}`, { headers: await sessionHeaders(page), maxRedirects: 0, maxRetries: 0 })
+          try {
+            if (!response.ok()) return ''
+            const envelope = await response.json() as { success: boolean; data?: Detail }
+            retained.detail = envelope.success ? envelope.data : undefined
+            return retained.detail?.body_sha256 && retained.detail.session_id ? retained.detail.session_id : ''
+          } finally {
+            await response.dispose()
+          }
+        }, { timeout: 30_000, message: 'the real capture must return its stored session identity and original-body digest' }).not.toBe('')
+        if (!retained.detail) throw new Error('The captured detail must be retained')
+        expect(retained.detail.body_sha256).toBe(createHash('sha256').update(body).digest('hex'))
+        expect(retained.detail.captured_bytes).toBe(Buffer.byteLength(body))
+        captures.push({ detail: retained.detail, body })
+      }
+      const sessionId = captures[0].detail.session_id!
+      expect(sessionId).not.toBe(sessionKey)
+      expect(captures.map(({ detail }) => detail.session_id)).toEqual([sessionId, sessionId, sessionId])
+      const first = await apiRequest<Window>(page, `/api/log/session/${encodeURIComponent(sessionId)}`, { params: { direction: 'forward', context: 0, limit: 1 } })
+      expect(first.message).toBe('')
+      expect(first.data!.turns).toHaveLength(1)
+      expect(first.data!.has_more).toBe(true)
+      const second = await apiRequest<Window>(page, `/api/log/session/${encodeURIComponent(sessionId)}`, { params: { direction: 'forward', context: 0, limit: 2, cursor: first.data!.next_cursor } })
+      expect(second.data!.has_more).toBe(false)
+      const turns = [...first.data!.turns, ...second.data!.turns]
+      expect(turns).toHaveLength(3)
+      expect(turns.map((turn) => turn.turn_seq)).toEqual([...new Set(turns.map((turn) => turn.turn_seq))].sort((a, b) => a - b))
+      expect(turns.map((turn) => turn.ref)).toEqual(captures.map(({ detail }) => detail.ref))
+      expect(turns.every((turn) => turn.findings.length === 0)).toBe(true)
+      expect(turns.every((turn) => turn.messages.every((message) => typeof message === 'object' && message !== null && !('content' in message)))).toBe(true)
+      for (const width of [1440, 375]) {
+        await page.setViewportSize({ width, height: width === 375 ? 812 : 1000 })
+        for (const theme of ['light', 'dark'] as const) {
+          await page.goto(`/usage-logs/common?requestId=${encodeURIComponent(captures[0].detail.request_id)}&match=exact`)
+          await setTheme(page, theme)
+          const row = page.getByRole(width === 375 ? 'group' : 'row', { name: /^Log Details #/ }).first()
+          await row.focus()
+          await row.press('Enter')
+          const detail = page.getByRole('dialog', { name: /^Log Details/ })
+          await detail.getByRole('button', { name: /^Original Request/ }).click()
+          await expect(detail.getByText('real-session-turn-1', { exact: true })).toBeVisible()
+          await detail.getByRole('button', { name: 'Session', exact: true }).click()
+          const session = page.getByRole('dialog', { name: 'Session', exact: true })
+          const turnButtons = session.getByRole('button', { name: /^Turn / })
+          await expect(turnButtons).toHaveCount(3)
+          for (const [index, turn] of turns.entries()) {
+            await expect(turnButtons.nth(index)).toContainText(`Turn ${turn.turn_seq}`)
+          }
+          await turnButtons.last().click()
+          await session.getByRole('button', { name: /^Original Request/ }).click()
+          await expect(session.getByText('real-session-turn-3', { exact: true })).toBeVisible()
+          await session.getByRole('button', { name: 'JSON tree', exact: true }).click()
+          await expect(session.getByRole('button', { name: 'Collapse messages' })).toBeVisible()
+          await session.getByRole('button', { name: 'Raw', exact: true }).click()
+          await expect(session.getByLabel('Raw request', { exact: true })).toHaveText(captures[2].body)
+          const downloading = page.waitForEvent('download')
+          await session.getByRole('button', { name: 'Download', exact: true }).click()
+          const download = await downloading
+          const downloaded = await download.path()
+          expect(downloaded).not.toBeNull()
+          expect(await readFile(downloaded!)).toEqual(Buffer.from(captures[2].body))
+          await page.screenshot({ path: testInfo.outputPath(`real-session-${theme}-${width}.png`), fullPage: true })
+          await page.keyboard.press('Escape')
+          await expect(session).toHaveCount(0)
+          await page.keyboard.press('Escape')
+          await expect(detail).toHaveCount(0)
+        }
+      }
+      const denied = await browser.newContext({ baseURL: origin })
+      try {
+        const response = await denied.request.get(`/api/log/session/${encodeURIComponent(sessionId)}`, { maxRedirects: 0, maxRetries: 0 })
+        expect([401, 403]).toContain(response.status())
+        await response.dispose()
+      } finally {
+        await denied.close()
       }
     } finally {
       try {
@@ -838,8 +1061,10 @@ test.describe('security audit console', () => {
         for (const width of [1440, 375]) {
           await currentPage.setViewportSize({ width, height: width === 375 ? 812 : 1000 })
           for (const theme of ['light', 'dark'] as const) {
+            if (!admin) await setTheme(page, theme)
             await currentPage.goto(`/usage-logs/common?${query}`)
-            await setTheme(currentPage, theme)
+            if (admin) await setTheme(currentPage, theme)
+            await expect(currentPage.locator('html')).toHaveClass(new RegExp(`(^|\\s)${theme}(\\s|$)`))
             const log = currentPage.getByRole(width === 375 ? 'group' : 'row', { name: `Log Details #${row.id}`, exact: true })
             await expect(log).toBeVisible()
             if (width === 375) {

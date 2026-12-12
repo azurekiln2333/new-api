@@ -8,9 +8,51 @@ import { loginAsRoot } from './helpers/auth'
 
 type LogRow = { id: number; request_id: string; channel: number; model_name: string }
 
+const savedThemes = new WeakMap<Page, string>()
+
+test.afterEach(async ({ page }) => {
+  const original = savedThemes.get(page)
+  if (original === undefined) return
+  await apiRequest(page, '/api/option/batch', { method: 'PUT', data: { options: [{ key: 'ThemeSettings', value: original }] } })
+  savedThemes.delete(page)
+})
+
+async function rememberTheme(page: Page) {
+  const options = await apiRequest<{ key: string; value: string }[]>(page, '/api/option/')
+  savedThemes.set(page, options.data?.find((option) => option.key === 'ThemeSettings')?.value ?? '')
+}
+
+async function setTheme(page: Page, theme: 'light' | 'dark') {
+  const viewport = page.viewportSize()
+  if (viewport && viewport.width < 768) {
+    await page.setViewportSize({ width: 1440, height: Math.max(viewport.height, 1000) })
+  }
+  try {
+    await page.getByRole('button', { name: 'Open theme settings', exact: true }).click()
+    const drawer = page.getByRole('dialog', { name: 'Theme Settings', exact: true })
+    await drawer.getByRole('radio', { name: `Select ${theme}`, exact: true }).click()
+    await expect(page.locator('html')).toHaveClass(new RegExp(`(^|\\s)${theme}(\\s|$)`))
+    await expect.poll(async () => {
+      const options = await apiRequest<{ key: string; value: string }[]>(page, '/api/option/')
+      const raw = options.data?.find((option) => option.key === 'ThemeSettings')?.value ?? '{}'
+      return (JSON.parse(raw || '{}') as { mode?: string }).mode
+    }).toBe(theme)
+    await page.keyboard.press('Escape')
+    await expect(drawer).toHaveCount(0)
+  } finally {
+    if (viewport && viewport.width < 768) await page.setViewportSize(viewport)
+  }
+  await expect(page.locator('html')).toHaveClass(new RegExp(`(^|\\s)${theme}(\\s|$)`))
+}
+
 async function chooseRefresh(page: Page, option: 'Off' | '1 minute' | '5 minutes') {
   await page.getByRole('combobox', { name: 'Auto refresh', exact: true }).click()
-  await page.getByRole('option', { name: option, exact: true }).click()
+  const refreshOption = page.getByRole('option', { name: option, exact: true })
+  // This spec pauses browser time to test refresh intervals. Let the real
+  // Select popup's scheduled layout frames run before locating its option.
+  await page.clock.runFor(100)
+  await expect(refreshOption).toBeVisible()
+  await refreshOption.click()
 }
 
 async function diagnosticLog(page: Page, channel: number, previous: number): Promise<LogRow> {
@@ -28,6 +70,54 @@ async function diagnosticLog(page: Page, channel: number, previous: number): Pro
   if (!newest) throw new Error('The diagnostic did not persist a usage log')
   return newest
 }
+
+test('N1 keeps separate drawing and task routes, sidebar leaves and filters without redundant page tabs', async ({ page }, testInfo) => {
+  test.setTimeout(120_000)
+  await loginAsRoot(page)
+  await rememberTheme(page)
+  for (const width of [1440, 375]) {
+    await page.setViewportSize({ width, height: width === 375 ? 812 : 1000 })
+    for (const theme of ['light', 'dark'] as const) {
+      for (const [section, title, endpoint] of [
+        ['drawing', 'Drawing Logs', '/api/mj'],
+        ['task', 'Task Logs', '/api/task'],
+      ] as const) {
+        const loaded = page.waitForResponse((response) => new URL(response.url()).pathname.replace(/\/$/, '') === endpoint && (response.status() < 300 || response.status() >= 400))
+        await page.goto(`/usage-logs/${section}`)
+        const response = await loaded
+        expect(response.ok()).toBe(true)
+        expect(await response.json()).toMatchObject({ success: true })
+        await setTheme(page, theme)
+        await expect(page.getByRole('heading', { name: title, exact: true })).toBeVisible()
+        await expect(page.getByRole('main').getByRole('tab', { name: 'Drawing Logs', exact: true })).toHaveCount(0)
+        await expect(page.getByRole('main').getByRole('tab', { name: 'Task Logs', exact: true })).toHaveCount(0)
+        await expect(page.getByRole('tab', { name: 'All', exact: true })).toBeVisible()
+        await expect(page.getByRole('tab', { name: 'Only Mine', exact: true })).toBeVisible()
+        if (width === 375) {
+          await page.getByRole('button', { name: 'Filter', exact: true }).click()
+        }
+        const taskId = page.getByRole('textbox', { name: 'Task ID', exact: true })
+        await taskId.fill(`n1-${section}`)
+        const searched = page.waitForResponse((response) => {
+          const url = new URL(response.url())
+          return (response.status() < 300 || response.status() >= 400) && url.pathname.replace(/\/$/, '') === endpoint &&
+            url.searchParams.get(section === 'drawing' ? 'mj_id' : 'task_id') === `n1-${section}`
+        })
+        await page.getByRole('button', { name: 'Search', exact: true }).last().click()
+        expect((await searched).ok()).toBe(true)
+        await expect(page).toHaveURL(new RegExp(`/usage-logs/${section}\\?`))
+        if (width === 1440) {
+          const sidebar = page.locator('[data-slot="sidebar"]')
+          for (const path of ['/usage-logs/drawing', '/usage-logs/task']) {
+            await expect(sidebar.locator(`a[href="${path}"]`)).toHaveCount(1)
+          }
+        }
+        await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBeLessThanOrEqual(1)
+        await page.screenshot({ path: testInfo.outputPath(`n1-${section}-${theme}-${width}.png`), fullPage: true })
+      }
+    }
+  }
+})
 
 // Seed through the admitted channel diagnostic and read the real log endpoint.
 // The list API, router, query hooks and permissions are never mocked here.
@@ -56,6 +146,7 @@ test('R57 optional refresh preserves live query filters, mobile modes and new-ro
   let channel: number | undefined
   try {
     await loginAsRoot(page)
+    await rememberTheme(page)
     const address = provider.address()
     if (!address || typeof address === 'string') throw new Error('The fixture upstream needs a loopback port')
     const created = await apiRequest<{ ids: number[] }>(page, '/api/channel/', {
@@ -84,11 +175,10 @@ test('R57 optional refresh preserves live query filters, mobile modes and new-ro
       for (const theme of ['light', 'dark'] as const) {
         await page.clock.setSystemTime(new Date())
         await page.emulateMedia({ reducedMotion: 'no-preference' })
-        await page.evaluate(({ mode, selectedTheme }) => {
+        await page.evaluate((mode) => {
           localStorage.setItem('usage-logs:auto-refresh', 'off')
           localStorage.setItem('usage-logs:mobile-view-mode', mode)
-          localStorage.setItem('newapi:theme:v1:mode', selectedTheme)
-        }, { mode: view === 'card' ? 'card' : 'compact', selectedTheme: theme })
+        }, view === 'card' ? 'card' : 'compact')
         const query = new URLSearchParams({
           channel: String(channel), model: 'gpt-4o-mini', type: '2',
           user_scope: 'self', pageSize: '20', match: 'exact',
@@ -96,6 +186,7 @@ test('R57 optional refresh preserves live query filters, mobile modes and new-ro
           startTime: String(Date.now() - 86_400_000), endTime: String(Date.now() + 86_400_000),
         })
         await page.goto(`/usage-logs/common?${query}`)
+        await setTheme(page, theme)
         const role = view === 'desktop' ? 'row' : 'group'
         const existing = page.getByRole(role, { name: `Log Details #${last.id}`, exact: true })
         await expect(existing).toBeVisible()
@@ -113,10 +204,52 @@ test('R57 optional refresh preserves live query filters, mobile modes and new-ro
         expect(listRequests).toHaveLength(offRequests)
 
         await chooseRefresh(page, '1 minute')
+        // Existing export and field inspection are real dialogs, not replacement
+        // overlays. No list poll can replace the row while either is open.
+        await page.getByRole('button', { name: 'Export', exact: true }).click()
+        const exportDialog = page.getByRole('dialog', { name: 'Export logs', exact: true })
+        await expect(exportDialog).toBeVisible()
+        const exportingCount = listRequests.length
+        await page.clock.fastForward(2 * 60_000)
+        expect(listRequests).toHaveLength(exportingCount)
+        await exportDialog.getByRole('button', { name: 'Cancel', exact: true }).click()
+        await page.clock.runFor(1)
+        await expect(exportDialog).toHaveCount(0)
+        if (view === 'card') {
+          await existing.getByRole('button', { name: /^Time:/ }).click()
+          const field = page.getByRole('dialog', { name: 'Time', exact: true })
+          await expect(field.getByRole('button', { name: 'Copy to clipboard', exact: true })).toBeVisible()
+          const inspectingCount = listRequests.length
+          await page.clock.fastForward(2 * 60_000)
+          expect(listRequests).toHaveLength(inspectingCount)
+          await field.getByRole('button', { name: 'Close', exact: true }).click()
+          await page.clock.runFor(1)
+          await expect(field).toHaveCount(0)
+        }
+        await page.getByRole('button', { name: /^RPM / }).click()
+        const trend = page.getByRole('dialog', { name: 'RPM / TPM · Trend', exact: true })
+        await expect(trend).toBeVisible()
+        const trendingCount = listRequests.length
+        await page.clock.fastForward(2 * 60_000)
+        expect(listRequests).toHaveLength(trendingCount)
+        await trend.getByRole('button', { name: 'Close', exact: true }).click()
+        await page.clock.runFor(1)
+        await expect(trend).toHaveCount(0)
+        if (view !== 'desktop') {
+          await page.getByRole('button', { name: 'Filter', exact: true }).click()
+          const filters = page.getByRole('dialog', { name: 'Filter', exact: true })
+          await expect(filters.getByRole('button', { name: 'Search', exact: true })).toBeEnabled()
+          const filteringCount = listRequests.length
+          await page.clock.fastForward(2 * 60_000)
+          expect(listRequests).toHaveLength(filteringCount)
+          await page.keyboard.press('Escape')
+          await page.clock.runFor(1)
+          await expect(filters).toHaveCount(0)
+        }
         const added = await diagnosticLog(page, channel, last.id)
         const polled = page.waitForResponse((response) => {
           const url = new URL(response.url())
-          return url.pathname.replace(/\/$/, '') === '/api/log' && url.searchParams.get('channel') === String(channel)
+          return (response.status() < 300 || response.status() >= 400) && url.pathname.replace(/\/$/, '') === '/api/log' && url.searchParams.get('channel') === String(channel)
         })
         await page.clock.fastForward(60_000)
         expect((await polled).ok()).toBe(true)
@@ -144,7 +277,7 @@ test('R57 optional refresh preserves live query filters, mobile modes and new-ro
         const beforeFive = listRequests.length
         await page.clock.fastForward(5 * 60_000 - 1)
         expect(listRequests).toHaveLength(beforeFive)
-        const fiveMinutePoll = page.waitForResponse((response) => new URL(response.url()).pathname.replace(/\/$/, '') === '/api/log')
+        const fiveMinutePoll = page.waitForResponse((response) => (response.status() < 300 || response.status() >= 400) && new URL(response.url()).pathname.replace(/\/$/, '') === '/api/log')
         await page.clock.fastForward(1)
         expect((await fiveMinutePoll).ok()).toBe(true)
         await page.clock.runFor(1)
@@ -154,7 +287,7 @@ test('R57 optional refresh preserves live query filters, mobile modes and new-ro
         last = quiet
         await chooseRefresh(page, 'Off')
         const manual = await diagnosticLog(page, channel, last.id)
-        const manuallyRefreshed = page.waitForResponse((response) => new URL(response.url()).pathname.replace(/\/$/, '') === '/api/log')
+        const manuallyRefreshed = page.waitForResponse((response) => (response.status() < 300 || response.status() >= 400) && new URL(response.url()).pathname.replace(/\/$/, '') === '/api/log')
         await page.getByRole('button', { name: 'Refresh', exact: true }).click()
         await manuallyRefreshed
         await page.clock.runFor(1)
