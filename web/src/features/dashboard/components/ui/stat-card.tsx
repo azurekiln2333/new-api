@@ -238,15 +238,16 @@ function StatCardDetails(props: { details: StatCardDetail[] }) {
           key={detail.label}
           className={cn(
             'bg-muted/40 flex min-w-0 flex-col gap-1 rounded-lg px-2 py-1.5',
-            single && 'sm:flex-row sm:items-center sm:justify-between sm:gap-2'
+            single &&
+              'sm:flex-row sm:flex-wrap sm:items-center sm:justify-between sm:gap-2'
           )}
         >
-          <div className='text-muted-foreground min-w-0 truncate text-[10px] leading-tight font-medium sm:text-[11px]'>
+          <div className='text-muted-foreground min-w-0 max-w-full text-[10px] leading-tight font-medium break-words sm:text-[11px]'>
             {detail.label}
           </div>
           <div
             className={cn(
-              'min-w-0 truncate text-[11px] leading-tight font-medium tabular-nums sm:text-xs',
+              'min-w-0 max-w-full text-[11px] leading-tight font-medium break-words tabular-nums sm:text-xs',
               DETAIL_TONE_CLASSES[detail.tone ?? 'default']
             )}
             title={detail.value}
@@ -353,7 +354,12 @@ export function StatCard(props: StatCardProps) {
       {props.details && props.details.length > 0 && (
         <StatCardDetails details={props.details} />
       )}
-      <div className='hidden sm:block'>
+      <div
+        className={cn(
+          'min-w-0',
+          !props.comparisonSparkline && 'hidden sm:block'
+        )}
+      >
         {sparklineVariant === 'line' ? (
           <LineSparkline
             values={props.sparkline}

@@ -1,19 +1,29 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { act, cleanup, render, screen, waitFor, within } from '@testing-library/react'
+import {
+  act,
+  cleanup,
+  render,
+  screen,
+  waitFor,
+  within,
+} from '@testing-library/react'
 import { createInstance } from 'i18next'
 import { Activity } from 'lucide-react'
 import { I18nextProvider } from 'react-i18next'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 
-import type { StatisticsCoverage } from '@/lib/statistics-coverage-types'
 import { api } from '@/lib/api'
 import { ROLE } from '@/lib/roles'
+import type { StatisticsCoverage } from '@/lib/statistics-coverage-types'
 import { useAuthStore } from '@/stores/auth-store'
-import { DEFAULT_CURRENCY_CONFIG, useSystemConfigStore } from '@/stores/system-config-store'
+import {
+  DEFAULT_CURRENCY_CONFIG,
+  useSystemConfigStore,
+} from '@/stores/system-config-store'
 
 import type { QuotaDataItem } from '../../../types'
-import { SummaryCards } from '../summary-cards'
 import { StatCard } from '../../ui/stat-card'
+import { SummaryCards } from '../summary-cards'
 
 const i18n = createInstance()
 await i18n.init({
@@ -53,7 +63,9 @@ let requestedSummary: { url: string; params?: unknown; signal?: unknown }[]
 function mockDashboardApi() {
   vi.spyOn(api, 'get').mockImplementation(async (url, config) => {
     if (url === '/api/data/self') {
-      return { data: { success: true, data: personalData, coverage: completeCoverage } }
+      return {
+        data: { success: true, data: personalData, coverage: completeCoverage },
+      }
     }
     if (url === '/api/data/site-summary') {
       requestedSummary.push({
@@ -62,14 +74,27 @@ function mockDashboardApi() {
         signal: config?.signal,
       })
       if (siteSummaryFailure) throw siteSummaryFailure
+      const params = config?.params
+      if (
+        !params ||
+        typeof params !== 'object' ||
+        !('start_timestamp' in params) ||
+        typeof params.start_timestamp !== 'number' ||
+        !('end_timestamp' in params) ||
+        typeof params.end_timestamp !== 'number'
+      ) {
+        throw new Error('Summary requests require numeric start/end timestamps')
+      }
       return {
         data: {
           success: true,
-          data: siteSummary ? {
-            ...siteSummary,
-            start_timestamp: config?.params.start_timestamp,
-            end_timestamp: config?.params.end_timestamp,
-          } : null,
+          data: siteSummary
+            ? {
+                ...siteSummary,
+                start_timestamp: params.start_timestamp,
+                end_timestamp: params.end_timestamp,
+              }
+            : null,
         },
       }
     }
@@ -146,9 +171,15 @@ test('administrator summary keeps personal values primary and adds site totals, 
   const summary = renderCards()
   await screen.findByText('$2 · 25% share')
   const usage = within(screen.getByRole('article', { name: 'Last 24h usage' }))
-  const tokens = within(screen.getByRole('article', { name: 'Last 24h tokens' }))
-  const historical = within(screen.getByRole('article', { name: 'Historical Usage' }))
-  const requests = within(screen.getByRole('article', { name: 'Request Count' }))
+  const tokens = within(
+    screen.getByRole('article', { name: 'Last 24h tokens' })
+  )
+  const historical = within(
+    screen.getByRole('article', { name: 'Historical Usage' })
+  )
+  const requests = within(
+    screen.getByRole('article', { name: 'Request Count' })
+  )
 
   expect(usage.getByText('$0.5')).toBeVisible()
   expect(usage.getByText('Last 24h usage')).toBeVisible()
@@ -160,19 +191,35 @@ test('administrator summary keeps personal values primary and adds site totals, 
   expect(historical.getByText('$1 · 20% share')).toBeVisible()
   expect(requests.getByText('4')).toBeVisible()
   expect(requests.getByText('20 · 20% share')).toBeVisible()
-  for (const title of ['Last 24h usage', 'Last 24h tokens', 'Historical Usage', 'Request Count']) {
-    const curve = screen.getByRole('article', { name: title }).querySelector('[data-slot="stat-card-sparkline"]')
+  for (const title of [
+    'Last 24h usage',
+    'Last 24h tokens',
+    'Historical Usage',
+    'Request Count',
+  ]) {
+    const curve = screen
+      .getByRole('article', { name: title })
+      .querySelector('[data-slot="stat-card-sparkline"]')
     expect(curve?.querySelectorAll('path[stroke]')).toHaveLength(2)
   }
 
-  const selfRequest = vi.mocked(api.get).mock.calls.find(([url]) => url === '/api/data/self')
-  const siteRequest = vi.mocked(api.get).mock.calls.find(([url]) => url === '/api/data/site-summary')
+  const selfRequest = vi
+    .mocked(api.get)
+    .mock.calls.find(([url]) => url === '/api/data/self')
+  const siteRequest = vi
+    .mocked(api.get)
+    .mock.calls.find(([url]) => url === '/api/data/site-summary')
   expect(selfRequest?.[1]?.params).toMatchObject({ default_time: 'hour' })
   expect(siteRequest?.[0]).toBe('/api/data/site-summary')
-  expect(siteRequest?.[1]?.params).toEqual({
-    start_timestamp: selfRequest?.[1]?.params.start_timestamp,
-    end_timestamp: selfRequest?.[1]?.params.end_timestamp,
-  })
+  expect(siteRequest?.[1]?.params).toEqual(
+    expect.objectContaining({
+      start_timestamp: expect.any(Number),
+      end_timestamp: expect.any(Number),
+    })
+  )
+  expect(selfRequest?.[1]?.params).toEqual(
+    expect.objectContaining(siteRequest?.[1]?.params)
+  )
   expect(siteRequest?.[1]?.signal).toBeInstanceOf(AbortSignal)
   expect(requestedSummary).toHaveLength(1)
   summary.unmount()
@@ -203,14 +250,26 @@ test('zero site totals render a zero share without non-finite values', async () 
   renderCards()
 
   await screen.findAllByText('$0 · 0% share')
-  expect(within(screen.getByRole('article', { name: 'Last 24h usage' })).getByText('$0 · 0% share')).toBeVisible()
+  expect(
+    within(screen.getByRole('article', { name: 'Last 24h usage' })).getByText(
+      '$0 · 0% share'
+    )
+  ).toBeVisible()
   expect(screen.queryByText(/NaN|Infinity/)).not.toBeInTheDocument()
 })
 
 test('partial site coverage labels observed totals and suppresses an unsupported percentage', async () => {
   if (!siteSummary) throw new Error('Missing site fixture')
-  siteSummary.recent_coverage = { ...completeCoverage, complete: false, coverage: 'partial' }
-  siteSummary.historical_coverage = { ...completeCoverage, complete: false, coverage: 'partial' }
+  siteSummary.recent_coverage = {
+    ...completeCoverage,
+    complete: false,
+    coverage: 'partial',
+  }
+  siteSummary.historical_coverage = {
+    ...completeCoverage,
+    complete: false,
+    coverage: 'partial',
+  }
   renderCards()
 
   const labels = await screen.findAllByText('Site-wide (observed)')
@@ -218,7 +277,11 @@ test('partial site coverage labels observed totals and suppresses an unsupported
   const usage = within(screen.getByRole('article', { name: 'Last 24h usage' }))
   expect(usage.getByText('$2')).toBeVisible()
   expect(usage.queryByText(/share/)).not.toBeInTheDocument()
-  expect(within(screen.getByRole('article', { name: 'Historical Usage' })).getByText('$0.2')).toBeVisible()
+  expect(
+    within(screen.getByRole('article', { name: 'Historical Usage' })).getByText(
+      '$0.2'
+    )
+  ).toBeVisible()
 })
 
 test('a role or account change hides cached site totals and a late site response cannot restore them', async () => {
@@ -227,17 +290,25 @@ test('a role or account change hides cached site totals and a late site response
   vi.mocked(api.get).mockImplementation((url, config) => {
     if (url === '/api/data/site-summary') {
       signal = config?.signal
-      return new Promise((resolve) => { resolveSummary = resolve })
+      return new Promise((resolve) => {
+        resolveSummary = resolve
+      })
     }
     if (url === '/api/data/self') {
-      return Promise.resolve({ data: { success: true, data: personalData, coverage: completeCoverage } })
+      return Promise.resolve({
+        data: { success: true, data: personalData, coverage: completeCoverage },
+      })
     }
-    return Promise.resolve({ data: { success: true, data: { display_in_currency: true } } })
+    return Promise.resolve({
+      data: { success: true, data: { display_in_currency: true } },
+    })
   })
   renderCards()
   await waitFor(() => expect(signal).toBeInstanceOf(AbortSignal))
   act(() => {
-    useAuthStore.getState().auth.setUser({ id: 8, username: 'ordinary', role: ROLE.USER })
+    useAuthStore
+      .getState()
+      .auth.setUser({ id: 8, username: 'ordinary', role: ROLE.USER })
   })
   expect((signal as AbortSignal).aborted).toBe(true)
   await act(async () => {
@@ -249,23 +320,39 @@ test('a role or account change hides cached site totals and a late site response
 
 test('dual sparkline independently scales a much larger comparison while details remain secondary', () => {
   const cardProps = {
-    title: 'Requests', value: '3', description: 'Observed requests', icon: Activity,
-    sparkline: [1, 3, 2], comparisonSparkline: [1_000_000, 2_000_000, 3_000_000],
+    title: 'Requests',
+    value: '3',
+    description: 'Observed requests',
+    icon: Activity,
+    sparkline: [1, 3, 2],
+    comparisonSparkline: [1_000_000, 2_000_000, 3_000_000],
     sparklineVariant: 'line' as const,
     compactMobile: true,
-    details: [{ label: 'Site-wide', value: '3000000 · 0.1% share', tone: 'muted' as const }],
+    details: [
+      {
+        label: 'Site-wide',
+        value: '3000000 · 0.1% share',
+        tone: 'muted' as const,
+      },
+    ],
   }
   render(<StatCard {...cardProps} />)
   const card = screen.getByRole('article', { name: 'Requests' })
   const detail = within(card).getByText('3000000 · 0.1% share')
   expect(detail).toHaveClass('text-muted-foreground')
-  const curves = card.querySelectorAll('[data-slot="stat-card-sparkline"] path[stroke]')
+  const curves = card.querySelectorAll(
+    '[data-slot="stat-card-sparkline"] path[stroke]'
+  )
   expect(curves).toHaveLength(2)
   expect(curves[1]).toHaveAttribute('d', 'M 0 33 L 80 3 L 160 18')
   expect(curves[0]).toHaveAttribute('stroke-width', '1.25')
   expect(curves[1]).toHaveAttribute('stroke-width', '2.25')
-  expect(card.querySelector('[data-slot="stat-card-sparkline"]')?.parentElement).not.toHaveClass('hidden')
-  expect(card.querySelector('[data-slot="stat-card-details"]')).not.toHaveClass('hidden')
+  expect(
+    card.querySelector('[data-slot="stat-card-sparkline"]')?.parentElement
+  ).not.toHaveClass('hidden')
+  expect(card.querySelector('[data-slot="stat-card-details"]')).not.toHaveClass(
+    'hidden'
+  )
 })
 
 test('a personal-only compact card retains its mobile sparkline fallback', () => {
@@ -295,7 +382,9 @@ test('long site comparisons wrap without hiding the total or personal share', ()
       valueLabel='Personal'
       description='Observed requests'
       icon={Activity}
-      details={[{ label: 'Site-wide (observed)', value: comparison, tone: 'muted' }]}
+      details={[
+        { label: 'Site-wide (observed)', value: comparison, tone: 'muted' },
+      ]}
       compactMobile
     />
   )
@@ -310,19 +399,31 @@ test('long site comparisons wrap without hiding the total or personal share', ()
 })
 
 test.each([
-  ['zhCN', '25%'], ['zhTW', '25%'], ['fr', '25%'], ['ru', '25%'],
-  ['ja', '25%'], ['vi', '25%'], ['invalid_locale', '25%'],
-])('summary number formatting uses a valid Intl locale for %s and responds to language changes', async (language, share) => {
-  if (language !== 'invalid_locale') {
-    i18n.addResourceBundle(language, 'translation', { Personal: 'Personal' })
+  ['zhCN', '25%'],
+  ['zhTW', '25%'],
+  ['fr', '25%'],
+  ['ru', '25%'],
+  ['ja', '25%'],
+  ['vi', '25%'],
+  ['invalid_locale', '25%'],
+])(
+  'summary number formatting uses a valid Intl locale for %s and responds to language changes',
+  async (language, share) => {
+    if (language !== 'invalid_locale') {
+      i18n.addResourceBundle(language, 'translation', { Personal: 'Personal' })
+    }
+    renderCards()
+    await screen.findByText('$2 · 25% share')
+    await act(async () => {
+      await i18n.changeLanguage(language)
+    })
+    const usage = within(
+      screen.getByRole('article', { name: 'Last 24h usage' })
+    )
+    expect(usage.getByText(new RegExp(`${share} share$`))).toBeVisible()
+    expect(screen.queryByText(/NaN|Infinity/)).not.toBeInTheDocument()
   }
-  renderCards()
-  await screen.findByText('$2 · 25% share')
-  await act(async () => { await i18n.changeLanguage(language) })
-  const usage = within(screen.getByRole('article', { name: 'Last 24h usage' }))
-  expect(usage.getByText(new RegExp(`${share} share$`))).toBeVisible()
-  expect(screen.queryByText(/NaN|Infinity/)).not.toBeInTheDocument()
-})
+)
 
 test('a failed site summary keeps personal cards and never renders fabricated site totals', async () => {
   siteSummaryFailure = new Error('Site summary unavailable')
@@ -330,7 +431,11 @@ test('a failed site summary keeps personal cards and never renders fabricated si
 
   expect(await screen.findByText('Last 24h usage')).toBeVisible()
   await waitFor(() => expect(requestedSummary).toHaveLength(1))
-  expect(await within(screen.getByRole('article', { name: 'Last 24h usage' })).findByText('$0.5')).toBeVisible()
+  expect(
+    await within(
+      screen.getByRole('article', { name: 'Last 24h usage' })
+    ).findByText('$0.5')
+  ).toBeVisible()
   expect(screen.queryByText('Site-wide')).not.toBeInTheDocument()
   expect(requestedSummary).toHaveLength(1)
 })

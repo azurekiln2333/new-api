@@ -21,7 +21,10 @@ import { useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { StaggerContainer, StaggerItem } from '@/components/page-transition'
-import { getSiteUsageSummary, getUserQuotaDates } from '@/features/dashboard/api'
+import {
+  getSiteUsageSummary,
+  getUserQuotaDates,
+} from '@/features/dashboard/api'
 import { useSummaryCardsConfig } from '@/features/dashboard/hooks/use-dashboard-config'
 import type { QuotaDataItem } from '@/features/dashboard/types'
 import { useStatus } from '@/hooks/use-status'
@@ -29,7 +32,10 @@ import { toIntlLocale } from '@/i18n/languages'
 import { getCurrencyLabel, isCurrencyDisplayEnabled } from '@/lib/currency'
 import { formatCompactNumber, formatNumber, formatQuota } from '@/lib/format'
 import { ROLE } from '@/lib/roles'
-import { createServerError, requireServerSuccess } from '@/lib/server-error-message'
+import {
+  createServerError,
+  requireServerSuccess,
+} from '@/lib/server-error-message'
 import { computeTimeRange } from '@/lib/time'
 import { useAuthStore } from '@/stores/auth-store'
 
@@ -102,18 +108,35 @@ export function SummaryCards() {
 
   const siteSummaryQuery = useQuery({
     queryKey: [
-      'dashboard', 'overview', 'site-summary', user?.id, user?.role,
-      summaryTimeRange.start_timestamp, summaryTimeRange.end_timestamp,
+      'dashboard',
+      'overview',
+      'site-summary',
+      user?.id,
+      user?.role,
+      summaryTimeRange.start_timestamp,
+      summaryTimeRange.end_timestamp,
     ],
     enabled: Boolean(user?.id) && canReadSiteSummary,
     queryFn: async ({ signal }) => {
-      const response = requireServerSuccess(await getSiteUsageSummary(summaryTimeRange, signal))
+      const response = requireServerSuccess(
+        await getSiteUsageSummary(summaryTimeRange, signal)
+      )
       const summary = response.data
-      if (!summary || summary.start_timestamp !== summaryTimeRange.start_timestamp ||
-        summary.end_timestamp !== summaryTimeRange.end_timestamp || !Array.isArray(summary.trend) ||
-        !summary.last_24h || !summary.historical ||
-        ![summary.last_24h.quota, summary.last_24h.token_used, summary.last_24h.count,
-          summary.historical.quota, summary.historical.count].every((value) => Number.isFinite(value) && value >= 0)) {
+      if (
+        !summary ||
+        summary.start_timestamp !== summaryTimeRange.start_timestamp ||
+        summary.end_timestamp !== summaryTimeRange.end_timestamp ||
+        !Array.isArray(summary.trend) ||
+        !summary.last_24h ||
+        !summary.historical ||
+        ![
+          summary.last_24h.quota,
+          summary.last_24h.token_used,
+          summary.last_24h.count,
+          summary.historical.quota,
+          summary.historical.count,
+        ].every((value) => Number.isFinite(value) && value >= 0)
+      ) {
         throw createServerError(response, 'Failed to load usage statistics')
       }
       return summary
@@ -123,7 +146,10 @@ export function SummaryCards() {
     meta: { errorToast: false },
   })
   // Disabled queries can retain data; authorization also gates render-time use.
-  const siteSummary = canReadSiteSummary && siteSummaryQuery.isSuccess ? siteSummaryQuery.data : undefined
+  const siteSummary =
+    canReadSiteSummary && siteSummaryQuery.isSuccess
+      ? siteSummaryQuery.data
+      : undefined
 
   const usageTrendQuery = useQuery({
     queryKey: [
@@ -138,11 +164,15 @@ export function SummaryCards() {
     enabled: Boolean(user?.id),
     queryFn: async ({ signal }) =>
       requireServerSuccess(
-        await getUserQuotaDates({
-          start_timestamp: summaryTimeRange.start_timestamp,
-          end_timestamp: summaryTimeRange.end_timestamp,
-          default_time: 'hour',
-        }, false, signal)
+        await getUserQuotaDates(
+          {
+            start_timestamp: summaryTimeRange.start_timestamp,
+            end_timestamp: summaryTimeRange.end_timestamp,
+            default_time: 'hour',
+          },
+          false,
+          signal
+        )
       ),
     staleTime: 60 * 1000,
   })
@@ -206,7 +236,14 @@ export function SummaryCards() {
     : formatQuota(recentUsage)
 
   const siteSparklines = useMemo(
-    () => siteSummary ? buildSummarySparklines(siteSummary.trend, summaryTimeRange.start_timestamp, summaryTimeRange.end_timestamp) : undefined,
+    () =>
+      siteSummary
+        ? buildSummarySparklines(
+            siteSummary.trend,
+            summaryTimeRange.start_timestamp,
+            summaryTimeRange.end_timestamp
+          )
+        : undefined,
     [siteSummary, summaryTimeRange]
   )
   const todayUsageDisplay = recentUsageDisplay
@@ -254,27 +291,37 @@ export function SummaryCards() {
     const siteCoverage = recent
       ? siteSummary?.recent_coverage
       : siteSummary?.historical_coverage
-    const comparable = siteCoverage?.complete === true &&
+    const comparable =
+      siteCoverage?.complete === true &&
       (!recent || usageTrendQuery.data?.coverage?.complete === true) &&
       !hasIncompleteCoverage
     let comparisonValue = siteDisplay
     if (siteTotal !== undefined && comparable) {
-      const share = siteTotal > 0 ? personalTotal / siteTotal * 100 : 0
+      const share = siteTotal > 0 ? (personalTotal / siteTotal) * 100 : 0
       comparisonValue = t('{{total}} · {{share}} share', {
         total: siteDisplay,
         share: `${formatNumber(Number.isFinite(share) ? share : 0, locale)}%`,
       })
     }
-    const details = siteTotal !== undefined ? [{
-      label: siteCoverage?.complete === true ? t('Site-wide') : t('Site-wide (observed)'),
-      value: comparisonValue,
-      tone: 'muted' as const,
-    }] : undefined
+    const details =
+      siteTotal !== undefined
+        ? [
+            {
+              label:
+                siteCoverage?.complete === true
+                  ? t('Site-wide')
+                  : t('Site-wide (observed)'),
+              value: comparisonValue,
+              tone: 'muted' as const,
+            },
+          ]
+        : undefined
     let comparisonSparkline: number[] | undefined
     if (siteSparklines && !hasIncompleteCoverage) {
-      comparisonSparkline = config.key === 'todayUsage'
-        ? siteSparklines.usage
-        : getSummarySparkline(config.key, siteSparklines)
+      comparisonSparkline =
+        config.key === 'todayUsage'
+          ? siteSparklines.usage
+          : getSummarySparkline(config.key, siteSparklines)
     }
 
     return {

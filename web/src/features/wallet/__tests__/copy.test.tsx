@@ -452,9 +452,9 @@ it.each([false, true])(
     if (subscriptionAvailable) {
       const plan = await screen.findByText('Wallet calendar plan')
       const plans = plan.closest('[data-slot="card"]')?.parentElement
-      expect(
-        plans?.closest('[data-slot="card"]')?.parentElement
-      ).toHaveClass('xl:col-span-2')
+      expect(plans?.closest('[data-slot="card"]')?.parentElement).toHaveClass(
+        'xl:col-span-2'
+      )
     }
   }
 )

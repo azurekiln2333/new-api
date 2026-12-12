@@ -14,6 +14,12 @@ type SiteSummary = {
   historical_coverage: { complete: boolean }
 }
 
+type PersonalUsage = {
+  success: boolean
+  data: { created_at: number }[]
+  coverage?: { complete: boolean }
+}
+
 for (const width of [1440, 375]) {
   for (const theme of ['light', 'dark'] as const) {
     test(`Overview personal and site comparison uses the real summary at ${width}px ${theme}`, async ({ page }, testInfo) => {
@@ -24,12 +30,21 @@ for (const width of [1440, 375]) {
       })
       await loginAsRoot(page)
       const summaryResponse = page.waitForResponse((response) => new URL(response.url()).pathname === '/api/data/site-summary')
+      const personalResponse = page.waitForResponse((response) => new URL(response.url()).pathname === '/api/data/self')
       await page.goto('/dashboard/overview')
-      const response = await summaryResponse
+      const [response, personal] = await Promise.all([summaryResponse, personalResponse])
       expect(response.ok()).toBe(true)
+      expect(personal.ok()).toBe(true)
       const summary = await response.json() as { success: boolean; data: SiteSummary }
+      const personalUsage = await personal.json() as PersonalUsage
       expect(summary.success).toBe(true)
+      expect(personalUsage.success).toBe(true)
+      const hasObservedTrend = personalUsage.coverage?.complete === true || personalUsage.data.length > 0
       const params = new URL(response.url()).searchParams
+      const personalParams = new URL(personal.url()).searchParams
+      for (const name of ['start_timestamp', 'end_timestamp']) {
+        expect(params.get(name)).toBe(personalParams.get(name))
+      }
       expect(summary.data.start_timestamp).toBe(Number(params.get('start_timestamp')))
       expect(summary.data.end_timestamp).toBe(Number(params.get('end_timestamp')))
       const snapshot = await apiRequest<SiteSummary>(page, `/api/data/site-summary?${params}`)
@@ -44,6 +59,21 @@ for (const width of [1440, 375]) {
         const detail = card.locator('[data-slot="stat-card-details"]')
         await expect(detail).toBeVisible()
         await expect(detail).not.toContainText(/NaN|Infinity/)
+        const comparisonIsClipped = await detail.evaluate((element) =>
+          [...element.querySelectorAll<HTMLElement>('[title]')].some((value) =>
+            value.scrollWidth > value.clientWidth + 1 || value.scrollHeight > value.clientHeight + 1
+          )
+        )
+        expect(comparisonIsClipped).toBe(false)
+        const trend = card.locator('[data-slot="stat-card-sparkline"]')
+        if (hasObservedTrend) {
+          await expect(trend).toBeVisible()
+          await expect(trend.locator('path[stroke]')).toHaveCount(2)
+        } else {
+          // Empty, unverified history has no measured curve; do not invent zeros.
+          await expect(trend).toHaveCount(0)
+          await expect(detail).not.toContainText(/share/)
+        }
         expect(await card.evaluate((element) => element.scrollWidth <= element.clientWidth + 1)).toBe(true)
         const bounds = await card.boundingBox()
         if (!bounds) throw new Error('Summary card has no bounds')

@@ -47,7 +47,10 @@ export async function getUserQuotaDates(
   signal?: AbortSignal
 ) {
   const endpoint = isAdmin ? '/api/data' : '/api/data/self'
-  const res = await api.get<QuotaDataResponse>(endpoint, { params, ...(signal ? { signal } : {}) })
+  const res = await api.get<QuotaDataResponse>(endpoint, {
+    params,
+    ...(signal ? { signal } : {}),
+  })
   return res.data
 }
 
@@ -56,10 +59,13 @@ export async function getSiteUsageSummary(
   params: { start_timestamp: number; end_timestamp: number },
   signal?: AbortSignal
 ): Promise<SiteUsageSummaryResponse> {
-  const res = await api.get<SiteUsageSummaryResponse>('/api/data/site-summary', {
-    params,
-    ...(signal ? { signal } : {}),
-  })
+  const res = await api.get<SiteUsageSummaryResponse>(
+    '/api/data/site-summary',
+    {
+      params,
+      ...(signal ? { signal } : {}),
+    }
+  )
   return res.data
 }
 

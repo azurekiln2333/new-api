@@ -79,6 +79,7 @@ beforeEach(() => {
       case '/api/status':
         return {
           data: {
+            success: true,
             data: {
               api_info_enabled: apiInfoEnabled,
               announcements_enabled: false,
@@ -281,7 +282,7 @@ describe('overview service panel layout', () => {
       const row = healthItem?.parentElement
       expect(row).toHaveClass('grid', 'grid-cols-1')
       if (showApiInfo) {
-        const routes = screen.getByRole('region', { name: 'API Info' })
+        const routes = await screen.findByRole('region', { name: 'API Info' })
         expect(routes.parentElement?.parentElement).toBe(row)
         expect(row).toHaveClass('lg:grid-cols-2')
         expect(healthItem).not.toHaveClass('lg:col-span-2')
