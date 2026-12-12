@@ -60,14 +60,19 @@ export function deriveConversationTitle(messages: Message[]): string {
 }
 
 export function createConversationMeta(
-  now: number = Date.now()
+  now: number = Date.now(),
+  projectId: string | null = null
 ): PlaygroundConversation {
-  return {
+  const conversation: PlaygroundConversation = {
     id: createConversationId(),
     title: '',
     createdAt: now,
     updatedAt: now,
   }
+  if (projectId) {
+    conversation.projectId = projectId
+  }
+  return conversation
 }
 
 export function normalizeProjectName(name: string): string {
