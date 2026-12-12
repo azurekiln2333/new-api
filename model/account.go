@@ -266,7 +266,7 @@ func (account *Account) applyInput(input AccountInput) error {
 	return nil
 }
 
-func CreateAccount(ctx context.Context, input AccountInput) (*Account, error) {
+func CreateAccount(ctx context.Context, input AccountInput, databases ...*gorm.DB) (*Account, error) {
 	if len(input.Credentials) == 0 || len(input.ClearCredentials) != 0 {
 		return nil, ErrAccountInvalid
 	}
@@ -288,7 +288,14 @@ func CreateAccount(ctx context.Context, input AccountInput) (*Account, error) {
 	}
 	account.CreatedTime = time.Now().Unix()
 	account.UpdatedTime = account.CreatedTime
-	err = DB.WithContext(ctx).Session(&gorm.Session{Logger: logger.Discard}).Transaction(func(tx *gorm.DB) error {
+	database := DB
+	if len(databases) > 0 {
+		database = databases[0]
+	}
+	if database == nil {
+		return nil, ErrAccountStorage
+	}
+	err = database.WithContext(ctx).Session(&gorm.Session{Logger: logger.Discard}).Transaction(func(tx *gorm.DB) error {
 		if err := tx.Create(account).Error; err != nil {
 			return ErrAccountStorage
 		}
