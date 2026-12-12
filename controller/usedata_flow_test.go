@@ -4,15 +4,18 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/internal/testutil"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/gin-gonic/gin"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 )
@@ -213,6 +216,74 @@ func TestGetSiteUsageSummaryCachesOnlySuccessfulAuthorizedReads(t *testing.T) {
 	require.Equal(t, first.Data, second.Data)
 	require.False(t, request(common.RoleCommonUser, path).Success)
 	require.False(t, request(common.RoleAdminUser, "/api/data/site-summary?start_timestamp=2001&end_timestamp=2000").Success)
+	siteUsageSummaryCache.Lock()
+	siteUsageSummaryCache.expiresAt = time.Now().Add(-time.Second)
+	siteUsageSummaryCache.Unlock()
+	require.False(t, request(common.RoleAdminUser, path).Success, "expired cache entries must perform a fresh read and surface its error")
+}
+
+func TestGetSiteUsageSummaryDatabaseMatrix(t *testing.T) {
+	for _, engine := range []struct {
+		kind, env string
+		typ       common.DatabaseType
+	}{
+		{"sqlite", "", common.DatabaseTypeSQLite},
+		{"mysql", "TEST_MYSQL_DSN", common.DatabaseTypeMySQL},
+		{"postgres", "TEST_POSTGRES_DSN", common.DatabaseTypePostgreSQL},
+	} {
+		t.Run(engine.kind, func(t *testing.T) {
+			dsn := os.Getenv(engine.env)
+			if engine.env != "" && dsn == "" {
+				t.Skip(engine.env + " is not configured")
+			}
+			db, _ := newAuditTestDatabase(t, engine.kind, dsn)
+			logs, _ := newAuditTestDatabase(t, "sqlite", "")
+			useLogExportDatabases(t, db, logs, engine.typ, common.DatabaseTypeSQLite)
+			require.NoError(t, db.AutoMigrate(&model.QuotaData{}))
+			require.NoError(t, logs.AutoMigrate(&model.Log{}))
+			testutil.MigrateUsageStatisticsForTestDatabase(t, db)
+			require.NoError(t, db.Create(&model.QuotaData{CreatedAt: 1100, Count: 2, Quota: 10, TokenUsed: 100}).Error)
+			activateUsageStatisticsForEmptyRetainedSource(t, logs, 1000, 2000)
+			known := model.UsageEventKnownPromptTokens | model.UsageEventKnownCompletionTokens | model.UsageEventKnownQuota |
+				model.UsageEventKnownCacheReadTokens | model.UsageEventKnownCacheWriteTokens | model.UsageEventKnownUsageSemantic
+			for i := range 2 {
+				report, err := model.NewUsageSourceReport(t.Context(), model.UsageEventSourceRelay, model.UsageEventKindConsume, model.UsageEventInput{
+					KnownMask: known, OccurredAt: 7200, PromptTokens: 20, CompletionTokens: 5, QuotaMagnitude: 7, UsageSemantic: model.UsageSemanticOpenAI,
+				})
+				require.NoError(t, err)
+				require.NoError(t, model.PrepareUsageSourceReport(t.Context(), report))
+				require.NoError(t, model.ConfirmUsageEvent(t.Context(), report.Receipt, model.UsageEventOutcome{State: model.UsageEventSourceReady, EvidenceRef: "site-summary-fixture"}))
+				if i == 0 {
+					require.NoError(t, model.ApplyUsageEvent(t.Context(), report.Receipt))
+				}
+			}
+			model.LOG_DB = nil
+			recorder := httptest.NewRecorder()
+			ctx, _ := gin.CreateTestContext(recorder)
+			ctx.Set("role", common.RoleAdminUser)
+			ctx.Request = httptest.NewRequest(http.MethodGet, "/api/data/site-summary?start_timestamp=7000&end_timestamp=8000", nil)
+			GetSiteUsageSummary(ctx)
+			var payload siteUsageSummaryResponse
+			require.NoError(t, common.Unmarshal(recorder.Body.Bytes(), &payload))
+			require.True(t, payload.Success, payload.Message)
+			assert.EqualValues(t, 14, payload.Data.Last24h.Quota)
+			assert.EqualValues(t, 50, payload.Data.Last24h.TokenUsed)
+			assert.EqualValues(t, 2, payload.Data.Last24h.Count)
+			assert.EqualValues(t, 24, payload.Data.Historical.Quota)
+			assert.EqualValues(t, 4, payload.Data.Historical.Count)
+			require.Len(t, payload.Data.Trend, 1)
+			assert.EqualValues(t, 7200, payload.Data.Trend[0].CreatedAt)
+			assert.False(t, payload.Data.RecentCoverage.Complete)
+			assert.False(t, payload.Data.HistoricalCoverage.Complete)
+			var version string
+			query := "SELECT version()"
+			if engine.kind == "sqlite" {
+				query = "SELECT sqlite_version()"
+			}
+			require.NoError(t, db.Raw(query).Scan(&version).Error)
+			t.Logf("site summary engine=%s version=%s totals=%v", engine.kind, version, payload.Data.Last24h)
+		})
+	}
 }
 
 func TestGetAllFlowQuotaDatesUsesRootDimensions(t *testing.T) {
