@@ -157,8 +157,16 @@ func TestAccountOAuthRootProofAndBody(t *testing.T) {
 }
 
 func TestAccountOAuthPKCECredentialStorageAndReplay(t *testing.T) {
-	for _, method := range []string{"pkce", "setup-token"} {
-		t.Run(method, func(t *testing.T) {
+	for _, scenario := range []struct {
+		name, method, responseScope, expectedScope string
+	}{
+		{name: "full omitted scope", method: "pkce"},
+		{name: "setup omitted scope", method: "setup-token"},
+		{name: "full explicit inference", method: "pkce", responseScope: `,"scope":"user:profile user:inference"`, expectedScope: "user:profile user:inference"},
+		{name: "setup explicit inference", method: "setup-token", responseScope: `,"scope":"user:inference"`, expectedScope: "user:inference"},
+	} {
+		t.Run(scenario.name, func(t *testing.T) {
+			method := scenario.method
 			var calls atomic.Int32
 			var sent struct {
 				CodeVerifier string `json:"code_verifier"`
@@ -174,7 +182,7 @@ func TestAccountOAuthPKCECredentialStorageAndReplay(t *testing.T) {
 				if method == "setup-token" {
 					refresh = ""
 				}
-				return accountOAuthTestResponse(request, 200, `{"access_token":"synthetic-access-secret","expires_in":3600,"token_type":"Bearer"`+refresh+`}`), nil
+				return accountOAuthTestResponse(request, 200, `{"access_token":"synthetic-access-secret","expires_in":3600,"token_type":"Bearer"`+refresh+scenario.responseScope+`}`), nil
 			}))
 			started := accountOAuthStart(t, router, identity, token, "anthropic", method)
 			assert.Equal(t, "awaiting_authorization", started.Status)
@@ -218,6 +226,13 @@ func TestAccountOAuthPKCECredentialStorageAndReplay(t *testing.T) {
 			credentials, err := account.OpenCredentials()
 			require.NoError(t, err)
 			assert.Equal(t, `"synthetic-access-secret"`, string(credentials["access_token"]))
+			expectedScope := scenario.expectedScope
+			if expectedScope == "" {
+				expectedScope = address.Query().Get("scope")
+			}
+			scope, err := common.Marshal(expectedScope)
+			require.NoError(t, err)
+			assert.Equal(t, string(scope), string(credentials["scope"]), "preserve an explicit grant or the fixed request scope when omitted")
 			if method == "setup-token" {
 				assert.NotContains(t, credentials, "refresh_token")
 			}
@@ -334,7 +349,7 @@ func TestAccountOAuthConcurrentCompletionAndRevocation(t *testing.T) {
 }
 
 func TestAccountOAuthProviderFailureIsTerminalAndValueFree(t *testing.T) {
-	for _, scenario := range []string{"rejected", "redirect", "malformed", "missing refresh", "oversized", "transport"} {
+	for _, scenario := range []string{"rejected", "redirect", "malformed", "missing refresh", "full scope without inference", "setup scope without inference", "empty scope", "null scope", "oversized", "transport"} {
 		t.Run(scenario, func(t *testing.T) {
 			var calls atomic.Int32
 			router, identity, token := accountOAuthFixture(t, accountOAuthTestTransport(func(request *http.Request) (*http.Response, error) {
@@ -350,13 +365,25 @@ func TestAccountOAuthProviderFailureIsTerminalAndValueFree(t *testing.T) {
 					return accountOAuthTestResponse(request, 200, `{"access_token":`), nil
 				case "missing refresh":
 					return accountOAuthTestResponse(request, 200, `{"access_token":"synthetic-private-token-secret","expires_in":3600}`), nil
+				case "full scope without inference":
+					return accountOAuthTestResponse(request, 200, `{"access_token":"synthetic-private-token-secret","refresh_token":"synthetic-private-refresh","expires_in":3600,"scope":"user:profile"}`), nil
+				case "empty scope":
+					return accountOAuthTestResponse(request, 200, `{"access_token":"synthetic-private-token-secret","refresh_token":"synthetic-private-refresh","expires_in":3600,"scope":""}`), nil
+				case "setup scope without inference":
+					return accountOAuthTestResponse(request, 200, `{"access_token":"synthetic-private-token-secret","refresh_token":"synthetic-private-refresh","expires_in":3600,"scope":"user:profile"}`), nil
+				case "null scope":
+					return accountOAuthTestResponse(request, 200, `{"access_token":"synthetic-private-token-secret","refresh_token":"synthetic-private-refresh","expires_in":3600,"scope":null}`), nil
 				case "oversized":
 					return accountOAuthTestResponse(request, 200, strings.Repeat("x", (1<<20)+1)), nil
 				default:
 					return nil, errors.New("synthetic-private-token-secret")
 				}
 			}))
-			started := accountOAuthStart(t, router, identity, token, "anthropic", "pkce")
+			method := "pkce"
+			if scenario == "setup scope without inference" {
+				method = "setup-token"
+			}
+			started := accountOAuthStart(t, router, identity, token, "anthropic", method)
 			response := accountOAuthRequest(t, router, "complete", token, "", accountOAuthCompletion(t, started))
 			assert.Equal(t, http.StatusBadGateway, response.Code)
 			assert.NotContains(t, response.Body.String(), "synthetic-private-token-secret")
