@@ -1,7 +1,82 @@
 import { expect, test } from '@playwright/test'
 import type { Page } from '@playwright/test'
 
+import { apiRequest } from './helpers/api'
 import { loginAsRoot } from './helpers/auth'
+
+test('configured footer sanitizes active HTML and keeps page anchors and attribution', async ({ browser, page, baseURL }) => {
+  await loginAsRoot(page)
+  const options = await apiRequest<{ key: string; value: string }[]>(page, '/api/option/')
+  const original = options.data?.find((option) => option.key === 'Footer')?.value ?? ''
+  const footerHtml = '<p id="security-footer-contact">Security footer contact</p><a href="https://example.test/support" target="_blank">Security footer support</a><img src="/footer-security-missing.png" onerror="document.documentElement.dataset.footerXss=\'executed\'"><script>document.documentElement.dataset.footerXss="executed"</script>'
+  const visitor = await browser.newContext({ baseURL })
+  try {
+    await apiRequest(page, '/api/option/', { method: 'PUT', data: { key: 'Footer', value: footerHtml } })
+    const publicPage = await visitor.newPage()
+    await publicPage.addInitScript(() => window.localStorage.setItem('i18nextLng', 'en'))
+    await publicPage.goto('/')
+    const footer = publicPage.getByRole('contentinfo')
+    await expect(footer.getByText('Security footer contact')).toBeVisible()
+    await expect(footer.locator('[onerror], script')).toHaveCount(0)
+    await expect(publicPage.locator('html')).not.toHaveAttribute('data-footer-xss', 'executed')
+    const support = footer.getByRole('link', { name: 'Security footer support' })
+    await expect(support).toHaveAttribute('target', '_blank')
+    await expect(support).toHaveAttribute('rel', /noopener/)
+    await expect(support).toHaveAttribute('rel', /noreferrer/)
+    expect(await publicPage.evaluate(() => document.getElementById('security-footer-contact')?.textContent)).toBe('Security footer contact')
+    await expect(footer.getByRole('link', { name: 'New API', exact: true })).toHaveAttribute('href', 'https://github.com/QuantumNous/new-api')
+    await expect(footer.getByRole('timer', { name: 'Site age' })).toBeVisible()
+  } finally {
+    await visitor.close()
+    await apiRequest(page, '/api/option/', { method: 'PUT', data: { key: 'Footer', value: original } })
+  }
+})
+
+test('public Model Square hides private group labels and private-only models', async ({ browser, page, baseURL }) => {
+  await loginAsRoot(page)
+  const options = await apiRequest<{ key: string; value: string }[]>(page, '/api/option/')
+  const saved = new Map(options.data?.map((option) => [option.key, option.value]))
+  const channels: number[] = []
+  const visitor = await browser.newContext({ baseURL })
+  try {
+    for (const [key, value] of [
+      ['GroupRatio', JSON.stringify({ default: 1, 'security-private': 2 })],
+      ['UserUsableGroups', JSON.stringify({ default: 'Default group' })],
+      ['GroupLevels', '{}'],
+    ]) {
+      await apiRequest(page, '/api/option/', { method: 'PUT', data: { key, value } })
+    }
+    for (const [group, models] of [
+      ['default', 'security-plaza-shared'],
+      ['security-private', 'security-plaza-shared,security-plaza-private-only'],
+    ]) {
+      const result = await apiRequest<{ ids: number[] }>(page, '/api/channel/', {
+        method: 'POST',
+        data: { mode: 'single', channel: { name: `Security plaza ${group}`, type: 1, key: 'security-plaza-fixture', base_url: 'http://127.0.0.1:1', group, models, status: 1 } },
+      })
+      const id = result.data?.ids?.[0]
+      if (!id) throw new Error('Security plaza fixture was not created')
+      channels.push(id)
+    }
+    const publicPage = await visitor.newPage()
+    await publicPage.addInitScript(() => window.localStorage.setItem('i18nextLng', 'en'))
+    const pricingResponse = publicPage.waitForResponse((response) => new URL(response.url()).pathname === '/api/pricing')
+    await publicPage.goto('/pricing')
+    const pricing = await (await pricingResponse).json() as { data: { model_name: string; enable_groups: string[] }[] }
+    expect(pricing.data.find((model) => model.model_name === 'security-plaza-shared')?.enable_groups).toEqual(['default'])
+    expect(pricing.data.some((model) => model.model_name === 'security-plaza-private-only')).toBe(false)
+    await expect(publicPage.getByRole('heading', { name: 'Model Square', exact: true })).toBeVisible()
+    await expect(publicPage.getByText('security-plaza-shared', { exact: true }).first()).toBeVisible()
+    await expect(publicPage.getByText('security-plaza-private-only', { exact: true })).toHaveCount(0)
+    await expect(publicPage.getByText('security-private', { exact: true })).toHaveCount(0)
+  } finally {
+    await visitor.close()
+    for (const id of channels) await apiRequest(page, `/api/channel/${id}`, { method: 'DELETE' })
+    for (const key of ['GroupLevels', 'UserUsableGroups', 'GroupRatio']) {
+      await apiRequest(page, '/api/option/', { method: 'PUT', data: { key, value: saved.get(key) ?? '{}' } })
+    }
+  }
+})
 
 async function readHomepageSeam(
   page: Page,

@@ -358,6 +358,15 @@ func TestEpayCallbacksVerifyBeforeSettlement(t *testing.T) {
 		cases = append(cases, epayCallbackCase{name: row.name, params: params, validPending: row.validPending})
 	}
 	assertEpayCallbacksVerifyBeforeSettlement(t, cases)
+
+	// MD5 remains bound to the merchant's shared secret, not the RSA-only PID guard.
+	legacy, err := epay.NewClient(&epay.Config{PartnerID: "legacy-merchant", Key: "test-key"}, operation_setting.PayAddress)
+	require.NoError(t, err)
+	legacyPending, err := legacy.SignParams(map[string]string{
+		"type": "alipay", "money": "1.00", "name": "item", "out_trade_no": "order", "trade_status": "WAIT_BUYER_PAY",
+	})
+	require.NoError(t, err)
+	assertEpayCallbacksVerifyBeforeSettlement(t, []epayCallbackCase{{name: "MD5 preserves merchant behavior", params: legacyPending, validPending: true}})
 }
 
 func TestEpayRSAModeSignsOrdersAndVerifiesCallbacks(t *testing.T) {
@@ -416,13 +425,30 @@ func TestEpayRSAModeSignsOrdersAndVerifiesCallbacks(t *testing.T) {
 	unsigned := maps.Clone(paid)
 	delete(unsigned, "sign")
 
-	assertEpayCallbacksVerifyBeforeSettlement(t, []epayCallbackCase{
+	cases := []epayCallbackCase{
 		{name: "valid pending signed by platform", params: pending, validPending: true},
 		{name: "tampered amount", params: tampered},
 		{name: "signed with merchant key", params: merchantSigned},
 		{name: "MD5 signature in RSA mode", params: md5Signed},
 		{name: "missing signature", params: unsigned},
-	})
+	}
+	for _, pid := range []string{"other-merchant", ""} {
+		platform.Config.PartnerID = pid
+		for _, status := range []string{"WAIT_BUYER_PAY", epay.StatusTradeSuccess} {
+			fields := maps.Clone(paidFields)
+			fields["trade_status"] = status
+			callback, err := platform.SignParams(fields)
+			require.NoError(t, err)
+			if pid == "" {
+				delete(callback, "pid")
+			}
+			verified, err := client.Verify(callback)
+			require.NoError(t, err)
+			require.True(t, verified.VerifyStatus, "reject merchant confusion, not an invalid signature")
+			cases = append(cases, epayCallbackCase{name: "signed PID=" + pid + "/" + status, params: callback})
+		}
+	}
+	assertEpayCallbacksVerifyBeforeSettlement(t, cases)
 }
 
 func TestUpdateOptionValidatesEpaySignSettings(t *testing.T) {
