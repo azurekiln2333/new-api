@@ -134,6 +134,85 @@ func TestScanMessagesCanonicalIdentity(t *testing.T) {
 	}
 }
 
+func TestScanMessagesCanonicalStringObjects(t *testing.T) {
+	longRole := strings.Repeat("r", 32) + "-full-role-tail"
+	unicodeRole := strings.Repeat("用", 20)
+	const itemPrefix = `{"role":"user","content":"`
+	const itemSuffix = `"}`
+	boundaryText := strings.Repeat("x", (64<<10)-len(itemPrefix)-len(itemSuffix))
+	for _, tc := range []struct {
+		name, raw, canonical, role string
+	}{
+		{"role first", `{"role":"user","content":"hello"}`, `{"content":"hello","role":"user"}`, "user"},
+		{"content first with whitespace", "{\n\t\"content\" : \"hello\", \"role\" : \"assistant\"\r\n}", `{"content":"hello","role":"assistant"}`, "assistant"},
+		{"empty strings", `{"role":"","content":""}`, `{"content":"","role":""}`, ""},
+		{"full role beyond metadata prefix", `{"role":"` + longRole + `","content":"hello"}`, `{"content":"hello","role":"` + longRole + `"}`, longRole[:32]},
+		{"full unicode role", `{"content":"hello","role":"` + unicodeRole + `"}`, `{"content":"hello","role":"` + unicodeRole + `"}`, strings.Repeat("用", 10)},
+		{"escaped values and HTML", `{"role":"\u7528户","content":"\u4f60好\/file\\path\n\"quote\"\t\b\f\r\u0000\ud83d\ude00\u2028\u2029<>&"}`, `{"content":"你好/file\\path\n\"quote\"\t\b\f\r\u0000😀\u2028\u2029\u003c\u003e\u0026","role":"用户"}`, "用户"},
+		{"unpaired surrogates", `{"role":"\ud800","content":"\udc00\ud800x"}`, `{"content":"��x","role":"�"}`, "�"},
+		{"invalid UTF8 is replaced", `{"role":"user","content":"` + string([]byte{0xff, 0xc0}) + `x"}`, `{"content":"��x","role":"user"}`, "user"},
+		{"below 64KiB", itemPrefix + boundaryText[1:] + itemSuffix, `{"content":"` + boundaryText[1:] + `","role":"user"}`, "user"},
+		{"exactly 64KiB role first", itemPrefix + boundaryText + itemSuffix, `{"content":"` + boundaryText + `","role":"user"}`, "user"},
+		{"exactly 64KiB content first", `{"content":"` + boundaryText + `","role":"user"}`, `{"content":"` + boundaryText + `","role":"user"}`, "user"},
+		{"above 64KiB", itemPrefix + boundaryText + "x" + itemSuffix, "", "user"},
+		{"missing role", `{"content":"hello"}`, `{"content":"hello"}`, ""},
+		{"missing content", `{"role":"user"}`, `{"role":"user"}`, "user"},
+		{"duplicate role", `{"role":"user","content":"hello","role":"assistant"}`, `{"content":"hello","role":"assistant"}`, "assistant"},
+		{"duplicate content", `{"content":"first","role":"user","content":"last"}`, `{"content":"last","role":"user"}`, "user"},
+		{"duplicate role ends in null", `{"role":"user","content":"hello","role":null}`, `{"content":"hello","role":null}`, ""},
+		{"duplicate content ends in null", `{"content":"first","role":"user","content":null}`, `{"content":null,"role":"user"}`, "user"},
+		{"escaped role key", `{"r\u006fle":"user","content":"hello"}`, `{"content":"hello","role":"user"}`, "user"},
+		{"escaped content key", `{"role":"user","cont\u0065nt":"hello"}`, `{"content":"hello","role":"user"}`, "user"},
+		{"escaped duplicate ends in null", `{"role":"user","content":"hello","r\u006fle":null}`, `{"content":"hello","role":null}`, ""},
+		{"case sensitive map keys", `{"Role":"upper","Content":"kept","role":"user","content":"hello"}`, `{"Content":"kept","Role":"upper","content":"hello","role":"user"}`, "user"},
+		{"unknown string key", `{"role":"user","content":"hello","name":"tool"}`, `{"content":"hello","name":"tool","role":"user"}`, "user"},
+		{"unknown numeric keys preserve lexemes", `{"role":"user","content":"hello","z":18446744073709551615,"a":9007199254740993,"exp":1e+03,"zero":-0,"decimal":0.000}`, `{"a":9007199254740993,"content":"hello","decimal":0.000,"exp":1e+03,"role":"user","z":18446744073709551615,"zero":-0}`, "user"},
+		{"nested content", `{"role":"user","content":{"z":[true,null],"a":"text"}}`, `{"content":{"a":"text","z":[true,null]},"role":"user"}`, "user"},
+		{"array content", `{"content":[{"type":"text","text":"hello"}],"role":"user"}`, `{"content":[{"text":"hello","type":"text"}],"role":"user"}`, "user"},
+		{"numeric role", `{"role":9007199254740993,"content":"hello"}`, `{"content":"hello","role":9007199254740993}`, ""},
+		{"boolean content", `{"role":"user","content":false}`, `{"content":false,"role":"user"}`, "user"},
+		{"type fallback", `{"role":null,"content":"hello","type":"input_text"}`, `{"content":"hello","role":null,"type":"input_text"}`, "input_text"},
+		{"array message", `[{"role":"user","content":"hello"},1e-003]`, `[{"content":"hello","role":"user"},1e-003]`, ""},
+		{"scalar message", `"hello"`, "", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			const prefix = `{"messages":[`
+			payload := []byte(prefix + tc.raw + `],"outside":true}`)
+			rawDigest := sha256.Sum256([]byte(tc.raw))
+			canonicalDigest := rawDigest
+			if tc.canonical != "" {
+				canonicalDigest = sha256.Sum256([]byte(tc.canonical))
+			}
+			want := Scan{
+				Container: "messages", ContainerKind: ContainerArray,
+				Start: len(prefix) - 1, End: len(prefix) + len(tc.raw) + 1,
+				BodySHA256: sha256.Sum256(payload), BodyComplete: true,
+				Segments: []Segment{{
+					Index: 0, Start: len(prefix), End: len(prefix) + len(tc.raw), Role: tc.role,
+					RawSHA256: rawDigest, CanonSHA256: canonicalDigest, Canonical: tc.canonical != "",
+				}},
+			}
+			for _, source := range []string{"memory", "reader"} {
+				t.Run(source, func(t *testing.T) {
+					var scan Scan
+					var err error
+					if source == "memory" {
+						scan, err = ScanMessages(payload)
+					} else {
+						reader := &sequentialReaderAt{body: payload}
+						scan, err = ScanMessagesReaderAt(reader, int64(len(payload)))
+						assert.Equal(t, int64(len(payload)), reader.next)
+					}
+					require.NoError(t, err)
+					assert.Equal(t, want, scan)
+					require.Len(t, scan.Segments, 1)
+					assert.Equal(t, tc.raw, string(scan.Segments[0].Bytes(payload)))
+				})
+			}
+		})
+	}
+}
+
 func TestScanMessagesCanonicalSequence(t *testing.T) {
 	longText := strings.Repeat("window text / ", 3000)
 	oversized := `{"role":"user","content":"` + strings.Repeat("x", MaxCanonicalBytes) + `"}`
@@ -148,6 +227,10 @@ func TestScanMessagesCanonicalSequence(t *testing.T) {
 		{raw: oversized, role: "user"},
 		{raw: `[]`, canonical: `[]`},
 		{raw: `{"z":{"b":true,"a":null},"role":"user","role":"assistant","content":"last"}`, canonical: `{"content":"last","role":"assistant","z":{"a":null,"b":true}}`, role: "assistant"},
+		{raw: `{"content":"after fallback","role":"assistant"}`, canonical: `{"content":"after fallback","role":"assistant"}`, role: "assistant"},
+		{raw: `{"role":"","content":""}`, canonical: `{"content":"","role":""}`},
+		{raw: `{"role":"user","content":"hello","content":null}`, canonical: `{"content":null,"role":"user"}`, role: "user"},
+		{raw: `{"role":"user","content":"final"}`, canonical: `{"content":"final","role":"user"}`, role: "user"},
 	}
 	var body bytes.Buffer
 	body.WriteString(`{"messages":[`)
@@ -200,6 +283,10 @@ func TestScanMessagesInvalidJSONFallsBack(t *testing.T) {
 		`{"messages":[],}`, `{"messages":[{}],"outside":[1,]}`,
 		`{"messages":[{"n":9007199254740993},[1e+03],{"n":1e}]}`,
 		`{"messages":[{"n":9007199254740993},[],{"content":"last"}]} trailing`,
+		`{"messages":[{"role":"user","content":"ok"},{"role":"assistant","content":"bad","content":}]}`,
+		`{"messages":[{"role":"user","content":"ok"},{"role":"assistant","content":"\"}]}`,
+		`{"messages":[{"role":"user","content":"ok"},{"role":"assistant","content":"bad\x"}]}`,
+		`{"messages":[{"role":"user","content":"ok"}]} trailing`,
 	} {
 		t.Run(body, func(t *testing.T) {
 			scan, err := ScanMessages([]byte(body))
@@ -294,6 +381,7 @@ func TestScanMessagesWindowBoundaries(t *testing.T) {
 func TestScanMessagesInvalidDigestDrainsOnce(t *testing.T) {
 	for _, body := range []string{
 		`{"messages":[{"content":"` + strings.Repeat("x", 32<<10) + `"},{"content":"\x"}]}`,
+		`{"messages":[{"role":"user","content":"first"},{"content":"` + strings.Repeat("x", 32<<10) + `\x"}]}`,
 		`!` + strings.Repeat("unparsed suffix ", 8000),
 		`{"messages":[]} trailing ` + strings.Repeat("unparsed suffix ", 8000),
 		`{"messages":["` + strings.Repeat("x", 32<<10) + `\x` + strings.Repeat("unparsed suffix ", 8000),
@@ -306,5 +394,8 @@ func TestScanMessagesInvalidDigestDrainsOnce(t *testing.T) {
 		assert.Equal(t, sha256.Sum256([]byte(body)), scan.BodySHA256)
 		assert.Empty(t, scan.Segments)
 		assert.Empty(t, scan.Container)
+		memoryScan, memoryErr := ScanMessages([]byte(body))
+		require.Error(t, memoryErr)
+		assert.Equal(t, scan, memoryScan)
 	}
 }

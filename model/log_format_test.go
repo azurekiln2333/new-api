@@ -1419,6 +1419,50 @@ func TestRequestRawManifestRoundTripDatabaseMatrix(t *testing.T) {
 	})
 }
 
+func TestRequestContentManifestDecompressionBounds(t *testing.T) {
+	items := []ManifestItem{{Kind: "l", Src: "literals", Len: 1}}
+	encoded := mustMarshalManifestItems(items)
+	packed := requestBlobEncoder().EncodeAll(encoded, nil)
+	decoded, err := decompressRequestContentBytes(packed, common.RequestContentMaxMaxBytes)
+	require.NoError(t, err)
+	assert.Equal(t, encoded, decoded)
+	assert.LessOrEqual(t, cap(decoded), 64<<10, "tiny manifest metadata must not reserve a fixed megabyte")
+	manifest := &LogRequestManifest{Items: LogRequestPayload(requestManifestItemsPrefix + "z:" + base64.StdEncoding.EncodeToString(packed))}
+	restored, err := requestManifestItems(manifest)
+	require.NoError(t, err)
+	assert.Equal(t, items, restored)
+
+	large := bytes.Repeat([]byte("historical manifest metadata "), 40000)
+	largePacked := requestBlobEncoder().EncodeAll(large, nil)
+	decoded, err = decompressRequestContentBytes(largePacked, int64(len(large)))
+	require.NoError(t, err, "initial capacity must not become a smaller historical decode limit")
+	assert.Equal(t, large, decoded)
+	_, err = decompressRequestContentBytes(largePacked, int64(len(large)-1))
+	require.ErrorIs(t, err, errRequestContentStorage)
+
+	emptyPacked := requestBlobEncoder().EncodeAll([]byte{}, nil)
+	decoded, err = decompressRequestContentBytes(emptyPacked, 1)
+	require.NoError(t, err)
+	assert.NotNil(t, decoded)
+	assert.Empty(t, decoded)
+	for _, tc := range []struct {
+		name   string
+		packed []byte
+		limit  int64
+	}{
+		{"invalid_frame", []byte("not zstd"), 64},
+		{"truncated_frame", packed[:len(packed)-1], 64},
+		{"zero_limit", packed, 0},
+		{"over_hard_limit", packed, common.RequestContentMaxMaxBytes + 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			decoded, err := decompressRequestContentBytes(tc.packed, tc.limit)
+			require.ErrorIs(t, err, errRequestContentStorage)
+			assert.Nil(t, decoded)
+		})
+	}
+}
+
 func TestRequestContentReadWindowsAndFailures(t *testing.T) {
 	db := openRequestLogSQLite(t)
 	useRequestLogTestStores(t, db, db, common.DatabaseTypeSQLite, common.DatabaseTypeSQLite)
