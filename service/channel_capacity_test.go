@@ -65,8 +65,7 @@ func TestChannelCapacityR42DeadBootAndImmediatePolicy(t *testing.T) {
 				raw, err := common.Marshal(map[string]any{"is_multi_key": true, "multi_key_size": 2, "key_entry_revision": channel.ChannelInfo.KeyEntryRevision,
 					"concurrency_group_sequence": "1", "concurrency_groups": []map[string]any{{"id": "1", "name": "A", "max_concurrent_requests": 1}}, "key_concurrency_groups": map[string]int{channel.KeyEntryIDStrings[0]: 1, channel.KeyEntryIDStrings[1]: 1}})
 				require.NoError(t, err)
-				require.NoError(t, common.Unmarshal(raw, &channel.ChannelInfo))
-				require.NoError(t, database.Model(channel).UpdateColumn("channel_info", channel.ChannelInfo).Error)
+				require.NoError(t, database.Model(channel).UpdateColumn("channel_info", string(raw)).Error)
 			}
 			require.NoError(t, database.First(channel, channel.Id).Error)
 			require.NoError(t, database.Create(&model.ChannelCapacityPolicy{ChannelID: channel.Id, Generation: 9, Fingerprint: "old", PendingFingerprint: "never-drained"}).Error)
@@ -83,15 +82,19 @@ func TestChannelCapacityR42DeadBootAndImmediatePolicy(t *testing.T) {
 			if kind == "channel" { require.NoError(t, database.Model(channel).UpdateColumn("setting", `{"max_concurrent_requests":2}`).Error) }
 			if kind == "key" { require.NoError(t, database.Model(&model.ChannelKeyEntry{}).Where("id = ?", allocation.EntryID).UpdateColumn("max_concurrent_requests", 2).Error) }
 			if kind == "group" {
-				raw, err := common.Marshal(channel.ChannelInfo)
-				require.NoError(t, err)
+				var rawInfo string
+				require.NoError(t, database.Model(channel).Select("channel_info").Row().Scan(&rawInfo))
 				var document map[string]any
-				require.NoError(t, common.Unmarshal(raw, &document))
-				document["concurrency_groups"].([]any)[0].(map[string]any)["max_concurrent_requests"] = 2
-				raw, err = common.Marshal(document)
+				require.NoError(t, common.UnmarshalJsonStr(rawInfo, &document))
+				groups, ok := document["concurrency_groups"].([]any)
+				require.True(t, ok)
+				require.Len(t, groups, 1)
+				group, ok := groups[0].(map[string]any)
+				require.True(t, ok)
+				group["max_concurrent_requests"] = 2
+				raw, err := common.Marshal(document)
 				require.NoError(t, err)
-				require.NoError(t, common.Unmarshal(raw, &channel.ChannelInfo))
-				require.NoError(t, database.Model(channel).UpdateColumn("channel_info", channel.ChannelInfo).Error)
+				require.NoError(t, database.Model(channel).UpdateColumn("channel_info", string(raw)).Error)
 			}
 			second, apiErr := AcquireAllocationChannelCapacity(t.Context(), allocation)
 			require.Nil(t, apiErr, "new policy applies without waiting for an in-flight owner")
