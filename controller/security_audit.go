@@ -1,8 +1,11 @@
 package controller
 
 import (
+	"context"
 	"errors"
+	"io"
 	"net/http"
+	"os"
 	"strconv"
 	"strings"
 
@@ -14,6 +17,7 @@ import (
 	"github.com/QuantumNous/new-api/setting/operation_setting"
 
 	"github.com/gin-gonic/gin"
+	"gorm.io/gorm"
 )
 
 // Security audit console API. Reads are guarded by authz.AuditRead in the
@@ -213,6 +217,7 @@ func UpdateSecurityAuditRetention(c *gin.Context) {
 }
 
 func ExportSecurityAuditLogs(c *gin.Context) {
+	c.Header("Cache-Control", "no-store")
 	var request struct {
 		Format string `json:"format"`
 	}
@@ -235,7 +240,36 @@ func ExportSecurityAuditLogs(c *gin.Context) {
 	if middleware.RequireSecurityProof(c, service.VerificationOperation{Scope: service.VerificationScopeAuditExport}) == nil {
 		return
 	}
-	c.Header("Cache-Control", "no-store")
+	// Stage the filtered export in a private, request-scoped file. No bytes or
+	// success envelope reach the client until its primary-store audit obligation
+	// commits, including when the remote audit sink is unavailable.
+	file, err := os.CreateTemp("", "new-api-audit-export-*")
+	if err != nil {
+		common.ApiErrorStatus(c, http.StatusInternalServerError, common.NewMessage("Please try again later."))
+		return
+	}
+	defer os.Remove(file.Name())
+	defer file.Close()
+	count, err := streamSecurityAuditExport(c.Request.Context(), file, filter, c.GetInt("role"), format)
+	if err != nil {
+		if auditErr := recordSecurityAuditExport(c, count, format, "preparation_failed"); auditErr != nil {
+			common.SysError(common.LogText("security audit export failure could not be queued"))
+		}
+		common.ApiErrorStatus(c, http.StatusInternalServerError, common.NewMessage("Please try again later."))
+		return
+	}
+	if _, err := file.Seek(0, io.SeekStart); err != nil {
+		common.ApiErrorStatus(c, http.StatusInternalServerError, common.NewMessage("Please try again later."))
+		return
+	}
+	if err := recordSecurityAuditExport(c, count, format, "prepared"); err != nil {
+		common.ApiErrorStatus(c, http.StatusInternalServerError, common.NewMessage("Please try again later."))
+		return
+	}
+	if c.Request.Context().Err() != nil {
+		_ = recordSecurityAuditExport(c, count, format, "delivery_failed")
+		return
+	}
 	if format == "csv" {
 		c.Header("Content-Type", "text/csv; charset=utf-8")
 		c.Header("Content-Disposition", `attachment; filename="security-audit.csv"`)
@@ -243,53 +277,39 @@ func ExportSecurityAuditLogs(c *gin.Context) {
 		c.Header("Content-Type", "application/x-ndjson; charset=utf-8")
 		c.Header("Content-Disposition", `attachment; filename="security-audit.ndjson"`)
 	}
-	count, err := streamSecurityAuditExport(c, filter, format)
-	if err != nil {
-		// The stream may already be committed; the export audit below still
-		// records the attempt and the real failure, so a partial delivery is
-		// traceable instead of being logged as a success.
-		common.SysError(common.LogText("security audit export failed: %v", err))
+	if _, err := io.Copy(c.Writer, file); err != nil {
+		// The prepared event proves authorization and the rows staged, not that
+		// a client received them. Preserve a separate failure if delivery aborts.
+		if auditErr := recordSecurityAuditExport(c, count, format, "delivery_failed"); auditErr != nil {
+			common.SysError(common.LogText("security audit export delivery failure could not be queued"))
+		}
 	}
-	recordSecurityAuditExport(c, count, format, err)
 }
 
-// streamSecurityAuditExport writes rows as they are read. CSV writes header and
-// data lines; JSON uses newline-delimited objects with a final envelope that
-// carries the count the console shows after a download.
-func streamSecurityAuditExport(c *gin.Context, filter model.SecurityAuditQuery, format string) (int, error) {
-	writer := c.Writer
-	flush := func() {
-		c.Writer.Flush()
-	}
+// streamSecurityAuditExport stages rows without committing an HTTP response.
+// Both formats retain their existing wire contracts and bounded-memory reads.
+func streamSecurityAuditExport(ctx context.Context, writer io.Writer, filter model.SecurityAuditQuery, viewerRole int, format string) (int, error) {
 	if format == "csv" {
-		count := 0
 		if err := model.WriteSecurityAuditCSVHeader(func(data []byte) error {
 			_, err := writer.Write(data)
 			return err
 		}); err != nil {
 			return 0, err
 		}
-		count, err := model.StreamSecurityAuditLogs(c.Request.Context(), filter, c.GetInt("role"), func(row *model.SecurityAuditExportRow) error {
+		return model.StreamSecurityAuditLogs(ctx, filter, viewerRole, func(row *model.SecurityAuditExportRow) error {
 			return model.WriteSecurityAuditCSVRow(*row, func(data []byte) error {
 				_, err := writer.Write(data)
 				return err
 			})
 		})
-		if err != nil {
-			return count, err
-		}
-		flush()
-		return count, nil
 	}
-	count, err := model.StreamSecurityAuditLogs(c.Request.Context(), filter, c.GetInt("role"), func(row *model.SecurityAuditExportRow) error {
+	count, err := model.StreamSecurityAuditLogs(ctx, filter, viewerRole, func(row *model.SecurityAuditExportRow) error {
 		encoded, err := common.Marshal(row)
 		if err != nil {
 			return err
 		}
-		if _, err := writer.Write(append(encoded, '\n')); err != nil {
-			return err
-		}
-		return nil
+		_, err = writer.Write(append(encoded, '\n'))
+		return err
 	})
 	if err != nil {
 		return count, err
@@ -298,39 +318,39 @@ func streamSecurityAuditExport(c *gin.Context, filter model.SecurityAuditQuery, 
 	if err != nil {
 		return count, err
 	}
-	if _, err := writer.Write(append(tail, '\n')); err != nil {
-		return count, err
-	}
-	flush()
-	return count, nil
+	_, err = writer.Write(append(tail, '\n'))
+	return count, err
 }
 
-// recordSecurityAuditExport audits the export attempt. A failed or truncated
-// stream is recorded with the real status and success=false, so the audit proves
-// what was actually delivered instead of always reporting success.
-func recordSecurityAuditExport(c *gin.Context, count int, format string, streamErr error) {
-	status, success := http.StatusOK, true
-	content := "Exported " + strconv.Itoa(count) + " audit rows (" + format + ")"
-	if streamErr != nil {
-		status, success = http.StatusInternalServerError, false
-		content = "Audit export failed after " + strconv.Itoa(count) + " rows (" + format + ")"
+// recordSecurityAuditExport commits the trusted actor and export outcome through
+// the existing primary outbox. Unlike post-commit management saves, an export
+// can still be withheld, so an enqueue/commit failure must not fall back to the
+// remote sink and permit an unaudited download.
+func recordSecurityAuditExport(c *gin.Context, count int, format, outcome string) error {
+	success := outcome == "prepared"
+	status := http.StatusInternalServerError
+	content := "Audit export " + outcome + " after " + strconv.Itoa(count) + " rows (" + format + ")"
+	if success {
+		status = http.StatusOK
+		content = "Prepared " + strconv.Itoa(count) + " audit rows for export (" + format + ")"
 	}
-	params := model.AuditFields{"count": count, "format": format, "success": success}
-	if streamErr != nil {
-		params["error"] = "export stream failure"
+	params := map[string]any{"count": count, "format": format, "outcome": outcome}
+	draft := buildAuditDraft(snapshotAuditActor(c), model.SecurityAuditActionExport, params)
+	draft.Category = model.AuditCategorySecurity
+	draft.Content, draft.Status, draft.Success = content, status, success
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(c.Request.Context()), model.AuditDeliveryTimeout)
+	defer cancel()
+	if model.DB == nil {
+		return gorm.ErrInvalidDB
 	}
-	model.RecordAuditLog(c, model.AuditLog{
-		Category: model.AuditCategorySecurity,
-		Action:   model.SecurityAuditActionExport,
-		Status:   status,
-		Success:  success,
-		Content:  content,
-		Other: model.AuditOther{Op: &model.AuditOperation{
-			Action: model.SecurityAuditActionExport,
-			Params: params,
-		}},
-	})
+	if err := model.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		_, err := model.EnqueueAuditEventTx(tx, draft)
+		return err
+	}); err != nil {
+		return err
+	}
 	markAuditLogged(c)
+	return nil
 }
 
 func securityAuditActorFromContext(c *gin.Context) model.SecurityAuditActor {

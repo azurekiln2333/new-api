@@ -457,18 +457,14 @@ func TestSecurityAuditCSVExportNeutralizesFormulaCells(t *testing.T) {
 	assert.Equal(t, "'=cmd|'/C calc'!A0", exported[index["username"]])
 	assert.Equal(t, "'+1+1", exported[index["content"]])
 
-	// The export is audited.
-	var exportedAudit auditExportMarker
-	require.NoError(t, model.LOG_DB.Model(&model.AuditLog{}).Where("action = ?", model.SecurityAuditActionExport).Take(&exportedAudit).Error)
+	// The export survives in the primary outbox before the file is returned;
+	// delivery to the existing audit store uses the normal drain worker.
+	drainControllerAuditOutbox(t)
+	var exportedAudit model.AuditLog
+	require.NoError(t, model.LOG_DB.Where("action = ?", model.SecurityAuditActionExport).Take(&exportedAudit).Error)
+	assert.Equal(t, common.RoleRootUser, exportedAudit.ActorRole)
+	assert.NotZero(t, exportedAudit.UserId)
 }
-
-// auditExportMarker keeps the assertion on the audit action instead of private
-// controller constants.
-type auditExportMarker struct {
-	Action string
-}
-
-func (m auditExportMarker) TableName() string { return "audit_logs" }
 
 func TestSecurityAuditExportRequiresDurableActorEvidence(t *testing.T) {
 	for _, failure := range []string{"none", "log sink", "outbox", "outbox commit"} {
@@ -478,7 +474,7 @@ func TestSecurityAuditExportRequiresDurableActorEvidence(t *testing.T) {
 			router := newSecurityAuditRouter()
 			proof := securityAuditReportProof(t, router, browserJWT, service.VerificationOperation{Scope: service.VerificationScopeAuditExport})
 			const callback = "security-audit:export-storage-failure"
-			var privateFailure = errors.New("private export database failure with secret-storage-value")
+			privateFailure := errors.New("private export database failure with secret-storage-value")
 			switch failure {
 			case "log sink":
 				require.NoError(t, model.LOG_DB.Callback().Create().Before("gorm:create").Register(callback, func(tx *gorm.DB) {
