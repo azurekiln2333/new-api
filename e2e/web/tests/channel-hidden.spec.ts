@@ -286,11 +286,12 @@ for (const width of [1440, 375]) {
       expect(route.data?.custom).toBe(true)
       const priority = await apiRequest(page, '/api/channel/model_priority/order', { params: { model, group: 'default' } })
       const snapshots = await Promise.all(ids.map((id) => apiRequest(page, `/api/channel/${id}`)))
+      const cardMode = width === 375
       await page.evaluate((mode) => {
         localStorage.setItem('channels:view-mode', mode)
         localStorage.setItem('channel-status-filter', 'all')
         localStorage.setItem('enable-tag-mode', 'false')
-      }, width === 375 ? 'card' : 'table')
+      }, cardMode ? 'card' : 'table')
       const initialGroupRead = page.waitForResponse((response) => new URL(response.url()).pathname === '/api/group/' && response.request().method() === 'GET')
       await page.goto(`/channels/?filter=${name}`)
       const initialGroupResponse = await initialGroupRead
@@ -311,26 +312,54 @@ for (const width of [1440, 375]) {
       const groupRead = page.waitForResponse((response) => new URL(response.url()).pathname === '/api/group/' && response.request().method() === 'GET')
       await refresh.click()
       expect((await groupRead).ok()).toBe(true)
-      const warning = rows[0].getByRole('note', { name: 'Group no longer exists', exact: true })
-      await expect(warning.getByText('Group no longer exists', { exact: true })).toBeVisible()
-      await expect(warning.getByText(group, { exact: true })).toBeVisible()
-      await expect(rows[1].getByRole('note', { name: 'Group no longer exists', exact: true })).toHaveCount(0)
+      if (cardMode) {
+        await expect(rows[0].getByRole('note', { name: 'Group no longer exists', exact: true })).toHaveCount(0)
+        await expect(rows[1].getByRole('note', { name: 'Group no longer exists', exact: true })).toHaveCount(0)
+        await rows[0].getByRole('button', { name: `${name}-0`, exact: true }).click()
+        const drawer = page.getByRole('dialog', { name: `${name}-0`, exact: true })
+        const warning = drawer.getByRole('note', { name: 'Group no longer exists', exact: true })
+        await expect(warning.getByText('Group no longer exists', { exact: true })).toBeVisible()
+        await expect(warning.getByText(group, { exact: true })).toBeVisible()
+        await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true)
+        await warning.scrollIntoViewIfNeeded()
+        await page.screenshot({ path: testInfo.outputPath(`deleted-channel-group-${width}.png`), fullPage: true })
+        await page.keyboard.press('Escape')
+        await expect(drawer).toHaveCount(0)
+        await rows[1].getByRole('button', { name: `${name}-1`, exact: true }).click()
+        const healthyDrawer = page.getByRole('dialog', { name: `${name}-1`, exact: true })
+        await expect(healthyDrawer.getByRole('note', { name: 'Group no longer exists', exact: true })).toHaveCount(0)
+        await page.keyboard.press('Escape')
+        await expect(healthyDrawer).toHaveCount(0)
+      } else {
+        const warning = rows[0].getByRole('note', { name: 'Group no longer exists', exact: true })
+        await expect(warning.getByText('Group no longer exists', { exact: true })).toBeVisible()
+        await expect(warning.getByText(group, { exact: true })).toBeVisible()
+        await expect(rows[1].getByRole('note', { name: 'Group no longer exists', exact: true })).toHaveCount(0)
+        await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true)
+        await warning.scrollIntoViewIfNeeded()
+        await page.screenshot({ path: testInfo.outputPath(`deleted-channel-group-${width}.png`), fullPage: true })
+      }
       const retained = await apiRequest<RouteOrder>(page, '/api/channel/model_key_route/order', { params: { model, group: 'default' } })
       expect(retained.data).toEqual(route.data)
       expect((await apiRequest(page, '/api/channel/model_priority/order', { params: { model, group: 'default' } })).data).toEqual(priority.data)
       for (const [index, id] of ids.entries()) {
         expect((await apiRequest(page, `/api/channel/${id}`)).data).toEqual(snapshots[index].data)
       }
-      await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true)
-      await warning.scrollIntoViewIfNeeded()
-      await page.screenshot({ path: testInfo.outputPath(`deleted-channel-group-${width}.png`), fullPage: true })
       await apiRequest(page, '/api/option/', {
         method: 'PUT', data: { key: 'GroupRatio', value: JSON.stringify({ ...configured, [group]: 0 }) },
       })
       const recreated = page.waitForResponse((response) => new URL(response.url()).pathname === '/api/group/' && response.request().method() === 'GET')
       await refresh.click()
       expect((await recreated).ok()).toBe(true)
-      await expect(warning).toHaveCount(0)
+      if (cardMode) {
+        await rows[0].getByRole('button', { name: `${name}-0`, exact: true }).click()
+        const drawer = page.getByRole('dialog', { name: `${name}-0`, exact: true })
+        await expect(drawer.getByRole('note', { name: 'Group no longer exists', exact: true })).toHaveCount(0)
+        await page.keyboard.press('Escape')
+        await expect(drawer).toHaveCount(0)
+      } else {
+        await expect(rows[0].getByRole('note', { name: 'Group no longer exists', exact: true })).toHaveCount(0)
+      }
       for (const row of rows) await expect(row).toBeVisible()
       expect((await apiRequest<RouteOrder>(page, '/api/channel/model_key_route/order', { params: { model, group: 'default' } })).data).toEqual(route.data)
       expect(routeWrites).toBe(0)
