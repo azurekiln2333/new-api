@@ -2,6 +2,7 @@ package middleware
 
 import (
 	"compress/gzip"
+	"context"
 	"io"
 	"net/http"
 
@@ -16,11 +17,11 @@ type readCloser struct {
 	closeFn func() error
 }
 
-// keyRequestDecompressed marks a request whose body DecompressRequestMiddleware
-// replaced with a gzip/br/zstd decoder. The wire ContentLength then describes the
-// compressed bytes, so a downstream body-size check must measure the decompressed
-// stream instead of trusting the header.
-const keyRequestDecompressed = "request_decompressed"
+// requestDecompressedContextKey marks a request whose body was replaced with a
+// gzip/br/zstd decoder. Its ContentLength still describes the compressed bytes.
+// Keep this provenance on the HTTP request so admission in a plugin's separate
+// Gin engine can measure the decoded body without copying Gin context keys.
+type requestDecompressedContextKey struct{}
 
 func (rc *readCloser) Close() error {
 	if rc.closeFn != nil {
@@ -105,7 +106,7 @@ func DecompressRequestMiddleware() gin.HandlerFunc {
 
 		if decompressed {
 			c.Request.Header.Del("Content-Encoding")
-			c.Set(keyRequestDecompressed, true)
+			c.Request = c.Request.WithContext(context.WithValue(c.Request.Context(), requestDecompressedContextKey{}, true))
 		}
 
 		// Continue processing the request

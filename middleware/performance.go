@@ -41,7 +41,8 @@ func SystemPerformanceCheck() gin.HandlerFunc {
 
 		if overload.Resource == "cpu" {
 			// 只有 CPU 压力才有大小准入；其余资源仍整体熔断。
-			giant, err := isGiantRequestBody(c.Request, c.GetBool(keyRequestDecompressed))
+			decompressed, _ := c.Request.Context().Value(requestDecompressedContextKey{}).(bool)
+			giant, err := isGiantRequestBody(c.Request, decompressed)
 			if err != nil {
 				// 无法确定大小时按超大请求处理：未知 Content-Length 不能成为
 				// 绕过准入的通道。
