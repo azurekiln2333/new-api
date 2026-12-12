@@ -31,13 +31,22 @@ func GeminiHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *typ
 		return types.NewErrorWithStatusCode(fmt.Errorf("invalid request type, expected *dto.GeminiChatRequest, got %T", info.Request), types.ErrorCodeInvalidRequest, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
 	}
 
-	request, err := common.DeepCopy(geminiReq)
-	if err != nil {
-		return types.NewError(fmt.Errorf("failed to copy request to GeminiChatRequest: %w", err), types.ErrorCodeInvalidRequest, types.ErrOptionWithSkipRetry())
+	passThrough := model_setting.GetGlobalSettings().PassThroughRequestEnabled || info.ChannelSetting.PassThroughBodyEnabled
+	requestCopy := *geminiReq
+	request := &requestCopy
+	var err error
+	if !passThrough {
+		request, err = common.DeepCopy(geminiReq)
+		if err != nil {
+			return types.NewError(fmt.Errorf("failed to copy request to GeminiChatRequest: %w", err), types.ErrorCodeInvalidRequest, types.ErrOptionWithSkipRetry())
+		}
 	}
 
-	// model mapped 模型映射
-	err = helper.ModelMappedHelper(c, info, request)
+	if passThrough {
+		err = mapPassthroughRequest(c, info, request)
+	} else {
+		err = helper.ModelMappedHelper(c, info, request)
+	}
 	if err != nil {
 		return types.NewError(err, types.ErrorCodeChannelModelMappedError, types.ErrOptionWithSkipRetry())
 	}
@@ -52,10 +61,16 @@ func GeminiHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *typ
 
 	adaptor.Init(info)
 
+	if passThrough && request.SystemInstructions != nil {
+		// The prompt hook edits Parts; history and tool payloads stay shared.
+		system := *request.SystemInstructions
+		system.Parts = append([]dto.GeminiPart(nil), system.Parts...)
+		request.SystemInstructions = &system
+	}
 	applyGeminiSystemPrompt(c, info, request)
 
 	var requestBody io.Reader
-	if model_setting.GetGlobalSettings().PassThroughRequestEnabled || info.ChannelSetting.PassThroughBodyEnabled {
+	if passThrough {
 		storage, owned, apiErr := requestplugin.PreparePassthroughBody(c, info)
 		if apiErr != nil {
 			return apiErr

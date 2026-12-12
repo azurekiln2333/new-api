@@ -388,7 +388,11 @@ func OaiResponsesToChatStreamHandler(c *gin.Context, info *relaycommon.RelayInfo
 		text = convertedText
 	}
 	if sawWork && (usage.PromptTokens == 0 || (usage.CompletionTokens == 0 && text != "")) {
-		estimate := service.ResponseText2Usage(c, text, info.UpstreamModelName, info.GetEstimatePromptTokens())
+		promptTokens := usage.PromptTokens
+		if promptTokens == 0 {
+			promptTokens = info.GetEstimatePromptTokens()
+		}
+		estimate := service.ResponseText2Usage(c, text, info.UpstreamModelName, promptTokens)
 		if usage.PromptTokens == 0 {
 			usage.PromptTokens = estimate.PromptTokens
 		}

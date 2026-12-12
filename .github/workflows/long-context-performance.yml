@@ -3,9 +3,13 @@ name: Long-context performance
 on:
   pull_request:
     paths:
-      - 'common/request_content.go'
-      - 'common/body_storage_test.go'
-      - 'common/request_content_benchmark_test.go'
+      - 'common/**'
+      - 'middleware/**'
+      - 'service/**'
+      - 'relay/**'
+      - 'model/log_request*'
+      - 'msgscan/**'
+      - 'plugins/tasks/request-filter/**'
       - 'tokenkit/**'
       - '.github/workflows/long-context-performance.yml'
 
@@ -35,6 +39,7 @@ jobs:
           persist-credentials: false
 
       - name: Set up Go
+        id: setup_go
         uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
         with:
           go-version-file: go.mod
@@ -49,6 +54,7 @@ jobs:
           (cd tokenkit && go build ./... && go test -count=1 ./...)
 
       - name: Benchmark baseline and candidate together
+        if: ${{ !cancelled() && steps.setup_go.outcome == 'success' }}
         shell: bash
         run: |
           set -euo pipefail
@@ -58,13 +64,31 @@ jobs:
           candidate_sha=$(git rev-parse HEAD)
           baseline_sha=$(git merge-base "$candidate_sha" "$BASE_REF")
           git worktree add --detach "$baseline_dir" "$baseline_sha"
+          mkdir -p web/dist "$baseline_dir/web/dist"
+          touch web/dist/index.html "$baseline_dir/web/dist/index.html"
           cp common/request_content_benchmark_test.go "$baseline_dir/common/"
           cp tokenkit/tokenizer_benchmark_test.go "$baseline_dir/tokenkit/"
+          # These fixtures call APIs shared by the base and candidate so that
+          # both revisions execute the exact same workload. New-API regression
+          # tests stay in the normal CI suite and are not copied to the base.
+          mapfile -t gateway_fixtures < <(git ls-files -- \
+            'common/long_context_benchmark_test.go' \
+            'middleware/long_context_benchmark_test.go' \
+            'service/long_context_benchmark_test.go' \
+            'relay/long_context_benchmark_test.go' \
+            'relay/requestplugin/long_context_benchmark_test.go' \
+            'model/long_context_benchmark_test.go')
+          for fixture in "${gateway_fixtures[@]}"; do
+            cp "$fixture" "$baseline_dir/$fixture"
+          done
           {
             printf "baseline=%s\ncandidate=%s\nGOMAXPROCS=%s\n" "$baseline_sha" "$candidate_sha" "$GOMAXPROCS"
             go version
             printf "fixtures\n"
             sha256sum common/request_content_benchmark_test.go tokenkit/tokenizer_benchmark_test.go
+            if (( ${#gateway_fixtures[@]} )); then
+              sha256sum "${gateway_fixtures[@]}"
+            fi
           } | tee "$output/metadata.txt"
           for revision in baseline candidate; do
             source_dir="$GITHUB_WORKSPACE"
@@ -80,6 +104,15 @@ jobs:
               | tee "$output/$revision-request-content.txt"
             (cd "$source_dir/tokenkit" && go test ./... -run "^$" -bench "^BenchmarkCount$" -benchmem -benchtime=500ms -count=5) \
               | tee "$output/$revision-tokenkit.txt"
+            for fixture in "${gateway_fixtures[@]}"; do
+              package=${fixture%/*}
+              report=${package//\//-}
+              (cd "$source_dir" && go test "./$package" -v -count=1 -run '^TestLongContext.*Fixture') \
+                | tee "$output/$revision-$report-fixtures.txt"
+              (cd "$source_dir" && go test "./$package" -run '^$' -bench '^BenchmarkLongContext' -benchmem -benchtime=500ms -count=5) \
+                | tee "$output/$revision-$report.txt"
+              grep -Eq '^BenchmarkLongContext[^[:space:]]*[[:space:]]+[0-9]+' "$output/$revision-$report.txt"
+            done
           done
           diff -u "$output/baseline-token-records.txt" "$output/candidate-token-records.txt"
           for report in "$output"/*.txt; do
