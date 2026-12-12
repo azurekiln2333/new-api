@@ -859,7 +859,7 @@ func TestAuditSecretMaskingPreservesReferencesAndRoutes(t *testing.T) {
 	const errorCode = "SECURITY_PROOF_REQUIRED"
 	for _, test := range []struct {
 		name, ref, wantRef, route string
-		trusted                  bool
+		trusted                   bool
 	}{
 		{"fingerprint", AccessTokenFingerprint(rawToken), AccessTokenFingerprint(rawToken), "/api/token/:id", true},
 		{"rotation route", AccessTokenFingerprint(rawToken), AccessTokenFingerprint(rawToken), "/api/token/:id/key/rotate", true},
@@ -931,6 +931,32 @@ func TestAuditSecretMaskingPreservesReferencesAndRoutes(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestAuditOutboxSnapshotKeepsLegacyParamsShape(t *testing.T) {
+	db := useAuditChainStore(t, "sqlite")
+	previousDB := DB
+	DB = db
+	t.Cleanup(func() { DB = previousDB })
+	require.NoError(t, MigrateAuditLogs())
+	require.NoError(t, db.AutoMigrate(&AuditEventOutbox{}))
+	ref := AccessTokenFingerprint("legacy-shape-PAT")
+	draft := AuditEventDraft{EventId: "legacy-shape-with-ref", TokenRef: ref, Category: AuditCategoryOperation,
+		Action: "channel.update", ParamsJson: `{"id":7,"changed_fields":[]}`}
+	require.NoError(t, db.Transaction(func(tx *gorm.DB) error {
+		_, err := EnqueueAuditEventTx(tx, draft)
+		return err
+	}))
+	var queued AuditEventOutbox
+	require.NoError(t, db.Where("event_id = ?", draft.EventId).Take(&queued).Error)
+	assert.JSONEq(t, draft.ParamsJson, queued.ParamsJson, "a top-level server ref does not change the legacy params format")
+	assert.Equal(t, ref, queued.TokenRef)
+	require.NoError(t, deliverAuditEvent(t.Context(), &queued))
+	var stored AuditLog
+	require.NoError(t, db.Where("event_id = ?", draft.EventId).Take(&stored).Error)
+	assert.Equal(t, ref, stored.TokenRef)
+	RedactAuditSecrets(&stored)
+	assert.Equal(t, ref, stored.TokenRef, "the delivered proof survives projection redaction")
 }
 
 func TestAuditTokenReferenceProofCannotAuthorizeOtherFields(t *testing.T) {

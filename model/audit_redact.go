@@ -896,7 +896,7 @@ func redactAuditDraftSecrets(draft *AuditEventDraft, serverSnapshot ...bool) {
 	draft.Content = entry.Content
 	draft.CredentialMasked = entry.CredentialMasked
 	draft.ActorEmail = entry.ActorEmail
-	if draft.Other != nil || entry.Other.ReferenceProof != nil {
+	if draft.Other != nil || entry.Other.ReferenceProof != nil && entry.Other.ReferenceProof.Operation != "" {
 		draft.Other = &entry.Other
 		// The next encodeMetadata call overwrites ParamsJson with the safe
 		// envelope. Discard any previous encoded copy in the meantime.
