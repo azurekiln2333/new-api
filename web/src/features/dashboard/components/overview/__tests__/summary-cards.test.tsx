@@ -252,6 +252,7 @@ test('dual sparkline independently scales a much larger comparison while details
     title: 'Requests', value: '3', description: 'Observed requests', icon: Activity,
     sparkline: [1, 3, 2], comparisonSparkline: [1_000_000, 2_000_000, 3_000_000],
     sparklineVariant: 'line' as const,
+    compactMobile: true,
     details: [{ label: 'Site-wide', value: '3000000 · 0.1% share', tone: 'muted' as const }],
   }
   render(<StatCard {...cardProps} />)
@@ -265,6 +266,47 @@ test('dual sparkline independently scales a much larger comparison while details
   expect(curves[1]).toHaveAttribute('stroke-width', '2.25')
   expect(card.querySelector('[data-slot="stat-card-sparkline"]')?.parentElement).not.toHaveClass('hidden')
   expect(card.querySelector('[data-slot="stat-card-details"]')).not.toHaveClass('hidden')
+})
+
+test('a personal-only compact card retains its mobile sparkline fallback', () => {
+  render(
+    <StatCard
+      title='Requests'
+      value='3'
+      description='Observed requests'
+      icon={Activity}
+      sparkline={[1, 3, 2]}
+      sparklineVariant='line'
+      compactMobile
+    />
+  )
+  const card = screen.getByRole('article', { name: 'Requests' })
+  const trend = card.querySelector('[data-slot="stat-card-sparkline"]')
+  expect(trend?.parentElement).toHaveClass('hidden', 'sm:block')
+  expect(trend?.querySelectorAll('path[stroke]')).toHaveLength(1)
+})
+
+test('long site comparisons wrap without hiding the total or personal share', () => {
+  const comparison = '9,876,543,210,987.65 · 12.34% share'
+  render(
+    <StatCard
+      title='Requests'
+      value='3'
+      valueLabel='Personal'
+      description='Observed requests'
+      icon={Activity}
+      details={[{ label: 'Site-wide (observed)', value: comparison, tone: 'muted' }]}
+      compactMobile
+    />
+  )
+  const card = screen.getByRole('article', { name: 'Requests' })
+  const label = within(card).getByText('Site-wide (observed)')
+  const detail = within(card).getByText(comparison)
+  expect(label).not.toHaveClass('truncate')
+  expect(detail).not.toHaveClass('truncate')
+  expect(detail).toHaveClass('break-words', 'text-muted-foreground')
+  expect(within(card).getByText('Personal')).toBeVisible()
+  expect(within(card).getByText('3')).toBeVisible()
 })
 
 test.each([
