@@ -118,14 +118,23 @@ export function ChannelConcurrencyCell(props: {
       <span className='inline-flex min-w-0 flex-wrap items-center gap-1.5'>
         <StatusBadge
           label={t('Unavailable')}
-          variant='neutral'
+          variant={reading?.stale ? 'warning' : 'neutral'}
           size='sm'
           copyable={false}
           showDot={false}
+          aria-label={
+            reading?.stale ? `${t('Unavailable')}: ${t('Stale')}` : undefined
+          }
+          title={
+            reading?.stale
+              ? `${t('Unavailable')}: ${t('Stale')}`
+              : t('Unavailable')
+          }
+          data-concurrency-stale={reading?.stale || undefined}
         />
-        {reading?.stale ? (
+        {reading?.stale && reading.refreshFailed ? (
           <StatusBadge
-            label={reading.refreshFailed ? t('Refresh failed') : t('Stale')}
+            label={t('Refresh failed')}
             variant='warning'
             type='text'
             size='sm'
@@ -143,7 +152,7 @@ export function ChannelConcurrencyCell(props: {
     reading.limit === null
       ? `${current} / ∞`
       : `${current}/${formatNumber(reading.limit, locale)}`
-  // A stale sample must not look live: it changes colour and gains visible text.
+  // A stale sample keeps its warning colour and accessible explanation.
   let variant: 'warning' | 'neutral' | 'info' = 'info'
   if (reading.stale) {
     variant = 'warning'
@@ -164,6 +173,10 @@ export function ChannelConcurrencyCell(props: {
                 copyable={false}
                 showDot={false}
                 className='font-mono tabular-nums'
+                aria-label={
+                  reading.stale ? `${label}: ${t('Stale')}` : undefined
+                }
+                data-concurrency-stale={reading.stale || undefined}
               />
             }
           />
@@ -188,10 +201,9 @@ export function ChannelConcurrencyCell(props: {
           </TooltipContent>
         </Tooltip>
       </TooltipProvider>
-      {/* A stale sample stays readable as text, not only on hover. */}
-      {reading.stale ? (
+      {reading.stale && reading.refreshFailed ? (
         <StatusBadge
-          label={reading.refreshFailed ? t('Refresh failed') : t('Stale')}
+          label={t('Refresh failed')}
           variant='warning'
           type='text'
           size='sm'

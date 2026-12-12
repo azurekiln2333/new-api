@@ -164,6 +164,8 @@ export interface ChannelSettings {
   proxy?: string
   pass_through_body_enabled?: boolean
   responses_websocket_enabled?: boolean
+  /** Skips automatic/all-channel health tests; normal traffic is unchanged. */
+  no_health_probes?: boolean
   /**
    * Refuses recognized goal-triggered turns, such as Codex automatic goal
    * continuations. Only turns carrying the canonical turn_trigger signal are
@@ -540,6 +542,8 @@ export interface ChannelOptionsParams {
   page_size?: number
   /** Narrows by channel id, name or model. */
   keyword?: string
+  /** False omits model catalogs while retaining the models:[] response shape. */
+  include_models?: boolean
   /**
    * Channel ids outside the current page that must still resolve, so an
    * off-page selection keeps its label. Deduplicated and capped at 100 by the

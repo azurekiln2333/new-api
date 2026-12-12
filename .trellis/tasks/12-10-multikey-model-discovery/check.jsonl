@@ -1,0 +1,10 @@
+{"file":".trellis/tasks/12-10-multikey-model-discovery/prd.md","reason":"Verify exact feature request, R19 and all acceptance gates without expanding scope"}
+{"file":".trellis/tasks/12-10-multikey-model-discovery/design.md","reason":"Review channel catalog union separately from each saved allowlist"}
+{"file":".trellis/spec/backend/database-guidelines.md","reason":"Three real database engines, stable IDs/CAS and atomic scope/catalog/ability/audit"}
+{"file":".trellis/spec/frontend/model-selection.md","reason":"Candidate-only fetch, Add all, explicit Save and late/canceled results"}
+{"file":"controller/channel_multi_key_test.go","reason":"Consolidated regressions for stable identity, discovery, partial outcomes and scopes"}
+{"file":"controller/channel_create_test.go","reason":"Creation response and compatible credential formats with rollback"}
+{"file":"web/src/features/channels/components/__tests__/channel-configuration.test.tsx","reason":"One creation entry and all supplied draft-key discovery"}
+{"file":"web/src/features/channels/components/__tests__/multi-key-key-scope.test.tsx","reason":"Explicit per-Key selections, cancel/error/stale results, R19 and preserved draft"}
+{"file":"e2e/web/tests/key-model-additions.spec.ts","reason":"Real embedded application and viewport-bounded 1440/375 saved/reopened Key scopes"}
+{"file":".github/workflows/ci.yml","reason":"Hosted backend/frontend, real database matrix and real Playwright with root-owned execution"}
