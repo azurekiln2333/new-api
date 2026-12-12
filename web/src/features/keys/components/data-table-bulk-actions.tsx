@@ -43,7 +43,7 @@ export function DataTableBulkActions<TData>({
   table,
 }: DataTableBulkActionsProps<TData>) {
   const { t } = useTranslation()
-  const { resolveRealKeysBatch } = useApiKeys()
+  const { resolveRealKeysBatch, isCurrentSession } = useApiKeys()
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false)
   const [isCopying, setIsCopying] = useState(false)
   const selectedRows = table.getFilteredSelectedRowModel().rows
@@ -55,6 +55,7 @@ export function DataTableBulkActions<TData>({
     try {
       const ids = selectedRows.map((row) => (row.original as ApiKey).id)
       const keysMap = await resolveRealKeysBatch(ids)
+      if (!isCurrentSession()) return
 
       const lines: string[] = []
       for (const row of selectedRows) {
@@ -78,7 +79,7 @@ export function DataTableBulkActions<TData>({
     } finally {
       setIsCopying(false)
     }
-  }, [selectedRows, resolveRealKeysBatch, t])
+  }, [selectedRows, resolveRealKeysBatch, isCurrentSession, t])
 
   return (
     <>

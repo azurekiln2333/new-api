@@ -44,6 +44,7 @@ export function ApiKeyCell({ apiKey }: { apiKey: ApiKey }) {
   const { t } = useTranslation()
   const {
     resolveRealKey,
+    isCurrentSession,
     resolvedKeys,
     loadingKeys,
     copiedKeyId,
@@ -68,11 +69,11 @@ export function ApiKeyCell({ apiKey }: { apiKey: ApiKey }) {
 
   const handleCopy = useCallback(async () => {
     const realKey = resolvedFullKey || (await resolveRealKey(apiKey.id))
-    if (!realKey) return
+    if (!realKey || !isCurrentSession()) return
 
     const ok = await copyToClipboard(realKey)
     if (ok) markKeyCopied(apiKey.id)
-  }, [resolvedFullKey, resolveRealKey, apiKey.id, markKeyCopied])
+  }, [resolvedFullKey, resolveRealKey, isCurrentSession, apiKey.id, markKeyCopied])
 
   let copyIcon = <Copy className='size-3.5' />
   let copyTooltip = t('Copy API key')
