@@ -451,3 +451,79 @@ cover completed-result retention, uncertain POST discovery, retry and no mutatio
 
 Wrong: remove warnings by claiming every retained row is safe without checking it.
 Correct: show the exact observed proof and keep guarded cleanup authoritative.
+
+## 11. Site dashboard summary
+
+### 1. Scope / Trigger
+
+Overview compares personal usage with site aggregates. This read-only endpoint
+uses the same dashboard lineage and disjoint baseline, applied hours and ready
+tail as the personal reader. It never sums users' current balances or removable
+diagnostic logs and does not change billing, cleanup or activation behavior.
+
+### 2. Signatures
+
+`GET /api/data/site-summary?start_timestamp=<seconds>&end_timestamp=<seconds>`
+uses `UserAuth`, the handler's current Admin/Root role gate and PAT `log:read`.
+The model entry point is
+`GetSiteUsageSummary(ctx context.Context, start, end int64) (SiteUsageSummary, error)`.
+No schema migration or environment setting is introduced.
+
+### 3. Contracts
+
+The ordinary success envelope contains `data.generated_at`, `start_timestamp`,
+`end_timestamp`, `last_24h`, `historical`, `trend`, `recent_coverage` and
+`historical_coverage`. Timestamps use Unix seconds. Both totals objects contain
+`quota`, `token_used` and `count`; trend is the existing hourly `QuotaData` shape
+aggregated only by `created_at`, with no user, channel or model attribution.
+
+Preserve the exact requested window, including the personal dashboard's existing
+`end = now + 3600` convention. Do not clamp the end to the current second.
+`last_24h` describes the supplied window, at most 24 hours; historical is the
+dashboard range from zero through the supplied end. Coverage travels with both
+views. An unverified empty range is not proof of zero, and the frontend must not
+manufacture its share or comparison curve. Checked arithmetic rejects overflow.
+
+The handler holds one process-local successful snapshot for 60 seconds, keyed by
+primary database handle and exact start/end. Its mutex coalesces misses, and a
+different range replaces the single entry. Role, range and request-context
+checks occur before lookup. Authorization failures, invalid ranges and database
+errors never populate the cache. A cached snapshot retains its `generated_at`.
+
+### 4. Validation & Error Matrix
+
+| Condition | Result |
+| --- | --- |
+| No valid dashboard credential | Authentication middleware rejects the request |
+| Ordinary user, including a warmed-cache request | HTTP 403; no site data |
+| PAT without `log:read` | Scope middleware denies access before the handler |
+| Missing, malformed or non-positive start/end | Existing parameter error envelope |
+| End before start or span greater than 86400 seconds | `invalid time range` |
+| Authorized identical range within 60 seconds | Same successful snapshot and generation time |
+| Expired/mismatched cache and primary read failure | Error; no stale success or invented zero |
+| Incomplete historical coverage | Observed values plus explicit coverage metadata |
+
+### 5. Good / Base / Bad Cases
+
+Good: one applied event and one ready-tail event each contribute once, alongside
+the separate historical baseline. Base: a fresh unverified empty database returns
+coverage that keeps comparison curves and shares absent. Bad: shrink only the
+site window, reuse an authorization result from the cache, or infer lifetime
+consumption from account balances.
+
+### 6. Tests Required
+
+`controller/usedata_flow_test.go` covers role denial, exact totals/window,
+successful cache reuse, expiry and database-error propagation.
+`TestGetSiteUsageSummaryDatabaseMatrix` requires actual SQLite, MySQL and
+PostgreSQL, exact baseline/applied/tail totals and operation with `LOG_DB = nil`;
+record engine versions from its logs. Existing real-router scope tests cover
+anonymous/session/PAT authorization. Overview unit and Playwright tests must
+compare self/site windows, trusted zero versus unverified empty coverage,
+1440/375 light/dark curves and long comparison labels without clipping.
+
+### 7. Wrong vs Correct
+
+Wrong: treat an HTTP 200 or an empty chart as verified zero, or put a role check
+only on cache misses. Correct: preserve coverage and exact time bounds, authorize
+every read, and cache only successful site aggregates.
