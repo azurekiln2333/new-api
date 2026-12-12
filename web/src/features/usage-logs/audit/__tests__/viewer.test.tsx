@@ -599,7 +599,7 @@ async function renderLegacyEntry() {
   })
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   render(<QueryClientProvider client={client}><RouterProvider router={router} /></QueryClientProvider>)
-  await screen.findByRole('heading', { name: 'Audit Logs', exact: true })
+  await screen.findByRole('heading', { name: /^Audit Logs$/ })
   return { client, router }
 }
 

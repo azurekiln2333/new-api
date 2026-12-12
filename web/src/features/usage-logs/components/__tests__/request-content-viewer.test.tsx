@@ -135,7 +135,7 @@ describe('RequestContentViewer', () => {
       />
     )
     expect(screen.getByText('prompt')).toBeVisible()
-    await userEvent.click(screen.getByRole('button', { name: 'Raw', exact: true }))
+    await userEvent.click(screen.getByRole('button', { name: /^Raw$/ }))
     expect(screen.getByText(/"temperature": 0.2/)).toBeVisible()
   })
 
@@ -214,7 +214,7 @@ describe('RequestContentViewer', () => {
         onQueryChange={() => undefined}
       />
     )
-    await userEvent.click(screen.getByRole('button', { name: 'Raw', exact: true }))
+    await userEvent.click(screen.getByRole('button', { name: /^Raw$/ }))
     expect(screen.getByText('1 matches in the raw request')).toBeVisible()
     // The raw view marks the hit instead of only printing plain text.
     expect(screen.getByText('needle').tagName).toBe('MARK')
@@ -229,7 +229,7 @@ describe('RequestContentViewer', () => {
         onQueryChange={() => undefined}
       />
     )
-    await userEvent.click(screen.getByRole('button', { name: 'Raw', exact: true }))
+    await userEvent.click(screen.getByRole('button', { name: /^Raw$/ }))
     expect(screen.getByText('1 matches in the raw request')).toBeVisible()
     expect(screen.queryByText(long)).not.toBeInTheDocument()
   })
@@ -242,7 +242,7 @@ describe('RequestContentViewer', () => {
         onQueryChange={() => undefined}
       />
     )
-    await userEvent.click(screen.getByRole('button', { name: 'Raw', exact: true }))
+    await userEvent.click(screen.getByRole('button', { name: /^Raw$/ }))
     expect(screen.getByText('No match in the raw request')).toBeVisible()
   })
 
@@ -267,7 +267,7 @@ describe('RequestContentDialog', () => {
       success: true, data: { items: [], total: 0 },
     } })
     renderSection(<RequestContentDialog requestId='req-cleared' open onOpenChange={() => undefined} />)
-    const dialog = await screen.findByRole('dialog', { name: 'Original Request', exact: true })
+    const dialog = await screen.findByRole('dialog', { name: /^Original Request$/ })
     expect(await within(dialog).findByText('Original request content is no longer available')).toBeVisible()
     expect(get).toHaveBeenCalledTimes(1)
   })
@@ -293,10 +293,10 @@ describe('RequestContentDialog', () => {
     expect(get).toHaveBeenCalledTimes(1)
     await user.click(screen.getByRole('button', { name: /^Original Request/ }))
     expect(await screen.findByText('session evidence', { exact: true })).toBeVisible()
-    expect(screen.getByRole('button', { name: 'Messages', exact: true })).toHaveAttribute('aria-pressed', 'true')
-    await user.click(screen.getByRole('button', { name: 'JSON tree', exact: true }))
+    expect(screen.getByRole('button', { name: /^Messages$/ })).toHaveAttribute('aria-pressed', 'true')
+    await user.click(screen.getByRole('button', { name: /^JSON tree$/ }))
     expect(screen.getByRole('button', { name: 'Collapse messages' })).toBeVisible()
-    await user.click(screen.getByRole('button', { name: 'Raw', exact: true }))
+    await user.click(screen.getByRole('button', { name: /^Raw$/ }))
     expect(screen.getByLabelText('Raw request')).toHaveTextContent(raw)
     expect(get).toHaveBeenCalledTimes(2)
   })

@@ -122,8 +122,8 @@ async function fixture(options: {
 
 async function choose(label: 'Off' | '1 minute' | '5 minutes') {
   const user = userEvent.setup()
-  await user.click(screen.getByRole('combobox', { name: 'Auto refresh', exact: true }))
-  await user.click(screen.getByRole('option', { name: label, exact: true }))
+  await user.click(screen.getByRole('combobox', { name: /^Auto refresh$/ }))
+  await user.click(screen.getByRole('option', { name: label }))
 }
 
 async function tick(ms = MINUTE) {
@@ -152,8 +152,8 @@ it.each(['desktop', 'compact', 'card'] as const)(
   async (view) => {
     const { row, rowRole, source, requests } = await fixture({ view })
     expect(row).not.toHaveClass('usage-log-row-arrive')
-    expect(screen.getByRole('button', { name: 'Search', exact: true })).toBeVisible()
-    expect(screen.getByRole('button', { name: 'Export', exact: true })).toBeVisible()
+    expect(screen.getByRole('button', { name: /^Search$/ })).toBeVisible()
+    expect(screen.getByRole('button', { name: /^Export$/ })).toBeVisible()
     await tick(5 * MINUTE)
     expect(requests).toHaveLength(1)
     await choose('1 minute')
@@ -170,7 +170,7 @@ it.each(['desktop', 'compact', 'card'] as const)(
     expect(requests).toHaveLength(count)
     // The existing manual path still works with the interval disabled.
     source.records.unshift(record(10))
-    fireEvent.click(screen.getByRole('button', { name: 'Refresh', exact: true }))
+    fireEvent.click(screen.getByRole('button', { name: /^Refresh$/ }))
     expect(await screen.findByRole(rowRole, { name: 'Log Details #10' })).not.toHaveClass('usage-log-row-arrive')
   }
 )
@@ -202,7 +202,7 @@ it('pauses for a hidden page and an open detail dialog while retaining manual ac
   const dialog = await screen.findByRole('dialog', { name: /^Log Details/ })
   await tick()
   expect(requests).toHaveLength(1)
-  fireEvent.click(within(dialog).getByRole('button', { name: 'Close', exact: true }))
+  fireEvent.click(within(dialog).getByRole('button', { name: /^Close$/ }))
   await waitFor(() => expect(dialog).not.toBeInTheDocument())
   await tick()
   await waitFor(() => expect(client.isFetching()).toBe(0))
@@ -215,9 +215,9 @@ it('skips an existing request, keeps rows on failure without a global toast, and
   await choose('1 minute')
   let release: (() => void) | undefined
   source.hold = new Promise<void>((resolve) => { release = resolve })
-  fireEvent.click(screen.getByRole('button', { name: 'Refresh', exact: true }))
+  fireEvent.click(screen.getByRole('button', { name: /^Refresh$/ }))
   await waitFor(() => expect(requests).toHaveLength(2))
-  expect(screen.getByRole('button', { name: 'Refresh', exact: true })).toBeDisabled()
+  expect(screen.getByRole('button', { name: /^Refresh$/ })).toBeDisabled()
   await tick(2 * MINUTE)
   expect(requests).toHaveLength(2)
   await act(async () => { release?.() })
