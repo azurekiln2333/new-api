@@ -248,7 +248,7 @@ jobs:
     needs: scope
     if: ${{ !cancelled() && (github.event.action != 'closed' || github.event.pull_request.merged == true) && (needs.scope.result == 'failure' || needs.scope.outputs.run_db == 'true') }}
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 90
     env:
       GOWORK: 'off'
       CI_DIFF_BASE: ${{ needs.scope.outputs.diff_base }}
@@ -626,6 +626,19 @@ jobs:
           CGO_ENABLED: '1'
         run: |
           go test -race -p 1 -count=1 -v ./model ./service -run '^TestAccount(StoreDatabaseMatrix|Data|ManagementView|Usage)'
+
+      - name: Verify account pool refresh and selection on SQLite, MySQL and PostgreSQL
+        if: ${{ !cancelled() && steps.integration_checkout.outcome == 'success' && steps.integration_setup_go.outcome == 'success' }}
+        env:
+          CGO_ENABLED: '1'
+        run: |
+          : "${TEST_MYSQL_DSN:?Required account pool MySQL fixture DSN is missing}"
+          : "${TEST_POSTGRES_DSN:?Required account pool PostgreSQL fixture DSN is missing}"
+          : "${TEST_REDIS_ADDR:?Required account pool real Redis fixture address is missing}"
+          for DIALECT in sqlite mysql postgres; do
+            TEST_TASK_DB_DIALECT=$DIALECT go test -p 1 -count=1 -v ./service -run '^TestAccountPool'
+          done
+          TEST_TASK_DB_DIALECT=sqlite go test -race -p 1 -count=1 -v ./service -run '^TestAccountPool'
 
       - name: Verify CPA credentials on SQLite, MySQL and PostgreSQL
         if: ${{ !cancelled() && steps.integration_checkout.outcome == 'success' && steps.integration_setup_go.outcome == 'success' }}
@@ -1269,7 +1282,7 @@ jobs:
         if: ${{ !cancelled() && steps.integration_checkout.outcome == 'success' && steps.integration_setup_go.outcome == 'success'  && (needs.scope.outputs.db_full == 'true' || (contains(needs.scope.outputs.db_packages, './controller'))) }}
         run: |
           for RESPONSES_TEST_DSN in "" "$TEST_MYSQL_DSN" "$TEST_POSTGRES_DSN"; do
-            TEST_RESPONSES_SQL_DSN="$RESPONSES_TEST_DSN" TEST_RESPONSES_LOG_SQL_DSN="$RESPONSES_TEST_DSN" go test -p 1 -count=1 -v ./controller -run 'TestResponsesWebSocketGoalPolicyIsPerTurn|TestGoalTurnPolicyRouting|TestRequestPolicyUpstreamHTTPFailover|TestChannelWaitRouting|TestChannelCapacityFailover|TestChannelBudget|TestChannel429AvoidHTTPRoutingAcrossRequests'
+            TEST_RESPONSES_SQL_DSN="$RESPONSES_TEST_DSN" TEST_RESPONSES_LOG_SQL_DSN="$RESPONSES_TEST_DSN" go test -p 1 -count=1 -v ./controller -run 'TestResponsesWebSocketGoalPolicyIsPerTurn|TestGoalTurnPolicyRouting|TestRequestPolicyUpstreamHTTPFailover|TestChannelWaitRouting|TestChannelCapacityFailover|TestChannelBudget|TestChannel429AvoidHTTPRoutingAcrossRequests|TestResponsesEncryptedResume'
           done
 
       - name: Verify independent Key pools on SQLite, MySQL, PostgreSQL and Redis
@@ -1291,7 +1304,7 @@ jobs:
           go test -race -p 1 -count=1 -v ./controller -run '^TestPlaygroundAttachmentAdmission'
           go test -race -p 1 -count=1 -v ./service -run 'TestPrepareSafeClientError|TestSanitizeUpstreamErrorEvent|TestRelayErrorHandlerKeeps(OpenAIError|StructuredError)Message|TestNormalizeViolationFeeErrorPreservesInternalState'
           go test -race -p 1 -count=1 -v ./relay/channel/openai -run '^(TestOpenaiImageStreamHandlerRecordsUpstreamErrorEvent|TestOpenAIImageAndAudioStreamProjectionBoundaries|TestChatToResponsesFailureProjectionPreservesAccounting)$'
-          go test -race -p 1 -count=1 -v ./controller -run 'TestRelayErrorMonitorCapturePreservesDiagnosticOutcome|TestProcessChannelErrorUsesSnapshotWithoutLeakingChannelMetadata|TestRelayStreamErrorAfterKeepAlive|TestRealtimeUpstreamErrorProjection|TestResponsesWebSocketInitialUpstreamRejectionRefundsReservation|TestResponsesStreamOutcomesPreserveAccounting|TestResponsesWebSocketForwardsErrorForOtherResponseWithoutEndingRequest'
+          go test -race -p 1 -count=1 -v ./controller -run 'TestRelayErrorMonitorCapturePreservesDiagnosticOutcome|TestProcessChannelErrorUsesSnapshotWithoutLeakingChannelMetadata|TestRelayStreamErrorAfterKeepAlive|TestRealtimeUpstreamErrorProjection|TestResponsesWebSocketInitialUpstreamRejectionRefundsReservation|TestResponsesStreamOutcomesPreserveAccounting|TestResponsesWebSocketForwardsErrorForOtherResponseWithoutEndingRequest|TestResponsesEncryptedResume'
           go test -race -p 1 -count=1 -v ./relay/requestplugin -run 'TestReportResponses|TestReply|TestRealtime'
           go test -race -p 1 -count=1 -v ./router -run '^(TestAccessTokenRouteRulesCoverEveryDashboardRoute|TestMonitoringAndUsageVerificationRequireAuthorizedSessions)$'
 

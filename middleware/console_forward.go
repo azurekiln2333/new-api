@@ -74,16 +74,25 @@ var consoleForwardStreamingRoutes = map[string]struct{}{
 // a proven pre-send failure returns 503 rather than moving their state to a
 // worker. Keys are "METHOD /path/pattern" with ":" marking a dynamic segment.
 var consoleForwardProcessLocalRoutes = map[string]struct{}{
-	http.MethodPost + " /api/channel/:id/fingerprint/preview":     {},
-	http.MethodPost + " /api/channel/:id/fingerprint":             {},
-	http.MethodGet + " /api/channel/:id/fingerprint/:job":         {},
-	http.MethodPost + " /api/channel/:id/fingerprint/:job/cancel": {},
-	http.MethodPost + " /api/channel/:id/fingerprint/:job/retry":  {},
+	http.MethodPost + " /api/channel/:id/fingerprint/preview":         {},
+	http.MethodGet + " /api/channel/:id/fingerprint/preview/:preview": {},
+	http.MethodPost + " /api/channel/:id/fingerprint/reply":           {},
+	http.MethodPost + " /api/channel/:id/fingerprint":                 {},
+	http.MethodGet + " /api/channel/:id/fingerprint/:job":             {},
+	http.MethodPost + " /api/channel/:id/fingerprint/:job/cancel":     {},
+	http.MethodPost + " /api/channel/:id/fingerprint/:job/retry":      {},
 	// Preview/apply share this POST with get_key_status and other actions.
 	// Keep all actions master-affine even when the master is down, without
 	// parsing or buffering the request body.
 	http.MethodPost + " /api/channel/multi_key/manage":   {},
 	http.MethodPost + " /api/channel/ollama/pull/stream": {},
+	// Profile jobs and retained samples belong to the master's process, not a
+	// shared database. Never redirect a lifecycle operation to a local manager.
+	http.MethodPost + " /api/performance/profile":             {},
+	http.MethodGet + " /api/performance/profile":              {},
+	http.MethodPost + " /api/performance/profile/cancel":      {},
+	http.MethodGet + " /api/performance/profile/:id/download": {},
+	http.MethodDelete + " /api/performance/profile/:id":       {},
 }
 
 // ConsoleIngress verifies the internal forwarding envelope before RequestId or

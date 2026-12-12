@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"reflect"
 	"slices"
 	"strings"
@@ -22,14 +23,18 @@ import (
 	"github.com/QuantumNous/new-api/i18n"
 	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/pkg/jsplugin"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	kitdto "github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting"
+	"github.com/QuantumNous/new-api/setting/config"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
+	"github.com/QuantumNous/new-api/setting/request_plugin_setting"
 	"github.com/gin-gonic/gin"
+	"github.com/gorilla/websocket"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
@@ -51,6 +56,1121 @@ func channelCapacityAllocationForTest(t *testing.T, channelID, position int) mod
 // TestChannelWaitRouting uses actual HTTP streams: receiving the first comment
 // is the barrier proving the request is parked, before releasing a held slot or
 // changing channel policy. No recorder is read concurrently with a writer.
+func TestResponsesEncryptedResume(t *testing.T) {
+	for _, cached := range []bool{false, true} {
+		for _, tc := range []struct {
+			name, failure, unavailable, header string
+			stream, passthrough, secondFails   bool
+			retries, wantStatus, wantTarget    int
+			wantDrop                           bool
+		}{
+			{name: "same channel and stable Key after reorder", retries: 1, wantStatus: 200},
+			{name: "session header without prompt cache key", header: "Session_id", retries: 1, wantStatus: 200},
+			{name: "thread header without prompt cache key", header: "Thread-Id", retries: 1, wantStatus: 200},
+			{name: "disabled producer channel", unavailable: "channel", retries: 1, wantStatus: 200, wantTarget: 1, wantDrop: true},
+			{name: "disabled producer Key never rotates encrypted input to its sibling", unavailable: "key", retries: 1, wantStatus: 200, wantTarget: 1, wantDrop: true},
+			{name: "replaced producer credential", unavailable: "credential", retries: 1, wantStatus: 200, wantTarget: 1, wantDrop: true},
+			{name: "encrypted function output decode error", failure: "encrypted", retries: 1, wantStatus: 200, wantTarget: 1, wantDrop: true},
+			{name: "upstream encrypted content error", failure: "encrypted-message", retries: 1, wantStatus: 200, wantTarget: 1, wantDrop: true},
+			{name: "passthrough uses the recovered body", failure: "encrypted", passthrough: true, retries: 1, wantStatus: 200, wantTarget: 1, wantDrop: true},
+			{name: "ordinary invalid input does not drop context", failure: "ordinary", retries: 3, wantStatus: 400},
+			{name: "zero retry budget stays zero", failure: "encrypted", wantStatus: 400},
+			{name: "recovery is one next channel not an unbounded retry loop", failure: "encrypted", secondFails: true, retries: 3, wantStatus: 400, wantTarget: 1, wantDrop: true},
+			{name: "SSE encrypted failure before work recovers", failure: "sse-early", stream: true, retries: 1, wantStatus: 200, wantTarget: 1, wantDrop: true},
+			{name: "SSE output cannot be replayed", failure: "sse-output", stream: true, retries: 3, wantStatus: 200},
+			{name: "SSE known usage cannot be charged twice", failure: "sse-usage", stream: true, retries: 3, wantStatus: 200},
+		} {
+			t.Run(fmt.Sprintf("cache=%t/%s", cached, tc.name), func(t *testing.T) {
+				fixture := newResponsesEncryptedResumeFixture(t, cached, tc.retries, tc.passthrough)
+				fixture.header = tc.header
+				warm := fixture.request(t, false)
+				require.Equal(t, http.StatusOK, warm.Code, warm.Body.String())
+				require.Contains(t, warm.Body.String(), "cipher-produced-by-A1")
+				first := <-fixture.calls
+				require.Equal(t, "Bearer r46-A1", first.authorization)
+				fixture.assertAccounting(t, 1)
+				updated, err := model.MutateChannelKeyEntries(t.Context(), fixture.channels[0].Id, fixture.channels[0].ChannelInfo.KeyEntryRevision,
+					func(_ *gorm.DB, current *model.Channel, entries []model.ChannelKeyEntry) ([]model.ChannelKeyEntry, []model.ChannelKeyEntry, error) {
+						require.Len(t, entries, 2)
+						entries[0], entries[1] = entries[1], entries[0]
+						current.ChannelInfo.MultiKeyPollingIndex = 0
+						for index := range entries {
+							if entries[index].Key != "r46-A1" {
+								continue
+							}
+							switch tc.unavailable {
+							case "key":
+								entries[index].Status = common.ChannelStatusManuallyDisabled
+								entries[index].ConfigRevision++
+							case "credential":
+								entries[index].Key = "r46-replacement-account"
+								entries[index].ConfigRevision++
+							}
+						}
+						return entries, nil, nil
+					})
+				require.NoError(t, err)
+				fixture.channels[0] = *updated
+				if tc.unavailable == "channel" {
+					require.NoError(t, fixture.db.Model(&fixture.channels[0]).Update("status", common.ChannelStatusManuallyDisabled).Error)
+					require.NoError(t, fixture.db.Model(&model.Ability{}).Where("channel_id = ?", fixture.channels[0].Id).Update("enabled", false).Error)
+				}
+				require.NoError(t, service.FlushChannelCapacityDrains(t.Context()))
+				require.NoError(t, model.ReloadChannelCache(t.Context()))
+				fixture.failure, fixture.secondFails, fixture.stream = tc.failure, tc.secondFails, tc.stream
+				result := fixture.request(t, true)
+				assert.Equal(t, tc.wantStatus, result.Code, result.Body.String())
+				attempts := 1
+				if tc.wantTarget == 1 && tc.unavailable == "" {
+					attempts++
+				}
+				require.Len(t, fixture.calls, attempts, "one recovery attempt must not revisit A, use A2, or reach C")
+				for attempt := range attempts {
+					observed := <-fixture.calls
+					wantTarget := 0
+					if tc.unavailable != "" || attempt > 0 {
+						wantTarget = tc.wantTarget
+					}
+					assert.Equal(t, wantTarget, observed.channel)
+					wantKey := "Bearer r46-A1"
+					if wantTarget == 1 {
+						wantKey = "Bearer r46-B1"
+					}
+					assert.Equal(t, wantKey, observed.authorization)
+					assert.Equal(t, fixture.user.Quota-2, observed.quota, "all attempts share exactly one additional reservation")
+					if tc.wantDrop && wantTarget == 1 {
+						assert.JSONEq(t, responsesEncryptedResumePlainInput, string(observed.input), "preserve plaintext, call IDs, tool arguments and empty output validity")
+					} else {
+						assert.JSONEq(t, responsesEncryptedResumeInput, string(observed.input), "producer receives its original ciphertext")
+					}
+				}
+				charged := 1
+				if tc.wantStatus == http.StatusOK {
+					charged++
+					if tc.wantTarget == 1 {
+						assert.Contains(t, result.Body.String(), "r46-response-B")
+						assert.NotContains(t, result.Body.String(), "r46-response-A")
+					} else if tc.failure == "sse-output" {
+						assert.Contains(t, result.Body.String(), "already delivered")
+					}
+				}
+				fixture.assertAccounting(t, charged)
+				var logs []model.Log
+				require.NoError(t, fixture.logDB.Where("token_id = ? AND type = ?", fixture.token.Id, model.LogTypeConsume).Order("id").Find(&logs).Error)
+				require.Len(t, logs, charged)
+				for index, entry := range logs {
+					assert.NotContains(t, entry.Other, "cipher-")
+					assert.NotContains(t, entry.Other, "r46-A1")
+					assert.NotContains(t, entry.Other, fixture.session)
+					assert.Equal(t, 1, entry.Quota)
+					if index == 1 {
+						assert.Equal(t, tc.wantDrop, strings.Contains(entry.Content+entry.Other, "encrypted context dropped"))
+					}
+				}
+				for _, channel := range fixture.channels {
+					current, err := model.ReadChannelKeyEntriesSnapshot(t.Context(), channel.Id)
+					require.NoError(t, err)
+					for position := range current.KeyEntryIDs {
+						allocation, ok := current.ChannelAllocationByPosition(position)
+						require.True(t, ok)
+						lease, apiErr := service.AcquireAllocationChannelCapacity(t.Context(), allocation)
+						if lease != nil {
+							lease.Release()
+						}
+						require.Nil(t, apiErr, "every failed, recovered and delivered stream releases its lease")
+					}
+				}
+			})
+		}
+	}
+}
+
+const responsesEncryptedResumeInput = `[{"type":"reasoning","id":"rs_empty","summary":[],"encrypted_content":"cipher-reasoning"},{"type":"reasoning","id":"rs_text","summary":[{"type":"summary_text","text":"prior reasoning"}],"encrypted_content":"cipher-summary"},{"role":"user","content":"continue; encrypted_content is ordinary text"},{"type":"function_call","call_id":"call_1","name":"lookup","arguments":"{\"z\":2,\"a\":1}"},{"type":"function_call_output","call_id":"call_1","output":"lookup result","encrypted_content":"cipher-output"},{"type":"function_call","call_id":"call_2","name":"lookup","arguments":"{}"},{"type":"function_call_output","call_id":"call_2","encrypted_content":"cipher-only-output"}]`
+const responsesEncryptedResumePlainInput = `[{"type":"reasoning","id":"rs_text","summary":[{"type":"summary_text","text":"prior reasoning"}]},{"role":"user","content":"continue; encrypted_content is ordinary text"},{"type":"function_call","call_id":"call_1","name":"lookup","arguments":"{\"z\":2,\"a\":1}"},{"type":"function_call_output","call_id":"call_1","output":"lookup result"},{"type":"function_call","call_id":"call_2","name":"lookup","arguments":"{}"},{"type":"function_call_output","call_id":"call_2","output":""}]`
+
+func TestResponsesEncryptedResumeIngressUsesPatchedInput(t *testing.T) {
+	for _, adding := range []bool{false, true} {
+		t.Run(fmt.Sprintf("add_encrypted=%t", adding), func(t *testing.T) {
+			fixture := newResponsesEncryptedResumeFixture(t, false, 1, false)
+			require.Equal(t, http.StatusOK, fixture.request(t, false).Code)
+			require.Equal(t, "Bearer r46-A1", (<-fixture.calls).authorization)
+			fixture.assertAccounting(t, 1)
+			service.ClearChannelAffinityCacheAll()
+			input, wantChannel := responsesEncryptedResumePlainInput, 1
+			if adding {
+				input, wantChannel = responsesEncryptedResumeInput, 0
+			} else {
+				require.NoError(t, fixture.db.Model(&fixture.channels[0]).Update("status", common.ChannelStatusManuallyDisabled).Error)
+				require.NoError(t, fixture.db.Model(&model.Ability{}).Where("channel_id = ?", fixture.channels[0].Id).Update("enabled", false).Error)
+			}
+			require.NoError(t, fixture.db.Model(&fixture.channels[1]).Update("priority", int64(100)).Error)
+			require.NoError(t, fixture.db.Model(&model.Ability{}).Where("channel_id = ?", fixture.channels[1].Id).Update("priority", int64(100)).Error)
+			require.NoError(t, service.FlushChannelCapacityDrains(t.Context()))
+			require.NoError(t, model.ReloadChannelCache(t.Context()))
+			plugin, err := jsplugin.DefaultRegistry.Register(fmt.Sprintf(`export const meta = {apiVersion:1,key:"r46-ingress",name:"R46",version:"1.0.0",author:{name:"Test"}};
+export function ingress() { return {action:"continue",effects:[{type:"json.patch",ops:[{op:"replace",path:"/input",value:%s}]}]}; }`, input), jsplugin.Options{})
+			require.NoError(t, err)
+			t.Cleanup(func() { assert.NoError(t, jsplugin.DefaultRegistry.Unregister(plugin.Meta.Key)) })
+			require.NoError(t, config.GlobalConfig.LoadFromDB(map[string]string{request_plugin_setting.InstancesOption: `[{"id":"r46-ingress","name":"R46","plugin":"r46-ingress","enabled":true,"global":true}]`}))
+			t.Cleanup(func() {
+				assert.NoError(t, config.GlobalConfig.LoadFromDB(map[string]string{request_plugin_setting.InstancesOption: "[]"}))
+			})
+			result := fixture.request(t, !adding)
+			require.Equal(t, http.StatusOK, result.Code, result.Body.String())
+			require.Len(t, fixture.calls, 1)
+			call := <-fixture.calls
+			assert.Equal(t, wantChannel, call.channel)
+			assert.JSONEq(t, input, string(call.input))
+			fixture.assertAccounting(t, 2)
+		})
+	}
+}
+
+func TestResponsesEncryptedResumeDuplicateInputUsesEffectiveValue(t *testing.T) {
+	for _, lastEncrypted := range []bool{false, true} {
+		t.Run(fmt.Sprintf("last_encrypted=%t", lastEncrypted), func(t *testing.T) {
+			fixture := newResponsesEncryptedResumeFixture(t, false, 1, false)
+			require.Equal(t, http.StatusOK, fixture.request(t, false).Code)
+			require.Equal(t, "Bearer r46-A1", (<-fixture.calls).authorization)
+			fixture.assertAccounting(t, 1)
+			service.ClearChannelAffinityCacheAll()
+			require.NoError(t, fixture.db.Model(&fixture.channels[1]).Update("priority", int64(100)).Error)
+			require.NoError(t, fixture.db.Model(&model.Ability{}).Where("channel_id = ?", fixture.channels[1].Id).Update("priority", int64(100)).Error)
+			require.NoError(t, model.ReloadChannelCache(t.Context()))
+			first, last, target := responsesEncryptedResumeInput, responsesEncryptedResumePlainInput, 1
+			if lastEncrypted {
+				first, last, target = last, first, 0
+			}
+			session, err := common.Marshal(fixture.session)
+			require.NoError(t, err)
+			body := fmt.Sprintf(`{"model":"gpt-r46-resume","prompt_cache_key":%s,"input":%s,"input":%s}`, session, first, last)
+			engine := gin.New()
+			engine.POST("/v1/responses", middleware.BodyStorageCleanup(), middleware.TokenAuth(), middleware.Distribute(), func(c *gin.Context) { Relay(c, types.RelayFormatOpenAIResponses) })
+			request := httptest.NewRequest(http.MethodPost, "/v1/responses", strings.NewReader(body))
+			request.Header.Set("Authorization", "Bearer sk-"+fixture.token.Key)
+			request.Header.Set("Content-Type", "application/json")
+			response := httptest.NewRecorder()
+			engine.ServeHTTP(response, request)
+			require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+			require.Len(t, fixture.calls, 1)
+			call := <-fixture.calls
+			assert.Equal(t, target, call.channel, "routing and DTO must use the same final input member")
+			assert.JSONEq(t, last, string(call.input))
+			fixture.assertAccounting(t, 2)
+		})
+	}
+	t.Run("case-folded final DTO field is encrypted", func(t *testing.T) {
+		fixture := newResponsesEncryptedResumeFixture(t, false, 1, false)
+		require.Equal(t, http.StatusOK, fixture.request(t, false).Code)
+		require.Equal(t, "Bearer r46-A1", (<-fixture.calls).authorization)
+		service.ClearChannelAffinityCacheAll()
+		require.NoError(t, fixture.db.Model(&fixture.channels[1]).Update("priority", int64(100)).Error)
+		require.NoError(t, fixture.db.Model(&model.Ability{}).Where("channel_id = ?", fixture.channels[1].Id).Update("priority", int64(100)).Error)
+		require.NoError(t, model.ReloadChannelCache(t.Context()))
+		session, err := common.Marshal(fixture.session)
+		require.NoError(t, err)
+		body := fmt.Sprintf(`{"model":"gpt-r46-resume","prompt_cache_key":%s,"input":%s,"Input":%s}`, session, responsesEncryptedResumePlainInput, responsesEncryptedResumeInput)
+		engine := gin.New()
+		engine.POST("/v1/responses", middleware.BodyStorageCleanup(), middleware.TokenAuth(), middleware.Distribute(), func(c *gin.Context) { Relay(c, types.RelayFormatOpenAIResponses) })
+		request := httptest.NewRequest(http.MethodPost, "/v1/responses", strings.NewReader(body))
+		request.Header.Set("Authorization", "Bearer sk-"+fixture.token.Key)
+		request.Header.Set("Content-Type", "application/json")
+		response := httptest.NewRecorder()
+		engine.ServeHTTP(response, request)
+		require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+		require.Len(t, fixture.calls, 1)
+		call := <-fixture.calls
+		assert.Equal(t, 0, call.channel, "routing must match the case-insensitive final DTO field")
+		assert.JSONEq(t, responsesEncryptedResumeInput, string(call.input))
+		fixture.assertAccounting(t, 2)
+	})
+	t.Run("case-folded final prompt cache key selects durable producer", func(t *testing.T) {
+		fixture := newResponsesEncryptedResumeFixture(t, false, 1, false)
+		require.Equal(t, http.StatusOK, fixture.request(t, false).Code)
+		require.Equal(t, "Bearer r46-A1", (<-fixture.calls).authorization)
+		fixture.assertAccounting(t, 1)
+		service.ClearChannelAffinityCacheAll()
+		require.NoError(t, fixture.db.Model(&fixture.channels[1]).Update("priority", int64(100)).Error)
+		require.NoError(t, fixture.db.Model(&model.Ability{}).Where("channel_id = ?", fixture.channels[1].Id).Update("priority", int64(100)).Error)
+		require.NoError(t, model.ReloadChannelCache(t.Context()))
+		first, err := common.Marshal("unrelated")
+		require.NoError(t, err)
+		last, err := common.Marshal(fixture.session)
+		require.NoError(t, err)
+		body := fmt.Sprintf(`{"model":"gpt-r46-resume","prompt_cache_key":%s,"Prompt_Cache_Key":%s,"input":%s}`, first, last, responsesEncryptedResumeInput)
+		engine := gin.New()
+		engine.POST("/v1/responses", middleware.BodyStorageCleanup(), middleware.TokenAuth(), middleware.Distribute(), func(c *gin.Context) { Relay(c, types.RelayFormatOpenAIResponses) })
+		request := httptest.NewRequest(http.MethodPost, "/v1/responses", strings.NewReader(body))
+		request.Header.Set("Authorization", "Bearer sk-"+fixture.token.Key)
+		request.Header.Set("Content-Type", "application/json")
+		response := httptest.NewRecorder()
+		engine.ServeHTTP(response, request)
+		require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+		require.Len(t, fixture.calls, 1)
+		call := <-fixture.calls
+		assert.Equal(t, 0, call.channel, "durable scope must use the final case-insensitive prompt_cache_key")
+		assert.Equal(t, "Bearer r46-A1", call.authorization, "durable scope must retain the exact producing Key")
+		assert.JSONEq(t, responsesEncryptedResumeInput, string(call.input))
+		fixture.assertAccounting(t, 2)
+	})
+}
+
+func TestResponsesEncryptedResumePlainIngressKeepsSelectedRoute(t *testing.T) {
+	for _, scopeChange := range []bool{false, true} {
+		t.Run(fmt.Sprintf("scope_change=%t", scopeChange), func(t *testing.T) {
+			fixture := newResponsesEncryptedResumeFixture(t, false, 1, false)
+			order, err := model.GetModelKeyRouteOrder("gpt-r46-resume", "default")
+			require.NoError(t, err)
+			entryIDs := []int64{fixture.channels[0].KeyEntryIDs[0], fixture.channels[1].KeyEntryIDs[0]}
+			for _, candidate := range order.Items {
+				if !slices.Contains(entryIDs, candidate.EntryID) {
+					entryIDs = append(entryIDs, candidate.EntryID)
+				}
+			}
+			_, err = model.SaveModelKeyRouteOrder("gpt-r46-resume", "default", order.Revision, entryIDs)
+			require.NoError(t, err)
+			path := "/instructions"
+			if scopeChange {
+				path = "/prompt_cache_key"
+			}
+			plugin, err := jsplugin.DefaultRegistry.Register(fmt.Sprintf(`export const meta = {apiVersion:1,key:"r46-plain-ingress",name:"R46",version:"1.0.0",author:{name:"Test"}};
+export function ingress() { return {action:"continue",effects:[{type:"json.patch",ops:[{op:"add",path:%q,value:"redacted"}]}]}; }`, path), jsplugin.Options{})
+			require.NoError(t, err)
+			t.Cleanup(func() { assert.NoError(t, jsplugin.DefaultRegistry.Unregister(plugin.Meta.Key)) })
+			require.NoError(t, config.GlobalConfig.LoadFromDB(map[string]string{request_plugin_setting.InstancesOption: `[{"id":"r46-plain-ingress","name":"R46","plugin":"r46-plain-ingress","enabled":true,"global":true}]`}))
+			t.Cleanup(func() {
+				assert.NoError(t, config.GlobalConfig.LoadFromDB(map[string]string{request_plugin_setting.InstancesOption: "[]"}))
+			})
+			result := fixture.request(t, false)
+			require.Equal(t, http.StatusOK, result.Code, result.Body.String())
+			require.Len(t, fixture.calls, 1)
+			call := <-fixture.calls
+			assert.Equal(t, 0, call.channel, "an unsent distribution selection remains the saved first route")
+			assert.Equal(t, "Bearer r46-A1", call.authorization)
+			assert.JSONEq(t, `"begin"`, string(call.input))
+			fixture.assertAccounting(t, 1)
+		})
+	}
+}
+
+func TestResponsesEncryptedResumeDuplicateItemTypePreservesToolResult(t *testing.T) {
+	fixture := newResponsesEncryptedResumeFixture(t, false, 1, false)
+	require.Equal(t, http.StatusOK, fixture.request(t, false).Code)
+	require.Equal(t, "Bearer r46-A1", (<-fixture.calls).authorization)
+	fixture.assertAccounting(t, 1)
+	fixture.failure = "encrypted"
+	session, err := common.Marshal(fixture.session)
+	require.NoError(t, err)
+	input := `[{"type":"function_call","call_id":"call_1","name":"lookup","arguments":"{}"},{"type":"reasoning","type":"function_call_output","call_id":"call_1","output":"lookup result","encrypted_content":"cipher-from-A1"}]`
+	body := fmt.Sprintf(`{"model":"gpt-r46-resume","prompt_cache_key":%s,"input":%s}`, session, input)
+	engine := gin.New()
+	engine.POST("/v1/responses", middleware.BodyStorageCleanup(), middleware.TokenAuth(), middleware.Distribute(), func(c *gin.Context) { Relay(c, types.RelayFormatOpenAIResponses) })
+	request := httptest.NewRequest(http.MethodPost, "/v1/responses", strings.NewReader(body))
+	request.Header.Set("Authorization", "Bearer sk-"+fixture.token.Key)
+	request.Header.Set("Content-Type", "application/json")
+	response := httptest.NewRecorder()
+	engine.ServeHTTP(response, request)
+	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+	require.Len(t, fixture.calls, 2)
+	assert.Equal(t, 0, (<-fixture.calls).channel)
+	call := <-fixture.calls
+	assert.Equal(t, 1, call.channel)
+	var items []struct {
+		Type   string `json:"type"`
+		CallID string `json:"call_id"`
+		Output string `json:"output"`
+	}
+	require.NoError(t, common.Unmarshal(call.input, &items))
+	require.Len(t, items, 2, "recovery must retain the call/result pair")
+	assert.Equal(t, "function_call", items[0].Type)
+	assert.Equal(t, "function_call_output", items[1].Type)
+	assert.Equal(t, items[0].CallID, items[1].CallID)
+	assert.Equal(t, "lookup result", items[1].Output)
+	assert.NotContains(t, string(call.input), "encrypted_content")
+	fixture.assertAccounting(t, 2)
+}
+
+func TestResponsesEncryptedResumeReconnectAcceptsReusedResponseID(t *testing.T) {
+	fixture := newResponsesEncryptedResumeFixture(t, false, 1, false)
+	require.Equal(t, http.StatusOK, fixture.request(t, false).Code)
+	require.Equal(t, "Bearer r46-A1", (<-fixture.calls).authorization)
+	fixture.assertAccounting(t, 1)
+
+	a := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ws, err := (&websocket.Upgrader{}).Upgrade(w, r, nil)
+		if !assert.NoError(t, err) {
+			return
+		}
+		defer ws.Close()
+		_, first, err := ws.ReadMessage()
+		if !assert.NoError(t, err) {
+			return
+		}
+		fixture.calls <- responsesEncryptedResumeCall{channel: 0, authorization: r.Header.Get("Authorization"), input: first}
+		assert.NoError(t, ws.WriteMessage(websocket.TextMessage, []byte(`{"type":"response.created","response":{"id":"resp_shared","status":"in_progress"}}`)))
+		assert.NoError(t, ws.WriteMessage(websocket.TextMessage, []byte(`{"type":"response.completed","response":{"id":"resp_shared","status":"completed","model":"gpt-r46-resume","output":[{"type":"reasoning","summary":[],"encrypted_content":"cipher-produced-by-A1"}],"usage":{"input_tokens":1,"output_tokens":1,"total_tokens":2}}}`)))
+		_, second, err := ws.ReadMessage()
+		if !assert.NoError(t, err) {
+			return
+		}
+		fixture.calls <- responsesEncryptedResumeCall{channel: 0, authorization: r.Header.Get("Authorization"), input: second}
+		assert.NoError(t, ws.WriteMessage(websocket.TextMessage, []byte(`{"type":"error","status":400,"error":{"type":"invalid_request_error","code":"invalid_encrypted_content","message":"Encrypted function output content could not be decrypted or decoded."}}`)))
+	}))
+	defer a.Close()
+	b := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ws, err := (&websocket.Upgrader{}).Upgrade(w, r, nil)
+		if !assert.NoError(t, err) {
+			return
+		}
+		defer ws.Close()
+		_, body, err := ws.ReadMessage()
+		if !assert.NoError(t, err) {
+			return
+		}
+		var create struct {
+			Input common.RawMessage `json:"input"`
+		}
+		if !assert.NoError(t, common.Unmarshal(body, &create)) {
+			return
+		}
+		fixture.calls <- responsesEncryptedResumeCall{channel: 1, authorization: r.Header.Get("Authorization"), input: create.Input}
+		assert.NoError(t, ws.WriteMessage(websocket.TextMessage, []byte(`{"type":"response.created","response":{"id":"resp_shared","status":"in_progress"}}`)))
+		assert.NoError(t, ws.WriteMessage(websocket.TextMessage, []byte(`{"type":"response.completed","response":{"id":"resp_shared","status":"completed","model":"gpt-r46-resume","output":[],"usage":{"input_tokens":1,"output_tokens":1,"total_tokens":2}}}`)))
+		_, _, _ = ws.ReadMessage()
+	}))
+	for index, upstream := range []*httptest.Server{a, b} {
+		fixture.channels[index].SetSetting(kitdto.ChannelSettings{ResponsesWebSocketEnabled: true, MaxConcurrentRequests: common.GetPointer(1)})
+		require.NoError(t, fixture.db.Model(&fixture.channels[index]).Updates(map[string]any{"base_url": upstream.URL, "setting": fixture.channels[index].Setting}).Error)
+	}
+	require.NoError(t, service.FlushChannelCapacityDrains(t.Context()))
+	require.NoError(t, model.ReloadChannelCache(t.Context()))
+	engine := gin.New()
+	finished := make(chan struct{})
+	engine.GET("/v1/responses", middleware.TokenAuth(), func(c *gin.Context) { defer close(finished); ResponsesWebSocket(c) })
+	gateway := httptest.NewServer(engine)
+	defer gateway.Close()
+	client, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(gateway.URL, "http")+"/v1/responses", http.Header{"Authorization": {"Bearer sk-" + fixture.token.Key}})
+	require.NoError(t, err)
+	defer client.Close()
+	require.NoError(t, client.SetReadDeadline(time.Now().Add(5*time.Second)))
+	firstCreate, err := common.Marshal(map[string]any{"type": "response.create", "model": "gpt-r46-resume", "input": "begin", "prompt_cache_key": fixture.session})
+	require.NoError(t, err)
+	require.NoError(t, client.WriteMessage(websocket.TextMessage, firstCreate))
+	assert.Equal(t, "response.created", readResponsesWSTestEvent(t, client)["type"])
+	assert.Equal(t, "response.completed", readResponsesWSTestEvent(t, client)["type"])
+	secondCreate, err := common.Marshal(map[string]any{"type": "response.create", "model": "gpt-r46-resume", "input": common.RawMessage(responsesEncryptedResumeInput), "prompt_cache_key": fixture.session})
+	require.NoError(t, err)
+	require.NoError(t, client.WriteMessage(websocket.TextMessage, secondCreate))
+	assert.Equal(t, "response.created", readResponsesWSTestEvent(t, client)["type"])
+	assert.Equal(t, "response.completed", readResponsesWSTestEvent(t, client)["type"])
+	require.Len(t, fixture.calls, 3)
+	assert.Equal(t, 0, (<-fixture.calls).channel)
+	assert.Equal(t, 0, (<-fixture.calls).channel)
+	recovered := <-fixture.calls
+	assert.Equal(t, 1, recovered.channel)
+	assert.JSONEq(t, responsesEncryptedResumePlainInput, string(recovered.input))
+	fixture.assertAccounting(t, 3)
+	_ = client.Close()
+	select {
+	case <-finished:
+	case <-time.After(5 * time.Second):
+		t.Fatal("gateway WebSocket did not finish")
+	}
+}
+
+func TestResponsesEncryptedResumeWebSocketProducerBoundary(t *testing.T) {
+	for _, scenario := range []string{"unavailable producer recovers before send", "hard different channel sends nothing", "WebSocket output persists exact producer", "encrypted refusal recovers once", "encrypted failed framing recovers once", "output forbids recovery", "known usage forbids recovery"} {
+		t.Run(scenario, func(t *testing.T) {
+			fixture := newResponsesEncryptedResumeFixture(t, false, 1, false)
+			firstWS := scenario == "WebSocket output persists exact producer"
+			if !firstWS {
+				require.Equal(t, http.StatusOK, fixture.request(t, false).Code)
+				require.Equal(t, "Bearer r46-A1", (<-fixture.calls).authorization)
+				fixture.assertAccounting(t, 1)
+			}
+			upstreamDone := make(chan struct{}, 3)
+			for index := range fixture.channels {
+				upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					ws, err := (&websocket.Upgrader{}).Upgrade(w, r, nil)
+					if !assert.NoError(t, err) {
+						return
+					}
+					defer ws.Close()
+					defer func() { upstreamDone <- struct{}{} }()
+					_, body, err := ws.ReadMessage()
+					if !assert.NoError(t, err) {
+						return
+					}
+					var create struct {
+						Input common.RawMessage `json:"input"`
+					}
+					if !assert.NoError(t, common.Unmarshal(body, &create)) {
+						return
+					}
+					fixture.calls <- responsesEncryptedResumeCall{channel: index, authorization: r.Header.Get("Authorization"), input: create.Input}
+					if index == 0 && (scenario == "encrypted refusal recovers once" || scenario == "encrypted failed framing recovers once" || strings.HasSuffix(scenario, "forbids recovery")) {
+						if scenario != "encrypted refusal recovers once" {
+							created := `{"type":"response.created","response":{"id":"r46-rejected","status":"in_progress"}}`
+							if scenario == "known usage forbids recovery" {
+								created = `{"type":"response.created","response":{"id":"r46-rejected","status":"in_progress","usage":{"input_tokens":1,"output_tokens":1,"total_tokens":2}}}`
+							}
+							assert.NoError(t, ws.WriteMessage(websocket.TextMessage, []byte(created)))
+						}
+						if scenario == "output forbids recovery" {
+							assert.NoError(t, ws.WriteMessage(websocket.TextMessage, []byte(`{"type":"response.output_text.delta","delta":"already delivered"}`)))
+						}
+						failure := `{"type":"error","status":400,"error":{"type":"invalid_request_error","code":"invalid_encrypted_content","message":"Encrypted function output content could not be decrypted or decoded."}}`
+						if scenario == "encrypted failed framing recovers once" {
+							failure = `{"type":"response.failed","response":{"id":"r46-rejected","status":"failed","error":{"type":"invalid_request_error","code":"invalid_encrypted_content","message":"Encrypted function output content could not be decrypted or decoded."}}}`
+						}
+						assert.NoError(t, ws.WriteMessage(websocket.TextMessage, []byte(failure)))
+						_, _, _ = ws.ReadMessage()
+						return
+					}
+					assert.NoError(t, ws.WriteMessage(websocket.TextMessage, []byte(`{"type":"response.completed","response":{"id":"r46-ws","status":"completed","model":"gpt-r46-resume","output":[{"type":"reasoning","summary":[],"encrypted_content":"cipher-produced-by-A1"}],"usage":{"input_tokens":1,"output_tokens":1,"total_tokens":2}}}`)))
+					_, _, _ = ws.ReadMessage()
+				}))
+				t.Cleanup(upstream.Close)
+				fixture.channels[index].SetSetting(kitdto.ChannelSettings{ResponsesWebSocketEnabled: true, MaxConcurrentRequests: common.GetPointer(1)})
+				require.NoError(t, fixture.db.Model(&fixture.channels[index]).Updates(map[string]any{"base_url": upstream.URL, "setting": fixture.channels[index].Setting}).Error)
+			}
+			if scenario == "unavailable producer recovers before send" {
+				require.NoError(t, fixture.db.Model(&fixture.channels[0]).Update("status", common.ChannelStatusManuallyDisabled).Error)
+				require.NoError(t, fixture.db.Model(&model.Ability{}).Where("channel_id = ?", fixture.channels[0].Id).Update("enabled", false).Error)
+			}
+			require.NoError(t, service.FlushChannelCapacityDrains(t.Context()))
+			require.NoError(t, model.ReloadChannelCache(t.Context()))
+			engine := gin.New()
+			finished := make(chan struct{})
+			engine.GET("/v1/responses", middleware.TokenAuth(), func(c *gin.Context) { defer close(finished); ResponsesWebSocket(c) })
+			gateway := httptest.NewServer(engine)
+			t.Cleanup(gateway.Close)
+			header := http.Header{"Authorization": {"Bearer sk-" + fixture.token.Key}}
+			if scenario == "hard different channel sends nothing" {
+				require.NoError(t, fixture.db.Model(fixture.user).Update("role", common.RoleRootUser).Error)
+				header.Set("Authorization", fmt.Sprintf("Bearer sk-%s-%d", fixture.token.Key, fixture.channels[1].Id))
+			}
+			client, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(gateway.URL, "http")+"/v1/responses", header)
+			require.NoError(t, err)
+			t.Cleanup(func() { _ = client.Close() })
+			input := common.RawMessage(responsesEncryptedResumeInput)
+			if firstWS {
+				input = common.RawMessage(`"begin"`)
+			}
+			create, err := common.Marshal(map[string]any{"type": "response.create", "model": "gpt-r46-resume", "input": input, "prompt_cache_key": fixture.session})
+			require.NoError(t, err)
+			require.NoError(t, client.WriteMessage(websocket.TextMessage, create))
+			require.NoError(t, client.SetReadDeadline(time.Now().Add(5*time.Second)))
+			result := readResponsesWSTestEvent(t, client)
+			if strings.HasSuffix(scenario, "forbids recovery") {
+				assert.Equal(t, "response.created", result["type"])
+				if scenario == "output forbids recovery" {
+					assert.Equal(t, "response.output_text.delta", readResponsesWSTestEvent(t, client)["type"])
+				}
+				result = readResponsesWSTestEvent(t, client)
+			}
+			charged := 2
+			if scenario == "hard different channel sends nothing" {
+				assert.Equal(t, "error", result["type"])
+				assert.Equal(t, float64(http.StatusServiceUnavailable), result["status"])
+				assert.Empty(t, fixture.calls)
+				charged = 1
+			} else if strings.HasSuffix(scenario, "forbids recovery") {
+				assert.Equal(t, "error", result["type"])
+				require.Len(t, fixture.calls, 1)
+				assert.Equal(t, 0, (<-fixture.calls).channel)
+			} else {
+				require.Equal(t, "response.completed", result["type"])
+				if strings.HasPrefix(scenario, "encrypted") {
+					require.Len(t, fixture.calls, 2)
+					first := <-fixture.calls
+					assert.Equal(t, "Bearer r46-A1", first.authorization)
+					assert.JSONEq(t, responsesEncryptedResumeInput, string(first.input))
+				} else {
+					require.Len(t, fixture.calls, 1)
+				}
+				call := <-fixture.calls
+				if firstWS {
+					assert.Equal(t, "Bearer r46-A1", call.authorization)
+					charged = 1
+				} else {
+					assert.Equal(t, 1, call.channel)
+					assert.JSONEq(t, responsesEncryptedResumePlainInput, string(call.input))
+				}
+			}
+			_ = client.Close()
+			select {
+			case <-finished:
+			case <-time.After(5 * time.Second):
+				t.Fatal("gateway WebSocket did not finish")
+			}
+			if scenario != "hard different channel sends nothing" {
+				select {
+				case <-upstreamDone:
+				case <-time.After(5 * time.Second):
+					t.Fatal("upstream WebSocket did not finish")
+				}
+			}
+			fixture.assertAccounting(t, charged)
+			if firstWS {
+				var producer struct {
+					ChannelID  int
+					KeyEntryID int64
+				}
+				require.NoError(t, fixture.db.Table("channel_affinity_bindings").Where("channel_id = ?", fixture.channels[0].Id).Take(&producer).Error)
+				assert.Equal(t, fixture.channels[0].KeyEntryIDs[0], producer.KeyEntryID)
+			}
+		})
+	}
+}
+
+func TestResponsesEncryptedResumePassthroughClearsCaseFoldedInput(t *testing.T) {
+	fixture := newResponsesEncryptedResumeFixture(t, false, 1, true)
+	require.Equal(t, http.StatusOK, fixture.request(t, false).Code)
+	require.Equal(t, "Bearer r46-A1", (<-fixture.calls).authorization)
+	fixture.assertAccounting(t, 1)
+	fixture.failure = "encrypted"
+	bodies := make(chan []byte, 1)
+	b := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, err := io.ReadAll(r.Body)
+		if !assert.NoError(t, err) {
+			return
+		}
+		bodies <- raw
+		var body struct {
+			Input common.RawMessage `json:"input"`
+		}
+		if !assert.NoError(t, common.Unmarshal(raw, &body)) {
+			return
+		}
+		fixture.calls <- responsesEncryptedResumeCall{channel: 1, authorization: r.Header.Get("Authorization"), input: body.Input}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"id":"r46-case-folded-B","object":"response","status":"completed","model":"gpt-r46-resume","output":[],"usage":{"input_tokens":1,"output_tokens":1,"total_tokens":2}}`)
+	}))
+	t.Cleanup(b.Close)
+	require.NoError(t, fixture.db.Model(&fixture.channels[1]).Update("base_url", b.URL).Error)
+	require.NoError(t, model.ReloadChannelCache(t.Context()))
+	session, err := common.Marshal(fixture.session)
+	require.NoError(t, err)
+	body := fmt.Sprintf(`{"model":"gpt-r46-resume","prompt_cache_key":%s,"input":%s,"Input":%s}`, session, responsesEncryptedResumePlainInput, responsesEncryptedResumeInput)
+	engine := gin.New()
+	engine.POST("/v1/responses", middleware.BodyStorageCleanup(), middleware.TokenAuth(), middleware.Distribute(), func(c *gin.Context) { Relay(c, types.RelayFormatOpenAIResponses) })
+	request := httptest.NewRequest(http.MethodPost, "/v1/responses", strings.NewReader(body))
+	request.Header.Set("Authorization", "Bearer sk-"+fixture.token.Key)
+	request.Header.Set("Content-Type", "application/json")
+	response := httptest.NewRecorder()
+	engine.ServeHTTP(response, request)
+	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+	require.Len(t, fixture.calls, 2)
+	assert.Equal(t, 0, (<-fixture.calls).channel)
+	recovered := <-fixture.calls
+	assert.Equal(t, 1, recovered.channel)
+	assert.JSONEq(t, responsesEncryptedResumePlainInput, string(recovered.input), "the effective final input sent through BodyStorage is plaintext")
+	require.Len(t, bodies, 1)
+	assert.NotContains(t, string(<-bodies), "cipher-", "no later case-folded alias can preserve opaque input")
+	fixture.assertAccounting(t, 2)
+}
+
+func TestResponsesEncryptedResumeWebSocketBudgetRecoveryStopsBeforeC(t *testing.T) {
+	fixture := newResponsesEncryptedResumeFixture(t, false, 3, false)
+	require.Equal(t, http.StatusOK, fixture.request(t, false).Code)
+	require.Equal(t, "Bearer r46-A1", (<-fixture.calls).authorization)
+	fixture.assertAccounting(t, 1)
+	require.NoError(t, model.MigrateChannelBudgets(fixture.db))
+	var previousBudgetMarker model.Option
+	markerErr := fixture.db.Where(map[string]any{"key": "internal.channel_budget.active_v1"}).Take(&previousBudgetMarker).Error
+	markerExisted := markerErr == nil
+	require.True(t, markerExisted || errors.Is(markerErr, gorm.ErrRecordNotFound), "read the fixture's prior budget activation state")
+	t.Setenv("CHANNEL_BUDGET_ENABLED", "true")
+	require.NoError(t, model.InitializeChannelBudgets())
+	t.Cleanup(func() {
+		var reservationIDs []int64
+		require.NoError(t, fixture.db.Model(&model.ChannelBudgetReservation{}).Where("user_id = ?", fixture.user.Id).Pluck("id", &reservationIDs).Error)
+		if len(reservationIDs) > 0 {
+			require.NoError(t, fixture.db.Where("reservation_id IN ?", reservationIDs).Delete(&model.ChannelBudgetReservationItem{}).Error)
+		}
+		require.NoError(t, fixture.db.Where("user_id = ?", fixture.user.Id).Delete(&model.ChannelBudgetReservation{}).Error)
+		require.NoError(t, fixture.db.Where("scope_type = ? AND scope_id = ?", model.BudgetScopeChannel, fixture.channels[1].Id).Delete(&model.ChannelBudgetOperation{}).Error)
+		for _, channel := range fixture.channels {
+			require.NoError(t, fixture.db.Where("channel_id = ?", channel.Id).Delete(&model.ChannelBudgetAccount{}).Error)
+		}
+		if markerExisted {
+			require.NoError(t, fixture.db.Model(&model.Option{}).Where("key = ?", previousBudgetMarker.Key).Update("value", previousBudgetMarker.Value).Error)
+		} else {
+			require.NoError(t, fixture.db.Where(map[string]any{"key": "internal.channel_budget.active_v1"}).Delete(&model.Option{}).Error)
+		}
+	})
+	// B remains a visible candidate with one quota unit available, but cannot
+	// reserve this request's two-unit estimate. The refusal occurs at dial.
+	require.NoError(t, ratio_setting.UpdateModelPriceByJSONString(`{"gpt-r46-resume":0.000004}`))
+	_, err := model.SetChannelBudgetLimit(t.Context(), model.BudgetScopeChannel, int64(fixture.channels[1].Id), 0, true, 1)
+	require.NoError(t, err)
+	var calls [3]atomic.Int32
+	for index := range fixture.channels {
+		upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			calls[index].Add(1)
+			ws, err := (&websocket.Upgrader{}).Upgrade(w, r, nil)
+			if !assert.NoError(t, err) {
+				return
+			}
+			defer ws.Close()
+			_, _, err = ws.ReadMessage()
+			if !assert.NoError(t, err) {
+				return
+			}
+			if index == 0 {
+				assert.NoError(t, ws.WriteMessage(websocket.TextMessage, []byte(`{"type":"error","status":400,"error":{"type":"invalid_request_error","code":"invalid_encrypted_content","message":"Encrypted function output content could not be decrypted or decoded."}}`)))
+			} else {
+				assert.NoError(t, ws.WriteMessage(websocket.TextMessage, []byte(`{"type":"response.completed","response":{"id":"r46-unexpected-C","status":"completed","model":"gpt-r46-resume","output":[],"usage":{"input_tokens":1,"output_tokens":1,"total_tokens":2}}}`)))
+			}
+			_, _, _ = ws.ReadMessage()
+		}))
+		t.Cleanup(upstream.Close)
+		fixture.channels[index].SetSetting(kitdto.ChannelSettings{ResponsesWebSocketEnabled: true, MaxConcurrentRequests: common.GetPointer(1)})
+		require.NoError(t, fixture.db.Model(&fixture.channels[index]).Updates(map[string]any{"base_url": upstream.URL, "setting": fixture.channels[index].Setting}).Error)
+	}
+	require.NoError(t, service.FlushChannelCapacityDrains(t.Context()))
+	require.NoError(t, model.ReloadChannelCache(t.Context()))
+	engine := gin.New()
+	finished := make(chan struct{})
+	engine.GET("/v1/responses", middleware.TokenAuth(), func(c *gin.Context) { defer close(finished); ResponsesWebSocket(c) })
+	gateway := httptest.NewServer(engine)
+	t.Cleanup(gateway.Close)
+	client, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(gateway.URL, "http")+"/v1/responses", http.Header{"Authorization": {"Bearer sk-" + fixture.token.Key}})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = client.Close() })
+	create, err := common.Marshal(map[string]any{"type": "response.create", "model": "gpt-r46-resume", "input": common.RawMessage(responsesEncryptedResumeInput), "prompt_cache_key": fixture.session})
+	require.NoError(t, err)
+	require.NoError(t, client.WriteMessage(websocket.TextMessage, create))
+	require.NoError(t, client.SetReadDeadline(time.Now().Add(5*time.Second)))
+	result := readResponsesWSTestEvent(t, client)
+	assert.Equal(t, "error", result["type"])
+	assert.Equal(t, float64(http.StatusServiceUnavailable), result["status"])
+	assert.EqualValues(t, 1, calls[0].Load())
+	assert.Zero(t, calls[1].Load(), "B is rejected by authoritative budget admission before dialing")
+	assert.Zero(t, calls[2].Load(), "the one plaintext recovery candidate cannot advance to C")
+	_ = client.Close()
+	select {
+	case <-finished:
+	case <-time.After(5 * time.Second):
+		t.Fatal("gateway WebSocket did not finish")
+	}
+	fixture.assertAccounting(t, 1)
+}
+
+func TestResponsesEncryptedResumeJSONWorkErrorSettlesWithoutReplay(t *testing.T) {
+	fixture := newResponsesEncryptedResumeFixture(t, false, 1, false)
+	warm := fixture.request(t, false)
+	require.Equal(t, http.StatusOK, warm.Code, warm.Body.String())
+	assert.Equal(t, "Bearer r46-A1", (<-fixture.calls).authorization)
+	fixture.assertAccounting(t, 1)
+
+	fixture.failure = "json-work-encrypted"
+	result := fixture.request(t, true)
+	assert.Equal(t, http.StatusOK, result.Code, "retain the upstream HTTP-200 error handling")
+	require.Len(t, fixture.calls, 1, "A's reported work prevents an encrypted-context replay on B")
+	call := <-fixture.calls
+	assert.Equal(t, 0, call.channel)
+	assert.Equal(t, "Bearer r46-A1", call.authorization)
+	var logs []model.Log
+	require.NoError(t, fixture.logDB.Where("token_id = ? AND type = ?", fixture.token.Id, model.LogTypeConsume).Order("id").Find(&logs).Error)
+	require.Len(t, logs, 2)
+	assert.Equal(t, 1, logs[0].Quota)
+	assert.Positive(t, logs[1].Quota, "reported work settles a positive charge")
+	assert.Equal(t, 11, logs[1].PromptTokens)
+	assert.Equal(t, 3, logs[1].CompletionTokens)
+	fixture.assertAccounting(t, logs[0].Quota+logs[1].Quota)
+}
+
+type responsesEncryptedResumeCall struct {
+	channel       int
+	authorization string
+	input         common.RawMessage
+	quota         int
+}
+
+type responsesEncryptedResumeFixture struct {
+	db, logDB   *gorm.DB
+	user        *model.User
+	token       *model.Token
+	channels    []model.Channel
+	calls       chan responsesEncryptedResumeCall
+	session     string
+	header      string
+	failure     string
+	secondFails bool
+	stream      bool
+}
+
+func newResponsesEncryptedResumeFixture(t *testing.T, cached bool, retries int, passthrough bool) *responsesEncryptedResumeFixture {
+	t.Helper()
+	user, token := setupResponsesWSRequestTest(t)
+	db, logDB := model.DB, model.LOG_DB
+	require.NoError(t, db.AutoMigrate(&model.Channel{}, &model.ChannelKeyEntry{}, &model.Ability{}, &model.QuotaData{}))
+	require.NoError(t, logDB.AutoMigrate(&model.Log{}))
+	// Exercise the real startup migration, not a test-only version of the new
+	// affinity schema. The baseline still compiles and fails on HTTP behavior.
+	common.IsMasterNode = true
+	require.NoError(t, model.InitDB())
+	common.IsMasterNode = false
+	migratedDB := model.DB
+	model.DB = db
+	t.Cleanup(func() {
+		pool, err := migratedDB.DB()
+		if assert.NoError(t, err) {
+			assert.NoError(t, pool.Close())
+		}
+	})
+	require.NoError(t, db.Model(user).Update("setting", `{"billing_preference":"wallet_only","quota_warning_enabled":false}`).Error)
+	oldRetries, oldLogs, oldErrors := common.RetryTimes, common.LogConsumeEnabled, constant.ErrorLogEnabled
+	oldCount, oldBatch, oldMemory := constant.CountToken, common.BatchUpdateEnabled, common.MemoryCacheEnabled
+	oldStreamingTimeout := constant.StreamingTimeout
+	constant.StreamingTimeout = 30
+	t.Cleanup(func() { constant.StreamingTimeout = oldStreamingTimeout })
+	oldPrices, oldGroups := ratio_setting.ModelPrice2JSONString(), ratio_setting.GroupRatio2JSONString()
+	oldUnits := common.QuotaPerUnit
+	quota := operation_setting.GetQuotaSetting()
+	oldTrust := quota.TrustQuotaUSD
+	affinity := operation_setting.GetChannelAffinitySetting()
+	oldAffinity := *affinity
+	oldCodes := operation_setting.AutomaticRetryStatusCodesToString()
+	common.RetryTimes, common.LogConsumeEnabled, constant.ErrorLogEnabled = retries, true, false
+	constant.CountToken, common.BatchUpdateEnabled, common.MemoryCacheEnabled = false, false, cached
+	common.QuotaPerUnit, quota.TrustQuotaUSD = 500000, 0
+	*affinity = operation_setting.ChannelAffinitySetting{Enabled: true, DefaultTTLSeconds: 60, MaxEntries: 100,
+		Rules: []operation_setting.ChannelAffinityRule{{Name: "r46", ModelRegex: []string{"^gpt-r46-resume$"}, PathRegex: []string{"/v1/responses"}, SessionMode: "prefer", IncludeRuleName: true,
+			KeySources: []operation_setting.ChannelAffinityKeySource{{Type: "gjson", Path: "prompt_cache_key"}}}}}
+	require.NoError(t, ratio_setting.UpdateModelPriceByJSONString(`{"gpt-r46-resume":0.000002}`))
+	require.NoError(t, ratio_setting.UpdateGroupRatioByJSONString(`{"default":1}`))
+	require.NoError(t, operation_setting.AutomaticRetryStatusCodesFromString("500-599"))
+	t.Cleanup(func() {
+		common.RetryTimes, common.LogConsumeEnabled, constant.ErrorLogEnabled = oldRetries, oldLogs, oldErrors
+		constant.CountToken, common.BatchUpdateEnabled, common.MemoryCacheEnabled = oldCount, oldBatch, oldMemory
+		common.QuotaPerUnit, quota.TrustQuotaUSD = oldUnits, oldTrust
+		*affinity = oldAffinity
+		assert.NoError(t, ratio_setting.UpdateModelPriceByJSONString(oldPrices))
+		assert.NoError(t, ratio_setting.UpdateGroupRatioByJSONString(oldGroups))
+		assert.NoError(t, operation_setting.AutomaticRetryStatusCodesFromString(oldCodes))
+		assert.NoError(t, logDB.Where("token_id = ?", token.Id).Delete(&model.Log{}).Error)
+	})
+	service.InitHttpClient()
+	fixture := &responsesEncryptedResumeFixture{db: db, logDB: logDB, user: user, token: token,
+		channels: make([]model.Channel, 3), calls: make(chan responsesEncryptedResumeCall, 8), session: "private-r46-session-" + common.GetUUID()}
+	// The routing cache outlives this fixture database. Remove retired rows
+	// before SQLite can reuse their IDs and inherit an old polling cursor.
+	require.NoError(t, model.ReloadChannelCache(t.Context()))
+	for index := range fixture.channels {
+		upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			var body struct {
+				Input common.RawMessage `json:"input"`
+			}
+			if !assert.NoError(t, common.DecodeJson(r.Body, &body)) {
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			var balance int
+			assert.NoError(t, db.Model(user).Select("quota").Scan(&balance).Error)
+			fixture.calls <- responsesEncryptedResumeCall{channel: index, authorization: r.Header.Get("Authorization"), input: body.Input, quota: balance}
+			failure := ""
+			if index == 0 {
+				failure = fixture.failure
+			} else if fixture.secondFails {
+				failure = "encrypted"
+			}
+			if strings.HasPrefix(failure, "sse-") {
+				w.Header().Set("Content-Type", "text/event-stream")
+				_, _ = io.WriteString(w, "data: {\"type\":\"response.created\",\"response\":{\"id\":\"r46-response-A\",\"status\":\"in_progress\"}}\n\n")
+				if failure == "sse-output" {
+					_, _ = io.WriteString(w, "data: {\"type\":\"response.output_text.delta\",\"delta\":\"already delivered\"}\n\n")
+				}
+				usage := "null"
+				if failure == "sse-usage" {
+					usage = `{"input_tokens":1,"output_tokens":1,"total_tokens":2}`
+				}
+				_, _ = fmt.Fprintf(w, "data: {\"type\":\"response.failed\",\"response\":{\"status\":\"failed\",\"error\":{\"code\":\"invalid_encrypted_content\",\"type\":\"invalid_request_error\",\"message\":\"Encrypted function output content could not be decrypted or decoded.\"},\"usage\":%s}}\n\n", usage)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			if failure != "" {
+				if failure == "json-work-encrypted" {
+					_, _ = io.WriteString(w, `{"id":"partial-A","object":"response","status":"failed","error":{"type":"invalid_request_error","code":"invalid_encrypted_content","message":"Encrypted function output content could not be decrypted or decoded."},"output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"partial answer"}]}],"usage":{"input_tokens":11,"output_tokens":3,"total_tokens":14}}`)
+					return
+				}
+				w.WriteHeader(http.StatusBadRequest)
+				switch failure {
+				case "ordinary":
+					_, _ = io.WriteString(w, `{"error":{"type":"invalid_request_error","code":"invalid_input","message":"input schema is invalid"}}`)
+				case "encrypted-message":
+					_, _ = io.WriteString(w, `{"error":{"type":"invalid_request_error","message":"Upstream encrypted content error"}}`)
+				default:
+					_, _ = io.WriteString(w, `{"error":{"type":"invalid_request_error","code":"invalid_encrypted_content","message":"Encrypted function output content could not be decrypted or decoded."}}`)
+				}
+				return
+			}
+			output := `[{"type":"reasoning","id":"rs_producer","summary":[],"encrypted_content":"cipher-produced-by-A1"}]`
+			label := string(rune('A' + index))
+			if fixture.stream {
+				w.Header().Set("Content-Type", "text/event-stream")
+				_, _ = fmt.Fprintf(w, "data: {\"type\":\"response.completed\",\"response\":{\"id\":\"r46-response-%s\",\"status\":\"completed\",\"output\":%s,\"usage\":{\"input_tokens\":1,\"output_tokens\":1,\"total_tokens\":2}}}\n\ndata: [DONE]\n\n", label, output)
+				return
+			}
+			_, _ = fmt.Fprintf(w, `{"id":"r46-response-%s","object":"response","status":"completed","model":"gpt-r46-resume","output":%s,"usage":{"input_tokens":1,"output_tokens":1,"total_tokens":2}}`, label, output)
+		}))
+		t.Cleanup(upstream.Close)
+		label := string(rune('A' + index))
+		fixture.channels[index] = model.Channel{Name: "R46-" + label, Type: constant.ChannelTypeOpenAI, Key: "r46-" + label + "1",
+			BaseURL: &upstream.URL, Models: "gpt-r46-resume", Group: "default", Status: common.ChannelStatusEnabled,
+			Priority: common.GetPointer(int64(30 - index*10)), AutoBan: common.GetPointer(0)}
+		fixture.channels[index].SetSetting(kitdto.ChannelSettings{PassThroughBodyEnabled: passthrough, MaxConcurrentRequests: common.GetPointer(1)})
+		if index == 0 {
+			fixture.channels[index].Key += "\nr46-A2"
+			fixture.channels[index].ChannelInfo = model.ChannelInfo{IsMultiKey: true, MultiKeyMode: constant.MultiKeyModePolling}
+		}
+		require.NoError(t, fixture.channels[index].Insert())
+		t.Cleanup(func() { assert.NoError(t, fixture.channels[index].Delete()) })
+	}
+	require.NoError(t, model.ReloadChannelCache(t.Context()))
+	return fixture
+}
+
+func (fixture *responsesEncryptedResumeFixture) request(t *testing.T, resume bool) *httptest.ResponseRecorder {
+	t.Helper()
+	input := common.RawMessage(`"begin"`)
+	if resume {
+		input = common.RawMessage(responsesEncryptedResumeInput)
+	}
+	body := map[string]any{"model": "gpt-r46-resume", "input": input, "stream": fixture.stream}
+	if fixture.header == "" {
+		body["prompt_cache_key"] = fixture.session
+	}
+	encoded, err := common.Marshal(body)
+	require.NoError(t, err)
+	request := httptest.NewRequest(http.MethodPost, "/v1/responses", strings.NewReader(string(encoded)))
+	request.Header.Set("Content-Type", "application/json")
+	request.Header.Set("Authorization", "Bearer sk-"+fixture.token.Key)
+	if fixture.header != "" {
+		request.Header.Set(fixture.header, fixture.session)
+	}
+	engine := gin.New()
+	engine.POST("/v1/responses", middleware.BodyStorageCleanup(), middleware.TokenAuth(), middleware.Distribute(), func(c *gin.Context) {
+		Relay(c, types.RelayFormatOpenAIResponses)
+	})
+	result := httptest.NewRecorder()
+	engine.ServeHTTP(result, request)
+	return result
+}
+
+func (fixture *responsesEncryptedResumeFixture) assertAccounting(t *testing.T, charged int) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	require.Eventually(t, func() bool {
+		var user model.User
+		var token model.Token
+		return fixture.db.WithContext(ctx).First(&user, fixture.user.Id).Error == nil &&
+			fixture.db.WithContext(ctx).First(&token, fixture.token.Id).Error == nil &&
+			user.Quota == fixture.user.Quota-charged && token.RemainQuota == fixture.token.RemainQuota-charged &&
+			user.UsedQuota == charged && token.UsedQuota == charged
+	}, 3*time.Second, 10*time.Millisecond, "wallet, token and used quota settle once, or fully refund the failed resume")
+}
+
+func TestResponsesEncryptedResumeProcess(t *testing.T) {
+	if os.Getenv("TEST_R46_CHILD") == "1" {
+		common.IsMasterNode, common.RedisEnabled, common.MemoryCacheEnabled = false, false, false
+		common.SQLitePath = os.Getenv("TEST_R46_SQLITE_PATH")
+		require.NoError(t, model.InitDB())
+		require.NoError(t, model.InitLogDB())
+		defer model.CloseDB()
+		constant.CountToken, common.BatchUpdateEnabled, common.LogConsumeEnabled = false, false, true
+		constant.ErrorLogEnabled, common.QuotaPerUnit, common.RetryTimes = false, 500000, 1
+		operation_setting.GetQuotaSetting().TrustQuotaUSD = 0
+		require.NoError(t, common.UnmarshalJsonStr(os.Getenv("TEST_R46_AFFINITY"), operation_setting.GetChannelAffinitySetting()))
+		require.NoError(t, ratio_setting.UpdateModelPriceByJSONString(`{"gpt-r46-resume":0.000002}`))
+		require.NoError(t, ratio_setting.UpdateGroupRatioByJSONString(`{"default":1}`))
+		service.InitHttpClient()
+		fixture := &responsesEncryptedResumeFixture{token: &model.Token{Key: os.Getenv("TEST_R46_TOKEN")}, session: os.Getenv("TEST_R46_SESSION")}
+		response := fixture.request(t, true)
+		require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+		assert.Contains(t, response.Body.String(), "r46-response-A")
+		return
+	}
+	fixture := newResponsesEncryptedResumeFixture(t, false, 1, false)
+	require.Equal(t, http.StatusOK, fixture.request(t, false).Code)
+	first := <-fixture.calls
+	require.Equal(t, "Bearer r46-A1", first.authorization)
+	fixture.assertAccounting(t, 1)
+	producerID := fixture.channels[0].KeyEntryIDs[0]
+	updated, err := model.MutateChannelKeyEntries(t.Context(), fixture.channels[0].Id, fixture.channels[0].ChannelInfo.KeyEntryRevision,
+		func(_ *gorm.DB, current *model.Channel, entries []model.ChannelKeyEntry) ([]model.ChannelKeyEntry, []model.ChannelKeyEntry, error) {
+			require.Len(t, entries, 2)
+			entries[0], entries[1] = entries[1], entries[0]
+			current.ChannelInfo.MultiKeyPollingIndex = 0
+			return entries, nil, nil
+		})
+	require.NoError(t, err)
+	fixture.channels[0] = *updated
+	require.Equal(t, producerID, updated.KeyEntryIDs[1], "A1 keeps its stable identity after moving to position 1")
+	require.Equal(t, []string{"r46-A2", "r46-A1"}, updated.GetKeys())
+	require.Zero(t, updated.ChannelInfo.MultiKeyPollingIndex, "ordinary polling deterministically selects A2 after restart")
+	// Normal routing would now choose B. Only the durable producer binding
+	// can retain channel A and the moved stable allocation A1 together.
+	require.NoError(t, fixture.db.Model(&fixture.channels[1]).Update("priority", int64(100)).Error)
+	require.NoError(t, fixture.db.Model(&model.Ability{}).Where("channel_id = ?", fixture.channels[1].Id).Update("priority", int64(100)).Error)
+	rules, err := common.Marshal(operation_setting.GetChannelAffinitySetting())
+	require.NoError(t, err)
+	require.NoError(t, service.FlushChannelCapacityDrains(t.Context()))
+	// A separate test-binary process has no access to the parent's affinity
+	// maps, Key polling state or Gin context. Its only common state is SQL.
+	executable, err := os.Executable()
+	require.NoError(t, err)
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	child := exec.CommandContext(ctx, executable, "-test.run=^TestResponsesEncryptedResumeProcess$", "-test.count=1")
+	child.Env = append(os.Environ(), "TEST_R46_CHILD=1", "TEST_R46_SQLITE_PATH="+common.SQLitePath,
+		"TEST_R46_TOKEN="+fixture.token.Key, "TEST_R46_SESSION="+fixture.session, "TEST_R46_AFFINITY="+string(rules))
+	output, err := child.CombinedOutput()
+	require.NoError(t, err, "%s", output)
+	require.Len(t, fixture.calls, 1)
+	afterRestart := <-fixture.calls
+	assert.Equal(t, 0, afterRestart.channel)
+	assert.Equal(t, "Bearer r46-A1", afterRestart.authorization, "gateway restart must not rotate to A2")
+	assert.JSONEq(t, responsesEncryptedResumeInput, string(afterRestart.input))
+	fixture.assertAccounting(t, 2)
+}
+
+func TestResponsesEncryptedResumeBoundaries(t *testing.T) {
+	for _, tc := range []struct {
+		name, mode, failure string
+		pin, target         int
+		capacity, disabled  bool
+		ordinaryRetry       bool
+		secondServerError   bool
+		retries, status     int
+		wantAttempts        int
+		wantDrop            bool
+	}{
+		{name: "explicit off ignores a durable pin", mode: "off", target: 1, retries: 1, status: 200, wantAttempts: 1},
+		{name: "unmatched rule ignores a durable pin", mode: "unmatched", target: 1, retries: 1, status: 200, wantAttempts: 1},
+		{name: "strict allows only the encrypted recovery", mode: "strict", failure: "encrypted", target: 1, retries: 1, status: 200, wantAttempts: 2, wantDrop: true},
+		{name: "strict ordinary 400 never recovers", mode: "strict", failure: "ordinary", ordinaryRetry: true, retries: 2, status: 400, wantAttempts: 1},
+		{name: "hard producer pin retains stable Key", pin: 1, retries: 1, status: 200, wantAttempts: 1},
+		{name: "hard producer pin never escapes encrypted refusal", pin: 1, failure: "encrypted", retries: 2, status: 400, wantAttempts: 1},
+		{name: "different hard channel never receives opaque context", pin: 2, retries: 2, status: 503},
+		{name: "busy producer cannot use independent sibling", capacity: true, target: 1, retries: 1, status: 200, wantAttempts: 1, wantDrop: true},
+		{name: "unavailable producer cannot bypass zero budget", disabled: true, status: 503},
+		{name: "one plaintext recovery stops after a generic server error", failure: "encrypted", secondServerError: true, target: 1, retries: 3, status: 500, wantAttempts: 2, wantDrop: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fixture := newResponsesEncryptedResumeFixture(t, true, tc.retries, false)
+			if tc.capacity {
+				updated, err := model.MutateChannelKeyEntries(t.Context(), fixture.channels[0].Id, fixture.channels[0].ChannelInfo.KeyEntryRevision,
+					func(_ *gorm.DB, _ *model.Channel, entries []model.ChannelKeyEntry) ([]model.ChannelKeyEntry, []model.ChannelKeyEntry, error) {
+						entries[0].MaxConcurrentRequests = common.GetPointer(1)
+						entries[1].MaxConcurrentRequests = common.GetPointer(0)
+						entries[0].ConfigRevision++
+						entries[1].ConfigRevision++
+						return entries, nil, nil
+					})
+				require.NoError(t, err)
+				fixture.channels[0] = *updated
+			}
+			require.Equal(t, http.StatusOK, fixture.request(t, false).Code)
+			require.Equal(t, "Bearer r46-A1", (<-fixture.calls).authorization)
+			fixture.assertAccounting(t, 1)
+			affinity := operation_setting.GetChannelAffinitySetting()
+			switch tc.mode {
+			case "off", "strict":
+				affinity.Rules[0].SessionMode = tc.mode
+			case "unmatched":
+				affinity.Rules[0].ModelRegex = []string{"^different-model$"}
+			}
+			if tc.mode == "off" || tc.mode == "unmatched" {
+				require.NoError(t, fixture.db.Model(&fixture.channels[1]).Update("priority", int64(100)).Error)
+				require.NoError(t, fixture.db.Model(&model.Ability{}).Where("channel_id = ?", fixture.channels[1].Id).Update("priority", int64(100)).Error)
+			}
+			if tc.disabled {
+				require.NoError(t, fixture.db.Model(&fixture.channels[0]).Update("status", common.ChannelStatusManuallyDisabled).Error)
+				require.NoError(t, fixture.db.Model(&model.Ability{}).Where("channel_id = ?", fixture.channels[0].Id).Update("enabled", false).Error)
+			}
+			if tc.ordinaryRetry {
+				require.NoError(t, operation_setting.AutomaticRetryStatusCodesFromString("400,500-599"))
+			}
+			if tc.secondServerError {
+				upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
+					var body struct{ Input common.RawMessage }
+					if !assert.NoError(t, common.DecodeJson(request.Body, &body)) {
+						w.WriteHeader(http.StatusBadRequest)
+						return
+					}
+					var balance int
+					assert.NoError(t, fixture.db.Model(fixture.user).Select("quota").Scan(&balance).Error)
+					fixture.calls <- responsesEncryptedResumeCall{channel: 1, authorization: request.Header.Get("Authorization"), input: body.Input, quota: balance}
+					w.Header().Set("Content-Type", "application/json")
+					w.WriteHeader(http.StatusInternalServerError)
+					_, _ = io.WriteString(w, `{"error":{"type":"server_error","code":"server_error","message":"unavailable"}}`)
+				}))
+				t.Cleanup(upstream.Close)
+				require.NoError(t, fixture.db.Model(&fixture.channels[1]).Update("base_url", upstream.URL).Error)
+			}
+			require.NoError(t, service.FlushChannelCapacityDrains(t.Context()))
+			require.NoError(t, model.ReloadChannelCache(t.Context()))
+			if tc.capacity {
+				lease, apiErr := service.AcquireAllocationChannelCapacity(t.Context(), channelCapacityAllocationForTest(t, fixture.channels[0].Id, 0))
+				require.Nil(t, apiErr)
+				t.Cleanup(lease.Release)
+			}
+			fixture.failure = tc.failure
+			input := map[string]any{"model": "gpt-r46-resume", "input": common.RawMessage(responsesEncryptedResumeInput), "prompt_cache_key": fixture.session}
+			body, err := common.Marshal(input)
+			require.NoError(t, err)
+			engine := gin.New()
+			engine.POST("/v1/responses", middleware.BodyStorageCleanup(), middleware.TokenAuth(), func(c *gin.Context) {
+				if tc.pin > 0 {
+					service.GetChannelConstraints(c).AddPin(dto.ChannelPin{ChannelId: fixture.channels[tc.pin-1].Id,
+						Source: dto.PinSourceToken, Rank: dto.PinRankToken, RetryMode: dto.PinRetrySingleAttempt})
+				}
+			}, middleware.Distribute(), func(c *gin.Context) { Relay(c, types.RelayFormatOpenAIResponses) })
+			request := httptest.NewRequest(http.MethodPost, "/v1/responses", strings.NewReader(string(body)))
+			request.Header.Set("Authorization", "Bearer sk-"+fixture.token.Key)
+			request.Header.Set("Content-Type", "application/json")
+			response := httptest.NewRecorder()
+			engine.ServeHTTP(response, request)
+			assert.Equal(t, tc.status, response.Code, response.Body.String())
+			require.Len(t, fixture.calls, tc.wantAttempts, "no sibling Key, third channel or unbudgeted upstream attempt")
+			for index := range tc.wantAttempts {
+				call := <-fixture.calls
+				target := tc.target
+				if tc.wantAttempts == 2 && index == 0 {
+					target = 0
+				}
+				assert.Equal(t, target, call.channel)
+				key := "Bearer r46-A1"
+				if target == 1 {
+					key = "Bearer r46-B1"
+				}
+				assert.Equal(t, key, call.authorization)
+				assert.Equal(t, fixture.user.Quota-2, call.quota)
+				wantInput := responsesEncryptedResumeInput
+				if tc.wantDrop && target == 1 {
+					wantInput = responsesEncryptedResumePlainInput
+				}
+				assert.JSONEq(t, wantInput, string(call.input))
+			}
+			charged := 1
+			if tc.status == http.StatusOK {
+				charged++
+			}
+			fixture.assertAccounting(t, charged)
+			self, _, err := model.GetUserLogs(fixture.user.Id, model.LogFilter{}, 0, 100)
+			require.NoError(t, err)
+			for _, entry := range self {
+				assert.NotContains(t, entry.Other, "encrypted context dropped")
+				assert.NotContains(t, entry.Other, "admin_info")
+			}
+		})
+	}
+}
+
 func TestChannel429AvoidHTTPRoutingAcrossRequests(t *testing.T) {
 	for _, cached := range []bool{false, true} {
 		for _, tc := range []struct {
