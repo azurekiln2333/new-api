@@ -169,7 +169,7 @@ func ClearSecurityAuditLogsHandler(c *gin.Context) {
 			common.ApiErrorStatus(c, http.StatusConflict, err, gin.H{"code": "AUDIT_CLEAR_UNSUPPORTED"})
 			return
 		}
-		common.ApiError(c, err)
+		common.ApiErrorStatus(c, http.StatusInternalServerError, common.NewMessage("Please try again later."))
 		return
 	}
 	markAuditLogged(c)
@@ -207,9 +207,9 @@ func UpdateSecurityAuditRetention(c *gin.Context) {
 		params["changed_settings"] = changes
 	}
 	draft := buildAuditDraft(snapshotAuditActor(c), "option.update", params)
-	if err := model.UpdateOrdinaryOptionsBatch(c.Request.Context(),
+	if err := model.UpdateAuditRetentionOptions(c.Request.Context(),
 		[]model.Option{{Key: operation_setting.AuditRetentionDaysOptionKey, Value: value}}, draft); err != nil {
-		common.ApiError(c, err)
+		common.ApiErrorStatus(c, http.StatusInternalServerError, common.NewMessage("Please try again later."))
 		return
 	}
 	markAuditLogged(c)

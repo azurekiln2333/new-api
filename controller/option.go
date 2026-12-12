@@ -199,8 +199,11 @@ var errTelegramOptionNotConfigured = common.NewMessage("Telegram OAuth is not co
 // Both entry points validate without publishing a draft into runtime globals.
 // Dependencies are read from the complete proposed section, not request order.
 func validateOptionUpdate(option *OptionUpdateRequest, updates map[string]string) error {
-	if model.IsCPAOption(option.Key) || option.Key == operation_setting.AuditRetentionDaysOptionKey {
+	if model.IsCPAOption(option.Key) {
 		return common.NewMessage("This setting must be saved through its dedicated settings API")
+	}
+	if err := model.ValidateOrdinaryOptionKey(option.Key); err != nil {
+		return err
 	}
 	switch option.Value.(type) {
 	case bool, float64, int:
@@ -369,13 +372,6 @@ func auditChangedSettings(values map[string]string) []model.SecurityAuditSetting
 	if len(values) == 0 {
 		return nil
 	}
-	// Announcement values can contain unpublished drafts. Audit the key change
-	// while keeping the content out of both the durable event and its outbox.
-	for key := range values {
-		if key == "console_setting.announcements" {
-			return []model.SecurityAuditSettingChange{{Key: key, Secret: true}}
-		}
-	}
 	common.OptionMapRWMutex.RLock()
 	before := make(map[string]string, len(values))
 	for key := range values {
@@ -385,6 +381,13 @@ func auditChangedSettings(values map[string]string) []model.SecurityAuditSetting
 	}
 	common.OptionMapRWMutex.RUnlock()
 	changes := model.SecurityAuditSettingsDiff(before, values)
+	// Announcement drafts are private, but their presence must not hide the
+	// other settings changed by the same atomic save.
+	for i := range changes {
+		if changes[i].Key == "console_setting.announcements" {
+			changes[i].Secret, changes[i].Before, changes[i].After = true, nil, nil
+		}
+	}
 	if len(changes) == 0 {
 		return nil
 	}
@@ -416,6 +419,10 @@ func UpdateOptionsBatch(c *gin.Context) {
 		case string, bool, float64:
 		default:
 			common.ApiErrorStatus(c, http.StatusBadRequest, common.NewMessage("Invalid parameters"), gin.H{"key": option.Key})
+			return
+		}
+		if err := model.ValidateOrdinaryOptionKey(option.Key); err != nil {
+			common.ApiErrorStatus(c, http.StatusBadRequest, err, gin.H{"key": option.Key})
 			return
 		}
 		if model.IsPasskeyDomainOption(option.Key) || model.IsModelPricingOption(option.Key) || model.IsRequestPolicyOption(option.Key) {
