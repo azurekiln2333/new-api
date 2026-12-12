@@ -40,9 +40,9 @@ const (
 	// manifest can never hold a multi-megabyte copy.
 	requestManifestLiteralsMax = 256 << 10
 
-	// requestBlobOrphanGrace keeps an unreferenced chunk after its last
-	// manifest disappeared. Deletes are asynchronous and a concurrent insert
-	// may link it again inside this window.
+	// requestBlobOrphanGrace keeps ordinary orphan cleanup conservative. Capacity
+	// pressure may collect recent orphans only while the shared gate excludes raw
+	// writers; a surviving chunk reference always protects its payload.
 	requestBlobOrphanGrace = 86400
 	requestBlobSweepBatch  = 200
 )
@@ -99,7 +99,8 @@ type LogRequestChunkRef struct {
 
 // LogRequestRawPending is the durable loss marker, written with the ordinary
 // log link before enqueueing. A restart or full marker queue cannot erase it.
-// It contains identities only; dropped captures never retain message text.
+// It contains identities only, never raw bytes. A dropped raw capture may still
+// have the previously recorded redacted legacy projection in its detail row.
 type LogRequestRawPending struct {
 	Ref                string `gorm:"type:varchar(64);primaryKey"`
 	RequestID          string `gorm:"type:varchar(64)"`
@@ -652,74 +653,96 @@ func deleteRequestContentManifest(db *gorm.DB, ref string) (bool, error) {
 	return result.RowsAffected > 0, result.Error
 }
 
-// CollectOrphanRequestContentBlobs deletes chunks that no manifest references
-// and that have not been touched inside the grace window. It is idempotent and
-// safe to run from several nodes: a lost race only delays a chunk.
+// CollectOrphanRequestContentBlobs deletes unreferenced chunks outside the
+// ordinary grace window. Capacity uses the same writer exclusion and reference
+// checks but can reclaim recent orphans before evicting another manifest.
 func CollectOrphanRequestContentBlobs(ctx context.Context, now int64, limit int) error {
+	_, err := collectRequestContentBlobs(ctx, now, limit, false)
+	return err
+}
+
+// collectRequestContentBlobs reports whether its bounded orphan page finished.
+// A busy gate or another page defers further capacity eviction: deleting newer
+// history cannot reclaim bytes still waiting for this pass to collect them.
+func collectRequestContentBlobs(ctx context.Context, now int64, limit int, capacity bool) (bool, error) {
 	if LOG_DB == nil {
-		return errRequestContentNoStore
+		return false, errRequestContentNoStore
 	}
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	token, err := acquireRequestBlobGate(ctx, true)
 	if err != nil {
-		return err
+		return false, err
 	}
 	if token == "" {
-		return nil
+		return false, nil
 	}
 	defer releaseRequestBlobGate(token, true)
 	if limit <= 0 || limit > requestBlobSweepBatch {
 		limit = requestBlobSweepBatch
 	}
 	db := requestContentStore(LOG_DB, ctx)
+	statement := &gorm.Statement{DB: db}
+	if err := statement.Parse(&LogRequestBlob{}); err != nil {
+		return false, errRequestContentStorage
+	}
+	// Derive both sides through GORM so prefixed stores and dialect quoting
+	// use the same tables as migrations, writes and the outer DELETE.
+	references := db.Model(&LogRequestChunkRef{}).Select("1").Where(clause.Eq{
+		Column: clause.Column{Table: clause.CurrentTable, Name: "hash"},
+		Value: clause.Column{Table: statement.Schema.Table, Name: "hash"},
+	})
+	query := db.Model(&LogRequestBlob{}).Where("NOT EXISTS (?)", references)
+	if !capacity {
+		query = query.Where("last_seen_at < ?", now-requestBlobOrphanGrace)
+	}
 	var orphans []LogRequestBlob
-	referenced := "NOT EXISTS (SELECT 1 FROM log_request_chunk_refs WHERE log_request_chunk_refs.hash = log_request_blobs.hash)"
-	if err := db.Select("hash", "stored_bytes").Where("last_seen_at < ?", now-requestBlobOrphanGrace).
-		Where(referenced).Order("last_seen_at").Limit(limit).Find(&orphans).Error; err != nil {
-		return errRequestContentStorage
+	if err := query.Select("hash").Order("last_seen_at, hash").Limit(limit + 1).Find(&orphans).Error; err != nil {
+		return false, errRequestContentStorage
+	}
+	complete := len(orphans) <= limit
+	if !complete {
+		orphans = orphans[:limit]
 	}
 	if len(orphans) == 0 {
-		return nil
+		return true, nil
+	}
+	hashes := make([]string, 0, len(orphans))
+	for _, orphan := range orphans {
+		hashes = append(hashes, orphan.Hash)
 	}
 	if common.UsingLogDatabase(common.DatabaseTypeClickHouse) {
-		// ClickHouse mutations are asynchronous, so a delete issued now can still
-		// be in flight when a new manifest links this hash again. Re-check the
-		// reference set immediately before the delete and run the mutation
-		// synchronously, so the decision and the deletion cannot straddle a new
-		// reference.
-		for _, orphan := range orphans {
+		// The gate excludes raw writers through the synchronous mutation, so a
+		// new reference cannot land between this check and the actual deletion.
+		for _, hash := range hashes {
 			var referencedNow int64
-			if err := db.Model(&LogRequestChunkRef{}).Where("hash = ?", orphan.Hash).Count(&referencedNow).Error; err != nil {
-				return errRequestContentStorage
+			if err := db.Model(&LogRequestChunkRef{}).Where("hash = ?", hash).Count(&referencedNow).Error; err != nil {
+				return false, errRequestContentStorage
 			}
 			if referencedNow > 0 {
 				continue
 			}
-			if err := db.Exec("ALTER TABLE log_request_blobs DELETE WHERE hash = ? SETTINGS mutations_sync = 1", orphan.Hash).Error; err != nil {
-				return errRequestContentStorage
+			if err := db.Exec("ALTER TABLE log_request_blobs DELETE WHERE hash = ? SETTINGS mutations_sync = 1", hash).Error; err != nil {
+				return false, errRequestContentStorage
 			}
 		}
 		markLogRequestCapacityDirty()
-		return nil
+		return complete, nil
 	}
-	// Recheck the reference set in the same statement that deletes, so a
-	// manifest committed after the selection above keeps its chunk.
-	result := db.Where("last_seen_at < ?", now-requestBlobOrphanGrace).Where(referenced).
-		Where("hash IN ?", func() []string {
-			hashes := make([]string, 0, len(orphans))
-			for _, orphan := range orphans {
-				hashes = append(hashes, orphan.Hash)
-			}
-			return hashes
-		}()).Delete(&LogRequestBlob{})
+	// Preserve the reference check at the destructive SQL boundary as well as
+	// writer exclusion; an old manifest deletion never authorizes a live chunk.
+	deletion := db.Where("NOT EXISTS (?)", references).Where("hash IN ?", hashes)
+	if !capacity {
+		deletion = deletion.Where("last_seen_at < ?", now-requestBlobOrphanGrace)
+	}
+	result := deletion.Delete(&LogRequestBlob{})
 	if result.Error != nil {
-		return errRequestContentStorage
+		return false, errRequestContentStorage
 	}
 	if result.RowsAffected > 0 {
 		markLogRequestCapacityDirty()
 	}
-	return nil
+	return complete, nil
 }
 
 // requestContentPhysicalUsage counts every physical byte the store holds:
@@ -1060,7 +1083,7 @@ func ReadRequestSession(ctx context.Context, sessionID string, opts SessionReadO
 		turn := RequestSessionTurn{Turn: manifest.Turn, TurnSeq: manifest.TurnSeq, RequestID: manifest.RequestID, Ref: manifest.Ref,
 			CreatedAt: manifest.CreatedAt, Status: manifest.Status, TotalBytes: manifest.TotalBytes, BodySHA256: manifest.BodySHA256,
 			Messages: []RequestSessionMessage{}, Findings: []any{}}
-		if detail.Status == common.RequestContentStatusInvalid {
+		if manifest.Status != "dropped" && detail.Status == common.RequestContentStatusInvalid {
 			turn.Status = common.RequestContentStatusInvalid
 		}
 		var segments []common.RequestContentSegment
@@ -1286,45 +1309,87 @@ func enqueueRequestRaw(snapshot *common.RequestContentSnapshot) {
 }
 
 func markRequestRawDropped(ctx context.Context, raw *common.RequestContentRaw) error {
-	if raw == nil || DB == nil || LOG_DB == nil {
+	if raw == nil || DB == nil || LOG_DB == nil || !ValidLogRequestContentRef(raw.Ref) || raw.RequestID == "" || raw.UserID <= 0 || raw.TokenID < 0 {
 		return errRequestContentStorage
 	}
-	var existing LogRequestManifest
-	if err := requestContentStore(LOG_DB, ctx).Where("ref = ?", raw.Ref).Take(&existing).Error; err == nil {
-		return DB.WithContext(ctx).Where("ref = ?", raw.Ref).Delete(&LogRequestRawPending{}).Error
-	}
-	segmentHashes := make([]string, 0, len(raw.Segments))
-	for _, segment := range raw.Segments {
-		segmentHashes = append(segmentHashes, segment.RawSHA256)
-	}
-	binding, err := resolveRequestSession(ctx, raw, segmentHashes)
-	if err != nil {
+	store := requestContentStore(LOG_DB, ctx)
+	var detail LogRequestDetail
+	if err := findRequestContentDetail(store, raw.Ref).Take(&detail).Error; err != nil {
 		return err
 	}
-	if err == nil {
-		segments := []byte("[]")
-		manifest := &LogRequestManifest{Ref: raw.Ref, RequestID: raw.RequestID, UserID: raw.UserID, TokenID: raw.TokenID,
+	if detail.RequestID != raw.RequestID || detail.UserID != raw.UserID || detail.TokenID != raw.TokenID {
+		return errRequestContentStorage
+	}
+	var manifest LogRequestManifest
+	err := store.Where("ref = ?", raw.Ref).Take(&manifest).Error
+	switch {
+	case err == nil:
+		if manifest.RequestID != raw.RequestID || manifest.UserID != raw.UserID || manifest.TokenID != raw.TokenID {
+			return errRequestContentStorage
+		}
+		if manifest.Status != "dropped" {
+			// A completed raw write wins over a delayed loss-marker retry.
+			return DB.WithContext(ctx).Where("ref = ?", raw.Ref).Delete(&LogRequestRawPending{}).Error
+		}
+	case errors.Is(err, gorm.ErrRecordNotFound):
+		segmentHashes := make([]string, 0, len(raw.Segments))
+		for _, segment := range raw.Segments {
+			segmentHashes = append(segmentHashes, segment.RawSHA256)
+		}
+		binding, err := resolveRequestSession(ctx, raw, segmentHashes)
+		if err != nil {
+			return err
+		}
+		manifest = LogRequestManifest{Ref: raw.Ref, RequestID: raw.RequestID, UserID: raw.UserID, TokenID: raw.TokenID,
 			SessionID: binding.SessionID, Turn: binding.Turn, TurnSeq: binding.TurnSeq, BodySHA256: raw.SHA256,
-			TotalBytes: raw.TotalBytes, Status: "dropped", CreatedAt: raw.CreatedAt, SegmentCount: len(raw.Segments),
-			PrefixDigest: raw.PrefixDigest, Segments: LogRequestPayload(segments), StoredBytes: int64(len(segments))}
+			TotalBytes: raw.TotalBytes, Status: "dropped", CreatedAt: raw.CreatedAt,
+			Segments: "[]", StoredBytes: 2}
+	default:
+		return err
+	}
+	// A ClickHouse mutation can fail after the manifest insert has committed.
+	// Reuse that manifest's allocated identity on recovery and republish the
+	// detail before removing the durable pending marker. Relational stores
+	// publish both rows in one transaction.
+	write := func(logs *gorm.DB) error {
 		if common.UsingLogDatabase(common.DatabaseTypeClickHouse) {
 			var count int64
-			if err := requestContentStore(LOG_DB, ctx).Model(&LogRequestManifest{}).Where("ref = ?", raw.Ref).Count(&count).Error; err != nil {
+			if err := logs.Model(&LogRequestManifest{}).Where("ref = ?", raw.Ref).Count(&count).Error; err != nil {
 				return err
 			}
 			if count == 0 {
-				if err := requestContentStore(LOG_DB, ctx).Create(manifest).Error; err != nil {
+				if err := logs.Create(&manifest).Error; err != nil {
 					return err
 				}
 			}
-		} else if err := requestContentStore(LOG_DB, ctx).Clauses(clause.OnConflict{DoNothing: true}).Create(manifest).Error; err != nil {
+		} else if err := logs.Clauses(clause.OnConflict{DoNothing: true}).Create(&manifest).Error; err != nil {
 			return err
 		}
+		var stored LogRequestManifest
+		if err := logs.Where("ref = ?", raw.Ref).Take(&stored).Error; err != nil {
+			return err
+		}
+		if stored.RequestID != raw.RequestID || stored.UserID != raw.UserID || stored.TokenID != raw.TokenID {
+			return errRequestContentStorage
+		}
+		if stored.Status != "dropped" {
+			return nil
+		}
+		if stored.SessionID == "" || stored.Turn <= 0 || stored.TurnSeq <= 0 {
+			return errRequestContentStorage
+		}
+		if common.UsingLogDatabase(common.DatabaseTypeClickHouse) {
+			return logs.Exec(`ALTER TABLE log_request_details UPDATE storage_version = 3, session_id = ?, turn = ?, body_sha256 = ?
+				WHERE ref = ? AND request_id = ? AND user_id = ? AND token_id = ? SETTINGS mutations_sync = 1`,
+				stored.SessionID, stored.Turn, stored.BodySHA256, raw.Ref, raw.RequestID, raw.UserID, raw.TokenID).Error
+		}
+		return logs.Model(&LogRequestDetail{}).Where("ref = ? AND request_id = ? AND user_id = ? AND token_id = ?", raw.Ref, raw.RequestID, raw.UserID, raw.TokenID).
+			Updates(map[string]any{"storage_version": 3, "session_id": stored.SessionID, "turn": stored.Turn, "body_sha256": stored.BodySHA256}).Error
 	}
 	if common.UsingLogDatabase(common.DatabaseTypeClickHouse) {
-		err = requestContentStore(LOG_DB, ctx).Exec("ALTER TABLE log_request_details UPDATE storage_version = 3 WHERE ref = ? SETTINGS mutations_sync = 1", raw.Ref).Error
+		err = write(store)
 	} else {
-		err = requestContentStore(LOG_DB, ctx).Model(&LogRequestDetail{}).Where("ref = ?", raw.Ref).Update("storage_version", 3).Error
+		err = store.Transaction(write)
 	}
 	if err != nil {
 		return err

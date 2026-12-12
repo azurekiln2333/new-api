@@ -13,8 +13,9 @@ import (
 	"gorm.io/gorm/clause"
 )
 
-// UsedBytes counts original captured JSON bytes, not compressed payload bytes
-// or physical database allocation. A missing measurement is null, never zero.
+// UsedBytes counts retained legacy capture bytes plus each distinct raw chunk
+// and manifest's stored bytes. It is not allocated database-file space. A missing
+// measurement is null, never zero.
 type LogRequestCapacityStatus struct {
 	UsedBytes       *int64 `json:"used_bytes"`
 	LimitBytes      int64  `json:"limit_bytes"`
@@ -111,11 +112,37 @@ func maintainLogRequestCapacity(ctx context.Context, now, maxBytes int64, limit 
 	}
 	var errs []error
 	if maxBytes > 0 && used > maxBytes {
-		for range requestContentSweepLimit(limit) {
+		evictions := requestContentSweepLimit(limit)
+		for batch := range evictions + 1 {
 			if configured {
+				requestContentCapacityPublicationMutex.Lock()
 				maxBytes = operation_setting.LogRequestContentCapacityBytes()
 			}
 			if maxBytes <= 0 || used <= maxBytes || ctx.Err() != nil {
+				if configured {
+					requestContentCapacityPublicationMutex.Unlock()
+				}
+				break
+			}
+			// Reclaim even recent unreferenced chunks under the cross-node writer
+			// gate before considering another manifest. Waiting for ordinary GC's
+			// 24-hour grace would evict newer history without freeing old payloads.
+			complete, collectErr := collectRequestContentBlobs(ctx, now, requestBlobSweepBatch, true)
+			if configured {
+				requestContentCapacityPublicationMutex.Unlock()
+			}
+			if collectErr != nil {
+				errs = append(errs, collectErr)
+				break
+			}
+			used, err = logRequestCapacityUsage(ctx)
+			if err != nil {
+				errs = append(errs, err)
+				break
+			}
+			// A busy writer or another orphan page is not evidence that newer
+			// requests must go. Resume cleanup next tick without further eviction.
+			if !complete || used <= maxBytes || batch == evictions {
 				break
 			}
 			// Re-select before each deletion: an older writer/task can finish
@@ -150,14 +177,9 @@ func maintainLogRequestCapacity(ctx context.Context, now, maxBytes int64, limit 
 				errs = append(errs, err)
 				break
 			}
-			// A log-store ref can have physical duplicates (ClickHouse). Read
-			// actual usage instead of subtracting one candidate's byte count;
-			// concurrent inserts also participate in the next eviction decision.
-			used, err = logRequestCapacityUsage(ctx)
-			if err != nil {
-				errs = append(errs, err)
-				break
-			}
+			// Remeasure after the following chunk collection, including after the
+			// final bounded eviction. Subtracting only manifest metadata would
+			// falsely attribute its still-allocated chunks to surviving history.
 		}
 	}
 	if err := ctx.Err(); err != nil {
