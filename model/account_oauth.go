@@ -26,7 +26,6 @@ const (
 	AccountOAuthFailed          = "failed"
 
 	accountOAuthIntent     = "enroll"
-	accountOAuthScope      = "admin.account.manage"
 	accountOAuthMaxPayload = 24000
 )
 
@@ -41,22 +40,21 @@ var (
 // AccountOAuthPayload is private server state, encoded only inside the row-bound
 // sealed AuthFlow.Payload. It is never a management API response.
 type AccountOAuthPayload struct {
-	Version       int                    `json:"version"`
-	Identity      AuthSessionIdentity    `json:"identity"`
-	Authorization *AuthFlowAuthorization `json:"authorization"`
-	Method        string                 `json:"method"`
-	Name          string                 `json:"name"`
-	Notes         string                 `json:"notes,omitempty"`
-	State         string                 `json:"state,omitempty"`
-	Nonce         string                 `json:"nonce,omitempty"`
-	CodeVerifier  string                 `json:"code_verifier,omitempty"`
-	ClientID      string                 `json:"client_id,omitempty"`
-	RedirectURI   string                 `json:"redirect_uri,omitempty"`
-	Status        string                 `json:"status"`
-	ClaimID       string                 `json:"claim_id,omitempty"`
-	ClaimedAt     int64                  `json:"claimed_at,omitempty"`
-	AccountID     int                    `json:"account_id,omitempty"`
-	FailureCode   string                 `json:"failure_code,omitempty"`
+	Version      int                 `json:"version"`
+	Identity     AuthSessionIdentity `json:"identity"`
+	Method       string              `json:"method"`
+	Name         string              `json:"name"`
+	Notes        string              `json:"notes,omitempty"`
+	State        string              `json:"state,omitempty"`
+	Nonce        string              `json:"nonce,omitempty"`
+	CodeVerifier string              `json:"code_verifier,omitempty"`
+	ClientID     string              `json:"client_id,omitempty"`
+	RedirectURI  string              `json:"redirect_uri,omitempty"`
+	Status       string              `json:"status"`
+	ClaimID      string              `json:"claim_id,omitempty"`
+	ClaimedAt    int64               `json:"claimed_at,omitempty"`
+	AccountID    int                 `json:"account_id,omitempty"`
+	FailureCode  string              `json:"failure_code,omitempty"`
 }
 
 type AccountOAuthFlow struct {
@@ -558,16 +556,13 @@ func (flow *AccountOAuthFlow) openPayload(identity AuthSessionIdentity) error {
 
 func (flow *AccountOAuthFlow) validatePayload(identity AuthSessionIdentity) error {
 	payload := &flow.Payload
-	if payload.Version != 1 || payload.Identity != identity || !validAccountOAuthIdentity(identity) || payload.Authorization == nil ||
-		payload.Authorization.AuthSessionIdentity != identity || payload.Authorization.ProofID <= 0 || payload.Authorization.Scope != accountOAuthScope ||
-		payload.Authorization.ContextHash == "" || len(payload.Authorization.ContextHash) > 128 ||
-		payload.Authorization.Method == "" || len(payload.Authorization.Method) > 32 || flow.Row.ExpiresAt.IsZero() {
+	if payload.Version != 1 || payload.Identity != identity || !validAccountOAuthIdentity(identity) || flow.Row.ExpiresAt.IsZero() {
 		return ErrAccountOAuthInvalid
 	}
 	if _, err := flow.accountDraft(); err != nil {
 		return err
 	}
-	for _, value := range []string{payload.Authorization.ContextHash, payload.Authorization.Method, payload.State, payload.Nonce, payload.ClientID, payload.RedirectURI} {
+	for _, value := range []string{payload.State, payload.Nonce, payload.ClientID, payload.RedirectURI} {
 		if !utf8.ValidString(value) || strings.ContainsRune(value, '\x00') {
 			return ErrAccountOAuthInvalid
 		}

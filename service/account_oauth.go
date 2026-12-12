@@ -116,12 +116,8 @@ func (transport accountOAuthTransport) RoundTrip(request *http.Request) (*http.R
 	return response, nil
 }
 
-func AccountOAuthCreateOperation() VerificationOperation {
-	return VerificationOperation{Scope: VerificationScopeAccountManage, Context: common.RawMessage(`{"action":"create","ids":[]}`)}
-}
-
-// Preflight rejects unsupported/configuration/input failures before the caller
-// spends its one-use management proof. Start rechecks rather than trusting it.
+// Preflight rejects unsupported/configuration/input failures before creating
+// durable enrollment state. Start rechecks rather than trusting it.
 func (engine *AccountOAuthEngine) Preflight(input AccountOAuthStartInput) error {
 	if engine == nil || engine.client == nil || engine.codexKeys == nil {
 		return ErrAccountOAuthConfig
@@ -144,15 +140,12 @@ func (engine *AccountOAuthEngine) Preflight(input AccountOAuthStartInput) error 
 	return nil
 }
 
-func (engine *AccountOAuthEngine) Start(ctx context.Context, identity AuthIdentity, authorization *model.AuthFlowAuthorization, input AccountOAuthStartInput, audit model.AccountOAuthAudit) (*AccountOAuthResult, error) {
+func (engine *AccountOAuthEngine) Start(ctx context.Context, identity AuthIdentity, input AccountOAuthStartInput, audit model.AccountOAuthAudit) (*AccountOAuthResult, error) {
 	if err := engine.Preflight(input); err != nil {
 		return nil, err
 	}
 	if err := model.ValidateAccountOAuthIdentity(ctx, identity); err != nil {
 		return nil, err
-	}
-	if err := ValidateFlowAuthorization(identity, AccountOAuthCreateOperation(), authorization); err != nil {
-		return nil, model.ErrAccountOAuthForbidden
 	}
 	provider, err := accountOAuthProviderConfig(input.Provider, input.Method)
 	if err != nil {
@@ -176,7 +169,7 @@ func (engine *AccountOAuthEngine) Start(ctx context.Context, identity AuthIdenti
 		return nil, ErrAccountOAuthConfig
 	}
 	payload := model.AccountOAuthPayload{
-		Version: 1, Identity: identity, Authorization: authorization,
+		Version: 1, Identity: identity,
 		Method: input.Method, Name: name, Notes: input.Notes,
 		State: randomState, CodeVerifier: randomVerifier,
 		ClientID: provider.clientID, RedirectURI: provider.redirectURI, Status: model.AccountOAuthAwaiting,
@@ -207,14 +200,7 @@ func accountOAuthRandomBinding() (string, error) {
 }
 
 func (engine *AccountOAuthEngine) flow(ctx context.Context, identity AuthIdentity, flowID string) (*model.AccountOAuthFlow, error) {
-	flow, err := model.GetAccountOAuthFlow(ctx, identity, flowID)
-	if err != nil {
-		return nil, err
-	}
-	if err := ValidateFlowAuthorization(identity, AccountOAuthCreateOperation(), flow.Payload.Authorization); err != nil {
-		return nil, model.ErrAccountOAuthForbidden
-	}
-	return flow, nil
+	return model.GetAccountOAuthFlow(ctx, identity, flowID)
 }
 
 func (engine *AccountOAuthEngine) Poll(ctx context.Context, identity AuthIdentity, flowID string, audit model.AccountOAuthAudit) (*AccountOAuthResult, error) {
@@ -278,9 +264,9 @@ func (engine *AccountOAuthEngine) Complete(ctx context.Context, identity AuthIde
 		engine.fail(identity, input.FlowID, claimID, failure, audit)
 		return nil, ErrAccountOAuthProvider
 	}
-	if err := ValidateFlowAuthorization(identity, AccountOAuthCreateOperation(), claimed.Payload.Authorization); err != nil {
+	if err := model.ValidateAccountOAuthIdentity(ctx, identity); err != nil {
 		engine.fail(identity, input.FlowID, claimID, "ACCOUNT_OAUTH_SESSION_CHANGED", audit)
-		return nil, model.ErrAccountOAuthForbidden
+		return nil, err
 	}
 	finished, err := model.FinishAccountOAuthFlow(ctx, identity, input.FlowID, claimID, credentials, audit)
 	if err == nil {

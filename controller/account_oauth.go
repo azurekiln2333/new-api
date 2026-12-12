@@ -61,11 +61,7 @@ func (handler *AccountOAuthHandler) Start(c *gin.Context) {
 		writeAccountOAuthError(c, err)
 		return
 	}
-	authorization := middleware.RequireSecurityProof(c, service.AccountOAuthCreateOperation())
-	if authorization == nil {
-		return
-	}
-	result, err := handler.engine.Start(c.Request.Context(), identity, authorization, input, accountOAuthAudit(c))
+	result, err := handler.engine.Start(c.Request.Context(), identity, input, accountOAuthAudit(c))
 	if err != nil {
 		writeAccountOAuthError(c, err)
 		return
