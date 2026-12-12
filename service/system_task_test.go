@@ -220,9 +220,13 @@ func TestSystemTaskLogRetentionRequestCapacity(t *testing.T) {
 	newRef := "00000000000000000000000000000003"
 	for index, ref := range []string{oldRef, newRef} {
 		createdAt := now - 172800
-		if index == 1 { createdAt = now }
+		if index == 1 {
+			createdAt = now
+		}
 		requestID := "chunk-session-" + ref
-		if index == 0 { requestID = "capacity-" + ref }
+		if index == 0 {
+			requestID = "capacity-" + ref
+		}
 		manifest := model.LogRequestManifest{Ref: ref, RequestID: requestID, UserID: 1, TokenID: 0,
 			SessionID: "session-gc", Turn: index + 1, TurnSeq: int64(index + 1), BodySHA256: sharedHash,
 			TotalBytes: 4, StoredBytes: 1, Status: common.RequestContentStatusRecorded, CreatedAt: createdAt}

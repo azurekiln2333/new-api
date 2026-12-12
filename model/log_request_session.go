@@ -53,12 +53,12 @@ type LogRequestSession struct {
 // key preserves exact request-id equality on case-insensitive database collations.
 type LogRequestAttempt struct {
 	RequestKey string `gorm:"type:varchar(64);primaryKey"`
-	RequestID string `gorm:"type:varchar(64)"`
-	UserID int
-	TokenID int
-	SessionID string `gorm:"type:varchar(191);index"`
-	TurnSeq int64
-	CreatedAt int64 `gorm:"index"`
+	RequestID  string `gorm:"type:varchar(64)"`
+	UserID     int
+	TokenID    int
+	SessionID  string `gorm:"type:varchar(191);index"`
+	TurnSeq    int64
+	CreatedAt  int64 `gorm:"index"`
 }
 
 // LogRequestResponseRef maps an upstream response id to the turn that produced
@@ -116,6 +116,7 @@ func NewRequestResponseBinding(snapshot *common.RequestContentSnapshot, tokenID 
 		Ref: snapshot.Ref, RequestID: snapshot.RequestID, UserID: snapshot.UserID, TokenID: tokenID,
 	}, true
 }
+
 // LogRequestReviewCursor is the p14 review position. It lives in the primary
 // database (always a relational engine; ClickHouse only ever serves the log
 // database), so a claim is a real atomic operation. The claim is taken before a
@@ -123,22 +124,22 @@ func NewRequestResponseBinding(snapshot *common.RequestContentSnapshot, tokenID 
 // It stores ids, a stable operation id, an opaque claim token and timestamps:
 // no body, prompt, summary, finding or model text.
 type LogRequestReviewCursor struct {
-	SessionID    string `gorm:"type:varchar(191);primaryKey"`
-	Consumer     string `gorm:"type:varchar(191);primaryKey"`
-	UserID       int
-	TokenID      int
-	OperationID  string `gorm:"type:varchar(64);index"`
-	TurnSeq      int64
-	Turn         int
-	MessageIndex int
-	MessageHash  string `gorm:"type:varchar(64)"`
-	ClaimToken   string `gorm:"type:varchar(64)"`
-	ClaimUntil   int64  `gorm:"index"`
-	TargetTurnSeq int64
-	TargetTurn int
+	SessionID          string `gorm:"type:varchar(191);primaryKey"`
+	Consumer           string `gorm:"type:varchar(191);primaryKey"`
+	UserID             int
+	TokenID            int
+	OperationID        string `gorm:"type:varchar(64);index"`
+	TurnSeq            int64
+	Turn               int
+	MessageIndex       int
+	MessageHash        string `gorm:"type:varchar(64)"`
+	ClaimToken         string `gorm:"type:varchar(64)"`
+	ClaimUntil         int64  `gorm:"index"`
+	TargetTurnSeq      int64
+	TargetTurn         int
 	TargetMessageIndex int
-	TargetMessageHash string `gorm:"type:varchar(64)"`
-	UpdatedAt    int64
+	TargetMessageHash  string `gorm:"type:varchar(64)"`
+	UpdatedAt          int64
 }
 
 const (
@@ -147,6 +148,7 @@ const (
 	requestReviewClaimTTL      = 60
 	requestReviewRenewInterval = 20
 )
+
 func migrateRequestContentBinding() error {
 	if DB == nil {
 		return errRequestContentNoStore
@@ -260,7 +262,9 @@ func resolveRequestSession(ctx context.Context, raw *common.RequestContentRaw, s
 	if err == nil {
 		return requestSessionBinding{SessionID: attempt.SessionID, Turn: int(attempt.TurnSeq), TurnSeq: attempt.TurnSeq, Source: requestSessionSourceRetry}, nil
 	}
-	if !errors.Is(err, gorm.ErrRecordNotFound) { return requestSessionBinding{}, errRequestContentBinding }
+	if !errors.Is(err, gorm.ErrRecordNotFound) {
+		return requestSessionBinding{}, errRequestContentBinding
+	}
 	if explicit, ok := validRequestSessionExplicit(raw.ExplicitSessionKey); ok {
 		return bindRequestSession(ctx, raw, scopedRequestSessionID(raw.UserID, raw.TokenID, "key:"+explicit), requestSessionSourceExplicit)
 	}
@@ -276,7 +280,9 @@ func resolveRequestSession(ctx context.Context, raw *common.RequestContentRaw, s
 				reference.ResponseID == responseID && detail.SessionID == reference.SessionID {
 				return bindRequestSession(ctx, raw, reference.SessionID, requestSessionSourceResponse)
 			}
-			if lookupErr != nil && !errors.Is(lookupErr, gorm.ErrRecordNotFound) { return requestSessionBinding{}, lookupErr }
+			if lookupErr != nil && !errors.Is(lookupErr, gorm.ErrRecordNotFound) {
+				return requestSessionBinding{}, lookupErr
+			}
 		case err != nil && !errors.Is(err, gorm.ErrRecordNotFound):
 			return requestSessionBinding{}, errRequestContentBinding
 		}
@@ -294,25 +300,43 @@ func bindRequestSession(ctx context.Context, raw *common.RequestContentRaw, sess
 	var binding requestSessionBinding
 	err := DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		now, err := requestContentDBTimeTx(tx)
-		if err != nil { return err }
+		if err != nil {
+			return err
+		}
 		row := LogRequestAttempt{RequestKey: scopedRequestSessionID(raw.UserID, raw.TokenID, "request:"+raw.RequestID),
 			RequestID: raw.RequestID, UserID: raw.UserID, TokenID: raw.TokenID, SessionID: sessionID, CreatedAt: now}
 		result := tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&row)
-		if result.Error != nil { return result.Error }
+		if result.Error != nil {
+			return result.Error
+		}
 		if result.RowsAffected == 0 {
-			if err := tx.Where("request_key = ?", row.RequestKey).Take(&row).Error; err != nil { return err }
-			if row.UserID != raw.UserID || row.TokenID != raw.TokenID || row.RequestID != raw.RequestID || row.TurnSeq <= 0 { return errRequestContentBinding }
+			if err := tx.Where("request_key = ?", row.RequestKey).Take(&row).Error; err != nil {
+				return err
+			}
+			if row.UserID != raw.UserID || row.TokenID != raw.TokenID || row.RequestID != raw.RequestID || row.TurnSeq <= 0 {
+				return errRequestContentBinding
+			}
 			binding = requestSessionBinding{SessionID: row.SessionID, Turn: int(row.TurnSeq), TurnSeq: row.TurnSeq, Source: requestSessionSourceRetry}
 			return nil
 		}
 		session := LogRequestSession{SessionID: sessionID, UserID: raw.UserID, TokenID: raw.TokenID, CreatedAt: now, UpdatedAt: now}
-		if err := tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&session).Error; err != nil { return err }
+		if err := tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&session).Error; err != nil {
+			return err
+		}
 		result = tx.Model(&LogRequestSession{}).Where("session_id = ? AND user_id = ? AND token_id = ?", sessionID, raw.UserID, raw.TokenID).
 			Updates(map[string]any{"turn_seq": gorm.Expr("turn_seq + 1"), "updated_at": now})
-		if result.Error != nil { return result.Error }
-		if result.RowsAffected != 1 { return errRequestContentBinding }
-		if err := tx.Where("session_id = ? AND user_id = ? AND token_id = ?", sessionID, raw.UserID, raw.TokenID).Take(&session).Error; err != nil { return err }
-		if err := tx.Model(&row).Update("turn_seq", session.TurnSeq).Error; err != nil { return err }
+		if result.Error != nil {
+			return result.Error
+		}
+		if result.RowsAffected != 1 {
+			return errRequestContentBinding
+		}
+		if err := tx.Where("session_id = ? AND user_id = ? AND token_id = ?", sessionID, raw.UserID, raw.TokenID).Take(&session).Error; err != nil {
+			return err
+		}
+		if err := tx.Model(&row).Update("turn_seq", session.TurnSeq).Error; err != nil {
+			return err
+		}
 		binding = requestSessionBinding{SessionID: sessionID, Turn: int(session.TurnSeq), TurnSeq: session.TurnSeq, Source: source}
 		return nil
 	})
@@ -339,9 +363,13 @@ func inferRequestSessionPrefix(ctx context.Context, raw *common.RequestContentRa
 	for index, hash := range segmentHashes {
 		prefixHasher.Write([]byte(hash))
 		prefixHasher.Write([]byte{0})
-		if index < len(segmentHashes)-1 { prefixDigests = append(prefixDigests, hex.EncodeToString(prefixHasher.Sum(nil))) }
+		if index < len(segmentHashes)-1 {
+			prefixDigests = append(prefixDigests, hex.EncodeToString(prefixHasher.Sum(nil)))
+		}
 	}
-	if len(prefixDigests) == 0 { return "", false, nil }
+	if len(prefixDigests) == 0 {
+		return "", false, nil
+	}
 	if err := requestContentStore(LOG_DB, ctx).
 		Select("ref", "session_id", "segment_count", "turn_seq").
 		Where("user_id = ? AND token_id = ? AND prefix_digest IN ? AND segment_count > 0 AND segment_count < ?",
@@ -392,6 +420,7 @@ func inferRequestSessionPrefix(ctx context.Context, raw *common.RequestContentRa
 	}
 	return matched, true, nil
 }
+
 // manifestSegmentHashes returns the ordered chunk hashes of a manifest. With the
 // shared extractor every message is its own chunk, so this is the segment list.
 func manifestSegmentHashes(ctx context.Context, ref string) ([]string, error) {
@@ -475,6 +504,7 @@ func consumeRequestPendingResponse(ctx context.Context, manifest *LogRequestMani
 	return DB.WithContext(ctx).Where("ref = ? AND response_id = ?", pending.Ref, pending.ResponseID).
 		Delete(&LogRequestPendingResponseRef{}).Error
 }
+
 // RecoverPendingRequestResponseIDs attaches pending response ids whose manifest
 // has since been written. A pending row for a request that was never captured is
 // bounded by retention.
@@ -537,17 +567,17 @@ type RequestReviewClaim struct {
 // RequestReviewLease is what a successful claim grants. Renewing or advancing
 // requires the exact token, and an expired token can never be revived.
 type RequestReviewLease struct {
-	OperationID string
-	SessionID   string
-	Consumer    string
-	Token       string
-	UserID      int
-	TokenID     int
-	TurnSeq     int64
-	Turn        int
-	ExpiresAt   int64
+	OperationID  string
+	SessionID    string
+	Consumer     string
+	Token        string
+	UserID       int
+	TokenID      int
+	TurnSeq      int64
+	Turn         int
+	ExpiresAt    int64
 	MessageIndex int
-	MessageHash string
+	MessageHash  string
 }
 
 // RequestReviewPosition is the position a successful advance commits.
@@ -606,16 +636,16 @@ func requestContentDBTime(ctx context.Context) (int64, error) {
 // the only value AdvanceRequestReviewTx and RenewRequestReview accept, so a
 // worker cannot advance a position it does not currently own.
 type RequestReviewFence struct {
-	OperationID string
+	OperationID     string
 	UserID, TokenID int
-	MessageIndex int
-	MessageHash string
-	SessionID string
-	Consumer  string
-	Token     string
-	TurnSeq   int64
-	Turn      int
-	Until     int64
+	MessageIndex    int
+	MessageHash     string
+	SessionID       string
+	Consumer        string
+	Token           string
+	TurnSeq         int64
+	Turn            int
+	Until           int64
 }
 
 // Fence returns the fence described by a lease.
@@ -726,10 +756,11 @@ func ClaimRequestReviewTx(tx *gorm.DB, claim RequestReviewClaim) (RequestReviewL
 	return RequestReviewLease{
 		OperationID: operationID, SessionID: claim.SessionID, Consumer: claim.Consumer, Token: token,
 		UserID: claim.UserID, TokenID: claim.TokenID, TurnSeq: claim.TurnSeq, Turn: claim.Turn,
-		ExpiresAt: now + requestReviewClaimTTL,
+		ExpiresAt:    now + requestReviewClaimTTL,
 		MessageIndex: claim.MessageIndex, MessageHash: claim.MessageHash,
 	}, true, nil
 }
+
 // ClaimRequestReview is ClaimRequestReviewTx in its own short transaction.
 func ClaimRequestReview(ctx context.Context, claim RequestReviewClaim) (RequestReviewLease, bool, error) {
 	if DB == nil {
@@ -861,7 +892,9 @@ func ReleaseRequestReview(ctx context.Context, lease RequestReviewLease) error {
 	fence := lease.Fence()
 	return DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		now, err := requestContentDBTimeTx(tx)
-		if err != nil { return err }
+		if err != nil {
+			return err
+		}
 		return tx.Model(&LogRequestReviewCursor{}).
 			Where("session_id = ? AND consumer = ? AND claim_token = ? AND claim_until > ?", fence.SessionID, fence.Consumer, fence.Token, now).
 			Where("user_id = ? AND token_id = ? AND operation_id = ?", fence.UserID, fence.TokenID, fence.OperationID).
@@ -871,6 +904,7 @@ func ReleaseRequestReview(ctx context.Context, lease RequestReviewLease) error {
 				"target_turn_seq": 0, "target_turn": 0, "target_message_index": -1, "target_message_hash": ""}).Error
 	})
 }
+
 // GetRequestReviewCursor returns the stored position and operation id for one
 // (session, consumer). Callers compare OperationID with their pending operation
 // before claiming, so a completed operation is never reviewed again.
@@ -977,5 +1011,5 @@ func linkRequestResponseID(ctx context.Context, manifest *LogRequestManifest, re
 
 var (
 	errRequestContentNotClaimed = errors.New("request content review position is already claimed")
-	errRequestContentBinding      = errors.New("request content binding is unavailable")
+	errRequestContentBinding    = errors.New("request content binding is unavailable")
 )

@@ -5,8 +5,8 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/base64"
-	"encoding/hex"
 	"encoding/binary"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -16,8 +16,8 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/klauspost/compress/zstd"
 	"github.com/QuantumNous/new-api/common"
+	"github.com/klauspost/compress/zstd"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
@@ -73,7 +73,7 @@ type LogRequestManifest struct {
 	TokenID     int
 	SessionID   string `gorm:"type:varchar(191);index"`
 	Turn        int
-	TurnSeq     int64 `gorm:"index"`
+	TurnSeq     int64  `gorm:"index"`
 	BodySHA256  string `gorm:"type:varchar(64)"`
 	TotalBytes  int64
 	StoredBytes int64
@@ -101,32 +101,34 @@ type LogRequestChunkRef struct {
 // log link before enqueueing. A restart or full marker queue cannot erase it.
 // It contains identities only; dropped captures never retain message text.
 type LogRequestRawPending struct {
-	Ref string `gorm:"type:varchar(64);primaryKey"`
-	RequestID string `gorm:"type:varchar(64)"`
-	UserID, TokenID int
-	TotalBytes int64
-	BodySHA256 string `gorm:"type:varchar(64)"`
+	Ref                string `gorm:"type:varchar(64);primaryKey"`
+	RequestID          string `gorm:"type:varchar(64)"`
+	UserID, TokenID    int
+	TotalBytes         int64
+	BodySHA256         string `gorm:"type:varchar(64)"`
 	ExplicitSessionKey string `gorm:"type:varchar(191)"`
 	PreviousResponseID string `gorm:"type:varchar(191)"`
-	CreatedAt int64 `gorm:"index"`
-	AvailableAt int64 `gorm:"index"`
+	CreatedAt          int64  `gorm:"index"`
+	AvailableAt        int64  `gorm:"index"`
 }
 
 // The short primary-db gate coordinates writer registration with GC across
 // nodes. Writers hold independent expiring rows, never a chunk refcount lock.
 type LogRequestBlobMaintenance struct {
-	ID int `gorm:"primaryKey;autoIncrement:false"`
-	Token string `gorm:"type:varchar(64)"`
+	ID         int    `gorm:"primaryKey;autoIncrement:false"`
+	Token      string `gorm:"type:varchar(64)"`
 	LeaseUntil int64
 }
 
 type LogRequestBlobWriter struct {
-	Token string `gorm:"type:varchar(64);primaryKey"`
-	LeaseUntil int64 `gorm:"index"`
+	Token      string `gorm:"type:varchar(64);primaryKey"`
+	LeaseUntil int64  `gorm:"index"`
 }
 
 func acquireRequestBlobGate(ctx context.Context, collecting bool) (string, error) {
-	if DB == nil { return "", errRequestContentNoStore }
+	if DB == nil {
+		return "", errRequestContentNoStore
+	}
 	token := common.GetUUID()
 	ticker := time.NewTicker(10 * time.Millisecond)
 	defer ticker.Stop()
@@ -134,27 +136,55 @@ func acquireRequestBlobGate(ctx context.Context, collecting bool) (string, error
 		acquired := false
 		err := DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 			gate := LogRequestBlobMaintenance{ID: 1}
-			if err := tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&gate).Error; err != nil { return err }
-			if common.UsingMainDatabase(common.DatabaseTypeSQLite) {
-				if err := tx.Model(&gate).UpdateColumn("token", gorm.Expr("token")).Error; err != nil { return err }
+			if err := tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&gate).Error; err != nil {
+				return err
 			}
-			if err := lockForUpdate(tx).Where("id = ?", 1).Take(&gate).Error; err != nil { return err }
+			if common.UsingMainDatabase(common.DatabaseTypeSQLite) {
+				if err := tx.Model(&gate).UpdateColumn("token", gorm.Expr("token")).Error; err != nil {
+					return err
+				}
+			}
+			if err := lockForUpdate(tx).Where("id = ?", 1).Take(&gate).Error; err != nil {
+				return err
+			}
 			now, err := requestContentDBTimeTx(tx)
-			if err != nil { return err }
-			if gate.LeaseUntil > now { return nil }
+			if err != nil {
+				return err
+			}
+			if gate.LeaseUntil > now {
+				return nil
+			}
 			if collecting {
 				var writers int64
-				if err := tx.Model(&LogRequestBlobWriter{}).Where("lease_until > ?", now).Count(&writers).Error; err != nil { return err }
-				if writers > 0 { return nil }
-				if err := tx.Model(&gate).Updates(map[string]any{"token": token, "lease_until": now + 60}).Error; err != nil { return err }
-			} else if err := tx.Create(&LogRequestBlobWriter{Token: token, LeaseUntil: now + 60}).Error; err != nil { return err }
+				if err := tx.Model(&LogRequestBlobWriter{}).Where("lease_until > ?", now).Count(&writers).Error; err != nil {
+					return err
+				}
+				if writers > 0 {
+					return nil
+				}
+				if err := tx.Model(&gate).Updates(map[string]any{"token": token, "lease_until": now + 60}).Error; err != nil {
+					return err
+				}
+			} else if err := tx.Create(&LogRequestBlobWriter{Token: token, LeaseUntil: now + 60}).Error; err != nil {
+				return err
+			}
 			acquired = true
 			return nil
 		})
-		if err != nil { return "", err }
-		if acquired { return token, nil }
-		if collecting { return "", nil }
-		select { case <-ctx.Done(): return "", ctx.Err(); case <-ticker.C: }
+		if err != nil {
+			return "", err
+		}
+		if acquired {
+			return token, nil
+		}
+		if collecting {
+			return "", nil
+		}
+		select {
+		case <-ctx.Done():
+			return "", ctx.Err()
+		case <-ticker.C:
+		}
 	}
 }
 
@@ -164,7 +194,9 @@ func releaseRequestBlobGate(token string, collecting bool) {
 	if collecting {
 		_ = DB.WithContext(ctx).Model(&LogRequestBlobMaintenance{}).Where("id = ? AND token = ?", 1, token).
 			Updates(map[string]any{"token": "", "lease_until": 0}).Error
-	} else { _ = DB.WithContext(ctx).Where("token = ?", token).Delete(&LogRequestBlobWriter{}).Error }
+	} else {
+		_ = DB.WithContext(ctx).Where("token = ?", token).Delete(&LogRequestBlobWriter{}).Error
+	}
 }
 
 // ManifestItem is one slice of the body. Kind "l" reads Len bytes from the
@@ -359,10 +391,14 @@ func buildRequestContentManifest(ctx context.Context, raw *common.RequestContent
 			return nil, nil, nil, errRequestContentStorage
 		}
 		segmentJSON, err := common.Marshal(raw.Segments)
-		if err != nil { return nil, nil, nil, errRequestContentStorage }
+		if err != nil {
+			return nil, nil, nil, errRequestContentStorage
+		}
 		manifest.Segments = LogRequestPayload(segmentJSON)
 		result, chunks, hashes, err := buildWholeBodyManifest(manifest, data)
-		if err != nil { return nil, nil, nil, err }
+		if err != nil {
+			return nil, nil, nil, err
+		}
 		return result, chunks, hashes, nil
 	}
 
@@ -418,7 +454,9 @@ func buildRequestContentManifest(ctx context.Context, raw *common.RequestContent
 	literalsPayload, literalsStored := encodeRequestContentField(requestManifestLiteralsPrefix, literals)
 	manifest.Items, manifest.Literals = itemsPayload, literalsPayload
 	segmentJSON, err := common.Marshal(raw.Segments)
-	if err != nil { return nil, nil, nil, errRequestContentStorage }
+	if err != nil {
+		return nil, nil, nil, errRequestContentStorage
+	}
 	manifest.Segments = LogRequestPayload(segmentJSON)
 	// A manifest's own bytes are its item list plus its literal buffer. Chunks
 	// are counted once per distinct hash by capacity, so a shared history or a
@@ -596,9 +634,15 @@ func loadRequestContentBody(ctx context.Context, db *gorm.DB, manifest *LogReque
 func deleteRequestContentManifest(db *gorm.DB, ref string) (bool, error) {
 	if common.UsingLogDatabase(common.DatabaseTypeClickHouse) {
 		var count int64
-		if err := db.Model(&LogRequestManifest{}).Where("ref = ?", ref).Count(&count).Error; err != nil { return false, err }
-		if err := db.Exec("ALTER TABLE log_request_chunk_refs DELETE WHERE ref = ? SETTINGS mutations_sync = 1", ref).Error; err != nil { return false, err }
-		if err := db.Exec("ALTER TABLE log_request_manifests DELETE WHERE ref = ? SETTINGS mutations_sync = 1", ref).Error; err != nil { return false, err }
+		if err := db.Model(&LogRequestManifest{}).Where("ref = ?", ref).Count(&count).Error; err != nil {
+			return false, err
+		}
+		if err := db.Exec("ALTER TABLE log_request_chunk_refs DELETE WHERE ref = ? SETTINGS mutations_sync = 1", ref).Error; err != nil {
+			return false, err
+		}
+		if err := db.Exec("ALTER TABLE log_request_manifests DELETE WHERE ref = ? SETTINGS mutations_sync = 1", ref).Error; err != nil {
+			return false, err
+		}
 		return count > 0, nil
 	}
 	if err := db.Where("ref = ?", ref).Delete(&LogRequestChunkRef{}).Error; err != nil {
@@ -618,8 +662,12 @@ func CollectOrphanRequestContentBlobs(ctx context.Context, now int64, limit int)
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	token, err := acquireRequestBlobGate(ctx, true)
-	if err != nil { return err }
-	if token == "" { return nil }
+	if err != nil {
+		return err
+	}
+	if token == "" {
+		return nil
+	}
 	defer releaseRequestBlobGate(token, true)
 	if limit <= 0 || limit > requestBlobSweepBatch {
 		limit = requestBlobSweepBatch
@@ -777,6 +825,7 @@ func WriteLogRequestRaw(ctx context.Context, ref string, w io.Writer) (int64, st
 	}
 	return written, manifest.BodySHA256, nil
 }
+
 // authorizedRequestContentManifest authorizes a raw read from metadata only. It
 // deliberately does not call GetLogRequestDetail: that would reconstruct the
 // entire payload, and the caller would then reconstruct it a second time to
@@ -792,7 +841,9 @@ func authorizedRequestContentManifest(ctx context.Context, ref string) (*LogRequ
 	if err != nil {
 		return nil, errRequestContentStorage
 	}
-	if manifest.Status == "dropped" { return nil, gorm.ErrRecordNotFound }
+	if manifest.Status == "dropped" {
+		return nil, gorm.ErrRecordNotFound
+	}
 	return manifest, nil
 }
 
@@ -807,10 +858,16 @@ func GetLogRequestDetailByRequestID(ctx context.Context, requestID string, userI
 	defer cancel()
 	var rows []LogRequestDetail
 	if err := requestContentStore(LOG_DB, ctx).Where("request_id = ? AND user_id = ?", requestID, userID).
-		Order("created_at desc, ref desc").Limit(100).Find(&rows).Error; err != nil { return nil, err }
+		Order("created_at desc, ref desc").Limit(100).Find(&rows).Error; err != nil {
+		return nil, err
+	}
 	for _, row := range rows {
-		if row.RequestID != requestID { continue }
-		if detail, err := GetLogRequestDetail(ctx, row.Ref); err == nil { return detail, nil }
+		if row.RequestID != requestID {
+			continue
+		}
+		if detail, err := GetLogRequestDetail(ctx, row.Ref); err == nil {
+			return detail, nil
+		}
 	}
 	return nil, gorm.ErrRecordNotFound
 }
@@ -822,28 +879,45 @@ func ResolveLogRequestScope(ctx context.Context, ref string) (*LogRequestDetail,
 }
 
 func ResolveLogRequestIDScope(ctx context.Context, requestID string, scope LogUserScope, operator int) (*LogRequestDetail, error) {
-	if LOG_DB == nil || requestID == "" || operator <= 0 { return nil, gorm.ErrRecordNotFound }
+	if LOG_DB == nil || requestID == "" || operator <= 0 {
+		return nil, gorm.ErrRecordNotFound
+	}
 	query := requestContentStore(LOG_DB, ctx).Where("request_id = ?", requestID)
 	switch scope {
-	case LogUserScopeSelf: query = query.Where("user_id = ?", operator)
-	case LogUserScopeOthers: query = query.Where("user_id <> ?", operator)
+	case LogUserScopeSelf:
+		query = query.Where("user_id = ?", operator)
+	case LogUserScopeOthers:
+		query = query.Where("user_id <> ?", operator)
 	case LogUserScopeAll:
-	default: return nil, gorm.ErrRecordNotFound
+	default:
+		return nil, gorm.ErrRecordNotFound
 	}
 	var rows []LogRequestDetail
-	if err := query.Order("created_at desc, ref desc").Limit(100).Find(&rows).Error; err != nil { return nil, errRequestContentStorage }
+	if err := query.Order("created_at desc, ref desc").Limit(100).Find(&rows).Error; err != nil {
+		return nil, errRequestContentStorage
+	}
 	for _, row := range rows {
-		if row.RequestID != requestID { continue }
-		if detail, err := getAuthorizedRequestContentRun(ctx, row.Ref); err == nil { return detail, nil }
+		if row.RequestID != requestID {
+			continue
+		}
+		if detail, err := getAuthorizedRequestContentRun(ctx, row.Ref); err == nil {
+			return detail, nil
+		}
 	}
 	return nil, gorm.ErrRecordNotFound
 }
 
 func GetRequestTurn(ctx context.Context, sessionID string, turn, userID, tokenID int) (*LogRequestDetail, error) {
-	if LOG_DB == nil || sessionID == "" || turn <= 0 || userID <= 0 || tokenID < 0 { return nil, gorm.ErrRecordNotFound }
+	if LOG_DB == nil || sessionID == "" || turn <= 0 || userID <= 0 || tokenID < 0 {
+		return nil, gorm.ErrRecordNotFound
+	}
 	var manifest LogRequestManifest
-	if err := requestContentStore(LOG_DB, ctx).Where("session_id = ? AND turn = ? AND user_id = ? AND token_id = ?", sessionID, turn, userID, tokenID).Order("created_at desc, ref desc").Take(&manifest).Error; err != nil { return nil, err }
-	if manifest.Status == "dropped" { return nil, gorm.ErrRecordNotFound }
+	if err := requestContentStore(LOG_DB, ctx).Where("session_id = ? AND turn = ? AND user_id = ? AND token_id = ?", sessionID, turn, userID, tokenID).Order("created_at desc, ref desc").Take(&manifest).Error; err != nil {
+		return nil, err
+	}
+	if manifest.Status == "dropped" {
+		return nil, gorm.ErrRecordNotFound
+	}
 	return GetLogRequestDetail(ctx, manifest.Ref)
 }
 
@@ -851,48 +925,54 @@ func GetRequestTurn(ctx context.Context, sessionID string, turn, userID, tokenID
 // Body access remains a separate, explicitly authorized GetRequestTurn call.
 func GetRequestSessionTurn(ctx context.Context, sessionID string, turn, userID, tokenID int) (*RequestSessionTurn, error) {
 	window, err := ReadRequestSession(ctx, sessionID, SessionReadOptions{UserID: userID, TokenID: tokenID, Direction: "forward",
-		AfterTurnSeq: int64(turn)-1, BeforeTurnSeq: int64(turn)+1, Limit: 1})
-	if err != nil { return nil, err }
-	if len(window.Turns) != 1 || window.Turns[0].Turn != turn { return nil, gorm.ErrRecordNotFound }
+		AfterTurnSeq: int64(turn) - 1, BeforeTurnSeq: int64(turn) + 1, Limit: 1})
+	if err != nil {
+		return nil, err
+	}
+	if len(window.Turns) != 1 || window.Turns[0].Turn != turn {
+		return nil, gorm.ErrRecordNotFound
+	}
 	return &window.Turns[0], nil
 }
 
 // SessionReadOptions is always populated from the authorized session row by the
 // HTTP layer; its tenant fields are mandatory on every query.
 type SessionReadOptions struct {
-	UserID, TokenID int
-	Direction string
+	UserID, TokenID             int
+	Direction                   string
 	AfterTurnSeq, BeforeTurnSeq int64
-	Limit, ContextTurns int
+	Limit, ContextTurns         int
 }
 
 type RequestSessionMessage struct {
-	Index int `json:"index"`
-	Role string `json:"role"`
-	RawSHA256 string `json:"raw_sha256"`
+	Index       int    `json:"index"`
+	Role        string `json:"role"`
+	RawSHA256   string `json:"raw_sha256"`
 	CanonSHA256 string `json:"canon_sha256"`
-	Bytes int `json:"bytes"`
-	Reused bool `json:"reused"`
+	Bytes       int    `json:"bytes"`
+	Reused      bool   `json:"reused"`
 }
 
 type RequestSessionTurn struct {
-	Turn int `json:"turn"`
-	TurnSeq int64 `json:"turn_seq"`
-	RequestID string `json:"request_id"`
-	Ref string `json:"ref"`
-	CreatedAt int64 `json:"created_at"`
-	Status string `json:"status"`
-	TotalBytes int64 `json:"total_bytes"`
-	BodySHA256 string `json:"body_sha256"`
-	Messages []RequestSessionMessage `json:"messages"`
-	Findings []any `json:"findings"`
+	Turn       int                     `json:"turn"`
+	TurnSeq    int64                   `json:"turn_seq"`
+	RequestID  string                  `json:"request_id"`
+	Ref        string                  `json:"ref"`
+	CreatedAt  int64                   `json:"created_at"`
+	Status     string                  `json:"status"`
+	TotalBytes int64                   `json:"total_bytes"`
+	BodySHA256 string                  `json:"body_sha256"`
+	Messages   []RequestSessionMessage `json:"messages"`
+	Findings   []any                   `json:"findings"`
 }
 
 type SessionWindow struct {
-	Turns []RequestSessionTurn `json:"turns"`
-	NextCursor string `json:"next_cursor"`
-	HasMore bool `json:"has_more"`
-	Context struct { Turns []RequestSessionTurn `json:"turns"` } `json:"context"`
+	Turns      []RequestSessionTurn `json:"turns"`
+	NextCursor string               `json:"next_cursor"`
+	HasMore    bool                 `json:"has_more"`
+	Context    struct {
+		Turns []RequestSessionTurn `json:"turns"`
+	} `json:"context"`
 }
 
 func encodeRequestSessionCursor(sessionID string, seq int64, turn int) string {
@@ -906,20 +986,34 @@ func encodeRequestSessionCursor(sessionID string, seq int64, turn int) string {
 
 func DecodeRequestSessionCursor(cursor, sessionID string) (int64, int, error) {
 	data, err := base64.RawURLEncoding.DecodeString(cursor)
-	if err != nil || len(data) < 16 { return 0, 0, gorm.ErrRecordNotFound }
+	if err != nil || len(data) < 16 {
+		return 0, 0, gorm.ErrRecordNotFound
+	}
 	sessionLength := int(binary.BigEndian.Uint32(data[:4]))
-	if sessionLength <= 0 || sessionLength != len(data)-16 || string(data[4:4+sessionLength]) != sessionID { return 0, 0, gorm.ErrRecordNotFound }
-	seq := int64(binary.BigEndian.Uint64(data[4+sessionLength:12+sessionLength]))
+	if sessionLength <= 0 || sessionLength != len(data)-16 || string(data[4:4+sessionLength]) != sessionID {
+		return 0, 0, gorm.ErrRecordNotFound
+	}
+	seq := int64(binary.BigEndian.Uint64(data[4+sessionLength : 12+sessionLength]))
 	turn := int(binary.BigEndian.Uint32(data[12+sessionLength:]))
-	if seq <= 0 || turn <= 0 { return 0, 0, gorm.ErrRecordNotFound }
+	if seq <= 0 || turn <= 0 {
+		return 0, 0, gorm.ErrRecordNotFound
+	}
 	return seq, turn, nil
 }
 
 func ReadRequestSession(ctx context.Context, sessionID string, opts SessionReadOptions) (*SessionWindow, error) {
-	if LOG_DB == nil || sessionID == "" || opts.UserID <= 0 || opts.TokenID < 0 { return nil, gorm.ErrRecordNotFound }
-	if opts.Limit < 1 || opts.Limit > 100 { opts.Limit = 50 }
-	if opts.ContextTurns < 0 || opts.ContextTurns > 50 { opts.ContextTurns = 0 }
-	if opts.Direction != "forward" { opts.Direction = "back" }
+	if LOG_DB == nil || sessionID == "" || opts.UserID <= 0 || opts.TokenID < 0 {
+		return nil, gorm.ErrRecordNotFound
+	}
+	if opts.Limit < 1 || opts.Limit > 100 {
+		opts.Limit = 50
+	}
+	if opts.ContextTurns < 0 || opts.ContextTurns > 50 {
+		opts.ContextTurns = 0
+	}
+	if opts.Direction != "forward" {
+		opts.Direction = "back"
+	}
 	query := requestContentStore(LOG_DB, ctx).Model(&LogRequestManifest{}).
 		Where("session_id = ? AND user_id = ? AND token_id = ?", sessionID, opts.UserID, opts.TokenID)
 	// Several capture refs may be retries of one request/turn. Return its newest
@@ -929,35 +1023,57 @@ func ReadRequestSession(ctx context.Context, sessionID string, opts SessionReadO
 		AND newer.token_id = log_request_manifests.token_id AND newer.turn_seq = log_request_manifests.turn_seq
 		AND (newer.created_at > log_request_manifests.created_at OR
 		(newer.created_at = log_request_manifests.created_at AND newer.ref > log_request_manifests.ref)))`)
-	if opts.AfterTurnSeq > 0 { query = query.Where("turn_seq > ?", opts.AfterTurnSeq) }
-	if opts.BeforeTurnSeq > 0 { query = query.Where("turn_seq < ?", opts.BeforeTurnSeq) }
+	if opts.AfterTurnSeq > 0 {
+		query = query.Where("turn_seq > ?", opts.AfterTurnSeq)
+	}
+	if opts.BeforeTurnSeq > 0 {
+		query = query.Where("turn_seq < ?", opts.BeforeTurnSeq)
+	}
 	order := "turn_seq desc"
-	if opts.Direction == "forward" { order = "turn_seq asc" }
+	if opts.Direction == "forward" {
+		order = "turn_seq asc"
+	}
 	var rows []LogRequestManifest
-	if err := query.Order(order).Limit(opts.Limit+1).Find(&rows).Error; err != nil { return nil, errRequestContentStorage }
+	if err := query.Order(order).Limit(opts.Limit + 1).Find(&rows).Error; err != nil {
+		return nil, errRequestContentStorage
+	}
 	window := &SessionWindow{Turns: make([]RequestSessionTurn, 0, min(len(rows), opts.Limit))}
 	window.Context.Turns = []RequestSessionTurn{}
 	window.HasMore = len(rows) > opts.Limit
-	if window.HasMore { rows = rows[:opts.Limit] }
+	if window.HasMore {
+		rows = rows[:opts.Limit]
+	}
 	for _, manifest := range rows {
-		if manifest.SessionID != sessionID || manifest.UserID != opts.UserID || manifest.TokenID != opts.TokenID { continue }
+		if manifest.SessionID != sessionID || manifest.UserID != opts.UserID || manifest.TokenID != opts.TokenID {
+			continue
+		}
 		detail, err := getAuthorizedRequestContentRun(ctx, manifest.Ref)
 		if err != nil {
-			if errors.Is(err, gorm.ErrRecordNotFound) { continue }
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				continue
+			}
 			return nil, err
 		}
-		if detail.SessionID != sessionID || detail.UserID != opts.UserID || detail.TokenID != opts.TokenID { continue }
+		if detail.SessionID != sessionID || detail.UserID != opts.UserID || detail.TokenID != opts.TokenID {
+			continue
+		}
 		turn := RequestSessionTurn{Turn: manifest.Turn, TurnSeq: manifest.TurnSeq, RequestID: manifest.RequestID, Ref: manifest.Ref,
 			CreatedAt: manifest.CreatedAt, Status: manifest.Status, TotalBytes: manifest.TotalBytes, BodySHA256: manifest.BodySHA256,
 			Messages: []RequestSessionMessage{}, Findings: []any{}}
-		if detail.Status == common.RequestContentStatusInvalid { turn.Status = common.RequestContentStatusInvalid }
+		if detail.Status == common.RequestContentStatusInvalid {
+			turn.Status = common.RequestContentStatusInvalid
+		}
 		var segments []common.RequestContentSegment
 		if manifest.Status != "dropped" {
-			if len(manifest.Segments) != 0 && common.Unmarshal([]byte(manifest.Segments), &segments) != nil { return nil, errRequestContentStorage }
+			if len(manifest.Segments) != 0 && common.Unmarshal([]byte(manifest.Segments), &segments) != nil {
+				return nil, errRequestContentStorage
+			}
 			for _, segment := range segments {
-				if segment.End <= segment.Start || segment.Start < 0 || int64(segment.End) > manifest.TotalBytes { return nil, errRequestContentStorage }
+				if segment.End <= segment.Start || segment.Start < 0 || int64(segment.End) > manifest.TotalBytes {
+					return nil, errRequestContentStorage
+				}
 				message := RequestSessionMessage{Index: segment.Index, Role: segment.Role, RawSHA256: segment.RawSHA256,
-					CanonSHA256: segment.CanonSHA256, Bytes: segment.End-segment.Start}
+					CanonSHA256: segment.CanonSHA256, Bytes: segment.End - segment.Start}
 				message.Reused = requestContentChunkSeen(ctx, sessionID, opts.UserID, opts.TokenID, manifest.TurnSeq, segment.RawSHA256)
 				turn.Messages = append(turn.Messages, message)
 			}
@@ -976,7 +1092,9 @@ func ReadRequestSession(ctx context.Context, sessionID string, opts SessionReadO
 		contextOpts.BeforeTurnSeq = rows[0].TurnSeq
 		contextOpts.Limit = opts.ContextTurns
 		contextWindow, err := ReadRequestSession(ctx, sessionID, contextOpts)
-		if err != nil { return nil, err }
+		if err != nil {
+			return nil, err
+		}
 		window.Context.Turns = contextWindow.Turns
 		slices.Reverse(window.Context.Turns)
 	}
@@ -1082,18 +1200,18 @@ func compactRequestContentManifest(manifest *LogRequestManifest) (string, error)
 const requestRawQueueBytes = 32 << 20
 
 type requestRawWrite struct {
-	raw common.RequestContentRaw
-	body io.ReadCloser
+	raw   common.RequestContentRaw
+	body  io.ReadCloser
 	bytes int64
 }
 
 var requestRawWriter = struct {
 	sync.Mutex
-	queue chan requestRawWrite
-	bytes int64
-	active int
-	closing bool
-	done chan struct{}
+	queue    chan requestRawWrite
+	bytes    int64
+	active   int
+	closing  bool
+	done     chan struct{}
 	dropDone chan struct{}
 }{queue: make(chan requestRawWrite, 32), done: make(chan struct{}), dropDone: make(chan struct{})}
 
@@ -1109,11 +1227,17 @@ var startRequestRawWriter = sync.OnceFunc(func() {
 // enqueueRequestRaw never waits for the writer. Ownership is transferred once
 // through Source.Take; both rejection and worker completion close that lease.
 func enqueueRequestRaw(snapshot *common.RequestContentSnapshot) {
-	if snapshot == nil || snapshot.Raw == nil || snapshot.Raw.Source == nil { return }
+	if snapshot == nil || snapshot.Raw == nil || snapshot.Raw.Source == nil {
+		return
+	}
 	raw := *snapshot.Raw
-	if raw.TokenID < 0 { return }
+	if raw.TokenID < 0 {
+		return
+	}
 	body, size, ok := raw.Source.Take()
-	if !ok { return }
+	if !ok {
+		return
+	}
 	startRequestRawWriter()
 	requestRawWriter.Lock()
 	charge := size + int64(len(raw.Segments))*256 + 512
@@ -1122,23 +1246,36 @@ func enqueueRequestRaw(snapshot *common.RequestContentSnapshot) {
 		select {
 		case requestRawWriter.queue <- requestRawWrite{raw: raw, body: body, bytes: charge}:
 			requestRawWriter.bytes += charge
-		default: accepted = false
+		default:
+			accepted = false
 		}
 	}
 	requestRawWriter.Unlock()
-	if accepted { return }
+	if accepted {
+		return
+	}
 	_ = body.Close()
 	raw.Source = nil
 	raw.Segments = nil
 	requestRawWriter.Lock()
 	defer requestRawWriter.Unlock()
-	if requestRawWriter.closing { return }
+	if requestRawWriter.closing {
+		return
+	}
 	dropBytes := int64(512)
-	if dropBytes > requestRawQueueBytes { requestRawDropOverflow.Add(1); return }
+	if dropBytes > requestRawQueueBytes {
+		requestRawDropOverflow.Add(1)
+		return
+	}
 	for {
 		current := requestRawDropBytes.Load()
-		if current+dropBytes > requestRawQueueBytes { requestRawDropOverflow.Add(1); return }
-		if requestRawDropBytes.CompareAndSwap(current, current+dropBytes) { break }
+		if current+dropBytes > requestRawQueueBytes {
+			requestRawDropOverflow.Add(1)
+			return
+		}
+		if requestRawDropBytes.CompareAndSwap(current, current+dropBytes) {
+			break
+		}
 	}
 	select {
 	case requestRawDropQueue <- raw:
@@ -1149,15 +1286,21 @@ func enqueueRequestRaw(snapshot *common.RequestContentSnapshot) {
 }
 
 func markRequestRawDropped(ctx context.Context, raw *common.RequestContentRaw) error {
-	if raw == nil || DB == nil || LOG_DB == nil { return errRequestContentStorage }
+	if raw == nil || DB == nil || LOG_DB == nil {
+		return errRequestContentStorage
+	}
 	var existing LogRequestManifest
 	if err := requestContentStore(LOG_DB, ctx).Where("ref = ?", raw.Ref).Take(&existing).Error; err == nil {
 		return DB.WithContext(ctx).Where("ref = ?", raw.Ref).Delete(&LogRequestRawPending{}).Error
 	}
 	segmentHashes := make([]string, 0, len(raw.Segments))
-	for _, segment := range raw.Segments { segmentHashes = append(segmentHashes, segment.RawSHA256) }
+	for _, segment := range raw.Segments {
+		segmentHashes = append(segmentHashes, segment.RawSHA256)
+	}
 	binding, err := resolveRequestSession(ctx, raw, segmentHashes)
-	if err != nil { return err }
+	if err != nil {
+		return err
+	}
 	if err == nil {
 		segments := []byte("[]")
 		manifest := &LogRequestManifest{Ref: raw.Ref, RequestID: raw.RequestID, UserID: raw.UserID, TokenID: raw.TokenID,
@@ -1166,16 +1309,26 @@ func markRequestRawDropped(ctx context.Context, raw *common.RequestContentRaw) e
 			PrefixDigest: raw.PrefixDigest, Segments: LogRequestPayload(segments), StoredBytes: int64(len(segments))}
 		if common.UsingLogDatabase(common.DatabaseTypeClickHouse) {
 			var count int64
-			if err := requestContentStore(LOG_DB, ctx).Model(&LogRequestManifest{}).Where("ref = ?", raw.Ref).Count(&count).Error; err != nil { return err }
-			if count == 0 { if err := requestContentStore(LOG_DB, ctx).Create(manifest).Error; err != nil { return err } }
-		} else if err := requestContentStore(LOG_DB, ctx).Clauses(clause.OnConflict{DoNothing: true}).Create(manifest).Error; err != nil { return err }
+			if err := requestContentStore(LOG_DB, ctx).Model(&LogRequestManifest{}).Where("ref = ?", raw.Ref).Count(&count).Error; err != nil {
+				return err
+			}
+			if count == 0 {
+				if err := requestContentStore(LOG_DB, ctx).Create(manifest).Error; err != nil {
+					return err
+				}
+			}
+		} else if err := requestContentStore(LOG_DB, ctx).Clauses(clause.OnConflict{DoNothing: true}).Create(manifest).Error; err != nil {
+			return err
+		}
 	}
 	if common.UsingLogDatabase(common.DatabaseTypeClickHouse) {
 		err = requestContentStore(LOG_DB, ctx).Exec("ALTER TABLE log_request_details UPDATE storage_version = 3 WHERE ref = ? SETTINGS mutations_sync = 1", raw.Ref).Error
 	} else {
 		err = requestContentStore(LOG_DB, ctx).Model(&LogRequestDetail{}).Where("ref = ?", raw.Ref).Update("storage_version", 3).Error
 	}
-	if err != nil { return err }
+	if err != nil {
+		return err
+	}
 	markLogRequestCapacityDirty()
 	return DB.WithContext(ctx).Where("ref = ?", raw.Ref).Delete(&LogRequestRawPending{}).Error
 }
@@ -1204,8 +1357,17 @@ func ShutdownLogRequestRawWriter(ctx context.Context) error {
 		close(requestRawDropQueue)
 	}
 	requestRawWriter.Unlock()
-	select { case <-requestRawWriter.done: case <-ctx.Done(): return ctx.Err() }
-	select { case <-requestRawWriter.dropDone: return nil; case <-ctx.Done(): return ctx.Err() }
+	select {
+	case <-requestRawWriter.done:
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	select {
+	case <-requestRawWriter.dropDone:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 }
 
 func runRequestRawDropWriter() {
@@ -1221,30 +1383,48 @@ func runRequestRawDropWriter() {
 // RecoverPendingRequestRaw turns durable pre-enqueue markers into metadata-only
 // dropped turns. The marker's capture ref and identities survive process restarts.
 func RecoverPendingRequestRaw(ctx context.Context, limit int) error {
-	if DB == nil || LOG_DB == nil { return errRequestContentNoStore }
-	if limit <= 0 || limit > requestBlobSweepBatch { limit = requestBlobSweepBatch }
+	if DB == nil || LOG_DB == nil {
+		return errRequestContentNoStore
+	}
+	if limit <= 0 || limit > requestBlobSweepBatch {
+		limit = requestBlobSweepBatch
+	}
 	var pending []LogRequestRawPending
 	now, err := requestContentDBTime(ctx)
-	if err != nil { return err }
-	if err := DB.WithContext(ctx).Where("available_at < ?", now).Order("created_at").Limit(limit).Find(&pending).Error; err != nil { return errRequestContentStorage }
+	if err != nil {
+		return err
+	}
+	if err := DB.WithContext(ctx).Where("available_at < ?", now).Order("created_at").Limit(limit).Find(&pending).Error; err != nil {
+		return errRequestContentStorage
+	}
 	for _, row := range pending {
 		var protection LogRequestContentProtection
 		if err := DB.WithContext(ctx).Where("ref = ?", row.Ref).Take(&protection).Error; err != nil {
-			if errors.Is(err, gorm.ErrRecordNotFound) { continue }
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				continue
+			}
 			return errRequestContentStorage
 		}
-		if protection.WriterUntil > now { continue }
+		if protection.WriterUntil > now {
+			continue
+		}
 		var manifest LogRequestManifest
 		err := requestContentStore(LOG_DB, ctx).Select("ref", "status").Where("ref = ?", row.Ref).Take(&manifest).Error
 		if err == nil && manifest.Status != "dropped" {
-			if err := DB.WithContext(ctx).Where("ref = ?", row.Ref).Delete(&LogRequestRawPending{}).Error; err != nil { return errRequestContentStorage }
+			if err := DB.WithContext(ctx).Where("ref = ?", row.Ref).Delete(&LogRequestRawPending{}).Error; err != nil {
+				return errRequestContentStorage
+			}
 			continue
 		}
-		if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) { return errRequestContentStorage }
+		if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+			return errRequestContentStorage
+		}
 		raw := common.RequestContentRaw{Ref: row.Ref, RequestID: row.RequestID, UserID: row.UserID, TokenID: row.TokenID,
 			CreatedAt: row.CreatedAt, TotalBytes: row.TotalBytes, SHA256: row.BodySHA256,
 			ExplicitSessionKey: row.ExplicitSessionKey, PreviousResponseID: row.PreviousResponseID}
-		if err := markRequestRawDropped(ctx, &raw); err != nil { return err }
+		if err := markRequestRawDropped(ctx, &raw); err != nil {
+			return err
+		}
 	}
 	return nil
 }
@@ -1274,17 +1454,27 @@ func storeRequestRaw(ctx context.Context, raw *common.RequestContentRaw, body io
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	writerToken, err := acquireRequestBlobGate(ctx, false)
-	if err != nil { return err }
+	if err != nil {
+		return err
+	}
 	defer releaseRequestBlobGate(writerToken, false)
 	manifest, blobs, hashes, err := buildRequestContentManifest(ctx, raw, body)
-	if err != nil { return err }
+	if err != nil {
+		return err
+	}
 	binding, err := resolveRequestSession(ctx, raw, hashes)
-	if err != nil { return err }
+	if err != nil {
+		return err
+	}
 	manifest.SessionID, manifest.Turn, manifest.TurnSeq = binding.SessionID, binding.Turn, binding.TurnSeq
 	store := requestContentStore(LOG_DB, ctx)
 	var detail LogRequestDetail
-	if err := findRequestContentDetail(store, raw.Ref).Take(&detail).Error; err != nil { return err }
-	if detail.RequestID != raw.RequestID || detail.UserID != raw.UserID || detail.TokenID != raw.TokenID { return errRequestContentStorage }
+	if err := findRequestContentDetail(store, raw.Ref).Take(&detail).Error; err != nil {
+		return err
+	}
+	if detail.RequestID != raw.RequestID || detail.UserID != raw.UserID || detail.TokenID != raw.TokenID {
+		return errRequestContentStorage
+	}
 	status := common.RequestContentStatusRecorded
 	if detail.Status == common.RequestContentStatusInvalid {
 		// Readable invalid JSON still has an exact raw capture, while its legacy
@@ -1292,7 +1482,9 @@ func storeRequestRaw(ctx context.Context, raw *common.RequestContentRaw, body io
 		status = common.RequestContentStatusInvalid
 	}
 	write := func(tx *gorm.DB) error {
-		if err := writeRequestContentManifest(tx, manifest, blobs, hashes); err != nil { return err }
+		if err := writeRequestContentManifest(tx, manifest, blobs, hashes); err != nil {
+			return err
+		}
 		return tx.Model(&LogRequestDetail{}).Where("ref = ? AND request_id = ? AND user_id = ?", raw.Ref, raw.RequestID, raw.UserID).
 			Updates(map[string]any{"session_id": binding.SessionID, "turn": binding.Turn, "token_id": raw.TokenID, "truncated": false,
 				"body_sha256": raw.SHA256, "captured_bytes": raw.TotalBytes, "storage_version": 2, "payload": "", "status": status}).Error
@@ -1306,9 +1498,15 @@ func storeRequestRaw(ctx context.Context, raw *common.RequestContentRaw, body io
 				raw.TokenID, binding.SessionID, binding.Turn, raw.SHA256, raw.TotalBytes,
 				status, raw.Ref, raw.RequestID, raw.UserID).Error
 		}
-	} else { err = store.Transaction(write) }
-	if err != nil { return err }
-	if err := DB.WithContext(ctx).Where("ref = ?", raw.Ref).Delete(&LogRequestRawPending{}).Error; err != nil { return errRequestContentStorage }
+	} else {
+		err = store.Transaction(write)
+	}
+	if err != nil {
+		return err
+	}
+	if err := DB.WithContext(ctx).Where("ref = ?", raw.Ref).Delete(&LogRequestRawPending{}).Error; err != nil {
+		return errRequestContentStorage
+	}
 	markLogRequestCapacityDirty()
 	return consumeRequestPendingResponse(ctx, manifest)
 }

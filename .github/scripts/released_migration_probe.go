@@ -242,14 +242,14 @@ func main() {
 // requestContentMigrationTable records physical values, not candidate-only Go
 // types: the same probe must compile and seed the actual latest release.
 type requestContentMigrationTable struct {
-	Table   string                                      `json:"table"`
+	Table   string                                       `json:"table"`
 	Columns []requestErrorMonitorMigrationColumnSnapshot `json:"columns,omitempty"`
-	Primary []string                                    `json:"primary,omitempty"`
-	Indexes []string                                    `json:"indexes,omitempty"`
-	Engine  string                                      `json:"engine,omitempty"`
-	Sorting string                                      `json:"sorting,omitempty"`
-	Parts   string                                      `json:"parts,omitempty"`
-	CHCols  []string                                    `json:"clickhouse_columns,omitempty"`
+	Primary []string                                     `json:"primary,omitempty"`
+	Indexes []string                                     `json:"indexes,omitempty"`
+	Engine  string                                       `json:"engine,omitempty"`
+	Sorting string                                       `json:"sorting,omitempty"`
+	Parts   string                                       `json:"parts,omitempty"`
+	CHCols  []string                                     `json:"clickhouse_columns,omitempty"`
 	Rows    []map[string]*string                         `json:"rows"`
 }
 
@@ -430,20 +430,20 @@ func verifyRequestContentMigration(phase string, shared bool, logTables []string
 
 func assertRequestContentMigrationSchema(store requestContentMigrationStore) {
 	required := map[string][]string{
-		"log_request_content_protections": {"ref", "request_id", "user_id", "created_at", "holder_id", "generation", "phase", "lease_until", "writer_id", "writer_until", "checked_at", "task_id", "task_platform"},
-		"log_request_details": {"ref", "request_id", "user_id", "submit_node_name", "created_at", "status", "captured_bytes", "truncated", "payload", "token_id", "session_id", "turn", "storage_version", "body_sha256"},
-		"logs": {"id", "user_id", "token_id", "request_id", "created_at", "type", "other"},
-		"log_request_sessions": {"session_id", "user_id", "token_id", "turn_seq", "created_at", "updated_at"},
-		"log_request_attempts": {"request_key", "request_id", "user_id", "token_id", "session_id", "turn_seq", "created_at"},
-		"log_request_response_refs": {"response_id", "user_id", "token_id", "session_id", "turn_seq", "turn", "ref", "request_id", "created_at"},
+		"log_request_content_protections":   {"ref", "request_id", "user_id", "created_at", "holder_id", "generation", "phase", "lease_until", "writer_id", "writer_until", "checked_at", "task_id", "task_platform"},
+		"log_request_details":               {"ref", "request_id", "user_id", "submit_node_name", "created_at", "status", "captured_bytes", "truncated", "payload", "token_id", "session_id", "turn", "storage_version", "body_sha256"},
+		"logs":                              {"id", "user_id", "token_id", "request_id", "created_at", "type", "other"},
+		"log_request_sessions":              {"session_id", "user_id", "token_id", "turn_seq", "created_at", "updated_at"},
+		"log_request_attempts":              {"request_key", "request_id", "user_id", "token_id", "session_id", "turn_seq", "created_at"},
+		"log_request_response_refs":         {"response_id", "user_id", "token_id", "session_id", "turn_seq", "turn", "ref", "request_id", "created_at"},
 		"log_request_pending_response_refs": {"ref", "request_id", "response_id", "user_id", "token_id", "created_at"},
-		"log_request_review_cursors": {"session_id", "consumer", "user_id", "token_id", "operation_id", "turn_seq", "turn", "message_index", "message_hash", "claim_token", "claim_until", "target_turn_seq", "target_turn", "target_message_index", "target_message_hash", "updated_at"},
-		"log_request_raw_pendings": {"ref", "request_id", "user_id", "token_id", "total_bytes", "body_sha256", "explicit_session_key", "previous_response_id", "created_at", "available_at"},
-		"log_request_blob_maintenances": {"id", "token", "lease_until"},
-		"log_request_blob_writers": {"token", "lease_until"},
-		"log_request_blobs": {"hash", "codec", "raw_bytes", "stored_bytes", "created_at", "last_seen_at", "payload"},
-		"log_request_manifests": {"ref", "request_id", "user_id", "token_id", "session_id", "turn", "turn_seq", "body_sha256", "total_bytes", "stored_bytes", "status", "created_at", "segment_count", "prefix_digest", "literals", "items", "segments"},
-		"log_request_chunk_refs": {"ref", "hash", "seq"},
+		"log_request_review_cursors":        {"session_id", "consumer", "user_id", "token_id", "operation_id", "turn_seq", "turn", "message_index", "message_hash", "claim_token", "claim_until", "target_turn_seq", "target_turn", "target_message_index", "target_message_hash", "updated_at"},
+		"log_request_raw_pendings":          {"ref", "request_id", "user_id", "token_id", "total_bytes", "body_sha256", "explicit_session_key", "previous_response_id", "created_at", "available_at"},
+		"log_request_blob_maintenances":     {"id", "token", "lease_until"},
+		"log_request_blob_writers":          {"token", "lease_until"},
+		"log_request_blobs":                 {"hash", "codec", "raw_bytes", "stored_bytes", "created_at", "last_seen_at", "payload"},
+		"log_request_manifests":             {"ref", "request_id", "user_id", "token_id", "session_id", "turn", "turn_seq", "body_sha256", "total_bytes", "stored_bytes", "status", "created_at", "segment_count", "prefix_digest", "literals", "items", "segments"},
+		"log_request_chunk_refs":            {"ref", "hash", "seq"},
 	}
 	columns := required[store.table]
 	if len(columns) == 0 {
@@ -466,16 +466,16 @@ func assertRequestContentMigrationSchema(store requestContentMigrationStore) {
 		indexColumns[strings.Join(index.Columns(), ",")] = true
 	}
 	for _, key := range map[string][][]string{
-		"log_request_content_protections": {{"phase"}, {"lease_until"}, {"checked_at"}},
-		"log_request_details": {{"request_id"}, {"created_at"}, {"session_id"}},
-		"log_request_sessions": {{"user_id"}, {"token_id"}},
-		"log_request_attempts": {{"session_id"}, {"created_at"}},
-		"log_request_response_refs": {{"session_id"}, {"request_id"}, {"created_at"}},
+		"log_request_content_protections":   {{"phase"}, {"lease_until"}, {"checked_at"}},
+		"log_request_details":               {{"request_id"}, {"created_at"}, {"session_id"}},
+		"log_request_sessions":              {{"user_id"}, {"token_id"}},
+		"log_request_attempts":              {{"session_id"}, {"created_at"}},
+		"log_request_response_refs":         {{"session_id"}, {"request_id"}, {"created_at"}},
 		"log_request_pending_response_refs": {{"request_id"}, {"user_id"}, {"created_at"}},
-		"log_request_review_cursors": {{"operation_id"}, {"claim_until"}},
-		"log_request_raw_pendings": {{"created_at"}, {"available_at"}},
-		"log_request_blobs": {{"created_at"}, {"last_seen_at"}},
-		"log_request_manifests": {{"request_id"}, {"user_id"}, {"session_id"}, {"turn_seq"}, {"created_at"}, {"prefix_digest"}},
+		"log_request_review_cursors":        {{"operation_id"}, {"claim_until"}},
+		"log_request_raw_pendings":          {{"created_at"}, {"available_at"}},
+		"log_request_blobs":                 {{"created_at"}, {"last_seen_at"}},
+		"log_request_manifests":             {{"request_id"}, {"user_id"}, {"session_id"}, {"turn_seq"}, {"created_at"}, {"prefix_digest"}},
 	}[store.table] {
 		if !indexColumns[strings.Join(key, ",")] {
 			fail("request-content table %s is missing index on %v", store.table, key)
@@ -585,12 +585,12 @@ func seedRequestContentRawMigration() {
 	for i, tokenID := range []int{0, 29} {
 		ref := fmt.Sprintf("%032x", 0x720+i)
 		requestID := fmt.Sprintf("request-content-migration-raw-%d", tokenID)
-		sessionID := fmt.Sprintf("%x", sha256.Sum256([]byte("migration-session:" + strconv.Itoa(tokenID))))
-		operationID := fmt.Sprintf("%x", sha256.Sum256([]byte("migration-review:" + strconv.Itoa(tokenID))))
+		sessionID := fmt.Sprintf("%x", sha256.Sum256([]byte("migration-session:"+strconv.Itoa(tokenID))))
+		operationID := fmt.Sprintf("%x", sha256.Sum256([]byte("migration-review:"+strconv.Itoa(tokenID))))
 		createRequestContentMigrationRow(model.DB, "log_request_sessions", map[string]any{
 			"session_id": sessionID, "user_id": 41, "token_id": tokenID, "turn_seq": int64(1), "created_at": int64(1700000400), "updated_at": int64(1700000401)})
 		createRequestContentMigrationRow(model.DB, "log_request_attempts", map[string]any{
-			"request_key": fmt.Sprintf("%x", sha256.Sum256([]byte("migration-attempt:" + requestID))), "request_id": requestID,
+			"request_key": fmt.Sprintf("%x", sha256.Sum256([]byte("migration-attempt:"+requestID))), "request_id": requestID,
 			"session_id": sessionID, "user_id": 41, "token_id": tokenID, "turn_seq": int64(1), "created_at": int64(1700000400)})
 		createRequestContentMigrationRow(model.DB, "log_request_response_refs", map[string]any{
 			"response_id": "migration-shared-response", "user_id": 41, "token_id": tokenID, "session_id": sessionID,

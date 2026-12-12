@@ -237,7 +237,9 @@ func addClickHouseRequestDetailColumns() error {
 		`ALTER TABLE log_request_details ADD COLUMN IF NOT EXISTS storage_version Int64`,
 		`ALTER TABLE log_request_details ADD COLUMN IF NOT EXISTS body_sha256 String`,
 	} {
-		if err := LOG_DB.Exec(statement).Error; err != nil { return err }
+		if err := LOG_DB.Exec(statement).Error; err != nil {
+			return err
+		}
 	}
 	return nil
 }
@@ -308,7 +310,9 @@ func ensureRequestContentDetail(db *gorm.DB, snapshot *common.RequestContentSnap
 		}).Error
 	}
 	version := 0
-	if snapshot.Raw != nil { version = 3 } // pending/dropped until the async raw commit
+	if snapshot.Raw != nil {
+		version = 3
+	} // pending/dropped until the async raw commit
 	return db.Create(&LogRequestDetail{
 		Ref: snapshot.Ref, RequestID: snapshot.RequestID, UserID: snapshot.UserID,
 		SubmitNodeName: snapshot.SubmitNodeName, CreatedAt: snapshot.CreatedAt,
@@ -552,12 +556,16 @@ func writeProtectedRequestContent(ctx context.Context, snapshot *common.RequestC
 		if snapshot.Raw != nil {
 			raw := snapshot.Raw
 			now, err := requestContentDBTimeTx(work)
-			if err != nil { return err }
+			if err != nil {
+				return err
+			}
 			explicit, _ := validRequestSessionExplicit(raw.ExplicitSessionKey)
 			previous, _ := validRequestSessionExplicit(raw.PreviousResponseID)
 			pendingRaw := LogRequestRawPending{Ref: raw.Ref, RequestID: raw.RequestID, UserID: raw.UserID, TokenID: raw.TokenID,
 				TotalBytes: raw.TotalBytes, BodySHA256: raw.SHA256, ExplicitSessionKey: explicit, PreviousResponseID: previous, CreatedAt: raw.CreatedAt, AvailableAt: now + 1800}
-			if err := work.Clauses(clause.OnConflict{DoNothing: true}).Create(&pendingRaw).Error; err != nil { return err }
+			if err := work.Clauses(clause.OnConflict{DoNothing: true}).Create(&pendingRaw).Error; err != nil {
+				return err
+			}
 		}
 		if err := ctx.Err(); err != nil {
 			return err
@@ -850,11 +858,15 @@ func deleteRequestContentDetailRows(db *gorm.DB, ref string) (bool, error) {
 			}
 			return false, err
 		}
-		if _, err := deleteRequestContentManifest(db, ref); err != nil { return false, err }
+		if _, err := deleteRequestContentManifest(db, ref); err != nil {
+			return false, err
+		}
 		err := db.Exec("ALTER TABLE log_request_details DELETE WHERE ref = ? SETTINGS mutations_sync = 1", ref).Error
 		return err == nil, err
 	}
-	if _, err := deleteRequestContentManifest(db, ref); err != nil { return false, err }
+	if _, err := deleteRequestContentManifest(db, ref); err != nil {
+		return false, err
+	}
 	result := db.Where("ref = ?", ref).Delete(&LogRequestDetail{})
 	return result.RowsAffected > 0, result.Error
 }
@@ -956,8 +968,12 @@ func reclaimRequestContent(ctx context.Context, candidate *LogRequestContentProt
 			return nil
 		}
 		var pendingRaw int64
-		if err := tx.Model(&LogRequestRawPending{}).Where("ref = ?", locked.Ref).Count(&pendingRaw).Error; err != nil { return err }
-		if pendingRaw > 0 { return nil }
+		if err := tx.Model(&LogRequestRawPending{}).Where("ref = ?", locked.Ref).Count(&pendingRaw).Error; err != nil {
+			return err
+		}
+		if pendingRaw > 0 {
+			return nil
+		}
 		if recovering && locked.LeaseUntil >= common.GetTimestamp()-requestContentRecoveryGrace {
 			return nil
 		}
