@@ -2,13 +2,13 @@ package router
 
 import (
 	"bytes"
-	"io"
-	"mime/multipart"
 	"context"
 	"fmt"
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"io"
+	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -17,12 +17,14 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/i18n"
 	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/pkg/lmfp"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/service/authz"
 	settingConfig "github.com/QuantumNous/new-api/setting/config"
@@ -491,7 +493,9 @@ func (f *adminChannelSurfaceFixture) request(method, path, credential, body stri
 func TestAccountRoutesRequireUncachedLiveRootSessions(t *testing.T) {
 	previousGlobal, previousCritical := common.GlobalApiRateLimitEnable, common.CriticalRateLimitEnable
 	common.GlobalApiRateLimitEnable, common.CriticalRateLimitEnable = false, false
-	t.Cleanup(func() { common.GlobalApiRateLimitEnable, common.CriticalRateLimitEnable = previousGlobal, previousCritical })
+	t.Cleanup(func() {
+		common.GlobalApiRateLimitEnable, common.CriticalRateLimitEnable = previousGlobal, previousCritical
+	})
 	fixture := setupAdminChannelSurfaceFixture(t)
 	t.Setenv("CRYPTO_SECRET", "synthetic-route-account-key")
 	account, err := model.CreateAccount(t.Context(), model.AccountInput{
@@ -515,7 +519,7 @@ func TestAccountRoutesRequireUncachedLiveRootSessions(t *testing.T) {
 	for _, route := range routes {
 		for _, actor := range []struct {
 			name, credential string
-			status int
+			status           int
 		}{
 			{"anonymous", "", http.StatusUnauthorized},
 			{"ordinary user", fixture.ordinarySession, http.StatusForbidden},
@@ -556,7 +560,9 @@ func TestAccountRoutesRequireUncachedLiveRootSessions(t *testing.T) {
 func TestAccountCredentialFileRoutesDenyUnverifiedAndOversizedRequests(t *testing.T) {
 	previousGlobal, previousCritical := common.GlobalApiRateLimitEnable, common.CriticalRateLimitEnable
 	common.GlobalApiRateLimitEnable, common.CriticalRateLimitEnable = false, false
-	t.Cleanup(func() { common.GlobalApiRateLimitEnable, common.CriticalRateLimitEnable = previousGlobal, previousCritical })
+	t.Cleanup(func() {
+		common.GlobalApiRateLimitEnable, common.CriticalRateLimitEnable = previousGlobal, previousCritical
+	})
 	fixture := setupAdminChannelSurfaceFixture(t)
 	t.Setenv("CRYPTO_SECRET", "synthetic-credential-route-key")
 	root := &model.User{Username: "credential-route-root", Password: "password-placeholder", Role: common.RoleRootUser,
@@ -571,7 +577,10 @@ func TestAccountCredentialFileRoutesDenyUnverifiedAndOversizedRequests(t *testin
 		{http.MethodPost, "/api/account/import/credentials?source=cliproxy-auth-files"},
 		{http.MethodGet, "/api/account/export/credentials?source=cliproxy-auth-files&ids=1"},
 	} {
-		for _, actor := range []struct { name, credential string; status int }{
+		for _, actor := range []struct {
+			name, credential string
+			status           int
+		}{
 			{"anonymous", "", http.StatusUnauthorized},
 			{"ordinary user", fixture.ordinarySession, http.StatusForbidden},
 			{"non-root administrator", fixture.adminSession, http.StatusForbidden},
@@ -591,7 +600,10 @@ func TestAccountCredentialFileRoutesDenyUnverifiedAndOversizedRequests(t *testin
 	}
 	_, before, err := model.ListAccounts(t.Context(), model.AccountFilter{}, 0, 100)
 	require.NoError(t, err)
-	for _, scenario := range []struct { name, query, payload string; count, status int }{
+	for _, scenario := range []struct {
+		name, query, payload string
+		count, status        int
+	}{
 		{"missing source", "", `{"type":"codex","access_token":"synthetic-limit-secret"}`, 1, http.StatusBadRequest},
 		{"unknown source", "?source=unknown", `{"type":"codex","access_token":"synthetic-limit-secret"}`, 1, http.StatusBadRequest},
 		{"duplicate source", "?source=cliproxy-auth-files&source=codearts2api", `{}`, 1, http.StatusBadRequest},
@@ -831,6 +843,320 @@ func TestAdminChannelSurfaceAdmitsOnlyAuthorizedAdmins(t *testing.T) {
 		assert.Equal(t, http.StatusUnauthorized, response.Code, path)
 		assert.NotContains(t, response.Body.String(), "fixture-model", path)
 	}
+}
+
+// TestFingerprintManualReplyUsesExistingScorerWithoutPaidRequests exercises the
+// HTTP contract without referring to implementation symbols introduced later.
+// ASVS 5.0.0 V8.2.1, V8.2.2 and V8.3.1: existing role, operate scope and preview
+// ownership remain enforced by the real route and trusted service boundary.
+func TestFingerprintManualReplyUsesExistingScorerWithoutPaidRequests(t *testing.T) {
+	fixture := setupAdminChannelSurfaceFixture(t)
+	var upstreamCalls atomic.Int32
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		upstreamCalls.Add(1)
+		w.WriteHeader(http.StatusTeapot)
+	}))
+	t.Cleanup(upstream.Close)
+	require.NoError(t, fixture.database.Model(&model.Channel{}).Where("id = ?", fixture.channelId).Update("base_url", upstream.URL).Error)
+	otherChannel := &model.Channel{Name: "manual-other-channel", Type: constant.ChannelTypeOpenAI,
+		Key: "manual-other-fixture-key\nmanual-other-second-key", Models: "fixture-model", Group: "default", Status: common.ChannelStatusEnabled,
+		ChannelInfo: model.ChannelInfo{IsMultiKey: true, MultiKeySize: 2}}
+	require.NoError(t, otherChannel.Insert())
+	otherAdmin := &model.User{Username: "manual-other-admin", Password: "password-placeholder", Role: common.RoleAdminUser,
+		Status: common.UserStatusEnabled, Group: "default", AffCode: "manual-other-admin-aff", AuthVersion: 1}
+	require.NoError(t, fixture.database.Create(otherAdmin).Error)
+	otherBundle, err := service.CreateLoginSession(otherAdmin.Id, "password", "127.0.0.1", "manual-other-admin")
+	require.NoError(t, err)
+	operatePAT := createAdminSurfacePAT(t, fixture.adminId, authz.ChannelOperate)
+	basePath := "/api/channel/" + strconv.Itoa(fixture.channelId) + "/fingerprint"
+	previewResponse := fixture.request(http.MethodPost, basePath+"/preview", fixture.adminSession, `{"model":"fixture-model","count":3}`)
+	require.Equal(t, http.StatusOK, previewResponse.Code, previewResponse.Body.String())
+	var preview struct {
+		Success bool                       `json:"success"`
+		Data    service.FingerprintPreview `json:"data"`
+	}
+	require.NoError(t, common.Unmarshal(previewResponse.Body.Bytes(), &preview))
+	require.True(t, preview.Success, previewResponse.Body.String())
+	require.Len(t, preview.Data.Probes, 3)
+
+	var beforeUser model.User
+	var beforeChannel model.Channel
+	require.NoError(t, fixture.database.First(&beforeUser, fixture.adminId).Error)
+	require.NoError(t, fixture.database.First(&beforeChannel, fixture.channelId).Error)
+	var logsBefore, eventsBefore int64
+	require.NoError(t, fixture.database.Model(&model.Log{}).Where("channel_id = ? AND type = ?", fixture.channelId, model.LogTypeConsume).Count(&logsBefore).Error)
+	require.NoError(t, fixture.database.Model(&model.UsageEvent{}).Where("channel_id = ?", fixture.channelId).Count(&eventsBefore).Error)
+	payload := map[string]any{
+		"preview_id": preview.Data.PreviewID, "model": "fixture-model", "count": 3,
+		"probe_id": preview.Data.Probes[0].ID, "text": "300 7 298 9", "expected_revision": 0,
+	}
+	type manualEnvelope struct {
+		Success bool                   `json:"success"`
+		Message string                 `json:"message"`
+		Data    service.FingerprintJob `json:"data"`
+	}
+	var accepted manualEnvelope
+	expectedReplies := make([]lmfp.Reply, 0, len(preview.Data.Probes))
+	for index, sample := range preview.Data.Probes {
+		// An explicit model-shaped sequence exercises the pinned offline scorer;
+		// it is not randomness, a performance loop or an upstream response.
+		numbers := make([]string, sample.ExpectedCount)
+		for i := range numbers {
+			if i%2 == 0 {
+				numbers[i] = strconv.Itoa(300 - (i+index)%30)
+			} else {
+				numbers[i] = strconv.Itoa(5 + (i+index)%20)
+			}
+		}
+		text := strings.Join(numbers, " ")
+		require.LessOrEqual(t, utf8.RuneCountInString(text), 4096)
+		payload["probe_id"], payload["text"] = sample.ID, text
+		payload["expected_revision"] = index
+		encoded, err := common.Marshal(payload)
+		require.NoError(t, err)
+		response := fixture.request(http.MethodPost, basePath+"/reply", fixture.adminSession, string(encoded))
+		require.Equal(t, http.StatusOK, response.Code, "R39 manual replies must reach the authenticated local scorer: %s", response.Body.String())
+		require.NoError(t, common.Unmarshal(response.Body.Bytes(), &accepted))
+		require.True(t, accepted.Success, "R39 manual scoring must accept the original preview sample: %s", response.Body.String())
+		require.NotEmpty(t, accepted.Data.ID)
+		assert.Equal(t, fixture.channelId, accepted.Data.ChannelID)
+		assert.Equal(t, index+1, accepted.Data.Revision)
+		assert.Equal(t, 3, accepted.Data.RequestBudget)
+		assert.Equal(t, 24000, accepted.Data.TokenBudget)
+		assert.Zero(t, accepted.Data.RequestsUsed, "manual scoring must not dispatch a paid request")
+		assert.Zero(t, accepted.Data.TokensUsed, "manual text never becomes billable token usage")
+		require.Len(t, accepted.Data.Probes, 3)
+		assert.Equal(t, sample.Prompt, accepted.Data.Probes[index].Prompt)
+		assert.Equal(t, text, accepted.Data.Probes[index].Output)
+		assert.Equal(t, sample.ExpectedCount, accepted.Data.Probes[index].ParsedCount)
+		assert.Zero(t, accepted.Data.Probes[index].Attempt)
+		assert.Zero(t, upstreamCalls.Load(), "manual scoring must never invoke the configured provider")
+		expectedReplies = append(expectedReplies, lmfp.Reply{Text: text, ExpectedCount: sample.ExpectedCount})
+	}
+	detector, err := lmfp.Load(t.Context(), lmfp.Options{})
+	require.NoError(t, err)
+	expected, err := detector.Analyze(expectedReplies)
+	require.NoError(t, err)
+	require.NotNil(t, accepted.Data.Analysis)
+	assert.Equal(t, expected, accepted.Data.Analysis, "manual text must use the current scorer and retain its exact ranking semantics")
+	read := fixture.request(http.MethodGet, basePath+"/"+accepted.Data.ID, fixture.adminSession, "")
+	require.Equal(t, http.StatusOK, read.Code, read.Body.String())
+	var projected struct {
+		Success bool `json:"success"`
+		Data    struct {
+			Probes []struct {
+				ID     string `json:"id"`
+				Source string `json:"source"`
+				Output string `json:"output"`
+			} `json:"probes"`
+		} `json:"data"`
+	}
+	require.NoError(t, common.Unmarshal(read.Body.Bytes(), &projected))
+	require.True(t, projected.Success)
+	require.Len(t, projected.Data.Probes, 3)
+	for i, sample := range projected.Data.Probes {
+		assert.Equal(t, preview.Data.Probes[i].ID, sample.ID)
+		assert.Equal(t, "manual", sample.Source, "manual provenance must survive an authoritative reload")
+		assert.Equal(t, expectedReplies[i].Text, sample.Output)
+	}
+	restored := fixture.request(http.MethodGet, basePath+"/preview/"+preview.Data.PreviewID, fixture.adminSession, "")
+	require.Equal(t, http.StatusOK, restored.Code, restored.Body.String())
+	assert.Contains(t, restored.Body.String(), accepted.Data.ID, "reload recovers the original job without Start")
+	for _, credential := range []string{otherBundle.AccessToken, fixture.adminPAT, fixture.ordinarySession, ""} {
+		denied := fixture.request(http.MethodGet, basePath+"/preview/"+preview.Data.PreviewID, credential, "")
+		assert.NotContains(t, denied.Body.String(), expectedReplies[0].Text, "recovery cannot reveal another owner's evidence")
+	}
+	beforeRejected := read.Body.String()
+	for _, tc := range []struct {
+		name       string
+		credential string
+		path       string
+		change     map[string]any
+		status     int
+	}{
+		{name: "anonymous", status: http.StatusUnauthorized},
+		{name: "ordinary session", credential: fixture.ordinarySession, status: http.StatusForbidden},
+		{name: "read-only PAT", credential: fixture.adminPAT, status: http.StatusForbidden},
+		{name: "different owner", credential: otherBundle.AccessToken, status: http.StatusOK},
+		{name: "missing preview", credential: fixture.adminSession, change: map[string]any{"preview_id": ""}, status: http.StatusOK},
+		{name: "wrong sample", credential: fixture.adminSession, change: map[string]any{"probe_id": "other-sample"}, status: http.StatusOK},
+		{name: "wrong model", credential: fixture.adminSession, change: map[string]any{"model": "other-model"}, status: http.StatusOK},
+		{name: "wrong count", credential: fixture.adminSession, change: map[string]any{"count": 2}, status: http.StatusOK},
+		{name: "missing model", credential: fixture.adminSession, change: map[string]any{"model": ""}, status: http.StatusOK},
+		{name: "negative revision", credential: fixture.adminSession, change: map[string]any{"expected_revision": -1}, status: http.StatusOK},
+		{name: "future revision", credential: fixture.adminSession, change: map[string]any{"expected_revision": 99}, status: http.StatusOK},
+		{name: "other channel", credential: fixture.adminSession, path: "/api/channel/" + strconv.Itoa(otherChannel.Id) + "/fingerprint/reply", status: http.StatusOK},
+		{name: "stale evidence revision", credential: fixture.adminSession, change: map[string]any{"expected_revision": 1}, status: http.StatusOK},
+		{name: "missing evidence revision", credential: fixture.adminSession, change: map[string]any{"expected_revision": nil}, status: http.StatusOK},
+		{name: "NUL text", credential: fixture.adminSession, change: map[string]any{"text": "300\x00 8"}, status: http.StatusOK},
+		{name: "blank text", credential: fixture.adminSession, change: map[string]any{"text": " \n "}, status: http.StatusOK},
+		{name: "text over the retained bound", credential: fixture.adminSession, change: map[string]any{"text": strings.Repeat("界", 4097)}, status: http.StatusOK},
+		{name: "null text", credential: fixture.adminSession, change: map[string]any{"text": nil}, status: http.StatusOK},
+		{name: "nontext JSON", credential: fixture.adminSession, change: map[string]any{"text": 12}, status: http.StatusOK},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			input := map[string]any{
+				"preview_id": preview.Data.PreviewID, "model": "fixture-model", "count": 3,
+				"probe_id": preview.Data.Probes[0].ID, "text": "300 8 298 10", "expected_revision": accepted.Data.Revision,
+			}
+			for key, value := range tc.change {
+				input[key] = value
+			}
+			encoded, err := common.Marshal(input)
+			require.NoError(t, err)
+			path := tc.path
+			if path == "" {
+				path = basePath + "/reply"
+			}
+			response := fixture.request(http.MethodPost, path, tc.credential, string(encoded))
+			require.Equal(t, tc.status, response.Code, response.Body.String())
+			var rejected manualEnvelope
+			require.NoError(t, common.Unmarshal(response.Body.Bytes(), &rejected))
+			assert.False(t, rejected.Success, "invalid or unauthorized manual text must not mutate the evidence")
+			assert.Equal(t, beforeRejected, fixture.request(http.MethodGet, basePath+"/"+accepted.Data.ID, fixture.adminSession, "").Body.String())
+			assert.Zero(t, upstreamCalls.Load())
+		})
+	}
+	for _, malformed := range []string{`{`, `{"text":null}`, `{"text":"300 8"} {}`, `{"text":"` + strings.Repeat("a", 65537) + `"}`} {
+		response := fixture.request(http.MethodPost, basePath+"/reply", fixture.adminSession, malformed)
+		var rejected manualEnvelope
+		require.NoError(t, common.Unmarshal(response.Body.Bytes(), &rejected))
+		assert.False(t, rejected.Success)
+		assert.Equal(t, beforeRejected, fixture.request(http.MethodGet, basePath+"/"+accepted.Data.ID, fixture.adminSession, "").Body.String())
+	}
+	// The existing operate PAT is sufficient; no new permission, secret-view
+	// grant or browser-only bypass is introduced for locally supplied text.
+	payload["probe_id"], payload["text"], payload["expected_revision"] = preview.Data.Probes[0].ID, "300 8 298 10", accepted.Data.Revision
+	encoded, err := common.Marshal(payload)
+	require.NoError(t, err)
+	patResponse := fixture.request(http.MethodPost, basePath+"/reply", operatePAT, string(encoded))
+	require.Equal(t, http.StatusOK, patResponse.Code, patResponse.Body.String())
+	var patAccepted manualEnvelope
+	require.NoError(t, common.Unmarshal(patResponse.Body.Bytes(), &patAccepted))
+	require.True(t, patAccepted.Success, patResponse.Body.String())
+	assert.Equal(t, accepted.Data.ID, patAccepted.Data.ID)
+	assert.Zero(t, patAccepted.Data.RequestsUsed)
+	assert.Zero(t, patAccepted.Data.TokensUsed)
+	assert.Zero(t, upstreamCalls.Load())
+	var afterUser model.User
+	var afterChannel model.Channel
+	require.NoError(t, fixture.database.First(&afterUser, fixture.adminId).Error)
+	require.NoError(t, fixture.database.First(&afterChannel, fixture.channelId).Error)
+	assert.Equal(t, beforeUser.Quota, afterUser.Quota)
+	assert.Equal(t, beforeUser.UsedQuota, afterUser.UsedQuota)
+	assert.Equal(t, beforeUser.RequestCount, afterUser.RequestCount)
+	assert.Equal(t, beforeChannel.UsedQuota, afterChannel.UsedQuota)
+	var logsAfter, eventsAfter int64
+	require.NoError(t, fixture.database.Model(&model.Log{}).Where("channel_id = ? AND type = ?", fixture.channelId, model.LogTypeConsume).Count(&logsAfter).Error)
+	require.NoError(t, fixture.database.Model(&model.UsageEvent{}).Where("channel_id = ?", fixture.channelId).Count(&eventsAfter).Error)
+	assert.Equal(t, logsBefore, logsAfter, "manual scoring never records paid consumption")
+	assert.Equal(t, eventsBefore, eventsAfter, "manual text never creates diagnostic usage")
+
+	// Bind a second preview to a real active worker without paid transport. The
+	// route must not replace its running or queued evidence under that worker.
+	request := service.FingerprintRequest{ChannelID: fixture.channelId, Model: "fixture-model", Count: 3}
+	selection := service.FingerprintKeySelection{Index: -1}
+	activePreview, err := service.CreateChannelFingerprintPreview(t.Context(), fixture.adminId, request, selection)
+	require.NoError(t, err)
+	dispatched := make(chan struct{})
+	release := make(chan struct{})
+	returned := make(chan struct{})
+	active, err := service.StartChannelFingerprintPreview(t.Context(), fixture.adminId, activePreview.PreviewID, request, selection,
+		func(ctx context.Context, _ lmfp.Challenge, _ uint) (service.FingerprintProbeResult, error) {
+			select {
+			case <-dispatched:
+			default:
+				close(dispatched)
+			}
+			select {
+			case <-release:
+			case <-ctx.Done():
+			}
+			select {
+			case <-returned:
+			default:
+				close(returned)
+			}
+			return service.FingerprintProbeResult{PromptTokens: 1}, fmt.Errorf("fixture stopped")
+		})
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		close(release)
+		_, _ = service.CancelChannelFingerprint(active.ID)
+		<-returned
+		require.Eventually(t, func() bool {
+			current, readErr := service.GetChannelFingerprint(active.ID)
+			return readErr != nil || current.FinishedAt != 0
+		}, 5*time.Second, 10*time.Millisecond)
+	})
+	<-dispatched
+	activePath := basePath + "/" + active.ID
+	activeBefore := fixture.request(http.MethodGet, activePath, fixture.adminSession, "").Body.String()
+	for _, sample := range activePreview.Probes {
+		encoded, err := common.Marshal(map[string]any{"preview_id": activePreview.PreviewID, "model": "fixture-model", "count": 3,
+			"probe_id": sample.ID, "text": "300 7 298 9", "expected_revision": active.Revision})
+		require.NoError(t, err)
+		response := fixture.request(http.MethodPost, basePath+"/reply", fixture.adminSession, string(encoded))
+		var rejected manualEnvelope
+		require.NoError(t, common.Unmarshal(response.Body.Bytes(), &rejected))
+		assert.False(t, rejected.Success, "active-sample evidence stays owned by its worker")
+		assert.Equal(t, activeBefore, fixture.request(http.MethodGet, activePath, fixture.adminSession, "").Body.String())
+	}
+	_, err = service.CancelChannelFingerprint(active.ID)
+	require.NoError(t, err)
+	<-returned
+	require.Eventually(t, func() bool {
+		current, readErr := service.GetChannelFingerprint(active.ID)
+		return readErr == nil && current.FinishedAt != 0
+	}, 5*time.Second, 10*time.Millisecond)
+	paidBefore, err := service.GetChannelFingerprint(active.ID)
+	require.NoError(t, err)
+	encoded, err = common.Marshal(map[string]any{"preview_id": activePreview.PreviewID, "model": "fixture-model", "count": 3,
+		"probe_id": activePreview.Probes[0].ID, "text": "300 7 298 9", "expected_revision": paidBefore.Revision})
+	require.NoError(t, err)
+	response := fixture.request(http.MethodPost, basePath+"/reply", fixture.adminSession, string(encoded))
+	var replaced manualEnvelope
+	require.NoError(t, common.Unmarshal(response.Body.Bytes(), &replaced))
+	require.True(t, replaced.Success, response.Body.String())
+	assert.Equal(t, paidBefore.RequestsUsed, replaced.Data.RequestsUsed)
+	assert.Equal(t, paidBefore.TokensUsed, replaced.Data.TokensUsed)
+	assert.Equal(t, paidBefore.RequestBudget, replaced.Data.RequestBudget)
+	assert.Equal(t, paidBefore.TokenBudget, replaced.Data.TokenBudget)
+	assert.Equal(t, paidBefore.Probes[0].Attempt, replaced.Data.Probes[0].Attempt)
+	assert.Equal(t, paidBefore.Probes[0].PromptTokens, replaced.Data.Probes[0].PromptTokens)
+	assert.Equal(t, paidBefore.Probes[0].OutputTokens, replaced.Data.Probes[0].OutputTokens)
+
+	selectedID := strconv.FormatInt(otherChannel.KeyEntryIDs[0], 10)
+	selectedRevision := otherChannel.KeyEntryRevisions[0]
+	selectedPayload := map[string]any{"model": "fixture-model", "count": 3,
+		"key_entry_id": selectedID, "expected_rev": selectedRevision, "key_index": 0}
+	encoded, err = common.Marshal(selectedPayload)
+	require.NoError(t, err)
+	selectedPath := "/api/channel/" + strconv.Itoa(otherChannel.Id) + "/fingerprint"
+	selectedResponse := fixture.request(http.MethodPost, selectedPath+"/preview", fixture.adminSession, string(encoded))
+	var selectedPreview struct {
+		Success bool                       `json:"success"`
+		Data    service.FingerprintPreview `json:"data"`
+	}
+	require.NoError(t, common.Unmarshal(selectedResponse.Body.Bytes(), &selectedPreview))
+	require.True(t, selectedPreview.Success, selectedResponse.Body.String())
+	beforeSelectionChange := fixture.request(http.MethodGet, selectedPath+"/preview/"+selectedPreview.Data.PreviewID, fixture.adminSession, "").Body.String()
+	_, err = model.UpdateChannelKeyAllocations(otherChannel.Id, otherChannel.ChannelInfo.KeyEntryRevision,
+		func(entries []model.ChannelKeyEntry) ([]model.ChannelKeyEntry, []model.ChannelKeyEntry, error) {
+			entries[0].ConfigRevision++
+			return entries, nil, nil
+		})
+	require.NoError(t, err)
+	selectedPayload["preview_id"], selectedPayload["probe_id"] = selectedPreview.Data.PreviewID, selectedPreview.Data.Probes[0].ID
+	selectedPayload["expected_revision"], selectedPayload["text"] = 0, "300 7 298 9"
+	encoded, err = common.Marshal(selectedPayload)
+	require.NoError(t, err)
+	staleSelection := fixture.request(http.MethodPost, selectedPath+"/reply", fixture.adminSession, string(encoded))
+	var rejectedSelection manualEnvelope
+	require.NoError(t, common.Unmarshal(staleSelection.Body.Bytes(), &rejectedSelection))
+	assert.False(t, rejectedSelection.Success, "manual replies retain current stable-Key validation")
+	assert.Equal(t, beforeSelectionChange, fixture.request(http.MethodGet, selectedPath+"/preview/"+selectedPreview.Data.PreviewID, fixture.adminSession, "").Body.String())
+	assert.Zero(t, upstreamCalls.Load())
 }
 
 // TestActiveSubscriptionListRequiresBillingReadAndAdminRole exercises the real

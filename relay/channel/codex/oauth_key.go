@@ -1,21 +1,19 @@
 package codex
 
 import (
+	"context"
 	"errors"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/types"
 )
 
-type OAuthKey struct {
-	IDToken      string `json:"id_token,omitempty"`
-	AccessToken  string `json:"access_token,omitempty"`
-	RefreshToken string `json:"refresh_token,omitempty"`
+type OAuthKey = types.CodexOAuthKey
 
-	AccountID   string `json:"account_id,omitempty"`
-	LastRefresh string `json:"last_refresh,omitempty"`
-	Email       string `json:"email,omitempty"`
-	Type        string `json:"type,omitempty"`
-	Expired     string `json:"expired,omitempty"`
+// CredentialProvider supplies the exact account credential selected for this
+// attempt. The zero-value adaptor continues parsing the existing channel key.
+type CredentialProvider interface {
+	CodexCredential(context.Context) (*OAuthKey, error)
 }
 
 func ParseOAuthKey(raw string) (*OAuthKey, error) {

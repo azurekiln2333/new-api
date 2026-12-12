@@ -64,6 +64,7 @@ type RequestPolicyState struct {
 	CapacityRejectedChannelIDs []int
 	UpstreamBusyChannelIDs     []int
 	BudgetRejectedChannelIDs   []int
+	EncryptedContextChannelIDs []int
 	AffinityReleased           bool
 	selectedAutoGroupRetry     *autoGroupAdmissionRetry
 	channel429Recorded         bool
@@ -77,6 +78,7 @@ func (s *RequestPolicyState) KeyRouteChannelExclusions() []int {
 	excluded := slices.Clone(s.SaturatedChannelIDs)
 	excluded = append(excluded, s.CapacityRejectedChannelIDs...)
 	excluded = append(excluded, s.UpstreamBusyChannelIDs...)
+	excluded = append(excluded, s.EncryptedContextChannelIDs...)
 	return append(excluded, s.BudgetRejectedChannelIDs...)
 }
 
