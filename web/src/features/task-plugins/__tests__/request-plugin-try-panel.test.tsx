@@ -222,7 +222,7 @@ test('review dry-run omits the unsaved key and shows the fixed unbilled review r
           action: 'reject',
           effects: 0,
           duration_ms: 0,
-          ...{ review: { model: 'review-fixture', failure: 'dry_run' } },
+          review: { model: 'review-fixture', failure: 'dry_run' },
         },
       ],
     }),

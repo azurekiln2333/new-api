@@ -217,7 +217,7 @@ test('a saved review credential stays write-only on blank save and has a separat
     )
   ).toBeVisible()
   await user.click(
-    within(dialog).getByRole('button', { name: 'Save', exact: true })
+    within(dialog).getByRole('button', { name: 'Save' })
   )
   expect(onSave).toHaveBeenCalledOnce()
   expect(onSave.mock.calls[0][0]).not.toHaveProperty('clear_review_key', true)
@@ -240,7 +240,7 @@ test('a saved review credential stays write-only on blank save and has a separat
     </QueryClientProvider>
   )
   await user.click(
-    screen.getByRole('button', { name: 'Clear review key', exact: true })
+    screen.getByRole('button', { name: 'Clear review key' })
   )
   expect(
     screen.getByText('Review key will be cleared when saved')
@@ -250,7 +250,7 @@ test('a saved review credential stays write-only on blank save and has a separat
       name: 'Review keyword hits with a site model',
     })
   )
-  await user.click(screen.getByRole('button', { name: 'Save', exact: true }))
+  await user.click(screen.getByRole('button', { name: 'Save' }))
   expect(onSave.mock.calls[0][0]).toHaveProperty('clear_review_key', true)
 })
 
