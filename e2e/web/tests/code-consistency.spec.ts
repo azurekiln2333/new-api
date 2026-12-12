@@ -299,7 +299,9 @@ for (const width of [1440, 375]) {
                   ) return false
                   nodes.add(node)
                 }
-                for (const descendant of row.querySelectorAll('*')) nodes.add(descendant)
+                for (const descendant of Array.from(row.querySelectorAll('*'))) {
+                  nodes.add(descendant)
+                }
               }
               return [...nodes].every((node) => node.getAnimations().every((animation) => {
                 const endTime = animation.effect?.getComputedTiming().endTime
