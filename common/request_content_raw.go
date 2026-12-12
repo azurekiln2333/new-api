@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"io"
+	"strings"
 
 	"github.com/MoeForge/moego/ojson"
 	"github.com/gin-gonic/gin"
@@ -12,7 +13,7 @@ import (
 // rawCaptureSessionFields are the client-supplied top-level identifiers that
 // name a conversation. They are read as scalars from the exact body bytes; they
 // are never derived from a decoded prompt or from a client-provided ref.
-var rawCaptureSessionFields = []string{"previous_response_id", "session_id", "conversation_id"}
+var rawCaptureSessionFields = []string{"previous_response_id", "prompt_cache_key", "session_id", "conversation_id"}
 
 // rawCaptureTokenID returns the authenticated token id of this request. The
 // value is written by TokenAuth before RequestLogDiagnostics runs and before any
@@ -78,7 +79,7 @@ func captureRequestContentRaw(c *gin.Context, storage BodyStorage, snapshot *Req
 		Segments:     segments,
 		PrefixDigest: rawPrefixDigest(segments),
 	}
-	applyRawCaptureSessionFields(storage, raw)
+	applyRawCaptureSessionFields(c, storage, raw)
 	lease, err := storage.NewReader()
 	if err != nil {
 		return
@@ -109,29 +110,54 @@ func bodySHA256(storage BodyStorage) (string, error) {
 
 // applyRawCaptureSessionFields reads the conversation identifiers from the body
 // as bounded scalar fields. A disk body is read through a window by
-// ReadBodyJSONFields, never through a whole-body copy.
-func applyRawCaptureSessionFields(storage BodyStorage, raw *RequestContentRaw) {
+// ReadBodyJSONFields, never through a whole-body copy. The prompt cache key wins
+// over transport headers, followed by the legacy body session identifiers.
+func applyRawCaptureSessionFields(c *gin.Context, storage BodyStorage, raw *RequestContentRaw) {
+	var values [4]string
 	fields, err := ReadBodyJSONFields(storage, rawCaptureSessionFields...)
-	if err != nil {
-		return
-	}
-	for index, field := range fields {
-		if !field.Exists() || field.Type != ojson.String {
-			continue
-		}
-		value := field.Str
-		if _, valid := validRequestSessionExplicit(value); !valid {
-			continue
-		}
-		switch rawCaptureSessionFields[index] {
-		case "previous_response_id":
-			raw.PreviousResponseID = value
-		case "session_id", "conversation_id":
-			if raw.ExplicitSessionKey == "" {
-				raw.ExplicitSessionKey = value
+	if err == nil {
+		for index, field := range fields {
+			if !field.Exists() || field.Type != ojson.String {
+				continue
+			}
+			if value, valid := validRawCaptureSessionID(field.Str); valid {
+				values[index] = value
 			}
 		}
 	}
+	raw.PreviousResponseID = values[0]
+	raw.ExplicitSessionKey = values[1]
+	if raw.ExplicitSessionKey == "" && c != nil {
+		// HTTP field names are case-insensitive: X-Session-ID and X-Session-Id
+		// name the same header and need no separate lookup.
+		for _, header := range []string{"X-Session-Id", "Session-Id"} {
+			if value, valid := validRawCaptureSessionID(c.GetHeader(header)); valid {
+				raw.ExplicitSessionKey = value
+				break
+			}
+		}
+	}
+	for _, value := range values[2:] {
+		if raw.ExplicitSessionKey == "" && value != "" {
+			raw.ExplicitSessionKey = value
+		}
+	}
+}
+
+// validRawCaptureSessionID matches the relational session binding's input
+// contract without a common -> model dependency. Reject oversized identifiers
+// instead of truncating them into a different session; model revalidates them.
+func validRawCaptureSessionID(value string) (string, bool) {
+	value = strings.TrimSpace(value)
+	if value == "" || len(value) > 191 {
+		return "", false
+	}
+	for _, character := range value {
+		if character < 0x20 || character == 0x7f {
+			return "", false
+		}
+	}
+	return value, true
 }
 
 // rawPrefixDigest hashes the ordered segment digests. It is the index R10 uses
