@@ -2,6 +2,7 @@ package controller
 
 import (
 	"encoding/csv"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -468,6 +469,77 @@ type auditExportMarker struct {
 }
 
 func (m auditExportMarker) TableName() string { return "audit_logs" }
+
+func TestSecurityAuditExportRequiresDurableActorEvidence(t *testing.T) {
+	for _, failure := range []string{"none", "log sink", "outbox", "outbox commit"} {
+		t.Run(failure, func(t *testing.T) {
+			browserJWT, identity := setupSecurityAuditController(t)
+			seedSecurityAuditRows(t)
+			router := newSecurityAuditRouter()
+			proof := securityAuditReportProof(t, router, browserJWT, service.VerificationOperation{Scope: service.VerificationScopeAuditExport})
+			const callback = "security-audit:export-storage-failure"
+			var privateFailure = errors.New("private export database failure with secret-storage-value")
+			switch failure {
+			case "log sink":
+				require.NoError(t, model.LOG_DB.Callback().Create().Before("gorm:create").Register(callback, func(tx *gorm.DB) {
+					if tx.Statement.Table == "audit_logs" {
+						tx.AddError(privateFailure)
+					}
+				}))
+				t.Cleanup(func() { require.NoError(t, model.LOG_DB.Callback().Create().Remove(callback)) })
+			case "outbox":
+				require.NoError(t, model.DB.Callback().Create().Before("gorm:create").Register(callback, func(tx *gorm.DB) {
+					if tx.Statement.Table == "audit_event_outbox" {
+						tx.AddError(privateFailure)
+					}
+				}))
+				t.Cleanup(func() { require.NoError(t, model.DB.Callback().Create().Remove(callback)) })
+			case "outbox commit":
+				require.NoError(t, model.DB.Callback().Create().Before("gorm:commit_or_rollback_transaction").Register(callback, func(tx *gorm.DB) {
+					if tx.Statement.Table == "audit_event_outbox" {
+						tx.AddError(privateFailure)
+					}
+				}))
+				t.Cleanup(func() { require.NoError(t, model.DB.Callback().Create().Remove(callback)) })
+			}
+
+			response := securityAuditCall(router, http.MethodPost, "/api/security-audit/export", browserJWT, proof, `{"format":"json"}`)
+			if strings.HasPrefix(failure, "outbox") {
+				assert.Equal(t, http.StatusInternalServerError, response.Code, response.Body.String())
+				assert.False(t, decodeSecurityAuditEnvelope(t, response).Success)
+				assert.Empty(t, response.Header().Get("Content-Disposition"))
+				for _, forbidden := range []string{"api-evt-", "private export", "secret-storage-value", `"success":true`} {
+					assert.NotContains(t, response.Body.String(), forbidden)
+				}
+				var eventCount int64
+				require.NoError(t, model.DB.Model(&model.AuditEventOutbox{}).Where("action = ?", model.SecurityAuditActionExport).Count(&eventCount).Error)
+				assert.Zero(t, eventCount, "a failed commit leaves no accepted export")
+				return
+			}
+			require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+			assert.Contains(t, response.Body.String(), "api-evt-5")
+			var events []model.AuditEventOutbox
+			require.NoError(t, model.DB.Where("action = ?", model.SecurityAuditActionExport).Find(&events).Error)
+			require.Len(t, events, 1, "one prepared export is committed before any attachment is returned")
+			event := events[0]
+			assert.Equal(t, identity.UserID, event.ActorUserId)
+			assert.Equal(t, common.RoleRootUser, event.ActorRole)
+			assert.Equal(t, "session", event.AuthMethod)
+			assert.Equal(t, "192.0.2.42", event.Ip)
+			assert.Equal(t, http.MethodPost, event.Method)
+			assert.Equal(t, "/api/security-audit/export", event.Route)
+			assert.NotEmpty(t, event.RequestId)
+			assert.True(t, event.Success)
+			assert.Contains(t, event.ParamsJson, `"count":6`)
+			assert.Contains(t, event.ParamsJson, `"outcome":"prepared"`)
+			encoded, err := common.Marshal(event)
+			require.NoError(t, err)
+			for _, secret := range []string{browserJWT, proof, securityAuditProofPassword} {
+				assert.NotContains(t, string(encoded), secret)
+			}
+		})
+	}
+}
 
 func TestSecurityAuditExportRejectsUnsupportedFormat(t *testing.T) {
 	browserJWT, _ := setupSecurityAuditController(t)
