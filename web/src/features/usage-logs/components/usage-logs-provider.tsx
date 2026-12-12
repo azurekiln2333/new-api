@@ -28,6 +28,11 @@ import {
   writeMobileLogViewMode,
   type MobileLogViewMode,
 } from '../lib/mobile-log-view'
+import {
+  readLogAutoRefresh,
+  writeLogAutoRefresh,
+  type LogAutoRefreshOption,
+} from '../lib/auto-refresh'
 import type { AdminLogUserScope, ChannelAffinityInfo } from '../types'
 
 const route = getRouteApi('/_authenticated/usage-logs/$section')
@@ -55,6 +60,9 @@ interface UsageLogsContextValue {
   setViewScope: (scope: LogsViewScope) => void
   mobileLogViewMode: MobileLogViewMode
   setMobileLogViewMode: (mode: MobileLogViewMode) => void
+  /** Persisted auto-refresh interval; Off keeps the list manual. */
+  autoRefresh: LogAutoRefreshOption
+  setAutoRefresh: (option: LogAutoRefreshOption) => void
 }
 
 const UsageLogsContext = createContext<UsageLogsContextValue | undefined>(
@@ -71,10 +79,17 @@ export function UsageLogsProvider({ children }: { children: ReactNode }) {
   const [viewScope, setViewScope] = useState<LogsViewScope>('all')
   const [mobileLogViewMode, setMobileLogViewModeState] =
     useState<MobileLogViewMode>(readMobileLogViewMode)
+  const [autoRefresh, setAutoRefreshState] =
+    useState<LogAutoRefreshOption>(readLogAutoRefresh)
 
   const setMobileLogViewMode = (mode: MobileLogViewMode) => {
     setMobileLogViewModeState(mode)
     writeMobileLogViewMode(mode)
+  }
+
+  const setAutoRefresh = (option: LogAutoRefreshOption) => {
+    setAutoRefreshState(option)
+    writeLogAutoRefresh(option)
   }
 
   return (
@@ -94,6 +109,8 @@ export function UsageLogsProvider({ children }: { children: ReactNode }) {
         setViewScope,
         mobileLogViewMode,
         setMobileLogViewMode,
+        autoRefresh,
+        setAutoRefresh,
       }}
     >
       {children}
