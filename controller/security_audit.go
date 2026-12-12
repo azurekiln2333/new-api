@@ -32,7 +32,7 @@ func securityAuditQueryFromRequest(c *gin.Context) (model.SecurityAuditQuery, er
 	filter := model.SecurityAuditQuery{}
 	if value := strings.TrimSpace(c.Query("actor_user_id")); value != "" {
 		parsed, err := strconv.Atoi(value)
-		if err != nil {
+		if err != nil || parsed <= 0 {
 			return filter, model.ErrSecurityAuditFilterInvalid
 		}
 		filter.ActorUserId = parsed

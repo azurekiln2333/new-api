@@ -212,7 +212,7 @@ func TestSecurityAuditListRejectsInvalidFilters(t *testing.T) {
 	browserJWT, _ := setupSecurityAuditController(t)
 	router := newSecurityAuditRouter()
 	for _, query := range []string{
-		"?actor_user_id=abc", "?success=yes", "?start_timestamp=-5",
+		"?actor_user_id=abc", "?actor_user_id=0", "?actor_user_id=-1", "?success=yes", "?start_timestamp=-5",
 		"?start_timestamp=200&end_timestamp=100", "?category=unknown", "?include_raw=maybe",
 	} {
 		response := securityAuditCall(router, http.MethodGet, "/api/security-audit/logs"+query, browserJWT, "", "")
