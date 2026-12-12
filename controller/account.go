@@ -1,0 +1,424 @@
+package controller
+
+import (
+	"errors"
+	"net/http"
+	"slices"
+	"strconv"
+	"strings"
+
+	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/constant"
+	"github.com/QuantumNous/new-api/middleware"
+	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/service"
+	"github.com/gin-gonic/gin"
+	"gorm.io/gorm"
+)
+
+// Account handlers require a live root browser session even if called from a
+// route which accidentally omits the RootAuth group. Dashboard bearer sessions
+// are explicit Authorization headers, so cookie-only CSRF cannot authorize them.
+func accountSession(c *gin.Context) bool {
+	c.Header("Cache-Control", "no-store")
+	identity, session := middleware.GetSessionAuthIdentity(c)
+	if !session || c.GetInt("role") != common.RoleRootUser {
+		common.ApiErrorStatus(c, http.StatusForbidden, common.NewMessage("Unauthorized, insufficient privileges"))
+		return false
+	}
+	_, user, err := service.ValidateLoginSession(identity)
+	if err != nil || user.Role != common.RoleRootUser {
+		common.ApiErrorStatus(c, http.StatusForbidden, common.NewMessage("Unauthorized, insufficient privileges"))
+		return false
+	}
+	return true
+}
+
+func accountError(c *gin.Context, err error) {
+	status, message := http.StatusInternalServerError, "Account storage is unavailable"
+	switch {
+	case errors.Is(err, model.ErrAccountConflict):
+		status, message = http.StatusConflict, model.ErrAccountConflict.Error()
+	case errors.Is(err, gorm.ErrRecordNotFound):
+		status, message = http.StatusNotFound, "Account was not found"
+	case errors.Is(err, model.ErrAccountInvalid), errors.Is(err, service.ErrAccountDataInvalid):
+		status, message = http.StatusBadRequest, "Invalid account data"
+	case errors.Is(err, common.ErrSecretBoxUnconfigured):
+		status, message = http.StatusBadRequest, common.ErrSecretBoxUnconfigured.Error()
+	case errors.Is(err, common.ErrSecretBoxInvalid):
+		message = common.ErrSecretBoxInvalid.Error()
+	}
+	common.ApiErrorStatus(c, status, common.NewMessage(message))
+}
+
+func accountID(c *gin.Context) (int, bool) {
+	id, err := strconv.Atoi(c.Param("id"))
+	if err != nil || id <= 0 {
+		accountError(c, model.ErrAccountInvalid)
+		return 0, false
+	}
+	return id, true
+}
+
+func accountBody(c *gin.Context, target any) bool {
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 16<<20)
+	if common.DecodeJsonBody(c.Request.Body, target) != nil {
+		accountError(c, model.ErrAccountInvalid)
+		return false
+	}
+	return true
+}
+
+func accountProof(c *gin.Context, action string, ids []int) bool {
+	context, err := common.Marshal(service.AccountManageContext{Action: action, IDs: ids})
+	if err != nil {
+		accountError(c, model.ErrAccountInvalid)
+		return false
+	}
+	if middleware.RequireSecurityProof(c, service.VerificationOperation{Scope: service.VerificationScopeAccountManage, Context: context}) == nil {
+		return false
+	}
+	if action == "export" {
+		// Export records its disclosure audit after building the attachment but
+		// before sending any clear credentials.
+		return true
+	}
+	// Persist authorization intent before a credential-bearing mutation. The
+	// root middleware still records the final result; a crash between the
+	// business commit and that result cannot erase who authorized the action.
+	err = model.RecordAuditLogDurable(c, model.AuditLog{
+		EventId: common.NewRequestId(), UserId: c.GetInt("id"), Username: c.GetString("username"), ActorRole: c.GetInt("role"),
+		Category: model.AuditCategorySecurity, Action: "account.authorization", AuthMethod: "session", Status: http.StatusOK, Success: true,
+		Content: "Upstream account management authorized", Other: model.AuditOther{Op: &model.AuditOperation{
+			Action: "account.authorization", Params: map[string]any{"action": action, "ids": ids, "count": len(ids)},
+		}},
+	})
+	if err != nil || c.Request.Context().Err() != nil {
+		accountError(c, model.ErrAccountStorage)
+		return false
+	}
+	return true
+}
+
+// Persist only action/actor/target counts. Credential values, request bodies,
+// names, upstream bodies and raw errors are never audit parameters.
+func accountAudit(c *gin.Context, action string, count int) bool {
+	err := model.RecordAuditLogDurable(c, model.AuditLog{
+		EventId: common.NewRequestId(), UserId: c.GetInt("id"), Username: c.GetString("username"), ActorRole: c.GetInt("role"),
+		Category: model.AuditCategorySecurity, Action: "account." + action, AuthMethod: "session", Status: http.StatusOK, Success: true,
+		Content: "Upstream account management", Other: model.AuditOther{Op: &model.AuditOperation{Action: "account." + action, Params: map[string]any{"count": count}}},
+	})
+	if err != nil {
+		accountError(c, model.ErrAccountStorage)
+		return false
+	}
+	if c.Request.Context().Err() != nil {
+		accountError(c, model.ErrAccountStorage)
+		return false
+	}
+	common.SetContextKey(c, constant.ContextKeyAuditLogged, true)
+	return true
+}
+
+func ListAccounts(c *gin.Context) {
+	if !accountSession(c) {
+		return
+	}
+	page, _ := strconv.Atoi(c.DefaultQuery("p", "1"))
+	size, _ := strconv.Atoi(c.DefaultQuery("page_size", "20"))
+	page, size = max(page, 1), max(1, min(size, 100))
+	if page > 1000000 || len(c.Query("keyword")) > 400 {
+		accountError(c, model.ErrAccountInvalid)
+		return
+	}
+	filter := model.AccountFilter{Keyword: c.Query("keyword"), Platform: c.Query("platform"), Type: c.Query("type"), Status: c.Query("status")}
+	if raw, present := c.GetQuery("proxy_id"); present {
+		id, err := strconv.Atoi(raw)
+		if err != nil || id < 0 {
+			accountError(c, model.ErrAccountInvalid)
+			return
+		}
+		filter.ProxyId = &id
+	}
+	rows, total, err := model.ListAccounts(c.Request.Context(), filter, (page-1)*size, size)
+	if err != nil {
+		accountError(c, err)
+		return
+	}
+	views := make([]*service.AccountView, 0, len(rows))
+	for i := range rows {
+		view, err := service.AccountManagementView(&rows[i])
+		if err != nil {
+			accountError(c, err)
+			return
+		}
+		views = append(views, view)
+	}
+	common.ApiSuccess(c, gin.H{"items": views, "total": total, "page": page, "page_size": size})
+}
+
+func GetAccount(c *gin.Context) {
+	if !accountSession(c) {
+		return
+	}
+	id, ok := accountID(c)
+	if !ok {
+		return
+	}
+	account, err := model.GetAccount(c.Request.Context(), id)
+	if err != nil {
+		accountError(c, err)
+		return
+	}
+	accountResponse(c, account)
+}
+
+func accountResponse(c *gin.Context, account *model.Account) {
+	view, err := service.AccountManagementView(account)
+	if err != nil {
+		accountError(c, err)
+		return
+	}
+	common.ApiSuccess(c, view)
+}
+
+func CreateAccount(c *gin.Context) {
+	if !accountSession(c) {
+		return
+	}
+	var input model.AccountInput
+	if !accountBody(c, &input) || !accountProof(c, "create", []int{}) {
+		return
+	}
+	account, err := model.CreateAccount(c.Request.Context(), input)
+	if err != nil {
+		accountError(c, err)
+		return
+	}
+	accountResponse(c, account)
+}
+
+func UpdateAccount(c *gin.Context) {
+	if !accountSession(c) {
+		return
+	}
+	id, ok := accountID(c)
+	if !ok {
+		return
+	}
+	var input model.AccountInput
+	if !accountBody(c, &input) || !accountProof(c, "update", []int{id}) {
+		return
+	}
+	account, err := model.UpdateAccount(c.Request.Context(), id, input)
+	if err != nil {
+		accountError(c, err)
+		return
+	}
+	accountResponse(c, account)
+}
+
+func DeleteAccount(c *gin.Context) {
+	if !accountSession(c) {
+		return
+	}
+	id, ok := accountID(c)
+	if !ok || !accountProof(c, "delete", []int{id}) {
+		return
+	}
+	count, err := model.DeleteAccounts(c.Request.Context(), []int{id})
+	if err != nil {
+		accountError(c, err)
+		return
+	}
+	common.ApiSuccess(c, count)
+}
+
+type accountBatchRequest struct {
+	IDs              []int                        `json:"ids"`
+	Credentials      map[string]common.RawMessage `json:"credentials"`
+	ClearCredentials []string                     `json:"clear_credentials"`
+}
+
+func accountBatch(c *gin.Context) (*accountBatchRequest, bool) {
+	if !accountSession(c) {
+		return nil, false
+	}
+	var input accountBatchRequest
+	if !accountBody(c, &input) {
+		return nil, false
+	}
+	if len(input.IDs) == 0 || len(input.IDs) > 100 {
+		accountError(c, model.ErrAccountInvalid)
+		return nil, false
+	}
+	for _, id := range input.IDs {
+		if id <= 0 {
+			accountError(c, model.ErrAccountInvalid)
+			return nil, false
+		}
+	}
+	slices.Sort(input.IDs)
+	input.IDs = slices.Compact(input.IDs)
+	return &input, true
+}
+
+func BatchDeleteAccounts(c *gin.Context) {
+	input, ok := accountBatch(c)
+	if !ok || !accountProof(c, "delete", input.IDs) {
+		return
+	}
+	count, err := model.DeleteAccounts(c.Request.Context(), input.IDs)
+	if err != nil {
+		accountError(c, err)
+		return
+	}
+	common.ApiSuccess(c, count)
+}
+
+func BatchClearAccountErrors(c *gin.Context) {
+	input, ok := accountBatch(c)
+	if !ok {
+		return
+	}
+	count, err := model.ClearAccountErrors(c.Request.Context(), input.IDs)
+	if err != nil {
+		accountError(c, err)
+		return
+	}
+	common.ApiSuccess(c, count)
+}
+
+func BatchUpdateAccountCredentials(c *gin.Context) {
+	input, ok := accountBatch(c)
+	if !ok {
+		return
+	}
+	if len(input.Credentials) == 0 && len(input.ClearCredentials) == 0 {
+		accountError(c, model.ErrAccountInvalid)
+		return
+	}
+	if !accountProof(c, "update-credentials", input.IDs) {
+		return
+	}
+	results := make([]gin.H, 0, len(input.IDs))
+	for _, id := range input.IDs {
+		_, err := model.UpdateAccount(c.Request.Context(), id, model.AccountInput{Credentials: input.Credentials, ClearCredentials: input.ClearCredentials})
+		message := ""
+		if err != nil {
+			message = "Failed to update account credentials"
+		}
+		results = append(results, gin.H{"id": id, "success": err == nil, "message": message})
+	}
+	common.ApiSuccess(c, results)
+}
+
+func RefreshAccountUsage(c *gin.Context) {
+	if !accountSession(c) {
+		return
+	}
+	id, ok := accountID(c)
+	if !ok {
+		return
+	}
+	snapshot, err := (service.AccountUsageFetcher{}).Refresh(c.Request.Context(), id)
+	if err != nil {
+		accountError(c, err)
+		return
+	}
+	common.ApiSuccess(c, snapshot)
+}
+
+// This store-only child tests read access to the provider's quota endpoint.
+// Generation/connectivity tests join the future account-pool relay child.
+func TestAccount(c *gin.Context) { RefreshAccountUsage(c) }
+
+func BatchRefreshAccountUsage(c *gin.Context) {
+	input, ok := accountBatch(c)
+	if !ok {
+		return
+	}
+	results := make([]gin.H, 0, len(input.IDs))
+	for _, id := range input.IDs {
+		if c.Request.Context().Err() != nil {
+			accountError(c, model.ErrAccountStorage)
+			return
+		}
+		snapshot, err := (service.AccountUsageFetcher{}).Refresh(c.Request.Context(), id)
+		message := ""
+		if err != nil {
+			message = "Failed to fetch account usage"
+		}
+		results = append(results, gin.H{"id": id, "success": err == nil, "usage_snapshot": snapshot, "message": message})
+	}
+	common.ApiSuccess(c, results)
+}
+
+func ImportAccounts(c *gin.Context) {
+	if !accountSession(c) {
+		return
+	}
+	var raw common.RawMessage
+	if !accountBody(c, &raw) {
+		return
+	}
+	var envelope struct {
+		Data common.RawMessage `json:"data"`
+	}
+	if common.Unmarshal(raw, &envelope) != nil {
+		accountError(c, model.ErrAccountInvalid)
+		return
+	}
+	if len(envelope.Data) > 0 {
+		raw = envelope.Data
+	}
+	var payload service.AccountDataPayload
+	if common.Unmarshal(raw, &payload) != nil {
+		accountError(c, model.ErrAccountInvalid)
+		return
+	}
+	if !accountProof(c, "import", []int{}) {
+		return
+	}
+	result, err := service.ImportAccountData(c.Request.Context(), payload)
+	if err != nil {
+		accountError(c, err)
+		return
+	}
+	common.ApiSuccess(c, result)
+}
+
+func ExportAccounts(c *gin.Context) {
+	if !accountSession(c) {
+		return
+	}
+	ids := []int{}
+	for part := range strings.SplitSeq(c.Query("ids"), ",") {
+		id, err := strconv.Atoi(part)
+		if err != nil || id <= 0 || len(ids) >= 1000 {
+			accountError(c, model.ErrAccountInvalid)
+			return
+		}
+		ids = append(ids, id)
+	}
+	if !accountProof(c, "export", ids) {
+		return
+	}
+	payload, err := service.ExportAccountData(c.Request.Context(), ids)
+	if err != nil {
+		accountError(c, err)
+		return
+	}
+	if !accountAudit(c, "export", len(payload.Accounts)) {
+		return
+	}
+	encoded, err := common.Marshal(payload)
+	if err != nil {
+		accountError(c, model.ErrAccountStorage)
+		return
+	}
+	defer clear(encoded)
+	c.Header("Content-Disposition", `attachment; filename="sub2api-accounts.json"`)
+	c.Header("X-Content-Type-Options", "nosniff")
+	c.Data(http.StatusOK, "application/json; charset=utf-8", encoded)
+}
