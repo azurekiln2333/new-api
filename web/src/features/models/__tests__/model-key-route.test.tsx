@@ -1065,9 +1065,9 @@ test('returning a Key drag to its origin cancels the pending drop', async () => 
   }
   vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(
     function (this: HTMLElement) {
-      const index = [
-        ...list.querySelectorAll('[data-route-entry-id]'),
-      ].indexOf(this)
+      const index = [...list.querySelectorAll('[data-route-entry-id]')].indexOf(
+        this
+      )
       return index < 0
         ? new DOMRect(0, 0, 1000, 500)
         : new DOMRect(index * 240, 100, 200, 100)
