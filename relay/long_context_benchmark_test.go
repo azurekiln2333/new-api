@@ -15,6 +15,7 @@ import (
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting/config"
+	"github.com/QuantumNous/new-api/setting/model_setting"
 	"github.com/QuantumNous/new-api/tokenkit"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
@@ -181,5 +182,76 @@ func TestLongContextPromptReservationFixture(t *testing.T) {
 		assert.Greater(t, count, 600000)
 		assert.Less(t, count, 650000)
 		t.Log(fmt.Sprintf("R7_FIXTURE variant=%d bytes=%d tokens=%d", i, len(body), count))
+	}
+}
+
+// BenchmarkLongContextPassthroughPrepareResponses uses shared baseline APIs so
+// CI can run the identical short and realistic long request against both refs.
+// Body parsing and fixtures stay outside the timer; every operation represents
+// a fresh request selected from ten distinct histories.
+func BenchmarkLongContextPassthroughPrepareResponses(b *testing.B) {
+	previous := model_setting.GetGlobalSettings().PassThroughRequestEnabled
+	model_setting.GetGlobalSettings().PassThroughRequestEnabled = false
+	b.Cleanup(func() { model_setting.GetGlobalSettings().PassThroughRequestEnabled = previous })
+	for _, size := range []int{256, 2500000} {
+		name := "short"
+		if size > 256 {
+			name = "2500000_bytes"
+		}
+		b.Run(name, func(b *testing.B) {
+			contexts := make([]*gin.Context, 10)
+			infos := make([]*relaycommon.RelayInfo, 10)
+			requests := make([]*dto.OpenAIResponsesRequest, 10)
+			bodySizes := make([]int, 10)
+			for i := range contexts {
+				prefix := `{"model":"m","input":"` + string(rune('A'+i))
+				suffix := `","temperature":0,"store":false}`
+				text := strings.Repeat(" abc", size/4+1)
+				body := []byte(prefix + text[:size-len(prefix)-len(suffix)] + suffix)
+				request := &dto.OpenAIResponsesRequest{}
+				require.NoError(b, common.UnmarshalJsonStr(string(body), request))
+				c, _ := gin.CreateTestContext(httptest.NewRecorder())
+				c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", bytes.NewReader(body))
+				c.Request.Header.Set("Content-Type", "application/json")
+				common.SetContextKey(c, constant.ContextKeyOriginalModel, "m")
+				common.SetContextKey(c, constant.ContextKeyChannelType, constant.ChannelTypeOpenAI)
+				common.SetContextKey(c, constant.ContextKeyChannelSetting, dto.ChannelSettings{PassThroughBodyEnabled: true})
+				storage, err := common.CreateBodyStorage(body)
+				require.NoError(b, err)
+				c.Set(common.KeyBodyStorage, storage)
+				b.Cleanup(func() { common.CleanupBodyStorage(c) })
+				contexts[i] = c
+				requests[i] = request
+				infos[i] = relaycommon.GenRelayInfoResponses(c, request)
+				bodySizes[i] = len(body)
+			}
+			bodyBytes := bodySizes[0]
+			if bodyBytes != size {
+				b.Fatalf("fixture size=%d, want %d", bodyBytes, size)
+			}
+			tokens := tokenkit.Count("gpt-4o", requests[0].GetTokenCountMeta().CombineText)
+			if size > 256 && (tokens < 600000 || tokens > 650000) {
+				b.Fatalf("long fixture tokens=%d, want 600000..650000", tokens)
+			}
+			b.ReportAllocs()
+			b.SetBytes(int64(bodyBytes))
+			b.ResetTimer()
+			for i := range b.N {
+				index := i % len(contexts)
+				info := *infos[index]
+				_, body, closer, apiErr := PrepareResponsesRequest(contexts[index], &info, requests[index])
+				if apiErr != nil {
+					b.Fatal(apiErr)
+				}
+				if body.Size() != int64(bodySizes[index]) {
+					b.Fatalf("passthrough body size=%d, want %d", body.Size(), bodySizes[index])
+				}
+				if err := closer.Close(); err != nil {
+					b.Fatal(err)
+				}
+			}
+			b.ReportMetric(float64(bodyBytes), "body-bytes/op")
+			b.ReportMetric(float64(tokens), "tokens/op")
+		})
 	}
 }

@@ -741,54 +741,6 @@ export function outbound(){return {action:"continue",effects:[{type:"json.patch"
 	}
 }
 
-func BenchmarkPassthroughPrepareResponsesRequest(b *testing.B) {
-	settings := model_setting.GetGlobalSettings()
-	previous := *settings
-	settings.PassThroughRequestEnabled = false
-	b.Cleanup(func() { *settings = previous })
-	for _, size := range []int{256, 2500000} {
-		b.Run(strconv.Itoa(size)+"_bytes", func(b *testing.B) {
-			contexts := make([]*gin.Context, 10)
-			infos := make([]*relaycommon.RelayInfo, 10)
-			requests := make([]*dto.OpenAIResponsesRequest, 10)
-			for i := range contexts {
-				prefix := `{"model":"m","input":"` + string(rune('A'+i))
-				suffix := `","temperature":0,"store":false}`
-				body := prefix + strings.Repeat("x", size-len(prefix)-len(suffix)) + suffix
-				c, _ := gin.CreateTestContext(httptest.NewRecorder())
-				c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", strings.NewReader(body))
-				c.Request.Header.Set("Content-Type", "application/json")
-				common.SetContextKey(c, constant.ContextKeyOriginalModel, "m")
-				common.SetContextKey(c, constant.ContextKeyChannelType, constant.ChannelTypeOpenAI)
-				common.SetContextKey(c, constant.ContextKeyChannelSetting, dto.ChannelSettings{PassThroughBodyEnabled: true})
-				request := &dto.OpenAIResponsesRequest{}
-				require.NoError(b, common.UnmarshalJsonStr(body, request))
-				_, err := common.GetBodyStorage(c)
-				require.NoError(b, err)
-				b.Cleanup(func() { common.CleanupBodyStorage(c) })
-				contexts[i], requests[i], infos[i] = c, request, relaycommon.GenRelayInfoResponses(c, request)
-			}
-			b.ReportAllocs()
-			b.SetBytes(int64(size))
-			b.ResetTimer()
-			for i := range b.N {
-				index := i % len(contexts)
-				info := *infos[index]
-				_, body, closer, apiErr := PrepareResponsesRequest(contexts[index], &info, requests[index])
-				if apiErr != nil {
-					b.Fatal(apiErr)
-				}
-				if body.Size() != int64(size) {
-					b.Fatal("passthrough changed body size")
-				}
-				if err := closer.Close(); err != nil {
-					b.Fatal(err)
-				}
-			}
-		})
-	}
-}
-
 func TestKeyProtocolRejectsStatefulResponsesBeforeConversionDispatch(t *testing.T) {
 	require.NoError(t, i18n.Init())
 	service.InitHttpClient()
