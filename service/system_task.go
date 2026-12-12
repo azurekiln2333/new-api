@@ -81,7 +81,7 @@ type logCleanupHandler struct{}
 func (logCleanupHandler) Type() string { return model.SystemTaskTypeLogCleanup }
 func (logCleanupHandler) Enabled() bool {
 	days, _ := operation_setting.LogRetentionDays()
-	return common.IsMasterNode && days > 0
+	return common.IsMasterNode && (days > 0 || operation_setting.AuditRetentionDays() > 0)
 }
 func (logCleanupHandler) Interval() time.Duration { return 24 * time.Hour }
 func (logCleanupHandler) NewPayload() any {
@@ -449,6 +449,19 @@ func runLogCleanupTask(ctx context.Context, task *model.SystemTask, runnerID str
 	}
 	if payload.BatchSize <= 0 || payload.BatchSize > logCleanupBatchSize {
 		payload.BatchSize = logCleanupBatchSize
+	}
+
+	// The security audit chain trims its own verifiable prefix under the same
+	// scheduled maintenance window. It is idempotent and records its own audit
+	// row, so it runs even when usage-log retention is disabled.
+	if payload.Scheduled && common.IsMasterNode {
+		if days := operation_setting.AuditRetentionDays(); days > 0 {
+			if _, err := model.TrimSecurityAuditRetention(ctx, days, model.SecurityAuditActor{
+				Username: "system", AuthMethod: "system", RequestId: task.TaskID,
+			}); err != nil {
+				logger.LogWarn(ctx, common.LogText("audit retention trim failed: %v", err))
+			}
+		}
 	}
 
 	state := LogCleanupState{}
