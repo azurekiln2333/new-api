@@ -1,0 +1,36 @@
+{
+  "id": "ui-overview-and-wallet",
+  "name": "ui-overview-and-wallet",
+  "title": "UI: Overview personal-vs-site cards/layout and Wallet square calendar alignment",
+  "description": "Add personal vs site-wide comparison with share percentage and dual sparkline on Overview 4 cards (backed by 60s cached durable-usage endpoint), place Performance Health and API Info side-by-side on wide screens, default-collapse API routes and highlight offline nodes in red, and polish Wallet check-in square calendar & row height alignment",
+  "status": "planning",
+  "dev_type": "fullstack",
+  "scope": null,
+  "package": null,
+  "priority": "P2",
+  "creator": "lcy",
+  "assignee": "lcy",
+  "createdAt": "2026-12-12",
+  "completedAt": null,
+  "branch": "feat/ui-overview-wallet-20261212",
+  "base_branch": "main",
+  "worktree_path": null,
+  "commit": null,
+  "pr_url": null,
+  "subtasks": [],
+  "children": [],
+  "parent": null,
+  "relatedFiles": [
+    "web/src/features/dashboard/components/overview/summary-cards.tsx",
+    "web/src/features/dashboard/components/overview/overview-dashboard.tsx",
+    "web/src/features/dashboard/components/overview/api-info-panel.tsx",
+    "web/src/features/dashboard/components/overview/api-info-item.tsx",
+    "web/src/features/dashboard/components/ui/stat-card.tsx",
+    "web/src/features/wallet/index.tsx",
+    "web/src/features/profile/components/checkin-calendar-card.tsx"
+  ],
+  "notes": "Category: UI (plus 1 tiny read-only 60s cached backend site summary endpoint). Queued for Team 3 (wAC:pY) after current PRs merge.",
+  "meta": {
+    "category": "ui"
+  }
+}

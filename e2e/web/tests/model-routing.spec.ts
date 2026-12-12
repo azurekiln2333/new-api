@@ -23,6 +23,118 @@ import { expect, test } from '@playwright/test'
 import { apiRequest } from './helpers/api'
 import { loginAsRoot } from './helpers/auth'
 
+for (const width of [1440, 375]) {
+  test(`routing removes deleted configured groups from its API and selectors at ${width}px without rewriting saved routes`, async ({ page }, testInfo) => {
+    await page.setViewportSize({ width, height: 1000 })
+    await loginAsRoot(page)
+    const suffix = randomUUID().slice(0, 8)
+    const groupName = `r43-${suffix}`
+    const modelName = `r43-model-${suffix}`
+    const initialOptions = await apiRequest<Array<{ key: string; value: string }>>(page, '/api/option/')
+    const originalGroups = initialOptions.data?.find((option) => option.key === 'GroupRatio')?.value
+    if (originalGroups === undefined) throw new Error('The configured group list was not returned')
+    const configured = JSON.parse(originalGroups) as Record<string, number>
+    const ids: number[] = []
+    try {
+      await apiRequest(page, '/api/option/', {
+        method: 'PUT', data: { key: 'GroupRatio', value: JSON.stringify({ ...configured, [groupName]: 0 }) },
+      })
+      for (const priority of [100, 10]) {
+        const created = await apiRequest<{ ids: number[] }>(page, '/api/channel/', {
+          method: 'POST',
+          data: {
+            mode: 'single',
+            channel: {
+              name: `${modelName}-${priority}`, type: 1, key: `r43-fixture-${priority}`,
+              models: modelName, group: `default,${groupName}`, status: 1, priority,
+            },
+          },
+        })
+        const id = created.data?.ids[0]
+        if (!id) throw new Error('The R43 routing channel was not created')
+        ids.push(id)
+      }
+      const priorityOrder = await apiRequest<{ revision: string }>(page, '/api/channel/model_priority/order', {
+        params: { model: modelName, group: groupName },
+      })
+      await apiRequest(page, '/api/channel/model_priority/reorder', {
+        method: 'POST',
+        data: {
+          model: modelName, group: groupName, revision: priorityOrder.data?.revision,
+          id: ids[1], target_id: ids[0], position: 'before',
+        },
+      })
+      const before = await apiRequest<{ revision: string; items: Array<{ entry_id: string }> }>(page, '/api/channel/model_key_route/order', {
+        params: { model: modelName, group: groupName },
+      })
+      if (!before.data) throw new Error('The R43 Key route fixture was not returned')
+      const saved = await apiRequest<{
+        custom: boolean
+        revision: string
+        items: Array<{ entry_id: string }>
+      }>(page, '/api/channel/model_key_route/order', {
+        method: 'POST',
+        data: {
+          model: modelName, group: groupName, revision: before.data.revision,
+          entry_ids: before.data.items.map((item) => item.entry_id).reverse(),
+        },
+      })
+      await page.goto('/models/routing')
+      await page.getByRole('searchbox', { name: 'Search models...', exact: true }).fill(modelName)
+      const group = page.getByRole('combobox', { name: 'Group', exact: true })
+      await group.click()
+      await page.getByRole('option', { name: groupName, exact: true }).click()
+      await expect(group).toHaveText(groupName)
+
+      await apiRequest(page, '/api/option/', {
+        method: 'PUT', data: { key: 'GroupRatio', value: originalGroups },
+      })
+      // Channels still hold the deleted group. The list is a projection, not a migration.
+      for (const id of ids) {
+        const channel = await apiRequest<{ group: string }>(page, `/api/channel/${id}`)
+        expect(channel.data?.group).toBe(`default,${groupName}`)
+      }
+      await page.reload()
+      await page.getByRole('searchbox', { name: 'Search models...', exact: true }).fill(modelName)
+      await group.click()
+      await expect(page.getByRole('option', { name: groupName, exact: true })).toHaveCount(0)
+      await expect(page.getByRole('option', { name: 'default', exact: true })).toBeVisible()
+      await page.getByRole('option', { name: 'All Groups', exact: true }).click()
+      const card = page.getByRole('article', { name: modelName, exact: true })
+      await card.getByRole('button', { name: `Expand Keys for ${modelName}`, exact: true }).click()
+      const scope = card.getByRole('combobox', { name: 'Scope', exact: true })
+      await scope.click()
+      await expect(page.getByRole('option', { name: groupName, exact: true })).toHaveCount(0)
+      await page.getByRole('option', { name: 'default', exact: true }).click()
+      const catalog = await apiRequest<Array<{ model: string; groups: string[]; override_scopes: string[] }>>(page, '/api/channel/model_priority/models')
+      const listed = catalog.data?.find((item) => item.model === modelName)
+      expect(listed?.groups).toEqual(['default'])
+      expect(listed?.override_scopes).not.toContain(groupName)
+      const retained = await apiRequest<{
+        custom: boolean
+        revision: string
+        items: Array<{ entry_id: string }>
+      }>(page, '/api/channel/model_key_route/order', {
+        params: { model: modelName, group: groupName },
+      })
+      expect(retained.data?.custom).toBe(true)
+      expect(retained.data?.revision).toBe(saved.data?.revision)
+      expect(retained.data?.items.map((item) => item.entry_id))
+        .toEqual(saved.data?.items.map((item) => item.entry_id))
+      expect(retained.data).toEqual(saved.data)
+      await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true)
+      await page.screenshot({ path: testInfo.outputPath(`configured-routing-groups-${width}.png`), fullPage: true })
+    } finally {
+      await apiRequest(page, '/api/option/', {
+        method: 'PUT', data: { key: 'GroupRatio', value: originalGroups },
+      })
+      for (const id of ids) {
+        await apiRequest(page, `/api/channel/${id}`, { method: 'DELETE' })
+      }
+    }
+  })
+}
+
 for (const viewport of [
   { name: 'desktop', width: 1440, height: 1000, touch: false },
   { name: 'mobile', width: 390, height: 844, touch: true },
@@ -32,6 +144,214 @@ for (const viewport of [
       viewport: { width: viewport.width, height: viewport.height },
       isMobile: viewport.touch,
       hasTouch: viewport.touch,
+    })
+
+    test('the Models sidebar link opens Model routing by default', async ({ page }) => {
+      await loginAsRoot(page)
+      await page.goto('/dashboard/overview')
+      if (viewport.touch) {
+        await page.getByRole('button', { name: 'Toggle Sidebar', exact: true }).click()
+      }
+      await page.getByRole('link', { name: 'Models', exact: true }).click()
+      await expect(page).toHaveURL(/\/models\/routing(?:[?#]|$)/)
+      await expect(page.getByRole('tab', { name: 'Model routing', exact: true }))
+        .toHaveAttribute('aria-selected', 'true')
+    })
+
+    test('routing supplier options follow the group model list and Other filters unassigned models', async ({ page }) => {
+      test.setTimeout(120_000)
+      await loginAsRoot(page)
+      const prefix = `r30-${randomUUID()}`
+      const primaryGroup = `${prefix}-primary`
+      const otherGroup = `${prefix}-other`
+      const initialOptions = await apiRequest<Array<{ key: string; value: string }>>(page, '/api/option/')
+      const originalGroups = initialOptions.data?.find((option) => option.key === 'GroupRatio')?.value
+      if (originalGroups === undefined) throw new Error('The configured group list was not returned')
+      const configuredGroups = JSON.parse(originalGroups) as Record<string, number>
+      const supplierRoute = '**/api/vendors/**'
+      const vendorIds: number[] = []
+      const modelIds: number[] = []
+      const channelIds: number[] = []
+      const modelNames = [
+        `${prefix}-assigned-zulu`,
+        `${prefix}-assigned-acme`,
+        `${prefix}-unassigned`,
+        `${prefix}-without-metadata`,
+      ]
+      try {
+        await apiRequest(page, '/api/option/', {
+          method: 'PUT',
+          data: { key: 'GroupRatio', value: JSON.stringify({ ...configuredGroups, [primaryGroup]: 1, [otherGroup]: 1 }) },
+        })
+        for (const name of ['Zulu', 'Acme', 'unused']) {
+          const created = await apiRequest<{ id: number }>(page, '/api/vendors/', {
+            method: 'POST',
+            data: { name: `${prefix} ${name}` },
+          })
+          if (!created.data?.id) throw new Error('Supplier fixture was not created')
+          vendorIds.push(created.data.id)
+        }
+        // Unknown saved vendor IDs are rejected by Model.Insert. The unit
+        // regression covers stale catalog IDs; this browser uses valid writes
+        // and a genuinely metadata-free model instead of an invalid fixture.
+        for (const [index, model] of modelNames.slice(0, 3).entries()) {
+          const created = await apiRequest<{ id: number }>(page, '/api/models/', {
+            method: 'POST',
+            data: {
+              model_name: model,
+              name_rule: 0,
+              vendor_id: index < 2 ? vendorIds[index] : 0,
+              status: 1,
+              sync_official: 0,
+            },
+          })
+          if (!created.data?.id) throw new Error('Model fixture was not created')
+          modelIds.push(created.data.id)
+        }
+        for (const group of [primaryGroup, otherGroup]) {
+          const created = await apiRequest<{ id: number }>(page, '/api/channel/', {
+            method: 'POST',
+            data: {
+              mode: 'single',
+              channel: {
+                name: `${group} channel`,
+                type: 1,
+                status: 1,
+                key: `${prefix}-key`,
+                base_url: 'https://routing-fixture.invalid',
+                models: (group === primaryGroup ? modelNames : modelNames.slice(2)).join(','),
+                group,
+              },
+            },
+          })
+          if (!created.data?.id) throw new Error('Channel fixture was not created')
+          channelIds.push(created.data.id)
+        }
+
+        await page.goto('/models/routing')
+        const group = page.getByRole('combobox', { name: 'Group', exact: true })
+        await group.click()
+        await page.getByRole('option', { name: primaryGroup, exact: true }).click()
+        for (const model of modelNames) {
+          await expect(page.getByRole('heading', { name: model, exact: true })).toBeVisible()
+        }
+        const supplier = page.getByRole('combobox', { name: 'Supplier', exact: true })
+        await expect(supplier).toBeEnabled()
+        await supplier.click()
+        await expect(page.getByRole('option')).toHaveText([
+          'All',
+          `${prefix} Acme`,
+          `${prefix} Zulu`,
+          'Other',
+        ])
+        await expect(page.getByRole('option', { name: `${prefix} unused`, exact: true })).toHaveCount(0)
+        await page.getByRole('option', { name: 'Other', exact: true }).click()
+        for (const model of modelNames.slice(2)) {
+          await expect(page.getByRole('heading', { name: model, exact: true })).toBeVisible()
+        }
+        for (const model of modelNames.slice(0, 2)) {
+          await expect(page.getByRole('heading', { name: model, exact: true })).toHaveCount(0)
+        }
+
+        await supplier.click()
+        await page.getByRole('option', { name: `${prefix} Acme`, exact: true }).click()
+        await expect(page.getByRole('heading', { name: modelNames[1], exact: true })).toBeVisible()
+        await group.click()
+        await page.getByRole('option', { name: otherGroup, exact: true }).click()
+        await expect(supplier).toHaveText('All')
+        for (const model of modelNames.slice(2)) {
+          await expect(page.getByRole('heading', { name: model, exact: true })).toBeVisible()
+        }
+        await supplier.click()
+        await expect(page.getByRole('option')).toHaveText(['All', 'Other'])
+        await page.getByRole('option', { name: 'Other', exact: true }).click()
+        await group.click()
+        await page.getByRole('option', { name: primaryGroup, exact: true }).click()
+        await expect(supplier).toHaveText('Other')
+        for (const model of modelNames.slice(2)) {
+          await expect(page.getByRole('heading', { name: model, exact: true })).toBeVisible()
+        }
+        for (const model of modelNames.slice(0, 2)) {
+          await expect(page.getByRole('heading', { name: model, exact: true })).toHaveCount(0)
+        }
+
+        await test.step('a supplier invalidated during a cached refresh failure stays All after returning to its group', async () => {
+          await supplier.click()
+          await page.getByRole('option', { name: `${prefix} Acme`, exact: true }).click()
+          await expect(page.getByRole('heading', { name: modelNames[1], exact: true })).toBeVisible()
+          await expect(page.getByRole('heading', { name: modelNames[0], exact: true })).toHaveCount(0)
+          // Keep real setup, pagination and model reads. Only the later supplier
+          // refresh fails; the initial complete catalog is already cached.
+          await page.route(supplierRoute, async (route) => {
+            if (route.request().method() !== 'GET' ||
+              new URL(route.request().url()).pathname !== '/api/vendors/') {
+              await route.continue()
+              return
+            }
+            await route.fulfill({
+              status: 503,
+              contentType: 'application/json',
+              body: JSON.stringify({ success: false, message: 'Supplier refresh failed' }),
+            })
+          })
+          await page.clock.install()
+          await page.clock.fastForward(5 * 60 * 1000 + 1)
+          const failedRefresh = page.waitForResponse((response) =>
+            new URL(response.url()).pathname === '/api/vendors/' &&
+            response.request().method() === 'GET' && response.status() === 503
+          )
+          await page.context().setOffline(true)
+          await expect.poll(() => page.evaluate(() => navigator.onLine)).toBe(false)
+          await page.context().setOffline(false)
+          await expect.poll(() => page.evaluate(() => navigator.onLine)).toBe(true)
+          await failedRefresh
+          await expect(page.getByText('Supplier refresh failed', { exact: true })).toBeVisible({ timeout: 30_000 })
+          await expect(supplier).toBeDisabled()
+          await expect(supplier).toHaveText(`${prefix} Acme`)
+          await expect(group).toHaveText(primaryGroup)
+          await group.click()
+          await page.getByRole('option', { name: otherGroup, exact: true }).click()
+          await expect(supplier).toHaveText('All')
+          for (const model of modelNames.slice(2)) {
+            await expect(page.getByRole('heading', { name: model, exact: true })).toBeVisible()
+          }
+          await group.click()
+          await page.getByRole('option', { name: primaryGroup, exact: true }).click()
+          await expect(supplier).toHaveText('All')
+          await expect(supplier).toBeDisabled()
+          for (const model of modelNames) {
+            await expect(page.getByRole('heading', { name: model, exact: true })).toBeVisible()
+          }
+          await page.unroute(supplierRoute)
+          await page.getByRole('button', { name: 'Retry', exact: true }).click()
+          await expect(supplier).toBeEnabled()
+          await expect(supplier).toHaveText('All')
+          await expect(page.getByText('Supplier refresh failed', { exact: true })).toHaveCount(0)
+          await supplier.click()
+          await expect(page.getByRole('option')).toHaveText([
+            'All', `${prefix} Acme`, `${prefix} Zulu`, 'Other',
+          ])
+          await page.getByRole('option', { name: `${prefix} Acme`, exact: true }).click()
+          await expect(page.getByRole('heading', { name: modelNames[1], exact: true })).toBeVisible()
+          for (const model of [modelNames[0], ...modelNames.slice(2)]) {
+            await expect(page.getByRole('heading', { name: model, exact: true })).toHaveCount(0)
+          }
+        })
+      } finally {
+        await page.unroute(supplierRoute)
+        await apiRequest(page, '/api/option/', {
+          method: 'PUT', data: { key: 'GroupRatio', value: originalGroups },
+        })
+        for (const id of channelIds) {
+          await apiRequest(page, `/api/channel/${id}`, { method: 'DELETE' })
+        }
+        for (const id of modelIds) {
+          await apiRequest(page, `/api/models/${id}`, { method: 'DELETE' })
+        }
+        for (const id of vendorIds) {
+          await apiRequest(page, `/api/vendors/${id}`, { method: 'DELETE' })
+        }
+      }
     })
 
     test('routing includes a supplier from page two and its prefix models, while retaining exact overrides', async ({ page }, testInfo) => {

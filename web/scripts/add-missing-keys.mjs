@@ -1031,8 +1031,6 @@ const channelTranslations = {
     'invalid channel id': 'invalid channel id',
     'the challenge count must be between 1 and 3':
       'the challenge count must be between 1 and 3',
-    'Replies are not streamed. Status and elapsed request time refresh while each sample runs; output appears when its request finishes.':
-      'Replies are not streamed. Status and elapsed request time refresh while each sample runs; output appears when its request finishes.',
     'Waiting for reply: {{seconds}}s elapsed; request timeout {{timeout}}s.':
       'Waiting for reply: {{seconds}}s elapsed; request timeout {{timeout}}s.',
     'Retries only this failed sample using the same prompt. This sends one additional paid request within the remaining run budget.':
@@ -1076,8 +1074,6 @@ const channelTranslations = {
     'invalid channel id': '渠道 ID 无效',
     'the challenge count must be between 1 and 3':
       '挑战数量必须介于 1 和 3 之间',
-    'Replies are not streamed. Status and elapsed request time refresh while each sample runs; output appears when its request finishes.':
-      '回复不使用流式输出。每个样本运行时会刷新状态和已用时间，请求结束后显示输出。',
     'Waiting for reply: {{seconds}}s elapsed; request timeout {{timeout}}s.':
       '等待回复：已用 {{seconds}} 秒，请求超时为 {{timeout}} 秒。',
     'Retries only this failed sample using the same prompt. This sends one additional paid request within the remaining run budget.':
@@ -1121,8 +1117,6 @@ const channelTranslations = {
     'invalid channel id': '渠道 ID 無效',
     'the challenge count must be between 1 and 3':
       '挑戰數量必須介於 1 和 3 之間',
-    'Replies are not streamed. Status and elapsed request time refresh while each sample runs; output appears when its request finishes.':
-      '回覆不使用串流輸出。每個樣本執行時會更新狀態和經過時間，請求結束後顯示輸出。',
     'Waiting for reply: {{seconds}}s elapsed; request timeout {{timeout}}s.':
       '等待回覆：已經過 {{seconds}} 秒，請求逾時為 {{timeout}} 秒。',
     'Retries only this failed sample using the same prompt. This sends one additional paid request within the remaining run budget.':
@@ -1173,8 +1167,6 @@ const channelTranslations = {
     'invalid channel id': 'identifiant de canal invalide',
     'the challenge count must be between 1 and 3':
       'le nombre de défis doit être compris entre 1 et 3',
-    'Replies are not streamed. Status and elapsed request time refresh while each sample runs; output appears when its request finishes.':
-      'Les réponses ne sont pas diffusées en continu. L’état et le temps écoulé sont actualisés pendant chaque échantillon ; le résultat apparaît à la fin de sa requête.',
     'Waiting for reply: {{seconds}}s elapsed; request timeout {{timeout}}s.':
       'En attente : {{seconds}} s écoulées ; délai de la requête : {{timeout}} s.',
     'Retries only this failed sample using the same prompt. This sends one additional paid request within the remaining run budget.':
@@ -1225,8 +1217,6 @@ const channelTranslations = {
     'invalid channel id': 'チャネル ID が無効です',
     'the challenge count must be between 1 and 3':
       'チャレンジ数は 1 から 3 の間で指定してください',
-    'Replies are not streamed. Status and elapsed request time refresh while each sample runs; output appears when its request finishes.':
-      '応答はストリーミングされません。各サンプルの実行中は状態と経過時間が更新され、リクエストの終了後に出力が表示されます。',
     'Waiting for reply: {{seconds}}s elapsed; request timeout {{timeout}}s.':
       '応答待ち：{{seconds}} 秒経過、リクエストのタイムアウトは {{timeout}} 秒です。',
     'Retries only this failed sample using the same prompt. This sends one additional paid request within the remaining run budget.':
@@ -1275,8 +1265,6 @@ const channelTranslations = {
     'invalid channel id': 'недопустимый ID канала',
     'the challenge count must be between 1 and 3':
       'количество заданий должно быть от 1 до 3',
-    'Replies are not streamed. Status and elapsed request time refresh while each sample runs; output appears when its request finishes.':
-      'Ответы не передаются потоком. Во время выполнения каждого образца обновляются статус и прошедшее время; результат появляется после завершения запроса.',
     'Waiting for reply: {{seconds}}s elapsed; request timeout {{timeout}}s.':
       'Ожидание ответа: прошло {{seconds}} с; тайм-аут запроса — {{timeout}} с.',
     'Retries only this failed sample using the same prompt. This sends one additional paid request within the remaining run budget.':
@@ -1328,8 +1316,6 @@ const channelTranslations = {
     'invalid channel id': 'ID kênh không hợp lệ',
     'the challenge count must be between 1 and 3':
       'số thử thách phải từ 1 đến 3',
-    'Replies are not streamed. Status and elapsed request time refresh while each sample runs; output appears when its request finishes.':
-      'Phản hồi không được truyền theo luồng. Trạng thái và thời gian đã trôi qua được cập nhật khi mỗi mẫu chạy; kết quả xuất hiện khi yêu cầu kết thúc.',
     'Waiting for reply: {{seconds}}s elapsed; request timeout {{timeout}}s.':
       'Đang chờ phản hồi: đã qua {{seconds}} giây; thời gian chờ tối đa {{timeout}} giây.',
     'Retries only this failed sample using the same prompt. This sends one additional paid request within the remaining run budget.':
@@ -2349,6 +2335,8 @@ for (const locale of followUpTranslationLocales) {
 // Kept only to strip the exact entries from all seven locales and to block
 // re-adding them through this script.
 const retiredWordingKeys = [
+  'A fingerprint check sends paid requests to the selected channel. A match is a ranking against a reference bank and does not prove model identity, quality, or authenticity.',
+  'Replies are not streamed. Status and elapsed request time refresh while each sample runs; output appears when its request finishes.',
   'Usage is aggregated from hourly export buckets and may lag behind live traffic.',
   'New requests count cached tokens once in totals. Historical totals may exclude cached tokens.',
   'Storage sizes may be unavailable or estimated. PostgreSQL deletion makes space reusable; returning it to the OS requires a separate VACUUM FULL or pg_repack operation, never run automatically.',
@@ -3425,95 +3413,118 @@ for (const [locale, translations] of Object.entries(
 const homepageGlazeTranslations = {
   en: {
     Months: 'Months',
+    Days: 'Days',
     'KILN TEMP': 'KILN TEMP',
     'Kiln temperature': 'Kiln temperature',
-    'Glaze stable · STABLE': 'Glaze stable · STABLE',
-    'Warming · HEATING': 'Warming · HEATING',
-    'Kiln transformation · TRANSMUTING': 'Kiln transformation · TRANSMUTING',
-    'Move to warm the glaze · click to stoke the kiln':
-      'Move to warm the glaze · click to stoke the kiln',
-    'We fire intelligence the way the old kilns fired porcelain —':
-      'We fire intelligence the way the old kilns fired porcelain —',
-    'patiently, at 1280°C.': 'patiently, at 1280°C.',
+    'Kiln steady · READY': 'Kiln steady · READY',
+    'Kiln warming · HEATING': 'Kiln warming · HEATING',
+    'Kiln transformation · FORGING': 'Kiln transformation · FORGING',
+    'Route intelligence through the kiln.':
+      'Route intelligence through the kiln.',
+    'Forge every request with intent.': 'Forge every request with intent.',
+    'We shape each request like a fresh vessel —':
+      'We shape each request like a fresh vessel —',
+    'steady hands, at 1278°C.': 'steady hands, at 1278°C.',
+    'Since opening: {{months}} {{monthLabel}} {{days}} {{dayLabel}} · {{clock}}':
+      'Since opening: {{months}} {{monthLabel}} {{days}} {{dayLabel}} · {{clock}}',
   },
   zh: {
     Months: '个月',
+    Days: '天',
     'KILN TEMP': '窑温 · KILN TEMP',
     'Kiln temperature': '窑温',
-    'Glaze stable · STABLE': '釉面平稳 · STABLE',
-    'Warming · HEATING': '升温中 · HEATING',
-    'Kiln transformation · TRANSMUTING': '窑变进行中 · TRANSMUTING',
-    'Move to warm the glaze · click to stoke the kiln':
-      '移动鼠标为釉面加温 · 点击，投一把火',
-    'We fire intelligence the way the old kilns fired porcelain —':
-      '我们烧造智能，如古窑烧造瓷器——',
-    'patiently, at 1280°C.': '耐心守候，直至 1280°C。',
+    'Kiln steady · READY': '窑火平稳 · READY',
+    'Kiln warming · HEATING': '窑火升温 · HEATING',
+    'Kiln transformation · FORGING': '窑变锻造中 · FORGING',
+    'Route intelligence through the kiln.': '把路由炼成火，',
+    'Forge every request with intent.': '让每次请求成器。',
+    'We shape each request like a fresh vessel —':
+      '每次请求都像新坯，循火成形——',
+    'steady hands, at 1278°C.': '稳住火候，烧至 1278°C。',
+    'Since opening: {{months}} {{monthLabel}} {{days}} {{dayLabel}} · {{clock}}':
+      '自开窑以来 {{months}}{{monthLabel}} {{days}}{{dayLabel}} · {{clock}}',
   },
   'zh-TW': {
     Months: '個月',
+    Days: '天',
     'KILN TEMP': '窯溫 · KILN TEMP',
     'Kiln temperature': '窯溫',
-    'Glaze stable · STABLE': '釉面平穩 · STABLE',
-    'Warming · HEATING': '升溫中 · HEATING',
-    'Kiln transformation · TRANSMUTING': '窯變進行中 · TRANSMUTING',
-    'Move to warm the glaze · click to stoke the kiln':
-      '移動滑鼠為釉面加溫 · 點擊，投一把火',
-    'We fire intelligence the way the old kilns fired porcelain —':
-      '我們燒造智慧，如古窯燒造瓷器——',
-    'patiently, at 1280°C.': '耐心守候，直至 1280°C。',
+    'Kiln steady · READY': '窯火平穩 · READY',
+    'Kiln warming · HEATING': '窯火升溫 · HEATING',
+    'Kiln transformation · FORGING': '窯變鍛造中 · FORGING',
+    'Route intelligence through the kiln.': '把路由煉成火，',
+    'Forge every request with intent.': '讓每次請求成器。',
+    'We shape each request like a fresh vessel —':
+      '每次請求都像新坯，循火成形——',
+    'steady hands, at 1278°C.': '穩住火候，燒至 1278°C。',
+    'Since opening: {{months}} {{monthLabel}} {{days}} {{dayLabel}} · {{clock}}':
+      '自開窯以來 {{months}}{{monthLabel}} {{days}}{{dayLabel}} · {{clock}}',
   },
   fr: {
     Months: 'Mois',
+    Days: 'Jours',
     'KILN TEMP': 'TEMP. DU FOUR',
     'Kiln temperature': 'Température du four',
-    'Glaze stable · STABLE': 'Émail stable · STABLE',
-    'Warming · HEATING': 'En chauffe · HEATING',
-    'Kiln transformation · TRANSMUTING':
-      'Transformation de l’émail · TRANSMUTING',
-    'Move to warm the glaze · click to stoke the kiln':
-      'Bougez pour chauffer l’émail · cliquez pour attiser le four',
-    'We fire intelligence the way the old kilns fired porcelain —':
-      'Nous façonnons l’intelligence comme les anciens fours cuisaient la porcelaine —',
-    'patiently, at 1280°C.': 'patiemment, à 1280°C.',
+    'Kiln steady · READY': 'Four stable · READY',
+    'Kiln warming · HEATING': 'Four en chauffe · HEATING',
+    'Kiln transformation · FORGING': 'Forge en transformation · FORGING',
+    'Route intelligence through the kiln.':
+      'Acheminez l’intelligence par le four.',
+    'Forge every request with intent.': 'Forgez chaque requête avec intention.',
+    'We shape each request like a fresh vessel —':
+      'Nous façonnons chaque requête comme une pièce neuve —',
+    'steady hands, at 1278°C.': 'd’une main sûre, à 1278°C.',
+    'Since opening: {{months}} {{monthLabel}} {{days}} {{dayLabel}} · {{clock}}':
+      'Depuis l’ouverture : {{months}} {{monthLabel}} {{days}} {{dayLabel}} · {{clock}}',
   },
   ja: {
     Months: 'か月',
+    Days: '日',
     'KILN TEMP': '窯の温度',
     'Kiln temperature': '窯の温度',
-    'Glaze stable · STABLE': '釉面は安定 · STABLE',
-    'Warming · HEATING': '昇温中 · HEATING',
-    'Kiln transformation · TRANSMUTING': '窯変中 · TRANSMUTING',
-    'Move to warm the glaze · click to stoke the kiln':
-      'マウスで釉面を温める · クリックして火をくべる',
-    'We fire intelligence the way the old kilns fired porcelain —':
-      '古い窯が磁器を焼いたように、私たちは知性を焼き上げます——',
-    'patiently, at 1280°C.': '1280°Cで、じっくりと。',
+    'Kiln steady · READY': '窯は安定 · READY',
+    'Kiln warming · HEATING': '窯を加熱中 · HEATING',
+    'Kiln transformation · FORGING': '窯変鍛造中 · FORGING',
+    'Route intelligence through the kiln.': 'ルーティングを窯の火で鍛える。',
+    'Forge every request with intent.': '一つ一つのリクエストに意志を込める。',
+    'We shape each request like a fresh vessel —':
+      '新しい器を成形するように、各リクエストを整えます——',
+    'steady hands, at 1278°C.': '確かな手つきで、1278°Cへ。',
+    'Since opening: {{months}} {{monthLabel}} {{days}} {{dayLabel}} · {{clock}}':
+      '開設から {{months}}{{monthLabel}} {{days}}{{dayLabel}} · {{clock}}',
   },
   ru: {
     Months: 'Месяцы',
+    Days: 'Дни',
     'KILN TEMP': 'ТЕМПЕРАТУРА ПЕЧИ',
     'Kiln temperature': 'Температура печи',
-    'Glaze stable · STABLE': 'Глазурь стабильна · STABLE',
-    'Warming · HEATING': 'Нагрев · HEATING',
-    'Kiln transformation · TRANSMUTING': 'Преображение глазури · TRANSMUTING',
-    'Move to warm the glaze · click to stoke the kiln':
-      'Двигайте мышью, чтобы нагреть глазурь · нажмите, чтобы разжечь огонь',
-    'We fire intelligence the way the old kilns fired porcelain —':
-      'Мы создаём интеллект так, как старые печи обжигали фарфор —',
-    'patiently, at 1280°C.': 'терпеливо, при 1280°C.',
+    'Kiln steady · READY': 'Печь стабильна · READY',
+    'Kiln warming · HEATING': 'Печь нагревается · HEATING',
+    'Kiln transformation · FORGING': 'Преображение печи · FORGING',
+    'Route intelligence through the kiln.':
+      'Маршрутизируйте интеллект через печь.',
+    'Forge every request with intent.': 'Куйте каждый запрос с замыслом.',
+    'We shape each request like a fresh vessel —':
+      'Мы формируем каждый запрос как новый сосуд —',
+    'steady hands, at 1278°C.': 'уверенной рукой, при 1278°C.',
+    'Since opening: {{months}} {{monthLabel}} {{days}} {{dayLabel}} · {{clock}}':
+      'С момента открытия: {{months}} {{monthLabel}} {{days}} {{dayLabel}} · {{clock}}',
   },
   vi: {
     Months: 'Tháng',
+    Days: 'Ngày',
     'KILN TEMP': 'NHIỆT ĐỘ LÒ',
     'Kiln temperature': 'Nhiệt độ lò',
-    'Glaze stable · STABLE': 'Men ổn định · STABLE',
-    'Warming · HEATING': 'Đang tăng nhiệt · HEATING',
-    'Kiln transformation · TRANSMUTING': 'Men đang biến đổi · TRANSMUTING',
-    'Move to warm the glaze · click to stoke the kiln':
-      'Di chuột để làm ấm men · nhấp để tiếp lửa cho lò',
-    'We fire intelligence the way the old kilns fired porcelain —':
-      'Chúng tôi nung trí tuệ như những lò xưa nung đồ sứ —',
-    'patiently, at 1280°C.': 'kiên nhẫn, ở 1280°C.',
+    'Kiln steady · READY': 'Lò ổn định · READY',
+    'Kiln warming · HEATING': 'Lò đang tăng nhiệt · HEATING',
+    'Kiln transformation · FORGING': 'Lò đang tôi luyện · FORGING',
+    'Route intelligence through the kiln.': 'Tôi luyện định tuyến qua lò.',
+    'Forge every request with intent.': 'Rèn từng yêu cầu với chủ đích.',
+    'We shape each request like a fresh vessel —':
+      'Chúng tôi định hình mỗi yêu cầu như một phôi mới —',
+    'steady hands, at 1278°C.': 'bằng đôi tay vững vàng, ở 1278°C.',
+    'Since opening: {{months}} {{monthLabel}} {{days}} {{dayLabel}} · {{clock}}':
+      'Từ ngày mở cửa: {{months}} {{monthLabel}} {{days}} {{dayLabel}} · {{clock}}',
   },
 }
 
