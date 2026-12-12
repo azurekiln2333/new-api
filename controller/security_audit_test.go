@@ -545,7 +545,7 @@ func TestSecurityAuditExportRequiresDurableActorEvidence(t *testing.T) {
 func TestSecurityAuditProtectedActionsRejectInvalidProofs(t *testing.T) {
 	for _, action := range []struct {
 		name, method, path, body string
-		operation               service.VerificationOperation
+		operation                service.VerificationOperation
 	}{
 		{"clear", http.MethodPost, "/api/security-audit/clear", "", service.VerificationOperation{Scope: service.VerificationScopeAuditClear}},
 		{"export", http.MethodPost, "/api/security-audit/export", `{"format":"json"}`, service.VerificationOperation{Scope: service.VerificationScopeAuditExport}},
@@ -668,6 +668,38 @@ func TestSecurityAuditRetentionCannotBypassProofThroughOptions(t *testing.T) {
 			assert.Zero(t, operation_setting.AuditRetentionDays(), "a rejected request does not publish audit retention")
 		}
 	}
+}
+
+func TestAuditChangedSettingsKeepsOrdinaryChangesWithAnnouncement(t *testing.T) {
+	common.OptionMapRWMutex.Lock()
+	previous := common.OptionMap
+	common.OptionMap = map[string]string{
+		"console_setting.announcements": "old announcement",
+		"ServerAddress":                 "https://old.example.test",
+	}
+	common.OptionMapRWMutex.Unlock()
+	t.Cleanup(func() {
+		common.OptionMapRWMutex.Lock()
+		common.OptionMap = previous
+		common.OptionMapRWMutex.Unlock()
+	})
+
+	changes := auditChangedSettings(map[string]string{
+		"console_setting.announcements": "new announcement",
+		"ServerAddress":                 "https://new.example.test",
+	})
+	require.Len(t, changes, 2)
+	byKey := make(map[string]model.SecurityAuditSettingChange, len(changes))
+	for _, change := range changes {
+		byKey[change.Key] = change
+	}
+	require.Contains(t, byKey, "console_setting.announcements")
+	assert.True(t, byKey["console_setting.announcements"].Secret)
+	require.Contains(t, byKey, "ServerAddress")
+	require.NotNil(t, byKey["ServerAddress"].Before)
+	require.NotNil(t, byKey["ServerAddress"].After)
+	assert.Equal(t, "https://old.example.test", *byKey["ServerAddress"].Before)
+	assert.Equal(t, "https://new.example.test", *byKey["ServerAddress"].After)
 }
 
 func TestSecurityAuditSettingsAreReadableWithoutProof(t *testing.T) {
