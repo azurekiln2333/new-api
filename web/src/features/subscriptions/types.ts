@@ -94,6 +94,12 @@ export interface EffectiveSubscriptionPage {
   page_size: number
 }
 
+export interface UserSubscriptionCancelResult {
+  cancelled: number[]
+  failed: { subscriptionId: number; message: string }[]
+  notices: string[]
+}
+
 export interface ApiResponse<T = unknown> {
   success: boolean
   message?: string
@@ -171,3 +177,4 @@ export type SubscriptionsDialogType =
   | 'toggle-status'
   | 'generate-codes'
   | 'reset-subscriptions'
+  | 'grant-subscription'

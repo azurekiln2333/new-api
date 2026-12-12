@@ -27,6 +27,7 @@ export type VerificationMethod =
 export type SecurityProofScope =
   | 'auth.login_verification.disable'
   | 'channel.key.read'
+  | 'request_plugin.review.update'
   | 'passkey.register'
   | 'passkey.delete'
   | '2fa.setup'
@@ -52,11 +53,42 @@ export type SecurityProofScope =
   | 'audit.clear'
   | 'audit.export'
   | 'audit.retention'
+  | 'admin.account.manage'
+  | 'cpa.settings.update'
+  | 'cpa.connection.test'
 
 /** ManageUser actions that change a user's status or role and need step-up. */
 export type AdminUserManageAction = 'disable' | 'enable' | 'promote' | 'demote'
 
 export type VerificationOperation =
+  | {
+      scope: 'request_plugin.review.update'
+      context: { instance_ids: string[] }
+    }
+  | {
+      scope: 'admin.account.manage'
+      context: {
+        action:
+          | 'create'
+          | 'update'
+          | 'delete'
+          | 'update-credentials'
+          | 'import'
+          | 'export'
+          | 'import-credentials'
+          | 'export-credentials'
+        ids: number[]
+      }
+    }
+  | {
+      scope: 'cpa.settings.update'
+      context: {
+        base_url: string
+        revision: string
+        key_action: 'keep' | 'replace' | 'clear'
+      }
+    }
+  | { scope: 'cpa.connection.test'; context: { revision: string } }
   | { scope: 'channel.key.read'; context: { channel_id: number } }
   | {
       scope: 'account.binding.bind'
@@ -102,6 +134,7 @@ export type VerificationOperation =
       scope: Exclude<
         SecurityProofScope,
         | 'channel.key.read'
+        | 'request_plugin.review.update'
         | 'account.binding.bind'
         | 'account.binding.unbind'
         | 'access_token.generate'
@@ -112,6 +145,9 @@ export type VerificationOperation =
         | 'audit.export'
         | 'audit.retention'
         | `admin.user.${string}`
+        | 'admin.account.manage'
+        | 'cpa.settings.update'
+        | 'cpa.connection.test'
       >
       context?: Record<string, never>
     }

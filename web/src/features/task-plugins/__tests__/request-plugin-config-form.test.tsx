@@ -151,6 +151,105 @@ const moderationPlugin: TaskPluginOption = {
   },
 }
 
+const siteReviewPlugin: TaskPluginOption = {
+  ...filterPlugin,
+  configSchema: {
+    type: 'object',
+    properties: {
+      reviewEnabled: {
+        type: 'boolean',
+        title: 'Review keyword hits with a site model',
+        default: true,
+      },
+      reviewApiKey: {
+        type: 'string',
+        title: 'Review API key',
+        format: 'password',
+        visibleWhen: { reviewEnabled: [true] },
+      },
+      reviewPrompt: {
+        type: 'string',
+        title: 'Review policy prompt',
+        format: 'textarea',
+        visibleWhen: { reviewEnabled: [true] },
+      },
+    },
+  },
+}
+
+test('a saved review credential stays write-only on blank save and has a separate explicit clear action', async () => {
+  const user = userEvent.setup()
+  const onSave = vi.fn<(instance: RequestPluginInstance) => void>()
+  const instance = {
+    id: 'rp_review_ui',
+    name: 'Safety review',
+    plugin: 'request-filter',
+    enabled: true,
+    global: true,
+    groups: [],
+    models: [],
+    config: { reviewEnabled: true, reviewApiKey: '', reviewPrompt: 'Policy' },
+    review_key_configured: true,
+  }
+  const view = render(
+    <QueryClientProvider client={new QueryClient()}>
+      <RequestPluginInstanceEditor
+        open
+        instance={instance}
+        plugins={[siteReviewPlugin]}
+        instanceCounts={{}}
+        groups={[]}
+        models={[]}
+        saving={false}
+        onOpenChange={() => {}}
+        onSave={onSave}
+      />
+    </QueryClientProvider>
+  )
+  const dialog = await screen.findByRole('dialog', { name: /Safety review/ })
+  const key = within(dialog).getByLabelText('Review API key')
+  expect(key).toHaveAttribute('type', 'password')
+  expect(key).toHaveValue('')
+  expect(within(dialog).getByText('Review key configured')).toBeVisible()
+  expect(
+    within(dialog).getByText(
+      'Selected request text is sent to the review model upstream provider.'
+    )
+  ).toBeVisible()
+  await user.click(within(dialog).getByRole('button', { name: 'Save' }))
+  expect(onSave).toHaveBeenCalledOnce()
+  expect(onSave.mock.calls[0][0]).not.toHaveProperty('clear_review_key', true)
+  view.unmount()
+
+  onSave.mockClear()
+  render(
+    <QueryClientProvider client={new QueryClient()}>
+      <RequestPluginInstanceEditor
+        open
+        instance={instance}
+        plugins={[siteReviewPlugin]}
+        instanceCounts={{}}
+        groups={[]}
+        models={[]}
+        saving={false}
+        onOpenChange={() => {}}
+        onSave={onSave}
+      />
+    </QueryClientProvider>
+  )
+  await user.click(screen.getByRole('button', { name: 'Clear review key' }))
+  expect(
+    screen.getByText('Review key will be cleared when saved')
+  ).toBeVisible()
+  await user.click(
+    screen.getByRole('switch', {
+      name: 'Review keyword hits with a site model',
+    })
+  )
+  await user.click(screen.getByRole('button', { name: 'Save' }))
+  expect(onSave.mock.calls[0][0]).toHaveProperty('clear_review_key', true)
+})
+
 beforeEach(() => {
   // jsdom cannot draw the sample image of the try panel.
   vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(null)

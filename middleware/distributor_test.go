@@ -104,6 +104,125 @@ func TestJSONModelRoutingUsesReadersForDiskBodies(t *testing.T) {
 	}
 }
 
+// TestGoalTurnMetadataScanDecision covers the routing scan's own decision: when
+// the descriptor it located may stand in for the full decode channel selection
+// used to perform, and when the body must still be decoded. The oracle is the
+// plain decode of the same body plus the goal-turn filter it produces.
+func TestGoalTurnMetadataScanDecision(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	previous := common.GetDiskCacheConfig()
+	t.Cleanup(func() { common.SetDiskCacheConfig(previous) })
+	large := strings.Repeat("x", 200)
+	for _, tc := range []struct {
+		name   string
+		body   string
+		header string
+		goal   bool
+	}{
+		{
+			name: "descriptor located by the scan",
+			body: `{"model":"model-a","client_metadata":{"x-codex-turn-metadata":"{\"turn_trigger\":\"goal\"}"}}`,
+			goal: true,
+		},
+		{
+			name: "metadata present without the descriptor",
+			body: `{"model":"model-a","client_metadata":{"other":1}}`,
+		},
+		{
+			name: "body without any metadata",
+			body: `{"model":"model-a","input":"` + large + `"}`,
+		},
+		{
+			name:   "header decides when the body has no descriptor",
+			body:   `{"model":"model-a"}`,
+			header: `{"turn_trigger":"goal"}`,
+			goal:   true,
+		},
+		{
+			name: "escaped client_metadata spelling still resolves",
+			body: `{"model":"model-a","\u0063lient_metadata":{"x-codex-turn-metadata":"{\"turn_trigger\":\"goal\"}"}}`,
+			goal: true,
+		},
+		{
+			// The host JSON decoder matches struct field names ignoring case, so
+			// this spelling still reaches the client_metadata field.
+			name: "client_Metadata is the same field as client_metadata",
+			body: `{"model":"model-a","client_Metadata":{"x-codex-turn-metadata":"{\"turn_trigger\":\"goal\"}"}}`,
+			goal: true,
+		},
+		{
+			// client_metadata decodes into a map, and map keys are matched
+			// exactly, so a re-cased descriptor is genuinely absent for the full
+			// decode as well. The scan must not be more permissive than it.
+			name: "a re-cased key inside the metadata object stays absent",
+			body: `{"model":"model-a","client_metadata":{"X-Codex-Turn-Metadata":"{\"turn_trigger\":\"goal\"}"}}`,
+		},
+		{
+			name: "duplicate client_metadata is a decode decision",
+			body: `{"model":"model-a","client_metadata":{"a":1},"client_metadata":{"x-codex-turn-metadata":"{\"turn_trigger\":\"goal\"}"}}`,
+			goal: true,
+		},
+		{
+			name: "a non-object client_metadata is a decode decision",
+			body: `{"model":"model-a","client_metadata":"not-an-object"}`,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, disk := range []bool{false, true} {
+				storageName := "memory"
+				if disk {
+					storageName = "file"
+				}
+				t.Run(storageName, func(t *testing.T) {
+					common.SetDiskCacheConfig(common.DiskCacheConfig{Enabled: disk, ThresholdMB: 0, MaxSizeMB: 16, Path: t.TempDir()})
+					c, _ := gin.CreateTestContext(httptest.NewRecorder())
+					c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", strings.NewReader(tc.body))
+					c.Request.Header.Set("Content-Type", "application/json")
+					if tc.header != "" {
+						c.Request.Header.Set("x-codex-turn-metadata", tc.header)
+					}
+					storage, err := common.CreateBodyStorage([]byte(tc.body))
+					require.NoError(t, err)
+					defer common.CleanupBodyStorage(c)
+					if disk {
+						c.Set(common.KeyBodyStorage, streamedBodyStorage{storage})
+					} else {
+						c.Set(common.KeyBodyStorage, storage)
+					}
+					_, err = getModelFromJSONBody(c)
+					require.NoError(t, err)
+					service.ApplyGoalTurnConstraintFromRequest(c)
+
+					// Oracle: the full decode of the same body decides the same turn.
+					oracle, _ := gin.CreateTestContext(httptest.NewRecorder())
+					oracle.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", strings.NewReader(tc.body))
+					oracle.Request.Header.Set("Content-Type", "application/json")
+					if tc.header != "" {
+						oracle.Request.Header.Set("x-codex-turn-metadata", tc.header)
+					}
+					service.ApplyGoalTurnConstraintFromRequest(oracle)
+
+					assert.Equal(t, goalTurnFilterPresent(oracle), goalTurnFilterPresent(c), "classification must match the full decode")
+					assert.Equal(t, tc.goal, goalTurnFilterPresent(c))
+					// The routing scan must still replay the body for later readers.
+					replayed, err := io.ReadAll(c.Request.Body)
+					require.NoError(t, err)
+					assert.Equal(t, tc.body, string(replayed))
+				})
+			}
+		})
+	}
+}
+
+func goalTurnFilterPresent(c *gin.Context) bool {
+	for _, filter := range service.GetChannelConstraints(c).Filters {
+		if filter.Kind == filterdto.FilterGoalTurn {
+			return true
+		}
+	}
+	return false
+}
+
 func TestChannelMatchesExpectedTaskPluginUsesGenericChannelSetting(t *testing.T) {
 	channel := &model.Channel{Type: constant.ChannelTypeTaskPlugin}
 	channel.SetSetting(dto.ChannelSettings{TaskPluginKey: "generic-alpha"})

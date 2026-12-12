@@ -53,12 +53,104 @@ func EstimateRequestToken(c *gin.Context, meta *types.TokenCountMeta, info *rela
 	return CountRequestToken(c, meta, info)
 }
 
+// PrepareRequestTokenEstimate reserves a byte-based upper bound without running
+// the tokenizer. Only the missing-usage getter builds the exact prompt metadata.
+// Media prices still use the existing size/policy calculation before admission.
+func PrepareRequestTokenEstimate(c *gin.Context, info *relaycommon.RelayInfo) (int, *types.TokenCountMeta, error) {
+	meta := &types.TokenCountMeta{TokenType: types.TokenTypeTokenizer}
+	if request, ok := info.Request.(dto.TokenEstimationRequest); ok {
+		meta = request.GetTokenCountMetaForEstimation()
+	} else {
+		switch request := info.Request.(type) {
+		case *dto.OpenAIResponsesCompactionRequest, *dto.GeminiEmbeddingRequest, *dto.GeminiBatchEmbeddingRequest,
+			*dto.RerankRequest, *dto.AlphaSearchRequest, *dto.DeepSeekToolsRequest:
+			// These DTOs have no media or scalar billing multipliers.
+		default:
+			if request != nil {
+				meta = request.GetTokenCountMeta()
+			}
+		}
+	}
+	if !constant.CountToken || info.RelayFormat == types.RelayFormatOpenAIRealtime {
+		info.SetEstimatePromptTokens(0)
+		return 0, meta, nil
+	}
+	// Transcription/translation count file duration, not text. Retain their
+	// existing multipart validation and duration saturation before submission.
+	if info.RelayMode == constant2.RelayModeAudioTranscription || info.RelayMode == constant2.RelayModeAudioTranslation {
+		tokens, err := CountRequestToken(c, meta, info)
+		info.SetEstimatePromptTokens(tokens)
+		return tokens, meta, err
+	}
+	if meta == nil || meta.MaxTokens < 0 || meta.MessagesCount < 0 || meta.ToolsCount < 0 || meta.NameCount < 0 {
+		return 0, meta, errors.New("invalid request token metadata")
+	}
+	var bodyBytes int64
+	if info.BillingRequestInput != nil && info.BillingRequestInput.Body != nil {
+		bodyBytes = int64(len(info.BillingRequestInput.Body))
+	} else {
+		storage, err := common.GetBodyStorage(c)
+		if err != nil {
+			return 0, meta, err
+		}
+		bodyBytes = storage.Size()
+	}
+	if bodyBytes < 0 {
+		return 0, meta, errors.New("invalid request body size")
+	}
+	if bodyBytes == 0 && info.Request != nil {
+		// Synthetic/internal requests can have a DTO without a body store.
+		// Do not trust Content-Length or silently reserve zero for that DTO.
+		body, err := common.Marshal(info.Request)
+		if err != nil {
+			return 0, meta, err
+		}
+		bodyBytes = int64(len(body))
+	}
+	mediaTokens, err := countRequestMediaTokens(c, meta, info)
+	if err != nil {
+		return 0, meta, err
+	}
+	// A BPE token covers at least one byte. Four per original JSON byte also
+	// covers replacement UTF-8, joined separators and per-message/tool framing.
+	// Media quantities are independent and retain their established estimates.
+	reservation, err := common.QuotaFromFloatStrict(float64(bodyBytes)*4 + 3 + float64(mediaTokens))
+	if err != nil {
+		return 0, meta, err
+	}
+	request := info.Request
+	frozen := *info
+	info.SetPromptTokenEstimate(reservation, func() int {
+		exactMeta := meta
+		if request != nil {
+			exactMeta = request.GetTokenCountMeta()
+		}
+		if exactMeta == nil {
+			logger.LogWarn(c, common.LogText("request token fallback failed"))
+			return 0
+		}
+		textMeta := *exactMeta
+		textMeta.Files = nil
+		tokens, countErr := CountRequestToken(c, &textMeta, &frozen)
+		if countErr != nil {
+			logger.LogWarn(c, common.LogText("request token fallback failed"))
+			return 0
+		}
+		common.SetContextKey(c, constant.ContextKeyLocalCountTokens, true)
+		return common.QuotaFromFloat(float64(tokens) + float64(mediaTokens))
+	})
+	return reservation, meta, nil
+}
+
 // CountRequestToken counts request tokens regardless of the billing estimation
 // switch. Utility endpoints such as Claude's messages/count_tokens must remain
 // available even when operators disable request-token estimation for relays.
 func CountRequestToken(c *gin.Context, meta *types.TokenCountMeta, info *relaycommon.RelayInfo) (int, error) {
 	if meta == nil {
 		return 0, errors.New("token count meta is nil")
+	}
+	if meta.MessagesCount < 0 || meta.ToolsCount < 0 || meta.NameCount < 0 {
+		return 0, errors.New("invalid request token metadata")
 	}
 
 	if info.RelayFormat == types.RelayFormatOpenAIRealtime {
@@ -89,7 +181,7 @@ func CountRequestToken(c *gin.Context, meta *types.TokenCountMeta, info *relayco
 				duration = 0
 			}
 			// 一分钟 1000 token，与 $price / minute 对齐。
-			totalAudioToken += common.QuotaRound(math.Ceil(duration) / 60.0 * 1000)
+			totalAudioToken = common.QuotaFromFloat(float64(totalAudioToken) + float64(common.QuotaRound(math.Ceil(duration)/60.0*1000)))
 		}
 		return totalAudioToken, nil
 	}
@@ -104,12 +196,25 @@ func CountRequestToken(c *gin.Context, meta *types.TokenCountMeta, info *relayco
 	}
 
 	if info.RelayFormat == types.RelayFormatOpenAI {
-		tkm += meta.ToolsCount * 8
-		tkm += meta.MessagesCount * 3 // 每条消息的格式化token数量
-		tkm += meta.NameCount * 3
-		tkm += 3
+		var err error
+		tkm, err = common.QuotaFromFloatStrict(float64(tkm) + float64(meta.ToolsCount)*8 + float64(meta.MessagesCount)*3 + float64(meta.NameCount)*3 + 3)
+		if err != nil {
+			return 0, err
+		}
 	}
 
+	mediaTokens, err := countRequestMediaTokens(c, meta, info)
+	if err != nil {
+		return 0, err
+	}
+	tkm = common.QuotaFromFloat(float64(tkm) + float64(mediaTokens))
+	common.SetContextKey(c, constant.ContextKeyPromptTokens, tkm)
+	return tkm, nil
+}
+
+func countRequestMediaTokens(c *gin.Context, meta *types.TokenCountMeta, info *relaycommon.RelayInfo) (int, error) {
+	model := common.GetContextKeyString(c, constant.ContextKeyOriginalModel)
+	tkm := 0
 	shouldFetchFiles := true
 
 	if info.RelayFormat == types.RelayFormatGemini {
@@ -128,7 +233,7 @@ func CountRequestToken(c *gin.Context, meta *types.TokenCountMeta, info *relayco
 
 	// 使用统一的文件服务获取文件类型
 	for _, file := range meta.Files {
-		if file.Source == nil {
+		if file == nil || file.Source == nil {
 			continue
 		}
 
@@ -149,25 +254,29 @@ func CountRequestToken(c *gin.Context, meta *types.TokenCountMeta, info *relayco
 	}
 
 	for i, file := range meta.Files {
+		if file == nil {
+			continue
+		}
+		token := 4096
 		switch file.FileType {
 		case types.FileTypeImage:
-			token, err := getImageToken(c, file, model, info.IsStream)
+			imageToken, err := getImageToken(c, file, model, info.IsStream)
 			if err != nil {
 				return 0, fmt.Errorf("error counting image token, media index[%d], identifier[%s], err: %v", i, file.GetIdentifier(), err)
 			}
-			tkm += token
+			token = imageToken
 		case types.FileTypeAudio:
-			tkm += 256
+			token = 256
 		case types.FileTypeVideo:
-			tkm += 4096 * 2
-		case types.FileTypeFile:
-			tkm += 4096
-		default:
-			tkm += 4096 // Default case for unknown file types
+			token = 4096 * 2
+		}
+		var err error
+		tkm, err = common.QuotaFromFloatStrict(float64(tkm) + float64(token))
+		if err != nil {
+			return 0, err
 		}
 	}
 
-	common.SetContextKey(c, constant.ContextKeyPromptTokens, tkm)
 	return tkm, nil
 }
 

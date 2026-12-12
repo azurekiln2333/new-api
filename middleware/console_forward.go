@@ -86,6 +86,13 @@ var consoleForwardProcessLocalRoutes = map[string]struct{}{
 	// parsing or buffering the request body.
 	http.MethodPost + " /api/channel/multi_key/manage":   {},
 	http.MethodPost + " /api/channel/ollama/pull/stream": {},
+	// Profile jobs and retained samples belong to the master's process, not a
+	// shared database. Never redirect a lifecycle operation to a local manager.
+	http.MethodPost + " /api/performance/profile":             {},
+	http.MethodGet + " /api/performance/profile":              {},
+	http.MethodPost + " /api/performance/profile/cancel":      {},
+	http.MethodGet + " /api/performance/profile/:id/download": {},
+	http.MethodDelete + " /api/performance/profile/:id":       {},
 }
 
 // ConsoleIngress verifies the internal forwarding envelope before RequestId or

@@ -43,9 +43,9 @@ func SetApiRouter(router *gin.Engine) {
 		apiRouter.GET("/about", controller.GetAbout)
 		//apiRouter.GET("/midjourney", controller.GetMidjourney)
 		apiRouter.GET("/home_page_content", controller.GetHomePageContent)
-		apiRouter.GET("/pricing", middleware.HeaderNavModuleAuth("pricing"), controller.GetPricing)
+		apiRouter.GET("/pricing", middleware.DisableCache(), middleware.HeaderNavModuleAuth("pricing"), controller.GetPricing)
 		perfMetricsRoute := apiRouter.Group("/perf-metrics")
-		perfMetricsRoute.Use(middleware.HeaderNavModulePublicOrUserAuth("pricing"))
+		perfMetricsRoute.Use(middleware.DisableCache(), middleware.HeaderNavModulePublicOrUserAuth("pricing"))
 		{
 			perfMetricsRoute.GET("/summary", controller.GetPerfMetricsSummary)
 			perfMetricsRoute.GET("", controller.GetPerfMetrics)
@@ -255,6 +255,26 @@ func SetApiRouter(router *gin.Engine) {
 			optionRoute.GET("/waffo-pancake/subscription-product-options", controller.ListWaffoPancakeSubscriptionProductOptions)
 		}
 
+		accountRoute := apiRouter.Group("/account", middleware.DisableCache(), middleware.RootAuth())
+		{
+			accountRoute.GET("/", controller.ListAccounts)
+			accountRoute.GET("/export", middleware.CriticalRateLimit(), controller.ExportAccounts)
+			accountRoute.GET("/:id", controller.GetAccount)
+			accountWriteRoute := accountRoute.Group("", middleware.CriticalRateLimit(), middleware.UserCriticalRateLimit("upstream-accounts"))
+			accountWriteRoute.POST("/", controller.CreateAccount)
+			accountWriteRoute.PUT("/:id", controller.UpdateAccount)
+			accountWriteRoute.DELETE("/:id", controller.DeleteAccount)
+			accountWriteRoute.POST("/import", controller.ImportAccounts)
+			accountWriteRoute.POST("/import/credentials", controller.ImportAccountCredentials)
+			accountWriteRoute.GET("/export/credentials", controller.ExportAccountCredentials)
+			accountWriteRoute.POST("/batch/delete", controller.BatchDeleteAccounts)
+			accountWriteRoute.POST("/batch/clear-error", controller.BatchClearAccountErrors)
+			accountWriteRoute.POST("/batch/update-credentials", controller.BatchUpdateAccountCredentials)
+			accountWriteRoute.POST("/batch/refresh-usage", controller.BatchRefreshAccountUsage)
+			accountWriteRoute.POST("/:id/usage", controller.RefreshAccountUsage)
+			accountWriteRoute.POST("/:id/test", controller.TestAccount)
+		}
+
 		// Custom OAuth provider management (root only)
 		customOAuthRoute := apiRouter.Group("/custom-oauth-provider")
 		customOAuthRoute.Use(middleware.RootAuth())
@@ -275,6 +295,19 @@ func SetApiRouter(router *gin.Engine) {
 			performanceRoute.POST("/gc", controller.ForceGC)
 			performanceRoute.GET("/logs", controller.GetLogFiles)
 			performanceRoute.DELETE("/logs", controller.CleanupLogFiles)
+		}
+		// CPU/allocation sampling for the long-context diagnosis. Off unless
+		// ENABLE_PPROF_DIAGNOSTICS=true, root-only, one job at a time. NoStore runs
+		// before RootAuth so even a rejection (401/403) is uncacheable; profile
+		// data describes the process and must never be replayed from a shared
+		// cache. It is a separate group so no other /performance route changes.
+		profileRoute := apiRouter.Group("/performance/profile", middleware.DisableCache(), middleware.RootAuth())
+		{
+			profileRoute.GET("", controller.GetProfileDiagnostics)
+			profileRoute.POST("", controller.StartProfileDiagnostics)
+			profileRoute.POST("/cancel", controller.CancelProfileDiagnostics)
+			profileRoute.GET("/:id/download", controller.DownloadProfileDiagnostics)
+			profileRoute.DELETE("/:id", controller.DeleteProfileDiagnostics)
 		}
 		ratioSyncRoute := apiRouter.Group("/ratio_sync")
 		ratioSyncRoute.Use(middleware.RootAuth())
@@ -369,6 +402,20 @@ func SetApiRouter(router *gin.Engine) {
 		}
 		handlePermissionRoute(apiRouter.Group("", middleware.DisableCache(), middleware.AdminAuth()), http.MethodGet, "/audit", authz.AuditRead, controller.GetAuditLogs)
 		apiRouter.GET("/audit/self", middleware.DisableCache(), middleware.UserAuth(), controller.GetAuditLogs)
+		// Security audit console. Reads reuse authz.AuditRead. Export, clear and
+		// retention are root-only browser actions: they are declared as session
+		// routes so a scoped PAT cannot reach them at all, and the handler then
+		// validates the fresh root proof before consuming it. The list detail
+		// stays keyed by the string event id, never a numeric id.
+		securityAuditReadRoute := apiRouter.Group("/security-audit", middleware.DisableCache(), middleware.AdminAuth())
+		handlePermissionRoute(securityAuditReadRoute, http.MethodGet, "/logs", authz.AuditRead, controller.ListSecurityAuditLogs)
+		handlePermissionRoute(securityAuditReadRoute, http.MethodGet, "/logs/:event_id", authz.AuditRead, controller.GetSecurityAuditLogDetail)
+		handlePermissionRoute(securityAuditReadRoute, http.MethodGet, "/settings", authz.AuditRead, controller.GetSecurityAuditSettingsState)
+		handlePermissionRoute(securityAuditReadRoute, http.MethodGet, "/chain", authz.AuditRead, controller.GetSecurityAuditChainStateHandler)
+		handlePermissionRoute(securityAuditReadRoute, http.MethodGet, "/summary", authz.AuditRead, controller.GetSecurityAuditSummaryState)
+		handleSessionPermissionRoute(securityAuditReadRoute, http.MethodPost, "/export", authz.AuditRead, controller.ExportSecurityAuditLogs)
+		handleSessionPermissionRoute(securityAuditReadRoute, http.MethodPost, "/clear", authz.AuditRead, controller.ClearSecurityAuditLogsHandler)
+		handleSessionPermissionRoute(securityAuditReadRoute, http.MethodPut, "/settings/retention", authz.AuditRead, controller.UpdateSecurityAuditRetention)
 		logRoute := apiRouter.Group("/log")
 		logRoute.GET("/errors", middleware.DisableCache(), middleware.AdminAuth(), middleware.RequirePermission(authz.LogRead), controller.GetRequestErrorMonitorGroups)
 		logRoute.GET("/errors/:fingerprint", middleware.DisableCache(), middleware.AdminAuth(), middleware.RequirePermission(authz.LogRead), controller.GetRequestErrorMonitorSamples)
@@ -404,9 +451,11 @@ func SetApiRouter(router *gin.Engine) {
 		}
 
 		dataRoute := apiRouter.Group("/data")
+		dataRoute.GET("/perf-metrics/summary", middleware.DisableCache(), middleware.AdminAuth(), controller.GetDashboardPerfMetricsSummary)
 		dataRoute.GET("/", middleware.AdminAuth(), controller.GetAllQuotaDates)
 		dataRoute.GET("/users", middleware.AdminAuth(), controller.GetQuotaDatesByUser)
 		dataRoute.GET("/self", middleware.UserAuth(), controller.GetUserQuotaDates)
+		dataRoute.GET("/site-summary", middleware.UserAuth(), controller.GetSiteUsageSummary)
 		dataRoute.GET("/flow", middleware.AdminAuth(), controller.GetAllFlowQuotaDates)
 		dataRoute.GET("/flow/self", middleware.UserAuth(), controller.GetUserFlowQuotaDates)
 
