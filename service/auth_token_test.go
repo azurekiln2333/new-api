@@ -45,6 +45,9 @@ func TestAccountCredentialVerificationContextBindingKeepsLegacyActions(t *testin
 		{"unknown action", `{"action":"credentials","ids":[]}`, nil, false},
 		{"extra source is not proof context", `{"action":"import-credentials","ids":[],"source":"codebuddy2api"}`, nil, false},
 		{"unknown field replaces IDs", `{"action":"export-credentials","other":[]}`, nil, false},
+		{"case-insensitive action alias is not a proof field", `{"Action":"import-credentials","ids":[]}`, nil, false},
+		{"case-insensitive IDs alias is not a proof field", `{"action":"export-credentials","IDs":[]}`, nil, false},
+		{"source query IDs are not proof fields", `{"action":"export-credentials","ids":[],"query_ids":[3,1,3]}`, nil, false},
 	} {
 		t.Run(scenario.name, func(t *testing.T) {
 			binding, err := BindVerificationOperation(VerificationOperation{Scope: VerificationScopeAccountManage, Context: []byte(scenario.context)})
@@ -70,6 +73,49 @@ func TestAccountCredentialVerificationContextBindingKeepsLegacyActions(t *testin
 	export, err := BindVerificationOperation(VerificationOperation{Scope: VerificationScopeAccountManage, Context: []byte(`{"action":"export-credentials","ids":[]}`)})
 	require.NoError(t, err)
 	assert.NotEqual(t, first.ContextHash, export.ContextHash, "a credential import proof does not authorize export")
+}
+
+func TestAccountCredentialVerificationTargetSetsStaySeparate(t *testing.T) {
+	useTestSessionSecret(t)
+	for _, action := range []string{"update", "delete", "update-credentials", "export"} {
+		t.Run(action, func(t *testing.T) {
+			unordered, err := common.Marshal(AccountManageContext{Action: action, IDs: []int{3, 1, 3}})
+			require.NoError(t, err)
+			first, err := BindVerificationOperation(VerificationOperation{Scope: VerificationScopeAccountManage, Context: unordered})
+			require.NoError(t, err)
+			ordered, err := common.Marshal(AccountManageContext{Action: action, IDs: []int{1, 3}})
+			require.NoError(t, err)
+			second, err := BindVerificationOperation(VerificationOperation{Scope: VerificationScopeAccountManage, Context: ordered})
+			require.NoError(t, err)
+			assert.Equal(t, first, second, "legacy target order and repetition do not change the authorized set")
+			other, err := common.Marshal(AccountManageContext{Action: action, IDs: []int{1}})
+			require.NoError(t, err)
+			otherBinding, err := BindVerificationOperation(VerificationOperation{Scope: VerificationScopeAccountManage, Context: other})
+			require.NoError(t, err)
+			assert.NotEqual(t, first.ContextHash, otherBinding.ContextHash, "a different legacy target set needs a different proof")
+			_, err = BindVerificationOperation(VerificationOperation{Scope: VerificationScopeAccountManage, Context: []byte(`{"action":"` + action + `","ids":[]}`)})
+			assert.ErrorIs(t, err, ErrVerificationContextInvalid)
+		})
+	}
+	legacy, err := BindVerificationOperation(VerificationOperation{Scope: VerificationScopeAccountManage, Context: []byte(`{"action":"export","ids":[1,3]}`)})
+	require.NoError(t, err)
+	source, err := BindVerificationOperation(VerificationOperation{Scope: VerificationScopeAccountManage, Context: []byte(`{"action":"export-credentials","ids":[]}`)})
+	require.NoError(t, err)
+	assert.NotEqual(t, legacy.ContextHash, source.ContextHash, "legacy selected-target export and source-file export are distinct authorizations")
+	for _, count := range []int{1000, 1001} {
+		ids := make([]int, count)
+		for i := range ids {
+			ids[i] = 1
+		}
+		context := AccountManageContext{Action: "export", IDs: ids}
+		err := context.Normalize()
+		if count == 1001 {
+			assert.ErrorIs(t, err, ErrVerificationContextInvalid, "the input limit applies before deduplication")
+			continue
+		}
+		require.NoError(t, err)
+		assert.Equal(t, []int{1}, context.IDs)
+	}
 }
 
 func TestAccessTokenRoundTripAndPurposeIsolation(t *testing.T) {
