@@ -269,6 +269,7 @@ describe('D9 observe hit markers', () => {
       if (view === 'desktop') {
         const row = await renderLogTable([record])
         expect(within(row).getByText('Suspect hit')).toBeVisible()
+        expect(within(row).getByText('203.0.113.9')).toBeVisible()
         expect(within(row).getByText('gpt-4o-mini')).toBeVisible()
         return
       }
@@ -276,26 +277,84 @@ describe('D9 observe hit markers', () => {
         view: view === 'card' ? 'card' : 'compact',
         records: [record],
       })
-      // Both mobile modes show the marker on the collapsed row.
+      // Both mobile modes show the marker and recorded IP before expanding.
       expect(screen.getByText('Suspect hit')).toBeVisible()
+      expect(screen.getByText('203.0.113.9')).toBeVisible()
+      if (view === 'compact') {
+        expect(screen.getByRole('button', { expanded: false })).toBeVisible()
+      }
     }
   )
 
-  it('never shows the suspect marker to a non-administrator', async () => {
-    renderColumn({ admin: false, records: [{ ...log, other: observeRecord }] })
+  it('never shows the suspect marker to a non-administrator', () => {
+    useAuthStore.getState().auth.setUser({ id: 3, username: 'user', role: 1 })
+    const result = renderColumn({
+      admin: false,
+      records: [{ ...log, other: observeRecord }],
+    })
     expect(screen.queryByText('Suspect hit')).not.toBeInTheDocument()
     expect(screen.queryByText('Request processing')).not.toBeInTheDocument()
+    expect(result.container.textContent).not.toMatch(
+      /forbidden-term|keywords|hit_action|rp_filter/
+    )
   })
+
+  it.each(['card', 'compact'] as const)(
+    'never shows the suspect marker to a non-administrator in the %s view',
+    (view) => {
+      // The compact row and the card both read the authenticated role, so this
+      // is the same privacy boundary the server enforces by omitting admin_info.
+      useAuthStore.getState().auth.setUser({ id: 3, username: 'user', role: 1 })
+      renderMobileCard({
+        view,
+        admin: false,
+        records: [{ ...log, other: observeRecord }],
+      })
+
+      expect(screen.queryByText('Suspect hit')).not.toBeInTheDocument()
+      for (const privateValue of [
+        'forbidden-term',
+        'keywords',
+        'hit_action',
+        'rp_filter',
+      ]) {
+        expect(screen.queryByText(privateValue)).not.toBeInTheDocument()
+      }
+    }
+  )
 
   it('does not mark an ordinary record without an observe hit', () => {
     renderColumn({ admin: true })
     expect(screen.queryByText('Suspect hit')).not.toBeInTheDocument()
   })
 
-  it('shows the matched rule and word in the detail steps', () => {
+  it('does not derive an observe hit from the public request processing record', () => {
+    renderColumn({
+      admin: true,
+      records: [
+        {
+          ...log,
+          other: JSON.stringify({
+            request_plugins: [
+              {
+                plugin: 'request-filter',
+                stage: 'ingress',
+                hit_action: 'observe',
+              },
+            ],
+          }),
+        },
+      ],
+    })
+
+    expect(screen.queryByText('Suspect hit')).not.toBeInTheDocument()
+    expect(screen.queryByText('Processed')).not.toBeInTheDocument()
+  })
+
+  it('keeps matched words out of the collapsed administrator list', () => {
     renderColumn({ admin: true, records: [{ ...log, other: observeRecord }] })
-    // The list marker is a badge; the rule detail is what the shared admin
-    // steps render inside a log detail, so the record itself stays compact.
+    // The collapsed list keeps private rule evidence in the admin details,
+    // rather than rendering the matched word beside the suspect-hit badge.
     expect(screen.queryByText('forbidden-term')).not.toBeInTheDocument()
   })
 })

@@ -22,12 +22,26 @@ import {
   getCoreRowModel,
   useReactTable,
 } from '@tanstack/react-table'
-import { render, screen } from '@testing-library/react'
+import { act, render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
+import { createInstance } from 'i18next'
+import { I18nextProvider } from 'react-i18next'
 import { afterAll, afterEach, describe, expect, test, vi } from 'vitest'
 
+import en from '@/i18n/locales/en.json'
+import fr from '@/i18n/locales/fr.json'
+import ja from '@/i18n/locales/ja.json'
+import ru from '@/i18n/locales/ru.json'
+import viLocale from '@/i18n/locales/vi.json'
+import zh from '@/i18n/locales/zh.json'
+import zhTW from '@/i18n/locales/zh-TW.json'
+
 import type { UsageLog } from '../../data/schema'
-import type { LogOtherData, RequestPluginRecordEntry } from '../../types'
+import type {
+  LogOtherData,
+  RequestPluginAdminStep,
+  RequestPluginRecordEntry,
+} from '../../types'
 import { useCommonLogsColumns } from '../columns/common-logs-columns'
 import { DetailsDialog } from '../dialogs/details-dialog'
 
@@ -713,3 +727,260 @@ test.each([
     else expect(screen.queryByText('Processed')).toBeNull()
   }
 )
+
+/** Renders the administrator detail steps with the real locale bundles. */
+async function renderStepsWithI18n(steps: RequestPluginAdminStep[]) {
+  const i18n = createInstance()
+  await i18n.init({
+    lng: 'en',
+    fallbackLng: 'en',
+    resources: { en, zhCN: zh, zhTW, fr, ja, ru, vi: viLocale },
+    interpolation: { escapeValue: false },
+    initAsync: false,
+  })
+  render(
+    <I18nextProvider i18n={i18n}>
+      {withClient(
+        <DetailsDialog
+          log={makeLog({ admin_info: { request_plugins: steps } })}
+          isAdmin
+          isRoot={false}
+          open
+          onOpenChange={() => undefined}
+        />
+      )}
+    </I18nextProvider>
+  )
+  return i18n
+}
+
+describe('D9 detail boundary and overflow', () => {
+  test('a step without findings shows no matched words or count', async () => {
+    await renderStepsWithI18n([
+      {
+        instance: 'rp_reject',
+        plugin: 'request-filter',
+        stage: 'ingress',
+        action: 'reject',
+        rule: 'blocked-rule',
+      },
+    ])
+
+    expect(screen.getByText('Rules').parentElement).toHaveTextContent(
+      'Rulesblocked-rule'
+    )
+    expect(screen.queryByText('Matched')).toBeNull()
+    expect(screen.queryByText('Findings')).toBeNull()
+  })
+
+  test('an empty finding category is neither a match nor a count', async () => {
+    await renderStepsWithI18n([
+      {
+        instance: 'rp_empty',
+        plugin: 'request-filter',
+        stage: 'ingress',
+        findings: [
+          { rule: 'keywords', category: '', count: 1 },
+          { rule: 'email', category: '', count: 2 },
+        ],
+      },
+    ])
+
+    // Never render a dangling "× N" for a finding the relay recorded without
+    // a category, and never turn it into an empty matched-words line.
+    expect(screen.queryByText('Matched')).toBeNull()
+    expect(screen.queryByText('Findings')).toBeNull()
+    expect(screen.queryByText(/×/)).toBeNull()
+  })
+
+  test('a zero count is stated instead of being dropped', async () => {
+    await renderStepsWithI18n([
+      {
+        instance: 'rp_zero',
+        plugin: 'request-redact',
+        stage: 'ingress',
+        findings: [{ rule: 'email', category: 'email', count: 0 }],
+      },
+    ])
+
+    expect(screen.getByText('Findings').parentElement).toHaveTextContent(
+      'FindingsEmail address × 0'
+    )
+  })
+
+  test('a large finding list keeps every category and count', async () => {
+    const findings = [
+      { rule: 'email', category: 'email', count: 1200 },
+      { rule: 'phone', category: 'phone', count: 3400 },
+      { rule: 'id_card', category: 'id_card', count: 56 },
+      { rule: 'bank_card', category: 'bank_card', count: 7 },
+      { rule: 'api_key', category: 'api_key', count: 12 },
+      { rule: 'ipv4', category: 'ipv4', count: 98 },
+      { rule: 'custom', category: 'custom', count: 1 },
+      { rule: 'unknown-rule', category: 'unknown_category', count: 3 },
+    ]
+    await renderStepsWithI18n([
+      {
+        instance: 'rp_many',
+        plugin: 'request-redact',
+        stage: 'ingress',
+        findings,
+      },
+    ])
+
+    const value = screen.getByText('Findings').parentElement?.textContent ?? ''
+    expect(value).toContain('Email address × 1,200')
+    expect(value).toContain('Phone number × 3,400')
+    expect(value).toContain('ID card number × 56')
+    expect(value).toContain('Bank card number × 7')
+    expect(value).toContain('API key × 12')
+    expect(value).toContain('IP address × 98')
+    expect(value).toContain('Custom rule × 1')
+    // An unknown category is shown as recorded instead of being dropped.
+    expect(value).toContain('unknown_category × 3')
+    // The count is never truncated with an ellipsis by the formatter itself.
+    expect(value).not.toContain('…')
+  })
+
+  test('a long unbroken finding stays complete and wraps inside its detail value', async () => {
+    const words = `内部规则${'long-unbroken-keyword'.repeat(32)}`
+    await renderStepsWithI18n([
+      {
+        instance: 'rp_words',
+        plugin: 'request-filter',
+        stage: 'ingress',
+        hit_action: 'observe',
+        findings: [{ rule: 'keywords', category: words, count: 1 }],
+      },
+    ])
+
+    const value = screen.getByText(words, { exact: true })
+    expect(value).toBeVisible()
+    expect(value.textContent).toBe(words)
+    expect(value).toHaveClass('min-w-0', 'break-all')
+    expect(screen.queryByText('Findings')).toBeNull()
+  })
+
+  test('duplicate keywords collapse to one matched word', async () => {
+    await renderStepsWithI18n([
+      {
+        instance: 'rp_dupe',
+        plugin: 'request-filter',
+        stage: 'ingress',
+        findings: [
+          { rule: 'keywords', category: 'same-word', count: 1 },
+          { rule: 'keywords', category: 'same-word', count: 3 },
+        ],
+      },
+    ])
+
+    expect(screen.getByText('Matched').parentElement).toHaveTextContent(
+      'Matchedsame-word'
+    )
+  })
+})
+
+describe('D9 detail locale regression', () => {
+  const step: RequestPluginAdminStep[] = [
+    {
+      instance: 'rp_locale',
+      plugin: 'request-filter',
+      stage: 'ingress',
+      findings: [
+        { rule: 'keywords', category: 'private-word', count: 1 },
+        { rule: 'email', category: 'email', count: 1500 },
+      ],
+    },
+  ]
+
+  test.each([
+    {
+      language: 'en',
+      rules: 'Rules',
+      matched: 'Matched',
+      findings: 'Findings',
+      email: 'Email address',
+      count: '1,500',
+    },
+    {
+      language: 'zhCN',
+      rules: '规则',
+      matched: '已命中',
+      findings: '命中',
+      email: '邮箱',
+      count: '1,500',
+    },
+    {
+      language: 'zhTW',
+      rules: '規則',
+      matched: '已命中',
+      findings: '命中',
+      email: '電郵地址',
+      count: '1,500',
+    },
+    {
+      language: 'fr',
+      rules: 'Règles',
+      matched: 'Correspondant',
+      findings: 'Détections',
+      email: 'Adresse e-mail',
+      count: '1\u202f500',
+    },
+    {
+      language: 'ja',
+      rules: 'ルール',
+      matched: '一致',
+      findings: '検出',
+      email: 'メールアドレス',
+      count: '1,500',
+    },
+    {
+      language: 'ru',
+      rules: 'Правила',
+      matched: 'Совпадение',
+      findings: 'Срабатывания',
+      email: 'Адрес эл. почты',
+      count: '1\u00a0500',
+    },
+    {
+      language: 'vi',
+      rules: 'Quy tắc',
+      matched: 'Đã khớp',
+      findings: 'Phát hiện',
+      email: 'Địa chỉ email',
+      count: '1.500',
+    },
+  ])(
+    'labels the matched words and the finding count in $language',
+    async ({ language, rules, matched, findings, email, count }) => {
+      const i18n = await renderStepsWithI18n(step)
+      await act(() => i18n.changeLanguage(language))
+
+      // Labels are translated; the configured word itself is evidence and is
+      // shown exactly as recorded.
+      expect(screen.getByText(matched).parentElement).toHaveTextContent(
+        `${matched}private-word`
+      )
+      expect(screen.getByText(findings).parentElement?.textContent).toContain(
+        `${findings}${email} × ${count}`
+      )
+      // The matched word is evidence of the keyword rule, never part of the
+      // numeric findings line, and the rule IDs stay untranslated.
+      expect(screen.getByText(rules).parentElement).toHaveTextContent(
+        `${rules}keywords, email`
+      )
+    }
+  )
+
+  test('an unknown interface language keeps the English labels', async () => {
+    const i18n = await renderStepsWithI18n(step)
+    await act(() => i18n.changeLanguage('not-a-language'))
+
+    expect(screen.getByText('Matched').parentElement).toHaveTextContent(
+      'Matchedprivate-word'
+    )
+    expect(screen.getByText('Findings').parentElement).toHaveTextContent(
+      'FindingsEmail address × 1,500'
+    )
+  })
+})
