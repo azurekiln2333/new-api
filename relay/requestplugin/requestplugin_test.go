@@ -689,15 +689,15 @@ func TestPublicFindingProjection(t *testing.T) {
 		},
 		{
 			name: "a non-keyword request-filter rule stays private", plugin: "request-filter",
-			findings:  `[{"rule":"private-rule","category":"policy","count":1}]`,
+			findings: `[{"rule":"private-rule","category":"policy","count":1}]`,
 		},
 		{
 			name: "request-filter keywords remain administrator only", plugin: "request-filter",
-			findings:  `[{"rule":"keywords","category":"Project Falcon","count":2}]`,
+			findings: `[{"rule":"keywords","category":"Project Falcon","count":2}]`,
 		},
 		{
 			name: "a request-filter finding without words does not expose its rule", plugin: "request-filter",
-			findings:  `[{"rule":"keywords","count":1}]`,
+			findings: `[{"rule":"keywords","count":1}]`,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -772,7 +772,7 @@ func TestRequestFilterGoMatchesShippedPlugin(t *testing.T) {
 	require.NoError(t, err)
 	for _, tc := range []struct {
 		name, format, body, config string
-		reject                    bool
+		reject                     bool
 	}{
 		{"historical user stays checked", "openai", `{"messages":[{"role":"user","content":"project falcon"},{"role":"assistant","content":"ok"},{"role":"user","content":"new question"}]}`, `{"rules":[{"id":"private-falcon","pattern":"project falcon"}]}`, true},
 		{"assistant and tool stay data", "openai", `{"messages":[{"role":"assistant","content":"project falcon"},{"role":"tool","content":"project falcon"},{"role":"user","content":"clean"}]}`, `{"rules":[{"pattern":"project falcon"}]}`, false},
@@ -793,6 +793,10 @@ func TestRequestFilterGoMatchesShippedPlugin(t *testing.T) {
 		{"observe keywords", "openai", `{"messages":[{"role":"user","content":"project falcon"}]}`, `{"hitAction":"observe","keywords":"project falcon"}`, false},
 		{"prompt text and marker", "openai", `{"prompt":["[media:42]","[media:falcon]","project falcon"]}`, `{"rules":[{"pattern":"project falcon","caseSensitive":true}]}`, true},
 		{"system precedes responses keyword order", "openai_responses", `{"system":"alpha","input":[{"role":"user","content":"beta"}]}`, `{"keywords":"alpha\nbeta"}`, true},
+		{"empty tools remain JSON text", "openai", `{"messages":[{"role":"user","content":"hello"}],"tools":[]}`, `{"rules":[{"id":"empty-tools","pattern":"[]","caseSensitive":true}]}`, true},
+		{"empty responses metadata observed", "openai_responses", `{"input":"hello","metadata":{}}`, `{"hitAction":"observe","rules":[{"id":"empty-json","pattern":"{}","caseSensitive":true}]}`, false},
+		{"empty responses text remains JSON text", "openai_responses", `{"input":"hello","text":{}}`, `{"rules":[{"pattern":"{}","caseSensitive":true}]}`, true},
+		{"empty responses tool choice remains JSON text", "openai_responses", `{"input":"hello","tool_choice":[]}`, `{"rules":[{"pattern":"[]","caseSensitive":true}]}`, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			config, err := plugin.ValidateConfig([]byte(tc.config))
@@ -813,6 +817,57 @@ func TestRequestFilterGoMatchesShippedPlugin(t *testing.T) {
 			assert.Equal(t, got, again)
 			assert.Len(t, plan.filterParts, parts, "unchanged egress reuses every per-message verdict")
 		})
+	}
+}
+
+func TestRequestFilterGeminiDocumentMatchesJavaScript(t *testing.T) {
+	require.NoError(t, i18n.Init())
+	source, err := plugins.Source("request-filter")
+	require.NoError(t, err)
+	plugin, err := jsplugin.DefaultRegistry.Register(source, jsplugin.Options{Key: "request-filter"})
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, jsplugin.DefaultRegistry.Unregister(plugin.Meta.Key)) })
+	pdf := base64.StdEncoding.EncodeToString(testPDF("Forbidden plan", ""))
+	for _, member := range []string{"inlineData", "inline_data"} {
+		for _, action := range []string{"reject", "observe"} {
+			t.Run(member+"/"+action, func(t *testing.T) {
+				config, err := plugin.ValidateConfig([]byte(`{"scope":"user","hitAction":"` + action + `","keywords":"Forbidden"}`))
+				require.NoError(t, err)
+				instance := request_plugin_setting.Instance{ID: "r9-pdf-" + member + action, Plugin: "request-filter", Enabled: true, Global: true, Config: config}
+				body := []byte(`{"contents":[{"role":"user","parts":[{"text":"Please read the attached document"},{"` + member + `":{"mimeType":"application/pdf","data":"` + pdf + `"}}]}]}`)
+				view, media := scanMedia(body)
+				require.Len(t, media, 1)
+				attachments := newCallMedia(&requestMedia{}, view, media, nil)
+				want, err := plugin.CallTransform(t.Context(), jsplugin.TransformContext{
+					Stage: StageIngress, Format: "gemini", Config: config,
+					Instance: jsplugin.TransformInstance{ID: instance.ID}, Media: attachments,
+				}, jsplugin.TransformRequest{Body: view})
+				require.NoError(t, err)
+				require.Equal(t, []jsplugin.TransformFinding{{Rule: "keywords", Category: "Forbidden", Count: 1}}, want.Findings)
+				setInstances(t, `[{"id":"`+instance.ID+`","plugin":"request-filter","enabled":true,"global":true,"config":`+string(config)+`}]`)
+				c := newContext(string(body), "default")
+				c.Request.URL.Path = "/v1beta/models/gemini:generateContent"
+				t.Cleanup(func() { common.CleanupBodyStorage(c) })
+				steps, record, apiErr := Ingress(c, types.RelayFormatGemini)
+				require.Len(t, steps, 1)
+				assert.Equal(t, want.Action, steps[0].Action)
+				assert.Equal(t, action, steps[0].HitAction)
+				assert.Equal(t, []relaycommon.RequestPluginFinding{{Rule: "keywords", Category: "Forbidden", Count: 1}}, steps[0].Findings)
+				if action == "reject" {
+					require.NotNil(t, apiErr)
+					assert.Equal(t, types.ErrorCodeRequestRejected, apiErr.GetErrorCode())
+				} else {
+					require.Nil(t, apiErr)
+				}
+				require.Len(t, record, 1)
+				assert.Equal(t, []relaycommon.RequestPluginAttachment{{Kind: "document", Mime: "application/pdf", Status: "checked"}}, record[0].Attachments)
+				public, err := common.Marshal(record)
+				require.NoError(t, err)
+				assert.NotContains(t, string(public), "Forbidden")
+				assert.NotContains(t, string(public), "hit_action")
+				assert.Empty(t, record[0].Findings)
+			})
+		}
 	}
 }
 
@@ -930,6 +985,30 @@ func TestRequestFilterRoleScopeGolden(t *testing.T) {
 				assert.Equal(t, want, got)
 			})
 		}
+	}
+	for _, tc := range []struct {
+		name, item string
+		reject     bool
+	}{
+		{"null type", `{"type":null,"content":"project falcon"}`, false},
+		{"empty type", `{"type":"","content":"project falcon"}`, false},
+		{"numeric type", `{"type":17,"content":"project falcon"}`, false},
+		{"boolean type", `{"type":true,"content":"project falcon"}`, false},
+		{"array type", `{"type":["message"],"content":"project falcon"}`, false},
+		{"object type", `{"type":{},"content":"project falcon"}`, false},
+		{"explicit null role takes precedence", `{"role":null,"type":null,"content":"project falcon"}`, true},
+		{"explicit user role takes precedence", `{"role":"user","type":null,"content":"project falcon"}`, true},
+	} {
+		t.Run("responses/"+tc.name, func(t *testing.T) {
+			body := []byte(`{"input":[` + tc.item + `]}`)
+			call := Call{Stage: StageIngress, Format: "openai_responses", Body: body}
+			got, supported := (&Plan{}).filterInstance(t.Context(), call, &instance, plugin, body)
+			require.True(t, supported)
+			want, err := plugin.CallTransform(t.Context(), jsplugin.TransformContext{Stage: StageIngress, Format: call.Format, Config: config, Instance: jsplugin.TransformInstance{ID: instance.ID}}, jsplugin.TransformRequest{Body: body})
+			require.NoError(t, err)
+			assert.Equal(t, tc.reject, want.Action == "reject")
+			assert.Equal(t, want, got)
+		})
 	}
 }
 

@@ -1309,9 +1309,11 @@ func TestRequestFilterKeywords(t *testing.T) {
 	assert.Equal(t, "request_filtered", result.Rejected.Code)
 	assert.Equal(t, "keywords", result.Steps[0].RuleID)
 	require.Len(t, result.Record, 1)
-	assert.Equal(t, []relaycommon.RequestPluginCount{{Rule: "keywords", Category: "Forbidden", Count: 1}}, result.Record[0].Findings)
+	assert.Empty(t, result.Record[0].Findings, "request-filter matches are private to administrators")
+	assert.Equal(t, []relaycommon.RequestPluginFinding{{Rule: "keywords", Category: "Forbidden", Count: 1}}, result.Steps[0].Findings)
 	record, err := common.Marshal(result.Record)
 	require.NoError(t, err)
+	assert.NotContains(t, string(record), "Forbidden")
 	assert.NotContains(t, string(record), "FORBIDDEN")
 	assert.NotContains(t, string(record), "this is")
 	assert.NotContains(t, result.Rejected.Message, "Forbidden")
@@ -1368,10 +1370,20 @@ func TestRequestFilterKeywords(t *testing.T) {
 	})
 	require.Nil(t, result.Failed)
 	require.Len(t, result.Record, 1)
-	assert.Equal(t, "reply", result.Record[0].Stage)
-	assert.Equal(t, []relaycommon.RequestPluginCount{{Rule: "keywords", Category: "Forbidden", Count: 1}}, result.Record[0].Findings)
+	assert.Empty(t, result.Record[0].Findings, "request-filter reply matches are private to administrators")
+	var replyStep relaycommon.RequestPluginStep
+	for _, step := range result.Steps {
+		if step.Stage == requestplugin.StageReply {
+			replyStep = step.RequestPluginStep
+		}
+	}
+	require.Equal(t, requestplugin.StageReply, replyStep.Stage)
+	assert.Equal(t, []relaycommon.RequestPluginFinding{{Rule: "keywords", Category: "Forbidden", Count: 1}}, replyStep.Findings)
+	assert.Equal(t, "reject", replyStep.HitAction)
+	assert.Equal(t, "stop", replyStep.Action)
 	record, err = common.Marshal(result.Record)
 	require.NoError(t, err)
+	assert.NotContains(t, string(record), "Forbidden")
 	assert.NotContains(t, string(record), reply)
 	assert.NotContains(t, string(record), "private reply around")
 }

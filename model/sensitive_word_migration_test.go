@@ -163,7 +163,7 @@ func TestMigrateBlockedWordsPreset(t *testing.T) {
 			}
 			withoutKeywords, err := sjson.Delete(seeded.Get("config").Raw, "keywords")
 			require.NoError(t, err)
-			assert.JSONEq(t, `{"rules":[],"keywordsCaseSensitive":false,"message":"","replies":false}`, withoutKeywords)
+			assert.JSONEq(t, `{"rules":[],"keywordsCaseSensitive":false,"message":"","replies":false,"scope":"all"}`, withoutKeywords)
 			assert.Equal(t, "1", requireOptionValue(t, db, blockedWordsPresetMigrationKey))
 			revision := optionsRevision(t)
 			assert.Positive(t, revision, "installing the preset schedules option synchronization")
