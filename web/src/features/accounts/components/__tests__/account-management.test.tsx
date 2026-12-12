@@ -387,8 +387,8 @@ test('a late usage refresh cannot attach to another row or a different viewer ca
     defaultOptions: { mutations: { retry: false } },
   })
   clients.push(client)
-  const firstKey = ['accounts', 1, 100, '', {}]
-  const otherKey = ['accounts', 2, 100, '', {}]
+  const firstKey = ['accounts', 1, 100, '', 'native', {}]
+  const otherKey = ['accounts', 2, 100, '', 'native', {}]
   const second = { ...account, id: 18, name: 'Other account' }
   client.setQueryData(firstKey, { items: [account, second], total: 2 })
   client.setQueryData(otherKey, { items: [account], total: 1 })
@@ -439,7 +439,7 @@ test('a late usage refresh cannot attach to another row or a different viewer ca
   expect(client.getQueryData(otherKey)).toEqual({ items: [account], total: 1 })
 })
 
-test('a successful row refresh updates only the originating root viewer cache', async () => {
+test('a successful row refresh updates only the native list and preserves CPA caches', async () => {
   useAuthStore.getState().auth.setUser({ id: 1, username: 'root', role: 100 })
   vi.spyOn(api, 'post').mockResolvedValue({
     data: {
@@ -451,10 +451,24 @@ test('a successful row refresh updates only the originating root viewer cache', 
     defaultOptions: { mutations: { retry: false } },
   })
   clients.push(client)
-  const key = ['accounts', 1, 100, '', {}]
-  const otherKey = ['accounts', 2, 100, '', {}]
+  const key = ['accounts', 1, 100, '', 'native', {}]
+  const otherKey = ['accounts', 2, 100, '', 'native', {}]
+  const cpaSourcesKey = ['accounts', 1, 100, '', 'cpa-sources']
+  const cpaCredentialsKey = [
+    'accounts',
+    1,
+    100,
+    '',
+    'cpa-credentials',
+    'all',
+    'revision',
+  ]
+  const cpaSources = [{ id: 5, name: 'Synthetic CPA' }]
+  const cpaCredentials = { items: [{ auth_index: 'cpa-1' }], total: 1 }
   client.setQueryData(key, { items: [account], total: 1 })
   client.setQueryData(otherKey, { items: [account], total: 1 })
+  client.setQueryData(cpaSourcesKey, cpaSources)
+  client.setQueryData(cpaCredentialsKey, cpaCredentials)
   render(
     <QueryClientProvider client={client}>
       <AccountUsageCell account={account} />
@@ -471,11 +485,14 @@ test('a successful row refresh updates only the originating root viewer cache', 
       '15'
     )
   )
+  expect(screen.queryByRole('alert')).not.toBeInTheDocument()
   expect(
     client.getQueryData<{ items: Account[] }>(key)?.items[0].usage_snapshot
       ?.five_hour?.utilization
   ).toBe(15)
   expect(client.getQueryData(otherKey)).toEqual({ items: [account], total: 1 })
+  expect(client.getQueryData(cpaSourcesKey)).toEqual(cpaSources)
+  expect(client.getQueryData(cpaCredentialsKey)).toEqual(cpaCredentials)
 })
 
 test('changing the same root session aborts a row request and hides the late result', async () => {
@@ -843,7 +860,7 @@ test('automatic quota batches abort on viewer replacement and leave another sess
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
   })
   clients.push(client)
-  const otherKey = ['accounts', 2, 100, 'other-session', {}]
+  const otherKey = ['accounts', 2, 100, 'other-session', 'native', {}]
   client.setQueryData(otherKey, { items: [account], total: 1 })
   await renderAccounts(false, { items, queryClient: client })
   await waitFor(() => expect(pending).toHaveLength(4))
