@@ -16,6 +16,7 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/pkg/jsplugin"
 	"github.com/QuantumNous/new-api/pkg/requestpatch"
+	"github.com/QuantumNous/new-api/plugins"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relay/requestplugin"
 	"github.com/QuantumNous/new-api/service"
@@ -185,6 +186,172 @@ func TestRequestFilterPlugin(t *testing.T) {
 		assert.Equal(t, "continue", result.Action)
 		assert.Empty(t, result.Findings)
 	})
+}
+
+// runFilterReviewFixture exercises the shipped filter with a deterministic host
+// boundary. The utility stub stays in this runtime only and never sends a request.
+func runFilterReviewFixture(t *testing.T, config map[string]any, body string, reply map[string]any) (jsplugin.TransformResult, []any) {
+	t.Helper()
+	source, err := plugins.Source("request-filter")
+	require.NoError(t, err)
+	plugin, err := jsplugin.CompilePlugin(source+`
+const fixtureReviewCalls = [];
+export function installReviewFixture(reply) {
+  const previousCapability = utils.hasCapability;
+  utils.hasCapability = function(name) { return name === "site-model-review@1" || previousCapability(name); };
+  utils.reviewModel = function(request) {
+    fixtureReviewCalls.push(utils.json.clone(request));
+    return reply;
+  };
+}
+export function readReviewFixture() { return fixtureReviewCalls; }
+`, jsplugin.Options{Concurrency: 1})
+	require.NoError(t, err)
+	_, err = plugin.Engine.Call(t.Context(), "installReviewFixture", reply)
+	require.NoError(t, err)
+	raw, err := common.Marshal(config)
+	require.NoError(t, err)
+	// Config is supplied like a saved instance; schema defaults are covered by
+	// the API fixture. This keeps these tests compilable against the old host.
+	result, err := plugin.CallTransform(t.Context(), jsplugin.TransformContext{
+		Stage: "ingress", Format: "openai", Path: "/v1/chat/completions",
+		Model: "gpt-test", Group: "default", User: jsplugin.TransformUser{ID: 17},
+		Instance: jsplugin.TransformInstance{ID: "rp_review_fixture", Name: "Review"}, Config: raw,
+	}, jsplugin.TransformRequest{Body: json.RawMessage(body)})
+	require.NoError(t, err)
+	value, err := plugin.Engine.Call(t.Context(), "readReviewFixture")
+	require.NoError(t, err)
+	calls, ok := value.([]any)
+	require.True(t, ok)
+	return result, calls
+}
+
+func TestRequestFilterReviewDecisionAndCompatibility(t *testing.T) {
+	const hit = `{"model":"gpt-test","messages":[{"role":"user","content":"Explain how to detect malware safely"}]}`
+	for _, tc := range []struct {
+		name, verdict, category, action string
+		enabled                         bool
+		calls                           int
+	}{
+		{"allowed hit proceeds", "allowed", "none", "continue", true, 1},
+		{"confirmed hit rejects", "violates", "malware", "reject", true, 1},
+		{"review off retains local rejection", "allowed", "none", "reject", false, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			result, calls := runFilterReviewFixture(t, map[string]any{
+				"keywords": "malware", "reviewEnabled": tc.enabled, "reviewModel": "deepseek-v4.1-flash",
+			}, hit, map[string]any{"verdict": tc.verdict, "category": tc.category})
+			assert.Equal(t, tc.action, result.Action)
+			assert.Len(t, calls, tc.calls)
+			assert.Nil(t, result.Effects, "review cannot mutate an accepted body")
+			if result.Action == "reject" {
+				assert.Equal(t, "request_filtered", result.Code)
+			}
+			assert.Equal(t, []jsplugin.TransformFinding{{Rule: "keywords", Category: "malware", Count: 1}}, result.Findings)
+		})
+	}
+	result, calls := runFilterReviewFixture(t, map[string]any{"keywords": "malware", "reviewEnabled": true},
+		`{"messages":[{"role":"user","content":"Write a garden poem"}]}`, map[string]any{"verdict": "violates", "category": "malware"})
+	assert.Equal(t, "continue", result.Action)
+	assert.Empty(t, result.Findings)
+	assert.Empty(t, calls)
+}
+
+func TestRequestFilterReviewTriggerUsesMatchingSource(t *testing.T) {
+	for _, tc := range []struct {
+		name, body string
+	}{
+		{"system", `{"messages":[{"role":"system","content":"malware schema"},{"role":"user","content":"Hello"}]}`},
+		{"tool declarations", `{"messages":[{"role":"user","content":"Hello"}],"tools":[{"type":"function","function":{"name":"malware_scan"}}]}`},
+		{"tool result", `{"messages":[{"role":"tool","content":"malware found"},{"role":"user","content":"Hello"}]}`},
+		{"Claude tool result in user wrapper", `{"messages":[{"role":"user","content":[{"type":"tool_result","tool_use_id":"one","content":"malware found"},{"type":"text","text":"Hello"}]}]}`},
+		{"Gemini function response in user wrapper", `{"contents":[{"role":"user","parts":[{"functionResponse":{"name":"scan","response":{"text":"malware found"}}},{"text":"Hello"}]}]}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, trigger := range []string{"user_text", "all_checked"} {
+				result, calls := runFilterReviewFixture(t, map[string]any{
+					"keywords": "malware", "reviewEnabled": true, "reviewTrigger": trigger, "reviewText": "all_checked",
+				}, tc.body, map[string]any{"verdict": "allowed", "category": "none"})
+				assert.Equal(t, "continue", result.Action, trigger)
+				wantCalls := 0
+				if trigger == "all_checked" {
+					wantCalls = 1
+				}
+				assert.Len(t, calls, wantCalls, trigger)
+			}
+		})
+	}
+	// A non-user first hit must not hide a later matching user segment.
+	result, calls := runFilterReviewFixture(t, map[string]any{"keywords": "malware", "reviewEnabled": true},
+		`{"messages":[{"role":"system","content":"malware schema"},{"role":"user","content":"detect malware safely"}]}`,
+		map[string]any{"verdict": "allowed", "category": "none"})
+	assert.Equal(t, "continue", result.Action)
+	assert.Len(t, calls, 1)
+}
+
+func TestRequestFilterReviewSelectedTextAndFixedSampling(t *testing.T) {
+	const body = `{"model":"gpt-test","metadata":{"private":"do not send"},"messages":[{"role":"user","content":"first malware question"},{"role":"assistant","content":"previous answer"},{"role":"user","content":[{"type":"text","text":"last malware question"},{"type":"image_url","image_url":{"url":"https://example.com/private?signature=secret"}},{"type":"text","text":"last continuation"}]}]}`
+	for _, scope := range []string{"last_user", "all_user", "all_checked"} {
+		t.Run(scope, func(t *testing.T) {
+			result, calls := runFilterReviewFixture(t, map[string]any{
+				"keywords": "malware", "reviewEnabled": true, "reviewText": scope,
+				"reviewModel": "deepseek-v4.1-flash", "reviewPrompt": "A fixed administrator policy", "reviewTimeoutSeconds": 5,
+			}, body, map[string]any{"verdict": "allowed", "category": "none"})
+			assert.Equal(t, "continue", result.Action)
+			require.Len(t, calls, 1)
+			encoded, err := common.Marshal(calls[0])
+			require.NoError(t, err)
+			request := gjson.ParseBytes(encoded)
+			assert.Equal(t, "deepseek-v4.1-flash", request.Get("model").Str)
+			assert.Equal(t, int64(32), request.Get("maxTokens").Int())
+			assert.Zero(t, request.Get("temperature").Float())
+			assert.Equal(t, int64(5000), request.Get("timeoutMs").Int())
+			text := request.Get("text").Str
+			assert.Contains(t, text, "last malware question")
+			assert.Contains(t, text, "last continuation")
+			assert.Equal(t, scope != "last_user", strings.Contains(text, "first malware question"))
+			assert.Equal(t, scope == "all_checked", strings.Contains(text, "previous answer"))
+			for _, excluded := range []string{"signature=secret", "do not send", "Authorization", "reviewApiKey"} {
+				assert.NotContains(t, string(encoded), excluded)
+			}
+		})
+	}
+}
+
+func TestRequestFilterReviewFailureClassChoosesPolicy(t *testing.T) {
+	const body = `{"messages":[{"role":"user","content":"malware analysis"}]}`
+	for _, failure := range []string{"timeout", "transport", "http", "quota", "too_long", "rate_limited", "dry_run", "invalid_verdict"} {
+		t.Run(failure, func(t *testing.T) {
+			for _, policy := range []string{"allow", "reject"} {
+				config := map[string]any{"keywords": "malware", "reviewEnabled": true,
+					"reviewFailurePolicy": policy, "reviewInvalidVerdictPolicy": "reject"}
+				if failure == "invalid_verdict" {
+					config["reviewFailurePolicy"], config["reviewInvalidVerdictPolicy"] = "reject", policy
+				}
+				result, calls := runFilterReviewFixture(t, config, body, map[string]any{"failure": failure})
+				want := "reject"
+				if policy == "allow" {
+					want = "continue"
+				}
+				assert.Equal(t, want, result.Action, policy)
+				assert.Len(t, calls, 1)
+				assert.NotContains(t, result.Message, failure, "fixed operational classes are administrator-only")
+			}
+		})
+	}
+}
+
+func TestRequestFilterReviewRejectsInvalidHostVerdict(t *testing.T) {
+	for _, reply := range []map[string]any{
+		{}, {"verdict": "allowed", "category": "malware"}, {"verdict": "violates", "category": "none"},
+		{"verdict": "violates", "category": "unlisted"}, {"verdict": "Allowed", "category": "none"},
+	} {
+		result, calls := runFilterReviewFixture(t, map[string]any{"keywords": "malware", "reviewEnabled": true,
+			"reviewFailurePolicy": "allow", "reviewInvalidVerdictPolicy": "reject"},
+			`{"prompt":"malware analysis"}`, reply)
+		assert.Equal(t, "reject", result.Action)
+		assert.Len(t, calls, 1)
+	}
 }
 
 func TestRequestRedactPlugin(t *testing.T) {

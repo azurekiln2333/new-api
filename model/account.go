@@ -4,9 +4,11 @@
 package model
 
 import (
+	"bytes"
 	"context"
 	"encoding/hex"
 	"errors"
+	"maps"
 	"math"
 	"os"
 	"slices"
@@ -371,6 +373,7 @@ func UpdateAccount(ctx context.Context, id int, input AccountInput) (*Account, e
 			if err != nil {
 				return err
 			}
+			previous := maps.Clone(values)
 			for key, value := range input.Credentials {
 				var text string
 				if common.Unmarshal(value, &text) == nil && text == "" {
@@ -380,6 +383,9 @@ func UpdateAccount(ctx context.Context, id int, input AccountInput) (*Account, e
 			}
 			for _, key := range input.ClearCredentials {
 				delete(values, key)
+			}
+			if err := account.redactCredentialEchoes(previous, values); err != nil {
+				return err
 			}
 			raw, err := common.Marshal(values)
 			if err != nil || len(raw) > 24000 {
@@ -402,6 +408,135 @@ func UpdateAccount(ctx context.Context, id int, input AccountInput) (*Account, e
 		return nil, err
 	}
 	return &account, nil
+}
+
+// Retiring a credential must not reveal its copies in ordinary metadata when
+// the management projection starts masking only the replacement credential.
+// Redact while the old document is still available under the same row lock.
+func (account *Account) redactCredentialEchoes(previous, current map[string]common.RawMessage) error {
+	secrets := []string{}
+	for _, value := range previous {
+		secrets = append(secrets, accountCredentialEchoValues(value)...)
+	}
+	retained := []string{}
+	for _, value := range current {
+		retained = append(retained, accountCredentialEchoValues(value)...)
+	}
+	secrets = slices.DeleteFunc(secrets, func(secret string) bool { return slices.Contains(retained, secret) })
+	if len(secrets) == 0 {
+		return nil
+	}
+	slices.SortFunc(secrets, func(left, right string) int {
+		if len(left) != len(right) {
+			return len(right) - len(left)
+		}
+		return strings.Compare(left, right)
+	})
+	secrets = slices.Compact(secrets)
+	raw, err := redactAccountCredentialMetadata(common.RawMessage(account.Extra), secrets)
+	if err != nil {
+		return common.ErrSecretBoxInvalid
+	}
+	if len(raw) > 24000 {
+		return ErrAccountInvalid
+	}
+	account.Extra = string(raw)
+	for _, field := range []*string{&account.Name, &account.Notes, &account.ErrorMessage, &account.TempUnschedulableReason} {
+		for _, secret := range secrets {
+			*field = strings.ReplaceAll(*field, secret, "[redacted]")
+		}
+	}
+	return nil
+}
+
+func accountCredentialEchoValues(raw common.RawMessage) []string {
+	switch common.GetJsonType(raw) {
+	case "string":
+		var value string
+		if common.Unmarshal(raw, &value) == nil && value != "" {
+			return []string{value}
+		}
+	case "number":
+		return []string{string(bytes.TrimSpace(raw))}
+	case "object":
+		var object map[string]common.RawMessage
+		if common.Unmarshal(raw, &object) == nil {
+			values := []string{}
+			for _, value := range object {
+				values = append(values, accountCredentialEchoValues(value)...)
+			}
+			return values
+		}
+	case "array":
+		var items []common.RawMessage
+		if common.Unmarshal(raw, &items) == nil {
+			values := []string{}
+			for _, value := range items {
+				values = append(values, accountCredentialEchoValues(value)...)
+			}
+			return values
+		}
+	}
+	return nil
+}
+
+func redactAccountCredentialMetadata(raw common.RawMessage, secrets []string) (common.RawMessage, error) {
+	switch common.GetJsonType(raw) {
+	case "string":
+		var value string
+		if err := common.Unmarshal(raw, &value); err != nil {
+			return nil, err
+		}
+		for _, secret := range secrets {
+			value = strings.ReplaceAll(value, secret, "[redacted]")
+		}
+		return common.Marshal(value)
+	case "number":
+		if slices.Contains(secrets, string(bytes.TrimSpace(raw))) {
+			return common.RawMessage(`"[redacted]"`), nil
+		}
+	case "object":
+		var object map[string]common.RawMessage
+		if err := common.Unmarshal(raw, &object); err != nil {
+			return nil, err
+		}
+		redacted := make(map[string]common.RawMessage, len(object))
+		for _, key := range slices.Sorted(maps.Keys(object)) {
+			name := key
+			for _, secret := range secrets {
+				name = strings.ReplaceAll(name, secret, "[redacted]")
+			}
+			base := name
+			for suffix := 2; ; suffix++ {
+				_, used := redacted[name]
+				_, reserved := object[name]
+				if !used && (!reserved || name == key) {
+					break
+				}
+				name = base + " (" + strconv.Itoa(suffix) + ")"
+			}
+			value, err := redactAccountCredentialMetadata(object[key], secrets)
+			if err != nil {
+				return nil, err
+			}
+			redacted[name] = value
+		}
+		return common.Marshal(redacted)
+	case "array":
+		var items []common.RawMessage
+		if err := common.Unmarshal(raw, &items); err != nil {
+			return nil, err
+		}
+		for i := range items {
+			value, err := redactAccountCredentialMetadata(items[i], secrets)
+			if err != nil {
+				return nil, err
+			}
+			items[i] = value
+		}
+		return common.Marshal(items)
+	}
+	return raw, nil
 }
 
 func DeleteAccounts(ctx context.Context, ids []int) (int64, error) {
@@ -486,6 +621,13 @@ func CompareAndSwapAccountCredentials(ctx context.Context, expected *Account, cr
 		if current.Credentials != expected.Credentials || current.Platform != expected.Platform || current.Type != expected.Type {
 			return ErrAccountConflict
 		}
+		previous, err := current.OpenCredentials()
+		if err != nil {
+			return err
+		}
+		if err := current.redactCredentialEchoes(previous, credentials); err != nil {
+			return err
+		}
 		current.Credentials, err = common.SealSecret(raw, "accounts/credentials/"+strconv.Itoa(current.Id))
 		if err != nil {
 			return err
@@ -493,7 +635,9 @@ func CompareAndSwapAccountCredentials(ctx context.Context, expected *Account, cr
 		current.UsageSnapshot, current.UsageFetchedAt = "", 0
 		current.UpdatedTime = time.Now().Unix()
 		if tx.Model(&current).Updates(map[string]any{
-			"credentials": current.Credentials, "usage_snapshot": "", "usage_fetched_at": 0, "updated_time": current.UpdatedTime,
+			"credentials": current.Credentials, "extra": current.Extra, "name": current.Name, "notes": current.Notes,
+			"error_message": current.ErrorMessage, "temp_unschedulable_reason": current.TempUnschedulableReason,
+			"usage_snapshot": "", "usage_fetched_at": 0, "updated_time": current.UpdatedTime,
 		}).Error != nil {
 			return ErrAccountStorage
 		}
