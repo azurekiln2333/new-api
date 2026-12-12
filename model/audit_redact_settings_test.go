@@ -152,6 +152,103 @@ func TestAuditSettingsDiffSurvivesQueuedMetadata(t *testing.T) {
 	}
 }
 
+func TestAuditSettingsDiffNullableTypedMetadata(t *testing.T) {
+	// Matches SecurityAuditSettingChange's pointer values, including the
+	// null/null secret change produced by the native API.
+	type change struct {
+		Key    string  `json:"key"`
+		Before *string `json:"before"`
+		After  *string `json:"after"`
+		Secret bool    `json:"secret"`
+	}
+	const secretValue = "sensitive-nullable-setting-value"
+	before, after := "old name", "new name"
+	privateBefore, privateAfter := "private-before", "private-after"
+	for _, versioned := range []bool{false, true} {
+		t.Run(map[bool]string{false: "legacy", true: "versioned"}[versioned], func(t *testing.T) {
+			changes := []change{
+				{Key: "SMTPToken", Secret: true},
+				{Key: "api_key", Before: &privateBefore, After: &privateAfter, Secret: false},
+				{Key: "SiteName", Before: &before, After: &after},
+				{Key: "OptionalName", After: &after},
+				{Key: "EmptyName"},
+				{Key: "custom_private_value", After: new(secretValue), Secret: true},
+			}
+			params := AuditFields{"changed_settings": changes, "secret": secretValue}
+			draft := AuditEventDraft{EventId: "nullable-settings", Action: "option.update"}
+			if versioned {
+				draft.Other = &AuditOther{Op: &AuditOperation{Action: draft.Action, Params: params}}
+				require.NoError(t, draft.encodeMetadata())
+			} else {
+				raw, err := common.Marshal(params)
+				require.NoError(t, err)
+				draft.ParamsJson = string(raw)
+			}
+			redactAuditDraftSecrets(&draft)
+			var other AuditOther
+			if versioned {
+				require.NoError(t, draft.encodeMetadata())
+				var metadata auditOutboxMetadata
+				require.NoError(t, common.UnmarshalJsonStr(draft.ParamsJson, &metadata))
+				require.NotNil(t, metadata.Other)
+				other = *metadata.Other
+			} else {
+				require.NoError(t, common.UnmarshalJsonStr(draft.ParamsJson, &params))
+				other.Op = &AuditOperation{Params: params}
+			}
+			entry := AuditLog{EventId: draft.EventId, Other: other}
+			RedactAuditSecrets(&entry)
+			RedactAuditSecrets(&entry)
+			raw, err := common.Marshal(entry.Other.Op.Params)
+			require.NoError(t, err)
+			assert.NotContains(t, string(raw), secretValue)
+			var decoded struct {
+				Changes []change `json:"changed_settings"`
+				Secret  string   `json:"secret"`
+			}
+			require.NoError(t, common.Unmarshal(raw, &decoded), "nullable secret diffs must retain the boolean schema")
+			require.Len(t, decoded.Changes, len(changes))
+			assert.Equal(t, changes[0], decoded.Changes[0])
+			assert.Equal(t, "api_key", decoded.Changes[1].Key)
+			assert.True(t, decoded.Changes[1].Secret, "a false flag cannot expose a known secret setting")
+			require.NotNil(t, decoded.Changes[1].Before)
+			require.NotNil(t, decoded.Changes[1].After)
+			assert.Equal(t, auditSecretMask, *decoded.Changes[1].Before)
+			assert.Equal(t, auditSecretMask, *decoded.Changes[1].After)
+			assert.Equal(t, changes[2:5], decoded.Changes[2:5])
+			assert.True(t, decoded.Changes[5].Secret)
+			require.NotNil(t, decoded.Changes[5].After)
+			assert.Equal(t, auditSecretMask, *decoded.Changes[5].After)
+			assert.Equal(t, auditSecretMask, decoded.Secret, "ordinary secret fields remain masked")
+		})
+	}
+}
+
+func TestAuditRedactRejectsUntrustedHexReferences(t *testing.T) {
+	const rawKey = "ac4d79ef820a6b15d367c8f0e5b9412adc6f8731e09ba5c2f468d07e3ab5916c"
+	for _, encoded := range []bool{false, true} {
+		params := AuditFields{
+			"token_ref": rawKey,
+			"nested": map[string]any{"token_ref": rawKey, "trusted": true},
+			"raw": json.RawMessage(`{"token_ref":"` + rawKey + `"}`),
+			"forged": map[string]any{"token_ref": map[string]string{"$audit_token_ref": rawKey, "$audit_token_ref_mac": "forged"}},
+			"echo": rawKey,
+		}
+		if encoded {
+			raw, err := common.Marshal(params)
+			require.NoError(t, err)
+			require.NoError(t, common.Unmarshal(raw, &params))
+		}
+		entry := AuditLog{EventId: "untrusted-hex", TokenRef: rawKey, Content: "token_ref=" + rawKey, Other: AuditOther{Op: &AuditOperation{Params: params}}}
+		RedactAuditSecrets(&entry)
+		RedactAuditSecrets(&entry)
+		raw, err := common.Marshal(entry)
+		require.NoError(t, err)
+		assert.NotContains(t, string(raw), rawKey, "64hex shape and adjacent trust flags cannot authorize credentials")
+		assert.Equal(t, auditSecretMask, entry.TokenRef)
+	}
+}
+
 func TestAuditSettingsDiffInvalidSchemaMasksValues(t *testing.T) {
 	const secretValue = "ordinary-sensitive-setting-value"
 	for _, test := range []struct {
