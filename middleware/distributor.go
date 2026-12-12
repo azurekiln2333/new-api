@@ -82,7 +82,9 @@ func Distribute() func(c *gin.Context) {
 		common.SetContextKey(c, constant.ContextKeyOriginalModel, modelRequest.Model)
 		// A recognized goal-triggered turn becomes a channel constraint, so the
 		// same eligibility rule applies to the initial selection and to every
-		// retry, and a pinned channel that refuses it is rejected locally.
+		// retry, and a pinned channel that refuses it is rejected locally. The
+		// classification reads what this distributor scan already saw, so a long
+		// conversation is not decoded a second time only to find the descriptor.
 		service.ApplyGoalTurnConstraintFromRequest(c)
 		if c.Request.URL.Path == "/pg/chat/completions" {
 			var request struct {
@@ -455,7 +457,7 @@ func getModelFromJSONBody(c *gin.Context) (*ModelRequest, error) {
 	if keys.count > 1 {
 		return nil, errors.New("model must be provided once")
 	}
-	values, err := common.ReadBodyJSONFields(storage, "model", "group")
+	values, err := common.ReadBodyJSONFields(storage, "model", "group", service.GoalTurnMetadataJSONPath())
 	if err != nil {
 		return nil, err
 	}
@@ -467,6 +469,16 @@ func getModelFromJSONBody(c *gin.Context) (*ModelRequest, error) {
 	if err != nil {
 		return nil, err
 	}
+	// The goal-turn classification reads the descriptor this scan already
+	// located, so neither the distributor nor channel selection decodes the
+	// conversation a second time to find it. A wanted top-level key that this
+	// scan could not keep or locate falls back to the full decode.
+	rawMetadata := values[2].Raw
+	scan := service.ReadGoalTurnMetadata([]byte(rawMetadata))
+	if keys.overflowed || keys.metadataCount > 1 || (keys.metadataCount == 1 && rawMetadata == "") {
+		scan = service.AmbiguousGoalTurnMetadataScan()
+	}
+	service.RecordGoalTurnMetadataScan(c, scan)
 
 	if _, seekErr := storage.Seek(0, io.SeekStart); seekErr != nil {
 		return nil, seekErr
@@ -479,8 +491,9 @@ func getModelFromJSONBody(c *gin.Context) (*ModelRequest, error) {
 	}, nil
 }
 
-// jsonModelKeyCounter counts top-level model keys while JSON validation reads
-// the body. An escaped spelling of "model" occupies at most 32 bytes with quotes.
+// jsonModelKeyCounter counts the top-level keys routing and goal-turn
+// classification need while JSON validation reads the body. An escaped spelling
+// of a 15-letter key occupies at most 92 bytes with quotes.
 type jsonModelKeyCounter struct {
 	depth        int
 	rootObject   bool
@@ -488,9 +501,16 @@ type jsonModelKeyCounter struct {
 	escaped      bool
 	expectingKey bool
 	isKey        bool
-	key          [32]byte
+	key          [96]byte
 	keyLen       int
 	count        int
+	// metadataCount counts top-level client_metadata members. A body may spell
+	// only the first one, so two members make the scan unable to stand in for a
+	// full decode.
+	metadataCount int
+	// overflowed reports a top-level key too long to keep, so an escaped
+	// spelling of a wanted key may have gone unrecognized.
+	overflowed bool
 }
 
 func (c *jsonModelKeyCounter) Write(data []byte) (int, error) {
@@ -515,9 +535,18 @@ func (c *jsonModelKeyCounter) Write(data []byte) (int, error) {
 			}
 			c.inString = false
 			if c.isKey {
-				var key string
-				if c.keyLen <= len(c.key) && common.Unmarshal(c.key[:c.keyLen], &key) == nil && key == "model" {
-					c.count++
+				if c.keyLen > len(c.key) {
+					c.overflowed = true
+				} else {
+					var key string
+					if common.Unmarshal(c.key[:c.keyLen], &key) == nil {
+						switch {
+						case key == "model":
+							c.count++
+						case strings.EqualFold(key, "client_metadata"):
+							c.metadataCount++
+						}
+					}
 				}
 				c.expectingKey = false
 				c.isKey = false

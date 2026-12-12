@@ -286,6 +286,14 @@ type OutputConfigForEffort struct {
 }
 
 func (c *ClaudeRequest) GetTokenCountMeta() *types.TokenCountMeta {
+	return c.tokenCountMeta(true)
+}
+
+func (c *ClaudeRequest) GetTokenCountMetaForEstimation() *types.TokenCountMeta {
+	return c.tokenCountMeta(false)
+}
+
+func (c *ClaudeRequest) tokenCountMeta(exact bool) *types.TokenCountMeta {
 	maxTokens := 0
 	if c.MaxTokens != nil {
 		maxTokens = int(*c.MaxTokens)
@@ -295,7 +303,7 @@ func (c *ClaudeRequest) GetTokenCountMeta() *types.TokenCountMeta {
 		MaxTokens: maxTokens,
 	}
 
-	var texts = make([]string, 0)
+	texts := tokenCountTexts{exact: exact}
 	var fileMeta = make([]*types.FileMeta, 0)
 
 	// system
@@ -303,14 +311,14 @@ func (c *ClaudeRequest) GetTokenCountMeta() *types.TokenCountMeta {
 		if c.IsStringSystem() {
 			sys := c.GetStringSystem()
 			if sys != "" {
-				texts = append(texts, sys)
+				texts.append(sys)
 			}
 		} else {
 			systemMedia := c.ParseSystem()
 			for _, media := range systemMedia {
 				switch media.Type {
 				case "text":
-					texts = append(texts, media.GetText())
+					texts.append(media.GetText())
 				case "image":
 					if source := media.ToFileSource(); source != nil {
 						fileMeta = append(fileMeta, &types.FileMeta{
@@ -326,11 +334,11 @@ func (c *ClaudeRequest) GetTokenCountMeta() *types.TokenCountMeta {
 	// messages
 	for _, message := range c.Messages {
 		tokenCountMeta.MessagesCount++
-		texts = append(texts, message.Role)
+		texts.append(message.Role)
 		if message.IsStringContent() {
 			content := message.GetStringContent()
 			if content != "" {
-				texts = append(texts, content)
+				texts.append(content)
 			}
 			continue
 		}
@@ -339,7 +347,7 @@ func (c *ClaudeRequest) GetTokenCountMeta() *types.TokenCountMeta {
 		for _, media := range content {
 			switch media.Type {
 			case "text":
-				texts = append(texts, media.GetText())
+				texts.append(media.GetText())
 			case "image":
 				if source := media.ToFileSource(); source != nil {
 					fileMeta = append(fileMeta, &types.FileMeta{
@@ -349,17 +357,17 @@ func (c *ClaudeRequest) GetTokenCountMeta() *types.TokenCountMeta {
 				}
 			case "tool_use":
 				if media.Name != "" {
-					texts = append(texts, media.Name)
+					texts.append(media.Name)
 				}
-				if media.Input != nil {
+				if exact && media.Input != nil {
 					b, _ := kitutil.Marshal(media.Input)
-					texts = append(texts, string(b))
+					texts.append(string(b))
 				}
 			case "tool_result":
 				// Count tool output as the text the model reads; JSON-encoding it
 				// would escape newlines and quotes and count image base64 as text.
 				if media.IsStringContent() {
-					texts = append(texts, media.GetStringContent())
+					texts.append(media.GetStringContent())
 					break
 				}
 				for _, part := range media.ParseMediaContent() {
@@ -370,10 +378,10 @@ func (c *ClaudeRequest) GetTokenCountMeta() *types.TokenCountMeta {
 						}
 						fileMeta = append(fileMeta, &types.FileMeta{FileType: fileType, Source: source})
 					} else if part.Type == "text" {
-						texts = append(texts, part.GetText())
-					} else {
+						texts.append(part.GetText())
+					} else if exact {
 						b, _ := kitutil.Marshal(part)
-						texts = append(texts, string(b))
+						texts.append(string(b))
 					}
 				}
 			}
@@ -387,33 +395,39 @@ func (c *ClaudeRequest) GetTokenCountMeta() *types.TokenCountMeta {
 		if normalTools != nil {
 			for _, t := range normalTools {
 				tokenCountMeta.ToolsCount++
+				if !exact {
+					continue
+				}
 				if t.Name != "" {
-					texts = append(texts, t.Name)
+					texts.append(t.Name)
 				}
 				if t.Description != "" {
-					texts = append(texts, t.Description)
+					texts.append(t.Description)
 				}
 				if t.InputSchema != nil {
 					b, _ := kitutil.Marshal(t.InputSchema)
-					texts = append(texts, string(b))
+					texts.append(string(b))
 				}
 			}
 		}
 		if webSearchTools != nil {
 			for _, t := range webSearchTools {
 				tokenCountMeta.ToolsCount++
+				if !exact {
+					continue
+				}
 				if t.Name != "" {
-					texts = append(texts, t.Name)
+					texts.append(t.Name)
 				}
 				if t.UserLocation != nil {
 					b, _ := kitutil.Marshal(t.UserLocation)
-					texts = append(texts, string(b))
+					texts.append(string(b))
 				}
 			}
 		}
 	}
 
-	tokenCountMeta.CombineText = strings.Join(texts, "\n")
+	tokenCountMeta.CombineText = texts.join()
 	tokenCountMeta.Files = fileMeta
 	return &tokenCountMeta
 }
