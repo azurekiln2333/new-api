@@ -87,6 +87,10 @@ var accessTokenExemptRoutes = []string{
 	// API key authentication (TokenAuthReadOnly).
 	"GET /api/usage/token/",
 	"GET /api/log/token",
+
+	// Root-browser-only account credential attachments.
+	"POST /api/account/import/credentials",
+	"GET /api/account/export/credentials",
 }
 
 // accessTokenHelperRoutes are declared through handlePermissionRoute outside
