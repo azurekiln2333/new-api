@@ -3500,6 +3500,7 @@
     "Group name already exists": "Tên nhóm đã tồn tại",
     "Group name and type cannot be empty": "Tên và loại nhóm không được để trống",
     "Group name cannot be changed when editing.": "Tên nhóm không thể thay đổi khi chỉnh sửa.",
+    "Group no longer exists": "Nhóm không còn tồn tại",
     "Group prices cannot be expanded because this expression is not a standard tiered pricing expression.": "Không thể mở rộng giá theo nhóm vì biểu thức này không phải là biểu thức giá theo bậc tiêu chuẩn.",
     "Group Pricing": "Định giá nhóm",
     "Group pricing usage guide": "Hướng dẫn sử dụng định giá theo nhóm",

@@ -3500,6 +3500,7 @@
     "Group name already exists": "Group name already exists",
     "Group name and type cannot be empty": "Group name and type cannot be empty",
     "Group name cannot be changed when editing.": "Group name cannot be changed when editing.",
+    "Group no longer exists": "Group no longer exists",
     "Group prices cannot be expanded because this expression is not a standard tiered pricing expression.": "Group prices cannot be expanded because this expression is not a standard tiered pricing expression.",
     "Group Pricing": "Group Pricing",
     "Group pricing usage guide": "Group pricing usage guide",
