@@ -21,6 +21,7 @@ import { api } from '@/lib/api'
 import type {
   InstanceResourceSummaryResponse,
   QuotaDataResponse,
+  SiteUsageSummaryResponse,
   FlowQuotaDataResponse,
   UptimeGroupResult,
 } from './types'
@@ -42,10 +43,29 @@ export async function getUserQuotaDates(
     default_time?: string
     username?: string
   },
-  isAdmin = false
+  isAdmin = false,
+  signal?: AbortSignal
 ) {
   const endpoint = isAdmin ? '/api/data' : '/api/data/self'
-  const res = await api.get<QuotaDataResponse>(endpoint, { params })
+  const res = await api.get<QuotaDataResponse>(endpoint, {
+    params,
+    ...(signal ? { signal } : {}),
+  })
+  return res.data
+}
+
+/** Site-wide counters for the dashboard overview; server response is cached 60s. */
+export async function getSiteUsageSummary(
+  params: { start_timestamp: number; end_timestamp: number },
+  signal?: AbortSignal
+): Promise<SiteUsageSummaryResponse> {
+  const res = await api.get<SiteUsageSummaryResponse>(
+    '/api/data/site-summary',
+    {
+      params,
+      ...(signal ? { signal } : {}),
+    }
+  )
   return res.data
 }
 

@@ -982,7 +982,7 @@ jobs:
           run_stats_tests sources ./service -run '^(TestFixedPriceBillingDatabaseMatrix|TestRelayUsageReportsDatabaseMatrix|TestTaskUsageReportsDatabaseMatrix)$'
           run_stats_tests readers ./model -run '^TestUsageStatisticsReadersDatabaseMatrix$'
           run_stats_tests rates ./model -run '^TestUsageEventRateSeriesDatabaseMatrix$'
-          run_stats_tests log-stat-api ./controller -run '^TestLogStatisticsObservedDurableFactsDatabaseMatrix$'
+          run_stats_tests log-stat-api ./controller -run '^(TestLogStatisticsObservedDurableFactsDatabaseMatrix|TestGetSiteUsageSummaryDatabaseMatrix)$'
           run_stats_tests transition ./model -run '^(TestUsageStatisticsTransition(DatabaseMatrix|RejectsAmbiguousHistoryAndBuffers)|TestInstallUsageReadLineageRequiresRetainedSetProof)$'
           run_stats_tests transition-race -race ./model -run '^TestUsageStatisticsTransitionDatabaseMatrix$'
           run_stats_tests backfill ./model -run '^(TestSumUsedQuotaCountsCacheTokensByUsageSemantics|TestUsageLegacyQuotaDataBaselineIsBoundedAndStable|TestDeleteOldLogBatchRequiresExactLinkedEventPayload|TestDeleteOldLogBatchRejectsLegacyNodeMutation|TestDeleteOldLogBatchRejectsLinkedNodeMutation|TestUsageEventBackfillBatchResumesAfterTransactionalFailure)$'
@@ -1012,6 +1012,7 @@ jobs:
               }),
               "log-stat-api": ("github.com/QuantumNous/new-api/controller", {
                   "TestLogStatisticsObservedDurableFactsDatabaseMatrix", "TestLogStatisticsObservedDurableFactsDatabaseMatrix/sqlite", "TestLogStatisticsObservedDurableFactsDatabaseMatrix/mysql", "TestLogStatisticsObservedDurableFactsDatabaseMatrix/postgres",
+                  "TestGetSiteUsageSummaryDatabaseMatrix", "TestGetSiteUsageSummaryDatabaseMatrix/sqlite", "TestGetSiteUsageSummaryDatabaseMatrix/mysql", "TestGetSiteUsageSummaryDatabaseMatrix/postgres",
               }),
               "backfill": ("github.com/QuantumNous/new-api/model", {"TestSumUsedQuotaCountsCacheTokensByUsageSemantics", "TestUsageLegacyQuotaDataBaselineIsBoundedAndStable", "TestDeleteOldLogBatchRequiresExactLinkedEventPayload", "TestDeleteOldLogBatchRejectsLegacyNodeMutation", "TestDeleteOldLogBatchRejectsLinkedNodeMutation", "TestUsageEventBackfillBatchResumesAfterTransactionalFailure", "TestUsageEventBackfillBatchResumesAfterTransactionalFailure/sqlite", "TestUsageEventBackfillBatchResumesAfterTransactionalFailure/mysql", "TestUsageEventBackfillBatchResumesAfterTransactionalFailure/postgres"}),
               "backfill-multiplicity": ("github.com/QuantumNous/new-api/model", {"TestUsageEventBackfillClickHousePreservesPhysicalMultiplicity"}),
