@@ -135,7 +135,10 @@ async function fixture(
     getParentRoute: () => auth,
     path: '/usage-logs/$section',
     component: () => <UsageLogsTable logCategory='common' />,
-    validateSearch: (search: Record<string, unknown>) => search,
+    validateSearch: (search: Record<string, unknown>) => ({
+      ...search,
+      type: search.type == null ? undefined : [String(search.type)],
+    }),
   })
   const router = createRouter({
     routeTree: root.addChildren([auth.addChildren([logs])]),
@@ -266,6 +269,19 @@ it('pauses for a hidden page and an open detail dialog while retaining manual ac
   await tick()
   await waitFor(() => expect(client.isFetching()).toBe(0))
   expect(requests).toHaveLength(2)
+})
+
+it('pauses the interval for the existing details-cell entry until it closes', async () => {
+  const { row, requests } = await fixture()
+  await choose('1 minute')
+  fireEvent.click(within(row).getByTitle('Click to view full details'))
+  const dialog = await screen.findByRole('dialog', { name: /^Log Details/ })
+  await tick(2 * MINUTE)
+  expect(requests).toHaveLength(1)
+  fireEvent.click(within(dialog).getByRole('button', { name: /^Close$/ }))
+  await waitFor(() => expect(dialog).not.toBeInTheDocument())
+  await tick()
+  await waitFor(() => expect(requests).toHaveLength(2))
 })
 
 it('skips an existing request, keeps rows on failure without a global toast, and recovers on the next tick', async () => {

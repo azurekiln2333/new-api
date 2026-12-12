@@ -142,7 +142,7 @@ describe('RequestContentViewer', () => {
         onQueryChange={() => undefined}
       />
     )
-    expect(screen.getByText('prompt')).toBeVisible()
+    expect(screen.getByRole('heading', { name: 'Prompt' })).toBeVisible()
     await userEvent.click(screen.getByRole('button', { name: /^Raw$/ }))
     expect(screen.getByText(/"temperature": 0.2/)).toBeVisible()
   })

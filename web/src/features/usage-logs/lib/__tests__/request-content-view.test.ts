@@ -116,6 +116,7 @@ describe('flattenJsonTree', () => {
       'messages.0',
       'messages.0.role',
       'messages.0.content',
+      'messages.1',
       'stream',
     ])
     expect(rows.find((row) => row.path === 'messages.0')?.depth).toBe(2)

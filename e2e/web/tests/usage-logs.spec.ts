@@ -101,7 +101,7 @@ test('R57 optional refresh preserves live query filters, mobile modes and new-ro
         await expect(existing).toBeVisible()
         await expect(existing).not.toHaveClass(/usage-log-row-arrive/)
         await expect(page.getByRole('button', { name: 'Refresh', exact: true })).toBeEnabled()
-        await expect(page.getByRole('button', { name: 'Search', exact: true })).toBeVisible()
+        await expect(page.getByRole('main').getByRole('button', { name: 'Search', exact: true })).toBeVisible()
         await expect(page.getByRole('button', { name: 'Export', exact: true })).toBeVisible()
         await expect(page.locator('html')).toHaveClass(new RegExp(`(^|\\s)${theme}(\\s|$)`))
         if (view !== 'desktop') {

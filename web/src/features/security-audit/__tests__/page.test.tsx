@@ -520,7 +520,7 @@ describe('security audit center', () => {
       name: /Clear audit records/,
     })
     expect(
-      await within(verification).findByLabelText('Password', { exact: true })
+      await within(verification).findByLabelText('Password', { selector: 'input' })
     ).toBeVisible()
     expect(post).not.toHaveBeenCalled()
     await user.click(
