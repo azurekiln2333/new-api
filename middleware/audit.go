@@ -67,7 +67,7 @@ var auditRouteActions = map[string]string{
 	// 诊断采样：启动、取消、删除都留痕；下载是只读，不在此列。
 	"POST /api/performance/profile":        "performance.profile_start",
 	"POST /api/performance/profile/cancel": "performance.profile_cancel",
-	"DELETE /api/performance/profile/:id": "performance.profile_delete",
+	"DELETE /api/performance/profile/:id":  "performance.profile_delete",
 
 	// 兑换码
 	"PUT /api/redemption/":           "redemption.update",
