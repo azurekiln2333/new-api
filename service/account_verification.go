@@ -18,7 +18,8 @@ func (context *AccountManageContext) Normalize() error {
 			return ErrVerificationContextInvalid
 		}
 	}
-	if slices.Contains([]string{"create", "import", "import-credentials", "export-credentials"}, context.Action) != (len(context.IDs) == 0) {
+	idsMustBeEmpty := slices.Contains([]string{"create", "import", "import-credentials", "export-credentials"}, context.Action)
+	if idsMustBeEmpty != (len(context.IDs) == 0) {
 		return ErrVerificationContextInvalid
 	}
 	slices.Sort(context.IDs)
