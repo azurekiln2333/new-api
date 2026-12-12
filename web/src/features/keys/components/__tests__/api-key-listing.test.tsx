@@ -305,7 +305,11 @@ function KeysPage() {
   )
 }
 
-async function renderKeysPage(status = 1, overrides: Partial<ApiKey> = {}) {
+async function renderKeysPage(
+  status = 1,
+  overrides: Partial<ApiKey> = {},
+  systemStatus: Record<string, unknown> = {}
+) {
   let currentKey = { ...key, status, ...overrides }
   vi.mocked(api.get).mockImplementation(async (url) => {
     if (url === '/api/user/models') {
@@ -329,7 +333,7 @@ async function renderKeysPage(status = 1, overrides: Partial<ApiKey> = {}) {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   })
-  client.setQueryData(['status'], {})
+  client.setQueryData(['status'], systemStatus)
   clients.push(client)
   const root = createRootRoute()
   const auth = createRoute({ getParentRoute: () => root, id: '_authenticated' })
@@ -477,7 +481,7 @@ it.each([
     })
     post.mockReturnValueOnce(keyResponse)
     const importButton = screen.getByRole('button', {
-      name: 'Import to CC Switch',
+      name: 'Import configuration',
     })
     expect(importButton).toBeVisible()
     expect(screen.queryByRole('menu')).not.toBeInTheDocument()
@@ -499,7 +503,7 @@ it.each([
       })
     )
     const dialog = await screen.findByRole('dialog', {
-      name: 'Import to CC Switch',
+      name: 'Import configuration',
     })
     expect(launch).not.toHaveBeenCalled()
     expect(document.body.innerHTML).not.toContain('import-test-only-secret')
@@ -545,7 +549,7 @@ it.each(['denied', 'network failure'])(
       post.mockRejectedValueOnce(new Error('Credential reveal unavailable'))
     }
     const importButton = screen.getByRole('button', {
-      name: 'Import to CC Switch',
+      name: 'Import configuration',
     })
     await user.click(importButton)
     await screen.findByText(
@@ -560,6 +564,41 @@ it.each(['denied', 'network failure'])(
     expect(document.body.innerHTML).not.toContain('ccswitch://')
   }
 )
+
+it('moves all configured clients to the unified dialog without removing existing Key menu operations', async () => {
+  const user = userEvent.setup()
+  const { post } = await renderKeysPage(1, {}, {
+    system_name: 'New API',
+    chats: [{ CherryStudio: 'cherrystudio://providers/import?config={cherryConfig}' }],
+  })
+  await user.click(screen.getByRole('button', { name: 'Open menu' }))
+  expect(screen.queryByRole('menuitem', { name: 'Chat' })).not.toBeInTheDocument()
+  for (const name of ['Copy Key', 'Copy Connection Info', 'Rotate Key', 'Delete']) {
+    expect(screen.getByRole('menuitem', { name })).toBeVisible()
+  }
+  expect(post).not.toHaveBeenCalled()
+  await user.keyboard('{Escape}')
+  await user.click(screen.getByRole('button', { name: 'Import configuration' }))
+  const dialog = await screen.findByRole('dialog', { name: 'Import configuration' })
+  expect(within(dialog).getByRole('textbox', { name: 'Name' })).toHaveValue('New API_production')
+  await user.click(within(dialog).getByRole('combobox', { name: 'Import target' }))
+  expect(await screen.findByRole('option', { name: 'CherryStudio' })).toBeVisible()
+})
+
+it('copies existing connection JSON without adding a second key prefix or changing the URL', async () => {
+  const user = userEvent.setup()
+  const { post } = await renderKeysPage()
+  localStorage.setItem('status', JSON.stringify({ server_address: 'https://relay.example.test/proxy/' }))
+  const copy = vi.spyOn(navigator.clipboard, 'writeText').mockResolvedValue()
+  await user.click(screen.getByRole('button', { name: 'Open menu' }))
+  await user.click(screen.getByRole('menuitem', { name: 'Copy Connection Info' }))
+  await waitFor(() => expect(copy).toHaveBeenCalledWith(JSON.stringify({
+    _type: 'newapi_channel_conn',
+    key: 'sk-fake-key-for-test-only',
+    url: 'https://relay.example.test/proxy/',
+  })))
+  expect(post).toHaveBeenCalledExactlyOnceWith('/api/token/7/key')
+})
 
 it('keeps full mobile information without group or quota section headings', async () => {
   const matchMedia = window.matchMedia
