@@ -228,6 +228,7 @@ func AccessTokenScopeGranted(scopes []string, scope string) bool {
 var accessTokenVerificationScopes = map[string]string{
 	VerificationScopeCPASettings:           "",
 	VerificationScopeCPAProbe:              "",
+	VerificationScopeCPAImport:             "",
 	VerificationScopeChannelKeyRead:        AccessTokenScopeOf(authz.ChannelSecretView),
 	VerificationScopeAdminUserCreate:       "user:write",
 	VerificationScopeAdminUserUpdate:       "user:write",

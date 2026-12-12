@@ -8,9 +8,11 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"mime"
 	"net"
 	"net/http"
 	"net/http/httptrace"
+	"net/url"
 	"slices"
 	"strconv"
 	"strings"
@@ -18,11 +20,13 @@ import (
 	"sync/atomic"
 	"time"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
 	"golang.org/x/sync/singleflight"
 	"gorm.io/gorm"
+	"gorm.io/gorm/logger"
 )
 
 var (
@@ -306,7 +310,7 @@ func (client *CPAClient) TestConnection(ctx context.Context, revision string) (*
 
 func (client *CPAClient) fetchList(ctx context.Context, revision string, probe bool) (*CPACredentialsResult, error) {
 	var result *CPACredentialsResult
-	err := client.dispatch(ctx, revision, probe, "/auth-files", nil, func(body []byte, managementKey string) (bool, error) {
+	err := client.dispatch(ctx, revision, probe, "/auth-files", nil, func(body []byte, managementKey string, _ http.Header) (bool, error) {
 		var payload struct {
 			Files []struct {
 				CPACredential
@@ -444,7 +448,7 @@ func (client *CPAClient) fetchUsage(ctx context.Context, revision string, creden
 		Header    map[string]string `json:"header"`
 	}{AuthIndex: credential.AuthIndex, Method: http.MethodGet, URL: target, Header: headers}
 	result := &CPACredentialUsage{AuthIndex: credential.AuthIndex}
-	err := client.dispatch(ctx, revision, false, "/api-call", request, func(body []byte, _ string) (bool, error) {
+	err := client.dispatch(ctx, revision, false, "/api-call", request, func(body []byte, _ string, _ http.Header) (bool, error) {
 		var payload struct {
 			StatusCode *int    `json:"status_code"`
 			Body       *string `json:"body"`
@@ -477,9 +481,174 @@ func (client *CPAClient) fetchUsage(ctx context.Context, revision string, creden
 	return result, err
 }
 
+// DownloadCredentialFiles is an explicit mutation acquisition, not a coalesced
+// read. Exact file identities and raw JSON live only for this request; neither
+// enters the display cache or a browser response.
+func (client *CPAClient) DownloadCredentialFiles(ctx context.Context, input CPAImportContext, authorization *model.AuthFlowAuthorization) (files []AccountCredentialFile, resultErr error) {
+	if err := input.Normalize(); err != nil {
+		return nil, model.ErrCPASettingsInvalid
+	}
+	if client.database() == nil {
+		return nil, model.ErrCPAStorage
+	}
+	if authorization == nil || authorization.Scope != VerificationScopeCPAImport || strings.HasPrefix(authorization.SessionID, model.AccessTokenSessionPrefix) {
+		return nil, model.ErrUserSessionInactive
+	}
+	operation, err := CPAImportOperation(input)
+	if err != nil {
+		return nil, model.ErrCPASettingsInvalid
+	}
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+	defer cancel()
+	validateOwner := func() error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		// Read authoritative session/user state rather than trusting the
+		// login-session cache after a slow network or admission boundary.
+		identityContext, cancelIdentity := context.WithTimeout(ctx, 5*time.Second)
+		err := client.database().WithContext(identityContext).Session(&gorm.Session{Logger: logger.Discard}).Transaction(func(tx *gorm.DB) error {
+			if err := model.ValidateAuthSessionWithTx(tx, authorization.AuthSessionIdentity); err != nil {
+				return err
+			}
+			var actor model.User
+			if err := tx.Select("id", "role").First(&actor, authorization.UserID).Error; err != nil || actor.Role != common.RoleRootUser {
+				return model.ErrUserSessionInactive
+			}
+			return nil
+		})
+		cancelIdentity()
+		if err != nil {
+			return model.ErrUserSessionInactive
+		}
+		if ValidateFlowAuthorization(authorization.AuthSessionIdentity, operation, authorization) != nil {
+			return model.ErrUserSessionInactive
+		}
+		settings, err := model.CheckCPARequest(ctx, client.database())
+		if err != nil {
+			return err
+		}
+		if settings.Revision != input.Revision {
+			return model.ErrCPASettingsChanged
+		}
+		return nil
+	}
+	if err := validateOwner(); err != nil {
+		return nil, err
+	}
+	defer func() {
+		if resultErr != nil {
+			for _, file := range files {
+				clear(file.Data)
+			}
+			files = nil
+		}
+	}()
+	type fileIdentity struct {
+		AuthIndex   string `json:"auth_index"`
+		Name        string `json:"name"`
+		Source      string `json:"source"`
+		RuntimeOnly *bool  `json:"runtime_only"`
+		Size        *int64 `json:"size"`
+	}
+	selected := make([]fileIdentity, 0, len(input.AuthIndexes))
+	err = client.dispatch(ctx, input.Revision, false, "/auth-files", nil, func(body []byte, managementKey string, _ http.Header) (bool, error) {
+		var listing struct {
+			Files []fileIdentity `json:"files"`
+		}
+		if common.DecodeJsonBody(bytes.NewReader(body), &listing) != nil || listing.Files == nil || len(listing.Files) > 2000 {
+			return false, ErrCPAResponse
+		}
+		identities := make(map[string]fileIdentity, len(listing.Files))
+		for _, identity := range listing.Files {
+			if identity.AuthIndex == "" || len(identity.AuthIndex) > 128 || strings.Contains(identity.AuthIndex, managementKey) {
+				return false, ErrCPAResponse
+			}
+			if _, duplicate := identities[identity.AuthIndex]; duplicate {
+				return false, ErrCPAResponse
+			}
+			identities[identity.AuthIndex] = identity
+		}
+		fileSizes := make(map[string]int64)
+		var total int64
+		for _, index := range input.AuthIndexes {
+			identity, found := identities[index]
+			if !found {
+				return true, ErrCPACredentialNotFound
+			}
+			if identity.Source != "file" || identity.RuntimeOnly == nil || *identity.RuntimeOnly || identity.Size == nil || *identity.Size <= 0 || *identity.Size > 1<<20 ||
+				!accountCredentialFileName("cliproxy-auth-files", identity.Name) || !utf8.ValidString(identity.Name) || strings.TrimSpace(identity.Name) != identity.Name || strings.Contains(identity.Name, "%") {
+				return true, ErrAccountCredentialFileInvalid
+			}
+			for _, character := range identity.Name {
+				if unicode.IsControl(character) {
+					return true, ErrAccountCredentialFileInvalid
+				}
+			}
+			if previousSize, duplicate := fileSizes[identity.Name]; duplicate {
+				if previousSize != *identity.Size {
+					return true, ErrAccountCredentialFileInvalid
+				}
+				continue
+			}
+			fileSizes[identity.Name] = *identity.Size
+			total += *identity.Size
+			if total > 32<<20 {
+				return true, ErrAccountCredentialFileInvalid
+			}
+			selected = append(selected, identity)
+		}
+		return true, nil
+	}, cpaDispatchPolicy{beforeSend: validateOwner, requireOK: true})
+	if err != nil {
+		return files, err
+	}
+	var total int
+	for _, identity := range selected {
+		if err := validateOwner(); err != nil {
+			return files, err
+		}
+		endpoint := "/auth-files/download?" + url.Values{"name": {identity.Name}}.Encode()
+		err := client.dispatch(ctx, input.Revision, false, endpoint, nil, func(body []byte, _ string, headers http.Header) (bool, error) {
+			mediaType, _, contentErr := mime.ParseMediaType(headers.Get("Content-Type"))
+			disposition, parameters, attachmentErr := mime.ParseMediaType(headers.Get("Content-Disposition"))
+			if contentErr != nil || mediaType != "application/json" || attachmentErr != nil || disposition != "attachment" || parameters["filename"] != identity.Name {
+				return false, ErrCPAResponse
+			}
+			// The exact attachment contract proves a management response even
+			// when a source record is invalid; the offline importer owns that
+			// record's fixed partial-result error, not the management gate.
+			if int64(len(body)) != *identity.Size {
+				return true, ErrAccountCredentialFileInvalid
+			}
+			total += len(body)
+			if len(body) == 0 || total > 32<<20 {
+				return true, ErrAccountCredentialFileInvalid
+			}
+			// Account names derive from these neutral local basenames, never
+			// secret-bearing upstream filenames or the display-sanitized name.
+			files = append(files, AccountCredentialFile{Name: "cpa-" + strconv.Itoa(len(files)+1) + ".json", Data: bytes.Clone(body)})
+			return true, nil
+		}, cpaDispatchPolicy{beforeSend: validateOwner, maxBytes: 1 << 20, requireOK: true})
+		if err != nil {
+			return files, err
+		}
+	}
+	if err := validateOwner(); err != nil {
+		return files, err
+	}
+	return files, nil
+}
+
+type cpaDispatchPolicy struct {
+	beforeSend func() error
+	maxBytes   int64
+	requireOK  bool
+}
+
 // consume reports a validated management response separately from any provider
 // business error. Unrecognized envelopes and incomplete responses stay unknown.
-func (client *CPAClient) dispatch(ctx context.Context, revision string, probe bool, endpoint string, payload any, consume func([]byte, string) (authenticated bool, err error)) (resultErr error) {
+func (client *CPAClient) dispatch(ctx context.Context, revision string, probe bool, endpoint string, payload any, consume func([]byte, string, http.Header) (authenticated bool, err error), policies ...cpaDispatchPolicy) (resultErr error) {
 	// Requests for distinct rows may arrive together from Refresh all. Keep
 	// one management request in flight across the cluster, but queue ordinary
 	// work while that admitted request finishes. Retry only local admission,
@@ -572,6 +741,19 @@ func (client *CPAClient) dispatch(ctx context.Context, revision string, probe bo
 	request = request.WithContext(httptrace.WithClientTrace(request.Context(), &httptrace.ClientTrace{
 		GotConn: func(httptrace.GotConnInfo) { gotConnection.Store(true) },
 	}))
+	policy := cpaDispatchPolicy{maxBytes: 4 << 20}
+	if len(policies) > 0 {
+		policy.beforeSend = policies[0].beforeSend
+		policy.requireOK = policies[0].requireOK
+		if policies[0].maxBytes > 0 && policies[0].maxBytes < policy.maxBytes {
+			policy.maxBytes = policies[0].maxBytes
+		}
+	}
+	if policy.beforeSend != nil {
+		if err := policy.beforeSend(); err != nil {
+			return err
+		}
+	}
 	outcome = model.CPARequestUnknown
 	response, err := isolated.Do(request)
 	if err != nil {
@@ -595,10 +777,10 @@ func (client *CPAClient) dispatch(ctx context.Context, revision string, probe bo
 	if response.StatusCode == http.StatusTooManyRequests {
 		return ErrCPARateLimited
 	}
-	if response.StatusCode < 200 || response.StatusCode >= 300 || endpoint == "/api-call" && response.StatusCode != http.StatusOK {
+	if response.StatusCode < 200 || response.StatusCode >= 300 || (endpoint == "/api-call" || policy.requireOK) && response.StatusCode != http.StatusOK {
 		return ErrCPAResponse
 	}
-	body, err := io.ReadAll(io.LimitReader(response.Body, (4<<20)+1))
+	body, err := io.ReadAll(io.LimitReader(response.Body, policy.maxBytes+1))
 	defer clear(body)
 	if err != nil {
 		if callContext.Err() != nil {
@@ -606,10 +788,10 @@ func (client *CPAClient) dispatch(ctx context.Context, revision string, probe bo
 		}
 		return ErrCPANetwork
 	}
-	if len(body) > 4<<20 {
+	if int64(len(body)) > policy.maxBytes {
 		return ErrCPAResponse
 	}
-	authenticated, consumeErr := consume(body, string(key))
+	authenticated, consumeErr := consume(body, string(key), response.Header)
 	if authenticated {
 		outcome = model.CPARequestAuthenticated
 	}

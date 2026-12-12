@@ -441,6 +441,84 @@ func UpdateCPASettings(ctx context.Context, input CPASettingsUpdate, authorizati
 	return &saved, nil
 }
 
+// WithCPAImportAuthorization binds each disclosure or local import commit to
+// the current CPA configuration, browser session and durable audit obligation.
+// The action performs database work only; credential downloads run outside it.
+func WithCPAImportAuthorization(ctx context.Context, revision string, authorization *AuthFlowAuthorization, audit AuditEventDraft, action func(*gorm.DB) error) error {
+	if authorization == nil || authorization.Scope != "cpa.credentials.import" || authorization.ProofID <= 0 ||
+		strings.HasPrefix(authorization.SessionID, AccessTokenSessionPrefix) ||
+		audit.ActorUserId != authorization.UserID || audit.ActorRole != common.RoleRootUser || audit.AuthMethod != "session" || audit.TokenRef != "" {
+		return ErrUserSessionInactive
+	}
+	if revision == "" || len(revision) > 64 {
+		return ErrCPASettingsInvalid
+	}
+	if ctx == nil || DB == nil || action == nil || audit.EventId == "" ||
+		(audit.Action != "cpa.credentials.import" && audit.Action != "cpa.credentials.import.authorization") {
+		return ErrCPAStorage
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	err := DB.WithContext(ctx).Session(&gorm.Session{Logger: logger.Discard}).Transaction(func(tx *gorm.DB) error {
+		settings, _, state, err := lockCPAOptions(tx)
+		if err != nil {
+			return err
+		}
+		if settings.Revision != revision {
+			return ErrCPASettingsChanged
+		}
+		if !settings.KeyConfigured || settings.BaseURL == "" || state.Revision == "" {
+			return ErrCPANotConfigured
+		}
+		if state.AuthFailedAt > 0 {
+			return ErrCPAAuthFailed
+		}
+		if state.OutcomeUnknown || state.LeaseID != "" && state.LeaseUntil <= time.Now().UnixMilli() {
+			return ErrCPAUncertain
+		}
+		if state.LeaseID != "" {
+			return ErrCPABusy
+		}
+		if err := ValidateAuthSessionWithTx(tx, authorization.AuthSessionIdentity); err != nil {
+			if errors.Is(err, ErrUserSessionInactive) || errors.Is(err, gorm.ErrRecordNotFound) {
+				return ErrUserSessionInactive
+			}
+			return err
+		}
+		var actor User
+		if err := tx.Select("id", "role").First(&actor, authorization.UserID).Error; err != nil {
+			return err
+		}
+		if actor.Role != common.RoleRootUser {
+			return ErrUserSessionInactive
+		}
+		if _, err := EnqueueAuditEventTx(tx, audit); err != nil {
+			return ErrCPAStorage
+		}
+		if err := action(tx); err != nil {
+			return err
+		}
+		return ctx.Err()
+	})
+	if err == nil {
+		return nil
+	}
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	switch {
+	case errors.Is(err, ErrCPASettingsChanged), errors.Is(err, ErrCPANotConfigured), errors.Is(err, ErrCPAAuthFailed),
+		errors.Is(err, ErrCPAUncertain), errors.Is(err, ErrCPABusy), errors.Is(err, ErrUserSessionInactive),
+		errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
+		return err
+	default:
+		return ErrCPAStorage
+	}
+}
+
 func AcquireCPARequest(ctx context.Context, revision string, probe bool, databases ...*gorm.DB) (*CPARequestLease, error) {
 	database := cpaDatabase(databases)
 	if database == nil {

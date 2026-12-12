@@ -206,6 +206,7 @@ var accessTokenRouteRules = map[string]accessTokenRouteRule{
 	"PUT /api/cpa/settings":                       accessTokenSessionRule,
 	"POST /api/cpa/test":                          accessTokenSessionRule,
 	"GET /api/cpa/credentials":                    accessTokenSessionRule,
+	"POST /api/cpa/credentials/import":            accessTokenSessionRule,
 	"POST /api/cpa/credentials/:auth_index/usage": accessTokenSessionRule,
 
 	// router/api-router.go: /api/custom-oauth-provider, /api/ratio_sync
