@@ -7,7 +7,6 @@ import {
   RouterProvider,
 } from '@tanstack/react-router'
 import {
-  act,
   cleanup,
   render,
   screen,
@@ -21,27 +20,92 @@ import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import { api } from '@/lib/api'
 import { useAuthStore } from '@/stores/auth-store'
 
+import type { CpaCredential, CpaSource } from '../../cpa-types'
 import { Accounts } from '../../index'
+import type { Account } from '../../types'
 
 const clients: QueryClient[] = []
-const credential = {
+
+const localAccount: Account = {
+  id: 17,
+  name: 'Local Claude',
+  notes: '',
+  platform: 'anthropic',
+  type: 'oauth',
+  credentials_masked: { access_token: 'set' },
+  extra: {},
+  proxy_id: null,
+  proxy_pending: false,
+  concurrency: 2,
+  priority: 10,
+  rate_multiplier: 1,
+  status: 'active',
+  error_message: '',
+  schedulable: true,
+  expires_at: 0,
+  auto_pause_on_expired: true,
+  usage_snapshot: null,
+  usage_fetched_at: Math.floor(Date.now() / 1000),
+  created_time: 1,
+  updated_time: 1,
+}
+
+const sourceOne: CpaSource = {
+  id: 1,
+  name: 'Primary CPA',
+  base_url: 'https://cpa-one.example.test',
+  key_configured: true,
+  enabled: true,
+  auth_failed_at: 0,
+  revision: 'rev-1',
+  created_time: 10,
+  updated_time: 10,
+}
+
+const sourceTwo: CpaSource = {
+  id: 2,
+  name: 'Backup CPA',
+  base_url: 'https://cpa-two.example.test',
+  key_configured: true,
+  enabled: true,
+  auth_failed_at: 0,
+  revision: 'rev-2',
+  created_time: 11,
+  updated_time: 11,
+}
+
+const credOne: CpaCredential = {
+  source_id: 1,
+  source_name: 'Primary CPA',
   auth_index: 'synthetic-claude-index',
   name: 'Synthetic CPA Claude',
   provider: 'claude',
   status: 'active',
   disabled: false,
   unavailable: false,
+  account_type: 'oauth',
   plan_type: 'pro',
   last_refresh: '2030-01-02T03:04:05Z',
   quota: { signals: {} },
   success: 0,
   failed: 0,
 }
-const settings = {
-  base_url: 'https://synthetic-cpa.invalid',
-  key_configured: true,
-  auth_failed_at: 0,
-  revision: 'synthetic-revision-1',
+
+const credTwo: CpaCredential = {
+  source_id: 2,
+  source_name: 'Backup CPA',
+  auth_index: 'synthetic-codex-index',
+  name: 'Synthetic CPA Codex',
+  provider: 'codex',
+  status: 'active',
+  disabled: false,
+  unavailable: false,
+  account_type: 'oauth',
+  plan_type: 'plus',
+  last_refresh: '2030-01-02T03:04:05Z',
+  quota: { signals: {} },
+  success: 0,
+  failed: 0,
 }
 
 function cpaError(code: string) {
@@ -65,7 +129,7 @@ function cpaError(code: string) {
   )
 }
 
-async function mountAccounts() {
+async function mountAccounts(initialPath = '/accounts') {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
   })
@@ -84,7 +148,7 @@ async function mountAccounts() {
   })
   const router = createRouter({
     routeTree: root.addChildren([authenticated.addChildren([accounts])]),
-    history: createMemoryHistory({ initialEntries: ['/accounts'] }),
+    history: createMemoryHistory({ initialEntries: [initialPath] }),
   })
   render(
     <QueryClientProvider client={client}>
@@ -92,7 +156,6 @@ async function mountAccounts() {
     </QueryClientProvider>
   )
   await screen.findByRole('heading', { name: 'Accounts' })
-  await userEvent.setup().click(screen.getByRole('tab', { name: 'CPA' }))
   return client
 }
 
@@ -100,28 +163,20 @@ beforeEach(() => {
   useAuthStore.getState().auth.setUser({ id: 1, username: 'root', role: 100 })
   vi.spyOn(window, 'scrollTo').mockImplementation(() => undefined)
   vi.spyOn(api, 'get').mockImplementation(async (url) => {
-    if (url === '/api/cpa/settings') {
-      return { data: { success: true, data: { ...settings } } }
+    if (url === '/api/cpa/sources') {
+      return { data: { success: true, data: [sourceOne, sourceTwo] } }
     }
-    if (url === '/api/cpa/credentials') {
-      return {
-        data: { success: true, data: { items: [credential], fetched_at: 100 } },
-      }
-    }
-    if (url === '/api/verify/methods') {
+    if (url === '/api/cpa/sources/credentials') {
       return {
         data: {
           success: true,
-          data: {
-            scope: 'cpa.settings.update',
-            methods: [{ method: 'password', available: true }],
-            oauth_providers: [],
-            password_encryption_enabled: false,
-          },
+          data: { items: [credOne, credTwo], errors: [], fetched_at: 100 },
         },
       }
     }
-    return { data: { success: true, data: { items: [], total: 0 } } }
+    return {
+      data: { success: true, data: { items: [localAccount], total: 1 } },
+    }
   })
 })
 
@@ -133,12 +188,13 @@ afterEach(() => {
   vi.restoreAllMocks()
 })
 
-test('CPA uses its own source and usage endpoint while preserving a true zero and absent windows', async () => {
+test('unified accounts table merges local and multiple CPA sources without tabs and supports per-source usage', async () => {
   const post = vi.spyOn(api, 'post').mockResolvedValue({
     data: {
       success: true,
       data: {
-        auth_index: credential.auth_index,
+        source_id: 1,
+        auth_index: credOne.auth_index,
         usage: {
           fetched_at: 101,
           five_hour: { utilization: 0 },
@@ -148,281 +204,229 @@ test('CPA uses its own source and usage endpoint while preserving a true zero an
     },
   })
   await mountAccounts()
-  const row = await screen.findByRole('row', { name: /Synthetic CPA Claude/ })
-  expect(within(row).getByText('pro')).toBeVisible()
-  expect(within(row).getByText('Usage has not been fetched')).toBeVisible()
-  expect(within(row).queryByRole('progressbar')).not.toBeInTheDocument()
+
+  // No separate tabs; local and both CPA sources appear in one unified table.
+  expect(screen.queryByRole('tab', { name: 'CPA' })).not.toBeInTheDocument()
+  expect(
+    screen.queryByRole('tab', { name: 'new-api accounts' })
+  ).not.toBeInTheDocument()
+
+  const localRow = await screen.findByRole('row', {
+    name: 'Details #17: Local Claude',
+  })
+  expect(within(localRow).getByText('Local')).toBeVisible()
+
+  const cpaOneRow = await screen.findByRole('row', {
+    name: 'Synthetic CPA Claude',
+  })
+  expect(within(cpaOneRow).getByText('CPA · Primary CPA')).toBeVisible()
+  expect(within(cpaOneRow).getByText('Usage has not been fetched')).toBeVisible()
+
+  const cpaTwoRow = await screen.findByRole('row', {
+    name: 'Synthetic CPA Codex',
+  })
+  expect(within(cpaTwoRow).getByText('CPA · Backup CPA')).toBeVisible()
+
+  // Local action buttons remain visible in the unified page header.
+  expect(screen.getByRole('button', { name: 'Create account' })).toBeVisible()
+  expect(screen.getByRole('button', { name: 'CPA sources (2)' })).toBeVisible()
+
+  // Per-row CPA usage calls multi-source endpoint and preserves true 0%.
   await userEvent.setup().click(
-    within(row).getByRole('button', {
+    within(cpaOneRow).getByRole('button', {
       name: 'Refresh usage for Synthetic CPA Claude',
     })
   )
   expect(
-    await within(row).findByRole('progressbar', { name: '5h' })
+    await within(cpaOneRow).findByRole('progressbar', { name: '5h' })
   ).toHaveAttribute('aria-valuenow', '0')
-  expect(within(row).getByText('0%')).toBeVisible()
+  expect(within(cpaOneRow).getByText('0%')).toBeVisible()
   expect(
-    within(row).queryByRole('progressbar', { name: '7d Opus' })
+    within(cpaOneRow).queryByRole('progressbar', { name: '7d Opus' })
   ).not.toBeInTheDocument()
   expect(post.mock.calls.map(([url]) => url)).toEqual([
-    '/api/cpa/credentials/synthetic-claude-index/usage',
+    '/api/cpa/sources/1/credentials/synthetic-claude-index/usage',
   ])
-  expect(
-    screen.queryByRole('button', { name: 'Create account' })
-  ).not.toBeInTheDocument()
 })
 
 test.each(['CPA_AUTH_FAILED', 'CPA_OUTCOME_UNKNOWN'])(
-  'CPA %s stops all automatic list and row calls until an explicit probe',
+  'CPA %s isolates failing source alert while preserving healthy sources and disabling that source usage button',
   async (code) => {
-    const post = vi.spyOn(api, 'post').mockRejectedValue(cpaError(code))
+    vi.spyOn(api, 'post').mockRejectedValue(cpaError(code))
     await mountAccounts()
-    const row = await screen.findByRole('row', { name: /Synthetic CPA Claude/ })
+
+    const cpaOneRow = await screen.findByRole('row', {
+      name: 'Synthetic CPA Claude',
+    })
     await userEvent.setup().click(
-      within(row).getByRole('button', {
+      within(cpaOneRow).getByRole('button', {
         name: 'Refresh usage for Synthetic CPA Claude',
       })
     )
     await waitFor(() =>
       expect(screen.getByRole('alert')).toHaveTextContent(
         code === 'CPA_AUTH_FAILED'
-          ? 'CPA rejected the management key'
-          : 'CPA request outcome is unknown. Test the connection to resume.'
+          ? 'Primary CPA: CPA rejected the management key'
+          : 'Primary CPA: CPA request outcome is unknown. Test the connection to resume.'
       )
     )
     expect(
-      within(row).getByRole('button', {
+      within(cpaOneRow).getByRole('button', {
         name: 'Refresh usage for Synthetic CPA Claude',
       })
     ).toBeDisabled()
+    // Source 2 and Local account remain completely functional.
     expect(
-      screen.getByRole('button', { name: 'Refresh CPA credentials' })
-    ).toBeDisabled()
-    fireFocus()
-    expect(post).toHaveBeenCalledTimes(1)
+      screen.getByRole('row', { name: 'Details #17: Local Claude' })
+    ).toBeVisible()
+    const cpaTwoRow = screen.getByRole('row', { name: 'Synthetic CPA Codex' })
     expect(
-      vi
-        .mocked(api.get)
-        .mock.calls.filter(([url]) => url === '/api/cpa/credentials')
-    ).toHaveLength(1)
+      within(cpaTwoRow).getByRole('button', {
+        name: 'Refresh usage for Synthetic CPA Codex',
+      })
+    ).toBeEnabled()
   }
 )
 
-function fireFocus() {
-  act(() => {
-    window.dispatchEvent(new Event('focus'))
-    document.dispatchEvent(new Event('visibilitychange'))
-  })
-}
-
-test('CPA settings keep blank keys write-only and bind replacement and clear to distinct one-use proofs', async () => {
+test('adding a new CPA source allows pre-save connection testing and saving without 2FA verification', async () => {
   const user = userEvent.setup()
-  vi.spyOn(api, 'post').mockImplementation(async (url, input) => {
-    if (url === '/api/verify') {
+  vi.mocked(api.get).mockImplementation(async (url) => {
+    if (url === '/api/cpa/sources') {
+      return { data: { success: true, data: [] } }
+    }
+    return { data: { success: true, data: { items: [], total: 0 } } }
+  })
+  const post = vi.spyOn(api, 'post').mockImplementation(async (url) => {
+    if (url === '/api/cpa/sources/test') {
+      return {
+        data: {
+          success: true,
+          data: { items: [credOne, credTwo], fetched_at: 200 },
+        },
+      }
+    }
+    if (url === '/api/cpa/sources') {
       return {
         data: {
           success: true,
           data: {
-            proof_token: 'synthetic-cpa-proof',
-            scope: (input as { scope: string }).scope,
-            method: 'password',
-            expires_at: Math.floor(Date.now() / 1000) + 300,
+            ...sourceOne,
+            id: 9,
+            name: 'cpa.azurekiln.cn',
+            base_url: 'https://cpa.azurekiln.cn',
           },
         },
       }
     }
-    return { data: { success: true, data: { items: [], fetched_at: 102 } } }
+    throw new Error(`Unexpected POST ${String(url)}`)
+  })
+
+  await mountAccounts()
+  await user.click(screen.getByRole('button', { name: 'CPA sources' }))
+
+  // When no CPA sources exist yet, dialog opens straight into Add CPA source form.
+  const dialog = screen.getByRole('dialog', { name: 'Add CPA source' })
+  const testButton = within(dialog).getByRole('button', {
+    name: 'Test CPA connection',
+  })
+  expect(testButton).toBeDisabled()
+
+  await user.type(
+    within(dialog).getByLabelText('Base URL', { exact: true }),
+    'https://cpa.azurekiln.cn'
+  )
+  await user.type(
+    within(dialog).getByLabelText('Management key', { exact: true }),
+    'synthetic-live-cpa-key'
+  )
+
+  // Test button is immediately enabled BEFORE saving!
+  expect(testButton).toBeEnabled()
+  await user.click(testButton)
+  expect(
+    await within(dialog).findByText('Connected (2 credentials)')
+  ).toBeVisible()
+  expect(post).toHaveBeenCalledWith(
+    '/api/cpa/sources/test',
+    {
+      base_url: 'https://cpa.azurekiln.cn',
+      management_key: 'synthetic-live-cpa-key',
+    },
+    expect.any(Object)
+  )
+
+  // Save creates source directly without any 2FA verification dialog!
+  await user.click(within(dialog).getByRole('button', { name: 'Save changes' }))
+  await waitFor(() =>
+    expect(
+      post.mock.calls.filter(([url]) => url === '/api/cpa/sources')
+    ).toHaveLength(1)
+  )
+  expect(
+    screen.queryByRole('dialog', { name: 'Security verification' })
+  ).not.toBeInTheDocument()
+  expect(localStorage.length).toBe(0)
+})
+
+test('editing an existing CPA source keeps management key write-only and supports direct testing without retyping', async () => {
+  const user = userEvent.setup()
+  const post = vi.spyOn(api, 'post').mockResolvedValue({
+    data: { success: true, data: { items: [credOne], fetched_at: 201 } },
   })
   const put = vi.spyOn(api, 'put').mockResolvedValue({
     data: {
       success: true,
-      data: { ...settings, revision: 'synthetic-revision-2' },
+      data: { ...sourceOne, name: 'Renamed CPA', revision: 'rev-1b' },
     },
   })
+
   await mountAccounts()
-  await user.click(screen.getByRole('button', { name: 'CPA settings' }))
-  let dialog = screen.getByRole('dialog', { name: 'CPA settings' })
-  const key = within(dialog).getByLabelText('Management key', { exact: true })
-  expect(key).toHaveValue('')
-  expect(key).toHaveAttribute('type', 'password')
-  expect(key).toHaveAttribute('placeholder', 'Configured')
-  await user.clear(within(dialog).getByLabelText('Base URL', { exact: true }))
-  await user.type(
-    within(dialog).getByLabelText('Base URL', { exact: true }),
-    'https://synthetic-cpa.invalid/new'
-  )
-  await user.click(within(dialog).getByRole('button', { name: 'Save changes' }))
-  let verification = await screen.findByRole('dialog', {
-    name: 'Security verification',
+  await user.click(await screen.findByRole('button', { name: 'CPA sources (2)' }))
+  const listDialog = screen.getByRole('dialog', { name: 'CPA sources' })
+  expect(within(listDialog).getByText('Primary CPA')).toBeVisible()
+  expect(within(listDialog).getByText('Backup CPA')).toBeVisible()
+
+  await user.click(within(listDialog).getAllByRole('button', { name: 'Edit' })[0])
+  const editDialog = screen.getByRole('dialog', { name: 'Edit CPA source' })
+  const keyInput = within(editDialog).getByLabelText('Management key', {
+    exact: true,
   })
-  await user.type(
-    within(verification).getByLabelText('Password', { selector: 'input' }),
-    'synthetic-password'
-  )
-  await user.click(within(verification).getByRole('button', { name: 'Verify' }))
-  await waitFor(() => expect(put).toHaveBeenCalledTimes(1))
-  expect(put.mock.calls[0][1]).toEqual({
-    base_url: 'https://synthetic-cpa.invalid/new',
-    revision: settings.revision,
+  expect(keyInput).toHaveValue('')
+  expect(keyInput).toHaveAttribute('type', 'password')
+  expect(keyInput).toHaveAttribute('placeholder', 'Configured')
+
+  // Test works without retyping the saved management key.
+  const testButton = within(editDialog).getByRole('button', {
+    name: 'Test CPA connection',
   })
-  expect(put.mock.calls[0][2]).toMatchObject({
-    singleUseAuthorization: true,
-    headers: { 'X-Security-Proof': 'synthetic-cpa-proof' },
-  })
-  const proof = vi
-    .mocked(api.post)
-    .mock.calls.find(([url]) => url === '/api/verify')?.[1]
-  expect(proof).toMatchObject({
-    scope: 'cpa.settings.update',
-    context: {
-      base_url: 'https://synthetic-cpa.invalid/new',
-      revision: settings.revision,
-      key_action: 'keep',
-    },
-  })
-  await waitFor(() =>
-    expect(
-      screen.queryByRole('dialog', { name: 'CPA settings' })
-    ).not.toBeInTheDocument()
-  )
-  await user.click(screen.getByRole('button', { name: 'CPA settings' }))
-  dialog = screen.getByRole('dialog', { name: 'CPA settings' })
-  await user.type(
-    within(dialog).getByLabelText('Management key', { exact: true }),
-    'synthetic-unsaved-key'
-  )
-  await user.click(within(dialog).getByRole('button', { name: 'Cancel' }))
-  await user.click(screen.getByRole('button', { name: 'CPA settings' }))
-  dialog = screen.getByRole('dialog', { name: 'CPA settings' })
+  expect(testButton).toBeEnabled()
+  await user.click(testButton)
   expect(
-    within(dialog).getByLabelText('Management key', { exact: true })
-  ).toHaveValue('')
-  expect(localStorage.length).toBe(0)
-  await user.click(
-    within(dialog).getByRole('checkbox', { name: 'Clear saved management key' })
+    await within(editDialog).findByText('Connected (1 credentials)')
+  ).toBeVisible()
+  expect(post).toHaveBeenCalledWith(
+    '/api/cpa/sources/test',
+    { id: 1, base_url: 'https://cpa-one.example.test' },
+    expect.any(Object)
   )
-  await user.click(within(dialog).getByRole('button', { name: 'Save changes' }))
-  verification = await screen.findByRole('dialog', {
-    name: 'Security verification',
-  })
+
+  await user.clear(within(editDialog).getByLabelText('Source name', { exact: true }))
   await user.type(
-    within(verification).getByLabelText('Password', { selector: 'input' }),
-    'synthetic-password'
+    within(editDialog).getByLabelText('Source name', { exact: true }),
+    'Renamed CPA'
   )
-  await user.click(within(verification).getByRole('button', { name: 'Verify' }))
-  await waitFor(() => expect(put).toHaveBeenCalledTimes(2))
-  expect(put.mock.calls[1][1]).toMatchObject({
-    clear_key: true,
-    revision: 'synthetic-revision-2',
+  await user.click(
+    within(editDialog).getByRole('button', { name: 'Save changes' })
+  )
+  await waitFor(() => expect(put).toHaveBeenCalledTimes(1))
+  expect(put.mock.calls[0][0]).toBe('/api/cpa/sources/1')
+  expect(put.mock.calls[0][1]).toEqual({
+    name: 'Renamed CPA',
+    base_url: 'https://cpa-one.example.test',
+    enabled: true,
+    revision: 'rev-1',
   })
+  expect(
+    screen.queryByRole('dialog', { name: 'Security verification' })
+  ).not.toBeInTheDocument()
 })
-
-test('switching source or session aborts pending CPA reads and prevents their late usage from reaching the native cache', async () => {
-  let finish: (value: unknown) => void = () => undefined
-  let signal: AbortSignal | undefined
-  vi.spyOn(api, 'post').mockImplementation((_url, _body, options) => {
-    signal = options?.signal as AbortSignal
-    return new Promise((resolve) => {
-      finish = resolve
-    })
-  })
-  const client = await mountAccounts()
-  const row = await screen.findByRole('row', { name: /Synthetic CPA Claude/ })
-  await userEvent.setup().click(
-    within(row).getByRole('button', {
-      name: 'Refresh usage for Synthetic CPA Claude',
-    })
-  )
-  await userEvent
-    .setup()
-    .click(screen.getByRole('tab', { name: 'new-api accounts' }))
-  expect(signal?.aborted).toBe(true)
-  await act(async () => {
-    finish({
-      data: {
-        success: true,
-        data: {
-          auth_index: credential.auth_index,
-          usage: { fetched_at: 102, five_hour: { utilization: 99 } },
-        },
-      },
-    })
-  })
-  expect(screen.queryByRole('progressbar')).not.toBeInTheDocument()
-  const native = client.getQueriesData({ queryKey: ['accounts'] })
-  expect(JSON.stringify(native)).not.toContain('synthetic-claude-index')
-  act(() =>
-    useAuthStore
-      .getState()
-      .auth.setUser({ id: 2, username: 'ordinary', role: 1 })
-  )
-  expect(screen.queryByRole('tab', { name: 'CPA' })).not.toBeInTheDocument()
-})
-
-test.each(['source', 'session'])(
-  'CPA batch usage stops queued requests and rejects late cache writes after a %s switch',
-  async (change) => {
-    const pending: { signal: AbortSignal; finish: (value: unknown) => void }[] =
-      []
-    vi.mocked(api.get).mockImplementation(async (url) => {
-      if (url === '/api/cpa/settings') {
-        return { data: { success: true, data: { ...settings } } }
-      }
-      if (url === '/api/cpa/credentials') {
-        return {
-          data: {
-            success: true,
-            data: {
-              items: [1, 2, 3].map((id) => ({
-                ...credential,
-                auth_index: `synthetic-batch-${id}`,
-              })),
-              fetched_at: 100,
-            },
-          },
-        }
-      }
-      return { data: { success: true, data: { items: [], total: 0 } } }
-    })
-    const post = vi.spyOn(api, 'post').mockImplementation(
-      (_url, _body, options) =>
-        new Promise((finish) => {
-          pending.push({ signal: options?.signal as AbortSignal, finish })
-        })
-    )
-    const client = await mountAccounts()
-    const user = userEvent.setup()
-    await user.click(
-      await screen.findByRole('button', { name: 'Refresh all usage' })
-    )
-    await waitFor(() => expect(pending).toHaveLength(2))
-    if (change === 'source') {
-      await user.click(screen.getByRole('tab', { name: 'new-api accounts' }))
-    } else {
-      act(() =>
-        useAuthStore
-          .getState()
-          .auth.setUser({ id: 2, username: 'ordinary', role: 1 })
-      )
-    }
-    expect(pending.every((request) => request.signal.aborted)).toBe(true)
-    await act(async () => {
-      pending.forEach((request, index) => {
-        request.finish({
-          data: {
-            success: true,
-            data: {
-              auth_index: `synthetic-batch-${index + 1}`,
-              usage: { fetched_at: 102, five_hour: { utilization: 99 } },
-            },
-          },
-        })
-      })
-    })
-    expect(post).toHaveBeenCalledTimes(2)
-    const usageQueries = client
-      .getQueriesData({ queryKey: ['cpa'] })
-      .filter(([key]) => key.includes('usage'))
-    expect(usageQueries.every(([, value]) => value === undefined)).toBe(true)
-  }
-)

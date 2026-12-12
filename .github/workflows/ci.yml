@@ -733,6 +733,7 @@ jobs:
               "TestCPAOrdinaryOptionsProtectUnconfiguredNamespace",
               "TestCPAClientWaitsForAConcurrentCredentialUsageLease",
               "TestCPACacheRejectsStaleSharedResultsAndHonoursTTL",
+              "TestCPASourcesMultiSourceAndDraftProbe",
           }
           report = {"source_sha": source_sha, "scope": "CPA security, cross-node dispatch, cache and protocol contracts with race detection", "passed": {}}
           for dialect in ("sqlite", "mysql", "postgres"):

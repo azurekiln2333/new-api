@@ -344,7 +344,7 @@ test('a source switch clears the selected File objects and native input', async 
   expect(screen.queryByText('1 files selected')).not.toBeInTheDocument()
 })
 
-test('Sub2API validates syntax on submit then preserves raw JSON and the legacy proof action', async () => {
+test('Sub2API validates syntax on submit then preserves raw JSON without requiring step-up verification', async () => {
   const { post } = mockTransport()
   renderDialog('import')
   const user = userEvent.setup()
@@ -369,15 +369,15 @@ test('Sub2API validates syntax on submit then preserves raw JSON and the legacy 
       'Imported 1 accounts; 0 failed'
     )
   )
-  expect(
-    post.mock.calls.find(([url]) => url === '/api/verify')?.[1]
-  ).toMatchObject({ context: { action: 'import', ids: [] } })
+  expect(post.mock.calls.filter(([url]) => url === '/api/verify')).toHaveLength(
+    0
+  )
   expect(
     post.mock.calls.find(([url]) => url === '/api/account/import')?.[1]
   ).toBe(raw)
 })
 
-test('multiple credential files use repeated multipart parts and an empty-ID import proof without entering Query cache', async () => {
+test('multiple credential files use repeated multipart parts without step-up verification or Query cache', async () => {
   const { post } = mockTransport()
   const { client } = renderDialog('import')
   const files = [
@@ -397,9 +397,9 @@ test('multiple credential files use repeated multipart parts and an empty-ID imp
     scope: 'admin.account.manage',
     context: { action: 'import-credentials', ids: [] },
   })
-  expect(
-    post.mock.calls.find(([url]) => url === '/api/verify')?.[1]
-  ).toMatchObject(credentialImportOperation())
+  expect(post.mock.calls.filter(([url]) => url === '/api/verify')).toHaveLength(
+    0
+  )
   const request = post.mock.calls.find(
     ([url]) => url === '/api/account/import/credentials'
   )
@@ -407,8 +407,6 @@ test('multiple credential files use repeated multipart parts and an empty-ID imp
   expect((request[1] as FormData).getAll('files')).toEqual(files)
   expect(request[2]).toMatchObject({
     params: { source: 'cliproxy-auth-files' },
-    singleUseAuthorization: true,
-    headers: { 'X-Security-Proof': proofToken },
   })
   expect(screen.queryByText('private-one.json')).not.toBeInTheDocument()
   expect(screen.queryByText('synthetic-import-access')).not.toBeInTheDocument()
@@ -504,48 +502,25 @@ test('credential and legacy partial results display only fixed failure messages,
   ).not.toBeInTheDocument()
 })
 
-test.each(['import', 'export'] as const)(
-  'cancelling %s verification prevents dispatch and requests a fresh proof on retry',
-  async (kind) => {
-    const { get, post } = mockTransport('password')
-    renderDialog(kind)
-    let user = userEvent.setup()
-    if (kind === 'import') {
-      user = await selectImport()
-      await user.click(
-        screen.getByRole('button', { name: 'Import credential files' })
-      )
-    } else await confirmExport()
-    await screen.findByLabelText('Password', { selector: 'input' })
-    const verification = screen.getByRole('dialog', {
-      name:
-        kind === 'import' ? 'Security verification' : 'Export credential files',
-    })
-    await user.click(
-      within(verification).getByRole('button', { name: 'Cancel' })
-    )
-    await waitFor(() => expect(screen.getByRole('combobox')).toBeEnabled())
-    expect(
-      post.mock.calls.filter(
-        ([url]) => url === '/api/account/import/credentials'
-      )
-    ).toHaveLength(0)
-    expect(
-      get.mock.calls.filter(
-        ([url]) => url === '/api/account/export/credentials'
-      )
-    ).toHaveLength(0)
-    if (kind === 'import') {
-      await user.click(
-        screen.getByRole('button', { name: 'Import credential files' })
-      )
-    } else await confirmExport()
-    await screen.findByLabelText('Password', { selector: 'input' })
-    expect(
-      get.mock.calls.filter(([url]) => url === '/api/verify/methods')
-    ).toHaveLength(2)
-  }
-)
+test('cancelling export verification prevents dispatch and requests a fresh proof on retry', async () => {
+  const { get } = mockTransport('password')
+  renderDialog('export')
+  const user = await confirmExport()
+  await screen.findByLabelText('Password', { selector: 'input' })
+  const verification = screen.getByRole('dialog', {
+    name: 'Export credential files',
+  })
+  await user.click(within(verification).getByRole('button', { name: 'Cancel' }))
+  await waitFor(() => expect(screen.getByRole('combobox')).toBeEnabled())
+  expect(
+    get.mock.calls.filter(([url]) => url === '/api/account/export/credentials')
+  ).toHaveLength(0)
+  await confirmExport()
+  await screen.findByLabelText('Password', { selector: 'input' })
+  expect(
+    get.mock.calls.filter(([url]) => url === '/api/verify/methods')
+  ).toHaveLength(2)
+})
 
 test('export proof has empty IDs while the attachment query retains the complete sorted selected set', async () => {
   const { get, post } = mockTransport()
@@ -763,7 +738,7 @@ test.each(['import', 'export'] as const)(
     }
     expect(
       post.mock.calls.filter(([url]) => url === '/api/verify')
-    ).toHaveLength(1)
+    ).toHaveLength(kind === 'export' ? 1 : 0)
   }
 )
 
@@ -865,7 +840,9 @@ test('a wrapped unsafe import failure shows a fixed error and preserves files fo
   )
   await waitFor(() =>
     expect(
-      post.mock.calls.filter(([url]) => url === '/api/verify')
+      post.mock.calls.filter(
+        ([url]) => url === '/api/account/import/credentials'
+      )
     ).toHaveLength(2)
   )
 })
@@ -1055,7 +1032,7 @@ test('logout and re-login between renders discard selected import files and allo
     'Imported 1 credentials; 0 failed'
   )
   expect(post.mock.calls.filter(([url]) => url === '/api/verify')).toHaveLength(
-    1
+    0
   )
   expect(
     post.mock.calls.filter(([url]) => url === '/api/account/import/credentials')
@@ -1138,7 +1115,7 @@ test.each(['viewer', 'role', 'session'] as const)(
   }
 )
 
-test('unmounting import while proof methods load aborts verification and ignores a late proof', async () => {
+test('unmounting export while proof methods load aborts verification and ignores a late proof', async () => {
   const methods = deferred<{
     data: {
       success: boolean
@@ -1156,11 +1133,8 @@ test('unmounting import while proof methods load aborts verification and ignores
     signal = options?.signal as AbortSignal
     return methods.promise
   })
-  const view = renderDialog('import')
-  const user = await selectImport()
-  await user.click(
-    screen.getByRole('button', { name: 'Import credential files' })
-  )
+  const view = renderDialog('export')
+  await confirmExport()
   await waitFor(() => expect(signal).toBeDefined())
   view.unmount()
   expect(signal?.aborted).toBe(true)
@@ -1459,12 +1433,12 @@ test.each(['import', 'export'] as const)(
     }
     expect(
       post.mock.calls.filter(([url]) => url === '/api/verify')
-    ).toHaveLength(2)
+    ).toHaveLength(kind === 'export' ? 2 : 0)
   }
 )
 
 test.each([200, 401])(
-  'real credential upload transport keeps multipart files and a one-use proof after HTTP %s',
+  'real credential upload transport keeps multipart files and bearer session after HTTP %s',
   async (status) => {
     useAuthStore.setState((state) => ({
       auth: {
@@ -1479,7 +1453,7 @@ test.each([200, 401])(
       expect(config.data).toBeInstanceOf(FormData)
       expect((config.data as FormData).getAll('files')).toEqual(files)
       expect(config.headers.getContentType()).toBe(false)
-      expect(config.headers.get('X-Security-Proof')).toBe(proofToken)
+      expect(config.headers.get('X-Security-Proof')).toBeUndefined()
       expect(config.headers.get('Authorization')).toBe(
         'Bearer synthetic-access'
       )
@@ -1511,7 +1485,6 @@ test.each([200, 401])(
     const result = importCredentialFiles(
       'cliproxy-auth-files',
       files,
-      proofToken,
       new AbortController().signal
     )
     if (status === 401) {
@@ -1544,7 +1517,7 @@ test('real Sub2API import transport preserves raw JSON and its JSON content type
     expect(config.url).toBe('/api/account/import')
     expect(config.data).toBe(raw)
     expect(config.headers.getContentType()).toBe('application/json')
-    expect(config.headers.get('X-Security-Proof')).toBe(proofToken)
+    expect(config.headers.get('X-Security-Proof')).toBeUndefined()
     return {
       status: 200,
       statusText: 'OK',
@@ -1555,7 +1528,7 @@ test('real Sub2API import transport preserves raw JSON and its JSON content type
   })
   api.defaults.adapter = adapter
   await expect(
-    importAccounts(raw, proofToken, new AbortController().signal)
+    importAccounts(raw, new AbortController().signal)
   ).resolves.toEqual(result)
   expect(adapter).toHaveBeenCalledTimes(1)
 })

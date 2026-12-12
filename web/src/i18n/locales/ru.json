@@ -1,9 +1,9 @@
 {
   "translation": {
-    "{{count}} files selected": "Выбрано файлов: {{count}}",
     "360": "360",
     "1000": "1000",
     "10000": "10000",
+    "{{count}} files selected": "Выбрано файлов: {{count}}",
     "_copy": "_копировать",
     "，": ", ",
     ", and": ", и",
@@ -8950,6 +8950,21 @@
     "Zhipu": "Zhipu",
     "Zhipu GLM": "Zhipu GLM",
     "Zhipu V4": "Zhipu V4",
-    "Zoom": "Zoom"
+    "Zoom": "Zoom",
+    "Add CPA source": "Добавить источник CPA",
+    "All CPA": "Все CPA",
+    "Auth failed": "Ошибка аутентификации",
+    "CPA source connection issue": "Проблема подключения к источнику CPA",
+    "CPA sources": "Источники CPA",
+    "CPA sources ({{count}})": "Источники CPA ({{count}})",
+    "Connect one or more CPA servers. Management keys are encrypted and never returned to this browser.": "Подключите один или несколько серверов CPA. Ключи управления шифруются и никогда не возвращаются в браузер.",
+    "Connected ({{count}} credentials)": "Подключено ({{count}} учетных данных)",
+    "Create or import an account, or add a CPA source to view plan usage.": "Создайте или импортируйте аккаунт либо добавьте источник CPA для просмотра квот.",
+    "Delete CPA source {{name}}?": "Удалить источник CPA {{name}}?",
+    "Edit CPA source": "Редактировать источник CPA",
+    "Manage source": "Управление источником",
+    "Management key is required.": "Требуется ключ управления.",
+    "No CPA sources configured yet.": "Источники CPA еще не настроены.",
+    "Optional, defaults to domain": "Необязательно, по умолчанию используется домен"
   }
 }

@@ -12,11 +12,9 @@ import { useAuthStore } from '@/stores/auth-store'
 
 import { importAccounts } from '../api'
 import { useAccountRequestScope } from '../hooks/use-account-request-scope'
-import { useAccounts } from '../hooks/use-accounts'
 import {
   ACCOUNT_CREDENTIAL_SOURCE_OPTIONS,
   SUB2API_DATA_SOURCE,
-  credentialImportOperation,
   describeCredentialSource,
   getCredentialFileAccept,
   getCredentialFileSelectionError,
@@ -107,7 +105,6 @@ export function AccountsImportCredentialResult(props: {
 
 export function AccountsImportDialog(props: { onClose: () => void }) {
   const { t } = useTranslation()
-  const { authorizeOperation, verificationActive } = useAccounts()
   const client = useQueryClient()
   const scope = useAccountRequestScope()
   const inputRef = useRef<HTMLInputElement>(null)
@@ -175,16 +172,7 @@ export function AccountsImportDialog(props: { onClose: () => void }) {
           } catch {
             throw new Error('Invalid sub2api account file')
           }
-          const proof = await authorizeOperation(
-            {
-              scope: 'admin.account.manage',
-              context: { action: 'import', ids: [] },
-            },
-            undefined,
-            owner.signal
-          )
-          if (!proof || !owner.isCurrent()) return
-          const result = await importAccounts(payload, proof, owner.signal)
+          const result = await importAccounts(payload, owner.signal)
           if (!owner.isCurrent()) return
           setLegacyResult(result)
         } else {
@@ -193,16 +181,9 @@ export function AccountsImportDialog(props: { onClose: () => void }) {
             request.files
           )
           if (validation) throw new Error(validation)
-          const proof = await authorizeOperation(
-            credentialImportOperation(),
-            undefined,
-            owner.signal
-          )
-          if (!proof || !owner.isCurrent()) return
           const result = await importCredentialFiles(
             request.source,
             request.files,
-            proof,
             owner.signal
           )
           if (!owner.isCurrent()) return
@@ -276,7 +257,7 @@ export function AccountsImportDialog(props: { onClose: () => void }) {
   }
   return (
     <Dialog
-      open={!verificationActive}
+      open
       title={t('Import accounts')}
       onOpenChange={(open) => {
         if (!open) close()

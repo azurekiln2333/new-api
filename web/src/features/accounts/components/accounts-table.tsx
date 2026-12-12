@@ -1,7 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { getRouteApi, useRouterState } from '@tanstack/react-router'
 import type { RowSelectionState } from '@tanstack/react-table'
-import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { ConfirmDialog } from '@/components/confirm-dialog'
@@ -14,6 +14,7 @@ import {
 import { Dialog } from '@/components/dialog'
 import { ErrorState } from '@/components/error-state'
 import { SectionPageLayout } from '@/components/layout'
+import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
@@ -30,37 +31,63 @@ import {
   testAccount,
   updateAccountCredentials,
 } from '../api'
+import { getAllCpaCredentials, listCpaSources } from '../cpa-api'
+import type { CpaCredential, CpaSource } from '../cpa-types'
 import { useAccountRequestScope } from '../hooks/use-account-request-scope'
 import { useAccounts } from '../hooks/use-accounts'
-import type { Account, AccountUsage } from '../types'
+import type { Account, AccountUsage, UnifiedAccountRow } from '../types'
 import { AccountUsageCell } from './account-usage-cell'
-import { useAccountsColumns } from './accounts-columns'
+import {
+  canonicalPlatform,
+  formatPlatformLabel,
+  useAccountsColumns,
+} from './accounts-columns'
 import { AccountsDetailsDialog } from './accounts-details-dialog'
 import { AccountsExportDialog } from './accounts-export-dialog'
 import { AccountsImportDialog } from './accounts-import-dialog'
 import { AccountsMutateDrawer } from './accounts-mutate-drawer'
+import { CpaSourcesDialog, cpaErrorMessageKey } from './cpa-sources-dialog'
 
 const route = getRouteApi('/_authenticated/accounts/')
 const emptyAccounts: Account[] = []
+const emptyCpaSources: CpaSource[] = []
+const emptyCpaCredentials: CpaCredential[] = []
 
-export function AccountsTable(props: { sourceControl?: ReactNode }) {
+function cpaRowType(credential: CpaCredential): string {
+  const raw = (credential.account_type || '').toLowerCase()
+  if (raw === 'api_key') return 'apikey'
+  if (raw) return raw
+  return credential.plan_type || ''
+}
+
+function cpaRowStatus(credential: CpaCredential): string {
+  if (credential.disabled) return 'disabled'
+  if (credential.unavailable) return 'error'
+  if (credential.status === 'active') return 'active'
+  return 'error'
+}
+
+export function AccountsTable() {
   const search = route.useSearch()
   const locationKey = useRouterState({
     select: (state) => state.location.state.__TSR_key,
   })
   const pageKey = JSON.stringify([locationKey, search])
-  return (
-    <AccountsTableContent key={pageKey} sourceControl={props.sourceControl} />
-  )
+  return <AccountsTableContent key={pageKey} />
 }
 
-function AccountsTableContent(props: { sourceControl?: ReactNode }) {
+function AccountsTableContent() {
   const { t } = useTranslation()
   const client = useQueryClient()
   const scope = useAccountRequestScope()
+  const isRoot = scope.queryKey[2] === 100
   const { authorize, verificationActive } = useAccounts()
   const [editor, setEditor] = useState<Account | 'create' | null>(null)
   const [importOpen, setImportOpen] = useState(false)
+  const [cpaDialog, setCpaDialog] = useState<{
+    open: boolean
+    sourceId?: number
+  }>({ open: false })
   const [deleteTargets, setDeleteTargets] = useState<Account[] | null>(null)
   const [exportTargets, setExportTargets] = useState<number[] | null>(null)
   const [credentialTargets, setCredentialTargets] = useState<number[] | null>(
@@ -73,25 +100,38 @@ function AccountsTableContent(props: { sourceControl?: ReactNode }) {
     account: Account
     snapshot: AccountUsage
   } | null>(null)
+  const [runtimeStoppedSources, setRuntimeStoppedSources] = useState<
+    Record<number, string>
+  >({})
   const lastAttempt = useRef(new Set<number>())
   const refreshRequest = useRef<ReturnType<typeof scope.begin> | null>(null)
+
   const state = useTableUrlState({
     search: route.useSearch(),
     navigate: route.useNavigate(),
     pagination: { defaultPageSize: 20 },
     globalFilter: { enabled: true, key: 'filter' },
     columnFilters: [
+      { columnId: 'source', searchKey: 'source', type: 'array' },
       { columnId: 'platform', searchKey: 'platform', type: 'array' },
       { columnId: 'type', searchKey: 'type', type: 'array' },
       { columnId: 'status', searchKey: 'status', type: 'array' },
     ],
   })
+
   const filters = Object.fromEntries(
     state.columnFilters.map((filter) => [
       filter.id,
       (filter.value as string[])[0],
     ])
   )
+  const sourceFilter = filters.source ?? ''
+  const includeNative = !sourceFilter || sourceFilter === 'local'
+  const includeCpa = !sourceFilter || sourceFilter !== 'local'
+  const selectedCpaSourceId = sourceFilter.startsWith('cpa:')
+    ? Number(sourceFilter.slice(4)) || undefined
+    : undefined
+
   const params = {
     p: state.pagination.pageIndex + 1,
     page_size: Math.min(state.pagination.pageSize, 100),
@@ -100,25 +140,264 @@ function AccountsTableContent(props: { sourceControl?: ReactNode }) {
     type: filters.type,
     status: filters.status,
   }
-  const selectionScope = JSON.stringify(params)
+  const selectionScope = JSON.stringify({ ...params, sourceFilter })
   const [rowSelection, setRowSelection] = useState<RowSelectionState>({})
-  const query = useQuery({
+
+  const cpaSourcesQuery = useQuery({
+    queryKey: [...scope.queryKey, 'cpa-sources'],
+    queryFn: ({ signal }) => listCpaSources(signal),
+    enabled: isRoot,
+    retry: false,
+    refetchOnWindowFocus: false,
+    meta: { errorToast: false },
+  })
+  const cpaSources = cpaSourcesQuery.data ?? emptyCpaSources
+  const enabledCpaSources = useMemo(
+    () =>
+      cpaSources.filter(
+        (source) => source.enabled && source.base_url && source.key_configured
+      ),
+    [cpaSources]
+  )
+  const cpaSourcesRevisionKey = useMemo(
+    () =>
+      enabledCpaSources
+        .map((source) => `${source.id}:${source.revision}:${source.auth_failed_at}`)
+        .join(','),
+    [enabledCpaSources]
+  )
+
+  const nativeQuery = useQuery({
     queryKey: [...scope.queryKey, params],
     queryFn: ({ signal }) => getAccounts(params, signal),
-    enabled: scope.queryKey[2] === 100,
+    enabled: isRoot && includeNative,
   })
-  const accounts = query.data?.items ?? emptyAccounts
+
+  const cpaCredentialsQuery = useQuery({
+    queryKey: [
+      ...scope.queryKey,
+      'cpa-credentials',
+      selectedCpaSourceId ?? 'all',
+      cpaSourcesRevisionKey,
+    ],
+    queryFn: ({ signal }) => getAllCpaCredentials(selectedCpaSourceId, signal),
+    enabled: isRoot && includeCpa && enabledCpaSources.length > 0,
+    retry: false,
+    staleTime: 60 * 1000,
+    refetchOnWindowFocus: false,
+    refetchOnReconnect: false,
+    meta: { errorToast: false },
+  })
+
+  useEffect(() => {
+    setRuntimeStoppedSources({})
+  }, [cpaSourcesRevisionKey])
+
+  const accounts = includeNative
+    ? (nativeQuery.data?.items ?? emptyAccounts)
+    : emptyAccounts
   const currentAccounts = useRef(accounts)
   currentAccounts.current = accounts
-  const details = useRowDetails(accounts, JSON.stringify(params))
+  const details = useRowDetails(accounts, selectionScope)
+
+  const sourceRevisionMap = useMemo(
+    () => new Map(cpaSources.map((source) => [source.id, source.revision])),
+    [cpaSources]
+  )
+  const sourceNameMap = useMemo(
+    () => new Map(cpaSources.map((source) => [source.id, source.name])),
+    [cpaSources]
+  )
+
+  const stoppedSources = useMemo(() => {
+    const stopped = new Set<number>()
+    for (const source of cpaSources) {
+      if (!source.enabled || source.auth_failed_at > 0) stopped.add(source.id)
+    }
+    for (const entry of cpaCredentialsQuery.data?.errors ?? []) {
+      if (
+        entry.code === 'CPA_AUTH_FAILED' ||
+        entry.code === 'CPA_OUTCOME_UNKNOWN'
+      ) {
+        stopped.add(entry.source_id)
+      }
+    }
+    for (const id of Object.keys(runtimeStoppedSources)) {
+      stopped.add(Number(id))
+    }
+    return stopped
+  }, [cpaCredentialsQuery.data?.errors, cpaSources, runtimeStoppedSources])
+
+  const cpaErrorAlerts = useMemo(() => {
+    const bySource = new Map<
+      number,
+      { sourceId: number; sourceName: string; code: string }
+    >()
+    for (const entry of cpaCredentialsQuery.data?.errors ?? []) {
+      bySource.set(entry.source_id, {
+        sourceId: entry.source_id,
+        sourceName:
+          entry.source_name || sourceNameMap.get(entry.source_id) || 'CPA',
+        code: entry.code,
+      })
+    }
+    for (const [id, code] of Object.entries(runtimeStoppedSources)) {
+      const numericId = Number(id)
+      if (!bySource.has(numericId)) {
+        bySource.set(numericId, {
+          sourceId: numericId,
+          sourceName: sourceNameMap.get(numericId) || 'CPA',
+          code,
+        })
+      }
+    }
+    return [...bySource.values()]
+  }, [cpaCredentialsQuery.data?.errors, runtimeStoppedSources, sourceNameMap])
+
+  const rawCpaItems = includeCpa
+    ? (cpaCredentialsQuery.data?.items ?? emptyCpaCredentials)
+    : emptyCpaCredentials
+
+  const filteredCpaRows = useMemo<UnifiedAccountRow[]>(() => {
+    if (!includeCpa || rawCpaItems.length === 0) return []
+    const keyword = (state.globalFilter ?? '').trim().toLowerCase()
+    const platformFilter = filters.platform
+      ? canonicalPlatform(filters.platform)
+      : ''
+    const typeFilter = filters.type?.toLowerCase() ?? ''
+    const statusFilter = filters.status?.toLowerCase() ?? ''
+
+    const matched: UnifiedAccountRow[] = []
+    for (const credential of rawCpaItems) {
+      const sourceId = credential.source_id ?? 0
+      const sourceName =
+        credential.source_name || sourceNameMap.get(sourceId) || 'CPA'
+      const platform = canonicalPlatform(
+        credential.provider || credential.type || ''
+      )
+      const type = cpaRowType(credential)
+      const status = cpaRowStatus(credential)
+      const displayName = credential.name || credential.auth_index
+
+      if (platformFilter && platform !== platformFilter) continue
+      if (typeFilter && type !== typeFilter) continue
+      if (statusFilter && status !== statusFilter) continue
+      if (keyword) {
+        const haystack = [
+          displayName,
+          credential.email,
+          credential.account,
+          credential.auth_index,
+          credential.provider,
+          credential.plan_type,
+          sourceName,
+        ]
+          .filter(Boolean)
+          .join(' ')
+          .toLowerCase()
+        if (!haystack.includes(keyword)) continue
+      }
+
+      matched.push({
+        kind: 'cpa',
+        rowId: `cpa:${sourceId}:${credential.auth_index}`,
+        sourceKey: `cpa:${sourceId}`,
+        sourceId,
+        sourceName,
+        sourceLabel: `CPA · ${sourceName}`,
+        name: displayName,
+        platform,
+        type,
+        status,
+        credential,
+      })
+    }
+    return matched
+  }, [
+    filters.platform,
+    filters.status,
+    filters.type,
+    includeCpa,
+    rawCpaItems,
+    sourceNameMap,
+    state.globalFilter,
+  ])
+
+  const unifiedRows = useMemo<UnifiedAccountRow[]>(() => {
+    const nativeRows: UnifiedAccountRow[] = accounts.map((account) => ({
+      kind: 'native',
+      rowId: `native:${account.id}`,
+      sourceKey: 'local',
+      sourceLabel: t('Local'),
+      name: account.name,
+      platform: canonicalPlatform(account.platform),
+      type: account.type,
+      status: account.status,
+      account,
+    }))
+    if (!includeNative) {
+      const start = state.pagination.pageIndex * state.pagination.pageSize
+      return filteredCpaRows.slice(start, start + state.pagination.pageSize)
+    }
+    if (state.pagination.pageIndex === 0) {
+      return [...nativeRows, ...filteredCpaRows]
+    }
+    return nativeRows
+  }, [
+    accounts,
+    filteredCpaRows,
+    includeNative,
+    state.pagination.pageIndex,
+    state.pagination.pageSize,
+    t,
+  ])
+
+  const totalCount = includeNative
+    ? (nativeQuery.data?.total ?? 0) + filteredCpaRows.length
+    : filteredCpaRows.length
+
+  const sourceFilterOptions = useMemo(() => {
+    const options: { value: string; label: string }[] = [
+      { value: 'local', label: t('Local') },
+    ]
+    if (cpaSources.length > 1) {
+      options.push({ value: 'cpa', label: t('All CPA') })
+    }
+    for (const source of cpaSources) {
+      options.push({
+        value: `cpa:${source.id}`,
+        label: `CPA · ${source.name}`,
+      })
+    }
+    return options
+  }, [cpaSources, t])
+
+  const platformFilterOptions = useMemo(() => {
+    const seen = new Map<string, string>([
+      ['anthropic', 'Claude'],
+      ['openai', 'Codex'],
+    ])
+    for (const account of accounts) {
+      const canonical = canonicalPlatform(account.platform)
+      if (canonical && !seen.has(canonical)) {
+        seen.set(canonical, formatPlatformLabel(account.platform))
+      }
+    }
+    for (const item of rawCpaItems) {
+      const canonical = canonicalPlatform(item.provider || item.type || '')
+      if (canonical && !seen.has(canonical)) {
+        seen.set(canonical, formatPlatformLabel(item.provider || item.type || ''))
+      }
+    }
+    return [...seen.entries()].map(([value, label]) => ({ value, label }))
+  }, [accounts, rawCpaItems])
+
   const refresh = useMutation({
     mutationFn: async (ids: number[]) => {
       const owner = scope.begin()
       refreshRequest.current?.abort()
       refreshRequest.current = owner
       try {
-        // Four concurrent quota reads; page/session disposal also stops later
-        // batches from dispatching with another viewer's authentication.
         for (
           let offset = 0;
           offset < ids.length && owner.isCurrent();
@@ -189,6 +468,7 @@ function AccountsTableContent(props: { sourceControl?: ReactNode }) {
     retry: false,
     meta: { errorToast: false },
   })
+
   const clearError = useMutation({
     mutationFn: async (ids: number[]) => {
       const owner = scope.begin()
@@ -205,6 +485,7 @@ function AccountsTableContent(props: { sourceControl?: ReactNode }) {
     },
     meta: { errorToast: false },
   })
+
   const testing = useMutation({
     mutationFn: async (account: Account) => {
       const owner = scope.begin()
@@ -223,6 +504,7 @@ function AccountsTableContent(props: { sourceControl?: ReactNode }) {
     },
     meta: { errorToast: false },
   })
+
   const credentialUpdate = useMutation({
     mutationFn: async () => {
       const raw = credentialJSON || '{}'
@@ -242,13 +524,10 @@ function AccountsTableContent(props: { sourceControl?: ReactNode }) {
           .split(',')
           .map((key) => key.trim())
           .filter(Boolean)
-        const proof = await authorize('update-credentials', ids)
-        if (!proof || !owner.isCurrent()) return
         const result = await updateAccountCredentials(
           ids,
           raw,
           clear,
-          proof,
           owner.signal
         )
         if (!owner.isCurrent()) return
@@ -270,28 +549,48 @@ function AccountsTableContent(props: { sourceControl?: ReactNode }) {
     retry: false,
     meta: { errorToast: false },
   })
+
+  const handleCpaSourceStop = useCallback((sourceId: number, code: string) => {
+    setRuntimeStoppedSources((previous) =>
+      previous[sourceId] === code ? previous : { ...previous, [sourceId]: code }
+    )
+  }, [])
+
+  const handleManageCpaSource = useCallback((sourceId: number) => {
+    setCpaDialog({ open: true, sourceId })
+  }, [])
+
   const columns = useAccountsColumns({
+    sourceRevisionMap,
+    stoppedSources,
     onEdit: setEditor,
     onDelete: (account) => setDeleteTargets([account]),
     onTest: (account) => testing.mutate(account),
+    onManageCpaSource: handleManageCpaSource,
+    onCpaSourceStop: handleCpaSourceStop,
   })
+
   const { table } = useDataTable({
-    data: accounts,
+    data: unifiedRows,
     columns,
     ...state,
     rowSelection,
     onRowSelectionChange: setRowSelection,
     manualPagination: true,
     manualFiltering: true,
-    enableRowSelection: true,
-    getRowId: (account) => String(account.id),
-    totalCount: query.data?.total ?? 0,
+    enableRowSelection: (row) => row.original.kind === 'native',
+    getRowId: (row) => row.rowId,
+    totalCount,
   })
+
   const selected = table
     .getFilteredSelectedRowModel()
-    .rows.map((row) => row.original)
+    .rows.flatMap((row) =>
+      row.original.kind === 'native' ? [row.original.account] : []
+    )
   const selectedIDs = selected.map((account) => account.id)
   const visibleIDs = accounts.map((account) => account.id)
+
   const closeCredentials = () => {
     if (credentialUpdate.isPending) return
     setCredentialTargets(null)
@@ -300,22 +599,48 @@ function AccountsTableContent(props: { sourceControl?: ReactNode }) {
     setCredentialError('')
   }
 
+  const handleRefreshAll = () => {
+    if (visibleIDs.length > 0) {
+      refresh.mutate(visibleIDs)
+    } else if (enabledCpaSources.length > 0) {
+      void cpaCredentialsQuery.refetch()
+    }
+  }
+
+  const isLoading =
+    (includeNative && nativeQuery.isLoading) ||
+    (!includeNative &&
+      enabledCpaSources.length > 0 &&
+      cpaCredentialsQuery.isLoading)
+  const isFetching =
+    (includeNative && nativeQuery.isFetching) ||
+    (includeCpa && cpaCredentialsQuery.isFetching)
+
   return (
     <>
       <SectionPageLayout fixedContent stackActionsOnMobile>
         <SectionPageLayout.Title>{t('Accounts')}</SectionPageLayout.Title>
-        <SectionPageLayout.Breadcrumb>
-          {props.sourceControl}
-        </SectionPageLayout.Breadcrumb>
         <SectionPageLayout.Actions>
           <div className='flex flex-wrap gap-2'>
             <Button
               size='sm'
               variant='outline'
-              disabled={refresh.isPending || accounts.length === 0}
-              onClick={() => refresh.mutate(visibleIDs)}
+              disabled={
+                refresh.isPending ||
+                (accounts.length === 0 && enabledCpaSources.length === 0)
+              }
+              onClick={handleRefreshAll}
             >
               {t('Refresh usage')}
+            </Button>
+            <Button
+              size='sm'
+              variant='outline'
+              onClick={() => setCpaDialog({ open: true })}
+            >
+              {cpaSources.length > 0
+                ? t('CPA sources ({{count}})', { count: cpaSources.length })
+                : t('CPA sources')}
             </Button>
             <Button
               size='sm'
@@ -340,137 +665,198 @@ function AccountsTableContent(props: { sourceControl?: ReactNode }) {
           </div>
         </SectionPageLayout.Actions>
         <SectionPageLayout.Content>
-          {query.isError ? (
+          {includeNative && nativeQuery.isError ? (
             <ErrorState
               title={t('Failed to load accounts')}
               onRetry={() => {
-                void query.refetch()
+                void nativeQuery.refetch()
               }}
             />
           ) : (
-            <div
-              className='h-full min-h-0'
-              onClick={details.onClick}
-              onKeyDown={details.onKeyDown}
-            >
-              <DataTablePage
-                table={table}
-                columns={columns}
-                isLoading={query.isLoading}
-                isFetching={query.isFetching}
-                emptyTitle={t('No accounts found')}
-                emptyDescription={t(
-                  'Create or import an account to view plan usage.'
-                )}
-                applyHeaderSize
-                showMobileBulkActions
-                mobileProps={{
-                  enableRowSelection: true,
-                  getRowProps: (row) => ({
-                    ...details.getRowProps(
-                      row.original,
-                      `${t('Details')} #${row.original.id}: ${row.original.name}`
-                    ),
-                    role: 'group',
-                  }),
-                }}
-                toolbarProps={{
-                  searchPlaceholder: t('Filter by name...'),
-                  searchDebounceMs: 400,
-                  filters: [
-                    {
-                      columnId: 'platform',
-                      title: t('Platform'),
-                      singleSelect: true,
-                      options: [
-                        { value: 'anthropic', label: 'Claude' },
-                        { value: 'openai', label: 'Codex' },
-                      ],
-                    },
-                    {
-                      columnId: 'type',
-                      title: t('Type'),
-                      singleSelect: true,
-                      options: [
-                        { value: 'oauth', label: 'OAuth' },
-                        { value: 'setup-token', label: t('Setup token') },
-                        { value: 'apikey', label: t('API Key') },
-                        { value: 'upstream', label: t('Upstream') },
-                      ],
-                    },
-                    {
-                      columnId: 'status',
-                      title: t('Status'),
-                      singleSelect: true,
-                      options: [
-                        { value: 'active', label: t('Active') },
-                        { value: 'disabled', label: t('Disabled') },
-                        { value: 'error', label: t('Error') },
-                      ],
-                    },
-                  ],
-                }}
-                renderRow={(row, helpers) => (
-                  <DataTableRow
-                    key={row.id}
-                    row={row}
-                    {...details.getRowProps(
-                      row.original,
-                      `${t('Details')} #${row.original.id}: ${row.original.name}`
-                    )}
-                    className='cursor-pointer focus-visible:ring-2 focus-visible:outline-none focus-visible:ring-inset'
-                    getColumnClassName={(id) => helpers.getCellClassName(id)}
-                    cellRenderColumns={table.options.columns}
-                  />
-                )}
-                bulkActions={
-                  <DataTableBulkActions
-                    table={table}
-                    entityName={t('Accounts')}
-                    placement='inline'
-                  >
+            <div className='flex h-full min-h-0 flex-col gap-3'>
+              {cpaErrorAlerts.length > 0 && (
+                <Alert variant='destructive'>
+                  <AlertTitle>{t('CPA source connection issue')}</AlertTitle>
+                  <AlertDescription className='flex flex-wrap items-center justify-between gap-2'>
+                    <ul className='list-inside list-disc text-sm'>
+                      {cpaErrorAlerts.map((entry) => (
+                        <li key={entry.sourceId}>
+                          {entry.sourceName}: {t(cpaErrorMessageKey(entry.code))}
+                        </li>
+                      ))}
+                    </ul>
                     <Button
                       size='sm'
                       variant='outline'
-                      disabled={refresh.isPending}
-                      onClick={() => refresh.mutate(selectedIDs)}
+                      onClick={() =>
+                        setCpaDialog({
+                          open: true,
+                          sourceId: cpaErrorAlerts[0]?.sourceId,
+                        })
+                      }
                     >
-                      {t('Refresh usage')}
+                      {t('Manage source')}
                     </Button>
-                    <Button
-                      size='sm'
-                      variant='outline'
-                      disabled={clearError.isPending}
-                      onClick={() => clearError.mutate(selectedIDs)}
+                  </AlertDescription>
+                </Alert>
+              )}
+              <div
+                className='min-h-0 flex-1'
+                onClick={details.onClick}
+                onKeyDown={details.onKeyDown}
+              >
+                <DataTablePage
+                  table={table}
+                  columns={columns}
+                  isLoading={isLoading}
+                  isFetching={isFetching}
+                  emptyTitle={t('No accounts found')}
+                  emptyDescription={t(
+                    'Create or import an account, or add a CPA source to view plan usage.'
+                  )}
+                  applyHeaderSize
+                  showMobileBulkActions
+                  mobileProps={{
+                    enableRowSelection: true,
+                    getRowProps: (row) =>
+                      row.original.kind === 'native'
+                        ? {
+                            ...details.getRowProps(
+                              row.original.account,
+                              `${t('Details')} #${row.original.account.id}: ${row.original.account.name}`
+                            ),
+                            role: 'group',
+                          }
+                        : {
+                            role: 'group',
+                            'aria-label': row.original.name,
+                          },
+                  }}
+                  toolbarProps={{
+                    searchPlaceholder: t('Filter by name...'),
+                    searchDebounceMs: 400,
+                    filters: [
+                      {
+                        columnId: 'source',
+                        title: t('Source'),
+                        singleSelect: true,
+                        options: sourceFilterOptions,
+                      },
+                      {
+                        columnId: 'platform',
+                        title: t('Platform'),
+                        singleSelect: true,
+                        options: platformFilterOptions,
+                      },
+                      {
+                        columnId: 'type',
+                        title: t('Type'),
+                        singleSelect: true,
+                        options: [
+                          { value: 'oauth', label: 'OAuth' },
+                          { value: 'setup-token', label: t('Setup token') },
+                          { value: 'apikey', label: t('API Key') },
+                          { value: 'upstream', label: t('Upstream') },
+                        ],
+                      },
+                      {
+                        columnId: 'status',
+                        title: t('Status'),
+                        singleSelect: true,
+                        options: [
+                          { value: 'active', label: t('Active') },
+                          { value: 'disabled', label: t('Disabled') },
+                          { value: 'error', label: t('Error') },
+                        ],
+                      },
+                    ],
+                  }}
+                  renderRow={(row, helpers) => {
+                    if (row.original.kind === 'cpa') {
+                      return (
+                        <DataTableRow
+                          key={row.id}
+                          row={row}
+                          aria-label={row.original.name}
+                          getColumnClassName={(id) =>
+                            helpers.getCellClassName(id)
+                          }
+                          cellRenderColumns={table.options.columns}
+                        />
+                      )
+                    }
+                    return (
+                      <DataTableRow
+                        key={row.id}
+                        row={row}
+                        {...details.getRowProps(
+                          row.original.account,
+                          `${t('Details')} #${row.original.account.id}: ${row.original.account.name}`
+                        )}
+                        className='cursor-pointer focus-visible:ring-2 focus-visible:outline-none focus-visible:ring-inset'
+                        getColumnClassName={(id) =>
+                          helpers.getCellClassName(id)
+                        }
+                        cellRenderColumns={table.options.columns}
+                      />
+                    )
+                  }}
+                  bulkActions={
+                    <DataTableBulkActions
+                      table={table}
+                      entityName={t('Accounts')}
+                      placement='inline'
                     >
-                      {t('Clear errors')}
-                    </Button>
-                    <Button
-                      size='sm'
-                      variant='outline'
-                      onClick={() => {
-                        setCredentialError('')
-                        setCredentialJSON('')
-                        setClearFields('')
-                        setCredentialTargets(selectedIDs)
-                      }}
-                    >
-                      {t('Update credentials')}
-                    </Button>
-                    <Button
-                      size='sm'
-                      variant='destructive'
-                      onClick={() => setDeleteTargets(selected)}
-                    >
-                      {t('Delete selected accounts')}
-                    </Button>
-                  </DataTableBulkActions>
-                }
-              />
+                      <Button
+                        size='sm'
+                        variant='outline'
+                        disabled={refresh.isPending}
+                        onClick={() => refresh.mutate(selectedIDs)}
+                      >
+                        {t('Refresh usage')}
+                      </Button>
+                      <Button
+                        size='sm'
+                        variant='outline'
+                        disabled={clearError.isPending}
+                        onClick={() => clearError.mutate(selectedIDs)}
+                      >
+                        {t('Clear errors')}
+                      </Button>
+                      <Button
+                        size='sm'
+                        variant='outline'
+                        onClick={() => {
+                          setCredentialError('')
+                          setCredentialJSON('')
+                          setClearFields('')
+                          setCredentialTargets(selectedIDs)
+                        }}
+                      >
+                        {t('Update credentials')}
+                      </Button>
+                      <Button
+                        size='sm'
+                        variant='destructive'
+                        onClick={() => setDeleteTargets(selected)}
+                      >
+                        {t('Delete selected accounts')}
+                      </Button>
+                    </DataTableBulkActions>
+                  }
+                />
+              </div>
             </div>
           )}
         </SectionPageLayout.Content>
       </SectionPageLayout>
+      {cpaDialog.open && (
+        <CpaSourcesDialog
+          sources={cpaSources}
+          initialSourceId={cpaDialog.sourceId}
+          onClose={() => setCpaDialog({ open: false })}
+        />
+      )}
       {editor && (
         <AccountsMutateDrawer
           key={editor === 'create' ? 'create' : editor.id}
@@ -514,7 +900,6 @@ function AccountsTableContent(props: { sourceControl?: ReactNode }) {
       {credentialTargets && (
         <Dialog
           open
-          modal={!verificationActive}
           title={t('Update credentials')}
           onOpenChange={(open) => {
             if (!open) closeCredentials()

@@ -93,3 +93,29 @@ export type AccountAction =
   | 'export'
   | 'import-credentials'
   | 'export-credentials'
+
+export type UnifiedAccountRow =
+  | {
+      kind: 'native'
+      rowId: string
+      sourceKey: 'local'
+      sourceLabel: string
+      name: string
+      platform: string
+      type: string
+      status: string
+      account: Account
+    }
+  | {
+      kind: 'cpa'
+      rowId: string
+      sourceKey: string
+      sourceId: number
+      sourceName: string
+      sourceLabel: string
+      name: string
+      platform: string
+      type: string
+      status: string
+      credential: import('./cpa-types').CpaCredential
+    }

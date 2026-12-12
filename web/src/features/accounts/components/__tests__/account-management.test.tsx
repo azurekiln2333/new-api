@@ -573,17 +573,10 @@ test('editing notes omits untouched masked metadata and unchanged account settin
   await user.clear(screen.getByLabelText('Notes'))
   await user.type(screen.getByLabelText('Notes'), 'only the note changes')
   await user.click(screen.getByRole('button', { name: 'Save changes' }))
-  const verification = await screen.findByRole('dialog', {
-    name: 'Security verification',
-  })
-  await user.type(
-    within(verification).getByLabelText('Password', { selector: 'input' }),
-    'synthetic-password'
-  )
-  await user.click(
-    within(verification).getByRole('button', { name: /^Verify$/ })
-  )
   await waitFor(() => expect(put).toHaveBeenCalled())
+  expect(
+    screen.queryByRole('dialog', { name: 'Security verification' })
+  ).not.toBeInTheDocument()
   expect(put.mock.calls[0][1]).toEqual({ notes: 'only the note changes' })
 })
 
@@ -636,17 +629,10 @@ test('editing metadata keeps raw numbers, explicit zero settings and a disabled 
   })
   await user.click(screen.getByRole('switch', { name: 'Schedulable' }))
   await user.click(screen.getByRole('button', { name: 'Save changes' }))
-  const verification = await screen.findByRole('dialog', {
-    name: 'Security verification',
-  })
-  await user.type(
-    within(verification).getByLabelText('Password', { selector: 'input' }),
-    'synthetic-password'
-  )
-  await user.click(
-    within(verification).getByRole('button', { name: /^Verify$/ })
-  )
   await waitFor(() => expect(put).toHaveBeenCalled())
+  expect(
+    screen.queryByRole('dialog', { name: 'Security verification' })
+  ).not.toBeInTheDocument()
   expect(put.mock.calls[0][1]).toEqual({
     extra_json: '{"large":9007199254740993,"enabled":false}',
     concurrency: 0,
@@ -724,14 +710,19 @@ async function renderAccounts(
     matches: query === '(max-width: 640px)' ? mobile : original(query).matches,
   }))
   vi.spyOn(window, 'scrollTo').mockImplementation(() => undefined)
-  vi.spyOn(api, 'get').mockResolvedValue({
-    data: {
-      success: true,
+  vi.spyOn(api, 'get').mockImplementation(async (url) => {
+    if (url === '/api/cpa/sources') {
+      return { data: { success: true, data: [] } }
+    }
+    return {
       data: {
-        items: options.items ?? [account],
-        total: options.total ?? options.items?.length ?? 1,
+        success: true,
+        data: {
+          items: options.items ?? [account],
+          total: options.total ?? options.items?.length ?? 1,
+        },
       },
-    },
+    }
   })
   const root = createRootRoute()
   const authenticated = createRoute({
@@ -781,8 +772,11 @@ test('browser back and forward navigation cannot resurrect selections from anoth
     },
   })
   await user.click(within(firstRow).getByRole('checkbox'))
-  vi.mocked(api.get).mockResolvedValue({
-    data: { success: true, data: { items: [second], total: 2 } },
+  vi.mocked(api.get).mockImplementation(async (url) => {
+    if (url === '/api/cpa/sources') {
+      return { data: { success: true, data: [] } }
+    }
+    return { data: { success: true, data: { items: [second], total: 2 } } }
   })
   await user.click(screen.getByRole('button', { name: /^Go to next page$/ }))
   const secondRow = await screen.findByRole('row', {
@@ -792,8 +786,11 @@ test('browser back and forward navigation cannot resurrect selections from anoth
   expect(within(secondRow).getByRole('checkbox')).toBeChecked()
   expect(history).toBeDefined()
 
-  vi.mocked(api.get).mockResolvedValue({
-    data: { success: true, data: { items: [first], total: 2 } },
+  vi.mocked(api.get).mockImplementation(async (url) => {
+    if (url === '/api/cpa/sources') {
+      return { data: { success: true, data: [] } }
+    }
+    return { data: { success: true, data: { items: [first], total: 2 } } }
   })
   await act(async () => {
     history?.back()
@@ -803,8 +800,11 @@ test('browser back and forward navigation cannot resurrect selections from anoth
   })
   expect(within(firstPageRow).getByRole('checkbox')).not.toBeChecked()
 
-  vi.mocked(api.get).mockResolvedValue({
-    data: { success: true, data: { items: [second], total: 2 } },
+  vi.mocked(api.get).mockImplementation(async (url) => {
+    if (url === '/api/cpa/sources') {
+      return { data: { success: true, data: [] } }
+    }
+    return { data: { success: true, data: { items: [second], total: 2 } } }
   })
   await act(async () => {
     history?.forward()
@@ -847,8 +847,11 @@ test('automatic quota batches abort on viewer replacement and leave another sess
   client.setQueryData(otherKey, { items: [account], total: 1 })
   await renderAccounts(false, { items, queryClient: client })
   await waitFor(() => expect(pending).toHaveLength(4))
-  vi.mocked(api.get).mockResolvedValue({
-    data: { success: true, data: { items: [], total: 0 } },
+  vi.mocked(api.get).mockImplementation(async (url) => {
+    if (url === '/api/cpa/sources') {
+      return { data: { success: true, data: [] } }
+    }
+    return { data: { success: true, data: { items: [], total: 0 } } }
   })
   act(() =>
     useAuthStore

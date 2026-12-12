@@ -1,9 +1,9 @@
 {
   "translation": {
-    "{{count}} files selected": "已選擇 {{count}} 個檔案",
     "360": "360",
     "1000": "1000",
     "10000": "10000",
+    "{{count}} files selected": "已選擇 {{count}} 個檔案",
     "_copy": "_複製",
     "，": "，",
     ", and": "，和",
@@ -322,7 +322,7 @@
     "Account used when authenticating with the SMTP server": "用於與 SMTP 伺服器進行身份驗證的用戶",
     "Account was not found": "找不到帳戶",
     "Accounting starts at:": "統計起始時間：",
-    "Accounts": "帳戶",
+    "Accounts": "憑證管理",
     "Accounts and proxy backup fields are preserved. Proxy connections are configured separately.": "保留帳戶與代理的備份欄位。代理連線須另行設定。",
     "acknowledge the related legal risks": "確認相關法律風險",
     "Across all groups": "跨所有分組",
@@ -8950,6 +8950,21 @@
     "Zhipu": "智譜",
     "Zhipu GLM": "智譜GLM",
     "Zhipu V4": "智譜 V4",
-    "Zoom": "縮放"
+    "Zoom": "縮放",
+    "Add CPA source": "新增 CPA 節點",
+    "All CPA": "全部 CPA",
+    "Auth failed": "驗證失敗",
+    "CPA source connection issue": "CPA 節點連線異常",
+    "CPA sources": "CPA 節點",
+    "CPA sources ({{count}})": "CPA 節點 ({{count}})",
+    "Connect one or more CPA servers. Management keys are encrypted and never returned to this browser.": "可連接一個或多個 CPA 服務。管理金鑰會加密儲存，永遠不會回傳給瀏覽器。",
+    "Connected ({{count}} credentials)": "連線成功（發現 {{count}} 個憑證）",
+    "Create or import an account, or add a CPA source to view plan usage.": "建立、匯入憑證，或新增 CPA 節點以檢視方案用量。",
+    "Delete CPA source {{name}}?": "確定要刪除 CPA 節點 {{name}} 嗎？",
+    "Edit CPA source": "編輯 CPA 節點",
+    "Manage source": "管理節點",
+    "Management key is required.": "請填寫管理金鑰。",
+    "No CPA sources configured yet.": "尚未設定任何 CPA 節點。",
+    "Optional, defaults to domain": "選填，留空預設使用網域"
   }
 }
