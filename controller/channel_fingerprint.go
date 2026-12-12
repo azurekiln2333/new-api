@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
@@ -161,6 +162,54 @@ func RetryChannelFingerprintProbe(c *gin.Context) {
 	common.ApiSuccess(c, job)
 }
 
+func SubmitChannelFingerprintReply(c *gin.Context) {
+	c.Header("Cache-Control", "no-store")
+	// Bound the full JSON envelope before decoding; rune limits alone do not
+	// bound escaped JSON or unrelated fields. Never reflect decoder details.
+	data, err := io.ReadAll(http.MaxBytesReader(c.Writer, c.Request.Body, 64<<10))
+	var request struct {
+		fingerprintProbeRequest
+		Text             *string `json:"text"`
+		ExpectedRevision *int    `json:"expected_revision"`
+	}
+	if err != nil || !utf8.Valid(data) || common.Unmarshal(data, &request) != nil || strings.TrimSpace(request.Model) == "" {
+		common.ApiErrorMsg(c, "Invalid parameters")
+		return
+	}
+	submission, err := resolveFingerprintRequestContext(c, request.fingerprintProbeRequest)
+	if err != nil {
+		common.ApiError(c, err)
+		return
+	}
+	if request.Text == nil || request.ExpectedRevision == nil {
+		common.ApiErrorMsg(c, "Invalid parameters")
+		return
+	}
+	job, err := service.SubmitChannelFingerprintReply(c.Request.Context(), submission.ownerID,
+		submission.previewID, submission.probeID, *request.ExpectedRevision, submission.request, submission.selection,
+		service.FingerprintProbeResult{Text: *request.Text, ParsedCount: countChallengeNumbers(*request.Text)})
+	if err != nil {
+		common.ApiError(c, err)
+		return
+	}
+	common.ApiSuccess(c, job)
+}
+
+func GetChannelFingerprintPreview(c *gin.Context) {
+	c.Header("Cache-Control", "no-store")
+	channelID, err := strconv.Atoi(c.Param("id"))
+	if err != nil || channelID <= 0 {
+		common.ApiErrorMsg(c, "Invalid channel ID")
+		return
+	}
+	preview, job, err := service.GetChannelFingerprintPreview(c.GetInt("id"), channelID, c.Param("preview_id"))
+	if err != nil {
+		common.ApiError(c, err)
+		return
+	}
+	common.ApiSuccess(c, gin.H{"preview": preview, "job": job})
+}
+
 func PreviewChannelFingerprint(c *gin.Context) {
 	submission, err := fingerprintRequestContext(c)
 	if err != nil {
@@ -185,6 +234,14 @@ func fingerprintRequestContext(c *gin.Context) (*fingerprintContext, error) {
 		// Decoder errors can echo client-supplied values. Do not reflect Key
 		// material or arbitrary prompt payloads through preview errors.
 		return nil, errors.New("Invalid parameters")
+	}
+	return resolveFingerprintRequestContext(c, request)
+}
+
+func resolveFingerprintRequestContext(c *gin.Context, request fingerprintProbeRequest) (*fingerprintContext, error) {
+	channelID, err := strconv.Atoi(c.Param("id"))
+	if err != nil || channelID <= 0 {
+		return nil, errors.New("invalid channel id")
 	}
 	ownerID := c.GetInt("id")
 	if ownerID <= 0 {

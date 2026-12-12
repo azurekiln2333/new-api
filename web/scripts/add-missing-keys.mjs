@@ -4174,6 +4174,111 @@ for (const locale of followUpTranslationLocales) {
   Object.assign(newKeys[locale], modelListJsonTranslations[locale])
 }
 
+const fingerprintReplyTranslations = {
+  en: {
+    'Paste reply': 'Paste reply',
+    'Score reply': 'Score reply',
+    Reply: 'Reply',
+    'Manually entered': 'Manually entered',
+    'Score this reply locally without sending a paid request.':
+      'Score this reply locally without sending a paid request.',
+    'Top match': 'Top match',
+    'Show fewer matches': 'Show fewer matches',
+    'Show all {{count}} matches': 'Show all {{count}} matches',
+    'Confidence unavailable': 'Confidence unavailable',
+    'fingerprint evidence changed, reload and retry':
+      'fingerprint evidence changed, reload and retry',
+  },
+  zh: {
+    'Paste reply': '粘贴回复',
+    'Score reply': '评分',
+    Reply: '回复',
+    'Manually entered': '手动输入',
+    'Score this reply locally without sending a paid request.':
+      '在本地对这段回复评分，不发送付费请求。',
+    'Top match': '最佳匹配',
+    'Show fewer matches': '收起候选',
+    'Show all {{count}} matches': '显示全部 {{count}} 个候选',
+    'Confidence unavailable': '暂无置信度',
+    'fingerprint evidence changed, reload and retry':
+      '指纹样本已更改，请刷新后重试',
+  },
+  'zh-TW': {
+    'Paste reply': '貼上回覆',
+    'Score reply': '評分',
+    Reply: '回覆',
+    'Manually entered': '手動輸入',
+    'Score this reply locally without sending a paid request.':
+      '在本機對這段回覆評分，不傳送付費請求。',
+    'Top match': '最佳匹配',
+    'Show fewer matches': '收合候選',
+    'Show all {{count}} matches': '顯示全部 {{count}} 個候選',
+    'Confidence unavailable': '暫無信賴度',
+    'fingerprint evidence changed, reload and retry':
+      '指紋樣本已變更，請重新整理後重試',
+  },
+  fr: {
+    'Paste reply': 'Coller une réponse',
+    'Score reply': 'Évaluer',
+    Reply: 'Réponse',
+    'Manually entered': 'Saisie manuelle',
+    'Score this reply locally without sending a paid request.':
+      'Évaluez cette réponse localement sans envoyer de requête payante.',
+    'Top match': 'Meilleure correspondance',
+    'Show fewer matches': 'Réduire la liste',
+    'Show all {{count}} matches': 'Afficher les {{count}} correspondances',
+    'Confidence unavailable': 'Confiance indisponible',
+    'fingerprint evidence changed, reload and retry':
+      'Les échantillons ont changé. Actualisez et réessayez',
+  },
+  ja: {
+    'Paste reply': '返信を貼り付け',
+    'Score reply': '採点',
+    Reply: '返信',
+    'Manually entered': '手動入力',
+    'Score this reply locally without sending a paid request.':
+      '有料リクエストを送信せず、この返信をローカルで採点します。',
+    'Top match': '最も近いモデル',
+    'Show fewer matches': '候補を折りたたむ',
+    'Show all {{count}} matches': '{{count}} 件の候補をすべて表示',
+    'Confidence unavailable': '信頼度を取得できません',
+    'fingerprint evidence changed, reload and retry':
+      'サンプルが変更されました。再読み込みして再試行してください',
+  },
+  ru: {
+    'Paste reply': 'Вставить ответ',
+    'Score reply': 'Оценить',
+    Reply: 'Ответ',
+    'Manually entered': 'Введено вручную',
+    'Score this reply locally without sending a paid request.':
+      'Оцените этот ответ локально без платного запроса.',
+    'Top match': 'Лучшее совпадение',
+    'Show fewer matches': 'Свернуть список',
+    'Show all {{count}} matches': 'Показать все совпадения: {{count}}',
+    'Confidence unavailable': 'Достоверность недоступна',
+    'fingerprint evidence changed, reload and retry':
+      'Образцы изменились. Обновите страницу и повторите попытку',
+  },
+  vi: {
+    'Paste reply': 'Dán phản hồi',
+    'Score reply': 'Chấm điểm',
+    Reply: 'Phản hồi',
+    'Manually entered': 'Nhập thủ công',
+    'Score this reply locally without sending a paid request.':
+      'Chấm điểm phản hồi này cục bộ mà không gửi yêu cầu tính phí.',
+    'Top match': 'Khớp nhất',
+    'Show fewer matches': 'Thu gọn danh sách',
+    'Show all {{count}} matches': 'Hiện tất cả {{count}} kết quả khớp',
+    'Confidence unavailable': 'Chưa có độ tin cậy',
+    'fingerprint evidence changed, reload and retry':
+      'Mẫu đã thay đổi. Hãy tải lại rồi thử lại',
+  },
+}
+
+for (const locale of followUpTranslationLocales) {
+  Object.assign(newKeys[locale], fingerprintReplyTranslations[locale])
+}
+
 const keyManagerR35Only = process.env.KEY_MANAGER_R35_ONLY === '1'
 
 async function main() {
