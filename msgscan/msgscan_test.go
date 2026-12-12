@@ -140,12 +140,15 @@ func TestScanMessagesCanonicalStringObjects(t *testing.T) {
 	const itemPrefix = `{"role":"user","content":"`
 	const itemSuffix = `"}`
 	boundaryText := strings.Repeat("x", (64<<10)-len(itemPrefix)-len(itemSuffix))
+	const longRolePrefix = `{"content":"hello","role":"`
+	boundaryRole := strings.Repeat("r", (64<<10)-len(longRolePrefix)-len(itemSuffix))
 	for _, tc := range []struct {
 		name, raw, canonical, role string
 	}{
 		{"role first", `{"role":"user","content":"hello"}`, `{"content":"hello","role":"user"}`, "user"},
 		{"content first with whitespace", "{\n\t\"content\" : \"hello\", \"role\" : \"assistant\"\r\n}", `{"content":"hello","role":"assistant"}`, "assistant"},
 		{"empty strings", `{"role":"","content":""}`, `{"content":"","role":""}`, ""},
+		{"literal HTML and line separators", "{\"role\":\"<>&\u2028\u2029\",\"content\":\"<>&/\u2028\u2029日本😀�\"}", `{"content":"\u003c\u003e\u0026/\u2028\u2029日本😀�","role":"\u003c\u003e\u0026\u2028\u2029"}`, "<>&\u2028\u2029"},
 		{"full role beyond metadata prefix", `{"role":"` + longRole + `","content":"hello"}`, `{"content":"hello","role":"` + longRole + `"}`, longRole[:32]},
 		{"full unicode role", `{"content":"hello","role":"` + unicodeRole + `"}`, `{"content":"hello","role":"` + unicodeRole + `"}`, strings.Repeat("用", 10)},
 		{"escaped values and HTML", `{"role":"\u7528户","content":"\u4f60好\/file\\path\n\"quote\"\t\b\f\r\u0000\ud83d\ude00\u2028\u2029<>&"}`, `{"content":"你好/file\\path\n\"quote\"\t\b\f\r\u0000😀\u2028\u2029\u003c\u003e\u0026","role":"用户"}`, "用户"},
@@ -155,6 +158,8 @@ func TestScanMessagesCanonicalStringObjects(t *testing.T) {
 		{"exactly 64KiB role first", itemPrefix + boundaryText + itemSuffix, `{"content":"` + boundaryText + `","role":"user"}`, "user"},
 		{"exactly 64KiB content first", `{"content":"` + boundaryText + `","role":"user"}`, `{"content":"` + boundaryText + `","role":"user"}`, "user"},
 		{"above 64KiB", itemPrefix + boundaryText + "x" + itemSuffix, "", "user"},
+		{"full role exactly 64KiB", longRolePrefix + boundaryRole + itemSuffix, longRolePrefix + boundaryRole + itemSuffix, strings.Repeat("r", 32)},
+		{"full role above 64KiB", longRolePrefix + boundaryRole + "r" + itemSuffix, "", strings.Repeat("r", 32)},
 		{"missing role", `{"content":"hello"}`, `{"content":"hello"}`, ""},
 		{"missing content", `{"role":"user"}`, `{"role":"user"}`, "user"},
 		{"duplicate role", `{"role":"user","content":"hello","role":"assistant"}`, `{"content":"hello","role":"assistant"}`, "assistant"},
@@ -355,26 +360,67 @@ func TestSegmentBytesAndSourceBounds(t *testing.T) {
 	require.Error(t, err)
 	_, err = ScanMessagesReaderAt(bytes.NewReader(nil), -1)
 	require.Error(t, err)
-	scan, err := ScanMessagesReaderAt(strings.NewReader(`{"messages":[]}`), 100)
-	require.Error(t, err)
-	assert.False(t, scan.BodyComplete)
-	assert.Zero(t, scan.BodySHA256, "an incomplete source must not expose a partial digest")
+	for _, body := range []string{
+		`{"messages":[]}`,
+		`{"messages":[{"role":"user","content":"first"},{"role":"assistant","content":"` + strings.Repeat("x", 32<<10),
+	} {
+		scan, err := ScanMessagesReaderAt(strings.NewReader(body), int64(len(body)+10))
+		require.Error(t, err)
+		assert.False(t, scan.BodyComplete)
+		assert.Zero(t, scan.BodySHA256, "an incomplete source must not expose a partial digest")
+		assert.Empty(t, scan.Segments)
+		assert.Empty(t, scan.Container)
+	}
 }
 
 func TestScanMessagesWindowBoundaries(t *testing.T) {
-	const prefix = `{"messages":[{"role":"user","content":"`
-	for _, boundary := range []int{32<<10 - 2, 32<<10 - 1, 32 << 10} {
-		itemBody := prefix + strings.Repeat("x", boundary-len(prefix)) + `\u4f60\ud83d\ude00\/\\\n","number":-1.25e+03}]}`
-		reader := &sequentialReaderAt{body: []byte(itemBody)}
-		scan, err := ScanMessagesReaderAt(reader, int64(len(itemBody)))
-		require.NoError(t, err)
-		require.Len(t, scan.Segments, 1)
-		segment := scan.Segments[0]
-		assert.Equal(t, sha256.Sum256(segment.Bytes([]byte(itemBody))), segment.RawSHA256)
-		assert.Equal(t, "user", segment.Role)
-		assert.True(t, segment.Canonical)
-		assert.True(t, scan.BodyComplete)
-		assert.Equal(t, sha256.Sum256([]byte(itemBody)), scan.BodySHA256)
+	const prefix = `{"messages":[`
+	const contentPrefix = `{"role":"user","content":"`
+	const rolePrefix = `{"content":"hello","role":"`
+	for _, boundary := range []struct {
+		name   string
+		offset int
+	}{
+		{"last two bytes", 32<<10 - 2},
+		{"last byte", 32<<10 - 1},
+		{"next window", 32 << 10},
+	} {
+		text := strings.Repeat("x", boundary.offset-len(prefix)-len(contentPrefix))
+		roleText := strings.Repeat("x", boundary.offset-len(prefix)-len(rolePrefix))
+		keyPadding := strings.Repeat(" ", boundary.offset-len(prefix)-1)
+		for _, tc := range []struct {
+			name, raw, canonical, role string
+		}{
+			{"literal key", `{` + keyPadding + `"role":"user","content":"hello"}`, `{"content":"hello","role":"user"}`, "user"},
+			{"escaped key", `{` + keyPadding + `"r\u006fle":"user","content":"hello"}`, `{"content":"hello","role":"user"}`, "user"},
+			{"number and escaped content", contentPrefix + text + `\u4f60\ud83d\ude00\/\\\n","number":-1.25e+03}`, `{"content":"` + text + `你😀/\\\n","number":-1.25e+03,"role":"user"}`, "user"},
+			{"literal content", contentPrefix + text + "你😀<>&/\u2028\u2029\"}", `{"content":"` + text + `你😀\u003c\u003e\u0026/\u2028\u2029","role":"user"}`, "user"},
+			{"literal full role", rolePrefix + roleText + `你😀"}`, rolePrefix + roleText + `你😀"}`, strings.Repeat("x", 32)},
+			{"escaped content", contentPrefix + text + `\u4f60\ud83d\ude00"}`, `{"content":"` + text + `你😀","role":"user"}`, "user"},
+			{"escaped full role", rolePrefix + roleText + `\u4f60\ud83d\ude00"}`, rolePrefix + roleText + `你😀"}`, strings.Repeat("x", 32)},
+			{"invalid UTF8 content", contentPrefix + text + string([]byte{0xe4, 0xbd}) + `X"}`, `{"content":"` + text + `��X","role":"user"}`, "user"},
+			{"invalid UTF8 full role", rolePrefix + roleText + string([]byte{0xe4, 0xbd}) + `X"}`, rolePrefix + roleText + `��X"}`, strings.Repeat("x", 32)},
+		} {
+			t.Run(boundary.name+"/"+tc.name, func(t *testing.T) {
+				body := []byte(prefix + tc.raw + `]}`)
+				scan, err := ScanMessages(body)
+				require.NoError(t, err)
+				reader := &sequentialReaderAt{body: body}
+				readerScan, err := ScanMessagesReaderAt(reader, int64(len(body)))
+				require.NoError(t, err)
+				assert.Equal(t, int64(len(body)), reader.next)
+				assert.Equal(t, scan, readerScan)
+				require.Len(t, scan.Segments, 1)
+				assert.True(t, scan.BodyComplete)
+				assert.Equal(t, sha256.Sum256(body), scan.BodySHA256)
+				segment := scan.Segments[0]
+				assert.Equal(t, tc.raw, string(segment.Bytes(body)))
+				assert.Equal(t, sha256.Sum256([]byte(tc.raw)), segment.RawSHA256)
+				assert.Equal(t, sha256.Sum256([]byte(tc.canonical)), segment.CanonSHA256)
+				assert.Equal(t, tc.role, segment.Role)
+				assert.True(t, segment.Canonical)
+			})
+		}
 	}
 }
 
