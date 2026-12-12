@@ -533,6 +533,134 @@ func (f *adminChannelSurfaceFixture) request(method, path, credential, body stri
 	return response
 }
 
+var accountOAuthRateLimitUsers atomic.Uint32
+
+func setupAccountOAuthRateLimitFixture(t *testing.T, redisEnabled bool, criticalLimit, globalLimit int) (*adminChannelSurfaceFixture, string) {
+	t.Helper()
+	previousCritical, previousCriticalLimit, previousCriticalWindow := common.CriticalRateLimitEnable, common.CriticalRateLimitNum, common.CriticalRateLimitDuration
+	previousGlobal, previousGlobalLimit, previousGlobalWindow := common.GlobalApiRateLimitEnable, common.GlobalApiRateLimitNum, common.GlobalApiRateLimitDuration
+	previousRDB := common.RDB
+	common.CriticalRateLimitEnable, common.CriticalRateLimitNum, common.CriticalRateLimitDuration = true, criticalLimit, 71
+	common.GlobalApiRateLimitEnable, common.GlobalApiRateLimitNum, common.GlobalApiRateLimitDuration = true, globalLimit, 73
+	t.Cleanup(func() {
+		common.CriticalRateLimitEnable, common.CriticalRateLimitNum, common.CriticalRateLimitDuration = previousCritical, previousCriticalLimit, previousCriticalWindow
+		common.GlobalApiRateLimitEnable, common.GlobalApiRateLimitNum, common.GlobalApiRateLimitDuration = previousGlobal, previousGlobalLimit, previousGlobalWindow
+		common.RDB = previousRDB
+	})
+	fixture := setupAdminChannelSurfaceFixture(t)
+	// The in-memory per-user limiter survives a private SQLite fixture. Give
+	// each run a distinct authenticated user ID instead of sharing its bucket.
+	rootID := 1000000 + int(accountOAuthRateLimitUsers.Add(1))
+	root := &model.User{Id: rootID, Username: fmt.Sprintf("oauth-rate-limit-root-%d", rootID), Password: "password-placeholder",
+		Role: common.RoleRootUser, Status: common.UserStatusEnabled, Group: "default",
+		AffCode: fmt.Sprintf("oauth-rate-limit-root-aff-%d", rootID), AuthVersion: 1}
+	require.NoError(t, fixture.database.Create(root).Error)
+	bundle, err := service.CreateLoginSession(root.Id, "password", "127.0.0.1", root.Username)
+	require.NoError(t, err)
+	if redisEnabled {
+		server := miniredis.RunT(t)
+		client := redis.NewClient(&redis.Options{Addr: server.Addr()})
+		require.NoError(t, client.Ping(t.Context()).Err())
+		common.RDB, common.RedisEnabled = client, true
+		t.Cleanup(func() { require.NoError(t, client.Close()) })
+	}
+	// Register again after selecting the limiter backend, using the same real
+	// SetApiRouter entry point and the authoritative database/session fixture.
+	fixture.engine = gin.New()
+	require.NoError(t, fixture.engine.SetTrustedProxies(nil))
+	SetApiRouter(fixture.engine)
+	return fixture, bundle.AccessToken
+}
+
+func accountOAuthRateLimitRequest(engine http.Handler, method, path, ip, token, body string) *httptest.ResponseRecorder {
+	request := httptest.NewRequest(method, path, strings.NewReader(body))
+	request.RemoteAddr = ip + ":12345"
+	request.Header.Set("Content-Type", "application/json")
+	request.Header.Set("Authorization", "Bearer "+token)
+	request.Header.Set("Origin", "http://example.com")
+	response := httptest.NewRecorder()
+	engine.ServeHTTP(response, request)
+	return response
+}
+
+func TestAccountOAuthPollingDoesNotSpendWriteCriticalLimits(t *testing.T) {
+	for _, redisEnabled := range []bool{false, true} {
+		t.Run(fmt.Sprintf("redis=%t", redisEnabled), func(t *testing.T) {
+			t.Setenv("SESSION_SECRET", "oauth-rate-limit-session-secret")
+			t.Setenv("CRYPTO_SECRET", "oauth-rate-limit-crypto-secret")
+			fixture, token := setupAccountOAuthRateLimitFixture(t, redisEnabled, 2, 100)
+			ip := fmt.Sprintf("198.19.1.%d", panelRateLimitTestIPs.Add(1))
+
+			start := accountOAuthRateLimitRequest(fixture.engine, http.MethodPost, "/api/account/oauth/start", ip, token,
+				"{\"provider\":\"anthropic\",\"method\":\"pkce\"}")
+			require.Equal(t, http.StatusOK, start.Code, start.Body.String())
+			var startResponse struct {
+				Data struct {
+					FlowID string `json:"flow_id"`
+				} `json:"data"`
+			}
+			require.NoError(t, common.Unmarshal(start.Body.Bytes(), &startResponse))
+			require.NotEmpty(t, startResponse.Data.FlowID)
+
+			for range 5 {
+				poll := accountOAuthRateLimitRequest(fixture.engine, http.MethodPost, "/api/account/oauth/poll", ip, token,
+					"{\"flow_id\":\""+startResponse.Data.FlowID+"\"}")
+				require.Equal(t, http.StatusOK, poll.Code, poll.Body.String())
+				assert.Contains(t, poll.Body.String(), "\"status\":\"awaiting_authorization\"")
+			}
+
+			// A malformed callback is rejected by OAuth flow validation after the real
+			// handler is reached. It still spends the second write allowance.
+			complete := accountOAuthRateLimitRequest(fixture.engine, http.MethodPost, "/api/account/oauth/complete", ip, token,
+				"{\"flow_id\":\""+startResponse.Data.FlowID+"\",\"code\":\"synthetic-code\",\"state\":\"wrong-state\"}")
+			require.Equal(t, http.StatusBadRequest, complete.Code, complete.Body.String())
+			assert.Contains(t, complete.Body.String(), "ACCOUNT_OAUTH_INVALID")
+
+			ipLimited := accountOAuthRateLimitRequest(fixture.engine, http.MethodPost, "/api/account/oauth/start", ip, token,
+				"{\"provider\":\"anthropic\",\"method\":\"pkce\"}")
+			require.Equal(t, http.StatusTooManyRequests, ipLimited.Code, ipLimited.Body.String())
+			assert.Equal(t, "71", ipLimited.Header().Get("Retry-After"))
+
+			userLimitedIP := fmt.Sprintf("198.19.2.%d", panelRateLimitTestIPs.Add(1))
+			userLimited := accountOAuthRateLimitRequest(fixture.engine, http.MethodPost, "/api/account/oauth/start", userLimitedIP, token,
+				"{\"provider\":\"anthropic\",\"method\":\"pkce\"}")
+			require.Equal(t, http.StatusTooManyRequests, userLimited.Code, userLimited.Body.String())
+			assert.Equal(t, "71", userLimited.Header().Get("Retry-After"))
+		})
+	}
+}
+
+func TestAccountOAuthPollingRetainsGlobalAPICeiling(t *testing.T) {
+	for _, redisEnabled := range []bool{false, true} {
+		t.Run(fmt.Sprintf("redis=%t", redisEnabled), func(t *testing.T) {
+			t.Setenv("SESSION_SECRET", "oauth-global-rate-limit-session-secret")
+			t.Setenv("CRYPTO_SECRET", "oauth-global-rate-limit-crypto-secret")
+			fixture, token := setupAccountOAuthRateLimitFixture(t, redisEnabled, 2, 2)
+			ip := fmt.Sprintf("198.19.3.%d", panelRateLimitTestIPs.Add(1))
+
+			start := accountOAuthRateLimitRequest(fixture.engine, http.MethodPost, "/api/account/oauth/start", ip, token,
+				"{\"provider\":\"anthropic\",\"method\":\"pkce\"}")
+			require.Equal(t, http.StatusOK, start.Code, start.Body.String())
+			var startResponse struct {
+				Data struct {
+					FlowID string `json:"flow_id"`
+				} `json:"data"`
+			}
+			require.NoError(t, common.Unmarshal(start.Body.Bytes(), &startResponse))
+			require.NotEmpty(t, startResponse.Data.FlowID)
+
+			poll := accountOAuthRateLimitRequest(fixture.engine, http.MethodPost, "/api/account/oauth/poll", ip, token,
+				"{\"flow_id\":\""+startResponse.Data.FlowID+"\"}")
+			require.Equal(t, http.StatusOK, poll.Code, poll.Body.String())
+
+			globalLimited := accountOAuthRateLimitRequest(fixture.engine, http.MethodPost, "/api/account/oauth/poll", ip, token,
+				"{\"flow_id\":\""+startResponse.Data.FlowID+"\"}")
+			require.Equal(t, http.StatusTooManyRequests, globalLimited.Code, globalLimited.Body.String())
+			assert.Equal(t, "73", globalLimited.Header().Get("Retry-After"))
+		})
+	}
+}
+
 // Every registered credential-store route uses the real production middleware,
 // including no-store headers on authentication and role denials (ASVS 5.0.0
 // 8.2.1–8.2.3/8.3.1). A hidden menu is not authorization.
