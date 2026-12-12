@@ -178,6 +178,19 @@ class ProofTests(unittest.TestCase):
             self.assertIn(f"- {shard_id}", gate_block)
             self.assertIn(f"needs.{shard_id}.result", gate_block)
 
+    def test_ci_triggers_avoid_duplicate_merge_runs(self):
+        workflow_path = Path(__file__).resolve().parents[1] / "workflows" / "ci.yml"
+        workflow = workflow_path.read_text(encoding="utf-8")
+        on_match = re.search(r"^on:\n(.*?)(?=^permissions:|\Z)", workflow, flags=re.MULTILINE | re.DOTALL)
+        self.assertIsNotNone(on_match)
+        on_block = on_match.group(1)
+        self.assertIn("workflow_call:", on_block)
+        self.assertNotIn("closed", on_block)
+        branches_match = re.search(r"branches:\s*\[([^\]]*)\]", on_block)
+        self.assertIsNotNone(branches_match)
+        branches = [b.strip() for b in branches_match.group(1).split(",") if b.strip()]
+        self.assertNotIn("main", branches)
+
     def test_record_omits_db_when_aggregator_fails_or_skips(self):
         planner_outputs = {
             "backend": "true",

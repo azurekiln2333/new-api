@@ -1,10 +1,13 @@
 name: CI
 
 on:
+  # Pushes to main are validated once by docker-fork.yml via workflow_call, and
+  # PRs are already validated on opened/synchronize. Keeping main and
+  # pull_request.closed out of direct CI triggers avoids triple CI runs on merge.
   push:
-    branches: [main, merge/upstream, fix/console-responsiveness-20261124, fix/login-session-recovery-20261125]
+    branches: [merge/upstream, fix/console-responsiveness-20261124, fix/login-session-recovery-20261125]
   pull_request:
-    types: [opened, synchronize, closed]
+    types: [opened, synchronize]
   workflow_call:
   schedule:
     - cron: '23 4 * * *'
