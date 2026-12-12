@@ -92,12 +92,21 @@ func LogError(ctx context.Context, msg string) {
 // LogDebug formats msg with common.LogText only when debug logging is on, so
 // callers pass the format and its arguments instead of a formatted string.
 func LogDebug(ctx context.Context, msg string, args ...any) {
+	if common.IsSiteReview(ctx) {
+		return
+	}
 	if common.DebugEnabled {
 		logHelper(ctx, loggerDebug, common.LogText(msg, args...))
 	}
 }
 
 func logHelper(ctx context.Context, level string, msg string) {
+	if common.IsSiteReview(ctx) {
+		if level == loggerINFO || level == loggerDebug {
+			return
+		}
+		msg = "site model review request failed"
+	}
 	var id any = "SYSTEM"
 	if ctx != nil {
 		if requestID := ctx.Value(common.RequestIdKey); requestID != nil {

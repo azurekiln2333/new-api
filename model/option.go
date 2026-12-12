@@ -16,6 +16,7 @@ import (
 	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/QuantumNous/new-api/setting/performance_setting"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
+	"github.com/QuantumNous/new-api/setting/request_plugin_setting"
 	"github.com/QuantumNous/new-api/setting/system_setting"
 	"gorm.io/gorm"
 	"gorm.io/gorm/logger"
@@ -459,12 +460,19 @@ func UpdateOption(key string, value string) error {
 	// and the console showed a value the database never stored. One portable
 	// upsert updates only the value column on a primary-key conflict; its
 	// collated row identity is verified before the transaction may commit.
-	if err := DB.Transaction(func(tx *gorm.DB) error {
+	writeDB := DB
+	if key == request_plugin_setting.InstancesOption {
+		writeDB = DB.Session(&gorm.Session{Logger: logger.Discard})
+	}
+	if err := writeDB.Transaction(func(tx *gorm.DB) error {
 		if err := writeNonCPAOption(tx, key, value); err != nil {
 			return err
 		}
 		return bumpSyncTopic(tx, SyncTopicOptions)
 	}); err != nil {
+		if key == request_plugin_setting.InstancesOption {
+			return common.NewMessage("Failed to update settings")
+		}
 		return err
 	}
 	// A committed save is never rolled back or retried because a local runtime

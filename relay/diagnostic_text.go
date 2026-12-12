@@ -267,7 +267,7 @@ func prepareConvertedTextBody(c *gin.Context, info *relaycommon.RelayInfo, conve
 	if !info.IsChannelTest {
 		logger.LogDebug(c, "requestBody: %s", data)
 	}
-	body, closer, err := relaycommon.NewOutboundJSONBody(data)
+	body, closer, err := relaycommon.NewOutboundJSONBody(data, c.Request.Context())
 	if err != nil {
 		return nil, nil, newConvertRequestFailedError(c, info, err)
 	}

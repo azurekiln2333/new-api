@@ -53,13 +53,13 @@ func GetRequestBody(c *gin.Context) (io.Seeker, error) {
 	cached, exists := c.Get(KeyRequestBody)
 	if exists && cached != nil {
 		if b, ok := cached.([]byte); ok {
-			bs, err := CreateBodyStorage(b)
+			storage, err := CreateBodyStorageForContext(c.Request.Context(), b)
 			if err != nil {
 				return nil, err
 			}
-			installBodyStorage(c, bs)
-			captureRequestContent(c, bs)
-			return bs, nil
+			installBodyStorage(c, storage)
+			captureRequestContent(c, storage)
+			return storage, nil
 		}
 	}
 
@@ -78,7 +78,20 @@ func GetRequestBody(c *gin.Context) (io.Seeker, error) {
 	contentLength := c.Request.ContentLength
 
 	// 使用新的存储系统
-	storage, err := CreateBodyStorageFromReader(c.Request.Body, contentLength, maxBytes)
+	var storage BodyStorage
+	var err error
+	if IsSiteReview(c) {
+		var data []byte
+		data, err = io.ReadAll(io.LimitReader(c.Request.Body, maxBytes+1))
+		if err == nil && int64(len(data)) > maxBytes {
+			err = ErrRequestBodyTooLarge
+		}
+		if err == nil {
+			storage = newMemoryStorage(data)
+		}
+	} else {
+		storage, err = CreateBodyStorageFromReader(c.Request.Body, contentLength, maxBytes)
+	}
 	_ = c.Request.Body.Close()
 
 	if err != nil {

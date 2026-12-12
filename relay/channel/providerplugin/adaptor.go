@@ -272,7 +272,7 @@ func (a *Adaptor) DoRequest(c *gin.Context, info *relaycommon.RelayInfo, request
 		return nil, err
 	}
 	resp, _ := response.(*http.Response)
-	if resp == nil || !a.canRenew() || !a.rejected(c, info, resp) || a.renew(c, info) != nil {
+	if resp == nil || common.IsSiteReview(c) || !a.canRenew() || !a.rejected(c, info, resp) || a.renew(c, info) != nil {
 		return response, nil
 	}
 	_ = resp.Body.Close()
@@ -546,6 +546,14 @@ func (a *Adaptor) useFreshCredential(c *gin.Context, info *relaycommon.RelayInfo
 	if a.credential == nil {
 		return nil
 	}
+	if common.IsSiteReview(c) {
+		// Authentication maintenance can send extra upstream requests outside
+		// the generation transport. Review uses an already usable credential.
+		if a.credential.NeedsLogin || a.credential.ExpiresAt > 0 && a.credential.ExpiresAt <= common.GetTimestamp()+30 {
+			return errors.New("site review requires a usable upstream credential")
+		}
+		return nil
+	}
 	if a.credential.NeedsLogin {
 		// Only a login restores the key, even after an administrator enabled
 		// it again: disable it for the reason a login clears.
@@ -605,6 +613,9 @@ func (a *Adaptor) hookContext(c *gin.Context, info *relaycommon.RelayInfo) jsplu
 func (a *Adaptor) useToken(c *gin.Context, info *relaycommon.RelayInfo) error {
 	if a.credential != nil || !a.plugin.HasProviderHook("exchangeKey") {
 		return nil
+	}
+	if common.IsSiteReview(c) {
+		return errors.New("site review cannot exchange upstream credentials")
 	}
 	token, err := service.PluginKeyToken(c.Request.Context(), a.plugin, info.ChannelId, info.ApiKey, a.config, info.ChannelBaseUrl, info.ChannelSetting.Proxy)
 	if err != nil {

@@ -66,6 +66,22 @@ func (r *diskCacheBarrierReader) Read(data []byte) (int, error) {
 	return 0, io.EOF
 }
 
+func TestSiteReviewBodyNeverSpoolsSelectedTextToDisk(t *testing.T) {
+	baseline := diskCacheTestFixture(t)
+	payload := []byte(`{"model":"review-model","messages":[{"role":"user","content":"private selected review text"}]}`)
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", bytes.NewReader(payload)).WithContext(WithSiteReviewCall(t.Context(), "origin", "review-model"))
+	c.Request.Header.Set("Content-Type", "application/json")
+	t.Cleanup(func() { CleanupBodyStorage(c) })
+	storage, err := GetBodyStorage(c)
+	require.NoError(t, err)
+	assert.False(t, storage.IsDisk(), "operator disk caching must not persist internal review text")
+	data, err := storage.Bytes()
+	require.NoError(t, err)
+	assert.Equal(t, payload, data)
+	assert.Equal(t, baseline.CurrentDiskUsageBytes, GetDiskCacheStats().CurrentDiskUsageBytes)
+}
+
 func TestDiskCacheReservationsCoverBodyAndFileWriters(t *testing.T) {
 	baseline := diskCacheTestFixture(t)
 	payload := bytes.Repeat([]byte("x"), 1<<19)

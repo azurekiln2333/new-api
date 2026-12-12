@@ -26,7 +26,7 @@ const requestErrorMonitorCleanupType = "request_error_monitor_cleanup"
 // It never changes the original error, retry/accounting policy or log outcome.
 // It must run synchronously on the request goroutine, before Gin is recycled.
 func CaptureRequestErrorMonitor(c *gin.Context, channelID int, apiErr *types.NewAPIError, info *relaycommon.RelayInfo) error {
-	if c == nil || !constant.ErrorLogEnabled || !types.IsRecordErrorLog(apiErr) {
+	if c == nil || common.IsSiteReview(c) || !constant.ErrorLogEnabled || !types.IsRecordErrorLog(apiErr) {
 		return nil
 	}
 	correlation := c.GetString(requestErrorMonitorCorrelationKey)
