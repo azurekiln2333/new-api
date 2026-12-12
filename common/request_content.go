@@ -233,6 +233,29 @@ func RequestContent(c *gin.Context) *RequestContentSnapshot {
 	return &snapshot
 }
 
+// RequestContentRawSnapshot returns capture metadata and a detached raw
+// descriptor without cloning the legacy Payload. Segments owns its slice;
+// Source remains the same single-use lease, taken only by the raw writer.
+func RequestContentRawSnapshot(c *gin.Context) *RequestContentSnapshot {
+	if c == nil || IsSiteReview(c) {
+		return nil
+	}
+	state, ok := requestContentState(c)
+	if !ok {
+		return nil
+	}
+	state.mu.Lock()
+	defer state.mu.Unlock()
+	snapshot := state.snapshot
+	snapshot.Payload = nil
+	if snapshot.Raw != nil {
+		raw := *snapshot.Raw
+		raw.Segments = slices.Clone(raw.Segments)
+		snapshot.Raw = &raw
+	}
+	return &snapshot
+}
+
 // RestoreRequestContent installs a persisted submission snapshot on a later
 // request/task operation. It never changes the executing node's identity.
 func RestoreRequestContent(c *gin.Context, snapshot *RequestContentSnapshot) {

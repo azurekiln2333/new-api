@@ -401,7 +401,7 @@ func TrackRequestContentWrites(c *gin.Context) func() {
 	writer := &requestContentWriter{id: common.GetUUID()}
 	c.Request = c.Request.WithContext(context.WithValue(c.Request.Context(), requestContentWriterKey{}, writer))
 	return func() {
-		snapshot := common.RequestContent(c)
+		snapshot := common.RequestContentRawSnapshot(c)
 		if snapshot != nil && snapshot.Raw != nil {
 			enqueueRequestRaw(snapshot)
 		}
