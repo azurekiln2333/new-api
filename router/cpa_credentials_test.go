@@ -22,6 +22,7 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/controller"
 	"github.com/QuantumNous/new-api/i18n"
+	"github.com/QuantumNous/new-api/internal/testutil"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/service/authz"
@@ -186,6 +187,7 @@ func newCPAFixture(t *testing.T) *cpaFixture {
 	require.NoError(t, database.AutoMigrate(&model.Option{}, &model.User{}, &model.UserSession{}, &model.SessionSigningKeyEpoch{}, &model.UserAccessToken{}, &model.Account{},
 		&model.AuthFlow{}, &model.TwoFA{}, &model.TwoFABackupCode{}, &model.PasskeyCredential{}, &model.UserOAuthBinding{},
 		&model.AuditLog{}, &model.AuditEventOutbox{}, &model.SystemTask{}, &model.SystemTaskLock{}))
+	testutil.PrepareSessionSigningKey(t, database)
 	require.NoError(t, model.EnsureLegacyAccessTokenRetireAt(time.Now().Unix()))
 	var version string
 	versionSQL := "SELECT version()"

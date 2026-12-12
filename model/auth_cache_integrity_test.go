@@ -51,7 +51,10 @@ func TestAuthCacheIntegrityDatabaseMatrix(t *testing.T) {
 				initCol()
 				assert.NoError(t, sqlDB.Close())
 			})
-			require.NoError(t, db.AutoMigrate(&User{}, &Token{}, &UserSession{}, &SessionSigningKeyEpoch{}))
+			require.NoError(t, db.AutoMigrate(&User{}, &Token{}, &UserSession{}, &SessionSigningKeyEpoch{}, &SystemInstance{}))
+			ResetUserSessionSigningKeyState()
+			t.Cleanup(ResetUserSessionSigningKeyState)
+			require.NoError(t, ReportSystemInstanceHeartbeat(sessionSigningKeyNodeName(), nil, common.StartTime))
 			var version string
 			query := "SELECT version()"
 			if dialect == "sqlite" {

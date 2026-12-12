@@ -22,6 +22,7 @@ import (
 	"gorm.io/driver/mysql"
 	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 // D8: when SESSION_SECRET changes, the access JWT, the refresh HMAC and the
@@ -43,6 +44,12 @@ func setupSigningKeyTest(t *testing.T) {
 	require.NoError(t, DB.AutoMigrate(&User{}, &UserSession{}, &AuditLog{}, &SystemInstance{}, &SessionSigningKeyEpoch{}))
 }
 
+func setupSigningKeyReporterTest(t *testing.T) {
+	t.Helper()
+	setupSigningKeyTest(t)
+	require.NoError(t, ReportSystemInstanceHeartbeat(sessionSigningKeyNodeName(), nil, common.StartTime))
+}
+
 func useSigningKeyDatabase(t *testing.T, db *gorm.DB, databaseType common.DatabaseType) {
 	t.Helper()
 	previousDB, previousLogDB := DB, LOG_DB
@@ -52,8 +59,10 @@ func useSigningKeyDatabase(t *testing.T, db *gorm.DB, databaseType common.Databa
 	common.SetDatabaseTypes(databaseType, databaseType)
 	common.RedisEnabled, common.NodeName = false, "d8-test-node"
 	common.StartTime = common.GetTimestamp()
+	ResetUserSessionSigningKeyState()
 	initCol()
 	t.Cleanup(func() {
+		ResetUserSessionSigningKeyState()
 		DB, LOG_DB = previousDB, previousLogDB
 		common.SetDatabaseTypes(previousMainType, previousLogType)
 		common.RedisEnabled, common.NodeName, common.StartTime = previousRedis, previousNode, previousStart
@@ -68,6 +77,10 @@ func withSessionSecret(t *testing.T, secret string, fn func()) {
 	previous := common.SessionSecret
 	common.SessionSecret = secret
 	defer func() { common.SessionSecret = previous }()
+	err := ReportSystemInstanceHeartbeat(sessionSigningKeyNodeName(), nil, common.StartTime)
+	if !errors.Is(err, ErrUserSessionInactive) {
+		require.NoError(t, err)
+	}
 	fn()
 }
 
@@ -75,6 +88,29 @@ func sessionRowWithFingerprint(sid string, userID int, now int64, fingerprint st
 	session := newTestUserSession(sid, userID, now)
 	session.SigningKey = fingerprint
 	return *session
+}
+
+func seedSigningKeyReporter(t *testing.T, db *gorm.DB, nodeName, fingerprint string) {
+	t.Helper()
+	require.NoError(t, db.Transaction(func(tx *gorm.DB) error {
+		now, err := sessionSigningKeyDBTime(tx)
+		if err != nil {
+			return err
+		}
+		if err := tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&SessionSigningKeyEpoch{Fingerprint: sessionSigningKeyHead}).Error; err != nil {
+			return err
+		}
+		if _, err := lockSessionSigningKeyEpoch(tx); err != nil {
+			return err
+		}
+		if _, err := loadSessionSigningKeyEpoch(tx, fingerprint, now); err != nil {
+			return err
+		}
+		return tx.Create(&SystemInstance{
+			NodeName: nodeName, SessionSigningKey: fingerprint, LastSeenAt: now,
+			SessionSigningKeyHeartbeatAt: now, StartedAt: common.StartTime,
+		}).Error
+	}))
 }
 
 func expireSigningKeyReadLeases(t *testing.T, db *gorm.DB) {
@@ -250,11 +286,71 @@ func TestRevokeStaleSigningKeyUserSessionsDatabaseMatrix(t *testing.T) {
 					assert.Equal(t, audit, auditAfter[0], "audit_logs must be untouched")
 				})
 			}
+			t.Run("reporter-lease-boundaries", func(t *testing.T) {
+				cleanup := resetSessionSigningKeyTables(t, db, false)
+				t.Cleanup(cleanup)
+				common.NodeName = "d8-lease-matrix-a"
+				require.NoError(t, ReportSystemInstanceHeartbeat(common.NodeName, nil, common.StartTime))
+				fingerprint := UserSessionSigningKeyFingerprint()
+				aLeaseID := sessionSigningKeyReadLeaseID(common.NodeName, fingerprint)
+				common.NodeName = "d8-lease-matrix-b"
+				require.NoError(t, ReportSystemInstanceHeartbeat(common.NodeName, nil, common.StartTime))
+				bLeaseID := sessionSigningKeyReadLeaseID(common.NodeName, fingerprint)
+				_, err := RevokeStaleUserSessions(common.GetTimestamp())
+				require.NoError(t, err)
+				for _, leaseID := range []string{aLeaseID, bLeaseID} {
+					var lease SessionSigningKeyEpoch
+					require.NoError(t, db.Where("fingerprint = ?", leaseID).Take(&lease).Error)
+					assert.Empty(t, lease.RetiredReason, "same-key nodes keep independent renewable leases")
+				}
+				now, err := sessionSigningKeyDBTime(db)
+				require.NoError(t, err)
+				heartbeatAt := now - SystemInstanceStaleAfterSeconds + 10
+				require.NoError(t, db.Model(&SystemInstance{}).Where("node_name = ?", common.NodeName).
+					Updates(map[string]any{"last_seen_at": heartbeatAt, "session_signing_key_heartbeat_at": heartbeatAt}).Error)
+				require.NoError(t, db.Model(&SessionSigningKeyEpoch{}).Where("fingerprint = ?", bLeaseID).
+					Update("lease_until", now+86400).Error)
+				invalidateUserSessionSigningKeyLease(db)
+				require.NoError(t, ensureUserSessionSigningKeyActive(db))
+				var renewed SessionSigningKeyEpoch
+				require.NoError(t, db.Where("fingerprint = ?", bLeaseID).Take(&renewed).Error)
+				assert.Greater(t, renewed.LeaseUntil, now)
+				assert.LessOrEqual(t, renewed.LeaseUntil, heartbeatAt+SystemInstanceStaleAfterSeconds)
+				userSessionSigningKeyLease.RLock()
+				deadline := userSessionSigningKeyLease.deadline
+				userSessionSigningKeyLease.RUnlock()
+				assert.Positive(t, time.Until(deadline))
+				assert.LessOrEqual(t, time.Until(deadline), 8*time.Second)
+
+				const callback = "test:d8-matrix-renewal-failure"
+				forced := errors.New("lease renewal storage unavailable")
+				require.NoError(t, db.Callback().Update().Before("gorm:update").Register(callback, func(tx *gorm.DB) {
+					if fields, ok := tx.Statement.Dest.(map[string]any); ok && tx.Statement.Table == "session_signing_key_epochs" {
+						if _, found := fields["lease_until"]; found {
+							tx.AddError(forced)
+						}
+					}
+				}))
+				t.Cleanup(func() { assert.NoError(t, db.Callback().Update().Remove(callback)) })
+				invalidateUserSessionSigningKeyLease(db)
+				require.ErrorIs(t, ensureUserSessionSigningKeyActive(db), forced)
+				require.NoError(t, db.Callback().Update().Remove(callback))
+				assert.ErrorIs(t, ensureUserSessionSigningKeyActive(db), ErrUserSessionInactive,
+					"readable SQL does not recover an observed renewal failure")
+				ResetUserSessionSigningKeyState()
+				assert.ErrorIs(t, ensureUserSessionSigningKeyActive(db), ErrUserSessionInactive,
+					"store lifecycle reset cannot bypass the failed-reporter latch")
+				require.NoError(t, ReportSystemInstanceHeartbeat(common.NodeName, nil, common.StartTime))
+				require.NoError(t, ensureUserSessionSigningKeyActive(db))
+			})
 			t.Run("concurrent-first-cleanup", func(t *testing.T) {
 				cleanup := resetSessionSigningKeyTables(t, db, false)
 				t.Cleanup(cleanup)
 				now := common.GetTimestamp()
 				fingerprint := strings.Repeat("a", 64)
+				for i := range 2 {
+					seedSigningKeyReporter(t, db, fmt.Sprintf("d8-concurrent-%d", i), fingerprint)
+				}
 				live := sessionRowWithFingerprint("d8-concurrent-live", 2201, now, fingerprint)
 				stale := sessionRowWithFingerprint("d8-concurrent-stale", 2201, now, strings.Repeat("b", 64))
 				require.NoError(t, db.Create(&live).Error)
@@ -346,8 +442,7 @@ func TestRevokeStaleSigningKeyUserSessionsDatabaseMatrix(t *testing.T) {
 				now := common.GetTimestamp()
 				fingerprints := []string{strings.Repeat("c", 64), strings.Repeat("d", 64)}
 				for i, fingerprint := range fingerprints {
-					node := SystemInstance{NodeName: fmt.Sprintf("d8-mixed-%d", i), SessionSigningKey: fingerprint, LastSeenAt: now}
-					require.NoError(t, db.Create(&node).Error)
+					seedSigningKeyReporter(t, db, fmt.Sprintf("d8-mixed-%d", i), fingerprint)
 					session := sessionRowWithFingerprint(fmt.Sprintf("d8-mixed-session-%d", i), 2201, now, fingerprint)
 					require.NoError(t, db.Create(&session).Error)
 				}
@@ -436,10 +531,13 @@ func TestRevokeStaleSigningKeyUserSessionsNeedsClusterAgreement(t *testing.T) {
 	createUserSessionTestUser(t, 2203, 1)
 	const rotatedSecret = "d8-rotated-cluster-secret"
 	const staleSecret = "d8-stale-cluster-secret"
-	var rotatedFingerprint, staleFingerprint string
-	withSessionSecret(t, rotatedSecret, func() { rotatedFingerprint = UserSessionSigningKeyFingerprint() })
-	withSessionSecret(t, staleSecret, func() { staleFingerprint = UserSessionSigningKeyFingerprint() })
-	common.NodeName = "d8-old-node"
+	previousSecret := common.SessionSecret
+	common.SessionSecret = rotatedSecret
+	rotatedFingerprint := UserSessionSigningKeyFingerprint()
+	common.SessionSecret = staleSecret
+	staleFingerprint := UserSessionSigningKeyFingerprint()
+	common.SessionSecret = previousSecret
+	common.NodeName, common.StartTime = "d8-old-node", now-3600
 	withSessionSecret(t, staleSecret, func() {
 		revoked, err := RevokeStaleUserSessions(now)
 		require.NoError(t, err)
@@ -531,7 +629,7 @@ func TestUserSessionSigningKeyLegacyRowsRequireReLogin(t *testing.T) {
 }
 
 func TestSigningKeyCleanupInvalidatesCachedActiveSession(t *testing.T) {
-	setupSigningKeyTest(t)
+	setupSigningKeyReporterTest(t)
 	useUserCacheMiniRedis(t)
 	now := common.GetTimestamp()
 	stale := sessionRowWithFingerprint("d8-cached-stale", 2205, now, strings.Repeat("f", 64))
@@ -583,7 +681,7 @@ func TestRetiredSigningKeyRejectsOldRedisSessionAndIssuance(t *testing.T) {
 }
 
 func TestSigningKeyFenceReadFailureDoesNotTrustCache(t *testing.T) {
-	setupSigningKeyTest(t)
+	setupSigningKeyReporterTest(t)
 	useUserCacheMiniRedis(t)
 	now := common.GetTimestamp()
 	session := newTestUserSession("d8-fence-db-failure", 2207, now)
@@ -596,7 +694,7 @@ func TestSigningKeyFenceReadFailureDoesNotTrustCache(t *testing.T) {
 }
 
 func TestSigningKeyHeartbeatKeepsValidSessionCacheDatabaseFree(t *testing.T) {
-	setupSigningKeyTest(t)
+	setupSigningKeyReporterTest(t)
 	useUserCacheMiniRedis(t)
 	session := newTestUserSession("d8-hot-heartbeat", 2208, common.GetTimestamp())
 	require.NoError(t, CreateUserSession(session))
@@ -617,6 +715,7 @@ func TestSigningKeyHeartbeatKeepsValidSessionCacheDatabaseFree(t *testing.T) {
 	_, err = GetUserSessionCached(session.SID)
 	assert.Error(t, err, "refresh failure cannot leave an earlier allow cached")
 	require.NoError(t, DB.Callback().Query().Remove(callback))
+	require.NoError(t, ReportSystemInstanceHeartbeat(sessionSigningKeyNodeName(), nil, common.StartTime))
 	_, err = RevokeStaleUserSessions(common.GetTimestamp())
 	require.NoError(t, err)
 	_, err = GetUserSessionCached(session.SID)
@@ -624,7 +723,7 @@ func TestSigningKeyHeartbeatKeepsValidSessionCacheDatabaseFree(t *testing.T) {
 }
 
 func TestSigningKeyHeartbeatExpiresBeforeItsReporterCanBeStale(t *testing.T) {
-	setupSigningKeyTest(t)
+	setupSigningKeyReporterTest(t)
 	useUserCacheMiniRedis(t)
 	now := common.GetTimestamp()
 	session := newTestUserSession("d8-expired-heartbeat", 2209, now)
@@ -662,7 +761,7 @@ func TestSigningKeyHeartbeatCannotAuthorizeAnotherProcessKey(t *testing.T) {
 }
 
 func TestSigningKeyStoreLifecycleResetCannotTrustOldNamespace(t *testing.T) {
-	setupSigningKeyTest(t)
+	setupSigningKeyReporterTest(t)
 	useUserCacheMiniRedis(t)
 	session := newTestUserSession("d8-restored-store", 2211, common.GetTimestamp())
 	require.NoError(t, CreateUserSession(session))
@@ -672,7 +771,10 @@ func TestSigningKeyStoreLifecycleResetCannotTrustOldNamespace(t *testing.T) {
 	require.NoError(t, DB.Migrator().DropTable(&SessionSigningKeyEpoch{}))
 	require.NoError(t, DB.AutoMigrate(&SessionSigningKeyEpoch{}))
 	_, err := GetUserSessionCached(session.SID)
-	require.NoError(t, err, "the restored store must authorize its own epoch before reading cache")
+	require.Error(t, err, "a restored store needs a new committed heartbeat; reads cannot bootstrap it")
+	require.NoError(t, ReportSystemInstanceHeartbeat(sessionSigningKeyNodeName(), nil, common.StartTime))
+	_, err = GetUserSessionCached(session.SID)
+	require.NoError(t, err, "the persisted recovery heartbeat authorizes the restored epoch")
 	assert.NotEqual(t, oldNamespace, userSessionCacheKey(session.SID))
 
 	ResetUserSessionSigningKeyState()
@@ -682,23 +784,285 @@ func TestSigningKeyStoreLifecycleResetCannotTrustOldNamespace(t *testing.T) {
 }
 
 func TestSigningKeyLeaseIsBoundedByDatabaseTime(t *testing.T) {
-	setupSigningKeyTest(t)
-	require.NoError(t, ensureUserSessionSigningKeyActive(DB))
-	var now int64
-	err := DB.Transaction(func(tx *gorm.DB) error {
-		var err error
-		now, err = sessionSigningKeyDBTime(tx)
-		return err
-	})
+	setupSigningKeyReporterTest(t)
+	now, err := sessionSigningKeyDBTime(DB)
 	require.NoError(t, err)
-	require.NoError(t, DB.Model(&SessionSigningKeyEpoch{}).Where("fingerprint = ?", UserSessionSigningKeyFingerprint()).
+	leaseID := sessionSigningKeyReadLeaseID(sessionSigningKeyNodeName(), UserSessionSigningKeyFingerprint())
+	require.NoError(t, DB.Model(&SessionSigningKeyEpoch{}).Where("fingerprint = ?", leaseID).
 		Update("lease_until", now+86400).Error)
-	InvalidateUserSessionSigningKeyLease()
+	// The reporter has ten seconds left, even though an old lease is far in
+	// the future. Neither renewal nor the local monotonic deadline may use it.
+	heartbeatAt := now - SystemInstanceStaleAfterSeconds + 10
+	require.NoError(t, DB.Model(&SystemInstance{}).Where("node_name = ?", sessionSigningKeyNodeName()).
+		Updates(map[string]any{"last_seen_at": heartbeatAt, "session_signing_key_heartbeat_at": heartbeatAt}).Error)
+	invalidateUserSessionSigningKeyLease(DB)
 	require.NoError(t, ensureUserSessionSigningKeyActive(DB))
 	var identity SessionSigningKeyEpoch
-	require.NoError(t, DB.Where("fingerprint = ?", UserSessionSigningKeyFingerprint()).Take(&identity).Error)
-	assert.LessOrEqual(t, identity.LeaseUntil, now+SystemInstanceStaleAfterSeconds+1,
-		"a future/skewed stored lease cannot defer retirement indefinitely")
+	require.NoError(t, DB.Where("fingerprint = ?", leaseID).Take(&identity).Error)
+	assert.LessOrEqual(t, identity.LeaseUntil, heartbeatAt+SystemInstanceStaleAfterSeconds,
+		"a skewed stored lease cannot outlive the node's persisted heartbeat")
+	userSessionSigningKeyLease.RLock()
+	deadline := userSessionSigningKeyLease.deadline
+	userSessionSigningKeyLease.RUnlock()
+	assert.Positive(t, time.Until(deadline))
+	assert.LessOrEqual(t, time.Until(deadline), 8*time.Second,
+		"the positive deadline uses the remaining DB lease, not a fresh fixed window")
+}
+
+func TestSigningKeyReporterOwnsAuthorityBootstrapAndRecovery(t *testing.T) {
+	setupSigningKeyTest(t)
+	useUserCacheMiniRedis(t)
+	for _, target := range []any{&SessionSigningKeyEpoch{}, &SystemInstance{}} {
+		require.NoError(t, DB.Session(&gorm.Session{AllowGlobalUpdate: true}).Delete(target).Error)
+	}
+	ResetUserSessionSigningKeyState()
+	now := common.GetTimestamp()
+	session := newTestUserSession("d8-no-self-bootstrap", 2212, now)
+	require.Error(t, CreateUserSession(session), "issuance cannot bootstrap the signing head")
+	require.Error(t, ensureUserSessionSigningKeyActive(DB), "a read cannot create authority")
+	var count int64
+	require.NoError(t, DB.Model(&SessionSigningKeyEpoch{}).Count(&count).Error)
+	assert.Zero(t, count, "failed reads leave the authority table empty")
+	require.NoError(t, DB.Model(&UserSession{}).Where("sid = ?", session.SID).Count(&count).Error)
+	assert.Zero(t, count)
+
+	const callback = "test:d8-heartbeat-lease-write-failure"
+	forced := errors.New("heartbeat lease persistence rejected")
+	require.NoError(t, DB.Callback().Update().Before("gorm:update").Register(callback, func(tx *gorm.DB) {
+		if tx.Statement.Table == "session_signing_key_epochs" {
+			if fields, ok := tx.Statement.Dest.(map[string]any); ok {
+				if _, found := fields["lease_fingerprint"]; found {
+					tx.AddError(forced)
+				}
+			}
+		}
+	}))
+	t.Cleanup(func() { assert.NoError(t, DB.Callback().Update().Remove(callback)) })
+	assert.ErrorIs(t, ReportSystemInstanceHeartbeat(sessionSigningKeyNodeName(), nil, common.StartTime), forced)
+	require.NoError(t, DB.Model(&SystemInstance{}).Count(&count).Error)
+	assert.Zero(t, count, "node report rolls back with the failed durable lease")
+	require.NoError(t, DB.Model(&SessionSigningKeyEpoch{}).Count(&count).Error)
+	assert.Zero(t, count, "head and fingerprint creation share that transaction")
+	require.NoError(t, DB.Callback().Update().Remove(callback))
+	require.Error(t, ensureUserSessionSigningKeyActive(DB), "readable storage cannot clear the failed reporter latch")
+	require.NoError(t, ReportSystemInstanceHeartbeat(sessionSigningKeyNodeName(), nil, common.StartTime))
+	require.NoError(t, CreateUserSession(session))
+
+	key := userSessionCacheKey(session.SID)
+	require.NoError(t, ReportSystemInstanceHeartbeat(sessionSigningKeyNodeName(), nil, common.StartTime))
+	assert.Equal(t, key, userSessionCacheKey(session.SID), "a healthy heartbeat preserves the signed hot cache")
+	const queryFailure = "test:d8-healthy-heartbeat-cache"
+	require.NoError(t, DB.Callback().Query().Before("gorm:query").Register(queryFailure, func(tx *gorm.DB) {
+		tx.AddError(errors.New("database reads unavailable"))
+	}))
+	t.Cleanup(func() { assert.NoError(t, DB.Callback().Query().Remove(queryFailure)) })
+	_, err := GetUserSessionCached(session.SID)
+	require.NoError(t, err, "healthy heartbeats do not force SQL on a valid signed cache")
+}
+
+func TestSigningKeyLeaseRenewalRequiresExistingFreshReporter(t *testing.T) {
+	for _, test := range []struct {
+		name   string
+		change func(*testing.T, *gorm.DB, int64, string)
+	}{
+		{name: "missing node", change: func(t *testing.T, db *gorm.DB, _ int64, _ string) {
+			require.NoError(t, db.Delete(&SystemInstance{}, "node_name = ?", sessionSigningKeyNodeName()).Error)
+		}},
+		{name: "changed key", change: func(t *testing.T, db *gorm.DB, _ int64, _ string) {
+			require.NoError(t, db.Model(&SystemInstance{}).Where("node_name = ?", sessionSigningKeyNodeName()).Update("session_signing_key", strings.Repeat("e", 64)).Error)
+		}},
+		{name: "missing durable lease", change: func(t *testing.T, db *gorm.DB, _ int64, leaseID string) {
+			require.NoError(t, db.Delete(&SessionSigningKeyEpoch{}, "fingerprint = ?", leaseID).Error)
+		}},
+		{name: "stale heartbeat", change: func(t *testing.T, db *gorm.DB, now int64, _ string) {
+			require.NoError(t, db.Model(&SystemInstance{}).Where("node_name = ?", sessionSigningKeyNodeName()).Update("session_signing_key_heartbeat_at", now-SystemInstanceStaleAfterSeconds).Error)
+		}},
+		{name: "stale node", change: func(t *testing.T, db *gorm.DB, now int64, _ string) {
+			require.NoError(t, db.Model(&SystemInstance{}).Where("node_name = ?", sessionSigningKeyNodeName()).Update("last_seen_at", now-SystemInstanceStaleAfterSeconds).Error)
+		}},
+		{name: "future heartbeat", change: func(t *testing.T, db *gorm.DB, now int64, _ string) {
+			require.NoError(t, db.Model(&SystemInstance{}).Where("node_name = ?", sessionSigningKeyNodeName()).Update("session_signing_key_heartbeat_at", now+86400).Error)
+		}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			setupSigningKeyReporterTest(t)
+			useUserCacheMiniRedis(t)
+			session := newTestUserSession("d8-renew-reporter", 2213, common.GetTimestamp())
+			require.NoError(t, CreateUserSession(session))
+			now, err := sessionSigningKeyDBTime(DB)
+			require.NoError(t, err)
+			leaseID := sessionSigningKeyReadLeaseID(sessionSigningKeyNodeName(), UserSessionSigningKeyFingerprint())
+			test.change(t, DB, now, leaseID)
+			invalidateUserSessionSigningKeyLease(DB)
+			_, err = GetUserSessionCached(session.SID)
+			require.Error(t, err, "a prior valid cache cannot bypass the reporter boundary")
+			// Restoring only readable metadata is not a successful heartbeat.
+			require.NoError(t, UpsertSystemInstance(sessionSigningKeyNodeName(), nil, common.StartTime, now))
+			_, err = GetUserSessionCached(session.SID)
+			assert.Error(t, err)
+			require.NoError(t, ReportSystemInstanceHeartbeat(sessionSigningKeyNodeName(), nil, common.StartTime))
+			_, err = GetUserSessionCached(session.SID)
+			require.NoError(t, err)
+		})
+	}
+}
+
+func TestSigningKeyExistingLeaseRenewsBetweenHeartbeats(t *testing.T) {
+	setupSigningKeyReporterTest(t)
+	useUserCacheMiniRedis(t)
+	session := newTestUserSession("d8-renew-without-gap", 2214, common.GetTimestamp())
+	require.NoError(t, CreateUserSession(session))
+	now, err := sessionSigningKeyDBTime(DB)
+	require.NoError(t, err)
+	leaseID := sessionSigningKeyReadLeaseID(sessionSigningKeyNodeName(), UserSessionSigningKeyFingerprint())
+	require.NoError(t, DB.Model(&SessionSigningKeyEpoch{}).Where("fingerprint = ?", leaseID).Update("lease_until", now).Error)
+	invalidateUserSessionSigningKeyLease(DB)
+	_, err = GetUserSessionCached(session.SID)
+	require.NoError(t, err, "a fresh reporter renews its existing lease at the heartbeat interval boundary")
+	var lease SessionSigningKeyEpoch
+	require.NoError(t, DB.Where("fingerprint = ?", leaseID).Take(&lease).Error)
+	assert.Greater(t, lease.LeaseUntil, now+2)
+	var reporter SystemInstance
+	require.NoError(t, DB.Where("node_name = ?", sessionSigningKeyNodeName()).Take(&reporter).Error)
+	assert.LessOrEqual(t, lease.LeaseUntil, reporter.SessionSigningKeyHeartbeatAt+SystemInstanceStaleAfterSeconds)
+}
+
+func TestSigningKeyFailedRenewalNeedsCommittedHeartbeat(t *testing.T) {
+	setupSigningKeyReporterTest(t)
+	useUserCacheMiniRedis(t)
+	session := newTestUserSession("d8-renew-failure-recovery", 2215, common.GetTimestamp())
+	require.NoError(t, CreateUserSession(session))
+	invalidateUserSessionSigningKeyLease(DB)
+	const callback = "test:d8-read-lease-renewal-failure"
+	forced := errors.New("durable lease renewal rejected")
+	require.NoError(t, DB.Callback().Update().Before("gorm:update").Register(callback, func(tx *gorm.DB) {
+		if tx.Statement.Table == "session_signing_key_epochs" {
+			if fields, ok := tx.Statement.Dest.(map[string]any); ok {
+				if _, found := fields["lease_until"]; found {
+					tx.AddError(forced)
+				}
+			}
+		}
+	}))
+	t.Cleanup(func() { assert.NoError(t, DB.Callback().Update().Remove(callback)) })
+	_, err := GetUserSessionCached(session.SID)
+	require.ErrorIs(t, err, forced)
+	require.NoError(t, DB.Callback().Update().Remove(callback))
+	_, err = RevokeStaleUserSessions(common.GetTimestamp())
+	require.NoError(t, err, "cleanup may succeed but does not certify heartbeat recovery")
+	_, err = GetUserSessionCached(session.SID)
+	assert.ErrorIs(t, err, ErrUserSessionInactive, "readable storage and successful cleanup cannot reset the failure latch")
+	ResetUserSessionSigningKeyState()
+	_, err = GetUserSessionCached(session.SID)
+	assert.ErrorIs(t, err, ErrUserSessionInactive, "a store reset cannot clear an observed reporter failure either")
+	original := DB
+	replacement, err := gorm.Open(original.Dialector, &gorm.Config{})
+	require.NoError(t, err)
+	replacementPool, err := replacement.DB()
+	require.NoError(t, err)
+	require.NotSame(t, original.Config.ConnPool, replacement.Config.ConnPool)
+	DB = replacement
+	t.Cleanup(func() {
+		DB = original
+		assert.NoError(t, replacementPool.Close())
+	})
+	_, err = GetUserSessionCached(session.SID)
+	assert.ErrorIs(t, err, ErrUserSessionInactive, "reopening the same store behind a new handle and pool cannot reset the failure latch")
+	assert.ErrorIs(t, CreateUserSession(newTestUserSession("d8-renew-latched-issue", 2215, common.GetTimestamp())), ErrUserSessionInactive)
+	require.NoError(t, ReportSystemInstanceHeartbeat(sessionSigningKeyNodeName(), nil, common.StartTime))
+	_, err = GetUserSessionCached(session.SID)
+	require.NoError(t, err)
+}
+
+func TestSigningKeyFailedReporterCannotSwitchToPreviouslyReportedIdentity(t *testing.T) {
+	for _, test := range []struct {
+		name    string
+		newNode bool
+		newKey  bool
+	}{
+		{name: "node only", newNode: true},
+		{name: "key only", newKey: true},
+		{name: "node and key", newNode: true, newKey: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			setupSigningKeyReporterTest(t)
+			originalNode, originalSecret := common.NodeName, common.SessionSecret
+			t.Cleanup(func() { common.NodeName, common.SessionSecret = originalNode, originalSecret })
+			targetNode, targetSecret := originalNode, originalSecret
+			if test.newNode {
+				targetNode = "d8-existing-peer"
+			}
+			if test.newKey {
+				targetSecret += "-existing-peer-key"
+			}
+			// The target already has fresh reporter and durable lease rows before
+			// the local reporter fails. Those rows cannot certify its recovery.
+			common.NodeName, common.SessionSecret = targetNode, targetSecret
+			require.NoError(t, ReportSystemInstanceHeartbeat(common.NodeName, nil, common.StartTime))
+			common.NodeName, common.SessionSecret = originalNode, originalSecret
+			require.NoError(t, ReportSystemInstanceHeartbeat(common.NodeName, nil, common.StartTime))
+			const callback = "test:d8-identity-switch-report-failure"
+			forced := errors.New("local heartbeat rejected")
+			require.NoError(t, DB.Callback().Create().Before("gorm:create").Register(callback, func(tx *gorm.DB) {
+				if tx.Statement.Table == "system_instances" {
+					tx.AddError(forced)
+				}
+			}))
+			t.Cleanup(func() { assert.NoError(t, DB.Callback().Create().Remove(callback)) })
+			require.ErrorIs(t, ReportSystemInstanceHeartbeat(common.NodeName, nil, common.StartTime), forced)
+			require.NoError(t, DB.Callback().Create().Remove(callback))
+			common.NodeName, common.SessionSecret = targetNode, targetSecret
+			session := newTestUserSession("d8-switch-must-stay-fenced", 2216, common.GetTimestamp())
+			assert.ErrorIs(t, CreateUserSession(session), ErrUserSessionInactive,
+				"issuance cannot borrow a previously reported identity after the process observed failure")
+			assert.ErrorIs(t, ensureUserSessionSigningKeyActive(DB), ErrUserSessionInactive,
+				"read renewal cannot clear the latch through a different persisted node/key")
+			ResetUserSessionSigningKeyState()
+			assert.ErrorIs(t, ensureUserSessionSigningKeyActive(DB), ErrUserSessionInactive)
+			var count int64
+			require.NoError(t, DB.Model(&UserSession{}).Where("sid = ?", session.SID).Count(&count).Error)
+			assert.Zero(t, count)
+			require.NoError(t, ReportSystemInstanceHeartbeat(common.NodeName, nil, common.StartTime))
+			require.NoError(t, CreateUserSession(session), "the current process's committed heartbeat recovers the identity")
+		})
+	}
+}
+
+func TestSigningKeySameFingerprintNodesAndChangedKeyLeases(t *testing.T) {
+	setupSigningKeyTest(t)
+	now := common.GetTimestamp()
+	fingerprint := UserSessionSigningKeyFingerprint()
+	common.NodeName = "d8-same-fp-a"
+	require.NoError(t, ReportSystemInstanceHeartbeat(common.NodeName, nil, common.StartTime))
+	aLeaseID := sessionSigningKeyReadLeaseID(common.NodeName, fingerprint)
+	require.NoError(t, ensureUserSessionSigningKeyActive(DB))
+	common.NodeName = "d8-same-fp-b"
+	require.NoError(t, ReportSystemInstanceHeartbeat(common.NodeName, nil, common.StartTime))
+	bLeaseID := sessionSigningKeyReadLeaseID(common.NodeName, fingerprint)
+	require.NotEqual(t, aLeaseID, bLeaseID)
+	require.NoError(t, ensureUserSessionSigningKeyActive(DB))
+	_, err := RevokeStaleUserSessions(now)
+	require.NoError(t, err)
+	for _, leaseID := range []string{aLeaseID, bLeaseID} {
+		var lease SessionSigningKeyEpoch
+		require.NoError(t, DB.Where("fingerprint = ?", leaseID).Take(&lease).Error)
+		assert.Empty(t, lease.RetiredReason, "same-fingerprint sibling leases remain renewable")
+	}
+	common.NodeName = "d8-same-fp-a"
+	require.NoError(t, ensureUserSessionSigningKeyActive(DB))
+	var prior SessionSigningKeyEpoch
+	require.NoError(t, DB.Where("fingerprint = ?", aLeaseID).Take(&prior).Error)
+	oldSecret := common.SessionSecret
+	common.SessionSecret = oldSecret + "-rotated"
+	t.Cleanup(func() { common.SessionSecret = oldSecret })
+	require.NoError(t, ReportSystemInstanceHeartbeat(common.NodeName, nil, common.StartTime))
+	require.NoError(t, ensureUserSessionSigningKeyActive(DB))
+	var unchanged SessionSigningKeyEpoch
+	require.NoError(t, DB.Where("fingerprint = ?", aLeaseID).Take(&unchanged).Error)
+	assert.Equal(t, prior, unchanged, "a different key gets a different node+fingerprint lease, never relabels the old one")
+	common.SessionSecret = oldSecret
+	invalidateUserSessionSigningKeyLease(DB)
+	assert.Error(t, ensureUserSessionSigningKeyActive(DB), "the old lease cannot authorize a node now reporting a different key")
 }
 
 func TestSigningKeyReadDoesNotBootstrapMissingReporter(t *testing.T) {
@@ -717,7 +1081,6 @@ func TestSigningKeyReadDoesNotBootstrapMissingReporter(t *testing.T) {
 	require.NoError(t, DB.Model(&SessionSigningKeyEpoch{}).Where("fingerprint <> ?", sessionSigningKeyHead).Count(&identities).Error)
 	assert.Zero(t, identities, "a read cannot create an authorized signing-key identity")
 }
-
 // legacyUserSessionWithoutSigningKey is the released user_sessions schema. It
 // exists only to prove the additive column migrates an existing table.
 type legacyUserSessionWithoutSigningKey struct {
@@ -855,8 +1218,12 @@ func resetSessionSigningKeyTables(t *testing.T, db *gorm.DB, upgrade bool) func(
 		}
 		require.NoError(t, db.Create(&legacy).Error)
 	}
+	ResetUserSessionSigningKeyState()
 	require.NoError(t, db.AutoMigrate(&UserSession{}, &SystemInstance{}, &SessionSigningKeyEpoch{}))
 	require.NoError(t, db.AutoMigrate(&UserSession{}, &SystemInstance{}, &SessionSigningKeyEpoch{}), "migration must be idempotent")
+	require.True(t, db.Migrator().HasColumn(&SystemInstance{}, "session_signing_key_heartbeat_at"))
+	require.True(t, db.Migrator().HasColumn(&SessionSigningKeyEpoch{}, "lease_fingerprint"))
+	require.True(t, db.Migrator().HasColumn(&SessionSigningKeyEpoch{}, "lease_node_name"))
 	require.True(t, db.Migrator().HasColumn(&UserSession{}, "signing_key"))
 	require.True(t, db.Migrator().HasColumn(&SystemInstance{}, "session_signing_key"))
 	if upgrade {

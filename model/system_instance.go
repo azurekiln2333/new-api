@@ -1,6 +1,9 @@
 package model
 
 import (
+	"errors"
+	"strings"
+
 	"github.com/QuantumNous/new-api/common"
 
 	"gorm.io/gorm"
@@ -22,8 +25,9 @@ type SystemInstance struct {
 	CreatedAt  int64  `json:"created_at" gorm:"bigint;index"`
 	UpdatedAt  int64  `json:"updated_at" gorm:"bigint;index"`
 
-	// SessionSigningKey identifies this process's actual key without exposing it.
-	SessionSigningKey string `json:"-" gorm:"type:varchar(64);column:session_signing_key"`
+	// SessionSigningKey and its timestamp are written only by the durable auth heartbeat.
+	SessionSigningKey            string `json:"-" gorm:"type:varchar(64);column:session_signing_key"`
+	SessionSigningKeyHeartbeatAt int64  `json:"-" gorm:"type:bigint;not null;default:0;column:session_signing_key_heartbeat_at"`
 }
 
 type SystemInstanceResponse struct {
@@ -51,27 +55,107 @@ func UpsertSystemInstance(nodeName string, info any, startedAt int64, lastSeenAt
 	if err != nil {
 		return err
 	}
-	if lastSeenAt == 0 {
+	if lastSeenAt <= 0 {
 		lastSeenAt = common.GetTimestamp()
 	}
 	instance := &SystemInstance{
-		NodeName:          nodeName,
-		Info:              infoText,
-		StartedAt:         startedAt,
-		LastSeenAt:        lastSeenAt,
-		UpdatedAt:         lastSeenAt,
-		SessionSigningKey: UserSessionSigningKeyFingerprint(),
+		NodeName: nodeName, Info: infoText, StartedAt: startedAt,
+		LastSeenAt: lastSeenAt, UpdatedAt: lastSeenAt,
 	}
 	return DB.Clauses(clause.OnConflict{
-		Columns: []clause.Column{{Name: "node_name"}},
-		DoUpdates: clause.AssignmentColumns([]string{
-			"info",
-			"started_at",
-			"last_seen_at",
-			"updated_at",
-			"session_signing_key",
-		}),
+		Columns:   []clause.Column{{Name: "node_name"}},
+		DoUpdates: clause.AssignmentColumns([]string{"info", "started_at", "last_seen_at", "updated_at"}),
 	}).Create(instance).Error
+}
+
+// ReportSystemInstanceHeartbeat is the authentication-authority heartbeat.
+// Unlike the general status upsert, its freshness is assigned by database time
+// and committed with the current node/key identity under the signing-key head.
+func ReportSystemInstanceHeartbeat(nodeName string, info any, startedAt int64) error {
+	nodeName = strings.TrimSpace(nodeName)
+	if DB == nil || nodeName == "" || startedAt <= 0 {
+		InvalidateUserSessionSigningKeyLease()
+		return ErrUserSessionInvalid
+	}
+	infoText, err := marshalSystemInstanceInfo(info)
+	if err != nil {
+		InvalidateUserSessionSigningKeyLease()
+		return err
+	}
+	fingerprint := UserSessionSigningKeyFingerprint()
+	store := DB
+	userSessionSigningKeyLease.RLock()
+	revision := userSessionSigningKeyLease.revision
+	userSessionSigningKeyLease.RUnlock()
+	err = store.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&SessionSigningKeyEpoch{
+			Fingerprint: sessionSigningKeyHead,
+		}).Error; err != nil {
+			return err
+		}
+		if _, err := lockSessionSigningKeyEpoch(tx); err != nil {
+			return err
+		}
+		now, err := sessionSigningKeyDBTime(tx)
+		if err != nil {
+			return err
+		}
+		root, err := loadSessionSigningKeyEpoch(tx, fingerprint, now)
+		if err != nil {
+			return err
+		}
+		if root.RetiredAt != 0 || root.RetiredReason != "" {
+			return ErrUserSessionInactive
+		}
+		var prior SystemInstance
+		err = tx.Where("node_name = ?", nodeName).Take(&prior).Error
+		if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+			return err
+		}
+		if err == nil && prior.StartedAt > startedAt {
+			return ErrUserSessionInactive
+		}
+		instance := &SystemInstance{
+			NodeName: nodeName, Info: infoText, StartedAt: startedAt,
+			LastSeenAt: now, UpdatedAt: now, SessionSigningKey: fingerprint,
+			SessionSigningKeyHeartbeatAt: now,
+		}
+		if err := tx.Clauses(clause.OnConflict{
+			Columns: []clause.Column{{Name: "node_name"}},
+			DoUpdates: clause.AssignmentColumns([]string{
+				"info", "started_at", "last_seen_at", "updated_at", "session_signing_key", "session_signing_key_heartbeat_at",
+			}),
+		}).Create(instance).Error; err != nil {
+			return err
+		}
+		leaseID := sessionSigningKeyReadLeaseID(nodeName, fingerprint)
+		leaseRow, err := sessionSigningKeyIdentity(tx, leaseID, true)
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			leaseRow = &SessionSigningKeyEpoch{Fingerprint: leaseID, Epoch: common.GetUUID(), IntroducedAt: now}
+			err = tx.Create(leaseRow).Error
+		}
+		if err != nil {
+			return err
+		}
+		if leaseRow.RetiredAt != 0 || leaseRow.RetiredReason != "" ||
+			leaseRow.LeaseFingerprint != "" && leaseRow.LeaseFingerprint != fingerprint ||
+			leaseRow.LeaseNodeName != "" && leaseRow.LeaseNodeName != nodeName {
+			return ErrUserSessionInactive
+		}
+		return tx.Model(leaseRow).Updates(map[string]any{
+			"lease_fingerprint": fingerprint,
+			"lease_node_name":   nodeName,
+			"lease_until":       min(now+userSessionSigningKeyLeaseSeconds, now+SystemInstanceStaleAfterSeconds),
+		}).Error
+	})
+	if err != nil {
+		if nodeName == sessionSigningKeyNodeName() {
+			InvalidateUserSessionSigningKeyLease()
+		}
+		return err
+	}
+	sessionSigningKeyReporterRecovered(store, nodeName, fingerprint, revision)
+	return nil
 }
 
 func ListSystemInstances() ([]*SystemInstance, error) {

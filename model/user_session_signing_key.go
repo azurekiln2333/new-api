@@ -5,13 +5,13 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"os"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"gorm.io/gorm"
-	"gorm.io/gorm/clause"
 )
 
 const (
@@ -27,9 +27,12 @@ var userSessionSigningKeyLease struct {
 	revision    uint64
 	store       *gorm.DB
 	pool        gorm.ConnPool
+	nodeName    string
+	failed      bool
 	fingerprint string
 	epoch       string
 	deadline    time.Time
+	generation  uint64
 }
 
 const userSessionSigningKeyLeaseSeconds int64 = 30
@@ -65,10 +68,15 @@ func ensureUserSessionSigningKeyActive(store *gorm.DB) error {
 		return ErrUserSessionInactive
 	}
 	fingerprint := UserSessionSigningKeyFingerprint()
+	nodeName := sessionSigningKeyNodeName()
 	lease := &userSessionSigningKeyLease
 	lease.RLock()
-	valid := lease.store == store && lease.pool == store.Config.ConnPool && lease.fingerprint == fingerprint && lease.epoch != "" && time.Now().Before(lease.deadline)
+	failed := lease.failed
+	valid := !failed && lease.store == store && lease.pool == store.Config.ConnPool && lease.nodeName == nodeName && lease.fingerprint == fingerprint && lease.epoch != "" && time.Now().Before(lease.deadline)
 	lease.RUnlock()
+	if failed {
+		return ErrUserSessionInactive
+	}
 	if valid {
 		return nil
 	}
@@ -77,14 +85,19 @@ func ensureUserSessionSigningKeyActive(store *gorm.DB) error {
 	lease.renew.Lock()
 	defer lease.renew.Unlock()
 	lease.RLock()
-	valid = lease.store == store && lease.pool == store.Config.ConnPool && lease.fingerprint == fingerprint && lease.epoch != "" && time.Now().Before(lease.deadline)
+	failed = lease.failed
+	valid = !failed && lease.store == store && lease.pool == store.Config.ConnPool && lease.nodeName == nodeName && lease.fingerprint == fingerprint && lease.epoch != "" && time.Now().Before(lease.deadline)
 	revision := lease.revision
 	lease.RUnlock()
+	if failed {
+		return ErrUserSessionInactive
+	}
 	if valid {
 		return nil
 	}
 	started := time.Now()
 	var identity *SessionSigningKeyEpoch
+	var remaining int64
 	err := store.Transaction(func(tx *gorm.DB) error {
 		if _, err := lockSessionSigningKeyEpoch(tx); err != nil {
 			return err
@@ -93,23 +106,44 @@ func ensureUserSessionSigningKeyActive(store *gorm.DB) error {
 		if err != nil {
 			return err
 		}
-		identity, err = loadSessionSigningKeyEpoch(tx, fingerprint, now)
+		root, err := sessionSigningKeyIdentity(tx, fingerprint, true)
 		if err != nil {
 			return err
 		}
-		if identity.RetiredAt != 0 || identity.RetiredReason != "" {
+		if root.RetiredAt != 0 || root.RetiredReason != "" {
 			return ErrUserSessionInactive
 		}
-		identity.LeaseUntil = min(max(identity.LeaseUntil, now+userSessionSigningKeyLeaseSeconds), now+SystemInstanceStaleAfterSeconds)
-		return tx.Model(identity).Update("lease_until", identity.LeaseUntil).Error
+		reporter, err := sessionSigningKeyReporter(tx, nodeName, fingerprint, now)
+		if err != nil {
+			return err
+		}
+		heartbeatAt := reporter.SessionSigningKeyHeartbeatAt
+		leaseID := sessionSigningKeyReadLeaseID(nodeName, fingerprint)
+		leaseIdentity, err := sessionSigningKeyIdentity(tx, leaseID, true)
+		if err != nil {
+			return err
+		}
+		if leaseIdentity.RetiredAt != 0 || leaseIdentity.RetiredReason != "" ||
+			leaseIdentity.LeaseFingerprint != fingerprint || leaseIdentity.LeaseNodeName != nodeName {
+			return ErrUserSessionInactive
+		}
+		leaseUntil := min(now+userSessionSigningKeyLeaseSeconds, heartbeatAt+SystemInstanceStaleAfterSeconds, reporter.LastSeenAt+SystemInstanceStaleAfterSeconds)
+		if err := tx.Model(leaseIdentity).Update("lease_until", leaseUntil).Error; err != nil {
+			return err
+		}
+		remaining = leaseUntil - now
+		identity = root
+		return nil
 	})
 	if err != nil {
+		invalidateUserSessionSigningKeyReporter(store, nodeName, fingerprint)
 		return err
 	}
 	// Two seconds cover DB timestamp granularity. Do not derive this duration
 	// from an older lease extended by a different node.
-	deadline := started.Add(time.Duration(userSessionSigningKeyLeaseSeconds-2) * time.Second)
+	deadline := started.Add(time.Duration(max(remaining-2, 0)) * time.Second)
 	if !time.Now().Before(deadline) {
+		invalidateUserSessionSigningKeyReporter(store, nodeName, fingerprint)
 		return ErrUserSessionInactive
 	}
 	lease.Lock()
@@ -117,7 +151,7 @@ func ensureUserSessionSigningKeyActive(store *gorm.DB) error {
 	if lease.revision != revision {
 		return ErrUserSessionInactive
 	}
-	lease.store, lease.pool, lease.fingerprint, lease.epoch, lease.deadline = store, store.Config.ConnPool, fingerprint, identity.Epoch, deadline
+	lease.store, lease.pool, lease.nodeName, lease.fingerprint, lease.epoch, lease.deadline = store, store.Config.ConnPool, nodeName, fingerprint, identity.Epoch, deadline
 	return nil
 }
 
@@ -127,20 +161,104 @@ func invalidateUserSessionSigningKeyLease(store *gorm.DB) {
 	userSessionSigningKeyLease.Lock()
 	defer userSessionSigningKeyLease.Unlock()
 	userSessionSigningKeyLease.revision++
+	userSessionSigningKeyLease.generation++
 	if userSessionSigningKeyLease.store == store {
 		userSessionSigningKeyLease.deadline = time.Time{}
 	}
 }
 
 // InvalidateUserSessionSigningKeyLease is the heartbeat failure boundary. A failed
-// report cannot retain a previously granted local allow lease.
+// report cannot retain a previously granted local allow lease. The failure is
+// process-wide: switching node/key identity or the SQL pool is not recovery.
 func InvalidateUserSessionSigningKeyLease() {
-	invalidateUserSessionSigningKeyLease(DB)
+	invalidateUserSessionSigningKeyReporter(DB, sessionSigningKeyNodeName(), UserSessionSigningKeyFingerprint())
+}
+
+func invalidateUserSessionSigningKeyReporter(store *gorm.DB, nodeName, fingerprint string) {
+	lease := &userSessionSigningKeyLease
+	lease.Lock()
+	defer lease.Unlock()
+	lease.revision++
+	lease.store, lease.nodeName, lease.fingerprint = store, nodeName, fingerprint
+	lease.pool = nil
+	if store != nil {
+		lease.pool = store.Config.ConnPool
+	}
+	lease.failed = true
+	lease.generation++
+	lease.deadline = time.Time{}
+}
+
+// sessionSigningKeyNodeName uses the same fallback as the instance reporter.
+func sessionSigningKeyNodeName() string {
+	if name := strings.TrimSpace(common.GetNodeIdentity().Name); name != "" {
+		return name
+	}
+	name, _ := os.Hostname()
+	return strings.TrimSpace(name)
+}
+
+func sessionSigningKeyIdentity(tx *gorm.DB, fingerprint string, lock bool) (*SessionSigningKeyEpoch, error) {
+	var identity SessionSigningKeyEpoch
+	query := tx
+	if lock {
+		query = lockForUpdate(query)
+	}
+	if err := query.Where("fingerprint = ?", fingerprint).Take(&identity).Error; err != nil {
+		return nil, err
+	}
+	return &identity, nil
+}
+
+func sessionSigningKeyReporter(tx *gorm.DB, nodeName, fingerprint string, now int64) (*SystemInstance, error) {
+	var reporter SystemInstance
+	err := lockForUpdate(tx).Where("node_name = ? AND session_signing_key = ?", nodeName, fingerprint).Take(&reporter).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, ErrUserSessionInactive
+	}
+	if err != nil {
+		return nil, err
+	}
+	if reporter.SessionSigningKeyHeartbeatAt <= 0 || reporter.SessionSigningKeyHeartbeatAt > now ||
+		reporter.SessionSigningKeyHeartbeatAt+SystemInstanceStaleAfterSeconds <= now ||
+		reporter.LastSeenAt > now || reporter.LastSeenAt+SystemInstanceStaleAfterSeconds <= now {
+		return nil, ErrUserSessionInactive
+	}
+	return &reporter, nil
+}
+
+func sessionSigningKeyReadLeaseID(nodeName, fingerprint string) string {
+	digest := sha256.Sum256([]byte("session-key-read-lease-v1\x00" + nodeName + "\x00" + fingerprint))
+	return hex.EncodeToString(digest[:])
+}
+
+// sessionSigningKeyReporterRecovered runs only after the matching durable
+// heartbeat commits. A normal heartbeat preserves the hot cache namespace;
+// recovery invalidates it, and cannot erase a concurrent failure observation.
+func sessionSigningKeyReporterRecovered(store *gorm.DB, nodeName, fingerprint string, revision uint64) {
+	if store != DB || nodeName != sessionSigningKeyNodeName() || fingerprint != UserSessionSigningKeyFingerprint() {
+		return
+	}
+	lease := &userSessionSigningKeyLease
+	lease.Lock()
+	defer lease.Unlock()
+	if lease.revision != revision {
+		return
+	}
+	if lease.store == store && lease.pool == store.Config.ConnPool && lease.nodeName == nodeName && lease.fingerprint == fingerprint && !lease.failed {
+		return
+	}
+	lease.revision++
+	lease.store, lease.pool, lease.nodeName, lease.fingerprint = store, store.Config.ConnPool, nodeName, fingerprint
+	lease.failed = false
+	lease.generation++
+	lease.deadline = time.Time{}
 }
 
 // ResetUserSessionSigningKeyState is the primary-store lifecycle boundary. Call
 // before reopening/restoring a store, including a restore behind the same pool.
-// It invalidates in-flight renewals and discards the old cache namespace.
+// It invalidates in-flight renewals and discards the old cache namespace, but
+// preserves an observed reporter failure until a committed heartbeat recovers it.
 func ResetUserSessionSigningKeyState() {
 	userSessionSigningKeyLease.Lock()
 	defer userSessionSigningKeyLease.Unlock()
@@ -148,6 +266,11 @@ func ResetUserSessionSigningKeyState() {
 	userSessionSigningKeyLease.store = nil
 	userSessionSigningKeyLease.pool = nil
 	userSessionSigningKeyLease.epoch = ""
+	if !userSessionSigningKeyLease.failed {
+		userSessionSigningKeyLease.nodeName = ""
+		userSessionSigningKeyLease.fingerprint = ""
+	}
+	userSessionSigningKeyLease.generation++
 	userSessionSigningKeyLease.deadline = time.Time{}
 }
 
@@ -171,28 +294,18 @@ func RevokeStaleUserSessions(now int64) (int64, error) {
 	if DB == nil {
 		return 0, errors.New("database is not initialized")
 	}
-	nodeName := strings.TrimSpace(common.NodeName)
+	nodeName := sessionSigningKeyNodeName()
 	if nodeName == "" {
-		nodeName = common.GetNodeIdentity().Name
-	}
-	if nodeName == "" {
-		return 0, errors.New("session signing-key cleanup requires a node identity")
+		InvalidateUserSessionSigningKeyLease()
+		return 0, ErrUserSessionInactive
 	}
 	store := DB
-	invalidateUserSessionSigningKeyLease(store)
-	total, err := revokeStaleUserSessionsForKey(store, UserSessionSigningKeyFingerprint(), nodeName, now)
+	fingerprint := UserSessionSigningKeyFingerprint()
+	total, err := revokeStaleUserSessionsForKey(store, fingerprint, nodeName, now)
 	if err != nil {
-		invalidateUserSessionSigningKeyLease(store)
-		return 0, err
+		invalidateUserSessionSigningKeyReporter(store, nodeName, fingerprint)
 	}
-	if err := ensureUserSessionSigningKeyActive(store); err != nil {
-		invalidateUserSessionSigningKeyLease(store)
-		if errors.Is(err, ErrUserSessionInactive) {
-			return total, nil
-		}
-		return total, err
-	}
-	return total, nil
+	return total, err
 }
 
 // revokeStaleUserSessionsForKey serializes the authority decision and every
@@ -210,45 +323,34 @@ func revokeStaleUserSessionsForKey(store *gorm.DB, fingerprint, nodeName string,
 		if err != nil {
 			return err
 		}
-		dbNow, err := sessionSigningKeyDBTime(tx)
-		if err != nil {
-			return err
-		}
-		identity, err := loadSessionSigningKeyEpoch(tx, fingerprint, dbNow)
+		identity, err := sessionSigningKeyIdentity(tx, fingerprint, true)
 		if err != nil {
 			return err
 		}
 		if identity.RetiredAt != 0 || identity.RetiredReason != "" {
 			return nil
 		}
-		if err := tx.Clauses(clause.OnConflict{
-			Columns:   []clause.Column{{Name: "node_name"}},
-			DoUpdates: clause.AssignmentColumns([]string{"session_signing_key", "last_seen_at"}),
-		}).Create(&SystemInstance{
-			NodeName: nodeName, SessionSigningKey: fingerprint, StartedAt: common.StartTime,
-			LastSeenAt: dbNow, CreatedAt: dbNow, UpdatedAt: dbNow,
-		}).Error; err != nil {
+		dbNow, err := sessionSigningKeyDBTime(tx)
+		if err != nil {
+			return err
+		}
+		if _, err := sessionSigningKeyReporter(tx, nodeName, fingerprint, dbNow); err != nil {
 			return err
 		}
 		var conflicting int64
 		inactiveKeys := tx.Model(&SessionSigningKeyEpoch{}).Select("fingerprint").Where("retired_reason <> ?", "")
-		if err := tx.Model(&SystemInstance{}).Where(
-			"node_name <> ? AND last_seen_at >= ? AND (session_signing_key IS NULL OR session_signing_key = '' OR session_signing_key <> ?)",
-			nodeName, dbNow-SystemInstanceStaleAfterSeconds, fingerprint,
-		).Where("(session_signing_key IS NULL OR session_signing_key NOT IN (?))", inactiveKeys).Count(&conflicting).Error; err != nil {
+		if err := tx.Model(&SystemInstance{}).
+			Where("node_name <> ? AND last_seen_at > ? AND (session_signing_key IS NULL OR session_signing_key = '' OR session_signing_key <> ?)", nodeName, dbNow-SystemInstanceStaleAfterSeconds, fingerprint).
+			Where("(session_signing_key IS NULL OR session_signing_key NOT IN (?))", inactiveKeys).
+			Count(&conflicting).Error; err != nil {
 			return err
 		}
 		if conflicting != 0 {
 			return nil
 		}
 		if err := claimSessionSigningKeyEpoch(tx, head, fingerprint, dbNow); err != nil {
-			if errors.Is(err, errSessionSigningKeyRetired) {
-				return nil
-			}
 			return err
 		}
-		// The retiring fence is already durable even when this pass must wait.
-		// No old process can renew its lease and postpone retirement forever.
 		var outstanding int64
 		if err := tx.Model(&SessionSigningKeyEpoch{}).
 			Where("retired_at = ? AND retired_reason = ? AND lease_until > ?", 0, "retiring", dbNow).

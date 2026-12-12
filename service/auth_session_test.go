@@ -7,10 +7,12 @@ import (
 	"fmt"
 	"os"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/internal/testutil"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/alicebob/miniredis/v2"
 	"github.com/gin-gonic/gin"
@@ -42,6 +44,7 @@ func setupAuthSessionTestDB(t *testing.T) *model.User {
 	common.UserSessionIssuanceWindowSeconds = int64(common.DefaultUserSessionIssuanceWindowSeconds)
 	common.UserSessionRevokedRetentionDays = common.DefaultUserSessionRevokedRetentionDays
 	common.UserSessionHourlyAlertThreshold = common.DefaultUserSessionHourlyAlertThreshold
+	testutil.PrepareSessionSigningKey(t, db)
 	t.Cleanup(func() {
 		model.DB = previousDB
 		common.RedisEnabled = previousRedis
@@ -65,14 +68,111 @@ func setupAuthSessionTestDB(t *testing.T) *model.User {
 }
 
 type independentAuthSessionRedisFixture struct {
-	serverB       *miniredis.Miniredis
-	clientA       *redis.Client
-	clientB       *redis.Client
-	database      *gorm.DB
-	userID        int
-	userKey       string
-	sessionKey    string
-	sessionSecret string
+	serverB    *miniredis.Miniredis
+	clientA    *redis.Client
+	clientB    *redis.Client
+	database   *gorm.DB
+	userID     int
+	userKey    string
+	sessionKey string
+	// sessionKeys records every auth:session key the production cache writer
+	// actually addressed, keyed by the session identifier its EVAL payload
+	// carried and kept in observation order. Tests read it instead of
+	// recomputing the production cache identity, which is a keyed digest over
+	// the live signing-key epoch: a key can legitimately change when the epoch
+	// advances, so every observed key is retained for exact cleanup.
+	sessionKeys map[string][]string
+	// sessionKeysMu guards sessionKeys: both fixture clients share the map and
+	// are written from the goroutine the cache call runs on, while the test and
+	// its cleanup goroutine read it.
+	sessionKeysMu *sync.Mutex
+}
+
+// authSessionCacheKeyHook observes the exact session hash key the production
+// writer used. The cache identity is an HMAC over the live signing-key epoch,
+// so a fixture must never recompute it: a copied v1 formula addresses a key the
+// application never writes, and a copied v2 formula duplicates production
+// keying material in a test.
+type authSessionCacheKeyHook struct {
+	sessionKeys map[string][]string
+	mu          *sync.Mutex
+}
+
+func (hook authSessionCacheKeyHook) record(cmd redis.Cmder) {
+	args := cmd.Args()
+	// writeUserSessionCache issues EVAL <script> 1 <key> <sid> <userID> ...
+	if len(args) < 5 || cmd.Name() != "eval" {
+		return
+	}
+	key, ok := args[3].(string)
+	if !ok || !strings.HasPrefix(key, "auth:session:") {
+		return
+	}
+	sid, ok := args[4].(string)
+	if !ok || sid == "" {
+		return
+	}
+	hook.mu.Lock()
+	defer hook.mu.Unlock()
+	observed := hook.sessionKeys[sid]
+	for _, existing := range observed {
+		if existing == key {
+			return
+		}
+	}
+	hook.sessionKeys[sid] = append(observed, key)
+}
+
+func (hook authSessionCacheKeyHook) BeforeProcess(ctx context.Context, cmd redis.Cmder) (context.Context, error) {
+	hook.record(cmd)
+	return ctx, nil
+}
+
+func (authSessionCacheKeyHook) AfterProcess(context.Context, redis.Cmder) error { return nil }
+
+func (hook authSessionCacheKeyHook) BeforeProcessPipeline(ctx context.Context, cmds []redis.Cmder) (context.Context, error) {
+	for _, cmd := range cmds {
+		hook.record(cmd)
+	}
+	return ctx, nil
+}
+
+func (authSessionCacheKeyHook) AfterProcessPipeline(context.Context, []redis.Cmder) error { return nil }
+
+// observeSessionCacheKeys installs the exact-key recorder on a fixture client.
+func observeSessionCacheKeys(client *redis.Client, fixture *independentAuthSessionRedisFixture) {
+	client.AddHook(authSessionCacheKeyHook{sessionKeys: fixture.sessionKeys, mu: fixture.sessionKeysMu})
+}
+
+// observedSessionCacheKeys returns a stable copy of the recorded identities.
+func (fixture *independentAuthSessionRedisFixture) observedSessionCacheKeys() []string {
+	fixture.sessionKeysMu.Lock()
+	defer fixture.sessionKeysMu.Unlock()
+	keys := make([]string, 0, len(fixture.sessionKeys))
+	for _, observed := range fixture.sessionKeys {
+		keys = append(keys, observed...)
+	}
+	return keys
+}
+
+// observedSessionCacheKeysOf returns a stable copy of one session's identities.
+func (fixture *independentAuthSessionRedisFixture) observedSessionCacheKeysOf(sid string) []string {
+	fixture.sessionKeysMu.Lock()
+	defer fixture.sessionKeysMu.Unlock()
+	return append([]string{}, fixture.sessionKeys[sid]...)
+}
+
+// sessionCacheKeyOf returns the identity production wrote when this session was
+// first cached and fails loudly when the fixture never observed a write, so an
+// assertion can never silently inspect a key the application does not use. The
+// first identity is the one the session was created under: if the signing-key
+// epoch later advanced, the new key is a different identity and an assertion
+// must keep following the original one instead of silently adopting the new.
+func (fixture *independentAuthSessionRedisFixture) sessionCacheKeyOf(t *testing.T, sid string) string {
+	t.Helper()
+	observed := fixture.observedSessionCacheKeysOf(sid)
+	require.NotEmpty(t, observed, "the fixture must observe the production session cache key for %q", sid)
+	return observed[0]
 }
 
 func useIndependentAuthSessionRedis(t *testing.T, userID int, backend string) *independentAuthSessionRedisFixture {
@@ -85,7 +185,8 @@ func useIndependentAuthSessionRedis(t *testing.T, userID int, backend string) *i
 	previousRDB := common.RDB
 	previousSyncFrequency := common.SyncFrequency
 	fixture := &independentAuthSessionRedisFixture{
-		database: model.DB, userID: userID, userKey: fmt.Sprintf("user:%d", userID), sessionSecret: common.SessionSecret,
+		database: model.DB, userID: userID, userKey: fmt.Sprintf("user:%d", userID),
+		sessionKeys: map[string][]string{}, sessionKeysMu: &sync.Mutex{},
 	}
 	if backend == "real" {
 		// Different logical databases model independent node caches, not two
@@ -112,16 +213,17 @@ func useIndependentAuthSessionRedis(t *testing.T, userID int, backend string) *i
 		if fixture.sessionKey != "" {
 			keys = append(keys, fixture.sessionKey)
 		}
-		// The SQL fixture also identifies a session published before token
-		// issuance failed, so a fatal assertion cannot leave its cache behind.
+		// Remove exactly the keys this fixture observed, plus any session the SQL
+		// fixture published before token issuance failed, so a fatal assertion
+		// cannot leave a cache entry behind. Only recorded keys are deleted: no
+		// SCAN, KEYS, wildcard or recomputed identity is ever used.
+		keys = append(keys, fixture.observedSessionCacheKeys()...)
 		var sessions []model.UserSession
 		if err := fixture.database.WithContext(ctx).Model(&model.UserSession{}).Select("sid").Where("user_id = ?", fixture.userID).Find(&sessions).Error; err != nil {
 			assert.NoError(t, err)
 		} else {
 			for _, session := range sessions {
-				keys = append(keys, "auth:session:"+common.GenerateHMACWithKey(
-					[]byte("user-session-cache-v1:"+fixture.sessionSecret), session.SID,
-				))
+				keys = append(keys, fixture.observedSessionCacheKeysOf(session.SID)...)
 			}
 		}
 		for _, client := range []*redis.Client{fixture.clientA, fixture.clientB} {
@@ -155,6 +257,8 @@ func useIndependentAuthSessionRedis(t *testing.T, userID int, backend string) *i
 	if backend == "real" {
 		common.SyncFrequency = 60
 	}
+	observeSessionCacheKeys(fixture.clientA, fixture)
+	observeSessionCacheKeys(fixture.clientB, fixture)
 	common.RDB = fixture.clientA
 	return fixture
 }
@@ -629,7 +733,7 @@ func TestIndependentRedisSessionRevokeConvergesAfterCacheTTL(t *testing.T) {
 			common.RDB = fixture.clientA
 			bundle, err := CreateLoginSession(user.Id, "password", "127.0.0.1", "node-a")
 			require.NoError(t, err)
-			fixture.sessionKey = "auth:session:" + common.GenerateHMACWithKey([]byte("user-session-cache-v1:"+common.SessionSecret), bundle.Session.SID)
+			fixture.sessionKey = fixture.sessionCacheKeyOf(t, bundle.Session.SID)
 			identity, err := ParseAccessToken(bundle.AccessToken)
 			require.NoError(t, err)
 
@@ -664,7 +768,7 @@ func TestIndependentRedisAuthVersionAdvanceConvergesAfterCacheTTL(t *testing.T) 
 			common.RDB = fixture.clientA
 			bundle, err := CreateLoginSession(user.Id, "password", "127.0.0.1", "node-a")
 			require.NoError(t, err)
-			fixture.sessionKey = "auth:session:" + common.GenerateHMACWithKey([]byte("user-session-cache-v1:"+common.SessionSecret), bundle.Session.SID)
+			fixture.sessionKey = fixture.sessionCacheKeyOf(t, bundle.Session.SID)
 			oldIdentity, err := ParseAccessToken(bundle.AccessToken)
 			require.NoError(t, err)
 

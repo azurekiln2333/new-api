@@ -85,9 +85,8 @@ type SystemInstanceStorageMetrics struct {
 
 func StartSystemInstanceReporter() {
 	systemInstanceReporterOnce.Do(func() {
+		reportSystemInstanceWithLog()
 		gopool.Go(func() {
-			reportSystemInstanceWithLog()
-
 			ticker := time.NewTicker(systemInstanceReportInterval)
 			defer ticker.Stop()
 			for range ticker.C {
@@ -159,7 +158,7 @@ func ReportCurrentSystemInstance() error {
 		},
 		Sync: NodeSyncStates(),
 	}
-	return model.UpsertSystemInstance(identity.Name, info, common.StartTime, common.GetTimestamp())
+	return model.ReportSystemInstanceHeartbeat(identity.Name, info, common.StartTime)
 }
 
 func reportSystemInstanceWithLog() {

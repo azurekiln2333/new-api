@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/internal/testutil"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/router"
 	"github.com/QuantumNous/new-api/service"
@@ -67,6 +68,7 @@ func setupAnnouncementAPI(t *testing.T) announcementAPIFixture {
 	common.SetMainDatabaseType(common.DatabaseTypeSQLite)
 	common.RedisEnabled = false
 	common.SessionSecret = "announcement-api-fixture-signing-key"
+	testutil.PrepareSessionSigningKey(t, db)
 	common.GlobalApiRateLimitEnable, common.CriticalRateLimitEnable = false, false
 	gin.SetMode(gin.TestMode)
 	publishTestAnnouncements(true, `[{"id":101,"content":"Maintenance","publishDate":"2026-12-01T00:00:00Z"},{"id":102,"content":"Release","publishDate":"2026-12-02T00:00:00Z"}]`)
