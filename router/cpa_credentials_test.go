@@ -2134,20 +2134,21 @@ func TestCPACredentialServerImportRejectsLateIdentityAndCancellation(t *testing.
 }
 
 func TestCPACredentialServerImportAuditFailureLeavesNoLocalMutation(t *testing.T) {
-	for _, phase := range []string{"authorization", "commit"} {
+	for _, phase := range []string{"authorization", "commit", "storage"} {
 		t.Run(phase, func(t *testing.T) {
 			fixture := newCPAFixture(t)
 			settings := saveCPASettings(t, fixture, "https://cpa.example.test", "synthetic-audit-import-key")
-			proof := fixture.importProof(t, settings.Revision, []string{"row"})
+			indexes := []string{"row", "sibling"}
+			proof := fixture.importProof(t, settings.Revision, indexes)
 			var calls atomic.Int32
 			fixture.client.HTTPClient = &http.Client{Transport: cpaTestTransport(func(request *http.Request) (*http.Response, error) {
 				calls.Add(1)
 				raw := `{"type":"claude","access_token":"synthetic-audit-import-token"}`
-				body := fmt.Sprintf(`{"files":[{"auth_index":"row","name":"row.json","source":"file","runtime_only":false,"size":%d}]}`, len(raw))
+				body := fmt.Sprintf(`{"files":[{"auth_index":"row","name":"row.json","source":"file","runtime_only":false,"size":%d},{"auth_index":"sibling","name":"sibling.json","source":"file","runtime_only":false,"size":%d}]}`, len(raw), len(raw))
 				headers := http.Header{"Content-Type": {"application/json"}}
 				if request.URL.Path == "/v0/management/auth-files/download" {
 					body = raw
-					headers.Set("Content-Disposition", `attachment; filename="row.json"`)
+					headers.Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": request.URL.Query().Get("name")}))
 				}
 				return &http.Response{StatusCode: http.StatusOK, Header: headers, Body: io.NopCloser(strings.NewReader(body)), Request: request}, nil
 			})}
@@ -2156,6 +2157,7 @@ func TestCPACredentialServerImportAuditFailureLeavesNoLocalMutation(t *testing.T
 				action += ".authorization"
 			}
 			const callback = "cpa:reject-import-audit"
+			var accountCreates int
 			require.NoError(t, fixture.database.Callback().Create().Before("gorm:create").Register(callback, func(tx *gorm.DB) {
 				var current string
 				switch event := tx.Statement.Dest.(type) {
@@ -2163,25 +2165,36 @@ func TestCPACredentialServerImportAuditFailureLeavesNoLocalMutation(t *testing.T
 					current = event.Action
 				case *model.AuditLog:
 					current = event.Action
+				case *model.Account:
+					accountCreates++
+					if phase == "storage" && accountCreates == 2 {
+						_ = tx.AddError(fmt.Errorf("synthetic-private-import-storage-error"))
+					}
 				}
-				if current == action {
+				if phase != "storage" && current == action {
 					_ = tx.AddError(fmt.Errorf("synthetic-private-import-audit-error"))
 				}
 			}))
-			response := fixture.request(t, http.MethodPost, "/api/cpa/credentials/import", fixture.browser, proof, map[string]any{"revision": settings.Revision, "auth_indexes": []string{"row"}})
+			response := fixture.request(t, http.MethodPost, "/api/cpa/credentials/import", fixture.browser, proof, map[string]any{"revision": settings.Revision, "auth_indexes": indexes})
 			require.NoError(t, fixture.database.Callback().Create().Remove(callback))
 			assert.Contains(t, response.Body.String(), `"success":false`)
 			var count int64
 			require.NoError(t, fixture.database.Model(&model.Account{}).Count(&count).Error)
 			assert.Zero(t, count, "an unauditable mutation never commits credentials")
+			require.NoError(t, fixture.database.Model(&model.AuditEventOutbox{}).Where("action = ? AND success = ?", "cpa.credentials.import", true).Count(&count).Error)
+			assert.Zero(t, count, "failed batches never retain a successful mutation audit")
+			if phase == "storage" {
+				assert.Equal(t, 2, accountCreates, "a later storage failure rolls back the earlier created sibling")
+				assert.Contains(t, response.Body.String(), "CPA_STORAGE_UNAVAILABLE")
+			}
 			if phase == "authorization" {
 				assert.Zero(t, calls.Load(), "audit failure blocks external credential disclosure too")
 			} else {
-				assert.EqualValues(t, 2, calls.Load())
+				assert.EqualValues(t, 3, calls.Load())
 			}
-			response = fixture.request(t, http.MethodPost, "/api/cpa/credentials/import", fixture.browser, proof, map[string]any{"revision": settings.Revision, "auth_indexes": []string{"row"}})
+			response = fixture.request(t, http.MethodPost, "/api/cpa/credentials/import", fixture.browser, proof, map[string]any{"revision": settings.Revision, "auth_indexes": indexes})
 			assert.Contains(t, response.Body.String(), "SECURITY_PROOF_CONSUMED", "business failure never restores the proof")
-			for _, secret := range []string{"synthetic-audit-import-token", "synthetic-private-import-audit-error", proof} {
+			for _, secret := range []string{"synthetic-audit-import-token", "synthetic-private-import-audit-error", "synthetic-private-import-storage-error", proof} {
 				assert.NotContains(t, response.Body.String()+fixture.logs.String()+fixture.appLogs.String(), secret)
 			}
 		})
