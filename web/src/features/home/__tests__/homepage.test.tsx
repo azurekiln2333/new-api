@@ -281,11 +281,13 @@ describe('kiln homepage', () => {
     expect(screen.queryByRole('heading')).not.toBeInTheDocument()
   })
 
-  test('an unfinished content request keeps the existing loading state', () => {
+  test('an unfinished content request keeps the default homepage painted', () => {
     state.isLoaded = false
     render(<Home />)
-    expect(screen.getByText('Loading...')).toBeVisible()
-    expect(screen.queryByRole('heading')).not.toBeInTheDocument()
+    expect(
+      screen.getByRole('heading', { level: 1 })
+    ).toBeVisible()
+    expect(screen.getByRole('link', { name: 'Enter console' })).toBeVisible()
   })
 })
 

@@ -18,6 +18,7 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { describe, expect, test } from 'vitest'
 
+import i18n, { i18nReady } from './config'
 import { convertDetectedLanguage } from './languages'
 
 describe('convertDetectedLanguage', () => {
@@ -45,5 +46,31 @@ describe('convertDetectedLanguage', () => {
     expect(convertDetectedLanguage('en')).toBe('en')
     expect(convertDetectedLanguage('fr-FR')).toBe('fr-FR')
     expect(convertDetectedLanguage('ja')).toBe('ja')
+  })
+
+  test('loads the selected locale, falls back for unsupported input, and recovers on a supported choice', async () => {
+    const originalLanguage = i18n.language
+    await i18nReady
+    try {
+      for (const [language, loadingText] of [
+        ['en', 'Loading...'],
+        ['zhCN', '加载中...'],
+        ['zhTW', '載入中...'],
+        ['fr', 'Chargement...'],
+        ['ru', 'Загрузка...'],
+        ['ja', '読み込み中...'],
+        ['vi', 'Đang tải...'],
+      ]) {
+        await i18n.changeLanguage(language)
+        expect(i18n.t('Loading...')).toBe(loadingText)
+      }
+
+      await i18n.changeLanguage('unsupported')
+      expect(i18n.t('Loading...')).toBe('Loading...')
+      await i18n.changeLanguage('fr')
+      expect(i18n.t('Loading...')).toBe('Chargement...')
+    } finally {
+      await i18n.changeLanguage(originalLanguage)
+    }
   })
 })
