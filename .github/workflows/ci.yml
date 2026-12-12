@@ -1287,7 +1287,7 @@ jobs:
         if: ${{ !cancelled() && steps.integration_checkout.outcome == 'success' && steps.integration_setup_go.outcome == 'success'  && (needs.scope.outputs.db_full == 'true' || (contains(needs.scope.outputs.db_packages, './controller'))) }}
         run: |
           for RESPONSES_TEST_DSN in "" "$TEST_MYSQL_DSN" "$TEST_POSTGRES_DSN"; do
-            TEST_RESPONSES_SQL_DSN="$RESPONSES_TEST_DSN" TEST_RESPONSES_LOG_SQL_DSN="$RESPONSES_TEST_DSN" go test -p 1 -count=1 -v ./controller -run 'TestResponsesWebSocketGoalPolicyIsPerTurn|TestGoalTurnPolicyRouting|TestRequestPolicyUpstreamHTTPFailover|TestChannelWaitRouting|TestChannelCapacityFailover|TestChannelBudget|TestChannel429AvoidHTTPRoutingAcrossRequests'
+            TEST_RESPONSES_SQL_DSN="$RESPONSES_TEST_DSN" TEST_RESPONSES_LOG_SQL_DSN="$RESPONSES_TEST_DSN" go test -p 1 -count=1 -v ./controller -run 'TestResponsesWebSocketGoalPolicyIsPerTurn|TestGoalTurnPolicyRouting|TestRequestPolicyUpstreamHTTPFailover|TestChannelWaitRouting|TestChannelCapacityFailover|TestChannelBudget|TestChannel429AvoidHTTPRoutingAcrossRequests|TestResponsesEncryptedResume'
           done
 
       - name: Verify independent Key pools on SQLite, MySQL, PostgreSQL and Redis
@@ -1309,7 +1309,7 @@ jobs:
           go test -race -p 1 -count=1 -v ./controller -run '^TestPlaygroundAttachmentAdmission'
           go test -race -p 1 -count=1 -v ./service -run 'TestPrepareSafeClientError|TestSanitizeUpstreamErrorEvent|TestRelayErrorHandlerKeeps(OpenAIError|StructuredError)Message|TestNormalizeViolationFeeErrorPreservesInternalState'
           go test -race -p 1 -count=1 -v ./relay/channel/openai -run '^(TestOpenaiImageStreamHandlerRecordsUpstreamErrorEvent|TestOpenAIImageAndAudioStreamProjectionBoundaries|TestChatToResponsesFailureProjectionPreservesAccounting)$'
-          go test -race -p 1 -count=1 -v ./controller -run 'TestRelayErrorMonitorCapturePreservesDiagnosticOutcome|TestProcessChannelErrorUsesSnapshotWithoutLeakingChannelMetadata|TestRelayStreamErrorAfterKeepAlive|TestRealtimeUpstreamErrorProjection|TestResponsesWebSocketInitialUpstreamRejectionRefundsReservation|TestResponsesStreamOutcomesPreserveAccounting|TestResponsesWebSocketForwardsErrorForOtherResponseWithoutEndingRequest'
+          go test -race -p 1 -count=1 -v ./controller -run 'TestRelayErrorMonitorCapturePreservesDiagnosticOutcome|TestProcessChannelErrorUsesSnapshotWithoutLeakingChannelMetadata|TestRelayStreamErrorAfterKeepAlive|TestRealtimeUpstreamErrorProjection|TestResponsesWebSocketInitialUpstreamRejectionRefundsReservation|TestResponsesStreamOutcomesPreserveAccounting|TestResponsesWebSocketForwardsErrorForOtherResponseWithoutEndingRequest|TestResponsesEncryptedResume'
           go test -race -p 1 -count=1 -v ./relay/requestplugin -run 'TestReportResponses|TestReply|TestRealtime'
           go test -race -p 1 -count=1 -v ./router -run '^(TestAccessTokenRouteRulesCoverEveryDashboardRoute|TestMonitoringAndUsageVerificationRequireAuthorizedSessions)$'
 

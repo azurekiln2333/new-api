@@ -147,6 +147,14 @@ type auditOutboxMigrationManifest struct {
 	Columns  []requestErrorMonitorMigrationColumnSnapshot `json:"columns"`
 }
 
+type responsesAffinityMigrationManifest struct {
+	Version  int                                          `json:"version"`
+	Database string                                       `json:"database"`
+	Stage    string                                       `json:"stage"`
+	Table    *migrationTableSnapshot                      `json:"table"`
+	Columns  []requestErrorMonitorMigrationColumnSnapshot `json:"columns"`
+}
+
 // A local interface compiles against the old source without referring to an
 // absent model symbol. Only current verification requires the overlay reader.
 type allocationMappingReader interface {
@@ -222,6 +230,7 @@ func main() {
 	fmt.Printf("database=%s version=%s log_database=%s shared=%t phase=%s\n", common.MainDatabaseType(), version, expectedLogDialect, shared, phase)
 	verifyRequestErrorMonitorMigration(phase, shared, logTables)
 	verifyChannelCapacityMigration(phase, shared, logTables)
+	verifyResponsesAffinityMigration(phase, shared, logTables)
 	verifyAccountStoreMigration(phase, shared, logTables)
 	verifyCPASettingsMigration(phase, shared, logTables)
 	verifyAccountProxyEscrowMigration(phase, shared, logTables)
@@ -506,6 +515,138 @@ func verifyAuditOutboxMigration(phase string) {
 		}
 	}
 	fmt.Printf("verified audit outbox phase=%s database=%s exists=%t additive_columns=%t rows_schema_indexes_and_constraints=true\n", phase, model.DB.Dialector.Name(), current != nil, phase != "seed")
+}
+
+// This physical-table probe also runs in the actual release, without requiring
+// the Responses producer model to exist in that checkout.
+func verifyResponsesAffinityMigration(phase string, shared bool, logTables []string) {
+	const table = "channel_affinity_bindings"
+	path := os.Getenv("REDEMPTION_INDEX_MANIFEST")
+	if path == "" {
+		fail("REDEMPTION_INDEX_MANIFEST is required")
+	}
+	path += ".responses-affinity.json"
+	initial := phase == "seed" || phase == "fresh-first"
+	first := strings.HasSuffix(phase, "-first")
+	previous := responsesAffinityMigrationManifest{}
+	if initial {
+		if _, err := os.Stat(path); !os.IsNotExist(err) {
+			fail("Responses affinity first phase requires a new manifest: %v", err)
+		}
+	} else {
+		data, err := os.ReadFile(path)
+		if err != nil {
+			fail("read Responses affinity migration manifest: %v", err)
+		}
+		if err := common.Unmarshal(data, &previous); err != nil {
+			fail("decode Responses affinity migration manifest: %v", err)
+		}
+		stage := "first_verified"
+		if phase == "upgrade-first" {
+			stage = "released_seeded"
+		}
+		if previous.Version != 1 || previous.Database != string(common.MainDatabaseType()) || previous.Stage != stage ||
+			(stage == "first_verified" && previous.Table == nil) || (previous.Table == nil && len(previous.Columns) != 0) {
+			fail("invalid Responses affinity migration manifest identity or stage")
+		}
+	}
+	if !shared && slices.Contains(logTables, table) {
+		fail("primary-only Responses affinity table was created in LOG_DB")
+	}
+	current := responsesAffinityMigrationManifest{Version: 1, Database: string(common.MainDatabaseType()), Stage: "first_verified"}
+	if phase == "seed" {
+		current.Stage = "released_seeded"
+	}
+	exists := model.DB.Migrator().HasTable(table)
+	if !exists && phase != "seed" {
+		fail("Responses encrypted resume startup did not create channel_affinity_bindings")
+	}
+	if exists {
+		snapshot := readMigrationTable(table, "scope_key")
+		columns := readRequestErrorMonitorMigrationColumns(table)
+		if !slices.Equal(snapshot.Columns, []string{"channel_id", "expires_at", "key_entry_id", "key_fingerprint", "scope_key"}) ||
+			!slices.Equal(readPrimaryKey(table), []string{"scope_key"}) {
+			fail("Responses affinity must retain its exact producer fields and scope primary identity")
+		}
+		if !slices.ContainsFunc(snapshot.Indexes, func(index migrationIndexSnapshot) bool {
+			return index.UniqueKnown && !index.Unique && slices.Equal(index.Columns, []string{"expires_at"})
+		}) {
+			fail("Responses affinity expiry lookup index is missing")
+		}
+		for _, column := range columns {
+			if column.Name != "scope_key" && (!column.NullableKnown || column.Nullable) {
+				fail("Responses affinity producer field %s must be NOT NULL", column.Name)
+			}
+			if column.AutoIncrementKnown && column.AutoIncrement {
+				fail("Responses affinity must not generate or replace producer identities")
+			}
+		}
+		if previous.Table != nil {
+			if !reflect.DeepEqual(*previous.Table, snapshot) || !slices.Equal(previous.Columns, columns) {
+				fail("startup changed Responses producer rows, column metadata, primary key or indexes")
+			}
+		} else {
+			if len(snapshot.Rows) != 0 {
+				fail("first Responses affinity startup invented a conversation producer")
+			}
+			// Large stable allocation IDs and both live/expired TTLs survive a
+			// real second startup. These are digests, never sessions or secrets.
+			for i, expiry := range []int64{4_102_444_800, 1_700_000_000} {
+				row := map[string]any{"scope_key": strings.Repeat(strconv.Itoa(i+1), 64), "channel_id": int64(17 + i),
+					"key_entry_id": int64(9_007_199_254_740_993 + i), "key_fingerprint": strings.Repeat(strconv.Itoa(i+3), 32), "expires_at": expiry}
+				if err := model.DB.Table(table).Create(&row).Error; err != nil {
+					fail("seed Responses producer migration row: %v", err)
+				}
+			}
+			snapshot = readMigrationTable(table, "scope_key")
+			if len(snapshot.Rows) != 2 {
+				fail("Responses producer fixture lost a live or expired scope")
+			}
+			for i, row := range snapshot.Rows {
+				if row["scope_key"] == nil || *row["scope_key"] != strings.Repeat(strconv.Itoa(i+1), 64) ||
+					row["key_entry_id"] == nil || *row["key_entry_id"] != strconv.FormatInt(int64(9_007_199_254_740_993+i), 10) {
+					fail("Responses producer scope or 64-bit allocation identity changed on insert")
+				}
+			}
+		}
+		assertMigrationConstraints(snapshot)
+		// Multiple sessions can share one producer. No accidental uniqueness
+		// constraint may bind an allocation to only one conversation.
+		rollback := errors.New("rollback distinct Responses scope probe")
+		row := map[string]any{}
+		for name, value := range snapshot.Rows[0] {
+			if value == nil {
+				fail("Responses producer fixture contains NULL")
+			}
+			row[name] = *value
+		}
+		row["scope_key"] = strings.Repeat("9", 64)
+		if err := model.DB.Transaction(func(tx *gorm.DB) error {
+			if err := tx.Table(table).Create(&row).Error; err != nil {
+				return err
+			}
+			return rollback
+		}); !errors.Is(err, rollback) {
+			fail("distinct Responses sessions cannot share a producer: %v", err)
+		}
+		if !reflect.DeepEqual(snapshot, readMigrationTable(table, "scope_key")) || !slices.Equal(columns, readRequestErrorMonitorMigrationColumns(table)) {
+			fail("Responses affinity constraint probes changed schema or producer rows")
+		}
+		current.Table, current.Columns = &snapshot, columns
+	}
+	if initial || first {
+		data, err := common.Marshal(current)
+		if err != nil {
+			fail("encode Responses affinity migration manifest: %v", err)
+		}
+		if err := os.WriteFile(path+".tmp", data, 0o600); err != nil {
+			fail("write Responses affinity migration manifest: %v", err)
+		}
+		if err := os.Rename(path+".tmp", path); err != nil {
+			fail("publish Responses affinity migration manifest: %v", err)
+		}
+	}
+	fmt.Printf("verified Responses affinity migration phase=%s table_present=%t primary_only=%t producer_rows_schema_indexes_preserved=true\n", phase, exists, !shared)
 }
 
 // Use physical tables so this same probe compiles against releases predating
