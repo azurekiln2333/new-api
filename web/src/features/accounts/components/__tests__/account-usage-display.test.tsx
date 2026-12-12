@@ -28,7 +28,8 @@ test('CNB credits and core-hours retain their native totals, remaining and froze
   expect(within(credits).getByText('100.25 credits')).toBeVisible()
   expect(within(credits).getByText('125.5 credits')).toBeVisible()
   expect(within(credits).getByText('5 credits')).toBeVisible()
-  expect(within(credits).getByRole('progressbar', { name: 'CNB credits' })).toHaveAttribute('aria-valuenow', '16.13545816733068')
+  expect(within(credits).queryByRole('progressbar')).not.toBeInTheDocument()
+  expect(within(credits).queryByText(/%/)).not.toBeInTheDocument()
   const hours = screen.getByRole('group', { name: 'CNB compute' })
   expect(within(hours).getByText('9.5 core hours')).toBeVisible()
   expect(screen.queryByText(/\$/)).not.toBeInTheDocument()
@@ -45,7 +46,8 @@ test('WorkBuddy balances distinguish unfetched, failed and exhausted zero withou
   expect(within(screen.getByRole('group', { name: 'WorkBuddy bonus' })).getByRole('alert')).toHaveTextContent('Failed to fetch quota')
   expect(within(screen.getByRole('group', { name: 'WorkBuddy bonus' })).queryByText('0 credits')).not.toBeInTheDocument()
   expect(within(screen.getByRole('group', { name: 'WorkBuddy slice' })).getByText('0 credits')).toBeVisible()
-  expect(screen.getByRole('progressbar', { name: 'WorkBuddy slice' })).toHaveAttribute('aria-valuenow', '100')
+  expect(within(screen.getByRole('group', { name: 'WorkBuddy slice' })).queryByRole('progressbar')).not.toBeInTheDocument()
+  expect(within(screen.getByRole('group', { name: 'WorkBuddy slice' })).queryByText(/%/)).not.toBeInTheDocument()
 })
 
 test('a native-unit remaining-only bucket and a zero-total bucket never become fabricated percent bars', () => {

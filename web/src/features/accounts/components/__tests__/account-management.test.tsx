@@ -103,6 +103,16 @@ test('a new account uses platform, connection and details steps before validatio
   expect(post).not.toHaveBeenCalled()
 })
 
+test('a new OAuth account cannot advance when only its refresh token is entered', async () => {
+  const user = userEvent.setup()
+  render(wrapper(<AccountsProvider><AccountsMutateDrawer onClose={vi.fn()} /></AccountsProvider>))
+  await user.click(screen.getByRole('button', { name: /^Next step$/ }))
+  await user.type(screen.getByLabelText('Refresh token'), 'synthetic-refresh-only')
+  await user.click(screen.getByRole('button', { name: /^Next step$/ }))
+  expect(await screen.findByText('Account credentials are required')).toBeVisible()
+  expect(screen.queryByLabelText('Name', { exact: true })).not.toBeInTheDocument()
+})
+
 test('a Claude zero-percent window and weekly usage render with accessible progress and a reset time', () => {
   render(wrapper(<AccountUsageCell account={account} snapshot={{ fetched_at: 1, five_hour: { utilization: 0, resets_at: '2030-01-02T03:04:05Z' }, seven_day: { utilization: 73 } }} />))
   expect(screen.getByRole('progressbar', { name: '5h' })).toHaveAttribute('aria-valuenow', '0')
@@ -258,21 +268,49 @@ test('raw extra metadata preserves large JSON integers through the drawer payloa
   expect(accountFormPayload(values, true).extra_json).toBe(values.extra_json)
 })
 
-async function renderAccounts(mobile: boolean, options: { items?: Account[]; queryClient?: QueryClient } = {}) {
+async function renderAccounts(mobile: boolean, options: { items?: Account[]; total?: number; queryClient?: QueryClient; onHistory?: (history: { back: () => void; forward: () => void }) => void } = {}) {
   useAuthStore.getState().auth.setUser({ id: 1, username: 'root', role: 100 })
   const original = window.matchMedia.bind(window)
   vi.spyOn(window, 'matchMedia').mockImplementation((query) => ({ ...original(query), matches: query === '(max-width: 640px)' ? mobile : original(query).matches }))
   vi.spyOn(window, 'scrollTo').mockImplementation(() => undefined)
-  vi.spyOn(api, 'get').mockResolvedValue({ data: { success: true, data: { items: options.items ?? [account], total: options.items?.length ?? 1 } } })
+  vi.spyOn(api, 'get').mockResolvedValue({ data: { success: true, data: { items: options.items ?? [account], total: options.total ?? options.items?.length ?? 1 } } })
   const root = createRootRoute()
   const authenticated = createRoute({ getParentRoute: () => root, id: '_authenticated' })
   const accounts = createRoute({ getParentRoute: () => authenticated, path: 'accounts/', component: Accounts, validateSearch: (search: Record<string, unknown>) => search })
   const router = createRouter({ routeTree: root.addChildren([authenticated.addChildren([accounts])]), history: createMemoryHistory({ initialEntries: ['/accounts'] }) })
+  options.onHistory?.({ back: () => router.history.back(), forward: () => router.history.forward() })
   await router.load()
   const app = <RouterProvider router={router} />
   render(options.queryClient ? <QueryClientProvider client={options.queryClient}>{app}</QueryClientProvider> : wrapper(app))
   return screen.findByRole(mobile ? 'group' : 'row', { name: 'Details #17: Synthetic Claude' })
 }
+
+test('browser back and forward navigation cannot resurrect selections from another page', async () => {
+  const user = userEvent.setup()
+  const first = account
+  const second = { ...account, id: 18, name: 'Second page account' }
+  localStorage.setItem('page-size', '1')
+  let history: { back: () => void; forward: () => void } | undefined
+  const firstRow = await renderAccounts(false, { total: 2, onHistory: (value) => { history = value } })
+  await user.click(within(firstRow).getByRole('checkbox'))
+  vi.mocked(api.get).mockResolvedValue({ data: { success: true, data: { items: [second], total: 2 } } })
+  await user.click(screen.getByRole('button', { name: /^Go to next page$/ }))
+  const secondRow = await screen.findByRole('row', { name: 'Details #18: Second page account' })
+  await user.click(within(secondRow).getByRole('checkbox'))
+  expect(within(secondRow).getByRole('checkbox')).toBeChecked()
+  expect(history).toBeDefined()
+
+  vi.mocked(api.get).mockResolvedValue({ data: { success: true, data: { items: [first], total: 2 } } })
+  await act(async () => { history?.back() })
+  const firstPageRow = await screen.findByRole('row', { name: 'Details #17: Synthetic Claude' })
+  expect(within(firstPageRow).getByRole('checkbox')).not.toBeChecked()
+
+  vi.mocked(api.get).mockResolvedValue({ data: { success: true, data: { items: [second], total: 2 } } })
+  await act(async () => { history?.forward() })
+  const returnedSecondPageRow = await screen.findByRole('row', { name: 'Details #18: Second page account' })
+  expect(within(returnedSecondPageRow).getByRole('checkbox')).not.toBeChecked()
+  expect(screen.queryByRole('toolbar', { name: /^Bulk actions for 1 selected records$/ })).not.toBeInTheDocument()
+})
 
 test('automatic quota batches abort on viewer replacement and leave another session cache untouched', async () => {
   const items = [17, 18, 19, 20, 21].map((id) => ({ ...account, id, usage_fetched_at: 0 }))

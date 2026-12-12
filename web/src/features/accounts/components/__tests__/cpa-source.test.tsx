@@ -149,3 +149,31 @@ test('switching source or session aborts pending CPA reads and prevents their la
   act(() => useAuthStore.getState().auth.setUser({ id: 2, username: 'ordinary', role: 1 }))
   expect(screen.queryByRole('tab', { name: 'CPA' })).not.toBeInTheDocument()
 })
+
+test.each(['source', 'session'])('CPA batch usage stops queued requests and rejects late cache writes after a %s switch', async (change) => {
+  const pending: { signal: AbortSignal; finish: (value: unknown) => void }[] = []
+  vi.mocked(api.get).mockImplementation(async (url) => {
+    if (url === '/api/cpa/settings') return { data: { success: true, data: { ...settings } } }
+    if (url === '/api/cpa/credentials') return { data: { success: true, data: { items: [1, 2, 3].map((id) => ({ ...credential, auth_index: `synthetic-batch-${id}` })), fetched_at: 100 } } }
+    return { data: { success: true, data: { items: [], total: 0 } } }
+  })
+  const post = vi.spyOn(api, 'post').mockImplementation((_url, _body, options) => new Promise((finish) => {
+    pending.push({ signal: options?.signal as AbortSignal, finish })
+  }))
+  const client = await mountAccounts()
+  const user = userEvent.setup()
+  await user.click(await screen.findByRole('button', { name: 'Refresh all usage' }))
+  await waitFor(() => expect(pending).toHaveLength(2))
+  if (change === 'source') {
+    await user.click(screen.getByRole('tab', { name: 'new-api accounts' }))
+  } else {
+    act(() => useAuthStore.getState().auth.setUser({ id: 2, username: 'ordinary', role: 1 }))
+  }
+  expect(pending.every((request) => request.signal.aborted)).toBe(true)
+  await act(async () => {
+    pending.forEach((request, index) => request.finish({ data: { success: true, data: { auth_index: `synthetic-batch-${index + 1}`, usage: { fetched_at: 102, five_hour: { utilization: 99 } } } }))
+  })
+  expect(post).toHaveBeenCalledTimes(2)
+  const usageQueries = client.getQueriesData({ queryKey: ['cpa'] }).filter(([key]) => key.includes('usage'))
+  expect(usageQueries.every(([, value]) => value === undefined)).toBe(true)
+})
