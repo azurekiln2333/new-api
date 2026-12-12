@@ -15,7 +15,10 @@ import (
 	"net/http/httptest"
 	"net/textproto"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 	"testing/iotest"
 
 	"github.com/QuantumNous/new-api/common"
@@ -32,6 +35,8 @@ import (
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting/system_setting"
+	"github.com/alicebob/miniredis/v2"
+	"github.com/go-redis/redis/v8"
 	"github.com/gin-gonic/gin"
 	"github.com/glebarez/sqlite"
 	"github.com/stretchr/testify/assert"
@@ -2364,6 +2369,144 @@ func TestTaskSubmitReplyLimitFollowsRetainResult(t *testing.T) {
 			}
 			require.Nil(t, taskErr)
 			assert.Len(t, parsed.TaskData, len(body))
+		})
+	}
+}
+
+// A23 exercises the actual native adaptor between retaining the detached
+// continuation and transferring ownership to the returned response body.
+func TestNativeSubmitPanicBeforeBodyTransferReleasesLastCapacityHandle(t *testing.T) {
+	service.InitHttpClient()
+	testutil.UseInactiveChannelBudget(t)
+	server := miniredis.RunT(t)
+	redisClient := redis.NewClient(&redis.Options{Addr: server.Addr(), MaxRetries: -1})
+	oldRDB, oldRedis := common.RDB, common.RedisEnabled
+	common.RDB, common.RedisEnabled = redisClient, true
+	require.NoError(t, redisClient.HSet(t.Context(), "new-api:capacity:{leases}:epoch:v3", "run_id", "", "ready_at", 0).Err())
+	t.Cleanup(func() { common.RDB, common.RedisEnabled = oldRDB, oldRedis; assert.NoError(t, redisClient.Close()) })
+	plugin, err := pluginruntime.CompilePlugin(documentStreamPlugin, pluginruntime.Options{})
+	require.NoError(t, err)
+	for _, finite := range []bool{false, true} {
+		t.Run(fmt.Sprintf("finite=%t", finite), func(t *testing.T) {
+			settings := dto.ChannelSettings{UpstreamFirstByteTimeoutSeconds: common.GetPointer(0)}
+			if finite { settings.MaxConcurrentRequests = common.GetPointer(1) }
+			ctx, cancelClient := context.WithCancel(t.Context())
+			defer cancelClient()
+			channelID := 72931
+			if finite { channelID = 72933 }
+			lease, apiErr := service.AcquireChannelCapacity(ctx, channelID, settings)
+			require.Nil(t, apiErr)
+			t.Cleanup(lease.Release)
+			var completed atomic.Int32
+			transportEntered := make(chan struct{})
+			client, err := service.GetRelayHttpClientWithProxySettings("", settings)
+			require.NoError(t, err)
+			previous := client.Transport
+			var upstreamContext context.Context
+			client.Transport = taskQueryRoundTripper(func(request *http.Request) (*http.Response, error) {
+				defer completed.Add(1)
+				upstreamContext = request.Context()
+				close(transportEntered)
+				panic("native transport before response transfer")
+			})
+			t.Cleanup(func() { client.Transport = previous })
+			info := &relaycommon.RelayInfo{OriginModelName: "alias", ChannelMeta: &relaycommon.ChannelMeta{UpstreamModelName: "document", ChannelBaseUrl: "https://provider.example", ChannelSetting: settings}, TaskRelayInfo: &relaycommon.TaskRelayInfo{PublicTaskID: "public-document"}}
+			adaptor := New(plugin)
+			adaptor.Init(info)
+			c, _ := gin.CreateTestContext(httptest.NewRecorder())
+			c.Request = httptest.NewRequest(http.MethodPost, "/compile", nil).WithContext(lease.Context())
+			c.Set(pluginruntime.ContextKeyPinnedRoute, pluginruntime.PinnedRoute{Plugin: plugin, Route: pluginruntime.Route{Method: http.MethodPost, Path: "/compile", Type: pluginruntime.RouteTypeSubmit}})
+			c.Set("task_request", map[string]any{})
+			require.Nil(t, adaptor.ValidateRequestAndSetAction(c, info))
+			body, err := adaptor.BuildRequestBody(c, info)
+			require.NoError(t, err)
+			require.PanicsWithValue(t, "native transport before response transfer", func() {
+				defer lease.Release() // the real host attempt's base-holder guard
+				_, _ = adaptor.DoRequest(c, info, body)
+			})
+			select { case <-transportEntered: default: require.FailNow(t, "panic did not reach the actual send boundary") }
+			assert.EqualValues(t, 1, completed.Load())
+			require.NotNil(t, upstreamContext)
+			assert.ErrorIs(t, upstreamContext.Err(), context.Canceled, "an untransferred retained handle must be canceled during panic unwinding")
+			sample := service.ReadChannelConcurrency(t.Context(), []int{channelID})[channelID]
+			require.NotNil(t, sample.Current)
+			assert.Zero(t, *sample.Current, "the final base Release cannot leave an abandoned detached counting holder")
+			successor, apiErr := service.AcquireChannelCapacity(t.Context(), channelID, settings)
+			require.Nil(t, apiErr)
+			t.Cleanup(successor.Release)
+			lease.Release()
+			sample = service.ReadChannelConcurrency(t.Context(), []int{channelID})[channelID]
+			require.NotNil(t, sample.Current)
+			assert.Equal(t, 1, *sample.Current, "old panic cleanup cannot remove the successor")
+			successor.Release()
+		})
+	}
+}
+
+func TestNativeSubmitTransferredBodyKeepsCapacityAfterClientAbort(t *testing.T) {
+	service.InitHttpClient()
+	testutil.UseInactiveChannelBudget(t)
+	server := miniredis.RunT(t)
+	redisClient := redis.NewClient(&redis.Options{Addr: server.Addr(), MaxRetries: -1})
+	oldRDB, oldRedis := common.RDB, common.RedisEnabled
+	common.RDB, common.RedisEnabled = redisClient, true
+	require.NoError(t, redisClient.HSet(t.Context(), "new-api:capacity:{leases}:epoch:v3", "run_id", "", "ready_at", 0).Err())
+	t.Cleanup(func() { common.RDB, common.RedisEnabled = oldRDB, oldRedis; assert.NoError(t, redisClient.Close()) })
+	plugin, err := pluginruntime.CompilePlugin(documentStreamPlugin, pluginruntime.Options{})
+	require.NoError(t, err)
+	for _, finite := range []bool{false, true} {
+		t.Run(fmt.Sprintf("finite=%t", finite), func(t *testing.T) {
+			finish, disconnected := make(chan struct{}), make(chan struct{})
+			var finishOnce sync.Once
+			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				defer close(disconnected)
+				w.Header().Set("Content-Type", "text/event-stream")
+				_, _ = io.WriteString(w, "data: {\"part\":\"a\",\"units\":1}\n\n")
+				w.(http.Flusher).Flush()
+				select {
+				case <-finish: _, _ = io.WriteString(w, "data: {\"part\":\"b\",\"units\":2,\"complete\":true}\n\n")
+				case <-r.Context().Done():
+				}
+			}))
+			t.Cleanup(upstream.Close)
+			t.Cleanup(func() { finishOnce.Do(func() { close(finish) }) })
+			ctx, cancelClient := context.WithCancel(t.Context())
+			defer cancelClient()
+			settings := dto.ChannelSettings{UpstreamFirstByteTimeoutSeconds: common.GetPointer(0)}
+			if finite { settings.MaxConcurrentRequests = common.GetPointer(1) }
+			const channelID = 72932
+			lease, apiErr := service.AcquireChannelCapacity(ctx, channelID, settings)
+			require.Nil(t, apiErr)
+			t.Cleanup(lease.Release)
+			info := &relaycommon.RelayInfo{OriginModelName: "alias", ChannelMeta: &relaycommon.ChannelMeta{UpstreamModelName: "document", ChannelBaseUrl: upstream.URL, ChannelSetting: settings}, TaskRelayInfo: &relaycommon.TaskRelayInfo{PublicTaskID: "public-document"}}
+			adaptor := New(plugin)
+			adaptor.Init(info)
+			c, _ := gin.CreateTestContext(httptest.NewRecorder())
+			c.Request = httptest.NewRequest(http.MethodPost, "/compile", nil).WithContext(lease.Context())
+			c.Set(pluginruntime.ContextKeyPinnedRoute, pluginruntime.PinnedRoute{Plugin: plugin, Route: pluginruntime.Route{Method: http.MethodPost, Path: "/compile", Type: pluginruntime.RouteTypeSubmit}})
+			c.Set("task_request", map[string]any{})
+			require.Nil(t, adaptor.ValidateRequestAndSetAction(c, info))
+			body, err := adaptor.BuildRequestBody(c, info)
+			require.NoError(t, err)
+			response, err := adaptor.DoRequest(c, info, body)
+			require.NoError(t, err)
+			t.Cleanup(func() { _ = response.Body.Close() })
+			cancelClient()
+			assert.NoError(t, c.Request.Context().Err(), "native client abort does not cancel the detached submission")
+			lease.Release()
+			sample := service.ReadChannelConcurrency(t.Context(), []int{channelID})[channelID]
+			require.NotNil(t, sample.Current)
+			assert.Equal(t, 1, *sample.Current, "successfully transferred body retains the same owner until Close")
+			finishOnce.Do(func() { close(finish) })
+			parsed, taskErr := adaptor.ParseResponse(c, response, info)
+			require.Nil(t, taskErr)
+			require.NotNil(t, parsed.Immediate)
+			assert.Equal(t, map[string]any{"units": float64(2)}, parsed.Immediate.UsageFacts)
+			require.NoError(t, response.Body.Close())
+			select { case <-disconnected: case <-time.After(3*time.Second): require.FailNow(t, "the real native upstream did not finish") }
+			sample = service.ReadChannelConcurrency(t.Context(), []int{channelID})[channelID]
+			require.NotNil(t, sample.Current)
+			assert.Zero(t, *sample.Current)
 		})
 	}
 }

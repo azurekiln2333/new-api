@@ -2,8 +2,10 @@ package service
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"os"
+	"slices"
 	"testing"
 	"time"
 
@@ -11,6 +13,7 @@ import (
 	"github.com/QuantumNous/new-api/i18n"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
+	"github.com/alicebob/miniredis/v2"
 	"github.com/go-redis/redis/v8"
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
@@ -20,14 +23,21 @@ import (
 func setupChannelWaitLocal(t *testing.T) *channelWaitCoordinator {
 	t.Helper()
 	require.NoError(t, i18n.Init())
-	oldRedis, oldCoordinator := common.RedisEnabled, localChannelWait
-	common.RedisEnabled = false
-	c := newChannelWaitCoordinator(nil)
+	server := miniredis.RunT(t)
+	client := redis.NewClient(&redis.Options{Addr: server.Addr(), MaxRetries: -1})
+	oldClient, oldEnabled := common.RDB, common.RedisEnabled
+	common.RDB, common.RedisEnabled = client, true
+	require.NoError(t, client.HSet(t.Context(), "new-api:capacity:{leases}:epoch:v3", "run_id", "", "ready_at", 0).Err())
+	t.Cleanup(func() { common.RDB, common.RedisEnabled = oldClient, oldEnabled; assert.NoError(t, client.Close()) })
+	c := newChannelWaitCoordinator(common.RDB)
 	// Drive dispatch explicitly to exercise exact handoff/cancellation order;
 	// no scheduler sleeps or performance assertions are needed.
 	c.running = true
-	localChannelWait = c
-	t.Cleanup(func() { common.RedisEnabled, localChannelWait = oldRedis, oldCoordinator })
+	redisChannelWait.Lock()
+	previous := redisChannelWait.coordinator
+	redisChannelWait.coordinator = c
+	redisChannelWait.Unlock()
+	t.Cleanup(func() { redisChannelWait.Lock(); redisChannelWait.coordinator = previous; redisChannelWait.Unlock() })
 	return c
 }
 
@@ -62,7 +72,7 @@ func TestChannelDiagnosticAdmission(t *testing.T) {
 		defer admission.Close()
 		result := make(chan channelWaitResult, 1)
 		go func() {
-			lease, apiErr := admission.Acquire(t.Context(), channelID, settings)
+			lease, apiErr := admission.Wait(t.Context(), channelID, settings)
 			result <- channelWaitResult{grant: &ChannelWaitGrant{ChannelID: channelID, Lease: lease}, err: apiErr}
 		}()
 		select {
@@ -88,10 +98,7 @@ func TestChannelDiagnosticAdmission(t *testing.T) {
 		require.NotNil(t, admitted.grant.Lease)
 		admitted.grant.Lease.Release()
 		admitted.grant.Lease.Release()
-		localChannelCapacity.Lock()
-		remaining := localChannelCapacity.active[channelID]
-		localChannelCapacity.Unlock()
-		assert.Zero(t, remaining)
+		assert.Zero(t, *ReadChannelConcurrency(t.Context(), []int{channelID})[channelID].Current)
 		assert.Empty(t, coordinator.entries)
 	})
 	t.Run("cancellation removes queued background work", func(t *testing.T) {
@@ -107,7 +114,7 @@ func TestChannelDiagnosticAdmission(t *testing.T) {
 		defer admission.Close()
 		result := make(chan *types.NewAPIError, 1)
 		go func() {
-			lease, apiErr := admission.Acquire(ctx, channelID, settings)
+			lease, apiErr := admission.Wait(ctx, channelID, settings)
 			if lease != nil {
 				lease.Release()
 			}
@@ -135,10 +142,7 @@ func TestChannelDiagnosticAdmission(t *testing.T) {
 		require.Nil(t, apiErr)
 		require.NotNil(t, lease)
 		lease.Release()
-		localChannelCapacity.Lock()
-		remaining := localChannelCapacity.active[0]
-		localChannelCapacity.Unlock()
-		assert.Zero(t, remaining)
+		assert.Zero(t, *ReadChannelConcurrency(t.Context(), []int{0})[0].Current)
 	})
 	t.Run("unlimited admission survives unavailable Redis telemetry", func(t *testing.T) {
 		setupChannelWaitLocal(t)
@@ -153,10 +157,7 @@ func TestChannelDiagnosticAdmission(t *testing.T) {
 		assert.NoError(t, lease.Context().Err())
 		assert.Nil(t, lease.Err())
 		lease.Release()
-		localChannelCapacity.Lock()
-		remaining := localChannelCapacity.active[72504]
-		localChannelCapacity.Unlock()
-		assert.Zero(t, remaining)
+		assert.Nil(t, ReadChannelConcurrency(t.Context(), []int{72504})[72504].Current)
 	})
 }
 
@@ -198,9 +199,7 @@ func TestChannelWaitLocalFIFOAndUnrelatedCandidates(t *testing.T) {
 	require.NotNil(t, secondGrant.grant)
 	secondGrant.grant.Lease.Release()
 	assert.Empty(t, c.entries)
-	localChannelCapacity.Lock()
-	assert.Zero(t, localChannelCapacity.active[candidate.ChannelID])
-	localChannelCapacity.Unlock()
+	assert.Zero(t, *ReadChannelConcurrency(t.Context(), []int{candidate.ChannelID})[candidate.ChannelID].Current)
 }
 
 func TestChannelWaitRegistrationRechecksReleasedCapacityAndKeepsRequestAlive(t *testing.T) {
@@ -296,9 +295,7 @@ func TestChannelWaitUpstreamBusyAllowsOnlyOneProbeAndHonorsBackoff(t *testing.T)
 		t.Fatal("busy Retry-After was ignored")
 	default:
 	}
-	c.mu.Lock()
-	c.busy[candidate.ChannelID].until = time.Time{}
-	c.mu.Unlock()
+	require.NoError(t, common.RDB.HSet(t.Context(), channelWaitBusyKey(candidate.ChannelID), "until", 0).Err())
 	dispatchChannelWaitTest(c)
 	grant := <-first.result
 	require.NotNil(t, grant.grant)
@@ -315,15 +312,13 @@ func TestChannelWaitUpstreamBusyAllowsOnlyOneProbeAndHonorsBackoff(t *testing.T)
 		t.Fatal("release bypassed the renewed upstream backoff")
 	default:
 	}
-	c.mu.Lock()
-	c.busy[candidate.ChannelID].until = time.Time{}
-	c.mu.Unlock()
+	require.NoError(t, common.RDB.HSet(t.Context(), channelWaitBusyKey(candidate.ChannelID), "until", 0).Err())
 	dispatchChannelWaitTest(c)
 	grant = <-second.result
 	require.NotNil(t, grant.grant)
 	grant.grant.Lease.MarkUpstreamAvailable()
 	grant.grant.Lease.Release()
-	assert.Empty(t, c.busy)
+	assert.Zero(t, common.RDB.Exists(t.Context(), channelWaitBusyKey(candidate.ChannelID)).Val())
 }
 
 func TestChannelWaitRetryAfter(t *testing.T) {
@@ -339,6 +334,250 @@ func TestChannelWaitRetryAfter(t *testing.T) {
 	}
 }
 
+func TestChannelWaitQueueMovePreservesOriginalTicketLifetimeAndFIFO(t *testing.T) {
+	require.NoError(t, i18n.Init())
+	server := miniredis.RunT(t)
+	clock := time.Now().Truncate(time.Millisecond)
+	server.SetTime(clock)
+	client := redis.NewClient(&redis.Options{Addr: server.Addr(), MaxRetries: -1})
+	oldClient, oldEnabled := common.RDB, common.RedisEnabled
+	common.RDB, common.RedisEnabled = client, true
+	coordinator := newChannelWaitCoordinator(client)
+	coordinator.running = true
+	require.NoError(t, client.HSet(t.Context(), "new-api:capacity:{leases}:epoch:v3", "run_id", "", "ready_at", 0).Err())
+	t.Cleanup(func() {
+		coordinator.mu.Lock()
+		entries := slices.Clone(coordinator.entries)
+		coordinator.mu.Unlock()
+		for _, entry := range entries { coordinator.remove(entry) }
+		common.RDB, common.RedisEnabled = oldClient, oldEnabled
+		require.NoError(t, client.Close())
+	})
+
+	const oldChannelID, newChannelID, userID = 72540, 72541, 72542
+	oldCandidate := ChannelWaitCandidate{ChannelID: oldChannelID, Settings: dto.ChannelSettings{MaxConcurrentRequests: common.GetPointer(1)}}
+	newCandidate := ChannelWaitCandidate{ChannelID: newChannelID, Settings: oldCandidate.Settings}
+	for _, channelID := range []int{oldChannelID, newChannelID} {
+		member := fmt.Sprintf("%d:0:0:held|0", channelID)
+		require.NoError(t, client.ZAdd(t.Context(), channelCapacityKey(channelID), &redis.Z{Score: float64(clock.Add(2 * time.Minute).UnixMilli()), Member: member}).Err())
+	}
+	entry := channelWaitTestEntry(userID, oldCandidate)
+	entry.deadline = time.Now().Add(35 * time.Second)
+	require.Nil(t, coordinator.register(entry, 10, 2))
+	originalSequence, err := client.ZScore(t.Context(), channelWaitQueueKey(oldChannelID), entry.id).Result()
+	require.NoError(t, err)
+	originalDeadline := float64(clock.Add(35 * time.Second).UnixMilli())
+	initialExpiry, err := client.ZScore(t.Context(), channelWaitGlobalKey, entry.id).Result()
+	require.NoError(t, err)
+	// Liveness is only 30 seconds. Capture the separate immutable server
+	// deadline, not that first short-lived score, as the renewal ceiling.
+	ticketKey := "new-api:capacity:{leases}:wait:ticket:" + entry.id
+	serverDeadline, err := client.HGet(t.Context(), ticketKey, "deadline").Int64()
+	require.NoError(t, err)
+	assert.LessOrEqual(t, initialExpiry, float64(serverDeadline))
+	assert.LessOrEqual(t, float64(serverDeadline), originalDeadline)
+
+	// A live heartbeat refreshes the short global/user ticket but never changes
+	// the original sequence or request deadline.
+	server.FastForward(10 * time.Second)
+	server.SetTime(clock.Add(10 * time.Second))
+	dispatchChannelWaitTest(coordinator)
+	assert.Equal(t, originalSequence, client.ZScore(t.Context(), channelWaitQueueKey(oldChannelID), entry.id).Val())
+	heartbeatDeadline, err := client.HGet(t.Context(), ticketKey, "deadline").Int64()
+	require.NoError(t, err)
+	assert.Equal(t, serverDeadline, heartbeatDeadline, "heartbeat retains the first server deadline")
+
+	// The channel/pool selection changes while this same waiter is queued. Its
+	// atomic move transfers the original FIFO score, not a new registration.
+	entry.candidates[0] = newCandidate
+	server.FastForward(20 * time.Second)
+	server.SetTime(clock.Add(30 * time.Second))
+	dispatchChannelWaitTest(coordinator)
+	_, err = client.ZScore(t.Context(), channelWaitQueueKey(oldChannelID), entry.id).Result()
+	assert.ErrorIs(t, err, redis.Nil, "the obsolete pool membership is removed by the move")
+	assert.Equal(t, originalSequence, client.ZScore(t.Context(), channelWaitQueueKey(newChannelID), entry.id).Val())
+	globalExpiry, err := client.ZScore(t.Context(), channelWaitGlobalKey, entry.id).Result()
+	require.NoError(t, err)
+	userExpiry, err := client.ZScore(t.Context(), channelWaitUserKey(userID), entry.id).Result()
+	require.NoError(t, err)
+	assert.Equal(t, globalExpiry, userExpiry, "global and per-user liveness tickets move together")
+	movedDeadline, err := client.HGet(t.Context(), ticketKey, "deadline").Int64()
+	require.NoError(t, err)
+	assert.Equal(t, serverDeadline, movedDeadline, "a pool move retains the first server deadline")
+	assert.LessOrEqual(t, globalExpiry, float64(serverDeadline), "liveness cannot exceed the first server deadline")
+	assert.LessOrEqual(t, globalExpiry, originalDeadline, "a heartbeat cannot extend past the original request deadline")
+	select {
+	case result := <-entry.result:
+		t.Fatalf("the queue move unexpectedly granted work: %+v", result)
+	default:
+	}
+
+	// Redis time crosses the original deadline while the gateway wall clock
+	// does not. The liveness heartbeat must not resurrect this expired ticket.
+	server.FastForward(6 * time.Second)
+	server.SetTime(clock.Add(36 * time.Second))
+	dispatchChannelWaitTest(coordinator)
+	for _, key := range []string{channelWaitGlobalKey, channelWaitUserKey(userID), channelWaitQueueKey(newChannelID)} {
+		_, err := client.ZScore(t.Context(), key, entry.id).Result()
+		assert.ErrorIs(t, err, redis.Nil, "expired tickets are terminal and removed from every live membership")
+	}
+	assert.Zero(t, client.Exists(t.Context(), ticketKey).Val(), "terminal expiry removes the ticket metadata too")
+	select {
+	case result := <-entry.result:
+		assert.Nil(t, result.grant)
+		require.NotNil(t, result.err)
+		assert.Equal(t, types.ErrorCodeChannelCapacityWaitTimeout, result.err.GetErrorCode())
+	default:
+		t.Fatal("the waiter was not removed at its original request deadline")
+	}
+}
+
+func TestChannelWaitExpiredUserTicketCannotBeRenewed(t *testing.T) {
+	coordinator := setupChannelWaitLocal(t)
+	candidate := ChannelWaitCandidate{ChannelID: 72543, Settings: dto.ChannelSettings{MaxConcurrentRequests: common.GetPointer(1)}}
+	entry := channelWaitTestEntry(72543, candidate)
+	require.Nil(t, coordinator.register(entry, 10, 2))
+	t.Cleanup(func() { coordinator.remove(entry) })
+	clock, err := common.RDB.Time(t.Context()).Result()
+	require.NoError(t, err)
+	require.NoError(t, common.RDB.ZAdd(t.Context(), channelWaitUserKey(entry.userID), &redis.Z{Score: float64(clock.UnixMilli() - 1), Member: entry.id}).Err())
+	dispatchChannelWaitTest(coordinator)
+	select {
+	case result := <-entry.result:
+		if result.grant != nil { result.grant.Lease.Release() }
+		assert.Nil(t, result.grant, "a live global ticket cannot revive its expired per-user ticket")
+		require.NotNil(t, result.err)
+		assert.Equal(t, types.ErrorCodeChannelCapacityWaitTimeout, result.err.GetErrorCode())
+	default:
+		t.Fatal("the invalid ticket kept its FIFO position instead of terminating")
+	}
+	for _, key := range []string{channelWaitGlobalKey, channelWaitUserKey(entry.userID), channelWaitQueueKey(candidate.ChannelID)} {
+		_, err := common.RDB.ZScore(t.Context(), key, entry.id).Result()
+		assert.ErrorIs(t, err, redis.Nil)
+	}
+}
+
+func TestChannelWaitPoolMoveRespectsYoungerTargetWaiter(t *testing.T) {
+	coordinator := setupChannelWaitLocal(t)
+	settings := dto.ChannelSettings{MaxConcurrentRequests: common.GetPointer(1)}
+	source := ChannelWaitCandidate{ChannelID: 72544, Settings: settings}
+	target := ChannelWaitCandidate{ChannelID: 72545, Settings: settings}
+	sourceOwner, apiErr := AcquireChannelCapacity(t.Context(), source.ChannelID, settings)
+	require.Nil(t, apiErr)
+	t.Cleanup(sourceOwner.Release)
+	targetOwner, apiErr := AcquireChannelCapacity(t.Context(), target.ChannelID, settings)
+	require.Nil(t, apiErr)
+	t.Cleanup(targetOwner.Release)
+	older := channelWaitTestEntry(72544, source)
+	younger := channelWaitTestEntry(72545, target)
+	require.Nil(t, coordinator.register(older, 10, 2))
+	require.Nil(t, coordinator.register(younger, 10, 2))
+	t.Cleanup(func() { coordinator.remove(older); coordinator.remove(younger) })
+	olderSequence := older.sequence
+	older.candidates[0] = target
+	dispatchChannelWaitTest(coordinator)
+	assert.Empty(t, older.result)
+	assert.Empty(t, younger.result)
+	assert.Equal(t, float64(olderSequence), common.RDB.ZScore(t.Context(), channelWaitQueueKey(target.ChannelID), older.id).Val())
+	assert.Less(t, olderSequence, younger.sequence)
+	targetOwner.Release()
+	dispatchChannelWaitTest(coordinator)
+	select {
+	case result := <-older.result:
+		require.Nil(t, result.err)
+		require.NotNil(t, result.grant)
+		t.Cleanup(result.grant.Lease.Release)
+		assert.Empty(t, younger.result, "a younger target-pool waiter cannot overtake the moved older ticket")
+		result.grant.Lease.Release()
+	default:
+		t.Fatal("the moved older ticket did not acquire target capacity first")
+	}
+	dispatchChannelWaitTest(coordinator)
+	select {
+	case result := <-younger.result:
+		require.Nil(t, result.err)
+		require.NotNil(t, result.grant)
+		result.grant.Lease.Release()
+	default:
+		t.Fatal("the younger waiter did not acquire after the moved owner's cleanup")
+	}
+}
+
+func TestChannelWaitSequenceExpiryKeepsReentrantRequestAhead(t *testing.T) {
+	for _, newcomerFirst := range []bool{false, true} {
+		t.Run(fmt.Sprintf("newcomer_first=%t", newcomerFirst), func(t *testing.T) {
+			require.NoError(t, i18n.Init())
+			server := miniredis.RunT(t)
+			clock := time.Now().Truncate(time.Millisecond)
+			server.SetTime(clock)
+			client := redis.NewClient(&redis.Options{Addr: server.Addr(), MaxRetries: -1})
+			oldClient, oldEnabled := common.RDB, common.RedisEnabled
+			common.RDB, common.RedisEnabled = client, true
+			coordinator := newChannelWaitCoordinator(client)
+			coordinator.running = true
+			t.Cleanup(func() { common.RDB, common.RedisEnabled = oldClient, oldEnabled; require.NoError(t, client.Close()) })
+			require.NoError(t, client.HSet(t.Context(), "new-api:capacity:{leases}:epoch:v3", "run_id", "", "ready_at", 0).Err())
+			require.NoError(t, client.Set(t.Context(), channelWaitSequenceKey, 99, 30*time.Second).Err())
+			candidate := ChannelWaitCandidate{ChannelID: 72546, Settings: dto.ChannelSettings{MaxConcurrentRequests: common.GetPointer(1)}}
+			first := channelWaitTestEntry(72546, candidate)
+			require.Nil(t, coordinator.register(first, 10, 2))
+			t.Cleanup(func() { coordinator.remove(first) })
+			assert.EqualValues(t, 100, first.sequence)
+			sequenceTTL, err := client.PTTL(t.Context(), channelWaitSequenceKey).Result()
+			require.NoError(t, err)
+			assert.Equal(t, time.Duration(-1), sequenceTTL, "registration persists ordering metadata, not a liveness gate")
+			dispatchChannelWaitTest(coordinator)
+			select {
+			case result := <-first.result:
+				require.Nil(t, result.err)
+				require.NotNil(t, result.grant)
+				result.grant.Lease.Release()
+			default:
+				t.Fatal("initial queue episode did not grant")
+			}
+			server.FastForward(31 * time.Second)
+			server.SetTime(clock.Add(31 * time.Second))
+			sequence, err := client.Get(t.Context(), channelWaitSequenceKey).Int64()
+			require.NoError(t, err)
+			assert.Equal(t, first.sequence, sequence, "the ordering watermark survives an idle lease TTL")
+			sequenceTTL, err = client.PTTL(t.Context(), channelWaitSequenceKey).Result()
+			require.NoError(t, err)
+			assert.Equal(t, time.Duration(-1), sequenceTTL)
+			require.NoError(t, client.HSet(t.Context(), "new-api:capacity:{leases}:epoch:v3", "run_id", "", "ready_at", 0).Err())
+			// No live tickets remain. A still-running older request can reenter
+			// before OR after a newcomer registers; the ordering age cannot reset
+			// when the old short sequence-key TTL would have elapsed.
+			reentered := channelWaitTestEntry(72546, candidate)
+			reentered.sequence = first.sequence
+			newcomer := channelWaitTestEntry(72547, candidate)
+			order := []*channelWaitEntry{reentered, newcomer}
+			if newcomerFirst { order[0], order[1] = order[1], order[0] }
+			for _, entry := range order { require.Nil(t, coordinator.register(entry, 10, 2)) }
+			t.Cleanup(func() { coordinator.remove(reentered); coordinator.remove(newcomer) })
+			assert.Greater(t, newcomer.sequence, reentered.sequence, "new ticket age remains newer regardless of registration order after the idle gap")
+			dispatchChannelWaitTest(coordinator)
+			select {
+			case result := <-reentered.result:
+				require.Nil(t, result.err)
+				require.NotNil(t, result.grant)
+				assert.Empty(t, newcomer.result)
+				result.grant.Lease.Release()
+			default:
+				t.Fatal("sequence-key expiry let a new request overtake the reentered older request")
+			}
+			dispatchChannelWaitTest(coordinator)
+			select {
+			case result := <-newcomer.result:
+				require.Nil(t, result.err)
+				require.NotNil(t, result.grant)
+				result.grant.Lease.Release()
+			default:
+				t.Fatal("new request did not grant after the old request's cleanup")
+			}
+		})
+	}
+}
+
 func TestChannelWaitCancellationAfterGrantReturnsSlot(t *testing.T) {
 	c := setupChannelWaitLocal(t)
 	candidate := ChannelWaitCandidate{ChannelID: 72106, Settings: dto.ChannelSettings{MaxConcurrentRequests: common.GetPointer(1)}}
@@ -351,17 +590,15 @@ func TestChannelWaitCancellationAfterGrantReturnsSlot(t *testing.T) {
 		result <- channelWaitResult{grant: grant, err: apiErr}
 	}()
 	<-c.wake
-	c.mu.Lock()
-	require.Len(t, c.entries, 1)
-	entry := c.entries[0]
-	grant := c.tryLocal(entry, candidate, time.Now())
-	require.NotNil(t, grant)
-	// Cancellation and grant become observable together. Wait must return
-	// the raced reservation regardless of which select branch runs first.
-	cancel()
-	c.entries = nil
-	entry.result <- channelWaitResult{grant: grant}
-	c.mu.Unlock()
+	fault := &capacityRedisFaultHook{afterPipeline: func() {
+		assert.EqualValues(t, 1, common.RDB.ZCard(t.Context(), channelCapacityKey(candidate.ChannelID)).Val(), "cancellation occurs after the actual Lua grant")
+		cancel()
+	}}
+	fault.afterPipelineOnce.Store(true)
+	common.RDB.AddHook(fault)
+	dispatchChannelWaitTest(c)
+	// The reply hook cancels after Redis commits the grant and before dispatch
+	// can publish the buffered result. The waiter cannot win a scheduler race.
 	got := <-result
 	assert.Nil(t, got.grant)
 	require.NotNil(t, got.err)
@@ -483,7 +720,7 @@ func TestChannelWaitRedis(t *testing.T) {
 		defer admission.Close()
 		result := make(chan channelWaitResult, 1)
 		go func() {
-			lease, apiErr := admission.Acquire(requestCtx, id, candidate.Settings)
+			lease, apiErr := admission.Wait(requestCtx, id, candidate.Settings)
 			result <- channelWaitResult{grant: &ChannelWaitGrant{Lease: lease}, err: apiErr}
 		}()
 		select {
@@ -512,7 +749,7 @@ func TestChannelWaitRedis(t *testing.T) {
 		next.waiter.coordinator = coordinator
 		defer next.Close()
 		go func() {
-			lease, apiErr := next.Acquire(t.Context(), id, candidate.Settings)
+			lease, apiErr := next.Wait(t.Context(), id, candidate.Settings)
 			result <- channelWaitResult{grant: &ChannelWaitGrant{Lease: lease}, err: apiErr}
 		}()
 		select {

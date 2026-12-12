@@ -3,6 +3,7 @@ package controller
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -19,6 +20,7 @@ import (
 	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/pkg/jsplugin"
+	"github.com/QuantumNous/new-api/pkg/lmfp"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relay/helper"
 	"github.com/QuantumNous/new-api/relaykit/dto"
@@ -26,6 +28,8 @@ import (
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/service/authz"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
+	"github.com/alicebob/miniredis/v2"
+	"github.com/go-redis/redis/v8"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -696,6 +700,913 @@ func TestMultiKeyManageKeepsKeyScopesOnTheirKey(t *testing.T) {
 	assert.Equal(t, map[int][]string{0: {"model-a", "model-new"}}, loaded.ChannelInfo.MultiKeyModels)
 	assert.Equal(t, map[int]int{0: rootID}, loaded.ChannelInfo.MultiKeyUsers)
 	assert.Equal(t, "manual-model,model-a,model-b,model-c,model-new", loaded.Models, "clearing a key scope never shrinks the channel catalog")
+}
+
+// Raw JSON keeps the R36 regression executable before the new request fields exist.
+func postKeyConcurrencyGroupAction(t *testing.T, userID int, request map[string]any) *httptest.ResponseRecorder {
+	t.Helper()
+	payload, err := common.Marshal(request)
+	require.NoError(t, err)
+	response := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(response)
+	c.Set("id", userID)
+	c.Set("role", common.RoleRootUser)
+	c.Request = httptest.NewRequest(http.MethodPost, "/api/channel/multi_key/manage", bytes.NewReader(payload))
+	c.Request.Header.Set("Content-Type", "application/json")
+	ManageMultiKeys(c)
+	return response
+}
+
+// setupKeyGroupRedis is an explicit telemetry/admission fixture, independent
+// of channel-create's cache-disabled SQL fixture. CI additionally uses real Redis.
+func setupKeyGroupRedis(t *testing.T) {
+	t.Helper()
+	address := ""
+	server := miniredis.RunT(t)
+	address = server.Addr()
+	client := redis.NewClient(&redis.Options{Addr: address, MaxRetries: -1})
+	oldClient, oldEnabled := common.RDB, common.RedisEnabled
+	common.RDB, common.RedisEnabled = client, true
+	require.NoError(t, client.HSet(t.Context(), "new-api:capacity:{leases}:epoch:v3", "run_id", "", "ready_at", 0).Err())
+	t.Cleanup(func() { common.RDB, common.RedisEnabled = oldClient, oldEnabled; assert.NoError(t, client.Close()) })
+}
+
+func TestMultiKeyConcurrencyGroupsManageStableAssignments(t *testing.T) {
+	rootID := setupChannelCreateTest(t)
+	setupKeyGroupRedis(t)
+	common.MemoryCacheEnabled = true
+	channel := &model.Channel{Name: t.Name(), Type: constant.ChannelTypeOpenAI, Key: "duplicate\nduplicate\nthird\nfourth\nfifth\nsixth", Models: "m", Group: "default", Status: common.ChannelStatusEnabled,
+		ChannelInfo: model.ChannelInfo{IsMultiKey: true, MultiKeySize: 6}}
+	require.NoError(t, channel.Insert())
+	t.Cleanup(func() { require.NoError(t, channel.Delete()) })
+	model.InitChannelCache()
+	type groupView struct {
+		ID string `json:"id"`
+		Name string `json:"name"`
+		Limit int `json:"max_concurrent_requests"`
+		Assigned int `json:"assigned_keys"`
+		Current *int `json:"current"`
+	}
+	type keyView struct {
+		ID string `json:"id"`
+		Rev int64 `json:"rev"`
+		GroupID string `json:"concurrency_group_id"`
+		Limit *int `json:"max_concurrent_requests"`
+	}
+	type snapshot struct {
+		Revision int64 `json:"revision"`
+		Keys []keyView `json:"keys"`
+		Groups []groupView `json:"concurrency_groups"`
+	}
+	read := func() snapshot {
+		t.Helper()
+		response := postKeyConcurrencyGroupAction(t, rootID, map[string]any{"channel_id": channel.Id, "action": "get_key_status"})
+		var result struct { Success bool; Data snapshot }
+		require.NoError(t, common.Unmarshal(response.Body.Bytes(), &result))
+		require.True(t, result.Success, response.Body.String())
+		return result.Data
+	}
+	before := read()
+	for index, limit := range map[int]int{0: 0, 5: 3} {
+		response := postMultiKeyManage(t, rootID, MultiKeyManageRequest{ChannelId: channel.Id, Action: "set_key_concurrency", KeyEntryID: before.Keys[index].ID, ExpectedRev: &before.Keys[index].Rev, MaxConcurrentRequests: []byte(strconv.Itoa(limit))})
+		var result struct { Success bool }
+		require.NoError(t, common.Unmarshal(response.Body.Bytes(), &result))
+		require.True(t, result.Success, response.Body.String())
+	}
+	groupIDs := make([]string, 0, 2)
+	for _, name := range []string{"A", "B"} {
+		current := read()
+		request := map[string]any{"channel_id": channel.Id, "action": "create_concurrency_group", "expected_revision": current.Revision, "name": name, "max_concurrent_requests": 10}
+		response := postKeyConcurrencyGroupAction(t, rootID, request)
+		var result struct { Success bool; Data struct { GroupID string `json:"group_id"` } }
+		require.NoError(t, common.Unmarshal(response.Body.Bytes(), &result))
+		require.True(t, result.Success, response.Body.String())
+		require.NotEmpty(t, result.Data.GroupID)
+		groupIDs = append(groupIDs, result.Data.GroupID)
+		stale := postKeyConcurrencyGroupAction(t, rootID, request)
+		assert.Equal(t, http.StatusConflict, stale.Code, "group creation uses the allocation-set revision")
+	}
+	for index := range 5 {
+		current := read()
+		groupIndex := 0
+		if index >= 2 { groupIndex = 1 }
+		response := postKeyConcurrencyGroupAction(t, rootID, map[string]any{"channel_id": channel.Id, "action": "set_key_concurrency_group", "expected_revision": current.Revision, "key_entry_id": current.Keys[index].ID, "expected_rev": current.Keys[index].Rev, "concurrency_group_id": groupIDs[groupIndex]})
+		var result struct { Success bool }
+		require.NoError(t, common.Unmarshal(response.Body.Bytes(), &result))
+		require.True(t, result.Success, response.Body.String())
+	}
+	assigned := read()
+	require.Len(t, assigned.Groups, 2)
+	assert.Equal(t, 2, assigned.Groups[0].Assigned)
+	assert.Equal(t, 3, assigned.Groups[1].Assigned)
+	assert.Equal(t, common.GetPointer(0), assigned.Keys[0].Limit, "group membership preserves explicit unlimited fallback")
+	assert.Equal(t, common.GetPointer(3), assigned.Keys[5].Limit)
+	assert.Empty(t, assigned.Keys[5].GroupID)
+	loadedForCapacity, err := model.GetChannelById(channel.Id, true)
+	require.NoError(t, err)
+	var held []*service.ChannelCapacityLease
+	t.Cleanup(func() {
+		for _, lease := range held {
+			lease.Release()
+		}
+		require.NoError(t, service.FlushChannelCapacityDrains(context.Background()))
+	})
+	for _, position := range []int{0, 1, 2} {
+		allocation, ok := loadedForCapacity.ChannelAllocationByPosition(position)
+		require.True(t, ok)
+		lease, apiErr := service.AcquireAllocationChannelCapacity(t.Context(), allocation)
+		require.Nil(t, apiErr)
+		held = append(held, lease)
+	}
+	live := read()
+	require.NotNil(t, live.Groups[0].Current)
+	require.NotNil(t, live.Groups[1].Current)
+	assert.Equal(t, 2, *live.Groups[0].Current, "the group sample includes both stable Keys")
+	assert.Equal(t, 1, *live.Groups[1].Current)
+	for _, lease := range held {
+		lease.Release()
+	}
+	require.NoError(t, service.FlushChannelCapacityDrains(t.Context()))
+	for _, group := range read().Groups {
+		require.NotNil(t, group.Current)
+		assert.Zero(t, *group.Current)
+	}
+	// Stable membership follows the second equal credential through reordering.
+	order := slices.Clone(channel.KeyEntryIDStrings)
+	order[0], order[1] = order[1], order[0]
+	response := postMultiKeyManage(t, rootID, MultiKeyManageRequest{ChannelId: channel.Id, Action: "reorder_keys", ExpectedRevision: &assigned.Revision, KeyEntryIDs: order})
+	var result struct { Success bool }
+	require.NoError(t, common.Unmarshal(response.Body.Bytes(), &result))
+	require.True(t, result.Success, response.Body.String())
+	current := read()
+	assert.Equal(t, order[0], current.Keys[0].ID)
+	assert.Equal(t, groupIDs[0], current.Keys[0].GroupID)
+	request := map[string]any{"channel_id": channel.Id, "action": "update_concurrency_group", "group_id": groupIDs[0], "expected_revision": current.Revision, "name": "Renamed A", "max_concurrent_requests": 4}
+	response = postKeyConcurrencyGroupAction(t, rootID, request)
+	require.NoError(t, common.Unmarshal(response.Body.Bytes(), &result))
+	require.True(t, result.Success, response.Body.String())
+	assert.Equal(t, http.StatusConflict, postKeyConcurrencyGroupAction(t, rootID, request).Code)
+	current = read()
+	assert.Equal(t, "Renamed A", current.Groups[0].Name)
+	assert.Equal(t, 4, current.Groups[0].Limit)
+	deleteRequest := map[string]any{"channel_id": channel.Id, "action": "delete_concurrency_group", "group_id": groupIDs[0], "expected_revision": current.Revision}
+	response = postKeyConcurrencyGroupAction(t, rootID, deleteRequest)
+	require.NoError(t, common.Unmarshal(response.Body.Bytes(), &result))
+	assert.False(t, result.Success, "assigned Keys require explicit deletion confirmation")
+	assert.Equal(t, current, read())
+	deleteRequest["confirm_assigned"] = true
+	response = postKeyConcurrencyGroupAction(t, rootID, deleteRequest)
+	require.NoError(t, common.Unmarshal(response.Body.Bytes(), &result))
+	require.True(t, result.Success, response.Body.String())
+	after := read()
+	require.Len(t, after.Groups, 1)
+	assert.Equal(t, groupIDs[1], after.Groups[0].ID)
+	assert.Empty(t, after.Keys[0].GroupID)
+	assert.Empty(t, after.Keys[1].GroupID)
+	assert.Greater(t, after.Keys[0].Rev, current.Keys[0].Rev)
+	assert.Equal(t, common.GetPointer(0), after.Keys[1].Limit)
+	assert.Nil(t, after.Keys[0].Limit)
+	assert.Equal(t, 3, after.Groups[0].Assigned)
+	assert.False(t, model.ChannelBudgetsEnabled())
+	stored, err := model.GetChannelById(channel.Id, true)
+	require.NoError(t, err)
+	cached, err := model.CacheGetChannel(channel.Id)
+	require.NoError(t, err)
+	assert.Equal(t, stored.ChannelInfo, cached.ChannelInfo)
+	// An explicit ordinary policy edit leaves the named pool, while retaining
+	// the same allocation identity and the sibling's group.
+	selectedKey := after.Keys[2]
+	ordinary := postMultiKeyManage(t, rootID, MultiKeyManageRequest{ChannelId: channel.Id, Action: "set_key_concurrency", KeyEntryID: selectedKey.ID, ExpectedRev: &selectedKey.Rev, MaxConcurrentRequests: []byte("0")})
+	require.NoError(t, common.Unmarshal(ordinary.Body.Bytes(), &result))
+	require.True(t, result.Success, ordinary.Body.String())
+	after = read()
+	assert.Empty(t, after.Keys[2].GroupID)
+	assert.Equal(t, common.GetPointer(0), after.Keys[2].Limit)
+	assert.Equal(t, groupIDs[1], after.Keys[3].GroupID)
+	assert.Equal(t, 2, after.Groups[0].Assigned)
+	stored, err = model.GetChannelById(channel.Id, true)
+	require.NoError(t, err)
+	// The existing channel copy assigns new stable Key IDs and keeps group
+	// membership with those new allocations, without joining the source pools.
+	copyResponse := httptest.NewRecorder()
+	copyContext, _ := gin.CreateTestContext(copyResponse)
+	copyContext.Set("id", rootID)
+	copyContext.Set("role", common.RoleRootUser)
+	copyContext.Params = gin.Params{{Key: "id", Value: strconv.Itoa(channel.Id)}}
+	copyContext.Request = httptest.NewRequest(http.MethodPost, "/api/channel/copy/"+strconv.Itoa(channel.Id), nil)
+	CopyChannel(copyContext)
+	var copied struct { Success bool; Data struct { ID int `json:"id"` } }
+	require.NoError(t, common.Unmarshal(copyResponse.Body.Bytes(), &copied))
+	require.True(t, copied.Success, copyResponse.Body.String())
+	clone, err := model.GetChannelById(copied.Data.ID, true)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, clone.Delete()) })
+	for position, id := range clone.KeyEntryIDs {
+		assert.NotContains(t, stored.KeyEntryIDs, id)
+		allocation, ok := clone.ChannelAllocationByPosition(position)
+		require.True(t, ok)
+		metadata, err := common.Marshal(clone.ChannelInfo)
+		require.NoError(t, err)
+		var projected struct { Membership map[string]int64 `json:"key_concurrency_groups"` }
+		require.NoError(t, common.Unmarshal(metadata, &projected))
+		wantGroup := after.Keys[position].GroupID
+		actual := projected.Membership[strconv.FormatInt(allocation.EntryID, 10)]
+		if wantGroup == "" {
+			assert.Zero(t, actual)
+		} else {
+			assert.Equal(t, wantGroup, strconv.FormatInt(actual, 10))
+		}
+	}
+	var audits []model.AuditEventOutbox
+	require.NoError(t, model.DB.Find(&audits).Error)
+	for _, audit := range audits {
+		assert.NotContains(t, audit.ParamsJson, "duplicate")
+		assert.NotContains(t, audit.ParamsJson, "Renamed A", "audit records identifiers and changed fields only")
+	}
+}
+
+func TestMultiKeyConcurrencyGroupsEnforceRelayAndDiagnostics(t *testing.T) {
+	rootID := setupChannelDiagnosticRequests(t)
+	setupKeyGroupRedis(t)
+	common.MemoryCacheEnabled = true
+	var allocations []model.ChannelAllocation
+	requests := make(chan channelDiagnosticWire, 2)
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// Nine owners are held below. The real diagnostic owns the tenth slot;
+		// another Key in that same group must still be refused here.
+		extra, apiErr := service.AcquireAllocationChannelCapacity(r.Context(), allocations[0])
+		if extra != nil {
+			extra.Release()
+		}
+		assert.NotNil(t, apiErr)
+		if apiErr != nil {
+			assert.Equal(t, types.ErrorCodeChannelCapacitySaturated, apiErr.GetErrorCode())
+		}
+		requests <- captureChannelDiagnostic(r)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(channelDiagnosticChatReply))
+	}))
+	t.Cleanup(upstream.Close)
+	channel := &model.Channel{Name: t.Name(), Type: constant.ChannelTypeOpenAI, Key: "group-a-first\ngroup-a-second\ngroup-b-first", Models: "gpt-4.1", Group: "default", Status: common.ChannelStatusEnabled, BaseURL: &upstream.URL,
+		ChannelInfo: model.ChannelInfo{IsMultiKey: true, MultiKeySize: 3}}
+	require.NoError(t, channel.Insert())
+	t.Cleanup(func() { require.NoError(t, channel.Delete()) })
+	for _, name := range []string{"A", "B"} {
+		current, err := model.GetChannelById(channel.Id, true)
+		require.NoError(t, err)
+		response := postKeyConcurrencyGroupAction(t, rootID, map[string]any{"channel_id": channel.Id, "action": "create_concurrency_group", "expected_revision": current.ChannelInfo.KeyEntryRevision, "name": name, "max_concurrent_requests": 10})
+		var result struct { Success bool; Data struct { GroupID string `json:"group_id"` } }
+		require.NoError(t, common.Unmarshal(response.Body.Bytes(), &result))
+		require.True(t, result.Success, response.Body.String())
+		positions := []int{0, 1}
+		if name == "B" {
+			positions = []int{2}
+		}
+		for _, position := range positions {
+			current, err = model.GetChannelById(channel.Id, true)
+			require.NoError(t, err)
+			assigned := postKeyConcurrencyGroupAction(t, rootID, map[string]any{"channel_id": channel.Id, "action": "set_key_concurrency_group", "expected_revision": current.ChannelInfo.KeyEntryRevision, "key_entry_id": current.KeyEntryIDStrings[position], "expected_rev": current.KeyEntryRevisions[position], "concurrency_group_id": result.Data.GroupID})
+			var success struct { Success bool }
+			require.NoError(t, common.Unmarshal(assigned.Body.Bytes(), &success))
+			require.True(t, success.Success, assigned.Body.String())
+		}
+	}
+	current, err := model.GetChannelById(channel.Id, true)
+	require.NoError(t, err)
+	for position := range 3 {
+		allocation, ok := current.ChannelAllocationByPosition(position)
+		require.True(t, ok)
+		allocations = append(allocations, allocation)
+	}
+	var held []*service.ChannelCapacityLease
+	t.Cleanup(func() {
+		for _, lease := range held {
+			lease.Release()
+		}
+		require.NoError(t, service.FlushChannelCapacityDrains(context.Background()))
+	})
+	for index := range 10 {
+		lease, apiErr := service.AcquireAllocationChannelCapacity(t.Context(), allocations[index%2])
+		require.Nil(t, apiErr)
+		held = append(held, lease)
+	}
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
+	c.Set("id", rootID)
+	common.SetContextKey(c, constant.ContextKeyUserGroup, "default")
+	common.SetContextKey(c, constant.ContextKeyUsingGroup, "default")
+	require.Nil(t, middleware.SetupContextForSelectedChannelExcluding(c, current, "gpt-4.1", current.KeyEntryIDs[1:]))
+	_, sessionErr := service.AcquireSelectedChannelCapacity(t.Context(), c, channel.Id, current.GetSetting())
+	require.NotNil(t, sessionErr, "selected WebSocket admission shares the same full group")
+	assert.Equal(t, types.ErrorCodeChannelCapacitySaturated, sessionErr.GetErrorCode())
+	info := &relaycommon.RelayInfo{TokenGroup: "default", UsingGroup: "default", UserGroup: "default", OriginModelName: "gpt-4.1"}
+	retry := &service.RetryParam{Ctx: c, TokenGroup: "default", ModelName: "gpt-4.1", Retry: common.GetPointer(0)}
+	selected, lease, apiErr := getChannelWithCapacity(c, info, retry)
+	require.Nil(t, apiErr)
+	require.NotNil(t, lease)
+	held = append(held, lease)
+	assert.Equal(t, channel.Id, selected.Id)
+	allocation, ok := common.GetContextKeyType[model.ChannelAllocation](c, constant.ContextKeyChannelAllocation)
+	require.True(t, ok)
+	assert.Equal(t, allocations[2].EntryID, allocation.EntryID, "relay tries another group without retrying its full sibling")
+	assert.Zero(t, retry.GetRetry())
+	lease.Release()
+	held[0].Release()
+	result := testChannel(t.Context(), current, rootID, "gpt-4.1", "openai", false, 1)
+	require.NoError(t, result.localErr)
+	require.Nil(t, result.newAPIError)
+	wire := takeChannelDiagnostic(t, requests)
+	assert.Equal(t, "Bearer group-a-second", wire.headers.Get("Authorization"))
+	probe, err := runFingerprintProbe(t.Context(), current, rootID, "gpt-4.1", "openai", lmfp.Challenge{Prompt: "group capacity challenge", ExpectedCount: 3}, 300,
+		service.FingerprintKeySelection{EntryID: allocations[1].EntryID, Revision: allocations[1].Revision})
+	require.NoError(t, err)
+	assert.Equal(t, "12 34 56", probe.Text)
+	wire = takeChannelDiagnostic(t, requests)
+	assert.Equal(t, "Bearer group-a-second", wire.headers.Get("Authorization"))
+	assert.Empty(t, requests)
+	sample := service.ReadChannelConcurrency(t.Context(), []int{channel.Id})[channel.Id]
+	require.NotNil(t, sample.Current)
+	assert.Equal(t, 9, *sample.Current, "both diagnostics release their one group owner")
+}
+
+func TestMultiKeyConcurrencyGroupsRejectInvalidAndRollBack(t *testing.T) {
+	rootID := setupChannelCreateTest(t)
+	channel := &model.Channel{Name: t.Name(), Type: constant.ChannelTypeOpenAI, Key: "one\ntwo", Models: "m", Group: "default", Status: common.ChannelStatusEnabled,
+		ChannelInfo: model.ChannelInfo{IsMultiKey: true, MultiKeySize: 2}}
+	require.NoError(t, channel.Insert())
+	t.Cleanup(func() { require.NoError(t, channel.Delete()) })
+	for _, action := range []string{"create_concurrency_group", "update_concurrency_group", "delete_concurrency_group", "set_key_concurrency_group"} {
+		assert.True(t, multiKeyActionRequiresSensitiveWrite(action), action)
+	}
+	for _, tc := range []struct { name string; limit any; omitLimit bool }{
+		{name: "" , limit: 10}, {name: "   ", limit: 10}, {name: "nul\x00", limit: 10}, {name: strings.Repeat("界", 65), limit: 10},
+		{name: "zero", limit: 0}, {name: "negative", limit: -1}, {name: "oversize", limit: 1000001}, {name: "fraction", limit: 1.5}, {name: "null", limit: nil}, {name: "missing", omitLimit: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			request := map[string]any{"channel_id": channel.Id, "action": "create_concurrency_group", "expected_revision": channel.ChannelInfo.KeyEntryRevision, "name": tc.name}
+			if !tc.omitLimit { request["max_concurrent_requests"] = tc.limit }
+			response := postKeyConcurrencyGroupAction(t, rootID, request)
+			var result struct { Success bool }
+			require.NoError(t, common.Unmarshal(response.Body.Bytes(), &result))
+			assert.False(t, result.Success, response.Body.String())
+			stored, err := model.GetChannelById(channel.Id, true)
+			require.NoError(t, err)
+			assert.Equal(t, channel.ChannelInfo, stored.ChannelInfo)
+		})
+	}
+	const callback = "test:r36-group-audit-failure"
+	require.NoError(t, model.DB.Callback().Create().Before("gorm:create").Register(callback, func(tx *gorm.DB) {
+		if tx.Statement.Table == "audit_event_outbox" { _ = tx.AddError(gorm.ErrInvalidDB) }
+	}))
+	response := postKeyConcurrencyGroupAction(t, rootID, map[string]any{"channel_id": channel.Id, "action": "create_concurrency_group", "expected_revision": channel.ChannelInfo.KeyEntryRevision, "name": "Rollback", "max_concurrent_requests": 10})
+	require.NoError(t, model.DB.Callback().Create().Remove(callback))
+	var result struct { Success bool }
+	require.NoError(t, common.Unmarshal(response.Body.Bytes(), &result))
+	assert.False(t, result.Success)
+	stored, err := model.GetChannelById(channel.Id, true)
+	require.NoError(t, err)
+	assert.Equal(t, channel.ChannelInfo, stored.ChannelInfo)
+	var audits int64
+	require.NoError(t, model.DB.Model(&model.AuditEventOutbox{}).Count(&audits).Error)
+	assert.Zero(t, audits)
+	// Create one real group, then exercise unknown/duplicate/stale identities
+	// and server-side permission enforcement against an unchanged snapshot.
+	created := postKeyConcurrencyGroupAction(t, rootID, map[string]any{"channel_id": channel.Id, "action": "create_concurrency_group", "expected_revision": channel.ChannelInfo.KeyEntryRevision, "name": "A", "max_concurrent_requests": 10})
+	var creation struct { Success bool; Data struct { GroupID string `json:"group_id"` } }
+	require.NoError(t, common.Unmarshal(created.Body.Bytes(), &creation))
+	require.True(t, creation.Success, created.Body.String())
+	baseline, err := model.GetChannelById(channel.Id, true)
+	require.NoError(t, err)
+	for _, request := range []map[string]any{
+		{"action": "create_concurrency_group", "name": "A", "max_concurrent_requests": 10},
+		{"action": "update_concurrency_group", "group_id": "99999", "name": "Unknown", "max_concurrent_requests": 10},
+		{"action": "delete_concurrency_group", "group_id": "01"},
+		{"action": "set_key_concurrency_group", "key_entry_id": baseline.KeyEntryIDStrings[0], "expected_rev": baseline.KeyEntryRevisions[0]},
+		{"action": "set_key_concurrency_group", "key_entry_id": baseline.KeyEntryIDStrings[0], "expected_rev": baseline.KeyEntryRevisions[0], "concurrency_group_id": nil},
+		{"action": "set_key_concurrency_group", "key_entry_id": baseline.KeyEntryIDStrings[0], "expected_rev": baseline.KeyEntryRevisions[0], "concurrency_group_id": "99999"},
+		{"action": "set_key_concurrency_group", "key_entry_id": "0" + baseline.KeyEntryIDStrings[0], "expected_rev": baseline.KeyEntryRevisions[0], "concurrency_group_id": creation.Data.GroupID},
+		{"action": "set_key_concurrency_group", "key_entry_id": baseline.KeyEntryIDStrings[0], "expected_rev": baseline.KeyEntryRevisions[0]+1, "concurrency_group_id": creation.Data.GroupID},
+		{"action": "set_key_concurrency_group", "key_entry_id": baseline.KeyEntryIDStrings[0], "expected_rev": baseline.KeyEntryRevisions[0], "key_index": 1, "concurrency_group_id": creation.Data.GroupID},
+	} {
+		request["channel_id"], request["expected_revision"] = channel.Id, baseline.ChannelInfo.KeyEntryRevision
+		response := postKeyConcurrencyGroupAction(t, rootID, request)
+		require.NoError(t, common.Unmarshal(response.Body.Bytes(), &result))
+		assert.False(t, result.Success, response.Body.String())
+		unchanged, err := model.GetChannelById(channel.Id, true)
+		require.NoError(t, err)
+		assert.Equal(t, baseline.ChannelInfo, unchanged.ChannelInfo)
+		assert.Equal(t, baseline.KeyEntryRevisions, unchanged.KeyEntryRevisions)
+	}
+	for _, action := range []string{"create_concurrency_group", "update_concurrency_group", "delete_concurrency_group", "set_key_concurrency_group"} {
+		payload, err := common.Marshal(map[string]any{"channel_id": channel.Id, "action": action, "expected_revision": baseline.ChannelInfo.KeyEntryRevision, "name": "Forbidden", "max_concurrent_requests": 10, "group_id": creation.Data.GroupID, "concurrency_group_id": creation.Data.GroupID, "key_entry_id": baseline.KeyEntryIDStrings[0], "expected_rev": baseline.KeyEntryRevisions[0], "confirm_assigned": true})
+		require.NoError(t, err)
+		response := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(response)
+		c.Set("id", rootID)
+		c.Set("role", common.RoleRootUser)
+		c.Set("access_token_id", 1)
+		c.Set("access_token_scopes", []string{service.AccessTokenScopeOf(authz.ChannelOperate)})
+		c.Request = httptest.NewRequest(http.MethodPost, "/api/channel/multi_key/manage", bytes.NewReader(payload))
+		c.Request.Header.Set("Content-Type", "application/json")
+		ManageMultiKeys(c)
+		assert.Equal(t, http.StatusForbidden, response.Code)
+		unchanged, err := model.GetChannelById(channel.Id, true)
+		require.NoError(t, err)
+		assert.Equal(t, baseline.ChannelInfo, unchanged.ChannelInfo)
+	}
+}
+
+func TestMultiKeyCapacityRevisionCannotBridgeAuthorizationABA(t *testing.T) {
+	for _, change := range []string{"credential", "key status", "key models", "key owner", "key protocol", "channel status", "tag status", "channel models", "channel mapping", "channel group", "channel setting", "tag models"} {
+		t.Run(change, func(t *testing.T) {
+			rootID := setupChannelCreateTest(t)
+			setupKeyGroupRedis(t)
+			channel := &model.Channel{Name: t.Name(), Type: constant.ChannelTypeOpenAI, Key: "capacity-aba-key", Models: "m", Group: "default", Status: common.ChannelStatusEnabled, Tag: common.GetPointer(t.Name()),
+				ChannelInfo: model.ChannelInfo{IsMultiKey: true, MultiKeySize: 1}}
+			channel.SetSetting(dto.ChannelSettings{MaxConcurrentRequests: common.GetPointer(1)})
+			require.NoError(t, channel.Insert())
+			t.Cleanup(func() { require.NoError(t, channel.Delete()) })
+			write := func(request map[string]any) {
+				t.Helper()
+				current, err := model.GetChannelById(channel.Id, true)
+				require.NoError(t, err)
+				request["channel_id"], request["expected_revision"] = current.Id, current.ChannelInfo.KeyEntryRevision
+				request["key_entry_id"], request["expected_rev"] = current.KeyEntryIDStrings[0], current.KeyEntryRevisions[0]
+				response := postKeyConcurrencyGroupAction(t, rootID, request)
+				var result struct{ Success bool }
+				require.NoError(t, common.Unmarshal(response.Body.Bytes(), &result))
+				require.True(t, result.Success, response.Body.String())
+			}
+			write(map[string]any{"action": "set_key_concurrency", "max_concurrent_requests": 1})
+			snapshot, err := model.GetChannelById(channel.Id, true)
+			require.NoError(t, err)
+			original, ok := snapshot.ChannelAllocationByPosition(0)
+			require.True(t, ok)
+			write(map[string]any{"action": "set_key_concurrency", "max_concurrent_requests": 2})
+			lease, apiErr := service.AcquireAllocationChannelCapacity(t.Context(), original)
+			require.Nil(t, apiErr, "an uninterrupted capacity interval accepts its base revision")
+			lease.Release()
+			healthSnapshot, err := model.ReadChannelKeyEntriesSnapshot(t.Context(), channel.Id)
+			require.NoError(t, err)
+			healthSelection, ok := healthSnapshot.ChannelAllocationByPosition(0)
+			require.True(t, ok)
+			patch := func(field string, value any) {
+				t.Helper()
+				body, err := common.Marshal(map[string]any{"id": channel.Id, field: value})
+				require.NoError(t, err)
+				response := putUpdateChannel(t, rootID, common.RoleRootUser, string(body))
+				var result struct{ Success bool }
+				require.NoError(t, common.Unmarshal(response.Body.Bytes(), &result))
+				require.True(t, result.Success, response.Body.String())
+			}
+			switch change {
+			case "credential":
+				for _, key := range []string{"capacity-aba-replacement", original.Key} {
+					_, err := model.UpdateChannelLocked(channel.Id, func(current *model.Channel) error { current.Key = key; return nil })
+					require.NoError(t, err)
+				}
+			case "key status":
+				write(map[string]any{"action": "disable_key"})
+				write(map[string]any{"action": "enable_key"})
+			case "key models":
+				write(map[string]any{"action": "set_key_models", "scope_mode": "allowlist", "models": []string{"m"}})
+				write(map[string]any{"action": "set_key_models", "scope_mode": "all", "models": []string{}})
+			case "key owner":
+				write(map[string]any{"action": "set_key_user", "user_id": rootID})
+				write(map[string]any{"action": "set_key_user", "user_id": 0})
+			case "key protocol":
+				write(map[string]any{"action": "set_key_protocol", "upstream_protocol": "responses"})
+				write(map[string]any{"action": "set_key_protocol", "upstream_protocol": "inherit"})
+			case "channel status":
+				for _, status := range []int{common.ChannelStatusManuallyDisabled, common.ChannelStatusEnabled} {
+					payload, err := common.Marshal(map[string]int{"status": status})
+					require.NoError(t, err)
+					response := httptest.NewRecorder()
+					c, _ := gin.CreateTestContext(response)
+					c.Set("id", rootID); c.Set("role", common.RoleRootUser)
+					c.Params = gin.Params{{Key: "id", Value: strconv.Itoa(channel.Id)}}
+					c.Request = httptest.NewRequest(http.MethodPost, "/api/channel/"+strconv.Itoa(channel.Id)+"/status", bytes.NewReader(payload))
+					UpdateChannelStatus(c)
+					var result struct{ Success bool }
+					require.NoError(t, common.Unmarshal(response.Body.Bytes(), &result))
+					require.True(t, result.Success, response.Body.String())
+				}
+			case "tag status":
+				require.NoError(t, model.DisableChannelByTag(channel.GetTag()))
+				require.NoError(t, model.EnableChannelByTag(channel.GetTag()))
+			case "channel models":
+				patch("models", "other")
+				patch("models", "m")
+			case "channel mapping":
+				patch("model_mapping", `{"m":"other"}`)
+				patch("model_mapping", "")
+			case "channel group":
+				patch("group", "other")
+				patch("group", "default")
+			case "channel setting":
+				patch("setting", `{"max_concurrent_requests":1,"supported_endpoints":["responses"]}`)
+				patch("setting", `{"max_concurrent_requests":1}`)
+			case "tag models":
+				for _, models := range []string{"other", "m"} {
+					require.NoError(t, model.EditChannelByTag(channel.GetTag(), nil, nil, &models, nil, nil, nil, nil, nil))
+				}
+			}
+			beforeHealth, err := model.ReadChannelKeyEntriesSnapshot(t.Context(), channel.Id)
+			require.NoError(t, err)
+			if strings.HasPrefix(change, "channel ") || strings.HasPrefix(change, "tag ") {
+				assert.Equal(t, healthSelection.Revision, beforeHealth.KeyEntryRevisions[0], "channel ABA leaves the row CAS unchanged, so the health write needs its channel fence")
+			}
+			require.False(t, model.UpdateChannelAllocationStatus(t.Context(), healthSelection, common.ChannelStatusAutoDisabled, "delayed pre-ABA health failure"), "old health evidence cannot disable a currently reauthorized Key")
+			afterHealth, err := model.ReadChannelKeyEntriesSnapshot(t.Context(), channel.Id)
+			require.NoError(t, err)
+			assert.Equal(t, beforeHealth.ChannelInfo, afterHealth.ChannelInfo)
+			assert.Equal(t, beforeHealth.KeyEntryRevisions, afterHealth.KeyEntryRevisions)
+			assert.Equal(t, common.ChannelStatusEnabled, afterHealth.Status)
+			write(map[string]any{"action": "set_key_concurrency", "max_concurrent_requests": 3})
+			stale, apiErr := service.AcquireAllocationChannelCapacity(t.Context(), original)
+			if stale != nil { stale.Release() }
+			require.NotNil(t, apiErr, "restoring the old authorization values cannot bridge the intervening edit")
+			assert.ErrorIs(t, apiErr, model.ErrChannelKeyEntryRevisionStale)
+			conflict := postMultiKeyManage(t, rootID, MultiKeyManageRequest{ChannelId: channel.Id, Action: "set_key_concurrency", KeyEntryID: snapshot.KeyEntryIDStrings[0], ExpectedRev: &original.Revision, MaxConcurrentRequests: []byte("4")})
+			assert.Equal(t, http.StatusConflict, conflict.Code, "capacity compatibility never relaxes administrator CAS")
+			current, err := model.ReadChannelKeyEntriesSnapshot(t.Context(), channel.Id)
+			require.NoError(t, err)
+			allocation, ok := current.ChannelAllocationByPosition(0)
+			require.True(t, ok)
+			fresh, apiErr := service.AcquireAllocationChannelCapacity(t.Context(), allocation)
+			require.Nil(t, apiErr, "a fresh authorized selection remains usable")
+			fresh.Release()
+			require.True(t, model.UpdateChannelAllocationStatus(t.Context(), allocation, common.ChannelStatusAutoDisabled, "fresh health failure"), "fresh health evidence keeps its existing status transition")
+			disabled, err := model.ReadChannelKeyEntriesSnapshot(t.Context(), channel.Id)
+			require.NoError(t, err)
+			recovery, ok := disabled.ChannelAllocationByPosition(0)
+			require.True(t, ok)
+			require.True(t, model.UpdateChannelAllocationStatus(t.Context(), recovery, common.ChannelStatusEnabled, ""))
+			recovered, err := model.ReadChannelKeyEntriesSnapshot(t.Context(), channel.Id)
+			require.NoError(t, err)
+			assert.Equal(t, common.ChannelStatusEnabled, recovered.Status)
+		})
+	}
+}
+
+func TestMultiKeyHealthCallbackRejectsChannelAuthorizationABA(t *testing.T) {
+	for _, field := range []string{"models", "group", "proxy", "status"} {
+		t.Run(field, func(t *testing.T) {
+			setupChannelCreateTest(t)
+			channel := &model.Channel{Name: t.Name(), Type: constant.ChannelTypeOpenAI, Key: "health-aba-key", Models: "m", Group: "default", Status: common.ChannelStatusEnabled, ChannelInfo: model.ChannelInfo{IsMultiKey: true, MultiKeySize: 1}}
+			require.NoError(t, channel.Insert())
+			t.Cleanup(func() { require.NoError(t, channel.Delete()) })
+			old, ok := channel.ChannelAllocationByPosition(0)
+			require.True(t, ok)
+			for _, restore := range []bool{false, true} {
+				_, err := model.UpdateChannelConfigAtomic(channel.Id, model.ChannelConfigEdit{Apply: func(_ *model.Channel, current *model.Channel) error {
+					switch field {
+					case "models": current.Models = "other"; if restore { current.Models = "m" }
+					case "group": current.Group = "other"; if restore { current.Group = "default" }
+					case "proxy": settings := current.GetSetting(); settings.Proxy = "http://127.0.0.1:1"; if restore { settings.Proxy = "" }; current.SetSetting(settings)
+					case "status": current.Status = common.ChannelStatusManuallyDisabled; if restore { current.Status = common.ChannelStatusEnabled }
+					}
+					return nil
+				}})
+				require.NoError(t, err)
+			}
+			current, err := model.ReadChannelKeyEntriesSnapshot(t.Context(), channel.Id)
+			require.NoError(t, err)
+			assert.Equal(t, old.Revision, current.KeyEntryRevisions[0])
+			require.False(t, model.UpdateChannelAllocationStatus(t.Context(), old, common.ChannelStatusAutoDisabled, "delayed health failure"), "channel authorization ABA fences delayed health even with an unchanged row revision")
+			after, err := model.ReadChannelKeyEntriesSnapshot(t.Context(), channel.Id)
+			require.NoError(t, err)
+			assert.Equal(t, current.ChannelInfo, after.ChannelInfo)
+			assert.Equal(t, common.ChannelStatusEnabled, after.Status)
+			fresh, ok := after.ChannelAllocationByPosition(0)
+			require.True(t, ok)
+			require.True(t, model.UpdateChannelAllocationStatus(t.Context(), fresh, common.ChannelStatusAutoDisabled, "fresh health failure"))
+			stored, err := model.ChannelKeyEntryByID(channel.Id, old.EntryID)
+			require.NoError(t, err)
+			assert.Equal(t, common.ChannelStatusAutoDisabled, stored.Status)
+			assert.Equal(t, "fresh health failure", stored.DisabledReason)
+		})
+	}
+}
+
+func readChannelPinStateForTest(t *testing.T, channelID int) (int64, map[string][2]int64) {
+	t.Helper()
+	var raw string
+	require.NoError(t, model.DB.Model(&model.Channel{}).Select("channel_info").Where("id = ?", channelID).Row().Scan(&raw))
+	var document struct {
+		Epoch int64 `json:"authorization_epoch,string"`
+		Ranges map[string]struct {
+			Base int64 `json:"base,string"`
+			Last int64 `json:"last,string"`
+		} `json:"capacity_revisions"`
+	}
+	require.NoError(t, common.UnmarshalJsonStr(raw, &document))
+	ranges := make(map[string][2]int64, len(document.Ranges))
+	for id, interval := range document.Ranges { ranges[id] = [2]int64{interval.Base, interval.Last} }
+	return document.Epoch, ranges
+}
+
+func TestMultiKeyPinStateIsServerOwnedAndCopiesStartFresh(t *testing.T) {
+	rootID := setupChannelCreateTest(t)
+	payload := `{"mode":"multi_to_single","multi_key_mode":"random","channel":{"name":"server-owned-pin","type":1,"key":"pin-one\npin-two","models":"m","group":"default","channel_info":{"authorization_epoch":"9223372036854775807","capacity_revisions":{"1":{"base":"1","last":"9223372036854775807"}}}}}`
+	created := postAddChannel(t, rootID, common.RoleRootUser, payload)
+	var result struct { Success bool; Data struct { ID int `json:"id"` } }
+	require.NoError(t, common.Unmarshal(created.Body.Bytes(), &result))
+	require.True(t, result.Success, created.Body.String())
+	channelID := result.Data.ID
+	t.Cleanup(func() { require.NoError(t, (&model.Channel{Id: channelID}).Delete()) })
+	epoch, ranges := readChannelPinStateForTest(t, channelID)
+	assert.Zero(t, epoch, "client creation metadata cannot author an authorization fence")
+	assert.Empty(t, ranges)
+	for _, models := range []string{"other", "m"} {
+		response := putUpdateChannel(t, rootID, common.RoleRootUser, fmt.Sprintf(`{"id":%d,"models":%q}`, channelID, models))
+		require.NoError(t, common.Unmarshal(response.Body.Bytes(), &result))
+		require.True(t, result.Success, response.Body.String())
+	}
+	current, err := model.ReadChannelKeyEntriesSnapshot(t.Context(), channelID)
+	require.NoError(t, err)
+	response := postMultiKeyManage(t, rootID, MultiKeyManageRequest{ChannelId: channelID, Action: "set_key_concurrency", KeyEntryID: current.KeyEntryIDStrings[0], ExpectedRev: &current.KeyEntryRevisions[0], MaxConcurrentRequests: []byte("2")})
+	require.NoError(t, common.Unmarshal(response.Body.Bytes(), &result))
+	require.True(t, result.Success, response.Body.String())
+	beforeEpoch, beforeRanges := readChannelPinStateForTest(t, channelID)
+	assert.EqualValues(t, 2, beforeEpoch)
+	require.NotEmpty(t, beforeRanges)
+	response = putUpdateChannel(t, rootID, common.RoleRootUser, fmt.Sprintf(`{"id":%d,"name":"safe display edit","channel_info":{"authorization_epoch":"0","capacity_revisions":{"%s":{"base":"1","last":"9223372036854775807"}}}}`, channelID, current.KeyEntryIDStrings[0]))
+	require.NoError(t, common.Unmarshal(response.Body.Bytes(), &result))
+	require.True(t, result.Success, response.Body.String())
+	epoch, ranges = readChannelPinStateForTest(t, channelID)
+	assert.Equal(t, beforeEpoch, epoch, "a client cannot roll back the locked server epoch")
+	assert.Equal(t, beforeRanges, ranges, "a client cannot manufacture a pin-compatible interval")
+	copied := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(copied)
+	c.Set("id", rootID); c.Set("role", common.RoleRootUser)
+	c.Params = gin.Params{{Key: "id", Value: strconv.Itoa(channelID)}}
+	c.Request = httptest.NewRequest(http.MethodPost, "/api/channel/copy/"+strconv.Itoa(channelID), nil)
+	CopyChannel(c)
+	require.NoError(t, common.Unmarshal(copied.Body.Bytes(), &result))
+	require.True(t, result.Success, copied.Body.String())
+	copyID := result.Data.ID
+	t.Cleanup(func() { require.NoError(t, (&model.Channel{Id: copyID}).Delete()) })
+	clone, err := model.ReadChannelKeyEntriesSnapshot(t.Context(), copyID)
+	require.NoError(t, err)
+	epoch, ranges = readChannelPinStateForTest(t, copyID)
+	assert.Zero(t, epoch)
+	assert.Empty(t, ranges)
+	assert.NotEqual(t, channelID, copyID)
+	for _, id := range clone.KeyEntryIDs { assert.NotContains(t, current.KeyEntryIDs, id) }
+	epoch, ranges = readChannelPinStateForTest(t, channelID)
+	assert.Equal(t, beforeEpoch, epoch)
+	assert.Equal(t, beforeRanges, ranges, "copying never mutates the source's pin state")
+	current, err = model.ReadChannelKeyEntriesSnapshot(t.Context(), channelID)
+	require.NoError(t, err)
+	order := slices.Clone(current.KeyEntryIDStrings)
+	slices.Reverse(order)
+	response = postMultiKeyManage(t, rootID, MultiKeyManageRequest{ChannelId: channelID, Action: "reorder_keys", ExpectedRevision: &current.ChannelInfo.KeyEntryRevision, KeyEntryIDs: order})
+	require.NoError(t, common.Unmarshal(response.Body.Bytes(), &result))
+	require.True(t, result.Success, response.Body.String())
+	_, ranges = readChannelPinStateForTest(t, channelID)
+	assert.Equal(t, beforeRanges, ranges, "pin continuity follows stable identities through reordering")
+	current, err = model.ReadChannelKeyEntriesSnapshot(t.Context(), channelID)
+	require.NoError(t, err)
+	position := slices.Index(current.KeyEntryIDStrings, order[1])
+	response = postMultiKeyManage(t, rootID, MultiKeyManageRequest{ChannelId: channelID, Action: "delete_key", KeyEntryID: order[1], ExpectedRev: &current.KeyEntryRevisions[position]})
+	require.NoError(t, common.Unmarshal(response.Body.Bytes(), &result))
+	require.True(t, result.Success, response.Body.String())
+	_, ranges = readChannelPinStateForTest(t, channelID)
+	assert.NotContains(t, ranges, order[1], "retired allocation continuity cannot be reused by a new identity")
+}
+
+func TestMultiKeyPinRevisionOverflowRollsBackStateAndAudit(t *testing.T) {
+	for _, overflow := range []string{"authorization", "allocation", "list"} {
+		t.Run(overflow, func(t *testing.T) {
+			rootID := setupChannelCreateTest(t)
+			channel := &model.Channel{Name: t.Name(), Type: constant.ChannelTypeOpenAI, Key: "overflow-key", Models: "m", Group: "default", Status: common.ChannelStatusEnabled, ChannelInfo: model.ChannelInfo{IsMultiKey: true, MultiKeySize: 1}}
+			require.NoError(t, channel.Insert())
+			t.Cleanup(func() {
+				if overflow == "allocation" {
+					assert.NoError(t, model.DB.Model(&model.ChannelKeyEntry{}).Where("channel_id = ?", channel.Id).UpdateColumn("config_revision", 1).Error)
+				}
+				require.NoError(t, channel.Delete())
+			})
+			if overflow == "authorization" || overflow == "list" {
+				raw, err := common.Marshal(channel.ChannelInfo)
+				require.NoError(t, err)
+				var document map[string]any
+				require.NoError(t, common.Unmarshal(raw, &document))
+				if overflow == "authorization" { document["authorization_epoch"] = "9223372036854775807" } else { document["key_entry_revision"] = int64(9223372036854775807) }
+				raw, err = common.Marshal(document)
+				require.NoError(t, err)
+				require.NoError(t, model.DB.Model(channel).UpdateColumn("channel_info", string(raw)).Error)
+			} else {
+				require.NoError(t, model.DB.Model(&model.ChannelKeyEntry{}).Where("id = ?", channel.KeyEntryIDs[0]).UpdateColumn("config_revision", int64(9223372036854775807)).Error)
+			}
+			before, err := model.ReadChannelKeyEntriesSnapshot(t.Context(), channel.Id)
+			require.NoError(t, err)
+			var auditsBefore int64
+			require.NoError(t, model.DB.Model(&model.AuditEventOutbox{}).Count(&auditsBefore).Error)
+			if overflow == "allocation" {
+				for _, action := range []string{"disable_key", "set_key_name"} {
+					response := postMultiKeyManage(t, rootID, MultiKeyManageRequest{ChannelId: channel.Id, Action: action, KeyEntryID: before.KeyEntryIDStrings[0], ExpectedRev: &before.KeyEntryRevisions[0], Name: common.GetPointer("must roll back")})
+					var result struct{ Success bool }
+					require.NoError(t, common.Unmarshal(response.Body.Bytes(), &result))
+					assert.False(t, result.Success, "both security and pin-compatible revisions fail closed on overflow")
+				}
+			}
+			var response *httptest.ResponseRecorder
+			if overflow == "authorization" {
+				response = putUpdateChannel(t, rootID, common.RoleRootUser, fmt.Sprintf(`{"id":%d,"models":"changed"}`, channel.Id))
+			} else {
+				response = postMultiKeyManage(t, rootID, MultiKeyManageRequest{ChannelId: channel.Id, Action: "set_key_name", KeyEntryID: before.KeyEntryIDStrings[0], ExpectedRev: &before.KeyEntryRevisions[0], Name: common.GetPointer("must roll back")})
+			}
+			var rejected struct{ Success bool }
+			require.NoError(t, common.Unmarshal(response.Body.Bytes(), &rejected))
+			assert.False(t, rejected.Success, response.Body.String())
+			after, err := model.ReadChannelKeyEntriesSnapshot(t.Context(), channel.Id)
+			require.NoError(t, err)
+			assert.Equal(t, before.ChannelInfo, after.ChannelInfo)
+			assert.Equal(t, before.Models, after.Models)
+			assert.Equal(t, before.KeyEntryRevisions, after.KeyEntryRevisions)
+			assert.Equal(t, before.KeyEntryNames, after.KeyEntryNames)
+			var auditsAfter int64
+			require.NoError(t, model.DB.Model(&model.AuditEventOutbox{}).Count(&auditsAfter).Error)
+			assert.Equal(t, auditsBefore, auditsAfter, "overflow cannot commit a success audit or a partial edit")
+		})
+	}
+}
+
+// channelPinWriterPool gives competing writers distinct real connections while
+// observing their transaction entry. It does not replace SQL or row locking.
+type channelPinWriterPool struct {
+	*sql.DB
+	connections chan *sql.Conn
+	started atomic.Int32
+}
+
+type channelPinWriterTx struct {
+	*sql.Tx
+	connection *sql.Conn
+}
+
+func (p *channelPinWriterPool) BeginTx(ctx context.Context, options *sql.TxOptions) (gorm.ConnPool, error) {
+	connection, err := p.DB.Conn(ctx)
+	if err != nil { return nil, err }
+	if p.started.Add(1) <= 2 {
+		select {
+		case p.connections <- connection:
+		case <-ctx.Done(): connection.Close(); return nil, ctx.Err()
+		}
+	}
+	tx, err := connection.BeginTx(ctx, options)
+	if err != nil { connection.Close(); return nil, err }
+	return &channelPinWriterTx{Tx: tx, connection: connection}, nil
+}
+
+func (tx *channelPinWriterTx) Commit() error { defer tx.connection.Close(); return tx.Tx.Commit() }
+func (tx *channelPinWriterTx) Rollback() error { defer tx.connection.Close(); return tx.Tx.Rollback() }
+
+func TestMultiKeyAuthorizationEpochSerializesDifferentConnectionWriters(t *testing.T) {
+	setupChannelCreateTest(t)
+	channel := &model.Channel{Name: t.Name(), Type: constant.ChannelTypeOpenAI, Key: "concurrent-pin-key", Models: "m", Group: "default", Status: common.ChannelStatusEnabled}
+	require.NoError(t, channel.Insert())
+	t.Cleanup(func() { require.NoError(t, channel.Delete()) })
+	sqlDB, err := model.DB.DB()
+	require.NoError(t, err)
+	sqlDB.SetMaxOpenConns(4)
+	pool := &channelPinWriterPool{DB: sqlDB, connections: make(chan *sql.Conn, 2)}
+	originalDB := model.DB
+	wrapped := originalDB.Session(&gorm.Session{NewDB: true, Initialized: true})
+	wrapped.ConnPool, wrapped.Statement.ConnPool = pool, pool
+	model.DB = wrapped.Session(&gorm.Session{NewDB: true})
+	t.Cleanup(func() { model.DB = originalDB })
+	entered, release := make(chan struct{}), make(chan struct{})
+	firstDone, secondDone := make(chan error, 1), make(chan error, 1)
+	firstExited, secondExited := make(chan struct{}), make(chan struct{})
+	secondStarted := false
+	var released atomic.Bool
+	t.Cleanup(func() {
+		if released.CompareAndSwap(false, true) { close(release) }
+		select { case <-firstExited: case <-time.After(3*time.Second): t.Error("configuration writer cleanup did not finish") }
+		if secondStarted { select { case <-secondExited: case <-time.After(3*time.Second): t.Error("status writer cleanup did not finish") } }
+	})
+	go func() {
+		defer close(firstExited)
+		_, err := model.UpdateChannelConfigAtomic(channel.Id, model.ChannelConfigEdit{Apply: func(_ *model.Channel, current *model.Channel) error {
+			close(entered)
+			<-release
+			current.Models = "m,other"
+			return nil
+		}})
+		firstDone <- err
+	}()
+	select { case <-entered: case <-time.After(3*time.Second): require.FailNow(t, "first writer did not acquire its configuration snapshot") }
+	secondStarted = true
+	go func() {
+		defer close(secondExited)
+		_, err := model.UpdateChannelLocked(channel.Id, func(current *model.Channel) error { current.Status = common.ChannelStatusAutoDisabled; return nil })
+		secondDone <- err
+	}()
+	var connections [2]*sql.Conn
+	for i := range connections {
+		select { case connections[i] = <-pool.connections: case <-time.After(3*time.Second): require.FailNow(t, "competing writer did not acquire its independent SQL connection") }
+	}
+	assert.NotSame(t, connections[0], connections[1])
+	if released.CompareAndSwap(false, true) { close(release) }
+	select { case err := <-firstDone: require.NoError(t, err); case <-time.After(3*time.Second): require.FailNow(t, "configuration writer did not finish") }
+	select { case err := <-secondDone: require.NoError(t, err); case <-time.After(3*time.Second): require.FailNow(t, "status writer did not finish") }
+	model.DB = originalDB
+	current, err := model.ReadChannelKeyEntriesSnapshot(t.Context(), channel.Id)
+	require.NoError(t, err)
+	assert.Equal(t, "m,other", current.Models)
+	assert.Equal(t, common.ChannelStatusAutoDisabled, current.Status)
+	epoch, _ := readChannelPinStateForTest(t, channel.Id)
+	assert.EqualValues(t, 2, epoch, "each locked writer advances the freshly committed epoch without losing the other change")
+}
+
+func TestMultiKeyCapacityQueueRefreshesAfterRaiseMoveAndAuthorizationChange(t *testing.T) {
+	for _, mutation := range []string{"raise", "move", "authorization ABA"} {
+		t.Run(mutation, func(t *testing.T) {
+			rootID := setupChannelCreateTest(t)
+			setupKeyGroupRedis(t)
+			channel := &model.Channel{Name: t.Name(), Type: constant.ChannelTypeOpenAI, Key: "queued-config", Models: "m", Group: "default", Status: common.ChannelStatusEnabled, ChannelInfo: model.ChannelInfo{IsMultiKey: true, MultiKeySize: 1}}
+			channel.SetSetting(dto.ChannelSettings{MaxConcurrentRequests: common.GetPointer(1)})
+			require.NoError(t, channel.Insert())
+			t.Cleanup(func() { require.NoError(t, channel.Delete()) })
+			allocation, ok := channel.ChannelAllocationByPosition(0)
+			require.True(t, ok)
+			held, apiErr := service.AcquireAllocationChannelCapacity(t.Context(), allocation)
+			require.Nil(t, apiErr)
+			t.Cleanup(held.Release)
+			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+			defer cancel()
+			waiter := service.NewChannelWaiter(ctx, rootID)
+			defer waiter.Close()
+			type result struct { grant *service.ChannelWaitGrant; err *types.NewAPIError }
+			// A pinned waiter owns no detached goroutine after its fixture ends,
+			// including when a management/assertion boundary fails early.
+			done := make(chan result, 1)
+			exited := make(chan struct{})
+			go func() { defer close(exited); grant, err := waiter.Wait(ctx, []service.ChannelWaitCandidate{{ChannelID: channel.Id, Settings: channel.GetSetting(), Allocation: allocation}}); done <- result{grant: grant, err: err} }()
+			t.Cleanup(func() {
+				cancel(); waiter.Close()
+				select { case <-exited: case <-time.After(3*time.Second): t.Error("queued configuration fixture did not finish its waiter") }
+				select { case outcome := <-done: if outcome.grant != nil { outcome.grant.Lease.Release() }; default: }
+			})
+			oldQueue := fmt.Sprintf("new-api:capacity:{leases}:queue:channel:%d:0", channel.Id)
+			require.Eventually(t, func() bool { return common.RDB.ZCard(ctx, oldQueue).Val() == 1 }, 3*time.Second, 10*time.Millisecond, "the real request must queue before the management commit")
+			members, err := common.RDB.ZRangeWithScores(ctx, oldQueue, 0, -1).Result()
+			require.NoError(t, err)
+			require.Len(t, members, 1)
+			ticket := members[0].Member.(string)
+			beforeDeadline, err := common.RDB.ZScore(ctx, "new-api:capacity:{leases}:wait:active", ticket).Result()
+			require.NoError(t, err)
+			if mutation == "authorization ABA" {
+				for _, models := range []string{"other", "m"} {
+					body, err := common.Marshal(map[string]any{"id": channel.Id, "models": models})
+					require.NoError(t, err)
+					response := putUpdateChannel(t, rootID, common.RoleRootUser, string(body))
+					var saved struct{ Success bool }
+					require.NoError(t, common.Unmarshal(response.Body.Bytes(), &saved))
+					require.True(t, saved.Success, response.Body.String())
+				}
+			}
+			current, err := model.GetChannelById(channel.Id, true)
+			require.NoError(t, err)
+			request := map[string]any{"channel_id": channel.Id, "action": "set_key_concurrency", "expected_revision": current.ChannelInfo.KeyEntryRevision, "key_entry_id": current.KeyEntryIDStrings[0], "expected_rev": current.KeyEntryRevisions[0], "max_concurrent_requests": 2}
+			if mutation == "raise" {
+				// Keep the current default pool and raise its channel setting.
+				body, err := common.Marshal(map[string]any{"id": channel.Id, "setting": `{"max_concurrent_requests":2}`})
+				require.NoError(t, err)
+				response := putUpdateChannel(t, rootID, common.RoleRootUser, string(body))
+				var saved struct{ Success bool }
+				require.NoError(t, common.Unmarshal(response.Body.Bytes(), &saved))
+				require.True(t, saved.Success, response.Body.String())
+			} else {
+				response := postKeyConcurrencyGroupAction(t, rootID, request)
+				var saved struct{ Success bool }
+				require.NoError(t, common.Unmarshal(response.Body.Bytes(), &saved))
+				require.True(t, saved.Success, response.Body.String())
+			}
+			select {
+			case outcome := <-done:
+				if outcome.grant != nil { t.Cleanup(outcome.grant.Lease.Release) }
+				if mutation == "authorization ABA" {
+					require.NotNil(t, outcome.err, "a stale FIFO head exits instead of renewing until 300 seconds")
+					assert.ErrorIs(t, outcome.err, model.ErrChannelKeyEntryRevisionStale)
+					assert.Nil(t, outcome.grant)
+				} else {
+					require.Nil(t, outcome.err, "queued capacity-only snapshots refresh before grant")
+					require.NotNil(t, outcome.grant)
+					assert.Equal(t, allocation.EntryID, outcome.grant.Allocation.EntryID)
+					assert.NoError(t, held.Context().Err(), "old-pool work is not canceled")
+					outcome.grant.Lease.Release()
+				}
+			case <-time.After(3*time.Second): require.FailNow(t, "a configuration commit stranded the live FIFO head")
+			}
+			require.Eventually(t, func() bool { _, err := common.RDB.ZScore(ctx, "new-api:capacity:{leases}:wait:active", ticket).Result(); return err == redis.Nil }, time.Second, 10*time.Millisecond)
+			assert.Zero(t, common.RDB.ZCard(ctx, oldQueue).Val())
+			assert.LessOrEqual(t, time.UnixMilli(int64(beforeDeadline)).Sub(time.Now()), 10*time.Second, "registration liveness is bounded by the original request deadline")
+		})
+	}
 }
 
 func TestMultiKeyConcurrencyFollowsStableAllocation(t *testing.T) {
