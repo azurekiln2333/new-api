@@ -159,6 +159,47 @@ func TestSigningKeyFailedReporterCannotRenewFromReadableStore(t *testing.T) {
 	require.NoError(t, err, "a persisted recovery heartbeat restores the read path")
 }
 
+func TestSigningKeyStaleReporterCannotRenewWithReadableAuthorityStore(t *testing.T) {
+	useTestSessionSecret(t)
+	user := setupAuthSessionTestDB(t)
+	useIndependentAuthSessionRedis(t)
+	require.NoError(t, model.DB.AutoMigrate(&model.SystemInstance{}))
+	reportSystemInstanceWithLog()
+	bundle, err := CreateLoginSession(user.Id, "password", "127.0.0.1", "stale-report-browser")
+	require.NoError(t, err)
+	identity, err := ParseAccessToken(bundle.AccessToken)
+	require.NoError(t, err)
+	_, _, err = ValidateLoginSession(identity)
+	require.NoError(t, err)
+
+	const callback = "test:d8-readable-authority-heartbeat-failure"
+	require.NoError(t, model.DB.Callback().Create().Before("gorm:create").Register(callback, func(tx *gorm.DB) {
+		if tx.Statement.Table == "system_instances" {
+			tx.AddError(errors.New("heartbeat persistence rejected"))
+		}
+	}))
+	t.Cleanup(func() { assert.NoError(t, model.DB.Callback().Create().Remove(callback)) })
+	reportSystemInstanceWithLog()
+	// The primary database remains readable: repeatedly validating used to
+	// replace a failed heartbeat's lease forever from the old epoch row.
+	for range 2 {
+		_, _, err = ValidateLoginSession(identity)
+		assert.Error(t, err, "failed reporter cannot renew through readable authority storage")
+	}
+
+	require.NoError(t, model.DB.Callback().Create().Remove(callback))
+	staleBefore := model.GetDBTimestamp() - model.SystemInstanceStaleAfterSeconds - 1
+	require.NoError(t, model.DB.Model(&model.SystemInstance{}).Where("node_name = ?", common.GetNodeIdentity().Name).
+		Update("last_seen_at", staleBefore).Error)
+	model.ResetUserSessionSigningKeyState()
+	_, _, err = ValidateLoginSession(identity)
+	assert.Error(t, err, "a reporter beyond its DB-time stale boundary fails closed")
+
+	reportSystemInstanceWithLog()
+	_, _, err = ValidateLoginSession(identity)
+	require.NoError(t, err, "a successful persisted heartbeat restores the session")
+}
+
 func TestCreateLoginSessionDefaultUnlimitedSkipsActiveCount(t *testing.T) {
 	useTestSessionSecret(t)
 	user := setupAuthSessionTestDB(t)
