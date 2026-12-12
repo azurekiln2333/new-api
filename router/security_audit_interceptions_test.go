@@ -20,6 +20,9 @@ import (
 // the route declares. ASVS 5.0.0 V8.2.1 / V8.2.2 / V8.3.1.
 func TestSecurityAuditInterceptionsRouteAuthorization(t *testing.T) {
 	fixture := setupAdminChannelSurfaceFixture(t)
+	require.NoError(t, authz.SetUserPermissions(fixture.adminId, authz.PermissionsMap{
+		authz.ResourceAudit: {authz.ActionRead: true},
+	}))
 	const path = "/api/security-audit/interceptions"
 
 	rule, declared := middleware.AccessTokenRouteRule(http.MethodGet + " " + path)
@@ -38,7 +41,7 @@ func TestSecurityAuditInterceptionsRouteAuthorization(t *testing.T) {
 		status           int
 		code             string
 	}{
-		{name: "anonymous", status: http.StatusUnauthorized},
+		{name: "anonymous", status: http.StatusUnauthorized, code: "AUTH_UNAUTHORIZED"},
 		{name: "admin session", credential: fixture.adminSession, status: http.StatusOK},
 		{name: "admin audit-read PAT", credential: auditPAT, status: http.StatusOK},
 		{name: "admin unrelated PAT", credential: unrelatedPAT, status: http.StatusForbidden, code: "ACCESS_TOKEN_SCOPE_DENIED"},
@@ -68,6 +71,9 @@ func TestSecurityAuditInterceptionsRouteAuthorization(t *testing.T) {
 // unfiltered page. ApiErrorMsg intentionally uses HTTP 200 in this project.
 func TestSecurityAuditInterceptionsKindValidation(t *testing.T) {
 	fixture := setupAdminChannelSurfaceFixture(t)
+	require.NoError(t, authz.SetUserPermissions(fixture.adminId, authz.PermissionsMap{
+		authz.ResourceAudit: {authz.ActionRead: true},
+	}))
 	seedSecurityAuditInterceptionLogs(t, fixture)
 	const path = "/api/security-audit/interceptions"
 
