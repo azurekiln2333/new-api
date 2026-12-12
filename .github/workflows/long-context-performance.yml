@@ -17,8 +17,8 @@ permissions:
   contents: read
 
 concurrency:
-  group: long-context-performance-${{ github.ref }}
-  cancel-in-progress: true
+  group: long-context-performance-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   benchmark:

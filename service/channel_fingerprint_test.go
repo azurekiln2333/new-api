@@ -887,14 +887,123 @@ func TestFingerprintRetryCancellationFencesEarlierRevision(t *testing.T) {
 	assert.Equal(t, 3, final.Probes[0].OutputTokens)
 	assert.Equal(t, before.Probes[1].Error, final.Probes[1].Error)
 	assert.Equal(t, before.TokensUsed+10, final.TokensUsed)
-	for _, sample := range final.Probes {
-		assert.False(t, sample.RetryAllowed)
-	}
+	assert.False(t, final.Probes[0].RetryAllowed, "the interrupted retry already spent its one additional dispatch")
+	assert.False(t, final.Probes[1].RetryAllowed, "cancelling a job does not grant a retry to an untouched failed sibling")
 	_, err = RetryChannelFingerprintProbe(t.Context(), 9, preview.PreviewID, live.ID, preview.Probes[1].ID, 1, request, FingerprintKeySelection{}, func(context.Context, lmfp.Challenge, uint) (FingerprintProbeResult, error) {
-		t.Error("cancellation must prevent another failed sample from dispatching")
+		t.Error("a cancelled job must not dispatch another paid sample")
 		return FingerprintProbeResult{}, nil
 	})
-	require.Error(t, err, "cancellation forbids all later retries")
+	require.ErrorContains(t, err, "fingerprint sample cannot be retried")
+	assert.Equal(t, final, live.snapshot())
+
+	// Replacing local evidence cannot clear the paid run's cancellation fence.
+	manual, err := SubmitChannelFingerprintReply(t.Context(), 9, preview.PreviewID, live.Probes[0].ID, final.Revision,
+		request, FingerprintKeySelection{}, FingerprintProbeResult{Text: "300 7 298 9", ParsedCount: 4})
+	require.NoError(t, err)
+	assert.Equal(t, final.RequestsUsed, manual.RequestsUsed)
+	assert.Equal(t, final.TokensUsed, manual.TokensUsed)
+	assert.Equal(t, final.RequestBudget, manual.RequestBudget)
+	assert.False(t, manual.Probes[1].RetryAllowed)
+	probe := func(context.Context, lmfp.Challenge, uint) (FingerprintProbeResult, error) {
+		t.Error("manual evidence must not authorize another paid request on a cancelled job")
+		return FingerprintProbeResult{}, nil
+	}
+	_, err = RetryChannelFingerprintProbe(t.Context(), 9, preview.PreviewID, live.ID, preview.Probes[1].ID, 1, request, FingerprintKeySelection{}, probe)
+	require.ErrorContains(t, err, "fingerprint sample cannot be retried")
+	assert.Equal(t, manual, live.snapshot())
+}
+
+func TestFingerprintManualReplyPreservesPaidSpendAndRejectsExpiry(t *testing.T) {
+	isolateFingerprintRegistry(t)
+	request := FingerprintRequest{ChannelID: 12, Model: "m", Count: 1}
+	preview, live := finishedFingerprintPreview(t, request, FingerprintKeySelection{}, func(context.Context, lmfp.Challenge, uint) (FingerprintProbeResult, error) {
+		return FingerprintProbeResult{PromptTokens: 100, OutputTokens: 50}, errors.New("paid failure")
+	})
+	before := live.snapshot()
+	for _, text := range []string{"", " \n ", strings.Repeat("界", 4097), "300\x00 8", string([]byte{0xff})} {
+		_, err := SubmitChannelFingerprintReply(t.Context(), 9, preview.PreviewID, preview.Probes[0].ID, before.Revision,
+			request, FingerprintKeySelection{}, FingerprintProbeResult{Text: text})
+		require.Error(t, err)
+		assert.Equal(t, before, live.snapshot())
+	}
+	cancelled, cancel := context.WithCancel(t.Context())
+	cancel()
+	_, err := SubmitChannelFingerprintReply(cancelled, 9, preview.PreviewID, preview.Probes[0].ID, before.Revision,
+		request, FingerprintKeySelection{}, FingerprintProbeResult{Text: "300 7 298 9", ParsedCount: 4})
+	require.ErrorIs(t, err, context.Canceled)
+	assert.Equal(t, before, live.snapshot())
+	accepted, err := SubmitChannelFingerprintReply(t.Context(), 9, preview.PreviewID, preview.Probes[0].ID, before.Revision,
+		request, FingerprintKeySelection{}, FingerprintProbeResult{Text: "300 7 298 9", ParsedCount: 4})
+	require.NoError(t, err)
+	assert.Equal(t, before.RequestsUsed, accepted.RequestsUsed)
+	assert.Equal(t, before.TokensUsed, accepted.TokensUsed)
+	assert.Equal(t, before.RequestBudget, accepted.RequestBudget)
+	assert.Equal(t, before.TokenBudget, accepted.TokenBudget)
+	assert.Equal(t, before.Probes[0].Attempt, accepted.Probes[0].Attempt)
+	assert.Equal(t, before.Probes[0].PromptTokens, accepted.Probes[0].PromptTokens)
+	assert.Equal(t, before.Probes[0].OutputTokens, accepted.Probes[0].OutputTokens)
+	future := time.Now().Add(31 * time.Minute)
+	fingerprintPreviews.now = func() time.Time { return future }
+	fingerprintJobs.now = func() time.Time { return future }
+	_, err = SubmitChannelFingerprintReply(t.Context(), 9, preview.PreviewID, preview.Probes[0].ID, accepted.Revision,
+		request, FingerprintKeySelection{}, FingerprintProbeResult{Text: "300 8 298 10"})
+	require.ErrorIs(t, err, ErrFingerprintPreviewUnavailable)
+	assert.Empty(t, fingerprintJobs.jobs)
+	assert.Equal(t, accepted, live.snapshot())
+}
+
+func TestFingerprintManualReplyDuringSiblingRunKeepsWorkerEvidence(t *testing.T) {
+	isolateFingerprintRegistry(t)
+	request := FingerprintRequest{ChannelID: 12, Model: "m", Count: 3}
+	preview, err := CreateChannelFingerprintPreview(t.Context(), 9, request, FingerprintKeySelection{})
+	require.NoError(t, err)
+	sibling := make(chan struct{})
+	release := make(chan struct{})
+	var calls atomic.Int32
+	started, err := StartChannelFingerprintPreview(t.Context(), 9, preview.PreviewID, request, FingerprintKeySelection{},
+		func(ctx context.Context, challenge lmfp.Challenge, _ uint) (FingerprintProbeResult, error) {
+			attempt := calls.Add(1)
+			if attempt == 1 {
+				return FingerprintProbeResult{PromptTokens: 10}, errors.New("first sample failed")
+			}
+			if attempt == 2 {
+				close(sibling)
+				select {
+				case <-release:
+				case <-ctx.Done():
+				}
+			}
+			return FingerprintProbeResult{Text: "300 7 298 9", ParsedCount: 4, PromptTokens: 10, OutputTokens: 5}, nil
+		})
+	require.NoError(t, err)
+	live := fingerprintJobs.get(started.ID)
+	require.NotNil(t, live)
+	t.Cleanup(func() { live.cancel(); <-live.done })
+	<-sibling
+	before := live.snapshot()
+	accepted, err := SubmitChannelFingerprintReply(t.Context(), 9, preview.PreviewID, preview.Probes[0].ID, before.Revision,
+		request, FingerprintKeySelection{}, FingerprintProbeResult{Text: "300 6 298 8", ParsedCount: 4})
+	require.NoError(t, err)
+	assert.Equal(t, "running", accepted.State)
+	assert.Equal(t, before.RequestsUsed, accepted.RequestsUsed)
+	assert.Equal(t, before.TokensUsed, accepted.TokensUsed)
+	assert.Equal(t, before.Probes[1], accepted.Probes[1])
+	assert.Equal(t, before.Probes[2], accepted.Probes[2])
+	close(release)
+	<-live.done
+	final := live.snapshot()
+	assert.EqualValues(t, 3, calls.Load(), "manual evidence never adds provider work")
+	assert.Equal(t, accepted.Probes[0], final.Probes[0])
+	assert.Equal(t, accepted.Revision, final.Revision)
+	expected, err := live.detector.Analyze([]lmfp.Reply{
+		{Text: "300 6 298 8", ExpectedCount: preview.Probes[0].ExpectedCount},
+		{Text: "300 7 298 9", ExpectedCount: preview.Probes[1].ExpectedCount},
+		{Text: "300 7 298 9", ExpectedCount: preview.Probes[2].ExpectedCount},
+	})
+	require.NoError(t, err)
+	assert.Equal(t, expected, final.Analysis)
+	assert.Equal(t, 40, final.TokensUsed)
+	assert.Equal(t, 3, final.RequestsUsed)
 }
 
 func TestStartChannelFingerprintChallengeCountDefaultsAndOverrides(t *testing.T) {

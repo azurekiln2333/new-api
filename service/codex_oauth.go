@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"strings"
@@ -14,10 +15,11 @@ import (
 )
 
 const (
-	codexOAuthClientID = "app_EMoamEEZ73f0CkXaXp7hrann"
-	codexOAuthTokenURL = "https://auth.openai.com/oauth/token"
-	codexJWTClaimPath  = "https://api.openai.com/auth"
-	defaultHTTPTimeout = 20 * time.Second
+	codexOAuthClientID    = "app_EMoamEEZ73f0CkXaXp7hrann"
+	codexOAuthTokenURL    = "https://auth.openai.com/oauth/token"
+	codexJWTClaimPath     = "https://api.openai.com/auth"
+	defaultHTTPTimeout    = 20 * time.Second
+	maxCodexOAuthBodySize = 1 << 20
 )
 
 type CodexOAuthTokenResult struct {
@@ -74,14 +76,20 @@ func refreshCodexOAuthToken(
 		ExpiresIn    int    `json:"expires_in"`
 	}
 
-	if err := common.DecodeJson(resp.Body, &payload); err != nil {
-		return nil, err
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxCodexOAuthBodySize+1))
+	if err != nil || len(body) > maxCodexOAuthBodySize {
+		clear(body)
+		return nil, errors.New("codex oauth refresh response could not be read")
+	}
+	defer clear(body)
+	if err := common.Unmarshal(body, &payload); err != nil {
+		return nil, errors.New("codex oauth refresh response is invalid")
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return nil, fmt.Errorf("codex oauth refresh failed: status=%d", resp.StatusCode)
 	}
 
-	if strings.TrimSpace(payload.AccessToken) == "" || strings.TrimSpace(payload.RefreshToken) == "" || payload.ExpiresIn <= 0 {
+	if strings.TrimSpace(payload.AccessToken) == "" || strings.TrimSpace(payload.RefreshToken) == "" || payload.ExpiresIn <= 0 || payload.ExpiresIn > maxTimeoutSeconds {
 		return nil, errors.New("codex oauth refresh response missing fields")
 	}
 

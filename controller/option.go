@@ -86,7 +86,7 @@ func GetOptions(c *gin.Context) {
 	optionValues := make(map[string]string)
 	common.OptionMapRWMutex.Lock()
 	for k, v := range common.OptionMap {
-		if model.IsLoginVerificationUserOption(k) {
+		if model.IsCPAOption(k) || model.IsLoginVerificationUserOption(k) {
 			continue
 		}
 		if k == "theme.frontend" || k == "billing_setting.billing_mode" || k == "billing_setting.billing_expr" || k == "ResendKeyConfigured" {
@@ -114,6 +114,13 @@ func GetOptions(c *gin.Context) {
 		Key: "ResendKeyConfigured", Value: strconv.FormatBool(strings.TrimSpace(common.OptionMap["ResendApiKey"]) != ""),
 	})
 	common.OptionMapRWMutex.Unlock()
+	// CPA storage is deliberately absent from OptionMap, including ciphertext.
+	// An unavailable CPA projection must not break unrelated settings reads.
+	if model.DB != nil {
+		if cpa, err := model.GetCPASettings(c.Request.Context()); err == nil {
+			options = append(options, &model.Option{Key: "cpa.management_key_configured", Value: strconv.FormatBool(cpa.KeyConfigured)})
+		}
+	}
 	// Display the same effective expressions used by pricing and settlement,
 	// including built-in defaults absent from persisted administrator options.
 	for key, values := range map[string]map[string]string{
@@ -192,6 +199,9 @@ var errTelegramOptionNotConfigured = common.NewMessage("Telegram OAuth is not co
 // Both entry points validate without publishing a draft into runtime globals.
 // Dependencies are read from the complete proposed section, not request order.
 func validateOptionUpdate(option *OptionUpdateRequest, updates map[string]string) error {
+	if model.IsCPAOption(option.Key) {
+		return common.NewMessage("This setting must be saved through its dedicated settings API")
+	}
 	switch option.Value.(type) {
 	case bool, float64, int:
 		option.Value = common.Interface2String(option.Value)
