@@ -79,7 +79,7 @@ func setupSecurityEnrollmentTest(t *testing.T) (*model.User, service.AuthIdentit
 	var version string
 	require.NoError(t, db.Raw(versionQuery).Scan(&version).Error)
 	t.Logf("database: %s %s", dialect, version)
-	require.NoError(t, db.AutoMigrate(&model.User{}, &model.UserSession{}, &model.TwoFA{}, &model.TwoFABackupCode{}, &model.PasskeyCredential{}, &model.AuthFlow{}, &model.UserOAuthBinding{}, &model.Option{}, &model.UserAccessToken{}, &model.AuditEventOutbox{}, &model.SystemTask{}, &model.SystemTaskLock{}))
+	require.NoError(t, db.AutoMigrate(&model.User{}, &model.UserSession{}, &model.SessionSigningKeyEpoch{}, &model.TwoFA{}, &model.TwoFABackupCode{}, &model.PasskeyCredential{}, &model.AuthFlow{}, &model.UserOAuthBinding{}, &model.Option{}, &model.UserAccessToken{}, &model.AuditEventOutbox{}, &model.SystemTask{}, &model.SystemTaskLock{}))
 	require.NoError(t, logDB.AutoMigrate(&model.AuditLog{}))
 	model.DB, model.LOG_DB = db, logDB
 	require.NoError(t, model.EnsureLegacyAccessTokenRetireAt(time.Now().Unix()))
@@ -348,7 +348,7 @@ func TestSecurityEnrollmentAccessTokenLifecycleConsumesProofs(t *testing.T) {
 	assert.Equal(t, http.StatusNotFound, response.Code, "there is nothing left to revoke")
 
 	var audits []model.AuditLog
-	require.NoError(t, model.LOG_DB.Order("id").Find(&audits).Error)
+	require.NoError(t, model.LOG_DB.Where("event_id <> ?", model.AuditChainCheckpointEventId).Order("id").Find(&audits).Error)
 	actions := make([]string, 0, len(audits))
 	for _, audit := range audits {
 		actions = append(actions, audit.Action)
@@ -1249,7 +1249,7 @@ func TestSecurityEnrollmentTwoFAFlowAndSessionRotation(t *testing.T) {
 	require.NoError(t, err)
 	assert.True(t, enabled.IsEnabled)
 	var logs []model.AuditLog
-	require.NoError(t, model.LOG_DB.Find(&logs).Error)
+	require.NoError(t, model.LOG_DB.Where("event_id <> ?", model.AuditChainCheckpointEventId).Find(&logs).Error)
 	require.NotEmpty(t, logs)
 	encoded, err := common.Marshal(logs)
 	require.NoError(t, err)

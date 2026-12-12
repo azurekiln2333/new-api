@@ -33,7 +33,7 @@ func setupDashboardAuthMiddlewareTest(t *testing.T) {
 	previousSecret := common.SessionSecret
 	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
 	require.NoError(t, err)
-	require.NoError(t, db.AutoMigrate(&model.User{}, &model.UserSession{}, &model.AuditLog{}, &model.UserAccessToken{}, &model.Option{}))
+	require.NoError(t, db.AutoMigrate(&model.User{}, &model.UserSession{}, &model.SessionSigningKeyEpoch{}, &model.AuditLog{}, &model.UserAccessToken{}, &model.Option{}))
 	model.DB = db
 	model.LOG_DB = db
 	common.SetMainDatabaseType(common.DatabaseTypeSQLite)
@@ -491,7 +491,9 @@ func TestAccessTokenIdentityAndSingleLookup(t *testing.T) {
 	var queries []string
 	const callbackName = "test:access-token-lookup-count"
 	require.NoError(t, model.DB.Callback().Query().After("gorm:query").Register(callbackName, func(tx *gorm.DB) {
-		queries = append(queries, tx.Statement.Table+" "+tx.Statement.SQL.String())
+		if tx.Statement.Table == "users" || tx.Statement.Table == "user_access_tokens" {
+			queries = append(queries, tx.Statement.Table+" "+tx.Statement.SQL.String())
+		}
 	}))
 	t.Cleanup(func() { model.DB.Callback().Query().Remove(callbackName) })
 	countQueries := func(table, fragment string) int {
@@ -528,8 +530,8 @@ func TestAccessTokenIdentityAndSingleLookup(t *testing.T) {
 			if test.stepUp {
 				assert.Equal(t, service.AuthIdentity{UserID: user.Id, SessionID: model.AccessTokenSessionID(token.Id), UserAuthVersion: user.AuthVersion, SessionVersion: model.AccessTokenSessionVersion}, body.Identity)
 			}
-			// The access audit and authentication share one lookup: the
-			// credential query plus the owner's user row.
+			// Authentication and access auditing share the credential and owner
+			// lookups; audit-chain storage queries are not identity lookups.
 			assert.Len(t, queries, 2)
 			assert.Equal(t, test.tokenTable, countQueries("user_access_tokens", "token_hash"))
 			assert.Equal(t, test.legacyQuery, countQueries("users", "access_token = "))

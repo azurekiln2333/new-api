@@ -69,7 +69,7 @@ func setupManageUserTestDB(t *testing.T) *gorm.DB {
 			}
 		}
 	})
-	require.NoError(t, db.AutoMigrate(&model.User{}, &model.UserSession{}, &model.CasbinRule{}, &model.AuthzRole{}, &model.AuthFlow{}, &model.TwoFA{}, &model.PasskeyCredential{}, &model.UserAccessToken{}))
+	require.NoError(t, db.AutoMigrate(&model.User{}, &model.UserSession{}, &model.SessionSigningKeyEpoch{}, &model.CasbinRule{}, &model.AuthzRole{}, &model.AuthFlow{}, &model.TwoFA{}, &model.PasskeyCredential{}, &model.UserAccessToken{}))
 	require.NoError(t, logDB.AutoMigrate(&model.Log{}, &model.AuditLog{}))
 	versionQuery := "SELECT version()"
 	if dialect == "sqlite" {
@@ -301,7 +301,7 @@ func TestManageUserQuotaRecordsTopupAndAudit(t *testing.T) {
 			assert.Zero(t, total)
 			assert.Empty(t, logs)
 			var audits []model.AuditLog
-			require.NoError(t, model.LOG_DB.Find(&audits).Error)
+			require.NoError(t, model.LOG_DB.Where("event_id <> ?", model.AuditChainCheckpointEventId).Find(&audits).Error)
 			require.Len(t, audits, 1)
 			assert.Equal(t, 9999, audits[0].UserId)
 			assert.Equal(t, "root-operator", audits[0].Username)
@@ -346,12 +346,13 @@ func TestManageUserQuotaFailuresDoNotRecordTopup(t *testing.T) {
 			assert.Equal(t, 1000, user.Quota)
 			var logCount, auditCount int64
 			require.NoError(t, model.LOG_DB.Model(&model.Log{}).Count(&logCount).Error)
-			require.NoError(t, model.LOG_DB.Model(&model.AuditLog{}).Count(&auditCount).Error)
+			require.NoError(t, model.LOG_DB.Model(&model.AuditLog{}).Where("event_id <> ?", model.AuditChainCheckpointEventId).Count(&auditCount).Error)
 			assert.Zero(t, logCount)
 			assert.EqualValues(t, 1, auditCount)
 			var audit model.AuditLog
-			require.NoError(t, model.LOG_DB.First(&audit).Error)
+			require.NoError(t, model.LOG_DB.Where("event_id <> ?", model.AuditChainCheckpointEventId).First(&audit).Error)
 			assert.False(t, audit.Success)
+			assertAuditChainCheckpointCount(t)
 			params, err := common.Marshal(audit.Other.Op.Params)
 			require.NoError(t, err)
 			assert.NotContains(t, string(params), `"from"`)
@@ -386,7 +387,7 @@ func TestManageUserQuotaLogFailureKeepsSuccessfulAdjustment(t *testing.T) {
 			assert.Equal(t, 1500, user.Quota)
 			var logCount, auditCount int64
 			require.NoError(t, model.LOG_DB.Model(&model.Log{}).Count(&logCount).Error)
-			require.NoError(t, model.LOG_DB.Model(&model.AuditLog{}).Count(&auditCount).Error)
+			require.NoError(t, model.LOG_DB.Model(&model.AuditLog{}).Where("event_id <> ?", model.AuditChainCheckpointEventId).Count(&auditCount).Error)
 			if failedTable == "logs" {
 				assert.Zero(t, logCount)
 				assert.EqualValues(t, 1, auditCount)
@@ -449,7 +450,7 @@ func TestManageUserQuotaTargetsAndWalletBounds(t *testing.T) {
 			require.NoError(t, db.Unscoped().First(&user, user.Id).Error)
 			assert.Equal(t, tc.before, user.Quota)
 			var audits []model.AuditLog
-			require.NoError(t, model.LOG_DB.Find(&audits).Error)
+			require.NoError(t, model.LOG_DB.Where("event_id <> ?", model.AuditChainCheckpointEventId).Find(&audits).Error)
 			require.Len(t, audits, 1)
 			assert.False(t, audits[0].Success)
 			params, err := common.Marshal(audits[0].Other.Op.Params)

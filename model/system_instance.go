@@ -21,6 +21,9 @@ type SystemInstance struct {
 	LastSeenAt int64  `json:"last_seen_at" gorm:"bigint;index"`
 	CreatedAt  int64  `json:"created_at" gorm:"bigint;index"`
 	UpdatedAt  int64  `json:"updated_at" gorm:"bigint;index"`
+
+	// SessionSigningKey identifies this process's actual key without exposing it.
+	SessionSigningKey string `json:"-" gorm:"type:varchar(64);column:session_signing_key"`
 }
 
 type SystemInstanceResponse struct {
@@ -52,11 +55,12 @@ func UpsertSystemInstance(nodeName string, info any, startedAt int64, lastSeenAt
 		lastSeenAt = common.GetTimestamp()
 	}
 	instance := &SystemInstance{
-		NodeName:   nodeName,
-		Info:       infoText,
-		StartedAt:  startedAt,
-		LastSeenAt: lastSeenAt,
-		UpdatedAt:  lastSeenAt,
+		NodeName:          nodeName,
+		Info:              infoText,
+		StartedAt:         startedAt,
+		LastSeenAt:        lastSeenAt,
+		UpdatedAt:         lastSeenAt,
+		SessionSigningKey: UserSessionSigningKeyFingerprint(),
 	}
 	return DB.Clauses(clause.OnConflict{
 		Columns: []clause.Column{{Name: "node_name"}},
@@ -65,6 +69,7 @@ func UpsertSystemInstance(nodeName string, info any, startedAt int64, lastSeenAt
 			"started_at",
 			"last_seen_at",
 			"updated_at",
+			"session_signing_key",
 		}),
 	}).Create(instance).Error
 }

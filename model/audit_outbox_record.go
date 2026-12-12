@@ -22,6 +22,7 @@ import (
 // business transaction. It returns the event id so the caller can surface a
 // failure instead of pretending the audit was accepted.
 func RecordManagementAuditDurable(ctx context.Context, draft AuditEventDraft) (string, error) {
+	redactAuditDraftSecrets(&draft, true)
 	if err := draft.encodeMetadata(); err != nil {
 		return "", err
 	}

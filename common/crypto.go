@@ -15,6 +15,12 @@ func GenerateHMACWithKey(key []byte, data string) string {
 	return hex.EncodeToString(h.Sum(nil))
 }
 
+// CryptoSecretStable reports whether CryptoSecret came from an explicitly
+// configured value (CRYPTO_SECRET or SESSION_SECRET). A process-local random
+// secret changes on every restart, so anything signed with it cannot be
+// verified later; callers must report that state instead of claiming success.
+var CryptoSecretStable = false
+
 func GenerateHMAC(data string) string {
 	h := hmac.New(sha256.New, []byte(CryptoSecret))
 	h.Write([]byte(data))

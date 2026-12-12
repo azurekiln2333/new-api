@@ -181,6 +181,15 @@ func main() {
 	// all currently alive nodes in multi-instance deployments.
 	service.StartSystemInstanceReporter()
 
+	// Revoke login sessions the active SESSION_SECRET can no longer verify. A
+	// rotated secret leaves every already-issued session unusable while its row
+	// still counts as active in the session list. This never touches audit_logs.
+	if revoked, err := model.RevokeStaleUserSessions(common.GetTimestamp()); err != nil {
+		common.SysError(common.LogText("failed to revoke sessions of a previous signing key: %s", err.Error()))
+	} else if revoked > 0 {
+		common.SysLog(common.LogText("revoked %d login sessions that an earlier session signing key issued", revoked))
+	}
+
 	// Wire task polling adaptor factory (breaks service -> relay import cycle).
 	// Must run before the system task runner starts: the async_task_poll handler
 	// calls service.RunTaskPollingOnce, which needs this factory set.

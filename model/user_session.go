@@ -56,6 +56,11 @@ type UserSession struct {
 	ExpiresAt           int64  `json:"expires_at" gorm:"type:bigint;not null;column:expires_at;index:idx_user_sessions_user_status_expiry,priority:3;index:idx_user_sessions_expires_at"`
 	RevokedAt           int64  `json:"revoked_at,omitempty" gorm:"type:bigint;not null;default:0;column:revoked_at;index:idx_user_sessions_status_revoked,priority:2"`
 	RevokedReason       string `json:"revoked_reason,omitempty" gorm:"type:varchar(64);column:revoked_reason"`
+	// SigningKey is the domain-separated fingerprint of the SESSION_SECRET that
+	// issued this row (see user_session_signing_key.go). It is nullable because
+	// rows written before the feature existed carry no value; the rotation
+	// cleanup revokes those rather than guessing their key.
+	SigningKey string `json:"-" gorm:"type:varchar(64);column:signing_key;index:idx_user_sessions_signing_key"`
 }
 
 func (UserSession) TableName() string {
@@ -124,7 +129,13 @@ func (entry *userSessionCacheEntry) session() *UserSession {
 }
 
 func userSessionCacheKey(sid string) string {
-	digest := common.GenerateHMACWithKey([]byte("user-session-cache-v1:"+common.SessionSecret), sid)
+	userSessionSigningKeyLease.Lock()
+	epoch := ""
+	if userSessionSigningKeyLease.store == DB && userSessionSigningKeyLease.pool == DB.Config.ConnPool && userSessionSigningKeyLease.fingerprint == UserSessionSigningKeyFingerprint() {
+		epoch = userSessionSigningKeyLease.epoch
+	}
+	userSessionSigningKeyLease.Unlock()
+	digest := common.GenerateHMACWithKey([]byte("user-session-cache-v2:"+common.SessionSecret), epoch+":"+sid)
 	return "auth:session:" + digest
 }
 
@@ -134,7 +145,9 @@ func userSessionCacheDeadline() time.Time {
 
 func CreateUserSession(session *UserSession) error {
 	cacheDeadline := userSessionCacheDeadline()
-	if err := createUserSessionWithTx(DB, session); err != nil {
+	if err := DB.Transaction(func(tx *gorm.DB) error {
+		return createUserSessionWithTx(tx, session)
+	}); err != nil {
 		return err
 	}
 	return publishCreatedUserSession(session, cacheDeadline)
@@ -154,16 +167,39 @@ func createUserSessionWithTx(tx *gorm.DB, session *UserSession) error {
 	if session.Status != UserSessionStatusActive || session.RevokedAt != 0 {
 		return ErrUserSessionInvalid
 	}
+	// Issuance never uses the positive read lease. Hold the authority lock until
+	// the session insert commits so retirement cannot race a fresh old-key row.
+	if _, err := lockSessionSigningKeyEpoch(tx); err != nil {
+		return err
+	}
+	dbNow, err := sessionSigningKeyDBTime(tx)
+	if err != nil {
+		return err
+	}
+	identity, err := loadSessionSigningKeyEpoch(tx, UserSessionSigningKeyFingerprint(), dbNow)
+	if err != nil {
+		return err
+	}
+	if identity.RetiredAt != 0 || identity.RetiredReason != "" {
+		return ErrUserSessionInactive
+	}
 	if session.LastActiveAt == 0 {
 		session.LastActiveAt = now
 	}
 	if session.CreatedAt == 0 {
 		session.CreatedAt = now
 	}
+	// Stamp the key that actually issued this refresh digest. A session created
+	// by another code path still gets the active fingerprint, so no new row can
+	// look like a legacy one.
+	session.SigningKey = UserSessionSigningKeyFingerprint()
 	return tx.Create(session).Error
 }
 
 func publishCreatedUserSession(session *UserSession, cacheDeadline time.Time) error {
+	if err := ensureUserSessionSigningKeyActive(DB); err != nil {
+		return err
+	}
 	if err := writeUserSessionCache(session.cacheEntry(), cacheDeadline); err != nil {
 		if errors.Is(err, errUserSessionCacheObservationStale) {
 			return confirmUserSessionActiveSnapshot(session)
@@ -223,6 +259,9 @@ func GetUserSessionBySID(sid string) (*UserSession, error) {
 func GetUserSessionCached(sid string) (*UserSession, error) {
 	if sid == "" {
 		return nil, ErrUserSessionInvalid
+	}
+	if err := ensureUserSessionSigningKeyActive(DB); err != nil {
+		return nil, err
 	}
 	if common.RedisEnabled {
 		entry, err := getUserSessionCache(sid)

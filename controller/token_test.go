@@ -1163,7 +1163,7 @@ func TestAPITokenAuditDatabaseMatrix(t *testing.T) {
 				db, _ := newAuditTestDatabase(t, database.name, dsn)
 				model.DB = db
 				common.SetDatabaseTypes(database.typ, database.typ)
-				require.NoError(t, db.AutoMigrate(&model.User{}, &model.UserSession{}, &model.Token{}, &model.AuthFlow{}, &model.UserAccessToken{}, &model.TwoFA{}, &model.PasskeyCredential{}, &model.AuditEventOutbox{}))
+				require.NoError(t, db.AutoMigrate(&model.User{}, &model.UserSession{}, &model.SessionSigningKeyEpoch{}, &model.Token{}, &model.AuthFlow{}, &model.UserAccessToken{}, &model.TwoFA{}, &model.PasskeyCredential{}, &model.AuditEventOutbox{}))
 				// Initialize production column quoting as well as the existing audit table.
 				require.NoError(t, model.InitLogDB())
 				if separateLog {
@@ -1181,7 +1181,7 @@ func TestAPITokenAuditDatabaseMatrix(t *testing.T) {
 				verifyAPITokenAudit(t)
 				if separateLog {
 					var count int64
-					require.NoError(t, db.Model(&model.AuditLog{}).Count(&count).Error)
+					require.NoError(t, db.Model(&model.AuditLog{}).Where("event_id <> ?", model.AuditChainCheckpointEventId).Count(&count).Error)
 					assert.Zero(t, count, "all audit events must use the configured log database")
 				}
 			})
