@@ -2,8 +2,13 @@ package main
 
 import (
 	"context"
+	"crypto/aes"
+	"crypto/cipher"
+	"crypto/hmac"
+	"crypto/rand"
 	"crypto/sha256"
 	"database/sql"
+	"encoding/base64"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -19,6 +24,7 @@ import (
 	"github.com/QuantumNous/new-api/model"
 	"github.com/go-sql-driver/mysql"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 	"gorm.io/gorm/logger"
 )
 
@@ -216,6 +222,9 @@ func main() {
 	fmt.Printf("database=%s version=%s log_database=%s shared=%t phase=%s\n", common.MainDatabaseType(), version, expectedLogDialect, shared, phase)
 	verifyRequestErrorMonitorMigration(phase, shared, logTables)
 	verifyChannelCapacityMigration(phase, shared, logTables)
+	verifyAccountStoreMigration(phase, shared, logTables)
+	verifyCPASettingsMigration(phase, shared, logTables)
+	verifyAccountProxyEscrowMigration(phase, shared, logTables)
 
 	if phase == "seed" {
 		if _, err := os.Stat(allocationManifestPath()); !os.IsNotExist(err) {
@@ -2081,7 +2090,7 @@ ORDER BY index_class.relname`, table).Scan(&catalog).Error; err != nil {
 		query = query.Where("event_id <> ?", "audit.chain.checkpoint")
 	}
 	for _, column := range expectedPrimary {
-		query = query.Order(column)
+		query = query.Order(clause.OrderByColumn{Column: clause.Column{Name: column}})
 	}
 	rows, err := query.Rows()
 	if err != nil {
@@ -2933,6 +2942,245 @@ func assertMigrationConstraintsOn(db *gorm.DB, snapshot migrationTableSnapshot) 
 			fail("%s duplicate did not exercise constraint %s: %v", snapshot.Table, constraint.Name, err)
 		}
 	}
+}
+
+// Physical names/maps keep this probe buildable in the actual previous release.
+// Old binaries ignore the new table; current startup must create it exactly once
+// and preserve complete synthetic rows, ciphertext, indexes and nullable fields.
+func verifyAccountStoreMigration(phase string, shared bool, logTables []string) {
+	const table = "accounts"
+	path := os.Getenv("REDEMPTION_INDEX_MANIFEST") + ".accounts.json"
+	if !shared && slices.Contains(logTables, table) {
+		fail("account store must exist only in the primary database")
+	}
+	exists := model.DB.Migrator().HasTable(table)
+	if phase == "seed" {
+		var snapshot *migrationTableSnapshot
+		if exists {
+			current := readMigrationTable(table)
+			snapshot = &current
+		}
+		encoded, err := common.Marshal(snapshot)
+		if err != nil || os.WriteFile(path, encoded, 0o600) != nil {
+			fail("write released account store manifest")
+		}
+		return
+	}
+	if !exists {
+		fail("current startup did not create accounts")
+	}
+	first := strings.HasSuffix(phase, "-first")
+	before := readMigrationTable(table)
+	var previous *migrationTableSnapshot
+	if phase != "fresh-first" {
+		encoded, err := os.ReadFile(path)
+		if err != nil || common.Unmarshal(encoded, &previous) != nil {
+			fail("read prior account store manifest")
+		}
+	}
+	if previous != nil {
+		assertMigrationTable(*previous, before, 0)
+		if !first && !reflect.DeepEqual(*previous, before) {
+			fail("second account startup changed rows, schema or indexes")
+		}
+	}
+	for _, column := range []string{"credentials", "extra", "import_data", "usage_snapshot"} {
+		if !slices.Contains(before.Columns, column) {
+			fail("account store is missing %s", column)
+		}
+	}
+	for _, column := range readRequestErrorMonitorMigrationColumns(table) {
+		if slices.Contains([]string{"schedulable", "auto_pause_on_expired"}, column.Name) && column.DefaultKnown && column.DefaultValue != "" && !strings.EqualFold(column.DefaultValue, "NULL") {
+			fail("account business booleans must not have database defaults")
+		}
+	}
+	if first {
+		row := map[string]any{
+			"name": "migration-synthetic-account", "notes": "retained", "platform": "anthropic", "type": "oauth",
+			"credentials": "v1:c3ludGhldGljLW1pZ3JhdGlvbi1jaXBoZXJ0ZXh0", "extra": "{\"large\":9007199254740993}",
+			"import_data": "v1:c3ludGhldGljLWltcG9ydA==", "concurrency": 0, "priority": 0, "rate_multiplier": 0,
+			"status": "disabled", "schedulable": false, "auto_pause_on_expired": false, "expires_at": int64(1900000000),
+			"usage_snapshot":   "{\"error_class\":\"auth\",\"message\":\"Access token expired\"}",
+			"usage_fetched_at": int64(1700000000), "created_time": int64(1700000000), "updated_time": int64(1700000001),
+		}
+		if err := model.DB.Table(table).Create(&row).Error; err != nil {
+			fail("seed synthetic account migration row: %v", err)
+		}
+		current := readMigrationTable(table)
+		assertMigrationConstraints(current)
+		encoded, err := common.Marshal(current)
+		if err != nil || os.WriteFile(path, encoded, 0o600) != nil {
+			fail("write first account store manifest")
+		}
+	}
+	fmt.Printf("verified account store phase=%s primary_only=true row_ciphertext_indexes_preserved=true\n", phase)
+}
+
+// The probe also builds inside the released checkout. Use physical options and
+// a local fixture codec rather than importing newly introduced CPA/secret-box
+// symbols. The fixture never contacts CPA and contains only synthetic values.
+func verifyCPASettingsMigration(phase string, shared bool, logTables []string) {
+	manifestPath := os.Getenv("REDEMPTION_INDEX_MANIFEST") + ".cpa.json"
+	const purpose = "options/cpa.management_key"
+	const syntheticKey = "synthetic-released-cpa-key-only"
+	const baseURL = "https://cpa-migration.example.test"
+	const stateJSON = `{"revision":"11111111-1111-4111-8111-111111111111","auth_failed_at":1700000000,"lease_id":"22222222-2222-4222-8222-222222222222","lease_until":1700000001000,"probe_after":1700000060000}`
+	initial := phase == "seed" || phase == "fresh-first"
+	if initial {
+		if _, err := os.Stat(manifestPath); !os.IsNotExist(err) {
+			fail("CPA first migration phase requires an unused manifest")
+		}
+	}
+	before := readMigrationTable("options", "key")
+	var previous migrationTableSnapshot
+	if !initial {
+		encoded, err := os.ReadFile(manifestPath)
+		if err != nil || common.Unmarshal(encoded, &previous) != nil {
+			fail("read CPA settings migration manifest")
+		}
+		// Other migrations own other option rows. Compare the whole schema and
+		// each exact CPA row without permitting their values to drift.
+		if !slices.Equal(previous.Columns, before.Columns) || !reflect.DeepEqual(previous.Indexes, before.Indexes) || !slices.Equal(previous.PrimaryKeys, before.PrimaryKeys) {
+			fail("CPA options schema/index identity changed across startup")
+		}
+		currentRows := make([]map[string]*string, 0, 4)
+		for _, row := range before.Rows {
+			if row["key"] != nil && strings.HasPrefix(*row["key"], "cpa.") {
+				currentRows = append(currentRows, row)
+			}
+		}
+		if !reflect.DeepEqual(previous.Rows, currentRows) {
+			fail("CPA sealed settings or pending/rejected gate changed across startup")
+		}
+	} else {
+		for _, row := range before.Rows {
+			if row["key"] != nil && strings.HasPrefix(*row["key"], "cpa.") {
+				fail("fresh CPA fixture unexpectedly exists")
+			}
+		}
+		secret := []byte("synthetic-cpa-migration-master-key")
+		defer clear(secret)
+		// HKDF-SHA256 extract + one 32-byte expand block, matching the stable
+		// v1 envelope; the standard HMAC/cipher primitives exist in old Go too.
+		extract := hmac.New(sha256.New, make([]byte, sha256.Size))
+		_, _ = extract.Write(secret)
+		prk := extract.Sum(nil)
+		defer clear(prk)
+		expand := hmac.New(sha256.New, prk)
+		_, _ = expand.Write([]byte("new-api/secret-box/v1/" + purpose))
+		_, _ = expand.Write([]byte{1})
+		key := expand.Sum(nil)
+		defer clear(key)
+		block, err := aes.NewCipher(key)
+		if err != nil {
+			fail("construct synthetic CPA migration cipher")
+		}
+		box, err := cipher.NewGCM(block)
+		if err != nil {
+			fail("construct synthetic CPA migration AEAD")
+		}
+		nonce := make([]byte, box.NonceSize())
+		if _, err := rand.Read(nonce); err != nil {
+			fail("generate synthetic CPA migration nonce")
+		}
+		sealed := "v1:" + base64.StdEncoding.EncodeToString(box.Seal(nonce, nonce, []byte(syntheticKey), []byte(purpose)))
+		for _, option := range []model.Option{{Key: "cpa.base_url", Value: baseURL}, {Key: "cpa.management_key", Value: sealed}, {Key: "cpa.auth_failed_at", Value: "1700000000"}, {Key: "cpa.dispatch_state", Value: stateJSON}} {
+			if model.DB.Session(&gorm.Session{Logger: logger.Discard}).Create(&option).Error != nil {
+				fail("persist synthetic CPA migration option")
+			}
+		}
+		before = readMigrationTable("options", "key")
+		previous = before
+		previous.Rows = make([]map[string]*string, 0, 4)
+		for _, row := range before.Rows {
+			if row["key"] != nil && strings.HasPrefix(*row["key"], "cpa.") {
+				previous.Rows = append(previous.Rows, row)
+			}
+		}
+		encoded, err := common.Marshal(previous)
+		if err != nil || os.WriteFile(manifestPath, encoded, 0o600) != nil {
+			fail("write CPA migration manifest")
+		}
+	}
+	if !shared && slices.Contains(logTables, "options") {
+		var count int64
+		if err := model.LOG_DB.Table("options").Where(map[string]any{"key": []string{"cpa.base_url", "cpa.management_key", "cpa.auth_failed_at", "cpa.dispatch_state"}}).Count(&count).Error; err != nil || count != 0 {
+			fail("CPA settings must never be copied to separate LOG_DB")
+		}
+	}
+	fmt.Printf("verified CPA settings phase=%s sealed_value_and_pending_rejected_gate_preserved=true primary_only=true\n", phase)
+}
+
+// Keep this additive inventory probe buildable in releases before account
+// imports existed. All secret-bearing rows are synthetic physical fixtures.
+func verifyAccountProxyEscrowMigration(phase string, shared bool, logTables []string) {
+	const table = "account_proxy_escrows"
+	path := os.Getenv("REDEMPTION_INDEX_MANIFEST") + ".account-proxy-escrows.json"
+	if !shared && slices.Contains(logTables, table) {
+		fail("account proxy escrow must exist only in the primary database")
+	}
+	exists := model.DB.Migrator().HasTable(table)
+	if phase == "seed" {
+		var snapshot *migrationTableSnapshot
+		if exists {
+			current := readMigrationTable(table)
+			snapshot = &current
+		}
+		encoded, err := common.Marshal(snapshot)
+		if err != nil || os.WriteFile(path, encoded, 0o600) != nil {
+			fail("write released account proxy escrow manifest")
+		}
+		return
+	}
+	if !exists {
+		fail("current startup did not create account proxy escrow")
+	}
+	first := strings.HasSuffix(phase, "-first")
+	before := readMigrationTable(table)
+	var previous *migrationTableSnapshot
+	if phase != "fresh-first" {
+		encoded, err := os.ReadFile(path)
+		if err != nil || common.Unmarshal(encoded, &previous) != nil {
+			fail("read prior account proxy escrow manifest")
+		}
+	}
+	if previous != nil {
+		assertMigrationTable(*previous, before, 0)
+		if !first && !reflect.DeepEqual(*previous, before) {
+			fail("second startup changed account proxy escrow rows, schema or indexes")
+		}
+	}
+	for _, name := range []string{"key_fingerprint", "payload", "created_time"} {
+		if !slices.Contains(before.Columns, name) {
+			fail("account proxy escrow is missing %s", name)
+		}
+	}
+	for _, column := range readRequestErrorMonitorMigrationColumns(table) {
+		if column.Name == "payload" && !strings.EqualFold(column.DatabaseType, "text") {
+			fail("account proxy escrow payload must use TEXT")
+		}
+	}
+	if !slices.ContainsFunc(before.Indexes, func(index migrationIndexSnapshot) bool {
+		return index.UniqueKnown && index.Unique && slices.Equal(index.Columns, []string{"key_fingerprint"})
+	}) {
+		fail("account proxy escrow must retain unique keyed identity")
+	}
+	if first {
+		row := map[string]any{"key_fingerprint": strings.Repeat("a", 64), "payload": "v1:" + strings.Repeat("b", 60000), "created_time": int64(1700000000)}
+		if model.DB.Table(table).Create(&row).Error != nil {
+			fail("seed synthetic account proxy escrow migration row")
+		}
+		current := readMigrationTable(table)
+		assertMigrationConstraints(current)
+		if !reflect.DeepEqual(current, readMigrationTable(table)) {
+			fail("account proxy escrow constraint probe changed the stored row")
+		}
+		encoded, err := common.Marshal(current)
+		if err != nil || os.WriteFile(path, encoded, 0o600) != nil {
+			fail("write first account proxy escrow manifest")
+		}
+	}
+	fmt.Printf("verified account proxy escrow phase=%s primary_only=true ciphertext_identity_preserved=true\n", phase)
 }
 
 func fail(format string, args ...any) {
