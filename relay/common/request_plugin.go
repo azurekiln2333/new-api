@@ -30,6 +30,8 @@ type RequestPluginStep struct {
 	Version  string `json:"version"`
 	Stage    string `json:"stage"`
 	Action   string `json:"action"`
+	// HitAction marks a matched request-filter policy in administrator steps.
+	HitAction string `json:"hit_action,omitempty"`
 	// RuleID is the rule a rejection names.
 	RuleID     string                 `json:"rule,omitempty"`
 	Effects    int                    `json:"effects"`
@@ -120,9 +122,8 @@ type RequestPluginAttachment struct {
 	Rewritten bool   `json:"rewritten,omitempty"`
 }
 
-// RequestPluginCount is a public finding's category and count. Rule is set
-// only to "keywords" for request-filter's configured keyword-list matches;
-// their Category names the bounded configured words, not request text.
+// RequestPluginCount is a public finding's category and count. Request-filter
+// findings remain exclusively in administrator steps.
 type RequestPluginCount struct {
 	Rule     string `json:"rule,omitempty"`
 	Category string `json:"category,omitempty"`

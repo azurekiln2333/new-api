@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"database/sql"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
@@ -1333,8 +1334,66 @@ func useRequestLogTestStores(t *testing.T, main, logs *gorm.DB, mainType, logTyp
 	})
 }
 
+func TestRequestFilterHistoricalLogReaders(t *testing.T) {
+	const publicRecord = `[{"plugin":"request-filter","stage":"ingress","findings":[{"rule":"keywords","category":"Project Falcon","count":1}],"rejected":{"code":"request_filtered"}},{"plugin":"request-redact","stage":"ingress","findings":[{"category":"email","count":1}],"changes":[{"op":"replace","path":"messages[0].content","value":"[REDACTED]"}]}]`
+	const publicWant = `[{"plugin":"request-filter","stage":"ingress","rejected":{"code":"request_filtered"}},{"plugin":"request-redact","stage":"ingress","findings":[{"category":"email","count":1}],"changes":[{"op":"replace","path":"messages[0].content","value":"[REDACTED]"}]}]`
+	const adminSteps = `[{"instance":"rp_filter","stage":"ingress","hit_action":"reject","findings":[{"rule":"keywords","category":"Project Falcon","count":1}]}]`
+	runLogDatabaseMatrix(t, func(t *testing.T, db *gorm.DB) {
+		rows := []Log{
+			{UserId: logFilterTestUser, TokenId: 900109, CreatedAt: 1000, Type: LogTypeError, RequestId: "r9-historical-public", Other: `{"request_plugins":` + publicRecord + `,"public_id":9007199254740993}`},
+			{UserId: logFilterTestUser, TokenId: 900109, CreatedAt: 1001, Type: LogTypeError, RequestId: "r9-historical-admin", Other: `{"request_plugins":` + publicRecord + `,"admin_info":{"request_plugins":` + adminSteps + `},"public_id":9007199254740993}`},
+		}
+		for i := range rows {
+			require.NoError(t, db.Create(&rows[i]).Error)
+		}
+		for _, reader := range []struct {
+			name string
+			read func() ([]*Log, error)
+		}{
+			{"self list", func() ([]*Log, error) {
+				logs, total, err := GetUserLogs(logFilterTestUser, LogFilter{}, 0, 10)
+				assert.Equal(t, int64(2), total)
+				return logs, err
+			}},
+			{"token list", func() ([]*Log, error) { return GetLogByTokenId(900109) }},
+			{"self export", func() ([]*Log, error) {
+				var logs []*Log
+				err := StreamUserLogs(t.Context(), logFilterTestUser, LogFilter{}, func(row *Log) error {
+					copy := *row
+					logs = append(logs, &copy)
+					return nil
+				})
+				return logs, err
+			}},
+		} {
+			t.Run(reader.name, func(t *testing.T) {
+				logs, err := reader.read()
+				require.NoError(t, err)
+				require.Len(t, logs, 2)
+				for _, row := range logs {
+					var other map[string]json.RawMessage
+					require.NoError(t, common.UnmarshalJsonStr(row.Other, &other))
+					assert.JSONEq(t, publicWant, string(other["request_plugins"]))
+					assert.Equal(t, "9007199254740993", string(other["public_id"]))
+					assert.NotContains(t, row.Other, "Project Falcon")
+					assert.NotContains(t, other, "admin_info")
+				}
+			})
+		}
+		var retained []Log
+		require.NoError(t, db.Where("user_id = ?", logFilterTestUser).Order("created_at").Find(&retained).Error)
+		require.Len(t, retained, len(rows))
+		for i := range rows {
+			assert.Equal(t, rows[i].Other, retained[i].Other, "reader projection never rewrites retained source")
+		}
+		admin := []*Log{&retained[0], &retained[1]}
+		FormatAdminLogs(admin)
+		assert.Equal(t, rows[0].Other, admin[0].Other)
+		assert.Equal(t, rows[1].Other, admin[1].Other, "administrator steps retain their original rule/category/count")
+	})
+}
+
 // TestFormatUserLogsStripsQuotaSaturation verifies the admin-only quota
-// saturation marker (nested under other.admin_info) is removed for non-admin
 // log views, since formatUserLogs strips the whole admin_info object.
 func TestFormatUserLogsStripsQuotaSaturation(t *testing.T) {
 	other := common.MapToJsonStr(map[string]any{

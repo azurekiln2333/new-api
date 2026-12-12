@@ -2,6 +2,7 @@ package jsplugin
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding"
 	"encoding/json"
 	"errors"
@@ -121,6 +122,7 @@ type Engine struct {
 	now       func() time.Time
 	log       func(string)
 	module    *moejs.Module
+	source    [sha256.Size]byte
 	pool      chan *runtimeInstance
 	semaphore chan struct{}
 	// parked bounds the runtimes that lent their slot to other calls while
@@ -194,6 +196,7 @@ func Compile(source string, options Options) (*Engine, error) {
 		now:       now,
 		log:       options.Log,
 		module:    module,
+		source:    sha256.Sum256([]byte(source)),
 		semaphore: make(chan struct{}, concurrency),
 		parked:    make(chan struct{}, concurrency),
 		pool:      make(chan *runtimeInstance, concurrency),
@@ -212,6 +215,17 @@ func Compile(source string, options Options) (*Engine, error) {
 	instance.logContext.context = nil
 	engine.putRuntime(instance)
 	return engine, nil
+}
+
+// SourceSHA256 is the SHA-256 of the exact source string this engine compiled.
+// It identifies the plugin code a registry entry runs, so a caller can tell the
+// built-in source apart from an uploaded one that claims the same key and
+// version.
+func (e *Engine) SourceSHA256() [sha256.Size]byte {
+	if e == nil {
+		return [sha256.Size]byte{}
+	}
+	return e.source
 }
 
 // Export returns one module export without exposing engine values outside the

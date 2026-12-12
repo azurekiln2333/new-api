@@ -175,6 +175,10 @@ func addSensitiveWordInstance(tx *gorm.DB, name, words string, enabled bool, ins
 		"keywordsCaseSensitive": false,
 		"message":               "",
 		"replies":               false,
+		// The gateway's own sensitive-word check read every surface it
+		// collected, so the migrated policy keeps that coverage instead of
+		// the plugin's user-message default.
+		"scope": "all",
 	})
 	if err != nil {
 		return err

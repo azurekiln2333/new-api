@@ -1,0 +1,521 @@
+// Package msgscan locates the original message bytes in a JSON request without
+// retaining the request or decoding its complete body.
+package msgscan
+
+import (
+	"bytes"
+	"crypto/sha256"
+	"encoding/json"
+	"errors"
+	"hash"
+	"io"
+	"unicode/utf8"
+)
+
+type ContainerKind uint8
+
+const (
+	ContainerNone ContainerKind = iota
+	ContainerArray
+	ContainerString
+)
+
+const MaxCanonicalBytes = 64 << 10
+
+type Segment struct {
+	Index, Start, End int
+	Role              string
+	RawSHA256         [32]byte
+	CanonSHA256       [32]byte
+	Canonical         bool
+}
+
+// Bytes returns a view into body; an invalid range returns nil.
+func (s Segment) Bytes(body []byte) []byte {
+	if s.Start < 0 || s.End < s.Start || s.End > len(body) {
+		return nil
+	}
+	return body[s.Start:s.End]
+}
+
+type Scan struct {
+	Container     string
+	ContainerKind ContainerKind
+	Start, End    int
+	Segments      []Segment
+}
+
+func ScanMessages(body []byte) (Scan, error) {
+	return ScanMessagesReaderAt(bytes.NewReader(body), int64(len(body)))
+}
+
+// ScanMessagesReaderAt reads each input byte at most once. Its scratch space is
+// one input window of at most 32 KiB and a bounded canonical codec input of at
+// most 64 KiB; the returned metadata grows with the number of message items.
+// Neither the reader nor request bytes are retained.
+func ScanMessagesReaderAt(r io.ReaderAt, size int64) (Scan, error) {
+	if size < 0 || uint64(size) > uint64(^uint(0)>>1) || r == nil {
+		return Scan{}, errors.New("invalid message source")
+	}
+	fallback := Scan{Start: 0, End: int(size)}
+	p := scanner{reader: io.NewSectionReader(r, 0, size), size: size, buffer: make([]byte, int(min(size, 32<<10)))}
+	if err := p.space(); err != nil {
+		return fallback, err
+	}
+	var candidates [4]Scan
+	var err error
+	if p.peek() == '{' {
+		err = p.object(0, nil, &candidates)
+	} else {
+		err = p.value(0, nil)
+	}
+	if err == nil {
+		err = p.space()
+	}
+	if err == nil && p.offset() != size {
+		err = errors.New("unexpected JSON suffix")
+	}
+	if err != nil {
+		return fallback, err
+	}
+	for _, candidate := range candidates {
+		if candidate.ContainerKind != ContainerNone {
+			return candidate, nil
+		}
+	}
+	return fallback, nil
+}
+
+type scanner struct {
+	reader *io.SectionReader
+	size   int64
+	buffer []byte
+	base   int64
+	pos    int
+	n      int
+	err    error
+
+	active    bool
+	hashStart int
+	digest    hash.Hash
+	canonical []byte
+	tooLarge  bool
+}
+
+func (p *scanner) offset() int64 { return p.base + int64(p.pos) }
+
+// flushMessage batches hashing and bounded canonical capture at input-window
+// boundaries, rather than invoking a hasher for every parsed byte.
+func (p *scanner) flushMessage() {
+	if !p.active {
+		return
+	}
+	part := p.buffer[p.hashStart:p.pos]
+	_, _ = p.digest.Write(part)
+	if !p.tooLarge {
+		if len(part) > MaxCanonicalBytes-len(p.canonical) {
+			p.tooLarge = true
+			p.canonical = p.canonical[:0]
+		} else {
+			p.canonical = append(p.canonical, part...)
+		}
+	}
+	p.hashStart = p.pos
+}
+
+func (p *scanner) peek() byte {
+	if p.pos < p.n {
+		return p.buffer[p.pos]
+	}
+	if p.offset() >= p.size || p.err != nil {
+		return 0
+	}
+	p.flushMessage()
+	p.base += int64(p.pos)
+	p.pos, p.n, p.hashStart = 0, 0, 0
+	want := min(int64(len(p.buffer)), p.size-p.base)
+	n, err := io.ReadFull(p.reader, p.buffer[:int(want)])
+	p.n = n
+	if err != nil {
+		p.err = err
+	}
+	if n == 0 {
+		return 0
+	}
+	return p.buffer[0]
+}
+
+func (p *scanner) take(want byte) error {
+	if p.peek() != want {
+		return p.syntaxError()
+	}
+	p.pos++
+	return nil
+}
+
+func (p *scanner) syntaxError() error {
+	if p.err != nil {
+		return p.err
+	}
+	return errors.New("invalid request JSON")
+}
+
+func (p *scanner) space() error {
+	for {
+		switch p.peek() {
+		case ' ', '\t', '\r', '\n':
+			p.pos++
+		default:
+			return p.err
+		}
+	}
+}
+
+func (p *scanner) value(depth int, role *messageRole) error {
+	if depth > 10000 {
+		return errors.New("JSON nesting exceeds limit")
+	}
+	switch p.peek() {
+	case '{':
+		return p.object(depth, role, nil)
+	case '[':
+		return p.array(depth, nil)
+	case '"':
+		_, err := p.stringValue(0)
+		return err
+	case 't':
+		return p.literal("true")
+	case 'f':
+		return p.literal("false")
+	case 'n':
+		return p.literal("null")
+	default:
+		return p.number()
+	}
+}
+
+func (p *scanner) literal(value string) error {
+	for i := range len(value) {
+		if err := p.take(value[i]); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (p *scanner) number() error {
+	if p.peek() == '-' {
+		p.pos++
+	}
+	first := p.peek()
+	if first == '0' {
+		p.pos++
+	} else if first >= '1' && first <= '9' {
+		for p.peek() >= '0' && p.peek() <= '9' {
+			p.pos++
+		}
+	} else {
+		return p.syntaxError()
+	}
+	if p.peek() == '.' {
+		p.pos++
+		if p.peek() < '0' || p.peek() > '9' {
+			return p.syntaxError()
+		}
+		for p.peek() >= '0' && p.peek() <= '9' {
+			p.pos++
+		}
+	}
+	if p.peek() == 'e' || p.peek() == 'E' {
+		p.pos++
+		if p.peek() == '+' || p.peek() == '-' {
+			p.pos++
+		}
+		if p.peek() < '0' || p.peek() > '9' {
+			return p.syntaxError()
+		}
+		for p.peek() >= '0' && p.peek() <= '9' {
+			p.pos++
+		}
+	}
+	return p.err
+}
+
+// stringValue validates a string in-place. Only keys and message roles request
+// a bounded decoded prefix; all message text is skipped without allocation.
+func (p *scanner) stringValue(limit int) (string, error) {
+	if err := p.take('"'); err != nil {
+		return "", err
+	}
+	var raw []byte
+	if limit > 0 {
+		raw = make([]byte, 1, limit*6+32)
+		raw[0] = '"'
+	}
+	truncated := false
+	for {
+		ch := p.peek()
+		if ch < 0x20 {
+			return "", p.syntaxError()
+		}
+		if ch == '"' {
+			p.pos++
+			break
+		}
+		if ch == '\\' {
+			p.pos++
+			escaped := p.peek()
+			p.pos++
+			var sequence [6]byte
+			sequence[0], sequence[1] = '\\', escaped
+			length := 2
+			switch escaped {
+			case '"', '\\', '/', 'b', 'f', 'n', 'r', 't':
+			case 'u':
+				for i := 2; i < 6; i++ {
+					digit := p.peek()
+					if !(digit >= '0' && digit <= '9' || digit >= 'a' && digit <= 'f' || digit >= 'A' && digit <= 'F') {
+						return "", p.syntaxError()
+					}
+					sequence[i] = digit
+					p.pos++
+				}
+				length = 6
+			default:
+				return "", p.syntaxError()
+			}
+			if limit > 0 && !truncated {
+				if len(raw)+length <= limit*6+16 {
+					raw = append(raw, sequence[:length]...)
+				} else {
+					truncated = true
+				}
+			}
+			continue
+		}
+		start := p.pos
+		for p.pos < p.n {
+			ch = p.buffer[p.pos]
+			if ch == '"' || ch == '\\' || ch < 0x20 {
+				break
+			}
+			p.pos++
+		}
+		if limit > 0 && !truncated {
+			part := p.buffer[start:p.pos]
+			keep := min(len(part), limit*6+16-len(raw))
+			raw = append(raw, part[:keep]...)
+			truncated = keep < len(part)
+		}
+	}
+	if limit == 0 {
+		return "", nil
+	}
+	raw = append(raw, '"')
+	var decoded string
+	if err := json.Unmarshal(raw, &decoded); err != nil {
+		return "", err
+	}
+	if len(decoded) <= limit {
+		return decoded, nil
+	}
+	end := limit
+	for end > 0 && !utf8.RuneStart(decoded[end]) {
+		end--
+	}
+	return decoded[:end], nil
+}
+
+type messageRole struct {
+	role, kind         string
+	roleString, isType bool
+}
+
+func (p *scanner) object(depth int, role *messageRole, candidates *[4]Scan) error {
+	if err := p.take('{'); err != nil {
+		return err
+	}
+	if err := p.space(); err != nil {
+		return err
+	}
+	if p.peek() == '}' {
+		p.pos++
+		return nil
+	}
+	for {
+		keyLimit := 0
+		if role != nil || candidates != nil {
+			keyLimit = 40
+		}
+		key, err := p.stringValue(keyLimit)
+		if err != nil {
+			return err
+		}
+		if err := p.space(); err != nil {
+			return err
+		}
+		if err := p.take(':'); err != nil {
+			return err
+		}
+		if err := p.space(); err != nil {
+			return err
+		}
+		index := -1
+		if candidates != nil {
+			switch key {
+			case "messages":
+				index = 0
+			case "input":
+				index = 1
+			case "contents":
+				index = 2
+			case "prompt":
+				index = 3
+			}
+		}
+		switch {
+		case index >= 0:
+			candidate, err := p.container(key, depth+1)
+			if err != nil {
+				return err
+			}
+			candidates[index] = candidate
+		case role != nil && (key == "role" || key == "type"):
+			isString := p.peek() == '"'
+			var value string
+			if isString {
+				value, err = p.stringValue(32)
+			} else {
+				err = p.value(depth+1, nil)
+			}
+			if err != nil {
+				return err
+			}
+			if key == "role" {
+				role.role, role.roleString = value, isString
+			} else {
+				role.kind, role.isType = value, isString
+			}
+		default:
+			if err := p.value(depth+1, nil); err != nil {
+				return err
+			}
+		}
+		if err := p.space(); err != nil {
+			return err
+		}
+		if p.peek() == '}' {
+			p.pos++
+			return nil
+		}
+		if err := p.take(','); err != nil {
+			return err
+		}
+		if err := p.space(); err != nil {
+			return err
+		}
+	}
+}
+
+func (p *scanner) array(depth int, segments *[]Segment) error {
+	if err := p.take('['); err != nil {
+		return err
+	}
+	if err := p.space(); err != nil {
+		return err
+	}
+	if p.peek() == ']' {
+		p.pos++
+		return nil
+	}
+	for {
+		if segments != nil {
+			segment, err := p.message(depth+1, len(*segments))
+			if err != nil {
+				return err
+			}
+			*segments = append(*segments, segment)
+		} else if err := p.value(depth+1, nil); err != nil {
+			return err
+		}
+		if err := p.space(); err != nil {
+			return err
+		}
+		if p.peek() == ']' {
+			p.pos++
+			return nil
+		}
+		if err := p.take(','); err != nil {
+			return err
+		}
+		if err := p.space(); err != nil {
+			return err
+		}
+	}
+}
+
+func (p *scanner) container(name string, depth int) (Scan, error) {
+	result := Scan{Container: name, Start: int(p.offset())}
+	switch p.peek() {
+	case '[':
+		result.ContainerKind = ContainerArray
+		if err := p.array(depth, &result.Segments); err != nil {
+			return Scan{}, err
+		}
+	case '"':
+		result.ContainerKind = ContainerString
+		segment, err := p.message(depth, 0)
+		if err != nil {
+			return Scan{}, err
+		}
+		result.Segments = []Segment{segment}
+	default:
+		return Scan{}, p.value(depth, nil)
+	}
+	result.End = int(p.offset())
+	return result, nil
+}
+
+func (p *scanner) message(depth, index int) (Segment, error) {
+	segment := Segment{Index: index, Start: int(p.offset())}
+	kind := p.peek()
+	p.active, p.hashStart = true, p.pos
+	p.tooLarge = kind != '{' && kind != '['
+	if p.digest == nil {
+		p.digest = sha256.New()
+	} else {
+		p.digest.Reset()
+	}
+	p.canonical = p.canonical[:0]
+	var role messageRole
+	if err := p.value(depth, &role); err != nil {
+		return Segment{}, err
+	}
+	p.flushMessage()
+	p.active = false
+	segment.End = int(p.offset())
+	p.digest.Sum(segment.RawSHA256[:0])
+	segment.CanonSHA256 = segment.RawSHA256
+	if role.roleString {
+		segment.Role = role.role
+	} else if role.isType {
+		segment.Role = role.kind
+	}
+	if !p.tooLarge && (kind == '{' || kind == '[') {
+		// This is the bounded codec boundary: UseNumber retains exact numeric
+		// lexemes while Marshal normalizes whitespace, key order and escapes.
+		decoder := json.NewDecoder(bytes.NewReader(p.canonical))
+		decoder.UseNumber()
+		var value any
+		if err := decoder.Decode(&value); err != nil {
+			return Segment{}, err
+		}
+		canonical, err := json.Marshal(value)
+		if err != nil {
+			return Segment{}, err
+		}
+		segment.CanonSHA256 = sha256.Sum256(canonical)
+		segment.Canonical = true
+	}
+	return segment, nil
+}
