@@ -213,27 +213,6 @@ export async function readRiskControlRuntime(
   }
 }
 
-function formatReviewWindow(
-  seconds: number,
-  locale: string | undefined,
-  translate: (key: string) => string
-): string {
-  const units = [
-    { seconds: 86400, singular: 'Day', plural: 'days' },
-    { seconds: 3600, singular: 'Hour', plural: 'hours' },
-    { seconds: 60, singular: 'Minute', plural: 'minutes' },
-    { seconds: 1, singular: 'second', plural: 'seconds' },
-  ] as const
-  const unit = units.find((candidate) => seconds > 0 && seconds % candidate.seconds === 0)
-  const duration = unit ? seconds / unit.seconds : seconds
-  const label = unit
-    ? duration === 1
-      ? unit.singular
-      : unit.plural
-    : 'seconds'
-  return `${formatNumber(duration, locale)} ${translate(label)}`
-}
-
 /**
  * Risk control: read-only status of the existing request-processing plugin
  * instances plus the server-reported C3/C6 runtime. Nothing here edits a rule
@@ -259,8 +238,29 @@ export function AuditRiskControlTab() {
   })
 
   const runtime = runtimeQuery.data
+  const windowUnits = [
+    { seconds: 86400, singular: 'Day', plural: 'days' },
+    { seconds: 3600, singular: 'Hour', plural: 'hours' },
+    { seconds: 60, singular: 'Minute', plural: 'minutes' },
+    { seconds: 1, singular: 'second', plural: 'seconds' },
+  ] as const
+  const banWindowSeconds = runtime?.auto_ban.window_seconds
+  const banWindowUnit = windowUnits.find(
+    (unit) => banWindowSeconds !== undefined && banWindowSeconds % unit.seconds === 0
+  )
   const banWindow = runtime
-    ? formatReviewWindow(runtime.auto_ban.window_seconds, locale, (key) => t(key))
+    ? `${formatNumber(
+        banWindowUnit
+          ? runtime.auto_ban.window_seconds / banWindowUnit.seconds
+          : runtime.auto_ban.window_seconds,
+        locale
+      )} ${t(
+        banWindowUnit
+          ? runtime.auto_ban.window_seconds / banWindowUnit.seconds === 1
+            ? banWindowUnit.singular
+            : banWindowUnit.plural
+          : 'seconds'
+      )}`
     : ''
   const relevant = (instancesQuery.data ?? []).filter((instance) =>
     (RISK_CONTROL_PLUGINS as readonly string[]).includes(instance.plugin)

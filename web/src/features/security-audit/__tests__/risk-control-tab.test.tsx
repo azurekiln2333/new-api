@@ -339,6 +339,18 @@ describe('C3 suspicion and confirmed violations', () => {
     expect(screen.queryByRole('button', { name: 'Unban' })).not.toBeInTheDocument()
   })
 
+  it('preserves a non-day automatic ban window instead of rounding it to a day', async () => {
+    mockApi(runtime({
+      auto_ban: { enabled: true, threshold: 3, window_seconds: 43200 },
+    }))
+    renderTab()
+    expect(
+      await screen.findByText('3 confirmed violations within 12 hours')
+    ).toBeVisible()
+    expect(screen.queryByText('3 confirmed violations within 1 days'))
+      .not.toBeInTheDocument()
+  })
+
   it('shows empty findings only when the successful response explicitly contains empty lists', async () => {
     mockApi()
     renderTab()

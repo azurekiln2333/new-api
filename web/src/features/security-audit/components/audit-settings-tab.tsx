@@ -55,6 +55,10 @@ function isNonNegativeInteger(value: unknown): value is number {
   return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0
 }
 
+function isOptionalNonNegativeInteger(value: unknown): boolean {
+  return value === undefined || isNonNegativeInteger(value)
+}
+
 function isAuditSettings(value: unknown): value is AuditSettings {
   if (!isRecord(value) || !isRecord(value.chain)) return false
   const chain = value.chain
@@ -62,6 +66,9 @@ function isAuditSettings(value: unknown): value is AuditSettings {
     isNonNegativeInteger(value.retention_days) &&
     isNonNegativeInteger(value.retention_min_days) &&
     isNonNegativeInteger(value.retention_max_days) &&
+    value.retention_min_days <= value.retention_max_days &&
+    value.retention_days >= value.retention_min_days &&
+    value.retention_days <= value.retention_max_days &&
     (value.record_ip_enabled === undefined ||
       typeof value.record_ip_enabled === 'boolean') &&
     typeof chain.supported === 'boolean' &&
@@ -69,7 +76,16 @@ function isAuditSettings(value: unknown): value is AuditSettings {
     typeof chain.partial === 'boolean' &&
     isNonNegativeInteger(chain.verified_rows) &&
     isNonNegativeInteger(chain.total_rows) &&
-    isNonNegativeInteger(chain.generation)
+    isNonNegativeInteger(chain.generation) &&
+    isOptionalNonNegativeInteger(chain.legacy_rows) &&
+    isOptionalNonNegativeInteger(chain.first_broken_seq) &&
+    isOptionalNonNegativeInteger(chain.missing_to_seq) &&
+    isOptionalNonNegativeInteger(chain.retained_from_seq) &&
+    isOptionalNonNegativeInteger(chain.retained_to_seq) &&
+    isOptionalNonNegativeInteger(chain.anchor_seq) &&
+    (chain.reason === undefined || typeof chain.reason === 'string') &&
+    (chain.broken_at_event_id === undefined ||
+      typeof chain.broken_at_event_id === 'string')
   )
 }
 

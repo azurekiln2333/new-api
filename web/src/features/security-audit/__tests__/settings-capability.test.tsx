@@ -128,6 +128,18 @@ describe('settings read states', () => {
     expect(await screen.findByText('10 / 10')).toBeVisible()
   })
 
+  it.each([
+    ['missing chain', { ...settings, chain: undefined }],
+    ['missing chain counts', { ...settings, chain: { ...settings.chain, verified_rows: undefined } }],
+    ['invalid retention range', { ...settings, retention_days: 40, retention_max_days: 30 }],
+  ])('rejects a successful response with %s instead of crashing or showing defaults', async (_name, data) => {
+    vi.spyOn(api, 'get').mockResolvedValue(envelope(data))
+    renderTab()
+    expect(await screen.findByText('Failed to load audit settings')).toBeVisible()
+    expect(screen.queryByRole('spinbutton', { name: 'Retention days' })).not.toBeInTheDocument()
+    expect(screen.queryByText(/Verified/)).not.toBeInTheDocument()
+  })
+
   it('retries a failed read instead of substituting default settings', async () => {
     vi.spyOn(api, 'get')
       .mockRejectedValueOnce(new Error('Settings unavailable'))
