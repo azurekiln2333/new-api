@@ -88,8 +88,8 @@ describe('settings permissions on the existing controls', () => {
     expect(await screen.findByRole('button', { name: 'Save retention' })).toBeEnabled()
     expect(screen.getByRole('button', { name: 'Clear audit records' })).toBeEnabled()
     expect(screen.getByRole('spinbutton', { name: 'Retention days' })).toBeEnabled()
-    expect(screen.getByRole('switch', { name: 'Record client IP address' })).toBeChecked()
-    expect(screen.getByRole('button', { name: 'Save log settings' })).toBeEnabled()
+    expect(await screen.findByRole('switch', { name: 'Record client IP address' })).toBeChecked()
+    expect(await screen.findByRole('button', { name: 'Save log settings' })).toBeEnabled()
     expect(screen.queryByRole('heading', { name: 'Your permissions' })).not.toBeInTheDocument()
     expect(get.mock.calls.map(([url]) => url)).toEqual(['/api/security-audit/settings'])
   })
@@ -156,8 +156,14 @@ describe('settings read states', () => {
 describe('canonical IP policy composition', () => {
   it('saves only the canonical IP option through the shared log settings form', async () => {
     useAuthStore.getState().auth.setUser({ id: 1, username: 'root', role: 100 })
-    mockSettings({ record_ip_enabled: false })
-    const put = vi.spyOn(api, 'put').mockResolvedValue(envelope(null))
+    let recordIpEnabled = false
+    const get = vi.spyOn(api, 'get').mockImplementation(async () =>
+      envelope({ ...settings, record_ip_enabled: recordIpEnabled })
+    )
+    const put = vi.spyOn(api, 'put').mockImplementation(async () => {
+      recordIpEnabled = true
+      return envelope(null)
+    })
     renderTab()
     const toggle = await screen.findByRole('switch', { name: 'Record client IP address' })
     expect(toggle).not.toBeChecked()
@@ -167,7 +173,9 @@ describe('canonical IP policy composition', () => {
       '/api/option/batch',
       { options: [{ key: 'log_setting.record_ip_enabled', value: true }] }
     ))
-    expect(screen.getByRole('spinbutton', { name: 'Retention days' })).toHaveValue(30)
+    await waitFor(() => expect(get.mock.calls).toHaveLength(2))
+    expect(await screen.findByText('Logs keep the caller IP of each request. This is a site policy, not a user preference.'))
+      .toBeVisible()
   })
 
   it('keeps an older response without the IP projection default-on without fetching the root option store', async () => {

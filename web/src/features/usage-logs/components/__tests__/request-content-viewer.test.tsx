@@ -16,8 +16,10 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { cleanup, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
+import type { ReactNode } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { api } from '@/lib/api'
@@ -35,9 +37,25 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup()
+  for (const queryClient of queryClients) queryClient.clear()
+  queryClients.length = 0
   vi.restoreAllMocks()
   vi.unstubAllGlobals()
 })
+
+const queryClients: QueryClient[] = []
+
+/** Each section test owns a client, so no cached body leaks between cases. */
+function renderSection(children: ReactNode) {
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  })
+  queryClients.push(queryClient)
+  const result = render(
+    <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
+  )
+  return { ...result, queryClient }
+}
 
 describe('RequestContentViewer', () => {
   it('lists messages by role with per-message copy and collapses long items', async () => {
@@ -118,6 +136,113 @@ describe('RequestContentViewer', () => {
     expect(screen.getByText(/"temperature": 0.2/)).toBeVisible()
   })
 
+  it('opens nested ancestors and highlights a value beyond its scalar preview', async () => {
+    const { rerender } = render(
+      <RequestContentViewer
+        payload={{ nested: { child: { text: `${'x'.repeat(300)} hidden-needle` } } }}
+        query=''
+        onQueryChange={() => undefined}
+      />
+    )
+    await userEvent.click(screen.getByRole('button', { name: 'JSON tree' }))
+    expect(screen.getByRole('button', { name: 'Expand child' })).toHaveAttribute(
+      'aria-expanded', 'false'
+    )
+    rerender(
+      <RequestContentViewer
+        payload={{ nested: { child: { text: `${'x'.repeat(300)} hidden-needle` } } }}
+        query='hidden-needle'
+        onQueryChange={() => undefined}
+      />
+    )
+    expect(screen.getByRole('button', { name: 'Collapse child' })).toHaveAttribute(
+      'aria-expanded', 'true'
+    )
+    expect(screen.getByText('hidden-needle').tagName).toBe('MARK')
+    rerender(
+      <RequestContentViewer
+        payload={{ nested: { child: { text: 'nothing here' } } }}
+        query='absent'
+        onQueryChange={() => undefined}
+      />
+    )
+    expect(screen.getByText('No field matches the search')).toBeVisible()
+  })
+
+  it('keeps structured, tree and raw views independently selectable', async () => {
+    render(
+      <RequestContentViewer
+        payload={{ messages: [{ role: 'user', content: 'alpha' }] }}
+        query=''
+        onQueryChange={() => undefined}
+      />
+    )
+    expect(screen.getByRole('button', { name: 'Messages' })).toHaveAttribute('aria-pressed', 'true')
+    await userEvent.click(screen.getByRole('button', { name: 'JSON tree' }))
+    expect(screen.getByRole('button', { name: 'JSON tree' })).toHaveAttribute('aria-pressed', 'true')
+    expect(screen.getByRole('button', { name: 'Collapse messages' })).toBeVisible()
+    await userEvent.click(screen.getByRole('button', { name: 'Raw' }))
+    expect(screen.getByLabelText('Raw request')).toHaveTextContent('"content": "alpha"')
+    await userEvent.click(screen.getByRole('button', { name: 'Messages' }))
+    expect(screen.getByText('alpha')).toBeVisible()
+  })
+
+  it('summarises the payload fields next to its size', () => {
+    render(
+      <RequestContentViewer
+        payload={{ model: 'gpt-x', stream: true, temperature: 0.2 }}
+        query=''
+        onQueryChange={() => undefined}
+      />
+    )
+    const summary = screen.getByText('Model:').closest('p')
+    expect(summary).not.toBeNull()
+    expect(summary).toHaveTextContent('Model:gpt-x')
+    expect(summary).toHaveTextContent('Stream:true')
+    expect(summary).toHaveTextContent('Temperature:0.2')
+    expect(summary).toHaveTextContent('Payload size:')
+  })
+
+  it('highlights a search hit inside the raw view', async () => {
+    render(
+      <RequestContentViewer
+        payload={{ messages: [{ role: 'user', content: 'alpha' }], note: 'needle' }}
+        query='needle'
+        onQueryChange={() => undefined}
+      />
+    )
+    await userEvent.click(screen.getByRole('button', { name: 'JSON' }))
+    expect(screen.getByText('1 matches in the raw request')).toBeVisible()
+    // The raw view marks the hit instead of only printing plain text.
+    expect(screen.getByText('needle').tagName).toBe('MARK')
+  })
+
+  it('counts hits inside a virtualized raw body instead of rendering every line', async () => {
+    const long = 'z'.repeat(1_500_000)
+    render(
+      <RequestContentViewer
+        payload={{ messages: [{ role: 'user', content: long }], note: 'needle' }}
+        query='needle'
+        onQueryChange={() => undefined}
+      />
+    )
+    await userEvent.click(screen.getByRole('button', { name: 'JSON' }))
+    expect(screen.getByText('1 matches in the raw request')).toBeVisible()
+    expect(screen.queryByText(long)).not.toBeInTheDocument()
+  })
+
+  it('reports a raw view without a hit instead of an empty list', async () => {
+    render(
+      <RequestContentViewer
+        payload={{ note: 'nothing here' }}
+        query='needle'
+        onQueryChange={() => undefined}
+      />
+    )
+    await userEvent.click(screen.getByRole('button', { name: 'JSON' }))
+    expect(screen.getByText('No match in the raw request')).toBeVisible()
+  })
+
   it('virtualizes a multi-megabyte request instead of rendering every line', () => {
     const huge = 'y'.repeat(2_500_000)
     render(
@@ -148,7 +273,10 @@ describe('RequestContentSection', () => {
         },
       },
     })
-    render(<RequestContentSection metadata={{ ref: 'raw-1', status: 'recorded' }} />)
+    renderSection(
+      <RequestContentSection metadata={{ ref: 'raw-1', status: 'recorded' }} />
+    )
+    // A collapsed section never asks the server for the body.
     expect(get).not.toHaveBeenCalled()
     await userEvent.click(screen.getByText('Original Request'))
     await waitFor(() =>
@@ -163,13 +291,13 @@ describe('RequestContentSection', () => {
 
   it('keeps the collapsed section closed when nothing was retained', () => {
     const get = vi.spyOn(api, 'get')
-    render(<RequestContentSection metadata={{ status: 'not_recorded' }} />)
+    renderSection(<RequestContentSection metadata={{ status: 'not_recorded' }} />)
     expect(screen.getByText('Not recorded')).toBeVisible()
     expect(get).not.toHaveBeenCalled()
   })
 
   it('shows the retry state when the stored body has no payload', async () => {
-    vi.spyOn(api, 'get').mockResolvedValue({
+    const get = vi.spyOn(api, 'get').mockResolvedValueOnce({
       data: {
         success: true,
         data: {
@@ -180,11 +308,20 @@ describe('RequestContentSection', () => {
         },
       },
     })
-    render(<RequestContentSection metadata={{ ref: 'raw-2', status: 'recorded' }} />)
+    renderSection(
+      <RequestContentSection metadata={{ ref: 'raw-2', status: 'recorded' }} />
+    )
     await userEvent.click(screen.getByText('Original Request'))
     expect(
       await screen.findByText('Failed to load original request content')
     ).toBeVisible()
     expect(screen.getByRole('button', { name: 'Retry' })).toBeVisible()
+    get.mockResolvedValueOnce({
+      data: { success: true, data: {
+        ref: 'raw-2', status: 'recorded', payload: { prompt: 'restored' },
+      } },
+    })
+    await userEvent.click(screen.getByRole('button', { name: 'Retry' }))
+    expect(await screen.findByText('restored')).toBeVisible()
   })
 })

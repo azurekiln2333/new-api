@@ -777,6 +777,58 @@ test.describe('security audit console', () => {
       for (const privateValue of ['hit_action', 'keywords', 'category', privateRule, privateKeyword, ruleInstance, wordInstance]) {
         expect(selfRow.other).not.toContain(privateValue)
       }
+      // The same real allow-and-flag result is ingested by the security center;
+      // source/category filtering must not drop it as if it were an error-only log.
+      type Interception = {
+        request_id: string
+        instance: string
+        kind: string
+        outcome: string
+        categories: string[]
+      }
+      const intercepted = await apiRequest<{ items: Interception[]; total: number }>(page, `${BASE}/interceptions`, {
+        params: { source: wordInstance, category: privateKeyword, p: 1, page_size: 50 },
+      })
+      expect(intercepted.data?.items).toEqual(expect.arrayContaining([
+        expect.objectContaining({
+          request_id: row.request_id, instance: wordInstance,
+          kind: 'keyword_observed', outcome: 'observed', categories: [privateKeyword],
+        }),
+      ]))
+      for (const width of [1440, 375]) {
+        await page.setViewportSize({ width, height: width === 375 ? 812 : 1000 })
+        for (const theme of ['light', 'dark'] as const) {
+          await openAuditPage(page)
+          await setTheme(page, theme)
+          await page.getByRole('tab', { name: 'Interception log', exact: true }).click()
+          await page.getByLabel('Rule instance or plugin', { exact: true }).fill(wordInstance)
+          const filtered = page.waitForResponse((response) => {
+            const url = new URL(response.url())
+            return url.pathname === `${BASE}/interceptions` &&
+              url.searchParams.get('source') === wordInstance &&
+              url.searchParams.get('category') === privateKeyword
+          })
+          await page.getByLabel('Matched category', { exact: true }).fill(privateKeyword)
+          expect((await filtered).ok()).toBe(true)
+          const evidence = page.getByRole('button', { name: `Original Request: ${row.request_id}`, exact: true })
+          await expect(evidence).toHaveCount(1)
+          const hit = evidence.locator('xpath=ancestor::li[1]')
+          await expect(hit.getByText('Observed', { exact: true })).toBeVisible()
+          await expect(hit.getByText(privateKeyword, { exact: true })).toBeVisible()
+          await evidence.click()
+          const rawDialog = page.getByRole('dialog', { name: 'Original Request', exact: true })
+          const content = rawDialog.getByRole('button', { name: /^Original Request/ })
+          await expect(content).toHaveAttribute('aria-expanded', 'false')
+          await content.click()
+          await expect(rawDialog.getByText(`Public fixture text ${privateRule} ${privateKeyword}`, { exact: true })).toBeVisible()
+          await expect.poll(() => page.evaluate(() =>
+            document.documentElement.scrollWidth - document.documentElement.clientWidth
+          )).toBeLessThanOrEqual(1)
+          await page.screenshot({ path: testInfo.outputPath(`interception-${theme}-${width}.png`), fullPage: true })
+          await page.keyboard.press('Escape')
+          await expect(rawDialog).toHaveCount(0)
+        }
+      }
       const query = new URLSearchParams({ requestId: row.request_id, type: '2', match: 'exact' })
       for (const currentPage of [page, userPage]) {
         await currentPage.addInitScript(() => {

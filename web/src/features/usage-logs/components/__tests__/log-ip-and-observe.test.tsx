@@ -205,7 +205,9 @@ describe('D7 IP in the general usage log list', () => {
   it('shows an empty placeholder instead of a fabricated IP', async () => {
     await renderLogTable([{ ...log, ip: '' }])
     const row = screen.getByRole('row', { name: 'Log Details #1' })
-    expect(within(row).getByText('—')).toBeVisible()
+    const ipColumn = screen.getByRole('columnheader', { name: 'IP', exact: true })
+    const cellIndex = Array.from(ipColumn.parentElement!.children).indexOf(ipColumn)
+    expect(within(row).getAllByRole('cell')[cellIndex]).toHaveTextContent('—')
     expect(within(row).queryByText('203.0.113.9')).not.toBeInTheDocument()
   })
 

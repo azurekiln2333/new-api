@@ -17,7 +17,14 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { cleanup, render, screen, waitFor, within } from '@testing-library/react'
+import {
+  act,
+  cleanup,
+  render,
+  screen,
+  waitFor,
+  within,
+} from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -27,6 +34,7 @@ import { useAuthStore } from '@/stores/auth-store'
 import { usageLogSchema } from '@/features/usage-logs/data/schema'
 
 import { AuditInterceptionTab } from '../components/audit-interception-tab'
+import type { InterceptionEntry, InterceptionKind, InterceptionsData } from '../types'
 
 const clients: QueryClient[] = []
 
@@ -43,7 +51,7 @@ function renderTab() {
   return client
 }
 
-function entry(patch: Record<string, unknown> = {}) {
+function entry(patch: Partial<InterceptionEntry> = {}): InterceptionEntry {
   return {
     request_id: 'req-blocked',
     kind: 'keyword_blocked',
@@ -61,7 +69,7 @@ function entry(patch: Record<string, unknown> = {}) {
   }
 }
 
-function pagePayload(patch: Record<string, unknown> = {}) {
+function pagePayload(patch: Partial<InterceptionsData> = {}) {
   return {
     success: true,
     data: {
@@ -112,7 +120,7 @@ describe('interception log source', () => {
       const params = config?.params as Record<string, unknown> | undefined
       const matchesSource =
         typeof params?.source === 'string' &&
-        params.source.toLowerCase().includes('request-filter')
+        'request-filter'.includes(params.source.toLowerCase())
       const matchesCategory = params?.category === 'watch-word'
       let items = [
         entry({
@@ -143,15 +151,18 @@ describe('interception log source', () => {
         items = [entry({ request_id: 'req-source-filtered' })]
       }
       const count = matchesSource ? items.length : 120
+      let counts: Partial<Record<InterceptionKind, number>> = {}
+      if (count > 0) {
+        const kind =
+          matchesCategory || params?.kind === 'keyword_observed'
+            ? 'keyword_observed'
+            : 'keyword_blocked'
+        counts = { [kind]: count }
+      }
       return {
         data: pagePayload({
           items,
-          counts:
-            count === 0
-              ? {}
-              : matchesCategory || params?.kind === 'keyword_observed'
-                ? { keyword_observed: count }
-                : { keyword_blocked: count },
+          counts,
           total: count,
           page: params?.p === 2 && !matchesSource ? 2 : 1,
           scanned_logs: matchesSource ? 1 : 118,
@@ -202,6 +213,77 @@ describe('interception log source', () => {
         category: 'watch-WORD',
       },
     })
+  })
+
+  it('keeps filters focused during a pending read without relabelling old rows or counts', async () => {
+    const user = userEvent.setup()
+    let resolvePending!: (response: { data: ReturnType<typeof pagePayload> }) => void
+    const pending = new Promise<{ data: ReturnType<typeof pagePayload> }>(
+      (resolve) => { resolvePending = resolve }
+    )
+    vi.mocked(api.get).mockImplementation(async (url, config) => {
+      if (url !== '/api/security-audit/interceptions') {
+        throw new Error(`Unexpected GET ${url}`)
+      }
+      const params = config?.params as Record<string, unknown> | undefined
+      if (params?.source) return pending
+      return {
+        data: pagePayload({
+          total: 120,
+          counts: { keyword_blocked: 120 },
+          truncated: true,
+        }),
+      }
+    })
+    renderTab()
+    expect(await screen.findByText('req-blocked')).toBeVisible()
+    expect(screen.getByText('120 cases')).toBeVisible()
+    const source = screen.getByLabelText('Rule instance or plugin')
+
+    await user.type(source, 'REQUEST-FILTER')
+
+    expect(source).toHaveValue('REQUEST-FILTER')
+    expect(source).toHaveFocus()
+    expect(screen.getByRole('status', { name: 'Loading...' })).toBeVisible()
+    expect(screen.queryByText('req-blocked')).not.toBeInTheDocument()
+    expect(screen.queryByText('120 cases')).not.toBeInTheDocument()
+    expect(screen.queryByText('Blocked keyword · 120')).not.toBeInTheDocument()
+    expect(screen.queryByRole('navigation', { name: 'Page' })).not.toBeInTheDocument()
+    expect(
+      screen.queryByText(
+        'The scan stopped at its limit, so the counts cover the newest records only.'
+      )
+    ).not.toBeInTheDocument()
+
+    await act(async () => {
+      resolvePending({
+        data: pagePayload({
+          items: [entry({ request_id: 'req-current-filter' })],
+        }),
+      })
+    })
+    expect(await screen.findByText('req-current-filter')).toBeVisible()
+    expect(screen.getByText('1 cases')).toBeVisible()
+    expect(screen.queryByRole('status', { name: 'Loading...' })).not.toBeInTheDocument()
+  })
+
+  it('keeps the filters available when an interception read fails and retries the current query', async () => {
+    const user = userEvent.setup()
+    vi.mocked(api.get).mockRejectedValueOnce(new Error('Interception read failed'))
+    renderTab()
+    expect(
+      await screen.findByText('Failed to load interception records')
+    ).toBeVisible()
+    expect(screen.getByLabelText('Rule instance or plugin')).toBeVisible()
+    expect(screen.getByLabelText('Matched category')).toBeVisible()
+
+    await user.click(screen.getByRole('button', { name: 'Retry' }))
+
+    expect(await screen.findByText('req-blocked')).toBeVisible()
+    expect(screen.getByText('1 cases')).toBeVisible()
+    expect(
+      screen.queryByText('Failed to load interception records')
+    ).not.toBeInTheDocument()
   })
 
   it('sends paging and the selected kind to the server and renders that kind', async () => {
@@ -361,10 +443,17 @@ describe('interception rendering', () => {
 
     await user.click(request)
     const dialog = await screen.findByRole('dialog')
-    expect(within(dialog).getByText('req-observed', { exact: true })).toBeVisible()
-    await user.click(
-      await within(dialog).findByRole('button', { name: /^Original Request/ })
-    )
+    expect(dialog).toHaveAccessibleDescription('req-observed')
+    const originalRequest = await within(dialog).findByRole('button', {
+      name: /^Original Request/,
+    })
+    expect(originalRequest).toHaveAttribute('aria-expanded', 'false')
+    expect(
+      vi.mocked(api.get).mock.calls.some(([url]) =>
+        url.startsWith('/api/log/request/')
+      )
+    ).toBe(false)
+    await user.click(originalRequest)
     expect(
       await within(dialog).findByText('selected observe request', { exact: true })
     ).toBeVisible()
@@ -442,8 +531,10 @@ describe('interception rendering', () => {
     renderTab()
 
     const row = (await screen.findByText('req-error')).closest('li')
-    expect(within(row as HTMLElement).getByText('Review failed')).toBeVisible()
+    expect(within(row as HTMLElement).getByTitle('Review failed')).toBeVisible()
     expect(within(row as HTMLElement).getByText(/timeout/)).toBeVisible()
+    expect(within(row as HTMLElement).queryByText('Blocked')).not.toBeInTheDocument()
+    expect(screen.getByText('Review failed · 1')).toBeVisible()
   })
 
   it('reports the server total and per-kind counts, not the length of one page', async () => {

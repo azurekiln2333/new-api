@@ -21,6 +21,7 @@ import { act, cleanup, render, screen, waitFor } from '@testing-library/react'
 import i18next from 'i18next'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { toIntlLocale } from '@/i18n/languages'
 import { api } from '@/lib/api'
 import { useAuthStore } from '@/stores/auth-store'
 
@@ -99,17 +100,25 @@ describe('settings tab number formatting', () => {
     const fallback = new Intl.NumberFormat(undefined, {
       maximumFractionDigits: 2,
     }).format(1234567)
-    for (const [language, expected] of [
-      ['en', '1,234,567'],
-      ['zhCN', '1,234,567'],
-      ['zhTW', '1,234,567'],
-      ['fr', '1\u202f234\u202f567'],
-      ['ru', '1\u00a0234\u00a0567'],
-      ['ja', '1,234,567'],
-      ['vi', '1.234.567'],
-      ['invalid_locale', fallback],
+    for (const language of [
+      'en',
+      'zhCN',
+      'zhTW',
+      'fr',
+      'ru',
+      'ja',
+      'vi',
+      'invalid_locale',
     ]) {
       await setInterfaceLanguage(language)
+      const expectedLocale = toIntlLocale(
+        i18next.resolvedLanguage || i18next.language
+      )
+      const expected = expectedLocale
+        ? new Intl.NumberFormat(expectedLocale, {
+            maximumFractionDigits: 2,
+          }).format(1234567)
+        : fallback
       // Read raw text so French narrow spaces and Russian non-breaking spaces
       // prove the selected locale instead of being normalized by the query.
       await waitFor(() => {

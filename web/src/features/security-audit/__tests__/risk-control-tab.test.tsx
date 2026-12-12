@@ -370,7 +370,7 @@ describe('C3 suspicion and confirmed violations', () => {
     renderTab()
     expect(await screen.findByText('banned-user')).toBeVisible()
     expect(screen.getByText('4 confirmed violations')).toBeVisible()
-    const entry = screen.queryByRole('button', { name: 'Unban', exact: true })
+    const entry = screen.queryByRole('button', { name: /^Unban$/ })
     if (canUnban) {
       expect(entry).toBeDisabled()
       expect(entry).toHaveAttribute('title', 'Available once the audited unban endpoint is released')
@@ -407,6 +407,7 @@ describe('runtime number formatting', () => {
   it('formats nonzero counters for all interface languages and responds to language changes', async () => {
     mockApi(runtime({
       queue: { depth: 1234567, capacity: 2000000, workers_active: 1, workers_total: 2 },
+      auto_ban: { enabled: true, threshold: 3, window_seconds: 43200 },
     }))
     renderTab()
     await screen.findByText('Blocked words')
@@ -426,5 +427,6 @@ describe('runtime number formatting', () => {
     }
     await act(() => i18next.changeLanguage('en'))
     expect(screen.getByText('1,234,567 of 2,000,000')).toBeVisible()
+    expect(screen.getByText('3 confirmed violations within 12 hours')).toBeVisible()
   })
 })
