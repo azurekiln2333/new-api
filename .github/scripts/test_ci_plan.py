@@ -183,9 +183,13 @@ class ProofTests(unittest.TestCase):
         workflow = workflow_path.read_text(encoding="utf-8")
         on_match = re.search(r"^on:\n(.*?)(?=^permissions:|\Z)", workflow, flags=re.MULTILINE | re.DOTALL)
         self.assertIsNotNone(on_match)
-        on_block = on_match.group(1)
+        on_lines = [line for line in on_match.group(1).splitlines() if not line.lstrip().startswith("#")]
+        on_block = "\n".join(on_lines)
         self.assertIn("workflow_call:", on_block)
-        self.assertNotIn("closed", on_block)
+        types_match = re.search(r"types:\s*\[([^\]]*)\]", on_block)
+        self.assertIsNotNone(types_match)
+        pr_types = [t.strip() for t in types_match.group(1).split(",") if t.strip()]
+        self.assertNotIn("closed", pr_types)
         branches_match = re.search(r"branches:\s*\[([^\]]*)\]", on_block)
         self.assertIsNotNone(branches_match)
         branches = [b.strip() for b in branches_match.group(1).split(",") if b.strip()]
