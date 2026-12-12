@@ -190,6 +190,11 @@ func TestReviewPayloadBoundsTinyUTF8BudgetsAndCoverage(t *testing.T) {
 	}
 }
 
+// TestReviewPayloadPrioritizesNewMessagesAcrossTurns is the regression for the
+// red run 48891129019 job 150357664478: the second turn sits after the first
+// unreviewed turn, so append order makes it part of the range, not context. It
+// was dropped whole while the coverage note claimed the range was untruncated,
+// which would have let the cursor cross content the reviewer never saw.
 func TestReviewPayloadPrioritizesNewMessagesAcrossTurns(t *testing.T) {
 	payload := BuildReviewPayload([]ReviewInputTurn{
 		{TurnSeq: 1, New: true, Messages: []ReviewInputMessage{{Text: "new"}}},
@@ -197,8 +202,75 @@ func TestReviewPayloadPrioritizesNewMessagesAcrossTurns(t *testing.T) {
 	}, ReviewBudgetRequest{TextBudget: 3, ContextTurns: 1})
 	require.Len(t, payload.Turns, 1)
 	assert.True(t, payload.Turns[0].New)
+	assert.EqualValues(t, 1, payload.Turns[0].TurnSeq, "the range is filled oldest first, never from the tail")
 	assert.Equal(t, "new", payload.Turns[0].Messages[0].Text)
+	assert.True(t, payload.Coverage.Truncated, "a withheld unreviewed turn is not an untruncated range")
+	assert.Equal(t, 1, payload.Coverage.ReviewedTurns, "only the turn that fits whole is reviewed")
+	assert.Equal(t, 1, payload.Coverage.UnreviewedTurns, "the turn the budget dropped is counted, not silently classified as context")
+	assert.Contains(t, payload.Coverage.Reasons, ReviewReasonTurnIncomplete)
+}
+
+// TestReviewPayloadCountsUnreviewedTurnsDroppedWhole proves coverage never reports
+// a range the budget did not cover. A later unreviewed turn left out whole is an
+// omitted turn, not context and not a clean run.
+func TestReviewPayloadCountsUnreviewedTurnsDroppedWhole(t *testing.T) {
+	turns := []ReviewInputTurn{
+		{TurnSeq: 1, Turn: 1, New: true, Messages: []ReviewInputMessage{{Text: strings.Repeat("a", 60)}}},
+		{TurnSeq: 2, Turn: 2, New: true, Messages: []ReviewInputMessage{{Text: strings.Repeat("b", 60)}}},
+		{TurnSeq: 3, Turn: 3, New: true, Messages: []ReviewInputMessage{{Text: strings.Repeat("c", 60)}}},
+	}
+	payload := BuildReviewPayload(turns, ReviewBudgetRequest{TextBudget: 120})
+
+	require.Len(t, payload.Turns, 2, "only the turns that fit whole are sent")
+	assert.Equal(t, 2, payload.Coverage.ReviewedTurns)
+	assert.Equal(t, 1, payload.Coverage.UnreviewedTurns)
 	assert.True(t, payload.Coverage.Truncated)
+	assert.Contains(t, payload.Coverage.Reasons, ReviewReasonTurnIncomplete)
+	require.Len(t, payload.ReviewedTurnPrefix(turns), 2, "the prefix is exactly the covered turns")
+}
+
+// TestReviewPayloadTreatsAnEmptyTurnAsCovered proves a turn the store kept no
+// message for cannot stall the cursor: it carries no content, so the range is
+// still contiguous across it.
+func TestReviewPayloadTreatsAnEmptyTurnAsCovered(t *testing.T) {
+	turns := []ReviewInputTurn{
+		{TurnSeq: 1, Turn: 1, New: true, Messages: []ReviewInputMessage{{Text: "first"}}},
+		{TurnSeq: 2, Turn: 2, New: true},
+		{TurnSeq: 3, Turn: 3, New: true, Messages: []ReviewInputMessage{{Text: "third"}}},
+	}
+	payload := BuildReviewPayload(turns, ReviewBudgetRequest{})
+
+	require.Len(t, payload.Turns, 3, "every turn of the range is represented")
+	assert.Empty(t, payload.Turns[1].Messages)
+	// An empty turn carries no content but still sits inside the reviewed prefix, so
+	// ReviewedTurns equals the cursor distance and the range stays contiguous.
+	assert.Equal(t, 3, payload.Coverage.ReviewedTurns)
+	assert.Zero(t, payload.Coverage.UnreviewedTurns)
+	assert.False(t, payload.Coverage.Truncated)
+	prefix := payload.ReviewedTurnPrefix(turns)
+	require.Len(t, prefix, 3, "an empty turn is inside the prefix, not a gap in it")
+	assert.EqualValues(t, 1, prefix[0].TurnSeq)
+	assert.EqualValues(t, 3, prefix[2].TurnSeq)
+}
+
+// TestReviewPayloadSeparatesRealContextFromTheRange proves a turn that is
+// genuinely before the cursor stays context and is never counted as a reviewed or
+// unreviewed turn of the range.
+func TestReviewPayloadSeparatesRealContextFromTheRange(t *testing.T) {
+	turns := []ReviewInputTurn{
+		{TurnSeq: 1, Turn: 1, Messages: []ReviewInputMessage{{Text: strings.Repeat("old", 100)}}},
+		{TurnSeq: 2, Turn: 2, New: true, Messages: []ReviewInputMessage{{Text: "new"}}},
+	}
+	payload := BuildReviewPayload(turns, ReviewBudgetRequest{TextBudget: 4000, ContextTurns: 1})
+
+	require.Len(t, payload.Turns, 2)
+	assert.Equal(t, 1, payload.Coverage.ReviewedTurns, "a context turn is never counted as reviewed")
+	assert.Zero(t, payload.Coverage.UnreviewedTurns, "context is not part of the unreviewed range")
+	prefix := payload.ReviewedTurnPrefix(turns)
+	require.Len(t, prefix, 1, "only the new turn is the reviewed prefix")
+	assert.EqualValues(t, 2, prefix[0].TurnSeq)
+	assert.Equal(t, int64(1), payload.Coverage.FromTurnSeq)
+	assert.Equal(t, int64(2), payload.Coverage.ToTurnSeq)
 }
 
 func TestReviewGateRejectsInvalidCPUAndThreshold(t *testing.T) {

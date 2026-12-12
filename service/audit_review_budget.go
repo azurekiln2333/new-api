@@ -41,6 +41,10 @@ const (
 	ReviewReasonPreview        = "preview"
 	ReviewReasonProviderLimit  = "provider_limit"
 	ReviewReasonMessageOmitted = "message_omitted"
+	// ReviewReasonTurnIncomplete marks an unreviewed turn the run could not cover
+	// whole: either it was withheld, or it was sent with a message cut. An operator
+	// can then tell a complete review of a smaller range from a partial one.
+	ReviewReasonTurnIncomplete = "turn_incomplete"
 )
 
 // ReviewMessageKind separates ordinary conversation text from bulky payloads
@@ -94,14 +98,28 @@ type ReviewPayloadTurn struct {
 // ReviewPayloadCoverage states exactly what the reviewer received. Uncovered
 // content is never described as reviewed.
 type ReviewPayloadCoverage struct {
-	FromTurnSeq  int64
-	ToTurnSeq    int64
+	// FromTurnSeq and ToTurnSeq span every turn in the payload, context included,
+	// so a reader can see the window the model was shown.
+	FromTurnSeq int64
+	ToTurnSeq   int64
+	// TurnCount and MessageCount describe the payload, not the stored range.
 	TurnCount    int
 	MessageCount int
-	BudgetBytes  int
-	UsedBytes    int
-	Truncated    bool
-	Reasons      []string
+	// BudgetBytes is the ceiling and UsedBytes what the payload spent.
+	BudgetBytes int
+	UsedBytes   int
+	// ReviewedTurns is the number of turns in ReviewedTurnPrefix: the only part of
+	// the range a cursor may cross. Context turns are never counted.
+	ReviewedTurns int
+	// UnreviewedTurns counts turns of the range not covered whole, whether withheld
+	// by the budget or sent with a message cut. A run that sends the oldest turns
+	// and drops the newest is incomplete, not truncation-free.
+	UnreviewedTurns int
+	// Truncated says content this run was meant to carry reached the reviewer
+	// shortened, dropped, or not at all.
+	Truncated bool
+	// Reasons names every way the run was shortened.
+	Reasons []string
 }
 
 // ReviewPayload is one bounded review request.
@@ -110,12 +128,77 @@ type ReviewPayload struct {
 	Coverage ReviewPayloadCoverage
 }
 
+// ReviewedTurnPrefix returns the turns of the payload that were reviewed
+// completely, in append order, always marked New. It is the boundary the cursor
+// may cross: the first turn of the range that is absent, cut, or short of a
+// message ends the prefix, so no turn is skipped while the cursor moves past it.
+// Turns before the range are context and are never part of it.
+func (p ReviewPayload) ReviewedTurnPrefix(turns []ReviewInputTurn) []ReviewInputTurn {
+	firstNew := reviewRangeStart(turns)
+	if firstNew < 0 {
+		return nil
+	}
+	covered := make(map[int64]ReviewPayloadTurn, len(p.Turns))
+	for _, turn := range p.Turns {
+		covered[turn.TurnSeq] = turn
+	}
+	prefix := make([]ReviewInputTurn, 0, len(turns)-firstNew)
+	for _, turn := range turns[firstNew:] {
+		budgeted, present := covered[turn.TurnSeq]
+		if !present || !auditReviewTurnFullyCovered(turn, budgeted) {
+			break
+		}
+		// The prefix is the reviewed part of the range, so it is marked reviewed
+		// even when the source reader left New unset on a turn that append order puts
+		// inside the range. A consumer must never mistake it for context.
+		reviewed := turn
+		reviewed.New = true
+		prefix = append(prefix, reviewed)
+	}
+	return prefix
+}
+
+// reviewRangeStart returns the index of the first unreviewed turn, or -1 when
+// none is flagged. Append order decides the rest of the range: everything from
+// this index onward is unreviewed, even if a reader left New unset on a later
+// turn. Treating such a turn as context would let a run drop unreviewed content
+// without saying so.
+func reviewRangeStart(turns []ReviewInputTurn) int {
+	for index, turn := range turns {
+		if turn.New {
+			return index
+		}
+	}
+	return -1
+}
+
+// auditReviewTurnFullyCovered reports whether every non-empty source message of a
+// turn reached the reviewer untruncated. An empty message carries no content to
+// review, so leaving it out does not make the turn partially reviewed.
+func auditReviewTurnFullyCovered(source ReviewInputTurn, budgeted ReviewPayloadTurn) bool {
+	received := make(map[int]ReviewPayloadMessage, len(budgeted.Messages))
+	for _, message := range budgeted.Messages {
+		received[message.Index] = message
+	}
+	for _, message := range source.Messages {
+		if message.Text == "" {
+			continue
+		}
+		sent, present := received[message.Index]
+		if !present || sent.Truncated || sent.Text == "" {
+			return false
+		}
+	}
+	return true
+}
+
 // ReviewBudgetRequest is the caller's intent. Both bounds are clamped, never
 // trusted: a caller cannot raise the ceiling above ReviewMaxTextBudget.
 type ReviewBudgetRequest struct {
-	TextBudget   int
+	TextBudget int
+	// ContextTurns is how many preceding turns may be sent for orientation.
 	ContextTurns int
-	// ProviderTextLimit is the reviewer model's own input limit when known. A
+	// ProviderTextLimit is the reviewer model's own input limit when known; a
 	// smaller provider limit always wins over the configured budget.
 	ProviderTextLimit int
 }
@@ -157,6 +240,12 @@ func (r ReviewBudgetRequest) EffectiveContextTurns() int {
 // budget. Bulky items are reduced to an identified preview, long text is cut on a
 // UTF-8 boundary, and the coverage note records the real range and every reason
 // something was shortened or dropped.
+//
+// Everything at or after the first unreviewed turn belongs to the range by
+// append order, whatever the reader marked on it. A turn the budget cannot hold
+// ends the range, and the turns left unreviewed are counted in UnreviewedTurns: a
+// run that sends the oldest turns whole and silently drops the newest ones has not
+// reviewed the range, and must not report it as truncation-free.
 func BuildReviewPayload(turns []ReviewInputTurn, request ReviewBudgetRequest) ReviewPayload {
 	budget := request.EffectiveTextBudget()
 	payload := ReviewPayload{Coverage: ReviewPayloadCoverage{BudgetBytes: budget}}
@@ -166,12 +255,9 @@ func BuildReviewPayload(turns []ReviewInputTurn, request ReviewBudgetRequest) Re
 
 	// firstNew is the first unreviewed turn. Without one there is no range to
 	// review, so only recent context is gathered.
-	firstNew := len(turns)
-	for index, turn := range turns {
-		if turn.New {
-			firstNew = index
-			break
-		}
+	firstNew := reviewRangeStart(turns)
+	if firstNew < 0 {
+		firstNew = len(turns)
 	}
 
 	// Reserve part of the budget for context, but never more than a quarter, so
@@ -180,15 +266,24 @@ func BuildReviewPayload(turns []ReviewInputTurn, request ReviewBudgetRequest) Re
 	contextReserve := min(remaining/4, contextTurns*ReviewPriorTextBytes)
 	newBudget := remaining - contextReserve
 
-	// Fill the unreviewed range oldest first. The first turn that does not fit
+	// Fill the unreviewed range oldest first. The first turn that cannot be sent
 	// whole ends the range: adding a later turn would spend budget on content the
-	// cursor cannot reach yet, and the boundary already shows up as truncated.
+	// cursor cannot reach yet, and every turn left after it is counted as omitted.
 	for index := firstNew; index < len(turns); index++ {
 		turn := turns[index]
-		if !turn.New {
+		// Append order makes every turn at or after the first unreviewed one part of
+		// the range, even when a reader left New unset on it. Treating such a turn as
+		// context would let the run drop unreviewed content without saying so.
+		turn.New = true
+		budgeted, used, complete := budgetReviewTurn(turn, 0, newBudget, &payload.Coverage)
+		if len(turn.Messages) == 0 {
+			// A turn with no stored message carries no content, so it is covered by
+			// definition. Skipping it would break the contiguous prefix and stall the
+			// cursor forever behind a turn that has nothing to review.
+			selected[index] = budgeted
+			chosen[index] = true
 			continue
 		}
-		budgeted, used, complete := budgetReviewTurn(turn, 0, newBudget, &payload.Coverage)
 		if len(budgeted.Messages) == 0 {
 			break
 		}
@@ -196,6 +291,9 @@ func BuildReviewPayload(turns []ReviewInputTurn, request ReviewBudgetRequest) Re
 		chosen[index] = true
 		newBudget -= used
 		remaining -= used
+		// A turn whose messages were all cut, or that had to omit one, was not
+		// reviewed whole. It is still sent, so the reviewer can judge the boundary,
+		// but the cursor stays below it.
 		if !complete {
 			break
 		}
@@ -203,11 +301,10 @@ func BuildReviewPayload(turns []ReviewInputTurn, request ReviewBudgetRequest) Re
 
 	// Context is the turns immediately before the reviewed range, newest first,
 	// capped per message so an old giant turn cannot crowd out the range itself.
+	// Everything before firstNew is context by position, so no unreviewed turn can
+	// be relabelled as context to hide it.
 	for index := firstNew - 1; index >= 0 && contextTurns > 0; index-- {
 		turn := turns[index]
-		if turn.New {
-			continue
-		}
 		budgeted, used, _ := budgetReviewTurn(turn, ReviewPriorTextBytes, remaining, &payload.Coverage)
 		if len(budgeted.Messages) == 0 {
 			continue
@@ -231,6 +328,15 @@ func BuildReviewPayload(turns []ReviewInputTurn, request ReviewBudgetRequest) Re
 	}
 	payload.Coverage.TurnCount = len(payload.Turns)
 	payload.Coverage.UsedBytes = budget - remaining
+	// ReviewedTurns is derived from the same prefix rule the cursor uses, so a run
+	// cannot report one set of reviewed turns and advance over another.
+	reviewed := payload.ReviewedTurnPrefix(turns)
+	payload.Coverage.ReviewedTurns = len(reviewed)
+	payload.Coverage.UnreviewedTurns = max((len(turns)-firstNew)-len(reviewed), 0)
+	if payload.Coverage.UnreviewedTurns > 0 {
+		payload.Coverage.Truncated = true
+		payload.Coverage.Reasons = appendReason(payload.Coverage.Reasons, ReviewReasonTurnIncomplete)
+	}
 	if payload.Coverage.Truncated && request.ProviderTextLimit > 0 && budget == request.ProviderTextLimit {
 		payload.Coverage.Reasons = appendReason(payload.Coverage.Reasons, ReviewReasonProviderLimit)
 	}

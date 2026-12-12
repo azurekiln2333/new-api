@@ -14,6 +14,7 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 const (
@@ -66,7 +67,7 @@ type AuditChainHead struct {
 	KeyChanged        bool
 	// OutboxFenceSeq excludes outbox entries at or below a completed clear.
 	// It is monotonic across chain generations and authenticated by the MAC.
-	OutboxFenceSeq    int64
+	OutboxFenceSeq int64
 }
 
 // AuditChainVerification is the honest result of one verification pass. Every
@@ -98,18 +99,18 @@ type AuditChainVerification struct {
 
 // AuditChainMetadata is stored in the checkpoint row's Other.Chain.
 type AuditChainMetadata struct {
-	Generation  int64  `json:"generation"`
-	Seq         int64  `json:"seq"`
-	Hash        string `json:"hash"`
-	Fingerprint string `json:"fingerprint,omitempty"`
-	PriorHash   string `json:"prior_hash,omitempty"`
-	PriorSeq    int64  `json:"prior_seq,omitempty"`
-	SealedAt    int64  `json:"sealed_at,omitempty"`
-	Reason      string `json:"reason,omitempty"`
-	MAC         string `json:"mac,omitempty"`
+	Generation     int64  `json:"generation"`
+	Seq            int64  `json:"seq"`
+	Hash           string `json:"hash"`
+	Fingerprint    string `json:"fingerprint,omitempty"`
+	PriorHash      string `json:"prior_hash,omitempty"`
+	PriorSeq       int64  `json:"prior_seq,omitempty"`
+	SealedAt       int64  `json:"sealed_at,omitempty"`
+	Reason         string `json:"reason,omitempty"`
+	MAC            string `json:"mac,omitempty"`
 	MACFingerprint string `json:"mac_fingerprint,omitempty"`
-	KeyChanged bool `json:"key_changed,omitempty"`
-	OutboxFenceSeq int64 `json:"outbox_fence_seq,omitempty"`
+	KeyChanged     bool   `json:"key_changed,omitempty"`
+	OutboxFenceSeq int64  `json:"outbox_fence_seq,omitempty"`
 }
 
 // AuditChainStatusSnapshot is the compact result overview readers consume. It is
@@ -361,15 +362,6 @@ func auditChainCheckpointMAC(metadata AuditChainMetadata) string {
 	return common.GenerateHMACWithKey(auditChainSigningKey(), "audit.checkpoint.v1\x00"+string(payload))
 }
 
-func isAuditChainDuplicate(err error) bool {
-	if err == nil {
-		return false
-	}
-	message := strings.ToLower(err.Error())
-	return isDuplicateKeyError(err) &&
-		(strings.Contains(message, "event_id") || strings.Contains(message, "idx_audit_event"))
-}
-
 func loadAuditChainHead(tx *gorm.DB, lock bool) (*AuditChainHead, error) {
 	query := tx.Model(&AuditLog{}).Where("event_id = ?", AuditChainCheckpointEventId)
 	if lock {
@@ -411,33 +403,10 @@ func loadAuditChainHead(tx *gorm.DB, lock bool) (*AuditChainHead, error) {
 var ErrAuditChainAnchorMissing = errors.New("audit chain checkpoint is missing while signed rows exist")
 
 // LockAuditChain locks and returns the checkpoint row inside tx, bootstrapping it
-// on first use. Concurrent bootstrap is absorbed by the unique event_id index, so
-// the checkpoint is created exactly once even when several masters start together.
-//
-// The insert runs under a savepoint: on PostgreSQL a failed statement aborts the
-// whole transaction, so absorbing the uniqueness conflict without rolling back to
-// a savepoint would leave every later statement in this transaction unusable.
+// on first use. A conflict-safe insert is the serialization point when no row
+// exists yet: locking an empty range first can deadlock concurrent InnoDB
+// transactions, while a duplicate statement aborts PostgreSQL transactions.
 func LockAuditChain(tx *gorm.DB) (*AuditChainHead, error) {
-	head, err := loadAuditChainHead(tx, true)
-	if err != nil {
-		return nil, err
-	}
-	if head != nil {
-		if reason := auditChainCheckpointFault(head); reason != "" {
-			return nil, fmt.Errorf("audit chain checkpoint is invalid: %s", reason)
-		}
-		return head, nil
-	}
-	// A chained row without its checkpoint has lost the only anchor that proves
-	// what was signed. Creating a new generation-1 checkpoint here would start a
-	// second sequence 1 over already-signed rows, so refuse instead.
-	var signed int64
-	if err := tx.Model(&AuditLog{}).Where("chain_seq > 0").Count(&signed).Error; err != nil {
-		return nil, err
-	}
-	if signed > 0 {
-		return nil, ErrAuditChainAnchorMissing
-	}
 	checkpoint := AuditLog{
 		EventId:         AuditChainCheckpointEventId,
 		Category:        AuditChainCheckpointCategory,
@@ -446,22 +415,37 @@ func LockAuditChain(tx *gorm.DB) (*AuditChainHead, error) {
 		Other:           AuditOther{Chain: &AuditChainMetadata{Generation: 1, Fingerprint: AuditChainSecretFingerprint(), MACFingerprint: AuditChainSecretFingerprint()}},
 	}
 	checkpoint.Other.Chain.MAC = auditChainCheckpointMAC(*checkpoint.Other.Chain)
-	savepoint := "audit_chain_bootstrap"
-	if err := tx.SavePoint(savepoint).Error; err != nil {
+	if err := tx.Clauses(clause.OnConflict{
+		Columns:   []clause.Column{{Name: "event_id"}},
+		DoNothing: true,
+	}).Create(&checkpoint).Error; err != nil {
 		return nil, err
 	}
-	if err := tx.Create(&checkpoint).Error; err != nil {
-		if !isAuditChainDuplicate(err) {
+	head, err := loadAuditChainHead(tx, true)
+	if err != nil {
+		return nil, err
+	}
+	if head == nil {
+		return nil, ErrAuditChainAnchorMissing
+	}
+	if reason := auditChainCheckpointFault(head); reason != "" {
+		return nil, fmt.Errorf("audit chain checkpoint is invalid: %s", reason)
+	}
+	// A missing checkpoint with signed rows is a lost trust anchor. The
+	// provisional genesis insert is in the caller's transaction and rolls back
+	// with this error. Use a current locking read, not an earlier MySQL snapshot.
+	if head.Generation == 1 && head.Seq == 0 && head.SealedSeq == 0 {
+		var signed AuditLog
+		if err := lockForUpdateLogDB(tx.Model(&AuditLog{})).Select("id").
+			Where("chain_seq > 0 AND event_id <> ?", AuditChainCheckpointEventId).
+			Limit(1).Find(&signed).Error; err != nil {
 			return nil, err
 		}
-		// Another instance won the race. Roll back only the failed insert so the
-		// surrounding business transaction stays usable, then adopt that row.
-		if rollbackErr := tx.RollbackTo(savepoint).Error; rollbackErr != nil {
-			return nil, rollbackErr
+		if signed.Id != 0 {
+			return nil, ErrAuditChainAnchorMissing
 		}
-		return loadAuditChainHead(tx, true)
 	}
-	return loadAuditChainHead(tx, true)
+	return head, nil
 }
 
 // RaiseAuditChainOutboxFence raises the authenticated delivery boundary in the
@@ -491,16 +475,16 @@ func RaiseAuditChainOutboxFence(tx *gorm.DB, head *AuditChainHead, seq int64) er
 // AdvanceAuditChainHead moves the head to seq/hash on the caller's transaction.
 func AdvanceAuditChainHead(tx *gorm.DB, head *AuditChainHead, seq int64, hash string) error {
 	metadata := AuditChainMetadata{
-		Generation:  head.Generation,
-		Seq:         seq,
-		Hash:        hash,
-		Fingerprint: head.SecretFingerprint,
-		PriorHash:   head.SealedHash,
-		PriorSeq:    head.SealedSeq,
-		SealedAt:    head.SealedAt,
-		Reason:      head.SealReason,
+		Generation:     head.Generation,
+		Seq:            seq,
+		Hash:           hash,
+		Fingerprint:    head.SecretFingerprint,
+		PriorHash:      head.SealedHash,
+		PriorSeq:       head.SealedSeq,
+		SealedAt:       head.SealedAt,
+		Reason:         head.SealReason,
 		MACFingerprint: AuditChainSecretFingerprint(),
-		KeyChanged: head.KeyChanged || head.SecretFingerprint != AuditChainSecretFingerprint() || head.MACFingerprint != AuditChainSecretFingerprint(),
+		KeyChanged:     head.KeyChanged || head.SecretFingerprint != AuditChainSecretFingerprint() || head.MACFingerprint != AuditChainSecretFingerprint(),
 		OutboxFenceSeq: head.OutboxFenceSeq,
 	}
 	metadata.MAC = auditChainCheckpointMAC(metadata)
@@ -528,12 +512,12 @@ func AdvanceAuditChainHead(tx *gorm.DB, head *AuditChainHead, seq int64, hash st
 func SealAuditChainGeneration(tx *gorm.DB, head *AuditChainHead, reason string) error {
 	sealedAt := common.GetTimestamp()
 	metadata := AuditChainMetadata{
-		Generation:  head.Generation + 1,
-		Fingerprint: AuditChainSecretFingerprint(),
-		PriorHash:   head.Hash,
-		PriorSeq:    head.Seq,
-		SealedAt:    sealedAt,
-		Reason:      reason,
+		Generation:     head.Generation + 1,
+		Fingerprint:    AuditChainSecretFingerprint(),
+		PriorHash:      head.Hash,
+		PriorSeq:       head.Seq,
+		SealedAt:       sealedAt,
+		Reason:         reason,
 		MACFingerprint: AuditChainSecretFingerprint(),
 		OutboxFenceSeq: head.OutboxFenceSeq,
 	}
@@ -741,12 +725,12 @@ func verifyAuditChainSnapshot(ctx context.Context, tx *gorm.DB, result AuditChai
 	}
 
 	var retained struct {
-		FromSeq int64
-		ToSeq   int64
-		Rows    int64
+		FromSeq  int64
+		ToSeq    int64
+		RowCount int64
 	}
 	if err := tx.Model(&AuditLog{}).
-		Select("COALESCE(MIN(chain_seq), 0) AS from_seq, COALESCE(MAX(chain_seq), 0) AS to_seq, COUNT(*) AS rows").
+		Select("COALESCE(MIN(chain_seq), 0) AS from_seq, COALESCE(MAX(chain_seq), 0) AS to_seq, COUNT(*) AS row_count").
 		Where("chain_generation = ? AND chain_seq > 0 AND event_id <> ?", head.Generation, AuditChainCheckpointEventId).
 		Scan(&retained).Error; err != nil {
 		return result, err
@@ -773,7 +757,7 @@ func verifyAuditChainSnapshot(ctx context.Context, tx *gorm.DB, result AuditChai
 
 	// The buffer is sized by the scan cap, never by the full retained row count:
 	// allocating the table size would defeat the bound this limit exists for.
-	capacity := retained.Rows
+	capacity := retained.RowCount
 	if capacity > auditChainVerifyMaxRows {
 		capacity = auditChainVerifyMaxRows
 	}
@@ -783,7 +767,7 @@ func verifyAuditChainSnapshot(ctx context.Context, tx *gorm.DB, result AuditChai
 		Order("chain_seq ASC").Limit(int(auditChainVerifyMaxRows)).Find(&rows).Error; err != nil {
 		return result, err
 	}
-	result.Partial = retained.Rows > int64(len(rows))
+	result.Partial = retained.RowCount > int64(len(rows))
 	result.Verifiable = true
 	previousHash := ""
 	expectedSeq := int64(1)
@@ -891,7 +875,6 @@ func auditChainCheckpointFault(head *AuditChainHead) string {
 	}
 	return ""
 }
-
 
 func init() {
 	RegisterAuditChainStatusProvider(func(ctx context.Context) AuditChainStatusSnapshot {
