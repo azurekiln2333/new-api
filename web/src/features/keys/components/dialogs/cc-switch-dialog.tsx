@@ -386,7 +386,7 @@ function KeyImportDialog(
                       ...previous,
                       [field.key]: value ?? '',
                     }))
-                  }}
+                  }
                   placeholder={t('Select or enter model name')}
                   emptyText={t('No models found')}
                 />
