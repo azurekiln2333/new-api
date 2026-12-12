@@ -6,6 +6,7 @@ import { createGlazeRenderer } from './glaze-renderer'
 export function GlazeCanvas(props: {
   heroRef: RefObject<HTMLElement | null>
   pointer: boolean
+  igniteRef: RefObject<((event: PointerEvent) => void) | null>
   temperatureRef: RefObject<HTMLSpanElement | null>
   gaugeRef: RefObject<HTMLSpanElement | null>
   stateRef: RefObject<HTMLDivElement | null>
@@ -22,10 +23,10 @@ export function GlazeCanvas(props: {
     const temperature = props.temperatureRef.current
     const gauge = props.gaugeRef.current
     const state = props.stateRef.current
+    const igniteRef = props.igniteRef
     if (!canvas || !hero || !temperature || !gauge || !state) return
     const renderer = createGlazeRenderer(canvas)
     if (!renderer) return
-    canvas.dataset.ready = 'true'
     let frame = 0
     let visible = true
     let contextLost = false
@@ -62,7 +63,7 @@ export function GlazeCanvas(props: {
     }
 
     const move = (event: PointerEvent) => {
-      if (event.pointerType === 'touch') return
+      if (event.pointerType !== 'mouse') return
       const bounds = hero.getBoundingClientRect()
       targetX = (event.clientX - bounds.left - bounds.width / 2) / bounds.height
       targetY =
@@ -77,19 +78,18 @@ export function GlazeCanvas(props: {
       target = Math.min(1.1, target + Math.min(speed, 80) * 0.0045)
     }
     const ignite = (event: PointerEvent) => {
-      if (event.pointerType === 'touch') return
-      if (
-        event.target instanceof Element &&
-        event.target.closest('a, button')
-      ) {
-        return
-      }
-      move(event)
+      if (contextLost) return
+      const bounds = hero.getBoundingClientRect()
+      targetX = (event.clientX - bounds.left - bounds.width / 2) / bounds.height
+      targetY =
+        (bounds.height / 2 - (event.clientY - bounds.top)) / bounds.height
+      lastMove = performance.now()
       burstX = targetX
       burstY = targetY
       burstAge = 0
       target = Math.min(1.1, target + 0.5)
     }
+    igniteRef.current = ignite
     const draw = (now: number) => {
       frame = 0
       if (!visible || document.hidden || contextLost) return
@@ -136,9 +136,16 @@ export function GlazeCanvas(props: {
         frame = window.requestAnimationFrame(draw)
       }
     }
-    const resize = new ResizeObserver(() => renderer.resize())
+    const resize = new ResizeObserver(() => {
+      if (contextLost || !renderer.resize()) return
+      // Resize clears the drawing buffer, so repaint before yielding to the
+      // compositor instead of waiting for the next throttled animation frame.
+      renderer.draw(elapsed, x, y, heat, burstX, burstY, burstAge)
+    })
     resize.observe(canvas)
     renderer.resize()
+    renderer.draw(elapsed, x, y, heat, burstX, burstY, burstAge)
+    canvas.dataset.ready = 'true'
     const observer = new IntersectionObserver((entries) => {
       visible = entries[0]?.isIntersecting ?? false
       wake()
@@ -148,7 +155,6 @@ export function GlazeCanvas(props: {
     document.addEventListener('visibilitychange', wake)
     if (props.pointer) {
       hero.addEventListener('pointermove', move, { passive: true })
-      hero.addEventListener('pointerdown', ignite, { passive: true })
     }
     wake()
     return () => {
@@ -157,7 +163,7 @@ export function GlazeCanvas(props: {
       document.removeEventListener('visibilitychange', wake)
       canvas.removeEventListener('webglcontextlost', loseContext)
       hero.removeEventListener('pointermove', move)
-      hero.removeEventListener('pointerdown', ignite)
+      igniteRef.current = null
       window.cancelAnimationFrame(frame)
       renderer.dispose()
       delete canvas.dataset.ready
@@ -166,6 +172,7 @@ export function GlazeCanvas(props: {
   }, [
     props.heroRef,
     props.pointer,
+    props.igniteRef,
     props.temperatureRef,
     props.gaugeRef,
     props.stateRef,

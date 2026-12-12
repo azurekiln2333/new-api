@@ -139,6 +139,38 @@ for (const viewport of [
       await expect.soft(hero.getByRole('link', { name: 'Create account', exact: true })).toHaveAttribute('href', '/sign-up')
       await expect.soft(footer.getByRole('link', { name: 'New API', exact: true })).toHaveAttribute('href', 'https://github.com/QuantumNous/new-api')
 
+      const copyTargets = [hero.getByRole('heading', { level: 1 }), hero.locator('.kiln-description'), hero.locator('.kiln-readout')]
+      for (const target of [hero, ...copyTargets]) {
+        await expect.poll(() => target.evaluate((element) => {
+          const style = getComputedStyle(element)
+          // WebKit exposes the operative prefixed property, not user-select.
+          return style.getPropertyValue('user-select') || style.getPropertyValue('-webkit-user-select')
+        })).toBe('none')
+      }
+      for (const copy of copyTargets) {
+        await expect.soft(copy).toHaveCSS('pointer-events', 'none')
+      }
+      for (const action of await hero.locator('.kiln-actions a, .kiln-actions button').all()) {
+        await expect.soft(action).toHaveCSS('pointer-events', 'auto')
+      }
+      const copyright = footer.locator('[data-slot="footer-copyright"]')
+      await expect.soft(copyright).toHaveCount(1)
+      await expect.soft(copyright).toContainText(/© \d{4} .+\. All rights reserved\./)
+      await expect.soft(copyright).toContainText('New API. All rights reserved. Designed and developed by the project contributors.')
+      await expect.soft(copyright.getByRole('link', { name: 'New API', exact: true })).toHaveCount(1)
+      const copyrightBox = await copyright.boundingBox()
+      const ageBox = await timer.boundingBox()
+      if (!copyrightBox || !ageBox) throw new Error('Footer copyright layout is unavailable')
+      if (viewport.width === 375) {
+        expect.soft(ageBox.y).toBeGreaterThanOrEqual(copyrightBox.y + copyrightBox.height - 1)
+        expect.soft(Math.abs(copyrightBox.x + copyrightBox.width / 2 - viewport.width / 2)).toBeLessThanOrEqual(1)
+        expect.soft(Math.abs(ageBox.x + ageBox.width / 2 - viewport.width / 2)).toBeLessThanOrEqual(1)
+      } else if (viewport.width === 1440) {
+        const overlap = Math.min(copyrightBox.y + copyrightBox.height, ageBox.y + ageBox.height) - Math.max(copyrightBox.y, ageBox.y)
+        expect.soft(overlap, 'copyright and site age share a balanced desktop row').toBeGreaterThan(0)
+        expect.soft(copyrightBox.x + copyrightBox.width).toBeLessThanOrEqual(ageBox.x)
+      }
+
       const boundaryY = await footer.evaluate((element) => element.getBoundingClientRect().top + window.scrollY)
       const samples = await readHomepageSeam(page, screenshot, boundaryY, viewport.width)
       await testInfo.attach('hero-footer-seam-samples', {
@@ -151,6 +183,45 @@ for (const viewport of [
     })
   }
 }
+
+test('desktop homepage copy passes hits through to ignition while action links retain keyboard navigation', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 720 })
+  await page.addInitScript(() => window.localStorage.setItem('i18nextLng', 'en'))
+  await page.goto('/')
+  const hero = page.locator('.kiln-hero')
+  await expect(hero.locator('canvas')).toHaveAttribute('data-ready', 'true')
+  const meter = hero.getByRole('meter', { name: 'Kiln temperature' })
+  for (const target of [hero.getByRole('heading', { level: 1 }), hero.locator('.kiln-description'), hero.locator('.kiln-readout')]) {
+    await expect.poll(async () => Number(await meter.getAttribute('aria-valuenow'))).toBeLessThan(1250)
+    const bounds = await target.boundingBox()
+    if (!bounds) throw new Error('Hero copy geometry is unavailable')
+    const x = bounds.x + bounds.width / 2
+    const y = bounds.y + bounds.height / 2
+    expect(await page.evaluate(({ x, y }) => document.elementFromPoint(x, y)?.classList.contains('kiln-hero'), { x, y })).toBe(true)
+    await page.mouse.dblclick(x, y)
+    await expect(hero.locator('.kiln-click-glow')).toHaveAttribute('data-active', 'true')
+    await expect(hero.locator('.kiln-state')).toHaveText('Kiln transformation · FORGING')
+    expect(Number(await meter.getAttribute('aria-valuenow'))).toBeGreaterThan(1250)
+    expect(await page.evaluate(() => window.getSelection()?.toString())).toBe('')
+    await page.mouse.move(x - 10, y)
+    await page.mouse.down()
+    await page.mouse.move(x + 10, y + 5)
+    await page.mouse.up()
+    expect(await page.evaluate(() => window.getSelection()?.toString())).toBe('')
+  }
+  const consoleLink = hero.getByRole('link', { name: 'Enter console', exact: true })
+  const modelsLink = hero.getByRole('link', { name: 'View models', exact: true })
+  const signupLink = hero.getByRole('link', { name: 'Create account', exact: true })
+  await consoleLink.focus()
+  await expect(consoleLink).toBeFocused()
+  await page.keyboard.press('Tab')
+  await expect(modelsLink).toBeFocused()
+  await page.keyboard.press('Tab')
+  await expect(signupLink).toBeFocused()
+  await modelsLink.focus()
+  await page.keyboard.press('Enter')
+  await expect(page).toHaveURL(/\/pricing(?:[/?#]|$)/)
+})
 
 test('homepage keeps public navigation, real site age and console access on desktop and mobile', async ({ page }, testInfo) => {
   await page.addInitScript(() => {
@@ -296,7 +367,7 @@ for (const viewport of [
   { width: 390, height: 844 },
 ]) {
   for (const theme of ['light', 'dark'] as const) {
-    test(`touch homepage ${viewport.width}x${viewport.height} ${theme} renders the glaze without pointer effects`, async ({ browser, baseURL }, testInfo) => {
+    test(`touch homepage ${viewport.width}x${viewport.height} ${theme} ignites taps while retaining scroll-safe glaze frames`, async ({ browser, baseURL }, testInfo) => {
       const context = await browser.newContext({
         baseURL,
         viewport,
@@ -319,7 +390,9 @@ for (const viewport of [
         await expect(hero.getByRole('heading', { level: 1 })).toContainText('Forge every request with intent.')
         await expect(hero.locator('.kiln-glaze')).toHaveAttribute('data-ready', 'true')
         await expect(page.locator('.kiln-cursor')).toHaveCount(0)
-        await expect(page.locator('.kiln-click-glow')).toHaveCount(0)
+        const glow = hero.locator('.kiln-click-glow')
+        await expect(glow).toBeAttached()
+        expect(await glow.evaluate((element) => element.closest('.kiln-cursor') === null)).toBe(true)
         await expect(hero.getByRole('link', { name: 'Enter console', exact: true })).toHaveAttribute('href', '/sign-in')
         await expect(hero.getByRole('link', { name: 'View models', exact: true })).toHaveAttribute('href', '/pricing')
         await expect(hero.getByRole('link', { name: 'Create account', exact: true })).toHaveAttribute('href', '/sign-up')
@@ -330,9 +403,53 @@ for (const viewport of [
         })
         const title = hero.getByRole('heading', { level: 1 })
         await expect(title).toHaveCSS('font-family', /DM Serif Display/)
-        await hero.tap({ position: { x: 200, y: 100 } })
-        await expect(hero.locator('.kiln-state')).not.toHaveText('Kiln transformation · FORGING')
-        expect(Number(await hero.getByRole('meter', { name: 'Kiln temperature' }).getAttribute('aria-valuenow'))).toBeLessThan(1250)
+        const meter = hero.getByRole('meter', { name: 'Kiln temperature' })
+        for (const target of [title, hero.locator('.kiln-readout')]) {
+          await expect.poll(async () => Number(await meter.getAttribute('aria-valuenow'))).toBeLessThan(1250)
+          const bounds = await target.boundingBox()
+          if (!bounds) throw new Error('Tap target is unavailable')
+          const x = bounds.x + bounds.width / 2
+          const y = bounds.y + bounds.height / 2
+          expect(await page.evaluate(({ x, y }) => document.elementFromPoint(x, y)?.classList.contains('kiln-hero'), { x, y })).toBe(true)
+          await page.touchscreen.tap(x, y)
+          await expect(glow).toHaveAttribute('data-active', 'true')
+          await expect(hero.locator('.kiln-state')).toHaveText('Kiln transformation · FORGING')
+          expect(Number(await meter.getAttribute('aria-valuenow'))).toBeGreaterThan(1250)
+          expect(await page.evaluate(() => window.getSelection()?.toString())).toBe('')
+        }
+        await expect.poll(async () => Number(await meter.getAttribute('aria-valuenow'))).toBeLessThan(1250)
+        // Mobile WebKit rejects mouse.wheel. Scroll the real page across
+        // compositor frames in both engines, sampling the retained drawing
+        // buffer on every step; unit pointer input covers tap-vs-drag/cancel.
+        const bufferSamples = await hero.locator('canvas').evaluate(async (canvas) => {
+          if (!(canvas instanceof HTMLCanvasElement)) throw new Error('The glaze is not a canvas element')
+          const gl = canvas.getContext('webgl')
+          if (!gl) throw new Error('The homepage WebGL context is unavailable')
+          const sample = () => {
+            const pixels = new Uint8Array(16)
+            gl.readPixels(Math.floor(canvas.width / 2), Math.floor(canvas.height / 2), 2, 2, gl.RGBA, gl.UNSIGNED_BYTE, pixels)
+            return Array.from(pixels).some((value, index) => index % 4 !== 3 && value > 0)
+          }
+          const samples: boolean[] = []
+          const offsets: number[] = []
+          for (const offset of [25, 50, 75, 100]) {
+            window.scrollTo(0, offset)
+            await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()))
+            offsets.push(window.scrollY)
+            samples.push(sample())
+          }
+          return { preserve: gl.getContextAttributes()?.preserveDrawingBuffer, samples, offsets }
+        })
+        expect(bufferSamples.preserve).toBe(true)
+        expect(bufferSamples.samples).toEqual([true, true, true, true])
+        expect(bufferSamples.offsets[0]).toBeGreaterThan(0)
+        expect(bufferSamples.offsets[3]).toBeGreaterThan(bufferSamples.offsets[0])
+        await expect(hero.locator('canvas')).toHaveCSS('backface-visibility', 'hidden')
+        await expect(hero.locator('canvas')).toHaveCSS('transform', /matrix/)
+        await expect(hero.locator('canvas')).toHaveAttribute('data-ready', 'true')
+        expect(Number(await meter.getAttribute('aria-valuenow'))).toBeLessThan(1250)
+        await page.evaluate(() => window.scrollTo(0, 0))
+        await expect.poll(() => page.evaluate(() => window.scrollY)).toBe(0)
         expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true)
 
         const screenshot = await page.screenshot({
@@ -386,6 +503,10 @@ test('touch homepage with reduced motion retains the static fallback and navigat
     await expect(page.locator('.kiln-cursor')).toHaveCount(0)
     await expect(page.locator('.kiln-click-glow')).toHaveCount(0)
     await expect(page.locator('.kiln-glaze')).toHaveCount(0)
+    const hero = page.locator('.kiln-hero')
+    await hero.tap({ position: { x: 180, y: 100 } })
+    await expect(page.locator('.kiln-click-glow')).toHaveCount(0)
+    expect(await page.evaluate(() => window.getSelection()?.toString())).toBe('')
     await expect(page.getByRole('meter', { name: 'Kiln temperature' })).toHaveAttribute('aria-valuenow', '1180')
     await expect(page.getByRole('link', { name: 'Enter console', exact: true })).toHaveAttribute('href', '/sign-in')
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true)
