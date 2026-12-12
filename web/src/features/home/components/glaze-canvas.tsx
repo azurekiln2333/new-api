@@ -12,9 +12,9 @@ export function GlazeCanvas(props: {
 }) {
   const { t } = useTranslation()
   const canvasRef = useRef<HTMLCanvasElement>(null)
-  const stable = t('Glaze stable · STABLE')
-  const heating = t('Warming · HEATING')
-  const transmuting = t('Kiln transformation · TRANSMUTING')
+  const stable = t('Kiln steady · READY')
+  const heating = t('Kiln warming · HEATING')
+  const transmuting = t('Kiln transformation · FORGING')
 
   useEffect(() => {
     const canvas = canvasRef.current

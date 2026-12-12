@@ -2722,7 +2722,8 @@ func verifyChannelHiddenMigration(manifest allocationMigrationManifest) {
 				fail("query %s channel visibility filter %d: %v", test.name, filter, err)
 			}
 			want := int64(0)
-			if filter == -1 || filter == -2 && test.hidden || filter == -3 && !test.hidden {
+			// All and the retired Not hidden selector exclude hidden channels.
+			if filter == -2 && test.hidden || filter != -2 && !test.hidden {
 				want = 1
 			}
 			if count != want {
