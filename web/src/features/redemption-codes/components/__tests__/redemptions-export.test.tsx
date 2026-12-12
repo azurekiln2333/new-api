@@ -279,6 +279,24 @@ test.each([false, true])(
 )
 
 test.each([false, true])(
+  'redemption rows keep shared inactive styling and status precedence (mobile=%s)',
+  async (mobile) => {
+    const now = 1_900_000_000
+    vi.spyOn(Date, 'now').mockReturnValue(now * 1000)
+    const row = await renderRedemptionsPage(mobile, {
+      ...detailCode,
+      status: 3,
+      expired_time: now - 1,
+    })
+    expect(row).toHaveClass('[background-color:var(--table-disabled)]')
+    const badge = within(row).getByTitle('Used')
+    expect(badge).toHaveAttribute('data-slot', 'status-badge')
+    expect(badge).toHaveClass('text-muted-foreground')
+    expect(within(row).queryByTitle('Expired')).not.toBeInTheDocument()
+  }
+)
+
+test.each([false, true])(
   'redemption copy and Edit keep their actions instead of opening details (mobile=%s)',
   async (mobile) => {
     const user = userEvent.setup()

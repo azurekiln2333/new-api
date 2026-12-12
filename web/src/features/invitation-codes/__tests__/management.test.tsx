@@ -930,6 +930,56 @@ it('exports the current page and requires confirmation before deleting a code', 
   expect(await screen.findByText('No invitation codes found')).toBeVisible()
 })
 
+it.each([false, true])(
+  'dims used, disabled, and expired invitation rows without dimming usable codes (mobile=%s)',
+  async (mobile) => {
+    const now = 1_900_000_000
+    vi.spyOn(Date, 'now').mockReturnValue(now * 1000)
+    const fixtures: Invitation[] = [
+      { ...item, id: 1, name: 'Available invitation' },
+      { ...item, id: 2, name: 'Used invitation', status: 3 },
+      { ...item, id: 3, name: 'Disabled invitation', status: 2 },
+      { ...item, id: 4, name: 'Expired invitation', expired_time: now - 1 },
+      { ...item, id: 5, name: 'Boundary invitation', expired_time: now },
+    ]
+    await renderManager(fixtures, false, mobile)
+    for (const fixture of fixtures) {
+      const row = await screen.findByRole(mobile ? 'group' : 'row', {
+        name: `Details #${fixture.id}: ${fixture.name}`,
+      })
+      if (fixture.id === 1) {
+        expect(row).not.toHaveClass('[background-color:var(--table-disabled)]')
+      } else {
+        expect(row).toHaveClass('[background-color:var(--table-disabled)]')
+      }
+    }
+  }
+)
+
+it.each([false, true])(
+  'shows shared invitation status badges with used and disabled precedence over expiry (mobile=%s)',
+  async (mobile) => {
+    const now = 1_900_000_000
+    vi.spyOn(Date, 'now').mockReturnValue(now * 1000)
+    const fixtures = [
+      { code: { ...item, id: 1, name: 'Available invitation' }, label: 'Unused', color: 'text-success' },
+      { code: { ...item, id: 2, name: 'Used invitation', status: 3, expired_time: now - 1 }, label: 'Used', color: 'text-muted-foreground' },
+      { code: { ...item, id: 3, name: 'Disabled invitation', status: 2, expired_time: now - 1 }, label: 'Disabled', color: 'text-muted-foreground' },
+      { code: { ...item, id: 4, name: 'Expired invitation', expired_time: now - 1 }, label: 'Expired', color: 'text-warning' },
+    ]
+    await renderManager(fixtures.map((fixture) => fixture.code), false, mobile)
+    for (const fixture of fixtures) {
+      const row = await screen.findByRole(mobile ? 'group' : 'row', {
+        name: `Details #${fixture.code.id}: ${fixture.code.name}`,
+      })
+      const badge = within(row).getByTitle(fixture.label)
+      expect(badge).toHaveAttribute('data-slot', 'status-badge')
+      expect(badge).toHaveClass(fixture.color)
+      expect(badge).not.toHaveClass('cursor-copy')
+    }
+  }
+)
+
 it('prevents editing or re-enabling an already used code', async () => {
   await renderManager([{ ...item, status: 3, used_user_id: 12, used_time: 2 }])
   await screen.findByText(item.name)
