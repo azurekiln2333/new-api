@@ -316,6 +316,52 @@ func TestAuditClearRollbackKeepsPendingDeliverable(t *testing.T) {
 	}), "a pending obligation is still deliverable")
 }
 
+// A failure while appending the clear tombstone rolls back the actual clear,
+// including the checkpoint waterline and the business-row deletion.
+func TestSecurityAuditClearFailureRollsBackRowsAndFence(t *testing.T) {
+	db := securityAuditFixture(t, "sqlite")
+	require.NoError(t, db.AutoMigrate(&AuditEventOutbox{}))
+	sealSecurityAuditFixture(t)
+
+	event := &AuditEventOutbox{
+		EventId: common.NewRequestId(), Category: AuditCategoryOperation,
+		Action: "option.update", CreatedAt: common.GetTimestamp(), Success: true, Content: "pending",
+	}
+	require.NoError(t, DB.Create(event).Error)
+	appendSecurityAuditRow(t, AuditLog{
+		EventId: "clear-rollback-business-row", Category: AuditCategoryOperation,
+		Action: "channel.update", CreatedAt: common.GetTimestamp(), Success: true,
+	})
+
+	const callbackName = "audit_clear:fail_tombstone_create"
+	require.NoError(t, LOG_DB.Callback().Create().Before("gorm:create").Register(callbackName, func(tx *gorm.DB) {
+		entry, ok := tx.Statement.Dest.(*AuditLog)
+		if ok && entry.Action == SecurityAuditActionClear {
+			tx.AddError(errForcedClearFailure)
+		}
+	}))
+	t.Cleanup(func() { assert.NoError(t, LOG_DB.Callback().Create().Remove(callbackName)) })
+
+	_, err := ClearSecurityAuditLogs(t.Context(), SecurityAuditClearRequest{
+		Actor: SecurityAuditActor{UserId: 1, Username: "clear-operator", Role: common.RoleRootUser},
+	})
+	require.ErrorIs(t, err, errForcedClearFailure)
+
+	watermark, err := AuditClearWatermark(t.Context())
+	require.NoError(t, err)
+	assert.Zero(t, watermark, "the failed clear must not publish its boundary")
+	var rowCount int64
+	require.NoError(t, LOG_DB.Model(&AuditLog{}).Where("event_id = ?", "clear-rollback-business-row").Count(&rowCount).Error)
+	assert.EqualValues(t, 1, rowCount, "the failed tombstone write rolls the deletion back")
+	var outbox AuditEventOutbox
+	require.NoError(t, DB.Where("id = ?", event.Id).Take(&outbox).Error)
+	assert.Zero(t, outbox.DeliveredAt, "the failed clear leaves its obligation pending")
+	require.NoError(t, WriteAuditLogEntry(WithAuditOutboxId(t.Context(), event.Id), AuditLog{
+		EventId: event.EventId, Category: event.Category, Action: event.Action,
+		CreatedAt: event.CreatedAt, Success: true, Content: event.Content,
+	}), "the pending obligation remains deliverable after the failed clear")
+}
+
 // A delivery that already passed the drain pre-check and holds the chain lock is
 // ordered before a clear: the clear waits for it, then deletes what it wrote, so
 // the cleared event cannot survive. SQLite has no row lock, so this ordering only
