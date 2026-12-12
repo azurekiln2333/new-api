@@ -254,10 +254,10 @@ func TestAuditSettingsDiffLegacyNamesSurviveMasking(t *testing.T) {
 	const issuerKey = "oidc_connect_issuer_url"
 	for _, encoded := range []bool{false, true} {
 		params := AuditFields{
-			"key": "oidc_connect",
+			"key":            "oidc_connect",
 			"changed_fields": []string{secretKey, issuerKey},
-			"before": map[string]any{secretKey: "old-secret-value", issuerKey: "https://old.example"},
-			"after": map[string]any{secretKey: "new-secret-value", issuerKey: "https://new.example"},
+			"before":         map[string]any{secretKey: "old-secret-value", issuerKey: "https://old.example"},
+			"after":          map[string]any{secretKey: "new-secret-value", issuerKey: "https://new.example"},
 		}
 		if encoded {
 			raw, err := common.Marshal(params)
