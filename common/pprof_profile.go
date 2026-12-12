@@ -117,8 +117,10 @@ var (
 	profileMu      sync.Mutex
 	profileCurrent *profileJob
 	profileRunning bool
-	// The automatic monitor in pprof.go and the endpoint share the single
-	// process-wide CPU sampler. All ownership changes hold profileMu.
+	// Diagnostic jobs, the legacy monitor and Pyroscope share one CPU sampler.
+	// Pyroscope owns it for its process-lifetime collection, not just until its
+	// next upload; diagnostics then return the existing in-progress conflict.
+	// All ownership changes hold profileMu.
 	cpuProfileOwner bool
 
 	// Retain a bounded cursor so cleanup advances past fresh/unrelated files.
