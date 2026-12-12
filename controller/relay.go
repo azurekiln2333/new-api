@@ -203,7 +203,9 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 		channel, _, selectErr := service.SelectChannelForRequest(c, relayInfo.OriginModelName, retry)
 		if selectErr != nil {
 			message := selectErr.Message
-			if selectErr.MessageID != "" { message = i18n.T(c, selectErr.MessageID, selectErr.Params) }
+			if selectErr.MessageID != "" {
+				message = i18n.T(c, selectErr.MessageID, selectErr.Params)
+			}
 			newAPIError = types.NewErrorWithStatusCode(errors.New(message), types.ErrorCodeGetChannelFailed, selectErr.StatusCode, types.ErrOptionWithSkipRetry())
 			return
 		}

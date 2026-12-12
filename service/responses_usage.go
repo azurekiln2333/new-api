@@ -32,7 +32,9 @@ func NewResponsesUsageAccumulator(info *relaycommon.RelayInfo) *ResponsesUsageAc
 // ObserveKnownUsage retains a cumulative usage fact carried by a non-terminal
 // event without declaring completion or closing tool/image accounting.
 func (a *ResponsesUsageAccumulator) ObserveKnownUsage(usage *dto.Usage) {
-	if a != nil && !a.finished { ApplyResponsesUsage(a.usage, usage) }
+	if a != nil && !a.finished {
+		ApplyResponsesUsage(a.usage, usage)
+	}
 }
 
 // Observe feeds one decoded stream event. raw is the same event's wire bytes;
