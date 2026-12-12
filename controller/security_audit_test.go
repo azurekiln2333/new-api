@@ -1,6 +1,7 @@
 package controller
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"encoding/csv"
@@ -738,6 +739,17 @@ func TestSecurityAuditExportRecordsSourceCancelAndDeliveryFailures(t *testing.T)
 type securityAuditCancelExportKey struct{}
 
 func TestSecurityAuditProtectedActionsCommitErrorsStayPrivate(t *testing.T) {
+	var output bytes.Buffer
+	common.LogWriterMu.Lock()
+	previousWriter := gin.DefaultErrorWriter
+	gin.DefaultErrorWriter = &output
+	common.LogWriterMu.Unlock()
+	t.Cleanup(func() {
+		common.LogWriterMu.Lock()
+		gin.DefaultErrorWriter = previousWriter
+		common.LogWriterMu.Unlock()
+	})
+	privateFailure := errors.New("private protected-action commit error: private-db-host SELECT secret_column secret-storage-value")
 	for _, action := range []struct {
 		name, method, path, body string
 		operation                service.VerificationOperation
@@ -768,7 +780,6 @@ func TestSecurityAuditProtectedActionsCommitErrorsStayPrivate(t *testing.T) {
 			}
 			pool, err := target.DB()
 			require.NoError(t, err)
-			privateFailure := errors.New("private protected-action commit error: private-db-host SELECT secret_column secret-storage-value")
 			commitPool := &securityAuditCommitFailurePool{DB: pool, failure: privateFailure}
 			wrapped := target.Session(&gorm.Session{NewDB: true, Initialized: true})
 			wrapped.ConnPool, wrapped.Statement.ConnPool = commitPool, commitPool
@@ -801,8 +812,14 @@ func TestSecurityAuditProtectedActionsCommitErrorsStayPrivate(t *testing.T) {
 			}))
 			t.Cleanup(func() { require.NoError(t, target.Callback().Create().Remove(callback)) })
 
+			common.LogWriterMu.Lock()
+			output.Reset()
+			common.LogWriterMu.Unlock()
 			response := securityAuditCall(router, action.method, action.path, browserJWT, proof, action.body)
 			model.DB, model.LOG_DB = originalDB, originalLogDB
+			common.LogWriterMu.Lock()
+			logOutput := output.String()
+			common.LogWriterMu.Unlock()
 			require.EqualValues(t, 1, insertHits.Load(), "the intended mutation must reach its post-INSERT boundary")
 			require.EqualValues(t, 1, commitPool.commitFailures.Load(), "the underlying transaction Commit must actually return an error")
 			assert.False(t, commitPool.armed.Load())
@@ -813,8 +830,13 @@ func TestSecurityAuditProtectedActionsCommitErrorsStayPrivate(t *testing.T) {
 			assert.Nil(t, envelope.Data)
 			assert.Empty(t, response.Header().Get("Content-Disposition"))
 			assert.Contains(t, response.Header().Get("Cache-Control"), "no-store")
+			if action.name == "clear" {
+				assert.Contains(t, logOutput, common.LogText("audit clear failed"), "sanitization retains the failed operation diagnostic")
+				assert.Contains(t, logOutput, "[ERR]")
+			}
 			for _, secret := range []string{"private protected-action", "private-db-host", "SELECT", "secret_column", "secret-storage-value", proof, browserJWT} {
 				assert.NotContains(t, response.Body.String(), secret)
+				assert.NotContains(t, logOutput, secret, "application logs must not expose the private Commit error either")
 			}
 
 			var after []model.AuditLog
@@ -843,6 +865,76 @@ func TestSecurityAuditProtectedActionsCommitErrorsStayPrivate(t *testing.T) {
 			assert.EqualValues(t, 1, commitPool.commitFailures.Load())
 		})
 	}
+
+	t.Run("retention trim", func(t *testing.T) {
+		_, identity := setupSecurityAuditController(t)
+		originalLogDB := model.LOG_DB
+		old := model.AuditLog{
+			EventId: "retention-commit-log-old", UserId: identity.UserID, Username: "retention-root",
+			ActorRole: common.RoleRootUser, CreatedAt: common.GetTimestamp() - 31*86400,
+			Category: model.AuditCategoryOperation, Action: "channel.update", Success: true,
+		}
+		require.NoError(t, originalLogDB.Transaction(func(tx *gorm.DB) error {
+			_, err := model.AppendAuditChainEntry(tx, &old)
+			return err
+		}))
+		seedSecurityAuditRows(t)
+		var before []model.AuditLog
+		require.NoError(t, originalLogDB.Order("id").Find(&before).Error)
+		watermarkBefore, err := model.AuditClearWatermark(t.Context())
+		require.NoError(t, err)
+		pool, err := originalLogDB.DB()
+		require.NoError(t, err)
+		commitPool := &securityAuditCommitFailurePool{DB: pool, failure: privateFailure}
+		wrapped := originalLogDB.Session(&gorm.Session{NewDB: true, Initialized: true})
+		wrapped.ConnPool, wrapped.Statement.ConnPool = commitPool, commitPool
+		model.LOG_DB = wrapped.Session(&gorm.Session{NewDB: true})
+		t.Cleanup(func() { model.LOG_DB = originalLogDB })
+		const callback = "security-audit:retention-trim-commit-failure"
+		var insertHits atomic.Int32
+		require.NoError(t, originalLogDB.Callback().Create().After("gorm:create").Register(callback, func(tx *gorm.DB) {
+			entry, ok := tx.Statement.Dest.(*model.AuditLog)
+			if !ok || entry.Action != model.SecurityAuditActionRetention {
+				return
+			}
+			require.NoError(t, tx.Error)
+			require.EqualValues(t, 1, tx.RowsAffected)
+			_, wrappedTransaction := tx.Statement.ConnPool.(*securityAuditCommitFailureTx)
+			require.True(t, wrappedTransaction, "retention must use the injected real SQL transaction")
+			insertHits.Add(1)
+			commitPool.armed.Store(true)
+		}))
+		t.Cleanup(func() { require.NoError(t, originalLogDB.Callback().Create().Remove(callback)) })
+		common.LogWriterMu.Lock()
+		output.Reset()
+		common.LogWriterMu.Unlock()
+		const requestID = "audit-retention-commit-log"
+		ctx := context.WithValue(t.Context(), common.RequestIdKey, requestID)
+		deleted, err := model.TrimSecurityAuditRetention(ctx, 30, model.SecurityAuditActor{
+			UserId: identity.UserID, Username: "retention-root", Role: common.RoleRootUser, RequestId: requestID,
+		})
+		model.LOG_DB = originalLogDB
+		require.ErrorIs(t, err, privateFailure, "sanitizing process logs must not replace the internal storage error")
+		require.EqualValues(t, 1, insertHits.Load(), "the retention tombstone INSERT must succeed before Commit is rejected")
+		require.EqualValues(t, 1, commitPool.commitFailures.Load(), "retention must reach the actual Commit error boundary")
+		assert.Zero(t, deleted)
+		assert.False(t, commitPool.armed.Load())
+		common.LogWriterMu.Lock()
+		logOutput := output.String()
+		common.LogWriterMu.Unlock()
+		assert.Contains(t, logOutput, common.LogText("audit retention failed"), "sanitization retains the failed operation diagnostic")
+		assert.Contains(t, logOutput, "[ERR]")
+		assert.Contains(t, logOutput, requestID, "the existing logger retains request correlation")
+		for _, secret := range []string{"private protected-action", "private-db-host", "SELECT", "secret_column", "secret-storage-value"} {
+			assert.NotContains(t, logOutput, secret)
+		}
+		var after []model.AuditLog
+		require.NoError(t, originalLogDB.Order("id").Find(&after).Error)
+		assert.Equal(t, before, after, "a failed retention Commit rolls back the deletion, tombstone and checkpoint together")
+		watermarkAfter, err := model.AuditClearWatermark(t.Context())
+		require.NoError(t, err)
+		assert.Equal(t, watermarkBefore, watermarkAfter)
+	})
 }
 
 func TestSecurityAuditClearUnsupportedStoreKeepsExistingResponse(t *testing.T) {
