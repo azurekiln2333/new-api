@@ -238,7 +238,7 @@ func decompressRequestContentBytes(packed []byte, limit int64) ([]byte, error) {
 	if limit <= 0 || limit > common.RequestContentMaxMaxBytes {
 		return nil, errRequestContentStorage
 	}
-	decoded, err := requestBlobDecoder().DecodeAll(packed, make([]byte, 0, min(limit, 1<<20)))
+	decoded, err := requestBlobDecoder().DecodeAll(packed, make([]byte, 0, min(limit, 4<<10)))
 	if err != nil || int64(len(decoded)) > limit {
 		return nil, errRequestContentStorage
 	}
