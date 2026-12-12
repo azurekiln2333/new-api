@@ -548,7 +548,7 @@ func TestKeyProtocolPassthroughKeepsOnlyNativeWireFormat(t *testing.T) {
 func TestPassthroughHandlersPreserveWireAndRetryIsolation(t *testing.T) {
 	require.NoError(t, i18n.Init())
 	service.InitHttpClient()
-	testutil.UseInactiveChannelBudget(t)
+	database := setupRelayChannelDB(t)
 	settings := model_setting.GetGlobalSettings()
 	previous := *settings
 	settings.ChatCompletionsToResponsesPolicy.Enabled = false
@@ -595,6 +595,13 @@ func TestPassthroughHandlersPreserveWireAndRetryIsolation(t *testing.T) {
 						common.SetContextKey(c, constant.ContextKeyRequestedModel, "m")
 					}
 					common.SetContextKey(c, constant.ContextKeyOriginalModel, origin)
+					channel := &model.Channel{Type: tc.channelType, Status: common.ChannelStatusEnabled, Key: "upstream-key", Models: origin, Group: "default"}
+					if canonical {
+						channel.SetSetting(dto.ChannelSettings{ModelIDCaseInsensitive: common.GetPointer(true)})
+					}
+					require.NoError(t, database.Create(channel).Error)
+					t.Cleanup(func() { require.NoError(t, database.Delete(channel).Error) })
+					common.SetContextKey(c, constant.ContextKeyChannelId, channel.Id)
 					common.SetContextKey(c, constant.ContextKeyChannelType, tc.channelType)
 					common.SetContextKey(c, constant.ContextKeyChannelBaseUrl, server.URL)
 					common.SetContextKey(c, constant.ContextKeyChannelKey, "upstream-key")
