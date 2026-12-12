@@ -44,8 +44,11 @@ interface StatCardProps {
   description: string
   icon: LucideIcon
   sparkline?: number[]
+  /** Independently normalized site-wide trend, shown behind the primary series. */
+  comparisonSparkline?: number[]
   sparklineVariant?: StatCardSparklineVariant
   details?: StatCardDetail[]
+  valueLabel?: string
   tone?: StatCardTone
   loading?: boolean
   error?: boolean
@@ -144,10 +147,15 @@ function buildLineSparkline(values?: number[]) {
   }
 }
 
-function LineSparkline(props: { values?: number[]; tone: StatCardTone }) {
+function LineSparkline(props: {
+  values?: number[]
+  comparisonValues?: number[]
+  tone: StatCardTone
+}) {
   const rawGradientId = useId()
   const gradientId = `stat-card-line-${rawGradientId.replaceAll(':', '')}`
   const paths = buildLineSparkline(props.values)
+  const comparisonPaths = buildLineSparkline(props.comparisonValues)
 
   if (!paths) return <div className='h-8' aria-hidden='true' />
 
@@ -157,6 +165,7 @@ function LineSparkline(props: { values?: number[]; tone: StatCardTone }) {
         'relative h-8 overflow-hidden rounded-lg',
         LINE_TONE_CLASSES[props.tone]
       )}
+      data-slot='stat-card-sparkline'
       aria-hidden='true'
     >
       <svg
@@ -170,6 +179,18 @@ function LineSparkline(props: { values?: number[]; tone: StatCardTone }) {
             <stop offset='100%' stopColor='currentColor' stopOpacity='0' />
           </linearGradient>
         </defs>
+        {comparisonPaths && (
+          <path
+            d={comparisonPaths.linePath}
+            fill='none'
+            stroke='currentColor'
+            strokeLinecap='round'
+            strokeLinejoin='round'
+            strokeOpacity='0.38'
+            strokeWidth='1.25'
+            vectorEffect='non-scaling-stroke'
+          />
+        )}
         <path d={paths.areaPath} fill={`url(#${gradientId})`} />
         <path
           d={paths.linePath}
@@ -206,19 +227,26 @@ function BarSparkline(props: { values?: number[]; tone: StatCardTone }) {
 }
 
 function StatCardDetails(props: { details: StatCardDetail[] }) {
+  const single = props.details.length === 1
   return (
-    <div className='grid grid-cols-2 gap-2'>
+    <div
+      data-slot='stat-card-details'
+      className={cn('grid gap-2', single ? 'grid-cols-1' : 'grid-cols-2')}
+    >
       {props.details.map((detail) => (
         <div
           key={detail.label}
-          className='bg-muted/40 rounded-lg border border-transparent px-2.5 py-2'
+          className={cn(
+            'bg-muted/40 flex min-w-0 flex-col gap-1 rounded-lg px-2 py-1.5',
+            single && 'sm:flex-row sm:items-center sm:justify-between sm:gap-2'
+          )}
         >
-          <div className='text-muted-foreground truncate text-[11px] leading-none font-medium'>
+          <div className='text-muted-foreground min-w-0 truncate text-[10px] leading-tight font-medium sm:text-[11px]'>
             {detail.label}
           </div>
           <div
             className={cn(
-              'mt-1.5 truncate text-xs font-semibold tabular-nums',
+              'min-w-0 truncate text-[11px] leading-tight font-medium tabular-nums sm:text-xs',
               DETAIL_TONE_CLASSES[detail.tone ?? 'default']
             )}
             title={detail.value}
@@ -273,6 +301,11 @@ export function StatCard(props: StatCardProps) {
   } else {
     valueContent = (
       <div className='flex flex-col gap-1'>
+        {props.valueLabel && (
+          <span className='text-muted-foreground text-[10px] leading-none font-medium sm:text-xs'>
+            {props.valueLabel}
+          </span>
+        )}
         <div className='text-foreground font-mono text-base font-semibold tracking-tight break-all tabular-nums sm:text-2xl'>
           {props.value}
         </div>
@@ -288,19 +321,12 @@ export function StatCard(props: StatCardProps) {
     )
   }
 
-  let visualization: ReactNode
-  if (props.details?.length) {
-    visualization = <StatCardDetails details={props.details} />
-  } else if (sparklineVariant === 'line') {
-    visualization = <LineSparkline values={props.sparkline} tone={tone} />
-  } else {
-    visualization = <BarSparkline values={props.sparkline} tone={tone} />
-  }
-
   return (
     <div
+      role='article'
+      aria-label={props.title}
       className={cn(
-        'group flex flex-col justify-between sm:min-h-32 sm:gap-3',
+        'group flex min-w-0 flex-col justify-between sm:min-h-32 sm:gap-3',
         props.compactMobile ? 'gap-1' : 'gap-1.5'
       )}
     >
@@ -324,8 +350,20 @@ export function StatCard(props: StatCardProps) {
       </div>
 
       {valueContent}
-
-      <div className='hidden sm:block'>{visualization}</div>
+      {props.details && props.details.length > 0 && (
+        <StatCardDetails details={props.details} />
+      )}
+      <div className='hidden sm:block'>
+        {sparklineVariant === 'line' ? (
+          <LineSparkline
+            values={props.sparkline}
+            comparisonValues={props.comparisonSparkline}
+            tone={tone}
+          />
+        ) : (
+          <BarSparkline values={props.sparkline} tone={tone} />
+        )}
+      </div>
     </div>
   )
 }

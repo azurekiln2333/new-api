@@ -807,21 +807,30 @@ export function OverviewDashboard() {
                 <div
                   className={cn(
                     'grid min-w-0 grid-cols-1 gap-4',
-                    // The API panel carries per-node resources and controls, so
-                    // it takes the full content width instead of sharing a
-                    // two-column row with the other panels.
-                    (showAnnouncementsPanel || showFAQPanel) && 'lg:grid-cols-2'
+                    ((isAdmin && showApiInfoPanel) ||
+                      showAnnouncementsPanel ||
+                      showFAQPanel) &&
+                      'lg:grid-cols-2'
                   )}
                 >
-                  {isAdmin && (
-                    <CardStaggerItem className='lg:col-span-2'>
-                      <PerformanceHealthPanel />
-                    </CardStaggerItem>
-                  )}
-                  {showApiInfoPanel && (
-                    <CardStaggerItem className='lg:col-span-2'>
-                      <ApiInfoPanel />
-                    </CardStaggerItem>
+                  {(isAdmin || showApiInfoPanel) && (
+                    <div
+                      className={cn(
+                        'grid min-w-0 grid-cols-1 gap-4 lg:col-span-full',
+                        isAdmin && showApiInfoPanel && 'lg:grid-cols-2'
+                      )}
+                    >
+                      {isAdmin && (
+                        <CardStaggerItem className='min-w-0'>
+                          <PerformanceHealthPanel />
+                        </CardStaggerItem>
+                      )}
+                      {showApiInfoPanel && (
+                        <CardStaggerItem className='min-w-0'>
+                          <ApiInfoPanel />
+                        </CardStaggerItem>
+                      )}
+                    </div>
                   )}
                   {showAnnouncementsPanel && (
                     <CardStaggerItem>

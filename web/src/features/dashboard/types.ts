@@ -44,6 +44,24 @@ export interface QuotaDataResponse {
   coverage?: StatisticsCoverage
 }
 
+/** Aggregated site-only counters; the server caches this read for 60 seconds. */
+export interface SiteUsageSummary {
+  generated_at: number
+  start_timestamp: number
+  end_timestamp: number
+  last_24h: { quota: number; token_used: number; count: number }
+  historical: { quota: number; count: number }
+  trend: QuotaDataItem[]
+  recent_coverage: StatisticsCoverage
+  historical_coverage: StatisticsCoverage
+}
+
+export interface SiteUsageSummaryResponse {
+  success: boolean
+  message?: string
+  data?: SiteUsageSummary
+}
+
 export interface FlowQuotaDataItem {
   user_id?: number
   username?: string

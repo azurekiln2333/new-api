@@ -66,10 +66,8 @@ interface ApiInfoItemProps {
 
 export function ApiInfoItemComponent(props: ApiInfoItemProps) {
   const { t } = useTranslation()
-  // Until the user toggles, derive the default from current membership. Groups
-  // can arrive after the public entries, or lose a hidden entry while mounted.
-  const [openOverride, setOpenOverride] = useState<boolean | null>(null)
-  const open = openOverride ?? props.entries.length <= 3
+  // Each instance starts compact. Only an explicit user toggle expands routes.
+  const [open, setOpen] = useState(false)
   const first = props.entries[0]
   if (!first) return null
   const name = props.instance
@@ -77,7 +75,17 @@ export function ApiInfoItemComponent(props: ApiInfoItemProps) {
     : t('Other')
 
   return (
-    <Card role='article' aria-label={name} size='sm' className='min-w-0'>
+    <Card
+      role='article'
+      aria-label={name}
+      size='sm'
+      className={cn(
+        'min-w-0',
+        props.instance?.stale &&
+          (props.instance.observed_at ?? 0) > 0 &&
+          'border border-destructive/40'
+      )}
+    >
       <CardHeader className='gap-3'>
         <div className='flex items-start justify-between gap-2'>
           <CardTitle className='min-w-0 break-words'>{name}</CardTitle>
@@ -89,7 +97,7 @@ export function ApiInfoItemComponent(props: ApiInfoItemProps) {
       </CardHeader>
       <CardContent>
         <TooltipProvider delay={100}>
-          <Collapsible open={open} onOpenChange={setOpenOverride}>
+          <Collapsible open={open} onOpenChange={setOpen}>
             <CollapsibleTrigger
               render={
                 <Button
@@ -101,7 +109,9 @@ export function ApiInfoItemComponent(props: ApiInfoItemProps) {
                 />
               }
             >
-              {t('Routes')}
+              <span>
+                {t('Routes')} ({props.entries.length})
+              </span>
               <HugeiconsIcon
                 icon={ArrowDown01Icon}
                 aria-hidden='true'
@@ -255,11 +265,11 @@ export function ApiInstanceStatus(props: {
   const { t } = useTranslation()
   const instance = props.instance
   let stateLabel = t('Unknown')
-  let stateVariant: 'success' | 'warning' | 'neutral' = 'neutral'
+  let stateVariant: 'success' | 'danger' | 'neutral' = 'neutral'
   if (instance?.observed_at != null && instance.observed_at > 0) {
     if (instance.stale) {
       stateLabel = t('Offline')
-      stateVariant = 'warning'
+      stateVariant = 'danger'
     } else {
       stateLabel = t('Online')
       stateVariant = 'success'
@@ -275,7 +285,12 @@ export function ApiInstanceStatus(props: {
 
   return (
     <div className='flex min-w-0 flex-wrap items-center gap-1'>
-      <StatusBadge variant={stateVariant} label={stateLabel} copyable={false} />
+      <StatusBadge
+        variant={stateVariant}
+        label={stateLabel}
+        showDot
+        copyable={false}
+      />
       {monitoringLabel && (
         <StatusBadge
           label={monitoringLabel}
