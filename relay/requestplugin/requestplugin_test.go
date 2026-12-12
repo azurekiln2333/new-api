@@ -316,7 +316,28 @@ export function ingress(){return {action:"continue"};}`, jsplugin.Options{})
 		reviewCosts.verdicts = map[[32]byte]reviewCacheEntry{}
 		reviewCosts.Unlock()
 	})
-	assert.Equal(t, "invalid_request", ReviewModel(t.Context(), ReviewActor{}, instanceID, "selected text").Failure)
+	for _, tc := range []struct {
+		name  string
+		actor ReviewActor
+		text  string
+	}{
+		{name: "missing actor", text: "selected text"},
+		{name: "negative origin", actor: ReviewActor{UserID: -1, SourceRequestID: actor.SourceRequestID}, text: "selected text"},
+		{name: "missing request id", actor: ReviewActor{UserID: actor.UserID}, text: "selected text"},
+		{name: "oversized request id", actor: ReviewActor{UserID: actor.UserID, SourceRequestID: strings.Repeat("r", 129)}, text: "selected text"},
+		{name: "empty selected text", actor: actor},
+		{name: "blank selected text", actor: actor, text: " \n\t"},
+		{name: "invalid selected UTF-8", actor: actor, text: "selected\xfftext"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, jsplugin.ReviewFailure("invalid_request"), ReviewModel(t.Context(), tc.actor, instanceID, tc.text))
+		})
+	}
+	assert.Equal(t, jsplugin.ReviewFailure("invalid_request"), ReviewModel(nil, actor, instanceID, "selected text"))
+	cancelled, cancel := context.WithCancel(t.Context())
+	cancel()
+	assert.Equal(t, jsplugin.ReviewFailure("timeout"), ReviewModel(cancelled, actor, instanceID, "selected text"))
+	assert.Equal(t, jsplugin.ReviewFailure("unavailable"), ReviewModel(common.WithSiteReviewCall(t.Context(), "nested", "saved-model"), actor, instanceID, "selected text"))
 	assert.Equal(t, "unavailable", ReviewModel(t.Context(), actor, "missing", "selected text").Failure)
 	assert.Equal(t, "too_long", ReviewModel(t.Context(), actor, instanceID, strings.Repeat("x", jsplugin.MaxReviewTextBytes+1)).Failure)
 	dry := actor
@@ -326,6 +347,7 @@ export function ingress(){return {action:"continue"};}`, jsplugin.Options{})
 	assert.Equal(t, "allowed", ReviewModel(t.Context(), actor, instanceID, "selected text").Verdict)
 	assert.Equal(t, "allowed", ReviewModel(t.Context(), actor, instanceID, "selected text").Verdict)
 	assert.Equal(t, 1, calls, "public callers reuse the same saved-instance digest verdict")
+	assert.Equal(t, jsplugin.ReviewFailure("timeout"), ReviewModel(cancelled, actor, instanceID, "selected text"), "cancellation is checked even after a verdict is cached")
 	assert.Equal(t, "dry_run", ReviewModel(t.Context(), dry, instanceID, "selected text").Failure, "dry run cannot reuse the successful cache to hide suppression")
 }
 

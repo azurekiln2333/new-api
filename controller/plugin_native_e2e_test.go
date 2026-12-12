@@ -315,6 +315,32 @@ export function reply(ctx) { if(ctx.model === "site-review-model") return {actio
 					assert.NotContains(t, entry.Other, `"review":`)
 				}
 			}
+			if scenario == "allowed and cached" {
+				request := pluginruntime.ReviewModelRequest{Endpoint: "/v1/chat/completions", Model: "site-review-model", SystemPrompt: "Review the selected material", Text: "selected material", MaxTokens: 32, Temperature: 0, TimeoutMS: 5000}
+				for _, denied := range []struct {
+					name    string
+					changes map[string]any
+				}{
+					{"review token model limit", map[string]any{"model_limits": "site-original-model"}},
+					{"disabled review token", map[string]any{"status": common.TokenStatusDisabled}},
+					{"review token IP limit", map[string]any{"allow_ips": "203.0.113.0/24"}},
+				} {
+					t.Run(denied.name, func(t *testing.T) {
+						require.NoError(t, db.Model(reviewToken).Updates(denied.changes).Error)
+						ctx := context.WithValue(t.Context(), common.RequestIdKey, "denied-review-request")
+						assert.Equal(t, pluginruntime.ReviewFailure("quota"), relaySiteReview(ctx, []byte("sk-"+reviewToken.Key), request))
+						assert.EqualValues(t, 1, actualReviews.Load(), "review authentication and scope denial stop before upstream dispatch")
+						assert.Zero(t, fallbackReviews.Load())
+						require.NoError(t, db.Model(reviewToken).Updates(map[string]any{"model_limits": "site-review-model", "status": common.TokenStatusEnabled, "allow_ips": ""}).Error)
+					})
+				}
+				var reviewUser model.User
+				var currentReviewToken model.Token
+				require.NoError(t, db.First(&reviewUser, reviewer.Id).Error)
+				require.NoError(t, db.First(&currentReviewToken, reviewToken.Id).Error)
+				assert.Equal(t, reviewer.Quota-3, reviewUser.Quota, "local scope denial charges no review quota")
+				assert.Equal(t, reviewToken.RemainQuota-3, currentReviewToken.RemainQuota)
+			}
 		})
 	}
 }

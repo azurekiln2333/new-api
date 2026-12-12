@@ -31,7 +31,9 @@ for (const width of [1440, 375]) {
       await page.getByRole('button', { name: 'Add', exact: true }).click()
       await page.getByRole('dialog', { name: 'Add request processing' })
         .getByRole('button', { name: /Request filter/ }).click()
-      const editor = page.getByRole('dialog', { name: /Request filter/ })
+      // Renaming changes the dialog's accessible name on each keystroke.
+      const editor = page.getByRole('dialog')
+      await expect(editor).toHaveAccessibleName(/Request filter/)
       await editor.getByRole('button', { name: 'Rename', exact: true }).click()
       await editor.getByRole('textbox', { name: 'Name', exact: true }).fill(name)
       await editor.getByRole('textbox', { name: 'Name', exact: true }).press('Enter')
