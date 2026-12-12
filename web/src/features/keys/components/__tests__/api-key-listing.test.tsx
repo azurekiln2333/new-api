@@ -34,8 +34,8 @@ import {
   cleanup,
   render,
   screen,
-  within,
   waitFor,
+  within,
 } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { createInstance } from 'i18next'
@@ -255,10 +255,7 @@ it('recalculates the progress when remaining quota is edited', () => {
   expect(screen.getByRole('progressbar')).toHaveAttribute('aria-valuenow', '40')
   rerender(
     <I18nextProvider i18n={i18n}>
-      <ApiKeyQuotaCell
-        apiKey={{ ...key, remain_quota: 90_000_000 }}
-        now={now}
-      />
+      <ApiKeyQuotaCell apiKey={{ ...key, remain_quota: 90_000_000 }} now={now} />
     </I18nextProvider>
   )
   expect(screen.getByRole('progressbar')).toHaveAttribute('aria-valuenow', '60')
@@ -567,36 +564,61 @@ it.each(['denied', 'network failure'])(
 
 it('moves all configured clients to the unified dialog without removing existing Key menu operations', async () => {
   const user = userEvent.setup()
-  const { post } = await renderKeysPage(1, {}, {
-    system_name: 'New API',
-    chats: [{ CherryStudio: 'cherrystudio://providers/import?config={cherryConfig}' }],
-  })
+  const { post } = await renderKeysPage(
+    1,
+    {},
+    {
+      system_name: 'New API',
+      chats: [
+        { CherryStudio: 'cherrystudio://providers/import?config={cherryConfig}' },
+      ],
+    }
+  )
   await user.click(screen.getByRole('button', { name: 'Open menu' }))
-  expect(screen.queryByRole('menuitem', { name: 'Chat' })).not.toBeInTheDocument()
+  expect(
+    screen.queryByRole('menuitem', { name: 'Chat' })
+  ).not.toBeInTheDocument()
   for (const name of ['Copy Key', 'Copy Connection Info', 'Rotate Key', 'Delete']) {
     expect(screen.getByRole('menuitem', { name })).toBeVisible()
   }
   expect(post).not.toHaveBeenCalled()
   await user.keyboard('{Escape}')
   await user.click(screen.getByRole('button', { name: 'Import configuration' }))
-  const dialog = await screen.findByRole('dialog', { name: 'Import configuration' })
-  expect(within(dialog).getByRole('textbox', { name: 'Name' })).toHaveValue('New API_production')
-  await user.click(within(dialog).getByRole('combobox', { name: 'Import target' }))
-  expect(await screen.findByRole('option', { name: 'CherryStudio' })).toBeVisible()
+  const dialog = await screen.findByRole('dialog', {
+    name: 'Import configuration',
+  })
+  expect(within(dialog).getByRole('textbox', { name: 'Name' })).toHaveValue(
+    'New API_production'
+  )
+  await user.click(
+    within(dialog).getByRole('combobox', { name: 'Import target' })
+  )
+  expect(
+    await screen.findByRole('option', { name: 'CherryStudio' })
+  ).toBeVisible()
 })
 
 it('copies existing connection JSON without adding a second key prefix or changing the URL', async () => {
   const user = userEvent.setup()
   const { post } = await renderKeysPage()
-  localStorage.setItem('status', JSON.stringify({ server_address: 'https://relay.example.test/proxy/' }))
+  localStorage.setItem(
+    'status',
+    JSON.stringify({ server_address: 'https://relay.example.test/proxy/' })
+  )
   const copy = vi.spyOn(navigator.clipboard, 'writeText').mockResolvedValue()
   await user.click(screen.getByRole('button', { name: 'Open menu' }))
-  await user.click(screen.getByRole('menuitem', { name: 'Copy Connection Info' }))
-  await waitFor(() => expect(copy).toHaveBeenCalledWith(JSON.stringify({
-    _type: 'newapi_channel_conn',
-    key: 'sk-fake-key-for-test-only',
-    url: 'https://relay.example.test/proxy/',
-  })))
+  await user.click(
+    screen.getByRole('menuitem', { name: 'Copy Connection Info' })
+  )
+  await waitFor(() =>
+    expect(copy).toHaveBeenCalledWith(
+      JSON.stringify({
+        _type: 'newapi_channel_conn',
+        key: 'sk-fake-key-for-test-only',
+        url: 'https://relay.example.test/proxy/',
+      })
+    )
+  )
   expect(post).toHaveBeenCalledExactlyOnceWith('/api/token/7/key')
 })
 
