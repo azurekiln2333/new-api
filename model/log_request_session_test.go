@@ -6,11 +6,14 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"reflect"
 	"strings"
 	"testing"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
@@ -276,6 +279,54 @@ func TestRequestSessionScopingSeparatesTenants(t *testing.T) {
 				assert.EqualValues(t, 1, remaining)
 			})
 		}
+	})
+}
+
+func TestRequestContentCaptureLimitDoesNotPersistOverCapRaw(t *testing.T) {
+	runRequestSessionDatabaseMatrix(t, func(t *testing.T, _ bool) {
+		t.Setenv("REQUEST_CONTENT_LOG_MAX_BYTES", "256")
+		gin.SetMode(gin.TestMode)
+		body := []byte(`{"messages":[{"role":"user","content":"` + strings.Repeat("x", 4096) + `"}]}`)
+		c, _ := gin.CreateTestContext(httptest.NewRecorder())
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", bytes.NewReader(body))
+		c.Request.Header.Set("Content-Type", "application/json")
+		c.Set("id", 7)
+		c.Set("token_id", 11)
+		require.True(t, common.BeginRequestContentCapture(c))
+		t.Cleanup(func() { common.CleanupBodyStorage(c) })
+		_, err := common.GetRequestBody(c)
+		require.NoError(t, err)
+		snapshot := common.RequestContent(c)
+		require.NotNil(t, snapshot)
+		require.Equal(t, common.RequestContentStatusTruncated, snapshot.Status)
+		require.True(t, snapshot.Truncated)
+		require.LessOrEqual(t, len(snapshot.Payload), 256)
+		require.Nil(t, snapshot.Raw)
+
+		other := NewLogOther()
+		other.SetAdmin("request_content", requestContentLogLink{RequestContentMetadata: common.RequestContentMetadata{
+			Ref: snapshot.Ref, Status: snapshot.Status, CapturedBytes: snapshot.CapturedBytes, Truncated: snapshot.Truncated,
+		}})
+		require.NoError(t, WithLogRequestDetail(t.Context(), snapshot, func(logDB *gorm.DB, detailErr error) error {
+			if detailErr != nil {
+				return detailErr
+			}
+			return logDB.Create(&Log{UserId: snapshot.UserID, TokenId: snapshot.TokenID, RequestId: snapshot.RequestID,
+				CreatedAt: snapshot.CreatedAt + 1, Type: LogTypeConsume, Other: other.JSONString()}).Error
+		}))
+
+		detail, err := GetLogRequestDetail(t.Context(), snapshot.Ref)
+		require.NoError(t, err)
+		assert.Equal(t, common.RequestContentStatusTruncated, detail.Status)
+		assert.True(t, detail.Truncated)
+		assert.JSONEq(t, string(snapshot.Payload), string(detail.Payload))
+		_, _, _, err = OpenLogRequestRaw(t.Context(), snapshot.Ref)
+		assert.ErrorIs(t, err, gorm.ErrRecordNotFound, "the body above the configured cap has no complete raw endpoint")
+		var count int64
+		require.NoError(t, requestContentStore(LOG_DB, t.Context()).Model(&LogRequestManifest{}).Where("ref = ?", snapshot.Ref).Count(&count).Error)
+		assert.Zero(t, count, "the raw writer must not convert an over-cap legacy projection into a full-body manifest")
+		require.NoError(t, DB.Model(&LogRequestRawPending{}).Where("ref = ?", snapshot.Ref).Count(&count).Error)
+		assert.Zero(t, count)
 	})
 }
 
@@ -622,6 +673,51 @@ func testRequestRawWriteBatches(t *testing.T) {
 				require.NoError(t, store.Model(&LogRequestManifest{}).Where("ref = ?", snapshot.Ref).Count(&count).Error)
 				assert.Zero(t, count, "a changed source cannot publish a manifest even on a known hit")
 			})
+		}
+	})
+
+	t.Run("large_interstitial_preserves_inferred_message_prefix", func(t *testing.T) {
+		bodyA := []byte(`{"messages":[{"role":"user","content":"prefix-u1"},{"role":"assistant","content":"prefix-a1"}]}`)
+		bodyB := []byte(`{"messages":[{"role":"user","content":"prefix-u1"},{"role":"assistant","content":"prefix-a1"},{"role":"user","content":"prefix-u2"}]}`)
+		bodyC := []byte(strings.TrimSuffix(string(bodyB), "}") + `,"padding":"` + strings.Repeat("p", (256<<10)+1) + `"}`)
+		bodies := [][]byte{bodyA, bodyB, bodyC}
+		manifests := make([]*LogRequestManifest, len(bodies))
+		captures := make([]*common.RequestContentSnapshot, len(bodies))
+		for index, body := range bodies {
+			captures[index] = newLinkedRequestSessionCapture(t, body, 7, 11, 1250+int64(index), "")
+			require.NoError(t, storeRequestRaw(t.Context(), captures[index].Raw, bytes.NewReader(body)))
+			manifests[index], _ = loadRequestContentManifest(requestContentStore(LOG_DB, t.Context()), captures[index].Ref)
+			require.NotNil(t, manifests[index])
+			assert.Equal(t, int64(index+1), manifests[index].TurnSeq)
+		}
+		assert.Equal(t, manifests[0].SessionID, manifests[1].SessionID)
+		assert.Equal(t, manifests[1].SessionID, manifests[2].SessionID,
+			"large top-level literal bytes must not replace the request's ordered message hashes for session inference")
+		var refs []LogRequestChunkRef
+		require.NoError(t, requestContentStore(LOG_DB, t.Context()).Where("ref = ?", captures[2].Ref).Order("seq").Find(&refs).Error)
+		refHashes := make([]string, 0, len(refs))
+		for _, ref := range refs {
+			refHashes = append(refHashes, ref.Hash)
+		}
+		for _, segment := range captures[2].Raw.Segments {
+			assert.Contains(t, refHashes, segment.RawSHA256, "raw manifests must keep message chunks addressable for reuse")
+		}
+
+		var reconstructed bytes.Buffer
+		written, digest, err := WriteLogRequestRaw(t.Context(), manifests[2].Ref, &reconstructed)
+		require.NoError(t, err)
+		assert.Equal(t, bodyC, reconstructed.Bytes(), "chunked literal storage must remain byte-exact")
+		assert.Equal(t, int64(len(bodyC)), written)
+		assert.Equal(t, manifests[2].BodySHA256, digest)
+
+		window, err := ReadRequestSession(t.Context(), manifests[2].SessionID, SessionReadOptions{
+			UserID: 7, TokenID: 11, Direction: "forward", AfterTurnSeq: 2,
+		})
+		require.NoError(t, err)
+		require.Len(t, window.Turns, 1)
+		require.Len(t, window.Turns[0].Messages, 3)
+		for _, message := range window.Turns[0].Messages {
+			assert.True(t, message.Reused, "message chunks remain content-addressed and reused across inferred turns")
 		}
 	})
 

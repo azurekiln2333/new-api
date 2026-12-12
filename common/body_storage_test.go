@@ -876,6 +876,7 @@ func TestRequestContentCaptureStatusesAndBudget(t *testing.T) {
 		assert.Equal(t, RequestContentStatusTruncated, snapshot.Status)
 		assert.True(t, snapshot.Truncated)
 		assert.LessOrEqual(t, len(snapshot.Payload), 2048)
+		assert.Nil(t, snapshot.Raw, "a partial legacy projection must not publish a complete raw body above the configured cap")
 		assert.Equal(t, "object", GetJsonType(snapshot.Payload), "captured payload must stay valid JSON")
 		var decoded map[string]any
 		require.NoError(t, Unmarshal(snapshot.Payload, &decoded))
