@@ -1,10 +1,13 @@
 name: CI
 
 on:
+  # Pushes to main are validated once by docker-fork.yml via workflow_call, and
+  # PRs are already validated on opened/synchronize. Keeping main and
+  # pull_request.closed out of direct CI triggers avoids triple CI runs on merge.
   push:
-    branches: [main, merge/upstream, fix/console-responsiveness-20261124, fix/login-session-recovery-20261125]
+    branches: [merge/upstream, fix/console-responsiveness-20261124, fix/login-session-recovery-20261125]
   pull_request:
-    types: [opened, synchronize, closed]
+    types: [opened, synchronize]
   workflow_call:
   schedule:
     - cron: '23 4 * * *'
@@ -243,8 +246,8 @@ jobs:
           path: ${{ runner.temp }}/backend-tests.log
           if-no-files-found: warn
 
-  relay_policy_integration:
-    name: Relay policy, request logs, and database integration
+  db_integration_core:
+    name: DB integration 1/6 - contracts and migrations
     needs: scope
     if: ${{ !cancelled() && (github.event.action != 'closed' || github.event.pull_request.merged == true) && (needs.scope.result == 'failure' || needs.scope.outputs.run_db == 'true') }}
     runs-on: ubuntu-latest
@@ -337,56 +340,6 @@ jobs:
         run: |
           printf '%s\n' "$CI_DB_PACKAGES" | jq -r '.[]' > "$RUNNER_TEMP/db-test-packages.txt"
           cat "$RUNNER_TEMP/db-test-packages.txt"
-
-      - name: Start exact minimum MySQL with a compatible image manifest
-        id: integration_mysql57
-        run: |
-          OUTPUT_DIR="$RUNNER_TEMP/raw-log-mysql57"
-          mkdir -p "$OUTPUT_DIR"
-          # The official 5.7.8 tag is schema 1, which containerd 2.1 refuses
-          # before workflow steps start. Convert its manifest, keeping the
-          # original filesystem/configuration and exact MySQL version.
-          if ! command -v skopeo >/dev/null; then
-            sudo apt-get update
-            sudo apt-get install --no-install-recommends -y skopeo
-          fi
-          skopeo inspect docker://docker.io/library/mysql:5.7.8 > "$OUTPUT_DIR/source-image.json"
-          skopeo copy --format v2s2 --retry-times 3 \
-            docker://docker.io/library/mysql:5.7.8 \
-            "docker-archive:$RUNNER_TEMP/mysql-5.7.8-v2.tar:mysql:5.7.8"
-          docker load --input "$RUNNER_TEMP/mysql-5.7.8-v2.tar"
-          docker image inspect mysql:5.7.8 > "$OUTPUT_DIR/loaded-image.json"
-          # Keep the physical-reclamation fixture intact: its >5 MiB payload
-          # exceeds this historical server image's default packet allowance.
-          docker run --detach --pull=never --name raw-log-mysql57 \
-            --env MYSQL_ROOT_PASSWORD=integration --env MYSQL_DATABASE=relay_policy \
-            --publish 3307:3306 \
-            --health-cmd="mysqladmin ping -h 127.0.0.1 -pintegration" \
-            --health-interval=5s --health-timeout=5s --health-retries=24 \
-            mysql:5.7.8 mysqld --max-allowed-packet=64M
-          for attempt in {1..60}; do
-            STATUS=$(docker inspect --format '{{.State.Health.Status}}' raw-log-mysql57)
-            if [ "$STATUS" = healthy ]; then
-              break
-            fi
-            if [ "$STATUS" = unhealthy ]; then
-              docker logs raw-log-mysql57
-              exit 1
-            fi
-            sleep 2
-          done
-          test "$STATUS" = healthy
-          MYSQL57_VERSION=$(docker exec raw-log-mysql57 mysql -uroot -pintegration -N -e 'SELECT VERSION()')
-          printf '%s\n' "$MYSQL57_VERSION" | tee "$OUTPUT_DIR/server-version.txt"
-          case "$MYSQL57_VERSION" in
-            5.7.8|5.7.8-*) ;;
-            *) printf 'Expected MySQL 5.7.8, got %s\n' "$MYSQL57_VERSION" >&2; exit 1 ;;
-          esac
-          printf '::notice title=Minimum MySQL version::%s\n' "$MYSQL57_VERSION"
-          MYSQL57_MAX_ALLOWED_PACKET=$(docker exec raw-log-mysql57 mysql -uroot -pintegration -N -e 'SELECT @@SESSION.max_allowed_packet')
-          printf '%s\n' "$MYSQL57_MAX_ALLOWED_PACKET" | tee "$OUTPUT_DIR/max-allowed-packet.txt"
-          test "$MYSQL57_MAX_ALLOWED_PACKET" -eq 67108864
-          printf '::notice title=Minimum MySQL max_allowed_packet::%s bytes\n' "$MYSQL57_MAX_ALLOWED_PACKET"
 
       - name: Record database and Redis versions
         run: |
@@ -610,6 +563,111 @@ jobs:
           fi
           exit "${COMMAND_STATUS[1]}"
 
+      - name: Verify user list statistics on SQLite, MySQL and PostgreSQL
+        if: ${{ !cancelled() && steps.integration_checkout.outcome == 'success' && steps.integration_setup_go.outcome == 'success'  && (needs.scope.outputs.db_full == 'true' || (contains(needs.scope.outputs.db_packages, './controller'))) }}
+        shell: bash
+        run: |
+          : "${TEST_MYSQL_DSN:?Required user statistics MySQL fixture DSN is missing}"
+          : "${TEST_POSTGRES_DSN:?Required user statistics PostgreSQL fixture DSN is missing}"
+          for DIALECT in sqlite mysql postgres; do
+            TEST_MANAGE_USER_DIALECT="$DIALECT" go test -p 1 -count=1 -v ./controller -run '^TestUserListStatisticsDatabase$' 2>&1 | tee -a "$RUNNER_TEMP/database-integration-tests.log"
+          done
+
+      - name: Upload database integration test logs
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: database-integration-test-logs-${{ github.sha }}
+          path: ${{ runner.temp }}/database-integration-tests.log
+          if-no-files-found: warn
+
+  db_integration_cpa_accounts:
+    name: DB integration 2/6 - accounts, CPA and subscriptions
+    needs: scope
+    if: ${{ !cancelled() && (github.event.action != 'closed' || github.event.pull_request.merged == true) && (needs.scope.result == 'failure' || needs.scope.outputs.run_db == 'true') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    env:
+      GOWORK: 'off'
+      CI_DIFF_BASE: ${{ needs.scope.outputs.diff_base }}
+      TEST_MYSQL_DSN: 'root:integration@tcp(127.0.0.1:3306)/relay_policy?charset=utf8mb4&parseTime=True&loc=Local'
+      TEST_POSTGRES_DSN: 'postgres://postgres:integration@127.0.0.1:5432/relay_policy?sslmode=disable'
+      TEST_CLICKHOUSE_DSN: 'clickhouse://default:integration@127.0.0.1:9000/relay_policy'
+      TEST_FIXED_MYSQL_DSN: 'root:integration@tcp(127.0.0.1:3306)/usage_reporting?charset=utf8mb4&parseTime=True&loc=Local'
+      TEST_FIXED_MYSQL_LOG_DSN: 'root:integration@tcp(127.0.0.1:3306)/usage_reporting_log?charset=utf8mb4&parseTime=True&loc=Local'
+      TEST_FIXED_POSTGRES_DSN: 'postgres://postgres:integration@127.0.0.1:5432/usage_reporting?sslmode=disable'
+      TEST_FIXED_POSTGRES_LOG_DSN: 'postgres://postgres:integration@127.0.0.1:5432/usage_reporting_log?sslmode=disable'
+      TEST_REDIS_ADDR: '127.0.0.1:6379'
+    services:
+      mysql:
+        image: mysql:8.4
+        env:
+          MYSQL_ROOT_PASSWORD: integration
+          MYSQL_DATABASE: relay_policy
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd="mysqladmin ping -h 127.0.0.1 -pintegration"
+          --health-interval=10s
+          --health-timeout=5s
+          --health-retries=12
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: integration
+          POSTGRES_DB: relay_policy
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready -U postgres -d relay_policy"
+          --health-interval=10s
+          --health-timeout=5s
+          --health-retries=12
+      redis:
+        image: redis:7.4
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd="redis-cli ping"
+          --health-interval=5s
+          --health-timeout=3s
+          --health-retries=12
+      clickhouse:
+        image: clickhouse/clickhouse-server:25.8
+        env:
+          CLICKHOUSE_DB: relay_policy
+          CLICKHOUSE_USER: default
+          CLICKHOUSE_PASSWORD: integration
+          CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT: '1'
+        ports:
+          - 9000:9000
+        options: >-
+          --health-cmd="clickhouse-client --user default --password integration --query 'SELECT 1'"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=12
+    steps:
+      - name: Require successful scope planning
+        if: ${{ needs.scope.result != 'success' }}
+        run: exit 1
+
+      - name: Checkout
+        id: integration_checkout
+        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          repository: ${{ github.event.pull_request.base.repo.full_name || github.repository }}
+          ref: ${{ github.sha }}
+
+      - name: Set up Go
+        id: integration_setup_go
+        uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: |
+            go.sum
+            relaykit/go.sum
+            tokenkit/go.sum
+
       - name: Verify encrypted account storage on SQLite, MySQL and PostgreSQL
         if: ${{ !cancelled() && steps.integration_checkout.outcome == 'success' && steps.integration_setup_go.outcome == 'success' }}
         run: |
@@ -620,13 +678,6 @@ jobs:
             TEST_SECURITY_DIALECT="$DIALECT" go test -p 1 -count=1 -v ./controller -run '^TestAccountManagement'
             TEST_ACCOUNT_DIALECT="$DIALECT" go test -p 1 -count=1 -v ./service -run '^(TestAccount(Data|Credential|ManagementView|UsageFetchAndStoredFailures)|TestCodeBuddyCredential)'
           done
-
-      - name: Check account store, import and quota writeback races
-        if: ${{ !cancelled() && steps.integration_checkout.outcome == 'success' && steps.integration_setup_go.outcome == 'success' }}
-        env:
-          CGO_ENABLED: '1'
-        run: |
-          go test -race -p 1 -count=1 -v ./model ./service -run '^(TestAccount(StoreDatabaseMatrix|Data|Credential|ManagementView|Usage)|TestCodeBuddyCredential)'
 
       - name: Verify account pool refresh and selection on SQLite, MySQL and PostgreSQL
         if: ${{ !cancelled() && steps.integration_checkout.outcome == 'success' && steps.integration_setup_go.outcome == 'success' }}
@@ -722,23 +773,170 @@ jobs:
           path: ${{ runner.temp }}/cpa-database-tests/
           if-no-files-found: warn
 
-      - name: Verify user list statistics on SQLite, MySQL and PostgreSQL
-        if: ${{ !cancelled() && steps.integration_checkout.outcome == 'success' && steps.integration_setup_go.outcome == 'success'  && (needs.scope.outputs.db_full == 'true' || (contains(needs.scope.outputs.db_packages, './controller'))) }}
-        shell: bash
+      - name: Verify subscription redemption grants, legacy quota and payment policy
+        if: ${{ !cancelled() && steps.integration_checkout.outcome == 'success' && steps.integration_setup_go.outcome == 'success'  && (needs.scope.outputs.db_full == 'true' || (contains(needs.scope.outputs.db_packages, './controller') || contains(needs.scope.outputs.db_packages, './model'))) }}
         run: |
-          : "${TEST_MYSQL_DSN:?Required user statistics MySQL fixture DSN is missing}"
-          : "${TEST_POSTGRES_DSN:?Required user statistics PostgreSQL fixture DSN is missing}"
+          : "${TEST_MYSQL_DSN:?Required subscription MySQL fixture DSN is missing}"
+          : "${TEST_POSTGRES_DSN:?Required subscription PostgreSQL fixture DSN is missing}"
+          go test -p 1 -count=1 -v ./model -run '^(TestSubscriptionRedemptionDatabaseMatrix|TestRedeem.*|TestSearchRedemptionsFiltersAndPaginates|TestRedemptionQuotaRejectsWalletOverflow)$'
           for DIALECT in sqlite mysql postgres; do
-            TEST_MANAGE_USER_DIALECT="$DIALECT" go test -p 1 -count=1 -v ./controller -run '^TestUserListStatisticsDatabase$' 2>&1 | tee -a "$RUNNER_TEMP/database-integration-tests.log"
+            TEST_SECURITY_DIALECT=$DIALECT go test -p 1 -count=1 -v ./controller -run '^TestSubscriptionCodeManagement$'
           done
 
-      - name: Upload database integration test logs
-        if: always()
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+      - name: Verify recorded subscription balance spending on SQLite, MySQL and PostgreSQL
+        if: ${{ !cancelled() && steps.integration_checkout.outcome == 'success' && steps.integration_setup_go.outcome == 'success'  && (needs.scope.outputs.db_full == 'true' || (contains(needs.scope.outputs.db_packages, './model'))) }}
+        run: go test -p 1 -count=1 -v ./model -run '^(TestSubscriptionBalanceChargedQuota|TestSubscriptionBalanceUsedQuotaDatabaseMatrix|TestAdminSubscriptionGrantBalanceDatabaseMatrix)$'
+
+      - name: Verify public site launch time on SQLite, MySQL and PostgreSQL
+        if: ${{ !cancelled() && steps.integration_checkout.outcome == 'success' && steps.integration_setup_go.outcome == 'success'  && (needs.scope.outputs.db_full == 'true' || (contains(needs.scope.outputs.db_packages, './controller'))) }}
+        run: go test -p 1 -count=1 -v ./controller -run '^TestGetStatusSiteStartedAtDatabaseMatrix$'
+
+  db_integration_channels_usage:
+    name: DB integration 3/6 - channels, usage and retention
+    needs: scope
+    if: ${{ !cancelled() && (github.event.action != 'closed' || github.event.pull_request.merged == true) && (needs.scope.result == 'failure' || needs.scope.outputs.run_db == 'true') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    env:
+      GOWORK: 'off'
+      CI_DIFF_BASE: ${{ needs.scope.outputs.diff_base }}
+      TEST_MYSQL_DSN: 'root:integration@tcp(127.0.0.1:3306)/relay_policy?charset=utf8mb4&parseTime=True&loc=Local'
+      TEST_POSTGRES_DSN: 'postgres://postgres:integration@127.0.0.1:5432/relay_policy?sslmode=disable'
+      TEST_CLICKHOUSE_DSN: 'clickhouse://default:integration@127.0.0.1:9000/relay_policy'
+      TEST_FIXED_MYSQL_DSN: 'root:integration@tcp(127.0.0.1:3306)/usage_reporting?charset=utf8mb4&parseTime=True&loc=Local'
+      TEST_FIXED_MYSQL_LOG_DSN: 'root:integration@tcp(127.0.0.1:3306)/usage_reporting_log?charset=utf8mb4&parseTime=True&loc=Local'
+      TEST_FIXED_POSTGRES_DSN: 'postgres://postgres:integration@127.0.0.1:5432/usage_reporting?sslmode=disable'
+      TEST_FIXED_POSTGRES_LOG_DSN: 'postgres://postgres:integration@127.0.0.1:5432/usage_reporting_log?sslmode=disable'
+      TEST_REDIS_ADDR: '127.0.0.1:6379'
+    services:
+      mysql:
+        image: mysql:8.4
+        env:
+          MYSQL_ROOT_PASSWORD: integration
+          MYSQL_DATABASE: relay_policy
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd="mysqladmin ping -h 127.0.0.1 -pintegration"
+          --health-interval=10s
+          --health-timeout=5s
+          --health-retries=12
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: integration
+          POSTGRES_DB: relay_policy
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready -U postgres -d relay_policy"
+          --health-interval=10s
+          --health-timeout=5s
+          --health-retries=12
+      redis:
+        image: redis:7.4
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd="redis-cli ping"
+          --health-interval=5s
+          --health-timeout=3s
+          --health-retries=12
+      clickhouse:
+        image: clickhouse/clickhouse-server:25.8
+        env:
+          CLICKHOUSE_DB: relay_policy
+          CLICKHOUSE_USER: default
+          CLICKHOUSE_PASSWORD: integration
+          CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT: '1'
+        ports:
+          - 9000:9000
+        options: >-
+          --health-cmd="clickhouse-client --user default --password integration --query 'SELECT 1'"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=12
+    steps:
+      - name: Require successful scope planning
+        if: ${{ needs.scope.result != 'success' }}
+        run: exit 1
+
+      - name: Checkout
+        id: integration_checkout
+        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
         with:
-          name: database-integration-test-logs-${{ github.sha }}
-          path: ${{ runner.temp }}/database-integration-tests.log
-          if-no-files-found: warn
+          repository: ${{ github.event.pull_request.base.repo.full_name || github.repository }}
+          ref: ${{ github.sha }}
+
+      - name: Set up Go
+        id: integration_setup_go
+        uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: |
+            go.sum
+            relaykit/go.sum
+            tokenkit/go.sum
+
+      - name: Start exact minimum MySQL with a compatible image manifest
+        id: integration_mysql57
+        if: ${{ !cancelled() && steps.integration_checkout.outcome == 'success' && steps.integration_setup_go.outcome == 'success' && (needs.scope.outputs.db_full == 'true' || contains(needs.scope.outputs.db_packages, './model')) }}
+        run: |
+          OUTPUT_DIR="$RUNNER_TEMP/raw-log-mysql57"
+          mkdir -p "$OUTPUT_DIR"
+          # The official 5.7.8 tag is schema 1, which containerd 2.1 refuses
+          # before workflow steps start. Convert its manifest, keeping the
+          # original filesystem/configuration and exact MySQL version.
+          if ! command -v skopeo >/dev/null; then
+            sudo apt-get update
+            sudo apt-get install --no-install-recommends -y skopeo
+          fi
+          skopeo inspect docker://docker.io/library/mysql:5.7.8 > "$OUTPUT_DIR/source-image.json"
+          skopeo copy --format v2s2 --retry-times 3 \
+            docker://docker.io/library/mysql:5.7.8 \
+            "docker-archive:$RUNNER_TEMP/mysql-5.7.8-v2.tar:mysql:5.7.8"
+          docker load --input "$RUNNER_TEMP/mysql-5.7.8-v2.tar"
+          docker image inspect mysql:5.7.8 > "$OUTPUT_DIR/loaded-image.json"
+          # Keep the physical-reclamation fixture intact: its >5 MiB payload
+          # exceeds this historical server image's default packet allowance.
+          docker run --detach --pull=never --name raw-log-mysql57 \
+            --env MYSQL_ROOT_PASSWORD=integration --env MYSQL_DATABASE=relay_policy \
+            --publish 3307:3306 \
+            --health-cmd="mysqladmin ping -h 127.0.0.1 -pintegration" \
+            --health-interval=5s --health-timeout=5s --health-retries=24 \
+            mysql:5.7.8 mysqld --max-allowed-packet=64M
+          for attempt in {1..60}; do
+            STATUS=$(docker inspect --format '{{.State.Health.Status}}' raw-log-mysql57)
+            if [ "$STATUS" = healthy ]; then
+              break
+            fi
+            if [ "$STATUS" = unhealthy ]; then
+              docker logs raw-log-mysql57
+              exit 1
+            fi
+            sleep 2
+          done
+          test "$STATUS" = healthy
+          MYSQL57_VERSION=$(docker exec raw-log-mysql57 mysql -uroot -pintegration -N -e 'SELECT VERSION()')
+          printf '%s\n' "$MYSQL57_VERSION" | tee "$OUTPUT_DIR/server-version.txt"
+          case "$MYSQL57_VERSION" in
+            5.7.8|5.7.8-*) ;;
+            *) printf 'Expected MySQL 5.7.8, got %s\n' "$MYSQL57_VERSION" >&2; exit 1 ;;
+          esac
+          printf '::notice title=Minimum MySQL version::%s\n' "$MYSQL57_VERSION"
+          MYSQL57_MAX_ALLOWED_PACKET=$(docker exec raw-log-mysql57 mysql -uroot -pintegration -N -e 'SELECT @@SESSION.max_allowed_packet')
+          printf '%s\n' "$MYSQL57_MAX_ALLOWED_PACKET" | tee "$OUTPUT_DIR/max-allowed-packet.txt"
+          test "$MYSQL57_MAX_ALLOWED_PACKET" -eq 67108864
+          printf '::notice title=Minimum MySQL max_allowed_packet::%s bytes\n' "$MYSQL57_MAX_ALLOWED_PACKET"
+
+      - name: Prepare fixed usage reporting databases
+        run: |
+          docker exec ${{ job.services.mysql.id }} mysql -uroot -pintegration -e "CREATE DATABASE IF NOT EXISTS usage_reporting CHARACTER SET utf8mb4; CREATE DATABASE IF NOT EXISTS usage_reporting_log CHARACTER SET utf8mb4"
+          for DATABASE_NAME in usage_reporting usage_reporting_log; do
+            if ! docker exec ${{ job.services.postgres.id }} psql -U postgres -d postgres -Atc "SELECT 1 FROM pg_database WHERE datname = '$DATABASE_NAME'" | grep -q '^1$'; then
+              docker exec ${{ job.services.postgres.id }} psql -U postgres -d postgres -v ON_ERROR_STOP=1 -c "CREATE DATABASE $DATABASE_NAME"
+            fi
+          done
 
       - name: Verify scheduled channel locks on MySQL and PostgreSQL
         if: ${{ !cancelled() && steps.integration_checkout.outcome == 'success' && steps.integration_setup_go.outcome == 'success'  && (needs.scope.outputs.db_full == 'true' || (contains(needs.scope.outputs.db_packages, './controller') || contains(needs.scope.outputs.db_packages, './model'))) }}
@@ -852,33 +1050,6 @@ jobs:
         run: |
           : "${TEST_REDIS_ADDR:?Required real Redis fixture address is missing}"
           go test -p 1 -count=1 -v ./service ./controller -run 'TestChannelCapacityRedis|TestChannelCapacityCoordinationDiagnostics|TestChannelWaitRedis|TestChannel429Avoid'
-
-      - name: Verify management operation migrations and durable audit delivery
-        if: ${{ !cancelled() && steps.integration_checkout.outcome == 'success' && steps.integration_setup_go.outcome == 'success'  && (needs.scope.outputs.db_full == 'true' || (contains(needs.scope.outputs.db_packages, './model'))) }}
-        run: >-
-          go test -p 1 -count=1 -v ./model
-          -run '^(TestManagementMutationOutboxDatabaseMatrix|TestConcurrentCodeBatchSubmitCollapsesToOneBatch|TestAuditOutboxReplayAfterLostAcknowledgement|TestAuditOutboxClickHouseDelivery|TestCodeOperationRecoveryRequiresAuthorization|TestCodeRequestDigestIsUnambiguous|TestCodeExportContractsAcrossDatabase|TestRecordManagementAuditFallsBackWithSameEventIdentity)$'
-
-      - name: Verify invitation registration and code replay on SQLite, MySQL and PostgreSQL
-        if: ${{ !cancelled() && steps.integration_checkout.outcome == 'success' && steps.integration_setup_go.outcome == 'success'  && (needs.scope.outputs.db_full == 'true' || (contains(needs.scope.outputs.db_packages, './controller'))) }}
-        run: |
-          for DIALECT in sqlite mysql postgres; do
-            TEST_SECURITY_DIALECT=$DIALECT go test -p 1 -count=1 -v ./controller -run 'TestInvitation|TestManagementCodeCreateReplaySurvivesExpiry|TestRedemptionBatch'
-          done
-
-      - name: Check invitation registration races
-        if: ${{ !cancelled() && steps.integration_checkout.outcome == 'success' && steps.integration_setup_go.outcome == 'success'  && (needs.scope.outputs.db_full == 'true' || (contains(needs.scope.outputs.db_packages, './controller'))) }}
-        env:
-          CGO_ENABLED: '1'
-        run: go test -race -p 1 -count=1 -v ./controller -run 'TestInvitationAtomicRegistration|TestInvitationAffiliate'
-
-      - name: Check management operation and audit delivery races
-        if: ${{ !cancelled() && steps.integration_checkout.outcome == 'success' && steps.integration_setup_go.outcome == 'success'  && (needs.scope.outputs.db_full == 'true' || (contains(needs.scope.outputs.db_packages, './model'))) }}
-        env:
-          CGO_ENABLED: '1'
-        run: >-
-          go test -race -p 1 -count=1 -v ./model
-          -run '^(TestManagementMutationOutboxDatabaseMatrix|TestConcurrentCodeBatchSubmitCollapsesToOneBatch|TestAuditOutboxReplayAfterLostAcknowledgement|TestCodeOperationRecoveryRequiresAuthorization)$'
 
       - name: Verify durable usage schema and race matrix with required branch evidence
         if: ${{ !cancelled() && steps.integration_checkout.outcome == 'success' && steps.integration_setup_go.outcome == 'success'  && (needs.scope.outputs.db_full == 'true' || (contains(needs.scope.outputs.db_packages, './model'))) }}
@@ -1099,32 +1270,6 @@ jobs:
             TEST_CHANNEL_SQL_DSN="$CHANNEL_TEST_DSN" go test -p 1 -count=1 -v ./controller -run '^(TestChannelAllocations|TestMultiKeyThreeRowModelScopeEditUsesFreshRevisions|TestManagedKeyAllocation)'
           done
 
-      - name: Verify option batch writes and management settings on SQLite, MySQL and PostgreSQL
-        if: ${{ !cancelled() && steps.integration_checkout.outcome == 'success' && steps.integration_setup_go.outcome == 'success'  && (needs.scope.outputs.db_full == 'true' || (contains(needs.scope.outputs.db_packages, './controller') || contains(needs.scope.outputs.db_packages, './model'))) }}
-        run: |
-          go test -p 1 -count=1 -v ./model -run 'TestUpdateOptionPersistsAcrossDialects|TestUpdateOptionRequestContentCapacity|TestUpdateOptionReportsWriteFailure|TestUpdateOptionsBulkIsAtomic|TestOrdinaryOptionsBatch|TestAnnouncement'
-          for DIALECT in sqlite mysql postgres; do
-            TEST_SECURITY_DIALECT=$DIALECT go test -p 1 -count=1 -v ./controller -run 'TestUpdateOptionRejectsNegativeClaudeDefaultMaxTokens|TestUpdateOptionRejectsInvalidGeminiSafetyThreshold|TestUpdateOptionsBatch|TestUpdateOptionAnnouncement'
-          done
-
-      - name: Verify subscription redemption grants, legacy quota and payment policy
-        if: ${{ !cancelled() && steps.integration_checkout.outcome == 'success' && steps.integration_setup_go.outcome == 'success'  && (needs.scope.outputs.db_full == 'true' || (contains(needs.scope.outputs.db_packages, './controller') || contains(needs.scope.outputs.db_packages, './model'))) }}
-        run: |
-          : "${TEST_MYSQL_DSN:?Required subscription MySQL fixture DSN is missing}"
-          : "${TEST_POSTGRES_DSN:?Required subscription PostgreSQL fixture DSN is missing}"
-          go test -p 1 -count=1 -v ./model -run '^(TestSubscriptionRedemptionDatabaseMatrix|TestRedeem.*|TestSearchRedemptionsFiltersAndPaginates|TestRedemptionQuotaRejectsWalletOverflow)$'
-          for DIALECT in sqlite mysql postgres; do
-            TEST_SECURITY_DIALECT=$DIALECT go test -p 1 -count=1 -v ./controller -run '^TestSubscriptionCodeManagement$'
-          done
-
-      - name: Verify recorded subscription balance spending on SQLite, MySQL and PostgreSQL
-        if: ${{ !cancelled() && steps.integration_checkout.outcome == 'success' && steps.integration_setup_go.outcome == 'success'  && (needs.scope.outputs.db_full == 'true' || (contains(needs.scope.outputs.db_packages, './model'))) }}
-        run: go test -p 1 -count=1 -v ./model -run '^(TestSubscriptionBalanceChargedQuota|TestSubscriptionBalanceUsedQuotaDatabaseMatrix|TestAdminSubscriptionGrantBalanceDatabaseMatrix)$'
-
-      - name: Verify public site launch time on SQLite, MySQL and PostgreSQL
-        if: ${{ !cancelled() && steps.integration_checkout.outcome == 'success' && steps.integration_setup_go.outcome == 'success'  && (needs.scope.outputs.db_full == 'true' || (contains(needs.scope.outputs.db_packages, './controller'))) }}
-        run: go test -p 1 -count=1 -v ./controller -run '^TestGetStatusSiteStartedAtDatabaseMatrix$'
-
       - name: Verify channel priority transactions and local routing on SQLite, MySQL and PostgreSQL
         if: ${{ !cancelled() && steps.integration_checkout.outcome == 'success' && steps.integration_setup_go.outcome == 'success'  && (needs.scope.outputs.db_full == 'true' || (contains(needs.scope.outputs.db_packages, './controller') || contains(needs.scope.outputs.db_packages, './model'))) }}
         run: |
@@ -1161,7 +1306,7 @@ jobs:
           PY
 
       - name: Upload minimum MySQL raw request capacity evidence
-        if: always()
+        if: ${{ always() && steps.integration_mysql57.outcome != 'skipped' }}
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: raw-log-mysql57-${{ github.sha }}
@@ -1169,7 +1314,7 @@ jobs:
           if-no-files-found: warn
 
       - name: Stop minimum MySQL container
-        if: always()
+        if: ${{ always() && steps.integration_mysql57.outcome != 'skipped' }}
         run: |
           docker logs raw-log-mysql57 || true
           docker rm --force raw-log-mysql57 || true
@@ -1180,11 +1325,127 @@ jobs:
           CGO_ENABLED: '1'
         run: go test -race -p 1 -count=1 -v ./common ./service ./router -run 'TestRequestContentCapture|TestSystemTaskLogRetention|TestPersonalAccessTokenLogStorageScope'
 
-      - name: Check budget accounting and request log storage races
+  db_integration_auth_invitations:
+    name: DB integration 4/6 - auth, invitations and audit
+    needs: scope
+    if: ${{ !cancelled() && (github.event.action != 'closed' || github.event.pull_request.merged == true) && (needs.scope.result == 'failure' || needs.scope.outputs.run_db == 'true') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    env:
+      GOWORK: 'off'
+      CI_DIFF_BASE: ${{ needs.scope.outputs.diff_base }}
+      TEST_MYSQL_DSN: 'root:integration@tcp(127.0.0.1:3306)/relay_policy?charset=utf8mb4&parseTime=True&loc=Local'
+      TEST_POSTGRES_DSN: 'postgres://postgres:integration@127.0.0.1:5432/relay_policy?sslmode=disable'
+      TEST_CLICKHOUSE_DSN: 'clickhouse://default:integration@127.0.0.1:9000/relay_policy'
+      TEST_FIXED_MYSQL_DSN: 'root:integration@tcp(127.0.0.1:3306)/usage_reporting?charset=utf8mb4&parseTime=True&loc=Local'
+      TEST_FIXED_MYSQL_LOG_DSN: 'root:integration@tcp(127.0.0.1:3306)/usage_reporting_log?charset=utf8mb4&parseTime=True&loc=Local'
+      TEST_FIXED_POSTGRES_DSN: 'postgres://postgres:integration@127.0.0.1:5432/usage_reporting?sslmode=disable'
+      TEST_FIXED_POSTGRES_LOG_DSN: 'postgres://postgres:integration@127.0.0.1:5432/usage_reporting_log?sslmode=disable'
+      TEST_REDIS_ADDR: '127.0.0.1:6379'
+    services:
+      mysql:
+        image: mysql:8.4
+        env:
+          MYSQL_ROOT_PASSWORD: integration
+          MYSQL_DATABASE: relay_policy
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd="mysqladmin ping -h 127.0.0.1 -pintegration"
+          --health-interval=10s
+          --health-timeout=5s
+          --health-retries=12
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: integration
+          POSTGRES_DB: relay_policy
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready -U postgres -d relay_policy"
+          --health-interval=10s
+          --health-timeout=5s
+          --health-retries=12
+      redis:
+        image: redis:7.4
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd="redis-cli ping"
+          --health-interval=5s
+          --health-timeout=3s
+          --health-retries=12
+      clickhouse:
+        image: clickhouse/clickhouse-server:25.8
+        env:
+          CLICKHOUSE_DB: relay_policy
+          CLICKHOUSE_USER: default
+          CLICKHOUSE_PASSWORD: integration
+          CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT: '1'
+        ports:
+          - 9000:9000
+        options: >-
+          --health-cmd="clickhouse-client --user default --password integration --query 'SELECT 1'"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=12
+    steps:
+      - name: Require successful scope planning
+        if: ${{ needs.scope.result != 'success' }}
+        run: exit 1
+
+      - name: Checkout
+        id: integration_checkout
+        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          repository: ${{ github.event.pull_request.base.repo.full_name || github.repository }}
+          ref: ${{ github.sha }}
+
+      - name: Set up Go
+        id: integration_setup_go
+        uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: |
+            go.sum
+            relaykit/go.sum
+            tokenkit/go.sum
+
+      - name: Verify management operation migrations and durable audit delivery
+        if: ${{ !cancelled() && steps.integration_checkout.outcome == 'success' && steps.integration_setup_go.outcome == 'success'  && (needs.scope.outputs.db_full == 'true' || (contains(needs.scope.outputs.db_packages, './model'))) }}
+        run: >-
+          go test -p 1 -count=1 -v ./model
+          -run '^(TestManagementMutationOutboxDatabaseMatrix|TestConcurrentCodeBatchSubmitCollapsesToOneBatch|TestAuditOutboxReplayAfterLostAcknowledgement|TestAuditOutboxClickHouseDelivery|TestCodeOperationRecoveryRequiresAuthorization|TestCodeRequestDigestIsUnambiguous|TestCodeExportContractsAcrossDatabase|TestRecordManagementAuditFallsBackWithSameEventIdentity)$'
+
+      - name: Verify invitation registration and code replay on SQLite, MySQL and PostgreSQL
+        if: ${{ !cancelled() && steps.integration_checkout.outcome == 'success' && steps.integration_setup_go.outcome == 'success'  && (needs.scope.outputs.db_full == 'true' || (contains(needs.scope.outputs.db_packages, './controller'))) }}
+        run: |
+          for DIALECT in sqlite mysql postgres; do
+            TEST_SECURITY_DIALECT=$DIALECT go test -p 1 -count=1 -v ./controller -run 'TestInvitation|TestManagementCodeCreateReplaySurvivesExpiry|TestRedemptionBatch'
+          done
+
+      - name: Check invitation registration races
+        if: ${{ !cancelled() && steps.integration_checkout.outcome == 'success' && steps.integration_setup_go.outcome == 'success'  && (needs.scope.outputs.db_full == 'true' || (contains(needs.scope.outputs.db_packages, './controller'))) }}
+        env:
+          CGO_ENABLED: '1'
+        run: go test -race -p 1 -count=1 -v ./controller -run 'TestInvitationAtomicRegistration|TestInvitationAffiliate'
+
+      - name: Check management operation and audit delivery races
         if: ${{ !cancelled() && steps.integration_checkout.outcome == 'success' && steps.integration_setup_go.outcome == 'success'  && (needs.scope.outputs.db_full == 'true' || (contains(needs.scope.outputs.db_packages, './model'))) }}
         env:
           CGO_ENABLED: '1'
-        run: go test -race -p 1 -count=1 ./model -run 'TestChannelBudget|TestLogRequestDetail|TestLogRequestPayloadIsAStringDriverValue|TestUpdateOptionRequestContentCapacity'
+        run: >-
+          go test -race -p 1 -count=1 -v ./model
+          -run '^(TestManagementMutationOutboxDatabaseMatrix|TestConcurrentCodeBatchSubmitCollapsesToOneBatch|TestAuditOutboxReplayAfterLostAcknowledgement|TestCodeOperationRecoveryRequiresAuthorization)$'
+
+      - name: Verify option batch writes and management settings on SQLite, MySQL and PostgreSQL
+        if: ${{ !cancelled() && steps.integration_checkout.outcome == 'success' && steps.integration_setup_go.outcome == 'success'  && (needs.scope.outputs.db_full == 'true' || (contains(needs.scope.outputs.db_packages, './controller') || contains(needs.scope.outputs.db_packages, './model'))) }}
+        run: |
+          go test -p 1 -count=1 -v ./model -run 'TestUpdateOptionPersistsAcrossDialects|TestUpdateOptionRequestContentCapacity|TestUpdateOptionReportsWriteFailure|TestUpdateOptionsBulkIsAtomic|TestOrdinaryOptionsBatch|TestAnnouncement'
+          for DIALECT in sqlite mysql postgres; do
+            TEST_SECURITY_DIALECT=$DIALECT go test -p 1 -count=1 -v ./controller -run 'TestUpdateOptionRejectsNegativeClaudeDefaultMaxTokens|TestUpdateOptionRejectsInvalidGeminiSafetyThreshold|TestUpdateOptionsBatch|TestUpdateOptionAnnouncement'
+          done
 
       - name: Check panel critical rate-limit isolation races
         if: ${{ !cancelled() && steps.integration_checkout.outcome == 'success' && steps.integration_setup_go.outcome == 'success'  && (needs.scope.outputs.db_full == 'true' || (contains(needs.scope.outputs.db_packages, './middleware') || contains(needs.scope.outputs.db_packages, './router'))) }}
@@ -1259,6 +1520,100 @@ jobs:
           TEST_UPDATE_SOURCE_BUILD_REPOSITORY: ${{ github.repository }}
         run: go test -p 1 -count=1 -v -ldflags "-X 'github.com/QuantumNous/new-api/setting/system_setting.UpdateSourceBuildDefaultRepository=$TEST_UPDATE_SOURCE_BUILD_REPOSITORY'" ./setting/system_setting -run '^TestUpdateSourceRepositoryLinkedBuildDefault$'
 
+      - name: Verify API key rotation and custom keys on MySQL and PostgreSQL
+        if: ${{ !cancelled() && steps.integration_checkout.outcome == 'success' && steps.integration_setup_go.outcome == 'success'  && (needs.scope.outputs.db_full == 'true' || (contains(needs.scope.outputs.db_packages, './controller'))) }}
+        run: |
+          for DIALECT in mysql postgres; do
+            TEST_SECURITY_DIALECT=$DIALECT go test -p 1 -count=1 -v ./controller -run 'TestNormalizeCustomTokenKey|TestRotateTokenKey|TestAddToken.*CustomKey|TestTokenKeyUniquenessErrorsStayValueFree'
+          done
+
+  db_integration_routing_sessions:
+    name: DB integration 5/6 - routing and sessions
+    needs: scope
+    if: ${{ !cancelled() && (github.event.action != 'closed' || github.event.pull_request.merged == true) && (needs.scope.result == 'failure' || needs.scope.outputs.run_db == 'true') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    env:
+      GOWORK: 'off'
+      CI_DIFF_BASE: ${{ needs.scope.outputs.diff_base }}
+      TEST_MYSQL_DSN: 'root:integration@tcp(127.0.0.1:3306)/relay_policy?charset=utf8mb4&parseTime=True&loc=Local'
+      TEST_POSTGRES_DSN: 'postgres://postgres:integration@127.0.0.1:5432/relay_policy?sslmode=disable'
+      TEST_CLICKHOUSE_DSN: 'clickhouse://default:integration@127.0.0.1:9000/relay_policy'
+      TEST_FIXED_MYSQL_DSN: 'root:integration@tcp(127.0.0.1:3306)/usage_reporting?charset=utf8mb4&parseTime=True&loc=Local'
+      TEST_FIXED_MYSQL_LOG_DSN: 'root:integration@tcp(127.0.0.1:3306)/usage_reporting_log?charset=utf8mb4&parseTime=True&loc=Local'
+      TEST_FIXED_POSTGRES_DSN: 'postgres://postgres:integration@127.0.0.1:5432/usage_reporting?sslmode=disable'
+      TEST_FIXED_POSTGRES_LOG_DSN: 'postgres://postgres:integration@127.0.0.1:5432/usage_reporting_log?sslmode=disable'
+      TEST_REDIS_ADDR: '127.0.0.1:6379'
+    services:
+      mysql:
+        image: mysql:8.4
+        env:
+          MYSQL_ROOT_PASSWORD: integration
+          MYSQL_DATABASE: relay_policy
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd="mysqladmin ping -h 127.0.0.1 -pintegration"
+          --health-interval=10s
+          --health-timeout=5s
+          --health-retries=12
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: integration
+          POSTGRES_DB: relay_policy
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready -U postgres -d relay_policy"
+          --health-interval=10s
+          --health-timeout=5s
+          --health-retries=12
+      redis:
+        image: redis:7.4
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd="redis-cli ping"
+          --health-interval=5s
+          --health-timeout=3s
+          --health-retries=12
+      clickhouse:
+        image: clickhouse/clickhouse-server:25.8
+        env:
+          CLICKHOUSE_DB: relay_policy
+          CLICKHOUSE_USER: default
+          CLICKHOUSE_PASSWORD: integration
+          CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT: '1'
+        ports:
+          - 9000:9000
+        options: >-
+          --health-cmd="clickhouse-client --user default --password integration --query 'SELECT 1'"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=12
+    steps:
+      - name: Require successful scope planning
+        if: ${{ needs.scope.result != 'success' }}
+        run: exit 1
+
+      - name: Checkout
+        id: integration_checkout
+        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          repository: ${{ github.event.pull_request.base.repo.full_name || github.repository }}
+          ref: ${{ github.sha }}
+
+      - name: Set up Go
+        id: integration_setup_go
+        uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: |
+            go.sum
+            relaykit/go.sum
+            tokenkit/go.sum
+
       - name: Verify session admission, refresh recovery and login avatars on SQLite, MySQL and PostgreSQL
         if: ${{ !cancelled() && steps.integration_checkout.outcome == 'success' && steps.integration_setup_go.outcome == 'success'  && (needs.scope.outputs.db_full == 'true' || (contains(needs.scope.outputs.db_packages, './controller'))) }}
         run: |
@@ -1284,13 +1639,6 @@ jobs:
             fi
           done
 
-      - name: Verify API key rotation and custom keys on MySQL and PostgreSQL
-        if: ${{ !cancelled() && steps.integration_checkout.outcome == 'success' && steps.integration_setup_go.outcome == 'success'  && (needs.scope.outputs.db_full == 'true' || (contains(needs.scope.outputs.db_packages, './controller'))) }}
-        run: |
-          for DIALECT in mysql postgres; do
-            TEST_SECURITY_DIALECT=$DIALECT go test -p 1 -count=1 -v ./controller -run 'TestNormalizeCustomTokenKey|TestRotateTokenKey|TestAddToken.*CustomKey|TestTokenKeyUniquenessErrorsStayValueFree'
-          done
-
       - name: Verify per-turn goal routing and channel waiting on SQLite, MySQL and PostgreSQL
         if: ${{ !cancelled() && steps.integration_checkout.outcome == 'success' && steps.integration_setup_go.outcome == 'success'  && (needs.scope.outputs.db_full == 'true' || (contains(needs.scope.outputs.db_packages, './controller'))) }}
         run: |
@@ -1301,6 +1649,106 @@ jobs:
       - name: Verify independent Key pools on SQLite, MySQL, PostgreSQL and Redis
         if: ${{ !cancelled() && steps.integration_checkout.outcome == 'success' && steps.integration_setup_go.outcome == 'success'  && (needs.scope.outputs.db_full == 'true' || (contains(needs.scope.outputs.db_packages, './service'))) }}
         run: go test -p 1 -count=1 -v ./service -run '^TestChannelCapacity(Pools|PendingHotfix)DatabaseMatrix$'
+
+  db_integration_races:
+    name: DB integration 6/6 - concurrency and streaming races
+    needs: scope
+    if: ${{ !cancelled() && (github.event.action != 'closed' || github.event.pull_request.merged == true) && (needs.scope.result == 'failure' || needs.scope.outputs.run_db == 'true') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    env:
+      GOWORK: 'off'
+      CI_DIFF_BASE: ${{ needs.scope.outputs.diff_base }}
+      TEST_MYSQL_DSN: 'root:integration@tcp(127.0.0.1:3306)/relay_policy?charset=utf8mb4&parseTime=True&loc=Local'
+      TEST_POSTGRES_DSN: 'postgres://postgres:integration@127.0.0.1:5432/relay_policy?sslmode=disable'
+      TEST_CLICKHOUSE_DSN: 'clickhouse://default:integration@127.0.0.1:9000/relay_policy'
+      TEST_FIXED_MYSQL_DSN: 'root:integration@tcp(127.0.0.1:3306)/usage_reporting?charset=utf8mb4&parseTime=True&loc=Local'
+      TEST_FIXED_MYSQL_LOG_DSN: 'root:integration@tcp(127.0.0.1:3306)/usage_reporting_log?charset=utf8mb4&parseTime=True&loc=Local'
+      TEST_FIXED_POSTGRES_DSN: 'postgres://postgres:integration@127.0.0.1:5432/usage_reporting?sslmode=disable'
+      TEST_FIXED_POSTGRES_LOG_DSN: 'postgres://postgres:integration@127.0.0.1:5432/usage_reporting_log?sslmode=disable'
+      TEST_REDIS_ADDR: '127.0.0.1:6379'
+    services:
+      mysql:
+        image: mysql:8.4
+        env:
+          MYSQL_ROOT_PASSWORD: integration
+          MYSQL_DATABASE: relay_policy
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd="mysqladmin ping -h 127.0.0.1 -pintegration"
+          --health-interval=10s
+          --health-timeout=5s
+          --health-retries=12
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: integration
+          POSTGRES_DB: relay_policy
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready -U postgres -d relay_policy"
+          --health-interval=10s
+          --health-timeout=5s
+          --health-retries=12
+      redis:
+        image: redis:7.4
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd="redis-cli ping"
+          --health-interval=5s
+          --health-timeout=3s
+          --health-retries=12
+      clickhouse:
+        image: clickhouse/clickhouse-server:25.8
+        env:
+          CLICKHOUSE_DB: relay_policy
+          CLICKHOUSE_USER: default
+          CLICKHOUSE_PASSWORD: integration
+          CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT: '1'
+        ports:
+          - 9000:9000
+        options: >-
+          --health-cmd="clickhouse-client --user default --password integration --query 'SELECT 1'"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=12
+    steps:
+      - name: Require successful scope planning
+        if: ${{ needs.scope.result != 'success' }}
+        run: exit 1
+
+      - name: Checkout
+        id: integration_checkout
+        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          repository: ${{ github.event.pull_request.base.repo.full_name || github.repository }}
+          ref: ${{ github.sha }}
+
+      - name: Set up Go
+        id: integration_setup_go
+        uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: |
+            go.sum
+            relaykit/go.sum
+            tokenkit/go.sum
+
+      - name: Check account store, import and quota writeback races
+        if: ${{ !cancelled() && steps.integration_checkout.outcome == 'success' && steps.integration_setup_go.outcome == 'success' }}
+        env:
+          CGO_ENABLED: '1'
+        run: |
+          go test -race -p 1 -count=1 -v ./model ./service -run '^(TestAccount(StoreDatabaseMatrix|Data|Credential|ManagementView|Usage)|TestCodeBuddyCredential)'
+
+      - name: Check budget accounting and request log storage races
+        if: ${{ !cancelled() && steps.integration_checkout.outcome == 'success' && steps.integration_setup_go.outcome == 'success'  && (needs.scope.outputs.db_full == 'true' || (contains(needs.scope.outputs.db_packages, './model'))) }}
+        env:
+          CGO_ENABLED: '1'
+        run: go test -race -p 1 -count=1 ./model -run 'TestChannelBudget|TestLogRequestDetail|TestLogRequestPayloadIsAStringDriverValue|TestUpdateOptionRequestContentCapacity'
 
       - name: Check admission, waiting, streaming and timeout races
         if: ${{ !cancelled() && steps.integration_checkout.outcome == 'success' && steps.integration_setup_go.outcome == 'success'  && (needs.scope.outputs.db_full == 'true' || (contains(needs.scope.outputs.db_packages, './controller') || contains(needs.scope.outputs.db_packages, './relay/channel') || contains(needs.scope.outputs.db_packages, './relay/helper') || contains(needs.scope.outputs.db_packages, './service'))) }}
@@ -1320,6 +1768,30 @@ jobs:
           go test -race -p 1 -count=1 -v ./controller -run 'TestRelayErrorMonitorCapturePreservesDiagnosticOutcome|TestProcessChannelErrorUsesSnapshotWithoutLeakingChannelMetadata|TestRelayStreamErrorAfterKeepAlive|TestRealtimeUpstreamErrorProjection|TestResponsesWebSocketInitialUpstreamRejectionRefundsReservation|TestResponsesStreamOutcomesPreserveAccounting|TestResponsesWebSocketForwardsErrorForOtherResponseWithoutEndingRequest|TestResponsesEncryptedResume'
           go test -race -p 1 -count=1 -v ./relay/requestplugin -run 'TestReportResponses|TestReply|TestRealtime'
           go test -race -p 1 -count=1 -v ./router -run '^(TestAccessTokenRouteRulesCoverEveryDashboardRoute|TestMonitoringAndUsageVerificationRequireAuthorizedSessions)$'
+
+  relay_policy_integration:
+    name: Relay policy, request logs, and database integration
+    needs:
+      - scope
+      - db_integration_core
+      - db_integration_cpa_accounts
+      - db_integration_channels_usage
+      - db_integration_auth_invitations
+      - db_integration_routing_sessions
+      - db_integration_races
+    if: ${{ always() && !cancelled() && (github.event.action != 'closed' || github.event.pull_request.merged == true) && (needs.scope.result == 'failure' || needs.scope.outputs.run_db == 'true') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Require all database integration shards to succeed
+        run: |
+          test '${{ needs.scope.result }}' = success
+          test '${{ needs.db_integration_core.result }}' = success
+          test '${{ needs.db_integration_cpa_accounts.result }}' = success
+          test '${{ needs.db_integration_channels_usage.result }}' = success
+          test '${{ needs.db_integration_auth_invitations.result }}' = success
+          test '${{ needs.db_integration_routing_sessions.result }}' = success
+          test '${{ needs.db_integration_races.result }}' = success
 
   frontend:
     name: Frontend typecheck, test, and build
