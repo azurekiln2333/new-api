@@ -225,6 +225,36 @@ export function extractUsage(){return {seconds:2};}
 	}
 }
 
+func TestMidjourneyPreservesLocalValidation(t *testing.T) {
+	require.NoError(t, i18n.Init())
+	for _, tc := range []struct {
+		name, body, description string
+	}{
+		{name: "empty prompt", body: `{}`, description: "prompt_is_required"},
+		{name: "invalid JSON", body: `{`, description: "bind_request_body_failed"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			response := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(response)
+			c.Request = httptest.NewRequest(http.MethodPost, "/mj/submit/imagine", strings.NewReader(tc.body))
+			c.Request.Header.Set("Content-Type", "application/json")
+			c.Request.Header.Set("Accept-Language", i18n.LangEn)
+			common.SetContextKey(c, constant.ContextKeyUserSetting, dto.UserSetting{Language: i18n.LangEn})
+			t.Cleanup(func() { common.CleanupBodyStorage(c) })
+			RelayMidjourney(c)
+			assert.Equal(t, http.StatusBadRequest, response.Code)
+			var wire map[string]any
+			require.NoError(t, common.Unmarshal(response.Body.Bytes(), &wire))
+			assert.Equal(t, map[string]any{
+				"description": tc.description + " ",
+				"type":        "upstream_error",
+				"code":        float64(constant.MjRequestError),
+			}, wire)
+			assert.Zero(t, service.RequestPolicy(c).Attempts, "validation must fail before contacting upstream")
+		})
+	}
+}
+
 func TestMidjourneyReturnedErrorSanitizesProviderProse(t *testing.T) {
 	require.NoError(t, i18n.Init())
 	db, _ := newAuditTestDatabase(t, "sqlite", "")
