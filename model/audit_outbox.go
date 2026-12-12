@@ -137,7 +137,7 @@ func EnqueueAuditEventTx(tx *gorm.DB, draft AuditEventDraft, eventTime ...int64)
 	}
 	// The outbox row is durable storage: redact before encoding so no credential
 	// is ever persisted in the queue either.
-	redactAuditDraftSecrets(&draft)
+	redactAuditDraftSecrets(&draft, true)
 	if err := draft.encodeMetadata(); err != nil {
 		return "", err
 	}

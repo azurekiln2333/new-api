@@ -179,6 +179,7 @@ func snapshotAuditLog(c *gin.Context, entry AuditLog) (context.Context, AuditLog
 	if len(ua) > 512 {
 		entry.UserAgent = string(ua[:512])
 	}
+	trustAuditSnapshotReference(&entry)
 	return ctx, entry
 }
 

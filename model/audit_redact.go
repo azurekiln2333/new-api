@@ -2,10 +2,13 @@ package model
 
 import (
 	"bytes"
+	"crypto/hmac"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/QuantumNous/new-api/common"
@@ -70,6 +73,91 @@ func isAuditSecretKey(key string) bool {
 	return false
 }
 
+// isAuditSecretField exempts only non-credential identifiers and fixed public
+// error codes. token_ref requires separate source proof at its fixed slot.
+func isAuditSecretField(key string, value any) bool {
+	if !isAuditSecretKey(key) {
+		return false
+	}
+	if raw, ok := value.(json.RawMessage); ok {
+		decoded, err := decodeAuditRaw(raw)
+		if err != nil {
+			return true
+		}
+		value = decoded
+	}
+	switch normalizeAuditSecretKey(key) {
+	case "tokenid":
+		switch typed := value.(type) {
+		case int, int8, int16, int32, int64, uint, uint8, uint16, uint32, uint64, json.Number:
+			_, err := strconv.ParseUint(fmt.Sprint(typed), 10, 64)
+			return err != nil
+		case string:
+			_, err := strconv.ParseUint(typed, 10, 64)
+			return err != nil
+		}
+	case "code", "securityerrorcode":
+		text, ok := value.(string)
+		if !ok {
+			return true
+		}
+		switch text {
+		case "AUTH_INTERNAL_ERROR", "SECURITY_CONTEXT_INVALID", "SECURITY_ACTION_FORBIDDEN",
+			"SECURITY_VERIFICATION_FAILED", "SECURITY_VERIFICATION_LOCKED", "SECURITY_METHOD_UNAVAILABLE",
+			"SECURITY_VERIFICATION_FLOW_REQUIRED", "SECURITY_PROOF_INVALID", "SECURITY_PROOF_REQUIRED",
+			"SECURITY_PROOF_EXPIRED", "SECURITY_PROOF_SCOPE_MISMATCH", "SECURITY_PROOF_METHOD_MISMATCH",
+			"SECURITY_PROOF_CONSUMED", "SECURITY_PROOF_CONTEXT_MISMATCH":
+			return false
+		}
+	}
+	return true
+}
+
+func auditTokenReferenceMAC(slot, eventID, value string) string {
+	return common.GenerateHMACWithKey([]byte("audit-reference-v1:"+common.CryptoSecret), slot+"\x00"+eventID+"\x00"+value)
+}
+
+// auditReferenceValue recognizes only the server input marker, not a boolean
+// supplied alongside a credential. The input domain differs from stored proofs.
+func auditReferenceValue(value any) (string, bool) {
+	if typed, ok := value.(AuditTokenReference); ok {
+		return typed.value, typed.value != "" && ValidTokenFingerprint(typed.value)
+	}
+	if text, ok := value.(string); ok {
+		return text, false
+	}
+	raw, err := common.Marshal(value)
+	if err != nil {
+		return "", false
+	}
+	var text string
+	if common.Unmarshal(raw, &text) == nil {
+		return text, false
+	}
+	var marker map[string]string
+	if common.Unmarshal(raw, &marker) != nil || len(marker) != 2 {
+		return "", false
+	}
+	text = marker["$audit_token_ref"]
+	valid := text != "" && ValidTokenFingerprint(text) && hmac.Equal(
+		[]byte(marker["$audit_token_ref_mac"]), []byte(auditTokenReferenceMAC("input", "", text)))
+	return text, valid
+}
+
+// trustAuditSnapshotReference is called only for prepared server snapshots,
+// never by the generic storage redactor or a metadata decoder.
+func trustAuditSnapshotReference(entry *AuditLog) {
+	if entry.TokenRef == "" || !ValidTokenFingerprint(entry.TokenRef) {
+		return
+	}
+	proof := AuditReferenceProof{}
+	if entry.Other.ReferenceProof != nil {
+		proof = *entry.Other.ReferenceProof
+	}
+	proof.Top = auditTokenReferenceMAC("top", entry.EventId, entry.TokenRef)
+	entry.Other.ReferenceProof = &proof
+}
+
 // MaskCredential masks a bearer credential for display. Anything short enough to
 // be brute-forced or replayed is masked whole, so no prefix of a live secret is
 // ever stored.
@@ -95,7 +183,21 @@ func maskAuditInlineText(value string) string {
 			}
 			if index := strings.IndexAny(match, "=:"); index >= 0 {
 				key := strings.Trim(match[:index], " \t\r\n\"'")
-				if isAuditSecretKey(key) || normalizeAuditSecretKey(key) == "key" {
+				// Gin templates use /:name, not a credential assignment. This
+				// also preserves a template rendered into content or metadata.
+				if match[index] == ':' && strings.HasSuffix(key, "/") {
+					return match
+				}
+				text := strings.TrimSpace(match[index+1:])
+				if strings.HasPrefix(text, "\"") {
+					var decoded string
+					if err := common.UnmarshalJsonStr(text, &decoded); err == nil {
+						text = decoded
+					}
+				} else if len(text) >= 2 && text[0] == '\'' && text[len(text)-1] == '\'' {
+					text = text[1 : len(text)-1]
+				}
+				if isAuditSecretField(key, text) || normalizeAuditSecretKey(key) == "key" {
 					return match[:index+1] + auditSecretMask
 				}
 				return match
@@ -118,11 +220,49 @@ func RedactAuditSecrets(entry *AuditLog) {
 	if entry == nil {
 		return
 	}
+	// Only the dedicated server snapshot and fixed operation slot may retain
+	// fingerprints. Temporarily detach proven slots before generic traversal;
+	// nested/raw/inline occurrences still follow the credential rules.
+	topRef, operationRef := "", ""
+	proof := entry.Other.ReferenceProof
+	if proof != nil && entry.TokenRef != "" && ValidTokenFingerprint(entry.TokenRef) &&
+		hmac.Equal([]byte(proof.Top), []byte(auditTokenReferenceMAC("top", entry.EventId, entry.TokenRef))) {
+		topRef, entry.TokenRef = entry.TokenRef, ""
+	}
+	if entry.Other.Op != nil {
+		value, exists := entry.Other.Op.Params["token_ref"]
+		if exists {
+			ref, marked := auditReferenceValue(value)
+			validProof := proof != nil && ref != "" && ValidTokenFingerprint(ref) &&
+				hmac.Equal([]byte(proof.Operation), []byte(auditTokenReferenceMAC("operation", entry.EventId, ref)))
+			if marked || validProof {
+				operationRef = ref
+				op := *entry.Other.Op
+				op.Params = maps.Clone(op.Params)
+				delete(op.Params, "token_ref")
+				entry.Other.Op = &op
+			}
+		}
+	}
+	entry.Other.ReferenceProof = nil
 	// Collect the credential values the caller put under sensitive keys before any
 	// masking runs. A handler that renders one of those values into content, a
 	// user agent, or a differently named parameter is a leak channel that key
 	// matching alone cannot see, so the same value is removed everywhere.
-	knownSecrets := collectAuditSecretValues(entry.Other.Op, entry.Other.RootInfo, entry.Other.AuditInfo)
+	knownSecrets := collectAuditSecretValues(entry.Other.Op, entry.Other.RootInfo, entry.Other.AuditInfo, AuditFields{"token_ref": entry.TokenRef})
+	// A value explicitly supplied as a credential elsewhere must not be restored
+	// through a proven slot after generic redaction removed it.
+	if slices.Contains(knownSecrets, topRef) {
+		topRef = ""
+		entry.TokenRef = auditSecretMask
+	}
+	if slices.Contains(knownSecrets, operationRef) {
+		operationRef = ""
+		entry.Other.Op.Params["token_ref"] = auditSecretMask
+	}
+	if entry.TokenRef != "" {
+		entry.TokenRef = auditSecretMask
+	}
 
 	entry.CredentialMasked = MaskCredential(entry.CredentialMasked)
 	entry.UserAgent = maskAuditInlineText(entry.UserAgent)
@@ -162,6 +302,18 @@ func RedactAuditSecrets(entry *AuditLog) {
 		entry.UserAgent = strings.ReplaceAll(entry.UserAgent, secret, auditSecretMask)
 	}
 	maskAuditKnownSecretValues(entry, knownSecrets)
+	if topRef != "" || operationRef != "" {
+		proof := &AuditReferenceProof{}
+		if topRef != "" {
+			entry.TokenRef = topRef
+			proof.Top = auditTokenReferenceMAC("top", entry.EventId, topRef)
+		}
+		if operationRef != "" {
+			entry.Other.Op.Params["token_ref"] = operationRef
+			proof.Operation = auditTokenReferenceMAC("operation", entry.EventId, operationRef)
+		}
+		entry.Other.ReferenceProof = proof
+	}
 }
 
 // auditSecretPlaceholderValues are metadata values that appear throughout an
@@ -204,17 +356,17 @@ func collectAuditSecretValues(sources ...any) []string {
 					case "before", "after":
 						collect(item, sensitive || !valid || secret, depth+1)
 					default:
-						collect(item, sensitive || isAuditSecretKey(key), depth+1)
+						collect(item, sensitive || isAuditSecretField(key, item), depth+1)
 					}
 				}
 				return
 			}
 			for key, item := range typed {
-				collect(item, sensitive || isAuditSecretKey(key), depth+1)
+				collect(item, sensitive || isAuditSecretField(key, item), depth+1)
 			}
 		case map[string]string:
 			for key, item := range typed {
-				if sensitive || isAuditSecretKey(key) {
+				if sensitive || isAuditSecretField(key, item) {
 					collect(item, true, depth+1)
 				}
 			}
@@ -426,18 +578,18 @@ func maskAuditContentSecrets(content string, value any, sensitive bool, depth in
 				case "before", "after":
 					content = maskAuditContentSecrets(content, item, sensitive || !valid || secret, depth+1)
 				default:
-					content = maskAuditContentSecrets(content, item, sensitive || isAuditSecretKey(key), depth+1)
+					content = maskAuditContentSecrets(content, item, sensitive || isAuditSecretField(key, item), depth+1)
 				}
 			}
 			return content
 		}
 		for key, item := range typed {
-			content = maskAuditContentSecrets(content, item, sensitive || isAuditSecretKey(key), depth+1)
+			content = maskAuditContentSecrets(content, item, sensitive || isAuditSecretField(key, item), depth+1)
 		}
 		return content
 	case map[string]string:
 		for key, item := range typed {
-			content = maskAuditContentSecrets(content, item, sensitive || isAuditSecretKey(key), depth+1)
+			content = maskAuditContentSecrets(content, item, sensitive || isAuditSecretField(key, item), depth+1)
 		}
 		return content
 	case []any:
@@ -470,7 +622,7 @@ func redactAuditStringMap(values map[string]string) map[string]string {
 	}
 	redacted := make(map[string]string, len(values))
 	for key, value := range values {
-		if isAuditSecretKey(key) {
+		if isAuditSecretField(key, value) {
 			redacted[key] = auditSecretMask
 			continue
 		}
@@ -488,7 +640,7 @@ func redactAuditFields(fields AuditFields, depth int) AuditFields {
 	}
 	redacted := make(AuditFields, len(fields))
 	for key, value := range fields {
-		if isAuditSecretKey(key) {
+		if isAuditSecretField(key, value) {
 			redacted[key] = auditSecretMask
 			continue
 		}
@@ -509,6 +661,24 @@ func auditSettingsDiffFields(fields AuditFields) (AuditFields, bool) {
 	if (!hasBefore && !hasAfter) || (!hasKey && !hasSecret) {
 		return nil, false
 	}
+	// Legacy option diffs hold setting-name maps under before/after and a
+	// changed_fields list, not one typed key/secret/value tuple. Treat their
+	// field names as names and redact each map value by its setting name.
+	if !hasSecret && fields["changed_fields"] != nil {
+		var names []string
+		encoded, err := common.Marshal(fields["changed_fields"])
+		legacy := err == nil && common.Unmarshal(encoded, &names) == nil
+		for _, key := range []string{"before", "after"} {
+			if value, exists := fields[key]; exists {
+				var values map[string]json.RawMessage
+				encoded, err := common.Marshal(value)
+				legacy = legacy && err == nil && common.Unmarshal(encoded, &values) == nil && values != nil
+			}
+		}
+		if legacy {
+			return nil, false
+		}
+	}
 	decoded := make(AuditFields, len(fields))
 	valid := true
 	for key, value := range fields {
@@ -526,7 +696,7 @@ func auditSettingsDiffFields(fields AuditFields) (AuditFields, bool) {
 	secret, secretOK := decoded["secret"].(bool)
 	valid = valid && nameOK && strings.TrimSpace(settingName) != "" && secretOK
 	for _, key := range []string{"before", "after"} {
-		if value, exists := decoded[key]; exists {
+		if value, exists := decoded[key]; exists && value != nil {
 			_, textOK := value.(string)
 			valid = valid && textOK
 		}
@@ -556,14 +726,16 @@ func redactAuditSettingsDiffEntry(fields AuditFields, depth int) (AuditFields, b
 		case "before", "after":
 			if !valid || secret {
 				redacted[key] = auditSecretMask
-				if valid && value == "" {
+				if valid && value == nil {
+					redacted[key] = nil
+				} else if valid && value == "" {
 					redacted[key] = ""
 				}
 				continue
 			}
 			redacted[key] = redactAuditValue(value, depth+1)
 		default:
-			if isAuditSecretKey(key) {
+			if isAuditSecretField(key, value) {
 				redacted[key] = auditSecretMask
 				continue
 			}
@@ -665,7 +837,7 @@ func decodeAuditRaw(raw []byte) (any, error) {
 // redactAuditDraftSecrets applies the same field-level redaction to a queued
 // audit draft. The outbox row is durable storage, so a credential that reached a
 // draft must be masked before the row is written, not only on delivery.
-func redactAuditDraftSecrets(draft *AuditEventDraft) {
+func redactAuditDraftSecrets(draft *AuditEventDraft, serverSnapshot ...bool) {
 	if draft == nil {
 		return
 	}
@@ -714,13 +886,17 @@ func redactAuditDraftSecrets(draft *AuditEventDraft) {
 			entry.Other.Op = &AuditOperation{Action: draft.Action, Params: params}
 		}
 	}
+	if len(serverSnapshot) > 0 && serverSnapshot[0] {
+		trustAuditSnapshotReference(&entry)
+	}
 	RedactAuditSecrets(&entry)
+	draft.TokenRef = entry.TokenRef
 	draft.UserAgent = entry.UserAgent
 	draft.Route = entry.Route
 	draft.Content = entry.Content
 	draft.CredentialMasked = entry.CredentialMasked
 	draft.ActorEmail = entry.ActorEmail
-	if draft.Other != nil {
+	if draft.Other != nil || entry.Other.ReferenceProof != nil {
 		draft.Other = &entry.Other
 		// The next encodeMetadata call overwrites ParamsJson with the safe
 		// envelope. Discard any previous encoded copy in the meantime.
