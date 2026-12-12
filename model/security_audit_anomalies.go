@@ -127,8 +127,8 @@ func securityAuditNewIPLogins(ctx context.Context, visible func() *gorm.DB, star
 		}
 		userID := entry.UserId
 		items = append(items, SecurityAuditAnomaly{
-			ID:    "new_ip_login:" + entry.EventId,
-			Kind:  SecurityAuditAnomalyNewIPLogin, Severity: severity,
+			ID:   "new_ip_login:" + entry.EventId,
+			Kind: SecurityAuditAnomalyNewIPLogin, Severity: severity,
 			FirstSeen: entry.CreatedAt, LastSeen: entry.CreatedAt, Count: 1,
 			Subject: "user:" + entry.Username, Username: entry.Username, ActorUserID: &userID, IP: entry.Ip,
 			Summary: "Sign-in from an address this account never used in the previous 30 days",
@@ -181,8 +181,8 @@ func securityAuditTokenNewIPs(ctx context.Context, visible func() *gorm.DB, star
 		}
 		userID := entry.UserId
 		items = append(items, SecurityAuditAnomaly{
-			ID:    "token_new_ip:" + entry.EventId,
-			Kind:  SecurityAuditAnomalyTokenNewIP, Severity: SecurityAuditAnomalySeverityMedium,
+			ID:   "token_new_ip:" + entry.EventId,
+			Kind: SecurityAuditAnomalyTokenNewIP, Severity: SecurityAuditAnomalySeverityMedium,
 			FirstSeen: entry.CreatedAt, LastSeen: entry.CreatedAt, Count: 1,
 			Subject: "token:" + entry.TokenRef[:min(12, len(entry.TokenRef))], Username: entry.Username,
 			ActorUserID: &userID, IP: entry.Ip,
@@ -211,8 +211,8 @@ func securityAuditForbiddenBursts(ctx context.Context, visible func() *gorm.DB, 
 			continue
 		}
 		items = append(items, SecurityAuditAnomaly{
-			ID:    "admin_403_burst:" + burst.IP + ":" + strconv.FormatInt(burst.WindowStart, 10),
-			Kind:  SecurityAuditAnomalyAdminForbidden, Severity: SecurityAuditAnomalySeverityHigh,
+			ID:   "admin_403_burst:" + burst.IP + ":" + strconv.FormatInt(burst.WindowStart, 10),
+			Kind: SecurityAuditAnomalyAdminForbidden, Severity: SecurityAuditAnomalySeverityHigh,
 			FirstSeen: burst.WindowStart, LastSeen: burst.WindowEnd, Count: burst.Count,
 			Subject: "ip:" + burst.IP, IP: burst.IP,
 			Summary: "Repeated rejected credentials or permissions from one address",
@@ -265,12 +265,12 @@ func securityAuditRequestErrorBursts(ctx context.Context, viewerRole int, start,
 		return nil, nil
 	}
 	type group struct {
-		Code      string
-		Category  string
-		Count     int64
-		FirstSeen int64
-		LastSeen  int64
-		EventIDs  []string
+		Code       string
+		Category   string
+		Count      int64
+		FirstSeen  int64
+		LastSeen   int64
+		EventIDs   []string
 		RequestIDs []string
 	}
 	groups := map[string]*group{}
@@ -335,7 +335,7 @@ func securityAuditRequestErrorBursts(ctx context.Context, viewerRole int, start,
 			severity = SecurityAuditAnomalySeverityLow
 		}
 		items = append(items, SecurityAuditAnomaly{
-			ID:    kind + ":" + entry.Code, Kind: kind, Severity: severity,
+			ID: kind + ":" + entry.Code, Kind: kind, Severity: severity,
 			FirstSeen: entry.FirstSeen, LastSeen: entry.LastSeen, Count: entry.Count,
 			Subject: "code:" + entry.Code, Summary: summary, Status: SecurityAuditAnomalyStatusOpen,
 			EvidenceEventIDs: entry.EventIDs, RequestIDs: entry.RequestIDs,

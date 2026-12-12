@@ -532,12 +532,12 @@ func TestSecurityAuditHistoricalProjectionAndAuthenticationChanges(t *testing.T)
 			}
 		})
 	}
-	
+
 	t.Run("current and legacy settings diff", func(t *testing.T) {
 		router, _, credential := securityAuditFixture(t)
 		for _, tc := range []struct {
 			eventID string
-			params model.AuditFields
+			params  model.AuditFields
 		}{
 			{"legacy-diff", model.AuditFields{"changed_fields": []string{"max_limit"}, "before": map[string]any{"max_limit": json.Number("9007199254740993")}, "after": map[string]any{"max_limit": json.Number("9007199254740995")}}},
 			{"current-diff", model.AuditFields{"changed_settings": []map[string]any{{"key": "max_limit", "before": "9007199254740993", "after": "9007199254740995", "secret": false}, {"key": "proxy_key", "before": "old-secret-canary", "after": "new-secret-canary", "secret": true}}}},
@@ -556,8 +556,13 @@ func TestSecurityAuditHistoricalProjectionAndAuthenticationChanges(t *testing.T)
 			var large map[string]any
 			for _, change := range changes {
 				value := change.(map[string]any)
-				if value["key"] == "max_limit" { large = value }
-				if value["key"] == "proxy_key" { assert.Nil(t, value["before"]); assert.Nil(t, value["after"]) }
+				if value["key"] == "max_limit" {
+					large = value
+				}
+				if value["key"] == "proxy_key" {
+					assert.Nil(t, value["before"])
+					assert.Nil(t, value["after"])
+				}
 			}
 			require.NotNil(t, large)
 			assert.Equal(t, "9007199254740993", large["before"])
@@ -571,7 +576,9 @@ func TestSecurityAuditDiagnosticBurstsRespectViewer(t *testing.T) {
 	for i := range 6 {
 		requestID := common.NewRequestId()
 		role := common.RoleRootUser
-		if i == 0 { role = common.RoleAdminUser }
+		if i == 0 {
+			role = common.RoleAdminUser
+		}
 		seedSecurityAuditLog(t, model.AuditLog{EventId: fmt.Sprintf("diagnostic-%d", i), ActorRole: role, Category: model.AuditCategoryAccessToken, RequestId: requestID, CreatedAt: common.GetTimestamp() - 60})
 		_, err := model.RecordRequestErrorMonitor(context.Background(), model.DB, model.RequestErrorMonitorInput{Correlation: fmt.Sprintf("mon-%032d", i+700), RequestID: requestID, Category: "rate_limit", Code: "rate_limit", StatusCode: http.StatusTooManyRequests, Protocol: "openai", Phase: "ingress"})
 		require.NoError(t, err)

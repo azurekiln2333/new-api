@@ -30,10 +30,10 @@ const (
 	SecurityAuditOverviewWindowSeconds int64 = 7 * 24 * 60 * 60
 	SecurityAuditMaxPageSize                 = 100
 
-	securityAuditEventScanLimit     = 5000
-	securityAuditBurstMinimum       = 3
-	securityAuditEvidenceLimit      = 20
-	securityAuditTopIPLimit         = 10
+	securityAuditEventScanLimit = 5000
+	securityAuditBurstMinimum   = 3
+	securityAuditEvidenceLimit  = 20
+	securityAuditTopIPLimit     = 10
 )
 
 // SecurityAuditReservedCheckpointEventID is the reserved chain checkpoint row of
@@ -270,7 +270,7 @@ type SecurityAuditOverview struct {
 	FailedLogins   int64                        `json:"failed_logins"`
 	TopIPs         []SecurityAuditIPCount       `json:"top_ips"`
 	RecentHighRisk []SecurityAuditEventView     `json:"recent_high_risk"`
-	Coverage       SecurityAuditCoverage         `json:"coverage"`
+	Coverage       SecurityAuditCoverage        `json:"coverage"`
 }
 
 func securityAuditHighRisk(query *gorm.DB) *gorm.DB {

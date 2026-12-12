@@ -106,7 +106,7 @@ func revokeStaleUserSessionsForKey(store *gorm.DB, fingerprint, nodeName string,
 			return err
 		}
 		if err := tx.Clauses(clause.OnConflict{
-			Columns: []clause.Column{{Name: "node_name"}},
+			Columns:   []clause.Column{{Name: "node_name"}},
 			DoUpdates: clause.AssignmentColumns([]string{"session_signing_key", "last_seen_at"}),
 		}).Create(&SystemInstance{
 			NodeName: nodeName, SessionSigningKey: fingerprint, StartedAt: common.StartTime,

@@ -588,8 +588,8 @@ func openSessionSigningKeyDatabase(t *testing.T, test sessionSigningKeyDatabase)
 			adminSQL, err := admin.DB()
 			require.NoError(t, err)
 			t.Cleanup(func() { require.NoError(t, adminSQL.Close()) })
-			require.NoError(t, admin.Exec("CREATE DATABASE " + name).Error)
-			t.Cleanup(func() { require.NoError(t, admin.Exec("DROP DATABASE " + name).Error) })
+			require.NoError(t, admin.Exec("CREATE DATABASE "+name).Error)
+			t.Cleanup(func() { require.NoError(t, admin.Exec("DROP DATABASE "+name).Error) })
 			config.DBName = name
 			driver = mysql.Open(config.FormatDSN())
 		} else {
@@ -601,8 +601,8 @@ func openSessionSigningKeyDatabase(t *testing.T, test sessionSigningKeyDatabase)
 			adminSQL, err := admin.DB()
 			require.NoError(t, err)
 			t.Cleanup(func() { require.NoError(t, adminSQL.Close()) })
-			require.NoError(t, admin.Exec("CREATE SCHEMA " + name).Error)
-			t.Cleanup(func() { require.NoError(t, admin.Exec("DROP SCHEMA " + name + " CASCADE").Error) })
+			require.NoError(t, admin.Exec("CREATE SCHEMA "+name).Error)
+			t.Cleanup(func() { require.NoError(t, admin.Exec("DROP SCHEMA "+name+" CASCADE").Error) })
 			config.RuntimeParams["search_path"] = name
 			config.DefaultQueryExecMode = pgx.QueryExecModeSimpleProtocol
 			connection := stdlib.OpenDB(*config)
@@ -645,7 +645,7 @@ func resetSessionSigningKeyTables(t *testing.T, db *gorm.DB, upgrade bool) func(
 		require.False(t, db.Migrator().HasColumn(&legacySigningKeySystemInstance{}, "session_signing_key"))
 		now := common.GetTimestamp()
 		require.NoError(t, db.Create(&legacySigningKeySystemInstance{
-			NodeName: "d8-legacy-reporter", Info: "legacy instance metadata", LastSeenAt: now-SystemInstanceStaleAfterSeconds-1,
+			NodeName: "d8-legacy-reporter", Info: "legacy instance metadata", LastSeenAt: now - SystemInstanceStaleAfterSeconds - 1,
 		}).Error)
 		legacy := legacyUserSessionWithoutSigningKey{
 			SID: "d8-legacy", UserID: 2202, Version: 1, UserAuthVersion: 1,

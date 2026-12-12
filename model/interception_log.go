@@ -70,17 +70,17 @@ type InterceptionQuery struct {
 	Now        int64
 	Kind       string
 	// Category exactly matches one request-plugin finding category.
-	Category   string
+	Category string
 	// Source is a case-insensitive substring of the stored instance, plugin or
 	// stage identity. No request content or invented source label is searched.
-	Source     string
-	Username   string
-	ModelName  string
-	RequestID  string
-	StartAt    int64
-	EndAt      int64
-	Page       int
-	PageSize   int
+	Source    string
+	Username  string
+	ModelName string
+	RequestID string
+	StartAt   int64
+	EndAt     int64
+	Page      int
+	PageSize  int
 }
 
 // InterceptionEntry is one intercepted request. MatchCount and Categories come
@@ -103,8 +103,8 @@ type InterceptionEntry struct {
 }
 
 type InterceptionPage struct {
-	Items    []InterceptionEntry `json:"items"`
-	Counts   map[string]int64    `json:"counts"`
+	Items  []InterceptionEntry `json:"items"`
+	Counts map[string]int64    `json:"counts"`
 	// Total is the number of interception entries the filters matched across the
 	// whole scan window, not the number on this page.
 	Total    int64 `json:"total"`
@@ -121,14 +121,14 @@ type InterceptionPage struct {
 // interceptionStep is the administrator step shape this projection reads. Only
 // the fields C5 needs are decoded.
 type interceptionStep struct {
-	Instance string `json:"instance"`
-	Name     string `json:"name"`
-	Plugin   string `json:"plugin"`
-	Stage    string `json:"stage"`
-	Action   string `json:"action"`
+	Instance  string `json:"instance"`
+	Name      string `json:"name"`
+	Plugin    string `json:"plugin"`
+	Stage     string `json:"stage"`
+	Action    string `json:"action"`
 	HitAction string `json:"hit_action"`
-	RuleID   string `json:"rule"`
-	Findings []struct {
+	RuleID    string `json:"rule"`
+	Findings  []struct {
 		Rule     string `json:"rule"`
 		Category string `json:"category"`
 		Count    int    `json:"count"`
