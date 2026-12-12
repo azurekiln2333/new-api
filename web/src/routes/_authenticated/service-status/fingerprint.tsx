@@ -32,7 +32,7 @@ export const Route = createFileRoute(
     if (!auth.user || auth.user.role < ROLE.ADMIN) {
       throw redirect({ to: '/403' })
     }
-    if (!isSidebarModuleEnabled('console', 'service-status')) {
+    if (!isSidebarModuleEnabled('service-status', 'fingerprint')) {
       throw redirect({ to: '/dashboard' })
     }
   },
