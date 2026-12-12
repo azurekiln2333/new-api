@@ -70,6 +70,24 @@ const CLAUDE_MODEL_FIELDS = [
   { key: 'opusModel', labelKey: 'Opus Model' },
 ]
 
+const PRESET_TARGET_PREFIX = 'preset:'
+
+// Preset IDs are array positions, so a configured recipient is identified by
+// its name and URL instead. Decode that identity for display after Chats drops
+// the recipient while this dialog stays open.
+function presetRecipientName(value: string): string {
+  if (!value.startsWith(PRESET_TARGET_PREFIX)) return ''
+  try {
+    const encoded = value.slice(PRESET_TARGET_PREFIX.length)
+    const parsed: unknown = JSON.parse(encoded)
+    if (!Array.isArray(parsed)) return ''
+    const [name] = parsed
+    return typeof name === 'string' ? name : ''
+  } catch {
+    return ''
+  }
+}
+
 export function CCSwitchDialog(props: Props) {
   const userId = useAuthStore((state) => state.auth.user?.id)
   const sessionId = useAuthStore((state) => state.auth.session?.sid)
@@ -111,7 +129,7 @@ function KeyImportDialog(
       ...item,
       // Preset IDs are array positions. Keep the chosen recipient stable when
       // Chats is reordered or refreshed while this credential dialog is open.
-      value: `preset:${JSON.stringify([item.name, item.url])}`,
+      value: `${PRESET_TARGET_PREFIX}${JSON.stringify([item.name, item.url])}`,
     }))
   const preset = importPresets.find((item) => item.value === target)
   const isCCSwitch = target === 'cc-switch'
@@ -127,12 +145,27 @@ function KeyImportDialog(
       : []),
   ]
   const targetOptions = [
-    { value: 'cc-switch', label: t('CC Switch') },
+    { value: 'cc-switch', label: t('CC Switch'), disabled: false },
     ...importPresets.map((item) => ({
       value: item.value,
       label: item.name,
+      disabled: false,
     })),
   ]
+  // A recipient removed from Chats stays selected but not selectable. Base UI
+  // falls back to the initial option when the selected one disappears, which
+  // would silently send this Key to CC Switch instead of the recipient shown.
+  // Keeping it mounted holds the selection; Import stays disabled because no
+  // configured preset matches the retained identity anymore.
+  if (!isCCSwitch && !preset) {
+    targetOptions.push({
+      value: target,
+      label: presetRecipientName(target),
+      disabled: true,
+    })
+  }
+  const selectedTargetLabel =
+    targetOptions.find((option) => option.value === target)?.label ?? ''
   const appOptions = Object.entries(CC_SWITCH_APPS).map(([value, config]) => ({
     value,
     label: t(config.label),
@@ -274,16 +307,27 @@ function KeyImportDialog(
           <Label htmlFor='key-import-target'>{t('Import target')}</Label>
           <Select
             items={targetOptions}
-            value={isCCSwitch || preset ? target : null}
-            onValueChange={(value) => value !== null && setTarget(value)}
+            value={target}
+            onValueChange={(value) => {
+              if (value === null) return
+              const option = targetOptions.find(
+                (candidate) => candidate.value === value
+              )
+              if (!option || option.disabled) return
+              setTarget(value)
+            }}
           >
             <SelectTrigger id='key-import-target' className='w-full'>
-              <SelectValue />
+              <SelectValue>{selectedTargetLabel}</SelectValue>
             </SelectTrigger>
             <SelectContent alignItemWithTrigger={false}>
               <SelectGroup>
                 {targetOptions.map((option) => (
-                  <SelectItem key={option.value} value={option.value}>
+                  <SelectItem
+                    key={option.value}
+                    value={option.value}
+                    disabled={option.disabled}
+                  >
                     {option.label}
                   </SelectItem>
                 ))}
