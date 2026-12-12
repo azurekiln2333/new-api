@@ -220,6 +220,82 @@ func TestAccountManagementMaskedCRUDImportExportAndLogs(t *testing.T) {
 	assert.Contains(t, string(encoded), "account.export")
 }
 
+func TestAccountManagementCredentialReplacementKeepsOldEchoesWriteOnly(t *testing.T) {
+	router, identity, token := accountManagementFixture(t)
+	for _, action := range []string{"replace", "clear", "rotate"} {
+		t.Run(action, func(t *testing.T) {
+			account, err := model.CreateAccount(t.Context(), model.AccountInput{
+				Name: common.GetPointer("credential synthetic-retired-secret echo"), Notes: common.GetPointer("keep synthetic-retired-secret note"), Platform: common.GetPointer("anthropic"), Type: common.GetPointer("oauth"),
+				Credentials: map[string]common.RawMessage{"access_token": common.RawMessage(`"synthetic-retired-secret"`), "nested": common.RawMessage(`{"duplicate":"synthetic-retired-secret"}`)},
+				Extra: map[string]common.RawMessage{"echo": common.RawMessage(`"synthetic-retired-secret"`), "nested": common.RawMessage(`{"synthetic-retired-secret":["prefix synthetic-retired-secret suffix",9007199254740993]}`), "retained": common.RawMessage(`{"enabled":false,"value":0}`)},
+			})
+			require.NoError(t, err)
+			require.NoError(t, model.DB.Model(account).Updates(map[string]any{"error_message": "old synthetic-retired-secret error", "temp_unschedulable_reason": "keep synthetic-retired-secret reason"}).Error)
+			input := map[string]any{"credentials": map[string]any{"access_token": "synthetic-new-secret", "nested": map[string]string{"duplicate": "synthetic-new-secret"}}}
+			if action == "clear" {
+				input = map[string]any{"clear_credentials": []string{"access_token", "nested"}}
+			}
+			proof := accountManagementProof(t, identity, "update", []int{account.Id})
+			path := fmt.Sprintf("/api/account/%d", account.Id)
+			var response *httptest.ResponseRecorder
+			if action == "rotate" {
+				_, err = model.CompareAndSwapAccountCredentials(t.Context(), account, map[string]common.RawMessage{"access_token": common.RawMessage(`"synthetic-new-secret"`)})
+				require.NoError(t, err)
+				response = accountManagementRequest(t, router, http.MethodGet, path, token, "", nil)
+			} else {
+				response = accountManagementRequest(t, router, http.MethodPut, path, token, proof, input)
+			}
+			require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+			for _, body := range []string{response.Body.String(), accountManagementRequest(t, router, http.MethodGet, path, token, "", nil).Body.String(), accountManagementRequest(t, router, http.MethodGet, "/api/account/", token, "", nil).Body.String()} {
+				assert.NotContains(t, body, "synthetic-retired-secret")
+				assert.NotContains(t, body, "synthetic-new-secret")
+				assert.Contains(t, body, "9007199254740993")
+			}
+			stored, err := model.GetAccount(t.Context(), account.Id)
+			require.NoError(t, err)
+			assert.Equal(t, "credential [redacted] echo", stored.Name)
+			assert.Equal(t, "keep [redacted] note", stored.Notes)
+			assert.Equal(t, "old [redacted] error", stored.ErrorMessage)
+			assert.Equal(t, "keep [redacted] reason", stored.TempUnschedulableReason)
+			var extra map[string]common.RawMessage
+			require.NoError(t, common.UnmarshalJsonStr(stored.Extra, &extra))
+			assert.JSONEq(t, `{"enabled":false,"value":0}`, string(extra["retained"]))
+		})
+	}
+}
+
+func TestAccountCredentialMultipartLimitIncludesTrailingBody(t *testing.T) {
+	router, identity, token := accountManagementFixture(t)
+	var body bytes.Buffer
+	writer := multipart.NewWriter(&body)
+	part, err := writer.CreateFormFile("files", "valid.json")
+	require.NoError(t, err)
+	_, err = part.Write([]byte(`{"type":"codex","access_token":"synthetic-oversized-body-secret"}`))
+	require.NoError(t, err)
+	require.NoError(t, writer.Close())
+	payload := append(body.Bytes(), bytes.Repeat([]byte{'x'}, 32<<20)...)
+	for _, chunked := range []bool{false, true} {
+		t.Run(strconv.FormatBool(chunked), func(t *testing.T) {
+			proof := accountManagementProof(t, identity, "import-credentials", []int{})
+			request := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/account/import/credentials?source=cliproxy-auth-files", bytes.NewReader(payload))
+			if chunked {
+				request.ContentLength = -1
+			}
+			request.Header.Set("Content-Type", writer.FormDataContentType())
+			request.Header.Set("Authorization", "Bearer "+token)
+			request.Header.Set("New-Api-User", strconv.Itoa(identity.UserID))
+			request.Header.Set("X-Security-Proof", proof)
+			response := httptest.NewRecorder()
+			router.ServeHTTP(response, request)
+			assert.Equal(t, http.StatusRequestEntityTooLarge, response.Code, response.Body.String())
+			assert.NotContains(t, response.Body.String(), "synthetic-oversized-body-secret")
+			var count int64
+			require.NoError(t, model.DB.Model(&model.Account{}).Count(&count).Error)
+			assert.Zero(t, count)
+		})
+	}
+}
+
 func TestAccountManagementHandlersRequireLiveRootSession(t *testing.T) {
 	_, identity, _ := accountManagementFixture(t)
 	_, err := model.RevokeUserSession(identity.UserID, identity.SessionID, "account-handler-revocation")
