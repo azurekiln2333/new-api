@@ -41,8 +41,17 @@ var requestContentCapacityPublicationMutex sync.Mutex
 func AllOption() ([]*Option, error) {
 	var options []*Option
 	var err error
-	err = DB.Find(&options).Error
-	return options, err
+	err = DB.Not(map[string]any{"key": proxyMihomoOptionKeys}).Find(&options).Error
+	if err != nil {
+		return nil, err
+	}
+	public := options[:0]
+	for _, option := range options {
+		if !IsProxyMihomoOption(option.Key) {
+			public = append(public, option)
+		}
+	}
+	return public, nil
 }
 
 func InitOptionMap() {
@@ -304,6 +313,9 @@ func validateOptionValue(key string, value string) error {
 }
 
 func validateOptionValueWithUpdates(key string, value string, updates map[string]string) error {
+	if IsProxyMihomoOption(key) {
+		return ErrProxyInvalid
+	}
 	if IsCPAOption(key) || key == requestPolicyRetryDefaultsMigrationKey || key == blockedWordsPresetMigrationKey || IsLoginVerificationUserOption(key) {
 		return common.NewMessage("Invalid parameters")
 	}
@@ -460,7 +472,7 @@ func UpdateOption(key string, value string) error {
 	// upsert updates only the value column on a primary-key conflict; its
 	// collated row identity is verified before the transaction may commit.
 	if err := DB.Transaction(func(tx *gorm.DB) error {
-		if err := writeNonCPAOption(tx, key, value); err != nil {
+		if err := writeNonProxyMihomoOption(tx, Option{Key: key, Value: value}); err != nil {
 			return err
 		}
 		return bumpSyncTopic(tx, SyncTopicOptions)
@@ -517,7 +529,7 @@ func UpdateOptionsBulk(values map[string]string) error {
 		for k, v := range values {
 			// Same portable checked upsert as UpdateOption: a failed write aborts
 			// the transaction instead of being silently ignored.
-			if err := writeNonCPAOption(tx, k, v); err != nil {
+			if err := writeNonProxyMihomoOption(tx, Option{Key: k, Value: v}); err != nil {
 				return err
 			}
 		}
@@ -586,7 +598,7 @@ func UpdateOrdinaryOptionsBatch(ctx context.Context, options []Option, audit Aud
 	// may expose their bound values.
 	if err := DB.WithContext(ctx).Session(&gorm.Session{Logger: logger.Discard}).Transaction(func(tx *gorm.DB) error {
 		for _, option := range options {
-			if err := writeNonCPAOption(tx, option.Key, option.Value); err != nil {
+			if err := writeNonProxyMihomoOption(tx, option); err != nil {
 				return &OptionUpdateError{Key: option.Key, Err: err}
 			}
 		}
@@ -711,6 +723,10 @@ func updateOptionMap(key string, value string) error {
 }
 
 func updateOptionMapLocked(key string, value string) (err error) {
+	if IsProxyMihomoOption(key) {
+		delete(common.OptionMap, key)
+		return nil
+	}
 	if IsCPAOption(key) || key == retiredThemeOptionKey || key == legacyAccessTokenRetireAtKey {
 		delete(common.OptionMap, key)
 		return nil
