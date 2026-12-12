@@ -1,6 +1,6 @@
 # Implement — account management parent (dispatch plan for root)
 
-The children are planned: each has `prd.md`, `design.md` and `implement.md`. Root dispatches each child to a Pi as Pis free up, with the brief = `pi-rules.md` + the child's three files + the parent `prd.md` + the research file. Root does not wait for user approval. Root asks the user only for the two open decisions below, when the child reaches them.
+The children are planned: each has `prd.md`, `design.md` and `implement.md`. Root dispatches each child to a Pi as Pis free up, with the brief = `pi-rules.md` + the child's three files + the parent `prd.md` + the research file. Root does not wait for user approval. The remaining user decision is production CPA force-model-prefix when child 5 reaches it.
 
 | Order | Child | Can start | Pi |
 |---|---|---|---|
@@ -15,7 +15,7 @@ Merge order: child 1 → 2 → 3 → 4 → 5. Each merge triggers a release. Bat
 Shared contract owned by child 1: `common/secret_box.go` (`SealSecret`/`OpenSecret`, requires stable `CRYPTO_SECRET`). Children 2–5 and `12-10-site-model-moderation` import it and never re-implement it.
 
 Open decisions (ask the user once, when reached; work continues meanwhile):
-- Child 4: platforms beyond Claude and Codex (default: none).
+- Child 4 ships Claude and Codex; approved platform expansion, quota-paused scheduling, admin log attribution and per-channel bindings overrides/shared wide dialog are queued in P2 under `12-12-sub2api-pool-platforms-and-antiban`. They do not expand the current PR #104 acceptance.
 - Child 5: turning on `routing.force-model-prefix` on production CPA (binding works without it, but exclusivity does not).
 
 Navigation (default, no question needed): Admin → Accounts and Admin → Proxies, root only, after Channels.
@@ -63,3 +63,31 @@ Production precondition: the server must have a stable `CRYPTO_SECRET` (or `SESS
 - Child 4 PR #104: f26dbb438 failed with undefined AccountCredentialRefresher in run 48855631732/backend 150232725126. Hosted test formatting was pushed as bd098cbc3, then the three RELEASED refresh/selection files as 032c3623c. Run 48860309147 has passed root/module vet and builds; backend tests and real three-engine/Redis/race gates are still running. Static review found a pre-dispatch failure retaining an unused refresh intent; pW owns the exact-owner CAS cleanup regression and fix. R42 formal implementation is still pJ/p4-owned.
 - pS rotated at 03:43:19 to session 01a266a1-a5ee-76a8-809b-67c97ffa4be6. pT checkpoint/session were preserved and it rotated at 03:53:19 to 01a266aa-cc40-700e-a0c1-c86f540a6974. Both resumed the full original brief plus checkpoint on sol/max, preserving all work. pW's next two-hour deadline is 04:13:10; root has requested its checkpoint. pX session 01a26690-88f4-7183-84ff-64ed851623cb continues R45; the audit report is not released and must not be committed as final.
 - Four herdr state waits are active. No new account-line PR has merged or released. Child1 follow-up-v2 and final merge remain pJ-owned; frontend/wiring and child5 retain the original dependency gates. No local product command has run.
+
+## Hosted review checkpoint — 2026-12-12 04:50 +08:00
+
+- Child 2 PR #102: the five released Tx/probe/fallback/Clash files matched their hashes and passed independent static review, then were pushed as 11ef5181a after the existing b55d479b5 actual missing-symbol red. The real three-engine service fixture is 7711e1f33. Optional mihomo tests followed as 876bff8fa; model/service implementation is still pS WIP. Run 48871827373 is queued.
+- Child 3 PR #101: security tests 4b0a50106 actually failed in run 48867813046/backend 150275994122 for unknown outcomes, implicit keep-alive replay, peer cache invalidation and ordinary option isolation. The source-bound hosted test/probe formatter patch is 685b9d4cc; four released fixes are 83313a100. Independent review closes three defects in source and identifies an additional empty-namespace first-insert MySQL alias denial-of-service case; pT adds a regression before its fix. The earlier minimum-MySQL startup failure was registry bearer-token HTTP504, not a product test result. Run 48872585626 is queued.
+- Child 4 PR #104: b051a3555 failed as intended in run 48866342907/backend 150270766374 for coordinator_error and administrative_disable before token dispatch. Exact released cleanup source was pushed as 3a46ef497. Lifecycle tests 371ff057a cover same-token resealing, setup-token final-hour use and full 24000-byte public credentials; 88f529767 adds successful rotation preservation across in-flight metadata reseals while refusing a different intent owner. Implementation remains pW WIP; the credential budget requires p2 official source. Fresh pX review also confirms the outer error-recovery path must compare token identity, not envelope inequality.
+- pW rotated at 04:16:27 to 01a266bf-fd11-71d6-8f93-ef98c862b128; pX began fresh PR104 review at 04:17:52 in 01a266c1-465c-7183-84ff-64ee91f1acdf. R45 was released and copied unchanged into takeover research/single-source-audit.md, committed as d91f8d9ca and reported to pN. Its findings remain report-only. Current monitor/checkpoints and logs live in the external reset directory; no old sessions are read.
+- Child1 formal follow-up 66c8ecf88 exists, but its numeric projection correction and internal intent budget are still pJ/p2-owned pending official SHAs. R42 tests progressed to 23d3b1a60; production remains unreleased. All four owned Pis are working with active herdr waits. No account PR is merged or released; remaining UI, relay wiring, final reviews and release tracking retain the original order.
+
+## Hosted review checkpoint — 2026-12-12 06:00 +08:00
+
+- Child1 formal 3d2a3e1bf is integrated into all three branches. The new actual failure in PR #101 run 48881520845/backend 150324068504 demonstrates that redacting different metadata keys to the same name loses a safe value; pJ/p2 owns its correction. Internal refresh-intent budget tests are official eba891312; implementation and R42 still require their owners' formal SHAs.
+- Child2 PR #102 aea2d75e8 contains the expanded mihomo recovery/authentication regressions. Prior run 48879205530/backend 150316150844 records missing implementation symbols; six mihomo/model source paths remain pS WIP. Root downloaded the source-bound format artifact. Root routes, frontend, Playwright and remaining proxy integration are unfinished.
+- Child3 PR #101 dd04ecdbc applies the empty-namespace guard after actual MySQL failures in run 48875984441/job 150304876571. Quoted ordering and publication fixture repairs are 76a5a5056; its model package passes, while the legacy Passkey failure callback and child1 projection collision still fail. Tests 225f15b56 add all five routes' negative-role matrix, provider-envelope isolation and final-display redaction. The corresponding service-only source is released and awaits actual test failure before push.
+- Child4 PR #104 183f927a3 adds pre-dispatch reseal regressions after lifecycle tests 504756d54. Released refresh source-v2 hash 297B1DA5F715CE9FF9656408D042E0C76DFAA59248844D2E0BF052AACDA28576 passed independent static review; run 48880943139 must establish the red baseline. Claude OAuth adaptor tests are released separately; implementation continues. Real three-engine/Redis/race acceptance and relay wiring remain incomplete.
+- pS and pT resumed new sol/max sessions at 05:24 and 05:26. pW reached the 80-turn rotation limit and is checkpointing for reset; pX continues its fresh PR #101 review. No account-line PR has merged or released. Approved P2 platform expansion and bindings UI remain queued; only production CPA force-model-prefix still needs a user decision when child5 reaches it.
+
+## Priority change (user, 2026-12-12)
+
+User: "就单凭证的导入导出优先做完 再来加路由调用 CPA的还有所有凭证的先做完导入导出 做完前后端我支持管理了我支持看额度了再来加路由".
+
+Phase 1 ships first and alone: credential management only, with no relay use.
+1. Backend: #97 account store, #104 credential refresh, #101 CPA settings/credentials and #102 proxies. Fix the red checks and merge.
+2. Frontend Accounts page (root only): list, search/filter, create/edit/delete, batch actions, details, and import/export, plus a CPA source tab, quota/usage bars and Playwright.
+3. Import/export for every credential source: sub2api `DataPayload` export, CPA auth files (Phase 0 of `12-12-sub2api-pool-platforms-and-antiban`), single-credential JSON import/export, and the *2api credential imports from `12-12-multi-2api-credentials-and-cnb-org`. Import and display come first; their OAuth login flows come later.
+4. Quota display for each source that exposes one: Claude 5h/7d, Codex primary/secondary windows, CPA credentials, CNB credit and WorkBuddy credit.
+
+Phase 2 starts only after phase 1 is released and the user has used it: the account-pool channel (`12-10-account-pool-channel`), CPA channel binding (`12-10-cpa-channel-binding`), per-channel account priority/weight, low-quota auto-disable and the R52 log account column. Routing work in progress is paused and kept on its branch, not deleted.

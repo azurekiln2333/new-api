@@ -974,39 +974,47 @@ describe('ChannelDetailsDrawer', () => {
     expect(within(concurrency).queryByText('0 / 8')).not.toBeInTheDocument()
   })
 
-  it('labels an overdue concurrency count stale without reporting a failed refresh', async () => {
-    mockDetailApi(usageWithModels)
-    renderDrawer({
-      channel,
-      concurrency: {
-        entriesById: {
-          7: {
-            id: 7,
-            current: 5,
-            limit: 8,
-            scope: 'cluster',
-            sample_time: 1_700_000_000_000,
+  it.each([
+    { current: 5, limit: 8, label: '5 / 8' },
+    { current: 4, limit: null, label: '4 / ∞' },
+    { current: null, limit: 8, label: 'Unavailable' },
+  ])(
+    'an overdue $label reading keeps warning colour and an accessible name without inline Stale',
+    async ({ current, limit, label }) => {
+      mockDetailApi(usageWithModels)
+      renderDrawer({
+        channel,
+        concurrency: {
+          entriesById: {
+            7: {
+              id: 7,
+              current,
+              limit,
+              scope: 'cluster',
+              sample_time: 1_700_000_000_000,
+            },
           },
+          isPending: false,
+          stale: true,
+          refreshFailed: false,
         },
-        isPending: false,
-        stale: true,
-        refreshFailed: false,
-      },
-    })
+      })
 
-    const concurrency = await screen.findByRole('region', {
-      name: 'Concurrency',
-    })
-    expect(
-      concurrency.querySelector('[data-concurrency-current]')?.textContent
-    ).toContain('5')
-    expect(within(concurrency).getByText('Stale')).toBeVisible()
-    expect(
-      within(concurrency).queryByText(
-        'Last known sample; the latest refresh failed'
-      )
-    ).not.toBeInTheDocument()
-  })
+      const concurrency = await screen.findByRole('region', {
+        name: 'Concurrency',
+      })
+      const reading = within(concurrency).getByLabelText(`${label}: Stale`)
+      expect(reading).toHaveTextContent(label)
+      expect(reading).toHaveClass('text-warning')
+      expect(reading).toHaveAttribute('title', 'Stale')
+      expect(within(concurrency).queryByText('Stale')).not.toBeInTheDocument()
+      expect(
+        within(concurrency).queryByText(
+          'Last known sample; the latest refresh failed'
+        )
+      ).not.toBeInTheDocument()
+    }
+  )
 
   it('lists every channel group with the models it reaches', async () => {
     mockDetailApi(usageWithModels)
