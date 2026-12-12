@@ -262,7 +262,7 @@ func TestSystemTaskLogRetentionRequestCapacity(t *testing.T) {
 	require.NoError(t, db.Model(&model.LogRequestDetail{}).Count(&contents).Error)
 	require.NoError(t, db.Model(&model.Log{}).Count(&logs).Error)
 	assert.Zero(t, contents, "day retention still runs after disabling capacity")
-	assert.EqualValues(t, 2, logs, "both retention triggers preserve the diagnostic log rows")
+	assert.EqualValues(t, 3, logs, "both retention triggers preserve the two diagnostic rows and the new-turn log")
 }
 
 func TestSystemTaskLogRetentionStopsWhenUsageStatisticsAreNotReady(t *testing.T) {
