@@ -3591,7 +3591,9 @@ it.each(['sibling completes', 'cancel running round'] as const)(
       expect(await screen.findByText('sibling completed')).toBeVisible()
     }
     await waitFor(() =>
-      expect(screen.queryByRole('button', { name: /^cancel$/i })).not.toBeInTheDocument()
+      expect(
+        screen.queryByRole('button', { name: /^cancel$/i })
+      ).not.toBeInTheDocument()
     )
     expect(startChannelFingerprint).toHaveBeenCalledTimes(1)
     expect(submitChannelFingerprintReply).toHaveBeenCalledTimes(1)
