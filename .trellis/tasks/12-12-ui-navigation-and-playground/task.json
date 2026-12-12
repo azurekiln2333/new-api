@@ -1,0 +1,37 @@
+{
+  "id": "ui-navigation-and-playground",
+  "name": "ui-navigation-and-playground",
+  "title": "UI: Sidebar navigation cleanup, log tabs removal, and Playground UX",
+  "description": "Hide duplicate Access configuration entry, promote Service status to top-level flat group, remove redundant Drawing/Task Logs top tabs, and polish Playground creation toolbar, per-project new chat, zip export+import, and web-search active feedback",
+  "status": "planning",
+  "dev_type": "frontend",
+  "scope": "web",
+  "package": "web",
+  "priority": "P2",
+  "creator": "lcy",
+  "assignee": "lcy",
+  "createdAt": "2026-12-12",
+  "completedAt": null,
+  "branch": "feat/ui-nav-playground-20261212",
+  "base_branch": "main",
+  "worktree_path": null,
+  "commit": null,
+  "pr_url": null,
+  "subtasks": [],
+  "children": [],
+  "parent": null,
+  "relatedFiles": [
+    "web/src/hooks/use-sidebar-data.ts",
+    "web/src/hooks/__tests__/sidebar-config.test.tsx",
+    "web/src/features/usage-logs/index.tsx",
+    "web/src/features/playground/components/conversations/conversation-panel.tsx",
+    "web/src/features/playground/components/conversations/conversation-list.tsx",
+    "web/src/features/playground/hooks/use-playground-state.ts",
+    "web/src/features/playground/lib/conversation/session-export.ts",
+    "web/src/features/playground/components/input/playground-input-tools.tsx"
+  ],
+  "notes": "Category: UI (frontend-only). Queued for Team 3 (wAC:pY) after current PRs merge; must not delay P0 12-08-long-context-cpu.",
+  "meta": {
+    "category": "ui"
+  }
+}
