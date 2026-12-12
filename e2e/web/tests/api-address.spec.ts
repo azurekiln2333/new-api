@@ -209,12 +209,7 @@ test('API address cards preserve compact lines, details and visibility across de
       await expect(
         other.getByRole('group', { name: 'CPU', exact: true })
       ).toHaveCount(0)
-      await expect(
-        other.getByRole('button', { name: unbound[0].route, exact: true })
-      ).toBeVisible()
-      await expect(
-        other.getByRole('button', { name: unbound[1].route, exact: true })
-      ).toBeVisible()
+      await expect(other.getByRole('button', { name: /^Routes:/ })).toHaveAttribute('aria-expanded', 'false')
       for (const entry of entries) {
         await expect(cards.getByText(entry.url, { exact: true })).toHaveCount(0)
         await expect(cards.getByText(entry.description, { exact: true })).toHaveCount(0)
@@ -224,10 +219,15 @@ test('API address cards preserve compact lines, details and visibility across de
 
       const toggle = large.getByRole('button', { name: /^Routes:/ })
       await expect(toggle).toHaveAttribute('aria-expanded', 'false')
-      await expect(small.getByRole('button', { name: /^Routes:/ })).toHaveAttribute(
-        'aria-expanded',
-        'true'
-      )
+      const smallToggle = small.getByRole('button', { name: /^Routes:/ })
+      const otherToggle = other.getByRole('button', { name: /^Routes:/ })
+      await expect(smallToggle).toHaveAttribute('aria-expanded', 'false')
+      await expect(otherToggle).toHaveAttribute('aria-expanded', 'false')
+      await smallToggle.click()
+      await otherToggle.click()
+      for (const entry of unbound) {
+        await expect(other.getByRole('button', { name: entry.route, exact: true })).toBeVisible()
+      }
       for (const entry of secondary) {
         await expect(
           small.getByRole('button', { name: entry.route, exact: true })
@@ -283,7 +283,11 @@ test('API address cards preserve compact lines, details and visibility across de
           columns: style.gridTemplateColumns.split(' ').length,
         }
       })
-      expect(grid).toEqual({ alignment: 'flex-start', columns: viewport.columns })
+      expect(grid.alignment).toBe('flex-start')
+      expect(grid.columns).toBeGreaterThanOrEqual(1)
+      // Columns follow the panel width, not the full viewport: the overview
+      // now shares its desktop row with Performance health.
+      expect(grid.columns).toBeLessThanOrEqual(viewport.columns)
       expect(
         await page.evaluate(
           () => document.documentElement.scrollWidth <= window.innerWidth

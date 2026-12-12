@@ -45,6 +45,7 @@ const storageKey = 'dashboard_overview_setup_guide_expanded'
 let client: QueryClient
 let keyLookupError: Error | null
 let quotaData: QuotaDataItem[]
+let apiInfoEnabled: boolean
 
 beforeEach(() => {
   window.localStorage.clear()
@@ -62,6 +63,7 @@ beforeEach(() => {
   })
   keyLookupError = null
   quotaData = []
+  apiInfoEnabled = false
   vi.spyOn(api, 'get').mockImplementation(async (url) => {
     switch (url) {
       case '/api/token/?p=1&size=10':
@@ -78,7 +80,7 @@ beforeEach(() => {
         return {
           data: {
             data: {
-              api_info_enabled: false,
+              api_info_enabled: apiInfoEnabled,
               announcements_enabled: false,
               faq_enabled: false,
               uptime_kuma_enabled: false,
@@ -89,6 +91,12 @@ beforeEach(() => {
         return { data: { success: true, data: ['gpt-4o-mini'] } }
       case '/api/data/self':
         return { data: { success: true, data: quotaData } }
+      case '/api/perf-metrics/summary':
+        return { data: { success: true, data: { models: [] } } }
+      case '/api/status/instances':
+        return { data: { success: true, data: { instances: [] } } }
+      case '/api/data/site-summary':
+        return { data: { success: false, message: 'Summary not configured in this fixture' } }
       default:
         throw new Error(`Unexpected dashboard request: ${url}`)
     }
@@ -248,6 +256,35 @@ describe('overview setup guide', () => {
       screen.queryByRole('button', { name: 'Setup guide' })
     ).not.toBeInTheDocument()
   })
+})
+
+describe('overview service panel layout', () => {
+  it.each([true, false])(
+    'keeps health and API info in one responsive row with a full-width single panel when API info is %s',
+    async (showApiInfo) => {
+      apiInfoEnabled = showApiInfo
+      useAuthStore.getState().auth.setUser({
+        id: 1,
+        username: 'root',
+        role: 100,
+      })
+      await renderOverview()
+      const health = await screen.findByRole('region', { name: 'Performance health' })
+      const healthItem = health.parentElement
+      const row = healthItem?.parentElement
+      expect(row).toHaveClass('grid', 'grid-cols-1')
+      if (showApiInfo) {
+        const routes = screen.getByRole('region', { name: 'API Info' })
+        expect(routes.parentElement?.parentElement).toBe(row)
+        expect(row).toHaveClass('lg:grid-cols-2')
+        expect(healthItem).not.toHaveClass('lg:col-span-2')
+        expect(routes.parentElement).not.toHaveClass('lg:col-span-2')
+      } else {
+        expect(screen.queryByRole('region', { name: 'API Info' })).not.toBeInTheDocument()
+        expect(row).not.toHaveClass('lg:grid-cols-2')
+      }
+    }
+  )
 })
 
 describe('overview usage summary', () => {

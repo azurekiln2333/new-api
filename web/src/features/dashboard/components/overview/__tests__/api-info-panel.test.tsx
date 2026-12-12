@@ -23,6 +23,7 @@ import {
 } from '@tanstack/react-query'
 import {
   cleanup,
+  fireEvent,
   render,
   screen,
   waitFor,
@@ -117,6 +118,18 @@ function renderPanel() {
   )
 }
 
+async function renderExpandedPanel(pendingSummary = false) {
+  const view = renderPanel()
+  await screen.findAllByRole('article')
+  if (!pendingSummary) {
+    await waitFor(() => expect(client.isFetching()).toBe(0))
+  }
+  for (const toggle of screen.getAllByRole('button', { name: /^Routes:/ })) {
+    if (toggle.getAttribute('aria-expanded') !== 'true') fireEvent.click(toggle)
+  }
+  return view
+}
+
 describe('ApiInfoPanel', () => {
   it('groups instance lines and collects unbound entries in one compact Other card', async () => {
     const user = userEvent.setup()
@@ -154,7 +167,7 @@ describe('ApiInfoPanel', () => {
         { ...apiInfoEntries[1], id: 4, route: 'Another unbound' },
       ]
     )
-    renderPanel()
+    await renderExpandedPanel()
 
     expect(await screen.findByText('12%')).toBeVisible()
     const cards = screen.getAllByRole('article')
@@ -165,8 +178,8 @@ describe('ApiInfoPanel', () => {
     expect(cards[0].parentElement).toHaveClass(
       'grid-cols-1',
       'items-start',
-      'md:grid-cols-2',
-      'xl:grid-cols-3'
+      '@xl/api-info:grid-cols-2',
+      '@4xl/api-info:grid-cols-3'
     )
     const grouped = within(cards[0])
     expect(grouped.queryByText(apiInfoEntries[0].url)).not.toBeInTheDocument()
@@ -217,9 +230,9 @@ describe('ApiInfoPanel', () => {
     expect(detail.getByText('12%')).toBeVisible()
   })
 
-  it('starts only cards with more than three lines collapsed and toggles each card independently', async () => {
+  it('starts every instance and Other route list collapsed with a count and toggles each card independently', async () => {
     const user = userEvent.setup()
-    const entries = Array.from({ length: 7 }, (_, index) => ({
+    const entries = Array.from({ length: 8 }, (_, index) => ({
       ...apiInfoEntries[0],
       id: index + 1,
       route: `Line ${index + 1}`,
@@ -268,6 +281,11 @@ describe('ApiInfoPanel', () => {
     const small = within(
       screen.getByRole('article', { name: 'Three-line instance' })
     )
+    const other = within(screen.getByRole('article', { name: 'Other' }))
+    const otherToggle = other.getByRole('button', { name: /^Routes:/ })
+    expect(otherToggle).toHaveAttribute('aria-expanded', 'false')
+    expect(otherToggle).toHaveTextContent('Routes (1)')
+    expect(other.queryByRole('button', { name: entries[7].route })).not.toBeInTheDocument()
     const toggle = large.getByRole('button', { name: /^Routes:/ })
     expect(toggle).toHaveAttribute('aria-expanded', 'false')
     expect(toggle).toHaveAttribute('aria-label', 'Routes: Expand')
@@ -277,9 +295,16 @@ describe('ApiInfoPanel', () => {
     expect(large.getByRole('group', { name: 'CPU' })).toHaveTextContent('12%')
     expect(small.getByRole('button', { name: /^Routes:/ })).toHaveAttribute(
       'aria-expanded',
-      'true'
+      'false'
     )
-    for (const entry of entries.slice(4)) {
+    expect(toggle).toHaveTextContent('Routes (4)')
+    const smallToggle = small.getByRole('button', { name: /^Routes:/ })
+    expect(smallToggle).toHaveTextContent('Routes (3)')
+    for (const entry of entries.slice(4, 7)) {
+      expect(small.queryByRole('button', { name: entry.route })).not.toBeInTheDocument()
+    }
+    await user.click(smallToggle)
+    for (const entry of entries.slice(4, 7)) {
       expect(small.getByRole('button', { name: entry.route })).toBeVisible()
     }
 
@@ -310,7 +335,7 @@ describe('ApiInfoPanel', () => {
     mockStatusAndInstances({ instances: [] }, false, [
       { ...apiInfoEntries[0], route },
     ])
-    renderPanel()
+    await renderExpandedPanel()
 
     const card = await screen.findByRole('article', { name: 'Other' })
     const line = within(card).getByRole('group', { name: route })
@@ -368,7 +393,7 @@ describe('ApiInfoPanel', () => {
       false,
       entries
     )
-    renderPanel()
+    await renderExpandedPanel()
 
     const card = await screen.findByRole('article', { name: 'Edge instance' })
     for (const label of ['CPU', 'Memory', 'Storage']) {
@@ -409,7 +434,7 @@ describe('ApiInfoPanel', () => {
         },
       ],
     })
-    renderPanel()
+    await renderExpandedPanel()
     expect(await screen.findByText('12%')).toBeVisible()
     await user.click(screen.getByRole('button', { name: 'CN2 GIA' }))
     const dialog = await screen.findByRole('dialog', { name: 'CN2 GIA' })
@@ -459,7 +484,7 @@ describe('ApiInfoPanel', () => {
   it('closes removed details when public addresses change', async () => {
     const user = userEvent.setup()
     mockStatusAndInstances({ instances: [] })
-    renderPanel()
+    await renderExpandedPanel()
     await user.click(await screen.findByRole('button', { name: 'CN2 GIA' }))
     expect(await screen.findByRole('dialog', { name: 'CN2 GIA' })).toBeVisible()
 
@@ -490,7 +515,7 @@ describe('ApiInfoPanel', () => {
     // primary content and their controls stay usable.
     mockStatusAndInstances([], true)
 
-    renderPanel()
+    await renderExpandedPanel(true)
 
     expect(await screen.findByText('CN2 GIA')).toBeVisible()
     expect(screen.getByText('Backup')).toBeVisible()
@@ -526,7 +551,7 @@ describe('ApiInfoPanel', () => {
       monitoring: 'unknown',
     })
 
-    renderPanel()
+    await renderExpandedPanel()
 
     const card = await screen.findByRole('article', { name: 'Other' })
     expect(
@@ -586,7 +611,7 @@ describe('ApiInfoPanel', () => {
         ]
       )
 
-      renderPanel()
+      await renderExpandedPanel()
 
       expect(await screen.findByText('12%')).toBeVisible()
       const card = within(screen.getByRole('article', { name: 'Other' }))
@@ -654,7 +679,7 @@ describe('ApiInfoPanel', () => {
       [apiInfoEntries[0], { ...apiInfoEntries[1], url: apiInfoEntries[0].url }]
     )
 
-    renderPanel()
+    await renderExpandedPanel()
 
     expect(await screen.findByText('12%')).toBeVisible()
     const first = within(screen.getByRole('article', { name: 'CN2 GIA' }))
@@ -706,7 +731,7 @@ describe('ApiInfoPanel', () => {
       monitoring: 'enabled',
     })
 
-    renderPanel()
+    await renderExpandedPanel()
 
     const card = within(await screen.findByRole('article', { name: 'Other' }))
     await user.click(card.getByRole('button', { name: 'CN2 GIA' }))
@@ -744,7 +769,7 @@ describe('ApiInfoPanel', () => {
       monitoring: 'unknown',
     })
 
-    renderPanel()
+    await renderExpandedPanel()
 
     const card = await screen.findByRole('article', { name: 'CN2 GIA' })
     for (const label of ['CPU', 'Memory', 'Storage']) {
@@ -753,6 +778,7 @@ describe('ApiInfoPanel', () => {
     }
     expect(within(card).getByText('Monitoring unknown')).toBeVisible()
     expect(within(card).getAllByText('Unknown')).toHaveLength(4)
+    expect(card).not.toHaveClass('border-destructive/40')
     expect(within(card).queryByText('Online')).not.toBeInTheDocument()
     expect(within(card).queryByText('Offline')).not.toBeInTheDocument()
     expect(within(card).queryByText('0%')).not.toBeInTheDocument()
@@ -796,7 +822,7 @@ describe('ApiInfoPanel', () => {
       monitoring: 'enabled',
     })
 
-    renderPanel()
+    await renderExpandedPanel()
 
     expect(await screen.findByText('12.3%')).toBeVisible()
     expect(screen.getByText('34%')).toBeVisible()
@@ -859,7 +885,7 @@ describe('ApiInfoPanel', () => {
       monitoring: 'enabled',
     })
 
-    renderPanel()
+    await renderExpandedPanel()
 
     expect(await screen.findByText('0%')).toBeVisible()
     await user.click(screen.getByRole('button', { name: 'CN2 GIA' }))
@@ -893,7 +919,7 @@ describe('ApiInfoPanel', () => {
       monitoring: 'enabled',
     })
 
-    renderPanel()
+    await renderExpandedPanel()
 
     // The resource summary can finish after the initial status list. Wait for
     // that replacement render before capturing a button to focus.
@@ -903,8 +929,7 @@ describe('ApiInfoPanel', () => {
     expect(trigger).toHaveAttribute('title', 'View details')
     expect(trigger).toHaveClass('min-w-0', 'flex-1')
     expect(within(trigger).getByText('CN2 GIA')).toHaveClass('truncate')
-    await user.tab()
-    await user.tab()
+    trigger.focus()
     expect(trigger).toHaveFocus()
     await user.keyboard('{Enter}')
 
@@ -935,7 +960,7 @@ describe('ApiInfoPanel', () => {
       .spyOn(globalThis, 'fetch')
       .mockResolvedValue({} as Response)
     const external = vi.spyOn(window, 'open').mockReturnValue(null)
-    renderPanel()
+    await renderExpandedPanel(true)
 
     const card = await screen.findByRole('article', { name: 'Other' })
     const line = within(card).getByRole('group', { name: 'CN2 GIA' })
@@ -974,7 +999,7 @@ describe('ApiInfoPanel', () => {
       .mockRejectedValueOnce(new Error('Network unavailable'))
       .mockResolvedValue({} as Response)
     mockStatusAndInstances({ instances: [] }, false, [apiInfoEntries[0]])
-    renderPanel()
+    await renderExpandedPanel()
     const line = within(await screen.findByRole('group', { name: 'CN2 GIA' }))
     const testButton = line.getByRole('button', { name: 'Test Latency' })
 
@@ -1019,7 +1044,7 @@ describe('ApiInfoPanel', () => {
       })
     })
 
-    renderPanel()
+    await renderExpandedPanel()
     await user.click(await screen.findByRole('button', { name: 'Backup' }))
     const detail = within(screen.getByRole('dialog'))
     expect(detail.getByText('Standby route')).toBeVisible()
@@ -1076,10 +1101,14 @@ describe('ApiInfoPanel', () => {
         monitoring,
       })
 
-      renderPanel()
+      await renderExpandedPanel()
 
       const card = await screen.findByRole('article', { name: 'CN2 GIA' })
       expect(await within(card).findByText('Online')).toBeVisible()
+      const online = within(card).getByText('Online').closest('[data-slot="status-badge"]')
+      expect(online).toHaveClass('text-success')
+      expect(online?.querySelector('[aria-hidden="true"]')).toHaveClass('bg-success')
+      expect(card).not.toHaveClass('border-destructive/40')
       expect(within(card).getByText(monitoringLabel)).toBeVisible()
       expect(within(card).queryByText('Offline')).not.toBeInTheDocument()
       for (const label of ['CPU', 'Memory']) {
@@ -1142,10 +1171,14 @@ describe('ApiInfoPanel', () => {
       generated_at: 2000,
       monitoring: 'enabled',
     })
-    renderPanel()
+    await renderExpandedPanel()
 
     const card = await screen.findByRole('article', { name: 'CN2 GIA' })
     expect(await within(card).findByText('Offline')).toBeVisible()
+    const offline = within(card).getByText('Offline').closest('[data-slot="status-badge"]')
+    expect(offline).toHaveClass('text-destructive')
+    expect(offline?.querySelector('[aria-hidden="true"]')).toHaveClass('bg-destructive')
+    expect(card).toHaveClass('border-destructive/40')
     expect(screen.getAllByRole('article')).toHaveLength(1)
     expect(within(card).getByText('Backup')).toBeVisible()
     expect(within(card).getByText('12%')).toBeVisible()
@@ -1291,7 +1324,7 @@ describe('ApiInfoPanel', () => {
       })
     })
 
-    renderPanel()
+    await renderExpandedPanel()
 
     const card = within(await screen.findByRole('article', { name: 'CN2 GIA' }))
     await user.click(card.getByRole('button', { name: 'CN2 GIA' }))
