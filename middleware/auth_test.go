@@ -1,12 +1,14 @@
 package middleware
 
 import (
+	"context"
 	"crypto/hmac"
 	"crypto/sha256"
 	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -18,6 +20,7 @@ import (
 	"github.com/QuantumNous/new-api/service/authz"
 	"github.com/gin-gonic/gin"
 	"github.com/glebarez/sqlite"
+	"github.com/go-redis/redis/v8"
 	"github.com/golang-jwt/jwt/v5"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -376,11 +379,47 @@ func TestTryUserAuthCredentialClassification(t *testing.T) {
 func TestTokenAuthRejectsKeysOfDeletedUser(t *testing.T) {
 	require.NoError(t, i18n.Init())
 	gin.SetMode(gin.TestMode)
-	for _, redisEnabled := range []bool{false, true} {
-		t.Run(fmt.Sprintf("redis=%t", redisEnabled), func(t *testing.T) {
+	for _, backend := range []string{"false", "true", "real"} {
+		t.Run("redis="+backend, func(t *testing.T) {
+			if backend == "real" && os.Getenv("TEST_REDIS_ADDR") == "" {
+				t.Skip("TEST_REDIS_ADDR is required for real Redis deleted-owner verification")
+			}
 			setupDashboardAuthMiddlewareTest(t)
-			if redisEnabled {
+			if backend == "true" {
 				useRateLimitMiniRedis(t)
+			}
+			var client *redis.Client
+			var ownedKeys []string
+			if backend == "real" {
+				// DB 13 is reserved for this fixture, not the shared relay keys.
+				client = redis.NewClient(&redis.Options{
+					Addr: os.Getenv("TEST_REDIS_ADDR"), DB: 13, MaxRetries: -1,
+					DialTimeout: 5 * time.Second, ReadTimeout: 5 * time.Second, WriteTimeout: 5 * time.Second,
+				})
+				previousClient, previousEnabled, previousFrequency := common.RDB, common.RedisEnabled, common.SyncFrequency
+				t.Cleanup(func() {
+					ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+					defer cancel()
+					if len(ownedKeys) > 0 {
+						assert.NoError(t, client.Del(ctx, ownedKeys...).Err())
+					}
+					common.RDB, common.RedisEnabled, common.SyncFrequency = previousClient, previousEnabled, previousFrequency
+					assert.NoError(t, client.Close())
+				})
+				ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+				defer cancel()
+				require.NoError(t, client.Ping(ctx).Err(), "configured real Redis must be available")
+				info, err := client.Info(ctx, "server").Result()
+				require.NoError(t, err)
+				version := ""
+				for line := range strings.SplitSeq(info, "\n") {
+					if value, ok := strings.CutPrefix(strings.TrimSpace(line), "redis_version:"); ok {
+						version = value
+					}
+				}
+				require.NotEmpty(t, version)
+				t.Logf("real Redis backend version=%s databases=13", version)
+				common.RDB, common.RedisEnabled, common.SyncFrequency = client, true, 60
 			}
 			require.NoError(t, model.DB.AutoMigrate(&model.Token{}))
 			t.Setenv("LOG_SQL_DSN", "")
@@ -391,6 +430,15 @@ func TestTokenAuthRejectsKeysOfDeletedUser(t *testing.T) {
 				UserId: user.Id, Key: key, Name: "owner key", Status: common.TokenStatusEnabled,
 				ExpiredTime: -1, UnlimitedQuota: true,
 			}).Error)
+			userKey := fmt.Sprintf("user:%d", user.Id)
+			tokenKey := "token:" + common.GenerateHMAC(key)
+			if client != nil {
+				ownedKeys = []string{
+					userKey, "auth:user:fence:{" + userKey + "}", "auth:user:version:{" + userKey + "}",
+					tokenKey, "token:fence:{" + tokenKey + "}", "token:generation:{" + tokenKey + "}",
+				}
+				require.NoError(t, client.Del(t.Context(), ownedKeys...).Err())
+			}
 			router := gin.New()
 			router.GET("/v1/chat/completions", TokenAuth(), func(c *gin.Context) { c.Status(http.StatusOK) })
 			router.GET("/api/usage/token", TokenAuthReadOnly(), func(c *gin.Context) { c.Status(http.StatusOK) })
@@ -405,12 +453,22 @@ func TestTokenAuthRejectsKeysOfDeletedUser(t *testing.T) {
 			for _, path := range []string{"/v1/chat/completions", "/api/usage/token"} {
 				assert.Equal(t, http.StatusOK, request(path).Code, path)
 			}
+			if client != nil {
+				warm, err := client.Exists(t.Context(), userKey, tokenKey).Result()
+				require.NoError(t, err)
+				require.EqualValues(t, 2, warm, "both real Redis hashes must be warm before deletion")
+			}
 			_, err := model.DeleteUserById(user.Id)
 			require.NoError(t, err)
 			for _, path := range []string{"/v1/chat/completions", "/api/usage/token"} {
 				response := request(path)
 				assert.Equal(t, http.StatusUnauthorized, response.Code, path)
 				assert.Contains(t, response.Body.String(), `"message":"无效的令牌`, path)
+			}
+			if client != nil {
+				floor, err := client.Get(t.Context(), "auth:user:version:{"+userKey+"}").Result()
+				require.NoError(t, err)
+				assert.Equal(t, "2", floor, "deleted-owner rejection preserves the committed auth floor")
 			}
 		})
 	}
