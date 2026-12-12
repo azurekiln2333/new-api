@@ -414,15 +414,18 @@ func TestSecurityAuditClearDeletesRowCommittedByConcurrentDelivery(t *testing.T)
 			}
 			entered := make(chan struct{})
 			var once sync.Once
-			callbackName := "audit_fence:inflight_clear_checkpoint_query"
-			require.NoError(t, db.Callback().Query().Before("gorm:query").Register(callbackName, func(tx *gorm.DB) {
+			callbackName := "audit_fence:inflight_clear_checkpoint_create"
+			// Checkpoint bootstrap acquires the existing row lock through its
+			// conflict-safe insert before querying. Observe that entry so this
+			// fixture releases delivery before waiting for the held row lock.
+			require.NoError(t, db.Callback().Create().Before("gorm:create").Register(callbackName, func(tx *gorm.DB) {
 				if tx.Statement.Context.Value(auditFenceClearTestKey{}) == true && tx.Statement.Table == "audit_logs" {
-					if _, ok := tx.Statement.Dest.(*AuditLog); ok {
+					if entry, ok := tx.Statement.Dest.(*AuditLog); ok && entry.EventId == AuditChainCheckpointEventId {
 						once.Do(func() { close(entered) })
 					}
 				}
 			}))
-			t.Cleanup(func() { assert.NoError(t, db.Callback().Query().Remove(callbackName)) })
+			t.Cleanup(func() { assert.NoError(t, db.Callback().Create().Remove(callbackName)) })
 
 			type clearOutcome struct {
 				result SecurityAuditClearResult
@@ -439,7 +442,7 @@ func TestSecurityAuditClearDeletesRowCommittedByConcurrentDelivery(t *testing.T)
 			select {
 			case <-entered:
 			case outcome := <-finished:
-				t.Fatalf("the clear returned before its checkpoint query: %v", outcome.err)
+				t.Fatalf("the clear returned before acquiring its checkpoint: %v", outcome.err)
 			case <-ctx.Done():
 				t.Fatal(ctx.Err())
 			}
