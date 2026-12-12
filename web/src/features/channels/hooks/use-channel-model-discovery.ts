@@ -46,9 +46,12 @@ export function useChannelModelDiscovery(props: ChannelModelDiscoveryProps) {
     models: [],
   })
   const sequence = useRef(0)
+  const pending = useRef<AbortController | null>(null)
 
   useEffect(() => {
     sequence.current += 1
+    pending.current?.abort()
+    pending.current = null
     setState((previous) => {
       if (previous.status === 'idle') return previous
       if (!props.enabled) return { status: 'idle', models: [] }
@@ -56,18 +59,26 @@ export function useChannelModelDiscovery(props: ChannelModelDiscoveryProps) {
     })
     return () => {
       sequence.current += 1
+      pending.current?.abort()
+      pending.current = null
     }
   }, [props.enabled, props.request])
 
   const fetch = useCallback(async () => {
     if (!props.enabled) return
     const requestSequence = ++sequence.current
+    pending.current?.abort()
+    const controller = new AbortController()
+    pending.current = controller
     setState((previous) => ({ status: 'loading', models: previous.models }))
     try {
       const response =
         props.request.kind === 'saved'
-          ? await fetchUpstreamModels(props.request.channelId)
-          : await fetchModels(props.request.data)
+          ? await fetchUpstreamModels(
+              props.request.channelId,
+              controller.signal
+            )
+          : await fetchModels(props.request.data, controller.signal)
       if (requestSequence !== sequence.current) return
       if (!response.success) {
         throw createServerError(response, 'Failed to fetch models')
@@ -83,12 +94,16 @@ export function useChannelModelDiscovery(props: ChannelModelDiscoveryProps) {
         results: response.results,
       })
     } catch (error) {
-      if (requestSequence !== sequence.current) return
+      if (requestSequence !== sequence.current || controller.signal.aborted) {
+        return
+      }
       setState((previous) => ({
         status: 'error',
         models: previous.models,
         error,
       }))
+    } finally {
+      if (pending.current === controller) pending.current = null
     }
   }, [props.enabled, props.request])
 

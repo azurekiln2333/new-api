@@ -522,7 +522,8 @@ func FetchUpstreamModels(c *gin.Context) {
 		return
 	}
 
-	ids, err := fetchChannelUpstreamModelIDsForRequest(c.Request.Context(), channel, channelModelDiscoveryOptions{IncludeDisabled: true})
+	var results []MultiKeyModelsResult
+	ids, err := fetchChannelUpstreamModelIDsForRequest(c.Request.Context(), channel, channelModelDiscoveryOptions{IncludeDisabled: true, Results: &results})
 	var partial *channelModelDiscoveryPartialError
 	if errors.As(err, &partial) {
 		c.JSON(http.StatusOK, gin.H{"success": true, "data": ids, "partial": true, "results": partial.Results})
@@ -533,11 +534,11 @@ func FetchUpstreamModels(c *gin.Context) {
 		return
 	}
 
-	c.JSON(http.StatusOK, gin.H{
-		"success": true,
-		"message": "",
-		"data":    ids,
-	})
+	response := gin.H{"success": true, "message": "", "data": ids}
+	if results != nil {
+		response["results"] = results
+	}
+	c.JSON(http.StatusOK, response)
 }
 
 func FixChannelsAbilities(c *gin.Context) {
@@ -967,6 +968,26 @@ func getVertexArrayKeys(keys string) ([]string, []int, error) {
 	return cleanKeys, inputIndices, nil
 }
 
+// parseChannelMultiKeyInput preserves the creation contract for draft discovery:
+// Vertex service accounts use JSON array entries; other inputs use key lines.
+// Empty lines are omitted before trimming, while a whitespace-only line retains
+// its disabled allocation position. Equal credentials remain separate entries.
+func parseChannelMultiKeyInput(channel *model.Channel) ([]string, []int, error) {
+	if channel.Type == constant.ChannelTypeVertexAi && channel.GetOtherSettings().VertexKeyType != dto.VertexKeyTypeAPIKey {
+		return getVertexArrayKeys(channel.Key)
+	}
+	keys := make([]string, 0)
+	indices := make([]int, 0)
+	for index, key := range strings.Split(channel.Key, "\n") {
+		if key == "" {
+			continue
+		}
+		keys = append(keys, strings.TrimSpace(key))
+		indices = append(indices, index)
+	}
+	return keys, indices, nil
+}
+
 func AddChannel(c *gin.Context) {
 	addChannelRequest := AddChannelRequest{}
 	err := c.ShouldBindJSON(&addChannelRequest)
@@ -1019,28 +1040,14 @@ func AddChannel(c *gin.Context) {
 	case "multi_to_single":
 		addChannelRequest.Channel.ChannelInfo.IsMultiKey = true
 		addChannelRequest.Channel.ChannelInfo.MultiKeyMode = addChannelRequest.MultiKeyMode
-		if addChannelRequest.Channel.Type == constant.ChannelTypeVertexAi && addChannelRequest.Channel.GetOtherSettings().VertexKeyType != dto.VertexKeyTypeAPIKey {
-			array, indices, err := getVertexArrayKeys(addChannelRequest.Channel.Key)
-			if err != nil {
-				common.ApiError(c, err)
-				return
-			}
-			addChannelRequest.Channel.ChannelInfo.MultiKeySize = len(array)
-			addChannelRequest.Channel.Key = strings.Join(array, "\n")
-			inputIndices = indices
-		} else {
-			cleanKeys := make([]string, 0)
-			for i, key := range strings.Split(addChannelRequest.Channel.Key, "\n") {
-				if key == "" {
-					continue
-				}
-				key = strings.TrimSpace(key)
-				cleanKeys = append(cleanKeys, key)
-				inputIndices = append(inputIndices, i)
-			}
-			addChannelRequest.Channel.ChannelInfo.MultiKeySize = len(cleanKeys)
-			addChannelRequest.Channel.Key = strings.Join(cleanKeys, "\n")
+		array, indices, err := parseChannelMultiKeyInput(addChannelRequest.Channel)
+		if err != nil {
+			common.ApiError(c, err)
+			return
 		}
+		addChannelRequest.Channel.ChannelInfo.MultiKeySize = len(array)
+		addChannelRequest.Channel.Key = strings.Join(array, "\n")
+		inputIndices = indices
 		keys = []string{addChannelRequest.Channel.Key}
 	case "batch":
 		if addChannelRequest.Channel.Type == constant.ChannelTypeVertexAi && addChannelRequest.Channel.GetOtherSettings().VertexKeyType != dto.VertexKeyTypeAPIKey {
@@ -1941,6 +1948,7 @@ type fetchModelsRequest struct {
 	BaseURL        *string `json:"base_url"`
 	Type           int     `json:"type"`
 	Key            string  `json:"key"`
+	MultiKey       bool    `json:"multi_key"`
 	TaskPluginKey  string  `json:"task_plugin_key"`
 	AdvancedCustom *string `json:"advanced_custom"`
 	HeaderOverride *string `json:"header_override"`
@@ -1960,8 +1968,8 @@ func buildAdvancedCustomModelPreviewChannel(req fetchModelsRequest) (*model.Chan
 		channel = savedChannel
 	} else {
 		key := strings.TrimSpace(req.Key)
-		if key != "" {
-			key = strings.Split(key, "\n")[0]
+		if key != "" && !req.MultiKey {
+			key, _, _ = strings.Cut(key, "\n")
 		}
 		channel = &model.Channel{
 			Type: req.Type,
@@ -2137,8 +2145,8 @@ func FetchModels(c *gin.Context) {
 		}
 
 		key := strings.TrimSpace(req.Key)
-		if req.Type != constant.ChannelTypeCodex {
-			key = strings.Split(key, "\n")[0]
+		if req.Type != constant.ChannelTypeCodex && !req.MultiKey {
+			key, _, _ = strings.Cut(key, "\n")
 		}
 		channel = &model.Channel{
 			Type:    req.Type,
@@ -2168,6 +2176,24 @@ func FetchModels(c *gin.Context) {
 			}
 		}
 	}
+	if req.ChannelID <= 0 && req.MultiKey {
+		if channel.Type == constant.ChannelTypeCodex {
+			common.ApiErrorT(c, "This channel type does not support multiple keys")
+			return
+		}
+		channel.Key = req.Key
+		keys, _, err := parseChannelMultiKeyInput(channel)
+		if err != nil {
+			common.ApiError(c, err)
+			return
+		}
+		channel.Key = strings.Join(keys, "\n")
+		channel.Keys = nil
+		channel.ChannelInfo.IsMultiKey = true
+		channel.ChannelInfo.MultiKeySize = len(channel.GetKeys())
+	}
+	var results []MultiKeyModelsResult
+	discoveryOptions.Results = &results
 	models, err := fetchChannelUpstreamModelIDsForRequest(c.Request.Context(), channel, discoveryOptions)
 	var partial *channelModelDiscoveryPartialError
 	if errors.As(err, &partial) {
@@ -2178,11 +2204,11 @@ func FetchModels(c *gin.Context) {
 		common.ApiErrorT(c, "Failed to fetch models: {{error}}", map[string]any{"error": err.Error()})
 		return
 	}
-	c.JSON(http.StatusOK, gin.H{
-		"success": true,
-		"message": "",
-		"data":    models,
-	})
+	response := gin.H{"success": true, "message": "", "data": models}
+	if results != nil {
+		response["results"] = results
+	}
+	c.JSON(http.StatusOK, response)
 }
 
 func BatchSetChannelTag(c *gin.Context) {
