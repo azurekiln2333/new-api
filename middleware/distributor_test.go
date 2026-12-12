@@ -1246,6 +1246,37 @@ func TestModelKeyRouteRuntime(t *testing.T) {
 				assert.Equal(t, first.KeyEntryIDs[0], service.RequestPolicy(c).TriedKeyEntryIDs[1])
 			})
 
+			t.Run("hidden saved and appended Keys still forward through the runtime", func(t *testing.T) {
+				db, first, second := setupDistributorModelKeyRoute(t, cached, true)
+				require.NoError(t, db.Model(&model.Channel{}).Where("id = ?", second.Id).UpdateColumn("hidden", true).Error)
+				require.NoError(t, model.ReloadChannelCache(t.Context()))
+				console, err := model.GetModelKeyRouteOrder("key-route-model", "default")
+				require.NoError(t, err)
+				for _, item := range console.Items {
+					assert.NotEqual(t, second.Id, item.ChannelID, "the management projection hides the source")
+				}
+				c := newDistributorModelKeyRouteContext()
+				selected, _, selectErr := service.SelectChannelForRequest(c, "key-route-model", &service.RetryParam{Ctx: c, TokenGroup: "default", ModelName: "key-route-model"})
+				require.Nil(t, selectErr)
+				require.NotNil(t, selected)
+				assert.Equal(t, second.Id, selected.Id, "saved routing still starts with the hidden source")
+				require.Nil(t, SetupContextForSelectedChannel(c, selected, "key-route-model"))
+				assert.Equal(t, "key-3", common.GetContextKeyString(c, constant.ContextKeyChannelKey))
+				state := service.RequestPolicy(c)
+				state.TriedKeyEntryIDs = append(append([]int64{}, first.KeyEntryIDs...), second.KeyEntryIDs...)
+				updated, err := model.UpdateChannelKeyAllocations(second.Id, second.ChannelInfo.KeyEntryRevision, func(entries []model.ChannelKeyEntry) ([]model.ChannelKeyEntry, []model.ChannelKeyEntry, error) {
+					return append(entries, model.ChannelKeyEntry{Key: "new-hidden-forward-key", Status: common.ChannelStatusEnabled}), nil, nil
+				})
+				require.NoError(t, err)
+				selected, _, err = service.CacheGetRandomSatisfiedChannel(&service.RetryParam{Ctx: c, TokenGroup: "default", ModelName: "key-route-model"})
+				require.NoError(t, err)
+				require.NotNil(t, selected)
+				assert.Equal(t, second.Id, selected.Id)
+				assert.Equal(t, updated.KeyEntryIDs[2], state.KeyRouteEntryID)
+				require.Nil(t, SetupContextForSelectedChannel(c, selected, "key-route-model"))
+				assert.Equal(t, "new-hidden-forward-key", common.GetContextKeyString(c, constant.ContextKeyChannelKey), "appended hidden Keys retain exact selected allocation identity")
+			})
+
 			t.Run("setup retains eligibility and consumes forced ID", func(t *testing.T) {
 				_, first, second := setupDistributorModelKeyRoute(t, cached, true)
 				c := newDistributorModelKeyRouteContext()

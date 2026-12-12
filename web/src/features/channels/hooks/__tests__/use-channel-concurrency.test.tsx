@@ -29,6 +29,7 @@ import {
   screen,
   waitFor,
 } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
 import { createInstance } from 'i18next'
 import type { ReactNode } from 'react'
 import { I18nextProvider } from 'react-i18next'
@@ -461,25 +462,29 @@ test('shows unavailable, never zero, when the sample could not be read', () => {
   expect(screen.queryByText('0/10')).not.toBeInTheDocument()
 })
 
-test.each([
-  { refreshFailed: false, label: 'Stale', otherLabel: 'Refresh failed' },
-  { refreshFailed: true, label: 'Refresh failed', otherLabel: 'Stale' },
-])(
-  'keeps $label visible when the concurrency count is unavailable',
-  (state) => {
+test.each([false, true])(
+  'keeps an unavailable stale count accessible without inline Stale, refreshFailed=%s',
+  (refreshFailed) => {
     renderCell(
       {
         entriesById: { 1: entry({ current: null, limit: 10 }) },
         isPending: false,
         stale: true,
-        refreshFailed: state.refreshFailed,
+        refreshFailed,
       },
       { channelId: 1 }
     )
 
     expect(screen.getByText('Unavailable')).toBeVisible()
-    expect(screen.getByText(state.label)).toBeVisible()
-    expect(screen.queryByText(state.otherLabel)).not.toBeInTheDocument()
+    const reading = screen.getByLabelText('Unavailable: Stale')
+    expect(reading).toHaveClass('text-warning')
+    expect(reading).toHaveAttribute('title', 'Unavailable: Stale')
+    expect(screen.queryByText('Stale')).not.toBeInTheDocument()
+    if (refreshFailed) {
+      expect(screen.getByText('Refresh failed')).toBeVisible()
+    } else {
+      expect(screen.queryByText('Refresh failed')).not.toBeInTheDocument()
+    }
     expect(screen.queryByText('0/10')).not.toBeInTheDocument()
   }
 )
@@ -528,22 +533,37 @@ test('keeps the last count and reports a failed refresh separately', () => {
   expect(document.querySelector('[data-concurrency-stale]')).toBeInTheDocument()
 })
 
-test('labels an overdue sample stale without claiming its refresh failed', () => {
-  renderCell(
-    {
-      entriesById: { 1: entry({ current: 3, limit: 10 }) },
-      isPending: false,
-      stale: true,
-      refreshFailed: false,
-    },
-    { channelId: 1 }
-  )
+test.each([
+  { limit: 10, label: '3/10' },
+  { limit: null, label: '3 / ∞' },
+])(
+  'an overdue $label reading uses warning colour and accessible Stale instead of inline text',
+  async ({ limit, label }) => {
+    renderCell(
+      {
+        entriesById: { 1: entry({ current: 3, limit }) },
+        isPending: false,
+        stale: true,
+        refreshFailed: false,
+      },
+      { channelId: 1 }
+    )
 
-  expect(screen.getByText('3/10')).toBeVisible()
-  expect(screen.getByText('Stale')).toBeVisible()
-  expect(screen.queryByText('Refresh failed')).not.toBeInTheDocument()
-  expect(
-    screen.queryByText('Last known sample; the latest refresh failed')
-  ).not.toBeInTheDocument()
-  expect(document.querySelector('[data-concurrency-stale]')).toBeInTheDocument()
-})
+    expect(screen.getByText(label)).toBeVisible()
+    expect(screen.queryByText('Stale')).not.toBeInTheDocument()
+    expect(screen.queryByText('Refresh failed')).not.toBeInTheDocument()
+    expect(
+      screen.queryByText('Last known sample; the latest refresh failed')
+    ).not.toBeInTheDocument()
+    const reading = screen.getByLabelText(`${label}: Stale`)
+    expect(reading).toHaveClass('text-warning')
+    expect(reading).toHaveAttribute('data-concurrency-stale')
+    await userEvent.setup().hover(reading)
+    await waitFor(() => {
+      const tooltip = document.querySelector('[data-slot="tooltip-content"]')
+      expect(tooltip).toBeVisible()
+      expect(tooltip).toHaveTextContent('Stale')
+      expect(tooltip).toHaveTextContent('Current requests: 3')
+    })
+  }
+)
