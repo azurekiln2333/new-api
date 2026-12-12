@@ -225,6 +225,7 @@ func main() {
 	verifyAccountStoreMigration(phase, shared, logTables)
 	verifyCPASettingsMigration(phase, shared, logTables)
 	verifyAccountProxyEscrowMigration(phase, shared, logTables)
+	verifySessionSigningKeyMigration(phase)
 
 	if phase == "seed" {
 		if _, err := os.Stat(allocationManifestPath()); !os.IsNotExist(err) {
@@ -254,6 +255,77 @@ func main() {
 	}
 	verifyAuditLogMigration(phase, shared, logTables)
 	verifyAuditOutboxMigration(phase)
+}
+
+func verifySessionSigningKeyMigration(phase string) {
+	// This probe also compiles inside the actual previous release. Inspect
+	// physical tables/columns rather than referring to new model symbols.
+	manifestPath := os.Getenv("REDEMPTION_INDEX_MANIFEST") + ".session-signing-key.json"
+	tables := []string{"user_sessions", "session_signing_key_epochs", "system_instances"}
+	var previous []migrationTableSnapshot
+	first := phase == "seed" || phase == "fresh-first"
+	if !first {
+		encoded, err := os.ReadFile(manifestPath)
+		if err != nil || common.Unmarshal(encoded, &previous) != nil {
+			fail("read session signing-key migration manifest")
+		}
+	}
+	var current []migrationTableSnapshot
+	for _, table := range tables {
+		if !model.DB.Migrator().HasTable(table) {
+			if phase != "seed" {
+				fail("session signing-key startup did not create %s", table)
+			}
+			continue
+		}
+		if phase == "seed" || phase == "fresh-first" {
+			row := map[string]any{}
+			switch table {
+			case "user_sessions":
+				row = map[string]any{"sid": "released-session-signing", "user_id": 41, "version": 1, "user_auth_version": 1,
+					"status": "active", "refresh_hash": strings.Repeat("a", 64), "login_method": "password",
+					"created_at": int64(1_700_000_010), "last_active_at": int64(1_700_000_010), "expires_at": int64(4_000_000_000)}
+			case "system_instances":
+				row = map[string]any{"node_name": "released-session-node", "info": "{\"fixture\":true}", "started_at": int64(1_700_000_010),
+					"last_seen_at": int64(1_700_000_010), "created_at": int64(1_700_000_010), "updated_at": int64(1_700_000_010)}
+			case "session_signing_key_epochs":
+				row = map[string]any{"fingerprint": strings.Repeat("b", 64), "introduced_at": int64(1_700_000_010), "retired_at": 0}
+			}
+			if err := model.DB.Table(table).Create(&row).Error; err != nil {
+				fail("seed session signing-key migration row: %s", table)
+			}
+		}
+		snapshot := readMigrationTable(table)
+		for _, baseline := range previous {
+			if baseline.Table == table {
+				assertMigrationTable(baseline, snapshot, 0)
+				if strings.HasSuffix(phase, "-second") && !reflect.DeepEqual(baseline, snapshot) {
+					fail("second session signing-key startup changed %s", table)
+				}
+			}
+		}
+		if phase != "seed" {
+			required := map[string][]string{"user_sessions": {"signing_key"}, "system_instances": {"session_signing_key"},
+				"session_signing_key_epochs": {"fingerprint", "current_fingerprint", "introduced_at", "retired_at", "retired_reason", "epoch", "lease_until"}}
+			for _, column := range required[table] {
+				if !slices.Contains(snapshot.Columns, column) {
+					fail("session signing-key startup missing %s.%s", table, column)
+				}
+			}
+			if table == "session_signing_key_epochs" && !slices.Contains(snapshot.PrimaryKeys, "fingerprint") {
+				fail("session signing-key fingerprint primary key is missing")
+			}
+		}
+		assertMigrationConstraints(snapshot)
+		current = append(current, snapshot)
+	}
+	if first || strings.HasSuffix(phase, "-first") {
+		encoded, err := common.Marshal(current)
+		if err != nil || os.WriteFile(manifestPath, encoded, 0o600) != nil {
+			fail("write session signing-key migration manifest")
+		}
+	}
+	fmt.Printf("verified session signing-key phase=%s database=%s rows_schema_indexes_and_constraints=true\n", phase, model.DB.Dialector.Name())
 }
 
 // Inspect the actual log handle in shared and independent stores. The released

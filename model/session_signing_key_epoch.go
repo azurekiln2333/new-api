@@ -59,13 +59,13 @@ func claimSessionSigningKeyEpoch(tx *gorm.DB, head *SessionSigningKeyEpoch, fing
 	if identity.RetiredAt != 0 || identity.RetiredReason != "" {
 		return errSessionSigningKeyRetired
 	}
-	if head.CurrentFingerprint == fingerprint {
-		return nil
-	}
 	if err := tx.Model(&SessionSigningKeyEpoch{}).
-		Where("fingerprint <> ? AND fingerprint <> ? AND retired_at = ? AND retired_reason = ?", sessionSigningKeyHead, fingerprint, 0, "").
+		Where("fingerprint <> ? AND fingerprint <> ? AND retired_at = ? AND (retired_reason IS NULL OR retired_reason = ?)", sessionSigningKeyHead, fingerprint, 0, "").
 		Update("retired_reason", "retiring").Error; err != nil {
 		return err
+	}
+	if head.CurrentFingerprint == fingerprint {
+		return nil
 	}
 	if err := tx.Model(&SessionSigningKeyEpoch{}).Where("fingerprint = ?", sessionSigningKeyHead).
 		Updates(map[string]any{"current_fingerprint": fingerprint, "introduced_at": now}).Error; err != nil {

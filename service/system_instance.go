@@ -164,6 +164,7 @@ func ReportCurrentSystemInstance() error {
 
 func reportSystemInstanceWithLog() {
 	if err := ReportCurrentSystemInstance(); err != nil {
+		model.InvalidateUserSessionSigningKeyLease()
 		logger.LogWarn(context.Background(), common.LogText("system instance report failed: %v", err))
 		return
 	}

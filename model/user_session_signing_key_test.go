@@ -658,6 +658,46 @@ func TestSigningKeyHeartbeatCannotAuthorizeAnotherProcessKey(t *testing.T) {
 	})
 }
 
+func TestSigningKeyStoreLifecycleResetCannotTrustOldNamespace(t *testing.T) {
+	setupSigningKeyTest(t)
+	useUserCacheMiniRedis(t)
+	session := newTestUserSession("d8-restored-store", 2211, common.GetTimestamp())
+	require.NoError(t, CreateUserSession(session))
+	oldNamespace := userSessionCacheKey(session.SID)
+	// Restore the authority schema behind the exact same GORM handle/pool.
+	ResetUserSessionSigningKeyState()
+	require.NoError(t, DB.Migrator().DropTable(&SessionSigningKeyEpoch{}))
+	require.NoError(t, DB.AutoMigrate(&SessionSigningKeyEpoch{}))
+	_, err := GetUserSessionCached(session.SID)
+	require.NoError(t, err, "the restored store must authorize its own epoch before reading cache")
+	assert.NotEqual(t, oldNamespace, userSessionCacheKey(session.SID))
+
+	ResetUserSessionSigningKeyState()
+	require.NoError(t, DB.Migrator().DropTable(&SessionSigningKeyEpoch{}))
+	_, err = GetUserSessionCached(session.SID)
+	assert.Error(t, err, "a reset followed by failed initialization stays closed")
+}
+
+func TestSigningKeyLeaseIsBoundedByDatabaseTime(t *testing.T) {
+	setupSigningKeyTest(t)
+	require.NoError(t, ensureUserSessionSigningKeyActive(DB))
+	var now int64
+	err := DB.Transaction(func(tx *gorm.DB) error {
+		var err error
+		now, err = sessionSigningKeyDBTime(tx)
+		return err
+	})
+	require.NoError(t, err)
+	require.NoError(t, DB.Model(&SessionSigningKeyEpoch{}).Where("fingerprint = ?", UserSessionSigningKeyFingerprint()).
+		Update("lease_until", now+86400).Error)
+	InvalidateUserSessionSigningKeyLease()
+	require.NoError(t, ensureUserSessionSigningKeyActive(DB))
+	var identity SessionSigningKeyEpoch
+	require.NoError(t, DB.Where("fingerprint = ?", UserSessionSigningKeyFingerprint()).Take(&identity).Error)
+	assert.LessOrEqual(t, identity.LeaseUntil, now+SystemInstanceStaleAfterSeconds+1,
+		"a future/skewed stored lease cannot defer retirement indefinitely")
+}
+
 // legacyUserSessionWithoutSigningKey is the released user_sessions schema. It
 // exists only to prove the additive column migrates an existing table.
 type legacyUserSessionWithoutSigningKey struct {

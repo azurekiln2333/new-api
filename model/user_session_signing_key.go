@@ -26,6 +26,7 @@ var userSessionSigningKeyLease struct {
 	renew       sync.Mutex
 	revision    uint64
 	store       *gorm.DB
+	pool        gorm.ConnPool
 	fingerprint string
 	epoch       string
 	deadline    time.Time
@@ -66,7 +67,7 @@ func ensureUserSessionSigningKeyActive(store *gorm.DB) error {
 	fingerprint := UserSessionSigningKeyFingerprint()
 	lease := &userSessionSigningKeyLease
 	lease.RLock()
-	valid := lease.store == store && lease.fingerprint == fingerprint && lease.epoch != "" && time.Now().Before(lease.deadline)
+	valid := lease.store == store && lease.pool == store.Config.ConnPool && lease.fingerprint == fingerprint && lease.epoch != "" && time.Now().Before(lease.deadline)
 	lease.RUnlock()
 	if valid {
 		return nil
@@ -76,7 +77,7 @@ func ensureUserSessionSigningKeyActive(store *gorm.DB) error {
 	lease.renew.Lock()
 	defer lease.renew.Unlock()
 	lease.RLock()
-	valid = lease.store == store && lease.fingerprint == fingerprint && lease.epoch != "" && time.Now().Before(lease.deadline)
+	valid = lease.store == store && lease.pool == store.Config.ConnPool && lease.fingerprint == fingerprint && lease.epoch != "" && time.Now().Before(lease.deadline)
 	revision := lease.revision
 	lease.RUnlock()
 	if valid {
@@ -99,7 +100,7 @@ func ensureUserSessionSigningKeyActive(store *gorm.DB) error {
 		if identity.RetiredAt != 0 || identity.RetiredReason != "" {
 			return ErrUserSessionInactive
 		}
-		identity.LeaseUntil = max(identity.LeaseUntil, now+userSessionSigningKeyLeaseSeconds)
+		identity.LeaseUntil = min(max(identity.LeaseUntil, now+userSessionSigningKeyLeaseSeconds), now+SystemInstanceStaleAfterSeconds)
 		return tx.Model(identity).Update("lease_until", identity.LeaseUntil).Error
 	})
 	if err != nil {
@@ -116,7 +117,7 @@ func ensureUserSessionSigningKeyActive(store *gorm.DB) error {
 	if lease.revision != revision {
 		return ErrUserSessionInactive
 	}
-	lease.store, lease.fingerprint, lease.epoch, lease.deadline = store, fingerprint, identity.Epoch, deadline
+	lease.store, lease.pool, lease.fingerprint, lease.epoch, lease.deadline = store, store.Config.ConnPool, fingerprint, identity.Epoch, deadline
 	return nil
 }
 
@@ -129,6 +130,25 @@ func invalidateUserSessionSigningKeyLease(store *gorm.DB) {
 	if userSessionSigningKeyLease.store == store {
 		userSessionSigningKeyLease.deadline = time.Time{}
 	}
+}
+
+// InvalidateUserSessionSigningKeyLease is the heartbeat failure boundary. A failed
+// report cannot retain a previously granted local allow lease.
+func InvalidateUserSessionSigningKeyLease() {
+	invalidateUserSessionSigningKeyLease(DB)
+}
+
+// ResetUserSessionSigningKeyState is the primary-store lifecycle boundary. Call
+// before reopening/restoring a store, including a restore behind the same pool.
+// It invalidates in-flight renewals and discards the old cache namespace.
+func ResetUserSessionSigningKeyState() {
+	userSessionSigningKeyLease.Lock()
+	defer userSessionSigningKeyLease.Unlock()
+	userSessionSigningKeyLease.revision++
+	userSessionSigningKeyLease.store = nil
+	userSessionSigningKeyLease.pool = nil
+	userSessionSigningKeyLease.epoch = ""
+	userSessionSigningKeyLease.deadline = time.Time{}
 }
 
 // UserSessionSigningKeyFingerprint is a one-way identity, not a credential. The

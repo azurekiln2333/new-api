@@ -131,7 +131,7 @@ func (entry *userSessionCacheEntry) session() *UserSession {
 func userSessionCacheKey(sid string) string {
 	userSessionSigningKeyLease.Lock()
 	epoch := ""
-	if userSessionSigningKeyLease.store == DB && userSessionSigningKeyLease.fingerprint == UserSessionSigningKeyFingerprint() {
+	if userSessionSigningKeyLease.store == DB && userSessionSigningKeyLease.pool == DB.Config.ConnPool && userSessionSigningKeyLease.fingerprint == UserSessionSigningKeyFingerprint() {
 		epoch = userSessionSigningKeyLease.epoch
 	}
 	userSessionSigningKeyLease.Unlock()
