@@ -2211,11 +2211,11 @@ jobs:
         working-directory: e2e/web
         run: bunx playwright install --with-deps chromium webkit
 
-      - name: Capture public production homepage on mobile browsers
-        if: ${{ !cancelled() && github.event_name == 'pull_request' && github.event.pull_request.number == 94 }}
+      - name: Capture public production homepage loading
+        if: ${{ !cancelled() && github.event_name == 'pull_request' && (github.event.pull_request.number == 94 || github.head_ref == 'perf/homepage-loading-r62-20261213') }}
         working-directory: e2e/web
         env:
-          HOMEPAGE_CAPTURE_DIR: ${{ runner.temp }}/pr94-production-mobile
+          HOMEPAGE_CAPTURE_DIR: ${{ runner.temp }}/homepage-production
         run: bun run capture-production-homepage.ts
 
       - name: Run subscription codes real-browser acceptance
@@ -2236,7 +2236,7 @@ jobs:
           path: |
             e2e/web/playwright-report/
             e2e/web/test-results/
-            ${{ runner.temp }}/pr94-production-mobile/
+            ${{ runner.temp }}/homepage-production/
           if-no-files-found: warn
 
   backend_reused:
