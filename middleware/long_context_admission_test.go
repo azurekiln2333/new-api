@@ -256,20 +256,29 @@ func TestAdmissionCombinedOverloadRejectsShort(t *testing.T) {
 	assert.NotContains(t, response.Body.String(), `"received"`)
 }
 
-// compressedAdmissionEngine mirrors the production relay chain: the request body
-// is decompressed before the CPU admission check runs.
-func compressedAdmissionEngine() *gin.Engine {
+// compressedAdmissionEngine mirrors decompression followed by CPU admission.
+// A native plugin handoff creates a second Gin context over the same request;
+// decoder provenance must survive that boundary without copying Gin keys.
+func compressedAdmissionEngine(handoff bool) *gin.Engine {
 	gin.SetMode(gin.TestMode)
 	engine := gin.New()
 	engine.Use(DecompressRequestMiddleware())
-	engine.Use(SystemPerformanceCheck())
-	engine.POST("/v1/chat/completions", func(c *gin.Context) {
+	admission := engine
+	if handoff {
+		admission = gin.New()
+		engine.NoRoute(func(c *gin.Context) {
+			admission.ServeHTTP(c.Writer, c.Request.WithContext(c.Request.Context()))
+			c.Abort()
+		})
+	}
+	admission.Use(SystemPerformanceCheck())
+	admission.POST("/v1/chat/completions", func(c *gin.Context) {
 		body, err := io.ReadAll(c.Request.Body)
 		if err != nil {
 			c.Status(http.StatusInternalServerError)
 			return
 		}
-		c.JSON(http.StatusOK, gin.H{"received": len(body)})
+		c.Data(http.StatusOK, "application/json", body)
 	})
 	return engine
 }
@@ -305,6 +314,7 @@ func encodedAdmissionRequest(t *testing.T, engine *gin.Engine, body []byte, enco
 	request := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", bytes.NewReader(body))
 	request.Header.Set("Content-Encoding", encoding)
 	request.Header.Set("Content-Type", "application/json")
+	t.Cleanup(func() { assert.NoError(t, request.Body.Close()) })
 	response := httptest.NewRecorder()
 	engine.ServeHTTP(response, request)
 	return response
@@ -333,24 +343,34 @@ func TestAdmissionCompressedGiantBodyCannotBypass(t *testing.T) {
 	useAdmissionOverload(t, &common.SystemOverload{
 		Code: "system_cpu_overloaded", Resource: "cpu", Usage: 95, Threshold: 90,
 	})
-	engine := compressedAdmissionEngine()
 	giant := longContextCompressibleBody()
 	require.Greater(t, int64(len(giant)), admissionGiantRequestBytes)
 
-	for _, encoding := range []string{"gzip", "br", "zstd"} {
-		t.Run(encoding, func(t *testing.T) {
-			compressed := compressBody(t, encoding, giant)
-			require.Less(t, int64(len(compressed)), admissionGiantRequestBytes, "the wire body must look admissible")
+	for _, route := range []struct {
+		name    string
+		handoff bool
+	}{
+		{name: "direct"},
+		{name: "native plugin handoff", handoff: true},
+	} {
+		t.Run(route.name, func(t *testing.T) {
+			engine := compressedAdmissionEngine(route.handoff)
+			for _, encoding := range []string{"gzip", "br", "zstd"} {
+				t.Run(encoding, func(t *testing.T) {
+					compressed := compressBody(t, encoding, giant)
+					require.Less(t, int64(len(compressed)), admissionGiantRequestBytes, "the wire body must look admissible")
 
-			response := encodedAdmissionRequest(t, engine, compressed, encoding)
-			require.Equal(t, http.StatusServiceUnavailable, response.Code, "a compressed giant body must not bypass admission")
-			assert.Contains(t, response.Body.String(), "system_cpu_overloaded")
+					response := encodedAdmissionRequest(t, engine, compressed, encoding)
+					require.Equal(t, http.StatusServiceUnavailable, response.Code, "a compressed giant body must not bypass admission")
+					assert.Contains(t, response.Body.String(), "system_cpu_overloaded")
 
-			short := []byte(`{"model":"gpt-5-mini","messages":[{"role":"user","content":"compressed ping"}]}`)
-			shortCompressed := compressBody(t, encoding, short)
-			response = encodedAdmissionRequest(t, engine, shortCompressed, encoding)
-			require.Equal(t, http.StatusOK, response.Code, response.Body.String())
-			assert.Equal(t, `{"received":`+strconv.Itoa(len(short))+`}`, response.Body.String(), "the decompressed short body must be byte-identical")
+					short := []byte(`{ "model": "gpt-5-mini", "messages": [{"role":"user","content":"compressed ping"}] }`)
+					shortCompressed := compressBody(t, encoding, short)
+					response = encodedAdmissionRequest(t, engine, shortCompressed, encoding)
+					require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+					assert.Equal(t, short, response.Body.Bytes(), "the decompressed short body must be byte-identical")
+				})
+			}
 		})
 	}
 }
