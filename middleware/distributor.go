@@ -82,7 +82,9 @@ func Distribute() func(c *gin.Context) {
 		common.SetContextKey(c, constant.ContextKeyOriginalModel, modelRequest.Model)
 		// A recognized goal-triggered turn becomes a channel constraint, so the
 		// same eligibility rule applies to the initial selection and to every
-		// retry, and a pinned channel that refuses it is rejected locally.
+		// retry, and a pinned channel that refuses it is rejected locally. The
+		// classification reads what this distributor scan already saw, so a long
+		// conversation is not decoded a second time only to find the descriptor.
 		service.ApplyGoalTurnConstraintFromRequest(c)
 		if c.Request.URL.Path == "/pg/chat/completions" {
 			var request struct {
@@ -225,6 +227,9 @@ func Distribute() func(c *gin.Context) {
 		// auth failure. Every other setup outcome keeps the previous behaviour: task
 		// routes that select no channel call this with a nil channel and carry on.
 		setupErr := SetupContextForSelectedChannel(c, channel, modelRequest.Model)
+		if channel != nil {
+			service.ResponsesEncryptedProducerRejected(c, channel.Id, setupErr, common.RetryTimes)
+		}
 		if setupErr != nil && constraints.SuppressesRetry() {
 			abortWithOpenAiMessage(c, setupErr.StatusCode, noAvailableChannelMessage(c, common.GetContextKeyString(c, constant.ContextKeyUsingGroup), modelRequest.Model), setupErr.GetErrorCode())
 			return
@@ -452,7 +457,7 @@ func getModelFromJSONBody(c *gin.Context) (*ModelRequest, error) {
 	if keys.count > 1 {
 		return nil, errors.New("model must be provided once")
 	}
-	values, err := common.ReadBodyJSONFields(storage, "model", "group")
+	values, err := common.ReadBodyJSONFields(storage, "model", "group", service.GoalTurnMetadataJSONPath())
 	if err != nil {
 		return nil, err
 	}
@@ -464,6 +469,16 @@ func getModelFromJSONBody(c *gin.Context) (*ModelRequest, error) {
 	if err != nil {
 		return nil, err
 	}
+	// The goal-turn classification reads the descriptor this scan already
+	// located, so neither the distributor nor channel selection decodes the
+	// conversation a second time to find it. A wanted top-level key that this
+	// scan could not keep or locate falls back to the full decode.
+	rawMetadata := values[2].Raw
+	scan := service.ReadGoalTurnMetadata([]byte(rawMetadata))
+	if keys.overflowed || keys.metadataCount > 1 || (keys.metadataCount == 1 && rawMetadata == "") {
+		scan = service.AmbiguousGoalTurnMetadataScan()
+	}
+	service.RecordGoalTurnMetadataScan(c, scan)
 
 	if _, seekErr := storage.Seek(0, io.SeekStart); seekErr != nil {
 		return nil, seekErr
@@ -476,8 +491,9 @@ func getModelFromJSONBody(c *gin.Context) (*ModelRequest, error) {
 	}, nil
 }
 
-// jsonModelKeyCounter counts top-level model keys while JSON validation reads
-// the body. An escaped spelling of "model" occupies at most 32 bytes with quotes.
+// jsonModelKeyCounter counts the top-level keys routing and goal-turn
+// classification need while JSON validation reads the body. An escaped spelling
+// of a 15-letter key occupies at most 92 bytes with quotes.
 type jsonModelKeyCounter struct {
 	depth        int
 	rootObject   bool
@@ -485,9 +501,16 @@ type jsonModelKeyCounter struct {
 	escaped      bool
 	expectingKey bool
 	isKey        bool
-	key          [32]byte
+	key          [96]byte
 	keyLen       int
 	count        int
+	// metadataCount counts top-level client_metadata members. A body may spell
+	// only the first one, so two members make the scan unable to stand in for a
+	// full decode.
+	metadataCount int
+	// overflowed reports a top-level key too long to keep, so an escaped
+	// spelling of a wanted key may have gone unrecognized.
+	overflowed bool
 }
 
 func (c *jsonModelKeyCounter) Write(data []byte) (int, error) {
@@ -512,9 +535,18 @@ func (c *jsonModelKeyCounter) Write(data []byte) (int, error) {
 			}
 			c.inString = false
 			if c.isKey {
-				var key string
-				if c.keyLen <= len(c.key) && common.Unmarshal(c.key[:c.keyLen], &key) == nil && key == "model" {
-					c.count++
+				if c.keyLen > len(c.key) {
+					c.overflowed = true
+				} else {
+					var key string
+					if common.Unmarshal(c.key[:c.keyLen], &key) == nil {
+						switch {
+						case key == "model":
+							c.count++
+						case strings.EqualFold(key, "client_metadata"):
+							c.metadataCount++
+						}
+					}
 				}
 				c.expectingKey = false
 				c.isKey = false
@@ -776,11 +808,26 @@ func SetupContextForSelectedChannel(c *gin.Context, channel *model.Channel, mode
 
 func SetupContextForSelectedChannelExcluding(c *gin.Context, channel *model.Channel, modelName string, excludedIDs []int64) *types.NewAPIError {
 	state := service.RequestPolicy(c)
+	var affinityErr *types.NewAPIError
+	channel, affinityErr = service.ResponsesAffinityChannel(c, channel, modelName)
+	if affinityErr != nil {
+		return affinityErr
+	}
 	entryID := state.KeyRouteEntryID
+	affinityEntryID := int64(0)
+	if channel != nil {
+		affinityEntryID = service.ResponsesAffinityKeyEntryID(c, channel.Id)
+	}
+	if affinityEntryID > 0 {
+		entryID = affinityEntryID
+	}
 	c.Set("channel_capacity_fixed_key", entryID > 0)
 	state.KeyRouteEntryID = 0
 	if newAPIError := applySelectedChannelContext(c, channel, modelName); newAPIError != nil {
 		return newAPIError
+	}
+	if affinityEntryID > 0 && !slices.Contains(channel.KeyEntryIDs, affinityEntryID) {
+		return types.NewError(model.ErrChannelKeyEntryNotFound, types.ErrorCodeChannelKeyScopeUnsatisfied)
 	}
 	if entryID > 0 && slices.Contains(channel.KeyEntryIDs, entryID) {
 		excludedIDs = slices.Clone(excludedIDs)
@@ -802,12 +849,21 @@ func SetupContextForSelectedChannelExcluding(c *gin.Context, channel *model.Chan
 	if entryID := channel.ChannelKeyEntryID(index); entryID > 0 && !slices.Contains(state.TriedKeyEntryIDs, entryID) {
 		state.TriedKeyEntryIDs = append(state.TriedKeyEntryIDs, entryID)
 	}
+	service.RememberResponsesEncryptedSelection(c)
 	return nil
 }
 
 // SetupContextForReservedChannelAllocation revalidates and binds the exact Key
 // already counted by a queue grant. No random Key selection follows a grant.
 func SetupContextForReservedChannelAllocation(c *gin.Context, channel *model.Channel, modelName string, selected model.ChannelAllocation) *types.NewAPIError {
+	var affinityErr *types.NewAPIError
+	channel, affinityErr = service.ResponsesAffinityChannel(c, channel, modelName)
+	if affinityErr != nil {
+		return affinityErr
+	}
+	if entryID := service.ResponsesAffinityKeyEntryID(c, channel.Id); entryID > 0 && entryID != selected.EntryID {
+		return types.NewError(model.ErrChannelKeyEntryRevisionStale, types.ErrorCodeChannelKeyScopeUnsatisfied)
+	}
 	index := slices.Index(channel.KeyEntryIDs, selected.EntryID)
 	current, ok := channel.ChannelAllocationByPosition(index)
 	if !ok || current.ChannelID != selected.ChannelID || current.Revision != selected.Revision || current.Key != selected.Key {
@@ -826,7 +882,11 @@ func SetupContextForReservedChannelAllocation(c *gin.Context, channel *model.Cha
 	if apiErr := applySelectedChannelContext(c, channel, modelName); apiErr != nil {
 		return apiErr
 	}
-	return setSelectedChannelKey(c, channel, key, position)
+	if apiErr := setSelectedChannelKey(c, channel, key, position); apiErr != nil {
+		return apiErr
+	}
+	service.RememberResponsesEncryptedSelection(c)
+	return nil
 }
 
 // setSelectedChannelKey freezes the selected credential, allocation policy and

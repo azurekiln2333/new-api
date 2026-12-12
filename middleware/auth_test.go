@@ -24,6 +24,13 @@ import (
 	"gorm.io/gorm"
 )
 
+// UseAdmissionOverloadForTest exposes only the existing test seam to external
+// middleware tests that exercise the real router without an import cycle.
+func UseAdmissionOverloadForTest(t *testing.T, overload *common.SystemOverload) {
+	t.Helper()
+	useAdmissionOverload(t, overload)
+}
+
 func setupDashboardAuthMiddlewareTest(t *testing.T) {
 	t.Helper()
 	previousDB := model.DB
