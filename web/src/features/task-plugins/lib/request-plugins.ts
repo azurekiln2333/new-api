@@ -18,10 +18,21 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { formatBytes } from '@/lib/format'
 
-import type { RequestPluginConfigField } from '../types'
+import type { RequestPluginConfigField, RequestPluginInstance } from '../types'
 
 export const REQUEST_PLUGIN_INSTANCES_QUERY_KEY = ['request-plugin-instances']
 export const REQUEST_PLUGIN_OPTIONS_QUERY_KEY = ['request-plugin-options']
+
+/** Review previews never send or retain a credential draft in mutation data. */
+export function requestPluginDryRunInstance(
+  instance: RequestPluginInstance
+): RequestPluginInstance {
+  if (instance.plugin !== 'request-filter') return instance
+  const config = { ...instance.config }
+  delete config.reviewApiKey
+  delete config._review_secret
+  return { ...instance, config, clear_review_key: undefined }
+}
 
 /** Plain names of the stage hooks, in the order a request meets them. */
 export const REQUEST_PLUGIN_STAGE_LABELS: Record<string, string> = {

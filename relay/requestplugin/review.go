@@ -1,0 +1,266 @@
+package requestplugin
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/json"
+	"strconv"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/pkg/jsplugin"
+	"github.com/QuantumNous/new-api/setting/request_plugin_setting"
+	"github.com/go-redis/redis/v8"
+	"github.com/tidwall/gjson"
+)
+
+// ReviewActor is supplied only by trusted server code after authentication or
+// an authoritative job-owner lookup. Never bind it from a submitted JSON body.
+// UserID is the originating user (not the review-token owner).
+type ReviewActor struct {
+	UserID          int
+	SourceRequestID string
+	DryRun          bool
+}
+
+// ReviewModel is the guarded Go host entry for on-path and background review.
+// It snapshots the saved request-filter instance and accepts selected text only;
+// model, policy, credential, endpoint and timeout remain administrator-owned.
+// Applications importing controller register its ordinary billed relay at init.
+func ReviewModel(ctx context.Context, actor ReviewActor, instanceID, selectedText string) jsplugin.ReviewModelResult {
+	if ctx == nil || actor.UserID <= 0 || actor.SourceRequestID == "" || len(actor.SourceRequestID) > 128 || instanceID == "" {
+		return jsplugin.ReviewFailure("invalid_request")
+	}
+	if ctx.Err() != nil {
+		return jsplugin.ReviewFailure("timeout")
+	}
+	if common.IsSiteReview(ctx) {
+		return jsplugin.ReviewFailure("unavailable")
+	}
+	var instance *request_plugin_setting.Instance
+	for _, saved := range request_plugin_setting.GetInstances() {
+		if saved.ID == instanceID && saved.Plugin == "request-filter" && saved.Enabled {
+			copy := saved
+			instance = &copy
+			break
+		}
+	}
+	if instance == nil || !gjson.GetBytes(instance.Config, "reviewEnabled").Bool() {
+		return jsplugin.ReviewFailure("unavailable")
+	}
+	// Saved instances were normalized at their write boundary. Do not execute
+	// validateConfig JavaScript again from a background host call.
+	config := instance.Config
+	request := jsplugin.ReviewModelRequest{
+		Endpoint: gjson.GetBytes(config, "reviewEndpoint").Str, Model: gjson.GetBytes(config, "reviewModel").Str,
+		SystemPrompt: gjson.GetBytes(config, "reviewPrompt").Str, Text: selectedText, MaxTokens: 32, Temperature: 0,
+		TimeoutMS: int(gjson.GetBytes(config, "reviewTimeoutSeconds").Int()) * 1000,
+	}
+	if failure := request.Failure(); failure != "" {
+		return jsplugin.ReviewFailure(failure)
+	}
+	ctx, cancel := context.WithTimeout(context.WithValue(ctx, common.RequestIdKey, actor.SourceRequestID), time.Duration(request.TimeoutMS)*time.Millisecond)
+	defer cancel()
+	plan := &Plan{instances: []request_plugin_setting.Instance{*instance}, reviewDryRun: actor.DryRun}
+	result, err := plan.reviewModel(ctx, jsplugin.TransformContext{User: jsplugin.TransformUser{ID: actor.UserID}, Instance: jsplugin.TransformInstance{ID: instanceID}}, request)
+	if ctx.Err() != nil {
+		return jsplugin.ReviewFailure("timeout")
+	}
+	if err != nil {
+		return jsplugin.ReviewFailure("transport")
+	}
+	return result
+}
+
+// ReviewRelayFunc invokes the ordinary authenticated relay with a fresh context.
+// The controller registers it without reversing the plugin dependency direction.
+type ReviewRelayFunc func(context.Context, []byte, jsplugin.ReviewModelRequest) jsplugin.ReviewModelResult
+
+var reviewRelay atomic.Pointer[ReviewRelayFunc]
+
+func SetReviewRelayFunc(fn ReviewRelayFunc) {
+	if fn == nil {
+		reviewRelay.Store(nil)
+		return
+	}
+	reviewRelay.Store(&fn)
+}
+
+type reviewCacheEntry struct {
+	result  jsplugin.ReviewModelResult
+	expires time.Time
+}
+
+type reviewFlight struct {
+	done   chan struct{}
+	result jsplugin.ReviewModelResult
+}
+
+type reviewCostState struct {
+	sync.Mutex
+	verdicts map[[32]byte]reviewCacheEntry
+	users    map[int][]time.Time
+	inflight map[[32]byte]*reviewFlight
+}
+
+var reviewCosts = reviewCostState{verdicts: map[[32]byte]reviewCacheEntry{}, users: map[int][]time.Time{}}
+
+// allowReviewCall uses a shared rolling window when Redis is configured. It
+// fails closed on coordination failure, and never puts text or credentials in
+// Redis. Single-node installations use the same rolling-minute semantics.
+func allowReviewCall(ctx context.Context, userID int, now time.Time) bool {
+	if userID <= 0 {
+		return false
+	}
+	if common.RedisEnabled {
+		if common.RDB == nil {
+			return false
+		}
+		const script = `local t=redis.call('TIME'); local now=t[1]*1000+math.floor(t[2]/1000); redis.call('ZREMRANGEBYSCORE',KEYS[1],'-inf',now-60000); if redis.call('ZCARD',KEYS[1])>=30 then return 0 end; redis.call('ZADD',KEYS[1],now,ARGV[1]); redis.call('PEXPIRE',KEYS[1],60000); return 1`
+		key := "site-review:actual:{user:" + strconv.Itoa(userID) + "}"
+		allowed, err := redis.NewScript(script).Run(ctx, common.RDB, []string{key}, common.NewRequestId()).Int()
+		return err == nil && allowed == 1
+	}
+	reviewCosts.Lock()
+	defer reviewCosts.Unlock()
+	for id, calls := range reviewCosts.users {
+		if len(calls) == 0 || !calls[len(calls)-1].After(now.Add(-time.Minute)) {
+			delete(reviewCosts.users, id)
+		}
+	}
+	calls := reviewCosts.users[userID]
+	first := 0
+	for first < len(calls) && !calls[first].After(now.Add(-time.Minute)) {
+		first++
+	}
+	calls = calls[first:]
+	if len(calls) >= 30 || len(reviewCosts.users) >= 10000 && len(calls) == 0 {
+		return false
+	}
+	reviewCosts.users[userID] = append(calls, now)
+	return true
+}
+
+// reviewModel is scoped to one plan and instance. The stored key remains in
+// encrypted host state until an actual uncached call, never in JS or cache.
+func (p *Plan) reviewModel(ctx context.Context, tctx jsplugin.TransformContext, request jsplugin.ReviewModelRequest) (jsplugin.ReviewModelResult, error) {
+	if failure := request.Failure(); failure != "" {
+		return jsplugin.ReviewFailure(failure), nil
+	}
+	if ctx.Err() != nil {
+		return jsplugin.ReviewFailure("timeout"), nil
+	}
+	if p.reviewDryRun {
+		return jsplugin.ReviewFailure("dry_run"), nil
+	}
+	if tctx.User.ID <= 0 {
+		return jsplugin.ReviewFailure("invalid_request"), nil
+	}
+	var instance *request_plugin_setting.Instance
+	for i := range p.instances {
+		if p.instances[i].ID == tctx.Instance.ID && p.instances[i].Plugin == "request-filter" {
+			instance = &p.instances[i]
+			break
+		}
+	}
+	if instance == nil || !gjson.GetBytes(instance.Config, "reviewEnabled").Bool() {
+		return jsplugin.ReviewFailure("unavailable"), nil
+	}
+	var fields map[string]json.RawMessage
+	if common.Unmarshal(instance.Config, &fields) != nil {
+		return jsplugin.ReviewFailure("invalid_request"), nil
+	}
+	var envelope string
+	_ = common.Unmarshal(fields[request_plugin_setting.ReviewSecretField], &envelope)
+	secret, err := common.OpenSecret(envelope, request_plugin_setting.ReviewSecretPurpose(instance.ID))
+	if err != nil {
+		return jsplugin.ReviewFailure("unavailable"), nil
+	}
+	defer clear(secret)
+	// Exact authorization is checked on every actual relay. Bind caches to
+	// the credential digest, owner, instance and complete review policy/config.
+	keyHash := sha256.Sum256(secret)
+	requestJSON, _ := common.Marshal(request)
+	configHash := sha256.Sum256(instance.Config)
+	hash := sha256.New()
+	_, _ = hash.Write(keyHash[:])
+	_, _ = hash.Write(configHash[:])
+	_, _ = hash.Write([]byte(instance.ID + "/" + strconv.Itoa(tctx.User.ID)))
+	_, _ = hash.Write(requestJSON)
+	var digest [32]byte
+	copy(digest[:], hash.Sum(nil))
+	if result, ok := p.reviewResults[digest]; ok {
+		return result, nil
+	}
+	now := time.Now()
+	reviewCosts.Lock()
+	cached, found := reviewCosts.verdicts[digest]
+	if found && cached.expires.After(now) {
+		reviewCosts.Unlock()
+		return cached.result, nil
+	}
+	if flight := reviewCosts.inflight[digest]; flight != nil {
+		reviewCosts.Unlock()
+		clear(secret)
+		select {
+		case <-flight.done:
+			return flight.result, nil
+		case <-ctx.Done():
+			return jsplugin.ReviewFailure("timeout"), nil
+		}
+	}
+	if len(reviewCosts.inflight) >= 10000 {
+		reviewCosts.Unlock()
+		return jsplugin.ReviewFailure("rate_limited"), nil
+	}
+	flight := &reviewFlight{done: make(chan struct{}), result: jsplugin.ReviewFailure("transport")}
+	if reviewCosts.inflight == nil {
+		reviewCosts.inflight = map[[32]byte]*reviewFlight{}
+	}
+	reviewCosts.inflight[digest] = flight
+	reviewCosts.Unlock()
+	defer func() {
+		reviewCosts.Lock()
+		delete(reviewCosts.inflight, digest)
+		close(flight.done)
+		reviewCosts.Unlock()
+	}()
+	fn := reviewRelay.Load()
+	if fn == nil {
+		flight.result = jsplugin.ReviewFailure("unavailable")
+		return flight.result, nil
+	}
+	// The controller carries admission to the final outbound boundary. Invalid
+	// credentials, denied models and local quota failures consume no allowance.
+	parent := ctx
+	ctx = common.WithSiteReviewAdmission(parent, func() error {
+		if !allowReviewCall(parent, tctx.User.ID, time.Now()) {
+			return common.ErrSiteReviewRateLimited
+		}
+		return nil
+	})
+	result := (*fn)(ctx, secret, request)
+	if !result.Valid() {
+		result = jsplugin.ReviewFailure("invalid_verdict")
+	}
+	if p.reviewResults == nil {
+		p.reviewResults = map[[32]byte]jsplugin.ReviewModelResult{}
+	}
+	flight.result = result
+	p.reviewResults[digest] = result
+	if result.Failure == "" {
+		reviewCosts.Lock()
+		for key, entry := range reviewCosts.verdicts {
+			if !entry.expires.After(now) {
+				delete(reviewCosts.verdicts, key)
+			}
+		}
+		if len(reviewCosts.verdicts) < 10000 {
+			reviewCosts.verdicts[digest] = reviewCacheEntry{result: result, expires: now.Add(10 * time.Minute)}
+		}
+		reviewCosts.Unlock()
+	}
+	return result, nil
+}
