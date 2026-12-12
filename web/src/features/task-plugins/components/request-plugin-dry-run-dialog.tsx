@@ -49,7 +49,10 @@ import {
   TableRow,
 } from '@/components/ui/table'
 import type { TaskPluginOption } from '@/features/channels/api'
-import { RequestPluginAdminSteps, RequestPluginRecord } from '@/features/usage-logs/components/request-plugin-record'
+import {
+  RequestPluginAdminSteps,
+  RequestPluginRecord,
+} from '@/features/usage-logs/components/request-plugin-record'
 import { toIntlLocale } from '@/i18n/languages'
 import { formatNumber } from '@/lib/format'
 import { getServerErrorMessage } from '@/lib/server-error-message'
@@ -321,8 +324,12 @@ function DryRunResult(props: {
       {outcome}
       {steps.some((step) => step.review) && (
         <>
-          <p className='text-muted-foreground text-xs'>{t('Dry runs do not call or charge the review model.')}</p>
-          <RequestPluginAdminSteps steps={steps.filter((step) => step.review)} />
+          <p className='text-muted-foreground text-xs'>
+            {t('Dry runs do not call or charge the review model.')}
+          </p>
+          <RequestPluginAdminSteps
+            steps={steps.filter((step) => step.review)}
+          />
         </>
       )}
       {steps.length === 0 ? (

@@ -45,13 +45,13 @@ func (f contextRequestTransport) RoundTrip(req *http.Request) (*http.Response, e
 func TestSiteReviewFinalOutboundControlsAndOrdinaryIsolation(t *testing.T) {
 	testutil.UseInactiveChannelBudget(t)
 	for _, tc := range []struct {
-		name string
+		name        string
 		channelType int
-		format types.RelayFormat
+		format      types.RelayFormat
 		model, body string
-		want map[string]any
-		absent []string
-		refused bool
+		want        map[string]any
+		absent      []string
+		refused     bool
 	}{
 		{name: "DeepSeek after thinking suffix and overrides", channelType: constant.ChannelTypeDeepSeek, model: "deepseek-v4-flash", body: `{"model":"deepseek-v4-flash","messages":[],"max_tokens":8192,"max_completion_tokens":4096,"temperature":1,"stream":true,"n":8,"thinking":{"type":"enabled"},"reasoning_effort":"max","tools":[{"type":"web_search"}]}`, want: map[string]any{"max_tokens": float64(32), "temperature": float64(0), "stream": false, "thinking.type": "disabled", "response_format.type": "json_object"}, absent: []string{"max_completion_tokens", "reasoning_effort", "tools", "n"}},
 		{name: "Volcengine final thinking override", channelType: constant.ChannelTypeVolcEngine, model: "deepseek-v4-flash", body: `{"model":"deepseek-v4-flash","messages":[],"max_tokens":4096,"thinking":{"type":"enabled"}}`, want: map[string]any{"max_tokens": float64(32), "temperature": float64(0), "thinking.type": "disabled", "stream": false}},

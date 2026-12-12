@@ -420,7 +420,9 @@ func GetRelayHttpClientForContext(ctx context.Context, settings dto.ChannelSetti
 	settings.HTTPProtocol = dto.HTTPProtocolHTTP1
 	settings.HTTP2ConnectionShards = 1
 	client, err := GetRelayHttpClientWithProxySettings(settings.Proxy, settings)
-	if err != nil { return nil, err }
+	if err != nil {
+		return nil, err
+	}
 	reviewClient := *client
 	reviewClient.Transport = common.SiteReviewTransport(client.Transport)
 	reviewClient.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }

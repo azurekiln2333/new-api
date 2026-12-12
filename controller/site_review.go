@@ -33,19 +33,23 @@ func init() { requestplugin.SetReviewRelayFunc(relaySiteReview) }
 // reviewResponseWriter is an in-memory response sink with an enforced bound,
 // not a public HTTP connection. It never logs the model reply or request body.
 type reviewResponseWriter struct {
-	header http.Header
-	status int
-	body bytes.Buffer
+	header   http.Header
+	status   int
+	body     bytes.Buffer
 	overflow bool
-	cancel context.CancelFunc
+	cancel   context.CancelFunc
 }
 
 func (w *reviewResponseWriter) Header() http.Header { return w.header }
 func (w *reviewResponseWriter) WriteHeader(status int) {
-	if w.status == 0 { w.status = status }
+	if w.status == 0 {
+		w.status = status
+	}
 }
 func (w *reviewResponseWriter) Write(data []byte) (int, error) {
-	if w.status == 0 { w.status = http.StatusOK }
+	if w.status == 0 {
+		w.status = http.StatusOK
+	}
 	if len(data) > (64<<10)-w.body.Len() {
 		w.overflow = true
 		w.cancel()
@@ -82,7 +86,9 @@ func relaySiteReview(ctx context.Context, secret []byte, request jsplugin.Review
 	ctx, cancel := context.WithCancel(common.WithSiteReviewCall(ctx, source, request.Model))
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, request.Endpoint, bytes.NewReader(body))
-	if err != nil { return jsplugin.ReviewFailure("invalid_request") }
+	if err != nil {
+		return jsplugin.ReviewFailure("invalid_request")
+	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json")
 	req.Header.Set("Authorization", "Bearer "+string(secret))
@@ -100,8 +106,12 @@ func relaySiteReview(ctx context.Context, secret []byte, request jsplugin.Review
 	if call := common.SiteReviewFrom(ctx); call != nil && call.Failure() != "" {
 		return jsplugin.ReviewFailure(call.Failure())
 	}
-	if writer.overflow { return jsplugin.ReviewFailure("too_long") }
-	if ctx.Err() != nil { return jsplugin.ReviewFailure("timeout") }
+	if writer.overflow {
+		return jsplugin.ReviewFailure("too_long")
+	}
+	if ctx.Err() != nil {
+		return jsplugin.ReviewFailure("timeout")
+	}
 	if writer.status != http.StatusOK {
 		if writer.status == http.StatusPaymentRequired || writer.status == http.StatusUnauthorized || writer.status == http.StatusForbidden {
 			return jsplugin.ReviewFailure("quota")
@@ -109,15 +119,21 @@ func relaySiteReview(ctx context.Context, secret []byte, request jsplugin.Review
 		return jsplugin.ReviewFailure("http")
 	}
 	response := writer.body.Bytes()
-	if !utf8.Valid(response) || !gjson.ValidBytes(response) { return jsplugin.ReviewFailure("invalid_verdict") }
+	if !utf8.Valid(response) || !gjson.ValidBytes(response) {
+		return jsplugin.ReviewFailure("invalid_verdict")
+	}
 	choices := gjson.GetBytes(response, "choices")
-	if !choices.IsArray() || len(choices.Array()) != 1 { return jsplugin.ReviewFailure("invalid_verdict") }
+	if !choices.IsArray() || len(choices.Array()) != 1 {
+		return jsplugin.ReviewFailure("invalid_verdict")
+	}
 	message := choices.Array()[0].Get("message")
 	content := message.Get("content")
 	if refusal := message.Get("refusal"); refusal.Type == gjson.String && refusal.Str != "" {
 		return jsplugin.ReviewFailure("invalid_verdict")
 	}
-	if content.Type != gjson.String { return jsplugin.ReviewFailure("invalid_verdict") }
+	if content.Type != gjson.String {
+		return jsplugin.ReviewFailure("invalid_verdict")
+	}
 	return jsplugin.ParseReviewVerdict(content.Str)
 }
 

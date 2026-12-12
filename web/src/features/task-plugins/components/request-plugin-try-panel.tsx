@@ -532,7 +532,9 @@ function TryResult(props: {
         </div>
       )}
       {(result.steps ?? []).some((step) => step.review) && (
-        <RequestPluginAdminSteps steps={(result.steps ?? []).filter((step) => step.review)} />
+        <RequestPluginAdminSteps
+          steps={(result.steps ?? []).filter((step) => step.review)}
+        />
       )}
       <p className='text-muted-foreground pt-1 text-[11px]'>
         {t('Took {{ms}} ms', {
@@ -697,11 +699,12 @@ export function RequestPluginTryPanel(props: RequestPluginTryPanelProps) {
           {t('Run')}
         </Button>
       </div>
-      {previewInstance?.plugin === 'request-filter' && previewInstance.config.reviewEnabled === true && (
-        <p className='text-muted-foreground text-xs'>
-          {t('Dry runs do not call or charge the review model.')}
-        </p>
-      )}
+      {previewInstance?.plugin === 'request-filter' &&
+        previewInstance.config.reviewEnabled === true && (
+          <p className='text-muted-foreground text-xs'>
+            {t('Dry runs do not call or charge the review model.')}
+          </p>
+        )}
       <Tabs
         value={mode}
         onValueChange={(value) =>

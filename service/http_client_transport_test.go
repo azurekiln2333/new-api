@@ -63,7 +63,10 @@ func TestSiteReviewTransportCapsActualSDKDispatchAndResponse(t *testing.T) {
 	require.NoError(t, err)
 	originalTransport := cached.Transport
 	t.Cleanup(func() { cached.Transport = originalTransport })
-	for _, tc := range []struct { name string; status, size int }{
+	for _, tc := range []struct {
+		name         string
+		status, size int
+	}{
 		{"SDK retryable error", http.StatusServiceUnavailable, 2},
 		{"response at byte bound", http.StatusOK, 64 << 10},
 		{"response exceeds byte bound", http.StatusOK, (64 << 10) + 1},
@@ -91,7 +94,9 @@ func TestSiteReviewTransportCapsActualSDKDispatchAndResponse(t *testing.T) {
 			if tc.status == http.StatusServiceUnavailable {
 				sdk := bedrockruntime.New(bedrockruntime.Options{Region: "us-east-1", BaseEndpoint: aws.String("https://bedrock.example"),
 					Credentials: credentials.NewStaticCredentialsProvider("access", "secret", ""), HTTPClient: client,
-					Retryer: retry.NewStandard(func(options *retry.StandardOptions) { options.Backoff = retry.BackoffDelayerFunc(func(int, error) (time.Duration, error) { return 0, nil }) }),
+					Retryer: retry.NewStandard(func(options *retry.StandardOptions) {
+						options.Backoff = retry.BackoffDelayerFunc(func(int, error) (time.Duration, error) { return 0, nil })
+					}),
 				})
 				_, err = sdk.InvokeModel(ctx, &bedrockruntime.InvokeModelInput{ModelId: aws.String("model"), Body: []byte(`{}`), ContentType: aws.String("application/json")})
 				require.Error(t, err)
@@ -101,7 +106,7 @@ func TestSiteReviewTransportCapsActualSDKDispatchAndResponse(t *testing.T) {
 				assert.Equal(t, tc.status, response.StatusCode)
 				body, readErr := io.ReadAll(response.Body)
 				require.NoError(t, response.Body.Close())
-				if tc.size > 64 << 10 {
+				if tc.size > 64<<10 {
 					assert.ErrorIs(t, readErr, common.ErrSiteReviewResponseTooLarge)
 					assert.Equal(t, "too_long", common.SiteReviewFrom(ctx).Failure())
 				} else {

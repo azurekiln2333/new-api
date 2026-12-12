@@ -16,40 +16,44 @@ import (
 
 const (
 	CapabilitySiteModelReview = "site-model-review@1"
-	MaxReviewTextBytes = 128 << 10
-	MaxReviewPromptBytes = 16 << 10
-	MaxReviewOutputBytes = 4096
+	MaxReviewTextBytes        = 128 << 10
+	MaxReviewPromptBytes      = 16 << 10
+	MaxReviewOutputBytes      = 4096
 )
 
 // ReviewModelRequest carries policy and selected text, never an authentication
 // credential. Only ingress and egress may invoke the host-owned runner.
 type ReviewModelRequest struct {
-	Endpoint string `json:"endpoint"`
-	Model string `json:"model"`
-	SystemPrompt string `json:"systemPrompt"`
-	Text string `json:"text"`
-	MaxTokens int `json:"maxTokens"`
-	Temperature float64 `json:"temperature"`
-	TimeoutMS int `json:"timeoutMs"`
+	Endpoint     string  `json:"endpoint"`
+	Model        string  `json:"model"`
+	SystemPrompt string  `json:"systemPrompt"`
+	Text         string  `json:"text"`
+	MaxTokens    int     `json:"maxTokens"`
+	Temperature  float64 `json:"temperature"`
+	TimeoutMS    int     `json:"timeoutMs"`
 }
 
 // Failure validates the shared Go/JavaScript input contract before any cache,
 // credential lookup, quota admission or dispatch.
 func (request ReviewModelRequest) Failure() string {
-	if len(request.Text) > MaxReviewTextBytes || len(request.SystemPrompt) > MaxReviewPromptBytes { return "too_long" }
+	if len(request.Text) > MaxReviewTextBytes || len(request.SystemPrompt) > MaxReviewPromptBytes {
+		return "too_long"
+	}
 	if request.Endpoint != "/v1/chat/completions" || strings.TrimSpace(request.Model) == "" || len(request.Model) > 128 ||
 		strings.TrimSpace(request.Text) == "" || strings.TrimSpace(request.SystemPrompt) == "" || !utf8.ValidString(request.Model) ||
 		!utf8.ValidString(request.Text) || !utf8.ValidString(request.SystemPrompt) || request.MaxTokens != 32 || request.Temperature != 0 ||
-		request.TimeoutMS < 1000 || request.TimeoutMS > 15000 { return "invalid_request" }
+		request.TimeoutMS < 1000 || request.TimeoutMS > 15000 {
+		return "invalid_request"
+	}
 	return ""
 }
 
 // ReviewModelResult is the closed, value-free review contract. Raw provider
 // output and errors never cross this boundary or enter plugin audit records.
 type ReviewModelResult struct {
-	Verdict string `json:"verdict,omitempty"`
+	Verdict  string `json:"verdict,omitempty"`
 	Category string `json:"category,omitempty"`
-	Failure string `json:"failure,omitempty"`
+	Failure  string `json:"failure,omitempty"`
 }
 
 type ReviewModelFunc func(context.Context, TransformContext, ReviewModelRequest) (ReviewModelResult, error)
@@ -145,7 +149,9 @@ func (c *runtimeCall) reviewModel(r *moejs.Realm, argument moejs.Value) (moejs.V
 		} else if common.Unmarshal(encoded, &fields) == nil && len(fields) == 7 && common.Unmarshal(encoded, &request) == nil {
 			valid := true
 			for name, value := range fields {
-				if strings.TrimSpace(string(value)) == "null" { valid = false }
+				if strings.TrimSpace(string(value)) == "null" {
+					valid = false
+				}
 				switch name {
 				case "endpoint", "model", "systemPrompt", "text", "maxTokens", "temperature", "timeoutMs":
 				default:

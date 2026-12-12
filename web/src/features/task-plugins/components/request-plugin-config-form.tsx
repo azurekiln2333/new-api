@@ -20,6 +20,7 @@ import { Wand2 } from 'lucide-react'
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
+import { StatusBadge } from '@/components/status-badge'
 import { Button } from '@/components/ui/button'
 import { ParamOverrideEditorDialog } from '@/features/channels/components/dialogs/param-override-editor-dialog'
 
@@ -34,7 +35,6 @@ import type { RequestPluginConfigSchema } from '../types'
 import { RequestPluginConfigField } from './request-plugin-config-field'
 import { RequestPluginConfigModelValues } from './request-plugin-config-model-values'
 import { RequestPluginConfigRows } from './request-plugin-config-rows'
-import { StatusBadge } from '@/components/status-badge'
 
 type RequestPluginConfigFormProps = {
   pluginKey: string
@@ -128,23 +128,42 @@ export function RequestPluginConfigForm(props: RequestPluginConfigFormProps) {
               disabled={props.disabled}
               onChange={(value) => update(name, value)}
               action={
-                name === 'reviewApiKey' && props.pluginKey === 'request-filter' ? (
+                name === 'reviewApiKey' &&
+                props.pluginKey === 'request-filter' ? (
                   <div className='flex flex-wrap items-center gap-2'>
                     {props.reviewKeyConfigured && !props.clearReviewKey && (
                       <>
-                        <StatusBadge label={t('Review key configured')} variant='info' size='sm' copyable={false} />
-                        <Button type='button' variant='outline' size='sm' disabled={props.disabled} onClick={props.onClearReviewKey}>
+                        <StatusBadge
+                          label={t('Review key configured')}
+                          variant='info'
+                          size='sm'
+                          copyable={false}
+                        />
+                        <Button
+                          type='button'
+                          variant='outline'
+                          size='sm'
+                          disabled={props.disabled}
+                          onClick={props.onClearReviewKey}
+                        >
                           {t('Clear review key')}
                         </Button>
                       </>
                     )}
                     {props.clearReviewKey && (
-                      <Button type='button' variant='outline' size='sm' disabled={props.disabled} onClick={props.onKeepReviewKey}>
+                      <Button
+                        type='button'
+                        variant='outline'
+                        size='sm'
+                        disabled={props.disabled}
+                        onClick={props.onKeepReviewKey}
+                      >
                         {t('Keep saved review key')}
                       </Button>
                     )}
                   </div>
-                ) : props.pluginKey === 'param-override' && name === 'override' ? (
+                ) : props.pluginKey === 'param-override' &&
+                  name === 'override' ? (
                   <Button
                     type='button'
                     variant='outline'

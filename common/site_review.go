@@ -10,22 +10,28 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
-type siteReviewTransport struct { next http.RoundTripper }
+type siteReviewTransport struct{ next http.RoundTripper }
 
 // SiteReviewTransport preserves ordinary transports and applies review bounds
 // at every HTTP dispatch, including requests made through provider SDKs.
 func SiteReviewTransport(next http.RoundTripper) http.RoundTripper {
-	if next == nil { next = http.DefaultTransport }
+	if next == nil {
+		next = http.DefaultTransport
+	}
 	return siteReviewTransport{next: next}
 }
 
 func (t siteReviewTransport) RoundTrip(request *http.Request) (*http.Response, error) {
 	call := SiteReviewFrom(request.Context())
-	if call == nil { return t.next.RoundTrip(request) }
+	if call == nil {
+		return t.next.RoundTrip(request)
+	}
 	if request.Method != http.MethodPost {
 		return nil, ErrSiteReviewAttemptLimit
 	}
-	if err := call.ClaimDispatch(); err != nil { return nil, err }
+	if err := call.ClaimDispatch(); err != nil {
+		return nil, err
+	}
 	request = request.Clone(request.Context())
 	request.GetBody = nil
 	request.Header.Del("Idempotency-Key")
@@ -36,7 +42,7 @@ func (t siteReviewTransport) RoundTrip(request *http.Request) (*http.Response, e
 		return response, err
 	}
 	if response != nil && response.Body != nil {
-		response.Body = &siteReviewBody{ReadCloser:response.Body, remaining:64 << 10, call:call}
+		response.Body = &siteReviewBody{ReadCloser: response.Body, remaining: 64 << 10, call: call}
 	}
 	return response, nil
 }
@@ -44,11 +50,13 @@ func (t siteReviewTransport) RoundTrip(request *http.Request) (*http.Response, e
 type siteReviewBody struct {
 	io.ReadCloser
 	remaining int
-	call *SiteReviewCall
+	call      *SiteReviewCall
 }
 
 func (b *siteReviewBody) Read(buffer []byte) (int, error) {
-	if len(buffer) == 0 { return 0, nil }
+	if len(buffer) == 0 {
+		return 0, nil
+	}
 	n, err := b.ReadCloser.Read(buffer[:min(len(buffer), b.remaining+1)])
 	if n > b.remaining {
 		b.call.SetFailure("too_long")
@@ -66,10 +74,10 @@ type siteReviewContextKey struct{}
 // through channel, adaptor and HTTP-client retries.
 type SiteReviewCall struct {
 	SourceRequestID string
-	Model string
-	dispatches atomic.Int32
-	admit func() error
-	failure atomic.Pointer[string]
+	Model           string
+	dispatches      atomic.Int32
+	admit           func() error
+	failure         atomic.Pointer[string]
 }
 
 var ErrSiteReviewAttemptLimit = errors.New("site review upstream attempt limit reached")
@@ -86,8 +94,8 @@ func WithSiteReviewAdmission(ctx context.Context, admit func() error) context.Co
 
 type siteReviewRequestContext struct {
 	context.Context
-	call *SiteReviewCall
-	admit func() error
+	call            *SiteReviewCall
+	admit           func() error
 	sourceRequestID string
 }
 

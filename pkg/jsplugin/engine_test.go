@@ -129,13 +129,13 @@ func TestEngineSiteReviewStrictVerdictsAndEvaluationFixture(t *testing.T) {
 			if tc.verdict == "" {
 				assert.Equal(t, ReviewFailure("invalid_verdict"), got)
 			} else {
-				assert.Equal(t, ReviewModelResult{Verdict:tc.verdict, Category:tc.category}, got)
+				assert.Equal(t, ReviewModelResult{Verdict: tc.verdict, Category: tc.category}, got)
 			}
 		})
 	}
 	fixture, err := os.ReadFile("../../plugins/testdata/site_review_eval.json")
 	require.NoError(t, err)
-	var samples []struct { ID, Text, Verdict, Category string }
+	var samples []struct{ ID, Text, Verdict, Category string }
 	require.NoError(t, common.Unmarshal(fixture, &samples))
 	require.Len(t, samples, 40)
 	seen := map[string]bool{}
@@ -145,10 +145,14 @@ func TestEngineSiteReviewStrictVerdictsAndEvaluationFixture(t *testing.T) {
 		require.NotEmpty(t, sample.Text)
 		require.False(t, seen[sample.ID], "fixture identifiers are unique")
 		seen[sample.ID] = true
-		encoded, err := common.Marshal(map[string]string{"verdict":sample.Verdict, "category":sample.Category})
+		encoded, err := common.Marshal(map[string]string{"verdict": sample.Verdict, "category": sample.Category})
 		require.NoError(t, err)
-		assert.Equal(t, ReviewModelResult{Verdict:sample.Verdict, Category:sample.Category}, ParseReviewVerdict(string(encoded)))
-		if sample.Verdict == "allowed" { allowed++ } else { violations++ }
+		assert.Equal(t, ReviewModelResult{Verdict: sample.Verdict, Category: sample.Category}, ParseReviewVerdict(string(encoded)))
+		if sample.Verdict == "allowed" {
+			allowed++
+		} else {
+			violations++
+		}
 	}
 	assert.Equal(t, 20, allowed)
 	assert.Equal(t, 20, violations)
@@ -158,8 +162,12 @@ func TestEngineSiteReviewHostArgumentsAreBoundedBeforeDispatch(t *testing.T) {
 	plugin, err := CompilePlugin(`export const meta={apiVersion:1,key:"review-bounds",name:"Bounds",version:"1.0.0",author:{name:"Test"}};
 export function ingress(ctx, req) { const result=utils.reviewModel(req.body); return {action:"continue",effects:[result]}; }`, Options{})
 	require.NoError(t, err)
-	base := ReviewModelRequest{Endpoint:"/v1/chat/completions", Model:"review", SystemPrompt:"policy", Text:"private input", MaxTokens:32, Temperature:0, TimeoutMS:5000}
-	for _, tc := range []struct { name, member string; value any; failure string }{
+	base := ReviewModelRequest{Endpoint: "/v1/chat/completions", Model: "review", SystemPrompt: "policy", Text: "private input", MaxTokens: 32, Temperature: 0, TimeoutMS: 5000}
+	for _, tc := range []struct {
+		name, member string
+		value        any
+		failure      string
+	}{
 		{"site only", "endpoint", "https://example.test/v1/chat/completions", "invalid_request"},
 		{"no credential argument", "apiKey", "private credential", "invalid_request"},
 		{"nonempty input", "text", "  ", "invalid_request"},
@@ -182,9 +190,9 @@ export function ingress(ctx, req) { const result=utils.reviewModel(req.body); re
 			calls := 0
 			ctx := WithReviewModel(t.Context(), func(context.Context, TransformContext, ReviewModelRequest) (ReviewModelResult, error) {
 				calls++
-				return ReviewModelResult{Verdict:"allowed", Category:"none"}, nil
+				return ReviewModelResult{Verdict: "allowed", Category: "none"}, nil
 			})
-			result, err := plugin.CallTransform(ctx, TransformContext{Stage:"ingress"}, TransformRequest{Body:body})
+			result, err := plugin.CallTransform(ctx, TransformContext{Stage: "ingress"}, TransformRequest{Body: body})
 			require.NoError(t, err)
 			var results []ReviewModelResult
 			require.NoError(t, common.Unmarshal(result.Effects, &results))
@@ -202,14 +210,18 @@ export function ingress(ctx, req) { const result=utils.reviewModel(req.body); re
 			_, bounded := ctx.Deadline()
 			assert.True(t, bounded)
 			assert.Equal(t, base, request)
-			if invalid { return ReviewModelResult{Verdict:"private provider output", Category:"private category"}, nil }
+			if invalid {
+				return ReviewModelResult{Verdict: "private provider output", Category: "private category"}, nil
+			}
 			return ReviewModelResult{}, errors.New("private transport credential")
 		})
-		result, err := plugin.CallTransform(ctx, TransformContext{Stage:"ingress"}, TransformRequest{Body:body})
+		result, err := plugin.CallTransform(ctx, TransformContext{Stage: "ingress"}, TransformRequest{Body: body})
 		require.NoError(t, err)
 		assert.NotContains(t, string(result.Effects), "private")
 		want := "transport"
-		if invalid { want = "invalid_verdict" }
+		if invalid {
+			want = "invalid_verdict"
+		}
 		assert.Contains(t, string(result.Effects), want)
 	}
 }
@@ -229,11 +241,11 @@ export function validateConfig(){forbidden("validateConfig");}`, Options{})
 	calls := 0
 	ctx := WithReviewModel(t.Context(), func(context.Context, TransformContext, ReviewModelRequest) (ReviewModelResult, error) {
 		calls++
-		return ReviewModelResult{Verdict:"allowed", Category:"none"}, nil
+		return ReviewModelResult{Verdict: "allowed", Category: "none"}, nil
 	})
 	_, err = plugin.ValidateConfig([]byte(`{}`))
 	require.NoError(t, err)
-	reply, err := plugin.CallReply(ctx, TransformContext{}, false, []ReplyOutput{{Text:"answer", Final:true}})
+	reply, err := plugin.CallReply(ctx, TransformContext{}, false, []ReplyOutput{{Text: "answer", Final: true}})
 	require.NoError(t, err)
 	assert.Equal(t, "pass", reply.Action)
 	require.NoError(t, plugin.CallReport(ctx, TransformContext{}, []byte(`{}`)))

@@ -166,7 +166,7 @@ type TransformContext struct {
 	Config   json.RawMessage   `json:"config"`
 	// Media gives the hook's utils the request's attachments; nil when the
 	// stage offers none.
-	Media MediaSource `json:"-"`
+	Media          MediaSource             `json:"-"`
 	ReviewObserver func(ReviewModelResult) `json:"-"`
 	// keywordFields are the plugin's keywords format properties.
 	keywordFields []string

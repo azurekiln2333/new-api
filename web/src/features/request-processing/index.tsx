@@ -39,11 +39,11 @@ import {
   TableHeader,
   TableRow,
 } from '@/components/ui/table'
+import {
+  SecureVerificationDialog,
+  useSecureVerification,
+} from '@/features/auth/secure-verification'
 import { getEnabledModels, getGroups } from '@/features/channels/api'
-import { SecureVerificationDialog, useSecureVerification } from '@/features/auth/secure-verification'
-import { AuthOperationError } from '@/lib/secure-verification'
-import { withAuthRequestDeadline } from '@/lib/auth-session'
-import { useAuthStore } from '@/stores/auth-store'
 import { NodeSyncIndicator } from '@/features/system-info/components/node-sync-indicator'
 import {
   listRequestPluginInstances,
@@ -62,10 +62,13 @@ import {
   REQUEST_PLUGIN_OPTIONS_QUERY_KEY,
 } from '@/features/task-plugins/lib/request-plugins'
 import type { RequestPluginInstance } from '@/features/task-plugins/types'
+import { withAuthRequestDeadline } from '@/lib/auth-session'
+import { AuthOperationError } from '@/lib/secure-verification'
 import {
   getServerErrorMessage,
   requireServerSuccess,
 } from '@/lib/server-error-message'
+import { useAuthStore } from '@/stores/auth-store'
 
 /**
  * The request processing page: the instances in the order they run. Every
@@ -88,15 +91,20 @@ export function RequestProcessing() {
   const saveOwner = useRef<AbortController | null>(null)
   const userID = useAuthStore((state) => state.auth.user?.id)
   const sessionID = useAuthStore((state) => state.auth.session?.sid)
-  useEffect(() => () => {
-    saveOwner.current?.abort()
-    saveOwner.current = null
-    cancelVerification()
-  }, [cancelVerification, userID, sessionID])
+  useEffect(
+    () => () => {
+      saveOwner.current?.abort()
+      saveOwner.current = null
+      cancelVerification()
+    },
+    [cancelVerification, userID, sessionID]
+  )
   // Keep credentials in this action only, outside React Query mutation
   // variables, errors and caches. The server chooses the exact proof targets.
   const saveVerified = async (next: RequestPluginInstance[]) => {
-    if (saveOwner.current) throw new AuthOperationError('Saving...', 'AUTH_CANCELLED')
+    if (saveOwner.current) {
+      throw new AuthOperationError('Saving...', 'AUTH_CANCELLED')
+    }
     const owner = new AbortController()
     saveOwner.current = owner
     try {
@@ -106,15 +114,33 @@ export function RequestProcessing() {
           owner.signal
         )
       } catch (error) {
-        if (!(error instanceof RequestPluginReviewVerificationRequired)) throw error
-        if (saveOwner.current !== owner) throw new AuthOperationError('Cancelled', 'AUTH_CANCELLED')
+        if (!(error instanceof RequestPluginReviewVerificationRequired)) {
+          throw error
+        }
+        if (saveOwner.current !== owner) {
+          throw new AuthOperationError('Cancelled', 'AUTH_CANCELLED')
+        }
         const proof = await verification.requestVerification(error.operation)
-        if (!proof || saveOwner.current !== owner || owner.signal.aborted) throw new AuthOperationError('Cancelled', 'AUTH_CANCELLED')
-        return await withAuthRequestDeadline((signal) => saveRequestPluginInstances(next, { token: proof.proof_token, signal }), owner.signal)
+        if (!proof || saveOwner.current !== owner || owner.signal.aborted) {
+          throw new AuthOperationError('Cancelled', 'AUTH_CANCELLED')
+        }
+        return await withAuthRequestDeadline(
+          (signal) =>
+            saveRequestPluginInstances(next, {
+              token: proof.proof_token,
+              signal,
+            }),
+          owner.signal
+        )
       }
     } finally {
       for (const instance of next) {
-        if (instance.plugin === 'request-filter' && instance.config.reviewApiKey) delete instance.config.reviewApiKey
+        if (
+          instance.plugin === 'request-filter' &&
+          instance.config.reviewApiKey
+        ) {
+          delete instance.config.reviewApiKey
+        }
       }
       if (saveOwner.current === owner) saveOwner.current = null
     }
@@ -167,9 +193,7 @@ export function RequestProcessing() {
   const groups = groupsQuery.data?.data ?? []
   const models = modelsQuery.data?.data ?? []
   const busy =
-    listMutation.isPending ||
-    toggleMutation.isPending ||
-    editorSaving
+    listMutation.isPending || toggleMutation.isPending || editorSaving
 
   const move = (index: number, offset: -1 | 1) => {
     const next = [...instances]
@@ -449,9 +473,12 @@ export function RequestProcessing() {
           // Own this submitted draft before clearing its one-use secret. Saved
           // query data and another editor's config remain immutable.
           const submitted = { ...instance, config: { ...instance.config } }
-          const next = index < 0
-            ? [...instances, submitted]
-            : instances.map((item, itemIndex) => itemIndex === index ? submitted : item)
+          const next =
+            index < 0
+              ? [...instances, submitted]
+              : instances.map((item, itemIndex) =>
+                  itemIndex === index ? submitted : item
+                )
           setEditorSaving(true)
           setEditorError(undefined)
           setSecretResetVersion((version) => version + 1)
@@ -459,7 +486,12 @@ export function RequestProcessing() {
             onSaved(await saveVerified(next))
             setEditing(null)
           } catch (error) {
-            if (!(error instanceof AuthOperationError) || error.code !== 'AUTH_CANCELLED') setEditorError(error)
+            if (
+              !(error instanceof AuthOperationError) ||
+              error.code !== 'AUTH_CANCELLED'
+            ) {
+              setEditorError(error)
+            }
           } finally {
             setEditorSaving(false)
           }

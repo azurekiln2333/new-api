@@ -219,17 +219,45 @@ test('a dry run with nothing to record says users see nothing about it', async (
 
 test('a saved-instance dry run exposes the fixed unbilled review failure only in administrator steps', async () => {
   const { user } = renderDryRun({
-    rejected: { instance: 'rp_aaaa1111', code: 'request_filtered', message: 'Request rejected by policy' },
+    rejected: {
+      instance: 'rp_aaaa1111',
+      code: 'request_filtered',
+      message: 'Request rejected by policy',
+    },
     failed: null,
     body: {},
-    record: [{ plugin: 'request-filter', name: { en: 'Request filter' }, stage: 'ingress', findings: [{ rule: 'keywords', category: 'malware', count: 1 }] }],
-    steps: [{ instance: 'rp_aaaa1111', name: 'Block secrets', plugin: 'request-filter', stage: 'ingress', action: 'reject', effects: 0, duration_ms: 0, review: { model: 'review-fixture-model', failure: 'dry_run' } }],
+    record: [
+      {
+        plugin: 'request-filter',
+        name: { en: 'Request filter' },
+        stage: 'ingress',
+        findings: [{ rule: 'keywords', category: 'malware', count: 1 }],
+      },
+    ],
+    steps: [
+      {
+        instance: 'rp_aaaa1111',
+        name: 'Block secrets',
+        plugin: 'request-filter',
+        stage: 'ingress',
+        action: 'reject',
+        effects: 0,
+        duration_ms: 0,
+        review: { model: 'review-fixture-model', failure: 'dry_run' },
+      },
+    ],
   })
   await user.click(screen.getByRole('button', { name: 'Run' }))
-  expect(await screen.findByText('Dry runs do not call or charge the review model.')).toBeVisible()
-  expect(screen.getByText('review-fixture-model', { exact: true })).toBeVisible()
+  expect(
+    await screen.findByText('Dry runs do not call or charge the review model.')
+  ).toBeVisible()
+  expect(
+    screen.getByText('review-fixture-model', { exact: true })
+  ).toBeVisible()
   expect(screen.getByText('dry_run', { exact: true })).toBeVisible()
-  expect(screen.getByRole('heading', { name: 'What users see in their logs' })).toBeVisible()
+  expect(
+    screen.getByRole('heading', { name: 'What users see in their logs' })
+  ).toBeVisible()
 })
 
 test('a body that is not a JSON object is reported before anything is sent', async () => {

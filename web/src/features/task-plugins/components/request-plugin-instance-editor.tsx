@@ -209,7 +209,9 @@ function InstanceEditorDialog(props: RequestPluginInstanceEditorProps) {
   const [renaming, setRenaming] = useState(false)
   const [enabled, setEnabled] = useState(props.instance?.enabled ?? true)
   const [clearReviewKey, setClearReviewKey] = useState(false)
-  const [secretResetVersion, setSecretResetVersion] = useState(props.secretResetVersion)
+  const [secretResetVersion, setSecretResetVersion] = useState(
+    props.secretResetVersion
+  )
   // A new instance takes its place once a plugin is picked.
   const [scope, setScope] = useState<InstanceScope>(() => {
     if (props.instance?.plugin_scope) return 'plugin'
@@ -293,7 +295,8 @@ function InstanceEditorDialog(props: RequestPluginInstanceEditorProps) {
       groups: scope === 'groups' ? groups : [],
       models: modelScope === 'chosen' ? models : [],
       config,
-      ...(clearReviewKey && pluginKey === 'request-filter' && { clear_review_key: true }),
+      ...(clearReviewKey &&
+        pluginKey === 'request-filter' && { clear_review_key: true }),
     }
     if (!followsPlugin) return instance
     return {
@@ -463,7 +466,9 @@ function InstanceEditorDialog(props: RequestPluginInstanceEditorProps) {
             </h3>
             {pluginKey === 'request-filter' && draft.reviewEnabled === true && (
               <p className='text-muted-foreground text-sm'>
-                {t('Selected request text is sent to the review model upstream provider.')}
+                {t(
+                  'Selected request text is sent to the review model upstream provider.'
+                )}
               </p>
             )}
             {plugin ? (
@@ -482,7 +487,12 @@ function InstanceEditorDialog(props: RequestPluginInstanceEditorProps) {
                 }}
                 onKeepReviewKey={() => setClearReviewKey(false)}
                 onChange={(next) => {
-                  if (typeof next.reviewApiKey === 'string' && next.reviewApiKey !== '') setClearReviewKey(false)
+                  if (
+                    typeof next.reviewApiKey === 'string' &&
+                    next.reviewApiKey !== ''
+                  ) {
+                    setClearReviewKey(false)
+                  }
                   setDraft(next)
                 }}
               />

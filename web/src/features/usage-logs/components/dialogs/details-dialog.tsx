@@ -1105,9 +1105,21 @@ export function DetailsDialog(props: DetailsDialogProps) {
 
         {props.isAdmin && adminInfo?.review_call ? (
           <DetailSection label={t('Site model review call')}>
-            <DetailRow label={t('Review model')} value={adminInfo.review_call.review_model} mono />
-            <DetailRow label={t('Source request ID')} value={adminInfo.review_call.source_request_id} mono />
-            <DetailRow label={t('Review outcome')} value={adminInfo.review_call.outcome} mono />
+            <DetailRow
+              label={t('Review model')}
+              value={adminInfo.review_call.review_model}
+              mono
+            />
+            <DetailRow
+              label={t('Source request ID')}
+              value={adminInfo.review_call.source_request_id}
+              mono
+            />
+            <DetailRow
+              label={t('Review outcome')}
+              value={adminInfo.review_call.outcome}
+              mono
+            />
           </DetailSection>
         ) : null}
 

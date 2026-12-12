@@ -75,7 +75,11 @@ func AppendRelayLogAdminInfo(ctx *gin.Context, relayInfo *relaycommon.RelayInfo,
 	}
 	if call := common.SiteReviewFrom(ctx); call != nil {
 		outcome := "completed"
-		if call.Failure() != "" { outcome = call.Failure() } else if relayInfo != nil && relayInfo.LastError != nil { outcome = "failed" }
+		if call.Failure() != "" {
+			outcome = call.Failure()
+		} else if relayInfo != nil && relayInfo.LastError != nil {
+			outcome = "failed"
+		}
 		other.SetAdmin("review_call", map[string]string{"review_model": call.Model, "source_request_id": call.SourceRequestID, "outcome": outcome})
 	}
 	other.SetAdmin("use_channel", ctx.GetStringSlice("use_channel"))

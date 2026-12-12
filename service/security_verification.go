@@ -16,30 +16,30 @@ import (
 )
 
 const (
-	VerificationMethodTwoFA                 = "2fa"
-	VerificationMethodPasskey               = "passkey"
-	VerificationMethodPassword              = "password"
-	VerificationMethodOAuth                 = "oauth"
-	VerificationMethodSession               = "session"
+	VerificationMethodTwoFA                    = "2fa"
+	VerificationMethodPasskey                  = "passkey"
+	VerificationMethodPassword                 = "password"
+	VerificationMethodOAuth                    = "oauth"
+	VerificationMethodSession                  = "session"
 	VerificationScopeRequestPluginReviewUpdate = "request_plugin.review.update"
-	VerificationScopeChannelKeyRead         = "channel.key.read"
-	VerificationScopePasskeyRegister        = "passkey.register"
-	VerificationScopePasskeyDelete          = "passkey.delete"
-	VerificationScopeTwoFASetup             = "2fa.setup"
-	VerificationScopeTwoFADisable           = "2fa.disable"
-	VerificationScopeTwoFABackupCodes       = "2fa.backup_codes.regenerate"
-	VerificationScopeLogin                  = "auth.login"
-	VerificationScopeLoginPreferenceDisable = "auth.login_verification.disable"
-	VerificationScopeAccessTokenGenerate    = "access_token.generate"
-	VerificationScopeAccessTokenRevoke      = "access_token.revoke"
-	VerificationScopeAccessTokenUpdate      = "access_token.update"
-	VerificationScopeTokenKeyRotate         = "token.key.rotate"
-	VerificationScopeTokenKeyCustomCreate   = "token.key.custom_create"
-	VerificationScopeAccountBind            = "account.binding.bind"
-	VerificationScopeAccountUnbind          = "account.binding.unbind"
-	VerificationScopePasswordSet            = "account.password.set"
-	VerificationScopePasswordChange         = "account.password.change"
-	VerificationScopeAccountDelete          = "account.delete"
+	VerificationScopeChannelKeyRead            = "channel.key.read"
+	VerificationScopePasskeyRegister           = "passkey.register"
+	VerificationScopePasskeyDelete             = "passkey.delete"
+	VerificationScopeTwoFASetup                = "2fa.setup"
+	VerificationScopeTwoFADisable              = "2fa.disable"
+	VerificationScopeTwoFABackupCodes          = "2fa.backup_codes.regenerate"
+	VerificationScopeLogin                     = "auth.login"
+	VerificationScopeLoginPreferenceDisable    = "auth.login_verification.disable"
+	VerificationScopeAccessTokenGenerate       = "access_token.generate"
+	VerificationScopeAccessTokenRevoke         = "access_token.revoke"
+	VerificationScopeAccessTokenUpdate         = "access_token.update"
+	VerificationScopeTokenKeyRotate            = "token.key.rotate"
+	VerificationScopeTokenKeyCustomCreate      = "token.key.custom_create"
+	VerificationScopeAccountBind               = "account.binding.bind"
+	VerificationScopeAccountUnbind             = "account.binding.unbind"
+	VerificationScopePasswordSet               = "account.password.set"
+	VerificationScopePasswordChange            = "account.password.change"
+	VerificationScopeAccountDelete             = "account.delete"
 	// Administrative step-up scopes bind the managed user into the proof so a
 	// proof issued for one account cannot be replayed against another.
 	VerificationScopeAdminUserCreate       = "admin.user.create"
@@ -188,7 +188,9 @@ func BindVerificationOperation(operation VerificationOperation) (VerificationBin
 			}
 		}
 		slices.Sort(ids)
-		normalized = struct { InstanceIDs []string `json:"instance_ids"` }{slices.Compact(ids)}
+		normalized = struct {
+			InstanceIDs []string `json:"instance_ids"`
+		}{slices.Compact(ids)}
 	case VerificationScopeChannelKeyRead:
 		var context ChannelKeyReadContext
 		if len(fields) != 1 || common.Unmarshal(fields["channel_id"], &context.ChannelID) != nil || context.ChannelID <= 0 {

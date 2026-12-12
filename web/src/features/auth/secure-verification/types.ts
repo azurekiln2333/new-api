@@ -55,7 +55,10 @@ export type SecurityProofScope =
 export type AdminUserManageAction = 'disable' | 'enable' | 'promote' | 'demote'
 
 export type VerificationOperation =
-  | { scope: 'request_plugin.review.update'; context: { instance_ids: string[] } }
+  | {
+      scope: 'request_plugin.review.update'
+      context: { instance_ids: string[] }
+    }
   | { scope: 'channel.key.read'; context: { channel_id: number } }
   | {
       scope: 'account.binding.bind'

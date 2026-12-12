@@ -133,9 +133,13 @@ func (a *Adaptor) sendStep(c *gin.Context, info *relaycommon.RelayInfo, step jsp
 	}
 	if common2.IsSiteReview(c) {
 		bounded, err := channel.PrepareSiteReviewBody(c, info, bytes.NewReader(body))
-		if err != nil { return nil, err }
+		if err != nil {
+			return nil, err
+		}
 		body, err = io.ReadAll(bounded)
-		if err != nil { return nil, err }
+		if err != nil {
+			return nil, err
+		}
 	}
 	a.bodySHA256 = bodyHash(body)
 	// A credential line is no API key, so {api_key} in header overrides is

@@ -136,7 +136,9 @@ func doAwsClientRequest(c *gin.Context, info *relaycommon.RelayInfo, a *Adaptor,
 		var reqBody []byte
 		if common.IsSiteReview(c) {
 			reqBody, err = io.ReadAll(io.LimitReader(requestBody, (1<<20)+1))
-			if err == nil { err = common.Unmarshal(reqBody, &novaReq) }
+			if err == nil {
+				err = common.Unmarshal(reqBody, &novaReq)
+			}
 		} else {
 			err = common.DecodeJson(requestBody, &novaReq)
 		}
@@ -151,7 +153,9 @@ func doAwsClientRequest(c *gin.Context, info *relaycommon.RelayInfo, a *Adaptor,
 			ContentType: aws.String("application/json"),
 		}
 
-		if !common.IsSiteReview(c) { reqBody, err = common.Marshal(novaReq) }
+		if !common.IsSiteReview(c) {
+			reqBody, err = common.Marshal(novaReq)
+		}
 		if err != nil {
 			return nil, types.NewError(errors.Wrap(err, "marshal nova request"), types.ErrorCodeBadResponseBody)
 		}

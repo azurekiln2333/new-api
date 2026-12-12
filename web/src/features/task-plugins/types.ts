@@ -196,7 +196,12 @@ export type RequestPluginDryRunStep = {
   effects: number
   findings?: Array<{ rule: string; category?: string; count: number }> | null
   duration_ms: number
-  review?: { model: string; verdict?: string; category?: string; failure?: string }
+  review?: {
+    model: string
+    verdict?: string
+    category?: string
+    failure?: string
+  }
   error?: string
 }
 

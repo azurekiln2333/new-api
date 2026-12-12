@@ -96,8 +96,8 @@ type Plan struct {
 	// scopes holds, by instance id, the scopes that must all hold a request
 	// for a plugin scope instance to run: the confirmed one and the one its
 	// plugin declares now.
-	scopes map[string][]*request_plugin_setting.Scope
-	reviewDryRun bool
+	scopes        map[string][]*request_plugin_setting.Scope
+	reviewDryRun  bool
 	reviewResults map[[32]byte]jsplugin.ReviewModelResult
 }
 
@@ -443,7 +443,7 @@ type change struct {
 	findings  []jsplugin.TransformFinding
 	reject    *jsplugin.TransformResult
 	record    relaycommon.RequestPluginRecord
-	review *relaycommon.RequestPluginReview
+	review    *relaycommon.RequestPluginReview
 }
 
 // runInstance calls one instance on body and checks its effects. The error
@@ -490,9 +490,11 @@ func (p *Plan) runInstance(ctx context.Context, call Call, instance *request_plu
 		Config: instance.Config,
 		Media:  attachments,
 		ReviewObserver: func(result jsplugin.ReviewModelResult) {
-		reviewModel := gjson.GetBytes(instance.Config, "reviewModel").Str
-		if reviewModel == "" { reviewModel = "deepseek-v4.1-flash" }
-		review = &relaycommon.RequestPluginReview{Model: reviewModel, Verdict: result.Verdict, Category: result.Category, Failure: result.Failure}
+			reviewModel := gjson.GetBytes(instance.Config, "reviewModel").Str
+			if reviewModel == "" {
+				reviewModel = "deepseek-v4.1-flash"
+			}
+			review = &relaycommon.RequestPluginReview{Model: reviewModel, Verdict: result.Verdict, Category: result.Category, Failure: result.Failure}
 		},
 	}, request)
 	if err != nil {

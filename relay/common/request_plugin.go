@@ -37,16 +37,16 @@ type RequestPluginStep struct {
 	DurationMS int64                  `json:"duration_ms"`
 	// Error is the class of a failure.
 	Review *RequestPluginReview `json:"review,omitempty"`
-	Error string `json:"error_class,omitempty"`
+	Error  string               `json:"error_class,omitempty"`
 }
 
 // RequestPluginReview holds only fixed administrator-only review metadata.
 // Public records deliberately have no field of this type.
 type RequestPluginReview struct {
-	Model string `json:"model"`
-	Verdict string `json:"verdict,omitempty"`
+	Model    string `json:"model"`
+	Verdict  string `json:"verdict,omitempty"`
 	Category string `json:"category,omitempty"`
-	Failure string `json:"failure,omitempty"`
+	Failure  string `json:"failure,omitempty"`
 }
 
 // RequestPluginRecord is the public log entry of a request plugin instance

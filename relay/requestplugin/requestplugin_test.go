@@ -134,12 +134,12 @@ func TestSiteReviewCachePolicyAndOriginatingUserLimit(t *testing.T) {
 	t.Cleanup(func() { common.RedisEnabled = previousRedis; reviewRelay.Store(previousRelay) })
 	secret, err := common.SealSecret([]byte("SyntheticReviewCacheCredential1234567890"), request_plugin_setting.ReviewSecretPurpose("cache-review"))
 	require.NoError(t, err)
-	instance := request_plugin_setting.Instance{ID:"cache-review", Plugin:"request-filter", Enabled:true}
+	instance := request_plugin_setting.Instance{ID: "cache-review", Plugin: "request-filter", Enabled: true}
 	makePlan := func(policy string) *Plan {
-		encoded, err := common.Marshal(map[string]any{"reviewEnabled":true, "reviewModel":"cache-model", "reviewFailurePolicy":policy, request_plugin_setting.ReviewSecretField:secret})
+		encoded, err := common.Marshal(map[string]any{"reviewEnabled": true, "reviewModel": "cache-model", "reviewFailurePolicy": policy, request_plugin_setting.ReviewSecretField: secret})
 		require.NoError(t, err)
 		instance.Config = encoded
-		return &Plan{instances:[]request_plugin_setting.Instance{instance}}
+		return &Plan{instances: []request_plugin_setting.Instance{instance}}
 	}
 	calls := 0
 	SetReviewRelayFunc(func(ctx context.Context, credential []byte, request jsplugin.ReviewModelRequest) jsplugin.ReviewModelResult {
@@ -148,7 +148,7 @@ func TestSiteReviewCachePolicyAndOriginatingUserLimit(t *testing.T) {
 		}
 		assert.True(t, string(credential) == "SyntheticReviewCacheCredential1234567890", "only host receives the usable credential")
 		calls++
-		return jsplugin.ReviewModelResult{Verdict:"allowed", Category:"none"}
+		return jsplugin.ReviewModelResult{Verdict: "allowed", Category: "none"}
 	})
 	userID := 812341
 	reviewCosts.Lock()
@@ -162,8 +162,8 @@ func TestSiteReviewCachePolicyAndOriginatingUserLimit(t *testing.T) {
 		delete(reviewCosts.users, userID+1)
 		reviewCosts.Unlock()
 	})
-	request := jsplugin.ReviewModelRequest{Endpoint:"/v1/chat/completions", Model:"cache-model", SystemPrompt:"policy", Text:"unique selected text", MaxTokens:32, Temperature:0, TimeoutMS:5000}
-	calling := jsplugin.TransformContext{User:jsplugin.TransformUser{ID:userID}, Instance:jsplugin.TransformInstance{ID:instance.ID}}
+	request := jsplugin.ReviewModelRequest{Endpoint: "/v1/chat/completions", Model: "cache-model", SystemPrompt: "policy", Text: "unique selected text", MaxTokens: 32, Temperature: 0, TimeoutMS: 5000}
+	calling := jsplugin.TransformContext{User: jsplugin.TransformUser{ID: userID}, Instance: jsplugin.TransformInstance{ID: instance.ID}}
 	plan := makePlan("reject")
 	for range 2 {
 		result, err := plan.reviewModel(t.Context(), calling, request)
@@ -222,11 +222,11 @@ func TestSiteReviewConcurrentIdenticalMissesShareOneActualCall(t *testing.T) {
 	t.Cleanup(func() { reviewRelay.Store(previousRelay); common.RedisEnabled = previousRedis })
 	secret, err := common.SealSecret([]byte("SyntheticConcurrentReviewCredential1234"), request_plugin_setting.ReviewSecretPurpose("concurrent-review"))
 	require.NoError(t, err)
-	config, err := common.Marshal(map[string]any{"reviewEnabled":true, request_plugin_setting.ReviewSecretField:secret})
+	config, err := common.Marshal(map[string]any{"reviewEnabled": true, request_plugin_setting.ReviewSecretField: secret})
 	require.NoError(t, err)
-	instance := request_plugin_setting.Instance{ID:"concurrent-review", Plugin:"request-filter", Enabled:true, Config:config}
-	request := jsplugin.ReviewModelRequest{Endpoint:"/v1/chat/completions", Model:"concurrent-model", SystemPrompt:"policy", Text:"same selected text", MaxTokens:32, TimeoutMS:5000}
-	calling := jsplugin.TransformContext{User:jsplugin.TransformUser{ID:812361}, Instance:jsplugin.TransformInstance{ID:instance.ID}}
+	instance := request_plugin_setting.Instance{ID: "concurrent-review", Plugin: "request-filter", Enabled: true, Config: config}
+	request := jsplugin.ReviewModelRequest{Endpoint: "/v1/chat/completions", Model: "concurrent-model", SystemPrompt: "policy", Text: "same selected text", MaxTokens: 32, TimeoutMS: 5000}
+	calling := jsplugin.TransformContext{User: jsplugin.TransformUser{ID: 812361}, Instance: jsplugin.TransformInstance{ID: instance.ID}}
 	t.Cleanup(func() {
 		reviewCosts.Lock()
 		delete(reviewCosts.users, calling.User.ID)
@@ -237,21 +237,33 @@ func TestSiteReviewConcurrentIdenticalMissesShareOneActualCall(t *testing.T) {
 		entered, release := make(chan struct{}), make(chan struct{})
 		var calls atomic.Int32
 		SetReviewRelayFunc(func(ctx context.Context, _ []byte, request jsplugin.ReviewModelRequest) jsplugin.ReviewModelResult {
-			if common.SiteReviewFrom(common.WithSiteReviewCall(ctx, "source", request.Model)).ClaimDispatch() != nil { return jsplugin.ReviewFailure("rate_limited") }
-			if calls.Add(1) == 1 { close(entered) }
+			if common.SiteReviewFrom(common.WithSiteReviewCall(ctx, "source", request.Model)).ClaimDispatch() != nil {
+				return jsplugin.ReviewFailure("rate_limited")
+			}
+			if calls.Add(1) == 1 {
+				close(entered)
+			}
 			<-release
-			return jsplugin.ReviewModelResult{Verdict:"allowed", Category:"none"}
+			return jsplugin.ReviewModelResult{Verdict: "allowed", Category: "none"}
 		})
 		results := make(chan jsplugin.ReviewModelResult, 2)
 		var workers sync.WaitGroup
-		workers.Go(func() { result, _ := (&Plan{instances:[]request_plugin_setting.Instance{instance}}).reviewModel(t.Context(), calling, request); results <- result })
+		workers.Go(func() {
+			result, _ := (&Plan{instances: []request_plugin_setting.Instance{instance}}).reviewModel(t.Context(), calling, request)
+			results <- result
+		})
 		<-entered
-		workers.Go(func() { result, _ := (&Plan{instances:[]request_plugin_setting.Instance{instance}}).reviewModel(t.Context(), calling, request); results <- result })
+		workers.Go(func() {
+			result, _ := (&Plan{instances: []request_plugin_setting.Instance{instance}}).reviewModel(t.Context(), calling, request)
+			results <- result
+		})
 		synctest.Wait()
 		assert.EqualValues(t, 1, calls.Load(), "identical concurrent misses must not multiply paid calls")
 		close(release)
 		workers.Wait()
-		for range 2 { assert.Equal(t, "allowed", (<-results).Verdict) }
+		for range 2 {
+			assert.Equal(t, "allowed", (<-results).Verdict)
+		}
 	})
 }
 
@@ -262,7 +274,11 @@ func TestPublicSiteReviewUsesSavedInstanceAndTrustedActorGuards(t *testing.T) {
 	previousRedis := common.RedisEnabled
 	jsplugin.DefaultRegistry = jsplugin.NewRegistry()
 	common.RedisEnabled = false
-	t.Cleanup(func() { jsplugin.DefaultRegistry = previousRegistry; reviewRelay.Store(previousRelay); common.RedisEnabled = previousRedis })
+	t.Cleanup(func() {
+		jsplugin.DefaultRegistry = previousRegistry
+		reviewRelay.Store(previousRelay)
+		common.RedisEnabled = previousRedis
+	})
 	_, err := jsplugin.DefaultRegistry.Register(`export const meta={apiVersion:1,key:"request-filter",name:"Filter",version:"1.0.0",author:{name:"Test"},configSchema:{type:"object",properties:{
 reviewEnabled:{type:"boolean",title:"Enabled",default:true},reviewModel:{type:"string",title:"Model",default:"saved-model"},reviewEndpoint:{type:"string",title:"Endpoint",default:"/v1/chat/completions"},
 reviewPrompt:{type:"string",title:"Policy",default:"saved administrator policy"},reviewTimeoutSeconds:{type:"integer",title:"Timeout",default:5}}}};
@@ -271,15 +287,17 @@ export function ingress(){return {action:"continue"};}`, jsplugin.Options{})
 	const instanceID = "public-review"
 	secret, err := common.SealSecret([]byte("SyntheticPublicReviewCredential1234567890"), request_plugin_setting.ReviewSecretPurpose(instanceID))
 	require.NoError(t, err)
-	encodedConfig, err := common.Marshal(map[string]any{"reviewEnabled":true, "reviewModel":"saved-model", "reviewEndpoint":"/v1/chat/completions", "reviewPrompt":"saved administrator policy", "reviewTimeoutSeconds":5, request_plugin_setting.ReviewSecretField:secret})
+	encodedConfig, err := common.Marshal(map[string]any{"reviewEnabled": true, "reviewModel": "saved-model", "reviewEndpoint": "/v1/chat/completions", "reviewPrompt": "saved administrator policy", "reviewTimeoutSeconds": 5, request_plugin_setting.ReviewSecretField: secret})
 	require.NoError(t, err)
-	instances, err := common.Marshal([]request_plugin_setting.Instance{{ID:instanceID, Plugin:"request-filter", Name:"Review", Enabled:true, Global:true, Config:encodedConfig}})
+	instances, err := common.Marshal([]request_plugin_setting.Instance{{ID: instanceID, Plugin: "request-filter", Name: "Review", Enabled: true, Global: true, Config: encodedConfig}})
 	require.NoError(t, err)
 	setInstances(t, string(instances))
 	calls := 0
 	SetReviewRelayFunc(func(ctx context.Context, credential []byte, request jsplugin.ReviewModelRequest) jsplugin.ReviewModelResult {
 		call := common.SiteReviewFrom(common.WithSiteReviewCall(ctx, "source", request.Model))
-		if call.ClaimDispatch() != nil { return jsplugin.ReviewFailure("rate_limited") }
+		if call.ClaimDispatch() != nil {
+			return jsplugin.ReviewFailure("rate_limited")
+		}
 		calls++
 		assert.Equal(t, "public-origin-request", ctx.Value(common.RequestIdKey))
 		_, bounded := ctx.Deadline()
@@ -289,9 +307,9 @@ export function ingress(){return {action:"continue"};}`, jsplugin.Options{})
 		assert.Equal(t, 5000, request.TimeoutMS)
 		assert.Equal(t, 32, request.MaxTokens)
 		assert.True(t, string(credential) == "SyntheticPublicReviewCredential1234567890")
-		return jsplugin.ReviewModelResult{Verdict:"allowed", Category:"none"}
+		return jsplugin.ReviewModelResult{Verdict: "allowed", Category: "none"}
 	})
-	actor := ReviewActor{UserID:812351, SourceRequestID:"public-origin-request"}
+	actor := ReviewActor{UserID: 812351, SourceRequestID: "public-origin-request"}
 	t.Cleanup(func() {
 		reviewCosts.Lock()
 		delete(reviewCosts.users, actor.UserID)

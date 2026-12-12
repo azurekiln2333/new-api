@@ -18,11 +18,14 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { isAxiosError } from 'axios'
 
-import type { TaskPluginOption } from '@/features/channels/api'
 import type { VerificationOperation } from '@/features/auth/secure-verification/types'
-import { AuthOperationError } from '@/lib/secure-verification'
-import { getServerErrorMessageKey, getServerMessage } from '@/lib/server-error-message'
+import type { TaskPluginOption } from '@/features/channels/api'
 import { api, type ApiRequestConfig } from '@/lib/api'
+import { AuthOperationError } from '@/lib/secure-verification'
+import {
+  getServerErrorMessageKey,
+  getServerMessage,
+} from '@/lib/server-error-message'
 import { createServerError } from '@/lib/server-error-message'
 
 import { requestPluginDryRunInstance } from './lib/request-plugins'
@@ -245,29 +248,65 @@ export async function saveRequestPluginInstances(
   try {
     const response = await api.put<
       ApiResponse<{ instances: RequestPluginInstance[] | null }>
-    >('/api/request_plugin/instances', { instances }, {
-      ...mutationConfig,
-      singleUseAuthorization: true,
-      ...(authorization?.token && { headers: { 'X-Security-Proof': authorization.token } }),
-      signal: authorization?.signal,
-    })
+    >(
+      '/api/request_plugin/instances',
+      { instances },
+      {
+        ...mutationConfig,
+        singleUseAuthorization: true,
+        ...(authorization?.token && {
+          headers: { 'X-Security-Proof': authorization.token },
+        }),
+        signal: authorization?.signal,
+      }
+    )
     return requireSuccess(response.data).instances ?? []
   } catch (error) {
     // Do not retain an Axios config/cause: its request body holds the entered
     // credential. Only the fixed server challenge crosses into UI state.
     if (isAxiosError(error)) {
       const response = error.response
-      const data = response?.data as { code?: string; data?: { verification?: { scope?: string; context?: { instance_ids?: unknown } } } } | undefined
+      const data = response?.data as
+        | {
+            code?: string
+            data?: {
+              verification?: {
+                scope?: string
+                context?: { instance_ids?: unknown }
+              }
+            }
+          }
+        | undefined
       const operation = data?.data?.verification
       const ids = operation?.context?.instance_ids
-      if (!authorization?.token && response?.status === 403 && data?.code === 'SECURITY_PROOF_REQUIRED' &&
-        operation?.scope === 'request_plugin.review.update' && Array.isArray(ids) && ids.length > 0 && ids.length <= 256 &&
-        ids.every((id): id is string => typeof id === 'string' && id.length > 0 && id.length <= 128)) {
-        throw new RequestPluginReviewVerificationRequired({ scope: 'request_plugin.review.update', context: { instance_ids: [...ids] } })
+      if (
+        !authorization?.token &&
+        response?.status === 403 &&
+        data?.code === 'SECURITY_PROOF_REQUIRED' &&
+        operation?.scope === 'request_plugin.review.update' &&
+        Array.isArray(ids) &&
+        ids.length > 0 &&
+        ids.length <= 256 &&
+        ids.every(
+          (id): id is string =>
+            typeof id === 'string' && id.length > 0 && id.length <= 128
+        )
+      ) {
+        throw new RequestPluginReviewVerificationRequired({
+          scope: 'request_plugin.review.update',
+          context: { instance_ids: [...ids] },
+        })
       }
-      throw new AuthOperationError(getServerErrorMessageKey(error) || getServerMessage(response?.data) || 'Failed to save', data?.code)
+      throw new AuthOperationError(
+        getServerErrorMessageKey(error) ||
+          getServerMessage(response?.data) ||
+          'Failed to save',
+        data?.code
+      )
     }
-    throw new AuthOperationError(error instanceof Error ? error.message : 'Failed to save')
+    throw new AuthOperationError(
+      error instanceof Error ? error.message : 'Failed to save'
+    )
   }
 }
 

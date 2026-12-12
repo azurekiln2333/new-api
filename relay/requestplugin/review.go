@@ -20,9 +20,9 @@ import (
 // an authoritative job-owner lookup. Never bind it from a submitted JSON body.
 // UserID is the originating user (not the review-token owner).
 type ReviewActor struct {
-	UserID int
+	UserID          int
 	SourceRequestID string
-	DryRun bool
+	DryRun          bool
 }
 
 // ReviewModel is the guarded Go host entry for on-path and background review.
@@ -33,8 +33,12 @@ func ReviewModel(ctx context.Context, actor ReviewActor, instanceID, selectedTex
 	if ctx == nil || actor.UserID <= 0 || actor.SourceRequestID == "" || len(actor.SourceRequestID) > 128 || instanceID == "" {
 		return jsplugin.ReviewFailure("invalid_request")
 	}
-	if ctx.Err() != nil { return jsplugin.ReviewFailure("timeout") }
-	if common.IsSiteReview(ctx) { return jsplugin.ReviewFailure("unavailable") }
+	if ctx.Err() != nil {
+		return jsplugin.ReviewFailure("timeout")
+	}
+	if common.IsSiteReview(ctx) {
+		return jsplugin.ReviewFailure("unavailable")
+	}
 	var instance *request_plugin_setting.Instance
 	for _, saved := range request_plugin_setting.GetInstances() {
 		if saved.ID == instanceID && saved.Plugin == "request-filter" && saved.Enabled {
@@ -50,17 +54,23 @@ func ReviewModel(ctx context.Context, actor ReviewActor, instanceID, selectedTex
 	// validateConfig JavaScript again from a background host call.
 	config := instance.Config
 	request := jsplugin.ReviewModelRequest{
-		Endpoint:gjson.GetBytes(config, "reviewEndpoint").Str, Model:gjson.GetBytes(config, "reviewModel").Str,
-		SystemPrompt:gjson.GetBytes(config, "reviewPrompt").Str, Text:selectedText, MaxTokens:32, Temperature:0,
-		TimeoutMS:int(gjson.GetBytes(config, "reviewTimeoutSeconds").Int())*1000,
+		Endpoint: gjson.GetBytes(config, "reviewEndpoint").Str, Model: gjson.GetBytes(config, "reviewModel").Str,
+		SystemPrompt: gjson.GetBytes(config, "reviewPrompt").Str, Text: selectedText, MaxTokens: 32, Temperature: 0,
+		TimeoutMS: int(gjson.GetBytes(config, "reviewTimeoutSeconds").Int()) * 1000,
 	}
-	if failure := request.Failure(); failure != "" { return jsplugin.ReviewFailure(failure) }
+	if failure := request.Failure(); failure != "" {
+		return jsplugin.ReviewFailure(failure)
+	}
 	ctx, cancel := context.WithTimeout(context.WithValue(ctx, common.RequestIdKey, actor.SourceRequestID), time.Duration(request.TimeoutMS)*time.Millisecond)
 	defer cancel()
-	plan := &Plan{instances:[]request_plugin_setting.Instance{*instance}, reviewDryRun:actor.DryRun}
-	result, err := plan.reviewModel(ctx, jsplugin.TransformContext{User:jsplugin.TransformUser{ID:actor.UserID}, Instance:jsplugin.TransformInstance{ID:instanceID}}, request)
-	if ctx.Err() != nil { return jsplugin.ReviewFailure("timeout") }
-	if err != nil { return jsplugin.ReviewFailure("transport") }
+	plan := &Plan{instances: []request_plugin_setting.Instance{*instance}, reviewDryRun: actor.DryRun}
+	result, err := plan.reviewModel(ctx, jsplugin.TransformContext{User: jsplugin.TransformUser{ID: actor.UserID}, Instance: jsplugin.TransformInstance{ID: instanceID}}, request)
+	if ctx.Err() != nil {
+		return jsplugin.ReviewFailure("timeout")
+	}
+	if err != nil {
+		return jsplugin.ReviewFailure("transport")
+	}
 	return result
 }
 
@@ -79,19 +89,19 @@ func SetReviewRelayFunc(fn ReviewRelayFunc) {
 }
 
 type reviewCacheEntry struct {
-	result jsplugin.ReviewModelResult
+	result  jsplugin.ReviewModelResult
 	expires time.Time
 }
 
 type reviewFlight struct {
-	done chan struct{}
+	done   chan struct{}
 	result jsplugin.ReviewModelResult
 }
 
 type reviewCostState struct {
 	sync.Mutex
 	verdicts map[[32]byte]reviewCacheEntry
-	users map[int][]time.Time
+	users    map[int][]time.Time
 	inflight map[[32]byte]*reviewFlight
 }
 
@@ -136,12 +146,18 @@ func allowReviewCall(ctx context.Context, userID int, now time.Time) bool {
 // reviewModel is scoped to one plan and instance. The stored key remains in
 // encrypted host state until an actual uncached call, never in JS or cache.
 func (p *Plan) reviewModel(ctx context.Context, tctx jsplugin.TransformContext, request jsplugin.ReviewModelRequest) (jsplugin.ReviewModelResult, error) {
-	if failure := request.Failure(); failure != "" { return jsplugin.ReviewFailure(failure), nil }
-	if ctx.Err() != nil { return jsplugin.ReviewFailure("timeout"), nil }
+	if failure := request.Failure(); failure != "" {
+		return jsplugin.ReviewFailure(failure), nil
+	}
+	if ctx.Err() != nil {
+		return jsplugin.ReviewFailure("timeout"), nil
+	}
 	if p.reviewDryRun {
 		return jsplugin.ReviewFailure("dry_run"), nil
 	}
-	if tctx.User.ID <= 0 { return jsplugin.ReviewFailure("invalid_request"), nil }
+	if tctx.User.ID <= 0 {
+		return jsplugin.ReviewFailure("invalid_request"), nil
+	}
 	var instance *request_plugin_setting.Instance
 	for i := range p.instances {
 		if p.instances[i].ID == tctx.Instance.ID && p.instances[i].Plugin == "request-filter" {
@@ -200,7 +216,9 @@ func (p *Plan) reviewModel(ctx context.Context, tctx jsplugin.TransformContext, 
 		return jsplugin.ReviewFailure("rate_limited"), nil
 	}
 	flight := &reviewFlight{done: make(chan struct{}), result: jsplugin.ReviewFailure("transport")}
-	if reviewCosts.inflight == nil { reviewCosts.inflight = map[[32]byte]*reviewFlight{} }
+	if reviewCosts.inflight == nil {
+		reviewCosts.inflight = map[[32]byte]*reviewFlight{}
+	}
 	reviewCosts.inflight[digest] = flight
 	reviewCosts.Unlock()
 	defer func() {

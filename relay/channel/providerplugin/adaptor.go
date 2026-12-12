@@ -614,7 +614,9 @@ func (a *Adaptor) useToken(c *gin.Context, info *relaycommon.RelayInfo) error {
 	if a.credential != nil || !a.plugin.HasProviderHook("exchangeKey") {
 		return nil
 	}
-	if common.IsSiteReview(c) { return errors.New("site review cannot exchange upstream credentials") }
+	if common.IsSiteReview(c) {
+		return errors.New("site review cannot exchange upstream credentials")
+	}
 	token, err := service.PluginKeyToken(c.Request.Context(), a.plugin, info.ChannelId, info.ApiKey, a.config, info.ChannelBaseUrl, info.ChannelSetting.Proxy)
 	if err != nil {
 		return keyExchangeError(err)

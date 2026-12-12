@@ -689,7 +689,9 @@ func doRequest(c *gin.Context, req *http.Request, info *common.RelayInfo) (*http
 		return nil, err
 	}
 	settings := info.ChannelSetting
-	if common2.IsSiteReview(c) { req = req.WithContext(c.Request.Context()) }
+	if common2.IsSiteReview(c) {
+		req = req.WithContext(c.Request.Context())
+	}
 	firstByteTimeout := service.EffectiveUpstreamFirstByteTimeoutSeconds(settings)
 	settings.UpstreamFirstByteTimeoutSeconds = &firstByteTimeout
 	client, err := service.GetRelayHttpClientForContext(c.Request.Context(), settings)
