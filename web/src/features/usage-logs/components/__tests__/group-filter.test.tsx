@@ -26,7 +26,9 @@ import {
 } from '@tanstack/react-router'
 import { getCoreRowModel, useReactTable } from '@tanstack/react-table'
 import {
+  act,
   cleanup,
+  fireEvent,
   render,
   screen,
   waitFor,
@@ -35,12 +37,15 @@ import {
 import userEvent from '@testing-library/user-event'
 import { afterEach, expect, it, vi } from 'vitest'
 
+import { handleToggleChannelHidden } from '@/features/channels/lib/channel-actions'
 import type { ChannelOptionsParams } from '@/features/channels/types'
 import { api } from '@/lib/api'
 import { useAuthStore } from '@/stores/auth-store'
 
 import { CommonLogsFilterBar } from '../common-logs-filter-bar'
 import { UsageLogsProvider } from '../usage-logs-provider'
+
+const clients: QueryClient[] = []
 
 const pointerCaptureDescriptor = Object.getOwnPropertyDescriptor(
   HTMLElement.prototype,
@@ -139,6 +144,7 @@ async function renderFilter(
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   })
+  clients.push(client)
   render(
     <QueryClientProvider client={client}>
       <RouterProvider router={router} />
@@ -155,7 +161,9 @@ async function renderFilter(
 
 afterEach(() => {
   cleanup()
+  clients.splice(0).forEach((client) => client.clear())
   vi.restoreAllMocks()
+  vi.useRealTimers()
   useAuthStore.getState().auth.setUser(null)
   if (pointerCaptureDescriptor) {
     Object.defineProperty(
@@ -411,9 +419,11 @@ it('searches bounded channel names, disambiguates duplicates by id and submits o
         page_size: 1,
         keyword: '42',
         ids: '42',
+        include_models: false,
       })
     } else {
       expect(params?.page_size).toBe(30)
+      expect(params).toMatchObject({ include_models: false })
       expect(params).not.toHaveProperty('ids')
     }
     expect(config?.signal).toBeInstanceOf(AbortSignal)
@@ -469,7 +479,7 @@ it('hydrates a selected channel outside the first page, pages options and preser
   expect(api.get).toHaveBeenCalledWith(
     '/api/channel/options',
     expect.objectContaining({
-      params: { p: 2, page_size: 30 },
+      params: { p: 2, page_size: 30, include_models: false },
     })
   )
   await userEvent.keyboard('{Escape}')
@@ -580,7 +590,7 @@ it.each([
       expect(api.get).toHaveBeenCalledWith(
         '/api/channel/options',
         expect.objectContaining({
-          params: { p: 1, page_size: 30, keyword },
+          params: { p: 1, page_size: 30, keyword, include_models: false },
           signal: expect.any(AbortSignal),
         })
       )
@@ -684,6 +694,155 @@ it('keeps an unavailable selected channel id and offers retry instead of present
         .mock.calls.filter(([url]) => url === '/api/channel/options').length
     ).toBeGreaterThan(before)
   )
+})
+
+it('keeps channel candidate reads closed until interaction and debounces metadata-only search for 300ms', async () => {
+  useAuthStore.getState().auth.setUser({ id: 1, username: 'root', role: 100 })
+  await renderFilter('/usage-logs/common', undefined, [
+    { id: 9, name: 'Primary', models: [] },
+    { id: 77, name: 'Backup', models: ['backup-model'] },
+  ])
+  const input = await openChannelPicker()
+  expect(
+    vi
+      .mocked(api.get)
+      .mock.calls.filter(([url]) => url === '/api/channel/options')
+  ).toEqual([])
+  await userEvent.click(input)
+  expect(
+    await screen.findByRole('option', { name: 'Primary (#9)' })
+  ).toBeVisible()
+  vi.useFakeTimers()
+  fireEvent.change(input, { target: { value: 'back' } })
+  fireEvent.change(input, { target: { value: 'backup' } })
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(299)
+  })
+  expect(
+    vi
+      .mocked(api.get)
+      .mock.calls.filter(([url]) => url === '/api/channel/options')
+  ).toHaveLength(1)
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(1)
+  })
+  expect(
+    vi
+      .mocked(api.get)
+      .mock.calls.filter(([url]) => url === '/api/channel/options')
+  ).toHaveLength(2)
+  // Let queued observer renders finish before discarding the fake clock.
+  await vi.waitFor(() =>
+    expect(screen.getByRole('option', { name: 'Backup (#77)' })).toBeVisible()
+  )
+  vi.useRealTimers()
+  expect(api.get).toHaveBeenLastCalledWith('/api/channel/options', {
+    params: { p: 1, page_size: 30, keyword: 'backup', include_models: false },
+    signal: expect.any(AbortSignal),
+  })
+  expect(
+    screen.queryByRole('option', { name: 'Primary (#9)' })
+  ).not.toBeInTheDocument()
+})
+
+it('Hide clears a cached selected channel name and retains its numeric log filter through refetch, submission and history', async () => {
+  useAuthStore.getState().auth.setUser({ id: 1, username: 'root', role: 100 })
+  const router = await renderFilter(
+    '/usage-logs/common?channel=9&user_scope=others',
+    undefined,
+    [
+      { id: 9, name: 'Hidden primary', models: [] },
+      { id: 77, name: 'Visible backup', models: [] },
+    ]
+  )
+  const input = await openChannelPicker()
+  await waitFor(() => expect(input).toHaveValue('Hidden primary (#9)'))
+  await userEvent.click(input)
+  await screen.findByRole('option', { name: 'Hidden primary (#9)' })
+  await userEvent.keyboard('{Escape}')
+  await waitFor(() => expect(input).toHaveAttribute('aria-expanded', 'false'))
+  const original = vi.mocked(api.get).getMockImplementation()
+  const pending: Array<() => void> = []
+  let holdRefetch = true
+  vi.mocked(api.get).mockImplementation(async (url, config) => {
+    if (url !== '/api/channel/options') return original?.(url, config)
+    const params = config?.params as ChannelOptionsParams
+    if (holdRefetch) {
+      await new Promise<void>((resolve) => pending.push(resolve))
+    }
+    return {
+      data: {
+        success: true,
+        data: {
+          items: params.ids
+            ? []
+            : [{ id: 77, name: 'Visible backup', models: [] }],
+          page: params.p ?? 1,
+          page_size: params.page_size ?? 30,
+          total: 1,
+          has_more: false,
+        },
+      },
+    }
+  })
+  vi.spyOn(api, 'post').mockResolvedValue({ data: { success: true } })
+  const client = clients.at(-1)
+  if (!client) throw new Error('Expected the mounted log query client')
+  let hide: Promise<void> | undefined
+  try {
+    act(() => {
+      hide = handleToggleChannelHidden(9, false, client)
+    })
+    await waitFor(() => expect(input).toHaveValue('#9'))
+    expect(input).not.toHaveAttribute('title', 'Hidden primary (#9)')
+    expect(router.state.location.search).toMatchObject({
+      channel: '9',
+      user_scope: 'others',
+    })
+    await userEvent.click(screen.getByRole('button', { name: 'Search' }))
+    await waitFor(() =>
+      expect(router.state.location.search).toMatchObject({
+        channel: '9',
+        user_scope: 'others',
+        page: 1,
+      })
+    )
+    holdRefetch = false
+    for (const finish of pending.splice(0)) {
+      finish()
+    }
+    await act(async () => {
+      await hide
+    })
+    await userEvent.click(input)
+    expect(
+      await screen.findByRole('option', { name: 'Visible backup (#77)' })
+    ).toBeVisible()
+    expect(
+      screen.queryByRole('option', { name: 'Hidden primary (#9)' })
+    ).not.toBeInTheDocument()
+    await userEvent.keyboard('{Escape}')
+    await act(async () =>
+      router.history.push('/usage-logs/common?channel=9&user_scope=self')
+    )
+    await waitFor(() =>
+      expect(router.state.matches.at(-1)?.search).toMatchObject({
+        channel: '9',
+        user_scope: 'self',
+      })
+    )
+    await waitFor(() => expect(input).toHaveValue('#9'))
+    expect(
+      new URLSearchParams(router.state.location.searchStr).get('channel')
+    ).toBe('9')
+  } finally {
+    cleanup()
+    client.clear()
+    for (const finish of pending) {
+      finish()
+    }
+    await hide
+  }
 })
 
 it('keeps historical auto values editable when auto is the only available group', async () => {

@@ -6,6 +6,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/logger"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/google/uuid"
@@ -13,16 +15,17 @@ import (
 )
 
 type channelPoolPolicy struct {
-	mu         sync.Mutex
-	database   *gorm.DB
-	channelID  int
-	owners     int
-	registered bool
-	retired    bool
-	leases     map[*ChannelCapacityLease]struct{}
-	blocked    bool
-	dirty      bool
-	state      model.ChannelCapacityPolicyState
+	mu            sync.Mutex
+	database      *gorm.DB
+	channelID     int
+	owners        int
+	registered    bool
+	retired       bool
+	leases        map[*ChannelCapacityLease]struct{}
+	blocked       bool
+	pendingLogged bool
+	dirty         bool
+	state         model.ChannelCapacityPolicyState
 }
 
 var channelPoolPolicies = struct {
@@ -32,9 +35,8 @@ var channelPoolPolicies = struct {
 	once    sync.Once
 }{bootID: uuid.NewString(), entries: make(map[int]*channelPoolPolicy)}
 
-// Admission revalidates the authoritative policy under the same channel lock
-// as configuration writes. Keeping an epoch active is not permission to start
-// another request after a concurrent administrator has installed a drain gate.
+// Admission revalidates the authoritative configuration under the channel lock.
+// Pending drain metadata is advisory: dead boots cannot block new requests.
 func beginChannelPoolPolicy(ctx context.Context, channelID int) (*channelPoolPolicy, func(), *types.NewAPIError) {
 	channelPoolPolicies.Lock()
 	policy := channelPoolPolicies.entries[channelID]
@@ -54,11 +56,14 @@ func beginChannelPoolPolicy(ctx context.Context, channelID int) (*channelPoolPol
 		return nil, nil, channelCapacityError(types.ErrorCodeChannelCapacityUnavailable)
 	}
 	policy.state = state
-	policy.blocked = state.Pending
+	policy.blocked = false
 	policy.dirty = true
 	policy.registered = !state.Pending
-	if policy.blocked {
-		return nil, nil, channelCapacityError(types.ErrorCodeChannelCapacitySaturated)
+	if state.Pending && !policy.pendingLogged {
+		logger.LogWarn(channelCapacityDiagnosticContext(ctx), common.LogText("channel capacity drain pending; continuing admission: channel_id=%d", channelID))
+		policy.pendingLogged = true
+	} else if !state.Pending {
+		policy.pendingLogged = false
 	}
 	policy.owners++
 	var once sync.Once
@@ -77,7 +82,7 @@ func (p *channelPoolPolicy) release() {
 func (p *channelPoolPolicy) drain(ctx context.Context) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	p.blocked = true
+	p.blocked = false
 	p.dirty = true
 	state, err := model.UpdateChannelCapacityParticipant(ctx, p.channelID, channelPoolPolicies.bootID, p.owners > 0, true, p.database)
 	if err == nil {
@@ -111,7 +116,7 @@ func maintainChannelPoolPolicies() {
 			} else if err == nil {
 				state.MayInitializeCoordinator = false
 				entry.state = state
-				entry.blocked = state.Pending
+				entry.blocked = false
 				entry.dirty = entry.owners > 0
 				entry.registered = entry.owners > 0 && !state.Pending
 			} else {
@@ -154,7 +159,7 @@ func FlushChannelCapacityDrains(ctx context.Context) error {
 			err = nil
 		} else if err == nil {
 			entry.state, entry.dirty, entry.registered = state, false, false
-			entry.blocked = state.Pending
+			entry.blocked = false
 		}
 		entry.mu.Unlock()
 		if err != nil {
@@ -186,7 +191,7 @@ func (p *channelPoolPolicy) target(entryID int64) (int64, int, int64, bool) {
 	if p.blocked || !p.state.EntryIDs[entryID] {
 		return 0, 0, 0, false
 	}
-	initialize := p.state.MayInitializeCoordinator && p.owners == 1
+	initialize := p.state.Pending || (p.state.MayInitializeCoordinator && p.owners == 1)
 	p.state.MayInitializeCoordinator = false
 	if limit := p.state.EntryLimits[entryID]; limit != nil {
 		return entryID, *limit, p.state.Generation, initialize

@@ -138,18 +138,16 @@ func UpdateChannelCapacityParticipant(ctx context.Context, channelID int, bootID
 		if participant.Retired {
 			return ErrChannelCapacityBootRetired
 		}
-		// Starting a new epoch is forbidden while pending. An existing active
-		// epoch remains visible until its process reports its real zero owners.
+		// Pending is advisory for admission. Every admitted boot must stay active
+		// so retiring an old boot cannot reset live owners' pool generation.
 		var peers int64
 		if err := tx.Model(&ChannelCapacityParticipant{}).Where("channel_id = ? AND active = ? AND boot_id <> ?", channelID, true, bootID).Count(&peers).Error; err != nil {
 			return err
 		}
 		state.MayInitializeCoordinator = peers == 0
-		if !active || policy.PendingFingerprint == "" {
-			participant.Active = active
-			if err := tx.Model(&participant).Update("active", active).Error; err != nil {
-				return err
-			}
+		participant.Active = active
+		if err := tx.Model(&participant).Update("active", active).Error; err != nil {
+			return err
 		}
 		if policy.PendingFingerprint != "" {
 			var live int64
