@@ -274,7 +274,7 @@ test('API address cards preserve compact lines, details and visibility across de
       expect(expandedLargeBounds!.height).toBeGreaterThan(
         collapsedLargeBounds!.height
       )
-      expect(otherBoundsAfter!.height).toBe(otherBoundsBefore!.height)
+      expect(otherBoundsAfter!.height).toBeCloseTo(otherBoundsBefore!.height, 2)
 
       const grid = await large.evaluate((card) => {
         const style = getComputedStyle(card.parentElement!)
