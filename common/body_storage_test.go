@@ -1104,6 +1104,18 @@ func TestGetRequestMessageScanSameStorageBodyReusesEntry(t *testing.T) {
 	again, err := GetRequestMessageScan(c, nil)
 	require.NoError(t, err)
 	assert.Equal(t, fromStorage, again)
+
+	// An independently owned copy must be scanned as its own bytes even when
+	// the size matches the installed memory storage. Returning to nil must
+	// recover the installed original, never this outbound body copy's digest.
+	copied := bytes.ReplaceAll(mustBytes(t, storage), []byte("hello"), []byte("jello"))
+	fromCopy, err := GetRequestMessageScan(c, copied)
+	require.NoError(t, err)
+	assert.Equal(t, sha256.Sum256(copied), fromCopy.BodySHA256)
+	assert.NotEqual(t, fromStorage.BodySHA256, fromCopy.BodySHA256)
+	restored, err := GetRequestMessageScan(c, nil)
+	require.NoError(t, err)
+	assert.Equal(t, fromStorage, restored)
 }
 
 // streamOnlyStorage is a BodyStorage whose NewReader never returns an
