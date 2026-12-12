@@ -27,7 +27,7 @@ import {
   Shuffle,
   SlidersHorizontal,
 } from 'lucide-react'
-import { createContext, useState, useMemo, useContext, useEffect } from 'react'
+import { useState, useMemo, useContext, useEffect } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 
@@ -97,6 +97,10 @@ import { parseUpstreamUpdateMeta } from '../lib/upstream-update-utils'
 import type { Channel } from '../types'
 import { ChannelBalanceDetails } from './channel-balance-details'
 import { ChannelBudgetCell } from './channel-budget-cell'
+import {
+  ChannelConfiguredGroupsContext,
+  ChannelGroupWarning,
+} from './channel-group-warning'
 import { ChannelRowActionsLayoutContext } from './channel-row-actions-context'
 import { TaskPluginChannelBadge } from './channel-type-badge'
 import { ChannelUsedTokens } from './channel-usage-context'
@@ -110,46 +114,7 @@ import {
 } from './dialogs/codex-usage-dialog'
 import { NumericSpinnerInput } from './numeric-spinner-input'
 
-export const ChannelConfiguredGroupsContext = createContext<
-  ReadonlySet<string> | undefined
->(undefined)
-
-function ChannelGroupWarning(props: {
-  group: string
-  sensitiveVisible: boolean
-}) {
-  const { t } = useTranslation()
-  const configuredGroups = useContext(ChannelConfiguredGroupsContext)
-  if (!configuredGroups) return null
-  const missingGroups = [...new Set(parseGroupsList(props.group))].filter(
-    (group) => !configuredGroups.has(group)
-  )
-  if (!missingGroups.length) return null
-
-  return (
-    <div
-      role='note'
-      aria-label={t('Group no longer exists')}
-      className='flex max-w-full min-w-0 flex-wrap items-center gap-1'
-    >
-      <StatusBadge
-        label={t('Group no longer exists')}
-        variant='warning'
-        icon={AlertTriangle}
-        copyable={false}
-        className='h-auto whitespace-normal [&>span]:overflow-visible [&>span]:whitespace-normal'
-      />
-      {missingGroups.map((group) => (
-        <GroupBadge
-          key={group}
-          group={group}
-          label={props.sensitiveVisible ? undefined : SENSITIVE_MASK}
-          size='sm'
-        />
-      ))}
-    </div>
-  )
-}
+export { ChannelConfiguredGroupsContext }
 
 function parseIonetMeta(otherInfo: string | null | undefined): null | {
   source?: string

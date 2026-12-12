@@ -37,11 +37,13 @@ import { createInstance } from 'i18next'
 import { I18nextProvider } from 'react-i18next'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
+import { TooltipProvider } from '@/components/ui/tooltip'
 import { api } from '@/lib/api'
 
 import type { Channel } from '../../types'
-import { ChannelsProvider } from '../channels-provider'
+import { ChannelsProvider, useChannels } from '../channels-provider'
 import { ChannelsTable } from '../channels-table'
+import { ChannelDetailsDrawer } from '../drawers/channel-details-drawer'
 
 const i18n = createInstance()
 await i18n.init({
@@ -95,6 +97,19 @@ afterEach(() => {
   vi.restoreAllMocks()
 })
 
+function TestChannelDetailsDrawer() {
+  const { open, setOpen, currentRow } = useChannels()
+  if (open !== 'channel-details' || !currentRow) return null
+  return (
+    <ChannelDetailsDrawer
+      key={currentRow.id}
+      channel={currentRow}
+      open
+      onOpenChange={(value) => !value && setOpen(null)}
+    />
+  )
+}
+
 async function renderChannelsPage(
   searchGate: () => Promise<void>,
   filtered = true,
@@ -103,6 +118,7 @@ async function renderChannelsPage(
     initialEntry?: string
     itemsByStatus?: Record<string, Channel[]>
     readyName?: string
+    withDetailsDrawer?: boolean
     groups?: () => Promise<{
       success: boolean
       data?: string[]
@@ -153,6 +169,22 @@ async function renderChannelsPage(
         },
       }
     }
+    if (url.endsWith('/usage')) {
+      return {
+        data: {
+          success: true,
+          data: {
+            channel_id: 3,
+            request_count: 0,
+            prompt_tokens: 0,
+            completion_tokens: 0,
+            total_tokens: 0,
+            quota: 0,
+            models: [],
+          },
+        },
+      }
+    }
     return { data: { success: true, data: ['vip'] } }
   })
   const client = new QueryClient({
@@ -166,7 +198,10 @@ async function renderChannelsPage(
     path: 'channels/',
     component: () => (
       <ChannelsProvider>
-        <ChannelsTable />
+        <TooltipProvider>
+          <ChannelsTable />
+          {options.withDetailsDrawer ? <TestChannelDetailsDrawer /> : null}
+        </TooltipProvider>
       </ChannelsProvider>
     ),
   })
@@ -194,64 +229,116 @@ async function renderChannelsPage(
   return get
 }
 
-it.each([
-  { view: 'card', filtered: false },
-  { view: 'table', filtered: true },
-])(
-  'the $view list warns only for missing configured groups and clears the warning after recreation',
-  async ({ view, filtered }) => {
-    localStorage.setItem('channels:view-mode', view)
-    const rows = [
-      { ...channel('prod'), group: ' default, retired, vip, retired, VIP ' },
-      { ...channel('prod-valid', 4), group: 'default,vip' },
-    ]
-    const original = structuredClone(rows)
-    let groups = ['default', 'vip']
-    const put = vi.spyOn(api, 'put')
-    const post = vi.spyOn(api, 'post')
-    const get = await renderChannelsPage(
-      () => Promise.resolve(),
-      filtered,
-      false,
-      {
-        itemsByStatus: { all: rows },
-        groups: async () => ({ success: true, data: groups }),
-      }
-    )
-    const warning = await screen.findByRole('note', {
+it('the table list warns only for missing configured groups and clears the warning after recreation', async () => {
+  localStorage.setItem('channels:view-mode', 'table')
+  const rows = [
+    { ...channel('prod'), group: ' default, retired, vip, retired, VIP ' },
+    { ...channel('prod-valid', 4), group: 'default,vip' },
+  ]
+  const original = structuredClone(rows)
+  let groups = ['default', 'vip']
+  const put = vi.spyOn(api, 'put')
+  const post = vi.spyOn(api, 'post')
+  const get = await renderChannelsPage(() => Promise.resolve(), true, false, {
+    itemsByStatus: { all: rows },
+    groups: async () => ({ success: true, data: groups }),
+  })
+  const warning = await screen.findByRole('note', {
+    name: 'Group no longer exists',
+  })
+  expect(within(warning).getByText('retired', { exact: true })).toBeVisible()
+  expect(within(warning).getByText('VIP', { exact: true })).toBeVisible()
+  expect(
+    within(warning).queryByText('vip', { exact: true })
+  ).not.toBeInTheDocument()
+  expect(
+    within(warning).queryByText('default', { exact: true })
+  ).not.toBeInTheDocument()
+  expect(
+    screen.getAllByRole('note', { name: 'Group no longer exists' })
+  ).toHaveLength(1)
+  expect(get.mock.calls.filter(([url]) => url === '/api/group/')).toHaveLength(
+    1
+  )
+  groups = ['default', 'vip', 'retired', 'VIP']
+  await userEvent.setup().click(screen.getByRole('button', { name: 'Refresh' }))
+  await waitFor(() =>
+    expect(
+      screen.queryByRole('note', { name: 'Group no longer exists' })
+    ).not.toBeInTheDocument()
+  )
+  expect(get.mock.calls.filter(([url]) => url === '/api/group/')).toHaveLength(
+    2
+  )
+  expect(rows).toEqual(original)
+  expect(put).not.toHaveBeenCalled()
+  expect(post).not.toHaveBeenCalled()
+})
+
+it('the card list hides missing-group warnings on cards and shows them in the details drawer until recreated', async () => {
+  localStorage.setItem('channels:view-mode', 'card')
+  const rows = [
+    { ...channel('prod'), group: ' default, retired, vip, retired, VIP ' },
+    { ...channel('prod-valid', 4), group: 'default,vip' },
+  ]
+  const original = structuredClone(rows)
+  let groups = ['default', 'vip']
+  const put = vi.spyOn(api, 'put')
+  const post = vi.spyOn(api, 'post')
+  const get = await renderChannelsPage(() => Promise.resolve(), false, false, {
+    itemsByStatus: { all: rows },
+    withDetailsDrawer: true,
+    groups: async () => ({ success: true, data: groups }),
+  })
+  await waitFor(() => expect(clients.at(-1)?.isFetching()).toBe(0))
+  expect(
+    screen.queryByRole('note', { name: 'Group no longer exists' })
+  ).not.toBeInTheDocument()
+
+  const user = userEvent.setup()
+  await user.click(screen.getByRole('button', { name: 'prod' }))
+  const drawer = await screen.findByRole('dialog', { name: 'prod' })
+  const warning = await within(drawer).findByRole('note', {
+    name: 'Group no longer exists',
+  })
+  expect(within(warning).getByText('retired', { exact: true })).toBeVisible()
+  expect(within(warning).getByText('VIP', { exact: true })).toBeVisible()
+  expect(
+    within(warning).queryByText('vip', { exact: true })
+  ).not.toBeInTheDocument()
+  expect(
+    within(warning).queryByText('default', { exact: true })
+  ).not.toBeInTheDocument()
+  expect(get.mock.calls.filter(([url]) => url === '/api/group/')).toHaveLength(
+    1
+  )
+
+  await user.click(within(drawer).getByRole('button', { name: 'Close' }))
+  await waitFor(() =>
+    expect(screen.queryByRole('dialog', { name: 'prod' })).toBeNull()
+  )
+
+  groups = ['default', 'vip', 'retired', 'VIP']
+  await user.click(screen.getByRole('button', { name: 'Refresh' }))
+  await waitFor(() => expect(clients.at(-1)?.isFetching()).toBe(0))
+  expect(
+    screen.queryByRole('note', { name: 'Group no longer exists' })
+  ).not.toBeInTheDocument()
+
+  await user.click(screen.getByRole('button', { name: 'prod' }))
+  const refreshedDrawer = await screen.findByRole('dialog', { name: 'prod' })
+  expect(
+    within(refreshedDrawer).queryByRole('note', {
       name: 'Group no longer exists',
     })
-    expect(within(warning).getByText('retired', { exact: true })).toBeVisible()
-    expect(within(warning).getByText('VIP', { exact: true })).toBeVisible()
-    expect(
-      within(warning).queryByText('vip', { exact: true })
-    ).not.toBeInTheDocument()
-    expect(
-      within(warning).queryByText('default', { exact: true })
-    ).not.toBeInTheDocument()
-    expect(
-      screen.getAllByRole('note', { name: 'Group no longer exists' })
-    ).toHaveLength(1)
-    expect(
-      get.mock.calls.filter(([url]) => url === '/api/group/')
-    ).toHaveLength(1)
-    groups = ['default', 'vip', 'retired', 'VIP']
-    await userEvent
-      .setup()
-      .click(screen.getByRole('button', { name: 'Refresh' }))
-    await waitFor(() =>
-      expect(
-        screen.queryByRole('note', { name: 'Group no longer exists' })
-      ).not.toBeInTheDocument()
-    )
-    expect(
-      get.mock.calls.filter(([url]) => url === '/api/group/')
-    ).toHaveLength(2)
-    expect(rows).toEqual(original)
-    expect(put).not.toHaveBeenCalled()
-    expect(post).not.toHaveBeenCalled()
-  }
-)
+  ).not.toBeInTheDocument()
+  expect(get.mock.calls.filter(([url]) => url === '/api/group/')).toHaveLength(
+    2
+  )
+  expect(rows).toEqual(original)
+  expect(put).not.toHaveBeenCalled()
+  expect(post).not.toHaveBeenCalled()
+})
 
 it.each(['card', 'table'])(
   'the %s list does not infer group deletion from a pending or failed group read',
@@ -272,6 +359,7 @@ it.each(['card', 'table'])(
       false,
       {
         itemsByStatus: { all: rows },
+        withDetailsDrawer: view === 'card',
         groups: async () => {
           await gate
           return response
@@ -288,20 +376,68 @@ it.each(['card', 'table'])(
     expect(
       screen.queryByRole('note', { name: 'Group no longer exists' })
     ).not.toBeInTheDocument()
+
+    const user = userEvent.setup()
+    if (view === 'card') {
+      await user.click(screen.getByRole('button', { name: 'prod' }))
+      const failedDrawer = await screen.findByRole('dialog', { name: 'prod' })
+      expect(
+        within(failedDrawer).queryByRole('note', {
+          name: 'Group no longer exists',
+        })
+      ).not.toBeInTheDocument()
+      await user.click(
+        within(failedDrawer).getByRole('button', { name: 'Close' })
+      )
+      await waitFor(() =>
+        expect(screen.queryByRole('dialog', { name: 'prod' })).toBeNull()
+      )
+    }
+
     response = { success: true, data: ['default'] }
     gate = Promise.resolve()
     const refresh = screen.getByRole('button', { name: 'Refresh' })
-    await userEvent.setup().click(refresh)
-    const warning = await screen.findByRole('note', {
-      name: 'Group no longer exists',
-    })
-    expect(within(warning).getByText('retired', { exact: true })).toBeVisible()
+    await user.click(refresh)
+    if (view === 'card') {
+      await waitFor(() => expect(clients.at(-1)?.isFetching()).toBe(0))
+      expect(
+        screen.queryByRole('note', { name: 'Group no longer exists' })
+      ).not.toBeInTheDocument()
+      await user.click(screen.getByRole('button', { name: 'prod' }))
+      const drawer = await screen.findByRole('dialog', { name: 'prod' })
+      const warning = await within(drawer).findByRole('note', {
+        name: 'Group no longer exists',
+      })
+      expect(
+        within(warning).getByText('retired', { exact: true })
+      ).toBeVisible()
+      await user.click(within(drawer).getByRole('button', { name: 'Close' }))
+      await waitFor(() =>
+        expect(screen.queryByRole('dialog', { name: 'prod' })).toBeNull()
+      )
+    } else {
+      const warning = await screen.findByRole('note', {
+        name: 'Group no longer exists',
+      })
+      expect(
+        within(warning).getByText('retired', { exact: true })
+      ).toBeVisible()
+    }
+
     response = { success: false, message: 'Group catalog unavailable' }
-    await userEvent.setup().click(refresh)
+    await user.click(refresh)
     await waitFor(() => expect(clients.at(-1)?.isFetching()).toBe(0))
-    expect(
-      screen.queryByRole('note', { name: 'Group no longer exists' })
-    ).not.toBeInTheDocument()
+    if (view === 'card') {
+      await user.click(screen.getByRole('button', { name: 'prod' }))
+      const drawer = await screen.findByRole('dialog', { name: 'prod' })
+      expect(
+        within(drawer).queryByRole('note', { name: 'Group no longer exists' })
+      ).not.toBeInTheDocument()
+    } else {
+      expect(
+        screen.queryByRole('note', { name: 'Group no longer exists' })
+      ).not.toBeInTheDocument()
+    }
     expect(
       get.mock.calls.filter(([url]) => url === '/api/group/')
     ).toHaveLength(3)
