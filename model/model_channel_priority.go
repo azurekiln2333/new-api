@@ -9,6 +9,7 @@ import (
 	"strconv"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/setting/ratio_setting"
 	"gorm.io/gorm"
 )
 
@@ -186,8 +187,10 @@ func loadModelChannelPriorityScopeRows(db *gorm.DB, modelName, group string, loc
 	return allGroups, groupOverrides, nil
 }
 
-// GetModelChannelPriorityModels returns the exact abilities-derived model catalog.
+// GetModelChannelPriorityModels returns the abilities-derived management catalog.
+// Group labels reflect current configuration without changing saved routing data.
 func GetModelChannelPriorityModels() ([]ModelChannelPriorityModel, error) {
+	configuredGroups := ratio_setting.GetGroupRatioCopy()
 	var result []ModelChannelPriorityModel
 	err := DB.Transaction(func(tx *gorm.DB) error {
 		var abilities []Ability
@@ -203,7 +206,9 @@ func GetModelChannelPriorityModels() ([]ModelChannelPriorityModel, error) {
 				groups[ability.Model] = make(map[string]struct{})
 			}
 			channelIDs[ability.Model][ability.ChannelId] = struct{}{}
-			groups[ability.Model][ability.Group] = struct{}{}
+			if _, configured := configuredGroups[ability.Group]; configured && ability.Group != "" && ability.Group != "auto" {
+				groups[ability.Model][ability.Group] = struct{}{}
+			}
 		}
 		var overrides []ModelChannelPriority
 		if err := tx.Where("channel_id IN (?)", visibleChannels).Find(&overrides).Error; err != nil {
@@ -222,6 +227,11 @@ func GetModelChannelPriorityModels() ([]ModelChannelPriorityModel, error) {
 			}
 			if _, exists := channelIDs[override.Model]; !exists {
 				continue
+			}
+			if override.GroupName != "" {
+				if _, configured := configuredGroups[override.GroupName]; !configured || override.GroupName == "auto" {
+					continue
+				}
 			}
 			if scopes[override.Model] == nil {
 				scopes[override.Model] = make(map[string]struct{})

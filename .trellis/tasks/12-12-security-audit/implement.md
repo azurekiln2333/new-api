@@ -45,3 +45,29 @@ Parity inventory: `research/part-c-parity.md`. It describes sub2api capabilities
 - p18 hides the personal IP toggle, composes the existing LogSettingsSection IP control in Security audit Settings, and shows IP in the usage-log desktop table and 375px cards. Preserve unrelated settings and add seven-language/browser coverage.
 - R10 primary cursor/claim metadata and C2 completion fencing are recorded in `research/r10-root-contract.md`; results remain existing audit outbox/request-plugin events, content remains the R10 raw store. HTTP context defaults to 0 with maximum 50; C2 explicitly requests 8 metadata turns and bounds review Text to 96KiB under the shared host cap.
 - No implementation SHA for R10 or the extracted #107 public host has been delivered at this checkpoint. Interface proposals do not count as compiled dependencies.
+
+## D8/D9 and clear ordering decisions
+
+- D8 belongs to p17's events slice, with the native checker owning its final epoch/session/cache/heartbeat implementation and tests. Reuse one durable epoch metadata table with a fixed head row and retired fingerprints; serialize authority and revocation in one primary transaction. Retry skipped rotation from the existing heartbeat. Retired local keys must not authenticate from an old cache namespace or issue fresh sessions. Existing audit/usage/raw rows remain untouched.
+- D9 backend interception projection belongs to p17; desktop/mobile badges and administrator-only details belong to p18. Consume p1A/p1D's `RequestPluginStep.HitAction` (`reject` or `observe`) only from existing administrator request-plugin steps. Common users receive neither markers nor private findings. Contract tests do not imply the unmerged writer is integrated.
+- Clear has no new fence table. Extend the existing audit checkpoint with a MAC-covered `OutboxFenceSeq`. Acquire the checkpoint before capturing the primary outbox maximum ID; when DB and LOG_DB share the store, read through the same transaction. Watermark, deletion, generation seal and surviving tombstone commit together. Deliveries compare the checkpoint watermark under its lock; a failed clear cannot discard pending obligations.
+- C4 self-contained classification comes from trusted review results or an authenticated root confirmation, while message identity comes from R10. A positive numeric user ID alone is not root authorization. Separate unready C4 migration changes from the released D8 migration.
+- #107 proposed public host is `requestplugin.ReviewModel(ctx, ReviewActor{UserID, SourceRequestID, DryRun}, instanceID, selectedText) jsplugin.ReviewModelResult`; wait for the actual source SHA before integration, preserving its saved-instance guards and normal billing.
+
+## R57 frontend-first ownership and CI recovery (2026-12-12)
+
+Frontend work proceeds from the backend design/PR contract with mocked unit responses. Run real-backend Playwright after the dependencies land. Each owner keeps two consecutive items and moves on after delivery; root owns Git, CI and integration. The main checkout task files are authoritative when a feature branch has an older copy.
+
+| Owner | Exclusive frontend paths / responsibility | Consecutive items |
+| --- | --- | --- |
+| p15 | Usage-log refresh hook, toolbar and new-row transitions; avoid p17 row/column files | Release budget regression fix; implement optional 1/5-minute refresh and new-row transition; cover hidden-page/error/in-flight behavior |
+| p16 | Security audit risk-control/settings/IP-policy tabs and their tests | Show existing plugin/runtime state from contract mocks; permission and existing proof flows for settings/unban |
+| p17 | Usage-log columns, mobile card/row, request-plugin-record and their tests | D7 visible IP and D9 collapsed admin-only badge; matched rule/category/count detail and privacy regression |
+| p18 | Shared request-content viewer/section/library; center overview/auth/sensitive/anomalies/detail/filter/layout, API/types and locales | Release request-mode center; session/turn/findings mock UI and large-body search/tree/raw/copy regression |
+| p19 | Independent review and concrete core CI repairs | Repair core redaction/chain/fixture failures; then fresh-session frontend review |
+
+- Separate native checkers handle #110 API repair, #112 C5 source/category contracts, and independent UI/R54 checks while original Pi continue frontend work. No overlapping edits.
+- Shared `TestModelChannelPriorityDatabaseMatrix` hidden-only failure is owned by pJ in #120 (`c842017b371cf0a4d5df2a3a7e3cbdfb063809bd`). Merge its main fix after approval checks pass; do not duplicate changes to routing production.
+- #107 host source is now committed as `4d1e093aa`. Its build is not yet verified. Verdict has allowed/violates, category and failure, but no trusted self-contained flag; a violates result alone must not admit a global pre-hash identity.
+- C5 source/category filtering extends the existing admin request-plugin step projection. Unknown plugin observe markers do not establish asynchronous review provenance.
+- R54 tests are in #121 (`7440f350e`), covering retained history and warmed credential rejection. The current application has no root restore action; direct ORM recovery is only a storage assertion, not an implemented recovery API.

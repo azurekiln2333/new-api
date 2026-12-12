@@ -199,3 +199,17 @@ User: "模型路由页支持显示隐藏已禁用的密钥 包含手动禁用或
 - R56d. Caches: Go module/build cache, bun install cache, Playwright browsers and Docker layer cache (gha) in every workflow that builds. Superseded runs of the same PR branch are cancelled (`concurrency: cancel-in-progress` for PR events only, never for main/release).
 - R56e. The DB integration matrix runs the test packages touched by the change on PRs, and the full matrix on main merges and on a nightly schedule.
 - Acceptance: the PR description lists typical wall-clock before/after for a frontend-only PR, a backend PR, and a release of an already-green PR, with run links. No required check is weakened for code that actually changed.
+
+## R57 — frontend-first parallel mode (user, 2026-12-12: "前端要改的要写的能并行的全并行下去快速写完做完 后端再继续慢慢补齐")
+
+Every free Pi takes frontend work first. Where the backend is not merged yet, the UI is built against the API shape written in the backend task's design/PR description, and unit tests use mocked responses. Playwright runs against the real backend once it lands. To avoid merge conflicts, each frontend area has one owning team:
+
+| Area (web/src) | Owner | Items |
+|---|---|---|
+| features/accounts, proxies, CPA tab, credential import/export UI | wAC:pR | Credential phase 1 UI, all import/export dialogs, quota bars |
+| features/usage-logs (details dialog, raw request viewer), security center | wAC:p14 | Security center tabs, shared raw viewer redesign (D3), IP column (D7), suspected badge (D9), usage-log auto-refresh 1/5 min with new-row transition (misc-console-ux) |
+| sidebar/navigation, playground, dashboard/overview, wallet, codes pages, rankings, home, service-status/fingerprint | wAC:pY | ui-navigation-and-playground, ui-overview-and-wallet, ui-codes-consistency, R50, R48 mobile home, #98 fingerprint |
+| channels, models/routing, keys page, system settings, notices/announcements | wAC:pJ | #111 R49, R36 group UI, R44 UI shell, Key import dialog with CC Switch targets, API address quick hide, settings regrouping (OAuth merge, bot protection, special group rules, console content under Site & brand), unified notice page with read/like |
+| components/ui/card.tsx and styles/index.css only | wAC:p1A after perf PRs | MD3 outlined surfaces at the token/primitive level only. Per-feature shadow cleanup is done by each area owner in its own PRs. |
+
+Backend pieces of these items follow after the UI, filled in by the same team.
