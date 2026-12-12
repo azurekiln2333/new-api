@@ -1,6 +1,7 @@
 package common
 
 import (
+	"context"
 	"io"
 
 	"github.com/QuantumNous/new-api/common"
@@ -23,8 +24,12 @@ import (
 // ContentLength and GetBody. Closing the body, as the transport does, releases
 // only its cursor; the caller retains ownership of the underlying storage
 // through the separately returned closer.
-func NewOutboundJSONBody(data []byte) (body common.ReplayableBody, closer io.Closer, err error) {
-	storage, err := common.CreateBodyStorage(data)
+func NewOutboundJSONBody(data []byte, contexts ...context.Context) (body common.ReplayableBody, closer io.Closer, err error) {
+	ctx := context.Background()
+	if len(contexts) > 0 && contexts[0] != nil {
+		ctx = contexts[0]
+	}
+	storage, err := common.CreateBodyStorageForContext(ctx, data)
 	if err != nil {
 		return nil, nil, err
 	}

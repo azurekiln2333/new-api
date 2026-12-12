@@ -22,6 +22,7 @@ const (
 	VerificationMethodPassword              = "password"
 	VerificationMethodOAuth                 = "oauth"
 	VerificationMethodSession               = "session"
+	VerificationScopeRequestPluginReviewUpdate = "request_plugin.review.update"
 	VerificationScopeChannelKeyRead         = "channel.key.read"
 	VerificationScopePasskeyRegister        = "passkey.register"
 	VerificationScopePasskeyDelete          = "passkey.delete"
@@ -190,6 +191,29 @@ func BindVerificationOperation(operation VerificationOperation) (VerificationBin
 	}
 	var normalized any
 	switch operation.Scope {
+	case VerificationScopeRequestPluginReviewUpdate:
+		var ids []string
+		if len(fields) != 1 || common.Unmarshal(fields["instance_ids"], &ids) != nil || len(ids) == 0 || len(ids) > 256 {
+			return VerificationBinding{}, ErrVerificationContextInvalid
+		}
+		for _, id := range ids {
+			if id == "" || len(id) > 128 || strings.TrimSpace(id) != id {
+				return VerificationBinding{}, ErrVerificationContextInvalid
+			}
+		}
+		slices.Sort(ids)
+		normalized = struct {
+			InstanceIDs []string `json:"instance_ids"`
+		}{slices.Compact(ids)}
+	case VerificationScopeAccountManage:
+		var context AccountManageContext
+		if len(fields) != 2 || fields["action"] == nil || fields["ids"] == nil || common.Unmarshal(operation.Context, &context) != nil {
+			return VerificationBinding{}, ErrVerificationContextInvalid
+		}
+		if err := context.Normalize(); err != nil {
+			return VerificationBinding{}, err
+		}
+		normalized = context
 	case VerificationScopeCPASettings:
 		var context CPASettingsContext
 		if len(fields) != 3 || common.GetJsonType(fields["base_url"]) != "string" ||
@@ -431,6 +455,7 @@ func securityVerificationPolicy(scope string, state model.UserVerificationState)
 			}
 		}
 	case VerificationScopePasskeyRegister, VerificationScopeTwoFASetup,
+		VerificationScopeRequestPluginReviewUpdate, VerificationScopeAccountManage,
 		VerificationScopeCPASettings, VerificationScopeCPAProbe,
 		VerificationScopeAccessTokenGenerate, VerificationScopeAccessTokenUpdate, VerificationScopeAccessTokenRevoke,
 		VerificationScopeTokenKeyRotate,
@@ -484,7 +509,7 @@ func GetVerificationRequirements(identity AuthIdentity, scope string) (*Verifica
 	if state.Status != common.UserStatusEnabled || state.AuthVersion != identity.UserAuthVersion {
 		return nil, ErrAuthTokenInvalid
 	}
-	if (scope == VerificationScopeChannelKeyRead || scope == VerificationScopeCPASettings || scope == VerificationScopeCPAProbe) && state.Role != common.RoleRootUser {
+	if (scope == VerificationScopeChannelKeyRead || scope == VerificationScopeRequestPluginReviewUpdate || scope == VerificationScopeAccountManage || scope == VerificationScopeCPASettings || scope == VerificationScopeCPAProbe) && state.Role != common.RoleRootUser {
 		return nil, ErrVerificationForbidden
 	}
 	if strings.HasPrefix(scope, verificationScopeAdminUserPrefix) && state.Role < common.RoleAdminUser {
@@ -501,7 +526,7 @@ func GetVerificationRequirements(identity AuthIdentity, scope string) (*Verifica
 	for i := range methods {
 		if methods[i].Method == VerificationMethodPassword && !common.PasswordLoginEnabled {
 			switch scope {
-			case VerificationScopeAccountBind, VerificationScopeAccountUnbind, VerificationScopePasswordSet, VerificationScopePasswordChange, VerificationScopeAccountDelete, VerificationScopeLoginPreferenceDisable,
+			case VerificationScopeRequestPluginReviewUpdate, VerificationScopeAccountManage, VerificationScopeAccountBind, VerificationScopeAccountUnbind, VerificationScopePasswordSet, VerificationScopePasswordChange, VerificationScopeAccountDelete, VerificationScopeLoginPreferenceDisable,
 				VerificationScopeCPASettings, VerificationScopeCPAProbe,
 				VerificationScopeAdminUserCreate, VerificationScopeAdminUserUpdate, VerificationScopeAdminUserDelete,
 				VerificationScopeAdminUserManage, VerificationScopeAdminUserPasskeyReset,

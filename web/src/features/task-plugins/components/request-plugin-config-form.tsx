@@ -17,9 +17,10 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { Wand2 } from 'lucide-react'
-import { useState } from 'react'
+import { type ReactNode, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
+import { StatusBadge } from '@/components/status-badge'
 import { Button } from '@/components/ui/button'
 import { ParamOverrideEditorDialog } from '@/features/channels/components/dialogs/param-override-editor-dialog'
 
@@ -47,6 +48,10 @@ type RequestPluginConfigFormProps = {
   /** The models a value-per-model field offers. */
   models?: string[]
   onChange: (draft: RequestPluginConfigDraft) => void
+  reviewKeyConfigured?: boolean
+  clearReviewKey?: boolean
+  onClearReviewKey?: () => void
+  onKeepReviewKey?: () => void
 }
 
 /** The config form of an instance, generated from the plugin's configSchema. */
@@ -111,6 +116,59 @@ export function RequestPluginConfigForm(props: RequestPluginConfigFormProps) {
             />
           )
         }
+        let action: ReactNode
+        if (name === 'reviewApiKey' && props.pluginKey === 'request-filter') {
+          action = (
+            <div className='flex flex-wrap items-center gap-2'>
+              {props.reviewKeyConfigured && !props.clearReviewKey && (
+                <>
+                  <StatusBadge
+                    label={t('Review key configured')}
+                    variant='info'
+                    size='sm'
+                    copyable={false}
+                  />
+                  <Button
+                    type='button'
+                    variant='outline'
+                    size='sm'
+                    disabled={props.disabled}
+                    onClick={props.onClearReviewKey}
+                  >
+                    {t('Clear review key')}
+                  </Button>
+                </>
+              )}
+              {props.clearReviewKey && (
+                <Button
+                  type='button'
+                  variant='outline'
+                  size='sm'
+                  disabled={props.disabled}
+                  onClick={props.onKeepReviewKey}
+                >
+                  {t('Keep saved review key')}
+                </Button>
+              )}
+            </div>
+          )
+        } else if (
+          props.pluginKey === 'param-override' &&
+          name === 'override'
+        ) {
+          action = (
+            <Button
+              type='button'
+              variant='outline'
+              size='sm'
+              disabled={props.disabled}
+              onClick={() => setVisualField(name)}
+            >
+              <Wand2 aria-hidden='true' />
+              {t('Visual edit')}
+            </Button>
+          )
+        }
         return (
           <div key={name} className='px-4 py-3.5'>
             <RequestPluginConfigField
@@ -122,22 +180,13 @@ export function RequestPluginConfigForm(props: RequestPluginConfigFormProps) {
               error={errorFor(name)}
               disabled={props.disabled}
               onChange={(value) => update(name, value)}
-              action={
-                props.pluginKey === 'param-override' &&
-                name === 'override' && (
-                  <Button
-                    type='button'
-                    variant='outline'
-                    size='sm'
-                    disabled={props.disabled}
-                    onClick={() => setVisualField(name)}
-                  >
-                    <Wand2 aria-hidden='true' />
-                    {t('Visual edit')}
-                  </Button>
-                )
-              }
+              action={action}
             />
+            {name === 'reviewApiKey' && props.clearReviewKey && (
+              <p role='status' className='text-muted-foreground mt-2 text-xs'>
+                {t('Review key will be cleared when saved')}
+              </p>
+            )}
           </div>
         )
       })}

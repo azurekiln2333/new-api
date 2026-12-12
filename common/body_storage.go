@@ -2,6 +2,7 @@ package common
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -328,6 +329,15 @@ func (d *diskStorage) Size() int64 {
 
 func (d *diskStorage) IsDisk() bool {
 	return true
+}
+
+// CreateBodyStorageForContext keeps host-created review material exclusively in
+// memory even when the operator enables disk spooling for ordinary requests.
+func CreateBodyStorageForContext(ctx context.Context, data []byte) (BodyStorage, error) {
+	if IsSiteReview(ctx) {
+		return newMemoryStorage(data), nil
+	}
+	return CreateBodyStorage(data)
 }
 
 // CreateBodyStorage stores data in memory or on disk according to cache settings.
