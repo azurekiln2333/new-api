@@ -291,6 +291,54 @@ func TestRevokeStaleSigningKeyUserSessionsDatabaseMatrix(t *testing.T) {
 				require.NoError(t, db.Where("sid = ?", stale.SID).Take(&stored).Error)
 				assert.Equal(t, UserSessionStatusRevoked, stored.Status)
 			})
+			t.Run("same-head-fences-stale-disagreement-key", func(t *testing.T) {
+				cleanup := resetSessionSigningKeyTables(t, db, false)
+				t.Cleanup(cleanup)
+				now := common.GetTimestamp()
+				var otherFingerprint string
+				common.NodeName = "d8-head-a"
+				withSessionSecret(t, "d8-head-a-secret", func() {
+					_, err := RevokeStaleUserSessions(now)
+					require.NoError(t, err)
+				})
+				common.NodeName = "d8-other-b"
+				withSessionSecret(t, "d8-other-b-secret", func() {
+					otherFingerprint = UserSessionSigningKeyFingerprint()
+					count, err := RevokeStaleUserSessions(now)
+					require.NoError(t, err)
+					require.Zero(t, count, "live disagreement preserves both identities")
+					require.NoError(t, CreateUserSession(newTestUserSession("d8-other-issued", 2201, now)))
+				})
+				require.NoError(t, db.Model(&SystemInstance{}).Where("node_name = ?", "d8-other-b").Update("last_seen_at", now-SystemInstanceStaleAfterSeconds-1).Error)
+				common.NodeName = "d8-head-a"
+				withSessionSecret(t, "d8-head-a-secret", func() {
+					count, err := RevokeStaleUserSessions(now)
+					require.NoError(t, err)
+					assert.Zero(t, count, "same head waits for the other key's granted read lease")
+				})
+				var before SessionSigningKeyEpoch
+				require.NoError(t, db.Where("fingerprint = ?", otherFingerprint).Take(&before).Error)
+				require.Equal(t, "retiring", before.RetiredReason, "same head must fence the no-longer-live disagreement key")
+				assert.Zero(t, before.RetiredAt)
+				common.NodeName = "d8-other-b"
+				withSessionSecret(t, "d8-other-b-secret", func() {
+					_, err := RevokeStaleUserSessions(now)
+					require.NoError(t, err)
+					_, err = GetUserSessionCached("d8-other-issued")
+					assert.ErrorIs(t, err, ErrUserSessionInactive, "retiring cannot renew")
+					assert.ErrorIs(t, CreateUserSession(newTestUserSession("d8-other-denied", 2201, now)), ErrUserSessionInactive)
+				})
+				var after SessionSigningKeyEpoch
+				require.NoError(t, db.Where("fingerprint = ?", otherFingerprint).Take(&after).Error)
+				assert.Equal(t, before.LeaseUntil, after.LeaseUntil, "an old worker cannot indefinitely postpone retirement")
+				expireSigningKeyReadLeases(t, db)
+				common.NodeName = "d8-head-a"
+				withSessionSecret(t, "d8-head-a-secret", func() {
+					count, err := RevokeStaleUserSessions(now)
+					require.NoError(t, err)
+					assert.EqualValues(t, 1, count)
+				})
+			})
 			t.Run("concurrent-mixed-first-start", func(t *testing.T) {
 				cleanup := resetSessionSigningKeyTables(t, db, false)
 				t.Cleanup(cleanup)

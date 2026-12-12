@@ -95,6 +95,38 @@ func cachedLoginSessionKey(t *testing.T, server *miniredis.Miniredis) string {
 	return ""
 }
 
+func TestSigningKeyFailedInstanceReportInvalidatesHotSession(t *testing.T) {
+	useTestSessionSecret(t)
+	user := setupAuthSessionTestDB(t)
+	useIndependentAuthSessionRedis(t)
+	require.NoError(t, model.DB.AutoMigrate(&model.SystemInstance{}))
+	bundle, err := CreateLoginSession(user.Id, "password", "127.0.0.1", "report-failure-browser")
+	require.NoError(t, err)
+	identity, err := ParseAccessToken(bundle.AccessToken)
+	require.NoError(t, err)
+	_, _, err = ValidateLoginSession(identity)
+	require.NoError(t, err)
+
+	const callback = "test:d8-report-storage-failure"
+	require.NoError(t, model.DB.Callback().Create().Before("gorm:create").Register(callback, func(tx *gorm.DB) {
+		if tx.Statement.Table == "system_instances" {
+			tx.AddError(errors.New("instance report storage unavailable"))
+		}
+	}))
+	require.NoError(t, model.DB.Callback().Query().Before("gorm:query").Register(callback, func(tx *gorm.DB) {
+		tx.AddError(errors.New("authority lookup storage unavailable"))
+	}))
+	t.Cleanup(func() {
+		assert.NoError(t, model.DB.Callback().Create().Remove(callback))
+		assert.NoError(t, model.DB.Callback().Query().Remove(callback))
+	})
+	_, _, err = ValidateLoginSession(identity)
+	require.NoError(t, err, "the pre-existing valid hot cache is database-free")
+	reportSystemInstanceWithLog()
+	_, _, err = ValidateLoginSession(identity)
+	assert.Error(t, err, "a failed heartbeat cannot leave the old allow lease active")
+}
+
 func TestCreateLoginSessionDefaultUnlimitedSkipsActiveCount(t *testing.T) {
 	useTestSessionSecret(t)
 	user := setupAuthSessionTestDB(t)
