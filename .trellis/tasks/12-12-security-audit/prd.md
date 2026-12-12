@@ -1,5 +1,14 @@
 # Security audit center
 
+## Recovery priority — 2026-12-12
+
+The user restarted the coordinator after the previous conversation stalled in compaction and designated `E:/MyNewProjects/Temp/new-api-reset-20261212/codex-p14-recovery.md` as the recovery source. Do not read the old conversation files. Resume the existing approved work without creating another task.
+
+- Keep p15, p16, p17 and p18 working; preserve p19's uncommitted core changes.
+- Resolve the current-main conflicts in PRs #110, #112, #107 and #109 while preserving both sides of the CI and migration changes, then push new heads and verify the resulting CI.
+- Complete #114 and the R57 usage-log requirements: optional 1/5-minute refresh, the shared D3 raw-request viewer, D7 IP display on desktop and mobile, and the D9 administrator-only suspected badge.
+- Completion requires reviewed changes, green PR checks, merge and successful fork image publication for the resulting main commit.
+
 ## Source
 
 User, 2026-12-12: "参照 D:\My2KProjects\sub2api 做一套独立的安全审计页出来 UI风格必须和站内保持一致 / sub2api有的安全审计功能全做完测试通 第二 你自己思考需要添加什么 全部写进trellis / 我要快速做完 这个很重要 / 现在有记录原始请求日志". Built by the fourth team: Codex gpt-6-astra and 4 Pi on `newapi/deepseek-v4.1-flash`, with no long-context requirement.

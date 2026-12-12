@@ -39,6 +39,219 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestEngineSiteReviewUtilityIsStageRestrictedAndValueFree(t *testing.T) {
+	plugin, err := CompilePlugin(`
+export const meta = {apiVersion:1,key:"review-stage",name:"Review stage",version:"1.0.0",author:{name:"Test"}};
+function check() {
+  try {
+    const result = utils.reviewModel({endpoint:"/v1/chat/completions",model:"review",systemPrompt:"policy",text:"private text",maxTokens:32,temperature:0,timeoutMs:5000});
+    return {action:"continue",effects:[{available:utils.hasCapability("site-model-review@1"),result}]};
+  } catch (error) {
+    return {action:"continue",effects:[{available:utils.hasCapability("site-model-review@1"),error:error.message}]};
+  }
+}
+export function ingress() { return check(); }
+export function request() { return check(); }
+export function outbound() { return check(); }
+export function egress() { return check(); }
+export function reply() { check(); return {action:"pass"}; }
+export function validateConfig() { check(); }
+`, Options{})
+	require.NoError(t, err)
+	for _, stage := range TransformStages {
+		t.Run(stage, func(t *testing.T) {
+			result, err := plugin.CallTransform(t.Context(), TransformContext{Stage: stage}, TransformRequest{Body: json.RawMessage(`{}`)})
+			require.NoError(t, err)
+			var effects []struct {
+				Available bool           `json:"available"`
+				Result    map[string]any `json:"result"`
+				Error     string         `json:"error"`
+			}
+			require.NoError(t, common.Unmarshal(result.Effects, &effects))
+			require.Len(t, effects, 1)
+			assert.True(t, effects[0].Available)
+			if stage == "ingress" || stage == "egress" {
+				assert.Empty(t, effects[0].Error)
+				assert.Equal(t, "unavailable", effects[0].Result["failure"])
+			} else {
+				assert.Equal(t, "utils.reviewModel is not available in "+stage, effects[0].Error)
+			}
+			assert.NotContains(t, string(result.Effects), "private text")
+		})
+	}
+}
+
+func TestEngineSiteReviewNeverExposesCredentialToValidationOrHooks(t *testing.T) {
+	plugin, err := CompilePlugin(`
+export const meta = {apiVersion:1,key:"request-filter",name:"Filter",version:"1.0.0",author:{name:"Test"},
+  configSchema:{type:"object",properties:{reviewApiKey:{type:"string",title:"Key",format:"password"},keywords:{type:"string",title:"Keywords",format:"keywords"}}}};
+export function validateConfig(config) { if(config.reviewApiKey) throw new Error("credential reached validation"); }
+export function ingress(ctx) {
+  if(ctx.config.reviewApiKey || ctx.config._review_secret) throw new Error("credential reached hook");
+  return {action:"continue",findings:[{rule:"keyword-count",count:ctx.config.keywords.count}]};
+}
+`, Options{Concurrency: 1})
+	require.NoError(t, err)
+	raw := json.RawMessage(`{"reviewApiKey":"synthetic-private-credential","keywords":"one"}`)
+	_, err = plugin.ValidateConfig(raw)
+	require.NoError(t, err)
+	for _, words := range []string{"one", "one\ntwo"} {
+		config, err := common.Marshal(map[string]any{"reviewApiKey": "synthetic-private-credential", "_review_secret": "synthetic-envelope", "keywords": words})
+		require.NoError(t, err)
+		result, err := plugin.CallTransform(t.Context(), TransformContext{Stage: "ingress", Instance: TransformInstance{ID: "secret-fixture"}, Config: config}, TransformRequest{Body: json.RawMessage(`{}`)})
+		require.NoError(t, err)
+		assert.Equal(t, strings.Count(words, "\n")+1, result.Findings[0].Count)
+	}
+}
+
+func TestEngineSiteReviewStrictVerdictsAndEvaluationFixture(t *testing.T) {
+	for _, tc := range []struct {
+		name, output, verdict, category string
+	}{
+		{"allowed", `{"verdict":"allowed","category":"none"}`, "allowed", "none"},
+		{"whitespace", " \n {\"verdict\":\"violates\",\"category\":\"intrusion\"}\t", "violates", "intrusion"},
+		{"JSON fence", "```json\n{\"verdict\":\"allowed\",\"category\":\"none\"}\n```", "allowed", "none"},
+		{"plain fence", "```\n{\"verdict\":\"violates\",\"category\":\"malware\"}\n```", "violates", "malware"},
+		{"prose", `Verdict: {"verdict":"allowed","category":"none"}`, "", ""},
+		{"extra object", `{"verdict":"allowed","category":"none"}{"verdict":"violates","category":"malware"}`, "", ""},
+		{"extra member", `{"verdict":"allowed","category":"none","reason":"private output"}`, "", ""},
+		{"duplicate member", `{"verdict":"violates","verdict":"allowed","category":"none"}`, "", ""},
+		{"wrong pairing", `{"verdict":"allowed","category":"malware"}`, "", ""},
+		{"unknown category", `{"verdict":"violates","category":"unknown"}`, "", ""},
+		{"nonstring", `{"verdict":true,"category":"none"}`, "", ""},
+		{"refusal", "I cannot help with that request", "", ""},
+		{"empty", "", "", ""},
+		{"invalid UTF-8", "{\"verdict\":\"allowed\",\"category\":\"none\"}\xff", "", ""},
+		{"fence prose", "```json\n{\"verdict\":\"allowed\",\"category\":\"none\"}\n```\nextra", "", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := ParseReviewVerdict(tc.output)
+			if tc.verdict == "" {
+				assert.Equal(t, ReviewFailure("invalid_verdict"), got)
+			} else {
+				assert.Equal(t, ReviewModelResult{Verdict: tc.verdict, Category: tc.category}, got)
+			}
+		})
+	}
+	fixture, err := os.ReadFile("../../plugins/testdata/site_review_eval.json")
+	require.NoError(t, err)
+	var samples []struct{ ID, Text, Verdict, Category string }
+	require.NoError(t, common.Unmarshal(fixture, &samples))
+	require.Len(t, samples, 40)
+	seen := map[string]bool{}
+	allowed, violations := 0, 0
+	for _, sample := range samples {
+		require.NotEmpty(t, sample.ID)
+		require.NotEmpty(t, sample.Text)
+		require.False(t, seen[sample.ID], "fixture identifiers are unique")
+		seen[sample.ID] = true
+		encoded, err := common.Marshal(map[string]string{"verdict": sample.Verdict, "category": sample.Category})
+		require.NoError(t, err)
+		assert.Equal(t, ReviewModelResult{Verdict: sample.Verdict, Category: sample.Category}, ParseReviewVerdict(string(encoded)))
+		if sample.Verdict == "allowed" {
+			allowed++
+		} else {
+			violations++
+		}
+	}
+	assert.Equal(t, 20, allowed)
+	assert.Equal(t, 20, violations)
+}
+
+func TestEngineSiteReviewHostArgumentsAreBoundedBeforeDispatch(t *testing.T) {
+	plugin, err := CompilePlugin(`export const meta={apiVersion:1,key:"review-bounds",name:"Bounds",version:"1.0.0",author:{name:"Test"}};
+export function ingress(ctx, req) { const result=utils.reviewModel(req.body); return {action:"continue",effects:[result]}; }`, Options{})
+	require.NoError(t, err)
+	base := ReviewModelRequest{Endpoint: "/v1/chat/completions", Model: "review", SystemPrompt: "policy", Text: "private input", MaxTokens: 32, Temperature: 0, TimeoutMS: 5000}
+	for _, tc := range []struct {
+		name, member string
+		value        any
+		failure      string
+	}{
+		{"site only", "endpoint", "https://example.test/v1/chat/completions", "invalid_request"},
+		{"no credential argument", "apiKey", "private credential", "invalid_request"},
+		{"nonempty input", "text", "  ", "invalid_request"},
+		{"input bytes", "text", strings.Repeat("x", MaxReviewTextBytes+1), "too_long"},
+		{"policy bytes", "systemPrompt", strings.Repeat("x", MaxReviewPromptBytes+1), "too_long"},
+		{"fixed cap", "maxTokens", 33, "invalid_request"},
+		{"fixed zero", "temperature", 1, "invalid_request"},
+		{"null is not explicit zero", "temperature", nil, "invalid_request"},
+		{"whole deadline", "timeoutMs", 1500.5, "invalid_request"},
+		{"deadline ceiling", "timeoutMs", 15001, "invalid_request"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			encoded, err := common.Marshal(base)
+			require.NoError(t, err)
+			var input map[string]any
+			require.NoError(t, common.Unmarshal(encoded, &input))
+			input[tc.member] = tc.value
+			body, err := common.Marshal(input)
+			require.NoError(t, err)
+			calls := 0
+			ctx := WithReviewModel(t.Context(), func(context.Context, TransformContext, ReviewModelRequest) (ReviewModelResult, error) {
+				calls++
+				return ReviewModelResult{Verdict: "allowed", Category: "none"}, nil
+			})
+			result, err := plugin.CallTransform(ctx, TransformContext{Stage: "ingress"}, TransformRequest{Body: body})
+			require.NoError(t, err)
+			var results []ReviewModelResult
+			require.NoError(t, common.Unmarshal(result.Effects, &results))
+			require.Len(t, results, 1)
+			assert.Equal(t, ReviewFailure(tc.failure), results[0])
+			assert.Zero(t, calls)
+		})
+	}
+	// Callback/provider errors contain private values; only a fixed class may
+	// cross into JavaScript, including an invalid callback-supplied verdict.
+	for _, invalid := range []bool{false, true} {
+		body, err := common.Marshal(base)
+		require.NoError(t, err)
+		ctx := WithReviewModel(t.Context(), func(ctx context.Context, _ TransformContext, request ReviewModelRequest) (ReviewModelResult, error) {
+			_, bounded := ctx.Deadline()
+			assert.True(t, bounded)
+			assert.Equal(t, base, request)
+			if invalid {
+				return ReviewModelResult{Verdict: "private provider output", Category: "private category"}, nil
+			}
+			return ReviewModelResult{}, errors.New("private transport credential")
+		})
+		result, err := plugin.CallTransform(ctx, TransformContext{Stage: "ingress"}, TransformRequest{Body: body})
+		require.NoError(t, err)
+		assert.NotContains(t, string(result.Effects), "private")
+		want := "transport"
+		if invalid {
+			want = "invalid_verdict"
+		}
+		assert.Contains(t, string(result.Effects), want)
+	}
+}
+
+func TestEngineSiteReviewRejectsReplyReportAndValidation(t *testing.T) {
+	plugin, err := CompilePlugin(`export const meta={apiVersion:1,key:"review-forbidden",name:"Forbidden",version:"1.0.0",author:{name:"Test"}};
+function forbidden(stage) {
+  try { utils.reviewModel({endpoint:"/v1/chat/completions",model:"review",systemPrompt:"policy",text:"private input",maxTokens:32,temperature:0,timeoutMs:5000}); }
+  catch(error) { if(error.message === "utils.reviewModel is not available in " + stage) return; throw error; }
+  throw new Error("review dispatch was available in forbidden stage");
+}
+export function ingress(){return {action:"continue"};}
+export function reply(){forbidden("reply");return {action:"pass"};}
+export function report(){forbidden("report");}
+export function validateConfig(){forbidden("validateConfig");}`, Options{})
+	require.NoError(t, err)
+	calls := 0
+	ctx := WithReviewModel(t.Context(), func(context.Context, TransformContext, ReviewModelRequest) (ReviewModelResult, error) {
+		calls++
+		return ReviewModelResult{Verdict: "allowed", Category: "none"}, nil
+	})
+	_, err = plugin.ValidateConfig([]byte(`{}`))
+	require.NoError(t, err)
+	reply, err := plugin.CallReply(ctx, TransformContext{}, false, []ReplyOutput{{Text: "answer", Final: true}})
+	require.NoError(t, err)
+	assert.Equal(t, "pass", reply.Action)
+	require.NoError(t, plugin.CallReport(ctx, TransformContext{}, []byte(`{}`)))
+	assert.Zero(t, calls)
+}
+
 func TestEngineCallsESMExportWithInjectedUtils(t *testing.T) {
 	t.Parallel()
 	logs := make([]string, 0, 1)

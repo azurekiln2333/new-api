@@ -46,6 +46,14 @@ jobs:
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version: '1.4.4'
+      - name: Cache Bun dependencies
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: |
+            ~/.bun/install/cache
+            web/node_modules
+          key: release-bun-${{ runner.os }}-${{ hashFiles('web/bun.lock') }}
+          restore-keys: release-bun-${{ runner.os }}-
       - name: Build Frontend
         env:
           CI: ""
@@ -58,6 +66,10 @@ jobs:
         uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
         with:
           go-version-file: go.mod
+          cache-dependency-path: |
+            go.sum
+            relaykit/go.sum
+            tokenkit/go.sum
       - name: Build Backend (amd64)
         run: |
           go mod download
@@ -93,9 +105,20 @@ jobs:
       - name: Generate checksums
         run: sha256sum new-api-* usage-statistics-* > checksums-linux.txt
 
+      - name: Attach downloads to existing draft
+        if: inputs.version_tag != ''
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: bash
+        run: |
+          bash .github/scripts/upload-draft-release.sh \
+            "new-api-$VERSION" "new-api-arm64-$VERSION" \
+            "usage-statistics-$VERSION" "usage-statistics-arm64-$VERSION" \
+            checksums-linux.txt
+
       - name: Release
         uses: softprops/action-gh-release@718ea10b132b3b2eba29c1007bb80653f286566b # v3.0.1
-        if: startsWith(github.ref, 'refs/tags/') || inputs.version_tag != ''
+        if: startsWith(github.ref, 'refs/tags/') && inputs.version_tag == ''
         with:
           tag_name: ${{ env.VERSION }}
           target_commitish: ${{ github.sha }}
@@ -131,6 +154,14 @@ jobs:
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version: '1.4.4'
+      - name: Cache Bun dependencies
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: |
+            ~/.bun/install/cache
+            web/node_modules
+          key: release-bun-${{ runner.os }}-${{ hashFiles('web/bun.lock') }}
+          restore-keys: release-bun-${{ runner.os }}-
       - name: Build Frontend
         env:
           CI: ""
@@ -144,6 +175,10 @@ jobs:
         uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
         with:
           go-version-file: go.mod
+          cache-dependency-path: |
+            go.sum
+            relaykit/go.sum
+            tokenkit/go.sum
       - name: Build Backend
         env:
           GOOS: darwin
@@ -164,9 +199,19 @@ jobs:
       - name: Generate checksums
         run: shasum -a 256 new-api-macos-* usage-statistics-macos-* > checksums-macos.txt
 
+      - name: Attach downloads to existing draft
+        if: inputs.version_tag != ''
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: bash
+        run: |
+          bash .github/scripts/upload-draft-release.sh \
+            "new-api-macos-$VERSION" "usage-statistics-macos-$VERSION" \
+            checksums-macos.txt
+
       - name: Release
         uses: softprops/action-gh-release@718ea10b132b3b2eba29c1007bb80653f286566b # v3.0.1
-        if: startsWith(github.ref, 'refs/tags/') || inputs.version_tag != ''
+        if: startsWith(github.ref, 'refs/tags/') && inputs.version_tag == ''
         with:
           tag_name: ${{ env.VERSION }}
           target_commitish: ${{ github.sha }}
@@ -205,6 +250,14 @@ jobs:
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version: '1.4.4'
+      - name: Cache Bun dependencies
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: |
+            ~/.bun/install/cache
+            web/node_modules
+          key: release-bun-${{ runner.os }}-${{ hashFiles('web/bun.lock') }}
+          restore-keys: release-bun-${{ runner.os }}-
       - name: Build Frontend
         env:
           CI: ""
@@ -217,6 +270,10 @@ jobs:
         uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
         with:
           go-version-file: go.mod
+          cache-dependency-path: |
+            go.sum
+            relaykit/go.sum
+            tokenkit/go.sum
       - name: Build Backend
         run: |
           go mod download
@@ -239,9 +296,19 @@ jobs:
       - name: Generate checksums
         run: sha256sum new-api-*.exe usage-statistics-*.exe > checksums-windows.txt
 
+      - name: Attach downloads to existing draft
+        if: inputs.version_tag != ''
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: bash
+        run: |
+          bash .github/scripts/upload-draft-release.sh \
+            "new-api-$VERSION.exe" "usage-statistics-$VERSION.exe" \
+            checksums-windows.txt
+
       - name: Release
         uses: softprops/action-gh-release@718ea10b132b3b2eba29c1007bb80653f286566b # v3.0.1
-        if: startsWith(github.ref, 'refs/tags/') || inputs.version_tag != ''
+        if: startsWith(github.ref, 'refs/tags/') && inputs.version_tag == ''
         with:
           tag_name: ${{ env.VERSION }}
           target_commitish: ${{ github.sha }}

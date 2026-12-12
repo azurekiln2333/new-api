@@ -32,6 +32,7 @@ import {
 } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { createInstance } from 'i18next'
+import { useEffect } from 'react'
 import { I18nextProvider } from 'react-i18next'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -49,6 +50,7 @@ import type {
   ChannelUsageDetail,
 } from '../../../types'
 import { ChannelConcurrencyContext } from '../../channel-concurrency-context'
+import { ChannelConfiguredGroupsContext } from '../../channel-group-warning'
 import { ChannelsProvider, useChannels } from '../../channels-provider'
 import { ChannelDetailsDrawer } from '../channel-details-drawer'
 import { ChannelMutateDrawer } from '../channel-mutate-drawer'
@@ -193,6 +195,8 @@ type DrawerTestProps = {
   open?: boolean
   onOpenChange?: (open: boolean) => void
   showEditor?: boolean
+  configuredGroups?: ReadonlySet<string>
+  sensitiveVisible?: boolean
   concurrency?: {
     entriesById: Record<number, ChannelConcurrencyEntry>
     isPending: boolean
@@ -202,7 +206,12 @@ type DrawerTestProps = {
 }
 
 function DrawerHarness(props: DrawerTestProps) {
-  const { open, setOpen, currentRow } = useChannels()
+  const { open, setOpen, currentRow, setSensitiveVisible } = useChannels()
+  useEffect(() => {
+    if (props.sensitiveVisible !== undefined) {
+      setSensitiveVisible(props.sensitiveVisible)
+    }
+  }, [props.sensitiveVisible, setSensitiveVisible])
   if (props.showEditor && open === 'update-channel') {
     return (
       <ChannelMutateDrawer
@@ -242,7 +251,11 @@ function renderDrawer(props: DrawerTestProps) {
                   }
                 }
               >
-                <DrawerHarness {...props} />
+                <ChannelConfiguredGroupsContext.Provider
+                  value={props.configuredGroups}
+                >
+                  <DrawerHarness {...props} />
+                </ChannelConfiguredGroupsContext.Provider>
               </ChannelConcurrencyContext.Provider>
             </TooltipProvider>
           </ChannelsProvider>
@@ -1222,6 +1235,66 @@ describe('ChannelDetailsDrawer', () => {
     const groups = screen.getByRole('region', { name: 'Groups' })
     expect(within(groups).getByText('vip')).toBeVisible()
     expect(within(groups).getByText('gpt-4o')).toBeVisible()
+  })
+
+  it('shows deleted-group warnings for missing configured groups and masks them when hidden', async () => {
+    mockDetailApi(usageWithModels)
+    renderDrawer({
+      channel: {
+        ...channel,
+        group: ' default, retired, vip, retired, VIP ',
+      },
+      configuredGroups: new Set(['default', 'vip']),
+    })
+
+    const warning = await screen.findByRole('note', {
+      name: 'Group no longer exists',
+    })
+    expect(within(warning).getByText('retired', { exact: true })).toBeVisible()
+    expect(within(warning).getByText('VIP', { exact: true })).toBeVisible()
+    expect(
+      within(warning).queryByText('default', { exact: true })
+    ).not.toBeInTheDocument()
+    expect(
+      within(warning).queryByText('vip', { exact: true })
+    ).not.toBeInTheDocument()
+
+    cleanup()
+    renderDrawer({
+      channel: { ...channel, group: 'default,retired' },
+      configuredGroups: new Set(['default']),
+      sensitiveVisible: false,
+    })
+
+    const maskedWarning = await screen.findByRole('note', {
+      name: 'Group no longer exists',
+    })
+    expect(within(maskedWarning).getByText('••••')).toBeVisible()
+    expect(
+      within(maskedWarning).queryByText('retired', { exact: true })
+    ).not.toBeInTheDocument()
+  })
+
+  it('omits deleted-group warnings when all groups exist or the catalog is unavailable', async () => {
+    mockDetailApi(usageWithModels)
+    renderDrawer({
+      channel: { ...channel, group: 'default,vip' },
+      configuredGroups: new Set(['default', 'vip']),
+    })
+    await screen.findByRole('list', { name: 'Model status' })
+    expect(
+      screen.queryByRole('note', { name: 'Group no longer exists' })
+    ).not.toBeInTheDocument()
+
+    cleanup()
+    renderDrawer({
+      channel: { ...channel, group: 'default,retired' },
+      configuredGroups: undefined,
+    })
+    await screen.findByRole('list', { name: 'Model status' })
+    expect(
+      screen.queryByRole('note', { name: 'Group no longer exists' })
+    ).not.toBeInTheDocument()
   })
 })
 
