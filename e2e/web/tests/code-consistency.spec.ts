@@ -276,6 +276,39 @@ for (const width of [1440, 375]) {
               )
           }
           colors.push(pageColors)
+          // Visibility alone permits opacity: 0 on AnimatedOutlet ancestors.
+          // Wait for the real page/row entrance and finite CSS/WAAPI motion to
+          // settle; never force styles or fast-forward production animations.
+          const paintedRows = page.getByRole(width === 375 ? 'group' : 'row', {
+            name: new RegExp(`^Details #\\d+: cc-${suffix}-(active|disabled|used|expired)$`),
+          })
+          await expect.poll(
+            () => paintedRows.evaluateAll((rows) => {
+              if (rows.length !== 4) return false
+              const nodes = new Set<Element>()
+              for (const row of rows) {
+                const bounds = row.getBoundingClientRect()
+                if (bounds.width === 0 || bounds.height === 0) return false
+                for (let node: Element | null = row; node; node = node.parentElement) {
+                  const style = getComputedStyle(node)
+                  if (
+                    Number(style.opacity) < 0.999 ||
+                    style.visibility !== 'visible' ||
+                    style.display === 'none' ||
+                    style.filter !== 'none'
+                  ) return false
+                  nodes.add(node)
+                }
+                for (const descendant of row.querySelectorAll('*')) nodes.add(descendant)
+              }
+              return [...nodes].every((node) => node.getAnimations().every((animation) => {
+                const endTime = animation.effect?.getComputedTiming().endTime
+                const finite = typeof endTime === 'number' && Number.isFinite(endTime)
+                return !finite || (!animation.pending && animation.playState !== 'running')
+              }))
+            }),
+            { message: `${fixture.kind} code rows and their page ancestors are fully painted` }
+          ).toBe(true)
           await page.screenshot({
             path: testInfo.outputPath(
               `codes-${fixture.kind}-${width}-${theme}.png`
@@ -306,16 +339,19 @@ for (const width of [1440, 375]) {
             exact: true,
           })
           await expect(expiredRow.getByTitle('Expired', { exact: true })).toBeVisible()
+          await page.mouse.move(0, 0)
           const expiredColor = await expiredRow.evaluate((element) => getComputedStyle(element).backgroundColor)
           await expect(expiredRow.getByRole('button', { name: 'Edit', exact: true })).toBeEnabled()
           await expiredRow.getByRole('button', { name: 'Disable', exact: true }).click()
           await expect(expiredRow.getByTitle('Disabled', { exact: true })).toBeVisible()
+          await page.mouse.move(0, 0)
           await expect(expiredRow).toHaveCSS('background-color', expiredColor)
           await expiredRow.getByRole('button', { name: 'Open menu', exact: true }).click()
           const expiredMenu = page.getByRole('menu')
           await expect(expiredMenu.getByRole('menuitem', { name: 'Edit', exact: true })).toBeEnabled()
           await expiredMenu.getByRole('menuitem', { name: 'Enable', exact: true }).click()
           await expect(expiredRow.getByTitle('Expired', { exact: true })).toBeVisible()
+          await page.mouse.move(0, 0)
           await expect(expiredRow).toHaveCSS('background-color', expiredColor)
           await expiredRow.getByRole('button', { name: 'Edit', exact: true }).click()
           const editDialog = page.getByRole('dialog', {
