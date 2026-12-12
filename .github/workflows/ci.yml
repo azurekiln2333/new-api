@@ -937,6 +937,68 @@ jobs:
           go test -p 1 -count=1 -v ./model -run '^(TestChannelPriorityDatabaseMatrix|TestModelChannelPriorityDatabaseMatrix|TestModelKeyRouteDatabaseMatrix)$'
           go test -p 1 -count=1 -v ./controller -run '^TestModelManagementDatabaseMatrix$'
 
+      - name: Verify raw request session and review race matrix with required branch evidence
+        if: ${{ !cancelled() && steps.integration_checkout.outcome == 'success' && steps.integration_setup_go.outcome == 'success' }}
+        shell: bash
+        env:
+          CGO_ENABLED: '1'
+        run: |
+          set -o pipefail
+          : "${TEST_MYSQL_DSN:?Required raw request MySQL fixture DSN is missing}"
+          : "${TEST_POSTGRES_DSN:?Required raw request PostgreSQL fixture DSN is missing}"
+          : "${TEST_CLICKHOUSE_DSN:?Required raw request ClickHouse fixture DSN is missing}"
+          OUTPUT_DIR="$RUNNER_TEMP/raw-request-session-tests"
+          mkdir -p "$OUTPUT_DIR"
+          go test -race -json -p 1 -count=1 ./model -run '^(TestRequestRawManifestRoundTripDatabaseMatrix|TestRequestSessionTurnStartsAtOne|TestRequestSessionScopingSeparatesTenants|TestRequestSessionRetryReusesAllocatedTurn|TestRequestReviewFenceBindsOperationTenantAndTarget|TestMultiSessionInterleavingKeepsTurnsSeparate|TestOrphanChunkGraceKeepsSharedPayload|TestCapacityCountsChunksAndGrace|TestRequestSessionCursorBindsSessionAndPosition)$' | tee "$OUTPUT_DIR/results.jsonl"
+          python3 - "$OUTPUT_DIR" "$GITHUB_SHA" <<'PY'
+          import collections, json, pathlib, sys
+          output, source_sha = pathlib.Path(sys.argv[1]), sys.argv[2]
+          matrix_suites = (
+              "TestRequestRawManifestRoundTripDatabaseMatrix",
+              "TestRequestSessionTurnStartsAtOne",
+              "TestRequestSessionScopingSeparatesTenants",
+              "TestRequestSessionRetryReusesAllocatedTurn",
+              "TestRequestReviewFenceBindsOperationTenantAndTarget",
+              "TestMultiSessionInterleavingKeepsTurnsSeparate",
+              "TestOrphanChunkGraceKeepsSharedPayload",
+              "TestCapacityCountsChunksAndGrace",
+          )
+          required = set(matrix_suites) | {"TestRequestSessionCursorBindsSessionAndPosition"}
+          for suite in matrix_suites:
+              for engine in ("sqlite", "mysql", "postgres"):
+                  for topology in ("shared", "independent"):
+                      for installation in ("fresh", "released_upgrade"):
+                          required.add(f"{suite}/{engine}/{topology}/{installation}")
+              for installation in ("fresh", "released_upgrade"):
+                  required.add(f"{suite}/clickhouse/independent/{installation}")
+          passed = collections.Counter()
+          rejected = []
+          for line in (output / "results.jsonl").read_text().splitlines():
+              event = json.loads(line)
+              if event.get("Package") != "github.com/QuantumNous/new-api/model":
+                  continue
+              name, action = event.get("Test", ""), event.get("Action")
+              if action == "pass":
+                  passed[name] += 1
+              elif action in ("skip", "fail"):
+                  rejected.append((name, action))
+          missing = sorted(name for name in required if passed[name] != 1)
+          if missing or rejected:
+              raise SystemExit(f"raw-session race matrix missing/repeated={missing}; skipped/failed={rejected}")
+          # Branch names prove execution, not real released-detail preservation.
+          # The actual released-source startup probe owns that separate proof.
+          report = {"source_sha": source_sha, "scope": "race-enabled raw/session/claim/GC branches with shared and independent LOG_DB", "passed": sorted(required)}
+          (output / "required-branches.json").write_text(json.dumps(report, indent=2) + "\n")
+          PY
+
+      - name: Upload raw request session and review race evidence
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: raw-request-session-tests-${{ github.sha }}
+          path: ${{ runner.temp }}/raw-request-session-tests/
+          if-no-files-found: warn
+
       - name: Verify log retention across relational and ClickHouse log stores
         if: ${{ !cancelled() && steps.integration_checkout.outcome == 'success' && steps.integration_setup_go.outcome == 'success' }}
         run: go test -p 1 -count=1 -v ./model -run '^(TestLogRequestDetailRetentionDatabaseMatrix|TestLogRequestDetailCapacityDatabaseMatrix|TestLogRequestDetailCapacityReclamationDatabaseMatrix|TestLogRequestDetailCapacityDeletePublicationDatabaseMatrix)$'
@@ -946,14 +1008,27 @@ jobs:
         env:
           TEST_MYSQL_DSN: 'root:integration@tcp(127.0.0.1:3307)/relay_policy?charset=utf8mb4&parseTime=True&loc=Local'
         run: |
+          set -o pipefail
           OUTPUT_DIR="$RUNNER_TEMP/raw-log-mysql57"
           mkdir -p "$OUTPUT_DIR"
-          go test -json -p 1 -count=1 ./model -run '^(TestLogRequestDetailCapacityDatabaseMatrix|TestLogRequestDetailCapacityReclamationDatabaseMatrix|TestLogRequestDetailCapacityDeletePublicationDatabaseMatrix|TestUpdateOptionRequestContentCapacityPublicationDatabaseMatrix)$/^mysql$' | tee "$OUTPUT_DIR/results.jsonl"
+          go test -json -p 1 -count=1 ./model -run '^(TestLogRequestDetailCapacityDatabaseMatrix|TestLogRequestDetailCapacityReclamationDatabaseMatrix|TestLogRequestDetailCapacityDeletePublicationDatabaseMatrix|TestUpdateOptionRequestContentCapacityPublicationDatabaseMatrix|TestRequestRawManifestRoundTripDatabaseMatrix|TestRequestSessionTurnStartsAtOne|TestRequestSessionScopingSeparatesTenants|TestRequestSessionRetryReusesAllocatedTurn|TestRequestReviewFenceBindsOperationTenantAndTarget|TestMultiSessionInterleavingKeepsTurnsSeparate|TestOrphanChunkGraceKeepsSharedPayload|TestCapacityCountsChunksAndGrace)$/^mysql$' | tee "$OUTPUT_DIR/results.jsonl"
           python3 - "$OUTPUT_DIR" "$GITHUB_SHA" <<'PY'
           import collections, json, pathlib, sys
           output, sha = pathlib.Path(sys.argv[1]), sys.argv[2]
           required = set()
-          for suite in ("TestLogRequestDetailCapacityDatabaseMatrix", "TestLogRequestDetailCapacityReclamationDatabaseMatrix", "TestLogRequestDetailCapacityDeletePublicationDatabaseMatrix"):
+          for suite in (
+              "TestLogRequestDetailCapacityDatabaseMatrix",
+              "TestLogRequestDetailCapacityReclamationDatabaseMatrix",
+              "TestLogRequestDetailCapacityDeletePublicationDatabaseMatrix",
+              "TestRequestRawManifestRoundTripDatabaseMatrix",
+              "TestRequestSessionTurnStartsAtOne",
+              "TestRequestSessionScopingSeparatesTenants",
+              "TestRequestSessionRetryReusesAllocatedTurn",
+              "TestRequestReviewFenceBindsOperationTenantAndTarget",
+              "TestMultiSessionInterleavingKeepsTurnsSeparate",
+              "TestOrphanChunkGraceKeepsSharedPayload",
+              "TestCapacityCountsChunksAndGrace",
+          ):
               required.update(f"{suite}/mysql/{topology}/{schema}" for topology in ("shared", "independent") for schema in ("fresh", "released_upgrade"))
           required.update(f"TestUpdateOptionRequestContentCapacityPublicationDatabaseMatrix/mysql/{writer}" for writer in ("single", "bulk", "batch", "reload"))
           passed = collections.Counter()
@@ -984,7 +1059,7 @@ jobs:
         if: ${{ !cancelled() && steps.integration_checkout.outcome == 'success' && steps.integration_setup_go.outcome == 'success' }}
         env:
           CGO_ENABLED: '1'
-        run: go test -race -p 1 -count=1 -v ./common ./service ./router -run 'TestRequestContentCapture|TestSystemTaskLogRetention|TestPersonalAccessTokenLogStorageScope'
+        run: go test -race -p 1 -count=1 -v ./common ./service ./router -run 'TestRequestContentCapture|TestRequestContentRaw|TestGetRequestMessageScan|TestSystemTaskLogRetention|TestPersonalAccessTokenLogStorageScope'
 
       - name: Check budget accounting and request log storage races
         if: ${{ !cancelled() && steps.integration_checkout.outcome == 'success' && steps.integration_setup_go.outcome == 'success' }}

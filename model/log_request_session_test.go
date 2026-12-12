@@ -1,8 +1,8 @@
 package model
 
 import (
-	"os"
-	"strings"
+	"bytes"
+	"errors"
 	"testing"
 
 	"github.com/QuantumNous/new-api/common"
@@ -11,51 +11,54 @@ import (
 	"gorm.io/gorm"
 )
 
-// runRequestSessionDatabaseMatrix executes every session/lease/GC invariant on
-// real SQLite, MySQL and PostgreSQL stores. Missing hosted DSNs are skipped by
-// the same convention as the raw-log matrix; no test silently treats SQLite as
-// a substitute for the other engines.
+// runRequestSessionDatabaseMatrix shares the raw store's real engine/topology
+// matrix. ClickHouse is a log store only; its primary lease store stays SQLite.
 func runRequestSessionDatabaseMatrix(t *testing.T, fn func(*testing.T, bool)) {
 	t.Helper()
-	for _, engine := range []struct{ kind, env string }{{"sqlite", ""}, {"mysql", "TEST_MYSQL_DSN"}, {"postgres", "TEST_POSTGRES_DSN"}} {
-		t.Run(engine.kind, func(t *testing.T) {
-			dsn := os.Getenv(engine.env)
-			if engine.env != "" && dsn == "" { t.Skip("set " + engine.env + " to run this database") }
-			for _, upgrade := range []bool{false, true} {
-				label := "fresh"
-				if upgrade { label = "released_upgrade" }
-				t.Run(label, func(t *testing.T) {
-					logs := openRequestLogStore(t, engine.kind, dsn)
-					main := logs
-					mainType := common.DatabaseType(engine.kind)
-					useRequestLogTestStores(t, main, logs, mainType, common.DatabaseType(engine.kind))
-					require.NoError(t, MigrateLogRequestDetails())
-					require.NoError(t, MigrateLogRequestDetails())
-					fn(t, upgrade)
-				})
+	runRequestLogStorageMatrix(t, func(t *testing.T, logs *gorm.DB, upgrade bool) {
+		legacy := Log{UserId: 7, RequestId: common.NewRequestId(), CreatedAt: 1000,
+			Type: LogTypeConsume, Other: `{"admin_info":{"legacy":true}}`}
+		if upgrade {
+			if common.UsingLogDatabase(common.DatabaseTypeClickHouse) {
+				require.NoError(t, logs.Exec(clickHouseLogCreateTableSQL(0)).Error)
+			} else {
+				require.NoError(t, logs.AutoMigrate(&Log{}))
 			}
-		})
-	}
+			require.NoError(t, logs.Create(&legacy).Error)
+		}
+		require.NoError(t, migrateLOGDB())
+		require.NoError(t, migrateLOGDB(), "startup must remain idempotent")
+		if upgrade {
+			var retained Log
+			require.NoError(t, logs.Where("request_id = ?", legacy.RequestId).Take(&retained).Error)
+			assert.Equal(t, legacy.Other, retained.Other)
+		}
+		fn(t, upgrade)
+	})
 }
 
-// requestSessionTestPayload builds an agent-style history of turns messages.
-func requestSessionTestPayload(turns int, marker string) []byte {
-	var builder strings.Builder
-	builder.WriteString(`{"model":"gpt-4o","messages":[`)
-	for index := range turns {
-		if index > 0 {
-			builder.WriteByte(',')
-		}
-		role := "user"
-		if index%2 == 1 {
-			role = "assistant"
-		}
-		builder.WriteString(`{"role":"` + role + `","content":"` + marker + ` turn `)
-		builder.WriteString(strings.Repeat("x", 32))
-		builder.WriteString(`"}`)
-	}
-	builder.WriteString(`]}`)
-	return []byte(builder.String())
+func writeRequestSessionTestTurn(t *testing.T, userID, tokenID int) *LogRequestManifest {
+	t.Helper()
+	body := []byte(`{"messages":[{"role":"user","content":"tenant history"}]}`)
+	raw := &common.RequestContentRaw{Ref: common.GetUUID(), RequestID: common.NewRequestId(),
+		UserID: userID, TokenID: tokenID, TotalBytes: int64(len(body)), SHA256: sha256HexString(string(body)),
+		CreatedAt: 1000, ExplicitSessionKey: "tenant-history"}
+	snapshot := &common.RequestContentSnapshot{Ref: raw.Ref, RequestID: raw.RequestID, UserID: userID, TokenID: tokenID,
+		CreatedAt: raw.CreatedAt, Status: common.RequestContentStatusRecorded, Payload: body, CapturedBytes: len(body)}
+	require.NoError(t, WithLogRequestDetail(t.Context(), snapshot, func(logDB *gorm.DB, detailErr error) error {
+		if detailErr != nil { return detailErr }
+		linkID, _ := logDB.Statement.Context.Value(requestContentLinkKey{}).(string)
+		other := NewLogOther()
+		other.SetAdmin("request_content", requestContentLogLink{
+			RequestContentMetadata: common.RequestContentMetadata{Ref: raw.Ref, Status: snapshot.Status}, LinkID: linkID,
+		})
+		return logDB.Create(&Log{UserId: userID, TokenId: tokenID, RequestId: raw.RequestID, CreatedAt: 1001,
+			Type: LogTypeConsume, Other: other.JSONString()}).Error
+	}))
+	require.NoError(t, storeRequestRaw(t.Context(), raw, bytes.NewReader(body)))
+	manifest, err := loadRequestContentManifest(requestContentStore(LOG_DB, t.Context()), raw.Ref)
+	require.NoError(t, err)
+	return manifest
 }
 
 // TestRequestSessionTurnStartsAtOne proves the allocator's first turn is 1. A
@@ -63,7 +66,6 @@ func requestSessionTestPayload(turns int, marker string) []byte {
 // and every review range that uses it.
 func TestRequestSessionTurnStartsAtOne(t *testing.T) {
 	runRequestSessionDatabaseMatrix(t, func(t *testing.T, _ bool) {
-		logs := LOG_DB
 		require.NoError(t, migrateRequestContentBinding())
 
 	ctx := t.Context()
@@ -90,19 +92,56 @@ func TestRequestSessionTurnStartsAtOne(t *testing.T) {
 // chain onto another tenant's turn sequence.
 func TestRequestSessionScopingSeparatesTenants(t *testing.T) {
 	runRequestSessionDatabaseMatrix(t, func(t *testing.T, _ bool) {
-		logs := LOG_DB
 		require.NoError(t, migrateRequestContentBinding())
 
 	base := scopedRequestSessionID(7, 11, "key:conversation")
 	assert.NotEqual(t, base, scopedRequestSessionID(8, 11, "key:conversation"), "user must scope the session")
 	assert.NotEqual(t, base, scopedRequestSessionID(7, 12, "key:conversation"), "token must scope the session")
 	assert.Equal(t, base, scopedRequestSessionID(7, 11, "key:conversation"), "the same scope must be stable")
+	for _, tokenID := range []int{0, 11} {
+		manifest := writeRequestSessionTestTurn(t, 7, tokenID)
+		window, err := ReadRequestSession(t.Context(), manifest.SessionID, SessionReadOptions{UserID: 7, TokenID: tokenID})
+		require.NoError(t, err)
+		require.Len(t, window.Turns, 1)
+		assert.Equal(t, manifest.Ref, window.Turns[0].Ref)
+		detail, err := GetRequestTurn(t.Context(), manifest.SessionID, 1, 7, tokenID)
+		require.NoError(t, err)
+		assert.Equal(t, manifest.Ref, detail.Ref)
+		claim := RequestReviewClaim{SessionID: manifest.SessionID, Consumer: "scope@1", UserID: 7, TokenID: tokenID,
+			TurnSeq: 1, Turn: 1, MessageIndex: 0, MessageHash: sha256HexString("tenant history")}
+		lease, claimed, err := ClaimRequestReview(t.Context(), claim)
+		require.NoError(t, err)
+		require.True(t, claimed)
+		before, err := GetScopedRequestReviewCursor(t.Context(), manifest.SessionID, claim.Consumer, 7, tokenID)
+		require.NoError(t, err)
+		for _, denied := range []struct{ user, token int }{{0, tokenID}, {-1, tokenID}, {7, -1}, {8, tokenID}, {7, tokenID + 1}} {
+			foreign, err := ReadRequestSession(t.Context(), manifest.SessionID, SessionReadOptions{UserID: denied.user, TokenID: denied.token})
+			if denied.user <= 0 || denied.token < 0 {
+				require.ErrorIs(t, err, gorm.ErrRecordNotFound)
+			} else {
+				require.NoError(t, err)
+				assert.Empty(t, foreign.Turns)
+			}
+			_, err = GetRequestTurn(t.Context(), manifest.SessionID, 1, denied.user, denied.token)
+			require.ErrorIs(t, err, gorm.ErrRecordNotFound)
+			_, err = GetScopedRequestReviewCursor(t.Context(), manifest.SessionID, claim.Consumer, denied.user, denied.token)
+			require.ErrorIs(t, err, gorm.ErrRecordNotFound)
+			wrong := claim
+			wrong.UserID, wrong.TokenID = denied.user, denied.token
+			_, claimed, err := ClaimRequestReview(t.Context(), wrong)
+			if denied.user <= 0 || denied.token < 0 { require.Error(t, err) } else { require.NoError(t, err) }
+			assert.False(t, claimed)
+		}
+		after, err := GetScopedRequestReviewCursor(t.Context(), manifest.SessionID, claim.Consumer, 7, tokenID)
+		require.NoError(t, err)
+		assert.Equal(t, before, after, "denied scopes cannot mutate the cursor")
+		require.NoError(t, ReleaseRequestReview(t.Context(), lease))
+	}
 	})
 }
 
 func TestRequestSessionRetryReusesAllocatedTurn(t *testing.T) {
 	runRequestSessionDatabaseMatrix(t, func(t *testing.T, _ bool) {
-		logs := LOG_DB
 		require.NoError(t, migrateRequestContentBinding())
 	raw := &common.RequestContentRaw{RequestID: "req-retry-exact", UserID: 7, TokenID: 11, ExplicitSessionKey: "chat-a"}
 	first, err := resolveRequestSession(t.Context(), raw, nil)
@@ -122,14 +161,66 @@ func TestRequestSessionRetryReusesAllocatedTurn(t *testing.T) {
 
 func TestRequestReviewFenceBindsOperationTenantAndTarget(t *testing.T) {
 	runRequestSessionDatabaseMatrix(t, func(t *testing.T, _ bool) {
-		logs := LOG_DB
 		require.NoError(t, migrateRequestContentBinding())
 	claim := RequestReviewClaim{SessionID: "review-session", Consumer: "plugin@1", UserID: 7, TokenID: 11,
-		TurnSeq: 3, Turn: 3, MessageIndex: 2, MessageHash: sha256HexString("message"), FromTurnSeq: 2}
+		TurnSeq: 3, Turn: 3, MessageIndex: 2, MessageHash: sha256HexString("message"), FromTurnSeq: 0}
 	lease, claimed, err := ClaimRequestReview(t.Context(), claim)
 	require.NoError(t, err)
 	require.True(t, claimed)
 	assert.True(t, lease.ExpiresAt > 0)
+	position := RequestReviewPosition{TurnSeq: claim.TurnSeq, Turn: claim.Turn, MessageIndex: claim.MessageIndex, MessageHash: claim.MessageHash}
+	cursor, err := GetScopedRequestReviewCursor(t.Context(), claim.SessionID, claim.Consumer, claim.UserID, claim.TokenID)
+	require.NoError(t, err)
+	assert.Zero(t, cursor.TurnSeq, "a claim must not commit its target")
+	_, competing, err := ClaimRequestReview(t.Context(), claim)
+	require.NoError(t, err)
+	assert.False(t, competing, "only one live owner can claim a review range")
+
+	// A genuine claim token cannot authorize a caller-mutated target, even when
+	// both the fence and the requested next position are changed together.
+	for _, mutate := range []func(*RequestReviewFence){
+		func(f *RequestReviewFence) { f.TurnSeq++ },
+		func(f *RequestReviewFence) { f.Turn++ },
+		func(f *RequestReviewFence) { f.MessageIndex++ },
+		func(f *RequestReviewFence) { f.MessageHash = sha256HexString("unreviewed") },
+		func(f *RequestReviewFence) { f.TokenID++ },
+		func(f *RequestReviewFence) { f.Token = common.GetUUID() },
+		func(f *RequestReviewFence) { f.SessionID = "foreign-session" },
+		func(f *RequestReviewFence) { f.Consumer = "other-plugin@1" },
+	} {
+		wrong := lease.Fence()
+		mutate(&wrong)
+		err := DB.WithContext(t.Context()).Transaction(func(tx *gorm.DB) error {
+			advanced, err := AdvanceRequestReviewTx(tx, wrong, RequestReviewPosition{TurnSeq: wrong.TurnSeq,
+				Turn: wrong.Turn, MessageIndex: wrong.MessageIndex, MessageHash: wrong.MessageHash})
+			require.NoError(t, err)
+			assert.False(t, advanced, "persisted grant must reject mutated target or identity: %+v", wrong)
+			return nil
+		})
+		require.NoError(t, err)
+	}
+	unchanged, err := GetScopedRequestReviewCursor(t.Context(), claim.SessionID, claim.Consumer, claim.UserID, claim.TokenID)
+	require.NoError(t, err)
+	assert.Equal(t, cursor, unchanged)
+
+	// The fixture permits one primary connection. Tx primitives must use it,
+	// and an application result plus cursor advance must roll back together.
+	rollback := errors.New("rollback review result")
+	markerID := "review-result-rollback"
+	err = DB.WithContext(t.Context()).Transaction(func(tx *gorm.DB) error {
+		advanced, err := AdvanceRequestReviewTx(tx, lease.Fence(), position)
+		require.NoError(t, err)
+		require.True(t, advanced)
+		require.NoError(t, tx.Create(&LogRequestSession{SessionID: markerID, UserID: 7, TokenID: 11}).Error)
+		return rollback
+	})
+	require.ErrorIs(t, err, rollback)
+	var markers int64
+	require.NoError(t, DB.Model(&LogRequestSession{}).Where("session_id = ?", markerID).Count(&markers).Error)
+	assert.Zero(t, markers)
+	unchanged, err = GetScopedRequestReviewCursor(t.Context(), claim.SessionID, claim.Consumer, claim.UserID, claim.TokenID)
+	require.NoError(t, err)
+	assert.Equal(t, cursor, unchanged, "result rollback also preserves live lease and old progress")
 
 	err = DB.WithContext(t.Context()).Transaction(func(tx *gorm.DB) error {
 		wrong := lease.Fence()
@@ -142,16 +233,17 @@ func TestRequestReviewFenceBindsOperationTenantAndTarget(t *testing.T) {
 		renewed, err := RenewRequestReviewTx(tx, wrong)
 		require.NoError(t, err)
 		assert.False(t, renewed, "operation identity is part of the fence")
-		advanced, err = AdvanceRequestReviewTx(tx, lease.Fence(), RequestReviewPosition{TurnSeq: 3, Turn: 3, MessageIndex: 2, MessageHash: claim.MessageHash})
+		advanced, err = AdvanceRequestReviewTx(tx, lease.Fence(), position)
 		require.NoError(t, err)
 		assert.True(t, advanced)
+		require.NoError(t, tx.Create(&LogRequestSession{SessionID: markerID, UserID: 7, TokenID: 11}).Error)
 		return nil
 	})
 	require.NoError(t, err)
 	advanced, err := AdvanceRequestReview(t.Context(), lease, RequestReviewPosition{TurnSeq: 3, Turn: 3, MessageIndex: 2, MessageHash: claim.MessageHash})
 	require.NoError(t, err)
 	assert.False(t, advanced, "a consumed or expired claim cannot advance twice")
-	claim.TurnSeq, claim.Turn, claim.MessageIndex = 4, 4, 0
+	claim.FromTurnSeq, claim.TurnSeq, claim.Turn, claim.MessageIndex = 3, 4, 4, 0
 	claim.MessageHash = sha256HexString("next-message")
 	lease, claimed, err = ClaimRequestReview(t.Context(), claim)
 	require.NoError(t, err)
@@ -164,6 +256,72 @@ func TestRequestReviewFenceBindsOperationTenantAndTarget(t *testing.T) {
 	renewed, err := RenewRequestReview(t.Context(), lease)
 	require.NoError(t, err)
 	assert.False(t, renewed, "an expired token cannot be renewed")
+	position = RequestReviewPosition{TurnSeq: claim.TurnSeq, Turn: claim.Turn, MessageIndex: claim.MessageIndex, MessageHash: claim.MessageHash}
+	advanced, err = AdvanceRequestReview(t.Context(), lease, position)
+	require.NoError(t, err)
+	assert.False(t, advanced, "an expired token cannot advance")
+	replacement, claimed, err := ClaimRequestReview(t.Context(), claim)
+	require.NoError(t, err)
+	require.True(t, claimed)
+	assert.NotEqual(t, lease.Token, replacement.Token)
+	assert.Equal(t, lease.OperationID, replacement.OperationID, "recovery retains the operation identity")
+	renewed, err = RenewRequestReview(t.Context(), lease)
+	require.NoError(t, err)
+	assert.False(t, renewed)
+	advanced, err = AdvanceRequestReview(t.Context(), lease, position)
+	require.NoError(t, err)
+	assert.False(t, advanced)
+	require.NoError(t, ReleaseRequestReview(t.Context(), lease))
+	cursor, err = GetScopedRequestReviewCursor(t.Context(), claim.SessionID, claim.Consumer, claim.UserID, claim.TokenID)
+	require.NoError(t, err)
+	assert.Equal(t, replacement.Token, cursor.ClaimToken, "stale release cannot clear replacement owner")
+	assert.EqualValues(t, 3, cursor.TurnSeq)
+
+	now, err = requestContentDBTime(t.Context())
+	require.NoError(t, err)
+	require.NoError(t, DB.Model(&LogRequestReviewCursor{}).Where("session_id = ? AND consumer = ?", claim.SessionID, claim.Consumer).
+		Update("claim_until", now+10).Error)
+	renewed, err = RenewRequestReview(t.Context(), replacement)
+	require.NoError(t, err)
+	require.True(t, renewed)
+	cursor, err = GetScopedRequestReviewCursor(t.Context(), claim.SessionID, claim.Consumer, claim.UserID, claim.TokenID)
+	require.NoError(t, err)
+	assert.Greater(t, cursor.ClaimUntil, now+10)
+	assert.EqualValues(t, 3, cursor.TurnSeq)
+	require.NoError(t, ReleaseRequestReview(t.Context(), replacement))
+	cursor, err = GetScopedRequestReviewCursor(t.Context(), claim.SessionID, claim.Consumer, claim.UserID, claim.TokenID)
+	require.NoError(t, err)
+	assert.Empty(t, cursor.ClaimToken)
+	assert.EqualValues(t, 3, cursor.TurnSeq, "release never moves committed progress")
+
+	// Claim and renew also compose with the caller's rollback. No nested
+	// transaction or global DB call can use the fixture's sole connection.
+	claim.Consumer = "transactional-plugin@1"
+	err = DB.WithContext(t.Context()).Transaction(func(tx *gorm.DB) error {
+		rolledBack, claimed, err := ClaimRequestReviewTx(tx, claim)
+		require.NoError(t, err)
+		require.True(t, claimed)
+		renewed, err := RenewRequestReviewTx(tx, rolledBack.Fence())
+		require.NoError(t, err)
+		require.True(t, renewed)
+		return rollback
+	})
+	require.ErrorIs(t, err, rollback)
+	_, err = GetScopedRequestReviewCursor(t.Context(), claim.SessionID, claim.Consumer, claim.UserID, claim.TokenID)
+	require.ErrorIs(t, err, gorm.ErrRecordNotFound)
+	err = DB.WithContext(t.Context()).Transaction(func(tx *gorm.DB) error {
+		committed, claimed, err := ClaimRequestReviewTx(tx, claim)
+		require.NoError(t, err)
+		require.True(t, claimed)
+		renewed, err := RenewRequestReviewTx(tx, committed.Fence())
+		require.NoError(t, err)
+		require.True(t, renewed)
+		advanced, err := AdvanceRequestReviewTx(tx, committed.Fence(), position)
+		require.NoError(t, err)
+		require.True(t, advanced)
+		return nil
+	})
+	require.NoError(t, err)
 	})
 }
 
@@ -172,7 +330,6 @@ func TestRequestReviewFenceBindsOperationTenantAndTarget(t *testing.T) {
 // response id to the other session.
 func TestMultiSessionInterleavingKeepsTurnsSeparate(t *testing.T) {
 	runRequestSessionDatabaseMatrix(t, func(t *testing.T, _ bool) {
-		logs := LOG_DB
 		require.NoError(t, MigrateLogRequestDetails())
 
 	ctx := t.Context()
@@ -224,7 +381,6 @@ func TestMultiSessionInterleavingKeepsTurnsSeparate(t *testing.T) {
 // collected once the grace window has passed.
 func TestOrphanChunkGraceKeepsSharedPayload(t *testing.T) {
 	runRequestSessionDatabaseMatrix(t, func(t *testing.T, _ bool) {
-		logs := LOG_DB
 		require.NoError(t, MigrateLogRequestDetails())
 
 	ctx := t.Context()
@@ -232,7 +388,7 @@ func TestOrphanChunkGraceKeepsSharedPayload(t *testing.T) {
 	orphan := sha256HexString("orphan-chunk")
 	now := common.GetTimestamp()
 	for _, hash := range []string{shared, orphan} {
-		require.NoError(t, requestContentStore(logs, ctx).Create(&LogRequestBlob{
+		require.NoError(t, requestContentStore(LOG_DB, ctx).Create(&LogRequestBlob{
 			Hash: hash, Codec: requestBlobCodecRaw, RawBytes: 4, StoredBytes: 8,
 			CreatedAt: now, LastSeenAt: now - requestBlobOrphanGrace - 60,
 			Payload: LogRequestPayload("AAAA"),
@@ -244,8 +400,8 @@ func TestOrphanChunkGraceKeepsSharedPayload(t *testing.T) {
 
 	require.NoError(t, CollectOrphanRequestContentBlobs(ctx, now, 10))
 
-	var remaining []string
-	require.NoError(t, requestContentStore(logs, ctx).Model(&LogRequestBlob{}).Order("hash").Pluck("hash", &remaining).Error)
+		var remaining []string
+		require.NoError(t, requestContentStore(LOG_DB, ctx).Model(&LogRequestBlob{}).Order("hash").Pluck("hash", &remaining).Error)
 	assert.Equal(t, []string{shared}, remaining, "a referenced chunk must survive and the real orphan must be collected")
 	})
 }
@@ -255,16 +411,15 @@ func TestOrphanChunkGraceKeepsSharedPayload(t *testing.T) {
 // manifests would let the store grow far past its configured ceiling.
 func TestCapacityCountsChunksAndGrace(t *testing.T) {
 	runRequestSessionDatabaseMatrix(t, func(t *testing.T, _ bool) {
-		logs := LOG_DB
 		require.NoError(t, MigrateLogRequestDetails())
 
 	ctx := t.Context()
 	now := common.GetTimestamp()
-	require.NoError(t, requestContentStore(logs, ctx).Create(&LogRequestBlob{
+	require.NoError(t, requestContentStore(LOG_DB, ctx).Create(&LogRequestBlob{
 		Hash: sha256HexString("payload"), Codec: requestBlobCodecZstd, RawBytes: 1000, StoredBytes: 400,
 		CreatedAt: now, LastSeenAt: now - requestBlobOrphanGrace - 60, Payload: LogRequestPayload("AAAA"),
 	}).Error)
-	require.NoError(t, requestContentStore(logs, ctx).Create(&LogRequestManifest{
+	require.NoError(t, requestContentStore(LOG_DB, ctx).Create(&LogRequestManifest{
 		Ref: common.GetUUID(), RequestID: common.GetUUID(), UserID: 7, TokenID: 11,
 		BodySHA256: sha256HexString("body"), TotalBytes: 1000, StoredBytes: 60,
 		Status: common.RequestContentStatusRecorded, CreatedAt: now,
