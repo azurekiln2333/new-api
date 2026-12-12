@@ -199,7 +199,7 @@ var errTelegramOptionNotConfigured = common.NewMessage("Telegram OAuth is not co
 // Both entry points validate without publishing a draft into runtime globals.
 // Dependencies are read from the complete proposed section, not request order.
 func validateOptionUpdate(option *OptionUpdateRequest, updates map[string]string) error {
-	if model.IsCPAOption(option.Key) {
+	if model.IsCPAOption(option.Key) || option.Key == operation_setting.AuditRetentionDaysOptionKey {
 		return common.NewMessage("This setting must be saved through its dedicated settings API")
 	}
 	switch option.Value.(type) {
