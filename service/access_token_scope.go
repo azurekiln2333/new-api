@@ -227,8 +227,8 @@ func AccessTokenScopeGranted(scopes []string, scope string) bool {
 // obtain it; scopes missing from this table are denied too.
 var accessTokenVerificationScopes = map[string]string{
 	VerificationScopeRequestPluginReviewUpdate: "plugin:write",
-	VerificationScopeCPASettings:              "",
-	VerificationScopeCPAProbe:                 "",
+	VerificationScopeCPASettings:               "",
+	VerificationScopeCPAProbe:                  "",
 	VerificationScopeChannelKeyRead:            AccessTokenScopeOf(authz.ChannelSecretView),
 	VerificationScopeAdminUserCreate:           "user:write",
 	VerificationScopeAdminUserUpdate:           "user:write",

@@ -840,9 +840,7 @@ test('review credential save uses the server-bound verification and keeps creden
   )
   const editor = screen.getByRole('dialog', { name: /Block secrets/ })
   await user.type(within(editor).getByLabelText('Review API key'), credential)
-  await user.click(
-    within(editor).getByRole('button', { name: 'Save' })
-  )
+  await user.click(within(editor).getByRole('button', { name: 'Save' }))
   const verify = await screen.findByRole('dialog', {
     name: 'Security verification',
   })
@@ -867,9 +865,7 @@ test('review credential save uses the server-bound verification and keeps creden
     within(verify).getByLabelText('Password', { selector: 'input' }),
     'Fixture password only'
   )
-  await user.click(
-    within(verify).getByRole('button', { name: 'Verify' })
-  )
+  await user.click(within(verify).getByRole('button', { name: 'Verify' }))
   await waitFor(() => expect(put).toHaveBeenCalledTimes(2))
   expect(post.mock.calls[0][1]).toMatchObject({
     scope: 'request_plugin.review.update',
@@ -952,9 +948,7 @@ test('cancelling review credential verification sends no authorized mutation and
   const verify = await screen.findByRole('dialog', {
     name: 'Security verification',
   })
-  await user.click(
-    within(verify).getByRole('button', { name: 'Cancel' })
-  )
+  await user.click(within(verify).getByRole('button', { name: 'Cancel' }))
   await waitFor(() =>
     expect(
       screen.queryByRole('dialog', { name: 'Security verification' })
@@ -962,9 +956,7 @@ test('cancelling review credential verification sends no authorized mutation and
   )
   expect(put).toHaveBeenCalledOnce()
   expect(screen.getByLabelText('Review API key')).toHaveValue('')
-  expect(
-    screen.getByRole('button', { name: 'Save' })
-  ).toBeEnabled()
+  expect(screen.getByRole('button', { name: 'Save' })).toBeEnabled()
 })
 
 const scopedPlugin: TaskPluginOption = {

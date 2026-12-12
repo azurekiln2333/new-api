@@ -17,13 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import {
-  cleanup,
-  fireEvent,
-  render,
-  screen,
-  within,
-} from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, assert, beforeEach, expect, test, vi } from 'vitest'
 
@@ -216,9 +210,7 @@ test('a saved review credential stays write-only on blank save and has a separat
       'Selected request text is sent to the review model upstream provider.'
     )
   ).toBeVisible()
-  await user.click(
-    within(dialog).getByRole('button', { name: 'Save' })
-  )
+  await user.click(within(dialog).getByRole('button', { name: 'Save' }))
   expect(onSave).toHaveBeenCalledOnce()
   expect(onSave.mock.calls[0][0]).not.toHaveProperty('clear_review_key', true)
   view.unmount()
@@ -239,9 +231,7 @@ test('a saved review credential stays write-only on blank save and has a separat
       />
     </QueryClientProvider>
   )
-  await user.click(
-    screen.getByRole('button', { name: 'Clear review key' })
-  )
+  await user.click(screen.getByRole('button', { name: 'Clear review key' }))
   expect(
     screen.getByText('Review key will be cleared when saved')
   ).toBeVisible()

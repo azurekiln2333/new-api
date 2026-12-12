@@ -17,8 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { Wand2 } from 'lucide-react'
-import { useState } from 'react'
-import type { ReactNode } from 'react'
+import { type ReactNode, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { StatusBadge } from '@/components/status-badge'
@@ -153,7 +152,10 @@ export function RequestPluginConfigForm(props: RequestPluginConfigFormProps) {
               )}
             </div>
           )
-        } else if (props.pluginKey === 'param-override' && name === 'override') {
+        } else if (
+          props.pluginKey === 'param-override' &&
+          name === 'override'
+        ) {
           action = (
             <Button
               type='button'
