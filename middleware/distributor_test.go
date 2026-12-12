@@ -104,6 +104,91 @@ func TestJSONModelRoutingUsesReadersForDiskBodies(t *testing.T) {
 	}
 }
 
+func TestPlaygroundChannelRewritePreservesTokenlessRawCapture(t *testing.T) {
+	require.NoError(t, i18n.Init())
+	_, channel, _ := setupDistributorModelKeyRoute(t, false, false)
+	previousOptions := common.OptionMap
+	common.OptionMapRWMutex.Lock()
+	common.OptionMap = map[string]string{
+		"log_setting.request_content_enabled":  "true",
+		"log_setting.request_content_max_bytes": "262144",
+	}
+	common.OptionMapRWMutex.Unlock()
+	t.Cleanup(func() {
+		common.OptionMapRWMutex.Lock()
+		common.OptionMap = previousOptions
+		common.OptionMapRWMutex.Unlock()
+	})
+	previousLogConsume := common.LogConsumeEnabled
+	common.LogConsumeEnabled = true
+	t.Cleanup(func() { common.LogConsumeEnabled = previousLogConsume })
+	t.Setenv("REQUEST_CONTENT_LOG_ENABLED", "true")
+	t.Setenv("LOG_SQL_DSN", "")
+	require.NoError(t, model.MigrateLogRequestDetails())
+
+	original := []byte(fmt.Sprintf(`{"model":"key-route-model","group":"default","channel_id":%d,"messages":[{"role":"user","content":"playground raw identity"}]}`, channel.Id))
+	var captured common.RequestContentSnapshot
+	var rewritten []byte
+	router := gin.New()
+	router.POST("/pg/chat/completions",
+		BodyStorageCleanup(),
+		RequestId(),
+		func(c *gin.Context) {
+			c.Set("id", 77)
+			c.Set("role", common.RoleRootUser)
+			common.SetContextKey(c, constant.ContextKeyUserGroup, "default")
+			common.SetContextKey(c, constant.ContextKeyUsingGroup, "default")
+		},
+		RequestLogDiagnostics(),
+		Distribute(),
+		func(c *gin.Context) {
+			snapshot := common.RequestContent(c)
+			require.NotNil(t, snapshot)
+			require.NotNil(t, snapshot.Raw, "channel_id rewrite must preserve the original raw capture")
+			assert.Equal(t, 0, snapshot.TokenID, "Playground has an exact tokenless identity")
+			assert.Equal(t, 0, snapshot.Raw.TokenID)
+			assert.EqualValues(t, len(original), snapshot.Raw.TotalBytes)
+			storage, err := common.GetBodyStorage(c)
+			require.NoError(t, err)
+			rewritten, err = io.ReadAll(storage)
+			require.NoError(t, err)
+			assert.NotContains(t, string(rewritten), "channel_id")
+			assert.Contains(t, string(rewritten), "playground raw identity")
+			captured = *snapshot
+			other := model.NewLogOther()
+			other.SetAdmin("request_content", common.RequestContentMetadata{Ref: snapshot.Ref, Status: snapshot.Status})
+			require.NoError(t, model.WithLogRequestDetail(c.Request.Context(), snapshot, func(logDB *gorm.DB, detailErr error) error {
+				if detailErr != nil {
+					return detailErr
+				}
+				return logDB.Create(&model.Log{UserId: snapshot.UserID, TokenId: snapshot.TokenID, RequestId: snapshot.RequestID,
+					CreatedAt: snapshot.CreatedAt, Type: model.LogTypeConsume, Other: other.JSONString()}).Error
+			}))
+			c.Status(http.StatusOK)
+		})
+	recorder := httptest.NewRecorder()
+	router.ServeHTTP(recorder, httptest.NewRequest(http.MethodPost, "/pg/chat/completions", strings.NewReader(string(original))))
+
+	require.Equal(t, http.StatusOK, recorder.Code, recorder.Body.String())
+	require.NotEmpty(t, captured.Ref)
+	require.Eventually(t, func() bool {
+		detail, err := model.GetLogRequestDetail(t.Context(), captured.Ref)
+		return err == nil && detail.StorageVersion == 2
+	}, 10*time.Second, 20*time.Millisecond, "the raw writer must persist the original lease after request-body replacement")
+	detail, err := model.GetLogRequestDetail(t.Context(), captured.Ref)
+	require.NoError(t, err)
+	assert.Equal(t, 0, detail.TokenID)
+	assert.NotEmpty(t, detail.SessionID)
+	rawReader, size, digest, err := model.OpenLogRequestRaw(t.Context(), captured.Ref)
+	require.NoError(t, err)
+	defer rawReader.Close()
+	actual, err := io.ReadAll(rawReader)
+	require.NoError(t, err)
+	assert.Equal(t, original, actual)
+	assert.EqualValues(t, len(original), size)
+	assert.NotEmpty(t, digest)
+}
+
 func TestChannelMatchesExpectedTaskPluginUsesGenericChannelSetting(t *testing.T) {
 	channel := &model.Channel{Type: constant.ChannelTypeTaskPlugin}
 	channel.SetSetting(dto.ChannelSettings{TaskPluginKey: "generic-alpha"})
