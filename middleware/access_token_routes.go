@@ -340,6 +340,8 @@ var accessTokenRouteRules = map[string]accessTokenRouteRule{
 
 	// router/relay-router.go
 	"GET /pg/channels":          accessTokenSessionRule,
+	"GET /pg/channels/options":  accessTokenSessionRule,
+	"GET /pg/channels/selected": accessTokenSessionRule,
 	"POST /pg/chat/completions": accessTokenSessionRule,
 }
 

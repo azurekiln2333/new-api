@@ -67,6 +67,8 @@ func SetRelayRouter(router *gin.Engine) {
 	playgroundRouter.Use(middleware.SystemPerformanceCheck())
 	{
 		playgroundRouter.GET("/channels", middleware.AdminAuth(), middleware.RequirePermission(authz.ChannelRead), controller.PlaygroundChannels)
+		playgroundRouter.GET("/channels/options", middleware.AdminAuth(), middleware.RequirePermission(authz.ChannelRead), controller.PlaygroundChannels)
+		playgroundRouter.GET("/channels/selected", middleware.AdminAuth(), middleware.RequirePermission(authz.ChannelRead), controller.PlaygroundChannels)
 		playgroundRouter.POST("/chat/completions", middleware.UserAuth(), middleware.RequestLogDiagnostics(), middleware.Distribute(), controller.Playground)
 	}
 	relayV1Router := router.Group("/v1")
