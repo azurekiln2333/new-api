@@ -6,11 +6,7 @@ import {
   screen,
 } from '@testing-library/react'
 import i18next, { createInstance } from 'i18next'
-import {
-  createRef,
-  type AnchorHTMLAttributes,
-  type ReactNode,
-} from 'react'
+import { createRef, type AnchorHTMLAttributes, type ReactNode } from 'react'
 import { I18nextProvider } from 'react-i18next'
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 
@@ -474,7 +470,9 @@ function renderKilnEffects(pointer = true, available = true) {
   }
   const getContext = vi
     .spyOn(HTMLCanvasElement.prototype, 'getContext')
-    .mockReturnValue(available ? (gl as unknown as WebGLRenderingContext) : null)
+    .mockReturnValue(
+      available ? (gl as unknown as WebGLRenderingContext) : null
+    )
   const intersections: IntersectionObserverCallback[] = []
   const resizes: ResizeObserverCallback[] = []
   vi.stubGlobal(
@@ -527,7 +525,9 @@ function renderKilnEffects(pointer = true, available = true) {
     clientWidth: { get: () => 375 },
     clientHeight: { get: () => height },
   })
-  vi.spyOn(hero, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 375, 740))
+  vi.spyOn(hero, 'getBoundingClientRect').mockReturnValue(
+    new DOMRect(0, 0, 375, 740)
+  )
   const resize = (nextHeight = height) => {
     height = nextHeight
     act(() => resizes[0]?.([], {} as ResizeObserver))
@@ -640,11 +640,17 @@ describe('homepage motion preferences', () => {
       const stableTemperature = Number(fixture.temperature?.textContent)
       fireKilnPointer(fixture.hero, 'pointermove')
       fixture.advanceFrame()
-      expect(Number(fixture.temperature?.textContent)).toBeGreaterThan(stableTemperature)
+      expect(Number(fixture.temperature?.textContent)).toBeGreaterThan(
+        stableTemperature
+      )
       fireKilnPointer(fixture.hero, 'pointerdown')
       fixture.advanceFrame()
-      expect(fixture.stateElement).toHaveTextContent('Kiln transformation · FORGING')
-      expect(Number(fixture.meter.getAttribute('aria-valuenow'))).toBeGreaterThan(1250)
+      expect(fixture.stateElement).toHaveTextContent(
+        'Kiln transformation · FORGING'
+      )
+      expect(
+        Number(fixture.meter.getAttribute('aria-valuenow'))
+      ).toBeGreaterThan(1250)
       fixture.setVisible(false)
       expect(fixture.frames.size).toBe(0)
       fixture.setVisible(true)
@@ -665,59 +671,82 @@ describe('homepage motion preferences', () => {
     { pointerType: 'pen', fine: false },
     { pointerType: 'touch', fine: true },
     { pointerType: 'pen', fine: true },
-  ])('$pointerType taps within 10px ignite the glaze and glow with fine=$fine without blocking native input', (scenario) => {
-    const fixture = renderKilnEffects(scenario.fine)
-    const options = { pointerType: scenario.pointerType }
-    const down = fireKilnPointer(fixture.hero, 'pointerdown', options)
-    fixture.advanceFrame()
-    expect(fixture.glow()).not.toHaveAttribute('data-active', 'true')
-    expect(Number(fixture.meter.getAttribute('aria-valuenow'))).toBeLessThan(1250)
-    const up = fireKilnPointer(fixture.hero, 'pointerup', {
-      ...options,
-      clientX: 206,
-      clientY: 158,
-    })
-    fixture.advanceFrame()
-    expect(down.defaultPrevented).toBe(false)
-    expect(up.defaultPrevented).toBe(false)
-    expect(fixture.glow()).toHaveAttribute('data-active', 'true')
-    expect(fixture.glow()?.closest('.kiln-cursor')).toBeNull()
-    expect(fixture.stateElement).toHaveTextContent('Kiln transformation · FORGING')
-    expect(Number(fixture.meter.getAttribute('aria-valuenow'))).toBeGreaterThan(1250)
-    if (!scenario.fine) {
-      expect(fixture.container.querySelector('.kiln-cursor')).toBeNull()
-    }
-  })
-
-  test.each(['scroll', 'pen drag', 'cancel', 'link', 'button', 'secondary touch', 'long press'])(
-    '%s never ignites or blocks a native gesture',
-    (gesture) => {
-      const fixture = renderKilnEffects(false)
-      let target: Element = fixture.hero
-      if (gesture === 'link') target = screen.getByRole('link', { name: 'View models' })
-      if (gesture === 'button') target = screen.getByRole('button', { name: 'Action' })
-      const options = {
-        pointerType: gesture === 'pen drag' ? 'pen' : 'touch',
-        isPrimary: gesture !== 'secondary touch',
-      }
-      const down = fireKilnPointer(target, 'pointerdown', options)
-      let moved: MouseEvent | undefined
-      if (gesture === 'scroll' || gesture === 'pen drag') {
-        moved = fireKilnPointer(target, 'pointermove', { ...options, clientY: 139 })
-        // Moving back must not turn a scroll/drag into a tap.
-        fireKilnPointer(target, 'pointermove', options)
-      }
-      if (gesture === 'cancel') fireKilnPointer(target, 'pointercancel', options)
-      if (gesture === 'long press') fixture.advanceFrame(501)
-      const up = fireKilnPointer(target, 'pointerup', options)
+  ])(
+    '$pointerType taps within 10px ignite the glaze and glow with fine=$fine without blocking native input',
+    (scenario) => {
+      const fixture = renderKilnEffects(scenario.fine)
+      const options = { pointerType: scenario.pointerType }
+      const down = fireKilnPointer(fixture.hero, 'pointerdown', options)
+      fixture.advanceFrame()
+      expect(fixture.glow()).not.toHaveAttribute('data-active', 'true')
+      expect(Number(fixture.meter.getAttribute('aria-valuenow'))).toBeLessThan(
+        1250
+      )
+      const up = fireKilnPointer(fixture.hero, 'pointerup', {
+        ...options,
+        clientX: 206,
+        clientY: 158,
+      })
       fixture.advanceFrame()
       expect(down.defaultPrevented).toBe(false)
-      expect(moved?.defaultPrevented ?? false).toBe(false)
       expect(up.defaultPrevented).toBe(false)
-      expect(fixture.glow()).not.toHaveAttribute('data-active', 'true')
-      expect(Number(fixture.meter.getAttribute('aria-valuenow'))).toBeLessThan(1250)
+      expect(fixture.glow()).toHaveAttribute('data-active', 'true')
+      expect(fixture.glow()?.closest('.kiln-cursor')).toBeNull()
+      expect(fixture.stateElement).toHaveTextContent(
+        'Kiln transformation · FORGING'
+      )
+      expect(
+        Number(fixture.meter.getAttribute('aria-valuenow'))
+      ).toBeGreaterThan(1250)
+      if (!scenario.fine) {
+        expect(fixture.container.querySelector('.kiln-cursor')).toBeNull()
+      }
     }
   )
+
+  test.each([
+    'scroll',
+    'pen drag',
+    'cancel',
+    'link',
+    'button',
+    'secondary touch',
+    'long press',
+  ])('%s never ignites or blocks a native gesture', (gesture) => {
+    const fixture = renderKilnEffects(false)
+    let target: Element = fixture.hero
+    if (gesture === 'link') {
+      target = screen.getByRole('link', { name: 'View models' })
+    }
+    if (gesture === 'button') {
+      target = screen.getByRole('button', { name: 'Action' })
+    }
+    const options = {
+      pointerType: gesture === 'pen drag' ? 'pen' : 'touch',
+      isPrimary: gesture !== 'secondary touch',
+    }
+    const down = fireKilnPointer(target, 'pointerdown', options)
+    let moved: MouseEvent | undefined
+    if (gesture === 'scroll' || gesture === 'pen drag') {
+      moved = fireKilnPointer(target, 'pointermove', {
+        ...options,
+        clientY: 139,
+      })
+      // Moving back must not turn a scroll/drag into a tap.
+      fireKilnPointer(target, 'pointermove', options)
+    }
+    if (gesture === 'cancel') fireKilnPointer(target, 'pointercancel', options)
+    if (gesture === 'long press') fixture.advanceFrame(501)
+    const up = fireKilnPointer(target, 'pointerup', options)
+    fixture.advanceFrame()
+    expect(down.defaultPrevented).toBe(false)
+    expect(moved?.defaultPrevented ?? false).toBe(false)
+    expect(up.defaultPrevented).toBe(false)
+    expect(fixture.glow()).not.toHaveAttribute('data-active', 'true')
+    expect(Number(fixture.meter.getAttribute('aria-valuenow'))).toBeLessThan(
+      1250
+    )
+  })
 
   test('canvas preserves its painted frame across unchanged resizes and synchronously repaints changed dimensions', () => {
     const fixture = renderKilnEffects(false)
@@ -737,7 +766,9 @@ describe('homepage motion preferences', () => {
     const degrees = fixture.meter.getAttribute('aria-valuenow')
     fixture.gl.drawArrays.mockClear()
     fixture.resize(840)
-    expect(width.mock.calls.length + height.mock.calls.length).toBeGreaterThan(0)
+    expect(width.mock.calls.length + height.mock.calls.length).toBeGreaterThan(
+      0
+    )
     expect(fixture.gl.drawArrays).toHaveBeenCalledTimes(1)
     expect(fixture.meter).toHaveAttribute('aria-valuenow', degrees)
     expect(fixture.canvas).toHaveAttribute('data-ready', 'true')

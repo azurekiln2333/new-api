@@ -412,11 +412,11 @@ for (const viewport of [
           expect(await page.evaluate(() => window.getSelection()?.toString())).toBe('')
         }
         await expect.poll(async () => Number(await meter.getAttribute('aria-valuenow'))).toBeLessThan(1250)
-        // A native wheel scroll is supported by both Playwright engines in a
-        // touch context; gesture drift/cancellation is covered by unit input.
-        await page.mouse.wheel(0, 100)
-        await expect.poll(() => page.evaluate(() => window.scrollY)).toBeGreaterThan(0)
+        // Mobile WebKit rejects mouse.wheel. Scroll the real page across
+        // compositor frames in both engines, sampling the retained drawing
+        // buffer on every step; unit pointer input covers tap-vs-drag/cancel.
         const bufferSamples = await hero.locator('canvas').evaluate(async (canvas) => {
+          if (!(canvas instanceof HTMLCanvasElement)) throw new Error('The glaze is not a canvas element')
           const gl = canvas.getContext('webgl')
           if (!gl) throw new Error('The homepage WebGL context is unavailable')
           const sample = () => {
@@ -425,14 +425,19 @@ for (const viewport of [
             return Array.from(pixels).some((value, index) => index % 4 !== 3 && value > 0)
           }
           const samples: boolean[] = []
-          for (let frame = 0; frame < 4; frame++) {
+          const offsets: number[] = []
+          for (const offset of [25, 50, 75, 100]) {
+            window.scrollTo(0, offset)
             await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()))
+            offsets.push(window.scrollY)
             samples.push(sample())
           }
-          return { preserve: gl.getContextAttributes()?.preserveDrawingBuffer, samples }
+          return { preserve: gl.getContextAttributes()?.preserveDrawingBuffer, samples, offsets }
         })
         expect(bufferSamples.preserve).toBe(true)
         expect(bufferSamples.samples).toEqual([true, true, true, true])
+        expect(bufferSamples.offsets[0]).toBeGreaterThan(0)
+        expect(bufferSamples.offsets[3]).toBeGreaterThan(bufferSamples.offsets[0])
         await expect(hero.locator('canvas')).toHaveCSS('backface-visibility', 'hidden')
         await expect(hero.locator('canvas')).toHaveCSS('transform', /matrix/)
         await expect(hero.locator('canvas')).toHaveAttribute('data-ready', 'true')
