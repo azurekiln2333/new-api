@@ -1,9 +1,10 @@
 package model
 
 // Keep every symbol in this file available at baseline 417b5e514. The hosted
-// workflow copies this exact file into both checkouts. The pipeline benchmark
-// includes the public durable read, so enqueueing alone cannot look like a
-// completed write; it does not measure isolated request-path enqueue latency.
+// workflow copies this exact file into both checkouts. The pipeline runs the
+// same ingress writer lifecycle and authorized reader on both revisions, and
+// waits for the raw commit on versions that store content asynchronously. It
+// does not measure isolated request-path enqueue latency.
 
 import (
 	"bytes"
@@ -87,20 +88,26 @@ func TestLongContextBenchmarkDurableFixture(t *testing.T) {
 	assert.InDelta(t, longContextBenchmarkTargetBytes, len(fixtures[1].body), longContextBenchmarkTargetBytes/10)
 	assert.GreaterOrEqual(t, fixtures[1].tokens, 500_000)
 	assert.LessOrEqual(t, fixtures[1].tokens, 800_000)
-	benchmarkLongContextStores(t)
+	rawStore := benchmarkLongContextStores(t)
 	for _, fixture := range fixtures {
 		t.Run(fixture.name, func(t *testing.T) {
 			t.Logf("LONG_CONTEXT_FIXTURE bytes=%d prompt_tokens=%d model=%s", len(fixture.body), fixture.tokens, longContextBenchmarkModel)
-			snapshot, c, err := captureLongContextBenchmarkBody(fixture.body)
+			snapshot, c, finish, err := captureLongContextBenchmarkBody(fixture.body, true)
+			t.Cleanup(func() {
+				// If an assertion aborts before finish, release the unsubmitted
+				// body before closing the writer instead of enqueueing broken work.
+				common.CleanupBodyStorage(c)
+				finish()
+			})
 			require.NoError(t, err)
-			t.Cleanup(func() { common.CleanupBodyStorage(c) })
 			require.NotNil(t, snapshot)
 			require.Equal(t, common.RequestContentStatusRecorded, snapshot.Status)
 			require.False(t, snapshot.Truncated)
 			require.NotEmpty(t, snapshot.RequestID)
 			require.Positive(t, snapshot.CapturedBytes)
-			require.NoError(t, WithLogRequestDetail(t.Context(), snapshot, longContextBenchmarkWriteLog(snapshot)))
-			detail, err := waitForLongContextDetail(t.Context(), snapshot)
+			require.NoError(t, WithLogRequestDetail(c.Request.Context(), snapshot, longContextBenchmarkWriteLog(snapshot)))
+			finish()
+			detail, err := waitForLongContextDetail(t.Context(), snapshot, rawStore)
 			require.NoError(t, err)
 			var original, restored struct {
 				Messages []struct {
@@ -111,14 +118,17 @@ func TestLongContextBenchmarkDurableFixture(t *testing.T) {
 			require.NoError(t, common.Unmarshal(fixture.body, &original))
 			require.NoError(t, common.Unmarshal([]byte(detail.Payload), &restored))
 			require.Equal(t, original, restored, "the authorized durable read must preserve every captured message")
-			assert.Equal(t, snapshot.CapturedBytes, detail.CapturedBytes)
+			assert.Equal(t, len(detail.Payload), detail.CapturedBytes, "the reader's byte count describes its committed payload")
+			if rawStore {
+				assert.Equal(t, fixture.body, []byte(detail.Payload), "the candidate must round-trip the exact request bytes")
+			}
 		})
 	}
 }
 
 // Setup is outside the timed region. Use the real log migration, including its
 // primary protection table, rather than hand-building a permissive fake schema.
-func benchmarkLongContextStores(tb testing.TB) {
+func benchmarkLongContextStores(tb testing.TB) bool {
 	tb.Helper()
 	previousDB, previousLogDB := DB, LOG_DB
 	previousMainType, previousLogType := common.MainDatabaseType(), common.LogDatabaseType()
@@ -146,9 +156,15 @@ func benchmarkLongContextStores(tb testing.TB) {
 	tb.Setenv("REQUEST_CONTENT_LOG_COMPRESSION_ENABLED", "true")
 	require.NoError(tb, migrateLOGDB())
 	require.NoError(tb, migrateLOGDB())
+	// Detect the schema once, outside benchmark timing. The same source must
+	// compile on the baseline, whose Go detail type has no StorageVersion.
+	return database.Migrator().HasColumn(&LogRequestDetail{}, "storage_version")
 }
 
-func captureLongContextBenchmarkBody(payload []byte) (*common.RequestContentSnapshot, *gin.Context, error) {
+// Capture-only measurements deliberately omit the request-log writer. The
+// durable fixture, pipeline and read setup all install the real writer before
+// capture, then call its finish callback before waiting for committed content.
+func captureLongContextBenchmarkBody(payload []byte, trackWrites bool) (*common.RequestContentSnapshot, *gin.Context, func(), error) {
 	c, _ := gin.CreateTestContext(httptest.NewRecorder())
 	requestID := common.NewRequestId()
 	ctx := context.WithValue(context.Background(), common.RequestIdKey, requestID)
@@ -158,12 +174,17 @@ func captureLongContextBenchmarkBody(payload []byte) (*common.RequestContentSnap
 	c.Set("id", longContextBenchmarkUserID)
 	c.Set("token_id", longContextBenchmarkTokenID)
 	if !common.BeginRequestContentCapture(c) {
-		return nil, c, errors.New("request capture was not started")
+		return nil, c, func() {}, errors.New("request capture was not started")
+	}
+	finish := func() {}
+	if trackWrites {
+		finish = sync.OnceFunc(TrackRequestContentWrites(c))
 	}
 	if _, err := common.GetRequestBody(c); err != nil {
-		return nil, c, err
+		finish()
+		return nil, c, func() {}, err
 	}
-	return common.RequestContent(c), c, nil
+	return common.RequestContent(c), c, finish, nil
 }
 
 func BenchmarkLongContextCapture(b *testing.B) {
@@ -180,15 +201,18 @@ func BenchmarkLongContextCapture(b *testing.B) {
 			b.SetBytes(int64(len(fixture.body)))
 			b.ReportAllocs()
 			for b.Loop() {
-				snapshot, c, err := captureLongContextBenchmarkBody(fixture.body)
+				snapshot, c, finish, err := captureLongContextBenchmarkBody(fixture.body, false)
 				if err != nil {
+					finish()
 					common.CleanupBodyStorage(c)
 					b.Fatal(err)
 				}
 				if snapshot == nil || snapshot.Status != common.RequestContentStatusRecorded || snapshot.Truncated || snapshot.CapturedBytes <= 0 {
+					finish()
 					common.CleanupBodyStorage(c)
 					b.Fatal("capture did not retain the complete fixture")
 				}
+				finish()
 				common.CleanupBodyStorage(c)
 			}
 			b.ReportMetric(float64(fixture.tokens), "tokens")
@@ -202,20 +226,24 @@ func BenchmarkLongContextPipeline(b *testing.B) {
 			if testing.Short() && fixture.name != "short" {
 				b.Skip("long fixture")
 			}
-			benchmarkLongContextStores(b)
+			rawStore := benchmarkLongContextStores(b)
 			b.SetBytes(int64(len(fixture.body)))
 			b.ReportAllocs()
 			for b.Loop() {
-				snapshot, c, err := captureLongContextBenchmarkBody(fixture.body)
+				snapshot, c, finish, err := captureLongContextBenchmarkBody(fixture.body, true)
 				if err == nil && snapshot == nil {
 					err = errors.New("request capture returned no snapshot")
 				}
 				if err == nil {
-					err = WithLogRequestDetail(b.Context(), snapshot, longContextBenchmarkWriteLog(snapshot))
+					err = WithLogRequestDetail(c.Request.Context(), snapshot, longContextBenchmarkWriteLog(snapshot))
 				}
-				if err == nil {
-					_, err = waitForLongContextDetail(b.Context(), snapshot)
+				if err != nil {
+					common.CleanupBodyStorage(c)
+					finish()
+					b.Fatal(err)
 				}
+				finish()
+				_, err = waitForLongContextDetail(b.Context(), snapshot, rawStore)
 				common.CleanupBodyStorage(c)
 				if err != nil {
 					b.Fatal(err)
@@ -232,13 +260,17 @@ func BenchmarkLongContextRead(b *testing.B) {
 			if testing.Short() && fixture.name != "short" {
 				b.Skip("long fixture")
 			}
-			benchmarkLongContextStores(b)
-			snapshot, c, err := captureLongContextBenchmarkBody(fixture.body)
+			rawStore := benchmarkLongContextStores(b)
+			snapshot, c, finish, err := captureLongContextBenchmarkBody(fixture.body, true)
+			b.Cleanup(func() {
+				common.CleanupBodyStorage(c)
+				finish()
+			})
 			require.NoError(b, err)
 			require.NotNil(b, snapshot)
-			b.Cleanup(func() { common.CleanupBodyStorage(c) })
-			require.NoError(b, WithLogRequestDetail(b.Context(), snapshot, longContextBenchmarkWriteLog(snapshot)))
-			_, err = waitForLongContextDetail(b.Context(), snapshot)
+			require.NoError(b, WithLogRequestDetail(c.Request.Context(), snapshot, longContextBenchmarkWriteLog(snapshot)))
+			finish()
+			_, err = waitForLongContextDetail(b.Context(), snapshot, rawStore)
 			require.NoError(b, err)
 			b.SetBytes(int64(len(fixture.body)))
 			b.ReportAllocs()
@@ -279,25 +311,55 @@ func longContextBenchmarkWriteLog(snapshot *common.RequestContentSnapshot) func(
 	}
 }
 
-func waitForLongContextDetail(ctx context.Context, snapshot *common.RequestContentSnapshot) (*LogRequestDetail, error) {
+// A legacy projection can already be readable while the raw writer has not
+// even been enqueued. Inspect the committed storage state before using the
+// common reader: version 2 is complete; version 3 is pending or dropped. The
+// baseline selects a constant because its schema has no version column; neither
+// side reads the full legacy projection just to check completion.
+func waitForLongContextDetail(ctx context.Context, snapshot *common.RequestContentSnapshot, rawStore bool) (*LogRequestDetail, error) {
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
+	ticker := time.NewTicker(time.Millisecond)
+	defer ticker.Stop()
+	versionColumn := "0 AS storage_version"
+	if rawStore {
+		versionColumn = "storage_version"
+	}
 	for {
-		detail, err := GetLogRequestDetail(ctx, snapshot.Ref)
-		if err == nil {
+		var committed struct{ StorageVersion int }
+		err := LOG_DB.WithContext(ctx).Table("log_request_details").Select(versionColumn).Where("ref = ?", snapshot.Ref).Take(&committed).Error
+		if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, err
+		}
+		ready := err == nil && (!rawStore || committed.StorageVersion == 2)
+		if ready && rawStore {
+			// The detail transaction commits before the worker's pending-marker
+			// cleanup and final writer-gate release. Fence that database work as
+			// well, so the next fixture never replaces globals under this job.
+			var pending, writers int64
+			if err := DB.WithContext(ctx).Table("log_request_raw_pendings").Where("ref = ?", snapshot.Ref).Count(&pending).Error; err != nil {
+				return nil, err
+			}
+			if err := DB.WithContext(ctx).Table("log_request_blob_writers").Count(&writers).Error; err != nil {
+				return nil, err
+			}
+			ready = pending == 0 && writers == 0
+		}
+		if ready {
+			detail, err := GetLogRequestDetail(ctx, snapshot.Ref)
+			if err != nil {
+				return nil, err
+			}
 			if detail == nil || detail.Ref != snapshot.Ref || detail.RequestID != snapshot.RequestID || detail.UserID != snapshot.UserID ||
-				detail.Status != common.RequestContentStatusRecorded || detail.Truncated || len(detail.Payload) == 0 {
+				detail.Status != common.RequestContentStatusRecorded || detail.Truncated || len(detail.Payload) == 0 || detail.CapturedBytes != len(detail.Payload) {
 				return nil, errors.New("durable read returned incomplete content or the wrong identity")
 			}
 			return detail, nil
 		}
-		if !errors.Is(err, gorm.ErrRecordNotFound) {
-			return nil, err
-		}
 		select {
 		case <-ctx.Done():
-			return nil, fmt.Errorf("request content did not become readable: %w", ctx.Err())
-		case <-time.After(time.Millisecond):
+			return nil, fmt.Errorf("request content did not become durable: %w", ctx.Err())
+		case <-ticker.C:
 		}
 	}
 }
