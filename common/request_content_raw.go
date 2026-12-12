@@ -15,17 +15,6 @@ import (
 // are never derived from a decoded prompt or from a client-provided ref.
 var rawCaptureSessionFields = []string{"previous_response_id", "prompt_cache_key", "session_id", "conversation_id"}
 
-// rawCaptureTokenID returns the authenticated token id of this request. The
-// value is written by TokenAuth before RequestLogDiagnostics runs and before any
-// body is read, so it is available at capture time. It is server-derived identity,
-// never a client-supplied field.
-func rawCaptureTokenID(c *gin.Context) int {
-	if c == nil {
-		return 0
-	}
-	return c.GetInt("token_id")
-}
-
 // captureRequestContentRaw describes the exact original body for the R10 store.
 //
 // The description is built from the shared message scan, so it costs no second
@@ -41,20 +30,22 @@ func captureRequestContentRaw(c *gin.Context, storage BodyStorage, snapshot *Req
 	if size <= 0 || size > RequestContentMaxMaxBytes {
 		return
 	}
-	scan, err := GetRequestMessageScan(c, nil)
-	if err != nil {
-		// A body this package cannot describe is left without raw metadata;
-		// the projection capture still reports its own status.
-		return
-	}
+	scan, scanErr := GetRequestMessageScan(c, nil)
 	digest, err := bodySHA256(storage)
 	if err != nil {
+		snapshot.Status = RequestContentStatusUnavailable
 		return
 	}
-	// Role, canonical flag and the exact span are carried per segment so the
-	// store can rebuild the ordered message list without re-scanning the body and
-	// without guessing which messages were canonicalized.
-	segments := make([]RequestContentSegment, 0, len(scan.Segments))
+	// A parser failure cannot discard readable original bytes or publish
+	// partial spans. The writer can store one noncanonical full-body chunk.
+	segments := make([]RequestContentSegment, 0, len(scan.Segments)+1)
+	if scanErr != nil {
+		scan.Container, scan.ContainerKind, scan.Segments = "", 0, nil
+		segments = append(segments, RequestContentSegment{
+			Start: 0, End: int(size), RawSHA256: digest, CanonSHA256: digest,
+		})
+	}
+	// Valid message spans keep the shared scan's roles and canonical hashes.
 	for _, segment := range scan.Segments {
 		segments = append(segments, RequestContentSegment{
 			Index:       segment.Index,
@@ -70,7 +61,7 @@ func captureRequestContentRaw(c *gin.Context, storage BodyStorage, snapshot *Req
 		Ref:          snapshot.Ref,
 		RequestID:    snapshot.RequestID,
 		UserID:       snapshot.UserID,
-		TokenID:      rawCaptureTokenID(c),
+		TokenID:      snapshot.TokenID,
 		CreatedAt:    snapshot.CreatedAt,
 		TotalBytes:   size,
 		SHA256:       digest,
@@ -82,6 +73,7 @@ func captureRequestContentRaw(c *gin.Context, storage BodyStorage, snapshot *Req
 	applyRawCaptureSessionFields(c, storage, raw)
 	lease, err := storage.NewReader()
 	if err != nil {
+		snapshot.Status = RequestContentStatusUnavailable
 		return
 	}
 	raw.Source = &RequestContentRawSource{Size: size, Reader: lease}
@@ -102,8 +94,12 @@ func bodySHA256(storage BodyStorage) (string, error) {
 	}
 	defer reader.Close()
 	hasher := sha256.New()
-	if _, err := io.Copy(hasher, reader); err != nil {
+	read, err := io.Copy(hasher, reader)
+	if err != nil {
 		return "", err
+	}
+	if read != storage.Size() {
+		return "", io.ErrUnexpectedEOF
 	}
 	return hex.EncodeToString(hasher.Sum(nil)), nil
 }

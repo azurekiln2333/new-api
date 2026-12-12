@@ -242,12 +242,8 @@ func RestoreRequestContent(c *gin.Context, snapshot *RequestContentSnapshot) {
 	_, maxBytes := requestContentCaptureConfig()
 	restored := *snapshot
 	restored.Payload = slices.Clone(snapshot.Payload)
-	// The token that submitted the work is part of the stored identity. A task
-	// completion runs under a different request context, so a missing token here
-	// would silently re-attribute a persisted body.
-	if restored.TokenID <= 0 {
-		restored.TokenID = c.GetInt("token_id")
-	}
+	// Persisted token zero is the exact Playground/tokenless identity, not a
+	// missing value to recover from an unrelated completion context.
 	c.Set(requestContentContextKey, &requestContentCapture{
 		snapshot: restored, enabled: true, maxBytes: maxBytes, captured: true,
 	})
@@ -293,10 +289,10 @@ func captureRequestContent(c *gin.Context, storage BodyStorage) {
 		return
 	}
 	if mediaType == "application/json" || strings.HasSuffix(mediaType, "+json") {
-		if captureJSONRequestContent(reader, state) {
-			// The shared scan is filled only once the body is actually kept, so
-			// a rejected request never pays for a scan nobody consumes. R9
-			// conversion and the R10 raw log then reuse this one scan.
+		kept := captureJSONRequestContent(reader, state)
+		if kept || state.snapshot.Status == RequestContentStatusInvalid {
+			// Readable invalid JSON still has raw evidence. The shared scan's
+			// failure falls back to one exact body chunk, not partial spans.
 			primeRequestMessageScan(c, storage)
 			captureRequestContentRaw(c, storage, &state.snapshot)
 		}
@@ -343,10 +339,34 @@ func captureRequestContent(c *gin.Context, storage BodyStorage) {
 	finishRequestContentProjection(fields, state)
 }
 
+// requestContentReader distinguishes a storage read failure from a JSON parse
+// failure, including when both report io.ErrUnexpectedEOF.
+type requestContentReader struct {
+	io.Reader
+	err error
+}
+
+func (r *requestContentReader) Read(p []byte) (int, error) {
+	n, err := r.Reader.Read(p)
+	if err != nil && err != io.EOF {
+		r.err = err
+	}
+	return n, err
+}
+
 // captureJSONRequestContent projects the whitelisted JSON fields into the
-// snapshot and reports whether the body was kept. A rejected or unsupported body
-// returns false, so its caller cannot scan or describe bytes nobody will store.
+// snapshot and reports whether they became the stored projection. Invalid JSON
+// keeps its invalid status; its caller separately preserves the original bytes.
 func captureJSONRequestContent(reader io.Reader, state *requestContentCapture) bool {
+	input := &requestContentReader{Reader: reader}
+	var source io.Reader = input
+	if seeker, ok := reader.(io.Seeker); ok {
+		// Keep the decoder's bounded seekable-file path available.
+		source = struct {
+			*requestContentReader
+			io.Seeker
+		}{input, seeker}
+	}
 	// A typed projection skips unrelated top-level extensions and media without
 	// copying them into the diagnostic snapshot.
 	var original *struct {
@@ -358,7 +378,10 @@ func captureJSONRequestContent(reader io.Reader, state *requestContentCapture) b
 		Contents          RawMessage `json:"contents"`
 		SystemInstruction RawMessage `json:"systemInstruction"`
 	}
-	if DecodeJsonBody(reader, &original) != nil || original == nil {
+	if err := DecodeJsonBody(source, &original); err != nil || original == nil {
+		if input.err != nil {
+			state.snapshot.Status = RequestContentStatusUnavailable
+		}
 		return false
 	}
 	fields := map[string]any{}
