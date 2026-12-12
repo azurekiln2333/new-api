@@ -482,6 +482,51 @@ func (f *adminChannelSurfaceFixture) request(method, path, credential, body stri
 	return response
 }
 
+func TestSiteUsageSummaryRequiresAdminAndLogReadScope(t *testing.T) {
+	fixture := setupAdminChannelSurfaceFixture(t)
+	const path = "/api/data/site-summary"
+	rule, declared := middleware.AccessTokenRouteRule(http.MethodGet + " " + path)
+	require.True(t, declared)
+	assert.Equal(t, "scope", rule.Kind())
+	assert.Equal(t, service.AccessTokenScopeOf(authz.LogRead), rule.Scope())
+	require.NoError(t, fixture.database.Create(&model.QuotaData{CreatedAt: 1100, Quota: 17, TokenUsed: 19, Count: 2}).Error)
+	logPAT := createAdminSurfacePAT(t, fixture.adminId, authz.LogRead)
+	usagePAT := createAdminSurfacePAT(t, fixture.adminId, authz.Permission{Resource: "usage", Action: authz.ActionRead})
+	ordinaryLogPAT := createAdminSurfacePAT(t, fixture.ordinaryId, authz.LogRead)
+	const query = "?start_timestamp=1000&end_timestamp=2000"
+	// Populate the summary cache before checking every denied credential, so
+	// cached aggregates cannot bypass current account or token authorization.
+	allowed := fixture.request(http.MethodGet, path+query, logPAT, "")
+	require.Equal(t, http.StatusOK, allowed.Code, allowed.Body.String())
+	assert.Contains(t, allowed.Body.String(), `"quota":17`)
+	for _, test := range []struct {
+		name, credential string
+		status           int
+	}{
+		{name: "anonymous", status: http.StatusUnauthorized},
+		{name: "ordinary session", credential: fixture.ordinarySession, status: http.StatusForbidden},
+		{name: "ordinary log PAT", credential: ordinaryLogPAT, status: http.StatusForbidden},
+		{name: "admin personal usage PAT", credential: usagePAT, status: http.StatusForbidden},
+		{name: "admin unrelated PAT", credential: fixture.adminPAT, status: http.StatusForbidden},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			response := fixture.request(http.MethodGet, path+query, test.credential, "")
+			assert.Equal(t, test.status, response.Code, response.Body.String())
+			assert.NotContains(t, response.Body.String(), `"last_24h"`)
+		})
+	}
+	admin := fixture.request(http.MethodGet, path+query, fixture.adminSession, "")
+	assert.Equal(t, http.StatusOK, admin.Code, admin.Body.String())
+	assert.Contains(t, admin.Body.String(), `"quota":17`)
+	require.NoError(t, fixture.database.Model(&model.UserAccessToken{}).
+		Where("token_hash = ?", model.AccessTokenFingerprint(logPAT)).
+		Update("expires_at", common.GetTimestamp()-1).Error)
+	expired := fixture.request(http.MethodGet, path+query, logPAT, "")
+	assert.Equal(t, http.StatusUnauthorized, expired.Code, expired.Body.String())
+	assert.Contains(t, expired.Body.String(), "ACCESS_TOKEN_EXPIRED")
+	assert.NotContains(t, expired.Body.String(), `"last_24h"`)
+}
+
 func TestMonitoringAndUsageVerificationRequireAuthorizedSessions(t *testing.T) {
 	fixture := setupAdminChannelSurfaceFixture(t)
 	monitorPaths := []string{"/api/log/errors", "/api/log/errors/" + strings.Repeat("a", 64)}
