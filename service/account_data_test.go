@@ -398,7 +398,8 @@ func TestAccountCredentialArchivesRejectTraversalSymlinksAndDuplicateMembers(t *
 			_, err = item.Write(data)
 			require.NoError(t, err)
 			if scenario == "duplicate" {
-				item, err = writer.CreateHeader(header)
+				duplicateHeader := *header
+				item, err = writer.CreateHeader(&duplicateHeader)
 				require.NoError(t, err)
 				_, err = item.Write(data)
 				require.NoError(t, err)
