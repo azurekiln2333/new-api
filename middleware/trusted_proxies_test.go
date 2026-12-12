@@ -735,6 +735,8 @@ func TestConsoleForwarderScope(t *testing.T) {
 		{method: http.MethodPost, path: "/api/status/test", forwarded: true},
 		{method: http.MethodGet, path: "/api/channel/42/fingerprint/options", forwarded: true},
 		{method: http.MethodPost, path: "/api/channel/42/fingerprint/preview", forwarded: true},
+		{method: http.MethodGet, path: "/api/channel/42/fingerprint/preview/preview-1", forwarded: true},
+		{method: http.MethodPost, path: "/api/channel/42/fingerprint/reply", forwarded: true},
 		{method: http.MethodPost, path: "/api/channel/42/fingerprint", forwarded: true},
 		{method: http.MethodGet, path: "/api/channel/42/fingerprint/job-1", forwarded: true},
 		{method: http.MethodPost, path: "/api/channel/42/fingerprint/job-1/cancel", forwarded: true},
@@ -1021,6 +1023,8 @@ func TestConsoleForwarderReturns503ForMasterLocalJobs(t *testing.T) {
 		status int
 	}{
 		{method: http.MethodPost, path: "/api/channel/42/fingerprint/preview", status: http.StatusServiceUnavailable},
+		{method: http.MethodGet, path: "/api/channel/42/fingerprint/preview/preview-1", status: http.StatusServiceUnavailable},
+		{method: http.MethodPost, path: "/api/channel/42/fingerprint/reply", status: http.StatusServiceUnavailable},
 		{method: http.MethodPost, path: "/api/channel/42/fingerprint", status: http.StatusServiceUnavailable},
 		{method: http.MethodGet, path: "/api/channel/42/fingerprint/job-1", status: http.StatusServiceUnavailable},
 		{method: http.MethodPost, path: "/api/channel/42/fingerprint/job-1/cancel", status: http.StatusServiceUnavailable},
