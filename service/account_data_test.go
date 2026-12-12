@@ -46,6 +46,46 @@ func accountStoreFixture(t *testing.T) *gorm.DB {
 	return db
 }
 
+func TestAccountQuotaBucketsPreserveExplicitZeroAndUnknownStates(t *testing.T) {
+	zero, credits, used, remaining, resetAt := 0.0, 12.5, 3.5, 9.0, int64(1900000000)
+	snapshot := AccountUsageSnapshot{
+		FetchedAt: 100,
+		QuotaBuckets: []AccountQuotaBucket{
+			{ID: "cnb.credits", Kind: "credits", Label: "CNB credits", Unit: "credits", State: "known", Total: &credits, Used: &zero, Remaining: &credits, Frozen: &zero, Utilization: &zero, ResetAt: &resetAt},
+			{ID: "cnb.dev-core-hours", Kind: "core_hours", Label: "Development core hours", Unit: "core_hours", State: "partial", Used: &used, Remaining: &remaining},
+			{ID: "cnb.ci-core-hours", Kind: "core_hours", Label: "CI core hours", Unit: "core_hours", State: "unknown"},
+			{ID: "codebuddy.enterprise-credits", Kind: "credits", Label: "Enterprise credit balance", Unit: "credits", State: "unlimited"},
+		},
+	}
+	encoded, err := common.Marshal(snapshot)
+	require.NoError(t, err)
+	assert.Contains(t, string(encoded), "\"used\":0")
+	assert.Contains(t, string(encoded), "\"frozen\":0")
+	assert.Contains(t, string(encoded), "\"reset_at\":1900000000")
+	assert.Contains(t, string(encoded), "\"state\":\"partial\"")
+	assert.Contains(t, string(encoded), "\"state\":\"unknown\"")
+	assert.Contains(t, string(encoded), "\"state\":\"unlimited\"")
+	var decoded AccountUsageSnapshot
+	require.NoError(t, common.Unmarshal(encoded, &decoded))
+	require.Len(t, decoded.QuotaBuckets, 4)
+	assert.Equal(t, 0.0, *decoded.QuotaBuckets[0].Used, "known zero differs from omitted usage")
+	assert.Equal(t, 0.0, *decoded.QuotaBuckets[0].Frozen)
+	assert.Nil(t, decoded.QuotaBuckets[2].Total)
+	assert.Nil(t, decoded.QuotaBuckets[3].Remaining)
+	assert.Equal(t, resetAt, *decoded.QuotaBuckets[0].ResetAt)
+}
+
+func TestAccountUsageUnsupportedSnapshotOmitsQuotaBuckets(t *testing.T) {
+	snapshot := AccountUsageSnapshot{ErrorClass: "unsupported", Message: "Plan usage is not supported for this account", FetchedAt: 100}
+	encoded, err := common.Marshal(snapshot)
+	require.NoError(t, err)
+	assert.NotContains(t, string(encoded), "quota_buckets")
+	var decoded AccountUsageSnapshot
+	require.NoError(t, common.Unmarshal(encoded, &decoded))
+	assert.Equal(t, "unsupported", decoded.ErrorClass)
+	assert.Empty(t, decoded.QuotaBuckets)
+}
+
 func TestAccountDataImportExportPreservesSub2APIPayload(t *testing.T) {
 	db := accountStoreFixture(t)
 	const fixture = `{"type":"sub2api-data","version":1,"exported_at":"2026-01-02T03:04:05Z","proxies":[{"proxy_key":"http|first.invalid|8080|synthetic-user|synthetic-proxy-password","name":"first","protocol":"http","host":"first.invalid","port":8080,"username":"synthetic-user","password":"synthetic-proxy-password","status":"active","expires_at":1900000000,"fallback_mode":"proxy","backup_proxy_name":"second","expiry_warn_days":7},{"proxy_key":"socks5|second.invalid|1080||","name":"second","protocol":"socks5","host":"second.invalid","port":1080,"status":"inactive","fallback_mode":"direct","expiry_warn_days":3}],"accounts":[{"name":"Claude synthetic","notes":"","platform":"anthropic","type":"oauth","credentials":{"access_token":"synthetic-import-access","refresh_token":"synthetic-import-refresh","nested":{"large":9007199254740993,"enabled":false}},"extra":{"custom":[1,false,"kept"]},"proxy_key":"http|first.invalid|8080|synthetic-user|synthetic-proxy-password","concurrency":0,"priority":0,"rate_multiplier":0,"expires_at":1900000001,"auto_pause_on_expired":false},{"name":"unknown proxy","platform":"openai","type":"oauth","credentials":{"access_token":"synthetic-unknown"},"proxy_key":"unknown-secret-key","concurrency":1,"priority":1},{"name":"invalid","platform":"anthropic","type":"oauth","credentials":{},"concurrency":1,"priority":1}]}`
