@@ -213,10 +213,10 @@ func TestAccountStoreDatabaseMatrix(t *testing.T) {
 			})
 			t.Run("refresh intent has a bounded budget beyond a complete public credential", func(t *testing.T) {
 				values := map[string]common.RawMessage{
-					"access_token": common.RawMessage(`"synthetic-budget-old-access"`),
+					"access_token":  common.RawMessage(`"synthetic-budget-old-access"`),
 					"refresh_token": common.RawMessage(`"synthetic-budget-old-refresh"`),
-					"retained": common.RawMessage(`{"large":9007199254740993,"enabled":false}`),
-					"padding": common.RawMessage(`""`),
+					"retained":      common.RawMessage(`{"large":9007199254740993,"enabled":false}`),
+					"padding":       common.RawMessage(`""`),
 				}
 				raw, err := common.Marshal(values)
 				require.NoError(t, err)

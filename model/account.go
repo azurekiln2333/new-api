@@ -444,7 +444,7 @@ func CompareAndSwapAccountCredentials(ctx context.Context, expected *Account, cr
 		intentRaw := credentials["_new_api_refresh"]
 		var fields map[string]common.RawMessage
 		var intent struct {
-			Owner string `json:"owner"`
+			Owner       string `json:"owner"`
 			Fingerprint string `json:"token_fingerprint"`
 		}
 		if len(raw) > 24576 || len(intentRaw) == 0 || len(intentRaw) > 512 ||
@@ -458,7 +458,9 @@ func CompareAndSwapAccountCredentials(ctx context.Context, expected *Account, cr
 		}
 		public := make(map[string]common.RawMessage, len(credentials)-1)
 		for key, value := range credentials {
-			if key != "_new_api_refresh" { public[key] = value }
+			if key != "_new_api_refresh" {
+				public[key] = value
+			}
 		}
 		publicRaw, marshalErr := common.Marshal(public)
 		publicSize := len(publicRaw)
