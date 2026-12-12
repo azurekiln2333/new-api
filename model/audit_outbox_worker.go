@@ -173,6 +173,7 @@ func deliverAuditEvent(ctx context.Context, event *AuditEventOutbox) error {
 			if entry.Other.AuditInfo == nil {
 				entry.Other.AuditInfo = auditRequestInfoFromEvent(event)
 			}
+			trustAuditSnapshotReference(&entry)
 			return WriteAuditLogEntry(ctx, entry)
 		}
 		if err := common.UnmarshalJsonStr(event.ParamsJson, &params); err != nil {
@@ -190,6 +191,7 @@ func deliverAuditEvent(ctx context.Context, event *AuditEventOutbox) error {
 		}
 	}
 	entry.Other.AuditInfo = auditRequestInfoFromEvent(event)
+	trustAuditSnapshotReference(&entry)
 	return WriteAuditLogEntry(ctx, entry)
 }
 
