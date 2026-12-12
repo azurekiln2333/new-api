@@ -160,6 +160,23 @@ var accessTokenRouteRules = map[string]accessTokenRouteRule{
 	"POST /api/subscription/admin/user_subscriptions/:id/invalidate": accessTokenScopeRule("billing:write"),
 	"DELETE /api/subscription/admin/user_subscriptions/:id":          accessTokenScopeRule("billing:write"),
 
+	// Upstream account credentials are managed only through a root browser session.
+	"GET /api/account/":                          accessTokenSessionRule,
+	"GET /api/account/:id":                       accessTokenSessionRule,
+	"POST /api/account/":                         accessTokenSessionRule,
+	"PUT /api/account/:id":                       accessTokenSessionRule,
+	"DELETE /api/account/:id":                    accessTokenSessionRule,
+	"POST /api/account/batch/delete":             accessTokenSessionRule,
+	"POST /api/account/batch/clear-error":        accessTokenSessionRule,
+	"POST /api/account/batch/update-credentials": accessTokenSessionRule,
+	"POST /api/account/batch/refresh-usage":      accessTokenSessionRule,
+	"POST /api/account/:id/usage":                accessTokenSessionRule,
+	"POST /api/account/:id/test":                 accessTokenSessionRule,
+	"GET /api/account/export":                    accessTokenSessionRule,
+	"POST /api/account/import":                   accessTokenSessionRule,
+	"POST /api/account/import/credentials":       accessTokenSessionRule,
+	"GET /api/account/export/credentials":        accessTokenSessionRule,
+
 	// router/api-router.go: /api/option
 	"GET /api/option/":                                           accessTokenScopeRule("option:read"),
 	"GET /api/option/log_storage":                                accessTokenScopeRule("option:read"),

@@ -1,11 +1,14 @@
 package router
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"io"
+	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -482,6 +485,165 @@ func (f *adminChannelSurfaceFixture) request(method, path, credential, body stri
 	response := httptest.NewRecorder()
 	f.engine.ServeHTTP(response, request)
 	return response
+}
+
+// Every registered credential-store route uses the real production middleware,
+// including no-store headers on authentication and role denials (ASVS 5.0.0
+// 8.2.1–8.2.3/8.3.1). A hidden menu is not authorization.
+func TestAccountRoutesRequireUncachedLiveRootSessions(t *testing.T) {
+	previousGlobal, previousCritical := common.GlobalApiRateLimitEnable, common.CriticalRateLimitEnable
+	common.GlobalApiRateLimitEnable, common.CriticalRateLimitEnable = false, false
+	t.Cleanup(func() {
+		common.GlobalApiRateLimitEnable, common.CriticalRateLimitEnable = previousGlobal, previousCritical
+	})
+	fixture := setupAdminChannelSurfaceFixture(t)
+	t.Setenv("CRYPTO_SECRET", "synthetic-route-account-key")
+	account, err := model.CreateAccount(t.Context(), model.AccountInput{
+		Name: common.GetPointer("synthetic-private-account-name"), Platform: common.GetPointer("anthropic"), Type: common.GetPointer("oauth"),
+		Credentials: map[string]common.RawMessage{"access_token": common.RawMessage(`"synthetic-route-access"`), "refresh_token": common.RawMessage(`"synthetic-route-refresh"`)},
+	})
+	require.NoError(t, err)
+	root := &model.User{Username: "accounts-route-root", Password: "password-placeholder", Role: common.RoleRootUser,
+		Status: common.UserStatusEnabled, Group: "default", AffCode: "accounts-route-root-aff", AuthVersion: 1}
+	require.NoError(t, fixture.database.Create(root).Error)
+	bundle, err := service.CreateLoginSession(root.Id, "password", "127.0.0.1", "accounts-route-root")
+	require.NoError(t, err)
+	rootPAT := createAdminSurfacePAT(t, root.Id, authz.Permission{Resource: "option", Action: authz.ActionRead})
+	routes := []gin.RouteInfo{}
+	for _, route := range fixture.engine.Routes() {
+		if strings.HasPrefix(route.Path, "/api/account/") {
+			routes = append(routes, route)
+		}
+	}
+	require.NotEmpty(t, routes, "exercise the actual account routes, never a duplicate test registration")
+	for _, route := range routes {
+		for _, actor := range []struct {
+			name, credential string
+			status           int
+		}{
+			{"anonymous", "", http.StatusUnauthorized},
+			{"ordinary user", fixture.ordinarySession, http.StatusForbidden},
+			{"non-root administrator", fixture.adminSession, http.StatusForbidden},
+			{"root personal access token", rootPAT, http.StatusForbidden},
+		} {
+			t.Run(route.Method+" "+route.Path+"/"+actor.name, func(t *testing.T) {
+				path := strings.ReplaceAll(route.Path, ":id", strconv.Itoa(account.Id))
+				if route.Path == "/api/account/export" {
+					path += "?ids=" + strconv.Itoa(account.Id)
+				}
+				response := fixture.request(route.Method, path, actor.credential, `{"ids":[`+strconv.Itoa(account.Id)+`],"credentials":{"access_token":"synthetic-request-secret"}}`)
+				assert.Equal(t, actor.status, response.Code, response.Body.String())
+				assert.Contains(t, response.Header().Get("Cache-Control"), "no-store")
+				assert.Equal(t, "no-cache", response.Header().Get("Pragma"))
+				assert.Equal(t, "0", response.Header().Get("Expires"))
+				for _, secret := range []string{account.Name, "synthetic-route-access", "synthetic-route-refresh", "synthetic-request-secret", account.Credentials, "credentials_masked"} {
+					assert.NotContains(t, response.Body.String(), secret)
+				}
+			})
+		}
+	}
+	allowed := fixture.request(http.MethodGet, "/api/account/", bundle.AccessToken, "")
+	require.Equal(t, http.StatusOK, allowed.Code, allowed.Body.String())
+	assert.Contains(t, allowed.Body.String(), account.Name)
+	assert.Contains(t, allowed.Header().Get("Cache-Control"), "no-store")
+	stored, err := model.GetAccount(t.Context(), account.Id)
+	require.NoError(t, err)
+	assert.Equal(t, *account, *stored, "negative routes cannot update, clear, delete or refresh the stored credential")
+	require.NoError(t, fixture.database.Model(root).Update("role", common.RoleAdminUser).Error)
+	require.NoError(t, model.PublishUserAuthCache(root.Id))
+	denied := fixture.request(http.MethodGet, "/api/account/", bundle.AccessToken, "")
+	assert.Equal(t, http.StatusForbidden, denied.Code, "a previously issued root session cannot retain root access after demotion")
+	assert.Contains(t, denied.Header().Get("Cache-Control"), "no-store")
+	assert.NotContains(t, denied.Body.String(), account.Name)
+}
+
+func TestAccountCredentialFileRoutesDenyUnverifiedAndOversizedRequests(t *testing.T) {
+	previousGlobal, previousCritical := common.GlobalApiRateLimitEnable, common.CriticalRateLimitEnable
+	common.GlobalApiRateLimitEnable, common.CriticalRateLimitEnable = false, false
+	t.Cleanup(func() {
+		common.GlobalApiRateLimitEnable, common.CriticalRateLimitEnable = previousGlobal, previousCritical
+	})
+	fixture := setupAdminChannelSurfaceFixture(t)
+	t.Setenv("CRYPTO_SECRET", "synthetic-credential-route-key")
+	root := &model.User{Username: "credential-route-root", Password: "password-placeholder", Role: common.RoleRootUser,
+		Status: common.UserStatusEnabled, Group: "default", AffCode: "credential-route-root-aff", AuthVersion: 1}
+	require.NoError(t, fixture.database.Create(root).Error)
+	bundle, err := service.CreateLoginSession(root.Id, "password", "127.0.0.1", "credential-route-root")
+	require.NoError(t, err)
+	identity, err := service.ParseAccessToken(bundle.AccessToken)
+	require.NoError(t, err)
+	rootPAT := createAdminSurfacePAT(t, root.Id, authz.Permission{Resource: "option", Action: authz.ActionRead})
+	for _, route := range []struct{ method, path string }{
+		{http.MethodPost, "/api/account/import/credentials?source=cliproxy-auth-files"},
+		{http.MethodGet, "/api/account/export/credentials?source=cliproxy-auth-files&ids=1"},
+	} {
+		for _, actor := range []struct {
+			name, credential string
+			status           int
+		}{
+			{"anonymous", "", http.StatusUnauthorized},
+			{"ordinary user", fixture.ordinarySession, http.StatusForbidden},
+			{"non-root administrator", fixture.adminSession, http.StatusForbidden},
+			{"root personal access token", rootPAT, http.StatusForbidden},
+			{"root without proof", bundle.AccessToken, http.StatusForbidden},
+		} {
+			response := fixture.request(route.method, route.path, actor.credential, `{"credentials":"synthetic-route-denial-secret"}`)
+			assert.Equal(t, actor.status, response.Code, route.method+" "+route.path+" "+actor.name+": "+response.Body.String())
+			assert.Contains(t, response.Header().Get("Cache-Control"), "no-store")
+			assert.Equal(t, "no-cache", response.Header().Get("Pragma"))
+			assert.Equal(t, "0", response.Header().Get("Expires"))
+			assert.NotContains(t, response.Body.String(), "synthetic-route-denial-secret")
+			if actor.name == "root without proof" {
+				assert.Contains(t, response.Body.String(), "SECURITY_PROOF_REQUIRED")
+			}
+		}
+	}
+	_, before, err := model.ListAccounts(t.Context(), model.AccountFilter{}, 0, 100)
+	require.NoError(t, err)
+	for _, scenario := range []struct {
+		name, query, payload string
+		count, status        int
+	}{
+		{"missing source", "", `{"type":"codex","access_token":"synthetic-limit-secret"}`, 1, http.StatusBadRequest},
+		{"unknown source", "?source=unknown", `{"type":"codex","access_token":"synthetic-limit-secret"}`, 1, http.StatusBadRequest},
+		{"duplicate source", "?source=cliproxy-auth-files&source=codearts2api", `{}`, 1, http.StatusBadRequest},
+		{"unsupported producer", "?source=platform2api-snapshot", `{"items":[]}`, 1, http.StatusNotImplemented},
+		{"too many files", "?source=cliproxy-auth-files", `{"type":"codex","access_token":"synthetic-limit-secret"}`, 101, http.StatusRequestEntityTooLarge},
+		{"file exceeds one MiB", "?source=cliproxy-auth-files", strings.Repeat(" ", (1<<20)+1), 1, http.StatusRequestEntityTooLarge},
+	} {
+		t.Run(scenario.name, func(t *testing.T) {
+			var body bytes.Buffer
+			writer := multipart.NewWriter(&body)
+			for i := range scenario.count {
+				part, err := writer.CreateFormFile("files", fmt.Sprintf("credential-%03d.json", i))
+				require.NoError(t, err)
+				_, err = io.WriteString(part, scenario.payload)
+				require.NoError(t, err)
+			}
+			require.NoError(t, writer.Close())
+			binding, err := service.BindVerificationOperation(service.VerificationOperation{
+				Scope: service.VerificationScopeAccountManage, Context: []byte(`{"action":"import-credentials","ids":[]}`),
+			})
+			require.NoError(t, err)
+			proof, _, err := service.IssueSecurityProof(identity, service.VerificationMethodPassword, binding)
+			require.NoError(t, err)
+			request := httptest.NewRequest(http.MethodPost, "/api/account/import/credentials"+scenario.query, &body)
+			request.Header.Set("Authorization", "Bearer "+bundle.AccessToken)
+			request.Header.Set("X-Security-Proof", proof)
+			request.Header.Set("Content-Type", writer.FormDataContentType())
+			response := httptest.NewRecorder()
+			fixture.engine.ServeHTTP(response, request)
+			assert.Equal(t, scenario.status, response.Code, response.Body.String())
+			assert.Contains(t, response.Header().Get("Cache-Control"), "no-store")
+			assert.Equal(t, "no-cache", response.Header().Get("Pragma"))
+			assert.Equal(t, "0", response.Header().Get("Expires"))
+			assert.NotContains(t, response.Body.String(), "synthetic-limit-secret")
+			assert.NotContains(t, response.Body.String(), proof)
+			_, after, err := model.ListAccounts(t.Context(), model.AccountFilter{}, 0, 100)
+			require.NoError(t, err)
+			assert.Equal(t, before, after, "source and transport limits reject before any account write")
+		})
+	}
 }
 
 func TestMonitoringAndUsageVerificationRequireAuthorizedSessions(t *testing.T) {
