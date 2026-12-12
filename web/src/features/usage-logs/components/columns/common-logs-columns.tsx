@@ -18,7 +18,7 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import type { ColumnDef } from '@tanstack/react-table'
 import { GitBranch, Sparkles, KeyRound } from 'lucide-react'
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { GroupBadge } from '@/components/group-badge'
@@ -919,6 +919,12 @@ export function useCommonLogsColumns(
         cell: function DetailsCell({ row }) {
           const { t, i18n } = useTranslation()
           const [dialogOpen, setDialogOpen] = useState(false)
+          const { setDetailDialogCount } = useUsageLogsContext()
+          useEffect(() => {
+            if (!dialogOpen) return
+            setDetailDialogCount((count) => count + 1)
+            return () => setDetailDialogCount((count) => Math.max(0, count - 1))
+          }, [dialogOpen, setDetailDialogCount])
           const log = row.original
           const other = parseLogOther(log.other)
 

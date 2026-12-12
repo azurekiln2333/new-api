@@ -18,7 +18,14 @@ For commercial licensing, please contact support@quantumnous.com
 */
 /* eslint-disable react-refresh/only-export-components */
 import { getRouteApi } from '@tanstack/react-router'
-import { createContext, useContext, useState, type ReactNode } from 'react'
+import {
+  createContext,
+  useContext,
+  useState,
+  type Dispatch,
+  type ReactNode,
+  type SetStateAction,
+} from 'react'
 
 import { ROLE } from '@/lib/roles'
 import { useAuthStore } from '@/stores/auth-store'
@@ -63,6 +70,8 @@ interface UsageLogsContextValue {
   /** Persisted auto-refresh interval; Off keeps the list manual. */
   autoRefresh: LogAutoRefreshOption
   setAutoRefresh: (option: LogAutoRefreshOption) => void
+  detailDialogCount: number
+  setDetailDialogCount: Dispatch<SetStateAction<number>>
 }
 
 const UsageLogsContext = createContext<UsageLogsContextValue | undefined>(
@@ -81,6 +90,7 @@ export function UsageLogsProvider({ children }: { children: ReactNode }) {
     useState<MobileLogViewMode>(readMobileLogViewMode)
   const [autoRefresh, setAutoRefreshState] =
     useState<LogAutoRefreshOption>(readLogAutoRefresh)
+  const [detailDialogCount, setDetailDialogCount] = useState(0)
 
   const setMobileLogViewMode = (mode: MobileLogViewMode) => {
     setMobileLogViewModeState(mode)
@@ -111,6 +121,8 @@ export function UsageLogsProvider({ children }: { children: ReactNode }) {
         setMobileLogViewMode,
         autoRefresh,
         setAutoRefresh,
+        detailDialogCount,
+        setDetailDialogCount,
       }}
     >
       {children}

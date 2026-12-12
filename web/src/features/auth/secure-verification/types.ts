@@ -95,8 +95,8 @@ export type VerificationOperation =
       context: { token_id: number } | { legacy: true }
     }
   | { scope: 'token.key.rotate'; context: { token_id: number } }
-  | { scope: 'audit.clear' }
-  | { scope: 'audit.export' }
+  | { scope: 'audit.clear'; context?: Record<string, never> }
+  | { scope: 'audit.export'; context?: Record<string, never> }
   | { scope: 'audit.retention'; context: { retention_days: number } }
   | {
       scope: Exclude<

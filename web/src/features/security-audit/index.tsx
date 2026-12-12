@@ -202,8 +202,7 @@ export function SecurityAuditPage(
             </TabsContent>
           </div>
         </Tabs>
-      </SectionPageLayout.Content>
-      <AuditDetailDialog
+        <AuditDetailDialog
         eventId={detailId ?? null}
         onOpenChange={(open) => {
           if (!open) {
@@ -224,6 +223,7 @@ export function SecurityAuditPage(
             })
         }}
       />
+      </SectionPageLayout.Content>
     </SectionPageLayout>
   )
 }

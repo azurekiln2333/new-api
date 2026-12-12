@@ -121,7 +121,9 @@ export function RequestContentDialog(props: {
   const turns = session.data?.pages.flatMap((page) => page.turns) ?? []
   const contextTurns = session.data?.pages[0]?.context?.turns ?? []
   const loading = props.sessionId ? session.isPending : request.isPending
-  const failed = props.sessionId ? session.isError : request.isError
+  const failed = props.sessionId
+    ? session.isError && !session.data
+    : request.isError
   const retry = props.sessionId
     ? () => void session.refetch()
     : () => void request.refetch()
@@ -173,7 +175,7 @@ export function RequestContentDialog(props: {
             summary={request.data.summary}
           />
         ))}
-      {canRead && props.sessionId && !session.isPending && !session.isError && (
+      {canRead && props.sessionId && session.data && (
         <div className='min-w-0 space-y-2'>
           {contextTurns.length > 0 && (
             <section className='space-y-1 rounded-md border border-dashed p-2'>
