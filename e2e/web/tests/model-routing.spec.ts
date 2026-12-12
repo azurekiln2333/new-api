@@ -156,7 +156,7 @@ for (const width of [1440, 375]) {
       const afterReturnToOrigin = await apiRequest<RouteOrder>(page, '/api/channel/model_key_route/order', { params: { model, group: 'default' } })
       expect(afterReturnToOrigin.data?.items.map((item) => item.entry_id)).toEqual(expected)
       const headSource = card.getByRole('button', { name: 'Reorder Key C', exact: true })
-      const headTarget = list.locator(`[data-route-entry-id="${a}"]`)
+      const headTarget = list.locator(`[data-route-entry-id="${b}"]`)
       await headSource.scrollIntoViewIfNeeded()
       const headSourceBounds = await headSource.boundingBox()
       const headTargetBounds = await headTarget.boundingBox()
@@ -168,10 +168,12 @@ for (const width of [1440, 375]) {
       await page.mouse.up()
       const headResponse = await headSaveResponse
       expect(headResponse.ok()).toBe(true)
-      const headExpected = [h0, c, a, h1, b, h2]
-      expect(headResponse.request().postDataJSON()).toEqual({ model, group: 'default', revision: saved.data.revision, entry_ids: headExpected })
+      const headExpected = [h0, h1, c, b, a, h2]
+      // The first drag's save advanced the route revision; the third POST must
+      // carry that returned revision, not the pre-UI saved.data.revision.
+      expect(headResponse.request().postDataJSON()).toEqual({ model, group: 'default', revision: result.data.revision, entry_ids: headExpected })
       expect((await headResponse.json() as { data: RouteOrder }).data.items.map((item) => item.entry_id)).toEqual(headExpected)
-      expect(headExpected.filter((id) => id !== c)).toEqual(allIDs.filter((id) => id !== c))
+      expect(headExpected.filter((id) => id !== c)).toEqual(expected.filter((id) => id !== c))
       await expect.poll(() => routeWrites).toBe(2)
       await visibility.click()
       await expect(list.getByRole('listitem')).toHaveCount(6)
