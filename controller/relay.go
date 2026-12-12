@@ -183,6 +183,34 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 		return
 	}
 	relayInfo.SetRequestPluginIngress(ingressSteps, ingressRecord)
+	if relayFormat == types.RelayFormatOpenAIResponses && service.RefreshResponsesEncryptedInput(c, relayInfo.OriginModelName, relayInfo.TokenGroup) {
+		// Ingress may add or remove encrypted items after distributor setup.
+		// Reuse the ordinary selector for the patched input before any lease or
+		// funding reservation; no old allocation may authorize different bytes.
+		// The distributor's first Key is selected but not yet attempted. Undo
+		// only that exact pending allocation so a changed affinity scope can
+		// still honor its saved first route; any prior attempt history remains.
+		if allocation, ok := common.GetContextKeyType[model.ChannelAllocation](c, constant.ContextKeyChannelAllocation); ok && allocation.EntryID > 0 {
+			policy := service.RequestPolicy(c)
+			for index := len(policy.TriedKeyEntryIDs) - 1; index >= 0; index-- {
+				if policy.TriedKeyEntryIDs[index] == allocation.EntryID {
+					policy.TriedKeyEntryIDs = slices.Delete(policy.TriedKeyEntryIDs, index, index+1)
+					break
+				}
+			}
+		}
+		retry := &service.RetryParam{Ctx: c, TokenGroup: relayInfo.TokenGroup, ModelName: relayInfo.OriginModelName, RequestPath: c.Request.URL.Path, Retry: common.GetPointer(0)}
+		channel, _, selectErr := service.SelectChannelForRequest(c, relayInfo.OriginModelName, retry)
+		if selectErr != nil {
+			message := selectErr.Message
+			if selectErr.MessageID != "" { message = i18n.T(c, selectErr.MessageID, selectErr.Params) }
+			newAPIError = types.NewErrorWithStatusCode(errors.New(message), types.ErrorCodeGetChannelFailed, selectErr.StatusCode, types.ErrOptionWithSkipRetry())
+			return
+		}
+		if newAPIError = middleware.SetupContextForSelectedChannel(c, channel, relayInfo.OriginModelName); newAPIError != nil {
+			return
+		}
+	}
 	defer func() {
 		recovered := recover()
 		resultErr := newAPIError

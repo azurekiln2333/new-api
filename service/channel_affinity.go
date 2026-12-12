@@ -333,11 +333,30 @@ func extractChannelAffinityValue(c *gin.Context, src operation_setting.ChannelAf
 		if err != nil {
 			return ""
 		}
-		values, err := common.ReadBodyJSONFields(storage, src.Path)
-		if err != nil {
-			return ""
+		var res ojson.Result
+		responsesScope := c != nil && c.Request != nil && c.Request.Method == "POST" &&
+			c.Request.URL != nil && c.Request.URL.Path == "/v1/responses"
+		if responsesScope && strings.EqualFold(src.Path, "prompt_cache_key") {
+			raw, err := storage.Bytes()
+			if err != nil {
+				return ""
+			}
+			// OpenAI Responses DTO decoding accepts field-name case variants
+			// and applies the final duplicate member. Keep durable affinity
+			// scope aligned with that effective value.
+			ojson.ParseBytes(raw).ForEach(func(key, value ojson.Result) bool {
+				if strings.EqualFold(key.String(), src.Path) {
+					res = value
+				}
+				return true
+			})
+		} else {
+			values, err := common.ReadBodyJSONFields(storage, src.Path)
+			if err != nil {
+				return ""
+			}
+			res = values[0]
 		}
-		res := values[0]
 		if !res.Exists() {
 			return ""
 		}

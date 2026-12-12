@@ -212,7 +212,9 @@ export function ingress() { return {action:"continue",effects:[{type:"json.patch
 			require.NoError(t, err)
 			t.Cleanup(func() { assert.NoError(t, jsplugin.DefaultRegistry.Unregister(plugin.Meta.Key)) })
 			require.NoError(t, config.GlobalConfig.LoadFromDB(map[string]string{request_plugin_setting.InstancesOption: `[{"id":"r46-ingress","name":"R46","plugin":"r46-ingress","enabled":true,"global":true}]`}))
-			t.Cleanup(func() { assert.NoError(t, config.GlobalConfig.LoadFromDB(map[string]string{request_plugin_setting.InstancesOption: "[]"})) })
+			t.Cleanup(func() {
+				assert.NoError(t, config.GlobalConfig.LoadFromDB(map[string]string{request_plugin_setting.InstancesOption: "[]"}))
+			})
 			result := fixture.request(t, !adding)
 			require.Equal(t, http.StatusOK, result.Code, result.Body.String())
 			require.Len(t, fixture.calls, 1)
@@ -236,7 +238,9 @@ func TestResponsesEncryptedResumeDuplicateInputUsesEffectiveValue(t *testing.T) 
 			require.NoError(t, fixture.db.Model(&model.Ability{}).Where("channel_id = ?", fixture.channels[1].Id).Update("priority", int64(100)).Error)
 			require.NoError(t, model.ReloadChannelCache(t.Context()))
 			first, last, target := responsesEncryptedResumeInput, responsesEncryptedResumePlainInput, 1
-			if lastEncrypted { first, last, target = last, first, 0 }
+			if lastEncrypted {
+				first, last, target = last, first, 0
+			}
 			session, err := common.Marshal(fixture.session)
 			require.NoError(t, err)
 			body := fmt.Sprintf(`{"model":"gpt-r46-resume","prompt_cache_key":%s,"input":%s,"input":%s}`, session, first, last)
@@ -314,35 +318,37 @@ func TestResponsesEncryptedResumeDuplicateInputUsesEffectiveValue(t *testing.T) 
 func TestResponsesEncryptedResumePlainIngressKeepsSelectedRoute(t *testing.T) {
 	for _, scopeChange := range []bool{false, true} {
 		t.Run(fmt.Sprintf("scope_change=%t", scopeChange), func(t *testing.T) {
-	fixture := newResponsesEncryptedResumeFixture(t, false, 1, false)
-	order, err := model.GetModelKeyRouteOrder("gpt-r46-resume", "default")
-	require.NoError(t, err)
-	entryIDs := []int64{fixture.channels[0].KeyEntryIDs[0], fixture.channels[1].KeyEntryIDs[0]}
-	for _, candidate := range order.Items {
-		if !slices.Contains(entryIDs, candidate.EntryID) {
-			entryIDs = append(entryIDs, candidate.EntryID)
-		}
-	}
-	_, err = model.SaveModelKeyRouteOrder("gpt-r46-resume", "default", order.Revision, entryIDs)
-	require.NoError(t, err)
-	path := "/instructions"
-	if scopeChange {
-		path = "/prompt_cache_key"
-	}
-	plugin, err := jsplugin.DefaultRegistry.Register(fmt.Sprintf(`export const meta = {apiVersion:1,key:"r46-plain-ingress",name:"R46",version:"1.0.0",author:{name:"Test"}};
+			fixture := newResponsesEncryptedResumeFixture(t, false, 1, false)
+			order, err := model.GetModelKeyRouteOrder("gpt-r46-resume", "default")
+			require.NoError(t, err)
+			entryIDs := []int64{fixture.channels[0].KeyEntryIDs[0], fixture.channels[1].KeyEntryIDs[0]}
+			for _, candidate := range order.Items {
+				if !slices.Contains(entryIDs, candidate.EntryID) {
+					entryIDs = append(entryIDs, candidate.EntryID)
+				}
+			}
+			_, err = model.SaveModelKeyRouteOrder("gpt-r46-resume", "default", order.Revision, entryIDs)
+			require.NoError(t, err)
+			path := "/instructions"
+			if scopeChange {
+				path = "/prompt_cache_key"
+			}
+			plugin, err := jsplugin.DefaultRegistry.Register(fmt.Sprintf(`export const meta = {apiVersion:1,key:"r46-plain-ingress",name:"R46",version:"1.0.0",author:{name:"Test"}};
 export function ingress() { return {action:"continue",effects:[{type:"json.patch",ops:[{op:"add",path:%q,value:"redacted"}]}]}; }`, path), jsplugin.Options{})
-	require.NoError(t, err)
-	t.Cleanup(func() { assert.NoError(t, jsplugin.DefaultRegistry.Unregister(plugin.Meta.Key)) })
-	require.NoError(t, config.GlobalConfig.LoadFromDB(map[string]string{request_plugin_setting.InstancesOption: `[{"id":"r46-plain-ingress","name":"R46","plugin":"r46-plain-ingress","enabled":true,"global":true}]`}))
-	t.Cleanup(func() { assert.NoError(t, config.GlobalConfig.LoadFromDB(map[string]string{request_plugin_setting.InstancesOption: "[]"})) })
-	result := fixture.request(t, false)
-	require.Equal(t, http.StatusOK, result.Code, result.Body.String())
-	require.Len(t, fixture.calls, 1)
-	call := <-fixture.calls
-	assert.Equal(t, 0, call.channel, "an unsent distribution selection remains the saved first route")
-	assert.Equal(t, "Bearer r46-A1", call.authorization)
-	assert.JSONEq(t, `"begin"`, string(call.input))
-	fixture.assertAccounting(t, 1)
+			require.NoError(t, err)
+			t.Cleanup(func() { assert.NoError(t, jsplugin.DefaultRegistry.Unregister(plugin.Meta.Key)) })
+			require.NoError(t, config.GlobalConfig.LoadFromDB(map[string]string{request_plugin_setting.InstancesOption: `[{"id":"r46-plain-ingress","name":"R46","plugin":"r46-plain-ingress","enabled":true,"global":true}]`}))
+			t.Cleanup(func() {
+				assert.NoError(t, config.GlobalConfig.LoadFromDB(map[string]string{request_plugin_setting.InstancesOption: "[]"}))
+			})
+			result := fixture.request(t, false)
+			require.Equal(t, http.StatusOK, result.Code, result.Body.String())
+			require.Len(t, fixture.calls, 1)
+			call := <-fixture.calls
+			assert.Equal(t, 0, call.channel, "an unsent distribution selection remains the saved first route")
+			assert.Equal(t, "Bearer r46-A1", call.authorization)
+			assert.JSONEq(t, `"begin"`, string(call.input))
+			fixture.assertAccounting(t, 1)
 		})
 	}
 }

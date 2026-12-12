@@ -27,6 +27,8 @@ const responsesAffinityContextKey = "responses_encrypted_affinity"
 // Ciphertext belongs to a channel and stable allocation, not to a polling
 // position. Ordinary requests retain the existing saved-route/affinity order.
 type responsesAffinityState struct {
+	bodyStorage      common.BodyStorage
+	modelName        string
 	scope            string
 	ttl              int
 	group            string
@@ -41,6 +43,7 @@ type responsesAffinityState struct {
 	recoveryAllowed  bool
 	dropped          bool
 	produced         bool
+	worked           bool
 	persistAttempted bool
 	ordinaryRefusal  bool
 }
@@ -58,8 +61,7 @@ func prepareResponsesAffinity(c *gin.Context, modelName, group string) *response
 	if c == nil {
 		return nil
 	}
-	if value, exists := c.Get(responsesAffinityContextKey); exists {
-		state, _ := value.(*responsesAffinityState)
+	if state := responsesAffinity(c); state != nil {
 		return state
 	}
 	c.Set(responsesAffinityContextKey, (*responsesAffinityState)(nil))
@@ -71,12 +73,22 @@ func prepareResponsesAffinity(c *gin.Context, modelName, group string) *response
 	if err != nil {
 		return nil
 	}
-	fields, err := common.ReadBodyJSONFields(storage, "input")
+	raw, err := storage.Bytes()
 	if err != nil {
 		return nil
 	}
-	state := &responsesAffinityState{group: group}
-	fields[0].ForEach(func(_, item ojson.Result) bool {
+	state := &responsesAffinityState{group: group, modelName: modelName, bodyStorage: storage}
+	var input ojson.Result
+	// Typed request decoding honors the final duplicate member. Iterate the
+	// object once with the same case-insensitive field matching and final-member
+	// rule instead of routing on a first-match path.
+	ojson.ParseBytes(raw).ForEach(func(key, value ojson.Result) bool {
+		if strings.EqualFold(key.String(), "input") {
+			input = value
+		}
+		return true
+	})
+	input.ForEach(func(_, item ojson.Result) bool {
 		state.encrypted = state.encrypted || responsesEncryptedItem(item)
 		return !state.encrypted
 	})
@@ -115,6 +127,59 @@ func prepareResponsesAffinity(c *gin.Context, modelName, group string) *response
 		logger.LogWarn(c, common.LogText("Responses encrypted context producer lookup unavailable"))
 	}
 	return state
+}
+
+// RefreshResponsesEncryptedInput runs after ingress, before admission/billing.
+// It keeps an unsent selection when the effective affinity and encryption
+// decision is unchanged, and reselects when ingress changes that decision.
+func RefreshResponsesEncryptedInput(c *gin.Context, modelName, group string) bool {
+	state := responsesAffinity(c)
+	if state == nil {
+		return false
+	}
+	storage, err := common.GetBodyStorage(c)
+	if err != nil || storage == state.bodyStorage {
+		return false
+	}
+	raw, err := storage.Bytes()
+	if err != nil {
+		return false
+	}
+	var input ojson.Result
+	ojson.ParseBytes(raw).ForEach(func(key, value ojson.Result) bool {
+		if strings.EqualFold(key.String(), "input") {
+			input = value
+		}
+		return true
+	})
+	containsEncryptedContext := false
+	input.ForEach(func(_, item ojson.Result) bool {
+		containsEncryptedContext = containsEncryptedContext || responsesEncryptedItem(item)
+		return !containsEncryptedContext
+	})
+	scope := ""
+	meta, mode, _, matched := matchChannelAffinityRule(c, modelName, group)
+	if matched && mode != "off" && len(meta.CacheKey) <= 8192 {
+		encoded, marshalErr := common.Marshal([]any{c.GetInt("id"), meta.ProducerScope})
+		if marshalErr == nil {
+			scope = hex.EncodeToString(common.Sha256Raw(encoded))
+		}
+	}
+	if containsEncryptedContext == state.encrypted && scope == state.scope &&
+		modelName == state.modelName && group == state.group {
+		// The distributed channel/Key has not become unsafe for these bytes.
+		// Ingress can still redact text or add instructions; its unsent route
+		// selection remains the saved first candidate.
+		state.bodyStorage = storage
+		return false
+	}
+	c.Set(responsesAffinityContextKey, (*responsesAffinityState)(nil))
+	policy := RequestPolicy(c)
+	policy.EncryptedContextChannelIDs = nil
+	policy.KeyRouteEntryID = 0
+	c.Set("channel_capacity_fixed_key", false)
+	prepareResponsesAffinity(c, modelName, group)
+	return true
 }
 
 func responsesEncryptedItem(item ojson.Result) bool {
@@ -247,6 +312,15 @@ func ResponsesAffinityKeyEntryID(c *gin.Context, channelID int) int64 {
 		return 0
 	}
 	return state.producer.KeyEntryID
+}
+
+// ResponsesEncryptedConnectionMustReconnect prevents a socket retained from a
+// previous turn from bypassing a newly restored producer or its availability.
+func ResponsesEncryptedConnectionMustReconnect(c *gin.Context, modelName, group string, channelID int, keyEntryID int64) bool {
+	state := prepareResponsesAffinity(c, modelName, group)
+	if state == nil || !state.encrypted || state.dropped || state.producer == nil { return false }
+	if !state.unavailable { _, _ = ResponsesAffinityChannel(c, &model.Channel{Id: state.producer.ChannelID}, modelName) }
+	return state.unavailable || state.producer.ChannelID != channelID || state.producer.KeyEntryID != keyEntryID
 }
 
 // RememberResponsesEncryptedSelection also protects pre-upgrade conversations:
@@ -389,11 +463,19 @@ func ResponsesEncryptedContextDropped(c *gin.Context) bool {
 	return state != nil && state.dropped
 }
 
+// MarkResponsesEncryptedWork records billable output on an error response so
+// the special encrypted-context retry cannot replay work already done upstream.
+func MarkResponsesEncryptedWork(c *gin.Context) {
+	if state := responsesAffinity(c); state != nil {
+		state.worked = true
+	}
+}
+
 // PrepareResponsesEncryptedContext runs after exact admission, before billing
 // and dispatch. A capacity, budget or setup fallback must never forward opaque
 // input to a different credential, even for a pre-upgrade conversation.
 func PrepareResponsesEncryptedContext(c *gin.Context, info *relaycommon.RelayInfo) *types.NewAPIError {
-	state := responsesAffinity(c)
+	state := prepareResponsesAffinity(c, info.OriginModelName, info.TokenGroup)
 	if state == nil {
 		return nil
 	}
@@ -438,7 +520,7 @@ func RetryResponsesEncryptedContext(c *gin.Context, info *relaycommon.RelayInfo,
 		state.ordinaryRefusal = !IsResponsesEncryptedContentError(apiErr) &&
 			(apiErr.StatusCode == http.StatusBadRequest || hasStatus && received == http.StatusBadRequest)
 	}
-	if !responsesRecoveryAllowed(c, state, remaining) || state.ordinaryRefusal ||
+	if !responsesRecoveryAllowed(c, state, remaining) || state.ordinaryRefusal || state.worked ||
 		!IsResponsesEncryptedContentError(apiErr) && !(retryAllowed && IsChannelFailure(apiErr)) {
 		return false, nil
 	}
@@ -475,11 +557,18 @@ func dropResponsesEncryptedContext(c *gin.Context, info *relaycommon.RelayInfo) 
 			continue
 		}
 		changed = true
+		kind := ""
+		parsed.ForEach(func(key, value ojson.Result) bool {
+			if key.String() == "type" {
+				kind = value.String()
+			}
+			return true
+		})
 		doc := ojson.NewDoc(slices.Clone(item))
 		if err := relaycommon.DeleteJSONMember(doc, "encrypted_content"); err != nil {
 			return types.NewError(errors.New("invalid Responses encrypted input"), types.ErrorCodeInvalidRequest, types.ErrOptionWithSkipRetry())
 		}
-		if parsed.Get("type").String() == "reasoning" {
+		if kind == "reasoning" {
 			if len(parsed.Get("summary").Array()) == 0 && len(parsed.Get("content").Array()) == 0 {
 				continue // Omit opaque-only reasoning, not an invalid empty shell.
 			}
@@ -515,6 +604,18 @@ func dropResponsesEncryptedContext(c *gin.Context, info *relaycommon.RelayInfo) 
 	// Stage both representations before changing either. Failure leaves the
 	// original DTO/storage valid; passthrough retains all other JSON fields.
 	doc := ojson.NewDoc(slices.Clone(raw))
+	var inputAliases []string
+	doc.Get("@this").ForEach(func(key, _ ojson.Result) bool {
+		if strings.EqualFold(key.String(), "input") {
+			inputAliases = append(inputAliases, key.String())
+		}
+		return true
+	})
+	for _, key := range inputAliases {
+		if err := relaycommon.DeleteJSONMember(doc, ojson.Escape(key)); err != nil {
+			return types.NewError(errors.New("invalid Responses encrypted input"), types.ErrorCodeInvalidRequest, types.ErrOptionWithSkipRetry())
+		}
+	}
 	if err := relaycommon.SetJSONMember(doc, "", "input", common.RawMessage(input)); err != nil {
 		return types.NewError(err, types.ErrorCodeInvalidRequest, types.ErrOptionWithSkipRetry())
 	}
