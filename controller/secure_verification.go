@@ -185,7 +185,7 @@ func writeSecurityProof(c *gin.Context, userID int, proof *service.SecurityProof
 		params["provider"] = provider
 	}
 	if c.GetBool("use_access_token") {
-		params["token_ref"] = c.GetString("access_token_ref")
+		params["token_ref"] = model.NewAuditTokenReference(c.GetString("access_token_ref"))
 	}
 	// The proof must not leave the server until its secret-free audit is
 	// durable. Use the existing bounded outbox rather than an actor lookup

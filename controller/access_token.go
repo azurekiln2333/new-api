@@ -181,7 +181,7 @@ func CreateAccessToken(c *gin.Context) {
 		"name":       token.Name,
 		"scopes":     scopes,
 		"expires_at": token.ExpiresAt,
-		"token_ref":  token.TokenHash,
+		"token_ref":  model.NewAuditTokenReference(token.TokenHash),
 	})
 	common.ApiSuccess(c, gin.H{"token": raw, "item": newAccessTokenItem(token)})
 }
@@ -257,7 +257,7 @@ func UpdateAccessToken(c *gin.Context) {
 		"name":            token.Name,
 		"scopes":          scopes,
 		"previous_scopes": previous.GetScopes(),
-		"token_ref":       token.TokenHash,
+		"token_ref":       model.NewAuditTokenReference(token.TokenHash),
 	})
 	common.ApiSuccess(c, newAccessTokenItem(token))
 }
@@ -299,7 +299,7 @@ func DeleteAccessToken(c *gin.Context) {
 		writeSecurityOperationError(c, err)
 		return
 	}
-	recordUserSecurityAudit(c, identity.UserID, "access_token.revoke", map[string]any{"token_id": token.Id, "name": token.Name, "token_ref": token.TokenHash})
+	recordUserSecurityAudit(c, identity.UserID, "access_token.revoke", map[string]any{"token_id": token.Id, "name": token.Name, "token_ref": model.NewAuditTokenReference(token.TokenHash)})
 	common.ApiSuccess(c, nil)
 }
 
@@ -337,7 +337,7 @@ func RevokeLegacyAccessToken(c *gin.Context) {
 		return
 	}
 	if ref != "" {
-		recordUserSecurityAudit(c, identity.UserID, "access_token.revoke", map[string]any{"legacy": true, "token_ref": ref})
+		recordUserSecurityAudit(c, identity.UserID, "access_token.revoke", map[string]any{"legacy": true, "token_ref": model.NewAuditTokenReference(ref)})
 	}
 	common.ApiSuccess(c, nil)
 }

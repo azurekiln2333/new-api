@@ -855,20 +855,27 @@ func TestAuditSecretMaskingInline(t *testing.T) {
 func TestAuditSecretMaskingPreservesReferencesAndRoutes(t *testing.T) {
 	const secret = "ordinary-looking-live-credential"
 	const rawToken = "pat_live_abcdefghijklmnopqrstuvwxyz0123456789"
+	const rawHexKey = "ac4d79ef820a6b15d367c8f0e5b9412adc6f8731e09ba5c2f468d07e3ab5916c"
 	const errorCode = "SECURITY_PROOF_REQUIRED"
 	for _, test := range []struct {
 		name, ref, wantRef, route string
+		trusted                  bool
 	}{
-		{"fingerprint", AccessTokenFingerprint(rawToken), AccessTokenFingerprint(rawToken), "/api/token/:id"},
-		{"rotation route", AccessTokenFingerprint(rawToken), AccessTokenFingerprint(rawToken), "/api/token/:id/key/rotate"},
-		{"plugin route", AccessTokenFingerprint(rawToken), AccessTokenFingerprint(rawToken), "/api/task-plugins/:key/versions/:version"},
-		{"usable reference", rawToken, auditSecretMask, "/api/token/:id"},
-		{"bare reference", secret, auditSecretMask, "/api/token/:id"},
+		{"fingerprint", AccessTokenFingerprint(rawToken), AccessTokenFingerprint(rawToken), "/api/token/:id", true},
+		{"rotation route", AccessTokenFingerprint(rawToken), AccessTokenFingerprint(rawToken), "/api/token/:id/key/rotate", true},
+		{"plugin route", AccessTokenFingerprint(rawToken), AccessTokenFingerprint(rawToken), "/api/task-plugins/:key/versions/:version", true},
+		{"usable reference", rawToken, auditSecretMask, "/api/token/:id", false},
+		{"bare reference", secret, auditSecretMask, "/api/token/:id", false},
+		{"64hex credential", rawHexKey, auditSecretMask, "/api/token/:id", false},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			for _, encoded := range []bool{false, true} {
+				var reference any = test.ref
+				if test.trusted {
+					reference = NewAuditTokenReference(test.ref)
+				}
 				params := AuditFields{
-					"token_ref":           test.ref,
+					"token_ref":           reference,
 					"token_id":            37,
 					"code":                errorCode,
 					"security_error_code": errorCode,
@@ -876,24 +883,33 @@ func TestAuditSecretMaskingPreservesReferencesAndRoutes(t *testing.T) {
 					"route":               test.route,
 					"password":            secret,
 					"verification_code":   "739251",
-					"nested":              map[string]string{"token_ref": test.ref},
+					"nested":              map[string]string{"token_ref": rawHexKey},
+					"nested_raw":          json.RawMessage(fmt.Sprintf(`{"token_ref":%q}`, rawHexKey)),
+					"echo":                rawHexKey,
 				}
 				if encoded {
 					raw, err := common.Marshal(params)
 					require.NoError(t, err)
 					require.NoError(t, common.Unmarshal(raw, &params))
 				}
-				draft := AuditEventDraft{
+				entry := AuditLog{
 					EventId: "reference-masking", TokenRef: test.ref, Route: test.route + "?token=" + secret,
 					Content: "token_ref=" + test.ref + " code=" + errorCode + " " + test.route,
-					Other: &AuditOther{
+					Other: AuditOther{
 						Op:        &AuditOperation{Params: params},
 						AuditInfo: &AuditRequestInfo{Route: test.route, Path: test.route},
 					},
 				}
+				if test.trusted {
+					trustAuditSnapshotReference(&entry)
+				}
+				draft := AuditEventDraft{EventId: entry.EventId, TokenRef: entry.TokenRef, Route: entry.Route, Content: entry.Content, Other: &entry.Other}
 				redactAuditDraftSecrets(&draft)
-				require.NotNil(t, draft.Other)
-				entry := AuditLog{TokenRef: draft.TokenRef, Route: draft.Route, Content: draft.Content, Other: *draft.Other}
+				require.NoError(t, draft.encodeMetadata())
+				var envelope auditOutboxMetadata
+				require.NoError(t, common.UnmarshalJsonStr(draft.ParamsJson, &envelope))
+				require.NotNil(t, envelope.Other)
+				entry = AuditLog{EventId: draft.EventId, TokenRef: draft.TokenRef, Route: draft.Route, Content: draft.Content, Other: *envelope.Other}
 				RedactAuditSecrets(&entry)
 				RedactAuditSecrets(&entry)
 				assert.Equal(t, test.wantRef, entry.TokenRef)
@@ -901,19 +917,55 @@ func TestAuditSecretMaskingPreservesReferencesAndRoutes(t *testing.T) {
 				require.NotNil(t, entry.Other.AuditInfo)
 				assert.Equal(t, test.route, entry.Other.AuditInfo.Route)
 				assert.Equal(t, test.route, entry.Other.AuditInfo.Path)
-				assert.Equal(t, "token_ref="+test.wantRef+" code="+errorCode+" "+test.route, entry.Content)
+				assert.Equal(t, "token_ref=*** code="+errorCode+" "+test.route, entry.Content, "free text is not a trusted reference slot")
 				require.NotNil(t, entry.Other.Op)
 				raw, err := common.Marshal(entry.Other.Op.Params)
 				require.NoError(t, err)
-				assert.JSONEq(t, fmt.Sprintf(`{"token_ref":%q,"token_id":37,"code":%q,"security_error_code":%q,"failure_reason":"scope_denied","route":%q,"password":"***","verification_code":"***","nested":{"token_ref":%q}}`, test.wantRef, errorCode, errorCode, test.route, test.wantRef), string(raw))
+				assert.JSONEq(t, fmt.Sprintf(`{"token_ref":%q,"token_id":37,"code":%q,"security_error_code":%q,"failure_reason":"scope_denied","route":%q,"password":"***","verification_code":"***","nested":{"token_ref":"***"},"nested_raw":{"token_ref":"***"},"echo":"***"}`, test.wantRef, errorCode, errorCode, test.route), string(raw))
 				stored, err := common.Marshal(entry)
 				require.NoError(t, err)
 				assert.NotContains(t, string(stored), secret)
 				assert.NotContains(t, string(stored), rawToken)
+				assert.NotContains(t, string(stored), rawHexKey)
 				assert.NotContains(t, string(stored), "739251")
 			}
 		})
 	}
+}
+
+func TestAuditTokenReferenceProofCannotAuthorizeOtherFields(t *testing.T) {
+	const rawHexKey = "ac4d79ef820a6b15d367c8f0e5b9412adc6f8731e09ba5c2f468d07e3ab5916c"
+	ref := AccessTokenFingerprint("source-PAT")
+	original := AuditLog{EventId: "proof-source", TokenRef: ref, Other: AuditOther{Op: &AuditOperation{Params: AuditFields{"token_ref": NewAuditTokenReference(ref)}}}}
+	trustAuditSnapshotReference(&original)
+	RedactAuditSecrets(&original)
+	require.NotNil(t, original.Other.ReferenceProof)
+	for _, test := range []struct {
+		name, event, value string
+	}{
+		{"other event", "proof-other", ref},
+		{"substituted credential", "proof-source", rawHexKey},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			entry := AuditLog{EventId: test.event, TokenRef: test.value, Content: test.value, Other: AuditOther{
+				ReferenceProof: original.Other.ReferenceProof,
+				Op: &AuditOperation{Params: AuditFields{
+					"token_ref": test.value,
+					"nested":    map[string]any{"token_ref": test.value, "trusted": true},
+				}},
+			}}
+			RedactAuditSecrets(&entry)
+			raw, err := common.Marshal(entry)
+			require.NoError(t, err)
+			assert.NotContains(t, string(raw), test.value)
+			assert.Nil(t, entry.Other.ReferenceProof)
+		})
+	}
+	conflicting := original
+	conflicting.Other.Op = &AuditOperation{Params: AuditFields{"token_ref": ref, "api_key": ref}}
+	RedactAuditSecrets(&conflicting)
+	assert.Equal(t, auditSecretMask, conflicting.TokenRef, "a known credential cannot be restored through a proof")
+	assert.Equal(t, auditSecretMask, conflicting.Other.Op.Params["token_ref"])
 }
 
 // TestAuditSecretMaskingDoesNotMutateCaller guards the shared-metadata contract:
