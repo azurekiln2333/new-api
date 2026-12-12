@@ -593,6 +593,7 @@ func TestPassthroughHandlersPreserveWireAndRetryIsolation(t *testing.T) {
 						origin = "M"
                         wantBody = strings.Replace(tc.body, `"m"`, `"M"`, 1)
 						common.SetContextKey(c, constant.ContextKeyRequestedModel, "m")
+						common.SetContextKey(c, constant.ContextKeyCanonicalModel, "M")
 					}
 					common.SetContextKey(c, constant.ContextKeyOriginalModel, origin)
 					channel := &model.Channel{Type: tc.channelType, Status: common.ChannelStatusEnabled, Key: "upstream-key", Models: origin, Group: "default"}
