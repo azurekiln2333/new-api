@@ -221,7 +221,7 @@ func TestInterceptionSourceAndMatchedCategoryFilters(t *testing.T) {
 	}
 
 	page, err := QueryInterceptionLog(t.Context(), InterceptionQuery{
-		ViewerRole: common.RoleAdminUser, Now: now, Source: "request-filter", Category: "policy-a",
+		ViewerRole: common.RoleAdminUser, Now: now, Source: "BLOCKED-WORDS-V1", Category: "policy-a",
 	})
 	require.NoError(t, err)
 	require.Len(t, page.Items, 1)
