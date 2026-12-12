@@ -627,6 +627,19 @@ jobs:
         run: |
           go test -race -p 1 -count=1 -v ./model ./service -run '^TestAccount(StoreDatabaseMatrix|Data|ManagementView|Usage)'
 
+      - name: Verify account pool refresh and selection on SQLite, MySQL and PostgreSQL
+        if: ${{ !cancelled() && steps.integration_checkout.outcome == 'success' && steps.integration_setup_go.outcome == 'success' }}
+        env:
+          CGO_ENABLED: '1'
+        run: |
+          : "${TEST_MYSQL_DSN:?Required account pool MySQL fixture DSN is missing}"
+          : "${TEST_POSTGRES_DSN:?Required account pool PostgreSQL fixture DSN is missing}"
+          : "${TEST_REDIS_ADDR:?Required account pool real Redis fixture address is missing}"
+          for DIALECT in sqlite mysql postgres; do
+            TEST_TASK_DB_DIALECT=$DIALECT go test -p 1 -count=1 -v ./service -run '^TestAccountPool'
+          done
+          TEST_TASK_DB_DIALECT=sqlite go test -race -p 1 -count=1 -v ./service -run '^TestAccountPool'
+
       - name: Verify CPA credentials on SQLite, MySQL and PostgreSQL
         if: ${{ !cancelled() && steps.integration_checkout.outcome == 'success' && steps.integration_setup_go.outcome == 'success' }}
         shell: bash
@@ -1251,7 +1264,7 @@ jobs:
           CGO_ENABLED: '1'
         run: go test -race -p 1 -count=1 ./common ./model ./service ./controller -run 'TestInitUserSessionSettings|TestUserSessionGrowthCounts|TestListActiveUserSessions|TestCreateLoginSession|TestLoginSessionCreateRefreshAndRevoke|TestIndependentRedis.*Session|TestIndependentRedisAuthVersion|TestUserAuthVersionInvalidatesExistingSession|TestSecurityLoginSession|TestSecurityLoginPasskeyConcurrentCompletion|TestRefreshAuth'
 
-      - name: Verify sensitive-action proof and security audit on SQLite, MySQL and PostgreSQL
+      - name: Verify sensitive-action proof and durable audit on SQLite, MySQL and PostgreSQL
         if: ${{ !cancelled() && steps.integration_checkout.outcome == 'success' && steps.integration_setup_go.outcome == 'success' && (needs.scope.outputs.db_full == 'true' || contains(needs.scope.outputs.db_packages, './controller') || contains(needs.scope.outputs.db_packages, './model')) }}
         run: |
           : "${TEST_MYSQL_DSN:?Required security audit MySQL fixture DSN is missing}"

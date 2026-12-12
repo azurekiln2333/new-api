@@ -74,11 +74,13 @@ var consoleForwardStreamingRoutes = map[string]struct{}{
 // a proven pre-send failure returns 503 rather than moving their state to a
 // worker. Keys are "METHOD /path/pattern" with ":" marking a dynamic segment.
 var consoleForwardProcessLocalRoutes = map[string]struct{}{
-	http.MethodPost + " /api/channel/:id/fingerprint/preview":     {},
-	http.MethodPost + " /api/channel/:id/fingerprint":             {},
-	http.MethodGet + " /api/channel/:id/fingerprint/:job":         {},
-	http.MethodPost + " /api/channel/:id/fingerprint/:job/cancel": {},
-	http.MethodPost + " /api/channel/:id/fingerprint/:job/retry":  {},
+	http.MethodPost + " /api/channel/:id/fingerprint/preview":         {},
+	http.MethodGet + " /api/channel/:id/fingerprint/preview/:preview": {},
+	http.MethodPost + " /api/channel/:id/fingerprint/reply":           {},
+	http.MethodPost + " /api/channel/:id/fingerprint":                 {},
+	http.MethodGet + " /api/channel/:id/fingerprint/:job":             {},
+	http.MethodPost + " /api/channel/:id/fingerprint/:job/cancel":     {},
+	http.MethodPost + " /api/channel/:id/fingerprint/:job/retry":      {},
 	// Preview/apply share this POST with get_key_status and other actions.
 	// Keep all actions master-affine even when the master is down, without
 	// parsing or buffering the request body.
