@@ -1,13 +1,16 @@
 import {
   act,
-  createEvent,
   fireEvent,
   render,
   renderHook,
   screen,
 } from '@testing-library/react'
 import i18next, { createInstance } from 'i18next'
-import type { AnchorHTMLAttributes, ReactNode } from 'react'
+import {
+  createRef,
+  type AnchorHTMLAttributes,
+  type ReactNode,
+} from 'react'
 import { I18nextProvider } from 'react-i18next'
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 
@@ -20,7 +23,7 @@ import zhTW from '@/i18n/locales/zh-TW.json'
 import zhCN from '@/i18n/locales/zh.json'
 
 import { Home } from '..'
-import { GlazeCanvas } from '../components/glaze-canvas'
+import KilnEffects from '../components/kiln-effects'
 import { SiteAge } from '../components/site-age'
 import { useHomeMotion } from '../hooks/use-home-motion'
 import { getSiteAgeParts } from '../lib/site-age'
@@ -32,6 +35,8 @@ const state = vi.hoisted(() => ({
   authenticated: false,
   siteStartedAt: 1_700_000_000,
   footerHtml: '',
+  systemName: 'Kiln Test Site',
+  legalLinks: false,
 }))
 
 vi.mock('@tanstack/react-router', () => ({
@@ -57,12 +62,19 @@ vi.mock('@/stores/auth-store', () => ({
   }),
 }))
 vi.mock('@/hooks/use-status', () => ({
-  useStatus: () => ({ status: { docs_link: 'https://docs.example.test' } }),
+  useStatus: () => ({
+    status: {
+      docs_link: 'https://docs.example.test',
+      user_agreement_enabled: state.legalLinks,
+      privacy_policy_enabled: state.legalLinks,
+    },
+  }),
 }))
 vi.mock('@/hooks/use-system-config', () => ({
   useSystemConfig: () => ({
     siteStartedAt: state.siteStartedAt,
     footerHtml: state.footerHtml,
+    systemName: state.systemName,
     demoSiteEnabled: false,
   }),
 }))
@@ -82,6 +94,8 @@ beforeEach(async () => {
     authenticated: false,
     siteStartedAt: 1_700_000_000,
     footerHtml: '',
+    systemName: 'Kiln Test Site',
+    legalLinks: false,
   })
   await i18next.init({
     lng: 'en',
@@ -208,6 +222,31 @@ describe('kiln homepage', () => {
       expect(screen.queryByRole('timer')).not.toBeInTheDocument()
     }
   )
+
+  test('the homepage groups site copyright, legal links and protected attribution beside the site age', () => {
+    state.systemName = 'AzureKilnAPI'
+    state.legalLinks = true
+    render(<Home />)
+
+    const footer = screen.getByRole('contentinfo')
+    const attribution = screen.getByRole('link', { name: 'New API' })
+    const copyright = attribution.closest('[data-slot="footer-copyright"]')
+    expect(copyright).not.toBeNull()
+    expect(copyright).toHaveTextContent('AzureKilnAPI. All rights reserved.')
+    expect(copyright).toHaveTextContent(
+      'New API. All rights reserved. Designed and developed by the project contributors.'
+    )
+    expect(copyright).toContainElement(
+      screen.getByRole('link', { name: 'User Agreement' })
+    )
+    expect(copyright).toContainElement(
+      screen.getByRole('link', { name: 'Privacy Policy' })
+    )
+    const timer = screen.getByRole('timer', { name: 'Site age' })
+    expect(footer).toContainElement(timer)
+    expect(copyright).not.toContainElement(timer)
+    expect(copyright?.parentElement).toContainElement(timer)
+  })
 
   test('signed-in visitors enter the existing dashboard', () => {
     state.authenticated = true
@@ -396,6 +435,154 @@ describe('site age', () => {
   )
 })
 
+function renderKilnEffects(pointer = true, available = true) {
+  const frames = new Map<number, FrameRequestCallback>()
+  let frameId = 0
+  let now = 0
+  vi.spyOn(performance, 'now').mockImplementation(() => now)
+  vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => {
+    frames.set(++frameId, callback)
+    return frameId
+  })
+  vi.stubGlobal('cancelAnimationFrame', (id: number) => frames.delete(id))
+  const gl = {
+    createShader: () => ({}),
+    shaderSource: vi.fn(),
+    compileShader: vi.fn(),
+    getShaderParameter: () => true,
+    deleteShader: vi.fn(),
+    createProgram: () => ({}),
+    createBuffer: () => ({}),
+    attachShader: vi.fn(),
+    linkProgram: vi.fn(),
+    getProgramParameter: () => true,
+    useProgram: vi.fn(),
+    bindBuffer: vi.fn(),
+    bufferData: vi.fn(),
+    getAttribLocation: () => 0,
+    enableVertexAttribArray: vi.fn(),
+    vertexAttribPointer: vi.fn(),
+    getUniformLocation: () => ({}),
+    uniform1f: vi.fn(),
+    uniform2f: vi.fn(),
+    uniform3f: vi.fn(),
+    viewport: vi.fn(),
+    isContextLost: () => false,
+    drawArrays: vi.fn(),
+    deleteBuffer: vi.fn(),
+    deleteProgram: vi.fn(),
+  }
+  const getContext = vi
+    .spyOn(HTMLCanvasElement.prototype, 'getContext')
+    .mockReturnValue(available ? (gl as unknown as WebGLRenderingContext) : null)
+  const intersections: IntersectionObserverCallback[] = []
+  const resizes: ResizeObserverCallback[] = []
+  vi.stubGlobal(
+    'IntersectionObserver',
+    class {
+      constructor(callback: IntersectionObserverCallback) {
+        intersections.push(callback)
+      }
+      observe() {}
+      disconnect() {}
+    }
+  )
+  vi.stubGlobal(
+    'ResizeObserver',
+    class {
+      constructor(callback: ResizeObserverCallback) {
+        resizes.push(callback)
+      }
+      observe() {}
+      disconnect() {}
+    }
+  )
+  const heroRef = createRef<HTMLElement>()
+  const temperatureRef = createRef<HTMLSpanElement>()
+  const gaugeRef = createRef<HTMLSpanElement>()
+  const stateRef = createRef<HTMLDivElement>()
+  const view = render(
+    <section ref={heroRef}>
+      <span ref={temperatureRef}>1180</span>
+      <div role='meter' aria-label='Kiln temperature' aria-valuenow={1180}>
+        <span ref={gaugeRef} />
+      </div>
+      <div ref={stateRef}>Kiln steady · READY</div>
+      <a href='/pricing'>View models</a>
+      <button type='button'>Action</button>
+      <KilnEffects
+        heroRef={heroRef}
+        pointer={pointer}
+        temperatureRef={temperatureRef}
+        gaugeRef={gaugeRef}
+        stateRef={stateRef}
+      />
+    </section>
+  )
+  const hero = heroRef.current
+  const canvas = view.container.querySelector('canvas')
+  if (!hero || !canvas) throw new Error('Kiln fixture was not rendered')
+  let height = 740
+  Object.defineProperties(canvas, {
+    clientWidth: { get: () => 375 },
+    clientHeight: { get: () => height },
+  })
+  vi.spyOn(hero, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 375, 740))
+  const resize = (nextHeight = height) => {
+    height = nextHeight
+    act(() => resizes[0]?.([], {} as ResizeObserver))
+  }
+  return {
+    ...view,
+    hero,
+    canvas,
+    temperature: temperatureRef.current,
+    gauge: gaugeRef.current,
+    stateElement: stateRef.current,
+    meter: screen.getByRole('meter', { name: 'Kiln temperature' }),
+    glow: () => view.container.querySelector('.kiln-click-glow'),
+    gl,
+    getContext,
+    frames,
+    resize,
+    advanceFrame(delta = 100) {
+      now += delta
+      const callbacks = [...frames.values()]
+      frames.clear()
+      act(() => callbacks.forEach((callback) => callback(now)))
+    },
+    setVisible(isIntersecting: boolean) {
+      act(() =>
+        intersections[0]?.(
+          [{ isIntersecting } as IntersectionObserverEntry],
+          {} as IntersectionObserver
+        )
+      )
+    },
+  }
+}
+
+function fireKilnPointer(
+  target: Element,
+  type: string,
+  options: PointerEventInit = {}
+) {
+  const event = new MouseEvent(type, {
+    bubbles: true,
+    cancelable: true,
+    clientX: 200,
+    clientY: 150,
+    ...options,
+  })
+  Object.defineProperties(event, {
+    pointerType: { value: options.pointerType ?? 'mouse' },
+    pointerId: { value: options.pointerId ?? 1 },
+    isPrimary: { value: options.isPrimary ?? true },
+  })
+  fireEvent(target, event)
+  return event
+}
+
 describe('homepage motion preferences', () => {
   test('touch animation follows reduced motion changes without enabling pointer effects', () => {
     let reduced = false
@@ -440,152 +627,121 @@ describe('homepage motion preferences', () => {
   test.each([true, false])(
     'WebGL available=%s warms interactively or retains the static fallback',
     (available) => {
-      const frames = new Map<number, FrameRequestCallback>()
-      let frameId = 0
-      let now = 0
-      vi.spyOn(performance, 'now').mockImplementation(() => now)
-      vi.stubGlobal(
-        'requestAnimationFrame',
-        (callback: FrameRequestCallback) => {
-          frames.set(++frameId, callback)
-          return frameId
-        }
-      )
-      vi.stubGlobal('cancelAnimationFrame', (id: number) => frames.delete(id))
-      const gl = {
-        createShader: () => ({}),
-        shaderSource: vi.fn(),
-        compileShader: vi.fn(),
-        getShaderParameter: () => true,
-        deleteShader: vi.fn(),
-        createProgram: () => ({}),
-        createBuffer: () => ({}),
-        attachShader: vi.fn(),
-        linkProgram: vi.fn(),
-        getProgramParameter: () => true,
-        useProgram: vi.fn(),
-        bindBuffer: vi.fn(),
-        bufferData: vi.fn(),
-        getAttribLocation: () => 0,
-        enableVertexAttribArray: vi.fn(),
-        vertexAttribPointer: vi.fn(),
-        getUniformLocation: () => ({}),
-        uniform1f: vi.fn(),
-        uniform2f: vi.fn(),
-        uniform3f: vi.fn(),
-        viewport: vi.fn(),
-        isContextLost: () => false,
-        drawArrays: vi.fn(),
-        deleteBuffer: vi.fn(),
-        deleteProgram: vi.fn(),
-      }
-      vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(
-        available ? (gl as unknown as WebGLRenderingContext) : null
-      )
-      const observers: { callback: IntersectionObserverCallback }[] = []
-      vi.stubGlobal(
-        'IntersectionObserver',
-        class {
-          constructor(callback: IntersectionObserverCallback) {
-            observers.push({ callback })
-          }
-          observe() {}
-          disconnect() {}
-        }
-      )
-      const hero = document.createElement('section')
-      vi.spyOn(hero, 'getBoundingClientRect').mockReturnValue({
-        x: 0,
-        y: 0,
-        left: 0,
-        top: 0,
-        width: 1000,
-        height: 800,
-        right: 1000,
-        bottom: 800,
-        toJSON: () => ({}),
-      })
-      const temperature = document.createElement('span')
-      temperature.textContent = '1180'
-      const gauge = document.createElement('span')
-      const meter = document.createElement('div')
-      meter.setAttribute('aria-valuenow', '1180')
-      meter.append(gauge)
-      const stateElement = document.createElement('div')
-      stateElement.textContent = 'Kiln steady · READY'
-      const view = render(
-        <GlazeCanvas
-          heroRef={{ current: hero }}
-          pointer
-          temperatureRef={{ current: temperature }}
-          gaugeRef={{ current: gauge }}
-          stateRef={{ current: stateElement }}
-        />
-      )
+      const fixture = renderKilnEffects(true, available)
       if (!available) {
-        expect(frames.size).toBe(0)
-        expect(temperature).toHaveTextContent('1180')
-        expect(stateElement).toHaveTextContent('Kiln steady · READY')
-        view.unmount()
+        expect(fixture.frames.size).toBe(0)
+        expect(fixture.temperature).toHaveTextContent('1180')
+        expect(fixture.stateElement).toHaveTextContent('Kiln steady · READY')
+        fixture.unmount()
         return
       }
-      const advanceFrame = () => {
-        now += 100
-        const callbacks = [...frames.values()]
-        frames.clear()
-        act(() => callbacks.forEach((callback) => callback(now)))
-      }
-      advanceFrame()
-      expect(gl.drawArrays).toHaveBeenCalled()
-      const stableTemperature = Number(temperature.textContent)
-      const move = createEvent.pointerMove(hero)
-      Object.defineProperties(move, {
-        clientX: { value: 700 },
-        clientY: { value: 450 },
-        pointerType: { value: 'mouse' },
-      })
-      fireEvent(hero, move)
-      advanceFrame()
-      expect(Number(temperature.textContent)).toBeGreaterThan(stableTemperature)
-      const click = createEvent.pointerDown(hero)
-      Object.defineProperties(click, {
-        clientX: { value: 700 },
-        clientY: { value: 450 },
-        pointerType: { value: 'mouse' },
-      })
-      fireEvent(hero, click)
-      advanceFrame()
-      expect(stateElement).toHaveTextContent('Kiln transformation · FORGING')
-      expect(Number(meter.getAttribute('aria-valuenow'))).toBeGreaterThan(1250)
-      act(() =>
-        observers[0]?.callback(
-          [{ isIntersecting: false } as IntersectionObserverEntry],
-          {} as IntersectionObserver
-        )
-      )
-      expect(frames.size).toBe(0)
-      act(() =>
-        observers[0]?.callback(
-          [{ isIntersecting: true } as IntersectionObserverEntry],
-          {} as IntersectionObserver
-        )
-      )
-      const canvas = view.container.querySelector('canvas')
-      expect(canvas).not.toBeNull()
-      if (!canvas) throw new Error('Glaze canvas was not rendered')
-      fireEvent(canvas, new Event('webglcontextlost'))
-      expect(frames.size).toBe(0)
-      expect(canvas).not.toHaveAttribute('data-ready')
-      expect(temperature).toHaveTextContent('1180')
-      expect(stateElement).toHaveTextContent('Kiln steady · READY')
-      view.unmount()
-      expect(temperature).toHaveTextContent('1180')
-      expect(gauge.style.width).toBe('')
-      expect(stateElement).toHaveTextContent('Kiln steady · READY')
-      expect(gl.deleteBuffer).toHaveBeenCalled()
-      expect(gl.deleteProgram).toHaveBeenCalled()
+      fixture.advanceFrame()
+      expect(fixture.gl.drawArrays).toHaveBeenCalled()
+      const stableTemperature = Number(fixture.temperature?.textContent)
+      fireKilnPointer(fixture.hero, 'pointermove')
+      fixture.advanceFrame()
+      expect(Number(fixture.temperature?.textContent)).toBeGreaterThan(stableTemperature)
+      fireKilnPointer(fixture.hero, 'pointerdown')
+      fixture.advanceFrame()
+      expect(fixture.stateElement).toHaveTextContent('Kiln transformation · FORGING')
+      expect(Number(fixture.meter.getAttribute('aria-valuenow'))).toBeGreaterThan(1250)
+      fixture.setVisible(false)
+      expect(fixture.frames.size).toBe(0)
+      fixture.setVisible(true)
+      fireEvent(fixture.canvas, new Event('webglcontextlost'))
+      expect(fixture.frames.size).toBe(0)
+      expect(fixture.canvas).not.toHaveAttribute('data-ready')
+      expect(fixture.temperature).toHaveTextContent('1180')
+      expect(fixture.stateElement).toHaveTextContent('Kiln steady · READY')
+      fixture.unmount()
+      expect(fixture.gauge?.style.width).toBe('')
+      expect(fixture.gl.deleteBuffer).toHaveBeenCalled()
+      expect(fixture.gl.deleteProgram).toHaveBeenCalled()
     }
   )
+
+  test.each([
+    { pointerType: 'touch', fine: false },
+    { pointerType: 'pen', fine: false },
+    { pointerType: 'touch', fine: true },
+    { pointerType: 'pen', fine: true },
+  ])('$pointerType taps within 10px ignite the glaze and glow with fine=$fine without blocking native input', (scenario) => {
+    const fixture = renderKilnEffects(scenario.fine)
+    const options = { pointerType: scenario.pointerType }
+    const down = fireKilnPointer(fixture.hero, 'pointerdown', options)
+    fixture.advanceFrame()
+    expect(fixture.glow()).not.toHaveAttribute('data-active', 'true')
+    expect(Number(fixture.meter.getAttribute('aria-valuenow'))).toBeLessThan(1250)
+    const up = fireKilnPointer(fixture.hero, 'pointerup', {
+      ...options,
+      clientX: 206,
+      clientY: 158,
+    })
+    fixture.advanceFrame()
+    expect(down.defaultPrevented).toBe(false)
+    expect(up.defaultPrevented).toBe(false)
+    expect(fixture.glow()).toHaveAttribute('data-active', 'true')
+    expect(fixture.glow()?.closest('.kiln-cursor')).toBeNull()
+    expect(fixture.stateElement).toHaveTextContent('Kiln transformation · FORGING')
+    expect(Number(fixture.meter.getAttribute('aria-valuenow'))).toBeGreaterThan(1250)
+    if (!scenario.fine) {
+      expect(fixture.container.querySelector('.kiln-cursor')).toBeNull()
+    }
+  })
+
+  test.each(['scroll', 'pen drag', 'cancel', 'link', 'button', 'secondary touch', 'long press'])(
+    '%s never ignites or blocks a native gesture',
+    (gesture) => {
+      const fixture = renderKilnEffects(false)
+      let target: Element = fixture.hero
+      if (gesture === 'link') target = screen.getByRole('link', { name: 'View models' })
+      if (gesture === 'button') target = screen.getByRole('button', { name: 'Action' })
+      const options = {
+        pointerType: gesture === 'pen drag' ? 'pen' : 'touch',
+        isPrimary: gesture !== 'secondary touch',
+      }
+      const down = fireKilnPointer(target, 'pointerdown', options)
+      let moved: MouseEvent | undefined
+      if (gesture === 'scroll' || gesture === 'pen drag') {
+        moved = fireKilnPointer(target, 'pointermove', { ...options, clientY: 139 })
+        // Moving back must not turn a scroll/drag into a tap.
+        fireKilnPointer(target, 'pointermove', options)
+      }
+      if (gesture === 'cancel') fireKilnPointer(target, 'pointercancel', options)
+      if (gesture === 'long press') fixture.advanceFrame(501)
+      const up = fireKilnPointer(target, 'pointerup', options)
+      fixture.advanceFrame()
+      expect(down.defaultPrevented).toBe(false)
+      expect(moved?.defaultPrevented ?? false).toBe(false)
+      expect(up.defaultPrevented).toBe(false)
+      expect(fixture.glow()).not.toHaveAttribute('data-active', 'true')
+      expect(Number(fixture.meter.getAttribute('aria-valuenow'))).toBeLessThan(1250)
+    }
+  )
+
+  test('canvas preserves its painted frame across unchanged resizes and synchronously repaints changed dimensions', () => {
+    const fixture = renderKilnEffects(false)
+    expect(fixture.getContext).toHaveBeenCalledWith(
+      'webgl',
+      expect.objectContaining({ preserveDrawingBuffer: true })
+    )
+    // A ready canvas has a frame before the throttled animation callback.
+    expect(fixture.gl.drawArrays).toHaveBeenCalled()
+    fixture.resize()
+    fixture.advanceFrame()
+    const width = vi.spyOn(fixture.canvas, 'width', 'set')
+    const height = vi.spyOn(fixture.canvas, 'height', 'set')
+    fixture.resize()
+    expect(width).not.toHaveBeenCalled()
+    expect(height).not.toHaveBeenCalled()
+    const degrees = fixture.meter.getAttribute('aria-valuenow')
+    fixture.gl.drawArrays.mockClear()
+    fixture.resize(840)
+    expect(width.mock.calls.length + height.mock.calls.length).toBeGreaterThan(0)
+    expect(fixture.gl.drawArrays).toHaveBeenCalledTimes(1)
+    expect(fixture.meter).toHaveAttribute('aria-valuenow', degrees)
+    expect(fixture.canvas).toHaveAttribute('data-ready', 'true')
+  })
 
   test.each([
     { reduced: true, fine: true, animate: false, pointer: false },
