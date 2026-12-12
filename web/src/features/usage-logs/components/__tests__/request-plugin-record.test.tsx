@@ -271,6 +271,81 @@ describe('request processing in the log details', () => {
   })
 })
 
+test('an administrator sees the matched words of an allowed filter hit', () => {
+  render(
+    withClient(
+      <DetailsDialog
+        log={makeLog({
+          admin_info: {
+            request_plugins: [
+              {
+                instance: 'rp_word1111',
+                name: 'Keyword filter',
+                plugin: 'request-filter',
+                stage: 'ingress',
+                action: 'continue',
+                hit_action: 'observe',
+                findings: [
+                  { rule: 'keywords', category: 'secret-word', count: 1 },
+                ],
+              },
+            ],
+          },
+        })}
+        isAdmin
+        isRoot={false}
+        open
+        onOpenChange={() => undefined}
+      />
+    )
+  )
+
+  expect(screen.getByText('Matched').parentElement).toHaveTextContent(
+    'Matchedsecret-word'
+  )
+  expect(screen.getByText('Rules').parentElement).toHaveTextContent(
+    'Ruleskeywords'
+  )
+  // The matched words are not counted a second time as a finding category.
+  expect(screen.queryByText('Findings')).toBeNull()
+})
+
+test('an administrator sees a non-keyword finding category and count', () => {
+  render(
+    withClient(
+      <DetailsDialog
+        log={makeLog({
+          admin_info: {
+            request_plugins: [
+              {
+                instance: 'rp_pii1111',
+                plugin: 'request-redact',
+                stage: 'ingress',
+                findings: [
+                  { rule: 'email', category: 'email', count: 2 },
+                  { rule: 'custom', category: 'custom', count: 1 },
+                ],
+              },
+            ],
+          },
+        })}
+        isAdmin
+        isRoot={false}
+        open
+        onOpenChange={() => undefined}
+      />
+    )
+  )
+
+  expect(screen.getByText('Findings').parentElement).toHaveTextContent(
+    'FindingsEmail address × 2, Custom rule × 1'
+  )
+  expect(screen.getByText('Rules').parentElement).toHaveTextContent(
+    'Rulesemail, custom'
+  )
+  expect(screen.queryByText('Matched')).toBeNull()
+})
+
 test.each([
   { words: 'internal use only, Project Falcon', count: 2 },
   { words: 'keywords', count: 1 },
