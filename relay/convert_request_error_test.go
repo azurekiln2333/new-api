@@ -3,7 +3,9 @@ package relay
 import (
 	"cmp"
 	"errors"
+	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -421,6 +423,115 @@ func TestImageHelperLocalFailuresAreRequestErrors(t *testing.T) {
 			assert.False(t, types.IsChannelError(apiErr))
 			assert.True(t, types.IsSkipRetryError(apiErr), "the same request fails the same way on every channel")
 			assert.Equal(t, "local", service.RelayErrorSource(apiErr))
+		})
+	}
+}
+
+func TestPrepareRequestBillingProtocolFallbackPreservesExactUsage(t *testing.T) {
+	previousCount, previousMedia := constant.CountToken, constant.GetMediaToken
+	constant.CountToken, constant.GetMediaToken = true, false
+	t.Cleanup(func() { constant.CountToken, constant.GetMediaToken = previousCount, previousMedia })
+	for _, tc := range []struct {
+		name    string
+		body    string
+		request dto.Request
+		format  types.RelayFormat
+	}{
+		{"chat tools unicode", `{"model":"gpt-4o","messages":[{"role":"user","content":"你好\nhello"},{"role":"assistant","tool_calls":[{"type":"function","function":{"name":"shell","arguments":"{}"}}]}],"tools":[{"type":"function","function":{"name":"shell","parameters":{"type":"object"}}}]}`, &dto.GeneralOpenAIRequest{}, types.RelayFormatOpenAI},
+		{"chat media", `{"model":"gpt-4o","messages":[{"role":"user","content":[{"type":"text","text":"inspect"},{"type":"image_url","image_url":{"url":"data:image/png;base64,aGVsbG8=","detail":"low"}},{"type":"input_audio","input_audio":{"data":"aGVsbG8=","format":"wav"}}]}]}`, &dto.GeneralOpenAIRequest{}, types.RelayFormatOpenAI},
+		{"responses", `{"model":"gpt-4o","input":[{"role":"user","content":[{"type":"input_text","text":"inspect"},{"type":"input_image","image_url":"data:image/png;base64,aGVsbG8="}]}],"instructions":"read carefully","tools":[{"type":"web_search"}]}`, &dto.OpenAIResponsesRequest{}, types.RelayFormatOpenAIResponses},
+		{"claude tool history", `{"model":"claude-sonnet-4","max_tokens":1024,"system":"inspect","messages":[{"role":"user","content":[{"type":"tool_result","tool_use_id":"tool1","content":[{"type":"text","text":"tool output"},{"type":"image","source":{"type":"base64","media_type":"image/png","data":"aGVsbG8="}}]}]}],"tools":[{"name":"shell","input_schema":{"type":"object"}}]}`, &dto.ClaudeRequest{}, types.RelayFormatClaude},
+		{"gemini multimodal tool", `{"contents":[{"role":"user","parts":[{"text":"inspect"},{"inlineData":{"mimeType":"image/png","data":"aGVsbG8="}},{"functionResponse":{"name":"shell","response":{"output":"hello"}}}]}],"generationConfig":{"maxOutputTokens":1024}}`, &dto.GeminiChatRequest{}, types.RelayFormatGemini},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			require.NoError(t, common.UnmarshalJsonStr(tc.body, tc.request))
+			c, info := promptBillingFixture(t, []byte(tc.body), tc.request)
+			info.RelayFormat = tc.format
+			exactMeta := tc.request.GetTokenCountMeta()
+			exact, err := service.CountRequestToken(c, exactMeta, info)
+			require.NoError(t, err)
+			reservation, meta, err := service.PrepareRequestTokenEstimate(c, info)
+			require.NoError(t, err)
+			assert.GreaterOrEqual(t, reservation, exact)
+			assert.Equal(t, exactMeta.MaxTokens, meta.MaxTokens)
+			assert.Equal(t, exactMeta.ToolsCount, meta.ToolsCount)
+			assert.Len(t, meta.Files, len(exactMeta.Files))
+			for i := range meta.Files {
+				assert.Equal(t, exactMeta.Files[i].FileType, meta.Files[i].FileType)
+				assert.Equal(t, exactMeta.Files[i].Detail, meta.Files[i].Detail)
+			}
+			assert.Empty(t, meta.CombineText)
+			assert.Equal(t, exact, info.GetEstimatePromptTokens())
+			assert.Equal(t, exact, info.GetEstimatePromptTokens())
+		})
+	}
+}
+
+type sizedPromptStorage struct {
+	common.BodyStorage
+	size int64
+}
+
+func (storage sizedPromptStorage) Size() int64 { return storage.size }
+
+type invalidPromptMetadata struct {
+	dto.BaseRequest
+	meta *types.TokenCountMeta
+}
+
+func (request invalidPromptMetadata) GetTokenCountMetaForEstimation() *types.TokenCountMeta {
+	return request.meta
+}
+
+func TestPrepareRequestBillingRejectsInvalidPromptBounds(t *testing.T) {
+	previous := constant.CountToken
+	constant.CountToken = true
+	t.Cleanup(func() { constant.CountToken = previous })
+	for _, size := range []int64{-1, math.MaxInt64} {
+		t.Run(fmt.Sprint(size), func(t *testing.T) {
+			c, info := promptBillingFixture(t, []byte(`{"messages":[]}`), &dto.GeneralOpenAIRequest{})
+			storage, err := common.GetBodyStorage(c)
+			require.NoError(t, err)
+			c.Set(common.KeyBodyStorage, sizedPromptStorage{BodyStorage: storage, size: size})
+			_, _, err = service.PrepareRequestTokenEstimate(c, info)
+			require.Error(t, err)
+			assert.Zero(t, info.GetEstimatePromptTokens())
+		})
+	}
+	for _, meta := range []*types.TokenCountMeta{{MaxTokens: -1}, {MessagesCount: -1}, {ToolsCount: -1}, {NameCount: -1}} {
+		c, info := promptBillingFixture(t, []byte(`{"messages":[]}`), &invalidPromptMetadata{meta: meta})
+		_, _, err := service.PrepareRequestTokenEstimate(c, info)
+		require.Error(t, err)
+		assert.Zero(t, info.GetEstimatePromptTokens())
+	}
+}
+
+func TestPrepareRequestBillingStreamUsageAvoidsPromptFallback(t *testing.T) {
+	configurePromptBillingFixture(t)
+	previous := constant.CountToken
+	constant.CountToken = true
+	t.Cleanup(func() { constant.CountToken = previous })
+	body := []byte(`{"model":"gpt-4o","messages":[{"role":"user","content":"inspect the repository"}]}`)
+	for _, target := range []types.RelayFormat{types.RelayFormatClaude, types.RelayFormatGemini} {
+		t.Run(string(target), func(t *testing.T) {
+			request := &countedPromptRequest{}
+			require.NoError(t, common.Unmarshal(body, &request.GeneralOpenAIRequest))
+			c, info := promptBillingFixture(t, body, request)
+			require.Nil(t, PrepareRequestBilling(c, info))
+			info.IsStream = true
+			info.RelayFormat = target
+			info.FinalRequestRelayFormat = types.RelayFormatOpenAI
+			info.SendResponseCount = 1
+			chunk := &dto.ChatCompletionsStreamResponse{Id: "chat-lazy", Model: "gpt-4o"}
+			require.NoError(t, common.UnmarshalJsonStr(`{"id":"chat-lazy","model":"gpt-4o","choices":[{"index":0,"delta":{"role":"assistant","content":"hello"}}]}`, chunk))
+			converted, err := service.ConvertStreamResponse(c, info, target, chunk)
+			require.NoError(t, err)
+			require.NotNil(t, converted)
+			assert.Zero(t, request.counts, "initial framing cannot count a long prompt")
+			chunk.Usage = &dto.Usage{PromptTokens: 20, CompletionTokens: 2, TotalTokens: 22}
+			_, err = service.ConvertStreamResponse(c, info, target, chunk)
+			require.NoError(t, err)
+			assert.Zero(t, request.counts, "native usage keeps the prompt counter unused")
 		})
 	}
 }

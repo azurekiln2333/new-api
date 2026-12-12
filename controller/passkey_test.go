@@ -592,13 +592,16 @@ func TestPasskeyRPIDRotationRetainsDefaultsAndRollsBackOnFailure(t *testing.T) {
 	require.NoError(t, err)
 	snapshot := system_setting.PasskeySettingsSnapshot()
 	failure := errors.New("synthetic option write failure")
-	require.NoError(t, model.DB.Callback().Update().Before("gorm:update").Register("passkey_option_failure", func(tx *gorm.DB) {
+	injected := false
+	require.NoError(t, model.DB.Callback().Create().Before("gorm:create").Register("passkey_option_failure", func(tx *gorm.DB) {
 		if option, ok := tx.Statement.Dest.(*model.Option); ok && option.Key == "passkey.legacy_rp_ids" {
+			injected = true
 			tx.AddError(failure)
 		}
 	}))
-	assert.ErrorIs(t, model.UpdateOptionsBulk(map[string]string{"passkey.rp_id": "next.example.com", "passkey.legacy_rp_ids": "www.example.com"}), failure)
-	require.NoError(t, model.DB.Callback().Update().Remove("passkey_option_failure"))
+	assert.Error(t, model.UpdateOptionsBulk(map[string]string{"passkey.rp_id": "next.example.com", "passkey.legacy_rp_ids": "www.example.com"}))
+	require.NoError(t, model.DB.Callback().Create().Remove("passkey_option_failure"))
+	assert.True(t, injected, "the option upsert must reach the injected write failure")
 	after, err := model.AllOption()
 	require.NoError(t, err)
 	assert.ElementsMatch(t, before, after)

@@ -1,0 +1,13 @@
+{"file":"AGENTS.md","reason":"Project backend, JSON, database, security, test quality and source-only execution rules"}
+{"file":"web/AGENTS.md","reason":"UI reuse, accessibility, i18n and frontend regression contracts"}
+{"file":".trellis/tasks/12-10-multikey-model-discovery/prd.md","reason":"Three verbatim user requests and focused acceptance criteria"}
+{"file":".trellis/tasks/12-10-multikey-model-discovery/design.md","reason":"Candidate union versus explicit stable Key scopes and minimal source ownership"}
+{"file":".trellis/spec/backend/database-guidelines.md","reason":"Stable allocations, revisions, locked transactions and derived routing publication"}
+{"file":".trellis/spec/backend/model-identity.md","reason":"Exact public and upstream model spelling and selected-Key mappings"}
+{"file":".trellis/spec/frontend/model-selection.md","reason":"R19 fetch candidates, Add all and explicit Save/cancellation boundaries"}
+{"file":"controller/channel_model_sync.go","reason":"Owner-bound discovery preview and atomic per-Key Apply"}
+{"file":"controller/channel_upstream_update.go","reason":"Provider discovery and all-Key inventory union"}
+{"file":"controller/channel.go","reason":"Creation request and browser discovery endpoint"}
+{"file":"model/channel_key_entry.go","reason":"Authoritative identity/scope mutation and publication"}
+{"file":"web/src/features/channels/components/drawers/channel-mutate-drawer.tsx","reason":"Existing channel creation/discovery form"}
+{"file":"web/src/features/channels/components/dialogs/multi-key-sync-dialog.tsx","reason":"Explicit per-stable-Key candidate selection"}

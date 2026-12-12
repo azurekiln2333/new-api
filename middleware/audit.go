@@ -60,10 +60,14 @@ var auditRouteActions = map[string]string{
 	"PUT /api/custom-oauth-provider/:id":    "custom_oauth.update",
 	"DELETE /api/custom-oauth-provider/:id": "custom_oauth.delete",
 
-	// 性能/缓存（root）
+	// CPU/缓存（root）
 	"DELETE /api/performance/disk_cache": "performance.clear_disk_cache",
 	"POST /api/performance/gc":           "performance.gc",
 	"DELETE /api/performance/logs":       "performance.clear_logs",
+	// 诊断采样：启动、取消、删除都留痕；下载是只读，不在此列。
+	"POST /api/performance/profile":        "performance.profile_start",
+	"POST /api/performance/profile/cancel": "performance.profile_cancel",
+	"DELETE /api/performance/profile/:id":  "performance.profile_delete",
 
 	// 兑换码
 	"PUT /api/redemption/":           "redemption.update",
@@ -99,6 +103,21 @@ var auditRouteActions = map[string]string{
 
 	// 日志
 	"POST /api/system-task/log-cleanup": "log.cleanup_start",
+	// Root upstream account management. Parameters are restricted to counts and
+	// target IDs by the handlers; credentials are never copied into audit data.
+	"POST /api/account/":                         "account.create",
+	"PUT /api/account/:id":                       "account.update",
+	"DELETE /api/account/:id":                    "account.delete",
+	"POST /api/account/import":                   "account.import",
+	"POST /api/account/batch/delete":             "account.delete_batch",
+	"POST /api/account/batch/clear-error":        "account.clear_error",
+	"POST /api/account/batch/update-credentials": "account.update_credentials",
+	"POST /api/account/batch/refresh-usage":      "account.refresh_usage_batch",
+	"POST /api/account/:id/usage":                "account.refresh_usage",
+	"POST /api/account/:id/test":                 "account.test",
+	"GET /api/account/export":                    "account.export",
+	"POST /api/account/import/credentials":       "account.import_credentials",
+	"GET /api/account/export/credentials":        "account.export_credentials",
 }
 
 // beginAdminAudit 在管理/root 写操作进入 handler 前包装 ResponseWriter，
