@@ -320,9 +320,11 @@ func TestEffectiveSubscriptionListDatabaseMatrix(t *testing.T) {
 			previousDB, previousType := DB, common.MainDatabaseType()
 			DB = db
 			common.SetMainDatabaseType(common.DatabaseType(engine.kind))
+			initCol()
 			t.Cleanup(func() {
 				DB = previousDB
 				common.SetMainDatabaseType(previousType)
+				initCol()
 			})
 			require.NoError(t, db.AutoMigrate(&User{}, &SubscriptionPlan{}, &UserSubscription{}))
 			versionQuery := "SELECT version()"
