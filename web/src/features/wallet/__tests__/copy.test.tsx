@@ -17,7 +17,14 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { act, cleanup, render, screen, waitFor } from '@testing-library/react'
+import {
+  act,
+  cleanup,
+  render,
+  screen,
+  waitFor,
+  within,
+} from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { createInstance } from 'i18next'
 import { I18nextProvider, initReactI18next } from 'react-i18next'
@@ -124,7 +131,8 @@ it.each([
 function renderCheckinWallet(
   enabled: boolean,
   rejected = false,
-  affiliateCardEnabled?: boolean
+  affiliateCardEnabled?: boolean,
+  subscriptionAvailable = false
 ) {
   useAuthStore.getState().auth.setUser(walletUser)
   const status: Record<string, unknown> = {
@@ -189,7 +197,29 @@ function renderCheckinWallet(
       return { data: { success: true, data: 'wallet-referral' } }
     }
     if (url === '/api/subscription/plans') {
-      return { data: { success: true, data: [] } }
+      return {
+        data: {
+          success: true,
+          data: subscriptionAvailable
+            ? [
+                {
+                  plan: {
+                    id: 7,
+                    title: 'Wallet calendar plan',
+                    price_amount: 0,
+                    duration_unit: 'day',
+                    duration_value: 7,
+                    total_amount: 500000,
+                    quota_reset_period: 'never',
+                    max_purchase_per_user: 1,
+                    redeem_only: true,
+                    enabled: true,
+                  },
+                },
+              ]
+            : [],
+        },
+      }
     }
     if (url === '/api/subscription/self') {
       return {
@@ -349,18 +379,97 @@ it('shows the existing check-in card in Wallet and refreshes authoritative balan
   ).toHaveLength(1)
 })
 
-it('places Daily Check-in beside the recharge card on wide screens', async () => {
+it('keeps the check-in summary without repeating the rules below its calendar', async () => {
   await i18n.changeLanguage('en')
   renderCheckinWallet(true)
-  const title = await screen.findByText('Daily Check-in')
-  const checkin = title.closest('[data-slot="card"]')?.parentElement
+  const title = await screen.findByRole('heading', { name: 'Daily Check-in' })
+  const card = title.closest('[data-slot="card"]')
+  expect(card).not.toBeNull()
+  const checkin = within(card as HTMLElement)
+
+  expect(
+    checkin.getAllByText('Check in daily to receive random quota rewards')
+  ).toHaveLength(1)
+  for (const removed of [
+    'You can only check in once per day',
+    'Rewards will be added directly to your balance',
+    'Do not repeat check-in; only once per day',
+  ]) {
+    expect(checkin.queryByText(removed)).not.toBeInTheDocument()
+  }
+  expect(checkin.queryByRole('list')).not.toBeInTheDocument()
+  expect(checkin.getByText('Total check-ins', { exact: true })).toBeVisible()
+  expect(checkin.getByText('Total earned', { exact: true })).toBeVisible()
+})
+
+it('lets calendar day cells keep a square aspect ratio without a fixed responsive height', async () => {
+  await i18n.changeLanguage('en')
+  renderCheckinWallet(true)
+  const title = await screen.findByRole('heading', { name: 'Daily Check-in' })
+  const card = title.closest('[data-slot="card"]')
+  expect(card).not.toBeNull()
+  const days = within(card as HTMLElement).getAllByRole('button', {
+    name: /^\d{1,2}$/,
+  })
+
+  expect(days.length).toBeGreaterThanOrEqual(28)
+  for (const day of days) {
+    expect(day).toHaveClass('aspect-square', 'h-auto', 'w-full')
+    expect(day).not.toHaveClass('h-9')
+    expect(day).not.toHaveClass('sm:h-10')
+  }
+})
+
+it.each([false, true])(
+  'stretches recharge and check-in in one equal-width desktop row when plans are available: %s',
+  async (subscriptionAvailable) => {
+    await i18n.changeLanguage('en')
+    renderCheckinWallet(true, false, undefined, subscriptionAvailable)
+    const title = await screen.findByRole('heading', { name: 'Daily Check-in' })
+    const card = title.closest('[data-slot="card"]')
+    const checkin = card?.parentElement
+    const recharge = document.getElementById('wallet-add-funds')
+    expect(checkin?.parentElement).toBe(recharge?.parentElement)
+    expect(recharge?.parentElement).toHaveClass(
+      'xl:grid-cols-2',
+      'xl:items-stretch'
+    )
+    expect(checkin).toHaveClass(
+      'flex',
+      'flex-col',
+      'xl:col-start-2',
+      'xl:row-start-1'
+    )
+    expect(recharge).toHaveClass(
+      'flex',
+      'flex-col',
+      'xl:col-start-1',
+      'xl:row-start-1'
+    )
+    expect(checkin).toHaveClass('[&>[data-slot=card]]:flex-1')
+    expect(recharge).toHaveClass('[&>[data-slot=card]]:flex-1')
+    expect(recharge).not.toHaveClass('xl:row-span-2')
+    if (subscriptionAvailable) {
+      const plan = await screen.findByText('Wallet calendar plan')
+      const plans = plan.closest('[data-slot="card"]')?.parentElement
+      expect(plans?.closest('[data-slot="card"]')?.parentElement).toHaveClass(
+        'xl:col-span-2'
+      )
+    }
+  }
+)
+
+it('keeps plans beside funding when check-in is disabled', async () => {
+  await i18n.changeLanguage('en')
+  renderCheckinWallet(false, false, undefined, true)
+  const title = await screen.findByText('Subscription Plans', { exact: true })
+  const plans = title.closest('[data-slot="card"]')?.parentElement
   const recharge = document.getElementById('wallet-add-funds')
-  expect(checkin?.parentElement).toBe(recharge?.parentElement)
-  expect(recharge?.parentElement).toHaveClass(
-    'xl:grid-cols-[minmax(0,1.05fr)_minmax(360px,0.95fr)]'
-  )
-  expect(checkin).toHaveClass('xl:col-start-2', 'xl:row-start-1')
-  expect(recharge).toHaveClass('xl:col-start-1', 'xl:row-start-1')
+
+  expect(plans?.parentElement).toBe(recharge?.parentElement)
+  expect(plans).toHaveClass('xl:col-start-2')
+  expect(plans).not.toHaveClass('xl:col-span-2')
+  expect(screen.queryByText('Daily Check-in')).not.toBeInTheDocument()
 })
 
 it('keeps the recharge card full width without check-in or plans', async () => {
@@ -369,9 +478,7 @@ it('keeps the recharge card full width without check-in or plans', async () => {
   expect(await screen.findByText(formatQuota(1000000))).toBeVisible()
   const recharge = document.getElementById('wallet-add-funds')
   await waitFor(() =>
-    expect(recharge?.parentElement).not.toHaveClass(
-      'xl:grid-cols-[minmax(0,1.05fr)_minmax(360px,0.95fr)]'
-    )
+    expect(recharge?.parentElement).not.toHaveClass('xl:grid-cols-2')
   )
   expect(recharge).not.toHaveClass('xl:col-start-1')
 })

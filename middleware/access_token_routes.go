@@ -307,8 +307,10 @@ var accessTokenRouteRules = map[string]accessTokenRouteRule{
 	"GET /api/log/export":                       accessTokenScopeRule("log:read"),
 	"GET /api/log/self/export":                  accessTokenScopeRule("usage:read"),
 	"GET /api/data/":                            accessTokenScopeRule("log:read"),
+	"GET /api/data/perf-metrics/summary":        accessTokenScopeRule("log:read"),
 	"GET /api/data/users":                       accessTokenScopeRule("log:read"),
 	"GET /api/data/self":                        accessTokenScopeRule("usage:read"),
+	"GET /api/data/site-summary":                accessTokenScopeRule("log:read"),
 	"GET /api/data/flow":                        accessTokenScopeRule("log:read"),
 	"GET /api/data/flow/self":                   accessTokenScopeRule("usage:read"),
 
@@ -395,6 +397,19 @@ func DeclareAccessTokenPermissionRoute(method, fullPath string, permission authz
 		panic(fmt.Sprintf("access token route %s is declared with %s and %s", key, existing.scope, rule.scope))
 	}
 	permissionRouteRules[key] = rule
+}
+
+// DeclareAccessTokenSessionRoute records that a route is browser-session only:
+// no personal or legacy access token may reach it. It is used for root-only
+// writes that must never obtain a step-up proof from a token identity.
+func DeclareAccessTokenSessionRoute(method, fullPath string) {
+	key := method + " " + fullPath
+	permissionRouteRulesMu.Lock()
+	defer permissionRouteRulesMu.Unlock()
+	if existing, ok := permissionRouteRules[key]; ok && existing != accessTokenSessionRule {
+		panic(fmt.Sprintf("access token route %s is declared twice", key))
+	}
+	permissionRouteRules[key] = accessTokenSessionRule
 }
 
 // AccessTokenRouteRule returns the rule for "METHOD /full/path".
