@@ -267,8 +267,9 @@ test('homepage keeps public navigation, real site age and console access on desk
   if (!heroBounds) throw new Error('The kiln hero is not visible')
   await page.mouse.move(heroBounds.x + heroBounds.width * 0.65, heroBounds.y + heroBounds.height * 0.28)
   await page.mouse.click(heroBounds.x + heroBounds.width * 0.65, heroBounds.y + heroBounds.height * 0.28)
+  // FORGING starts below 1250°C; sample the 100ms readout directly while it heats.
+  await expect.poll(async () => Number(await temperature.getAttribute('aria-valuenow')), { intervals: [50] }).toBeGreaterThan(1250)
   await expect(home.locator('.kiln-state')).toHaveText('Kiln transformation · FORGING')
-  expect(Number(await temperature.getAttribute('aria-valuenow'))).toBeGreaterThan(1250)
   await expect.poll(async () => Number(await temperature.getAttribute('aria-valuenow'))).toBeLessThan(1250)
   await page.screenshot({ path: testInfo.outputPath('homepage-desktop-light.png'), fullPage: true })
 
