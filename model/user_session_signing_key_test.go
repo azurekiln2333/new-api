@@ -77,6 +77,15 @@ func sessionRowWithFingerprint(sid string, userID int, now int64, fingerprint st
 	return *session
 }
 
+func expireSigningKeyReadLeases(t *testing.T, db *gorm.DB) {
+	t.Helper()
+	// Model database time reaching a granted read lease without sleeping.
+	// The next sweep must still observe the already-committed retiring fence.
+	require.NoError(t, db.Model(&SessionSigningKeyEpoch{}).Where("fingerprint <> ?", sessionSigningKeyHead).
+		Update("lease_until", 0).Error)
+	invalidateUserSessionSigningKeyLease(db)
+}
+
 func findSessionBySID(t *testing.T, sessions []UserSession, sid string) UserSession {
 	t.Helper()
 	for _, session := range sessions {
@@ -189,6 +198,14 @@ func TestRevokeStaleSigningKeyUserSessionsDatabaseMatrix(t *testing.T) {
 						current := newTestUserSession("d8-current", 2201, now)
 						require.NoError(t, CreateUserSession(current))
 						var err error
+						revoked, err = RevokeStaleUserSessions(now)
+						require.NoError(t, err)
+						assert.Zero(t, revoked, "retirement waits for the old key's granted read lease")
+						var retiring SessionSigningKeyEpoch
+						require.NoError(t, db.Where("fingerprint = ?", oldFingerprint).Take(&retiring).Error)
+						assert.Equal(t, "retiring", retiring.RetiredReason)
+						assert.Zero(t, retiring.RetiredAt)
+						expireSigningKeyReadLeases(t, db)
 						revoked, err = RevokeStaleUserSessions(now)
 						require.NoError(t, err)
 					})
@@ -416,7 +433,11 @@ func TestRevokeStaleSigningKeyUserSessionsNeedsClusterAgreement(t *testing.T) {
 	withSessionSecret(t, rotatedSecret, func() {
 		revoked, err := RevokeStaleUserSessions(now)
 		require.NoError(t, err)
-		assert.EqualValues(t, 1, revoked, "the old-key session is retired after cluster agreement")
+		assert.Zero(t, revoked, "the retiring fence commits before outstanding leases drain")
+		expireSigningKeyReadLeases(t, DB)
+		revoked, err = RevokeStaleUserSessions(now)
+		require.NoError(t, err)
+		assert.EqualValues(t, 1, revoked, "the old-key session is retired after cluster agreement and lease drain")
 	})
 	require.NoError(t, DB.Where("sid = ?", live.SID).Take(&stored).Error)
 	assert.Equal(t, live, stored)
@@ -490,6 +511,10 @@ func TestRetiredSigningKeyRejectsOldRedisSessionAndIssuance(t *testing.T) {
 	withSessionSecret(t, "d8-redis-new-secret", func() {
 		revoked, err := RevokeStaleUserSessions(now)
 		require.NoError(t, err)
+		assert.Zero(t, revoked, "previously granted reads drain before final retirement")
+		expireSigningKeyReadLeases(t, DB)
+		revoked, err = RevokeStaleUserSessions(now)
+		require.NoError(t, err)
 		assert.EqualValues(t, 1, revoked)
 	})
 	withSessionSecret(t, "d8-redis-old-secret", func() {
@@ -513,8 +538,9 @@ func TestSigningKeyFenceReadFailureDoesNotTrustCache(t *testing.T) {
 	session := newTestUserSession("d8-fence-db-failure", 2207, now)
 	require.NoError(t, CreateUserSession(session))
 	require.NoError(t, DB.Migrator().DropTable(&SessionSigningKeyEpoch{}))
+	invalidateUserSessionSigningKeyLease(DB) // A restart has no process-local lease.
 	_, err := GetUserSessionCached(session.SID)
-	assert.Error(t, err, "an unavailable authority store must not authenticate from cache")
+	assert.Error(t, err, "an unavailable authority store must not authenticate from cache on restart")
 	assert.Error(t, CreateUserSession(newTestUserSession("d8-fence-rejected-issue", 2207, now)))
 }
 
@@ -552,8 +578,11 @@ func TestSigningKeyHeartbeatExpiresBeforeItsReporterCanBeStale(t *testing.T) {
 	now := common.GetTimestamp()
 	session := newTestUserSession("d8-expired-heartbeat", 2209, now)
 	require.NoError(t, CreateUserSession(session))
-	_, err := RevokeStaleUserSessions(now - SystemInstanceStaleAfterSeconds - 1)
+	_, err := RevokeStaleUserSessions(now)
 	require.NoError(t, err)
+	userSessionSigningKeyLease.Lock()
+	userSessionSigningKeyLease.deadline = time.Now().Add(-time.Second)
+	userSessionSigningKeyLease.Unlock()
 	require.NoError(t, DB.Migrator().DropTable(&SessionSigningKeyEpoch{}))
 	_, err = GetUserSessionCached(session.SID)
 	assert.Error(t, err, "an old heartbeat cannot authorize a hot session without the authority store")

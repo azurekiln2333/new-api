@@ -129,7 +129,13 @@ func (entry *userSessionCacheEntry) session() *UserSession {
 }
 
 func userSessionCacheKey(sid string) string {
-	digest := common.GenerateHMACWithKey([]byte("user-session-cache-v1:"+common.SessionSecret), sid)
+	userSessionSigningKeyLease.Lock()
+	epoch := ""
+	if userSessionSigningKeyLease.store == DB && userSessionSigningKeyLease.fingerprint == UserSessionSigningKeyFingerprint() {
+		epoch = userSessionSigningKeyLease.epoch
+	}
+	userSessionSigningKeyLease.Unlock()
+	digest := common.GenerateHMACWithKey([]byte("user-session-cache-v2:"+common.SessionSecret), epoch+":"+sid)
 	return "auth:session:" + digest
 }
 
@@ -139,7 +145,9 @@ func userSessionCacheDeadline() time.Time {
 
 func CreateUserSession(session *UserSession) error {
 	cacheDeadline := userSessionCacheDeadline()
-	if err := createUserSessionWithTx(DB, session); err != nil {
+	if err := DB.Transaction(func(tx *gorm.DB) error {
+		return createUserSessionWithTx(tx, session)
+	}); err != nil {
 		return err
 	}
 	return publishCreatedUserSession(session, cacheDeadline)
@@ -159,8 +167,21 @@ func createUserSessionWithTx(tx *gorm.DB, session *UserSession) error {
 	if session.Status != UserSessionStatusActive || session.RevokedAt != 0 {
 		return ErrUserSessionInvalid
 	}
-	if err := ensureUserSessionSigningKeyActive(tx); err != nil {
+	// Issuance never uses the positive read lease. Hold the authority lock until
+	// the session insert commits so retirement cannot race a fresh old-key row.
+	if _, err := lockSessionSigningKeyEpoch(tx); err != nil {
 		return err
+	}
+	dbNow, err := sessionSigningKeyDBTime(tx)
+	if err != nil {
+		return err
+	}
+	identity, err := loadSessionSigningKeyEpoch(tx, UserSessionSigningKeyFingerprint(), dbNow)
+	if err != nil {
+		return err
+	}
+	if identity.RetiredAt != 0 || identity.RetiredReason != "" {
+		return ErrUserSessionInactive
 	}
 	if session.LastActiveAt == 0 {
 		session.LastActiveAt = now
@@ -176,6 +197,9 @@ func createUserSessionWithTx(tx *gorm.DB, session *UserSession) error {
 }
 
 func publishCreatedUserSession(session *UserSession, cacheDeadline time.Time) error {
+	if err := ensureUserSessionSigningKeyActive(DB); err != nil {
+		return err
+	}
 	if err := writeUserSessionCache(session.cacheEntry(), cacheDeadline); err != nil {
 		if errors.Is(err, errUserSessionCacheObservationStale) {
 			return confirmUserSessionActiveSnapshot(session)

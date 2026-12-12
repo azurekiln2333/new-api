@@ -1263,6 +1263,39 @@ jobs:
             fi
           done
 
+      - name: Verify signing-key authority leases and retirement on SQLite, MySQL and PostgreSQL
+        if: ${{ !cancelled() && steps.integration_checkout.outcome == 'success' && steps.integration_setup_go.outcome == 'success' && (needs.scope.outputs.db_full == 'true' || contains(needs.scope.outputs.db_packages, './model') || contains(needs.scope.outputs.db_packages, './service')) }}
+        env:
+          CGO_ENABLED: '1'
+        run: |
+          : "${TEST_MYSQL_DSN:?Required signing-key MySQL fixture DSN is missing}"
+          : "${TEST_POSTGRES_DSN:?Required signing-key PostgreSQL fixture DSN is missing}"
+          OUTPUT_DIR="$RUNNER_TEMP/signing-key-tests"
+          mkdir -p "$OUTPUT_DIR"
+          set -o pipefail
+          go test -json -race -p 1 -count=1 ./model -run '^(TestRevokeStaleSigningKeyUserSessionsDatabaseMatrix|TestSigningKey.*|TestRetiredSigningKey.*|TestUserSessionSigningKey.*|TestAuthCacheIntegrityDatabaseMatrix)$' | tee "$OUTPUT_DIR/results.jsonl"
+          python3 - "$OUTPUT_DIR/results.jsonl" <<'PY'
+          import json, pathlib, sys
+          events = [json.loads(line) for line in pathlib.Path(sys.argv[1]).read_text().splitlines() if line.strip()]
+          passed = {e.get("Test") for e in events if e.get("Action") == "pass"}
+          required = set()
+          for engine in ("sqlite", "mysql", "postgres"):
+              required.add(f"TestAuthCacheIntegrityDatabaseMatrix/{engine}/cross_identity_copy_and_database_failure")
+              for upgrade in ("false", "true"):
+                  required.add(f"TestRevokeStaleSigningKeyUserSessionsDatabaseMatrix/{engine}/upgrade={upgrade}")
+          missing = sorted(required - passed)
+          if missing:
+              raise SystemExit("Required signing-key branches missing: " + ", ".join(missing))
+          PY
+
+      - name: Upload signing-key lease and migration evidence
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: signing-key-tests-${{ github.sha }}
+          path: ${{ runner.temp }}/signing-key-tests/
+          if-no-files-found: warn
+
       - name: Verify API key rotation and custom keys on MySQL and PostgreSQL
         if: ${{ !cancelled() && steps.integration_checkout.outcome == 'success' && steps.integration_setup_go.outcome == 'success'  && (needs.scope.outputs.db_full == 'true' || (contains(needs.scope.outputs.db_packages, './controller'))) }}
         run: |
