@@ -1490,10 +1490,19 @@ test('a known model renders its shared provider icon beside the name', async () 
   const trigger = await screen.findByRole('button', {
     name: 'Expand Keys for gpt-4o',
   })
-  // The icon wrapper and its SVG title both carry the provider name.
-  const icon = within(trigger).getAllByTitle('OpenAI')[0]
-  expect(icon).toHaveAttribute('aria-hidden', 'true')
-  await waitFor(() => expect(icon.querySelector('svg')).not.toBeNull())
+  // Settle the shared icon's real lazy import before checking its SVG.
+  await act(async () => {
+    await vi.dynamicImportSettled()
+  })
+  await waitFor(() => {
+    const currentTrigger = screen.getByRole('button', {
+      name: 'Expand Keys for gpt-4o',
+    })
+    // The icon wrapper and its SVG title both carry the provider name.
+    const icon = within(currentTrigger).getAllByTitle('OpenAI')[0]
+    expect(icon).toHaveAttribute('aria-hidden', 'true')
+    expect(icon.querySelector('svg')).not.toBeNull()
+  })
   expect(screen.getByRole('heading', { name: 'gpt-4o' })).toBeVisible()
   expect(trigger).toHaveAttribute('aria-expanded', 'false')
 })
