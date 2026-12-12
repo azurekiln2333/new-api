@@ -309,7 +309,9 @@ test.each([
     ]) {
       const card = screen.getByRole('article', { name: title })
       const trend = card.querySelector('[data-slot="stat-card-sparkline"]')
-      expect(trend?.querySelectorAll('path[stroke]')).toHaveLength(expectedCurves)
+      expect(trend?.querySelectorAll('path[stroke]')).toHaveLength(
+        expectedCurves
+      )
       if (expectedCurves === 1) {
         expect(trend?.parentElement).toHaveClass('hidden', 'sm:block')
       } else {
@@ -317,7 +319,9 @@ test.each([
       }
     }
     expect(
-      within(screen.getByRole('article', { name: 'Last 24h usage' })).getByText('$0.5')
+      within(screen.getByRole('article', { name: 'Last 24h usage' })).getByText(
+        '$0.5'
+      )
     ).toBeVisible()
   }
 )
