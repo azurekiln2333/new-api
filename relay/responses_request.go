@@ -36,11 +36,21 @@ func PrepareResponsesRequest(c *gin.Context, info *relaycommon.RelayInfo, req *d
 		)
 	}
 
-	request, err := common.DeepCopy(req)
-	if err != nil {
-		return nil, nil, nil, types.NewError(fmt.Errorf("failed to copy responses request: %w", err), types.ErrorCodeInvalidRequest, types.ErrOptionWithSkipRetry())
+	passThrough := model_setting.GetGlobalSettings().PassThroughRequestEnabled || info.ChannelSetting.PassThroughBodyEnabled
+	requestCopy := *req
+	request := &requestCopy
+	var err error
+	if !passThrough {
+		request, err = common.DeepCopy(req)
+		if err != nil {
+			return nil, nil, nil, types.NewError(fmt.Errorf("failed to copy responses request: %w", err), types.ErrorCodeInvalidRequest, types.ErrOptionWithSkipRetry())
+		}
 	}
-	if err := helper.ModelMappedHelper(c, info, request); err != nil {
+	if passThrough {
+		if err := mapPassthroughRequest(c, info, request); err != nil {
+			return nil, nil, nil, types.NewError(err, types.ErrorCodeChannelModelMappedError, types.ErrOptionWithSkipRetry())
+		}
+	} else if err := helper.ModelMappedHelper(c, info, request); err != nil {
 		return nil, nil, nil, types.NewError(err, types.ErrorCodeChannelModelMappedError, types.ErrOptionWithSkipRetry())
 	}
 	if err := helper.ApplyReasoningModelSuffix(c, info, request); err != nil {
@@ -52,7 +62,7 @@ func PrepareResponsesRequest(c *gin.Context, info *relaycommon.RelayInfo, req *d
 		return nil, nil, nil, types.NewError(fmt.Errorf("invalid api type: %d", info.ApiType), types.ErrorCodeInvalidApiType, types.ErrOptionWithSkipRetry())
 	}
 	adaptor.Init(info)
-	if model_setting.GetGlobalSettings().PassThroughRequestEnabled || info.ChannelSetting.PassThroughBodyEnabled {
+	if passThrough {
 		storage, owned, apiErr := requestplugin.PreparePassthroughBody(c, info)
 		if apiErr != nil {
 			return nil, nil, nil, apiErr
@@ -74,4 +84,15 @@ func PrepareResponsesRequest(c *gin.Context, info *relaycommon.RelayInfo, req *d
 		return nil, nil, nil, apiErr
 	}
 	return adaptor, body, closer, nil
+}
+
+func mapPassthroughRequest(c *gin.Context, info *relaycommon.RelayInfo, request dto.Request) error {
+	infoCopy := *info
+	infoCopy.Request = request
+	if err := helper.ModelMappedHelper(c, &infoCopy, request); err != nil {
+		return err
+	}
+	info.UpstreamModelName = infoCopy.UpstreamModelName
+	info.IsModelMapped = infoCopy.IsModelMapped
+	return nil
 }
