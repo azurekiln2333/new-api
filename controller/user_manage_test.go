@@ -20,6 +20,7 @@ import (
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/service/authz"
+	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/alicebob/miniredis/v2"
 	"github.com/go-redis/redis/v8"
 
@@ -748,6 +749,16 @@ func TestUserListStatisticsDatabase(t *testing.T) {
 // their stored values. Only administrators change the channel and upstream
 // switches, and a threshold of 0 means the site default.
 func TestUpdateUserSettingKeepsWhatTheRequestLeavesOut(t *testing.T) {
+	logSettings := operation_setting.GetLogSetting()
+	common.OptionMapRWMutex.Lock()
+	previousRecordIP := logSettings.RecordIPEnabled
+	logSettings.RecordIPEnabled = true
+	common.OptionMapRWMutex.Unlock()
+	t.Cleanup(func() {
+		common.OptionMapRWMutex.Lock()
+		logSettings.RecordIPEnabled = previousRecordIP
+		common.OptionMapRWMutex.Unlock()
+	})
 	on, off := true, false
 	stored := dto.UserSetting{
 		NotifyType:                       dto.NotifyTypeBark,
@@ -762,6 +773,7 @@ func TestUpdateUserSettingKeepsWhatTheRequestLeavesOut(t *testing.T) {
 	}
 	kept := func(setting dto.UserSetting) dto.UserSetting {
 		setting.Language, setting.SidebarModules, setting.BillingPreference = stored.Language, stored.SidebarModules, stored.BillingPreference
+		setting.RecordIpLog = true // A successful save mirrors the administrator's site-wide policy.
 		return setting
 	}
 	switchesChanged := `{"notify_type":"email","quota_warning_threshold":0,"quota_warning_enabled":true,"channel_notify_enabled":false,"upstream_model_update_notify_enabled":false}`
