@@ -4,18 +4,17 @@ import { lazy, Suspense, useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { Button } from '@/components/ui/button'
-import { useSystemConfig } from '@/hooks/use-system-config'
+import { toIntlLocale } from '@/i18n/languages'
 
 import { useHomeMotion } from '../hooks/use-home-motion'
-import { SiteAge } from './site-age'
 
 import '@/styles/kiln-home.css'
 
 const KilnEffects = lazy(() => import('./kiln-effects'))
 
 export function KilnHome(props: { isAuthenticated: boolean }) {
-  const { t } = useTranslation()
-  const { siteStartedAt } = useSystemConfig()
+  const { t, i18n } = useTranslation()
+  const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
   const heroRef = useRef<HTMLElement>(null)
   const temperatureRef = useRef<HTMLSpanElement>(null)
   const gaugeRef = useRef<HTMLSpanElement>(null)
@@ -35,28 +34,24 @@ export function KilnHome(props: { isAuthenticated: boolean }) {
   }, [])
 
   return (
-    <main className='kiln-home'>
+    <main className='kiln-home' lang={locale}>
       <link
         rel='stylesheet'
-        href='https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1&family=Noto+Serif+SC:wght@400;600;700;900&family=JetBrains+Mono:wght@400;500&display=swap'
+        href='https://fonts.googleapis.com/css2?family=DM+Serif+Display:ital@0;1&family=Noto+Serif+SC:wght@400;600;700;900&family=IBM+Plex+Mono:wght@400;500&display=swap'
       />
       <section ref={heroRef} className='kiln-hero' aria-labelledby='kiln-title'>
         <div className='kiln-hero-shade' aria-hidden='true' />
         <div className='kiln-hero-content'>
           <div className='kiln-copy'>
             <h1 id='kiln-title' className='kiln-title'>
-              <span>{t('Computation is the fire.')}</span>
+              <span>{t('Route intelligence through the kiln.')}</span>
               <span className='kiln-title-accent'>
-                {t('Intelligence, fired to celadon.')}
+                {t('Forge every request with intent.')}
               </span>
             </h1>
             <p className='kiln-description'>
-              <span>
-                {t(
-                  'We fire intelligence the way the old kilns fired porcelain —'
-                )}
-              </span>{' '}
-              <em>{t('patiently, at 1280°C.')}</em>
+              <span>{t('We shape each request like a fresh vessel —')}</span>{' '}
+              <em>{t('steady hands, at 1278°C.')}</em>
             </p>
             <div className='kiln-actions'>
               <Button
@@ -105,14 +100,11 @@ export function KilnHome(props: { isAuthenticated: boolean }) {
               <span ref={gaugeRef} />
             </div>
             <div ref={stateRef} className='kiln-state'>
-              {t('Glaze stable · STABLE')}
+              {t('Kiln steady · READY')}
             </div>
           </aside>
         </div>
 
-        <div className='kiln-hero-bottom'>
-          <SiteAge startedAt={siteStartedAt} />
-        </div>
         {painted && motion.animate && (
           <Suspense fallback={null}>
             <KilnEffects

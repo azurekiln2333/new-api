@@ -179,6 +179,80 @@ func TestChannelBudgetDatabaseMatrix(t *testing.T) {
 				require.NoError(t, queries.Remove(hook))
 			})
 			ctx := context.Background()
+			t.Run("user model catalog batches allocations and budgets without changing eligibility", func(t *testing.T) {
+				const catalogSize = 201
+				channels := make([]Channel, catalogSize)
+				want := map[string]bool{}
+				for i := range channels {
+					name := fmt.Sprintf("catalog-public-%03d", i)
+					channels[i] = Channel{
+						Name: name, Key: "same-catalog-credential", Models: name, Group: "catalog-group",
+						Status: common.ChannelStatusEnabled, Hidden: i == 0,
+						ChannelInfo: ChannelInfo{IsMultiKey: true, MultiKeySize: 1, KeyEntryRevision: 1},
+					}
+					if i < 1 || i > 8 || i == 2 {
+						want[name] = true
+					}
+				}
+				channels[2].Group = "other-group"
+				channels[7].OtherSettings = `{"group_models":{"catalog-group":["different-model"]}}`
+				require.NoError(t, db.CreateInBatches(&channels, 100).Error)
+				ids := make([]int, 0, len(channels))
+				entries := make([]ChannelKeyEntry, len(channels))
+				for i := range channels {
+					ids = append(ids, channels[i].Id)
+					entries[i] = ChannelKeyEntry{ChannelId: channels[i].Id, Key: "same-catalog-credential", ScopeMode: "all", Status: common.ChannelStatusEnabled, ConfigRevision: 1}
+				}
+				entries[1].BoundUserId = 8
+				entries[2].BoundUserId = 7
+				entries[3].ScopeMode, entries[3].Models = "allowlist", "[]"
+				entries[4].Status = common.ChannelStatusManuallyDisabled
+				entries[8].RetiredAt = 1
+				require.NoError(t, db.CreateInBatches(&entries, 100).Error)
+				accounts := []ChannelBudgetAccount{
+					{ChannelId: channels[5].Id, ScopeType: BudgetScopeKey, ScopeId: entries[5].Id, Enabled: true, LimitQuota: 0},
+					{ChannelId: channels[6].Id, ScopeType: BudgetScopeChannel, ScopeId: int64(channels[6].Id), Enabled: true, LimitQuota: 0},
+				}
+				require.NoError(t, db.Create(&accounts).Error)
+				t.Cleanup(func() {
+					require.NoError(t, db.Where("channel_id IN ?", ids).Delete(&ChannelBudgetAccount{}).Error)
+					require.NoError(t, db.Where("channel_id IN ?", ids).Delete(&ChannelKeyEntry{}).Error)
+					require.NoError(t, db.Where("id IN ?", ids).Delete(&Channel{}).Error)
+				})
+				reads := map[string]int{}
+				const observe = "test:user_model_catalog_reads"
+				require.NoError(t, db.Callback().Query().After("gorm:query").Register(observe, func(tx *gorm.DB) {
+					reads[tx.Statement.Table]++
+				}))
+				t.Cleanup(func() { require.NoError(t, db.Callback().Query().Remove(observe)) })
+				available, err := ModelsAvailableToUserGroups(t.Context(), []string{"catalog-group"}, 7)
+				require.NoError(t, err)
+				assert.Equal(t, want, available, "hidden channels remain public model contributors; owner, scope, status and budget still apply")
+				assert.LessOrEqual(t, reads["channels"], 3)
+				assert.LessOrEqual(t, reads["channel_key_entries"], 2, "allocation reads scale by bounded batches, not channels")
+				assert.LessOrEqual(t, reads["channel_budget_accounts"], 4, "channel and Key budgets are batched")
+				t.Logf("catalog channels=%d queries=%v models=%d", catalogSize, reads, len(available))
+				require.NoError(t, db.Callback().Query().Remove(observe))
+
+				const fail = "test:user_model_catalog_storage_failure"
+				t.Cleanup(func() { require.NoError(t, db.Callback().Query().Remove(fail)) })
+				for _, table := range []string{"channel_key_entries", "channel_budget_accounts"} {
+					require.NoError(t, db.Callback().Query().Before("gorm:query").Register(fail, func(tx *gorm.DB) {
+						if tx.Statement.Table == table {
+							tx.AddError(errors.New("catalog storage unavailable"))
+						}
+					}))
+					available, err := ModelsAvailableToUserGroups(t.Context(), []string{"catalog-group"}, 7)
+					require.ErrorContains(t, err, "catalog storage unavailable")
+					assert.Nil(t, available, "a failed later batch cannot return a partial successful catalog")
+					require.NoError(t, db.Callback().Query().Remove(fail))
+				}
+				cancelled, cancel := context.WithCancel(t.Context())
+				cancel()
+				available, err = ModelsAvailableToUserGroups(cancelled, []string{"catalog-group"}, 7)
+				require.ErrorIs(t, err, context.Canceled)
+				assert.Nil(t, available)
+			})
 			reserve := func(name string, id int64, user int, amount int64) (*ChannelBudgetReservation, error) {
 				return ReserveChannelBudgets(ctx, BudgetReserveRequest{AttemptKey: dialect + ":" + name, Selection: BudgetSelection{ChannelID: channel.Id, AllocationID: id, AllocationRevision: 1, UserID: user, Group: "default", ModelName: "m"}, ReserveQuota: amount})
 			}

@@ -1,0 +1,5 @@
+{"file":"AGENTS.md","reason":"Repository scope, security, database, audit and delivery requirements"}
+{"file":"web/AGENTS.md","reason":"Shared frontend components, generated locales and test conventions"}
+{"file":".trellis/spec/backend/secure-verification.md","reason":"Scoped one-use reauthentication and durable audit before proof"}
+{"file":".trellis/spec/backend/logging-guidelines.md","reason":"Existing original-request store, reference validation and retention"}
+{"file":".trellis/spec/backend/merge-release-contract.md","reason":"Real database and released-source verification"}
