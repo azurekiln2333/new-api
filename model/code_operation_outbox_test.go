@@ -731,20 +731,23 @@ func TestRecordManagementAuditFallsBackWithSameEventIdentity(t *testing.T) {
 	params, err := common.Marshal(AuditFields{"name": "spring", "count": 3})
 	require.NoError(t, err)
 	draft := AuditEventDraft{
-		EventId:       eventId,
-		Category:      AuditCategoryOperation,
-		Action:        "invitation.create",
-		ActorUserId:   41,
-		ActorUsername: "operator",
-		ActorRole:     common.RoleAdminUser,
-		AuthMethod:    "session",
-		Method:        "POST",
-		Route:         "/api/invitation/",
-		Status:        200,
-		Success:       true,
-		RequestId:     common.NewRequestId(),
-		Content:       "Created invitation codes",
-		ParamsJson:    string(params),
+		EventId:          eventId,
+		Category:         AuditCategoryOperation,
+		Action:           "invitation.create",
+		ActorUserId:      41,
+		ActorUsername:    "operator",
+		ActorRole:        common.RoleAdminUser,
+		AuthMethod:       "session",
+		Method:           "POST",
+		Route:            "/api/invitation/",
+		Status:           200,
+		Success:          true,
+		RequestId:        common.NewRequestId(),
+		Content:          "Created invitation codes",
+		ParamsJson:       string(params),
+		LatencyMs:        137,
+		CredentialMasked: "Bearer ***",
+		ActorEmail:       "operator@example.test",
 	}
 	returnedEventId, err := RecordManagementAuditDurable(context.Background(), draft)
 	require.NoError(t, err)
@@ -757,6 +760,9 @@ func TestRecordManagementAuditFallsBackWithSameEventIdentity(t *testing.T) {
 	assert.Equal(t, 41, delivered.UserId)
 	assert.Equal(t, "operator", delivered.Username)
 	assert.Equal(t, common.RoleAdminUser, delivered.ActorRole)
+	assert.Equal(t, int64(137), delivered.LatencyMs)
+	assert.Equal(t, "Bearer ***", delivered.CredentialMasked)
+	assert.Equal(t, "operator@example.test", delivered.ActorEmail)
 	require.NotNil(t, delivered.Other.Op)
 	assert.Equal(t, "invitation.create", delivered.Other.Op.Action)
 	encodedParams, err := common.Marshal(delivered.Other.Op.Params)
