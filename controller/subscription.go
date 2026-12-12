@@ -2,6 +2,7 @@ package controller
 
 import (
 	"math"
+	"net/url"
 	"strconv"
 	"strings"
 
@@ -435,7 +436,25 @@ func AdminListEffectiveUserSubscriptions(c *gin.Context) {
 		return
 	}
 	offset := (page - 1) * pageSize
-	items, total, err := model.ListEffectiveUserSubscriptions(c.Request.Context(), common.GetTimestamp(), offset, pageSize)
+	parameters, err := url.ParseQuery(c.Request.URL.RawQuery)
+	if err != nil {
+		common.ApiErrorT(c, "Invalid parameters")
+		return
+	}
+	var planIDs []int
+	if values, present := parameters["plan_id"]; present {
+		if len(values) != 1 {
+			common.ApiErrorT(c, "Invalid parameters")
+			return
+		}
+		planID, err := strconv.Atoi(values[0])
+		if err != nil || planID <= 0 {
+			common.ApiErrorT(c, "Invalid parameters")
+			return
+		}
+		planIDs = []int{planID}
+	}
+	items, total, err := model.ListEffectiveUserSubscriptions(c.Request.Context(), common.GetTimestamp(), offset, pageSize, planIDs...)
 	if err != nil {
 		common.ApiError(c, err)
 		return

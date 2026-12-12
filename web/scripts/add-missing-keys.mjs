@@ -3534,6 +3534,127 @@ for (const [locale, translations] of Object.entries(
   Object.assign(newKeys[locale], translations)
 }
 
+const subscriptionAdminTranslations = {
+  en: {
+    'Cancel selected': 'Cancel selected',
+    'Cancel selected subscriptions ({{count}})?':
+      'Cancel selected subscriptions ({{count}})?',
+    'Cancel subscription of {{name}}': 'Cancel subscription of {{name}}',
+    'Cancelling ends these subscriptions immediately and reverts any applicable group upgrade. Historical records are kept. Continue?':
+      'Cancelling ends these subscriptions immediately and reverts any applicable group upgrade. Historical records are kept. Continue?',
+    'Choose a user and a plan. The grant is free unless you deduct the plan price from the user balance.':
+      'Choose a user and a plan. The grant is free unless you deduct the plan price from the user balance.',
+    'Confirm cancel': 'Confirm cancel',
+    'Grant subscription': 'Grant subscription',
+    'Search user by name or ID': 'Search user by name or ID',
+    'Select user': 'Select user',
+    'Subscriptions cancelled: {{count}}': 'Subscriptions cancelled: {{count}}',
+    'Subscriptions not cancelled: {{count}}':
+      'Subscriptions not cancelled: {{count}}',
+  },
+  zh: {
+    'Cancel selected': '取消所选订阅',
+    'Cancel selected subscriptions ({{count}})?':
+      '取消所选的 {{count}} 个订阅？',
+    'Cancel subscription of {{name}}': '取消 {{name}} 的订阅',
+    'Cancelling ends these subscriptions immediately and reverts any applicable group upgrade. Historical records are kept. Continue?':
+      '取消后这些订阅将立即结束，并按规则恢复用户分组。历史记录会保留。是否继续？',
+    'Choose a user and a plan. The grant is free unless you deduct the plan price from the user balance.':
+      '选择用户和套餐。默认免费发放，勾选扣款后将从用户余额扣除套餐价格。',
+    'Confirm cancel': '确认取消',
+    'Grant subscription': '发放订阅',
+    'Search user by name or ID': '按名称或 ID 搜索用户',
+    'Select user': '选择用户',
+    'Subscriptions cancelled: {{count}}': '已取消订阅：{{count}}',
+    'Subscriptions not cancelled: {{count}}': '未取消的订阅：{{count}}',
+  },
+  'zh-TW': {
+    'Cancel selected': '取消所選訂閱',
+    'Cancel selected subscriptions ({{count}})?':
+      '取消所選的 {{count}} 個訂閱？',
+    'Cancel subscription of {{name}}': '取消 {{name}} 的訂閱',
+    'Cancelling ends these subscriptions immediately and reverts any applicable group upgrade. Historical records are kept. Continue?':
+      '取消後這些訂閱將立即結束，並按規則恢復使用者群組。歷史記錄會保留。是否繼續？',
+    'Choose a user and a plan. The grant is free unless you deduct the plan price from the user balance.':
+      '選擇使用者和方案。預設免費發放，勾選扣款後將從使用者餘額扣除方案價格。',
+    'Confirm cancel': '確認取消',
+    'Grant subscription': '發放訂閱',
+    'Search user by name or ID': '依名稱或 ID 搜尋使用者',
+    'Select user': '選擇使用者',
+    'Subscriptions cancelled: {{count}}': '已取消訂閱：{{count}}',
+    'Subscriptions not cancelled: {{count}}': '未取消的訂閱：{{count}}',
+  },
+  fr: {
+    'Cancel selected': 'Annuler la sélection',
+    'Cancel selected subscriptions ({{count}})?':
+      'Annuler les {{count}} abonnements sélectionnés ?',
+    'Cancel subscription of {{name}}': 'Annuler l’abonnement de {{name}}',
+    'Cancelling ends these subscriptions immediately and reverts any applicable group upgrade. Historical records are kept. Continue?':
+      'L’annulation met fin immédiatement à ces abonnements et rétablit le groupe selon les règles applicables. L’historique est conservé. Continuer ?',
+    'Choose a user and a plan. The grant is free unless you deduct the plan price from the user balance.':
+      'Choisissez un utilisateur et une offre. L’attribution est gratuite sauf si vous déduisez son prix du solde de l’utilisateur.',
+    'Confirm cancel': 'Confirmer l’annulation',
+    'Grant subscription': 'Attribuer un abonnement',
+    'Search user by name or ID': 'Rechercher par nom ou ID',
+    'Select user': 'Choisir un utilisateur',
+    'Subscriptions cancelled: {{count}}': 'Abonnements annulés : {{count}}',
+    'Subscriptions not cancelled: {{count}}':
+      'Abonnements non annulés : {{count}}',
+  },
+  ja: {
+    'Cancel selected': '選択した契約を解約',
+    'Cancel selected subscriptions ({{count}})?':
+      '選択した{{count}}件の契約を解約しますか？',
+    'Cancel subscription of {{name}}': '{{name}}の契約を解約',
+    'Cancelling ends these subscriptions immediately and reverts any applicable group upgrade. Historical records are kept. Continue?':
+      '解約すると契約が直ちに終了し、該当するグループ昇格が元に戻ります。履歴は保持されます。続行しますか？',
+    'Choose a user and a plan. The grant is free unless you deduct the plan price from the user balance.':
+      'ユーザーとプランを選択してください。料金をユーザー残高から差し引く場合を除き、無料で付与されます。',
+    'Confirm cancel': '解約を確定',
+    'Grant subscription': '契約を付与',
+    'Search user by name or ID': '名前またはIDでユーザーを検索',
+    'Select user': 'ユーザーを選択',
+    'Subscriptions cancelled: {{count}}': '解約済みの契約：{{count}}',
+    'Subscriptions not cancelled: {{count}}': '解約できなかった契約：{{count}}',
+  },
+  ru: {
+    'Cancel selected': 'Отменить выбранные',
+    'Cancel selected subscriptions ({{count}})?':
+      'Отменить выбранные подписки ({{count}})?',
+    'Cancel subscription of {{name}}': 'Отменить подписку {{name}}',
+    'Cancelling ends these subscriptions immediately and reverts any applicable group upgrade. Historical records are kept. Continue?':
+      'Отмена немедленно завершит эти подписки и отменит применимое повышение группы. История сохранится. Продолжить?',
+    'Choose a user and a plan. The grant is free unless you deduct the plan price from the user balance.':
+      'Выберите пользователя и план. Подписка выдаётся бесплатно, если вы не выберете списание стоимости с баланса пользователя.',
+    'Confirm cancel': 'Подтвердить отмену',
+    'Grant subscription': 'Выдать подписку',
+    'Search user by name or ID': 'Найти пользователя по имени или ID',
+    'Select user': 'Выберите пользователя',
+    'Subscriptions cancelled: {{count}}': 'Отменено подписок: {{count}}',
+    'Subscriptions not cancelled: {{count}}': 'Не отменено подписок: {{count}}',
+  },
+  vi: {
+    'Cancel selected': 'Hủy mục đã chọn',
+    'Cancel selected subscriptions ({{count}})?':
+      'Hủy {{count}} gói đăng ký đã chọn?',
+    'Cancel subscription of {{name}}': 'Hủy gói đăng ký của {{name}}',
+    'Cancelling ends these subscriptions immediately and reverts any applicable group upgrade. Historical records are kept. Continue?':
+      'Việc hủy sẽ kết thúc ngay các gói đăng ký và hoàn nguyên nâng cấp nhóm theo quy định. Lịch sử được giữ lại. Tiếp tục?',
+    'Choose a user and a plan. The grant is free unless you deduct the plan price from the user balance.':
+      'Chọn người dùng và gói. Việc cấp là miễn phí trừ khi bạn chọn trừ giá gói từ số dư người dùng.',
+    'Confirm cancel': 'Xác nhận hủy',
+    'Grant subscription': 'Cấp gói đăng ký',
+    'Search user by name or ID': 'Tìm người dùng theo tên hoặc ID',
+    'Select user': 'Chọn người dùng',
+    'Subscriptions cancelled: {{count}}': 'Đã hủy gói đăng ký: {{count}}',
+    'Subscriptions not cancelled: {{count}}': 'Chưa hủy gói đăng ký: {{count}}',
+  },
+}
+
+for (const locale of followUpTranslationLocales) {
+  Object.assign(newKeys[locale], subscriptionAdminTranslations[locale])
+}
+
 const subscriptionCodeTranslations = {
   en: {
     'Subscription plan': 'Subscription plan',

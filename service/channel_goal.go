@@ -25,6 +25,14 @@ const (
 	maxCodexTurnMetadataBytes = 4 << 10
 )
 
+// GoalTurnMetadataJSONPath is the body path of the client metadata object that
+// may carry the canonical turn descriptor. The distributor reads it in the same
+// top-level pass that reads model and group, and the descriptor is decoded out
+// of that object alone.
+func GoalTurnMetadataJSONPath() string {
+	return "client_metadata"
+}
+
 // GoalTurnSource records where the classified turn descriptor came from.
 type GoalTurnSource string
 
@@ -144,11 +152,51 @@ func classifyTurnDescriptor(data []byte, source GoalTurnSource) GoalTurnSignal {
 	}
 }
 
-// ApplyGoalTurnConstraintFromRequest classifies an HTTP relay request from its
-// reusable body and headers, then applies the result to its channel constraints.
-// A body that carries no turn descriptor falls back to the compatibility header.
+// GoalTurnMetadataScan is what one top-level body scan learned about the
+// canonical turn descriptor. The distributor already scans the body for model
+// and group; it records the descriptor it saw in the same pass so channel
+// selection does not decode a whole long-context request a second time.
+type GoalTurnMetadataScan struct {
+	// Present reports a body that carried client_metadata[x-codex-turn-metadata].
+	Present bool
+	// Descriptor is the raw value that scan saw; it is classified exactly as a
+	// full decode would classify it.
+	Descriptor json.RawMessage
+	// Ambiguous reports a body the scan cannot stand in for a full decode, such
+	// as a duplicated client_metadata member. The caller then decodes the body.
+	Ambiguous bool
+}
+
+// RecordGoalTurnMetadataScan keeps the distributor's scan result for the goal
+// classification of this request.
+func RecordGoalTurnMetadataScan(c *gin.Context, scan GoalTurnMetadataScan) {
+	if c == nil {
+		return
+	}
+	c.Set(contextKeyGoalTurnMetadataScan, scan)
+}
+
+const contextKeyGoalTurnMetadataScan = "goal_turn_metadata_scan"
+
+// ApplyGoalTurnConstraintFromRequest applies the goal-turn classification to the
+// request's channel constraints. A body that carries no turn descriptor falls
+// back to the compatibility header.
+//
+// Agent clients resend a whole conversation on every turn, so channel selection
+// must not decode the messages, tools and input of a long-context request only
+// to find a turn descriptor that is usually absent. When the distributor already
+// scanned the body, its result decides the classification without another read;
+// otherwise the body is decoded exactly as before.
 func ApplyGoalTurnConstraintFromRequest(c *gin.Context) {
 	if c == nil || c.Request == nil {
+		return
+	}
+	if scan, ok := goalTurnMetadataScan(c); ok && !scan.Ambiguous {
+		if scan.Present {
+			ApplyGoalTurnConstraint(c, classifyCodexTurnMetadata(scan.Descriptor))
+			return
+		}
+		ApplyGoalTurnConstraint(c, classifyCodexTurnHeader(c.Request.Header))
 		return
 	}
 	var envelope codexTurnMetadataEnvelope
@@ -159,6 +207,45 @@ func ApplyGoalTurnConstraintFromRequest(c *gin.Context) {
 		}
 	}
 	ApplyGoalTurnConstraint(c, classifyCodexTurnHeader(c.Request.Header))
+}
+
+func goalTurnMetadataScan(c *gin.Context) (GoalTurnMetadataScan, bool) {
+	value, exists := c.Get(contextKeyGoalTurnMetadataScan)
+	if !exists {
+		return GoalTurnMetadataScan{}, false
+	}
+	scan, ok := value.(GoalTurnMetadataScan)
+	return scan, ok
+}
+
+// ReadGoalTurnMetadata reads the canonical turn descriptor out of a
+// client_metadata value that the distributor's single top-level body scan
+// already located. It decodes only that object, so the conversation is never
+// decoded a second time to prove the descriptor absent or present.
+//
+// An object that decodes but carries no descriptor is a complete answer: the
+// turn is then decided by the compatibility header. A value that does not
+// decode as an object cannot stand in for a full decode, so it is reported as
+// ambiguous.
+func ReadGoalTurnMetadata(clientMetadata []byte) GoalTurnMetadataScan {
+	if len(clientMetadata) == 0 {
+		return GoalTurnMetadataScan{}
+	}
+	var metadata map[string]json.RawMessage
+	if err := common.Unmarshal(clientMetadata, &metadata); err != nil {
+		return GoalTurnMetadataScan{Ambiguous: true}
+	}
+	raw, ok := metadata[codexTurnMetadataKey]
+	if !ok {
+		return GoalTurnMetadataScan{}
+	}
+	return GoalTurnMetadataScan{Present: true, Descriptor: raw}
+}
+
+// AmbiguousGoalTurnMetadataScan reports a body whose top-level scan cannot stand
+// in for a full decode, so the caller decodes the body itself.
+func AmbiguousGoalTurnMetadataScan() GoalTurnMetadataScan {
+	return GoalTurnMetadataScan{Ambiguous: true}
 }
 
 // ApplyGoalTurnConstraint replaces the request's goal-turn filter with one that

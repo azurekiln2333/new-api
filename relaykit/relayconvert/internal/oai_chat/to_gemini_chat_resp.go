@@ -144,7 +144,7 @@ func StreamResponseOpenAI2Gemini(openAIResponse *dto.ChatCompletionsStreamRespon
 
 	estimatePromptTokens := 0
 	if info != nil {
-		estimatePromptTokens = info.GetEstimatePromptTokens()
+		estimatePromptTokens = convmeta.KnownPromptTokens(info)
 	}
 	geminiResponse := &dto.GeminiChatResponse{
 		Candidates:       make([]dto.GeminiChatCandidate, 0, len(openAIResponse.Choices)),
@@ -479,7 +479,7 @@ func newGeminiStreamResponse(candidates []dto.GeminiChatCandidate, usage *dto.Us
 	}
 	estimatePromptTokens := 0
 	if info != nil {
-		estimatePromptTokens = info.GetEstimatePromptTokens()
+		estimatePromptTokens = convmeta.KnownPromptTokens(info)
 	}
 	response := &dto.GeminiChatResponse{
 		Candidates:       candidates,

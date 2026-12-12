@@ -30,16 +30,27 @@ func TextHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *types
 		return types.NewErrorWithStatusCode(fmt.Errorf("invalid request type, expected dto.GeneralOpenAIRequest, got %T", info.Request), types.ErrorCodeInvalidRequest, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
 	}
 
-	request, err := common.DeepCopy(textReq)
-	if err != nil {
-		return types.NewError(fmt.Errorf("failed to copy request to GeneralOpenAIRequest: %w", err), types.ErrorCodeInvalidRequest, types.ErrOptionWithSkipRetry())
+	passThroughGlobal := model_setting.GetGlobalSettings().PassThroughRequestEnabled
+	passThrough := passThroughGlobal || info.ChannelSetting.PassThroughBodyEnabled
+	requestCopy := *textReq
+	request := &requestCopy
+	var err error
+	if !passThrough {
+		request, err = common.DeepCopy(textReq)
+		if err != nil {
+			return types.NewError(fmt.Errorf("failed to copy request to GeneralOpenAIRequest: %w", err), types.ErrorCodeInvalidRequest, types.ErrOptionWithSkipRetry())
+		}
 	}
 
 	if request.WebSearchOptions != nil {
 		c.Set("chat_completion_web_search_context_size", request.WebSearchOptions.SearchContextSize)
 	}
 
-	err = helper.ModelMappedHelper(c, info, request)
+	if passThrough {
+		err = mapPassthroughRequest(c, info, request)
+	} else {
+		err = helper.ModelMappedHelper(c, info, request)
+	}
 	if err != nil {
 		return types.NewError(err, types.ErrorCodeChannelModelMappedError, types.ErrOptionWithSkipRetry())
 	}
@@ -76,7 +87,6 @@ func TextHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *types
 	if endpointErr != nil {
 		return endpointErr
 	}
-	passThroughGlobal := model_setting.GetGlobalSettings().PassThroughRequestEnabled
 	if targetEndpoint == types.RelayFormatOpenAIResponses {
 		usage, newApiErr := textRequestViaResponses(c, info, adaptor, request)
 		if newApiErr != nil {
@@ -96,7 +106,7 @@ func TextHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *types
 
 	var requestBody io.Reader
 
-	if !common.IsSiteReview(c) && (passThroughGlobal || info.ChannelSetting.PassThroughBodyEnabled) {
+	if !common.IsSiteReview(c) && passThrough {
 		storage, owned, apiErr := requestplugin.PreparePassthroughBody(c, info)
 		if apiErr != nil {
 			return apiErr
