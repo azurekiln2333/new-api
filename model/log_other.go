@@ -226,6 +226,53 @@ func normalizeLegacyRejectReason(values map[string]json.RawMessage) bool {
 	return true
 }
 
+// sanitizePublicRequestPluginFindings removes historical request-filter
+// findings from the user projection. Old rows wrote matched keyword labels and
+// private rule ids into public.other.request_plugins; omitting admin_info alone
+// does not protect them. Other plugins retain their public fields unchanged.
+func sanitizePublicRequestPluginFindings(raw json.RawMessage) (json.RawMessage, error) {
+	var entries []json.RawMessage
+	if err := common.Unmarshal(raw, &entries); err != nil {
+		return nil, err
+	}
+	changed := false
+	for index, entry := range entries {
+		var header struct {
+			Plugin string `json:"plugin"`
+		}
+		if err := common.Unmarshal(entry, &header); err != nil {
+			return nil, err
+		}
+		if header.Plugin != "request-filter" {
+			continue
+		}
+		var fields map[string]json.RawMessage
+		if err := common.Unmarshal(entry, &fields); err != nil {
+			return nil, err
+		}
+		entryChanged := false
+		for _, key := range []string{"findings", "hit_action"} {
+			if _, exists := fields[key]; exists {
+				delete(fields, key)
+				entryChanged = true
+			}
+		}
+		if !entryChanged {
+			continue
+		}
+		changed = true
+		encoded, err := common.Marshal(fields)
+		if err != nil {
+			return nil, err
+		}
+		entries[index] = encoded
+	}
+	if !changed {
+		return nil, nil
+	}
+	return common.Marshal(entries)
+}
+
 // formatLogOtherJSON applies the role projection while keeping untouched JSON
 // values as RawMessage. This preserves integers larger than JavaScript's safe
 // range instead of round-tripping them through float64.
@@ -253,6 +300,16 @@ func formatLogOtherJSON(value string, visibility logOtherVisibility) string {
 		for _, key := range legacySensitiveLogOtherKeys {
 			if _, exists := values[key]; exists {
 				delete(values, key)
+				changed = true
+			}
+		}
+		if requestPlugins, exists := values["request_plugins"]; exists {
+			sanitized, err := sanitizePublicRequestPluginFindings(requestPlugins)
+			if err != nil {
+				delete(values, "request_plugins")
+				changed = true
+			} else if sanitized != nil {
+				values["request_plugins"] = sanitized
 				changed = true
 			}
 		}
