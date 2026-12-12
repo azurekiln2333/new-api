@@ -23,6 +23,15 @@ import (
 )
 
 const responsesAffinityContextKey = "responses_encrypted_affinity"
+const responsesWebSocketRequestContextKey = "responses_websocket_request"
+
+// MarkResponsesWebSocketRequest identifies an upgraded transport whose HTTP
+// handshake is committed while each response.create turn remains retryable.
+func MarkResponsesWebSocketRequest(c *gin.Context) {
+	if c != nil {
+		c.Set(responsesWebSocketRequestContextKey, true)
+	}
+}
 
 // Ciphertext belongs to a channel and stable allocation, not to a polling
 // position. Ordinary requests retain the existing saved-route/affinity order.
@@ -89,8 +98,11 @@ func prepareResponsesAffinity(c *gin.Context, modelName, group string) *response
 		return true
 	})
 	input.ForEach(func(_, item ojson.Result) bool {
-		state.encrypted = state.encrypted || responsesEncryptedItem(item)
-		return !state.encrypted
+		if responsesEncryptedItem(item) {
+			state.encrypted = true
+			return false
+		}
+		return true
 	})
 	meta, mode, source, matched := matchChannelAffinityRule(c, modelName, group)
 	if matched && mode != "off" && len(meta.CacheKey) <= 8192 {
@@ -182,19 +194,22 @@ func RefreshResponsesEncryptedInput(c *gin.Context, modelName, group string) boo
 	return true
 }
 
-func responsesEncryptedItem(item ojson.Result) bool {
-	kind, encrypted := "", false
-	// Use the final member values, as a provider decoding an object does.
+func responsesItemField(item ojson.Result, name string) ojson.Result {
+	var result ojson.Result
 	item.ForEach(func(key, value ojson.Result) bool {
-		switch key.String() {
-		case "type":
-			kind = value.String()
-		case "encrypted_content":
-			encrypted = value.Type == ojson.String && value.String() != ""
+		if strings.EqualFold(key.String(), name) {
+			result = value
 		}
 		return true
 	})
-	return encrypted && (kind == "reasoning" || kind == "function_call_output")
+	return result
+}
+
+func responsesEncryptedItem(item ojson.Result) bool {
+	kind := responsesItemField(item, "type").String()
+	encrypted := responsesItemField(item, "encrypted_content")
+	return encrypted.Type == ojson.String && encrypted.String() != "" &&
+		(kind == "reasoning" || kind == "function_call_output")
 }
 
 // ResponsesAffinityChannel reads the current channel and allocation together.
@@ -318,8 +333,12 @@ func ResponsesAffinityKeyEntryID(c *gin.Context, channelID int) int64 {
 // previous turn from bypassing a newly restored producer or its availability.
 func ResponsesEncryptedConnectionMustReconnect(c *gin.Context, modelName, group string, channelID int, keyEntryID int64) bool {
 	state := prepareResponsesAffinity(c, modelName, group)
-	if state == nil || !state.encrypted || state.dropped || state.producer == nil { return false }
-	if !state.unavailable { _, _ = ResponsesAffinityChannel(c, &model.Channel{Id: state.producer.ChannelID}, modelName) }
+	if state == nil || !state.encrypted || state.dropped || state.producer == nil {
+		return false
+	}
+	if !state.unavailable {
+		_, _ = ResponsesAffinityChannel(c, &model.Channel{Id: state.producer.ChannelID}, modelName)
+	}
 	return state.unavailable || state.producer.ChannelID != channelID || state.producer.KeyEntryID != keyEntryID
 }
 
@@ -352,8 +371,9 @@ func excludeResponsesEncryptedChannel(c *gin.Context, channelID int) {
 
 func responsesRecoveryAllowed(c *gin.Context, state *responsesAffinityState, remaining int) bool {
 	_, pinned, _ := GetChannelConstraints(c).ResolvedPin()
+	webSocketTurn := c.GetBool(responsesWebSocketRequestContextKey)
 	return state != nil && state.encrypted && !state.dropped && remaining > 0 && !pinned &&
-		c.Request != nil && c.Request.Context().Err() == nil && !c.Writer.Written()
+		c.Request != nil && c.Request.Context().Err() == nil && (webSocketTurn || !c.Writer.Written())
 }
 
 func ResponsesEncryptedCanRecover(c *gin.Context, remaining int) bool {
@@ -557,31 +577,50 @@ func dropResponsesEncryptedContext(c *gin.Context, info *relaycommon.RelayInfo) 
 			continue
 		}
 		changed = true
-		kind := ""
-		parsed.ForEach(func(key, value ojson.Result) bool {
-			if key.String() == "type" {
-				kind = value.String()
+		kind := responsesItemField(parsed, "type").String()
+		doc := ojson.NewDoc(slices.Clone(item))
+		var encryptedAliases []string
+		parsed.ForEach(func(key, _ ojson.Result) bool {
+			if strings.EqualFold(key.String(), "encrypted_content") {
+				encryptedAliases = append(encryptedAliases, key.String())
 			}
 			return true
 		})
-		doc := ojson.NewDoc(slices.Clone(item))
-		if err := relaycommon.DeleteJSONMember(doc, "encrypted_content"); err != nil {
-			return types.NewError(errors.New("invalid Responses encrypted input"), types.ErrorCodeInvalidRequest, types.ErrOptionWithSkipRetry())
+		for _, key := range encryptedAliases {
+			if err := relaycommon.DeleteJSONMember(doc, ojson.Escape(key)); err != nil {
+				return types.NewError(errors.New("invalid Responses encrypted input"), types.ErrorCodeInvalidRequest, types.ErrOptionWithSkipRetry())
+			}
 		}
 		if kind == "reasoning" {
-			if len(parsed.Get("summary").Array()) == 0 && len(parsed.Get("content").Array()) == 0 {
+			summary := responsesItemField(parsed, "summary")
+			content := responsesItemField(parsed, "content")
+			if len(summary.Array()) == 0 && len(content.Array()) == 0 {
 				continue // Omit opaque-only reasoning, not an invalid empty shell.
 			}
-			if !parsed.Get("summary").Exists() {
+			if !summary.Exists() {
 				if err := relaycommon.SetJSONMember(doc, "", "summary", []any{}); err != nil {
 					return types.NewError(err, types.ErrorCodeInvalidRequest, types.ErrOptionWithSkipRetry())
 				}
 			}
-		} else if !parsed.Get("output").Exists() || parsed.Get("output").Type == ojson.Null {
-			// Preserve call_id, arguments and the call/result pair. An opaque
-			// function result still requires a valid plaintext output value.
-			if err := relaycommon.SetJSONMember(doc, "", "output", ""); err != nil {
-				return types.NewError(err, types.ErrorCodeInvalidRequest, types.ErrOptionWithSkipRetry())
+		} else {
+			output := responsesItemField(parsed, "output")
+			if !output.Exists() || output.Type == ojson.Null {
+				var outputAliases []string
+				parsed.ForEach(func(key, _ ojson.Result) bool {
+					if strings.EqualFold(key.String(), "output") {
+						outputAliases = append(outputAliases, key.String())
+					}
+					return true
+				})
+				for _, key := range outputAliases {
+					if err := relaycommon.DeleteJSONMember(doc, ojson.Escape(key)); err != nil {
+						return types.NewError(errors.New("invalid Responses encrypted input"), types.ErrorCodeInvalidRequest, types.ErrOptionWithSkipRetry())
+					}
+				}
+				// Preserve call_id and pair opaque-only results with valid plaintext.
+				if err := relaycommon.SetJSONMember(doc, "", "output", ""); err != nil {
+					return types.NewError(err, types.ErrorCodeInvalidRequest, types.ErrOptionWithSkipRetry())
+				}
 			}
 		}
 		plain = append(plain, slices.Clone(doc.Bytes()))
