@@ -59,6 +59,7 @@ export function ModelKeyRouteCard(props: {
   identity: ModelChannelPriorityQueryIdentity
   sessionId?: string
   available: boolean
+  showDisabledKeys: boolean
   refreshInterval: number
   onPollingChange: (model: string, active: boolean) => void
   /** Opens the channel editor for a Key's channel, when permitted. */
@@ -159,6 +160,7 @@ export function ModelKeyRouteCard(props: {
         <ModelKeyRouteList
           model={props.model}
           order={snapshot}
+          showDisabledKeys={props.showDisabledKeys}
           enabled={canEdit}
           save={order.save}
           onDraggingChange={order.setDragging}
