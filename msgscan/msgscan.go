@@ -118,11 +118,13 @@ type scanner struct {
 	bodyDigest hash.Hash
 	bodyRead   int64
 
-	active    bool
-	hashStart int
-	digest    hash.Hash
-	canonical []byte
-	tooLarge  bool
+	active           bool
+	hashStart        int
+	digest           hash.Hash
+	canonical        []byte
+	canonicalReader  bytes.Reader
+	canonicalDecoder *json.Decoder
+	tooLarge         bool
 }
 
 func (p *scanner) offset() int64 { return p.base + int64(p.pos) }
@@ -527,14 +529,25 @@ func (p *scanner) message(depth, index int) (Segment, error) {
 		segment.Role = role.kind
 	}
 	if !p.tooLarge && (kind == '{' || kind == '[') {
-		// This is the bounded codec boundary: UseNumber retains exact numeric
-		// lexemes while Marshal normalizes whitespace, key order and escapes.
-		decoder := json.NewDecoder(bytes.NewReader(p.canonical))
-		decoder.UseNumber()
+		// Reuse the decoder's bounded input buffer within this scan. Each
+		// parser-proven object/array span is exactly one JSON value: no suffix
+		// can be buffered across the reader reset. Do not Decode again to test
+		// EOF, because that would leave the decoder with a sticky EOF error.
+		p.canonicalReader.Reset(p.canonical)
+		if p.canonicalDecoder == nil {
+			p.canonicalDecoder = json.NewDecoder(&p.canonicalReader)
+			p.canonicalDecoder.UseNumber()
+		}
 		var value any
-		if err := decoder.Decode(&value); err != nil {
+		if err := p.canonicalDecoder.Decode(&value); err != nil {
 			return Segment{}, err
 		}
+		var suffix [1]byte
+		if n, err := p.canonicalDecoder.Buffered().Read(suffix[:]); n != 0 || err != io.EOF || p.canonicalReader.Len() != 0 {
+			return Segment{}, errors.New("canonical message contains trailing bytes")
+		}
+		// Keep the existing codec and Number lexemes: only the decoder's input
+		// allocation is reused, never decoded maps, slices or canonical hashes.
 		canonical, err := json.Marshal(value)
 		if err != nil {
 			return Segment{}, err
