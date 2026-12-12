@@ -1,6 +1,7 @@
 package controller_test
 
 import (
+	"crypto/hmac"
 	"crypto/sha256"
 	"errors"
 	"fmt"
@@ -17,10 +18,12 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/router"
+	"github.com/QuantumNous/new-api/service"
 	"github.com/alicebob/miniredis/v2"
 	"github.com/gin-gonic/gin"
 	"github.com/go-redis/redis/v8"
 	sqlmysql "github.com/go-sql-driver/mysql"
+	"github.com/golang-jwt/jwt/v5"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"gorm.io/driver/mysql"
@@ -53,10 +56,21 @@ type noticeStatsWire struct {
 func setupNoticeAPI(t *testing.T, content string) announcementAPIFixture {
 	t.Helper()
 	fixture := setupAnnouncementAPI(t)
-	common.OptionMapRWMutex.Lock()
-	previousNotice, existed := common.OptionMap["Notice"]
-	common.OptionMap["Notice"] = content
-	common.OptionMapRWMutex.Unlock()
+	// The controller test binary leaves common.OptionMap nil unless a previous
+	// case loaded it, and this write holds OptionMapRWMutex while assigning.
+	// Initialise the map and release the lock on every exit path so a failure
+	// here can never wedge the announcement fixture's t.Cleanup Lock().
+	var previousNotice string
+	var existed bool
+	func() {
+		common.OptionMapRWMutex.Lock()
+		defer common.OptionMapRWMutex.Unlock()
+		if common.OptionMap == nil {
+			common.OptionMap = make(map[string]string)
+		}
+		previousNotice, existed = common.OptionMap["Notice"]
+		common.OptionMap["Notice"] = content
+	}()
 	t.Cleanup(func() {
 		common.OptionMapRWMutex.Lock()
 		defer common.OptionMapRWMutex.Unlock()
@@ -138,6 +152,24 @@ func setupNoticeAPI(t *testing.T, content string) announcementAPIFixture {
 }
 
 func TestNoticeAPIRevisionAndIndependentEngagement(t *testing.T) {
+	t.Run("ECMAScript trim preserves non-trim whitespace", func(t *testing.T) {
+		fixture := setupNoticeAPI(t, "\ufeff\u0085Notice\u0085\ufeff")
+		hash := fmt.Sprintf("%x", sha256.Sum256([]byte("\u0085Notice\u0085")))
+		response, payload := requestAnnouncementAPI(t, fixture, http.MethodGet, "/api/notice/stats", "", "")
+		require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+		require.True(t, payload.Success)
+		var stats noticeStatsWire
+		require.NoError(t, common.Unmarshal(payload.Data, &stats))
+		assert.Equal(t, noticeStatsWire{NoticeHash: hash}, stats)
+		response, payload = requestAnnouncementAPI(t, fixture, http.MethodPost, "/api/notice/read", fixture.accessToken, `
+			{"notice_hash":"`+hash+`","user_id":999}`)
+		require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+		require.True(t, payload.Success)
+		var saved noticeInteractionWire
+		require.NoError(t, fixture.db.First(&saved).Error)
+		assert.Equal(t, fixture.userID, saved.UserId, "submitted owner fields cannot redirect engagement")
+	})
+
 	const content = "\ufeff\u00a0 \u2028# Notice 佬友\u2029\u3000"
 	fixture := setupNoticeAPI(t, content)
 	hash := fmt.Sprintf("%x", sha256.Sum256([]byte("# Notice 佬友")))
@@ -197,6 +229,90 @@ func TestNoticeAPIRevisionAndIndependentEngagement(t *testing.T) {
 }
 
 func TestNoticeAPIAuthenticationAndBoundedInput(t *testing.T) {
+	t.Run("only a current browser session can write", func(t *testing.T) {
+		fixture := setupNoticeAPI(t, "Notice")
+		hash := fmt.Sprintf("%x", sha256.Sum256([]byte("Notice")))
+		previousLogDB, previousLogType := model.LOG_DB, common.LogDatabaseType()
+		model.LOG_DB = fixture.db
+		common.SetLogDatabaseType(common.MainDatabaseType())
+		t.Cleanup(func() {
+			model.LOG_DB = previousLogDB
+			common.SetLogDatabaseType(previousLogType)
+		})
+		require.NoError(t, fixture.db.AutoMigrate(&model.UserAccessToken{}, &model.AuditLog{}, &model.AuditEventOutbox{}, &model.Token{}))
+		const pat = "nap_notice-personal-access-token-fixture"
+		token := model.UserAccessToken{UserId: fixture.userID, Name: "reader", TokenHash: model.AccessTokenFingerprint(pat), TokenHint: "ture"}
+		require.NoError(t, token.SetScopes([]string{"profile:read"}))
+		require.NoError(t, fixture.db.Create(&token).Error)
+		require.NoError(t, fixture.db.Create(&noticeInteractionWire{
+			NoticeHash: hash, UserId: fixture.userID, Liked: true, UpdatedAt: common.GetTimestamp(),
+		}).Error)
+		response, payload := requestAnnouncementAPI(t, fixture, http.MethodGet, "/api/notice/stats", pat, "")
+		require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+		var stats noticeStatsWire
+		require.NoError(t, common.Unmarshal(payload.Data, &stats))
+		assert.True(t, stats.LikedByMe, "a read-scoped PAT can read its own optional viewer state")
+		const relayKey = "notice-relay-api-token-fixture"
+		require.NoError(t, fixture.db.Create(&model.Token{UserId: fixture.userID, Key: relayKey, Status: common.TokenStatusEnabled, ExpiredTime: -1, UnlimitedQuota: true}).Error)
+		bundle, err := service.CreateLoginSession(fixture.userID, "password", "127.0.0.1", "notice-cookie-test")
+		require.NoError(t, err)
+		// Retain a valid signature and all identity claims while expiring the
+		// access JWT, so this exercises expiry rather than a malformed token.
+		claims := jwt.MapClaims{}
+		_, _, err = jwt.NewParser().ParseUnverified(fixture.accessToken, claims)
+		require.NoError(t, err)
+		claims["exp"] = time.Now().Add(-time.Minute).Unix()
+		key := hmac.New(sha256.New, []byte(common.SessionSecret))
+		_, err = key.Write([]byte("new-api/auth/access/v1"))
+		require.NoError(t, err)
+		expired, err := jwt.NewWithClaims(jwt.SigningMethodHS256, claims).SignedString(key.Sum(nil))
+		require.NoError(t, err)
+		for _, credential := range []struct {
+			name, bearer, cookie, code string
+			status                     int
+		}{
+			{"personal access token", pat, "", "AUTH_SESSION_REQUIRED", http.StatusForbidden},
+			{"relay API key", "sk-" + relayKey, "", "", http.StatusUnauthorized},
+			{"refresh cookie only", "", bundle.RefreshToken, "", http.StatusUnauthorized},
+			{"expired access JWT", expired, "", "AUTH_TOKEN_EXPIRED", http.StatusUnauthorized},
+		} {
+			t.Run(credential.name, func(t *testing.T) {
+				for _, endpoint := range []struct{ method, path string }{{"POST", "/api/notice/read"}, {"POST", "/api/notice/like"}, {"DELETE", "/api/notice/like"}} {
+					request := httptest.NewRequest(endpoint.method, endpoint.path, strings.NewReader(`{"notice_hash":"`+hash+`","user_id":1}`))
+					request.Header.Set("Content-Type", "application/json")
+					if credential.bearer != "" {
+						request.Header.Set("Authorization", "Bearer "+credential.bearer)
+					}
+					if credential.cookie != "" {
+						request.AddCookie(&http.Cookie{Name: service.RefreshCookieName, Value: credential.cookie})
+						request.AddCookie(&http.Cookie{Name: service.SessionHintCookieName, Value: service.SessionHintCookieValue})
+						request.Header.Set("Origin", "https://untrusted.example")
+					}
+					response := httptest.NewRecorder()
+					fixture.router.ServeHTTP(response, request)
+					assert.Equal(t, credential.status, response.Code, response.Body.String())
+					assert.Contains(t, response.Header().Get("Cache-Control"), "no-store")
+					if credential.bearer != "" {
+						assert.NotContains(t, response.Body.String(), credential.bearer, "response must exclude credentials")
+					}
+					if credential.cookie != "" {
+						assert.NotContains(t, response.Body.String(), credential.cookie, "response must exclude refresh cookies")
+					}
+					if credential.code != "" {
+						assert.Contains(t, response.Body.String(), `"code":"`+credential.code+`"`)
+					}
+				}
+			})
+		}
+		var count int64
+		require.NoError(t, fixture.db.Model(&noticeInteractionWire{}).Count(&count).Error)
+		assert.EqualValues(t, 1, count, "every rejected identity leaves engagement unchanged")
+		var saved noticeInteractionWire
+		require.NoError(t, fixture.db.First(&saved).Error)
+		assert.Zero(t, saved.ReadAt)
+		assert.True(t, saved.Liked)
+	})
+
 	fixture := setupNoticeAPI(t, "Notice")
 	hash := fmt.Sprintf("%x", sha256.Sum256([]byte("Notice")))
 	for _, endpoint := range []struct{ method, path string }{{"POST", "/api/notice/read"}, {"POST", "/api/notice/like"}, {"DELETE", "/api/notice/like"}} {
@@ -261,6 +377,26 @@ func TestNoticeAPIStorageRollbackAndConcurrentIdempotence(t *testing.T) {
 }
 
 func TestNoticeAPIWriteRateLimitAndUnavailableStore(t *testing.T) {
+	t.Run("empty and missing publications have no engagement", func(t *testing.T) {
+		fixture := setupNoticeAPI(t, "\ufeff \u00a0\u2028")
+		hash := fmt.Sprintf("%x", sha256.Sum256([]byte("")))
+		for _, missing := range []bool{false, true} {
+			if missing {
+				require.NoError(t, fixture.db.Where(map[string]any{"key": "Notice"}).Delete(&model.Option{}).Error)
+			}
+			for _, endpoint := range []struct{ method, path string }{{"GET", "/api/notice/stats"}, {"POST", "/api/notice/read"}, {"POST", "/api/notice/like"}, {"DELETE", "/api/notice/like"}} {
+				response, payload := requestAnnouncementAPI(t, fixture, endpoint.method, endpoint.path, fixture.accessToken, `{"notice_hash":"`+hash+`"}`)
+				assert.Equal(t, http.StatusNotFound, response.Code, response.Body.String())
+				assert.False(t, payload.Success)
+				assert.Contains(t, response.Body.String(), `"code":"NOTICE_NOT_FOUND"`)
+				assert.Contains(t, response.Header().Get("Cache-Control"), "no-store")
+			}
+		}
+		var count int64
+		require.NoError(t, fixture.db.Model(&noticeInteractionWire{}).Count(&count).Error)
+		assert.Zero(t, count)
+	})
+
 	fixture := setupNoticeAPI(t, "Notice")
 	hash := fmt.Sprintf("%x", sha256.Sum256([]byte("Notice")))
 	server := miniredis.RunT(t)
