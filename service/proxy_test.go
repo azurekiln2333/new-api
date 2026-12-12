@@ -918,7 +918,7 @@ func TestManagedProxyMihomoTransportRequiresAuthOnTheActualForwardingConnection(
 					err = readErr
 					if err == nil {
 						_ = request.Body.Close()
-						_, err = io.WriteString(connection, "HTTP/1.1 200 OK\r\nContent-Length: 17\r\nConnection: close\r\n\r\nforwarded-via-node")
+						_, err = io.WriteString(connection, "HTTP/1.1 200 OK\r\nContent-Length: 18\r\nConnection: close\r\n\r\nforwarded-via-node")
 					}
 				}
 				peer <- err
