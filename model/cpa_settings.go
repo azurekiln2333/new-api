@@ -13,6 +13,7 @@ import (
 	"unicode"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"golang.org/x/text/unicode/norm"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
@@ -89,7 +90,18 @@ func IsCPAOption(key string) bool {
 // read also hold the matched row lock until the caller commits or rolls back.
 // Neither check reads existing values/ciphertext or changes non-CPA key names.
 func writeNonCPAOption(tx *gorm.DB, key, value string) error {
-	if IsCPAOption(key) {
+	return writeOptionWithAuditRetention(tx, key, value, false)
+}
+
+func writeAuditRetentionOption(tx *gorm.DB, key, value string) error {
+	if key != operation_setting.AuditRetentionDaysOptionKey {
+		return common.NewMessage("Invalid parameters")
+	}
+	return writeOptionWithAuditRetention(tx, key, value, true)
+}
+
+func writeOptionWithAuditRetention(tx *gorm.DB, key, value string, allowAuditRetention bool) error {
+	if IsCPAOption(key) || (IsAuditRetentionOptionKey(key) && !(allowAuditRetention && key == operation_setting.AuditRetentionDaysOptionKey)) {
 		return common.NewMessage("Invalid parameters")
 	}
 	store := tx.Session(&gorm.Session{Logger: logger.Discard})
@@ -111,12 +123,16 @@ func writeNonCPAOption(tx *gorm.DB, key, value string) error {
 		// Explicit CONVERT/COLLATE prevents the connection's default collation
 		// from deciding equality differently from the actual unique key.
 		operand := "CONVERT(? USING " + column.CharacterSetName + ") COLLATE " + column.CollationName
-		for _, reserved := range []string{"cpa.base_url", "cpa.management_key", "cpa.auth_failed_at", "cpa.dispatch_state", "cpa.management_key_configured"} {
+		reservedKeys := []string{"cpa.base_url", "cpa.management_key", "cpa.auth_failed_at", "cpa.dispatch_state", "cpa.management_key_configured", operation_setting.AuditRetentionDaysOptionKey}
+		// Only the dedicated proof-authorized writer may persist the canonical
+		// retention key. A collation-equivalent spelling is rejected even when
+		// the canonical row does not exist yet.
+		for _, reserved := range reservedKeys {
 			var equivalent bool
 			if err := store.Raw("SELECT "+operand+" = "+operand, key, reserved).Scan(&equivalent).Error; err != nil {
 				return common.NewMessage("Failed to update settings")
 			}
-			if equivalent {
+			if equivalent && !(allowAuditRetention && key == reserved) {
 				return common.NewMessage("Invalid parameters")
 			}
 		}
@@ -130,7 +146,8 @@ func writeNonCPAOption(tx *gorm.DB, key, value string) error {
 	if err := store.Select("key").Where(&Option{Key: key}).Find(&matched).Error; err != nil {
 		return common.NewMessage("Failed to update settings")
 	}
-	if len(matched) != 1 || IsCPAOption(matched[0].Key) {
+	if len(matched) != 1 || IsCPAOption(matched[0].Key) ||
+		(matched[0].Key != key && (IsAuditRetentionOptionKey(matched[0].Key) || IsAuditRetentionOptionKey(key))) {
 		return common.NewMessage("Invalid parameters")
 	}
 	return nil
