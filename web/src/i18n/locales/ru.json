@@ -3507,6 +3507,7 @@
     "Group name already exists": "Имя группы уже существует",
     "Group name and type cannot be empty": "Имя и тип группы не могут быть пустыми",
     "Group name cannot be changed when editing.": "Имя группы нельзя изменить при редактировании.",
+    "Group no longer exists": "Группа больше не существует",
     "Group prices cannot be expanded because this expression is not a standard tiered pricing expression.": "Цены по группам нельзя развернуть, потому что это не стандартное выражение тарифов по уровням.",
     "Group Pricing": "Тарификация групп",
     "Group pricing usage guide": "Руководство по групповой тарификации",
