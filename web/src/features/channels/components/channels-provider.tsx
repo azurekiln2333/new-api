@@ -33,6 +33,7 @@ import { useChannelUpstreamUpdates } from '../hooks/use-channel-upstream-updates
 import { channelsQueryKeys } from '../lib'
 import type { Channel } from '../types'
 import { ChannelConcurrencyContext } from './channel-concurrency-context'
+import { ChannelConfiguredGroupsContext } from './channel-group-warning'
 
 // ============================================================================
 // Types
@@ -81,6 +82,12 @@ type ChannelsContextType = {
    */
   setConcurrencyIds: (ids: number[]) => void
   setConcurrencyVisible: (visible: boolean) => void
+  /**
+   * Shares the configured group catalog loaded by the table filter query so
+   * both table rows and the sibling details drawer warn on deleted groups
+   * without issuing per-row or extra drawer fetches.
+   */
+  setConfiguredGroups: (groups: ReadonlySet<string> | undefined) => void
 }
 
 // ============================================================================
@@ -120,6 +127,9 @@ export function ChannelsProvider({ children }: { children: React.ReactNode }) {
     useState<HTMLDivElement | null>(null)
   const [concurrencyIds, setConcurrencyIdsState] = useState<number[]>([])
   const [concurrencyVisible, setConcurrencyVisible] = useState(false)
+  const [configuredGroups, setConfiguredGroups] = useState<
+    ReadonlySet<string> | undefined
+  >(undefined)
   // Keyed setter: the table republishes ids on every data render, so it must
   // only cause a render when the actual visible set changed.
   const setConcurrencyIds = useCallback((ids: number[]) => {
@@ -168,6 +178,7 @@ export function ChannelsProvider({ children }: { children: React.ReactNode }) {
       upstream,
       setConcurrencyIds,
       setConcurrencyVisible,
+      setConfiguredGroups,
     }),
     [
       open,
@@ -201,7 +212,9 @@ export function ChannelsProvider({ children }: { children: React.ReactNode }) {
   return (
     <ChannelsContext.Provider value={value}>
       <ChannelConcurrencyContext.Provider value={concurrencyValue}>
-        {children}
+        <ChannelConfiguredGroupsContext.Provider value={configuredGroups}>
+          {children}
+        </ChannelConfiguredGroupsContext.Provider>
       </ChannelConcurrencyContext.Provider>
     </ChannelsContext.Provider>
   )
