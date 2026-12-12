@@ -1031,8 +1031,6 @@ const channelTranslations = {
     'invalid channel id': 'invalid channel id',
     'the challenge count must be between 1 and 3':
       'the challenge count must be between 1 and 3',
-    'Replies are not streamed. Status and elapsed request time refresh while each sample runs; output appears when its request finishes.':
-      'Replies are not streamed. Status and elapsed request time refresh while each sample runs; output appears when its request finishes.',
     'Waiting for reply: {{seconds}}s elapsed; request timeout {{timeout}}s.':
       'Waiting for reply: {{seconds}}s elapsed; request timeout {{timeout}}s.',
     'Retries only this failed sample using the same prompt. This sends one additional paid request within the remaining run budget.':
@@ -1076,8 +1074,6 @@ const channelTranslations = {
     'invalid channel id': '渠道 ID 无效',
     'the challenge count must be between 1 and 3':
       '挑战数量必须介于 1 和 3 之间',
-    'Replies are not streamed. Status and elapsed request time refresh while each sample runs; output appears when its request finishes.':
-      '回复不使用流式输出。每个样本运行时会刷新状态和已用时间，请求结束后显示输出。',
     'Waiting for reply: {{seconds}}s elapsed; request timeout {{timeout}}s.':
       '等待回复：已用 {{seconds}} 秒，请求超时为 {{timeout}} 秒。',
     'Retries only this failed sample using the same prompt. This sends one additional paid request within the remaining run budget.':
@@ -1121,8 +1117,6 @@ const channelTranslations = {
     'invalid channel id': '渠道 ID 無效',
     'the challenge count must be between 1 and 3':
       '挑戰數量必須介於 1 和 3 之間',
-    'Replies are not streamed. Status and elapsed request time refresh while each sample runs; output appears when its request finishes.':
-      '回覆不使用串流輸出。每個樣本執行時會更新狀態和經過時間，請求結束後顯示輸出。',
     'Waiting for reply: {{seconds}}s elapsed; request timeout {{timeout}}s.':
       '等待回覆：已經過 {{seconds}} 秒，請求逾時為 {{timeout}} 秒。',
     'Retries only this failed sample using the same prompt. This sends one additional paid request within the remaining run budget.':
@@ -1173,8 +1167,6 @@ const channelTranslations = {
     'invalid channel id': 'identifiant de canal invalide',
     'the challenge count must be between 1 and 3':
       'le nombre de défis doit être compris entre 1 et 3',
-    'Replies are not streamed. Status and elapsed request time refresh while each sample runs; output appears when its request finishes.':
-      'Les réponses ne sont pas diffusées en continu. L’état et le temps écoulé sont actualisés pendant chaque échantillon ; le résultat apparaît à la fin de sa requête.',
     'Waiting for reply: {{seconds}}s elapsed; request timeout {{timeout}}s.':
       'En attente : {{seconds}} s écoulées ; délai de la requête : {{timeout}} s.',
     'Retries only this failed sample using the same prompt. This sends one additional paid request within the remaining run budget.':
@@ -1225,8 +1217,6 @@ const channelTranslations = {
     'invalid channel id': 'チャネル ID が無効です',
     'the challenge count must be between 1 and 3':
       'チャレンジ数は 1 から 3 の間で指定してください',
-    'Replies are not streamed. Status and elapsed request time refresh while each sample runs; output appears when its request finishes.':
-      '応答はストリーミングされません。各サンプルの実行中は状態と経過時間が更新され、リクエストの終了後に出力が表示されます。',
     'Waiting for reply: {{seconds}}s elapsed; request timeout {{timeout}}s.':
       '応答待ち：{{seconds}} 秒経過、リクエストのタイムアウトは {{timeout}} 秒です。',
     'Retries only this failed sample using the same prompt. This sends one additional paid request within the remaining run budget.':
@@ -1275,8 +1265,6 @@ const channelTranslations = {
     'invalid channel id': 'недопустимый ID канала',
     'the challenge count must be between 1 and 3':
       'количество заданий должно быть от 1 до 3',
-    'Replies are not streamed. Status and elapsed request time refresh while each sample runs; output appears when its request finishes.':
-      'Ответы не передаются потоком. Во время выполнения каждого образца обновляются статус и прошедшее время; результат появляется после завершения запроса.',
     'Waiting for reply: {{seconds}}s elapsed; request timeout {{timeout}}s.':
       'Ожидание ответа: прошло {{seconds}} с; тайм-аут запроса — {{timeout}} с.',
     'Retries only this failed sample using the same prompt. This sends one additional paid request within the remaining run budget.':
@@ -1328,8 +1316,6 @@ const channelTranslations = {
     'invalid channel id': 'ID kênh không hợp lệ',
     'the challenge count must be between 1 and 3':
       'số thử thách phải từ 1 đến 3',
-    'Replies are not streamed. Status and elapsed request time refresh while each sample runs; output appears when its request finishes.':
-      'Phản hồi không được truyền theo luồng. Trạng thái và thời gian đã trôi qua được cập nhật khi mỗi mẫu chạy; kết quả xuất hiện khi yêu cầu kết thúc.',
     'Waiting for reply: {{seconds}}s elapsed; request timeout {{timeout}}s.':
       'Đang chờ phản hồi: đã qua {{seconds}} giây; thời gian chờ tối đa {{timeout}} giây.',
     'Retries only this failed sample using the same prompt. This sends one additional paid request within the remaining run budget.':
@@ -2349,6 +2335,8 @@ for (const locale of followUpTranslationLocales) {
 // Kept only to strip the exact entries from all seven locales and to block
 // re-adding them through this script.
 const retiredWordingKeys = [
+  'A fingerprint check sends paid requests to the selected channel. A match is a ranking against a reference bank and does not prove model identity, quality, or authenticity.',
+  'Replies are not streamed. Status and elapsed request time refresh while each sample runs; output appears when its request finishes.',
   'Usage is aggregated from hourly export buckets and may lag behind live traffic.',
   'New requests count cached tokens once in totals. Historical totals may exclude cached tokens.',
   'Storage sizes may be unavailable or estimated. PostgreSQL deletion makes space reusable; returning it to the OS requires a separate VACUUM FULL or pg_repack operation, never run automatically.',
@@ -3425,95 +3413,118 @@ for (const [locale, translations] of Object.entries(
 const homepageGlazeTranslations = {
   en: {
     Months: 'Months',
+    Days: 'Days',
     'KILN TEMP': 'KILN TEMP',
     'Kiln temperature': 'Kiln temperature',
-    'Glaze stable · STABLE': 'Glaze stable · STABLE',
-    'Warming · HEATING': 'Warming · HEATING',
-    'Kiln transformation · TRANSMUTING': 'Kiln transformation · TRANSMUTING',
-    'Move to warm the glaze · click to stoke the kiln':
-      'Move to warm the glaze · click to stoke the kiln',
-    'We fire intelligence the way the old kilns fired porcelain —':
-      'We fire intelligence the way the old kilns fired porcelain —',
-    'patiently, at 1280°C.': 'patiently, at 1280°C.',
+    'Kiln steady · READY': 'Kiln steady · READY',
+    'Kiln warming · HEATING': 'Kiln warming · HEATING',
+    'Kiln transformation · FORGING': 'Kiln transformation · FORGING',
+    'Route intelligence through the kiln.':
+      'Route intelligence through the kiln.',
+    'Forge every request with intent.': 'Forge every request with intent.',
+    'We shape each request like a fresh vessel —':
+      'We shape each request like a fresh vessel —',
+    'steady hands, at 1278°C.': 'steady hands, at 1278°C.',
+    'Since opening: {{months}} {{monthLabel}} {{days}} {{dayLabel}} · {{clock}}':
+      'Since opening: {{months}} {{monthLabel}} {{days}} {{dayLabel}} · {{clock}}',
   },
   zh: {
     Months: '个月',
+    Days: '天',
     'KILN TEMP': '窑温 · KILN TEMP',
     'Kiln temperature': '窑温',
-    'Glaze stable · STABLE': '釉面平稳 · STABLE',
-    'Warming · HEATING': '升温中 · HEATING',
-    'Kiln transformation · TRANSMUTING': '窑变进行中 · TRANSMUTING',
-    'Move to warm the glaze · click to stoke the kiln':
-      '移动鼠标为釉面加温 · 点击，投一把火',
-    'We fire intelligence the way the old kilns fired porcelain —':
-      '我们烧造智能，如古窑烧造瓷器——',
-    'patiently, at 1280°C.': '耐心守候，直至 1280°C。',
+    'Kiln steady · READY': '窑火平稳 · READY',
+    'Kiln warming · HEATING': '窑火升温 · HEATING',
+    'Kiln transformation · FORGING': '窑变锻造中 · FORGING',
+    'Route intelligence through the kiln.': '把路由炼成火，',
+    'Forge every request with intent.': '让每次请求成器。',
+    'We shape each request like a fresh vessel —':
+      '每次请求都像新坯，循火成形——',
+    'steady hands, at 1278°C.': '稳住火候，烧至 1278°C。',
+    'Since opening: {{months}} {{monthLabel}} {{days}} {{dayLabel}} · {{clock}}':
+      '自开窑以来 {{months}}{{monthLabel}} {{days}}{{dayLabel}} · {{clock}}',
   },
   'zh-TW': {
     Months: '個月',
+    Days: '天',
     'KILN TEMP': '窯溫 · KILN TEMP',
     'Kiln temperature': '窯溫',
-    'Glaze stable · STABLE': '釉面平穩 · STABLE',
-    'Warming · HEATING': '升溫中 · HEATING',
-    'Kiln transformation · TRANSMUTING': '窯變進行中 · TRANSMUTING',
-    'Move to warm the glaze · click to stoke the kiln':
-      '移動滑鼠為釉面加溫 · 點擊，投一把火',
-    'We fire intelligence the way the old kilns fired porcelain —':
-      '我們燒造智慧，如古窯燒造瓷器——',
-    'patiently, at 1280°C.': '耐心守候，直至 1280°C。',
+    'Kiln steady · READY': '窯火平穩 · READY',
+    'Kiln warming · HEATING': '窯火升溫 · HEATING',
+    'Kiln transformation · FORGING': '窯變鍛造中 · FORGING',
+    'Route intelligence through the kiln.': '把路由煉成火，',
+    'Forge every request with intent.': '讓每次請求成器。',
+    'We shape each request like a fresh vessel —':
+      '每次請求都像新坯，循火成形——',
+    'steady hands, at 1278°C.': '穩住火候，燒至 1278°C。',
+    'Since opening: {{months}} {{monthLabel}} {{days}} {{dayLabel}} · {{clock}}':
+      '自開窯以來 {{months}}{{monthLabel}} {{days}}{{dayLabel}} · {{clock}}',
   },
   fr: {
     Months: 'Mois',
+    Days: 'Jours',
     'KILN TEMP': 'TEMP. DU FOUR',
     'Kiln temperature': 'Température du four',
-    'Glaze stable · STABLE': 'Émail stable · STABLE',
-    'Warming · HEATING': 'En chauffe · HEATING',
-    'Kiln transformation · TRANSMUTING':
-      'Transformation de l’émail · TRANSMUTING',
-    'Move to warm the glaze · click to stoke the kiln':
-      'Bougez pour chauffer l’émail · cliquez pour attiser le four',
-    'We fire intelligence the way the old kilns fired porcelain —':
-      'Nous façonnons l’intelligence comme les anciens fours cuisaient la porcelaine —',
-    'patiently, at 1280°C.': 'patiemment, à 1280°C.',
+    'Kiln steady · READY': 'Four stable · READY',
+    'Kiln warming · HEATING': 'Four en chauffe · HEATING',
+    'Kiln transformation · FORGING': 'Forge en transformation · FORGING',
+    'Route intelligence through the kiln.':
+      'Acheminez l’intelligence par le four.',
+    'Forge every request with intent.': 'Forgez chaque requête avec intention.',
+    'We shape each request like a fresh vessel —':
+      'Nous façonnons chaque requête comme une pièce neuve —',
+    'steady hands, at 1278°C.': 'd’une main sûre, à 1278°C.',
+    'Since opening: {{months}} {{monthLabel}} {{days}} {{dayLabel}} · {{clock}}':
+      'Depuis l’ouverture : {{months}} {{monthLabel}} {{days}} {{dayLabel}} · {{clock}}',
   },
   ja: {
     Months: 'か月',
+    Days: '日',
     'KILN TEMP': '窯の温度',
     'Kiln temperature': '窯の温度',
-    'Glaze stable · STABLE': '釉面は安定 · STABLE',
-    'Warming · HEATING': '昇温中 · HEATING',
-    'Kiln transformation · TRANSMUTING': '窯変中 · TRANSMUTING',
-    'Move to warm the glaze · click to stoke the kiln':
-      'マウスで釉面を温める · クリックして火をくべる',
-    'We fire intelligence the way the old kilns fired porcelain —':
-      '古い窯が磁器を焼いたように、私たちは知性を焼き上げます——',
-    'patiently, at 1280°C.': '1280°Cで、じっくりと。',
+    'Kiln steady · READY': '窯は安定 · READY',
+    'Kiln warming · HEATING': '窯を加熱中 · HEATING',
+    'Kiln transformation · FORGING': '窯変鍛造中 · FORGING',
+    'Route intelligence through the kiln.': 'ルーティングを窯の火で鍛える。',
+    'Forge every request with intent.': '一つ一つのリクエストに意志を込める。',
+    'We shape each request like a fresh vessel —':
+      '新しい器を成形するように、各リクエストを整えます——',
+    'steady hands, at 1278°C.': '確かな手つきで、1278°Cへ。',
+    'Since opening: {{months}} {{monthLabel}} {{days}} {{dayLabel}} · {{clock}}':
+      '開設から {{months}}{{monthLabel}} {{days}}{{dayLabel}} · {{clock}}',
   },
   ru: {
     Months: 'Месяцы',
+    Days: 'Дни',
     'KILN TEMP': 'ТЕМПЕРАТУРА ПЕЧИ',
     'Kiln temperature': 'Температура печи',
-    'Glaze stable · STABLE': 'Глазурь стабильна · STABLE',
-    'Warming · HEATING': 'Нагрев · HEATING',
-    'Kiln transformation · TRANSMUTING': 'Преображение глазури · TRANSMUTING',
-    'Move to warm the glaze · click to stoke the kiln':
-      'Двигайте мышью, чтобы нагреть глазурь · нажмите, чтобы разжечь огонь',
-    'We fire intelligence the way the old kilns fired porcelain —':
-      'Мы создаём интеллект так, как старые печи обжигали фарфор —',
-    'patiently, at 1280°C.': 'терпеливо, при 1280°C.',
+    'Kiln steady · READY': 'Печь стабильна · READY',
+    'Kiln warming · HEATING': 'Печь нагревается · HEATING',
+    'Kiln transformation · FORGING': 'Преображение печи · FORGING',
+    'Route intelligence through the kiln.':
+      'Маршрутизируйте интеллект через печь.',
+    'Forge every request with intent.': 'Куйте каждый запрос с замыслом.',
+    'We shape each request like a fresh vessel —':
+      'Мы формируем каждый запрос как новый сосуд —',
+    'steady hands, at 1278°C.': 'уверенной рукой, при 1278°C.',
+    'Since opening: {{months}} {{monthLabel}} {{days}} {{dayLabel}} · {{clock}}':
+      'С момента открытия: {{months}} {{monthLabel}} {{days}} {{dayLabel}} · {{clock}}',
   },
   vi: {
     Months: 'Tháng',
+    Days: 'Ngày',
     'KILN TEMP': 'NHIỆT ĐỘ LÒ',
     'Kiln temperature': 'Nhiệt độ lò',
-    'Glaze stable · STABLE': 'Men ổn định · STABLE',
-    'Warming · HEATING': 'Đang tăng nhiệt · HEATING',
-    'Kiln transformation · TRANSMUTING': 'Men đang biến đổi · TRANSMUTING',
-    'Move to warm the glaze · click to stoke the kiln':
-      'Di chuột để làm ấm men · nhấp để tiếp lửa cho lò',
-    'We fire intelligence the way the old kilns fired porcelain —':
-      'Chúng tôi nung trí tuệ như những lò xưa nung đồ sứ —',
-    'patiently, at 1280°C.': 'kiên nhẫn, ở 1280°C.',
+    'Kiln steady · READY': 'Lò ổn định · READY',
+    'Kiln warming · HEATING': 'Lò đang tăng nhiệt · HEATING',
+    'Kiln transformation · FORGING': 'Lò đang tôi luyện · FORGING',
+    'Route intelligence through the kiln.': 'Tôi luyện định tuyến qua lò.',
+    'Forge every request with intent.': 'Rèn từng yêu cầu với chủ đích.',
+    'We shape each request like a fresh vessel —':
+      'Chúng tôi định hình mỗi yêu cầu như một phôi mới —',
+    'steady hands, at 1278°C.': 'bằng đôi tay vững vàng, ở 1278°C.',
+    'Since opening: {{months}} {{monthLabel}} {{days}} {{dayLabel}} · {{clock}}':
+      'Từ ngày mở cửa: {{months}} {{monthLabel}} {{days}} {{dayLabel}} · {{clock}}',
   },
 }
 
@@ -3749,6 +3760,485 @@ for (const locale of followUpTranslationLocales) {
   Object.assign(newKeys[locale], subscriptionCodeTranslations[locale])
 }
 
+// Presentation wording only; API action names and stable allocation IDs stay unchanged.
+const keyManagerR35Translations = {
+  en: {
+    'Add key': 'Add key',
+    'Key ID': 'Key ID',
+    'This key can use every channel model.':
+      'This key can use every channel model.',
+    'Key added. Set its user, models and quota below.':
+      'Key added. Set its user, models and quota below.',
+    'The same credential can be added as separate keys. Each new key starts in the public pool with all channel models.':
+      'The same credential can be added as separate keys. Each new key starts in the public pool with all channel models.',
+    'Preview and merge equivalent keys': 'Preview and merge equivalent keys',
+    'Merged {{merged}} group(s), retired {{retired}} key(s), skipped {{skipped}}.':
+      'Merged {{merged}} group(s), retired {{retired}} key(s), skipped {{skipped}}.',
+    'No equivalent keys found': 'No equivalent keys found',
+    'channel key entries are ambiguous for this edit':
+      'The key for this edit is ambiguous; reload and select it by Key ID',
+    'Keep key': 'Keep key',
+    'Merging keys: {{count}}': 'Merging keys: {{count}}',
+    'Equivalent keys are merged into one stable key. Used and lifetime usage are conserved, and keys with live requests or tasks are skipped.':
+      'Equivalent keys are merged into one stable key. Used and lifetime usage are conserved, and keys with live requests or tasks are skipped.',
+    'Merge equivalent keys': 'Merge equivalent keys',
+    'Disable this key before editing its disabled reason.':
+      'Disable this key before editing its disabled reason.',
+    'Key allocation has active requests or tasks':
+      'Key has active requests or tasks',
+    'Invalid channel key allocation ID': 'Invalid channel key ID',
+    'channel key allocation not found': 'Channel key not found',
+    'channel key allocation revision is stale': 'Channel key revision is stale',
+    'channel allocation budgets are not activated':
+      'Channel key budgets are not activated',
+    'channel allocation schema is unavailable':
+      'Channel key storage is unavailable',
+    'managed credential allocations must be unique':
+      'Managed credential keys must be unique',
+  },
+  zh: {
+    'Add key': '添加密钥',
+    'Key ID': '密钥 ID',
+    'This key can use every channel model.': '此密钥可以使用渠道的全部模型。',
+    'Key added. Set its user, models and quota below.':
+      '已添加密钥，请在下方设置用户、模型及额度。',
+    'The same credential can be added as separate keys. Each new key starts in the public pool with all channel models.':
+      '同一凭据可添加为多个独立密钥。新密钥默认位于公共池，可使用渠道的所有模型。',
+    'Preview and merge equivalent keys': '预览并合并等价密钥',
+    'Merged {{merged}} group(s), retired {{retired}} key(s), skipped {{skipped}}.':
+      '已合并 {{merged}} 组，移除 {{retired}} 个密钥，跳过 {{skipped}} 个。',
+    'No equivalent keys found': '未找到等价密钥',
+    'channel key entries are ambiguous for this edit':
+      '无法确定要编辑的密钥，请刷新后按密钥 ID 操作',
+    'Keep key': '保留密钥',
+    'Merging keys: {{count}}': '将合并 {{count}} 个密钥',
+    'Equivalent keys are merged into one stable key. Used and lifetime usage are conserved, and keys with live requests or tasks are skipped.':
+      '等价密钥将合并为一个保留原有 ID 的密钥，保留已用及累计用量，并跳过仍有请求或任务的密钥。',
+    'Merge equivalent keys': '合并等价密钥',
+    'Disable this key before editing its disabled reason.':
+      '禁用此密钥后可编辑禁用原因。',
+    'Key allocation has active requests or tasks': '密钥仍有进行中的请求或任务',
+    'Invalid channel key allocation ID': '渠道密钥 ID 无效',
+    'channel key allocation not found': '渠道密钥不存在',
+    'channel key allocation revision is stale': '渠道密钥版本已过期',
+    'channel allocation budgets are not activated': '渠道密钥额度尚未启用',
+    'channel allocation schema is unavailable': '渠道密钥存储不可用',
+    'managed credential allocations must be unique': '托管凭据密钥不能重复',
+  },
+  'zh-TW': {
+    'Add key': '新增金鑰',
+    'Key ID': '金鑰 ID',
+    'This key can use every channel model.': '此金鑰可以使用通道的全部模型。',
+    'Key added. Set its user, models and quota below.':
+      '已新增金鑰，請於下方設定使用者、模型及額度。',
+    'The same credential can be added as separate keys. Each new key starts in the public pool with all channel models.':
+      '同一憑證可新增為多個獨立金鑰。新金鑰預設位於共用池，可使用通道的所有模型。',
+    'Preview and merge equivalent keys': '預覽並合併等價金鑰',
+    'Merged {{merged}} group(s), retired {{retired}} key(s), skipped {{skipped}}.':
+      '已合併 {{merged}} 組，移除 {{retired}} 個金鑰，略過 {{skipped}} 個。',
+    'No equivalent keys found': '找不到等價金鑰',
+    'channel key entries are ambiguous for this edit':
+      '無法確定要編輯的金鑰，請重新載入後按金鑰 ID 操作',
+    'Keep key': '保留金鑰',
+    'Merging keys: {{count}}': '將合併 {{count}} 個金鑰',
+    'Equivalent keys are merged into one stable key. Used and lifetime usage are conserved, and keys with live requests or tasks are skipped.':
+      '等價金鑰將合併為一個保留原有 ID 的金鑰，保留已用及累計用量，並略過仍有請求或任務的金鑰。',
+    'Merge equivalent keys': '合併等價金鑰',
+    'Disable this key before editing its disabled reason.':
+      '停用此金鑰後可編輯停用原因。',
+    'Key allocation has active requests or tasks': '金鑰仍有進行中的請求或任務',
+    'Invalid channel key allocation ID': '通道金鑰 ID 無效',
+    'channel key allocation not found': '通道金鑰不存在',
+    'channel key allocation revision is stale': '通道金鑰版本已過期',
+    'channel allocation budgets are not activated': '通道金鑰額度尚未啟用',
+    'channel allocation schema is unavailable': '通道金鑰儲存空間無法使用',
+    'managed credential allocations must be unique': '受管憑證金鑰不可重複',
+  },
+  fr: {
+    'Add key': 'Ajouter une clé',
+    'Key ID': 'ID de clé',
+    'This key can use every channel model.':
+      'Cette clé peut utiliser tous les modèles du canal.',
+    'Key added. Set its user, models and quota below.':
+      'Clé ajoutée. Définissez son utilisateur, ses modèles et son quota ci-dessous.',
+    'The same credential can be added as separate keys. Each new key starts in the public pool with all channel models.':
+      'Un même identifiant peut être ajouté comme plusieurs clés distinctes. Chaque nouvelle clé rejoint le pool public avec tous les modèles du canal.',
+    'Preview and merge equivalent keys':
+      'Prévisualiser et fusionner les clés équivalentes',
+    'Merged {{merged}} group(s), retired {{retired}} key(s), skipped {{skipped}}.':
+      '{{merged}} groupe(s) fusionné(s), {{retired}} clé(s) retirée(s), {{skipped}} ignorée(s).',
+    'No equivalent keys found': 'Aucune clé équivalente trouvée',
+    'channel key entries are ambiguous for this edit':
+      'La clé à modifier est ambiguë ; rechargez et sélectionnez-la par son ID',
+    'Keep key': 'Conserver la clé',
+    'Merging keys: {{count}}': 'Clés à fusionner : {{count}}',
+    'Equivalent keys are merged into one stable key. Used and lifetime usage are conserved, and keys with live requests or tasks are skipped.':
+      'Les clés équivalentes sont fusionnées en une clé conservant son ID. Les usages courant et cumulé sont préservés. Les clés avec des requêtes ou tâches en cours sont ignorées.',
+    'Merge equivalent keys': 'Fusionner les clés équivalentes',
+    'Disable this key before editing its disabled reason.':
+      'Désactivez cette clé avant de modifier sa raison de désactivation.',
+    'Key allocation has active requests or tasks':
+      'La clé a des requêtes ou tâches en cours',
+    'Invalid channel key allocation ID': 'ID de clé du canal invalide',
+    'channel key allocation not found': 'Clé du canal introuvable',
+    'channel key allocation revision is stale':
+      'La révision de la clé du canal est obsolète',
+    'channel allocation budgets are not activated':
+      'Les quotas des clés du canal ne sont pas activés',
+    'channel allocation schema is unavailable':
+      'Le stockage des clés du canal est indisponible',
+    'managed credential allocations must be unique':
+      'Les clés à identifiants gérés doivent être uniques',
+  },
+  ja: {
+    'Add key': 'キーを追加',
+    'Key ID': 'キー ID',
+    'This key can use every channel model.':
+      'このキーはチャネルのすべてのモデルを使用できます。',
+    'Key added. Set its user, models and quota below.':
+      'キーを追加しました。以下でユーザー、モデル、上限を設定してください。',
+    'The same credential can be added as separate keys. Each new key starts in the public pool with all channel models.':
+      '同じ認証情報を複数の独立したキーとして追加できます。新しいキーは公開プールに入り、チャネルのすべてのモデルを使用できます。',
+    'Preview and merge equivalent keys': '同等のキーを確認して統合',
+    'Merged {{merged}} group(s), retired {{retired}} key(s), skipped {{skipped}}.':
+      '{{merged}} グループを統合し、{{retired}} 個のキーを削除、{{skipped}} 個をスキップしました。',
+    'No equivalent keys found': '同等のキーが見つかりません',
+    'channel key entries are ambiguous for this edit':
+      '編集対象のキーを特定できません。再読み込みしてキー ID で選択してください',
+    'Keep key': '残すキー',
+    'Merging keys: {{count}}': '統合対象のキー：{{count}} 個',
+    'Equivalent keys are merged into one stable key. Used and lifetime usage are conserved, and keys with live requests or tasks are skipped.':
+      '同等のキーを元の ID を保つ 1 つのキーに統合します。使用済み量と累計使用量は保持し、実行中のリクエストやタスクがあるキーはスキップします。',
+    'Merge equivalent keys': '同等のキーを統合',
+    'Disable this key before editing its disabled reason.':
+      '無効化の理由を編集するには、このキーを無効にしてください。',
+    'Key allocation has active requests or tasks':
+      'キーに実行中のリクエストまたはタスクがあります',
+    'Invalid channel key allocation ID': 'チャネルキー ID が無効です',
+    'channel key allocation not found': 'チャネルキーが見つかりません',
+    'channel key allocation revision is stale':
+      'チャネルキーのリビジョンが古くなっています',
+    'channel allocation budgets are not activated':
+      'チャネルキーの上限管理が有効になっていません',
+    'channel allocation schema is unavailable':
+      'チャネルキーの保存先を利用できません',
+    'managed credential allocations must be unique':
+      '管理対象の認証情報キーは重複できません',
+  },
+  ru: {
+    'Add key': 'Добавить ключ',
+    'Key ID': 'ID ключа',
+    'This key can use every channel model.':
+      'Этот ключ может использовать все модели канала.',
+    'Key added. Set its user, models and quota below.':
+      'Ключ добавлен. Ниже задайте пользователя, модели и лимит.',
+    'The same credential can be added as separate keys. Each new key starts in the public pool with all channel models.':
+      'Одни учётные данные можно добавить как отдельные ключи. Каждый новый ключ попадает в общий пул со всеми моделями канала.',
+    'Preview and merge equivalent keys':
+      'Просмотреть и объединить эквивалентные ключи',
+    'Merged {{merged}} group(s), retired {{retired}} key(s), skipped {{skipped}}.':
+      'Объединено групп: {{merged}}, удалено ключей: {{retired}}, пропущено: {{skipped}}.',
+    'No equivalent keys found': 'Эквивалентные ключи не найдены',
+    'channel key entries are ambiguous for this edit':
+      'Невозможно определить ключ для изменения; обновите список и выберите ключ по ID',
+    'Keep key': 'Сохранить ключ',
+    'Merging keys: {{count}}': 'Ключей к объединению: {{count}}',
+    'Equivalent keys are merged into one stable key. Used and lifetime usage are conserved, and keys with live requests or tasks are skipped.':
+      'Эквивалентные ключи объединяются в один с сохранением его ID. Текущее и суммарное использование сохраняется, ключи с активными запросами или задачами пропускаются.',
+    'Merge equivalent keys': 'Объединить эквивалентные ключи',
+    'Disable this key before editing its disabled reason.':
+      'Отключите этот ключ перед изменением причины отключения.',
+    'Key allocation has active requests or tasks':
+      'У ключа есть активные запросы или задачи',
+    'Invalid channel key allocation ID': 'Недопустимый ID ключа канала',
+    'channel key allocation not found': 'Ключ канала не найден',
+    'channel key allocation revision is stale': 'Версия ключа канала устарела',
+    'channel allocation budgets are not activated':
+      'Лимиты ключей канала не активированы',
+    'channel allocation schema is unavailable':
+      'Хранилище ключей канала недоступно',
+    'managed credential allocations must be unique':
+      'Ключи управляемых учётных данных должны быть уникальными',
+  },
+  vi: {
+    'Add key': 'Thêm khóa',
+    'Key ID': 'ID khóa',
+    'This key can use every channel model.':
+      'Khóa này có thể dùng mọi mô hình của kênh.',
+    'Key added. Set its user, models and quota below.':
+      'Đã thêm khóa. Đặt người dùng, mô hình và hạn mức bên dưới.',
+    'The same credential can be added as separate keys. Each new key starts in the public pool with all channel models.':
+      'Có thể thêm cùng một thông tin xác thực thành các khóa riêng. Mỗi khóa mới thuộc nhóm chung và dùng được mọi mô hình của kênh.',
+    'Preview and merge equivalent keys':
+      'Xem trước và gộp các khóa tương đương',
+    'Merged {{merged}} group(s), retired {{retired}} key(s), skipped {{skipped}}.':
+      'Đã gộp {{merged}} nhóm, loại bỏ {{retired}} khóa, bỏ qua {{skipped}} khóa.',
+    'No equivalent keys found': 'Không tìm thấy khóa tương đương',
+    'channel key entries are ambiguous for this edit':
+      'Không xác định được khóa cần sửa; hãy tải lại và chọn theo ID khóa',
+    'Keep key': 'Giữ khóa',
+    'Merging keys: {{count}}': 'Số khóa sẽ gộp: {{count}}',
+    'Equivalent keys are merged into one stable key. Used and lifetime usage are conserved, and keys with live requests or tasks are skipped.':
+      'Các khóa tương đương được gộp thành một khóa giữ nguyên ID. Mức dùng hiện tại và tích lũy được giữ lại; các khóa có yêu cầu hoặc tác vụ đang chạy sẽ được bỏ qua.',
+    'Merge equivalent keys': 'Gộp các khóa tương đương',
+    'Disable this key before editing its disabled reason.':
+      'Tắt khóa này trước khi chỉnh sửa lý do vô hiệu hóa.',
+    'Key allocation has active requests or tasks':
+      'Khóa có yêu cầu hoặc tác vụ đang chạy',
+    'Invalid channel key allocation ID': 'ID khóa kênh không hợp lệ',
+    'channel key allocation not found': 'Không tìm thấy khóa kênh',
+    'channel key allocation revision is stale': 'Phiên bản khóa kênh đã cũ',
+    'channel allocation budgets are not activated':
+      'Hạn mức khóa kênh chưa được kích hoạt',
+    'channel allocation schema is unavailable':
+      'Không thể truy cập nơi lưu khóa kênh',
+    'managed credential allocations must be unique':
+      'Khóa thông tin xác thực được quản lý phải là duy nhất',
+  },
+}
+
+const channel429AvoidTranslations = {
+  en: {
+    'Avoid after 429': 'Avoid after 429',
+    'Upstream 429 threshold': 'Upstream 429 threshold',
+    '429 cooldown (seconds)': '429 cooldown (seconds)',
+    'Only upstream HTTP 429 responses count. Gateway capacity saturation does not count.':
+      'Only upstream HTTP 429 responses count. Gateway capacity saturation does not count.',
+    'Shared Redis coordinates cooldowns across nodes. Without Redis, cooldowns apply to this process. If every eligible channel is cooling, routing probes the earliest expiry. Fixed and strict routes keep their channel.':
+      'Shared Redis coordinates cooldowns across nodes. Without Redis, cooldowns apply to this process. If every eligible channel is cooling, routing probes the earliest expiry. Fixed and strict routes keep their channel.',
+    'Upstream 429 threshold must be 1 or 2':
+      'Upstream 429 threshold must be 1 or 2',
+    '429 cooldown must be an integer between 1 and 86400 seconds':
+      '429 cooldown must be an integer between 1 and 86400 seconds',
+    'Skipped a channel cooling down after upstream 429':
+      'Skipped a channel cooling down after upstream 429',
+    'All channels cooling: probe the earliest expiry':
+      'All channels cooling: probe the earliest expiry',
+    'Fixed channel overrides upstream 429 cooldown':
+      'Fixed channel overrides upstream 429 cooldown',
+    'Recorded upstream 429 for channel cooldown':
+      'Recorded upstream 429 for channel cooldown',
+    '429 cooldown: {{count}}/{{threshold}} observations · {{seconds}} seconds · {{store}}':
+      '429 cooldown: {{count}}/{{threshold}} observations · {{seconds}} seconds · {{store}}',
+    'Cooldown ends at {{time}}': 'Cooldown ends at {{time}}',
+    'This process': 'This process',
+    'avoid_after_429_threshold must be 1 or 2':
+      'Upstream 429 threshold must be 1 or 2',
+    'avoid_after_429_cooldown_seconds must be an integer between 1 and 86400':
+      '429 cooldown must be an integer between 1 and 86400 seconds',
+  },
+  zh: {
+    'Avoid after 429': '429 后避开渠道',
+    'Upstream 429 threshold': '上游 429 次数阈值',
+    '429 cooldown (seconds)': '429 冷却时间（秒）',
+    'Only upstream HTTP 429 responses count. Gateway capacity saturation does not count.':
+      '仅统计上游 HTTP 429 响应，网关自身并发容量饱和不计入。',
+    'Shared Redis coordinates cooldowns across nodes. Without Redis, cooldowns apply to this process. If every eligible channel is cooling, routing probes the earliest expiry. Fixed and strict routes keep their channel.':
+      '共享 Redis 在节点间协调冷却状态；未启用 Redis 时仅对当前进程生效。所有可用渠道都在冷却时，尝试最早到期的渠道。固定渠道和严格会话仍使用原渠道。',
+    'Upstream 429 threshold must be 1 or 2': '上游 429 次数阈值必须为 1 或 2',
+    '429 cooldown must be an integer between 1 and 86400 seconds':
+      '429 冷却时间必须为 1 到 86400 秒的整数',
+    'Skipped a channel cooling down after upstream 429':
+      '已避开上游 429 后冷却中的渠道',
+    'All channels cooling: probe the earliest expiry':
+      '所有渠道都在冷却：尝试最早到期的渠道',
+    'Fixed channel overrides upstream 429 cooldown':
+      '固定渠道规则优先于上游 429 冷却',
+    'Recorded upstream 429 for channel cooldown':
+      '已记录用于渠道冷却的上游 429',
+    '429 cooldown: {{count}}/{{threshold}} observations · {{seconds}} seconds · {{store}}':
+      '429 冷却：已记录 {{count}}/{{threshold}} 次 · {{seconds}} 秒 · {{store}}',
+    'Cooldown ends at {{time}}': '冷却结束时间：{{time}}',
+    'This process': '当前进程',
+    'avoid_after_429_threshold must be 1 or 2':
+      '上游 429 次数阈值必须为 1 或 2',
+    'avoid_after_429_cooldown_seconds must be an integer between 1 and 86400':
+      '429 冷却时间必须为 1 到 86400 秒的整数',
+  },
+  'zh-TW': {
+    'Avoid after 429': '429 後避開通道',
+    'Upstream 429 threshold': '上游 429 次數門檻',
+    '429 cooldown (seconds)': '429 冷卻時間（秒）',
+    'Only upstream HTTP 429 responses count. Gateway capacity saturation does not count.':
+      '僅統計上游 HTTP 429 回應，閘道自身並行容量飽和不計入。',
+    'Shared Redis coordinates cooldowns across nodes. Without Redis, cooldowns apply to this process. If every eligible channel is cooling, routing probes the earliest expiry. Fixed and strict routes keep their channel.':
+      '共用 Redis 在節點間協調冷卻狀態；未啟用 Redis 時僅對目前程序生效。所有可用通道都在冷卻時，嘗試最早到期的通道。固定通道與嚴格工作階段仍使用原通道。',
+    'Upstream 429 threshold must be 1 or 2': '上游 429 次數門檻必須為 1 或 2',
+    '429 cooldown must be an integer between 1 and 86400 seconds':
+      '429 冷卻時間必須為 1 到 86400 秒的整數',
+    'Skipped a channel cooling down after upstream 429':
+      '已避開上游 429 後冷卻中的通道',
+    'All channels cooling: probe the earliest expiry':
+      '所有通道都在冷卻：嘗試最早到期的通道',
+    'Fixed channel overrides upstream 429 cooldown':
+      '固定通道規則優先於上游 429 冷卻',
+    'Recorded upstream 429 for channel cooldown':
+      '已記錄用於通道冷卻的上游 429',
+    '429 cooldown: {{count}}/{{threshold}} observations · {{seconds}} seconds · {{store}}':
+      '429 冷卻：已記錄 {{count}}/{{threshold}} 次 · {{seconds}} 秒 · {{store}}',
+    'Cooldown ends at {{time}}': '冷卻結束時間：{{time}}',
+    'This process': '目前程序',
+    'avoid_after_429_threshold must be 1 or 2':
+      '上游 429 次數門檻必須為 1 或 2',
+    'avoid_after_429_cooldown_seconds must be an integer between 1 and 86400':
+      '429 冷卻時間必須為 1 到 86400 秒的整數',
+  },
+  fr: {
+    'Avoid after 429': 'Éviter après une erreur 429',
+    'Upstream 429 threshold': 'Seuil de réponses 429 en amont',
+    '429 cooldown (seconds)': 'Délai après 429 (secondes)',
+    'Only upstream HTTP 429 responses count. Gateway capacity saturation does not count.':
+      'Seules les réponses HTTP 429 en amont comptent. La saturation de capacité de la passerelle ne compte pas.',
+    'Shared Redis coordinates cooldowns across nodes. Without Redis, cooldowns apply to this process. If every eligible channel is cooling, routing probes the earliest expiry. Fixed and strict routes keep their channel.':
+      'Redis partagé coordonne les délais entre les nœuds. Sans Redis, ils sont propres à ce processus. Si tous les canaux admissibles attendent, le routage essaie celui dont le délai expire en premier. Les routes fixes et strictes conservent leur canal.',
+    'Upstream 429 threshold must be 1 or 2':
+      'Le seuil de réponses 429 en amont doit être 1 ou 2',
+    '429 cooldown must be an integer between 1 and 86400 seconds':
+      'Le délai après 429 doit être un entier entre 1 et 86400 secondes',
+    'Skipped a channel cooling down after upstream 429':
+      'Canal en attente après une réponse 429 en amont ignoré',
+    'All channels cooling: probe the earliest expiry':
+      'Tous les canaux attendent : essai du premier délai expirant',
+    'Fixed channel overrides upstream 429 cooldown':
+      'Le canal fixe prime sur le délai après 429 en amont',
+    'Recorded upstream 429 for channel cooldown':
+      'Réponse 429 en amont enregistrée pour le délai du canal',
+    '429 cooldown: {{count}}/{{threshold}} observations · {{seconds}} seconds · {{store}}':
+      'Délai après 429 : {{count}}/{{threshold}} observations · {{seconds}} secondes · {{store}}',
+    'Cooldown ends at {{time}}': 'Fin du délai : {{time}}',
+    'This process': 'Ce processus',
+    'avoid_after_429_threshold must be 1 or 2':
+      'Le seuil de réponses 429 en amont doit être 1 ou 2',
+    'avoid_after_429_cooldown_seconds must be an integer between 1 and 86400':
+      'Le délai après 429 doit être un entier entre 1 et 86400 secondes',
+  },
+  ja: {
+    'Avoid after 429': '429 応答後にチャネルを回避',
+    'Upstream 429 threshold': '上流 429 応答の回数しきい値',
+    '429 cooldown (seconds)': '429 クールダウン（秒）',
+    'Only upstream HTTP 429 responses count. Gateway capacity saturation does not count.':
+      '上流の HTTP 429 応答のみを数えます。ゲートウェイ自体の同時実行容量の飽和は数えません。',
+    'Shared Redis coordinates cooldowns across nodes. Without Redis, cooldowns apply to this process. If every eligible channel is cooling, routing probes the earliest expiry. Fixed and strict routes keep their channel.':
+      '共有 Redis がノード間のクールダウンを管理します。Redis がなければ、このプロセス内のみで有効です。利用可能なチャネルがすべてクールダウン中の場合、終了時刻が最も早いチャネルを試します。固定ルートと厳密なセッションは元のチャネルを維持します。',
+    'Upstream 429 threshold must be 1 or 2':
+      '上流 429 応答の回数しきい値は 1 または 2 にしてください',
+    '429 cooldown must be an integer between 1 and 86400 seconds':
+      '429 クールダウンは 1～86400 秒の整数にしてください',
+    'Skipped a channel cooling down after upstream 429':
+      '上流 429 応答後のクールダウン中のチャネルを回避しました',
+    'All channels cooling: probe the earliest expiry':
+      '全チャネルがクールダウン中：最も早く終了するチャネルを試行',
+    'Fixed channel overrides upstream 429 cooldown':
+      '固定チャネルを上流 429 クールダウンより優先',
+    'Recorded upstream 429 for channel cooldown':
+      'チャネルのクールダウン用に上流 429 応答を記録しました',
+    '429 cooldown: {{count}}/{{threshold}} observations · {{seconds}} seconds · {{store}}':
+      '429 クールダウン：{{count}}/{{threshold}} 回を記録 · {{seconds}} 秒 · {{store}}',
+    'Cooldown ends at {{time}}': 'クールダウン終了時刻：{{time}}',
+    'This process': 'このプロセス',
+    'avoid_after_429_threshold must be 1 or 2':
+      '上流 429 応答の回数しきい値は 1 または 2 にしてください',
+    'avoid_after_429_cooldown_seconds must be an integer between 1 and 86400':
+      '429 クールダウンは 1～86400 秒の整数にしてください',
+  },
+  ru: {
+    'Avoid after 429': 'Обходить канал после 429',
+    'Upstream 429 threshold': 'Порог ответов 429 провайдера',
+    '429 cooldown (seconds)': 'Пауза после 429 (секунды)',
+    'Only upstream HTTP 429 responses count. Gateway capacity saturation does not count.':
+      'Учитываются только HTTP-ответы 429 провайдера. Нехватка пропускной способности шлюза не учитывается.',
+    'Shared Redis coordinates cooldowns across nodes. Without Redis, cooldowns apply to this process. If every eligible channel is cooling, routing probes the earliest expiry. Fixed and strict routes keep their channel.':
+      'Общий Redis согласует паузы между узлами. Без Redis они действуют только в этом процессе. Если все подходящие каналы на паузе, проверяется канал с ближайшим окончанием паузы. Фиксированные и строгие маршруты сохраняют свой канал.',
+    'Upstream 429 threshold must be 1 or 2':
+      'Порог ответов 429 провайдера должен быть равен 1 или 2',
+    '429 cooldown must be an integer between 1 and 86400 seconds':
+      'Пауза после 429 должна быть целым числом от 1 до 86400 секунд',
+    'Skipped a channel cooling down after upstream 429':
+      'Пропущен канал на паузе после ответа 429 провайдера',
+    'All channels cooling: probe the earliest expiry':
+      'Все каналы на паузе: проверка ближайшего к возобновлению',
+    'Fixed channel overrides upstream 429 cooldown':
+      'Фиксированный канал имеет приоритет над паузой после 429',
+    'Recorded upstream 429 for channel cooldown':
+      'Ответ 429 провайдера учтён для паузы канала',
+    '429 cooldown: {{count}}/{{threshold}} observations · {{seconds}} seconds · {{store}}':
+      'Пауза после 429: {{count}}/{{threshold}} ответов · {{seconds}} секунд · {{store}}',
+    'Cooldown ends at {{time}}': 'Пауза закончится в {{time}}',
+    'This process': 'Этот процесс',
+    'avoid_after_429_threshold must be 1 or 2':
+      'Порог ответов 429 провайдера должен быть равен 1 или 2',
+    'avoid_after_429_cooldown_seconds must be an integer between 1 and 86400':
+      'Пауза после 429 должна быть целым числом от 1 до 86400 секунд',
+  },
+  vi: {
+    'Avoid after 429': 'Tránh kênh sau lỗi 429',
+    'Upstream 429 threshold': 'Ngưỡng phản hồi 429 từ thượng nguồn',
+    '429 cooldown (seconds)': 'Thời gian chờ sau 429 (giây)',
+    'Only upstream HTTP 429 responses count. Gateway capacity saturation does not count.':
+      'Chỉ tính phản hồi HTTP 429 từ thượng nguồn. Không tính tình trạng hết công suất đồng thời của cổng.',
+    'Shared Redis coordinates cooldowns across nodes. Without Redis, cooldowns apply to this process. If every eligible channel is cooling, routing probes the earliest expiry. Fixed and strict routes keep their channel.':
+      'Redis dùng chung phối hợp thời gian chờ giữa các nút. Không có Redis, thời gian chờ chỉ áp dụng trong tiến trình này. Khi mọi kênh đủ điều kiện đều đang chờ, hệ thống thử kênh hết hạn sớm nhất. Tuyến cố định và phiên nghiêm ngặt vẫn giữ nguyên kênh.',
+    'Upstream 429 threshold must be 1 or 2':
+      'Ngưỡng phản hồi 429 từ thượng nguồn phải là 1 hoặc 2',
+    '429 cooldown must be an integer between 1 and 86400 seconds':
+      'Thời gian chờ sau 429 phải là số nguyên từ 1 đến 86400 giây',
+    'Skipped a channel cooling down after upstream 429':
+      'Đã bỏ qua kênh đang chờ sau phản hồi 429 từ thượng nguồn',
+    'All channels cooling: probe the earliest expiry':
+      'Mọi kênh đang chờ: thử kênh hết hạn sớm nhất',
+    'Fixed channel overrides upstream 429 cooldown':
+      'Kênh cố định được ưu tiên hơn thời gian chờ sau 429',
+    'Recorded upstream 429 for channel cooldown':
+      'Đã ghi nhận phản hồi 429 để tính thời gian chờ của kênh',
+    '429 cooldown: {{count}}/{{threshold}} observations · {{seconds}} seconds · {{store}}':
+      'Chờ sau 429: {{count}}/{{threshold}} lần ghi nhận · {{seconds}} giây · {{store}}',
+    'Cooldown ends at {{time}}': 'Kết thúc thời gian chờ lúc {{time}}',
+    'This process': 'Tiến trình này',
+    'avoid_after_429_threshold must be 1 or 2':
+      'Ngưỡng phản hồi 429 từ thượng nguồn phải là 1 hoặc 2',
+    'avoid_after_429_cooldown_seconds must be an integer between 1 and 86400':
+      'Thời gian chờ sau 429 phải là số nguyên từ 1 đến 86400 giây',
+  },
+}
+
+const channelProbeTranslations = {
+  en: {
+    'No health probes': 'No health probes',
+    'Skip automatic and all-channel health tests and hide connection test actions':
+      'Skip automatic and all-channel health tests and hide connection test actions',
+  },
+  zh: {
+    'No health probes': '禁止测活',
+    'Skip automatic and all-channel health tests and hide connection test actions':
+      '跳过自动测活和全部渠道测试，并隐藏测试连接入口',
+  },
+  'zh-TW': {
+    'No health probes': '禁止測活',
+    'Skip automatic and all-channel health tests and hide connection test actions':
+      '略過自動測活與全部渠道測試，並隱藏測試連線入口',
+  },
+  fr: {
+    'No health probes': 'Désactiver les sondes de santé',
+    'Skip automatic and all-channel health tests and hide connection test actions':
+      'Ignorer les tests de santé automatiques et globaux et masquer les actions de test de connexion',
+  },
+  ja: {
+    'No health probes': 'ヘルスチェックを禁止',
+    'Skip automatic and all-channel health tests and hide connection test actions':
+      '自動・全チャネルのヘルスチェックをスキップし、接続テストの操作を非表示にします',
+  },
+  ru: {
+    'No health probes': 'Отключить проверки работоспособности',
+    'Skip automatic and all-channel health tests and hide connection test actions':
+      'Пропускать автоматические и общие проверки работоспособности и скрывать действия проверки подключения',
+  },
+  vi: {
+    'No health probes': 'Tắt kiểm tra hoạt động',
+    'Skip automatic and all-channel health tests and hide connection test actions':
+      'Bỏ qua kiểm tra hoạt động tự động và toàn bộ kênh, đồng thời ẩn các thao tác kiểm tra kết nối',
+  },
+}
+
 const modelListJsonTranslations = {
   en: {
     Picker: 'Picker',
@@ -3799,8 +4289,13 @@ const modelListJsonTranslations = {
 }
 
 for (const locale of followUpTranslationLocales) {
+  Object.assign(newKeys[locale], keyManagerR35Translations[locale])
+  Object.assign(newKeys[locale], channel429AvoidTranslations[locale])
+  Object.assign(newKeys[locale], channelProbeTranslations[locale])
   Object.assign(newKeys[locale], modelListJsonTranslations[locale])
 }
+
+const keyManagerR35Only = process.env.KEY_MANAGER_R35_ONLY === '1'
 
 async function main() {
   let totalAdded = 0
@@ -3809,6 +4304,10 @@ async function main() {
   if (process.env.CHANNEL_HIDDEN_ONLY === '1') {
     translationsToApply = channelHiddenTranslations
   }
+  if (keyManagerR35Only) translationsToApply = keyManagerR35Translations
+  if (process.env.CHANNEL_429_AVOID_ONLY === '1') {
+    translationsToApply = channel429AvoidTranslations
+  }
 
   for (const [locale, trans] of Object.entries(translationsToApply)) {
     const filePath = path.join(LOCALES_DIR, `${locale}.json`)
@@ -3816,7 +4315,9 @@ async function main() {
 
     let count = 0
     for (const key of rawLogCapacityOnly ||
-    process.env.CHANNEL_HIDDEN_ONLY === '1'
+    process.env.CHANNEL_HIDDEN_ONLY === '1' ||
+    process.env.CHANNEL_429_AVOID_ONLY === '1' ||
+    keyManagerR35Only
       ? []
       : retiredWordingKeys) {
       if (Object.prototype.hasOwnProperty.call(json.translation, key)) {

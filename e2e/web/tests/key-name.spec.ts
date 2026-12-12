@@ -585,10 +585,10 @@ for (const provider of [
     await expect(manager.getByText('-', { exact: true })).toBeVisible()
     await expect(manager).not.toContainText('e2e-single-name-key')
     if (provider.canAppend) {
-      await expect(manager.getByRole('button', { name: 'Add', exact: true })).toBeDisabled()
+      await expect(manager.getByRole('button', { name: 'Add key', exact: true })).toBeDisabled()
       await expect(manager.getByLabel('Upstream Key', { exact: true })).toHaveValue('')
     } else {
-      await expect(manager.getByRole('button', { name: 'Add', exact: true })).toHaveCount(0)
+      await expect(manager.getByRole('button', { name: 'Add key', exact: true })).toHaveCount(0)
       await expect(manager.getByLabel('Upstream Key', { exact: true })).toHaveCount(0)
       await expect(manager.getByRole('combobox')).toHaveCount(0)
     }

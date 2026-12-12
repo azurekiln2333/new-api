@@ -1,3 +1,5 @@
+import { randomUUID } from 'node:crypto'
+
 import { expect, test } from '@playwright/test'
 
 import { apiRequest } from './helpers/api'
@@ -8,6 +10,101 @@ type KeyCapacity = {
   rev: number
   index: number
   max_concurrent_requests: number | null
+}
+
+for (const width of [1440, 375]) {
+  test(`an overdue concurrency sample uses colour and accessibility, not inline Stale, at ${width}px`, async ({ page }, testInfo) => {
+    await page.setViewportSize({ width, height: 1000 })
+    await loginAsRoot(page)
+    const name = `r41-stale-${randomUUID().slice(0, 8)}`
+    const created = await apiRequest<{ ids: number[] }>(page, '/api/channel/', {
+      method: 'POST',
+      data: {
+        mode: 'single',
+        channel: {
+          name, type: 1, key: 'r41-fictional-concurrency-key',
+          models: 'r41-model', group: 'default', status: 1,
+          setting: JSON.stringify({ max_concurrent_requests: 10 }),
+        },
+      },
+    })
+    const id = created.data?.ids[0]
+    if (!id) throw new Error('The R41 concurrency channel was not created')
+    let delayRefresh = false
+    let refreshStarted = false
+    let failRefresh = false
+    let releaseRefresh!: () => void
+    const refreshGate = new Promise<void>((resolve) => { releaseRefresh = resolve })
+    try {
+      await page.addInitScript(() => {
+        localStorage.setItem('channels:view-mode', 'card')
+        localStorage.setItem('channel-status-filter', 'all')
+      })
+      await page.clock.install()
+      // The first count and all channel data come from the real gateway. Only
+      // the transport of later refreshes is delayed, then failed, deterministically.
+      await page.route('**/api/channel/concurrency?*', async (route) => {
+        if (!delayRefresh) {
+          await route.continue()
+          return
+        }
+        refreshStarted = true
+        await refreshGate
+        if (failRefresh) {
+          await route.fulfill({
+            status: 403,
+            contentType: 'application/json',
+            body: JSON.stringify({ success: false, message: 'R41 refresh fixture failed' }),
+          })
+          return
+        }
+        await route.continue()
+      })
+      await page.goto(`/channels/?filter=${name}`)
+      const card = page.locator(`[data-sortable-id="channel:${id}"]`)
+      const fresh = card.getByText('0/10', { exact: true })
+      await expect(fresh).toBeVisible()
+      const freshColour = await fresh.evaluate((element) => getComputedStyle(element).color)
+      await page.clock.pauseAt(new Date(Date.now() + 1000))
+      delayRefresh = true
+      await page.clock.runFor(5000)
+      await expect.poll(() => refreshStarted).toBe(true)
+      await page.clock.runFor(10_000)
+      await expect(card.getByText('Stale', { exact: true })).toHaveCount(0)
+      const reading = card.getByLabel('0/10: Stale', { exact: true })
+      await expect(reading).toHaveText('0/10')
+      await expect.poll(() => reading.evaluate((element) => getComputedStyle(element).color)).not.toBe(freshColour)
+      await expect(card.getByText('Refresh failed', { exact: true })).toHaveCount(0)
+      await page.clock.resume()
+      await reading.hover()
+      const tooltip = page.locator('[data-slot="tooltip-content"]').filter({ hasText: 'Current requests: 0' })
+      await expect(tooltip).toContainText('Stale')
+      await page.mouse.move(0, 0)
+      await expect(tooltip).toHaveCount(0)
+      await page.screenshot({ path: testInfo.outputPath(`stale-concurrency-card-${width}.png`), fullPage: true })
+      await card.getByRole('button', { name, exact: true }).click()
+      const drawer = page.getByRole('dialog', { name, exact: true })
+      const summary = drawer.getByRole('region', { name: 'Concurrency', exact: true })
+      const current = summary.getByLabel('0 / 10: Stale', { exact: true })
+      await expect(current).toHaveText('0 / 10')
+      await expect(current).toHaveAttribute('title', 'Stale')
+      await expect(summary.getByText('Stale', { exact: true })).toHaveCount(0)
+      await expect.poll(() => summary.evaluate((element) => element.scrollWidth <= element.clientWidth + 1)).toBe(true)
+      await page.screenshot({ path: testInfo.outputPath(`stale-concurrency-drawer-${width}.png`), fullPage: true })
+      failRefresh = true
+      releaseRefresh()
+      await expect(summary.getByText('Last known sample; the latest refresh failed', { exact: true })).toBeVisible()
+      await expect(current).toHaveText('0 / 10')
+      await drawer.getByRole('button', { name: 'Close', exact: true }).click()
+      await expect(drawer).toHaveCount(0)
+      await expect(card.getByText('Refresh failed', { exact: true })).toBeVisible()
+      await expect(card.getByText('Stale', { exact: true })).toHaveCount(0)
+    } finally {
+      releaseRefresh()
+      await page.unroute('**/api/channel/concurrency?*')
+      await apiRequest(page, `/api/channel/${id}`, { method: 'DELETE' })
+    }
+  })
 }
 
 test('Key concurrency saves independent limits and restores inherited capacity after reload', async ({ page }) => {
@@ -147,9 +244,9 @@ for (const type of [1, 57]) {
       await page.getByRole('menuitem', { name: 'Manage Keys', exact: true }).click()
       await expect(manager.getByText(selected.id, { exact: true })).toBeVisible()
       if (type === 57) {
-        await expect(manager.getByRole('button', { name: 'Add', exact: true })).toHaveCount(0)
+        await expect(manager.getByRole('button', { name: 'Add key', exact: true })).toHaveCount(0)
       } else {
-        await expect(manager.getByRole('button', { name: 'Add', exact: true })).toBeVisible()
+        await expect(manager.getByRole('button', { name: 'Add key', exact: true })).toBeVisible()
       }
       await manager.getByRole('button', { name: 'Key concurrency limit', exact: true }).click()
       await inherit.click()

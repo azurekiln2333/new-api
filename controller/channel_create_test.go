@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -21,6 +22,7 @@ import (
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relay/helper"
 	"github.com/QuantumNous/new-api/relaykit/dto"
+	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/service/authz"
 	"github.com/QuantumNous/new-api/setting/model_setting"
@@ -97,6 +99,102 @@ func setupChannelCreateTest(t *testing.T) int {
 	require.NoError(t, database.Raw(versionQuery).Scan(&version).Error)
 	t.Logf("database=%s version=%s", common.MainDatabaseType(), version)
 	return root.Id
+}
+
+func TestChannelUpdate429AvoidSettingsAndDisabledStatePublication(t *testing.T) {
+	rootID := setupChannelCreateTest(t)
+	common.MemoryCacheEnabled = true
+	channel := &model.Channel{
+		Name: t.Name(), Type: constant.ChannelTypeOpenAI, Key: "r33-settings-private-key", Models: "r33-settings-model",
+		Group: "default", Status: common.ChannelStatusEnabled, Priority: common.GetPointer(int64(100)),
+		Setting: common.GetPointer(`{ "proxy":"", "old_marker":true }`),
+	}
+	require.NoError(t, channel.Insert())
+	t.Cleanup(func() { assert.NoError(t, channel.Delete()); model.CacheRemoveChannel(channel.Id) })
+	second := &model.Channel{Name: t.Name() + "-alternate", Type: constant.ChannelTypeOpenAI, Key: "r33-settings-alternate-key", Models: channel.Models,
+		Group: "default", Status: common.ChannelStatusEnabled, Priority: common.GetPointer(int64(10))}
+	require.NoError(t, second.Insert())
+	t.Cleanup(func() { assert.NoError(t, second.Delete()); model.CacheRemoveChannel(second.Id) })
+	require.NoError(t, model.ReloadChannelCache(t.Context()))
+	for _, tc := range []struct {
+		name, setting, want string
+		omit, invalid       bool
+	}{
+		{name: "omission preserves old raw JSON", omit: true, want: `{ "proxy":"", "old_marker":true }`},
+		{name: "default-on values remain optional", setting: `{"avoid_after_429_enabled":true}`, want: `{"avoid_after_429_enabled":true}`},
+		{name: "threshold two and max duration", setting: `{"avoid_after_429_enabled":true,"avoid_after_429_threshold":2,"avoid_after_429_cooldown_seconds":86400}`, want: `{"avoid_after_429_enabled":true,"avoid_after_429_threshold":2,"avoid_after_429_cooldown_seconds":86400}`},
+		{name: "zero rejected atomically", setting: `{"avoid_after_429_enabled":true,"avoid_after_429_threshold":0}`, invalid: true},
+		{name: "fraction rejected atomically", setting: `{"avoid_after_429_enabled":true,"avoid_after_429_cooldown_seconds":1.5}`, invalid: true},
+		{name: "explicit off", setting: `{"avoid_after_429_enabled":false}`, want: `{"avoid_after_429_enabled":false}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			before, err := model.GetChannelById(channel.Id, true)
+			require.NoError(t, err)
+			patch := map[string]any{"id": channel.Id, "name": tc.name}
+			if !tc.omit {
+				patch["setting"] = tc.setting
+			}
+			encoded, err := common.Marshal(patch)
+			require.NoError(t, err)
+			response := putUpdateChannel(t, rootID, common.RoleRootUser, string(encoded))
+			var result struct{ Success bool }
+			require.NoError(t, common.Unmarshal(response.Body.Bytes(), &result))
+			assert.Equal(t, !tc.invalid, result.Success, response.Body.String())
+			stored, err := model.GetChannelById(channel.Id, true)
+			require.NoError(t, err)
+			cached, err := model.CacheGetChannel(channel.Id)
+			require.NoError(t, err)
+			if tc.invalid {
+				assert.Equal(t, before.Setting, stored.Setting)
+				assert.Equal(t, before.Name, stored.Name)
+			} else {
+				require.NotNil(t, stored.Setting)
+				assert.Equal(t, tc.want, *stored.Setting, "untouched raw settings and omitted defaults must not be rewritten")
+			}
+			assert.Equal(t, stored.Setting, cached.Setting)
+			assert.Equal(t, channel.Key, stored.Key)
+			assert.Equal(t, channel.KeyEntryIDs, stored.KeyEntryIDs)
+			assert.Equal(t, common.ChannelStatusEnabled, stored.Status)
+		})
+	}
+	// Disable and re-enable through the real save, not a test-only state clear.
+	previousErrorLogs := constant.ErrorLogEnabled
+	constant.ErrorLogEnabled = false
+	t.Cleanup(func() { constant.ErrorLogEnabled = previousErrorLogs })
+	for step, enabled := range []bool{true, false, true} {
+		setting := fmt.Sprintf(`{"avoid_after_429_enabled":%t,"avoid_after_429_threshold":1,"avoid_after_429_cooldown_seconds":60}`, enabled)
+		patch, err := common.Marshal(map[string]any{"id": channel.Id, "setting": setting})
+		require.NoError(t, err)
+		response := putUpdateChannel(t, rootID, common.RoleRootUser, string(patch))
+		var saved struct{ Success bool }
+		require.NoError(t, common.Unmarshal(response.Body.Bytes(), &saved))
+		require.True(t, saved.Success, response.Body.String())
+		current, err := model.CacheGetChannel(channel.Id)
+		require.NoError(t, err)
+		if step == 0 {
+			attempt, _ := gin.CreateTestContext(httptest.NewRecorder())
+			attempt.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
+			common.SetContextKey(attempt, constant.ContextKeyChannelId, channel.Id)
+			common.SetContextKey(attempt, constant.ContextKeyChannelSetting, current.GetSetting())
+			service.RequestPolicy(attempt).BeginAttempt(current, "default")
+			apiErr := service.RelayErrorHandler(t.Context(), &http.Response{StatusCode: http.StatusTooManyRequests,
+				Body: io.NopCloser(strings.NewReader(`{"error":{"code":"rate_limit_exceeded","message":"private provider detail"}}`))}, false)
+			service.ProcessChannelError(attempt, *types.NewChannelError(channel.Id, channel.Type, channel.Name, false, channel.Key, false), apiErr,
+				&relaycommon.RelayInfo{ChannelMeta: &relaycommon.ChannelMeta{ChannelId: channel.Id, ChannelSetting: current.GetSetting()}})
+		}
+		request, _ := gin.CreateTestContext(httptest.NewRecorder())
+		request.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
+		common.SetContextKey(request, constant.ContextKeyUsingGroup, "default")
+		selected, _, selectionErr := service.SelectChannelForRequest(request, channel.Models,
+			&service.RetryParam{Ctx: request, TokenGroup: "default", ModelName: channel.Models})
+		require.Nil(t, selectionErr)
+		require.NotNil(t, selected)
+		want := channel.Id
+		if step == 0 {
+			want = second.Id
+		}
+		assert.Equal(t, want, selected.Id, "disable ignores and clears live state; re-enable starts cleanly")
+	}
 }
 
 func TestChannelModelIDCasePolicy(t *testing.T) {
@@ -307,6 +405,393 @@ func TestChannelUpdateCasePolicyPersistsAndKeepsReplacementSemantics(t *testing.
 			assert.Equal(t, stored.Setting, cached.Setting)
 		})
 	}
+}
+
+func TestChannelCreateOptionalModelsPublishesEmptyCatalog(t *testing.T) {
+	rootID := setupChannelCreateTest(t)
+	common.MemoryCacheEnabled = true
+	require.NoError(t, model.ReloadChannelCache(t.Context()))
+	for _, tc := range []struct {
+		name   string
+		omit   bool
+		models string
+	}{
+		{name: "omitted models", omit: true},
+		{name: "explicit empty models"},
+		{name: "configured models", models: "optional-model"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			channel := map[string]any{
+				"name": t.Name(), "type": constant.ChannelTypeOpenAI, "key": "sk-optional-create-secret",
+				"group": "default", "model_mapping": `{"optional-model":"Optional-Upstream"}`,
+			}
+			if !tc.omit {
+				channel["models"] = tc.models
+			}
+			payload, err := common.Marshal(map[string]any{"mode": "single", "channel": channel})
+			require.NoError(t, err)
+			response := postAddChannel(t, rootID, common.RoleRootUser, string(payload))
+			require.Equal(t, http.StatusOK, response.Code)
+			var created struct {
+				Success bool `json:"success"`
+				Data    struct {
+					IDs []int `json:"ids"`
+				} `json:"data"`
+			}
+			require.NoError(t, common.Unmarshal(response.Body.Bytes(), &created))
+			require.True(t, created.Success, response.Body.String())
+			require.Len(t, created.Data.IDs, 1)
+			id := created.Data.IDs[0]
+			t.Cleanup(func() {
+				_, err := model.BatchDeleteChannels([]int{id})
+				require.NoError(t, err)
+				model.CacheRemoveChannel(id)
+			})
+			stored, err := model.GetChannelById(id, true)
+			require.NoError(t, err)
+			assert.Equal(t, tc.models, stored.Models)
+			assert.Equal(t, `{"optional-model":"Optional-Upstream"}`, stored.GetModelMapping())
+			require.Len(t, stored.KeyEntryIDs, 1)
+			cached, err := model.CacheGetChannel(id)
+			require.NoError(t, err)
+			assert.Equal(t, stored.Models, cached.Models, "creation publishes the saved catalog before returning")
+			var abilities []model.Ability
+			require.NoError(t, model.DB.Where("channel_id = ?", id).Find(&abilities).Error)
+			if tc.models == "" {
+				assert.Equal(t, []string{}, stored.GetModels())
+				assert.Empty(t, stored.PublicModels())
+				assert.Empty(t, abilities)
+			} else {
+				assert.Equal(t, []string{"optional-model"}, stored.PublicModels())
+				require.Len(t, abilities, 1)
+				assert.Equal(t, "optional-model", abilities[0].Model)
+			}
+			for _, cache := range []bool{true, false} {
+				common.MemoryCacheEnabled = cache
+				for _, name := range []string{"optional-model", "Optional-Upstream", "unconfigured-model", "*"} {
+					selected, err := model.GetRandomSatisfiedChannel("default", name, 0, nil)
+					require.NoError(t, err)
+					if tc.models != "" && name == "optional-model" {
+						require.NotNil(t, selected)
+						assert.Equal(t, id, selected.Id)
+					} else {
+						assert.Nil(t, selected, "cache=%t model=%s: empty models and mapping alone grant no route", cache, name)
+					}
+				}
+			}
+			common.MemoryCacheEnabled = true
+		})
+	}
+}
+
+func TestChannelUpdateOptionalModelsPersistsAndPublishesRouting(t *testing.T) {
+	rootID := setupChannelCreateTest(t)
+	common.MemoryCacheEnabled = true
+	require.NoError(t, model.ReloadChannelCache(t.Context()))
+	const originalModels = "optional-model-b,optional-model-a"
+	for _, tc := range []struct {
+		name       string
+		omit       bool
+		concurrent bool
+		models     any
+		want       string
+		wantModels []string
+		changed    bool
+	}{
+		{name: "explicit empty clears", models: "", changed: true},
+		{name: "omitted preserves", omit: true, want: originalModels, wantModels: []string{"optional-model-b", "optional-model-a"}},
+		{name: "omitted preserves concurrent models", omit: true, concurrent: true, want: "optional-model-a", wantModels: []string{"optional-model-a"}},
+		{name: "null preserves", want: originalModels, wantModels: []string{"optional-model-b", "optional-model-a"}},
+		{name: "replacement saves", models: "optional-model-a", want: "optional-model-a", wantModels: []string{"optional-model-a"}, changed: true},
+		{name: "unchanged saves", models: originalModels, want: originalModels, wantModels: []string{"optional-model-b", "optional-model-a"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			channel := &model.Channel{
+				Name: t.Name(), Type: constant.ChannelTypeOpenAI, Status: common.ChannelStatusEnabled,
+				Key: "sk-optional-public\nsk-optional-bound\nsk-optional-denied", Models: originalModels, Group: "default",
+				ModelMapping:  common.GetPointer(`{"optional-model-b":"Optional-Upstream"}`),
+				OtherSettings: `{"group_models":{"default":["optional-model-a","optional-model-b"]}}`,
+				ChannelInfo: model.ChannelInfo{
+					IsMultiKey: true, MultiKeySize: 3,
+					MultiKeyModels:        map[int][]string{1: {"Key-Optional-Upstream"}},
+					MultiKeyScopeModes:    map[int]string{1: "allowlist", 2: "allowlist"},
+					MultiKeyUsers:         map[int]int{1: rootID},
+					MultiKeyModelMappings: map[int]string{1: `{"optional-model-b":"Key-Optional-Upstream"}`},
+				},
+			}
+			require.NoError(t, channel.Insert())
+			t.Cleanup(func() {
+				require.NoError(t, channel.Delete())
+				model.CacheRemoveChannel(channel.Id)
+			})
+			initial, err := model.GetChannelById(channel.Id, true)
+			require.NoError(t, err)
+			var entriesBefore []model.ChannelKeyEntry
+			require.NoError(t, model.DB.Where("channel_id = ?", channel.Id).Order("id").Find(&entriesBefore).Error)
+			require.NoError(t, model.ReloadChannelCache(t.Context()))
+			require.True(t, model.IsChannelEnabledForGroupModel("default", "optional-model-b", channel.Id))
+			require.NotNil(t, model.GetUserBoundChannel(rootID, "optional-model-b"))
+			var auditsBefore int64
+			require.NoError(t, model.DB.Model(&model.AuditEventOutbox{}).Where("action = ?", "channel.update").Count(&auditsBefore).Error)
+			injected := false
+			if tc.concurrent {
+				const callback = "test:optional-models-concurrent-edit"
+				require.NoError(t, model.DB.Callback().Query().After("gorm:after_query").Register(callback, func(tx *gorm.DB) {
+					editing, ok := tx.Statement.Dest.(*model.Channel)
+					if tx.Error != nil || !ok || editing.Id != channel.Id || injected {
+						return
+					}
+					injected = true
+					response := putUpdateChannel(t, rootID, common.RoleRootUser, fmt.Sprintf(`{"id":%d,"models":"optional-model-a"}`, channel.Id))
+					var result struct {
+						Success bool `json:"success"`
+					}
+					require.NoError(t, common.Unmarshal(response.Body.Bytes(), &result))
+					require.True(t, result.Success, response.Body.String())
+				}))
+				t.Cleanup(func() { require.NoError(t, model.DB.Callback().Query().Remove(callback)) })
+			}
+			patch := map[string]any{"id": channel.Id, "name": "optional-models-saved"}
+			if !tc.omit {
+				patch["models"] = tc.models
+			}
+			payload, err := common.Marshal(patch)
+			require.NoError(t, err)
+			response := putUpdateChannel(t, rootID, common.RoleRootUser, string(payload))
+			require.Equal(t, http.StatusOK, response.Code)
+			var result struct {
+				Success bool          `json:"success"`
+				Data    model.Channel `json:"data"`
+			}
+			require.NoError(t, common.Unmarshal(response.Body.Bytes(), &result))
+			require.True(t, result.Success, response.Body.String())
+			assert.Equal(t, tc.concurrent, injected)
+			assert.Equal(t, tc.want, result.Data.Models)
+			assert.Empty(t, result.Data.Key)
+			stored, err := model.GetChannelById(channel.Id, true)
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, stored.Models, "an explicit empty string must reach SQL, not just the merge callback")
+			assert.Equal(t, "optional-models-saved", stored.Name)
+			assert.Equal(t, initial.Key, stored.Key)
+			assert.Equal(t, initial.Group, stored.Group)
+			assert.Equal(t, initial.ModelMapping, stored.ModelMapping)
+			assert.Equal(t, initial.OtherSettings, stored.OtherSettings)
+			assert.Equal(t, initial.ChannelInfo, stored.ChannelInfo, "clearing the catalog preserves Key scopes, bindings and mapping")
+			var entriesAfter []model.ChannelKeyEntry
+			require.NoError(t, model.DB.Where("channel_id = ?", channel.Id).Order("id").Find(&entriesAfter).Error)
+			assert.Equal(t, entriesBefore, entriesAfter)
+			cached, err := model.CacheGetChannel(channel.Id)
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, cached.Models, "the committed catalog publishes without waiting for a full reload")
+			var abilityModels []string
+			require.NoError(t, model.DB.Model(&model.Ability{}).Where("channel_id = ?", channel.Id).Pluck("model", &abilityModels).Error)
+			assert.ElementsMatch(t, tc.wantModels, abilityModels)
+			for _, cache := range []bool{true, false} {
+				common.MemoryCacheEnabled = cache
+				for _, name := range []string{"optional-model-b", "optional-model-a", "Optional-Upstream", "Key-Optional-Upstream", "unconfigured-model", "*"} {
+					wantRoute := slices.Contains(tc.wantModels, name)
+					assert.Equal(t, wantRoute, model.IsChannelEnabledForGroupModel("default", name, channel.Id), "cache=%t model=%s", cache, name)
+					selected, err := model.GetRandomSatisfiedChannel("default", name, 0, nil)
+					require.NoError(t, err)
+					if wantRoute {
+						require.NotNil(t, selected)
+						assert.Equal(t, channel.Id, selected.Id)
+					} else {
+						assert.Nil(t, selected, "cache=%t model=%s: no stale or wildcard route", cache, name)
+					}
+				}
+				bound := model.GetUserBoundChannel(rootID, "optional-model-b")
+				if slices.Contains(tc.wantModels, "optional-model-b") {
+					require.NotNil(t, bound)
+					assert.Equal(t, channel.Id, bound.Id)
+				} else {
+					assert.Nil(t, bound, "a retained bound-Key scope cannot restore a cleared channel model")
+				}
+			}
+			common.MemoryCacheEnabled = true
+			var auditsAfter int64
+			require.NoError(t, model.DB.Model(&model.AuditEventOutbox{}).Where("action = ?", "channel.update").Count(&auditsAfter).Error)
+			wantAudits := auditsBefore + 1
+			if tc.concurrent {
+				wantAudits++
+			}
+			assert.Equal(t, wantAudits, auditsAfter)
+			var audit model.AuditEventOutbox
+			require.NoError(t, model.DB.Where("action = ?", "channel.update").Order("id DESC").First(&audit).Error)
+			fields := []string{}
+			if tc.changed {
+				fields = append(fields, "models")
+			}
+			expectedAudit, err := common.Marshal(map[string]any{"id": channel.Id, "name": stored.Name, "changed_fields": fields})
+			require.NoError(t, err)
+			assert.JSONEq(t, string(expectedAudit), audit.ParamsJson)
+			assert.NotContains(t, audit.ParamsJson, "sk-optional-")
+			assert.NotContains(t, audit.ParamsJson, "Key-Optional-Upstream")
+			assert.True(t, audit.Success)
+
+			// Reopening uses the real GET projection rather than the PUT payload.
+			reopened := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(reopened)
+			c.Request = httptest.NewRequest(http.MethodGet, fmt.Sprintf("/api/channel/%d", channel.Id), nil)
+			c.Params = gin.Params{{Key: "id", Value: fmt.Sprint(channel.Id)}}
+			GetChannel(c)
+			result = struct {
+				Success bool          `json:"success"`
+				Data    model.Channel `json:"data"`
+			}{}
+			require.NoError(t, common.Unmarshal(reopened.Body.Bytes(), &result))
+			require.True(t, result.Success, reopened.Body.String())
+			assert.Equal(t, tc.want, result.Data.Models)
+			require.NoError(t, model.ReloadChannelCache(t.Context()))
+			cached, err = model.CacheGetChannel(channel.Id)
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, cached.Models, "a full reload cannot bring a cleared list back")
+		})
+	}
+}
+
+func TestChannelUpdateOptionalModelsRollsBackOnRejectedSave(t *testing.T) {
+	rootID := setupChannelCreateTest(t)
+	common.MemoryCacheEnabled = true
+	require.NoError(t, model.ReloadChannelCache(t.Context()))
+	for _, tc := range []struct {
+		name    string
+		failure string
+		setting string
+		models  any
+	}{
+		{name: "audit failure", failure: "audit_event_outbox", models: ""},
+		{name: "ability removal failure", failure: "abilities", models: ""},
+		{name: "invalid settings", setting: `{"proxy":"invalid-proxy"}`, models: ""},
+		{name: "invalid models type", models: []string{"keep-model"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			channel := &model.Channel{Name: t.Name(), Type: constant.ChannelTypeOpenAI, Status: common.ChannelStatusEnabled,
+				Key: "sk-optional-rollback-secret", Models: "keep-model", Group: "default"}
+			require.NoError(t, channel.Insert())
+			t.Cleanup(func() {
+				require.NoError(t, channel.Delete())
+				model.CacheRemoveChannel(channel.Id)
+			})
+			require.NoError(t, model.ReloadChannelCache(t.Context()))
+			initial, err := model.GetChannelById(channel.Id, true)
+			require.NoError(t, err)
+			injected := false
+			if tc.failure != "" {
+				const callback = "test:optional-models-rollback"
+				fail := func(tx *gorm.DB) {
+					if tx.Statement.Table == tc.failure {
+						injected = true
+						_ = tx.AddError(gorm.ErrInvalidDB)
+					}
+				}
+				require.NoError(t, model.DB.Callback().Create().Before("gorm:create").Register(callback, fail))
+				require.NoError(t, model.DB.Callback().Delete().Before("gorm:delete").Register(callback, fail))
+				t.Cleanup(func() {
+					require.NoError(t, model.DB.Callback().Create().Remove(callback))
+					require.NoError(t, model.DB.Callback().Delete().Remove(callback))
+				})
+			}
+			patch := map[string]any{"id": channel.Id, "name": "must-not-save", "models": tc.models}
+			if tc.setting != "" {
+				patch["setting"] = tc.setting
+			}
+			payload, err := common.Marshal(patch)
+			require.NoError(t, err)
+			response := putUpdateChannel(t, rootID, common.RoleRootUser, string(payload))
+			var result struct {
+				Success bool `json:"success"`
+			}
+			require.NoError(t, common.Unmarshal(response.Body.Bytes(), &result))
+			assert.False(t, result.Success, response.Body.String())
+			assert.Equal(t, tc.failure != "", injected)
+			stored, err := model.GetChannelById(channel.Id, true)
+			require.NoError(t, err)
+			assert.Equal(t, initial, stored, "a rejected clear preserves the full stored configuration")
+			cached, err := model.CacheGetChannel(channel.Id)
+			require.NoError(t, err)
+			assert.Equal(t, "keep-model", cached.Models)
+			assert.True(t, model.IsChannelEnabledForGroupModel("default", "keep-model", channel.Id))
+			var abilities []model.Ability
+			require.NoError(t, model.DB.Where("channel_id = ?", channel.Id).Find(&abilities).Error)
+			require.Len(t, abilities, 1)
+			assert.Equal(t, "keep-model", abilities[0].Model)
+			var audits int64
+			require.NoError(t, model.DB.Model(&model.AuditEventOutbox{}).Where("action = ? AND success = ?", "channel.update", true).Count(&audits).Error)
+			assert.Zero(t, audits)
+		})
+	}
+}
+
+func TestChannelUpdateOptionalModelsAuthorization(t *testing.T) {
+	rootID := setupChannelCreateTest(t)
+	require.NoError(t, model.DB.AutoMigrate(&model.UserAccessToken{}))
+	channel := &model.Channel{Name: t.Name(), Type: constant.ChannelTypeOpenAI, Status: common.ChannelStatusEnabled,
+		Key: "sk-optional-permission-secret", Models: "keep-model", Group: "default"}
+	require.NoError(t, channel.Insert())
+	t.Cleanup(func() { require.NoError(t, channel.Delete()) })
+	ordinary := &model.User{Username: "optional-model-user", Role: common.RoleCommonUser, Status: common.UserStatusEnabled, AffCode: "optional-model-user"}
+	require.NoError(t, model.DB.Create(ordinary).Error)
+	t.Cleanup(func() { require.NoError(t, model.DB.Unscoped().Delete(ordinary).Error) })
+	readOnly, _ := createScopedAccessToken(t, rootID, 0, service.AccessTokenScopeOf(authz.ChannelRead))
+	ordinaryWrite, _ := createScopedAccessToken(t, ordinary.Id, 0, service.AccessTokenScopeOf(authz.ChannelWrite))
+	writeOnly, _ := createScopedAccessToken(t, rootID, 0, service.AccessTokenScopeOf(authz.ChannelWrite))
+	sensitive, _ := createScopedAccessToken(t, rootID, 0, service.AccessTokenScopeOf(authz.ChannelSensitiveWrite))
+	const path = "/api/channel/optional-models/"
+	middleware.DeclareAccessTokenPermissionRoute(http.MethodPut, path, authz.ChannelWrite)
+	middleware.DeclareAccessTokenPermissionRoute(http.MethodPost, path, authz.ChannelSensitiveWrite)
+	router := gin.New()
+	router.Use(middleware.AccessTokenAudit())
+	router.PUT(path, middleware.AdminAuth(), middleware.RequirePermission(authz.ChannelWrite), UpdateChannel)
+	router.POST(path, middleware.AdminAuth(), middleware.RequirePermission(authz.ChannelSensitiveWrite), AddChannel)
+	clearPayload := fmt.Sprintf(`{"id":%d,"models":""}`, channel.Id)
+	for _, tc := range []struct {
+		name, credential string
+		status           int
+	}{
+		{name: "anonymous", status: http.StatusUnauthorized},
+		{name: "ordinary role even with write scope", credential: ordinaryWrite, status: http.StatusForbidden},
+		{name: "read-only scope", credential: readOnly, status: http.StatusForbidden},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			response := accessTokenRequest(router, http.MethodPut, path, tc.credential, "", clearPayload)
+			assert.Equal(t, tc.status, response.Code, response.Body.String())
+			stored, err := model.GetChannelById(channel.Id, true)
+			require.NoError(t, err)
+			assert.Equal(t, "keep-model", stored.Models)
+		})
+	}
+	createPayload := `{"mode":"single","channel":{"name":"optional-authorized-create","type":1,"key":"sk-optional-create-permission-secret","models":"","group":"default"}}`
+	denied := accessTokenRequest(router, http.MethodPost, path, writeOnly, "", createPayload)
+	assert.Equal(t, http.StatusForbidden, denied.Code, denied.Body.String())
+	var successfulUpdates int64
+	require.NoError(t, model.DB.Model(&model.AuditEventOutbox{}).Where("action = ? AND success = ?", "channel.update", true).Count(&successfulUpdates).Error)
+	assert.Zero(t, successfulUpdates, "rejected requests never enqueue a successful clear")
+	allowed := accessTokenRequest(router, http.MethodPut, path, writeOnly, "", clearPayload)
+	require.Equal(t, http.StatusOK, allowed.Code, allowed.Body.String())
+	var updated struct {
+		Success bool `json:"success"`
+	}
+	require.NoError(t, common.Unmarshal(allowed.Body.Bytes(), &updated))
+	require.True(t, updated.Success, allowed.Body.String())
+	stored, err := model.GetChannelById(channel.Id, true)
+	require.NoError(t, err)
+	assert.Empty(t, stored.Models, "models remain editable with ChannelWrite, without broadening sensitive permissions")
+	created := accessTokenRequest(router, http.MethodPost, path, sensitive, "", createPayload)
+	require.Equal(t, http.StatusOK, created.Code, created.Body.String())
+	var result struct {
+		Success bool `json:"success"`
+		Data    struct {
+			IDs []int `json:"ids"`
+		} `json:"data"`
+	}
+	require.NoError(t, common.Unmarshal(created.Body.Bytes(), &result))
+	require.True(t, result.Success, created.Body.String())
+	require.Len(t, result.Data.IDs, 1)
+	t.Cleanup(func() {
+		_, err := model.BatchDeleteChannels(result.Data.IDs)
+		require.NoError(t, err)
+	})
 }
 
 func TestChannelUpdatePersistsModelMappingAndPublishesCache(t *testing.T) {

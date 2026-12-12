@@ -474,11 +474,12 @@ export async function updateChannelBalance(
  * Fetch available models from upstream provider
  */
 export async function fetchUpstreamModels(
-  id: number
+  id: number,
+  signal?: AbortSignal
 ): Promise<FetchModelsResponse> {
   const res = await api.get(
     `/api/channel/fetch_models/${id}`,
-    channelActionConfig()
+    channelActionConfig({ signal })
   )
   return res.data
 }
@@ -1070,12 +1071,13 @@ export async function setMultiKeyName(params: {
   }>
 }
 
-/** Save or clear the stable remark for one allocation. */
+/** Save the stable remark and optional disabled reason without changing status. */
 export async function setMultiKeyRemark(params: {
   channelId: number
   keyEntryId: string
   expectedRev: number
   remark: string
+  reason?: string
 }): Promise<{
   success: boolean
   message?: string
@@ -1084,6 +1086,7 @@ export async function setMultiKeyRemark(params: {
     key_entry_id: string
     rev: number
     remark: string
+    reason?: string
   }
 }> {
   return manageMultiKeys({
@@ -1092,6 +1095,7 @@ export async function setMultiKeyRemark(params: {
     key_entry_id: params.keyEntryId,
     expected_rev: params.expectedRev,
     remark: params.remark,
+    ...(params.reason !== undefined ? { reason: params.reason } : {}),
   }) as Promise<{
     success: boolean
     message?: string
@@ -1100,6 +1104,7 @@ export async function setMultiKeyRemark(params: {
       key_entry_id: string
       rev: number
       remark: string
+      reason?: string
     }
   }>
 }
@@ -1330,21 +1335,26 @@ export async function getTagModels(
 /**
  * Fetch models from the current unsaved channel form configuration.
  */
-export async function fetchModels(data: {
-  /** Omitted while editing to keep the saved channel address. */
-  base_url?: string
-  type: number
-  key?: string
-  channel_id?: number
-  task_plugin_key?: string
-  advanced_custom?: string
-  header_override?: string
-  proxy?: string
-}): Promise<FetchModelsResponse> {
+export async function fetchModels(
+  data: {
+    /** Omitted while editing to keep the saved channel address. */
+    base_url?: string
+    type: number
+    key?: string
+    /** Explicit intent keeps multiline scalar credentials separate from a draft pool. */
+    multi_key?: boolean
+    channel_id?: number
+    task_plugin_key?: string
+    advanced_custom?: string
+    header_override?: string
+    proxy?: string
+  },
+  signal?: AbortSignal
+): Promise<FetchModelsResponse> {
   const res = await api.post(
     '/api/channel/fetch_models',
     data,
-    channelActionConfig()
+    channelActionConfig({ signal })
   )
   return res.data
 }

@@ -1,0 +1,32 @@
+{
+  "id": "account-management",
+  "name": "account-management",
+  "title": "Account, proxy and CPA credential management (replace sub2api)",
+  "description": "Parent task: move sub2api's account management into new-api (accounts, batch ops, sub2api-compatible import/export, encrypted tokens), add IP/proxy management with Clash subscription import and optional mihomo, read CPA credential status and quota, then an account-pool channel type and CPA prefix binding. New features must not change existing behaviour; UI follows new-api.",
+  "status": "in_progress",
+  "dev_type": null,
+  "scope": null,
+  "package": null,
+  "priority": "P2",
+  "creator": "lcy",
+  "assignee": "lcy",
+  "createdAt": "2026-12-10",
+  "completedAt": null,
+  "branch": "main",
+  "base_branch": "main",
+  "worktree_path": null,
+  "commit": null,
+  "pr_url": null,
+  "subtasks": [],
+  "children": [
+    "12-10-account-store",
+    "12-10-proxy-management",
+    "12-10-cpa-credentials",
+    "12-10-account-pool-channel",
+    "12-10-cpa-channel-binding"
+  ],
+  "parent": null,
+  "relatedFiles": [],
+  "notes": "",
+  "meta": {}
+}

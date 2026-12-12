@@ -69,7 +69,7 @@ func parseStatusFilter(statusParam string) int {
 	case "hidden":
 		return model.ChannelListFilterHidden
 	case "not-hidden", "not_hidden":
-		return model.ChannelListFilterNotHidden
+		return -1 // Retired visibility choices now mean All.
 	default:
 		return -1
 	}
@@ -174,26 +174,10 @@ func saveManagedKeyStatus(channelID int, change func(stored *model.Channel) erro
 	return model.RefreshChannelRouting(channelID)
 }
 
-func applyChannelStatusFilter(query *gorm.DB, statusFilter int) *gorm.DB {
-	if statusFilter == common.ChannelStatusEnabled {
-		return query.Where("status = ?", common.ChannelStatusEnabled)
-	}
-	if statusFilter == 0 {
-		return query.Where("status != ?", common.ChannelStatusEnabled)
-	}
-	if statusFilter == model.ChannelListFilterHidden {
-		return query.Where("hidden = ?", true)
-	}
-	if statusFilter == model.ChannelListFilterNotHidden {
-		return query.Where("(hidden = ? OR hidden IS NULL)", false)
-	}
-	return query
-}
-
 func buildChannelListQuery(group string, statusFilter int, typeFilter int) *gorm.DB {
 	query := model.DB.Model(&model.Channel{})
 	query = model.ApplyChannelGroupFilter(query, group)
-	query = applyChannelStatusFilter(query, statusFilter)
+	query = model.ApplyChannelListStatusFilter(query, statusFilter)
 	if typeFilter >= 0 {
 		query = query.Where("type = ?", typeFilter)
 	}
@@ -252,6 +236,11 @@ type channelOption struct {
 // capped), so neither a large page request nor a long id list can widen the
 // query. `keyword` narrows by id/name/models for a searchable dropdown.
 func GetChannelOptions(c *gin.Context) {
+	includeModels := c.Query("include_models") != "false"
+	selectedColumns := "id, name, models"
+	if !includeModels {
+		selectedColumns = "id, name"
+	}
 	const (
 		defaultPageSize = 30
 		maxPageSize     = 100
@@ -301,11 +290,12 @@ func GetChannelOptions(c *gin.Context) {
 	rows := make([]optionRow, 0)
 	optionQuery := model.DB.WithContext(c.Request.Context()).
 		Model(&model.Channel{}).
-		Select("id, name, models")
+		Select(selectedColumns).
+		Where("(hidden = ? OR hidden IS NULL)", false)
 	if keyword := strings.TrimSpace(c.Query("keyword")); keyword != "" {
 		// id/name/models is the same searchable surface the console dropdown
 		// exposes; key and base_url stay out of a read-only projection.
-		optionQuery = optionQuery.Where("id = ? OR name LIKE ? OR models LIKE ?",
+		optionQuery = optionQuery.Where("(id = ? OR name LIKE ? OR models LIKE ?)",
 			common.String2Int(keyword), "%"+keyword+"%", "%"+keyword+"%")
 	}
 	var matched int64
@@ -342,7 +332,8 @@ func GetChannelOptions(c *gin.Context) {
 			var extra []optionRow
 			if err := model.DB.WithContext(c.Request.Context()).
 				Model(&model.Channel{}).
-				Select("id, name, models").
+				Select(selectedColumns).
+				Where("(hidden = ? OR hidden IS NULL)", false).
 				Where("id IN ?", missing).
 				Order("id desc").
 				Limit(maxHydratedIds).
@@ -386,7 +377,7 @@ func GetAllChannels(c *gin.Context) {
 	enableTagMode, _ := strconv.ParseBool(c.Query("tag_mode"))
 	groupFilter := model.NormalizeChannelGroupFilter(c.Query("group"))
 	statusParam := c.Query("status")
-	// Status and visibility are independent choices in the same list filter.
+	// Only the Hidden filter includes hidden channels.
 	statusFilter := parseStatusFilter(statusParam)
 	// type filter
 	typeStr := c.Query("type")
@@ -531,7 +522,8 @@ func FetchUpstreamModels(c *gin.Context) {
 		return
 	}
 
-	ids, err := fetchChannelUpstreamModelIDsForRequest(c.Request.Context(), channel, channelModelDiscoveryOptions{IncludeDisabled: true})
+	var results []MultiKeyModelsResult
+	ids, err := fetchChannelUpstreamModelIDsForRequest(c.Request.Context(), channel, channelModelDiscoveryOptions{IncludeDisabled: true, Results: &results})
 	var partial *channelModelDiscoveryPartialError
 	if errors.As(err, &partial) {
 		c.JSON(http.StatusOK, gin.H{"success": true, "data": ids, "partial": true, "results": partial.Results})
@@ -542,11 +534,11 @@ func FetchUpstreamModels(c *gin.Context) {
 		return
 	}
 
-	c.JSON(http.StatusOK, gin.H{
-		"success": true,
-		"message": "",
-		"data":    ids,
-	})
+	response := gin.H{"success": true, "message": "", "data": ids}
+	if results != nil {
+		response["results"] = results
+	}
+	c.JSON(http.StatusOK, response)
 }
 
 func FixChannelsAbilities(c *gin.Context) {
@@ -976,6 +968,26 @@ func getVertexArrayKeys(keys string) ([]string, []int, error) {
 	return cleanKeys, inputIndices, nil
 }
 
+// parseChannelMultiKeyInput preserves the creation contract for draft discovery:
+// Vertex service accounts use JSON array entries; other inputs use key lines.
+// Empty lines are omitted before trimming, while a whitespace-only line retains
+// its disabled allocation position. Equal credentials remain separate entries.
+func parseChannelMultiKeyInput(channel *model.Channel) ([]string, []int, error) {
+	if channel.Type == constant.ChannelTypeVertexAi && channel.GetOtherSettings().VertexKeyType != dto.VertexKeyTypeAPIKey {
+		return getVertexArrayKeys(channel.Key)
+	}
+	keys := make([]string, 0)
+	indices := make([]int, 0)
+	for index, key := range strings.Split(channel.Key, "\n") {
+		if key == "" {
+			continue
+		}
+		keys = append(keys, strings.TrimSpace(key))
+		indices = append(indices, index)
+	}
+	return keys, indices, nil
+}
+
 func AddChannel(c *gin.Context) {
 	addChannelRequest := AddChannelRequest{}
 	err := c.ShouldBindJSON(&addChannelRequest)
@@ -1028,28 +1040,14 @@ func AddChannel(c *gin.Context) {
 	case "multi_to_single":
 		addChannelRequest.Channel.ChannelInfo.IsMultiKey = true
 		addChannelRequest.Channel.ChannelInfo.MultiKeyMode = addChannelRequest.MultiKeyMode
-		if addChannelRequest.Channel.Type == constant.ChannelTypeVertexAi && addChannelRequest.Channel.GetOtherSettings().VertexKeyType != dto.VertexKeyTypeAPIKey {
-			array, indices, err := getVertexArrayKeys(addChannelRequest.Channel.Key)
-			if err != nil {
-				common.ApiError(c, err)
-				return
-			}
-			addChannelRequest.Channel.ChannelInfo.MultiKeySize = len(array)
-			addChannelRequest.Channel.Key = strings.Join(array, "\n")
-			inputIndices = indices
-		} else {
-			cleanKeys := make([]string, 0)
-			for i, key := range strings.Split(addChannelRequest.Channel.Key, "\n") {
-				if key == "" {
-					continue
-				}
-				key = strings.TrimSpace(key)
-				cleanKeys = append(cleanKeys, key)
-				inputIndices = append(inputIndices, i)
-			}
-			addChannelRequest.Channel.ChannelInfo.MultiKeySize = len(cleanKeys)
-			addChannelRequest.Channel.Key = strings.Join(cleanKeys, "\n")
+		array, indices, err := parseChannelMultiKeyInput(addChannelRequest.Channel)
+		if err != nil {
+			common.ApiError(c, err)
+			return
 		}
+		addChannelRequest.Channel.ChannelInfo.MultiKeySize = len(array)
+		addChannelRequest.Channel.Key = strings.Join(array, "\n")
+		inputIndices = indices
 		keys = []string{addChannelRequest.Channel.Key}
 	case "batch":
 		if addChannelRequest.Channel.Type == constant.ChannelTypeVertexAi && addChannelRequest.Channel.GetOtherSettings().VertexKeyType != dto.VertexKeyTypeAPIKey {
@@ -1680,7 +1678,7 @@ func UpdateChannel(c *gin.Context) {
 				return err
 			}
 			mergedSetting := stored.Setting
-			applyChannelConfigEdit(&channel, stored)
+			applyChannelConfigEdit(&channel, stored, requestData["models"] != nil)
 			stored.Setting = mergedSetting
 			// The audit baseline is the locked row before this edit, so a field
 			// another writer changed in the meantime is not misreported as ours.
@@ -1708,6 +1706,9 @@ func UpdateChannel(c *gin.Context) {
 		return
 	}
 	channel.Channel = *updated
+	if settingProvided && !updated.GetSetting().AvoidAfter429Enabled {
+		service.ClearChannel429Avoid(c.Request.Context(), updated.Id)
+	}
 	if proxyChanged {
 		service.InvalidateProxyClient(originProxy)
 	}
@@ -1728,14 +1729,15 @@ func UpdateChannel(c *gin.Context) {
 }
 
 // applyChannelConfigEdit merges the requested configuration onto the freshly read
-// row. Empty scalar fields and omitted/null pointers keep the stored value;
+// row. Omitted/null models keep the stored catalog; a provided empty string clears
+// it. Other empty scalar fields and omitted/null pointers keep the stored value;
 // explicitly empty strings in pointer fields clear the stored configuration.
-func applyChannelConfigEdit(request *PatchChannel, stored *model.Channel) {
+func applyChannelConfigEdit(request *PatchChannel, stored *model.Channel, modelsProvided bool) {
 	candidate := request.Channel
 	if candidate.Name != "" {
 		stored.Name = candidate.Name
 	}
-	if candidate.Models != "" {
+	if modelsProvided || candidate.Models != "" {
 		stored.Models = candidate.Models
 	}
 	if candidate.Group != "" {
@@ -1864,7 +1866,7 @@ type ChannelHiddenRequest struct {
 	Hidden *bool `json:"hidden"`
 }
 
-// UpdateChannelHidden changes management-list visibility only. It does not
+// UpdateChannelHidden changes console-list visibility only. It does not
 // affect channel status, routing, forwarding, testing or billing.
 func UpdateChannelHidden(c *gin.Context) {
 	id, err := strconv.Atoi(c.Param("id"))
@@ -1877,21 +1879,10 @@ func UpdateChannelHidden(c *gin.Context) {
 		common.ApiErrorT(c, "Invalid parameters")
 		return
 	}
-	var count int64
-	if err := model.DB.WithContext(c.Request.Context()).Model(&model.Channel{}).Where("id = ?", id).Count(&count).Error; err != nil {
+	if err := model.UpdateChannelHiddenAtomic(c.Request.Context(), id, *req.Hidden); err != nil {
 		common.ApiError(c, err)
 		return
 	}
-	if count == 0 {
-		common.ApiError(c, gorm.ErrRecordNotFound)
-		return
-	}
-	result := model.DB.WithContext(c.Request.Context()).Model(&model.Channel{}).Where("id = ?", id).Update("hidden", *req.Hidden)
-	if result.Error != nil {
-		common.ApiError(c, result.Error)
-		return
-	}
-	model.BumpSyncTopic(model.SyncTopicChannels)
 	recordManageAudit(c, "channel.hidden_update", map[string]any{
 		"id": id, "hidden": *req.Hidden,
 	})
@@ -1957,6 +1948,7 @@ type fetchModelsRequest struct {
 	BaseURL        *string `json:"base_url"`
 	Type           int     `json:"type"`
 	Key            string  `json:"key"`
+	MultiKey       bool    `json:"multi_key"`
 	TaskPluginKey  string  `json:"task_plugin_key"`
 	AdvancedCustom *string `json:"advanced_custom"`
 	HeaderOverride *string `json:"header_override"`
@@ -1976,8 +1968,8 @@ func buildAdvancedCustomModelPreviewChannel(req fetchModelsRequest) (*model.Chan
 		channel = savedChannel
 	} else {
 		key := strings.TrimSpace(req.Key)
-		if key != "" {
-			key = strings.Split(key, "\n")[0]
+		if key != "" && !req.MultiKey {
+			key, _, _ = strings.Cut(key, "\n")
 		}
 		channel = &model.Channel{
 			Type: req.Type,
@@ -2153,8 +2145,8 @@ func FetchModels(c *gin.Context) {
 		}
 
 		key := strings.TrimSpace(req.Key)
-		if req.Type != constant.ChannelTypeCodex {
-			key = strings.Split(key, "\n")[0]
+		if req.Type != constant.ChannelTypeCodex && !req.MultiKey {
+			key, _, _ = strings.Cut(key, "\n")
 		}
 		channel = &model.Channel{
 			Type:    req.Type,
@@ -2184,6 +2176,24 @@ func FetchModels(c *gin.Context) {
 			}
 		}
 	}
+	if req.ChannelID <= 0 && req.MultiKey {
+		if channel.Type == constant.ChannelTypeCodex {
+			common.ApiErrorT(c, "This channel type does not support multiple keys")
+			return
+		}
+		channel.Key = req.Key
+		keys, _, err := parseChannelMultiKeyInput(channel)
+		if err != nil {
+			common.ApiError(c, err)
+			return
+		}
+		channel.Key = strings.Join(keys, "\n")
+		channel.Keys = nil
+		channel.ChannelInfo.IsMultiKey = true
+		channel.ChannelInfo.MultiKeySize = len(channel.GetKeys())
+	}
+	var results []MultiKeyModelsResult
+	discoveryOptions.Results = &results
 	models, err := fetchChannelUpstreamModelIDsForRequest(c.Request.Context(), channel, discoveryOptions)
 	var partial *channelModelDiscoveryPartialError
 	if errors.As(err, &partial) {
@@ -2194,11 +2204,11 @@ func FetchModels(c *gin.Context) {
 		common.ApiErrorT(c, "Failed to fetch models: {{error}}", map[string]any{"error": err.Error()})
 		return
 	}
-	c.JSON(http.StatusOK, gin.H{
-		"success": true,
-		"message": "",
-		"data":    models,
-	})
+	response := gin.H{"success": true, "message": "", "data": models}
+	if results != nil {
+		response["results"] = results
+	}
+	c.JSON(http.StatusOK, response)
 }
 
 func BatchSetChannelTag(c *gin.Context) {
@@ -2368,16 +2378,18 @@ type ChannelKeyAppend struct {
 
 // MultiKeyManageRequest represents the request for multi-key management operations.
 type MultiKeyManageRequest struct {
-	AppendKeys                 []ChannelKeyAppend       `json:"append_keys,omitempty"`
-	ChannelId                  int                      `json:"channel_id"`
-	Action                     string                   `json:"action"`              // "disable_key", "enable_key", "delete_key", "delete_disabled_keys", "get_key_status", "set_key_models", "set_key_user", "fetch_key_models", "sync_key_models"
-	KeyIndex                   *int                     `json:"key_index,omitempty"` // for disable_key, enable_key, delete_key, fetch_key_models, set_key_models and set_key_user actions
-	Models                     []string                 `json:"models,omitempty"`    // for set_key_models: the models this key may serve, empty clears the limit
-	ModelMapping               *string                  `json:"model_mapping,omitempty"`
-	PreserveModels             *bool                    `json:"preserve_models,omitempty"` // Explicit row sorting leaves model scope untouched.
-	ModelMappingMode           *string                  `json:"mode,omitempty"`
-	Name                       *string                  `json:"name,omitempty"`
-	Remark                     *string                  `json:"remark,omitempty"`
+	AppendKeys       []ChannelKeyAppend `json:"append_keys,omitempty"`
+	ChannelId        int                `json:"channel_id"`
+	Action           string             `json:"action"`              // "disable_key", "enable_key", "delete_key", "delete_disabled_keys", "get_key_status", "set_key_models", "set_key_user", "fetch_key_models", "sync_key_models"
+	KeyIndex         *int               `json:"key_index,omitempty"` // for disable_key, enable_key, delete_key, fetch_key_models, set_key_models and set_key_user actions
+	Models           []string           `json:"models,omitempty"`    // for set_key_models: the models this key may serve, empty clears the limit
+	ModelMapping     *string            `json:"model_mapping,omitempty"`
+	PreserveModels   *bool              `json:"preserve_models,omitempty"` // Explicit row sorting leaves model scope untouched.
+	ModelMappingMode *string            `json:"mode,omitempty"`
+	Name             *string            `json:"name,omitempty"`
+	Remark           *string            `json:"remark,omitempty"`
+	// set_key_remark: omitted preserves, empty clears; nonempty requires a disabled Key.
+	Reason                     *string                  `json:"reason,omitempty"`
 	MaxConcurrentRequests      json.RawMessage          `json:"max_concurrent_requests,omitempty"`
 	CapacityBootID             string                   `json:"capacity_boot_id,omitempty"`
 	ExpectedCapacityGeneration *int64                   `json:"expected_capacity_generation,omitempty"`

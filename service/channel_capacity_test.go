@@ -201,12 +201,14 @@ func TestChannelCapacityPoolsDatabaseMatrix(t *testing.T) {
 					leases = append(leases, lease)
 					channel.SetSetting(dto.ChannelSettings{MaxConcurrentRequests: common.GetPointer(1)})
 					require.NoError(t, channel.Update())
-					_, apiErr = AcquireAllocationChannelCapacity(t.Context(), allocations[1])
-					require.NotNil(t, apiErr, "policy edits freeze even unchanged independent pools")
+					peerPool, apiErr := AcquireAllocationChannelCapacity(t.Context(), allocations[1])
+					require.Nil(t, apiErr, "a channel policy edit does not freeze an independent Key pool")
+					peerPool.Release()
 					lease.Release()
 					require.NoError(t, FlushChannelCapacityDrains(t.Context()))
-					_, apiErr = AcquireAllocationChannelCapacity(t.Context(), allocations[1])
-					require.NotNil(t, apiErr, "a peer's absent heartbeat is not drain proof")
+					peerPool, apiErr = AcquireAllocationChannelCapacity(t.Context(), allocations[1])
+					require.Nil(t, apiErr, "an old active boot row does not gate new Key-pool admissions")
+					peerPool.Release()
 					require.ErrorIs(t, database.Transaction(func(tx *gorm.DB) error {
 						return model.RetireChannelCapacityParticipantTx(tx, channelID, "stopped-peer", state.Generation+1)
 					}), model.ErrChannelKeyEntryRevisionStale)
@@ -278,19 +280,168 @@ func TestChannelCapacityPoolsDatabaseMatrix(t *testing.T) {
 								assert.Equal(t, types.ErrorCodeChannelCapacityUnavailable, apiErr.GetErrorCode())
 							}
 							require.NoError(t, FlushChannelCapacityDrains(t.Context()))
-							_, apiErr = AcquireAllocationChannelCapacity(t.Context(), allocations[0])
-							require.NotNil(t, apiErr, "lease expiry cannot clear the actual owner epoch")
+							independent, apiErr := AcquireAllocationChannelCapacity(t.Context(), allocations[0])
+							require.Nil(t, apiErr, "a pending drain in one pool cannot freeze another pool")
+							independent.Release()
 							active.Release()
 							require.NoError(t, FlushChannelCapacityDrains(t.Context()))
 							recovered, apiErr := AcquireAllocationChannelCapacity(t.Context(), allocations[1])
 							if recovered != nil {
 								leases = append(leases, recovered)
 							}
-							require.Nil(t, apiErr, "only actual drain allows a fresh generation")
+							require.Nil(t, apiErr, "completed owners leave the independent pool available")
 							recovered.Release()
 							require.NoError(t, FlushChannelCapacityDrains(t.Context()))
 						}
 					}
+				})
+			}
+		})
+	}
+}
+
+func TestChannelCapacityPendingHotfixDatabaseMatrix(t *testing.T) {
+	require.NoError(t, i18n.Init())
+	for _, dialect := range []string{"sqlite", "mysql", "postgres"} {
+		t.Run(dialect, func(t *testing.T) {
+			var driver gorm.Dialector
+			switch dialect {
+			case "sqlite":
+				driver = sqlite.Open(t.TempDir() + "/pending.db")
+			case "mysql":
+				if os.Getenv("TEST_MYSQL_DSN") == "" {
+					t.Skip("TEST_MYSQL_DSN missing")
+				}
+				driver = mysql.Open(os.Getenv("TEST_MYSQL_DSN"))
+			case "postgres":
+				if os.Getenv("TEST_POSTGRES_DSN") == "" {
+					t.Skip("TEST_POSTGRES_DSN missing")
+				}
+				driver = postgres.Open(os.Getenv("TEST_POSTGRES_DSN"))
+			}
+			database, err := gorm.Open(driver, &gorm.Config{Logger: logger.Default.LogMode(logger.Silent)})
+			require.NoError(t, err)
+			connection, err := database.DB()
+			require.NoError(t, err)
+			connection.SetMaxOpenConns(1)
+			oldDB, oldType := model.DB, common.MainDatabaseType()
+			oldRedis, oldClient := common.RedisEnabled, common.RDB
+			model.DB = database
+			common.SetMainDatabaseType(common.DatabaseType(dialect))
+			common.RedisEnabled, common.RDB = false, nil
+			t.Cleanup(func() {
+				require.NoError(t, FlushChannelCapacityDrains(context.Background()))
+				channelPoolPolicies.Lock()
+				for id, policy := range channelPoolPolicies.entries {
+					if policy.database == database {
+						delete(channelPoolPolicies.entries, id)
+					}
+				}
+				channelPoolPolicies.Unlock()
+				model.DB = oldDB
+				common.SetMainDatabaseType(oldType)
+				common.RedisEnabled, common.RDB = oldRedis, oldClient
+				require.NoError(t, connection.Close())
+			})
+			require.NoError(t, database.AutoMigrate(&model.Channel{}, &model.ChannelKeyEntry{}, &model.ChannelCapacityPolicy{}, &model.ChannelCapacityParticipant{}, &model.Ability{}, &model.Option{}))
+			for _, backend := range []string{"memory", "redis"} {
+				t.Run(backend, func(t *testing.T) {
+					if backend == "redis" {
+						address := os.Getenv("TEST_REDIS_ADDR")
+						if address == "" {
+							t.Skip("TEST_REDIS_ADDR missing")
+						}
+						client := redis.NewClient(&redis.Options{Addr: address, MaxRetries: -1})
+						require.NoError(t, client.Ping(t.Context()).Err())
+						common.RedisEnabled, common.RDB = true, client
+						t.Cleanup(func() { common.RedisEnabled, common.RDB = false, nil; require.NoError(t, client.Close()) })
+					}
+					channel := model.Channel{Id: int(time.Now().UnixNano()), Key: "pending-hotfix-key", Models: "m", Group: "default", Status: common.ChannelStatusEnabled}
+					channel.SetSetting(dto.ChannelSettings{MaxConcurrentRequests: common.GetPointer(1)})
+					require.NoError(t, channel.Insert())
+					t.Cleanup(func() {
+						for _, row := range []any{&model.ChannelCapacityParticipant{}, &model.ChannelCapacityPolicy{}, &model.ChannelKeyEntry{}, &model.Ability{}} {
+							require.NoError(t, database.Where("channel_id = ?", channel.Id).Delete(row).Error)
+						}
+						require.NoError(t, database.Delete(&model.Channel{}, channel.Id).Error)
+					})
+					state, err := model.UpdateChannelCapacityParticipant(t.Context(), channel.Id, "dead-boot-hotfix", true, false)
+					require.NoError(t, err)
+					channel.SetSetting(dto.ChannelSettings{MaxConcurrentRequests: common.GetPointer(2)})
+					require.NoError(t, channel.Update())
+					require.NoError(t, database.First(&channel, channel.Id).Error)
+					allocation, ok := channel.ChannelAllocationByPosition(0)
+					require.True(t, ok)
+					if common.RDB != nil {
+						client := common.RDB
+						require.NoError(t, client.HSet(t.Context(), channelCapacityControlKey(channel.Id), "generation", state.Generation, "0:generation", state.Generation, "0:count", 1).Err())
+						t.Cleanup(func() {
+							require.NoError(t, client.Del(context.Background(), channelCapacityKey(channel.Id), channelCapacityPoolKey(channel.Id, 0), channelCapacityControlKey(channel.Id), channelCapacityMarkerKey(channel.Id)).Err())
+						})
+					}
+					t.Run("dead_boot_does_not_block_admission_or_diagnostic", func(t *testing.T) {
+						first, apiErr := AcquireAllocationChannelCapacity(t.Context(), allocation)
+						require.Nil(t, apiErr, "SQL pending is advisory even when the old boot never reported drained")
+						t.Cleanup(first.Release)
+						var participant model.ChannelCapacityParticipant
+						require.NoError(t, database.Where("channel_id = ? AND boot_id = ?", channel.Id, channelPoolPolicies.bootID).First(&participant).Error)
+						assert.True(t, participant.Active, "the admitted boot remains visible while pending")
+						ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+						defer cancel()
+						admission := NewChannelDiagnosticAdmission(ctx, 1)
+						defer admission.Close()
+						second, apiErr := admission.AcquireAllocation(ctx, allocation, channel.GetSetting())
+						require.Nil(t, apiErr, "channel test must leave WaitAllocation with a lease while capacity is free")
+						t.Cleanup(second.Release)
+						sample := ReadChannelConcurrency(t.Context(), []int{channel.Id})[channel.Id]
+						require.NotNil(t, sample.Current)
+						assert.Equal(t, 2, *sample.Current)
+						require.NoError(t, database.Transaction(func(tx *gorm.DB) error {
+							return model.RetireChannelCapacityParticipantTx(tx, channel.Id, "dead-boot-hotfix", state.Generation)
+						}))
+						_, apiErr = AcquireAllocationChannelCapacity(t.Context(), allocation)
+						require.NotNil(t, apiErr, "real occupied leases still enforce the configured limit")
+						assert.Equal(t, types.ErrorCodeChannelCapacitySaturated, apiErr.GetErrorCode())
+					})
+					t.Run("off_counts_beyond_limit_and_bypasses_queue", func(t *testing.T) {
+						t.Setenv("CHANNEL_CAPACITY_ENFORCEMENT", "off")
+						stale := allocation
+						stale.Revision++
+						_, apiErr := AcquireAllocationChannelCapacity(t.Context(), stale)
+						require.NotNil(t, apiErr, "the emergency switch disables capacity, not saved allocation validation")
+						assert.Equal(t, types.ErrorCodeChannelKeyScopeUnsatisfied, apiErr.GetErrorCode())
+						var leases []*ChannelCapacityLease
+						t.Cleanup(func() {
+							for _, lease := range leases {
+								lease.Release()
+							}
+						})
+						for range 3 {
+							lease, apiErr := AcquireAllocationChannelCapacity(t.Context(), allocation)
+							require.Nil(t, apiErr)
+							leases = append(leases, lease)
+						}
+						ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+						defer cancel()
+						waiter := NewChannelWaiter(ctx, 1)
+						defer waiter.Close()
+						waiter.maxTotal, waiter.maxUser = 0, 0
+						grant, apiErr := waiter.Wait(ctx, []ChannelWaitCandidate{{ChannelID: channel.Id, Settings: channel.GetSetting(), Allocation: allocation}})
+						require.Nil(t, apiErr, "off never registers a queue ticket or applies queue bounds")
+						leases = append(leases, grant.Lease)
+						sample := ReadChannelConcurrency(t.Context(), []int{channel.Id})[channel.Id]
+						require.NotNil(t, sample.Current)
+						assert.Equal(t, 4, *sample.Current)
+						if backend == "redis" {
+							client := common.RDB
+							common.RDB = nil
+							lease, apiErr := AcquireAllocationChannelCapacity(t.Context(), allocation)
+							common.RDB = client
+							require.Nil(t, apiErr, "off still serves when counting Redis is unavailable")
+							lease.Release()
+							assert.NoError(t, leases[0].Context().Err())
+						}
+					})
 				})
 			}
 		})
