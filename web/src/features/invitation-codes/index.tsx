@@ -29,7 +29,10 @@ import {
 } from '@/components/code-export/code-export-provider'
 import { CodeManagementBulkActions } from '@/components/code-management/code-bulk-actions'
 import { CodeDisplay } from '@/components/code-management/code-display'
-import { CodeSelectAll, CodeSelectRow } from '@/components/code-management/code-selection'
+import {
+  CodeSelectAll,
+  CodeSelectRow,
+} from '@/components/code-management/code-selection'
 import { CodeStatusBadge } from '@/components/code-management/code-status-badge'
 import { CodeManagementToolbar } from '@/components/code-management/code-toolbar'
 import { getCodeRowClassName } from '@/components/code-management/code-visual-state'
@@ -328,7 +331,9 @@ function InvitationCodesContent() {
               {
                 key: 'clean-invalid',
                 label: t('Clean invalid codes'),
-                icon: <Trash2 className='text-destructive' aria-hidden='true' />,
+                icon: (
+                  <Trash2 className='text-destructive' aria-hidden='true' />
+                ),
                 onClick: () => setRemove('invalid'),
               },
               {

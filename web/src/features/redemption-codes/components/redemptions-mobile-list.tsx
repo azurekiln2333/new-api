@@ -51,6 +51,8 @@ export function RedemptionsMobileList(props: RedemptionsMobileListProps) {
     >
       {rows.map((row) => {
         const redemption = row.original
+        const inactiveClassName = getCodeRowClassName(redemption, true)
+        const inactive = inactiveClassName !== undefined
         return (
           <CodeMobileCard
             key={row.id}
@@ -83,7 +85,9 @@ export function RedemptionsMobileList(props: RedemptionsMobileListProps) {
               },
               {
                 label: t(
-                  redemption.kind === 'subscription' ? 'Subscription plan' : 'Quota'
+                  redemption.kind === 'subscription'
+                    ? 'Subscription plan'
+                    : 'Quota'
                 ),
                 value:
                   redemption.kind === 'subscription'
@@ -94,7 +98,8 @@ export function RedemptionsMobileList(props: RedemptionsMobileListProps) {
             ]}
             rowProps={props.getRowProps(row)}
             selected={row.getIsSelected()}
-            className={getCodeRowClassName(redemption, true)}
+            inactive={inactive}
+            className={inactiveClassName}
           />
         )
       })}

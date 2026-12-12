@@ -35,14 +35,19 @@ interface DataTableRowActionsProps<TData> {
   row: Row<TData>
 }
 
-export function DataTableRowActions<TData>(props: DataTableRowActionsProps<TData>) {
+export function DataTableRowActions<TData>(
+  props: DataTableRowActionsProps<TData>
+) {
   const { t } = useTranslation()
   const redemption = redemptionSchema.parse(props.row.original)
   const { setOpen, setCurrentRow, triggerRefresh } = useRedemptions()
   const { exportIds } = useCodeExport()
   const enabled = redemption.status === REDEMPTION_STATUS.ENABLED
   const used = redemption.status === REDEMPTION_STATUS.USED
-  const expired = isRedemptionExpired(redemption.expired_time, redemption.status)
+  const expired = isRedemptionExpired(
+    redemption.expired_time,
+    redemption.status
+  )
 
   const statusUpdate = useMutation({
     mutationFn: async (status: number) => {
@@ -65,7 +70,7 @@ export function DataTableRowActions<TData>(props: DataTableRowActionsProps<TData
     setCurrentRow(redemption)
     setOpen('update')
   }
-  const canEdit = enabled && !expired
+  const canEdit = !used && !expired
   const canToggle = !used && !expired
 
   return (
@@ -84,9 +89,10 @@ export function DataTableRowActions<TData>(props: DataTableRowActionsProps<TData
       onEdit={edit}
       onToggle={
         canToggle
-          ? () => statusUpdate.mutate(
-              enabled ? REDEMPTION_STATUS.DISABLED : REDEMPTION_STATUS.ENABLED
-            )
+          ? () =>
+              statusUpdate.mutate(
+                enabled ? REDEMPTION_STATUS.DISABLED : REDEMPTION_STATUS.ENABLED
+              )
           : undefined
       }
       onDownload={() => exportIds([redemption.id])}

@@ -36,6 +36,7 @@ export function CodeMobileCard(props: {
   actions: ReactNode
   selection?: ReactNode
   selected?: boolean
+  inactive?: boolean
   rowProps: Omit<ComponentProps<'div'>, 'children' | 'className'>
   className?: string
 }) {
@@ -44,6 +45,11 @@ export function CodeMobileCard(props: {
       {...props.rowProps}
       role={props.rowProps.role ?? 'group'}
       data-state={props.selected ? 'selected' : undefined}
+      style={
+        props.inactive
+          ? { backgroundColor: 'var(--table-disabled)' }
+          : undefined
+      }
       className={cn(
         'bg-card data-[state=selected]:bg-muted focus-visible:ring-ring cursor-pointer space-y-2.5 border-b px-3 py-2.5 last:border-b-0 focus-visible:ring-2 focus-visible:ring-inset focus-visible:outline-none',
         props.className
@@ -80,7 +86,7 @@ export function CodeMobileCard(props: {
           className='flex items-center justify-between gap-2 text-xs'
         >
           <span className='text-muted-foreground'>{field.label}</span>
-          <span className='min-w-0 break-words text-right font-medium tabular-nums'>
+          <span className='min-w-0 text-right font-medium break-words tabular-nums'>
             {field.value}
           </span>
         </div>

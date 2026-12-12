@@ -55,6 +55,8 @@ export function InvitationMobileList(props: {
     >
       {rows.map((row) => {
         const invitation = row.original
+        const inactiveClassName = getCodeRowClassName(invitation, true, true)
+        const inactive = inactiveClassName !== undefined
         return (
           <CodeMobileCard
             key={row.id}
@@ -117,7 +119,8 @@ export function InvitationMobileList(props: {
             ]}
             rowProps={{ ...props.getRowProps(invitation), role: 'group' }}
             selected={row.getIsSelected()}
-            className={getCodeRowClassName(invitation, true, true)}
+            inactive={inactive}
+            className={inactiveClassName}
           />
         )
       })}

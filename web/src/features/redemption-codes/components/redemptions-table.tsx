@@ -39,10 +39,7 @@ import { cn } from '@/lib/utils'
 import { useAuthStore } from '@/stores/auth-store'
 
 import { getRedemptions, searchRedemptions } from '../api'
-import {
-  ERROR_MESSAGES,
-  getRedemptionStatusOptions,
-} from '../constants'
+import { ERROR_MESSAGES, getRedemptionStatusOptions } from '../constants'
 import type { GetRedemptionsParams } from '../types'
 import { DataTableBulkActions } from './data-table-bulk-actions'
 import { useRedemptionsColumns } from './redemptions-columns'

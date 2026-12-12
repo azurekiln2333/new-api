@@ -51,9 +51,7 @@ export function CodeManagementRowActions(props: {
   onDownload: () => void
   onDelete: () => void
 }) {
-  const toggleLabel = props.enabled
-    ? props.labels.disable
-    : props.labels.enable
+  const toggleLabel = props.enabled ? props.labels.disable : props.labels.enable
   const toggleIcon = props.enabled ? (
     <PowerOff aria-hidden='true' />
   ) : (

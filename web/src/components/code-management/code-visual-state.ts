@@ -29,7 +29,11 @@ export const CODE_STATUSES: Record<
   { labelKey: string; variant: StatusVariant; value: number }
 > = {
   [CODE_STATUS.ENABLED]: { labelKey: 'Unused', variant: 'success', value: 1 },
-  [CODE_STATUS.DISABLED]: { labelKey: 'Disabled', variant: 'neutral', value: 2 },
+  [CODE_STATUS.DISABLED]: {
+    labelKey: 'Disabled',
+    variant: 'neutral',
+    value: 2,
+  },
   [CODE_STATUS.USED]: { labelKey: 'Used', variant: 'neutral', value: 3 },
 }
 
@@ -50,11 +54,17 @@ export function getCodeVisualState(
   code: CodeVisualRecord,
   expiresAtBoundary = false
 ) {
-  const expired = isCodeExpired(code.expired_time, code.status, expiresAtBoundary)
+  const expired = isCodeExpired(
+    code.expired_time,
+    code.status,
+    expiresAtBoundary
+  )
   const configured = CODE_STATUSES[code.status]
   return {
     labelKey: expired ? 'Expired' : (configured?.labelKey ?? 'Unknown'),
-    variant: expired ? ('warning' as const) : (configured?.variant ?? 'neutral'),
+    variant: expired
+      ? ('warning' as const)
+      : (configured?.variant ?? 'neutral'),
     inactive: code.status !== CODE_STATUS.ENABLED || expired,
   }
 }

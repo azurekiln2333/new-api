@@ -610,6 +610,7 @@ it.each([false, true])(
     const checkbox = within(row).getByRole('checkbox')
     await user.click(checkbox)
     expect(checkbox).toBeChecked()
+    if (mobile) expect(row).toHaveAttribute('data-state', 'selected')
     expect(checkbox).toHaveFocus()
     await user.keyboard(' ')
     expect(checkbox).not.toBeChecked()
@@ -729,9 +730,15 @@ it('keeps long invitation names and row actions compact while preserving keyboar
   expect(nameTrigger).toHaveClass('truncate')
   expect(nameTrigger).toHaveClass('max-w-64')
   const trigger = within(row).getByRole('button', { name: 'Open menu' })
-  const actions = trigger.closest('td') as HTMLElement
-  expect(actions).not.toBeNull()
-  expect(within(actions).getAllByRole('button')).toHaveLength(1)
+  const actionsCell = trigger.closest('td') as HTMLElement
+  expect(actionsCell).not.toBeNull()
+  expect(within(actionsCell).getAllByRole('button')).toHaveLength(3)
+  expect(
+    within(actionsCell).getByRole('button', { name: 'Edit' })
+  ).toBeVisible()
+  expect(
+    within(actionsCell).getByRole('button', { name: 'Disable' })
+  ).toBeVisible()
   expect(trigger).toHaveAttribute('aria-haspopup', 'menu')
   expect(trigger).toHaveAttribute('aria-expanded', 'false')
 
@@ -949,8 +956,18 @@ it.each([false, true])(
       })
       if (fixture.id === 1) {
         expect(row).not.toHaveClass('[background-color:var(--table-disabled)]')
+        if (mobile) {
+          expect(row).not.toHaveStyle({
+            backgroundColor: 'var(--table-disabled)',
+          })
+        }
       } else {
         expect(row).toHaveClass('[background-color:var(--table-disabled)]')
+        if (mobile) {
+          expect(row).toHaveStyle({
+            backgroundColor: 'var(--table-disabled)',
+          })
+        }
       }
     }
   }
@@ -962,12 +979,49 @@ it.each([false, true])(
     const now = 1_900_000_000
     vi.spyOn(Date, 'now').mockReturnValue(now * 1000)
     const fixtures = [
-      { code: { ...item, id: 1, name: 'Available invitation' }, label: 'Unused', color: 'text-success' },
-      { code: { ...item, id: 2, name: 'Used invitation', status: 3, expired_time: now - 1 }, label: 'Used', color: 'text-muted-foreground' },
-      { code: { ...item, id: 3, name: 'Disabled invitation', status: 2, expired_time: now - 1 }, label: 'Disabled', color: 'text-muted-foreground' },
-      { code: { ...item, id: 4, name: 'Expired invitation', expired_time: now - 1 }, label: 'Expired', color: 'text-warning' },
+      {
+        code: { ...item, id: 1, name: 'Available invitation' },
+        label: 'Unused',
+        color: 'text-success',
+      },
+      {
+        code: {
+          ...item,
+          id: 2,
+          name: 'Used invitation',
+          status: 3,
+          expired_time: now - 1,
+        },
+        label: 'Used',
+        color: 'text-muted-foreground',
+      },
+      {
+        code: {
+          ...item,
+          id: 3,
+          name: 'Disabled invitation',
+          status: 2,
+          expired_time: now - 1,
+        },
+        label: 'Disabled',
+        color: 'text-muted-foreground',
+      },
+      {
+        code: {
+          ...item,
+          id: 4,
+          name: 'Expired invitation',
+          expired_time: now - 1,
+        },
+        label: 'Expired',
+        color: 'text-warning',
+      },
     ]
-    await renderManager(fixtures.map((fixture) => fixture.code), false, mobile)
+    await renderManager(
+      fixtures.map((fixture) => fixture.code),
+      false,
+      mobile
+    )
     for (const fixture of fixtures) {
       const row = await screen.findByRole(mobile ? 'group' : 'row', {
         name: `Details #${fixture.code.id}: ${fixture.code.name}`,
@@ -980,25 +1034,150 @@ it.each([false, true])(
   }
 )
 
-it('prevents editing or re-enabling an already used code', async () => {
-  await renderManager([{ ...item, status: 3, used_user_id: 12, used_time: 2 }])
-  await screen.findByText(item.name)
-  await userEvent
-    .setup()
-    .click(screen.getByRole('button', { name: 'Open menu' }))
-  expect(await screen.findByRole('menuitem', { name: 'Edit' })).toHaveAttribute(
-    'aria-disabled',
-    'true'
-  )
-  expect(screen.getByRole('menuitem', { name: 'Enable' })).toHaveAttribute(
-    'aria-disabled',
-    'true'
-  )
-  expect(
-    screen.getByRole('menuitem', { name: 'Download' })
-  ).not.toHaveAttribute('aria-disabled', 'true')
-  expect(screen.getByRole('menuitem', { name: 'Delete' })).not.toHaveAttribute(
-    'aria-disabled',
-    'true'
-  )
-})
+it.each([false, true])(
+  'provides inline invitation edit and status actions while preserving menu, copy, and details isolation (mobile=%s)',
+  async (mobile) => {
+    const user = userEvent.setup()
+    const copy = vi.spyOn(navigator.clipboard, 'writeText').mockResolvedValue()
+    const put = vi
+      .spyOn(api, 'put')
+      .mockResolvedValue({ data: { success: true } })
+    const { get } = await renderManager([item], false, mobile)
+    const row = await screen.findByRole(mobile ? 'group' : 'row', {
+      name: `Details #7: ${item.name}`,
+    })
+    await user.click(
+      within(row).getByRole('button', { name: 'Copy invitation code' })
+    )
+    expect(copy).toHaveBeenCalledWith(item.key)
+    expect(within(row).getByRole('button', { name: 'Edit' })).toBeVisible()
+    get.mockResolvedValue({
+      data: {
+        success: true,
+        data: { items: [{ ...item, status: 2 }], total: 1 },
+      },
+    })
+    await user.click(within(row).getByRole('button', { name: 'Disable' }))
+    await waitFor(() =>
+      expect(put).toHaveBeenCalledWith('/api/invitation/', {
+        id: item.id,
+        status: 2,
+      })
+    )
+    expect(await within(row).findByTitle('Disabled')).toHaveAttribute(
+      'data-slot',
+      'status-badge'
+    )
+    expect(within(row).getByRole('button', { name: 'Edit' })).toBeEnabled()
+    await user.click(within(row).getByRole('button', { name: 'Open menu' }))
+    const menu = await screen.findByRole('menu')
+    expect(
+      within(menu).getByRole('menuitem', { name: 'Edit' })
+    ).not.toHaveAttribute('aria-disabled', 'true')
+    expect(
+      within(menu)
+        .getAllByRole('menuitem')
+        .map((action) => action.textContent)
+    ).toEqual(['Edit', 'Enable', 'Download', 'Delete'])
+    await user.keyboard('{Escape}')
+    expect(
+      screen.queryByRole('dialog', { name: 'Invitation code details' })
+    ).toBeNull()
+  }
+)
+
+it.each([false, true])(
+  'copies, exports, and deletes only selected invitation codes through the shared bulk bar (mobile=%s)',
+  async (mobile) => {
+    const user = userEvent.setup()
+    const copy = vi.spyOn(navigator.clipboard, 'writeText').mockResolvedValue()
+    const post = vi
+      .spyOn(api, 'post')
+      .mockResolvedValue({ data: { success: true } })
+    await renderManager(
+      [
+        item,
+        {
+          ...item,
+          id: 8,
+          key: 'second-private-code',
+          name: 'Partner invitations',
+        },
+      ],
+      false,
+      mobile
+    )
+    const row = await screen.findByRole(mobile ? 'group' : 'row', {
+      name: `Details #7: ${item.name}`,
+    })
+    await user.click(within(row).getByRole('checkbox'))
+    const toolbar = screen.getByRole('toolbar')
+    await user.click(
+      within(toolbar).getByRole('button', {
+        name: 'Copy selected invitation codes',
+      })
+    )
+    expect(copy).toHaveBeenCalledWith(`${item.name}\t${item.key}`)
+    await user.click(
+      within(toolbar).getByRole('button', {
+        name: 'Export selected invitation codes',
+      })
+    )
+    const exportDialog = await screen.findByRole('dialog', {
+      name: 'Export codes',
+    })
+    expect(exportDialog).toHaveTextContent('1 selected codes')
+    await user.click(
+      within(exportDialog).getByRole('button', { name: 'Cancel' })
+    )
+    const deleteButton = within(toolbar).getByRole('button', {
+      name: 'Delete selected invitation codes',
+    })
+    await user.click(deleteButton)
+    let confirmation = await screen.findByRole('alertdialog')
+    expect(confirmation).toHaveAccessibleName('Delete invitation codes')
+    await user.click(
+      within(confirmation).getByRole('button', { name: 'Cancel' })
+    )
+    expect(post).not.toHaveBeenCalled()
+    expect(within(row).getByRole('checkbox')).toBeChecked()
+    await user.click(deleteButton)
+    confirmation = await screen.findByRole('alertdialog')
+    await user.click(
+      within(confirmation).getByRole('button', { name: 'Continue' })
+    )
+    await waitFor(() =>
+      expect(post).toHaveBeenCalledWith('/api/invitation/batch', { ids: [7] })
+    )
+  }
+)
+
+it.each([false, true])(
+  'prevents editing or re-enabling an already used code (mobile=%s)',
+  async (mobile) => {
+    await renderManager(
+      [{ ...item, status: 3, used_user_id: 12, used_time: 2 }],
+      false,
+      mobile
+    )
+    await screen.findByText(item.name)
+    expect(screen.getByRole('button', { name: 'Edit' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Enable' })).toBeDisabled()
+    await userEvent
+      .setup()
+      .click(screen.getByRole('button', { name: 'Open menu' }))
+    expect(
+      await screen.findByRole('menuitem', { name: 'Edit' })
+    ).toHaveAttribute('aria-disabled', 'true')
+    expect(screen.getByRole('menuitem', { name: 'Enable' })).toHaveAttribute(
+      'aria-disabled',
+      'true'
+    )
+    expect(
+      screen.getByRole('menuitem', { name: 'Download' })
+    ).not.toHaveAttribute('aria-disabled', 'true')
+    expect(
+      screen.getByRole('menuitem', { name: 'Delete' })
+    ).not.toHaveAttribute('aria-disabled', 'true')
+  }
+)

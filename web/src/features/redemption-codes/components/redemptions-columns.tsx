@@ -20,7 +20,10 @@ import type { ColumnDef } from '@tanstack/react-table'
 import { useTranslation } from 'react-i18next'
 
 import { CodeDisplay } from '@/components/code-management/code-display'
-import { CodeSelectAll, CodeSelectRow } from '@/components/code-management/code-selection'
+import {
+  CodeSelectAll,
+  CodeSelectRow,
+} from '@/components/code-management/code-selection'
 import { CodeStatusBadge } from '@/components/code-management/code-status-badge'
 import { StatusBadge } from '@/components/status-badge'
 import { TableId } from '@/components/table-id'
