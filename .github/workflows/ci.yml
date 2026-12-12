@@ -1277,6 +1277,68 @@ jobs:
             fi
           done
 
+      - name: Verify account OAuth enrollment on all primary engines with race detection
+        if: ${{ !cancelled() && steps.integration_checkout.outcome == 'success' && steps.integration_setup_go.outcome == 'success' && (needs.scope.outputs.db_full == 'true' || contains(needs.scope.outputs.db_packages, './controller') || contains(needs.scope.outputs.db_packages, './model') || contains(needs.scope.outputs.db_packages, './service') || contains(needs.scope.outputs.db_packages, './middleware') || contains(needs.scope.outputs.db_packages, './router')) }}
+        shell: bash
+        env:
+          CGO_ENABLED: '1'
+        run: |
+          set -o pipefail
+          : "${TEST_MYSQL_DSN:?Required account OAuth MySQL fixture DSN is missing}"
+          : "${TEST_POSTGRES_DSN:?Required account OAuth PostgreSQL fixture DSN is missing}"
+          OUTPUT_DIR="$RUNNER_TEMP/account-oauth-database-tests"
+          mkdir -p "$OUTPUT_DIR"
+          for DIALECT in sqlite mysql postgres; do
+            TEST_SECURITY_DIALECT="$DIALECT" go test -race -json -p 1 -count=1 ./controller -run '^TestAccountOAuth' 2>&1 | tee "$OUTPUT_DIR/$DIALECT.jsonl"
+          done
+          python3 - "$OUTPUT_DIR" "$GITHUB_SHA" <<'PY'
+          import collections, json, pathlib, re, sys
+
+          output, source_sha = pathlib.Path(sys.argv[1]), sys.argv[2]
+          required = {
+              "TestAccountOAuthRootProofAndBody",
+              "TestAccountOAuthPKCECredentialStorageAndReplay",
+              "TestAccountOAuthCallbackBindingBeforeExchange",
+              "TestAccountOAuthConcurrentCompletionAndRevocation",
+              "TestAccountOAuthProviderFailureIsTerminalAndValueFree",
+              "TestAccountOAuthExpiryAuditRollbackAndFlowAAD",
+              "TestAccountOAuthCodexVerifiesOIDCAndKeepsIdentity",
+              "TestAccountOAuthFlowLimitAndUnconfiguredSecret",
+          }
+          report = {"source_sha": source_sha, "scope": "account OAuth enrollment, proof/session binding, encrypted storage, replay and atomic audit with race detection", "passed": {}, "database_versions": {}}
+          for dialect in ("sqlite", "mysql", "postgres"):
+              passed = collections.Counter()
+              rejected, versions = [], set()
+              package_passes = 0
+              for line in (output / f"{dialect}.jsonl").read_text().splitlines():
+                  try: event = json.loads(line)
+                  except json.JSONDecodeError: continue
+                  if event.get("Package") != "github.com/QuantumNous/new-api/controller": continue
+                  name, action = event.get("Test", ""), event.get("Action")
+                  if action == "pass":
+                      if name: passed[name] += 1
+                      else: package_passes += 1
+                  elif action in ("skip", "fail"): rejected.append((name, action))
+                  version = re.search(r"database: " + re.escape(dialect) + r" (.+)", event.get("Output", ""))
+                  if version: versions.add(version.group(1).strip())
+              actual = {name for name in passed if "/" not in name}
+              missing = sorted(name for name in required if passed[name] != 1)
+              if missing or actual != required or rejected or package_passes != 1 or not versions:
+                  raise SystemExit(f"{dialect}: missing/repeated={missing}; unexpected={sorted(actual - required)}; skipped/failed={rejected}; package_passes={package_passes}; versions={sorted(versions)}")
+              report["passed"][dialect] = sorted(required)
+              report["database_versions"][dialect] = sorted(versions)
+          (output / "required-branches.json").write_text(json.dumps(report, indent=2) + "\n")
+          print("All eight account OAuth enrollment tests passed exactly once on SQLite/MySQL/PostgreSQL with race detection")
+          PY
+
+      - name: Upload account OAuth enrollment evidence
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: account-oauth-database-tests-${{ github.sha }}
+          path: ${{ runner.temp }}/account-oauth-database-tests/
+          if-no-files-found: warn
+
       - name: Verify API key rotation and custom keys on MySQL and PostgreSQL
         if: ${{ !cancelled() && steps.integration_checkout.outcome == 'success' && steps.integration_setup_go.outcome == 'success'  && (needs.scope.outputs.db_full == 'true' || (contains(needs.scope.outputs.db_packages, './controller'))) }}
         run: |
