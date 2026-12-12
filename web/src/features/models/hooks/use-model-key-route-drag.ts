@@ -137,6 +137,10 @@ export function useModelKeyRouteDrag(options: {
         event.clientY - current.startY
       ) < 4
     ) {
+      if (current.drop) {
+        current.drop = null
+        setDrop(null)
+      }
       return
     }
     const bounds = list.getBoundingClientRect()
