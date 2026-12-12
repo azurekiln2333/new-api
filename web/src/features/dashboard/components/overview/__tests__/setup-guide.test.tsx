@@ -96,7 +96,12 @@ beforeEach(() => {
       case '/api/status/instances':
         return { data: { success: true, data: { instances: [] } } }
       case '/api/data/site-summary':
-        return { data: { success: false, message: 'Summary not configured in this fixture' } }
+        return {
+          data: {
+            success: false,
+            message: 'Summary not configured in this fixture',
+          },
+        }
       default:
         throw new Error(`Unexpected dashboard request: ${url}`)
     }
@@ -269,7 +274,9 @@ describe('overview service panel layout', () => {
         role: 100,
       })
       await renderOverview()
-      const health = await screen.findByRole('region', { name: 'Performance health' })
+      const health = await screen.findByRole('region', {
+        name: 'Performance health',
+      })
       const healthItem = health.parentElement
       const row = healthItem?.parentElement
       expect(row).toHaveClass('grid', 'grid-cols-1')
@@ -280,7 +287,9 @@ describe('overview service panel layout', () => {
         expect(healthItem).not.toHaveClass('lg:col-span-2')
         expect(routes.parentElement).not.toHaveClass('lg:col-span-2')
       } else {
-        expect(screen.queryByRole('region', { name: 'API Info' })).not.toBeInTheDocument()
+        expect(
+          screen.queryByRole('region', { name: 'API Info' })
+        ).not.toBeInTheDocument()
         expect(row).not.toHaveClass('lg:grid-cols-2')
       }
     }

@@ -285,7 +285,9 @@ describe('ApiInfoPanel', () => {
     const otherToggle = other.getByRole('button', { name: /^Routes:/ })
     expect(otherToggle).toHaveAttribute('aria-expanded', 'false')
     expect(otherToggle).toHaveTextContent('Routes (1)')
-    expect(other.queryByRole('button', { name: entries[7].route })).not.toBeInTheDocument()
+    expect(
+      other.queryByRole('button', { name: entries[7].route })
+    ).not.toBeInTheDocument()
     const toggle = large.getByRole('button', { name: /^Routes:/ })
     expect(toggle).toHaveAttribute('aria-expanded', 'false')
     expect(toggle).toHaveAttribute('aria-label', 'Routes: Expand')
@@ -301,7 +303,9 @@ describe('ApiInfoPanel', () => {
     const smallToggle = small.getByRole('button', { name: /^Routes:/ })
     expect(smallToggle).toHaveTextContent('Routes (3)')
     for (const entry of entries.slice(4, 7)) {
-      expect(small.queryByRole('button', { name: entry.route })).not.toBeInTheDocument()
+      expect(
+        small.queryByRole('button', { name: entry.route })
+      ).not.toBeInTheDocument()
     }
     await user.click(smallToggle)
     for (const entry of entries.slice(4, 7)) {
@@ -1105,9 +1109,13 @@ describe('ApiInfoPanel', () => {
 
       const card = await screen.findByRole('article', { name: 'CN2 GIA' })
       expect(await within(card).findByText('Online')).toBeVisible()
-      const online = within(card).getByText('Online').closest('[data-slot="status-badge"]')
+      const online = within(card)
+        .getByText('Online')
+        .closest('[data-slot="status-badge"]')
       expect(online).toHaveClass('text-success')
-      expect(online?.querySelector('[aria-hidden="true"]')).toHaveClass('bg-success')
+      expect(online?.querySelector('[aria-hidden="true"]')).toHaveClass(
+        'bg-success'
+      )
       expect(card).not.toHaveClass('border-destructive/40')
       expect(within(card).getByText(monitoringLabel)).toBeVisible()
       expect(within(card).queryByText('Offline')).not.toBeInTheDocument()
@@ -1175,9 +1183,13 @@ describe('ApiInfoPanel', () => {
 
     const card = await screen.findByRole('article', { name: 'CN2 GIA' })
     expect(await within(card).findByText('Offline')).toBeVisible()
-    const offline = within(card).getByText('Offline').closest('[data-slot="status-badge"]')
+    const offline = within(card)
+      .getByText('Offline')
+      .closest('[data-slot="status-badge"]')
     expect(offline).toHaveClass('text-destructive')
-    expect(offline?.querySelector('[aria-hidden="true"]')).toHaveClass('bg-destructive')
+    expect(offline?.querySelector('[aria-hidden="true"]')).toHaveClass(
+      'bg-destructive'
+    )
     expect(card).toHaveClass('border-destructive/40')
     expect(screen.getAllByRole('article')).toHaveLength(1)
     expect(within(card).getByText('Backup')).toBeVisible()
