@@ -2,9 +2,13 @@ package common
 
 import (
 	"runtime"
+	"time"
 
 	"github.com/grafana/pyroscope-go"
 )
+
+// Zero keeps Pyroscope's default upload interval; isolated tests shorten it.
+var pyroscopeUploadRate time.Duration
 
 func StartPyroScope() error {
 
@@ -32,6 +36,7 @@ func StartPyroScope() error {
 
 	_, err := pyroscope.Start(pyroscope.Config{
 		ApplicationName: pyroscopeAppName,
+		UploadRate:      pyroscopeUploadRate,
 
 		ServerAddress:     pyroscopeUrl,
 		BasicAuthUser:     pyroscopeBasicAuthUser,
