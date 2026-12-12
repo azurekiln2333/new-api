@@ -9,6 +9,7 @@ import (
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/gin-gonic/gin"
+	"gorm.io/gorm"
 )
 
 func GetCPASettings(c *gin.Context) {
@@ -96,6 +97,86 @@ func GetCPACredentialUsage(c *gin.Context) {
 	common.ApiSuccess(c, result)
 }
 
+// ImportCPACredentials downloads provider credentials only into request-owned
+// server memory, then persists through the same encrypted offline importer.
+func ImportCPACredentials(c *gin.Context) {
+	identity, ok := middleware.GetSessionAuthIdentity(c)
+	if !ok || c.GetBool("use_access_token") || c.GetInt("role") != common.RoleRootUser {
+		writeCPAError(c, model.ErrUserSessionInactive)
+		return
+	}
+	var fields map[string]common.RawMessage
+	var input service.CPAImportContext
+	if common.DecodeJsonBody(http.MaxBytesReader(c.Writer, c.Request.Body, 16<<10), &fields) != nil || len(fields) != 2 ||
+		common.GetJsonType(fields["revision"]) != "string" || common.GetJsonType(fields["auth_indexes"]) != "array" ||
+		common.Unmarshal(fields["revision"], &input.Revision) != nil || common.Unmarshal(fields["auth_indexes"], &input.AuthIndexes) != nil || input.Normalize() != nil {
+		writeCPAError(c, model.ErrCPASettingsInvalid)
+		return
+	}
+	operation, err := service.CPAImportOperation(input)
+	if err != nil {
+		writeCPAError(c, model.ErrCPASettingsInvalid)
+		return
+	}
+	authorization := middleware.RequireSecurityProof(c, operation)
+	if authorization == nil {
+		return
+	}
+	ctx := c.Request.Context()
+	if ctx.Err() != nil || service.ValidateFlowAuthorization(identity, operation, authorization) != nil {
+		writeCPAError(c, model.ErrUserSessionInactive)
+		return
+	}
+	settings, err := model.CheckCPARequest(ctx)
+	if err != nil {
+		writeCPAError(c, err)
+		return
+	}
+	if settings.Revision != input.Revision {
+		writeCPAError(c, model.ErrCPASettingsChanged)
+		return
+	}
+	actor := snapshotAuditActor(c)
+	// Durable authorization precedes remote secret disclosure as well as local
+	// writes. It records counts/method only, not filenames or credential IDs.
+	draft := buildAuditDraft(actor, "cpa.credentials.import.authorization", map[string]any{
+		"count": len(input.AuthIndexes), "verification_method": authorization.Method,
+	})
+	if err := model.WithCPAImportAuthorization(ctx, input.Revision, authorization, draft, func(*gorm.DB) error { return nil }); err != nil {
+		writeCPAError(c, err)
+		return
+	}
+	files, err := service.DefaultCPAClient.DownloadCredentialFiles(ctx, input, authorization)
+	defer func() {
+		for _, file := range files {
+			clear(file.Data)
+		}
+	}()
+	if err != nil {
+		writeCPAError(c, err)
+		return
+	}
+	if ctx.Err() != nil || service.ValidateFlowAuthorization(identity, operation, authorization) != nil {
+		writeCPAError(c, model.ErrUserSessionInactive)
+		return
+	}
+	draft = buildAuditDraft(actor, "cpa.credentials.import", map[string]any{
+		"count": len(files), "verification_method": authorization.Method,
+	})
+	var result service.AccountCredentialImportResult
+	err = model.WithCPAImportAuthorization(ctx, input.Revision, authorization, draft, func(tx *gorm.DB) error {
+		var importErr error
+		result, importErr = service.ImportAccountCredentialFiles(ctx, "cliproxy-auth-files", files, tx)
+		return importErr
+	})
+	if err != nil {
+		writeCPAError(c, err)
+		return
+	}
+	markAuditLogged(c)
+	common.ApiSuccess(c, result)
+}
+
 // Upstream bodies, HTTP errors, database errors and the sealed key never reach
 // a browser or process logger. Existing locale keys label stable error classes.
 func writeCPAError(c *gin.Context, err error) {
@@ -113,7 +194,9 @@ func writeCPAError(c *gin.Context, err error) {
 		status, code, class, message = http.StatusConflict, "CPA_BUSY", "busy", "Please try again later."
 	case errors.Is(err, model.ErrCPAUncertain):
 		status, code, class, message = http.StatusServiceUnavailable, "CPA_OUTCOME_UNKNOWN", "uncertain", "Please try again later."
-	case errors.Is(err, common.ErrSecretBoxUnconfigured), errors.Is(err, common.ErrSecretBoxInvalid), errors.Is(err, model.ErrCPAStorage):
+	case errors.Is(err, service.ErrAccountCredentialFileInvalid):
+		status, code, class, message = http.StatusBadRequest, "CPA_CREDENTIAL_FILE_INVALID", "credential", "Invalid credential file"
+	case errors.Is(err, common.ErrSecretBoxUnconfigured), errors.Is(err, common.ErrSecretBoxInvalid), errors.Is(err, model.ErrCPAStorage), errors.Is(err, model.ErrAccountStorage):
 		status, code, class, message = http.StatusServiceUnavailable, "CPA_STORAGE_UNAVAILABLE", "storage", "Please try again later."
 	case errors.Is(err, model.ErrUserSessionInactive):
 		status, code, class, message = http.StatusForbidden, "SECURITY_PROOF_INVALID", "auth", "Security verification is no longer valid. Please verify again."

@@ -229,6 +229,7 @@ var accessTokenVerificationScopes = map[string]string{
 	VerificationScopeRequestPluginReviewUpdate: "plugin:write",
 	VerificationScopeCPASettings:               "",
 	VerificationScopeCPAProbe:                  "",
+	VerificationScopeCPAImport:                 "",
 	VerificationScopeChannelKeyRead:            AccessTokenScopeOf(authz.ChannelSecretView),
 	VerificationScopeAdminUserCreate:           "user:write",
 	VerificationScopeAdminUserUpdate:           "user:write",
