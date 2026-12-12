@@ -1025,6 +1025,73 @@ test.each([
   }
 )
 
+test('returning a Key drag to its origin cancels the pending drop', async () => {
+  const user = userEvent.setup()
+  const items = ['H0', 'A', 'H1', 'B', 'C', 'H2'].map(
+    (name) => visibilityRouteKeys[name]
+  )
+  const fixture = renderModelsPage({ order: { ...initialOrder, items } })
+  await user.click(
+    await screen.findByRole('button', { name: 'Expand Keys for model-alpha' })
+  )
+  const list = await screen.findByRole('list', {
+    name: 'Keys for model-alpha',
+  })
+  expect(routeListIDs(list)).toEqual(['102', '104', '105'])
+  class KeyRoutePointerEvent extends MouseEvent {
+    pointerId: number
+    constructor(type: string, init: PointerEventInit) {
+      super(type, init)
+      this.pointerId = init.pointerId ?? 1
+    }
+  }
+  vi.stubGlobal('PointerEvent', KeyRoutePointerEvent)
+  for (const method of [
+    'setPointerCapture',
+    'releasePointerCapture',
+    'hasPointerCapture',
+  ]) {
+    Object.defineProperty(list, method, {
+      configurable: true,
+      value: () => false,
+    })
+  }
+  vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(
+    function (this: HTMLElement) {
+      const index = [
+        ...list.querySelectorAll('[data-route-entry-id]'),
+      ].indexOf(this)
+      return index < 0
+        ? new DOMRect(0, 0, 1000, 500)
+        : new DOMRect(index * 240, 100, 200, 100)
+    }
+  )
+  const handle = within(list).getByRole('button', { name: 'Reorder Key A' })
+  fireEvent.pointerDown(handle, {
+    pointerId: 1,
+    button: 0,
+    clientX: 100,
+    clientY: 150,
+  })
+  fireEvent.pointerMove(list, { pointerId: 1, clientX: 660, clientY: 150 })
+  fireEvent.pointerMove(list, { pointerId: 1, clientX: 100, clientY: 150 })
+  fireEvent.pointerUp(list, { pointerId: 1, clientX: 100, clientY: 150 })
+
+  expect(fixture.post).not.toHaveBeenCalled()
+  expect(routeListIDs(list)).toEqual(['102', '104', '105'])
+  await user.click(screen.getByRole('switch', { name: 'Show disabled Keys' }))
+  expect(routeListIDs(list)).toEqual(['101', '102', '103', '104', '105', '106'])
+  expect(fixture.post).not.toHaveBeenCalled()
+  expect(items.map((item) => item.entry_id)).toEqual([
+    '101',
+    '102',
+    '103',
+    '104',
+    '105',
+    '106',
+  ])
+})
+
 test('keyboard reorder skips hidden neighbours and never moves the first visible Key before the hidden head', async () => {
   const user = userEvent.setup()
   const items = ['H0', 'A', 'H1', 'B', 'C', 'H2'].map(
