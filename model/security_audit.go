@@ -925,7 +925,7 @@ func ClearSecurityAuditLogs(ctx context.Context, request SecurityAuditClearReque
 		return nil
 	})
 	if err != nil {
-		logger.LogError(ctx, common.LogText("audit clear failed: %v", err))
+		logger.LogError(ctx, common.LogText("audit clear failed"))
 		return SecurityAuditClearResult{}, err
 	}
 	// The boundary is committed. Retiring its rows is bookkeeping: a failure here
@@ -1021,7 +1021,7 @@ func TrimSecurityAuditRetention(ctx context.Context, retentionDays int, actor Se
 		return nil
 	})
 	if err != nil {
-		logger.LogError(ctx, common.LogText("audit retention failed: %v", err))
+		logger.LogError(ctx, common.LogText("audit retention failed"))
 		return 0, err
 	}
 	return deleted, nil
