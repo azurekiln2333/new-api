@@ -26,7 +26,7 @@ func TestRequestContentRawSnapshotMetadataAndIsolation(t *testing.T) {
 			CreatedAt: 1734000000, TotalBytes: 73, SHA256: "body-digest", PrefixDigest: "prefix-digest",
 			Container: "messages", Kind: 1, ExplicitSessionKey: "session", PreviousResponseID: "response",
 			Segments: []RequestContentSegment{{Index: 0, Start: 13, End: 59, Role: "user", RawSHA256: "raw-digest", CanonSHA256: "canonical-digest", Canonical: true}},
-			Source: source,
+			Source:   source,
 		},
 	}
 	c, _ := gin.CreateTestContext(httptest.NewRecorder())
@@ -71,7 +71,7 @@ func TestRequestContentRawSnapshotDoesNotClonePayload(t *testing.T) {
 	original := &RequestContentSnapshot{
 		Ref: "capture-ref", RequestID: "ingress-request", UserID: 7,
 		Status: RequestContentStatusRecorded,
-		Raw: &RequestContentRaw{Segments: []RequestContentSegment{{Index: 0, Start: 0, End: 13}}},
+		Raw:    &RequestContentRaw{Segments: []RequestContentSegment{{Index: 0, Start: 0, End: 13}}},
 	}
 	withoutPayload, _ := gin.CreateTestContext(httptest.NewRecorder())
 	RestoreRequestContent(withoutPayload, original)
