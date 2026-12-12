@@ -65,9 +65,9 @@ var filterVerdicts = struct {
 }{entries: make(map[[32]byte]cachedFilterVerdict)}
 
 type filterBodyScan struct {
-	digest [32]byte
-	body   []byte
-	scan   msgscan.Scan
+	storageID uint64
+	body      []byte
+	scan      msgscan.Scan
 }
 
 // filterInstance is deliberately conservative: regex and bodies containing
@@ -124,25 +124,29 @@ func (p *Plan) filterInstance(ctx context.Context, call Call, instance *request_
 	if len(config.Rules) == 0 && len(config.words) == 0 {
 		return jsplugin.TransformResult{Action: "continue"}, true
 	}
-	// Stage bodies are immutable snapshots. The same view is the common
-	// unchanged-egress case; a separately built view verifies its content hash.
+	// Stage bodies are immutable snapshots. The same view is the unchanged
+	// egress case. A storage-backed scan can also serve another byte view of
+	// that exact immutable snapshot, notably disk storage's bounded copy.
 	sameView := p.filterScan != nil && len(p.filterScan.body) == len(body) && len(body) > 0 && &p.filterScan.body[0] == &body[0]
-	bodyDigest := [32]byte{}
+	storageBackedView := call.messageScanStorageID != 0 && len(call.Body) == len(body) && len(body) > 0 && &call.Body[0] == &body[0]
 	if !sameView {
-		bodyDigest = sha256.Sum256(body)
-	}
-	if !sameView && (p.filterScan == nil || p.filterScan.digest != bodyDigest) {
-		scan := msgscan.Scan{}
+		storageID := uint64(0)
+		var scan msgscan.Scan
 		var err error
-		if call.MessageScan != nil {
-			scan = *call.MessageScan
+		if storageBackedView {
+			storageID = call.messageScanStorageID
+			if p.filterScan != nil && p.filterScan.storageID == storageID {
+				scan = p.filterScan.scan
+			} else {
+				scan, err = common.GetRequestMessageScan(call.messageScanContext, nil)
+			}
 		} else {
-			scan, err = msgscan.ScanMessages(body)
+			scan, err = common.GetRequestMessageScan(call.messageScanContext, body)
 		}
 		if err != nil {
 			return jsplugin.TransformResult{}, false
 		}
-		p.filterScan = &filterBodyScan{digest: bodyDigest, body: body, scan: scan}
+		p.filterScan = &filterBodyScan{storageID: storageID, body: body, scan: scan}
 	}
 	scan := p.filterScan.scan
 	// Removing the chosen container leaves a small envelope. Read only the
@@ -189,7 +193,13 @@ func (p *Plan) filterInstance(ctx context.Context, call Call, instance *request_
 			continue
 		}
 		value := metadata.Get(key)
-		if !filterHasText(value) {
+		jsonSurface := key == "tools" || key == "metadata" || key == "text" || key == "tool_choice" || key == "prompt" && value.IsObject()
+		if jsonSurface {
+			// pushJSON checks empty arrays/objects as "[]"/"{}" too.
+			if !value.Exists() || value.Type == gjson.Null {
+				continue
+			}
+		} else if !filterHasText(value) {
 			continue
 		}
 		segment := msgscan.Segment{RawSHA256: sha256.Sum256([]byte(key + "\x00" + value.Raw))}
@@ -341,9 +351,13 @@ func filterTexts(value gjson.Result, container, role string) ([]string, bool) {
 		return nil, true
 	}
 	if container == "input" && value.IsObject() {
-		typeName := value.Get("type").Str
 		actualRole := value.Get("role")
-		if actualRole.Type == gjson.String && actualRole.Str == "assistant" || !actualRole.Exists() && typeName != "" && typeName != "input_text" && typeName != "text" && typeName != "message" {
+		if actualRole.Exists() {
+			if actualRole.Type == gjson.String && actualRole.Str == "assistant" {
+				return nil, true
+			}
+		} else if typeValue := value.Get("type"); typeValue.Exists() &&
+			(typeValue.Type != gjson.String || !slices.Contains([]string{"input_text", "text", "message"}, typeValue.Str)) {
 			return nil, true
 		}
 	}
@@ -356,6 +370,13 @@ func filterTexts(value gjson.Result, container, role string) ([]string, bool) {
 		return texts, true
 	}
 	if surface, ok := strings.CutPrefix(container, "surface:"); ok {
+		if surface == "prompt" && value.IsObject() {
+			text, ok := filterJSONText(value)
+			if ok {
+				filterPushText(&texts, text)
+			}
+			return texts, ok
+		}
 		if surface == "tools" || surface == "metadata" || surface == "text" || surface == "tool_choice" {
 			text, ok := filterJSONText(value)
 			if ok {
@@ -383,7 +404,11 @@ func filterTexts(value gjson.Result, container, role string) ([]string, bool) {
 	if !value.IsObject() {
 		return nil, true
 	}
-	if filterHasText(value.Get("tools")) || filterHasText(value.Get("tool_calls")) {
+	if filterHasText(value.Get("tool_calls")) {
+		return nil, false
+	}
+	messageTools := value.Get("tools")
+	if messageTools.Exists() && messageTools.Type != gjson.Null {
 		return nil, false
 	}
 	content := value.Get("content")
@@ -548,6 +573,12 @@ func filterContent(value gjson.Result, texts []string) ([]string, bool) {
 			return true
 		}
 		if filterDuplicateKeys(part) {
+			ok = false
+			return false
+		}
+		// Gemini inline documents require the existing host attachment
+		// reader. A text-only verdict must never cache them as clean.
+		if part.Get("inlineData").Exists() || part.Get("inline_data").Exists() {
 			ok = false
 			return false
 		}
