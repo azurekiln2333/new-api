@@ -151,6 +151,7 @@ export function ChannelsTable() {
     open,
     setConcurrencyIds,
     setConcurrencyVisible,
+    setConfiguredGroups,
   } = useChannels()
   const visibility = usePollingVisibility<HTMLDivElement>()
   // The returned object is recreated on every render; the state setter is
@@ -267,10 +268,26 @@ export function ChannelsTable() {
   }
 
   // Fetch groups for filter
-  const { data: groupsData } = useQuery({
+  const groupsQuery = useQuery({
     queryKey: ['groups'],
     queryFn: async () => requireServerSuccess(await getGroups()),
   })
+  const groupsData = groupsQuery.data
+  // Only a successful configured catalog proves that a channel group is gone.
+  // Keep this projection on the existing filter query, not per-row reads.
+  const configuredGroups = useMemo(
+    () =>
+      groupsQuery.isSuccess &&
+      Array.isArray(groupsData?.data) &&
+      groupsData.data.every((group) => typeof group === 'string')
+        ? new Set(groupsData.data)
+        : undefined,
+    [groupsData, groupsQuery.isSuccess]
+  )
+  useEffect(() => {
+    setConfiguredGroups(configuredGroups)
+    return () => setConfiguredGroups(undefined)
+  }, [configuredGroups, setConfiguredGroups])
 
   const groupOptions = useMemo(
     () =>
@@ -823,6 +840,7 @@ export function ChannelsTable() {
                             size='icon'
                             onClick={() => {
                               void refetch()
+                              void groupsQuery.refetch()
                               void refetchUsage()
                               void budgetQuery.refetch()
                             }}
@@ -845,7 +863,9 @@ export function ChannelsTable() {
               getRowClassName={(row, { isMobile }) => {
                 // Tag rows keep their own expand/collapse behaviour.
                 if (isTagAggregateRow(row.original)) return undefined
-                if (!isDisabledChannelRow(row.original)) return 'cursor-pointer'
+                if (!isDisabledChannelRow(row.original)) {
+                  return 'cursor-pointer'
+                }
                 if (isMobile) {
                   return cn(DISABLED_ROW_MOBILE, 'cursor-pointer')
                 }

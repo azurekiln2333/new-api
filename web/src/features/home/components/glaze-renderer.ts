@@ -90,7 +90,7 @@ export function createGlazeRenderer(canvas: HTMLCanvasElement) {
     antialias: false,
     alpha: false,
     powerPreference: 'low-power',
-    preserveDrawingBuffer: false,
+    preserveDrawingBuffer: true,
   })
   if (!gl) return null
   const vertex = compileGlazeShader(gl, gl.VERTEX_SHADER, vertexSource)
@@ -138,9 +138,16 @@ export function createGlazeRenderer(canvas: HTMLCanvasElement) {
       const density = Math.min(window.devicePixelRatio || 1, 1.5) * 0.6
       const maxPixels = window.innerWidth < 760 ? 160_000 : 260_000
       const scale = Math.min(density, Math.sqrt(maxPixels / (width * height)))
-      canvas.width = Math.max(1, Math.round(width * scale))
-      canvas.height = Math.max(1, Math.round(height * scale))
-      gl.viewport(0, 0, canvas.width, canvas.height)
+      const pixelWidth = Math.max(1, Math.round(width * scale))
+      const pixelHeight = Math.max(1, Math.round(height * scale))
+      if (canvas.width === pixelWidth && canvas.height === pixelHeight) {
+        return false
+      }
+      // Even assigning the existing size clears the WebGL drawing buffer.
+      if (canvas.width !== pixelWidth) canvas.width = pixelWidth
+      if (canvas.height !== pixelHeight) canvas.height = pixelHeight
+      gl.viewport(0, 0, pixelWidth, pixelHeight)
+      return true
     },
     draw(
       seconds: number,

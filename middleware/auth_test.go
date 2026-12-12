@@ -24,6 +24,13 @@ import (
 	"gorm.io/gorm"
 )
 
+// UseAdmissionOverloadForTest exposes only the existing test seam to external
+// middleware tests that exercise the real router without an import cycle.
+func UseAdmissionOverloadForTest(t *testing.T, overload *common.SystemOverload) {
+	t.Helper()
+	useAdmissionOverload(t, overload)
+}
+
 func setupDashboardAuthMiddlewareTest(t *testing.T) {
 	t.Helper()
 	previousDB := model.DB
@@ -491,7 +498,9 @@ func TestAccessTokenIdentityAndSingleLookup(t *testing.T) {
 	var queries []string
 	const callbackName = "test:access-token-lookup-count"
 	require.NoError(t, model.DB.Callback().Query().After("gorm:query").Register(callbackName, func(tx *gorm.DB) {
-		queries = append(queries, tx.Statement.Table+" "+tx.Statement.SQL.String())
+		if tx.Statement.Table == "users" || tx.Statement.Table == "user_access_tokens" {
+			queries = append(queries, tx.Statement.Table+" "+tx.Statement.SQL.String())
+		}
 	}))
 	t.Cleanup(func() { model.DB.Callback().Query().Remove(callbackName) })
 	countQueries := func(table, fragment string) int {
@@ -528,8 +537,8 @@ func TestAccessTokenIdentityAndSingleLookup(t *testing.T) {
 			if test.stepUp {
 				assert.Equal(t, service.AuthIdentity{UserID: user.Id, SessionID: model.AccessTokenSessionID(token.Id), UserAuthVersion: user.AuthVersion, SessionVersion: model.AccessTokenSessionVersion}, body.Identity)
 			}
-			// The access audit and authentication share one lookup: the
-			// credential query plus the owner's user row.
+			// Authentication and access auditing share the credential and owner
+			// lookups; audit-chain storage queries are not identity lookups.
 			assert.Len(t, queries, 2)
 			assert.Equal(t, test.tokenTable, countQueries("user_access_tokens", "token_hash"))
 			assert.Equal(t, test.legacyQuery, countQueries("users", "access_token = "))

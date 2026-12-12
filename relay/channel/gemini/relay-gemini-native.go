@@ -83,7 +83,11 @@ func NativeGeminiEmbeddingHandler(c *gin.Context, resp *http.Response, info *rel
 
 	var usage *dto.Usage
 	if upstream := metadata.GeminiUsageMetadata(); upstream != nil {
-		upstreamUsage := buildUsageFromGeminiMetadata(upstream, info.GetEstimatePromptTokens())
+		promptTokens := info.GetKnownPromptTokens()
+		if upstream.PromptTokenCount+upstream.ToolUsePromptTokenCount <= 0 {
+			promptTokens = info.GetEstimatePromptTokens()
+		}
+		upstreamUsage := buildUsageFromGeminiMetadata(upstream, promptTokens)
 		usage = &upstreamUsage
 	} else {
 		usage = service.ResponseText2Usage(c, "", info.UpstreamModelName, info.GetEstimatePromptTokens())
