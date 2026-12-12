@@ -424,6 +424,115 @@ test(`R38 SPA return revalidates cached terminal evidence and manual actions at 
 }
 
 for (const viewport of [{ width: 1440, height: 1000 }, { width: 375, height: 900 }]) {
+  for (const outcome of ['complete sibling', 'cancel round']) {
+    test(`R39 dialog Cancel reconciles a saved reply before ${outcome} at ${viewport.width}x${viewport.height}`, async ({ page }, testInfo) => {
+      test.setTimeout(120_000)
+      await page.setViewportSize(viewport)
+      let providerCalls = 0
+      let releaseSibling: (() => void) | undefined
+      let releaseReply: (() => void) | undefined
+      let preview: Preview | undefined
+      let saved: Job | undefined
+      let channelId: number | undefined
+      let paidRequests = 0
+      let replies = 0
+      const provider = createServer(async (request, response) => {
+        const chunks: Buffer[] = []
+        for await (const chunk of request) chunks.push(Buffer.from(chunk))
+        const body = JSON.parse(Buffer.concat(chunks).toString()) as { messages: { content: string }[] }
+        const attempt = ++providerCalls
+        if (attempt === 1) {
+          response.writeHead(503, { 'Content-Type': 'application/json' })
+          response.end('{"error":{"message":"fixture refusal"}}')
+          return
+        }
+        if (attempt === 2) {
+          await new Promise<void>((resolve) => {
+            releaseSibling = resolve
+            response.once('close', resolve)
+          })
+        }
+        const sample = preview?.probes.find((entry) => entry.prompt === body.messages[0].content)
+        response.writeHead(200, { 'Content-Type': 'application/json' })
+        response.end(JSON.stringify({ id: 'fingerprint-cancel-fixture', object: 'chat.completion', model: 'gpt-4.1',
+          choices: [{ index: 0, message: { role: 'assistant', content: replyText(sample?.expected_count ?? 300, attempt) }, finish_reason: 'stop' }],
+          usage: { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 },
+        }))
+      })
+      await new Promise<void>((resolve, reject) => {
+        provider.once('error', reject)
+        provider.listen(0, '127.0.0.1', resolve)
+      })
+      const address = provider.address()
+      if (!address || typeof address === 'string') throw new Error('Fingerprint provider has no port')
+      page.on('request', (request) => {
+        if (request.method() !== 'POST') return
+        const path = new URL(request.url()).pathname
+        if (path === `/api/channel/${channelId}/fingerprint` || path.endsWith('/retry')) paidRequests++
+        if (path === `/api/channel/${channelId}/fingerprint/reply`) replies++
+      })
+      const replyPattern = '**/api/channel/*/fingerprint/reply'
+      try {
+        await loginAsRoot(page)
+        const name = `e2e-fingerprint-cancel-${viewport.width}-${outcome}-${testInfo.retry}`
+        channelId = await createChannel(page, name, `http://127.0.0.1:${address.port}`)
+        preview = await selectChannel(page, channelId, name)
+        await page.getByRole('button', { name: 'Start check', exact: true }).click()
+        const failed = page.getByRole('region', { name: 'Challenge 1', exact: true })
+        await expect(failed.getByText('Failed', { exact: true })).toBeVisible()
+        await expect.poll(() => providerCalls).toBe(2)
+        await page.route(replyPattern, async (route) => {
+          // The application really saves revision 2; only delivery to its
+          // browser is held while the operator cancels the dialog.
+          const response = await route.fetch({ maxRetries: 0 })
+          const body = await response.json() as { success: boolean; data: Job }
+          expect(body.success).toBe(true)
+          saved = body.data
+          await new Promise<void>((resolve) => { releaseReply = resolve })
+          await route.fulfill({ response }).catch(() => undefined)
+        })
+        await failed.getByRole('button', { name: 'Paste reply', exact: true }).click()
+        const dialog = page.getByRole('dialog', { name: 'Paste reply', exact: true })
+        const text = replyText(preview.probes[0].expected_count, 4)
+        await dialog.getByRole('textbox', { name: 'Reply', exact: true }).fill(text)
+        await dialog.getByRole('button', { name: 'Score reply', exact: true }).click()
+        await expect.poll(() => saved?.revision).toBe(2)
+        await dialog.getByRole('button', { name: 'Cancel', exact: true }).click()
+        await expect(dialog).toHaveCount(0)
+        releaseReply?.()
+        await expect(failed.getByText('Manually entered', { exact: true })).toBeVisible()
+        await expect(failed.getByText(text, { exact: true })).toBeVisible()
+        if (outcome === 'cancel round') {
+          const cancelled = page.waitForResponse((response) =>
+            response.request().method() === 'POST' && new URL(response.url()).pathname.endsWith('/cancel')
+          )
+          await page.getByRole('button', { name: 'Cancel', exact: true }).click()
+          const response = await cancelled
+          expect(response.request().postDataJSON().expected_revision).toBe(2)
+          expect((await response.json() as { success: boolean }).success).toBe(true)
+        }
+        releaseSibling?.()
+        await expect(page.getByRole('button', { name: 'Cancel', exact: true })).toHaveCount(0)
+        const retained = await apiRequest<Job>(page, `/api/channel/${channelId}/fingerprint/${saved?.id}`)
+        expect(retained.data?.revision).toBe(2)
+        expect(retained.data?.state).not.toBe('running')
+        expect(retained.data?.probes[0].source).toBe('manual')
+        expect(retained.data?.probes[0].output).toBe(text)
+        expect(paidRequests).toBe(1)
+        expect(replies).toBe(1)
+        expect(providerCalls).toBe(outcome === 'cancel round' ? 2 : 3)
+        await testInfo.attach(`R39-cancel-saved-${outcome}-${viewport.width}`, { body: await page.screenshot(), contentType: 'image/png' })
+      } finally {
+        releaseReply?.()
+        releaseSibling?.()
+        await page.unroute(replyPattern)
+        provider.closeAllConnections()
+        await new Promise<void>((resolve) => provider.close(() => resolve()))
+        if (channelId) await apiRequest(page, `/api/channel/${channelId}`, { method: 'DELETE' })
+      }
+    })
+  }
+
   test(`R39 recovers a lost successful manual response on the same page at ${viewport.width}x${viewport.height}`, async ({ page }, testInfo) => {
     test.setTimeout(120_000)
     await page.setViewportSize(viewport)
@@ -605,6 +714,12 @@ for (const viewport of [{ width: 1440, height: 1000 }, { width: 375, height: 900
       try {
         const reference = await referenceContext.newPage()
         await reference.goto('https://lm.ikale.io/?mode=manual')
+        const disclaimer = reference.getByRole('button', {
+          name: 'I understand',
+          exact: true,
+        })
+        await expect(disclaimer).toBeVisible()
+        await disclaimer.click()
         const replies = reference.locator('textarea.fp-reply')
         await expect(replies).toHaveCount(3)
         for (const [index, sample] of preview.probes.entries()) {

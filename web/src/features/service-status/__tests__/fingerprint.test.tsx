@@ -3490,8 +3490,117 @@ it.each(['unstarted', 'terminal', 'running sibling'] as const)(
   }
 )
 
+it.each(['sibling completes', 'cancel running round'] as const)(
+  'R39 reconciles a saved manual reply after dialog Cancel so %s uses the current revision',
+  async (outcome) => {
+    getChannelOptions.mockResolvedValue(channels)
+    const initial = retryableJob({ state: 'running', finished_at: undefined })
+    initial.probes[2] = {
+      ...initial.probes[2],
+      state: 'running',
+      output: undefined,
+    }
+    const text = '300 7 298 9'
+    const saved: FingerprintJob = {
+      ...initial,
+      revision: 2,
+      probes: initial.probes.map((sample, index) =>
+        index === 1
+          ? { ...sample, state: 'complete', source: 'manual', output: text }
+          : sample
+      ),
+    }
+    startChannelFingerprint.mockResolvedValue(initial)
+    let finishPoll!: (job: FingerprintJob) => void
+    getChannelFingerprint
+      .mockReturnValueOnce(new Promise(() => {}))
+      .mockReturnValueOnce(
+        new Promise<FingerprintJob>((resolve) => {
+          finishPoll = resolve
+        })
+      )
+    getChannelFingerprintPreview.mockResolvedValue({
+      preview: { ...preview, expires_at: Date.now() + 60_000 },
+      job: saved,
+    })
+    submitChannelFingerprintReply.mockImplementation(
+      (_channel, _payload, signal: AbortSignal) =>
+        new Promise((_resolve, reject) => {
+          signal.addEventListener('abort', () =>
+            reject(new DOMException('Aborted', 'AbortError'))
+          )
+        })
+    )
+    cancelChannelFingerprint.mockResolvedValue({
+      ...saved,
+      state: 'cancelled',
+    })
+    const user = userEvent.setup()
+    renderPage()
+    await user.click(screen.getByRole('combobox', { name: /^channel$/i }))
+    await user.click(
+      await screen.findByRole('option', { name: '#7 channel-seven' })
+    )
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: /start check/i })).toBeEnabled()
+    )
+    await user.click(screen.getByRole('button', { name: /start check/i }))
+    const sample = screen.getByRole('region', { name: /^challenge 2$/i })
+    await user.click(
+      within(sample).getByRole('button', { name: /^paste reply$/i })
+    )
+    const dialog = await screen.findByRole('dialog', { name: /^paste reply$/i })
+    await user.type(
+      within(dialog).getByRole('textbox', { name: /^reply$/i }),
+      text
+    )
+    await user.click(
+      within(dialog).getByRole('button', { name: /^score reply$/i })
+    )
+    await waitFor(() =>
+      expect(submitChannelFingerprintReply).toHaveBeenCalledTimes(1)
+    )
+    await user.click(within(dialog).getByRole('button', { name: /^cancel$/i }))
+    await waitFor(() => expect(dialog).not.toBeInTheDocument())
+    expect(submitChannelFingerprintReply.mock.calls[0][2].aborted).toBe(true)
+    expect(await within(sample).findByText('Manually entered')).toBeVisible()
+    expect(within(sample).getByText(text)).toBeVisible()
+    await waitFor(() => expect(finishPoll).toBeTypeOf('function'))
+    if (outcome === 'cancel running round') {
+      await user.click(screen.getByRole('button', { name: /^cancel$/i }))
+      await waitFor(() =>
+        expect(cancelChannelFingerprint).toHaveBeenCalledWith(
+          7,
+          initial.id,
+          expect.any(AbortSignal),
+          2
+        )
+      )
+    } else {
+      await act(async () => {
+        finishPoll({
+          ...saved,
+          state: 'inconclusive',
+          probes: saved.probes.map((entry, index) =>
+            index === 2
+              ? { ...entry, state: 'complete', output: 'sibling completed' }
+              : entry
+          ),
+        })
+      })
+      expect(await screen.findByText('sibling completed')).toBeVisible()
+    }
+    await waitFor(() =>
+      expect(screen.queryByRole('button', { name: /^cancel$/i })).not.toBeInTheDocument()
+    )
+    expect(startChannelFingerprint).toHaveBeenCalledTimes(1)
+    expect(submitChannelFingerprintReply).toHaveBeenCalledTimes(1)
+    expect(retryChannelFingerprintProbe).not.toHaveBeenCalled()
+  }
+)
+
 it.each(['cancel dialog', 'account', 'selection'] as const)(
-  'R39 ignores a lost-ack recovery after changing %s and preserves a new sample draft',
+  'R39 isolates a lost-ack recovery after changing %s and preserves a new sample draft',
   async (boundary) => {
     getChannelOptions.mockResolvedValue(channels)
     getFingerprintChannel.mockResolvedValue({
@@ -3558,16 +3667,20 @@ it.each(['cancel dialog', 'account', 'selection'] as const)(
         'new sample draft'
       )
     }
-    expect(signal.aborted).toBe(true)
+    expect(signal.aborted).toBe(boundary !== 'cancel dialog')
     await act(async () => {
       resolveRecovery({
         preview: { ...preview, expires_at: Date.now() + 60_000 },
         job: retryableJob({ detector_sha256: 'obsolete-lost-ack-evidence' }),
       })
     })
-    expect(
-      screen.queryByText('obsolete-lost-ack-evidence')
-    ).not.toBeInTheDocument()
+    if (boundary === 'cancel dialog') {
+      expect(screen.getByText('obsolete-lost-ack-evidence')).toBeVisible()
+    } else {
+      expect(
+        screen.queryByText('obsolete-lost-ack-evidence')
+      ).not.toBeInTheDocument()
+    }
     if (boundary !== 'account') {
       expect(
         within(screen.getByRole('dialog')).getByRole('textbox', {
