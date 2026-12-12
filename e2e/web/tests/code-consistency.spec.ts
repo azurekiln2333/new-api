@@ -287,6 +287,58 @@ for (const width of [1440, 375]) {
 
         for (const fixture of fixtures) {
           await page.goto(`/${fixture.kind}-codes?filter=cc-${suffix}`)
+          const used = fixture.codes[2]
+          const usedRow = page.getByRole(width === 375 ? 'group' : 'row', {
+            name: 'Details #' + used.id + ': ' + used.name,
+            exact: true,
+          })
+          await expect(usedRow.getByRole('button', { name: 'Edit', exact: true })).toBeDisabled()
+          await expect(usedRow.getByRole('button', { name: 'Enable', exact: true })).toBeDisabled()
+          await usedRow.getByRole('button', { name: 'Open menu', exact: true }).click()
+          const usedMenu = page.getByRole('menu')
+          await expect(usedMenu.getByRole('menuitem', { name: 'Edit', exact: true })).toBeDisabled()
+          await expect(usedMenu.getByRole('menuitem', { name: 'Enable', exact: true })).toBeDisabled()
+          await page.keyboard.press('Escape')
+
+          const expired = fixture.codes[3]
+          const expiredRow = page.getByRole(width === 375 ? 'group' : 'row', {
+            name: 'Details #' + expired.id + ': ' + expired.name,
+            exact: true,
+          })
+          await expect(expiredRow.getByTitle('Expired', { exact: true })).toBeVisible()
+          const expiredColor = await expiredRow.evaluate((element) => getComputedStyle(element).backgroundColor)
+          await expect(expiredRow.getByRole('button', { name: 'Edit', exact: true })).toBeEnabled()
+          await expiredRow.getByRole('button', { name: 'Disable', exact: true }).click()
+          await expect(expiredRow.getByTitle('Disabled', { exact: true })).toBeVisible()
+          await expect(expiredRow).toHaveCSS('background-color', expiredColor)
+          await expiredRow.getByRole('button', { name: 'Open menu', exact: true }).click()
+          const expiredMenu = page.getByRole('menu')
+          await expect(expiredMenu.getByRole('menuitem', { name: 'Edit', exact: true })).toBeEnabled()
+          await expiredMenu.getByRole('menuitem', { name: 'Enable', exact: true }).click()
+          await expect(expiredRow.getByTitle('Expired', { exact: true })).toBeVisible()
+          await expect(expiredRow).toHaveCSS('background-color', expiredColor)
+          await expiredRow.getByRole('button', { name: 'Edit', exact: true }).click()
+          const editDialog = page.getByRole('dialog', {
+            name: fixture.kind === 'invitation' ? 'Edit invitation code' : 'Update Redemption Code',
+            exact: true,
+          })
+          await expect(editDialog).toBeVisible()
+          const edited = page.waitForResponse((response) =>
+            new URL(response.url()).pathname === '/api/' + fixture.kind + '/' &&
+            response.request().method() === 'PUT' &&
+            !new URL(response.url()).searchParams.has('status_only')
+          )
+          if (fixture.kind === 'invitation') {
+            await editDialog.getByLabel('Expiration time', { exact: true }).fill('')
+            await editDialog.getByRole('button', { name: 'Save', exact: true }).click()
+          } else {
+            await editDialog.getByRole('button', { name: '1 Day', exact: true }).click()
+            await editDialog.getByRole('button', { name: 'Save changes', exact: true }).click()
+          }
+          expect((await (await edited).json() as { success: boolean }).success).toBe(true)
+          await expect(editDialog).toHaveCount(0)
+          await expect(expiredRow.getByTitle('Unused', { exact: true })).toBeVisible()
+
           const active = fixture.codes[0]
           const row = page.getByRole(width === 375 ? 'group' : 'row', {
             name: `Details #${active.id}: ${active.name}`,

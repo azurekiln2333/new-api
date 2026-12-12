@@ -27,7 +27,6 @@ import { createServerError } from '@/lib/server-error-message'
 
 import { updateRedemptionStatus } from '../api'
 import { REDEMPTION_STATUS, SUCCESS_MESSAGES } from '../constants'
-import { isRedemptionExpired } from '../lib'
 import { redemptionSchema } from '../types'
 import { useRedemptions } from './redemptions-provider'
 
@@ -44,10 +43,6 @@ export function DataTableRowActions<TData>(
   const { exportIds } = useCodeExport()
   const enabled = redemption.status === REDEMPTION_STATUS.ENABLED
   const used = redemption.status === REDEMPTION_STATUS.USED
-  const expired = isRedemptionExpired(
-    redemption.expired_time,
-    redemption.status
-  )
 
   const statusUpdate = useMutation({
     mutationFn: async (status: number) => {
@@ -70,8 +65,6 @@ export function DataTableRowActions<TData>(
     setCurrentRow(redemption)
     setOpen('update')
   }
-  const canEdit = !used && !expired
-  const canToggle = !used && !expired
 
   return (
     <CodeManagementRowActions
@@ -84,16 +77,13 @@ export function DataTableRowActions<TData>(
         menu: t('Open menu'),
       }}
       enabled={enabled}
-      editDisabled={!canEdit || statusUpdate.isPending}
-      toggleDisabled={statusUpdate.isPending}
+      editDisabled={used || statusUpdate.isPending}
+      toggleDisabled={used || statusUpdate.isPending}
       onEdit={edit}
-      onToggle={
-        canToggle
-          ? () =>
-              statusUpdate.mutate(
-                enabled ? REDEMPTION_STATUS.DISABLED : REDEMPTION_STATUS.ENABLED
-              )
-          : undefined
+      onToggle={() =>
+        statusUpdate.mutate(
+          enabled ? REDEMPTION_STATUS.DISABLED : REDEMPTION_STATUS.ENABLED
+        )
       }
       onDownload={() => exportIds([redemption.id])}
       onDelete={() => {
