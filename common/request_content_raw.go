@@ -3,7 +3,6 @@ package common
 import (
 	"crypto/sha256"
 	"encoding/hex"
-	"io"
 	"strings"
 
 	"github.com/MoeForge/moego/ojson"
@@ -31,11 +30,11 @@ func captureRequestContentRaw(c *gin.Context, storage BodyStorage, snapshot *Req
 		return
 	}
 	scan, scanErr := GetRequestMessageScan(c, nil)
-	digest, err := bodySHA256(storage)
-	if err != nil {
+	if !scan.BodyComplete {
 		snapshot.Status = RequestContentStatusUnavailable
 		return
 	}
+	digest := hex.EncodeToString(scan.BodySHA256[:])
 	// A parser failure cannot discard readable original bytes or publish
 	// partial spans. The writer can store one noncanonical full-body chunk.
 	segments := make([]RequestContentSegment, 0, len(scan.Segments)+1)
@@ -78,30 +77,6 @@ func captureRequestContentRaw(c *gin.Context, storage BodyStorage, snapshot *Req
 	}
 	raw.Source = &RequestContentRawSource{Size: size, Reader: lease}
 	snapshot.Raw = raw
-}
-
-// bodySHA256 hashes the exact stored bytes. A memory body is hashed in place
-// with no copy; a disk body streams through its own lease, so a multi-megabyte
-// body never has to be allocated whole.
-func bodySHA256(storage BodyStorage) (string, error) {
-	if memory, ok := storage.(*memoryStorage); ok {
-		sum := sha256.Sum256(memory.data)
-		return hex.EncodeToString(sum[:]), nil
-	}
-	reader, err := storage.NewReader()
-	if err != nil {
-		return "", err
-	}
-	defer reader.Close()
-	hasher := sha256.New()
-	read, err := io.Copy(hasher, reader)
-	if err != nil {
-		return "", err
-	}
-	if read != storage.Size() {
-		return "", io.ErrUnexpectedEOF
-	}
-	return hex.EncodeToString(hasher.Sum(nil)), nil
 }
 
 // applyRawCaptureSessionFields reads the conversation identifiers from the body

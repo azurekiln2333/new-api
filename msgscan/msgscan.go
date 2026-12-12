@@ -43,6 +43,11 @@ type Scan struct {
 	ContainerKind ContainerKind
 	Start, End    int
 	Segments      []Segment
+	// BodySHA256 covers every original byte, including whitespace and any
+	// unread suffix after a syntax error. BodyComplete is false on an I/O
+	// failure so callers never mistake a partial digest for raw evidence.
+	BodySHA256   [32]byte
+	BodyComplete bool
 }
 
 func ScanMessages(body []byte) (Scan, error) {
@@ -58,15 +63,12 @@ func ScanMessagesReaderAt(r io.ReaderAt, size int64) (Scan, error) {
 		return Scan{}, errors.New("invalid message source")
 	}
 	fallback := Scan{Start: 0, End: int(size)}
-	p := scanner{reader: io.NewSectionReader(r, 0, size), size: size, buffer: make([]byte, int(min(size, 32<<10)))}
-	if err := p.space(); err != nil {
-		return fallback, err
-	}
+	p := scanner{reader: io.NewSectionReader(r, 0, size), size: size, buffer: make([]byte, int(min(size, 32<<10))), bodyDigest: sha256.New()}
 	var candidates [4]Scan
-	var err error
-	if p.peek() == '{' {
+	err := p.space()
+	if err == nil && p.peek() == '{' {
 		err = p.object(0, nil, &candidates)
-	} else {
+	} else if err == nil {
 		err = p.value(0, nil)
 	}
 	if err == nil {
@@ -75,11 +77,30 @@ func ScanMessagesReaderAt(r io.ReaderAt, size int64) (Scan, error) {
 	if err == nil && p.offset() != size {
 		err = errors.New("unexpected JSON suffix")
 	}
+	// The parser can stop before the end of malformed JSON. The already-read
+	// window has been hashed in peek; drain only the remaining windows once.
+	// Keep the syntax error, but an incomplete underlying read is authoritative.
+	if p.err != nil {
+		return fallback, p.err
+	}
+	if p.reader.Size() > 0 {
+		drained, readErr := io.CopyBuffer(p.bodyDigest, p.reader, p.buffer)
+		p.bodyRead += drained
+		if readErr != nil {
+			return fallback, readErr
+		}
+	}
+	if p.bodyRead != size {
+		return fallback, io.ErrUnexpectedEOF
+	}
+	p.bodyDigest.Sum(fallback.BodySHA256[:0])
+	fallback.BodyComplete = true
 	if err != nil {
 		return fallback, err
 	}
 	for _, candidate := range candidates {
 		if candidate.ContainerKind != ContainerNone {
+			candidate.BodySHA256, candidate.BodyComplete = fallback.BodySHA256, true
 			return candidate, nil
 		}
 	}
@@ -87,13 +108,15 @@ func ScanMessagesReaderAt(r io.ReaderAt, size int64) (Scan, error) {
 }
 
 type scanner struct {
-	reader *io.SectionReader
-	size   int64
-	buffer []byte
-	base   int64
-	pos    int
-	n      int
-	err    error
+	reader     *io.SectionReader
+	size       int64
+	buffer     []byte
+	base       int64
+	pos        int
+	n          int
+	err        error
+	bodyDigest hash.Hash
+	bodyRead   int64
 
 	active    bool
 	hashStart int
@@ -136,6 +159,8 @@ func (p *scanner) peek() byte {
 	want := min(int64(len(p.buffer)), p.size-p.base)
 	n, err := io.ReadFull(p.reader, p.buffer[:int(want)])
 	p.n = n
+	_, _ = p.bodyDigest.Write(p.buffer[:n])
+	p.bodyRead += int64(n)
 	if err != nil {
 		p.err = err
 	}

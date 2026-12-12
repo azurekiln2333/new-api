@@ -72,6 +72,8 @@ func TestScanMessagesOriginalSpans(t *testing.T) {
 			body := []byte(tc.body)
 			scan, err := ScanMessages(body)
 			require.NoError(t, err)
+			assert.True(t, scan.BodyComplete)
+			assert.Equal(t, sha256.Sum256(body), scan.BodySHA256)
 			assert.Equal(t, tc.container, scan.Container)
 			assert.Equal(t, tc.kind, scan.ContainerKind)
 			require.Len(t, scan.Segments, len(tc.items))
@@ -144,7 +146,7 @@ func TestScanMessagesInvalidJSONFallsBack(t *testing.T) {
 		t.Run(body, func(t *testing.T) {
 			scan, err := ScanMessages([]byte(body))
 			require.Error(t, err)
-			assert.Equal(t, Scan{Start: 0, End: len(body)}, scan)
+			assert.Equal(t, Scan{Start: 0, End: len(body), BodySHA256: sha256.Sum256([]byte(body)), BodyComplete: true}, scan)
 			readerScan, readerErr := ScanMessagesReaderAt(strings.NewReader(body), int64(len(body)))
 			require.Error(t, readerErr)
 			assert.Equal(t, scan, readerScan)
@@ -181,6 +183,8 @@ func TestScanMessagesReaderAtLongMessage(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, scan.Segments, 1)
 	assert.Equal(t, int64(len(body)), reader.next)
+	assert.True(t, scan.BodyComplete)
+	assert.Equal(t, sha256.Sum256(body), scan.BodySHA256)
 	segment := scan.Segments[0]
 	assert.Equal(t, item, string(segment.Bytes(body)))
 	assert.Equal(t, sha256.Sum256([]byte(item)), segment.RawSHA256)
@@ -206,8 +210,10 @@ func TestSegmentBytesAndSourceBounds(t *testing.T) {
 	require.Error(t, err)
 	_, err = ScanMessagesReaderAt(bytes.NewReader(nil), -1)
 	require.Error(t, err)
-	_, err = ScanMessagesReaderAt(strings.NewReader(`{"messages":[]}`), 100)
+	scan, err := ScanMessagesReaderAt(strings.NewReader(`{"messages":[]}`), 100)
 	require.Error(t, err)
+	assert.False(t, scan.BodyComplete)
+	assert.Zero(t, scan.BodySHA256, "an incomplete source must not expose a partial digest")
 }
 
 func TestScanMessagesWindowBoundaries(t *testing.T) {
@@ -222,5 +228,24 @@ func TestScanMessagesWindowBoundaries(t *testing.T) {
 		assert.Equal(t, sha256.Sum256(segment.Bytes([]byte(itemBody))), segment.RawSHA256)
 		assert.Equal(t, "user", segment.Role)
 		assert.True(t, segment.Canonical)
+		assert.True(t, scan.BodyComplete)
+		assert.Equal(t, sha256.Sum256([]byte(itemBody)), scan.BodySHA256)
+	}
+}
+
+func TestScanMessagesInvalidDigestDrainsOnce(t *testing.T) {
+	for _, body := range []string{
+		`!` + strings.Repeat("unparsed suffix ", 8000),
+		`{"messages":[]} trailing ` + strings.Repeat("unparsed suffix ", 8000),
+		`{"messages":["` + strings.Repeat("x", 32<<10) + `\x` + strings.Repeat("unparsed suffix ", 8000),
+	} {
+		reader := &sequentialReaderAt{body: []byte(body)}
+		scan, err := ScanMessagesReaderAt(reader, int64(len(body)))
+		require.Error(t, err)
+		assert.Equal(t, int64(len(body)), reader.next)
+		assert.True(t, scan.BodyComplete)
+		assert.Equal(t, sha256.Sum256([]byte(body)), scan.BodySHA256)
+		assert.Empty(t, scan.Segments)
+		assert.Empty(t, scan.Container)
 	}
 }
