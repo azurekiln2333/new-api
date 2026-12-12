@@ -99,7 +99,7 @@ type Plan struct {
 	// plugin declares now.
 	scopes map[string][]*request_plugin_setting.Scope
 	// filterScan belongs to this request, never to a shared plugin instance.
-	filterScan *filterBodyScan
+	filterScan  *filterBodyScan
 	filterParts map[[32]byte]filterVerdict
 }
 
