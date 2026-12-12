@@ -80,10 +80,9 @@ func accountOAuthRequest(t *testing.T, router *gin.Engine, path, token, proof st
 	return response
 }
 
-func accountOAuthStart(t *testing.T, router *gin.Engine, identity service.AuthIdentity, token, provider, method string) service.AccountOAuthResult {
+func accountOAuthStart(t *testing.T, router *gin.Engine, token, provider, method string) service.AccountOAuthResult {
 	t.Helper()
-	proof := issueSecurityEnrollmentProof(t, identity, service.AccountOAuthCreateOperation(), "password")
-	response := accountOAuthRequest(t, router, "start", token, proof, service.AccountOAuthStartInput{Provider: provider, Method: method, Name: "Enrollment fixture"})
+	response := accountOAuthRequest(t, router, "start", token, "", service.AccountOAuthStartInput{Provider: provider, Method: method, Name: "Enrollment fixture"})
 	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
 	var envelope struct {
 		Success bool                       `json:"success"`
@@ -116,9 +115,9 @@ func TestAccountOAuthRootProofAndBody(t *testing.T) {
 		assert.Equal(t, http.StatusUnauthorized, response.Code)
 	}
 	response := accountOAuthRequest(t, router, "start", token, "", input)
-	assert.Equal(t, http.StatusForbidden, response.Code)
-	assert.Contains(t, response.Body.String(), "SECURITY_PROOF_REQUIRED")
-	proof := issueSecurityEnrollmentProof(t, identity, service.AccountOAuthCreateOperation(), "password")
+	require.Equal(t, http.StatusOK, response.Code, "active root sessions start without step-up: %s", response.Body.String())
+	assert.NotContains(t, response.Body.String(), "SECURITY_PROOF_REQUIRED")
+	const proof = "stale-unrelated-proof"
 	for _, body := range []string{
 		`{"provider":"anthropic","method":"pkce","token_url":"https://attacker.invalid"}`,
 		`{"provider":"anthropic","method":"pkce","proxy_id":1}`,
@@ -142,7 +141,16 @@ func TestAccountOAuthRootProofAndBody(t *testing.T) {
 	assert.Empty(t, queryRequest.URL.RawQuery)
 	assert.NotContains(t, queryResponse.Body.String(), "synthetic-query-secret")
 	response = accountOAuthRequest(t, router, "start", token, proof, input)
-	assert.Equal(t, http.StatusForbidden, response.Code, "one proof starts one enrollment")
+	assert.Equal(t, http.StatusOK, response.Code, "unrelated proof headers do not gate routine account creation")
+	var proofRows int64
+	require.NoError(t, model.DB.Model(&model.AuthFlow{}).Where("purpose = ?", model.AuthFlowPurposeSecurityProof).Count(&proofRows).Error)
+	assert.Zero(t, proofRows, "enrollment does not issue a step-up proof")
+	cookieRequest := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/account/oauth/start", strings.NewReader(`{"provider":"anthropic","method":"pkce"}`))
+	cookieRequest.Header.Set("Content-Type", "application/json")
+	cookieRequest.AddCookie(&http.Cookie{Name: "access_token", Value: token})
+	cookieResponse := httptest.NewRecorder()
+	router.ServeHTTP(cookieResponse, cookieRequest)
+	assert.Equal(t, http.StatusUnauthorized, cookieResponse.Code, "ambient cookies cannot authorize enrollment")
 	pat, _ := createScopedAccessToken(t, identity.UserID, 0, "option:write", "account_security:write")
 	for _, path := range []string{"start", "poll", "complete"} {
 		response := accountOAuthRequest(t, router, path, pat, proof, input)
@@ -184,7 +192,7 @@ func TestAccountOAuthPKCECredentialStorageAndReplay(t *testing.T) {
 				}
 				return accountOAuthTestResponse(request, 200, `{"access_token":"synthetic-access-secret","expires_in":3600,"token_type":"Bearer"`+refresh+scenario.responseScope+`}`), nil
 			}))
-			started := accountOAuthStart(t, router, identity, token, "anthropic", method)
+			started := accountOAuthStart(t, router, token, "anthropic", method)
 			assert.Equal(t, "awaiting_authorization", started.Status)
 			assert.Equal(t, "callback_url", started.CompletionKind)
 			address, err := url.Parse(started.AuthorizationURL)
@@ -269,11 +277,11 @@ func sha256Base64URL(value string) string {
 
 func TestAccountOAuthCallbackBindingBeforeExchange(t *testing.T) {
 	var calls atomic.Int32
-	router, identity, token := accountOAuthFixture(t, accountOAuthTestTransport(func(request *http.Request) (*http.Response, error) {
+	router, _, token := accountOAuthFixture(t, accountOAuthTestTransport(func(request *http.Request) (*http.Response, error) {
 		calls.Add(1)
 		return accountOAuthTestResponse(request, 200, `{"access_token":"safe-access","refresh_token":"safe-refresh","expires_in":3600}`), nil
 	}))
-	started := accountOAuthStart(t, router, identity, token, "anthropic", "pkce")
+	started := accountOAuthStart(t, router, token, "anthropic", "pkce")
 	valid := accountOAuthCompletion(t, started)
 	for _, callback := range []string{
 		strings.Replace(valid.CallbackURL, "platform.claude.com", "attacker.invalid", 1),
@@ -295,8 +303,8 @@ func TestAccountOAuthCallbackBindingBeforeExchange(t *testing.T) {
 }
 
 func TestAccountOAuthConcurrentCompletionAndRevocation(t *testing.T) {
-	for _, revoke := range []bool{false, true} {
-		t.Run(fmt.Sprintf("revoke=%t", revoke), func(t *testing.T) {
+	for _, scenario := range []string{"active", "session revoked", "root downgraded", "auth version changed"} {
+		t.Run(scenario, func(t *testing.T) {
 			entered, release := make(chan struct{}), make(chan struct{})
 			var calls atomic.Int32
 			router, identity, token := accountOAuthFixture(t, accountOAuthTestTransport(func(request *http.Request) (*http.Response, error) {
@@ -306,7 +314,7 @@ func TestAccountOAuthConcurrentCompletionAndRevocation(t *testing.T) {
 				<-release
 				return accountOAuthTestResponse(request, 200, `{"access_token":"concurrent-access","refresh_token":"concurrent-refresh","expires_in":3600}`), nil
 			}))
-			started := accountOAuthStart(t, router, identity, token, "anthropic", "pkce")
+			started := accountOAuthStart(t, router, token, "anthropic", "pkce")
 			input := accountOAuthCompletion(t, started)
 			body, err := common.Marshal(input)
 			require.NoError(t, err)
@@ -328,18 +336,34 @@ func TestAccountOAuthConcurrentCompletionAndRevocation(t *testing.T) {
 			second := accountOAuthRequest(t, router, "complete", token, "", input)
 			assert.Equal(t, http.StatusOK, second.Code, second.Body.String())
 			assert.Contains(t, second.Body.String(), `"status":"processing"`)
-			if revoke {
+			switch scenario {
+			case "session revoked":
 				_, err := model.RevokeUserSession(identity.UserID, identity.SessionID, "oauth-test")
 				require.NoError(t, err)
+			case "root downgraded":
+				require.NoError(t, model.DB.Model(&model.User{}).Where("id = ?", identity.UserID).Update("role", common.RoleAdminUser).Error)
+			case "auth version changed":
+				require.NoError(t, model.DB.Model(&model.User{}).Where("id = ?", identity.UserID).Update("auth_version", identity.UserAuthVersion+1).Error)
 			}
 			close(release)
 			first := <-done
 			var count int64
 			require.NoError(t, model.DB.Model(&model.Account{}).Count(&count).Error)
 			assert.EqualValues(t, 1, calls.Load())
-			if revoke {
+			if scenario != "active" {
 				assert.Equal(t, http.StatusForbidden, first.Code)
 				assert.Zero(t, count)
+				var row model.AuthFlow
+				require.NoError(t, model.DB.Where("purpose = ?", model.AuthFlowPurposeAccountOAuth).First(&row).Error)
+				plain, err := common.OpenSecret(row.Payload, fmt.Sprintf("auth_flows/account_oauth/%d", row.Id))
+				require.NoError(t, err)
+				var payload model.AccountOAuthPayload
+				require.NoError(t, common.Unmarshal(plain, &payload))
+				clear(plain)
+				assert.Equal(t, model.AccountOAuthFailed, payload.Status)
+				assert.Empty(t, payload.CodeVerifier)
+				assert.Empty(t, payload.State)
+				assert.Empty(t, payload.ClaimID)
 			} else {
 				assert.Equal(t, http.StatusOK, first.Code, first.Body.String())
 				assert.EqualValues(t, 1, count)
@@ -352,7 +376,7 @@ func TestAccountOAuthProviderFailureIsTerminalAndValueFree(t *testing.T) {
 	for _, scenario := range []string{"rejected", "redirect", "malformed", "missing refresh", "full scope without inference", "setup scope without inference", "empty scope", "null scope", "oversized", "transport"} {
 		t.Run(scenario, func(t *testing.T) {
 			var calls atomic.Int32
-			router, identity, token := accountOAuthFixture(t, accountOAuthTestTransport(func(request *http.Request) (*http.Response, error) {
+			router, _, token := accountOAuthFixture(t, accountOAuthTestTransport(func(request *http.Request) (*http.Response, error) {
 				calls.Add(1)
 				switch scenario {
 				case "rejected":
@@ -383,7 +407,7 @@ func TestAccountOAuthProviderFailureIsTerminalAndValueFree(t *testing.T) {
 			if scenario == "setup scope without inference" {
 				method = "setup-token"
 			}
-			started := accountOAuthStart(t, router, identity, token, "anthropic", method)
+			started := accountOAuthStart(t, router, token, "anthropic", method)
 			response := accountOAuthRequest(t, router, "complete", token, "", accountOAuthCompletion(t, started))
 			assert.Equal(t, http.StatusBadGateway, response.Code)
 			assert.NotContains(t, response.Body.String(), "synthetic-private-token-secret")
@@ -408,14 +432,14 @@ func TestAccountOAuthExpiryAuditRollbackAndFlowAAD(t *testing.T) {
 				calls.Add(1)
 				return accountOAuthTestResponse(request, 200, `{"access_token":"atomic-access","refresh_token":"atomic-refresh","expires_in":3600}`), nil
 			}))
-			started := accountOAuthStart(t, router, identity, token, "anthropic", "pkce")
+			started := accountOAuthStart(t, router, token, "anthropic", "pkce")
 			var row model.AuthFlow
 			require.NoError(t, model.DB.Where("purpose = ?", model.AuthFlowPurposeAccountOAuth).First(&row).Error)
 			switch scenario {
 			case "expiry":
 				require.NoError(t, model.DB.Model(&row).Update("expires_at", time.Now().Add(-time.Second)).Error)
 			case "aad":
-				second := accountOAuthStart(t, router, identity, token, "anthropic", "pkce")
+				second := accountOAuthStart(t, router, token, "anthropic", "pkce")
 				other, err := model.GetAccountOAuthFlow(t.Context(), identity, second.FlowID)
 				require.NoError(t, err)
 				require.NoError(t, model.DB.Model(&row).Update("payload", other.Row.Payload).Error)
@@ -460,7 +484,7 @@ func TestAccountOAuthCodexVerifiesOIDCAndKeepsIdentity(t *testing.T) {
 		t.Run(scenario, func(t *testing.T) {
 			var nonce string
 			var exchanges atomic.Int32
-			router, identity, token := accountOAuthFixture(t, accountOAuthTestTransport(func(request *http.Request) (*http.Response, error) {
+			router, _, token := accountOAuthFixture(t, accountOAuthTestTransport(func(request *http.Request) (*http.Response, error) {
 				if request.Method == http.MethodGet {
 					assert.Equal(t, "https://auth.openai.com/.well-known/jwks.json", request.URL.String())
 					keys, err := common.Marshal(map[string]any{"keys": []any{map[string]any{"kty": "RSA", "alg": "RS256", "use": "sig", "kid": "fixture", "n": base64.RawURLEncoding.EncodeToString(key.N.Bytes()), "e": base64.RawURLEncoding.EncodeToString(big.NewInt(int64(key.E)).Bytes())}}})
@@ -493,7 +517,7 @@ func TestAccountOAuthCodexVerifiesOIDCAndKeepsIdentity(t *testing.T) {
 				require.NoError(t, err)
 				return accountOAuthTestResponse(request, 200, string(body)), nil
 			}))
-			started := accountOAuthStart(t, router, identity, token, "openai", "pkce")
+			started := accountOAuthStart(t, router, token, "openai", "pkce")
 			address, err := url.Parse(started.AuthorizationURL)
 			require.NoError(t, err)
 			nonce = address.Query().Get("nonce")
@@ -522,16 +546,14 @@ func TestAccountOAuthCodexVerifiesOIDCAndKeepsIdentity(t *testing.T) {
 }
 
 func TestAccountOAuthFlowLimitAndUnconfiguredSecret(t *testing.T) {
-	router, identity, token := accountOAuthFixture(t, accountOAuthTestTransport(func(request *http.Request) (*http.Response, error) { return nil, errors.New("unused") }))
+	router, _, token := accountOAuthFixture(t, accountOAuthTestTransport(func(request *http.Request) (*http.Response, error) { return nil, errors.New("unused") }))
 	for range 3 {
-		accountOAuthStart(t, router, identity, token, "anthropic", "pkce")
+		accountOAuthStart(t, router, token, "anthropic", "pkce")
 	}
-	proof := issueSecurityEnrollmentProof(t, identity, service.AccountOAuthCreateOperation(), "password")
-	response := accountOAuthRequest(t, router, "start", token, proof, service.AccountOAuthStartInput{Provider: "anthropic", Method: "pkce"})
+	response := accountOAuthRequest(t, router, "start", token, "", service.AccountOAuthStartInput{Provider: "anthropic", Method: "pkce"})
 	assert.Equal(t, http.StatusTooManyRequests, response.Code)
 	t.Setenv("SESSION_SECRET", "")
-	proof = issueSecurityEnrollmentProof(t, identity, service.AccountOAuthCreateOperation(), "password")
-	response = accountOAuthRequest(t, router, "start", token, proof, service.AccountOAuthStartInput{Provider: "anthropic", Method: "pkce"})
+	response = accountOAuthRequest(t, router, "start", token, "", service.AccountOAuthStartInput{Provider: "anthropic", Method: "pkce"})
 	assert.Equal(t, http.StatusBadRequest, response.Code)
 	assert.NotContains(t, response.Body.String(), "authorization_url")
 }
