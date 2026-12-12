@@ -49,7 +49,10 @@ import type {
   ChannelTestResponse,
   CopyChannelParams,
 } from '../types'
-import { invalidateChannelRoutingQueries } from './channel-route-invalidation'
+import {
+  invalidateChannelRoutingQueries,
+  refreshChannelVisibilityQueries,
+} from './channel-route-invalidation'
 import { channelsQueryKeys } from './query-keys'
 
 export { channelsQueryKeys }
@@ -216,8 +219,8 @@ export async function handleToggleChannelHidden(
   try {
     const response = await updateChannelHidden(id, !hidden)
     if (response.success) {
+      await refreshChannelVisibilityQueries(queryClient)
       toast.success(i18next.t(!hidden ? 'Channel hidden' : 'Channel unhidden'))
-      queryClient?.invalidateQueries({ queryKey: channelsQueryKeys.lists() })
       onSuccess?.()
     } else {
       handleServerError(response, i18next.t(ERROR_MESSAGES.UPDATE_FAILED))

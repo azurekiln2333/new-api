@@ -200,7 +200,8 @@ export function useSidebarData(badges: SidebarBadges = {}): SidebarData {
           },
           {
             title: t('Models'),
-            url: '/models/metadata',
+            url: '/models/routing',
+            activeUrls: ['/models/metadata'],
             icon: Box,
           },
           {

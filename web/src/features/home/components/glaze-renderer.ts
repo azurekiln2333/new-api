@@ -17,6 +17,8 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 // Domain-warped glaze and crackle adapted from the supplied kiln reference.
+// Jun-inspired sky blue, moon white and copper rose use diagonal flowing bands;
+// pointer heat stays in screen space while only the glaze pattern is rotated.
 const vertexSource = 'attribute vec2 a;void main(){gl_Position=vec4(a,0.,1.);}'
 const fragmentSource = `precision highp float;
 uniform vec2 u_res;uniform float u_time;uniform vec2 u_mouse;uniform float u_heat;uniform vec3 u_burst;
@@ -40,27 +42,30 @@ void main(){
     +exp(-pow((bd-ba*.9)*7.,2.))*exp(-ba*1.6)*.9
     +exp(-bd*bd*12.)*exp(-ba*2.);
   heat=clamp(heat,0.,1.6);
-  vec2 q=vec2(fbm(p*1.6+vec2(0.,t)),fbm(p*1.6+vec2(5.2,1.3)-t));
-  vec2 r=vec2(fbm(p*1.6+3.*q+vec2(1.7,9.2)+t*1.4),fbm(p*1.6+3.*q+vec2(8.3,2.8)-t*1.2));
-  float f=fbm(p*1.6+3.2*r+vec2(heat*.9,-heat*.5));
-  vec3 col=mix(vec3(.02,.05,.11),vec3(.07,.2,.45),smoothstep(.15,.45,f));
-  col=mix(col,vec3(.24,.47,.73),smoothstep(.4,.62,f));
-  col=mix(col,vec3(.6,.77,.74),smoothstep(.58,.8,f)*.85);
-  col=mix(col,vec3(.9,.93,.89),smoothstep(.78,.98,f)*.55);
-  float streak=fbm(vec2(p.x*3.,p.y*.6-t*.6)+r*1.5);
-  col=mix(col,vec3(.42,.11,.2),smoothstep(.62,.8,streak)*smoothstep(.5,.75,q.x)*.4);
-  vec2 cp=p*5.5+r*.75;float px=5./u_res.y;
-  float c1=crack(cp),c2=crack(cp*2.7+7.);
+  vec2 flow=vec2(.82*p.x+.57*p.y,-.57*p.x+.82*p.y)*vec2(.85,1.65);
+  vec2 q=vec2(fbm(flow+vec2(t*.32,-t*.22)),fbm(flow+vec2(4.1,7.6)+vec2(-t*.18,t*.35)));
+  vec2 r=vec2(fbm(flow*1.3+1.9*q+vec2(2.4,5.7)+vec2(t*.25,0.)),fbm(flow*.9+2.2*q+vec2(7.1,1.9)-vec2(0.,t*.3)));
+  float f=fbm(flow*1.15+2.1*r+vec2(heat*.65,-heat*.35));
+  vec3 col=mix(vec3(.2,.29,.4),vec3(.4,.61,.72),smoothstep(.22,.44,f));
+  col=mix(col,vec3(.68,.8,.87),smoothstep(.4,.62,f));
+  col=mix(col,vec3(.89,.93,.94),smoothstep(.58,.78,f)*.9);
+  float bands=.5+.5*sin(flow.y*7.5+flow.x*1.2+r.x*4.-t*.4);
+  float streak=fbm(vec2(flow.x*.65,flow.y*2.4)+r*.85+vec2(t*.1,0.));
+  float pools=smoothstep(.43,.66,streak)*smoothstep(.25,.8,bands);
+  vec3 rose=mix(vec3(.54,.31,.5),vec3(.73,.32,.4),clamp(streak+heat*.3,0.,1.));
+  col=mix(col,rose,pools*.72);
+  vec2 cp=vec2(flow.x*3.8,flow.y*2.2)+vec2(r.y*.65,r.x*.4);float px=5./u_res.y;
+  float c1=crack(cp),c2=crack(cp*vec2(2.1,3.)+vec2(4.6,9.2));
   float big=1.-smoothstep(0.,px*1.7,c1),fine=1.-smoothstep(0.,px*2.7*1.2,c2);
-  col=mix(col,col*.3,big*.8);
-  col=mix(col,vec3(.85,.69,.41),fine*.28);
-  vec3 ember=vec3(1.,.4,.11);
+  col=mix(col,col*.56,big*.62);
+  col=mix(col,vec3(.86,.66,.76),fine*.3);
+  vec3 ember=vec3(.88,.26,.4);
   float seam=1.-smoothstep(0.,.1,c1);
-  col+=ember*seam*heat*1.3;
-  col=mix(col,ember*.85+col*.3,smoothstep(.15,1.,heat)*.42);
-  col+=vec3(1.,.88,.66)*big*smoothstep(.45,1.2,heat)*1.4;
-  float sh=smoothstep(.55,.95,fbm(p*2.+r*2.+vec2(t*2.,0.)));
-  col+=vec3(.9,.95,1.)*sh*sh*sh*.28;
+  col+=ember*seam*heat*.75;
+  col=mix(col,ember*.8+col*.25,smoothstep(.15,1.,heat)*.55);
+  col+=vec3(1.,.83,.88)*big*smoothstep(.45,1.2,heat)*.65;
+  float sh=smoothstep(.46,.8,fbm(flow*1.4+r*1.2+vec2(t*.4,-t*.2)));
+  col+=vec3(.88,.95,1.)*sh*sh*sh*.22;
   col*=1.-.55*pow(length(uv-.5)*1.25,2.2);
   col+=(hash(gl_FragCoord.xy+fract(u_time))-.5)*.03;
   gl_FragColor=vec4(col,1.);

@@ -223,7 +223,8 @@ export function UpstreamRatioSync() {
   }, [queryClient])
   const { data: channelsData } = useQuery({
     queryKey: ['upstream-channels'],
-    queryFn: async () => requireServerSuccess(await getUpstreamChannels()),
+    queryFn: async ({ signal }) =>
+      requireServerSuccess(await getUpstreamChannels(signal)),
     enabled: channelDialogOpen,
   })
   const channels = useMemo(() => channelsData?.data ?? [], [channelsData?.data])
