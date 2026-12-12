@@ -240,8 +240,8 @@ const securityAuditLikeEscape = "!"
 func securityAuditLikePattern(value string) string {
 	escaped := strings.NewReplacer(
 		securityAuditLikeEscape, securityAuditLikeEscape+securityAuditLikeEscape,
-		`%`, securityAuditLikeEscape + `%`,
-		`_`, securityAuditLikeEscape + `_`,
+		`%`, securityAuditLikeEscape+`%`,
+		`_`, securityAuditLikeEscape+`_`,
 	).Replace(value)
 	return "%" + escaped + "%"
 }
@@ -1008,7 +1008,7 @@ func TrimSecurityAuditRetention(ctx context.Context, retentionDays int, actor Se
 			EventId:  common.NewRequestId(),
 			Category: AuditCategorySecurity, Action: SecurityAuditActionRetention, Status: 200, Success: true,
 			CreatedAt: common.GetTimestamp(),
-			UserId: actor.UserId, Username: actor.Username, ActorRole: actor.Role, Ip: actor.Ip,
+			UserId:    actor.UserId, Username: actor.Username, ActorRole: actor.Role, Ip: actor.Ip,
 			AuthMethod: actor.AuthMethod, RequestId: actor.RequestId,
 			Content: fmt.Sprintf("Audit retention trimmed %d rows older than %d days", deleted, retentionDays),
 			Other: AuditOther{Op: &AuditOperation{Action: SecurityAuditActionRetention, Params: AuditFields{

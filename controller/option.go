@@ -479,7 +479,7 @@ func UpdateOption(c *gin.Context) {
 		// section saves. Otherwise the response waits for two more independent
 		// commits after the setting is already stored, even after cancellation.
 		draft := buildAuditDraft(snapshotAuditActor(c), "option.update", map[string]any{
-			"key": option.Key,
+			"key":              option.Key,
 			"changed_settings": auditChangedSettings(map[string]string{option.Key: option.Value.(string)}),
 		})
 		err = model.UpdateOrdinaryOptionsBatch(c.Request.Context(), []model.Option{{Key: option.Key, Value: option.Value.(string)}}, draft)

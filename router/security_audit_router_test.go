@@ -29,9 +29,9 @@ import (
 // read permission and have an explicit access-token scope rule, so a new route
 // cannot be added without a scope decision.
 var securityAuditRoutes = []struct {
-	method     string
-	path       string
-	scope      string
+	method string
+	path   string
+	scope  string
 }{
 	{http.MethodGet, "/api/security-audit/logs", "scope"},
 	{http.MethodGet, "/api/security-audit/logs/:event_id", "scope"},

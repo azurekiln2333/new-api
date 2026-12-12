@@ -20,7 +20,7 @@ func TestSecurityAuditLikePatternUsesPortableEscape(t *testing.T) {
 
 	assert.Equal(t, "%plain%", securityAuditLikePattern("plain"),
 		"an ordinary value is wrapped in the contains wildcards")
-	assert.Equal(t, `%!%`, securityAuditLikePattern("%"),
+	assert.Equal(t, `%!%%`, securityAuditLikePattern("%"),
 		"a user % matches itself instead of widening the match",
 	)
 	assert.Equal(t, `%!_%`, securityAuditLikePattern("_"))

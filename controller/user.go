@@ -1422,7 +1422,7 @@ type UpdateUserSettingRequest struct {
 	AcceptUnsetModelRatioModel       bool    `json:"accept_unset_model_ratio_model"`
 	// RecordIpLog is accepted for older consoles but ignored: the client IP
 	// switch is site-wide and only a root operator can change it.
-	RecordIpLog                      bool    `json:"record_ip_log"`
+	RecordIpLog bool `json:"record_ip_log"`
 }
 
 func UpdateUserSetting(c *gin.Context) {

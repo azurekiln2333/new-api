@@ -31,7 +31,7 @@ type LogSetting struct {
 	// and dashboard, and the longest range any export can cover.
 	MaxRangeDays int `json:"max_range_days"`
 	// Zero preserves existing history until a root administrator opts in.
-	RetentionDays               int   `json:"retention_days"`
+	RetentionDays int `json:"retention_days"`
 	// AuditRetentionDays trims the oldest audit chain rows only. Zero keeps the
 	// whole chain; the trimmed prefix stays a verifiable retention fact.
 	AuditRetentionDays int `json:"audit_retention_days"`
