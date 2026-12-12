@@ -229,10 +229,10 @@ func TestAuditRedactRejectsUntrustedHexReferences(t *testing.T) {
 	for _, encoded := range []bool{false, true} {
 		params := AuditFields{
 			"token_ref": rawKey,
-			"nested": map[string]any{"token_ref": rawKey, "trusted": true},
-			"raw": json.RawMessage(`{"token_ref":"` + rawKey + `"}`),
-			"forged": map[string]any{"token_ref": map[string]string{"$audit_token_ref": rawKey, "$audit_token_ref_mac": "forged"}},
-			"echo": rawKey,
+			"nested":    map[string]any{"token_ref": rawKey, "trusted": true},
+			"raw":       json.RawMessage(`{"token_ref":"` + rawKey + `"}`),
+			"forged":    map[string]any{"token_ref": map[string]string{"$audit_token_ref": rawKey, "$audit_token_ref_mac": "forged"}},
+			"echo":      rawKey,
 		}
 		if encoded {
 			raw, err := common.Marshal(params)
@@ -246,6 +246,32 @@ func TestAuditRedactRejectsUntrustedHexReferences(t *testing.T) {
 		require.NoError(t, err)
 		assert.NotContains(t, string(raw), rawKey, "64hex shape and adjacent trust flags cannot authorize credentials")
 		assert.Equal(t, auditSecretMask, entry.TokenRef)
+	}
+}
+
+func TestAuditSettingsDiffLegacyNamesSurviveMasking(t *testing.T) {
+	const secretKey = "oidc_connect_client_secret"
+	const issuerKey = "oidc_connect_issuer_url"
+	for _, encoded := range []bool{false, true} {
+		params := AuditFields{
+			"key": "oidc_connect",
+			"changed_fields": []string{secretKey, issuerKey},
+			"before": map[string]any{secretKey: "old-secret-value", issuerKey: "https://old.example"},
+			"after": map[string]any{secretKey: "new-secret-value", issuerKey: "https://new.example"},
+		}
+		if encoded {
+			raw, err := common.Marshal(params)
+			require.NoError(t, err)
+			require.NoError(t, common.Unmarshal(raw, &params))
+		}
+		entry := AuditLog{EventId: "legacy-diff-names", Action: "option.update", Other: AuditOther{Op: &AuditOperation{Params: params}}}
+		RedactAuditSecrets(&entry)
+		RedactAuditSecrets(&entry)
+		raw, err := common.Marshal(entry.Other.Op.Params)
+		require.NoError(t, err)
+		assert.JSONEq(t, `{"key":"oidc_connect","changed_fields":["oidc_connect_client_secret","oidc_connect_issuer_url"],"before":{"oidc_connect_client_secret":"***","oidc_connect_issuer_url":"https://old.example"},"after":{"oidc_connect_client_secret":"***","oidc_connect_issuer_url":"https://new.example"}}`, string(raw))
+		assert.NotContains(t, string(raw), "old-secret-value")
+		assert.NotContains(t, string(raw), "new-secret-value")
 	}
 }
 
