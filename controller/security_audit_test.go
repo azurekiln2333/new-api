@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/middleware"
@@ -157,13 +158,17 @@ func setupSecurityAuditOperator(t *testing.T) *model.User {
 // root operator with a browser session and the audit read permission.
 func setupSecurityAuditController(t *testing.T) (string, service.AuthIdentity) {
 	t.Helper()
-	previousOptionMap := common.OptionMap
+	logSettings := operation_setting.GetLogSetting()
 	common.OptionMapRWMutex.Lock()
+	previousOptionMap := common.OptionMap
+	previousRetention := logSettings.AuditRetentionDays
 	common.OptionMap = make(map[string]string)
+	logSettings.AuditRetentionDays = 0
 	common.OptionMapRWMutex.Unlock()
 	t.Cleanup(func() {
 		common.OptionMapRWMutex.Lock()
 		common.OptionMap = previousOptionMap
+		logSettings.AuditRetentionDays = previousRetention
 		common.OptionMapRWMutex.Unlock()
 	})
 	user := setupSecurityAuditOperator(t)
@@ -532,6 +537,46 @@ func TestSecurityAuditExportRequiresDurableActorEvidence(t *testing.T) {
 			require.NoError(t, err)
 			for _, secret := range []string{browserJWT, proof, securityAuditProofPassword} {
 				assert.NotContains(t, string(encoded), secret)
+			}
+		})
+	}
+}
+
+func TestSecurityAuditProtectedActionsRejectInvalidProofs(t *testing.T) {
+	for _, action := range []struct {
+		name, method, path, body string
+		operation               service.VerificationOperation
+	}{
+		{"clear", http.MethodPost, "/api/security-audit/clear", "", service.VerificationOperation{Scope: service.VerificationScopeAuditClear}},
+		{"export", http.MethodPost, "/api/security-audit/export", `{"format":"json"}`, service.VerificationOperation{Scope: service.VerificationScopeAuditExport}},
+		{"retention", http.MethodPut, "/api/security-audit/settings/retention", `{"retention_days":30}`, service.VerificationOperation{Scope: service.VerificationScopeAuditRetention, Context: []byte(`{"retention_days":30}`)}},
+	} {
+		t.Run(action.name, func(t *testing.T) {
+			browserJWT, identity := setupSecurityAuditController(t)
+			seedSecurityAuditRows(t)
+			router := newSecurityAuditRouter()
+			_, otherJWT := createAccessTokenTestSession(t, identity.UserID, "other-security-audit-session")
+			for _, failure := range []string{"other session", "expired"} {
+				proof := securityAuditReportProof(t, router, browserJWT, action.operation)
+				credential, wantCode := otherJWT, "SECURITY_PROOF_INVALID"
+				if failure == "expired" {
+					credential, wantCode = browserJWT, "SECURITY_PROOF_EXPIRED"
+					require.NoError(t, model.DB.Model(&model.AuthFlow{}).
+						Where("purpose = ?", model.AuthFlowPurposeSecurityProof).Update("expires_at", time.Now().Add(-time.Minute)).Error)
+				}
+				response := securityAuditCall(router, action.method, action.path, credential, proof, action.body)
+				assert.Equal(t, http.StatusForbidden, response.Code, failure+": "+response.Body.String())
+				assert.Equal(t, wantCode, errorCodeOf(t, response), failure)
+				assert.Empty(t, response.Header().Get("Content-Disposition"), "a rejected proof exposes no export")
+				var survivors, mutations int64
+				require.NoError(t, model.LOG_DB.Model(&model.AuditLog{}).Where("event_id LIKE 'api-evt-%'").Count(&survivors).Error)
+				assert.EqualValues(t, 6, survivors)
+				require.NoError(t, model.DB.Model(&model.Option{}).
+					Where(&model.Option{Key: operation_setting.AuditRetentionDaysOptionKey}).Count(&mutations).Error)
+				assert.Zero(t, mutations, "a rejected proof cannot persist retention")
+				require.NoError(t, model.DB.Model(&model.AuditEventOutbox{}).
+					Where("action = ?", model.SecurityAuditActionExport).Count(&mutations).Error)
+				assert.Zero(t, mutations, "a rejected proof cannot prepare an export")
 			}
 		})
 	}
