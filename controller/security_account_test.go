@@ -10,6 +10,7 @@ import (
 	"encoding/base64"
 	"encoding/pem"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -37,6 +38,283 @@ import (
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 )
+
+// Literal scopes keep the tests-only revision buildable before restore exists.
+func TestAdminUserRestorePreservesHistoryAndRevokesOldCredentials(t *testing.T) {
+	for _, sharedLogDB := range []bool{false, true} {
+		name := "independent_log_database"
+		if sharedLogDB {
+			name = "shared_log_database"
+		}
+		t.Run(name, func(t *testing.T) {
+			operator, identity, target := setupAdminUserTest(t)
+			if sharedLogDB {
+				model.LOG_DB = model.DB
+			}
+			require.NoError(t, model.DB.AutoMigrate(&model.Token{}))
+			require.NoError(t, model.LOG_DB.AutoMigrate(&model.Log{}, &model.AuditLog{}))
+			server := miniredis.RunT(t)
+			previousRedis, previousEnabled := common.RDB, common.RedisEnabled
+			client := redis.NewClient(&redis.Options{Addr: server.Addr()})
+			common.RDB, common.RedisEnabled = client, true
+			t.Cleanup(func() {
+				require.NoError(t, client.Close())
+				common.RDB, common.RedisEnabled = previousRedis, previousEnabled
+			})
+			legacy := "r54-restore-legacy"
+			require.NoError(t, model.DB.Model(target).Updates(map[string]any{"access_token": legacy, "display_name": "Retained profile", "remark": "Retained remark"}).Error)
+			apiToken := &model.Token{UserId: target.Id, Key: "r54RestoreApiKey", Status: common.TokenStatusEnabled, ExpiredTime: -1, UnlimitedQuota: true}
+			require.NoError(t, apiToken.Insert())
+			pat, grant := createScopedAccessToken(t, target.Id, 0, "profile:read")
+			oldSession, err := service.CreateLoginSession(target.Id, "password", "127.0.0.1", "restore-old")
+			require.NoError(t, err)
+			rootToken, _, err := service.IssueAccessToken(identity)
+			require.NoError(t, err)
+			router := newAdminUserRestoreTestRouter()
+			credentials := []struct{ path, token string }{
+				{"/api/user/self", oldSession.AccessToken}, {"/api/user/self", pat}, {"/api/user/self", legacy},
+				{"/v1/models", apiToken.Key}, {"/api/usage/token", apiToken.Key},
+			}
+			for _, credential := range credentials {
+				response := accessTokenRequest(router, http.MethodGet, credential.path, credential.token, "", "")
+				require.Less(t, response.Code, http.StatusBadRequest, response.Body.String())
+			}
+			var original model.User
+			require.NoError(t, model.DB.First(&original, target.Id).Error)
+			history := &model.Log{UserId: target.Id, Type: model.LogTypeSystem, Content: "Retained account history"}
+			require.NoError(t, model.LOG_DB.Create(history).Error)
+			require.NoError(t, model.LOG_DB.First(history, history.Id).Error)
+			revoked, err := model.DeleteUserById(target.Id)
+			require.NoError(t, err)
+			assert.EqualValues(t, 1, revoked)
+			var deleted model.User
+			require.NoError(t, model.DB.Unscoped().First(&deleted, target.Id).Error)
+			require.True(t, deleted.DeletedAt.Valid)
+			assert.Equal(t, original.AuthVersion+1, deleted.AuthVersion)
+
+			proofRequest := fmt.Sprintf(`{"scope":"admin.user.restore","method":"password","password":"enrollment-password","context":{"user_id":%d}}`, target.Id)
+			response := accessTokenRequest(router, http.MethodPost, "/api/verify", rootToken, "", proofRequest)
+			verified := decodeSecurityEnrollmentResponse(t, response)
+			require.True(t, verified.Success, response.Body.String())
+			var proof service.SecurityProof
+			require.NoError(t, common.Unmarshal(verified.Data, &proof))
+			require.NotEmpty(t, proof.ProofToken)
+			body := fmt.Sprintf(`{"id":%d,"action":"restore"}`, target.Id)
+			response = accessTokenRequest(router, http.MethodPost, "/api/user/manage", rootToken, proof.ProofToken, body)
+			require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+			require.True(t, decodeSecurityEnrollmentResponse(t, response).Success, response.Body.String())
+			assert.Contains(t, response.Header().Get("Cache-Control"), "no-store")
+			var restored model.User
+			require.NoError(t, model.DB.First(&restored, target.Id).Error)
+			expected := original
+			expected.AuthVersion = original.AuthVersion + 2
+			expected.AccessToken, expected.AccessTokenCreatedAt = nil, nil
+			assert.Equal(t, expected, restored, "only deletion and credential state changes")
+			var retained model.Log
+			require.NoError(t, model.LOG_DB.First(&retained, history.Id).Error)
+			assert.Equal(t, *history, retained)
+			var token model.Token
+			require.NoError(t, model.DB.First(&token, apiToken.Id).Error)
+			assert.Equal(t, common.TokenStatusDisabled, token.Status)
+			assert.Equal(t, apiToken.Key, token.Key)
+			_, err = model.GetUserAccessToken(target.Id, grant.Id)
+			assert.ErrorIs(t, err, model.ErrAccessTokenNotFound)
+			for _, credential := range credentials {
+				response = accessTokenRequest(router, http.MethodGet, credential.path, credential.token, "", "")
+				assert.GreaterOrEqual(t, response.Code, http.StatusBadRequest, response.Body.String())
+			}
+			_, _, err = service.RefreshLoginSession(oldSession.RefreshToken, oldSession.Session.SID, "127.0.0.1", "restore-old")
+			assert.Error(t, err)
+			legacyUser, err := model.ValidateAccessToken(legacy)
+			require.NoError(t, err)
+			assert.Nil(t, legacyUser)
+			var event model.AuditEventOutbox
+			require.NoError(t, model.DB.Where("action = ? AND actor_user_id = ?", "user.restore", operator.Id).First(&event).Error)
+			assert.True(t, event.Success)
+			assert.Equal(t, common.RoleRootUser, event.ActorRole)
+			assert.Zero(t, event.DeliveredAt)
+			var params map[string]any
+			require.NoError(t, common.UnmarshalJsonStr(event.ParamsJson, &params))
+			assert.EqualValues(t, target.Id, params["target_user_id"])
+			assert.Equal(t, "password", params["verification_method"])
+			drainControllerAuditOutbox(t)
+			var audit model.AuditLog
+			require.NoError(t, model.LOG_DB.Where("event_id = ?", event.EventId).First(&audit).Error)
+			assert.Equal(t, operator.Id, audit.UserId)
+			assert.Equal(t, common.RoleRootUser, audit.ActorRole)
+			assert.True(t, audit.Success)
+			require.NotNil(t, audit.Other.Op)
+			targetID, err := common.Marshal(audit.Other.Op.Params["target_user_id"])
+			require.NoError(t, err)
+			assert.JSONEq(t, fmt.Sprint(target.Id), string(targetID))
+			encoded, err := common.Marshal([]any{event, audit})
+			require.NoError(t, err)
+			for _, secret := range []string{proof.ProofToken, legacy, apiToken.Key, pat, oldSession.AccessToken, oldSession.RefreshToken, original.Password, "enrollment-password"} {
+				assert.NotContains(t, string(encoded), secret)
+			}
+			response = accessTokenRequest(router, http.MethodPost, "/api/user/manage", rootToken, proof.ProofToken, body)
+			assert.Equal(t, http.StatusForbidden, response.Code)
+			assert.Equal(t, "SECURITY_PROOF_CONSUMED", decodeSecurityEnrollmentResponse(t, response).Code)
+			previousPolicy := common.LoginVerificationRequiredEnabled
+			common.LoginVerificationRequiredEnabled = false
+			t.Cleanup(func() { common.LoginVerificationRequiredEnabled = previousPolicy })
+			response = accessTokenRequest(router, http.MethodPost, "/api/user/login", "", "", fmt.Sprintf(`{"username":%q,"password":"managed-password"}`, target.Username))
+			login := decodeSecurityEnrollmentResponse(t, response)
+			require.True(t, login.Success, response.Body.String())
+			var session struct {
+				AccessToken string `json:"access_token"`
+			}
+			require.NoError(t, common.Unmarshal(login.Data, &session))
+			require.NotEmpty(t, session.AccessToken)
+			response = accessTokenRequest(router, http.MethodGet, "/api/user/self", session.AccessToken, "", "")
+			assert.Equal(t, http.StatusOK, response.Code, response.Body.String())
+		})
+	}
+}
+
+func newAdminUserRestoreTestRouter() *gin.Engine {
+	router := newAccessTokenTestRouter()
+	router.POST("/api/user/manage", middleware.AdminAuth(), ManageUser)
+	router.POST("/api/user/login", Login)
+	router.GET("/v1/models", middleware.TokenAuth(), func(c *gin.Context) { c.Status(http.StatusNoContent) })
+	router.GET("/api/usage/token", middleware.TokenAuthReadOnly(), func(c *gin.Context) { c.Status(http.StatusNoContent) })
+	return router
+}
+
+
+func TestAdminUserRestoreRejectsInvalidAuthorizationAndTargets(t *testing.T) {
+	for _, scenario := range []string{"common_user", "administrator", "missing_proof", "wrong_target", "wrong_scope", "expired_proof", "consumed_proof", "active_target", "missing_target", "self", "root_target", "PAT", "legacy_bearer"} {
+		t.Run(scenario, func(t *testing.T) {
+			operator, identity, target := setupAdminUserTest(t)
+			require.NoError(t, model.DB.AutoMigrate(&model.Token{}))
+			rootToken, _, err := service.IssueAccessToken(identity)
+			require.NoError(t, err)
+			if scenario != "active_target" {
+				_, err = model.DeleteUserById(target.Id)
+				require.NoError(t, err)
+			}
+			operation := service.VerificationOperation{Scope: "admin.user.restore", Context: []byte(fmt.Sprintf(`{"user_id":%d}`, target.Id))}
+			proof := ""
+			if scenario != "missing_proof" && scenario != "common_user" && scenario != "administrator" {
+				if scenario == "wrong_target" {
+					operation.Context = []byte(`{"user_id":999999}`)
+				}
+				if scenario == "wrong_scope" {
+					operation.Scope = service.VerificationScopeAdminUserDelete
+				}
+				proof = issueSecurityEnrollmentProof(t, identity, operation, service.VerificationMethodPassword)
+			}
+			id := target.Id
+			switch scenario {
+			case "common_user", "administrator":
+				role := common.RoleCommonUser
+				if scenario == "administrator" {
+					role = common.RoleAdminUser
+				}
+				require.NoError(t, model.DB.Model(operator).Update("role", role).Error)
+				require.NoError(t, model.PublishUserAuthCache(operator.Id))
+			case "expired_proof":
+				require.NoError(t, model.DB.Model(&model.AuthFlow{}).Where("purpose = ?", model.AuthFlowPurposeSecurityProof).Update("expires_at", time.Now().Add(-time.Minute)).Error)
+			case "consumed_proof":
+				_, err = service.ConsumeOperationProof(proof, identity, operation)
+				require.NoError(t, err)
+			case "missing_target":
+				id = 999999
+				proof = issueSecurityEnrollmentProof(t, identity, service.VerificationOperation{Scope: "admin.user.restore", Context: []byte(`{"user_id":999999}`)}, service.VerificationMethodPassword)
+			case "self":
+				id = operator.Id
+				proof = issueSecurityEnrollmentProof(t, identity, service.VerificationOperation{Scope: "admin.user.restore", Context: []byte(fmt.Sprintf(`{"user_id":%d}`, id))}, service.VerificationMethodPassword)
+			case "root_target":
+				require.NoError(t, model.DB.Unscoped().Model(&model.User{}).Where("id = ?", target.Id).Update("role", common.RoleRootUser).Error)
+			case "PAT":
+				rootToken, _ = createScopedAccessToken(t, operator.Id, 0, "user:write")
+			case "legacy_bearer":
+				rootToken = "r54-root-legacy"
+				require.NoError(t, model.DB.Model(operator).Update("access_token", rootToken).Error)
+			}
+			var before model.User
+			require.NoError(t, model.DB.Unscoped().First(&before, target.Id).Error)
+			response := accessTokenRequest(newAdminUserRestoreTestRouter(), http.MethodPost, "/api/user/manage", rootToken, proof, fmt.Sprintf(`{"id":%d,"action":"restore"}`, id))
+			assert.False(t, decodeSecurityEnrollmentResponse(t, response).Success, response.Body.String())
+			if scenario != "active_target" && scenario != "missing_target" {
+				assert.GreaterOrEqual(t, response.Code, http.StatusBadRequest, response.Body.String())
+			}
+			if scenario == "common_user" || scenario == "administrator" {
+				assert.NotContains(t, response.Body.String(), target.Username)
+			}
+			var after model.User
+			require.NoError(t, model.DB.Unscoped().First(&after, target.Id).Error)
+			assert.Equal(t, before, after)
+			var successful int64
+			require.NoError(t, model.DB.Model(&model.AuditEventOutbox{}).Where("action = ? AND success = ?", "user.restore", true).Count(&successful).Error)
+			assert.Zero(t, successful)
+		})
+	}
+}
+
+func TestAdminUserRestoreRollsBackUserCredentialsAndOutbox(t *testing.T) {
+	for _, stage := range []string{"user", "api_token", "PAT", "session", "outbox"} {
+		t.Run(stage, func(t *testing.T) {
+			operator, identity, target := setupAdminUserTest(t)
+			require.NoError(t, model.DB.AutoMigrate(&model.Token{}))
+			legacy := "r54-rollback-legacy"
+			require.NoError(t, model.DB.Model(target).Update("access_token", legacy).Error)
+			apiToken := &model.Token{UserId: target.Id, Key: "r54RollbackApiKey", Status: common.TokenStatusEnabled, ExpiredTime: -1, UnlimitedQuota: true}
+			require.NoError(t, apiToken.Insert())
+			_, grant := createScopedAccessToken(t, target.Id, 0, "profile:read")
+			bundle, err := service.CreateLoginSession(target.Id, "password", "127.0.0.1", "rollback")
+			require.NoError(t, err)
+			// Historical deletion with retained live credentials: restore cannot
+			// rely on a previous revocation having completed.
+			require.NoError(t, model.DB.Model(target).Update("deleted_at", time.Now()).Error)
+			var before model.User
+			require.NoError(t, model.DB.Unscoped().First(&before, target.Id).Error)
+			var sessionBefore model.UserSession
+			require.NoError(t, model.DB.First(&sessionBefore, "sid = ?", bundle.Session.SID).Error)
+			operation := service.VerificationOperation{Scope: "admin.user.restore", Context: []byte(fmt.Sprintf(`{"user_id":%d}`, target.Id))}
+			proof := issueSecurityEnrollmentProof(t, identity, operation, service.VerificationMethodPassword)
+			const callback = "r54:restore-write-failure"
+			injected := false
+			fail := func(tx *gorm.DB) {
+				table := map[string]string{"user": "users", "api_token": "tokens", "PAT": "user_access_tokens", "session": "user_sessions", "outbox": "audit_event_outbox"}[stage]
+				if tx.Statement.Table == table {
+					injected = true
+					tx.AddError(errors.New("private synthetic restore failure"))
+				}
+			}
+			require.NoError(t, model.DB.Callback().Update().Before("gorm:update").Register(callback, fail))
+			require.NoError(t, model.DB.Callback().Delete().Before("gorm:delete").Register(callback, fail))
+			require.NoError(t, model.DB.Callback().Create().Before("gorm:create").Register(callback, fail))
+			t.Cleanup(func() {
+				require.NoError(t, model.DB.Callback().Update().Remove(callback))
+				require.NoError(t, model.DB.Callback().Delete().Remove(callback))
+				require.NoError(t, model.DB.Callback().Create().Remove(callback))
+			})
+			rootToken, _, err := service.IssueAccessToken(identity)
+			require.NoError(t, err)
+			response := accessTokenRequest(newAdminUserRestoreTestRouter(), http.MethodPost, "/api/user/manage", rootToken, proof, fmt.Sprintf(`{"id":%d,"action":"restore"}`, target.Id))
+			require.True(t, injected, "restore must reach the injected %s failure", stage)
+			assert.False(t, decodeSecurityEnrollmentResponse(t, response).Success)
+			assert.NotContains(t, response.Body.String(), "private synthetic")
+			var after model.User
+			require.NoError(t, model.DB.Unscoped().First(&after, target.Id).Error)
+			assert.Equal(t, before, after)
+			var token model.Token
+			require.NoError(t, model.DB.First(&token, apiToken.Id).Error)
+			assert.Equal(t, common.TokenStatusEnabled, token.Status)
+			_, err = model.GetUserAccessToken(target.Id, grant.Id)
+			assert.NoError(t, err)
+			var sessionAfter model.UserSession
+			require.NoError(t, model.DB.First(&sessionAfter, "sid = ?", bundle.Session.SID).Error)
+			assert.Equal(t, sessionBefore, sessionAfter)
+			var successful int64
+			require.NoError(t, model.DB.Model(&model.AuditEventOutbox{}).Where("action = ? AND actor_user_id = ? AND success = ?", "user.restore", operator.Id, true).Count(&successful).Error)
+			assert.Zero(t, successful)
+			_, err = service.ConsumeOperationProof(proof, identity, operation)
+			assert.ErrorIs(t, err, service.ErrProofConsumed, "a failed transaction never restores a spent proof")
+		})
+	}
+}
 
 func TestSecurityAccountDeletionRequiresScopedProof(t *testing.T) {
 	for _, scenario := range []string{"missing", "wrong scope", "expired", "consumed", "other session", "other account", "password disabled", "factor added"} {
