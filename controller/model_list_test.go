@@ -8,11 +8,13 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/internal/testutil"
 	"github.com/QuantumNous/new-api/model"
+	perfmetrics "github.com/QuantumNous/new-api/pkg/perf_metrics"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting"
@@ -189,6 +191,114 @@ func pricingByModelName(pricings []model.Pricing) map[string]model.Pricing {
 		byName[pricing.ModelName] = pricing
 	}
 	return byName
+}
+
+func modelSquareData[T any](t *testing.T, handler gin.HandlerFunc, path, userGroup string) T {
+	t.Helper()
+	recorder := httptest.NewRecorder()
+	ctx, _ := gin.CreateTestContext(recorder)
+	ctx.Request = httptest.NewRequest(http.MethodGet, path, nil)
+	if userGroup != "" {
+		common.SetContextKey(ctx, constant.ContextKeyUserGroup, userGroup)
+	}
+	handler(ctx)
+	require.Equal(t, http.StatusOK, recorder.Code)
+	var response struct {
+		Success bool `json:"success"`
+		Data    T    `json:"data"`
+	}
+	require.NoError(t, common.Unmarshal(recorder.Body.Bytes(), &response))
+	require.True(t, response.Success, recorder.Body.String())
+	return response.Data
+}
+
+func TestModelSquareGroupVisibility(t *testing.T) {
+	originalGroups := setting.UserUsableGroups2JSONString()
+	originalRatios := ratio_setting.GroupRatio2JSONString()
+	originalLevels := setting.GroupLevels2JSONString()
+	special := ratio_setting.GetGroupRatioSetting().GroupSpecialUsableGroup
+	originalSpecial := special.ReadAll()
+	t.Cleanup(func() {
+		require.NoError(t, setting.UpdateUserUsableGroupsByJSONString(originalGroups))
+		require.NoError(t, ratio_setting.UpdateGroupRatioByJSONString(originalRatios))
+		require.NoError(t, setting.UpdateGroupLevelsByJSONString(originalLevels))
+		special.Clear()
+		special.AddAll(originalSpecial)
+	})
+	require.NoError(t, setting.UpdateGroupLevelsByJSONString(`{}`))
+	special.Clear()
+	for _, dialect := range []struct{ kind, env string }{{"sqlite", ""}, {"mysql", "TEST_MYSQL_DSN"}, {"postgres", "TEST_POSTGRES_DSN"}} {
+		t.Run(dialect.kind, func(t *testing.T) {
+			if dialect.env != "" && os.Getenv(dialect.env) == "" {
+				t.Skip("set " + dialect.env + " to run this database")
+			}
+			db := modelManagementDB(t, dialect.kind, os.Getenv(dialect.env))
+			require.NoError(t, setting.UpdateUserUsableGroupsByJSONString(`{"default":"Public"}`))
+			require.NoError(t, ratio_setting.UpdateGroupRatioByJSONString(`{"default":1,"internal":2}`))
+			channel := &model.Channel{Type: constant.ChannelTypeOpenAI, Name: "group-visibility", Key: "fixture", Group: "default,internal,all", Models: "shared,private-only,wildcard", Status: common.ChannelStatusEnabled}
+			require.NoError(t, channel.Insert())
+			require.NoError(t, db.Where("channel_id = ?", channel.Id).Delete(&model.Ability{}).Error)
+			require.NoError(t, db.Create(&[]model.Ability{
+				{Model: "shared", Group: "default", ChannelId: channel.Id, Enabled: true},
+				{Model: "shared", Group: "internal", ChannelId: channel.Id, Enabled: true},
+				{Model: "private-only", Group: "internal", ChannelId: channel.Id, Enabled: true},
+				{Model: "wildcard", Group: "all", ChannelId: channel.Id, Enabled: true},
+				{Model: "wildcard", Group: "internal", ChannelId: channel.Id, Enabled: true},
+			}).Error)
+			model.InvalidatePricingCache()
+			t.Cleanup(model.InvalidatePricingCache)
+			guest := pricingByModelName(modelSquareData[[]model.Pricing](t, GetPricing, "/api/pricing", ""))
+			assert.Equal(t, []string{"default"}, guest["shared"].EnableGroup)
+			assert.Equal(t, []string{"all"}, guest["wildcard"].EnableGroup)
+			assert.NotContains(t, guest, "private-only")
+			member := pricingByModelName(modelSquareData[[]model.Pricing](t, GetPricing, "/api/pricing", "internal"))
+			assert.ElementsMatch(t, []string{"default", "internal"}, member["shared"].EnableGroup)
+			assert.Equal(t, []string{"internal"}, member["private-only"].EnableGroup)
+			guestAgain := pricingByModelName(modelSquareData[[]model.Pricing](t, GetPricing, "/api/pricing", ""))
+			assert.Equal(t, guest["shared"].EnableGroup, guestAgain["shared"].EnableGroup, "viewer filtering must not mutate the shared pricing cache")
+
+			require.NoError(t, db.AutoMigrate(&model.PerfMetric{}))
+			ts := time.Now().Add(-time.Hour).Unix()
+			require.NoError(t, db.Create(&[]model.PerfMetric{
+				{ModelName: "shared", Group: "default", BucketTs: ts, RequestCount: 1, SuccessCount: 1},
+				{ModelName: "shared", Group: "internal", BucketTs: ts, RequestCount: 1},
+				{ModelName: "private-only", Group: "internal", BucketTs: ts, RequestCount: 1},
+			}).Error)
+			const detailPath = "/api/perf-metrics?model=shared"
+			const summaryPath = "/api/perf-metrics/summary?recent_model=private-only"
+			detail := modelSquareData[perfmetrics.QueryResult](t, GetPerfMetrics, detailPath, "")
+			require.Len(t, detail.Groups, 1)
+			assert.Equal(t, "default", detail.Groups[0].Group)
+			denied := modelSquareData[perfmetrics.QueryResult](t, GetPerfMetrics, detailPath+"&group=internal", "")
+			assert.Empty(t, denied.Groups)
+			summary := modelSquareData[perfmetrics.SummaryAllResult](t, GetPerfMetricsSummary, summaryPath, "")
+			require.Len(t, summary.Models, 1)
+			assert.Equal(t, "shared", summary.Models[0].ModelName)
+			assert.Equal(t, 100.0, summary.Models[0].SuccessRate)
+			assert.NotContains(t, summary.RecentSuccessSeries, "private-only")
+			allowed := modelSquareData[perfmetrics.QueryResult](t, GetPerfMetrics, detailPath+"&group=internal", "internal")
+			require.Len(t, allowed.Groups, 1)
+			assert.Equal(t, "internal", allowed.Groups[0].Group)
+			require.NoError(t, setting.UpdateUserUsableGroupsByJSONString(`{}`))
+			assert.Empty(t, modelSquareData[[]model.Pricing](t, GetPricing, "/api/pricing", ""))
+			assert.Empty(t, modelSquareData[perfmetrics.QueryResult](t, GetPerfMetrics, detailPath, "").Groups)
+			assert.Empty(t, modelSquareData[perfmetrics.SummaryAllResult](t, GetPerfMetricsSummary, summaryPath, "").Models)
+		})
+	}
+}
+
+func TestPublicUserGroupsSkipsAnonymousLookup(t *testing.T) {
+	db := setupModelListControllerTestDB(t)
+	userQueries := 0
+	const callback = "test:public-groups-user-lookup"
+	require.NoError(t, db.Callback().Query().Before("gorm:query").Register(callback, func(tx *gorm.DB) {
+		if tx.Statement.Table == "users" {
+			userQueries++
+		}
+	}))
+	t.Cleanup(func() { assert.NoError(t, db.Callback().Query().Remove(callback)) })
+	modelSquareData[map[string]any](t, GetUserGroups, "/api/user/groups", "")
+	assert.Zero(t, userQueries, "anonymous groups must not query a nonexistent user zero")
 }
 
 func decodeUserModelsResponse(t *testing.T, recorder *httptest.ResponseRecorder) []string {
