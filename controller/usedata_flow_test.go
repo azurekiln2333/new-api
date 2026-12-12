@@ -5,12 +5,14 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/internal/testutil"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/gin-gonic/gin"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 )
@@ -282,4 +284,41 @@ func TestRankingsReturnsCoverageBesideNumericData(t *testing.T) {
 	require.True(t, payload.Coverage.LegacyBaselineIncluded)
 	require.Greater(t, payload.Coverage.EndTimestamp, payload.Coverage.StartTimestamp)
 	require.Equal(t, payload.Coverage.StartTimestamp-1, payload.PreviousCoverage.EndTimestamp)
+}
+
+func TestRankingAndModelUsageEndpointsShareCalendarWindow(t *testing.T) {
+	setupFlowControllerTestDB(t)
+	location, err := time.LoadLocation("Asia/Kathmandu")
+	require.NoError(t, err)
+	oldLocal := time.Local
+	time.Local = location
+	t.Cleanup(func() { time.Local = oldLocal })
+
+	rankRecorder := httptest.NewRecorder()
+	rankContext, _ := gin.CreateTestContext(rankRecorder)
+	rankContext.Request = httptest.NewRequest(http.MethodGet, "/api/rankings?period=calendar_week", nil)
+	GetRankings(rankContext)
+	require.Equal(t, http.StatusOK, rankRecorder.Code)
+	var rankingPayload struct {
+		Coverage model.UsageStatisticsCoverageView `json:"coverage"`
+	}
+	require.NoError(t, common.Unmarshal(rankRecorder.Body.Bytes(), &rankingPayload))
+
+	drawerRecorder := httptest.NewRecorder()
+	drawerContext, _ := gin.CreateTestContext(drawerRecorder)
+	drawerContext.Request = httptest.NewRequest(http.MethodGet, "/api/rankings/model-usage?model=gpt-a&period=calendar_week", nil)
+	GetRankingModelUsage(drawerContext)
+	require.Equal(t, http.StatusOK, drawerRecorder.Code)
+	var drawerPayload struct {
+		Data struct {
+			StartTime int64 `json:"start_time"`
+			EndTime   int64 `json:"end_time"`
+		} `json:"data"`
+	}
+	require.NoError(t, common.Unmarshal(drawerRecorder.Body.Bytes(), &drawerPayload))
+	assert.Equal(t, rankingPayload.Coverage.StartTimestamp, drawerPayload.Data.StartTime)
+	assert.LessOrEqual(t, drawerPayload.Data.EndTime-rankingPayload.Coverage.EndTimestamp, int64(1))
+	assert.Equal(t, time.Monday, time.Unix(drawerPayload.Data.StartTime, 0).In(location).Weekday(), "calendar week begins Monday in site timezone")
+	assert.Zero(t, time.Unix(drawerPayload.Data.StartTime, 0).In(location).Hour())
+	assert.Zero(t, time.Unix(drawerPayload.Data.StartTime, 0).In(location).Minute())
 }

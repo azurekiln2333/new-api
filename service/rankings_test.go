@@ -20,6 +20,111 @@ import (
 	"gorm.io/gorm"
 )
 
+func TestRankingPeriodsResolveCalendarAndRollingWindows(t *testing.T) {
+	location, err := time.LoadLocation("America/New_York")
+	require.NoError(t, err)
+	oldLocal := time.Local
+	time.Local = location
+	t.Cleanup(func() { time.Local = oldLocal })
+
+	tests := []struct {
+		period string
+		now    time.Time
+		start  time.Time
+	}{
+		{
+			period: "calendar_today",
+			now:    time.Date(2025, time.March, 9, 12, 0, 0, 0, location),
+			start:  time.Date(2025, time.March, 9, 0, 0, 0, 0, location),
+		},
+		{
+			period: "calendar_week",
+			now:    time.Date(2025, time.July, 6, 12, 0, 0, 0, location),
+			start:  time.Date(2025, time.June, 30, 0, 0, 0, 0, location),
+		},
+		{
+			period: "calendar_month",
+			now:    time.Date(2024, time.March, 15, 12, 0, 0, 0, location),
+			start:  time.Date(2024, time.March, 1, 0, 0, 0, 0, location),
+		},
+		{
+			period: "calendar_year",
+			now:    time.Date(2024, time.February, 29, 12, 0, 0, 0, location),
+			start:  time.Date(2024, time.January, 1, 0, 0, 0, 0, location),
+		},
+		{
+			period: "calendar_today",
+			now:    time.Date(2024, time.November, 3, 12, 0, 0, 0, location),
+			start:  time.Date(2024, time.November, 3, 0, 0, 0, 0, location),
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.period+"/"+test.now.Format(time.RFC3339), func(t *testing.T) {
+			config, err := rankingConfig(test.period)
+			require.NoError(t, err)
+			start, end := rankingTimeRange(config, test.now)
+			assert.Equal(t, test.start.Unix(), start)
+			assert.Equal(t, test.now.Unix(), end)
+		})
+	}
+
+	// Kathmandu's +05:45 offset must remain an exact calendar boundary rather
+	// than being rounded to a UTC hour.
+	kathmandu, err := time.LoadLocation("Asia/Kathmandu")
+	require.NoError(t, err)
+	time.Local = kathmandu
+	now := time.Date(2025, time.January, 2, 0, 15, 0, 0, kathmandu)
+	config, err := rankingConfig("calendar_today")
+	require.NoError(t, err)
+	start, end := rankingTimeRange(config, now)
+	assert.Equal(t, time.Date(2025, time.January, 2, 0, 0, 0, 0, kathmandu).Unix(), start)
+	assert.Equal(t, now.Unix(), end)
+	assert.NotZero(t, start%3600, "site-local midnight is not rounded to a UTC hour")
+}
+
+func TestRankingLegacyPeriodsAndDefaultsRemainRolling(t *testing.T) {
+	now := time.Date(2026, time.December, 12, 12, 34, 56, 0, time.UTC)
+	for _, test := range []struct {
+		legacy   string
+		canonical string
+		duration time.Duration
+	}{
+		{legacy: "today", canonical: "rolling_24h", duration: 24 * time.Hour},
+		{legacy: "week", canonical: "rolling_7d", duration: 7 * 24 * time.Hour},
+		{legacy: "month", canonical: "rolling_30d", duration: 30 * 24 * time.Hour},
+		{legacy: "year", canonical: "rolling_365d", duration: 365 * 24 * time.Hour},
+	} {
+		t.Run(test.legacy, func(t *testing.T) {
+			legacy, err := rankingConfig(test.legacy)
+			require.NoError(t, err)
+			canonical, err := rankingConfig(test.canonical)
+			require.NoError(t, err)
+			assert.Equal(t, test.canonical, legacy.id)
+			assert.Equal(t, test.duration, canonical.duration)
+			canonicalStart, canonicalEnd := rankingTimeRange(canonical, now)
+			legacyStart, legacyEnd := rankingTimeRange(legacy, now)
+			assert.Equal(t, canonicalStart, legacyStart)
+			assert.Equal(t, canonicalEnd, legacyEnd)
+		})
+	}
+	for _, period := range []string{"", "unknown"} {
+		config, err := rankingConfig(period)
+		if period == "" {
+			require.NoError(t, err)
+			assert.Equal(t, "rolling_7d", config.id)
+			assert.Equal(t, 7*24*time.Hour, config.duration)
+			continue
+		}
+		assert.Error(t, err)
+	}
+	all, err := rankingConfig("all")
+	require.NoError(t, err)
+	assert.False(t, all.hasPrevious)
+	start, end := rankingTimeRange(all, now)
+	assert.Zero(t, start)
+	assert.Equal(t, now.Unix(), end)
+}
+
 // DSNs must point to isolated test databases. Logs use a separate SQLite
 // database so the ranking path cannot accidentally depend on joining logs.
 func TestRankingCacheTokensDatabaseMatrix(t *testing.T) {
