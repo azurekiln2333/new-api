@@ -255,6 +255,26 @@ func SetApiRouter(router *gin.Engine) {
 			optionRoute.GET("/waffo-pancake/subscription-product-options", controller.ListWaffoPancakeSubscriptionProductOptions)
 		}
 
+		accountRoute := apiRouter.Group("/account", middleware.DisableCache(), middleware.RootAuth())
+		{
+			accountRoute.GET("/", controller.ListAccounts)
+			accountRoute.GET("/export", middleware.CriticalRateLimit(), controller.ExportAccounts)
+			accountRoute.GET("/:id", controller.GetAccount)
+			accountWriteRoute := accountRoute.Group("", middleware.CriticalRateLimit(), middleware.UserCriticalRateLimit("upstream-accounts"))
+			accountWriteRoute.POST("/", controller.CreateAccount)
+			accountWriteRoute.PUT("/:id", controller.UpdateAccount)
+			accountWriteRoute.DELETE("/:id", controller.DeleteAccount)
+			accountWriteRoute.POST("/import", controller.ImportAccounts)
+			accountWriteRoute.POST("/import/credentials", controller.ImportAccountCredentials)
+			accountWriteRoute.GET("/export/credentials", controller.ExportAccountCredentials)
+			accountWriteRoute.POST("/batch/delete", controller.BatchDeleteAccounts)
+			accountWriteRoute.POST("/batch/clear-error", controller.BatchClearAccountErrors)
+			accountWriteRoute.POST("/batch/update-credentials", controller.BatchUpdateAccountCredentials)
+			accountWriteRoute.POST("/batch/refresh-usage", controller.BatchRefreshAccountUsage)
+			accountWriteRoute.POST("/:id/usage", controller.RefreshAccountUsage)
+			accountWriteRoute.POST("/:id/test", controller.TestAccount)
+		}
+
 		// Custom OAuth provider management (root only)
 		customOAuthRoute := apiRouter.Group("/custom-oauth-provider")
 		customOAuthRoute.Use(middleware.RootAuth())
@@ -275,6 +295,19 @@ func SetApiRouter(router *gin.Engine) {
 			performanceRoute.POST("/gc", controller.ForceGC)
 			performanceRoute.GET("/logs", controller.GetLogFiles)
 			performanceRoute.DELETE("/logs", controller.CleanupLogFiles)
+		}
+		// CPU/allocation sampling for the long-context diagnosis. Off unless
+		// ENABLE_PPROF_DIAGNOSTICS=true, root-only, one job at a time. NoStore runs
+		// before RootAuth so even a rejection (401/403) is uncacheable; profile
+		// data describes the process and must never be replayed from a shared
+		// cache. It is a separate group so no other /performance route changes.
+		profileRoute := apiRouter.Group("/performance/profile", middleware.DisableCache(), middleware.RootAuth())
+		{
+			profileRoute.GET("", controller.GetProfileDiagnostics)
+			profileRoute.POST("", controller.StartProfileDiagnostics)
+			profileRoute.POST("/cancel", controller.CancelProfileDiagnostics)
+			profileRoute.GET("/:id/download", controller.DownloadProfileDiagnostics)
+			profileRoute.DELETE("/:id", controller.DeleteProfileDiagnostics)
 		}
 		ratioSyncRoute := apiRouter.Group("/ratio_sync")
 		ratioSyncRoute.Use(middleware.RootAuth())

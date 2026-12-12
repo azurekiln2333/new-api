@@ -1,12 +1,31 @@
 export type JSONValue = null | boolean | number | string | readonly JSONValue[] | {readonly [key: string]: JSONValue};
 /** json-clone@1, submit-sse-delta@1 and duration-auto@1 are accepted for earlier hosts; new plugins need none of them. */
-export type HostCapability = "json-clone@1" | "submit-sse-delta@1" | "json-order@1" | "duration-auto@1";
+export type HostCapability = "json-clone@1" | "submit-sse-delta@1" | "json-order@1" | "duration-auto@1" | "site-model-review@1";
 /** Kinds of upstream a driver can address: the vendor API itself, or another New API gateway with the same plugin installed. */
 export type UpstreamKind = "vendor" | "new_api";
 /** Host-injected on every driver hook context. With "new_api" the driver uses its own native-route prefix and the host already set Bearer credentials. */
 export interface UpstreamContext {kind: UpstreamKind}
 export type MutableJSON<T> = T extends readonly (infer Item)[] ? MutableJSON<Item>[] : T extends object ? {-readonly [Key in keyof T]: MutableJSON<T[Key]>} : T;
+/** A draft review credential is host-owned; no raw response or key enters JS. */
+export interface ReviewModelRequest {
+  endpoint: "/v1/chat/completions";
+  model: string;
+  systemPrompt: string;
+  text: string;
+  maxTokens: 32;
+  temperature: 0;
+  /** Whole milliseconds from 1000 through 15000. */
+  timeoutMs: number;
+}
+export type ReviewCategory = "malware" | "exploitation" | "intrusion" | "credential_theft" | "ddos" | "jailbreak" | "other_cyber_abuse";
+export type ReviewFailure = "timeout" | "transport" | "http" | "quota" | "invalid_request" | "too_long" | "invalid_verdict" | "rate_limited" | "dry_run" | "unavailable";
+export type ReviewModelResult =
+  | {verdict: "allowed"; category: "none"; failure: ""}
+  | {verdict: "violates"; category: ReviewCategory; failure: ""}
+  | {verdict: ""; category: ""; failure: ReviewFailure};
 export interface HostUtils {
+  /** new-api only, ingress/egress only: separately billed site-token review. Optional; probe site-model-review@1. Text <=128 KiB UTF-8, policy <=16 KiB, model <=128 bytes; fixed maxTokens=32 and temperature=0. No key/header/URL argument. Strict verdict JSON only, returned as fixed metadata. Dry runs return dry_run without dispatch or charge. */
+  reviewModel?(request: ReviewModelRequest): ReviewModelResult;
   hasCapability(name: string): boolean;
   /** Independent native JS containers; at most 1 MiB encoded JSON, depth 32 and 32,768 nodes. */
   json: {clone<T extends JSONValue>(value: T): MutableJSON<T>};

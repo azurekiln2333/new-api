@@ -422,6 +422,13 @@ func ClaudeErrorWrapperLocal(err error, code string, statusCode int) *dto.Claude
 }
 
 func RelayErrorHandler(ctx context.Context, resp *http.Response, showBodyWhenFail bool) (newApiErr *types.NewAPIError) {
+	if common.IsSiteReview(ctx) {
+		if resp.Body != nil {
+			_ = resp.Body.Close()
+		}
+		return types.NewErrorWithStatusCode(errors.New("site model review upstream request failed"), types.ErrorCodeBadResponseStatusCode, resp.StatusCode,
+			types.ErrOptionWithSkipRetry(), types.ErrOptionWithUpstreamStatusCode(resp.StatusCode))
+	}
 	newApiErr = types.InitOpenAIError(types.ErrorCodeBadResponseStatusCode, resp.StatusCode)
 	defer func() {
 		if newApiErr != nil {

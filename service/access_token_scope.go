@@ -226,29 +226,30 @@ func AccessTokenScopeGranted(scopes []string, scope string) bool {
 // scope a PAT needs to obtain its proof. An empty value means PATs can never
 // obtain it; scopes missing from this table are denied too.
 var accessTokenVerificationScopes = map[string]string{
-	VerificationScopeCPASettings:           "",
-	VerificationScopeCPAProbe:              "",
-	VerificationScopeChannelKeyRead:        AccessTokenScopeOf(authz.ChannelSecretView),
-	VerificationScopeAdminUserCreate:       "user:write",
-	VerificationScopeAdminUserUpdate:       "user:write",
-	VerificationScopeAdminUserDelete:       "user:write",
-	VerificationScopeAdminUserManage:       "user:write",
-	VerificationScopeAdminUserPasskeyReset: "user:write",
-	VerificationScopeAdminUserTwoFADisable: "user:write",
-	VerificationScopeAdminUserBindingClear: "user:write",
-	VerificationScopePasskeyRegister:       "account_security:write",
-	VerificationScopePasskeyDelete:         "account_security:write",
-	VerificationScopeTwoFASetup:            "account_security:write",
-	VerificationScopeTwoFADisable:          "account_security:write",
-	VerificationScopeTwoFABackupCodes:      "account_security:write",
-	VerificationScopePasswordSet:           "account_security:write",
-	VerificationScopePasswordChange:        "account_security:write",
-	VerificationScopeAccountBind:           "account_security:write",
-	VerificationScopeAccountUnbind:         "account_security:write",
-	VerificationScopeAccountDelete:         "account_security:write",
-	VerificationScopeAccessTokenGenerate:   "",
-	VerificationScopeAccessTokenUpdate:     "",
-	VerificationScopeAccessTokenRevoke:     "",
+	VerificationScopeRequestPluginReviewUpdate: "plugin:write",
+	VerificationScopeCPASettings:               "",
+	VerificationScopeCPAProbe:                  "",
+	VerificationScopeChannelKeyRead:            AccessTokenScopeOf(authz.ChannelSecretView),
+	VerificationScopeAdminUserCreate:           "user:write",
+	VerificationScopeAdminUserUpdate:           "user:write",
+	VerificationScopeAdminUserDelete:           "user:write",
+	VerificationScopeAdminUserManage:           "user:write",
+	VerificationScopeAdminUserPasskeyReset:     "user:write",
+	VerificationScopeAdminUserTwoFADisable:     "user:write",
+	VerificationScopeAdminUserBindingClear:     "user:write",
+	VerificationScopePasskeyRegister:           "account_security:write",
+	VerificationScopePasskeyDelete:             "account_security:write",
+	VerificationScopeTwoFASetup:                "account_security:write",
+	VerificationScopeTwoFADisable:              "account_security:write",
+	VerificationScopeTwoFABackupCodes:          "account_security:write",
+	VerificationScopePasswordSet:               "account_security:write",
+	VerificationScopePasswordChange:            "account_security:write",
+	VerificationScopeAccountBind:               "account_security:write",
+	VerificationScopeAccountUnbind:             "account_security:write",
+	VerificationScopeAccountDelete:             "account_security:write",
+	VerificationScopeAccessTokenGenerate:       "",
+	VerificationScopeAccessTokenUpdate:         "",
+	VerificationScopeAccessTokenRevoke:         "",
 	// A credential rotation is only available from a browser session: a
 	// personal access token must never be able to mint or replace the API key
 	// that its own scope already exposes.
@@ -257,6 +258,7 @@ var accessTokenVerificationScopes = map[string]string{
 	// personal access token must not be able to mint the credential it wants.
 	VerificationScopeTokenKeyCustomCreate: "",
 	VerificationScopeLogin:                "",
+	VerificationScopeAccountManage:        "",
 }
 
 // AccessTokenVerificationScope returns the token scope a PAT needs for a

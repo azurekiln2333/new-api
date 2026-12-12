@@ -156,6 +156,7 @@ func (f *configField) urlHosts(value any, hosts []string) []string {
 // only {} is valid; an empty config reads as {}. When the plugin exports
 // validateConfig, it then runs on that result, and its throw is the error.
 func (p *LoadedPlugin) ValidateConfig(config json.RawMessage) (json.RawMessage, error) {
+	config = reviewSafeConfig(p.Meta.Key, config)
 	if len(bytes.TrimSpace(config)) == 0 {
 		config = json.RawMessage("{}")
 	}

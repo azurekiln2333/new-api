@@ -12,6 +12,12 @@ func StartPyroScope() error {
 	if pyroscopeUrl == "" {
 		return nil
 	}
+	// Pyroscope continuously resets the process-wide CPU sampler. Keep its
+	// existing CPU collection and hold the same ownership as diagnostic jobs
+	// for the collector's process lifetime, including gaps between samples.
+	if !acquireCPUProfile() {
+		return ErrProfileInProgress
+	}
 
 	pyroscopeAppName := GetEnvOrDefaultString("PYROSCOPE_APP_NAME", "new-api")
 	pyroscopeBasicAuthUser := GetEnvOrDefaultString("PYROSCOPE_BASIC_AUTH_USER", "")
@@ -50,6 +56,7 @@ func StartPyroScope() error {
 		},
 	})
 	if err != nil {
+		releaseCPUProfile()
 		return err
 	}
 	return nil

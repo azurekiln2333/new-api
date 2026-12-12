@@ -298,23 +298,31 @@ export function Footer(props: FooterProps) {
           )}
         </div>
 
-        {/* Copyright + optional legal links inline on the left, project
-            attribution on the right; wraps on narrow screens. */}
-        <div className='border-border/30 mt-12 flex flex-col items-center justify-between gap-x-3 gap-y-2 border-t pt-6 sm:flex-row'>
-          <div className='text-muted-foreground/40 flex flex-wrap items-center justify-center gap-x-2 gap-y-1 text-xs sm:justify-start'>
-            <span>
-              &copy; {currentYear} {displayName}.{' '}
-              {props.copyright ?? t('footer.defaultCopyright')}
-            </span>
-            <LegalLinks leadingSeparator />
+        {/* Keep both copyright notices together when a footer addon shares
+            this row; display: contents preserves other pages' split layout. */}
+        <div
+          data-slot='footer-bottom'
+          className='border-border/30 mt-12 flex flex-col items-center justify-between gap-x-3 gap-y-2 border-t pt-6 sm:flex-row'
+        >
+          <div data-slot='footer-copyright' className='contents'>
+            <div className='text-muted-foreground/40 flex flex-wrap items-center justify-center gap-x-2 gap-y-1 text-xs sm:justify-start'>
+              <span>
+                &copy; {currentYear} {displayName}.{' '}
+                {props.copyright ?? t('footer.defaultCopyright')}
+              </span>
+              <LegalLinks leadingSeparator />
+            </div>
+            <ProjectAttribution currentYear={currentYear} />
           </div>
-          <ProjectAttribution currentYear={currentYear} />
+          {props.footerAddon && (
+            <div
+              data-slot='footer-addon'
+              className='text-muted-foreground text-center text-xs'
+            >
+              {props.footerAddon}
+            </div>
+          )}
         </div>
-        {props.footerAddon && (
-          <div className='text-muted-foreground mt-3 text-center text-xs'>
-            {props.footerAddon}
-          </div>
-        )}
       </div>
     </footer>
   )
