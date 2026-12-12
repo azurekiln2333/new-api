@@ -1625,7 +1625,66 @@ jobs:
         if: ${{ !cancelled() && steps.integration_checkout.outcome == 'success' && steps.integration_setup_go.outcome == 'success'  && (needs.scope.outputs.db_full == 'true' || (contains(needs.scope.outputs.db_packages, './common') || contains(needs.scope.outputs.db_packages, './controller') || contains(needs.scope.outputs.db_packages, './model') || contains(needs.scope.outputs.db_packages, './service'))) }}
         env:
           CGO_ENABLED: '1'
-        run: go test -race -p 1 -count=1 ./common ./model ./service ./controller -run 'TestInitUserSessionSettings|TestUserSessionGrowthCounts|TestListActiveUserSessions|TestCreateLoginSession|TestLoginSessionCreateRefreshAndRevoke|TestIndependentRedis.*Session|TestIndependentRedisAuthVersion|TestUserAuthVersionInvalidatesExistingSession|TestSecurityLoginSession|TestSecurityLoginPasskeyConcurrentCompletion|TestRefreshAuth'
+        run: |
+          go test -race -p 1 -count=1 ./common ./model ./service ./controller -run 'TestInitUserSessionSettings|TestUserSessionGrowthCounts|TestListActiveUserSessions|TestCreateLoginSession|TestLoginSessionCreateRefreshAndRevoke|TestIndependentRedis.*Session|TestIndependentRedisAuthVersion|TestUserAuthVersionInvalidatesExistingSession|TestSecurityLoginSession|TestSecurityLoginPasskeyConcurrentCompletion|TestRefreshAuth'
+          : "${TEST_REDIS_ADDR:?Required real Redis authentication fixture address is missing}"
+          OUTPUT_DIR="$RUNNER_TEMP/auth-redis-tests"
+          mkdir -p "$OUTPUT_DIR"
+          set +e
+          go test -race -p 1 -count=1 -json ./middleware ./service \
+            -run '^(TestTokenAuthRejectsKeysOfDeletedUser|TestIndependentRedisSessionRevokeConvergesAfterCacheTTL|TestIndependentRedisAuthVersionAdvanceConvergesAfterCacheTTL)$/^redis=real$' \
+            2>&1 | tee "$OUTPUT_DIR/real.jsonl"
+          COMMAND_STATUS=("${PIPESTATUS[@]}")
+          set -e
+          python3 - "$OUTPUT_DIR" "$GITHUB_SHA" "${COMMAND_STATUS[0]}" "${COMMAND_STATUS[1]}" <<'PY'
+          import collections
+          import json
+          import os
+          import pathlib
+          import re
+          import sys
+
+          output, source_sha = pathlib.Path(sys.argv[1]), sys.argv[2]
+          expected = {
+              ("github.com/QuantumNous/new-api/middleware", "TestTokenAuthRejectsKeysOfDeletedUser/redis=real"): {13},
+              ("github.com/QuantumNous/new-api/service", "TestIndependentRedisSessionRevokeConvergesAfterCacheTTL/redis=real"): {14, 15},
+              ("github.com/QuantumNous/new-api/service", "TestIndependentRedisAuthVersionAdvanceConvergesAfterCacheTTL/redis=real"): {14, 15},
+          }
+          passed = collections.Counter()
+          backends = collections.defaultdict(set)
+          versions = set()
+          rejected = []
+          for line in (output / "real.jsonl").read_text().splitlines():
+              try:
+                  event = json.loads(line)
+              except json.JSONDecodeError:
+                  continue
+              identity = (event.get("Package", ""), event.get("Test", ""))
+              if event.get("Action") in ("skip", "fail"):
+                  rejected.append((identity, event["Action"]))
+              if identity not in expected:
+                  continue
+              if event.get("Action") == "pass":
+                  passed[identity] += 1
+              match = re.search(r"real Redis backend version=([0-9.]+) databases=(13|14|15)\b", event.get("Output", ""))
+              if match:
+                  versions.add(match[1])
+                  backends[identity].add(int(match[2]))
+          missing = sorted(identity for identity, databases in expected.items() if passed[identity] != 1 or backends[identity] != databases)
+          if any(status != "0" for status in sys.argv[3:]) or missing or rejected or len(versions) != 1:
+              raise SystemExit(f"Real Redis auth evidence failed: command_status={sys.argv[3:]}; missing/repeated/wrong-backend={missing}; rejected={rejected}; versions={sorted(versions)}")
+          report = {
+              "source_sha": source_sha,
+              "scope": "real Redis deleted-owner guards and independent session-cache convergence with race detection",
+              "redis_version": next(iter(versions)),
+              "passed": [{"package": package, "test": name, "databases": sorted(expected[(package, name)])} for package, name in sorted(expected)],
+          }
+          encoded = json.dumps(report, indent=2) + "\n"
+          (output / "required-branches.json").write_text(encoded)
+          print(encoded)
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as summary:
+              summary.write("## Real Redis authentication controls\n\n```json\n" + encoded + "```\n")
+          PY
 
       - name: Verify sensitive-action proof and durable audit on SQLite, MySQL and PostgreSQL
         if: ${{ !cancelled() && steps.integration_checkout.outcome == 'success' && steps.integration_setup_go.outcome == 'success' && (needs.scope.outputs.db_full == 'true' || contains(needs.scope.outputs.db_packages, './controller') || contains(needs.scope.outputs.db_packages, './model')) }}
