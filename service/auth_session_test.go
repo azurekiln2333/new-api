@@ -127,6 +127,38 @@ func TestSigningKeyFailedInstanceReportInvalidatesHotSession(t *testing.T) {
 	assert.Error(t, err, "a failed heartbeat cannot leave the old allow lease active")
 }
 
+func TestSigningKeyFailedReporterCannotRenewFromReadableStore(t *testing.T) {
+	useTestSessionSecret(t)
+	user := setupAuthSessionTestDB(t)
+	useIndependentAuthSessionRedis(t)
+	require.NoError(t, model.DB.AutoMigrate(&model.SystemInstance{}))
+	bundle, err := CreateLoginSession(user.Id, "password", "127.0.0.1", "readable-store-browser")
+	require.NoError(t, err)
+	identity, err := ParseAccessToken(bundle.AccessToken)
+	require.NoError(t, err)
+	_, _, err = ValidateLoginSession(identity)
+	require.NoError(t, err)
+
+	const callback = "test:d8-heartbeat-only-failure"
+	require.NoError(t, model.DB.Callback().Create().Before("gorm:create").Register(callback, func(tx *gorm.DB) {
+		if tx.Statement.Table == "system_instances" {
+			tx.AddError(errors.New("heartbeat persistence rejected"))
+		}
+	}))
+	t.Cleanup(func() { assert.NoError(t, model.DB.Callback().Create().Remove(callback)) })
+	reportSystemInstanceWithLog()
+	// Only the reporter write failed; every authority read/update is available.
+	// Repeated cache use must not silently recreate an allow lease.
+	for range 2 {
+		_, _, err = ValidateLoginSession(identity)
+		assert.Error(t, err, "a failed reporter stays fenced until a successful heartbeat")
+	}
+	require.NoError(t, model.DB.Callback().Create().Remove(callback))
+	reportSystemInstanceWithLog()
+	_, _, err = ValidateLoginSession(identity)
+	require.NoError(t, err, "a persisted recovery heartbeat restores the read path")
+}
+
 func TestCreateLoginSessionDefaultUnlimitedSkipsActiveCount(t *testing.T) {
 	useTestSessionSecret(t)
 	user := setupAuthSessionTestDB(t)
