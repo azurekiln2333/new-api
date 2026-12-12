@@ -1,0 +1,170 @@
+/*
+Copyright (C) 2023-2026 QuantumNous
+
+This program is free software: you can redistribute it and/or modify
+it under the terms of the GNU Affero General Public License as
+published by the Free Software Foundation, either version 3 of the
+License, or (at your option) any later version.
+
+This program is distributed in the hope that it will be useful,
+but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+GNU Affero General Public License for more details.
+
+You should have received a copy of the GNU Affero General Public License
+along with this program. If not, see <https://www.gnu.org/licenses/>.
+
+For commercial licensing, please contact support@quantumnous.com
+*/
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { act, cleanup, render, screen, waitFor } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+
+import { api } from '@/lib/api'
+import { useAuthStore } from '@/stores/auth-store'
+
+import { AuditSettingsTab } from '../components/audit-settings-tab'
+
+const clients: QueryClient[] = []
+const settings = {
+  retention_days: 30,
+  retention_min_days: 0,
+  retention_max_days: 36500,
+  record_ip_enabled: true,
+  chain: {
+    supported: true,
+    verifiable: true,
+    partial: false,
+    verified_rows: 10,
+    total_rows: 10,
+    generation: 2,
+  },
+}
+const envelope = (data: unknown) => ({ data: { success: true, data } })
+
+function mockSettings(patch: Partial<typeof settings> = {}) {
+  return vi.spyOn(api, 'get').mockImplementation(async (url) => {
+    if (url !== '/api/security-audit/settings') throw new Error(`Unexpected GET ${url}`)
+    return envelope({ ...settings, ...patch })
+  })
+}
+
+function renderTab() {
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+  })
+  clients.push(client)
+  render(
+    <QueryClientProvider client={client}>
+      <AuditSettingsTab />
+    </QueryClientProvider>
+  )
+}
+
+beforeEach(() => {
+  vi.stubGlobal('localStorage', {
+    getItem: () => null,
+    setItem: () => undefined,
+    removeItem: () => undefined,
+  })
+  useAuthStore.getState().auth.setUser({ id: 2, username: 'auditor', role: 10 })
+})
+
+afterEach(() => {
+  cleanup()
+  for (const client of clients) client.clear()
+  clients.length = 0
+  useAuthStore.getState().auth.reset()
+  vi.restoreAllMocks()
+  vi.unstubAllGlobals()
+})
+
+describe('settings permissions on the existing controls', () => {
+  it('preserves root retention, clear and shared IP controls without adding a permissions panel', async () => {
+    useAuthStore.getState().auth.setUser({ id: 1, username: 'root', role: 100 })
+    const get = mockSettings()
+    renderTab()
+    expect(await screen.findByRole('button', { name: 'Save retention' })).toBeEnabled()
+    expect(screen.getByRole('button', { name: 'Clear audit records' })).toBeEnabled()
+    expect(screen.getByRole('spinbutton', { name: 'Retention days' })).toBeEnabled()
+    expect(screen.getByRole('switch', { name: 'Record client IP address' })).toBeChecked()
+    expect(screen.getByRole('button', { name: 'Save log settings' })).toBeEnabled()
+    expect(screen.queryByRole('heading', { name: 'Your permissions' })).not.toBeInTheDocument()
+    expect(get.mock.calls.map(([url]) => url)).toEqual(['/api/security-audit/settings'])
+  })
+
+  it('keeps chain and policy readable while disabling root writes for an audit reader', async () => {
+    mockSettings({ record_ip_enabled: false })
+    const put = vi.spyOn(api, 'put')
+    const post = vi.spyOn(api, 'post')
+    renderTab()
+    expect(await screen.findByRole('spinbutton', { name: 'Retention days' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Save retention' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Clear audit records' })).toBeDisabled()
+    expect(screen.getByText('10 / 10')).toBeVisible()
+    expect(screen.getByText('Logs do not keep the caller IP. This is a site policy, not a user preference.'))
+      .toBeVisible()
+    expect(screen.queryByRole('switch')).not.toBeInTheDocument()
+    expect(screen.queryByRole('heading', { name: 'Your permissions' })).not.toBeInTheDocument()
+    await userEvent.click(screen.getByRole('button', { name: 'Save retention' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Clear audit records' }))
+    expect(put).not.toHaveBeenCalled()
+    expect(post).not.toHaveBeenCalled()
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+  })
+})
+
+describe('settings read states', () => {
+  it('holds the controls behind an observable loading state until settings arrive', async () => {
+    let complete: ((value: ReturnType<typeof envelope>) => void) | undefined
+    vi.spyOn(api, 'get').mockImplementation(() => new Promise<ReturnType<typeof envelope>>((resolve) => {
+      complete = resolve
+    }))
+    renderTab()
+    expect(screen.getByRole('status', { name: 'Settings' })).toHaveAttribute('aria-busy', 'true')
+    expect(screen.queryByRole('button', { name: 'Save retention' })).not.toBeInTheDocument()
+    await act(async () => complete?.(envelope(settings)))
+    expect(await screen.findByText('10 / 10')).toBeVisible()
+  })
+
+  it('retries a failed read instead of substituting default settings', async () => {
+    vi.spyOn(api, 'get')
+      .mockRejectedValueOnce(new Error('Settings unavailable'))
+      .mockResolvedValue(envelope(settings))
+    renderTab()
+    expect(await screen.findByText('Failed to load audit settings')).toBeVisible()
+    expect(screen.queryByRole('spinbutton')).not.toBeInTheDocument()
+    await userEvent.click(screen.getByRole('button', { name: 'Retry' }))
+    expect(await screen.findByRole('spinbutton', { name: 'Retention days' })).toHaveValue(30)
+    expect(screen.queryByText('Failed to load audit settings')).not.toBeInTheDocument()
+  })
+})
+
+describe('canonical IP policy composition', () => {
+  it('saves only the canonical IP option through the shared log settings form', async () => {
+    useAuthStore.getState().auth.setUser({ id: 1, username: 'root', role: 100 })
+    mockSettings({ record_ip_enabled: false })
+    const put = vi.spyOn(api, 'put').mockResolvedValue(envelope(null))
+    renderTab()
+    const toggle = await screen.findByRole('switch', { name: 'Record client IP address' })
+    expect(toggle).not.toBeChecked()
+    await userEvent.click(toggle)
+    await userEvent.click(screen.getByRole('button', { name: 'Save log settings' }))
+    await waitFor(() => expect(put).toHaveBeenCalledExactlyOnceWith(
+      '/api/option/batch',
+      { options: [{ key: 'log_setting.record_ip_enabled', value: true }] }
+    ))
+    expect(screen.getByRole('spinbutton', { name: 'Retention days' })).toHaveValue(30)
+  })
+
+  it('keeps an older response without the IP projection default-on without fetching the root option store', async () => {
+    const older: Record<string, unknown> = { ...settings }
+    delete older.record_ip_enabled
+    const get = vi.spyOn(api, 'get').mockResolvedValue(envelope(older))
+    renderTab()
+    expect(await screen.findByText('Logs keep the caller IP of each request. This is a site policy, not a user preference.'))
+      .toBeVisible()
+    expect(get.mock.calls.map(([url]) => url)).toEqual(['/api/security-audit/settings'])
+  })
+})

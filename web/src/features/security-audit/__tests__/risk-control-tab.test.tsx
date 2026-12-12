@@ -1,0 +1,418 @@
+/*
+Copyright (C) 2023-2026 QuantumNous
+
+This program is free software: you can redistribute it and/or modify
+it under the terms of the GNU Affero General Public License as
+published by the Free Software Foundation, either version 3 of the
+License, or (at your option) any later version.
+
+This program is distributed in the hope that it will be useful,
+but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+GNU Affero General Public License for more details.
+
+You should have received a copy of the GNU Affero General Public License
+along with this program. If not, see <https://www.gnu.org/licenses/>.
+
+For commercial licensing, please contact support@quantumnous.com
+*/
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { act, cleanup, render, screen, waitFor, within } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import i18next from 'i18next'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+
+import type { RequestPluginInstance } from '@/features/task-plugins/types'
+import { api } from '@/lib/api'
+import { useAuthStore } from '@/stores/auth-store'
+
+import {
+  AuditRiskControlTab,
+  type RiskControlRuntime,
+} from '../components/audit-risk-control-tab'
+
+const INSTANCE_PATH = '/api/request_plugin/instances'
+const RUNTIME_PATH = '/api/security-audit/risk-control'
+const clients: QueryClient[] = []
+
+function instance(patch: Partial<RequestPluginInstance> = {}): RequestPluginInstance {
+  return {
+    id: 'rp_filter_1',
+    name: 'Blocked words',
+    plugin: 'request-filter',
+    enabled: true,
+    global: true,
+    groups: [],
+    models: [],
+    config: {},
+    ...patch,
+  }
+}
+
+// Runtime fixtures exist only at the external HTTP boundary in tests.
+function runtime(patch: Partial<RiskControlRuntime> = {}): RiskControlRuntime {
+  return {
+    queue: { depth: 7, capacity: 32, workers_active: 1, workers_total: 2 },
+    cpu_paused: false,
+    cpu_usage: 15,
+    cpu_threshold: 60,
+    auto_ban: { enabled: false, threshold: 3, window_seconds: 604800 },
+    suspicion: { window_seconds: 604800, accounts: [] },
+    banned: [],
+    record_retention: {
+      record_non_hits: false,
+      hit_retention_days: 0,
+      non_hit_retention_days: 0,
+    },
+    ...patch,
+  }
+}
+
+const envelope = (data: unknown) => ({ data: { success: true, data } })
+
+function mockApi(
+  status: unknown = runtime(),
+  instances: RequestPluginInstance[] = [instance()]
+) {
+  return vi.spyOn(api, 'get').mockImplementation(async (url) => {
+    if (url === INSTANCE_PATH) return envelope({ instances })
+    if (url !== RUNTIME_PATH) throw new Error(`Unexpected GET ${url}`)
+    if (status instanceof Error) throw status
+    return envelope(status)
+  })
+}
+
+function renderTab() {
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+  })
+  clients.push(client)
+  render(
+    <QueryClientProvider client={client}>
+      <AuditRiskControlTab />
+    </QueryClientProvider>
+  )
+}
+
+function unsupported(status: number) {
+  return Object.assign(new Error('Unsupported endpoint'), {
+    response: { status },
+  })
+}
+
+beforeEach(async () => {
+  vi.stubGlobal('localStorage', {
+    getItem: () => null,
+    setItem: () => undefined,
+    removeItem: () => undefined,
+  })
+  useAuthStore.getState().auth.setUser({ id: 2, username: 'admin', role: 10 })
+  await act(() => i18next.changeLanguage('en'))
+})
+
+afterEach(async () => {
+  cleanup()
+  for (const client of clients) client.clear()
+  clients.length = 0
+  useAuthStore.getState().auth.reset()
+  vi.restoreAllMocks()
+  vi.unstubAllGlobals()
+  await act(() => i18next.changeLanguage('en'))
+})
+
+describe('risk control data sources', () => {
+  it('reads live runtime and the existing instances while keeping the one rule editor link', async () => {
+    const get = mockApi()
+    renderTab()
+    expect(await screen.findByText('Blocked words')).toBeVisible()
+    expect(await screen.findByText('7 of 32')).toBeVisible()
+    expect(get).toHaveBeenCalledWith(INSTANCE_PATH)
+    expect(get).toHaveBeenCalledWith(
+      RUNTIME_PATH,
+      expect.objectContaining({ signal: expect.any(AbortSignal) })
+    )
+    expect(screen.getByRole('link', { name: /Open request processing/ }))
+      .toHaveAttribute('href', '/request-processing')
+    expect(screen.queryByRole('textbox')).not.toBeInTheDocument()
+    expect(screen.queryByRole('switch')).not.toBeInTheDocument()
+  })
+
+  it('keeps runtime loading observable without claiming an idle queue or empty bans', async () => {
+    let complete: ((value: ReturnType<typeof envelope>) => void) | undefined
+    const pending = new Promise<ReturnType<typeof envelope>>((resolve) => {
+      complete = resolve
+    })
+    vi.spyOn(api, 'get').mockImplementation(async (url) => {
+      if (url === INSTANCE_PATH) return envelope({ instances: [instance()] })
+      if (url === RUNTIME_PATH) return pending
+      throw new Error(`Unexpected GET ${url}`)
+    })
+    renderTab()
+    expect(await screen.findByText('Blocked words')).toBeVisible()
+    expect(screen.getByRole('status', { name: 'Background review runtime' }))
+      .toHaveAttribute('aria-busy', 'true')
+    expect(screen.queryByText('Running')).not.toBeInTheDocument()
+    expect(screen.queryByText('0 of 0')).not.toBeInTheDocument()
+    expect(screen.queryByText('No account is banned by automatic review.'))
+      .not.toBeInTheDocument()
+
+    await act(async () => complete?.(envelope(runtime())))
+    expect(await screen.findByText('7 of 32')).toBeVisible()
+    expect(screen.queryByRole('status', { name: 'Background review runtime' }))
+      .not.toBeInTheDocument()
+  })
+
+  it('retries failed instance reads without hiding a successful runtime', async () => {
+    let failed = true
+    vi.spyOn(api, 'get').mockImplementation(async (url) => {
+      if (url === RUNTIME_PATH) return envelope(runtime())
+      if (url !== INSTANCE_PATH) throw new Error(`Unexpected GET ${url}`)
+      if (failed) throw new Error('Instance read failed')
+      return envelope({ instances: [instance()] })
+    })
+    renderTab()
+    expect(await screen.findByText('Failed to load request processing instances'))
+      .toBeVisible()
+    expect(await screen.findByText('7 of 32')).toBeVisible()
+    expect(screen.queryByText(/No request processing instance for/))
+      .not.toBeInTheDocument()
+    failed = false
+    await userEvent.click(screen.getByRole('button', { name: 'Retry' }))
+    expect(await screen.findByText('Blocked words')).toBeVisible()
+    expect(screen.queryByText('Failed to load request processing instances'))
+      .not.toBeInTheDocument()
+  })
+
+  it('marks disabled instances and lists missing plugins from the saved configuration', async () => {
+    mockApi(runtime(), [
+      instance(),
+      instance({
+        id: 'rp_moderation_1',
+        name: 'Moderation',
+        plugin: 'content-moderation',
+        enabled: false,
+      }),
+    ])
+    renderTab()
+    expect(await screen.findByText('1 of 2 instances enabled')).toBeVisible()
+    const row = screen.getByText('Moderation').closest('li')
+    expect(within(row as HTMLElement).getByText('Disabled')).toBeVisible()
+    expect(screen.getByText('Not configured: request-redact')).toBeVisible()
+  })
+
+  it('shows an empty plugin list only after a successful read', async () => {
+    mockApi(runtime(), [instance({ plugin: 'unrelated-plugin' })])
+    renderTab()
+    expect(await screen.findByText(
+      'No request processing instance for blocking, moderation or redaction is configured'
+    )).toBeVisible()
+    expect(screen.getByText(
+      'Not configured: request-filter, content-moderation, request-redact'
+    )).toBeVisible()
+    expect(screen.queryByText('Blocked words')).not.toBeInTheDocument()
+  })
+})
+
+describe('runtime availability', () => {
+  it.each([404, 501])('shows unsupported HTTP %s as unavailable and can retry after a server upgrade', async (status) => {
+    let supported = false
+    vi.spyOn(api, 'get').mockImplementation(async (url) => {
+      if (url === INSTANCE_PATH) return envelope({ instances: [instance()] })
+      if (url !== RUNTIME_PATH) throw new Error(`Unexpected GET ${url}`)
+      if (!supported) throw unsupported(status)
+      return envelope(runtime())
+    })
+    renderTab()
+    expect(await screen.findByText('Runtime interface is not supported by this server.'))
+      .toBeVisible()
+    expect(screen.getByText('Blocked words')).toBeVisible()
+    for (const name of [
+      'Background review runtime',
+      'Automatic ban',
+      'Suspicion scores',
+      'Review record retention',
+      'Banned accounts',
+    ]) {
+      expect(within(screen.getByRole('region', { name })).getByText('Not available'))
+        .toBeVisible()
+    }
+    for (const value of [
+      'Running', '0 of 0', 'Off', 'Audit retention',
+      'No account is banned by automatic review.',
+      'No account has accumulated suspicion in this window.',
+    ]) {
+      expect(screen.queryByText(value)).not.toBeInTheDocument()
+    }
+    supported = true
+    await userEvent.click(screen.getByRole('button', { name: 'Retry' }))
+    expect(await screen.findByText('7 of 32')).toBeVisible()
+    expect(screen.queryByText('Runtime interface is not supported by this server.'))
+      .not.toBeInTheDocument()
+  })
+
+  it.each(['transport', 'business'])('keeps a %s failure visible until an explicit retry succeeds', async (failure) => {
+    let failed = true
+    vi.spyOn(api, 'get').mockImplementation(async (url) => {
+      if (url === INSTANCE_PATH) return envelope({ instances: [instance()] })
+      if (url !== RUNTIME_PATH) throw new Error(`Unexpected GET ${url}`)
+      if (!failed) return envelope(runtime())
+      if (failure === 'transport') throw new Error('Network unavailable')
+      return { data: { success: false, message: 'Runtime read failed' } }
+    })
+    renderTab()
+    expect(await screen.findByText('Failed to load risk control status')).toBeVisible()
+    expect(screen.getByText('Blocked words')).toBeVisible()
+    expect(screen.queryByText('No account is banned by automatic review.'))
+      .not.toBeInTheDocument()
+    expect(screen.queryByText('Runtime interface is not supported by this server.'))
+      .not.toBeInTheDocument()
+    failed = false
+    await userEvent.click(screen.getByRole('button', { name: 'Retry' }))
+    expect(await screen.findByText('7 of 32')).toBeVisible()
+    expect(screen.queryByText('Failed to load risk control status')).not.toBeInTheDocument()
+  })
+
+  it.each([
+    { name: 'empty body', data: {} },
+    {
+      name: 'missing enable flag',
+      data: { ...runtime(), auto_ban: { threshold: 3, window_seconds: 604800 } },
+    },
+    {
+      name: 'missing retention cutoff',
+      data: {
+        ...runtime(),
+        record_retention: { record_non_hits: false, hit_retention_days: 30 },
+      },
+    },
+  ])('rejects a successful $name payload instead of filling missing values with zero', async ({ data }) => {
+    mockApi(data)
+    renderTab()
+    expect(await screen.findByText('Failed to load risk control status')).toBeVisible()
+    expect(screen.queryByText('Running')).not.toBeInTheDocument()
+    expect(screen.queryByText('0 of 0')).not.toBeInTheDocument()
+    expect(screen.queryByText('Off')).not.toBeInTheDocument()
+  })
+
+  it('shows CPU pause, queue and worker values returned by the server', async () => {
+    mockApi(runtime({
+      cpu_paused: true,
+      cpu_usage: 88,
+      queue: { depth: 1200, capacity: 2400, workers_active: 2, workers_total: 4 },
+    }))
+    renderTab()
+    const panel = await screen.findByRole('region', { name: 'Background review runtime' })
+    expect(await within(panel).findByText('Paused: CPU above threshold')).toBeVisible()
+    expect(within(panel).getByText('CPU 88% of 60%')).toBeVisible()
+    expect(within(panel).getByText('1,200 of 2,400')).toBeVisible()
+    expect(within(panel).getByText('2 of 4')).toBeVisible()
+  })
+})
+
+describe('C3 suspicion and confirmed violations', () => {
+  it('keeps an explicitly disabled automatic ban off without presenting its threshold as active', async () => {
+    mockApi()
+    renderTab()
+    const panel = await screen.findByRole('region', { name: 'Automatic ban' })
+    expect(await within(panel).findByText('Off')).toBeVisible()
+    expect(within(panel).queryByText(/confirmed violations within/)).not.toBeInTheDocument()
+  })
+
+  it('shows a configured ban threshold separately from a high suspicion score with zero confirmations', async () => {
+    mockApi(runtime({
+      auto_ban: { enabled: true, threshold: 3, window_seconds: 604800 },
+      suspicion: {
+        window_seconds: 604800,
+        accounts: [{
+          user_id: 42, username: 'needs-review', score: 900,
+          confirmed_violations: 0, last_seen: 1788600600,
+        }],
+      },
+    }))
+    renderTab()
+    expect(await screen.findByText('3 confirmed violations within 7 days')).toBeVisible()
+    const panel = screen.getByRole('region', { name: 'Suspicion scores' })
+    expect(within(panel).getByText('needs-review')).toBeVisible()
+    expect(within(panel).getByText('Score 900')).toBeVisible()
+    expect(within(panel).getByText('0 confirmed')).toBeVisible()
+    expect(screen.getByText('No account is banned by automatic review.')).toBeVisible()
+    expect(screen.queryByRole('button', { name: 'Unban' })).not.toBeInTheDocument()
+  })
+
+  it('shows empty findings only when the successful response explicitly contains empty lists', async () => {
+    mockApi()
+    renderTab()
+    expect(await screen.findByText('No account is banned by automatic review.')).toBeVisible()
+    expect(screen.getByText('No account has accumulated suspicion in this window.')).toBeVisible()
+  })
+
+  it.each([
+    { role: 100, user: 'root', canUnban: true },
+    { role: 10, user: 'admin', canUnban: false },
+  ])('shows a disabled unban entry only for $user when a real ban exists', async ({ role, user, canUnban }) => {
+    useAuthStore.getState().auth.setUser({ id: 1, username: user, role })
+    mockApi(runtime({
+      banned: [{ user_id: 42, username: 'banned-user', banned_at: 1788600600, violations: 4 }],
+    }))
+    const post = vi.spyOn(api, 'post')
+    renderTab()
+    expect(await screen.findByText('banned-user')).toBeVisible()
+    expect(screen.getByText('4 confirmed violations')).toBeVisible()
+    const entry = screen.queryByRole('button', { name: 'Unban', exact: true })
+    if (canUnban) {
+      expect(entry).toBeDisabled()
+      expect(entry).toHaveAttribute('title', 'Available once the audited unban endpoint is released')
+      await userEvent.click(entry as HTMLElement)
+    } else {
+      expect(entry).not.toBeInTheDocument()
+    }
+    expect(post).not.toHaveBeenCalled()
+  })
+})
+
+describe('C6 review retention', () => {
+  it('uses audit retention for explicit zero cutoffs and reports the saved non-hit switch', async () => {
+    mockApi()
+    renderTab()
+    const panel = await screen.findByRole('region', { name: 'Review record retention' })
+    expect(await within(panel).findByText('Off')).toBeVisible()
+    expect(within(panel).getAllByText('Audit retention')).toHaveLength(2)
+  })
+
+  it('keeps a positive hit cutoff separate from the non-hit audit fallback', async () => {
+    mockApi(runtime({
+      record_retention: { record_non_hits: true, hit_retention_days: 30, non_hit_retention_days: 0 },
+    }))
+    renderTab()
+    const panel = await screen.findByRole('region', { name: 'Review record retention' })
+    expect(await within(panel).findByText('On')).toBeVisible()
+    expect(within(panel).getByText('30 days')).toBeVisible()
+    expect(within(panel).getAllByText('Audit retention')).toHaveLength(1)
+  })
+})
+
+describe('runtime number formatting', () => {
+  it('formats nonzero counters for all interface languages and responds to language changes', async () => {
+    mockApi(runtime({
+      queue: { depth: 1234567, capacity: 2000000, workers_active: 1, workers_total: 2 },
+    }))
+    renderTab()
+    await screen.findByText('Blocked words')
+    for (const [language, expected] of [
+      ['en', '1,234,567'], ['zhCN', '1,234,567'], ['zhTW', '1,234,567'],
+      ['fr', '1\u202f234\u202f567'], ['ru', '1\u00a0234\u00a0567'],
+      ['ja', '1,234,567'], ['vi', '1.234.567'],
+      ['invalid_locale', new Intl.NumberFormat(undefined, { maximumFractionDigits: 2 }).format(1234567)],
+    ]) {
+      if (!i18next.hasResourceBundle(language, 'translation')) {
+        i18next.addResourceBundle(language, 'translation', { riskTestLanguage: language })
+      }
+      await act(() => i18next.changeLanguage(language))
+      await waitFor(() => expect(
+        screen.getByRole('region', { name: 'Background review runtime' }).textContent
+      ).toContain(expected))
+    }
+    await act(() => i18next.changeLanguage('en'))
+    expect(screen.getByText('1,234,567 of 2,000,000')).toBeVisible()
+  })
+})
