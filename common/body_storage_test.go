@@ -1457,3 +1457,122 @@ func TestRequestContentRawCaptureReadFailureDoesNotPublishRaw(t *testing.T) {
 		})
 	}
 }
+
+// requestCaptureTraversalStorage records each independent reader, distinguishing
+// the legacy projection's sequential read from bounded scan/metadata ReadAt calls.
+type requestCaptureTraversalStorage struct {
+	BodyStorage
+	readers []*requestCaptureTraversalReader
+	failAt  int64
+}
+
+func (s *requestCaptureTraversalStorage) SnapshotID() uint64 {
+	return s.BodyStorage.(BodySnapshotIdentity).SnapshotID()
+}
+
+func (s *requestCaptureTraversalStorage) Bytes() ([]byte, error) {
+	return nil, errors.New("disk capture must not materialize the body")
+}
+
+func (s *requestCaptureTraversalStorage) NewReader() (io.ReadCloser, error) {
+	reader, err := s.BodyStorage.NewReader()
+	if err != nil {
+		return nil, err
+	}
+	tracked := &requestCaptureTraversalReader{ReadCloser: reader, readerAt: reader.(io.ReaderAt), failAt: s.failAt}
+	s.readers = append(s.readers, tracked)
+	return tracked, nil
+}
+
+type requestCaptureTraversalReader struct {
+	io.ReadCloser
+	readerAt io.ReaderAt
+	read     int64
+	readAt   int64
+	failAt   int64
+}
+
+func (r *requestCaptureTraversalReader) Read(p []byte) (int, error) {
+	n, err := r.ReadCloser.Read(p)
+	r.read += int64(n)
+	return n, err
+}
+
+func (r *requestCaptureTraversalReader) ReadAt(p []byte, off int64) (int, error) {
+	if r.failAt > 0 && off >= r.failAt {
+		return 0, io.ErrUnexpectedEOF
+	}
+	n, err := r.readerAt.ReadAt(p, off)
+	r.readAt += int64(n)
+	return n, err
+}
+
+func TestRequestContentRawDigestReusesSharedScan(t *testing.T) {
+	previous := GetDiskCacheConfig()
+	t.Cleanup(func() { SetDiskCacheConfig(previous) })
+	t.Setenv(requestContentEnabledEnv, "true")
+	for _, tc := range []struct {
+		name, body string
+		invalid    bool
+	}{
+		{name: "valid boundary", body: `{"messages":[{"role":"user","content":"` + strings.Repeat("x", 32<<10) + `\u4f60\ud83d\ude00"}]}`},
+		{name: "invalid unread tail", body: `{!` + strings.Repeat("unparsed tail ", 6000), invalid: true},
+		{name: "invalid trailing data", body: `{"messages":[{"role":"user","content":"kept"}]} ` + strings.Repeat("suffix ", 6000), invalid: true},
+		{name: "empty", invalid: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			SetDiskCacheConfig(DiskCacheConfig{Enabled: true, ThresholdMB: 0, MaxSizeMB: 16, Path: t.TempDir()})
+			c, storage := requestMessageScanContext(t, []byte(tc.body))
+			if len(tc.body) == 0 {
+				require.True(t, BeginRequestContentCapture(c))
+				_, err := GetRequestBody(c)
+				require.NoError(t, err)
+				assert.Nil(t, RequestContent(c).Raw)
+				return
+			}
+			require.True(t, storage.IsDisk())
+			tracked := &requestCaptureTraversalStorage{BodyStorage: storage}
+			SetBodyStorage(c, tracked)
+			require.True(t, BeginRequestContentCapture(c))
+			_, err := GetRequestBody(c)
+			require.NoError(t, err)
+			snapshot := RequestContent(c)
+			require.NotNil(t, snapshot.Raw)
+			if tc.invalid {
+				assert.Equal(t, RequestContentStatusInvalid, snapshot.Status)
+				assert.Empty(t, snapshot.Raw.Container)
+				require.Len(t, snapshot.Raw.Segments, 1)
+			}
+			sum := sha256.Sum256([]byte(tc.body))
+			assert.Equal(t, hex.EncodeToString(sum[:]), snapshot.Raw.SHA256)
+			sequentialReaders := 0
+			for _, reader := range tracked.readers {
+				if reader.read > 0 {
+					sequentialReaders++
+				}
+			}
+			assert.Equal(t, 1, sequentialReaders, "only the legacy projection may read sequentially; scan and digest must share one ReaderAt traversal")
+			// The scan reader is created immediately after the projection reader.
+			require.GreaterOrEqual(t, len(tracked.readers), 2)
+			assert.Equal(t, int64(len(tc.body)), tracked.readers[1].readAt, "even invalid JSON must be drained once for its complete digest")
+			ReleaseRequestContentRaw(c)
+		})
+	}
+}
+
+func TestRequestContentRawDigestRejectsScanReadFailure(t *testing.T) {
+	previous := GetDiskCacheConfig()
+	t.Cleanup(func() { SetDiskCacheConfig(previous) })
+	t.Setenv(requestContentEnabledEnv, "true")
+	SetDiskCacheConfig(DiskCacheConfig{Enabled: true, ThresholdMB: 0, MaxSizeMB: 16, Path: t.TempDir()})
+	payload := []byte(`{"messages":[{"role":"user","content":"` + strings.Repeat("x", 64<<10) + `"}]}`)
+	c, storage := requestMessageScanContext(t, payload)
+	tracked := &requestCaptureTraversalStorage{BodyStorage: storage, failAt: 32 << 10}
+	SetBodyStorage(c, tracked)
+	require.True(t, BeginRequestContentCapture(c))
+	_, err := GetRequestBody(c)
+	require.NoError(t, err, "diagnostic failure must not change the relay body")
+	snapshot := RequestContent(c)
+	assert.Nil(t, snapshot.Raw, "a failed scan cannot publish a partial-body digest or retry as syntax-only failure")
+	assert.Equal(t, RequestContentStatusUnavailable, snapshot.Status)
+}
