@@ -183,6 +183,36 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 		return
 	}
 	relayInfo.SetRequestPluginIngress(ingressSteps, ingressRecord)
+	if relayFormat == types.RelayFormatOpenAIResponses && service.RefreshResponsesEncryptedInput(c, relayInfo.OriginModelName, relayInfo.TokenGroup) {
+		// Ingress may add or remove encrypted items after distributor setup.
+		// Reuse the ordinary selector for the patched input before any lease or
+		// funding reservation; no old allocation may authorize different bytes.
+		// The distributor's first Key is selected but not yet attempted. Undo
+		// only that exact pending allocation so a changed affinity scope can
+		// still honor its saved first route; any prior attempt history remains.
+		if allocation, ok := common.GetContextKeyType[model.ChannelAllocation](c, constant.ContextKeyChannelAllocation); ok && allocation.EntryID > 0 {
+			policy := service.RequestPolicy(c)
+			for index := len(policy.TriedKeyEntryIDs) - 1; index >= 0; index-- {
+				if policy.TriedKeyEntryIDs[index] == allocation.EntryID {
+					policy.TriedKeyEntryIDs = slices.Delete(policy.TriedKeyEntryIDs, index, index+1)
+					break
+				}
+			}
+		}
+		retry := &service.RetryParam{Ctx: c, TokenGroup: relayInfo.TokenGroup, ModelName: relayInfo.OriginModelName, RequestPath: c.Request.URL.Path, Retry: common.GetPointer(0)}
+		channel, _, selectErr := service.SelectChannelForRequest(c, relayInfo.OriginModelName, retry)
+		if selectErr != nil {
+			message := selectErr.Message
+			if selectErr.MessageID != "" {
+				message = i18n.T(c, selectErr.MessageID, selectErr.Params)
+			}
+			newAPIError = types.NewErrorWithStatusCode(errors.New(message), types.ErrorCodeGetChannelFailed, selectErr.StatusCode, types.ErrOptionWithSkipRetry())
+			return
+		}
+		if newAPIError = middleware.SetupContextForSelectedChannel(c, channel, relayInfo.OriginModelName); newAPIError != nil {
+			return
+		}
+	}
 	defer func() {
 		recovered := recover()
 		resultErr := newAPIError
@@ -283,6 +313,9 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 				stopKeepAlive := helper.StartStreamKeepAlive(c, time.Duration(generalSettings.PingIntervalSeconds)*time.Second)
 				defer stopKeepAlive()
 			}
+			if recoveryErr := service.PrepareResponsesEncryptedContext(c, relayInfo); recoveryErr != nil {
+				return recoveryErr
+			}
 			if !billingPrepared {
 				if billingErr := relay.PrepareRequestBilling(c, relayInfo); billingErr != nil {
 					return billingErr
@@ -343,19 +376,25 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 
 		if newAPIError == nil {
 			service.MarkRequestPolicySuccess(c, relayInfo.StreamStatus)
+			service.RecordResponsesEncryptedProducer(c)
 			relayInfo.LastError = nil
 			return
 		}
 
 		newAPIError = service.NormalizeViolationFeeError(newAPIError)
 		relayInfo.LastError = newAPIError
-		if ws == nil && service.RetryChannelBudgetAdmission(c, channel.Id, newAPIError, retryParam) {
+		if ws == nil && service.ResponsesEncryptedProducerRejected(c, channel.Id, newAPIError, common.RetryTimes-retryParam.GetRetry()) {
+			service.ReleaseAttemptChannelBudget(c, relayInfo)
+			continue
+		}
+		if ws == nil && !service.ResponsesEncryptedContextDropped(c) && service.RetryChannelBudgetAdmission(c, channel.Id, newAPIError, retryParam) {
 			// This candidate did not reach the upstream. Keep the request's funding
 			// reservation while choosing the next channel, but release its local hold.
 			service.ReleaseAttemptChannelBudget(c, relayInfo)
 			continue
 		}
-		if relayFormat != types.RelayFormatOpenAIRealtime && !c.Writer.Written() && c.Request.Context().Err() == nil &&
+		if relayFormat != types.RelayFormatOpenAIRealtime && !service.ResponsesEncryptedContextDropped(c) &&
+			!c.Writer.Written() && c.Request.Context().Err() == nil &&
 			service.ClassifyUpstreamRejection(newAPIError) == service.UpstreamRejectionConcurrency {
 			state := service.RequestPolicy(c)
 			var snapshotErr *types.NewAPIError
@@ -386,6 +425,16 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 		}
 
 		decision := service.DecideRelayRetry(c, newAPIError, common.RetryTimes-retryParam.GetRetry())
+		recoverEncrypted, recoveryErr := service.RetryResponsesEncryptedContext(c, relayInfo, newAPIError, common.RetryTimes-retryParam.GetRetry(), decision.Action == "retry")
+		if recoveryErr != nil {
+			newAPIError = recoveryErr
+			break
+		}
+		if recoverEncrypted {
+			decision = service.PolicyDecision{Action: "retry", Reason: "encrypted context dropped", Source: "upstream"}
+		} else if service.ResponsesEncryptedContextDropped(c) {
+			decision = service.PolicyDecision{Action: "stop", Reason: "encrypted_context_recovery_exhausted", Source: "system"}
+		}
 		service.RecordPolicyFailure(c, channel.Id, newAPIError, decision)
 		service.ProcessChannelError(c, *types.NewChannelError(channel.Id, channel.Type, channel.Name, channel.ChannelInfo.IsMultiKey, common.GetContextKeyString(c, constant.ContextKeyChannelKey), channel.GetAutoBan()), newAPIError, relayInfo, true)
 
@@ -485,7 +534,7 @@ func getChannel(c *gin.Context, info *relaycommon.RelayInfo, retryParam *service
 	// Preparation can fail before ChannelMeta is initialized. Preserve the
 	// selected middleware snapshot on those retries; only the final capacity
 	// recheck explicitly requires a fresh selection after clearing exclusions.
-	if !recheckCapacity && info.ChannelMeta == nil && len(state.SaturatedChannelIDs) == 0 && len(state.CapacityRejectedChannelIDs) == 0 && len(state.UpstreamBusyChannelIDs) == 0 && len(state.UpstreamBusyKeyEntryIDs) == 0 && len(state.BudgetRejectedChannelIDs) == 0 {
+	if !recheckCapacity && info.ChannelMeta == nil && len(state.SaturatedChannelIDs) == 0 && len(state.CapacityRejectedChannelIDs) == 0 && len(state.UpstreamBusyChannelIDs) == 0 && len(state.UpstreamBusyKeyEntryIDs) == 0 && len(state.BudgetRejectedChannelIDs) == 0 && !slices.Contains(state.EncryptedContextChannelIDs, c.GetInt("channel_id")) {
 		autoBan := c.GetBool("auto_ban")
 		autoBanInt := 1
 		if !autoBan {
@@ -554,8 +603,13 @@ func getChannelWithCapacity(c *gin.Context, info *relaycommon.RelayInfo, retry *
 		state.CapacityRejectedChannelIDs = append(state.CapacityRejectedChannelIDs, rejectedBeforeWait...)
 	}()
 	for {
+		if service.ResponsesEncryptedRecoveryPending(c) && !service.ResponsesEncryptedCanRecover(c, common.RetryTimes-retry.GetRetry()) {
+			return nil, nil, types.NewErrorWithStatusCode(errors.New("encrypted Responses producer is unavailable"), types.ErrorCodeChannelKeyScopeUnsatisfied,
+				http.StatusServiceUnavailable, types.ErrOptionWithSkipRetry())
+		}
 		_, pinned, _ := service.GetChannelConstraints(c).ResolvedPin()
-		fixedChannel := pinned || state.SessionMode == "strict" || service.ShouldSkipRetryAfterChannelAffinityFailure(c)
+		fixedChannel := pinned || state.SessionMode == "strict" || service.ShouldSkipRetryAfterChannelAffinityFailure(c) ||
+			service.ResponsesAffinityKeyEntryID(c, c.GetInt("channel_id")) > 0
 		if len(state.UpstreamBusyChannelIDs) == 0 && len(state.UpstreamBusyKeyEntryIDs) == 0 || !fixedChannel {
 			channel, err := getChannel(c, info, retry, waitFailure != nil)
 			if err == nil {
@@ -596,6 +650,13 @@ func getChannelWithCapacity(c *gin.Context, info *relaycommon.RelayInfo, retry *
 					}
 				}
 				lastCapacityErr = capacityErr
+				if service.ResponsesEncryptedProducerRejected(c, channel.Id, capacityErr, common.RetryTimes-retry.GetRetry()) {
+					continue
+				}
+				if service.ResponsesEncryptedContextDropped(c) || service.ResponsesEncryptedRecoveryPending(c) ||
+					service.ResponsesAffinityKeyEntryID(c, channel.Id) > 0 {
+					return nil, nil, capacityErr
+				}
 				if service.RetryChannelAdmission(c, channel.Id, capacityErr, retry) {
 					continue
 				}
@@ -605,6 +666,10 @@ func getChannelWithCapacity(c *gin.Context, info *relaycommon.RelayInfo, retry *
 					}
 					return nil, nil, capacityErr
 				}
+			} else if service.ResponsesEncryptedProducerRejected(c, c.GetInt("channel_id"), err, common.RetryTimes-retry.GetRetry()) {
+				continue
+			} else if service.ResponsesEncryptedRecoveryPending(c) {
+				return nil, nil, err
 			} else if !fixedChannel && len(state.UpstreamBusyKeyEntryIDs) > 0 && err.GetErrorCode() == types.ErrorCodeChannelKeyScopeUnsatisfied && !slices.Contains(state.UpstreamBusyChannelIDs, c.GetInt("channel_id")) {
 				// Key exclusions can exhaust one channel before other channels are
 				// tried. Preserve independent siblings until key selection rejects
@@ -818,7 +883,7 @@ func channelWaitEligible(c *gin.Context, info *relaycommon.RelayInfo, channel *m
 		return false
 	}
 	state := service.RequestPolicy(c)
-	if slices.Contains(state.BudgetRejectedChannelIDs, channel.Id) {
+	if slices.Contains(state.BudgetRejectedChannelIDs, channel.Id) || slices.Contains(state.EncryptedContextChannelIDs, channel.Id) {
 		return false
 	}
 	if (state.SessionMode == "strict" || service.ShouldSkipRetryAfterChannelAffinityFailure(c)) && state.CurrentChannelID != channel.Id {

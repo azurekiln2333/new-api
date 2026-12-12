@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strings"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
@@ -33,6 +34,33 @@ func OaiResponsesHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http
 		return nil, types.NewOpenAIError(err, types.ErrorCodeBadResponseBody, http.StatusInternalServerError, types.ErrOptionWithUpstreamStatusCode(resp.StatusCode))
 	}
 	if oaiError := openAIResponseError(responsesResponse.Error); oaiError != nil {
+		if responsesFailureHasBillableWork(dto.ResponsesStreamResponse{Response: &responsesResponse}) {
+			service.MarkResponsesEncryptedWork(c)
+			info.ObserveResponseModel(responsesResponse.Model)
+			usage := &dto.Usage{}
+			service.ApplyResponsesUsage(usage, responsesResponse.Usage)
+			for _, output := range responsesResponse.Output {
+				switch output.Type {
+				case dto.BuildInCallWebSearchCall:
+					info.CountBillableToolCall(dto.BuildInCallWebSearchCall, "")
+				case dto.BuildInCallFileSearchCall:
+					info.CountBillableToolCall(dto.BuildInCallFileSearchCall, "")
+				case dto.BuildInCallFunctionCall:
+					info.CountBillableToolCall(dto.BuildInCallFunctionCall, output.Name)
+				}
+			}
+			info.ApplyVendorToolUsage(responseBody)
+			imageCounter := &relaycommon.ImageGenerationCallCounter{}
+			for i := range responsesResponse.Output {
+				imageCounter.Observe(&responsesResponse.Output[i], &i)
+			}
+			imageCounter.Commit(info)
+			if strings.HasPrefix(info.OriginModelName, "gpt-4o-audio") {
+				service.PostAudioConsumeQuota(c, info, usage, nil)
+			} else {
+				service.PostTextConsumeQuota(c, info, usage, nil)
+			}
+		}
 		return nil, types.WithOpenAIError(*oaiError, resp.StatusCode, types.ErrOptionWithUpstreamStatusCode(resp.StatusCode))
 	}
 
@@ -40,6 +68,7 @@ func OaiResponsesHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http
 	info.ObserveResponseModel(responsesResponse.Model)
 	responseBody = rewriteSGLangResponsesCreatedAt(info, responseBody, "created_at", responsesResponse.CreatedAt)
 
+	service.ObserveResponsesEncryptedOutput(c, responseBody)
 	// 写入新的 response body
 	service.IOCopyBytesGracefully(c, resp, responseBody)
 	service.RecordResponsesRequestID(c, info, responsesResponse.ID)
@@ -136,6 +165,7 @@ func OaiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 				return
 			}
 		}
+		service.ObserveResponsesEncryptedOutput(c, common.StringToByteSlice(data))
 		// Usage is an upstream fact. Observe before any downstream write can
 		// fail, including releasing held framing. Normalize error aliases for
 		// the accumulator's terminal usage and tool accounting path.
@@ -330,7 +360,12 @@ func responsesStreamFailure(event dto.ResponsesStreamResponse, raw string, upstr
 		message = "upstream stream failed before any output"
 	}
 	rejection := service.ClassifyUpstreamError(code, errorType, message)
-	return types.WithOpenAIError(types.OpenAIError{Code: code, Type: errorType, Message: message}, service.UpstreamRejectionStatusCode(rejection), types.ErrOptionWithUpstreamStatusCode(upstreamStatusCode))
+	status := service.UpstreamRejectionStatusCode(rejection)
+	failure := types.WithOpenAIError(types.OpenAIError{Code: code, Type: errorType, Message: message}, status, types.ErrOptionWithUpstreamStatusCode(upstreamStatusCode))
+	if service.IsResponsesEncryptedContentError(failure) {
+		failure.StatusCode = http.StatusBadRequest
+	}
+	return failure
 }
 
 // responsesStreamTruncation reports a stream that ended without its terminal

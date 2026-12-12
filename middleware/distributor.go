@@ -230,6 +230,9 @@ func Distribute() func(c *gin.Context) {
 		// auth failure. Every other setup outcome keeps the previous behaviour: task
 		// routes that select no channel call this with a nil channel and carry on.
 		setupErr := SetupContextForSelectedChannel(c, channel, modelRequest.Model)
+		if channel != nil {
+			service.ResponsesEncryptedProducerRejected(c, channel.Id, setupErr, common.RetryTimes)
+		}
 		if setupErr != nil && constraints.SuppressesRetry() {
 			abortWithOpenAiMessage(c, setupErr.StatusCode, noAvailableChannelMessage(c, common.GetContextKeyString(c, constant.ContextKeyUsingGroup), modelRequest.Model), setupErr.GetErrorCode())
 			return
@@ -808,11 +811,26 @@ func SetupContextForSelectedChannel(c *gin.Context, channel *model.Channel, mode
 
 func SetupContextForSelectedChannelExcluding(c *gin.Context, channel *model.Channel, modelName string, excludedIDs []int64) *types.NewAPIError {
 	state := service.RequestPolicy(c)
+	var affinityErr *types.NewAPIError
+	channel, affinityErr = service.ResponsesAffinityChannel(c, channel, modelName)
+	if affinityErr != nil {
+		return affinityErr
+	}
 	entryID := state.KeyRouteEntryID
+	affinityEntryID := int64(0)
+	if channel != nil {
+		affinityEntryID = service.ResponsesAffinityKeyEntryID(c, channel.Id)
+	}
+	if affinityEntryID > 0 {
+		entryID = affinityEntryID
+	}
 	c.Set("channel_capacity_fixed_key", entryID > 0)
 	state.KeyRouteEntryID = 0
 	if newAPIError := applySelectedChannelContext(c, channel, modelName); newAPIError != nil {
 		return newAPIError
+	}
+	if affinityEntryID > 0 && !slices.Contains(channel.KeyEntryIDs, affinityEntryID) {
+		return types.NewError(model.ErrChannelKeyEntryNotFound, types.ErrorCodeChannelKeyScopeUnsatisfied)
 	}
 	if entryID > 0 && slices.Contains(channel.KeyEntryIDs, entryID) {
 		excludedIDs = slices.Clone(excludedIDs)
@@ -834,12 +852,21 @@ func SetupContextForSelectedChannelExcluding(c *gin.Context, channel *model.Chan
 	if entryID := channel.ChannelKeyEntryID(index); entryID > 0 && !slices.Contains(state.TriedKeyEntryIDs, entryID) {
 		state.TriedKeyEntryIDs = append(state.TriedKeyEntryIDs, entryID)
 	}
+	service.RememberResponsesEncryptedSelection(c)
 	return nil
 }
 
 // SetupContextForReservedChannelAllocation revalidates and binds the exact Key
 // already counted by a queue grant. No random Key selection follows a grant.
 func SetupContextForReservedChannelAllocation(c *gin.Context, channel *model.Channel, modelName string, selected model.ChannelAllocation) *types.NewAPIError {
+	var affinityErr *types.NewAPIError
+	channel, affinityErr = service.ResponsesAffinityChannel(c, channel, modelName)
+	if affinityErr != nil {
+		return affinityErr
+	}
+	if entryID := service.ResponsesAffinityKeyEntryID(c, channel.Id); entryID > 0 && entryID != selected.EntryID {
+		return types.NewError(model.ErrChannelKeyEntryRevisionStale, types.ErrorCodeChannelKeyScopeUnsatisfied)
+	}
 	index := slices.Index(channel.KeyEntryIDs, selected.EntryID)
 	current, ok := channel.ChannelAllocationByPosition(index)
 	if !ok || current.ChannelID != selected.ChannelID || current.Revision != selected.Revision || current.Key != selected.Key {
@@ -858,7 +885,11 @@ func SetupContextForReservedChannelAllocation(c *gin.Context, channel *model.Cha
 	if apiErr := applySelectedChannelContext(c, channel, modelName); apiErr != nil {
 		return apiErr
 	}
-	return setSelectedChannelKey(c, channel, key, position)
+	if apiErr := setSelectedChannelKey(c, channel, key, position); apiErr != nil {
+		return apiErr
+	}
+	service.RememberResponsesEncryptedSelection(c)
+	return nil
 }
 
 // setSelectedChannelKey freezes the selected credential, allocation policy and
