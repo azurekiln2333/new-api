@@ -102,7 +102,7 @@ for (const width of [1440, 375]) {
         await importDialog.getByRole('button', { name: 'Import', exact: true }).click()
         await verifyAccountAction(page)
         await expect(importDialog.getByRole('status')).toContainText('Imported 2 accounts; 0 failed')
-        await importDialog.getByRole('button', { name: 'Close', exact: true }).click()
+        await importDialog.getByRole('button', { name: 'Close', exact: true }).first().click()
         listed = await apiRequest<{ items: { id: number; name: string; credentials_masked: Record<string, string> }[] }>(page, '/api/account/', { params: { keyword: `e2e-`, page_size: 100 } })
         const imported = listed.data?.items.filter((item) => [importedName, codexName].includes(item.name)) ?? []
         expect(imported).toHaveLength(2)
@@ -113,6 +113,8 @@ for (const width of [1440, 375]) {
         await codexRow.getByRole('button', { name: `Refresh usage for ${codexName}`, exact: true }).click()
         await expect(codexRow.getByRole('progressbar', { name: 'Primary window', exact: true })).toHaveAttribute('aria-valuenow', '21')
         await page.getByRole('button', { name: 'Export accounts', exact: true }).click()
+        const exportDialog = page.getByRole('dialog', { name: 'Export credential files', exact: true })
+        await exportDialog.getByRole('button', { name: 'Export credentials', exact: true }).click()
         const confirmExport = page.getByRole('alertdialog', { name: 'Export account credentials?' })
         const downloaded = page.waitForEvent('download')
         await confirmExport.getByRole('button', { name: 'Download', exact: true }).click()

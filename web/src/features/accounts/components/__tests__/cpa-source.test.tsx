@@ -108,7 +108,7 @@ test('CPA settings keep blank keys write-only and bind replacement and clear to 
   await user.type(within(dialog).getByLabelText('Base URL', { exact: true }), 'https://synthetic-cpa.invalid/new')
   await user.click(within(dialog).getByRole('button', { name: 'Save changes' }))
   let verification = await screen.findByRole('dialog', { name: 'Security verification' })
-  await user.type(within(verification).getByLabelText('Password'), 'synthetic-password')
+  await user.type(within(verification).getByLabelText('Password', { selector: 'input' }), 'synthetic-password')
   await user.click(within(verification).getByRole('button', { name: 'Verify' }))
   await waitFor(() => expect(put).toHaveBeenCalledTimes(1))
   expect(put.mock.calls[0][1]).toEqual({ base_url: 'https://synthetic-cpa.invalid/new', revision: settings.revision })
@@ -127,7 +127,7 @@ test('CPA settings keep blank keys write-only and bind replacement and clear to 
   await user.click(within(dialog).getByRole('checkbox', { name: 'Clear saved management key' }))
   await user.click(within(dialog).getByRole('button', { name: 'Save changes' }))
   verification = await screen.findByRole('dialog', { name: 'Security verification' })
-  await user.type(within(verification).getByLabelText('Password'), 'synthetic-password')
+  await user.type(within(verification).getByLabelText('Password', { selector: 'input' }), 'synthetic-password')
   await user.click(within(verification).getByRole('button', { name: 'Verify' }))
   await waitFor(() => expect(put).toHaveBeenCalledTimes(2))
   expect(put.mock.calls[1][1]).toMatchObject({ clear_key: true, revision: 'synthetic-revision-2' })
@@ -171,7 +171,9 @@ test.each(['source', 'session'])('CPA batch usage stops queued requests and reje
   }
   expect(pending.every((request) => request.signal.aborted)).toBe(true)
   await act(async () => {
-    pending.forEach((request, index) => request.finish({ data: { success: true, data: { auth_index: `synthetic-batch-${index + 1}`, usage: { fetched_at: 102, five_hour: { utilization: 99 } } } }))
+    pending.forEach((request, index) => {
+      request.finish({ data: { success: true, data: { auth_index: `synthetic-batch-${index + 1}`, usage: { fetched_at: 102, five_hour: { utilization: 99 } } } } })
+    })
   })
   expect(post).toHaveBeenCalledTimes(2)
   const usageQueries = client.getQueriesData({ queryKey: ['cpa'] }).filter(([key]) => key.includes('usage'))

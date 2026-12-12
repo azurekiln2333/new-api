@@ -26,6 +26,9 @@ const child = spawn(binary, ['--port', process.env.PORT ?? '3000'], {
     // All browser contexts share loopback. Give this isolated application a
     // suite-sized authentication budget while retaining rate-limit checks.
     CRITICAL_RATE_LIMIT: '1000',
+    // Browser cases issue fresh root sessions; retries exceeded the 100-per-day
+    // production allowance. Keep this isolated suite's issuance budget finite.
+    USER_SESSION_ISSUANCE_LIMIT: '500',
     // The full suite made 2,091 API calls before its first 429 at limit 2,000.
     // Keep the isolated test bucket finite while allowing that measured suite.
     // Routing specs still enforce the production-sized per-page read budget.
