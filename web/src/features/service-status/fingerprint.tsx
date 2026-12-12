@@ -538,6 +538,7 @@ function FingerprintConsole({
   const cancelController = useRef<AbortController | null>(null)
   const retryController = useRef<AbortController | null>(null)
   const manualController = useRef<AbortController | null>(null)
+  const manualRecoveryController = useRef<AbortController | null>(null)
   const [retryError, setRetryError] = useState<{
     context: string
     probeId: string
@@ -919,6 +920,7 @@ function FingerprintConsole({
       cancelController.current?.abort()
       retryController.current?.abort()
       manualController.current?.abort()
+      manualRecoveryController.current?.abort()
       void queryClient.cancelQueries({
         queryKey: ['fingerprint-job', identity, contextKey],
       })
@@ -1335,20 +1337,24 @@ function FingerprintConsole({
       setRetryError(null)
     },
     onError: async (error, submission) => {
-      if (submission.signal.aborted || !isCurrentContext(submission.context)) {
-        return
+      if (!isCurrentContext(submission.context)) return
+      if (!submission.signal.aborted) {
+        setManualError(getServerErrorMessage(error))
       }
-      setManualError(getServerErrorMessage(error))
       // A failed return transport does not establish whether local scoring
-      // saved. Read the original owner-bound preview rather than replaying a
-      // mutation or authorizing another paid request with an old revision.
+      // saved. Dialog Cancel aborts only this browser request; the server can
+      // already have published the manual result. Read the original owner-bound
+      // preview rather than replaying a mutation or authorizing paid work.
+      manualRecoveryController.current?.abort()
+      const recoveryController = new AbortController()
+      manualRecoveryController.current = recoveryController
       try {
         const restored = await getChannelFingerprintPreview(
           submission.channelId,
           submission.preview.preview_id,
-          submission.signal
+          recoveryController.signal
         )
-        submission.signal.throwIfAborted()
+        recoveryController.signal.throwIfAborted()
         if (!isCurrentContext(submission.context)) return
         const saved = restored.preview
         const latest = restored.job
