@@ -19,6 +19,59 @@ func useTestSessionSecret(t *testing.T) {
 	t.Cleanup(func() { common.SessionSecret = previous })
 }
 
+func TestAccountCredentialVerificationContextBindingKeepsLegacyActions(t *testing.T) {
+	useTestSessionSecret(t)
+	for _, scenario := range []struct {
+		name, context string
+		wantIDs       []int
+		valid         bool
+	}{
+		{"credential import", `{"action":"import-credentials","ids":[]}`, []int{}, true},
+		{"credential export", `{"action":"export-credentials","ids":[]}`, []int{}, true},
+		{"native create", `{"action":"create","ids":[]}`, []int{}, true},
+		{"sub2api import", `{"action":"import","ids":[]}`, []int{}, true},
+		{"sub2api export retains targets", `{"action":"export","ids":[3,1,3]}`, []int{1, 3}, true},
+		{"native update retains target", `{"action":"update","ids":[2]}`, []int{2}, true},
+		{"credential import cannot name targets", `{"action":"import-credentials","ids":[1]}`, nil, false},
+		{"credential export cannot name targets", `{"action":"export-credentials","ids":[1]}`, nil, false},
+		{"null IDs", `{"action":"import-credentials","ids":null}`, nil, false},
+		{"missing IDs", `{"action":"export-credentials"}`, nil, false},
+		{"wrong ID type", `{"action":"import-credentials","ids":"[]"}`, nil, false},
+		{"fractional IDs", `{"action":"export-credentials","ids":[1.5]}`, nil, false},
+		{"negative IDs", `{"action":"export-credentials","ids":[-1]}`, nil, false},
+		{"zero IDs", `{"action":"import-credentials","ids":[0]}`, nil, false},
+		{"legacy export still needs targets", `{"action":"export","ids":[]}`, nil, false},
+		{"legacy import still rejects targets", `{"action":"import","ids":[1]}`, nil, false},
+		{"unknown action", `{"action":"credentials","ids":[]}`, nil, false},
+		{"extra source is not proof context", `{"action":"import-credentials","ids":[],"source":"codebuddy2api"}`, nil, false},
+		{"unknown field replaces IDs", `{"action":"export-credentials","other":[]}`, nil, false},
+	} {
+		t.Run(scenario.name, func(t *testing.T) {
+			binding, err := BindVerificationOperation(VerificationOperation{Scope: VerificationScopeAccountManage, Context: []byte(scenario.context)})
+			if !scenario.valid {
+				assert.ErrorIs(t, err, ErrVerificationContextInvalid)
+				assert.Empty(t, binding)
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, VerificationScopeAccountManage, binding.Scope)
+			assert.NotEmpty(t, binding.ContextHash)
+			var context AccountManageContext
+			require.NoError(t, common.UnmarshalJsonStr(scenario.context, &context))
+			require.NoError(t, context.Normalize())
+			assert.Equal(t, scenario.wantIDs, context.IDs)
+		})
+	}
+	first, err := BindVerificationOperation(VerificationOperation{Scope: VerificationScopeAccountManage, Context: []byte(`{"action":"import-credentials","ids":[]}`)})
+	require.NoError(t, err)
+	reordered, err := BindVerificationOperation(VerificationOperation{Scope: VerificationScopeAccountManage, Context: []byte(`{ "ids" : [], "action" : "import-credentials" }`)})
+	require.NoError(t, err)
+	assert.Equal(t, first, reordered)
+	export, err := BindVerificationOperation(VerificationOperation{Scope: VerificationScopeAccountManage, Context: []byte(`{"action":"export-credentials","ids":[]}`)})
+	require.NoError(t, err)
+	assert.NotEqual(t, first.ContextHash, export.ContextHash, "a credential import proof does not authorize export")
+}
+
 func TestAccessTokenRoundTripAndPurposeIsolation(t *testing.T) {
 	setupAuthSessionTestDB(t)
 	useTestSessionSecret(t)
