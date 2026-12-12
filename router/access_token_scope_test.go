@@ -112,6 +112,31 @@ func newAccessTokenScopeTestEngine(t *testing.T) *gin.Engine {
 	return engine
 }
 
+func TestAccountCredentialSourceRoutesRequireRootSessionAndDisableCache(t *testing.T) {
+	engine := newAccessTokenScopeTestEngine(t)
+	registered := map[string]bool{}
+	for _, route := range engine.Routes() {
+		registered[route.Method+" "+route.Path] = true
+	}
+	for _, route := range []struct {
+		method, path, target string
+	}{
+		{http.MethodPost, "/api/account/import/credentials", "?source=cliproxy-auth-files"},
+		{http.MethodGet, "/api/account/export/credentials", "?source=cliproxy-auth-files&ids=1"},
+	} {
+		key := route.method + " " + route.path
+		require.True(t, registered[key], "planned credential source route must be explicitly registered: %s", key)
+		request := httptest.NewRequest(route.method, route.path+route.target, strings.NewReader(""))
+		request.Header.Set("Content-Type", "application/octet-stream")
+		response := httptest.NewRecorder()
+		engine.ServeHTTP(response, request)
+		assert.Equal(t, http.StatusUnauthorized, response.Code, key)
+		assert.Equal(t, "no-store", response.Header().Get("Cache-Control"), key)
+		assert.Equal(t, "no-cache", response.Header().Get("Pragma"), key)
+		assert.Equal(t, "0", response.Header().Get("Expires"), key)
+	}
+}
+
 func TestAccessTokenRouteRulesCoverEveryDashboardRoute(t *testing.T) {
 	engine := newAccessTokenScopeTestEngine(t)
 	exempt := map[string]bool{}
