@@ -146,8 +146,11 @@ func Distribute() func(c *gin.Context) {
 					abortWithOpenAiMessage(c, http.StatusInternalServerError, i18n.T(c, i18n.MsgDistributorInvalidPlayground, map[string]any{"Error": err.Error()}))
 					return
 				}
-				common.CleanupBodyStorage(c)
-				c.Set(common.KeyBodyStorage, storage)
+				previousStorage, _ := c.Get(common.KeyBodyStorage)
+				common.SetBodyStorage(c, storage)
+				if previousStorage, ok := previousStorage.(common.BodyStorage); ok {
+					_ = previousStorage.Close()
+				}
 				c.Set(common.KeyRequestBody, nil)
 				c.Request.Body = io.NopCloser(storage)
 				c.Request.ContentLength = storage.Size()

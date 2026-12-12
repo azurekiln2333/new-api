@@ -1149,7 +1149,7 @@ func enqueueRequestRaw(snapshot *common.RequestContentSnapshot) {
 }
 
 func markRequestRawDropped(ctx context.Context, raw *common.RequestContentRaw) error {
-	if raw == nil { return errRequestContentStorage }
+	if raw == nil || DB == nil || LOG_DB == nil { return errRequestContentStorage }
 	var existing LogRequestManifest
 	if err := requestContentStore(LOG_DB, ctx).Where("ref = ?", raw.Ref).Take(&existing).Error; err == nil {
 		return DB.WithContext(ctx).Where("ref = ?", raw.Ref).Delete(&LogRequestRawPending{}).Error

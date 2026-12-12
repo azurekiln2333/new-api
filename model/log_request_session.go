@@ -675,8 +675,16 @@ func ClaimRequestReviewTx(tx *gorm.DB, claim RequestReviewClaim) (RequestReviewL
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return RequestReviewLease{}, false, nil
 	}
-	if err != nil || session.SessionID != claim.SessionID || session.UserID != claim.UserID || session.TokenID != claim.TokenID || claim.TurnSeq > session.TurnSeq {
+	if err != nil {
 		return RequestReviewLease{}, false, errRequestContentBinding
+	}
+	if session.SessionID != claim.SessionID || session.UserID != claim.UserID || session.TokenID != claim.TokenID {
+		// A guessed session id in another tenant's scope is an ordinary miss. Do
+		// not distinguish it from a session with no reviewable target.
+		return RequestReviewLease{}, false, nil
+	}
+	if claim.TurnSeq > session.TurnSeq {
+		return RequestReviewLease{}, false, nil
 	}
 	token := common.GetUUID()
 	operationID := RequestReviewOperationID(claim.Consumer, claim.UserID, claim.TokenID, claim.SessionID,
