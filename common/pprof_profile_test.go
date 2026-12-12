@@ -2,9 +2,13 @@ package common
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -378,6 +382,100 @@ func TestProfileDiagnosticsCoexistWithLegacyMonitor(t *testing.T) {
 	// The automatic monitor always gets the profiler back after a console run.
 	assert.True(t, acquireCPUProfile())
 	releaseCPUProfile()
+}
+
+// StartPyroScope starts a process-lifetime collector and intentionally exposes no
+// stop API. Isolate each ownership order in a child test process so its real CPU
+// sampler and upload workers cannot outlive the fixture in another test.
+func TestProfileDiagnosticsPyroscopeCPUOwnership(t *testing.T) {
+	const childEnv = "NEW_API_TEST_PROFILE_PYROSCOPE_OWNER"
+	owner := os.Getenv(childEnv)
+	if owner == "" {
+		for _, first := range []string{"pyroscope", "diagnostics"} {
+			t.Run(first+" first", func(t *testing.T) {
+				ctx, cancel := context.WithTimeout(t.Context(), 45*time.Second)
+				defer cancel()
+				command := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestProfileDiagnosticsPyroscopeCPUOwnership$", "-test.count=1")
+				command.Env = append(os.Environ(), childEnv+"="+first)
+				output, err := command.CombinedOutput()
+				require.NoError(t, err, "%s", output)
+			})
+		}
+		return
+	}
+
+	useProfileTestDir(t)
+	t.Setenv(profileEnabledEnv, "true")
+	t.Setenv("PYROSCOPE_URL", "%")
+	t.Setenv("PYROSCOPE_ADHOC_SERVER_ADDRESS", "")
+	require.NoError(t, os.Unsetenv("PYROSCOPE_ADHOC_SERVER_ADDRESS"))
+	t.Setenv("PYROSCOPE_APP_NAME", "new-api-profile-test")
+	t.Setenv("PYROSCOPE_BASIC_AUTH_USER", "")
+	t.Setenv("PYROSCOPE_BASIC_AUTH_PASSWORD", "")
+	t.Setenv("PYROSCOPE_MUTEX_RATE", "0")
+	t.Setenv("PYROSCOPE_BLOCK_RATE", "0")
+
+	cpuUploaded := make(chan []byte, 1)
+	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		if request.URL.Query().Get("units") != "samples" {
+			_, _ = io.Copy(io.Discard, request.Body)
+			writer.WriteHeader(http.StatusOK)
+			return
+		}
+		file, _, err := request.FormFile("profile")
+		if err != nil {
+			writer.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		defer file.Close()
+		defer request.MultipartForm.RemoveAll()
+		data, err := io.ReadAll(file)
+		if err != nil {
+			writer.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		select {
+		case cpuUploaded <- data:
+		default:
+		}
+		writer.WriteHeader(http.StatusOK)
+	}))
+	defer server.Close()
+
+	// A failed Pyroscope startup must not retain process CPU ownership.
+	require.Error(t, StartPyroScope())
+	t.Setenv("PYROSCOPE_URL", server.URL)
+	if owner == "diagnostics" {
+		_, err := StartProfileJob(ProfileKindCPU, MaxProfileDurationSeconds)
+		require.NoError(t, err)
+		require.ErrorIs(t, StartPyroScope(), ErrProfileInProgress, "continuous profiling must not interrupt a running diagnostic job")
+		_, err = CancelProfileJob()
+		require.NoError(t, err)
+		require.NoError(t, StartPyroScope(), "Pyroscope can start after diagnostics releases the CPU sampler")
+		_, err = StartProfileJob(ProfileKindCPU, 1)
+		require.ErrorIs(t, err, ErrProfileInProgress)
+		return
+	}
+
+	require.Equal(t, "pyroscope", owner)
+	require.NoError(t, StartPyroScope())
+	_, err := StartProfileJob(ProfileKindCPU, 1)
+	require.ErrorIs(t, err, ErrProfileInProgress, "continuous CPU profiling returns a conflict instead of racing runtime/pprof")
+	for _, kind := range []string{ProfileKindHeap, ProfileKindAllocs} {
+		job, err := StartProfileJob(kind, 1)
+		require.NoError(t, err, "CPU ownership must not block %s snapshots", kind)
+		waitProfileStatus(t, ProfileStatusCompleted, 15*time.Second)
+		require.NoError(t, DeleteProfileJob(job.ID))
+	}
+	select {
+	case data := <-cpuUploaded:
+		require.Greater(t, len(data), 2)
+		assert.Equal(t, []byte{0x1f, 0x8b}, data[:2], "Pyroscope keeps uploading its CPU pprof")
+	case <-time.After(30 * time.Second):
+		t.Fatal("Pyroscope did not upload its CPU profile")
+	}
+	_, err = StartProfileJob(ProfileKindCPU, 1)
+	assert.ErrorIs(t, err, ErrProfileInProgress, "continuous CPU ownership persists after a snapshot upload")
 }
 
 func TestProfileJobUnknownID(t *testing.T) {
