@@ -442,6 +442,7 @@ func newResponsesWSBillingTestWithHeaders(t *testing.T, expression string, handl
 	redisServer := miniredis.RunT(t)
 	redisClient := redis.NewClient(&redis.Options{Addr: redisServer.Addr()})
 	common.RDB, common.RedisEnabled = redisClient, true
+	require.NoError(t, redisClient.HSet(t.Context(), "new-api:capacity:{leases}:epoch:v3", "run_id", "", "ready_at", 0).Err())
 	t.Cleanup(func() { require.NoError(t, redisClient.Close()) })
 	var upstreamClosed sync.Once
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -742,6 +743,189 @@ func TestResponsesWebSocketReusesConnectionAndSettlesEachRequest(t *testing.T) {
 	replacement, capacityErr := service.AcquireAllocationChannelCapacity(context.Background(), channelCapacityAllocationForTest(t, fixture.channel.Id, 0))
 	require.Nil(t, capacityErr, "closing the reusable connection releases its slot")
 	replacement.Release()
+}
+
+func TestResponsesWebSocketCapacityEditsKeepCredentialPin(t *testing.T) {
+	var turns atomic.Int32
+	fixture := newResponsesWSBillingTest(t, `tier("request", fixed(0.0002))`, func(ws *websocket.Conn, r *http.Request) {
+		for {
+			if _, _, err := ws.ReadMessage(); err != nil { return }
+			index := turns.Add(1)
+			assert.Equal(t, "Bearer upstream-first", r.Header.Get("Authorization"))
+			terminal := fmt.Sprintf(`{"type":"response.completed","response":{"id":"capacity-turn-%d","status":"completed","usage":{"input_tokens":1,"output_tokens":1,"total_tokens":2}}}`, index)
+			if err := ws.WriteMessage(websocket.TextMessage, []byte(terminal)); err != nil { return }
+		}
+	})
+	settings := fixture.channel.GetSetting()
+	settings.MaxConcurrentRequests = common.GetPointer(1)
+	fixture.channel.SetSetting(settings)
+	require.NoError(t, model.DB.Model(fixture.channel).Update("setting", fixture.channel.Setting).Error)
+	turn := func() {
+		t.Helper()
+		require.NoError(t, fixture.client.WriteMessage(websocket.TextMessage, []byte(`{"type":"response.create","model":"ws-billing","input":"hi"}`)))
+		require.Equal(t, "response.completed", readResponsesWSTestEvent(t, fixture.client)["type"], "capacity-only CAS revisions do not revoke the same upstream credential")
+	}
+	action := func(request map[string]any) {
+		t.Helper()
+		current, err := model.GetChannelById(fixture.channel.Id, true)
+		require.NoError(t, err)
+		request["channel_id"], request["expected_revision"] = current.Id, current.ChannelInfo.KeyEntryRevision
+		if request["action"] == "set_key_concurrency" || request["action"] == "set_key_concurrency_group" || request["action"] == "set_key_name" || request["action"] == "set_key_remark" {
+			request["key_entry_id"], request["expected_rev"] = current.KeyEntryIDStrings[0], current.KeyEntryRevisions[0]
+		}
+		response := postKeyConcurrencyGroupAction(t, fixture.user.Id, request)
+		var envelope struct { Success bool }
+		require.NoError(t, common.Unmarshal(response.Body.Bytes(), &envelope))
+		require.True(t, envelope.Success, response.Body.String())
+	}
+	turn()
+	action(map[string]any{"action":"set_key_concurrency", "max_concurrent_requests":2})
+	turn()
+	current, err := model.GetChannelById(fixture.channel.Id, true)
+	require.NoError(t, err)
+	created := postKeyConcurrencyGroupAction(t, fixture.user.Id, map[string]any{"channel_id":current.Id,"action":"create_concurrency_group","expected_revision":current.ChannelInfo.KeyEntryRevision,"name":"Pinned","max_concurrent_requests":1})
+	var creation struct { Success bool; Data struct { GroupID string `json:"group_id"` } }
+	require.NoError(t, common.Unmarshal(created.Body.Bytes(), &creation))
+	require.True(t, creation.Success, created.Body.String())
+	action(map[string]any{"action":"set_key_concurrency_group","concurrency_group_id":creation.Data.GroupID})
+	turn()
+	action(map[string]any{"action":"update_concurrency_group","group_id":creation.Data.GroupID,"name":"Pinned","max_concurrent_requests":3})
+	turn()
+	action(map[string]any{"action":"delete_concurrency_group","group_id":creation.Data.GroupID,"confirm_assigned":true})
+	turn()
+	beforeMetadata, err := model.ReadChannelKeyEntriesSnapshot(t.Context(), fixture.channel.Id)
+	require.NoError(t, err)
+	action(map[string]any{"action":"set_key_name","name":"Pinned display name"})
+	turn()
+	action(map[string]any{"action":"set_key_remark","remark":"Pinned display remark"})
+	turn()
+	// An unchanged metadata Save still advances administrator CAS, without
+	// revoking an identical credential or rebasing an old draft silently.
+	action(map[string]any{"action":"set_key_name","name":"Pinned display name"})
+	turn()
+	afterMetadata, err := model.ReadChannelKeyEntriesSnapshot(t.Context(), fixture.channel.Id)
+	require.NoError(t, err)
+	assert.Equal(t, beforeMetadata.KeyEntryRevisions[0]+3, afterMetadata.KeyEntryRevisions[0])
+	staleMetadata := postMultiKeyManage(t, fixture.user.Id, MultiKeyManageRequest{ChannelId: fixture.channel.Id, Action: "set_key_name", KeyEntryID: beforeMetadata.KeyEntryIDStrings[0], ExpectedRev: &beforeMetadata.KeyEntryRevisions[0], Name: common.GetPointer("stale display name")})
+	assert.Equal(t, http.StatusConflict, staleMetadata.Code)
+	// Channel metadata and observed counters do not replace the physical pin.
+	// Use the same locked writer/counter methods as their production callers.
+	_, err = model.UpdateChannelConfigAtomic(fixture.channel.Id, model.ChannelConfigEdit{Apply: func(_ *model.Channel, current *model.Channel) error {
+		current.Name, current.Remark = "Pinned channel name", common.GetPointer("Pinned channel remark")
+		current.Priority, current.Weight = common.GetPointer(int64(4)), common.GetPointer(uint(5))
+		return nil
+	}})
+	require.NoError(t, err)
+	afterMetadata.UpdateResponseTime(23)
+	afterMetadata.UpdateBalance(17)
+	require.NoError(t, afterMetadata.SaveChannelInfo())
+	turn()
+	// A non-capacity revision must break compatibility, even if the following
+	// cap edit leaves precisely the same credential and effective allowlist.
+	current, err = model.GetChannelById(fixture.channel.Id, true)
+	require.NoError(t, err)
+	_, err = model.UpdateChannelKeyAllocations(fixture.channel.Id, current.ChannelInfo.KeyEntryRevision, func(entries []model.ChannelKeyEntry) ([]model.ChannelKeyEntry, []model.ChannelKeyEntry, error) {
+		entries[0].ScopeMode, entries[0].Models = "allowlist", `["ws-billing"]`
+		entries[0].ConfigRevision++
+		return entries, nil, nil
+	})
+	require.NoError(t, err)
+	action(map[string]any{"action":"set_key_concurrency","max_concurrent_requests":4})
+	require.NoError(t, fixture.client.WriteMessage(websocket.TextMessage, []byte(`{"type":"response.create","model":"ws-billing","input":"reconnect"}`)))
+	rejected := readResponsesWSTestEvent(t, fixture.client)
+	assert.Equal(t, "error", rejected["type"])
+	assert.EqualValues(t, http.StatusForbidden, rejected["status"])
+	assert.EqualValues(t, 9, turns.Load())
+	fixture.closeAndWait(t)
+	assert.EqualValues(t, 1, fixture.connections.Load())
+	assertResponsesWSAccounting(t, fixture, []int{100,100,100,100,100,100,100,100,100})
+}
+
+func TestResponsesWebSocketAuthorizationABACannotReuseOldPin(t *testing.T) {
+	for _, change := range []string{"channel status", "channel models", "channel mapping", "mixed cap and proxy", "malformed setting", "malformed other setting"} {
+		t.Run(change, func(t *testing.T) {
+			var turns atomic.Int32
+			fixture := newResponsesWSBillingTest(t, `tier("request", fixed(0.0002))`, func(ws *websocket.Conn, _ *http.Request) {
+				for {
+					if _, _, err := ws.ReadMessage(); err != nil { return }
+					index := turns.Add(1)
+					terminal := fmt.Sprintf(`{"type":"response.completed","response":{"id":"authorization-turn-%d","status":"completed","usage":{"input_tokens":1,"output_tokens":1,"total_tokens":2}}}`, index)
+					if err := ws.WriteMessage(websocket.TextMessage, []byte(terminal)); err != nil { return }
+				}
+			})
+			// Publish an old node snapshot, then leave it untouched while the
+			// real locked writers below simulate another management node.
+			common.MemoryCacheEnabled = true
+			require.NoError(t, model.ReloadChannelCache(t.Context()))
+			require.NoError(t, fixture.client.WriteMessage(websocket.TextMessage, []byte(`{"type":"response.create","model":"ws-billing","input":"first"}`)))
+			require.Equal(t, "response.completed", readResponsesWSTestEvent(t, fixture.client)["type"])
+			// Disable this node's publication while real locked writes commit,
+			// then restore its old cache without a reload before the reused turn.
+			// This models a follower that has not applied the other node's sync.
+			cachedBefore, err := model.CacheGetChannel(fixture.channel.Id)
+			require.NoError(t, err)
+			common.MemoryCacheEnabled = false
+			malformedColumn := ""
+			switch change {
+			case "malformed setting": malformedColumn = "setting"
+			case "malformed other setting": malformedColumn = "settings"
+			}
+			if malformedColumn != "" {
+				require.NoError(t, model.DB.Model(fixture.channel).UpdateColumn(malformedColumn, "{invalid").Error)
+			} else if change == "channel status" {
+				for _, status := range []int{common.ChannelStatusManuallyDisabled, common.ChannelStatusEnabled} {
+					_, err := model.UpdateChannelLocked(fixture.channel.Id, func(current *model.Channel) error { current.Status = status; return nil })
+					require.NoError(t, err)
+				}
+			} else {
+				for _, restore := range []bool{false, true} {
+					_, err := model.UpdateChannelConfigAtomic(fixture.channel.Id, model.ChannelConfigEdit{Apply: func(_ *model.Channel, current *model.Channel) error {
+						switch change {
+						case "channel models":
+							current.Models = "other"
+							if restore { current.Models = "ws-billing" }
+						case "channel mapping":
+							current.ModelMapping = common.GetPointer(`{"ws-billing":"other"}`)
+							if restore { current.ModelMapping = fixture.channel.ModelMapping }
+						case "mixed cap and proxy":
+							settings := current.GetSetting()
+							settings.MaxConcurrentRequests, settings.Proxy = common.GetPointer(3), "http://127.0.0.1:1"
+							if restore { settings.Proxy = "" }
+							current.SetSetting(settings)
+						}
+						return nil
+					}})
+					require.NoError(t, err)
+				}
+			}
+			current, err := model.GetChannelById(fixture.channel.Id, true)
+			require.NoError(t, err)
+			if malformedColumn == "" {
+				response := postKeyConcurrencyGroupAction(t, fixture.user.Id, map[string]any{"channel_id": current.Id, "action": "set_key_concurrency", "expected_revision": current.ChannelInfo.KeyEntryRevision, "key_entry_id": current.KeyEntryIDStrings[0], "expected_rev": current.KeyEntryRevisions[0], "max_concurrent_requests": 4})
+				var result struct{ Success bool }
+				require.NoError(t, common.Unmarshal(response.Body.Bytes(), &result))
+				require.True(t, result.Success, response.Body.String())
+			}
+			common.MemoryCacheEnabled = true
+			cachedAfter, err := model.CacheGetChannel(fixture.channel.Id)
+			require.NoError(t, err)
+			assert.Equal(t, cachedBefore.ChannelInfo, cachedAfter.ChannelInfo, "the follower cache stays at its pre-edit authorization snapshot")
+			assert.Equal(t, cachedBefore.Setting, cachedAfter.Setting)
+			assert.Equal(t, cachedBefore.OtherSettings, cachedAfter.OtherSettings)
+			require.NoError(t, fixture.client.WriteMessage(websocket.TextMessage, []byte(`{"type":"response.create","model":"ws-billing","input":"old pin"}`)))
+			rejected := readResponsesWSTestEvent(t, fixture.client)
+			assert.Equal(t, "error", rejected["type"])
+			assert.EqualValues(t, http.StatusForbidden, rejected["status"])
+			assert.EqualValues(t, 1, turns.Load(), "a capacity edit cannot reauthorize a pre-ABA socket")
+			if malformedColumn != "" {
+				var persisted string
+				require.NoError(t, model.DB.Model(&model.Channel{}).Select(malformedColumn).Where("id = ?", fixture.channel.Id).Row().Scan(&persisted))
+				assert.Equal(t, "{invalid", persisted, "authorization failure cannot repair or clear stored configuration")
+			}
+			fixture.closeAndWait(t)
+			assertResponsesWSAccounting(t, fixture, []int{100})
+		})
+	}
 }
 
 func TestResponsesWebSocketGoalPolicyIsPerTurn(t *testing.T) {
