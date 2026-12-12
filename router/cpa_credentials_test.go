@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"mime"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -460,6 +461,7 @@ func TestCPASettingsRequireRootBrowserAndScopedSingleUseProof(t *testing.T) {
 			{http.MethodGet, "/api/cpa/settings"}, {http.MethodPut, "/api/cpa/settings"},
 			{http.MethodPost, "/api/cpa/test"}, {http.MethodGet, "/api/cpa/credentials"},
 			{http.MethodPost, "/api/cpa/credentials/row/usage"},
+			{http.MethodPost, "/api/cpa/credentials/import"},
 		} {
 			response := fixture.request(t, route.method, route.path, test.credential, proof, input)
 			assert.Equal(t, test.status, response.Code, route.method+" "+route.path+": "+response.Body.String())
@@ -469,7 +471,7 @@ func TestCPASettingsRequireRootBrowserAndScopedSingleUseProof(t *testing.T) {
 			assert.Contains(t, response.Header().Get("Cache-Control"), "no-store")
 		}
 	}
-	assert.Zero(t, upstreamCalls.Load(), "all five CPA routes reject unauthorized identities before dispatch")
+	assert.Zero(t, upstreamCalls.Load(), "all CPA routes reject unauthorized identities before dispatch")
 	response := fixture.request(t, http.MethodPut, "/api/cpa/settings", fixture.browser, "", input)
 	assert.Equal(t, http.StatusForbidden, response.Code)
 	assert.Contains(t, response.Body.String(), "SECURITY_PROOF_REQUIRED")
@@ -1806,4 +1808,382 @@ func TestCPACredentialDisplayRedactsControlObfuscatedManagementKey(t *testing.T)
 		assert.Equal(t, "Ordinary status remains readable", plain.StatusMessage)
 	}
 	assert.NotContains(t, fixture.logs.String()+fixture.appLogs.String(), key)
+}
+
+func (fixture *cpaFixture) importProof(t *testing.T, revision string, indexes []string) string {
+	t.Helper()
+	encoded, err := common.Marshal(map[string]any{"revision": revision, "auth_indexes": indexes})
+	require.NoError(t, err)
+	return fixture.proof(t, service.VerificationOperation{Scope: "cpa.credentials.import", Context: encoded})
+}
+
+func TestCPACredentialServerImportEncryptsExactFilesAndConsumesOneProof(t *testing.T) {
+	fixture := newCPAFixture(t)
+	const key = "synthetic-cpa-import-management-key"
+	const token = "synthetic-cpa-import-access-token"
+	name := "source +& " + key + ".json"
+	raw := `{"type":"claude","access_token":"` + token + `","nested":{"large":9007199254740993,"unknown":false}}`
+	other := `{"type":"future-provider","refresh_token":"synthetic-other-refresh-token"}`
+	var lists, downloads atomic.Int32
+	upstream := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		assert.Equal(t, http.MethodGet, request.Method)
+		assert.Equal(t, "Bearer "+key, request.Header.Get("Authorization"))
+		assert.Empty(t, request.Header.Get("Cookie"))
+		assert.Empty(t, request.Header.Get("X-Security-Proof"))
+		writer.Header().Set("Content-Type", "application/json")
+		switch request.URL.Path {
+		case "/v0/management/auth-files":
+			lists.Add(1)
+			encoded, err := common.Marshal(map[string]any{"files": []map[string]any{
+				{"auth_index": "a", "name": name, "provider": "claude", "source": "file", "runtime_only": false, "size": len(raw)},
+				{"auth_index": "alias", "name": name, "provider": "claude", "source": "file", "runtime_only": false, "size": len(raw)},
+				{"auth_index": "z", "name": "other.json", "provider": "future-provider", "source": "file", "runtime_only": false, "size": len(other)},
+			}})
+			if assert.NoError(t, err) {
+				_, _ = writer.Write(encoded)
+			}
+		case "/v0/management/auth-files/download":
+			downloads.Add(1)
+			if !assert.Len(t, request.URL.Query(), 1) {
+				writer.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			selected := request.URL.Query().Get("name")
+			assert.Contains(t, []string{name, "other.json"}, selected, "the exact remote basename is not the redacted display name")
+			writer.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": selected}))
+			if selected == name {
+				_, _ = io.WriteString(writer, raw)
+			} else {
+				_, _ = io.WriteString(writer, other)
+			}
+		default:
+			t.Errorf("unexpected CPA request %s", request.URL.Path)
+			writer.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	t.Cleanup(upstream.Close)
+	settings := saveCPASettings(t, fixture, upstream.URL, key)
+	listed, err := fixture.client.ListCredentials(t.Context())
+	require.NoError(t, err)
+	assert.NotContains(t, listed.Items[0].Name, key)
+	input := map[string]any{"revision": settings.Revision, "auth_indexes": []string{"z", "alias", "a", "a"}}
+	proof := fixture.importProof(t, settings.Revision, []string{"a", "alias", "z"})
+	response := fixture.request(t, http.MethodPost, "/api/cpa/credentials/import", fixture.browser, proof, input)
+	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+	var result cpaHTTPResult[service.AccountCredentialImportResult]
+	require.NoError(t, common.Unmarshal(response.Body.Bytes(), &result))
+	require.True(t, result.Success)
+	assert.Equal(t, 2, result.Data.Created)
+	assert.Zero(t, result.Data.Failed)
+	require.Len(t, result.Data.Items, 2, "runtime aliases for one exact file import only once")
+	assert.EqualValues(t, 2, lists.Load(), "import discovers exact file identities without using the display cache")
+	assert.EqualValues(t, 2, downloads.Load())
+	assert.Contains(t, response.Header().Get("Cache-Control"), "no-store")
+	var rows []model.Account
+	require.NoError(t, fixture.database.Session(&gorm.Session{Logger: logger.Discard}).Order("id").Find(&rows).Error)
+	require.Len(t, rows, 2)
+	assert.Equal(t, "anthropic", rows[0].Platform)
+	assert.Equal(t, "future-provider", rows[1].Platform)
+	for _, row := range rows {
+		assert.True(t, strings.HasPrefix(row.Credentials, "v1:"))
+		assert.True(t, strings.HasPrefix(row.ImportData, "v1:"))
+		assert.NotContains(t, row.Name, key)
+	}
+	credentials, err := rows[0].OpenCredentials()
+	require.NoError(t, err)
+	assert.Equal(t, `"`+token+`"`, string(credentials["access_token"]))
+	assert.Contains(t, string(credentials["nested"]), "9007199254740993")
+	_, err = fixture.client.ListCredentials(t.Context())
+	require.NoError(t, err)
+	assert.EqualValues(t, 2, lists.Load(), "raw acquisition does not replace the existing safe display cache")
+	var events []model.AuditEventOutbox
+	require.NoError(t, fixture.database.Where("action = ?", "cpa.credentials.import").Find(&events).Error)
+	require.Len(t, events, 1, "local writes share one durable mutation audit")
+	encoded, err := common.Marshal(events)
+	require.NoError(t, err)
+	for _, secret := range []string{key, token, proof, raw, name, "synthetic-other-refresh-token"} {
+		assert.NotContains(t, response.Body.String()+string(encoded)+fixture.logs.String()+fixture.appLogs.String(), secret)
+	}
+	response = fixture.request(t, http.MethodPost, "/api/cpa/credentials/import", fixture.browser, proof, input)
+	assert.Contains(t, response.Body.String(), "SECURITY_PROOF_CONSUMED")
+	assert.EqualValues(t, 2, downloads.Load())
+}
+
+func TestCPACredentialServerImportRequiresExactFreshBrowserProof(t *testing.T) {
+	fixture := newCPAFixture(t)
+	settings := saveCPASettings(t, fixture, "https://cpa.example.test", "synthetic-import-proof-key")
+	var calls atomic.Int32
+	fixture.client.HTTPClient = &http.Client{Transport: cpaTestTransport(func(*http.Request) (*http.Response, error) {
+		calls.Add(1)
+		return nil, io.ErrUnexpectedEOF
+	})}
+	input := map[string]any{"revision": settings.Revision, "auth_indexes": []string{"row"}}
+	proof := fixture.importProof(t, settings.Revision, []string{"row"})
+	response := fixture.request(t, http.MethodPost, "/api/cpa/credentials/import", fixture.browser, "", input)
+	assert.Contains(t, response.Body.String(), "SECURITY_PROOF_REQUIRED")
+	wrong := map[string]any{"revision": settings.Revision, "auth_indexes": []string{"other"}}
+	response = fixture.request(t, http.MethodPost, "/api/cpa/credentials/import", fixture.browser, proof, wrong)
+	assert.Contains(t, response.Body.String(), "SECURITY_PROOF_CONTEXT_MISMATCH")
+	other, err := service.CreateLoginSession(fixture.root.Id, "password", "127.0.0.1", "other-import-browser")
+	require.NoError(t, err)
+	response = fixture.request(t, http.MethodPost, "/api/cpa/credentials/import", other.AccessToken, proof, input)
+	assert.Contains(t, response.Body.String(), "SECURITY_PROOF_INVALID")
+	probeJSON, err := common.Marshal(service.CPAProbeContext{Revision: settings.Revision})
+	require.NoError(t, err)
+	probe := fixture.proof(t, service.VerificationOperation{Scope: service.VerificationScopeCPAProbe, Context: probeJSON})
+	response = fixture.request(t, http.MethodPost, "/api/cpa/credentials/import", fixture.browser, probe, input)
+	assert.Contains(t, response.Body.String(), "SECURITY_PROOF_SCOPE_MISMATCH")
+	stale := map[string]any{"revision": "stale-revision", "auth_indexes": []string{"row"}}
+	response = fixture.request(t, http.MethodPost, "/api/cpa/credentials/import", fixture.browser, fixture.importProof(t, "stale-revision", []string{"row"}), stale)
+	assert.Contains(t, response.Body.String(), "CPA_SETTINGS_CHANGED")
+	require.NoError(t, fixture.database.Model(&model.AuthFlow{}).Where("purpose = ?", model.AuthFlowPurposeSecurityProof).Update("expires_at", time.Now().Add(-time.Minute)).Error)
+	response = fixture.request(t, http.MethodPost, "/api/cpa/credentials/import", fixture.browser, proof, input)
+	assert.Contains(t, response.Body.String(), "SECURITY_PROOF_EXPIRED")
+	pat := createAdminSurfacePAT(t, fixture.root.Id, authz.Permission{Resource: "option", Action: authz.ActionWrite})
+	response = fixture.request(t, http.MethodGet, "/api/verify/methods?scope=cpa.credentials.import", pat, "", nil)
+	assert.Equal(t, http.StatusForbidden, response.Code)
+	contextJSON, err := common.Marshal(input)
+	require.NoError(t, err)
+	response = fixture.request(t, http.MethodPost, "/api/verify", pat, "", service.VerificationInput{Scope: "cpa.credentials.import", Context: contextJSON, Method: "password", Password: "synthetic-cpa-root-password!"})
+	assert.Equal(t, http.StatusForbidden, response.Code)
+	assert.NotContains(t, response.Body.String(), "proof_token")
+	for _, raw := range []string{`{"revision":"","auth_indexes":["row"]}`, `{"revision":"revision","auth_indexes":null}`, `{"revision":"revision","auth_indexes":[]}`, `{"revision":"revision","auth_indexes":[" "]}`, `{"revision":"revision","auth_indexes":["../row"]}`, `{"revision":"revision","auth_indexes":["row\u0001"]}`, `{"revision":"revision","auth_indexes":["row"],"name":"secret.json"}`} {
+		response = fixture.request(t, http.MethodPost, "/api/verify", fixture.browser, "", service.VerificationInput{Scope: "cpa.credentials.import", Context: []byte(raw), Method: "password", Password: "synthetic-cpa-root-password!"})
+		assert.Equal(t, http.StatusBadRequest, response.Code, response.Body.String())
+		assert.NotContains(t, response.Body.String(), "proof_token")
+	}
+	assert.Zero(t, calls.Load(), "identity, scope, revision and context rejection precede raw acquisition")
+}
+
+func TestCPACredentialServerImportPreflightsEverySelectedFile(t *testing.T) {
+	fixture := newCPAFixture(t)
+	var downloads atomic.Int32
+	var selectedFile atomic.Value
+	selectedFile.Store(map[string]any{})
+	upstream := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		if request.URL.Path != "/v0/management/auth-files" {
+			downloads.Add(1)
+			writer.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+		encoded, err := common.Marshal(map[string]any{"files": []map[string]any{
+			{"auth_index": "good", "name": "good.json", "source": "file", "runtime_only": false, "size": 20}, selectedFile.Load().(map[string]any),
+		}})
+		if assert.NoError(t, err) {
+			_, _ = writer.Write(encoded)
+		}
+	}))
+	t.Cleanup(upstream.Close)
+	settings := saveCPASettings(t, fixture, upstream.URL, "synthetic-import-filename-key")
+	for _, test := range []struct {
+		name, source string
+		runtime      bool
+		size         int
+	}{
+		{"../secret.json", "file", false, 20}, {"%2e%2e%2fsecret.json", "file", false, 20}, {"secret\x01.json", "file", false, 20},
+		{"memory.json", "memory", false, 20}, {"runtime.json", "file", true, 20}, {"large.json", "file", false, (1 << 20) + 1},
+	} {
+		selectedFile.Store(map[string]any{"auth_index": "bad", "name": test.name, "source": test.source, "runtime_only": test.runtime, "size": test.size})
+		input := map[string]any{"revision": settings.Revision, "auth_indexes": []string{"good", "bad"}}
+		response := fixture.request(t, http.MethodPost, "/api/cpa/credentials/import", fixture.browser, fixture.importProof(t, settings.Revision, []string{"bad", "good"}), input)
+		assert.Equal(t, http.StatusBadRequest, response.Code, response.Body.String())
+		assert.NotContains(t, response.Body.String(), test.name)
+		_, err := model.CheckCPARequest(t.Context(), fixture.peer)
+		require.NoError(t, err, "an authenticated but nonportable selection is not an unknown management response")
+	}
+	assert.Zero(t, downloads.Load(), "one invalid selection blocks all raw downloads, including its valid sibling")
+	var count int64
+	require.NoError(t, fixture.database.Model(&model.Account{}).Count(&count).Error)
+	assert.Zero(t, count)
+}
+
+func TestCPACredentialServerImportPreservesSafePartialResults(t *testing.T) {
+	fixture := newCPAFixture(t)
+	valid := `{"type":"codex","access_token":"synthetic-partial-access"}`
+	invalid := `{"type":"claude"}`
+	upstream := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		writer.Header().Set("Content-Type", "application/json")
+		if request.URL.Path == "/v0/management/auth-files" {
+			_, _ = fmt.Fprintf(writer, `{"files":[{"auth_index":"bad","name":"bad.json","source":"file","runtime_only":false,"size":%d},{"auth_index":"good","name":"good.json","source":"file","runtime_only":false,"size":%d}]}`, len(invalid), len(valid))
+			return
+		}
+		name := request.URL.Query().Get("name")
+		writer.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": name}))
+		if name == "bad.json" {
+			_, _ = io.WriteString(writer, invalid)
+		} else {
+			_, _ = io.WriteString(writer, valid)
+		}
+	}))
+	t.Cleanup(upstream.Close)
+	settings := saveCPASettings(t, fixture, upstream.URL, "synthetic-partial-management")
+	input := map[string]any{"revision": settings.Revision, "auth_indexes": []string{"bad", "good"}}
+	response := fixture.request(t, http.MethodPost, "/api/cpa/credentials/import", fixture.browser, fixture.importProof(t, settings.Revision, []string{"bad", "good"}), input)
+	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+	var result cpaHTTPResult[service.AccountCredentialImportResult]
+	require.NoError(t, common.Unmarshal(response.Body.Bytes(), &result))
+	require.True(t, result.Success)
+	assert.Equal(t, 1, result.Data.Created)
+	assert.Equal(t, 1, result.Data.Failed)
+	require.Len(t, result.Data.Items, 2)
+	assert.Equal(t, "Invalid credential file", result.Data.Items[0].Message)
+	assert.True(t, result.Data.Items[1].Success)
+	assert.NotContains(t, response.Body.String()+fixture.logs.String()+fixture.appLogs.String(), "synthetic-partial-access")
+}
+
+func TestCPACredentialServerImportStopsAfterManagementRefusalOrUnknownSend(t *testing.T) {
+	for _, failure := range []string{"401", "403", "disconnect", "redirect"} {
+		t.Run(failure, func(t *testing.T) {
+			fixture := newCPAFixture(t)
+			var downloads atomic.Int32
+			upstream := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+				if request.URL.Path == "/v0/management/auth-files" {
+					_, _ = io.WriteString(writer, `{"files":[{"auth_index":"a","name":"a.json","source":"file","runtime_only":false,"size":20},{"auth_index":"b","name":"b.json","source":"file","runtime_only":false,"size":20}]}`)
+					return
+				}
+				downloads.Add(1)
+				if failure == "disconnect" {
+					connection, _, err := writer.(http.Hijacker).Hijack()
+					if assert.NoError(t, err) {
+						assert.NoError(t, connection.Close())
+					}
+					return
+				}
+				if failure == "redirect" {
+					writer.Header().Set("Location", "/must-not-follow")
+					writer.WriteHeader(http.StatusTemporaryRedirect)
+					return
+				}
+				status := http.StatusUnauthorized
+				if failure == "403" {
+					status = http.StatusForbidden
+				}
+				writer.WriteHeader(status)
+				_, _ = io.WriteString(writer, "synthetic-private-management-refusal")
+			}))
+			t.Cleanup(upstream.Close)
+			settings := saveCPASettings(t, fixture, upstream.URL, "synthetic-refused-import-key")
+			input := map[string]any{"revision": settings.Revision, "auth_indexes": []string{"a", "b"}}
+			response := fixture.request(t, http.MethodPost, "/api/cpa/credentials/import", fixture.browser, fixture.importProof(t, settings.Revision, []string{"a", "b"}), input)
+			expected := model.ErrCPAAuthFailed
+			code := "CPA_AUTH_FAILED"
+			if failure == "disconnect" || failure == "redirect" {
+				expected, code = model.ErrCPAUncertain, "CPA_OUTCOME_UNKNOWN"
+			}
+			assert.Contains(t, response.Body.String(), code)
+			_, err := model.CheckCPARequest(t.Context(), fixture.peer)
+			assert.ErrorIs(t, err, expected)
+			_, err = (&service.CPAClient{Database: fixture.peer}).ListCredentials(t.Context())
+			assert.ErrorIs(t, err, expected)
+			assert.EqualValues(t, 1, downloads.Load(), "no hidden retry, redirect, or later batch member")
+			var count int64
+			require.NoError(t, fixture.database.Model(&model.Account{}).Count(&count).Error)
+			assert.Zero(t, count)
+			assert.NotContains(t, response.Body.String()+fixture.logs.String()+fixture.appLogs.String(), "synthetic-private-management-refusal")
+		})
+	}
+}
+
+func TestCPACredentialServerImportRejectsLateIdentityAndCancellation(t *testing.T) {
+	for _, changed := range []string{"role", "session", "revision", "cancel"} {
+		t.Run(changed, func(t *testing.T) {
+			fixture := newCPAFixture(t)
+			settings := saveCPASettings(t, fixture, "https://cpa.example.test", "synthetic-late-import-key")
+			proof := fixture.importProof(t, settings.Revision, []string{"a", "b"})
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			var downloads atomic.Int32
+			fixture.client.HTTPClient = &http.Client{Transport: cpaTestTransport(func(request *http.Request) (*http.Response, error) {
+				raw := `{"type":"claude","access_token":"synthetic-late-import-token"}`
+				body := fmt.Sprintf(`{"files":[{"auth_index":"a","name":"a.json","source":"file","runtime_only":false,"size":%d},{"auth_index":"b","name":"b.json","source":"file","runtime_only":false,"size":%d}]}`, len(raw), len(raw))
+				headers := http.Header{"Content-Type": {"application/json"}}
+				if request.URL.Path == "/v0/management/auth-files/download" {
+					downloads.Add(1)
+					body = raw
+					headers.Set("Content-Disposition", `attachment; filename="a.json"`)
+					switch changed {
+					case "role":
+						require.NoError(t, fixture.peer.Model(&model.User{}).Where("id = ?", fixture.root.Id).Update("role", common.RoleAdminUser).Error)
+					case "session":
+						require.NoError(t, fixture.peer.Model(&model.UserSession{}).Where("sid = ?", fixture.identity.SessionID).Update("revoked_at", time.Now().Unix()).Error)
+					case "revision":
+						var option model.Option
+						require.NoError(t, fixture.peer.Where(&model.Option{Key: "cpa.dispatch_state"}).Take(&option).Error)
+						var state map[string]any
+						require.NoError(t, common.UnmarshalJsonStr(option.Value, &state))
+						state["lease_until"] = time.Now().Add(-time.Minute).UnixMilli()
+						encoded, err := common.Marshal(state)
+						require.NoError(t, err)
+						require.NoError(t, fixture.peer.Model(&model.Option{}).Where(&model.Option{Key: option.Key}).Update("value", string(encoded)).Error)
+						saveCPASettings(t, fixture, "https://cpa.example.test", "synthetic-replacement-import-key")
+					case "cancel":
+						cancel()
+					}
+				}
+				return &http.Response{StatusCode: http.StatusOK, Header: headers, Body: io.NopCloser(strings.NewReader(body)), Request: request}, nil
+			})}
+			response := fixture.requestWithContext(t, ctx, http.MethodPost, "/api/cpa/credentials/import", fixture.browser, proof, map[string]any{"revision": settings.Revision, "auth_indexes": []string{"a", "b"}})
+			assert.Contains(t, response.Body.String(), `"success":false`)
+			assert.EqualValues(t, 1, downloads.Load(), "a stale owner cannot dispatch the next file")
+			var count int64
+			require.NoError(t, fixture.peer.Model(&model.Account{}).Count(&count).Error)
+			assert.Zero(t, count)
+			assert.NotContains(t, response.Body.String()+fixture.logs.String()+fixture.appLogs.String(), "synthetic-late-import-token")
+		})
+	}
+}
+
+func TestCPACredentialServerImportAuditFailureLeavesNoLocalMutation(t *testing.T) {
+	for _, phase := range []string{"authorization", "commit"} {
+		t.Run(phase, func(t *testing.T) {
+			fixture := newCPAFixture(t)
+			settings := saveCPASettings(t, fixture, "https://cpa.example.test", "synthetic-audit-import-key")
+			proof := fixture.importProof(t, settings.Revision, []string{"row"})
+			var calls atomic.Int32
+			fixture.client.HTTPClient = &http.Client{Transport: cpaTestTransport(func(request *http.Request) (*http.Response, error) {
+				calls.Add(1)
+				raw := `{"type":"claude","access_token":"synthetic-audit-import-token"}`
+				body := fmt.Sprintf(`{"files":[{"auth_index":"row","name":"row.json","source":"file","runtime_only":false,"size":%d}]}`, len(raw))
+				headers := http.Header{"Content-Type": {"application/json"}}
+				if request.URL.Path == "/v0/management/auth-files/download" {
+					body = raw
+					headers.Set("Content-Disposition", `attachment; filename="row.json"`)
+				}
+				return &http.Response{StatusCode: http.StatusOK, Header: headers, Body: io.NopCloser(strings.NewReader(body)), Request: request}, nil
+			})}
+			action := "cpa.credentials.import"
+			if phase == "authorization" {
+				action += ".authorization"
+			}
+			const callback = "cpa:reject-import-audit"
+			require.NoError(t, fixture.database.Callback().Create().Before("gorm:create").Register(callback, func(tx *gorm.DB) {
+				var current string
+				switch event := tx.Statement.Dest.(type) {
+				case *model.AuditEventOutbox:
+					current = event.Action
+				case *model.AuditLog:
+					current = event.Action
+				}
+				if current == action {
+					_ = tx.AddError(fmt.Errorf("synthetic-private-import-audit-error"))
+				}
+			}))
+			response := fixture.request(t, http.MethodPost, "/api/cpa/credentials/import", fixture.browser, proof, map[string]any{"revision": settings.Revision, "auth_indexes": []string{"row"}})
+			require.NoError(t, fixture.database.Callback().Create().Remove(callback))
+			assert.Contains(t, response.Body.String(), `"success":false`)
+			var count int64
+			require.NoError(t, fixture.database.Model(&model.Account{}).Count(&count).Error)
+			assert.Zero(t, count, "an unauditable mutation never commits credentials")
+			if phase == "authorization" {
+				assert.Zero(t, calls.Load(), "audit failure blocks external credential disclosure too")
+			} else {
+				assert.EqualValues(t, 2, calls.Load())
+			}
+			response = fixture.request(t, http.MethodPost, "/api/cpa/credentials/import", fixture.browser, proof, map[string]any{"revision": settings.Revision, "auth_indexes": []string{"row"}})
+			assert.Contains(t, response.Body.String(), "SECURITY_PROOF_CONSUMED", "business failure never restores the proof")
+			for _, secret := range []string{"synthetic-audit-import-token", "synthetic-private-import-audit-error", proof} {
+				assert.NotContains(t, response.Body.String()+fixture.logs.String()+fixture.appLogs.String(), secret)
+			}
+		})
+	}
 }
