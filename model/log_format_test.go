@@ -21,6 +21,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/ClickHouse/clickhouse-go/v2/lib/column"
 	"github.com/QuantumNous/new-api/common"
@@ -1955,4 +1956,124 @@ func TestLogFormattingPreservesLargeIntegerLexemes(t *testing.T) {
 		FormatAdminLogs(adminLogs)
 		assert.Equal(t, unprivileged, adminLogs[0].Other)
 	})
+}
+
+type requestRawFlushLease struct {
+	*bytes.Reader
+	readPanic bool
+	closed    chan struct{}
+	release   chan struct{}
+}
+
+func (r *requestRawFlushLease) Read(p []byte) (int, error) {
+	if r.readPanic {
+		panic("raw flush read failure")
+	}
+	return r.Reader.Read(p)
+}
+
+func (r *requestRawFlushLease) Close() error {
+	close(r.closed)
+	<-r.release
+	return nil
+}
+
+func TestFlushLogRequestRawWriter(t *testing.T) {
+	for _, tc := range []struct {
+		name                string
+		readPanic, rejected bool
+	}{
+		{name: "accepted"},
+		{name: "read panic", readPanic: true},
+		{name: "rejected size", rejected: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, stop := context.WithTimeout(context.Background(), 10*time.Second)
+			t.Cleanup(stop)
+			main, logs := openRequestLogSQLite(t), openRequestLogSQLite(t)
+			useRequestLogTestStores(t, main, logs, common.DatabaseTypeSQLite, common.DatabaseTypeSQLite)
+			require.NoError(t, migrateLOGDB())
+			body := []byte(`{"messages":[{"role":"user","content":"flush keeps raw capture live"}]}`)
+			snapshot := newLinkedRequestSessionCapture(t, body, 7, 11, 1000, "flush-lifecycle")
+			lease := &requestRawFlushLease{Reader: bytes.NewReader(body), readPanic: tc.readPanic, closed: make(chan struct{}), release: make(chan struct{})}
+			snapshot.Raw.Source = &common.RequestContentRawSource{Size: int64(len(body)), Reader: lease}
+			if tc.rejected {
+				snapshot.Raw.Source.Size++
+			}
+			tailEntered, tailRelease := make(chan struct{}), make(chan struct{})
+			callback := "test:raw_flush_drop_tail"
+			require.NoError(t, main.Callback().Delete().Before("gorm:delete").Register(callback, func(tx *gorm.DB) {
+				if (tc.readPanic || tc.rejected) && tx.Statement.Schema != nil && tx.Statement.Schema.Name == "LogRequestRawPending" {
+					close(tailEntered)
+					<-tailRelease
+				}
+			}))
+			var releaseOnce, tailOnce sync.Once
+			releaseLease := func() { releaseOnce.Do(func() { close(lease.release) }) }
+			releaseTail := func() { tailOnce.Do(func() { close(tailRelease) }) }
+			enqueued := make(chan struct{})
+			t.Cleanup(func() {
+				releaseLease()
+				releaseTail()
+				cleanupCtx, cancel := context.WithTimeout(context.Background(), 40*time.Second)
+				defer cancel()
+				select {
+				case <-enqueued:
+				case <-cleanupCtx.Done():
+					t.Error("raw enqueue did not finish before fixture cleanup")
+				}
+				assert.NoError(t, FlushLogRequestRawWriter(cleanupCtx))
+				assert.NoError(t, main.Callback().Delete().Remove(callback))
+			})
+			go func() {
+				enqueueRequestRaw(snapshot)
+				close(enqueued)
+			}()
+			select {
+			case <-lease.closed:
+			case <-ctx.Done():
+				t.Fatal("raw source lease was not closed")
+			}
+			if !tc.rejected {
+				cancelCtx, cancel := context.WithCancel(t.Context())
+				cancel()
+				assert.ErrorIs(t, FlushLogRequestRawWriter(cancelCtx), context.Canceled, "dequeued work still owns its source lease")
+			}
+			releaseLease()
+			select {
+			case <-enqueued:
+			case <-ctx.Done():
+				t.Fatal("raw enqueue did not finish")
+			}
+			if tc.readPanic || tc.rejected {
+				select {
+				case <-tailEntered:
+				case <-ctx.Done():
+					t.Fatal("raw writer did not reach its final pending-marker SQL")
+				}
+				cancelCtx, cancel := context.WithCancel(t.Context())
+				cancel()
+				assert.ErrorIs(t, FlushLogRequestRawWriter(cancelCtx), context.Canceled, "tail SQL remains pending after the source lease closes")
+			}
+			releaseTail()
+			require.NoError(t, FlushLogRequestRawWriter(ctx))
+			require.NoError(t, main.Callback().Delete().Remove(callback))
+			var manifest LogRequestManifest
+			require.NoError(t, logs.Where("ref = ?", snapshot.Ref).Take(&manifest).Error)
+			wantStatus := common.RequestContentStatusRecorded
+			if tc.readPanic || tc.rejected {
+				wantStatus = "dropped"
+			}
+			assert.Equal(t, wantStatus, manifest.Status)
+
+			// Flush leaves the writer running for the next request.
+			next := newLinkedRequestSessionCapture(t, body, 7, 11, 1001, "flush-lifecycle")
+			next.Raw.Source = &common.RequestContentRawSource{Size: int64(len(body)), Reader: io.NopCloser(bytes.NewReader(body))}
+			enqueueRequestRaw(next)
+			require.NoError(t, FlushLogRequestRawWriter(ctx))
+			manifest = LogRequestManifest{}
+			require.NoError(t, logs.Where("ref = ?", next.Ref).Take(&manifest).Error)
+			assert.Equal(t, common.RequestContentStatusRecorded, manifest.Status)
+		})
+	}
 }
