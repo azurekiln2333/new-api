@@ -1,5 +1,92 @@
 # Logging Guidelines
 
+## Deduplicated raw request publication and reads
+
+### 1. Scope / Trigger
+
+Applies to the asynchronous raw-session store in `model/log_request_blob.go`,
+its database fixtures, and the shared raw viewer. Legacy redacted detail
+projection remains a separate fallback; a raw dropped marker does not erase it.
+
+### 2. Signatures
+
+- `FlushLogRequestRawWriter(ctx context.Context) error` waits for accepted raw
+  writes and dropped markers without shutting down either worker.
+- `ShutdownLogRequestRawWriter(ctx context.Context) error` permanently closes
+  the process writer and belongs to application shutdown, never per-test cleanup.
+- `WriteLogRequestRaw(ctx, ref, writer)` reconstructs exact ordered original bytes.
+- `GET /api/log/session/:session_id` returns ApiSuccess `{success,message,data}`;
+  data contains `turns`, opaque `next_cursor`, `has_more`, and `context.turns`.
+- `GET /api/log/request/:ref/raw` returns octet-stream bytes with Content-Length,
+  X-Content-SHA256 and no-store, without a JSON envelope.
+
+### 3. Contracts
+
+Raw and drop enqueue register pending work under the same mutex as acceptance.
+Pending covers dequeue, source reads, publication, error/panic drop handling,
+lease Close and final database work. A database fixture stops issuing requests,
+flushes successfully, then restores globals and closes handles. Queue length,
+charged bytes, a visible manifest or a deleted durable marker alone cannot join
+the entire worker. Flush leaves future captures enabled.
+
+Write probes use bounded metadata batches inside the existing writer gate.
+Dedup hits still verify every original segment and the complete body digest;
+whole-body fallback retains segment validation and rejects trailing source bytes.
+Distinct misses encode once, and insert batches respect both row and encoded-byte
+budgets. ClickHouse physical duplicates require consistent raw lengths; stale
+duplicate rows must also receive lazy timestamp refresh before ordinary GC.
+
+Read windows bound distinct hashes and decoded bytes, preserving manifest order,
+full output size and SHA. Enforce actual encoded byte length in the database
+before materialization: SQLite uses `LENGTH(CAST(payload AS BLOB))`, PostgreSQL
+uses `OCTET_LENGTH(payload)`, and MySQL/ClickHouse use their byte-length functions.
+SQLite TEXT length stops at NUL and is not a byte bound. Bound decompression
+output during decoding, not only after allocation. ClickHouse grouped duplicate
+reads must avoid aggregate aliases replacing source columns in SELECT, WHERE
+or HAVING; qualify every input column or use distinct result aliases.
+
+The viewer uses `turn_seq` as the unique order/key; `turn` is compatibility data.
+Fetch a body using its returned `ref`; retain Messages, Tree and Raw modes after
+JSON parsing. Session and raw reads retain AdminAuth, LogRead and PAT log:read
+authorization. A source DTO test does not prove real-session browser integration.
+
+### 4. Validation & Error Matrix
+
+| Condition | Required result |
+| --- | --- |
+| Flush has pending work and context expires | Context error; keep worker operational |
+| Raw job has closed its body but drop/final SQL remains | Flush continues waiting |
+| Source changed, segment hash invalid, truncated or extra bytes | No raw publication; retain recovery evidence |
+| Encoded row exceeds its byte bound, including NUL/Unicode payload | Reject before materializing payload |
+| Missing/conflicting chunk, invalid codec, size or digest | Fixed storage failure; no successful partial body |
+| Raw capture is dropped | Session reports dropped; legacy projection/status/accounting remain intact |
+
+### 5. Good / Base / Bad Cases
+
+Good: repeated history verifies original bytes, skips hit compression and reads
+chunks in bounded windows. Base: legacy details remain readable after raw drop.
+Bad: restore a fixture DB immediately after a handler enqueues, or use text
+character length as a prefetch memory limit.
+
+### 6. Tests Required
+
+Extend `TestRequestSessionRetryReusesAllocatedTurn/bounded_raw_writes`,
+`TestRequestRawManifestRoundTripDatabaseMatrix`,
+`TestRequestContentReadWindowsAndFailures` and `TestFlushLogRequestRawWriter`.
+Assert exact bytes/SHA, ordered repeated hashes, query/write budgets, failed
+publication rollback, prefetch rejection, pending lease/drop completion and
+capture after Flush. Run the actual SQLite/MySQL/PostgreSQL, independent log,
+ClickHouse and minimum-version matrices; run router cleanup under the existing
+race selector. Keep the identical durable baseline/candidate benchmark fixture
+and report actual time, allocation and byte results separately from CI success.
+
+### 7. Wrong vs Correct
+
+Wrong: `len(queue)==0` followed by restoring `model.DB`. Correct: stop producers
+and successfully Flush accepted work through all worker cleanup before restoring
+the database. Wrong: use SQLite `LENGTH(payload)` to cap bytes. Correct: measure
+the BLOB byte length before fetching the payload.
+
 ## Original relay request diagnostics
 
 ### 1. Scope / Trigger
