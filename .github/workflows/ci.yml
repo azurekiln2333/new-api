@@ -2,13 +2,16 @@ name: CI
 
 on:
   push:
-    branches: [merge/upstream, fix/console-responsiveness-20261124, fix/login-session-recovery-20261125]
+    branches: [main, merge/upstream, fix/console-responsiveness-20261124, fix/login-session-recovery-20261125]
   pull_request:
     types: [opened, synchronize, closed]
   workflow_call:
+  schedule:
+    - cron: '23 4 * * *'
 
 permissions:
   contents: read
+  actions: read
 
 env:
   CI_DEFAULT_BRANCH: ${{ github.event.repository.default_branch || 'main' }}
@@ -16,21 +19,80 @@ env:
   CI_PUSH_BASE: ${{ github.event.before }}
 
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  group: ci-${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 # Checkout the event commit in every job. A PR merge ref can disappear while
 # queued runs start, and a base branch can advance after the merge event.
 jobs:
+  scope:
+    name: Detect changed scope
+    if: github.event.action != 'closed' || github.event.pull_request.merged == true
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      backend: ${{ steps.scope.outputs.backend }}
+      frontend: ${{ steps.scope.outputs.frontend }}
+      e2e_web: ${{ steps.scope.outputs.e2e_web }}
+      db: ${{ steps.scope.outputs.db }}
+      db_packages: ${{ steps.scope.outputs.db_packages }}
+      db_full: ${{ steps.scope.outputs.db_full }}
+      diff_base: ${{ steps.scope.outputs.diff_base }}
+      source_sha: ${{ steps.scope.outputs.source_sha }}
+      tree: ${{ steps.scope.outputs.tree }}
+      contract: ${{ steps.scope.outputs.contract }}
+      run_backend: ${{ steps.scope.outputs.run_backend }}
+      run_frontend: ${{ steps.scope.outputs.run_frontend }}
+      run_e2e_web: ${{ steps.scope.outputs.run_e2e_web }}
+      run_db: ${{ steps.scope.outputs.run_db }}
+      reuse_backend: ${{ steps.scope.outputs.reuse_backend }}
+      reuse_frontend: ${{ steps.scope.outputs.reuse_frontend }}
+      reuse_e2e_web: ${{ steps.scope.outputs.reuse_e2e_web }}
+      reuse_db: ${{ steps.scope.outputs.reuse_db }}
+      proof_backend: ${{ steps.scope.outputs.proof_backend }}
+      proof_frontend: ${{ steps.scope.outputs.proof_frontend }}
+      proof_e2e_web: ${{ steps.scope.outputs.proof_e2e_web }}
+      proof_db: ${{ steps.scope.outputs.proof_db }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          repository: ${{ github.event.pull_request.base.repo.full_name || github.repository }}
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+
+      - name: Check CI planner scope and proof contracts
+        run: python3 -m unittest discover -s .github/scripts -p 'test_ci_plan.py' -v
+
+      - name: Check changed-scope output contract
+        run: bash .github/scripts/test-check-scope.sh
+
+      - name: Determine complete change scope
+        id: scope
+        env:
+          CI_DEFAULT_BRANCH: ${{ github.event.repository.default_branch || 'main' }}
+          CI_PR_BASE: ${{ github.event.pull_request.base.sha }}
+          CI_PUSH_BASE: ${{ github.event.before }}
+          GITHUB_EVENT_ACTION: ${{ github.event.action }}
+          CI_PLAN: 'true'
+          GH_TOKEN: ${{ github.token }}
+        run: bash .github/scripts/check-scope.sh
+
   backend:
     name: Backend vet, build, and test
-    if: github.event.action != 'closed' || github.event.pull_request.merged == true
+    needs: scope
+    if: ${{ !cancelled() && (github.event.action != 'closed' || github.event.pull_request.merged == true) && (needs.scope.result == 'failure' || needs.scope.outputs.run_backend == 'true') }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
       GOWORK: 'off'
+      CI_DIFF_BASE: ${{ needs.scope.outputs.diff_base }}
 
     steps:
+      - name: Require successful scope planning
+        if: ${{ needs.scope.result != 'success' }}
+        run: exit 1
+
       - name: Checkout
         id: backend_checkout
         uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
@@ -183,11 +245,13 @@ jobs:
 
   relay_policy_integration:
     name: Relay policy, request logs, and database integration
-    if: github.event.action != 'closed' || github.event.pull_request.merged == true
+    needs: scope
+    if: ${{ !cancelled() && (github.event.action != 'closed' || github.event.pull_request.merged == true) && (needs.scope.result == 'failure' || needs.scope.outputs.run_db == 'true') }}
     runs-on: ubuntu-latest
     timeout-minutes: 60
     env:
       GOWORK: 'off'
+      CI_DIFF_BASE: ${{ needs.scope.outputs.diff_base }}
       TEST_MYSQL_DSN: 'root:integration@tcp(127.0.0.1:3306)/relay_policy?charset=utf8mb4&parseTime=True&loc=Local'
       TEST_POSTGRES_DSN: 'postgres://postgres:integration@127.0.0.1:5432/relay_policy?sslmode=disable'
       TEST_CLICKHOUSE_DSN: 'clickhouse://default:integration@127.0.0.1:9000/relay_policy'
@@ -245,6 +309,10 @@ jobs:
           --health-timeout=5s
           --health-retries=12
     steps:
+      - name: Require successful scope planning
+        if: ${{ needs.scope.result != 'success' }}
+        run: exit 1
+
       - name: Checkout
         id: integration_checkout
         uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
@@ -261,6 +329,14 @@ jobs:
             go.sum
             relaykit/go.sum
             tokenkit/go.sum
+
+      - name: Determine database test packages
+        id: db_packages
+        env:
+          CI_DB_PACKAGES: ${{ needs.scope.outputs.db_packages }}
+        run: |
+          printf '%s\n' "$CI_DB_PACKAGES" | jq -r '.[]' > "$RUNNER_TEMP/db-test-packages.txt"
+          cat "$RUNNER_TEMP/db-test-packages.txt"
 
       - name: Start exact minimum MySQL with a compatible image manifest
         id: integration_mysql57
@@ -482,6 +558,7 @@ jobs:
           AUDIT_MYSQL_DSN: ${{ env.TEST_MYSQL_DSN }}
           AUDIT_POSTGRES_DSN: ${{ env.TEST_POSTGRES_DSN }}
           AUDIT_CLICKHOUSE_DSN: ${{ env.TEST_CLICKHOUSE_DSN }}
+          DATABASE_TEST_PACKAGES: ${{ needs.scope.outputs.db_packages }}
         run: |
           # Audit fixtures use their own names; missing aliases must fail this
           # required hosted matrix rather than silently skipping real engines.
@@ -490,7 +567,12 @@ jobs:
           : "${AUDIT_CLICKHOUSE_DSN:?Required ClickHouse audit fixture DSN is missing}"
           LOG_FILE="$RUNNER_TEMP/database-integration-tests.log"
           set +e
-          go test -p 1 -count=1 -v ./model ./service ./controller 2>&1 | tee "$LOG_FILE"
+          mapfile -t PACKAGES < <(jq -r '.[]' <<< "$DATABASE_TEST_PACKAGES")
+          if [ "${#PACKAGES[@]}" -eq 0 ]; then
+            echo '::error::Database impact was selected with no test packages.'
+            exit 1
+          fi
+          go test -p 1 -count=1 -v "${PACKAGES[@]}" 2>&1 | tee "$LOG_FILE"
           COMMAND_STATUS=("${PIPESTATUS[@]}")
           set -e
           if [ "${COMMAND_STATUS[0]}" -ne 0 ]; then
@@ -528,8 +610,99 @@ jobs:
           fi
           exit "${COMMAND_STATUS[1]}"
 
-      - name: Verify user list statistics on SQLite, MySQL and PostgreSQL
+      - name: Verify encrypted account storage on SQLite, MySQL and PostgreSQL
         if: ${{ !cancelled() && steps.integration_checkout.outcome == 'success' && steps.integration_setup_go.outcome == 'success' }}
+        run: |
+          : "${TEST_MYSQL_DSN:?Required account MySQL fixture DSN is missing}"
+          : "${TEST_POSTGRES_DSN:?Required account PostgreSQL fixture DSN is missing}"
+          go test -p 1 -count=1 -v ./model -run '^TestAccountStoreDatabaseMatrix$'
+          for DIALECT in sqlite mysql postgres; do
+            TEST_ACCOUNT_DIALECT="$DIALECT" go test -p 1 -count=1 -v ./service -run '^TestAccount(Data|ManagementView|UsageFetchAndStoredFailures)'
+          done
+
+      - name: Check account store, import and quota writeback races
+        if: ${{ !cancelled() && steps.integration_checkout.outcome == 'success' && steps.integration_setup_go.outcome == 'success' }}
+        env:
+          CGO_ENABLED: '1'
+        run: |
+          go test -race -p 1 -count=1 -v ./model ./service -run '^TestAccount(StoreDatabaseMatrix|Data|ManagementView|Usage)'
+
+      - name: Verify CPA credentials on SQLite, MySQL and PostgreSQL
+        if: ${{ !cancelled() && steps.integration_checkout.outcome == 'success' && steps.integration_setup_go.outcome == 'success' }}
+        shell: bash
+        env:
+          CGO_ENABLED: '1'
+        run: |
+          : "${TEST_MYSQL_DSN:?Required CPA MySQL fixture DSN is missing}"
+          : "${TEST_POSTGRES_DSN:?Required CPA PostgreSQL fixture DSN is missing}"
+          OUTPUT_DIR="$RUNNER_TEMP/cpa-database-tests"
+          mkdir -p "$OUTPUT_DIR"
+          for DIALECT in sqlite mysql postgres; do
+            LOG_FILE="$OUTPUT_DIR/$DIALECT.jsonl"
+            TEST_CPA_DIALECT="$DIALECT" go test -race -json -p 1 -count=1 ./router -run '^TestCPA' 2>&1 | tee "$LOG_FILE"
+          done
+          python3 - "$OUTPUT_DIR" "$GITHUB_SHA" <<'PY'
+          import collections
+          import json
+          import pathlib
+          import sys
+
+          output, source_sha = pathlib.Path(sys.argv[1]), sys.argv[2]
+          required = {
+              "TestCPASettingsSecretStorageAndOrdinaryOptionsIsolation",
+              "TestCPASettingsRequireRootBrowserAndScopedSingleUseProof",
+              "TestCPASettingsValidationAndAtomicAuditFailure",
+              "TestCPARequestGateUsesDatabaseAndKeepsUncertainOutcomesClosed",
+              "TestCPAClientListsSafeCredentialsAndUsesExactUsageRequests",
+              "TestCPAClientStopsAcrossConnectionsAfterManagement401Or403",
+              "TestCPAClientUnknownManagementOutcomeStopsAcrossConnections",
+              "TestCPAClientKeepAliveDisconnectNeverReplaysManagementRequest",
+              "TestCPAProbeRecoveryInvalidatesOtherNodeUsageAndNegativeCache",
+              "TestCPAClientDefinitelyUnsentFailureReleasesAdmission",
+              "TestCPAUsageCredentialRefusalDoesNotRejectManagementKey",
+              "TestCPAUsageProviderFailuresKeepManagementAdmissionOpen",
+              "TestCPAUsageUnknownManagementEnvelopeKeepsAdmissionClosed",
+              "TestCPACredentialDisplayRedactsControlObfuscatedManagementKey",
+              "TestCPAUnknownOutcomeProbeKeepsFenceUntilValidatedSuccess",
+              "TestCPAOrdinaryOptionsRejectDatabaseEquivalentProtectedKeys",
+              "TestCPAOrdinaryOptionsProtectUnconfiguredNamespace",
+              "TestCPAClientWaitsForAConcurrentCredentialUsageLease",
+              "TestCPACacheRejectsStaleSharedResultsAndHonoursTTL",
+          }
+          report = {"source_sha": source_sha, "scope": "CPA security, cross-node dispatch, cache and protocol contracts with race detection", "passed": {}}
+          for dialect in ("sqlite", "mysql", "postgres"):
+              passed = collections.Counter()
+              rejected = []
+              for line in (output / f"{dialect}.jsonl").read_text().splitlines():
+                  try:
+                      event = json.loads(line)
+                  except json.JSONDecodeError:
+                      continue
+                  if event.get("Package") != "github.com/QuantumNous/new-api/router":
+                      continue
+                  name, action = event.get("Test", ""), event.get("Action")
+                  if action == "pass":
+                      passed[name] += 1
+                  elif action in ("skip", "fail"):
+                      rejected.append((name, action))
+              missing = sorted(name for name in required if passed[name] != 1)
+              if missing or rejected:
+                  raise SystemExit(f"{dialect}: missing/repeated required passes={missing}; skipped/failed={rejected}")
+              report["passed"][dialect] = sorted(required)
+          (output / "required-branches.json").write_text(json.dumps(report, indent=2) + "\n")
+          print("Every required CPA SQLite/MySQL/PostgreSQL route and cross-node regression passed")
+          PY
+
+      - name: Upload CPA database integration evidence
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: cpa-database-tests-${{ github.sha }}
+          path: ${{ runner.temp }}/cpa-database-tests/
+          if-no-files-found: warn
+
+      - name: Verify user list statistics on SQLite, MySQL and PostgreSQL
+        if: ${{ !cancelled() && steps.integration_checkout.outcome == 'success' && steps.integration_setup_go.outcome == 'success'  && (needs.scope.outputs.db_full == 'true' || (contains(needs.scope.outputs.db_packages, './controller'))) }}
         shell: bash
         run: |
           : "${TEST_MYSQL_DSN:?Required user statistics MySQL fixture DSN is missing}"
@@ -547,7 +720,7 @@ jobs:
           if-no-files-found: warn
 
       - name: Verify scheduled channel locks on MySQL and PostgreSQL
-        if: ${{ !cancelled() && steps.integration_checkout.outcome == 'success' && steps.integration_setup_go.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.integration_checkout.outcome == 'success' && steps.integration_setup_go.outcome == 'success'  && (needs.scope.outputs.db_full == 'true' || (contains(needs.scope.outputs.db_packages, './controller') || contains(needs.scope.outputs.db_packages, './model'))) }}
         run: |
           for DIALECT in mysql postgres; do
             TEST_TASK_DB_DIALECT=$DIALECT go test -p 1 -count=1 -v ./model -run 'TestScheduledChannel'
@@ -555,28 +728,28 @@ jobs:
           done
 
       - name: Verify model availability observations on SQLite, MySQL and PostgreSQL
-        if: ${{ !cancelled() && steps.integration_checkout.outcome == 'success' && steps.integration_setup_go.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.integration_checkout.outcome == 'success' && steps.integration_setup_go.outcome == 'success'  && (needs.scope.outputs.db_full == 'true' || (contains(needs.scope.outputs.db_packages, './model'))) }}
         run: |
           for DIALECT in sqlite mysql postgres; do
             TEST_TASK_DB_DIALECT=$DIALECT go test -p 1 -count=1 -v ./model -run '^TestChannelModelUnavailability$'
           done
 
       - name: Verify channel configuration, discovery and fingerprint on SQLite, MySQL and PostgreSQL
-        if: ${{ !cancelled() && steps.integration_checkout.outcome == 'success' && steps.integration_setup_go.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.integration_checkout.outcome == 'success' && steps.integration_setup_go.outcome == 'success'  && (needs.scope.outputs.db_full == 'true' || (contains(needs.scope.outputs.db_packages, './controller'))) }}
         run: |
           for CHANNEL_TEST_DSN in "" "$TEST_MYSQL_DSN" "$TEST_POSTGRES_DSN"; do
             TEST_CHANNEL_SQL_DSN="$CHANNEL_TEST_DSN" go test -p 1 -count=1 -v ./controller -run 'TestChannelSupportedEndpointsPersistThroughCreateAndUpdate|TestMultiKeyEnableRestoresOnlyExhaustedChannels|TestUpdateChannelKeepsCurrentKeyState|TestUpdateChannelConvertsSingleKeyChannel|TestMultiKeyManageKeepsKeyScopesOnTheirKey|TestMultiKeyModelDiscoveryUsesOneKey|TestMultiKeyModelSyncPreviewAndApply|TestFetchModelsDiscoversEveryDraftMultiKeyAndReturnsPerKeyCandidates|TestFetchModelsDraftMultiKeyReportsFailuresAndKeepsSuccessfulUnionCandidateOnly|TestFetchModelsDraftCredentialParsingMatchesCreatedAllocations|TestGetChannelConcurrency|TestFingerprint|TestAppendStaticCredentialsRequiresAllocationIdentityForDuplicates|TestAppendDuplicateStaticCredentialWithoutLedgerKeepsAllocationIdentity|TestAppendKeyMetadata|TestChannelEditDiscoveryKeepsAllKeyResultsAndExistingModels|TestKeyDiscoveryAdditionsPreserveMappingAndSiblingScope|TestManualAllModelModePinsKeyAndPreservesRoutingScope|TestChannelAllocationsMappedModelScope'
           done
 
       - name: Verify health probe opt-out on SQLite, MySQL and PostgreSQL
-        if: ${{ !cancelled() && steps.integration_checkout.outcome == 'success' && steps.integration_setup_go.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.integration_checkout.outcome == 'success' && steps.integration_setup_go.outcome == 'success'  && (needs.scope.outputs.db_full == 'true' || (contains(needs.scope.outputs.db_packages, './controller'))) }}
         run: |
           for CHANNEL_TEST_DSN in "" "$TEST_MYSQL_DSN" "$TEST_POSTGRES_DSN"; do
             TEST_CHANNEL_SQL_DSN="$CHANNEL_TEST_DSN" go test -p 1 -count=1 -v ./controller -run '^(TestSelectChannelsForAutomaticTestSkipsHealthProbeOptOut|TestChannelUpdateHealthProbeOptOutSkipsScheduledAndManualTasks|TestChannelDiagnosticHealthProbeOptOutRechecksAdmittedPolicy)$'
           done
 
       - name: Verify upstream pool and Key protocol contracts
-        if: ${{ !cancelled() && steps.integration_checkout.outcome == 'success' && steps.integration_setup_go.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.integration_checkout.outcome == 'success' && steps.integration_setup_go.outcome == 'success'  && (needs.scope.outputs.db_full == 'true' || (contains(needs.scope.outputs.db_packages, './controller') || contains(needs.scope.outputs.db_packages, './model') || contains(needs.scope.outputs.db_packages, './relay'))) }}
         run: |
           go test -p 1 -count=1 -v ./model -run '^TestSelectUpstreamBaseURL'
           go test -p 1 -count=1 -v ./relay -run '^Test(KeyProtocol|ChannelSupportedEndpointsChooseOutboundRequest)'
@@ -585,14 +758,14 @@ jobs:
           done
 
       - name: Verify Playground channel authorization and projection on SQLite, MySQL and PostgreSQL
-        if: ${{ !cancelled() && steps.integration_checkout.outcome == 'success' && steps.integration_setup_go.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.integration_checkout.outcome == 'success' && steps.integration_setup_go.outcome == 'success'  && (needs.scope.outputs.db_full == 'true' || (contains(needs.scope.outputs.db_packages, './controller'))) }}
         run: |
           for CHANNEL_TEST_DSN in "" "$TEST_MYSQL_DSN" "$TEST_POSTGRES_DSN"; do
             TEST_CHANNEL_SQL_DSN="$CHANNEL_TEST_DSN" go test -p 1 -count=1 -v ./controller -run '^TestPlaygroundChannelNavigation'
           done
 
       - name: Verify selected Key mapping on SQLite, MySQL and PostgreSQL
-        if: ${{ !cancelled() && steps.integration_checkout.outcome == 'success' && steps.integration_setup_go.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.integration_checkout.outcome == 'success' && steps.integration_setup_go.outcome == 'success'  && (needs.scope.outputs.db_full == 'true' || (contains(needs.scope.outputs.db_packages, './controller') || contains(needs.scope.outputs.db_packages, './model') || contains(needs.scope.outputs.db_packages, './service'))) }}
         run: |
           go test -p 1 -count=1 -v ./service -run '^TestDropPluginCredentials$'
           for CHANNEL_TEST_DSN in "" "$TEST_MYSQL_DSN" "$TEST_POSTGRES_DSN"; do
@@ -601,7 +774,7 @@ jobs:
           go test -p 1 -count=1 -v ./model -run '^TestMigrationSchemaStability$/(sqlite|mysql|postgres)/channel_key_model_mapping$'
 
       - name: Verify model identity policy and passthrough on SQLite, MySQL and PostgreSQL
-        if: ${{ !cancelled() && steps.integration_checkout.outcome == 'success' && steps.integration_setup_go.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.integration_checkout.outcome == 'success' && steps.integration_setup_go.outcome == 'success'  && (needs.scope.outputs.db_full == 'true' || (contains(needs.scope.outputs.db_packages, './controller') || contains(needs.scope.outputs.db_packages, './middleware') || contains(needs.scope.outputs.db_packages, './relay/requestplugin'))) }}
         run: |
           for CHANNEL_TEST_DSN in "" "$TEST_MYSQL_DSN" "$TEST_POSTGRES_DSN"; do
             TEST_CHANNEL_SQL_DSN="$CHANNEL_TEST_DSN" go test -p 1 -count=1 -v ./controller -run '^(TestChannelModelIDCasePolicy|TestChannelModelIDCatalogFenceAndPassthroughAdmission|TestChannelUpdateCasePolicyPersistsAndKeepsReplacementSemantics)$'
@@ -610,7 +783,7 @@ jobs:
           go test -p 1 -count=1 -v ./relay/requestplugin -run '^TestPreparePassthroughBodyCanonicalModel$'
 
       - name: Verify console management credentials and policy reloads on MySQL and PostgreSQL
-        if: ${{ !cancelled() && steps.integration_checkout.outcome == 'success' && steps.integration_setup_go.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.integration_checkout.outcome == 'success' && steps.integration_setup_go.outcome == 'success'  && (needs.scope.outputs.db_full == 'true' || (contains(needs.scope.outputs.db_packages, './controller') || contains(needs.scope.outputs.db_packages, './model') || contains(needs.scope.outputs.db_packages, './service'))) }}
         run: |
           for CHANNEL_TEST_DSN in "$TEST_MYSQL_DSN" "$TEST_POSTGRES_DSN"; do
             TEST_CHANNEL_SQL_DSN="$CHANNEL_TEST_DSN" go test -p 1 -count=1 -v ./controller -run 'TestCodexWhamChannelManagement|TestChannelManagement|TestPricingSyncChannelManagement|TestChannelDiagnostic|TestChannelTestStableKeyIdentityAdmissionFence|TestFingerprintDiagnostic|TestOllamaChannelManagement'
@@ -621,21 +794,21 @@ jobs:
           done
 
       - name: Verify bounded channel reads and atomic channel publication on SQLite, MySQL and PostgreSQL
-        if: ${{ !cancelled() && steps.integration_checkout.outcome == 'success' && steps.integration_setup_go.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.integration_checkout.outcome == 'success' && steps.integration_setup_go.outcome == 'success'  && (needs.scope.outputs.db_full == 'true' || (contains(needs.scope.outputs.db_packages, './controller'))) }}
         run: |
           for CHANNEL_TEST_DSN in "" "$TEST_MYSQL_DSN" "$TEST_POSTGRES_DSN"; do
             TEST_CHANNEL_SQL_DSN="$CHANNEL_TEST_DSN" go test -p 1 -count=1 -v ./controller -run 'TestChannelSearch|TestGetChannelOptions|TestChannelCreate|TestChannelUpdate|TestChannelCacheReload|TestChannelBoundIndex|TestMultiKeyStatusRead'
           done
 
       - name: Verify mapped Key ability upgrades on SQLite, MySQL and PostgreSQL
-        if: ${{ !cancelled() && steps.integration_checkout.outcome == 'success' && steps.integration_setup_go.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.integration_checkout.outcome == 'success' && steps.integration_setup_go.outcome == 'success'  && (needs.scope.outputs.db_full == 'true' || (contains(needs.scope.outputs.db_packages, './model'))) }}
         run: |
           for DIALECT in sqlite mysql postgres; do
             TEST_TASK_DB_DIALECT=$DIALECT go test -p 1 -count=1 -v ./model -run '^TestRepairChannelMappedKeyAbilitiesUpgrade$'
           done
 
       - name: Verify channel sync acknowledgement on SQLite, MySQL and PostgreSQL
-        if: ${{ !cancelled() && steps.integration_checkout.outcome == 'success' && steps.integration_setup_go.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.integration_checkout.outcome == 'success' && steps.integration_setup_go.outcome == 'success'  && (needs.scope.outputs.db_full == 'true' || (contains(needs.scope.outputs.db_packages, './service'))) }}
         run: |
           for DIALECT in sqlite mysql postgres; do
             TEST_TASK_DB_DIALECT=$DIALECT go test -p 1 -count=1 -json ./service -run '^TestNodeSyncChannelReloadFailureKeepsRevisionUntilPublication$' | tee "node-sync-$DIALECT.jsonl"
@@ -652,7 +825,7 @@ jobs:
           PY
 
       - name: Verify Redis admission and waiting after lost replies
-        if: ${{ !cancelled() && steps.integration_checkout.outcome == 'success' && steps.integration_setup_go.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.integration_checkout.outcome == 'success' && steps.integration_setup_go.outcome == 'success'  && (needs.scope.outputs.db_full == 'true' || (contains(needs.scope.outputs.db_packages, './controller') || contains(needs.scope.outputs.db_packages, './service'))) }}
         env:
           TEST_REDIS_ADDR: ${{ env.TEST_REDIS_ADDR }}
         run: |
@@ -660,26 +833,26 @@ jobs:
           go test -p 1 -count=1 -v ./service ./controller -run 'TestChannelCapacityRedis|TestChannelCapacityCoordinationDiagnostics|TestChannelWaitRedis|TestChannel429Avoid'
 
       - name: Verify management operation migrations and durable audit delivery
-        if: ${{ !cancelled() && steps.integration_checkout.outcome == 'success' && steps.integration_setup_go.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.integration_checkout.outcome == 'success' && steps.integration_setup_go.outcome == 'success'  && (needs.scope.outputs.db_full == 'true' || (contains(needs.scope.outputs.db_packages, './model'))) }}
         run: >-
           go test -p 1 -count=1 -v ./model
           -run '^(TestManagementMutationOutboxDatabaseMatrix|TestConcurrentCodeBatchSubmitCollapsesToOneBatch|TestAuditOutboxReplayAfterLostAcknowledgement|TestAuditOutboxClickHouseDelivery|TestCodeOperationRecoveryRequiresAuthorization|TestCodeRequestDigestIsUnambiguous|TestCodeExportContractsAcrossDatabase|TestRecordManagementAuditFallsBackWithSameEventIdentity)$'
 
       - name: Verify invitation registration and code replay on SQLite, MySQL and PostgreSQL
-        if: ${{ !cancelled() && steps.integration_checkout.outcome == 'success' && steps.integration_setup_go.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.integration_checkout.outcome == 'success' && steps.integration_setup_go.outcome == 'success'  && (needs.scope.outputs.db_full == 'true' || (contains(needs.scope.outputs.db_packages, './controller'))) }}
         run: |
           for DIALECT in sqlite mysql postgres; do
             TEST_SECURITY_DIALECT=$DIALECT go test -p 1 -count=1 -v ./controller -run 'TestInvitation|TestManagementCodeCreateReplaySurvivesExpiry|TestRedemptionBatch'
           done
 
       - name: Check invitation registration races
-        if: ${{ !cancelled() && steps.integration_checkout.outcome == 'success' && steps.integration_setup_go.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.integration_checkout.outcome == 'success' && steps.integration_setup_go.outcome == 'success'  && (needs.scope.outputs.db_full == 'true' || (contains(needs.scope.outputs.db_packages, './controller'))) }}
         env:
           CGO_ENABLED: '1'
         run: go test -race -p 1 -count=1 -v ./controller -run 'TestInvitationAtomicRegistration|TestInvitationAffiliate'
 
       - name: Check management operation and audit delivery races
-        if: ${{ !cancelled() && steps.integration_checkout.outcome == 'success' && steps.integration_setup_go.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.integration_checkout.outcome == 'success' && steps.integration_setup_go.outcome == 'success'  && (needs.scope.outputs.db_full == 'true' || (contains(needs.scope.outputs.db_packages, './model'))) }}
         env:
           CGO_ENABLED: '1'
         run: >-
@@ -687,7 +860,7 @@ jobs:
           -run '^(TestManagementMutationOutboxDatabaseMatrix|TestConcurrentCodeBatchSubmitCollapsesToOneBatch|TestAuditOutboxReplayAfterLostAcknowledgement|TestCodeOperationRecoveryRequiresAuthorization)$'
 
       - name: Verify durable usage schema and race matrix with required branch evidence
-        if: ${{ !cancelled() && steps.integration_checkout.outcome == 'success' && steps.integration_setup_go.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.integration_checkout.outcome == 'success' && steps.integration_setup_go.outcome == 'success'  && (needs.scope.outputs.db_full == 'true' || (contains(needs.scope.outputs.db_packages, './model'))) }}
         env:
           CGO_ENABLED: '1'
         run: |
@@ -767,7 +940,7 @@ jobs:
           if-no-files-found: warn
 
       - name: Verify hosted durable usage source, reader, backfill, and retention evidence
-        if: ${{ !cancelled() && steps.integration_checkout.outcome == 'success' && steps.integration_setup_go.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.integration_checkout.outcome == 'success' && steps.integration_setup_go.outcome == 'success'  && (needs.scope.outputs.db_full == 'true' || (contains(needs.scope.outputs.db_packages, './controller') || contains(needs.scope.outputs.db_packages, './model') || contains(needs.scope.outputs.db_packages, './service'))) }}
         env:
           CGO_ENABLED: '1'
           AUDIT_MYSQL_DSN: ${{ env.TEST_MYSQL_DSN }}
@@ -899,14 +1072,14 @@ jobs:
           if-no-files-found: warn
 
       - name: Verify allocation identity and quota management on MySQL and PostgreSQL
-        if: ${{ !cancelled() && steps.integration_checkout.outcome == 'success' && steps.integration_setup_go.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.integration_checkout.outcome == 'success' && steps.integration_setup_go.outcome == 'success'  && (needs.scope.outputs.db_full == 'true' || (contains(needs.scope.outputs.db_packages, './controller'))) }}
         run: |
           for CHANNEL_TEST_DSN in "$TEST_MYSQL_DSN" "$TEST_POSTGRES_DSN"; do
             TEST_CHANNEL_SQL_DSN="$CHANNEL_TEST_DSN" go test -p 1 -count=1 -v ./controller -run '^(TestChannelAllocations|TestMultiKeyThreeRowModelScopeEditUsesFreshRevisions|TestManagedKeyAllocation)'
           done
 
       - name: Verify option batch writes and management settings on SQLite, MySQL and PostgreSQL
-        if: ${{ !cancelled() && steps.integration_checkout.outcome == 'success' && steps.integration_setup_go.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.integration_checkout.outcome == 'success' && steps.integration_setup_go.outcome == 'success'  && (needs.scope.outputs.db_full == 'true' || (contains(needs.scope.outputs.db_packages, './controller') || contains(needs.scope.outputs.db_packages, './model'))) }}
         run: |
           go test -p 1 -count=1 -v ./model -run 'TestUpdateOptionPersistsAcrossDialects|TestUpdateOptionRequestContentCapacity|TestUpdateOptionReportsWriteFailure|TestUpdateOptionsBulkIsAtomic|TestOrdinaryOptionsBatch|TestAnnouncement'
           for DIALECT in sqlite mysql postgres; do
@@ -914,7 +1087,7 @@ jobs:
           done
 
       - name: Verify subscription redemption grants, legacy quota and payment policy
-        if: ${{ !cancelled() && steps.integration_checkout.outcome == 'success' && steps.integration_setup_go.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.integration_checkout.outcome == 'success' && steps.integration_setup_go.outcome == 'success'  && (needs.scope.outputs.db_full == 'true' || (contains(needs.scope.outputs.db_packages, './controller') || contains(needs.scope.outputs.db_packages, './model'))) }}
         run: |
           : "${TEST_MYSQL_DSN:?Required subscription MySQL fixture DSN is missing}"
           : "${TEST_POSTGRES_DSN:?Required subscription PostgreSQL fixture DSN is missing}"
@@ -924,25 +1097,25 @@ jobs:
           done
 
       - name: Verify recorded subscription balance spending on SQLite, MySQL and PostgreSQL
-        if: ${{ !cancelled() && steps.integration_checkout.outcome == 'success' && steps.integration_setup_go.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.integration_checkout.outcome == 'success' && steps.integration_setup_go.outcome == 'success'  && (needs.scope.outputs.db_full == 'true' || (contains(needs.scope.outputs.db_packages, './model'))) }}
         run: go test -p 1 -count=1 -v ./model -run '^(TestSubscriptionBalanceChargedQuota|TestSubscriptionBalanceUsedQuotaDatabaseMatrix|TestAdminSubscriptionGrantBalanceDatabaseMatrix)$'
 
       - name: Verify public site launch time on SQLite, MySQL and PostgreSQL
-        if: ${{ !cancelled() && steps.integration_checkout.outcome == 'success' && steps.integration_setup_go.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.integration_checkout.outcome == 'success' && steps.integration_setup_go.outcome == 'success'  && (needs.scope.outputs.db_full == 'true' || (contains(needs.scope.outputs.db_packages, './controller'))) }}
         run: go test -p 1 -count=1 -v ./controller -run '^TestGetStatusSiteStartedAtDatabaseMatrix$'
 
       - name: Verify channel priority transactions and local routing on SQLite, MySQL and PostgreSQL
-        if: ${{ !cancelled() && steps.integration_checkout.outcome == 'success' && steps.integration_setup_go.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.integration_checkout.outcome == 'success' && steps.integration_setup_go.outcome == 'success'  && (needs.scope.outputs.db_full == 'true' || (contains(needs.scope.outputs.db_packages, './controller') || contains(needs.scope.outputs.db_packages, './model'))) }}
         run: |
           go test -p 1 -count=1 -v ./model -run '^(TestChannelPriorityDatabaseMatrix|TestModelChannelPriorityDatabaseMatrix|TestModelKeyRouteDatabaseMatrix)$'
           go test -p 1 -count=1 -v ./controller -run '^TestModelManagementDatabaseMatrix$'
 
       - name: Verify log retention across relational and ClickHouse log stores
-        if: ${{ !cancelled() && steps.integration_checkout.outcome == 'success' && steps.integration_setup_go.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.integration_checkout.outcome == 'success' && steps.integration_setup_go.outcome == 'success'  && (needs.scope.outputs.db_full == 'true' || (contains(needs.scope.outputs.db_packages, './model'))) }}
         run: go test -p 1 -count=1 -v ./model -run '^(TestLogRequestDetailRetentionDatabaseMatrix|TestLogRequestDetailCapacityDatabaseMatrix|TestLogRequestDetailCapacityReclamationDatabaseMatrix|TestLogRequestDetailCapacityDeletePublicationDatabaseMatrix)$'
 
       - name: Verify raw request capacity on minimum MySQL 5.7.8
-        if: ${{ !cancelled() && steps.integration_checkout.outcome == 'success' && steps.integration_setup_go.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.integration_checkout.outcome == 'success' && steps.integration_setup_go.outcome == 'success'  && (needs.scope.outputs.db_full == 'true' || (contains(needs.scope.outputs.db_packages, './model'))) }}
         env:
           TEST_MYSQL_DSN: 'root:integration@tcp(127.0.0.1:3307)/relay_policy?charset=utf8mb4&parseTime=True&loc=Local'
         run: |
@@ -981,37 +1154,37 @@ jobs:
           docker rm --force raw-log-mysql57 || true
 
       - name: Check request-content settings, retention scheduling and storage access races
-        if: ${{ !cancelled() && steps.integration_checkout.outcome == 'success' && steps.integration_setup_go.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.integration_checkout.outcome == 'success' && steps.integration_setup_go.outcome == 'success'  && (needs.scope.outputs.db_full == 'true' || (contains(needs.scope.outputs.db_packages, './common') || contains(needs.scope.outputs.db_packages, './router') || contains(needs.scope.outputs.db_packages, './service'))) }}
         env:
           CGO_ENABLED: '1'
         run: go test -race -p 1 -count=1 -v ./common ./service ./router -run 'TestRequestContentCapture|TestSystemTaskLogRetention|TestPersonalAccessTokenLogStorageScope'
 
       - name: Check budget accounting and request log storage races
-        if: ${{ !cancelled() && steps.integration_checkout.outcome == 'success' && steps.integration_setup_go.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.integration_checkout.outcome == 'success' && steps.integration_setup_go.outcome == 'success'  && (needs.scope.outputs.db_full == 'true' || (contains(needs.scope.outputs.db_packages, './model'))) }}
         env:
           CGO_ENABLED: '1'
         run: go test -race -p 1 -count=1 ./model -run 'TestChannelBudget|TestLogRequestDetail|TestLogRequestPayloadIsAStringDriverValue|TestUpdateOptionRequestContentCapacity'
 
       - name: Check panel critical rate-limit isolation races
-        if: ${{ !cancelled() && steps.integration_checkout.outcome == 'success' && steps.integration_setup_go.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.integration_checkout.outcome == 'success' && steps.integration_setup_go.outcome == 'success'  && (needs.scope.outputs.db_full == 'true' || (contains(needs.scope.outputs.db_packages, './middleware') || contains(needs.scope.outputs.db_packages, './router'))) }}
         env:
           CGO_ENABLED: '1'
         run: go test -race -p 1 -count=1 ./middleware ./router -run 'TestCriticalRateLimit|TestPanelCriticalRateLimit|TestRedis.*RateLimiter|TestRedisFixedWindow|TestRedisFailurePolicies|TestGlobalWebRateLimit'
 
       - name: Check declared text endpoints and administrator channel boundaries
-        if: ${{ !cancelled() && steps.integration_checkout.outcome == 'success' && steps.integration_setup_go.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.integration_checkout.outcome == 'success' && steps.integration_setup_go.outcome == 'success'  && (needs.scope.outputs.db_full == 'true' || (contains(needs.scope.outputs.db_packages, './relay') || contains(needs.scope.outputs.db_packages, './router'))) }}
         env:
           CGO_ENABLED: '1'
         run: go test -race -p 1 -count=1 ./relay ./router -run 'TestChannelSupportedEndpoints|TestChannelEndpoint|TestMessagesEndpoint|TestAdminChannel|TestRankingModelUsage|TestStatusInstances|TestOptionBatch|TestAccessTokenRouteRules'
 
       - name: Check console forwarding, ingress proof and origin guards
-        if: ${{ !cancelled() && steps.integration_checkout.outcome == 'success' && steps.integration_setup_go.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.integration_checkout.outcome == 'success' && steps.integration_setup_go.outcome == 'success'  && (needs.scope.outputs.db_full == 'true' || (contains(needs.scope.outputs.db_packages, './middleware') || contains(needs.scope.outputs.db_packages, './router') || contains(needs.scope.outputs.db_packages, './service'))) }}
         env:
           CGO_ENABLED: '1'
         run: go test -race -p 1 -count=1 ./middleware ./service/passkey ./router -run 'TestConfigureTrustedProxies|TestLoadConsoleForwardConfig|TestVerifiedConsoleIngress|TestEffectiveRequestScheme|TestConsoleIngress|TestConsoleForwarder|TestSessionCookieOriginGuard|TestPasskeyOrigin'
 
       - name: Verify actual forwarded authentication ceremonies on all primary engines
-        if: ${{ !cancelled() && steps.integration_checkout.outcome == 'success' && steps.integration_setup_go.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.integration_checkout.outcome == 'success' && steps.integration_setup_go.outcome == 'success'  && (needs.scope.outputs.db_full == 'true' || (contains(needs.scope.outputs.db_packages, './controller'))) }}
         shell: bash
         env:
           CGO_ENABLED: '1'
@@ -1056,30 +1229,30 @@ jobs:
           if-no-files-found: warn
 
       - name: Verify update-source repository configuration
-        if: ${{ !cancelled() && steps.integration_checkout.outcome == 'success' && steps.integration_setup_go.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.integration_checkout.outcome == 'success' && steps.integration_setup_go.outcome == 'success'  && (needs.scope.outputs.db_full == 'true' || (contains(needs.scope.outputs.db_packages, './setting/system_setting'))) }}
         run: go test -p 1 -count=1 -v ./setting/system_setting -run 'TestUpdateSource|TestValidateUpdateSourceRepository'
 
       - name: Verify linked update-source build default
-        if: ${{ !cancelled() && steps.integration_checkout.outcome == 'success' && steps.integration_setup_go.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.integration_checkout.outcome == 'success' && steps.integration_setup_go.outcome == 'success'  && (needs.scope.outputs.db_full == 'true' || (contains(needs.scope.outputs.db_packages, './setting/system_setting'))) }}
         env:
           TEST_UPDATE_SOURCE_BUILD_REPOSITORY: ${{ github.repository }}
         run: go test -p 1 -count=1 -v -ldflags "-X 'github.com/QuantumNous/new-api/setting/system_setting.UpdateSourceBuildDefaultRepository=$TEST_UPDATE_SOURCE_BUILD_REPOSITORY'" ./setting/system_setting -run '^TestUpdateSourceRepositoryLinkedBuildDefault$'
 
       - name: Verify session admission, refresh recovery and login avatars on SQLite, MySQL and PostgreSQL
-        if: ${{ !cancelled() && steps.integration_checkout.outcome == 'success' && steps.integration_setup_go.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.integration_checkout.outcome == 'success' && steps.integration_setup_go.outcome == 'success'  && (needs.scope.outputs.db_full == 'true' || (contains(needs.scope.outputs.db_packages, './controller'))) }}
         run: |
           for DIALECT in sqlite mysql postgres; do
             TEST_SECURITY_DIALECT=$DIALECT go test -p 1 -count=1 -v ./controller -run 'TestOAuthLogin.*Avatar|TestUserSettingsPreserveProviderAvatar|TestSecurityLogin|TestRefreshAuth'
           done
 
       - name: Check session admission, revocation and refresh recovery races
-        if: ${{ !cancelled() && steps.integration_checkout.outcome == 'success' && steps.integration_setup_go.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.integration_checkout.outcome == 'success' && steps.integration_setup_go.outcome == 'success'  && (needs.scope.outputs.db_full == 'true' || (contains(needs.scope.outputs.db_packages, './common') || contains(needs.scope.outputs.db_packages, './controller') || contains(needs.scope.outputs.db_packages, './model') || contains(needs.scope.outputs.db_packages, './service'))) }}
         env:
           CGO_ENABLED: '1'
         run: go test -race -p 1 -count=1 ./common ./model ./service ./controller -run 'TestInitUserSessionSettings|TestUserSessionGrowthCounts|TestListActiveUserSessions|TestCreateLoginSession|TestLoginSessionCreateRefreshAndRevoke|TestIndependentRedis.*Session|TestIndependentRedisAuthVersion|TestUserAuthVersionInvalidatesExistingSession|TestSecurityLoginSession|TestSecurityLoginPasskeyConcurrentCompletion|TestRefreshAuth'
 
       - name: Verify sensitive-action proof and security audit on SQLite, MySQL and PostgreSQL
-        if: ${{ !cancelled() && steps.integration_checkout.outcome == 'success' && steps.integration_setup_go.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.integration_checkout.outcome == 'success' && steps.integration_setup_go.outcome == 'success'  && (needs.scope.outputs.db_full == 'true' || (contains(needs.scope.outputs.db_packages, './controller'))) }}
         run: |
           : "${TEST_MYSQL_DSN:?Required security audit MySQL fixture DSN is missing}"
           : "${TEST_POSTGRES_DSN:?Required security audit PostgreSQL fixture DSN is missing}"
@@ -1091,31 +1264,31 @@ jobs:
           done
 
       - name: Verify API key rotation and custom keys on MySQL and PostgreSQL
-        if: ${{ !cancelled() && steps.integration_checkout.outcome == 'success' && steps.integration_setup_go.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.integration_checkout.outcome == 'success' && steps.integration_setup_go.outcome == 'success'  && (needs.scope.outputs.db_full == 'true' || (contains(needs.scope.outputs.db_packages, './controller'))) }}
         run: |
           for DIALECT in mysql postgres; do
             TEST_SECURITY_DIALECT=$DIALECT go test -p 1 -count=1 -v ./controller -run 'TestNormalizeCustomTokenKey|TestRotateTokenKey|TestAddToken.*CustomKey|TestTokenKeyUniquenessErrorsStayValueFree'
           done
 
       - name: Verify per-turn goal routing and channel waiting on SQLite, MySQL and PostgreSQL
-        if: ${{ !cancelled() && steps.integration_checkout.outcome == 'success' && steps.integration_setup_go.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.integration_checkout.outcome == 'success' && steps.integration_setup_go.outcome == 'success'  && (needs.scope.outputs.db_full == 'true' || (contains(needs.scope.outputs.db_packages, './controller'))) }}
         run: |
           for RESPONSES_TEST_DSN in "" "$TEST_MYSQL_DSN" "$TEST_POSTGRES_DSN"; do
             TEST_RESPONSES_SQL_DSN="$RESPONSES_TEST_DSN" TEST_RESPONSES_LOG_SQL_DSN="$RESPONSES_TEST_DSN" go test -p 1 -count=1 -v ./controller -run 'TestResponsesWebSocketGoalPolicyIsPerTurn|TestGoalTurnPolicyRouting|TestRequestPolicyUpstreamHTTPFailover|TestChannelWaitRouting|TestChannelCapacityFailover|TestChannelBudget|TestChannel429AvoidHTTPRoutingAcrossRequests'
           done
 
       - name: Verify independent Key pools on SQLite, MySQL, PostgreSQL and Redis
-        if: ${{ !cancelled() && steps.integration_checkout.outcome == 'success' && steps.integration_setup_go.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.integration_checkout.outcome == 'success' && steps.integration_setup_go.outcome == 'success'  && (needs.scope.outputs.db_full == 'true' || (contains(needs.scope.outputs.db_packages, './service'))) }}
         run: go test -p 1 -count=1 -v ./service -run '^TestChannelCapacity(Pools|PendingHotfix)DatabaseMatrix$'
 
       - name: Check admission, waiting, streaming and timeout races
-        if: ${{ !cancelled() && steps.integration_checkout.outcome == 'success' && steps.integration_setup_go.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.integration_checkout.outcome == 'success' && steps.integration_setup_go.outcome == 'success'  && (needs.scope.outputs.db_full == 'true' || (contains(needs.scope.outputs.db_packages, './controller') || contains(needs.scope.outputs.db_packages, './relay/channel') || contains(needs.scope.outputs.db_packages, './relay/helper') || contains(needs.scope.outputs.db_packages, './service'))) }}
         env:
           CGO_ENABLED: '1'
         run: go test -race -p 1 -count=1 ./service ./controller ./relay/channel ./relay/helper ./relay/channel/openai ./relay/channel/gemini ./relay/channel/ollama ./pkg/perf_metrics -run 'RetryAvoidsFailedChannelsAcrossPrioritiesAndGroups|ChannelCapacity|ChannelWait|ChannelBudget|LedgerTaskSubmission|LegacyTaskSubmission|TaskSubmissionCommits|RelayKeepAliveDuringImagePreparation|ChannelDiagnostic|TestChannelTestStableKeyIdentityAdmissionFence|ChannelManagement|ChannelBalanceManagement|MultiKeyModel|StreamCommit|StreamComment|OaiResponsesStreamHandler|OaiStreamHandler|OpenAIHandlersRejectUntypedUpstreamErrors|ChatToResponsesFailureProjection|OaiResponsesToChatBufferedStreamHandler|ConvertedStream|ResponsesFailedWork|ResponsesPostOutputTruncation|UpstreamFirstByte|FirstByteTimeout|APIAndFormRequestsInheritClientCancellation|Fingerprint|RecordRedisUsesBackendSnapshotBeforeScheduling|GeminiModel|Ollama|Channel429Avoid|ChannelUpdate429Avoid'
 
       - name: Check attachment admission, spool lifetime and safe error delivery races
-        if: ${{ !cancelled() && steps.integration_checkout.outcome == 'success' && steps.integration_setup_go.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.integration_checkout.outcome == 'success' && steps.integration_setup_go.outcome == 'success'  && (needs.scope.outputs.db_full == 'true' || (contains(needs.scope.outputs.db_packages, './common') || contains(needs.scope.outputs.db_packages, './controller') || contains(needs.scope.outputs.db_packages, './relay/channel') || contains(needs.scope.outputs.db_packages, './relay/requestplugin') || contains(needs.scope.outputs.db_packages, './router') || contains(needs.scope.outputs.db_packages, './service'))) }}
         env:
           CGO_ENABLED: '1'
         run: |
@@ -1129,14 +1302,21 @@ jobs:
 
   frontend:
     name: Frontend typecheck, test, and build
-    if: github.event.action != 'closed' || github.event.pull_request.merged == true
+    needs: scope
+    if: ${{ !cancelled() && (github.event.action != 'closed' || github.event.pull_request.merged == true) && (needs.scope.result == 'failure' || needs.scope.outputs.run_frontend == 'true') }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    env:
+      CI_DIFF_BASE: ${{ needs.scope.outputs.diff_base }}
     defaults:
       run:
         working-directory: web
 
     steps:
+      - name: Require successful scope planning
+        if: ${{ needs.scope.result != 'success' }}
+        run: exit 1
+
       - name: Checkout
         uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
         with:
@@ -1152,6 +1332,15 @@ jobs:
         uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version: '1.4.4'
+
+      - name: Cache Bun downloads and installed packages
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: |
+            ~/.bun/install/cache
+            web/node_modules
+          key: bun-web-${{ runner.os }}-${{ hashFiles('web/bun.lock') }}
+          restore-keys: bun-web-${{ runner.os }}-
 
       - name: Install dependencies
         run: bun install --frozen-lockfile
@@ -1394,17 +1583,22 @@ jobs:
 
   e2e_web:
     name: End-to-end (Playwright)
-    needs: frontend
-    if: github.event.action != 'closed' || github.event.pull_request.merged == true
+    needs: scope
+    if: ${{ !cancelled() && (github.event.action != 'closed' || github.event.pull_request.merged == true) && (needs.scope.result == 'failure' || needs.scope.outputs.run_e2e_web == 'true') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     env:
+      CI_DIFF_BASE: ${{ needs.scope.outputs.diff_base }}
       E2E_BASE_URL: http://127.0.0.1:3000
       E2E_ROOT_PASSWORD: E2e-Root-Passw0rd!
       CGO_ENABLED: '1'
       GOWORK: 'off'
 
     steps:
+      - name: Require successful scope planning
+        if: ${{ needs.scope.result != 'success' }}
+        run: exit 1
+
       - name: Checkout
         uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
         with:
@@ -1425,6 +1619,17 @@ jobs:
         uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version: '1.4.4'
+
+      - name: Cache Bun and Playwright downloads
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: |
+            ~/.bun/install/cache
+            web/node_modules
+            e2e/web/node_modules
+            ~/.cache/ms-playwright
+          key: e2e-${{ runner.os }}-${{ hashFiles('web/bun.lock', 'e2e/web/bun.lock', 'e2e/web/package.json') }}
+          restore-keys: e2e-${{ runner.os }}-
 
       - name: Install frontend dependencies
         working-directory: web
@@ -1488,3 +1693,91 @@ jobs:
             e2e/web/test-results/
             ${{ runner.temp }}/pr94-production-mobile/
           if-no-files-found: warn
+
+  backend_reused:
+    name: Backend vet, build, and test (reused)
+    needs: scope
+    if: needs.scope.outputs.reuse_backend == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Link completed validation for the same source tree
+        env:
+          PROOF: ${{ needs.scope.outputs.proof_backend }}
+        run: |
+          IFS='|' read -r RUN_ID RUN_URL <<< "$PROOF"
+          test -n "$RUN_ID" && test -n "$RUN_URL"
+          echo "Reused successful backend validation from $RUN_URL (run $RUN_ID)." >> "$GITHUB_STEP_SUMMARY"
+
+  frontend_reused:
+    name: Frontend typecheck, test, and build (reused)
+    needs: scope
+    if: needs.scope.outputs.reuse_frontend == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Link completed validation for the same source tree
+        env:
+          PROOF: ${{ needs.scope.outputs.proof_frontend }}
+        run: |
+          IFS='|' read -r RUN_ID RUN_URL <<< "$PROOF"
+          test -n "$RUN_ID" && test -n "$RUN_URL"
+          echo "Reused successful frontend validation from $RUN_URL (run $RUN_ID)." >> "$GITHUB_STEP_SUMMARY"
+
+  e2e_web_reused:
+    name: End-to-end (Playwright) (reused)
+    needs: scope
+    if: needs.scope.outputs.reuse_e2e_web == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Link completed validation for the same source tree
+        env:
+          PROOF: ${{ needs.scope.outputs.proof_e2e_web }}
+        run: |
+          IFS='|' read -r RUN_ID RUN_URL <<< "$PROOF"
+          test -n "$RUN_ID" && test -n "$RUN_URL"
+          echo "Reused successful Playwright validation from $RUN_URL (run $RUN_ID)." >> "$GITHUB_STEP_SUMMARY"
+
+  db_reused:
+    name: Relay policy, request logs, and database integration (reused)
+    needs: scope
+    if: needs.scope.outputs.reuse_db == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Link completed validation for the same source tree
+        env:
+          PROOF: ${{ needs.scope.outputs.proof_db }}
+        run: |
+          IFS='|' read -r RUN_ID RUN_URL <<< "$PROOF"
+          test -n "$RUN_ID" && test -n "$RUN_URL"
+          echo "Reused successful database validation from $RUN_URL (run $RUN_ID)." >> "$GITHUB_STEP_SUMMARY"
+
+  validation_proof:
+    name: Record source-bound validation evidence
+    needs: [scope, backend, relay_policy_integration, frontend, e2e_web, backend_reused, db_reused, frontend_reused, e2e_web_reused]
+    if: ${{ always() && (github.event.action != 'closed' || github.event.pull_request.merged == true) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Require successful scope planning
+        id: scope_gate
+        run: test '${{ needs.scope.result }}' = success
+      - name: Checkout
+        if: ${{ steps.scope_gate.outcome == 'success' && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled') }}
+        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          repository: ${{ github.event.pull_request.base.repo.full_name || github.repository }}
+          ref: ${{ github.sha }}
+      - name: Record completed jobs without promoting skipped checks
+        id: record_validation
+        if: ${{ steps.scope_gate.outcome == 'success' && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled') }}
+        env:
+          CI_NEEDS: ${{ toJSON(needs) }}
+        run: python3 .github/scripts/ci-plan.py record
+      - name: Upload validation proof
+        if: ${{ steps.scope_gate.outcome == 'success' && steps.record_validation.outcome == 'success' }}
+        id: upload_validation
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: ci-validation-proof-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/ci-validation-proof/proof.json
+          if-no-files-found: error
+          retention-days: 90

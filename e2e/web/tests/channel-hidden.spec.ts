@@ -246,6 +246,101 @@ for (const mobile of [false, true]) {
   })
 }
 
+for (const width of [1440, 375]) {
+  test(`deleted channel groups warn without changing saved routing at ${width}px`, async ({ page }, testInfo) => {
+    test.setTimeout(120_000)
+    await page.setViewportSize({ width, height: 1000 })
+    await loginAsRoot(page)
+    const name = `r43-warning-${randomUUID().slice(0, 8)}`
+    const group = `${name}-group`
+    const model = `${name}-model`
+    const options = await apiRequest<Array<{ key: string; value: string }>>(page, '/api/option/')
+    const originalGroups = options.data?.find((option) => option.key === 'GroupRatio')?.value
+    if (originalGroups === undefined) throw new Error('The configured groups were not returned')
+    const configured = JSON.parse(originalGroups) as Record<string, number>
+    const ids: number[] = []
+    type RouteOrder = { revision: string; custom: boolean; items: Array<{ entry_id: string }> }
+    try {
+      await apiRequest(page, '/api/option/', {
+        method: 'PUT', data: { key: 'GroupRatio', value: JSON.stringify({ ...configured, [group]: 0 }) },
+      })
+      for (const [index, groups] of [`default,${group}`, 'default'].entries()) {
+        const created = await apiRequest<{ ids: number[] }>(page, '/api/channel/', {
+          method: 'POST', data: { mode: 'single', channel: {
+            name: `${name}-${index}`, type: 1, key: `r43-warning-fixture-${index}`,
+            status: 1, group: groups, models: model, priority: index === 0 ? 100 : 10,
+          } },
+        })
+        const id = created.data?.ids[0]
+        if (!id) throw new Error('The group-warning fixture channel was not created')
+        ids.push(id)
+      }
+      const inherited = await apiRequest<RouteOrder>(page, '/api/channel/model_key_route/order', { params: { model, group: 'default' } })
+      if (!inherited.data) throw new Error('The route fixture was not returned')
+      const route = await apiRequest<RouteOrder>(page, '/api/channel/model_key_route/order', {
+        method: 'POST', data: {
+          model, group: 'default', revision: inherited.data.revision,
+          entry_ids: inherited.data.items.map((item) => item.entry_id).reverse(),
+        },
+      })
+      expect(route.data?.custom).toBe(true)
+      const priority = await apiRequest(page, '/api/channel/model_priority/order', { params: { model, group: 'default' } })
+      const snapshots = await Promise.all(ids.map((id) => apiRequest(page, `/api/channel/${id}`)))
+      await page.evaluate((mode) => {
+        localStorage.setItem('channels:view-mode', mode)
+        localStorage.setItem('channel-status-filter', 'all')
+        localStorage.setItem('enable-tag-mode', 'false')
+      }, width === 375 ? 'card' : 'table')
+      const initialGroupRead = page.waitForResponse((response) => new URL(response.url()).pathname === '/api/group/' && response.request().method() === 'GET')
+      await page.goto(`/channels/?filter=${name}`)
+      const initialGroupResponse = await initialGroupRead
+      expect(initialGroupResponse.ok()).toBe(true)
+      expect((await initialGroupResponse.json()).data).toContain(group)
+      const rows = ids.map((id) => page.locator(`[data-sortable-id="channel:${id}"]`))
+      for (const row of rows) await expect(row).toBeVisible()
+      await expect(page.getByRole('note', { name: 'Group no longer exists', exact: true })).toHaveCount(0)
+      await apiRequest(page, '/api/option/', {
+        method: 'PUT', data: { key: 'GroupRatio', value: originalGroups },
+      })
+      const region = page.getByRole('region', { name: 'Channels', exact: true })
+      const refresh = region.getByRole('button', { name: 'Refresh', exact: true })
+      let routeWrites = 0
+      page.on('request', (request) => {
+        if (request.method() === 'POST' && new URL(request.url()).pathname === '/api/channel/model_key_route/order') routeWrites++
+      })
+      const groupRead = page.waitForResponse((response) => new URL(response.url()).pathname === '/api/group/' && response.request().method() === 'GET')
+      await refresh.click()
+      expect((await groupRead).ok()).toBe(true)
+      const warning = rows[0].getByRole('note', { name: 'Group no longer exists', exact: true })
+      await expect(warning.getByText('Group no longer exists', { exact: true })).toBeVisible()
+      await expect(warning.getByText(group, { exact: true })).toBeVisible()
+      await expect(rows[1].getByRole('note', { name: 'Group no longer exists', exact: true })).toHaveCount(0)
+      const retained = await apiRequest<RouteOrder>(page, '/api/channel/model_key_route/order', { params: { model, group: 'default' } })
+      expect(retained.data).toEqual(route.data)
+      expect((await apiRequest(page, '/api/channel/model_priority/order', { params: { model, group: 'default' } })).data).toEqual(priority.data)
+      for (const [index, id] of ids.entries()) {
+        expect((await apiRequest(page, `/api/channel/${id}`)).data).toEqual(snapshots[index].data)
+      }
+      await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true)
+      await warning.scrollIntoViewIfNeeded()
+      await page.screenshot({ path: testInfo.outputPath(`deleted-channel-group-${width}.png`), fullPage: true })
+      await apiRequest(page, '/api/option/', {
+        method: 'PUT', data: { key: 'GroupRatio', value: JSON.stringify({ ...configured, [group]: 0 }) },
+      })
+      const recreated = page.waitForResponse((response) => new URL(response.url()).pathname === '/api/group/' && response.request().method() === 'GET')
+      await refresh.click()
+      expect((await recreated).ok()).toBe(true)
+      await expect(warning).toHaveCount(0)
+      for (const row of rows) await expect(row).toBeVisible()
+      expect((await apiRequest<RouteOrder>(page, '/api/channel/model_key_route/order', { params: { model, group: 'default' } })).data).toEqual(route.data)
+      expect(routeWrites).toBe(0)
+    } finally {
+      await apiRequest(page, '/api/option/', { method: 'PUT', data: { key: 'GroupRatio', value: originalGroups } })
+      for (const id of ids) await apiRequest(page, `/api/channel/${id}`, { method: 'DELETE' })
+    }
+  })
+}
+
 test('channel details share equal group model lists and keep long labels inside narrow drawers', async ({ page }, testInfo) => {
   await loginAsRoot(page)
   const name = `group-models-${randomUUID().slice(0, 8)}`
