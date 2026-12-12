@@ -170,6 +170,19 @@ func RetryChannelBudgetAdmission(c *gin.Context, channelID int, err *types.NewAP
 //	Retry=3: GroupB, priority1 (startRetryIndex=2, priorityRetry=1)
 //	         分组B, 优先级1
 func CacheGetRandomSatisfiedChannel(param *RetryParam) (*model.Channel, string, error) {
+	state := responsesAffinity(param.Ctx)
+	if state != nil && state.encrypted && !state.dropped && !state.unavailable && state.producer != nil {
+		channel, group := PreferredResponsesEncryptedProducer(param.Ctx, param.ModelName, param.TokenGroup)
+		if channel != nil {
+			if pin, pinned, _ := GetChannelConstraints(param.Ctx).ResolvedPin(); pinned && pin.ChannelId != channel.Id {
+				return nil, "", errors.New("encrypted Responses producer conflicts with fixed channel")
+			}
+			return channel, group, nil
+		}
+		if state.ordinaryRefusal {
+			return nil, "", errors.New("Responses producer is unavailable after an ordinary input refusal")
+		}
+	}
 	return selectChannelWith429Policy(param, newChannel429Selection(param.Ctx))
 }
 
@@ -534,6 +547,8 @@ func SelectChannelForRequest(c *gin.Context, modelName string, retry *RetryParam
 	selection := newChannel429Selection(c)
 	state := RequestPolicy(c)
 	state.KeyRouteEntryID = 0
+	common.SetContextKey(c, constant.ContextKeyOriginalModel, modelName)
+	prepareResponsesAffinity(c, modelName, retry.TokenGroup)
 	constraints := GetChannelConstraints(c)
 	if pin, found, overridden := constraints.ResolvedPin(); found {
 		for _, lost := range overridden {
@@ -563,18 +578,35 @@ func SelectChannelForRequest(c *gin.Context, modelName string, retry *RetryParam
 	usingGroup := retry.TokenGroup
 	var channel *model.Channel
 	var selectGroup string
+	if state := responsesAffinity(c); state != nil && state.encrypted && !state.dropped && !state.unavailable && state.producer != nil {
+		if producer, producerGroup := PreferredResponsesEncryptedProducer(c, modelName, usingGroup); producer != nil {
+			MarkChannelAffinityUsed(c, producerGroup, producer.Id)
+			return producer, producerGroup, nil
+		}
+	}
 	if retry.GetRetry() == 0 && len(state.FailedChannelIDs) == 0 && len(state.SaturatedChannelIDs) == 0 && len(state.CapacityRejectedChannelIDs) == 0 && len(state.BudgetRejectedChannelIDs) == 0 {
+		preferredChannelID, affinityFound := 0, false
 		// A key bound to the requesting user routes the first attempt to the
 		// channel carrying it, before session affinity. Retries keep the
 		// ordinary group routing so a failing bound channel can fail over.
-		if bound := model.GetUserBoundChannel(c.GetInt("id"), modelName, constraints.Filters...); bound != nil {
+		if ResponsesEncryptedProducerUnavailable(c) && common.RetryTimes <= 0 {
+			return nil, "", &ChannelSelectError{StatusCode: http.StatusServiceUnavailable, Message: "encrypted_responses_producer_unavailable"}
+		}
+		if bound := model.GetUserBoundChannel(c.GetInt("id"), modelName, constraints.Filters...); bound != nil && !slices.Contains(state.EncryptedContextChannelIDs, bound.Id) {
 			if ok, _ := model.ChannelSatisfiesFilters(bound, modelName, constraints.Filters, c.GetInt("id")); ok {
 				c.Set(ginKeyUserBoundChannel, true)
 				selection.event(bound, "channel_429_cooldown_pinned")
 				return bound, "", nil
 			}
 		}
-		preferredChannelID, affinityFound := GetPreferredChannelByAffinity(c, modelName, usingGroup)
+		if ResponsesEncryptedProducerUnavailable(c) {
+			// Only the authorized plaintext recovery may leave a known producer.
+			// Neither a channel-only cache nor a zero retry budget revives it.
+			state.SessionMode = "prefer"
+			c.Set(ginKeyChannelAffinitySkipRetry, false)
+		} else {
+			preferredChannelID, affinityFound = GetPreferredChannelByAffinity(c, modelName, usingGroup)
+		}
 		// Lookup resolves the effective session mode and recording metadata;
 		// it does not select the affinity channel. Strict sessions must retain
 		// their binding, while a preferred binding yields to a saved Key order.
@@ -632,10 +664,17 @@ func SelectChannelForRequest(c *gin.Context, modelName string, retry *RetryParam
 					MarkChannelAffinityUsed(c, usingGroup, preferred.Id)
 				}
 			}
+			if !affinityUsable && !coolingPreferred {
+				markResponsesEncryptedProducerUnavailable(c, preferredChannelID)
+			}
 			if !affinityUsable && !coolingPreferred && !ShouldKeepChannelAffinityOnChannelDisabled() {
 				ClearCurrentChannelAffinityCache(c)
 			}
-			if !affinityUsable && RequestPolicy(c).SessionMode == "strict" {
+			if !affinityUsable && ResponsesEncryptedProducerUnavailable(c) {
+				state.SessionMode = "prefer"
+				c.Set(ginKeyChannelAffinitySkipRetry, false)
+			}
+			if !affinityUsable && RequestPolicy(c).SessionMode == "strict" && !ResponsesEncryptedProducerUnavailable(c) {
 				return nil, "", &ChannelSelectError{StatusCode: http.StatusServiceUnavailable, Message: "strict_session_binding_unavailable"}
 			}
 		}
