@@ -201,6 +201,58 @@ test('running the sample sends the settings being edited and marks the replaced 
   ).toBeVisible()
 })
 
+test('review dry-run omits the unsaved key and shows the fixed unbilled review result only in administrator steps', async () => {
+  const edited = {
+    ...instance,
+    plugin: 'request-filter',
+    config: {
+      reviewEnabled: true,
+      reviewApiKey: 'sk-UnsavedReviewFixtureOnly1234567890',
+    },
+  }
+  const { post, panel, user } = renderPanel(
+    result({
+      rejected: { instance: 'try', code: 'request_filtered', message: '' },
+      steps: [
+        {
+          instance: 'try',
+          name: 'Review',
+          plugin: 'request-filter',
+          stage: 'ingress',
+          action: 'reject',
+          effects: 0,
+          duration_ms: 0,
+          review: { model: 'review-fixture', failure: 'dry_run' },
+        },
+      ],
+    }),
+    edited,
+    { ...plugin, key: 'request-filter', transform_hooks: ['ingress', 'egress'] }
+  )
+  expect(
+    within(panel).getByText('Dry runs do not call or charge the review model.')
+  ).toBeVisible()
+  await user.click(within(panel).getByRole('button', { name: 'Run' }))
+  await within(panel).findByText('This request would be refused')
+  const payload = post.mock.calls[0][1] as { instance: RequestPluginInstance }
+  expect(payload.instance.config).not.toHaveProperty('reviewApiKey')
+  expect(payload.instance.config).not.toHaveProperty('_review_secret')
+  expect(
+    JSON.stringify(
+      client
+        .getMutationCache()
+        .getAll()
+        .map((entry) => entry.state.variables)
+    )
+  ).not.toContain('sk-UnsavedReviewFixtureOnly1234567890')
+  expect(
+    within(panel).getByText('Review failure').parentElement
+  ).toHaveTextContent('dry_run')
+  expect(panel.textContent).not.toContain(
+    'sk-UnsavedReviewFixtureOnly1234567890'
+  )
+})
+
 test('a refused request shows the refusal instead of the changes', async () => {
   const { panel, user } = renderPanel(
     result({

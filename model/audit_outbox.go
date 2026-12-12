@@ -34,8 +34,11 @@ type AuditEventDraft struct {
 	ParamsJson    string
 	// Other and CreatedAt preserve prepared middleware events without adding
 	// columns. Legacy controller drafts continue to store params-only JSON.
-	Other     *AuditOther
-	CreatedAt int64
+	Other            *AuditOther
+	CreatedAt        int64
+	LatencyMs        int64
+	CredentialMasked string
+	ActorEmail       string
 }
 
 type auditOutboxMetadata struct {
@@ -93,6 +96,12 @@ type AuditEventOutbox struct {
 	// LastError holds a safe category rather than raw driver text, so no SQL and
 	// no payload content can leak into the outbox.
 	LastError string `gorm:"type:varchar(64);not null;default:''" json:"last_error"`
+
+	// Additive A1 columns mirror the audit row so a masked credential and its
+	// actor email survive the queue without touching audit_logs twice.
+	LatencyMs        int64  `gorm:"not null;default:0" json:"latency_ms"`
+	CredentialMasked string `gorm:"type:varchar(128);not null;default:''" json:"credential_masked"`
+	ActorEmail       string `gorm:"type:varchar(255);not null;default:''" json:"actor_email"`
 }
 
 func (AuditEventOutbox) TableName() string { return "audit_event_outbox" }
@@ -126,6 +135,9 @@ func EnqueueAuditEventTx(tx *gorm.DB, draft AuditEventDraft, eventTime ...int64)
 	if draft.EventId == "" {
 		return "", nil
 	}
+	// The outbox row is durable storage: redact before encoding so no credential
+	// is ever persisted in the queue either.
+	redactAuditDraftSecrets(&draft, true)
 	if err := draft.encodeMetadata(); err != nil {
 		return "", err
 	}
@@ -146,25 +158,28 @@ func EnqueueAuditEventTx(tx *gorm.DB, draft AuditEventDraft, eventTime ...int64)
 		eventTimeValue = eventTime[0]
 	}
 	row := &AuditEventOutbox{
-		EventId:       draft.EventId,
-		Category:      draft.Category,
-		Action:        draft.Action,
-		ActorUserId:   draft.ActorUserId,
-		ActorUsername: draft.ActorUsername,
-		ActorRole:     draft.ActorRole,
-		AuthMethod:    draft.AuthMethod,
-		TokenRef:      draft.TokenRef,
-		Ip:            draft.Ip,
-		UserAgent:     draft.UserAgent,
-		Method:        draft.Method,
-		Route:         draft.Route,
-		Status:        draft.Status,
-		Success:       draft.Success,
-		RequestId:     draft.RequestId,
-		CreatedAt:     eventTimeValue,
-		Content:       draft.Content,
-		ParamsJson:    draft.ParamsJson,
-		NextAttemptAt: eventTimeValue,
+		EventId:          draft.EventId,
+		Category:         draft.Category,
+		Action:           draft.Action,
+		ActorUserId:      draft.ActorUserId,
+		ActorUsername:    draft.ActorUsername,
+		ActorRole:        draft.ActorRole,
+		AuthMethod:       draft.AuthMethod,
+		TokenRef:         draft.TokenRef,
+		Ip:               draft.Ip,
+		UserAgent:        draft.UserAgent,
+		Method:           draft.Method,
+		Route:            draft.Route,
+		Status:           draft.Status,
+		Success:          draft.Success,
+		RequestId:        draft.RequestId,
+		CreatedAt:        eventTimeValue,
+		Content:          draft.Content,
+		ParamsJson:       draft.ParamsJson,
+		NextAttemptAt:    eventTimeValue,
+		LatencyMs:        draft.LatencyMs,
+		CredentialMasked: draft.CredentialMasked,
+		ActorEmail:       draft.ActorEmail,
 	}
 	if err := tx.Create(row).Error; err != nil {
 		return "", err
