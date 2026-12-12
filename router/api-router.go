@@ -309,6 +309,7 @@ func SetApiRouter(router *gin.Engine) {
 			requestPluginRoute.PUT("/instances", controller.UpdateRequestPluginInstances)
 			requestPluginRoute.POST("/dry_run", controller.DryRunRequestPlugins)
 		}
+		registerCPARoutes(apiRouter)
 		registerChannelRoutes(apiRouter)
 		registerAuthzRoutes(apiRouter)
 		tokenRoute := apiRouter.Group("/token")

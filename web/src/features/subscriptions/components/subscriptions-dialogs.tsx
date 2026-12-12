@@ -20,13 +20,14 @@ import { CodeExportProvider } from '@/components/code-export/code-export-provide
 import { RedemptionsMutateDrawer } from '@/features/redemption-codes/components/redemptions-mutate-drawer'
 import { RedemptionsProvider } from '@/features/redemption-codes/components/redemptions-provider'
 
+import { GrantSubscriptionDialog } from './dialogs/grant-subscription-dialog'
 import { ResetSubscriptionsDialog } from './dialogs/reset-subscriptions-dialog'
 import { ToggleStatusDialog } from './dialogs/toggle-status-dialog'
 import { SubscriptionsMutateDrawer } from './subscriptions-mutate-drawer'
 import { useSubscriptions } from './subscriptions-provider'
 
 export function SubscriptionsDialogs() {
-  const { open, setOpen, currentRow } = useSubscriptions()
+  const { open, setOpen, currentRow, triggerRefresh } = useSubscriptions()
   const isUpdate = open === 'update'
 
   return (
@@ -45,6 +46,11 @@ export function SubscriptionsDialogs() {
           />
         </RedemptionsProvider>
       </CodeExportProvider>
+      <GrantSubscriptionDialog
+        open={open === 'grant-subscription'}
+        onOpenChange={(isOpen) => !isOpen && setOpen(null)}
+        onSuccess={triggerRefresh}
+      />
       <ToggleStatusDialog />
       <ResetSubscriptionsDialog />
     </>

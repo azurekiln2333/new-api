@@ -4,12 +4,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"strings"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/types"
 	"gorm.io/gorm"
 	gormlogger "gorm.io/gorm/logger"
 )
@@ -22,17 +24,7 @@ type CodexCredentialRefreshOptions struct {
 // ErrCodexCredentialSourceChanged means a refresh cannot replace the current credential.
 var ErrCodexCredentialSourceChanged = errors.New("codex channel: credential source changed during refresh")
 
-type CodexOAuthKey struct {
-	IDToken      string `json:"id_token,omitempty"`
-	AccessToken  string `json:"access_token,omitempty"`
-	RefreshToken string `json:"refresh_token,omitempty"`
-
-	AccountID   string `json:"account_id,omitempty"`
-	LastRefresh string `json:"last_refresh,omitempty"`
-	Email       string `json:"email,omitempty"`
-	Type        string `json:"type,omitempty"`
-	Expired     string `json:"expired,omitempty"`
-}
+type CodexOAuthKey = types.CodexOAuthKey
 
 func parseCodexOAuthKey(raw string) (*CodexOAuthKey, error) {
 	if strings.TrimSpace(raw) == "" {
@@ -43,6 +35,54 @@ func parseCodexOAuthKey(raw string) (*CodexOAuthKey, error) {
 		return nil, errors.New("codex channel: invalid oauth key json")
 	}
 	return &key, nil
+}
+
+// RefreshCodexCredential exchanges and copies a credential without loading or
+// saving a channel. The caller keeps the original snapshot for guarded storage.
+func RefreshCodexCredential(ctx context.Context, source *CodexOAuthKey, proxyURL string) (*CodexOAuthKey, error) {
+	if source == nil {
+		return nil, errors.New("codex channel: empty oauth key")
+	}
+	if strings.TrimSpace(source.RefreshToken) == "" {
+		return nil, errors.New("codex channel: refresh_token is required to refresh credential")
+	}
+	client, err := getCodexOAuthHTTPClient(proxyURL)
+	if err != nil {
+		return nil, err
+	}
+	return refreshCodexCredential(ctx, client, codexOAuthTokenURL, source)
+}
+
+func refreshCodexCredential(ctx context.Context, client *http.Client, tokenURL string, source *CodexOAuthKey) (*CodexOAuthKey, error) {
+	if source == nil {
+		return nil, errors.New("codex channel: empty oauth key")
+	}
+	if strings.TrimSpace(source.RefreshToken) == "" {
+		return nil, errors.New("codex channel: refresh_token is required to refresh credential")
+	}
+	res, err := refreshCodexOAuthToken(ctx, client, tokenURL, codexOAuthClientID, source.RefreshToken)
+	if err != nil {
+		return nil, err
+	}
+	refreshed := *source
+	refreshed.AccessToken = res.AccessToken
+	refreshed.RefreshToken = res.RefreshToken
+	refreshed.LastRefresh = time.Now().Format(time.RFC3339)
+	refreshed.Expired = res.ExpiresAt.Format(time.RFC3339)
+	if strings.TrimSpace(refreshed.Type) == "" {
+		refreshed.Type = "codex"
+	}
+	if strings.TrimSpace(refreshed.AccountID) == "" {
+		if accountID, ok := ExtractCodexAccountIDFromJWT(refreshed.AccessToken); ok {
+			refreshed.AccountID = accountID
+		}
+	}
+	if strings.TrimSpace(refreshed.Email) == "" {
+		if email, ok := ExtractEmailFromJWT(refreshed.AccessToken); ok {
+			refreshed.Email = email
+		}
+	}
+	return &refreshed, nil
 }
 
 func RefreshCodexChannelCredential(ctx context.Context, channelID int, opts CodexCredentialRefreshOptions) (*CodexOAuthKey, *model.Channel, error) {
@@ -69,31 +109,11 @@ func RefreshCodexChannelCredential(ctx context.Context, channelID int, opts Code
 		return nil, nil, err
 	}
 	if strings.TrimSpace(oauthKey.RefreshToken) == "" {
-		return nil, nil, fmt.Errorf("codex channel: refresh_token is required to refresh credential")
+		return nil, nil, errors.New("codex channel: refresh_token is required to refresh credential")
 	}
-
-	res, err := RefreshCodexOAuthTokenWithProxy(refreshCtx, oauthKey.RefreshToken, ch.GetSetting().Proxy)
+	oauthKey, err = RefreshCodexCredential(refreshCtx, oauthKey, ch.GetSetting().Proxy)
 	if err != nil {
 		return nil, nil, err
-	}
-
-	oauthKey.AccessToken = res.AccessToken
-	oauthKey.RefreshToken = res.RefreshToken
-	oauthKey.LastRefresh = time.Now().Format(time.RFC3339)
-	oauthKey.Expired = res.ExpiresAt.Format(time.RFC3339)
-	if strings.TrimSpace(oauthKey.Type) == "" {
-		oauthKey.Type = "codex"
-	}
-
-	if strings.TrimSpace(oauthKey.AccountID) == "" {
-		if accountID, ok := ExtractCodexAccountIDFromJWT(oauthKey.AccessToken); ok {
-			oauthKey.AccountID = accountID
-		}
-	}
-	if strings.TrimSpace(oauthKey.Email) == "" {
-		if email, ok := ExtractEmailFromJWT(oauthKey.AccessToken); ok {
-			oauthKey.Email = email
-		}
 	}
 
 	encoded, err := common.Marshal(oauthKey)

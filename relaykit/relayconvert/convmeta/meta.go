@@ -64,6 +64,18 @@ type Meta interface {
 	ConvOptions() *Options
 }
 
+// KnownPromptTokens never starts a deferred host count just to fill initial
+// stream framing. Standalone embedders retain their existing fixed estimate.
+func KnownPromptTokens(meta Meta) int {
+	if meta == nil {
+		return 0
+	}
+	if pending, ok := meta.(interface{ GetKnownPromptTokens() int }); ok {
+		return pending.GetKnownPromptTokens()
+	}
+	return meta.GetEstimatePromptTokens()
+}
+
 // ClaudeConvertInfo carries mutable state for OpenAI chat → Claude Messages
 // stream conversion. Moved here from relay/common (which keeps an alias).
 type ClaudeConvertInfo struct {

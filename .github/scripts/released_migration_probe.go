@@ -2,8 +2,13 @@ package main
 
 import (
 	"context"
+	"crypto/aes"
+	"crypto/cipher"
+	"crypto/hmac"
+	"crypto/rand"
 	"crypto/sha256"
 	"database/sql"
+	"encoding/base64"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -19,6 +24,7 @@ import (
 	"github.com/QuantumNous/new-api/model"
 	"github.com/go-sql-driver/mysql"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 	"gorm.io/gorm/logger"
 )
 
@@ -125,6 +131,14 @@ type requestErrorMonitorMigrationManifest struct {
 	ColumnMetadata map[string][]requestErrorMonitorMigrationColumnSnapshot `json:"column_metadata"`
 }
 
+type responsesAffinityMigrationManifest struct {
+	Version  int                                          `json:"version"`
+	Database string                                       `json:"database"`
+	Stage    string                                       `json:"stage"`
+	Table    *migrationTableSnapshot                      `json:"table"`
+	Columns  []requestErrorMonitorMigrationColumnSnapshot `json:"columns"`
+}
+
 // A local interface compiles against the old source without referring to an
 // absent model symbol. Only current verification requires the overlay reader.
 type allocationMappingReader interface {
@@ -200,6 +214,10 @@ func main() {
 	fmt.Printf("database=%s version=%s log_database=%s shared=%t phase=%s\n", common.MainDatabaseType(), version, expectedLogDialect, shared, phase)
 	verifyRequestErrorMonitorMigration(phase, shared, logTables)
 	verifyChannelCapacityMigration(phase, shared, logTables)
+	verifyResponsesAffinityMigration(phase, shared, logTables)
+	verifyAccountStoreMigration(phase, shared, logTables)
+	verifyCPASettingsMigration(phase, shared, logTables)
+	verifyAccountProxyEscrowMigration(phase, shared, logTables)
 
 	if phase == "seed" {
 		if _, err := os.Stat(allocationManifestPath()); !os.IsNotExist(err) {
@@ -225,6 +243,138 @@ func main() {
 		}
 		verifyAllocationMigration()
 	}
+}
+
+// This physical-table probe also runs in the actual release, without requiring
+// the Responses producer model to exist in that checkout.
+func verifyResponsesAffinityMigration(phase string, shared bool, logTables []string) {
+	const table = "channel_affinity_bindings"
+	path := os.Getenv("REDEMPTION_INDEX_MANIFEST")
+	if path == "" {
+		fail("REDEMPTION_INDEX_MANIFEST is required")
+	}
+	path += ".responses-affinity.json"
+	initial := phase == "seed" || phase == "fresh-first"
+	first := strings.HasSuffix(phase, "-first")
+	previous := responsesAffinityMigrationManifest{}
+	if initial {
+		if _, err := os.Stat(path); !os.IsNotExist(err) {
+			fail("Responses affinity first phase requires a new manifest: %v", err)
+		}
+	} else {
+		data, err := os.ReadFile(path)
+		if err != nil {
+			fail("read Responses affinity migration manifest: %v", err)
+		}
+		if err := common.Unmarshal(data, &previous); err != nil {
+			fail("decode Responses affinity migration manifest: %v", err)
+		}
+		stage := "first_verified"
+		if phase == "upgrade-first" {
+			stage = "released_seeded"
+		}
+		if previous.Version != 1 || previous.Database != string(common.MainDatabaseType()) || previous.Stage != stage ||
+			(stage == "first_verified" && previous.Table == nil) || (previous.Table == nil && len(previous.Columns) != 0) {
+			fail("invalid Responses affinity migration manifest identity or stage")
+		}
+	}
+	if !shared && slices.Contains(logTables, table) {
+		fail("primary-only Responses affinity table was created in LOG_DB")
+	}
+	current := responsesAffinityMigrationManifest{Version: 1, Database: string(common.MainDatabaseType()), Stage: "first_verified"}
+	if phase == "seed" {
+		current.Stage = "released_seeded"
+	}
+	exists := model.DB.Migrator().HasTable(table)
+	if !exists && phase != "seed" {
+		fail("Responses encrypted resume startup did not create channel_affinity_bindings")
+	}
+	if exists {
+		snapshot := readMigrationTable(table, "scope_key")
+		columns := readRequestErrorMonitorMigrationColumns(table)
+		if !slices.Equal(snapshot.Columns, []string{"channel_id", "expires_at", "key_entry_id", "key_fingerprint", "scope_key"}) ||
+			!slices.Equal(readPrimaryKey(table), []string{"scope_key"}) {
+			fail("Responses affinity must retain its exact producer fields and scope primary identity")
+		}
+		if !slices.ContainsFunc(snapshot.Indexes, func(index migrationIndexSnapshot) bool {
+			return index.UniqueKnown && !index.Unique && slices.Equal(index.Columns, []string{"expires_at"})
+		}) {
+			fail("Responses affinity expiry lookup index is missing")
+		}
+		for _, column := range columns {
+			if column.Name != "scope_key" && (!column.NullableKnown || column.Nullable) {
+				fail("Responses affinity producer field %s must be NOT NULL", column.Name)
+			}
+			if column.AutoIncrementKnown && column.AutoIncrement {
+				fail("Responses affinity must not generate or replace producer identities")
+			}
+		}
+		if previous.Table != nil {
+			if !reflect.DeepEqual(*previous.Table, snapshot) || !slices.Equal(previous.Columns, columns) {
+				fail("startup changed Responses producer rows, column metadata, primary key or indexes")
+			}
+		} else {
+			if len(snapshot.Rows) != 0 {
+				fail("first Responses affinity startup invented a conversation producer")
+			}
+			// Large stable allocation IDs and both live/expired TTLs survive a
+			// real second startup. These are digests, never sessions or secrets.
+			for i, expiry := range []int64{4_102_444_800, 1_700_000_000} {
+				row := map[string]any{"scope_key": strings.Repeat(strconv.Itoa(i+1), 64), "channel_id": int64(17 + i),
+					"key_entry_id": int64(9_007_199_254_740_993 + i), "key_fingerprint": strings.Repeat(strconv.Itoa(i+3), 32), "expires_at": expiry}
+				if err := model.DB.Table(table).Create(&row).Error; err != nil {
+					fail("seed Responses producer migration row: %v", err)
+				}
+			}
+			snapshot = readMigrationTable(table, "scope_key")
+			if len(snapshot.Rows) != 2 {
+				fail("Responses producer fixture lost a live or expired scope")
+			}
+			for i, row := range snapshot.Rows {
+				if row["scope_key"] == nil || *row["scope_key"] != strings.Repeat(strconv.Itoa(i+1), 64) ||
+					row["key_entry_id"] == nil || *row["key_entry_id"] != strconv.FormatInt(int64(9_007_199_254_740_993+i), 10) {
+					fail("Responses producer scope or 64-bit allocation identity changed on insert")
+				}
+			}
+		}
+		assertMigrationConstraints(snapshot)
+		// Multiple sessions can share one producer. No accidental uniqueness
+		// constraint may bind an allocation to only one conversation.
+		rollback := errors.New("rollback distinct Responses scope probe")
+		row := map[string]any{}
+		for name, value := range snapshot.Rows[0] {
+			if value == nil {
+				fail("Responses producer fixture contains NULL")
+			}
+			row[name] = *value
+		}
+		row["scope_key"] = strings.Repeat("9", 64)
+		if err := model.DB.Transaction(func(tx *gorm.DB) error {
+			if err := tx.Table(table).Create(&row).Error; err != nil {
+				return err
+			}
+			return rollback
+		}); !errors.Is(err, rollback) {
+			fail("distinct Responses sessions cannot share a producer: %v", err)
+		}
+		if !reflect.DeepEqual(snapshot, readMigrationTable(table, "scope_key")) || !slices.Equal(columns, readRequestErrorMonitorMigrationColumns(table)) {
+			fail("Responses affinity constraint probes changed schema or producer rows")
+		}
+		current.Table, current.Columns = &snapshot, columns
+	}
+	if initial || first {
+		data, err := common.Marshal(current)
+		if err != nil {
+			fail("encode Responses affinity migration manifest: %v", err)
+		}
+		if err := os.WriteFile(path+".tmp", data, 0o600); err != nil {
+			fail("write Responses affinity migration manifest: %v", err)
+		}
+		if err := os.Rename(path+".tmp", path); err != nil {
+			fail("publish Responses affinity migration manifest: %v", err)
+		}
+	}
+	fmt.Printf("verified Responses affinity migration phase=%s table_present=%t primary_only=%t producer_rows_schema_indexes_preserved=true\n", phase, exists, !shared)
 }
 
 // Use physical tables so this same probe compiles against releases predating
@@ -1796,7 +1946,7 @@ ORDER BY index_class.relname`, table).Scan(&catalog).Error; err != nil {
 	// cells avoid float64 ID/quota loss when a JSON manifest crosses binaries.
 	query := model.DB.Table(table)
 	for _, column := range expectedPrimary {
-		query = query.Order(column)
+		query = query.Order(clause.OrderByColumn{Column: clause.Column{Name: column}})
 	}
 	rows, err := query.Rows()
 	if err != nil {
@@ -2644,6 +2794,245 @@ func assertMigrationConstraints(snapshot migrationTableSnapshot) {
 			fail("%s duplicate did not exercise constraint %s: %v", snapshot.Table, constraint.Name, err)
 		}
 	}
+}
+
+// Physical names/maps keep this probe buildable in the actual previous release.
+// Old binaries ignore the new table; current startup must create it exactly once
+// and preserve complete synthetic rows, ciphertext, indexes and nullable fields.
+func verifyAccountStoreMigration(phase string, shared bool, logTables []string) {
+	const table = "accounts"
+	path := os.Getenv("REDEMPTION_INDEX_MANIFEST") + ".accounts.json"
+	if !shared && slices.Contains(logTables, table) {
+		fail("account store must exist only in the primary database")
+	}
+	exists := model.DB.Migrator().HasTable(table)
+	if phase == "seed" {
+		var snapshot *migrationTableSnapshot
+		if exists {
+			current := readMigrationTable(table)
+			snapshot = &current
+		}
+		encoded, err := common.Marshal(snapshot)
+		if err != nil || os.WriteFile(path, encoded, 0o600) != nil {
+			fail("write released account store manifest")
+		}
+		return
+	}
+	if !exists {
+		fail("current startup did not create accounts")
+	}
+	first := strings.HasSuffix(phase, "-first")
+	before := readMigrationTable(table)
+	var previous *migrationTableSnapshot
+	if phase != "fresh-first" {
+		encoded, err := os.ReadFile(path)
+		if err != nil || common.Unmarshal(encoded, &previous) != nil {
+			fail("read prior account store manifest")
+		}
+	}
+	if previous != nil {
+		assertMigrationTable(*previous, before, 0)
+		if !first && !reflect.DeepEqual(*previous, before) {
+			fail("second account startup changed rows, schema or indexes")
+		}
+	}
+	for _, column := range []string{"credentials", "extra", "import_data", "usage_snapshot"} {
+		if !slices.Contains(before.Columns, column) {
+			fail("account store is missing %s", column)
+		}
+	}
+	for _, column := range readRequestErrorMonitorMigrationColumns(table) {
+		if slices.Contains([]string{"schedulable", "auto_pause_on_expired"}, column.Name) && column.DefaultKnown && column.DefaultValue != "" && !strings.EqualFold(column.DefaultValue, "NULL") {
+			fail("account business booleans must not have database defaults")
+		}
+	}
+	if first {
+		row := map[string]any{
+			"name": "migration-synthetic-account", "notes": "retained", "platform": "anthropic", "type": "oauth",
+			"credentials": "v1:c3ludGhldGljLW1pZ3JhdGlvbi1jaXBoZXJ0ZXh0", "extra": "{\"large\":9007199254740993}",
+			"import_data": "v1:c3ludGhldGljLWltcG9ydA==", "concurrency": 0, "priority": 0, "rate_multiplier": 0,
+			"status": "disabled", "schedulable": false, "auto_pause_on_expired": false, "expires_at": int64(1900000000),
+			"usage_snapshot":   "{\"error_class\":\"auth\",\"message\":\"Access token expired\"}",
+			"usage_fetched_at": int64(1700000000), "created_time": int64(1700000000), "updated_time": int64(1700000001),
+		}
+		if err := model.DB.Table(table).Create(&row).Error; err != nil {
+			fail("seed synthetic account migration row: %v", err)
+		}
+		current := readMigrationTable(table)
+		assertMigrationConstraints(current)
+		encoded, err := common.Marshal(current)
+		if err != nil || os.WriteFile(path, encoded, 0o600) != nil {
+			fail("write first account store manifest")
+		}
+	}
+	fmt.Printf("verified account store phase=%s primary_only=true row_ciphertext_indexes_preserved=true\n", phase)
+}
+
+// The probe also builds inside the released checkout. Use physical options and
+// a local fixture codec rather than importing newly introduced CPA/secret-box
+// symbols. The fixture never contacts CPA and contains only synthetic values.
+func verifyCPASettingsMigration(phase string, shared bool, logTables []string) {
+	manifestPath := os.Getenv("REDEMPTION_INDEX_MANIFEST") + ".cpa.json"
+	const purpose = "options/cpa.management_key"
+	const syntheticKey = "synthetic-released-cpa-key-only"
+	const baseURL = "https://cpa-migration.example.test"
+	const stateJSON = `{"revision":"11111111-1111-4111-8111-111111111111","auth_failed_at":1700000000,"lease_id":"22222222-2222-4222-8222-222222222222","lease_until":1700000001000,"probe_after":1700000060000}`
+	initial := phase == "seed" || phase == "fresh-first"
+	if initial {
+		if _, err := os.Stat(manifestPath); !os.IsNotExist(err) {
+			fail("CPA first migration phase requires an unused manifest")
+		}
+	}
+	before := readMigrationTable("options", "key")
+	var previous migrationTableSnapshot
+	if !initial {
+		encoded, err := os.ReadFile(manifestPath)
+		if err != nil || common.Unmarshal(encoded, &previous) != nil {
+			fail("read CPA settings migration manifest")
+		}
+		// Other migrations own other option rows. Compare the whole schema and
+		// each exact CPA row without permitting their values to drift.
+		if !slices.Equal(previous.Columns, before.Columns) || !reflect.DeepEqual(previous.Indexes, before.Indexes) || !slices.Equal(previous.PrimaryKeys, before.PrimaryKeys) {
+			fail("CPA options schema/index identity changed across startup")
+		}
+		currentRows := make([]map[string]*string, 0, 4)
+		for _, row := range before.Rows {
+			if row["key"] != nil && strings.HasPrefix(*row["key"], "cpa.") {
+				currentRows = append(currentRows, row)
+			}
+		}
+		if !reflect.DeepEqual(previous.Rows, currentRows) {
+			fail("CPA sealed settings or pending/rejected gate changed across startup")
+		}
+	} else {
+		for _, row := range before.Rows {
+			if row["key"] != nil && strings.HasPrefix(*row["key"], "cpa.") {
+				fail("fresh CPA fixture unexpectedly exists")
+			}
+		}
+		secret := []byte("synthetic-cpa-migration-master-key")
+		defer clear(secret)
+		// HKDF-SHA256 extract + one 32-byte expand block, matching the stable
+		// v1 envelope; the standard HMAC/cipher primitives exist in old Go too.
+		extract := hmac.New(sha256.New, make([]byte, sha256.Size))
+		_, _ = extract.Write(secret)
+		prk := extract.Sum(nil)
+		defer clear(prk)
+		expand := hmac.New(sha256.New, prk)
+		_, _ = expand.Write([]byte("new-api/secret-box/v1/" + purpose))
+		_, _ = expand.Write([]byte{1})
+		key := expand.Sum(nil)
+		defer clear(key)
+		block, err := aes.NewCipher(key)
+		if err != nil {
+			fail("construct synthetic CPA migration cipher")
+		}
+		box, err := cipher.NewGCM(block)
+		if err != nil {
+			fail("construct synthetic CPA migration AEAD")
+		}
+		nonce := make([]byte, box.NonceSize())
+		if _, err := rand.Read(nonce); err != nil {
+			fail("generate synthetic CPA migration nonce")
+		}
+		sealed := "v1:" + base64.StdEncoding.EncodeToString(box.Seal(nonce, nonce, []byte(syntheticKey), []byte(purpose)))
+		for _, option := range []model.Option{{Key: "cpa.base_url", Value: baseURL}, {Key: "cpa.management_key", Value: sealed}, {Key: "cpa.auth_failed_at", Value: "1700000000"}, {Key: "cpa.dispatch_state", Value: stateJSON}} {
+			if model.DB.Session(&gorm.Session{Logger: logger.Discard}).Create(&option).Error != nil {
+				fail("persist synthetic CPA migration option")
+			}
+		}
+		before = readMigrationTable("options", "key")
+		previous = before
+		previous.Rows = make([]map[string]*string, 0, 4)
+		for _, row := range before.Rows {
+			if row["key"] != nil && strings.HasPrefix(*row["key"], "cpa.") {
+				previous.Rows = append(previous.Rows, row)
+			}
+		}
+		encoded, err := common.Marshal(previous)
+		if err != nil || os.WriteFile(manifestPath, encoded, 0o600) != nil {
+			fail("write CPA migration manifest")
+		}
+	}
+	if !shared && slices.Contains(logTables, "options") {
+		var count int64
+		if err := model.LOG_DB.Table("options").Where(map[string]any{"key": []string{"cpa.base_url", "cpa.management_key", "cpa.auth_failed_at", "cpa.dispatch_state"}}).Count(&count).Error; err != nil || count != 0 {
+			fail("CPA settings must never be copied to separate LOG_DB")
+		}
+	}
+	fmt.Printf("verified CPA settings phase=%s sealed_value_and_pending_rejected_gate_preserved=true primary_only=true\n", phase)
+}
+
+// Keep this additive inventory probe buildable in releases before account
+// imports existed. All secret-bearing rows are synthetic physical fixtures.
+func verifyAccountProxyEscrowMigration(phase string, shared bool, logTables []string) {
+	const table = "account_proxy_escrows"
+	path := os.Getenv("REDEMPTION_INDEX_MANIFEST") + ".account-proxy-escrows.json"
+	if !shared && slices.Contains(logTables, table) {
+		fail("account proxy escrow must exist only in the primary database")
+	}
+	exists := model.DB.Migrator().HasTable(table)
+	if phase == "seed" {
+		var snapshot *migrationTableSnapshot
+		if exists {
+			current := readMigrationTable(table)
+			snapshot = &current
+		}
+		encoded, err := common.Marshal(snapshot)
+		if err != nil || os.WriteFile(path, encoded, 0o600) != nil {
+			fail("write released account proxy escrow manifest")
+		}
+		return
+	}
+	if !exists {
+		fail("current startup did not create account proxy escrow")
+	}
+	first := strings.HasSuffix(phase, "-first")
+	before := readMigrationTable(table)
+	var previous *migrationTableSnapshot
+	if phase != "fresh-first" {
+		encoded, err := os.ReadFile(path)
+		if err != nil || common.Unmarshal(encoded, &previous) != nil {
+			fail("read prior account proxy escrow manifest")
+		}
+	}
+	if previous != nil {
+		assertMigrationTable(*previous, before, 0)
+		if !first && !reflect.DeepEqual(*previous, before) {
+			fail("second startup changed account proxy escrow rows, schema or indexes")
+		}
+	}
+	for _, name := range []string{"key_fingerprint", "payload", "created_time"} {
+		if !slices.Contains(before.Columns, name) {
+			fail("account proxy escrow is missing %s", name)
+		}
+	}
+	for _, column := range readRequestErrorMonitorMigrationColumns(table) {
+		if column.Name == "payload" && !strings.EqualFold(column.DatabaseType, "text") {
+			fail("account proxy escrow payload must use TEXT")
+		}
+	}
+	if !slices.ContainsFunc(before.Indexes, func(index migrationIndexSnapshot) bool {
+		return index.UniqueKnown && index.Unique && slices.Equal(index.Columns, []string{"key_fingerprint"})
+	}) {
+		fail("account proxy escrow must retain unique keyed identity")
+	}
+	if first {
+		row := map[string]any{"key_fingerprint": strings.Repeat("a", 64), "payload": "v1:" + strings.Repeat("b", 60000), "created_time": int64(1700000000)}
+		if model.DB.Table(table).Create(&row).Error != nil {
+			fail("seed synthetic account proxy escrow migration row")
+		}
+		current := readMigrationTable(table)
+		assertMigrationConstraints(current)
+		if !reflect.DeepEqual(current, readMigrationTable(table)) {
+			fail("account proxy escrow constraint probe changed the stored row")
+		}
+		encoded, err := common.Marshal(current)
+		if err != nil || os.WriteFile(path, encoded, 0o600) != nil {
+			fail("write first account proxy escrow manifest")
+		}
+	}
+	fmt.Printf("verified account proxy escrow phase=%s primary_only=true ciphertext_identity_preserved=true\n", phase)
 }
 
 func fail(format string, args ...any) {

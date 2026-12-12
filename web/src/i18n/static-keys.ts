@@ -54,6 +54,7 @@ export const STATIC_I18N_KEYS = [
   'too many fingerprint checks are running; wait for one to finish',
   'fingerprint sample cannot be retried',
   'fingerprint retry budget is exhausted',
+  'fingerprint evidence changed, reload and retry',
   'a model is required',
   'invalid channel id',
   'the challenge count must be between 1 and 3',
