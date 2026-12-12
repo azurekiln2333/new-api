@@ -942,6 +942,13 @@ test.each([
     side: 'before',
     expected: ['101', '104', '102', '103', '105', '106'],
   },
+  {
+    name: 'last visible to first before hidden head and middle',
+    source: 'C',
+    target: 'A',
+    side: 'before',
+    expected: ['105', '101', '102', '103', '104', '106'],
+  },
 ])(
   'hidden-Key pointer reorder preserves the full untouched subsequence: $name',
   async (scenario) => {
@@ -1092,7 +1099,7 @@ test('returning a Key drag to its origin cancels the pending drop', async () => 
   ])
 })
 
-test('keyboard reorder skips hidden neighbours and never moves the first visible Key before the hidden head', async () => {
+test('keyboard reorder skips hidden neighbours and respects both hidden route boundaries', async () => {
   const user = userEvent.setup()
   const items = ['H0', 'A', 'H1', 'B', 'C', 'H2'].map(
     (name) => visibilityRouteKeys[name]
@@ -1106,6 +1113,13 @@ test('keyboard reorder skips hidden neighbours and never moves the first visible
   act(() => handle.focus())
   await user.keyboard('{ArrowLeft}')
   expect(fixture.post).not.toHaveBeenCalled()
+  const last = within(list).getByRole('button', { name: 'Reorder Key C' })
+  act(() => last.focus())
+  await user.keyboard('{ArrowRight}')
+  expect(fixture.post).not.toHaveBeenCalled()
+  expect(last).toHaveFocus()
+  expect(routeListIDs(list)).toEqual(['102', '104', '105'])
+  act(() => handle.focus())
   await user.keyboard('{ArrowRight}')
   const expected = ['101', '103', '104', '102', '105', '106']
   await waitFor(() =>
