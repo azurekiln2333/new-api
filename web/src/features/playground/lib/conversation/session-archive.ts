@@ -191,9 +191,7 @@ export function buildSessionArchiveFiles(
     throw new ArchiveError('too-large', 'Archive manifest is too large.')
   }
 
-  const files: ZipInputFile[] = [
-    { name: 'manifest.json', data: manifestBytes },
-  ]
+  const files: ZipInputFile[] = [{ name: 'manifest.json', data: manifestBytes }]
   sessions.forEach((session, index) => {
     files.push({
       name: formatConversationFile(index),
@@ -255,7 +253,9 @@ function sanitizeArchiveMessage(message: Message): Message {
     versions: message.versions,
   }
   if (next.sources) {
-    next.sources = next.sources.filter((source) => isValidSourceHref(source.href))
+    next.sources = next.sources.filter((source) =>
+      isValidSourceHref(source.href)
+    )
   }
   if (next.status === 'loading' || next.status === 'streaming') {
     next.status = 'complete'
@@ -388,7 +388,10 @@ async function parseZipArchive(bytes: Uint8Array): Promise<ParsedArchive> {
       throw new ArchiveError('invalid', 'Archive lists an invalid file name.')
     }
     if (seenFiles.has(manifestSession.file)) {
-      throw new ArchiveError('invalid', 'Archive lists a duplicate session file.')
+      throw new ArchiveError(
+        'invalid',
+        'Archive lists a duplicate session file.'
+      )
     }
     seenFiles.add(manifestSession.file)
     const entry = byName.get(manifestSession.file)
@@ -399,7 +402,9 @@ async function parseZipArchive(bytes: Uint8Array): Promise<ParsedArchive> {
       throw new ArchiveError('invalid', 'Archive lists a duplicate chat id.')
     }
     seenIds.add(manifestSession.id)
-    const record = sessionRecordSchema.safeParse(parseJson(decodeUtf8(entry.data)))
+    const record = sessionRecordSchema.safeParse(
+      parseJson(decodeUtf8(entry.data))
+    )
     if (!record.success) {
       throw new ArchiveError('invalid', 'Archive session is malformed.')
     }
@@ -438,7 +443,9 @@ async function parseZipArchive(bytes: Uint8Array): Promise<ParsedArchive> {
 }
 
 /** Parse a `.zip` or legacy `.json` playground export. */
-export async function parseSessionArchive(bytes: Uint8Array): Promise<ParsedArchive> {
+export async function parseSessionArchive(
+  bytes: Uint8Array
+): Promise<ParsedArchive> {
   if (bytes.byteLength > ZIP_MAX_FILE_BYTES) {
     throw new ArchiveError('too-large', 'Archive exceeds the file size limit.')
   }

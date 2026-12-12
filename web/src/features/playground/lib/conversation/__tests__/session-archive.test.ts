@@ -83,9 +83,13 @@ function archiveSession(): ArchiveSession {
 function readArchiveBlob(blob: Blob): Promise<Uint8Array> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader()
-    reader.addEventListener('load', () => {
-      resolve(new Uint8Array(reader.result as ArrayBuffer))
-    }, { once: true })
+    reader.addEventListener(
+      'load',
+      () => {
+        resolve(new Uint8Array(reader.result as ArrayBuffer))
+      },
+      { once: true }
+    )
     reader.addEventListener('error', () => reject(reader.error), { once: true })
     reader.readAsArrayBuffer(blob)
   })
@@ -170,9 +174,7 @@ describe('session archive', () => {
   test('round-trips a v2 archive with referenced projects only', async () => {
     const blob = createSessionArchiveBlob([archiveSession()], projects)
     expect(blob.type).toBe('application/zip')
-    const parsed = await parseSessionArchive(
-      await readArchiveBlob(blob)
-    )
+    const parsed = await parseSessionArchive(await readArchiveBlob(blob))
 
     expect(parsed.version).toBe(ARCHIVE_VERSION)
     expect(parsed.sessions).toHaveLength(1)
@@ -240,7 +242,9 @@ describe('session archive', () => {
   test('rejects safe ZIP entries that are not referenced by the manifest', async () => {
     const files = buildSessionArchiveFiles([archiveSession()], projects)
     files.push({ name: 'extra.json', data: encoder.encode('{}') })
-    await expect(parseSessionArchive(createStoredZip(files))).rejects.toMatchObject({
+    await expect(
+      parseSessionArchive(createStoredZip(files))
+    ).rejects.toMatchObject({
       code: 'invalid',
     })
   })
@@ -252,7 +256,9 @@ describe('session archive', () => {
     }
     manifest.sessions.push({ id: 'second', file: manifest.sessions[0].file })
     files[0].data = encoder.encode(JSON.stringify(manifest))
-    await expect(parseSessionArchive(createStoredZip(files))).rejects.toMatchObject({
+    await expect(
+      parseSessionArchive(createStoredZip(files))
+    ).rejects.toMatchObject({
       code: 'invalid',
       message: 'Archive lists a duplicate session file.',
     })

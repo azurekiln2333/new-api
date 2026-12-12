@@ -468,7 +468,7 @@ function saveMessagesToBaseKey(
 ): StorageSaveResult {
   try {
     const parsed = preserveHistory
-      ? messagesSchema.parse(messages) as Message[]
+      ? (messagesSchema.parse(messages) as Message[])
       : trimAndValidateMessages(messages)
     return writeStoredValue(baseKey, parsed, MAX_STORED_MESSAGES_BYTES)
   } catch (error) {
@@ -593,7 +593,9 @@ export function loadConversationMessages(
 ): Message[] | null {
   if (preserveHistory) {
     try {
-      const saved = readStoredMessagesValue(conversationMessagesBaseKey(conversationId))
+      const saved = readStoredMessagesValue(
+        conversationMessagesBaseKey(conversationId)
+      )
       if (saved === null) return null
 
       const parsed = messagesSchema.parse(unwrapStoredValue(saved)) as Message[]
@@ -605,7 +607,10 @@ export function loadConversationMessages(
           ? message
           : {
               ...message,
-              versions: [message.versions[0], ...parsed[index].versions.slice(1)],
+              versions: [
+                message.versions[0],
+                ...parsed[index].versions.slice(1),
+              ],
             }
       )
       saveConversationMessages(conversationId, restored, true)

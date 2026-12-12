@@ -45,16 +45,16 @@ import {
   type MessageStateUpdater,
   type StorageSaveResult,
 } from '../lib'
-import { downloadPlaygroundSessions } from '../lib/conversation/session-export'
-import { ZIP_MAX_FILE_BYTES } from '../lib/conversation/zip'
 import {
   ArchiveError,
   parseSessionArchive,
 } from '../lib/conversation/session-archive'
+import { downloadPlaygroundSessions } from '../lib/conversation/session-export'
 import {
   planSessionImport,
   type SessionImportPlan,
 } from '../lib/conversation/session-import'
+import { ZIP_MAX_FILE_BYTES } from '../lib/conversation/zip'
 import type {
   Message,
   PlaygroundConfig,
@@ -185,9 +185,13 @@ export function usePlaygroundState() {
     setActiveConversationId(conversationId)
     const loadedMessages =
       pendingSavesRef.current.get(conversationId) ??
-      loadConversationMessages(conversationId, Boolean(
-        conversationsRef.current.find((item) => item.id === conversationId)?.configurationSnapshot
-      )) ??
+      loadConversationMessages(
+        conversationId,
+        Boolean(
+          conversationsRef.current.find((item) => item.id === conversationId)
+            ?.configurationSnapshot
+        )
+      ) ??
       []
     messagesRef.current = loadedMessages
     setMessages(loadedMessages)
@@ -227,9 +231,14 @@ export function usePlaygroundState() {
         pendingMessages
       )
       const preserveHistory = conversationsRef.current.some(
-        (item) => item.id === conversationId && item.configurationSnapshot !== undefined
+        (item) =>
+          item.id === conversationId && item.configurationSnapshot !== undefined
       )
-      const result = saveConversationMessages(conversationId, pendingMessages, preserveHistory)
+      const result = saveConversationMessages(
+        conversationId,
+        pendingMessages,
+        preserveHistory
+      )
       reportStorageFailure(result)
       if (result !== 'ok') messageFailure = true
     }
@@ -286,9 +295,13 @@ export function usePlaygroundState() {
       const loadedMessages =
         index.pendingMessages ??
         (index.activeId
-          ? (loadConversationMessages(index.activeId, Boolean(
-            index.conversations.find((item) => item.id === index.activeId)?.configurationSnapshot
-          )) ?? [])
+          ? (loadConversationMessages(
+              index.activeId,
+              Boolean(
+                index.conversations.find((item) => item.id === index.activeId)
+                  ?.configurationSnapshot
+              )
+            ) ?? [])
           : [])
       if (index.pendingMessages && index.activeId) {
         pendingSavesRef.current.set(index.activeId, index.pendingMessages)
@@ -564,7 +577,8 @@ export function usePlaygroundState() {
       const owner = useAuthStore.getState().auth.user?.id
       const sessionId = useAuthStore.getState().auth.session?.sid
       const generation = ++importGenerationRef.current
-      const isCurrentImport = () => importMountedRef.current &&
+      const isCurrentImport = () =>
+        importMountedRef.current &&
         importGenerationRef.current === generation &&
         owner !== undefined &&
         useAuthStore.getState().auth.user?.id === owner &&

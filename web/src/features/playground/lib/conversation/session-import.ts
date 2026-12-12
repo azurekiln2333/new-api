@@ -21,8 +21,12 @@ import type {
   PlaygroundConversation,
   PlaygroundProject,
 } from '../../types'
+import {
+  MAX_STORED_MESSAGES,
+  MAX_STORED_MESSAGES_BYTES,
+  STORAGE_VERSION,
+} from '../storage/storage-schema'
 import { createConversationId } from './conversation-utils'
-import { MAX_STORED_MESSAGES, MAX_STORED_MESSAGES_BYTES, STORAGE_VERSION } from '../storage/storage-schema'
 import { ArchiveError, type ParsedArchive } from './session-archive'
 
 export interface SessionImportPlan {
@@ -69,7 +73,12 @@ export function planSessionImport(
   const projectIdMap = new Map<string, string>()
   const nextProjects = existingProjects.map((project) => ({ ...project }))
 
-  const registerProject = (sourceId: string, name: string, createdAt: number, updatedAt: number) => {
+  const registerProject = (
+    sourceId: string,
+    name: string,
+    createdAt: number,
+    updatedAt: number
+  ) => {
     if (projectIdMap.has(sourceId)) return
     const project: PlaygroundProject = {
       id: createConversationId(),
@@ -82,7 +91,12 @@ export function planSessionImport(
   }
 
   for (const project of archive.projects) {
-    registerProject(project.id, project.name, project.createdAt, project.updatedAt)
+    registerProject(
+      project.id,
+      project.name,
+      project.createdAt,
+      project.updatedAt
+    )
   }
 
   const conversations: PlaygroundConversation[] = []
@@ -123,9 +137,13 @@ export function planSessionImport(
     const history = session.messages.map(remapAttachmentIds)
     if (
       history.length > MAX_STORED_MESSAGES ||
-      JSON.stringify({ version: STORAGE_VERSION, data: history }).length > MAX_STORED_MESSAGES_BYTES
+      JSON.stringify({ version: STORAGE_VERSION, data: history }).length >
+        MAX_STORED_MESSAGES_BYTES
     ) {
-      throw new ArchiveError('too-large', 'Chat history exceeds browser storage limits.')
+      throw new ArchiveError(
+        'too-large',
+        'Chat history exceeds browser storage limits.'
+      )
     }
     messages.set(id, history)
   }

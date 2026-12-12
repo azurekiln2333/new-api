@@ -555,20 +555,31 @@ test.each(['account-switch', 'account-switch-back', 'unmount'] as const)(
   'cancels a pending file read on %s without writing imported data',
   async (change) => {
     const view = renderHook(() => usePlaygroundState())
-    await waitFor(() => expect(view.result.current.isLoadingMessages).toBe(false))
+    await waitFor(() =>
+      expect(view.result.current.isLoadingMessages).toBe(false)
+    )
     const before = Object.fromEntries(Object.entries(localStorage))
     let finishRead!: (bytes: ArrayBuffer) => void
     const file = new File(['pending'], 'pending.json')
     Object.defineProperty(file, 'arrayBuffer', {
-      value: () => new Promise<ArrayBuffer>((resolve) => { finishRead = resolve }),
+      value: () =>
+        new Promise<ArrayBuffer>((resolve) => {
+          finishRead = resolve
+        }),
     })
     const outcome = view.result.current.importConversations(file)
     if (change === 'unmount') {
       view.unmount()
     } else {
-      act(() => useAuthStore.getState().auth.setUser({ id: 2, username: 'B', role: 1 }))
+      act(() =>
+        useAuthStore.getState().auth.setUser({ id: 2, username: 'B', role: 1 })
+      )
       if (change === 'account-switch-back') {
-        act(() => useAuthStore.getState().auth.setUser({ id: 1, username: 'A', role: 1 }))
+        act(() =>
+          useAuthStore
+            .getState()
+            .auth.setUser({ id: 1, username: 'A', role: 1 })
+        )
       }
     }
     let result: unknown
@@ -582,79 +593,122 @@ test.each(['account-switch', 'account-switch-back', 'unmount'] as const)(
 )
 
 test('imported long multi-version history and settings survive selection, reload and export', async () => {
-  const importedMessages: Message[] = [{
-    key: 'complete-history',
-    from: 'assistant',
-    status: 'complete',
-    versions: Array.from({ length: 51 }, (_, index) => ({
-      id: `version-${index}`,
-      content: index === 0 ? 'x'.repeat(40_001) : 'y'.repeat(2_000),
-    })),
-    sources: Array.from({ length: 51 }, (_, index) => ({
-      href: `https://example.com/${index}`, title: `Source ${index}`,
-    })),
-  }]
+  const importedMessages: Message[] = [
+    {
+      key: 'complete-history',
+      from: 'assistant',
+      status: 'complete',
+      versions: Array.from({ length: 51 }, (_, index) => ({
+        id: `version-${index}`,
+        content: index === 0 ? 'x'.repeat(40_001) : 'y'.repeat(2_000),
+      })),
+      sources: Array.from({ length: 51 }, (_, index) => ({
+        href: `https://example.com/${index}`,
+        title: `Source ${index}`,
+      })),
+    },
+  ]
   const sourceConfig = { temperature: 0, seed: null, stream: false }
-  const blob = createSessionArchiveBlob([{
-    conversation: { ...conversations[0], id: 'long-import', title: 'Long import' },
-    messages: importedMessages,
-    model: 'original-import-model',
-    parameters: sourceConfig,
-    parameterEnabled: { temperature: false },
-  }], projects)
+  const blob = createSessionArchiveBlob(
+    [
+      {
+        conversation: {
+          ...conversations[0],
+          id: 'long-import',
+          title: 'Long import',
+        },
+        messages: importedMessages,
+        model: 'original-import-model',
+        parameters: sourceConfig,
+        parameterEnabled: { temperature: false },
+      },
+    ],
+    projects
+  )
   const file = await createImportFile(blob, 'long.zip')
   const view = renderHook(() => usePlaygroundState())
   await waitFor(() => expect(view.result.current.isLoadingMessages).toBe(false))
   await act(async () => {
-    expect(await view.result.current.importConversations(file)).toMatchObject({ status: 'ok' })
+    expect(await view.result.current.importConversations(file)).toMatchObject({
+      status: 'ok',
+    })
   })
-  const importedId = view.result.current.conversations.find((item) => item.title === 'Long import')!.id
-  act(() => view.result.current.switchConversation(importedId))
-  expect(view.result.current.messages[0].versions.map((version) => version.content)).toEqual(
-    importedMessages[0].versions.map((version) => version.content)
+  const importedConversation = view.result.current.conversations.find(
+    (item) => item.title === 'Long import'
   )
-  expect(view.result.current.messages[0].sources).toEqual(importedMessages[0].sources)
+  if (!importedConversation) throw new Error('Long import was not created')
+  const importedId = importedConversation.id
+  act(() => view.result.current.switchConversation(importedId))
+  expect(
+    view.result.current.messages[0].versions.map((version) => version.content)
+  ).toEqual(importedMessages[0].versions.map((version) => version.content))
+  expect(view.result.current.messages[0].sources).toEqual(
+    importedMessages[0].sources
+  )
   expect(view.result.current.config.model).toBe('export-model')
   view.unmount()
   const reloaded = renderHook(() => usePlaygroundState())
-  await waitFor(() => expect(reloaded.result.current.isLoadingMessages).toBe(false))
+  await waitFor(() =>
+    expect(reloaded.result.current.isLoadingMessages).toBe(false)
+  )
   expect(reloaded.result.current.messages[0].versions).toHaveLength(51)
-  expect(reloaded.result.current.messages[0].versions[0].content).toHaveLength(40_001)
+  expect(reloaded.result.current.messages[0].versions[0].content).toHaveLength(
+    40_001
+  )
   act(() => reloaded.result.current.exportConversations([importedId]))
   const exported = await readSessionExport(downloads[0])
   expect(exported.sessions[0].model).toBe('original-import-model')
   expect(exported.sessions[0].parameters).toEqual(sourceConfig)
   expect(exported.sessions[0].parameterEnabled).toEqual({ temperature: false })
-  expect(loadConversationMessagesForExport(importedId)[0].versions).toHaveLength(51)
+  expect(
+    loadConversationMessagesForExport(importedId)[0].versions
+  ).toHaveLength(51)
 })
 
 test('stabilizes a streamed imported chat on reload without trimming its history', async () => {
-  const importedMessages: Message[] = [{
-    key: 'imported-history',
-    from: 'user',
-    versions: Array.from({ length: 51 }, (_, index) => ({
-      id: 'version-' + index,
-      content: index === 0 ? 'x'.repeat(40_001) : 'version ' + index,
-    })),
-    sources: Array.from({ length: 51 }, (_, index) => ({
-      href: 'https://example.com/' + index,
-      title: 'Source ' + index,
-    })),
-  }]
-  const blob = createSessionArchiveBlob([{
-    conversation: { ...conversations[0], id: 'streamed-import', title: 'Streamed import' },
-    messages: importedMessages,
-    model: 'export-model',
-    parameters,
-    parameterEnabled: enabled,
-  }], projects)
+  const importedMessages: Message[] = [
+    {
+      key: 'imported-history',
+      from: 'user',
+      versions: Array.from({ length: 51 }, (_, index) => ({
+        id: 'version-' + index,
+        content: index === 0 ? 'x'.repeat(40_001) : 'version ' + index,
+      })),
+      sources: Array.from({ length: 51 }, (_, index) => ({
+        href: 'https://example.com/' + index,
+        title: 'Source ' + index,
+      })),
+    },
+  ]
+  const blob = createSessionArchiveBlob(
+    [
+      {
+        conversation: {
+          ...conversations[0],
+          id: 'streamed-import',
+          title: 'Streamed import',
+        },
+        messages: importedMessages,
+        model: 'export-model',
+        parameters,
+        parameterEnabled: enabled,
+      },
+    ],
+    projects
+  )
   const file = await createImportFile(blob, 'streamed-import.zip')
   const view = renderHook(() => usePlaygroundState())
   await waitFor(() => expect(view.result.current.isLoadingMessages).toBe(false))
   await act(async () => {
-    expect(await view.result.current.importConversations(file)).toMatchObject({ status: 'ok' })
+    expect(await view.result.current.importConversations(file)).toMatchObject({
+      status: 'ok',
+    })
   })
-  const importedId = view.result.current.conversations.find((item) => item.title === 'Streamed import')!.id
+  const importedConversation = view.result.current.conversations.find(
+    (item) => item.title === 'Streamed import'
+  )
+  if (!importedConversation) throw new Error('Streamed import was not created')
+  const importedId = importedConversation.id
   act(() => view.result.current.switchConversation(importedId))
   const pendingMessages: Message[] = [
     ...importedMessages,
@@ -679,7 +733,9 @@ test('stabilizes a streamed imported chat on reload without trimming its history
   view.unmount()
 
   const reloaded = renderHook(() => usePlaygroundState())
-  await waitFor(() => expect(reloaded.result.current.isLoadingMessages).toBe(false))
+  await waitFor(() =>
+    expect(reloaded.result.current.isLoadingMessages).toBe(false)
+  )
   act(() => reloaded.result.current.switchConversation(importedId))
   expect(reloaded.result.current.messages.at(-1)).toMatchObject({
     key: 'pending-reply',
@@ -690,52 +746,88 @@ test('stabilizes a streamed imported chat on reload without trimming its history
     ],
   })
   expect(reloaded.result.current.messages[0].versions).toHaveLength(51)
-  expect(reloaded.result.current.messages[0].versions[0].content).toHaveLength(40_001)
+  expect(reloaded.result.current.messages[0].versions[0].content).toHaveLength(
+    40_001
+  )
   expect(reloaded.result.current.messages[0].sources).toHaveLength(51)
-  expect(loadConversationMessagesForExport(importedId).at(-1)?.status).toBe('complete')
+  expect(loadConversationMessagesForExport(importedId).at(-1)?.status).toBe(
+    'complete'
+  )
   reloaded.unmount()
 })
 
 test('rejects over-limit message counts before writing any imported chat', async () => {
-  const blob = createSessionArchiveBlob([{
-    conversation: { ...conversations[0], id: 'too-many' },
-    messages: Array.from({ length: 101 }, (_, index) => ({
-      key: `message-${index}`, from: 'user' as const,
-      versions: [{ id: `v-${index}`, content: 'Preserve every message' }],
-    })),
-    model: 'export-model', parameters, parameterEnabled: enabled,
-  }], projects)
+  const blob = createSessionArchiveBlob(
+    [
+      {
+        conversation: { ...conversations[0], id: 'too-many' },
+        messages: Array.from({ length: 101 }, (_, index) => ({
+          key: `message-${index}`,
+          from: 'user' as const,
+          versions: [{ id: `v-${index}`, content: 'Preserve every message' }],
+        })),
+        model: 'export-model',
+        parameters,
+        parameterEnabled: enabled,
+      },
+    ],
+    projects
+  )
   const file = await createImportFile(blob, 'too-many.zip')
   const view = renderHook(() => usePlaygroundState())
   await waitFor(() => expect(view.result.current.isLoadingMessages).toBe(false))
   const before = Object.fromEntries(Object.entries(localStorage))
   await act(async () => {
     expect(await view.result.current.importConversations(file)).toEqual({
-      status: 'error', code: 'too-large',
+      status: 'error',
+      code: 'too-large',
     })
   })
   expect(Object.fromEntries(Object.entries(localStorage))).toEqual(before)
 })
 
 test('failed final index write removes only new histories and preserves existing chats', async () => {
-  const blob = createSessionArchiveBlob([{
-    conversation: { ...conversations[0], id: 'rollback-source', title: 'Rollback import' },
-    messages: histories.alpha, model: 'import-model', parameters, parameterEnabled: enabled,
-  }], projects)
+  const blob = createSessionArchiveBlob(
+    [
+      {
+        conversation: {
+          ...conversations[0],
+          id: 'rollback-source',
+          title: 'Rollback import',
+        },
+        messages: histories.alpha,
+        model: 'import-model',
+        parameters,
+        parameterEnabled: enabled,
+      },
+    ],
+    projects
+  )
   const file = await createImportFile(blob, 'rollback.zip')
   const view = renderHook(() => usePlaygroundState())
   await waitFor(() => expect(view.result.current.isLoadingMessages).toBe(false))
   const before = Object.fromEntries(Object.entries(localStorage))
   const originalSetItem = Storage.prototype.setItem
-  vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (this: Storage, key: string, value: string) {
+  vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (
+    this: Storage,
+    key: string,
+    value: string
+  ) {
     if (key === STORAGE_KEYS.CONVERSATIONS + ':1') {
       throw new DOMException('quota exceeded', 'QuotaExceededError')
     }
     originalSetItem.call(this, key, value)
   })
   await act(async () => {
-    expect(await view.result.current.importConversations(file)).toEqual({ status: 'error', code: 'storage' })
+    expect(await view.result.current.importConversations(file)).toEqual({
+      status: 'error',
+      code: 'storage',
+    })
   })
   expect(Object.fromEntries(Object.entries(localStorage))).toEqual(before)
-  expect(view.result.current.conversations.some((item) => item.title === 'Rollback import')).toBe(false)
+  expect(
+    view.result.current.conversations.some(
+      (item) => item.title === 'Rollback import'
+    )
+  ).toBe(false)
 })

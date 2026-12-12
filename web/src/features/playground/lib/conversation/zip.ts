@@ -178,7 +178,10 @@ export function createStoredZip(files: ZipInputFile[]): Uint8Array {
   }
 
   const centralOffset = offset
-  const centralSize = centralParts.reduce((sum, part) => sum + part.byteLength, 0)
+  const centralSize = centralParts.reduce(
+    (sum, part) => sum + part.byteLength,
+    0
+  )
   const end = new Uint8Array(22)
   const endView = new DataView(end.buffer)
   endView.setUint32(0, EOCD_SIGNATURE, true)
@@ -220,7 +223,10 @@ function findEndOfCentralDirectory(view: DataView): number {
     if (index + 22 + commentLength !== length) continue
     return index
   }
-  throw new ZipError('not-zip', 'ZIP end-of-central-directory record not found.')
+  throw new ZipError(
+    'not-zip',
+    'ZIP end-of-central-directory record not found.'
+  )
 }
 
 export function isZipBytes(bytes: Uint8Array): boolean {
@@ -294,10 +300,20 @@ async function inflateRaw(data: Uint8Array): Promise<Uint8Array> {
 function parseCentralDirectory(view: DataView): CentralEntry[] {
   const eocd = findEndOfCentralDirectory(view)
   const entryCount = view.getUint16(eocd + 10, true)
-  if (view.getUint16(eocd + 4, true) !== 0 || view.getUint16(eocd + 6, true) !== 0) {
-    throw new ZipError('unsupported', 'Multi-disk ZIP archives are not supported.')
+  if (
+    view.getUint16(eocd + 4, true) !== 0 ||
+    view.getUint16(eocd + 6, true) !== 0
+  ) {
+    throw new ZipError(
+      'unsupported',
+      'Multi-disk ZIP archives are not supported.'
+    )
   }
-  if (entryCount === 0 || entryCount === 0xffff || entryCount > ZIP_MAX_ENTRIES) {
+  if (
+    entryCount === 0 ||
+    entryCount === 0xffff ||
+    entryCount > ZIP_MAX_ENTRIES
+  ) {
     throw new ZipError('invalid', 'ZIP entry count is invalid.')
   }
   const centralSize = view.getUint32(eocd + 12, true)
@@ -341,7 +357,10 @@ function parseCentralDirectory(view: DataView): CentralEntry[] {
     }
     const recordEnd = cursor + 46 + nameLength + extraLength + commentLength
     if (recordEnd > view.byteLength) {
-      throw new ZipError('truncated', 'ZIP central directory entry is truncated.')
+      throw new ZipError(
+        'truncated',
+        'ZIP central directory entry is truncated.'
+      )
     }
     const decoder = new TextDecoder('utf-8', { fatal: true })
     const name = decoder.decode(
@@ -399,7 +418,11 @@ function readEntryData(view: DataView, entry: CentralEntry): Uint8Array {
   ) {
     throw new ZipError('invalid', 'ZIP local and central headers do not match.')
   }
-  return new Uint8Array(view.buffer, view.byteOffset + dataStart, entry.compressedSize)
+  return new Uint8Array(
+    view.buffer,
+    view.byteOffset + dataStart,
+    entry.compressedSize
+  )
 }
 
 async function readEntry(

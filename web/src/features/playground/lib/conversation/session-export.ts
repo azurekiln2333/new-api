@@ -57,7 +57,8 @@ export function downloadPlaygroundSessions(
     messages: getMessages(conversation.id),
     model: conversation.configurationSnapshot?.model ?? model,
     parameters: conversation.configurationSnapshot?.parameters ?? parameters,
-    parameterEnabled: conversation.configurationSnapshot?.parameterEnabled ?? parameterEnabled,
+    parameterEnabled:
+      conversation.configurationSnapshot?.parameterEnabled ?? parameterEnabled,
   }))
 
   const now = dayjs()
