@@ -92,7 +92,7 @@ def classify(paths: list[str], backend_messages_changed: bool = False) -> dict:
             elif top == "relay":
                 result["db"] = True
                 package = "./" + "/".join(path.parts[:-1])
-                packages.update((package, "./relay", "./controller", "./service"))
+                packages.update((package, "./relay", "./relay/channel", "./relay/helper", "./relay/requestplugin", "./controller", "./service"))
             elif top in {"router", "setting", "middleware"}:
                 result["db"] = True
                 package = "./" + "/".join(path.parts[:-1])

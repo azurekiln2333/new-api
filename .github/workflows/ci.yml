@@ -64,6 +64,9 @@ jobs:
       - name: Check CI planner scope and proof contracts
         run: python3 -m unittest discover -s .github/scripts -p 'test_ci_plan.py' -v
 
+      - name: Check changed-scope output contract
+        run: bash .github/scripts/test-check-scope.sh
+
       - name: Determine complete change scope
         id: scope
         env:

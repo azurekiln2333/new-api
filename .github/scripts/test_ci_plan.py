@@ -54,7 +54,7 @@ class ScopeTests(unittest.TestCase):
         limiter = ci_plan.classify(["common/limiter/redis.go"])
         self.assertEqual(limiter["db_packages"], ["./common", "./common/limiter", "./controller", "./model", "./service"])
         relay = ci_plan.classify(["relay/channel/openai/relay.go"])
-        self.assertEqual(relay["db_packages"], ["./controller", "./relay", "./relay/channel/openai", "./service"])
+        self.assertEqual(relay["db_packages"], ["./controller", "./relay", "./relay/channel", "./relay/channel/openai", "./relay/helper", "./relay/requestplugin", "./service"])
         self.assertTrue(relay["db"])
 
     def test_changed_paths_keeps_both_sides_of_code_to_docs_rename(self):
