@@ -19,6 +19,7 @@ import (
 )
 
 type Adaptor struct {
+	CredentialProvider CredentialProvider
 }
 
 func (a *Adaptor) ConvertGeminiRequest(c *gin.Context, info *relaycommon.RelayInfo, request *dto.GeminiChatRequest) (any, error) {
@@ -156,14 +157,22 @@ func (a *Adaptor) GetRequestURL(info *relaycommon.RelayInfo) (string, error) {
 func (a *Adaptor) SetupRequestHeader(c *gin.Context, req *http.Header, info *relaycommon.RelayInfo) error {
 	channel.SetupApiRequestHeader(info, c, req)
 
-	key := strings.TrimSpace(info.ApiKey)
-	if !strings.HasPrefix(key, "{") {
-		return errors.New("codex channel: key must be a JSON object")
+	var oauthKey *OAuthKey
+	var err error
+	if a.CredentialProvider != nil {
+		oauthKey, err = a.CredentialProvider.CodexCredential(c.Request.Context())
+	} else {
+		key := strings.TrimSpace(info.ApiKey)
+		if !strings.HasPrefix(key, "{") {
+			return errors.New("codex channel: key must be a JSON object")
+		}
+		oauthKey, err = ParseOAuthKey(key)
 	}
-
-	oauthKey, err := ParseOAuthKey(key)
 	if err != nil {
 		return err
+	}
+	if oauthKey == nil {
+		return errors.New("codex channel: empty oauth key")
 	}
 
 	accessToken := strings.TrimSpace(oauthKey.AccessToken)
