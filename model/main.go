@@ -378,6 +378,7 @@ func migrateDB() error {
 		&TwoFABackupCode{},
 		&Checkin{},
 		&AnnouncementInteraction{},
+		&NoticeInteraction{},
 		&SubscriptionOrder{},
 		&UserSubscription{},
 		&SubscriptionPreConsumeRecord{},
