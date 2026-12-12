@@ -42,16 +42,16 @@ var requestContentFields = []string{"messages", "prompt", "input", "instructions
 // RequestContentSnapshot owns the selected original input fields. It must never
 // be written to consume parameters, Other, audit events or process logs.
 type RequestContentSnapshot struct {
-	Ref            string     `json:"ref"`
-	RequestID      string     `json:"request_id"`
-	UserID         int        `json:"-"`
-	TokenID        int        `json:"-"`
-	SubmitNodeName string     `json:"submit_node_name"`
-	CreatedAt      int64      `json:"-"`
-	Status         string     `json:"status"`
-	CapturedBytes  int        `json:"captured_bytes"`
-	Truncated      bool       `json:"truncated"`
-	Payload        RawMessage `json:"-"`
+	Ref            string             `json:"ref"`
+	RequestID      string             `json:"request_id"`
+	UserID         int                `json:"-"`
+	TokenID        int                `json:"-"`
+	SubmitNodeName string             `json:"submit_node_name"`
+	CreatedAt      int64              `json:"-"`
+	Status         string             `json:"status"`
+	CapturedBytes  int                `json:"captured_bytes"`
+	Truncated      bool               `json:"truncated"`
+	Payload        RawMessage         `json:"-"`
 	Raw            *RequestContentRaw `json:"-"`
 }
 
@@ -208,7 +208,7 @@ func BeginRequestContentCapture(c *gin.Context) bool {
 			// The authenticated token identity is captured here, before any body
 			// read, so the raw store never has to recover it later and can never
 			// attribute a body to the wrong token.
-			TokenID: c.GetInt("token_id"),
+			TokenID:        c.GetInt("token_id"),
 			SubmitNodeName: NodeName, CreatedAt: GetTimestamp(), Status: status,
 		},
 		enabled: enabled, maxBytes: maxBytes,

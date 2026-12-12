@@ -1303,5 +1303,3 @@ func TestRequestContentRawCaptureSkipsRejectedBody(t *testing.T) {
 	_, cached := c.Get(requestMessageScanContextKey)
 	assert.False(t, cached)
 }
-
-
